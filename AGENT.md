@@ -77,13 +77,15 @@
 
 **当前**：**M1 完成 ✅；M2 三模块完成 ✅**——M1（T01–T05）；M2（因子体系/事件治理/AI能力）并发开发，三模块 worker 均 IS_PASS YES，三组新 router 已集成。全量 **283 passed** / golden 重跑误差 0 / 前端 build 退出 0 / ruff 全绿 / mypy 79 files。
 
-**下一步**：**8 步自动建因子流水线已全部实现并集成 ✅**（S-PIPE-T01–T08 八个任务逐个完成，9 个 router 装配 main.py，全量 384 passed）。用户 6 条验收标准全部真跑落地。待用户整体验收。
+**下一步**：**全部已交付，待用户整体验收**——M1（T01–T05）+ M2（因子/事件/AI）+ 8步流水线（S-PIPE-T01–T08）+ 前端接线 + 模拟数据接入 + explanation 注入闭环。全量 **388 passed**、golden 重跑误差 0、前端 build 退出 0、守卫双命令通过。7 次 git 提交（最新 1300a77），工作区干净。
 
 **8 步流水线产物**：`backend/app/services/pipeline/` 下 9 个模块（shared/probe/caliber/impact/draft/backtest/robustness/push/monitor/trace，49 个 py 文件）+ `010_pipeline_tables.sql`（9 表+事件子表）+ 前端 CaliberCard/PushConfirmCard/TraceCard。设计源 `8步流水线-设计.md`、规格 `SDD规格-8步流水线.md`（A1–A36）、任务拆解 `8步流水线-任务拆解.md`。
 
 **8 步流水线硬约束（不可协商）**：无 known_at 直接拒绝接入无人工放行；因子只读 as_of 前数据；客户确认前因子只能"已注册未启用"不进预测；生效走 promote() 八门禁；**新代码全落 `services/pipeline/`，core/ 与 services/ 已有文件零改动**——守卫双命令 `git diff --exit-code -- core/ services/` + `git ls-files --others --exclude-standard core/ services/`。
 
-**待验证事项**：explanation bundle 随 `/v1/forecast/{run_id}/detail` 注入——产物缺 `model_version`/`snapshot_id`/`frozen_at` 三键，golden 脚本实测 `injectable=False`；前端诚实占位层是正确 fail-closed，禁止硬凑参数。真实 CSV 缺货行 `sale_amount` 未必为 0（实测 1.6），按"区间>0+情景假设标注"判据。
+**待验证事项（非代码）**：真实客户数据回溯——当前只有公开数据+模拟补丁，产品"可信可验"的价值主张需真实企业数据证明，这只能由用户提供。
+
+**已知诚实边界**：① 解释引擎 `insufficient_evidence`——四层结构在，但贡献份额数字位空（detail 的 shap_inputs 不含对齐矩阵），不冒充 TreeSHAP；② M2 三页部分写操作仍 `NOT_CONNECTED`（因子认领确认/事件审批/AI驳回），读操作已接真实数据；③ 真实 CSV 缺货行 `sale_amount` 未必为 0（实测 1.6），按"区间>0+情景假设标注"判据。
 
 **并发经验**：两工程师并行写不同文件集可行；但他们同时跑测试会争用同一个 `smart_forecast` 库导致 migration 测试偶发失败——并发期间的全套红灯要在干净态复验，不要误判为代码缺陷。
 

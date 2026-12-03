@@ -28,6 +28,7 @@ from backend.app.api.v1.experiment import router as experiment_router
 from backend.app.api.v1.features import router as features_router
 from backend.app.api.v1.forecast import router as forecast_router
 from backend.app.api.v1.ingest import router as ingest_router
+from backend.app.api.v1.pipeline_data import router as pipeline_data_router
 from backend.app.services.pipeline.backtest.api import router as pipe_backtest_router
 from backend.app.services.pipeline.caliber.api import router as pipe_caliber_router
 from backend.app.services.pipeline.draft.api import router as pipe_draft_router
@@ -64,6 +65,7 @@ for _pipe_router in (
     pipe_probe_router, pipe_caliber_router, pipe_impact_router,
     pipe_draft_router, pipe_backtest_router, pipe_robustness_router,
     pipe_push_router, pipe_monitor_router, pipe_trace_router,
+    pipeline_data_router,  # 演示数据加载：CSV 采样供前端调 probe 用
 ):
     app.include_router(_pipe_router)
 

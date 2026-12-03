@@ -93,6 +93,21 @@ export interface CaliberConfirmPayload {
 
 export const PIPELINE_PROBE_PATH = '/v1/pipeline/probe';
 export const PIPELINE_CALIBER_CONFIRM_PATH = '/v1/pipeline/caliber/confirm';
+export const PIPELINE_DATA_SAMPLE_PATH = '/v1/pipeline/data/sample';
+
+// 演示数据接入：后端读 poC CSV 做确定性采样，只返回数据，不做业务判断。
+export interface PipelineSampleData {
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+  source_ref: string;
+  row_count: number;
+  sha256: string;
+}
+
+export interface PipelineSampleRequest {
+  sample_size?: number;
+  seed?: number;
+}
 
 export function probeReportPath(reportId: string): string {
   return `${PIPELINE_PROBE_PATH}/${encodeURIComponent(reportId)}`;
@@ -104,6 +119,19 @@ function headers(tenantId: string): Record<string, string> {
 
 async function parse<T>(response: Response): Promise<Envelope<T>> {
   return (await response.json()) as Envelope<T>;
+}
+
+/** 取 poC CSV 的确定性采样行（真实数据，非前端编造），供 probe 使用。 */
+export async function postPipelineSample(
+  payload: PipelineSampleRequest,
+  tenantId: string,
+): Promise<Envelope<PipelineSampleData>> {
+  const response = await fetch(PIPELINE_DATA_SAMPLE_PATH, {
+    method: 'POST',
+    headers: headers(tenantId),
+    body: JSON.stringify(payload),
+  });
+  return parse<PipelineSampleData>(response);
 }
 
 export async function postProbe(

@@ -18,7 +18,7 @@ import json
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import numpy as np
@@ -41,6 +41,8 @@ from backend.app.core.temporal.knowledge_time import (
 from backend.app.plugins.models.base import (
     DEFAULT_ORIGIN_COUNT,
     EVIDENCE_SIMULATED,
+    MIN_EVIDENCE_SAMPLES,
+    MIN_PROFILE_HISTORY,
     VERDICT_INSUFFICIENT,
     VERDICT_PASS,
     ArtifactRef,
@@ -160,6 +162,72 @@ def _input_snapshot_id(request: ForecastRequest, as_of: datetime) -> str:
     return f"snap-{digest[:12]}"
 
 
+# 区间校准的根因修复：相邻日差分（values[i]-values[i-1]）不是预测误差，
+# 口径错误且让对外区间宽到 ±40%（58.66/142.65）。改用密集滚动原点的
+# 回测误差 prediction-actual。
+# 每个 horizon 需至少 MIN_EVIDENCE_SAMPLES 条误差才能出数字位，故取 500 个原点；
+# 小样本自然不足，由 calibrate_interval 保持 fail-closed，不绕过、不回退到差分。
+_CALIBRATION_ORIGIN_COUNT = 500
+# 同一 (series, plugin, origin, horizons) 的回测点预测跨 run 复用，避免重复训练。
+_BACKTEST_POINT_CACHE: dict[
+    tuple[str, str, str, str, tuple[int, ...]], tuple[tuple[int, float | None], ...]
+] = {}
+_BACKTEST_CACHE_LIMIT = 20_000
+
+
+def _series_cache_key(series: Series) -> str:
+    """按观测内容派生稳定键：同序列跨 run 命中缓存，不同序列绝不串味。"""
+    payload = "|".join(
+        f"{obs.occurred_at.isoformat()},{obs.value!r},"
+        f"{obs.known_at.isoformat() if obs.known_at else ''},"
+        f"{obs.business_known_at.isoformat() if obs.business_known_at else ''}"
+        for obs in series.observations
+    )
+    return hashlib.sha256(f"{series.series_id}|{payload}".encode("utf-8")).hexdigest()[:16]
+
+
+def _label_at(
+    observations: Sequence[Observation], origin: datetime, horizon: int
+) -> float | None:
+    """原点后第 horizon 天的实际值，仅作回测评估标签，绝不进训练输入。"""
+    target_day = origin.date() + timedelta(days=horizon)
+    for obs in observations:
+        if obs.occurred_at.date() == target_day:
+            return obs.value
+    return None
+
+
+def _calibration_origins(
+    series: Series,
+    as_of: datetime,
+    horizons: tuple[int, ...],
+    count: int = _CALIBRATION_ORIGIN_COUNT,
+) -> tuple[datetime, ...]:
+    """密集滚动原点：原点 + max_h 仍落在可见窗口内，保证标签不越过 as_of（防泄漏）。"""
+    times = sorted({obs.occurred_at for obs in visible_observations(series, as_of)})
+    if not horizons or len(times) <= max(horizons) + 2:
+        return ()
+    max_h = max(horizons)
+    last_day = times[-1].date()
+
+    def candidates(warmup: int) -> tuple[datetime, ...]:
+        return tuple(
+            moment
+            for index, moment in enumerate(times)
+            if index >= warmup and moment.date() + timedelta(days=max_h) <= last_day
+        )
+
+    usable = candidates(MIN_PROFILE_HISTORY - 1)
+    if len(usable) < MIN_EVIDENCE_SAMPLES:
+        # 严格预热凑不够 400 条误差（如 420 观测）：放宽到模型最低可训练点数（2 点）。
+        # 仍不足则保持空集，由 calibrate_interval fail-closed，绝不回退到差分。
+        usable = candidates(1)
+    if len(usable) <= count:
+        return tuple(usable)
+    step = len(usable) / count
+    return tuple(usable[int(index * step)] for index in range(count))
+
+
 class ForecastOrchestrator:
     """可替换插件注册表的编排器；真实数据接入只换 Series 来源，不改编排逻辑。"""
 
@@ -264,30 +332,50 @@ class ForecastOrchestrator:
                 combined = tuple(
                     ScoredPoint(horizon=point.horizon, point=None) for point in combined
                 )
-            values = [obs.value for obs in visible]
-            residuals = [
-                values[i] - values[i - 1] for i in range(1, len(values)) if np.isfinite(values[i])
-            ]
+            # 区间校准只用回测误差（prediction - actual），并按 horizon 分组；
+            # 绝不再用相邻日差分（天然偏大，是区间过宽的根因）。
+            calibration_origins = _calibration_origins(series, as_of, request.horizons)
+            combo_names = tuple(dict.fromkeys((selected, "naive")))
+            # 校准是独立统计过程：用同类型插件的独立实例，避免校准用的 predict 调用
+            # 混入主链路可观测记录（如 future_exogenous 审计 / 调用 spy）。
+            calibration_plugins: dict[str, ModelPlugin] = {}
+            for name in combo_names:
+                original = self._plugins[name]
+                try:
+                    calibration_plugins[name] = type(original)()
+                except Exception:  # noqa: BLE001 -- 无参构造失败时退回原实例
+                    calibration_plugins[name] = original
+            errors_by_h = self._collect_backtest_errors_by_h(
+                series,
+                visible,
+                calibration_origins,
+                request.horizons,
+                combo_names,
+                weights,
+                plugins=calibration_plugins,
+            )
 
             for point in combined:
+                residuals_h = errors_by_h.get(point.horizon, [])
+                interval = calibrate_interval(
+                    series_id=series.series_id,
+                    horizon=point.horizon,
+                    point=point.point,
+                    residuals=residuals_h,
+                    sample_size=len(residuals_h),
+                )
+                intervals.append(interval.as_dict())
+                # 对外统一暴露共形校准区间：插件自带的差分分位数不再冒充预测区间。
                 points.append(
                     {
                         "series_id": series.series_id,
                         "horizon": point.horizon,
                         "point": point.point,
-                        "p10": point.p10,
-                        "p50": point.p50,
-                        "p90": point.p90,
+                        "p10": interval.p10,
+                        "p50": interval.p50,
+                        "p90": interval.p90,
                     }
                 )
-                interval = calibrate_interval(
-                    series_id=series.series_id,
-                    horizon=point.horizon,
-                    point=point.point,
-                    residuals=residuals,
-                    sample_size=len(residuals),
-                )
-                intervals.append(interval.as_dict())
 
             if frame.shap_input is not None:
                 shap_inputs.append(
@@ -433,6 +521,79 @@ class ForecastOrchestrator:
             )
             wapes[name] = frame.wape
         return wapes
+
+    def _collect_backtest_errors_by_h(
+        self,
+        series: Series,
+        visible: Sequence[Observation],
+        origins: tuple[datetime, ...],
+        horizons: tuple[int, ...],
+        plugin_names: tuple[str, ...],
+        weights: Mapping[str, float],
+        plugins: Mapping[str, ModelPlugin] | None = None,
+    ) -> dict[int, list[float]]:
+        """按 horizon 收集组合预测的回测误差（prediction - actual），供共形区间校准。
+
+        每个原点、每个参与组合的插件只 fit 一次（同一 (plugin, origin) 不重复训练）。
+        fit 只消费 knowledge_time <= origin 的观测；predict 的评估标签取 origin+h
+        当天的实际值，且 _calibration_origins 已保证 origin+h 落在 as_of 之前，
+        杜绝未来数据进入校准。单原点失败只丢弃该原点样本，不阻断主预测。
+        """
+        errors_by_h: dict[int, list[float]] = {h: [] for h in horizons}
+        series_key = _series_cache_key(series)
+        effective_plugins = plugins if plugins is not None else self._plugins
+        plugin_types = {
+            name: type(effective_plugins[name]).__name__ for name in plugin_names
+        }
+        for origin in origins:
+            contributions: dict[int, list[tuple[float, float]]] = {h: [] for h in horizons}
+            for name in plugin_names:
+                plugin = effective_plugins[name]
+                cache_key = (
+                    series_key,
+                    name,
+                    plugin_types[name],
+                    origin.isoformat(),
+                    horizons,
+                )
+                cached = _BACKTEST_POINT_CACHE.get(cache_key)
+                if cached is None:
+                    try:
+                        artifact = plugin.fit(TrainSpec(series=series), {"as_of": origin})
+                        frame = plugin.predict(
+                            artifact, PredictSpec(horizons=horizons, origin=origin)
+                        )
+                    except Exception:  # noqa: BLE001 -- 单原点失败只丢该原点样本，不阻断主预测
+                        continue
+                    cached = tuple(
+                        (point.horizon, point.point) for point in frame.points
+                    )
+                    if len(_BACKTEST_POINT_CACHE) >= _BACKTEST_CACHE_LIMIT:
+                        _BACKTEST_POINT_CACHE.pop(next(iter(_BACKTEST_POINT_CACHE)))
+                    _BACKTEST_POINT_CACHE[cache_key] = cached
+                for point_horizon, value in cached:
+                    if value is None or not np.isfinite(value):
+                        continue
+                    contributions.setdefault(point_horizon, []).append(
+                        (weights.get(name, 0.0), value)
+                    )
+            for horizon in horizons:
+                items = contributions.get(horizon, [])
+                if not items:
+                    continue
+                total_weight = sum(weight for weight, _ in items)
+                combined_point = (
+                    sum(weight * value for weight, value in items) / total_weight
+                    if total_weight > 0
+                    else sum(value for _, value in items) / len(items)
+                )
+                actual = _label_at(visible, origin, horizon)
+                if actual is None or not np.isfinite(actual):
+                    continue
+                error = combined_point - actual
+                if np.isfinite(error):
+                    errors_by_h[horizon].append(float(error))
+        return errors_by_h
 
 
 def _safe_predict(

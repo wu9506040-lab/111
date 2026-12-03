@@ -89,7 +89,14 @@
 
 **M1 范围**：数据清洗、预测、白盒解释三块 = 2 页面 + 1 解释区（数据治理页 / 预测工作台 / 模型实验室含解释区）。
 
-**环境已定**：联网 pip 不通但关键包预装；PG16 走可达镜像源 `hub.rat.dev` 已 healthy；Git 走 GitHub Flow（见 `架构与编码约定.md` §3.7）。无待拍板项。
+**环境已定**：联网 pip 不通但关键包预装；PG16 走可达镜像源 `hub.rat.dev` 已 healthy；Git 走 GitHub Flow（见 `架构与编码约定.md` §3.7）。**git 仓库已初始化**（基线 commit `284e0c6`，320 文件；parquet 按 .gitignore 排除不入库，CSV 保留）；工作区干净。无待拍板项。
+
+**守卫双命令已能真跑**（在 `backend/app/` 下执行）：
+```
+git diff --exit-code -- core/ services/
+git ls-files --others --exclude-standard core/ services/ | grep -v '^services/pipeline/'
+```
+第一条退出码 0、第二条无输出才算通过。当前基线全过。后续每个任务交付前必须跑。
 
 ---
 

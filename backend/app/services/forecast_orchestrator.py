@@ -68,6 +68,8 @@ class ForecastRequest:
     horizons: tuple[int, ...]
     series: tuple[Series, ...]
     tenant_id: str = ""
+    # 未来外生变量按 horizons 顺序逐期给出，只进预测不进回测（防偷看未来）。
+    future_exogenous: tuple[Mapping[str, float], ...] = ()
 
     def __post_init__(self) -> None:
         require_aware(self.as_of, field="as_of")
@@ -97,6 +99,7 @@ class ForecastResult:
     snapshot_id: str
     frozen_at: str
     evidence_grade: str = EVIDENCE_SIMULATED
+    future_exogenous: tuple[Mapping[str, float], ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -117,6 +120,7 @@ class ForecastResult:
             "degradation_events": list(self.degradation_events),
             "verdict": self.verdict,
             "evidence_grade": self.evidence_grade,
+            "future_exogenous": [dict(item) for item in self.future_exogenous],
         }
 
 
@@ -224,6 +228,7 @@ class ForecastOrchestrator:
                     degradation,
                     train_spec,
                     {"as_of": as_of},
+                    request.future_exogenous,
                 )
             except Exception as exc:  # noqa: BLE001 -- 插件崩溃降级是承重墙（决策 43）
                 degradation.append({"plugin": selected, "error": str(exc), "fallback": "naive"})
@@ -232,7 +237,11 @@ class ForecastOrchestrator:
                 artifact = plugin.fit(train_spec, {"as_of": as_of})
                 frame = plugin.predict(
                     artifact,
-                    PredictSpec(horizons=request.horizons, origin=as_of),
+                    PredictSpec(
+                        horizons=request.horizons,
+                        origin=as_of,
+                        future_exogenous=request.future_exogenous,
+                    ),
                 )
 
             if not selected_model_version:
@@ -241,7 +250,12 @@ class ForecastOrchestrator:
             baseline = self._plugins["naive"]
             baseline_artifact = baseline.fit(train_spec, {"as_of": as_of})
             baseline_frame = baseline.predict(
-                baseline_artifact, PredictSpec(horizons=request.horizons, origin=as_of)
+                baseline_artifact,
+                PredictSpec(
+                    horizons=request.horizons,
+                    origin=as_of,
+                    future_exogenous=request.future_exogenous,
+                ),
             )
             weights = derive_weights(wapes)
             combined = combine_predictions((frame, baseline_frame), weights)
@@ -331,6 +345,7 @@ class ForecastOrchestrator:
             model_version=selected_model_version,
             snapshot_id=_input_snapshot_id(request, as_of),
             frozen_at=as_of.isoformat(),
+            future_exogenous=request.future_exogenous,
         )
 
     def run_backtest(self, request: ForecastRequest) -> dict[str, object]:
@@ -428,13 +443,22 @@ def _safe_predict(
     degradation: list[dict[str, str]],
     train_spec: TrainSpec,
     config: Mapping[str, Any],
+    future_exogenous: tuple[Mapping[str, float], ...] = (),
 ) -> PredictionFrame:
     """predict 崩溃时重新 fit Naive 并记告警（决策 43）。
 
     不能复用崩溃插件的 artifact：其 payload 结构未必含 Naive 所需训练数据。
+    future_exogenous 只进预测，不进回测（回测调用点不传，保持默认空）。
     """
     try:
-        return plugin.predict(artifact, PredictSpec(horizons=horizons, origin=as_of))
+        return plugin.predict(
+            artifact,
+            PredictSpec(
+                horizons=horizons,
+                origin=as_of,
+                future_exogenous=future_exogenous,
+            ),
+        )
     except Exception as exc:  # noqa: BLE001 -- 降级是承重墙，必须兜住所有插件异常
         degradation.append(
             {"plugin": plugin.describe().name, "error": str(exc), "fallback": "naive"}

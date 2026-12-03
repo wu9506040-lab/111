@@ -91,6 +91,8 @@ class ForecastRunRequest(BaseModel):
     horizons: list[int] = Field(..., min_length=1)
     series: list[SeriesRequest] = Field(..., min_length=1)
     idempotency_key: str | None = None
+    # 未来外生变量，按 horizons 顺序逐期给出；不传等价于无未来促销计划。
+    future_exogenous: list[dict[str, float]] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -146,6 +148,9 @@ def _payload(request: ForecastRunRequest, tenant_id: str) -> dict[str, Any]:
                 ],
             }
             for item in request.series
+        ],
+        "future_exogenous": [
+            dict(item) for item in (request.future_exogenous or [])
         ],
         "tenant_id": tenant_id,
     }

@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -90,6 +92,10 @@ class ForecastResult:
     shap_inputs: tuple[dict[str, object], ...]
     degradation_events: tuple[dict[str, str], ...]
     verdict: str
+    # 解释三冻结键：与预测同批次产生，供 detail 注入 ExplanationService.build()。
+    model_version: str
+    snapshot_id: str
+    frozen_at: str
     evidence_grade: str = EVIDENCE_SIMULATED
 
     def as_dict(self) -> dict[str, object]:
@@ -97,6 +103,9 @@ class ForecastResult:
             "run_id": self.run_id,
             "as_of": self.as_of.isoformat(),
             "horizons": list(self.horizons),
+            "model_version": self.model_version,
+            "snapshot_id": self.snapshot_id,
+            "frozen_at": self.frozen_at,
             "profiles": list(self.profiles),
             "clusters": list(self.clusters),
             "routes": list(self.routes),
@@ -109,6 +118,42 @@ class ForecastResult:
             "verdict": self.verdict,
             "evidence_grade": self.evidence_grade,
         }
+
+
+def _input_snapshot_id(request: ForecastRequest, as_of: datetime) -> str:
+    """本批次输入快照标识——由输入内容确定性派生，不是伪造的模型版本。
+
+    请求未携带显式 snapshot_id 时，用 as_of + 序列标识 + 输入观测内容做稳定摘要：
+    同一批次重跑得到同一引用（golden 指纹可复现），不同批次得到不同引用。
+    """
+    payload = {
+        "as_of": as_of.isoformat(),
+        "horizons": list(request.horizons),
+        "series": [
+            {
+                "series_id": series.series_id,
+                "group_id": series.group_id,
+                "level": series.level,
+                "observations": [
+                    {
+                        "occurred_at": obs.occurred_at.isoformat(),
+                        "value": obs.value,
+                        "known_at": obs.known_at.isoformat() if obs.known_at else None,
+                        "business_known_at": (
+                            obs.business_known_at.isoformat() if obs.business_known_at else None
+                        ),
+                        "exogenous": dict(obs.exogenous),
+                    }
+                    for obs in series.observations
+                ],
+            }
+            for series in request.series
+        ],
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+    ).hexdigest()
+    return f"snap-{digest[:12]}"
 
 
 class ForecastOrchestrator:
@@ -146,6 +191,8 @@ class ForecastOrchestrator:
         agg_wape_before: float | None = None
         base_wape_before = 0.0
         base_wape_after = 0.0
+        # 首条序列实际选中的模型版本（与 shap_inputs[0] 同批次），不是硬凑的占位值。
+        selected_model_version = ""
 
         for series, profile, cluster in zip(request.series, profiles, clusters, strict=True):
             visible = visible_observations(series, as_of)
@@ -187,6 +234,9 @@ class ForecastOrchestrator:
                     artifact,
                     PredictSpec(horizons=request.horizons, origin=as_of),
                 )
+
+            if not selected_model_version:
+                selected_model_version = artifact.model_version
 
             baseline = self._plugins["naive"]
             baseline_artifact = baseline.fit(train_spec, {"as_of": as_of})
@@ -278,6 +328,9 @@ class ForecastOrchestrator:
             shap_inputs=tuple(shap_inputs),
             degradation_events=tuple(degradation),
             verdict=overall_verdict,
+            model_version=selected_model_version,
+            snapshot_id=_input_snapshot_id(request, as_of),
+            frozen_at=as_of.isoformat(),
         )
 
     def run_backtest(self, request: ForecastRequest) -> dict[str, object]:

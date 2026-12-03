@@ -5,7 +5,7 @@
 - 缺货还原只输出区间与估算标，不出精确真值；
 - n<400 时预测强制「证据不足」，coverage / 分位数全 None；
 - 解释绑定同一 forecast_run 且绝不出现净损益排名；
-- T03 detail 缺解释冻结三键，自动注入不可行 → 前端诚实占位层是正确 fail-closed。
+- detail 三冻结键齐全时注入同批次四层解释；缺任一保持原样，前端诚实占位层是正确 fail-closed。
 """
 
 from __future__ import annotations
@@ -18,6 +18,13 @@ from typing import Any
 
 import pytest
 
+from backend.app.api.v1.forecast import _inject_explanation
+from backend.app.core.explanation.shap_contrib import (
+    ENGINE_INSUFFICIENT,
+    ENGINE_LGB,
+    ENGINE_PROXY,
+    ENGINE_SHAP,
+)
 from backend.app.core.profiling.models import RawRow
 from backend.app.core.profiling.cleaning_dag import run_cleaning_dag
 from backend.app.plugins.models.base import Observation, Series
@@ -130,14 +137,36 @@ def test_e2e_prediction_n_below_400_is_insufficient(
         assert interval["p90"] is None
 
 
-def test_e2e_forecast_detail_lacks_explanation_frozen_keys(
+def test_e2e_forecast_detail_has_explanation_frozen_keys(
     insufficient_detail: dict[str, object],
 ) -> None:
-    """A6：产物缺三键 → 自动注入不可行，禁止硬凑参数 / 伪造冻结信息。"""
-    for key in ("model_version", "snapshot_id", "frozen_at", "explanation"):
-        assert key not in insufficient_detail, f"T03 产物不应携带 {key}（当前取证）"
-    serialized = json.dumps(insufficient_detail, ensure_ascii=False, default=str)
-    assert "frozen_at" not in serialized
+    """A6：产物携带三冻结键 → detail 用同批次真实参数注入四层解释，不硬凑。"""
+    for key in ("model_version", "snapshot_id", "frozen_at"):
+        assert insufficient_detail.get(key), f"T03 产物应携带真实 {key}"
+    assert insufficient_detail["model_version"] in {"naive-v1", "statsforecast-v1", "lightgbm-v1"}
+    assert str(insufficient_detail["snapshot_id"]).startswith("snap-")
+    assert insufficient_detail["frozen_at"] == insufficient_detail["as_of"]
+
+    envelope: dict[str, object] = {
+        "code": "OK",
+        "data": dict(insufficient_detail),
+        "message": "",
+    }
+    _inject_explanation(envelope)
+    data = envelope["data"]
+    assert isinstance(data, dict)
+    bundle = data["explanation"]
+    assert isinstance(bundle, dict)
+    assert bundle["run_id"] == insufficient_detail["run_id"]
+    for key in ("model_version", "snapshot_id", "frozen_at"):
+        assert bundle[key] == insufficient_detail[key]
+    layers = bundle["explanation"]["layers"]
+    assert [layer["layer"] for layer in layers] == [1, 2, 3, 4]
+    assert bundle["engine"] in {ENGINE_SHAP, ENGINE_LGB, ENGINE_PROXY, ENGINE_INSUFFICIENT}
+    assert layers[3]["content"]["has_numeric"] is False
+    serialized = json.dumps(bundle, ensure_ascii=False)
+    for forbidden in ("net_profit", "净损益", "net_profit_ranking", "ROI"):
+        assert forbidden not in serialized, f"解释区禁止出现 {forbidden}"
 
 
 def test_e2e_explanation_binds_same_run_and_has_no_net_profit(

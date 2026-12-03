@@ -20,9 +20,13 @@ from backend.app.core.contracts.requests import (
     ContractViolation,
 )
 from backend.app.infra.task_queue import get_task_queue
+from backend.app.services.explanation_service import ExplanationService
 from backend.app.workers.forecast_worker import drain_pending
 
 router = APIRouter()
+
+# 解释注入的冻结三键；缺任一即保持 detail 原样（前端诚实占位层，fail-closed）。
+_FROZEN_KEYS = ("model_version", "snapshot_id", "frozen_at")
 
 
 def wrap(code: str, data: object, message: str) -> dict[str, object]:
@@ -160,6 +164,44 @@ def _enqueue(
     )
 
 
+def _inject_explanation(result: dict[str, object]) -> None:
+    """三冻结键齐全时把同批次四层解释注入 data.explanation；否则保持原样。
+
+    解释构造失败不阻断 detail 主响应：只追加 degradation_events，异常不外抛。
+    """
+    if result.get("code") != "OK":
+        return
+    data = result.get("data")
+    if not isinstance(data, dict) or "explanation" in data:
+        return
+    if any(not data.get(key) for key in _FROZEN_KEYS):
+        return
+    try:
+        bundle = ExplanationService().build(
+            data,
+            model_version=str(data["model_version"]),
+            snapshot_id=str(data["snapshot_id"]),
+            frozen_at=str(data["frozen_at"]),
+            # detail 的 shap_inputs 只带特征名与样本数、不带对齐矩阵；
+            # build 按可用性降级并诚实标注引擎，绝不伪装成 TreeSHAP。
+            shap_input=None,
+        )
+    except Exception as exc:  # noqa: BLE001 -- 解释失败必须降级，不许阻断主响应
+        events = data.get("degradation_events")
+        if not isinstance(events, list):
+            events = []
+            data["degradation_events"] = events
+        events.append(
+            {
+                "explanation": "build_failed",
+                "error": str(exc),
+                "fallback": "insufficient_evidence",
+            }
+        )
+        return
+    data["explanation"] = bundle.as_dict()
+
+
 def _detail(run_id: str, query: AsOfQuery, kind: str) -> dict[str, object] | JSONResponse:
     """一次拿全；惰性 drain 让 M1 无独立 worker 进程也能取到结果。"""
     del query  # as_of 已由 AsOfQuery 强校验；结果本身绑定 run_id 的 as_of
@@ -184,6 +226,7 @@ def _detail(run_id: str, query: AsOfQuery, kind: str) -> dict[str, object] | JSO
         return JSONResponse(status_code=409, content=wrap("CONFLICT", None, "任务已取消"))
     if task.result is None:
         return wrap("OK", {"run_id": run_id, "status": task.status}, "")
+    _inject_explanation(task.result)
     return task.result
 
 

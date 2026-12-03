@@ -51,7 +51,9 @@ FROZEN_AT = "2026-12-02T00:00:00Z"  # 协议冻结时刻，固定值，禁止墙
 
 # 由 `python backend/scripts/golden_test.py --record` 取证后回填；空串表示尚未回填。
 EXPECTED_PROTOCOL_ID = "ede224753270ef3cfccc45383f4c42c5ee90e755c4843f6a3869d130927235da"
-EXPECTED_FINGERPRINT = "d3829754075aa6ae63ec553a6e33fd36132905677b7f3524755b2479c388325d"
+# 2026-12-03 重录：detail 新增 model_version/snapshot_id/frozen_at 三键（解释注入所需），
+# 数据集/协议未变，非数据漂移；snapshot_id 按输入内容派生故重跑误差仍为 0。
+EXPECTED_FINGERPRINT = "31ebd18e7af63ee70a251acbd0b85fecded3b168823b1d30273143280d691073"
 
 
 def _sha256(payload: bytes) -> str:

@@ -7,15 +7,30 @@ import {
   CircularProgress,
   Paper,
   Stack,
+  Tab,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
+  Tabs,
   TextField,
   Typography,
 } from '@mui/material';
+import {
+  ApprovalPanel,
+  EventCalendar,
+  EventCreateForm,
+  type EventRow,
+} from '../components/events';
+import {
+  SuggestionInbox,
+  type FeedbackItem,
+  type NegativeExample,
+  type StateEvent,
+  type Suggestion,
+} from '../components/ai';
 
 // 与后端 Pydantic 响应模型一一对应；承重墙字段禁用 any。
 type Verdict = '通过' | '不通过' | '证据不足';
@@ -207,6 +222,22 @@ export default function ForecastWorkbench() {
   const [result, setResult] = useState<ForecastData | null>(null);
   const [backtestResult, setBacktestResult] = useState<BacktestData | null>(null);
 
+  const [tab, setTab] = useState(0);
+  // M2 事件日历：as_of 无默认值；事件清单待接入真实后端，当前为空占位。
+  const [eventAsOf, setEventAsOf] = useState('');
+  const [events] = useState<EventRow[]>([]);
+  // M2 AI 建议箱：建议 / 轨迹 / 反馈均待接入真实数据，当前为空占位。
+  const [suggestions] = useState<Suggestion[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [history] = useState<StateEvent[]>([]);
+  const [feedback] = useState<FeedbackItem[]>([]);
+  const [negativeExamples] = useState<NegativeExample[]>([]);
+
+  // 审核动作演示占位：不伪造确认 / 驳回 / 撤销结果，不调用任何写接口。
+  function notConnected(): void {
+    // 待接入真实 AI 建议审核后端。
+  }
+
   const asOfIso = asOf ? toIso(asOf) : '';
   const canSubmit = asOfIso.length > 0 && !loading;
   const days = Math.max(1, Number(demoDays) || 400);
@@ -278,6 +309,18 @@ export default function ForecastWorkbench() {
 
   return (
     <Stack spacing={2}>
+      <Tabs
+        value={tab}
+        onChange={(_event, value) => setTab(Number(value))}
+        sx={{ borderBottom: 1, borderColor: 'divider' }}
+      >
+        <Tab label="预测（M1）" />
+        <Tab label="事件日历（M2）" />
+        <Tab label="AI 建议箱（M2）" />
+      </Tabs>
+
+      {tab === 0 && (
+        <>
       <Paper variant="outlined" sx={{ p: 3 }}>
         <Typography variant="h5" gutterBottom>
           预测工作台
@@ -567,6 +610,46 @@ export default function ForecastWorkbench() {
             </Table>
           </TableContainer>
         </Section>
+      )}
+        </>
+      )}
+
+      {tab === 1 && (
+        <Stack spacing={2}>
+          <Alert severity="info">
+            M2 事件日历组件已接入；事件清单待接入真实数据（当前为空占位），
+            事件 as_of 无默认值、不预填。录入 / 审批面板走同源相对路径 /v1（apiBase 留空）。
+          </Alert>
+          <EventCalendar
+            events={events}
+            asOf={eventAsOf}
+            onAsOfChange={setEventAsOf}
+          />
+          <EventCreateForm apiBase="" />
+          <ApprovalPanel apiBase="" />
+        </Stack>
+      )}
+
+      {tab === 2 && (
+        <Stack spacing={2}>
+          <Alert severity="info">
+            M2 AI 建议箱已接入：SuggestionInbox 统一编排 SuggestionBadge / ReviewThreeChecks /
+            FeedbackLoopPanel 三个内部子组件（组件实现未改）。建议、状态轨迹、驳回反馈均待接入真实数据，
+            审核动作当前为演示占位，不执行任何写操作。
+          </Alert>
+          <SuggestionInbox
+            suggestions={suggestions}
+            selectedId={selectedId}
+            history={history}
+            feedback={feedback}
+            negativeExamples={negativeExamples}
+            canConfirm={false}
+            onSelect={setSelectedId}
+            onConfirm={notConnected}
+            onReject={notConnected}
+            onRevoke={notConnected}
+          />
+        </Stack>
       )}
     </Stack>
   );

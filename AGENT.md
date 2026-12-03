@@ -116,7 +116,9 @@ git ls-files --others --exclude-standard core/ services/ | grep -v '^services/pi
 3. 全量回归超时先**实测单次调用耗时 × 调用次数**，别凭直觉归因（这次就归因错了，差点改错方向：共享库+schema 只能省 3-6s，真正该省的是进程启动）
 4. 如果全量 >5 分钟，先修测试基础设施，不要每次都忍
 
-**状态**：🔄 修复中（general-purpose-16 正在把 7 个测试改成共享库+独立 schema）。区间过宽缺陷已另修并提交 `3411722`（改用回测误差校准，宽 83.99→38.20）。
+**状态**：✅ 已修（提交 `5bcb206`）——7 个测试文件改用持久 psql 会话，`test_migrations_db.py` 实测 186s→52s，全量 398 passed。区间过宽缺陷另修并提交 `3411722`（改用回测误差校准，宽 83.99→38.20）。
+
+**残留（非本次范围）**：`test_future_exogenous.py::test_predict_receives_future_exogenous` 单次 92s（纯 Python 密集回测，不碰 DB），是全量最慢用例。下次全量 >5 分钟先查它。
 
 ### 开发启动节奏：读文档 → 出计划 → 用户确认 → 再执行
 

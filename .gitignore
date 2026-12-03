@@ -1,0 +1,36 @@
+# Python 缓存与构建
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 工具缓存
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 前端构建与依赖
+node_modules/
+dist/
+*.local
+
+# 临时文件
+*.log
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+
+# 大体积原始数据集（用 Git LFS 或外部存储管理，不进仓库）
+poC数据/*.parquet
+
+# 演示生成的报告（每次跑带时间戳，不入库）
+演示报告/
+
+# 数据库/环境
+.env
+.env.*
+!.env.example

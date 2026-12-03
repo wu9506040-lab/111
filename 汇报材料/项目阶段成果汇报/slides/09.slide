@@ -1,0 +1,47 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Box style={{ flexDirection: 'column' }}>
+    <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold', lineHeight: 1.2 }}>420 条观测跑完四期限预测，350 条短历史被主动判为证据不足</Text>
+    <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  </Box>
+  <Box style={{ flexDirection: 'row', gap: 28, height: 386, marginTop: 24 }}>
+    <Box style={{ width: 700, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 20, color: '#26282E', fontWeight: 'bold' }}>回测 WAPE 对比（越小越好，滚动原点 12 个）</Text>
+      <Chart
+        style={{ width: 686, height: 330, marginTop: 8 }}
+        chartType='barChart'
+        barDirection='bar'
+        colors={['#234B80']}
+        showLegend={false}
+        showDataLabels={true}
+        dataLabelColor='#26282E'
+        axisColor='#666666'
+        background='#FFFFFF'
+        data={[
+          ['模型', 'WAPE'],
+          ['lightgbm（选中）', 0.301],
+          ['naive（陪练）', 0.377],
+          ['statsforecast', 0.2936],
+        ]}
+      />
+    </Box>
+    <Box style={{ flex: 1, gap: 16 }}>
+      <Box style={{ height: 180, background: '#F4F4F4', borderRadius: 10, padding: 18, borderTop: '3px solid #234B80' }}>
+        <Text style={{ fontSize: 16, color: '#666666' }}>四期限共形覆盖率</Text>
+        <Text style={{ fontSize: 48, color: '#234B80', fontWeight: 'bold', marginTop: 8 }}>80.0<span style={{ fontSize: 22, color: '#666666', fontWeight: 'normal' }}>%</span></Text>
+        <Text style={{ fontSize: 16, color: '#26282E', marginTop: 10, lineHeight: 1.4 }}>h=1 / 2 / 4 / 8 均通过，同时评估区间宽度</Text>
+      </Box>
+      <Box style={{ height: 180, background: '#F4F4F4', borderRadius: 10, padding: 18, borderTop: '3px solid #4A73A8' }}>
+        <Text style={{ fontSize: 16, color: '#666666' }}>短历史反例</Text>
+        <Text style={{ fontSize: 48, color: '#4A73A8', fontWeight: 'bold', marginTop: 8 }}>350<span style={{ fontSize: 22, color: '#666666', fontWeight: 'normal' }}> 条 &lt; 400</span></Text>
+        <Text style={{ fontSize: 16, color: '#26282E', marginTop: 10, lineHeight: 1.4 }}>画像结论「证据不足」，四个期限均不出数字</Text>
+      </Box>
+    </Box>
+  </Box>
+  <Box style={{ height: 56, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', padding: 14, justifyContent: 'center' }}>
+    <Text style={{ fontSize: 19, color: '#1A3358', lineHeight: 1.4 }}>所以呢：宁可显示「不可判定」，也不给一个好看却做不得准的点位。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：M1演示报告-20261203-1337.md 第 2 块（路由 / 区间 / 证据不足）</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>09</Text>
+  </Box>
+</Slide>

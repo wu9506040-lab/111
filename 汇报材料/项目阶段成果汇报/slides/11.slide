@@ -1,0 +1,8 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'row', alignItems: 'center', gap: 70 }}>
+  <Text style={{ fontSize: 200, color: '#D3DBE5', fontWeight: 'bold', lineHeight: 1 }}>02</Text>
+  <Box style={{ flexDirection: 'column', gap: 26 }}>
+    <Text style={{ fontSize: 54, color: '#1A3358', fontWeight: 'bold' }}>下一步与诉求</Text>
+    <Box style={{ width: 80, height: 3, background: '#234B80' }} />
+    <Text style={{ fontSize: 22, color: '#666666', lineHeight: 1.5 }}>逐任务实现流水线，用真实场景验证「可信」</Text>
+  </Box>
+</Slide>

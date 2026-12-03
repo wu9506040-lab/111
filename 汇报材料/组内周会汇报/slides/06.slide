@@ -1,0 +1,34 @@
+<Slide notes={`三个东西能站住，靠的是同一套底座，这三根柱子不能砍。第一根，不把假设当结论：证据等级只有实证、品类默认、人工假设三档，关键参数靠拍脑袋时，界面直接不渲染净损益排名，只提示先做 A/B。第二根，防偷看未来：发生日、可知日、审批放宽的业务可知日三个时间字段，取数强制截断时间，写入、查询、回测三道闸物理强制，不是靠人自觉。第三根，全程留痕：人工改动不写回预测账，单独进只增不改的决策版本账，原始观测行锁死不让覆盖。这三样是承重墙，不参与分阶段，M1 就全部到位。`} style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>三个东西共同的底座：三根柱子，一根都不能砍</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 24, height: 380, marginTop: 30 }}>
+    <Box style={{ flex: 1, background: '#F4F4F4', borderRadius: 10, padding: 22, flexDirection: 'column' }}>
+      <Box style={{ width: 48, height: 34, borderRadius: 6, background: '#1A3358', alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 17, color: '#FFFFFF', fontWeight: 'bold' }}>01</Text>
+      </Box>
+      <Text style={{ fontSize: 24, color: '#1A3358', fontWeight: 'bold', marginTop: 16 }}>不把假设当结论</Text>
+      <Text style={{ fontSize: 17, color: '#26282E', lineHeight: 1.6, marginTop: 14 }}>证据只有实证、品类默认、人工假设三档。关键参数靠拍脑袋，界面就不出净损益排名，只提示先做 A/B 把参数量出来。</Text>
+    </Box>
+    <Box style={{ flex: 1, background: '#F4F4F4', borderRadius: 10, padding: 22, flexDirection: 'column' }}>
+      <Box style={{ width: 48, height: 34, borderRadius: 6, background: '#234B80', alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 17, color: '#FFFFFF', fontWeight: 'bold' }}>02</Text>
+      </Box>
+      <Text style={{ fontSize: 24, color: '#1A3358', fontWeight: 'bold', marginTop: 16 }}>防偷看未来</Text>
+      <Text style={{ fontSize: 17, color: '#26282E', lineHeight: 1.6, marginTop: 14 }}>发生日、可知日、业务可知日三个时间字段；取数强制带截止时间，写入、查询、回测三道闸物理强制，不靠人自觉。</Text>
+    </Box>
+    <Box style={{ flex: 1, background: '#F4F4F4', borderRadius: 10, padding: 22, flexDirection: 'column' }}>
+      <Box style={{ width: 48, height: 34, borderRadius: 6, background: '#4A73A8', alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 17, color: '#FFFFFF', fontWeight: 'bold' }}>03</Text>
+      </Box>
+      <Text style={{ fontSize: 24, color: '#1A3358', fontWeight: 'bold', marginTop: 16 }}>全程留痕</Text>
+      <Text style={{ fontSize: 17, color: '#26282E', lineHeight: 1.6, marginTop: 14 }}>人工改动不写回预测账，单独进只增不改的决策版本账；原始观测行锁死，谁想覆盖直接被数据库拒绝。</Text>
+    </Box>
+  </Box>
+  <Box style={{ height: 56, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', justifyContent: 'center', padding: 14 }}>
+    <Text style={{ fontSize: 19, color: '#1A3358' }}>所以呢：这三条是物理强制，砍掉任何一条，系统的诚实性就不成立。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：AGENT.md 技术承重墙 ｜ 架构与编码约定.md 承重墙编码红线</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>06</Text>
+  </Box>
+</Slide>

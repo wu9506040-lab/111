@@ -1,0 +1,48 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Box style={{ flexDirection: 'column' }}>
+    <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold', lineHeight: 1.2 }}>三口径同屏，缺一栏系统拒绝渲染</Text>
+    <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  </Box>
+  <Box style={{ flexDirection: 'row', gap: 25, height: 348, marginTop: 26 }}>
+    <Box style={{ width: 370, background: '#F4F4F4', borderRadius: 10, padding: 20, flexDirection: 'column' }}>
+      <Box style={{ height: 40, background: '#1A3358', borderRadius: 6, alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 19, color: '#FFFFFF', fontWeight: 'bold' }}>严格口径</Text>
+      </Box>
+      <Text style={{ fontSize: 48, color: '#1A3358', fontWeight: 'bold', marginTop: 20 }}>1.97</Text>
+      <Box style={{ gap: 10, marginTop: 12 }}>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10 }}><Text style={{ fontSize: 16, color: '#26282E' }}>覆盖率 50.2%</Text></Box>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10 }}><Text style={{ fontSize: 16, color: '#26282E' }}>结论：证据不足</Text></Box>
+      </Box>
+      <Text style={{ fontSize: 15, color: '#666666', marginTop: 'auto' }}>只用未受污染观测</Text>
+    </Box>
+    <Box style={{ width: 370, background: '#F4F4F4', borderRadius: 10, padding: 20, flexDirection: 'column' }}>
+      <Box style={{ height: 40, background: '#234B80', borderRadius: 6, alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 19, color: '#FFFFFF', fontWeight: 'bold' }}>还原口径</Text>
+      </Box>
+      <Text style={{ fontSize: 48, color: '#234B80', fontWeight: 'bold', marginTop: 20 }}>1.90</Text>
+      <Box style={{ gap: 10, marginTop: 12 }}>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10 }}><Text style={{ fontSize: 16, color: '#26282E' }}>区间 [1.15, 2.65]</Text></Box>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10 }}><Text style={{ fontSize: 16, color: '#26282E' }}>结论：证据不足</Text></Box>
+      </Box>
+      <Text style={{ fontSize: 15, color: '#666666', marginTop: 'auto' }}>缺货日给区间，不给精确真值</Text>
+    </Box>
+    <Box style={{ width: 370, background: '#F4F4F4', borderRadius: 10, padding: 20, flexDirection: 'column' }}>
+      <Box style={{ height: 40, background: '#4A73A8', borderRadius: 6, alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 19, color: '#FFFFFF', fontWeight: 'bold' }}>全量口径</Text>
+      </Box>
+      <Text style={{ fontSize: 48, color: '#4A73A8', fontWeight: 'bold', marginTop: 20 }}>2.26</Text>
+      <Box style={{ gap: 10, marginTop: 12 }}>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10 }}><Text style={{ fontSize: 16, color: '#26282E' }}>污染率 60.5%｜缺货、促销</Text></Box>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10 }}><Text style={{ fontSize: 16, color: '#26282E' }}>结论：证据不足</Text></Box>
+      </Box>
+      <Text style={{ fontSize: 15, color: '#666666', marginTop: 'auto' }}>全部观测，污染逐项标注</Text>
+    </Box>
+  </Box>
+  <Box style={{ height: 60, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', padding: 14, justifyContent: 'center' }}>
+    <Text style={{ fontSize: 19, color: '#1A3358', lineHeight: 1.4 }}>所以呢：三栏必须同时出现；缺任一栏返回 ACTUAL_BASIS_INCOMPLETE，界面整卡不渲染。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：M1演示报告-20261203-1337.md 第 1 块（三口径同屏 + 缺栏拒渲染）</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>08</Text>
+  </Box>
+</Slide>

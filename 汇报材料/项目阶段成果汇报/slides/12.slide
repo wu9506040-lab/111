@@ -1,0 +1,61 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Box style={{ flexDirection: 'column' }}>
+    <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold', lineHeight: 1.2 }}>下一步按 SDD 逐任务推进，并需要真实场景验证</Text>
+    <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  </Box>
+  <Box style={{ flexDirection: 'row', gap: 24, height: 390, marginTop: 24 }}>
+    <Box style={{ width: 320, alignItems: 'center', justifyContent: 'center' }}>
+      <svg width={300} height={330} viewBox='0 0 300 330'>
+        <path d='M40 30 A140 140 0 0 1 40 310' fill='none' stroke='#D3DBE5' strokeWidth='3' />
+        <path d='M40 30 A140 140 0 0 1 96 62' fill='none' stroke='#1A3358' strokeWidth='3' />
+        <path d='M96 62 A140 140 0 0 1 180 170' fill='none' stroke='#234B80' strokeWidth='3' />
+        <path d='M180 170 A140 140 0 0 1 96 278' fill='none' stroke='#4A73A8' strokeWidth='3' />
+        <path d='M96 278 A140 140 0 0 1 40 310' fill='none' stroke='#82A1C4' strokeWidth='3' />
+        <circle cx='90' cy='58' r='13' fill='#1A3358' />
+        <circle cx='180' cy='170' r='13' fill='#234B80' />
+        <circle cx='90' cy='282' r='13' fill='#4A73A8' />
+        <text x='86' y='63' fontSize='14' fill='#FFFFFF' textAnchor='middle'>1</text>
+        <text x='180' y='175' fontSize='14' fill='#FFFFFF' textAnchor='middle'>2</text>
+        <text x='90' y='287' fontSize='14' fill='#FFFFFF' textAnchor='middle'>3</text>
+      </svg>
+      <Text style={{ fontSize: 16, color: '#666666', marginTop: 4 }}>8 步流水线 · 一次一个任务</Text>
+    </Box>
+    <Box style={{ width: 390, gap: 14, justifyContent: 'center' }}>
+      <Box style={{ height: 110, background: '#FFFFFF', border: '1px solid #D3DBE5', borderRadius: 8, padding: 14 }}>
+        <Box style={{ height: 28, background: '#1A3358', borderRadius: 4, alignItems: 'center', justifyContent: 'flex-start', paddingLeft: 10 }}>
+          <Text style={{ fontSize: 16, color: '#FFFFFF', fontWeight: 'bold' }}>T01 已完成</Text>
+        </Box>
+        <Text style={{ fontSize: 16, color: '#26282E', marginTop: 10, lineHeight: 1.4 }}>守卫骨架与四张审计表，真库验证通过</Text>
+      </Box>
+      <Box style={{ height: 110, background: '#FFFFFF', border: '1px solid #D3DBE5', borderRadius: 8, padding: 14 }}>
+        <Box style={{ height: 28, background: '#234B80', borderRadius: 4, alignItems: 'center', justifyContent: 'flex-start', paddingLeft: 10 }}>
+          <Text style={{ fontSize: 16, color: '#FFFFFF', fontWeight: 'bold' }}>守卫措辞待修正</Text>
+        </Box>
+        <Text style={{ fontSize: 16, color: '#26282E', marginTop: 10, lineHeight: 1.4 }}>把 services/pipeline/ 合法新文件排除出越界判定</Text>
+      </Box>
+      <Box style={{ height: 110, background: '#FFFFFF', border: '1px solid #D3DBE5', borderRadius: 8, padding: 14 }}>
+        <Box style={{ height: 28, background: '#4A73A8', borderRadius: 4, alignItems: 'center', justifyContent: 'flex-start', paddingLeft: 10 }}>
+          <Text style={{ fontSize: 16, color: '#FFFFFF', fontWeight: 'bold' }}>T02 待实现</Text>
+        </Box>
+        <Text style={{ fontSize: 16, color: '#26282E', marginTop: 10, lineHeight: 1.4 }}>按 SDD 串行推进，每步出计划再执行</Text>
+      </Box>
+    </Box>
+    <Box style={{ flex: 1, gap: 16, justifyContent: 'center' }}>
+      <Box style={{ height: 174, background: '#EAF0F7', borderRadius: 10, padding: 18, borderTop: '4px solid #234B80' }}>
+        <Text style={{ fontSize: 19, color: '#1A3358', fontWeight: 'bold' }}>诉求一 · 真实客户场景</Text>
+        <Text style={{ fontSize: 17, color: '#26282E', lineHeight: 1.55, marginTop: 12 }}>两三年脱敏历史数据，做一轮回头验证；用结果判断系统说的「可信」是否真的可信。</Text>
+      </Box>
+      <Box style={{ height: 174, background: '#EAF0F7', borderRadius: 10, padding: 18, borderTop: '4px solid #4A73A8' }}>
+        <Text style={{ fontSize: 19, color: '#1A3358', fontWeight: 'bold' }}>诉求二 · A/B 参数</Text>
+        <Text style={{ fontSize: 17, color: '#26282E', lineHeight: 1.55, marginTop: 12 }}>先做一场 A/B 把真实成本与毛利率量出来，再谈金额；当前不出净损益排名。</Text>
+      </Box>
+    </Box>
+  </Box>
+  <Box style={{ height: 56, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', padding: 14, justifyContent: 'center' }}>
+    <Text style={{ fontSize: 19, color: '#1A3358', lineHeight: 1.4 }}>所以呢：先验证「错找得准、账讲得清」，再谈省多少钱。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：进度记录.md 逐步动作日志 39–41 ｜ 一页纸老板版.md</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>12</Text>
+  </Box>
+</Slide>

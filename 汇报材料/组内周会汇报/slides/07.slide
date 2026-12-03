@@ -1,0 +1,31 @@
+<Slide notes={`讲完三个东西，看真实跑出来的证据，这些都是演示报告里原样取的，不是我编的。第一张，数据底座：三万七千四百七十一行、一百零一个商品、七百六十九天跨度，四个模拟字段全部带水印，不冒充实测。第二张，预测：四百二十条观测跑四个期限，共形覆盖率都到百分之八十；另一批三百五十条短历史，样本不够四百，系统主动判证据不足、不出数字。第三张，解释与门禁：四层分解的恒等式误差是零，两次故意绕过发布门禁都被拒，留了痕；关键参数靠人工假设时只给 A/B 引导，没有净损益排名。固定种子是二零二六一二零二，重跑数字一致。`} style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>素材展示：三张真实证据，都是跑出来的</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 22, height: 390, marginTop: 28 }}>
+    <Box style={{ flex: 1, background: '#F4F4F4', borderRadius: 10, padding: 20, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 19, color: '#234B80', fontWeight: 'bold' }}>证据一 · 数据底座</Text>
+      <Text style={{ fontSize: 52, color: '#1A3358', fontWeight: 'bold', marginTop: 18 }}>37,471</Text>
+      <Text style={{ fontSize: 17, color: '#26282E', marginTop: 6 }}>行 · 101 商品 · 769 天</Text>
+      <Text style={{ fontSize: 16, color: '#666666', lineHeight: 1.55, marginTop: 18 }}>真实底座加四项模拟补丁；模拟字段全带来源水印，不冒充实测，也不进金额结论。</Text>
+    </Box>
+    <Box style={{ flex: 1, background: '#F4F4F4', borderRadius: 10, padding: 20, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 19, color: '#234B80', fontWeight: 'bold' }}>证据二 · 预测区间</Text>
+      <Text style={{ fontSize: 52, color: '#1A3358', fontWeight: 'bold', marginTop: 18 }}>80.0<span style={{ fontSize: 24, color: '#666666', fontWeight: 'normal' }}>%</span></Text>
+      <Text style={{ fontSize: 17, color: '#26282E', marginTop: 6 }}>四期限共形覆盖率</Text>
+      <Text style={{ fontSize: 16, color: '#666666', lineHeight: 1.55, marginTop: 18 }}>另有 350 条短历史观测，不足 400 门槛，系统主动判「证据不足」，四个期限一个数字都不给。</Text>
+    </Box>
+    <Box style={{ flex: 1, background: '#F4F4F4', borderRadius: 10, padding: 20, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 19, color: '#234B80', fontWeight: 'bold' }}>证据三 · 解释与门禁</Text>
+      <Text style={{ fontSize: 52, color: '#1A3358', fontWeight: 'bold', marginTop: 18 }}>0</Text>
+      <Text style={{ fontSize: 17, color: '#26282E', marginTop: 6 }}>恒等式误差 · 两次绕过均被拒</Text>
+      <Text style={{ fontSize: 16, color: '#666666', lineHeight: 1.55, marginTop: 18 }}>人工假设参数只给 A/B 引导；shap 未安装时降级为 matrix_proxy，报告如实标注，不冒充。</Text>
+    </Box>
+  </Box>
+  <Box style={{ height: 56, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', justifyContent: 'center', padding: 14 }}>
+    <Text style={{ fontSize: 19, color: '#1A3358' }}>所以呢：固定种子 20261202，重跑数字一致，这些证据可复现、可核查。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：M1演示报告-20261203-1337.md（真实产物，非编造）</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>07</Text>
+  </Box>
+</Slide>

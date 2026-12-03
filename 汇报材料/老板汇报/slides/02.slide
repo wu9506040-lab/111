@@ -1,0 +1,37 @@
+<Slide notes={`先对一下您心里那三个老问题。第一，计划员报的数我怎么知道靠不靠谱？第二，预测错了钱压在库存里，谁负责？第三，厂商说帮你省了五十万，我怎么信？这三样东西就是回答这三个问题的：能查的数解决靠不靠谱，带把握的区间解决备货心里有没有底，说清错在哪解决追责和信不信省钱。下面我每样讲一个场景，都是可能发生在我司的具体情境。`} style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>您的三个老问题，对应三样东西</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  <Box style={{ gap: 16, marginTop: 28 }}>
+    <Box style={{ height: 128, flexDirection: 'row', alignItems: 'center', background: '#F4F4F4', borderRadius: 10, padding: 20 }}>
+      <Box style={{ width: 500 }}>
+        <Text style={{ fontSize: 20, color: '#26282E', fontWeight: 'bold' }}>数靠不靠谱？每次拍脑袋，我说不出哪里不对</Text>
+      </Box>
+      <Box style={{ flex: 1, borderLeft: '3px solid #234B80', paddingLeft: 22 }}>
+        <Text style={{ fontSize: 19, color: '#1A3358', fontWeight: 'bold' }}>→ 一个能查的数</Text>
+        <Text style={{ fontSize: 16, color: '#666666', marginTop: 6 }}>点开就看出身、改动、当时知不知道</Text>
+      </Box>
+    </Box>
+    <Box style={{ height: 128, flexDirection: 'row', alignItems: 'center', background: '#F4F4F4', borderRadius: 10, padding: 20 }}>
+      <Box style={{ width: 500 }}>
+        <Text style={{ fontSize: 20, color: '#26282E', fontWeight: 'bold' }}>备货多少才保险？给一个孤零零的数我不敢用</Text>
+      </Box>
+      <Box style={{ flex: 1, borderLeft: '3px solid #234B80', paddingLeft: 22 }}>
+        <Text style={{ fontSize: 19, color: '#1A3358', fontWeight: 'bold' }}>→ 带把握的区间</Text>
+        <Text style={{ fontSize: 16, color: '#666666', marginTop: 6 }}>给范围和把握，证据不足就直说</Text>
+      </Box>
+    </Box>
+    <Box style={{ height: 128, flexDirection: 'row', alignItems: 'center', background: '#F4F4F4', borderRadius: 10, padding: 20 }}>
+      <Box style={{ width: 500 }}>
+        <Text style={{ fontSize: 20, color: '#26282E', fontWeight: 'bold' }}>说省了五十万，我怎么信是算的不是编的？</Text>
+      </Box>
+      <Box style={{ flex: 1, borderLeft: '3px solid #234B80', paddingLeft: 22 }}>
+        <Text style={{ fontSize: 19, color: '#1A3358', fontWeight: 'bold' }}>→ 说清错在哪</Text>
+        <Text style={{ fontSize: 16, color: '#666666', marginTop: 6 }}>错了能追环节，假设不当结论讲</Text>
+      </Box>
+    </Box>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：一页纸老板版.md 第一节</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>02</Text>
+  </Box>
+</Slide>

@@ -1,0 +1,36 @@
+<Slide notes={`最后说进度和下一步。M1 的三个任务串全部完成，M2 的因子体系、事件治理、AI 能力三个模块也并发做完并集成；全量二百八十三项检查通过，代码检查全绿，golden 重跑误差零，前端构建通过。当前在做八步自动建因子流水线，设计和规格都定了，第一个任务守卫和建表骨架已经实现 eleven 项检查通过、四张审计表在真库落了闸。有一个待修的点：守卫命令措辞有矛盾，会把合法的 pipeline 新文件误判成越界，收口时统一改成排除白名单。下一步按 SDD 一次一个任务串行推进，每一步先出计划再动手。`} style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>进度与下一步：M1、M2 完成，流水线 T01 已过</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 24, height: 300, marginTop: 28 }}>
+    <Box style={{ width: 380, background: '#F4F4F4', borderRadius: 10, padding: 22, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 20, color: '#234B80', fontWeight: 'bold' }}>已完成</Text>
+      <Box style={{ gap: 12, marginTop: 16 }}>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.5 }}>· M1 三块演示闭环</Text>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.5 }}>· M2 三模块并发集成</Text>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.5 }}>· 283 项检查全过</Text>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.5 }}>· golden 重跑误差 0</Text>
+      </Box>
+    </Box>
+    <Box style={{ width: 380, background: '#F4F4F4', borderRadius: 10, padding: 22, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 20, color: '#234B80', fontWeight: 'bold' }}>进行中</Text>
+      <Box style={{ gap: 12, marginTop: 16 }}>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.5 }}>· 8 步自动建因子流水线</Text>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.5 }}>· T01 守卫骨架已过 11 项</Text>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.5 }}>· 四张审计表真库落闸</Text>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.5 }}>· 规格 A1–A36 全覆盖</Text>
+      </Box>
+    </Box>
+    <Box style={{ flex: 1, background: '#EAF0F7', borderRadius: 10, padding: 22, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 20, color: '#1A3358', fontWeight: 'bold' }}>待收口</Text>
+      <Text style={{ fontSize: 17, color: '#26282E', lineHeight: 1.6, marginTop: 16 }}>守卫命令措辞会误判合法新文件，改成排除 pipeline 白名单后统一修正设计文档。</Text>
+      <Text style={{ fontSize: 17, color: '#1A3358', lineHeight: 1.6, marginTop: 16 }}>下一步按 SDD 一次一个任务串行推进，每步先出计划、拿到确认再动手。</Text>
+    </Box>
+  </Box>
+  <Box style={{ height: 56, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', justifyContent: 'center', padding: 14 }}>
+    <Text style={{ fontSize: 19, color: '#1A3358' }}>所以呢：主线没跑偏，剩余工作量集中在流水线收口和逐任务实现。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：进度记录.md 逐步动作日志 23–41</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>08</Text>
+  </Box>
+</Slide>

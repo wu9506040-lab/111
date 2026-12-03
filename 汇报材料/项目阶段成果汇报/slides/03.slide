@@ -1,0 +1,8 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'row', alignItems: 'center', gap: 70 }}>
+  <Text style={{ fontSize: 200, color: '#D3DBE5', fontWeight: 'bold', lineHeight: 1 }}>01</Text>
+  <Box style={{ flexDirection: 'column', gap: 26 }}>
+    <Text style={{ fontSize: 54, color: '#1A3358', fontWeight: 'bold' }}>阶段成果</Text>
+    <Box style={{ width: 80, height: 3, background: '#234B80' }} />
+    <Text style={{ fontSize: 22, color: '#666666', lineHeight: 1.5 }}>三块闭环与三模块已完成，进入流水线实现</Text>
+  </Box>
+</Slide>

@@ -1,0 +1,59 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Box style={{ flexDirection: 'column' }}>
+    <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold', lineHeight: 1.2 }}>六个阶段按顺序落地，没有跳步</Text>
+    <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  </Box>
+  <Box style={{ position: 'relative', width: 1160, height: 496, marginTop: 18 }}>
+    <Box style={{ position: 'absolute', top: 210, left: 0, width: 1160, height: 2, background: '#D3DBE5' }} />
+
+    <Box style={{ position: 'absolute', top: 10, left: 0, width: 178, height: 150, background: '#F4F4F4', borderRadius: 10, padding: 14 }}>
+      <Text style={{ fontSize: 18, color: '#1A3358', fontWeight: 'bold' }}>SDD 规范</Text>
+      <Text style={{ fontSize: 16, color: '#666666', lineHeight: 1.45, marginTop: 10 }}>规格先行，四道门禁 G1–G4 控住每次交付</Text>
+    </Box>
+    <Box style={{ position: 'absolute', top: 160, left: 88, width: 2, height: 50, background: '#D3DBE5' }} />
+    <Box style={{ position: 'absolute', top: 202, left: 81, width: 16, height: 16, borderRadius: 8, background: '#1A3358' }} />
+
+    <Box style={{ position: 'absolute', top: 250, left: 194, width: 178, height: 150, background: '#F4F4F4', borderRadius: 10, padding: 14 }}>
+      <Text style={{ fontSize: 18, color: '#1A3358', fontWeight: 'bold' }}>T01 骨架</Text>
+      <Text style={{ fontSize: 16, color: '#666666', lineHeight: 1.45, marginTop: 10 }}>承重墙内核、契约、迁移与前后端入口</Text>
+    </Box>
+    <Box style={{ position: 'absolute', top: 212, left: 282, width: 2, height: 38, background: '#D3DBE5' }} />
+    <Box style={{ position: 'absolute', top: 202, left: 275, width: 16, height: 16, borderRadius: 8, background: '#234B80' }} />
+
+    <Box style={{ position: 'absolute', top: 10, left: 388, width: 178, height: 150, background: '#F4F4F4', borderRadius: 10, padding: 14 }}>
+      <Text style={{ fontSize: 18, color: '#1A3358', fontWeight: 'bold' }}>T02 / T03 并行</Text>
+      <Text style={{ fontSize: 16, color: '#666666', lineHeight: 1.45, marginTop: 10 }}>清洗内核 + 预测引擎，文件集零重叠</Text>
+    </Box>
+    <Box style={{ position: 'absolute', top: 160, left: 476, width: 2, height: 50, background: '#D3DBE5' }} />
+    <Box style={{ position: 'absolute', top: 202, left: 469, width: 16, height: 16, borderRadius: 8, background: '#234B80' }} />
+
+    <Box style={{ position: 'absolute', top: 250, left: 582, width: 178, height: 150, background: '#F4F4F4', borderRadius: 10, padding: 14 }}>
+      <Text style={{ fontSize: 18, color: '#1A3358', fontWeight: 'bold' }}>T04 / T05 闭环</Text>
+      <Text style={{ fontSize: 16, color: '#666666', lineHeight: 1.45, marginTop: 10 }}>白盒解释与门禁硬化，golden 重跑误差 0</Text>
+    </Box>
+    <Box style={{ position: 'absolute', top: 212, left: 670, width: 2, height: 38, background: '#D3DBE5' }} />
+    <Box style={{ position: 'absolute', top: 202, left: 663, width: 16, height: 16, borderRadius: 8, background: '#4A73A8' }} />
+
+    <Box style={{ position: 'absolute', top: 10, left: 776, width: 178, height: 150, background: '#F4F4F4', borderRadius: 10, padding: 14 }}>
+      <Text style={{ fontSize: 18, color: '#1A3358', fontWeight: 'bold' }}>M2 三模块</Text>
+      <Text style={{ fontSize: 16, color: '#666666', lineHeight: 1.45, marginTop: 10 }}>因子体系 / 事件治理 / AI 能力并发集成</Text>
+    </Box>
+    <Box style={{ position: 'absolute', top: 160, left: 864, width: 2, height: 50, background: '#D3DBE5' }} />
+    <Box style={{ position: 'absolute', top: 202, left: 857, width: 16, height: 16, borderRadius: 8, background: '#4A73A8' }} />
+
+    <Box style={{ position: 'absolute', top: 250, left: 970, width: 178, height: 150, background: '#EAF0F7', borderRadius: 10, padding: 14, border: '1px solid #234B80' }}>
+      <Text style={{ fontSize: 18, color: '#1A3358', fontWeight: 'bold' }}>流水线 T01</Text>
+      <Text style={{ fontSize: 16, color: '#666666', lineHeight: 1.45, marginTop: 10 }}>守卫骨架 11 passed，四张审计表真库落闸</Text>
+    </Box>
+    <Box style={{ position: 'absolute', top: 212, left: 1058, width: 2, height: 38, background: '#D3DBE5' }} />
+    <Box style={{ position: 'absolute', top: 202, left: 1051, width: 16, height: 16, borderRadius: 8, background: '#82A1C4' }} />
+
+    <Box style={{ position: 'absolute', top: 430, left: 0, width: 1160, height: 56, background: '#EAF0F7', borderLeft: '4px solid #234B80', padding: 14, justifyContent: 'center' }}>
+      <Text style={{ fontSize: 19, color: '#1A3358', lineHeight: 1.4 }}>所以呢：每一步都留了可复跑的验收记录，进度可核查，不靠口头结论。</Text>
+    </Box>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：进度记录.md 逐步动作日志（2026-12-02 至 12-03）</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>05</Text>
+  </Box>
+</Slide>

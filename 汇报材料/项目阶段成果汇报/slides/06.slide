@@ -1,0 +1,71 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Box style={{ flexDirection: 'column' }}>
+    <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold', lineHeight: 1.2 }}>三块能力已跑通：清洗可信、预测敢说不足、解释能追责</Text>
+    <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  </Box>
+  <Box style={{ flexDirection: 'row', alignItems: 'stretch', gap: 16, height: 342, marginTop: 26 }}>
+    <Box style={{ width: 350, background: '#F4F4F4', borderRadius: 10, padding: 20, flexDirection: 'column' }}>
+      <Box style={{ width: 52, height: 30, borderRadius: 6, background: '#1A3358', alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 16, color: '#FFFFFF', fontWeight: 'bold' }}>01</Text>
+      </Box>
+      <Text style={{ fontSize: 25, color: '#1A3358', fontWeight: 'bold', marginTop: 14 }}>数据清洗</Text>
+      <Text style={{ fontSize: 17, color: '#666666', marginTop: 6 }}>把原件、还原、可比三层分开存</Text>
+      <Box style={{ gap: 10, marginTop: 18 }}>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10, borderLeft: '3px solid #234B80' }}>
+          <Text style={{ fontSize: 16, color: '#26282E' }}>12 步固定顺序清洗流水线</Text>
+        </Box>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10, borderLeft: '3px solid #234B80' }}>
+          <Text style={{ fontSize: 16, color: '#26282E' }}>严格 / 还原 / 全量三口径同屏</Text>
+        </Box>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10, borderLeft: '3px solid #234B80' }}>
+          <Text style={{ fontSize: 16, color: '#26282E' }}>缺一栏整卡不渲染，实测已拦截</Text>
+        </Box>
+      </Box>
+    </Box>
+    <svg width={22} height={60} viewBox='0 0 22 60' style={{ alignSelf: 'center' }}><polygon points='0,0 22,30 0,60' fill='#82A1C4' /></svg>
+    <Box style={{ width: 350, background: '#F4F4F4', borderRadius: 10, padding: 20, flexDirection: 'column' }}>
+      <Box style={{ width: 52, height: 30, borderRadius: 6, background: '#234B80', alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 16, color: '#FFFFFF', fontWeight: 'bold' }}>02</Text>
+      </Box>
+      <Text style={{ fontSize: 25, color: '#1A3358', fontWeight: 'bold', marginTop: 14 }}>预测</Text>
+      <Text style={{ fontSize: 17, color: '#666666', marginTop: 6 }}>给区间与把握，样本不够就明说</Text>
+      <Box style={{ gap: 10, marginTop: 18 }}>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10, borderLeft: '3px solid #4A73A8' }}>
+          <Text style={{ fontSize: 16, color: '#26282E' }}>四道闸模型路由，选中理由可查</Text>
+        </Box>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10, borderLeft: '3px solid #4A73A8' }}>
+          <Text style={{ fontSize: 16, color: '#26282E' }}>P10 / P50 / P90 共形区间与覆盖率</Text>
+        </Box>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10, borderLeft: '3px solid #4A73A8' }}>
+          <Text style={{ fontSize: 16, color: '#26282E' }}>350 条短历史主动判「证据不足」</Text>
+        </Box>
+      </Box>
+    </Box>
+    <svg width={22} height={60} viewBox='0 0 22 60' style={{ alignSelf: 'center' }}><polygon points='0,0 22,30 0,60' fill='#82A1C4' /></svg>
+    <Box style={{ width: 350, background: '#F4F4F4', borderRadius: 10, padding: 20, flexDirection: 'column' }}>
+      <Box style={{ width: 52, height: 30, borderRadius: 6, background: '#4A73A8', alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 16, color: '#FFFFFF', fontWeight: 'bold' }}>03</Text>
+      </Box>
+      <Text style={{ fontSize: 25, color: '#1A3358', fontWeight: 'bold', marginTop: 14 }}>白盒解释</Text>
+      <Text style={{ fontSize: 17, color: '#666666', marginTop: 6 }}>讲清错在哪，标出哪些不能当因果</Text>
+      <Box style={{ gap: 10, marginTop: 18 }}>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10, borderLeft: '3px solid #1A3358' }}>
+          <Text style={{ fontSize: 16, color: '#26282E' }}>四层分解，恒等式误差 0.0000</Text>
+        </Box>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10, borderLeft: '3px solid #1A3358' }}>
+          <Text style={{ fontSize: 16, color: '#26282E' }}>事件归因标「观察性、非因果」</Text>
+        </Box>
+        <Box style={{ background: '#FFFFFF', borderRadius: 6, padding: 10, borderLeft: '3px solid #1A3358' }}>
+          <Text style={{ fontSize: 16, color: '#26282E' }}>反事实无实验则不给数字</Text>
+        </Box>
+      </Box>
+    </Box>
+  </Box>
+  <Box style={{ height: 56, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', padding: 14, justifyContent: 'center' }}>
+    <Text style={{ fontSize: 19, color: '#1A3358', lineHeight: 1.4 }}>所以呢：三块是一条数据链的三个断面——数可不可信、数是多少、数怎么来的。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：M1演示报告-20261203-1337.md ｜ 进度记录.md</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>06</Text>
+  </Box>
+</Slide>

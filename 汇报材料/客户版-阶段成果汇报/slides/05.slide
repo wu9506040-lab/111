@@ -1,0 +1,57 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>点开一个数，它自己交代出身</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 36, height: 420, marginTop: 28 }}>
+    <Box style={{ width: 360, background: '#1A3358', borderRadius: 12, padding: 26, flexDirection: 'column', justifyContent: 'center' }}>
+      <Text style={{ fontSize: 18, color: '#D3DBE5' }}>上周 · 华东 · 矿泉水</Text>
+      <Text style={{ fontSize: 72, color: '#FFFFFF', fontWeight: 'bold', marginTop: 12 }}>5000</Text>
+      <Text style={{ fontSize: 22, color: '#FFFFFF', marginTop: 8 }}>箱</Text>
+      <Text style={{ fontSize: 17, color: '#D3DBE5', marginTop: 26, lineHeight: 1.5 }}>您不信就点开它，三跳内看到原始记录。</Text>
+    </Box>
+    <Box style={{ flex: 1, background: '#F4F4F4', borderRadius: 12, padding: 24, flexDirection: 'column', gap: 14 }}>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16, height: 74, borderBottom: '1px solid #D3DBE5' }}>
+        <Box style={{ width: 36, height: 36, borderRadius: 18, background: '#234B80', alignItems: 'center', justifyContent: 'center' }}>
+          <Text style={{ fontSize: 17, color: '#FFFFFF', fontWeight: 'bold' }}>1</Text>
+        </Box>
+        <Box>
+          <Text style={{ fontSize: 19, color: '#26282E', fontWeight: 'bold' }}>来自哪一批、哪一行</Text>
+          <Text style={{ fontSize: 16, color: '#666666', marginTop: 4 }}>批次和原始文件行号都能追到。</Text>
+        </Box>
+      </Box>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16, height: 74, borderBottom: '1px solid #D3DBE5' }}>
+        <Box style={{ width: 36, height: 36, borderRadius: 18, background: '#234B80', alignItems: 'center', justifyContent: 'center' }}>
+          <Text style={{ fontSize: 17, color: '#FFFFFF', fontWeight: 'bold' }}>2</Text>
+        </Box>
+        <Box>
+          <Text style={{ fontSize: 19, color: '#26282E', fontWeight: 'bold' }}>哪天发生、哪天进系统</Text>
+          <Text style={{ fontSize: 16, color: '#666666', marginTop: 4 }}>6 月 1 日发生，6 月 8 日入库，分得清清楚楚。</Text>
+        </Box>
+      </Box>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16, height: 74, borderBottom: '1px solid #D3DBE5' }}>
+        <Box style={{ width: 36, height: 36, borderRadius: 18, background: '#4A73A8', alignItems: 'center', justifyContent: 'center' }}>
+          <Text style={{ fontSize: 17, color: '#FFFFFF', fontWeight: 'bold' }}>3</Text>
+        </Box>
+        <Box>
+          <Text style={{ fontSize: 19, color: '#26282E', fontWeight: 'bold' }}>被处理过几次</Text>
+          <Text style={{ fontSize: 16, color: '#666666', marginTop: 4 }}>四天缺货，还原成一个区间，并标明是估算。</Text>
+        </Box>
+      </Box>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16, height: 74 }}>
+        <Box style={{ width: 36, height: 36, borderRadius: 18, background: '#4A73A8', alignItems: 'center', justifyContent: 'center' }}>
+          <Text style={{ fontSize: 17, color: '#FFFFFF', fontWeight: 'bold' }}>4</Text>
+        </Box>
+        <Box>
+          <Text style={{ fontSize: 19, color: '#26282E', fontWeight: 'bold' }}>谁改过、为什么改</Text>
+          <Text style={{ fontSize: 16, color: '#666666', marginTop: 4 }}>原值保留，改动连理由和时间一起记下。</Text>
+        </Box>
+      </Box>
+    </Box>
+  </Box>
+  <Box style={{ height: 56, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', justifyContent: 'center', padding: 14 }}>
+    <Text style={{ fontSize: 19, color: '#1A3358' }}>所以呢：不用问下属，您自己就能看懂这个数从哪来。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：老板话逐句翻译对照.md 句 1–3 ｜ M1演示报告-20261203-1337.md</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>05</Text>
+  </Box>
+</Slide>

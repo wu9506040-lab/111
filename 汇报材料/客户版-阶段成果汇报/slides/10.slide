@@ -1,0 +1,25 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>下一步：需要您给两样东西</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 28, height: 380, marginTop: 34 }}>
+    <Box style={{ flex: 1, background: '#F4F4F4', borderRadius: 12, padding: 28, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 44, color: '#234B80', fontWeight: 'bold' }}>01</Text>
+      <Text style={{ fontSize: 27, color: '#1A3358', fontWeight: 'bold', marginTop: 16 }}>一份真实场景</Text>
+      <Text style={{ fontSize: 19, color: '#26282E', lineHeight: 1.6, marginTop: 18 }}>两三年脱敏历史数据，做一轮回头验证。</Text>
+      <Text style={{ fontSize: 18, color: '#666666', lineHeight: 1.6, marginTop: 16 }}>用验证结果判断：系统说的「可信」，到底是不是真的可信。</Text>
+    </Box>
+    <Box style={{ flex: 1, background: '#F4F4F4', borderRadius: 12, padding: 28, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 44, color: '#4A73A8', fontWeight: 'bold' }}>02</Text>
+      <Text style={{ fontSize: 27, color: '#1A3358', fontWeight: 'bold', marginTop: 16 }}>一场 A/B 实验</Text>
+      <Text style={{ fontSize: 19, color: '#26282E', lineHeight: 1.6, marginTop: 18 }}>把真实成本、毛利这些参数量出来。</Text>
+      <Text style={{ fontSize: 18, color: '#666666', lineHeight: 1.6, marginTop: 16 }}>量出来之前，系统不会给您任何省钱金额。</Text>
+    </Box>
+  </Box>
+  <Box style={{ height: 90, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', justifyContent: 'center', padding: 20 }}>
+    <Text style={{ fontSize: 22, color: '#1A3358', lineHeight: 1.5 }}>先不谈省多少钱，先谈一件事：它能不能把错找出来、把账讲清楚。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：一页纸老板版.md 第四节</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>10</Text>
+  </Box>
+</Slide>

@@ -1,0 +1,5 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column', justifyContent: 'center', alignItems: 'center' }}>
+  <Box style={{ width: 120, height: 3, background: '#234B80', marginBottom: 44 }} />
+  <Text style={{ fontSize: 50, color: '#1A3358', fontWeight: 'bold', textAlign: 'center', lineHeight: 1.4 }}>宁可不说，也不给做不得准的数</Text>
+  <Text style={{ fontSize: 20, color: '#666666', textAlign: 'center', marginTop: 34 }}>制造业智能需求预测平台 · 阶段成果汇报</Text>
+</Slide>

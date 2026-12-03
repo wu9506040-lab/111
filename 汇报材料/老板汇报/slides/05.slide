@@ -1,0 +1,46 @@
+<Slide notes={`第三样，说清错在哪的本事。场景是第 24 周实际卖了八千二、预测一万，差了百分之十八。您点开这个点：第一层清清楚楚，九千加五百加八百减三百等于一万；第三层一张人话卡片写着工厂检修、到仓晚九天、华东仓断货四天是主因，竞品打五折是次因，标着观察性、非实验。您追问：如果没断货本来能卖多少？系统回答情景假设、不给数字——它没做过实验，不乱猜。您现场怎么验？点开误差大的点，看四层是不是依次展开、每层标了证据等级和能不能当原因，反事实层有没有数字位。关于省钱：现在成本毛利是模拟的，系统不给净损益排名，只提示先做一场 A/B。`} style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>第三样：说清错在哪 —— 追到环节，不把假设当结论</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 28, height: 420, marginTop: 26 }}>
+    <Box style={{ width: 470, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 17, color: '#666666' }}>场景示例 · 第 24 周差了 18%</Text>
+      <Box style={{ height: 70, background: '#EAF0F7', borderRadius: 8, padding: 12, marginTop: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <Text style={{ fontSize: 17, color: '#1A3358', fontWeight: 'bold' }}>L1 算术</Text>
+        <Text style={{ fontSize: 17, color: '#26282E' }}>9000 + 500 + 800 − 300 = 10000</Text>
+      </Box>
+      <Box style={{ height: 70, background: '#F4F4F4', borderRadius: 8, padding: 12, marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 12, borderLeft: '3px solid #234B80' }}>
+        <Text style={{ fontSize: 17, color: '#1A3358', fontWeight: 'bold' }}>L2 归因</Text>
+        <Text style={{ fontSize: 17, color: '#26282E' }}>模型归因，非因果</Text>
+      </Box>
+      <Box style={{ height: 70, background: '#F4F4F4', borderRadius: 8, padding: 12, marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 12, borderLeft: '3px solid #4A73A8' }}>
+        <Text style={{ fontSize: 17, color: '#1A3358', fontWeight: 'bold' }}>L3 事件</Text>
+        <Text style={{ fontSize: 17, color: '#26282E' }}>断货 4 天主因，观察性非实验</Text>
+      </Box>
+      <Box style={{ height: 70, background: '#F4F4F4', borderRadius: 8, padding: 12, marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 12, borderLeft: '3px solid #82A1C4' }}>
+        <Text style={{ fontSize: 17, color: '#1A3358', fontWeight: 'bold' }}>L4 反事实</Text>
+        <Text style={{ fontSize: 17, color: '#26282E' }}>情景假设，不给数字</Text>
+      </Box>
+    </Box>
+    <Box style={{ flex: 1, gap: 14 }}>
+      <Box style={{ height: 130, background: '#F4F4F4', borderRadius: 8, padding: 18, borderLeft: '4px solid #234B80' }}>
+        <Text style={{ fontSize: 21, color: '#1A3358', fontWeight: 'bold' }}>给您什么</Text>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.55, marginTop: 10 }}>错了能告诉您错在哪个环节、证据硬不硬，而不是甩一堆看不懂的因子权重。</Text>
+      </Box>
+      <Box style={{ height: 130, background: '#EAF0F7', borderRadius: 8, padding: 18 }}>
+        <Text style={{ fontSize: 21, color: '#1A3358', fontWeight: 'bold' }}>您现场怎么验</Text>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.55, marginTop: 10 }}>点开误差大的点：四层依次展开、每层标证据等级、反事实层没有数字位；恒等式误差必须为 0。</Text>
+      </Box>
+      <Box style={{ height: 130, background: '#F4F4F4', borderRadius: 8, padding: 18, borderLeft: '4px solid #4A73A8' }}>
+        <Text style={{ fontSize: 21, color: '#1A3358', fontWeight: 'bold' }}>不给您假数字</Text>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.55, marginTop: 10 }}>成本毛利是模拟的，就不出省钱排名，只提示先做 A/B 量出真参数，再谈金额。</Text>
+      </Box>
+    </Box>
+  </Box>
+  <Box style={{ height: 56, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', justifyContent: 'center', padding: 14 }}>
+    <Text style={{ fontSize: 19, color: '#1A3358' }}>所以呢：配套门禁挡住两次造假尝试——参数靠拍、样本不够，都不给过。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：老板话逐句翻译对照.md 句 6–7（场景示例）；M1演示报告-20261203-1337.md 第 3 块</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>05</Text>
+  </Box>
+</Slide>

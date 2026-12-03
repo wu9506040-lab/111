@@ -1,0 +1,56 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>错了能说清在哪，不把假设当结论讲</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 30, height: 420, marginTop: 28 }}>
+    <Box style={{ width: 650, gap: 10 }}>
+      <Box style={{ height: 94, background: '#F4F4F4', borderRadius: 8, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 14, borderLeft: '4px solid #1A3358' }}>
+        <Text style={{ fontSize: 22, color: '#1A3358', fontWeight: 'bold', width: 52 }}>第 1 层</Text>
+        <Box>
+          <Text style={{ fontSize: 19, color: '#26282E', fontWeight: 'bold' }}>算术分解：分毫不差</Text>
+          <Text style={{ fontSize: 16, color: '#666666', marginTop: 4 }}>9000 + 500 + 800 − 300 = 10000，恒等式误差 0。</Text>
+        </Box>
+      </Box>
+      <Box style={{ height: 94, background: '#F4F4F4', borderRadius: 8, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 14, borderLeft: '4px solid #234B80' }}>
+        <Text style={{ fontSize: 22, color: '#234B80', fontWeight: 'bold', width: 52 }}>第 2 层</Text>
+        <Box>
+          <Text style={{ fontSize: 19, color: '#26282E', fontWeight: 'bold' }}>模型归因：不冒充因果</Text>
+          <Text style={{ fontSize: 16, color: '#666666', marginTop: 4 }}>告诉你哪些因素推动结果，并标明这不是原因。</Text>
+        </Box>
+      </Box>
+      <Box style={{ height: 94, background: '#F4F4F4', borderRadius: 8, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 14, borderLeft: '4px solid #4A73A8' }}>
+        <Text style={{ fontSize: 22, color: '#4A73A8', fontWeight: 'bold', width: 52 }}>第 3 层</Text>
+        <Box>
+          <Text style={{ fontSize: 19, color: '#26282E', fontWeight: 'bold' }}>事件归因：写成观察，不写成原因</Text>
+          <Text style={{ fontSize: 16, color: '#666666', marginTop: 4 }}>「促销日与销量同步走高」，不写「促销导致增长」。</Text>
+        </Box>
+      </Box>
+      <Box style={{ height: 94, background: '#F4F4F4', borderRadius: 8, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 14, borderLeft: '4px solid #82A1C4' }}>
+        <Text style={{ fontSize: 22, color: '#234B80', fontWeight: 'bold', width: 52 }}>第 4 层</Text>
+        <Box>
+          <Text style={{ fontSize: 19, color: '#26282E', fontWeight: 'bold' }}>假如没断货本来能卖多少？不给数字</Text>
+          <Text style={{ fontSize: 16, color: '#666666', marginTop: 4 }}>没做过实验就回答不了，明说「情景假设」。</Text>
+        </Box>
+      </Box>
+    </Box>
+    <Box style={{ flex: 1, gap: 14 }}>
+      <Box style={{ height: 150, background: '#EAF0F7', borderRadius: 10, padding: 20, borderTop: '4px solid #234B80' }}>
+        <Text style={{ fontSize: 19, color: '#1A3358', fontWeight: 'bold' }}>想伪造字段绕过发布？挡住</Text>
+        <Text style={{ fontSize: 17, color: '#26282E', marginTop: 12, lineHeight: 1.5 }}>演示里试过一次，系统当场拒绝，并留下记录。</Text>
+      </Box>
+      <Box style={{ height: 150, background: '#EAF0F7', borderRadius: 10, padding: 20, borderTop: '4px solid #4A73A8' }}>
+        <Text style={{ fontSize: 19, color: '#1A3358', fontWeight: 'bold' }}>样本不够想判达标？挡住</Text>
+        <Text style={{ fontSize: 17, color: '#26282E', marginTop: 12, lineHeight: 1.5 }}>350 条不够 400 条，系统拒绝给出「达标」结论。</Text>
+      </Box>
+      <Box style={{ height: 80, background: '#F4F4F4', borderRadius: 10, padding: 18, justifyContent: 'center' }}>
+        <Text style={{ fontSize: 18, color: '#1A3358', fontWeight: 'bold' }}>关键参数靠拍脑袋 → 不出省钱排名</Text>
+      </Box>
+    </Box>
+  </Box>
+  <Box style={{ height: 56, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', justifyContent: 'center', padding: 14 }}>
+    <Text style={{ fontSize: 19, color: '#1A3358' }}>所以呢：它宁可说不知道，也不拿假设冒充结论。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：老板话逐句翻译对照.md 句 6–8 ｜ M1演示报告-20261203-1337.md 第 3 块</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>07</Text>
+  </Box>
+</Slide>

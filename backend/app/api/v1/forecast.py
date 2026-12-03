@@ -1,0 +1,224 @@
+"""T03 预测 API 路由层：只解析 Pydantic 请求、调 worker / 任务队列、包 {code,data,message}。
+
+严格边界：不写 SQL、不做业务判断、不直接调模型、不注册到 app（主理人最后统一注册）。
+as_of 必填无默认值，缺失 / naive 一律 422 + LEAK_GUARD_VIOLATION（T01 契约）。
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Query
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from backend.app.core.contracts.requests import (
+    EXTRA_FIELD_FORBIDDEN,
+    LEAK_GUARD_VIOLATION,
+    ContractViolation,
+)
+from backend.app.infra.task_queue import get_task_queue
+from backend.app.workers.forecast_worker import drain_pending
+
+router = APIRouter()
+
+
+def wrap(code: str, data: object, message: str) -> dict[str, object]:
+    """统一响应三字段（架构与编码约定 §3.3）。"""
+    return {"code": code, "data": data, "message": message}
+
+
+def _parse_aware(value: object, field: str) -> datetime:
+    """把 ISO 8601 字符串解析为 aware datetime；naive / 非法一律防泄漏违规。"""
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ContractViolation(
+                LEAK_GUARD_VIOLATION, f"{field} 不是合法 ISO 8601 时间"
+            ) from exc
+    else:
+        raise ContractViolation(LEAK_GUARD_VIOLATION, f"{field} 必填且必须为 aware datetime")
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ContractViolation(LEAK_GUARD_VIOLATION, f"{field} 必须是 aware datetime，禁止 naive")
+    return parsed
+
+
+class ObservationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    occurred_at: datetime
+    value: float
+    known_at: datetime | None = None
+    business_known_at: datetime | None = None
+    exogenous: dict[str, float] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _parse_times(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        updated = dict(data)
+        for name in ("occurred_at", "known_at", "business_known_at"):
+            if name in updated and updated[name] is not None:
+                updated[name] = _parse_aware(updated[name], name)
+        return updated
+
+
+class SeriesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    series_id: str
+    observations: list[ObservationRequest] = Field(..., min_length=1)
+    group_id: str = ""
+    level: str = "base"
+
+
+class ForecastRunRequest(BaseModel):
+    """POST /runs 请求体；tenant_id 只由网关注入，请求体出现即拒绝。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    as_of: datetime
+    horizons: list[int] = Field(..., min_length=1)
+    series: list[SeriesRequest] = Field(..., min_length=1)
+    idempotency_key: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _guard(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        if "as_of" not in data:
+            raise ContractViolation(
+                LEAK_GUARD_VIOLATION,
+                "as_of 必填无默认值：缺失视为防泄漏违规（施工图纸 §3.2.2 决策 18）",
+            )
+        if "tenant_id" in data:
+            raise ContractViolation(
+                EXTRA_FIELD_FORBIDDEN, "tenant_id 仅由依赖注入提供，不接受请求体传值"
+            )
+        updated = dict(data)
+        updated["as_of"] = _parse_aware(updated["as_of"], "as_of")
+        return updated
+
+
+class AsOfQuery(BaseModel):
+    """GET 查询参数模型；as_of 必填无默认值。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    as_of: str = Field(..., min_length=1)
+
+    @field_validator("as_of")
+    @classmethod
+    def _validate_as_of(cls, value: str) -> str:
+        _parse_aware(value, "as_of")
+        return value
+
+
+def _payload(request: ForecastRunRequest, tenant_id: str) -> dict[str, Any]:
+    return {
+        "as_of": request.as_of,
+        "horizons": tuple(request.horizons),
+        "series": [
+            {
+                "series_id": item.series_id,
+                "group_id": item.group_id,
+                "level": item.level,
+                "observations": [
+                    {
+                        "occurred_at": obs.occurred_at,
+                        "value": obs.value,
+                        "known_at": obs.known_at,
+                        "business_known_at": obs.business_known_at,
+                        "exogenous": obs.exogenous,
+                    }
+                    for obs in item.observations
+                ],
+            }
+            for item in request.series
+        ],
+        "tenant_id": tenant_id,
+    }
+
+
+def _enqueue(
+    kind: str, request: ForecastRunRequest, tenant_id: str
+) -> dict[str, object]:
+    queue = get_task_queue()
+    key = request.idempotency_key or uuid.uuid4().hex
+    task, hit = queue.enqueue(kind, _payload(request, tenant_id), key)
+    return wrap(
+        "OK",
+        {"run_id": task.task_id, "status": task.status, "idempotent_hit": hit},
+        "",
+    )
+
+
+def _detail(run_id: str, query: AsOfQuery, kind: str) -> dict[str, object] | JSONResponse:
+    """一次拿全；惰性 drain 让 M1 无独立 worker 进程也能取到结果。"""
+    del query  # as_of 已由 AsOfQuery 强校验；结果本身绑定 run_id 的 as_of
+    queue = get_task_queue()
+    drain_pending()
+    task = queue.get(run_id)
+    if task is None:
+        return JSONResponse(
+            status_code=404,
+            content=wrap("NOT_FOUND", None, f"任务 {run_id} 不存在"),
+        )
+    if task.kind != kind:
+        return JSONResponse(
+            status_code=404,
+            content=wrap("NOT_FOUND", None, f"任务 {run_id} 类型不匹配"),
+        )
+    if task.status == "failed":
+        return JSONResponse(
+            status_code=409, content=wrap("CONFLICT", None, task.error or "任务失败")
+        )
+    if task.status == "cancelled":
+        return JSONResponse(status_code=409, content=wrap("CONFLICT", None, "任务已取消"))
+    if task.result is None:
+        return wrap("OK", {"run_id": run_id, "status": task.status}, "")
+    return task.result
+
+
+@router.post("/v1/forecast/backtests", status_code=202, response_model=None)
+def create_backtest(request: ForecastRunRequest) -> dict[str, object]:
+    """滚动起点回测：异步任务，返回 run_id。"""
+    return _enqueue("forecast.backtest", request, "")
+
+
+@router.get("/v1/forecast/backtests/{run_id}", response_model=None)
+def get_backtest(
+    run_id: str, query: Annotated[AsOfQuery, Query()]
+) -> dict[str, object] | JSONResponse:
+    return _detail(run_id, query, "forecast.backtest")
+
+
+@router.post("/v1/forecast/runs", status_code=202, response_model=None)
+def create_run(request: ForecastRunRequest) -> dict[str, object]:
+    """生成预测：异步任务，返回 run_id；as_of 由请求体强校验。"""
+    return _enqueue("forecast.run", request, "")
+
+
+@router.get("/v1/forecast/{run_id}/detail", response_model=None)
+def get_detail(
+    run_id: str, query: Annotated[AsOfQuery, Query()]
+) -> dict[str, object] | JSONResponse:
+    """一次拿全：画像 / 分群 / 路由 / 点 / 区间 / 回测 / 协调 / SHAP 输入。"""
+    return _detail(run_id, query, "forecast.run")
+
+
+@router.post("/v1/forecast/{run_id}/cancel", response_model=None)
+def cancel_run(run_id: str) -> dict[str, object] | JSONResponse:
+    """取消 queued 任务；已 running 不允许取消。"""
+    if not get_task_queue().cancel(run_id):
+        return JSONResponse(
+            status_code=409, content=wrap("CONFLICT", None, "任务不存在或已开始，无法取消")
+        )
+    return wrap("OK", {"run_id": run_id, "status": "cancelled"}, "")

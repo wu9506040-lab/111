@@ -1,0 +1,44 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>不只给您一个数，还告诉您有几分把握</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 32, height: 420, marginTop: 28 }}>
+    <Box style={{ width: 660, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 20, color: '#26282E', fontWeight: 'bold' }}>比如这个商品下个月：备多少才保险？</Text>
+      <Box style={{ flexDirection: 'row', height: 150, marginTop: 26 }}>
+        <Box style={{ width: 220, background: '#EAF0F7', padding: 20, flexDirection: 'column', justifyContent: 'center' }}>
+          <Text style={{ fontSize: 18, color: '#666666' }}>保守打算</Text>
+          <Text style={{ fontSize: 40, color: '#234B80', fontWeight: 'bold', marginTop: 10 }}>4200</Text>
+        </Box>
+        <Box style={{ width: 220, background: '#4A73A8', padding: 20, flexDirection: 'column', justifyContent: 'center' }}>
+          <Text style={{ fontSize: 18, color: '#FFFFFF' }}>中等情况</Text>
+          <Text style={{ fontSize: 40, color: '#FFFFFF', fontWeight: 'bold', marginTop: 10 }}>5000</Text>
+        </Box>
+        <Box style={{ width: 220, background: '#1A3358', padding: 20, flexDirection: 'column', justifyContent: 'center' }}>
+          <Text style={{ fontSize: 18, color: '#D3DBE5' }}>备货保险</Text>
+          <Text style={{ fontSize: 40, color: '#FFFFFF', fontWeight: 'bold', marginTop: 10 }}>5800</Text>
+        </Box>
+      </Box>
+      <Box style={{ marginTop: 26, background: '#F4F4F4', borderRadius: 8, padding: 18 }}>
+        <Text style={{ fontSize: 19, color: '#1A3358', fontWeight: 'bold' }}>九成把握落在 4200 – 5800</Text>
+        <Text style={{ fontSize: 17, color: '#26282E', marginTop: 10, lineHeight: 1.5 }}>演示数据中，四期限的区间覆盖率实测 80.0%，同时检查区间是不是宽到没用。</Text>
+      </Box>
+    </Box>
+    <Box style={{ flex: 1, gap: 18 }}>
+      <Box style={{ height: 190, background: '#EAF0F7', borderRadius: 10, padding: 20, borderTop: '4px solid #234B80' }}>
+        <Text style={{ fontSize: 20, color: '#1A3358', fontWeight: 'bold' }}>数据不够，就说算不出</Text>
+        <Text style={{ fontSize: 17, color: '#26282E', marginTop: 14, lineHeight: 1.55 }}>演示里有 350 条短历史记录（不够 400 条）。系统四个期限全部显示「证据不足」，一个数字都不给。</Text>
+      </Box>
+      <Box style={{ height: 190, background: '#EAF0F7', borderRadius: 10, padding: 20, borderTop: '4px solid #4A73A8' }}>
+        <Text style={{ fontSize: 20, color: '#1A3358', fontWeight: 'bold' }}>区间不是拍出来的</Text>
+        <Text style={{ fontSize: 17, color: '#26282E', marginTop: 14, lineHeight: 1.55 }}>系统同时看两件事：说九成是不是真有九成，以及区间有没有宽到等于废话。</Text>
+      </Box>
+    </Box>
+  </Box>
+  <Box style={{ height: 56, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', justifyContent: 'center', padding: 14 }}>
+    <Text style={{ fontSize: 19, color: '#1A3358' }}>所以呢：宁可听一句「算不出」，也不要一个漂亮却作不得准的数。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：老板话逐句翻译对照.md 句 4–5 ｜ M1演示报告-20261203-1337.md 第 2 块</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>06</Text>
+  </Box>
+</Slide>

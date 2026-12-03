@@ -1,0 +1,23 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'row', justifyContent: 'space-between' }}>
+  <Box style={{ width: 690, height: 600, flexDirection: 'column', justifyContent: 'center' }}>
+    <Text style={{ fontSize: 24, color: '#234B80', fontWeight: 'bold', letterSpacing: 2, marginBottom: 30 }}>制造业智能需求预测平台</Text>
+    <Text style={{ fontSize: 62, color: '#1A3358', fontWeight: 'bold', lineHeight: 1.2 }}>阶段成果汇报</Text>
+    <Box style={{ width: 90, height: 3, background: '#234B80', marginTop: 28, marginBottom: 28 }} />
+    <Text style={{ fontSize: 24, color: '#26282E', lineHeight: 1.6 }}>M1 与 M2 已交付，进入 8 步自动建因子流水线实现阶段</Text>
+    <Text style={{ fontSize: 18, color: '#666666', marginTop: 60 }}>2026 年 12 月 3 日</Text>
+  </Box>
+  <Box style={{ width: 400, height: 600, alignItems: 'center', justifyContent: 'center' }}>
+    <svg width={380} height={520} viewBox='0 0 380 520'>
+      <path d='M60 470 C 120 400, 100 320, 170 260 S 250 160, 320 70' fill='none' stroke='#D3DBE5' strokeWidth='2' />
+      <path d='M30 500 C 100 430, 80 350, 150 290 S 230 190, 300 100' fill='none' stroke='#82A1C4' strokeWidth='2' />
+      <path d='M95 500 C 160 430, 140 350, 210 290 S 290 190, 350 110' fill='none' stroke='#234B80' strokeWidth='2' />
+      <circle cx='60' cy='470' r='7' fill='#82A1C4' />
+      <circle cx='170' cy='260' r='9' fill='#4A73A8' />
+      <circle cx='320' cy='70' r='12' fill='#234B80' />
+      <circle cx='150' cy='290' r='5' fill='#D3DBE5' />
+      <circle cx='210' cy='290' r='5' fill='#D3DBE5' />
+      <line x1='40' y1='500' x2='350' y2='500' stroke='#D3DBE5' strokeWidth='1' />
+      <line x1='40' y1='500' x2='40' y2='50' stroke='#D3DBE5' strokeWidth='1' />
+    </svg>
+  </Box>
+</Slide>

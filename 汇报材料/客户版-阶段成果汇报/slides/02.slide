@@ -1,0 +1,31 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>这套系统只交付三样东西</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 25, height: 400, marginTop: 30 }}>
+    <Box style={{ width: 370, background: '#F4F4F4', borderRadius: 10, padding: 24, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 44, color: '#234B80', fontWeight: 'bold' }}>01</Text>
+      <Text style={{ fontSize: 26, color: '#1A3358', fontWeight: 'bold', marginTop: 14 }}>一个能查的数</Text>
+      <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.6, marginTop: 16 }}>哪天的数据、谁改过、当时知不知道，点开就能看。</Text>
+      <Text style={{ fontSize: 16, color: '#666666', marginTop: 'auto' }}>不用打电话问计划员</Text>
+    </Box>
+    <Box style={{ width: 370, background: '#F4F4F4', borderRadius: 10, padding: 24, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 44, color: '#234B80', fontWeight: 'bold' }}>02</Text>
+      <Text style={{ fontSize: 26, color: '#1A3358', fontWeight: 'bold', marginTop: 14 }}>一个带把握的区间</Text>
+      <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.6, marginTop: 16 }}>不只说「卖 5000」，而是「九成把握落在 4200 到 5800」。</Text>
+      <Text style={{ fontSize: 16, color: '#666666', marginTop: 'auto' }}>数据不够就直说算不出</Text>
+    </Box>
+    <Box style={{ width: 370, background: '#F4F4F4', borderRadius: 10, padding: 24, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 44, color: '#234B80', fontWeight: 'bold' }}>03</Text>
+      <Text style={{ fontSize: 26, color: '#1A3358', fontWeight: 'bold', marginTop: 14 }}>说清错在哪的本事</Text>
+      <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.6, marginTop: 16 }}>哪个环节错、证据够不够，写得明明白白。</Text>
+      <Text style={{ fontSize: 16, color: '#666666', marginTop: 'auto' }}>假设不当结论讲</Text>
+    </Box>
+  </Box>
+  <Box style={{ height: 56, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', justifyContent: 'center', padding: 14 }}>
+    <Text style={{ fontSize: 19, color: '#1A3358' }}>所以呢：它不替您做决定，只把预测这件事讲清楚。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：一页纸老板版.md</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>02</Text>
+  </Box>
+</Slide>

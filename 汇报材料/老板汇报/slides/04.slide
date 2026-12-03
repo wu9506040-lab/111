@@ -1,0 +1,48 @@
+<Slide notes={`第二样，一个带把握的区间。场景是计划员问：这个 SKU 下个月备多少货才不会断货？系统回答：最保守四千二、中等五千、最乐观五千八，并说明九成区间的实测覆盖率达标；备货的人按乐观那档备，心里有底。反过来，新上的五十个商品只有四周历史，系统一律显示证据不足、降级，一个单点数字都不给——我宁可听真话，也不要假精确。您现场怎么验？选一个 SKU 和预测原点，看区间卡是不是同时显示三档分位数、宽度、覆盖率；再调一个短历史商品，看它是不是真的没有数字位。演示数据里四个期限的覆盖率都跑到百分之八十。`} style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>第二样：带把握的区间 —— 备货有底，不够就说算不出</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 28, height: 420, marginTop: 26 }}>
+    <Box style={{ width: 430, flexDirection: 'column' }}>
+      <Text style={{ fontSize: 17, color: '#666666' }}>场景示例 · 备货多少才保险</Text>
+      <Box style={{ flexDirection: 'row', height: 128, marginTop: 16 }}>
+        <Box style={{ flex: 1, background: '#EAF0F7', padding: 16, justifyContent: 'center' }}>
+          <Text style={{ fontSize: 16, color: '#666666' }}>保守 P10</Text>
+          <Text style={{ fontSize: 38, color: '#234B80', fontWeight: 'bold', marginTop: 8 }}>4200</Text>
+        </Box>
+        <Box style={{ flex: 1, background: '#4A73A8', padding: 16, justifyContent: 'center' }}>
+          <Text style={{ fontSize: 16, color: '#FFFFFF' }}>中等 P50</Text>
+          <Text style={{ fontSize: 38, color: '#FFFFFF', fontWeight: 'bold', marginTop: 8 }}>5000</Text>
+        </Box>
+        <Box style={{ flex: 1, background: '#1A3358', padding: 16, justifyContent: 'center' }}>
+          <Text style={{ fontSize: 16, color: '#D3DBE5' }}>乐观 P90</Text>
+          <Text style={{ fontSize: 38, color: '#FFFFFF', fontWeight: 'bold', marginTop: 8 }}>5800</Text>
+        </Box>
+      </Box>
+      <Box style={{ marginTop: 16, background: '#F4F4F4', borderRadius: 8, padding: 16, borderLeft: '4px solid #4A73A8' }}>
+        <Text style={{ fontSize: 18, color: '#1A3358', fontWeight: 'bold' }}>反例：数据不够就说算不出</Text>
+        <Text style={{ fontSize: 16, color: '#26282E', lineHeight: 1.5, marginTop: 8 }}>50 个商品只有 4 周历史，显示「证据不足、降级」，四个期限一个数字都不给。</Text>
+      </Box>
+    </Box>
+    <Box style={{ flex: 1, gap: 14 }}>
+      <Box style={{ height: 130, background: '#F4F4F4', borderRadius: 8, padding: 18, borderLeft: '4px solid #234B80' }}>
+        <Text style={{ fontSize: 21, color: '#1A3358', fontWeight: 'bold' }}>给您什么</Text>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.55, marginTop: 10 }}>不再是孤零零一个 5000，而是有范围、有把握；备货的人知道最坏情况备多少。</Text>
+      </Box>
+      <Box style={{ height: 130, background: '#EAF0F7', borderRadius: 8, padding: 18 }}>
+        <Text style={{ fontSize: 21, color: '#1A3358', fontWeight: 'bold' }}>您现场怎么验</Text>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.55, marginTop: 10 }}>看区间卡是否同时显示 P10、P50、P90、宽度、覆盖率；再调短历史商品，看是否真没有数字位。</Text>
+      </Box>
+      <Box style={{ height: 130, background: '#F4F4F4', borderRadius: 8, padding: 18, borderLeft: '4px solid #4A73A8' }}>
+        <Text style={{ fontSize: 21, color: '#1A3358', fontWeight: 'bold' }}>诚实边界</Text>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.55, marginTop: 10 }}>样本不足 400 个预测点，覆盖率就判「不可判定」，不报达标；区间太宽到没用也不算通过。</Text>
+      </Box>
+    </Box>
+  </Box>
+  <Box style={{ height: 56, marginTop: 24, background: '#EAF0F7', borderLeft: '4px solid #234B80', justifyContent: 'center', padding: 14 }}>
+    <Text style={{ fontSize: 19, color: '#1A3358' }}>所以呢：宁可听一句「算不出」，也不要一个漂亮却作不得准的数。</Text>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：老板话逐句翻译对照.md 句 4–5（场景示例）；M1演示报告-20261203-1337.md 第 2 块</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>04</Text>
+  </Box>
+</Slide>

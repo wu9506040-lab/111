@@ -1,0 +1,18 @@
+<Slide style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>汇报内容</Text>
+  <Box style={{ width: 1160, height: 2, background: '#234B80', marginTop: 20, marginBottom: 52 }} />
+  <Box style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 40, paddingBottom: 44, borderBottom: '1px solid #D3DBE5' }}>
+    <Text style={{ fontSize: 96, color: '#234B80', fontWeight: 'bold', lineHeight: 1 }}>01</Text>
+    <Box style={{ flexDirection: 'column', gap: 12, paddingTop: 8 }}>
+      <Text style={{ fontSize: 32, color: '#26282E', fontWeight: 'bold' }}>阶段成果</Text>
+      <Text style={{ fontSize: 20, color: '#666666', lineHeight: 1.55 }}>交付状态 · 六个实施阶段 · 三块核心能力 · 四组真实素材</Text>
+    </Box>
+  </Box>
+  <Box style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 40, paddingTop: 48, borderBottom: '1px solid #D3DBE5', paddingBottom: 44 }}>
+    <Text style={{ fontSize: 96, color: '#4A73A8', fontWeight: 'bold', lineHeight: 1 }}>02</Text>
+    <Box style={{ flexDirection: 'column', gap: 12, paddingTop: 8 }}>
+      <Text style={{ fontSize: 32, color: '#26282E', fontWeight: 'bold' }}>下一步与诉求</Text>
+      <Text style={{ fontSize: 20, color: '#666666', lineHeight: 1.55 }}>8 步流水线逐任务推进 · 需要真实客户场景与 A/B 参数</Text>
+    </Box>
+  </Box>
+</Slide>

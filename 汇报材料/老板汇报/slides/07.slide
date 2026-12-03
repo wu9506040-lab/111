@@ -1,0 +1,42 @@
+<Slide notes={`有几条边界我得先说清楚，免得您期待错位。第一，它不替您做决定：系统里没有排产、下单、定价的入口，最后拍板的是您。第二，它不承诺省钱：没有真实成本和毛利，就算不出可信的净损益，系统宁可不出数也不编。第三，它不把模拟当真实：现在数据里价格、成本、渠道是模拟的，全带标记，不进任何金额结论。第四，它不把目标混进预测：目标、人工改动、机器预测各记各的账，算准确率时不会把目标当成预测。这几条不是保守，是这套东西能被信的前提。`} style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#1A3358', fontWeight: 'bold' }}>四条边界，也是它能被信的前提</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D3DBE5', marginTop: 16 }} />
+  <Box style={{ gap: 14, marginTop: 26 }}>
+    <Box style={{ height: 108, flexDirection: 'row', alignItems: 'center', background: '#F4F4F4', borderRadius: 10, padding: 20 }}>
+      <Box style={{ width: 300 }}>
+        <Text style={{ fontSize: 21, color: '#1A3358', fontWeight: 'bold' }}>不替您做决定</Text>
+      </Box>
+      <Box style={{ flex: 1, borderLeft: '3px solid #234B80', paddingLeft: 22 }}>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.5 }}>没有排产、下单、定价的入口，预测值不写回您的业务系统，拍板始终是您。</Text>
+      </Box>
+    </Box>
+    <Box style={{ height: 108, flexDirection: 'row', alignItems: 'center', background: '#F4F4F4', borderRadius: 10, padding: 20 }}>
+      <Box style={{ width: 300 }}>
+        <Text style={{ fontSize: 21, color: '#1A3358', fontWeight: 'bold' }}>不承诺省钱金额</Text>
+      </Box>
+      <Box style={{ flex: 1, borderLeft: '3px solid #234B80', paddingLeft: 22 }}>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.5 }}>没有真实成本毛利就算不出可信净损益，系统只提示先做 A/B，不给一个好看却做不得准的数。</Text>
+      </Box>
+    </Box>
+    <Box style={{ height: 108, flexDirection: 'row', alignItems: 'center', background: '#F4F4F4', borderRadius: 10, padding: 20 }}>
+      <Box style={{ width: 300 }}>
+        <Text style={{ fontSize: 21, color: '#1A3358', fontWeight: 'bold' }}>不把模拟当真实</Text>
+      </Box>
+      <Box style={{ flex: 1, borderLeft: '3px solid #4A73A8', paddingLeft: 22 }}>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.5 }}>当前价格、成本、渠道是模拟的，全带标记，只做演示，不进任何金额结论。</Text>
+      </Box>
+    </Box>
+    <Box style={{ height: 108, flexDirection: 'row', alignItems: 'center', background: '#F4F4F4', borderRadius: 10, padding: 20 }}>
+      <Box style={{ width: 300 }}>
+        <Text style={{ fontSize: 21, color: '#1A3358', fontWeight: 'bold' }}>不把目标混进预测</Text>
+      </Box>
+      <Box style={{ flex: 1, borderLeft: '3px solid #4A73A8', paddingLeft: 22 }}>
+        <Text style={{ fontSize: 18, color: '#26282E', lineHeight: 1.5 }}>目标、人工改动、机器预测各记各的账，算准确率时不会把目标当成预测。</Text>
+      </Box>
+    </Box>
+  </Box>
+  <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 'auto' }}>
+    <Text style={{ fontSize: 14, color: '#666666' }}>来源：一页纸老板版.md 第三节 ｜ 项目总览.md 范围边界</Text>
+    <Text style={{ fontSize: 14, color: '#666666' }}>07</Text>
+  </Box>
+</Slide>

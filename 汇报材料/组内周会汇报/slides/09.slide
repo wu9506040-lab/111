@@ -1,0 +1,5 @@
+<Slide notes={`周会就汇报到这里。一句话收尾：三个交付物都跑通了，每个都能拿场景讲清楚、拿证据验得住。大家如果有问题，我们可以针对任意一个交付物往下钻，或者看现场演示。谢谢。`} style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column', justifyContent: 'center', alignItems: 'center' }}>
+  <Box style={{ width: 120, height: 3, background: '#234B80', marginBottom: 44 }} />
+  <Text style={{ fontSize: 46, color: '#1A3358', fontWeight: 'bold', textAlign: 'center', lineHeight: 1.4 }}>三个东西都跑通，每个都能验得住</Text>
+  <Text style={{ fontSize: 20, color: '#666666', textAlign: 'center', marginTop: 34 }}>组内周会 · 阶段进展汇报</Text>
+</Slide>

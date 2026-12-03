@@ -8,12 +8,13 @@
 from __future__ import annotations
 
 import re
-import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+from conftest import psql as shared_psql  # noqa: E402
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 MIG_DIR = BACKEND_ROOT / "db" / "migrations"
@@ -48,16 +49,7 @@ def psql(
     stop: bool = True,
     tuples: bool = False,
 ) -> tuple[int, str]:
-    cmd = ["docker", "exec", "-i", CONTAINER, "psql", "-U", user, "-d", db, "-X"]
-    if tuples:
-        cmd += ["-t", "-A"]
-    if stop:
-        cmd += ["-v", "ON_ERROR_STOP=1"]
-    cmd += ["-f", "-"]
-    proc = subprocess.run(
-        cmd, input=sql, text=True, encoding="utf-8", capture_output=True, check=False
-    )
-    return proc.returncode, proc.stdout + proc.stderr
+    return shared_psql(sql, db=db, user=user, stop=stop, tuples=tuples)
 
 
 def psql_file(path: Path, **kwargs) -> tuple[int, str]:

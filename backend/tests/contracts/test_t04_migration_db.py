@@ -7,10 +7,11 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 import pytest
+
+from conftest import psql as shared_psql  # noqa: E402
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = BACKEND_ROOT / "db" / "migrations" / "004_experiment_explanation.sql"
@@ -26,14 +27,7 @@ LOG_ID = "66666666-6666-6666-6666-666666666666"
 
 
 def psql(sql: str, *, db: str = DB, tuples: bool = False) -> tuple[int, str]:
-    cmd = ["docker", "exec", "-i", CONTAINER, "psql", "-U", ADMIN, "-d", db, "-X"]
-    if tuples:
-        cmd += ["-t", "-A"]
-    cmd += ["-v", "ON_ERROR_STOP=1", "-f", "-"]
-    proc = subprocess.run(
-        cmd, input=sql, text=True, encoding="utf-8", capture_output=True, check=False
-    )
-    return proc.returncode, proc.stdout + proc.stderr
+    return shared_psql(sql, db=db, tuples=tuples)
 
 
 def scalar(sql: str) -> str:

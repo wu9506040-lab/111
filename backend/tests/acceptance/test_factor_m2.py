@@ -8,13 +8,14 @@ DB 取证用独立临时库 sft_m2_factor_verify，fixture 结束时 DROP，避�
 from __future__ import annotations
 
 import re
-import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+
+from conftest import psql as shared_psql  # noqa: E402
 
 from backend.app.api.v1.features import get_state, router as features_router
 from backend.app.core.contracts.requests import (
@@ -609,19 +610,10 @@ def psql(
     tuples: bool = False,
     expect_fail: bool = False,
 ) -> tuple[int, str]:
-    cmd = ["docker", "exec", "-i", CONTAINER, "psql", "-U", "postgres", "-d", db, "-X"]
-    if tuples:
-        cmd += ["-t", "-A"]
-    if stop:
-        cmd += ["-v", "ON_ERROR_STOP=1"]
-    cmd += ["-f", "-"]
-    proc = subprocess.run(
-        cmd, input=sql, text=True, encoding="utf-8", capture_output=True, check=False
-    )
-    out = proc.stdout + proc.stderr
+    rc, out = shared_psql(sql, db=db, stop=stop, tuples=tuples)
     if not expect_fail:
-        assert proc.returncode == 0, f"SQL 执行失败：{out}\n{sql[:200]}"
-    return proc.returncode, out
+        assert rc == 0, f"SQL 执行失败：{out}\n{sql[:200]}"
+    return rc, out
 
 
 def run_migrations() -> None:

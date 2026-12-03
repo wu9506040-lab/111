@@ -13,7 +13,6 @@ from __future__ import annotations
 import csv
 import os
 import statistics
-import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,6 +20,8 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from conftest import psql as shared_psql  # noqa: E402
 
 from backend.app.services.pipeline.caliber.api import router as caliber_router
 from backend.app.services.pipeline.caliber.caliber_service import (
@@ -75,16 +76,7 @@ ANSWERS_QTY = {
 def psql(
     sql: str, *, db: str = DB, tuples: bool = False, stop: bool = True
 ) -> tuple[int, str]:
-    cmd = ["docker", "exec", "-i", CONTAINER, "psql", "-U", "postgres", "-d", db, "-X"]
-    if tuples:
-        cmd += ["-t", "-A"]
-    if stop:
-        cmd += ["-v", "ON_ERROR_STOP=1"]
-    cmd += ["-f", "-"]
-    proc = subprocess.run(
-        cmd, input=sql, text=True, encoding="utf-8", capture_output=True, check=False
-    )
-    return proc.returncode, proc.stdout + proc.stderr
+    return shared_psql(sql, db=db, tuples=tuples, stop=stop)
 
 
 def scalar(sql: str) -> str:

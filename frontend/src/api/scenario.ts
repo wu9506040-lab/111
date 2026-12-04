@@ -138,3 +138,97 @@ export async function getWhatifScenario(
   }
   return readEnvelope(envelope, (data) => Array.isArray(data.baseline_curve));
 }
+
+// ---- R1-T03：促销 uplift 与基线分离（POST /v1/whatif/promo-uplift） ----
+// 响应结构只含逐期点差、五要素假设、逐条来源引用与门禁规则；
+// 不存在统计分位字段与金额字段（amount_field_count 为元信息，恒为 0）。
+
+export interface PromoUpliftPoint {
+  horizon: number;
+  baseline_point: number | null;
+  promo_point: number | null;
+  uplift: number | null;
+  evidence_grade: string;
+}
+
+export interface PromoAssumptionData {
+  discount: number;
+  activity_weeks: number[];
+  activity_iso_weeks: string[];
+  activity_type: string;
+  evidence_grade: string;
+  source_ref: string;
+}
+
+export interface AssumptionRefData {
+  ref_id: string;
+  origin_type: string;
+  evidence_grade: string;
+  note: string;
+}
+
+export interface WordingGateRules {
+  banned_patterns: string[];
+  regex: string;
+  case_insensitive: boolean;
+}
+
+export interface PromoCompareData {
+  base_run_ref: string;
+  uplift_points: PromoUpliftPoint[];
+  assumptions: PromoAssumptionData[];
+  references: AssumptionRefData[];
+  render_mode: string;
+  disclaimer: string;
+  plain_text: string;
+  wording_gate: WordingGateRules;
+  amount_field_count: number;
+}
+
+export interface ObservationInput {
+  occurred_at: string;
+  value: number;
+  known_at?: string | null;
+  business_known_at?: string | null;
+  exogenous?: Record<string, number>;
+}
+
+export interface SeriesInput {
+  series_id: string;
+  observations: ObservationInput[];
+  group_id?: string;
+  level?: string;
+}
+
+export interface PromoForecastPayload {
+  as_of: string;
+  horizons: number[];
+  series: SeriesInput[];
+  future_exogenous?: Array<Record<string, number>>;
+  idempotency_key?: string;
+}
+
+const PROMO_UPLIFT_PATH = '/v1/whatif/promo-uplift';
+
+/** 促销并排：同模型无促销基线 + 含促销点，逐期点差与五要素假设。 */
+export async function promoUplift(
+  payload: PromoForecastPayload,
+  tenantId: string,
+): Promise<Envelope<PromoCompareData>> {
+  const response = await fetch(PROMO_UPLIFT_PATH, {
+    method: 'POST',
+    headers: headers(tenantId),
+    body: JSON.stringify(payload),
+  });
+  const envelope = (await response.json().catch(() => null)) as Envelope<PromoCompareData> | null;
+  if (!response.ok) {
+    const detail = envelope?.message || envelope?.code || `HTTP ${response.status}`;
+    throw new Error(`${envelope?.code || '请求失败'}：${detail}`);
+  }
+  return readEnvelope(
+    envelope,
+    (data) => Array.isArray(data.uplift_points)
+      && Array.isArray(data.assumptions)
+      && Array.isArray(data.references),
+  );
+}

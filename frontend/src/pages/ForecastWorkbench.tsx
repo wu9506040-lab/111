@@ -31,6 +31,11 @@ import {
   type StateEvent,
   type Suggestion,
 } from '../components/ai';
+import {
+  ForecastFanChart,
+  type FanObservation,
+  type FanReference,
+} from '../components/forecast';
 
 // 与后端 Pydantic 响应模型一一对应；承重墙字段禁用 any。
 type Verdict = '通过' | '不通过' | '证据不足';
@@ -143,6 +148,11 @@ interface ForecastData {
   degradation_events: { plugin: string; error: string; fallback: string }[];
   verdict: Verdict;
   evidence_grade: string;
+  // 预测图同批字段（后端 T1 契约）；可选以兼容旧 detail 响应。
+  visible_observations?: FanObservation[];
+  references?: FanReference[];
+  min_history_rejected?: boolean;
+  reject_reason?: string;
 }
 
 interface BacktestData {
@@ -480,6 +490,19 @@ export default function ForecastWorkbench() {
           </Section>
 
           <Section title="④ 点预测与概率区间（P10 / P50 / P90 / 覆盖率）">
+            <ForecastFanChart
+              asOf={result.as_of}
+              horizons={result.horizons}
+              points={result.points}
+              intervals={result.intervals}
+              visibleObservations={result.visible_observations ?? []}
+              references={result.references ?? []}
+              minHistoryRejected={result.min_history_rejected ?? false}
+              rejectReason={result.reject_reason ?? ''}
+            />
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+              下方表格是这张图的文字出口，字段一一对应。
+            </Typography>
             <TableContainer>
               <Table size="small">
                 <TableHead>

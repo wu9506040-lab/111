@@ -33,6 +33,47 @@ import type {
   ForecastData,
 } from '../components/explanation';
 import { useForecastContext } from '../store/forecastContext';
+import { useSearchParams } from 'react-router-dom';
+import SourceDetails from '../components/forecast/SourceDetails';
+import type { EnrichedReference, ReferenceTier } from '../components/forecast/referenceTypes';
+
+/** R2-T04 界面验收契约 mock：非真实预测输出，仅用于逐条验界面；真对接留到 T99。 */
+const R2T04_B_REFERENCE: EnrichedReference = {
+  series_id: '新品-家用清洁液',
+  reference_point: 1280,
+  reason:
+    '这个商品自身历史还短，借了同类成熟商品在同一个生命周期阶段的销售走势，再按相似度加权折算，得到一个参考数；不是统计区间，也不作承诺。',
+  upgrade_condition: '攒够 52 周历史 + 400 个样本，升为正式区间。',
+  evidence_grade: 'B档参考',
+  own_credibility: '自身可信度偏低：历史尚未攒够，先按参考值谨慎使用。',
+  source_note: {
+    similar_items: ['成熟品-洗衣液（相似度 0.87）', '成熟品-洗洁精（相似度 0.81）'],
+    similarity_basis: {
+      生命周期阶段: '同处上市爬坡期',
+      品类: '同属家庭清洁',
+      价格带: '同一价格带',
+      属性: '包装规格与渠道一致',
+    },
+    borrowed_interval: ['上市后第 1–4 周', '上市后第 5–8 周'],
+    synthesis_method: '按相似度加权，取同生命周期阶段历史窗口合成缺失周期，取自真实模型输出。',
+    source_grade: '来源等级：相似品借历史（相似度门槛为经验值，按品类可覆盖）',
+  },
+  convergence: {
+    source_mark: '借历史',
+    steps: [
+      { step: 1, borrow_weight: 0.8, own_weight: 0.2 },
+      {
+        step: 2,
+        borrow_weight: 0.6,
+        own_weight: 0.4,
+        threshold_note: '来源从借历史切为自身实证：自身样本达到门槛',
+      },
+      { step: 3, borrow_weight: 0.4, own_weight: 0.6 },
+    ],
+    threshold_note:
+      '自身样本达到门槛，来源从借历史切为自身实证；切换前后两条点标为同一参考值水印，不是销量突变。',
+  },
+};
 
 interface RecentRun {
   run_id: string;
@@ -191,6 +232,10 @@ export default function ModelLab() {
   const [recentLoading, setRecentLoading] = useState(false);
   const [recentError, setRecentError] = useState('');
   const autoLoaded = useRef(false);
+  // URL 即状态：三档来源展示由 query 决定，刷新与分享可复现。
+  const [r2tierParams, setR2tierParams] = useSearchParams();
+  const rawTier = r2tierParams.get('r2tier');
+  const r2tier: ReferenceTier = rawTier === 'A' || rawTier === 'C' ? rawTier : 'B';
 
   const loadRun = useCallback(async (targetRunId: string, targetAsOf: string) => {
     if (!targetRunId.trim() || !targetAsOf.trim()) {
@@ -442,6 +487,39 @@ export default function ModelLab() {
           </Box>
         </Paper>
       )}
+
+      <Paper variant="outlined" sx={{ p: 3 }} data-testid="r2t04-mock-section">
+        <Typography variant="h6" gutterBottom>
+          来源标注与三档文案（界面验收 mock）
+        </Typography>
+        <Typography variant="caption" color="text.secondary">
+          以下数据为界面验收契约 mock，非真实预测输出；后端对接留到集成验收。
+        </Typography>
+        <Stack direction="row" spacing={1} sx={{ my: 2 }}>
+          {(['A', 'B', 'C'] as const).map((item) => (
+            <Button
+              key={item}
+              size="small"
+              variant={r2tier === item ? 'contained' : 'outlined'}
+              onClick={() => {
+                const next = new URLSearchParams(r2tierParams);
+                next.set('r2tier', item);
+                setR2tierParams(next);
+              }}
+              data-testid={`r2tier-switch-${item}`}
+            >
+              {item} 档
+            </Button>
+          ))}
+        </Stack>
+        <SourceDetails
+          tier={r2tier}
+          reference={r2tier === 'B' ? R2T04_B_REFERENCE : null}
+          formal_interval={r2tier === 'A' ? '下月预计 1,180 ~ 1,420 箱（正式区间）' : undefined}
+          min_history_rejected={r2tier === 'C'}
+          import_stage={r2tier === 'B'}
+        />
+      </Paper>
     </Stack>
   );
 }

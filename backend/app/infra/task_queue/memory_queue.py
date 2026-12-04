@@ -81,6 +81,25 @@ class InMemoryTaskQueue:
                 return None
             return max(candidates, key=lambda task: task.created_at)
 
+    def recent(self, kind: str, limit: int) -> tuple[TaskRecord, ...]:
+        """只读：按入队时间倒序取最近 limit 条成功且有结果的任务。
+
+        与 latest 同口径：失败 / 进行中 / 已取消 / 结果为空一律跳过；
+        不修改任何队列状态。limit <= 0 时返回空元组。
+        """
+        if limit <= 0:
+            return ()
+        with self._lock:
+            candidates = [
+                task
+                for task in self._tasks.values()
+                if task.kind == kind
+                and task.status in _SUCCESS_STATUSES
+                and task.result is not None
+            ]
+            candidates.sort(key=lambda task: task.created_at, reverse=True)
+            return tuple(candidates[:limit])
+
     def cancel(self, task_id: str) -> bool:
         """只允许取消 queued 任务，避免打断已开始的事务。"""
         with self._lock:

@@ -1,17 +1,24 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Accordion,
+  AccordionDetails,
+  AccordionSummary,
   Alert,
   Box,
   Button,
   Chip,
   CircularProgress,
+  MenuItem,
   Paper,
   Stack,
   TextField,
   Typography,
 } from '@mui/material';
 import {
+  asArray,
+  asNumber,
   asRecord,
+  asString,
   AttributionToExperiment,
   EvidenceGradeTag,
   Layer1Arithmetic,
@@ -26,9 +33,67 @@ import type {
   ForecastData,
 } from '../components/explanation';
 
+interface RecentRun {
+  run_id: string;
+  created_at: string;
+  series_id: string;
+  as_of: string;
+  verdict: string;
+}
+
 function isEnvelope(value: unknown): value is Envelope<ForecastData> {
   const row = asRecord(value);
   return typeof row.code === 'string' && 'data' in row;
+}
+
+function recentRunOf(value: unknown): RecentRun | null {
+  const row = asRecord(value);
+  const runId = asString(row.run_id);
+  if (!runId) return null;
+  return {
+    run_id: runId,
+    created_at: asString(row.created_at),
+    series_id: asString(row.series_id) || '未知范围',
+    as_of: asString(row.as_of),
+    verdict: asString(row.verdict),
+  };
+}
+
+/** 下拉选项只显示时间与范围，不显示裸 run_id（run_id 只存 value）。 */
+function recentLabel(run: RecentRun): string {
+  const when = run.created_at.replace('T', ' ').slice(0, 19) || '时间未知';
+  return `${when} · ${run.series_id}`;
+}
+
+/** 摘要只从 bundle 真实内容推导；没有明确结论就诚实标注，不编造。 */
+function explanationSummary(bundle: ExplanationBundle): string {
+  const layers: ExplanationLayer[] = bundle.explanation?.layers ?? [];
+  const layer2 = layers.find((layer) => layer.layer === 2);
+  const contributions = asArray(asRecord(layer2?.content).contributions);
+  let top: { feature: string; value: number } | null = null;
+  for (const item of contributions) {
+    const row = asRecord(item);
+    const feature = asString(row.feature);
+    const value = asNumber(row.value);
+    if (feature && value !== null && (top === null || Math.abs(value) > Math.abs(top.value))) {
+      top = { feature, value };
+    }
+  }
+  if (top) {
+    return `本次解释的主要模型归因是「${top.feature}」（模型归因，观察性估计，非因果）。`;
+  }
+  const layer3 = layers.find((layer) => layer.layer === 3);
+  const cards = asArray(asRecord(layer3?.content).cards);
+  const primary = asString(asRecord(cards[0]).primary);
+  if (primary) {
+    return `本次解释的主要线索是「${primary}」（观察性归因，非因果）。`;
+  }
+  const layer1 = layers.find((layer) => layer.layer === 1);
+  const identityError = asNumber(asRecord(layer1?.content).identity_error);
+  if (identityError !== null) {
+    return `算术分解恒等式误差为 ${identityError}；证据不足以给出单一主因。`;
+  }
+  return '证据不足以给出单一主因；下方四层明细仅展示本次可得的证据。';
 }
 
 const COUNTERFACTUAL_FALLBACK = {
@@ -109,15 +174,26 @@ function fallbackExplanation(data: ForecastData): ExplanationBundle {
 }
 
 export default function ModelLab() {
-  const [runId, setRunId] = useState('');
-  const [asOf, setAsOf] = useState(''); // 必填且无默认值（W1）
+  const [initialParams] = useState(() => new URLSearchParams(window.location.search));
+  const urlRunId = initialParams.get('run_id') ?? '';
+  const urlAsOf = initialParams.get('as_of') ?? '';
+  // 列表接口的必填查询参数：仅满足接口契约，不参与数据过滤、不预填到用户输入框。
+  const [recentQueryAsOf] = useState(() => urlAsOf || new Date().toISOString());
+
+  const [runId, setRunId] = useState(urlRunId);
+  const [asOf, setAsOf] = useState(urlAsOf); // 高级手填入口必填，无默认值
   const [data, setData] = useState<ForecastData | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showExperimentGuide, setShowExperimentGuide] = useState(false);
+  const [recentRuns, setRecentRuns] = useState<RecentRun[]>([]);
+  const [selectedRunId, setSelectedRunId] = useState('');
+  const [recentLoading, setRecentLoading] = useState(false);
+  const [recentError, setRecentError] = useState('');
+  const autoLoaded = useRef(false);
 
-  const load = useCallback(async () => {
-    if (!runId.trim() || !asOf.trim()) {
+  const loadRun = useCallback(async (targetRunId: string, targetAsOf: string) => {
+    if (!targetRunId.trim() || !targetAsOf.trim()) {
       setError('run_id 与 as_of 必填；as_of 无默认值，请手动输入 ISO 8601 UTC 时间');
       return;
     }
@@ -125,7 +201,7 @@ export default function ModelLab() {
     setError('');
     try {
       const response = await fetch(
-        `/v1/forecast/${encodeURIComponent(runId)}/detail?as_of=${encodeURIComponent(asOf)}`
+        `/v1/forecast/${encodeURIComponent(targetRunId)}/detail?as_of=${encodeURIComponent(targetAsOf)}`
       );
       const json: unknown = await response.json();
       if (!isEnvelope(json)) {
@@ -141,10 +217,65 @@ export default function ModelLab() {
     } finally {
       setLoading(false);
     }
-  }, [runId, asOf]);
+  }, []);
 
-  const bundle = data === null ? null : (data.explanation ?? fallbackExplanation(data));
+  // ① URL 深链：预测页「查看解释」带 run_id + as_of 过来，自动加载、不手填 ID。
+  useEffect(() => {
+    if (autoLoaded.current || !urlRunId || !urlAsOf) return;
+    autoLoaded.current = true;
+    void loadRun(urlRunId, urlAsOf);
+  }, [loadRun, urlAsOf, urlRunId]);
+
+  // ② 最近预测下拉：只读列表，选中后自动带出 as_of 并加载。
+  useEffect(() => {
+    let cancelled = false;
+    async function loadRecent() {
+      setRecentLoading(true);
+      setRecentError('');
+      try {
+        const response = await fetch(
+          `/v1/forecast/recent?as_of=${encodeURIComponent(recentQueryAsOf)}&limit=10`
+        );
+        const json: unknown = await response.json();
+        if (!isEnvelope(json)) {
+          throw new Error('响应不符合 {code,data,message} 统一格式');
+        }
+        if (json.code !== 'OK') {
+          throw new Error(json.message || json.code);
+        }
+        const rows = asArray(asRecord(json.data).runs)
+          .map(recentRunOf)
+          .filter((row): row is RecentRun => row !== null);
+        if (!cancelled) setRecentRuns(rows);
+      } catch (caught) {
+        if (!cancelled) {
+          setRecentError(caught instanceof Error ? caught.message : '最近预测加载失败');
+        }
+      } finally {
+        if (!cancelled) setRecentLoading(false);
+      }
+    }
+    void loadRecent();
+    return () => {
+      cancelled = true;
+    };
+  }, [recentQueryAsOf]);
+
+  const bundle = useMemo(
+    () => (data === null ? null : (data.explanation ?? fallbackExplanation(data))),
+    [data]
+  );
   const layers = bundle?.explanation.layers ?? [];
+  const summary = useMemo(() => (bundle === null ? '' : explanationSummary(bundle)), [bundle]);
+
+  function selectRun(runIdFromList: string) {
+    setSelectedRunId(runIdFromList);
+    const row = recentRuns.find((item) => item.run_id === runIdFromList);
+    if (!row) return;
+    setRunId(row.run_id);
+    setAsOf(row.as_of); // as_of 自动带出，不让用户再填
+    void loadRun(row.run_id, row.as_of);
+  }
 
   return (
     <Stack spacing={3}>
@@ -152,28 +283,75 @@ export default function ModelLab() {
         <Typography variant="h5" gutterBottom>
           模型实验室 · 解释区
         </Typography>
-        <Typography variant="body2" color="text.secondary" gutterBottom>
-          解释绑定同一个 forecast_run，随预测结果展示；不独立导航、不算 ROI、不出净损益排名。
+        <Typography variant="body2" color="text.secondary">
+          解释绑定同一个预测 run。选择一次预测即可查看四层解释，无需手填任何 ID。
         </Typography>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ mt: 2 }}>
+
+        <Box sx={{ mt: 2 }}>
           <TextField
-            label="forecast_run ID"
-            value={runId}
-            onChange={(event) => setRunId(event.target.value)}
-            placeholder="例如 8f14e45f..."
+            select
             fullWidth
-          />
-          <TextField
-            label="as_of（必填，无默认值）"
-            value={asOf}
-            onChange={(event) => setAsOf(event.target.value)}
-            placeholder="2026-12-01T00:00:00Z"
-            fullWidth
-          />
-          <Button variant="contained" onClick={() => void load()} disabled={loading}>
-            {loading ? <CircularProgress size={20} /> : '加载解释'}
-          </Button>
-        </Stack>
+            size="small"
+            label="最近预测（时间 · 商品/范围）"
+            value={selectedRunId}
+            disabled={recentLoading || recentRuns.length === 0}
+            onChange={(event) => selectRun(event.target.value)}
+            helperText={
+              recentLoading
+                ? '正在读取最近预测…'
+                : recentRuns.length === 0
+                  ? '暂无可展示的预测记录，请先到预测工作台跑一次预测'
+                  : '选择后自动带出知识时间并加载解释'
+            }
+          >
+            {recentRuns.map((row) => (
+              <MenuItem key={row.run_id} value={row.run_id}>
+                {recentLabel(row)}
+              </MenuItem>
+            ))}
+          </TextField>
+          {recentError && (
+            <Alert severity="warning" sx={{ mt: 1 }}>
+              最近预测列表读取失败：{recentError}
+            </Alert>
+          )}
+        </Box>
+
+        {/* ③ 高级入口：手填 ID 保留，但默认折叠，不占首屏。 */}
+        <Accordion
+          disableGutters
+          elevation={0}
+          sx={{ mt: 2, border: '1px solid', borderColor: 'divider' }}
+        >
+          <AccordionSummary expandIcon={<span aria-hidden="true">▾</span>}>
+            <Typography variant="body2">高级手动输入（run_id + as_of）</Typography>
+          </AccordionSummary>
+          <AccordionDetails>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+              <TextField
+                label="forecast_run ID"
+                value={runId}
+                onChange={(event) => setRunId(event.target.value)}
+                placeholder="例如 8f14e45f..."
+                fullWidth
+              />
+              <TextField
+                label="as_of（必填，无默认值）"
+                value={asOf}
+                onChange={(event) => setAsOf(event.target.value)}
+                placeholder="2026-12-01T00:00:00Z"
+                fullWidth
+              />
+              <Button
+                variant="contained"
+                onClick={() => void loadRun(runId, asOf)}
+                disabled={loading}
+              >
+                {loading ? <CircularProgress size={20} /> : '加载解释'}
+              </Button>
+            </Stack>
+          </AccordionDetails>
+        </Accordion>
         {error && (
           <Alert severity="error" sx={{ mt: 2 }}>
             {error}
@@ -183,6 +361,15 @@ export default function ModelLab() {
 
       {bundle !== null && (
         <Paper variant="outlined" sx={{ p: 3 }}>
+          <Typography variant="h6" gutterBottom>
+            解释摘要
+          </Typography>
+          <Alert
+            severity={summary.startsWith('证据不足') ? 'warning' : 'info'}
+            sx={{ mb: 2 }}
+          >
+            {summary}
+          </Alert>
           <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ mb: 2 }}>
             <Chip size="small" label={`run_id：${bundle.run_id}`} />
             <Chip size="small" label={`as_of：${bundle.as_of}`} />
@@ -195,34 +382,54 @@ export default function ModelLab() {
             />
             <EvidenceGradeTag grade={data?.evidence_grade ?? bundle.evidence_grade} />
           </Stack>
-          <Stack spacing={2}>
-            {layers.map((layer) => {
-              if (layer.layer === 1) {
-                return (
-                  <Layer1Arithmetic
-                    key={layer.layer}
-                    content={asRecord(layer.content)}
-                    evidenceLevel={layer.evidence_level}
-                  />
-                );
-              }
-              if (layer.layer === 2) {
-                return <Layer2Contribution key={layer.layer} content={asRecord(layer.content)} />;
-              }
-              if (layer.layer === 3) {
-                return <Layer3EventCard key={layer.layer} content={asRecord(layer.content)} />;
-              }
-              if (layer.layer === 4) {
-                return <Layer4Counterfactual key={layer.layer} content={asRecord(layer.content)} />;
-              }
-              return null;
-            })}
-            <AttributionToExperiment
-              runId={bundle.run_id}
-              expanded={showExperimentGuide}
-              onToggle={() => setShowExperimentGuide((value) => !value)}
-            />
-          </Stack>
+          <Accordion
+            defaultExpanded
+            disableGutters
+            elevation={0}
+            sx={{ border: '1px solid', borderColor: 'divider' }}
+          >
+            <AccordionSummary expandIcon={<span aria-hidden="true">▾</span>}>
+              <Typography variant="body2">
+                四层明细（算术分解 / 模型归因 / 事件归因 / 反事实）
+              </Typography>
+            </AccordionSummary>
+            <AccordionDetails>
+              <Stack spacing={2}>
+                {layers.map((layer) => {
+                  if (layer.layer === 1) {
+                    return (
+                      <Layer1Arithmetic
+                        key={layer.layer}
+                        content={asRecord(layer.content)}
+                        evidenceLevel={layer.evidence_level}
+                      />
+                    );
+                  }
+                  if (layer.layer === 2) {
+                    return (
+                      <Layer2Contribution key={layer.layer} content={asRecord(layer.content)} />
+                    );
+                  }
+                  if (layer.layer === 3) {
+                    return (
+                      <Layer3EventCard key={layer.layer} content={asRecord(layer.content)} />
+                    );
+                  }
+                  if (layer.layer === 4) {
+                    return (
+                      <Layer4Counterfactual key={layer.layer} content={asRecord(layer.content)} />
+                    );
+                  }
+                  return null;
+                })}
+                <AttributionToExperiment
+                  runId={bundle.run_id}
+                  expanded={showExperimentGuide}
+                  onToggle={() => setShowExperimentGuide((value) => !value)}
+                />
+              </Stack>
+            </AccordionDetails>
+          </Accordion>
           <Box sx={{ mt: 2 }}>
             <Typography variant="caption" color="text.secondary">
               四层解释随预测一次返回；快照 {bundle.snapshot_id} · 模型 {bundle.model_version} ·

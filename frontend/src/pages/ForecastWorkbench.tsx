@@ -354,6 +354,8 @@ export default function ForecastWorkbench() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<ForecastData | null>(null);
+  // 任务 ID（POST /runs 返回）与结果里的业务 run_id 不同；详情/解释接口只认任务 ID。
+  const [taskRunId, setTaskRunId] = useState('');
   const [backtestResult, setBacktestResult] = useState<BacktestData | null>(null);
 
   const [tab, setTab] = useState(0);
@@ -422,6 +424,7 @@ export default function ForecastWorkbench() {
         await new Promise((resolve) => setTimeout(resolve, 300));
         data = await fetchDetail<ForecastData>(`/v1/forecast/${runId}/detail`, asOfIso);
       }
+      setTaskRunId(runId);
       setResult(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : '请求失败');
@@ -572,7 +575,7 @@ export default function ForecastWorkbench() {
                     variant="contained"
                     onClick={() =>
                       navigate(
-                        `/model-lab?run_id=${encodeURIComponent(result.run_id)}&as_of=${encodeURIComponent(result.as_of)}`,
+                        `/model-lab?run_id=${encodeURIComponent(taskRunId)}&as_of=${encodeURIComponent(result.as_of)}`,
                       )
                     }
                   >

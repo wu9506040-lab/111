@@ -19,7 +19,7 @@ from backend.app.core.contracts.requests import (
     LEAK_GUARD_VIOLATION,
     ContractViolation,
 )
-from backend.app.infra.task_queue import get_task_queue
+from backend.app.infra.task_queue import TaskRecord, get_task_queue
 from backend.app.services.explanation_service import ExplanationService
 from backend.app.workers.forecast_worker import drain_pending
 
@@ -252,6 +252,91 @@ def get_backtest(
 def create_run(request: ForecastRunRequest) -> dict[str, object]:
     """生成预测：异步任务，返回 run_id；as_of 由请求体强校验。"""
     return _enqueue("forecast.run", request, "")
+
+
+def _recent_row(task: TaskRecord) -> dict[str, object]:
+    """从成功任务结果里取展示字段；取不到就诚实留空 / 标未知范围，不编造。"""
+    result = task.result
+    data: dict[str, object] = {}
+    if isinstance(result, dict):
+        raw_data = result.get("data")
+        if isinstance(raw_data, dict):
+            data = raw_data
+
+    def first_field(rows_key: str, field: str) -> str:
+        rows = data.get(rows_key)
+        if isinstance(rows, (list, tuple)) and rows:
+            first = rows[0]
+            if isinstance(first, dict):
+                value = first.get(field)
+                if isinstance(value, str) and value:
+                    return value
+        return ""
+
+    series_id = (
+        first_field("shap_inputs", "series_id")
+        or first_field("points", "series_id")
+        or first_field("visible_observations", "series_id")
+        or first_field("references", "series_id")
+    )
+    if not series_id:
+        rows = task.payload.get("series")
+        if isinstance(rows, (list, tuple)) and rows:
+            first = rows[0]
+            if isinstance(first, dict):
+                value = first.get("series_id")
+                if isinstance(value, str) and value:
+                    series_id = value
+
+    raw_as_of = data.get("as_of")
+    as_of = raw_as_of if isinstance(raw_as_of, str) and raw_as_of else ""
+    if not as_of:
+        payload_as_of = task.payload.get("as_of")
+        if isinstance(payload_as_of, datetime):
+            as_of = payload_as_of.isoformat()
+        elif isinstance(payload_as_of, str):
+            as_of = payload_as_of
+
+    raw_verdict = data.get("verdict")
+    verdict = raw_verdict if isinstance(raw_verdict, str) else ""
+
+    return {
+        "run_id": task.task_id,
+        "created_at": task.created_at.isoformat(),
+        "series_id": series_id or "未知范围",
+        "as_of": as_of,
+        "verdict": verdict,
+    }
+
+
+class RecentQuery(BaseModel):
+    """最近预测的查询参数：as_of 必填无默认，limit 限定 1–50。
+
+    不继承 AsOfQuery 的 strict=True：查询串里的 limit 是字符串，需 Pydantic 正常强转。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    as_of: str = Field(..., min_length=1)
+    limit: int = Field(default=10, ge=1, le=50)
+
+    @field_validator("as_of")
+    @classmethod
+    def _validate_as_of(cls, value: str) -> str:
+        _parse_aware(value, "as_of")
+        return value
+
+
+@router.get("/v1/forecast/recent", response_model=None)
+def get_recent(query: Annotated[RecentQuery, Query()]) -> dict[str, object]:
+    """模型实验室「最近预测」下拉：只读列表，调用方不需要知道 run_id。
+
+    as_of 必填强校验但不按它过滤；空队列返回 OK + 空数组，不报错、不造假记录。
+    """
+    queue = get_task_queue()
+    drain_pending()  # 与 latest / detail 一致：刚提交的预测也能立刻出现在列表里
+    runs = [_recent_row(task) for task in queue.recent("forecast.run", query.limit)]
+    return wrap("OK", {"runs": runs, "total": len(runs)}, "")
 
 
 @router.get("/v1/forecast/latest", response_model=None)

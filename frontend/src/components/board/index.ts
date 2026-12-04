@@ -7,7 +7,14 @@ import BoardExplanationDrawer from './BoardExplanationDrawer';
 
 export { BoardRangeChart, BoardExplanationDrawer };
 
-export type ExplainKind = 'number' | 'range' | 'anomaly' | 'explain' | 'value';
+export type ExplainKind =
+  | 'number'
+  | 'compare'
+  | 'risk'
+  | 'range'
+  | 'anomaly'
+  | 'explain'
+  | 'value';
 
 export interface BoardHistoryPoint {
   at: string;
@@ -32,11 +39,20 @@ export interface BoardAnomaly {
 
 export interface BoardData {
   headline: string;
+  // 总量：当前预测范围 h=4 的 P50；算不出时为 null，不留数字位。
   mainValue: number | null;
   low: number | null;
   high: number | null;
   coverageText: string;
   unit: string;
+  scopeText: string;
+  // 与上期对比：无历史基准时 comparePct 为 null，文案明说"无可比基准"。
+  compareText: string;
+  comparePct: number | null;
+  baselineDate: string;
+  // 风险清单：按预测对象去重，不编造 SKU 数量。
+  riskCount: number;
+  riskItems: BoardAnomaly[];
   history: BoardHistoryPoint[];
   points: BoardForecastPoint[];
   anomalies: BoardAnomaly[];
@@ -46,14 +62,36 @@ export interface BoardData {
   asOfLabel: string;
   baseText: string;
   isPreview: boolean;
+  simulated: boolean;
 }
 
 interface RawDetail {
   as_of?: string;
-  points?: Array<{ horizon: number; point: number | null; p10: number | null; p50: number | null; p90: number | null }>;
-  intervals?: Array<{ horizon: number; coverage: number | null; verdict?: string; reason?: string }>;
-  visible_observations?: Array<{ occurred_at: string; value: number }>;
-  profiles?: Array<{ verdict?: string }>;
+  unit?: string;
+  evidence_grade?: string;
+  points?: Array<{
+    series_id?: string;
+    horizon: number;
+    point: number | null;
+    p10: number | null;
+    p50: number | null;
+    p90: number | null;
+  }>;
+  intervals?: Array<{
+    series_id?: string;
+    horizon: number;
+    coverage: number | null;
+    verdict?: string;
+    reason?: string;
+  }>;
+  visible_observations?: Array<{ occurred_at: string; value: number; series_id?: string }>;
+  references?: Array<{
+    series_id?: string;
+    horizon: number;
+    reference_point: number | null;
+    reason?: string;
+  }>;
+  profiles?: Array<{ series_id?: string; verdict?: string }>;
   degradation_events?: unknown[];
   min_history_rejected?: boolean;
   reject_reason?: string;
@@ -90,18 +128,37 @@ export function buildBoardData(raw: unknown): BoardData {
   const points = Array.isArray(data.points) ? data.points : [];
   const intervals = Array.isArray(data.intervals) ? data.intervals : [];
   const observations = Array.isArray(data.visible_observations) ? data.visible_observations : [];
+  const references = Array.isArray(data.references) ? data.references : [];
+  const profiles = Array.isArray(data.profiles) ? data.profiles : [];
   const label = labelDate(data.as_of);
+  const unit = typeof data.unit === 'string' && data.unit.trim() ? data.unit : '件';
+  const simulated = data.evidence_grade === '模拟' || data.evidence_grade === '人工假设';
+
+  // 当前预测是单序列：总量只代表本次所选范围，不冒充全公司汇总。
+  const seriesId =
+    points.find((item) => item.series_id)?.series_id
+    ?? observations.find((item) => item.series_id)?.series_id
+    ?? '';
+  const scopeText = seriesId
+    ? `当前预测范围：${seriesId}`
+    : '当前预测范围：本次所选预测对象';
 
   const chosen = points.find((item) => item.horizon === 4 && item.point !== null)
     ?? points.find((item) => item.point !== null)
     ?? points[points.length - 1];
   const interval = intervals.find((item) => item.horizon === chosen?.horizon);
-  const mainValue = chosen?.point ?? null;
+  const rawPoint = chosen?.point ?? null;
+  // 证据不足（整体拒绝或点值为空）时不留数字位。
+  const rejected = data.min_history_rejected === true || rawPoint === null;
+  const mainValue = rejected ? null : (chosen?.p50 ?? rawPoint);
   const low = chosen?.p10 ?? null;
   const high = chosen?.p90 ?? null;
   const coverage = interval?.coverage ?? null;
-  const rejected = data.min_history_rejected === true;
-  const rejectReason = data.reject_reason || '历史记录太短，系统算不出。';
+  const rejectReason = data.min_history_rejected
+    ? data.reject_reason || '历史记录太短，系统算不出。'
+    : rawPoint === null
+      ? '证据不足，系统算不出，不留数字位。'
+      : data.reject_reason || '';
 
   const coverageText = coverage === null
     ? '样本不足，把握程度算不出'
@@ -109,10 +166,44 @@ export function buildBoardData(raw: unknown): BoardData {
       ? '覆盖率达标'
       : '覆盖率偏低，请谨慎参考';
   const headline = rejected
-    ? '这个数暂时算不出——历史记录太少。'
-    : mainValue === null
-      ? '这个数暂时算不出——证据还不够。'
-      : `下月预计约 ${round(mainValue)} 件；九成把握落在 ${round(low)}–${round(high)}；${coverageText}。`;
+    ? '当前范围的总量算不出——证据不够。'
+    : `当前范围下月预计约 ${round(mainValue)} ${unit}；${coverageText}。`;
+
+  // 对比基准：同一预测对象最近一条可见历史观测，拿不到就明说无可比基准。
+  const baseline = observations
+    .filter((item) => !seriesId || item.series_id === seriesId)
+    .filter((item) => typeof item.value === 'number' && Number.isFinite(item.value))
+    .sort((a, b) => String(a.occurred_at).localeCompare(String(b.occurred_at)))
+    .pop() ?? null;
+  const baselineDate = baseline ? labelDate(baseline.occurred_at) : '';
+  const comparePct = baseline && baseline.value !== 0 && mainValue !== null
+    ? ((mainValue - baseline.value) / Math.abs(baseline.value)) * 100
+    : null;
+  const compareText = comparePct === null
+    ? '无可比基准'
+    : `${comparePct >= 0 ? '比上期增加' : '比上期减少'} ${Math.abs(comparePct).toFixed(1)}%`;
+
+  // 风险按预测对象去重：区间判定为证据不足，或存在参考值的对象。
+  const riskIds = new Set<string>();
+  intervals
+    .filter((item) => item.verdict === '证据不足' && item.series_id)
+    .forEach((item) => riskIds.add(item.series_id as string));
+  profiles
+    .filter((item) => item.verdict === '证据不足' && item.series_id)
+    .forEach((item) => riskIds.add(item.series_id as string));
+  references
+    .filter((item) => item.series_id)
+    .forEach((item) => riskIds.add(item.series_id as string));
+  const riskItems: BoardAnomaly[] = Array.from(riskIds).map((id) => {
+    const ref = references.find((item) => item.series_id === id);
+    return {
+      id: `risk-${id}`,
+      text: `${id}：${ref ? '只有参考值，证据不足' : '证据不足，算不出'}`,
+      detail: ref?.reason || '这个对象的历史记录不够，系统不给确定数字，只保留参考信息。',
+      action: '先补充历史记录，再重新预测',
+    };
+  });
+  const riskCount = riskItems.length;
 
   const history = observations
     .filter((item) => typeof item?.value === 'number' && Number.isFinite(item.value))
@@ -128,7 +219,7 @@ export function buildBoardData(raw: unknown): BoardData {
   }));
 
   const anomalies: BoardAnomaly[] = [];
-  if ((data.profiles ?? []).some((item) => item.verdict === '证据不足')) {
+  if (profiles.some((item) => item.verdict === '证据不足')) {
     anomalies.push({
       id: 'short-history',
       text: '部分商品历史太短，算不出',
@@ -159,7 +250,13 @@ export function buildBoardData(raw: unknown): BoardData {
     low,
     high,
     coverageText,
-    unit: '件',
+    unit,
+    scopeText,
+    compareText,
+    comparePct,
+    baselineDate,
+    riskCount,
+    riskItems,
     history,
     points: mappedPoints,
     anomalies: anomalies.slice(0, 3),
@@ -169,18 +266,32 @@ export function buildBoardData(raw: unknown): BoardData {
     asOfLabel: label,
     baseText: coverage === null ? '样本不足，把握程度算不出' : `${Math.round(coverage * 100)} 成把握`,
     isPreview: false,
+    simulated,
   };
 }
 
 function previewData(kind: 'a' | 'c'): BoardData {
   const label = '2026年12月2日';
   const base: BoardData = {
-    headline: '下月预计约 105 件；九成把握落在 86–125；覆盖率达标。',
+    headline: '当前范围下月预计约 105 件；覆盖率达标。',
     mainValue: 105.36,
     low: 86.47,
     high: 124.67,
     coverageText: '覆盖率达标',
     unit: '件',
+    scopeText: '当前预测范围：PREVIEW-SKU（自检示例）',
+    compareText: '比上期增加 5.4%',
+    comparePct: 5.4,
+    baselineDate: '2026年11月24日',
+    riskCount: 1,
+    riskItems: [
+      {
+        id: 'risk-PREVIEW-RISK',
+        text: 'PREVIEW-RISK：证据不足，算不出',
+        detail: '这是自检示例：历史记录不够，系统不给确定数字，只标出来提醒。',
+        action: '先补充历史记录，再重新预测',
+      },
+    ],
     history: Array.from({ length: 24 }, (_, index) => ({
       at: `2026-11-${String(index + 1).padStart(2, '0')}`,
       value: 100 + Math.sin(index / 2.2) * 6 + (index % 5),
@@ -207,15 +318,28 @@ function previewData(kind: 'a' | 'c'): BoardData {
     asOfLabel: label,
     baseText: '八成把握',
     isPreview: true,
+    simulated: false,
   };
   if (kind === 'c') {
     return {
       ...base,
-      headline: '这个数暂时算不出——历史记录太少。',
+      headline: '当前范围的总量算不出——证据不够。',
       mainValue: null,
       low: null,
       high: null,
       coverageText: '算不出',
+      compareText: '无可比基准',
+      comparePct: null,
+      baselineDate: '',
+      riskCount: 1,
+      riskItems: [
+        {
+          id: 'risk-PREVIEW-SHORT',
+          text: 'PREVIEW-SKU：历史太短，算不出',
+          detail: '历史仅 3 周，不足 1 个月最低门槛（4 周），请补充历史数据后重试。',
+          action: '补充历史记录后重新预测',
+        },
+      ],
       history: [],
       points: [],
       anomalies: [],
@@ -302,6 +426,43 @@ export function buildDrawerContent(
   data: BoardData,
   anomaly?: BoardAnomaly,
 ): DrawerContent {
+  if (kind === 'compare') {
+    return {
+      title: '和上期比，怎么看',
+      lines: [
+        data.comparePct === null
+          ? '这次没有可比的历史基准，所以不显示变化比例，也不填 0。'
+          : `这次预计 ${round(data.mainValue)} ${data.unit}，比基准${data.comparePct >= 0 ? '高' : '低'} ${Math.abs(data.comparePct).toFixed(1)}%。`,
+        data.baselineDate
+          ? `基准是 ${data.baselineDate} 的最近一条历史记录，只作参照，不代表同一口径。`
+          : '没有可用的历史记录作基准，系统明说无可比基准。',
+        '预测是参考，不是承诺；实际结果会随需求和供应变化。',
+      ],
+    };
+  }
+  if (kind === 'risk') {
+    if (anomaly) {
+      return {
+        title: '这条风险是什么意思',
+        lines: [anomaly.detail, '建议：' + anomaly.action + '。'],
+        action: anomaly.action,
+      };
+    }
+    const rows: [string, string][] = data.riskItems.map((item) => [
+      item.id.replace(/^risk-/, ''),
+      item.text,
+    ]);
+    return {
+      title: '哪些对象需要留意',
+      lines: [
+        data.riskCount === 0
+          ? '当前预测范围内没有发现证据不足的对象。'
+          : `当前预测范围有 ${data.riskCount} 个对象证据不足，下面逐条列出。`,
+        '证据不足表示历史记录不够，系统不硬给数字，避免误导。',
+      ],
+      table: rows.length ? { head: ['对象', '说明'], rows } : undefined,
+    };
+  }
   if (data.rejected) {
     return {
       title: '为什么算不出',

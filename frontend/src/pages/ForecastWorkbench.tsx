@@ -41,6 +41,20 @@ import {
   type FanObservation,
   type FanReference,
 } from '../components/forecast';
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  adjustDemandSensing,
+  type DemandSenseData,
+  type SenseSignalInput,
+} from '../api/forecast';
 
 // 与后端 Pydantic 响应模型一一对应；承重墙字段禁用 any。
 type Verdict = '通过' | '不通过' | '证据不足';
@@ -294,6 +308,8 @@ function skuLabel(option: SkuOption): string {
 }
 
 const DAY_MS = 86_400_000;
+// 演示节奏：每 3 天释放一批早期销售信号供滚动修正（真实接入后由每日定时任务驱动）。
+const SENSE_WINDOW_DAYS = 3;
 
 /**
  * 临时演示输入：全部为模拟字段，将来整体替换真实企业数据。
@@ -318,6 +334,30 @@ function demoSeries(days: number, asOfIso: string, seriesId: string) {
     group_id: 'G1',
     level: 'base',
   };
+}
+
+/**
+ * F-T03 演示早期销售信号：延续 demoSeries 的确定性公式，生成 as_of 之后
+ * SENSE_WINDOW_DAYS 天的销售观测，这些值在修正时点才可知。
+ * 真实接入后改由 POS / 早期销售数据源提供，接口不变；不硬编码修正结果。
+ */
+function earlySignalsForSensing(asOfIso: string, days: number): {
+  signals: SenseSignalInput[];
+  senseAsOf: string;
+  originDate: string;
+} {
+  const end = Date.parse(asOfIso);
+  const senseAsOf = new Date(end + SENSE_WINDOW_DAYS * DAY_MS).toISOString();
+  const signals: SenseSignalInput[] = [];
+  for (let offset = 1; offset <= SENSE_WINDOW_DAYS; offset += 1) {
+    const index = days - 1 + offset;
+    signals.push({
+      occurred_at: new Date(end + offset * DAY_MS).toISOString(),
+      value: 10 + (index % 7) + 2 * (Math.floor(index / 7) % 4),
+      known_at: senseAsOf,
+    });
+  }
+  return { signals, senseAsOf, originDate: asOfIso.slice(0, 10) };
 }
 
 function toIso(date: string): string {
@@ -375,6 +415,9 @@ export default function ForecastWorkbench() {
   // 任务 ID（POST /runs 返回）与结果里的业务 run_id 不同；详情/解释接口只认任务 ID。
   const [taskRunId, setTaskRunId] = useState(ctxRunId);
   const [backtestResult, setBacktestResult] = useState<BacktestData | null>(null);
+  // F-T03 滚动需求感知：预测生成后自动修正，不手填参数；无新观测时如实标注。
+  const [senseData, setSenseData] = useState<DemandSenseData | null>(null);
+  const [senseError, setSenseError] = useState('');
 
   const [tab, setTab] = useState(0);
   const [eventAsOf, setEventAsOf] = useState('');
@@ -423,6 +466,43 @@ export default function ForecastWorkbench() {
     return envelope.data.run_id;
   }
 
+  // 预测生成后自动用早期销售信号修正；无新观测时后端返回证据不足，如实呈现。
+  async function runSensing(
+    data: ForecastData,
+    boundaryIso: string,
+    sku: string,
+    runId: string,
+  ): Promise<void> {
+    setSenseData(null);
+    setSenseError('');
+    try {
+      const { signals, senseAsOf, originDate } = earlySignalsForSensing(boundaryIso, days);
+      const envelope = await adjustDemandSensing({
+        forecast_run_ref: runId,
+        origin_date: originDate,
+        as_of: senseAsOf,
+        sku_id: sku,
+        signal_source: '模拟信号',
+        // A 档取正式点预测；B 档取后端同批真实参考值（point=null 时不造数）。
+        before_curve: data.points
+          .filter((point) => point.series_id === sku)
+          .map((point) => ({
+            horizon: point.horizon,
+            point:
+              point.point ??
+              data.references?.find(
+                (ref) => ref.series_id === sku && ref.horizon === point.horizon,
+              )?.reference_point ??
+              null,
+          })),
+        signals,
+      });
+      setSenseData(envelope.data);
+    } catch (err) {
+      setSenseError(err instanceof Error ? err.message : '需求感知请求失败');
+    }
+  }
+
   // 深链 / 刷新复现：URL 带 run_id + as_of 时自动恢复本次结果，不手填、不重跑。
   useEffect(() => {
     if (!ctxRunId || !ctxAsOf) return;
@@ -432,6 +512,7 @@ export default function ForecastWorkbench() {
         if (alive) {
           setTaskRunId(ctxRunId);
           setResult(data);
+          void runSensing(data, ctxAsOf, ctxSku || seriesId, ctxRunId);
         }
       })
       .catch(() => {
@@ -454,6 +535,7 @@ export default function ForecastWorkbench() {
       }
       setTaskRunId(runId);
       setResult(data);
+      void runSensing(data, asOfIso, seriesId, runId);
       // 刷新 / 分享可复现：新 run_id 立刻写回 URL，不靠人肉搬 ID。
       syncContext({ run_id: runId, as_of: asOfIso, sku: seriesId });
     } catch (err) {
@@ -481,6 +563,16 @@ export default function ForecastWorkbench() {
 
   const intervalByHorizon = new Map<number, Interval>();
   result?.intervals.forEach((item) => intervalByHorizon.set(item.horizon, item));
+
+  // F-T03 修正前后小图数据：两条线都直接来自后端契约，前端不补算、不造数。
+  const senseRows = (senseData?.after_curve ?? []).map((after) => {
+    const before = senseData?.before_curve.find((point) => point.horizon === after.horizon);
+    return {
+      label: `第${after.horizon}周`,
+      before: before?.point ?? null,
+      after: after.point,
+    };
+  });
 
   return (
     <Stack spacing={2}>
@@ -665,6 +757,82 @@ export default function ForecastWorkbench() {
                   minHistoryRejected={result.min_history_rejected ?? false}
                   rejectReason={result.reject_reason ?? ''}
                 />
+
+                {/* F-T03 滚动需求感知：状态灯 + 修正前后辅助小图，不铺满主屏。 */}
+                <Box sx={{ mt: 2, p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
+                  <Stack direction="row" spacing={1} alignItems="center" useFlexGap flexWrap="wrap">
+                    <Chip
+                      size="small"
+                      color={
+                        senseData?.verdict === '通过'
+                          ? 'success'
+                          : senseData
+                            ? 'warning'
+                            : 'default'
+                      }
+                      label={
+                        senseData
+                          ? senseData.verdict === '通过'
+                            ? '每日更新 · 已修正'
+                            : '每日更新 · 今日无新观测'
+                          : '每日更新 · 待运行'
+                      }
+                    />
+                    <Typography variant="caption" color="text.secondary" sx={{ flexGrow: 1 }}>
+                      {senseData
+                        ? `最近修正 ${senseData.as_of.slice(0, 10)} ｜ 依据 ${senseData.used_observation_count} 条新观测 ｜ 过滤未来观测 ${senseData.filtered_future_count} 条`
+                        : '预测生成后自动用早期销售数据修正，无需手填参数'}
+                    </Typography>
+                  </Stack>
+                  {senseError && (
+                    <Alert severity="error" sx={{ mt: 1 }}>{senseError}</Alert>
+                  )}
+                  {senseData?.verdict === '证据不足' ? (
+                    <Alert severity="info" sx={{ mt: 1 }}>
+                      {senseData.reason || '今日无新观测，不生成修正后曲线。'}
+                    </Alert>
+                  ) : senseData?.after_curve && senseRows.length > 0 ? (
+                    <>
+                      <Box sx={{ height: 170, mt: 1 }}>
+                        <ResponsiveContainer width="100%" height="100%">
+                          <LineChart data={senseRows} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
+                            <CartesianGrid stroke="#eef0f2" vertical={false} />
+                            <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                            <YAxis domain={['auto', 'auto']} width={44} tick={{ fontSize: 11 }} />
+                            <Tooltip />
+                            <Line
+                              type="linear"
+                              dataKey="before"
+                              name="修正前"
+                              stroke="#90a4ae"
+                              strokeWidth={2}
+                              strokeDasharray="5 4"
+                              dot={{ r: 3 }}
+                              isAnimationActive={false}
+                            />
+                            <Line
+                              type="linear"
+                              dataKey="after"
+                              name="修正后"
+                              stroke="#2e7d32"
+                              strokeWidth={2}
+                              dot={{ r: 3 }}
+                              isAnimationActive={false}
+                            />
+                          </LineChart>
+                        </ResponsiveContainer>
+                      </Box>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                        灰虚线=修正前（基批次）　绿实线=修正后（早期销售信号）　平均修正幅度：
+                        {senseData.adjustment_magnitude === null
+                          ? '—'
+                          : senseData.adjustment_magnitude.toFixed(3)}
+                        。演示数据：修正时点=预测 as_of+{SENSE_WINDOW_DAYS} 天。
+                      </Typography>
+                    </>
+                  ) : null}
+                </Box>
+
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
                   下方表格是这张图的文字出口，字段一一对应。期限单位：周。
                 </Typography>

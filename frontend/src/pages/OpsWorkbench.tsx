@@ -39,7 +39,7 @@ export default function OpsWorkbench() {
     { title: '口径确认', what: '三套实际值口径同屏审定，缺货还原与促销剥离对照确认', next: '数据治理', to: '/data-governance' },
     { title: '因子认领 / 群模板确认', what: '认领共同因子，批量确认群模板依据', next: '数据治理', to: '/data-governance', soon: true },
     { title: '异类 SKU 单独确认', what: '对异类 SKU 逐条确认，不留悬空项', next: '数据治理', to: '/data-governance', soon: true },
-    { title: '事件录入与审批', what: '录入事件并做可知时间三查审批', next: '数据治理', to: '/data-governance' },
+    { title: '事件录入与审批', what: '录入事件并做可知时间三查审批', next: '预测工作台', to: '/forecast' },
     { title: 'AI 建议审核', what: '审核 AI 建议，驳回需给理由码', next: '数据治理', to: '/data-governance', soon: true },
     { title: '推送确认', what: '确认口径与结果推送，完成客户侧第二次点击', next: '八步流水线', to: '/pipeline' },
   ];

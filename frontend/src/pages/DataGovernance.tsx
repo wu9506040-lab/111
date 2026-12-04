@@ -167,6 +167,19 @@ const EXPAND_ICON = (
   </svg>
 );
 
+/**
+ * datetime-local 输入框给的是 YYYY-MM-DDTHH:mm（无时区）；这里统一补成带 Z 的 ISO UTC。
+ * 不能盲目拼 `T00:00:00Z`，否则得到 `2026-12-01T00:00T00:00:00Z` 这种坏时间戳污染 URL。
+ */
+function toIsoUtc(value: string): string | null {
+  if (!value) return null;
+  if (/(Z|[+-]\d{2}:\d{2})$/.test(value)) return value;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return `${value}T00:00:00Z`;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return `${value}:00Z`;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(value)) return `${value}Z`;
+  return value;
+}
+
 export default function DataGovernance() {
   const { navigateWithContext } = useForecastContext();
   const [asOf, setAsOf] = useState('');
@@ -218,7 +231,7 @@ export default function DataGovernance() {
               onClick={() =>
                 navigateWithContext('/forecast', {
                   sku: selectedProduct,
-                  as_of: asOf ? `${asOf}T00:00:00Z` : null,
+                  as_of: toIsoUtc(asOf),
                 })
               }
             >

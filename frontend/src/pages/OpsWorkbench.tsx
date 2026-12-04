@@ -13,6 +13,7 @@ import {
   TableCell,
   TableHead,
   TableRow,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
@@ -26,12 +27,20 @@ export default function OpsWorkbench() {
   const navigate = useNavigate();
   const [dataSourceOpen, setDataSourceOpen] = useState(false);
 
-  const todos = [
+  interface Todo {
+    title: string;
+    what: string;
+    next: string;
+    to: string;
+    soon?: boolean;
+  }
+
+  const todos: Todo[] = [
     { title: '口径确认', what: '三套实际值口径同屏审定，缺货还原与促销剥离对照确认', next: '数据治理', to: '/data-governance' },
-    { title: '因子认领 / 群模板确认', what: '认领共同因子，批量确认群模板依据', next: '数据治理', to: '/data-governance' },
-    { title: '异类 SKU 单独确认', what: '对异类 SKU 逐条确认，不留悬空项', next: '数据治理', to: '/data-governance' },
+    { title: '因子认领 / 群模板确认', what: '认领共同因子，批量确认群模板依据', next: '数据治理', to: '/data-governance', soon: true },
+    { title: '异类 SKU 单独确认', what: '对异类 SKU 逐条确认，不留悬空项', next: '数据治理', to: '/data-governance', soon: true },
     { title: '事件录入与审批', what: '录入事件并做可知时间三查审批', next: '数据治理', to: '/data-governance' },
-    { title: 'AI 建议审核', what: '审核 AI 建议箱，驳回需给理由码', next: '数据治理', to: '/data-governance' },
+    { title: 'AI 建议审核', what: '审核 AI 建议，驳回需给理由码', next: '数据治理', to: '/data-governance', soon: true },
     { title: '推送确认', what: '确认口径与结果推送，完成客户侧第二次点击', next: '八步流水线', to: '/pipeline' },
   ];
 
@@ -68,9 +77,19 @@ export default function OpsWorkbench() {
                 <Box sx={{ minWidth: 0 }}>
                   <Typography variant="body2" sx={{ fontWeight: 600 }}>{item.title}</Typography>
                   <Typography variant="caption" color="text.secondary" display="block">{item.what}</Typography>
-                  <Typography variant="caption" color="text.secondary">还差什么：待接入 · 下一步：{item.next}</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    还差什么：{item.soon ? '能力建设中' : '待接入'} · 下一步：{item.next}
+                  </Typography>
                 </Box>
-                <Button size="small" variant="outlined" onClick={() => navigate(item.to)} sx={{ whiteSpace: 'nowrap' }}>去处理</Button>
+                {item.soon ? (
+                  <Tooltip title="即将上线，暂不可用" placement="top">
+                    <span>
+                      <Button size="small" variant="outlined" disabled sx={{ whiteSpace: 'nowrap' }}>即将上线</Button>
+                    </span>
+                  </Tooltip>
+                ) : (
+                  <Button size="small" variant="outlined" onClick={() => navigate(item.to)} sx={{ whiteSpace: 'nowrap' }}>去处理</Button>
+                )}
               </Box>
             ))}
           </Stack>

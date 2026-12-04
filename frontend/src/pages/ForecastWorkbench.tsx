@@ -21,6 +21,7 @@ import {
   TableRow,
   Tabs,
   TextField,
+  Tooltip as MuiTooltip,
   Typography,
 } from '@mui/material';
 import {
@@ -29,13 +30,6 @@ import {
   EventCreateForm,
   type EventRow,
 } from '../components/events';
-import {
-  SuggestionInbox,
-  type FeedbackItem,
-  type NegativeExample,
-  type StateEvent,
-  type Suggestion,
-} from '../components/ai';
 import {
   ForecastFanChart,
   type FanObservation,
@@ -422,16 +416,6 @@ export default function ForecastWorkbench() {
   const [tab, setTab] = useState(0);
   const [eventAsOf, setEventAsOf] = useState('');
   const [events] = useState<EventRow[]>([]);
-  const [suggestions] = useState<Suggestion[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [history] = useState<StateEvent[]>([]);
-  const [feedback] = useState<FeedbackItem[]>([]);
-  const [negativeExamples] = useState<NegativeExample[]>([]);
-
-  // 审核动作演示占位：不伪造确认 / 驳回 / 撤销结果，不调用任何写接口。
-  function notConnected(): void {
-    // 审核写接口未启用。
-  }
 
   function fillYesterday(): void {
     const yesterday = new Date();
@@ -583,7 +567,7 @@ export default function ForecastWorkbench() {
       >
         <Tab label="预测" />
         <Tab label="事件日历" />
-        <Tab label="AI 建议箱" />
+        <Tab label="AI 建议（即将上线）" />
       </Tabs>
 
       {tab === 0 && (
@@ -1078,20 +1062,14 @@ export default function ForecastWorkbench() {
       {tab === 2 && (
         <Stack spacing={2}>
           <Alert severity="info">
-            AI 建议箱用于查看建议与反馈；当前演示数据为空，审核操作未启用。
+            AI 建议正在建设中，即将上线。上线后你可以在这里查看系统给出的建议、记录反馈，
+            并对建议做确认或驳回（驳回需填写理由）。当前暂无可用的操作入口。
           </Alert>
-          <SuggestionInbox
-            suggestions={suggestions}
-            selectedId={selectedId}
-            history={history}
-            feedback={feedback}
-            negativeExamples={negativeExamples}
-            canConfirm={false}
-            onSelect={setSelectedId}
-            onConfirm={notConnected}
-            onReject={notConnected}
-            onRevoke={notConnected}
-          />
+          <MuiTooltip title="即将上线，暂不可用" placement="top">
+            <span>
+              <Button variant="outlined" disabled>查看 AI 建议</Button>
+            </span>
+          </MuiTooltip>
         </Stack>
       )}
     </Stack>

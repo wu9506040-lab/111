@@ -9,22 +9,11 @@ import {
   Stack,
   Tab,
   Tabs,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import { useState } from 'react';
 import { useForecastContext } from '../store/forecastContext';
-import {
-  FactorClaimForm,
-  FeatureSetPreview,
-  GroupTemplateBatchConfirm,
-  OutlierSkuPanel,
-  type AdmissionTicket,
-  type ConfirmPayload,
-  type Envelope,
-  type FeatureSetData,
-  type GroupFactorTemplate,
-  type GroupSkuBinding,
-} from '../components/features';
 import BatchList from '../components/cleaning/BatchList';
 import CleaningStepper from '../components/cleaning/CleaningStepper';
 import DualTimePanel from '../components/cleaning/DualTimePanel';
@@ -184,43 +173,6 @@ export default function DataGovernance() {
   const [selectedProduct, setSelectedProduct] = useState('');
   const [tab, setTab] = useState(0);
 
-  // M2 因子体系：显式占位状态，待接入真实后端；不伪造任何业务数值/确认结果。
-  const [featureSet] = useState<FeatureSetData | null>(null);
-  const [templates] = useState<GroupFactorTemplate[]>([]);
-  const [bindings] = useState<GroupSkuBinding[]>([]);
-
-  async function claimFactor(_ticket: AdmissionTicket): Promise<Envelope<unknown>> {
-    return {
-      code: 'NOT_CONNECTED',
-      data: null,
-      message: '演示占位：因子认领待接入真实接口，未提交任何业务数据',
-    };
-  }
-
-  async function confirmTemplate(
-    _templateId: string,
-    _payload: ConfirmPayload,
-    _credentials: { reviewer: string; audit_ref: string; reviewed_at: string },
-  ): Promise<Envelope<{ affected_sku_count: number; outlier_sku_count: number }>> {
-    return {
-      code: 'NOT_CONNECTED',
-      data: { affected_sku_count: 0, outlier_sku_count: 0 },
-      message: '演示占位：群模板批量确认待接入真实接口，未提交任何业务数据',
-    };
-  }
-
-  async function confirmOutlier(
-    _skuKey: string,
-    _payload: ConfirmPayload,
-    _credentials: { reviewer: string; audit_ref: string; reviewed_at: string },
-  ): Promise<Envelope<unknown>> {
-    return {
-      code: 'NOT_CONNECTED',
-      data: null,
-      message: '演示占位：异类 SKU 单独确认待接入真实接口，未提交任何业务数据',
-    };
-  }
-
   return (
     <Stack spacing={2}>
       {/* 首屏只给结论：一句人话 + as_of 人话旁注；技术细节全部下沉折叠区。 */}
@@ -246,7 +198,7 @@ export default function DataGovernance() {
         sx={{ borderBottom: 1, borderColor: 'divider' }}
       >
         <Tab label="数据清洗" />
-        <Tab label="因子体系" />
+        <Tab label="因子管理（即将上线）" />
       </Tabs>
 
       {tab === 0 && (
@@ -323,13 +275,26 @@ export default function DataGovernance() {
       {tab === 1 && (
         <Stack spacing={2}>
           <Alert severity="info">
-            M2 因子体系组件已接入；当前为演示占位状态——因子集版本、群模板、异类 SKU 清单均
-            待接入真实数据，认领 / 确认接口不提交任何业务数据，不渲染伪造结果。
+            因子管理正在建设中，即将上线。上线后你可以在这里认领共同因子、批量确认同组商品的因子模板，
+            并逐条处理需要单独确认的商品。当前暂无可用的操作入口。
           </Alert>
-          <FactorClaimForm onSubmit={claimFactor} />
-          <FeatureSetPreview featureSet={featureSet} />
-          <GroupTemplateBatchConfirm templates={templates} onConfirm={confirmTemplate} />
-          <OutlierSkuPanel bindings={bindings} onSingleConfirm={confirmOutlier} />
+          <Stack direction="row" spacing={1} flexWrap="wrap" gap={1}>
+            <Tooltip title="即将上线，暂不可用" placement="top">
+              <span>
+                <Button variant="outlined" disabled>认领因子</Button>
+              </span>
+            </Tooltip>
+            <Tooltip title="即将上线，暂不可用" placement="top">
+              <span>
+                <Button variant="outlined" disabled>批量确认因子模板</Button>
+              </span>
+            </Tooltip>
+            <Tooltip title="即将上线，暂不可用" placement="top">
+              <span>
+                <Button variant="outlined" disabled>单独确认异常商品</Button>
+              </span>
+            </Tooltip>
+          </Stack>
         </Stack>
       )}
     </Stack>

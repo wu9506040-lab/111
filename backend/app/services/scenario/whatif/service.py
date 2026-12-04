@@ -61,7 +61,9 @@ SCEN_ARTIFICIAL_RANKING_REJECTED = "SCEN_ARTIFICIAL_RANKING_REJECTED"
 SCEN_DISCLAIMER_MISSING = "SCEN_DISCLAIMER_MISSING"
 SCEN_NO_DISTRIBUTION = "SCEN_NO_DISTRIBUTION"
 DISCLAIMER = "这是情景假设，不是预测，不是因果"
-DEFAULT_HORIZONS: tuple[int, ...] = (1, 2, 3, 4)
+# 只用插件公开声明支持的期限：三个插件的 supported_horizons 均为 (1,2,4,8)。
+# 含 3 时四道闸 gate1 会把全部候选淘汰并降级到 naive，促销无法触达真实模型。
+DEFAULT_HORIZONS: tuple[int, ...] = (1, 2, 4, 8)
 _DEFAULT_SKU = "ALL-PRODUCTS"
 _EXO_FIELDS: tuple[str, ...] = (
     "discount",

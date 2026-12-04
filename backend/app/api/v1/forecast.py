@@ -20,7 +20,15 @@ from backend.app.core.contracts.requests import (
     ContractViolation,
 )
 from backend.app.infra.task_queue import TaskRecord, get_task_queue
+from backend.app.plugins.models.base import EVIDENCE_SIMULATED, Observation, Series
+from backend.app.services.demand_sensing.borrow_history import (
+    BorrowSynthesisRequest,
+    EnrichedReference,
+    synthesize_borrowed_reference,
+)
+from backend.app.services.demand_sensing.similarity import ProductContext
 from backend.app.services.explanation_service import ExplanationService
+from backend.app.services.forecast_orchestrator import attach_enriched_source_fields
 from backend.app.workers.forecast_worker import drain_pending
 
 router = APIRouter()
@@ -207,6 +215,102 @@ def _inject_explanation(result: dict[str, object]) -> None:
     data["explanation"] = bundle.as_dict()
 
 
+def _synthesize_enriched_source(
+    payload: dict[str, object], data: dict[str, object]
+) -> EnrichedReference | None:
+    """用 detail/latest 的同批输入调真实借历史服务，取得 EnrichedReference。
+
+    演示请求尚未携带品类 / 价格 / 属性等静态主数据，这里只取请求里真实存在的字段：
+    品类取分组标记，价格取观测自带的外生价格；缺失时用不参与业务数值的中性占位，
+    由服务层如实标注来源等级与证据等级。包装层不编造任何业务数值。
+    """
+    raw_as_of = payload.get("as_of")
+    if not isinstance(raw_as_of, datetime):
+        return None
+    raw_series = payload.get("series")
+    if not isinstance(raw_series, (list, tuple)):
+        return None
+    contexts: list[ProductContext] = []
+    for item in raw_series:
+        if not isinstance(item, dict):
+            continue
+        raw_observations = item.get("observations")
+        if not isinstance(raw_observations, (list, tuple)):
+            continue
+        observations = tuple(
+            Observation(
+                occurred_at=obs["occurred_at"],
+                value=float(obs["value"]),
+                known_at=obs.get("known_at"),
+                business_known_at=obs.get("business_known_at"),
+                exogenous=dict(obs.get("exogenous") or {}),
+            )
+            for obs in raw_observations
+            if isinstance(obs, dict)
+        )
+        if not observations:
+            continue
+        prices = [
+            float(obs.exogenous["price"])
+            for obs in observations
+            if isinstance(obs.exogenous.get("price"), (int, float))
+            and float(obs.exogenous["price"]) > 0
+        ]
+        contexts.append(
+            ProductContext(
+                series=Series(
+                    series_id=str(item.get("series_id", "")),
+                    observations=observations,
+                    group_id=str(item.get("group_id", "")),
+                    level=str(item.get("level", "base")),
+                ),
+                category=str(item.get("group_id") or "未标注品类"),
+                price=prices[0] if prices else 1.0,
+                evidence_grade=EVIDENCE_SIMULATED,
+            )
+        )
+    if not contexts:
+        return None
+    raw_horizons = data.get("horizons")
+    horizons = (
+        tuple(int(h) for h in raw_horizons if isinstance(h, int) and h > 0)
+        if isinstance(raw_horizons, (list, tuple))
+        else ()
+    ) or (1, 2, 4, 8)
+    return synthesize_borrowed_reference(
+        BorrowSynthesisRequest(
+            target=contexts[0],
+            candidates=tuple(contexts[1:]),
+            as_of=raw_as_of,
+            horizons=horizons,
+        )
+    )
+
+
+def _enrich_b_tier_references(
+    result: dict[str, object], payload: dict[str, object]
+) -> None:
+    """B 档 detail/latest：把真实来源字段透传进 references[]。
+
+    A / C 档没有 references，直接返回；接缝失败只降级为不加字段，绝不编造来源数据。
+    同一 result 重复读取时以 source_note 是否已存在判幂等，避免重复调用模型。
+    """
+    if result.get("code") != "OK":
+        return
+    data = result.get("data")
+    if not isinstance(data, dict) or data.get("min_history_rejected"):
+        return
+    refs = data.get("references")
+    if not isinstance(refs, list) or not refs:
+        return
+    if any(isinstance(row, dict) and "source_note" in row for row in refs):
+        return
+    enriched = _synthesize_enriched_source(payload, data)
+    if enriched is None:
+        return
+    attach_enriched_source_fields(refs, enriched.as_dict())
+
+
 def _detail(run_id: str, query: AsOfQuery, kind: str) -> dict[str, object] | JSONResponse:
     """一次拿全；惰性 drain 让 M1 无独立 worker 进程也能取到结果。"""
     del query  # as_of 已由 AsOfQuery 强校验；结果本身绑定 run_id 的 as_of
@@ -232,6 +336,7 @@ def _detail(run_id: str, query: AsOfQuery, kind: str) -> dict[str, object] | JSO
     if task.result is None:
         return wrap("OK", {"run_id": run_id, "status": task.status}, "")
     _inject_explanation(task.result)
+    _enrich_b_tier_references(task.result, dict(task.payload))
     return task.result
 
 
@@ -359,8 +464,9 @@ def get_latest(query: Annotated[AsOfQuery, Query()]) -> dict[str, object] | JSON
                 "还没有可展示的预测结果，请先跑一次预测。",
             ),
         )
-    # 与 detail 完全一致的组装：同一个 result 信封 + 同一处解释注入。
+    # 与 detail 完全一致的组装：同一个 result 信封 + 同一处解释注入 / 来源字段透传。
     _inject_explanation(task.result)
+    _enrich_b_tier_references(task.result, dict(task.payload))
     return task.result
 
 

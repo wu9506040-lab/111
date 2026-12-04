@@ -15,6 +15,7 @@ import ImportStageNotice from './ImportStageNotice';
 import SourceMark from './SourceMark';
 import {
   missingSourceItems,
+  ownCredibilityText,
   sourceItemText,
   type SourceDetailsProps,
   type SourceItemKey,
@@ -131,7 +132,7 @@ export default function SourceDetails({
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
             商品自身可信度
           </Typography>
-          <Typography variant="body2">{reference.own_credibility}</Typography>
+          <Typography variant="body2">{ownCredibilityText(note)}</Typography>
         </Box>
       </Stack>
 

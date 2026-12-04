@@ -33,8 +33,11 @@ import {
 } from '../components/events';
 import {
   ForecastFanChart,
+  SourceDetails,
+  type EnrichedReference,
   type FanObservation,
   type FanReference,
+  type ReferenceTier,
 } from '../components/forecast';
 import KpiCard from '../components/common/KpiCard';
 import {
@@ -174,6 +177,16 @@ interface ForecastData {
   references?: FanReference[];
   min_history_rejected?: boolean;
   reject_reason?: string;
+}
+
+/** detail 真实来源引用：在 EnrichedReference 上补出 references[] 的逐条期限。 */
+interface R2Reference extends EnrichedReference {
+  horizon: number;
+}
+
+/** detail 同批数据：来源字段由后端 B 档透传，前端只读。 */
+interface R2ForecastData extends ForecastData {
+  references?: R2Reference[];
 }
 
 interface BacktestData {
@@ -416,7 +429,7 @@ export default function ForecastWorkbench() {
   const [demoDays, setDemoDays] = useState('400');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [result, setResult] = useState<ForecastData | null>(null);
+  const [result, setResult] = useState<R2ForecastData | null>(null);
   // 任务 ID（POST /runs 返回）与结果里的业务 run_id 不同；详情/解释接口只认任务 ID。
   const [taskRunId, setTaskRunId] = useState(ctxRunId);
   const [backtestResult, setBacktestResult] = useState<BacktestData | null>(null);
@@ -499,7 +512,7 @@ export default function ForecastWorkbench() {
   useEffect(() => {
     if (!ctxRunId || !ctxAsOf) return;
     let alive = true;
-    fetchDetail<ForecastData>(`/v1/forecast/${encodeURIComponent(ctxRunId)}/detail`, ctxAsOf)
+    fetchDetail<R2ForecastData>(`/v1/forecast/${encodeURIComponent(ctxRunId)}/detail`, ctxAsOf)
       .then((data) => {
         if (alive) {
           setTaskRunId(ctxRunId);
@@ -520,10 +533,10 @@ export default function ForecastWorkbench() {
     setError('');
     try {
       const runId = await postRun('/v1/forecast/runs', asOfIso);
-      let data = await fetchDetail<ForecastData>(`/v1/forecast/${runId}/detail`, asOfIso);
+      let data = await fetchDetail<R2ForecastData>(`/v1/forecast/${runId}/detail`, asOfIso);
       if (!data.points) {
         await new Promise((resolve) => setTimeout(resolve, 300));
-        data = await fetchDetail<ForecastData>(`/v1/forecast/${runId}/detail`, asOfIso);
+        data = await fetchDetail<R2ForecastData>(`/v1/forecast/${runId}/detail`, asOfIso);
       }
       setTaskRunId(runId);
       setResult(data);
@@ -597,6 +610,13 @@ export default function ForecastWorkbench() {
   const p50Value = primaryPoint?.p50 ?? primaryPoint?.point ?? null;
   const coverageValue = primaryInterval?.coverage ?? null;
   const isRejected = result?.min_history_rejected ?? false;
+  // 来源四项 / 收敛 / 来源等级 / 自身可信度全部来自后端 references[]，前端不预填。
+  const sourceReference = (result?.references ?? []).find((ref) => ref.source_note) ?? null;
+  const sourceTier: ReferenceTier = isRejected
+    ? 'C'
+    : sourceReference !== null || (result?.references?.length ?? 0) > 0
+      ? 'B'
+      : 'A';
   const gradeText = isRejected
     ? '不出图'
     : isBTier
@@ -834,6 +854,21 @@ export default function ForecastWorkbench() {
                   </Typography>
                 )}
               </Alert>
+            )}
+
+            {/* R2 来源区：字段全部来自本次预测详情，A/C 档由后端档位标记决定表现 */}
+            {result && (
+              <Paper variant="outlined" sx={{ p: 2 }} data-testid="forecast-source-section">
+                <Typography variant="subtitle1" gutterBottom sx={{ fontWeight: 700 }}>
+                  来源标注（本次预测真实字段）
+                </Typography>
+                <SourceDetails
+                  tier={sourceTier}
+                  reference={sourceReference}
+                  min_history_rejected={sourceTier === 'C'}
+                  import_stage={sourceTier === 'B'}
+                />
+              </Paper>
             )}
 
             {/* 顶部 4 个 KPI 卡：按快消计划员关心的事排列；数字全部来自真实 API，没有的诚实标"待接入" */}

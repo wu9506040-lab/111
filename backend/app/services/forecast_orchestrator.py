@@ -836,9 +836,36 @@ def _assert_no_future_leak(
             )
 
 
+def attach_enriched_source_fields(
+    references: Sequence[dict[str, object]],
+    enriched: Mapping[str, object],
+) -> None:
+    """B 档 references[] 字段透传：把 EnrichedReference 的来源字段并入每一行。
+
+    只增字段、不改写 reference_point / reason / upgrade_condition 等既有真实模型输出；
+    三档判定、阈值与升级条件都不在此处触碰。A / C 档没有 references，调用方不调用。
+    """
+    source_note = enriched.get("source_note")
+    if not isinstance(source_note, dict):
+        return
+    fields: dict[str, object] = {
+        "tier": enriched.get("tier", ""),
+        "source_mark": enriched.get("source_mark", ""),
+        "source_note": source_note,
+        "convergence": enriched.get("convergence", {}),
+        "source_grade": source_note.get("source_grade", ""),
+        "watermark": enriched.get("watermark", ""),
+        "own_reference": enriched.get("own_reference"),
+        "fallback_reason": enriched.get("fallback_reason", ""),
+    }
+    for row in references:
+        row.update(fields)
+
+
 __all__ = [
     "ForecastOrchestrator",
     "ForecastRequest",
     "ForecastResult",
     "IntervalResult",
+    "attach_enriched_source_fields",
 ]

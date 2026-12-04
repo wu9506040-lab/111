@@ -42,7 +42,7 @@ export default function BatchList({ batches }: Props) {
               <TableRow key={batch.batchId} hover>
                 <TableCell sx={{ fontFamily: 'monospace' }}>{batch.batchId}</TableCell>
                 <TableCell>{batch.sourceType}</TableCell>
-                <TableCell align="right">{batch.rowCount.toLocaleString()}</TableCell>
+                <TableCell align="right">{batch.rowCount.toLocaleString()} 条</TableCell>
                 <TableCell sx={{ fontFamily: 'monospace' }}>{batch.sha256.slice(0, 16)}…</TableCell>
                 <TableCell>
                   <Chip size="small" color="success" label={batch.status} />

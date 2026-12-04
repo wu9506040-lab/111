@@ -39,9 +39,9 @@ export default function IngestCard({
       </Box>
       <Divider sx={{ my: 2 }} />
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
-        <Typography variant="body2">行数 <strong>{rowCount.toLocaleString()}</strong></Typography>
-        <Typography variant="body2">列数 <strong>{columnCount}</strong></Typography>
-        <Typography variant="body2">SKU <strong>{skuCount}</strong></Typography>
+        <Typography variant="body2">行数 <strong>{rowCount.toLocaleString()}</strong> 条</Typography>
+        <Typography variant="body2">列数 <strong>{columnCount}</strong> 列</Typography>
+        <Typography variant="body2">商品（SKU） <strong>{skuCount}</strong> 个</Typography>
         <Typography variant="body2">来源 <strong>{sourceRef}</strong></Typography>
       </Box>
       <Alert severity="info" sx={{ mt: 2 }}>

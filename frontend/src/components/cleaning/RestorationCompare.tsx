@@ -33,8 +33,8 @@ export default function RestorationCompare({ rows }: Props) {
           <TableHead>
             <TableRow>
               <TableCell>SKU / 发生日</TableCell>
-              <TableCell align="right">观测值（删失）</TableCell>
-              <TableCell align="right">还原区间（估算）</TableCell>
+              <TableCell align="right">观测值（删失，归一化相对值）</TableCell>
+              <TableCell align="right">还原区间（估算，归一化相对值）</TableCell>
               <TableCell>证据等级 / 规则版本</TableCell>
             </TableRow>
           </TableHead>
@@ -46,12 +46,16 @@ export default function RestorationCompare({ rows }: Props) {
                   <Typography variant="caption" color="text.secondary">{row.occurredAt}</Typography>
                 </TableCell>
                 <TableCell align="right">
-                  <Chip size="small" label={row.observedValue.toFixed(1)} color="error" variant="outlined" />
+                  <Stack direction="column" alignItems="flex-end" spacing={0.5}>
+                    <Chip size="small" label={row.observedValue.toFixed(1)} color="error" variant="outlined" />
+                    <Typography variant="caption" color="text.secondary">归一化相对值</Typography>
+                  </Stack>
                 </TableCell>
                 <TableCell align="right">
                   <Typography variant="body2" sx={{ fontFamily: 'monospace' }}>
                     [{row.intervalLow.toFixed(2)}, {row.intervalHigh.toFixed(2)}]
                   </Typography>
+                  <Typography variant="caption" color="text.secondary">归一化相对值（无量纲）</Typography>
                 </TableCell>
                 <TableCell>
                   <Stack direction="row" spacing={0.5} alignItems="center">
@@ -66,8 +70,8 @@ export default function RestorationCompare({ rows }: Props) {
       </TableContainer>
       <Box sx={{ mt: 2 }}>
         <Alert severity="warning">
-          还原口径只给区间与方向性影响，标「情景假设、不可证伪」；真实缺货日真值天然观测不到，
-          不报「误差 X%」、不把区间中点当真值。
+          表中数值单位为归一化相对值（无量纲），不是件数或金额。还原口径只给区间与方向性影响，
+          标「情景假设、不可证伪」；真实缺货日真值天然观测不到，不报「误差 X%」、不把区间中点当真值。
         </Alert>
       </Box>
     </Paper>

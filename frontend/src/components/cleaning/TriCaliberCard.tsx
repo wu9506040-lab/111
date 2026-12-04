@@ -18,12 +18,15 @@ function ColumnCard({ column }: { column: CaliberColumn }) {
           color={column.verdict === '通过' ? 'success' : 'warning'}
         />
       </Stack>
-      <Typography variant="h6" sx={{ fontFamily: 'monospace' }}>
-        {column.value.toFixed(2)}
-      </Typography>
+      <Stack direction="row" alignItems="baseline" spacing={0.5}>
+        <Typography variant="h6" sx={{ fontFamily: 'monospace' }}>
+          {column.value.toFixed(2)}
+        </Typography>
+        <Typography variant="caption" color="text.secondary">归一化相对值（无量纲）</Typography>
+      </Stack>
       <Divider sx={{ my: 1 }} />
       <Typography variant="caption" color="text.secondary">
-        样本点 {column.nPoints.toLocaleString()}
+        样本点 {column.nPoints.toLocaleString()} 条
       </Typography>
       {column.coverageRate !== undefined && (
         <Typography variant="body2">
@@ -33,7 +36,7 @@ function ColumnCard({ column }: { column: CaliberColumn }) {
       )}
       {column.errorInterval && (
         <Typography variant="body2">
-          误差区间 [{column.errorInterval[0].toFixed(2)}, {column.errorInterval[1].toFixed(2)}]
+          误差区间 [{column.errorInterval[0].toFixed(2)}, {column.errorInterval[1].toFixed(2)}]（归一化相对值）
         </Typography>
       )}
       {column.ruleVersion && (

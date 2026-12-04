@@ -33,9 +33,9 @@ export default function PromoStripCompare({ rows }: Props) {
           <TableHead>
             <TableRow>
               <TableCell>SKU / 发生日</TableCell>
-              <TableCell align="right">含促销实际值</TableCell>
-              <TableCell align="right">剥离后基线</TableCell>
-              <TableCell align="right">lift</TableCell>
+              <TableCell align="right">含促销实际值（归一化相对值）</TableCell>
+              <TableCell align="right">剥离后基线（归一化相对值）</TableCell>
+              <TableCell align="right">lift（提升率 %）</TableCell>
               <TableCell>证据等级 / 引用</TableCell>
             </TableRow>
           </TableHead>
@@ -70,6 +70,7 @@ export default function PromoStripCompare({ rows }: Props) {
       </TableContainer>
       <Box sx={{ mt: 2 }}>
         <Alert severity="warning">
+          实际值与基线单位为归一化相对值（无量纲），不是件数或金额；lift 为提升率（%）。
           无对照组时 lift 标「情景假设，不可证伪」，仅做敏感性分析，不进验收分母；
           标「实证」必须带 evidence_ref，促销标记在离群检测之前完成，真实峰值不被削平。
         </Alert>

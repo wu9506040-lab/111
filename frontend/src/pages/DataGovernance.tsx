@@ -1,4 +1,15 @@
-import { Alert, Paper, Stack, Tab, Tabs, Typography } from '@mui/material';
+import {
+  Accordion,
+  AccordionDetails,
+  AccordionSummary,
+  Alert,
+  Chip,
+  Paper,
+  Stack,
+  Tab,
+  Tabs,
+  Typography,
+} from '@mui/material';
 import { useState } from 'react';
 import {
   FactorClaimForm,
@@ -152,6 +163,19 @@ const TRI_CALIBER: TriCaliberData = {
   disclaimer: '三套实际值口径同时呈现，单一口径不得单独作为达标依据；数值为归一化销量，非金额。',
 };
 
+// 首屏结论的数据源：与下方折叠区展示的数据同源，从数据派生，不另写死一句话。
+const SUMMARY = {
+  skuCount: 101,
+  rowCount: BATCHES[0].rowCount,
+  qualityFlags: Array.from(new Set(TAG_ROWS.map((row) => row.qualityFlag))),
+};
+
+const EXPAND_ICON = (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6 9l6 6 6-6" />
+  </svg>
+);
+
 export default function DataGovernance() {
   const [asOf, setAsOf] = useState('');
   const [selectedProduct, setSelectedProduct] = useState('');
@@ -196,18 +220,21 @@ export default function DataGovernance() {
 
   return (
     <Stack spacing={2}>
+      {/* 首屏只给结论：一句人话 + as_of 人话旁注；技术细节全部下沉折叠区。 */}
       <Paper variant="outlined" sx={{ p: 3 }}>
-        <Typography variant="h5" gutterBottom sx={{ fontWeight: 700 }}>
-          数据治理
+        <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
+          <Typography variant="h5" sx={{ fontWeight: 700 }}>
+            数据治理
+          </Typography>
+          <Chip size="small" label="演示数据 · 含模拟字段" color="warning" variant="outlined" />
+        </Stack>
+        <Typography variant="body1" sx={{ fontWeight: 600 }}>
+          当前演示数据覆盖 {SUMMARY.skuCount} 个商品、{(SUMMARY.rowCount / 10000).toFixed(1)} 万条记录，
+          已标记 {SUMMARY.qualityFlags.length} 类数据质量标记（{SUMMARY.qualityFlags.join(' / ')}）。
         </Typography>
-        <Typography variant="body2" color="text.secondary">
-          数据可信域 F01–F07：接入 / 清洗 12 步 / 还原 / 剥离 / 双时间 / 语义映射 / 血缘 /
-          三口径同屏。前端只展示，不改写原件、不替用户挑口径。
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+          选一个日期，系统只用它之前已知的数据。
         </Typography>
-        <Alert severity="info" sx={{ mt: 2 }}>
-          M1 使用 37,471 行 × 34 列临时数据（真实底座 + 模拟补丁），将来整体替换真实企业数据；
-          模拟字段均带「模拟」标记，数值为归一化销量而非金额。
-        </Alert>
       </Paper>
 
       <Tabs
@@ -215,8 +242,8 @@ export default function DataGovernance() {
         onChange={(_event, value) => setTab(Number(value))}
         sx={{ borderBottom: 1, borderColor: 'divider' }}
       >
-        <Tab label="数据清洗（M1）" />
-        <Tab label="因子体系（M2）" />
+        <Tab label="数据清洗" />
+        <Tab label="因子体系" />
       </Tabs>
 
       {tab === 0 && (
@@ -228,27 +255,45 @@ export default function DataGovernance() {
             selectedProduct={selectedProduct}
             onProductChange={setSelectedProduct}
           />
-          <IngestCard
-            batchId={BATCH_ID}
-            sha256={SHA256}
-            rowCount={37471}
-            columnCount={34}
-            skuCount={101}
-            sourceRef="PoC演示数据-真实底座加模拟补丁.csv"
-          />
-          <BatchList batches={BATCHES} />
-          <CleaningStepper steps={STEPS} currentStep={12} />
-          <DualTimePanel
-            occurredAt="2023-06-05"
-            knownAt="2023-06-09"
-            businessKnownAt={null}
-            approvalRef={null}
-            asOf={asOf}
-          />
-          <RestorationCompare rows={RESTORATION_ROWS} />
-          <PromoStripCompare rows={PROMO_ROWS} />
-          <QualityTagPanel rows={TAG_ROWS} />
-          <TriCaliberCard data={TRI_CALIBER} />
+          <Accordion defaultExpanded={false} variant="outlined" disableGutters>
+            <AccordionSummary expandIcon={EXPAND_ICON}>
+              <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap">
+                <Typography sx={{ fontWeight: 700 }}>技术详情</Typography>
+                <Typography variant="caption" color="text.secondary">
+                  批次指纹 / 清洗步骤 / 时间口径 / 还原与剥离 / 打标签 / 三口径明细
+                </Typography>
+              </Stack>
+            </AccordionSummary>
+            <AccordionDetails>
+              <Stack spacing={2}>
+                <Typography variant="body2" color="text.secondary">
+                  数据可信域 F01–F07：接入 / 清洗 12 步 / 还原 / 剥离 / 双时间 / 语义映射 / 血缘 /
+                  三口径同屏。以下明细供追溯核对，首屏只给结论。前端只展示，不改写原件、不替用户挑口径。
+                </Typography>
+                <IngestCard
+                  batchId={BATCH_ID}
+                  sha256={SHA256}
+                  rowCount={37471}
+                  columnCount={34}
+                  skuCount={101}
+                  sourceRef="PoC演示数据-真实底座加模拟补丁.csv"
+                />
+                <BatchList batches={BATCHES} />
+                <CleaningStepper steps={STEPS} currentStep={12} />
+                <DualTimePanel
+                  occurredAt="2023-06-05"
+                  knownAt="2023-06-09"
+                  businessKnownAt={null}
+                  approvalRef={null}
+                  asOf={asOf}
+                />
+                <RestorationCompare rows={RESTORATION_ROWS} />
+                <PromoStripCompare rows={PROMO_ROWS} />
+                <QualityTagPanel rows={TAG_ROWS} />
+                <TriCaliberCard data={TRI_CALIBER} />
+              </Stack>
+            </AccordionDetails>
+          </Accordion>
         </>
       )}
 

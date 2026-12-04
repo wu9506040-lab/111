@@ -10,6 +10,7 @@ import {
   Button,
   Chip,
   CircularProgress,
+  Divider,
   Paper,
   Stack,
   Tab,
@@ -35,7 +36,10 @@ import {
   type FanObservation,
   type FanReference,
 } from '../components/forecast';
+import KpiCard from '../components/common/KpiCard';
 import {
+  Bar,
+  BarChart,
   CartesianGrid,
   Line,
   LineChart,
@@ -579,184 +583,324 @@ export default function ForecastWorkbench() {
     };
   });
 
-  return (
-    <Stack spacing={2}>
-      <Tabs
-        value={tab}
-        onChange={(_event, value) => setTab(Number(value))}
-        sx={{ borderBottom: 1, borderColor: 'divider' }}
-      >
-        <Tab label="预测" />
-        <Tab label="事件日历" />
-        <Tab label="AI 建议（即将上线）" />
-      </Tabs>
+  // ---- Tableau 风格概览派生指标：只从上面 API 结果取数，不补点、不造数 ----
+  const skuPoints = (result?.points ?? [])
+    .filter((point) => point.series_id === seriesId)
+    .slice()
+    .sort((a, b) => a.horizon - b.horizon);
+  const skuIntervals = (result?.intervals ?? [])
+    .filter((item) => item.series_id === seriesId)
+    .slice()
+    .sort((a, b) => a.horizon - b.horizon);
+  const primaryPoint = skuPoints.find((point) => point.horizon === 1) ?? skuPoints[0];
+  const primaryInterval = skuIntervals.find((item) => item.horizon === 1) ?? skuIntervals[0];
+  const p50Value = primaryPoint?.p50 ?? primaryPoint?.point ?? null;
+  const coverageValue = primaryInterval?.coverage ?? null;
+  const isRejected = result?.min_history_rejected ?? false;
+  const gradeText = isRejected
+    ? '不出图'
+    : isBTier
+      ? '参考值'
+      : result?.verdict === '通过'
+        ? '正式区间'
+        : (result?.evidence_grade ?? '—');
+  const historyValues = (result?.visible_observations ?? [])
+    .filter((item) => item.series_id === seriesId)
+    .slice()
+    .sort((a, b) => a.occurred_at.localeCompare(b.occurred_at))
+    .map((item) => item.value);
+  const lastTwo = historyValues.slice(-2);
+  const changePct =
+    lastTwo.length === 2 && lastTwo[0] !== 0
+      ? ((lastTwo[1] - lastTwo[0]) / Math.abs(lastTwo[0])) * 100
+      : null;
+  const historyDelta =
+    changePct === null
+      ? ''
+      : `${changePct >= 0 ? '+' : ''}${changePct.toFixed(1)}%`;
+  const wapeRows = Object.entries(result?.backtests.wape_by_plugin ?? {})
+    .map(([name, value]) => ({ name, value }))
+    .sort((a, b) => b.value - a.value);
+  const bestWape = wapeRows.length > 0 ? wapeRows[wapeRows.length - 1].value.toFixed(3) : null;
+  const senseChip = !senseData
+    ? { label: '每日更新 · 待运行', bg: '#ECEFF1', fg: '#607D8B' }
+    : senseData.verdict === '通过'
+      ? { label: '每日更新 · 已修正', bg: '#E3F2FD', fg: '#185FA5' }
+      : { label: '每日更新 · 今日无新观测', bg: '#FFF3E0', fg: '#E65100' };
 
-      {tab === 0 && (
-        <>
-          <Paper variant="outlined" sx={{ p: 3 }}>
-            <Typography variant="h5" gutterBottom>
-              预测工作台
-            </Typography>
-            <Typography variant="body2" color="text.secondary" gutterBottom>
-              选择知识时间与商品，生成未来 1 / 2 / 4 / 8 周的预测区间；技术细节可在下方展开。
-            </Typography>
+  return (
+    <Box sx={{ display: 'flex', gap: 2, alignItems: 'flex-start', px: 1, pb: 2 }}>
+      {/* 左侧窄筛选栏：视图切换 / 日期 / SKU / 高级设置，不侵占主区 */}
+      <Paper
+        variant="outlined"
+        sx={{
+          width: 180,
+          flex: '0 0 180px',
+          p: 1.5,
+          borderRadius: 1,
+          bgcolor: '#fff',
+          position: 'sticky',
+          top: 8,
+        }}
+      >
+        <Typography sx={{ fontSize: 11, fontWeight: 700, color: '#607D8B', letterSpacing: '0.06em' }}>
+          视图
+        </Typography>
+        <Tabs
+          orientation="vertical"
+          value={tab}
+          onChange={(_event, value) => setTab(Number(value))}
+          sx={{
+            mt: 0.5,
+            minHeight: 0,
+            '& .MuiTabs-indicator': { bgcolor: '#185FA5' },
+            '& .MuiTab-root': {
+              minHeight: 36,
+              alignItems: 'flex-start',
+              fontSize: 13,
+              color: '#607D8B',
+              '&.Mui-selected': { color: '#185FA5', fontWeight: 700 },
+            },
+          }}
+        >
+          <Tab label="预测" />
+          <Tab label="事件日历" />
+          <Tab label="AI 建议" />
+        </Tabs>
+        <Divider sx={{ my: 1.5 }} />
+        <Typography sx={{ fontSize: 11, fontWeight: 700, color: '#607D8B', letterSpacing: '0.06em' }}>
+          筛选条件
+        </Typography>
+        <TextField
+          label="知识时间 as_of"
+          type="date"
+          value={asOf}
+          onChange={(event) => setAsOf(event.target.value)}
+          size="small"
+          fullWidth
+          helperText="无默认值、不预填"
+          InputLabelProps={{ shrink: true }}
+          sx={{ mt: 0.5, '& .MuiFormHelperText-root': { fontSize: 10 } }}
+        />
+        <MuiTooltip title={`演示数据截至 ${DEMO_DATA_LAST_DATE}，此按钮取数据范围内可用日期`}>
+          <Button size="small" onClick={fillYesterday} sx={{ mt: 0.5 }}>
+            用昨天的日期
+          </Button>
+        </MuiTooltip>
+        <Autocomplete
+          options={DEMO_SKUS}
+          value={selectedSku}
+          getOptionLabel={skuLabel}
+          isOptionEqualToValue={(option, value) => option.code === value.code}
+          onChange={(_event, value) => {
+            if (value) setSeriesId(value.code);
+          }}
+          renderInput={(params) => (
+            <TextField {...params} label="SKU（下拉搜索）" size="small" />
+          )}
+          sx={{ mt: 1 }}
+        />
+        <Button
+          fullWidth
+          variant="contained"
+          onClick={generate}
+          disabled={!canSubmit}
+          sx={{ mt: 1.5, bgcolor: '#185FA5', '&:hover': { bgcolor: '#144A80' } }}
+        >
+          {loading ? <CircularProgress size={18} color="inherit" /> : '生成预测'}
+        </Button>
+        <Button fullWidth variant="outlined" onClick={runBacktest} disabled={!canSubmit} sx={{ mt: 1 }}>
+          滚动回测
+        </Button>
+        <Accordion
+          disableGutters
+          elevation={0}
+          sx={{ mt: 1.5, border: '1px solid', borderColor: 'divider' }}
+        >
+          <AccordionSummary
+            expandIcon={<Typography variant="caption">展</Typography>}
+            sx={{ minHeight: 32, '& .MuiAccordionSummary-content': { my: 0 } }}
+          >
+            <Typography variant="caption" sx={{ fontWeight: 700 }}>高级设置</Typography>
+          </AccordionSummary>
+          <AccordionDetails sx={{ p: 1 }}>
+            <TextField
+              label="回测起点"
+              type="date"
+              value={backtestOrigin}
+              onChange={(event) => setBacktestOrigin(event.target.value)}
+              size="small"
+              fullWidth
+              helperText="留空则同 as_of"
+              InputLabelProps={{ shrink: true }}
+            />
+            <TextField
+              label="演示序列天数"
+              type="number"
+              value={demoDays}
+              onChange={(event) => setDemoDays(event.target.value)}
+              size="small"
+              fullWidth
+              helperText="n<400 触发证据不足"
+              sx={{ mt: 1 }}
+            />
+          </AccordionDetails>
+        </Accordion>
+      </Paper>
+
+      {/* 主区：标题 + 4 KPI + 主图 + 辅助图 + 下钻表格 / 技术详情 */}
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        {tab === 0 && (
+          <Stack spacing={1.5}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <Box>
+                <Typography sx={{ fontSize: 19, fontWeight: 700, color: '#263238' }}>
+                  预测概览
+                  <Box component="span" sx={{ color: '#607D8B', fontWeight: 400, fontSize: 15 }}>
+                    {' | '}{asOf || '请选择知识时间'}
+                  </Box>
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  快消 / 稳定需求制造 · 连续需求 · SKU × 周 planning view · 字段等级：模拟
+                </Typography>
+              </Box>
+              <Stack direction="row" spacing={1} alignItems="center">
+                {result && (
+                  <Chip
+                    size="small"
+                    sx={{ bgcolor: '#E3F2FD', color: '#185FA5', fontWeight: 700 }}
+                    label="预测已生成"
+                  />
+                )}
+                {result && (
+                  <>
+                    <Button
+                      size="small"
+                      variant="contained"
+                      sx={{ bgcolor: '#185FA5', '&:hover': { bgcolor: '#144A80' } }}
+                      onClick={() =>
+                        navigateWithContext('/model-lab', {
+                          run_id: taskRunId,
+                          as_of: result.as_of,
+                          sku: seriesId,
+                        })
+                      }
+                    >
+                      查看解释
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      onClick={() =>
+                        navigateWithContext('/board', {
+                          run_id: taskRunId,
+                          as_of: result.as_of,
+                          sku: seriesId,
+                        })
+                      }
+                    >
+                      在看板查看
+                    </Button>
+                  </>
+                )}
+              </Stack>
+            </Box>
 
             {!asOfIso && (
-              <Alert severity="warning" sx={{ mt: 2 }}>
+              <Alert severity="warning">
                 请先选择知识时间 as_of：系统只使用所选日期之前可知的数据。
               </Alert>
             )}
-            {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
+            {error && <Alert severity="error">{error}</Alert>}
 
-            <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', alignItems: 'flex-start', mt: 2 }}>
-              <TextField
-                label="as_of（知识时间，必填）"
-                type="date"
-                value={asOf}
-                onChange={(event) => setAsOf(event.target.value)}
-                size="small"
-                helperText="无默认值、不预填日期"
-                InputLabelProps={{ shrink: true }}
-                sx={{ minWidth: 260 }}
-              />
-              <Box sx={{ mt: 0.5 }}>
-                <Button variant="text" size="small" onClick={fillYesterday}>
-                  用昨天的日期
-                </Button>
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.1 }}>
-                  演示数据截至 {DEMO_DATA_LAST_DATE}，此按钮取数据范围内可用日期
+            {/* 三档判据首屏可见：C 拒绝、B 参考值+人话原因+升级条件；A 档在 KPI4 标"正式区间" */}
+            {result && isRejected && (
+              <Alert severity="warning" sx={{ bgcolor: '#FFF8E1' }}>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>不出图不出参考值</Typography>
+                <Typography variant="body2" sx={{ mt: 0.5 }}>
+                  {result.reject_reason || '历史不足 1 个月最低门槛，不出图不出参考值。'}
                 </Typography>
-              </Box>
-              <Autocomplete
-                options={DEMO_SKUS}
-                value={selectedSku}
-                getOptionLabel={skuLabel}
-                isOptionEqualToValue={(option, value) => option.code === value.code}
-                onChange={(_event, value) => {
-                  if (value) setSeriesId(value.code);
-                }}
-                renderInput={(params) => (
-                  <TextField
-                    {...params}
-                    label="SKU（下拉搜索）"
-                    size="small"
-                    helperText="品名与品类名称待接入，当前按演示数据编码选择"
-                  />
+              </Alert>
+            )}
+            {result && !isRejected && isBTier && (
+              <Alert severity="warning" sx={{ bgcolor: '#FFF8E1' }}>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  证据不足：以上为参考值，不作统计承诺
+                </Typography>
+                {bTierReason && <Typography variant="body2" sx={{ mt: 0.5 }}>{bTierReason}</Typography>}
+                {bTierUpgrade && (
+                  <Typography variant="body2" sx={{ mt: 0.5, fontWeight: 600 }}>
+                    升级条件：{bTierUpgrade}
+                  </Typography>
                 )}
-                sx={{ minWidth: 420 }}
+              </Alert>
+            )}
+
+            {/* 顶部 4 个 KPI 卡：按快消计划员关心的事排列；数字全部来自真实 API，没有的诚实标"待接入" */}
+            <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 1.5 }}>
+              {/* 快消关心① 需求预测总量（跨期需货量的基准） */}
+              <KpiCard
+                label="需求预测总量 P50"
+                value={result ? fmt(p50Value) : '—'}
+                hint={`h=${primaryPoint?.horizon ?? 1}周 · 单位/周${isBTier ? ' · 参考值' : ''}`}
+                delta={historyDelta}
+                deltaTone="primary"
+                sparkValues={historyValues}
+                emphasized={isBTier || isRejected}
+                sparkColor={isBTier || isRejected ? '#EF9A9A' : '#185FA5'}
+              />
+              {/* 快消关心② 预测准确率 / FORECAST BIAS：覆盖率 + 最优模型 WAPE，两项均来自 API */}
+              <KpiCard
+                label="预测准确率"
+                value={result && coverageValue !== null ? `${(coverageValue * 100).toFixed(1)}%` : '—'}
+                hint={`区间覆盖率 · 最优WAPE ${bestWape ?? '—'}`}
+                delta={primaryInterval?.verdict === '证据不足' ? '不可判定' : (primaryInterval?.verdict ?? '')}
+                deltaTone={primaryInterval?.verdict === '证据不足' ? 'warning' : 'primary'}
+                emphasized={primaryInterval?.verdict === '证据不足'}
+                sparkValues={historyValues}
+                sparkColor={primaryInterval?.verdict === '证据不足' ? '#EF9A9A' : '#185FA5'}
+              />
+              {/* 快消关心③ 缺货风险：现货满足率本演示未提供，诚实标"待接入"；以证据等级作风险代理 */}
+              <KpiCard
+                label="缺货风险 · 证据等级"
+                value={result ? gradeText : '—'}
+                hint="现货满足率待接入 · 以证据等级代理"
+                delta={result?.evidence_grade ?? ''}
+                deltaTone={isBTier || isRejected ? 'warning' : 'primary'}
+                emphasized={isRejected || isBTier}
+                sparkValues={historyValues}
+                sparkColor={isBTier || isRejected ? '#EF9A9A' : '#185FA5'}
+              />
+              {/* 快消关心④ 促销/事件影响：需求感知早期销售信号修正幅度，来自 /demand-sensing/adjust */}
+              <KpiCard
+                label="促销/事件影响"
+                value={
+                  senseData?.adjustment_magnitude == null
+                    ? '待接入'
+                    : senseData.adjustment_magnitude.toFixed(3)
+                }
+                hint="需求感知 · 早期销售信号修正幅度"
+                delta={senseData ? `n=${senseData.used_observation_count} 条` : ''}
+                deltaTone={senseData?.verdict === '证据不足' ? 'warning' : 'primary'}
+                emphasized={senseData?.verdict === '证据不足'}
+                sparkValues={historyValues}
+                sparkColor={senseData?.verdict === '证据不足' ? '#EF9A9A' : '#607D8B'}
               />
             </Box>
 
-            <Accordion
-              disableGutters
-              elevation={0}
-              sx={{ mt: 2, border: '1px solid', borderColor: 'divider' }}
-            >
-              <AccordionSummary
-                expandIcon={<Typography variant="body2" color="text.secondary">展开</Typography>}
-              >
-                <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                  高级设置（回测起点 / 演示序列天数）
+            {/* 中部主图：扇形图加大，图例只做说明，不改数据 */}
+            <Paper variant="outlined" sx={{ p: 2, borderRadius: 1, bgcolor: '#fff' }}>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, mb: 1, flexWrap: 'wrap' }}>
+                <Typography sx={{ fontSize: 14, fontWeight: 700, color: '#263238' }}>
+                  预测区间 | SKU × 周 planning view
                 </Typography>
-              </AccordionSummary>
-              <AccordionDetails>
-                <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
-                  <TextField
-                    label="回测起点 as_of（无默认值）"
-                    type="date"
-                    value={backtestOrigin}
-                    onChange={(event) => setBacktestOrigin(event.target.value)}
-                    size="small"
-                    helperText="留空则使用上面的 as_of"
-                    InputLabelProps={{ shrink: true }}
-                    sx={{ minWidth: 260 }}
-                  />
-                  <TextField
-                    label="演示序列天数"
-                    type="number"
-                    value={demoDays}
-                    onChange={(event) => setDemoDays(event.target.value)}
-                    size="small"
-                    helperText="n<400 触发证据不足（临时输入）"
-                    sx={{ width: 180 }}
-                  />
-                </Box>
-              </AccordionDetails>
-            </Accordion>
-
-            <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
-              <Button variant="contained" onClick={generate} disabled={!canSubmit}>
-                {loading ? <CircularProgress size={20} /> : '生成预测'}
-              </Button>
-              <Button variant="outlined" onClick={runBacktest} disabled={!canSubmit}>
-                滚动回测（12 原点）
-              </Button>
-            </Stack>
-          </Paper>
-
-          {result && (
-            <>
-              <Paper variant="outlined" sx={{ p: 2 }}>
-                <Stack direction="row" spacing={1} alignItems="center" useFlexGap flexWrap="wrap">
-                  <Chip size="small" color="success" label="预测已生成" />
-                  <Typography variant="body2" color="text.secondary" sx={{ flexGrow: 1 }}>
-                    可查看本次预测的解释，或到看板查看汇总结果。
-                  </Typography>
-                  <Button
-                    size="small"
-                    variant="contained"
-                    onClick={() =>
-                      navigateWithContext('/model-lab', {
-                        run_id: taskRunId,
-                        as_of: result.as_of,
-                        sku: seriesId,
-                      })
-                    }
-                  >
-                    查看解释
-                  </Button>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    onClick={() =>
-                      navigateWithContext('/board', {
-                        run_id: taskRunId,
-                        as_of: result.as_of,
-                        sku: seriesId,
-                      })
-                    }
-                  >
-                    在看板查看
-                  </Button>
+                <Stack direction="row" spacing={0.5} useFlexGap flexWrap="wrap">
+                  <Chip size="small" variant="outlined" label="历史实线" sx={{ fontSize: 11 }} />
+                  <Chip size="small" variant="outlined" label="P10–P90 区间" sx={{ fontSize: 11 }} />
+                  <Chip size="small" variant="outlined" label="P50 预测" sx={{ fontSize: 11 }} />
                 </Stack>
-              </Paper>
-
-              <Section title="② 需求分群与池化">
-                <TableContainer>
-                  <Table size="small">
-                    <TableHead>
-                      <TableRow>
-                        <TableCell>SKU</TableCell>
-                        <TableCell>群</TableCell>
-                        <TableCell>依据</TableCell>
-                        <TableCell>群因子模板</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {result.clusters.map((cluster) => (
-                        <TableRow key={cluster.series_id}>
-                          <TableCell>{cluster.series_id}</TableCell>
-                          <TableCell>{cluster.cluster_id}</TableCell>
-                          <TableCell>{cluster.reason}</TableCell>
-                          <TableCell>{cluster.shared_factor_set}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
-              </Section>
-
-              <Section title="④ 点预测与概率区间（P10 / P50 / P90 / 覆盖率）">
+              </Box>
+              {result ? (
                 <ForecastFanChart
                   asOf={result.as_of}
                   horizons={result.horizons}
@@ -766,85 +910,133 @@ export default function ForecastWorkbench() {
                   references={result.references ?? []}
                   minHistoryRejected={result.min_history_rejected ?? false}
                   rejectReason={result.reject_reason ?? ''}
+                  height={380}
                 />
-
-                {/* F-T03 滚动需求感知：状态灯 + 修正前后辅助小图，不铺满主屏。 */}
-                <Box sx={{ mt: 2, p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
-                  <Stack direction="row" spacing={1} alignItems="center" useFlexGap flexWrap="wrap">
-                    <Chip
-                      size="small"
-                      color={
-                        senseData?.verdict === '通过'
-                          ? 'success'
-                          : senseData
-                            ? 'warning'
-                            : 'default'
-                      }
-                      label={
-                        senseData
-                          ? senseData.verdict === '通过'
-                            ? '每日更新 · 已修正'
-                            : '每日更新 · 今日无新观测'
-                          : '每日更新 · 待运行'
-                      }
-                    />
-                    <Typography variant="caption" color="text.secondary" sx={{ flexGrow: 1 }}>
-                      {senseData
-                        ? `最近修正 ${senseData.as_of.slice(0, 10)} ｜ 依据 ${senseData.used_observation_count} 条新观测 ｜ 过滤未来观测 ${senseData.filtered_future_count} 条`
-                        : '预测生成后自动用早期销售数据修正，无需手填参数'}
-                    </Typography>
-                  </Stack>
-                  {senseError && (
-                    <Alert severity="error" sx={{ mt: 1 }}>{senseError}</Alert>
-                  )}
-                  {senseData?.verdict === '证据不足' ? (
-                    <Alert severity="info" sx={{ mt: 1 }}>
-                      {senseData.reason || '今日无新观测，不生成修正后曲线。'}
-                    </Alert>
-                  ) : senseData?.after_curve && senseRows.length > 0 ? (
-                    <>
-                      <Box sx={{ height: 170, mt: 1 }}>
-                        <ResponsiveContainer width="100%" height="100%">
-                          <LineChart data={senseRows} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
-                            <CartesianGrid stroke="#eef0f2" vertical={false} />
-                            <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                            <YAxis domain={['auto', 'auto']} width={44} tick={{ fontSize: 11 }} />
-                            <Tooltip />
-                            <Line
-                              type="linear"
-                              dataKey="before"
-                              name="修正前"
-                              stroke="#90a4ae"
-                              strokeWidth={2}
-                              strokeDasharray="5 4"
-                              dot={{ r: 3 }}
-                              isAnimationActive={false}
-                            />
-                            <Line
-                              type="linear"
-                              dataKey="after"
-                              name="修正后"
-                              stroke="#2e7d32"
-                              strokeWidth={2}
-                              dot={{ r: 3 }}
-                              isAnimationActive={false}
-                            />
-                          </LineChart>
-                        </ResponsiveContainer>
-                      </Box>
-                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                        灰虚线=修正前（基批次）　绿实线=修正后（早期销售信号）　平均修正幅度：
-                        {senseData.adjustment_magnitude === null
-                          ? '—'
-                          : senseData.adjustment_magnitude.toFixed(3)}
-                        。演示数据：修正时点=预测 as_of+{SENSE_WINDOW_DAYS} 天。
-                      </Typography>
-                    </>
-                  ) : null}
+              ) : (
+                <Box sx={{ height: 380, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <Typography variant="body2" color="text.secondary">
+                    选择知识时间与 SKU 后，点击左侧「生成预测」查看预测区间。
+                  </Typography>
                 </Box>
+              )}
+            </Paper>
 
+            {/* 下部辅助图：左=按模型回测误差（淡红），右=需求感知修正前后（状态灯） */}
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 1.5 }}>
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 1, bgcolor: '#fff' }}>
+                <Typography sx={{ fontSize: 13, fontWeight: 700, color: '#263238' }}>
+                  预测偏差 WAPE | 按模型（FORECAST BIAS）
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  淡红条越长误差越大 · 全部来自回测接口
+                </Typography>
+                {wapeRows.length > 0 ? (
+                  <Box sx={{ height: 210, mt: 1 }}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={wapeRows} layout="vertical" margin={{ top: 4, right: 26, bottom: 4, left: 8 }}>
+                        <CartesianGrid stroke="#EEF0F2" horizontal={false} />
+                        <XAxis type="number" tick={{ fontSize: 10 }} />
+                        <YAxis type="category" dataKey="name" width={96} tick={{ fontSize: 10 }} />
+                        <Tooltip
+                          formatter={(value) =>
+                            typeof value === 'number' ? value.toFixed(3) : String(value)
+                          }
+                        />
+                        <Bar dataKey="value" name="WAPE" fill="#EF9A9A" radius={[0, 2, 2, 0]} isAnimationActive={false} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </Box>
+                ) : (
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>
+                    本次结果没有可绘制的回测误差数据。
+                  </Typography>
+                )}
+              </Paper>
+
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 1, bgcolor: '#fff' }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                  <Typography sx={{ fontSize: 13, fontWeight: 700, color: '#263238' }}>
+                    促销/事件影响 | 修正前后
+                  </Typography>
+                  <Chip
+                    size="small"
+                    sx={{ bgcolor: senseChip.bg, color: senseChip.fg, fontWeight: 700 }}
+                    label={senseChip.label}
+                  />
+                </Box>
+                <Typography variant="caption" color="text.secondary">
+                  {senseData
+                    ? `最近修正 ${senseData.as_of.slice(0, 10)} ｜ 依据 ${senseData.used_observation_count} 条新观测 ｜ 过滤未来观测 ${senseData.filtered_future_count} 条`
+                    : '预测生成后自动用早期销售数据修正，无需手填参数'}
+                </Typography>
+                {senseError && <Alert severity="error" sx={{ mt: 1 }}>{senseError}</Alert>}
+                {!result ? (
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>
+                    生成预测后显示修正前后曲线。
+                  </Typography>
+                ) : senseData?.verdict === '证据不足' ? (
+                  <Alert severity="info" sx={{ mt: 1 }}>
+                    {senseData.reason || '今日无新观测，不生成修正后曲线。'}
+                  </Alert>
+                ) : senseRows.length > 0 ? (
+                  <>
+                    <Box sx={{ height: 170, mt: 1 }}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={senseRows} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
+                          <CartesianGrid stroke="#EEF0F2" vertical={false} />
+                          <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                          <YAxis domain={['auto', 'auto']} width={44} tick={{ fontSize: 11 }} />
+                          <Tooltip />
+                          <Line
+                            type="linear"
+                            dataKey="before"
+                            name="修正前"
+                            stroke="#90A4AE"
+                            strokeWidth={2}
+                            strokeDasharray="5 4"
+                            dot={{ r: 3 }}
+                            isAnimationActive={false}
+                          />
+                          <Line
+                            type="linear"
+                            dataKey="after"
+                            name="修正后"
+                            stroke="#185FA5"
+                            strokeWidth={2}
+                            dot={{ r: 3 }}
+                            isAnimationActive={false}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </Box>
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                      灰虚线=修正前（基批次）　深蓝实线=修正后（早期销售信号）　平均修正幅度：
+                      {senseData?.adjustment_magnitude == null
+                        ? '—'
+                        : senseData.adjustment_magnitude.toFixed(3)}
+                      。演示数据：修正时点=预测 as_of+{SENSE_WINDOW_DAYS} 天。
+                    </Typography>
+                  </>
+                ) : (
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>
+                    修正后曲线尚未生成。
+                  </Typography>
+                )}
+              </Paper>
+            </Box>
+
+            {/* 表格作为下钻，不铺首屏 */}
+            <Accordion disableGutters elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
+              <AccordionSummary
+                expandIcon={<Typography variant="body2" color="text.secondary">展开</Typography>}
+              >
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  明细表 · 点预测 / P10 / P50 / P90 / 覆盖率（点击展开）
+                </Typography>
+              </AccordionSummary>
+              <AccordionDetails>
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
-                  下方表格是这张图的文字出口，字段一一对应。期限单位：周。
+                  下方表格是上方主图的文字出口，字段一一对应。期限单位：周。
                 </Typography>
                 <TableContainer>
                   <Table size="small">
@@ -860,7 +1052,7 @@ export default function ForecastWorkbench() {
                       </TableRow>
                     </TableHead>
                     <TableBody>
-                      {result.points.map((point) => {
+                      {(result?.points ?? []).map((point) => {
                         const interval = intervalByHorizon.get(point.horizon);
                         const insufficient = interval?.verdict === '证据不足';
                         const isReferencePoint = point.evidence_grade === '人工假设';
@@ -892,7 +1084,7 @@ export default function ForecastWorkbench() {
                     </TableBody>
                   </Table>
                 </TableContainer>
-                {result.min_history_rejected ? (
+                {result?.min_history_rejected ? (
                   <Alert severity="warning" sx={{ mt: 1 }}>
                     <Typography variant="body2" sx={{ fontWeight: 700 }}>不出图不出参考值</Typography>
                     <Typography variant="body2" sx={{ mt: 0.5 }}>
@@ -913,226 +1105,244 @@ export default function ForecastWorkbench() {
                       </Typography>
                     )}
                   </Alert>
-                ) : result.intervals.some((item) => item.verdict === '证据不足') && (
+                ) : (result?.intervals ?? []).some((item) => item.verdict === '证据不足') ? (
                   <Alert severity="warning" sx={{ mt: 1 }}>
                     覆盖率样本不足 n&lt;400：证据不足 / 不可判定，不留数字位。
                   </Alert>
-                )}
-              </Section>
-            </>
-          )}
+                ) : null}
+              </AccordionDetails>
+            </Accordion>
 
-          {(result || backtestResult) && (
-            <Accordion
-              disableGutters
-              elevation={0}
-              sx={{ border: '1px solid', borderColor: 'divider' }}
-            >
-              <AccordionSummary
-                expandIcon={<Typography variant="body2" color="text.secondary">展开</Typography>}
-              >
-                <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                  技术详情（画像指标 / 路由决策 / 层级协调 / 回测与解释输入 / 滚动回测）
-                </Typography>
-              </AccordionSummary>
-              <AccordionDetails>
-                <Stack spacing={2}>
-                  {result && (
-                    <>
-                      <Section title="① 需求画像（16 指标）">
+            {/* 技术详情折叠区：把原来铺首屏的需求分群表也收进来 */}
+            {(result || backtestResult) && (
+              <Accordion disableGutters elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
+                <AccordionSummary
+                  expandIcon={<Typography variant="body2" color="text.secondary">展开</Typography>}
+                >
+                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                    技术详情（需求分群 / 画像指标 / 路由决策 / 层级协调 / 回测与解释输入 / 滚动回测）
+                  </Typography>
+                </AccordionSummary>
+                <AccordionDetails>
+                  <Stack spacing={2}>
+                    {result && (
+                      <>
+                        <Section title="② 需求分群与池化">
+                          <TableContainer>
+                            <Table size="small">
+                              <TableHead>
+                                <TableRow>
+                                  <TableCell>SKU</TableCell>
+                                  <TableCell>群</TableCell>
+                                  <TableCell>依据</TableCell>
+                                  <TableCell>群因子模板</TableCell>
+                                </TableRow>
+                              </TableHead>
+                              <TableBody>
+                                {result.clusters.map((cluster) => (
+                                  <TableRow key={cluster.series_id}>
+                                    <TableCell>{cluster.series_id}</TableCell>
+                                    <TableCell>{cluster.cluster_id}</TableCell>
+                                    <TableCell>{cluster.reason}</TableCell>
+                                    <TableCell>{cluster.shared_factor_set}</TableCell>
+                                  </TableRow>
+                                ))}
+                              </TableBody>
+                            </Table>
+                          </TableContainer>
+                        </Section>
+
+                        <Section title="① 需求画像（16 指标）">
+                          <Stack direction="row" spacing={1} sx={{ mb: 1 }}>
+                            {verdictChip(result.verdict)}
+                            <Chip size="small" label={`质量等级：${result.profiles[0]?.quality_grade ?? '—'}`} />
+                            <Chip size="small" label="字段等级：模拟" />
+                          </Stack>
+                          {result.profiles[0]?.verdict === '证据不足' && (
+                            <Alert severity="warning" sx={{ mb: 1 }}>
+                              {result.profiles[0].reason}
+                            </Alert>
+                          )}
+                          <TableContainer>
+                            <Table size="small">
+                              <TableHead>
+                                <TableRow>
+                                  <TableCell>指标</TableCell>
+                                  <TableCell>取值</TableCell>
+                                  <TableCell>证据等级</TableCell>
+                                </TableRow>
+                              </TableHead>
+                              <TableBody>
+                                {(result.profiles[0]?.metrics ?? []).map((metric) => (
+                                  <TableRow key={metric.name}>
+                                    <TableCell>{metric.name}</TableCell>
+                                    <TableCell>{String(metric.value)}</TableCell>
+                                    <TableCell>{metric.evidence_grade}</TableCell>
+                                  </TableRow>
+                                ))}
+                              </TableBody>
+                            </Table>
+                          </TableContainer>
+                        </Section>
+
+                        <Section title="③ 四道闸路由决策（为什么选它 / 另外几个为什么没选）">
+                          {result.routes.map((route) => (
+                            <Box key={route.series_id} sx={{ mb: 2 }}>
+                              <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                                {route.series_id} → 选中 {route.selected_model}（规则 {route.rule_version}）
+                              </Typography>
+                              <Typography variant="body2">{route.selected_reason}</Typography>
+                              <Typography variant="caption" color="text.secondary">
+                                陪练基线：{route.baseline_model}（永远参跑）
+                              </Typography>
+                              <TableContainer>
+                                <Table size="small">
+                                  <TableHead>
+                                    <TableRow>
+                                      <TableCell>未选模型</TableCell>
+                                      <TableCell>淘汰闸位</TableCell>
+                                      <TableCell>理由</TableCell>
+                                    </TableRow>
+                                  </TableHead>
+                                  <TableBody>
+                                    {route.rejected.map((item) => (
+                                      <TableRow key={`${item.model}-${item.gate}`}>
+                                        <TableCell>{item.model}</TableCell>
+                                        <TableCell>{item.gate}</TableCell>
+                                        <TableCell>{item.reason}</TableCell>
+                                      </TableRow>
+                                    ))}
+                                  </TableBody>
+                                </Table>
+                              </TableContainer>
+                            </Box>
+                          ))}
+                        </Section>
+
+                        <Section title="⑤ 层级协调（协调前后四字段）">
+                          <TableContainer>
+                            <Table size="small">
+                              <TableHead>
+                                <TableRow>
+                                  <TableCell>聚合层 before</TableCell>
+                                  <TableCell>聚合层 after</TableCell>
+                                  <TableCell>底层 before</TableCell>
+                                  <TableCell>底层 after</TableCell>
+                                  <TableCell>方法</TableCell>
+                                  <TableCell>判定</TableCell>
+                                </TableRow>
+                              </TableHead>
+                              <TableBody>
+                                <TableRow>
+                                  <TableCell>{fmt(result.reconciliation.agg_wape_before)}</TableCell>
+                                  <TableCell>{fmt(result.reconciliation.agg_wape_after)}</TableCell>
+                                  <TableCell>{fmt(result.reconciliation.base_wape_before)}</TableCell>
+                                  <TableCell>{fmt(result.reconciliation.base_wape_after)}</TableCell>
+                                  <TableCell>{result.reconciliation.method}</TableCell>
+                                  <TableCell>{verdictChip(result.reconciliation.verdict)}</TableCell>
+                                </TableRow>
+                              </TableBody>
+                            </Table>
+                          </TableContainer>
+                        </Section>
+
+                        <Section title="⑥ 回测与 SHAP 输入准备">
+                          <Typography variant="body2">
+                            滚动原点：{result.backtests.origin_count} 个；执行语义：
+                            {result.backtests.execution_semantics}（每个原点重训，禁止偷看未来）。
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            插件 WAPE：
+                            {Object.entries(result.backtests.wape_by_plugin)
+                              .map(([name, value]) => `${name}=${fmt(value)}`)
+                              .join(' ｜ ')}
+                          </Typography>
+                          <Box sx={{ mt: 1 }}>
+                            {result.shap_inputs.map((input) => (
+                              <Typography key={input.series_id} variant="caption" display="block">
+                                SHAP 输入（由解释模块处理）：{input.plugin} / engine={input.engine} /
+                                特征 {input.feature_names.join(', ')} / 样本 {input.sample_count}
+                              </Typography>
+                            ))}
+                          </Box>
+                          {result.degradation_events.length > 0 && (
+                            <Alert severity="warning" sx={{ mt: 1 }}>
+                              插件降级告警：
+                              {result.degradation_events
+                                .map((event) => `${event.plugin} → ${event.fallback}`)
+                                .join('；')}
+                            </Alert>
+                          )}
+                        </Section>
+                      </>
+                    )}
+
+                    {backtestResult && (
+                      <Section title="⑦ 滚动回测结果">
                         <Stack direction="row" spacing={1} sx={{ mb: 1 }}>
-                          {verdictChip(result.verdict)}
-                          <Chip size="small" label={`质量等级：${result.profiles[0]?.quality_grade ?? '—'}`} />
-                          <Chip size="small" label="字段等级：模拟" />
+                          {verdictChip(backtestResult.verdict)}
+                          <Chip
+                            size="small"
+                            label={`防泄漏断言：${backtestResult.leak_check_passed ? '通过' : '不通过'}`}
+                          />
                         </Stack>
-                        {result.profiles[0]?.verdict === '证据不足' && (
-                          <Alert severity="warning" sx={{ mb: 1 }}>
-                            {result.profiles[0].reason}
-                          </Alert>
-                        )}
+                        <Typography variant="body2">
+                          回测边界 as_of：{backtestResult.as_of}；字段等级：{backtestResult.evidence_grade}
+                        </Typography>
                         <TableContainer>
                           <Table size="small">
                             <TableHead>
                               <TableRow>
-                                <TableCell>指标</TableCell>
-                                <TableCell>取值</TableCell>
-                                <TableCell>证据等级</TableCell>
+                                <TableCell>模型</TableCell>
+                                <TableCell>原点数</TableCell>
+                                <TableCell>执行语义</TableCell>
                               </TableRow>
                             </TableHead>
                             <TableBody>
-                              {(result.profiles[0]?.metrics ?? []).map((metric) => (
-                                <TableRow key={metric.name}>
-                                  <TableCell>{metric.name}</TableCell>
-                                  <TableCell>{String(metric.value)}</TableCell>
-                                  <TableCell>{metric.evidence_grade}</TableCell>
+                              {Object.entries(backtestResult.results).map(([name, value]) => (
+                                <TableRow key={name}>
+                                  <TableCell>{name}</TableCell>
+                                  <TableCell>{value.origin_count}</TableCell>
+                                  <TableCell>{value.execution_semantics}</TableCell>
                                 </TableRow>
                               ))}
                             </TableBody>
                           </Table>
                         </TableContainer>
                       </Section>
+                    )}
+                  </Stack>
+                </AccordionDetails>
+              </Accordion>
+            )}
+          </Stack>
+        )}
 
-                      <Section title="③ 四道闸路由决策（为什么选它 / 另外几个为什么没选）">
-                        {result.routes.map((route) => (
-                          <Box key={route.series_id} sx={{ mb: 2 }}>
-                            <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                              {route.series_id} → 选中 {route.selected_model}（规则 {route.rule_version}）
-                            </Typography>
-                            <Typography variant="body2">{route.selected_reason}</Typography>
-                            <Typography variant="caption" color="text.secondary">
-                              陪练基线：{route.baseline_model}（永远参跑）
-                            </Typography>
-                            <TableContainer>
-                              <Table size="small">
-                                <TableHead>
-                                  <TableRow>
-                                    <TableCell>未选模型</TableCell>
-                                    <TableCell>淘汰闸位</TableCell>
-                                    <TableCell>理由</TableCell>
-                                  </TableRow>
-                                </TableHead>
-                                <TableBody>
-                                  {route.rejected.map((item) => (
-                                    <TableRow key={`${item.model}-${item.gate}`}>
-                                      <TableCell>{item.model}</TableCell>
-                                      <TableCell>{item.gate}</TableCell>
-                                      <TableCell>{item.reason}</TableCell>
-                                    </TableRow>
-                                  ))}
-                                </TableBody>
-                              </Table>
-                            </TableContainer>
-                          </Box>
-                        ))}
-                      </Section>
+        {tab === 1 && (
+          <Stack spacing={2}>
+            <Alert severity="info">
+              事件日历可录入与审批事件；当前演示数据为空，知识时间可随时指定。
+            </Alert>
+            <EventCalendar events={events} asOf={eventAsOf} onAsOfChange={setEventAsOf} />
+            <EventCreateForm apiBase="" />
+            <ApprovalPanel apiBase="" />
+          </Stack>
+        )}
 
-                      <Section title="⑤ 层级协调（协调前后四字段）">
-                        <TableContainer>
-                          <Table size="small">
-                            <TableHead>
-                              <TableRow>
-                                <TableCell>聚合层 before</TableCell>
-                                <TableCell>聚合层 after</TableCell>
-                                <TableCell>底层 before</TableCell>
-                                <TableCell>底层 after</TableCell>
-                                <TableCell>方法</TableCell>
-                                <TableCell>判定</TableCell>
-                              </TableRow>
-                            </TableHead>
-                            <TableBody>
-                              <TableRow>
-                                <TableCell>{fmt(result.reconciliation.agg_wape_before)}</TableCell>
-                                <TableCell>{fmt(result.reconciliation.agg_wape_after)}</TableCell>
-                                <TableCell>{fmt(result.reconciliation.base_wape_before)}</TableCell>
-                                <TableCell>{fmt(result.reconciliation.base_wape_after)}</TableCell>
-                                <TableCell>{result.reconciliation.method}</TableCell>
-                                <TableCell>{verdictChip(result.reconciliation.verdict)}</TableCell>
-                              </TableRow>
-                            </TableBody>
-                          </Table>
-                        </TableContainer>
-                      </Section>
-
-                      <Section title="⑥ 回测与 SHAP 输入准备">
-                        <Typography variant="body2">
-                          滚动原点：{result.backtests.origin_count} 个；执行语义：
-                          {result.backtests.execution_semantics}（每个原点重训，禁止偷看未来）。
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          插件 WAPE：
-                          {Object.entries(result.backtests.wape_by_plugin)
-                            .map(([name, value]) => `${name}=${fmt(value)}`)
-                            .join(' ｜ ')}
-                        </Typography>
-                        <Box sx={{ mt: 1 }}>
-                          {result.shap_inputs.map((input) => (
-                            <Typography key={input.series_id} variant="caption" display="block">
-                              SHAP 输入（由解释模块处理）：{input.plugin} / engine={input.engine} /
-                              特征 {input.feature_names.join(', ')} / 样本 {input.sample_count}
-                            </Typography>
-                          ))}
-                        </Box>
-                        {result.degradation_events.length > 0 && (
-                          <Alert severity="warning" sx={{ mt: 1 }}>
-                            插件降级告警：
-                            {result.degradation_events
-                              .map((event) => `${event.plugin} → ${event.fallback}`)
-                              .join('；')}
-                          </Alert>
-                        )}
-                      </Section>
-                    </>
-                  )}
-
-                  {backtestResult && (
-                    <Section title="⑦ 滚动回测结果">
-                      <Stack direction="row" spacing={1} sx={{ mb: 1 }}>
-                        {verdictChip(backtestResult.verdict)}
-                        <Chip
-                          size="small"
-                          label={`防泄漏断言：${backtestResult.leak_check_passed ? '通过' : '不通过'}`}
-                        />
-                      </Stack>
-                      <Typography variant="body2">
-                        回测边界 as_of：{backtestResult.as_of}；字段等级：{backtestResult.evidence_grade}
-                      </Typography>
-                      <TableContainer>
-                        <Table size="small">
-                          <TableHead>
-                            <TableRow>
-                              <TableCell>模型</TableCell>
-                              <TableCell>原点数</TableCell>
-                              <TableCell>执行语义</TableCell>
-                            </TableRow>
-                          </TableHead>
-                          <TableBody>
-                            {Object.entries(backtestResult.results).map(([name, value]) => (
-                              <TableRow key={name}>
-                                <TableCell>{name}</TableCell>
-                                <TableCell>{value.origin_count}</TableCell>
-                                <TableCell>{value.execution_semantics}</TableCell>
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                      </TableContainer>
-                    </Section>
-                  )}
-                </Stack>
-              </AccordionDetails>
-            </Accordion>
-          )}
-        </>
-      )}
-
-      {tab === 1 && (
-        <Stack spacing={2}>
-          <Alert severity="info">
-            事件日历可录入与审批事件；当前演示数据为空，知识时间可随时指定。
-          </Alert>
-          <EventCalendar
-            events={events}
-            asOf={eventAsOf}
-            onAsOfChange={setEventAsOf}
-          />
-          <EventCreateForm apiBase="" />
-          <ApprovalPanel apiBase="" />
-        </Stack>
-      )}
-
-      {tab === 2 && (
-        <Stack spacing={2}>
-          <Alert severity="info">
-            AI 建议正在建设中，即将上线。上线后你可以在这里查看系统给出的建议、记录反馈，
-            并对建议做确认或驳回（驳回需填写理由）。当前暂无可用的操作入口。
-          </Alert>
-          <MuiTooltip title="即将上线，暂不可用" placement="top">
-            <span>
-              <Button variant="outlined" disabled>查看 AI 建议</Button>
-            </span>
-          </MuiTooltip>
-        </Stack>
-      )}
-    </Stack>
+        {tab === 2 && (
+          <Stack spacing={2}>
+            <Alert severity="info">
+              AI 建议正在建设中，即将上线。上线后你可以在这里查看系统给出的建议、记录反馈，
+              并对建议做确认或驳回（驳回需填写理由）。当前暂无可用的操作入口。
+            </Alert>
+            <MuiTooltip title="即将上线，暂不可用" placement="top">
+              <span>
+                <Button variant="outlined" disabled>查看 AI 建议</Button>
+              </span>
+            </MuiTooltip>
+          </Stack>
+        )}
+      </Box>
+    </Box>
   );
 }

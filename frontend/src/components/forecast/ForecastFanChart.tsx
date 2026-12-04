@@ -61,6 +61,8 @@ export interface ForecastFanChartProps {
   references?: FanReference[];
   minHistoryRejected?: boolean;
   rejectReason?: string;
+  /** 主图高度；默认 300，工作台主区传更大值。 */
+  height?: number;
 }
 
 interface ChartRow {
@@ -104,6 +106,7 @@ export default function ForecastFanChart({
   references = [],
   minHistoryRejected = false,
   rejectReason = '',
+  height = 300,
 }: ForecastFanChartProps) {
   if (minHistoryRejected) {
     return (
@@ -226,7 +229,7 @@ export default function ForecastFanChart({
           </Typography>
         </Stack>
       )}
-      <Box sx={{ height: 300 }}>
+      <Box sx={{ height }}>
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={rows} margin={{ top: 26, right: 16, bottom: 8, left: 0 }}>
             <CartesianGrid stroke="#eef0f2" vertical={false} />
@@ -247,7 +250,7 @@ export default function ForecastFanChart({
             ]}
             <Line type="linear" dataKey="history" stroke="#37474f" strokeWidth={2} dot={observations.length <= 52 ? { r: 2.5, fill: '#37474f' } : false} isAnimationActive={false} name="历史" />
             {hasStats && (
-              <Line type="linear" dataKey="point" stroke="#0d47a1" strokeWidth={2} strokeDasharray="5 4" dot={{ r: 3, fill: '#0d47a1' }} isAnimationActive={false} name="预测" />
+              <Line type="linear" dataKey="point" stroke="#185FA5" strokeWidth={2} strokeDasharray="5 4" dot={{ r: 3, fill: '#185FA5' }} isAnimationActive={false} name="预测" />
             )}
             {isReferenceTier && !hasStats && (
               <Line

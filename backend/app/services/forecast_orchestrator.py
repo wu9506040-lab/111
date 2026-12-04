@@ -40,6 +40,7 @@ from backend.app.core.temporal.knowledge_time import (
 )
 from backend.app.plugins.models.base import (
     DEFAULT_ORIGIN_COUNT,
+    EVIDENCE_HYPOTHESIS,
     EVIDENCE_SIMULATED,
     MIN_EVIDENCE_SAMPLES,
     MIN_PROFILE_HISTORY,
@@ -102,6 +103,11 @@ class ForecastResult:
     frozen_at: str
     evidence_grade: str = EVIDENCE_SIMULATED
     future_exogenous: tuple[Mapping[str, float], ...] = ()
+    # 预测图同批字段：可见观测（已按 as_of 过滤）、B 档参考值、C 档后端判定。
+    visible_observations: tuple[dict[str, object], ...] = ()
+    references: tuple[dict[str, object], ...] = ()
+    min_history_rejected: bool = False
+    reject_reason: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -123,6 +129,10 @@ class ForecastResult:
             "verdict": self.verdict,
             "evidence_grade": self.evidence_grade,
             "future_exogenous": [dict(item) for item in self.future_exogenous],
+            "visible_observations": [dict(item) for item in self.visible_observations],
+            "references": [dict(item) for item in self.references],
+            "min_history_rejected": self.min_history_rejected,
+            "reject_reason": self.reject_reason,
         }
 
 
@@ -173,6 +183,63 @@ _BACKTEST_POINT_CACHE: dict[
     tuple[str, str, str, str, tuple[int, ...]], tuple[tuple[int, float | None], ...]
 ] = {}
 _BACKTEST_CACHE_LIMIT = 20_000
+
+# 预测图三档门槛（产品交互方案 §2「出图前置门槛 · 三档分流」、组件方案 §4）：
+# A 正式 = 历史 ≥ 52 周且覆盖率样本 n ≥ 400；B 参考 = 满 1 个月但不足 A；
+# C 拒绝 = 历史 < 1 个月。1 个月按 4 周量化，周口径与 build_profile 一致（ISO 周去重）。
+MIN_HISTORY_WEEKS = 4
+TIER_FORMAL = "A"
+TIER_REFERENCE = "B"
+TIER_REJECTED = "C"
+# 三层扇形的内/中层分位点，与 P10/P90 共用同一批回测残差（np.quantile 线性插值）。
+_EXTRA_QUANTILES: tuple[tuple[str, float], ...] = (
+    ("p25", 0.25),
+    ("p45", 0.45),
+    ("p55", 0.55),
+    ("p75", 0.75),
+)
+
+
+def _history_weeks(observations: Sequence[Observation]) -> int:
+    """可见观测覆盖的 ISO 周数，与 build_profile 的 `weeks` 口径逐字一致。"""
+    return len({obs.occurred_at.strftime("%G-W%V") for obs in observations})
+
+
+def _history_tier(weeks: int, sample_size: int, intervals_pass: bool) -> str:
+    """三档判定唯一实现：C 拒绝 > B 参考 > A 正式。前端只读后端标记，不重算。"""
+    if weeks < MIN_HISTORY_WEEKS:
+        return TIER_REJECTED
+    if weeks >= MIN_PROFILE_HISTORY and sample_size >= MIN_EVIDENCE_SAMPLES and intervals_pass:
+        return TIER_FORMAL
+    return TIER_REFERENCE
+
+
+def _reference_reason(weeks: int, sample_size: int) -> str:
+    """B 档人话原因：缺什么、差多少，按实际值拼装，不写固定话术。"""
+    history_clause = (
+        f"历史仅 {weeks} 周，不足 {MIN_PROFILE_HISTORY} 周门槛"
+        if weeks < MIN_PROFILE_HISTORY
+        else f"历史 {weeks} 周已达 {MIN_PROFILE_HISTORY} 周门槛"
+    )
+    sample_clause = (
+        f"覆盖率样本 n={sample_size} < {MIN_EVIDENCE_SAMPLES}，实测覆盖率不可判定"
+        if sample_size < MIN_EVIDENCE_SAMPLES
+        else f"覆盖率样本 n={sample_size} 已达 {MIN_EVIDENCE_SAMPLES} 下限，但证据仍不充分"
+    )
+    return f"{history_clause}；{sample_clause}。此数为参考，不作承诺。"
+
+
+def _extra_quantile_values(
+    point: float | None, residuals: Sequence[float], sample_size: int
+) -> dict[str, float | None]:
+    """P25/P45/P55/P75 = 点 + 同批回测残差分位数；证据不足时全部置 None。"""
+    if point is None or sample_size < MIN_EVIDENCE_SAMPLES or not residuals:
+        return {name: None for name, _ in _EXTRA_QUANTILES}
+    array = np.asarray(residuals, dtype=float)
+    return {
+        name: float(point + float(np.quantile(array, level)))
+        for name, level in _EXTRA_QUANTILES
+    }
 
 
 def _series_cache_key(series: Series) -> str:
@@ -265,9 +332,29 @@ class ForecastOrchestrator:
         base_wape_after = 0.0
         # 首条序列实际选中的模型版本（与 shap_inputs[0] 同批次），不是硬凑的占位值。
         selected_model_version = ""
+        # 预测图同批产物：可见观测、逐序列档位、B 档参考值。
+        visible_rows: list[dict[str, object]] = []
+        series_tiers: list[str] = []
+        series_weeks: list[int] = []
+        references: list[dict[str, object]] = []
 
         for series, profile, cluster in zip(request.series, profiles, clusters, strict=True):
             visible = visible_observations(series, as_of)
+            weeks = _history_weeks(visible)
+            series_weeks.append(weeks)
+            # 与模型取数同一批：只含 knowledge_time <= as_of 的观测，前端据此画历史实线。
+            visible_rows.extend(
+                {
+                    "series_id": series.series_id,
+                    "occurred_at": obs.occurred_at.isoformat(),
+                    "value": obs.value,
+                    "known_at": obs.known_at.isoformat() if obs.known_at else None,
+                    "business_known_at": (
+                        obs.business_known_at.isoformat() if obs.business_known_at else None
+                    ),
+                }
+                for obs in visible
+            )
             exogenous_available = any(obs.exogenous for obs in visible)
             wapes = self._backtest_wapes(series, origins, request.horizons)
             for name, value in wapes.items():
@@ -326,11 +413,14 @@ class ForecastOrchestrator:
                 ),
             )
             weights = derive_weights(wapes)
-            combined = combine_predictions((frame, baseline_frame), weights)
+            # 真实模型输出先留存：B 档的 reference_point / reference_range 取自这里，
+            # 绝不另外合成数值；数值结论路径仍只读被置空后的 combined。
+            combined_raw = combine_predictions((frame, baseline_frame), weights)
+            combined = combined_raw
             if profile.verdict == VERDICT_INSUFFICIENT:
                 # 决策 37：短历史强制"证据不足 / 降级"，禁止硬给数字位。
                 combined = tuple(
-                    ScoredPoint(horizon=point.horizon, point=None) for point in combined
+                    ScoredPoint(horizon=point.horizon, point=None) for point in combined_raw
                 )
             # 区间校准只用回测误差（prediction - actual），并按 horizon 分组；
             # 绝不再用相邻日差分（天然偏大，是区间过宽的根因）。
@@ -355,6 +445,9 @@ class ForecastOrchestrator:
                 plugins=calibration_plugins,
             )
 
+            point_start = len(points)
+            sample_sizes: list[int] = []
+            intervals_pass = True
             for point in combined:
                 residuals_h = errors_by_h.get(point.horizon, [])
                 interval = calibrate_interval(
@@ -364,7 +457,13 @@ class ForecastOrchestrator:
                     residuals=residuals_h,
                     sample_size=len(residuals_h),
                 )
-                intervals.append(interval.as_dict())
+                sample_sizes.append(len(residuals_h))
+                intervals_pass = intervals_pass and interval.verdict == VERDICT_PASS
+                interval_row = interval.as_dict()
+                # P25/P45/P55/P75 与 P10/P90 同源：同一批回测残差的 np.quantile。
+                extra = _extra_quantile_values(point.point, residuals_h, len(residuals_h))
+                interval_row.update(extra)
+                intervals.append(interval_row)
                 # 对外统一暴露共形校准区间：插件自带的差分分位数不再冒充预测区间。
                 points.append(
                     {
@@ -374,8 +473,35 @@ class ForecastOrchestrator:
                         "p10": interval.p10,
                         "p50": interval.p50,
                         "p90": interval.p90,
+                        **extra,
                     }
                 )
+
+            # 三档判定只在此处实现一次；前端只读 as_dict() 的标记，不反推周数。
+            series_sample_size = min(sample_sizes) if sample_sizes else 0
+            tier = _history_tier(weeks, series_sample_size, intervals_pass)
+            series_tiers.append(tier)
+            if tier != TIER_FORMAL:
+                # B/C 档：点数字位保持 null，统计区间继续 fail-closed。
+                for row in points[point_start:]:
+                    row["point"] = None
+            if tier == TIER_REFERENCE:
+                # 参考值取自上面留存的真实模型输出；无任何模型输出时置 null，不合成。
+                reason = _reference_reason(weeks, series_sample_size)
+                for raw in combined_raw:
+                    low, high = raw.p10, raw.p90
+                    references.append(
+                        {
+                            "series_id": series.series_id,
+                            "horizon": raw.horizon,
+                            "reference_point": raw.point,
+                            "reference_range": [low, high]
+                            if low is not None and high is not None
+                            else None,
+                            "reason": reason,
+                            "evidence_grade": EVIDENCE_HYPOTHESIS,
+                        }
+                    )
 
             if frame.shap_input is not None:
                 shap_inputs.append(
@@ -411,6 +537,22 @@ class ForecastOrchestrator:
         ) or any(
             interval["verdict"] == VERDICT_INSUFFICIENT for interval in intervals
         ) else VERDICT_PASS
+        # 多序列取最差档：任一系列不足 1 个月即整体拒绝，任一为参考档即整体参考。
+        if TIER_REJECTED in series_tiers:
+            chart_tier = TIER_REJECTED
+        elif TIER_REFERENCE in series_tiers:
+            chart_tier = TIER_REFERENCE
+        else:
+            chart_tier = TIER_FORMAL
+        min_history_rejected = chart_tier == TIER_REJECTED
+        reject_reason = ""
+        if min_history_rejected:
+            shortest = min(series_weeks)
+            reject_reason = (
+                f"历史仅 {shortest} 周，不足 1 个月最低门槛（{MIN_HISTORY_WEEKS} 周），"
+                "请补充历史数据后重试"
+            )
+        visible_rows.sort(key=lambda row: (str(row["occurred_at"]), str(row["series_id"])))
         return ForecastResult(
             run_id=uuid.uuid4().hex,
             as_of=as_of,
@@ -434,6 +576,11 @@ class ForecastOrchestrator:
             snapshot_id=_input_snapshot_id(request, as_of),
             frozen_at=as_of.isoformat(),
             future_exogenous=request.future_exogenous,
+            visible_observations=tuple(visible_rows),
+            # C 档连参考值都不给：即便其它序列产出过 references 也整体清空。
+            references=() if min_history_rejected else tuple(references),
+            min_history_rejected=min_history_rejected,
+            reject_reason=reject_reason,
         )
 
     def run_backtest(self, request: ForecastRequest) -> dict[str, object]:

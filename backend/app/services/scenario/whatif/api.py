@@ -17,10 +17,17 @@ from fastapi import APIRouter, Header, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from backend.app.api.v1.forecast import ForecastRunRequest
 from backend.app.core.contracts.requests import (
     EXTRA_FIELD_FORBIDDEN,
     LEAK_GUARD_VIOLATION,
     ContractViolation,
+)
+from backend.app.plugins.models.base import Observation, Series
+from backend.app.services.forecast_orchestrator import ForecastRequest
+from backend.app.services.scenario.whatif.promo_forecast import (
+    PromoRoutingError,
+    forecast_with_promo,
 )
 from backend.app.services.scenario.whatif.service import (
     DEFAULT_HORIZONS,
@@ -162,6 +169,49 @@ def scenario_detail(
         return get_scenario(scenario_id=scenario_id)
     except ScenarioError as exc:
         return error_response(exc.code, exc.message, exc.status)
+
+
+@router.post("/v1/whatif/promo-forecast", response_model=None)
+def promo_forecast(
+    request: ForecastRunRequest,
+    tenant_id: Annotated[str, Header(alias="X-Tenant-Id", min_length=1)],
+) -> dict[str, object] | JSONResponse:
+    """R1-T01 促销感知预测：无促销计划原样委托，有计划走能力候选集重算。
+
+    as_of 必填且 aware、tenant_id 只走 Header，均复用 ForecastRunRequest 的强校验。
+    响应只给基线 / 含促销点、真实选中模型与回测证据，不出金额字段。
+    """
+    try:
+        series = tuple(
+            Series(
+                series_id=item.series_id,
+                observations=tuple(
+                    Observation(
+                        occurred_at=obs.occurred_at,
+                        value=obs.value,
+                        known_at=obs.known_at,
+                        business_known_at=obs.business_known_at,
+                        exogenous=dict(obs.exogenous),
+                    )
+                    for obs in item.observations
+                ),
+                group_id=item.group_id,
+                level=item.level,
+            )
+            for item in request.series
+        )
+        result = forecast_with_promo(
+            ForecastRequest(
+                as_of=request.as_of,
+                horizons=tuple(request.horizons),
+                series=series,
+                tenant_id=tenant_id,
+                future_exogenous=tuple(dict(plan) for plan in (request.future_exogenous or [])),
+            )
+        )
+        return wrap("OK", result.as_dict(), "")
+    except (PromoRoutingError, ValueError) as exc:
+        return error_response(LEAK_GUARD_VIOLATION, str(exc))
 
 
 __all__ = ["router"]

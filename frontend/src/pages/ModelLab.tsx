@@ -32,6 +32,7 @@ import type {
   ExplanationLayer,
   ForecastData,
 } from '../components/explanation';
+import { useForecastContext } from '../store/forecastContext';
 
 interface RecentRun {
   run_id: string;
@@ -174,9 +175,8 @@ function fallbackExplanation(data: ForecastData): ExplanationBundle {
 }
 
 export default function ModelLab() {
-  const [initialParams] = useState(() => new URLSearchParams(window.location.search));
-  const urlRunId = initialParams.get('run_id') ?? '';
-  const urlAsOf = initialParams.get('as_of') ?? '';
+  // 统一从 URL 上下文读取，刷新 / 分享可直接复现，不靠组件局部快照。
+  const { runId: urlRunId, asOf: urlAsOf, syncContext } = useForecastContext();
   // 列表接口的必填查询参数：仅满足接口契约，不参与数据过滤、不预填到用户输入框。
   const [recentQueryAsOf] = useState(() => urlAsOf || new Date().toISOString());
 
@@ -274,6 +274,7 @@ export default function ModelLab() {
     if (!row) return;
     setRunId(row.run_id);
     setAsOf(row.as_of); // as_of 自动带出，不让用户再填
+    syncContext({ run_id: row.run_id, as_of: row.as_of }); // 刷新后仍停在同一个 run
     void loadRun(row.run_id, row.as_of);
   }
 
@@ -344,7 +345,10 @@ export default function ModelLab() {
               />
               <Button
                 variant="contained"
-                onClick={() => void loadRun(runId, asOf)}
+                onClick={() => {
+                  syncContext({ run_id: runId, as_of: asOf });
+                  void loadRun(runId, asOf);
+                }}
                 disabled={loading}
               >
                 {loading ? <CircularProgress size={20} /> : '加载解释'}

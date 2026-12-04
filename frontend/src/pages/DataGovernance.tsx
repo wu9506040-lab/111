@@ -3,6 +3,7 @@ import {
   AccordionDetails,
   AccordionSummary,
   Alert,
+  Button,
   Chip,
   Paper,
   Stack,
@@ -11,6 +12,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useState } from 'react';
+import { useForecastContext } from '../store/forecastContext';
 import {
   FactorClaimForm,
   FeatureSetPreview,
@@ -177,6 +179,7 @@ const EXPAND_ICON = (
 );
 
 export default function DataGovernance() {
+  const { navigateWithContext } = useForecastContext();
   const [asOf, setAsOf] = useState('');
   const [selectedProduct, setSelectedProduct] = useState('');
   const [tab, setTab] = useState(0);
@@ -255,6 +258,26 @@ export default function DataGovernance() {
             selectedProduct={selectedProduct}
             onProductChange={setSelectedProduct}
           />
+          <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+            <Button
+              variant="contained"
+              size="small"
+              disabled={!selectedProduct}
+              onClick={() =>
+                navigateWithContext('/forecast', {
+                  sku: selectedProduct,
+                  as_of: asOf ? `${asOf}T00:00:00Z` : null,
+                })
+              }
+            >
+              用此商品做预测
+            </Button>
+            <Typography variant="caption" color="text.secondary">
+              {selectedProduct
+                ? `将商品 ${selectedProduct} 带入预测工作台，SKU 与日期无需重填`
+                : '先在上方选择一个商品'}
+            </Typography>
+          </Stack>
           <Accordion defaultExpanded={false} variant="outlined" disableGutters>
             <AccordionSummary expandIcon={EXPAND_ICON}>
               <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap">

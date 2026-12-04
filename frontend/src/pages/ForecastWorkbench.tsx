@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useForecastContext } from '../store/forecastContext';
 import {
   Accordion,
   AccordionDetails,
@@ -324,6 +324,21 @@ function toIso(date: string): string {
   return `${date}T00:00:00Z`;
 }
 
+/** URL 里的 as_of 可能是 ISO 8601 或 yyyy-mm-dd；日期输入框只取日期部分。 */
+function toDateInput(value: string): string {
+  const match = value.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : '';
+}
+
+async function fetchDetail<T>(path: string, boundary: string): Promise<T> {
+  const response = await fetch(`${path}?as_of=${encodeURIComponent(boundary)}`);
+  const envelope = (await response.json()) as Envelope<T>;
+  if (envelope.code !== 'OK') {
+    throw new Error(envelope.message || '查询结果失败');
+  }
+  return envelope.data;
+}
+
 function fmt(value: number | null | undefined): string {
   return value === null || value === undefined ? '—' : value.toFixed(3);
 }
@@ -345,17 +360,20 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 }
 
 export default function ForecastWorkbench() {
-  const navigate = useNavigate();
-  // as_of 选择器无默认值、不预填日期（《架构与编码约定》承重墙）。
-  const [asOf, setAsOf] = useState('');
+  const { runId: ctxRunId, asOf: ctxAsOf, sku: ctxSku, navigateWithContext, syncContext } =
+    useForecastContext();
+  // as_of 选择器无默认值、不预填日期；只有 URL 带了才恢复（《架构与编码约定》承重墙）。
+  const [asOf, setAsOf] = useState(() => toDateInput(ctxAsOf));
   const [backtestOrigin, setBacktestOrigin] = useState('');
-  const [seriesId, setSeriesId] = useState('222');
+  const [seriesId, setSeriesId] = useState(() =>
+    ctxSku && DEMO_SKUS.some((item) => item.code === ctxSku) ? ctxSku : '222',
+  );
   const [demoDays, setDemoDays] = useState('400');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<ForecastData | null>(null);
   // 任务 ID（POST /runs 返回）与结果里的业务 run_id 不同；详情/解释接口只认任务 ID。
-  const [taskRunId, setTaskRunId] = useState('');
+  const [taskRunId, setTaskRunId] = useState(ctxRunId);
   const [backtestResult, setBacktestResult] = useState<BacktestData | null>(null);
 
   const [tab, setTab] = useState(0);
@@ -405,14 +423,24 @@ export default function ForecastWorkbench() {
     return envelope.data.run_id;
   }
 
-  async function fetchDetail<T>(path: string, boundary: string): Promise<T> {
-    const response = await fetch(`${path}?as_of=${encodeURIComponent(boundary)}`);
-    const envelope = (await response.json()) as Envelope<T>;
-    if (envelope.code !== 'OK') {
-      throw new Error(envelope.message || '查询结果失败');
-    }
-    return envelope.data;
-  }
+  // 深链 / 刷新复现：URL 带 run_id + as_of 时自动恢复本次结果，不手填、不重跑。
+  useEffect(() => {
+    if (!ctxRunId || !ctxAsOf) return;
+    let alive = true;
+    fetchDetail<ForecastData>(`/v1/forecast/${encodeURIComponent(ctxRunId)}/detail`, ctxAsOf)
+      .then((data) => {
+        if (alive) {
+          setTaskRunId(ctxRunId);
+          setResult(data);
+        }
+      })
+      .catch(() => {
+        // 失效或旧格式 run_id 不阻断新预测，静默忽略。
+      });
+    return () => {
+      alive = false;
+    };
+  }, [ctxRunId, ctxAsOf]);
 
   async function generate() {
     setLoading(true);
@@ -426,6 +454,8 @@ export default function ForecastWorkbench() {
       }
       setTaskRunId(runId);
       setResult(data);
+      // 刷新 / 分享可复现：新 run_id 立刻写回 URL，不靠人肉搬 ID。
+      syncContext({ run_id: runId, as_of: asOfIso, sku: seriesId });
     } catch (err) {
       setError(err instanceof Error ? err.message : '请求失败');
     } finally {
@@ -574,9 +604,11 @@ export default function ForecastWorkbench() {
                     size="small"
                     variant="contained"
                     onClick={() =>
-                      navigate(
-                        `/model-lab?run_id=${encodeURIComponent(taskRunId)}&as_of=${encodeURIComponent(result.as_of)}`,
-                      )
+                      navigateWithContext('/model-lab', {
+                        run_id: taskRunId,
+                        as_of: result.as_of,
+                        sku: seriesId,
+                      })
                     }
                   >
                     查看解释
@@ -584,7 +616,13 @@ export default function ForecastWorkbench() {
                   <Button
                     size="small"
                     variant="outlined"
-                    onClick={() => navigate(`/board?run_id=${encodeURIComponent(result.run_id)}`)}
+                    onClick={() =>
+                      navigateWithContext('/board', {
+                        run_id: taskRunId,
+                        as_of: result.as_of,
+                        sku: seriesId,
+                      })
+                    }
                   >
                     在看板查看
                   </Button>

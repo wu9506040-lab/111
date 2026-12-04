@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Box, Button, Chip, Paper, Stack, Typography } from '@mui/material';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   BoardExplanationDrawer,
   BoardRangeChart,
@@ -15,6 +16,20 @@ interface DrawerState {
 }
 
 export default function Board() {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const search = params.toString();
+  const asOf = params.get('as_of') ?? '';
+  // 统一上下文的键是 as_of；看板取数钩子用 at 作为详情接口的知识时间，这里做别名映射。
+  // 带 run_id 的深链因此始终走真实 detail，preview 只在自检参数下生效。
+  useEffect(() => {
+    if (!asOf) return;
+    const current = new URLSearchParams(search);
+    if (current.has('at')) return;
+    current.set('at', asOf);
+    navigate(`/board?${current.toString()}`, { replace: true });
+  }, [asOf, navigate, search]);
+
   const { data, loading, error } = useBoardData();
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
   const show = (kind: ExplainKind, anomaly?: BoardAnomaly) => setDrawer({ kind, anomaly });

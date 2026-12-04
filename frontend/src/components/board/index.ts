@@ -28,6 +28,14 @@ export interface BoardForecastPoint {
   mid: number | null;
   high: number | null;
   coverage: number | null;
+  // P0-9e：B 档参考值由后端打标；前端只呈现，不重算区间。
+  evidence_grade?: string;
+}
+
+export interface BoardReferenceRange {
+  low: number | null;
+  high: number | null;
+  label: string;
 }
 
 export interface BoardAnomaly {
@@ -58,6 +66,11 @@ export interface BoardData {
   anomalies: BoardAnomaly[];
   rejected: boolean;
   rejectReason: string;
+  // P0-9e：B 档看板显示"参考值 + 可信度说明"，而不是"算不出"。
+  referenceTier: boolean;
+  referenceReason: string;
+  referenceUpgradeCondition: string;
+  referenceRange: BoardReferenceRange | null;
   sourceLines: [string, string, string];
   asOfLabel: string;
   baseText: string;
@@ -76,6 +89,9 @@ interface RawDetail {
     p10: number | null;
     p50: number | null;
     p90: number | null;
+    evidence_grade?: string;
+    reason?: string;
+    upgrade_condition?: string;
   }>;
   intervals?: Array<{
     series_id?: string;
@@ -89,7 +105,11 @@ interface RawDetail {
     series_id?: string;
     horizon: number;
     reference_point: number | null;
+    reference_range?: [number | null, number | null] | null;
+    range_label?: string;
     reason?: string;
+    evidence_grade?: string;
+    upgrade_condition?: string;
   }>;
   profiles?: Array<{ series_id?: string; verdict?: string }>;
   degradation_events?: unknown[];
@@ -143,12 +163,39 @@ export function buildBoardData(raw: unknown): BoardData {
     ? `当前预测范围：${seriesId}`
     : '当前预测范围：本次所选预测对象';
 
+  // P0-9e：B 档只认后端标记；看板不能再把参考值说成"算不出"。
+  const referenceTier =
+    data.min_history_rejected !== true &&
+    (points.some((item) => item.evidence_grade === '人工假设') ||
+      references.some(
+        (item) => item.evidence_grade === '人工假设' || Boolean(item.range_label),
+      ));
+  const referenceInfo =
+    points.find((item) => item.reason) ?? references.find((item) => item.reason);
+  const referenceReason = referenceInfo?.reason ?? '';
+  const referenceUpgradeCondition =
+    points.find((item) => item.upgrade_condition)?.upgrade_condition ??
+    references.find((item) => item.upgrade_condition)?.upgrade_condition ??
+    '';
+  const referenceRangeRaw = references.find((item) => item.reference_range);
+  const referenceRange = referenceRangeRaw?.reference_range
+    ? {
+        low: referenceRangeRaw.reference_range[0] ?? null,
+        high: referenceRangeRaw.reference_range[1] ?? null,
+        label: referenceRangeRaw.range_label ?? '参考范围（非统计区间）',
+      }
+    : null;
+
   const chosen = points.find((item) => item.horizon === 4 && item.point !== null)
     ?? points.find((item) => item.point !== null)
     ?? points[points.length - 1];
   const interval = intervals.find((item) => item.horizon === chosen?.horizon);
-  const rawPoint = chosen?.point ?? null;
-  // 证据不足（整体拒绝或点值为空）时不留数字位。
+  const chosenRef =
+    references.find((item) => item.horizon === chosen?.horizon) ??
+    references.find((item) => item.series_id === seriesId);
+  // B 档 point 已是真实参考值；只有确实没有任何值时才留空。
+  const rawPoint = chosen?.point ?? (referenceTier ? chosenRef?.reference_point ?? null : null);
+  // C 档（整体拒绝）或完全无值才留空，不再把所有证据不足都判成算不出。
   const rejected = data.min_history_rejected === true || rawPoint === null;
   const mainValue = rejected ? null : (chosen?.p50 ?? rawPoint);
   const low = chosen?.p10 ?? null;
@@ -167,7 +214,9 @@ export function buildBoardData(raw: unknown): BoardData {
       : '覆盖率偏低，请谨慎参考';
   const headline = rejected
     ? '当前范围的总量算不出——证据不够。'
-    : `当前范围下月预计约 ${round(mainValue)} ${unit}；${coverageText}。`;
+    : referenceTier
+      ? `当前范围下月参考值约 ${round(mainValue)} ${unit}；${referenceReason || '此数为参考，不作承诺'}`
+      : `当前范围下月预计约 ${round(mainValue)} ${unit}；${coverageText}。`;
 
   // 对比基准：同一预测对象最近一条可见历史观测，拿不到就明说无可比基准。
   const baseline = observations
@@ -198,9 +247,11 @@ export function buildBoardData(raw: unknown): BoardData {
     const ref = references.find((item) => item.series_id === id);
     return {
       id: `risk-${id}`,
-      text: `${id}：${ref ? '只有参考值，证据不足' : '证据不足，算不出'}`,
-      detail: ref?.reason || '这个对象的历史记录不够，系统不给确定数字，只保留参考信息。',
-      action: '先补充历史记录，再重新预测',
+      text: `${id}：${ref ? '参考值，证据不足，待升级' : '证据不足，算不出'}`,
+      detail: ref
+        ? `${ref.reason || '此数为参考，不作统计承诺。'}${ref.upgrade_condition ? ` 升级条件：${ref.upgrade_condition}` : ''}`
+        : '这个对象的历史记录不够，系统不给确定数字，只保留参考信息。',
+      action: ref ? '按参考值谨慎使用，等数据攒够后自动升级' : '先补充历史记录，再重新预测',
     };
   });
   const riskCount = riskItems.length;
@@ -216,15 +267,18 @@ export function buildBoardData(raw: unknown): BoardData {
     mid: item.p50,
     high: item.p90,
     coverage: intervals.find((row) => row.horizon === item.horizon)?.coverage ?? null,
+    evidence_grade: item.evidence_grade,
   }));
 
   const anomalies: BoardAnomaly[] = [];
   if (profiles.some((item) => item.verdict === '证据不足')) {
     anomalies.push({
       id: 'short-history',
-      text: '部分商品历史太短，算不出',
-      detail: '系统没有足够的历史记录判断这些商品的走势，所以没有给出数字。',
-      action: '暂缓使用这些商品的预测',
+      text: referenceTier ? '部分商品历史偏短，只给参考值' : '部分商品历史太短，算不出',
+      detail: referenceTier
+        ? `${referenceReason || '历史不足 52 周或样本不足 400，系统只给参考值。'}${referenceUpgradeCondition ? ` 升级条件：${referenceUpgradeCondition}` : ''}`
+        : '系统没有足够的历史记录判断这些商品的走势，所以没有给出数字。',
+      action: referenceTier ? '按参考值谨慎使用，等数据攒够后升级' : '暂缓使用这些商品的预测',
     });
   }
   if (intervals.some((item) => item.coverage === null)) {
@@ -262,6 +316,10 @@ export function buildBoardData(raw: unknown): BoardData {
     anomalies: anomalies.slice(0, 3),
     rejected,
     rejectReason,
+    referenceTier,
+    referenceReason,
+    referenceUpgradeCondition,
+    referenceRange,
     sourceLines: sourceLinesOf(label),
     asOfLabel: label,
     baseText: coverage === null ? '样本不足，把握程度算不出' : `${Math.round(coverage * 100)} 成把握`,
@@ -314,6 +372,10 @@ function previewData(kind: 'a' | 'c'): BoardData {
     ],
     rejected: false,
     rejectReason: '',
+    referenceTier: false,
+    referenceReason: '',
+    referenceUpgradeCondition: '',
+    referenceRange: null,
     sourceLines: sourceLinesOf(label),
     asOfLabel: label,
     baseText: '八成把握',
@@ -345,6 +407,10 @@ function previewData(kind: 'a' | 'c'): BoardData {
       anomalies: [],
       rejected: true,
       rejectReason: '历史仅 3 周，不足 1 个月最低门槛（4 周），请补充历史数据后重试。',
+      referenceTier: false,
+      referenceReason: '',
+      referenceUpgradeCondition: '',
+      referenceRange: null,
       baseText: '算不出',
     };
   }
@@ -457,8 +523,12 @@ export function buildDrawerContent(
       lines: [
         data.riskCount === 0
           ? '当前预测范围内没有发现证据不足的对象。'
-          : `当前预测范围有 ${data.riskCount} 个对象证据不足，下面逐条列出。`,
-        '证据不足表示历史记录不够，系统不硬给数字，避免误导。',
+          : data.referenceTier
+            ? `当前预测范围有 ${data.riskCount} 个参考值待升级，下面逐条列出。`
+            : `当前预测范围有 ${data.riskCount} 个对象证据不足，下面逐条列出。`,
+        data.referenceTier
+          ? '参考值表示历史或样本还不够，系统给数但标明不作统计承诺。'
+          : '证据不足表示历史记录不够，系统不硬给数字，避免误导。',
       ],
       table: rows.length ? { head: ['对象', '说明'], rows } : undefined,
     };
@@ -475,11 +545,37 @@ export function buildDrawerContent(
   }
   if (kind === 'number') {
     return {
-      title: '这个数是怎么来的',
-      lines: [...data.sourceLines, '更细的核对记录由数据团队在实施操作台保管。'],
+      title: data.referenceTier ? '这个参考值是怎么来的' : '这个数是怎么来的',
+      lines: data.referenceTier
+        ? [
+            data.referenceReason || '历史或样本不足，系统只给参考值，不作统计承诺。',
+            `升级条件：${data.referenceUpgradeCondition || '攒够门槛后自动升为正式区间'}`,
+            ...data.sourceLines,
+          ]
+        : [...data.sourceLines, '更细的核对记录由数据团队在实施操作台保管。'],
     };
   }
   if (kind === 'range') {
+    if (data.referenceTier) {
+      const rows: [string, string][] = [
+        ['参考值', `${round(data.mainValue)} ${data.unit}`],
+        [
+          data.referenceRange?.label ?? '参考范围（非统计区间）',
+          data.referenceRange
+            ? `${round(data.referenceRange.low)} 到 ${round(data.referenceRange.high)} ${data.unit}`
+            : '暂无包络范围',
+        ],
+      ];
+      return {
+        title: '这个数有几分把握',
+        lines: [
+          data.referenceReason || '历史或样本不足，系统只给参考值，不作统计承诺。',
+          '这是参考范围（非统计区间），不是历史检验出来的统计区间。',
+          `升级条件：${data.referenceUpgradeCondition || '攒够门槛后自动升为正式区间'}`,
+        ],
+        table: { head: ['说法', '数值'], rows },
+      };
+    }
     const rows: [string, string][] = [
       ['最保守', `${round(data.low)} ${data.unit}`],
       ['中等', `${round(data.mainValue)} ${data.unit}`],

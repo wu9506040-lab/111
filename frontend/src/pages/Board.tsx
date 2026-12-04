@@ -62,15 +62,34 @@ export default function Board() {
       {/* ① 总量：当前范围的 P50，带单位、范围与覆盖率 */}
       <Paper variant="outlined" sx={{ p: 2.5, mb: 2 }}>
         <Typography variant="subtitle2" color="text.secondary">① 当前范围预计总量</Typography>
-        <Stack direction="row" spacing={2} alignItems="baseline" sx={{ mt: 0.5 }}>
-          <Typography variant="h3" onClick={() => show('number')} sx={{ cursor: 'pointer', fontWeight: 700, color: 'primary.main' }}>
-            {data.mainValue === null ? '算不出' : Math.round(data.mainValue)}
+        <Stack direction="row" spacing={1} alignItems="baseline" useFlexGap flexWrap="wrap" sx={{ mt: 0.5 }}>
+          <Typography
+            variant="h3"
+            onClick={() => show('number')}
+            sx={{ cursor: 'pointer', fontWeight: 700, color: data.referenceTier ? 'warning.dark' : 'primary.main' }}
+          >
+            {data.mainValue === null
+              ? '算不出'
+              : data.referenceTier
+                ? `参考值 ${Math.round(data.mainValue)}`
+                : Math.round(data.mainValue)}
           </Typography>
           {data.mainValue !== null && <Typography variant="h6">{data.unit}</Typography>}
+          {data.referenceTier && <Chip size="small" color="warning" label="证据不足" />}
         </Stack>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
           {data.scopeText} · {data.coverageText}（点数字看说明）
         </Typography>
+        {data.referenceTier && (
+          <Box sx={{ mt: 1, p: 1, bgcolor: 'warning.light', borderRadius: 1 }}>
+            <Typography variant="body2" color="warning.dark" sx={{ fontWeight: 700 }}>
+              可信度说明：{data.referenceReason || '历史或样本不足，此数为参考，不作统计承诺。'}
+            </Typography>
+            <Typography variant="body2" color="warning.dark" sx={{ mt: 0.5 }}>
+              升级条件：{data.referenceUpgradeCondition || '攒够门槛后自动升为正式区间'}
+            </Typography>
+          </Box>
+        )}
       </Paper>
 
       {/* ② 与上期对比：无基准明说，不编 0% */}
@@ -86,7 +105,11 @@ export default function Board() {
       <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
         <Typography variant="subtitle2" onClick={() => show('risk')} sx={{ fontWeight: 700, cursor: 'pointer' }}>③ 风险清单</Typography>
         <Typography variant="h6" onClick={() => show('risk')} sx={{ cursor: 'pointer', mt: 0.5 }}>
-          {data.riskCount === 0 ? '当前范围无风险项' : `${data.riskCount} 个预测对象证据不足`}
+          {data.riskCount === 0
+            ? '当前范围无风险项'
+            : data.referenceTier
+              ? `${data.riskCount} 个参考值待升级`
+              : `${data.riskCount} 个预测对象证据不足`}
         </Typography>
         {data.riskItems.slice(0, 3).map((item) => (
           <Typography key={item.id} variant="body2" onClick={() => show('risk', item)} sx={{ cursor: 'pointer', py: 0.3, '&:hover': { color: 'primary.main' } }}>

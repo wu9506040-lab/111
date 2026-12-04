@@ -106,6 +106,10 @@ interface ForecastPoint {
   p10: number | null;
   p50: number | null;
   p90: number | null;
+  // P0-9a：B 档由后端打标并带人话原因/升级条件，前端原样呈现，不写死文案。
+  evidence_grade?: string;
+  reason?: string;
+  upgrade_condition?: string;
 }
 
 interface Interval {
@@ -304,6 +308,9 @@ function skuLabel(option: SkuOption): string {
 const DAY_MS = 86_400_000;
 // 演示节奏：每 3 天释放一批早期销售信号供滚动修正（真实接入后由每日定时任务驱动）。
 const SENSE_WINDOW_DAYS = 3;
+// P0-9d：演示数据的实际覆盖末日，取自 poC数据/PoC演示数据-业务闭环扩展版.csv。
+// 快捷日期不得用系统当前时间，否则会落到数据范围之外，跑不出结果。
+const DEMO_DATA_LAST_DATE = '2025-07-13';
 
 /**
  * 临时演示输入：全部为模拟字段，将来整体替换真实企业数据。
@@ -417,12 +424,9 @@ export default function ForecastWorkbench() {
   const [eventAsOf, setEventAsOf] = useState('');
   const [events] = useState<EventRow[]>([]);
 
+  // P0-9d：按钮落在演示数据覆盖范围内的可用日期（数据最后一天），不是系统昨天。
   function fillYesterday(): void {
-    const yesterday = new Date();
-    yesterday.setDate(yesterday.getDate() - 1);
-    setAsOf(
-      `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`,
-    );
+    setAsOf(DEMO_DATA_LAST_DATE);
   }
 
   const asOfIso = asOf ? toIso(asOf) : '';
@@ -548,6 +552,23 @@ export default function ForecastWorkbench() {
   const intervalByHorizon = new Map<number, Interval>();
   result?.intervals.forEach((item) => intervalByHorizon.set(item.horizon, item));
 
+  // P0-9b/9c：B 档判据只读后端 evidence_grade；原因与升级条件原样取自后端字段。
+  const referenceByHorizon = new Map(
+    (result?.references ?? []).map((ref) => [ref.horizon, ref]),
+  );
+  const bTierPoints = (result?.points ?? []).filter(
+    (point) => point.evidence_grade === '人工假设',
+  );
+  const isBTier = bTierPoints.length > 0 || (result?.references?.length ?? 0) > 0;
+  const bTierInfo =
+    bTierPoints.find((point) => point.reason) ??
+    (result?.references ?? []).find((ref) => ref.reason);
+  const bTierReason = bTierInfo?.reason ?? '';
+  const bTierUpgrade =
+    bTierPoints.find((point) => point.upgrade_condition)?.upgrade_condition ??
+    (result?.references ?? []).find((ref) => ref.upgrade_condition)?.upgrade_condition ??
+    '';
+
   // F-T03 修正前后小图数据：两条线都直接来自后端契约，前端不补算、不造数。
   const senseRows = (senseData?.after_curve ?? []).map((after) => {
     const before = senseData?.before_curve.find((point) => point.horizon === after.horizon);
@@ -598,9 +619,14 @@ export default function ForecastWorkbench() {
                 InputLabelProps={{ shrink: true }}
                 sx={{ minWidth: 260 }}
               />
-              <Button variant="text" size="small" onClick={fillYesterday} sx={{ mt: 0.5 }}>
-                用昨天的日期
-              </Button>
+              <Box sx={{ mt: 0.5 }}>
+                <Button variant="text" size="small" onClick={fillYesterday}>
+                  用昨天的日期
+                </Button>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.1 }}>
+                  演示数据截至 {DEMO_DATA_LAST_DATE}，此按钮取数据范围内可用日期
+                </Typography>
+              </Box>
               <Autocomplete
                 options={DEMO_SKUS}
                 value={selectedSku}
@@ -837,22 +863,57 @@ export default function ForecastWorkbench() {
                       {result.points.map((point) => {
                         const interval = intervalByHorizon.get(point.horizon);
                         const insufficient = interval?.verdict === '证据不足';
+                        const isReferencePoint = point.evidence_grade === '人工假设';
+                        const refValue = referenceByHorizon.get(point.horizon)?.reference_point;
                         return (
                           <TableRow key={point.horizon}>
                             <TableCell>h={point.horizon}周</TableCell>
-                            <TableCell>{fmt(point.point)}</TableCell>
+                            <TableCell>
+                              {isReferencePoint
+                                ? `参考值 ${fmt(point.point ?? refValue)}`
+                                : fmt(point.point)}
+                            </TableCell>
                             <TableCell>{insufficient ? '证据不足' : fmt(interval?.p10)}</TableCell>
                             <TableCell>{insufficient ? '证据不足' : fmt(interval?.p50)}</TableCell>
                             <TableCell>{insufficient ? '证据不足' : fmt(interval?.p90)}</TableCell>
                             <TableCell>{insufficient ? '不可判定' : fmt(interval?.coverage)}</TableCell>
-                            <TableCell>{interval ? verdictChip(interval.verdict) : '—'}</TableCell>
+                            <TableCell>
+                              {isReferencePoint ? (
+                                <Chip size="small" color="warning" label="证据不足" />
+                              ) : interval ? (
+                                verdictChip(interval.verdict)
+                              ) : (
+                                '—'
+                              )}
+                            </TableCell>
                           </TableRow>
                         );
                       })}
                     </TableBody>
                   </Table>
                 </TableContainer>
-                {result.intervals.some((item) => item.verdict === '证据不足') && (
+                {result.min_history_rejected ? (
+                  <Alert severity="warning" sx={{ mt: 1 }}>
+                    <Typography variant="body2" sx={{ fontWeight: 700 }}>不出图不出参考值</Typography>
+                    <Typography variant="body2" sx={{ mt: 0.5 }}>
+                      {result.reject_reason || '历史不足 1 个月最低门槛，不出图不出参考值。'}
+                    </Typography>
+                  </Alert>
+                ) : isBTier ? (
+                  <Alert severity="warning" sx={{ mt: 1 }}>
+                    <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                      证据不足：以上为参考值，不作统计承诺
+                    </Typography>
+                    {bTierReason && (
+                      <Typography variant="body2" sx={{ mt: 0.5 }}>{bTierReason}</Typography>
+                    )}
+                    {bTierUpgrade && (
+                      <Typography variant="body2" sx={{ mt: 0.5, fontWeight: 600 }}>
+                        升级条件：{bTierUpgrade}
+                      </Typography>
+                    )}
+                  </Alert>
+                ) : result.intervals.some((item) => item.verdict === '证据不足') && (
                   <Alert severity="warning" sx={{ mt: 1 }}>
                     覆盖率样本不足 n&lt;400：证据不足 / 不可判定，不留数字位。
                   </Alert>

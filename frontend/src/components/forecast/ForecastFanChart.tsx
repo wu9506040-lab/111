@@ -1,4 +1,4 @@
-import { Alert, Box, Typography } from '@mui/material';
+import { Alert, Box, Chip, Stack, Typography } from '@mui/material';
 import {
   Area,
   CartesianGrid,
@@ -28,6 +28,10 @@ export interface FanPoint {
   p10: number | null;
   p50: number | null;
   p90: number | null;
+  // P0-9a：B 档由后端打标，前端只读不反推历史周数。
+  evidence_grade?: string;
+  reason?: string;
+  upgrade_condition?: string;
 }
 
 export interface FanInterval {
@@ -41,6 +45,11 @@ export interface FanReference {
   series_id: string;
   horizon: number;
   reference_point: number | null;
+  reference_range?: [number | null, number | null] | null;
+  range_label?: string;
+  reason?: string;
+  evidence_grade?: string;
+  upgrade_condition?: string;
 }
 
 export interface ForecastFanChartProps {
@@ -97,7 +106,14 @@ export default function ForecastFanChart({
   rejectReason = '',
 }: ForecastFanChartProps) {
   if (minHistoryRejected) {
-    return <Alert severity="warning">这张图不画：{rejectReason || '历史不足 1 个月最低门槛，不出图也不出参考值。'}</Alert>;
+    return (
+      <Alert severity="warning">
+        <Typography variant="body2" sx={{ fontWeight: 700 }}>不出图不出参考值</Typography>
+        <Typography variant="body2" sx={{ mt: 0.5 }}>
+          这张图不画：{rejectReason || '历史不足 1 个月最低门槛，不出图不出参考值。'}
+        </Typography>
+      </Alert>
+    );
   }
 
   const seriesId = points[0]?.series_id ?? visibleObservations[0]?.series_id ?? '';
@@ -114,9 +130,20 @@ export default function ForecastFanChart({
   const hasStats = orderedPoints.some(
     (item) => item.point !== null && item.p10 !== null && item.p90 !== null,
   );
-  const hasReference = orderedPoints.some(
-    (item) => item.point === null && refByHorizon.get(item.horizon)?.reference_point != null,
-  );
+  // P0-9a 后 B 档 point 不再置空：判档只认后端标记，不能用 point===null 反推。
+  const isReferenceTier =
+    orderedPoints.some((item) => item.evidence_grade === '人工假设') ||
+    references.some((item) => item.evidence_grade === '人工假设');
+  const reasonText =
+    orderedPoints.find((item) => item.reason)?.reason ||
+    references.find((item) => item.reason)?.reason ||
+    '';
+  const upgradeText =
+    orderedPoints.find((item) => item.upgrade_condition)?.upgrade_condition ||
+    references.find((item) => item.upgrade_condition)?.upgrade_condition ||
+    '';
+  const rangeLabel =
+    references.find((item) => item.range_label)?.range_label ?? '参考范围（非统计区间）';
 
   // 数值 X 轴：历史占 0–70，预测占 76–98，分界线固定在 70。避免长历史把预测点挤成一团。
   const rows: ChartRow[] = observations.map((item, index) => ({
@@ -149,7 +176,8 @@ export default function ForecastFanChart({
       bandLow: low,
       bandSpan: low !== null && high !== null ? high - low : null,
       reference: ref?.reference_point ?? null,
-      refTag: index === 0 && ref?.reference_point != null ? '情景假设' : null,
+      // B 档图例文字写"参考值"，不冒充统计区间；A 档不标。
+      refTag: !hasStats && index === 0 ? '参考值' : null,
     });
   });
 
@@ -182,13 +210,22 @@ export default function ForecastFanChart({
   const coverageKnown =
     orderedIntervals.length > 0 &&
     orderedIntervals.every((item) => item.coverage !== null && item.verdict === '通过');
+  // A 档才叫"80% 预测区间"；B 档用后端 range_label，绝不冒充统计区间。
   const legendMain = hasStats && coverageKnown
     ? '80% 预测区间（基于历史残差共形校准）'
-    : '参考范围（非统计区间）';
+    : rangeLabel;
 
   return (
     <Box>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>实线是已经发生的，虚线是算出来的；浅蓝带是预测可能落到的范围；竖线是知识边界 as_of={asOf.slice(0, 10)}。</Typography>
+      {isReferenceTier && !hasStats && (
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5 }}>
+          <Chip size="small" color="warning" label="证据不足" />
+          <Typography variant="caption" color="warning.main">
+            此数为参考值，不作统计承诺；攒够门槛后自动升级。
+          </Typography>
+        </Stack>
+      )}
       <Box sx={{ height: 300 }}>
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={rows} margin={{ top: 26, right: 16, bottom: 8, left: 0 }}>
@@ -209,10 +246,22 @@ export default function ForecastFanChart({
               <Area key="bandSpan" type="linear" dataKey="bandSpan" stackId="band" stroke="none" fill="#90caf9" fillOpacity={0.4} isAnimationActive={false} connectNulls={false} legendType="none" />,
             ]}
             <Line type="linear" dataKey="history" stroke="#37474f" strokeWidth={2} dot={observations.length <= 52 ? { r: 2.5, fill: '#37474f' } : false} isAnimationActive={false} name="历史" />
-            <Line type="linear" dataKey="point" stroke="#0d47a1" strokeWidth={2} strokeDasharray="5 4" dot={{ r: 3, fill: '#0d47a1' }} isAnimationActive={false} name="预测" />
-            {!hasStats && hasReference && (
-              <Line type="linear" dataKey="reference" stroke="#ed6c02" strokeWidth={2} strokeDasharray="2 2 6 2" dot={{ r: 4, fill: '#ed6c02' }} isAnimationActive={false} connectNulls={false} name="参考值">
-                <LabelList dataKey="refTag" position="top" fill="#ed6c02" fontSize={11} />
+            {hasStats && (
+              <Line type="linear" dataKey="point" stroke="#0d47a1" strokeWidth={2} strokeDasharray="5 4" dot={{ r: 3, fill: '#0d47a1' }} isAnimationActive={false} name="预测" />
+            )}
+            {isReferenceTier && !hasStats && (
+              <Line
+                type="linear"
+                dataKey="point"
+                stroke="#b0bec5"
+                strokeWidth={2}
+                strokeDasharray="2 4"
+                dot={{ r: 4, fill: '#eceff1', stroke: '#90a4ae', strokeWidth: 1.5 }}
+                isAnimationActive={false}
+                connectNulls={false}
+                name="参考值"
+              >
+                <LabelList dataKey="refTag" position="top" fill="#607d8b" fontSize={11} />
               </Line>
             )}
             <ReferenceLine x={70} stroke="#9e9e9e" strokeDasharray="3 3"
@@ -223,13 +272,31 @@ export default function ForecastFanChart({
       <Box sx={{ mt: 0.5 }}>
         <Typography variant="caption" sx={{ display: 'block', fontWeight: 700 }}>{legendMain}</Typography>
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-          {hasStats ? '实线=历史　虚线=预测　浅蓝带=P10–P90 区间　灰色竖线=预测起点'
-            : '实线=历史　点划线+圆点=情景假设（人为设定，非统计区间）　灰色竖线=预测起点'}
+          {hasStats
+            ? '实线=历史　虚线=预测　浅蓝带=P10–P90 区间　灰色竖线=预测起点'
+            : isReferenceTier
+              ? '实线=历史　浅色虚线+圆点=参考值（非统计区间）　橙色标=证据不足　灰色竖线=预测起点'
+              : '实线=历史　点划线+圆点=情景假设（人为设定，非统计区间）　灰色竖线=预测起点'}
         </Typography>
-        {!hasStats && !hasReference && (
+        {!hasStats && !isReferenceTier && (
           <Typography variant="caption" color="warning.main" sx={{ display: 'block' }}>
             统计区间与参考值均不可用，本图只展示历史观测。
           </Typography>
+        )}
+        {isReferenceTier && !hasStats && (
+          <Box sx={{ mt: 1, p: 1, border: '1px solid', borderColor: 'warning.light', borderRadius: 1 }}>
+            <Typography variant="body2" sx={{ fontWeight: 700, color: 'warning.dark' }}>
+              证据不足 · 参考值说明
+            </Typography>
+            {reasonText && (
+              <Typography variant="body2" color="text.primary" sx={{ mt: 0.5 }}>{reasonText}</Typography>
+            )}
+            {upgradeText && (
+              <Typography variant="body2" color="warning.dark" sx={{ mt: 0.5, fontWeight: 600 }}>
+                升级条件：{upgradeText}
+              </Typography>
+            )}
+          </Box>
         )}
         {observations.length > 0 && observations.length < 52 && (
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>

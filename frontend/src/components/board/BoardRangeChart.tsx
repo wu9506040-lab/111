@@ -37,9 +37,14 @@ export default function BoardRangeChart({ data, onExplain }: Props) {
   const future = data.points.filter(
     (item) => item.low !== null && item.high !== null && item.mid !== null,
   );
+  // P0-9e：B 档没有统计区间，用后端的真实参考值画浅色虚线点，不说"算不出"。
+  const referencePoints = data.referenceTier
+    ? data.points.filter((item) => item.point !== null)
+    : [];
   const values = [
     ...history.map((item) => item.value),
     ...future.flatMap((item) => [item.low as number, item.high as number]),
+    ...referencePoints.map((item) => item.point as number),
   ];
   const min = Math.min(...values);
   const max = Math.max(...values);
@@ -48,8 +53,9 @@ export default function BoardRangeChart({ data, onExplain }: Props) {
   const historyX = (index: number) =>
     LEFT + (history.length <= 1 ? 0 : (index / (history.length - 1)) * 300);
   const futureStart = history.length > 0 ? 360 : LEFT;
+  const forecastCount = Math.max(future.length, referencePoints.length);
   const futureX = (index: number) =>
-    futureStart + (future.length <= 1 ? 0 : (index / (future.length - 1)) * (W - futureStart - RIGHT));
+    futureStart + (forecastCount <= 1 ? 0 : (index / (forecastCount - 1)) * (W - futureStart - RIGHT));
 
   const historyLine = history
     .map((item, index) => `${historyX(index)},${yOf(item.value)}`)
@@ -66,6 +72,15 @@ export default function BoardRangeChart({ data, onExplain }: Props) {
       .reverse()
       .map((item, index) => `${futureX(future.length - 1 - index)},${yOf(item.high as number)}`),
   ].join(' ');
+  const referenceLine = referencePoints.length
+    ? [`${lastX},${lastY}`]
+        .concat(
+          referencePoints.map(
+            (item, index) => `${futureX(index)},${yOf(item.point as number)}`,
+          ),
+        )
+        .join(' ')
+    : '';
 
   return (
     <Box onClick={onExplain} sx={{ cursor: 'pointer' }}>
@@ -85,14 +100,36 @@ export default function BoardRangeChart({ data, onExplain }: Props) {
             </text>
           </g>
         ))}
-        <polygon points={band} fill="#90caf9" fillOpacity={0.35} stroke="none" />
+        {future.length > 0 && (
+          <polygon points={band} fill="#90caf9" fillOpacity={0.35} stroke="none" />
+        )}
         <polyline points={historyLine} fill="none" stroke="#1565c0" strokeWidth={2} />
         <polyline points={midLine} fill="none" stroke="#0d47a1" strokeWidth={2} strokeDasharray="4 3" />
+        {referencePoints.length > 0 && (
+          <>
+            <polyline points={referenceLine} fill="none" stroke="#b0bec5" strokeWidth={2} strokeDasharray="2 4" />
+            {referencePoints.map((item, index) => (
+              <circle
+                key={item.horizon}
+                cx={futureX(index)}
+                cy={yOf(item.point as number)}
+                r={4}
+                fill="#eceff1"
+                stroke="#90a4ae"
+                strokeWidth={1.5}
+              />
+            ))}
+            <text x={futureX(0)} y={TOP + 8} fontSize={11} fill="#607d8b">参考值</text>
+            <text x={futureX(referencePoints.length - 1)} y={TOP + 22} fontSize={11} fill="#ed6c02">证据不足</text>
+          </>
+        )}
         <text x={LEFT} y={H - 10} fontSize={11} fill="#757575">过去</text>
         <text x={futureStart} y={H - 10} fontSize={11} fill="#757575">接下来</text>
       </svg>
-      <Typography variant="caption" color="text.secondary">
-        蓝线是过去，淡蓝带是接下来可能落到的范围。点开看有几分把握。
+      <Typography variant="caption" color={data.referenceTier ? 'warning.main' : 'text.secondary'} sx={{ display: 'block' }}>
+        {data.referenceTier
+          ? '蓝线是过去，浅色虚线圆点是参考值（非统计区间），橙色标表示证据不足。点开看可信度说明。'
+          : '蓝线是过去，淡蓝带是接下来可能落到的范围。点开看有几分把握。'}
       </Typography>
     </Box>
   );

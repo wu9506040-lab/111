@@ -66,7 +66,7 @@ export default function App() {
 
           {!isBoard && (
             <Typography variant="caption" sx={{ ml: 2, whiteSpace: 'nowrap', opacity: 0.85 }}>
-              M1+M2+八步流水线已接入
+              可信需求预测平台
             </Typography>
           )}
         </Toolbar>
@@ -85,8 +85,7 @@ export default function App() {
 
         {!isBoard && (
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 4 }}>
-            M1 清洗 / 预测 / 解释 + M2 因子体系 / 事件日历 / AI 建议箱 + 八步流水线前端已接入；
-            业务数据待接入真实后端，不渲染伪造业务数字；as_of 选择器无默认值、不预填日期。
+            预测结果基于历史数据，附证据等级；as_of 选择器无默认值。
           </Typography>
         )}
       </Container>

@@ -31,6 +31,7 @@ from backend.app.api.v1.ingest import router as ingest_router
 from backend.app.api.v1.pipeline_data import router as pipeline_data_router
 from backend.app.services.replenishment.api import router as replenishment_router
 from backend.app.services.demand_sensing.api import router as demand_sensing_router
+from backend.app.services.value_proof.api import router as value_proof_router
 from backend.app.services.pipeline.backtest.api import router as pipe_backtest_router
 from backend.app.services.pipeline.caliber.api import router as pipe_caliber_router
 from backend.app.services.pipeline.draft.api import router as pipe_draft_router
@@ -70,6 +71,7 @@ for _pipe_router in (
     pipeline_data_router,  # 演示数据加载：CSV 采样供前端调 probe 用
     replenishment_router,  # 备货建议：只出建议+人工确认，不自动写回
     demand_sensing_router,  # 需求感知：早期销售修正，只消费已知观测
+    value_proof_router,  # 价值看板：只给指标变化，不出金额类结论
 ):
     app.include_router(_pipe_router)
 

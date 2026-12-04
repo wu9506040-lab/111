@@ -358,9 +358,7 @@ def test_6_promo_uplift_endpoint_contract() -> None:
     assert assumption["activity_weeks"] == [ACTIVITY_HORIZON]
     assert assumption["evidence_grade"] == "人工假设"
     point = next(row for row in data["uplift_points"] if row["horizon"] == ACTIVITY_HORIZON)
-    assert point["uplift"] == pytest.approx(
-        point["promo_point"] - point["baseline_point"]
-    )
+    assert point["uplift"] == pytest.approx(point["promo_point"] - point["baseline_point"])
     assert point["uplift"] > 0
 
 

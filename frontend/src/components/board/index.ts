@@ -233,7 +233,10 @@ export interface BoardState {
   error: string;
 }
 
-/** 只读现有预测结果：URL 深链带 run_id/at 时取详情；preview 仅用于界面自检。 */
+/**
+ * 只读现有预测结果：默认取最新一次预测；带 run_id 时按深链取详情。
+ * preview 仅用于界面自检，绝不作为真实结果的兜底。
+ */
 export function useBoardData(): BoardState {
   const [params] = useSearchParams();
   const preview = params.get('preview');
@@ -246,23 +249,28 @@ export function useBoardData(): BoardState {
       setState({ data: previewData(preview), loading: false, error: '' });
       return;
     }
-    if (!runId || !at) {
-      setState({ data: null, loading: false, error: '' });
-      return;
-    }
     let alive = true;
     setState({ data: null, loading: true, error: '' });
-    const query = `as_of=${encodeURIComponent(at)}`;
-    fetch(`/v1/forecast/${encodeURIComponent(runId)}/detail?${query}`)
+    // as_of 是项目约定的必填校验项；"最新"不按它过滤，缺省用当前时刻即可。
+    const asOf = at ?? new Date().toISOString();
+    const query = `as_of=${encodeURIComponent(asOf)}`;
+    const url = runId
+      ? `/v1/forecast/${encodeURIComponent(runId)}/detail?${query}`
+      : `/v1/forecast/latest?${query}`;
+    fetch(url)
       .then(async (response) => {
         const envelope = (await response.json()) as DetailEnvelope;
+        // 后端明确"还没有预测结果"：走诚实空态，不 fallback 到预览假数。
+        if (envelope.code === 'NO_FORECAST_RESULT') return null;
         if (!response.ok || envelope.code !== 'OK' || !envelope.data) {
           throw new Error(envelope.message || `读取失败（${response.status}）`);
         }
         return envelope.data;
       })
       .then((detail) => {
-        if (alive) setState({ data: buildBoardData(detail), loading: false, error: '' });
+        if (alive) {
+          setState({ data: detail ? buildBoardData(detail) : null, loading: false, error: '' });
+        }
       })
       .catch((err: unknown) => {
         if (alive) {

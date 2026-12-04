@@ -254,6 +254,31 @@ def create_run(request: ForecastRunRequest) -> dict[str, object]:
     return _enqueue("forecast.run", request, "")
 
 
+@router.get("/v1/forecast/latest", response_model=None)
+def get_latest(query: Annotated[AsOfQuery, Query()]) -> dict[str, object] | JSONResponse:
+    """打开看板自动取最近一次预测：与 detail 同构，不需要调用方指定 run_id。
+
+    as_of 仍按项目约定必填并强校验，但结果本身不按 as_of 过滤。
+    队列无成功预测时返回 NO_FORECAST_RESULT 空态，不报错、不造假数。
+    """
+    del query
+    queue = get_task_queue()
+    drain_pending()  # 与 detail 一致：惰性消费，刚提交的预测也能立刻取到
+    task = queue.latest("forecast.run")
+    if task is None or task.result is None:
+        return JSONResponse(
+            status_code=200,
+            content=wrap(
+                "NO_FORECAST_RESULT",
+                None,
+                "还没有可展示的预测结果，请先跑一次预测。",
+            ),
+        )
+    # 与 detail 完全一致的组装：同一个 result 信封 + 同一处解释注入。
+    _inject_explanation(task.result)
+    return task.result
+
+
 @router.get("/v1/forecast/{run_id}/detail", response_model=None)
 def get_detail(
     run_id: str, query: Annotated[AsOfQuery, Query()]

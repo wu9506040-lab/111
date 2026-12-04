@@ -15,6 +15,9 @@ from typing import Any
 
 QueuedProcessor = Callable[["TaskRecord"], dict[str, object]]
 
+# 成功终态：M1 内存队列落 "succeeded"；需求文档写作 "completed"，一并视为成功。
+_SUCCESS_STATUSES = frozenset({"succeeded", "completed"})
+
 
 @dataclass(frozen=True)
 class TaskRecord:
@@ -60,6 +63,23 @@ class InMemoryTaskQueue:
     def get(self, task_id: str) -> TaskRecord | None:
         with self._lock:
             return self._tasks.get(task_id)
+
+    def latest(self, kind: str) -> TaskRecord | None:
+        """只读：取最近一次成功且有结果的任务（按入队时间倒序）。
+
+        失败 / 进行中 / 已取消 / 结果为空的任务一律跳过；不修改任何队列状态。
+        """
+        with self._lock:
+            candidates = [
+                task
+                for task in self._tasks.values()
+                if task.kind == kind
+                and task.status in _SUCCESS_STATUSES
+                and task.result is not None
+            ]
+            if not candidates:
+                return None
+            return max(candidates, key=lambda task: task.created_at)
 
     def cancel(self, task_id: str) -> bool:
         """只允许取消 queued 任务，避免打断已开始的事务。"""

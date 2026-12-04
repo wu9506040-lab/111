@@ -14,6 +14,7 @@ import DataGovernance from './pages/DataGovernance';
 import ForecastWorkbench from './pages/ForecastWorkbench';
 import ModelLab from './pages/ModelLab';
 import PipelineWorkbench from './pages/PipelineWorkbench';
+import Replenishment from './pages/Replenishment';
 
 const navItems = [
   { label: '老板看板', to: '/board' },
@@ -80,6 +81,7 @@ export default function App() {
           <Route path="/forecast" element={<ForecastWorkbench />} />
           <Route path="/model-lab" element={<ModelLab />} />
           <Route path="/pipeline" element={<PipelineWorkbench />} />
+          <Route path="/replenish" element={<Replenishment />} />
           <Route path="*" element={<Navigate to="/data-governance" replace />} />
         </Routes>
 

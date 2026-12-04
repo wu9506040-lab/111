@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import csv
 from datetime import datetime
 from functools import lru_cache
 from typing import Annotated, Literal
@@ -23,6 +24,7 @@ from backend.app.core.contracts.requests import (
     ContractViolation,
 )
 from backend.app.services.replenishment.service import (
+    DEFAULT_EXTENDED_CSV,
     AdviceRepository,
     CsvDemoRepository,
     ReplenishmentError,
@@ -161,6 +163,52 @@ class ConfirmRequest(BaseModel):
         return updated
 
 
+class BatchAdviceRequest(BaseModel):
+    """POST /advices/batch 入参：一次取全部 SKU 建议；as_of 必填无默认。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    as_of: datetime
+    location_id: str = "LOC-274"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _guard(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        if "as_of" not in data:
+            raise ContractViolation(LEAK_GUARD_VIOLATION, "as_of 必填无默认值：缺失视为防泄漏违规")
+        if "tenant_id" in data:
+            raise ContractViolation(
+                EXTRA_FIELD_FORBIDDEN, "tenant_id 仅由网关注入，不接受请求体传值"
+            )
+        updated = dict(data)
+        updated["as_of"] = _parse_aware(updated["as_of"], "as_of")
+        return updated
+
+
+def _sku_ids_for_location(location_id: str) -> list[str]:
+    """从扩展版 CSV 枚举该库位的全部 SKU；清单来自数据源，不做前端硬编码。"""
+    sku_ids: set[str] = set()
+    if not DEFAULT_EXTENDED_CSV.is_file():
+        return []
+    with DEFAULT_EXTENDED_CSV.open("r", encoding="utf-8-sig", newline="") as handle:
+        for row in csv.DictReader(handle):
+            store = str(row.get("store_id") or "")
+            if not store:
+                continue
+            try:
+                row_location = f"LOC-{int(float(store))}"
+            except ValueError:
+                continue
+            if row_location != location_id:
+                continue
+            sku_id = str(row.get("product_id") or "")
+            if sku_id:
+                sku_ids.add(sku_id)
+    return sorted(sku_ids)
+
+
 @router.post("/advice", response_model=None)
 def post_advice(
     payload: AdviceRequest,
@@ -230,3 +278,69 @@ def post_advice_confirm(
         )
     except ReplenishmentError as exc:
         return error_response(exc.code, exc.message, http_status_for(exc.code))
+
+
+@router.post("/advices/batch", response_model=None)
+def post_advices_batch(
+    payload: BatchAdviceRequest,
+    tenant_id: Annotated[str, Header(alias="X-Tenant-Id", min_length=1)],
+    repository: Annotated[AdviceRepository, Depends(get_repository)],
+) -> dict[str, object] | JSONResponse:
+    """批量取全部 SKU 建议；单 SKU 缺证据只记原因，不中断整批、不编数字。
+
+    仍逐条走 build_advice，与单 SKU 接口同源同算法；只是把 101 次 HTTP 往返
+    收敛为 1 次，且 SKU 清单直接来自扩展版 CSV，避免前端硬编码清单漂移。
+    """
+    items: list[dict[str, object]] = []
+    for sku_id in _sku_ids_for_location(payload.location_id):
+        try:
+            envelope = build_advice(
+                repository,
+                tenant_id=tenant_id,
+                sku_id=sku_id,
+                as_of=payload.as_of,
+                location_id=payload.location_id,
+            )
+        except ReplenishmentError as exc:
+            items.append({
+                "sku_id": sku_id,
+                "verdict": "证据不足",
+                "advice_id": None,
+                "location_id": payload.location_id,
+                "suggested_qty_low": None,
+                "suggested_qty_high": None,
+                "service_level": None,
+                "on_hand_qty": None,
+                "unit": None,
+                "evidence_grade": None,
+                "simulation_flag": None,
+                "state": None,
+                "missing_fields": [exc.code],
+                "reason": exc.message,
+            })
+            continue
+        data = envelope.get("data")
+        if not isinstance(data, dict):
+            continue
+        items.append({
+            "sku_id": sku_id,
+            "verdict": data.get("verdict"),
+            "advice_id": data.get("advice_id"),
+            "location_id": data.get("location_id"),
+            "suggested_qty_low": data.get("suggested_qty_low"),
+            "suggested_qty_high": data.get("suggested_qty_high"),
+            "service_level": data.get("service_level"),
+            "on_hand_qty": data.get("on_hand_qty"),
+            "unit": data.get("unit"),
+            "evidence_grade": data.get("evidence_grade"),
+            "simulation_flag": data.get("simulation_flag"),
+            "state": data.get("state"),
+            "missing_fields": data.get("missing_fields"),
+            "reason": envelope.get("message"),
+        })
+    return wrap("OK", {
+        "as_of": payload.as_of.isoformat(),
+        "location_id": payload.location_id,
+        "total": len(items),
+        "items": items,
+    }, "")

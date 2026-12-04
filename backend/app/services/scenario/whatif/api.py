@@ -24,10 +24,15 @@ from backend.app.core.contracts.requests import (
     ContractViolation,
 )
 from backend.app.plugins.models.base import Observation, Series
+from backend.app.services.business_shared.annotation import PromoAssumption
 from backend.app.services.forecast_orchestrator import ForecastRequest
 from backend.app.services.scenario.whatif.promo_forecast import (
     PromoRoutingError,
     forecast_with_promo,
+)
+from backend.app.services.scenario.whatif.promo_result import (
+    build_promo_assumption,
+    build_promo_compare_result,
 )
 from backend.app.services.scenario.whatif.service import (
     DEFAULT_HORIZONS,
@@ -210,6 +215,79 @@ def promo_forecast(
             )
         )
         return wrap("OK", result.as_dict(), "")
+    except (PromoRoutingError, ValueError) as exc:
+        return error_response(LEAK_GUARD_VIOLATION, str(exc))
+
+
+def _assumptions_from_exogenous(
+    request: ForecastRunRequest, as_of: datetime
+) -> tuple[PromoAssumption, ...]:
+    """客户录入的促销计划 → 人工假设五要素；无促销计划则无假设。"""
+    active = [
+        (index, plan)
+        for index, plan in enumerate(request.future_exogenous or ())
+        if float(plan.get("is_promo", 0.0)) == 1.0 or float(plan.get("discount", 1.0)) < 1.0
+    ]
+    horizons = tuple(
+        request.horizons[index] for index, _ in active if index < len(request.horizons)
+    )
+    if not horizons:
+        return ()
+    discount = min(float(plan.get("discount", 1.0)) for _, plan in active)
+    return (
+        build_promo_assumption(
+            discount=discount,
+            activity_weeks=horizons,
+            as_of=as_of,
+            activity_type="折扣",
+            origin_type="客户录入",
+            source_ref=f"请求 future_exogenous 第 {active[0][0] + 1} 期（客户录入）",
+        ),
+    )
+
+
+@router.post("/v1/whatif/promo-uplift", response_model=None)
+def promo_uplift(
+    request: ForecastRunRequest,
+    tenant_id: Annotated[str, Header(alias="X-Tenant-Id", min_length=1)],
+) -> dict[str, object] | JSONResponse:
+    """R1-T02 促销 uplift 与基线分离：返回逐期限点差、五要素假设与来源引用。
+
+    复用 ForecastRunRequest 的 as_of / tenant_id 强校验；响应体为
+    PromoCompareResult.as_dict()，无统计分位字段、无金额字段。
+    """
+    try:
+        series = tuple(
+            Series(
+                series_id=item.series_id,
+                observations=tuple(
+                    Observation(
+                        occurred_at=obs.occurred_at,
+                        value=obs.value,
+                        known_at=obs.known_at,
+                        business_known_at=obs.business_known_at,
+                        exogenous=dict(obs.exogenous),
+                    )
+                    for obs in item.observations
+                ),
+                group_id=item.group_id,
+                level=item.level,
+            )
+            for item in request.series
+        )
+        forecast = forecast_with_promo(
+            ForecastRequest(
+                as_of=request.as_of,
+                horizons=tuple(request.horizons),
+                series=series,
+                tenant_id=tenant_id,
+                future_exogenous=tuple(dict(plan) for plan in (request.future_exogenous or [])),
+            )
+        )
+        compared = build_promo_compare_result(
+            forecast, _assumptions_from_exogenous(request, forecast.baseline.as_of)
+        )
+        return wrap("OK", compared.as_dict(), "")
     except (PromoRoutingError, ValueError) as exc:
         return error_response(LEAK_GUARD_VIOLATION, str(exc))
 

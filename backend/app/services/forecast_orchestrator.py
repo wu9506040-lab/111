@@ -6,7 +6,8 @@
 - as_of 必填且 aware，缺失/naive 直接拒绝（T01 knowledge_time.require_aware）。
 - 所有取数经 visible_observations（COALESCE(business_known_at, known_at) <= as_of），
   回测每个原点重训，禁止偷看未来。
-- n < 400 覆盖率样本 → 证据不足 / coverage=None / 分位数全 None。
+- n < 400 覆盖率样本 → 统计区间 fail-closed（coverage=None / 分位数全 None）；
+  但 P0-9a 打回后 B 档另给真实模型输出的参考值，标 evidence_grade=人工假设，不冒充统计区间。
 - 三态只有 通过 / 不通过 / 证据不足；模拟字段恒带 evidence_grade=模拟。
 - 不写 SQL、不判断业务价值、不算 ROI（价值台账 M3）。
 """
@@ -19,7 +20,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -191,6 +192,12 @@ MIN_HISTORY_WEEKS = 4
 TIER_FORMAL = "A"
 TIER_REFERENCE = "B"
 TIER_REJECTED = "C"
+# P0-9a：B 档升级条件与参考范围标注（产品体验问题与改造方案 §九 / 预测图-产品交互方案 §4.1）。
+# 让客户知道参考值不是永远的：攒够门槛即自动升为正式区间。
+REFERENCE_UPGRADE_CONDITION = (
+    f"攒够 {MIN_PROFILE_HISTORY} 周历史 + {MIN_EVIDENCE_SAMPLES} 样本后升为正式区间"
+)
+_REFERENCE_RANGE_LABEL = "参考范围（非统计区间）"
 # 三层扇形的内/中层分位点，与 P10/P90 共用同一批回测残差（np.quantile 线性插值）。
 _EXTRA_QUANTILES: tuple[tuple[str, float], ...] = (
     ("p25", 0.25),
@@ -413,12 +420,16 @@ class ForecastOrchestrator:
                 ),
             )
             weights = derive_weights(wapes)
-            # 真实模型输出先留存：B 档的 reference_point / reference_range 取自这里，
-            # 绝不另外合成数值；数值结论路径仍只读被置空后的 combined。
+            # 真实模型输出先留存：B 档的 points[].point / reference_point /
+            # reference_range 均取自这里，绝不另外合成数值；统计区间路径仍只读
+            # 被置空后的 combined（fail-closed，不冒充统计证据）。
             combined_raw = combine_predictions((frame, baseline_frame), weights)
             combined = combined_raw
-            if profile.verdict == VERDICT_INSUFFICIENT:
-                # 决策 37：短历史强制"证据不足 / 降级"，禁止硬给数字位。
+            if weeks < MIN_HISTORY_WEEKS:
+                # C 档（历史 < 1 个月）：需求的硬门槛，拒绝出数、一点不画，保持原样。
+                # P0-9a 打回：B 档（4 ≤ weeks < 52）不再因 profile.verdict=证据不足
+                # 把真实模型输出置空——该输出要作为参考值透出到 points[]，
+                # 统计区间仍由 calibrate_interval 独立 fail-closed。
                 combined = tuple(
                     ScoredPoint(horizon=point.horizon, point=None) for point in combined_raw
                 )
@@ -481,13 +492,23 @@ class ForecastOrchestrator:
             series_sample_size = min(sample_sizes) if sample_sizes else 0
             tier = _history_tier(weeks, series_sample_size, intervals_pass)
             series_tiers.append(tier)
-            if tier != TIER_FORMAL:
-                # B/C 档：点数字位保持 null，统计区间继续 fail-closed。
+            if tier == TIER_REJECTED:
+                # C 档：点数字位保持 null，统计区间继续 fail-closed。
                 for row in points[point_start:]:
                     row["point"] = None
-            if tier == TIER_REFERENCE:
-                # 参考值取自上面留存的真实模型输出；无任何模型输出时置 null，不合成。
+            elif tier == TIER_REFERENCE:
+                # P0-9a：B 档 point 不再置空。取自被置空前留存的真实组合点预测
+                # （combined_raw），绝不另造数值；无任何模型输出时仍为 null，不合成。
+                # P10/P90 等统计分位仍由 calibrate_interval 保持 null，不冒充统计区间。
                 reason = _reference_reason(weeks, series_sample_size)
+                raw_by_h = {raw.horizon: raw for raw in combined_raw}
+                for row in points[point_start:]:
+                    raw = raw_by_h.get(cast(int, row["horizon"]))
+                    row["point"] = raw.point if raw is not None else None
+                    row["evidence_grade"] = EVIDENCE_HYPOTHESIS
+                    row["reason"] = reason
+                    row["upgrade_condition"] = REFERENCE_UPGRADE_CONDITION
+                # 参考范围取模型自带包络（raw.p10/raw.p90），明确标"非统计区间"。
                 for raw in combined_raw:
                     low, high = raw.p10, raw.p90
                     references.append(
@@ -498,8 +519,10 @@ class ForecastOrchestrator:
                             "reference_range": [low, high]
                             if low is not None and high is not None
                             else None,
+                            "range_label": _REFERENCE_RANGE_LABEL,
                             "reason": reason,
                             "evidence_grade": EVIDENCE_HYPOTHESIS,
+                            "upgrade_condition": REFERENCE_UPGRADE_CONDITION,
                         }
                     )
 

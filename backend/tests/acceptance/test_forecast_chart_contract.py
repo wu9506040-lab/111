@@ -25,6 +25,7 @@ from backend.app.plugins.models.base import (
 from backend.app.plugins.models.naive_plugin import NaivePlugin
 from backend.app.services.forecast_orchestrator import (
     MIN_HISTORY_WEEKS,
+    REFERENCE_UPGRADE_CONDITION,
     TIER_FORMAL,
     TIER_REFERENCE,
     TIER_REJECTED,
@@ -144,14 +145,24 @@ def test_tier_a_has_five_quantiles_observations_and_no_references() -> None:
         assert point["p50"] <= point["p55"] <= point["p75"] <= point["p90"]
 
 
-def test_tier_b_small_sample_keeps_point_null_and_uses_real_reference() -> None:
-    """B 档（n<400）：point/coverage null，参考值取自模型真实输出，原因含实际 n/周数。"""
+def test_tier_b_small_sample_uses_reference_value() -> None:
+    """B 档（n<400）：真实 point + 人工假设标 + 人话原因 + 升级条件；统计区间仍 fail-closed。"""
     series = _periodic_series(400)
     data = _result(series)
     assert data["min_history_rejected"] is False
     assert data["reject_reason"] == ""
+    sample_size = data["intervals"][0]["sample_size"]
+    assert isinstance(sample_size, int) and sample_size < MIN_EVIDENCE_SAMPLES
     for point, interval in zip(data["points"], data["intervals"], strict=True):
-        assert point["point"] is None
+        # 四要素：① point 真实非 null；② 人工假设标；③ 真实值人话原因；④ 升级条件。
+        assert point["point"] is not None
+        assert point["evidence_grade"] == EVIDENCE_HYPOTHESIS
+        assert "58 周" in point["reason"] and "52 周" in point["reason"]
+        assert f"n={sample_size}" in point["reason"] and "400" in point["reason"]
+        assert "不作承诺" in point["reason"]
+        assert point["upgrade_condition"] == REFERENCE_UPGRADE_CONDITION
+        assert "52 周" in point["upgrade_condition"] and "400 样本" in point["upgrade_condition"]
+        # 统计区间承重墙不破：coverage / 分位数继续 fail-closed。
         assert interval["coverage"] is None
         assert interval["verdict"] == "证据不足"
         for key in QUANTILE_KEYS:
@@ -175,11 +186,14 @@ def test_tier_b_small_sample_keeps_point_null_and_uses_real_reference() -> None:
     for ref in fixed_data["references"]:
         assert ref["reference_point"] == 123.5
         assert ref["reference_range"] == [100.0, 180.0]
-    assert all(point["point"] is None for point in fixed_data["points"])
+    # 真实模型输出同样原样透出到 points[].point，不是编排器另造的数。
+    for point in fixed_data["points"]:
+        assert point["point"] == 123.5
+        assert point["evidence_grade"] == EVIDENCE_HYPOTHESIS
 
 
 def test_tier_b_short_history_reports_actual_weeks() -> None:
-    """B 档（历史 17 周 < 52）：原因写明实际周数，仍不出数字位。"""
+    """B 档（历史 17 周 < 52）：point 有真实值 + 人工假设标 + 真实周数原因 + 升级条件。"""
     series = _periodic_series(17, step_days=7)
     data = _result(series)
     assert data["min_history_rejected"] is False
@@ -189,7 +203,16 @@ def test_tier_b_short_history_reports_actual_weeks() -> None:
     for ref in data["references"]:
         assert "历史仅 17 周" in ref["reason"]
         assert "52 周" in ref["reason"] and "400" in ref["reason"]
-    assert all(point["point"] is None for point in data["points"])
+    sample_size = data["intervals"][0]["sample_size"]
+    for point in data["points"]:
+        # 四要素：① point 真实非 null；② 人工假设标；③ 真实值人话原因；④ 升级条件。
+        assert point["point"] is not None
+        assert point["evidence_grade"] == EVIDENCE_HYPOTHESIS
+        assert "历史仅 17 周" in point["reason"]
+        assert "52 周" in point["reason"] and "400" in point["reason"]
+        assert f"n={sample_size}" in point["reason"]
+        assert point["upgrade_condition"] == REFERENCE_UPGRADE_CONDITION
+        assert "52 周" in point["upgrade_condition"] and "400 样本" in point["upgrade_condition"]
 
 
 def test_tier_c_rejects_below_one_month_without_reference() -> None:

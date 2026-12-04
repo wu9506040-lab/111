@@ -30,6 +30,7 @@ from backend.app.core.routing.router import ROUTING_RULE_VERSION, route
 from backend.app.core.temporal.knowledge_time import is_knowledge_visible, require_aware
 from backend.app.main import request_validation_exception_handler
 from backend.app.plugins.models.base import (
+    EVIDENCE_HYPOTHESIS,
     MIN_EVIDENCE_SAMPLES,
     ArtifactRef,
     ModelCard,
@@ -45,6 +46,7 @@ from backend.app.plugins.models.lightgbm_plugin import LightGBMPlugin
 from backend.app.plugins.models.naive_plugin import NaivePlugin
 from backend.app.plugins.models.statsforecast_plugin import StatsForecastPlugin
 from backend.app.services.forecast_orchestrator import (
+    REFERENCE_UPGRADE_CONDITION,
     ForecastOrchestrator,
     ForecastRequest,
     _assert_no_future_leak,
@@ -257,7 +259,18 @@ class TestA4ShortHistory:
             ForecastRequest(as_of=as_of_for(series), horizons=(1,), series=(series,))
         )
         assert result.verdict == "证据不足"
-        assert all(point["point"] is None for point in result.points)
+        # P0-9a：统计区间仍 fail-closed，但 B 档给真实参考值 + 人工假设标 + 人话原因 + 升级条件。
+        sample_size = result.intervals[0]["sample_size"]
+        for point in result.points:
+            # 四要素：① point 真实非 null；② 人工假设标；③ 真实值人话原因；④ 升级条件。
+            assert point["point"] is not None
+            assert point["evidence_grade"] == EVIDENCE_HYPOTHESIS
+            assert "周" in point["reason"] and "52 周" in point["reason"]
+            assert f"n={sample_size}" in point["reason"] and "400" in point["reason"]
+            assert "不作承诺" in point["reason"]
+            assert point["upgrade_condition"] == REFERENCE_UPGRADE_CONDITION
+            upgrade = point["upgrade_condition"]
+            assert "52 周" in upgrade and "400 样本" in upgrade
 
 
 class TestA5IntervalWall:

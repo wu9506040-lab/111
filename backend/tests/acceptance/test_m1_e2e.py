@@ -27,9 +27,13 @@ from backend.app.core.explanation.shap_contrib import (
 )
 from backend.app.core.profiling.models import RawRow
 from backend.app.core.profiling.cleaning_dag import run_cleaning_dag
-from backend.app.plugins.models.base import Observation, Series
+from backend.app.plugins.models.base import EVIDENCE_HYPOTHESIS, Observation, Series
 from backend.app.services.explanation_service import ExplanationService
-from backend.app.services.forecast_orchestrator import ForecastOrchestrator, ForecastRequest
+from backend.app.services.forecast_orchestrator import (
+    REFERENCE_UPGRADE_CONDITION,
+    ForecastOrchestrator,
+    ForecastRequest,
+)
 from backend.scripts.import_demo_csv import load_rows
 
 UTC = timezone.utc
@@ -115,19 +119,27 @@ def test_e2e_cleaning_restockout_interval_not_exact(sku_rows: list[RawRow]) -> N
         assert record.value > 0
 
 
-def test_e2e_prediction_n_below_400_is_insufficient(
+def test_e2e_prediction_n_below_400_uses_reference_value(
     insufficient_detail: dict[str, object],
 ) -> None:
-    """A4：n<400 强制证据不足，点估计 / coverage / 分位数全 None。"""
+    """A4：n<400 统计区间 fail-closed，但 B 档给真实参考值 + 人工假设标 + 人话原因 + 升级条件。"""
     assert insufficient_detail["verdict"] == "证据不足"
-    assert insufficient_detail["evidence_grade"] == "模拟"
+    assert insufficient_detail["evidence_grade"] == "模拟"  # 数据真实性维度，保留不动
     points = insufficient_detail["points"]
     intervals = insufficient_detail["intervals"]
     assert isinstance(points, list) and points
     assert isinstance(intervals, list) and intervals
+    sample_size = intervals[0]["sample_size"]
     for point in points:
         assert isinstance(point, dict)
-        assert point["point"] is None
+        # 四要素：① point 真实非 null；② 人工假设标；③ 真实值人话原因；④ 升级条件。
+        assert point["point"] is not None
+        assert point["evidence_grade"] == EVIDENCE_HYPOTHESIS
+        assert "周" in point["reason"] and "52 周" in point["reason"]
+        assert f"n={sample_size}" in point["reason"] and "400" in point["reason"]
+        assert "不作承诺" in point["reason"]
+        assert point["upgrade_condition"] == REFERENCE_UPGRADE_CONDITION
+        assert "52 周" in point["upgrade_condition"] and "400 样本" in point["upgrade_condition"]
     for interval in intervals:
         assert isinstance(interval, dict)
         assert interval["verdict"] == "证据不足"

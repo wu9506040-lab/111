@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -184,6 +185,9 @@ _BACKTEST_POINT_CACHE: dict[
     tuple[str, str, str, str, tuple[int, ...]], tuple[tuple[int, float | None], ...]
 ] = {}
 _BACKTEST_CACHE_LIMIT = 20_000
+# 老板看板 /v1/board/overview 四并发共用本进程缓存；读-淘汰-写必须同一临界区，
+# 否则两个线程会拿到同一个 FIFO victim，先 pop 者成功、后 pop 者 KeyError → 500。
+_BACKTEST_CACHE_LOCK = threading.Lock()
 
 # 预测图三档门槛（产品交互方案 §2「出图前置门槛 · 三档分流」、组件方案 §4）：
 # A 正式 = 历史 ≥ 52 周且覆盖率样本 n ≥ 400；B 参考 = 满 1 个月但不足 A；
@@ -726,7 +730,8 @@ class ForecastOrchestrator:
                     origin.isoformat(),
                     horizons,
                 )
-                cached = _BACKTEST_POINT_CACHE.get(cache_key)
+                with _BACKTEST_CACHE_LOCK:
+                    cached = _BACKTEST_POINT_CACHE.get(cache_key)
                 if cached is None:
                     try:
                         artifact = plugin.fit(TrainSpec(series=series), {"as_of": origin})
@@ -738,9 +743,11 @@ class ForecastOrchestrator:
                     cached = tuple(
                         (point.horizon, point.point) for point in frame.points
                     )
-                    if len(_BACKTEST_POINT_CACHE) >= _BACKTEST_CACHE_LIMIT:
-                        _BACKTEST_POINT_CACHE.pop(next(iter(_BACKTEST_POINT_CACHE)))
-                    _BACKTEST_POINT_CACHE[cache_key] = cached
+                    # 只锁缓存操作；fit/predict 放锁外，四路并发不退化成串行。
+                    with _BACKTEST_CACHE_LOCK:
+                        if len(_BACKTEST_POINT_CACHE) >= _BACKTEST_CACHE_LIMIT:
+                            _BACKTEST_POINT_CACHE.pop(next(iter(_BACKTEST_POINT_CACHE)))
+                        _BACKTEST_POINT_CACHE[cache_key] = cached
                 for point_horizon, value in cached:
                     if value is None or not np.isfinite(value):
                         continue

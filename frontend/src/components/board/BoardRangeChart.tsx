@@ -7,14 +7,15 @@ interface Props {
 }
 
 const W = 620;
-const H = 190;
+const H = 200;
 const LEFT = 44;
 const RIGHT = 16;
 const TOP = 16;
 const BOTTOM = 34;
 
+/** 全公司合计口径：一条历史实线 + 一条预测带，不画任何单品曲线。 */
 export default function BoardRangeChart({ data, onExplain }: Props) {
-  if (data.rejected || data.points.length === 0) {
+  if (data.rejected || (data.history.length === 0 && data.forecast.length === 0)) {
     return (
       <Box onClick={onExplain} sx={{ cursor: 'pointer', py: 2 }}>
         <Typography variant="body2" sx={{ fontWeight: 700 }}>
@@ -22,9 +23,6 @@ export default function BoardRangeChart({ data, onExplain }: Props) {
         </Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
           为什么算不出：{data.rejectReason}
-        </Typography>
-        <Typography variant="body2" color="text.secondary">
-          还差什么：补上这段时间的销售记录，达到最低天数后系统会重新算。
         </Typography>
         <Typography variant="caption" color="primary" sx={{ mt: 0.5, display: 'block' }}>
           点这里看完整说明
@@ -34,17 +32,10 @@ export default function BoardRangeChart({ data, onExplain }: Props) {
   }
 
   const history = data.history;
-  const future = data.points.filter(
-    (item) => item.low !== null && item.high !== null && item.mid !== null,
-  );
-  // P0-9e：B 档没有统计区间，用后端的真实参考值画浅色虚线点，不说"算不出"。
-  const referencePoints = data.referenceTier
-    ? data.points.filter((item) => item.point !== null)
-    : [];
+  const future = data.forecast;
   const values = [
     ...history.map((item) => item.value),
-    ...future.flatMap((item) => [item.low as number, item.high as number]),
-    ...referencePoints.map((item) => item.point as number),
+    ...future.flatMap((item) => [item.low, item.high]),
   ];
   const min = Math.min(...values);
   const max = Math.max(...values);
@@ -53,38 +44,25 @@ export default function BoardRangeChart({ data, onExplain }: Props) {
   const historyX = (index: number) =>
     LEFT + (history.length <= 1 ? 0 : (index / (history.length - 1)) * 300);
   const futureStart = history.length > 0 ? 360 : LEFT;
-  const forecastCount = Math.max(future.length, referencePoints.length);
   const futureX = (index: number) =>
-    futureStart + (forecastCount <= 1 ? 0 : (index / (forecastCount - 1)) * (W - futureStart - RIGHT));
+    futureStart + (future.length <= 1 ? 0 : (index / (future.length - 1)) * (W - futureStart - RIGHT));
 
   const historyLine = history
     .map((item, index) => `${historyX(index)},${yOf(item.value)}`)
     .join(' ');
-  const lastX = history.length > 0 ? historyX(history.length - 1) : futureStart;
-  const lastY = history.length > 0 ? yOf(history[history.length - 1].value) : yOf(future[0].mid as number);
-  const midLine = [ `${lastX},${lastY}` ]
-    .concat(future.map((item, index) => `${futureX(index)},${yOf(item.mid as number)}`))
-    .join(' ');
-  const band = [
-    ...future.map((item, index) => `${futureX(index)},${yOf(item.low as number)}`),
-    ...future
-      .slice()
-      .reverse()
-      .map((item, index) => `${futureX(future.length - 1 - index)},${yOf(item.high as number)}`),
-  ].join(' ');
-  const referenceLine = referencePoints.length
-    ? [`${lastX},${lastY}`]
-        .concat(
-          referencePoints.map(
-            (item, index) => `${futureX(index)},${yOf(item.point as number)}`,
-          ),
-        )
-        .join(' ')
+  const band = future.length
+    ? [
+        ...future.map((item, index) => `${futureX(index)},${yOf(item.low)}`),
+        ...future
+          .slice()
+          .reverse()
+          .map((item, index) => `${futureX(future.length - 1 - index)},${yOf(item.high)}`),
+      ].join(' ')
     : '';
 
   return (
     <Box onClick={onExplain} sx={{ cursor: 'pointer' }}>
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="历史走势与接下来可能落到的范围">
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="全公司合计的历史走势与接下来可能落到的范围">
         {[0, 0.5, 1].map((ratio) => (
           <g key={ratio}>
             <line
@@ -100,36 +78,15 @@ export default function BoardRangeChart({ data, onExplain }: Props) {
             </text>
           </g>
         ))}
-        {future.length > 0 && (
-          <polygon points={band} fill="#90caf9" fillOpacity={0.35} stroke="none" />
-        )}
+        {band && <polygon points={band} fill="#90caf9" fillOpacity={0.35} stroke="none" />}
         <polyline points={historyLine} fill="none" stroke="#1565c0" strokeWidth={2} />
-        <polyline points={midLine} fill="none" stroke="#0d47a1" strokeWidth={2} strokeDasharray="4 3" />
-        {referencePoints.length > 0 && (
-          <>
-            <polyline points={referenceLine} fill="none" stroke="#b0bec5" strokeWidth={2} strokeDasharray="2 4" />
-            {referencePoints.map((item, index) => (
-              <circle
-                key={item.horizon}
-                cx={futureX(index)}
-                cy={yOf(item.point as number)}
-                r={4}
-                fill="#eceff1"
-                stroke="#90a4ae"
-                strokeWidth={1.5}
-              />
-            ))}
-            <text x={futureX(0)} y={TOP + 8} fontSize={11} fill="#607d8b">参考值</text>
-            <text x={futureX(referencePoints.length - 1)} y={TOP + 22} fontSize={11} fill="#ed6c02">证据不足</text>
-          </>
-        )}
         <text x={LEFT} y={H - 10} fontSize={11} fill="#757575">过去</text>
         <text x={futureStart} y={H - 10} fontSize={11} fill="#757575">接下来</text>
       </svg>
-      <Typography variant="caption" color={data.referenceTier ? 'warning.main' : 'text.secondary'} sx={{ display: 'block' }}>
-        {data.referenceTier
-          ? '蓝线是过去，浅色虚线圆点是参考值（非统计区间），橙色标表示证据不足。点开看可信度说明。'
-          : '蓝线是过去，淡蓝带是接下来可能落到的范围。点开看有几分把握。'}
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+        {future.length
+          ? '蓝线是全公司过去，淡蓝带是接下来可能落到的范围（全公司合计口径）。点开看说明。'
+          : '蓝线是全公司过去；接下来还没有可画的范围。点开看说明。'}
       </Typography>
     </Box>
   );

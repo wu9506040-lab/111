@@ -7,6 +7,7 @@ interface Props {
   lines: string[];
   table?: { head: [string, string]; rows: [string, string][] };
   action?: string;
+  actionHref?: string;
   onClose: () => void;
 }
 
@@ -16,6 +17,7 @@ export default function BoardExplanationDrawer({
   lines,
   table,
   action,
+  actionHref,
   onClose,
 }: Props) {
   const [acted, setActed] = useState(false);
@@ -40,18 +42,24 @@ export default function BoardExplanationDrawer({
             {table.head[0]}　｜　{table.head[1]}
           </Typography>
           {table.rows.map(([label, value]) => (
-            <Box key={label} sx={{ display: 'flex', justifyContent: 'space-between', py: 0.5 }}>
+            <Box key={label} sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, py: 0.5 }}>
               <Typography variant="body2">{label}</Typography>
-              <Typography variant="body2" sx={{ fontWeight: 600 }}>{value}</Typography>
+              <Typography variant="body2" sx={{ fontWeight: 600, textAlign: 'right' }}>{value}</Typography>
             </Box>
           ))}
         </Box>
       )}
       {action && (
         <Box sx={{ mt: 3 }}>
-          <Button variant="outlined" size="small" onClick={() => setActed(true)}>
-            {action}
-          </Button>
+          {actionHref ? (
+            <Button variant="outlined" size="small" component="a" href={actionHref}>
+              {action}
+            </Button>
+          ) : (
+            <Button variant="outlined" size="small" onClick={() => setActed(true)}>
+              {action}
+            </Button>
+          )}
           {acted && (
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
               本页只读，不会替您提交；请把这一条发给数据团队核实。
@@ -60,7 +68,7 @@ export default function BoardExplanationDrawer({
         </Box>
       )}
       <Typography variant="caption" color="text.secondary" sx={{ mt: 4, display: 'block' }}>
-        看完关掉即可回到极简看板。
+        看完关掉即可回到总览。
       </Typography>
     </Drawer>
   );

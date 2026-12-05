@@ -1,48 +1,48 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Alert, Box, Button, Chip, Paper, Stack, Typography } from '@mui/material';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import {
   BoardExplanationDrawer,
   BoardRangeChart,
   buildDrawerContent,
   useBoardData,
-  type BoardAnomaly,
+  type BoardDeviation,
+  type BoardRisk,
   type ExplainKind,
 } from '../components/board';
+import KpiCard from '../components/common/KpiCard';
 
 interface DrawerState {
   kind: ExplainKind;
-  anomaly?: BoardAnomaly;
+  risk?: BoardRisk;
+}
+
+function round(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '算不出';
+  return String(Math.round(value * 100) / 100);
+}
+
+function deviationText(item: BoardDeviation): string {
+  return item.magnitude === null
+    ? item.direction
+    : `${item.direction} ${Math.abs(item.magnitude).toFixed(1)}%`;
 }
 
 export default function Board() {
-  const [params] = useSearchParams();
   const navigate = useNavigate();
-  const search = params.toString();
-  const asOf = params.get('as_of') ?? '';
-  // 统一上下文的键是 as_of；看板取数钩子用 at 作为详情接口的知识时间，这里做别名映射。
-  // 带 run_id 的深链因此始终走真实 detail，preview 只在自检参数下生效。
-  useEffect(() => {
-    if (!asOf) return;
-    const current = new URLSearchParams(search);
-    if (current.has('at')) return;
-    current.set('at', asOf);
-    navigate(`/board?${current.toString()}`, { replace: true });
-  }, [asOf, navigate, search]);
-
   const { data, loading, error } = useBoardData();
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
-  const show = (kind: ExplainKind, anomaly?: BoardAnomaly) => setDrawer({ kind, anomaly });
-  const content = data && drawer ? buildDrawerContent(drawer.kind, data, drawer.anomaly) : null;
+  const show = (kind: ExplainKind, risk?: BoardRisk) => setDrawer({ kind, risk });
+  const content = data && drawer ? buildDrawerContent(drawer.kind, data, drawer.risk) : null;
 
-  if (loading) return <Typography sx={{ mt: 4 }}>正在读取预测结果…</Typography>;
+  if (loading) return <Typography sx={{ mt: 4 }}>正在读取全公司总览…</Typography>;
   if (error) return <Alert severity="error" sx={{ mt: 4 }}>{error}</Alert>;
   if (!data) {
     return (
       <Paper variant="outlined" sx={{ p: 3, mt: 4 }}>
-        <Typography variant="h6">当前还没有可展示的预测结果。</Typography>
+        <Typography variant="h6">当前还没有可汇总的全公司预测结果。</Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-          请先在预测工作台生成一次预测，再从链接进入这里。本页只读，不会自己算数。
+          请先在预测工作台生成预测，汇总出全公司总量后再进入这里。本页只读，不会自己算数。
         </Typography>
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
           想先看界面样式：地址后加 ?preview=a（有数）或 ?preview=c（算不出）。
@@ -54,87 +54,99 @@ export default function Board() {
   return (
     <Box sx={{ maxWidth: 1080, mx: 'auto', mt: 3 }}>
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 2 }}>
-        <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>老板看板</Typography>
+        <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>老板总览</Typography>
         {data.isPreview && <Chip size="small" label="界面预览 · 非真实结果" color="warning" />}
         {data.simulated && !data.isPreview && <Chip size="small" label="模拟数据" color="warning" variant="outlined" />}
       </Stack>
 
-      {/* ① 总量：当前范围的 P50，带单位、范围与覆盖率 */}
-      <Paper variant="outlined" sx={{ p: 2.5, mb: 2 }}>
-        <Typography variant="subtitle2" color="text.secondary">① 当前范围预计总量</Typography>
-        <Stack direction="row" spacing={1} alignItems="baseline" useFlexGap flexWrap="wrap" sx={{ mt: 0.5 }}>
-          <Typography
-            variant="h3"
-            onClick={() => show('number')}
-            sx={{ cursor: 'pointer', fontWeight: 700, color: data.referenceTier ? 'warning.dark' : 'primary.main' }}
-          >
-            {data.mainValue === null
-              ? '算不出'
-              : data.referenceTier
-                ? `参考值 ${Math.round(data.mainValue)}`
-                : Math.round(data.mainValue)}
-          </Typography>
-          {data.mainValue !== null && <Typography variant="h6">{data.unit}</Typography>}
-          {data.referenceTier && <Chip size="small" color="warning" label="证据不足" />}
-        </Stack>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-          {data.scopeText} · {data.coverageText}（点数字看说明）
+      {/* ① 全公司总量卡：大数 + 迷你走势 + 口径与数据截止时间；点卡片看白话说明 */}
+      <Box onClick={() => show('total')} sx={{ cursor: 'pointer', mb: 2 }}>
+        <KpiCard
+          label="全公司总量"
+          value={data.rejected ? '算不出' : `${round(data.value)} ${data.unit}`}
+          hint={`覆盖 ${data.skuCount} 个商品`}
+          delta={data.band ? `可能范围 ${round(data.band[0])}–${round(data.band[1])}` : undefined}
+          sparkValues={data.sparkline}
+        />
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5, pl: 0.5 }}>
+          口径：{data.caliberText} · 数据截止：{data.asOfLabel}（点卡片看这个数怎么来的）
         </Typography>
-        {data.referenceTier && (
-          <Box sx={{ mt: 1, p: 1, bgcolor: 'warning.light', borderRadius: 1 }}>
-            <Typography variant="body2" color="warning.dark" sx={{ fontWeight: 700 }}>
-              可信度说明：{data.referenceReason || '历史或样本不足，此数为参考，不作统计承诺。'}
-            </Typography>
-            <Typography variant="body2" color="warning.dark" sx={{ mt: 0.5 }}>
-              升级条件：{data.referenceUpgradeCondition || '攒够门槛后自动升为正式区间'}
-            </Typography>
-          </Box>
+      </Box>
+
+      {/* ② 预测趋势图：全公司一条历史线 + 一条合成预测带，无单品曲线 */}
+      <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
+        <Typography variant="subtitle2" onClick={() => show('trend')} sx={{ fontWeight: 700, cursor: 'pointer' }}>
+          ② 预测趋势（全公司合计）
+        </Typography>
+        <BoardRangeChart data={data} onExplain={() => show('trend')} />
+      </Paper>
+
+      {/* ③ 风险 SKU 清单：只列 SKU + 一句白话原因 + 严重度 + 到部门看详情 */}
+      <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
+        <Stack direction="row" spacing={1} alignItems="center">
+          <Typography variant="subtitle2" onClick={() => show('risk')} sx={{ fontWeight: 700, cursor: 'pointer' }}>
+            ③ 风险商品清单
+          </Typography>
+          <Chip size="small" label={`${data.risks.length} 条需要留意`} />
+        </Stack>
+        {data.risks.length === 0 ? (
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+            当前没有需要留意的风险项。
+          </Typography>
+        ) : (
+          data.risks.slice(0, 8).map((risk, index) => (
+            <Box
+              key={`${risk.skuId}-${index}`}
+              sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.75, borderBottom: '1px solid #eee' }}
+            >
+              <Box onClick={() => show('risk', risk)} sx={{ cursor: 'pointer', minWidth: 0, flex: 1 }}>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>{risk.skuId}</Typography>
+                <Typography variant="body2" color="text.secondary">{risk.reason}</Typography>
+              </Box>
+              <Chip
+                size="small"
+                variant="outlined"
+                color={risk.severity === '高' ? 'error' : 'warning'}
+                label={risk.severity}
+              />
+              <Button size="small" onClick={() => navigate(risk.link)} sx={{ flexShrink: 0 }}>
+                到部门看详情
+              </Button>
+            </Box>
+          ))
+        )}
+        {data.risks.length > 8 && (
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+            还有 {data.risks.length - 8} 条，点标题查看。
+          </Typography>
         )}
       </Paper>
 
-      {/* ② 与上期对比：无基准明说，不编 0% */}
-      <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
-        <Typography variant="subtitle2" onClick={() => show('compare')} sx={{ fontWeight: 700, cursor: 'pointer' }}>② 与上期对比</Typography>
-        <Typography variant="h5" onClick={() => show('compare')} sx={{ cursor: 'pointer', mt: 0.5 }}>{data.compareText}</Typography>
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
-          {data.baselineDate ? `对比基准：最近一条历史观测（${data.baselineDate}）` : '无可比基准，不编造变化'}
+      {/* ④ 与计划 / 上期的偏差：无基准明说，不填 0、不编造百分比 */}
+      <Paper variant="outlined" sx={{ p: 2 }}>
+        <Typography variant="subtitle2" onClick={() => show('deviation')} sx={{ fontWeight: 700, cursor: 'pointer' }}>
+          ④ 与计划 / 上期的偏差
+        </Typography>
+        <Typography variant="body2" onClick={() => show('deviation')} sx={{ cursor: 'pointer', mt: 1 }}>
+          与上一期预测比：{deviationText(data.vsLast)}
+        </Typography>
+        <Typography variant="body2" onClick={() => show('deviation')} sx={{ cursor: 'pointer', mt: 0.5 }}>
+          与计划比：{deviationText(data.vsPlan)}
         </Typography>
       </Paper>
 
-      {/* ③ 风险清单：数量 + 前几条 */}
-      <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
-        <Typography variant="subtitle2" onClick={() => show('risk')} sx={{ fontWeight: 700, cursor: 'pointer' }}>③ 风险清单</Typography>
-        <Typography variant="h6" onClick={() => show('risk')} sx={{ cursor: 'pointer', mt: 0.5 }}>
-          {data.riskCount === 0
-            ? '当前范围无风险项'
-            : data.referenceTier
-              ? `${data.riskCount} 个参考值待升级`
-              : `${data.riskCount} 个预测对象证据不足`}
-        </Typography>
-        {data.riskItems.slice(0, 3).map((item) => (
-          <Typography key={item.id} variant="body2" onClick={() => show('risk', item)} sx={{ cursor: 'pointer', py: 0.3, '&:hover': { color: 'primary.main' } }}>
-            · {item.text}（点开看详情）
-          </Typography>
-        ))}
-      </Paper>
-
-      <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
-        <BoardRangeChart data={data} onExplain={() => show('range')} />
-      </Paper>
-
-      <Stack direction="row" spacing={2} sx={{ mb: 2 }}>
-        <Button size="small" onClick={() => show('explain')}>整体解释</Button>
-        <Button size="small" onClick={() => show('value')}>价值说明</Button>
-      </Stack>
-
-      <BoardExplanationDrawer
-        open={!!content}
-        title={content?.title ?? ''}
-        lines={content?.lines ?? []}
-        table={content?.table}
-        action={content?.action}
-        onClose={() => setDrawer(null)}
-      />
+      {/* 解释默认收起：四个入口点开才渲染；关闭即卸载，主屏无残留文字 */}
+      {content && (
+        <BoardExplanationDrawer
+          open={!!drawer}
+          title={content.title}
+          lines={content.lines}
+          table={content.table}
+          action={content.action}
+          actionHref={content.actionHref}
+          onClose={() => setDrawer(null)}
+        />
+      )}
     </Box>
   );
 }

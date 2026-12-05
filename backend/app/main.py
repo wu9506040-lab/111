@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from backend.app.api.v1.ai_suggestions import router as ai_suggestions_router
+from backend.app.api.v1.board import router as board_router
 from backend.app.api.v1.cleaning import router as cleaning_router
 from backend.app.api.v1.events import router as events_router
 from backend.app.api.v1.experiment import router as experiment_router
@@ -74,6 +75,7 @@ for _pipe_router in (
     demand_sensing_router,  # 需求感知：早期销售修正，只消费已知观测
     value_proof_router,  # 价值看板：只给指标变化，不出金额类结论
     whatif_router,  # 场景假设：有分布给区间，无分布只给方向，不出金额
+    board_router,  # 老板总览：全公司 SKU 汇总，总量=ΣP50，无金额字段
 ):
     app.include_router(_pipe_router)
 

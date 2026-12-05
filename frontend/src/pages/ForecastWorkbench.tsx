@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useForecastContext } from '../store/forecastContext';
 import {
   Accordion,
@@ -423,9 +423,8 @@ export default function ForecastWorkbench() {
   // as_of 选择器无默认值、不预填日期；只有 URL 带了才恢复（《架构与编码约定》承重墙）。
   const [asOf, setAsOf] = useState(() => toDateInput(ctxAsOf));
   const [backtestOrigin, setBacktestOrigin] = useState('');
-  const [seriesId, setSeriesId] = useState(() =>
-    ctxSku && DEMO_SKUS.some((item) => item.code === ctxSku) ? ctxSku : '222',
-  );
+  // 从老板总览深链进来时，URL 的 sku 就是定位目标；即使不在演示清单里也如实选中，不偷换成默认商品。
+  const [seriesId, setSeriesId] = useState(() => ctxSku || '222');
   const [demoDays, setDemoDays] = useState('400');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -449,8 +448,13 @@ export default function ForecastWorkbench() {
   const asOfIso = asOf ? toIso(asOf) : '';
   const canSubmit = asOfIso.length > 0 && !loading;
   const days = Math.max(1, Number(demoDays) || 400);
+  // 让深链带来的 SKU 成为下拉里的一个真实选项，保证定位到对应商品而不是空白值。
+  const skuOptions: SkuOption[] =
+    DEMO_SKUS.some((item) => item.code === seriesId)
+      ? DEMO_SKUS
+      : [{ code: seriesId, category: '' }, ...DEMO_SKUS];
   const selectedSku: SkuOption =
-    DEMO_SKUS.find((item) => item.code === seriesId) ?? { code: seriesId, category: '' };
+    skuOptions.find((item) => item.code === seriesId) ?? { code: seriesId, category: '' };
 
   async function postRun(path: string, boundary: string): Promise<string> {
     const payload = {
@@ -549,6 +553,18 @@ export default function ForecastWorkbench() {
       setLoading(false);
     }
   }
+
+  // 深链落地标记：初次进入时 URL 带 sku+as_of 且无 run_id，即来自老板总览的风险条目。
+  const [drillLanding] = useState(() => Boolean(ctxSku && ctxAsOf && !ctxRunId));
+  const drillHandledRef = useRef('');
+  // 只做接收参数与定位：沿用既有 generate() 生成一次该商品的预测，不碰预测算法、参数与门槛。
+  useEffect(() => {
+    if (!drillLanding) return;
+    const key = `${ctxSku}|${ctxAsOf}`;
+    if (drillHandledRef.current === key) return;
+    drillHandledRef.current = key;
+    void generate();
+  }, [drillLanding, ctxSku, ctxAsOf]);
 
   async function runBacktest() {
     setLoading(true);
@@ -708,7 +724,7 @@ export default function ForecastWorkbench() {
           </Button>
         </MuiTooltip>
         <Autocomplete
-          options={DEMO_SKUS}
+          options={skuOptions}
           value={selectedSku}
           getOptionLabel={skuLabel}
           isOptionEqualToValue={(option, value) => option.code === value.code}
@@ -826,6 +842,12 @@ export default function ForecastWorkbench() {
               </Stack>
             </Box>
 
+            {drillLanding && (
+              <Alert severity="info" data-testid="board-drill-landing">
+                已从老板总览的风险条目定位到商品编码 {ctxSku}（知识时间 {toDateInput(ctxAsOf)}），
+                下面只显示这个商品的历史、预测与解释。
+              </Alert>
+            )}
             {!asOfIso && (
               <Alert severity="warning">
                 请先选择知识时间 as_of：系统只使用所选日期之前可知的数据。

@@ -1,0 +1,131 @@
+{
+  "startedAt": "2026-12-05T06:00:38.094Z",
+  "checks": [
+    {
+      "name": "服务启动",
+      "pass": true,
+      "detail": "自管 uvicorn:8010 + vite:3000，浏览器代理后端 8000 均就绪"
+    },
+    {
+      "name": "后端冷缓存真调",
+      "pass": true,
+      "detail": "HTTP=200 code=OK 耗时=128.9s total=200.95"
+    },
+    {
+      "name": "判据5-初始DOM无单品输入/算法字段",
+      "pass": true,
+      "detail": "控件=[] 关键词命中=[]"
+    },
+    {
+      "name": "判据4-初始无抽屉",
+      "pass": true,
+      "detail": "抽屉节点数=0"
+    },
+    {
+      "name": "判据2-趋势图一条历史线+一条预测带",
+      "pass": true,
+      "detail": "趋势图polyline=1 polygon=1 全页polyline=2(含总量卡sparkline)"
+    },
+    {
+      "name": "判据2-图例全公司口径",
+      "pass": true,
+      "detail": "图例含全公司合计口径"
+    },
+    {
+      "name": "主屏四块顺序",
+      "pass": true,
+      "detail": "位置=[41,141,212,619]"
+    },
+    {
+      "name": "总量口径与截止",
+      "pass": true,
+      "detail": "显示口径与数据截止时间"
+    },
+    {
+      "name": "判据3-风险SKU+原因+链接",
+      "pass": true,
+      "detail": "风险原因可见=true 详情按钮数=8"
+    },
+    {
+      "name": "判据4-总量卡点开白话",
+      "pass": true,
+      "detail": "抽屉含期望文案=true 含固定尾句=true"
+    },
+    {
+      "name": "判据4-总量卡关闭无残留",
+      "pass": true,
+      "detail": "残留文案=false 抽屉数=0"
+    },
+    {
+      "name": "判据4-趋势图点开白话",
+      "pass": true,
+      "detail": "抽屉含期望文案=true 含固定尾句=true"
+    },
+    {
+      "name": "判据4-趋势图关闭无残留",
+      "pass": true,
+      "detail": "残留文案=false 抽屉数=0"
+    },
+    {
+      "name": "判据4-风险条目点开白话",
+      "pass": true,
+      "detail": "抽屉含期望文案=true 含固定尾句=true"
+    },
+    {
+      "name": "判据4-风险条目关闭无残留",
+      "pass": true,
+      "detail": "残留文案=false 抽屉数=0"
+    },
+    {
+      "name": "判据4-偏差块点开白话",
+      "pass": true,
+      "detail": "抽屉含期望文案=true 含固定尾句=true"
+    },
+    {
+      "name": "判据4-偏差块关闭无残留",
+      "pass": true,
+      "detail": "残留文案=false 抽屉数=0"
+    },
+    {
+      "name": "T3-下钻URL带sku/as_of",
+      "pass": true,
+      "detail": "url=http://127.0.0.1:3000/forecast?sku=101&as_of=2025-08-01"
+    },
+    {
+      "name": "T3-部门页定位SKU",
+      "pass": true,
+      "detail": "页面含SKU=true"
+    },
+    {
+      "name": "判据5-返回后DOM仍干净",
+      "pass": true,
+      "detail": "控件=[] 关键词命中=[]"
+    }
+  ],
+  "screenshots": [
+    "E:\\xiangmu\\T4_board_main.png",
+    "E:\\xiangmu\\T4_drawer_总量卡.png",
+    "E:\\xiangmu\\T4_drawer_趋势图.png",
+    "E:\\xiangmu\\T4_drawer_风险条目.png",
+    "E:\\xiangmu\\T4_drawer_偏差块.png",
+    "E:\\xiangmu\\T4_forecast_drilldown.png"
+  ],
+  "errors": [],
+  "initialScan": {
+    "controls": [],
+    "hits": [],
+    "textLength": 657
+  },
+  "chart": {
+    "allPolylines": 2,
+    "trendPolylines": 1,
+    "trendPolygons": 1,
+    "legend": "全公司总量 趋势 | 全公司合计的历史走势与接下来可能落到的范围"
+  },
+  "returnScan": {
+    "controls": [],
+    "hits": [],
+    "textLength": 657
+  },
+  "finishedAt": "2026-12-05T06:03:07.471Z"
+}

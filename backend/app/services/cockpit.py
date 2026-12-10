@@ -16,14 +16,16 @@ def get_cockpit_overview(
     version: str | None = None,
     factory: str | None = None,
     mode: str = "adj",
+    horizon_weeks: int = 12,
 ) -> dict[str, Any]:
-    """返回驾驶舱 6 大核心 KPI、24 周四线趋势、工厂/产线负荷热力图、动态 Top 风险与动态行动建议。"""
+    """返回驾驶舱 6 大核心 KPI、历史+多周期预测趋势、工厂/产线负荷热力图、动态 Top 风险与动态行动建议。"""
     fac = factory or "all"
+    h = max(4, min(52, int(horizon_weeks)))
     return cached_read(
         conn,
         "cockpit_overview",
-        (version or "", fac, mode),
-        lambda: _compute_cockpit_overview(conn, version=version, factory=fac, mode=mode),
+        (version or "", fac, mode, str(h)),
+        lambda: _compute_cockpit_overview(conn, version=version, factory=fac, mode=mode, horizon_weeks=h),
     )
 
 
@@ -33,10 +35,12 @@ def _compute_cockpit_overview(
     version: str | None = None,
     factory: str = "all",
     mode: str = "adj",
+    horizon_weeks: int = 12,
 ) -> dict[str, Any]:
     fac = factory or "all"
     demand_ov = forecasting.get_demand_overview(conn, version=version, factory=fac, mode=mode)
-    weekly_fc = forecasting.get_three_layer_weekly_rows(conn, version=version, factory=fac)
+    weekly_fc_base = forecasting.get_three_layer_weekly_rows(conn, version=version, factory=fac)
+    weekly_fc = forecasting.extend_weekly_forecast_rows(conn, weekly_fc_base, horizon_weeks=horizon_weeks, factory=fac)
     sop_ov = sop.get_sop_overview(conn, version=version, factory=fac)
     aps_ov = aps.get_aps_overview(conn, factory=fac)
     exec_ov = execution.get_execution_overview(conn, factory=fac)
@@ -71,6 +75,7 @@ def _compute_cockpit_overview(
         (fac, fac),
     ).fetchall()
     cap_by_wk = {str(r["week_start"]): round(float(r["cap"] or 0.0), 1) for r in cap_rows}
+    avg_wk_cap = round(sum(cap_by_wk.values()) / len(cap_by_wk), 1) if cap_by_wk else 0.0
 
     trend: list[dict[str, Any]] = []
     for r in hist_rows:
@@ -93,7 +98,7 @@ def _compute_cockpit_overview(
             "actual": None,
             "baseline": round(fc_by_wk[ws]["base"], 1),
             "forecast": cur_val,
-            "capacity": cap_by_wk.get(ws, 0.0),
+            "capacity": cap_by_wk.get(ws, avg_wk_cap),
         })
 
     # 4) 工厂负荷与产线 4 周热力图

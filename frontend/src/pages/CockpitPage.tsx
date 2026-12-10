@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Area,
   Bar,
   CartesianGrid,
   ComposedChart,
@@ -14,13 +15,17 @@ import {
 } from 'recharts';
 import { apiGet, fmtNum } from '../api/client';
 import {
-  buildWeekAxisLabels,
+  BalancedChartPoint,
+  buildBalancedTimeSeries,
   ChartLegendBar,
   ChartTooltipCard,
+  defaultHorizonForGranularity,
   formatCompactQty,
   formatQtyAxis,
-  formatWeekRange,
+  GRANULARITY_LABELS,
+  HORIZON_PRESETS,
   niceAxisUpper,
+  TimeGranularity,
 } from '../components/ChartUtils';
 import DecisionOptionsPanel from '../components/DecisionOptionsPanel';
 import { SparklesIcon } from '../components/Icons';
@@ -85,8 +90,9 @@ export default function CockpitPage() {
   const { version, factory, mode, refreshTick, askAiWith, meta } = useAppContext();
   const [data, setData] = useState<CockpitData | null>(null);
   const [showLineHeatmap, setShowLineHeatmap] = useState(false);
-  const [granularity, setGranularity] = useState<'month' | 'week'>('month');
-  const [chartView, setChartView] = useState<'all' | 'forecast' | 'table'>('all');
+  const [granularity, setGranularity] = useState<TimeGranularity>('month');
+  const [horizonWeeks, setHorizonWeeks] = useState<number>(27);
+  const [chartView, setChartView] = useState<'chart' | 'table'>('chart');
   const [showBaseline, setShowBaseline] = useState(false);
   const [sandboxOpen, setSandboxOpen] = useState(false);
   const [briefingOpen, setBriefingOpen] = useState(false);
@@ -96,7 +102,12 @@ export default function CockpitPage() {
   useEffect(() => {
     let alive = true;
     setError('');
-    apiGet<CockpitData>('/cockpit/overview', { version: version || undefined, factory, mode })
+    apiGet<CockpitData>('/cockpit/overview', {
+      version: version || undefined,
+      factory,
+      mode,
+      horizon_weeks: horizonWeeks,
+    })
       .then((res) => {
         if (!alive) return;
         setData(res);
@@ -107,100 +118,25 @@ export default function CockpitPage() {
     return () => {
       alive = false;
     };
-  }, [version, factory, mode, refreshTick]);
+  }, [version, factory, mode, horizonWeeks, refreshTick]);
 
-  const trendPoints = useMemo(() => {
-    const raw = data?.trend || [];
-    const labels = buildWeekAxisLabels(raw.map((t) => t.week));
-    return raw.map((pt, idx) => {
-      const gap =
-        pt.phase === 'forecast' && pt.forecast != null && pt.capacity != null
-          ? Math.round((pt.capacity - pt.forecast) * 10) / 10
-          : null;
-      const loadPct =
-        pt.phase === 'forecast' && pt.forecast != null && pt.capacity != null && pt.capacity > 0
-          ? Math.round((pt.forecast / pt.capacity) * 1000) / 10
-          : null;
-      const isOverCap = pt.phase === 'forecast' && pt.forecast != null && pt.capacity != null && pt.forecast > pt.capacity;
-      return {
-        ...pt,
-        axisLabel: labels[idx] || pt.label,
-        weekRange: formatWeekRange(pt.week),
-        weekCount: 1,
-        gap,
-        loadPct,
-        isOverCap,
-      };
-    });
-  }, [data]);
+  const activeTrendPoints = useMemo<BalancedChartPoint[]>(() => {
+    const raw = (data?.trend || []).map((t) => ({
+      week: t.week,
+      phase: (t.phase === 'forecast' ? 'forecast' : 'history') as 'history' | 'forecast',
+      actual: t.actual,
+      baseline: t.baseline,
+      forecast: t.forecast,
+      capacity: t.capacity,
+    }));
+    return buildBalancedTimeSeries(raw, granularity, horizonWeeks);
+  }, [data, granularity, horizonWeeks]);
 
-  const monthlyTrendPoints = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        week: string;
-        label: string;
-        phase: string;
-        actual: number;
-        baseline: number;
-        forecast: number;
-        capacity: number;
-        weekCount: number;
-      }
-    >();
-    for (const pt of trendPoints) {
-      const ym = pt.week.slice(0, 7);
-      const key = `${pt.phase}:${ym}`;
-      const existing = map.get(key) || {
-        week: ym,
-        label: ym.slice(2).replace('-', '/'),
-        phase: pt.phase,
-        actual: 0,
-        baseline: 0,
-        forecast: 0,
-        capacity: 0,
-        weekCount: 0,
-      };
-      existing.actual += pt.actual || 0;
-      existing.baseline += pt.baseline || 0;
-      existing.forecast += pt.forecast || 0;
-      existing.capacity += pt.capacity || 0;
-      existing.weekCount += 1;
-      map.set(key, existing);
-    }
-    return Array.from(map.values()).map((m) => {
-      const isFc = m.phase === 'forecast';
-      const fc = isFc ? Math.round(m.forecast) : null;
-      const base = isFc ? Math.round(m.baseline) : null;
-      const cap = isFc ? Math.round(m.capacity) : null;
-      const gap = isFc && fc != null && cap != null ? cap - fc : null;
-      const loadPct = isFc && fc != null && cap != null && cap > 0 ? Math.round((fc / cap) * 1000) / 10 : null;
-      const isOverCap = Boolean(isFc && fc != null && cap != null && fc > cap);
-      const [yy, mm] = m.week.split('-');
-      return {
-        week: m.week,
-        label: m.label,
-        axisLabel: `${yy.slice(2)}/${mm}`,
-        weekRange: `${yy}年${mm}月（${m.weekCount} 周合计）`,
-        phase: m.phase,
-        actual: isFc ? null : Math.round(m.actual),
-        baseline: base,
-        forecast: fc,
-        capacity: cap,
-        weekCount: m.weekCount,
-        gap,
-        loadPct,
-        isOverCap,
-      };
-    });
-  }, [trendPoints]);
-
-  const activeTrendPoints = granularity === 'month' ? monthlyTrendPoints : trendPoints;
   const forecastPoints = useMemo(() => activeTrendPoints.filter((t) => t.phase === 'forecast'), [activeTrendPoints]);
-  const visibleChartPoints = useMemo(
-    () => (chartView === 'forecast' ? forecastPoints : activeTrendPoints),
-    [chartView, forecastPoints, activeTrendPoints]
-  );
+  const visibleChartPoints = activeTrendPoints;
+  const horizonOptions = HORIZON_PRESETS[granularity];
+  const currentHorizonLabel = horizonOptions.find((o) => o.weeks === horizonWeeks)?.label || horizonOptions[0].label;
+  const periodUnit = granularity === 'year' ? '年' : granularity === 'month' ? '月' : '周';
 
   if (error) return <div className="banner banner-err">加载经营总览失败：{error}</div>;
   if (!data) return <div className="banner banner-info">正在汇总公司经营大盘数据...</div>;
@@ -406,19 +342,21 @@ export default function CockpitPage() {
           <div className="card-head" style={{ alignItems: 'center' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
-                公司{granularity === 'month' ? '月度' : '周度'}需求与产能走势
+                公司需求与产能走势
                 <InfoTip
                   title="图表口径说明"
                   text={
                     granularity === 'month'
-                      ? `按自然月汇总全公司销量与预测（件/月），覆盖完整 12 个月历史与未来预测，可直观观察全年淡旺季规律；红点代表月度需求超有效产能（当前共 ${gapWeeks.length} 个缺口月）。`
-                      : `所有数据均为单周合计总量（件/周），横轴标注为每周周一日期。左灰柱为已发生历史出货，右紫线为未来预测，红点表示需求超过有效产能的缺口周（当前共 ${gapWeeks.length} 周）。`
+                      ? `按标准自然月日历天数折算汇总（件/月），消除大小月与5周一月失真。左深灰曲线为历史实绩，右紫线为${currentHorizonLabel}预测，红点表示超有效产能缺口。`
+                      : granularity === 'year'
+                        ? '按年度总口径对比近一年实际出货与未来一年预测总量。'
+                        : `按周统计总量（件/周），自动匹配均衡历史窗口对比${currentHorizonLabel}预测，红点代表周度产能缺口。`
                   }
                 />
               </h3>
               {gapWeeks.length > 0 && (
                 <span className="pill pill-risk">
-                  {gapWeeks.length} 个缺口{granularity === 'month' ? '月' : '周'}
+                  {gapWeeks.length} 个缺口{periodUnit}
                 </span>
               )}
               <WhyButton
@@ -427,71 +365,98 @@ export default function CockpitPage() {
               />
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-              <div className="seg-group" title="切换按月/按周汇总口径">
-                <button className={`seg-btn ${granularity === 'month' ? 'active' : ''}`} onClick={() => setGranularity('month')}>
-                  按月
-                </button>
-                <button className={`seg-btn ${granularity === 'week' ? 'active' : ''}`} onClick={() => setGranularity('week')}>
-                  按周
-                </button>
-              </div>
-              <div className="seg-group" title="切换大盘走势视图">
-                <button className={`seg-btn ${chartView === 'all' ? 'active' : ''}`} onClick={() => setChartView('all')}>
-                  {granularity === 'month' ? '全年全景' : '完整全景'}
-                </button>
-                <button className={`seg-btn ${chartView === 'forecast' ? 'active' : ''}`} onClick={() => setChartView('forecast')}>
-                  {granularity === 'month' ? '未来3个月' : '未来12周'}
+              <select
+                className="ctx-select"
+                style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                value={granularity}
+                title="选择时间周期颗粒度"
+                onChange={(e) => {
+                  const next = e.target.value as TimeGranularity;
+                  setGranularity(next);
+                  setHorizonWeeks(defaultHorizonForGranularity(next));
+                }}
+              >
+                {(['month', 'week', 'year'] as TimeGranularity[]).map((g) => (
+                  <option key={g} value={g}>
+                    {GRANULARITY_LABELS[g]}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="ctx-select"
+                style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                value={horizonWeeks}
+                title="选择预测展望长度"
+                onChange={(e) => setHorizonWeeks(Number(e.target.value))}
+              >
+                {horizonOptions.map((opt) => (
+                  <option key={opt.weeks} value={opt.weeks}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <div className="seg-group" title="切换图表/明细表">
+                <button className={`seg-btn ${chartView === 'chart' ? 'active' : ''}`} onClick={() => setChartView('chart')}>
+                  图
                 </button>
                 <button className={`seg-btn ${chartView === 'table' ? 'active' : ''}`} onClick={() => setChartView('table')}>
-                  {granularity === 'month' ? '月数据表' : '周数据表'}
+                  表
                 </button>
               </div>
-              {chartView !== 'table' && (
+              {chartView === 'chart' && (
                 <button
                   className={`btn btn-sm ${showBaseline ? 'btn-soft' : ''}`}
+                  style={{ height: 28 }}
                   onClick={() => setShowBaseline((v) => !v)}
                   title="叠加不含促销/人工事件的纯算法基线"
                 >
-                  {showBaseline ? '隐藏算法基线' : '对比算法基线'}
+                  基线
                 </button>
               )}
-              <button className="btn btn-sm btn-soft" onClick={() => askAiWith('请分析未来 12 周产销走势中的产能缺口周，并给出管理层决策建议')}>
-                缺口分析
-              </button>
             </div>
           </div>
 
           {chartView !== 'table' ? (
             <>
               <ChartLegendBar
-                unitNote={granularity === 'month' ? '件 / 月' : '件 / 周'}
+                unitNote={`件 / ${periodUnit}`}
                 items={[
-                  ...(chartView === 'all' ? [{ label: granularity === 'month' ? '历史月出货' : '历史周出货', color: '#cbd5e1', kind: 'bar' as const }] : []),
-                  { label: granularity === 'month' ? '未来月预测' : '未来周预测', color: '#6d28d9', kind: 'line' as const },
-                  { label: granularity === 'month' ? '产能缺口月' : '产能缺口周', color: '#dc2626', kind: 'dot' as const },
+                  { label: `历史实绩`, color: '#475569', kind: granularity === 'year' ? 'bar' : 'line' },
+                  { label: `${currentHorizonLabel}预测`, color: '#7c3aed', kind: granularity === 'year' ? 'bar' : 'line' },
+                  ...(granularity !== 'year' ? [{ label: `超产能缺口`, color: '#dc2626', kind: 'dot' as const }] : []),
                   { label: '有效产能上限', color: '#059669', kind: 'dashed' as const },
                   ...(showBaseline ? [{ label: '算法基线', color: '#2563eb', kind: 'dashed' as const }] : []),
                 ]}
               />
               <div style={{ height: 300 }}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={visibleChartPoints} margin={{ top: 24, right: 16, left: 6, bottom: 8 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                    {chartView === 'all' && firstForecastLabel && lastForecastLabel && (
+                  <ComposedChart data={visibleChartPoints} margin={{ top: 24, right: 18, left: 6, bottom: 8 }}>
+                    <defs>
+                      <linearGradient id="cockpitHistGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#64748b" stopOpacity={0.2} />
+                        <stop offset="100%" stopColor="#64748b" stopOpacity={0.02} />
+                      </linearGradient>
+                      <linearGradient id="cockpitFcGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.16} />
+                        <stop offset="100%" stopColor="#8b5cf6" stopOpacity={0.01} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
+                    {granularity !== 'year' && firstForecastLabel && lastForecastLabel && (
                       <ReferenceArea
                         x1={firstForecastLabel}
                         x2={lastForecastLabel}
                         fill="#f5f3ff"
-                        fillOpacity={0.65}
+                        fillOpacity={0.5}
                         ifOverflow="extendDomain"
                       />
                     )}
                     <XAxis
                       dataKey="axisLabel"
-                      interval={chartView === 'forecast' ? 0 : 'preserveStartEnd'}
-                      minTickGap={chartView === 'forecast' ? 0 : 18}
+                      interval={granularity === 'year' ? 0 : 'preserveStartEnd'}
+                      minTickGap={granularity === 'week' ? 22 : 16}
                       tick={{ fontSize: 11, fill: '#475569' }}
-                      tickLine={{ stroke: '#cbd5e1' }}
+                      tickLine={false}
                       axisLine={{ stroke: '#cbd5e1' }}
                     />
                     <YAxis
@@ -501,33 +466,37 @@ export default function CockpitPage() {
                       tickLine={false}
                       axisLine={false}
                       width={52}
-                      label={{ value: granularity === 'month' ? '件/月' : '件/周', position: 'top', offset: 10, fontSize: 11, fill: '#64748b' }}
+                      label={{ value: `件/${periodUnit}`, position: 'top', offset: 10, fontSize: 11, fill: '#64748b' }}
                     />
                     <Tooltip
                       content={({ active, payload }) => {
                         if (!active || !payload || !payload.length) return null;
-                        const pt = payload[0]?.payload as (typeof trendPoints)[number] | undefined;
+                        const pt = payload[0]?.payload as BalancedChartPoint | undefined;
                         if (!pt) return null;
                         const isFc = pt.phase === 'forecast';
                         const rows = isFc
                           ? [
-                              { label: '最终预测总量', value: `${fmtNum(pt.forecast || 0, 0)} 件`, color: pt.isOverCap ? '#dc2626' : '#6d28d9', bold: true },
+                              { label: '最终预测总量', value: `${fmtNum(pt.forecast || 0, 0)} 件`, color: pt.isOverCap ? '#dc2626' : '#7c3aed', bold: true },
                               ...(showBaseline && pt.baseline != null
                                 ? [{ label: '算法基线总量', value: `${fmtNum(pt.baseline, 0)} 件`, color: '#2563eb' }]
                                 : []),
-                              { label: '全厂有效产能', value: `${fmtNum(pt.capacity || 0, 0)} 件`, color: '#059669' },
+                              ...(pt.capacity != null
+                                ? [{ label: '全厂有效产能', value: `${fmtNum(pt.capacity, 0)} 件`, color: '#059669' }]
+                                : []),
                             ]
-                          : [{ label: '历史实际出货总量', value: `${fmtNum(pt.actual || 0, 0)} 件`, color: '#94a3b8', bold: true }];
+                          : [{ label: '历史实际出货总量', value: `${fmtNum(pt.actual || 0, 0)} 件`, color: '#475569', bold: true }];
                         const footer = isFc
                           ? pt.isOverCap
-                            ? `产能缺口 ${fmtNum(Math.abs(pt.gap || 0), 0)} 件（${granularity === 'month' ? '月' : '周'}负荷 ${pt.loadPct ?? '—'}%）`
-                            : `产能富余 +${fmtNum(pt.gap || 0, 0)} 件（${granularity === 'month' ? '月' : '周'}负荷 ${pt.loadPct ?? '—'}%）`
+                            ? `产能缺口 ${fmtNum(Math.abs(pt.gap || 0), 0)} 件（负荷 ${pt.loadPct ?? '—'}%）`
+                            : `产能富余 +${fmtNum(pt.gap || 0, 0)} 件（负荷 ${pt.loadPct ?? '—'}%）`
                           : granularity === 'month'
-                            ? `该月 ${pt.weekCount} 周合计实际出货总量（已去重）`
-                            : '该周 7 天合计实际出货总量（已去重）';
+                            ? '按完整自然月日历天数折算的实际出货量'
+                            : granularity === 'year'
+                              ? '近 52 周全年实际出货累计'
+                              : '该周 7 天合计实际出货总量';
                         return (
                           <ChartTooltipCard
-                            title={pt.weekRange}
+                            title={pt.rangeTitle}
                             badge={isFc ? '未来预测' : '历史实绩'}
                             badgeTone={isFc ? (pt.isOverCap ? 'risk' : 'forecast') : 'history'}
                             rows={rows}
@@ -537,98 +506,97 @@ export default function CockpitPage() {
                         );
                       }}
                     />
-                    {chartView === 'all' && firstForecastLabel && (
+                    {granularity !== 'year' && firstForecastLabel && (
                       <ReferenceLine
                         x={firstForecastLabel}
                         stroke="#7c3aed"
                         strokeDasharray="4 4"
-                        label={{ value: granularity === 'month' ? '未来预测 →' : '未来12周预测 →', position: 'insideTopLeft', dx: 6, fontSize: 11, fill: '#6d28d9', fontWeight: 600 }}
+                        label={{ value: `${currentHorizonLabel} →`, position: 'insideTopLeft', dx: 6, fontSize: 11, fill: '#6d28d9', fontWeight: 600 }}
                       />
                     )}
-                    {chartView === 'all' && (
-                      <Bar
-                        isAnimationActive={false}
-                        dataKey="actual"
-                        name="历史实际出货"
-                        fill="#cbd5e1"
-                        stroke="#94a3b8"
-                        strokeWidth={1}
-                        radius={[4, 4, 0, 0]}
-                        maxBarSize={22}
-                      />
-                    )}
-                    {showBaseline && (
-                      <Line
-                        isAnimationActive={false}
-                        type="monotone"
-                        dataKey="baseline"
-                        name="算法基线"
-                        stroke="#2563eb"
-                        strokeWidth={1.8}
-                        strokeDasharray="5 4"
-                        dot={false}
-                      />
-                    )}
-                    <Line
-                      isAnimationActive={false}
-                      type="monotone"
-                      dataKey="capacity"
-                      name="有效产能"
-                      stroke="#059669"
-                      strokeWidth={2}
-                      strokeDasharray="5 3"
-                      dot={{ r: 2.5, fill: '#059669', strokeWidth: 0 }}
-                    />
-                    <Line
-                      isAnimationActive={false}
-                      type="monotone"
-                      dataKey="forecast"
-                      name="未来周预测"
-                      stroke="#6d28d9"
-                      strokeWidth={2.6}
-                      dot={(props: { cx?: number; cy?: number; payload?: (typeof trendPoints)[number]; index?: number }) => {
-                        if (props.cx == null || props.cy == null || props.payload?.forecast == null) {
-                          return <g key={`fc-empty-${props.index}`} />;
-                        }
-                        const over = Boolean(props.payload.isOverCap);
-                        return (
-                          <circle
-                            key={`fc-dot-${props.index}`}
-                            cx={props.cx}
-                            cy={props.cy}
-                            r={over ? 4.8 : 3.8}
-                            fill={over ? '#dc2626' : '#6d28d9'}
-                            stroke="#ffffff"
-                            strokeWidth={1.6}
+                    {granularity === 'year' ? (
+                      <>
+                        <Bar isAnimationActive={false} dataKey="actual" name="近一年实绩" fill="#64748b" radius={[8, 8, 0, 0]} maxBarSize={76}>
+                          <LabelList dataKey="actual" position="top" offset={8} formatter={(v: number) => (v != null ? formatCompactQty(v) : '')} style={{ fontSize: 12, fontWeight: 700, fill: '#334155' }} />
+                        </Bar>
+                        <Bar isAnimationActive={false} dataKey="forecast" name="未来一年预测" fill="#7c3aed" radius={[8, 8, 0, 0]} maxBarSize={76}>
+                          <LabelList dataKey="forecast" position="top" offset={8} formatter={(v: number) => (v != null ? formatCompactQty(v) : '')} style={{ fontSize: 12, fontWeight: 700, fill: '#5b21b6' }} />
+                        </Bar>
+                        <Line isAnimationActive={false} type="monotone" dataKey="capacity" name="有效产能" stroke="#059669" strokeWidth={2.2} strokeDasharray="5 3" dot={{ r: 4, fill: '#059669' }} />
+                      </>
+                    ) : (
+                      <>
+                        <Area
+                          isAnimationActive={false}
+                          type="monotone"
+                          dataKey="actual"
+                          name="历史实际出货"
+                          stroke="#475569"
+                          strokeWidth={2.2}
+                          fill="url(#cockpitHistGrad)"
+                          dot={granularity === 'month' ? { r: 3, fill: '#475569', stroke: '#ffffff', strokeWidth: 1.2 } : false}
+                          activeDot={{ r: 4.5, fill: '#334155', stroke: '#ffffff', strokeWidth: 1.5 }}
+                        />
+                        <Area
+                          isAnimationActive={false}
+                          type="monotone"
+                          dataKey="forecastLine"
+                          name="未来预测阴影"
+                          stroke="none"
+                          fill="url(#cockpitFcGrad)"
+                          tooltipType="none"
+                        />
+                        {showBaseline && (
+                          <Line
+                            isAnimationActive={false}
+                            type="monotone"
+                            dataKey="baselineLine"
+                            name="算法基线"
+                            stroke="#2563eb"
+                            strokeWidth={1.7}
+                            strokeDasharray="5 4"
+                            dot={false}
                           />
-                        );
-                      }}
-                    >
-                      {chartView === 'forecast' && (
-                        <LabelList
-                          dataKey="forecast"
-                          position="top"
-                          offset={9}
-                          formatter={(v: number) => (v != null ? formatCompactQty(v) : '')}
-                          style={{
-                            fontSize: 10.5,
-                            fontWeight: 700,
-                            fill: '#4c1d95',
-                            paintOrder: 'stroke',
-                            stroke: '#ffffff',
-                            strokeWidth: 3,
-                            strokeLinejoin: 'round',
+                        )}
+                        <Line
+                          isAnimationActive={false}
+                          type="monotone"
+                          dataKey="capacity"
+                          name="有效产能"
+                          stroke="#059669"
+                          strokeWidth={1.9}
+                          strokeDasharray="5 3"
+                          dot={false}
+                        />
+                        <Line
+                          isAnimationActive={false}
+                          type="monotone"
+                          dataKey="forecastLine"
+                          name="未来预测"
+                          stroke="#7c3aed"
+                          strokeWidth={2.6}
+                          dot={(props: { cx?: number; cy?: number; payload?: BalancedChartPoint; index?: number }) => {
+                            if (props.cx == null || props.cy == null || props.payload?.phase !== 'forecast' || props.payload?.forecast == null) {
+                              return <g key={`fc-empty-${props.index}`} />;
+                            }
+                            const over = Boolean(props.payload.isOverCap);
+                            return (
+                              <circle
+                                key={`fc-dot-${props.index}`}
+                                cx={props.cx}
+                                cy={props.cy}
+                                r={over ? 4.6 : 3.6}
+                                fill={over ? '#dc2626' : '#7c3aed'}
+                                stroke="#ffffff"
+                                strokeWidth={1.6}
+                              />
+                            );
                           }}
                         />
-                      )}
-                    </Line>
+                      </>
+                    )}
                   </ComposedChart>
                 </ResponsiveContainer>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
-                <button className="btn btn-sm" style={{ padding: '2px 8px', fontSize: 11 }} onClick={() => setChartView(chartView === 'all' ? 'forecast' : 'all')}>
-                  {chartView === 'all' ? '放大看未来 12 周每点数值' : '切回 24 周历史对比'}
-                </button>
               </div>
             </>
           ) : (
@@ -636,8 +604,8 @@ export default function CockpitPage() {
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th>周区间（周一 ~ 周日）</th>
-                    <th className="num">未来预测总量（件）</th>
+                    <th>周期</th>
+                    <th className="num">预测总量（件）</th>
                     <th className="num">算法基线（件）</th>
                     <th className="num">有效产能（件）</th>
                     <th className="num">供需盈缺（件）</th>
@@ -647,13 +615,13 @@ export default function CockpitPage() {
                 </thead>
                 <tbody>
                   {forecastPoints.map((w) => (
-                    <tr key={w.week}>
-                      <td className="tnum" style={{ fontWeight: 600 }}>{w.weekRange}</td>
+                    <tr key={w.key}>
+                      <td className="tnum" style={{ fontWeight: 600 }}>{w.rangeTitle}</td>
                       <td className="num tnum" style={{ fontWeight: 700, color: '#4c1d95' }}>{fmtNum(w.forecast || 0, 0)}</td>
                       <td className="num tnum" style={{ color: 'var(--muted)' }}>{fmtNum(w.baseline || 0, 0)}</td>
-                      <td className="num tnum">{fmtNum(w.capacity || 0, 0)}</td>
+                      <td className="num tnum">{w.capacity != null ? fmtNum(w.capacity, 0) : '—'}</td>
                       <td className="num tnum" style={{ fontWeight: 700, color: (w.gap || 0) < 0 ? 'var(--risk)' : 'var(--ok)' }}>
-                        {(w.gap || 0) >= 0 ? `+${fmtNum(w.gap || 0, 0)}` : fmtNum(w.gap || 0, 0)}
+                        {w.gap != null ? ((w.gap || 0) >= 0 ? `+${fmtNum(w.gap, 0)}` : fmtNum(w.gap, 0)) : '—'}
                       </td>
                       <td className="num tnum">{w.loadPct != null ? `${w.loadPct}%` : '—'}</td>
                       <td>
@@ -664,7 +632,7 @@ export default function CockpitPage() {
                     </tr>
                   ))}
                   <tr style={{ background: '#f8fafc', fontWeight: 700 }}>
-                    <td>未来 12 周合计</td>
+                    <td>{currentHorizonLabel}合计</td>
                     <td className="num tnum">{fmtNum(totalForecast12w, 0)}</td>
                     <td className="num tnum">{fmtNum(forecastPoints.reduce((s, x) => s + (x.baseline || 0), 0), 0)}</td>
                     <td className="num tnum">{fmtNum(totalCapacity12w, 0)}</td>

@@ -17,14 +17,20 @@ import {
 } from 'recharts';
 import { apiGet, apiPost, apiPut, exportDownloadUrl, fmtNum } from '../api/client';
 import {
+  BalancedChartPoint,
+  buildBalancedTimeSeries,
   buildWeekAxisLabels,
   ChartLegendBar,
   ChartTooltipCard,
+  defaultHorizonForGranularity,
   fmtSignedQty,
   formatCompactQty,
   formatQtyAxis,
   formatWeekRange,
+  GRANULARITY_LABELS,
+  HORIZON_PRESETS,
   niceAxisUpper,
+  TimeGranularity,
 } from '../components/ChartUtils';
 import { LockIcon } from '../components/Icons';
 import { InfoTip } from '../components/InfoTip';
@@ -219,7 +225,6 @@ export default function DemandPage() {
     setSelectedSku,
     refreshTick,
     refreshAll,
-    askAiWith,
     pushToast,
   } = useAppContext();
   const [activeTab, setActiveTab] = useState<'forecast' | 'batch' | 'studio'>('forecast');
@@ -235,8 +240,9 @@ export default function DemandPage() {
   const [detail, setDetail] = useState<SkuDetail | null>(null);
   const [search, setSearch] = useState('');
   const [showBand, setShowBand] = useState(true);
-  const [skuGranularity, setSkuGranularity] = useState<'week' | 'month'>('week');
-  const [skuChartView, setSkuChartView] = useState<'all' | 'forecast' | 'table'>('all');
+  const [skuGranularity, setSkuGranularity] = useState<TimeGranularity>('month');
+  const [skuHorizonWeeks, setSkuHorizonWeeks] = useState<number>(27);
+  const [skuChartView, setSkuChartView] = useState<'chart' | 'table'>('chart');
 
   // AI Demand Orchestration state
   const [playbookId, setPlaybookId] = useState<string>('DPB-PEAK-PROMO');
@@ -283,7 +289,10 @@ export default function DemandPage() {
   useEffect(() => {
     if (!selectedSku) return;
     let alive = true;
-    apiGet<SkuDetail>(`/demand/skus/${selectedSku}`, { version: version || undefined })
+    apiGet<SkuDetail>(`/demand/skus/${selectedSku}`, {
+      version: version || undefined,
+      horizon_weeks: skuHorizonWeeks,
+    })
       .then((res) => {
         if (alive) {
           setDetail(res);
@@ -296,116 +305,35 @@ export default function DemandPage() {
     return () => {
       alive = false;
     };
-  }, [selectedSku, version, refreshTick]);
+  }, [selectedSku, version, skuHorizonWeeks, refreshTick]);
 
   const activeDemandDraft = studio?.drafts.find((d) => d.draft_id === activeDraftId) || null;
 
-  const chartData = useMemo(() => {
+  const activeSkuChartData = useMemo<BalancedChartPoint[]>(() => {
     if (!detail) return [];
-    const allWeeks = [
-      ...detail.history.map((x) => x.week_start),
-      ...detail.forecast.map((x) => x.week_start),
-    ];
-    const axisLabels = buildWeekAxisLabels(allWeeks);
-    const h = detail.history.map((x, idx) => ({
-      week: x.week_start,
-      axisLabel: axisLabels[idx] || x.week_start.slice(5),
-      weekRange: formatWeekRange(x.week_start),
-      phase: 'history' as const,
-      actual: x.actual_qty,
-      baseline: null as number | null,
-      current: null as number | null,
-      eventDelta: null as number | null,
-      ciLower: null as number | null,
-      ciUpper: null as number | null,
-      band: null as [number, number] | null,
-    }));
-    const f = detail.forecast.map((x, idx) => {
-      const cur = mode === 'base' ? x.baseline_qty : x.current_qty;
-      const lo = mode === 'base' ? (x.ci_lower_base ?? x.ci_lower) : x.ci_lower;
-      const hi = mode === 'base' ? (x.ci_upper_base ?? x.ci_upper) : x.ci_upper;
-      return {
+    const raw = [
+      ...detail.history.map((x) => ({
         week: x.week_start,
-        axisLabel: axisLabels[detail.history.length + idx] || x.week_start.slice(5),
-        weekRange: formatWeekRange(x.week_start),
+        phase: 'history' as const,
+        actual: x.actual_qty,
+      })),
+      ...detail.forecast.map((x) => ({
+        week: x.week_start,
         phase: 'forecast' as const,
-        actual: null as number | null,
         baseline: x.baseline_qty,
-        current: cur,
-        eventDelta: Math.round((cur - x.baseline_qty) * 10) / 10,
-        ciLower: lo,
-        ciUpper: hi,
-        band: [lo, hi] as [number, number],
-      };
-    });
-    return [...h, ...f];
-  }, [detail, mode]);
+        forecast: mode === 'base' ? x.baseline_qty : x.current_qty,
+        ciLower: mode === 'base' ? (x.ci_lower_base ?? x.ci_lower) : x.ci_lower,
+        ciUpper: mode === 'base' ? (x.ci_upper_base ?? x.ci_upper) : x.ci_upper,
+      })),
+    ];
+    return buildBalancedTimeSeries(raw, skuGranularity, skuHorizonWeeks);
+  }, [detail, mode, skuGranularity, skuHorizonWeeks]);
 
-  const monthlyChartData = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        ym: string;
-        phase: 'history' | 'forecast';
-        actual: number;
-        baseline: number;
-        current: number;
-        eventDelta: number;
-        ciLower: number;
-        ciUpper: number;
-        weekCount: number;
-      }
-    >();
-    for (const pt of chartData) {
-      const ym = pt.week.slice(0, 7);
-      const key = `${pt.phase}:${ym}`;
-      const existing = map.get(key) || {
-        ym,
-        phase: pt.phase,
-        actual: 0,
-        baseline: 0,
-        current: 0,
-        eventDelta: 0,
-        ciLower: 0,
-        ciUpper: 0,
-        weekCount: 0,
-      };
-      existing.actual += pt.actual || 0;
-      existing.baseline += pt.baseline || 0;
-      existing.current += pt.current || 0;
-      existing.eventDelta += pt.eventDelta || 0;
-      existing.ciLower += pt.ciLower || 0;
-      existing.ciUpper += pt.ciUpper || 0;
-      existing.weekCount += 1;
-      map.set(key, existing);
-    }
-    return Array.from(map.values()).map((m) => {
-      const isFc = m.phase === 'forecast';
-      const [yy, mm] = m.ym.split('-');
-      const lo = isFc ? Math.round(m.ciLower) : null;
-      const hi = isFc ? Math.round(m.ciUpper) : null;
-      return {
-        week: m.ym,
-        axisLabel: `${yy.slice(2)}/${mm}`,
-        weekRange: `${yy}年${mm}月（${m.weekCount} 周合计）`,
-        phase: m.phase,
-        actual: isFc ? null : Math.round(m.actual),
-        baseline: isFc ? Math.round(m.baseline) : null,
-        current: isFc ? Math.round(m.current) : null,
-        eventDelta: isFc ? Math.round(m.eventDelta) : null,
-        ciLower: lo,
-        ciUpper: hi,
-        band: isFc && lo != null && hi != null ? ([lo, hi] as [number, number]) : null,
-      };
-    });
-  }, [chartData]);
-
-  const activeSkuChartData = skuGranularity === 'month' ? monthlyChartData : chartData;
   const skuForecastPoints = useMemo(() => activeSkuChartData.filter((pt) => pt.phase === 'forecast'), [activeSkuChartData]);
-  const visibleSkuChartData = useMemo(
-    () => (skuChartView === 'forecast' ? skuForecastPoints : activeSkuChartData),
-    [skuChartView, skuForecastPoints, activeSkuChartData]
-  );
+  const visibleSkuChartData = activeSkuChartData;
+  const skuHorizonOptions = HORIZON_PRESETS[skuGranularity];
+  const skuHorizonLabel = skuHorizonOptions.find((o) => o.weeks === skuHorizonWeeks)?.label || skuHorizonOptions[0].label;
+  const skuPeriodUnit = skuGranularity === 'year' ? '年' : skuGranularity === 'month' ? '月' : '周';
 
   const draftBandData = useMemo(() => {
     if (!activeDemandDraft?.result_summary?.weekly_band_series) return [];
@@ -1270,19 +1198,22 @@ export default function DemandPage() {
               <div className="card">
                 <div className="card-head" style={{ alignItems: 'center' }}>
                   <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    {detail ? detail.sku.sku_name : '商品预测'} · {skuGranularity === 'month' ? '月度销量与预测' : '周度销量与预测'}
+                    {detail ? detail.sku.sku_name : '商品预测'} · 销量走势与预测
                     <InfoTip
                       title="模型与备货区间说明"
                       text={
                         detail?.model_selection
-                          ? `历史数据覆盖 ${detail.history_weeks || detail.history.length} 周（${detail.history_months || 3} 个月）。优选模型：${detail.model_selection.selected_model}（基线误差 ${detail.model_selection.wape_baseline ?? '—'}%）。紫色备货区间根据历史回测残差与已采纳事件动态生成。`
-                          : '左灰柱为历史销量，右紫线为未来预测，阴影为备货参考区间。'
+                          ? `历史数据覆盖 ${detail.history_weeks || detail.history.length} 周（${detail.history_months || 12} 个月）。按月口径已按标准自然月日历天数折算，消除大小月失真。优选模型：${detail.model_selection.selected_model}（基线误差 ${detail.model_selection.wape_baseline ?? '—'}%）。`
+                          : '左深灰曲线为历史实绩，右紫线为未来预测，阴影为 P10~P90 备货区间。'
                       }
                     />
                     {detail?.recommended_granularity === 'month' && skuGranularity === 'week' && (
                       <button
                         type="button"
-                        onClick={() => setSkuGranularity('month')}
+                        onClick={() => {
+                          setSkuGranularity('month');
+                          setSkuHorizonWeeks(defaultHorizonForGranularity('month'));
+                        }}
                         title={detail.recommended_granularity_reason || '低频波动商品建议切换按月查看'}
                         style={{
                           padding: '1px 7px',
@@ -1295,71 +1226,93 @@ export default function DemandPage() {
                           cursor: 'pointer',
                         }}
                       >
-                        低频品 · 建议按月看
+                        低频品 · 建议按月
                       </button>
                     )}
                   </h3>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <div className="seg-group" title="切换按周/按月查看单品走势">
-                      <button className={`seg-btn ${skuGranularity === 'week' ? 'active' : ''}`} onClick={() => setSkuGranularity('week')}>
-                        按周
-                      </button>
-                      <button className={`seg-btn ${skuGranularity === 'month' ? 'active' : ''}`} onClick={() => setSkuGranularity('month')}>
-                        按月
-                      </button>
-                    </div>
-                    <div className="seg-group" title="切换单品视图">
-                      <button className={`seg-btn ${skuChartView === 'all' ? 'active' : ''}`} onClick={() => setSkuChartView('all')}>
-                        {skuGranularity === 'month' ? '全年全景' : '历史+预测'}
-                      </button>
-                      <button className={`seg-btn ${skuChartView === 'forecast' ? 'active' : ''}`} onClick={() => setSkuChartView('forecast')}>
-                        {skuGranularity === 'month' ? '未来3个月' : '未来12周'}
+                    <select
+                      className="ctx-select"
+                      style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                      value={skuGranularity}
+                      title="选择周期颗粒度"
+                      onChange={(e) => {
+                        const next = e.target.value as TimeGranularity;
+                        setSkuGranularity(next);
+                        setSkuHorizonWeeks(defaultHorizonForGranularity(next));
+                      }}
+                    >
+                      {(['month', 'week', 'year'] as TimeGranularity[]).map((g) => (
+                        <option key={g} value={g}>
+                          {GRANULARITY_LABELS[g]}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="ctx-select"
+                      style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                      value={skuHorizonWeeks}
+                      title="选择预测展望期"
+                      onChange={(e) => setSkuHorizonWeeks(Number(e.target.value))}
+                    >
+                      {skuHorizonOptions.map((opt) => (
+                        <option key={opt.weeks} value={opt.weeks}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="seg-group" title="切换图表或数据表">
+                      <button className={`seg-btn ${skuChartView === 'chart' ? 'active' : ''}`} onClick={() => setSkuChartView('chart')}>
+                        图
                       </button>
                       <button className={`seg-btn ${skuChartView === 'table' ? 'active' : ''}`} onClick={() => setSkuChartView('table')}>
-                        {skuGranularity === 'month' ? '月预测表' : '周预测表'}
+                        表
                       </button>
                     </div>
-                    {skuChartView !== 'table' && (
-                      <button className="btn btn-sm" onClick={() => setShowBand((b) => !b)}>
-                        备货区间：{showBand ? '开' : '关'}
+                    {skuChartView === 'chart' && skuGranularity !== 'year' && (
+                      <button className={`btn btn-sm ${showBand ? 'btn-soft' : ''}`} style={{ height: 28 }} onClick={() => setShowBand((b) => !b)}>
+                        区间
                       </button>
                     )}
-                    <button className="btn btn-sm btn-soft" onClick={() => askAiWith(`${detail?.sku.sku_name || selectedSku} 下个月每周预测情况和上下游风险是什么？`)}>
-                      趋势解读
-                    </button>
                   </div>
                 </div>
 
                 {skuChartView !== 'table' ? (
                   <>
                     <ChartLegendBar
-                      unitNote={`${detail?.sku.unit || '件'} / ${skuGranularity === 'month' ? '月' : '周'}`}
+                      unitNote={`${detail?.sku.unit || '件'} / ${skuPeriodUnit}`}
                       items={[
-                        ...(skuChartView === 'all' ? [{ label: skuGranularity === 'month' ? '历史月销量' : '历史周销量', color: '#cbd5e1', kind: 'bar' as const }] : []),
-                        { label: '最终预测', color: '#6d28d9', kind: 'line' as const },
-                        { label: '算法基线', color: '#2563eb', kind: 'dashed' as const },
-                        ...(showBand ? [{ label: '备货区间 (P10~P90)', color: '#ddd6fe', kind: 'band' as const }] : []),
+                        { label: '历史实绩', color: '#475569', kind: skuGranularity === 'year' ? 'bar' : 'line' },
+                        { label: `${skuHorizonLabel}预测`, color: '#7c3aed', kind: skuGranularity === 'year' ? 'bar' : 'line' },
+                        ...(skuGranularity !== 'year' ? [{ label: '算法基线', color: '#2563eb', kind: 'dashed' as const }] : []),
+                        ...(showBand && skuGranularity !== 'year' ? [{ label: '备货区间 (P10~P90)', color: '#ddd6fe', kind: 'band' as const }] : []),
                       ]}
                     />
-                    <div style={{ height: 265 }}>
+                    <div style={{ height: 278 }}>
                       <ResponsiveContainer width="100%" height="100%">
-                        <ComposedChart data={visibleSkuChartData} margin={{ top: 22, right: 16, left: 6, bottom: 6 }}>
-                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                          {skuChartView === 'all' && skuForecastPoints.length > 0 && (
+                        <ComposedChart data={visibleSkuChartData} margin={{ top: 22, right: 18, left: 6, bottom: 6 }}>
+                          <defs>
+                            <linearGradient id="skuHistGrad" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#64748b" stopOpacity={0.2} />
+                              <stop offset="100%" stopColor="#64748b" stopOpacity={0.02} />
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
+                          {skuGranularity !== 'year' && skuForecastPoints.length > 0 && (
                             <ReferenceArea
                               x1={skuForecastPoints[0].axisLabel}
                               x2={skuForecastPoints[skuForecastPoints.length - 1].axisLabel}
                               fill="#f5f3ff"
-                              fillOpacity={0.6}
+                              fillOpacity={0.5}
                               ifOverflow="extendDomain"
                             />
                           )}
                           <XAxis
                             dataKey="axisLabel"
-                            interval={skuChartView === 'forecast' ? 0 : 'preserveStartEnd'}
-                            minTickGap={skuChartView === 'forecast' ? 0 : 18}
+                            interval={skuGranularity === 'year' ? 0 : 'preserveStartEnd'}
+                            minTickGap={skuGranularity === 'week' ? 22 : 16}
                             tick={{ fontSize: 11, fill: '#475569' }}
-                            tickLine={{ stroke: '#cbd5e1' }}
+                            tickLine={false}
                             axisLine={{ stroke: '#cbd5e1' }}
                           />
                           <YAxis
@@ -1369,35 +1322,39 @@ export default function DemandPage() {
                             tickLine={false}
                             axisLine={false}
                             width={52}
-                            label={{ value: `${detail?.sku.unit || '件'}/${skuGranularity === 'month' ? '月' : '周'}`, position: 'top', offset: 10, fontSize: 11, fill: '#64748b' }}
+                            label={{ value: `${detail?.sku.unit || '件'}/${skuPeriodUnit}`, position: 'top', offset: 10, fontSize: 11, fill: '#64748b' }}
                           />
                           <Tooltip
                             content={({ active, payload }) => {
                               if (!active || !payload || !payload.length) return null;
-                              const pt = payload[0]?.payload as (typeof chartData)[number] | undefined;
+                              const pt = payload[0]?.payload as BalancedChartPoint | undefined;
                               if (!pt) return null;
                               const unit = detail?.sku.unit || '件';
                               const isFc = pt.phase === 'forecast';
                               const rows = isFc
                                 ? [
-                                    { label: '最终生效预测', value: `${fmtNum(pt.current || 0, 0)} ${unit}`, color: '#6d28d9', bold: true },
-                                    { label: '模型基础预测', value: `${fmtNum(pt.baseline || 0, 0)} ${unit}`, color: '#2563eb' },
+                                    { label: '最终生效预测', value: `${fmtNum(pt.forecast || 0, 0)} ${unit}`, color: '#7c3aed', bold: true },
+                                    ...(pt.baseline != null
+                                      ? [{ label: '模型基础预测', value: `${fmtNum(pt.baseline, 0)} ${unit}`, color: '#2563eb' }]
+                                      : []),
                                     ...(showBand && pt.ciLower != null && pt.ciUpper != null
                                       ? [{ label: '备货区间 (P10~P90)', value: `${fmtNum(pt.ciLower, 0)} ~ ${fmtNum(pt.ciUpper, 0)} ${unit}`, color: '#a78bfa' }]
                                       : []),
                                   ]
-                                : [{ label: skuGranularity === 'month' ? '历史月实际销量' : '历史周实际销量', value: `${fmtNum(pt.actual || 0, 0)} ${unit}`, color: '#94a3b8', bold: true }];
+                                : [{ label: `历史${skuPeriodUnit}实际销量`, value: `${fmtNum(pt.actual || 0, 0)} ${unit}`, color: '#475569', bold: true }];
                               const delta = pt.eventDelta || 0;
                               const footer = isFc
                                 ? delta !== 0
                                   ? `事件调整净影响：${fmtSignedQty(delta, unit)}`
-                                  : `本${skuGranularity === 'month' ? '月' : '周'}无人工事件调整（与模型基线一致）`
+                                  : `本${skuPeriodUnit}无人工事件调整（与模型基线一致）`
                                 : skuGranularity === 'month'
-                                  ? '该自然月合计实际出货量'
-                                  : '该周 7 天合计实际出货量';
+                                  ? '按标准自然月日历天数折算的实际出货量'
+                                  : skuGranularity === 'year'
+                                    ? '近 52 周全年实际出货累计'
+                                    : '该周 7 天合计实际出货量';
                               return (
                                 <ChartTooltipCard
-                                  title={pt.weekRange}
+                                  title={pt.rangeTitle}
                                   badge={isFc ? '未来预测' : '历史实绩'}
                                   badgeTone={isFc ? 'forecast' : 'history'}
                                   rows={rows}
@@ -1407,74 +1364,83 @@ export default function DemandPage() {
                               );
                             }}
                           />
-                          {skuChartView === 'all' && skuForecastPoints.length > 0 && (
+                          {skuGranularity !== 'year' && skuForecastPoints.length > 0 && (
                             <ReferenceLine
                               x={skuForecastPoints[0].axisLabel}
                               stroke="#7c3aed"
                               strokeDasharray="4 4"
-                              label={{ value: skuGranularity === 'month' ? '未来预测 →' : '未来12周预测 →', position: 'insideTopLeft', dx: 6, fontSize: 11, fill: '#6d28d9', fontWeight: 600 }}
+                              label={{ value: `${skuHorizonLabel} →`, position: 'insideTopLeft', dx: 6, fontSize: 11, fill: '#6d28d9', fontWeight: 600 }}
                             />
                           )}
-                          {showBand && (
-                            <Area
-                              isAnimationActive={false}
-                              type="monotone"
-                              dataKey="band"
-                              name="备货参考区间"
-                              fill="#ddd6fe"
-                              stroke="none"
-                              fillOpacity={0.5}
-                            />
-                          )}
-                          {skuChartView === 'all' && (
-                            <Bar
-                              isAnimationActive={false}
-                              dataKey="actual"
-                              name="历史实际销量"
-                              fill="#cbd5e1"
-                              stroke="#94a3b8"
-                              strokeWidth={1}
-                              radius={[4, 4, 0, 0]}
-                              maxBarSize={20}
-                            />
-                          )}
-                          <Line
-                            isAnimationActive={false}
-                            type="monotone"
-                            dataKey="baseline"
-                            name="模型基础预测"
-                            stroke="#2563eb"
-                            strokeWidth={1.8}
-                            strokeDasharray="5 4"
-                            dot={false}
-                          />
-                          <Line
-                            isAnimationActive={false}
-                            type="monotone"
-                            dataKey="current"
-                            name="最终生效预测"
-                            stroke="#6d28d9"
-                            strokeWidth={2.5}
-                            dot={{ r: 3.6, fill: '#6d28d9', stroke: '#ffffff', strokeWidth: 1.4 }}
-                          >
-                            {skuChartView === 'forecast' && (
-                              <LabelList
-                                dataKey="current"
-                                position="top"
-                                offset={9}
-                                formatter={(v: number) => (v != null ? formatCompactQty(v) : '')}
-                                style={{
-                                  fontSize: 10.5,
-                                  fontWeight: 700,
-                                  fill: '#4c1d95',
-                                  paintOrder: 'stroke',
-                                  stroke: '#ffffff',
-                                  strokeWidth: 3,
-                                  strokeLinejoin: 'round',
+                          {skuGranularity === 'year' ? (
+                            <>
+                              <Bar isAnimationActive={false} dataKey="actual" name="近一年实绩" fill="#64748b" radius={[8, 8, 0, 0]} maxBarSize={76}>
+                                <LabelList dataKey="actual" position="top" offset={8} formatter={(v: number) => (v != null ? formatCompactQty(v) : '')} style={{ fontSize: 12, fontWeight: 700, fill: '#334155' }} />
+                              </Bar>
+                              <Bar isAnimationActive={false} dataKey="forecast" name="未来一年预测" fill="#7c3aed" radius={[8, 8, 0, 0]} maxBarSize={76}>
+                                <LabelList dataKey="forecast" position="top" offset={8} formatter={(v: number) => (v != null ? formatCompactQty(v) : '')} style={{ fontSize: 12, fontWeight: 700, fill: '#5b21b6' }} />
+                              </Bar>
+                            </>
+                          ) : (
+                            <>
+                              {showBand && (
+                                <Area
+                                  isAnimationActive={false}
+                                  type="monotone"
+                                  dataKey="band"
+                                  name="备货参考区间"
+                                  fill="#ddd6fe"
+                                  stroke="none"
+                                  fillOpacity={0.5}
+                                />
+                              )}
+                              <Area
+                                isAnimationActive={false}
+                                type="monotone"
+                                dataKey="actual"
+                                name="历史实际销量"
+                                stroke="#475569"
+                                strokeWidth={2.2}
+                                fill="url(#skuHistGrad)"
+                                dot={skuGranularity === 'month' ? { r: 3, fill: '#475569', stroke: '#ffffff', strokeWidth: 1.2 } : false}
+                                activeDot={{ r: 4.5, fill: '#334155', stroke: '#ffffff', strokeWidth: 1.5 }}
+                              />
+                              <Line
+                                isAnimationActive={false}
+                                type="monotone"
+                                dataKey="baselineLine"
+                                name="模型基础预测"
+                                stroke="#2563eb"
+                                strokeWidth={1.6}
+                                strokeDasharray="5 4"
+                                dot={false}
+                              />
+                              <Line
+                                isAnimationActive={false}
+                                type="monotone"
+                                dataKey="forecastLine"
+                                name="最终生效预测"
+                                stroke="#7c3aed"
+                                strokeWidth={2.6}
+                                dot={(props: { cx?: number; cy?: number; payload?: BalancedChartPoint; index?: number }) => {
+                                  if (props.cx == null || props.cy == null || props.payload?.phase !== 'forecast' || props.payload?.forecast == null) {
+                                    return <g key={`sku-fc-empty-${props.index}`} />;
+                                  }
+                                  return (
+                                    <circle
+                                      key={`sku-fc-dot-${props.index}`}
+                                      cx={props.cx}
+                                      cy={props.cy}
+                                      r={3.5}
+                                      fill="#7c3aed"
+                                      stroke="#ffffff"
+                                      strokeWidth={1.5}
+                                    />
+                                  );
                                 }}
                               />
-                            )}
-                          </Line>
+                            </>
+                          )}
                         </ComposedChart>
                       </ResponsiveContainer>
                     </div>
@@ -1484,7 +1450,7 @@ export default function DemandPage() {
                     <table className="tbl">
                       <thead>
                         <tr>
-                          <th>周区间（周一 ~ 周日）</th>
+                          <th>周期</th>
                           <th className="num">模型基础预测</th>
                           <th className="num">事件增减</th>
                           <th className="num">最终生效预测</th>
@@ -1495,14 +1461,14 @@ export default function DemandPage() {
                         {skuForecastPoints.map((w) => {
                           const unit = detail?.sku.unit || '件';
                           return (
-                            <tr key={w.week}>
-                              <td className="tnum" style={{ fontWeight: 600 }}>{w.weekRange}</td>
+                            <tr key={w.key}>
+                              <td className="tnum" style={{ fontWeight: 600 }}>{w.rangeTitle}</td>
                               <td className="num tnum">{fmtNum(w.baseline || 0, 0)} {unit}</td>
                               <td className="num tnum" style={{ color: (w.eventDelta || 0) === 0 ? 'var(--muted)' : (w.eventDelta || 0) > 0 ? '#6d28d9' : 'var(--risk)', fontWeight: 600 }}>
                                 {(w.eventDelta || 0) === 0 ? '—' : fmtSignedQty(w.eventDelta || 0, unit)}
                               </td>
                               <td className="num tnum" style={{ fontWeight: 700, color: '#4c1d95' }}>
-                                {fmtNum(w.current || 0, 0)} {unit}
+                                {fmtNum(w.forecast || 0, 0)} {unit}
                               </td>
                               <td className="num tnum" style={{ color: 'var(--muted)' }}>
                                 {w.ciLower != null && w.ciUpper != null ? `${fmtNum(w.ciLower, 0)} ~ ${fmtNum(w.ciUpper, 0)}` : '—'}

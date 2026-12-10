@@ -383,9 +383,10 @@ def cockpit_overview(
     version: str | None = Query(default=None),
     factory: str = Query(default="all"),
     mode: str = Query(default="adj"),
+    horizon_weeks: int = Query(default=12, ge=4, le=52),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        return ok(cockpit.get_cockpit_overview(conn, version=version, factory=factory, mode=mode))
+        return ok(cockpit.get_cockpit_overview(conn, version=version, factory=factory, mode=mode, horizon_weeks=horizon_weeks))
 
 
 @router.get("/cockpit/proactive-packs")
@@ -425,10 +426,14 @@ def demand_overview(
 
 
 @router.get("/demand/skus/{sku_id}")
-def demand_sku_detail(sku_id: str, version: str | None = Query(default=None)) -> Any:
+def demand_sku_detail(
+    sku_id: str,
+    version: str | None = Query(default=None),
+    horizon_weeks: int = Query(default=12, ge=4, le=52),
+) -> Any:
     try:
         with db_session() as conn:
-            return ok(forecasting.get_sku_detail(conn, sku_id, version=version))
+            return ok(forecasting.get_sku_detail(conn, sku_id, version=version, horizon_weeks=horizon_weeks))
     except ValueError as exc:
         return err("SKU_NOT_FOUND", str(exc), 404)
 

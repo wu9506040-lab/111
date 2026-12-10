@@ -305,3 +305,283 @@ export function ChartLegendBar({
 export function fmtSignedQty(v: number, unit = '件'): string {
   return `${v >= 0 ? '+' : ''}${fmtNum(v, 0)} ${unit}`;
 }
+
+export type TimeGranularity = 'week' | 'month' | 'year';
+
+export const GRANULARITY_LABELS: Record<TimeGranularity, string> = {
+  week: '按周',
+  month: '按月',
+  year: '按年',
+};
+
+export const HORIZON_PRESETS: Record<TimeGranularity, { label: string; weeks: number; periods: number }[]> = {
+  week: [
+    { label: '未来 4 周', weeks: 4, periods: 4 },
+    { label: '未来 8 周', weeks: 8, periods: 8 },
+    { label: '未来 12 周', weeks: 12, periods: 12 },
+    { label: '未来 24 周', weeks: 24, periods: 24 },
+  ],
+  month: [
+    { label: '未来 3 个月', weeks: 14, periods: 3 },
+    { label: '未来 6 个月', weeks: 27, periods: 6 },
+    { label: '未来 12 个月', weeks: 52, periods: 12 },
+  ],
+  year: [{ label: '未来 1 年', weeks: 52, periods: 1 }],
+};
+
+export function defaultHorizonForGranularity(g: TimeGranularity): number {
+  if (g === 'week') return 12;
+  if (g === 'month') return 27; // 6 months -> golden ratio 12m history : 6m forecast
+  return 52;
+}
+
+export interface RawWeeklyPoint {
+  week: string;
+  phase: 'history' | 'forecast';
+  actual?: number | null;
+  baseline?: number | null;
+  forecast?: number | null;
+  capacity?: number | null;
+  ciLower?: number | null;
+  ciUpper?: number | null;
+}
+
+export interface BalancedChartPoint {
+  key: string;
+  axisLabel: string;
+  rangeTitle: string;
+  phase: 'history' | 'forecast';
+  actual: number | null;
+  forecast: number | null;
+  /** 仅用于曲线视觉衔接：在最后一个历史点桥接预测起点，保证折线流畅无断层 */
+  forecastLine: number | null;
+  baseline: number | null;
+  baselineLine: number | null;
+  capacity: number | null;
+  ciLower: number | null;
+  ciUpper: number | null;
+  band: [number, number] | null;
+  eventDelta: number | null;
+  gap: number | null;
+  loadPct: number | null;
+  isOverCap: boolean;
+  daysCovered: number;
+}
+
+function daysInCalendarMonth(year: number, month1Based: number): number {
+  return new Date(Date.UTC(year, month1Based, 0)).getUTCDate();
+}
+
+/**
+ * 将周序列按「按周 / 按月（精确按日历天分摊，消除5周一月失真）/ 按年」聚合，
+ * 并自动匹配黄金视觉比例（历史占约 55%~68%，预测占约 32%~45%）与历史→预测平滑桥接点。
+ */
+export function buildBalancedTimeSeries(
+  rawPoints: RawWeeklyPoint[],
+  granularity: TimeGranularity,
+  horizonWeeks: number
+): BalancedChartPoint[] {
+  const histRaw = rawPoints.filter((p) => p.phase === 'history');
+  const fcRaw = rawPoints.filter((p) => p.phase === 'forecast');
+
+  const finalize = (pts: BalancedChartPoint[]): BalancedChartPoint[] => {
+    const firstFcIdx = pts.findIndex((p) => p.phase === 'forecast');
+    if (firstFcIdx > 0 && granularity !== 'year') {
+      const prev = pts[firstFcIdx - 1];
+      if (prev.actual != null) {
+        prev.forecastLine = prev.actual;
+        prev.baselineLine = prev.actual;
+      }
+    }
+    return pts;
+  };
+
+  if (granularity === 'week') {
+    const fcSlice = fcRaw.slice(0, horizonWeeks);
+    // 黄金比例窗口：预测 4w→配 8w 历史；8w→配 16w；12w→配 20w；24w→配 28w
+    const histKeep = Math.min(histRaw.length, Math.max(8, Math.min(32, Math.round(fcSlice.length * 1.65))));
+    const histSlice = histRaw.slice(-histKeep);
+    const combined = [...histSlice, ...fcSlice];
+    const axisLabels = buildWeekAxisLabels(combined.map((p) => p.week));
+    return finalize(
+      combined.map((pt, idx) => {
+        const isFc = pt.phase === 'forecast';
+        const act = !isFc && pt.actual != null ? Math.round(pt.actual) : null;
+        const fc = isFc && pt.forecast != null ? Math.round(pt.forecast) : null;
+        const base = isFc && pt.baseline != null ? Math.round(pt.baseline) : null;
+        const cap = isFc && pt.capacity != null ? Math.round(pt.capacity) : null;
+        const lo = isFc && pt.ciLower != null ? Math.round(pt.ciLower) : null;
+        const hi = isFc && pt.ciUpper != null ? Math.round(pt.ciUpper) : null;
+        const gap = isFc && fc != null && cap != null ? cap - fc : null;
+        const loadPct = isFc && fc != null && cap != null && cap > 0 ? Math.round((fc / cap) * 1000) / 10 : null;
+        return {
+          key: `${pt.phase}:${pt.week}`,
+          axisLabel: axisLabels[idx] || pt.week.slice(5),
+          rangeTitle: formatWeekRange(pt.week),
+          phase: pt.phase,
+          actual: act,
+          forecast: fc,
+          forecastLine: fc,
+          baseline: base,
+          baselineLine: base,
+          capacity: cap,
+          ciLower: lo,
+          ciUpper: hi,
+          band: isFc && lo != null && hi != null ? [lo, hi] : null,
+          eventDelta: isFc && fc != null && base != null ? fc - base : null,
+          gap,
+          loadPct,
+          isOverCap: Boolean(isFc && fc != null && cap != null && fc > cap),
+          daysCovered: 7,
+        };
+      })
+    );
+  }
+
+  if (granularity === 'year') {
+    const hist52 = histRaw.slice(-52);
+    const fc52 = fcRaw.slice(0, 52);
+    const fcScale = fc52.length > 0 && fc52.length < 52 ? 52 / fc52.length : 1;
+    const histAct = Math.round(hist52.reduce((s, p) => s + (p.actual || 0), 0));
+    const fcTot = Math.round(fc52.reduce((s, p) => s + (p.forecast || 0), 0) * fcScale);
+    const fcBase = Math.round(fc52.reduce((s, p) => s + (p.baseline || 0), 0) * fcScale);
+    const fcCap = fc52.some((p) => p.capacity != null) ? Math.round(fc52.reduce((s, p) => s + (p.capacity || 0), 0) * fcScale) : null;
+    const fcLo = fc52.some((p) => p.ciLower != null) ? Math.round(fc52.reduce((s, p) => s + (p.ciLower || 0), 0) * fcScale) : null;
+    const fcHi = fc52.some((p) => p.ciUpper != null) ? Math.round(fc52.reduce((s, p) => s + (p.ciUpper || 0), 0) * fcScale) : null;
+    const histEndYear = hist52[hist52.length - 1]?.week.slice(0, 4) || '历史';
+    const fcEndYear = fc52[fc52.length - 1]?.week.slice(0, 4) || '未来';
+    const gap = fcCap != null ? fcCap - fcTot : null;
+    const loadPct = fcCap != null && fcCap > 0 ? Math.round((fcTot / fcCap) * 1000) / 10 : null;
+    return [
+      {
+        key: 'history:year',
+        axisLabel: `${histEndYear} 近一年实绩`,
+        rangeTitle: `近 ${hist52.length} 周年度实际出货合计`,
+        phase: 'history',
+        actual: histAct,
+        forecast: null,
+        forecastLine: null,
+        baseline: null,
+        baselineLine: null,
+        capacity: null,
+        ciLower: null,
+        ciUpper: null,
+        band: null,
+        eventDelta: null,
+        gap: null,
+        loadPct: null,
+        isOverCap: false,
+        daysCovered: hist52.length * 7,
+      },
+      {
+        key: 'forecast:year',
+        axisLabel: `${fcEndYear} 未来一年预测`,
+        rangeTitle: `未来 ${fc52.length} 周年度预测合计`,
+        phase: 'forecast',
+        actual: null,
+        forecast: fcTot,
+        forecastLine: fcTot,
+        baseline: fcBase,
+        baselineLine: fcBase,
+        capacity: fcCap,
+        ciLower: fcLo,
+        ciUpper: fcHi,
+        band: fcLo != null && fcHi != null ? [fcLo, fcHi] : null,
+        eventDelta: fcTot - fcBase,
+        gap,
+        loadPct,
+        isOverCap: Boolean(fcCap != null && fcTot > fcCap),
+        daysCovered: fc52.length * 7,
+      },
+    ];
+  }
+
+  // granularity === 'month'：精确按日历天分摊每周 7 天到对应自然月，彻底消除 5-周一月虚高
+  const targetFcMonths = HORIZON_PRESETS.month.find((x) => x.weeks === horizonWeeks)?.periods ?? Math.max(3, Math.round(horizonWeeks / 4.35));
+  const aggregatePhaseMonthly = (list: RawWeeklyPoint[], phase: 'history' | 'forecast') => {
+    const buckets = new Map<
+      string,
+      { ym: string; days: number; actual: number; baseline: number; forecast: number; capacity: number; hasCap: boolean; ciLower: number; ciUpper: number; hasBand: boolean }
+    >();
+    for (const pt of list) {
+      const m = pt.week.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (!m) continue;
+      const baseMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      for (let d = 0; d < 7; d++) {
+        const dt = new Date(baseMs + d * 86400000);
+        const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+        const b = buckets.get(ym) || {
+          ym,
+          days: 0,
+          actual: 0,
+          baseline: 0,
+          forecast: 0,
+          capacity: 0,
+          hasCap: false,
+          ciLower: 0,
+          ciUpper: 0,
+          hasBand: false,
+        };
+        b.days += 1;
+        b.actual += (pt.actual || 0) / 7;
+        b.baseline += (pt.baseline || 0) / 7;
+        b.forecast += (pt.forecast || 0) / 7;
+        if (pt.capacity != null) {
+          b.capacity += pt.capacity / 7;
+          b.hasCap = true;
+        }
+        if (pt.ciLower != null && pt.ciUpper != null) {
+          b.ciLower += pt.ciLower / 7;
+          b.ciUpper += pt.ciUpper / 7;
+          b.hasBand = true;
+        }
+        buckets.set(ym, b);
+      }
+    }
+    return Array.from(buckets.values())
+      .filter((b) => b.days >= 12)
+      .sort((a, b) => a.ym.localeCompare(b.ym))
+      .map((b) => {
+        const [yy, mm] = b.ym.split('-').map(Number);
+        const fullDays = daysInCalendarMonth(yy, mm);
+        const scale = b.days < fullDays ? fullDays / b.days : 1;
+        const isFc = phase === 'forecast';
+        const act = !isFc ? Math.round(b.actual * scale) : null;
+        const fc = isFc ? Math.round(b.forecast * scale) : null;
+        const base = isFc ? Math.round(b.baseline * scale) : null;
+        const cap = isFc && b.hasCap ? Math.round(b.capacity * scale) : null;
+        const lo = isFc && b.hasBand ? Math.round(b.ciLower * scale) : null;
+        const hi = isFc && b.hasBand ? Math.round(b.ciUpper * scale) : null;
+        const gap = isFc && fc != null && cap != null ? cap - fc : null;
+        const loadPct = isFc && fc != null && cap != null && cap > 0 ? Math.round((fc / cap) * 1000) / 10 : null;
+        return {
+          key: `${phase}:${b.ym}`,
+          axisLabel: `${String(yy).slice(2)}/${String(mm).padStart(2, '0')}`,
+          rangeTitle: `${yy}年${String(mm).padStart(2, '0')}月（按标准自然月口径）`,
+          phase,
+          actual: act,
+          forecast: fc,
+          forecastLine: fc,
+          baseline: base,
+          baselineLine: base,
+          capacity: cap,
+          ciLower: lo,
+          ciUpper: hi,
+          band: isFc && lo != null && hi != null ? ([lo, hi] as [number, number]) : null,
+          eventDelta: isFc && fc != null && base != null ? fc - base : null,
+          gap,
+          loadPct,
+          isOverCap: Boolean(isFc && fc != null && cap != null && fc > cap),
+          daysCovered: fullDays,
+        };
+      });
+  };
+
+  const histMonthsAll = aggregatePhaseMonthly(histRaw, 'history');
+  const fcMonthsAll = aggregatePhaseMonthly(fcRaw, 'forecast').slice(0, targetFcMonths);
+  // 黄金比例：未来 3 个月配近 9 个月历史（75:25）；未来 6 个月配 12 个月历史（67:33）；未来 12 个月配 12 个月历史（50:50）
+  const histKeepMonths = targetFcMonths <= 3 ? 9 : 12;
+  const histMonths = histMonthsAll.slice(-histKeepMonths);
+
+  return finalize([...histMonths, ...fcMonthsAll]);
+}

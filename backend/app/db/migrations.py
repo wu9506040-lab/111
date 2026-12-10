@@ -84,6 +84,8 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
         ("加班综合费率", "成本参数", 1240.0, "元/小时", "S&OP 与 APS 统一口径的加班小时综合成本（人工+能耗）", 1, 1, "消除 S&OP 与 APS 费率不一致"),
         ("外协单件成本", "成本参数", 40.0, "元/件", "S&OP 外协扩能场景的单件委外加工成本基准", 1, 1, "可按企业实际合同价配置"),
         ("延交沟通折扣成本", "成本参数", 7.5, "元/件", "S&OP 需求延交场景的单件客户补偿/折扣估算基准", 1, 1, "可按企业客户协议配置"),
+        ("夜班日增工时", "成本参数", 4.0, "小时/日", "单条产线增开夜班时每日净增可用工时基准", 1, 1, "推演与扩能统一口径"),
+        ("夜班周增成本", "成本参数", 8500.0, "元/周", "单条产线增开夜班的每周班组增量成本基准", 1, 1, "推演与扩能统一口径"),
     ]
     for item_name, itype, val_num, unit, desc, editable, enabled, note in default_constraints:
         if not conn.execute("SELECT 1 FROM aps_constraints WHERE item_name = ?", (item_name,)).fetchone():
@@ -95,6 +97,38 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
                 """,
                 (item_name, itype, val_num, unit, desc, editable, enabled, note),
             )
+
+    # 初始化统一异常提醒规则表与消息通知状态表（兼容 SQLite 与 PostgreSQL）
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS alert_rules (
+            id INTEGER PRIMARY KEY,
+            load_warn_pct REAL NOT NULL DEFAULT 95.0,
+            inventory_min_days REAL NOT NULL DEFAULT 7.0,
+            forecast_drift_pct REAL NOT NULL DEFAULT 15.0,
+            notify_material_shortage INTEGER NOT NULL DEFAULT 1,
+            notify_data_anomaly INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    if not conn.execute("SELECT 1 FROM alert_rules WHERE id = 1").fetchone():
+        conn.execute(
+            """
+            INSERT INTO alert_rules
+            (id, load_warn_pct, inventory_min_days, forecast_drift_pct, notify_material_shortage, notify_data_anomaly, updated_at)
+            VALUES (1, 95.0, 7.0, 15.0, 1, 1, '')
+            """
+        )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS notification_states (
+            notif_key TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'unread',
+            updated_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
     for idx_sql in INDEX_STATEMENTS:
         from backend.app.db.adapter import safe_execute_optional
 

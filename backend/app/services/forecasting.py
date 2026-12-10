@@ -68,11 +68,34 @@ def _predict_holt_winters(y: np.ndarray, horizon: int, alpha: float = 0.45, beta
 
 
 def _predict_prophet_style(y: np.ndarray, horizon: int) -> np.ndarray:
-    """Prophet 风格：阻尼线性趋势 + 傅里叶周期项最小二乘拟合。"""
+    """Prophet 风格：阻尼线性趋势 + 自适应周期（>=40周自动切换52周年季节双谐波，短序列用12周周期）。"""
     n = len(y)
     if n < 3:
         return _predict_naive(y, horizon)
     t = np.arange(n, dtype=float)
+    tf = np.arange(n, n + horizon, dtype=float)
+    if n >= 40:
+        period = 52.0
+        X = np.column_stack([
+            np.ones(n),
+            t / period,
+            np.sin(2.0 * np.pi * t / period),
+            np.cos(2.0 * np.pi * t / period),
+            np.sin(4.0 * np.pi * t / period),
+            np.cos(4.0 * np.pi * t / period),
+        ])
+        reg = np.diag([0.0, 0.3, 0.15, 0.15, 0.25, 0.25])
+        coef = np.linalg.solve(X.T @ X + reg, X.T @ y)
+        Xf = np.column_stack([
+            np.ones(horizon),
+            tf / period,
+            np.sin(2.0 * np.pi * tf / period),
+            np.cos(2.0 * np.pi * tf / period),
+            np.sin(4.0 * np.pi * tf / period),
+            np.cos(4.0 * np.pi * tf / period),
+        ])
+        return np.maximum(0.0, Xf @ coef)
+
     period = 12.0
     X = np.column_stack([
         np.ones(n),
@@ -80,10 +103,8 @@ def _predict_prophet_style(y: np.ndarray, horizon: int) -> np.ndarray:
         np.sin(2.0 * np.pi * t / period),
         np.cos(2.0 * np.pi * t / period),
     ])
-    # 岭正则防短序列过拟合
     reg = np.diag([0.0, 0.25, 0.2, 0.2])
     coef = np.linalg.solve(X.T @ X + reg, X.T @ y)
-    tf = np.arange(n, n + horizon, dtype=float)
     Xf = np.column_stack([
         np.ones(horizon),
         tf / period,
@@ -150,9 +171,12 @@ def _predict_lgbm(y: np.ndarray, horizon: int, *, robust: bool = False) -> np.nd
         lag2 = series[idx - 2] if idx >= 2 else lag1
         lag3 = series[idx - 3] if idx >= 3 else lag2
         roll4 = float(np.mean(series[max(0, idx - 4) : idx]))
+        lag52 = series[idx - 52] if idx >= 52 else roll4
         slope = lag1 - lag2
-        phase = math.sin(2.0 * math.pi * idx / 12.0)
-        return [lag1, lag2, lag3, roll4, slope, phase]
+        period = 52.0 if n >= 40 else 12.0
+        phase_s = math.sin(2.0 * math.pi * idx / period)
+        phase_c = math.cos(2.0 * math.pi * idx / period)
+        return [lag1, lag2, lag3, roll4, lag52, slope, phase_s, phase_c]
 
     X_rows = [_feat(list(y), i) for i in range(2, n)]
     y_rows = [float(y[i]) for i in range(2, n)]
@@ -224,8 +248,9 @@ def _predict_lgbm_multivariate(
         lag2 = series[idx - 2] if idx >= 2 else lag1
         lag3 = series[idx - 3] if idx >= 3 else lag2
         roll4 = float(np.mean(series[max(0, idx - 4) : idx]))
+        lag52 = series[idx - 52] if idx >= 52 else roll4
         slope = lag1 - lag2
-        base = [lag1, lag2, lag3, roll4, slope] + _calendar_features(wk)
+        base = [lag1, lag2, lag3, roll4, lag52, slope] + _calendar_features(wk)
         if ex_vec:
             base.extend(ex_vec)
         return base
@@ -1348,11 +1373,124 @@ def get_demand_overview(
     }
 
 
+def extend_weekly_forecast_rows(
+    conn: sqlite3.Connection,
+    rows: list[dict[str, Any]],
+    *,
+    horizon_weeks: int = 12,
+    factory: str = "all",
+) -> list[dict[str, Any]]:
+    """按用户选择的预测窗口（4~52周）裁剪或基于历史年度季节规律平滑外推未来预测与备货区间。"""
+    h = max(4, min(52, int(horizon_weeks)))
+    if not rows:
+        return rows
+
+    by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        by_sku[str(r["sku_id"])].append(r)
+
+    if h <= 12:
+        out: list[dict[str, Any]] = []
+        for sid in sorted(by_sku.keys()):
+            seq = sorted(by_sku[sid], key=lambda x: str(x["week_start"]))
+            out.extend(seq[:h])
+        out.sort(key=lambda x: (str(x["week_start"]), str(x["sku_id"])))
+        return out
+
+    # 读取各 SKU 历史周度与月度均值，支撑 >12 周的季节性外推
+    hist_rows = conn.execute(
+        """
+        SELECT h.sku_id, h.week_start, SUM(CASE WHEN h.actual_qty > 0 THEN h.actual_qty ELSE 0 END) AS qty
+        FROM sales_history h
+        JOIN skus s ON s.sku_id = h.sku_id
+        WHERE h.is_duplicate = '否' AND (? = 'all' OR s.factory_code = ?)
+        GROUP BY h.sku_id, h.week_start
+        ORDER BY h.sku_id, h.week_start
+        """,
+        (factory or "all", factory or "all"),
+    ).fetchall()
+    hist_by_sku: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    for hr in hist_rows:
+        hist_by_sku[str(hr["sku_id"])].append((str(hr["week_start"]), float(hr["qty"] or 0.0)))
+
+    extended: list[dict[str, Any]] = []
+    for sid in sorted(by_sku.keys()):
+        seq = sorted(by_sku[sid], key=lambda x: str(x["week_start"]))
+        extended.extend(seq)
+        need = h - len(seq)
+        if need <= 0 or not seq:
+            continue
+
+        last_row = seq[-1]
+        last_dt = date.fromisoformat(str(last_row["week_start"])[:10])
+        h_series = hist_by_sku.get(sid, [])
+        # 计算各历史自然月周均与全历史周均之比（真实季节因子）
+        month_vals: dict[int, list[float]] = defaultdict(list)
+        all_vals: list[float] = []
+        for ws, q in h_series:
+            all_vals.append(q)
+            try:
+                month_vals[int(ws[5:7])].append(q)
+            except ValueError:
+                pass
+        overall_mu = float(np.mean(all_vals)) if all_vals else float(np.mean([float(x["baseline_qty"]) for x in seq]))
+        # 用已发布前 12 周与历史同期的比值作为最新经营水平锚点（温和阻尼避免暴冲）
+        pub_mu = float(np.mean([float(x["baseline_qty"]) for x in seq]))
+        pub_months = [int(str(x["week_start"])[5:7]) for x in seq]
+        hist_same_mu = float(np.mean([v for m in set(pub_months) for v in month_vals.get(m, [])] or [overall_mu]))
+        level_scale = float(np.clip(pub_mu / max(hist_same_mu, 1.0), 0.78, 1.28)) if hist_same_mu > 1.0 else 1.0
+
+        # 取已有第 12 周的上下半宽比例，随展望期温和扩张
+        last_base = max(float(last_row.get("baseline_qty") or 0.0), 1.0)
+        up_ratio = max(0.08, min(0.45, (float(last_row.get("ci_upper_base") or last_base * 1.15) - last_base) / last_base))
+        dn_ratio = max(0.06, min(0.35, (last_base - float(last_row.get("ci_lower_base") or last_base * 0.85)) / last_base))
+
+        # 结合 Prophet 年度谐波与历史同月季节性平滑衔接
+        y_arr = np.asarray(all_vals, dtype=float) if len(all_vals) >= 12 else np.asarray([float(x["baseline_qty"]) for x in seq], dtype=float)
+        prophet_tail = _predict_prophet_style(y_arr, len(seq) + need)[len(seq) :]
+
+        for step in range(1, need + 1):
+            ws_dt = last_dt + timedelta(days=7 * step)
+            we_dt = ws_dt + timedelta(days=6)
+            m = ws_dt.month
+            hist_m_vals = month_vals.get(m)
+            if hist_m_vals:
+                seasonal_est = float(np.mean(hist_m_vals)) * level_scale
+                p_est = float(prophet_tail[step - 1]) if step - 1 < len(prophet_tail) else seasonal_est
+                base_q = round(max(0.0, 0.72 * seasonal_est + 0.28 * p_est), 1)
+            else:
+                base_q = round(max(0.0, float(prophet_tail[step - 1]) if step - 1 < len(prophet_tail) else overall_mu), 1)
+
+            horizon_spread = math.sqrt(1.0 + step / 28.0)
+            ci_lo = round(max(0.0, base_q * (1.0 - dn_ratio * horizon_spread)), 1)
+            ci_hi = round(base_q * (1.0 + up_ratio * horizon_spread), 1)
+            extended.append({
+                **last_row,
+                "week_start": ws_dt.isoformat(),
+                "week_end": we_dt.isoformat(),
+                "month_key": ws_dt.isoformat()[:7],
+                "baseline_qty": base_q,
+                "factor_qty": 0.0,
+                "event_qty": 0.0,
+                "current_qty": base_q,
+                "ci_lower": ci_lo,
+                "ci_upper": ci_hi,
+                "ci_lower_base": ci_lo,
+                "ci_upper_base": ci_hi,
+                "threshold_flag": "正常",
+                "is_extended_horizon": True,
+            })
+
+    extended.sort(key=lambda x: (str(x["week_start"]), str(x["sku_id"])))
+    return extended
+
+
 def get_sku_detail(
     conn: sqlite3.Connection,
     sku_id: str,
     *,
     version: str | None = None,
+    horizon_weeks: int = 12,
 ) -> dict[str, Any]:
     """单 SKU 深度视图：12 周历史 + 12 周三层预测 + 因子瀑布 + 模型择优 + 事件清单 + 画像档案。"""
     ver = _resolve_version(conn, version)
@@ -1392,7 +1530,11 @@ def get_sku_detail(
         for r in hist_rows
     ]
 
-    forecast = get_three_layer_weekly_rows(conn, version=ver, sku_id=sku_id)
+    forecast = extend_weekly_forecast_rows(
+        conn,
+        get_three_layer_weekly_rows(conn, version=ver, sku_id=sku_id),
+        horizon_weeks=horizon_weeks,
+    )
 
     # 12 周因子贡献瀑布拆解（只算白名单因子）
     fac_rows = conn.execute(
@@ -1422,10 +1564,26 @@ def get_sku_detail(
     ).fetchall()
     prof = profiles.get_profile(conn, sku_id)
 
+    hist_vals = [float(h["actual_qty"]) for h in history if h["actual_qty"] is not None]
+    hist_months = len({str(h["week_start"])[:7] for h in history})
+    avg_wk_qty = sum(max(0.0, v) for v in hist_vals) / len(hist_vals) if hist_vals else 0.0
+    zero_ratio = sum(1 for v in hist_vals if v <= 0) / len(hist_vals) if hist_vals else 0.0
+    rec_gran = "month" if (avg_wk_qty < 100.0 or zero_ratio >= 0.25) else "week"
+    rec_gran_reason = (
+        "该商品属低频间歇出货品，周度起伏噪音大，切换「按月」更能看清真实趋势"
+        if rec_gran == "month"
+        else "该商品出货频次高，默认按周追踪峰值，也可随时切换「按月」查看全年季节规律"
+    )
+
     return {
         "sku": dict(sku),
         "version": ver,
         "history": history,
+        "history_weeks": len(history),
+        "history_months": hist_months,
+        "annual_seasonality_ready": len(history) >= 40,
+        "recommended_granularity": rec_gran,
+        "recommended_granularity_reason": rec_gran_reason,
         "forecast": forecast,
         "waterfall": waterfall,
         "model_selection": dict(sel) if sel else None,

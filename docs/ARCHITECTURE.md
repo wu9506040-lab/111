@@ -2,17 +2,17 @@
 
 ## 1. 总体架构
 
-采用 **单仓前后端分离 + 统一 SQLite 数据中台 + 真实算法求解引擎 + 受控 AI Agent 编排层** 架构，零外部重型中间件依赖，单机开箱即跑，表结构与服务边界同时支持后续平滑升级 PostgreSQL。
+采用 **前后端分离 + 双引擎统一数据中台（SQLite WAL / PostgreSQL 16）+ 确定性算法求解引擎 + 受控 AI Agent Harness 编排层** 架构，面向单厂私有化部署，开箱零重型中间件依赖，同时支持容器化一键拉起中大厂 PostgreSQL 16 生产环境。
 
 ```mermaid
 flowchart TB
-  UI["React 18 + TypeScript + Vite + Recharts\n7 大工作台 + 交互式甘特图 + 全局 AI 侧栏"]
-  API["FastAPI REST API (/api/v1/*)"]
-  AGENT["受控 AI Agent 编排层\nPlanner(LLM/本地降级) + Tool Registry + Guard + Action Ledger"]
-  ENG["业务与算法计算引擎\n清洗 | 因子筛选 | 多模型赛马 | 事件叠加 | SKU画像 | S&OP/齐套 | APS求解 | 执行闭环 | 导出"]
-  DB[("SQLite 统一数据中台 var/platform.db\n主数据域 | 需求域 | 供应与工单域 | 排产域 | 知识库与画像域 | 审计与编排台账")]
+  UI["React 18 + TypeScript + Vite + Recharts\n计划主线 5 页 + 设置与数据中心 + 顶栏异常通知中心 + 全局白盒抽屉 + 经营推演分支 + AI 副驾驶"]
+  API["FastAPI REST API (/api/v1/*)\nRBAC 签名鉴权 | 请求限流与上传魔数守卫 | 异步重算队列 | X-Trace-ID 链路日志"]
+  AGENT["受控 AI Agent Harness 编排层\nPlanner(LLM/本地降级) + 角色工具裁剪(27工具) + 观测压缩 + 后置验真门 + 禁写红线 + 动作台账"]
+  ENG["确定性业务与算法计算引擎\n12步双轨清洗 | 分品类因子工坊 | 52周季节多模型预测(4~52w) | 多方案决策 | 白盒归因 | 异常通知总线\n多级防环BOM与齐套 | 14算子+CP-SAT有限排产 | 经营沙箱应用/回滚 | MES节拍校准 | 7类Excel/Word导出"]
+  DB[("双引擎数据中台（SQLite WAL / PostgreSQL 16，84 张表）\n主数据与MDM | 双轨销量与多版本预测 | 产能/BOM/工单/唯一生效排程 | 知识库/切片/画像 | 告警/快照/Trace/Outbox")]
 
-  UI -->|HTTP JSON / XLSX| API
+  UI -->|HTTP JSON / XLSX / DOCX| API
   API --> AGENT
   API --> ENG
   AGENT -->|白名单只读/试算/草稿工具| ENG
@@ -22,82 +22,75 @@ flowchart TB
 
 ---
 
-## 2. 统一数据中台 Schema（`var/platform.db`）
+## 2. 双引擎数据中台 Schema（84 张表）
 
-按六大业务域分表（位于 `backend/app/db/schema.sql`）：
+通过 `backend/app/db/adapter.py` 屏蔽 SQLite WAL 与 PostgreSQL 16（`psycopg` 连接池）方言差异，启动时自动由 `backend/app/db/migrations.py` 增量补齐新表新列（支持老库无损升级）：
 
-1. **主数据域**：`factories`、`production_lines`、`skus`、`channels`、`materials`、`bom_items`、`changeover_matrix`、`shifts_calendar`、`enterprise_config`。
-2. **需求与预测域**：`sales_history`、`cleaning_logs`、`factor_pool`、`factor_values`、`factor_logs`、`model_pool`、`sku_model_selection`、`forecast_baseline`、`factor_contributions`、`demand_events`、`event_weekly_impacts`、`forecast_versions`、`channel_distribution`。
+1. **主数据与 MDM 域**：`factories`、`production_lines`、`skus`、`channels`、`materials`、`bom_items`、`changeover_matrix`、`sku_changeover_matrix`、`routing_operations`、`shifts_calendar`、`enterprise_config`、`entity_id_mapping`、`metric_catalog`。
+2. **需求、清洗与因子域**：`sales_history`（三轨：`raw_qty` / `actual_qty` / `uncensored_qty`）、`cleaning_operators`、`cleaning_playbooks`、`cleaning_draft_runs`、`cleaning_logs`、`factor_pool`、`factor_definitions`、`factor_values`、`factor_category_scores`、`factor_logs`、`factor_contributions`、`model_pool`、`sku_model_selection`、`forecast_baseline`、`demand_events`、`event_weekly_impacts`、`forecast_versions`、`demand_orchestration_operators`、`demand_playbooks`、`demand_draft_runs`、`channel_distribution`。
 3. **供应、产能与工单域**：`line_weekly_calendar`、`downtime_events`、`material_inventory`、`finished_goods_inventory`、`sales_orders`、`work_orders`、`work_order_reports`、`urgent_orders`、`deviation_causes`。
-4. **S&OP 与 APS 域**：`sop_scenarios`、`sop_advices`、`aps_constraints`、`aps_weights`、`aps_schedules`、`whatif_options`。
-5. **知识库、审核与 SKU 画像域**：`review_todos`、`knowledge_rules`、`sku_profiles`、`sku_profile_versions`、`sku_profile_revisions`、`data_sources`、`io_configs`。
-6. **运行与审计域**：`pipeline_batches`、`pipeline_steps`、`audit_logs`、`agent_runs`、`agent_actions`。
+4. **S&OP、APS 与唯一生效排程域**：`sop_scenarios`、`sop_advices`、`aps_constraints`（含加班上限、费率、夜班日增工时与周增成本）、`aps_weights`、`aps_orchestration_operators`、`aps_playbooks`、`aps_draft_runs`、`active_aps_meta`、`active_aps_schedule`、`whatif_options`。
+5. **知识库、画像与文档解析域**：`knowledge_rules`、`kb_chunks`、`rule_doc_imports`、`external_kb_sources`、`sku_profiles`、`sku_profile_versions`、`sku_profile_revisions`、`review_todos`、`ai_clarifications`、`ingestion_jobs`、`ingestion_recipes`、`data_sources`、`io_configs`。
+6. **告警通知、自治、连接器与安全审计域**：`alert_rules`、`notification_states`、`autonomy_policy`、`auto_plan_runs`、`auto_plan_schedule`、`operation_snapshots`、`async_jobs`、`external_connectors`、`connector_outbox`、`connector_sync_logs`、`llm_config`、`local_users`、`system_kv`、`pipeline_batches`、`pipeline_steps`、`audit_logs`、`agent_runs`、`agent_actions`、`trace_spans`。
 
 ---
 
 ## 3. 核心计算引擎设计
 
-### 3.1 Excel 导入与清洗引擎 (`services/importer.py`, `services/cleaning.py`)
-- 启动或手动触发一键导入 `E:\new\数据\01~07*.xlsx`，按公式口径补算派生值并全量入库；同时支持用户上传自定义 `.xlsx`/`.csv` 文件（自动校验必填列、走清洗规则落库并生成新批次）。
-- 清洗引擎按 `knowledge_rules` 生效规则执行 7 类处理（去重、断货标记、3σ 尖峰平滑、单位换算、缺失不插补、负值待审、促销双计检查），生成 `cleaning_logs` 与待审项。
+### 3.1 数据接入与 12 步诊断清洗 (`services/ingestion.py`, `services/cleaning_orchestrator.py`)
+- **杂乱表接入**：支持 Excel/CSV（20MB 与魔数安全守卫），自动识别表头、复用 `ingestion_recipes` 表头指纹、自动日度→周度聚合与单位换算、仅高亮低置信异常。
+- **12 步诊断清洗**：先做 12 项体检，按需勾选命中算子执行（脏行剔除、周次对齐、箱规换算、渠道归一、模糊去重、断周补零、缺失隔离、退货红冲、大促保护 3σ、断货还原、新老码历史继承、跨表硬校验）；执行前拍全量快照，回滚时**同时删除新增行、还原被改字段并重插被删记录**。
 
-### 3.2 因子筛选与多模型预测引擎 (`services/forecasting.py`)
-- **因子筛选**：对 `factor_values` 与清洗后周销量计算真实皮尔逊相关系数 `|r|` 和方差膨胀因子 `VIF`（OLS 回归 `1 / (1 - R²)`），按 `|r| ≥ 0.3`、`VIF ≤ 5`、数据源可用性自动判定 `入池 / 剔除 / 待观察`。
-- **多模型池**（均严格按 `as_of` 截断，无未来泄漏）：
-  - `LightGBM`（真实 `lightgbm` 分位数/回归 + 外生因子特征）
-  - `GBDT-Robust`（抗噪正则化 LightGBM / XGBoost 风格备选）
-  - `Prophet-Trend`（傅里叶季节项 + 线性趋势 + 节假日回归）
-  - `SARIMA-AR`（自回归 + 季节差分模型）
-  - `Holt-Winters`（双指数/三指数平滑）
-  - `Croston`（间歇需求 SBA 修正，用于零销周占比 >50% 的长尾 SKU）
-  - `Analogous`（相似品借历史，用于历史 <12 周的新品冷启动）
-  - `Discontinued`（停产 SKU 强制置 0）
-  - `Naive`（季节朴素常驻陪练）
-- **择优与区间**：按 SKU 滚动切分回测计算 WAPE / MAE，自动选最优模型；结合残差分布计算 80% 置信区间（新品/间歇按规则加宽）；叠加白名单因子贡献与 `已采纳` 人工事件，计算三层预测与 FVA（`基线WAPE − 调整后WAPE`）。
+### 3.2 分品类因子工坊与 52 周多周期预测引擎 (`services/factor_studio.py`, `services/forecasting.py`, `services/demand_orchestrator.py`)
+- **年度历史支撑**：提供幂等脚本 [backfill_yearly_history.py](file:///E:/new/backend/scripts/backfill_yearly_history.py)，按 `(sku_id, channel)` 粒度补齐 52 周完整年度季节历史，无损保留原始数据集。
+- **因子筛选**：内置 4 个自动日历/季节衍生因子 + 自定义上传，按「品类 × 因子」算 Pearson/Spearman 相关性、最佳滞后周与 VIF（≤5），严守 `known_future` 防未来泄漏门控。
+- **11 模型赛马与长周期外推**：
+  - 严格按 `as_of` 截断留出回测计算真实 WAPE / MAE / FVA（未来未到期周绝不造假）；
+  - 当历史 `n >= 40` 周时，Prophet 风格模型自动启用 52 周 1/2 阶傅里叶年度谐波，LightGBM 启用 `lag52` 同比特征；
+  - `extend_weekly_forecast_rows(..., horizon_weeks=4..52)` 保留第 1~12 周已发布预测与业务事件，并将第 13~52 周通过年度季节因子 + 傅里叶谐波平滑外推，同时基于真实非对称残差计算随跨度展开的 `P10 ~ P90` 备货区间；
+  - 前端 [ChartUtils.tsx](file:///E:/new/frontend/src/components/ChartUtils.tsx) 的 `buildBalancedTimeSeries` 执行**自然日历天月度精确折算**（消除 5 周一月失真）、黄金比例窗口裁剪与历史→预测无缝桥接。
 
-### 3.3 事件驱动与 SKU 画像档案库 (`services/events.py`, `services/profiles.py`)
-- **事件流**：提交自然语言事件描述 → `draft_event_impact()` 解析类型/周期/幅度并结合历史基线生成周度建议草稿 → 校验必填原因与 ±50% 阈值 → 人工采纳后写入 `demand_events` & `event_weekly_impacts`、联动更新预测与审核审计。
-- **SKU 画像**：批次/预测发布后调用 `generate_profiles_for_batch()`，仅从 `PROFILE_FEATURE_WHITELIST` 确定性计算事实指标并生成新版本；人工标记 `seen/verified/rejected` 或修改标签/摘要/备注时追加 `sku_profile_revisions` 并写入知识记录。
+### 3.3 S&OP、多级 BOM 与配置化经济账 (`services/sop.py`, `services/aps.py`)
+- **统一成本与排产参数 (`aps.load_planning_cost_params`)**：从 `aps_constraints` 与知识库统一读取工作日/周末加班上限、加班小时费率、夜班日增工时/周增成本、外协单件加价与延交成本，消除硬编码。
+- **10 层防环 BOM 与真实齐套**：递归展开含损耗率放大，扣减库存保留安全库存，缺失物料库存记录不误判齐套；输出工单齐套状态、FEFO 临期预警、按 MOQ 与提前期倒推的《紧急采购请购单》及 MPS 净需求转工单。
 
-### 3.4 S&OP 与物料齐套引擎 (`services/sop.py`)
-- 从 `line_weekly_calendar` 和 `downtime_events` 逐周计算各产线 `可用工时` 与 `有效产能`，按周起始日归属月聚合，对比需求月度汇总生成月度平衡与品类缺口。
-- 动态计算 S0（基准）/ S1（L4 加班扩能）/ S2（礼盒装盒外协）/ S3（1 月部分需求延至 2 月）四场景的缺口、负荷、成本增量与 OTD 估算。
-- 按 `bom_items` 展开月度/周度物料毛需求，结合 `material_inventory` 按工单交期先后分配现有库存与达期在途库存，实时输出每个工单的齐套状态（`齐套 / 部分齐套 / 缺料`）与缺口明细。
+### 3.4 APS 14 算子 + OR-Tools CP-SAT (`services/aps.py`, `services/aps_orchestrator.py`)
+- **硬约束真实落地**：`KB-010` 缺料绝不进主排程、`KB-014` 冻结工单原地锁定时间槽不重算、修复跨品类换线矩阵触发与每次局部搜索重置共享班组容量（结果完全可复现）、周末加班严格受可配置上限约束、支持前道/后道多工序衔接与过敏原非对称 CIP。
+- **工业求解器**：接入 Google OR-Tools CP-SAT 在限时内联合优化延期/换线/加班成本（超时自动无感降级启发式）。
 
-### 3.5 APS 有限产能排产与插单引擎 (`services/aps.py`)
-- 读取 `work_orders`、`production_lines`、`changeover_matrix`、`aps_constraints`、`aps_weights`。
-- **求解器**：
-  - 过滤硬约束：缺料工单进入待排队列（`status=缺料待排`）；冻结期内工单锁定原位。
-  - 分别按三策略排程并实时算指标：
-    - `方案A（交期优先）`：按交期与优先级排序；
-    - `方案B（换线优先）`：同 SKU/同品类聚集排序，最小化换线工时；
-    - `方案C（加班扩能）`：启用班后/周日加班工时上限消化超载产线；
-    - 并支持按用户自定义滑块权重（交期/换线/成本）即时重排。
-- **工单微调**：校验冻结期（拦截）与产线品类兼容性，更新后全链路重算甘特图与 OTD/负荷指标并写审计日志。
-- **急单插单 What-if**：输入 `(sku, qty, due_date)` 测算所需工时、目标产线剩余产能、被挤占工单，并生成 W1 拆批 / W2 整单排入 / W3 外协装盒 三备选方案；确认后写入新工单并重排。
-
-### 3.6 执行闭环与审核知识库 (`services/execution.py`, `services/governance.py`)
-- 计算报工工单的工时偏差、数量达成率、按 `deviation_causes` 聚合损失工时；支持一键把实测换线/停机偏差反写到 `changeover_matrix`/`downtime_events` 并触发滚动重排。
-- 审核待办（`review_todos`）支持 `采纳 / 驳回 / 修正并回写规则`，自动联动更新事件状态或清洗/知识库规则 `KB-*` 并记入 `audit_logs`。
+### 3.5 五大最新核心底座服务（主线体验与白盒闭环）
+1. **主线多方案决策引擎 (`services/decision_options.py`)**：基于同一确定性求解器实时生成 3 套主线可行方案（`OPT-DELIVERY` 保交期、`OPT-BALANCED` 均衡稳健、`OPT-COST` 控成本），量化 OTD/加班/换线/权衡项；采纳时写入 `active_aps_schedule` 与回滚快照，支持一键撤销。
+2. **统一白盒归因服务 (`services/explainability.py`)**：面向预测（`explain_forecast`）与排产（`explain_schedule`）实时聚合模型基线、因子贡献、已采纳事件、后台清洗/齐套证据与生效 `KB-*` / `aps_constraints` 规则，供前端 `<WhiteBoxDrawer />` 全局按需滑出展示。
+3. **可配置异常提醒规则与通知总线 (`services/notifications.py`)**：管理 `alert_rules` 5 项门槛与 `notification_states` 已读/忽略状态，动态扫描负荷超线、低库存天数、预测漂移、缺料待排与数据异常并推送至顶栏通知铃铛，每条附带目标主线跳转路由。
+4. **商业化经营推演分支 (`services/executive_sandbox.py`, `services/snapshots.py`)**：`get_sandbox_meta` 动态返回当前工厂真实产线、品类、实时基线指标与成本参数；`run_executive_sandbox` 在数据库事务沙箱内试算需求增减/加夜班/砍长尾/外协连锁影响并回滚；`apply_sandbox_to_mainline` 将选定组合正式合并回主线并写入 `plan_bundle` 整包回滚快照。
+5. **跨系统治理与外部知识库桥接 (`services/kb_engine.py`, `data_hub.py`, `retrieval.py`, `tracing.py`, `enterprise_kb_bridge.py`, `connectors.py`)**：长文档切片与规则冲突检测、MDM 编码映射、BM25+语义+RRF 三路混合检索、全链路 Trace 瀑布树、ERP/MES Outbox 幂等投递与 HTTP/MCP 企业总知识库四道防线桥接。
 
 ---
 
-## 4. 受控 AI Agent Harness 编排架构 (`backend/app/agent/` & `services/graph.py`, `services/ingestion.py`)
+## 4. 受控 AI Agent Harness 架构 (`backend/app/agent/`)
 
-- **`llm_client.py`（统一 LLM 客户端与可视化模型配置）**：支持在前端「配置与画像档案 → AI 模型配置」中可视化配置并测试任意 OpenAI 兼容模型（DeepSeek / 通义千问 / 豆包 / OpenAI / 本地 Ollama），无 Key 时自动降级至本地确定性规则与工具编排。
-- **`services/ingestion.py`（AI 异构数据接入 Harness）**：上传任意企业杂乱 CSV / Excel，AI 自动识别目标中台表（`sales_history` / `skus` / `finished_goods_inventory` / `bom_items` / `work_orders`）、语义映射列名、检测日度→周度聚合与单位换算；采用**置信度分层例外审核**（高置信自动折叠、仅高亮低置信列与异常行），确认入库后按表头指纹沉淀 `ingestion_recipes` 配方并自动刷新 SKU 画像。
-- **`services/graph.py`（关系型网状数据中台）**：将 `factory ↔ line ↔ sku ↔ profile ↔ bom_item ↔ material ↔ inventory ↔ event ↔ work_order ↔ customer_order` 连接成双向穿透图谱，提供 `query_entity_graph` 与 `query_flexible_metrics`（任意维度聚合 + 动态 `chart_spec`）。
-- **`registry.py`（14 个白名单工具 + 禁用守卫）**：涵盖驾驶舱、预测拆解、事件起草、画像与类比品冷启动草案、关系图谱穿透、灵活指标画图、S&OP/齐套、APS/插单、执行报工、审核知识库与 Excel 导出；显式封禁静默写回类高危工具。
-- **`orchestrator.py` & `ledger.py`**：执行多轮 Function Calling（或本地降级工具编排），全链路记录 `agent_runs` / `agent_actions` 台账，响应自动携带 **动态 Recharts `chart_spec`、网状影响链 `impact_chain`、白盒依据 `whitebox_evidence` 与人工可确认 `action_draft`**。
+- **27 个白名单只读/试算/编排工具 + 6 条禁写红线 (`FORBIDDEN_TOOLS`)**：严禁静默采纳事件、强覆生效排产、篡改统计基线、关闭缺料硬门、执行原始 SQL 或删改审计日志。
+- **8 项工程护栏**：按登录 Token 解出的真实角色与当前页面动态裁剪工具、结构化 JSON 观测压缩、同参调用去重熔断、满轮 `tool_choice="none"` 强制收口、入参自愈校验、后置验真门（核验数字落地率与未审阅画像标注）、Prompt 注入 `<untrusted_data>` 隔离、退避重试 + 60 秒熔断无缝降级本地工具推理。
 
 ---
 
-## 5. REST API 路由概览（统一 `/api/v1` 前缀）
+## 5. 核心 REST API 路由概览（统一 `/api/v1` 前缀）
 
-- `GET /health`、`GET /api/v1/meta/context`
-- 驾驶舱 / 需求预测 / S&OP / APS / 执行闭环 / 运维审核导出：全链路业务接口
-- 可视化模型配置：`GET|PUT /api/v1/config/llm`、`POST /api/v1/config/llm/test`
-- AI 异构数据接入 Harness：`GET /api/v1/ingestion/state`、`POST /api/v1/ingestion/preview`、`POST /api/v1/ingestion/commit`
-- 关系型网状中台与灵活指标：`GET /api/v1/graph/{entity_type}/{entity_id}`、`GET /api/v1/graph/metrics`
-- 画像驱动编排与草案：`GET /api/v1/profiles/{sku_id}/analogs`、`POST /api/v1/profiles/{sku_id}/ai-enrich`、`POST /api/v1/profiles/{sku_id}/scenario-draft`
-- 受控 Agent 对话与台账：`POST /api/v1/agent/chat`、`GET /api/v1/agent/runs`
+- **基础与鉴权**：`GET /health`、`GET /api/v1/meta/context`、`POST /api/v1/auth/login`、`GET /api/v1/jobs`
+- **主线核心**：
+  - 经营总览：`GET /api/v1/cockpit/overview?horizon_weeks=4..52`
+  - 主线多方案：`GET /api/v1/cockpit/decision-options`、`POST /api/v1/cockpit/decision-options/apply`
+  - 经营推演分支：`GET /api/v1/cockpit/sandbox/meta`、`POST /api/v1/cockpit/sandbox/simulate`、`POST /api/v1/cockpit/sandbox/apply`
+  - 需求预测：`GET /api/v1/demand/overview`、`GET /api/v1/demand/skus/{sku_id}?horizon_weeks=4..52`、事件起草/采纳与 AI 编排接口
+  - 产销与齐套：`GET /api/v1/sop/overview`、`GET /api/v1/sop/briefing`、`GET /api/v1/sop/briefing/export`、采购请购与 MPS 转工单
+  - 智能排产：`GET /api/v1/aps/overview`、AI 编排/微调/插单、`POST /api/v1/aps/urgent/feasibility-check|file`
+  - 执行反馈：`GET /api/v1/execution/overview`、报工与节拍校准回滚
+- **白盒归因与异常通知**：
+  - `GET /api/v1/explain/forecast`、`GET /api/v1/explain/schedule`
+  - `GET /api/v1/notifications`、`POST /api/v1/notifications/state`
+  - `GET|PUT /api/v1/config/alert-rules`
+- **数据治理、知识库、连接器与 Agent**：
+  - 杂乱表接入与 12 步清洗、特征因子工坊、SKU 画像档案、制度文档导入、快照一键回滚（含 `plan_bundle`）
+  - 混合检索、规则冲突检测、MDM 映射、外部知识库 HTTP/MCP 桥接、ERP/MES Outbox 连接器、全链路 Trace 树
+  - 可视化大模型配置（含 SSRF 守卫）：`GET|PUT /api/v1/config/llm`、`POST /api/v1/config/llm/test`
+  - 受控 Agent 对话与台账：`POST /api/v1/agent/chat`、`GET /api/v1/agent/runs`

@@ -1,21 +1,27 @@
-"""C4: 老板专属纯沙箱经营沙盘推演（SQLite SAVEPOINT 强制回滚，100% 不污染线上任何真实数据）。"""
+"""经营推演分支引擎：支持零污染沙箱推演（SAVEPOINT 强制回滚）与满意后一键应用回主线（自动留快照可撤销）。"""
 
 from __future__ import annotations
 
 import sqlite3
 from typing import Any
 
-from backend.app.db.connection import now_iso
+from backend.app.db.connection import append_audit, now_iso
 from backend.app.db.repositories import master_repo
-from backend.app.services import aps, sop
+from backend.app.services import aps, snapshots, sop
 
 
 def get_sandbox_meta(conn: sqlite3.Connection, *, factory: str = "all") -> dict[str, Any]:
-    """返回当前工厂动态的产线（含实时负荷）、品类与企业信息，让经营沙盘 100% 行业无关、零硬编码。"""
+    """返回当前工厂动态的产线（含实时负荷）、品类、基线快照与企业成本参数，100% 行业无关、零硬编码。"""
     ent = conn.execute("SELECT enterprise_name, industry_tpl FROM enterprise_config WHERE id = 1").fetchone()
+    eff_month = master_repo.get_default_focus_month(conn)
     aps_ov = aps.get_aps_overview(conn, factory=factory)
+    sop_ov = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
+    proc_ov = sop.generate_procurement_requisitions(conn, factory=factory)
+    cost_params = aps.load_planning_cost_params(conn)
+
+    active_aps = aps_ov["active_plan"]
     lines = []
-    for ls in aps_ov["active_plan"]["line_summary"]:
+    for ls in active_aps["line_summary"]:
         lines.append({
             "line_code": ls["line_code"],
             "line_name": ls["line_name"],
@@ -34,105 +40,117 @@ def get_sandbox_meta(conn: sqlite3.Connection, *, factory: str = "all") -> dict[
     return {
         "enterprise_name": str(ent["enterprise_name"]) if ent else "制造企业",
         "industry_tpl": str(ent["industry_tpl"]) if ent else "通用制造",
+        "focus_month": eff_month,
         "lines": lines,
         "categories": categories,
         "bottleneck_line_code": bottleneck_line["line_code"] if bottleneck_line else "",
         "bottleneck_line_name": bottleneck_line["line_name"] if bottleneck_line else "",
+        "baseline_snapshot": {
+            "focus_month": eff_month,
+            "focus_demand": sop_ov["kpis"]["focus_demand"],
+            "focus_gap": sop_ov["kpis"]["focus_gap"],
+            "otd_pct": active_aps["otd_pct"],
+            "load_pct": active_aps["load_pct"],
+            "overflow_jobs": active_aps["overflow_jobs"],
+            "shortage_jobs": active_aps["shortage_jobs"],
+            "urgent_proc_count": proc_ov["urgent_count"],
+        },
+        "cost_params": {
+            "overtime_cost_per_hour": cost_params["overtime_cost_per_hour"],
+            "subcontract_cost_per_unit": cost_params["subcontract_cost_per_unit"],
+            "extra_shift_hours_per_day": cost_params["extra_shift_hours_per_day"],
+            "extra_shift_weekly_cost": cost_params["extra_shift_weekly_cost"],
+        },
     }
 
 
-def run_executive_sandbox(
+def _apply_sandbox_mutations(
     conn: sqlite3.Connection,
     *,
-    demand_growth_pct: float = 0.0,
-    target_category: str = "all",
-    extra_shift_lines: list[str] | None = None,
-    drop_tail_skus: int = 0,
-    outsource_ratio_pct: float = 0.0,
-    factory: str = "all",
-    focus_month: str | None = None,
+    growth: float,
+    target_category: str,
+    shift_lines: list[str],
+    drop_n: int,
+    outsource: float,
+    factory: str,
 ) -> dict[str, Any]:
-    """在数据库事务 SAVEPOINT 沙箱内真实联动 S&OP + 采购 + APS 14 天排程，算完强制回滚。"""
-    growth = max(-40.0, min(80.0, float(demand_growth_pct)))
-    outsource = max(0.0, min(50.0, float(outsource_ratio_pct)))
-    drop_n = max(0, min(5, int(drop_tail_skus)))
-    shift_lines = [str(x).strip().upper() for x in (extra_shift_lines or []) if str(x).strip()]
-    eff_month = focus_month or master_repo.get_default_focus_month(conn)
+    """应用推演假设到当前事务，返回增量成本与变更明细（供沙箱试算与应用回主线复用）。"""
+    cost_params = aps.load_planning_cost_params(conn)
+    extra_shift_h = float(cost_params.get("extra_shift_hours_per_day", 4.0))
+    extra_shift_wk_cost = float(cost_params.get("extra_shift_weekly_cost", 8500.0))
+    sub_unit_cost = float(cost_params.get("subcontract_cost_per_unit", 40.0))
 
-    # 1. 记录现状基线指标
-    base_sop = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
-    base_proc = sop.generate_procurement_requisitions(conn, factory=factory)
-    base_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=14, plan_id="沙盘基线")
-
-    sp_name = "sp_exec_sandbox"
-    conn.execute(f"SAVEPOINT {sp_name}")
-    try:
-        # 2. 在沙箱中应用战略假设
-        if abs(growth) > 1e-3:
-            mult = 1.0 + growth / 100.0
-            if target_category and target_category != "all":
-                conn.execute(
-                    "UPDATE forecast_baseline SET baseline_qty = ROUND(baseline_qty * ?, 1) WHERE category = ?",
-                    (mult, target_category),
-                )
-                conn.execute(
-                    """
-                    UPDATE work_orders
-                    SET plan_qty = ROUND(plan_qty * ?, 1), plan_hours = ROUND(plan_hours * ?, 2)
-                    WHERE sku_id IN (SELECT sku_id FROM skus WHERE category = ?)
-                    """,
-                    (mult, mult, target_category),
-                )
-            else:
-                conn.execute("UPDATE forecast_baseline SET baseline_qty = ROUND(baseline_qty * ?, 1)", (mult,))
-                conn.execute("UPDATE work_orders SET plan_qty = ROUND(plan_qty * ?, 1), plan_hours = ROUND(plan_hours * ?, 2)", (mult, mult))
-
-        extra_shift_cost = 0.0
-        for lc in shift_lines:
-            # 每条产线增开夜班：日工时 +4h，周可用工时 +24h，按 ¥8,500/周核算班组增量成本
+    if abs(growth) > 1e-3:
+        mult = 1.0 + growth / 100.0
+        if target_category and target_category != "all":
             conn.execute(
-                "UPDATE production_lines SET hours_per_day = hours_per_day + 4.0, weekly_hours = weekly_hours + 24.0 WHERE line_code = ?",
-                (lc,),
+                "UPDATE forecast_baseline SET baseline_qty = ROUND(baseline_qty * ?, 1) WHERE category = ?",
+                (mult, target_category),
             )
             conn.execute(
-                "UPDATE line_weekly_calendar SET hours_per_day = hours_per_day + 4.0, available_hours = available_hours + 24.0, effective_cap = ROUND((available_hours + 24.0) * net_rate, 1) WHERE line_code = ?",
-                (lc,),
-            )
-            extra_shift_cost += 8500.0
-
-        dropped_sku_ids: list[str] = []
-        dropped_sku_names: list[str] = []
-        if drop_n > 0:
-            tail_rows = conn.execute(
                 """
-                SELECT fb.sku_id, MAX(fb.sku_name) AS sku_name, SUM(fb.baseline_qty) tot
-                FROM forecast_baseline fb
-                JOIN skus s ON s.sku_id = fb.sku_id
-                WHERE s.status != '停产'
-                GROUP BY fb.sku_id
-                ORDER BY tot ASC
-                LIMIT ?
+                UPDATE work_orders
+                SET plan_qty = ROUND(plan_qty * ?, 1), plan_hours = ROUND(plan_hours * ?, 2)
+                WHERE is_frozen = 0 AND sku_id IN (SELECT sku_id FROM skus WHERE category = ?)
                 """,
-                (drop_n,),
-            ).fetchall()
-            dropped_sku_ids = [str(r["sku_id"]) for r in tail_rows]
-            dropped_sku_names = [str(r["sku_name"] or r["sku_id"]) for r in tail_rows]
-            for sid in dropped_sku_ids:
-                conn.execute("UPDATE forecast_baseline SET baseline_qty = 0 WHERE sku_id = ?", (sid,))
-                conn.execute("DELETE FROM work_orders WHERE sku_id = ? AND is_frozen = 0", (sid,))
+                (mult, mult, target_category),
+            )
+        else:
+            conn.execute("UPDATE forecast_baseline SET baseline_qty = ROUND(baseline_qty * ?, 1)", (mult,))
+            conn.execute(
+                "UPDATE work_orders SET plan_qty = ROUND(plan_qty * ?, 1), plan_hours = ROUND(plan_hours * ?, 2) WHERE is_frozen = 0",
+                (mult, mult),
+            )
 
-        cost_params = aps.load_planning_cost_params(conn)
-        sub_unit_cost = float(cost_params.get("subcontract_cost_per_unit", 40.0))
-        outsource_cost = 0.0
-        if outsource > 0:
-            # 动态选取当前最高负荷产线执行外协减负（彻底行业无关），按企业配置外协单件成本核算
-            target_out_lines = master_repo.get_bottleneck_or_outsource_lines(conn, factory=factory, limit=1)
+    extra_shift_cost = 0.0
+    for lc in shift_lines:
+        ln_row = conn.execute(
+            "SELECT workdays_per_wk FROM production_lines WHERE line_code = ?",
+            (lc,),
+        ).fetchone()
+        wk_days = max(5.0, float(ln_row["workdays_per_wk"])) if (ln_row and ln_row["workdays_per_wk"]) else 6.0
+        wk_add_h = round(extra_shift_h * wk_days, 1)
+        conn.execute(
+            "UPDATE production_lines SET hours_per_day = hours_per_day + ?, weekly_hours = weekly_hours + ? WHERE line_code = ?",
+            (extra_shift_h, wk_add_h, lc),
+        )
+        conn.execute(
+            "UPDATE line_weekly_calendar SET hours_per_day = hours_per_day + ?, available_hours = available_hours + ?, effective_cap = ROUND((available_hours + ?) * net_rate, 1) WHERE line_code = ?",
+            (extra_shift_h, wk_add_h, wk_add_h, lc),
+        )
+        extra_shift_cost += extra_shift_wk_cost
+
+    dropped_sku_ids: list[str] = []
+    dropped_sku_names: list[str] = []
+    if drop_n > 0:
+        tail_rows = conn.execute(
+            """
+            SELECT fb.sku_id, MAX(fb.sku_name) AS sku_name, SUM(fb.baseline_qty) AS tot
+            FROM forecast_baseline fb
+            JOIN skus s ON s.sku_id = fb.sku_id
+            WHERE s.status != '停产' AND (? = 'all' OR s.factory_code = ?)
+            GROUP BY fb.sku_id
+            ORDER BY tot ASC
+            LIMIT ?
+            """,
+            (factory or "all", factory or "all", drop_n),
+        ).fetchall()
+        dropped_sku_ids = [str(r["sku_id"]) for r in tail_rows]
+        dropped_sku_names = [str(r["sku_name"] or r["sku_id"]) for r in tail_rows]
+        for sid in dropped_sku_ids:
+            conn.execute("UPDATE forecast_baseline SET baseline_qty = 0 WHERE sku_id = ?", (sid,))
+            conn.execute("DELETE FROM work_orders WHERE sku_id = ? AND is_frozen = 0", (sid,))
+
+    outsource_cost = 0.0
+    if outsource > 0:
+        target_out_lines = master_repo.get_bottleneck_or_outsource_lines(conn, factory=factory, limit=1)
+        if target_out_lines:
             placeholders = ",".join("?" for _ in target_out_lines)
-            gift_wos = conn.execute(
+            bn_wos = conn.execute(
                 f"SELECT mo_id, plan_qty, plan_hours FROM work_orders WHERE line_code IN ({placeholders}) AND is_frozen = 0",
                 tuple(target_out_lines),
             ).fetchall()
-            for gw in gift_wos:
+            for gw in bn_wos:
                 out_qty = float(gw["plan_qty"]) * (outsource / 100.0)
                 keep_ratio = 1.0 - outsource / 100.0
                 conn.execute(
@@ -141,14 +159,35 @@ def run_executive_sandbox(
                 )
                 outsource_cost += out_qty * sub_unit_cost
 
-        # 3. 沙箱全链路重算
-        sim_sop = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
-        sim_proc = sop.generate_procurement_requisitions(conn, factory=factory)
-        sim_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=14, plan_id="沙盘推演版")
-    finally:
-        # 强制回滚沙箱，确保零污染
-        conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
-        conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+    return {
+        "extra_shift_cost": extra_shift_cost,
+        "outsource_cost": outsource_cost,
+        "dropped_sku_ids": dropped_sku_ids,
+        "dropped_sku_names": dropped_sku_names,
+    }
+
+
+def _build_comparison_payload(
+    *,
+    eff_month: str,
+    growth: float,
+    target_category: str,
+    shift_lines: list[str],
+    drop_n: int,
+    outsource: float,
+    mut: dict[str, Any],
+    base_sop: dict[str, Any],
+    sim_sop: dict[str, Any],
+    base_proc: dict[str, Any],
+    sim_proc: dict[str, Any],
+    base_aps: dict[str, Any],
+    sim_aps: dict[str, Any],
+    sandbox_isolated: bool,
+) -> dict[str, Any]:
+    extra_shift_cost = float(mut["extra_shift_cost"])
+    outsource_cost = float(mut["outsource_cost"])
+    dropped_sku_ids = mut["dropped_sku_ids"]
+    dropped_sku_names = mut["dropped_sku_names"]
 
     total_extra_cost = round(
         (sim_aps["overtime_cost"] - base_aps["overtime_cost"]) + extra_shift_cost + outsource_cost,
@@ -177,13 +216,14 @@ def run_executive_sandbox(
     if dropped_sku_names:
         advice += f" 已模拟精简低周转商品：{'、'.join(dropped_sku_names)}。"
     if sim_aps["overflow_jobs"] > 0:
-        advice += f" 仍有 {sim_aps['overflow_jobs']} 张工单排不下，建议增开高负荷产线夜班或提高柔性外协比例。"
+        advice += f" 仍有 {sim_aps['overflow_jobs']} 张工单排不下，可继续增开高负荷产线夜班或提高柔性外协比例。"
     elif total_extra_cost <= 20000 and sim_aps["otd_pct"] >= 88:
         advice += " 该组合在交付与成本之间较均衡，具备落地参考价值。"
 
     return {
         "simulated_at": now_iso(),
-        "sandbox_isolated": True,
+        "focus_month": eff_month,
+        "sandbox_isolated": sandbox_isolated,
         "assumptions": {
             "demand_growth_pct": growth,
             "target_category": target_category,
@@ -217,12 +257,12 @@ def run_executive_sandbox(
         "strategic_advice": advice,
         "chart_spec": {
             "type": "bar",
-            "title": "老板经营沙盘推演：现状 vs 沙盘核心指标对比",
+            "title": "经营推演对比：当前现状 vs 推演结果",
             "xKey": "metric",
             "unit": "",
             "series": [
                 {"key": "before", "name": "当前现状", "color": "#94a3b8"},
-                {"key": "after", "name": "沙盘假设", "color": "#2563eb"},
+                {"key": "after", "name": "推演结果", "color": "#2563eb"},
             ],
             "data": [
                 {"metric": "排程准时率(%)", "before": base_aps["otd_pct"], "after": sim_aps["otd_pct"]},
@@ -231,7 +271,160 @@ def run_executive_sandbox(
             ],
         },
         "whitebox_evidence": [
-            "运行在 SQLite SAVEPOINT 独立事务沙箱内，推演结束已强制 ROLLBACK，线上数据零改动",
+            "基于当前主线真实订单、产线日历与物料库存同步试算，推演过程独立隔离，不会改动线上计划"
+            if sandbox_isolated
+            else "已将推演组合安全应用至正式主线计划，并同步生成可一键撤销的回滚快照",
             advice,
         ],
     }
+
+
+def run_executive_sandbox(
+    conn: sqlite3.Connection,
+    *,
+    demand_growth_pct: float = 0.0,
+    target_category: str = "all",
+    extra_shift_lines: list[str] | None = None,
+    drop_tail_skus: int = 0,
+    outsource_ratio_pct: float = 0.0,
+    factory: str = "all",
+    focus_month: str | None = None,
+) -> dict[str, Any]:
+    """在数据库事务 SAVEPOINT 沙箱内真实联动 S&OP + 采购 + APS 14 天排程，算完强制回滚。"""
+    growth = max(-40.0, min(80.0, float(demand_growth_pct)))
+    outsource = max(0.0, min(50.0, float(outsource_ratio_pct)))
+    drop_n = max(0, min(5, int(drop_tail_skus)))
+    shift_lines = [str(x).strip().upper() for x in (extra_shift_lines or []) if str(x).strip()]
+    eff_month = focus_month or master_repo.get_default_focus_month(conn)
+
+    aps_ov = aps.get_aps_overview(conn, factory=factory)
+    horizon_days = int(aps_ov["active_plan"].get("horizon_days") or 7)
+    base_sop = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
+    base_proc = sop.generate_procurement_requisitions(conn, factory=factory)
+    base_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=horizon_days, plan_id="沙盘基线")
+
+    sp_name = "sp_exec_sandbox"
+    conn.execute(f"SAVEPOINT {sp_name}")
+    try:
+        mut = _apply_sandbox_mutations(
+            conn,
+            growth=growth,
+            target_category=target_category,
+            shift_lines=shift_lines,
+            drop_n=drop_n,
+            outsource=outsource,
+            factory=factory,
+        )
+        sim_sop = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
+        sim_proc = sop.generate_procurement_requisitions(conn, factory=factory)
+        sim_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=horizon_days, plan_id="沙盘推演版")
+    finally:
+        conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+        conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+
+    return _build_comparison_payload(
+        eff_month=eff_month,
+        growth=growth,
+        target_category=target_category,
+        shift_lines=shift_lines,
+        drop_n=drop_n,
+        outsource=outsource,
+        mut=mut,
+        base_sop=base_sop,
+        sim_sop=sim_sop,
+        base_proc=base_proc,
+        sim_proc=sim_proc,
+        base_aps=base_aps,
+        sim_aps=sim_aps,
+        sandbox_isolated=True,
+    )
+
+
+def apply_sandbox_to_mainline(
+    conn: sqlite3.Connection,
+    *,
+    demand_growth_pct: float = 0.0,
+    target_category: str = "all",
+    extra_shift_lines: list[str] | None = None,
+    drop_tail_skus: int = 0,
+    outsource_ratio_pct: float = 0.0,
+    factory: str = "all",
+    focus_month: str | None = None,
+    actor: str = "管理层",
+) -> dict[str, Any]:
+    """将推演分支的满意组合安全合回正式主线计划（落盘前强制生成 plan_bundle 快照，支持随时一键撤销）。"""
+    growth = max(-40.0, min(80.0, float(demand_growth_pct)))
+    outsource = max(0.0, min(50.0, float(outsource_ratio_pct)))
+    drop_n = max(0, min(5, int(drop_tail_skus)))
+    shift_lines = [str(x).strip().upper() for x in (extra_shift_lines or []) if str(x).strip()]
+    eff_month = focus_month or master_repo.get_default_focus_month(conn)
+
+    aps_ov = aps.get_aps_overview(conn, factory=factory)
+    horizon_days = int(aps_ov["active_plan"].get("horizon_days") or 7)
+    base_sop = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
+    base_proc = sop.generate_procurement_requisitions(conn, factory=factory)
+    base_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=horizon_days, plan_id="主线变更前")
+
+    snap_id = snapshots.create_snapshot(
+        conn,
+        domain="plan_bundle",
+        action_label="应用经营推演方案至正式主线",
+        target_ref=f"需求{growth:+.0f}% / 夜班{len(shift_lines)}线 / 外协{outsource:.0f}%",
+        actor=actor,
+    )
+
+    mut = _apply_sandbox_mutations(
+        conn,
+        growth=growth,
+        target_category=target_category,
+        shift_lines=shift_lines,
+        drop_n=drop_n,
+        outsource=outsource,
+        factory=factory,
+    )
+    sim_sop = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
+    sim_proc = sop.generate_procurement_requisitions(conn, factory=factory)
+    sim_aps = aps.solve_with_operators(
+        conn,
+        operator_config={},
+        factory=factory,
+        horizon_days=horizon_days,
+        plan_id="推演采纳版",
+        strategy="推演方案采纳生效",
+    )
+    aps.persist_active_aps_schedule(
+        conn,
+        plan_data=sim_aps,
+        source_draft_id=f"SANDBOX-{snap_id}",
+        actor=actor,
+    )
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="应用推演方案至正式主线",
+        target_obj=snap_id,
+        before_val=f"准时率 {base_aps['otd_pct']}% / 缺口 {base_sop['kpis']['focus_gap']:,.0f}",
+        after_val=f"准时率 {sim_aps['otd_pct']}% / 缺口 {sim_sop['kpis']['focus_gap']:,.0f}",
+        approval_status="已生效",
+        notes=f"自动生成回滚快照 {snap_id}",
+    )
+
+    payload = _build_comparison_payload(
+        eff_month=eff_month,
+        growth=growth,
+        target_category=target_category,
+        shift_lines=shift_lines,
+        drop_n=drop_n,
+        outsource=outsource,
+        mut=mut,
+        base_sop=base_sop,
+        sim_sop=sim_sop,
+        base_proc=base_proc,
+        sim_proc=sim_proc,
+        base_aps=base_aps,
+        sim_aps=sim_aps,
+        sandbox_isolated=False,
+    )
+    payload["snapshot_id"] = snap_id
+    payload["rollback_hint"] = "已自动保存变更前快照，不满意可随时一键撤销回滚。"
+    return payload

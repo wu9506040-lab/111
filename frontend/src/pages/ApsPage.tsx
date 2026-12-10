@@ -4,6 +4,7 @@ import { LockIcon } from '../components/Icons';
 import { InfoTip } from '../components/InfoTip';
 import { OrderFeasibilityModal } from '../components/Phase9Panels';
 import { SlideDrawer } from '../components/SlideDrawer';
+import { WhiteBoxDrawer, WhiteBoxTarget, WhyButton } from '../components/WhiteBoxDrawer';
 import { useAppContext } from '../store/AppContext';
 
 interface LineSummary {
@@ -269,6 +270,7 @@ export default function ApsPage() {
   const [showOrchestrator, setShowOrchestrator] = useState(false);
   const [showUrgentSim, setShowUrgentSim] = useState(false);
   const [feasibilityOpen, setFeasibilityOpen] = useState(false);
+  const [explainTarget, setExplainTarget] = useState<WhiteBoxTarget | null>(null);
 
   const [otToggle, setOtToggle] = useState<boolean | undefined>(undefined);
   const [seqToggle, setSeqToggle] = useState<boolean | undefined>(undefined);
@@ -588,11 +590,21 @@ export default function ApsPage() {
     <div>
       <div className="page-head">
         <div>
-          <h1 style={{ display: 'flex', alignItems: 'center' }}>
-            APS 智能排产工作台
+          <h1 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            智能排产工作台
             <InfoTip
               title="有限产能智能排产"
               text={`当前排程窗 ${data.plan_week}${data.linked_sop_scene ? `，联动产销策略：${data.linked_sop_scene}` : ''}。支持拖拽非冻结工单调线改日、急单插单模拟及一键导出车间派工与仓库领料单。`}
+            />
+            <WhyButton
+              label="为什么这样排"
+              onClick={() =>
+                setExplainTarget({
+                  kind: 'schedule',
+                  moId: selectedJob?.mo_id || undefined,
+                  factory,
+                })
+              }
             />
           </h1>
         </div>
@@ -623,6 +635,7 @@ export default function ApsPage() {
 
       {/* 两页签：排程甘特工作台 / 排产规则配置 */}
       <OrderFeasibilityModal open={feasibilityOpen} onClose={() => setFeasibilityOpen(false)} />
+      <WhiteBoxDrawer open={!!explainTarget} target={explainTarget} onClose={() => setExplainTarget(null)} />
       <div className="tabs" style={{ marginBottom: 14 }}>
         <button
           className={`tab-btn ${activeTab === 'schedule' ? 'active' : ''}`}

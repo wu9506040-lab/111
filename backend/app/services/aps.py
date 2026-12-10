@@ -85,6 +85,8 @@ def load_planning_cost_params(conn: sqlite3.Connection) -> dict[str, Any]:
     ot_rate = _val("加班综合费率", OVERTIME_COST_PER_HOUR)
     sub_cost = _val("外协单件成本", 40.0)
     delay_cost = _val("延交沟通折扣成本", 7.5)
+    extra_shift_h = _val("夜班日增工时", 4.0)
+    extra_shift_wk_cost = _val("夜班周增成本", 8500.0)
     return {
         "daily_ot_cap_h": max(0.0, daily_ot),
         "allow_weekend_ot": allow_wknd,
@@ -92,6 +94,8 @@ def load_planning_cost_params(conn: sqlite3.Connection) -> dict[str, Any]:
         "overtime_cost_per_hour": max(0.0, ot_rate),
         "subcontract_cost_per_unit": max(0.0, sub_cost),
         "delay_cost_per_unit": max(0.0, delay_cost),
+        "extra_shift_hours_per_day": max(1.0, extra_shift_h),
+        "extra_shift_weekly_cost": max(0.0, extra_shift_wk_cost),
         "source": "aps_constraints（支持配置中心及企业知识库文档自动覆写）",
     }
 

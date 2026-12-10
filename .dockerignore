@@ -1,0 +1,13 @@
+.git
+.venv
+.pytest_cache
+__pycache__
+*.pyc
+*.pyo
+*.zip
+frontend/node_modules
+frontend/dist
+var/*.log
+var/*.err
+汇报材料
+智造计划智能体平台原型.html

@@ -1,0 +1,163 @@
+"""数据清洗引擎：受规则知识库 (KB-001~KB-007) 驱动的确定性 7 类清洗规则。"""
+
+from __future__ import annotations
+
+import math
+import sqlite3
+from collections import defaultdict
+from typing import Any
+
+import numpy as np
+
+from backend.app.db.connection import append_audit, now_iso
+
+
+def _active_rules(conn: sqlite3.Connection) -> set[str]:
+    rows = conn.execute(
+        "SELECT rule_id FROM knowledge_rules WHERE status IN ('生效', '已调整')"
+    ).fetchall()
+    return {str(r["rule_id"]) for r in rows}
+
+
+def run_cleaning_pipeline(
+    conn: sqlite3.Connection,
+    batch_id: str,
+    *,
+    actor: str = "系统",
+) -> dict[str, Any]:
+    """按知识库生效规则扫描 sales_history，执行去重、断货标记、3σ平滑、缺失/负值/单位检查并写清洗日志。"""
+    active = _active_rules(conn)
+    rows = conn.execute("SELECT * FROM sales_history ORDER BY week_start, sku_id, channel, id").fetchall()
+    ts = now_iso()
+
+    stats = {
+        "total_rows": len(rows),
+        "duplicates": 0,
+        "stockout_zero": 0,
+        "outliers_smoothed": 0,
+        "missing_marked": 0,
+        "negative_flagged": 0,
+        "unit_converted": 0,
+    }
+    new_logs: list[tuple[Any, ...]] = []
+
+    # 1) 重复单据去重（KB-001）
+    seen_keys: set[tuple[str, str, str, float | None]] = set()
+    if "KB-001" in active:
+        for r in rows:
+            key = (str(r["week_start"]), str(r["sku_id"]), str(r["channel"]), r["raw_qty"])
+            if r["is_duplicate"] == "是" or (r["raw_qty"] is not None and key in seen_keys):
+                stats["duplicates"] += 1
+                if r["is_duplicate"] != "是":
+                    conn.execute(
+                        "UPDATE sales_history SET is_duplicate='是', quality_flag='重复单据' WHERE id=?",
+                        (r["id"],),
+                    )
+                    new_logs.append((
+                        batch_id, "去重", f"{r['sku_id']} / {r['week_start']}", "KB-001 重复单据去重",
+                        1, str(r["raw_qty"]), "0", "0", "已处理", ts, "自动检测重复行",
+                    ))
+            else:
+                seen_keys.add(key)
+
+    # 2) 按 SKU 计算正常历史均值与标准差（排除重复、空值、断货零值与负值），供 3σ 平滑（KB-004）
+    sku_vals: dict[str, list[float]] = defaultdict(list)
+    for r in rows:
+        if r["is_duplicate"] == "是" or r["raw_qty"] is None:
+            continue
+        val = float(r["raw_qty"])
+        if val > 0 and int(r["stockout_days"] or 0) < 5:
+            sku_vals[str(r["sku_id"])].append(val)
+
+    sku_bounds: dict[str, tuple[float, float]] = {}
+    for sku_id, vals in sku_vals.items():
+        if len(vals) >= 4:
+            arr = np.asarray(vals, dtype=float)
+            mean = float(np.mean(arr))
+            std = float(np.std(arr, ddof=1))
+            if std > 1e-6:
+                sku_bounds[sku_id] = (mean, mean + 3.0 * std)
+
+    for r in rows:
+        if r["is_duplicate"] == "是":
+            continue
+        rid = int(r["id"])
+        sku_id = str(r["sku_id"])
+        raw = r["raw_qty"]
+        stockout_days = int(r["stockout_days"] or 0)
+
+        # KB-003 缺失值不插补
+        if raw is None:
+            stats["missing_marked"] += 1
+            if "KB-003" in active and r["quality_flag"] == "正常":
+                conn.execute(
+                    "UPDATE sales_history SET quality_flag='缺失', actual_qty=NULL WHERE id=?",
+                    (rid,),
+                )
+            continue
+
+        val = float(raw)
+        # KB-005 负值销量待人工确认
+        if val < 0:
+            stats["negative_flagged"] += 1
+            if "KB-005" in active and r["quality_flag"] == "正常":
+                conn.execute(
+                    "UPDATE sales_history SET quality_flag='负值待确认' WHERE id=?",
+                    (rid,),
+                )
+                new_logs.append((
+                    batch_id, "负值标记", f"{sku_id} / {r['week_start']}", "KB-005 负值销量处理",
+                    1, str(val), str(val), "0", "待确认", ts, "退货大于销售，不参与训练",
+                ))
+            continue
+
+        # KB-002 断货零销量标记
+        if stockout_days >= 5 and val == 0:
+            stats["stockout_zero"] += 1
+            if "KB-002" in active and r["quality_flag"] == "正常":
+                conn.execute(
+                    "UPDATE sales_history SET quality_flag='断货零销量' WHERE id=?",
+                    (rid,),
+                )
+            continue
+
+        # KB-004 3σ 异常尖峰平滑（保留原始值，写入 clean_adj）
+        if "KB-004" in active and sku_id in sku_bounds and float(r["clean_adj"] or 0) == 0:
+            _mean, upper = sku_bounds[sku_id]
+            if val > upper and math.isfinite(upper):
+                smoothed = round(upper, 1)
+                adj = round(smoothed - val, 1)
+                conn.execute(
+                    "UPDATE sales_history SET clean_adj=?, actual_qty=?, quality_flag='异常尖峰已平滑' WHERE id=?",
+                    (adj, smoothed, rid),
+                )
+                stats["outliers_smoothed"] += 1
+                new_logs.append((
+                    batch_id, "异常值", f"{sku_id} / {r['week_start']}", "KB-004 3σ 尖峰平滑",
+                    1, str(val), str(smoothed), str(adj), "已处理", ts, "按上限平滑并保留原始值",
+                ))
+
+        if "单位" in str(r["anomaly_note"] or "") or "箱" in str(r["anomaly_note"] or ""):
+            stats["unit_converted"] += 1
+
+    for log_row in new_logs:
+        conn.execute(
+            """
+            INSERT INTO cleaning_logs
+            (batch_id, step_name, target_obj, rule_name, row_count, before_val, after_val, adj_val, status, logged_at, notes)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            log_row,
+        )
+
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="数据清洗",
+        target_obj=f"批次 {batch_id}",
+        before_val=f"总计 {stats['total_rows']} 行",
+        after_val=f"去重 {stats['duplicates']} / 断货 {stats['stockout_zero']} / 平滑 {stats['outliers_smoothed']} / 负值 {stats['negative_flagged']}",
+        approval_status="已生效",
+        notes=f"应用 {len(active)} 条知识库规则",
+    )
+    return {"batch_id": batch_id, "stats": stats, "new_log_count": len(new_logs)}

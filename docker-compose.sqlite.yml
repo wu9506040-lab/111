@@ -1,0 +1,25 @@
+# 智造计划智能体平台 · 轻量单容器 Docker 启动（直接挂载本地 ./var/platform.db，无需拉取 PostgreSQL）
+# 用法：docker compose -f docker-compose.sqlite.yml up -d --build
+services:
+  platform:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    environment:
+      PLATFORM_ENV: ${PLATFORM_ENV:-development}
+      PLATFORM_VAR_DIR: /app/var
+      PLATFORM_SEED_DATA_DIR: /app/数据
+      PLATFORM_SECRET_KEY: ${PLATFORM_SECRET_KEY:-smart-mfg-platform-change-me-32chars-key}
+      PLATFORM_MAX_UPLOAD_MB: ${PLATFORM_MAX_UPLOAD_MB:-20}
+      PLATFORM_CORS_ORIGINS: ${PLATFORM_CORS_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com/v1}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      LLM_ALLOWED_LOCAL_HOSTS: ${LLM_ALLOWED_LOCAL_HOSTS:-127.0.0.1:11434,localhost:11434,host.docker.internal:11434}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      - ./var:/app/var
+      - ./数据:/app/数据

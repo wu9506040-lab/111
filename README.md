@@ -1,70 +1,98 @@
-# 可信需求预测平台 · M1 集成说明
+# 智造计划智能体平台
 
-M1 交付一条可证伪的窄链路：**真实数据清洗 → 可信预测 → 白盒解释**。三条承重墙纪律贯穿全程：缺货还原只给区间、n<400 强制「证据不足」、解释绑同一 `forecast_run` 且不出净损益排名。
+面向制造企业的 AI 计划与排产闭环平台：**数据中台接入与清洗 → 需求预测（事件驱动）→ S&OP 产销协同 → APS 智能排产与插单 → 工单执行闭环 → 异常审核与规则知识库**，配备受控 AI 智能体进行跨模块分析、工具编排与决策辅助。
 
-## 目录与页面
+---
 
-| 块 | 页面 | 后端核心 |
-|---|---|---|
-| 数据治理（清洗） | `frontend/src/pages/DataGovernance.tsx` | `core/profiling/`、`services/cleaning_service.py` |
-| 预测工作台 | `frontend/src/pages/ForecastWorkbench.tsx` | `core/routing/`、`services/forecast_orchestrator.py` |
-| 模型实验室（解释区） | `frontend/src/pages/ModelLab.tsx` | `core/explanation/`、`services/explanation_service.py` |
+## 一、核心能力
 
-通用共享组件：`frontend/src/components/common/`（`EvidenceGradeTag` 复用 T04 解释区唯一实现；`GateBanner` 统一三态结论条）。
-API 路由由 `backend/app/main.py` 统一注册；各任务只交付 router，不改集成入口。
+| 模块 | 能力 |
+|---|---|
+| **驾驶舱** | 历史实际 / 统计基线 / 当前预测 / 可用产能四线趋势、交付/产能/齐套/准确率核心 KPI、工厂与产线负荷热力图、Top 风险与 AI 今日行动建议 |
+| **需求预测** | 7 类清洗规则、12 因子相关性/VIF 自动筛选、8 模型池按 SKU 滚动回测择优、三层需求结构（只读基线 + 因子贡献 + 已采纳人工事件）、自然语言提交事件 → AI 推算各周建议 → 人工采纳、FVA 与版本发布 |
+| **产销协同 (S&OP)** | 产线周历与停机保养 → 有效产能计算、月度与品类供需缺口、S0–S3 场景对比试算、BOM 展开物料需求与按交期顺序的齐套判定、成品库存覆盖天数 |
+| **智能排产 (APS)** | 有限产能约束求解（冻结期、缺料不排、换线矩阵、加班上限、交期/换线/成本权重）、方案 A/B/C 并排对比、交互式产线甘特图（支持微调重算）、急单插单 What-if（拆批/整单/外协）实时评估 |
+| **执行闭环** | 工单报工实绩 vs 计划对比、产线达成率、设备/物料/工艺工时偏差归因、一键反写工艺/日历参数并触发未冻结工单滚动重排 |
+| **企业配置 · 数据中台与知识库** | 企业档案与行业模板、产线日历、工艺换线、约束与权重、因子池与模型池、**SKU 画像档案室**（`unseen/seen/verified/rejected` + 人工修订留痕）、**规则知识库（KB-*）**、数据源与 Excel 导入导出、变更审计 |
+| **平台运维 · 审核中心** | 统一异常审核待办（需求事件/数据质量/模型降级/产能超载/事件拦截）、人工采纳/驳回/修正并自动回流规则知识库、8 步流水线与批次运行日志 |
+| **全局 AI 计划助手** | 受控 OpenAI 兼容 Function Calling Agent，自动注入页面/工厂/版本/SKU 上下文，白名单调用真实查询与试算工具，全动作留痕，数字零编造；无 Key 自动降级本地智能引擎 |
 
-## 环境准备
+---
 
-```bash
-# 1) PG16（唯一事务源；M1 只启用此容器）
-docker compose -f deploy/docker-compose.yml up -d
-docker compose -f deploy/docker-compose.yml ps        # 等 sft-pg16 healthy
+## 二、快速启动（Windows）
 
-# 2) 建表（按顺序，命令来自 Makefile migrate）
-make migrate        # 001_ods -> 002_fact_demand -> 005_asof_views_rls
+### 1. 环境准备
 
-# 3) 依赖：离线预装，不执行 pip install / npm install 联网
-make install        # 只校验 fastapi/pydantic/sqlalchemy/pytest/mypy/ruff 已预装
-cd frontend && npm run build   # node_modules 已预置
+Python 虚拟环境已位于 `.venv/`，前端依赖位于 `frontend/node_modules/`。如需全新安装：
 
-# 4) 导入 poC 数据（34 列 CSV，37,471 行）
-python backend/scripts/import_demo_csv.py            # 摘要 + SHA-256 取证，不写库
-python backend/scripts/import_demo_csv.py --import   # 接入 M1 注册表
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install -e .
+cd frontend; npm ci; cd ..
 ```
 
-## 起服务与三块演示
+复制 `.env.example` 为 `.env`，可选配置外部大模型（不配置则自动使用本地智能推理降级模式）：
 
-```bash
-uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
-cd frontend && npm run dev
+```env
+LLM_API_KEY=
+LLM_BASE_URL=https://api.openai.com/v1
+LLM_MODEL=gpt-4o-mini
 ```
 
-1. **清洗**：数据治理页导入 CSV → 看 12 步 DAG 与批次血缘 → 缺货日显示「原值 0 / 还原区间（估算）」并排，不做真值单点。
-2. **预测**：预测工作台选 `as_of`（无默认）→ 跑 `/v1/forecast/runs` → detail 一次拿回画像/分群/路由/点/区间/回测/协调；选少于 400 条的切片可看到「证据不足」与全 None 分位数。
-3. **解释**：模型实验室解释区绑定同一个 `forecast_run`，四层解释随 detail 返回；无识别条件的反事实只显示「证据不足 / 情景假设」，不留数字位。
+### 2. 启动后端（端口 8000）
 
-## 全套验证（均可复算）
+首次启动会自动初始化 `var/platform.db` 并导入 `E:\new\数据\` 下的 8 份标准制造数据：
 
-```bash
-python backend/scripts/golden_test.py                  # 固定数据集 + 冻结协议，重跑误差必须为 0
-python -m pytest backend/tests/ -q                     # 全量回归（含契约 / 验收 / DB migration）
-python -m ruff check backend/scripts/golden_test.py backend/tests/contracts/test_leak_guard.py backend/tests/acceptance/test_m1_e2e.py
-python -m mypy --config-file pyproject.toml backend/scripts/golden_test.py
-cd frontend && npm run build                           # tsc --noEmit && vite build
+```powershell
+E:\new\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```
 
-golden test 首次取证用 `--record` 打印协议 ID 与指纹，回填常量后再跑校验。指纹覆盖点/区间/路由/回测/协调/三态/证据等级；仅排除 `run_id`（uuid4 任务标识，非预测语义）。
+### 3. 启动前端（端口 3000，`/api` 自动代理到 8000）
 
-## 诚实的边界
+```powershell
+cd frontend
+npm run dev
+```
 
-- **缺货还原**：观测 0 不是真实需求；还原值只给敏感性区间并标「估算 / 情景假设、不可证伪」，原件锁死不改。
-- **证据不足**：`n < 400` → `coverage=None`、分位数全 None、界面显示「不可判定」；不硬给点估计。
-- **无 shap 降级**：未装 shap 或无 booster 时 engine 标为等价实现（非 TreeSHAP），绝不冒充；空矩阵返回「证据不足」。
-- **解释接线**：T03 `ForecastResult.as_dict()` 不携带 `model_version` / `snapshot_id` / `frozen_at`，在不改 T03 源文件的前提下**无法自动注入** `data["explanation"]`。detail 无 explanation 时前端走诚实占位层，是正确的 fail-closed；不硬凑参数、不伪造冻结信息。
-- **ROI / 净损益**：当前阶段不输出 ROI、净损益或净损益排名；人工假设级参数只出 A/B 引导（`ab_guidance`）。
-- **数据口径**：`sale_amount` 已归一化，不是绝对销量；`known_at` / 价格成本 / 渠道为模拟，输出恒带 `evidence_grade=模拟`。
-- **时间**：`as_of` 必填无默认值；时间与时间戳一律 UTC aware datetime。
+访问 `http://127.0.0.1:3000`。
 
-## 施工任务与追溯
+---
 
-T01 基础设施 → T02 清洗治理 → T03 预测引擎 → T04 解释门禁 → T05 集成验收。规格见 `SDD规格-T01.md` ~ `SDD规格-T05.md`；验收标准见 `技术架构方案.md` §11；编码红线见 `架构与编码约定.md` §3。
+## 三、测试与构建验证
+
+```powershell
+# 后端核心行为与数值测试
+E:\new\.venv\Scripts\python.exe -m pytest backend/tests -q
+
+# 前端类型检查与生产构建
+cd frontend
+npm run build
+```
+
+---
+
+## 四、目录结构
+
+```text
+E:\new
+├─ AGENT.md                 # 精简开发约束与行为门禁
+├─ README.md                # 本文件
+├─ pyproject.toml           # Python 项目与依赖配置
+├─ .env.example             # 环境变量示例
+├─ 数据/                     # 8 份标准制造业务数据集（00~07 Excel）
+├─ docs/
+│   ├─ PRD.md               # 目标态产品规格
+│   └─ ARCHITECTURE.md      # 技术架构、数据模型与接口设计
+├─ backend/
+│   ├─ app/
+│   │   ├─ main.py          # FastAPI 入口与生命周期初始化
+│   │   ├─ config.py        # 环境与路径配置
+│   │   ├─ db/              # SQLite 数据中台 schema、连接与仓储
+│   │   ├─ services/        # 导入/清洗/因子/预测/事件/画像/S&OP/APS/执行/审核/导出
+│   │   ├─ agent/           # 受控 AI Agent（工具注册表/守卫/台账/LLM编排/降级）
+│   │   └─ api/             # REST API 路由（/api/v1/*）
+│   └─ tests/               # 行为与数值正确性测试
+├─ frontend/
+│   └─ src/                 # 现代 React + TypeScript 制造驾驶舱 UI
+└─ var/                     # 运行时 SQLite 库与导出文件（忽略提交）
+```

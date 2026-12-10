@@ -1,89 +1,36 @@
-# S-T01-T01 构建与部署骨架 —— 依赖与工具配置
-# 权威源：技术架构方案 §2.2 / §2.3 / §12.1；架构与编码约定 §3 / §3.7.6；SDD规格-T01 A1/A2
-# M1 纪律：本文件只声明版本，不执行 pip install；在线 pip 索引不通，运行环境用预装包。
-
 [build-system]
-requires = ["poetry-core>=1.9.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
 
 [project]
-name = "smart-forecast-platform"
-version = "0.1.0"
-description = "T01 项目基础设施与承重墙骨架（FastAPI + PG16 + React 空壳入口）"
+name = "smart-mfg-plan-agent"
+version = "1.0.0"
+description = "智造计划智能体平台：需求预测 → 产销协同 → 智能排产 → 执行闭环"
 requires-python = ">=3.11,<4.0"
-authors = [{ name = "SDD T01 工程队" }]
-classifiers = [
-  "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.11",
-  "Programming Language :: Python :: 3.12",
-  "Programming Language :: Python :: 3.13",
+dependencies = [
+  "fastapi>=0.115,<1.0",
+  "uvicorn>=0.30,<1.0",
+  "pydantic>=2.8,<3.0",
+  "SQLAlchemy>=2.0,<3.0",
+  "pandas>=2.2,<4.0",
+  "numpy>=2.0,<3.0",
+  "scipy>=1.13,<2.0",
+  "lightgbm>=4.3,<5.0",
+  "openpyxl>=3.1,<4.0",
+  "xlsxwriter>=3.2,<4.0",
+  "httpx>=0.27,<1.0",
+  "python-multipart>=0.0.9",
 ]
 
-# 本仓库是应用工程，不做分发安装；依赖由 [tool.poetry.*] 单一来源声明。
-[tool.poetry]
-package-mode = false
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0,<10.0",
+]
 
-# 运行时依赖（M1 实际启用的包）；版本取已装包实际版本向下兼容的合理范围。
-# A1 判据锚点：fastapi / pydantic / sqlalchemy 三项在此表行首声明。
-[tool.poetry.dependencies]
-python = ">=3.11,<4.0"
-fastapi = ">=0.110,<1.0"
-pydantic = ">=2.6,<3.0"
-uvicorn = ">=0.29,<1.0"
-sqlalchemy = ">=2.0,<3.0"
-asyncpg = ">=0.29,<1.0"
-alembic = ">=1.13,<2.0"
-pandas = ">=2.2,<3.0"
-pyarrow = ">=15.0,<20.0"
-lightgbm = ">=4.3,<5.0"
-statsforecast = ">=1.7,<2.0"
-mlforecast = ">=0.13,<1.0"
-mapie = ">=0.9,<1.0"
-shap = ">=0.45,<1.0"
-
-# 阶段激活依赖：目录与接口在 M1 建好，按技术架构方案 §5.3 判据激活，不预先接服务。
-mlflow = ">=2.12,<3.0"
-opentelemetry-sdk = ">=1.24,<2.0"
-
-# 开发 / 验证依赖（A1 判据锚点：pytest / mypy / ruff 三项在此表行首声明）。
-[tool.poetry.group.dev.dependencies]
-pytest = ">=7.4,<10.0"
-mypy = ">=1.8,<3.0"
-ruff = ">=0.5,<1.0"
-
-[tool.ruff]
-line-length = 100
-target-version = "py311"
-src = ["backend"]
-
-[tool.ruff.lint]
-# 架构与编码约定 §3.7.6：E/F 基础、ANN 强制类型注解、B 内置误用、SIM 冗余、ARG 未用参数。
-select = ["E", "F", "ANN", "B", "SIM", "ARG"]
-ignore = []
-
-[tool.ruff.lint.per-file-ignores]
-"backend/tests/**" = ["ANN"]
-
-[tool.mypy]
-python_version = "3.11"
-strict = true
-warn_unused_configs = true
-no_implicit_optional = true
-explicit_package_bases = true
-mypy_path = "."
-files = ["backend/app"]
-
-[[tool.mypy.overrides]]
-module = ["lightgbm.*", "statsforecast.*", "mlforecast.*", "mapie.*", "shap.*", "mlflow.*"]
-ignore_missing_imports = true
+[tool.setuptools.packages.find]
+include = ["backend*"]
 
 [tool.pytest.ini_options]
-minversion = "7.4"
 testpaths = ["backend/tests"]
 python_files = ["test_*.py"]
-addopts = "-q --strict-markers"
-markers = [
-  "contract: 29 项常绿契约测试（技术架构方案 §11.1）",
-  "golden: 冻结协议重跑，误差必须为 0（架构与编码约定 §3.6）",
-  "hardening: 越权 / 时间穿越 / 因果注入构造测试",
-]
+addopts = "-q"

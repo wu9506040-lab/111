@@ -1,5 +1,0 @@
-<Slide notes={`汇报就到这里。三样东西——能查的数、带把握的区间、说清错在哪的本事，都做好了，也都给了您现场验的办法。我等您一个决定：给一个真实场景，做回头验证。谢谢。`} style={{ width: 1280, height: 720, padding: 60, background: '#FFFFFF', flexDirection: 'column', justifyContent: 'center', alignItems: 'center' }}>
-  <Box style={{ width: 120, height: 3, background: '#234B80', marginBottom: 44 }} />
-  <Text style={{ fontSize: 48, color: '#1A3358', fontWeight: 'bold', textAlign: 'center', lineHeight: 1.4 }}>宁可不说，也不给做不得准的数</Text>
-  <Text style={{ fontSize: 20, color: '#666666', textAlign: 'center', marginTop: 34 }}>三样东西已备好，等您一个真实场景</Text>
-</Slide>

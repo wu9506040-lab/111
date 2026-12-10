@@ -1,0 +1,45 @@
+# 智造计划智能体平台 · 一键 Docker 启动编排（PostgreSQL 16 + 前后端一体化容器）
+# 默认访问地址：http://localhost:8000
+# 首次启动时若 ./var/platform.db 存在，系统会自动将其全部历史数据、版本、规则无损迁移进 PostgreSQL 16
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PG_DB:-smart_mfg}
+      POSTGRES_USER: ${PG_USER:-smart_mfg}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-smart_mfg_2026}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-smart_mfg} -d ${PG_DB:-smart_mfg}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  platform:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PLATFORM_ENV: ${PLATFORM_ENV:-development}
+      DATABASE_URL: postgresql://${PG_USER:-smart_mfg}:${PG_PASSWORD:-smart_mfg_2026}@postgres:5432/${PG_DB:-smart_mfg}
+      PLATFORM_SECRET_KEY: ${PLATFORM_SECRET_KEY:-smart-mfg-platform-change-me-32chars-key}
+      PLATFORM_MAX_UPLOAD_MB: ${PLATFORM_MAX_UPLOAD_MB:-20}
+      PLATFORM_CORS_ORIGINS: ${PLATFORM_CORS_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com/v1}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      LLM_ALLOWED_LOCAL_HOSTS: ${LLM_ALLOWED_LOCAL_HOSTS:-127.0.0.1:11434,localhost:11434,host.docker.internal:11434}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      - ./var:/app/var
+      - ./数据:/app/数据
+
+volumes:
+  pg_data:

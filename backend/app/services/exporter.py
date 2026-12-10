@@ -1,0 +1,197 @@
+"""多域 Excel 报表导出服务（预测结果 / 月度产销平衡 / APS 排产方案 / 执行偏差报表）。"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+
+from backend.app.config import get_settings
+from backend.app.services import aps, execution, forecasting, sop
+
+
+def _style_header(ws, headers: list[str], title: str) -> None:
+    ws.append([title])
+    ws["A1"].font = Font(bold=True, size=12, color="0F172A")
+    ws.append([])
+    ws.append(headers)
+    fill = PatternFill("solid", fgColor="1E3A8A")
+    font = Font(bold=True, color="FFFFFF")
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=3, column=col_idx)
+        cell.fill = fill
+        cell.font = font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    ws.freeze_panes = "A4"
+
+
+def export_report(
+    conn: sqlite3.Connection,
+    report_type: str,
+    *,
+    version: str | None = None,
+    factory: str | None = None,
+) -> tuple[Path, str]:
+    """生成真实 Excel 报表落盘到 var/exports/，返回 (文件路径, 下载文件名)。"""
+    settings = get_settings()
+    settings.exports_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    wb = Workbook()
+    ws = wb.active
+
+    if report_type == "forecast":
+        rows = forecasting.get_three_layer_weekly_rows(conn, version=version, factory=factory)
+        ver = rows[0]["version"] if rows else (version or "v1.0")
+        ws.title = "需求预测明细"
+        _style_header(
+            ws,
+            ["周起始", "周结束", "月份", "SKU", "商品名称", "品类", "工厂", "主产线",
+             "统计基线", "因子贡献", "已采纳事件", "当前预测", "调整幅度%", "阈值判定",
+             "置信下限", "置信上限", "优选模型"],
+            f"智造计划智能体平台 · 需求预测导出（版本 {ver} · 三层结构：基线+因子+已采纳事件 · 生成时间 {stamp}）",
+        )
+        for r in rows:
+            ws.append([
+                r["week_start"], r["week_end"], r["month_key"], r["sku_id"], r["sku_name"],
+                r["category"], r["factory_code"], r["main_line"], r["baseline_qty"],
+                r["factor_qty"], r["event_qty"], r["current_qty"], round(r["adj_ratio"] * 100, 1),
+                r["threshold_flag"], r["ci_lower"], r["ci_upper"], r["selected_model"],
+            ])
+        fname = f"需求预测_{ver}_{stamp}.xlsx"
+
+    elif report_type == "sop":
+        ov = sop.get_sop_overview(conn, version=version, factory=factory)
+        mat = sop.get_materials_and_kitting(conn, version=version, factory=factory)
+        ws.title = "月度供需平衡"
+        _style_header(
+            ws,
+            ["月份", "需求合计(件)", "有效产能合计(件)", "供需缺口(件)", "缺口率%", "状态", "建议措施"],
+            f"智造计划智能体平台 · S&OP 月度产销平衡报表（当前方案：{ov['selected_scene']} · {stamp}）",
+        )
+        for r in ov["monthly_balance"]:
+            ws.append([r["month"], r["demand_qty"], r["capacity_qty"], r["gap_qty"], r["gap_rate_pct"], r["status"], r["note"]])
+
+        ws2 = wb.create_sheet("品类缺口与RCCP")
+        _style_header(ws2, ["月份", "品类", "产线", "需求", "有效产能", "缺口", "负荷率%", "状态", "建议"], "分品类供需缺口")
+        for r in ov["category_gaps"]:
+            ws2.append([r["month"], r["category"], r["line_code"], r["demand_qty"], r["capacity_qty"], r["gap_qty"], r["load_pct"], r["status"], r["advice"]])
+
+        ws3 = wb.create_sheet("物料齐套与库存")
+        _style_header(ws3, ["物料编码", "物料名称", "单位", "现有库存", "在途", "到货日", "计划周需求", "计划周净缺口", "1月需求", "1月缺口", "状态"], "BOM 展开物料与齐套")
+        for m in mat["materials"]:
+            ws3.append([m["material_id"], m["material_name"], m["unit"], m["on_hand"], m["in_transit"], m["eta_date"], m["plan_week_demand"], m["plan_week_gap"], m["jan_demand"], m["jan_gap"], m["status"]])
+        fname = f"产销平衡S&OP_{stamp}.xlsx"
+
+    elif report_type == "aps":
+        ov = aps.get_aps_overview(conn, factory=factory)
+        active = ov["active_plan"]
+        ws.title = "APS排产明细"
+        _style_header(
+            ws,
+            ["方案", "工单号", "SKU", "商品名称", "产线", "工厂", "计划数量", "计划工时(h)",
+             "换线工时(h)", "开工日", "完工日", "交期", "是否冻结", "齐套状态", "准时", "排产状态"],
+            f"智造计划智能体平台 · APS 排产方案导出（{ov['selected_plan_id']} · 准时率 {active['otd_pct']}% · 负荷 {active['load_pct']}% · {stamp}）",
+        )
+        for item in active["items"]:
+            ws.append([
+                item["plan_id"], item["mo_id"], item["sku_id"], item["sku_name"],
+                item["line_name"], item["factory_code"], item["plan_qty"], item["plan_hours"],
+                item["setup_hours"], item["start_date"], item["end_date"], item["due_date"],
+                "是" if item["is_frozen"] else "否", item["kitting_status"],
+                "是" if item["on_time"] else "否", item["status"],
+            ])
+        fname = f"APS排产方案_{ov['selected_plan_id']}_{stamp}.xlsx"
+
+    elif report_type == "execution":
+        ov = execution.get_execution_overview(conn, factory=factory)
+        ws.title = "工单报工与偏差"
+        _style_header(
+            ws,
+            ["工单号", "SKU", "商品名称", "产线", "计划工时", "实际工时", "偏差工时",
+             "计划数量", "实际数量", "达成率%", "偏差原因", "准时判定"],
+            f"智造计划智能体平台 · 执行闭环报工报表（计划达成率 {ov['kpis']['plan_achieve_pct']}% · 损失工时 {ov['kpis']['lost_hours_total']}h · {stamp}）",
+        )
+        for r in ov["reports"]:
+            ws.append([
+                r["mo_id"], r["sku_id"], r["sku_name"], r["line_name"], r["plan_hours"],
+                r["actual_hours"], r["dev_hours"], r["plan_qty"], r["actual_qty"],
+                round(float(r["achieve_rate"]) * 100, 1), r["dev_cause"], r["on_time_label"],
+            ])
+        fname = f"执行偏差报表_{stamp}.xlsx"
+    elif report_type == "dispatch":
+        ov = aps.get_aps_overview(conn, factory=factory)
+        active = ov["active_plan"]
+        ws.title = "车间日派工单"
+        _style_header(
+            ws,
+            ["产线", "工厂", "计划开工日", "计划完工日", "工单号", "SKU", "商品名称",
+             "计划产量(件)", "净工时(h)", "换线/清洗(h)", "换线类型", "是否冻结", "交付交期", "班长签字确认"],
+            f"智造计划智能体平台 · 车间派工单（来源：{ov['selected_plan_id']} · 准时率 {active['otd_pct']}% · {stamp}）",
+        )
+        sched_items = [it for it in active["items"] if it["status"] == "已排产"]
+        sched_items.sort(key=lambda x: (x["line_code"], x["start_date"], x["mo_id"]))
+        for it in sched_items:
+            ws.append([
+                f"{it['line_code']} {it['line_name']}", it["factory_code"], it["start_date"], it["end_date"],
+                it["mo_id"], it["sku_id"], it["sku_name"], it["plan_qty"], it["plan_hours"],
+                it["setup_hours"], it.get("setup_type") or "无需换线", "冻结锁定" if it["is_frozen"] else "正常",
+                it["due_date"], "",
+            ])
+        fname = f"车间派工单_{stamp}.xlsx"
+
+    elif report_type == "picking":
+        ov = aps.get_aps_overview(conn, factory=factory)
+        active = ov["active_plan"]
+        bom_graph = sop._load_bom_graph(conn)
+        ws.title = "仓库领料单"
+        _style_header(
+            ws,
+            ["计划开工日", "产线", "工单号", "成品SKU", "成品名称", "计划产量",
+             "领用物料编码", "物料名称", "应领数量", "单位", "齐套状态", "仓管发料签字"],
+            f"智造计划智能体平台 · 仓库按工单领料清单（来源：{ov['selected_plan_id']} · {stamp}）",
+        )
+        sched_items = [it for it in active["items"] if it["status"] == "已排产"]
+        sched_items.sort(key=lambda x: (x["start_date"], x["line_code"], x["mo_id"]))
+        for it in sched_items:
+            leaves = sop._explode_bom_recursive(bom_graph, it["sku_id"], float(it["plan_qty"]))
+            if not leaves:
+                ws.append([
+                    it["start_date"], it["line_code"], it["mo_id"], it["sku_id"], it["sku_name"],
+                    it["plan_qty"], "—", "无BOM配置", 0, "", it["kitting_status"], "",
+                ])
+            for lf in leaves:
+                ws.append([
+                    it["start_date"], it["line_code"], it["mo_id"], it["sku_id"], it["sku_name"],
+                    it["plan_qty"], lf["material_id"], lf["material_name"], round(lf["req_qty"], 2),
+                    lf["unit"], it["kitting_status"], "",
+                ])
+        fname = f"仓库领料单_{stamp}.xlsx"
+
+    elif report_type == "procurement":
+        pr = sop.generate_procurement_requisitions(conn, version=version, factory=factory)
+        ws.title = "采购紧急请购单"
+        _style_header(
+            ws,
+            ["请购单号", "紧急程度", "物料编码", "物料名称", "类别", "供应商", "采购周期(天)",
+             "现有库存", "在途数量", "计划周需求", "净缺口", "起订量(MOQ)", "建议采购量", "单位",
+             "最晚下单日", "需到货日", "采购建议"],
+            f"智造计划智能体平台 · 采购请购与催料清单（紧急 {pr['urgent_count']} 项 · {stamp}）",
+        )
+        for r in pr["items"]:
+            ws.append([
+                r["req_id"], r["urgency"], r["material_id"], r["material_name"], r["material_type"],
+                r["supplier"], r["lead_time_days"], r["on_hand"], r["in_transit"], r["plan_week_demand"],
+                r["net_shortage"], r["moq"], r["suggested_order_qty"], r["unit"],
+                r["latest_order_date"], r["need_by_date"], r["advice"],
+            ])
+        fname = f"采购请购单_{stamp}.xlsx"
+
+    else:
+        raise ValueError(f"不支持的导出报表类型：{report_type}（仅支持 forecast / sop / aps / execution / dispatch / picking / procurement）")
+
+    out_path = settings.exports_dir / fname
+    wb.save(out_path)
+    return out_path, fname

@@ -1,0 +1,1248 @@
+-- 智造计划智能体平台 · 统一数据中台 Schema (SQLite WAL)
+-- 覆盖六大域：主数据 / 需求预测与事件 / 供应与工单 / S&OP与APS / 知识库与SKU画像 / 运维与AI编排审计
+
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS meta (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- ============================================================================
+-- 1. 主数据域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS enterprise_config (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    enterprise_name TEXT NOT NULL DEFAULT '东莞某食品制造有限公司',
+    industry_tpl    TEXT NOT NULL DEFAULT '食品饮料',
+    planning_mode   TEXT NOT NULL DEFAULT 'MTS 为主 + 礼盒 MTO',
+    planning_cycle  TEXT NOT NULL DEFAULT '周滚动 + 月度 S&OP',
+    timezone        TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+    as_of_date      TEXT NOT NULL DEFAULT '2026-12-07',
+    active_batch_id TEXT NOT NULL DEFAULT 'B20261207-03',
+    active_version  TEXT NOT NULL DEFAULT 'v1.0',
+    active_sop_scene TEXT NOT NULL DEFAULT 'S1 加班扩能',
+    active_aps_plan TEXT NOT NULL DEFAULT '方案C',
+    updated_at      TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS factories (
+    factory_code TEXT PRIMARY KEY,
+    factory_name TEXT NOT NULL,
+    location     TEXT NOT NULL DEFAULT '',
+    lines_text   TEXT NOT NULL DEFAULT '',
+    planner      TEXT NOT NULL DEFAULT '',
+    timezone     TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+    status       TEXT NOT NULL DEFAULT '启用'
+);
+
+CREATE TABLE IF NOT EXISTS production_lines (
+    line_code        TEXT PRIMARY KEY,
+    line_name        TEXT NOT NULL,
+    factory_code     TEXT NOT NULL,
+    category         TEXT NOT NULL,
+    shift_text       TEXT NOT NULL DEFAULT '',
+    workdays_per_wk  INTEGER NOT NULL DEFAULT 6,
+    hours_per_day    REAL NOT NULL DEFAULT 8.0,
+    weekly_hours     REAL NOT NULL DEFAULT 48.0,
+    std_rate         REAL NOT NULL DEFAULT 100.0,
+    eff_ratio        REAL NOT NULL DEFAULT 0.95,
+    net_rate         REAL NOT NULL DEFAULT 95.0,
+    changeover_min   REAL NOT NULL DEFAULT 15.0,
+    status           TEXT NOT NULL DEFAULT '启用',
+    notes            TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS skus (
+    sku_id               TEXT PRIMARY KEY,
+    sku_name             TEXT NOT NULL,
+    brand                TEXT NOT NULL DEFAULT '',
+    category             TEXT NOT NULL,
+    main_channel         TEXT NOT NULL DEFAULT '',
+    second_channel       TEXT NOT NULL DEFAULT '',
+    main_channel_share   REAL NOT NULL DEFAULT 1.0,
+    main_line            TEXT NOT NULL,
+    factory_code         TEXT NOT NULL,
+    unit                 TEXT NOT NULL DEFAULT '件',
+    shelf_life_days      INTEGER NOT NULL DEFAULT 180,
+    launch_date          TEXT NOT NULL DEFAULT '',
+    demand_class         TEXT NOT NULL DEFAULT 'A-X',
+    owner                TEXT NOT NULL DEFAULT '',
+    status               TEXT NOT NULL DEFAULT '在售',
+    seasonality_amp      REAL NOT NULL DEFAULT 0.0,
+    confidence_band      REAL NOT NULL DEFAULT 0.15,
+    notes                TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS channels (
+    channel_name TEXT PRIMARY KEY,
+    description  TEXT NOT NULL DEFAULT '',
+    order_trait  TEXT NOT NULL DEFAULT '',
+    data_source  TEXT NOT NULL DEFAULT '',
+    owner        TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS materials (
+    material_id    TEXT PRIMARY KEY,
+    material_name  TEXT NOT NULL,
+    unit           TEXT NOT NULL DEFAULT 'kg',
+    supplier       TEXT NOT NULL DEFAULT '',
+    lead_time_days INTEGER NOT NULL DEFAULT 7,
+    safety_stock   REAL NOT NULL DEFAULT 0.0,
+    moq            REAL NOT NULL DEFAULT 0.0,
+    notes          TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS bom_items (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    sku_id        TEXT NOT NULL,
+    sku_name      TEXT NOT NULL DEFAULT '',
+    material_id   TEXT NOT NULL,
+    material_name TEXT NOT NULL DEFAULT '',
+    unit          TEXT NOT NULL DEFAULT '',
+    usage_per_unit REAL NOT NULL DEFAULT 0.0,
+    scrap_rate    REAL NOT NULL DEFAULT 0.0,
+    notes         TEXT NOT NULL DEFAULT '',
+    UNIQUE(sku_id, material_id)
+);
+
+CREATE TABLE IF NOT EXISTS changeover_matrix (
+    scenario     TEXT PRIMARY KEY,
+    duration_min REAL NOT NULL,
+    description  TEXT NOT NULL DEFAULT '',
+    applicable   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS shifts_calendar (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_type    TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    time_span    TEXT NOT NULL DEFAULT '',
+    scope        TEXT NOT NULL DEFAULT '',
+    overtime_ok  TEXT NOT NULL DEFAULT '否',
+    status       TEXT NOT NULL DEFAULT '生效',
+    notes        TEXT NOT NULL DEFAULT ''
+);
+
+-- ============================================================================
+-- 2. 需求历史、因子、模型、预测与人工事件域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS sales_history (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    week_start    TEXT NOT NULL,
+    week_end      TEXT NOT NULL,
+    sku_id        TEXT NOT NULL,
+    sku_name      TEXT NOT NULL DEFAULT '',
+    category      TEXT NOT NULL DEFAULT '',
+    channel       TEXT NOT NULL DEFAULT '',
+    order_qty     REAL,
+    raw_qty       REAL,
+    clean_adj     REAL NOT NULL DEFAULT 0.0,
+    actual_qty    REAL,
+    stockout_days INTEGER NOT NULL DEFAULT 0,
+    is_duplicate  TEXT NOT NULL DEFAULT '否',
+    quality_flag  TEXT NOT NULL DEFAULT '正常',
+    anomaly_note  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_sales_history_sku_wk ON sales_history(sku_id, week_start);
+
+CREATE TABLE IF NOT EXISTS factor_pool (
+    factor_name     TEXT PRIMARY KEY,
+    factor_type     TEXT NOT NULL DEFAULT '外部',
+    is_whitelisted  INTEGER NOT NULL DEFAULT 0,
+    correlation     REAL,
+    vif             REAL,
+    verdict         TEXT NOT NULL DEFAULT '待观察',
+    verdict_reason  TEXT NOT NULL DEFAULT '',
+    verdict_date    TEXT NOT NULL DEFAULT '',
+    owner           TEXT NOT NULL DEFAULT '系统',
+    affected_models TEXT NOT NULL DEFAULT '',
+    notes           TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS factor_values (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    week_start   TEXT NOT NULL,
+    week_end     TEXT NOT NULL DEFAULT '',
+    sku_id       TEXT NOT NULL,
+    sku_name     TEXT NOT NULL DEFAULT '',
+    factor_name  TEXT NOT NULL,
+    value        REAL,
+    unit         TEXT NOT NULL DEFAULT '',
+    data_source  TEXT NOT NULL DEFAULT '',
+    is_missing   TEXT NOT NULL DEFAULT '否',
+    notes        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_factor_values_sku ON factor_values(sku_id, factor_name, week_start);
+
+CREATE TABLE IF NOT EXISTS factor_logs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    logged_at   TEXT NOT NULL,
+    factor_name TEXT NOT NULL,
+    correlation REAL,
+    vif         REAL,
+    verdict     TEXT NOT NULL,
+    reason      TEXT NOT NULL DEFAULT '',
+    trigger_by  TEXT NOT NULL DEFAULT '自动',
+    owner       TEXT NOT NULL DEFAULT '系统',
+    batch_id    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS model_pool (
+    model_name    TEXT PRIMARY KEY,
+    model_type    TEXT NOT NULL,
+    scenario      TEXT NOT NULL DEFAULT '',
+    backtest_wape REAL,
+    backtest_mae  REAL,
+    train_time    TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT '参与赛马',
+    notes         TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS sku_model_selection (
+    sku_id              TEXT PRIMARY KEY,
+    sku_name            TEXT NOT NULL DEFAULT '',
+    selected_model      TEXT NOT NULL,
+    wape_baseline       REAL,
+    wape_with_events    REAL,
+    fva                 REAL,
+    mae                 REAL,
+    runner_up_model     TEXT NOT NULL DEFAULT '',
+    runner_up_wape      REAL,
+    selection_reason    TEXT NOT NULL DEFAULT '',
+    history_weeks       INTEGER NOT NULL DEFAULT 12,
+    bias_baseline       REAL,
+    bias_with_events    REAL,
+    degrade_note        TEXT NOT NULL DEFAULT '',
+    notes               TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS forecast_baseline (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    version        TEXT NOT NULL DEFAULT 'v1.0',
+    week_start     TEXT NOT NULL,
+    week_end       TEXT NOT NULL,
+    month_key      TEXT NOT NULL,
+    sku_id         TEXT NOT NULL,
+    sku_name       TEXT NOT NULL DEFAULT '',
+    category       TEXT NOT NULL DEFAULT '',
+    main_channel   TEXT NOT NULL DEFAULT '',
+    baseline_qty   REAL NOT NULL DEFAULT 0.0,
+    ci_lower       REAL NOT NULL DEFAULT 0.0,
+    ci_upper       REAL NOT NULL DEFAULT 0.0,
+    ci_level       TEXT NOT NULL DEFAULT '80%',
+    selected_model TEXT NOT NULL DEFAULT '',
+    history_weeks  INTEGER NOT NULL DEFAULT 12,
+    backtest_wape  REAL,
+    notes          TEXT NOT NULL DEFAULT '',
+    UNIQUE(version, sku_id, week_start)
+);
+CREATE INDEX IF NOT EXISTS ix_forecast_baseline_ver ON forecast_baseline(version, sku_id, week_start);
+
+CREATE TABLE IF NOT EXISTS factor_contributions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    week_start  TEXT NOT NULL,
+    sku_id      TEXT NOT NULL,
+    sku_name    TEXT NOT NULL DEFAULT '',
+    factor_name TEXT NOT NULL,
+    factor_type TEXT NOT NULL DEFAULT '',
+    delta_qty   REAL NOT NULL DEFAULT 0.0,
+    direction   TEXT NOT NULL DEFAULT '正向',
+    notes       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_factor_contrib_sku_wk ON factor_contributions(sku_id, week_start);
+
+CREATE TABLE IF NOT EXISTS demand_events (
+    event_id        TEXT PRIMARY KEY,
+    event_type      TEXT NOT NULL,
+    sku_id          TEXT NOT NULL,
+    sku_name        TEXT NOT NULL DEFAULT '',
+    start_week      TEXT NOT NULL,
+    end_week        TEXT NOT NULL,
+    total_impact    REAL NOT NULL DEFAULT 0.0,
+    owner           TEXT NOT NULL DEFAULT '计划员',
+    reason          TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    source          TEXT NOT NULL DEFAULT '人工录入',
+    status          TEXT NOT NULL DEFAULT '待审核',
+    review_todo_id  TEXT NOT NULL DEFAULT '',
+    ai_advice_id    TEXT NOT NULL DEFAULT '',
+    notes           TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS event_weekly_impacts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id   TEXT NOT NULL,
+    week_start TEXT NOT NULL,
+    week_end   TEXT NOT NULL DEFAULT '',
+    sku_id     TEXT NOT NULL,
+    delta_qty  REAL NOT NULL DEFAULT 0.0,
+    status     TEXT NOT NULL DEFAULT '待审核',
+    event_type TEXT NOT NULL DEFAULT '',
+    notes      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_event_impacts_sku_wk ON event_weekly_impacts(sku_id, week_start, status);
+
+CREATE TABLE IF NOT EXISTS forecast_versions (
+    version       TEXT PRIMARY KEY,
+    batch_id      TEXT NOT NULL,
+    published_at  TEXT NOT NULL,
+    trigger_by    TEXT NOT NULL DEFAULT '',
+    scope_text    TEXT NOT NULL DEFAULT '',
+    event_count   INTEGER NOT NULL DEFAULT 0,
+    baseline_wape REAL,
+    adjusted_wape REAL,
+    fva           REAL,
+    status        TEXT NOT NULL DEFAULT '已发布',
+    notes         TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS channel_distribution (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    week_start     TEXT NOT NULL,
+    week_end       TEXT NOT NULL,
+    channel        TEXT NOT NULL,
+    covered_stores INTEGER NOT NULL DEFAULT 0,
+    active_stores  INTEGER NOT NULL DEFAULT 0,
+    active_rate    REAL NOT NULL DEFAULT 0.0,
+    channel_inv    REAL NOT NULL DEFAULT 0.0,
+    notes          TEXT NOT NULL DEFAULT ''
+);
+
+-- ============================================================================
+-- 3. 供应、产能、库存与订单工单域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS line_weekly_calendar (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    factory_code        TEXT NOT NULL,
+    line_code           TEXT NOT NULL,
+    line_name           TEXT NOT NULL DEFAULT '',
+    week_start          TEXT NOT NULL,
+    week_end            TEXT NOT NULL,
+    shift_text          TEXT NOT NULL DEFAULT '',
+    hours_per_day       REAL NOT NULL DEFAULT 8.0,
+    base_workdays       INTEGER NOT NULL DEFAULT 6,
+    holiday_off_days    INTEGER NOT NULL DEFAULT 0,
+    actual_workdays     INTEGER NOT NULL DEFAULT 6,
+    planned_downtime_h  REAL NOT NULL DEFAULT 0.0,
+    unplanned_down_h    REAL NOT NULL DEFAULT 0.0,
+    available_hours     REAL NOT NULL DEFAULT 48.0,
+    std_rate            REAL NOT NULL DEFAULT 100.0,
+    eff_ratio           REAL NOT NULL DEFAULT 0.95,
+    net_rate            REAL NOT NULL DEFAULT 95.0,
+    theoretical_cap     REAL NOT NULL DEFAULT 0.0,
+    effective_cap       REAL NOT NULL DEFAULT 0.0,
+    month_key           TEXT NOT NULL,
+    notes               TEXT NOT NULL DEFAULT '',
+    UNIQUE(line_code, week_start)
+);
+
+CREATE TABLE IF NOT EXISTS downtime_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    line_code   TEXT NOT NULL,
+    down_type   TEXT NOT NULL,
+    start_date  TEXT NOT NULL,
+    end_date    TEXT NOT NULL,
+    impact_h    REAL NOT NULL DEFAULT 0.0,
+    reason      TEXT NOT NULL DEFAULT '',
+    is_planned  TEXT NOT NULL DEFAULT '是',
+    approver    TEXT NOT NULL DEFAULT '',
+    notes       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS material_inventory (
+    material_id       TEXT PRIMARY KEY,
+    material_name     TEXT NOT NULL,
+    material_type     TEXT NOT NULL DEFAULT '原料',
+    unit              TEXT NOT NULL DEFAULT 'kg',
+    on_hand           REAL NOT NULL DEFAULT 0.0,
+    safety_stock      REAL NOT NULL DEFAULT 0.0,
+    in_transit        REAL NOT NULL DEFAULT 0.0,
+    eta_date          TEXT NOT NULL DEFAULT '',
+    lead_time_days    INTEGER NOT NULL DEFAULT 7,
+    supplier          TEXT NOT NULL DEFAULT '',
+    plan_week_demand  REAL NOT NULL DEFAULT 0.0,
+    plan_week_gap     REAL NOT NULL DEFAULT 0.0,
+    status            TEXT NOT NULL DEFAULT '充足',
+    jan_gross_demand  REAL NOT NULL DEFAULT 0.0,
+    jan_net_gap       REAL NOT NULL DEFAULT 0.0,
+    time_risk         TEXT NOT NULL DEFAULT '',
+    notes             TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS finished_goods_inventory (
+    sku_id         TEXT PRIMARY KEY,
+    sku_name       TEXT NOT NULL DEFAULT '',
+    on_hand        REAL NOT NULL DEFAULT 0.0,
+    in_transit     REAL NOT NULL DEFAULT 0.0,
+    safety_stock   REAL NOT NULL DEFAULT 0.0,
+    avg_wk_demand  REAL NOT NULL DEFAULT 0.0,
+    coverage_weeks REAL NOT NULL DEFAULT 0.0,
+    status         TEXT NOT NULL DEFAULT '充足',
+    notes          TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS sales_orders (
+    order_id    TEXT PRIMARY KEY,
+    customer    TEXT NOT NULL DEFAULT '',
+    channel     TEXT NOT NULL DEFAULT '',
+    sku_id      TEXT NOT NULL,
+    sku_name    TEXT NOT NULL DEFAULT '',
+    qty         REAL NOT NULL DEFAULT 0.0,
+    unit        TEXT NOT NULL DEFAULT '件',
+    order_date  TEXT NOT NULL DEFAULT '',
+    due_date    TEXT NOT NULL DEFAULT '',
+    priority    TEXT NOT NULL DEFAULT '中',
+    order_type  TEXT NOT NULL DEFAULT '常规单',
+    status      TEXT NOT NULL DEFAULT '待排产',
+    linked_mo   TEXT NOT NULL DEFAULT '',
+    notes       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS work_orders (
+    mo_id             TEXT PRIMARY KEY,
+    sku_id            TEXT NOT NULL,
+    sku_name          TEXT NOT NULL DEFAULT '',
+    line_code         TEXT NOT NULL,
+    line_name         TEXT NOT NULL DEFAULT '',
+    factory_code      TEXT NOT NULL DEFAULT '',
+    plan_qty          REAL NOT NULL DEFAULT 0.0,
+    plan_hours        REAL NOT NULL DEFAULT 0.0,
+    setup_hours       REAL NOT NULL DEFAULT 0.25,
+    net_rate          REAL NOT NULL DEFAULT 95.0,
+    due_date          TEXT NOT NULL,
+    priority          TEXT NOT NULL DEFAULT '中',
+    is_frozen         INTEGER NOT NULL DEFAULT 0,
+    kitting_status    TEXT NOT NULL DEFAULT '齐套',
+    shortage_detail   TEXT NOT NULL DEFAULT '',
+    mat_demand_total  REAL NOT NULL DEFAULT 0.0,
+    mat_gap_total     REAL NOT NULL DEFAULT 0.0,
+    max_gap_ratio     REAL NOT NULL DEFAULT 0.0,
+    freeze_note       TEXT NOT NULL DEFAULT '',
+    notes             TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS work_order_reports (
+    mo_id         TEXT PRIMARY KEY,
+    sku_id        TEXT NOT NULL,
+    sku_name      TEXT NOT NULL DEFAULT '',
+    line_code     TEXT NOT NULL,
+    line_name     TEXT NOT NULL DEFAULT '',
+    week_start    TEXT NOT NULL,
+    week_end      TEXT NOT NULL,
+    plan_hours    REAL NOT NULL DEFAULT 0.0,
+    actual_hours  REAL NOT NULL DEFAULT 0.0,
+    dev_hours     REAL NOT NULL DEFAULT 0.0,
+    plan_qty      REAL NOT NULL DEFAULT 0.0,
+    actual_qty    REAL NOT NULL DEFAULT 0.0,
+    achieve_rate  REAL NOT NULL DEFAULT 0.0,
+    dev_cause     TEXT NOT NULL DEFAULT '',
+    on_time_flag  TEXT NOT NULL DEFAULT '是',
+    on_time_label TEXT NOT NULL DEFAULT '准时',
+    notes         TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS urgent_orders (
+    insert_id      TEXT PRIMARY KEY,
+    order_id       TEXT NOT NULL DEFAULT '',
+    sku_id         TEXT NOT NULL,
+    sku_name       TEXT NOT NULL DEFAULT '',
+    qty            REAL NOT NULL DEFAULT 0.0,
+    inserted_at    TEXT NOT NULL DEFAULT '',
+    orig_due_date  TEXT NOT NULL DEFAULT '',
+    new_due_date   TEXT NOT NULL DEFAULT '',
+    affected_mos   TEXT NOT NULL DEFAULT '',
+    impact_summary TEXT NOT NULL DEFAULT '',
+    action_plan    TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT '待决策',
+    notes          TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS deviation_causes (
+    cause_code   TEXT PRIMARY KEY,
+    category     TEXT NOT NULL,
+    description  TEXT NOT NULL,
+    occurrences  INTEGER NOT NULL DEFAULT 0,
+    lost_hours   REAL NOT NULL DEFAULT 0.0,
+    share        REAL NOT NULL DEFAULT 0.0,
+    improvement  TEXT NOT NULL DEFAULT '',
+    owner_dept   TEXT NOT NULL DEFAULT '',
+    linked_mos   TEXT NOT NULL DEFAULT ''
+);
+
+-- ============================================================================
+-- 4. S&OP 与 APS 配置/场景域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS sop_scenarios (
+    scenario_name TEXT PRIMARY KEY,
+    description   TEXT NOT NULL DEFAULT '',
+    demand_qty    REAL NOT NULL DEFAULT 0.0,
+    capacity_qty  REAL NOT NULL DEFAULT 0.0,
+    gap_qty       REAL NOT NULL DEFAULT 0.0,
+    gap_rate      REAL NOT NULL DEFAULT 0.0,
+    key_change    TEXT NOT NULL DEFAULT '',
+    conclusion    TEXT NOT NULL DEFAULT '',
+    extra_cost    REAL NOT NULL DEFAULT 0.0,
+    est_otd       REAL NOT NULL DEFAULT 0.0,
+    is_selected   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS sop_advices (
+    advice_id   TEXT PRIMARY KEY,
+    title       TEXT NOT NULL,
+    detail      TEXT NOT NULL DEFAULT '',
+    gain_text   TEXT NOT NULL DEFAULT '',
+    cost_text   TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT '待采纳',
+    adopted_at  TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS aps_constraints (
+    item_name    TEXT PRIMARY KEY,
+    item_type    TEXT NOT NULL DEFAULT '硬约束',
+    value_num    REAL NOT NULL DEFAULT 0.0,
+    unit         TEXT NOT NULL DEFAULT '',
+    description  TEXT NOT NULL DEFAULT '',
+    is_editable  INTEGER NOT NULL DEFAULT 1,
+    is_enabled   INTEGER NOT NULL DEFAULT 1,
+    impact_note  TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS whatif_options (
+    option_name     TEXT PRIMARY KEY,
+    insert_id       TEXT NOT NULL DEFAULT '',
+    description     TEXT NOT NULL DEFAULT '',
+    due_impact      TEXT NOT NULL DEFAULT '',
+    cost_impact     REAL NOT NULL DEFAULT 0.0,
+    material_impact TEXT NOT NULL DEFAULT '',
+    recommendation  TEXT NOT NULL DEFAULT '',
+    conclusion      TEXT NOT NULL DEFAULT ''
+);
+
+-- ============================================================================
+-- 5. 审核待办、规则知识库、SKU 画像档案室与数据源域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS review_todos (
+    todo_id       TEXT PRIMARY KEY,
+    todo_type     TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    linked_obj    TEXT NOT NULL DEFAULT '',
+    priority      TEXT NOT NULL DEFAULT '中',
+    submitter     TEXT NOT NULL DEFAULT '',
+    submitted_at  TEXT NOT NULL DEFAULT '',
+    ai_advice     TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT '待审核',
+    handler       TEXT NOT NULL DEFAULT '',
+    handled_at    TEXT NOT NULL DEFAULT '',
+    conclusion    TEXT NOT NULL DEFAULT '',
+    feedback_rule TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_rules (
+    rule_id     TEXT PRIMARY KEY,
+    category    TEXT NOT NULL,
+    description TEXT NOT NULL,
+    condition   TEXT NOT NULL DEFAULT '',
+    action      TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT '系统内置',
+    created_at  TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT '生效',
+    hit_count   INTEGER NOT NULL DEFAULT 0,
+    notes       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS sku_profiles (
+    profile_id       TEXT NOT NULL,
+    sku_id           TEXT NOT NULL,
+    profile_version  INTEGER NOT NULL,
+    batch_id         TEXT NOT NULL DEFAULT '',
+    facts_json       TEXT NOT NULL DEFAULT '{}',
+    ai_summary       TEXT NOT NULL DEFAULT '',
+    manual_notes     TEXT NOT NULL DEFAULT '',
+    risk_explanation TEXT NOT NULL DEFAULT '',
+    tags_json        TEXT NOT NULL DEFAULT '[]',
+    review_status    TEXT NOT NULL DEFAULT 'unseen',
+    human_verified   INTEGER NOT NULL DEFAULT 0,
+    generated_by     TEXT NOT NULL DEFAULT 'deterministic',
+    generated_at     TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (profile_id, profile_version)
+);
+CREATE INDEX IF NOT EXISTS ix_sku_profiles_sku ON sku_profiles(sku_id, profile_version DESC);
+
+CREATE TABLE IF NOT EXISTS sku_profile_revisions (
+    revision_id      TEXT PRIMARY KEY,
+    profile_id       TEXT NOT NULL,
+    sku_id           TEXT NOT NULL,
+    profile_version  INTEGER NOT NULL,
+    field_name       TEXT NOT NULL,
+    old_value        TEXT NOT NULL DEFAULT '',
+    new_value        TEXT NOT NULL DEFAULT '',
+    actor            TEXT NOT NULL DEFAULT '计划员',
+    reason           TEXT NOT NULL DEFAULT '',
+    knowledge_status TEXT NOT NULL DEFAULT 'approved',
+    created_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS data_sources (
+    source_name TEXT PRIMARY KEY,
+    source_type TEXT NOT NULL DEFAULT '',
+    mode        TEXT NOT NULL DEFAULT '',
+    frequency   TEXT NOT NULL DEFAULT '',
+    last_sync   TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT '正常',
+    owner       TEXT NOT NULL DEFAULT '',
+    is_enabled  INTEGER NOT NULL DEFAULT 1,
+    notes       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS io_configs (
+    config_name TEXT PRIMARY KEY,
+    io_type     TEXT NOT NULL,
+    mode        TEXT NOT NULL DEFAULT '',
+    file_format TEXT NOT NULL DEFAULT '',
+    scope_text  TEXT NOT NULL DEFAULT '',
+    schedule    TEXT NOT NULL DEFAULT '',
+    target      TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT '启用',
+    notes       TEXT NOT NULL DEFAULT ''
+);
+
+-- ============================================================================
+-- 6. 批次流水线、清洗日志、变更审计与 AI 编排台账域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS cleaning_logs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id   TEXT NOT NULL,
+    step_name  TEXT NOT NULL,
+    target_obj TEXT NOT NULL DEFAULT '',
+    rule_name  TEXT NOT NULL DEFAULT '',
+    row_count  INTEGER NOT NULL DEFAULT 0,
+    before_val TEXT NOT NULL DEFAULT '',
+    after_val  TEXT NOT NULL DEFAULT '',
+    adj_val    TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL DEFAULT '已处理',
+    logged_at  TEXT NOT NULL DEFAULT '',
+    notes      TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS pipeline_batches (
+    batch_id    TEXT PRIMARY KEY,
+    batch_type  TEXT NOT NULL,
+    started_at  TEXT NOT NULL,
+    ended_at    TEXT NOT NULL DEFAULT '',
+    duration    TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT '成功',
+    input_desc  TEXT NOT NULL DEFAULT '',
+    output_desc TEXT NOT NULL DEFAULT '',
+    anomaly_cnt INTEGER NOT NULL DEFAULT 0,
+    notes       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS pipeline_steps (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id    TEXT NOT NULL,
+    step_no     INTEGER NOT NULL,
+    step_name   TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT '成功',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    input_rows  INTEGER NOT NULL DEFAULT 0,
+    output_rows INTEGER NOT NULL DEFAULT 0,
+    anomaly_msg TEXT NOT NULL DEFAULT '',
+    notes       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    logged_at       TEXT NOT NULL,
+    actor           TEXT NOT NULL,
+    action_type     TEXT NOT NULL,
+    target_obj      TEXT NOT NULL,
+    before_val      TEXT NOT NULL DEFAULT '',
+    after_val       TEXT NOT NULL DEFAULT '',
+    approval_status TEXT NOT NULL DEFAULT '已生效',
+    notes           TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS agent_runs (
+    plan_id     TEXT PRIMARY KEY,
+    question    TEXT NOT NULL,
+    context_json TEXT NOT NULL DEFAULT '{}',
+    mode        TEXT NOT NULL DEFAULT 'local_fallback',
+    status      TEXT NOT NULL DEFAULT 'done',
+    answer_json TEXT NOT NULL DEFAULT '{}',
+    elapsed_ms  INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_actions (
+    action_id       TEXT PRIMARY KEY,
+    plan_id         TEXT NOT NULL,
+    step_index      INTEGER NOT NULL,
+    tool_name       TEXT NOT NULL,
+    args_json       TEXT NOT NULL DEFAULT '{}',
+    input_hash      TEXT NOT NULL DEFAULT '',
+    output_summary  TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'ok',
+    error_code      TEXT NOT NULL DEFAULT '',
+    retries         INTEGER NOT NULL DEFAULT 0,
+    elapsed_ms      INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL
+);
+
+-- ============================================================================
+-- 7. 大模型运行配置与 AI 异构数据接入编排域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS llm_config (
+    id               INTEGER PRIMARY KEY CHECK (id = 1),
+    provider_preset  TEXT NOT NULL DEFAULT 'deepseek',
+    base_url         TEXT NOT NULL DEFAULT '',
+    api_key          TEXT NOT NULL DEFAULT '',
+    model            TEXT NOT NULL DEFAULT '',
+    temperature      REAL NOT NULL DEFAULT 0.1,
+    enabled          INTEGER NOT NULL DEFAULT 1,
+    last_test_status TEXT NOT NULL DEFAULT '',
+    last_test_at     TEXT NOT NULL DEFAULT '',
+    updated_at       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS ingestion_recipes (
+    recipe_id          TEXT PRIMARY KEY,
+    recipe_name        TEXT NOT NULL,
+    header_fingerprint TEXT NOT NULL UNIQUE,
+    target_table       TEXT NOT NULL,
+    mapping_json       TEXT NOT NULL DEFAULT '{}',
+    granularity        TEXT NOT NULL DEFAULT 'weekly',
+    unit_rules_json    TEXT NOT NULL DEFAULT '{}',
+    created_by         TEXT NOT NULL DEFAULT '计划员',
+    hit_count          INTEGER NOT NULL DEFAULT 1,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ingestion_jobs (
+    job_id             TEXT PRIMARY KEY,
+    filename           TEXT NOT NULL,
+    sheet_name         TEXT NOT NULL DEFAULT '',
+    header_fingerprint TEXT NOT NULL DEFAULT '',
+    detected_table     TEXT NOT NULL DEFAULT 'sales_history',
+    confidence         REAL NOT NULL DEFAULT 0.0,
+    granularity        TEXT NOT NULL DEFAULT 'weekly',
+    status             TEXT NOT NULL DEFAULT 'preview',
+    plan_json          TEXT NOT NULL DEFAULT '{}',
+    raw_rows_json      TEXT NOT NULL DEFAULT '[]',
+    exceptions_json    TEXT NOT NULL DEFAULT '[]',
+    recipe_id          TEXT NOT NULL DEFAULT '',
+    ai_mode            TEXT NOT NULL DEFAULT 'local_heuristic',
+    created_at         TEXT NOT NULL,
+    committed_at       TEXT NOT NULL DEFAULT ''
+);
+
+-- ============================================================================
+-- 8. 有限排产可配置编排层、剧本与待审草案域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS aps_orchestration_operators (
+    op_id        TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    stage        TEXT NOT NULL,
+    description  TEXT NOT NULL,
+    is_enabled   INTEGER NOT NULL DEFAULT 1,
+    is_locked    INTEGER NOT NULL DEFAULT 0,
+    seq_order    INTEGER NOT NULL DEFAULT 10,
+    params_json  TEXT NOT NULL DEFAULT '{}',
+    kb_binding   TEXT NOT NULL DEFAULT '',
+    updated_at   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS aps_playbooks (
+    playbook_id             TEXT PRIMARY KEY,
+    name                    TEXT NOT NULL,
+    description             TEXT NOT NULL DEFAULT '',
+    is_builtin              INTEGER NOT NULL DEFAULT 0,
+    operator_overrides_json TEXT NOT NULL DEFAULT '{}',
+    created_by              TEXT NOT NULL DEFAULT '系统预置',
+    created_at              TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS aps_draft_runs (
+    draft_id           TEXT PRIMARY KEY,
+    version_no         INTEGER NOT NULL DEFAULT 1,
+    parent_draft_id    TEXT NOT NULL DEFAULT '',
+    factory            TEXT NOT NULL DEFAULT 'all',
+    playbook_id        TEXT NOT NULL DEFAULT '',
+    playbook_name      TEXT NOT NULL DEFAULT '',
+    user_intent        TEXT NOT NULL DEFAULT '',
+    status             TEXT NOT NULL DEFAULT '待人工审核',
+    ai_mode            TEXT NOT NULL DEFAULT 'deterministic',
+    operator_plan_json TEXT NOT NULL DEFAULT '{}',
+    matched_rules_json TEXT NOT NULL DEFAULT '[]',
+    trace_json         TEXT NOT NULL DEFAULT '[]',
+    shadow_diff_json   TEXT NOT NULL DEFAULT '{}',
+    result_plan_json   TEXT NOT NULL DEFAULT '{}',
+    review_feedback    TEXT NOT NULL DEFAULT '',
+    created_kb_rule_id TEXT NOT NULL DEFAULT '',
+    reviewed_by        TEXT NOT NULL DEFAULT '',
+    created_at         TEXT NOT NULL DEFAULT '',
+    reviewed_at        TEXT NOT NULL DEFAULT ''
+);
+
+-- ============================================================================
+-- 9. 需求预测可配置编排层、剧本与待审草案域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS demand_orchestration_operators (
+    op_id        TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    stage        TEXT NOT NULL,
+    description  TEXT NOT NULL,
+    is_enabled   INTEGER NOT NULL DEFAULT 1,
+    is_locked    INTEGER NOT NULL DEFAULT 0,
+    seq_order    INTEGER NOT NULL DEFAULT 10,
+    params_json  TEXT NOT NULL DEFAULT '{}',
+    kb_binding   TEXT NOT NULL DEFAULT '',
+    updated_at   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS demand_playbooks (
+    playbook_id             TEXT PRIMARY KEY,
+    name                    TEXT NOT NULL,
+    description             TEXT NOT NULL DEFAULT '',
+    is_builtin              INTEGER NOT NULL DEFAULT 0,
+    operator_overrides_json TEXT NOT NULL DEFAULT '{}',
+    created_by              TEXT NOT NULL DEFAULT '系统预置',
+    created_at              TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS demand_draft_runs (
+    draft_id           TEXT PRIMARY KEY,
+    version_no         INTEGER NOT NULL DEFAULT 1,
+    parent_draft_id    TEXT NOT NULL DEFAULT '',
+    factory            TEXT NOT NULL DEFAULT 'all',
+    playbook_id        TEXT NOT NULL DEFAULT '',
+    playbook_name      TEXT NOT NULL DEFAULT '',
+    user_intent        TEXT NOT NULL DEFAULT '',
+    status             TEXT NOT NULL DEFAULT '待人工审核',
+    ai_mode            TEXT NOT NULL DEFAULT 'deterministic',
+    operator_plan_json TEXT NOT NULL DEFAULT '{}',
+    matched_rules_json TEXT NOT NULL DEFAULT '[]',
+    trace_json         TEXT NOT NULL DEFAULT '[]',
+    shadow_diff_json   TEXT NOT NULL DEFAULT '{}',
+    result_summary_json TEXT NOT NULL DEFAULT '{}',
+    published_version  TEXT NOT NULL DEFAULT '',
+    review_feedback    TEXT NOT NULL DEFAULT '',
+    created_kb_rule_id TEXT NOT NULL DEFAULT '',
+    reviewed_by        TEXT NOT NULL DEFAULT '',
+    created_at         TEXT NOT NULL DEFAULT '',
+    reviewed_at        TEXT NOT NULL DEFAULT ''
+);
+
+-- ============================================================================
+-- 10. 分级自治策略、企业规则文档自动配置、全局追问收口（含角色域）与定时调度域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS autonomy_policy (
+    id                         INTEGER PRIMARY KEY CHECK (id = 1),
+    autonomy_mode              TEXT NOT NULL DEFAULT 'exception_auto',
+    auto_clean_low_risk        INTEGER NOT NULL DEFAULT 1,
+    max_demand_total_delta_pct REAL NOT NULL DEFAULT 10.0,
+    max_aps_ot_cost_increase   REAL NOT NULL DEFAULT 3000.0,
+    auto_adopt_clean_factors   INTEGER NOT NULL DEFAULT 1,
+    updated_at                 TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS rule_doc_imports (
+    import_id            TEXT PRIMARY KEY,
+    filename             TEXT NOT NULL,
+    doc_excerpt          TEXT NOT NULL DEFAULT '',
+    status               TEXT NOT NULL DEFAULT '待确认',
+    ai_mode              TEXT NOT NULL DEFAULT 'deterministic',
+    extracted_rules_json TEXT NOT NULL DEFAULT '[]',
+    config_patches_json  TEXT NOT NULL DEFAULT '{}',
+    clarifications_json  TEXT NOT NULL DEFAULT '[]',
+    applied_summary      TEXT NOT NULL DEFAULT '',
+    created_at           TEXT NOT NULL DEFAULT '',
+    applied_at           TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS ai_clarifications (
+    clarification_id   TEXT PRIMARY KEY,
+    domain             TEXT NOT NULL,
+    owner_role         TEXT NOT NULL DEFAULT '需求计划员',
+    severity           TEXT NOT NULL DEFAULT '中',
+    question           TEXT NOT NULL,
+    context_detail     TEXT NOT NULL DEFAULT '',
+    options_json       TEXT NOT NULL DEFAULT '[]',
+    recommended_option TEXT NOT NULL DEFAULT '',
+    status             TEXT NOT NULL DEFAULT '待回答',
+    answer_value       TEXT NOT NULL DEFAULT '',
+    created_kb_rule_id TEXT NOT NULL DEFAULT '',
+    source_ref         TEXT NOT NULL DEFAULT '',
+    created_at         TEXT NOT NULL DEFAULT '',
+    answered_at        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_clar_status_role ON ai_clarifications(status, owner_role);
+
+CREATE TABLE IF NOT EXISTS auto_plan_schedule (
+    id             INTEGER PRIMARY KEY CHECK (id = 1),
+    is_enabled     INTEGER NOT NULL DEFAULT 0,
+    cadence        TEXT NOT NULL DEFAULT 'weekly',
+    run_weekday    INTEGER NOT NULL DEFAULT 0,
+    run_time       TEXT NOT NULL DEFAULT '06:30',
+    interval_hours INTEGER NOT NULL DEFAULT 24,
+    factory        TEXT NOT NULL DEFAULT 'all',
+    last_run_at    TEXT NOT NULL DEFAULT '',
+    next_run_at    TEXT NOT NULL DEFAULT '',
+    last_run_id    TEXT NOT NULL DEFAULT '',
+    updated_at     TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS auto_plan_runs (
+    run_id                 TEXT PRIMARY KEY,
+    trigger_source         TEXT NOT NULL DEFAULT '手动一键',
+    autonomy_mode          TEXT NOT NULL DEFAULT 'exception_auto',
+    factory                TEXT NOT NULL DEFAULT 'all',
+    status                 TEXT NOT NULL DEFAULT '已完成',
+    steps_summary_json     TEXT NOT NULL DEFAULT '[]',
+    auto_executed_count    INTEGER NOT NULL DEFAULT 0,
+    exceptions_count       INTEGER NOT NULL DEFAULT 0,
+    clarifications_created INTEGER NOT NULL DEFAULT 0,
+    elapsed_ms             INTEGER NOT NULL DEFAULT 0,
+    created_at             TEXT NOT NULL DEFAULT ''
+);
+
+-- ============================================================================
+-- 11. 12步可配置数据清洗算子、行业清洗剧本与 AI 诊断草案域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS cleaning_operators (
+    op_id        TEXT PRIMARY KEY,
+    step_no      INTEGER NOT NULL,
+    name         TEXT NOT NULL,
+    stage        TEXT NOT NULL,
+    description  TEXT NOT NULL,
+    is_enabled   INTEGER NOT NULL DEFAULT 1,
+    is_locked    INTEGER NOT NULL DEFAULT 0,
+    params_json  TEXT NOT NULL DEFAULT '{}',
+    kb_binding   TEXT NOT NULL DEFAULT '',
+    updated_at   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS cleaning_playbooks (
+    playbook_id             TEXT PRIMARY KEY,
+    name                    TEXT NOT NULL,
+    industry                TEXT NOT NULL DEFAULT '通用制造',
+    description             TEXT NOT NULL DEFAULT '',
+    is_builtin              INTEGER NOT NULL DEFAULT 0,
+    operator_overrides_json TEXT NOT NULL DEFAULT '{}',
+    created_by              TEXT NOT NULL DEFAULT '系统预置',
+    created_at              TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS cleaning_draft_runs (
+    draft_id               TEXT PRIMARY KEY,
+    version_no             INTEGER NOT NULL DEFAULT 1,
+    playbook_id            TEXT NOT NULL DEFAULT '',
+    playbook_name          TEXT NOT NULL DEFAULT '',
+    user_intent            TEXT NOT NULL DEFAULT '',
+    status                 TEXT NOT NULL DEFAULT '待人工审核',
+    autonomy_verdict       TEXT NOT NULL DEFAULT 'needs_review',
+    exception_reasons_json TEXT NOT NULL DEFAULT '[]',
+    ai_mode                TEXT NOT NULL DEFAULT 'deterministic',
+    profile_report_json    TEXT NOT NULL DEFAULT '{}',
+    selected_steps_json    TEXT NOT NULL DEFAULT '[]',
+    skipped_steps_json     TEXT NOT NULL DEFAULT '[]',
+    shadow_diff_json       TEXT NOT NULL DEFAULT '{}',
+    preview_changes_json   TEXT NOT NULL DEFAULT '[]',
+    review_feedback        TEXT NOT NULL DEFAULT '',
+    created_kb_rule_id     TEXT NOT NULL DEFAULT '',
+    created_at             TEXT NOT NULL DEFAULT '',
+    applied_at             TEXT NOT NULL DEFAULT ''
+);
+
+-- ============================================================================
+-- 12. 企业自助因子工坊与分品类滞后/非线性筛选域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS factor_definitions (
+    factor_id                  TEXT PRIMARY KEY,
+    factor_name                TEXT NOT NULL UNIQUE,
+    factor_type                TEXT NOT NULL DEFAULT '衍生',
+    source_mode                TEXT NOT NULL DEFAULT 'auto_derived',
+    future_availability        TEXT NOT NULL DEFAULT 'known_future',
+    applicable_categories_json TEXT NOT NULL DEFAULT '["all"]',
+    lag_weeks                  INTEGER NOT NULL DEFAULT 0,
+    corr_threshold             REAL NOT NULL DEFAULT 0.30,
+    vif_threshold              REAL NOT NULL DEFAULT 5.0,
+    formula_spec_json          TEXT NOT NULL DEFAULT '{}',
+    description                TEXT NOT NULL DEFAULT '',
+    is_enabled                 INTEGER NOT NULL DEFAULT 1,
+    is_builtin                 INTEGER NOT NULL DEFAULT 0,
+    owner                      TEXT NOT NULL DEFAULT '计划员',
+    updated_at                 TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS factor_category_scores (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id            TEXT NOT NULL,
+    factor_name         TEXT NOT NULL,
+    category            TEXT NOT NULL,
+    pearson_r           REAL,
+    spearman_rho        REAL,
+    best_lag_weeks      INTEGER NOT NULL DEFAULT 0,
+    lag_r               REAL,
+    vif                 REAL,
+    future_availability TEXT NOT NULL DEFAULT 'known_future',
+    verdict             TEXT NOT NULL DEFAULT '入池',
+    is_whitelisted      INTEGER NOT NULL DEFAULT 1,
+    reason              TEXT NOT NULL DEFAULT '',
+    scored_at           TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_fcs_factor_cat ON factor_category_scores(factor_name, category);
+
+-- ============================================================================
+-- 13. 全厂唯一生效排程表、操作回滚快照与轻量本地角色账号域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS active_aps_meta (
+    id                INTEGER PRIMARY KEY CHECK (id = 1),
+    source_draft_id   TEXT NOT NULL DEFAULT '',
+    plan_id           TEXT NOT NULL DEFAULT '方案C',
+    strategy          TEXT NOT NULL DEFAULT '',
+    horizon_days      INTEGER NOT NULL DEFAULT 14,
+    otd_pct           REAL NOT NULL DEFAULT 0.0,
+    setup_hours       REAL NOT NULL DEFAULT 0.0,
+    cip_hours         REAL NOT NULL DEFAULT 0.0,
+    overtime_cost     REAL NOT NULL DEFAULT 0.0,
+    load_pct          REAL NOT NULL DEFAULT 0.0,
+    approved_by       TEXT NOT NULL DEFAULT '',
+    approved_at       TEXT NOT NULL DEFAULT '',
+    summary_json      TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS active_aps_schedule (
+    mo_id             TEXT PRIMARY KEY,
+    sku_id            TEXT NOT NULL,
+    sku_name          TEXT NOT NULL DEFAULT '',
+    category          TEXT NOT NULL DEFAULT '',
+    line_code         TEXT NOT NULL,
+    line_name         TEXT NOT NULL DEFAULT '',
+    factory_code      TEXT NOT NULL DEFAULT '',
+    plan_qty          REAL NOT NULL DEFAULT 0.0,
+    plan_hours        REAL NOT NULL DEFAULT 0.0,
+    setup_hours       REAL NOT NULL DEFAULT 0.0,
+    setup_type        TEXT NOT NULL DEFAULT '',
+    start_date        TEXT NOT NULL DEFAULT '',
+    end_date          TEXT NOT NULL DEFAULT '',
+    due_date          TEXT NOT NULL DEFAULT '',
+    status            TEXT NOT NULL DEFAULT '已排产',
+    on_time           INTEGER NOT NULL DEFAULT 1,
+    is_frozen         INTEGER NOT NULL DEFAULT 0,
+    rerouted_from     TEXT NOT NULL DEFAULT '',
+    atp_unlocked      INTEGER NOT NULL DEFAULT 0,
+    material_eta_date TEXT NOT NULL DEFAULT '',
+    item_json         TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS operation_snapshots (
+    snapshot_id    TEXT PRIMARY KEY,
+    domain         TEXT NOT NULL,
+    action_label   TEXT NOT NULL,
+    target_ref     TEXT NOT NULL DEFAULT '',
+    payload_json   TEXT NOT NULL DEFAULT '{}',
+    status         TEXT NOT NULL DEFAULT '可回滚',
+    actor          TEXT NOT NULL DEFAULT '系统',
+    created_at     TEXT NOT NULL DEFAULT '',
+    rolled_back_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS local_users (
+    user_id       TEXT PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE,
+    display_name  TEXT NOT NULL,
+    role          TEXT NOT NULL DEFAULT '计划主管',
+    password_hash TEXT NOT NULL DEFAULT '',
+    is_active     INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL DEFAULT ''
+);
+
+-- ============================================================================
+-- 14. 多工序工艺路线、SKU 非对称换线矩阵与外部 ERP/MES 双向连接器域
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS routing_operations (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    sku_id           TEXT NOT NULL,
+    op_seq           INTEGER NOT NULL,
+    op_name          TEXT NOT NULL,
+    line_code        TEXT NOT NULL,
+    std_rate         REAL NOT NULL DEFAULT 100.0,
+    wait_after_hours REAL NOT NULL DEFAULT 0.5,
+    notes            TEXT NOT NULL DEFAULT '',
+    UNIQUE(sku_id, op_seq)
+);
+
+CREATE TABLE IF NOT EXISTS sku_changeover_matrix (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    line_code    TEXT NOT NULL DEFAULT 'ALL',
+    from_tag     TEXT NOT NULL,
+    to_tag       TEXT NOT NULL,
+    duration_min REAL NOT NULL DEFAULT 15.0,
+    needs_cip    INTEGER NOT NULL DEFAULT 0,
+    notes        TEXT NOT NULL DEFAULT '',
+    UNIQUE(line_code, from_tag, to_tag)
+);
+
+CREATE TABLE IF NOT EXISTS external_connectors (
+    connector_id     TEXT PRIMARY KEY,
+    name             TEXT NOT NULL,
+    system_type      TEXT NOT NULL DEFAULT 'Webhook',
+    direction        TEXT NOT NULL DEFAULT 'push',
+    endpoint_url     TEXT NOT NULL DEFAULT '',
+    auth_header_enc  TEXT NOT NULL DEFAULT '',
+    target_table     TEXT NOT NULL DEFAULT 'active_aps_schedule',
+    schedule_cron    TEXT NOT NULL DEFAULT 'manual',
+    is_enabled       INTEGER NOT NULL DEFAULT 1,
+    last_sync_at     TEXT NOT NULL DEFAULT '',
+    last_status      TEXT NOT NULL DEFAULT '就绪',
+    created_at       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS connector_sync_logs (
+    log_id        TEXT PRIMARY KEY,
+    connector_id  TEXT NOT NULL,
+    direction     TEXT NOT NULL,
+    mode          TEXT NOT NULL DEFAULT 'dry_run',
+    row_count     INTEGER NOT NULL DEFAULT 0,
+    http_status   INTEGER NOT NULL DEFAULT 200,
+    status        TEXT NOT NULL DEFAULT '成功',
+    payload_sample TEXT NOT NULL DEFAULT '',
+    error_msg     TEXT NOT NULL DEFAULT '',
+    elapsed_ms    INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL DEFAULT ''
+);
+
+-- ============================================================================
+-- 15. 中大厂生产级基础设施：跨进程键值状态、异步重算任务队列与 ERP/MES 可靠投递发件箱
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS system_kv (
+    k          TEXT PRIMARY KEY,
+    val        TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS async_jobs (
+    job_id       TEXT PRIMARY KEY,
+    job_type     TEXT NOT NULL,
+    title        TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL DEFAULT 'pending',
+    progress_pct INTEGER NOT NULL DEFAULT 0,
+    stage_label  TEXT NOT NULL DEFAULT '排队中',
+    actor        TEXT NOT NULL DEFAULT '计划员',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    result_json  TEXT NOT NULL DEFAULT '{}',
+    error_msg    TEXT NOT NULL DEFAULT '',
+    elapsed_ms   INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT NOT NULL DEFAULT '',
+    finished_at  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_async_jobs_status_time ON async_jobs(status, created_at);
+
+CREATE TABLE IF NOT EXISTS connector_outbox (
+    outbox_id       TEXT PRIMARY KEY,
+    connector_id    TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    payload_json    TEXT NOT NULL DEFAULT '{}',
+    status          TEXT NOT NULL DEFAULT 'pending',
+    retry_count     INTEGER NOT NULL DEFAULT 0,
+    max_retries     INTEGER NOT NULL DEFAULT 5,
+    next_retry_at   TEXT NOT NULL DEFAULT '',
+    last_http_code  INTEGER NOT NULL DEFAULT 0,
+    last_error      TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL DEFAULT '',
+    delivered_at    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_status_retry ON connector_outbox(status, next_retry_at);
+
+-- ============================================================================
+-- 16. 四大支柱升级：知识库切片溯源、跨系统主数据映射(MDM)、指标口径字典与全链路 Trace Span 树
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS kb_chunks (
+    chunk_id       TEXT PRIMARY KEY,
+    doc_id         TEXT NOT NULL,
+    filename       TEXT NOT NULL,
+    section_title  TEXT NOT NULL DEFAULT '',
+    page_no        INTEGER NOT NULL DEFAULT 1,
+    chunk_index    INTEGER NOT NULL DEFAULT 0,
+    content        TEXT NOT NULL,
+    keywords       TEXT NOT NULL DEFAULT '',
+    embedding_json TEXT NOT NULL DEFAULT '[]',
+    created_at     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_kb_chunks_doc ON kb_chunks(doc_id, chunk_index);
+
+CREATE TABLE IF NOT EXISTS entity_id_mapping (
+    mapping_id      TEXT PRIMARY KEY,
+    entity_type     TEXT NOT NULL,
+    internal_id     TEXT NOT NULL,
+    external_system TEXT NOT NULL,
+    external_code   TEXT NOT NULL,
+    external_name   TEXT NOT NULL DEFAULT '',
+    confidence      REAL NOT NULL DEFAULT 1.0,
+    updated_at      TEXT NOT NULL DEFAULT '',
+    UNIQUE(entity_type, external_system, external_code)
+);
+CREATE INDEX IF NOT EXISTS idx_mdm_internal ON entity_id_mapping(entity_type, internal_id);
+
+CREATE TABLE IF NOT EXISTS metric_catalog (
+    metric_code   TEXT PRIMARY KEY,
+    metric_name   TEXT NOT NULL,
+    domain        TEXT NOT NULL,
+    formula_text  TEXT NOT NULL,
+    unit          TEXT NOT NULL DEFAULT '',
+    source_tables TEXT NOT NULL DEFAULT '',
+    owner_role    TEXT NOT NULL DEFAULT '计划主管',
+    notes         TEXT NOT NULL DEFAULT '',
+    updated_at    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS trace_spans (
+    span_id         TEXT PRIMARY KEY,
+    trace_id        TEXT NOT NULL,
+    parent_span_id  TEXT NOT NULL DEFAULT '',
+    span_kind       TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'ok',
+    started_at      TEXT NOT NULL DEFAULT '',
+    elapsed_ms      INTEGER NOT NULL DEFAULT 0,
+    attributes_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_trace_spans_trace ON trace_spans(trace_id, started_at);
+
+CREATE TABLE IF NOT EXISTS external_kb_sources (
+    source_id              TEXT PRIMARY KEY,
+    name                   TEXT NOT NULL,
+    protocol               TEXT NOT NULL DEFAULT 'mock_sandbox',
+    endpoint_url           TEXT NOT NULL DEFAULT '',
+    auth_header_enc        TEXT NOT NULL DEFAULT '',
+    mcp_search_tool        TEXT NOT NULL DEFAULT 'kb_search',
+    mcp_changes_tool       TEXT NOT NULL DEFAULT 'kb_list_changes',
+    allowed_domains_json   TEXT NOT NULL DEFAULT '["供应链","生产工艺","计划PMC","质量SOP","采购","销售促销"]',
+    min_authority          TEXT NOT NULL DEFAULT 'L2',
+    fallback_rrf_threshold REAL NOT NULL DEFAULT 0.025,
+    auto_distill_enabled   INTEGER NOT NULL DEFAULT 1,
+    is_enabled             INTEGER NOT NULL DEFAULT 1,
+    last_cursor            TEXT NOT NULL DEFAULT '',
+    last_sync_at           TEXT NOT NULL DEFAULT '',
+    last_status            TEXT NOT NULL DEFAULT '就绪(仿真预留)',
+    updated_at             TEXT NOT NULL DEFAULT ''
+);

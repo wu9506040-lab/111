@@ -1,0 +1,203 @@
+"""全链路操作快照与一键回滚服务（支持清洗、预测版本发布、APS 生效排程、MES 节拍校准）。"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from typing import Any
+
+from backend.app.db.connection import append_audit, now_iso
+
+
+def _next_snapshot_id(conn: sqlite3.Connection) -> str:
+    rows = conn.execute("SELECT snapshot_id FROM operation_snapshots").fetchall()
+    nums = [int(m.group(1)) for r in rows if (m := re.search(r"SNAP-(\d+)", str(r["snapshot_id"])))]
+    return f"SNAP-{max(nums, default=0) + 1:04d}"
+
+
+def create_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    domain: str,
+    action_label: str,
+    target_ref: str = "",
+    actor: str = "系统",
+) -> str:
+    """在写库动作前自动采集轻量业务快照，支持随时一键回滚。"""
+    payload: dict[str, Any] = {}
+    if domain == "cleaning":
+        # 完整采集 sales_history 所有列，确保清洗若发生物理删行也可 100% 完整补回
+        rows = [dict(r) for r in conn.execute("SELECT * FROM sales_history").fetchall()]
+        payload = {"sales_rows": rows}
+    elif domain == "demand":
+        ent = conn.execute("SELECT active_version, active_batch_id FROM enterprise_config WHERE id = 1").fetchone()
+        payload = {
+            "active_version": str(ent["active_version"]) if ent else "v1.0",
+            "active_batch_id": str(ent["active_batch_id"]) if ent else "",
+        }
+    elif domain == "aps":
+        meta = conn.execute("SELECT * FROM active_aps_meta WHERE id = 1").fetchone()
+        sched = [dict(r) for r in conn.execute("SELECT * FROM active_aps_schedule").fetchall()]
+        ops = [dict(r) for r in conn.execute("SELECT op_id, is_enabled, params_json FROM aps_orchestration_operators").fetchall()]
+        payload = {"meta": dict(meta) if meta else None, "schedule": sched, "operators": ops}
+    elif domain == "mes_rate":
+        from backend.app.services import aps as aps_service
+
+        cur_wk = aps_service._resolve_plan_week_start(conn).isoformat()
+        lines = [dict(r) for r in conn.execute("SELECT line_code, net_rate, eff_ratio FROM production_lines").fetchall()]
+        future_cal = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, line_code, week_start, net_rate, eff_ratio, effective_cap FROM line_weekly_calendar WHERE week_start >= ?",
+                (cur_wk,),
+            ).fetchall()
+        ]
+        payload = {"lines": lines, "effective_from_week": cur_wk, "future_calendar": future_cal}
+
+    snap_id = _next_snapshot_id(conn)
+    conn.execute(
+        """
+        INSERT INTO operation_snapshots
+        (snapshot_id, domain, action_label, target_ref, payload_json, status, actor, created_at, rolled_back_at)
+        VALUES (?,?,?,?,?,'可回滚',?,?,'')
+        """,
+        (snap_id, domain, action_label, target_ref, json.dumps(payload, ensure_ascii=False), actor, now_iso()),
+    )
+    return snap_id
+
+
+def list_snapshots(conn: sqlite3.Connection, *, domain: str = "all", limit: int = 15) -> list[dict[str, Any]]:
+    if domain and domain != "all":
+        rows = conn.execute(
+            """
+            SELECT snapshot_id, domain, action_label, target_ref, status, actor, created_at, rolled_back_at
+            FROM operation_snapshots
+            WHERE domain = ?
+            ORDER BY created_at DESC, snapshot_id DESC
+            LIMIT ?
+            """,
+            (domain, limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT snapshot_id, domain, action_label, target_ref, status, actor, created_at, rolled_back_at
+            FROM operation_snapshots
+            ORDER BY created_at DESC, snapshot_id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str = "计划主管") -> dict[str, Any]:
+    """一键将对应业务域回滚至快照采集前状态并记录审计。"""
+    row = conn.execute("SELECT * FROM operation_snapshots WHERE snapshot_id = ?", (snapshot_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"未找到回滚快照：{snapshot_id}")
+    if str(row["status"]) == "已回滚":
+        raise ValueError(f"快照 {snapshot_id} 已执行过回滚")
+
+    domain = str(row["domain"])
+    payload = json.loads(row["payload_json"] or "{}")
+    ts = now_iso()
+    detail = ""
+
+    if domain == "cleaning":
+        old_rows = payload.get("sales_rows") or []
+        old_ids = {int(r["id"]) for r in old_rows}
+        # 1) 删除清洗新增行
+        cur_ids = {int(r["id"]) for r in conn.execute("SELECT id FROM sales_history").fetchall()}
+        extra_ids = cur_ids - old_ids
+        for eid in extra_ids:
+            conn.execute("DELETE FROM sales_history WHERE id = ?", (eid,))
+        # 2) 重新 INSERT 补回被清洗删除的历史行，并对仍存在的旧行恢复全量字段
+        missing_ids = old_ids - cur_ids
+        reinserted = 0
+        for r in old_rows:
+            rid = int(r["id"])
+            if rid in missing_ids:
+                cols = list(r.keys())
+                conn.execute(
+                    f"INSERT INTO sales_history ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                    [r[c] for c in cols],
+                )
+                reinserted += 1
+            else:
+                update_cols = [c for c in r.keys() if c != "id"]
+                set_sql = ", ".join(f"{c} = ?" for c in update_cols)
+                conn.execute(
+                    f"UPDATE sales_history SET {set_sql} WHERE id = ?",
+                    [r[c] for c in update_cols] + [rid],
+                )
+        detail = f"已恢复 {len(old_rows)} 行销量记录（撤销新增 {len(extra_ids)} 行，补回被删 {reinserted} 行）"
+    elif domain == "demand":
+        prev_ver = str(payload.get("active_version") or "v1.0")
+        prev_bid = str(payload.get("active_batch_id") or "")
+        conn.execute("UPDATE forecast_versions SET status = '已归档' WHERE status = '已发布'")
+        conn.execute("UPDATE forecast_versions SET status = '已发布' WHERE version = ?", (prev_ver,))
+        conn.execute(
+            "UPDATE enterprise_config SET active_version=?, active_batch_id=?, updated_at=? WHERE id = 1",
+            (prev_ver, prev_bid, ts),
+        )
+        detail = f"已将线上需求预测版本回滚至 {prev_ver}"
+    elif domain == "aps":
+        conn.execute("DELETE FROM active_aps_schedule")
+        conn.execute("DELETE FROM active_aps_meta")
+        meta = payload.get("meta")
+        if isinstance(meta, dict):
+            cols = list(meta.keys())
+            conn.execute(
+                f"INSERT INTO active_aps_meta ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                [meta[c] for c in cols],
+            )
+        for item in payload.get("schedule") or []:
+            cols = list(item.keys())
+            conn.execute(
+                f"INSERT INTO active_aps_schedule ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                [item[c] for c in cols],
+            )
+        for op in payload.get("operators") or []:
+            conn.execute(
+                "UPDATE aps_orchestration_operators SET is_enabled=?, params_json=? WHERE op_id=?",
+                (op["is_enabled"], op["params_json"], op["op_id"]),
+            )
+        detail = f"已恢复 APS 生效排程（{len(payload.get('schedule') or [])} 条工单记录）与算子配置"
+    elif domain == "mes_rate":
+        for l in payload.get("lines") or []:
+            conn.execute(
+                "UPDATE production_lines SET net_rate=?, eff_ratio=? WHERE line_code=?",
+                (l["net_rate"], l["eff_ratio"], l["line_code"]),
+            )
+        # 严禁覆写历史周历：优先精确恢复快照保存的当前/未来周历行，否则仅限定 week_start >= effective_from_week
+        future_cal = payload.get("future_calendar") or []
+        if future_cal:
+            for fc in future_cal:
+                conn.execute(
+                    "UPDATE line_weekly_calendar SET net_rate=?, eff_ratio=?, effective_cap=? WHERE id=?",
+                    (fc["net_rate"], fc["eff_ratio"], fc["effective_cap"], fc["id"]),
+                )
+        else:
+            from backend.app.services import aps as aps_service
+
+            eff_wk = str(payload.get("effective_from_week") or aps_service._resolve_plan_week_start(conn).isoformat())
+            for l in payload.get("lines") or []:
+                conn.execute(
+                    "UPDATE line_weekly_calendar SET net_rate=?, eff_ratio=?, effective_cap=ROUND(available_hours * ?, 1) WHERE line_code=? AND week_start >= ?",
+                    (l["net_rate"], l["eff_ratio"], l["net_rate"], l["line_code"], eff_wk),
+                )
+        detail = f"已恢复 {len(payload.get('lines') or [])} 条产线标准节拍及当前/未来周历（历史周历完整保留）"
+    else:
+        raise ValueError(f"暂不支持回滚域：{domain}")
+
+    conn.execute(
+        "UPDATE operation_snapshots SET status='已回滚', rolled_back_at=? WHERE snapshot_id=?",
+        (ts, snapshot_id),
+    )
+    append_audit(
+        conn, actor=actor, action_type="一键回滚操作", target_obj=f"{snapshot_id} ({row['action_label']})",
+        before_val=str(row["target_ref"]), after_val=detail, approval_status="已回滚", notes="用户触发快照一键回滚",
+    )
+    return {"snapshot_id": snapshot_id, "domain": domain, "detail": detail, "restored_summary": detail, "rolled_back_at": ts}

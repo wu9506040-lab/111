@@ -1,0 +1,1454 @@
+"""智造计划智能体平台统一 REST API（/api/v1/*）。"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
+
+from backend.app.agent import ledger, llm_client, orchestrator
+from backend.app.api.auth_guard import require_roles, resolve_request_user
+from backend.app.api.deps import UploadTooLargeError, err, ok, read_upload_bytes_limited, validate_upload_bytes
+from backend.app.config import get_settings
+from backend.app.db.connection import append_audit, db_session
+from backend.app.services import (
+    aps,
+    aps_orchestrator,
+    autonomy_and_docs,
+    cleaning_orchestrator,
+    cockpit,
+    demand_orchestrator,
+    events,
+    execution,
+    exporter,
+    factor_studio,
+    forecasting,
+    governance,
+    graph,
+    importer,
+    ingestion,
+    proactive,
+    profiles,
+    sop,
+)
+
+router = APIRouter(prefix="/api/v1")
+
+
+# ============================================================================
+# Request Schemas
+# ============================================================================
+
+
+class EventDraftReq(BaseModel):
+    sku_id: str
+    reason: str
+    start_week: str | None = None
+    weeks: int = Field(default=4, ge=1, le=12)
+    version: str | None = None
+
+
+class EventSubmitReq(BaseModel):
+    sku_id: str
+    event_type: str = "促销"
+    reason: str = ""
+    weekly_deltas: list[dict[str, Any]]
+    owner: str = "计划员"
+    source: str = "AI建议"
+    auto_adopt: bool = False
+    ai_advice_id: str = ""
+
+
+class EventDecisionReq(BaseModel):
+    decision: str
+    actor: str = "计划主管"
+    notes: str = ""
+
+
+class PipelineRunReq(BaseModel):
+    trigger_by: str = "手动重算"
+    actor: str = "计划员"
+
+
+class ScenarioSelectReq(BaseModel):
+    scenario_name: str
+    actor: str = "计划员"
+
+
+class AdviceAdoptReq(BaseModel):
+    actor: str = "计划员"
+
+
+class ApsPlanSelectReq(BaseModel):
+    plan_id: str
+    actor: str = "排程员"
+
+
+class WorkOrderMoveReq(BaseModel):
+    new_line_code: str | None = None
+    new_due_date: str | None = None
+    new_priority: str | None = None
+    actor: str = "排程员"
+
+
+class UrgentSimReq(BaseModel):
+    sku_id: str
+    qty: float
+    due_date: str
+
+
+class UrgentCommitReq(BaseModel):
+    sku_id: str
+    qty: float
+    due_date: str
+    option_id: str = "W1"
+    actor: str = "排程员"
+
+
+class ApsOperatorUpdateReq(BaseModel):
+    is_enabled: bool | None = None
+    seq_order: int | None = None
+    params: dict[str, Any] | None = None
+    actor: str = "计划主管"
+
+
+class ApsPlaybookSaveReq(BaseModel):
+    name: str
+    description: str = ""
+    operator_overrides: dict[str, Any] | None = None
+    actor: str = "计划主管"
+
+
+class ApsOrchestrateRunReq(BaseModel):
+    playbook_id: str | None = None
+    user_intent: str = ""
+    factory: str = "all"
+    horizon_days: int = 7
+    actor: str = "排程员"
+
+
+class ApsDraftReviewReq(BaseModel):
+    decision: str
+    feedback_text: str = ""
+    save_as_kb_rule: bool = True
+    reorchestrate: bool = False
+    actor: str = "排程主管"
+
+
+class ExecutionFeedbackReq(BaseModel):
+    cause_code: str
+    actor: str = "生产主管"
+
+
+class WorkOrderReportReq(BaseModel):
+    mo_id: str
+    actual_qty: float = Field(..., ge=0)
+    actual_hours: float = Field(..., ge=0)
+    dev_cause: str = "正常"
+    actor: str = "车间班长"
+
+
+class MesRateCalibrateReq(BaseModel):
+    line_code: str
+    new_net_rate: float | None = None
+    actor: str = "生产主管"
+
+
+class ExperienceRouteReq(BaseModel):
+    experience_text: str
+    actor: str = "计划主管"
+
+
+class AutonomyPolicyReq(BaseModel):
+    autonomy_mode: str | None = None
+    auto_clean_low_risk: bool | None = None
+    max_demand_total_delta_pct: float | None = None
+    max_aps_ot_cost_increase: float | None = None
+    auto_adopt_clean_factors: bool | None = None
+    actor: str = "管理员"
+
+
+class ClarificationAnswerReq(BaseModel):
+    answer_value: str = ""
+    ignore: bool = False
+    actor: str = "计划主管"
+
+
+class AutoPlanScheduleReq(BaseModel):
+    is_enabled: bool | None = None
+    cadence: str | None = None
+    run_weekday: int | None = None
+    run_time: str | None = None
+    interval_hours: int | None = None
+    factory: str | None = None
+    actor: str = "计划主管"
+
+
+class AutoPlanRunReq(BaseModel):
+    factory: str = "all"
+    trigger_source: str = "手动一键"
+    actor: str = "计划主管"
+
+
+class RuleDocTextReq(BaseModel):
+    filename: str = "企业规则制度.md"
+    raw_text: str
+    auto_apply: bool = False
+    actor: str = "计划主管"
+
+
+class CleaningOpUpdateReq(BaseModel):
+    is_enabled: bool | None = None
+    params: dict[str, Any] | None = None
+    actor: str = "数据管理员"
+
+
+class CleaningDiagnoseReq(BaseModel):
+    playbook_id: str | None = None
+    user_intent: str = ""
+    auto_execute: bool = False
+    actor: str = "数据管理员"
+
+
+class CleaningApplyReq(BaseModel):
+    decision: str = "approve"
+    feedback_text: str = ""
+    actor: str = "数据管理员"
+
+
+class FactorDefUpsertReq(BaseModel):
+    factor_name: str
+    factor_type: str = "自定义"
+    source_mode: str = "auto_derived"
+    future_availability: str = "known_future"
+    applicable_categories: list[str] | None = None
+    lag_weeks: int = 0
+    corr_threshold: float = 0.28
+    vif_threshold: float = 5.0
+    formula_spec: dict[str, Any] | None = None
+    description: str = ""
+    is_enabled: bool = True
+    owner: str = "计划员"
+
+
+class FactorScreenReq(BaseModel):
+    recompute_contributions: bool = True
+    actor: str = "计划员"
+
+
+class TemplateApplyReq(BaseModel):
+    template_name: str
+    actor: str = "管理员"
+
+
+class ConstraintUpdateReq(BaseModel):
+    item_name: str
+    value_num: float | None = None
+    is_enabled: bool | None = None
+    actor: str = "计划员"
+
+
+class ChangeoverUpdateReq(BaseModel):
+    scenario: str
+    duration_min: float
+    actor: str = "工艺工程师"
+
+
+class FactorAddReq(BaseModel):
+    factor_name: str
+    factor_type: str = "外部"
+    owner: str = "计划员"
+
+
+class ProfileUpdateReq(BaseModel):
+    review_status: str | None = None
+    ai_summary: str | None = None
+    manual_notes: str | None = None
+    risk_explanation: str | None = None
+    tags: list[str] | None = None
+    actor: str = "计划员"
+    reason: str = ""
+
+
+class ReviewActReq(BaseModel):
+    action: str
+    conclusion: str = ""
+    write_kb_rule: bool = True
+    actor: str = "计划主管"
+
+
+class RuleToggleReq(BaseModel):
+    status: str
+    actor: str = "计划主管"
+
+
+class AgentChatReq(BaseModel):
+    question: str = Field(..., min_length=1, max_length=1000)
+    context: dict[str, Any] = Field(default_factory=dict)
+    history: list[dict[str, str]] = Field(default_factory=list)
+
+
+class MpsCommitReq(BaseModel):
+    selected_skus: list[str] | None = None
+    version: str | None = None
+    factory: str = "all"
+    horizon_weeks: int = Field(default=1, ge=1, le=4)
+    actor: str = "计划员"
+
+
+class LlmConfigSaveReq(BaseModel):
+    provider_preset: str = "deepseek"
+    base_url: str = ""
+    api_key: str | None = None
+    model: str = ""
+    temperature: float = Field(default=0.1, ge=0.0, le=1.5)
+    enabled: bool = True
+    actor: str = "管理员"
+
+
+class LlmTestReq(BaseModel):
+    provider_preset: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    model: str | None = None
+
+
+class IngestionCommitReq(BaseModel):
+    job_id: str
+    target_table: str | None = None
+    column_mapping: dict[str, str] | None = None
+    granularity: str | None = None
+    unit_multiplier: float = 1.0
+    skip_anomalies: bool = True
+    save_recipe: bool = True
+    recipe_name: str = ""
+    actor: str = "计划员"
+
+
+class ScenarioDraftReq(BaseModel):
+    scenario_type: str = "cold_start"
+    prompt_hint: str = ""
+    weeks: int = Field(default=4, ge=1, le=8)
+    version: str | None = None
+
+
+# ============================================================================
+# 0. 全局上下文元信息
+# ============================================================================
+
+
+@router.get("/meta/context")
+def meta_context() -> dict[str, Any]:
+    with db_session() as conn:
+        ent = conn.execute("SELECT * FROM enterprise_config WHERE id = 1").fetchone()
+        factories = [dict(r) for r in conn.execute("SELECT factory_code, factory_name FROM factories ORDER BY factory_code").fetchall()]
+        versions = [dict(r) for r in conn.execute("SELECT version, batch_id, status, published_at FROM forecast_versions ORDER BY published_at DESC").fetchall()]
+        pending_reviews = int(conn.execute("SELECT COUNT(*) c FROM review_todos WHERE status='待审核'").fetchone()["c"])
+        pending_events = int(conn.execute("SELECT COUNT(*) c FROM demand_events WHERE status='待审核'").fetchone()["c"])
+        unseen_profiles = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) c FROM sku_profiles p
+                JOIN (SELECT profile_id, MAX(profile_version) mv FROM sku_profiles GROUP BY profile_id) l
+                ON l.profile_id = p.profile_id AND l.mv = p.profile_version
+                WHERE p.review_status = 'unseen'
+                """
+            ).fetchone()["c"]
+        )
+        llm_cfg = llm_client.get_effective_llm_config(conn)
+        return ok({
+            "enterprise": dict(ent) if ent else {},
+            "factories": factories,
+            "versions": versions,
+            "badges": {
+                "pending_reviews": pending_reviews,
+                "pending_events": pending_events,
+                "unseen_profiles": unseen_profiles,
+            },
+            "llm_configured": llm_cfg.configured,
+            "llm_model": llm_cfg.model if llm_cfg.configured else "local-tool-planner-v1",
+        })
+
+
+# ============================================================================
+# 1. 决策层 · 驾驶舱
+# ============================================================================
+
+
+@router.get("/cockpit/overview")
+def cockpit_overview(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+    mode: str = Query(default="adj"),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(cockpit.get_cockpit_overview(conn, version=version, factory=factory, mode=mode))
+
+
+@router.get("/cockpit/proactive-packs")
+def cockpit_proactive_packs(factory: str = Query(default="all")) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(proactive.scan_proactive_decision_packs(conn, factory=factory))
+
+
+@router.get("/ops/roi-dashboard")
+def ops_roi_dashboard(factory: str = Query(default="all")) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(proactive.get_ai_value_roi_dashboard(conn, factory=factory))
+
+
+@router.post("/ops/experience/route")
+def ops_experience_route(body: ExperienceRouteReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(proactive.route_unified_experience(conn, experience_text=body.experience_text, actor=body.actor))
+    except ValueError as exc:
+        return err("EXPERIENCE_ROUTE_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# 2. 计划层 · 需求预测与事件
+# ============================================================================
+
+
+@router.get("/demand/overview")
+def demand_overview(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+    mode: str = Query(default="adj"),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(forecasting.get_demand_overview(conn, version=version, factory=factory, mode=mode))
+
+
+@router.get("/demand/skus/{sku_id}")
+def demand_sku_detail(sku_id: str, version: str | None = Query(default=None)) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(forecasting.get_sku_detail(conn, sku_id, version=version))
+    except ValueError as exc:
+        return err("SKU_NOT_FOUND", str(exc), 404)
+
+
+@router.post("/demand/pipeline/run")
+def demand_pipeline_run(body: PipelineRunReq) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(forecasting.run_demand_pipeline(conn, trigger_by=body.trigger_by, actor=body.actor))
+
+
+@router.get("/demand/events")
+def demand_events_list(sku_id: str | None = Query(default=None), status: str | None = Query(default=None)) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(events.list_events(conn, sku_id=sku_id, status=status))
+
+
+@router.post("/demand/events/draft")
+def demand_event_draft(body: EventDraftReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                events.draft_event_impact(
+                    conn,
+                    sku_id=body.sku_id,
+                    reason=body.reason,
+                    start_week=body.start_week,
+                    weeks=body.weeks,
+                    version=body.version,
+                )
+            )
+    except ValueError as exc:
+        return err("EVENT_DRAFT_ERROR", str(exc), 422)
+
+
+@router.post("/demand/events")
+def demand_event_submit(body: EventSubmitReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                events.submit_event(
+                    conn,
+                    sku_id=body.sku_id,
+                    event_type=body.event_type,
+                    reason=body.reason,
+                    weekly_deltas=body.weekly_deltas,
+                    owner=body.owner,
+                    source=body.source,
+                    auto_adopt=body.auto_adopt,
+                    ai_advice_id=body.ai_advice_id,
+                )
+            )
+    except ValueError as exc:
+        return err("EVENT_SUBMIT_ERROR", str(exc), 422)
+
+
+@router.post("/demand/events/{event_id}/decision")
+def demand_event_decision(event_id: str, body: EventDecisionReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                events.decide_event(
+                    conn,
+                    event_id=event_id,
+                    decision=body.decision,
+                    actor=body.actor,
+                    notes=body.notes,
+                )
+            )
+    except ValueError as exc:
+        return err("EVENT_DECISION_ERROR", str(exc), 422)
+
+
+@router.get("/demand/orchestration/studio")
+def demand_orchestration_studio(factory: str = Query(default="all")) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(demand_orchestrator.get_demand_studio(conn, factory=factory))
+
+
+@router.put("/demand/orchestration/operators/{op_id}")
+def demand_orchestration_update_operator(op_id: str, body: ApsOperatorUpdateReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                demand_orchestrator.update_demand_operator(
+                    conn,
+                    op_id=op_id,
+                    is_enabled=body.is_enabled,
+                    seq_order=body.seq_order,
+                    params=body.params,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DEMAND_OPERATOR_ERROR", str(exc), 422)
+
+
+@router.post("/demand/orchestration/playbooks")
+def demand_orchestration_save_playbook(body: ApsPlaybookSaveReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                demand_orchestrator.save_demand_playbook(
+                    conn,
+                    name=body.name,
+                    description=body.description,
+                    operator_overrides=body.operator_overrides,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DEMAND_PLAYBOOK_ERROR", str(exc), 422)
+
+
+@router.post("/demand/orchestration/run")
+def demand_orchestration_run(body: ApsOrchestrateRunReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                demand_orchestrator.run_ai_demand_orchestration(
+                    conn,
+                    playbook_id=body.playbook_id,
+                    user_intent=body.user_intent,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DEMAND_ORCHESTRATE_ERROR", str(exc), 422)
+
+
+@router.post("/demand/orchestration/drafts/{draft_id}/review")
+def demand_orchestration_review_draft(
+    draft_id: str,
+    body: ApsDraftReviewReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "需求计划员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                demand_orchestrator.review_demand_draft(
+                    conn,
+                    draft_id=draft_id,
+                    decision=body.decision,
+                    feedback_text=body.feedback_text,
+                    save_as_kb_rule=body.save_as_kb_rule,
+                    reorchestrate=body.reorchestrate,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DEMAND_DRAFT_REVIEW_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# 3. 计划层 · S&OP 产销协同与物料齐套
+# ============================================================================
+
+
+@router.get("/sop/overview")
+def sop_overview(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+    focus_month: str | None = Query(default=None),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(sop.get_sop_overview(conn, version=version, factory=factory, focus_month=focus_month))
+
+
+@router.get("/sop/materials")
+def sop_materials(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(sop.get_materials_and_kitting(conn, version=version, factory=factory))
+
+
+@router.post("/sop/scenarios/select")
+def sop_select_scenario(body: ScenarioSelectReq) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(sop.select_sop_scenario(conn, body.scenario_name, actor=body.actor))
+
+
+@router.post("/sop/advices/{advice_id}/adopt")
+def sop_adopt_advice(advice_id: str, body: AdviceAdoptReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(sop.adopt_sop_advice(conn, advice_id, actor=body.actor))
+    except ValueError as exc:
+        return err("SOP_ADVICE_NOT_FOUND", str(exc), 404)
+
+
+@router.get("/sop/mps/preview")
+def sop_mps_preview(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+    horizon_weeks: int = Query(default=1, ge=1, le=4),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(sop.preview_mps_work_orders(conn, version=version, factory=factory, horizon_weeks=horizon_weeks))
+
+
+@router.post("/sop/mps/commit")
+def sop_mps_commit(body: MpsCommitReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                sop.commit_mps_work_orders(
+                    conn,
+                    selected_skus=body.selected_skus,
+                    version=body.version,
+                    factory=body.factory,
+                    horizon_weeks=body.horizon_weeks,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("MPS_COMMIT_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# 4. 计划层 · APS 智能排产与插单
+# ============================================================================
+
+
+@router.get("/aps/overview")
+def aps_overview(
+    factory: str = Query(default="all"),
+    plan_id: str | None = Query(default=None),
+    allow_overtime: bool | None = Query(default=None),
+    optimize_changeover: bool | None = Query(default=None),
+    enforce_freeze: bool | None = Query(default=None),
+    horizon_days: int | None = Query(default=None, ge=7, le=14),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            aps.get_aps_overview(
+                conn,
+                factory=factory,
+                plan_id=plan_id,
+                allow_overtime=allow_overtime,
+                optimize_changeover=optimize_changeover,
+                enforce_freeze=enforce_freeze,
+                horizon_days=horizon_days,
+            )
+        )
+
+
+@router.post("/aps/plans/select")
+def aps_select_plan(body: ApsPlanSelectReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(aps.select_aps_plan(conn, body.plan_id, actor=body.actor))
+    except ValueError as exc:
+        return err("APS_PLAN_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders/{mo_id}/move")
+def aps_move_work_order(mo_id: str, body: WorkOrderMoveReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                aps.move_work_order(
+                    conn,
+                    mo_id=mo_id,
+                    new_line_code=body.new_line_code,
+                    new_due_date=body.new_due_date,
+                    new_priority=body.new_priority,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WORK_ORDER_MOVE_REJECTED", str(exc), 422)
+
+
+@router.post("/aps/urgent/simulate")
+def aps_urgent_simulate(body: UrgentSimReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(aps.simulate_urgent_order(conn, sku_id=body.sku_id, qty=body.qty, due_date=body.due_date))
+    except ValueError as exc:
+        return err("URGENT_SIM_ERROR", str(exc), 422)
+
+
+@router.post("/aps/urgent/commit")
+def aps_urgent_commit(body: UrgentCommitReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                aps.commit_urgent_order(
+                    conn,
+                    sku_id=body.sku_id,
+                    qty=body.qty,
+                    due_date=body.due_date,
+                    option_id=body.option_id,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("URGENT_COMMIT_ERROR", str(exc), 422)
+
+
+@router.get("/aps/orchestration/studio")
+def aps_orchestration_studio(factory: str = Query(default="all")) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(aps_orchestrator.get_orchestration_studio(conn, factory=factory))
+
+
+@router.put("/aps/orchestration/operators/{op_id}")
+def aps_orchestration_update_operator(op_id: str, body: ApsOperatorUpdateReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_orchestrator.update_operator(
+                    conn,
+                    op_id=op_id,
+                    is_enabled=body.is_enabled,
+                    seq_order=body.seq_order,
+                    params=body.params,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("APS_OPERATOR_ERROR", str(exc), 422)
+
+
+@router.post("/aps/orchestration/playbooks")
+def aps_orchestration_save_playbook(body: ApsPlaybookSaveReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_orchestrator.save_playbook(
+                    conn,
+                    name=body.name,
+                    description=body.description,
+                    operator_overrides=body.operator_overrides,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("APS_PLAYBOOK_ERROR", str(exc), 422)
+
+
+@router.post("/aps/orchestration/run")
+def aps_orchestration_run(body: ApsOrchestrateRunReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_orchestrator.run_ai_aps_orchestration(
+                    conn,
+                    playbook_id=body.playbook_id,
+                    user_intent=body.user_intent,
+                    factory=body.factory,
+                    horizon_days=body.horizon_days,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("APS_ORCHESTRATE_ERROR", str(exc), 422)
+
+
+@router.post("/aps/orchestration/drafts/{draft_id}/review")
+def aps_orchestration_review_draft(
+    draft_id: str,
+    body: ApsDraftReviewReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_orchestrator.review_aps_draft(
+                    conn,
+                    draft_id=draft_id,
+                    decision=body.decision,
+                    feedback_text=body.feedback_text,
+                    save_as_kb_rule=body.save_as_kb_rule,
+                    reorchestrate=body.reorchestrate,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("APS_DRAFT_REVIEW_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# 5. 执行层 · 执行闭环
+# ============================================================================
+
+
+@router.get("/execution/overview")
+def execution_overview(factory: str = Query(default="all")) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(execution.get_execution_overview(conn, factory=factory))
+
+
+@router.post("/execution/feedback")
+def execution_feedback(body: ExecutionFeedbackReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(execution.apply_execution_feedback(conn, cause_code=body.cause_code, actor=body.actor))
+    except ValueError as exc:
+        return err("FEEDBACK_ERROR", str(exc), 404)
+
+
+@router.post("/execution/calibrate-rate")
+def execution_calibrate_rate(body: MesRateCalibrateReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                execution.apply_mes_rate_calibration(
+                    conn,
+                    line_code=body.line_code,
+                    new_net_rate=body.new_net_rate,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("CALIBRATE_RATE_ERROR", str(exc), 422)
+
+
+@router.post("/execution/rolling-replan")
+def execution_rolling_replan() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(execution.rolling_replan(conn))
+
+
+@router.post("/execution/reports")
+def execution_submit_report(body: WorkOrderReportReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                execution.submit_work_order_report(
+                    conn,
+                    mo_id=body.mo_id,
+                    actual_qty=body.actual_qty,
+                    actual_hours=body.actual_hours,
+                    dev_cause=body.dev_cause,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("REPORT_SUBMIT_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# 6. 平台层 · 企业配置、数据中台与 SKU 画像档案室
+# ============================================================================
+
+
+@router.get("/config/bundle")
+def config_bundle() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(governance.get_enterprise_config_bundle(conn))
+
+
+@router.post("/config/template")
+def config_apply_template(body: TemplateApplyReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(governance.apply_industry_template(conn, body.template_name, actor=body.actor))
+    except ValueError as exc:
+        return err("TEMPLATE_ERROR", str(exc), 422)
+
+
+@router.put("/config/constraints")
+def config_update_constraint(body: ConstraintUpdateReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                governance.update_constraint(
+                    conn,
+                    item_name=body.item_name,
+                    value_num=body.value_num,
+                    is_enabled=body.is_enabled,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("CONSTRAINT_ERROR", str(exc), 422)
+
+
+@router.put("/config/changeover")
+def config_update_changeover(body: ChangeoverUpdateReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                governance.update_changeover(
+                    conn, scenario=body.scenario, duration_min=body.duration_min, actor=body.actor
+                )
+            )
+    except ValueError as exc:
+        return err("CHANGEOVER_ERROR", str(exc), 422)
+
+
+@router.post("/config/factors")
+def config_add_factor(body: FactorAddReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(governance.add_factor(conn, factor_name=body.factor_name, factor_type=body.factor_type, owner=body.owner))
+    except ValueError as exc:
+        return err("FACTOR_ERROR", str(exc), 422)
+
+
+@router.delete("/config/factors/{factor_name}")
+def config_delete_factor(factor_name: str) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(governance.delete_factor(conn, factor_name))
+
+
+@router.post("/config/factors/screen")
+def config_screen_factors() -> dict[str, Any]:
+    with db_session() as conn:
+        ent = conn.execute("SELECT active_batch_id FROM enterprise_config WHERE id = 1").fetchone()
+        bid = str(ent["active_batch_id"]) if ent else "B20261207-03"
+        return ok(forecasting.screen_factors(conn, bid, actor="计划员"))
+
+
+@router.get("/profiles")
+def profiles_list(review_status: str | None = Query(default=None)) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(profiles.list_profiles(conn, review_status=review_status))
+
+
+@router.get("/profiles/{sku_id}")
+def profile_detail(sku_id: str) -> Any:
+    with db_session() as conn:
+        data = profiles.get_profile(conn, sku_id)
+        if data is None:
+            return err("PROFILE_NOT_FOUND", f"未找到 SKU {sku_id} 的画像档案", 404)
+        return ok(data)
+
+
+@router.post("/profiles/generate")
+def profiles_generate() -> dict[str, Any]:
+    with db_session() as conn:
+        ent = conn.execute("SELECT active_batch_id FROM enterprise_config WHERE id = 1").fetchone()
+        bid = str(ent["active_batch_id"]) if ent else "B20261207-03"
+        return ok(profiles.generate_profiles_for_batch(conn, bid, generated_by="manual-refresh"))
+
+
+@router.patch("/profiles/{sku_id}")
+def profile_update(sku_id: str, body: ProfileUpdateReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                profiles.update_profile_review(
+                    conn,
+                    sku_id=sku_id,
+                    review_status=body.review_status,
+                    ai_summary=body.ai_summary,
+                    manual_notes=body.manual_notes,
+                    risk_explanation=body.risk_explanation,
+                    tags=body.tags,
+                    actor=body.actor,
+                    reason=body.reason,
+                )
+            )
+    except ValueError as exc:
+        return err("PROFILE_UPDATE_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# 7. 平台层 · 运维、审核中心、知识库、导入导出
+# ============================================================================
+
+
+@router.get("/ops/overview")
+def ops_overview() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(governance.get_ops_overview(conn))
+
+
+@router.post("/ops/reviews/{todo_id}/act")
+def ops_review_act(todo_id: str, body: ReviewActReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                governance.act_on_review_todo(
+                    conn,
+                    todo_id=todo_id,
+                    action=body.action,
+                    conclusion=body.conclusion,
+                    write_kb_rule=body.write_kb_rule,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("REVIEW_ACT_ERROR", str(exc), 422)
+
+
+@router.patch("/ops/knowledge-rules/{rule_id}")
+def ops_rule_toggle(rule_id: str, body: RuleToggleReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(governance.toggle_knowledge_rule(conn, rule_id=rule_id, status=body.status, actor=body.actor))
+    except ValueError as exc:
+        return err("RULE_TOGGLE_ERROR", str(exc), 422)
+
+
+@router.post("/ops/inbox/clear")
+def ops_inbox_clear(
+    user: dict[str, Any] = Depends(require_roles("管理层", "计划主管")),
+) -> dict[str, Any]:
+    """一键归档当前收件箱中的待处理演示事件与追问，进入清爽空白收件箱（不改动任何业务主数据）。"""
+    from backend.app.db.connection import append_audit, now_iso
+
+    with db_session() as conn:
+        ts = now_iso()
+        actor = str(user.get("display_name") or user.get("username") or "管理员")
+        c1 = conn.execute(
+            "UPDATE review_todos SET status='已忽略', handler=?, handled_at=?, conclusion='批量归档清空收件箱' WHERE status='待审核'",
+            (actor, ts),
+        ).rowcount
+        c2 = conn.execute(
+            "UPDATE ai_clarifications SET status='已忽略', answered_at=? WHERE status='待回答'",
+            (ts,),
+        ).rowcount
+        append_audit(
+            conn,
+            actor=actor,
+            action_type="清空待办收件箱",
+            target_obj="inbox",
+            before_val=f"待审核 {c1} / 待澄清 {c2}",
+            after_val="已全部归档",
+            notes="用户主动清空待办收件箱以进入清爽工作态",
+        )
+        return ok({"cleared_reviews": int(c1 or 0), "cleared_clarifications": int(c2 or 0)})
+
+
+@router.post("/ops/import/seed")
+def ops_import_seed(
+    user: dict[str, Any] = Depends(require_roles("管理层")),
+) -> Any:
+    if get_settings().platform_env == "production" and os.environ.get("ALLOW_SEED_RESET", "").strip().lower() != "true":
+        return err("SEED_RESET_DISABLED", "生产环境默认禁止清空重置演示数据（需显式配置 ALLOW_SEED_RESET=true）", 403)
+    with db_session() as conn:
+        res = importer.import_seed_workbooks(conn, reset=True)
+        prof_res = profiles.generate_profiles_for_batch(conn, "B20261207-03", generated_by="seed-bootstrap")
+        res["generated_profiles"] = prof_res["generated_profiles"]
+        append_audit(
+            conn,
+            actor=str(user.get("display_name") or user.get("username") or "管理层"),
+            action_type="演示数据重置",
+            target_obj="seed_workbooks",
+            before_val="历史业务表",
+            after_val="已重新导入标准演示数据（审计日志完整保留）",
+            approval_status="已生效",
+            notes="受管理层权限保护的数据重置操作",
+        )
+        return ok(res)
+
+
+@router.post("/ops/import/upload")
+async def ops_import_upload(file: UploadFile = File(...)) -> Any:
+    try:
+        content = await read_upload_bytes_limited(file)
+        with db_session() as conn:
+            res = importer.import_uploaded_sales_file(conn, file.filename or "upload.csv", content)
+            return ok(res)
+    except UploadTooLargeError as exc:
+        return err("UPLOAD_TOO_LARGE", str(exc), 413)
+    except ValueError as exc:
+        return err("UPLOAD_IMPORT_ERROR", str(exc), 422)
+
+
+@router.get("/ops/exports/{report_type}")
+def ops_export_report(
+    report_type: str,
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+) -> Any:
+    try:
+        with db_session() as conn:
+            path, fname = exporter.export_report(conn, report_type, version=version, factory=factory)
+        return FileResponse(
+            path=str(path),
+            filename=fname,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    except ValueError as exc:
+        return err("EXPORT_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# 8. 受控 AI Agent 编排接口
+# ============================================================================
+
+
+@router.post("/agent/chat")
+def agent_chat(
+    body: AgentChatReq,
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> dict[str, Any]:
+    # 强制使用签名 Token 解析出的真实角色覆写前端 context，杜绝角色伪造绕过 Harness 工具隔离
+    safe_ctx = dict(body.context or {})
+    safe_ctx["role"] = str(user.get("role") or "管理层")
+    safe_ctx["username"] = str(user.get("username") or "admin")
+    if "route" not in safe_ctx and safe_ctx.get("page"):
+        safe_ctx["route"] = safe_ctx["page"]
+    with db_session() as conn:
+        return ok(orchestrator.ask_agent(conn, question=body.question, context=safe_ctx, history=body.history))
+
+
+@router.get("/agent/runs")
+def agent_runs(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(ledger.list_recent_runs(conn, limit=limit))
+
+
+# ============================================================================
+# 9. 可视化大模型配置、AI 异构数据接入 Harness、关系中台图谱与画像编排接口
+# ============================================================================
+
+
+@router.get("/config/llm")
+def config_llm_get() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(llm_client.get_public_llm_config(conn))
+
+
+@router.put("/config/llm")
+def config_llm_save(
+    body: LlmConfigSaveReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员")),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            llm_client.save_llm_config(
+                conn,
+                provider_preset=body.provider_preset,
+                base_url=body.base_url,
+                api_key=body.api_key,
+                model=body.model,
+                temperature=body.temperature,
+                enabled=body.enabled,
+                actor=body.actor,
+            )
+        )
+
+
+@router.post("/config/llm/test")
+def config_llm_test(
+    body: LlmTestReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员")),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            llm_client.test_llm_connection(
+                conn,
+                provider_preset=body.provider_preset,
+                base_url=body.base_url,
+                api_key=body.api_key,
+                model=body.model,
+            )
+        )
+
+
+@router.get("/ingestion/state")
+def ingestion_state() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(ingestion.list_recipes_and_jobs(conn))
+
+
+@router.post("/ingestion/preview")
+async def ingestion_preview(
+    file: UploadFile = File(...),
+    sheet_name: str | None = Query(default=None),
+) -> Any:
+    try:
+        content = await read_upload_bytes_limited(file)
+        with db_session() as conn:
+            return ok(
+                ingestion.preview_heterogeneous_file(
+                    conn, filename=file.filename or "upload.csv", content=content, sheet_name=sheet_name
+                )
+            )
+    except UploadTooLargeError as exc:
+        return err("UPLOAD_TOO_LARGE", str(exc), 413)
+    except ValueError as exc:
+        return err("INGESTION_PREVIEW_ERROR", str(exc), 422)
+
+
+@router.post("/ingestion/commit")
+def ingestion_commit(body: IngestionCommitReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                ingestion.commit_ingestion_job(
+                    conn,
+                    job_id=body.job_id,
+                    target_table=body.target_table,
+                    column_mapping=body.column_mapping,
+                    granularity=body.granularity,
+                    unit_multiplier=body.unit_multiplier,
+                    skip_anomalies=body.skip_anomalies,
+                    save_recipe=body.save_recipe,
+                    recipe_name=body.recipe_name,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("INGESTION_COMMIT_ERROR", str(exc), 422)
+
+
+@router.get("/graph/metrics")
+def graph_flexible_metrics(
+    metric: str = Query(...),
+    sku_id: str | None = Query(default=None),
+    month: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+    version: str | None = Query(default=None),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                graph.query_flexible_metrics(
+                    conn, metric=metric, sku_id=sku_id, month=month, category=category, factory=factory, version=version
+                )
+            )
+    except ValueError as exc:
+        return err("GRAPH_METRIC_ERROR", str(exc), 422)
+
+
+@router.get("/graph/{entity_type}/{entity_id}")
+def graph_entity(entity_type: str, entity_id: str, version: str | None = Query(default=None)) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(graph.query_entity_graph(conn, entity_type=entity_type, entity_id=entity_id, version=version))
+    except ValueError as exc:
+        return err("GRAPH_ENTITY_ERROR", str(exc), 404)
+
+
+@router.get("/profiles/{sku_id}/analogs")
+def profile_analogs(sku_id: str, top_k: int = Query(default=3, ge=1, le=6)) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(profiles.match_analog_skus(conn, sku_id, top_k=top_k))
+    except ValueError as exc:
+        return err("ANALOG_ERROR", str(exc), 404)
+
+
+@router.post("/profiles/{sku_id}/ai-enrich")
+def profile_ai_enrich(sku_id: str) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(profiles.enrich_profile_with_ai(conn, sku_id))
+    except ValueError as exc:
+        return err("PROFILE_ENRICH_ERROR", str(exc), 422)
+
+
+@router.post("/profiles/{sku_id}/scenario-draft")
+def profile_scenario_draft(sku_id: str, body: ScenarioDraftReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                profiles.generate_special_scenario_draft(
+                    conn,
+                    sku_id=sku_id,
+                    scenario_type=body.scenario_type,
+                    prompt_hint=body.prompt_hint,
+                    weeks=body.weeks,
+                    version=body.version,
+                )
+            )
+    except ValueError as exc:
+        return err("SCENARIO_DRAFT_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# 10. 分级自治、全局追问收口（含角色域）、规则文档自动配参、全链路定时计划
+# ============================================================================
+
+
+@router.get("/autonomy/policy")
+def get_autonomy_policy_api() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(autonomy_and_docs.get_autonomy_policy(conn))
+
+
+@router.put("/autonomy/policy")
+def update_autonomy_policy_api(body: AutonomyPolicyReq) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            autonomy_and_docs.update_autonomy_policy(
+                conn,
+                autonomy_mode=body.autonomy_mode,
+                auto_clean_low_risk=body.auto_clean_low_risk,
+                max_demand_total_delta_pct=body.max_demand_total_delta_pct,
+                max_aps_ot_cost_increase=body.max_aps_ot_cost_increase,
+                auto_adopt_clean_factors=body.auto_adopt_clean_factors,
+                actor=body.actor,
+            )
+        )
+
+
+@router.get("/clarifications")
+def list_clarifications_api(
+    owner_role: str = Query(default="all"),
+    status: str = Query(default="待回答"),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok({
+            "items": autonomy_and_docs.list_clarifications(conn, owner_role=owner_role, status=status),
+            "roles": list(autonomy_and_docs.ROLE_OPTIONS),
+        })
+
+
+@router.post("/clarifications/{clarification_id}/answer")
+def answer_clarification_api(clarification_id: str, body: ClarificationAnswerReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                autonomy_and_docs.answer_clarification(
+                    conn,
+                    clarification_id=clarification_id,
+                    answer_value=body.answer_value,
+                    ignore=body.ignore,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("CLARIFICATION_ERROR", str(exc), 422)
+
+
+@router.get("/auto-plan/schedule")
+def get_auto_plan_schedule_api() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(autonomy_and_docs.get_auto_plan_schedule(conn))
+
+
+@router.put("/auto-plan/schedule")
+def update_auto_plan_schedule_api(body: AutoPlanScheduleReq) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            autonomy_and_docs.update_auto_plan_schedule(
+                conn,
+                is_enabled=body.is_enabled,
+                cadence=body.cadence,
+                run_weekday=body.run_weekday,
+                run_time=body.run_time,
+                interval_hours=body.interval_hours,
+                factory=body.factory,
+                actor=body.actor,
+            )
+        )
+
+
+@router.post("/auto-plan/run")
+def run_auto_plan_api(body: AutoPlanRunReq) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            autonomy_and_docs.run_full_chain_auto_plan(
+                conn,
+                factory=body.factory,
+                trigger_source=body.trigger_source,
+                actor=body.actor,
+            )
+        )
+
+
+@router.get("/rule-docs/imports")
+def list_rule_docs_api() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(autonomy_and_docs.list_rule_doc_imports(conn))
+
+
+@router.post("/rule-docs/parse-text")
+def parse_rule_doc_text_api(body: RuleDocTextReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                autonomy_and_docs.parse_rule_document(
+                    conn,
+                    filename=body.filename,
+                    raw_text=body.raw_text,
+                    auto_apply=body.auto_apply,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("RULE_DOC_ERROR", str(exc), 422)
+
+
+@router.post("/rule-docs/parse-file")
+async def parse_rule_doc_file_api(
+    file: UploadFile = File(...),
+    auto_apply: bool = Query(default=False),
+) -> Any:
+    try:
+        content = await read_upload_bytes_limited(file)
+        with db_session() as conn:
+            return ok(
+                autonomy_and_docs.parse_rule_document(
+                    conn,
+                    filename=file.filename or "规则文档.txt",
+                    content_bytes=content,
+                    auto_apply=auto_apply,
+                )
+            )
+    except UploadTooLargeError as exc:
+        return err("UPLOAD_TOO_LARGE", str(exc), 413)
+    except ValueError as exc:
+        return err("RULE_DOC_FILE_ERROR", str(exc), 422)
+
+
+@router.post("/rule-docs/{import_id}/apply")
+def apply_rule_doc_api(import_id: str) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(autonomy_and_docs.apply_rule_doc_import(conn, import_id=import_id))
+    except ValueError as exc:
+        return err("RULE_DOC_APPLY_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# 11. 按域拆分的高内聚子路由聚合挂载
+# ============================================================================
+from backend.app.api.routers.cleaning_factors import router as cleaning_factors_router
+from backend.app.api.routers.enterprise import router as enterprise_router
+
+router.include_router(cleaning_factors_router)
+router.include_router(enterprise_router)

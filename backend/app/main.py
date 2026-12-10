@@ -1,126 +1,210 @@
-"""SDD-T01-SPEC-A4 / S-T01-T05：T01 API 入口（W2 强校验的 HTTP 落点）。
-
-权威源：
-- SDD规格-T01.md A4（健康检查 10 次三字段齐全且 code=OK）；
-- T01技术方案与任务拆解.md 第一部分 §2 接口契约 / S-T01-T05 详情 / A4 判据；
-- 架构与编码约定.md §3.3（响应统一 {code,data,message}、错误码取唯一表不自造）；
-- 技术架构方案.md §7.3（RequestValidationError → 422 + §11.1.2 错误码）。
-
-边界（严格不越界）：
-- 不写 SQL、不做业务判断、不直接调模型（T02–T05 业务接口不在本任务）；
-- 错误码只取 core/contracts/requests.py 已有权威常量，域内不自造；
-- /health 不读请求体、不接 tenant_id、不引入鉴权依赖、不做业务判断、不查库。
-"""
+"""智造计划智能体平台 FastAPI 主入口（含结构化日志、X-Request-ID 追踪、分布式定时锁与生产安全检查）。"""
 
 from __future__ import annotations
 
-from typing import cast
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
 
-from fastapi import FastAPI, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
-from backend.app.api.v1.ai_suggestions import router as ai_suggestions_router
-from backend.app.api.v1.board import router as board_router
-from backend.app.api.v1.cleaning import router as cleaning_router
-from backend.app.api.v1.events import router as events_router
-from backend.app.api.v1.experiment import router as experiment_router
-from backend.app.api.v1.features import router as features_router
-from backend.app.api.v1.forecast import router as forecast_router
-from backend.app.api.v1.ingest import router as ingest_router
-from backend.app.api.v1.pipeline_data import router as pipeline_data_router
-from backend.app.services.replenishment.api import router as replenishment_router
-from backend.app.services.demand_sensing.api import router as demand_sensing_router
-from backend.app.services.value_proof.api import router as value_proof_router
-from backend.app.services.scenario.whatif.api import router as whatif_router
-from backend.app.services.pipeline.backtest.api import router as pipe_backtest_router
-from backend.app.services.pipeline.caliber.api import router as pipe_caliber_router
-from backend.app.services.pipeline.draft.api import router as pipe_draft_router
-from backend.app.services.pipeline.impact.api import router as pipe_impact_router
-from backend.app.services.pipeline.monitor.api import router as pipe_monitor_router
-from backend.app.services.pipeline.probe.api import router as pipe_probe_router
-from backend.app.services.pipeline.push.api import router as pipe_push_router
-from backend.app.services.pipeline.robustness.api import router as pipe_robustness_router
-from backend.app.services.pipeline.trace.api import router as pipe_trace_router
-from backend.app.core.contracts.requests import (
-    EXTRA_FIELD_FORBIDDEN,
-    LEAK_GUARD_VIOLATION,
-    violation_codes,
+from backend.app.api.deps import ok
+from backend.app.api.routes import router as v1_router
+from backend.app.config import get_settings
+from backend.app.db.adapter import acquire_distributed_lock, bootstrap_lock, get_dialect
+from backend.app.db.connection import db_session, get_connection, init_db, is_seeded, now_iso
+from backend.app.services import (
+    aps_orchestrator,
+    autonomy_and_docs,
+    cleaning_orchestrator,
+    connectors,
+    data_hub,
+    demand_orchestrator,
+    enterprise_kb_bridge,
+    factor_studio,
+    importer,
+    job_runner,
+    profiles,
+    tracing,
 )
+
+logger = logging.getLogger("smart_mfg.platform")
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(_handler)
+    logger.setLevel(logging.INFO)
+
+
+def _log_json(level: str, event: str, **fields: Any) -> None:
+    payload = {"ts": now_iso(), "level": level, "event": event, **fields}
+    logger.info(json.dumps(payload, ensure_ascii=False, default=str))
+
+
+def _check_production_security() -> None:
+    settings = get_settings()
+    if settings.platform_env == "production":
+        sec = os.environ.get("PLATFORM_SECRET_KEY", "").strip()
+        if len(sec) < 24:
+            _log_json(
+                "WARNING",
+                "security_check",
+                message="生产模式建议设置长度 >= 24 位的强随机 PLATFORM_SECRET_KEY，并在首次登录后修改默认账号密码",
+            )
+
+
+def ensure_platform_ready() -> None:
+    """幂等建表；多 Worker 下通过数据库启动锁串行化首次建表/导入，并自动恢复重启中断的异步任务。"""
+    _check_production_security()
+    lock_conn = get_connection()
+    try:
+        with bootstrap_lock(lock_conn, "platform_bootstrap"):
+            init_db()
+            with db_session() as conn:
+                dialect = get_dialect(conn)
+                if not is_seeded(conn):
+                    settings_now = get_settings()
+                    bundled_sqlite = settings_now.var_dir / "platform.db"
+                    if dialect == "postgresql" and bundled_sqlite.is_file():
+                        from backend.scripts.migrate_sqlite_to_pg import migrate as migrate_sqlite_to_pg
+
+                        _log_json("INFO", "pg_auto_migrate_start", source=str(bundled_sqlite))
+                        migrate_sqlite_to_pg(bundled_sqlite, settings_now.database_url)
+                        _log_json("INFO", "pg_auto_migrate_done", source=str(bundled_sqlite))
+                    else:
+                        importer.import_seed_workbooks(conn, reset=True)
+                        profiles.generate_profiles_for_batch(conn, "B20261207-03", generated_by="seed-bootstrap")
+                else:
+                    prof_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM sku_profiles").fetchone()["c"])
+                    if prof_cnt == 0:
+                        ent = conn.execute("SELECT active_batch_id FROM enterprise_config WHERE id = 1").fetchone()
+                        bid = str(ent["active_batch_id"]) if ent else "B20261207-03"
+                        profiles.generate_profiles_for_batch(conn, bid, generated_by="seed-bootstrap")
+                aps_orchestrator.ensure_aps_orchestration_seeded(conn)
+                demand_orchestrator.ensure_demand_orchestration_seeded(conn)
+                cleaning_orchestrator.ensure_cleaning_seeded(conn)
+                factor_studio.ensure_factor_studio_seeded(conn)
+                autonomy_and_docs.ensure_autonomy_and_schedule_seeded(conn)
+                data_hub.ensure_data_hub_seeded(conn)
+                enterprise_kb_bridge.ensure_external_kb_seeded(conn)
+                recovered = job_runner.recover_stale_jobs(conn)
+                _log_json("INFO", "platform_ready", dialect=dialect, env=get_settings().platform_env, recovered_jobs=recovered)
+    finally:
+        lock_conn.close()
+
+
+async def _auto_plan_scheduler_loop() -> None:
+    """多 Worker 安全的后台定时调度协程：抢占数据库分布式锁后执行定时跑批与 Outbox 补偿重试。"""
+    while True:
+        await asyncio.sleep(60)
+        try:
+            with db_session() as conn:
+                if acquire_distributed_lock(conn, "auto_plan_scheduler", ttl_seconds=55):
+                    autonomy_and_docs.check_and_run_due_schedule(conn)
+                    connectors.process_pending_outbox(conn, limit=10)
+        except Exception as exc:
+            _log_json("ERROR", "scheduler_tick_error", error=str(exc))
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    ensure_platform_ready()
+    task = asyncio.create_task(_auto_plan_scheduler_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
 
 app = FastAPI(
-    title="SDD T01 骨架 API",
-    version="0.1.0",
-    description="统一响应包装、请求校验 422、健康检查；T02/T03 业务接口已装配",
+    title="智造计划智能体平台 API",
+    version="2.0.0",
+    description="需求预测 → 产销协同 (S&OP) → 智能排产 (APS) → 执行闭环 + 受控 AI Agent Harness",
+    lifespan=lifespan,
 )
 
-# 业务路由装配（总控集成动作）：T02 接入/清洗 + T03 预测 + T04 实验/门禁。
-# 解释区随 /detail 返回；预测产物携带冻结参数后再注入 explanation bundle。
-app.include_router(ingest_router)
-app.include_router(cleaning_router)
-app.include_router(forecast_router)
-app.include_router(experiment_router)
-# M2 能力：因子体系 / 事件治理 / AI 建议箱（router 由各模块导出，主理人统一装配）
-app.include_router(features_router)
-app.include_router(events_router)
-app.include_router(ai_suggestions_router)
-# 8步自动建因子流水线（总控统一装配；各模块 router 由自身导出）
-for _pipe_router in (
-    pipe_probe_router, pipe_caliber_router, pipe_impact_router,
-    pipe_draft_router, pipe_backtest_router, pipe_robustness_router,
-    pipe_push_router, pipe_monitor_router, pipe_trace_router,
-    pipeline_data_router,  # 演示数据加载：CSV 采样供前端调 probe 用
-    replenishment_router,  # 备货建议：只出建议+人工确认，不自动写回
-    demand_sensing_router,  # 需求感知：早期销售修正，只消费已知观测
-    value_proof_router,  # 价值看板：只给指标变化，不出金额类结论
-    whatif_router,  # 场景假设：有分布给区间，无分布只给方向，不出金额
-    board_router,  # 老板总览：全公司 SKU 汇总，总量=ΣP50，无金额字段
-):
-    app.include_router(_pipe_router)
+
+@app.middleware("http")
+async def request_id_and_json_log_middleware(request: Request, call_next):
+    req_id = request.headers.get("X-Request-ID") or f"REQ-{uuid.uuid4().hex[:10].upper()}"
+    trace_id, t_tok, s_tok = tracing.bind_trace(request.headers.get("X-Trace-ID") or req_id)
+    t0 = time.perf_counter()
+    try:
+        response = await call_next(request)
+    finally:
+        tracing.unbind_trace(t_tok, s_tok)
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    response.headers["X-Request-ID"] = req_id
+    response.headers["X-Trace-ID"] = trace_id
+    if request.url.path != "/health":
+        _log_json(
+            "INFO",
+            "http_access",
+            request_id=req_id,
+            trace_id=trace_id,
+            method=request.method,
+            path=request.url.path,
+            status_code=response.status_code,
+            elapsed_ms=elapsed_ms,
+        )
+    return response
 
 
-def wrap_response(code: str, data: object, message: str) -> dict[str, object]:
-    """统一 {code, data, message} 三字段响应体（架构与编码约定 §3.3）。"""
-    return {"code": code, "data": data, "message": message}
+_cors_origins = list(get_settings().cors_origins)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials="*" not in _cors_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-
-def pick_violation_code(codes: list[str]) -> str:
-    """从 violation_codes() 的结果中选出写入 code 的权威错误码。
-
-    Pydantic strict 模式下，HTTP JSON 的 as_of 字符串可能先触发 datetime_type；
-    额外字段仍须稳定映射回 §11.1.2 权威码，故按承重墙优先级选取，不自造新码。
-    """
-    if LEAK_GUARD_VIOLATION in codes:
-        return LEAK_GUARD_VIOLATION
-    if EXTRA_FIELD_FORBIDDEN in codes:
-        return EXTRA_FIELD_FORBIDDEN
-    return codes[0] if codes else "VALIDATION_ERROR"
-
-
-@app.exception_handler(RequestValidationError)
-async def request_validation_exception_handler(
-    request: Request,  # noqa: ARG001 -- 处理器签名要求，本处理器不读取请求
-    exc: RequestValidationError,
-) -> JSONResponse:
-    """Pydantic 校验失败 → HTTP 422，权威错误码写入统一响应体 code 字段。
-
-    错误码经 T03 的 violation_codes() 从 ValidationError 提取，HTTP 层不自造。
-    """
-    # FastAPI 的 RequestValidationError 与 pydantic.ValidationError 运行时均提供
-    # errors()，但类型声明不同，此处 cast 仅为满足严格类型检查。
-    codes = violation_codes(cast(ValidationError, exc))
-    message = "; ".join(
-        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
-        for error in exc.errors()
-    )
-    return JSONResponse(
-        status_code=422,
-        content=wrap_response(pick_violation_code(codes), None, message),
-    )
+app.include_router(v1_router)
 
 
 @app.get("/health")
-async def health() -> dict[str, object]:
-    """健康检查：无请求体、无 tenant_id、无鉴权、无业务判断、无查库。"""
-    return wrap_response("OK", {"status": "ok"}, "")
+def health() -> dict[str, Any]:
+    s = get_settings()
+    return ok({
+        "status": "ok",
+        "service": "smart-mfg-plan-agent",
+        "db_engine": "postgresql" if s.database_url.startswith(("postgresql://", "postgres://")) else "sqlite",
+        "env": s.platform_env,
+    })
+
+
+# 生产/Docker 单端口部署：托管已构建的 React 前端静态资源（frontend/dist）与 SPA 路由回退
+_FRONTEND_DIST = get_settings().project_root / "frontend" / "dist"
+if (_FRONTEND_DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=str(_FRONTEND_DIST / "assets")), name="frontend-assets")
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def serve_frontend_spa(full_path: str):
+    if full_path.startswith("api/") or full_path == "api":
+        raise HTTPException(status_code=404, detail="API endpoint not found")
+    if not _FRONTEND_DIST.is_dir():
+        raise HTTPException(status_code=404, detail="Frontend dist not built; run Vite dev server or npm run build")
+    candidate = (_FRONTEND_DIST / full_path).resolve()
+    try:
+        candidate.relative_to(_FRONTEND_DIST.resolve())
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Invalid path")
+    if full_path and candidate.is_file():
+        return FileResponse(str(candidate))
+    index_file = _FRONTEND_DIST / "index.html"
+    if index_file.is_file():
+        return FileResponse(str(index_file))
+    raise HTTPException(status_code=404, detail="index.html not found")

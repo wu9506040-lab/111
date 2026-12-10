@@ -1,0 +1,1105 @@
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  LabelList,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { apiGet, apiPost, exportDownloadUrl, fmtNum } from '../api/client';
+import { ChartLegendBar, ChartTooltipCard, formatCompactQty, formatQtyAxis, niceAxisUpper } from '../components/ChartUtils';
+import { InfoTip } from '../components/InfoTip';
+import { SopBriefingModal } from '../components/Phase9Panels';
+import { useAppContext } from '../store/AppContext';
+
+interface SopOverview {
+  focus_month: string;
+  available_months?: string[];
+  selected_scene: string;
+  kpis: {
+    focus_demand: number;
+    focus_capacity: number;
+    focus_gap: number;
+    bottleneck_line: string;
+    bottleneck_load_pct: number;
+  };
+  monthly_balance: {
+    month: string;
+    demand_qty: number;
+    capacity_qty: number;
+    gap_qty: number;
+    gap_rate_pct: number;
+    status: string;
+    note: string;
+  }[];
+  rccp_focus: {
+    category: string;
+    line_code: string;
+    line_name: string;
+    demand_qty: number;
+    capacity_qty: number;
+    gap_qty: number;
+    load_pct: number;
+    status: string;
+    advice: string;
+  }[];
+  scenarios: {
+    scenario_name: string;
+    description: string;
+    demand_qty: number;
+    capacity_qty: number;
+    gap_qty: number;
+    gap_rate_pct: number;
+    key_change: string;
+    conclusion: string;
+    extra_cost_wan: number;
+    est_otd_pct: number;
+    is_recommended: boolean;
+    is_selected: boolean;
+  }[];
+  advices: {
+    advice_id: string;
+    title: string;
+    detail: string;
+    gain_text: string;
+    cost_text: string;
+    status: string;
+  }[];
+  cost_params?: {
+    overtime_cost_per_hour: number;
+    subcontract_cost_per_unit: number;
+    delay_cost_per_unit: number;
+    daily_ot_cap_h: number;
+    weekend_ot_cap_h: number;
+    allow_weekend_ot: boolean;
+  };
+  sandbox_params?: {
+    bn_net_rate: number;
+    monthly_ot_cap_h: number;
+    hist_otd_anchor: number;
+    next_month: string;
+    next_month_gap: number;
+  };
+}
+
+interface MaterialsData {
+  materials: {
+    material_id: string;
+    material_name: string;
+    material_type: string;
+    unit: string;
+    supplier: string;
+    on_hand: number;
+    safety_stock: number;
+    in_transit: number;
+    eta_date: string;
+    plan_week_demand: number;
+    plan_week_gap: number;
+    jan_demand: number;
+    jan_gap: number;
+    status: string;
+  }[];
+  work_order_kitting: {
+    mo_id: string;
+    sku_id: string;
+    sku_name: string;
+    line_code: string;
+    due_date: string;
+    plan_qty: number;
+    kitting_status: string;
+    max_gap_ratio_pct: number;
+    shortage_detail: string;
+  }[];
+  finished_goods: {
+    sku_id: string;
+    sku_name: string;
+    category: string;
+    on_hand: number;
+    in_transit: number;
+    safety_stock: number;
+    avg_wk_demand: number;
+    coverage_weeks: number;
+    coverage_days: number;
+    shelf_life_days?: number;
+    life_usage_pct?: number;
+    fefo_status?: string;
+    status: string;
+  }[];
+  fefo_warning_count?: number;
+}
+
+interface ProcurementData {
+  as_of_date: string;
+  total_requisitions: number;
+  urgent_count: number;
+  this_week_count: number;
+  items: {
+    req_id: string;
+    material_id: string;
+    material_name: string;
+    supplier: string;
+    lead_time_days: number;
+    moq: number;
+    net_shortage: number;
+    suggested_order_qty: number;
+    unit: string;
+    need_by_date: string;
+    latest_order_date: string;
+    urgency: string;
+    advice: string;
+  }[];
+}
+
+interface MpsItem {
+  sku_id: string;
+  sku_name: string;
+  category: string;
+  line_code: string;
+  line_name: string;
+  unit: string;
+  forecast_qty: number;
+  on_hand: number;
+  in_transit: number;
+  safety_stock: number;
+  existing_mo_qty: number;
+  net_gap: number;
+  suggested_qty: number;
+  est_hours: number;
+  due_date: string;
+  priority: string;
+  kitting_status: string;
+  shortage_detail: string;
+}
+
+interface MpsPreviewData {
+  version: string;
+  selected_scene: string;
+  target_weeks: string[];
+  due_date: string;
+  total_suggested_orders: number;
+  total_suggested_qty: number;
+  total_est_hours: number;
+  kitting_ready_count: number;
+  shortage_count: number;
+  items: MpsItem[];
+}
+
+export default function SopPage() {
+  const navigate = useNavigate();
+  const { meta, version, setVersion, factory, refreshTick, refreshAll, askAiWith, pushToast } = useAppContext();
+  const [tab, setTab] = useState<'balance' | 'mps' | 'materials'>('balance');
+  const [balanceView, setBalanceView] = useState<'chart' | 'table'>('chart');
+  const [focusMonth, setFocusMonth] = useState('');
+  const [sbOtHours, setSbOtHours] = useState(0);
+  const [sbSubQty, setSbSubQty] = useState(0);
+  const [briefingOpen, setBriefingOpen] = useState(false);
+  const [mpsWeeks, setMpsWeeks] = useState(1);
+  const [selectedMpsSkus, setSelectedMpsSkus] = useState<string[]>([]);
+  const [committingMps, setCommittingMps] = useState(false);
+  const [data, setData] = useState<SopOverview | null>(null);
+  const [mat, setMat] = useState<MaterialsData | null>(null);
+  const [proc, setProc] = useState<ProcurementData | null>(null);
+  const [mps, setMps] = useState<MpsPreviewData | null>(null);
+  const [msg, setMsg] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    apiGet<SopOverview>('/sop/overview', { version: version || undefined, factory, focus_month: focusMonth || undefined })
+      .then((res) => {
+        if (alive) {
+          setData(res);
+          if (!focusMonth && res.focus_month) setFocusMonth(res.focus_month);
+        }
+      })
+      .catch(() => {});
+    apiGet<MaterialsData>('/sop/materials', { version: version || undefined, factory })
+      .then((res) => { if (alive) setMat(res); })
+      .catch(() => {});
+    apiGet<ProcurementData>('/sop/procurement', { version: version || undefined, factory })
+      .then((res) => { if (alive) setProc(res); })
+      .catch(() => {});
+    apiGet<MpsPreviewData>('/sop/mps/preview', { version: version || undefined, factory, horizon_weeks: mpsWeeks })
+      .then((res) => {
+        if (alive) {
+          setMps(res);
+          setSelectedMpsSkus(res.items.map((x) => x.sku_id));
+        }
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [version, factory, focusMonth, mpsWeeks, refreshTick]);
+
+  const toggleMpsSku = (skuId: string) => {
+    setSelectedMpsSkus((prev) => (prev.includes(skuId) ? prev.filter((x) => x !== skuId) : [...prev, skuId]));
+  };
+
+  const commitMpsOrders = async () => {
+    if (!selectedMpsSkus.length) return;
+    setCommittingMps(true);
+    try {
+      const res = await apiPost<{
+        created_count: number;
+        total_qty: number;
+        aps_after: { selected_plan_id: string; otd_pct: number; load_pct: number; overflow_jobs: number; shortage_jobs: number };
+      }>('/sop/mps/commit', {
+        selected_skus: selectedMpsSkus,
+        version: version || undefined,
+        factory,
+        horizon_weeks: mpsWeeks,
+      });
+      setMsg(
+        `已下发 ${res.created_count} 张 MPS 生产工单（合计 ${fmtNum(res.total_qty)} 件）至 APS 排产：当前 ${res.aps_after.selected_plan_id} 准时率 ${res.aps_after.otd_pct}%、负荷 ${res.aps_after.load_pct}%（缺料待排 ${res.aps_after.shortage_jobs} 单）。`
+      );
+      refreshAll();
+    } catch (e) {
+      setMsg(`下发失败：${(e as Error).message}`);
+    } finally {
+      setCommittingMps(false);
+    }
+  };
+
+  const selectScenario = async (name: string) => {
+    const res = await apiPost<{ selected_scene: string; linked_aps_plan?: string }>('/sop/scenarios/select', { scenario_name: name });
+    const text = `已选定「${name}」并同步联动 APS 主方案为「${res.linked_aps_plan || '方案C'}」`;
+    setMsg(text);
+    pushToast('ok', text);
+    refreshAll();
+  };
+
+  const adoptAdvice = async (id: string) => {
+    await apiPost(`/sop/advices/${id}/adopt`, {});
+    setMsg(`已采纳 S&OP 处置建议 ${id}。`);
+    refreshAll();
+  };
+
+  if (!data) return <div className="banner banner-info">正在加载产销协同引擎...</div>;
+
+  // 实时产销沙盘计算（100% 沿用后端实时校准的费率、产线净节拍与历史 OTD 锚点）
+  const baseDem = data.kpis.focus_demand || 0;
+  const baseCap = data.kpis.focus_capacity || 0;
+  const rawShortage = Math.max(0, baseDem - baseCap);
+  const bnRate = Math.max(1, data.sandbox_params?.bn_net_rate || 85);
+  const maxOtH = Math.max(80, Math.round((data.sandbox_params?.monthly_ot_cap_h || 96) * 1.5));
+  const maxSubQty = Math.max(6000, Math.ceil((rawShortage * 1.2) / 500) * 500);
+  const otRate = data.cost_params?.overtime_cost_per_hour ?? 1240;
+  const subRate = data.cost_params?.subcontract_cost_per_unit ?? 40;
+  const otdAnchor = data.sandbox_params?.hist_otd_anchor ?? 95;
+
+  const sbOtGain = Math.round(sbOtHours * bnRate);
+  const sbTotalCap = baseCap + sbOtGain + sbSubQty;
+  const sbGap = Math.round(sbTotalCap - baseDem);
+  const sbOtCostWan = Math.round(((sbOtHours * otRate) / 10000) * 100) / 100;
+  const sbSubCostWan = Math.round(((sbSubQty * subRate) / 10000) * 100) / 100;
+  const sbTotalCostWan = Math.round((sbOtCostWan + sbSubCostWan) * 10) / 10;
+  const sbCovPct = baseDem > 0 ? Math.min(100, Math.round((sbTotalCap / baseDem) * 1000) / 10) : 100;
+  const sbOtd = baseDem > 0 ? Math.round(Math.max(40, Math.min(99, otdAnchor * Math.min(1, sbTotalCap / baseDem))) * 10) / 10 : otdAnchor;
+
+  const applySandboxPreset = (modeKey: 'zero' | 'ot' | 'mix') => {
+    if (modeKey === 'zero') {
+      setSbOtHours(0);
+      setSbSubQty(0);
+      return;
+    }
+    if (modeKey === 'ot') {
+      const needH = Math.min(maxOtH, Math.ceil(rawShortage / bnRate));
+      setSbOtHours(needH);
+      setSbSubQty(0);
+      return;
+    }
+    const otCapH = Math.min(maxOtH, Math.round(data.sandbox_params?.monthly_ot_cap_h || 80));
+    const remAfterOt = Math.max(0, rawShortage - otCapH * bnRate);
+    setSbOtHours(otCapH);
+    setSbSubQty(Math.min(maxSubQty, Math.ceil(remAfterOt / 200) * 200));
+  };
+
+  return (
+    <div>
+      <div className="page-head">
+        <div>
+          <h1 style={{ display: 'flex', alignItems: 'center' }}>
+            产销协同与采购齐套
+            <InfoTip
+              title="产销协同工作台"
+              text="对比月度需求与有效产能，评估加班、外协等平衡方案，核对物料齐套并下发生产补产工单。"
+            />
+          </h1>
+        </div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <select
+            className="ctx-select tnum"
+            value={version || meta?.enterprise.active_version || 'v1.0'}
+            onChange={(e) => setVersion(e.target.value)}
+            title="选择预测版本"
+          >
+            {(meta?.versions?.length ? meta.versions : [{ version: 'v1.0', status: '已发布' }]).map((v) => (
+              <option key={v.version} value={v.version}>
+                版本 {v.version}
+              </option>
+            ))}
+          </select>
+          <select className="ctx-select" value={focusMonth || data.focus_month} onChange={(e) => setFocusMonth(e.target.value)}>
+            {(data.available_months?.length ? data.available_months : data.monthly_balance.map((m) => m.month)).map((m) => (
+              <option key={m} value={m}>
+                聚焦月份：{m}
+              </option>
+            ))}
+          </select>
+          <a href={exportDownloadUrl('sop', factory, version)} className="btn btn-sm" style={{ textDecoration: 'none' }}>
+            导出产销平衡 Excel
+          </a>
+          <button className="btn btn-sm btn-primary" onClick={() => setBriefingOpen(true)}>
+            生成产销会简报 (Word)
+          </button>
+          <button className="btn btn-sm btn-soft" onClick={() => askAiWith('1月产销缺口有多大？哪个方案最好？')}>
+            方案对比解读
+          </button>
+        </div>
+      </div>
+      <SopBriefingModal open={briefingOpen} onClose={() => setBriefingOpen(false)} focusMonth={focusMonth || data.focus_month} />
+
+      {msg && <div className="banner banner-ok">{msg}</div>}
+
+      <div className="tabs">
+        <button className={`tab-btn ${tab === 'balance' ? 'active' : ''}`} onClick={() => setTab('balance')}>
+          产销平衡会（S&OP 经理）
+        </button>
+        <button className={`tab-btn ${tab === 'materials' ? 'active' : ''}`} onClick={() => setTab('materials')}>
+          采购催料与齐套（物控/采购）
+          {(proc?.urgent_count || 0) > 0 && (
+            <span className="pill pill-risk" style={{ marginLeft: 6 }}>
+              {proc?.urgent_count} 紧急催料
+            </span>
+          )}
+        </button>
+        <button className={`tab-btn ${tab === 'mps' ? 'active' : ''}`} onClick={() => setTab('mps')}>
+          MPS 生产建议下发 ({mps?.total_suggested_orders || 0})
+        </button>
+      </div>
+
+      {tab === 'balance' ? (
+        <>
+          <div className="kpi-grid-4">
+            <div className="kpi-card">
+              <div className="kpi-label">
+                <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                  {focusMonth} 需求合计
+                  <InfoTip text="与需求预测页面当前生效版本的周度预测实时同源汇总。" />
+                </span>
+              </div>
+              <div className="kpi-value">{fmtNum(data.kpis.focus_demand)} 件</div>
+              <div className="kpi-meta">生效版本实时联动</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">
+                <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                  {focusMonth} 有效产能
+                  <InfoTip text="按各产线当月可用工时、标准产出节拍与综合有效产出率折算得出。" />
+                </span>
+              </div>
+              <div className="kpi-value">{fmtNum(data.kpis.focus_capacity, 1)} 件</div>
+              <div className="kpi-meta">全厂月度可产出上限</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">
+                <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                  {focusMonth} 供需差额
+                  <InfoTip text="负数表示产能不足（供不应求），正数表示产能富余。" />
+                </span>
+              </div>
+              <div className="kpi-value" style={{ color: data.kpis.focus_gap < 0 ? 'var(--risk)' : 'var(--ok)' }}>
+                {data.kpis.focus_gap >= 0 ? `+${fmtNum(data.kpis.focus_gap, 1)}` : fmtNum(data.kpis.focus_gap, 1)} 件
+              </div>
+              <div className="kpi-meta">当前策略：{data.selected_scene}</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">
+                <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                  核心瓶颈产线
+                  <InfoTip text="当月粗能力负荷最高、最先触达产能上限的产线。" />
+                </span>
+              </div>
+              <div className="kpi-value">{data.kpis.bottleneck_line}</div>
+              <div className="kpi-meta">负荷率 {data.kpis.bottleneck_load_pct}%</div>
+            </div>
+          </div>
+
+          <div className="grid-12">
+            <div className="card col-7">
+              <div className="card-head">
+                <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
+                  月度供需平衡
+                  <InfoTip text={`对比各月预测需求总量与有效产能上限，点击任意月份柱子可切换右侧产线负荷聚焦（当前聚焦 ${focusMonth || data.focus_month}）。`} />
+                </h3>
+                <div className="seg-group" title="切换月度供需展示视图">
+                  <button className={`seg-btn ${balanceView === 'chart' ? 'active' : ''}`} onClick={() => setBalanceView('chart')}>
+                    对比柱图
+                  </button>
+                  <button className={`seg-btn ${balanceView === 'table' ? 'active' : ''}`} onClick={() => setBalanceView('table')}>
+                    数据明细表
+                  </button>
+                </div>
+              </div>
+              {balanceView === 'chart' ? (
+                <>
+                  <ChartLegendBar
+                    unitNote="件 / 月"
+                    items={[
+                      { label: '月度预测需求', color: '#6d28d9', kind: 'bar' },
+                      { label: '月度有效产能', color: '#10b981', kind: 'bar' },
+                    ]}
+                  />
+                  <div style={{ height: 248 }}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={data.monthly_balance}
+                        margin={{ top: 22, right: 16, left: 6, bottom: 4 }}
+                        barGap={6}
+                        onClick={(state) => {
+                          if (state?.activeLabel) setFocusMonth(String(state.activeLabel));
+                        }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                        <XAxis dataKey="month" tick={{ fontSize: 12, fill: '#334155', fontWeight: 600 }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} />
+                        <YAxis
+                          domain={[0, (m: number) => niceAxisUpper(m)]}
+                          tick={{ fontSize: 11, fill: '#475569' }}
+                          tickFormatter={(v: number) => formatQtyAxis(v)}
+                          tickLine={false}
+                          axisLine={false}
+                          width={52}
+                          label={{ value: '件/月', position: 'top', offset: 10, fontSize: 11, fill: '#64748b' }}
+                        />
+                        <Tooltip
+                          content={({ active, payload }) => {
+                            if (!active || !payload || !payload.length) return null;
+                            const m = payload[0]?.payload as SopOverview['monthly_balance'][number] | undefined;
+                            if (!m) return null;
+                            const isShort = m.gap_qty < 0;
+                            return (
+                              <ChartTooltipCard
+                                title={`${m.month} 月度供需`}
+                                badge={m.status}
+                                badgeTone={m.status === '产能充足' ? 'ok' : 'risk'}
+                                rows={[
+                                  { label: '月预测需求总量', value: `${fmtNum(m.demand_qty, 0)} 件`, color: '#6d28d9', bold: true },
+                                  { label: '月有效产能上限', value: `${fmtNum(m.capacity_qty, 0)} 件`, color: '#10b981' },
+                                ]}
+                                footer={
+                                  isShort
+                                    ? `供需缺口 ${fmtNum(m.gap_qty, 0)} 件（缺口率 ${Math.abs(m.gap_rate_pct)}%）`
+                                    : `产能富余 +${fmtNum(m.gap_qty, 0)} 件`
+                                }
+                                footerTone={isShort ? 'risk' : 'ok'}
+                              />
+                            );
+                          }}
+                        />
+                        <Bar isAnimationActive={false} dataKey="demand_qty" name="月预测需求" fill="#6d28d9" radius={[5, 5, 0, 0]} maxBarSize={36} style={{ cursor: 'pointer' }}>
+                          <LabelList
+                            dataKey="demand_qty"
+                            position="top"
+                            formatter={(v: number) => (v != null ? formatCompactQty(v) : '')}
+                            style={{ fontSize: 10.5, fontWeight: 600, fill: '#4c1d95' }}
+                          />
+                        </Bar>
+                        <Bar isAnimationActive={false} dataKey="capacity_qty" name="月有效产能" fill="#10b981" radius={[5, 5, 0, 0]} maxBarSize={36} style={{ cursor: 'pointer' }}>
+                          <LabelList
+                            dataKey="capacity_qty"
+                            position="top"
+                            formatter={(v: number) => (v != null ? formatCompactQty(v) : '')}
+                            style={{ fontSize: 10.5, fontWeight: 600, fill: '#047857' }}
+                          />
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </>
+              ) : (
+                <div className="tbl-wrap">
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th>月份</th>
+                        <th className="num">需求合计（件）</th>
+                        <th className="num">有效产能（件）</th>
+                        <th className="num">供需差额（件）</th>
+                        <th>状态</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.monthly_balance.map((m) => (
+                        <tr
+                          key={m.month}
+                          className={m.month === (focusMonth || data.focus_month) ? 'selected' : ''}
+                          title={m.note}
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => setFocusMonth(m.month)}
+                        >
+                          <td style={{ fontWeight: 700 }}>{m.month}</td>
+                          <td className="num tnum">{fmtNum(m.demand_qty)}</td>
+                          <td className="num tnum">{fmtNum(m.capacity_qty, 1)}</td>
+                          <td className="num tnum" style={{ fontWeight: 700, color: m.gap_qty < 0 ? 'var(--risk)' : 'var(--ok)' }}>
+                            {m.gap_qty >= 0 ? `+${fmtNum(m.gap_qty, 1)}` : fmtNum(m.gap_qty, 1)}
+                          </td>
+                          <td>
+                            <span className={`pill ${m.status === '产能充足' ? 'pill-ok' : m.status === '轻微缺口' ? 'pill-warn' : 'pill-risk'}`}>
+                              {m.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="card col-5">
+              <div className="card-head">
+                <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
+                  {focusMonth || data.focus_month} 分品类产线负荷
+                  <InfoTip
+                    title="负荷率说明"
+                    text="按当月品类需求件数占对应产线有效产能的比例计算：≤95% 充裕（绿），95%~105% 紧平衡（黄），>105% 明显超载（红）。悬停各条进度可查看具体件数。"
+                  />
+                </h3>
+              </div>
+              <div style={{ marginBottom: 4 }}>
+                {data.rccp_focus.map((r) => (
+                  <div
+                    key={r.category}
+                    className="bar-row"
+                    title={`${r.line_name}（${r.category}）：需求 ${fmtNum(r.demand_qty, 0)} 件 / 有效产能 ${fmtNum(r.capacity_qty, 0)} 件，差额 ${r.gap_qty >= 0 ? '+' : ''}${fmtNum(r.gap_qty, 0)} 件`}
+                  >
+                    <span className="bar-label">{r.line_name} · {r.category}</span>
+                    <div className="bar-track">
+                      <div
+                        className="bar-fill"
+                        style={{
+                          width: `${Math.min(100, r.load_pct)}%`,
+                          background: r.load_pct > 105 ? 'var(--risk)' : r.load_pct > 95 ? 'var(--warn)' : 'var(--ok)',
+                        }}
+                      />
+                    </div>
+                    <span className="bar-val" style={{ color: r.load_pct > 100 ? 'var(--risk)' : undefined }}>
+                      {r.load_pct}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* 交互式产销沙盘 + S0-S3 场景对比 */}
+            <div className="card col-12">
+              <div className="card-head">
+                <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
+                  产销平衡沙盘与方案对比（{focusMonth || data.focus_month}）
+                  <InfoTip text="拖动下方加班与外协滑块可毫秒级实时测算缺口、额外成本与预计准时率；选定下方标准方案后将同步联动下游车间排产策略。" />
+                </h3>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button className="btn btn-sm" onClick={() => applySandboxPreset('zero')}>重置基准</button>
+                  <button className="btn btn-sm btn-soft" onClick={() => applySandboxPreset('ot')}>优先加班填平</button>
+                  <button className="btn btn-sm btn-soft" onClick={() => applySandboxPreset('mix')}>加班 + 外协填平</button>
+                </div>
+              </div>
+
+              {/* 实时拖动沙盘推演条 */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'minmax(0, 1.35fr) minmax(0, 1fr)',
+                  gap: 16,
+                  padding: 14,
+                  marginBottom: 14,
+                  borderRadius: 10,
+                  background: 'linear-gradient(135deg, #f8fbff 0%, #ffffff 65%, #f5f3ff 100%)',
+                  border: '1px solid #bfdbfe',
+                  alignItems: 'center',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4 }}>
+                      <span style={{ fontWeight: 600, color: '#0f172a' }}>
+                        {data.kpis.bottleneck_line} 加班扩能
+                      </span>
+                      <span className="tnum" style={{ color: '#2563eb', fontWeight: 700 }}>
+                        {sbOtHours} 小时（+{fmtNum(sbOtGain)} 件 · ¥{sbOtCostWan.toFixed(1)} 万）
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={maxOtH}
+                      step={4}
+                      value={sbOtHours}
+                      onChange={(e) => setSbOtHours(Number(e.target.value))}
+                      style={{ width: '100%', accentColor: '#2563eb', cursor: 'pointer' }}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4 }}>
+                      <span style={{ fontWeight: 600, color: '#0f172a' }}>瓶颈工序外协分流</span>
+                      <span className="tnum" style={{ color: '#6d28d9', fontWeight: 700 }}>
+                        {fmtNum(sbSubQty)} 件（¥{sbSubCostWan.toFixed(1)} 万）
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={maxSubQty}
+                      step={200}
+                      value={sbSubQty}
+                      onChange={(e) => setSbSubQty(Number(e.target.value))}
+                      style={{ width: '100%', accentColor: '#6d28d9', cursor: 'pointer' }}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+                    <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '8px 10px' }}>
+                      <div style={{ fontSize: 11, color: '#64748b' }}>推演后供需差额</div>
+                      <div className="tnum" style={{ fontSize: 15, fontWeight: 700, color: sbGap < 0 ? 'var(--risk)' : 'var(--ok)', marginTop: 2 }}>
+                        {sbGap >= 0 ? `+${fmtNum(sbGap)}` : fmtNum(sbGap)} 件
+                      </div>
+                    </div>
+                    <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '8px 10px' }}>
+                      <div style={{ fontSize: 11, color: '#64748b' }}>预计额外成本</div>
+                      <div className="tnum" style={{ fontSize: 15, fontWeight: 700, color: '#0f172a', marginTop: 2 }}>
+                        ¥{sbTotalCostWan.toFixed(1)} 万
+                      </div>
+                    </div>
+                    <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '8px 10px' }}>
+                      <div style={{ fontSize: 11, color: '#64748b' }}>预计交付准时率</div>
+                      <div className="tnum" style={{ fontSize: 15, fontWeight: 700, color: sbOtd >= 92 ? 'var(--ok)' : 'var(--warn)', marginTop: 2 }}>
+                        {sbOtd}%
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#64748b', marginBottom: 3 }}>
+                      <span>需求覆盖进度</span>
+                      <span className="tnum" style={{ fontWeight: 600, color: sbCovPct >= 100 ? '#047857' : '#0f172a' }}>
+                        {sbCovPct}%（{fmtNum(sbTotalCap, 0)} / {fmtNum(baseDem, 0)} 件）
+                      </span>
+                    </div>
+                    <div style={{ height: 7, background: '#e2e8f0', borderRadius: 999, overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          width: `${Math.min(100, sbCovPct)}%`,
+                          height: '100%',
+                          background: sbCovPct >= 100 ? '#10b981' : '#6d28d9',
+                          transition: 'width 0.12s ease',
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="kpi-grid-4" style={{ marginBottom: 0 }}>
+                {data.scenarios.map((s) => (
+                  <div
+                    key={s.scenario_name}
+                    className="card"
+                    style={{
+                      borderColor: s.is_selected ? 'var(--brand)' : undefined,
+                      boxShadow: s.is_selected ? '0 0 0 2px #bfdbfe' : undefined,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <strong style={{ color: 'var(--ink)' }}>{s.scenario_name}</strong>
+                      {s.is_recommended && <span className="pill pill-brand">推荐</span>}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 10 }}>{s.description}</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 5, fontSize: 12, marginBottom: 10 }}>
+                      <span style={{ color: 'var(--muted)' }}>缺口</span>
+                      <strong className="tnum" style={{ color: s.gap_qty < 0 ? 'var(--risk)' : 'var(--ok)' }}>
+                        {s.gap_qty >= 0 ? `+${fmtNum(s.gap_qty, 1)}` : fmtNum(s.gap_qty, 1)} 件
+                      </strong>
+                      <span style={{ color: 'var(--muted)' }}>成本增量</span>
+                      <strong className="tnum">¥{s.extra_cost_wan} 万</strong>
+                      <span style={{ color: 'var(--muted)' }}>预计 OTD</span>
+                      <strong className="tnum">{s.est_otd_pct}%</strong>
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 10 }}>{s.conclusion}</div>
+                    <button
+                      className={`btn btn-sm ${s.is_selected ? 'btn-primary' : ''}`}
+                      style={{ width: '100%', justifyContent: 'center' }}
+                      onClick={() => void selectScenario(s.scenario_name)}
+                    >
+                      {s.is_selected ? '✓ 当前已选方案' : '设为推荐方案'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* AI 处置建议 */}
+            <div className="card col-12">
+              <div className="card-head">
+                <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
+                  产销与锁料处置建议
+                  <InfoTip text="点击采纳后将自动记录进审计台账并同步生效。" />
+                </h3>
+              </div>
+              <div className="list-stack">
+                {data.advices.map((a) => (
+                  <div key={a.advice_id} className="list-item">
+                    <div>
+                      <div style={{ fontWeight: 700, color: 'var(--ink)' }}>{a.title}</div>
+                      <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                        {a.detail} · 收益：<strong>{a.gain_text}</strong> · 成本：{a.cost_text}
+                      </div>
+                    </div>
+                    {a.status === '已采纳' ? (
+                      <span className="pill pill-ok">✓ 已采纳</span>
+                    ) : (
+                      <button className="btn btn-sm btn-primary" onClick={() => void adoptAdvice(a.advice_id)}>
+                        采纳建议
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </>
+      ) : tab === 'mps' ? (
+        <div className="grid-12">
+          <div className="card col-12">
+            <div className="card-head">
+              <div>
+                <h3 className="card-title">S&amp;OP 净需求 → MPS 建议生产工单 → APS 排产闭环</h3>
+                <div className="card-sub">
+                  白盒净需求公式：建议补产 = 向上取整50(max(0, 未来周预测 + 安全库存 − 成品在库 − 在途 − 已有本周工单))
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <select className="ctx-select" value={mpsWeeks} onChange={(e) => setMpsWeeks(Number(e.target.value))}>
+                  <option value={1}>补产视野：未来 1 周</option>
+                  <option value={2}>补产视野：未来 2 周</option>
+                </select>
+                <button
+                  className="btn btn-primary"
+                  disabled={committingMps || !selectedMpsSkus.length}
+                  onClick={() => void commitMpsOrders()}
+                >
+                  {committingMps ? '下发重排中...' : `确认下发所选 ${selectedMpsSkus.length} 张工单至 APS`}
+                </button>
+                <button className="btn btn-soft" onClick={() => navigate('/aps')}>
+                  前往 APS 甘特图 →
+                </button>
+              </div>
+            </div>
+
+            {mps && (
+              <>
+                <div className="kpi-grid-4" style={{ marginBottom: 14 }}>
+                  <div className="kpi-card">
+                    <div className="kpi-label"><span>建议补产工单</span></div>
+                    <div className="kpi-value">{mps.total_suggested_orders} 张</div>
+                    <div className="kpi-meta">覆盖周次：{mps.target_weeks.join(', ')}</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label"><span>建议补产总量</span></div>
+                    <div className="kpi-value">{fmtNum(mps.total_suggested_qty)} 件</div>
+                    <div className="kpi-meta">预测版本 {mps.version}</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label"><span>预计产线耗时</span></div>
+                    <div className="kpi-value">{mps.total_est_hours} h</div>
+                    <div className="kpi-meta">建议交期：{mps.due_date}</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label"><span>BOM 齐套预检</span></div>
+                    <div className="kpi-value">
+                      {mps.kitting_ready_count} 可排 / <span style={{ color: 'var(--risk)' }}>{mps.shortage_count} 缺料</span>
+                    </div>
+                    <div className="kpi-meta">缺料工单入 APS 后受 KB-010 保护</div>
+                  </div>
+                </div>
+
+                {mps.items.length === 0 ? (
+                  <div className="banner banner-ok">
+                    当前预测版本与视野下，现有成品库存与在制工单已完全覆盖净需求，暂无须新增的补产工单。
+                  </div>
+                ) : (
+                  <div className="tbl-wrap">
+                    <table className="tbl">
+                      <thead>
+                        <tr>
+                          <th>选择</th>
+                          <th>SKU</th>
+                          <th>产线</th>
+                          <th className="num">周预测</th>
+                          <th className="num">在库+在途</th>
+                          <th className="num">安全库存</th>
+                          <th className="num">已有工单</th>
+                          <th className="num">净缺口</th>
+                          <th className="num">建议工单量</th>
+                          <th className="num">工时(h)</th>
+                          <th>BOM 齐套</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {mps.items.map((it) => (
+                          <tr key={it.sku_id}>
+                            <td>
+                              <input
+                                type="checkbox"
+                                checked={selectedMpsSkus.includes(it.sku_id)}
+                                onChange={() => toggleMpsSku(it.sku_id)}
+                              />
+                            </td>
+                            <td style={{ fontWeight: 700 }} title={`商品编号：${it.sku_id}`}>
+                              {it.sku_name}
+                            </td>
+                            <td>{it.line_code}</td>
+                            <td className="num">{fmtNum(it.forecast_qty)}</td>
+                            <td className="num">{fmtNum(it.on_hand + it.in_transit)}</td>
+                            <td className="num">{fmtNum(it.safety_stock)}</td>
+                            <td className="num">{fmtNum(it.existing_mo_qty)}</td>
+                            <td className="num" style={{ color: 'var(--warn)', fontWeight: 700 }}>{fmtNum(it.net_gap)}</td>
+                            <td className="num" style={{ color: 'var(--brand)', fontWeight: 700 }}>
+                              {fmtNum(it.suggested_qty)} {it.unit}
+                            </td>
+                            <td className="num">{it.est_hours}</td>
+                            <td>
+                              <span
+                                className={`pill ${
+                                  it.kitting_status === '齐套'
+                                    ? 'pill-ok'
+                                    : it.kitting_status === '缺料'
+                                      ? 'pill-risk'
+                                      : 'pill-warn'
+                                }`}
+                                title={it.shortage_detail || '齐套'}
+                              >
+                                {it.kitting_status}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="grid-12">
+          {/* 物控/采购员第一眼必看：红标紧急采购催料单置顶！ */}
+          <div className="card col-12" style={{ borderColor: '#fecaca', background: '#fffafa' }}>
+            <div className="card-head">
+              <div>
+                <h3 className="card-title">
+                  采购紧急请购与催料单（{proc?.total_requisitions ?? 0} 项 · 紧急催料 {proc?.urgent_count ?? 0} 项）
+                </h3>
+                <div className="card-sub">
+                  按多级 BOM 净缺口 + 安全库存 + 供应商交期与最小起订量 (MOQ) 自动倒推最晚下单日，红标项须今日立刻联系供应商
+                </div>
+              </div>
+              <a
+                href={exportDownloadUrl('procurement', factory, version)}
+                className="btn btn-primary btn-sm"
+                style={{ textDecoration: 'none' }}
+              >
+                导出采购请购单 Excel
+              </a>
+            </div>
+            <div className="tbl-wrap" style={{ maxHeight: 300, overflowY: 'auto' }}>
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>单号</th>
+                    <th>紧急程度</th>
+                    <th>物料</th>
+                    <th>供应商</th>
+                    <th className="num">净缺口</th>
+                    <th className="num">起订量 MOQ</th>
+                    <th className="num">建议采购量</th>
+                    <th>最晚下单日</th>
+                    <th>采购建议</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(proc?.items || []).map((p) => (
+                    <tr key={p.req_id}>
+                      <td className="tnum" style={{ fontWeight: 700 }}>{p.req_id}</td>
+                      <td>
+                        <span className={`pill ${p.urgency === '紧急催料' ? 'pill-risk' : p.urgency === '本周必下' ? 'pill-warn' : 'pill-brand'}`}>
+                          {p.urgency}
+                        </span>
+                      </td>
+                      <td style={{ fontWeight: 600 }}>{p.material_id} · {p.material_name}</td>
+                      <td>{p.supplier} ({p.lead_time_days}天)</td>
+                      <td className="num">{fmtNum(p.net_shortage, 1)} {p.unit}</td>
+                      <td className="num">{fmtNum(p.moq)}</td>
+                      <td className="num" style={{ fontWeight: 700, color: 'var(--brand)' }}>
+                        {fmtNum(p.suggested_order_qty)} {p.unit}
+                      </td>
+                      <td className="tnum" style={{ fontWeight: 700, color: p.urgency === '紧急催料' ? 'var(--risk)' : undefined }}>
+                        {p.latest_order_date}
+                      </td>
+                      <td style={{ fontSize: 11.5, color: 'var(--muted)' }}>{p.advice}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="card col-12">
+            <div className="card-head">
+              <h3 className="card-title">计划周工单齐套判定（按交期顺序分配）</h3>
+              <span className="card-sub">单物料最大缺口 &gt; 20% 判缺料（KB-010 拦截不排产）</span>
+            </div>
+            <div className="tbl-wrap" style={{ maxHeight: 300, overflowY: 'auto' }}>
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>工单</th>
+                    <th>SKU</th>
+                    <th>产线</th>
+                    <th>交期</th>
+                    <th className="num">计划量</th>
+                    <th>齐套状态</th>
+                    <th>缺料说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(mat?.work_order_kitting || []).map((w) => (
+                    <tr key={w.mo_id}>
+                      <td style={{ fontWeight: 700, color: 'var(--brand)' }}>{w.mo_id}</td>
+                      <td>{w.sku_name}</td>
+                      <td>{w.line_code}</td>
+                      <td>{w.due_date}</td>
+                      <td className="num">{fmtNum(w.plan_qty)}</td>
+                      <td>
+                        <span className={`pill ${w.kitting_status === '齐套' ? 'pill-ok' : w.kitting_status === '缺料' ? 'pill-risk' : 'pill-warn'}`}>
+                          {w.kitting_status}
+                        </span>
+                      </td>
+                      <td style={{ fontSize: 11.5, color: 'var(--muted)' }}>{w.shortage_detail}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="card col-12">
+            <div className="card-head">
+              <div>
+                <h3 className="card-title">成品库存覆盖与 FEFO 保质期预警（{mat?.finished_goods.length ?? 0} SKU）</h3>
+                <div className="card-sub">
+                  周转覆盖天数超过保质期 60% 自动标记为「临期风险」，MPS 投产批量自动按保质期 50% 封顶防呆
+                </div>
+              </div>
+              {(mat?.fefo_warning_count || 0) > 0 && (
+                <span className="pill pill-risk">临期风险 {mat?.fefo_warning_count} 款</span>
+              )}
+            </div>
+            <div className="tbl-wrap" style={{ maxHeight: 300, overflowY: 'auto' }}>
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>SKU</th>
+                    <th className="num">现有库存</th>
+                    <th className="num">周均需求</th>
+                    <th className="num">覆盖天数</th>
+                    <th className="num">保质期(天)</th>
+                    <th className="num">效期占用%</th>
+                    <th>FEFO 效期判定</th>
+                    <th>库存状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(mat?.finished_goods || []).map((fg) => (
+                    <tr key={fg.sku_id}>
+                      <td style={{ fontWeight: 600 }}>{fg.sku_name}</td>
+                      <td className="num">{fmtNum(fg.on_hand)}</td>
+                      <td className="num">{fmtNum(fg.avg_wk_demand)}</td>
+                      <td className="num" style={{ fontWeight: 700 }}>{fg.coverage_days} 天</td>
+                      <td className="num">{fg.shelf_life_days ?? 180} 天</td>
+                      <td className="num" style={{ color: (fg.life_usage_pct ?? 0) >= 60 ? 'var(--risk)' : undefined, fontWeight: 600 }}>
+                        {fg.life_usage_pct ?? 0}%
+                      </td>
+                      <td>
+                        <span className={`pill ${fg.fefo_status === '临期风险' ? 'pill-risk' : fg.fefo_status === '效期关注' ? 'pill-warn' : 'pill-ok'}`}>
+                          {fg.fefo_status || '效期安全'}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`pill ${fg.status === '充足' ? 'pill-ok' : fg.status === '不足1周' ? 'pill-risk' : 'pill-warn'}`}>
+                          {fg.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="card col-12">
+            <div className="card-head">
+              <h3 className="card-title">全量原料/包材库存台账（{mat?.materials.length ?? 0} 种物料）</h3>
+              <span className="card-sub">多级 BOM 递归展开需求 vs 现有与在途余量</span>
+            </div>
+            <div className="tbl-wrap" style={{ maxHeight: 320, overflowY: 'auto' }}>
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>物料</th>
+                    <th>名称</th>
+                    <th>供应商</th>
+                    <th className="num">现有库存</th>
+                    <th className="num">在途</th>
+                    <th>到货日</th>
+                    <th className="num">计划周需求</th>
+                    <th className="num">计划周缺口</th>
+                    <th className="num">1月毛需求</th>
+                    <th className="num">1月净缺口</th>
+                    <th>状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(mat?.materials || []).map((m) => (
+                    <tr key={m.material_id}>
+                      <td style={{ fontWeight: 700, color: 'var(--brand)' }}>{m.material_id}</td>
+                      <td>{m.material_name}</td>
+                      <td>{m.supplier}</td>
+                      <td className="num">{fmtNum(m.on_hand)} {m.unit}</td>
+                      <td className="num">{fmtNum(m.in_transit)}</td>
+                      <td>{m.eta_date}</td>
+                      <td className="num">{fmtNum(m.plan_week_demand, 1)}</td>
+                      <td className="num" style={{ color: m.plan_week_gap > 0 ? 'var(--risk)' : undefined, fontWeight: 700 }}>
+                        {fmtNum(m.plan_week_gap, 1)}
+                      </td>
+                      <td className="num">{fmtNum(m.jan_demand, 1)}</td>
+                      <td className="num">{fmtNum(m.jan_gap, 1)}</td>
+                      <td>
+                        <span className={`pill ${m.status === '充足' ? 'pill-ok' : m.status === '缺料' ? 'pill-risk' : 'pill-warn'}`}>
+                          {m.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

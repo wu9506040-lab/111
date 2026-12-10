@@ -1,0 +1,881 @@
+"""数据中台导入引擎：支持标准 7 份制造 Excel 全量导入与企业自传 CSV/XLSX 增量接入。"""
+
+from __future__ import annotations
+
+import csv
+import io
+import sqlite3
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+import openpyxl
+
+from backend.app.config import get_settings
+from backend.app.db.connection import append_audit, now_iso
+
+
+def _str(val: Any, default: str = "") -> str:
+    if val is None:
+        return default
+    if isinstance(val, str) and val.startswith("="):
+        return default
+    if isinstance(val, datetime):
+        return val.strftime("%Y-%m-%d")
+    if isinstance(val, date):
+        return val.isoformat()
+    text = str(val).strip()
+    return text if text else default
+
+
+def _float(val: Any, default: float = 0.0) -> float:
+    if val is None:
+        return default
+    if isinstance(val, str):
+        s = val.strip()
+        if not s or s.startswith("=") or s in ("—", "-", "N/A"):
+            return default
+        s = s.replace(",", "").replace("%", "")
+        try:
+            return float(s)
+        except ValueError:
+            return default
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _maybe_float(val: Any) -> float | None:
+    if val is None:
+        return None
+    if isinstance(val, str):
+        s = val.strip()
+        if not s or s.startswith("=") or s in ("—", "-", "N/A"):
+            return None
+        s = s.replace(",", "").replace("%", "")
+        try:
+            return float(s)
+        except ValueError:
+            return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _int(val: Any, default: int = 0) -> int:
+    return int(round(_float(val, float(default))))
+
+
+def _month_of(week_start: str) -> str:
+    """按周起始日归属月（与 00_数据字典与校验 一致：12周 = 2026-12 / 2027-01 / 2027-02）。"""
+    if not week_start or len(week_start) < 7:
+        return ""
+    # 2026-12-28 归属 2026-12（4周月：12/07,12/14,12/21,12/28）；2027-01-04~25 为 2027-01；2027-02-01~22 为 2027-02
+    return week_start[:7]
+
+
+def _read_sheet_dicts(wb: openpyxl.Workbook, sheet_name: str) -> list[dict[str, Any]]:
+    if sheet_name not in wb.sheetnames:
+        return []
+    ws = wb[sheet_name]
+    rows = list(ws.iter_rows(values_only=True))
+    if not rows:
+        return []
+    headers = [str(c).strip() if c is not None else "" for c in rows[0]]
+    out: list[dict[str, Any]] = []
+    for raw in rows[1:]:
+        if not any(c is not None for c in raw):
+            continue
+        item = {headers[i]: (raw[i] if i < len(raw) else None) for i in range(len(headers)) if headers[i]}
+        out.append(item)
+    return out
+
+
+def _clear_domain_tables(conn: sqlite3.Connection) -> None:
+    tables = [
+        "factories", "production_lines", "skus", "channels", "materials", "bom_items",
+        "changeover_matrix", "shifts_calendar", "sales_history", "factor_pool",
+        "factor_values", "factor_logs", "model_pool", "sku_model_selection",
+        "forecast_baseline", "factor_contributions", "demand_events", "event_weekly_impacts",
+        "forecast_versions", "channel_distribution", "line_weekly_calendar", "downtime_events",
+        "material_inventory", "finished_goods_inventory", "sales_orders", "work_orders",
+        "work_order_reports", "urgent_orders", "deviation_causes", "sop_scenarios",
+        "sop_advices", "aps_constraints", "whatif_options", "review_todos",
+        "knowledge_rules", "data_sources", "io_configs", "cleaning_logs",
+        "pipeline_batches", "pipeline_steps",
+    ]
+    # 严禁清空 audit_logs，保留全部不可篡改审计追踪链
+    for tbl in tables:
+        conn.execute(f"DELETE FROM {tbl}")
+
+
+def import_seed_workbooks(
+    conn: sqlite3.Connection,
+    seed_dir: Path | str | None = None,
+    *,
+    reset: bool = True,
+) -> dict[str, Any]:
+    """全量导入 E:\\new\\数据\\ 下的 01~07 Excel，并确定性计算所有公式派生列。"""
+    settings = get_settings()
+    base_dir = Path(seed_dir) if seed_dir is not None else settings.seed_data_dir
+    if not base_dir.is_dir():
+        raise FileNotFoundError(f"未找到标准数据集目录：{base_dir}")
+
+    if reset:
+        _clear_domain_tables(conn)
+
+    counts: dict[str, int] = {}
+
+    # ------------------------------------------------------------------
+    # 01_主数据.xlsx
+    # ------------------------------------------------------------------
+    wb1 = openpyxl.load_workbook(base_dir / "01_主数据.xlsx", data_only=False)
+    try:
+        rows = _read_sheet_dicts(wb1, "工厂")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO factories VALUES (?,?,?,?,?,?,?)",
+                (_str(r.get("工厂编码")), _str(r.get("工厂名称")), _str(r.get("所在地")),
+                 _str(r.get("产线")), _str(r.get("计划负责人")), _str(r.get("时区"), "Asia/Shanghai"),
+                 _str(r.get("状态"), "启用")),
+            )
+        counts["factories"] = len(rows)
+
+        rows = _read_sheet_dicts(wb1, "产线")
+        for r in rows:
+            wk_days = _int(r.get("每周工作日"), 6)
+            h_day = _float(r.get("每日工时"), 8.0)
+            std_rate = _float(r.get("标准产出率"), 100.0)
+            eff_ratio = _float(r.get("有效产出率"), 0.95)
+            conn.execute(
+                "INSERT OR REPLACE INTO production_lines VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("产线")), _str(r.get("产线名称")), _str(r.get("工厂")),
+                 _str(r.get("品类")), _str(r.get("班次")), wk_days, h_day,
+                 round(wk_days * h_day, 2), std_rate, eff_ratio,
+                 round(std_rate * eff_ratio, 2), _float(r.get("换SKU分钟"), 15.0),
+                 _str(r.get("状态"), "启用"), _str(r.get("备注"))),
+            )
+        counts["production_lines"] = len(rows)
+
+        rows = _read_sheet_dicts(wb1, "SKU主数据")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO skus VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("SKU")), _str(r.get("商品名称")), _str(r.get("品牌")),
+                 _str(r.get("品类")), _str(r.get("主渠道")), _str(r.get("第二渠道")),
+                 _float(r.get("主渠道占比"), 1.0), _str(r.get("主产线")), _str(r.get("工厂")),
+                 _str(r.get("单位"), "件"), _int(r.get("保质期天"), 180), _str(r.get("上市日期")),
+                 _str(r.get("需求分类"), "A-X"), _str(r.get("负责人")), _str(r.get("状态"), "在售"),
+                 _float(r.get("季节性幅度"), 0.0), _float(r.get("置信带宽"), 0.15), _str(r.get("备注"))),
+            )
+        counts["skus"] = len(rows)
+
+        rows = _read_sheet_dicts(wb1, "渠道")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO channels VALUES (?,?,?,?,?)",
+                (_str(r.get("渠道")), _str(r.get("渠道说明")), _str(r.get("订单特征")),
+                 _str(r.get("数据来源")), _str(r.get("负责人"))),
+            )
+        counts["channels"] = len(rows)
+
+        rows = _read_sheet_dicts(wb1, "物料主数据")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO materials VALUES (?,?,?,?,?,?,?,?)",
+                (_str(r.get("物料")), _str(r.get("物料描述")), _str(r.get("单位"), "kg"),
+                 _str(r.get("供应商")), _int(r.get("提前期天"), 7), _float(r.get("安全库存"), 0.0),
+                 _float(r.get("最小起订量"), 0.0), _str(r.get("备注"))),
+            )
+        counts["materials"] = len(rows)
+
+        rows = _read_sheet_dicts(wb1, "BOM")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO bom_items (sku_id, sku_name, material_id, material_name, unit, usage_per_unit, notes) VALUES (?,?,?,?,?,?,?)",
+                (_str(r.get("SKU")), _str(r.get("商品名称")), _str(r.get("物料")),
+                 _str(r.get("物料描述")), _str(r.get("单位")), _float(r.get("单耗"), 0.0),
+                 _str(r.get("备注"))),
+            )
+        counts["bom_items"] = len(rows)
+
+        rows = _read_sheet_dicts(wb1, "换线矩阵")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO changeover_matrix VALUES (?,?,?,?)",
+                (_str(r.get("换线场景")), _float(r.get("时长分钟"), 15.0),
+                 _str(r.get("说明")), _str(r.get("适用"))),
+            )
+        counts["changeover_matrix"] = len(rows)
+
+        rows = _read_sheet_dicts(wb1, "班次与日历")
+        for r in rows:
+            conn.execute(
+                "INSERT INTO shifts_calendar (item_type, name, time_span, scope, overtime_ok, status, notes) VALUES (?,?,?,?,?,?,?)",
+                (_str(r.get("类型")), _str(r.get("名称")), _str(r.get("时间或时长")),
+                 _str(r.get("涉及范围")), _str(r.get("是否可加班"), "否"),
+                 _str(r.get("状态"), "生效"), _str(r.get("备注"))),
+            )
+        counts["shifts_calendar"] = len(rows)
+    finally:
+        wb1.close()
+
+    # ------------------------------------------------------------------
+    # 02_需求历史与预测.xlsx
+    # ------------------------------------------------------------------
+    wb2 = openpyxl.load_workbook(base_dir / "02_需求历史与预测.xlsx", data_only=False)
+    try:
+        rows = _read_sheet_dicts(wb2, "历史销量")
+        for r in rows:
+            raw_qty = _maybe_float(r.get("原始销量"))
+            clean_adj = _float(r.get("清洗调整"), 0.0)
+            actual_qty = None if raw_qty is None else round(raw_qty + clean_adj, 2)
+            conn.execute(
+                """
+                INSERT INTO sales_history
+                (week_start, week_end, sku_id, sku_name, category, channel, order_qty,
+                 raw_qty, clean_adj, actual_qty, stockout_days, is_duplicate, quality_flag, anomaly_note)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (_str(r.get("周起始")), _str(r.get("周结束")), _str(r.get("SKU")),
+                 _str(r.get("商品名称")), _str(r.get("品类")), _str(r.get("渠道")),
+                 _maybe_float(r.get("订单量")), raw_qty, clean_adj, actual_qty,
+                 _int(r.get("断货天数"), 0), _str(r.get("是否重复"), "否"),
+                 _str(r.get("数据质量标记"), "正常"), _str(r.get("异常说明"))),
+            )
+        counts["sales_history"] = len(rows)
+
+        rows = _read_sheet_dicts(wb2, "因子贡献")
+        for r in rows:
+            delta = _float(r.get("贡献件数"), 0.0)
+            direction = "正向" if delta > 0 else ("负向" if delta < 0 else "无")
+            conn.execute(
+                """
+                INSERT INTO factor_contributions
+                (week_start, sku_id, sku_name, factor_name, factor_type, delta_qty, direction, notes)
+                VALUES (?,?,?,?,?,?,?,?)
+                """,
+                (_str(r.get("周起始")), _str(r.get("SKU")), _str(r.get("商品名称")),
+                 _str(r.get("因子")), _str(r.get("因子类型")), delta, direction, _str(r.get("说明"))),
+            )
+        counts["factor_contributions"] = len(rows)
+
+        # 事件周影响先入库，便于汇总计算人工事件 total_impact
+        impact_rows = _read_sheet_dicts(wb2, "事件周影响")
+        impact_sum_by_event: dict[str, float] = {}
+        for r in impact_rows:
+            eid = _str(r.get("事件ID"))
+            dq = _float(r.get("影响件数"), 0.0)
+            impact_sum_by_event[eid] = impact_sum_by_event.get(eid, 0.0) + dq
+            conn.execute(
+                """
+                INSERT INTO event_weekly_impacts
+                (event_id, week_start, week_end, sku_id, delta_qty, status, event_type, notes)
+                VALUES (?,?,?,?,?,?,?,?)
+                """,
+                (eid, _str(r.get("周起始")), _str(r.get("周结束")), _str(r.get("SKU")),
+                 dq, _str(r.get("状态"), "待审核"), _str(r.get("事件类型")), _str(r.get("备注"))),
+            )
+        counts["event_weekly_impacts"] = len(impact_rows)
+
+        event_rows = _read_sheet_dicts(wb2, "人工事件")
+        for r in event_rows:
+            eid = _str(r.get("事件ID"))
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO demand_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (eid, _str(r.get("事件类型")), _str(r.get("SKU")), _str(r.get("商品名称")),
+                 _str(r.get("影响周起")), _str(r.get("影响周止")),
+                 round(impact_sum_by_event.get(eid, 0.0), 2),
+                 _str(r.get("负责人")), _str(r.get("原因")), _str(r.get("录入时间")),
+                 _str(r.get("来源"), "人工录入"), _str(r.get("状态"), "待审核"),
+                 _str(r.get("关联审核")), _str(r.get("AI建议ID")), _str(r.get("备注"))),
+            )
+        counts["demand_events"] = len(event_rows)
+
+        # 当前预测表里带精确的 月度归属 映射（12周归3个月）
+        cur_rows = _read_sheet_dicts(wb2, "当前预测")
+        month_map: dict[tuple[str, str], str] = {}
+        for r in cur_rows:
+            month_map[(_str(r.get("SKU")), _str(r.get("周起始")))] = _str(r.get("月度归属"))
+
+        base_rows = _read_sheet_dicts(wb2, "统计基线")
+        for r in base_rows:
+            ws_str = _str(r.get("周起始"))
+            sku_id = _str(r.get("SKU"))
+            m_key = month_map.get((sku_id, ws_str)) or _month_of(ws_str)
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO forecast_baseline
+                (version, week_start, week_end, month_key, sku_id, sku_name, category, main_channel,
+                 baseline_qty, ci_lower, ci_upper, ci_level, selected_model, history_weeks, backtest_wape, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                ("v1.0", ws_str, _str(r.get("周结束")), m_key, sku_id, _str(r.get("商品名称")),
+                 _str(r.get("品类")), _str(r.get("主渠道")), _float(r.get("统计基线"), 0.0),
+                 _float(r.get("置信下限"), 0.0), _float(r.get("置信上限"), 0.0),
+                 _str(r.get("置信水平"), "80%"), _str(r.get("选中模型")),
+                 _int(r.get("历史周数"), 12), _maybe_float(r.get("回测WAPE")), _str(r.get("备注"))),
+            )
+        counts["forecast_baseline"] = len(base_rows)
+
+        dist_rows = _read_sheet_dicts(wb2, "渠道铺货")
+        for r in dist_rows:
+            cov = _int(r.get("覆盖终端数"), 0)
+            act = _int(r.get("动销终端数"), 0)
+            conn.execute(
+                """
+                INSERT INTO channel_distribution
+                (week_start, week_end, channel, covered_stores, active_stores, active_rate, channel_inv, notes)
+                VALUES (?,?,?,?,?,?,?,?)
+                """,
+                (_str(r.get("周起始")), _str(r.get("周结束")), _str(r.get("渠道")),
+                 cov, act, round(act / cov, 4) if cov > 0 else 0.0,
+                 _float(r.get("渠道库存件"), 0.0), _str(r.get("备注"))),
+            )
+        counts["channel_distribution"] = len(dist_rows)
+
+        ver_rows = _read_sheet_dicts(wb2, "预测版本")
+        for r in ver_rows:
+            bw = _maybe_float(r.get("基线WAPE"))
+            aw = _maybe_float(r.get("调整后WAPE"))
+            fva = round(bw - aw, 2) if (bw is not None and aw is not None) else None
+            conn.execute(
+                "INSERT OR REPLACE INTO forecast_versions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("版本")), _str(r.get("批次")), _str(r.get("发布时间")),
+                 _str(r.get("触发原因")), _str(r.get("覆盖范围")), _int(r.get("人工事件数"), 0),
+                 bw, aw, fva, _str(r.get("状态"), "已发布"), _str(r.get("备注"))),
+            )
+        counts["forecast_versions"] = len(ver_rows)
+    finally:
+        wb2.close()
+
+    # ------------------------------------------------------------------
+    # 03_因子与模型.xlsx
+    # ------------------------------------------------------------------
+    wb3 = openpyxl.load_workbook(base_dir / "03_因子与模型.xlsx", data_only=False)
+    try:
+        rows = _read_sheet_dicts(wb3, "因子池")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO factor_pool VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("因子")), _str(r.get("因子类型")),
+                 1 if _str(r.get("是否白名单")) == "是" else 0,
+                 _maybe_float(r.get("相关性")), _maybe_float(r.get("VIF")),
+                 _str(r.get("判定")), _str(r.get("判定依据")), _str(r.get("判定时间")),
+                 _str(r.get("负责人")), _str(r.get("影响模型")), _str(r.get("备注"))),
+            )
+        counts["factor_pool"] = len(rows)
+
+        rows = _read_sheet_dicts(wb3, "因子值样例")
+        for r in rows:
+            conn.execute(
+                """
+                INSERT INTO factor_values
+                (week_start, week_end, sku_id, sku_name, factor_name, value, unit, data_source, is_missing, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+                """,
+                (_str(r.get("周起始")), _str(r.get("周结束")), _str(r.get("SKU")),
+                 _str(r.get("商品名称")), _str(r.get("因子")), _maybe_float(r.get("值")),
+                 _str(r.get("单位")), _str(r.get("数据来源")), _str(r.get("缺失标记"), "否"),
+                 _str(r.get("备注"))),
+            )
+        counts["factor_values"] = len(rows)
+
+        rows = _read_sheet_dicts(wb3, "模型池")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO model_pool VALUES (?,?,?,?,?,?,?,?)",
+                (_str(r.get("模型")), _str(r.get("类型")), _str(r.get("适用场景")),
+                 _maybe_float(r.get("回测WAPE")), _maybe_float(r.get("回测MAE")),
+                 _str(r.get("训练时长")), _str(r.get("状态")), _str(r.get("备注"))),
+            )
+        counts["model_pool"] = len(rows)
+
+        rows = _read_sheet_dicts(wb3, "SKU择优")
+        for r in rows:
+            wb_val = _maybe_float(r.get("回测WAPE基线"))
+            we_val = _maybe_float(r.get("回测WAPE含事件"))
+            fva = round(wb_val - we_val, 1) if (wb_val is not None and we_val is not None) else None
+            conn.execute(
+                "INSERT OR REPLACE INTO sku_model_selection VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("SKU")), _str(r.get("商品名称")), _str(r.get("选中模型")),
+                 wb_val, we_val, fva, _maybe_float(r.get("回测MAE")),
+                 _str(r.get("备选模型")), _maybe_float(r.get("备选WAPE")),
+                 _str(r.get("择优依据")), _int(r.get("历史周数"), 12),
+                 _maybe_float(r.get("回测偏差基线")), _maybe_float(r.get("回测偏差含事件")),
+                 _str(r.get("降级说明")), _str(r.get("备注"))),
+            )
+        counts["sku_model_selection"] = len(rows)
+
+        rows = _read_sheet_dicts(wb3, "因子入池日志")
+        for r in rows:
+            conn.execute(
+                """
+                INSERT INTO factor_logs
+                (logged_at, factor_name, correlation, vif, verdict, reason, trigger_by, owner, batch_id)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                """,
+                (_str(r.get("时间")), _str(r.get("因子")), _maybe_float(r.get("相关性")),
+                 _maybe_float(r.get("VIF")), _str(r.get("判定")), _str(r.get("依据")),
+                 _str(r.get("触发方式")), _str(r.get("负责人")), _str(r.get("影响批次"))),
+            )
+        counts["factor_logs"] = len(rows)
+    finally:
+        wb3.close()
+
+    # ------------------------------------------------------------------
+    # 04_供应与产能.xlsx
+    # ------------------------------------------------------------------
+    wb4 = openpyxl.load_workbook(base_dir / "04_供应与产能.xlsx", data_only=False)
+    try:
+        rows = _read_sheet_dicts(wb4, "产线周历")
+        for r in rows:
+            h_day = _float(r.get("每日工时"), 8.0)
+            base_wd = _int(r.get("基础工作日"), 6)
+            hol_off = _int(r.get("节假日停机天数"), 0)
+            act_wd = max(0, base_wd - hol_off)
+            plan_down = _float(r.get("计划停机工时"), 0.0)
+            unplan_down = _float(r.get("计划外停机工时"), 0.0)
+            avail_h = max(0.0, h_day * act_wd - plan_down - unplan_down)
+            std_rate = _float(r.get("标准产出率"), 100.0)
+            eff_ratio = _float(r.get("有效产出率"), 0.95)
+            net_rate = round(std_rate * eff_ratio, 4)
+            theo_cap = round(avail_h * std_rate, 2)
+            eff_cap = round(avail_h * net_rate, 2)
+            ws_str = _str(r.get("周起始"))
+            m_key = _str(r.get("月度归属")) or _month_of(ws_str)
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO line_weekly_calendar
+                (factory_code, line_code, line_name, week_start, week_end, shift_text,
+                 hours_per_day, base_workdays, holiday_off_days, actual_workdays,
+                 planned_downtime_h, unplanned_down_h, available_hours, std_rate, eff_ratio,
+                 net_rate, theoretical_cap, effective_cap, month_key, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (_str(r.get("工厂")), _str(r.get("产线")), _str(r.get("产线名称")),
+                 ws_str, _str(r.get("周结束")), _str(r.get("班次")), h_day, base_wd, hol_off,
+                 act_wd, plan_down, unplan_down, round(avail_h, 2), std_rate, eff_ratio,
+                 round(net_rate, 2), theo_cap, eff_cap, m_key, _str(r.get("备注"))),
+            )
+        counts["line_weekly_calendar"] = len(rows)
+
+        rows = _read_sheet_dicts(wb4, "停机保养")
+        for r in rows:
+            conn.execute(
+                """
+                INSERT INTO downtime_events
+                (line_code, down_type, start_date, end_date, impact_h, reason, is_planned, approver, notes)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                """,
+                (_str(r.get("产线")), _str(r.get("类型")), _str(r.get("开始日期")),
+                 _str(r.get("结束日期")), _float(r.get("影响工时"), 0.0), _str(r.get("原因")),
+                 _str(r.get("是否计划内"), "是"), _str(r.get("审批人")), _str(r.get("备注"))),
+            )
+        counts["downtime_events"] = len(rows)
+
+        rows = _read_sheet_dicts(wb4, "物料与库存")
+        for r in rows:
+            on_hand = _float(r.get("现有库存"), 0.0)
+            safety = _float(r.get("安全库存"), 0.0)
+            in_transit = _float(r.get("在途数量"), 0.0)
+            pw_dem = _float(r.get("计划周需求"), 0.0)
+            pw_gap = max(0.0, round(pw_dem - on_hand - in_transit, 2))
+            status = "缺料" if pw_gap > 0 else ("低于安全库存" if on_hand < safety else "充足")
+            jan_dem = _float(r.get("1月毛需求"), 0.0)
+            jan_gap = max(0.0, round(jan_dem - on_hand - in_transit, 2))
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO material_inventory
+                (material_id, material_name, material_type, unit, on_hand, safety_stock,
+                 in_transit, eta_date, lead_time_days, supplier, plan_week_demand,
+                 plan_week_gap, status, jan_gross_demand, jan_net_gap, time_risk, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (_str(r.get("物料")), _str(r.get("物料名称")), _str(r.get("物料类型"), "原料"),
+                 _str(r.get("单位"), "kg"), on_hand, safety, in_transit, _str(r.get("在途到货日")),
+                 _int(r.get("供应周期"), 7), _str(r.get("供应商")), pw_dem, pw_gap, status,
+                 jan_dem, jan_gap, _str(r.get("计划周时间风险")), _str(r.get("备注"))),
+            )
+        counts["material_inventory"] = len(rows)
+
+        rows = _read_sheet_dicts(wb4, "成品库存")
+        for r in rows:
+            oh = _float(r.get("现有库存"), 0.0)
+            avg_wk = _float(r.get("周均需求"), 0.0)
+            cov_wk = round(oh / avg_wk, 2) if avg_wk > 0 else 0.0
+            status = "无需求" if avg_wk <= 0 else ("不足1周" if cov_wk < 1 else ("1-2周" if cov_wk < 2 else "充足"))
+            conn.execute(
+                "INSERT OR REPLACE INTO finished_goods_inventory VALUES (?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("SKU")), _str(r.get("商品名称")), oh, _float(r.get("在途数量"), 0.0),
+                 _float(r.get("安全库存"), 0.0), avg_wk, cov_wk, status, _str(r.get("备注"))),
+            )
+        counts["finished_goods_inventory"] = len(rows)
+    finally:
+        wb4.close()
+
+    # ------------------------------------------------------------------
+    # 05_订单与工单.xlsx
+    # ------------------------------------------------------------------
+    wb5 = openpyxl.load_workbook(base_dir / "05_订单与工单.xlsx", data_only=False)
+    try:
+        rows = _read_sheet_dicts(wb5, "销售订单")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO sales_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("订单号")), _str(r.get("客户")), _str(r.get("渠道")),
+                 _str(r.get("SKU")), _str(r.get("商品名称")), _float(r.get("数量"), 0.0),
+                 _str(r.get("单位"), "件"), _str(r.get("下单日")), _str(r.get("交期")),
+                 _str(r.get("优先级"), "中"), _str(r.get("订单类型"), "常规单"),
+                 _str(r.get("状态"), "待排产"), _str(r.get("关联工单")), _str(r.get("备注"))),
+            )
+        counts["sales_orders"] = len(rows)
+
+        rows = _read_sheet_dicts(wb5, "生产工单")
+        for r in rows:
+            ph = _float(r.get("计划工时"), 0.0)
+            sh = _float(r.get("名义换线工时"), 0.25)
+            nr = _float(r.get("净产出率"), 95.0)
+            raw_qty = _maybe_float(r.get("计划数量"))
+            plan_qty = raw_qty if raw_qty is not None else round((ph - sh) * nr / 10.0) * 10.0
+            conn.execute(
+                "INSERT OR REPLACE INTO work_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("工单号")), _str(r.get("SKU")), _str(r.get("商品名称")),
+                 _str(r.get("产线")), _str(r.get("产线名称")), _str(r.get("工厂")),
+                 max(0.0, plan_qty), ph, sh, nr, _str(r.get("交期")), _str(r.get("优先级"), "中"),
+                 1 if _str(r.get("是否冻结")) == "是" else 0,
+                 _str(r.get("齐套状态"), "齐套"), _str(r.get("缺料明细")),
+                 _float(r.get("物料需求合计"), 0.0), _float(r.get("物料缺口合计"), 0.0),
+                 _float(r.get("最大缺口比例"), 0.0), _str(r.get("冻结说明")), _str(r.get("备注"))),
+            )
+        counts["work_orders"] = len(rows)
+
+        rows = _read_sheet_dicts(wb5, "工单报工")
+        for r in rows:
+            ph = _float(r.get("计划工时"), 0.0)
+            ah = _float(r.get("实际工时"), 0.0)
+            pq = _float(r.get("计划数量"), 0.0)
+            aq = _float(r.get("实际数量"), 0.0)
+            ot_flag = _str(r.get("排程准时"), "是")
+            conn.execute(
+                "INSERT OR REPLACE INTO work_order_reports VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("工单号")), _str(r.get("SKU")), _str(r.get("商品名称")),
+                 _str(r.get("产线")), _str(r.get("产线名称")), _str(r.get("周起始")),
+                 _str(r.get("周结束")), ph, ah, round(ph - ah, 2), pq, aq,
+                 round(aq / pq, 4) if pq > 0 else 0.0, _str(r.get("偏差原因")),
+                 ot_flag, "准时" if ot_flag == "是" else "延期", _str(r.get("备注"))),
+            )
+        counts["work_order_reports"] = len(rows)
+
+        rows = _read_sheet_dicts(wb5, "插单记录")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO urgent_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("插单号")), _str(r.get("关联订单")), _str(r.get("SKU")),
+                 _str(r.get("商品名称")), _float(r.get("数量"), 0.0), _str(r.get("插入时间")),
+                 _str(r.get("原交期")), _str(r.get("新交期")), _str(r.get("影响工单")),
+                 _str(r.get("影响评估")), _str(r.get("处置方式")), _str(r.get("状态"), "待决策"),
+                 _str(r.get("备注"))),
+            )
+        counts["urgent_orders"] = len(rows)
+
+        rows = _read_sheet_dicts(wb5, "执行偏差原因")
+        total_lost = sum(_float(r.get("损失工时"), 0.0) for r in rows)
+        for r in rows:
+            lost = _float(r.get("损失工时"), 0.0)
+            conn.execute(
+                "INSERT OR REPLACE INTO deviation_causes VALUES (?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("原因代码")), _str(r.get("原因类别")), _str(r.get("原因描述")),
+                 _int(r.get("发生次数"), 0), lost,
+                 round(lost / total_lost, 4) if total_lost > 0 else 0.0,
+                 _str(r.get("改进措施")), _str(r.get("责任部门")), _str(r.get("关联工单"))),
+            )
+        counts["deviation_causes"] = len(rows)
+    finally:
+        wb5.close()
+
+    # ------------------------------------------------------------------
+    # 06_产销协同与排产.xlsx
+    # ------------------------------------------------------------------
+    wb6 = openpyxl.load_workbook(base_dir / "06_产销协同与排产.xlsx", data_only=False)
+    try:
+        rows = _read_sheet_dicts(wb6, "场景对比")
+        cost_map = {"S0 基准": 0.0, "S1 加班扩能": 18.6, "S2 外协装盒": 32.0, "S3 需求延交": 4.5}
+        otd_map = {"S0 基准": 84.5, "S1 加班扩能": 93.8, "S2 外协装盒": 96.2, "S3 需求延交": 86.0}
+        for r in rows:
+            name = _str(r.get("场景"))
+            dem = _float(r.get("需求"), 0.0)
+            cap = _float(r.get("产能"), 0.0)
+            gap = round(cap - dem, 1)
+            gap_rate = round(gap / dem, 4) if dem > 0 else 0.0
+            conn.execute(
+                "INSERT OR REPLACE INTO sop_scenarios VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (name, _str(r.get("场景说明")), dem, cap, gap, gap_rate,
+                 _str(r.get("关键变化")), _str(r.get("结论")),
+                 cost_map.get(name, 0.0), otd_map.get(name, 90.0),
+                 1 if "S1" in name else 0),
+            )
+        counts["sop_scenarios"] = len(rows)
+
+        # 生成与 06 数据严格对齐的 S&OP 处置建议
+        advices = [
+            ("ADV-01", "L4 礼盒线 1 月周日加班 + 班后加班（月增 120h）", "L4 1 月需求 23,400 件 vs 有效产能 12,403 件，加班可补 +7,752 件，性价比最高", "缺口 -7,752 件", "+18.6 万"),
+            ("ADV-02", "礼盒装盒工序外协 8,000 件（仅包装工序）", "保留厂内浇注与质检，仅外协装盒，可基本消化 1 月礼盒缺口", "缺口 -8,000 件", "+32.0 万"),
+            ("ADV-03", "糖果 L1 / 饮料 L3 富余产能承接跨品类包装辅助", "1 月糖果余量 +570 件、饮料余量 +960 件，需评估 40 分钟跨品类换线与模具匹配", "产能 +1,530 件", "+3.2 万"),
+            ("ADV-04", "提前 4 周锁定酥心糖基料与凤梨馅安全库存", "1 月礼盒与糕点高峰前锁料，避免缺料导致工单进入待排队列", "齐套率 +10%", "库存占用可控"),
+        ]
+        for aid, title, detail, gain, cost in advices:
+            conn.execute(
+                "INSERT OR REPLACE INTO sop_advices VALUES (?,?,?,?,?,?,?)",
+                (aid, title, detail, gain, cost, "待采纳", ""),
+            )
+
+        rows = _read_sheet_dicts(wb6, "约束与权重")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO aps_constraints VALUES (?,?,?,?,?,?,?,?)",
+                (_str(r.get("项目")), _str(r.get("类型")), _float(r.get("取值"), 0.0),
+                 _str(r.get("单位")), _str(r.get("说明")),
+                 1 if _str(r.get("是否可调"), "是") == "是" else 0,
+                 1, _str(r.get("调整影响"))),
+            )
+        counts["aps_constraints"] = len(rows)
+
+        rows = _read_sheet_dicts(wb6, "what-if备选")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO whatif_options VALUES (?,?,?,?,?,?,?,?)",
+                (_str(r.get("备选")), _str(r.get("关联插单")), _str(r.get("方案说明")),
+                 _str(r.get("交期影响")), _float(r.get("成本影响"), 0.0),
+                 _str(r.get("缺料影响")), _str(r.get("推荐度")), _str(r.get("结论"))),
+            )
+        counts["whatif_options"] = len(rows)
+    finally:
+        wb6.close()
+
+    # ------------------------------------------------------------------
+    # 07_异常审核与运维.xlsx
+    # ------------------------------------------------------------------
+    wb7 = openpyxl.load_workbook(base_dir / "07_异常审核与运维.xlsx", data_only=False)
+    try:
+        rows = _read_sheet_dicts(wb7, "审核待办")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO review_todos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("待办号")), _str(r.get("类型")), _str(r.get("标题")),
+                 _str(r.get("关联对象")), _str(r.get("优先级"), "中"), _str(r.get("提交人")),
+                 _str(r.get("提交时间")), _str(r.get("AI 建议")), _str(r.get("状态"), "待审核"),
+                 _str(r.get("处理人")), _str(r.get("处理时间")), _str(r.get("处理结论")),
+                 _str(r.get("回流规则"))),
+            )
+        counts["review_todos"] = len(rows)
+
+        rows = _read_sheet_dicts(wb7, "数据清洗日志")
+        for r in rows:
+            conn.execute(
+                """
+                INSERT INTO cleaning_logs
+                (batch_id, step_name, target_obj, rule_name, row_count, before_val, after_val, adj_val, status, logged_at, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (_str(r.get("批次")), _str(r.get("清洗步骤")), _str(r.get("对象")),
+                 _str(r.get("规则")), _int(r.get("影响行数"), 0), _str(r.get("处理前")),
+                 _str(r.get("处理后")), _str(r.get("调整量")), _str(r.get("状态"), "已处理"),
+                 _str(r.get("处理时间")), _str(r.get("备注"))),
+            )
+        counts["cleaning_logs"] = len(rows)
+
+        rows = _read_sheet_dicts(wb7, "批次记录")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO pipeline_batches VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("批次")), _str(r.get("类型")), _str(r.get("开始时间")),
+                 _str(r.get("结束时间")), _str(r.get("耗时")), _str(r.get("状态"), "成功"),
+                 _str(r.get("输入")), _str(r.get("输出")), _int(r.get("异常数"), 0), _str(r.get("备注"))),
+            )
+        counts["pipeline_batches"] = len(rows)
+
+        rows = _read_sheet_dicts(wb7, "流水线步骤")
+        for r in rows:
+            conn.execute(
+                """
+                INSERT INTO pipeline_steps
+                (batch_id, step_no, step_name, status, duration_ms, input_rows, output_rows, anomaly_msg, notes)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                """,
+                (_str(r.get("批次")), _int(r.get("步骤序号"), 0), _str(r.get("步骤名称")),
+                 _str(r.get("状态"), "成功"), _int(r.get("耗时"), 0),
+                 _int(r.get("输入行数"), 0), _int(r.get("输出行数"), 0),
+                 _str(r.get("异常")), _str(r.get("备注"))),
+            )
+        counts["pipeline_steps"] = len(rows)
+
+        rows = _read_sheet_dicts(wb7, "规则知识库")
+        for r in rows:
+            conn.execute(
+                """
+                INSERT INTO knowledge_rules
+                (rule_id, category, description, condition, action, source, created_at, status, hit_count, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(rule_id) DO UPDATE SET
+                    category=excluded.category, description=excluded.description, condition=excluded.condition,
+                    action=excluded.action, source=excluded.source, created_at=excluded.created_at,
+                    status=excluded.status, hit_count=excluded.hit_count, notes=excluded.notes
+                """,
+                (_str(r.get("规则号")), _str(r.get("规则类别")), _str(r.get("规则描述")),
+                 _str(r.get("触发条件")), _str(r.get("处置动作")), _str(r.get("来源"), "系统内置"),
+                 _str(r.get("入库时间")), _str(r.get("生效状态"), "生效"),
+                 _int(r.get("命中次数"), 0), _str(r.get("备注"))),
+            )
+        counts["knowledge_rules"] = len(rows)
+
+        rows = _read_sheet_dicts(wb7, "审计日志")
+        existing_audits = int(conn.execute("SELECT COUNT(*) AS c FROM audit_logs").fetchone()["c"])
+        if existing_audits == 0:
+            for r in rows:
+                conn.execute(
+                    """
+                    INSERT INTO audit_logs
+                    (logged_at, actor, action_type, target_obj, before_val, after_val, approval_status, notes)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """,
+                    (_str(r.get("时间")), _str(r.get("操作人")), _str(r.get("操作类型")),
+                     _str(r.get("对象")), _str(r.get("变更前")), _str(r.get("变更后")),
+                     _str(r.get("审批状态"), "已生效"), _str(r.get("备注"))),
+                )
+        counts["audit_logs"] = len(rows)
+
+        rows = _read_sheet_dicts(wb7, "数据源")
+        for r in rows:
+            st = _str(r.get("状态"), "正常")
+            conn.execute(
+                "INSERT OR REPLACE INTO data_sources VALUES (?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("数据源")), _str(r.get("类型")), _str(r.get("接入方式")),
+                 _str(r.get("更新频率")), _str(r.get("最近同步")), st,
+                 _str(r.get("负责人")), 0 if st in ("停用", "待接入") else 1, _str(r.get("备注"))),
+            )
+        counts["data_sources"] = len(rows)
+
+        rows = _read_sheet_dicts(wb7, "导入导出配置")
+        for r in rows:
+            conn.execute(
+                "INSERT OR REPLACE INTO io_configs VALUES (?,?,?,?,?,?,?,?,?)",
+                (_str(r.get("配置项")), _str(r.get("类型")), _str(r.get("方式")),
+                 _str(r.get("格式")), _str(r.get("范围")), _str(r.get("频率或时间")),
+                 _str(r.get("目标")), _str(r.get("状态"), "启用"), _str(r.get("备注"))),
+            )
+        counts["io_configs"] = len(rows)
+    finally:
+        wb7.close()
+
+    # 初始化企业全局配置
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO enterprise_config
+        (id, enterprise_name, industry_tpl, planning_mode, planning_cycle, timezone,
+         as_of_date, active_batch_id, active_version, active_sop_scene, active_aps_plan, updated_at)
+        VALUES (1, '东莞智造食品有限公司', '食品饮料', 'MTS 为主 + 礼盒 MTO', '周滚动 + 月度 S&OP',
+                'Asia/Shanghai', '2026-12-07', 'B20261207-03', 'v1.0', 'S1 加班扩能', '方案C', ?)
+        """,
+        (now_iso(),),
+    )
+
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES ('seed_imported_at', ?, ?)",
+        (now_iso(), now_iso()),
+    )
+    return {"status": "ok", "seed_dir": str(base_dir), "counts": counts}
+
+
+def import_uploaded_sales_file(
+    conn: sqlite3.Connection,
+    filename: str,
+    content: bytes,
+    *,
+    actor: str = "计划员",
+) -> dict[str, Any]:
+    """支持企业上传自定义 CSV 或 Excel 历史销量文件，校验字段并写入数据中台。"""
+    ext = Path(filename).suffix.lower()
+    rows: list[dict[str, Any]] = []
+    if ext == ".csv":
+        text = content.decode("utf-8-sig")
+        reader = csv.DictReader(io.StringIO(text))
+        rows = list(reader)
+    elif ext in (".xlsx", ".xlsm"):
+        wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
+        try:
+            sheet_name = "历史销量" if "历史销量" in wb.sheetnames else wb.sheetnames[0]
+            rows = _read_sheet_dicts(wb, sheet_name)
+        finally:
+            wb.close()
+    else:
+        raise ValueError(f"不支持的文件格式：{ext}（请上传 .csv 或 .xlsx）")
+
+    if not rows:
+        raise ValueError("上传文件为空，没有可导入的数据行")
+
+    # 兼容中英文列名映射
+    alias_sku = ("SKU", "sku", "sku_id", "产品编码")
+    alias_wk = ("周起始", "week_start", "日期", "date")
+    alias_qty = ("原始销量", "raw_qty", "销量", "sale_amount", "qty")
+
+    def pick(row: dict[str, Any], aliases: tuple[str, ...]) -> Any:
+        for k in aliases:
+            if k in row and row[k] is not None and str(row[k]).strip() != "":
+                return row[k]
+        return None
+
+    sku_lookup = {
+        r["sku_id"]: (r["sku_name"], r["category"], r["main_channel"])
+        for r in conn.execute("SELECT sku_id, sku_name, category, main_channel FROM skus").fetchall()
+    }
+
+    inserted = 0
+    for r in rows:
+        sku_id = _str(pick(r, alias_sku))
+        wk_start = _str(pick(r, alias_wk))
+        if not sku_id or not wk_start:
+            continue
+        raw_qty = _maybe_float(pick(r, alias_qty))
+        clean_adj = _float(r.get("清洗调整") or r.get("clean_adj"), 0.0)
+        actual_qty = None if raw_qty is None else round(raw_qty + clean_adj, 2)
+        wk_end = _str(r.get("周结束") or r.get("week_end")) or wk_start
+        sku_name, category, default_ch = sku_lookup.get(sku_id, (_str(r.get("商品名称"), sku_id), _str(r.get("品类"), "通用"), "电商"))
+        channel = _str(r.get("渠道") or r.get("channel"), default_ch)
+        conn.execute(
+            """
+            INSERT INTO sales_history
+            (week_start, week_end, sku_id, sku_name, category, channel, order_qty,
+             raw_qty, clean_adj, actual_qty, stockout_days, is_duplicate, quality_flag, anomaly_note)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                wk_start, wk_end, sku_id, sku_name, category, channel,
+                _maybe_float(r.get("订单量") or r.get("order_qty")),
+                raw_qty, clean_adj, actual_qty,
+                _int(r.get("断货天数") or r.get("stockout_days"), 0),
+                _str(r.get("是否重复") or r.get("is_duplicate"), "否"),
+                _str(r.get("数据质量标记") or r.get("quality_flag"), "正常"),
+                _str(r.get("异常说明") or r.get("anomaly_note")),
+            ),
+        )
+        inserted += 1
+
+    if inserted == 0:
+        raise ValueError("未识别到有效数据行，请确认包含 SKU、周起始（或日期）、原始销量（或销量）列")
+
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="文件导入",
+        target_obj=filename,
+        before_val="—",
+        after_val=f"写入 {inserted} 行历史销量",
+        approval_status="已生效",
+        notes="用户上传文件入中台",
+    )
+    return {"filename": filename, "inserted_rows": inserted}

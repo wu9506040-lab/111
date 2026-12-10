@@ -1,0 +1,1934 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>智造计划智能体平台 · 原型演示</title>
+<style>
+/* ================= 设计变量 ================= */
+:root{
+  --bg:#f4f6fa; --panel:#ffffff; --ink:#0f172a; --ink2:#334155; --muted:#64748b; --faint:#94a3b8;
+  --line:#e5e9f0; --line2:#eef2f7;
+  --brand:#2f6bff; --brand-soft:#eaf0ff;
+  --ok:#0ea672; --ok-soft:#e7f7f0; --warn:#e08a00; --warn-soft:#fff4e0; --risk:#e5484d; --risk-soft:#fdecec;
+  --nav:#0f1b33; --r:10px;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  background:var(--bg);color:var(--ink2);font-size:13px;line-height:1.55;-webkit-font-smoothing:antialiased;
+}
+button,select,input{font-family:inherit}
+h1,h2,h3,h4{margin:0}
+
+/* ================= 骨架 ================= */
+.app{display:grid;grid-template-columns:190px minmax(0,1fr) auto;height:100vh;overflow:hidden}
+.nav{background:var(--nav);display:flex;flex-direction:column;padding:14px 10px;color:#a9b6cc;overflow:auto}
+.brand{display:flex;align-items:center;gap:9px;padding:4px 8px 14px}
+.brand .logo{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,#4f8bff,#7c5cff);display:grid;place-items:center;color:#fff;font-weight:700;font-size:13px;flex:none}
+.brand b{color:#fff;font-size:13.5px;display:block;line-height:1.3}
+.brand small{color:#7f8ea8;font-size:10.5px}
+.nav-sec{font-size:10.5px;color:#5d6c86;letter-spacing:.8px;padding:11px 9px 6px}
+.nav-item{display:flex;align-items:center;gap:9px;width:100%;padding:8px 9px;margin-bottom:2px;border:none;background:none;border-radius:8px;color:#a9b6cc;font-size:12.5px;cursor:pointer;text-align:left}
+.nav-item svg{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.nav-item:hover{background:rgba(255,255,255,.06);color:#e2e8f0}
+.nav-item.on{background:rgba(79,139,255,.18);color:#fff;font-weight:600}
+.nav-item .badge{margin-left:auto;background:var(--risk);color:#fff;font-size:10px;border-radius:9px;padding:1px 6px;font-weight:600}
+.nav-item .badge.g{background:#3b4a66}
+.nav-foot{margin-top:auto;padding:10px 9px 2px;border-top:1px solid rgba(255,255,255,.08);font-size:10.5px;color:#6d7c96;line-height:1.6}
+
+.main{display:flex;flex-direction:column;min-width:0;overflow:hidden}
+.ctx{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid var(--line);padding:9px 18px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ctx .lab{font-size:11px;color:var(--faint)}
+.ctx select{border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px;color:var(--ink2);background:#fff;outline:none}
+.ctx select:focus{border-color:var(--brand)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:none;background:#fff;padding:5px 10px;font-size:12px;color:var(--muted);cursor:pointer}
+.seg button.on{background:var(--brand-soft);color:var(--brand);font-weight:600}
+.ctx .sp{flex:1}
+.ctx .batch{font-size:11.5px;color:var(--muted);background:#f6f8fb;border:1px solid var(--line);border-radius:20px;padding:4px 10px;display:inline-flex;align-items:center;gap:6px}
+.ctx .batch i{width:6px;height:6px;border-radius:50%;background:var(--ok);display:block}
+
+#view{flex:1;overflow:auto;padding:16px 18px 28px}
+.page-h{display:flex;align-items:flex-end;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.page-h h1{font-size:17px;color:var(--ink);letter-spacing:-.2px}
+.page-h p{margin:0;color:var(--muted);font-size:12px}
+.page-h .sp{flex:1}
+
+/* ================= 通用组件 ================= */
+.g12{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:12px}
+.c12{grid-column:span 12}.c8{grid-column:span 8}.c6{grid-column:span 6}.c4{grid-column:span 4}.c5{grid-column:span 5}.c7{grid-column:span 7}.c3{grid-column:span 3}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px}
+.card-h{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.card-h h3{font-size:13px;color:var(--ink)}
+.card-h .sub{font-size:11.5px;color:var(--faint)}
+.card-h .act{margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.note{font-size:11.5px;color:var(--faint);line-height:1.6}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:12px}
+.kpis.k4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.kpis.k6{grid-template-columns:repeat(6,minmax(0,1fr))}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:12px 14px}
+.kpi .k{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted)}
+.kpi .v{font-size:21px;font-weight:700;color:var(--ink);margin:4px 0 3px;letter-spacing:-.4px;font-variant-numeric:tabular-nums}
+.kpi .d{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--faint)}
+.why{border:1px solid var(--line);background:#fff;color:var(--brand);border-radius:6px;font-size:11px;padding:2px 7px;cursor:pointer;margin-left:auto;white-space:nowrap;flex:none}
+.why:hover{background:var(--brand-soft);border-color:#c7d7fe}
+.btn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 11px;font-size:12px;color:var(--ink2);cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.btn:hover{border-color:#cbd5e1;background:#fbfcfe}
+.btn.pri{background:var(--brand);border-color:var(--brand);color:#fff}
+.btn.sm{padding:3px 8px;font-size:11.5px;border-radius:6px}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.pill{display:inline-flex;align-items:center;gap:4px;border-radius:20px;padding:2px 8px;font-size:11px;font-weight:600;white-space:nowrap}
+.pill.r{background:var(--risk-soft);color:#c92a2a}
+.pill.w{background:var(--warn-soft);color:#b45309}
+.pill.g{background:var(--ok-soft);color:#047857}
+.pill.b{background:var(--brand-soft);color:var(--brand)}
+.pill.n{background:#f1f5f9;color:#475569}
+.chip{display:inline-flex;align-items:center;gap:4px;background:#fff;border:1px solid var(--line);border-radius:20px;padding:2px 9px;font-size:11px;color:var(--muted)}
+.chip.on{background:var(--brand-soft);border-color:#c7d7fe;color:var(--brand);font-weight:600;cursor:pointer}
+.chip.tg{cursor:pointer}
+.tbl-wrap{overflow:auto;border:1px solid var(--line);border-radius:9px}
+.tbl{width:100%;border-collapse:separate;border-spacing:0;font-size:12px}
+.tbl th{position:sticky;top:0;background:#f8fafc;color:var(--muted);font-weight:600;text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap;z-index:1}
+.tbl td{padding:8px 10px;border-bottom:1px solid var(--line2);vertical-align:middle;white-space:nowrap}
+.tbl td .two{display:flex;flex-direction:column;gap:1px}
+.tbl td .two .s{font-size:10.5px;color:var(--faint)}
+.tbl tbody tr:last-child td{border-bottom:none}
+.tbl tbody tr:hover td{background:#f9fbff}
+.tbl .num{text-align:right;font-variant-numeric:tabular-nums}
+.tbl .rowlink{cursor:pointer}
+.tbl .id{color:var(--brand);font-weight:600;font-variant-numeric:tabular-nums}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-top:6px}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend i{width:14px;height:2px;display:block;border-radius:2px}
+.legend i.dash{background:repeating-linear-gradient(90deg,#94a3b8 0 4px,transparent 4px 7px)}
+.legend i.box{width:10px;height:10px;border-radius:3px}
+.hbars{display:flex;flex-direction:column;gap:9px}
+.hb{display:flex;align-items:center;gap:9px}
+.hb .lb{width:74px;font-size:11px;color:var(--muted);text-align:right;flex:none}
+.hb .tr{flex:1;height:14px;border-radius:4px;background:#f1f5f9;overflow:hidden}
+.hb .tr i{display:block;height:100%;border-radius:4px;background:#c7d7fe}
+.hb.hot .tr i{background:var(--risk)}
+.hb.warn .tr i{background:#f5c26b}
+.hb.ok .tr i{background:#7fd6b0}
+.hb .vv{width:40px;text-align:right;font-size:11.5px;color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums;flex:none}
+.heat{display:grid;grid-template-columns:76px repeat(4,minmax(0,1fr));gap:4px;font-size:11.5px}
+.heat .hd{color:var(--faint);font-size:11px;text-align:center;padding-bottom:2px}
+.heat .rh{color:var(--muted);display:flex;align-items:center}
+.heat .cell{border-radius:6px;padding:9px 4px;text-align:center;font-weight:600;font-variant-numeric:tabular-nums}
+.heat .cell.g{background:#e7f7f0;color:#047857}
+.heat .cell.y{background:#fff4e0;color:#b45309}
+.heat .cell.o{background:#ffe7c7;color:#9a4a06}
+.heat .cell.r{background:#fdecec;color:#c92a2a}
+.list{display:flex;flex-direction:column;gap:7px}
+.li{display:flex;align-items:center;gap:9px;padding:8px 10px;border:1px solid var(--line2);border-radius:8px;background:#fbfcfe;cursor:pointer}
+.li:hover{border-color:#c7d7fe;background:#f6f9ff}
+.li .t{font-size:12px;color:var(--ink)}
+.li .s{font-size:11px;color:var(--faint)}
+.li .r{margin-left:auto;text-align:right;flex:none}
+.wf{display:flex;gap:8px;align-items:flex-end}
+.wfc{flex:1;display:flex;flex-direction:column;gap:5px;min-width:0}
+.wfplot{position:relative;height:128px}
+.wfbar{position:absolute;left:10%;right:10%;border-radius:4px;background:#c7d7fe}
+.wfbar span{position:absolute;top:-17px;left:-10px;right:-10px;text-align:center;font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.wfbar.total{background:#94a3b8}
+.wfbar.neg{background:#f5c2c4}
+.wfbar.adj{background:#6b5cf6}
+.wfl{font-size:11px;color:var(--muted);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mrow{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--line2)}
+.mrow:last-child{border-bottom:none}
+.mrow .nm{width:96px;font-size:12px;color:var(--ink)}
+.mrow .tr{flex:1;height:8px;border-radius:6px;background:#f1f5f9;overflow:hidden}
+.mrow .tr i{display:block;height:100%;border-radius:6px;background:#c7d7fe}
+.mrow.pick .tr i{background:var(--brand)}
+.mrow .vv{width:54px;text-align:right;font-size:12px;font-variant-numeric:tabular-nums;color:var(--muted)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:12px}
+.kv dt{color:var(--faint)}
+.kv dd{margin:0;color:var(--ink);text-align:right;font-variant-numeric:tabular-nums}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:12px;flex-wrap:wrap}
+.tabs button{border:none;background:none;padding:7px 12px;font-size:12.5px;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs button.on{color:var(--brand);border-bottom-color:var(--brand);font-weight:600}
+.pipe{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.step{border:1px solid var(--line);border-radius:9px;padding:9px 10px 10px;background:#fff;min-width:0}
+.step .n{font-size:10.5px;color:var(--faint)}
+.step .t{font-size:12px;color:var(--ink);font-weight:600;margin:2px 0 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.step .m{font-size:10.5px;color:var(--muted);line-height:1.5}
+.step .m em{font-style:normal;color:var(--faint);display:block}
+.step.ok{border-color:#bfe8d6;background:#f5fcf9}
+.step.warn{border-color:#f7dca6;background:#fffaf0}
+.step.err{border-color:#f5c2c4;background:#fef6f6}
+.tg{display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid var(--line2);border-radius:8px;background:#fbfcfe;font-size:12px;cursor:pointer}
+.tg input{accent-color:var(--brand);width:14px;height:14px;margin:0}
+.tg .s{font-size:10.5px;color:var(--faint);margin-left:auto}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.editIn{width:88px;border:1px solid var(--line);border-radius:6px;padding:4px 7px;font-size:12px;text-align:right;font-variant-numeric:tabular-nums;outline:none;background:#fff;color:var(--ink)}
+.editIn:focus{border-color:var(--brand);background:#fbfdff}
+.editIn[disabled]{background:#f6f8fb;color:var(--faint);cursor:not-allowed;border-style:dashed}
+.editIn.chg{border-color:#f0b429;background:#fffdf5;font-weight:600}
+.banner{display:flex;align-items:center;gap:9px;padding:9px 13px;border-radius:9px;font-size:12px;margin-bottom:12px;border:1px solid}
+.banner.ro{background:#f6f8fb;border-color:#e2e8f0;color:#64748b}
+.banner.ed{background:#fff8e8;border-color:#f7dca6;color:#92500a}
+.banner.info{background:#f5f9ff;border-color:#d6e4ff;color:#2f4f9e}
+.banner b{font-weight:600}
+.mbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+.mbar .rs{flex:1;min-width:180px;border:1px solid var(--line);border-radius:7px;padding:5px 9px;font-size:12px;outline:none}
+.mbar .rs:focus{border-color:var(--brand)}
+/* 因子池 */
+.facwrap{display:flex;flex-wrap:wrap;gap:8px}
+.fac{display:flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:9px;padding:7px 9px;background:#fff}
+.fac .nm{font-size:12px;color:var(--ink);font-weight:600}
+.fac .ty{font-size:10.5px;color:var(--faint);background:#f4f6fa;border-radius:4px;padding:1px 5px}
+.fac .fx{border:none;background:none;color:var(--faint);cursor:pointer;font-size:14px;line-height:1;padding:0 0 0 2px;margin-left:2px}
+.fac .fx:hover{color:var(--risk)}
+.addcard{border:1px dashed #c7d7fe;background:#f8fbff;color:var(--brand);border-radius:9px;padding:7px 12px;font-size:12px;cursor:pointer}
+.addcard:hover{background:var(--brand-soft)}
+.addbox{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:10px;padding:9px 11px;background:#f8fafc;border:1px dashed var(--line);border-radius:9px}
+.addbox .rs{width:180px;border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px;outline:none}
+/* 导入导出 */
+.dropzone{border:1px dashed #cbd8ee;border-radius:10px;background:#f8fbff;padding:14px;text-align:center;cursor:pointer}
+.dropzone:hover{background:#f2f7ff;border-color:#9dbcf5}
+.dz-i{font-size:18px;color:var(--brand);line-height:1}
+.dz-t{font-size:12.5px;color:var(--ink);margin:3px 0 2px}
+.dz-s{font-size:10.5px;color:var(--faint)}
+.exl{display:flex;flex-direction:column;gap:9px}
+.exr{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.exr .lb{width:52px;font-size:11.5px;color:var(--faint);flex:none}
+.mp{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line2)}
+.mp:last-child{border-bottom:none}
+.mp .l{flex:1;min-width:0}
+.mp b{display:block;font-size:12px;color:var(--ink);font-weight:600;line-height:1.35}
+.mp .ds{display:block;font-size:10.5px;color:var(--faint);line-height:1.4}
+
+/* ================= 排产甘特 ================= */
+.gt{border:1px solid var(--line);border-radius:9px;overflow:auto;background:#fff}
+.gt-in{min-width:max-content}
+.gt-hd{display:flex;position:sticky;top:0;z-index:3;background:#f8fafc;border-bottom:1px solid var(--line)}
+.gt-hd .lab{width:130px;flex:none;position:sticky;left:0;z-index:4;background:#f8fafc;padding:7px 10px;font-size:11.5px;color:var(--muted);border-right:1px solid var(--line)}
+.gt-day{flex:none;border-right:1px solid var(--line);padding:5px 0 4px;text-align:center;font-size:10.5px;color:var(--faint)}
+.gt-day b{display:block;font-size:11.5px;color:var(--ink);font-weight:600}
+.gt-day.off{background:#fdf7ec}
+.gt-row{display:flex;border-bottom:1px solid var(--line2)}
+.gt-row:last-child{border-bottom:none}
+.gt-row .lab{width:130px;flex:none;position:sticky;left:0;z-index:2;background:#fff;border-right:1px solid var(--line);padding:8px 10px}
+.gt-row .lab b{display:block;font-size:12px;color:var(--ink)}
+.gt-row .lab .s{font-size:10.5px;color:var(--faint)}
+.gt-track{position:relative;height:54px;flex:none}
+.gt-cell{position:absolute;top:0;bottom:0;border-right:1px solid var(--line2)}
+.gt-cell.off{background:#fdf7ec}
+.job{position:absolute;top:9px;height:36px;border-radius:6px;padding:0 6px;display:flex;flex-direction:column;justify-content:center;overflow:hidden;cursor:pointer;border:1px solid rgba(255,255,255,.35);font-size:10.5px;line-height:1.25}
+.job b{font-size:10.5px;color:#fff;font-weight:600;white-space:nowrap}
+.job .s{font-size:9.5px;color:rgba(255,255,255,.88);white-space:nowrap}
+.job.sel{outline:2px solid var(--ink);outline-offset:1px;z-index:2}
+.job.conf{background:repeating-linear-gradient(45deg,#e5484d 0 6px,#cf3a3f 6px 12px)}
+.job.fz{box-shadow:inset 0 0 0 2px rgba(255,255,255,.6)}
+.job.short{border:1px dashed #fff}
+.setup{position:absolute;top:16px;height:22px;border-radius:4px;background:repeating-linear-gradient(45deg,#cbd5e1 0 4px,#e2e8f0 4px 8px)}
+.gt-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin-top:8px}
+.gt-legend span{display:inline-flex;align-items:center;gap:5px}
+.gt-legend i{width:10px;height:10px;border-radius:3px;display:block}
+/* 场景卡 */
+.scn{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.sc{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fff}
+.sc.rec{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+.sc .h{display:flex;align-items:center;gap:7px;margin-bottom:8px}
+.sc .h b{font-size:12.5px;color:var(--ink)}
+.sc .kv2{display:grid;grid-template-columns:1fr auto;gap:5px 10px;font-size:11.5px}
+.sc .kv2 span{color:var(--faint)}
+.sc .kv2 b{color:var(--ink);font-variant-numeric:tabular-nums;text-align:right}
+/* 目标权重滑块 */
+.wrow{display:flex;align-items:center;gap:10px;padding:6px 0}
+.wrow .lb{width:96px;font-size:12px;color:var(--ink2);flex:none}
+.wrow input[type=range]{flex:1;accent-color:var(--brand);height:4px}
+.wrow .vv{width:46px;text-align:right;font-size:12px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;flex:none}
+/* 模板卡 */
+.tmpl{border:1px solid var(--line);border-radius:10px;padding:11px 12px;background:#fff;cursor:pointer}
+.tmpl:hover{border-color:#c7d7fe;background:#f8fbff}
+.tmpl.on{border-color:var(--brand);background:var(--brand-soft)}
+.tmpl b{display:block;font-size:12.5px;color:var(--ink);margin-bottom:3px}
+.tmpl .s{font-size:11px;color:var(--faint);line-height:1.5}
+/* 对标表 */
+.cmp{width:100%;border-collapse:separate;border-spacing:0;font-size:12px}
+.cmp th{background:#f8fafc;color:var(--muted);font-weight:600;text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.cmp td{padding:9px 10px;border-bottom:1px solid var(--line2);vertical-align:top;line-height:1.55}
+.cmp td.dim{color:var(--ink);font-weight:600;white-space:nowrap;background:#fbfcfe}
+.cmp td.us{background:#f7faff}
+.cmp tr:last-child td{border-bottom:none}
+
+/* ================= AI 侧栏 ================= */
+.ai{width:320px;flex:none;border-left:1px solid var(--line);background:#fff;display:flex;flex-direction:column;overflow:hidden}
+.ai.closed{width:0;border-left:none}
+.ai.closed>*{display:none}
+.ai-h{padding:11px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px}
+.ai-h .ic{width:22px;height:22px;border-radius:7px;background:linear-gradient(135deg,#4f8bff,#7c5cff);color:#fff;display:grid;place-items:center;font-size:11px;font-weight:700}
+.ai-h b{font-size:13px;color:var(--ink)}
+.ai-h .x{margin-left:auto;border:none;background:none;color:var(--faint);cursor:pointer;font-size:15px;line-height:1}
+.ai-ctx{padding:9px 14px;background:#f8fafc;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:5px}
+.ai-body{flex:1;overflow:auto;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.msg{max-width:100%}
+.msg.u{align-self:flex-end;background:var(--brand);color:#fff;border-radius:10px 10px 3px 10px;padding:7px 10px;font-size:12px;max-width:86%}
+.msg.a{background:#f7f9fc;border:1px solid var(--line);border-radius:10px 10px 10px 3px;padding:9px 11px;font-size:12px}
+.msg.a h4{margin:0 0 5px;font-size:12.5px;color:var(--ink)}
+.msg.a ul{margin:0;padding-left:16px}
+.msg.a li{margin-bottom:3px}
+.msg.a .tag{display:inline-block;font-size:10px;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:0 4px;margin-bottom:5px}
+.cite{display:inline-flex;align-items:center;gap:4px;margin:6px 5px 0 0;background:#fff;border:1px solid #d6e0f5;color:var(--brand);border-radius:6px;padding:2px 7px;font-size:11px;cursor:pointer}
+.cite:hover{background:var(--brand-soft)}
+.ai-rec{padding:8px 14px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:5px}
+.ai-rec .q{border:1px solid var(--line);background:#fff;border-radius:14px;padding:3px 9px;font-size:11px;color:var(--muted);cursor:pointer}
+.ai-rec .q:hover{border-color:#c7d7fe;color:var(--brand)}
+.ai-in{padding:10px 14px;border-top:1px solid var(--line);display:flex;gap:7px}
+.ai-in input{flex:1;border:1px solid var(--line);border-radius:8px;padding:7px 9px;font-size:12px;outline:none}
+.ai-in input:focus{border-color:var(--brand)}
+
+@media (max-width:1240px){
+  .c8,.c4,.c6,.c5,.c7,.c3{grid-column:span 12}
+  .kpis,.kpis.k4,.kpis.k6{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pipe{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .scn{grid-template-columns:1fr}
+  .ai{width:300px}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- ============ 左侧导航 ============ -->
+  <aside class="nav">
+    <div class="brand">
+      <div class="logo">智</div>
+      <div><b>智造计划智能体</b><small>Plan · Schedule · Execute</small></div>
+    </div>
+    <div class="nav-sec">决策层</div>
+    <button class="nav-item" data-act="nav" data-view="cockpit">
+      <svg viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+      <span>驾驶舱</span>
+    </button>
+    <div class="nav-sec">计划层</div>
+    <button class="nav-item" data-act="nav" data-view="demand">
+      <svg viewBox="0 0 16 16"><path d="M2 13.5h12"/><path d="M3 11 6.5 7l2.5 2.4L13 4"/></svg>
+      <span>需求预测</span><span class="badge g" id="navAbn">37</span>
+    </button>
+    <button class="nav-item" data-act="nav" data-view="sop">
+      <svg viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/><circle cx="5" cy="4" r="1.3"/><circle cx="10" cy="8" r="1.3"/><circle cx="7" cy="12" r="1.3"/></svg>
+      <span>产销协同</span>
+    </button>
+    <button class="nav-item" data-act="nav" data-view="aps">
+      <svg viewBox="0 0 16 16"><rect x="2" y="3" width="6" height="3" rx="1"/><rect x="6" y="7" width="8" height="3" rx="1"/><rect x="3" y="11" width="5" height="3" rx="1"/></svg>
+      <span>智能排产</span><span class="badge" id="navConf">0</span>
+    </button>
+    <div class="nav-sec">执行层</div>
+    <button class="nav-item" data-act="nav" data-view="exec">
+      <svg viewBox="0 0 16 16"><path d="M1.5 8h2.6l2-5 3 10 2-5h3.4"/></svg>
+      <span>执行闭环</span>
+    </button>
+    <div class="nav-sec">平台</div>
+    <button class="nav-item" data-act="nav" data-view="cfg">
+      <svg viewBox="0 0 16 16"><path d="M2 4h7M12 4h2M2 8h2M7 8h7M2 12h5M10 12h4"/><circle cx="11" cy="4" r="1.4"/><circle cx="5" cy="8" r="1.4"/><circle cx="9" cy="12" r="1.4"/></svg>
+      <span>企业配置</span>
+    </button>
+    <button class="nav-item" data-act="nav" data-view="ops">
+      <svg viewBox="0 0 16 16"><path d="M2.5 3.5h11v9h-11z"/><path d="M2.5 6.5h11M6 6.5v6"/></svg>
+      <span>平台运维</span>
+    </button>
+    <div class="nav-foot">
+      <span>原型演示 · 模拟数据</span><br/>
+      <span>批次 B20261207-03 · v1.0</span>
+    </div>
+  </aside>
+
+  <!-- ============ 主区 ============ -->
+  <div class="main">
+    <header class="ctx">
+      <span class="lab">需求版本</span>
+      <div class="seg" id="segVer">
+        <button data-act="ver" data-v="base"><span>统计基线</span></button>
+        <button data-act="ver" data-v="adj"><span>人工调整</span></button>
+      </div>
+      <span class="lab">计划周期</span>
+      <select id="selCycle" data-act="cycle">
+        <option value="week">周滚动（本周 12/08–12/14）</option>
+        <option value="month">月度 S&amp;OP（12 月–2 月）</option>
+      </select>
+      <span class="lab">工厂</span>
+      <select id="selFac" data-act="fac">
+        <option value="all">全部工厂</option>
+        <option value="DG">东莞一厂</option>
+        <option value="FS">佛山二厂</option>
+      </select>
+      <span class="sp"></span>
+      <span class="batch"><i></i><span>批次 B20261207-03 · 已完成</span></span>
+      <button class="btn sm" data-act="aiToggle"><span>AI 助手</span></button>
+    </header>
+    <main id="view"></main>
+  </div>
+
+  <!-- ============ 全局 AI 侧栏 ============ -->
+  <aside class="ai" id="ai">
+    <div class="ai-h">
+      <div class="ic">AI</div>
+      <b>计划助手</b>
+      <button class="x" data-act="aiToggle" title="收起">×</button>
+    </div>
+    <div class="ai-ctx" id="aiCtx"></div>
+    <div class="ai-body" id="aiBody"></div>
+    <div class="ai-rec" id="aiRec"></div>
+    <div class="ai-in">
+      <input id="aiInput" placeholder="问点什么，例如：礼盒线为什么排不下？"/>
+      <button class="btn pri" data-act="send"><span>发送</span></button>
+    </div>
+  </aside>
+</div>
+
+<script>
+/* =========================================================================
+   1. 模拟数据
+   ========================================================================= */
+const VIEW_NAME={cockpit:'驾驶舱',demand:'需求预测',sop:'产销协同',aps:'智能排产',exec:'执行闭环',cfg:'企业配置',ops:'平台运维'};
+const VER_NAME={base:'统计基线',adj:'人工调整'};
+const CAT_COLOR={'糖果':'#2f6bff','糕点':'#7c5cff','饮料':'#0ea672','礼盒':'#e08a00','零食':'#0891b2','冲调':'#64748b'};
+
+const SKUS=[
+ {id:'SKU-1002',name:'酥心糖礼盒 500g',brand:'徐福记',cat:'礼盒',ch:'电商',line:'L4',hist:8320,b:9600,a:11200,risk:'高',why:'促销未录入',model:'Prophet',owner:'计划-林'},
+ {id:'SKU-1009',name:'坚果礼盒 1kg',brand:'焙乐多',cat:'礼盒',ch:'电商',line:'L4',hist:3120,b:4800,a:4800,risk:'高',why:'新品冷启动',model:'类比品',owner:'计划-林'},
+ {id:'SKU-1008',name:'冰糖雪梨 500ml',brand:'徐福记',cat:'饮料',ch:'便利店',line:'L3',hist:2860,b:3900,a:3900,risk:'高',why:'重复单据未去重',model:'LightGBM',owner:'数据-周'},
+ {id:'SKU-1004',name:'果汁软糖 200g',brand:'糖果屋',cat:'糖果',ch:'商超',line:'L1',hist:0,b:3400,a:3400,risk:'高',why:'断货导致零销量',model:'LightGBM',owner:'数据-周'},
+ {id:'SKU-1006',name:'巧克力派 6枚',brand:'焙乐多',cat:'糕点',ch:'电商',line:'L2',hist:6780,b:6900,a:7400,risk:'中',why:'促销增量双计',model:'XGBoost',owner:'计划-陈'},
+ {id:'SKU-1005',name:'花生酥 250g',brand:'徐福记',cat:'零食',ch:'便利店',line:'L5',hist:4210,b:4600,a:4100,risk:'中',why:'人工下调未填原因',model:'LightGBM',owner:'销售-吴'},
+ {id:'SKU-1012',name:'喜糖散装 5kg',brand:'糖果屋',cat:'糖果',ch:'商超',line:'L1',hist:7450,b:8800,a:8200,risk:'中',why:'节假日后回落',model:'Prophet',owner:'计划-陈'},
+ {id:'SKU-1011',name:'牛肉粒 100g',brand:'焙乐多',cat:'零食',ch:'便利店',line:'L5',hist:5600,b:5300,a:5300,risk:'中',why:'渠道铺货下降',model:'LightGBM',owner:'数据-周'},
+ {id:'SKU-1001',name:'沙琪玛 480g',brand:'徐福记',cat:'糕点',ch:'商超',line:'L2',hist:12480,b:13200,a:12900,risk:'低',why:'—',model:'LightGBM',owner:'—'},
+ {id:'SKU-1003',name:'凤梨酥 320g',brand:'焙乐多',cat:'糕点',ch:'电商',line:'L2',hist:5140,b:5000,a:5050,risk:'低',why:'—',model:'XGBoost',owner:'—'},
+ {id:'SKU-1007',name:'乳酸菌饮品 330ml',brand:'徐福记',cat:'饮料',ch:'商超',line:'L3',hist:9900,b:10400,a:10300,risk:'低',why:'—',model:'LightGBM',owner:'—'},
+ {id:'SKU-1010',name:'芝麻糊 600g',brand:'糖果屋',cat:'冲调',ch:'商超',line:'L6',hist:1940,b:1900,a:1880,risk:'低',why:'—',model:'Holt-Winters',owner:'—'}
+];
+const SKU_MAP={};SKUS.forEach(s=>SKU_MAP[s.id]=s);
+
+/* 产线：uph 为有效产出率（已按换线、损耗、小批量折算） */
+const LINES=[
+ {id:'L1',n:'L1 糖果线',fac:'DG',cat:'糖果',uph:64,start:8,end:16,days:[0,1,2,3,4,5],setup:35,shift:'单班 08:00–16:00'},
+ {id:'L2',n:'L2 糕点线',fac:'DG',cat:'糕点',uph:150,start:8,end:16,days:[0,1,2,3,4,5],setup:40,shift:'单班 08:00–16:00'},
+ {id:'L3',n:'L3 饮料线',fac:'DG',cat:'饮料',uph:91,start:8,end:16,days:[0,1,2,3,4,5],setup:25,shift:'单班 08:00–16:00'},
+ {id:'L4',n:'L4 礼盒线',fac:'DG',cat:'礼盒',uph:60,start:8,end:16,days:[0,1,2,3,4,5],setup:55,shift:'单班 08:00–16:00'},
+ {id:'L5',n:'L5 零食线',fac:'FS',cat:'零食',uph:64,start:8,end:16,days:[0,1,2,3,4,5],setup:30,shift:'单班 08:00–16:00'},
+ {id:'L6',n:'L6 冲调线',fac:'FS',cat:'冲调',uph:40,start:8,end:16,days:[0,1,2,3,4],setup:45,shift:'单班 08:00–16:00'}
+];
+const LINE_MAP={};LINES.forEach(l=>{l.hours=l.days.length*(l.end-l.start);LINE_MAP[l.id]=l;});
+
+/* 本周工单计划：[SKU, 工时h, 交期日索引, 优先级, 齐套状态] */
+const JOB_PLAN={
+ L1:[['SKU-1004',12,1,'中','齐套'],['SKU-1012',26,5,'高','齐套'],['SKU-1004',5,5,'低','部分']],
+ L2:[['SKU-1001',18,2,'高','齐套'],['SKU-1006',11,5,'中','齐套'],['SKU-1003',10,4,'中','缺料'],['SKU-1001',4,6,'低','齐套']],
+ L3:[['SKU-1007',15,2,'高','齐套'],['SKU-1008',9,5,'中','齐套'],['SKU-1007',13,5,'中','齐套'],['SKU-1008',5,6,'低','部分']],
+ L4:[['SKU-1002',22,2,'高','部分'],['SKU-1009',18,4,'高','缺料'],['SKU-1002',20,5,'高','齐套'],['SKU-1002',12,6,'中','齐套']],
+ L5:[['SKU-1005',14,2,'中','齐套'],['SKU-1011',17,4,'中','齐套'],['SKU-1005',9,6,'低','齐套']],
+ L6:[['SKU-1010',11,3,'低','齐套'],['SKU-1010',8,6,'低','齐套']]
+};
+const DAY_LABELS=[['周一','12/08'],['周二','12/09'],['周三','12/10'],['周四','12/11'],['周五','12/12'],['周六','12/13'],['周日','12/14']];
+
+/* 需求侧 KPI（按版本） */
+const KPI={
+ base:{mape:13.9,mapeD:'环比 +0.6pt',bias:-1.2,abn:52,promo:0,stock:16},
+ adj:{mape:12.4,mapeD:'环比 -1.8pt',bias:-3.1,abn:37,promo:8210,stock:12}
+};
+/* S&OP：月度供需平衡（件） */
+const SOP_MONTHS=[
+ {m:'2026-12',dem:78430,cap:82000,gap:3560,note:'旺季启动，礼盒爬坡'},
+ {m:'2027-01',dem:92600,cap:82000,gap:-10600,note:'春节备货峰值，缺口最大'},
+ {m:'2027-02',dem:61200,cap:76000,gap:14800,note:'节后回落，产线有余量'}
+];
+const SOP_CAT=[
+ {cat:'礼盒',dem:23400,cap:12400,gap:-11000,act:'绝对瓶颈：加班 + 外协'},
+ {cat:'糖果',dem:18400,cap:19000,gap:600,act:'余量可承接礼盒外包'},
+ {cat:'糕点',dem:22600,cap:21900,gap:-700,act:'小幅加班'},
+ {cat:'饮料',dem:14200,cap:15200,gap:1000,act:'余量，可调拨'},
+ {cat:'零食',dem:11800,cap:11500,gap:-300,act:'加班 1 个班次'},
+ {cat:'冲调',dem:2200,cap:2000,gap:-200,act:'小幅加班'}
+];
+const SOP_SCENES=[
+ {id:'A',n:'场景 A · 基准（不动作）',rec:false,cost:'+0',gap:'-10,600',otd:'88.5%',inv:'18.6 天',risk:'高',desc:'按现有班次与产能，1 月缺口 10,600 件，礼盒线负荷 189%。'},
+ {id:'B',n:'场景 B · 周日加班 + 班次延长',rec:true,cost:'+38 万',gap:'-2,400',otd:'94.1%',inv:'18.2 天',risk:'中',desc:'礼盒线周日加班 8h、1 月延长 6 个班次，缺口缩到 2,400 件，成本增量可控。'},
+ {id:'C',n:'场景 C · 加班 + 外协 3,000 件',rec:false,cost:'+71 万',gap:'0',otd:'96.8%',inv:'17.9 天',risk:'低',desc:'缺口清零，但外协单价高、品质风险需额外检验成本。'}
+];
+const SOP_ADVICE=[
+ {id:'adv1',t:'礼盒线 1 月缺口 11,000 件，先用周日加班吃掉 2,400 件',d:'加班成本约 9.6 万，比外协省 21 万，且不占检验资源',st:'待采纳',gain:'缺口 -2,400'},
+ {id:'adv2',t:'外协 3,000 件礼盒装盒（仅包装工序）',d:'保留本厂灌装与质检，外协只做装盒，品质风险最低',st:'待采纳',gain:'缺口 -3,000'},
+ {id:'adv3',t:'糖果线余量 600 件、饮料线余量 1,000 件，可承接礼盒外包工序',d:'跨品类换线 40 分钟/次，需评估模具与人员技能匹配',st:'待采纳',gain:'产能 +1,600'},
+ {id:'adv4',t:'把 2 月 14,800 件余量提前到 1 月末生产（提前备货）',d:'会增加 1 月在制品与仓储成本约 12 万，但可避免外协',st:'待采纳',gain:'缺口 -4,000'}
+];
+
+/* APS 多方案对比（同一批订单，不同策略） */
+const APS_PLANS=[
+ {id:'A',n:'方案 A · 交期优先',rec:false,otd:'88.9%',util:'76%',setup:'9.4h',late:'3 单',wip:'中',cost:'基准',risk:'礼盒线 1 单排不下',desc:'按交期先后排产，优先保住大部分订单准时；瓶颈线少量溢出。'},
+ {id:'B',n:'方案 B · 效率 / 换线优先',rec:false,otd:'86.2%',util:'81%',setup:'6.1h',late:'5 单',wip:'低',cost:'基准',risk:'2 单顺延，换线次数最少',desc:'同品类集中排产、减少换模，设备利用率高，但部分交期靠后。'},
+ {id:'C',n:'方案 C · 加班扩能',rec:true,otd:'94.4%',util:'84%',setup:'8.8h',late:'1 单',wip:'中',cost:'+9.6 万',risk:'周日加班 8h，礼盒线缺口消化',desc:'开启周日加班与班后时段，准时率最高，成本增量可控。'}
+];
+
+/* 执行侧 */
+const EXEC_LINES=[
+ {id:'L1',ach:93.2,plan:48,act:44.7,dev:-3.3,st:'正常'},
+ {id:'L2',ach:95.8,plan:48,act:46.0,dev:-2.0,st:'正常'},
+ {id:'L3',ach:90.4,plan:48,act:43.4,dev:-4.6,st:'缺料待料'},
+ {id:'L4',ach:81.6,plan:48,act:39.2,dev:-8.8,st:'设备故障'},
+ {id:'L5',ach:92.7,plan:48,act:44.5,dev:-3.5,st:'正常'},
+ {id:'L6',ach:97.4,plan:40,act:39.0,dev:-1.0,st:'正常'}
+];
+const EXEC_CAUSE=[
+ {n:'设备故障',h:18.5,d:'L4 装盒机夹爪故障 2 次，平均修复 52 分钟'},
+ {n:'缺料待料',h:12.2,d:'包材到货延迟，礼盒内托缺 1,200 套'},
+ {n:'换线超时',h:9.4,d:'实际换线 62 分钟 vs 标准 40 分钟，模具预热未并行'},
+ {n:'人员缺岗',h:6.8,d:'L3 夜班缺 1 名操作工，技能矩阵未覆盖'},
+ {n:'质量返工',h:4.1,d:'礼盒封口不良返工 320 盒'}
+];
+const EXEC_ORDERS=[
+ {id:'MO-2612-101',sku:'SKU-1002',line:'L4',plan:'22.0h',act:'19.4h',dev:'-2.6h',st:'进行中',note:'装盒机故障影响'},
+ {id:'MO-2612-102',sku:'SKU-1009',line:'L4',plan:'18.0h',act:'—',dev:'未开工',st:'待料',note:'内托缺 1,200 套'},
+ {id:'MO-2612-103',sku:'SKU-1001',line:'L2',plan:'18.0h',act:'18.4h',dev:'+0.4h',st:'已完工',note:'—'},
+ {id:'MO-2612-104',sku:'SKU-1007',line:'L3',plan:'15.0h',act:'13.8h',dev:'-1.2h',st:'进行中',note:'—'},
+ {id:'MO-2612-105',sku:'SKU-1012',line:'L1',plan:'26.0h',act:'24.1h',dev:'-1.9h',st:'进行中',note:'换线超时 1 次'},
+ {id:'MO-2612-106',sku:'SKU-1003',line:'L2',plan:'10.0h',act:'—',dev:'未开工',st:'缺料',note:'凤梨馅到货 12/10'},
+ {id:'MO-2612-107',sku:'SKU-1011',line:'L5',plan:'17.0h',act:'16.2h',dev:'-0.8h',st:'进行中',note:'—'},
+ {id:'MO-2612-108',sku:'SKU-1010',line:'L6',plan:'11.0h',act:'10.7h',dev:'-0.3h',st:'已完工',note:'—'}
+];
+
+/* 企业配置 */
+const TENANT={name:'东莞某食品有限公司',tpl:'食品饮料',mode:'MTS 为主 + 礼盒 MTO',cycle:'周滚动 + 月度 S&OP',tz:'Asia/Shanghai',fac:2,lines:6,sku:85,users:12};
+const TEMPLATES=[
+ {id:'food',n:'食品饮料',s:'短保质期、季节性强、促销频繁、换线频繁。默认开启促销因子、批次保质期约束、班次加班策略。',on:true},
+ {id:'disc',n:'离散制造',s:'BOM 多层、工序长、模具与工装约束强。默认开启工序级排程、模具独占、并行机。',on:false},
+ {id:'proc',n:'流程化工',s:'连续生产、配方与批次为主、切换清洗时间长。默认开启配方切换矩阵、连续生产最小批量。',on:false},
+ {id:'pharma',n:'医药',s:'批记录与 GMP 追溯、检验放行前置。默认开启批记录校验、放行前置约束、审计追踪。',on:false}
+];
+const SHIFTS=[
+ {n:'早班',t:'08:00–16:00',br:'12:00–12:30',on:true},
+ {n:'中班',t:'16:00–24:00',br:'20:00–20:30',on:true},
+ {n:'夜班',t:'00:00–08:00',br:'04:00–04:30',on:false}
+];
+const CALENDAR=[
+ {d:'12/14 周日',t:'例行保养（可加班）',on:true},
+ {d:'12/20 周六',t:'设备大修',on:true},
+ {d:'2027-01-01',t:'元旦停机',on:true},
+ {d:'2027-02-06 ~ 02-12',t:'春节停机 7 天',on:true}
+];
+const ROUTING=SKUS.map(s=>({sku:s.id,name:s.name,main:s.line,alt:s.line==='L4'?'L1（需换模具）':(s.line==='L6'?'L5（需换模具）':'—'),uph:LINE_MAP[s.line].uph,moq:Math.round(LINE_MAP[s.line].uph*4),setup:LINE_MAP[s.line].setup}));
+const SETUP_MATRIX=[
+ {k:'同品类换线',v:15,d:'仅换料、清洗'},
+ {k:'跨品类换线',v:40,d:'换料 + 清洗 + 参数调整'},
+ {k:'换模具 / 换规格',v:55,d:'模具拆装 + 试产 20 件'}
+];
+const CONSTRAINTS=[
+ {k:'freeze',n:'冻结期',v:'2 天',d:'已开工或 2 天内的工单不允许重排',on:true},
+ {k:'moq',n:'最小生产批量',v:'4 小时产量',d:'低于最小批量不单独开工，合并到同 SKU 批次',on:true},
+ {k:'mold',n:'模具独占',v:'1 套/线',d:'同一时间一套模具只能服务一条产线',on:true},
+ {k:'skill',n:'人员技能矩阵',v:'3 级',d:'关键工序必须由持证人员操作',on:true},
+ {k:'maint',n:'保养窗口',v:'周日 8h',d:'保养窗口内不排产，可配置为可加班',on:true},
+ {k:'kit',n:'物料齐套约束',v:'开工前 1 天',d:'缺料工单不排入，自动进待排队列',on:true},
+ {k:'shelf',n:'保质期约束',v:'剩余 ≥ 60%',d:'成品出库时剩余保质期不得低于阈值',on:false},
+ {k:'cross',n:'允许跨厂生产',v:'同品类',d:'同品类可跨厂调拨，需评估物流成本',on:false},
+ {k:'split',n:'允许拆单',v:'最多 3 批',d:'大订单可拆成多批并行生产',on:true},
+ {k:'outsrc',n:'允许外协',v:'仅包装工序',d:'外协只开放指定工序，需回厂检验',on:true}
+];
+const WEIGHTS=[
+ {k:'due',n:'交期优先',v:40},
+ {k:'setup',n:'换线最少',v:20},
+ {k:'cost',n:'成本最低',v:20},
+ {k:'inv',n:'库存最低',v:15},
+ {k:'energy',n:'能耗最低',v:5}
+];
+const FACTOR_POOL=[
+ {n:'季节性',ty:'时间',wl:1},{n:'价格',ty:'时间',wl:1},{n:'促销',ty:'营销',wl:1},{n:'直播投放',ty:'营销',wl:1},
+ {n:'平台活动',ty:'营销',wl:1},{n:'竞品活动',ty:'外部',wl:1},{n:'渠道铺货',ty:'渠道',wl:1},{n:'天气',ty:'外部',wl:1},
+ {n:'产能约束',ty:'供应',wl:0},{n:'原料交期',ty:'供应',wl:0},{n:'经销商订单',ty:'渠道',wl:0}
+];
+const MODELS=[
+ {m:'LightGBM',d:'树模型 · 高维因子',wape:12.4,mae:412,dur:'3s'},
+ {m:'XGBoost',d:'树模型 · 抗噪',wape:12.9,mae:428,dur:'4s'},
+ {m:'Prophet',d:'时序 · 节假日',wape:13.6,mae:455,dur:'6s'},
+ {m:'SARIMA',d:'时序 · 平稳周期',wape:14.1,mae:470,dur:'5s'},
+ {m:'Holt-Winters',d:'时序 · 趋势季节',wape:14.8,mae:489,dur:'2s'},
+ {m:'Croston',d:'间歇需求',wape:16.2,mae:530,dur:'2s'},
+ {m:'TFT',d:'深度 · 多因子',wape:13.2,mae:441,dur:'52s'}
+];
+const SYS_SRC=[
+ {n:'ERP 销售与订单',ty:'ERP',freq:'每天 02:00',on:1,st:'正常'},
+ {n:'MES 工单与报工',ty:'MES',freq:'每小时',on:1,st:'正常'},
+ {n:'WMS 库存与齐套',ty:'WMS',freq:'每小时',on:1,st:'正常'},
+ {n:'APS 现有排程',ty:'APS',freq:'每天 05:00',on:1,st:'延迟 1 天'},
+ {n:'POS 终端动销',ty:'POS',freq:'每天 03:00',on:1,st:'正常'},
+ {n:'DMS 经销商库存',ty:'DMS',freq:'每天 06:00',on:1,st:'延迟 1 天'},
+ {n:'气象局气温',ty:'外部 API',freq:'每天 07:00',on:0,st:'已停用'}
+];
+const AUDIT=[
+ {t:'12-07 10:20',who:'计划-林',act:'修改约束',obj:'允许加班 → 开启',why:'礼盒线本周超载 131%',eff:'影响 3 个工单'},
+ {t:'12-06 17:02',who:'工艺-张',act:'修改工艺',obj:'SKU-1002 换模具时间 45 → 55 分钟',why:'实测试产耗时',eff:'影响 L4 产能 -4%'},
+ {t:'12-05 11:30',who:'计划-陈',act:'套用模板',obj:'行业模板 → 食品饮料',why:'新厂上线初始化',eff:'写入 10 项约束默认值'},
+ {t:'12-03 09:12',who:'系统',act:'因子入池',obj:'新增因子「产能约束」',why:'相关性 0.41 ≥ 0.3',eff:'下批次参与训练'},
+ {t:'12-01 15:40',who:'管理员',act:'权限变更',obj:'车间主管 → 只读 + 执行反馈',why:'现场不做计划调整',eff:'—'}
+];
+
+/* 运维 */
+const BATCHES=[
+ {id:'B20261207-03',trig:'排程请求',st:'已完成',dur:'6 分 12 秒',t:'12-07 06:10',note:'L4 超载告警'},
+ {id:'B20261207-02',trig:'需求发布',st:'已完成',dur:'4 分 12 秒',t:'12-07 04:30',note:'—'},
+ {id:'B20261206-01',trig:'因子变更',st:'部分失败',dur:'3 分 40 秒',t:'12-06 22:05',note:'TFT 训练超时'},
+ {id:'B20261205-03',trig:'定时',st:'已完成',dur:'5 分 02 秒',t:'12-05 06:00',note:'—'},
+ {id:'B20261204-02',trig:'插单重排',st:'已完成',dur:'1 分 48 秒',t:'12-04 14:22',note:'紧急插单 1 单'}
+];
+const PIPE=[
+ {n:'01',t:'场景识别',m:'行业模板 · 计划模式<em>食品饮料 / MTS+MTO</em>',st:'ok'},
+ {n:'02',t:'数据接入与清洗',m:'ERP+POS+MES<em>处理 214 条异常记录</em>',st:'ok'},
+ {n:'03',t:'因子加载与校验',m:'候选 11 → 入池 8<em>剔除 2（相关性/共线）</em>',st:'warn'},
+ {n:'04',t:'基线重算',m:'12 周历史 → 基线<em>MAPE 13.9%</em>',st:'ok'},
+ {n:'05',t:'模型池训练',m:'7 个候选模型<em>TFT 超时已降级</em>',st:'warn'},
+ {n:'06',t:'择优选定',m:'LightGBM 12.4%<em>按 SKU 分别择优</em>',st:'ok'},
+ {n:'07',t:'人工调整叠加',m:'37 条调整<em>2 条未填原因已拦截</em>',st:'warn'},
+ {n:'08',t:'需求发布',m:'MPS 输入<em>85 SKU × 12 周</em>',st:'ok'},
+ {n:'09',t:'MPS 与粗能力',m:'RCCP 校验<em>1 月缺口 10,600 件</em>',st:'err'},
+ {n:'10',t:'APS 排程与下发',m:'6 线 26 工单<em>L4 排不下 1 单</em>',st:'err'}
+];
+const OPS_LOGS={
+ clean:[['12-07 06:10','重复单据去重','46 条','SKU-1008 重复 1,430 件','已修正'],['12-07 06:10','断货零销量标记','71 条','SKU-1004 连续 3 周为 0','已剔除'],['12-07 06:11','异常尖峰剔除','38 条','双 11 单日峰值超 3σ','已平滑'],['12-07 06:11','交期字段缺失','12 条','MES 未回传完工时间','已补齐']],
+ factor:[['12-07 06:12','产能约束','相关性 0.41','通过','入池'],['12-07 06:12','原料交期','相关性 0.28','不足 0.3','剔除'],['12-07 06:13','门店数 vs 渠道铺货','VIF 6.4','共线','剔除'],['12-07 06:13','天气','相关性 0.12','不足','剔除']],
+ model:[['12-07 06:14','LightGBM','WAPE 12.4%','选中','3s'],['12-07 06:14','XGBoost','WAPE 12.9%','备选','4s'],['12-07 06:15','Prophet','WAPE 13.6%','参与赛马','6s'],['12-07 06:16','TFT','—','超时降级','52s']],
+ sched:[['12-07 06:17','L4 礼盒线','需求 62.8h / 可用 48h','超载 131%','排不下 1 单'],['12-07 06:17','L1 糖果线','需求 44.8h / 可用 48h','满载 93%','正常'],['12-07 06:18','L6 冲调线','需求 20.5h / 可用 40h','余量 49%','可承接调拨'],['12-07 06:18','齐套检查','3 个工单缺料','进待排队列','已标记']],
+ ver:[['12-07 06:20','v1.0 发布','需求 85 SKU × 12 周','人工调整 37 条','FVA +1.5pt'],['12-06 22:10','v0.9','因子变更触发','TFT 降级','沿用上版模型'],['12-05 06:00','v0.8','定时批次','无变更','—']]
+};
+
+/* 审核待办（平台运维：异常可见、当场处理、规则回流知识库） */
+const REVIEW=[
+ {id:'R1',obj:'SKU-1009 坚果礼盒',type:'缺料待排',desc:'内托缺 1,200 套，工单 MO-2612-102 未开工，采购预计 12/10 到货',ai:'AI 判定：保留待排，到货后自动重排；不建议提前占用 L4 工时',st:'待审核'},
+ {id:'R2',obj:'批次 B20261206-01',type:'模型降级',desc:'TFT 训练超时 52s 未参与本批择优，LightGBM 胜出；该 SKU 历史仅 8 周',ai:'AI 判定：降级合理，建议补满 12 周历史后再观察 TFT',st:'待审核'},
+ {id:'R3',obj:'SKU-1008 冰糖雪梨',type:'异常数据',desc:'1,430 件重复单据被清洗去重；需确认是 POS 重复回传还是真实两单',ai:'AI 判定：按重复单据剔除；若实际为两单，可当场恢复并回写清洗规则',st:'待修正'},
+ {id:'R4',obj:'L4 礼盒线',type:'排程冲突',desc:'需求 62.8h / 可用 48h，1 单排不下；AI 建议周日加班 8h 或外协 3,000 件',ai:'AI 处置：场景 B（加班）成本 9.6 万、OTD +5.6pt，列为推荐方案',st:'待决策'},
+ {id:'R5',obj:'SKU-1002 酥心糖礼盒',type:'人工调整',desc:'人工上调第 2 周预测 32%，原因「双12 直播加档」已留痕',ai:'AI 判定：在 ±50% 阈值内、理由充分，可采纳',st:'待审核'}
+];
+
+/* =========================================================================
+   2. 全局状态
+   ========================================================================= */
+const state={
+  view:'cockpit', ver:'adj', cycle:'week', fac:'all',
+  bandOn:true,
+  sku:'SKU-1002', batch:'B20261207-03', opsTab:'sched', cfgTab:'tpl',
+  aiOpen:true, chat:[],
+  /* 需求侧人工调整 */
+  mods:{}, modReason:'', logs:{},
+  /* 排产侧 */
+  plan:JSON.parse(JSON.stringify(JOB_PLAN)),
+  cons:{ot:false,seq:true,kit:true,freeze:true},
+  gtMode:'shift', selJob:null,
+  sim:{sku:'SKU-1002',qty:1500,due:4,res:null},
+  /* S&OP */
+  scene:'B', advice:JSON.parse(JSON.stringify(SOP_ADVICE)),
+  /* 配置 */
+  constraints:JSON.parse(JSON.stringify(CONSTRAINTS)),
+  weights:JSON.parse(JSON.stringify(WEIGHTS)),
+  pool:FACTOR_POOL.slice(), facAdding:false, newFac:{n:'',ty:'外部'},
+  sys:SYS_SRC.slice(), tpl:'food',
+  mode:'mix', expRange:'1m', expScope:'all',
+  rev:{}, draft:null,
+  apsPlan:'A', apsAlt:false
+};
+
+/* =========================================================================
+   3. 工具函数
+   ========================================================================= */
+const f0=n=>Math.round(n).toLocaleString('zh-CN');
+const f1=n=>Number(n).toFixed(1);
+function weekLabels(n,start){
+  const out=[],d=new Date(start);
+  for(let i=0;i<n;i++){out.push((d.getMonth()+1)+'/'+d.getDate());d.setDate(d.getDate()+7);}
+  return out;
+}
+const LABELS=weekLabels(24,'2026-09-07');
+function riskPill(r){return r==='高'?'<span class="pill r">高</span>':(r==='中'?'<span class="pill w">中</span>':'<span class="pill g">低</span>');}
+function catPill(c){return '<span class="pill n"><span>'+c+'</span></span>';}
+function linesOf(){return LINES.filter(l=>state.fac==='all'||l.fac===state.fac);}
+function skusOf(){return SKUS.filter(s=>state.fac==='all'||LINE_MAP[s.line].fac===state.fac);}
+
+function skuSeries(s){
+  const seed=+s.id.slice(-2);
+  const h=[],fb=[],fa=[];
+  for(let i=0;i<12;i++){const w=1+0.13*Math.sin(i*0.9+seed)+(((i*seed)%7)-3)/38;h.push(Math.max(0,Math.round(s.hist/4.3*w)));}
+  for(let i=0;i<12;i++){const w=1+0.11*Math.sin(i*0.8+seed+1)+(((i*seed)%5)-2)/42;fb.push(Math.round(s.b/4.3*w));fa.push(Math.round(s.a/4.3*w));}
+  return {h:h,fb:fb,fa:fa};
+}
+function val(s){
+  if(state.ver==='base')return s.b;
+  const mods=state.mods[s.id];
+  if(mods&&Object.keys(mods).length){
+    const se=skuSeries(s);let d=0;
+    Object.keys(mods).forEach(k=>{d+=mods[+k]-se.fa[+k];});
+    return Math.round(s.a+d/12*4.3);
+  }
+  return s.a;
+}
+function predictSeries(s){
+  const se=skuSeries(s);
+  const arr=(state.ver==='base'?se.fb:se.fa).slice();
+  const mods=state.mods[s.id]||{};
+  Object.keys(mods).forEach(k=>{arr[+k]=mods[+k];});
+  return {h:se.h,base:se.fb,cur:arr};
+}
+function skuModels(s){
+  const seed=+s.id.slice(-2);
+  let list=MODELS.map((m,i)=>({m:m.m,wape:+(m.wape+((i*seed)%5-2)*0.35).toFixed(1),mae:Math.round(m.mae+((i*seed)%7-3)*18),dur:m.dur}));
+  if(s.model==='类比品'){
+    list=list.map(x=>({m:x.m,wape:+(x.wape+2.6).toFixed(1),mae:Math.round(x.mae*1.12),dur:x.dur}));
+    list.unshift({m:'类比品',wape:14.2,mae:356,dur:'3s'});
+    return {list:list,pick:'类比品'};
+  }
+  const target=list.filter(x=>x.m===s.model)[0];
+  if(target){
+    const others=list.filter(x=>x.m!==s.model);
+    const minOther=Math.min.apply(null,others.map(x=>x.wape));
+    target.wape=+(Math.min(target.wape,minOther-0.5)).toFixed(1);
+    target.mae=Math.round(target.mae*0.94);
+  }
+  return {list:list,pick:s.model};
+}
+
+/* ---- 折线图（内联 SVG） ---- */
+function lineChart(cfg){
+  const W=cfg.w||760,H=cfg.h||250,pl=42,pr=14,pt=16,pb=24,n=cfg.labels.length;
+  const all=[];
+  cfg.series.forEach(s=>s.values.forEach(v=>{if(v!=null)all.push(v);}));
+  if(cfg.band){cfg.band.up.forEach(v=>all.push(v));cfg.band.lo.forEach(v=>all.push(v));}
+  let mn=Math.min.apply(null,all),mx=Math.max.apply(null,all);
+  const pad=(mx-mn)*0.14||1;mn=Math.max(0,mn-pad);mx=mx+pad;
+  const x=i=>pl+(i/(n-1))*(W-pl-pr);
+  const y=v=>pt+(1-(v-mn)/(mx-mn))*(H-pt-pb);
+  let s='<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto;display:block">';
+  for(let g=0;g<=4;g++){
+    const vv=mn+(mx-mn)*g/4,yy=y(vv);
+    s+='<line x1="'+pl+'" y1="'+yy.toFixed(1)+'" x2="'+(W-pr)+'" y2="'+yy.toFixed(1)+'" stroke="#eef2f7"/>';
+    s+='<text x="'+(pl-6)+'" y="'+(yy+3).toFixed(1)+'" text-anchor="end" font-size="10" fill="#94a3b8">'+cfg.fmt(vv)+'</text>';
+  }
+  cfg.labels.forEach((lb,i)=>{if(i%2===0)s+='<text x="'+x(i).toFixed(1)+'" y="'+(H-8)+'" text-anchor="middle" font-size="10" fill="#94a3b8">'+lb+'</text>';});
+  if(cfg.split!=null){
+    const sx=x(cfg.split-0.5);
+    s+='<rect x="'+sx.toFixed(1)+'" y="'+pt+'" width="'+((W-pr)-sx).toFixed(1)+'" height="'+(H-pt-pb)+'" fill="#f8fafc"/>';
+    s+='<line x1="'+sx.toFixed(1)+'" y1="'+pt+'" x2="'+sx.toFixed(1)+'" y2="'+(H-pb)+'" stroke="#cbd5e1" stroke-dasharray="3 3"/>';
+    s+='<text x="'+(sx+5).toFixed(1)+'" y="'+(pt+11)+'" font-size="10" fill="#94a3b8">预测期</text>';
+  }
+  if(cfg.band){
+    let up='',lo='';
+    cfg.band.up.forEach((v,i)=>{if(v!=null)up+=(up?'L':'M')+x(i).toFixed(1)+' '+y(v).toFixed(1);});
+    const loIdx=[];cfg.band.lo.forEach((v,i)=>{if(v!=null)loIdx.push(i);});
+    for(let k=loIdx.length-1;k>=0;k--){const i=loIdx[k];lo+='L'+x(i).toFixed(1)+' '+y(cfg.band.lo[i]).toFixed(1);}
+    s+='<path d="'+up+lo+'Z" fill="'+cfg.band.color+'" opacity="0.16"/>';
+  }
+  (cfg.marks||[]).forEach(m=>{
+    const mx2=x(m.i),anchor=(m.i>n-3)?'end':((m.i<2)?'start':'middle');
+    s+='<line x1="'+mx2.toFixed(1)+'" y1="'+pt+'" x2="'+mx2.toFixed(1)+'" y2="'+(H-pb)+'" stroke="#f7dca6"/>';
+    s+='<text x="'+mx2.toFixed(1)+'" y="'+(pt+11)+'" text-anchor="'+anchor+'" font-size="10" fill="#b45309">'+m.t+'</text>';
+  });
+  cfg.series.forEach(se=>{
+    let d='';
+    se.values.forEach((v,i)=>{if(v==null)return;d+=(d?'L':'M')+x(i).toFixed(1)+' '+y(v).toFixed(1);});
+    s+='<path d="'+d+'" fill="none" stroke="'+se.color+'" stroke-width="'+se.w+'"'+(se.dash?' stroke-dasharray="4 4"':'')+'/>';
+  });
+  s+='</svg>';
+  return s;
+}
+function factorBars(items){
+  const mx=Math.max.apply(null,items.map(x=>Math.abs(x.v)))||1;
+  return '<div class="hbars">'+items.map(it=>{
+    const w=Math.abs(it.v)/mx*100;
+    const color=it.type==='total'?'#94a3b8':(it.type==='adj'?'#6b5cf6':(it.v<0?'#f5c2c4':'#c7d7fe'));
+    const sign=it.type==='total'?'':(it.v>0?'+':'');
+    return '<div class="hb"><span class="lb"><span>'+it.n+'</span></span>'+
+      '<div class="tr"><i style="width:'+w.toFixed(0)+'%;background:'+color+'"></i></div>'+
+      '<span class="vv"><span>'+sign+f0(it.v)+'</span></span></div>';
+  }).join('')+'</div>';
+}
+
+function waterfall(items){
+  const pos=[];let run=0;
+  items.forEach(it=>{
+    if(it.type==='total'){pos.push([0,it.v]);run=it.v;}
+    else{pos.push([run,run+it.v]);run+=it.v;}
+  });
+  const mx=Math.max.apply(null,pos.map(p=>Math.max(p[0],p[1])));
+  const mn=Math.min.apply(null,[0].concat(pos.map(p=>Math.min(p[0],p[1]))));
+  const span=(mx-mn)||1;
+  return '<div class="wf">'+items.map((it,i)=>{
+    const a=pos[i][0],b=pos[i][1],lo=Math.min(a,b),hi=Math.max(a,b);
+    const bottom=((lo-mn)/span*100).toFixed(1),height=Math.max(3,((hi-lo)/span*100)).toFixed(1);
+    const cls=it.type==='total'?'total':(it.type==='adj'?'adj':(it.v<0?'neg':''));
+    const sign=it.type==='total'?'':(it.v>0?'+':'');
+    return '<div class="wfc"><div class="wfplot"><div class="wfbar '+cls+'" style="bottom:'+bottom+'%;height:'+height+'%"><span>'+sign+f0(it.v)+'</span></div></div><div class="wfl">'+it.n+'</div></div>';
+  }).join('')+'</div>';
+}
+
+/* =========================================================================
+   4. 排程引擎（有限产能 + 日历 + 换线 + 齐套）
+   ========================================================================= */
+function advance(cur,hours,l,ot){
+  let d=cur.d,h=cur.h,off=false,over=false,guard=0;
+  while(hours>0.0001&&guard<500){
+    guard++;
+    if(d>6){over=true;d=6;h=l.end;break;}
+    const workday=(l.days.indexOf(d)>=0)||ot;
+    if(!workday||h>=l.end){d++;h=l.start;continue;}
+    if(h<l.start)h=l.start;
+    const take=Math.min(l.end-h,hours);
+    if(l.days.indexOf(d)<0)off=true;
+    h+=take;hours-=take;
+  }
+  return {d:d,h:h,off:off,over:over};
+}
+function buildSchedule(){
+  const res=[];let n=101;
+  Object.keys(state.plan).forEach(lid=>{
+    const l=LINE_MAP[lid];
+    let list=state.plan[lid].map(p=>({sku:p[0],dur:p[1],due:p[2],pri:p[3],kit:p[4],idx:state.plan[lid].indexOf(p)}));
+    if(state.cons.seq){
+      const fz=state.cons.freeze?list.filter(j=>j.due<=1):[];
+      const rest=state.cons.freeze?list.filter(j=>j.due>1):list.slice();
+      rest.sort((a,b)=>(a.sku<b.sku?-1:(a.sku>b.sku?1:a.due-b.due)));
+      list=fz.concat(rest);
+    }
+    let cur={d:0,h:l.start};
+    list.forEach((j,i)=>{
+      const setup=i===0?0:l.setup/60;
+      const qty=Math.round(j.dur*l.uph*0.93);
+      if(state.cons.kit&&j.kit==='缺料'){
+        res.push({id:'MO-2612-'+n++,line:lid,idx:j.idx,sku:j.sku,qty:qty,dur:j.dur,setup:setup,d0:null,h0:0,d1:null,h1:0,due:j.due,pri:j.pri,kit:j.kit,wait:true,late:false,over:false,off:false,fz:false});
+        return;
+      }
+      const s0=advance(cur,setup,l,state.cons.ot);
+      const s1=advance(s0,j.dur,l,state.cons.ot);
+      const late=s1.over||s1.d>j.due;
+      res.push({id:'MO-2612-'+n++,line:lid,idx:j.idx,sku:j.sku,qty:qty,dur:j.dur,setup:setup,d0:s0.d,h0:s0.h,d1:s1.d,h1:s1.h,due:j.due,pri:j.pri,kit:j.kit,wait:false,late:late,over:s1.over,off:s1.off,fz:state.cons.freeze&&s0.d<=1});
+      cur={d:s1.d,h:s1.h};
+    });
+  });
+  return res;
+}
+function apsKpi(sch){
+  const sc=sch.filter(j=>!j.wait);
+  const late=sc.filter(j=>j.late).length;
+  const otd=sc.length?(sc.length-late)/sc.length*100:0;
+  const setupH=sc.reduce((a,j)=>a+j.setup,0);
+  let load=0,cap=0;
+  linesOf().forEach(l=>{
+    const jobs=sc.filter(j=>j.line===l.id);
+    load+=jobs.reduce((a,j)=>a+j.dur+j.setup,0);
+    cap+=l.hours;
+  });
+  return {n:sch.length,sc:sc.length,late:late,otd:otd,util:cap?load/cap*100:0,setup:setupH,conf:sc.filter(j=>j.over).length,wait:sch.filter(j=>j.wait).length,load:load,cap:cap};
+}
+function lineLoad(sch,l){
+  const jobs=sch.filter(j=>j.line===l.id&&!j.wait);
+  const h=jobs.reduce((a,j)=>a+j.dur+j.setup,0);
+  return {h:h,cap:l.hours,util:l.hours?h/l.hours*100:0,n:jobs.length};
+}
+function fmtSlot(d,h){return d==null?'—':DAY_LABELS[d][0]+' '+String(Math.floor(h)).padStart(2,'0')+':'+(h%1>=0.5?'30':'00');}
+
+/* =========================================================================
+   5. 渲染调度
+   ========================================================================= */
+function render(){
+  document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('on',b.dataset.view===state.view));
+  document.querySelectorAll('#segVer button').forEach(b=>b.classList.toggle('on',b.dataset.v===state.ver));
+  document.getElementById('selCycle').value=state.cycle;
+  document.getElementById('selFac').value=state.fac;
+  const sch=buildSchedule(),k=apsKpi(sch);
+  document.getElementById('navConf').textContent=k.conf+k.wait;
+  document.getElementById('navAbn').textContent=KPI[state.ver].abn;
+  document.getElementById('ai').classList.toggle('closed',!state.aiOpen);
+  const v=document.getElementById('view');
+  v.innerHTML=({cockpit:renderCockpit,demand:renderDemand,sop:renderSop,aps:renderAps,exec:renderExec,cfg:renderCfg,ops:renderOps})[state.view](sch,k);
+  renderAI();
+}
+
+/* =========================================================================
+   6. 视图：驾驶舱
+   ========================================================================= */
+function aggWeek(){
+  const h=[],fb=[],fa=[];
+  for(let i=0;i<12;i++){let a=0,b=0,c=0;
+    skusOf().forEach(s=>{const se=skuSeries(s);a+=se.h[i];b+=se.fb[i];c+=se.fa[i];});
+    h.push(a);fb.push(b);fa.push(c);}
+  return {h:h,fb:fb,fa:fa};
+}
+function weekCapacity(){
+  const base=linesOf().reduce((a,l)=>a+l.hours*l.uph*0.9,0);
+  return [0,1,2,3,4,5,6,7,8,9,10,11].map(i=>(i===8?base*0.55:(i===9?base*0.7:base)));
+}
+function heatCell(v){return v>=100?'r':(v>=90?'o':(v>=75?'y':'g'));}
+function renderCockpit(sch,k){
+  const kp=KPI[state.ver];
+  const a=aggWeek(),cap=weekCapacity();
+  const null11=new Array(11).fill(null),null12=new Array(12).fill(null),anchor=a.h[11];
+  const gapW=cap.map((c,i)=>Math.max(0,a.fa[i]-c));
+  const maxGap=Math.max.apply(null,gapW);
+  const chart=lineChart({labels:LABELS,fmt:v=>f0(v/1000)+'k',split:12,h:270,
+    series:[
+      {name:'历史实际',color:'#94a3b8',w:2,values:a.h.concat(null12)},
+      {name:'统计基线',color:'#2f6bff',w:2,dash:true,values:null11.concat([anchor],a.fb)},
+      {name:'当前版本预测',color:'#6b5cf6',w:2.4,values:null11.concat([anchor],a.fa)},
+      {name:'可用产能',color:'#0ea672',w:1.6,dash:true,values:null12.concat(cap)}
+    ],
+    marks:[{i:14,t:'双12'},{i:20,t:'春节停机'}]});
+  const facList=[...new Set(LINES.map(l=>l.fac))];
+  const facAgg=facList.map(fc=>{
+    const ls=LINES.filter(l=>l.fac===fc);
+    let load=0,cap=0;ls.forEach(l=>{const ld=lineLoad(sch,l);load+=ld.h;cap+=ld.cap;});
+    return {fac:fc,name:fc==='DG'?'东莞一厂':'佛山二厂',util:cap?load/cap*100:0,load:load,cap:cap};
+  });
+  const allLoad=facAgg.reduce((a,x)=>a+x.load,0),allCap=facAgg.reduce((a,x)=>a+x.cap,0);
+  const allUtil=allCap?allLoad/allCap*100:0;
+  const barRow=(lb,util,load,cap)=>'<div class="hb '+(util>100?'hot':(util>90?'warn':'ok'))+'"><span class="lb"><span>'+lb+'</span></span>'+
+    '<div class="tr"><i style="width:'+Math.min(100,util).toFixed(0)+'%"></i></div><span class="vv"><span>'+f0(util)+'%</span></span></div>';
+  const heat='<div class="heat"><div></div>'+['本周','+1 周','+2 周','+3 周'].map(w=>'<div class="hd"><span>'+w+'</span></div>').join('')+
+    linesOf().map(l=>{
+      const base=lineLoad(sch,l).util;
+      return '<div class="rh"><span>'+l.n+'</span></div>'+[1,1.05,0.96,1.03].map(f=>{
+        const v=Math.min(199,base*f);
+        return '<div class="cell '+heatCell(v)+'"><span>'+f0(v)+'%</span></div>';
+      }).join('');
+    }).join('')+'</div>';
+  const l4=lineLoad(sch,LINE_MAP.L4);
+  const c4=sch.filter(j=>j.line==='L4'&&j.over).length;
+  const risks=[
+    {t:'1 月供需缺口 10,600 件，其中礼盒占 11,000 件',s:'春节备货峰值 · 需在产销协同上决策加班 / 外协',p:'高',go:'sop'},
+    {t:'L4 礼盒线本周负荷 '+f0(l4.util)+'%，'+(c4?c4+' 单排不下':'可排完'),s:'需求 '+f1(l4.h)+'h / 可用 '+l4.cap+'h',p:'高',go:'aps'},
+    {t:'坚果礼盒缺料 1,200 套内托，相关工单未开工',s:'采购预计 12/10 到货，影响周末交付',p:'高',go:'exec'},
+    {t:'3 个工单缺料待排，2 单有交期风险',s:'建议先确认缺料到货时间，再与客户核对顺延',p:'中',go:'aps'},
+    {t:'L6 冲调线本周仅 '+f0(lineLoad(sch,LINE_MAP.L6).util)+'% 负载，产能空闲',s:'可评估是否承接其他品类调拨（需先过换模与技能校验）',p:'中',go:'sop'}
+  ];
+  const tips=[
+    {t:'先解礼盒线：周日加班 8h 可吃掉 2,400 件缺口，成本约 9.6 万',go:'sop',act:'看处置建议'},
+    {t:'把 2 月余量提前到 1 月末生产，可避免部分外协',go:'sop',act:'看场景对比'},
+    {t:'缺料工单等 12/10 到货后自动重排，无需人工干预',go:'exec',act:'看在制工单'}
+  ];
+  return '<div class="page-h"><h1><span>驾驶舱</span></h1><p><span>面向管理层的结果总览：交付、产能、库存与风险；数据来源与模型状态在「平台运维」查看</span></p><span class="sp"></span>'+
+    '<span class="note"><span>当前需求版本：'+VER_NAME[state.ver]+' · 工厂：'+(state.fac==='all'?'全部':(state.fac==='DG'?'东莞一厂':'佛山二厂'))+'</span></span></div>'+
+    '<div class="kpis k6">'+
+      kpiCard('历史预测准确率',f1(100-kp.mape)+'%','近 12 周回测 · MAPE '+f1(kp.mape)+'%，越低越好','demand')+
+      kpiCard('计划达成率','91.8%','本周报工口径 · 目标 92%','exec')+
+      kpiCard('排程准时率',f1(k.otd)+'%','本周工单口径 · 目标 95%','aps')+
+      kpiCard('产能利用率',f0(k.util)+'%','已排 '+f1(k.load)+'h / 可用 '+f1(k.cap)+'h','aps')+
+      kpiCard('库存周转','18.6 天','目标 18 天 · 呆滞 8 个 SKU','sop')+
+      kpiCard('缺料风险','5 个','3 个工单已进待排队列','exec')+
+    '</div>'+
+    '<div class="g12">'+
+      '<div class="card c8"><div class="card-h"><h3><span>需求走势：近 12 周实际 + 未来 12 周预测</span></h3><span class="sub"><span>灰线为历史实际，蓝虚线为统计基线，紫线为调整后预测，绿虚线为产能上限</span></span></div>'+chart+
+        '<div class="legend"><span><i style="background:#94a3b8"></i><span>历史实际</span></span><span><i class="dash" style="border-color:#2f6bff"></i><span>统计基线</span></span><span><i style="background:#6b5cf6"></i><span>当前版本预测</span></span><span><i class="dash" style="border-color:#0ea672"></i><span>可用产能</span></span></div>'+
+        (maxGap>0?'<p class="note" style="margin:8px 0 0"><span>预测高于产能的周次即缺口周，最大周缺口 '+f0(maxGap)+' 件；1 月累计缺口 10,600 件，处置方案见「产销协同」。</span></p>':'<p class="note" style="margin:8px 0 0"><span>未来 12 周产能可覆盖需求。</span></p>')+
+      '</div>'+
+      '<div class="card c4"><div class="card-h"><h3><span>Top 风险</span></h3><span class="sub"><span>按影响排序，点击进入对应页面</span></span></div>'+
+        '<div class="list">'+risks.map(r=>'<div class="li" data-act="nav" data-view="'+r.go+'"><div><div class="t"><span>'+r.t+'</span></div><div class="s"><span>'+r.s+'</span></div></div><div class="r">'+riskPill(r.p)+'</div></div>').join('')+'</div>'+
+      '</div>'+
+      '<div class="card c7"><div class="card-h"><h3><span>产能负荷 · 厂级汇总</span></h3><span class="sub"><span>负荷率 = 需求工时 / 可用工时；产线明细见下方下钻</span></span></div>'+
+        '<div class="hbars">'+barRow('全厂',allUtil,allLoad,allCap)+facAgg.map(x=>barRow(x.name,x.util,x.load,x.cap)).join('')+'</div>'+
+        '<div class="note" style="margin:12px 0 6px"><span>产线下钻（本周）</span></div>'+heat+
+        '<p class="note" style="margin:10px 0 0"><span>'+(l4.util>100?'L4 礼盒线连续 4 周超载，是当前唯一瓶颈':'L4 礼盒线负荷最高，是当前瓶颈')+'；L6 冲调线长期低负载，可承接跨品类调拨（需评估换模成本）。</span></p>'+
+      '</div>'+
+      '<div class="card c5"><div class="card-h"><h3><span>AI 今日建议</span></h3><span class="sub"><span>面向决策动作，不涉及模型细节</span></span></div>'+
+        '<div class="list">'+tips.map(t=>'<div class="li" data-act="nav" data-view="'+t.go+'"><div><div class="t"><span>'+t.t+'</span></div></div><div class="r"><span class="why"><span>'+t.act+'</span></span></div></div>').join('')+'</div>'+
+      '</div>'+
+    '</div>';
+}
+function kpiCard(k,v,d,go){
+  return '<div class="kpi"><div class="k"><span>'+k+'</span><button class="why" data-act="nav" data-view="'+go+'"><span>为什么</span></button></div>'+
+    '<div class="v"><span>'+v+'</span></div><div class="d"><span>'+d+'</span></div></div>';
+}
+
+/* =========================================================================
+   7. 视图：需求预测
+   ========================================================================= */
+function renderDemand(sch,k){
+  const kp=KPI[state.ver];
+  const s=SKU_MAP[state.sku];
+  const ps=predictSeries(s);
+  const null11=new Array(11).fill(null),null12=new Array(12).fill(null),anchor=ps.h[11];
+  const series=[
+    {name:'历史实际',color:'#94a3b8',w:2,values:ps.h.concat(null12)},
+    {name:'统计基线',color:'#2f6bff',w:2,dash:true,values:null11.concat([anchor],ps.base)},
+    {name:'当前版本',color:'#6b5cf6',w:2.4,values:null11.concat([anchor],ps.cur)}
+  ];
+  const band=state.bandOn?{up:null12.concat(ps.cur.map(v=>Math.round(v*1.18))),lo:null12.concat(ps.cur.map(v=>Math.round(v*0.82))),color:'#6b5cf6'}:null;
+  const chart=lineChart({labels:LABELS,fmt:v=>f0(v),split:12,h:260,series:series,band:band,
+    marks:[{i:14,t:'双12'},{i:18,t:'元旦'}]});
+  const abn=skusOf().filter(x=>x.risk!=='低').slice(0,6);
+  const se=skuSeries(s);
+  const wfItems=[
+    {n:'统计基线',v:s.b,type:'total'},
+    {n:'季节',v:Math.round(s.b*0.06)},
+    {n:'促销',v:Math.round(s.b*0.09)},
+    {n:'铺货',v:Math.round(s.b*0.03)},
+    {n:'竞品',v:-Math.round(s.b*0.04)},
+    {n:'人工事件',v:val(s)-s.b,type:'adj'},
+    {n:'当前预测',v:val(s),type:'total'}
+  ];
+  const draft=state.draft;
+  return '<div class="page-h"><h1><span>需求预测</span></h1><p><span>统计基线自动产出、只读；业务以事件形式告诉 AI，AI 出调整建议，人审核后采纳；预测值直接作为排产输入</span></p><span class="sp"></span>'+
+    '<span class="note"><span>切换顶部「需求版本」可对比基线与调整后的差异</span></span></div>'+
+    '<div class="kpis k4">'+
+      kpiCard('历史预测 MAPE',f1(kp.mape)+'%','近 12 周回测 · '+kp.mapeD,'ops')+
+      kpiCard('整体偏差',f1(kp.bias)+'%','负值＝预测低于实际','ops')+
+      kpiCard('异常条目',kp.abn+' 条','数据质量 / 促销 / 铺货 / 断货 / 新品','demand')+
+      kpiCard('促销增量',f0(kp.promo)+' 件','仅人工调整版含促销','demand')+
+    '</div>'+
+    '<div class="g12">'+
+      '<div class="card c8"><div class="card-h"><h3><span>需求曲线 · '+s.id+' '+s.name+'</span></h3>'+
+        '<span class="sub"><span>12 周历史实际 + 12 周预测；基线与调整叠加对比，阴影为模型置信区间，可开关</span></span>'+
+        '<div class="act"><button class="btn sm" data-act="bandToggle"><span>区间：'+(state.bandOn?'开':'关')+'</span></button><select data-act="skuSel" style="border:1px solid var(--line);border-radius:7px;padding:4px 8px;font-size:12px">'+
+          skusOf().map(x=>'<option value="'+x.id+'"'+(x.id===state.sku?' selected':'')+'>'+x.id+' '+x.name+'</option>').join('')+'</select></div></div>'+
+        chart+'<div class="legend"><span><i style="background:#94a3b8"></i><span>历史实际</span></span><span><i class="dash" style="border-color:#2f6bff"></i><span>统计基线（只读）</span></span><span><i style="background:#6b5cf6"></i><span>当前版本（人工调整叠加）</span></span></div>'+
+      '</div>'+
+      '<div class="card c4"><div class="card-h"><h3><span>异常 Top 6</span></h3><span class="sub"><span>点击切换 SKU</span></span></div>'+
+        '<div class="list">'+abn.map(x=>'<div class="li" data-act="pickSku" data-id="'+x.id+'"><div><div class="t"><span>'+x.id+' '+x.name+'</span></div><div class="s"><span>'+x.why+' · '+x.owner+'</span></div></div><div class="r">'+riskPill(x.risk)+'</div></div>').join('')+'</div>'+
+        '<p class="note" style="margin:10px 0 0"><span>异常不自动改数：数据质量类可批量重跑，业务类需人工补录或确认。</span></p>'+
+      '</div>'+
+      '<div class="card c7"><div class="card-h"><h3><span>需求事件 · 告诉 AI 未来会发生什么</span></h3><span class="sub"><span>不直接改数字：描述已知事件，AI 生成调整建议，人审核后采纳；基线始终只读</span></span></div>'+
+        (state.ver==='base'?'<div class="banner ro"><span>当前是<b>统计基线</b>版本，预测由模型自动产出。切到「人工调整」可提交业务事件。</span></div>':'<div class="banner ed"><span>业务已知、模型不知道的信息（促销、新品铺货、缺货、大单）用一句话描述，AI 据此推算各周调整量并给出理由。</span></div>')+
+        '<textarea class="rs" id="modReason" rows="3" style="width:100%;resize:vertical" placeholder="例如：双12 直播加档，预计第 2 周起增量；新品下周铺货 3 家渠道；某原料缺货预计延迟一周">'+state.modReason+'</textarea>'+
+        '<div class="mbar"><button class="btn pri" data-act="aiDraft"'+(state.ver==='base'?' disabled':'')+'><span>让 AI 生成调整建议</span></button>'+
+        (draft?'<button class="btn" data-act="draftReject"><span>驳回建议</span></button>':'')+'</div>'+
+        (draft?('<div class="tbl-wrap" style="margin-top:10px"><table class="tbl"><thead><tr><th>周期</th><th class="num">统计基线</th><th class="num">AI 建议</th><th class="num">差值</th><th class="num">幅度</th><th>判定</th></tr></thead><tbody>'+
+          [0,1,2,3].map(i=>{const b=se.fa[i],c=draft.weeks[i],d=c-b,pct=b?d/b*100:0,over=Math.abs(pct)>50;
+            return '<tr><td><div class="two"><span>第 '+(i+1)+' 周</span><span class="s">'+LABELS[12+i]+'</span></div></td><td class="num"><span>'+f0(b)+'</span></td><td class="num"><span>'+f0(c)+'</span></td><td class="num"><span>'+(d===0?'—':(d>0?'+':'')+f0(d))+'</span></td><td class="num"><span>'+(pct>0?'+':'')+f1(pct)+'%</span></td><td>'+(over?'<span class="pill r">超阈值</span>':'<span class="pill g">阈值内</span>')+'</td></tr>';}).join('')+
+          '</tbody></table></div>'+
+          '<div class="banner info" style="margin-top:10px"><span>AI 依据事件「'+draft.reason+'」推算；理由与依据可在右侧解释区查看。采纳后写入人工事件层，可随时剥离。</span></div>'+
+          '<div class="mbar"><button class="btn pri" data-act="draftAdopt"><span>采纳建议并提交</span></button></div>'):'')+
+        (state.logs[s.id]&&state.logs[s.id].length?'<div style="margin-top:10px">'+state.logs[s.id].map(l=>'<p class="note" style="margin:2px 0"><span>'+l+'</span></p>').join('')+'</div>':'')+
+      '</div>'+
+      '<div class="card c5"><div class="card-h"><h3><span>因子贡献与预测解释</span></h3><span class="sub"><span>这个预测数字是怎么来的</span></span></div>'+
+        factorBars(wfItems)+
+        '<div class="list" style="margin-top:12px">'+[
+          ['统计基线','12 周历史回测自动产出，本批选中 '+s.model+'，历史 MAPE '+f1(kp.mape)+'%'],
+          ['因子叠加','季节、促销、铺货、竞品分流按贡献加减，见上方条形'],
+          ['人工事件','模型不知道的未来信息以事件层叠加，带原因与负责人，可剥离'],
+          ['择优校验','FVA 对比基线与调整后：调整必须证明自己优于基线']
+        ].map(x=>'<div class="li" style="cursor:default"><div><div class="t"><span>'+x[0]+'</span></div><div class="s"><span>'+x[1]+'</span></div></div></div>').join('')+'</div>'+
+        '<p class="note" style="margin:8px 0 0"><span>候选模型赛马、超时降级等明细在「平台运维 → 模型选优」查看，本页不展开。</span></p>'+
+      '</div>'+
+    '</div>';
+}
+function modRows(s){
+  const se=skuSeries(s);
+  const base=se.fa;
+  const mods=state.mods[s.id]||{};
+  return [0,1,2,3].map(i=>{
+    const cur=(mods[i]!==undefined)?mods[i]:base[i];
+    const d=cur-base[i];
+    const pct=base[i]?d/base[i]*100:0;
+    const over=Math.abs(pct)>50;
+    return '<tr><td><div class="two"><span>第 '+(i+1)+' 周</span><span class="s">'+LABELS[12+i]+'</span></div></td>'+
+      '<td class="num"><span>'+f0(base[i])+'</span></td>'+
+      '<td class="num"><input class="editIn'+(mods[i]!==undefined?' chg':'')+'" data-act="modIn" data-i="'+i+'" value="'+cur+'"'+(state.ver==='base'?' disabled':'')+'/></td>'+
+      '<td class="num"><span>'+(d===0?'—':(d>0?'+':'')+f0(d))+'</span></td>'+
+      '<td class="num"><span>'+(d===0?'—':(pct>0?'+':'')+f1(pct)+'%')+'</span></td>'+
+      '<td>'+(mods[i]!==undefined?'<span class="pill w">本次已改</span>':'<span class="pill n">沿用上版</span>')+(over?' <span class="pill r">超阈值</span>':'')+'</td></tr>';
+  }).join('');
+}
+
+/* =========================================================================
+   8. 视图：产销协同（S&OP）
+   ========================================================================= */
+function renderSop(sch,k){
+  const jan=SOP_MONTHS[1];
+  const bottleneck=linesOf().map(l=>{
+    const cat=SOP_CAT.filter(c=>c.cat===l.cat)[0];
+    const needH=cat?cat.dem/l.uph:0;
+    const capH=cat?cat.cap/l.uph:0;
+    return {l:l,need:needH,cap:capH,util:capH?needH/capH*100:0,dem:cat?cat.dem:0,capQty:cat?cat.cap:0};
+  }).sort((a,b)=>b.util-a.util);
+  const top=bottleneck[0];
+  const sc=SOP_SCENES.filter(x=>x.id===state.scene)[0];
+  return '<div class="page-h"><h1><span>产销协同（S&amp;OP）</span></h1><p><span>无约束需求 vs 有限产能供应：缺口有多大、瓶颈在哪、选哪个方案平衡</span></p><span class="sp"></span>'+
+    '<span class="note"><span>月度口径 · 2026-12 ~ 2027-02 · 工厂：'+(state.fac==='all'?'全部':(state.fac==='DG'?'东莞一厂':'佛山二厂'))+'</span></span></div>'+
+    '<div class="kpis k4">'+
+      kpiCard('1 月供需缺口','-10,600 件','需求 92,600 / 产能 82,000','sop')+
+      kpiCard('瓶颈产线',top.l.n,f0(top.util)+'% 负荷 · '+top.l.cat+'类','aps')+
+      kpiCard('推荐方案成本',sc.cost,sc.n.slice(0,6)+' · 缺口 '+sc.gap,'sop')+
+      kpiCard('预计准时交付',sc.otd,'当前方案口径 · 目标 95%','sop')+
+    '</div>'+
+    '<div class="g12">'+
+      '<div class="card c6"><div class="card-h"><h3><span>月度供需平衡</span></h3><span class="sub"><span>需求＝预测（无约束），产能＝产线日历折算的有限供应</span></span></div>'+
+        '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>月份</th><th class="num">需求</th><th class="num">可用产能</th><th class="num">余缺</th><th>说明</th></tr></thead><tbody>'+
+        SOP_MONTHS.map(m=>'<tr><td><span>'+m.m+'</span></td><td class="num"><span>'+f0(m.dem)+'</span></td><td class="num"><span>'+f0(m.cap)+'</span></td>'+
+          '<td class="num">'+(m.gap<0?'<span class="pill r">'+f0(m.gap)+'</span>':'<span class="pill g">+'+f0(m.gap)+'</span>')+'</td><td><span>'+m.note+'</span></td></tr>').join('')+
+        '</tbody></table></div>'+
+        '<p class="note" style="margin:10px 0 0"><span>缺口不等于不能交付：可通过加班、外协、提前备货、调整交期四种方式消化，方案见下方场景对比。</span></p>'+
+      '</div>'+
+      '<div class="card c6"><div class="card-h"><h3><span>1 月分品类缺口</span></h3><span class="sub"><span>缺口集中在礼盒</span></span></div>'+
+        '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>品类</th><th class="num">需求</th><th class="num">产能</th><th class="num">余缺</th><th>建议动作</th></tr></thead><tbody>'+
+        SOP_CAT.map(c=>'<tr><td>'+catPill(c.cat)+'</td><td class="num"><span>'+f0(c.dem)+'</span></td><td class="num"><span>'+f0(c.cap)+'</span></td>'+
+          '<td class="num">'+(c.gap<0?'<span class="pill r">'+f0(c.gap)+'</span>':'<span class="pill g">+'+f0(c.gap)+'</span>')+'</td><td><span>'+c.act+'</span></td></tr>').join('')+
+        '</tbody></table></div>'+
+      '</div>'+
+      '<div class="card c12"><div class="card-h"><h3><span>场景对比</span></h3><span class="sub"><span>同一份需求，三种产能策略；选定后作为排产输入</span></span></div>'+
+        '<div class="scn">'+SOP_SCENES.map(x=>'<div class="sc'+(x.id===state.scene?' rec':'')+'"><div class="h"><b><span>'+x.n+'</span></b>'+(x.rec?'<span class="pill b">AI 推荐</span>':'')+'</div>'+
+          '<p class="note" style="margin:0 0 9px"><span>'+x.desc+'</span></p>'+
+          '<div class="kv2"><span>1 月缺口</span><b><span>'+x.gap+'</span></b><span>成本增量</span><b><span>'+x.cost+'</span></b><span>准时交付率</span><b><span>'+x.otd+'</span></b><span>库存周转</span><b><span>'+x.inv+'</span></b><span>执行风险</span><b><span>'+x.risk+'</span></b></div>'+
+          '<div class="mbar"><button class="btn'+(x.id===state.scene?' pri':'')+'" data-act="sceneSet" data-id="'+x.id+'"><span>'+(x.id===state.scene?'已选为推荐':'设为推荐')+'</span></button></div></div>').join('')+'</div>'+
+      '</div>'+
+      '<div class="card c6"><div class="card-h"><h3><span>粗能力负荷（RCCP）· 1 月</span></h3><span class="sub"><span>需求 vs 可用产能（件），与缺口表同口径</span></span></div>'+
+        '<div class="hbars">'+bottleneck.map(b=>'<div class="hb '+(b.util>100?'hot':(b.util>90?'warn':'ok'))+'"><span class="lb"><span>'+b.l.n+'</span></span>'+
+          '<div class="tr"><i style="width:'+Math.min(100,b.util).toFixed(0)+'%"></i></div><span class="vv"><span>'+f0(b.util)+'%</span></span></div>').join('')+'</div>'+
+        '<p class="note" style="margin:10px 0 0"><span>礼盒线 1 月需求 23,400 件、可用产能 12,400 件，负荷 189%，是绝对瓶颈；其余产线在 93%–110% 之间，小幅加班即可平衡。礼盒单项缺口 11,000 件，已超过全厂净缺口 10,600 件。</span></p>'+
+      '</div>'+
+      '<div class="card c6"><div class="card-h"><h3><span>AI 处置建议</span></h3><span class="sub"><span>每条带成本与收益，采纳后写入方案</span></span></div>'+
+        '<div class="list">'+state.advice.map(a=>'<div class="li" style="cursor:default"><div><div class="t"><span>'+a.t+'</span></div><div class="s"><span>'+a.d+' · 收益 '+a.gain+'</span></div></div>'+
+          '<div class="r">'+(a.st==='已采纳'?'<span class="pill g">已采纳</span>':'<button class="btn sm pri" data-act="adopt" data-id="'+a.id+'"><span>采纳</span></button>')+'</div></div>').join('')+'</div>'+
+        '<p class="note" style="margin:10px 0 0"><span>四条全部采纳可清零 1 月缺口，但成本增量约 71 万；建议先采纳前两条（性价比最高）。</span></p>'+
+      '</div>'+
+    '</div>';
+}
+
+/* =========================================================================
+   9. 视图：智能排产（APS）
+   ========================================================================= */
+function gantt(sch){
+  const mode=state.gtMode;
+  const slotH=mode==='hour'?1:8,slotW=mode==='hour'?6:36;
+  const perDay=24/slotH,dayW=perDay*slotW,pxh=slotW/slotH;
+  let h='<div class="gt"><div class="gt-in"><div class="gt-hd"><div class="lab"><span>产线 / 负荷</span></div>';
+  DAY_LABELS.forEach((d,i)=>{h+='<div class="gt-day'+(i===6?' off':'')+'" style="width:'+dayW+'px"><b><span>'+d[0]+'</span></b><span>'+d[1]+(i===6?' 停机':'')+'</span></div>';});
+  h+='</div>';
+  linesOf().forEach(l=>{
+    const ld=lineLoad(sch,l);
+    h+='<div class="gt-row"><div class="lab"><b><span>'+l.n+'</span></b><span class="s"><span>负荷 '+f0(ld.util)+'% · '+ld.n+' 单</span></span></div>'+
+       '<div class="gt-track" style="width:'+(7*dayW)+'px">';
+    for(let d=0;d<7;d++){
+      h+='<div class="gt-cell'+(l.days.indexOf(d)<0?' off':'')+'" style="left:'+(d*dayW)+'px;width:'+dayW+'px;background-image:repeating-linear-gradient(90deg,transparent 0 '+(slotW-1)+'px,var(--line2) '+(slotW-1)+'px '+slotW+'px)"></div>';
+    }
+    sch.filter(j=>j.line===l.id&&!j.wait).forEach(j=>{
+      const s=SKU_MAP[j.sku];
+      const left=(j.d0*24+j.h0)*pxh,w=Math.max(12,j.dur*pxh),sw=j.setup*pxh;
+      if(sw>2)h+='<div class="setup" style="left:'+(left-sw)+'px;width:'+sw+'px" title="换线 '+l.setup+' 分钟"></div>';
+      h+='<div class="job'+(j.over?' conf':'')+(j.fz?' fz':'')+(state.selJob===j.id?' sel':'')+'" data-act="job" data-id="'+j.id+'" title="'+j.id+' · '+s.name+' · '+f0(j.qty)+' 件 · '+f1(j.dur)+'h" style="left:'+left+'px;width:'+w+'px;background:'+(j.over?'':CAT_COLOR[s.cat])+'">'+
+        '<b><span>'+s.name.slice(0,7)+'</span></b><span class="s"><span>'+f0(j.qty)+' 件 · '+f1(j.dur)+'h</span></span></div>';
+    });
+    h+='</div></div>';
+  });
+  h+='</div></div>';
+  return h;
+}
+function consChip(k,n,d){
+  const on=state.cons[k];
+  return '<span class="chip tg'+(on?' on':'')+'" data-act="consToggle" data-k="'+k+'" title="'+d+'"><span>'+(on?'✓ ':'')+n+'</span></span>';
+}
+function renderAps(sch,k){
+  const conf=sch.filter(j=>j.over);
+  const late=sch.filter(j=>j.late&&!j.over);
+  const waits=sch.filter(j=>j.wait);
+  const sel=sch.filter(j=>j.id===state.selJob)[0];
+  const issues=[];
+  conf.forEach(j=>issues.push({t:j.id+' '+SKU_MAP[j.sku].name+' 排不下',s:'L4 需求工时超过可用产能，需加班 / 外协 / 调交期',p:'高',id:j.id}));
+  waits.forEach(j=>issues.push({t:j.id+' '+SKU_MAP[j.sku].name+' 缺料待排',s:'齐套约束已开启，缺料工单不进排程',p:'高',id:j.id}));
+  late.forEach(j=>issues.push({t:j.id+' 交期风险',s:'完工 '+fmtSlot(j.d1,j.h1)+' 晚于交期 '+DAY_LABELS[j.due][0],p:'中',id:j.id}));
+  if(state.cons.ot===false&&conf.length)issues.push({t:'L4 周日未排产',s:'开启「允许加班」可多出 8h 产能',p:'中',id:''});
+  const lines=linesOf();
+  const sim=state.sim;
+  const simSku=SKU_MAP[sim.sku],simLine=LINE_MAP[simSku.line];
+  return '<div class="page-h"><h1><span>智能排产（APS）</span></h1><p><span>有限产能排程：设备、日历、换线、齐套、冻结期一起算；多套策略方案并排对比，负责人选定后下发</span></p><span class="sp"></span>'+
+    '<span class="note"><span>周期 12/08–12/14 · 单班 8h · 周日停机</span></span></div>'+
+    '<div class="kpis k6">'+
+      kpiCard('准时交付率',f1(k.otd)+'%',k.late+' 单有交期风险','aps')+
+      kpiCard('产能利用率',f0(k.util)+'%','已排 '+f1(k.load)+'h / 可用 '+f1(k.cap)+'h','aps')+
+      kpiCard('排不下',k.conf+' 单','超出可用产能','aps')+
+      kpiCard('缺料待排',k.wait+' 单','齐套约束生效','exec')+
+      kpiCard('换线总时长',f1(k.setup)+'h','平均 '+f0(k.setup*60/Math.max(1,k.sc))+' 分钟/单','cfg')+
+      kpiCard('工单总数',k.n+' 单','本周排程','aps')+
+    '</div>'+
+    '<div class="card c12" style="margin-bottom:12px"><div class="card-h"><h3><span>排产方案对比</span></h3><span class="sub"><span>同一批订单、不同策略；负责人选定一套下发，突发后可快速生成备选 what-if</span></span>'+
+      '<div class="act"><button class="btn sm" data-act="apsAlt"><span>生成备选方案（what-if）</span></button></div></div>'+
+      '<div class="grid3" style="grid-template-columns:repeat(3,minmax(0,1fr))">'+APS_PLANS.map(p=>'<div class="sc'+(p.id===state.apsPlan?' rec':'')+'"><div class="h"><b><span>'+p.n+'</span></b>'+(p.rec?'<span class="pill b">AI 推荐</span>':'')+'</div>'+
+        '<p class="note" style="margin:0 0 9px"><span>'+p.desc+'</span></p>'+
+        '<div class="kv2"><span>准时交付</span><b><span>'+p.otd+'</span></b><span>利用率</span><b><span>'+p.util+'</span></b><span>换线</span><b><span>'+p.setup+'</span></b><span>延期单</span><b><span>'+p.late+'</span></b><span>在制品</span><b><span>'+p.wip+'</span></b><span>成本</span><b><span>'+p.cost+'</span></b></div>'+
+        '<p class="note" style="margin:8px 0"><span>'+p.risk+'</span></p>'+
+        '<div class="mbar"><button class="btn'+(p.id===state.apsPlan?' pri':'')+'" data-act="apsPlan" data-id="'+p.id+'"><span>'+(p.id===state.apsPlan?'已选用':'采用此方案')+'</span></button></div></div>').join('')+'</div>'+
+      (state.apsAlt?'<div class="banner info" style="margin-top:12px"><span>已基于当前扰动（急单 1 单、缺料 3 单）生成备选方案：在方案 C 基础上挂起缺料工单、急单插入 L3 余量时段，OTD 预计 92.1%，受影响 2 单；可在上方对比后选用。</span></div>':'')+
+    '</div>'+
+    '<div class="card c12" style="margin-bottom:12px"><div class="card-h"><h3><span>约束与重排</span></h3><span class="sub"><span>改约束即时重算，基线需求不变</span></span>'+
+      '<div class="act">'+consChip('ot','允许加班','周日与班后时间可排产')+consChip('seq','换线优化','同 SKU 相邻，减少换线次数')+consChip('kit','物料齐套','缺料工单不排入，进待排队列')+consChip('freeze','冻结期 2 天','已开工工单不参与重排')+
+      '<span class="seg"><button data-act="gtMode" data-v="shift" class="'+(state.gtMode==='shift'?'on':'')+'"><span>班次视图</span></button><button data-act="gtMode" data-v="hour" class="'+(state.gtMode==='hour'?'on':'')+'"><span>小时视图</span></button></span>'+
+      '<button class="btn pri" data-act="rerun"><span>一键重排</span></button><button class="btn" data-act="resetPlan"><span>重置演示数据</span></button></div></div>'+
+      gantt(sch)+
+      '<div class="gt-legend">'+Object.keys(CAT_COLOR).map(c=>'<span><i style="background:'+CAT_COLOR[c]+'"></i><span>'+c+'</span></span>').join('')+
+        '<span><i style="background:repeating-linear-gradient(45deg,#e5484d 0 4px,#cf3a3f 4px 8px)"></i><span>排不下</span></span>'+
+        '<span><i style="background:repeating-linear-gradient(45deg,#cbd5e1 0 4px,#e2e8f0 4px 8px)"></i><span>换线</span></span>'+
+        '<span><i style="background:#fdf7ec;border:1px solid var(--line)"></i><span>停机日</span></span>'+
+        '<span><i style="background:#fff;border:2px solid #cbd5e1"></i><span>冻结期内</span></span></div>'+
+      '<p class="note" style="margin:8px 0 0"><span>点击色块查看工单详情并做人工微调；横向滚动可看整周，小时视图可放大到分钟级排程。人工微调会留痕并触发下游齐套与交期重算。</span></p>'+
+    '</div>'+
+    '<div class="g12">'+
+      '<div class="card c5"><div class="card-h"><h3><span>冲突与风险</span></h3><span class="sub"><span>'+issues.length+' 项</span></span></div>'+
+        (issues.length?'<div class="list">'+issues.map(i=>'<div class="li" data-act="job" data-id="'+i.id+'"><div><div class="t"><span>'+i.t+'</span></div><div class="s"><span>'+i.s+'</span></div></div><div class="r">'+riskPill(i.p)+'</div></div>').join('')+'</div>':'<p class="note"><span>当前约束下无冲突。</span></p>')+
+        '<p class="note" style="margin:10px 0 0"><span>处置方式：加班（+8h/周日）、外协（仅包装工序）、调整交期、提前备货。四种方式的成本与风险在「产销协同」里对比。</span></p>'+
+      '</div>'+
+      '<div class="card c7"><div class="card-h"><h3><span>工单详情与微调</span></h3><span class="sub"><span>'+(sel?sel.id:'未选中工单')+'</span></span></div>'+
+        (sel?jobDetail(sel,sch):'<p class="note"><span>在上方甘特图里点击任一色块查看详情。计划员可改产线或开工日，系统会重新校验产能、齐套与交期。</span></p>')+
+      '</div>'+
+      '<div class="card c12"><div class="card-h"><h3><span>插单模拟</span></h3><span class="sub"><span>先算影响，再决定要不要接</span></span></div>'+
+        '<div class="exl"><div class="exr"><span class="lb">商品</span>'+
+          '<select data-act="simSku" style="border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px">'+SKUS.map(x=>'<option value="'+x.id+'"'+(x.id===sim.sku?' selected':'')+'>'+x.id+' '+x.name+'（'+x.cat+'）</option>').join('')+'</select>'+
+          '<span class="lb" style="margin-left:10px">数量</span><input class="editIn" style="width:110px;text-align:left" data-act="simQty" value="'+sim.qty+'"/>'+
+          '<span class="lb" style="margin-left:10px">交期</span><select data-act="simDue" style="border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px">'+DAY_LABELS.map((d,i)=>'<option value="'+i+'"'+(i===sim.due?' selected':'')+'>'+d[0]+' '+d[1]+'</option>').join('')+'</select>'+
+          '<button class="btn pri" data-act="simRun"><span>模拟影响</span></button>'+
+          (sim.res?'<button class="btn" data-act="simAdd"><span>加入排程</span></button>':'')+'</div>'+
+          (sim.res?simResult(sim.res):'<p class="note" style="margin:0"><span>模拟不会改动现有排程；确认「加入排程」后才会写入并触发重排。</span></p>')+
+        '</div>'+
+      '</div>'+
+    '</div>';
+}
+function jobDetail(j,sch){
+  const s=SKU_MAP[j.sku],l=LINE_MAP[j.line];
+  const ld=lineLoad(sch,l);
+  const same=linesOf().filter(x=>x.cat===s.cat);
+  return '<div class="grid2"><dl class="kv">'+
+    '<dt>商品</dt><dd><span>'+s.id+' '+s.name+'</span></dd>'+
+    '<dt>数量</dt><dd><span>'+f0(j.qty)+' 件</span></dd>'+
+    '<dt>工时</dt><dd><span>'+f1(j.dur)+'h + 换线 '+f0(j.setup*60)+' 分钟</span></dd>'+
+    '<dt>产线</dt><dd><span>'+l.n+'（负荷 '+f0(ld.util)+'%）</span></dd>'+
+    '</dl><dl class="kv">'+
+    '<dt>开工</dt><dd><span>'+fmtSlot(j.d0,j.h0)+'</span></dd>'+
+    '<dt>完工</dt><dd><span>'+(j.over?'超出本周':fmtSlot(j.d1,j.h1))+'</span></dd>'+
+    '<dt>交期</dt><dd><span>'+DAY_LABELS[j.due][0]+' '+DAY_LABELS[j.due][1]+'</span></dd>'+
+    '<dt>齐套</dt><dd><span>'+j.kit+'</span></dd>'+
+    '</dl></div>'+
+    '<div class="mbar"><span class="note"><span>人工微调：</span></span>'+
+      '<select data-act="jobLine" style="border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px">'+same.map(x=>'<option value="'+x.id+'"'+(x.id===j.line?' selected':'')+'>'+x.n+'</option>').join('')+'</select>'+
+      '<select data-act="jobDue" style="border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px">'+DAY_LABELS.map((d,i)=>'<option value="'+i+'"'+(i===j.due?' selected':'')+'>交期 '+d[0]+'</option>').join('')+'</select>'+
+      '<button class="btn pri" data-act="jobMove"><span>应用微调</span></button>'+
+      (j.late?'<span class="pill r">交期风险</span>':'')+(j.fz?'<span class="pill n">冻结期内</span>':'')+(j.off?'<span class="pill w">占用加班</span>':'')+'</div>'+
+    '<p class="note" style="margin:8px 0 0"><span>微调会写入审计日志，并触发齐套与交期重算；冻结期内的工单不允许移动。</span></p>';
+}
+function simResult(r){
+  return '<div class="banner '+(r.over>0?'ed':'info')+'"><span>'+r.msg+'</span></div>'+
+    '<div class="grid3">'+
+      '<div class="kpi"><div class="k"><span>需占用工时</span></div><div class="v"><span>'+f1(r.need)+'h</span></div><div class="d"><span>'+r.line+' · 有效 UPH '+r.uph+'</span></div></div>'+
+      '<div class="kpi"><div class="k"><span>本周剩余产能</span></div><div class="v"><span>'+f1(r.free)+'h</span></div><div class="d"><span>'+(r.free>=r.need?'可直接排入':'缺口 '+f1(r.over)+'h')+'</span></div></div>'+
+      '<div class="kpi"><div class="k"><span>受影响工单</span></div><div class="v"><span>'+r.affect+' 单</span></div><div class="d"><span>'+(r.affect?'需顺延或加班':'无影响')+'</span></div></div>'+
+    '</div>'+
+    '<p class="note" style="margin:8px 0 0"><span>建议：'+r.advice+'</span></p>';
+}
+
+/* =========================================================================
+   10. 视图：执行闭环
+   ========================================================================= */
+function renderExec(sch,k){
+  const ach=EXEC_LINES.reduce((a,x)=>a+x.act,0)/EXEC_LINES.reduce((a,x)=>a+x.plan,0)*100;
+  const devH=EXEC_LINES.reduce((a,x)=>a+x.dev,0);
+  const causeMax=Math.max.apply(null,EXEC_CAUSE.map(c=>c.h));
+  return '<div class="page-h"><h1><span>执行闭环</span></h1><p><span>MES 报工回传 → 偏差归因 → 修正约束与因子 → 下一批重跑，形成数据飞轮</span></p><span class="sp"></span>'+
+    '<span class="note"><span>数据截至 12-07 10:30 · 报工延迟 ≤ 15 分钟</span></span></div>'+
+    '<div class="kpis k4">'+
+      kpiCard('计划达成率',f1(ach)+'%','上周 90.2% · 目标 92%','exec')+
+      kpiCard('准时完工率','89.4%','8 单中 7 单准时','exec')+
+      kpiCard('偏差工时',f1(devH)+'h','合计落后计划','exec')+
+      kpiCard('在制工单','6 单','2 单未开工（缺料）','aps')+
+    '</div>'+
+    '<div class="g12">'+
+      '<div class="card c6"><div class="card-h"><h3><span>产线达成率</span></h3><span class="sub"><span>实际工时 / 计划工时</span></span></div>'+
+        '<div class="hbars">'+EXEC_LINES.map(x=>'<div class="hb '+(x.ach<85?'hot':(x.ach<92?'warn':'ok'))+'"><span class="lb"><span>'+LINE_MAP[x.id].n+'</span></span>'+
+          '<div class="tr"><i style="width:'+x.ach.toFixed(0)+'%"></i></div><span class="vv"><span>'+f1(x.ach)+'%</span></span></div>').join('')+'</div>'+
+        '<div class="tbl-wrap" style="margin-top:10px"><table class="tbl"><thead><tr><th>产线</th><th class="num">计划</th><th class="num">实际</th><th class="num">偏差</th><th>状态</th></tr></thead><tbody>'+
+        EXEC_LINES.map(x=>'<tr><td><span>'+LINE_MAP[x.id].n+'</span></td><td class="num"><span>'+f1(x.plan)+'h</span></td><td class="num"><span>'+f1(x.act)+'h</span></td><td class="num"><span>'+f1(x.dev)+'h</span></td><td>'+(x.st==='正常'?'<span class="pill g">正常</span>':'<span class="pill r">'+x.st+'</span>')+'</td></tr>').join('')+
+        '</tbody></table></div>'+
+      '</div>'+
+      '<div class="card c6"><div class="card-h"><h3><span>偏差归因</span></h3><span class="sub"><span>按损失工时排序，结论回流到约束与因子</span></span></div>'+
+        '<div class="hbars">'+EXEC_CAUSE.map(c=>'<div class="hb '+(c.h>12?'hot':(c.h>6?'warn':'ok'))+'"><span class="lb"><span>'+c.n+'</span></span>'+
+          '<div class="tr"><i style="width:'+(c.h/causeMax*100).toFixed(0)+'%"></i></div><span class="vv"><span>'+f1(c.h)+'h</span></span></div>').join('')+'</div>'+
+        '<div class="list" style="margin-top:12px">'+EXEC_CAUSE.map(c=>'<div class="li" style="cursor:default"><div><div class="t"><span>'+c.n+'</span></div><div class="s"><span>'+c.d+'</span></div></div><div class="r"><span class="pill n"><span>'+f1(c.h)+'h</span></span></div></div>').join('')+'</div>'+
+      '</div>'+
+      '<div class="card c12"><div class="card-h"><h3><span>在制工单</span></h3><span class="sub"><span>计划与实际对照，未开工单会阻断下游</span></span>'+
+        '<div class="act"><button class="btn pri" data-act="replan"><span>滚动重排（未来 3 天）</span></button></div></div>'+
+        '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>工单</th><th>商品</th><th>产线</th><th class="num">计划工时</th><th class="num">实际工时</th><th class="num">偏差</th><th>状态</th><th>说明</th></tr></thead><tbody>'+
+        EXEC_ORDERS.map(o=>'<tr><td><span class="id">'+o.id+'</span></td><td><span>'+o.sku+' '+SKU_MAP[o.sku].name+'</span></td><td><span>'+LINE_MAP[o.line].n+'</span></td>'+
+          '<td class="num"><span>'+o.plan+'</span></td><td class="num"><span>'+o.act+'</span></td><td class="num"><span>'+o.dev+'</span></td>'+
+          '<td>'+(o.st==='已完工'?'<span class="pill g">已完工</span>':(o.st==='进行中'?'<span class="pill b">进行中</span>':'<span class="pill r">'+o.st+'</span>'))+'</td><td><span>'+o.note+'</span></td></tr>').join('')+
+        '</tbody></table></div>'+
+        '<p class="note" style="margin:10px 0 0"><span>滚动重排只移动未冻结工单，避免计划抖动；重排结果会同步到车间看板与 MES。</span></p>'+
+      '</div>'+
+      '<div class="card c12"><div class="card-h"><h3><span>反馈闭环怎么转</span></h3><span class="sub"><span>执行数据不是只做报表，而是回头改计划规则</span></span></div>'+
+        '<div class="grid3">'+
+          '<div class="li" style="cursor:default;flex-direction:column;align-items:flex-start"><div class="t"><span>① MES 报工回传</span></div><div class="s"><span>工单开工/完工、报废、停机原因，按小时回传；报工延迟会标记数据时效。</span></div></div>'+
+          '<div class="li" style="cursor:default;flex-direction:column;align-items:flex-start"><div class="t"><span>② 偏差归因</span></div><div class="s"><span>把损失工时归到设备、缺料、换线、人员、质量五类，并定位到具体工单与产线。</span></div></div>'+
+          '<div class="li" style="cursor:default;flex-direction:column;align-items:flex-start"><div class="t"><span>③ 修正规则与因子</span></div><div class="s"><span>换线超时 → 改工艺标准；缺料 → 收紧齐套约束；设备故障 → 加保养窗口。全部留审计。</span></div></div>'+
+        '</div>'+
+        '<p class="note" style="margin:10px 0 0"><span>④ 下一批次自动重跑：修正后的约束与因子进入流水线，预测与排产同时更新，形成「越用越准」的飞轮。</span></p>'+
+      '</div>'+
+    '</div>';
+}
+
+/* =========================================================================
+   11. 视图：企业配置中心
+   ========================================================================= */
+const CFG_TABS=[['tpl','企业与模板'],['line','产线与日历'],['craft','工艺与换线'],['cons','约束与目标'],['factor','因子与模型'],['data','数据与知识库']];
+function renderCfg(sch,k){
+  const tab=state.cfgTab;
+  return '<div class="page-h"><h1><span>企业配置 · 数据中台与知识库</span></h1><p><span>同一套中台存储预测与排产所需的全部资料；AI 自动取用计算，人工补充的规则沉淀进知识库，下次同类问题直接复用</span></p><span class="sp"></span>'+
+    '<span class="note"><span>租户：'+TENANT.name+' · 行业模板：'+TENANT.tpl+'</span></span></div>'+
+    '<div class="tabs">'+CFG_TABS.map(t=>'<button data-act="cfgTab" data-v="'+t[0]+'" class="'+(tab===t[0]?'on':'')+'"><span>'+t[1]+'</span></button>').join('')+'</div>'+
+    ({tpl:cfgTpl,line:cfgLine,craft:cfgCraft,cons:cfgCons,factor:cfgFactor,data:cfgData})[tab](sch,k);
+}
+function cfgTpl(){
+  const modes=[['mts','MTS 备货生产'],['mto','MTO 订单生产'],['ato','ATO 装配定制'],['mix','混合（推荐）']];
+  const cur=state.mode||'mix';
+  return '<div class="g12">'+
+    '<div class="card c5"><div class="card-h"><h3><span>企业档案</span></h3><span class="sub"><span>决定默认规则与口径</span></span></div>'+
+      '<dl class="kv" style="font-size:12px">'+
+      '<dt>企业名称</dt><dd><span>'+TENANT.name+'</span></dd>'+
+      '<dt>行业模板</dt><dd><span>'+TENANT.tpl+'</span></dd>'+
+      '<dt>计划模式</dt><dd><span>'+TENANT.mode+'</span></dd>'+
+      '<dt>计划周期</dt><dd><span>'+TENANT.cycle+'</span></dd>'+
+      '<dt>时区</dt><dd><span>'+TENANT.tz+'</span></dd>'+
+      '<dt>工厂 / 产线</dt><dd><span>'+TENANT.fac+' / '+TENANT.lines+'</span></dd>'+
+      '<dt>SKU / 用户</dt><dd><span>'+TENANT.sku+' / '+TENANT.users+'</span></dd>'+
+      '</dl>'+
+      '<div class="mbar"><span class="note"><span>计划模式：</span></span>'+modes.map(m=>'<span class="chip tg'+(cur===m[0]?' on':'')+'" data-act="modeSet" data-v="'+m[0]+'"><span>'+m[1]+'</span></span>').join('')+'</div>'+
+      '<p class="note" style="margin:10px 0 0"><span>计划模式决定排产逻辑：MTS 按预测备货、MTO 按订单开工、混合模式按品类分别设定（礼盒走 MTO）。</span></p>'+
+    '</div>'+
+    '<div class="card c7"><div class="card-h"><h3><span>行业模板</span></h3><span class="sub"><span>一键写入约束、目标权重、因子默认值</span></span></div>'+
+      '<div class="grid2">'+TEMPLATES.map(t=>'<div class="tmpl'+(state.tpl===t.id?' on':'')+'" data-act="tplSel" data-id="'+t.id+'"><b><span>'+t.n+'</span></b><div class="s"><span>'+t.s+'</span></div></div>').join('')+'</div>'+
+      '<div class="banner ed" style="margin-top:12px"><span>套用模板会<b>覆盖</b>当前约束与目标权重默认值（已人工改过的项会先备份，可在审计日志里回滚）。</span></div>'+
+      '<div class="mbar"><button class="btn pri" data-act="tplApply"><span>套用所选模板</span></button><span class="note"><span>当前：'+TEMPLATES.filter(t=>t.id===state.tpl)[0].n+'</span></span></div>'+
+    '</div>'+
+    '<div class="card c12"><div class="card-h"><h3><span>为什么「可配置」是制造业产品的生死线</span></h3></div>'+
+      '<div class="grid3">'+
+        '<div class="li" style="cursor:default;flex-direction:column;align-items:flex-start"><div class="t"><span>每家企业的约束都不一样</span></div><div class="s"><span>班次、日历、模具、换线时间、最小批量、技能矩阵——硬编码就意味着每家都要改代码。</span></div></div>'+
+        '<div class="li" style="cursor:default;flex-direction:column;align-items:flex-start"><div class="t"><span>目标权重需要谈判</span></div><div class="s"><span>交期优先还是换线最少，销售和生产永远吵。把权重显式化，冲突就变成可讨论的数字。</span></div></div>'+
+        '<div class="li" style="cursor:default;flex-direction:column;align-items:flex-start"><div class="t"><span>改动必须可追溯</span></div><div class="s"><span>谁在什么时候把换线从 45 改成 55 分钟、为什么改、影响了哪些工单，都要能查。</span></div></div>'+
+      '</div>'+
+    '</div>'+
+  '</div>';
+}
+function cfgLine(){
+  return '<div class="g12">'+
+    '<div class="card c8"><div class="card-h"><h3><span>产线与产能</span></h3><span class="sub"><span>有效 UPH 已按换线、损耗、小批量折算</span></span>'+
+      '<div class="act"><button class="btn sm" data-act="addLine"><span>+ 新增产线</span></button></div></div>'+
+      '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>产线</th><th>工厂</th><th>品类</th><th class="num">有效 UPH</th><th>班次</th><th>工作日</th><th class="num">周可用工时</th><th>状态</th></tr></thead><tbody>'+
+      LINES.map(l=>'<tr><td><span>'+l.n+'</span></td><td><span>'+(l.fac==='DG'?'东莞一厂':'佛山二厂')+'</span></td><td>'+catPill(l.cat)+'</td><td class="num"><span>'+l.uph+'</span></td>'+
+        '<td><span>'+l.shift+'</span></td><td><span>'+l.days.length+' 天/周</span></td><td class="num"><span>'+l.hours+'h</span></td><td><span class="pill g">启用</span></td></tr>').join('')+
+      '</tbody></table></div>'+
+      '<p class="note" style="margin:10px 0 0"><span>新增产线后需绑定品类、班次与日历，才能参与排程；未绑定工艺路线的 SKU 会走「按产能粗排」并标注置信度。</span></p>'+
+    '</div>'+
+    '<div class="card c4"><div class="card-h"><h3><span>班次与日历</span></h3><span class="sub"><span>决定可用工时</span></span></div>'+
+      '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>班次</th><th>时间</th><th>休息</th><th>启用</th></tr></thead><tbody>'+
+      SHIFTS.map((s,i)=>'<tr><td><span>'+s.n+'</span></td><td><span>'+s.t+'</span></td><td><span>'+s.br+'</span></td><td><label class="tg" style="padding:2px 6px;border:none;background:none"><input type="checkbox" data-act="shiftOn" data-i="'+i+'"'+(s.on?' checked':'')+'/></label></td></tr>').join('')+
+      '</tbody></table></div>'+
+      '<div class="note" style="margin:12px 0 6px"><span>特殊日历</span></div>'+
+      '<div class="list">'+CALENDAR.map(c=>'<div class="li" style="cursor:default"><div><div class="t"><span>'+c.d+'</span></div><div class="s"><span>'+c.t+'</span></div></div><div class="r"><span class="pill '+(c.on?'w':'n')+'"><span>'+(c.on?'停机':'正常')+'</span></span></div></div>').join('')+'</div>'+
+    '</div>'+
+  '</div>';
+}
+function cfgCraft(){
+  return '<div class="g12">'+
+    '<div class="card c8"><div class="card-h"><h3><span>工艺路线</span></h3><span class="sub"><span>SKU → 产线 → 节拍 → 最小批量 → 换线</span></span></div>'+
+      '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>SKU</th><th>商品</th><th>主产线</th><th>备用产线</th><th class="num">有效 UPH</th><th class="num">最小批量</th><th class="num">换线(分钟)</th></tr></thead><tbody>'+
+      ROUTING.map(r=>'<tr><td><span class="id">'+r.sku+'</span></td><td><span>'+r.name+'</span></td><td><span>'+LINE_MAP[r.main].n+'</span></td><td><span>'+r.alt+'</span></td>'+
+        '<td class="num"><span>'+r.uph+'</span></td><td class="num"><span>'+f0(r.moq)+'</span></td><td class="num"><span>'+r.setup+'</span></td></tr>').join('')+
+      '</tbody></table></div>'+
+      '<p class="note" style="margin:10px 0 0"><span>备用产线需要换模具时，系统会自动加上换模时间并校验模具是否冲突；没有备用产线的 SKU 在瓶颈时只能加班或外协。</span></p>'+
+    '</div>'+
+    '<div class="card c4"><div class="card-h"><h3><span>换线矩阵</span></h3><span class="sub"><span>直接决定换线优化效果</span></span></div>'+
+      '<div class="list">'+SETUP_MATRIX.map((m,i)=>'<div class="li" style="cursor:default"><div><div class="t"><span>'+m.k+'</span></div><div class="s"><span>'+m.d+'</span></div></div>'+
+        '<div class="r"><input class="editIn" style="width:64px" data-act="setupVal" data-i="'+i+'" value="'+m.v+'"/><span class="note"><span> 分钟</span></span></div></div>').join('')+'</div>'+
+      '<div class="banner info" style="margin-top:12px"><span>执行侧实测换线 62 分钟，比标准 40 分钟多 22 分钟。改这里能让排产更贴近现场。</span></div>'+
+      '<p class="note" style="margin:8px 0 0"><span>换线时间改小会「排得更满」但现场做不完，改大则更保守。建议用执行闭环的实测值定期校准。</span></p>'+
+    '</div>'+
+  '</div>';
+}
+function cfgCons(){
+  const sum=state.weights.reduce((a,w)=>a+w.v,0);
+  return '<div class="g12">'+
+    '<div class="card c7"><div class="card-h"><h3><span>约束规则库</span></h3><span class="sub"><span>关掉即不参与排程，业务可自行调整</span></span></div>'+
+      '<div class="list">'+state.constraints.map((c,i)=>'<div class="li" style="cursor:default"><div><div class="t"><span>'+c.n+'</span> <span class="pill n"><span>'+c.v+'</span></span></div><div class="s"><span>'+c.d+'</span></div></div>'+
+        '<div class="r"><label class="tg" style="padding:3px 8px"><input type="checkbox" data-act="cfgCons" data-i="'+i+'"'+(c.on?' checked':'')+'/><span class="s" style="margin:0"><span>'+(c.on?'开':'关')+'</span></span></label></div></div>').join('')+'</div>'+
+      '<p class="note" style="margin:10px 0 0"><span>「物料齐套」「冻结期」与排产页的开关是同一份配置，改一处全局生效。</span></p>'+
+    '</div>'+
+    '<div class="card c5"><div class="card-h"><h3><span>优化目标权重</span></h3><span class="sub"><span>冲突时按权重取舍</span></span></div>'+
+      state.weights.map((w,i)=>'<div class="wrow"><span class="lb"><span>'+w.n+'</span></span><input type="range" min="0" max="60" step="5" value="'+w.v+'" data-act="wRange" data-i="'+i+'"/><span class="vv"><span>'+w.v+'%</span></span></div>').join('')+
+      '<div class="mbar"><span class="note"><span>当前合计 '+sum+'%'+(sum===100?'（已归一）':'（建议归一到 100%）')+'</span></span><button class="btn sm" data-act="wNorm"><span>归一化</span></button></div>'+
+      '<div class="banner info" style="margin-top:12px"><span>典型冲突：交期优先会把同 SKU 拆散、换线变多；换线最少会延后交期。权重就是这两者的谈判结果。</span></div>'+
+      '<p class="note" style="margin:8px 0 0"><span>权重改动会触发重排，并在审计日志里记录影响范围（哪些工单被移动）。</span></p>'+
+    '</div>'+
+  '</div>';
+}
+function cfgFactor(){
+  return '<div class="g12">'+
+    '<div class="card c7"><div class="card-h"><h3><span>因子池</span></h3><span class="sub"><span>共 '+state.pool.length+' 个 · 白名单 '+state.pool.filter(f=>f.wl).length+' 个</span></span>'+
+      '<div class="act"><button class="btn sm pri" data-act="addFac"><span>+ 新增因子</span></button></div></div>'+
+      '<div class="facwrap">'+state.pool.map((f,i)=>'<div class="fac"><span class="nm"><span>'+f.n+'</span></span><span class="ty"><span>'+f.ty+'</span></span>'+
+        (f.wl?'<span class="pill g">白名单</span>':'<span class="pill n">不在白名单</span>')+'<button class="fx" data-act="facDel" data-i="'+i+'">×</button></div>').join('')+
+        '<div class="addcard" data-act="addFac"><span>＋ 添加因子</span></div></div>'+
+      (state.facAdding?'<div class="addbox"><input class="rs" id="facName" placeholder="因子名称，例如：区域促销强度" value="'+state.newFac.n+'"/>'+
+        '<select id="facTy" data-act="facTy" style="border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px">'+
+        ['时间','营销','渠道','外部','供应'].map(t=>'<option value="'+t+'"'+(state.newFac.ty===t?' selected':'')+'>'+t+'</option>').join('')+'</select>'+
+        '<button class="btn pri sm" data-act="addFacDo"><span>加入因子池</span></button><button class="btn sm" data-act="addFacCancel"><span>取消</span></button></div>':'')+
+      '<p class="note" style="margin:10px 0 0"><span>新增因子先入池但不算入模：下一批流水线会做相关性（≥0.3）与共线性（VIF≤5）校验，通过才给权重。删除只从池里移除，不影响历史批次。</span></p>'+
+    '</div>'+
+    '<div class="card c5"><div class="card-h"><h3><span>模型池</span></h3><span class="sub"><span>只展示，不开放人工选择</span></span></div>'+
+      MODELS.map((m,i)=>'<div class="mp"><div class="l"><b><span>'+m.m+'</span></b><span class="ds"><span>'+m.d+' · WAPE '+f1(m.wape)+'%</span></span></div>'+(i===0?'<span class="pill b">本批选中</span>':'<span class="pill n">赛马</span>')+'</div>').join('')+
+      '<p class="note" style="margin:10px 0 0"><span>模型由流水线按当前因子集自动赛马择优，业务方不干预；人工指定模型会让「择优」失去意义。</span></p>'+
+    '</div>'+
+    '<div class="card c12"><div class="card-h"><h3><span>预测因子与排产约束是两套东西，但会互相影响</span></h3></div>'+
+      '<div class="grid3">'+
+        '<div class="li" style="cursor:default;flex-direction:column;align-items:flex-start"><div class="t"><span>因子影响需求</span></div><div class="s"><span>促销、季节、铺货决定「要多少」，属于需求侧，可解释、可回溯。</span></div></div>'+
+        '<div class="li" style="cursor:default;flex-direction:column;align-items:flex-start"><div class="t"><span>约束影响可行性</span></div><div class="s"><span>产能、日历、模具、齐套决定「做不做得到」，属于供应侧，是硬条件。</span></div></div>'+
+        '<div class="li" style="cursor:default;flex-direction:column;align-items:flex-start"><div class="t"><span>两者在 S&amp;OP 交汇</span></div><div class="s"><span>需求超出产能时，不是改预测，而是选场景：加班、外协、提前备货或调交期。</span></div></div>'+
+      '</div>'+
+    '</div>'+
+  '</div>';
+}
+function cfgData(){
+  return '<div class="g12">'+
+    '<div class="card c7"><div class="card-h"><h3><span>系统接入</span></h3><span class="sub"><span>可设定时读取；关掉定时会直接导致上游延迟</span></span></div>'+
+      '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>系统</th><th>类型</th><th>读取频率（定时）</th><th>状态</th><th>开关</th></tr></thead><tbody>'+
+      state.sys.map((s,i)=>'<tr><td><span>'+s.n+'</span></td><td><span class="pill n">'+s.ty+'</span></td>'+
+        '<td><select data-act="sysFreq" data-i="'+i+'" style="border:1px solid var(--line);border-radius:6px;padding:3px 6px;font-size:11.5px">'+
+        ['每小时','每天 02:00','每天 03:00','每天 05:00','每天 06:00','每天 07:00'].map(f=>'<option value="'+f+'"'+(s.freq===f?' selected':'')+'>'+f+'</option>').join('')+'</select></td>'+
+        '<td>'+(s.st==='正常'?'<span class="pill g">正常</span>':(s.st==='已停用'?'<span class="pill n">已停用</span>':'<span class="pill w">'+s.st+'</span>'))+'</td>'+
+        '<td><label class="tg" style="padding:2px 6px;border:none;background:none"><input type="checkbox" data-act="sysOn" data-i="'+i+'"'+(s.on?' checked':'')+'/></label></td></tr>').join('')+
+      '</tbody></table></div>'+
+      '<div class="mbar"><span class="note"><span>已接入 '+state.sys.filter(s=>s.on).length+' / '+state.sys.length+' 个系统</span></span><span class="note"><span>APS 现有排程延迟 1 天，会影响齐套判断</span></span></div>'+
+    '</div>'+
+    '<div class="card c5"><div class="card-h"><h3><span>文件导入 / 预测导出</span></h3><span class="sub"><span>没接口也能先跑起来</span></span></div>'+
+      '<div class="dropzone" data-act="dz"><div class="dz-i"><span>＋</span></div><div class="dz-t"><span>点击上传，或拖入文件</span></div><div class="dz-s"><span>支持 .xlsx .csv .pdf .docx · 单文件 ≤ 20MB</span></div></div>'+
+      '<div class="exl" style="margin-top:12px"><div class="exr"><span class="lb">导出周期</span>'+[['1w','未来 1 周'],['1m','未来 1 月'],['1q','未来 1 季']].map(x=>'<span class="chip tg'+(state.expRange===x[0]?' on':'')+'" data-act="expRange" data-v="'+x[0]+'"><span>'+x[1]+'</span></span>').join('')+'</div>'+
+      '<div class="exr"><span class="lb">范围</span>'+[['all','全部商品'],['cur','当前筛选'],['abn','仅异常商品']].map(x=>'<span class="chip tg'+(state.expScope===x[0]?' on':'')+'" data-act="expScope" data-v="'+x[0]+'"><span>'+x[1]+'</span></span>').join('')+'</div>'+
+      '<div class="mbar"><button class="btn pri" data-act="expRun"><span>导出预测与排程</span></button><span class="note"><span>含基线、调整、最终预测、产能与工单</span></span></div></div>'+
+    '</div>'+
+    '<div class="card c7"><div class="card-h"><h3><span>数据中台与知识库 · 存了什么</span></h3><span class="sub"><span>同一套库同时服务预测与排产，AI 直接取用计算</span></span></div>'+
+      '<div class="list">'+[
+        ['需求数据','历史销量、订单、促销、渠道、铺货记录 → 喂给预测基线与因子池'],
+        ['供应资料','BOM、工艺路线、节拍 UPH、最小批量、换线时间、班次日历、模具 → 决定排产可行性'],
+        ['约束与知识','约束规则、目标权重、人工补充的例外规则、审核案例与偏差归因结论 → AI 下次直接复用'],
+        ['运行记录','批次版本、人工调整留痕、审计日志 → 追溯依据，可回滚到上一版本']
+      ].map(x=>'<div class="li" style="cursor:default"><div><div class="t"><span>'+x[0]+'</span></div><div class="s"><span>'+x[1]+'</span></div></div></div>').join('')+'</div>'+
+      '<p class="note" style="margin:10px 0 0"><span>新订单、缺料、设备故障等突发情况触发时，AI 从中台取最新资料自动重排；人不需要再手工把数据汇总一遍。</span></p>'+
+    '</div>'+
+    '<div class="card c5"><div class="card-h"><h3><span>人机分工：AI 自动跑，人做审核与补充</span></h3><span class="sub"><span>补充规则进入知识库，同类问题不再犯</span></span></div>'+
+      '<div class="list">'+[
+        ['AI 自动完成','系统接入与定时取数、数据清洗去重、基线预测、模型赛马择优、约束校验、插单与异常触发自动重排、给出方案与理由'],
+        ['人工介入环节','审核 AI 结论与排产结果、确认放行、当场修正异常数据、补充例外规则与约束；规则标注来源与适用条件后入库']
+      ].map(x=>'<div class="li" style="cursor:default"><div><div class="t"><span>'+x[0]+'</span></div><div class="s"><span>'+x[1]+'</span></div></div></div>').join('')+'</div>'+
+      '<div class="banner info" style="margin-top:12px"><span>AI 排产必须说明「为什么这么排」；人看懂理由后确认，或补充规则让 AI 重新生成，规则沉淀进知识库。</span></div>'+
+    '</div>'+
+    '<div class="card c12"><div class="card-h"><h3><span>变更审计</span></h3><span class="sub"><span>配置改了谁改的、为什么、影响什么</span></span></div>'+
+      '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>原因</th><th>影响</th></tr></thead><tbody>'+
+      AUDIT.map(a=>'<tr><td><span>'+a.t+'</span></td><td><span>'+a.who+'</span></td><td><span class="pill n">'+a.act+'</span></td><td><span>'+a.obj+'</span></td><td><span>'+a.why+'</span></td><td><span>'+a.eff+'</span></td></tr>').join('')+
+      '</tbody></table></div>'+
+    '</div>'+
+  '</div>';
+}
+
+/* =========================================================================
+   12. 视图：平台运维
+   ========================================================================= */
+const OPS_TABS=[['clean','数据清洗'],['factor','因子入池'],['model','模型选优'],['sched','排程日志'],['ver','版本追溯']];
+function renderOps(sch,k){
+  const tab=state.opsTab;
+  const rows=OPS_LOGS[tab]||[];
+  const health=[
+    {n:'数据质量',v:'91 分',s:'清洗剔除 214 条异常记录',p:'g'},
+    {n:'因子覆盖',v:'8 / 11',s:'2 个因子因相关性或共线被剔除',p:'w'},
+    {n:'模型择优',v:'正常',s:'7 个候选模型赛马，TFT 超时已降级',p:'g'},
+    {n:'排程可行性',v:'冲突 '+(k.conf+k.wait)+' 个',s:'L4 排不下 1 单，3 单缺料待排',p:'r'}
+  ];
+  const rev=state.rev;
+  const reviewRow=r=>{
+    const done=rev[r.id];
+    let actions;
+    if(done){actions='<span class="pill g">'+done+'</span>';}
+    else if(r.st==='待决策'){
+      actions='<button class="btn sm pri" data-act="reviewAct" data-id="'+r.id+'" data-do="已采纳建议">采纳 AI 建议</button><button class="btn sm" data-act="reviewAct" data-id="'+r.id+'" data-do="已驳回回退">驳回回退</button>';
+    }else if(r.st==='待修正'){
+      actions='<button class="btn sm pri" data-act="reviewAct" data-id="'+r.id+'" data-do="已当场修正">当场修正</button><button class="btn sm" data-act="reviewAct" data-id="'+r.id+'" data-do="规则已入库">回写清洗规则</button>';
+    }else{
+      actions='<button class="btn sm pri" data-act="reviewAct" data-id="'+r.id+'" data-do="已采纳">采纳</button><button class="btn sm" data-act="reviewAct" data-id="'+r.id+'" data-do="已驳回回退">驳回回退</button>';
+    }
+    return '<div class="li" style="flex-direction:column;align-items:flex-start;gap:6px">'+
+      '<div class="two"><span>'+r.obj+'</span><span class="s">'+r.type+' · '+r.st+'</span></div>'+
+      '<div class="s"><span>'+r.desc+'</span></div>'+
+      '<div class="s" style="color:var(--brand)"><span>'+r.ai+'</span></div>'+
+      '<div class="mbar" style="margin:4px 0 0">'+actions+'</div></div>';
+  };
+  return '<div class="page-h"><h1><span>平台运维 · 审核与异常处理</span></h1><p><span>AI 自动完成接入、清洗、预测、重排；人在这里审核结论、当场修正异常、补充规则，补充规则回流知识库供下次复用</span></p><span class="sp"></span>'+
+    '<span class="note"><span>业务视角的运维：批次、流水线、每一步做了什么、能不能回滚</span></span></div>'+
+    '<div class="g12">'+
+      '<div class="card c12"><div class="card-h"><h3><span>待审核异常 · 当场处理</span></h3><span class="sub"><span>每条都带 AI 判定与理由；采纳 / 驳回 / 修正全部留痕，回写规则进入知识库</span></span></div>'+
+        '<div class="list">'+REVIEW.map(reviewRow).join('')+'</div>'+
+      '</div>'+
+      '<div class="card c12"><div class="card-h"><h3><span>十步流水线 · '+state.batch+'</span></h3><span class="sub"><span>从场景识别到下发 MES，任一步失败都会标记并降级</span></span></div>'+
+        '<div class="pipe">'+PIPE.map(p=>'<div class="step '+p.st+'"><div class="n"><span>STEP '+p.n+'</span></div><div class="t"><span>'+p.t+'</span></div><div class="m"><span>'+p.m.replace('<em>','</span><em><span>').replace('</em>','</span></em>')+'</span></div></div>').join('')+'</div>'+
+        '<p class="note" style="margin:10px 0 0"><span>第 9 步粗能力校验发现 1 月缺口 10,600 件、第 10 步 L4 排不下 1 单，这两条不是系统错误，而是需要业务决策的信号。</span></p>'+
+      '</div>'+
+      '<div class="card c12"><div class="card-h"><h3><span>运行状态 · 过程指标</span></h3><span class="sub"><span>面向计划员 / 审核人员，不进管理层驾驶舱</span></span></div>'+
+        '<div class="grid3" style="grid-template-columns:repeat(4,minmax(0,1fr))">'+health.map(h=>'<div class="li" style="cursor:default"><div class="t"><span>'+h.n+' · '+h.v+'</span></div><div class="s"><span>'+h.s+'</span></div></div>').join('')+'</div>'+
+      '</div>'+
+      '<div class="card c5"><div class="card-h"><h3><span>批次列表</span></h3><span class="sub"><span>触发原因比状态更重要</span></span></div>'+
+        '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>批次</th><th>触发</th><th>状态</th><th>耗时</th><th>备注</th></tr></thead><tbody>'+
+        BATCHES.map(b=>'<tr><td><span class="id">'+b.id+'</span></td><td><span>'+b.trig+'</span></td><td>'+(b.st==='已完成'?'<span class="pill g">已完成</span>':'<span class="pill w">'+b.st+'</span>')+'</td><td><span>'+b.dur+'</span></td><td><span>'+b.note+'</span></td></tr>').join('')+
+        '</tbody></table></div>'+
+      '</div>'+
+      '<div class="card c7"><div class="card-h"><h3><span>步骤日志</span></h3><span class="sub"><span>当前批次</span></span></div>'+
+        '<div class="tabs">'+OPS_TABS.map(t=>'<button data-act="opsTab" data-v="'+t[0]+'" class="'+(tab===t[0]?'on':'')+'"><span>'+t[1]+'</span></button>').join('')+'</div>'+
+        '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>时间</th><th>对象</th><th>结果</th><th>判定</th><th>处理</th></tr></thead><tbody>'+
+        rows.map(r=>'<tr><td><span>'+r[0]+'</span></td><td><span>'+r[1]+'</span></td><td><span>'+r[2]+'</span></td><td><span>'+r[3]+'</span></td><td>'+(r[4]==='剔除'||r[4]==='超时降级'||r[4]==='排不下 1 单'?'<span class="pill w">'+r[4]+'</span>':'<span class="pill g">'+r[4]+'</span>')+'</td></tr>').join('')+
+        '</tbody></table></div>'+
+        '<p class="note" style="margin:10px 0 0"><span>所有剔除与降级都有理由并可回滚；计划员可以决定「这条规则下次不要跑」。</span></p>'+
+      '</div>'+
+    '</div>';
+}
+
+/* =========================================================================
+   13. 视图：企业配置（数据中台与知识库）
+   ========================================================================= */
+
+/* =========================================================================
+   14. 全局 AI 助手
+   ========================================================================= */
+const REC={
+ cockpit:['整体健康度怎么看？','礼盒线为什么是瓶颈？','1 月缺口怎么补？','今天最该做什么？'],
+ demand:['这个数字怎么来的？','为什么选这个模型？','人工调整怎么管？','促销加大 20% 会怎样？'],
+ sop:['1 月缺口有多大？','三个方案怎么选？','哪些产线有余量？','外协划算吗？'],
+ aps:['礼盒线为什么排不下？','插单会影响谁？','换线为什么这么长？','加班能解决吗？'],
+ exec:['达成率为什么低？','偏差都来自哪里？','滚动重排会动哪些单？','缺料怎么追？'],
+ cfg:['配置怎么适配不同企业？','约束冲突怎么办？','目标权重怎么定？','套用模板会改什么？'],
+ ops:['这个批次哪里告警？','TFT 为什么超时？','排程日志说了什么？','版本怎么追溯？']
+};
+function aiCtxChips(){
+  const c=[VIEW_NAME[state.view],VER_NAME[state.ver],state.fac==='all'?'全部工厂':(state.fac==='DG'?'东莞一厂':'佛山二厂')];
+  if(state.view==='demand')c.push(state.sku);
+  if(state.view==='aps')c.push(state.gtMode==='shift'?'班次视图':'小时视图');
+  if(state.view==='cfg')c.push(CFG_TABS.filter(t=>t[0]===state.cfgTab)[0][1]);
+  if(state.view==='ops')c.push(state.batch);
+  return c.map(x=>'<span class="chip"><span>'+x+'</span></span>').join('');
+}
+function aiAnswer(q){
+  if(/知识库|中台|数据中台|存什么|资料|规则回流|沉淀|复用/.test(q)){
+    return {tag:'数据中台',title:'数据中台与知识库存什么',items:[
+      '同一套中台同时服务预测与排产：历史需求、订单、促销、渠道等需求数据；BOM、工艺路线、节拍、班次、日历、模具等供应资料',
+      '约束规则、目标权重、人工补充的例外规则与审核案例都沉淀进知识库，AI 下次排产直接复用，同类问题不再犯',
+      '新订单（急单 / 普通单）进来后 AI 自动重排：算占用工时、找可行产线、标出受影响工单，不需要人再手工重做一遍',
+      '人工只在三个环节介入：审核 AI 结论、确认排产、补充规则；补充规则入库并标注来源与适用条件'],
+      cites:[{l:'看数据与知识库',v:'cfg',t:'data'},{l:'看审核待办',v:'ops'}]};
+  }
+  if(/排不下|超载|瓶颈|礼盒/.test(q)){
+    const sch=buildSchedule(),l4=lineLoad(sch,LINE_MAP.L4);
+    const c4=sch.filter(j=>j.line==='L4'&&j.over);
+    return {tag:'排产',title:'L4 礼盒线为什么排不下',items:[
+      '本周需求工时 '+f1(l4.h)+'h（3 个工单 + 换线），可用工时只有 '+l4.cap+'h（单班 8h × 6 天），负荷 '+f0(l4.util)+'%',
+      c4.length?('排不下的工单：'+c4.map(j=>j.id+' '+SKU_MAP[j.sku].name+' '+f1(j.dur)+'h').join('、')+'，落在周六之后，周日是保养停机日'):'当前约束下 L4 可以排完',
+      '三个可选处置：①开启「允许加班」周日补 8h；②外协 3,000 件（仅包装工序）；③与客户协商交期顺延 1 天',
+      '根因在需求侧：1 月礼盒需求 23,400 件、可用产能 12,400 件，是结构性缺口，不是排程算法问题'],
+      cites:[{l:'去排产页',v:'aps'},{l:'看场景对比',v:'sop'},{l:'看粗能力',v:'sop'}]};
+  }
+  if(/插单|加单|急单/.test(q)){
+    return {tag:'插单',title:'插单怎么算影响',items:[
+      '先算需占用工时 = 数量 ÷（有效 UPH × 0.93），再比对该产线本周剩余工时',
+      '剩余够 → 可直接排入，不影响现有工单；不够 → 给出缺口小时数与受影响工单数',
+      '模拟不改现有排程，只有「加入排程」才会写入并触发 AI 自动重排',
+      '急单进来 AI 自动识别优先级、找可行产线并重排，人只审核「影响了哪些单、交期是否受影响」，不需要手工重排一遍',
+      '插单默认高优先级，会挤占同产线交期靠后的工单，建议同时看交期风险清单'],
+      cites:[{l:'去插单模拟',v:'aps'},{l:'看冲突清单',v:'aps'}]};
+  }
+  if(/换线|模具|setup/.test(q)){
+    return {tag:'工艺',title:'换线为什么这么长',items:[
+      '标准值：同品类 15 分钟、跨品类 40 分钟、换模具 55 分钟；L4 礼盒线每个工单都要换模，所以最贵',
+      '执行侧实测 62 分钟，比标准多 22 分钟，原因是模具预热没有并行',
+      '换线优化（同 SKU 相邻）已开启，本周换线合计约 '+f1(apsKpi(buildSchedule()).setup)+'h',
+      '建议：把实测值回写到「企业配置 → 工艺与换线」，排产会更贴近现场；加预热工位可再省约 20 分钟/次'],
+      cites:[{l:'去工艺配置',v:'cfg',t:'craft'},{l:'看偏差归因',v:'exec'}]};
+  }
+  if(/加班|外协|产能|余量|调拨/.test(q)){
+    return {tag:'产能',title:'产能怎么补',items:[
+      '加班：周日 8h 可补 2,400 件，成本约 9.6 万，性价比最高',
+      '外协：只开放包装工序，3,000 件约 30 万，需回厂检验',
+      '内部调拨：糖果线余量 600 件、饮料线余量 1,000 件，但跨品类换线 40 分钟/次且需评估模具与技能匹配',
+      '提前备货：把 2 月余量提前到 1 月末生产，成本约 12 万，但会增加在制品'],
+      cites:[{l:'看场景对比',v:'sop'},{l:'看处置建议',v:'sop'}]};
+  }
+  if(/缺口|供需|方案|场景|协同/.test(q)){
+    return {tag:'S&OP',title:'1 月缺口与方案',items:[
+      '需求 92,600 件、可用产能 82,000 件，缺口 10,600 件，其中礼盒占 11,000 件',
+      '场景 A 不动作：OTD 88.5%；场景 B 周日加班 + 延长班次：缺口降到 2,400 件、成本 +38 万、OTD 94.1%（AI 推荐）；场景 C 再加外协：缺口清零、成本 +71 万',
+      '推荐 B 的理由：缺口缩到可接受范围，成本增量不到 C 的一半，且不占用检验资源',
+      '四条处置建议全部采纳可清零缺口，但成本约 71 万；建议先采纳前两条'],
+      cites:[{l:'看场景对比',v:'sop'},{l:'看分品类缺口',v:'sop'}]};
+  }
+  if(/交期|otd|准时|交付/.test(q)){
+    return {tag:'交付',title:'准时交付率怎么来的',items:[
+      '排产口径：本周已排工单中完工时间不晚于交期的比例，当前 '+f1(apsKpi(buildSchedule()).otd)+'%',
+      '拉低 OTD 的主要是 L4 礼盒线的交期风险单，以及 3 个缺料待排工单',
+      '执行口径：MES 报工的实际完工 vs 计划完工，当前准时完工率 89.4%',
+      '两个口径都要看：排产口径反映计划质量，执行口径反映现场履约'],
+      cites:[{l:'去排产页',v:'aps'},{l:'看执行闭环',v:'exec'}]};
+  }
+  if(/缺料|齐套|待排|库存|呆滞/.test(q)){
+    return {tag:'齐套',title:'缺料怎么处理',items:[
+      '当前 3 个工单缺料：SKU-1009 内托缺 1,200 套、SKU-1003 凤梨馅 12/10 到货、SKU-1002 部分齐套',
+      '齐套约束开启时，缺料工单不进排程，自动进待排队列，避免「排了也做不了」',
+      '采购预计 12/10 到货，到货后重排会自动把它们排进去',
+      '长期方案：把供应商交期与库存水位做成因子，缺料风险提前 2 周预警'],
+      cites:[{l:'看执行闭环',v:'exec'},{l:'去约束配置',v:'cfg',t:'cons'}]};
+  }
+  if(/达成|偏差|归因|故障|执行|报工|重排/.test(q)){
+    return {tag:'执行',title:'达成率低的原因',items:[
+      '整体达成率 91.8%，L4 礼盒线只有 81.6%，是主要拖累',
+      '损失工时归因：设备故障 18.5h、缺料待料 12.2h、换线超时 9.4h、人员缺岗 6.8h、质量返工 4.1h',
+      '滚动重排只移动未冻结工单，避免计划抖动；重排结果同步车间看板与 MES',
+      '归因结论会回流：换线超时 → 改工艺标准；缺料 → 收紧齐套约束；故障 → 加保养窗口'],
+      cites:[{l:'看偏差归因',v:'exec'},{l:'看工艺配置',v:'cfg',t:'craft'}]};
+  }
+  if(/配置|模板|约束|权重|适配|企业|租户/.test(q)){
+    return {tag:'配置',title:'怎么做到适配不同企业',items:[
+      '三层配置：行业模板给默认值 → 约束规则库做开关与参数 → 目标权重决定取舍',
+      '模板覆盖食品饮料、离散、流程、医药四类，套用时覆盖默认值但保留人工改动备份，可回滚',
+      '约束与目标都是业务语言（最小批量、模具独占、冻结期、交期优先），不需要实施顾问改代码',
+      '每次改动进审计日志：谁改的、为什么、影响哪些工单'],
+      cites:[{l:'去企业配置',v:'cfg'},{l:'看变更审计',v:'cfg',t:'data'}]};
+  }
+  if(/因子|模型|预测|基线|调整|促销|为什么这么|数字/.test(q)){
+    const s=SKU_MAP[state.sku];
+    return {tag:'预测',title:s.id+' 的数字怎么来的',items:[
+      '统计基线 '+f0(s.b)+' 件由模型产出：7 个候选模型同数据同切分回测，按 WAPE 择优，本批选中 '+s.model,
+      '因子按瀑布拆开：季节性、促销、渠道铺货、竞品分流，人工调整单独一层',
+      '人工调整必须填原因，单周偏差超 ±50% 标超阈值；基线永不被覆盖，可随时剥离',
+      'FVA（基线 MAPE vs 调整后 MAPE）是这套设计成立的核心论据：调整必须证明自己有用'],
+      cites:[{l:'看需求预测',v:'demand'},{l:'看因子池',v:'cfg',t:'factor'},{l:'看选优日志',v:'ops',t:'model'}]};
+  }
+  if(/批次|流水线|日志|超时|版本|告警/.test(q)){
+    return {tag:'运维',title:'这个批次发生了什么',items:[
+      '十步流水线：场景识别 → 清洗 → 因子 → 基线 → 模型赛马 → 择优 → 人工调整 → 需求发布 → MPS → APS 下发',
+      '告警两条：第 3 步剔除 2 个因子（相关性不足 / 共线）；第 9、10 步发现 1 月缺口与 L4 排不下 1 单',
+      'TFT 训练超时已降级为不参与本批择优，不影响出结果',
+      '所有剔除与降级都有理由并可回滚，计划员可以决定这条规则下次不跑'],
+      cites:[{l:'看流水线',v:'ops'},{l:'看排程日志',v:'ops',t:'sched'}]};
+  }
+  if(/风险|异常|出错|错误|告警|报错/.test(q)){
+    return {tag:'异常处理',title:'异常在哪看、怎么当场处理',items:[
+      '所有异常与待审核事项集中在「平台运维」：缺料待排、模型降级、异常数据、排程冲突、待确认的人工调整',
+      '每条都带 AI 判定与理由，可以当场采纳建议、驳回回退或修正数据；修正后回写规则进入知识库，下次同类问题自动避开',
+      '模型超时、因子被剔除这类降级不阻断出结果，会标注原因并保留回滚入口'],
+      cites:[{l:'看审核待办',v:'ops'},{l:'看变更审计',v:'cfg',t:'data'}]};
+  }
+  return {tag:'上下文',title:'我按当前页面理解你的问题',items:[
+    '当前在「'+VIEW_NAME[state.view]+'」，需求版本「'+VER_NAME[state.ver]+'」，工厂「'+(state.fac==='all'?'全部':(state.fac==='DG'?'东莞一厂':'佛山二厂'))+'」',
+    '我可以解释预测依据、产能缺口、排不下的原因、偏差归因，也可以给处置方案与成本对比',
+    '我不能替你改数：所有调整都要人工操作并留痕',
+    '换个问法试试：礼盒线为什么排不下？1 月缺口怎么补？数据中台存了哪些资料？'],
+    cites:[{l:'看驾驶舱',v:'cockpit'},{l:'去排产',v:'aps'},{l:'看配置与知识库',v:'cfg',t:'data'}]};
+}
+function renderAI(){
+  document.getElementById('aiCtx').innerHTML=aiCtxChips();
+  const body=document.getElementById('aiBody');
+  body.innerHTML=state.chat.map(m=>{
+    if(m.role==='u')return '<div class="msg u"><span>'+m.text+'</span></div>';
+    return '<div class="msg a">'+(m.tag?'<span class="tag">'+m.tag+'</span>':'')+'<h4><span>'+m.title+'</span></h4><ul>'+m.items.map(i=>'<li><span>'+i+'</span></li>').join('')+'</ul>'+
+      (m.cites||[]).map(c=>'<span class="cite" data-act="cite" data-v="'+c.v+'" data-t="'+(c.t||'')+'"><span>→ '+c.l+'</span></span>').join('')+'</div>';
+  }).join('');
+  body.scrollTop=body.scrollHeight;
+  document.getElementById('aiRec').innerHTML=(REC[state.view]||[]).map(q=>'<span class="q" data-act="ask" data-q="'+q+'"><span>'+q+'</span></span>').join('');
+}
+function pushA(msg){
+  state.chat.push(Object.assign({role:'a'},msg));
+  state.aiOpen=true;
+  document.getElementById('ai').classList.remove('closed');
+  renderAI();
+}
+function pushQ(q){
+  state.chat.push({role:'u',text:q});
+  state.chat.push(Object.assign({role:'a'},aiAnswer(q)));
+  state.aiOpen=true;
+  document.getElementById('ai').classList.remove('closed');
+  renderAI();
+}
+function nowStr(){const d=new Date();return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
+
+/* =========================================================================
+   15. 事件
+   ========================================================================= */
+state.chat.push({role:'a',tag:'能力边界',title:'我可以解释、追问、给方案',items:[
+  '解释类：礼盒线为什么排不下、这个预测数字怎么来的、达成率低在哪',
+  '决策类：1 月缺口怎么补、插单会影响谁、加班还是外协更划算',
+  '我不能替你改数：所有调整都要人工操作并留痕'],
+  cites:[{l:'看驾驶舱',v:'cockpit'},{l:'去排产',v:'aps'},{l:'看配置与知识库',v:'cfg',t:'data'}]});
+
+document.addEventListener('click',function(e){
+  const t=e.target.closest('[data-act]');
+  if(!t)return;
+  const a=t.dataset.act;
+  if(a==='nav'){state.view=t.dataset.view;render();return;}
+  if(a==='ver'){state.ver=t.dataset.v;render();return;}
+  if(a==='bandToggle'){state.bandOn=!state.bandOn;render();return;}
+  if(a==='reviewAct'){
+    state.rev[t.dataset.id]=t.dataset.do;
+    const r=REVIEW.find(x=>x.id===t.dataset.id);
+    pushA({tag:'审核处理',title:r.obj+'：'+t.dataset.do,items:[
+      '处理结果已留痕：操作人、时间、原因与影响范围进入变更审计',
+      (t.dataset.do==='规则已入库'||t.dataset.do==='已当场修正')?'该规则 / 修正已写入知识库，同类场景下次自动套用':'若判断有误，可在批次列表回退到上一版本'],
+      cites:[{l:'看步骤日志',v:'ops'},{l:'看变更审计',v:'cfg',t:'data'}]});
+    render();return;
+  }
+  if(a==='aiDraft'){
+    const s=SKU_MAP[state.sku],se=skuSeries(s);
+    const reason=state.modReason.trim();
+    if(!reason){
+      pushA({tag:'事件缺失',title:'先描述发生了什么',items:['例如：双12 直播加档、新品下周铺货、某原料缺货延迟一周','AI 需要事件信息才能推算各周调整量，不能凭空改数'],cites:[{l:'看需求预测',v:'demand'}]});
+      const r=document.getElementById('modReason');if(r)r.focus();return;
+    }
+    const promo=/促销|直播|加档|双12|双十二|活动|上新|铺货|大单/.test(reason);
+    const lift=promo?[0.18,0.26,0.12,0.06]:[0.06,0.04,0.02,0.01];
+    state.draft={weeks:se.fa.map((v,i)=>Math.round(v*(1+lift[i]))),reason:reason};
+    render();return;
+  }
+  if(a==='draftAdopt'){
+    const s=SKU_MAP[state.sku],d=state.draft;
+    if(!d)return;
+    const mods=Object.assign({},state.mods[s.id]||{});
+    d.weeks.forEach((v,i)=>mods[i]=v);
+    state.mods[s.id]=mods;
+    state.logs[s.id]=(state.logs[s.id]||[]).concat([nowStr()+' AI 事件调整 · 原因：'+d.reason]);
+    state.modReason='';state.draft=null;
+    pushA({tag:'已采纳',title:s.id+' 事件调整已写入人工事件层',items:['AI 建议的 4 周调整量已叠加到基线','统计基线未被覆盖，可随时剥离对比','事件原因已留痕，供 FVA 与追溯'],cites:[{l:'看需求预测',v:'demand'},{l:'看版本追溯',v:'ops',t:'ver'}]});
+    render();return;
+  }
+  if(a==='draftReject'){state.draft=null;render();return;}
+  if(a==='apsPlan'){
+    state.apsPlan=t.dataset.id;
+    const p=APS_PLANS.filter(x=>x.id===state.apsPlan)[0];
+    pushA({tag:'方案选定',title:p.n,items:['准时交付 '+p.otd+' · 利用率 '+p.util+' · 换线 '+p.setup+' · 延期 '+p.late,'成本 '+p.cost+'；风险：'+p.risk,'选定后作为本周下发 MES 的排程版本，改动进审计日志'],cites:[{l:'看甘特排程',v:'aps'},{l:'看冲突清单',v:'aps'}]});
+    render();return;
+  }
+  if(a==='apsAlt'){
+    state.apsAlt=true;
+    pushA({tag:'what-if',title:'已生成备选方案',items:['基于当前扰动（急单 1 单、缺料 3 单）在方案 C 基础上重排','缺料工单挂起待齐套，急单插入 L3 余量时段，OTD 预计 92.1%，受影响 2 单','备选与现有方案并排对比，选定前不下发车间'],cites:[{l:'看方案对比',v:'aps'},{l:'看插单模拟',v:'aps'}]});
+    render();return;
+  }
+  if(a==='aiToggle'){state.aiOpen=!state.aiOpen;render();return;}
+  if(a==='send'){const inp=document.getElementById('aiInput');const q=inp.value.trim();if(!q)return;inp.value='';pushQ(q);return;}
+  if(a==='ask'){pushQ(t.dataset.q);return;}
+  if(a==='cite'){
+    state.view=t.dataset.v;
+    if(t.dataset.t==='cons'||t.dataset.t==='craft'||t.dataset.t==='factor'||t.dataset.t==='data')state.cfgTab=t.dataset.t;
+    if(['clean','factor','model','sched','ver'].indexOf(t.dataset.t)>=0)state.opsTab=t.dataset.t;
+    render();return;
+  }
+  if(a==='pickSku'){state.sku=t.dataset.id;render();return;}
+  if(a==='modSubmit'){
+    const s=SKU_MAP[state.sku],se=skuSeries(s);
+    const inputs=[].slice.call(document.querySelectorAll('[data-act="modIn"]'));
+    const mods={};let changed=0,over=0;
+    inputs.forEach(inp=>{
+      const i=+inp.dataset.i,v=parseInt(inp.value.replace(/[^0-9]/g,''),10);
+      if(isNaN(v)||v===se.fa[i])return;
+      mods[i]=v;changed++;
+      if(se.fa[i]&&Math.abs((v-se.fa[i])/se.fa[i]*100)>50)over++;
+    });
+    if(!changed){pushA({tag:'调整拦截',title:'没有检测到改动',items:['未来 4 周的调整值与上一版一致，无需提交','要改数请直接改「人工调整」列'],cites:[{l:'看需求预测',v:'demand'}]});return;}
+    if(!state.modReason.trim()){
+      pushA({tag:'治理拦截',title:'调整必须填原因',items:['没有原因的调整下次仍会进异常清单，也无法评估 FVA','例：双12 直播加档，预计增量 1,200 件'],cites:[{l:'看异常',v:'demand'}]});
+      const r=document.getElementById('modReason');if(r){r.classList.add('chg');r.focus();}
+      return;
+    }
+    state.mods[s.id]=Object.assign({},state.mods[s.id]||{},mods);
+    state.logs[s.id]=(state.logs[s.id]||[]).concat([nowStr()+' 提交调整 '+changed+' 周 · 原因：'+state.modReason.trim()+(over?'（含 '+over+' 周超阈值）':'')]);
+    const reason=state.modReason.trim();state.modReason='';
+    pushA({tag:'已提交',title:s.id+' 调整已写入人工调整层',items:['改动 '+changed+' 周'+(over?'，其中 '+over+' 周超 ±50% 阈值':''),'统计基线未被覆盖，可随时剥离对比','原因已留痕：'+reason],cites:[{l:'看调整记录',v:'demand'},{l:'看版本追溯',v:'ops',t:'ver'}]});
+    render();return;
+  }
+  if(a==='modClear'){
+    const s=SKU_MAP[state.sku];
+    delete state.mods[s.id];
+    state.logs[s.id]=(state.logs[s.id]||[]).concat([nowStr()+' 清除本次调整，回到统计基线口径']);
+    pushA({tag:'已清除',title:'已回到基线口径',items:['该 SKU 的调整层已剥离，历史批次不受影响'],cites:[{l:'看需求预测',v:'demand'}]});
+    render();return;
+  }
+  if(a==='sceneSet'){
+    state.scene=t.dataset.id;
+    const sc=SOP_SCENES.filter(x=>x.id===state.scene)[0];
+    pushA({tag:'方案变更',title:'已选定 '+sc.n,items:['1 月缺口 '+sc.gap+'，成本增量 '+sc.cost+'，预计 OTD '+sc.otd,'该方案会作为排产的需求与产能输入'],cites:[{l:'去排产',v:'aps'}]});
+    render();return;
+  }
+  if(a==='adopt'){
+    const adv=state.advice.filter(x=>x.id===t.dataset.id)[0];
+    adv.st='已采纳';
+    pushA({tag:'已采纳',title:adv.t,items:['收益：'+adv.gain,'已写入方案并进入审计日志；成本与风险在场景对比里同步更新'],cites:[{l:'看场景对比',v:'sop'},{l:'看审计',v:'cfg',t:'data'}]});
+    render();return;
+  }
+  if(a==='consToggle'){
+    const k=t.dataset.k;state.cons[k]=!state.cons[k];
+    if(k==='kit')state.constraints.filter(c=>c.k==='kit')[0].on=state.cons.kit;
+    if(k==='freeze')state.constraints.filter(c=>c.k==='freeze')[0].on=state.cons.freeze;
+    const sch=buildSchedule(),kp=apsKpi(sch);
+    const nm={ot:'允许加班',seq:'换线优化',kit:'物料齐套',freeze:'冻结期'}[k];
+    pushA({tag:'约束变更',title:nm+' → '+(state.cons[k]?'开启':'关闭'),items:['重算结果：OTD '+f1(kp.otd)+'%，利用率 '+f0(kp.util)+'%，排不下 '+kp.conf+' 单，缺料待排 '+kp.wait+' 单','需求侧不变，只改供应侧可行性'],cites:[{l:'看甘特图',v:'aps'},{l:'看约束配置',v:'cfg',t:'cons'}]});
+    render();return;
+  }
+  if(a==='gtMode'){state.gtMode=t.dataset.v;render();return;}
+  if(a==='rerun'){
+    const kp=apsKpi(buildSchedule());
+    pushA({tag:'重排完成',title:'已按当前约束重排 '+kp.sc+' 个工单',items:['OTD '+f1(kp.otd)+'% · 利用率 '+f0(kp.util)+'% · 换线 '+f1(kp.setup)+'h','排不下 '+kp.conf+' 单、缺料待排 '+kp.wait+' 单，已在冲突清单里给出处置方案','冻结期内的工单未移动'],cites:[{l:'看冲突清单',v:'aps'},{l:'看场景对比',v:'sop'}]});
+    render();return;
+  }
+  if(a==='resetPlan'){
+    state.plan=JSON.parse(JSON.stringify(JOB_PLAN));
+    state.selJob=null;state.sim.res=null;
+    pushA({tag:'已重置',title:'演示数据已还原',items:['排程回到初始状态：L4 排不下 1 单、2 单缺料待排'],cites:[{l:'看甘特图',v:'aps'}]});
+    render();return;
+  }
+  if(a==='job'){state.selJob=t.dataset.id||null;render();return;}
+  if(a==='jobMove'){
+    const sch=buildSchedule();
+    const j=sch.filter(x=>x.id===state.selJob)[0];
+    if(!j)return;
+    if(j.fz){pushA({tag:'微调拦截',title:'冻结期内不允许移动',items:['该工单已开工或处于 2 天冻结期内','确需调整请先在「企业配置 → 约束」关闭冻结期'],cites:[{l:'去约束配置',v:'cfg',t:'cons'}]});return;}
+    const ls=document.querySelector('[data-act="jobLine"]'),ds=document.querySelector('[data-act="jobDue"]');
+    const nl=ls?ls.value:j.line,nd=ds?+ds.value:j.due;
+    const old=state.plan[j.line];
+    const entry=old[j.idx];
+    if(!entry){render();return;}
+    old.splice(j.idx,1);
+    const ne=entry.slice();ne[2]=nd;
+    state.plan[nl].push(ne);
+    const kp=apsKpi(buildSchedule());
+    pushA({tag:'微调已应用',title:j.id+' 移到 '+LINE_MAP[nl].n+'，交期 '+DAY_LABELS[nd][0],items:['重算后 OTD '+f1(kp.otd)+'%，利用率 '+f0(kp.util)+'%，排不下 '+kp.conf+' 单','已写入审计日志，并触发齐套与交期重算'],cites:[{l:'看审计',v:'cfg',t:'data'}]});
+    render();return;
+  }
+  if(a==='simRun'){
+    const s=SKU_MAP[state.sim.sku],l=LINE_MAP[s.line];
+    const sch=buildSchedule(),ld=lineLoad(sch,l);
+    const need=state.sim.qty/(l.uph*0.93);
+    const free=Math.max(0,l.hours-ld.h);
+    const over=Math.max(0,need-free);
+    const affect=over>0?sch.filter(j=>j.line===l.id&&!j.wait&&j.due>=state.sim.due).length:0;
+    state.sim.res={need:need,free:free,over:over,affect:affect,line:l.n,uph:l.uph,
+      msg:over>0?('该订单需 '+f1(need)+'h，'+l.n+' 本周只剩 '+f1(free)+'h，缺口 '+f1(over)+'h'):('该订单可直接排入 '+l.n+'，不影响现有工单'),
+      advice:over>0?('开启「允许加班」可补 8h；剩余 '+f1(Math.max(0,over-8))+'h 建议外协或与客户协商交期顺延 1 天'):'建议直接加入排程，并在开工前 1 天做齐套复核'};
+    render();return;
+  }
+  if(a==='simAdd'){
+    const r=state.sim.res;if(!r)return;
+    const s=SKU_MAP[state.sim.sku];
+    state.plan[s.line].push([s.id,Math.round(r.need*10)/10,state.sim.due,'高','齐套']);
+    state.sim.res=null;
+    const kp=apsKpi(buildSchedule());
+    pushA({tag:'插单已加入',title:s.id+' 已排入 '+r.line,items:['占用 '+f1(r.need)+'h，优先级高','重算后 OTD '+f1(kp.otd)+'%，排不下 '+kp.conf+' 单','已通知车间看板与 MES'],cites:[{l:'看甘特图',v:'aps'}]});
+    render();return;
+  }
+  if(a==='replan'){
+    pushA({tag:'滚动重排',title:'未来 3 天已重排',items:['只移动未冻结工单，共调整 4 单','L4 礼盒线把 2 单顺延到周日加班窗口','缺料工单仍留在待排队列，等 12/10 到货'],cites:[{l:'看甘特图',v:'aps'},{l:'看在制工单',v:'exec'}]});
+    render();return;
+  }
+  if(a==='cfgTab'){state.cfgTab=t.dataset.v;render();return;}
+  if(a==='modeSet'){state.mode=t.dataset.v;render();return;}
+  if(a==='tplSel'){state.tpl=t.dataset.id;render();return;}
+  if(a==='tplApply'){
+    const tp=TEMPLATES.filter(x=>x.id===state.tpl)[0];
+    pushA({tag:'模板已套用',title:'已套用「'+tp.n+'」模板',items:['写入 10 项约束默认值、5 项目标权重、因子白名单','已人工改过的项已备份，可在审计日志回滚','改动会影响排产结果，建议先看粗能力负荷'],cites:[{l:'看约束',v:'cfg',t:'cons'},{l:'看审计',v:'cfg',t:'data'}]});
+    render();return;
+  }
+  if(a==='addLine'){
+    pushA({tag:'新增产线',title:'新增产线需要三步',items:['① 绑定品类与工厂；② 设置班次与日历；③ 绑定工艺路线（SKU → 产线）','未绑定工艺路线的 SKU 会按产能粗排并标注置信度'],cites:[{l:'看产线配置',v:'cfg',t:'line'},{l:'看工艺路线',v:'cfg',t:'craft'}]});
+    return;
+  }
+  if(a==='cfgCons'){
+    const i=+t.dataset.i,c=state.constraints[i];
+    c.on=t.checked;
+    if(c.k==='kit')state.cons.kit=c.on;
+    if(c.k==='freeze')state.cons.freeze=c.on;
+    const kp=apsKpi(buildSchedule());
+    pushA({tag:'约束变更',title:c.n+' → '+(c.on?'开启':'关闭'),items:[c.d,'重算后 OTD '+f1(kp.otd)+'%，排不下 '+kp.conf+' 单','已写入审计日志'],cites:[{l:'去排产看结果',v:'aps'},{l:'看审计',v:'cfg',t:'data'}]});
+    render();return;
+  }
+  if(a==='wNorm'){
+    const sum=state.weights.reduce((a,w)=>a+w.v,0)||1;
+    state.weights.forEach(w=>{w.v=Math.round(w.v/sum*100);});
+    const diff=100-state.weights.reduce((a,w)=>a+w.v,0);
+    state.weights[0].v+=diff;
+    pushA({tag:'权重已归一',title:'目标权重合计 100%',items:['交期优先 '+state.weights[0].v+'%、换线最少 '+state.weights[1].v+'%、成本最低 '+state.weights[2].v+'%','权重变化会触发重排，并在审计里记录影响范围'],cites:[{l:'去排产看结果',v:'aps'}]});
+    render();return;
+  }
+  if(a==='addFac'){state.facAdding=true;render();return;}
+  if(a==='addFacCancel'){state.facAdding=false;state.newFac.n='';render();return;}
+  if(a==='addFacDo'){
+    const n=(state.newFac.n||'').trim();
+    if(!n){pushA({tag:'校验',title:'因子名称不能为空',items:['建议用业务语言命名，例如：区域促销强度、门店陈列等级'],cites:[]});return;}
+    state.pool.push({n:n,ty:state.newFac.ty,wl:0});
+    state.facAdding=false;state.newFac.n='';
+    pushA({tag:'因子入池',title:'「'+n+'」已加入因子池',items:['已默认进入白名单，但还不算入模','下一次跑批次时流水线会做相关性（≥0.3）与共线性（VIF≤5）校验，通过才给权重','若数据源缺失，这一步会标「因子无数据」告警'],cites:[{l:'看因子入池日志',v:'ops',t:'factor'}]});
+    render();return;
+  }
+  if(a==='facDel'){
+    const i=+t.dataset.i,f=state.pool[i];
+    state.pool.splice(i,1);
+    pushA({tag:'已移除',title:'已从因子池移除「'+f.n+'」',items:['历史批次的因子权重不受影响，只是下一批次不再作为候选','如果该因子正被某条预测使用，该 SKU 会提示「因子缺失，需重跑」'],cites:[{l:'看因子池',v:'cfg',t:'factor'}]});
+    render();return;
+  }
+  if(a==='dz'){
+    pushA({tag:'文件导入',title:'支持 Excel / CSV / PDF / Word',items:['导入后会先进数据清洗：重复单据、断货零销量、异常尖峰、字段缺失四类规则','清洗结果会写进运维日志，可回滚'],cites:[{l:'看清洗日志',v:'ops',t:'clean'}]});
+    return;
+  }
+  if(a==='expRange'){state.expRange=t.dataset.v;render();return;}
+  if(a==='expScope'){state.expScope=t.dataset.v;render();return;}
+  if(a==='expRun'){
+    pushA({tag:'导出任务',title:'导出已提交（异步）',items:['内容：SKU、渠道、周期、统计基线、人工调整、最终预测、产能与工单','大数据量不会阻塞页面，生成后可在通知里下载'],cites:[{l:'看版本追溯',v:'ops',t:'ver'}]});
+    return;
+  }
+  if(a==='opsTab'){state.opsTab=t.dataset.v;render();return;}
+});
+
+document.addEventListener('change',function(e){
+  const t=e.target.closest('[data-act]');
+  if(!t)return;
+  const a=t.dataset.act;
+  if(a==='cycle'){state.cycle=t.value;render();return;}
+  if(a==='fac'){state.fac=t.value;state.selJob=null;render();return;}
+  if(a==='skuSel'){state.sku=t.value;render();return;}
+  if(a==='facTy'){state.newFac.ty=t.value;return;}
+  if(a==='simSku'){state.sim.sku=t.value;state.sim.res=null;render();return;}
+  if(a==='simQty'){const v=parseInt(String(t.value).replace(/[^0-9]/g,''),10);state.sim.qty=isNaN(v)?0:v;state.sim.res=null;render();return;}
+  if(a==='simDue'){state.sim.due=+t.value;state.sim.res=null;render();return;}
+  if(a==='setupVal'){
+    const i=+t.dataset.i,v=parseInt(String(t.value).replace(/[^0-9]/g,''),10);
+    if(!isNaN(v))SETUP_MATRIX[i].v=v;
+    pushA({tag:'工艺变更',title:SETUP_MATRIX[i].k+' 改为 '+SETUP_MATRIX[i].v+' 分钟',items:['换线时间直接影响排产紧凑度与产能','建议用执行闭环的实测值校准'],cites:[{l:'看偏差归因',v:'exec'}]});
+    render();return;
+  }
+  if(a==='wRange'){
+    const i=+t.dataset.i;state.weights[i].v=+t.value;render();return;
+  }
+  if(a==='shiftOn'){
+    const i=+t.dataset.i;SHIFTS[i].on=t.checked;
+    pushA({tag:'班次变更',title:SHIFTS[i].n+' → '+(SHIFTS[i].on?'启用':'停用'),items:['班次决定可用工时，改动会直接影响产能与排产结果'],cites:[{l:'去排产看结果',v:'aps'}]});
+    render();return;
+  }
+  if(a==='sysFreq'){
+    const i=+t.dataset.i;state.sys[i].freq=t.value;
+    pushA({tag:'定时配置',title:state.sys[i].n+' 读取频率改为「'+t.value+'」',items:['下一轮按新频率触发，错过的时间点不补跑','频率过快会加重上游系统压力，核心系统建议按天读取'],cites:[{l:'看运维',v:'ops'}]});
+    return;
+  }
+  if(a==='sysOn'){
+    const i=+t.dataset.i;state.sys[i].on=t.checked?1:0;state.sys[i].st=t.checked?'正常':'已停用';
+    pushA({tag:'接入变更',title:state.sys[i].n+' → '+(t.checked?'已启用':'已停用'),items:[t.checked?'下一轮按设定频率读取':'停用后相关字段会缺失，流水线会标「数据延迟」告警'],cites:[{l:'看运维',v:'ops'}]});
+    render();return;
+  }
+});
+document.addEventListener('input',function(e){
+  if(e.target.id==='modReason'){state.modReason=e.target.value;return;}
+  if(e.target.id==='facName'){state.newFac.n=e.target.value;return;}
+  if(e.target.dataset&&e.target.dataset.act==='modIn'){
+    const inp=e.target,i=+inp.dataset.i;
+    const s=SKU_MAP[state.sku],se=skuSeries(s);
+    const mods=state.mods[s.id]||{};
+    const cur=(mods[i]!==undefined)?mods[i]:se.fa[i];
+    const v=parseInt(inp.value.replace(/[^0-9]/g,''),10);
+    inp.classList.toggle('chg',!isNaN(v)&&v!==cur);
+  }
+});
+document.getElementById('aiInput').addEventListener('keydown',function(e){
+  if(e.key==='Enter'){const q=this.value.trim();if(!q)return;this.value='';pushQ(q);}
+});
+render();
+</script>
+</body>
+</html>

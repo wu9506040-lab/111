@@ -823,6 +823,11 @@ def commit_ingestion_job(
         approval_status="已生效", notes=f"任务 {job_id}，沉淀配方 {saved_recipe_id}",
     )
 
+    # 若导入影响了工单、商品主数据、成品库存或 BOM，自动失效旧排程缓存以立即联动最新真实数据重排
+    if tbl in ("work_orders", "skus", "finished_goods_inventory", "bom_items") and inserted > 0:
+        conn.execute("DELETE FROM active_aps_meta")
+        conn.execute("DELETE FROM active_aps_schedule")
+
     # 联动刷新 SKU 画像档案库
     prof_res = profiles.generate_profiles_for_batch(conn, batch_id, generated_by=f"ingestion-trigger:{job['ai_mode']}")
 

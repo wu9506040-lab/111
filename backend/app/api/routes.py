@@ -126,8 +126,41 @@ class ApsOrchestrateRunReq(BaseModel):
     playbook_id: str | None = None
     user_intent: str = ""
     factory: str = "all"
-    horizon_days: int = 7
+    horizon_days: int = Field(default=7, ge=3, le=90)
+    start_date: str | None = None
     actor: str = "排程员"
+
+
+class ApsCreateLineReq(BaseModel):
+    line_name: str
+    factory_code: str = ""
+    category: str = "通用"
+    hours_per_day: float = Field(default=8.0, ge=4.0, le=24.0)
+    workdays_per_wk: int = Field(default=6, ge=1, le=7)
+    net_rate: float = Field(default=95.0, gt=0)
+    changeover_min: float = Field(default=15.0, ge=0.0)
+    actor: str = "排程主管"
+
+
+class ApsCreateWorkOrderReq(BaseModel):
+    is_new_sku: bool = False
+    sku_id: str = ""
+    new_sku_name: str = ""
+    category: str = ""
+    line_code: str = ""
+    copy_from_sku_id: str = ""
+    qty: float = Field(..., gt=0)
+    due_date: str
+    priority: str = "高"
+    actor: str = "排程主管"
+
+
+class ApsBatchMoveReq(BaseModel):
+    mo_ids: list[str]
+    new_line_code: str | None = None
+    new_due_date: str | None = None
+    new_priority: str | None = None
+    actor: str = "排程主管"
 
 
 class ApsDraftReviewReq(BaseModel):
@@ -283,6 +316,23 @@ class ReviewActReq(BaseModel):
 class RuleToggleReq(BaseModel):
     status: str
     actor: str = "计划主管"
+
+
+class ApsLearnRuleReq(BaseModel):
+    rule_type: str
+    from_line_code: str = ""
+    to_line_code: str = ""
+    sku_id: str = ""
+    sku_name: str = ""
+    line_code: str = ""
+    buffer_hours: float = 2.0
+    note_text: str = ""
+    actor: str = "排程主管"
+
+
+class ApsToggleRuleReq(BaseModel):
+    enabled: bool
+    actor: str = "排程主管"
 
 
 class AgentChatReq(BaseModel):
@@ -666,7 +716,8 @@ def aps_overview(
     allow_overtime: bool | None = Query(default=None),
     optimize_changeover: bool | None = Query(default=None),
     enforce_freeze: bool | None = Query(default=None),
-    horizon_days: int | None = Query(default=None, ge=7, le=14),
+    horizon_days: int | None = Query(default=None, ge=3, le=90),
+    start_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
@@ -678,8 +729,80 @@ def aps_overview(
                 optimize_changeover=optimize_changeover,
                 enforce_freeze=enforce_freeze,
                 horizon_days=horizon_days,
+                start_date=start_date,
             )
         )
+
+
+@router.post("/aps/lines")
+def aps_create_production_line(
+    body: ApsCreateLineReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "数据管理员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                aps.create_production_line(
+                    conn,
+                    line_name=body.line_name,
+                    factory_code=body.factory_code,
+                    category=body.category,
+                    hours_per_day=body.hours_per_day,
+                    workdays_per_wk=body.workdays_per_wk,
+                    net_rate=body.net_rate,
+                    changeover_min=body.changeover_min,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("APS_CREATE_LINE_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders")
+def aps_create_work_order(
+    body: ApsCreateWorkOrderReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "需求计划员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                aps.create_work_order_or_new_sku(
+                    conn,
+                    is_new_sku=body.is_new_sku,
+                    sku_id=body.sku_id,
+                    new_sku_name=body.new_sku_name,
+                    category=body.category,
+                    line_code=body.line_code,
+                    copy_from_sku_id=body.copy_from_sku_id,
+                    qty=body.qty,
+                    due_date=body.due_date,
+                    priority=body.priority,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("APS_CREATE_WO_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders/batch-move")
+def aps_batch_move_work_orders(
+    body: ApsBatchMoveReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                aps.batch_move_work_orders(
+                    conn,
+                    mo_ids=body.mo_ids,
+                    new_line_code=body.new_line_code,
+                    new_due_date=body.new_due_date,
+                    new_priority=body.new_priority,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("APS_BATCH_MOVE_ERROR", str(exc), 422)
 
 
 @router.post("/aps/plans/select")
@@ -736,6 +859,57 @@ def aps_urgent_commit(body: UrgentCommitReq) -> Any:
         return err("URGENT_COMMIT_ERROR", str(exc), 422)
 
 
+@router.get("/aps/diagnostics")
+def aps_workbench_diagnostics(factory: str = Query(default="all")) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(aps_orchestrator.get_aps_workbench_diagnostics(conn, factory=factory))
+
+
+@router.post("/aps/rules/learn")
+def aps_learn_manual_rule(
+    body: ApsLearnRuleReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_orchestrator.learn_manual_scheduling_rule(
+                    conn,
+                    rule_type=body.rule_type,
+                    from_line_code=body.from_line_code,
+                    to_line_code=body.to_line_code,
+                    sku_id=body.sku_id,
+                    sku_name=body.sku_name,
+                    line_code=body.line_code,
+                    buffer_hours=body.buffer_hours,
+                    note_text=body.note_text,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("APS_LEARN_RULE_ERROR", str(exc), 422)
+
+
+@router.put("/aps/rules/{rule_id}")
+def aps_toggle_factory_rule(
+    rule_id: str,
+    body: ApsToggleRuleReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_orchestrator.toggle_aps_factory_rule(
+                    conn,
+                    rule_id=rule_id,
+                    enabled=body.enabled,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("APS_TOGGLE_RULE_ERROR", str(exc), 422)
+
+
 @router.get("/aps/orchestration/studio")
 def aps_orchestration_studio(factory: str = Query(default="all")) -> dict[str, Any]:
     with db_session() as conn:
@@ -788,6 +962,7 @@ def aps_orchestration_run(body: ApsOrchestrateRunReq) -> Any:
                     user_intent=body.user_intent,
                     factory=body.factory,
                     horizon_days=body.horizon_days,
+                    start_date=body.start_date,
                     actor=body.actor,
                 )
             )

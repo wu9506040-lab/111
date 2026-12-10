@@ -337,17 +337,134 @@ def _hydrate_draft(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     return d
 
 
-def _load_active_aps_kb_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        "SELECT * FROM knowledge_rules WHERE status = '生效' ORDER BY rule_id ASC"
-    ).fetchall()
-    aps_keywords = ("排产", "产能", "齐套", "冻结", "加班", "清洗", "CIP", "换线", "缓冲", "产线", "过敏原", "坚果", "花生", "乳", "优先", "工单")
+NON_APS_CATEGORIES = {
+    "数据质量", "数据清洗", "清洗", "因子", "预测", "需求事件", "需求预测", "价格", "库存", "主数据",
+}
+NON_APS_TEXT_MARKERS = (
+    "清洗第", "箱件换算", "单位换算", "3σ", "红冲", "高温因子", "脉冲", "断货还原", "断货需求还原",
+    "去重", "缺失值", "同比", "Global-LGBM", "Top-2", "滚动回测", "回测", "P90", "安全缓冲系数",
+    "单品预测", "预测模型", "大促高峰",
+)
+STRICT_APS_KEYWORDS = (
+    "缺料不排", "冻结期", "加班", "CIP", "过敏原", "换线", "跨线", "分流", "保养缓冲", "维护缓冲", "共享班组", "排产", "优先保供",
+)
+LOCKED_SAFETY_RULE_IDS = {"KB-010", "KB-014"}
+
+
+def _line_name_map(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute("SELECT line_code, line_name, category FROM production_lines").fetchall()
+    out: dict[str, str] = {}
+    for r in rows:
+        code = str(r["line_code"]).upper()
+        raw_name = str(r["line_name"] or code).strip()
+        # 去掉前导 "L1 " / "L4 " 等内部编号，对外统一呈现纯中文业务产线名（如 "礼盒线"）
+        clean_name = re.sub(r"^L\d+\s*", "", raw_name, flags=re.I).strip() or raw_name
+        out[code] = clean_name
+    return out
+
+
+def _humanize_text(text: str, line_map: dict[str, str]) -> str:
+    """将面向业务用户的文本中的产线内部代码与术语替换为易懂的中文业务表述。"""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    for code, name in sorted(line_map.items(), key=lambda kv: -len(kv[0])):
+        s = re.sub(rf"(?<![A-Za-z0-9]){re.escape(code)}(?:\s*{re.escape(name)}|线)?(?![A-Za-z0-9])", name, s, flags=re.I)
+    s = s.replace("CIP深度清洗", "防过敏深度清洗").replace("CIP清洗", "深度清洗").replace("CIP", "深度清洗")
+    s = s.replace("深度清洗 清洗", "深度清洗").replace("深度清洗 算子", "规矩").replace("算子", "规矩")
+    s = s.replace("ATP/CTP", "在途到料").replace("ATP", "在途到料")
+    s = s.replace("SKU画像", "商品特征").replace("KB规则", "工厂规矩")
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    return s
+
+
+def _is_aps_rule_row(d: dict[str, Any]) -> bool:
+    """严格筛选仅属于智能排产的规则，彻底杜绝数据清洗与预测因子规则串台。"""
+    rid = str(d.get("rule_id") or "")
+    if rid in LOCKED_SAFETY_RULE_IDS:
+        return True
+    cat = str(d.get("category") or "").strip()
+    if cat in NON_APS_CATEGORIES:
+        return False
+    desc_act = f"{d.get('description', '')} {d.get('action', '')}"
+    if any(m in desc_act for m in NON_APS_TEXT_MARKERS):
+        return False
+    if cat in ("排产", "产能", "工艺", "合规", "APS"):
+        return True
+    return any(k in desc_act for k in STRICT_APS_KEYWORDS)
+
+
+def _enrich_aps_rule(
+    conn: sqlite3.Connection,
+    d: dict[str, Any],
+    base_plan: dict[str, dict[str, Any]],
+    line_map: dict[str, str],
+) -> dict[str, Any]:
+    rid = str(d.get("rule_id") or "")
+    rule_text = f"{d.get('description', '')} {d.get('action', '')}"
+    is_locked = rid in LOCKED_SAFETY_RULE_IDS
+    if is_locked:
+        exec_mode = "auto_enforced"
+        plain_effect = "缺料工单自动拦在待排区，绝不虚排上机" if rid == "KB-010" else "近 48 小时已下发工单原地锁死，重排不动"
+    else:
+        patches, notes = _extract_deterministic_patches(
+            rule_text, base_plan, source_label="规则", conn=conn
+        )
+        if patches:
+            exec_mode = "auto_enforced"
+            plain_effect = _humanize_text(
+                "；".join(n.replace("[规则] ", "") for n in notes),
+                line_map,
+            )
+        else:
+            exec_mode = "advisory_only"
+            plain_effect = _humanize_text(str(d.get("action") or d.get("description") or ""), line_map)
+
+    src_raw = str(d.get("source") or "工厂经验")
+    if "内置" in src_raw or is_locked:
+        src_label = "安全底线"
+    elif "文档" in src_raw:
+        src_label = "制度文档提取"
+    elif "手工" in src_raw or "微调" in src_raw:
+        src_label = "老师傅调单沉淀"
+    else:
+        src_label = "排产审核沉淀"
+
+    raw_title = _humanize_text(str(d.get("description") or ""), line_map)
+    raw_title = re.sub(r"^有限排产规则确认[：:]\s*", "", raw_title).strip()
+    # 若标题被截断在括号/数字中间，优先用更完整清晰的 plain_effect 首句作标题
+    if raw_title.endswith(("（", "(", "：", ":")):
+        raw_title = plain_effect.split("；")[0][:36]
+    elif re.search(r"[（(][^）)]*$", raw_title):
+        raw_title = plain_effect.split("；")[0][:36]
+
+    out = dict(d)
+    out["plain_title"] = raw_title or plain_effect[:32]
+    out["plain_effect"] = plain_effect
+    out["execution_mode"] = exec_mode
+    out["execution_label"] = "自动生效" if exec_mode == "auto_enforced" else "人工核对提醒"
+    out["source_label"] = src_label
+    out["is_locked"] = is_locked
+    out["can_toggle"] = not is_locked
+    return out
+
+
+def _load_active_aps_kb_rules(conn: sqlite3.Connection, *, include_disabled: bool = False) -> list[dict[str, Any]]:
+    if include_disabled:
+        rows = conn.execute(
+            "SELECT * FROM knowledge_rules WHERE status IN ('生效', '停用') ORDER BY CASE WHEN status='生效' THEN 0 ELSE 1 END, rule_id ASC"
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM knowledge_rules WHERE status = '生效' ORDER BY rule_id ASC"
+        ).fetchall()
+    base_plan = _merge_operator_plan(_list_operators(conn), None)
+    line_map = _line_name_map(conn)
     out: list[dict[str, Any]] = []
     for r in rows:
         d = dict(r)
-        hay = f"{d.get('category', '')} {d.get('description', '')} {d.get('condition', '')} {d.get('action', '')}"
-        if d.get("category") in ("排产", "产能", "工艺", "合规", "APS") or any(k in hay for k in aps_keywords):
-            out.append(d)
+        if _is_aps_rule_row(d):
+            out.append(_enrich_aps_rule(conn, d, base_plan, line_map))
     return out
 
 
@@ -521,16 +638,46 @@ def _merge_operator_plan(
     return plan
 
 
+def _resolve_chinese_aliases(conn: sqlite3.Connection | None, text: str) -> tuple[str, list[str]]:
+    """把中文产线名/品类名（如'礼盒线'、'糕点线'）和中文商品名映射为内部编码，确保自然语言无需记代码即可命中求解器。"""
+    if conn is None or not text:
+        return text, []
+    normalized = text
+    matched_sku_ids: list[str] = []
+    line_rows = conn.execute("SELECT line_code, line_name, category FROM production_lines").fetchall()
+    for r in line_rows:
+        code = str(r["line_code"]).upper()
+        lname = str(r["line_name"] or "")
+        cat = str(r["category"] or "")
+        # 例如 "礼盒包装线" / "礼盒线" -> 替换为 L4，同时保留语义上下文
+        aliases = [lname]
+        if cat:
+            aliases.append(f"{cat}线")
+            aliases.append(f"{cat}产线")
+        for alias in sorted(set(a for a in aliases if a), key=len, reverse=True):
+            if alias in normalized and code not in normalized:
+                normalized = normalized.replace(alias, code)
+    sku_rows = conn.execute("SELECT sku_id, sku_name FROM skus").fetchall()
+    for r in sku_rows:
+        sid = str(r["sku_id"]).upper()
+        sname = str(r["sku_name"] or "")
+        short_name = re.sub(r"\s*\d+(?:g|kg|ml|L)\b", "", sname, flags=re.I).strip()
+        if (sname and sname in text) or (len(short_name) >= 2 and short_name in text):
+            matched_sku_ids.append(sid)
+    return normalized, sorted(set(matched_sku_ids))
+
+
 def _extract_deterministic_patches(
     text: str,
     current_plan: dict[str, dict[str, Any]],
     *,
     source_label: str,
+    conn: sqlite3.Connection | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """确定性解析中文业务规则/意图，输出结构化算子补丁与说明轨迹。"""
     if not text or not text.strip():
         return {}, []
-    t = text.strip()
+    t, alias_skus = _resolve_chinese_aliases(conn, text.strip())
     patches: dict[str, dict[str, Any]] = {}
     notes: list[str] = []
 
@@ -622,9 +769,9 @@ def _extract_deterministic_patches(
             f"[{source_label}] 开启维护缓冲 {bh:g}h（作用产线：{', '.join(buf_lines) if buf_lines else '全厂产线'}）"
         )
 
-    # 4. 指定 SKU / MO 优先提权
+    # 4. 指定 SKU / MO 优先提权（支持编码或中文商品名）
     if re.search(r"(?:优先|提权|加急|先排|保供)", t):
-        skus = sorted(set([x.upper() for x in re.findall(r"SKU-\d+", t, re.I)]))
+        skus = sorted(set([x.upper() for x in re.findall(r"SKU-\d+", t, re.I)] + alias_skus))
         mos = sorted(set([x.upper() for x in re.findall(r"MO-[\w-]+", t, re.I)]))
         if skus or mos:
             p = _ensure("op_profile_priority")
@@ -635,7 +782,7 @@ def _extract_deterministic_patches(
                 p["params"]["boosted_skus"] = sorted(set(cur_skus + skus))
             if mos:
                 p["params"]["boosted_mos"] = sorted(set(cur_mos + mos))
-            notes.append(f"[{source_label}] 启用画像提权，优先保障 {', '.join(skus + mos)}")
+            notes.append(f"[{source_label}] 启用重点商品提权，优先排产 {', '.join(skus + mos)}")
 
     # 5. 同族聚类 / 换线优先 vs 交期冲刺
     if re.search(r"(?:同族|同SKU|聚类|少换线|换线优先|减少换线|精益)", t):
@@ -774,6 +921,7 @@ def run_ai_aps_orchestration(
     actor: str = "排程员",
     parent_draft_id: str = "",
     horizon_days: int = 7,
+    start_date: str | None = None,
 ) -> dict[str, Any]:
     """执行一次 AI 有限排产编排：
     读取算子库 + 选中剧本 + 生效知识库规则 + SKU画像风险 + 用户自然语言指令
@@ -815,7 +963,7 @@ def run_ai_aps_orchestration(
             eff = "冻结期工单锁生效，已下发冻结工单锁定原位" if op_plan["op_freeze_lock"]["enabled"] else "当前剧本已临时关闭冻结锁"
             matched_rules.append({"rule_id": rid, "description": r["description"], "effect": eff})
             continue
-        patches, notes = _extract_deterministic_patches(rule_text, op_plan, source_label=rid)
+        patches, notes = _extract_deterministic_patches(rule_text, op_plan, source_label=rid, conn=conn)
         if patches:
             _apply_patches_inplace(op_plan, patches)
             kb_patch_notes.extend(notes)
@@ -863,11 +1011,12 @@ def run_ai_aps_orchestration(
     )
 
     # 4. 解析用户自然语言指令（确定性规则 + 可选 LLM 增强）
-    intent_patches, intent_notes = _extract_deterministic_patches(user_intent, op_plan, source_label="计划员指令")
+    intent_patches, intent_notes = _extract_deterministic_patches(user_intent, op_plan, source_label="计划员指令", conn=conn)
     _apply_patches_inplace(op_plan, intent_patches)
 
     ai_mode = "deterministic"
     llm_rationale = ""
+    llm_applied_patches = False
     if user_intent.strip() and llm_client.get_effective_llm_config(conn).configured:
         sys_prompt = (
             "你是制造企业有限排产(APS) AI 编排器。请根据用户自然语言排产要求和当前算子配置，"
@@ -895,7 +1044,21 @@ def run_ai_aps_orchestration(
             raw_patches = llm_res.get("patches")
             if isinstance(raw_patches, dict):
                 raw_patches.pop("op_kitting_gate", None)  # 硬护栏兜底
-                _apply_patches_inplace(op_plan, raw_patches)
+                if raw_patches:
+                    _apply_patches_inplace(op_plan, raw_patches)
+                    llm_applied_patches = True
+
+    line_map = _line_name_map(conn)
+    executable_effects = [
+        _humanize_text(n.replace("[计划员指令] ", ""), line_map) for n in intent_notes
+    ]
+    if llm_applied_patches and llm_rationale:
+        executable_effects.append(_humanize_text(llm_rationale, line_map))
+    advisory_notes: list[str] = []
+    if user_intent.strip() and not executable_effects:
+        advisory_notes.append(
+            f"「{user_intent.strip()}」暂超出当前排产求解器自动约束范围，已如实记为人工核对提醒，未伪装成自动求解生效。"
+        )
 
     trace.append(
         {
@@ -932,8 +1095,14 @@ def run_ai_aps_orchestration(
         plan_id=draft_plan_title,
         strategy=selected_pb["name"] if selected_pb else "AI算子编排",
         horizon_days=horizon_days,
+        start_date=start_date,
     )
     shadow_diff = _compute_shadow_diff(baseline_plan, result_plan)
+    shadow_diff["compilation"] = {
+        "executable_effects": executable_effects,
+        "advisory_notes": advisory_notes,
+        "intent_fully_compiled": bool(executable_effects) or not bool(user_intent.strip()),
+    }
 
     trace.append(
         {
@@ -1198,4 +1367,276 @@ def review_aps_draft(
         "draft": _hydrate_draft(updated_row),
         "created_rule": created_rule,
         "new_draft": new_draft,
+    }
+
+
+def _next_kb_rule_id(conn: sqlite3.Connection) -> str:
+    rows = conn.execute("SELECT rule_id FROM knowledge_rules").fetchall()
+    nums = [int(m.group(1)) for r in rows if (m := re.search(r"KB-(\d+)", str(r["rule_id"])))]
+    return f"KB-{max(nums, default=14) + 1:03d}"
+
+
+def learn_manual_scheduling_rule(
+    conn: sqlite3.Connection,
+    *,
+    rule_type: str,
+    from_line_code: str = "",
+    to_line_code: str = "",
+    sku_id: str = "",
+    sku_name: str = "",
+    line_code: str = "",
+    buffer_hours: float = 2.0,
+    note_text: str = "",
+    actor: str = "排程主管",
+) -> dict[str, Any]:
+    """把老师傅在甘特图上的真实调单动作直接沉淀为求解器可执行的工厂规矩（绝不存空壳文字）。
+
+    支持 5 类动作：
+    - reroute_allow: 允许 from_line_code 自动分流到 to_line_code（真写入 op_alt_line_routing）
+    - boost_sku: 将指定商品加入重点保供提权名单（真写入 op_profile_priority）
+    - ban_line_ot: 将指定产线加入禁止加班名单（真写入 op_overtime_policy）
+    - add_line_buffer: 为指定产线开启设备保养安全缓冲（真写入 op_maintenance_buffer）
+    - note_only: 诚实记为「人工核对提醒」，不伪装成求解器自动执行
+    """
+    ensure_aps_orchestration_seeded(conn)
+    rt = rule_type.strip().lower()
+    line_map = _line_name_map(conn)
+    ts = now_iso()
+    rule_id = _next_kb_rule_id(conn)
+    execution_mode = "auto_enforced"
+    plain_title = ""
+    action_text = ""
+
+    if rt == "reroute_allow":
+        fc = from_line_code.strip().upper()
+        tc = to_line_code.strip().upper()
+        if not fc or not tc or fc == tc:
+            raise ValueError("需要指定不同的来源产线与目标产线")
+        op = conn.execute(
+            "SELECT params_json FROM aps_orchestration_operators WHERE op_id = 'op_alt_line_routing'"
+        ).fetchone()
+        params = _safe_json_loads(op["params_json"] if op else "{}", {})
+        rmap = dict(params.get("routing_map") or {})
+        targets = list(rmap.get(fc) or [])
+        if tc not in targets:
+            targets.insert(0, tc)
+        rmap[fc] = targets
+        params["routing_map"] = rmap
+        params.setdefault("efficiency_factor", 0.88)
+        conn.execute(
+            "UPDATE aps_orchestration_operators SET is_enabled = 1, params_json = ?, updated_at = ? WHERE op_id = 'op_alt_line_routing'",
+            (json.dumps(params, ensure_ascii=False), ts),
+        )
+        fn = line_map.get(fc, fc)
+        tn = line_map.get(tc, tc)
+        plain_title = f"允许{fn}满载时自动分流至{tn}"
+        action_text = f"开启跨线分流：{fn}({fc}) 溢出的非冻结工单可自动分流至 {tn}({tc})"
+    elif rt == "boost_sku":
+        sid = sku_id.strip().upper()
+        if not sid:
+            raise ValueError("缺少商品标识")
+        sname = sku_name.strip()
+        if not sname:
+            sr = conn.execute("SELECT sku_name FROM skus WHERE sku_id = ?", (sid,)).fetchone()
+            sname = str(sr["sku_name"]) if sr else sid
+        op = conn.execute(
+            "SELECT params_json FROM aps_orchestration_operators WHERE op_id = 'op_profile_priority'"
+        ).fetchone()
+        params = _safe_json_loads(op["params_json"] if op else "{}", {})
+        boosted = list(params.get("boosted_skus") or [])
+        if sid not in boosted:
+            boosted.append(sid)
+        params["boosted_skus"] = boosted
+        conn.execute(
+            "UPDATE aps_orchestration_operators SET is_enabled = 1, params_json = ?, updated_at = ? WHERE op_id = 'op_profile_priority'",
+            (json.dumps(params, ensure_ascii=False), ts),
+        )
+        plain_title = f"「{sname}」自动优先排产保供"
+        action_text = f"重点保供提权：优先保障 {sid}（{sname}）提前排产"
+    elif rt == "ban_line_ot":
+        lc = line_code.strip().upper()
+        if not lc:
+            raise ValueError("缺少产线标识")
+        op = conn.execute(
+            "SELECT params_json FROM aps_orchestration_operators WHERE op_id = 'op_overtime_policy'"
+        ).fetchone()
+        params = _safe_json_loads(op["params_json"] if op else "{}", {})
+        banned = sorted(set([str(x).upper() for x in (params.get("banned_lines") or [])] + [lc]))
+        params["banned_lines"] = banned
+        conn.execute(
+            "UPDATE aps_orchestration_operators SET params_json = ?, updated_at = ? WHERE op_id = 'op_overtime_policy'",
+            (json.dumps(params, ensure_ascii=False), ts),
+        )
+        ln = line_map.get(lc, lc)
+        plain_title = f"{ln}不安排加班"
+        action_text = f"{lc}禁止加班（不安排班后及周末加班）"
+    elif rt == "add_line_buffer":
+        lc = line_code.strip().upper()
+        bh = max(0.5, min(8.0, float(buffer_hours or 2.0)))
+        op = conn.execute(
+            "SELECT params_json FROM aps_orchestration_operators WHERE op_id = 'op_maintenance_buffer'"
+        ).fetchone()
+        params = _safe_json_loads(op["params_json"] if op else "{}", {})
+        tlines = sorted(set([str(x).upper() for x in (params.get("target_lines") or [])] + ([lc] if lc else [])))
+        params["buffer_hours_per_line"] = bh
+        if tlines:
+            params["target_lines"] = tlines
+        conn.execute(
+            "UPDATE aps_orchestration_operators SET is_enabled = 1, params_json = ?, updated_at = ? WHERE op_id = 'op_maintenance_buffer'",
+            (json.dumps(params, ensure_ascii=False), ts),
+        )
+        ln = line_map.get(lc, "全厂产线") if lc else "全厂产线"
+        plain_title = f"{ln}每周预留 {bh:g} 小时保养缓冲"
+        action_text = f"{lc or '全厂'}每周预留 {bh:g} 小时保养缓冲"
+    elif rt == "note_only":
+        clean_note = note_text.strip()
+        if not clean_note:
+            raise ValueError("请填写需要记住的车间经验")
+        execution_mode = "advisory_only"
+        plain_title = _humanize_text(clean_note[:32] + ("…" if len(clean_note) > 32 else ""), line_map)
+        action_text = clean_note
+    else:
+        raise ValueError(f"不支持的规律类型：{rule_type}")
+
+    conn.execute(
+        """
+        INSERT INTO knowledge_rules
+        (rule_id, category, description, condition, action, source, created_at, status, hit_count, notes)
+        VALUES (?,?,?,?,?,'老师傅调单沉淀',?,'生效',1,?)
+        """,
+        (
+            rule_id,
+            "排产",
+            plain_title,
+            "每次排产自动生效" if execution_mode == "auto_enforced" else "人工审核排程时提醒核对",
+            action_text,
+            ts[:10],
+            f"由 {actor} 在排产工作台顺手沉淀（{execution_mode}）",
+        ),
+    )
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="排产顺手沉淀规矩",
+        target_obj=f"{rule_id} ({plain_title})",
+        before_val="",
+        after_val=f"{action_text} [{execution_mode}]",
+        approval_status="已生效",
+        notes="老师傅调单后顺手沉淀为本厂排产规矩",
+    )
+    return {
+        "rule_id": rule_id,
+        "plain_title": plain_title,
+        "plain_effect": _humanize_text(action_text, line_map),
+        "execution_mode": execution_mode,
+        "execution_label": "自动生效" if execution_mode == "auto_enforced" else "人工核对提醒",
+    }
+
+
+def toggle_aps_factory_rule(
+    conn: sqlite3.Connection,
+    *,
+    rule_id: str,
+    enabled: bool,
+    actor: str = "排程主管",
+) -> dict[str, Any]:
+    """启停某条本厂排产规矩（安全底线不可停用）。"""
+    rid = rule_id.strip().upper()
+    if rid in LOCKED_SAFETY_RULE_IDS and not enabled:
+        raise ValueError("该条属于车间安全底线规矩，不可停用")
+    row = conn.execute("SELECT * FROM knowledge_rules WHERE rule_id = ?", (rid,)).fetchone()
+    if row is None:
+        raise ValueError(f"未找到排产规矩：{rid}")
+    new_status = "生效" if enabled else "停用"
+    conn.execute("UPDATE knowledge_rules SET status = ? WHERE rule_id = ?", (new_status, rid))
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="切换排产规矩状态",
+        target_obj=f"{rid} ({row['description']})",
+        before_val=str(row["status"]),
+        after_val=new_status,
+        approval_status="已生效",
+        notes="排产工作台直接切换本厂规矩开关",
+    )
+    return {"rule_id": rid, "status": new_status, "enabled": enabled}
+
+
+def get_aps_workbench_diagnostics(conn: sqlite3.Connection, *, factory: str = "all") -> dict[str, Any]:
+    """为智能排产工作台生成首屏实时诊断建议、3 套可选方案、纯排产本厂规矩列表与最近可撤销快照。"""
+    from backend.app.services import decision_options as dec_service
+
+    ensure_aps_orchestration_seeded(conn)
+    overview = aps_service.get_aps_overview(conn, factory=factory)
+    active = overview["active_plan"]
+    line_map = _line_name_map(conn)
+
+    suggestions: list[dict[str, Any]] = []
+    busy_lines = [ls for ls in active.get("line_summary", []) if float(ls.get("load_pct", 0)) >= 92.0]
+    shortage_jobs = int(active.get("shortage_jobs", 0))
+    late_jobs = int(active.get("late_jobs", 0))
+    overflow_jobs = int(active.get("overflow_jobs", 0))
+    setup_hours = float(active.get("setup_hours", 0.0))
+
+    if busy_lines or overflow_jobs > 0:
+        top_line = max(busy_lines, key=lambda x: float(x.get("load_pct", 0))) if busy_lines else None
+        if top_line:
+            suggestions.append(
+                {
+                    "id": "sug_reroute",
+                    "severity": "high",
+                    "title": f"{top_line['line_name']}负荷已达 {top_line['load_pct']}%，存在拥堵风险",
+                    "action_label": "试算兼容产线分流",
+                    "intent_text": f"开启跨线分流，缓解{top_line['line_name']}拥堵并优先保交期",
+                }
+            )
+    if shortage_jobs > 0:
+        suggestions.append(
+            {
+                "id": "sug_atp",
+                "severity": "warn",
+                "title": f"{shortage_jobs} 单因物料未齐套被安全拦在待排区",
+                "action_label": "试算在途到料预约解锁",
+                "intent_text": "启用在途到料动态齐套解锁，到货后自动排产",
+                "link_to": "/sop",
+                "link_label": "去催料",
+            }
+        )
+    if setup_hours >= 1.0 or late_jobs > 0:
+        suggestions.append(
+            {
+                "id": "sug_cluster",
+                "severity": "info",
+                "title": (
+                    f"当前共 {late_jobs} 单预计延期、换线耗时 {setup_hours}h，可尝试优化排产顺序"
+                    if late_jobs > 0
+                    else f"当前换线耗时 {setup_hours}h，可通过同款连续排进一步压缩换模"
+                ),
+                "action_label": "试算同款连续排省换线",
+                "intent_text": "开启同款聚类减少换线，并进行局部数学寻优",
+            }
+        )
+
+    options_payload = dec_service.get_mainline_decision_options(conn, factory=factory)
+    factory_rules = _load_active_aps_kb_rules(conn, include_disabled=True)
+
+    # 最近一条可回滚的排产/主线快照，供页面顶部一键撤销
+    snap_row = conn.execute(
+        """
+        SELECT snapshot_id, domain, action_label, created_at
+        FROM operation_snapshots
+        WHERE status = '可回滚' AND domain IN ('aps', 'plan_bundle')
+        ORDER BY created_at DESC, snapshot_id DESC
+        LIMIT 1
+        """
+    ).fetchone()
+
+    return {
+        "suggestions": suggestions[:3],
+        "decision_options": options_payload.get("options", []),
+        "baseline_metrics": options_payload.get("baseline", {}),
+        "factory_rules": factory_rules,
+        "active_rule_count": sum(1 for r in factory_rules if r.get("status") == "生效"),
+        "latest_undo_snapshot": dict(snap_row) if snap_row else None,
+        "line_name_map": line_map,
     }

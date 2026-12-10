@@ -54,6 +54,24 @@ def create_snapshot(
             ).fetchall()
         ]
         payload = {"lines": lines, "effective_from_week": cur_wk, "future_calendar": future_cal}
+    elif domain == "plan_bundle":
+        # 全量主线计划快照：用于推演分支应用回主线或主线方案切换，支持 100% 完整撤销
+        meta = conn.execute("SELECT * FROM active_aps_meta WHERE id = 1").fetchone()
+        sched = [dict(r) for r in conn.execute("SELECT * FROM active_aps_schedule").fetchall()]
+        ops = [dict(r) for r in conn.execute("SELECT op_id, is_enabled, params_json FROM aps_orchestration_operators").fetchall()]
+        fb_rows = [dict(r) for r in conn.execute("SELECT id, baseline_qty FROM forecast_baseline").fetchall()]
+        wo_rows = [dict(r) for r in conn.execute("SELECT * FROM work_orders").fetchall()]
+        line_rows = [dict(r) for r in conn.execute("SELECT line_code, hours_per_day, weekly_hours, net_rate, eff_ratio FROM production_lines").fetchall()]
+        cal_rows = [dict(r) for r in conn.execute("SELECT id, hours_per_day, available_hours, effective_cap FROM line_weekly_calendar").fetchall()]
+        payload = {
+            "meta": dict(meta) if meta else None,
+            "schedule": sched,
+            "operators": ops,
+            "forecast_baseline": fb_rows,
+            "work_orders": wo_rows,
+            "production_lines": line_rows,
+            "line_weekly_calendar": cal_rows,
+        }
 
     snap_id = _next_snapshot_id(conn)
     conn.execute(
@@ -189,6 +207,47 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
                     (l["net_rate"], l["eff_ratio"], l["net_rate"], l["line_code"], eff_wk),
                 )
         detail = f"已恢复 {len(payload.get('lines') or [])} 条产线标准节拍及当前/未来周历（历史周历完整保留）"
+    elif domain == "plan_bundle":
+        for fb in payload.get("forecast_baseline") or []:
+            conn.execute("UPDATE forecast_baseline SET baseline_qty=? WHERE id=?", (fb["baseline_qty"], fb["id"]))
+        for ln in payload.get("production_lines") or []:
+            conn.execute(
+                "UPDATE production_lines SET hours_per_day=?, weekly_hours=?, net_rate=?, eff_ratio=? WHERE line_code=?",
+                (ln["hours_per_day"], ln["weekly_hours"], ln["net_rate"], ln["eff_ratio"], ln["line_code"]),
+            )
+        for cal in payload.get("line_weekly_calendar") or []:
+            conn.execute(
+                "UPDATE line_weekly_calendar SET hours_per_day=?, available_hours=?, effective_cap=? WHERE id=?",
+                (cal["hours_per_day"], cal["available_hours"], cal["effective_cap"], cal["id"]),
+            )
+        conn.execute("DELETE FROM work_orders")
+        for wo in payload.get("work_orders") or []:
+            cols = list(wo.keys())
+            conn.execute(
+                f"INSERT INTO work_orders ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                [wo[c] for c in cols],
+            )
+        conn.execute("DELETE FROM active_aps_schedule")
+        conn.execute("DELETE FROM active_aps_meta")
+        meta = payload.get("meta")
+        if isinstance(meta, dict):
+            cols = list(meta.keys())
+            conn.execute(
+                f"INSERT INTO active_aps_meta ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                [meta[c] for c in cols],
+            )
+        for item in payload.get("schedule") or []:
+            cols = list(item.keys())
+            conn.execute(
+                f"INSERT INTO active_aps_schedule ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                [item[c] for c in cols],
+            )
+        for op in payload.get("operators") or []:
+            conn.execute(
+                "UPDATE aps_orchestration_operators SET is_enabled=?, params_json=? WHERE op_id=?",
+                (op["is_enabled"], op["params_json"], op["op_id"]),
+            )
+        detail = f"已完整回滚主线计划（恢复 {len(payload.get('work_orders') or [])} 张工单、产线班制与排程状态）"
     else:
         raise ValueError(f"暂不支持回滚域：{domain}")
 

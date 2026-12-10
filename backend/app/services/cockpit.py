@@ -225,31 +225,31 @@ def _compute_cockpit_overview(
     if focus_gap < 0 and rec_scene:
         today_actions.append({
             "title": f"评估 {focus_m}「{rec_scene['scenario_name']}」以缓解 {bn_line} 瓶颈（缺口 {abs(focus_gap):,.0f} 件）",
-            "action_label": "去 S&OP 对比",
+            "action_label": "对比扩能方案",
             "route": "/sop",
         })
     if mps_preview["total_suggested_orders"] > 0:
         today_actions.append({
-            "title": f"核对并下发本周 {mps_preview['total_suggested_orders']} 张 MPS 建议补产工单（合计 {mps_preview['total_suggested_qty']:,.0f} 件）至 APS",
-            "action_label": "下发 MPS 工单",
+            "title": f"核对并下发本周 {mps_preview['total_suggested_orders']} 张建议补产工单（合计 {mps_preview['total_suggested_qty']:,.0f} 件）",
+            "action_label": "核对补产工单",
             "route": "/sop",
         })
     if pending_reviews > 0:
         today_actions.append({
-            "title": f"审核 {pending_reviews} 条待办异常，确认后自动联动事件并沉淀 KB 规则",
-            "action_label": "去审核中心",
+            "title": f"处理 {pending_reviews} 条异常消息，确认后自动联动预测并沉淀规则",
+            "action_label": "查看异常消息",
             "route": "/ops",
         })
     if pending_urgent:
         today_actions.append({
-            "title": f"评估待决策急单 {pending_urgent['insert_id']}（{pending_urgent['sku_name']} {float(pending_urgent['qty']):,.0f} 件）插单方案",
-            "action_label": "去 APS 插单",
+            "title": f"评估待处理急单（{pending_urgent['sku_name']} {float(pending_urgent['qty']):,.0f} 件）插单方案",
+            "action_label": "查看排产插单",
             "route": "/aps",
         })
     elif top_cause:
         today_actions.append({
-            "title": f"将「{top_cause['category']}」实测损失 {top_cause['lost_hours']}h 归因回流企业配置并滚动重排",
-            "action_label": "去执行闭环",
+            "title": f"将「{top_cause['category']}」实测损失 {top_cause['lost_hours']}h 归因回流企业参数并重排",
+            "action_label": "查看执行反馈",
             "route": "/execution",
         })
 

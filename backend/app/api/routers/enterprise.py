@@ -16,11 +16,14 @@ from backend.app.services import (
     autonomy_and_docs,
     connectors,
     data_hub,
+    decision_options,
     demand_orchestrator,
     enterprise_kb_bridge,
     executive_sandbox,
+    explainability,
     job_runner,
     kb_engine,
+    notifications,
     onboarding_wizard,
     order_feasibility,
     retrieval,
@@ -79,7 +82,30 @@ class SandboxSimulateReq(BaseModel):
     drop_tail_skus: int = 0
     outsource_ratio_pct: float = 0.0
     factory: str = "all"
-    focus_month: str = "2027-01"
+    focus_month: str | None = None
+    actor: str = "管理层"
+
+
+class DecisionOptionApplyReq(BaseModel):
+    option_id: str
+    factory: str = "all"
+    actor: str = "管理层"
+
+
+class AlertRulesUpdateReq(BaseModel):
+    load_warn_pct: float | None = None
+    inventory_min_days: float | None = None
+    forecast_drift_pct: float | None = None
+    notify_material_shortage: bool | None = None
+    notify_data_anomaly: bool | None = None
+    actor: str = "管理员"
+
+
+class NotificationStateReq(BaseModel):
+    notif_key: str | None = None
+    status: str = "read"
+    mark_all: bool = False
+    factory: str = "all"
 
 
 class OnboardingApplyReq(BaseModel):
@@ -277,7 +303,13 @@ def root_cause_audit_api(factory: str = Query(default="all")) -> dict[str, Any]:
         return ok(root_cause.audit_plan_distortion(conn, factory=factory))
 
 
-# --- C4: 老板纯沙箱经营沙盘推演 ---
+# --- C4: 经营推演分支（沙箱试算 + 元信息 + 安全合回主线） ---
+
+@router.get("/cockpit/sandbox/meta")
+def executive_sandbox_meta_api(factory: str = Query(default="all")) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(executive_sandbox.get_sandbox_meta(conn, factory=factory))
+
 
 @router.post("/cockpit/sandbox/simulate")
 def executive_sandbox_api(body: SandboxSimulateReq) -> dict[str, Any]:
@@ -292,6 +324,158 @@ def executive_sandbox_api(body: SandboxSimulateReq) -> dict[str, Any]:
                 outsource_ratio_pct=body.outsource_ratio_pct,
                 factory=body.factory,
                 focus_month=body.focus_month,
+            )
+        )
+
+
+@router.post("/cockpit/sandbox/apply")
+def executive_sandbox_apply_api(
+    body: SandboxSimulateReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "需求计划员")),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            executive_sandbox.apply_sandbox_to_mainline(
+                conn,
+                demand_growth_pct=body.demand_growth_pct,
+                target_category=body.target_category,
+                extra_shift_lines=body.extra_shift_lines,
+                drop_tail_skus=body.drop_tail_skus,
+                outsource_ratio_pct=body.outsource_ratio_pct,
+                factory=body.factory,
+                focus_month=body.focus_month,
+                actor=body.actor,
+            )
+        )
+
+
+# --- 主线多方案决策引擎 ---
+
+@router.get("/cockpit/decision-options")
+def decision_options_api(
+    factory: str = Query(default="all"),
+    version: str | None = Query(default=None),
+    focus_month: str | None = Query(default=None),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            decision_options.get_mainline_decision_options(
+                conn,
+                factory=factory,
+                version=version,
+                focus_month=focus_month,
+            )
+        )
+
+
+@router.post("/cockpit/decision-options/apply")
+def apply_decision_option_api(
+    body: DecisionOptionApplyReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                decision_options.apply_decision_option(
+                    conn,
+                    option_id=body.option_id,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DECISION_OPTION_ERROR", str(exc), 422)
+
+
+# --- 统一白盒归因追溯 ---
+
+@router.get("/explain/forecast")
+def explain_forecast_api(
+    sku_id: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    week_start: str | None = Query(default=None),
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            explainability.explain_forecast(
+                conn,
+                sku_id=sku_id,
+                category=category,
+                week_start=week_start,
+                version=version,
+                factory=factory,
+            )
+        )
+
+
+@router.get("/explain/schedule")
+def explain_schedule_api(
+    mo_id: str | None = Query(default=None),
+    line_code: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                explainability.explain_schedule(
+                    conn,
+                    mo_id=mo_id,
+                    line_code=line_code,
+                    factory=factory,
+                )
+            )
+    except ValueError as exc:
+        return err("EXPLAIN_SCHEDULE_ERROR", str(exc), 404)
+
+
+# --- 统一异常提醒规则与消息通知总线 ---
+
+@router.get("/notifications")
+def list_notifications_api(
+    factory: str = Query(default="all"),
+    include_dismissed: bool = Query(default=False),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(notifications.list_notifications(conn, factory=factory, include_dismissed=include_dismissed))
+
+
+@router.post("/notifications/state")
+def update_notification_state_api(body: NotificationStateReq) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            notifications.mark_notification(
+                conn,
+                notif_key=body.notif_key,
+                status=body.status,
+                mark_all=body.mark_all,
+                factory=body.factory,
+            )
+        )
+
+
+@router.get("/config/alert-rules")
+def get_alert_rules_api() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(notifications.get_alert_rules(conn))
+
+
+@router.put("/config/alert-rules")
+def update_alert_rules_api(
+    body: AlertRulesUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "排程主管", "需求计划员")),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            notifications.update_alert_rules(
+                conn,
+                load_warn_pct=body.load_warn_pct,
+                inventory_min_days=body.inventory_min_days,
+                forecast_drift_pct=body.forecast_drift_pct,
+                notify_material_shortage=body.notify_material_shortage,
+                notify_data_anomaly=body.notify_data_anomaly,
+                actor=body.actor,
             )
         )
 

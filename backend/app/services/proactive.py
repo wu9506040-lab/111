@@ -215,9 +215,17 @@ def route_unified_experience(
     if not txt:
         raise ValueError("请输入需要沉淀的业务经验描述")
 
-    # 判定归属域
-    aps_score = sum(1 for k in ("产线", "加班", "CIP", "cip", "清洗", "过敏原", "坚果", "花生", "乳", "换线", "缓冲", "保养", "跨线", "备线", "ATP", "到料", "排产", "工单", "冻结") if k in txt)
-    dem_score = sum(1 for k in ("预测", "断货", "还原", "WAPE", "VIF", "因子", "分位数", "P90", "层级", "调和", "模型", "冷启动", "间歇", "集成", "安全库存") if k in txt)
+    # 判定归属域（通用制造业核心词 + 动态扩展行业特征词，避免单一行业硬编码）
+    aps_base_kw = (
+        "产线", "加班", "清洗", "隔离", "换线", "换模", "换色", "缓冲", "保养",
+        "跨线", "备线", "分流", "到料", "排产", "工单", "冻结", "班次", "模具", "工装",
+    )
+    ent_row = conn.execute("SELECT * FROM enterprise_config WHERE id = 1").fetchone()
+    ent_dict = dict(ent_row) if ent_row else {}
+    industry_txt = str(ent_dict.get("template_name") or ent_dict.get("industry_template") or ent_dict.get("enterprise_name") or "")
+    industry_aps_extra = ("CIP", "cip", "过敏原", "杀菌", "清洁") if ("食品" in industry_txt or "快消" in industry_txt or "医药" in industry_txt) else ()
+    aps_score = sum(1 for k in (aps_base_kw + industry_aps_extra) if k in txt)
+    dem_score = sum(1 for k in ("预测", "断货", "还原", "误差", "因子", "分位数", "备货区间", "层级", "调和", "模型", "冷启动", "间歇", "集成", "安全库存") if k in txt)
     if aps_score >= dem_score and aps_score > 0:
         domain, category = "有限排产", "排产"
     elif dem_score > 0:

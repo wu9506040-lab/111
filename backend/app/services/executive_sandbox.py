@@ -289,8 +289,9 @@ def run_executive_sandbox(
     outsource_ratio_pct: float = 0.0,
     factory: str = "all",
     focus_month: str | None = None,
+    horizon_days: int | None = None,
 ) -> dict[str, Any]:
-    """在数据库事务 SAVEPOINT 沙箱内真实联动 S&OP + 采购 + APS 14 天排程，算完强制回滚。"""
+    """在数据库事务 SAVEPOINT 沙箱内真实联动 S&OP + 采购 + 动态周期 APS 排程，算完强制回滚。"""
     growth = max(-40.0, min(80.0, float(demand_growth_pct)))
     outsource = max(0.0, min(50.0, float(outsource_ratio_pct)))
     drop_n = max(0, min(5, int(drop_tail_skus)))
@@ -298,10 +299,10 @@ def run_executive_sandbox(
     eff_month = focus_month or master_repo.get_default_focus_month(conn)
 
     aps_ov = aps.get_aps_overview(conn, factory=factory)
-    horizon_days = int(aps_ov["active_plan"].get("horizon_days") or 7)
+    eff_horizon = max(3, min(90, int(horizon_days or aps_ov["active_plan"].get("horizon_days") or 7)))
     base_sop = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
     base_proc = sop.generate_procurement_requisitions(conn, factory=factory)
-    base_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=horizon_days, plan_id="沙盘基线")
+    base_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=eff_horizon, plan_id="沙盘基线")
 
     sp_name = "sp_exec_sandbox"
     conn.execute(f"SAVEPOINT {sp_name}")
@@ -317,7 +318,7 @@ def run_executive_sandbox(
         )
         sim_sop = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
         sim_proc = sop.generate_procurement_requisitions(conn, factory=factory)
-        sim_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=horizon_days, plan_id="沙盘推演版")
+        sim_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=eff_horizon, plan_id="沙盘推演版")
     finally:
         conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
         conn.execute(f"RELEASE SAVEPOINT {sp_name}")
@@ -350,6 +351,7 @@ def apply_sandbox_to_mainline(
     outsource_ratio_pct: float = 0.0,
     factory: str = "all",
     focus_month: str | None = None,
+    horizon_days: int | None = None,
     actor: str = "管理层",
 ) -> dict[str, Any]:
     """将推演分支的满意组合安全合回正式主线计划（落盘前强制生成 plan_bundle 快照，支持随时一键撤销）。"""
@@ -360,10 +362,10 @@ def apply_sandbox_to_mainline(
     eff_month = focus_month or master_repo.get_default_focus_month(conn)
 
     aps_ov = aps.get_aps_overview(conn, factory=factory)
-    horizon_days = int(aps_ov["active_plan"].get("horizon_days") or 7)
+    eff_horizon = max(3, min(90, int(horizon_days or aps_ov["active_plan"].get("horizon_days") or 7)))
     base_sop = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
     base_proc = sop.generate_procurement_requisitions(conn, factory=factory)
-    base_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=horizon_days, plan_id="主线变更前")
+    base_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=eff_horizon, plan_id="主线变更前")
 
     snap_id = snapshots.create_snapshot(
         conn,
@@ -388,7 +390,7 @@ def apply_sandbox_to_mainline(
         conn,
         operator_config={},
         factory=factory,
-        horizon_days=horizon_days,
+        horizon_days=eff_horizon,
         plan_id="推演采纳版",
         strategy="推演方案采纳生效",
     )

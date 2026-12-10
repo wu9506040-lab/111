@@ -50,6 +50,7 @@ class Settings:
     database_url: str = ""
     redis_url: str = ""
     platform_env: str = "development"
+    allow_demo_role_switch: bool = True
     max_upload_mb: int = 20
     cors_origins: tuple[str, ...] = ("http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3001", "http://127.0.0.1:3001", "http://localhost:5173")
 
@@ -82,6 +83,15 @@ def get_settings() -> Settings:
     )
     cors_origins = tuple(x.strip() for x in cors_raw.split(",") if x.strip()) or ("*",)
 
+    platform_env = os.environ.get("PLATFORM_ENV", "development").strip().lower()
+    raw_switch = os.environ.get("ALLOW_DEMO_ROLE_SWITCH", "").strip().lower()
+    if raw_switch in ("1", "true", "yes", "on"):
+        allow_demo_switch = True
+    elif raw_switch in ("0", "false", "no", "off"):
+        allow_demo_switch = False
+    else:
+        allow_demo_switch = platform_env != "production"
+
     return Settings(
         project_root=PROJECT_ROOT,
         var_dir=var_dir,
@@ -92,7 +102,8 @@ def get_settings() -> Settings:
         llm=llm,
         database_url=os.environ.get("DATABASE_URL", "").strip(),
         redis_url=os.environ.get("REDIS_URL", "").strip(),
-        platform_env=os.environ.get("PLATFORM_ENV", "development").strip().lower(),
+        platform_env=platform_env,
+        allow_demo_role_switch=allow_demo_switch,
         max_upload_mb=int(os.environ.get("PLATFORM_MAX_UPLOAD_MB", "20")),
         cors_origins=cors_origins,
     )

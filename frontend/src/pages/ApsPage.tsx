@@ -2023,7 +2023,7 @@ export default function ApsPage() {
                       <span>{c.sku_name}</span>
                       <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--muted)' }}>· {lineNameOf(c.line_code)}</span>
                     </div>
-                    <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{c.detail}</div>
+                    <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{(c.detail || '').replace(/L\d+\s+/g, '')}</div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                     <span className={`pill ${isShortage ? 'pill-risk' : 'pill-warn'}`}>{c.type}</span>

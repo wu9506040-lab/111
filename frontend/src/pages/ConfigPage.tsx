@@ -239,9 +239,9 @@ const FACT_LABELS: Record<string, string> = {
   zero_week_share: '零销量周占比',
   stockout_weeks: '严重断货周数',
   selected_model: '优选模型',
-  backtest_wape_baseline: '基线回测 WAPE(%)',
-  backtest_wape_with_events: '含事件 WAPE(%)',
-  fva: '人工调整增值(FVA)',
+  backtest_wape_baseline: '基线历史误差(%)',
+  backtest_wape_with_events: '含事件预测误差(%)',
+  fva: '人工调整提准贡献',
   adopted_event_count: '已采纳事件数',
   inventory_coverage_weeks: '成品库存覆盖周',
   forecast_12w_total: '未来12周预测合计',
@@ -884,7 +884,7 @@ export default function ConfigPage() {
               </div>
             </div>
             <div style={{ marginTop: 12, fontSize: 12, color: 'var(--muted)', lineHeight: 1.65 }}>
-              说明：所有数学计算（预测基线、WAPE/FVA、S&amp;OP 缺口、APS 排程、BOM 齐套）仍由确定性中台与求解器计算，LLM 仅负责异构数据编排、语义理解、画像撰写、白盒归因与待确认草案生成，**严禁静默修改生产数据**。
+              说明：所有数学核算（销量预测、产销缺口、有限产能排程与物料齐套）均由确定性引擎精确计算；大模型仅负责数据映射、语义理解、文字解释与待确认方案草案生成，严禁静默修改任何生产数据。
             </div>
           </div>
         </div>

@@ -1581,13 +1581,14 @@ def get_aps_workbench_diagnostics(conn: sqlite3.Connection, *, factory: str = "a
     if busy_lines or overflow_jobs > 0:
         top_line = max(busy_lines, key=lambda x: float(x.get("load_pct", 0))) if busy_lines else None
         if top_line:
+            clean_top_name = line_map.get(str(top_line.get("line_code") or ""), _humanize_text(str(top_line.get("line_name") or ""), line_map))
             suggestions.append(
                 {
                     "id": "sug_reroute",
                     "severity": "high",
-                    "title": f"{top_line['line_name']}负荷已达 {top_line['load_pct']}%，存在拥堵风险",
+                    "title": f"{clean_top_name}负荷已达 {top_line['load_pct']}%，存在拥堵风险",
                     "action_label": "试算兼容产线分流",
-                    "intent_text": f"开启跨线分流，缓解{top_line['line_name']}拥堵并优先保交期",
+                    "intent_text": f"开启跨线分流，缓解{clean_top_name}拥堵并优先保交期",
                 }
             )
     if shortage_jobs > 0:

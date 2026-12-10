@@ -25,6 +25,7 @@ services:
         condition: service_healthy
     environment:
       PLATFORM_ENV: production
+      ALLOW_DEMO_ROLE_SWITCH: ${ALLOW_DEMO_ROLE_SWITCH:-false}
       DATABASE_URL: postgresql://${PG_USER:-smart_mfg}:${PG_PASSWORD:-change_me_strong_password}@postgres:5432/${PG_DB:-smart_mfg}
       PLATFORM_SECRET_KEY: ${PLATFORM_SECRET_KEY:-please-set-a-32-char-random-secret-key}
       PLATFORM_MAX_UPLOAD_MB: ${PLATFORM_MAX_UPLOAD_MB:-20}

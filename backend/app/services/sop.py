@@ -714,7 +714,7 @@ def preview_mps_work_orders(
     horizon_weeks: int = 1,
 ) -> dict[str, Any]:
     """按 净需求 = 未来周预测 + 安全库存 - 成品在库 - 在途 - 已有本周工单 自动测算 MPS 建议补产工单及 BOM 齐套。"""
-    ent = conn.execute("SELECT active_version, active_sop_scene FROM enterprise_config WHERE id = 1").fetchone()
+    ent = conn.execute("SELECT active_version, active_sop_scene, as_of_date FROM enterprise_config WHERE id = 1").fetchone()
     ver = version or (str(ent["active_version"]) if (ent and ent["active_version"]) else "v1.0")
     hw = max(1, min(int(horizon_weeks), 4))
 
@@ -724,10 +724,15 @@ def preview_mps_work_orders(
     ).fetchall()
     target_weeks = [str(r["week_start"]) for r in wk_rows]
     if not target_weeks:
+        raw_as_of = str(ent["as_of_date"] or "").strip()[:10] if ent else ""
+        try:
+            fallback_due = (date.fromisoformat(raw_as_of) + timedelta(days=6)).isoformat() if raw_as_of else (date.today() + timedelta(days=6)).isoformat()
+        except ValueError:
+            fallback_due = (date.today() + timedelta(days=6)).isoformat()
         return {
             "version": ver,
             "target_weeks": [],
-            "due_date": "2026-12-13",
+            "due_date": fallback_due,
             "total_suggested_orders": 0,
             "total_suggested_qty": 0.0,
             "total_est_hours": 0.0,

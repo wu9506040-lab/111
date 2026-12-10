@@ -10,7 +10,18 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.app.agent import ledger, llm_client, orchestrator
-from backend.app.api.auth_guard import require_roles, resolve_request_user
+from backend.app.api.auth_guard import (
+    ROLE_ADMIN,
+    ROLE_ALL_OPERATORS,
+    ROLE_APS_WRITE,
+    ROLE_DATA_OR_DEMAND,
+    ROLE_DATA_WRITE,
+    ROLE_DEMAND_WRITE,
+    ROLE_EXEC_WRITE,
+    ROLE_SOP_WRITE,
+    require_roles,
+    resolve_request_user,
+)
 from backend.app.api.deps import UploadTooLargeError, err, ok, read_upload_bytes_limited, validate_upload_bytes
 from backend.app.config import get_settings
 from backend.app.db.connection import append_audit, db_session
@@ -452,7 +463,10 @@ def ops_roi_dashboard(factory: str = Query(default="all")) -> dict[str, Any]:
 
 
 @router.post("/ops/experience/route")
-def ops_experience_route(body: ExperienceRouteReq) -> Any:
+def ops_experience_route(
+    body: ExperienceRouteReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(proactive.route_unified_experience(conn, experience_text=body.experience_text, actor=body.actor))
@@ -489,7 +503,10 @@ def demand_sku_detail(
 
 
 @router.post("/demand/pipeline/run")
-def demand_pipeline_run(body: PipelineRunReq) -> dict[str, Any]:
+def demand_pipeline_run(
+    body: PipelineRunReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(forecasting.run_demand_pipeline(conn, trigger_by=body.trigger_by, actor=body.actor))
 
@@ -501,7 +518,10 @@ def demand_events_list(sku_id: str | None = Query(default=None), status: str | N
 
 
 @router.post("/demand/events/draft")
-def demand_event_draft(body: EventDraftReq) -> Any:
+def demand_event_draft(
+    body: EventDraftReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -519,7 +539,10 @@ def demand_event_draft(body: EventDraftReq) -> Any:
 
 
 @router.post("/demand/events")
-def demand_event_submit(body: EventSubmitReq) -> Any:
+def demand_event_submit(
+    body: EventSubmitReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -540,7 +563,11 @@ def demand_event_submit(body: EventSubmitReq) -> Any:
 
 
 @router.post("/demand/events/{event_id}/decision")
-def demand_event_decision(event_id: str, body: EventDecisionReq) -> Any:
+def demand_event_decision(
+    event_id: str,
+    body: EventDecisionReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -563,7 +590,11 @@ def demand_orchestration_studio(factory: str = Query(default="all")) -> dict[str
 
 
 @router.put("/demand/orchestration/operators/{op_id}")
-def demand_orchestration_update_operator(op_id: str, body: ApsOperatorUpdateReq) -> Any:
+def demand_orchestration_update_operator(
+    op_id: str,
+    body: ApsOperatorUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -581,7 +612,10 @@ def demand_orchestration_update_operator(op_id: str, body: ApsOperatorUpdateReq)
 
 
 @router.post("/demand/orchestration/playbooks")
-def demand_orchestration_save_playbook(body: ApsPlaybookSaveReq) -> Any:
+def demand_orchestration_save_playbook(
+    body: ApsPlaybookSaveReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -598,7 +632,10 @@ def demand_orchestration_save_playbook(body: ApsPlaybookSaveReq) -> Any:
 
 
 @router.post("/demand/orchestration/run")
-def demand_orchestration_run(body: ApsOrchestrateRunReq) -> Any:
+def demand_orchestration_run(
+    body: ApsOrchestrateRunReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -662,13 +699,20 @@ def sop_materials(
 
 
 @router.post("/sop/scenarios/select")
-def sop_select_scenario(body: ScenarioSelectReq) -> dict[str, Any]:
+def sop_select_scenario(
+    body: ScenarioSelectReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(sop.select_sop_scenario(conn, body.scenario_name, actor=body.actor))
 
 
 @router.post("/sop/advices/{advice_id}/adopt")
-def sop_adopt_advice(advice_id: str, body: AdviceAdoptReq) -> Any:
+def sop_adopt_advice(
+    advice_id: str,
+    body: AdviceAdoptReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(sop.adopt_sop_advice(conn, advice_id, actor=body.actor))
@@ -687,7 +731,10 @@ def sop_mps_preview(
 
 
 @router.post("/sop/mps/commit")
-def sop_mps_commit(body: MpsCommitReq) -> Any:
+def sop_mps_commit(
+    body: MpsCommitReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -806,7 +853,10 @@ def aps_batch_move_work_orders(
 
 
 @router.post("/aps/plans/select")
-def aps_select_plan(body: ApsPlanSelectReq) -> Any:
+def aps_select_plan(
+    body: ApsPlanSelectReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(aps.select_aps_plan(conn, body.plan_id, actor=body.actor))
@@ -815,7 +865,11 @@ def aps_select_plan(body: ApsPlanSelectReq) -> Any:
 
 
 @router.post("/aps/work-orders/{mo_id}/move")
-def aps_move_work_order(mo_id: str, body: WorkOrderMoveReq) -> Any:
+def aps_move_work_order(
+    mo_id: str,
+    body: WorkOrderMoveReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -833,7 +887,10 @@ def aps_move_work_order(mo_id: str, body: WorkOrderMoveReq) -> Any:
 
 
 @router.post("/aps/urgent/simulate")
-def aps_urgent_simulate(body: UrgentSimReq) -> Any:
+def aps_urgent_simulate(
+    body: UrgentSimReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(aps.simulate_urgent_order(conn, sku_id=body.sku_id, qty=body.qty, due_date=body.due_date))
@@ -842,7 +899,10 @@ def aps_urgent_simulate(body: UrgentSimReq) -> Any:
 
 
 @router.post("/aps/urgent/commit")
-def aps_urgent_commit(body: UrgentCommitReq) -> Any:
+def aps_urgent_commit(
+    body: UrgentCommitReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -917,7 +977,11 @@ def aps_orchestration_studio(factory: str = Query(default="all")) -> dict[str, A
 
 
 @router.put("/aps/orchestration/operators/{op_id}")
-def aps_orchestration_update_operator(op_id: str, body: ApsOperatorUpdateReq) -> Any:
+def aps_orchestration_update_operator(
+    op_id: str,
+    body: ApsOperatorUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -935,7 +999,10 @@ def aps_orchestration_update_operator(op_id: str, body: ApsOperatorUpdateReq) ->
 
 
 @router.post("/aps/orchestration/playbooks")
-def aps_orchestration_save_playbook(body: ApsPlaybookSaveReq) -> Any:
+def aps_orchestration_save_playbook(
+    body: ApsPlaybookSaveReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -952,7 +1019,10 @@ def aps_orchestration_save_playbook(body: ApsPlaybookSaveReq) -> Any:
 
 
 @router.post("/aps/orchestration/run")
-def aps_orchestration_run(body: ApsOrchestrateRunReq) -> Any:
+def aps_orchestration_run(
+    body: ApsOrchestrateRunReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -1005,7 +1075,10 @@ def execution_overview(factory: str = Query(default="all")) -> dict[str, Any]:
 
 
 @router.post("/execution/feedback")
-def execution_feedback(body: ExecutionFeedbackReq) -> Any:
+def execution_feedback(
+    body: ExecutionFeedbackReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_EXEC_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(execution.apply_execution_feedback(conn, cause_code=body.cause_code, actor=body.actor))
@@ -1014,7 +1087,10 @@ def execution_feedback(body: ExecutionFeedbackReq) -> Any:
 
 
 @router.post("/execution/calibrate-rate")
-def execution_calibrate_rate(body: MesRateCalibrateReq) -> Any:
+def execution_calibrate_rate(
+    body: MesRateCalibrateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_EXEC_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -1030,13 +1106,18 @@ def execution_calibrate_rate(body: MesRateCalibrateReq) -> Any:
 
 
 @router.post("/execution/rolling-replan")
-def execution_rolling_replan() -> dict[str, Any]:
+def execution_rolling_replan(
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_EXEC_WRITE)),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(execution.rolling_replan(conn))
 
 
 @router.post("/execution/reports")
-def execution_submit_report(body: WorkOrderReportReq) -> Any:
+def execution_submit_report(
+    body: WorkOrderReportReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_EXEC_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -1065,7 +1146,10 @@ def config_bundle() -> dict[str, Any]:
 
 
 @router.post("/config/template")
-def config_apply_template(body: TemplateApplyReq) -> Any:
+def config_apply_template(
+    body: TemplateApplyReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(governance.apply_industry_template(conn, body.template_name, actor=body.actor))
@@ -1074,7 +1158,10 @@ def config_apply_template(body: TemplateApplyReq) -> Any:
 
 
 @router.put("/config/constraints")
-def config_update_constraint(body: ConstraintUpdateReq) -> Any:
+def config_update_constraint(
+    body: ConstraintUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "排程主管")),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -1091,7 +1178,10 @@ def config_update_constraint(body: ConstraintUpdateReq) -> Any:
 
 
 @router.put("/config/changeover")
-def config_update_changeover(body: ChangeoverUpdateReq) -> Any:
+def config_update_changeover(
+    body: ChangeoverUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "排程主管")),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -1104,7 +1194,10 @@ def config_update_changeover(body: ChangeoverUpdateReq) -> Any:
 
 
 @router.post("/config/factors")
-def config_add_factor(body: FactorAddReq) -> Any:
+def config_add_factor(
+    body: FactorAddReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_OR_DEMAND)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(governance.add_factor(conn, factor_name=body.factor_name, factor_type=body.factor_type, owner=body.owner))
@@ -1113,13 +1206,18 @@ def config_add_factor(body: FactorAddReq) -> Any:
 
 
 @router.delete("/config/factors/{factor_name}")
-def config_delete_factor(factor_name: str) -> dict[str, Any]:
+def config_delete_factor(
+    factor_name: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_OR_DEMAND)),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(governance.delete_factor(conn, factor_name))
 
 
 @router.post("/config/factors/screen")
-def config_screen_factors() -> dict[str, Any]:
+def config_screen_factors(
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_OR_DEMAND)),
+) -> dict[str, Any]:
     with db_session() as conn:
         ent = conn.execute("SELECT active_batch_id FROM enterprise_config WHERE id = 1").fetchone()
         bid = str(ent["active_batch_id"]) if ent else "B20261207-03"
@@ -1142,7 +1240,9 @@ def profile_detail(sku_id: str) -> Any:
 
 
 @router.post("/profiles/generate")
-def profiles_generate() -> dict[str, Any]:
+def profiles_generate(
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_OR_DEMAND)),
+) -> dict[str, Any]:
     with db_session() as conn:
         ent = conn.execute("SELECT active_batch_id FROM enterprise_config WHERE id = 1").fetchone()
         bid = str(ent["active_batch_id"]) if ent else "B20261207-03"
@@ -1150,7 +1250,11 @@ def profiles_generate() -> dict[str, Any]:
 
 
 @router.patch("/profiles/{sku_id}")
-def profile_update(sku_id: str, body: ProfileUpdateReq) -> Any:
+def profile_update(
+    sku_id: str,
+    body: ProfileUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_OR_DEMAND)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -1182,7 +1286,11 @@ def ops_overview() -> dict[str, Any]:
 
 
 @router.post("/ops/reviews/{todo_id}/act")
-def ops_review_act(todo_id: str, body: ReviewActReq) -> Any:
+def ops_review_act(
+    todo_id: str,
+    body: ReviewActReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -1200,7 +1308,11 @@ def ops_review_act(todo_id: str, body: ReviewActReq) -> Any:
 
 
 @router.patch("/ops/knowledge-rules/{rule_id}")
-def ops_rule_toggle(rule_id: str, body: RuleToggleReq) -> Any:
+def ops_rule_toggle(
+    rule_id: str,
+    body: RuleToggleReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "排程主管", "需求计划员")),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(governance.toggle_knowledge_rule(conn, rule_id=rule_id, status=body.status, actor=body.actor))
@@ -1262,7 +1374,10 @@ def ops_import_seed(
 
 
 @router.post("/ops/import/upload")
-async def ops_import_upload(file: UploadFile = File(...)) -> Any:
+async def ops_import_upload(
+    file: UploadFile = File(...),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
     try:
         content = await read_upload_bytes_limited(file)
         with db_session() as conn:
@@ -1376,6 +1491,7 @@ def ingestion_state() -> dict[str, Any]:
 async def ingestion_preview(
     file: UploadFile = File(...),
     sheet_name: str | None = Query(default=None),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
 ) -> Any:
     try:
         content = await read_upload_bytes_limited(file)
@@ -1392,7 +1508,10 @@ async def ingestion_preview(
 
 
 @router.post("/ingestion/commit")
-def ingestion_commit(body: IngestionCommitReq) -> Any:
+def ingestion_commit(
+    body: IngestionCommitReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -1452,7 +1571,10 @@ def profile_analogs(sku_id: str, top_k: int = Query(default=3, ge=1, le=6)) -> A
 
 
 @router.post("/profiles/{sku_id}/ai-enrich")
-def profile_ai_enrich(sku_id: str) -> Any:
+def profile_ai_enrich(
+    sku_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_OR_DEMAND)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(profiles.enrich_profile_with_ai(conn, sku_id))
@@ -1461,7 +1583,11 @@ def profile_ai_enrich(sku_id: str) -> Any:
 
 
 @router.post("/profiles/{sku_id}/scenario-draft")
-def profile_scenario_draft(sku_id: str, body: ScenarioDraftReq) -> Any:
+def profile_scenario_draft(
+    sku_id: str,
+    body: ScenarioDraftReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -1490,7 +1616,10 @@ def get_autonomy_policy_api() -> dict[str, Any]:
 
 
 @router.put("/autonomy/policy")
-def update_autonomy_policy_api(body: AutonomyPolicyReq) -> dict[str, Any]:
+def update_autonomy_policy_api(
+    body: AutonomyPolicyReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ADMIN)),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
             autonomy_and_docs.update_autonomy_policy(
@@ -1518,7 +1647,11 @@ def list_clarifications_api(
 
 
 @router.post("/clarifications/{clarification_id}/answer")
-def answer_clarification_api(clarification_id: str, body: ClarificationAnswerReq) -> Any:
+def answer_clarification_api(
+    clarification_id: str,
+    body: ClarificationAnswerReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -1541,7 +1674,10 @@ def get_auto_plan_schedule_api() -> dict[str, Any]:
 
 
 @router.put("/auto-plan/schedule")
-def update_auto_plan_schedule_api(body: AutoPlanScheduleReq) -> dict[str, Any]:
+def update_auto_plan_schedule_api(
+    body: AutoPlanScheduleReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "需求计划员")),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
             autonomy_and_docs.update_auto_plan_schedule(
@@ -1558,7 +1694,10 @@ def update_auto_plan_schedule_api(body: AutoPlanScheduleReq) -> dict[str, Any]:
 
 
 @router.post("/auto-plan/run")
-def run_auto_plan_api(body: AutoPlanRunReq) -> dict[str, Any]:
+def run_auto_plan_api(
+    body: AutoPlanRunReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "需求计划员")),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
             autonomy_and_docs.run_full_chain_auto_plan(
@@ -1577,7 +1716,10 @@ def list_rule_docs_api() -> dict[str, Any]:
 
 
 @router.post("/rule-docs/parse-text")
-def parse_rule_doc_text_api(body: RuleDocTextReq) -> Any:
+def parse_rule_doc_text_api(
+    body: RuleDocTextReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -1597,6 +1739,7 @@ def parse_rule_doc_text_api(body: RuleDocTextReq) -> Any:
 async def parse_rule_doc_file_api(
     file: UploadFile = File(...),
     auto_apply: bool = Query(default=False),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
 ) -> Any:
     try:
         content = await read_upload_bytes_limited(file)
@@ -1616,7 +1759,10 @@ async def parse_rule_doc_file_api(
 
 
 @router.post("/rule-docs/{import_id}/apply")
-def apply_rule_doc_api(import_id: str) -> Any:
+def apply_rule_doc_api(
+    import_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(autonomy_and_docs.apply_rule_doc_import(conn, import_id=import_id))

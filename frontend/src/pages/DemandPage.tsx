@@ -29,6 +29,7 @@ import {
 import { LockIcon } from '../components/Icons';
 import { InfoTip } from '../components/InfoTip';
 import { SlideDrawer } from '../components/SlideDrawer';
+import { WhiteBoxDrawer, WhiteBoxTarget, WhyButton } from '../components/WhiteBoxDrawer';
 import { useAppContext } from '../store/AppContext';
 
 interface DemandSkuRow {
@@ -222,6 +223,7 @@ export default function DemandPage() {
   const [batchSort, setBatchSort] = useState<'risk' | 'forecast' | 'event' | 'wape'>('risk');
   const [batchGroupByCat, setBatchGroupByCat] = useState(true);
   const [eventDrawerSku, setEventDrawerSku] = useState<DemandSkuRow | null>(null);
+  const [explainTarget, setExplainTarget] = useState<WhiteBoxTarget | null>(null);
   const [showOrchestrator, setShowOrchestrator] = useState(false);
   const [overview, setOverview] = useState<DemandOverview | null>(null);
   const [studio, setStudio] = useState<DemandStudio | null>(null);
@@ -565,14 +567,26 @@ export default function DemandPage() {
     <div>
       <div className="page-head">
         <div>
-          <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <h1 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             需求预测与销售事件
             <InfoTip
               title="需求预测工作台"
               text="审阅各商品的历史出货与未来 12 周预测，查看因子拆解并录入促销/大单等业务事件。"
             />
+            <WhyButton
+              label="为什么是这个数"
+              onClick={() =>
+                setExplainTarget({
+                  kind: 'forecast',
+                  skuId: selectedSku || undefined,
+                  version: version || undefined,
+                  factory,
+                })
+              }
+            />
           </h1>
         </div>
+        <WhiteBoxDrawer open={!!explainTarget} target={explainTarget} onClose={() => setExplainTarget(null)} />
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
           <div className="seg-group" title="切换预测展示口径">
             <button className={`seg-btn ${mode === 'base' ? 'active' : ''}`} onClick={() => setMode('base')}>

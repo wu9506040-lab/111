@@ -94,6 +94,13 @@ export default function WorkspacePreferencesPanel() {
   const [crossLine, setCrossLine] = useState(true);
   const [quantileBand, setQuantileBand] = useState(true);
   const [stockoutRestore, setStockoutRestore] = useState(true);
+  const [alertRules, setAlertRules] = useState({
+    load_warn_pct: 95,
+    inventory_min_days: 7,
+    forecast_drift_pct: 15,
+    notify_material_shortage: true,
+    notify_data_anomaly: true,
+  });
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -110,7 +117,14 @@ export default function WorkspacePreferencesPanel() {
       apiGet<{ operators?: { op_id: string; is_enabled: boolean }[] }>('/demand/orchestration/studio').catch(() => ({
         operators: [],
       })),
-    ]).then(([sched, pol, cfg, apsSt, demSt]) => {
+      apiGet<{
+        load_warn_pct: number;
+        inventory_min_days: number;
+        forecast_drift_pct: number;
+        notify_material_shortage: boolean;
+        notify_data_anomaly: boolean;
+      }>('/config/alert-rules').catch(() => null),
+    ]).then(([sched, pol, cfg, apsSt, demSt, rules]) => {
       if (!alive) return;
       setSchedEnabled(Boolean(sched.is_enabled));
       setExceptionAuto(pol.autonomy_mode !== 'strict');
@@ -122,6 +136,7 @@ export default function WorkspacePreferencesPanel() {
       if (qOp) setQuantileBand(Boolean(qOp.is_enabled));
       const soOp = (demSt.operators || []).find((o) => o.op_id === 'dop_stockout_uncensor');
       if (soOp) setStockoutRestore(Boolean(soOp.is_enabled));
+      if (rules) setAlertRules(rules);
       setLoaded(true);
     });
     return () => {
@@ -269,6 +284,129 @@ export default function WorkspacePreferencesPanel() {
             );
           }}
         />
+      </div>
+
+      {/* 异常提醒门槛配置：用户只在设置里定好“什么算异常”，超标才触发右上角消息通知 */}
+      <div
+        style={{
+          marginTop: 14,
+          paddingTop: 14,
+          borderTop: '1px solid var(--line-soft)',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--ink)', display: 'inline-flex', alignItems: 'center' }}>
+            异常消息提醒门槛
+            <InfoTip text="高于此处设定的异常会在顶部「通知」铃铛提醒；低于门槛的常规变动由系统后台静默完成，不打扰日常操作。" />
+          </div>
+          <button
+            className="btn btn-sm btn-primary"
+            disabled={!canEdit || busyKey === 'alert_rules'}
+            onClick={() =>
+              void runToggle(
+                'alert_rules',
+                async () => {
+                  await apiPut('/config/alert-rules', alertRules);
+                },
+                '异常提醒门槛已保存，通知中心已按新标准刷新'
+              )
+            }
+          >
+            {busyKey === 'alert_rules' ? '保存中…' : '保存提醒门槛'}
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 10 }}>
+          <label
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              padding: '8px 10px',
+              background: '#fff',
+              border: '1px solid var(--line-soft)',
+              borderRadius: 10,
+              fontSize: 12,
+              color: 'var(--muted)',
+            }}
+          >
+            <span>产线超载警戒 (%)</span>
+            <input
+              type="number"
+              min={60}
+              max={150}
+              className="text-input"
+              style={{ height: 30, padding: '2px 8px' }}
+              value={alertRules.load_warn_pct}
+              disabled={!canEdit}
+              onChange={(e) => setAlertRules((r) => ({ ...r, load_warn_pct: Number(e.target.value) || 95 }))}
+            />
+          </label>
+          <label
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              padding: '8px 10px',
+              background: '#fff',
+              border: '1px solid var(--line-soft)',
+              borderRadius: 10,
+              fontSize: 12,
+              color: 'var(--muted)',
+            }}
+          >
+            <span>库存安全天数 (天)</span>
+            <input
+              type="number"
+              min={1}
+              max={60}
+              className="text-input"
+              style={{ height: 30, padding: '2px 8px' }}
+              value={alertRules.inventory_min_days}
+              disabled={!canEdit}
+              onChange={(e) => setAlertRules((r) => ({ ...r, inventory_min_days: Number(e.target.value) || 7 }))}
+            />
+          </label>
+          <label
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              padding: '8px 10px',
+              background: '#fff',
+              border: '1px solid var(--line-soft)',
+              borderRadius: 10,
+              fontSize: 12,
+              color: 'var(--muted)',
+            }}
+          >
+            <span>预测波动阈值 (%)</span>
+            <input
+              type="number"
+              min={5}
+              max={80}
+              className="text-input"
+              style={{ height: 30, padding: '2px 8px' }}
+              value={alertRules.forecast_drift_pct}
+              disabled={!canEdit}
+              onChange={(e) => setAlertRules((r) => ({ ...r, forecast_drift_pct: Number(e.target.value) || 15 }))}
+            />
+          </label>
+          <SwitchRow
+            label="缺料即时提醒"
+            tip="关键物料出现齐套缺口时在顶部消息中心提醒。"
+            checked={alertRules.notify_material_shortage}
+            disabled={!canEdit}
+            onChange={(next) => setAlertRules((r) => ({ ...r, notify_material_shortage: next }))}
+          />
+          <SwitchRow
+            label="数据异常提醒"
+            tip="后台检测到待确认的数据异常或销售事件时发出提醒。"
+            checked={alertRules.notify_data_anomaly}
+            disabled={!canEdit}
+            onChange={(next) => setAlertRules((r) => ({ ...r, notify_data_anomaly: next }))}
+          />
+        </div>
       </div>
     </div>
   );

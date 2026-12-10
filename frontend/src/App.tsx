@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { apiGet } from './api/client';
 import AiSidebar from './components/AiSidebar';
+import NotificationCenter from './components/NotificationCenter';
 import { ModalShell } from './components/Phase9Panels';
 import {
   ApsIcon,
@@ -9,7 +10,6 @@ import {
   ConfigIcon,
   DemandIcon,
   ExecIcon,
-  OpsIcon,
   SopIcon,
   SparklesIcon,
 } from './components/Icons';
@@ -35,26 +35,19 @@ interface NavGroup {
 
 const NAV_GROUPS: NavGroup[] = [
   {
-    group: '管理层决策',
-    items: [{ path: '/', label: '经营总览驾驶舱', icon: <CockpitIcon /> }],
-  },
-  {
-    group: '计划与排程',
+    group: '计划主线',
     items: [
-      { path: '/ops', label: '计划指挥与拍板台', icon: <OpsIcon />, badgeKey: 'pending_reviews' },
-      { path: '/demand', label: '需求预测与事件', icon: <DemandIcon /> },
-      { path: '/sop', label: '产销协同与采购', icon: <SopIcon /> },
-      { path: '/aps', label: 'APS 智能排产', icon: <ApsIcon /> },
+      { path: '/', label: '经营总览', icon: <CockpitIcon /> },
+      { path: '/demand', label: '需求预测', icon: <DemandIcon /> },
+      { path: '/sop', label: '产销与齐套', icon: <SopIcon /> },
+      { path: '/aps', label: '智能排产', icon: <ApsIcon /> },
+      { path: '/execution', label: '执行反馈', icon: <ExecIcon /> },
     ],
   },
   {
-    group: '车间执行',
-    items: [{ path: '/execution', label: '车间执行与报工', icon: <ExecIcon /> }],
-  },
-  {
-    group: '数据与治理',
+    group: '后台与规则',
     items: [
-      { path: '/config', label: '数据中台与配置', icon: <ConfigIcon /> },
+      { path: '/config', label: '设置与数据中心', icon: <ConfigIcon /> },
     ],
   },
 ];
@@ -134,7 +127,7 @@ function ShellLayout() {
           <div className="brand-logo">智</div>
           <div>
             <div className="brand-title">智造计划智能体</div>
-            <div className="brand-sub">DEMAND · S&amp;OP · APS</div>
+            <div className="brand-sub">预测 · 排产 · 执行</div>
           </div>
         </div>
 
@@ -234,6 +227,7 @@ function ShellLayout() {
                 </button>
               </>
             )}
+            <NotificationCenter />
             <button
               className={`btn btn-sm ${aiOpen ? 'btn-soft' : 'btn-primary'}`}
               onClick={() => setAiOpen(!aiOpen)}

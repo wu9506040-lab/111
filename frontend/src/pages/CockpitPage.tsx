@@ -22,20 +22,12 @@ import {
   formatWeekRange,
   niceAxisUpper,
 } from '../components/ChartUtils';
+import DecisionOptionsPanel from '../components/DecisionOptionsPanel';
 import { SparklesIcon } from '../components/Icons';
 import { InfoTip } from '../components/InfoTip';
 import { ExecutiveSandboxModal, SopBriefingModal } from '../components/Phase9Panels';
+import { WhiteBoxDrawer, WhiteBoxTarget, WhyButton } from '../components/WhiteBoxDrawer';
 import { useAppContext } from '../store/AppContext';
-
-interface ProactivePack {
-  pack_id: string;
-  domain: string;
-  severity: string;
-  title: string;
-  trigger_signal: string;
-  impact_chain: string[];
-  action_label: string;
-}
 
 interface CockpitData {
   version: string;
@@ -92,25 +84,21 @@ function heatClass(pct: number): string {
 export default function CockpitPage() {
   const { version, factory, mode, refreshTick, askAiWith, meta } = useAppContext();
   const [data, setData] = useState<CockpitData | null>(null);
-  const [packs, setPacks] = useState<ProactivePack[]>([]);
   const [showLineHeatmap, setShowLineHeatmap] = useState(false);
   const [chartView, setChartView] = useState<'all' | 'forecast' | 'table'>('all');
   const [showBaseline, setShowBaseline] = useState(false);
   const [sandboxOpen, setSandboxOpen] = useState(false);
   const [briefingOpen, setBriefingOpen] = useState(false);
+  const [explainTarget, setExplainTarget] = useState<WhiteBoxTarget | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
     let alive = true;
     setError('');
-    Promise.all([
-      apiGet<CockpitData>('/cockpit/overview', { version: version || undefined, factory, mode }),
-      apiGet<{ packs: ProactivePack[] }>('/cockpit/proactive-packs', { factory }),
-    ])
-      .then(([res, pk]) => {
+    apiGet<CockpitData>('/cockpit/overview', { version: version || undefined, factory, mode })
+      .then((res) => {
         if (!alive) return;
         setData(res);
-        setPacks(pk.packs || []);
       })
       .catch((e) => {
         if (alive) setError((e as Error).message);
@@ -197,7 +185,7 @@ export default function CockpitPage() {
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button className="btn btn-soft" onClick={() => setSandboxOpen(true)}>
-            经营沙盘推演
+            经营推演分支
           </button>
           <button className="btn btn-soft" onClick={() => setBriefingOpen(true)}>
             本周产销会简报
@@ -215,6 +203,7 @@ export default function CockpitPage() {
 
       <ExecutiveSandboxModal open={sandboxOpen} onClose={() => setSandboxOpen(false)} />
       <SopBriefingModal open={briefingOpen} onClose={() => setBriefingOpen(false)} />
+      <WhiteBoxDrawer open={!!explainTarget} target={explainTarget} onClose={() => setExplainTarget(null)} />
 
       {/* 2. AI 经营总评：一分为二「成绩亮点」vs「需定方向问题」+ 老板快捷追问 AI */}
       <div
@@ -360,6 +349,10 @@ export default function CockpitPage() {
                 />
               </h3>
               {gapWeeks.length > 0 && <span className="pill pill-risk">{gapWeeks.length} 个缺口周</span>}
+              <WhyButton
+                label="看预测依据"
+                onClick={() => setExplainTarget({ kind: 'forecast', version: version || undefined, factory })}
+              />
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
               <div className="seg-group" title="切换大盘走势视图">
@@ -645,12 +638,20 @@ export default function CockpitPage() {
           </div>
         </div>
 
-        {/* 5. 底部战略视角：左工厂产能态势（产线热力图按需展开，不干扰高管主视线） + 右管理层方向建议 */}
-        <div className="card col-7">
+        {/* 5. 主线多方案选择区：无唯一标准答案，展示 3 套实算方案供自主选择，并支持一键回滚与进入推演分支 */}
+        <div className="col-12">
+          <DecisionOptionsPanel
+            onExplainSchedule={() => setExplainTarget({ kind: 'schedule', factory })}
+            onOpenSandbox={() => setSandboxOpen(true)}
+          />
+        </div>
+
+        {/* 6. 底部产能态势（产线热力图按需展开，点击产线即可看白盒负荷归因） */}
+        <div className="card col-12">
           <div className="card-head">
             <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
               各工厂产能负荷态势
-              <InfoTip text="工厂级宏观产能利用率；点击右侧按钮可按需展开各条产线未来 4 周负荷热力明细。" />
+              <InfoTip text="工厂级宏观产能利用率；点击右侧按钮可按需展开各条产线未来 4 周负荷热力明细，点击产线名称可查看负荷归因。" />
             </h3>
             <button className="btn btn-sm" onClick={() => setShowLineHeatmap((v) => !v)}>
               {showLineHeatmap ? '收起产线明细' : '展开产线 4 周明细'}
@@ -683,9 +684,25 @@ export default function CockpitPage() {
               ))}
               {data.heatmap.map((row) => (
                 <div key={row.line_code} style={{ display: 'contents' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', fontWeight: 600, color: 'var(--ink)' }}>
+                  <button
+                    type="button"
+                    onClick={() => setExplainTarget({ kind: 'schedule', lineCode: row.line_code, factory })}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      fontWeight: 600,
+                      color: '#2563eb',
+                      background: 'transparent',
+                      border: 'none',
+                      cursor: 'pointer',
+                      padding: 0,
+                      textAlign: 'left',
+                    }}
+                    title="点击查看该产线负荷与工单白盒归因"
+                  >
                     {row.line_name}
-                  </div>
+                  </button>
                   {row.cells.map((c) => (
                     <div key={c.week} className={`heat-cell ${heatClass(c.load_pct)}`}>
                       {c.load_pct}%
@@ -695,59 +712,6 @@ export default function CockpitPage() {
               ))}
             </div>
           )}
-        </div>
-
-        {/* 右侧：管理层方向建议（只看方向结论 + 问 AI，具体执行全部由业务团队在工作台/运维中心完成） */}
-        <div className="card col-5">
-          <div className="card-head">
-            <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
-              重点方向建议
-              <InfoTip text="结合实时产销缺口、缺料与库存自动提炼的方向建议；具体排程与审核由业务团队执行。" />
-            </h3>
-          </div>
-
-          <div className="list-stack">
-            {(packs.length > 0 ? packs.slice(0, 4) : []).map((pk) => (
-              <div
-                key={pk.pack_id}
-                style={{
-                  border: '1px solid var(--line-soft)',
-                  borderRadius: 10,
-                  padding: '10px 12px',
-                  background: '#fafcff',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                  <span className="pill pill-brand">{pk.domain}</span>
-                  <span className={`pill ${pk.severity === '高' ? 'pill-risk' : 'pill-warn'}`}>关注级：{pk.severity}</span>
-                </div>
-                <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--ink)' }}>{pk.title}</div>
-                <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.5 }}>{pk.trigger_signal}</div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 2 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--brand)', fontWeight: 600 }}>
-                    建议方向：{pk.action_label}
-                  </span>
-                  <button
-                    className="btn btn-sm"
-                    style={{ fontSize: 11 }}
-                    onClick={() =>
-                      askAiWith(`关于「${pk.title}」，系统建议方向是「${pk.action_label}」，请从成本、交期和风险三个维度给我详细评估一下`)
-                    }
-                  >
-                    评估详情
-                  </button>
-                </div>
-              </div>
-            ))}
-            {packs.length === 0 && (
-              <div className="banner banner-ok">
-                当前全公司产销、排程与库存运行平稳，暂无需要管理层干预的重大方向调整。
-              </div>
-            )}
-          </div>
         </div>
       </div>
     </div>

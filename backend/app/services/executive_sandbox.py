@@ -297,9 +297,11 @@ def run_executive_sandbox(
     shift_lines = [str(x).strip().upper() for x in (extra_shift_lines or []) if str(x).strip()]
     eff_month = focus_month or master_repo.get_default_focus_month(conn)
 
+    aps_ov = aps.get_aps_overview(conn, factory=factory)
+    horizon_days = int(aps_ov["active_plan"].get("horizon_days") or 7)
     base_sop = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
     base_proc = sop.generate_procurement_requisitions(conn, factory=factory)
-    base_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=14, plan_id="沙盘基线")
+    base_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=horizon_days, plan_id="沙盘基线")
 
     sp_name = "sp_exec_sandbox"
     conn.execute(f"SAVEPOINT {sp_name}")
@@ -315,7 +317,7 @@ def run_executive_sandbox(
         )
         sim_sop = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
         sim_proc = sop.generate_procurement_requisitions(conn, factory=factory)
-        sim_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=14, plan_id="沙盘推演版")
+        sim_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=horizon_days, plan_id="沙盘推演版")
     finally:
         conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
         conn.execute(f"RELEASE SAVEPOINT {sp_name}")
@@ -357,9 +359,11 @@ def apply_sandbox_to_mainline(
     shift_lines = [str(x).strip().upper() for x in (extra_shift_lines or []) if str(x).strip()]
     eff_month = focus_month or master_repo.get_default_focus_month(conn)
 
+    aps_ov = aps.get_aps_overview(conn, factory=factory)
+    horizon_days = int(aps_ov["active_plan"].get("horizon_days") or 7)
     base_sop = sop.get_sop_overview(conn, factory=factory, focus_month=eff_month)
     base_proc = sop.generate_procurement_requisitions(conn, factory=factory)
-    base_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=14, plan_id="主线变更前")
+    base_aps = aps.solve_with_operators(conn, operator_config={}, factory=factory, horizon_days=horizon_days, plan_id="主线变更前")
 
     snap_id = snapshots.create_snapshot(
         conn,
@@ -384,7 +388,7 @@ def apply_sandbox_to_mainline(
         conn,
         operator_config={},
         factory=factory,
-        horizon_days=14,
+        horizon_days=horizon_days,
         plan_id="推演采纳版",
         strategy="推演方案采纳生效",
     )

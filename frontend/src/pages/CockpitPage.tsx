@@ -85,6 +85,7 @@ export default function CockpitPage() {
   const { version, factory, mode, refreshTick, askAiWith, meta } = useAppContext();
   const [data, setData] = useState<CockpitData | null>(null);
   const [showLineHeatmap, setShowLineHeatmap] = useState(false);
+  const [granularity, setGranularity] = useState<'month' | 'week'>('month');
   const [chartView, setChartView] = useState<'all' | 'forecast' | 'table'>('all');
   const [showBaseline, setShowBaseline] = useState(false);
   const [sandboxOpen, setSandboxOpen] = useState(false);
@@ -125,6 +126,7 @@ export default function CockpitPage() {
         ...pt,
         axisLabel: labels[idx] || pt.label,
         weekRange: formatWeekRange(pt.week),
+        weekCount: 1,
         gap,
         loadPct,
         isOverCap,
@@ -132,10 +134,72 @@ export default function CockpitPage() {
     });
   }, [data]);
 
-  const forecastPoints = useMemo(() => trendPoints.filter((t) => t.phase === 'forecast'), [trendPoints]);
+  const monthlyTrendPoints = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        week: string;
+        label: string;
+        phase: string;
+        actual: number;
+        baseline: number;
+        forecast: number;
+        capacity: number;
+        weekCount: number;
+      }
+    >();
+    for (const pt of trendPoints) {
+      const ym = pt.week.slice(0, 7);
+      const key = `${pt.phase}:${ym}`;
+      const existing = map.get(key) || {
+        week: ym,
+        label: ym.slice(2).replace('-', '/'),
+        phase: pt.phase,
+        actual: 0,
+        baseline: 0,
+        forecast: 0,
+        capacity: 0,
+        weekCount: 0,
+      };
+      existing.actual += pt.actual || 0;
+      existing.baseline += pt.baseline || 0;
+      existing.forecast += pt.forecast || 0;
+      existing.capacity += pt.capacity || 0;
+      existing.weekCount += 1;
+      map.set(key, existing);
+    }
+    return Array.from(map.values()).map((m) => {
+      const isFc = m.phase === 'forecast';
+      const fc = isFc ? Math.round(m.forecast) : null;
+      const base = isFc ? Math.round(m.baseline) : null;
+      const cap = isFc ? Math.round(m.capacity) : null;
+      const gap = isFc && fc != null && cap != null ? cap - fc : null;
+      const loadPct = isFc && fc != null && cap != null && cap > 0 ? Math.round((fc / cap) * 1000) / 10 : null;
+      const isOverCap = Boolean(isFc && fc != null && cap != null && fc > cap);
+      const [yy, mm] = m.week.split('-');
+      return {
+        week: m.week,
+        label: m.label,
+        axisLabel: `${yy.slice(2)}/${mm}`,
+        weekRange: `${yy}年${mm}月（${m.weekCount} 周合计）`,
+        phase: m.phase,
+        actual: isFc ? null : Math.round(m.actual),
+        baseline: base,
+        forecast: fc,
+        capacity: cap,
+        weekCount: m.weekCount,
+        gap,
+        loadPct,
+        isOverCap,
+      };
+    });
+  }, [trendPoints]);
+
+  const activeTrendPoints = granularity === 'month' ? monthlyTrendPoints : trendPoints;
+  const forecastPoints = useMemo(() => activeTrendPoints.filter((t) => t.phase === 'forecast'), [activeTrendPoints]);
   const visibleChartPoints = useMemo(
-    () => (chartView === 'forecast' ? forecastPoints : trendPoints),
-    [chartView, forecastPoints, trendPoints]
+    () => (chartView === 'forecast' ? forecastPoints : activeTrendPoints),
+    [chartView, forecastPoints, activeTrendPoints]
   );
 
   if (error) return <div className="banner banner-err">加载经营总览失败：{error}</div>;
@@ -342,28 +406,44 @@ export default function CockpitPage() {
           <div className="card-head" style={{ alignItems: 'center' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
-                公司周度需求与产能走势
+                公司{granularity === 'month' ? '月度' : '周度'}需求与产能走势
                 <InfoTip
                   title="图表口径说明"
-                  text={`所有数据均为单周合计总量（件/周），横轴标注为每周周一日期。左灰柱为已发生历史出货，右紫线为未来预测，红点表示需求超过有效产能的缺口周（当前共 ${gapWeeks.length} 周），悬停任意周可查看盈缺明细。`}
+                  text={
+                    granularity === 'month'
+                      ? `按自然月汇总全公司销量与预测（件/月），覆盖完整 12 个月历史与未来预测，可直观观察全年淡旺季规律；红点代表月度需求超有效产能（当前共 ${gapWeeks.length} 个缺口月）。`
+                      : `所有数据均为单周合计总量（件/周），横轴标注为每周周一日期。左灰柱为已发生历史出货，右紫线为未来预测，红点表示需求超过有效产能的缺口周（当前共 ${gapWeeks.length} 周）。`
+                  }
                 />
               </h3>
-              {gapWeeks.length > 0 && <span className="pill pill-risk">{gapWeeks.length} 个缺口周</span>}
+              {gapWeeks.length > 0 && (
+                <span className="pill pill-risk">
+                  {gapWeeks.length} 个缺口{granularity === 'month' ? '月' : '周'}
+                </span>
+              )}
               <WhyButton
                 label="看预测依据"
                 onClick={() => setExplainTarget({ kind: 'forecast', version: version || undefined, factory })}
               />
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <div className="seg-group" title="切换按月/按周汇总口径">
+                <button className={`seg-btn ${granularity === 'month' ? 'active' : ''}`} onClick={() => setGranularity('month')}>
+                  按月
+                </button>
+                <button className={`seg-btn ${granularity === 'week' ? 'active' : ''}`} onClick={() => setGranularity('week')}>
+                  按周
+                </button>
+              </div>
               <div className="seg-group" title="切换大盘走势视图">
                 <button className={`seg-btn ${chartView === 'all' ? 'active' : ''}`} onClick={() => setChartView('all')}>
-                  近24周全景
+                  {granularity === 'month' ? '全年全景' : '完整全景'}
                 </button>
                 <button className={`seg-btn ${chartView === 'forecast' ? 'active' : ''}`} onClick={() => setChartView('forecast')}>
-                  只看未来12周
+                  {granularity === 'month' ? '未来3个月' : '未来12周'}
                 </button>
                 <button className={`seg-btn ${chartView === 'table' ? 'active' : ''}`} onClick={() => setChartView('table')}>
-                  周数据表
+                  {granularity === 'month' ? '月数据表' : '周数据表'}
                 </button>
               </div>
               {chartView !== 'table' && (
@@ -384,11 +464,11 @@ export default function CockpitPage() {
           {chartView !== 'table' ? (
             <>
               <ChartLegendBar
-                unitNote="件 / 周"
+                unitNote={granularity === 'month' ? '件 / 月' : '件 / 周'}
                 items={[
-                  ...(chartView === 'all' ? [{ label: '历史周出货', color: '#cbd5e1', kind: 'bar' as const }] : []),
-                  { label: '未来周预测', color: '#6d28d9', kind: 'line' as const },
-                  { label: '产能缺口周', color: '#dc2626', kind: 'dot' as const },
+                  ...(chartView === 'all' ? [{ label: granularity === 'month' ? '历史月出货' : '历史周出货', color: '#cbd5e1', kind: 'bar' as const }] : []),
+                  { label: granularity === 'month' ? '未来月预测' : '未来周预测', color: '#6d28d9', kind: 'line' as const },
+                  { label: granularity === 'month' ? '产能缺口月' : '产能缺口周', color: '#dc2626', kind: 'dot' as const },
                   { label: '有效产能上限', color: '#059669', kind: 'dashed' as const },
                   ...(showBaseline ? [{ label: '算法基线', color: '#2563eb', kind: 'dashed' as const }] : []),
                 ]}
@@ -421,7 +501,7 @@ export default function CockpitPage() {
                       tickLine={false}
                       axisLine={false}
                       width={52}
-                      label={{ value: '件/周', position: 'top', offset: 10, fontSize: 11, fill: '#64748b' }}
+                      label={{ value: granularity === 'month' ? '件/月' : '件/周', position: 'top', offset: 10, fontSize: 11, fill: '#64748b' }}
                     />
                     <Tooltip
                       content={({ active, payload }) => {
@@ -440,9 +520,11 @@ export default function CockpitPage() {
                           : [{ label: '历史实际出货总量', value: `${fmtNum(pt.actual || 0, 0)} 件`, color: '#94a3b8', bold: true }];
                         const footer = isFc
                           ? pt.isOverCap
-                            ? `产能缺口 ${fmtNum(Math.abs(pt.gap || 0), 0)} 件（周负荷 ${pt.loadPct ?? '—'}%）`
-                            : `产能富余 +${fmtNum(pt.gap || 0, 0)} 件（周负荷 ${pt.loadPct ?? '—'}%）`
-                          : '该周 7 天合计实际出货总量（已去重）';
+                            ? `产能缺口 ${fmtNum(Math.abs(pt.gap || 0), 0)} 件（${granularity === 'month' ? '月' : '周'}负荷 ${pt.loadPct ?? '—'}%）`
+                            : `产能富余 +${fmtNum(pt.gap || 0, 0)} 件（${granularity === 'month' ? '月' : '周'}负荷 ${pt.loadPct ?? '—'}%）`
+                          : granularity === 'month'
+                            ? `该月 ${pt.weekCount} 周合计实际出货总量（已去重）`
+                            : '该周 7 天合计实际出货总量（已去重）';
                         return (
                           <ChartTooltipCard
                             title={pt.weekRange}
@@ -460,7 +542,7 @@ export default function CockpitPage() {
                         x={firstForecastLabel}
                         stroke="#7c3aed"
                         strokeDasharray="4 4"
-                        label={{ value: '未来12周预测 →', position: 'insideTopLeft', dx: 6, fontSize: 11, fill: '#6d28d9', fontWeight: 600 }}
+                        label={{ value: granularity === 'month' ? '未来预测 →' : '未来12周预测 →', position: 'insideTopLeft', dx: 6, fontSize: 11, fill: '#6d28d9', fontWeight: 600 }}
                       />
                     )}
                     {chartView === 'all' && (

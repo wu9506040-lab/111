@@ -195,6 +195,17 @@ def explain_forecast(
         for r in rules_rows
     ]
 
+    hist_span = conn.execute(
+        f"SELECT COUNT(DISTINCT week_start) AS wks, COUNT(DISTINCT substr(week_start, 1, 7)) AS mos FROM sales_history WHERE is_duplicate = '否' AND {' AND '.join(clean_where)}",
+        tuple(clean_params),
+    ).fetchone()
+    hist_wks = int(hist_span["wks"] or 0) if hist_span else 0
+    hist_mos = int(hist_span["mos"] or 0) if hist_span else 0
+    if hist_wks >= 40:
+        drivers.insert(0, f"历史数据覆盖 {hist_wks} 周（{hist_mos} 个自然月），已自动启用年度季节性与淡旺季周期建模。")
+    elif hist_wks > 0:
+        drivers.insert(0, f"当前可用历史数据为 {hist_wks} 周（{hist_mos} 个月），暂按短周期趋势外推；补齐至 12 个月可进一步提升同比季节准度。")
+
     breakdown = [
         {"step": "历史规律基线", "value": f"{base_total:,.0f} 件", "note": f"基于清洗后历史销量与季节趋势推算（共 {weeks_cnt} 周）"},
         {

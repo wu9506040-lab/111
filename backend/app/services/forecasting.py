@@ -68,11 +68,34 @@ def _predict_holt_winters(y: np.ndarray, horizon: int, alpha: float = 0.45, beta
 
 
 def _predict_prophet_style(y: np.ndarray, horizon: int) -> np.ndarray:
-    """Prophet 风格：阻尼线性趋势 + 傅里叶周期项最小二乘拟合。"""
+    """Prophet 风格：阻尼线性趋势 + 自适应周期（>=40周自动切换52周年季节双谐波，短序列用12周周期）。"""
     n = len(y)
     if n < 3:
         return _predict_naive(y, horizon)
     t = np.arange(n, dtype=float)
+    tf = np.arange(n, n + horizon, dtype=float)
+    if n >= 40:
+        period = 52.0
+        X = np.column_stack([
+            np.ones(n),
+            t / period,
+            np.sin(2.0 * np.pi * t / period),
+            np.cos(2.0 * np.pi * t / period),
+            np.sin(4.0 * np.pi * t / period),
+            np.cos(4.0 * np.pi * t / period),
+        ])
+        reg = np.diag([0.0, 0.3, 0.15, 0.15, 0.25, 0.25])
+        coef = np.linalg.solve(X.T @ X + reg, X.T @ y)
+        Xf = np.column_stack([
+            np.ones(horizon),
+            tf / period,
+            np.sin(2.0 * np.pi * tf / period),
+            np.cos(2.0 * np.pi * tf / period),
+            np.sin(4.0 * np.pi * tf / period),
+            np.cos(4.0 * np.pi * tf / period),
+        ])
+        return np.maximum(0.0, Xf @ coef)
+
     period = 12.0
     X = np.column_stack([
         np.ones(n),
@@ -80,10 +103,8 @@ def _predict_prophet_style(y: np.ndarray, horizon: int) -> np.ndarray:
         np.sin(2.0 * np.pi * t / period),
         np.cos(2.0 * np.pi * t / period),
     ])
-    # 岭正则防短序列过拟合
     reg = np.diag([0.0, 0.25, 0.2, 0.2])
     coef = np.linalg.solve(X.T @ X + reg, X.T @ y)
-    tf = np.arange(n, n + horizon, dtype=float)
     Xf = np.column_stack([
         np.ones(horizon),
         tf / period,
@@ -150,9 +171,12 @@ def _predict_lgbm(y: np.ndarray, horizon: int, *, robust: bool = False) -> np.nd
         lag2 = series[idx - 2] if idx >= 2 else lag1
         lag3 = series[idx - 3] if idx >= 3 else lag2
         roll4 = float(np.mean(series[max(0, idx - 4) : idx]))
+        lag52 = series[idx - 52] if idx >= 52 else roll4
         slope = lag1 - lag2
-        phase = math.sin(2.0 * math.pi * idx / 12.0)
-        return [lag1, lag2, lag3, roll4, slope, phase]
+        period = 52.0 if n >= 40 else 12.0
+        phase_s = math.sin(2.0 * math.pi * idx / period)
+        phase_c = math.cos(2.0 * math.pi * idx / period)
+        return [lag1, lag2, lag3, roll4, lag52, slope, phase_s, phase_c]
 
     X_rows = [_feat(list(y), i) for i in range(2, n)]
     y_rows = [float(y[i]) for i in range(2, n)]
@@ -224,8 +248,9 @@ def _predict_lgbm_multivariate(
         lag2 = series[idx - 2] if idx >= 2 else lag1
         lag3 = series[idx - 3] if idx >= 3 else lag2
         roll4 = float(np.mean(series[max(0, idx - 4) : idx]))
+        lag52 = series[idx - 52] if idx >= 52 else roll4
         slope = lag1 - lag2
-        base = [lag1, lag2, lag3, roll4, slope] + _calendar_features(wk)
+        base = [lag1, lag2, lag3, roll4, lag52, slope] + _calendar_features(wk)
         if ex_vec:
             base.extend(ex_vec)
         return base
@@ -1422,10 +1447,26 @@ def get_sku_detail(
     ).fetchall()
     prof = profiles.get_profile(conn, sku_id)
 
+    hist_vals = [float(h["actual_qty"]) for h in history if h["actual_qty"] is not None]
+    hist_months = len({str(h["week_start"])[:7] for h in history})
+    avg_wk_qty = sum(max(0.0, v) for v in hist_vals) / len(hist_vals) if hist_vals else 0.0
+    zero_ratio = sum(1 for v in hist_vals if v <= 0) / len(hist_vals) if hist_vals else 0.0
+    rec_gran = "month" if (avg_wk_qty < 100.0 or zero_ratio >= 0.25) else "week"
+    rec_gran_reason = (
+        "该商品属低频间歇出货品，周度起伏噪音大，切换「按月」更能看清真实趋势"
+        if rec_gran == "month"
+        else "该商品出货频次高，默认按周追踪峰值，也可随时切换「按月」查看全年季节规律"
+    )
+
     return {
         "sku": dict(sku),
         "version": ver,
         "history": history,
+        "history_weeks": len(history),
+        "history_months": hist_months,
+        "annual_seasonality_ready": len(history) >= 40,
+        "recommended_granularity": rec_gran,
+        "recommended_granularity_reason": rec_gran_reason,
         "forecast": forecast,
         "waterfall": waterfall,
         "model_selection": dict(sel) if sel else None,

@@ -1,11 +1,11 @@
 # 智造计划智能体平台 · 跨机 Docker 一键部署指南
 
-本压缩包为**完整可独立运行项目包**，已包含：
-- 全部后端源码（`backend/`，FastAPI + LightGBM + OR-Tools CP-SAT + 受控 AI Agent Harness）
-- 全部前端源码（`frontend/`，React 18 + TypeScript + Vite + Recharts）
+本压缩包/仓库为**完整可独立运行项目**，已包含：
+- 全部后端源码（`backend/`，FastAPI + LightGBM + OR-Tools CP-SAT + 受控 AI Agent Harness + 多方案/白盒/通知/沙箱引擎）
+- 全部前端源码（`frontend/`，React 18 + TypeScript + Vite + Recharts，收敛后的 5 页主线 + 设置中心 + 顶栏通知铃铛 + 经营推演分支 + 多周期下拉图）
 - 完整演示数据集（`数据/` 01~07 标准制造 Excel）
-- 当前已调优数据库快照（`var/platform.db` 及本地密钥 `var/.local_secret`，包含当前生效版本 `v1.2`、清洗规则、排产方案与配置）
-- 完整架构与接口文档（`docs/FULL_SYSTEM_DESIGN.md`、`docs/EXTERNAL_KB_INTEGRATION_CONTRACT.md`）
+- 已调优数据库快照（`var/platform.db` 及本地密钥 `var/.local_secret`，包含 84 张表、52 周完整年度季节历史、当前生效版本 `v1.2`、清洗规则、排产方案与告警配置）
+- 完整架构、产品与演示文档（`docs/FULL_SYSTEM_DESIGN.md`、`docs/ARCHITECTURE.md`、`docs/PRD.md`、`docs/PRODUCT_DEMO_PLAYBOOK.md`、`docs/EXTERNAL_KB_INTEGRATION_CONTRACT.md`）
 - Docker 镜像构建文件与三种编排方案（`Dockerfile`、`docker-compose.yml`、`docker-compose.sqlite.yml`、`docker-compose.prod.yml`）
 
 ---
@@ -18,10 +18,10 @@
 
 ## 二、一键启动方式（推荐：PostgreSQL 16 完整生产架构）
 
-1. 将本压缩包解压到目标电脑任意英文路径（例如 `D:\smart-mfg-platform`）。
-2. **Windows 用户**：直接双击运行 `start-docker.bat`（或在该目录打开终端执行以下命令）：
-   ```bash
-   cp .env.example .env      # Windows PowerShell: Copy-Item .env.example .env
+1. 将项目解压或克隆到目标电脑任意英文路径（例如 `D:\smart-mfg-platform`）。
+2. **Windows 用户**：直接双击运行 `start-docker.bat`（或在终端执行）：
+   ```powershell
+   Copy-Item .env.example .env
    docker compose up -d --build
    ```
 3. **macOS / Linux 用户**：
@@ -31,7 +31,10 @@
    ```
 4. 等待构建启动完成，浏览器访问：**http://localhost:8000**
 
-> **数据无损自动继承说明**：首次启动 PostgreSQL 空库时，系统会自动检测到挂载目录里的 `./var/platform.db`，自动将全部 54 张表、当前业务数据与自增序列无损迁移进 PostgreSQL 16，无需任何手动导入！
+> **数据无损自动继承说明**：首次启动 PostgreSQL 空库时，系统会自动检测到挂载目录里的 `./var/platform.db`，自动将全部 **84 张表**、52 周历史业务数据与自增序列无损迁移进 PostgreSQL 16，无需任何手动导入！若从零初始化空库后希望快速补齐 52 周年度季节演示历史，可运行：
+> ```bash
+> docker compose exec platform python backend/scripts/backfill_yearly_history.py --force
+> ```
 
 ---
 
@@ -61,7 +64,7 @@ docker compose -f docker-compose.prod.yml up -d --build
   - `data_mgr`（李敏 · 数据管理员）
 - **配置大模型（可选）**：
   - 方式 1：在 `.env` 中填入 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL` 后执行 `docker compose up -d`；
-  - 方式 2：启动后直接在页面进入 **「数据中台与配置 → ④ AI 模型与外部集成」** 可视化填写并测试连通（不配置 API Key 时，系统自动使用本地确定性推理引擎，全功能可用）。
+  - 方式 2：启动后在页面进入 **「设置与数据中心 → AI 模型与外部集成」** 可视化填写并测试连通（内置 SSRF 守卫；不配置 API Key 时，系统自动使用本地确定性推理引擎，全功能可用）。
 
 ---
 

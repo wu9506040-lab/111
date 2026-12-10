@@ -1,98 +1,106 @@
 # 智造计划智能体平台
 
-面向制造企业的 AI 计划与排产闭环平台：**数据中台接入与清洗 → 需求预测（事件驱动）→ S&OP 产销协同 → APS 智能排产与插单 → 工单执行闭环 → 异常审核与规则知识库**，配备受控 AI 智能体进行跨模块分析、工具编排与决策辅助。
+面向制造企业的 **AI 原生供应链计划与排产闭环产品**：以一条清晰主线贯通 **经营总览 → 需求预测 → 产销与齐套 → 智能排产 → 执行反馈**，配套 **经营推演分支**、**全程白盒可解释追溯**、**多方案决策与一键回滚**、**按阈值驱动的异常消息中心** 以及 **受控 AI 副驾驶**，支持单厂私有化开箱部署（SQLite WAL / PostgreSQL 16 无缝切换）。
 
 ---
 
-## 一、核心能力
+## 一、核心设计理念与能力矩阵
 
-| 模块 | 能力 |
-|---|---|
-| **驾驶舱** | 历史实际 / 统计基线 / 当前预测 / 可用产能四线趋势、交付/产能/齐套/准确率核心 KPI、工厂与产线负荷热力图、Top 风险与 AI 今日行动建议 |
-| **需求预测** | 7 类清洗规则、12 因子相关性/VIF 自动筛选、8 模型池按 SKU 滚动回测择优、三层需求结构（只读基线 + 因子贡献 + 已采纳人工事件）、自然语言提交事件 → AI 推算各周建议 → 人工采纳、FVA 与版本发布 |
-| **产销协同 (S&OP)** | 产线周历与停机保养 → 有效产能计算、月度与品类供需缺口、S0–S3 场景对比试算、BOM 展开物料需求与按交期顺序的齐套判定、成品库存覆盖天数 |
-| **智能排产 (APS)** | 有限产能约束求解（冻结期、缺料不排、换线矩阵、加班上限、交期/换线/成本权重）、方案 A/B/C 并排对比、交互式产线甘特图（支持微调重算）、急单插单 What-if（拆批/整单/外协）实时评估 |
-| **执行闭环** | 工单报工实绩 vs 计划对比、产线达成率、设备/物料/工艺工时偏差归因、一键反写工艺/日历参数并触发未冻结工单滚动重排 |
-| **企业配置 · 数据中台与知识库** | 企业档案与行业模板、产线日历、工艺换线、约束与权重、因子池与模型池、**SKU 画像档案室**（`unseen/seen/verified/rejected` + 人工修订留痕）、**规则知识库（KB-*）**、数据源与 Excel 导入导出、变更审计 |
-| **平台运维 · 审核中心** | 统一异常审核待办（需求事件/数据质量/模型降级/产能超载/事件拦截）、人工采纳/驳回/修正并自动回流规则知识库、8 步流水线与批次运行日志 |
-| **全局 AI 计划助手** | 受控 OpenAI 兼容 Function Calling Agent，自动注入页面/工厂/版本/SKU 上下文，白名单调用真实查询与试算工具，全动作留痕，数字零编造；无 Key 自动降级本地智能引擎 |
+- **主线极简，配置退居幕后**：常规的数据清洗、因子筛选、规则蒸馏与异常巡检在后台按企业规则静默运行；主界面聚焦「预测 → 产销齐套 → 排产 → 执行」核心决策流，所有数字支持 **「点击即看为什么」白盒归因**。
+- **多方案选择，一键应用与回滚**：没有所谓“唯一最准”的黑盒答案——系统在主线直接提供多套由确定性求解器算出的可行方案（保交期 / 均衡稳健 / 控成本）及自由推演分支，人工选定后一键生效并自动保留回滚快照。
+- **AI 编排 + 确定性求解器硬隔离**：AI 负责杂乱数据接入、制度文档解析、流程编排与白话解释；销量预测、BOM 齐套、有限产能甘特图与成本核算 100% 由确定性算法求解，数字零编造。
+
+| 区域 | 模块 | 核心能力 |
+|---|---|---|
+| **计划主线** | **经营总览 (`/`)** | AI 经营简报、6 大核心指标、**52 周年度历史 + 4~52 周多周期自由预测主图**（`按月/按周/按年` 与预测跨度双下拉框，自然日历天折算）、**主线三方案横向决策卡（一键应用+撤销）**、工厂/产线负荷热力图（点击直达白盒解释）、**零剧本经营推演沙箱**（多组合横向对比、满意一键合并回主线） |
+| **计划主线** | **需求预测 (`/demand`)** | 全年 52 周季节趋势 + 11 模型滚动回测赛马（含 `Global-LGBM`、52 周傅里叶 Prophet、Croston 间歇、类比品冷启动）、三层只读基线公式 + 非对称 P10~P90 备货区间、自然语言事件起草与 ±50% 硬门控、单品 **「为什么是这个数」白盒抽屉** |
+| **计划主线** | **产销与齐套 (`/sop`)** | 有效产能与月度供需平衡、S0–S3 经济账试算（全参数可配置/从制度文档提取）、10 层防环多级 BOM 展开（含损耗率与安全库存扣减）、按交期顺序齐套判定、临期预警（FEFO）、紧急采购请购单与 MPS 一键转工单 |
+| **计划主线** | **智能排产 (`/aps`)** | 14 个可编排排产算子 + **OR-Tools CP-SAT 工业级求解器**、14 天跨周滚动交互甘特图、硬约束（缺料拦截、冻结期原地锁定、过敏原 CIP 清洗、共享班组二次资源、跨线分流、可配置加班上限）、急单插单 What-if（含截图/PDF 10 秒接单评估）、**「为什么这样排」白盒抽屉**、直出车间派工单与领料单 |
+| **计划主线** | **执行反馈 (`/execution`)** | MES 报工实绩 vs 计划对比、产线达成率与 5 大工时损失归因、阻尼式产线节拍自动校准（带快照回滚）与未冻结工单滚动重排 |
+| **消息与指挥** | **异常通知中心（顶栏铃铛） & 指挥回滚台 (`/ops`)** | 严格按企业自定义门槛（负荷红线、库存安全天数、预测漂移、缺料/数据异常开关）推送异常通知，一键跳转对应主线页处理；按需进入 `/ops` 进行全链路 5 阶段定时自治、冲突检测、快照一键回滚与 Trace 排查 |
+| **后台与规则** | **设置与数据中心 (`/config`)** | AI 杂乱表格自动映射与表头指纹配方、12 步诊断式双轨清洗（支持全量快照还原）、制度文档（Word/PDF/图片/Excel）自动解析提取规则、特征因子工坊、SKU 画像档案室、**异常消息提醒门槛配置**、可视化大模型配置（密钥加密存盘）、ERP/MES Outbox 连接器与企业级总知识库（HTTP/MCP）桥接 |
+| **全局副驾驶** | **受控 AI 助手 (`Ctrl+K`)** | 27 个白名单只读/试算/编排工具 + 6 条禁写红线 + 8 项 Agent Harness 护栏（角色裁剪、观测压缩、后置验真、Token 台账与熔断降级）；无 LLM Key 自动降级本地工具推理，全功能可用 |
 
 ---
 
-## 二、快速启动（Windows）
+## 二、快速启动
 
-### 1. 环境准备
+### 方式 A：Docker 一键部署（推荐，跨机开箱即跑 PostgreSQL 16 生产架构）
 
-Python 虚拟环境已位于 `.venv/`，前端依赖位于 `frontend/node_modules/`。如需全新安装：
-
-```powershell
-python -m venv .venv
-.venv\Scripts\pip install -e .
-cd frontend; npm ci; cd ..
-```
-
-复制 `.env.example` 为 `.env`，可选配置外部大模型（不配置则自动使用本地智能推理降级模式）：
-
-```env
-LLM_API_KEY=
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_MODEL=gpt-4o-mini
-```
-
-### 2. 启动后端（端口 8000）
-
-首次启动会自动初始化 `var/platform.db` 并导入 `E:\new\数据\` 下的 8 份标准制造数据：
+详见 [DOCKER_DEPLOY_GUIDE.md](file:///E:/new/DOCKER_DEPLOY_GUIDE.md)：
 
 ```powershell
-E:\new\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+Copy-Item .env.example .env
+docker compose up -d --build
+# 浏览器访问 http://localhost:8000（支持自动无损迁移 var/platform.db 至 PostgreSQL 16）
 ```
 
-### 3. 启动前端（端口 3000，`/api` 自动代理到 8000）
+### 方式 B：Windows 本地开发启动
 
-```powershell
-cd frontend
-npm run dev
-```
+1. **准备环境**（Python 虚拟环境位于 `.venv/`，前端依赖位于 `frontend/node_modules/`）：
+   ```powershell
+   python -m venv .venv
+   .venv\Scripts\pip install -e .
+   Set-Location frontend; npm ci; Set-Location ..
+   ```
+   复制 `.env.example` 为 `.env`（可选填写 `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`，或在页面「设置与数据中心」可视化配置）。
 
-访问 `http://127.0.0.1:3000`。
+2. **启动后端（默认 8000，示例 8001）**：
+   首次启动自动初始化 `var/platform.db` 并导入 `E:\new\数据\` 下的标准制造数据。如需一键生成完整 52 周年度季节历史数据：
+   ```powershell
+   E:\new\.venv\Scripts\python.exe backend\scripts\backfill_yearly_history.py --force
+   E:\new\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8001
+   ```
+
+3. **启动前端（Vite 开发服，`/api` 自动代理到后端）**：
+   ```powershell
+   Set-Location E:\new\frontend
+   $env:VITE_API_TARGET='http://127.0.0.1:8001'
+   npm.cmd run dev -- --port 3001
+   ```
+   访问 `http://localhost:3001`。
 
 ---
 
 ## 三、测试与构建验证
 
 ```powershell
-# 后端核心行为与数值测试
+# 后端全链路自动化行为与数值测试
 E:\new\.venv\Scripts\python.exe -m pytest backend/tests -q
 
-# 前端类型检查与生产构建
-cd frontend
-npm run build
+# 前端 TypeScript 类型检查与生产构建
+Set-Location E:\new\frontend
+npm.cmd run build
 ```
 
 ---
 
-## 四、目录结构
+## 四、目录与文档结构
 
 ```text
 E:\new
-├─ AGENT.md                 # 精简开发约束与行为门禁
-├─ README.md                # 本文件
-├─ pyproject.toml           # Python 项目与依赖配置
-├─ .env.example             # 环境变量示例
-├─ 数据/                     # 8 份标准制造业务数据集（00~07 Excel）
+├─ AGENT.md                                  # 工程硬约束与质量门禁
+├─ README.md                                 # 本文件（平台总览与启动说明）
+├─ DOCKER_DEPLOY_GUIDE.md                    # 跨机 Docker 一键部署手册
+├─ Dockerfile / docker-compose*.yml          # 生产 PG16 / 轻量 SQLite / 鉴权编排
+├─ pyproject.toml / .env.example             # Python 依赖与环境模板
+├─ 数据/                                     # 8 份标准制造业务数据集（只读基线）
 ├─ docs/
-│   ├─ PRD.md               # 目标态产品规格
-│   └─ ARCHITECTURE.md      # 技术架构、数据模型与接口设计
+│   ├─ PRD.md                                # 产品需求与信息架构规格
+│   ├─ ARCHITECTURE.md                       # 技术架构、数据模型与 REST API 清单
+│   ├─ FULL_SYSTEM_DESIGN.md                 # 全链路白话设计总方案（含示例与工具拆解）
+│   ├─ PRODUCT_DEMO_PLAYBOOK.md              # 对外展示演示脚本与客户高频 Q&A
+│   └─ EXTERNAL_KB_INTEGRATION_CONTRACT.md   # 企业级总知识库 HTTP/MCP 对接契约
 ├─ backend/
 │   ├─ app/
-│   │   ├─ main.py          # FastAPI 入口与生命周期初始化
-│   │   ├─ config.py        # 环境与路径配置
-│   │   ├─ db/              # SQLite 数据中台 schema、连接与仓储
-│   │   ├─ services/        # 导入/清洗/因子/预测/事件/画像/S&OP/APS/执行/审核/导出
-│   │   ├─ agent/           # 受控 AI Agent（工具注册表/守卫/台账/LLM编排/降级）
-│   │   └─ api/             # REST API 路由（/api/v1/*）
-│   └─ tests/               # 行为与数值正确性测试
+│   │   ├─ main.py                           # FastAPI 入口、生命周期与后台调度
+│   │   ├─ db/                               # SQLite WAL / PostgreSQL 16 双引擎适配与迁移
+│   │   ├─ services/                         # 导入/清洗/因子/预测/多方案/白盒归因/通知/S&OP/APS/沙箱/执行/知识库/连接器
+│   │   ├─ agent/                            # 受控 AI Harness（27 白名单工具/守卫/台账/验真/降级）
+│   │   └─ api/                              # 统一 /api/v1/* REST 路由与 RBAC 鉴权
+│   ├─ scripts/                              # 52 周历史补齐、SQLite→PG 迁移、在线备份脚本
+│   └─ tests/                                # 全链路自动化验收测试套件
 ├─ frontend/
-│   └─ src/                 # 现代 React + TypeScript 制造驾驶舱 UI
-└─ var/                     # 运行时 SQLite 库与导出文件（忽略提交）
+│   └─ src/                                  # React 18 + TypeScript + Vite + Recharts 工作台
+└─ var/                                      # 运行时数据库、本地密钥与导出报表（gitignored）
 ```

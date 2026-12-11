@@ -104,6 +104,21 @@ def _resolve_date(conn: sqlite3.Connection, text: str) -> str:
         return (base_d + timedelta(days=1)).isoformat()
     if "今天" in t or "今日" in t:
         return base_d.isoformat()
+    m = re.search(r"(下|本|这)?\s*周([一二三四五六日天])", t)
+    if m:
+        wd_map = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 7, "天": 7}
+        wd = wd_map.get(m.group(2), 0)
+        if wd:
+            monday = base_d - timedelta(days=base_d.weekday())
+            if m.group(1) == "下":
+                monday = monday + timedelta(days=7)
+            elif m.group(1) in ("本", "这"):
+                pass
+            else:
+                cand = monday + timedelta(days=wd - 1)
+                if cand < base_d:
+                    monday = monday + timedelta(days=7)
+            return (monday + timedelta(days=wd - 1)).isoformat()
     m = re.search(r"(20\d{2})-(\d{1,2})-(\d{1,2})", t)
     if m:
         return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
@@ -294,10 +309,13 @@ def _simulate_insert(
         return {"ok": False, "scope_rule": f"插单试算失败：{exc}", "aps_draft": None}
 
     gap_h = float(sim.get("gap_hours") or 0.0)
-    extra_late = 1 if gap_h > 0 and due <= (base["start"] or "9999-12-31") else 0
+    # 插单是否吃得下：缺口 > 0 视为这一单延期；缺口 = 0 视为按期插进去
+    extra_late = 1 if gap_h > 0 else 0
     new_late = base["late"] + extra_late
-    denom = max(1, base["total"] + 1)
-    new_otd = round(max(0.0, (base["total"] - new_late) / denom * 100.0), 1)
+    base_on_time = base["total"] * float(base["otd"]) / 100.0
+    denom = max(1.0, float(base["total"]) + 1.0)
+    new_on_time = base_on_time + (0 if extra_late else 1)
+    new_otd = round(max(0.0, min(100.0, new_on_time / denom * 100.0)), 1)
 
     return {
         "ok": True,
@@ -457,7 +475,10 @@ def parse_and_run(
     if demand_draft:
         parts.append(f"需求 {demand_draft['old_forecast_sum']:,.0f} → {demand_draft['new_forecast_sum']:,.0f}")
     if aps_draft:
-        parts.append(f"按期 {base['otd']:.1f}% → {new_otd:.1f}%")
+        if aps_draft.get("sku_id") and not aps_draft.get("items"):
+            parts.insert(0, f"插单 {aps_draft['sku_id']} {aps_draft['qty']:,.0f} 件 · 交期 {aps_draft['due_date']} · 齐套 {aps_draft.get('kitting_status') or '未知'}")
+        else:
+            parts.append(f"按期 {base['otd']:.1f}% → {new_otd:.1f}%")
     summary = "；".join(parts) if parts else "未产生可推演的变动"
 
     return {

@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiGet, apiPost } from '../api/client';
+import { apiGet, apiPost, apiPostForm } from '../api/client';
 
 export interface LocalUser {
   user_id: string;
@@ -33,6 +33,52 @@ export interface ToastItem {
   text: string;
 }
 
+/** 一次模拟推演的后端返回：事件类型、白盒口径、改前改后差值、三侧草稿。 */
+export interface SimResult {
+  event_type: 'factory' | 'insert' | 'market' | 'mixed';
+  scope_rule: string;
+  summary: string;
+  diff: {
+    old_forecast_sum: number;
+    new_forecast_sum: number;
+    old_late_count: number;
+    new_late_count: number;
+    old_otd: number;
+    new_otd: number;
+  };
+  demand_draft: Record<string, any> | null;
+  inventory_draft: Record<string, any> | null;
+  aps_draft: Record<string, any> | null;
+  maint_blocks: Record<string, any>[];
+  computed_at: string;
+  parsed_by: string;
+  actor: string;
+}
+
+export interface SimState {
+  active: boolean;
+  composerOpen: boolean;
+  running: boolean;
+  events: string[];
+  result: SimResult | null;
+  /** 三侧影响范围：由后端 event_type 自动点亮，也允许人工改只看某几侧。 */
+  affected: { demand: boolean; inventory: boolean; aps: boolean };
+  /** 计划员在甘特草稿上手工挪过的工单，发布时一并落库。 */
+  apsDraftEdited: Record<string, any> | null;
+  publishedVersion: string;
+}
+
+const EMPTY_SIM: SimState = {
+  active: false,
+  composerOpen: false,
+  running: false,
+  events: [],
+  result: null,
+  affected: { demand: false, inventory: false, aps: false },
+  apsDraftEdited: null,
+  publishedVersion: '',
+};
+
 interface AppContextValue {
   meta: MetaContextData | null;
   factory: string;
@@ -59,6 +105,14 @@ interface AppContextValue {
   loginUser: (username: string, password: string) => Promise<void>;
   canAct: (allowedRoles: string[]) => boolean;
   roleDenyReason: (allowedRoles: string[]) => string;
+  simState: SimState;
+  openGlobalSim: () => void;
+  exitGlobalSim: () => void;
+  resetGlobalSim: () => void;
+  runGlobalSimEvent: (text: string, files?: File[]) => Promise<SimResult | null>;
+  setSimAffected: (next: { demand: boolean; inventory: boolean; aps: boolean }) => void;
+  setApsDraftEdited: (draft: Record<string, any> | null) => void;
+  publishGlobalSim: (opts?: { demandVersionName?: string; apsVersionName?: string; note?: string }) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -74,6 +128,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
   const [users, setUsers] = useState<LocalUser[]>([]);
+  const [simState, setSimState] = useState<SimState>(EMPTY_SIM);
   const [currentUser, setCurrentUser] = useState<LocalUser>({
     user_id: 'U-ADMIN',
     username: 'admin',
@@ -180,6 +235,94 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [canAct, currentUser],
   );
 
+  // ---------------- 全局模拟经营 ----------------
+  const openGlobalSim = useCallback(() => {
+    setSimState((prev) => ({ ...prev, active: true, composerOpen: true }));
+  }, []);
+
+  const exitGlobalSim = useCallback(() => {
+    setSimState({ ...EMPTY_SIM });
+  }, []);
+
+  const resetGlobalSim = useCallback(() => {
+    setSimState((prev) => ({ ...EMPTY_SIM, active: prev.active, composerOpen: true }));
+  }, []);
+
+  const setSimAffected = useCallback((next: { demand: boolean; inventory: boolean; aps: boolean }) => {
+    setSimState((prev) => ({ ...prev, affected: next }));
+  }, []);
+
+  const setApsDraftEdited = useCallback((draft: Record<string, any> | null) => {
+    setSimState((prev) => ({ ...prev, apsDraftEdited: draft }));
+  }, []);
+
+  const runGlobalSimEvent = useCallback(
+    async (text: string, files?: File[]): Promise<SimResult | null> => {
+      const trimmed = (text || '').trim();
+      if (!trimmed && !(files && files.length)) return null;
+      setSimState((prev) => ({ ...prev, running: true, active: true }));
+      try {
+        const res = await apiPostForm<SimResult>('/sim/parse-and-run', { text: trimmed, factory, actor: currentUser.display_name }, files);
+        setSimState((prev) => ({
+          ...prev,
+          running: false,
+          result: res,
+          events: [...prev.events, trimmed].filter(Boolean).slice(-6),
+          affected: {
+            demand: Boolean(res.demand_draft),
+            inventory: Boolean(res.inventory_draft),
+            aps: Boolean(res.aps_draft),
+          },
+          apsDraftEdited: res.aps_draft,
+        }));
+        return res;
+      } catch (err) {
+        setSimState((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '模拟推演失败');
+        return null;
+      }
+    },
+    [factory, currentUser.display_name, pushToast],
+  );
+
+  const publishGlobalSim = useCallback(
+    async (opts?: { demandVersionName?: string; apsVersionName?: string; note?: string }) => {
+      const res = simState.result;
+      if (!res) {
+        pushToast('warn', '还没有可发布的推演结果');
+        return;
+      }
+      const stamp = new Date();
+      const ymd = `${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, '0')}${String(stamp.getDate()).padStart(2, '0')}`;
+      const demandName = opts?.demandVersionName || `FC-${ymd}-即时预测`;
+      const apsName = opts?.apsVersionName || `APS-${ymd}-重排版`;
+      try {
+        await apiPost('/sim/publish', {
+          publish_demand: Boolean(simState.affected.demand && res.demand_draft),
+          demand_version_name: demandName,
+          publish_aps: Boolean(simState.affected.aps && (simState.apsDraftEdited || res.aps_draft)),
+          aps_version_name: apsName,
+          note: opts?.note || res.summary,
+          demand_draft: res.demand_draft,
+          aps_draft: simState.apsDraftEdited || res.aps_draft,
+          maint_blocks: res.maint_blocks,
+          actor: currentUser.display_name,
+        });
+        setSimState((prev) => ({
+          ...prev,
+          active: false,
+          composerOpen: false,
+          publishedVersion: simState.affected.aps ? apsName : demandName,
+        }));
+        pushToast('ok', `已发布生效：${simState.affected.aps ? apsName : demandName}，页面已按新版本覆盖`);
+        refreshAll();
+      } catch (err) {
+        pushToast('err', err instanceof Error ? err.message : '发布失败');
+      }
+    },
+    [simState.result, simState.affected, simState.apsDraftEdited, currentUser.display_name, pushToast, refreshAll],
+  );
+
   return (
     <AppContext.Provider
       value={{
@@ -208,6 +351,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         loginUser,
         canAct,
         roleDenyReason,
+        simState,
+        openGlobalSim,
+        exitGlobalSim,
+        resetGlobalSim,
+        runGlobalSimEvent,
+        setSimAffected,
+        setApsDraftEdited,
+        publishGlobalSim,
       }}
     >
       {children}

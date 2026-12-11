@@ -1,15 +1,16 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { apiGet } from './api/client';
+import { apiGet, apiPost } from './api/client';
 import AiSidebar from './components/AiSidebar';
+import GlobalSimBar from './components/GlobalSimBar';
 import NotificationCenter from './components/NotificationCenter';
 import { ModalShell } from './components/Phase9Panels';
+import { SlideDrawer } from './components/SlideDrawer';
 import {
   ApsIcon,
   CockpitIcon,
   ConfigIcon,
   DemandIcon,
-  ExecIcon,
   SopIcon,
   SparklesIcon,
 } from './components/Icons';
@@ -19,7 +20,6 @@ const ApsPage = lazy(() => import('./pages/ApsPage'));
 const CockpitPage = lazy(() => import('./pages/CockpitPage'));
 const ConfigPage = lazy(() => import('./pages/ConfigPage'));
 const DemandPage = lazy(() => import('./pages/DemandPage'));
-const ExecutionPage = lazy(() => import('./pages/ExecutionPage'));
 const OpsPage = lazy(() => import('./pages/OpsPage'));
 const SopPage = lazy(() => import('./pages/SopPage'));
 
@@ -33,21 +33,15 @@ interface NavGroup {
   }[];
 }
 
+// 计划主线只留 4 个页面：总览 / 需求 / 库存齐套 / 排产。执行反馈交给客户 MES，不在这里重复汇报。
 const NAV_GROUPS: NavGroup[] = [
   {
     group: '计划主线',
     items: [
       { path: '/', label: '经营总览', icon: <CockpitIcon /> },
       { path: '/demand', label: '需求预测', icon: <DemandIcon /> },
-      { path: '/sop', label: '产销与齐套', icon: <SopIcon /> },
+      { path: '/sop', label: '库存与齐套', icon: <SopIcon /> },
       { path: '/aps', label: '智能排产', icon: <ApsIcon /> },
-      { path: '/execution', label: '执行反馈', icon: <ExecIcon /> },
-    ],
-  },
-  {
-    group: '后台与规则',
-    items: [
-      { path: '/config', label: '设置与数据中心', icon: <ConfigIcon /> },
     ],
   },
 ];
@@ -68,9 +62,15 @@ function ShellLayout() {
     switchUser,
     loginUser,
     pushToast,
+    simState,
+    openGlobalSim,
+    refreshAll,
   } = useAppContext();
 
   const [loginOpen, setLoginOpen] = useState(false);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [freshOpen, setFreshOpen] = useState(false);
+  const [recalcBusy, setRecalcBusy] = useState(false);
   const [loginName, setLoginName] = useState('admin');
   const [loginPwd, setLoginPwd] = useState('123456');
   const [activeJob, setActiveJob] = useState<{ job_id: string; title: string; progress_pct: number; stage_label: string; status: string } | null>(null);
@@ -174,13 +174,21 @@ function ShellLayout() {
           <div>{meta?.enterprise.enterprise_name || '本地企业工作台'}</div>
           <div>模板：{meta?.enterprise.industry_tpl || '制造计划'}</div>
           <div className="tnum">基准日：{meta?.enterprise.as_of_date || '—'}</div>
+          <button
+            className="btn btn-sm btn-ghost"
+            style={{ marginTop: 8, width: '100%' }}
+            onClick={() => setConfigOpen(true)}
+            title="连接器、算法参数、词表与运维入口都收在这里"
+          >
+            <ConfigIcon size={12} /> 后台与算法配置
+          </button>
         </div>
       </nav>
 
       <div className="main-col">
         <header className="topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ink)' }}>
+          <div className="topbar-left">
+            <span className="ent-name" style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ink)' }}>
               {meta?.enterprise.enterprise_name || '智造计划工作台'}
             </span>
             <select className="ctx-select" value={factory} onChange={(e) => setFactory(e.target.value)} title="工厂范围">
@@ -191,12 +199,12 @@ function ShellLayout() {
                 </option>
               ))}
             </select>
-            <span style={{ fontSize: 11.5, color: 'var(--faint)' }} className="tnum">
+            <span className="as-of tnum" style={{ fontSize: 11.5, color: 'var(--faint)' }}>
               基准日 {meta?.enterprise.as_of_date || '—'}
             </span>
           </div>
 
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+          <div className="topbar-right">
             {activeJob && (
               <span className="pill pill-brand tnum" title={activeJob.stage_label} style={{ padding: '4px 10px' }}>
                 后台计算 {activeJob.progress_pct}% · {activeJob.title}
@@ -228,6 +236,16 @@ function ShellLayout() {
               </>
             )}
             <NotificationCenter />
+            <button className="btn btn-sm btn-ghost" onClick={() => setFreshOpen(true)} title="WMS 库存 / ERP 订单 / 预测三条数据各自的鲜度">
+              数据鲜度
+            </button>
+            <button
+              className={`btn btn-sm ${simState.active ? 'btn-soft' : 'btn-ghost'}`}
+              onClick={openGlobalSim}
+              title="有情况就点这里：说一句，系统重排一版给你看，确认后覆盖生效"
+            >
+              模拟经营
+            </button>
             <button
               className={`btn btn-sm ${aiOpen ? 'btn-soft' : 'btn-primary'}`}
               onClick={() => setAiOpen(!aiOpen)}
@@ -239,6 +257,8 @@ function ShellLayout() {
           </div>
         </header>
 
+        {simState.active && <GlobalSimBar />}
+
         <main className="page-scroll">
           <Suspense fallback={<div className="empty-state">页面模块加载中…</div>}>
             <Routes>
@@ -246,8 +266,9 @@ function ShellLayout() {
               <Route path="/demand" element={<DemandPage />} />
               <Route path="/sop" element={<SopPage />} />
               <Route path="/aps" element={<ApsPage />} />
-              <Route path="/execution" element={<ExecutionPage />} />
-              <Route path="/config" element={<ConfigPage />} />
+              {/* 执行反馈由客户 MES 承担，这里不再自建执行页；后台配置收进抽屉 */}
+              <Route path="/execution" element={<Navigate to="/" replace />} />
+              <Route path="/config" element={<Navigate to="/" replace />} />
               <Route path="/ops" element={<OpsPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
@@ -256,6 +277,76 @@ function ShellLayout() {
       </div>
 
       <AiSidebar />
+
+      <SlideDrawer
+        open={configOpen}
+        onClose={() => setConfigOpen(false)}
+        title="后台与算法配置"
+        subtitle="连接器 · 算法参数 · 词表规则 · 运维工具（日常排产不需要进来）"
+        width={920}
+      >
+        <Suspense fallback={<div className="empty-state">配置模块加载中…</div>}>
+          <ConfigPage />
+        </Suspense>
+      </SlideDrawer>
+
+      <SlideDrawer
+        open={freshOpen}
+        onClose={() => setFreshOpen(false)}
+        title="数据鲜度"
+        subtitle="三条数据线各自多久更新一次、谁负责、能不能立刻重算"
+        width={520}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {[
+            {
+              title: 'WMS 成品/原料库存',
+              tag: '准实时',
+              desc: '客户 WMS 每 15 分钟推一次库存快照；排产只读它算齐套，不反向写库存。',
+            },
+            {
+              title: 'ERP 销售订单与交期',
+              tag: '实时监听 · 不自动改图',
+              desc: '新订单进来只进「待评审池」，是否插单由计划员在模拟经营里试算后决定，避免系统自己改掉已发布的排产表。',
+            },
+            {
+              title: '需求预测',
+              tag: '每周定时 + 可立即重算',
+              desc: '默认每周一凌晨跑三层预测；临时大促或砍单，点下面的按钮立刻重算一版并生成新版本号。',
+            },
+          ].map((row) => (
+            <div key={row.title} className="card" style={{ padding: '12px 14px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <strong style={{ fontSize: 13 }}>{row.title}</strong>
+                <span className="pill pill-brand">{row.tag}</span>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 6, lineHeight: 1.7 }}>{row.desc}</div>
+            </div>
+          ))}
+
+          <button
+            className="btn btn-primary"
+            disabled={recalcBusy}
+            onClick={async () => {
+              setRecalcBusy(true);
+              try {
+                const res = await apiPost<{ version_name?: string; computed_at?: string }>('/demand/pipeline/run', {
+                  trigger_by: 'manual',
+                  actor: currentUser.display_name,
+                });
+                pushToast('ok', `预测已重算：${res.version_name || '新版本'}（${res.computed_at || ''}）`);
+                refreshAll();
+              } catch (err) {
+                pushToast('err', err instanceof Error ? err.message : '预测重算失败');
+              } finally {
+                setRecalcBusy(false);
+              }
+            }}
+          >
+            {recalcBusy ? '重算中…' : '立即一键重算预测'}
+          </button>
+        </div>
+      </SlideDrawer>
 
       <ModalShell
         open={loginOpen}

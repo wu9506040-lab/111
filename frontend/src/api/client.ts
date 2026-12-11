@@ -64,6 +64,19 @@ export async function apiDelete<T>(path: string): Promise<T> {
   return parseResponse<T>(resp);
 }
 
+/** 多模态提交：一句话 + 可选附件（.xlsx/.csv/.pdf/图片），走 multipart。 */
+export async function apiPostForm<T>(
+  path: string,
+  fields: Record<string, string>,
+  files?: File[],
+): Promise<T> {
+  const form = new FormData();
+  Object.entries(fields).forEach(([k, v]) => form.append(k, v));
+  (files || []).forEach((f) => form.append('files', f));
+  const resp = await fetch(`${BASE}${path}`, { method: 'POST', headers: authHeaders(), body: form });
+  return parseResponse<T>(resp);
+}
+
 export async function apiUpload<T>(path: string, file: File, extraFields?: Record<string, string>): Promise<T> {
   const form = new FormData();
   form.append('file', file);

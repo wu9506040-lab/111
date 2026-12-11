@@ -1166,3 +1166,55 @@ body {
   opacity: 0.52;
   cursor: not-allowed;
 }
+
+/* ==================== 全局模拟经营条 GlobalSimBar ==================== */
+.sim-bar {
+  border-bottom: 1px solid #f5d9a8;
+  background: linear-gradient(180deg, #fffbeb 0%, #fffdf7 100%);
+  padding: 8px 16px 10px;
+}
+.sim-bar-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sim-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18); flex: none;
+}
+.sim-chip {
+  border: 1px solid #f1d9a8; background: #fff; color: #92700f;
+  border-radius: 99px; padding: 3px 10px; font-size: 11.5px; cursor: pointer;
+  transition: all .15s ease;
+}
+.sim-chip:hover { border-color: #e0b968; }
+.sim-chip.on { background: #fef3c7; border-color: #e5b95b; color: #8a5a06; font-weight: 600; }
+.sim-bar-body { margin-top: 8px; }
+.sim-input-wrap {
+  background: #fff; border: 1px solid var(--line); border-radius: 10px;
+  padding: 8px 10px; display: flex; gap: 8px; align-items: flex-end;
+}
+.sim-textarea {
+  flex: 1; border: none; outline: none; resize: vertical; min-height: 34px;
+  font-size: 13px; line-height: 1.6; color: var(--ink); font-family: inherit;
+  background: transparent;
+}
+.sim-input-actions { display: flex; gap: 6px; flex: none; }
+.sim-files { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.sim-result { margin-top: 8px; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.sim-result-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.sim-diff { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.sim-diff-cell { flex: 1; min-width: 150px; background: #f8fafc; border: 1px solid var(--line-soft); border-radius: 8px; padding: 8px 10px; }
+.sim-rule { margin-top: 8px; background: #f0f9ff; border-radius: 8px; padding: 7px 10px; font-size: 12px; color: #0c4a6e; display: flex; gap: 8px; line-height: 1.65; }
+.sim-rule-tag { flex: none; font-weight: 700; color: #0369a1; }
+.sim-confirm-mask { position: fixed; inset: 0; background: rgba(15,23,42,.3); z-index: 1300; display: flex; align-items: center; justify-content: center; }
+.sim-confirm { width: min(420px, 92vw); background: #fff; border-radius: 12px; padding: 20px; box-shadow: 0 20px 50px rgba(15,23,42,.22); }
+
+/* 顶栏自适应：窄屏先牺牲企业名与基准日，功能按钮不许被裁掉 */
+.topbar { flex-wrap: nowrap; gap: 10px; }
+.topbar-left { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.topbar-left .ent-name { white-space: nowrap; flex: none; }
+.topbar-left .as-of { white-space: nowrap; flex: none; }
+.topbar-right { display: flex; align-items: center; gap: 8px; flex: none; }
+@media (max-width: 1200px) {
+  .topbar-left .ent-name { display: none; }
+}
+@media (max-width: 1020px) {
+  .topbar-left .as-of { display: none; }
+}

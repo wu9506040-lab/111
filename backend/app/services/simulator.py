@@ -471,7 +471,15 @@ def parse_and_run(
             if res.get("inventory_draft"):
                 inventory_draft = res["inventory_draft"]
 
-    new_total = float((demand_draft or {}).get("new_forecast_sum") or old_total)
+    # 口径：单品草稿只给出该 SKU 的前后值，全公司合计必须用增量叠加，不能拿单品数覆盖大盘
+    new_total = old_total
+    if demand_draft:
+        old_part = float(demand_draft.get("old_forecast_sum") or 0.0)
+        new_part = float(demand_draft.get("new_forecast_sum") or 0.0)
+        if str(demand_draft.get("scope")) == "sku":
+            new_total = old_total + (new_part - old_part)
+        else:
+            new_total = new_part if new_part > 0 else old_total
     new_otd = float((aps_draft or {}).get("otd_pct") or base["otd"])
     new_late = int((aps_draft or {}).get("late_jobs") or base["late"])
 
@@ -480,7 +488,13 @@ def parse_and_run(
         b = maint_blocks[0]
         parts.append(f"{b['line_code']} 停机 {b['hours']:g}h")
     if demand_draft:
-        parts.append(f"需求 {demand_draft['old_forecast_sum']:,.0f} → {demand_draft['new_forecast_sum']:,.0f}")
+        if str(demand_draft.get("scope")) == "sku":
+            parts.append(
+                f"需求 {old_total:,.0f} → {new_total:,.0f}（{demand_draft.get('sku_id')} "
+                f"{float(demand_draft.get('old_forecast_sum') or 0):,.0f} → {float(demand_draft.get('new_forecast_sum') or 0):,.0f}）"
+            )
+        else:
+            parts.append(f"需求 {demand_draft['old_forecast_sum']:,.0f} → {demand_draft['new_forecast_sum']:,.0f}")
     if aps_draft:
         if aps_draft.get("sku_id") and not aps_draft.get("items"):
             parts.insert(0, f"插单 {aps_draft['sku_id']} {aps_draft['qty']:,.0f} 件 · 交期 {aps_draft['due_date']} · 齐套 {aps_draft.get('kitting_status') or '未知'}")
@@ -510,6 +524,97 @@ def parse_and_run(
     }
 
 
+def _publish_demand(
+    conn: sqlite3.Connection,
+    *,
+    draft: dict[str, Any],
+    version_name: str,
+    actor: str,
+) -> dict[str, Any]:
+    """把需求推演草稿写成真正生效的预测版本：复制当前基线并按比例缩放，再把新版本置为生效版本。"""
+    from backend.app.services import forecasting
+
+    scope = str(draft.get("scope") or "company")
+    pct = float(draft.get("pct") or 0.0)
+    sku_id = str(draft.get("sku_id") or "")
+    factor = 1.0 + pct / 100.0
+    src_version = forecasting._resolve_version(conn, None)
+    rows = conn.execute("SELECT * FROM forecast_baseline WHERE version = ?", (src_version,)).fetchall()
+    if not rows:
+        raise ValueError(f"当前生效版本 {src_version} 没有预测基线，无法发布需求草稿")
+
+    ts = now_cst()
+    cfg = conn.execute("SELECT active_batch_id FROM enterprise_config WHERE id = 1").fetchone()
+    batch_id = str(cfg["active_batch_id"]) if cfg and cfg["active_batch_id"] else f"BATCH-{ts[:10].replace('-', '')}"
+
+    conn.execute("DELETE FROM forecast_baseline WHERE version = ?", (version_name,))
+    written_rows = 0
+    for r in rows:
+        hit = scope != "sku" or str(r["sku_id"]) == sku_id
+        f = factor if hit else 1.0
+        conn.execute(
+            """
+            INSERT INTO forecast_baseline
+            (version, week_start, week_end, month_key, sku_id, sku_name, category, main_channel,
+             baseline_qty, ci_lower, ci_upper, ci_level, selected_model, history_weeks, backtest_wape, notes)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                version_name,
+                str(r["week_start"]),
+                str(r["week_end"]),
+                str(r["month_key"]),
+                str(r["sku_id"]),
+                str(r["sku_name"]),
+                str(r["category"]),
+                str(r["main_channel"]),
+                round(float(r["baseline_qty"] or 0.0) * f, 1),
+                round(float(r["ci_lower"] or 0.0) * f, 1),
+                round(float(r["ci_upper"] or 0.0) * f, 1),
+                str(r["ci_level"]),
+                str(r["selected_model"]),
+                int(r["history_weeks"] or 12),
+                r["backtest_wape"],
+                f"{actor} 模拟经营发布：{scope} {pct:+g}%",
+            ),
+        )
+        written_rows += 1
+
+    scope_text = f"{sku_id} 单品行 {pct:+g}%" if scope == "sku" else f"全公司 {pct:+g}%"
+    conn.execute("UPDATE forecast_versions SET status = '已归档' WHERE status = '已发布'")
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO forecast_versions
+        (version, batch_id, published_at, trigger_by, scope_text, event_count, baseline_wape, adjusted_wape, fva, status, notes)
+        VALUES (?,?,?,?,?,?,?,?,?, '已发布', ?)
+        """,
+        (
+            version_name,
+            batch_id,
+            ts,
+            "模拟经营",
+            scope_text,
+            0,
+            None,
+            None,
+            None,
+            f"由 {actor} 在模拟经营中按草稿发布；基线自 {src_version} 复制后缩放",
+        ),
+    )
+    conn.execute(
+        "UPDATE enterprise_config SET active_version = ?, updated_at = ? WHERE id = 1",
+        (version_name, ts),
+    )
+    return {
+        "from_version": src_version,
+        "to_version": version_name,
+        "scope": scope,
+        "sku_id": sku_id,
+        "pct": pct,
+        "baseline_rows": written_rows,
+    }
+
+
 def publish(
     conn: sqlite3.Connection,
     *,
@@ -530,25 +635,74 @@ def publish(
     module_type = "aps" if publish_aps else ("demand" if publish_demand else "aps")
 
     persisted: dict[str, Any] = {}
-    if publish_aps and aps_draft and aps_draft.get("items"):
-        items = aps_draft.get("items") or []
-        plan_data = {
-            **(aps_draft.get("plan_summary") or {}),
-            **{k: v for k, v in aps_draft.items() if k not in ("plan_summary", "items")},
-            "plan_id": version_name,
-            "strategy": "模拟经营发布",
-            "horizon_days": int(aps_draft.get("horizon_days") or 7),
-            "items": items,
-        }
-        plan_data.setdefault("scheduled_hours", round(sum(float(i.get("plan_hours") or 0.0) for i in items), 2))
-        plan_data.setdefault("total_jobs", len(items))
-        persisted = aps.persist_active_aps_schedule(
+    inserted_mo = ""
+    demand_persisted: dict[str, Any] = {}
+
+    if publish_demand and demand_draft:
+        demand_version = (demand_version_name or version_name).strip()
+        demand_persisted = _publish_demand(
             conn,
-            plan_data=plan_data,
-            source_draft_id=version_name,
+            draft=demand_draft,
+            version_name=demand_version,
             actor=actor,
         )
-        written.append("排产生效表")
+        version_name = demand_version
+        written.append("需求预测版本")
+
+    if publish_aps and aps_draft:
+        items = aps_draft.get("items") or []
+        plan_data: dict[str, Any] = {}
+
+        if items:
+            plan_data = {
+                **(aps_draft.get("plan_summary") or {}),
+                **{k: v for k, v in aps_draft.items() if k not in ("plan_summary", "items")},
+                "plan_id": version_name,
+                "strategy": "模拟经营发布",
+                "horizon_days": int(aps_draft.get("horizon_days") or 7),
+                "items": items,
+            }
+        elif aps_draft.get("sku_id") and float(aps_draft.get("qty") or 0.0) > 0 and aps_draft.get("due_date"):
+            # 插单草稿本身没有整张甘特：先真落一张工单，再整厂重排一版并落库，不能只发布个空壳
+            ins = aps.commit_urgent_order(
+                conn,
+                sku_id=str(aps_draft["sku_id"]),
+                qty=float(aps_draft["qty"]),
+                due_date=str(aps_draft["due_date"]),
+                option_id=str(aps_draft.get("option_id") or "W2"),
+                actor=actor,
+            )
+            inserted_mo = str(ins.get("mo_id") or "")
+            solved = aps.solve_with_operators(
+                conn,
+                operator_config=_operator_config(conn),
+                factory="all",
+                plan_id=version_name,
+                strategy="模拟经营发布·插单重排",
+                horizon_days=int(aps_draft.get("horizon_days") or 7),
+            )
+            items = solved.get("items") or []
+            plan_data = {k: v for k, v in solved.items() if k != "items"}
+            plan_data.update(
+                {
+                    "plan_id": version_name,
+                    "strategy": "模拟经营发布·插单重排",
+                    "horizon_days": int(solved.get("horizon_days") or aps_draft.get("horizon_days") or 7),
+                    "items": items,
+                }
+            )
+            written.append("新工单")
+
+        if plan_data:
+            plan_data.setdefault("scheduled_hours", round(sum(float(i.get("plan_hours") or 0.0) for i in items), 2))
+            plan_data.setdefault("total_jobs", len(items))
+            persisted = aps.persist_active_aps_schedule(
+                conn,
+                plan_data=plan_data,
+                source_draft_id=version_name,
+                actor=actor,
+            )
+            written.append("排产生效表")
 
     if maint_blocks:
         for b in maint_blocks:
@@ -586,6 +740,8 @@ def publish(
         "demand_draft": demand_draft,
         "aps_draft": {k: v for k, v in (aps_draft or {}).items() if k != "items"},
         "maint_blocks": maint_blocks or [],
+        "demand_persisted": demand_persisted,
+        "inserted_mo": inserted_mo,
         "written": written,
     }
     conn.execute(
@@ -612,5 +768,7 @@ def publish(
         "module_type": module_type,
         "written": written or ["版本归档"],
         "persisted": persisted,
+        "demand_persisted": demand_persisted,
+        "inserted_mo": inserted_mo,
         "published_at": ts,
     }

@@ -69,6 +69,7 @@ function ShellLayout() {
 
   const [loginOpen, setLoginOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+  const [configTab, setConfigTab] = useState<'config' | 'ops'>('config');
   const [freshOpen, setFreshOpen] = useState(false);
   const [recalcBusy, setRecalcBusy] = useState(false);
   const [loginName, setLoginName] = useState('admin');
@@ -266,10 +267,10 @@ function ShellLayout() {
               <Route path="/demand" element={<DemandPage />} />
               <Route path="/sop" element={<SopPage />} />
               <Route path="/aps" element={<ApsPage />} />
-              {/* 执行反馈由客户 MES 承担，这里不再自建执行页；后台配置收进抽屉 */}
+              {/* 执行反馈由客户 MES 承担；运维与回滚、后台配置统一收进侧边栏抽屉 */}
               <Route path="/execution" element={<Navigate to="/" replace />} />
               <Route path="/config" element={<Navigate to="/" replace />} />
-              <Route path="/ops" element={<OpsPage />} />
+              <Route path="/ops" element={<Navigate to="/" replace />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>
@@ -282,11 +283,27 @@ function ShellLayout() {
         open={configOpen}
         onClose={() => setConfigOpen(false)}
         title="后台与算法配置"
-        subtitle="连接器 · 算法参数 · 词表规则 · 运维工具（日常排产不需要进来）"
+        subtitle="连接器 · 算法参数 · 词表规则 · 运维与回滚（日常排产不需要进来）"
         width={920}
+        headerExtra={
+          <div style={{ display: 'flex', gap: 6 }}>
+            {([
+              ['config', '算法与数据'],
+              ['ops', '运维与回滚'],
+            ] as const).map(([k, label]) => (
+              <button
+                key={k}
+                className={`btn btn-sm ${configTab === k ? 'btn-primary' : 'btn-ghost'}`}
+                onClick={() => setConfigTab(k)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        }
       >
-        <Suspense fallback={<div className="empty-state">配置模块加载中…</div>}>
-          <ConfigPage />
+        <Suspense fallback={<div className="empty-state">模块加载中…</div>}>
+          {configTab === 'config' ? <ConfigPage /> : <OpsPage />}
         </Suspense>
       </SlideDrawer>
 

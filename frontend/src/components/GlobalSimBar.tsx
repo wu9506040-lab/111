@@ -20,7 +20,6 @@ export default function GlobalSimBar() {
     exitGlobalSim,
     resetGlobalSim,
     runGlobalSimEvent,
-    setSimAffected,
     publishGlobalSim,
   } = useAppContext();
 
@@ -116,19 +115,14 @@ export default function GlobalSimBar() {
           ] as const).map(([key, label]) => {
             const on = simState.affected[key];
             return (
-              <button
+              <span
                 key={key}
                 className={`sim-chip ${on ? 'on' : ''}`}
-                onClick={() =>
-                  setSimAffected({
-                    ...simState.affected,
-                    [key]: !simState.affected[key],
-                  })
-                }
+                style={{ cursor: 'default' }}
                 title={on ? `本次变动影响到「${label}」，发布时会一并生效` : `本次变动不涉及「${label}」`}
               >
                 {on ? '●' : '○'} {label}
-              </button>
+              </span>
             );
           })}
         </div>
@@ -272,7 +266,7 @@ export default function GlobalSimBar() {
               {simState.affected.demand ? ' 需求预测' : ''}
               {simState.affected.inventory ? ' 库存与齐套' : ''}
               {simState.affected.aps ? ' 智能排产' : ''}
-              {!(simState.affected.demand || simState.affected.inventory || simState.affected.aps) && ' 无（请先点亮影响范围）'}
+              {!(simState.affected.demand || simState.affected.inventory || simState.affected.aps) && ' 无（本次推演未产生可发布变动）'}
             </div>
             <div style={{ display: 'flex', gap: 8, marginTop: 16, justifyContent: 'flex-end' }}>
               <button className="btn btn-sm btn-ghost" onClick={() => setConfirmOpen(false)}>

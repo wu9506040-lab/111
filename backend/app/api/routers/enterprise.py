@@ -799,7 +799,9 @@ async def sim_parse_and_run_api(
     """接收一句话（可带附件），分流为工厂侧/插单/市场侧/混合四类事件并做只读推演。"""
     merged_text = text or ""
     file_names: list[str] = []
+    file_notes: list[str] = []
     settings = get_settings()
+    pending: list[tuple[str, bytes]] = []
     if files:
         for f in files:
             if not f or not f.filename:
@@ -810,15 +812,62 @@ async def sim_parse_and_run_api(
                 validate_upload_bytes(blob, f.filename)
             except UploadTooLargeError as exc:
                 return err("UPLOAD_TOO_LARGE", str(exc), 413)
-            if f.filename.lower().endswith((".csv", ".txt", ".md")):
-                try:
-                    merged_text += "\n" + blob.decode("utf-8", errors="ignore")[:2000]
-                except Exception:
-                    pass
-    if file_names:
-        merged_text += f"\n[附件：{', '.join(file_names)}]"
+            pending.append((f.filename, blob))
 
     with db_session() as conn:
+        for name, blob in pending:
+            lower = name.lower()
+            if lower.endswith((".csv", ".txt", ".md")):
+                try:
+                    merged_text += "\n" + blob.decode("utf-8", errors="ignore")[:3000]
+                except Exception:
+                    pass
+                continue
+            if lower.endswith((".xlsx", ".xlsm", ".xls")):
+                try:
+                    import io as _io
+
+                    import openpyxl
+
+                    wb = openpyxl.load_workbook(_io.BytesIO(blob), data_only=True, read_only=True)
+                    sheet_lines: list[str] = []
+                    for sname in wb.sheetnames[:3]:
+                        ws = wb[sname]
+                        for i, row in enumerate(ws.iter_rows(values_only=True)):
+                            if i >= 30:
+                                break
+                            vals = [str(c).strip() for c in row if c is not None and str(c).strip()]
+                            if vals:
+                                sheet_lines.append(" | ".join(vals))
+                    try:
+                        wb.close()
+                    except Exception:
+                        pass
+                    if sheet_lines:
+                        merged_text += f"\n[表格《{name}》前 30 行]\n" + "\n".join(sheet_lines)
+                    else:
+                        file_notes.append(f"{name}：表格为空")
+                except Exception as exc:  # .xls 旧格式或缺依赖时降级，不阻断推演
+                    file_notes.append(f"{name}：表格未解析（{exc}）")
+                continue
+            if lower.endswith((".pdf", ".png", ".jpg", ".jpeg", ".webp")):
+                try:
+                    from backend.app.services import multimodal_parser
+
+                    parsed = multimodal_parser.extract_text_from_file(name, blob, conn=conn, hint_text=text or "")
+                    extracted = str(parsed.get("text") or "").strip()
+                    if extracted:
+                        merged_text += f"\n[附件《{name}》解析结果·{parsed.get('mode')}]\n{extracted[:3000]}"
+                except Exception as exc:
+                    file_notes.append(f"{name}：暂未解析（{exc}）")
+                continue
+            file_notes.append(f"{name}：暂不支持此格式，仅登记文件名")
+
+        if file_names:
+            merged_text += f"\n[附件：{', '.join(file_names)}]"
+        if file_notes:
+            merged_text += "\n[解析提示：" + "；".join(file_notes) + "]"
+
         return ok(simulator.parse_and_run(conn, text=merged_text, factory=factory, actor=actor))
 
 

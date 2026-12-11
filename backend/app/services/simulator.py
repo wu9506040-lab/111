@@ -282,6 +282,13 @@ def _simulate_factory(
             "late_jobs": new_late,
             "total_jobs": int(plan.get("total_jobs") or len(plan.get("items") or [])),
             "overtime_cost": float(plan.get("overtime_cost") or 0.0),
+            "setup_hours": float(plan.get("setup_hours") or 0.0),
+            "cip_hours": float(plan.get("cip_hours") or 0.0),
+            "load_pct": float(plan.get("load_pct") or 0.0),
+            "horizon_days": int(plan.get("horizon_days") or 7),
+            "line_summary": plan.get("line_summary") or [],
+            # 完整方案汇总（去掉 items），发布时原样写进 active_aps_meta.summary_json，避免下游缺键
+            "plan_summary": {k: v for k, v in plan.items() if k != "items"},
             "affected_jobs": affected,
             "items": plan.get("items") or [],
         },
@@ -524,19 +531,20 @@ def publish(
 
     persisted: dict[str, Any] = {}
     if publish_aps and aps_draft and aps_draft.get("items"):
+        items = aps_draft.get("items") or []
+        plan_data = {
+            **(aps_draft.get("plan_summary") or {}),
+            **{k: v for k, v in aps_draft.items() if k not in ("plan_summary", "items")},
+            "plan_id": version_name,
+            "strategy": "模拟经营发布",
+            "horizon_days": int(aps_draft.get("horizon_days") or 7),
+            "items": items,
+        }
+        plan_data.setdefault("scheduled_hours", round(sum(float(i.get("plan_hours") or 0.0) for i in items), 2))
+        plan_data.setdefault("total_jobs", len(items))
         persisted = aps.persist_active_aps_schedule(
             conn,
-            plan_data={
-                "plan_id": version_name,
-                "strategy": "模拟经营发布",
-                "horizon_days": int(aps_draft.get("horizon_days") or 7),
-                "otd_pct": aps_draft.get("otd_pct"),
-                "setup_hours": aps_draft.get("setup_hours"),
-                "cip_hours": aps_draft.get("cip_hours"),
-                "overtime_cost": aps_draft.get("overtime_cost"),
-                "load_pct": aps_draft.get("load_pct"),
-                "items": aps_draft.get("items") or [],
-            },
+            plan_data=plan_data,
             source_draft_id=version_name,
             actor=actor,
         )
@@ -544,15 +552,25 @@ def publish(
 
     if maint_blocks:
         for b in maint_blocks:
+            line_code = str(b.get("line_code") or "")
+            start_date = str(b.get("start_date") or ts[:10])
+            hours = float(b.get("hours") or 0.0)
+            # 同一产线同一天同一时长的停机块只落一次，避免反复发布把产能重复扣减
+            dup = conn.execute(
+                "SELECT id FROM downtime_events WHERE line_code = ? AND start_date = ? AND ABS(impact_h - ?) < 0.01",
+                (line_code, start_date, hours),
+            ).fetchone()
+            if dup:
+                continue
             conn.execute(
                 "INSERT INTO downtime_events (line_code, down_type, start_date, end_date, impact_h, reason, is_planned, approver, notes) "
                 "VALUES (?,?,?,?,?,?,?,?,?)",
                 (
-                    str(b.get("line_code") or ""),
+                    line_code,
                     str(b.get("type") or "maint"),
-                    str(b.get("start_date") or ts[:10]),
-                    str(b.get("end_date") or b.get("start_date") or ts[:10]),
-                    float(b.get("hours") or 0.0),
+                    start_date,
+                    str(b.get("end_date") or start_date),
+                    hours,
                     str(b.get("label") or "模拟发布"),
                     "否",
                     actor,

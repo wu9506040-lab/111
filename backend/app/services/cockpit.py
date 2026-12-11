@@ -104,7 +104,7 @@ def _compute_cockpit_overview(
     # 4) 工厂负荷与产线 4 周热力图
     active_aps = aps_ov["active_plan"]
     fac_agg: dict[str, dict[str, float]] = defaultdict(lambda: {"sched": 0.0, "avail": 0.0})
-    for ls in active_aps["line_summary"]:
+    for ls in (active_aps.get("line_summary") or []):
         f = ls["factory_code"]
         fac_agg[f]["sched"] += ls["scheduled_hours"]
         fac_agg[f]["avail"] += ls["available_hours"]
@@ -132,7 +132,7 @@ def _compute_cockpit_overview(
         cap_line_wk[(str(r["line_code"]), str(r["week_start"]))] = float(r["effective_cap"] or 0.0)
 
     heatmap: list[dict[str, Any]] = []
-    for ls in active_aps["line_summary"]:
+    for ls in (active_aps.get("line_summary") or []):
         lc = ls["line_code"]
         cells = []
         for wk in next4_wks:

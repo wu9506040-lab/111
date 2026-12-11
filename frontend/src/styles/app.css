@@ -1218,3 +1218,4 @@ body {
 @media (max-width: 1020px) {
   .topbar-left .as-of { display: none; }
 }
+.sim-input-actions button { white-space: nowrap; flex: none; }

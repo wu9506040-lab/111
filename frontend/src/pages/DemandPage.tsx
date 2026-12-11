@@ -608,7 +608,7 @@ export default function DemandPage() {
             { label: '历史统计基线', value: ledgerSku.baseline_12w, note: '近 12 周实绩外推' },
             { label: '季节与因子贡献', value: ledgerSku.factor_12w, note: '节假日 / 促销日历 / 渠道权重' },
             { label: '已采纳销售事件', value: ledgerSku.event_12w, note: '已审批的大单 / 促销事件' },
-            ...(simDemand ? [{ label: '本轮模拟调整', value: simDelta, note: '模拟条推演，未发布不落库' }] : []),
+            ...(simDemand && ledgerRatio !== 1 ? [{ label: '本轮模拟调整', value: simDelta, note: '模拟条推演，未发布不落库' }] : []),
           ];
           const total = ledgerSku.current_12w + simDelta;
           const gap = ledgerSku.current_12w - (ledgerSku.baseline_12w + ledgerSku.factor_12w + ledgerSku.event_12w);

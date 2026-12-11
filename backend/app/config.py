@@ -26,6 +26,11 @@ def _load_dotenv(path: Path) -> None:
 
 _load_dotenv(PROJECT_ROOT / ".env")
 
+# 品牌集中配置：改这里（或同名环境变量）即可整体换名，业务代码禁止再硬编码产品名
+BRAND_NAME = os.getenv("APP_BRAND_NAME", "产销一体智能平台")
+BRAND_SHORT_NAME = os.getenv("APP_BRAND_SHORT_NAME", "产销一体")
+BRAND_TAGLINE = os.getenv("APP_BRAND_TAGLINE", "需求预测 · 库存齐套 · 智能排产")
+
 
 @dataclass(frozen=True)
 class LLMSettings:

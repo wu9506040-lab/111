@@ -1,4 +1,4 @@
-# 智造计划智能体平台 · 轻量单容器 Docker 启动（直接挂载本地 ./var/platform.db，无需拉取 PostgreSQL）
+# 产销一体智能平台 · 轻量单容器 Docker 启动（直接挂载本地 ./var/platform.db，无需拉取 PostgreSQL）
 # 用法：docker compose -f docker-compose.sqlite.yml up -d --build
 services:
   platform:

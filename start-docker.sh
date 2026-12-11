@@ -2,7 +2,7 @@
 set -euo pipefail
 
 echo "=========================================================="
-echo "  智造计划智能体平台 · Docker 一键启动（含 PostgreSQL 16）"
+echo "  产销一体智能平台 · Docker 一键启动（含 PostgreSQL 16）"
 echo "=========================================================="
 
 if ! command -v docker >/dev/null 2>&1; then

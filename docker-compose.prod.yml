@@ -1,4 +1,4 @@
-# 智造计划智能体平台 · 中大厂单厂私有化生产编排（PostgreSQL 16 + FastAPI 多 Worker + 强制登录鉴权）
+# 产销一体智能平台 · 中大厂单厂私有化生产编排（PostgreSQL 16 + FastAPI 多 Worker + 强制登录鉴权）
 services:
   postgres:
     image: postgres:16-alpine

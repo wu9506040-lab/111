@@ -1,4 +1,4 @@
--- 智造计划智能体平台 · 统一数据中台 Schema (SQLite WAL)
+-- 产销一体智能平台 · 统一数据中台 Schema (SQLite WAL)
 -- 覆盖六大域：主数据 / 需求预测与事件 / 供应与工单 / S&OP与APS / 知识库与SKU画像 / 运维与AI编排审计
 
 PRAGMA foreign_keys = ON;

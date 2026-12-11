@@ -9,10 +9,11 @@ import time
 from typing import Any
 
 from backend.app.agent import ledger, llm_client, registry
+from backend.app.config import BRAND_NAME, BRAND_SHORT_NAME
 from backend.app.services import tracing
 
 SYSTEM_PROMPT = (
-    "你是「智造计划智能体平台」的受控计划助手（Agent Harness）。"
+    f"你是「{BRAND_NAME}」的受控计划助手（Agent Harness）。"
     "你可以调用白名单工具穿透关系型网状数据中台、查询任意维度指标、检索 SKU 画像、模拟插单或起草冷启动/促销/缺料草案。\n"
     "必须严格遵守以下红线：\n"
     "1. 回答中的每一个业务数字必须来自本轮工具返回的真实结果，严禁凭空编造数字。\n"
@@ -855,7 +856,7 @@ def _local_tool_agent(
     else:
         res = call("get_cockpit_summary", {"factory": fac})
         k = res["kpis"]
-        title = "智造计划全局运行态势"
+        title = f"{BRAND_SHORT_NAME}全局运行态势"
         bullets = [
             f"历史回测准确率 **{k['backtest_accuracy_pct']}%**（WAPE {k['backtest_wape_pct']}%，FVA {k['fva_pt']:+.1f}pt），计划达成率 **{k['plan_achieve_pct']}%**，排程准时率 **{k['aps_otd_pct']}%**，产能负荷 **{k['aps_load_pct']}%**。",
             f"库存平均覆盖 **{k['inventory_coverage_days']} 天**（不足 1 周 SKU {k['low_inventory_skus']} 个），缺料物料 {k['shortage_materials']} 种、缺料待排工单 {k['shortage_work_orders']} 张。",

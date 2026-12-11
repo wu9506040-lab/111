@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { apiGet, apiPost } from './api/client';
+import { BRAND } from './brand';
 import AiSidebar from './components/AiSidebar';
 import GlobalSimBar from './components/GlobalSimBar';
 import NotificationCenter from './components/NotificationCenter';
@@ -125,10 +126,16 @@ function ShellLayout() {
     <div className="app-shell">
       <nav className="sidebar">
         <div className="brand-box">
-          <div className="brand-logo">智</div>
-          <div>
-            <div className="brand-title">智造计划智能体</div>
-            <div className="brand-sub">预测 · 排产 · 执行</div>
+          <div className="brand-logo">{BRAND.logoChar}</div>
+          <div style={{ minWidth: 0 }}>
+            <div className="brand-title" style={{ fontSize: 14.5, whiteSpace: 'nowrap' }}>{BRAND.shortName}</div>
+            <div
+              className="brand-sub"
+              title={BRAND.tagline}
+              style={{ fontSize: 9.5, letterSpacing: 0, lineHeight: 1.35, whiteSpace: 'normal' }}
+            >
+              {BRAND.tagline}
+            </div>
           </div>
         </div>
 
@@ -190,7 +197,7 @@ function ShellLayout() {
         <header className="topbar">
           <div className="topbar-left">
             <span className="ent-name" style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ink)' }}>
-              {meta?.enterprise.enterprise_name || '智造计划工作台'}
+              {meta?.enterprise.enterprise_name || BRAND.workspaceFallback}
             </span>
             <select className="ctx-select" value={factory} onChange={(e) => setFactory(e.target.value)} title="工厂范围">
               <option value="all">全部工厂</option>

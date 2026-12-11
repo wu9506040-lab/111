@@ -1,4 +1,4 @@
-"""智造计划智能体平台统一 REST API（/api/v1/*）。"""
+"""产销一体智能平台统一 REST API（/api/v1/*）。"""
 
 from __future__ import annotations
 

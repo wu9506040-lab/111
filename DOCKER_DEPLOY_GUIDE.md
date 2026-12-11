@@ -1,4 +1,4 @@
-# 智造计划智能体平台 · 跨机 Docker 一键部署指南
+# 产销一体智能平台 · 跨机 Docker 一键部署指南
 
 本压缩包/仓库为**完整可独立运行项目**，已包含：
 - 全部后端源码（`backend/`，FastAPI + LightGBM + OR-Tools CP-SAT + 受控 AI Agent Harness + 多方案/白盒/通知/沙箱引擎）

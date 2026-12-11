@@ -211,19 +211,37 @@ def _predict_lgbm(y: np.ndarray, horizon: int, *, robust: bool = False) -> np.nd
     return np.asarray(preds, dtype=float)
 
 
-def _calendar_features(week_str: str) -> list[float]:
-    """提取真实日历与大促周期特征（月周期正余弦、年周序、春节旺季窗、双11/Q4旺季窗）。"""
+# 可配置的行业旺季日历窗口（默认提供通用节庆/年末旺季窗，支持按企业或行业覆写）
+DEFAULT_PEAK_CALENDAR: dict[str, tuple[tuple[int, int, int], ...]] = {
+    "primary_peak": ((1, 1, 31), (2, 1, 15), (12, 20, 31)),
+    "secondary_peak": ((11, 1, 18),),
+}
+
+
+def _in_peak_windows(d: date, windows: tuple[tuple[int, int, int], ...]) -> float:
+    for m, d_start, d_end in windows:
+        if d.month == m and d_start <= d.day <= d_end:
+            return 1.0
+    return 0.0
+
+
+def _calendar_features(
+    week_str: str,
+    peak_calendar: dict[str, tuple[tuple[int, int, int], ...]] | None = None,
+) -> list[float]:
+    """提取真实日历与可配置旺季周期特征（月周期正余弦、年周序、主旺季窗、次旺季窗）。"""
     try:
         d = date.fromisoformat(week_str[:10])
     except ValueError:
         return [0.0, 1.0, 0.5, 0.0, 0.0]
+    cal = peak_calendar or DEFAULT_PEAK_CALENDAR
     woy = d.isocalendar().week
     m = d.month
     m_sin = math.sin(2.0 * math.pi * m / 12.0)
     m_cos = math.cos(2.0 * math.pi * m / 12.0)
-    is_cny_peak = 1.0 if (m == 1 or (m == 2 and d.day <= 15) or (m == 12 and d.day >= 20)) else 0.0
-    is_d11 = 1.0 if (m == 11 and d.day <= 18) else 0.0
-    return [m_sin, m_cos, woy / 52.0, is_cny_peak, is_d11]
+    is_primary_peak = _in_peak_windows(d, cal.get("primary_peak", ()))
+    is_secondary_peak = _in_peak_windows(d, cal.get("secondary_peak", ()))
+    return [m_sin, m_cos, woy / 52.0, is_primary_peak, is_secondary_peak]
 
 
 def _predict_lgbm_multivariate(

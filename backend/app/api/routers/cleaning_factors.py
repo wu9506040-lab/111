@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from pydantic import BaseModel
 
-from backend.app.api.auth_guard import require_roles
+from backend.app.api.auth_guard import ROLE_DATA_OR_DEMAND, ROLE_DATA_WRITE, require_roles
 from backend.app.api.deps import UploadTooLargeError, err, ok, read_upload_bytes_limited, validate_upload_bytes
 from backend.app.db.connection import db_session
 from backend.app.services import cleaning_orchestrator, factor_studio
@@ -61,7 +61,11 @@ def cleaning_studio_api() -> dict[str, Any]:
 
 
 @router.put("/cleaning/operators/{op_id}")
-def cleaning_update_operator_api(op_id: str, body: CleaningOpUpdateReq) -> Any:
+def cleaning_update_operator_api(
+    op_id: str,
+    body: CleaningOpUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -78,7 +82,10 @@ def cleaning_update_operator_api(op_id: str, body: CleaningOpUpdateReq) -> Any:
 
 
 @router.post("/cleaning/diagnose")
-def cleaning_diagnose_api(body: CleaningDiagnoseReq) -> dict[str, Any]:
+def cleaning_diagnose_api(
+    body: CleaningDiagnoseReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
             cleaning_orchestrator.run_ai_cleaning_diagnosis(
@@ -119,7 +126,10 @@ def factor_studio_api() -> dict[str, Any]:
 
 
 @router.post("/factors/studio/definitions")
-def factor_studio_upsert_api(body: FactorDefUpsertReq) -> Any:
+def factor_studio_upsert_api(
+    body: FactorDefUpsertReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_OR_DEMAND)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -144,7 +154,10 @@ def factor_studio_upsert_api(body: FactorDefUpsertReq) -> Any:
 
 
 @router.post("/factors/studio/screen")
-def factor_studio_screen_api(body: FactorScreenReq) -> dict[str, Any]:
+def factor_studio_screen_api(
+    body: FactorScreenReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_OR_DEMAND)),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
             factor_studio.auto_derive_and_screen_factors(
@@ -158,6 +171,7 @@ def factor_studio_screen_api(body: FactorScreenReq) -> dict[str, Any]:
 @router.post("/factors/studio/import")
 async def factor_studio_import_api(
     file: UploadFile = File(...),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
     factor_name: str = Query(default=""),
     future_availability: str = Query(default="known_future"),
     categories: str = Query(default="all"),

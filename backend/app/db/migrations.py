@@ -135,6 +135,97 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
         safe_execute_optional(conn, idx_sql)
     from backend.app.db.adapter import get_dialect
 
+    _sanitize_legacy_dirty_records(conn)
+
     if get_dialect(conn) == "sqlite":
         conn.execute("PRAGMA user_version = 4")
     return applied
+
+
+def _sanitize_legacy_dirty_records(conn: Any) -> None:
+    """幂等清洗存量数据库中的截断标题、重复规则与工程黑话，保证前台展示始终干净专业。"""
+    import re
+
+    # 读取动态产线中文名映射（L4 -> 礼盒线）
+    line_map: dict[str, str] = {}
+    try:
+        for row in conn.execute("SELECT line_code, line_name FROM production_lines").fetchall():
+            lc = str(row["line_code"] or "").strip().upper()
+            ln = re.sub(r"^L\d+\s*", "", str(row["line_name"] or "").strip(), flags=re.IGNORECASE).strip()
+            if lc and ln:
+                line_map[lc] = ln
+    except Exception:
+        line_map = {}
+
+    def _clean_text(txt: str) -> str:
+        out = txt or ""
+        for lc, ln in line_map.items():
+            out = re.sub(rf"(?<![A-Za-z0-9]){re.escape(lc)}(?![A-Za-z0-9])\s*(?:{re.escape(ln)})?", ln, out)
+        out = re.sub(r"^(?:AI\s*建议[：:]\s*)+", "", out.strip())
+        return out
+
+    # 1. 修复截断/重复/带编号的 knowledge_rules
+    exact_rule_fixes: dict[str, tuple[str, str]] = {
+        "KB-015": (
+            f"{line_map.get('L4', '礼盒线')}禁止加班，敏感品项排在班次最后并做 60 分钟深层清洗",
+            f"{line_map.get('L4', '礼盒线')}不安排加班；含花生、坚果与乳制品工单排在班次最后并执行 60 分钟深层清洗隔离",
+        ),
+        "KB-023": (
+            "启用多模型融合预测（3 折滚动回测自动择优）",
+            "自动融合多类预测模型，按历史回测准确度动态加权输出",
+        ),
+        "KB-024": (
+            "拉宽旺季备货安全上限系数至 1.50（防断货导向）",
+            "旺季期间适度放宽安全备货上限，降低热销品缺货风险",
+        ),
+        "KB-025": (
+            "敏感品项排在班次最后并预留 45 分钟深层清洗隔离",
+            "含过敏原或乳制品工单自动排在班次最后，并预留 45 分钟深层清洗时间",
+        ),
+    }
+    try:
+        for rid, (new_desc, new_act) in exact_rule_fixes.items():
+            row = conn.execute("SELECT description, action FROM knowledge_rules WHERE rule_id = ?", (rid,)).fetchone()
+            if not row:
+                continue
+            cur_d = str(row["description"] or "")
+            if any(bad in cur_d for bad in ("L4", "Global-LGBM", "P90", "CIP", "（3 ", "时长 4")):
+                conn.execute(
+                    "UPDATE knowledge_rules SET description = ?, action = ? WHERE rule_id = ?",
+                    (new_desc, new_act, rid),
+                )
+        # 去重：KB-026 若与 KB-025 均为 45 分钟清洗隔离规则，自动归档为已合并避免重复展示
+        r25 = conn.execute("SELECT status FROM knowledge_rules WHERE rule_id = 'KB-025'").fetchone()
+        r26 = conn.execute("SELECT description, status FROM knowledge_rules WHERE rule_id = 'KB-026'").fetchone()
+        if r25 and r26 and str(r26["status"]) == "生效" and "45" in str(r26["description"] or "") and ("CIP" in str(r26["description"] or "") or "清洗" in str(r26["description"] or "")):
+            conn.execute(
+                "UPDATE knowledge_rules SET status = '已合并', notes = '与 KB-025 清洗隔离规则同义，系统已自动去重合并' WHERE rule_id = 'KB-026'"
+            )
+    except Exception:
+        pass
+
+    # 2. 清洗 review_todos 中的工程黑话、重复前缀与产线代号
+    try:
+        rows = conn.execute("SELECT todo_id, title, ai_advice FROM review_todos").fetchall()
+        for r in rows:
+            tid = str(r["todo_id"])
+            t0 = str(r["title"] or "")
+            a0 = str(r["ai_advice"] or "")
+            t1 = _clean_text(t0)
+            a1 = _clean_text(a0)
+            for old, new in (
+                ("POS 重复回传", "销售单据重复回传"),
+                ("TFT 训练超时降级", "复杂预测模型超时已自动兜底"),
+                ("沿用上版 LightGBM 结果", "已自动沿用稳定基线模型结果"),
+                ("超 3σ", "超出异常尖峰阈值"),
+                ("3σ", "异常尖峰阈值"),
+            ):
+                t1 = t1.replace(old, new)
+                a1 = a1.replace(old, new)
+            if t1 != t0 or a1 != a0:
+                conn.execute(
+                    "UPDATE review_todos SET title = ?, ai_advice = ? WHERE todo_id = ?",
+                    (t1, a1, tid),
+                )
+    except Exception:
+        pass

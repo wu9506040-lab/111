@@ -8,8 +8,14 @@ from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from backend.app.api.auth_guard import require_roles, resolve_request_user
+from backend.app.api.auth_guard import (
+    ROLE_ALL_OPERATORS,
+    ROLE_SOP_WRITE,
+    require_roles,
+    resolve_request_user,
+)
 from backend.app.api.deps import UploadTooLargeError, err, ok, read_upload_bytes_limited, validate_upload_bytes
+from backend.app.config import get_settings
 from backend.app.db import security
 from backend.app.db.connection import db_session
 from backend.app.services import (
@@ -83,6 +89,7 @@ class SandboxSimulateReq(BaseModel):
     outsource_ratio_pct: float = 0.0
     factory: str = "all"
     focus_month: str | None = None
+    horizon_days: int | None = None
     actor: str = "管理层"
 
 
@@ -173,6 +180,8 @@ def auth_login_api(body: LoginReq) -> Any:
 
 @router.post("/auth/switch")
 def auth_switch_user_api(body: RoleSwitchReq) -> Any:
+    if not get_settings().allow_demo_role_switch:
+        return err("AUTH_SWITCH_DISABLED", "生产环境已禁用免密角色切换，请使用账号密码登录", 403)
     try:
         with db_session() as conn:
             return ok(security.switch_local_user(conn, username=body.username))
@@ -230,7 +239,10 @@ def sync_connector_api(
 # --- C1: 截图 / PDF / 文本急单 10 秒可行性秒答 ---
 
 @router.post("/aps/urgent/feasibility-check")
-def urgent_feasibility_text_api(body: OrderFeasibilityTextReq) -> Any:
+def urgent_feasibility_text_api(
+    body: OrderFeasibilityTextReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -250,6 +262,7 @@ def urgent_feasibility_text_api(body: OrderFeasibilityTextReq) -> Any:
 async def urgent_feasibility_file_api(
     file: UploadFile = File(...),
     hint_text: str = Form(default=""),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> Any:
     try:
         content = await read_upload_bytes_limited(file)
@@ -312,7 +325,10 @@ def executive_sandbox_meta_api(factory: str = Query(default="all")) -> dict[str,
 
 
 @router.post("/cockpit/sandbox/simulate")
-def executive_sandbox_api(body: SandboxSimulateReq) -> dict[str, Any]:
+def executive_sandbox_api(
+    body: SandboxSimulateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
             executive_sandbox.run_executive_sandbox(
@@ -324,6 +340,7 @@ def executive_sandbox_api(body: SandboxSimulateReq) -> dict[str, Any]:
                 outsource_ratio_pct=body.outsource_ratio_pct,
                 factory=body.factory,
                 focus_month=body.focus_month,
+                horizon_days=body.horizon_days,
             )
         )
 
@@ -344,6 +361,7 @@ def executive_sandbox_apply_api(
                 outsource_ratio_pct=body.outsource_ratio_pct,
                 factory=body.factory,
                 focus_month=body.focus_month,
+                horizon_days=body.horizon_days,
                 actor=body.actor,
             )
         )
@@ -442,7 +460,10 @@ def list_notifications_api(
 
 
 @router.post("/notifications/state")
-def update_notification_state_api(body: NotificationStateReq) -> dict[str, Any]:
+def update_notification_state_api(
+    body: NotificationStateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
             notifications.mark_notification(

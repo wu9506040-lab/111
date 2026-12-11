@@ -15,6 +15,7 @@ import { apiGet, apiPost, exportDownloadUrl, fmtNum } from '../api/client';
 import { ChartLegendBar, ChartTooltipCard } from '../components/ChartUtils';
 import { InfoTip } from '../components/InfoTip';
 import { useAppContext } from '../store/AppContext';
+import { stripLinePrefix } from '../utils/terminology';
 
 interface ExecutionData {
   kpis: {
@@ -92,7 +93,7 @@ export default function ExecutionPage() {
         line_code: lineCode,
         new_net_rate: suggestedRate,
       });
-      pushToast('ok', `产线 ${res.line_code} 节拍已校准：${res.old_net_rate} → ${res.new_net_rate} 件/h，后续 APS 排产即刻生效`);
+      pushToast('ok', `产线标准速度已校准：${res.old_net_rate} → ${res.new_net_rate} 件/小时，后续排产立即生效`);
       refreshAll();
     } catch (e) {
       pushToast('err', (e as Error).message);
@@ -127,7 +128,7 @@ export default function ExecutionPage() {
         actual_hours: Number(repHours) || 0,
         dev_cause: repCause,
       });
-      pushToast('ok', `工单 ${res.mo_id} 报工已保存：达成率 ${res.achieve_pct}%，工时偏差 ${res.dev_hours > 0 ? '+' : ''}${res.dev_hours}h`);
+      pushToast('ok', `报工已保存：计划达成率 ${res.achieve_pct}%，耗时偏差 ${res.dev_hours > 0 ? '+' : ''}${res.dev_hours} 小时`);
       refreshAll();
     } catch (e) {
       pushToast('err', (e as Error).message);
@@ -392,18 +393,32 @@ export default function ExecutionPage() {
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="card-head">
           <div>
-            <h3 className="card-title">录入 / 更新实时 MES 工单报工</h3>
-            <div className="card-sub">支持对历史或在制工单录入实际产量与工时，保存后点击「滚动重排」即可按最新进度刷新 APS 剩余工时</div>
+            <h3 className="card-title">录入 / 更新车间工单报工</h3>
+            <div className="card-sub">选择在制工单录入实际完工量与工时，保存后点击「滚动重排」即可按最新进度刷新后续排程</div>
           </div>
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <input
-            className="text-input"
-            style={{ width: 150 }}
-            placeholder="工单号如 MO-2612-001"
+          <select
+            className="ctx-select"
+            style={{ minWidth: 220 }}
             value={repMo}
-            onChange={(e) => setRepMo(e.target.value)}
-          />
+            onChange={(e) => {
+              const id = e.target.value;
+              setRepMo(id);
+              const hit = data.reports.find((r) => r.mo_id === id);
+              if (hit) {
+                setRepQty(String(hit.actual_qty));
+                setRepHours(String(hit.actual_hours));
+                setRepCause(hit.dev_cause || '正常');
+              }
+            }}
+          >
+            {data.reports.map((r) => (
+              <option key={r.mo_id} value={r.mo_id}>
+                {stripLinePrefix(r.line_name, r.line_code)} · {r.sku_name}（计划 {fmtNum(r.plan_qty)} 件）
+              </option>
+            ))}
+          </select>
           <input
             type="number"
             className="text-input tnum"
@@ -434,13 +449,16 @@ export default function ExecutionPage() {
         </div>
       </div>
 
-      {/* MES 实绩反哺 APS 节拍自校准 */}
+      {/* 车间实绩反哺产线标准速度校准 */}
       {(data.rate_calibrations || []).length > 0 && (
         <div className="card" style={{ marginBottom: 16 }}>
           <div className="card-head">
             <div>
-              <h3 className="card-title">MES 实绩反哺 · 产线标准节拍自校准（让 APS 越排越贴近车间真实速度）</h3>
-              <div className="card-sub">自动比对近期 MES 报工实际产出节拍 vs 静态主数据净节拍，偏差 ≥ 6% 时一键阻尼校准并同步周产能日历</div>
+              <h3 className="card-title">
+                产线实际生产速度自校准
+                <InfoTip text="自动比对近期车间报工实际产出速度与系统设定标准速度，偏差超过 6% 时建议一键校准，让排产越来越贴近车间真实速度。" />
+              </h3>
+              <div className="card-sub">按近期车间真实报工数据校准产线标准速度，校准后自动同步更新排产产能</div>
             </div>
           </div>
           <div className="tbl-wrap">
@@ -449,17 +467,17 @@ export default function ExecutionPage() {
                 <tr>
                   <th>产线</th>
                   <th className="num">报工样本</th>
-                  <th className="num">主数据净节拍</th>
-                  <th className="num">MES 实测节拍</th>
-                  <th className="num">节拍漂移</th>
-                  <th className="num">建议校准节拍</th>
+                  <th className="num">系统标准速度</th>
+                  <th className="num">车间实测速度</th>
+                  <th className="num">速度偏差</th>
+                  <th className="num">建议校准为</th>
                   <th>操作</th>
                 </tr>
               </thead>
               <tbody>
                 {(data.rate_calibrations || []).map((c) => (
-                  <tr key={c.line_code}>
-                    <td style={{ fontWeight: 700 }}>{c.line_code} · {c.line_name}</td>
+                  <tr key={c.line_code} title={`产线编码：${c.line_code}`}>
+                    <td style={{ fontWeight: 700 }}>{stripLinePrefix(c.line_name, c.line_code)}</td>
                     <td className="num">{c.report_count} 单</td>
                     <td className="num">{c.configured_net_rate} 件/h</td>
                     <td className="num" style={{ fontWeight: 700 }}>{c.actual_mes_rate} 件/h</td>
@@ -475,7 +493,7 @@ export default function ExecutionPage() {
                         disabled={calibratingLine === c.line_code}
                         onClick={() => void handleCalibrateRate(c.line_code, c.suggested_net_rate)}
                       >
-                        {calibratingLine === c.line_code ? '校准中...' : '一键校准写回 APS'}
+                        {calibratingLine === c.line_code ? '校准中...' : '一键应用到排产'}
                       </button>
                     </td>
                   </tr>
@@ -513,7 +531,7 @@ export default function ExecutionPage() {
               {data.reports.map((r) => (
                 <tr key={r.mo_id}>
                   <td style={{ fontWeight: 600 }}>{r.mo_id}</td>
-                  <td>{r.line_name}</td>
+                  <td>{stripLinePrefix(r.line_name, r.line_code)}</td>
                   <td title={`商品编号：${r.sku_id}`} style={{ fontWeight: 600 }}>{r.sku_name}</td>
                   <td className="num">{fmtNum(r.plan_qty)}</td>
                   <td className="num">{fmtNum(r.actual_qty)}</td>

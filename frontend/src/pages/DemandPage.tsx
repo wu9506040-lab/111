@@ -37,6 +37,7 @@ import { InfoTip } from '../components/InfoTip';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { WhiteBoxDrawer, WhiteBoxTarget, WhyButton } from '../components/WhiteBoxDrawer';
 import { useAppContext } from '../store/AppContext';
+import { humanizeRuleText } from '../utils/terminology';
 
 interface DemandSkuRow {
   sku_id: string;
@@ -372,7 +373,7 @@ export default function DemandPage() {
       setActiveDraftId(dr.draft_id);
       setReviewFeedback('');
       setActiveTab('forecast');
-      pushToast('ok', `AI 已生成高精度预测草案 ${dr.draft_id} (v${dr.version_no})，核心 WAPE ${dr.shadow_diff.wape_after}%`);
+      pushToast('ok', `AI 已生成新预测草案（第 ${dr.version_no} 版），预测误差率 ${dr.shadow_diff.wape_after}%`);
       refreshAll();
     } catch (e) {
       pushToast('err', (e as Error).message);
@@ -384,7 +385,7 @@ export default function DemandPage() {
   const handleReviewDemandDraft = async (decision: 'approve' | 'revise' | 'reject', reorchestrate = false) => {
     if (!activeDemandDraft) return;
     if (decision === 'revise' && !reviewFeedback.trim()) {
-      pushToast('warn', '请先输入预测经验或调整要求再沉淀为 KB 规则');
+      pushToast('warn', '请先输入预测调整经验再保存为本厂规则');
       return;
     }
     setReviewing(true);
@@ -402,17 +403,17 @@ export default function DemandPage() {
       });
       if (decision === 'approve' && res.published) {
         setVersion(res.published.version);
-        pushToast('ok', `已批准发布新预测版本 ${res.published.version}（WAPE ${res.published.baseline_wape}%）并刷新全量 SKU 画像`);
+        pushToast('ok', `已发布新预测版本 ${res.published.version}（误差率 ${res.published.baseline_wape}%），全量商品档案已同步刷新`);
       } else if (decision === 'revise') {
         if (res.new_draft) setActiveDraftId(res.new_draft.draft_id);
         setReviewFeedback('');
         pushToast(
           'ok',
-          `已沉淀预测规则 ${res.created_rule?.rule_id || ''}` +
-            (res.new_draft ? ` 并自动重算新版 ${res.new_draft.draft_id} (v${res.new_draft.version_no})` : '')
+          '已记住这条预测经验' +
+            (res.new_draft ? `，并按新规则重算第 ${res.new_draft.version_no} 版草案` : '')
         );
       } else {
-        pushToast('info', `已驳回预测草案 ${activeDemandDraft.draft_id}`);
+        pushToast('info', '已驳回本次预测草案');
       }
       refreshAll();
     } catch (e) {
@@ -869,12 +870,12 @@ export default function DemandPage() {
         <>
           {/* AI 预测编排指令台（默认折叠，让 SKU 异常工作台直上首屏 C 位；点击按钮或存在活动草案时展开） */}
           {(showOrchestrator || activeDemandDraft !== null) && (
-          <div className="card" style={{ marginBottom: 16, borderColor: '#bfdbfe', background: 'linear-gradient(180deg,#f8fbff 0%,#ffffff 100%)' }}>
+          <div className="card" style={{ marginBottom: 16, borderColor: '#c7d2fe', background: '#fafbff' }}>
             <div className="card-head">
               <div>
-                <h3 className="card-title">AI 高精度预测编排指令台（缺货少卖还原 · 多模型集成 · 防缺货备货区间 · 品类调和）</h3>
+                <h3 className="card-title">预测重算与备货策略推演</h3>
                 <div className="card-sub">
-                  仿真结果先以「待人工审核」草案与线上 {overview.version} 做影子对比，批准后发布为新版本并自动更新画像档案
+                  先按新策略试算一版预测草案与当前 {overview.version} 对比，确认合适后再正式发布
                 </div>
               </div>
               <span className="pill pill-brand">生效预测规则 {studio?.active_demand_kb_rules.length ?? 0} 条</span>
@@ -882,7 +883,7 @@ export default function DemandPage() {
 
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
               <select className="ctx-select" style={{ minWidth: 250 }} value={playbookId} onChange={(e) => setPlaybookId(e.target.value)}>
-                <option value="">按企业当前预测算子配置</option>
+                <option value="">按本厂当前默认预测策略</option>
                 {(studio?.playbooks || []).map((pb) => (
                   <option key={pb.playbook_id} value={pb.playbook_id}>{pb.name}</option>
                 ))}
@@ -891,7 +892,7 @@ export default function DemandPage() {
                 type="text"
                 className="text-input"
                 style={{ flex: 1, minWidth: 240 }}
-                placeholder="补充本次预测要求（如：开启断货还原2倍上限，启用全局模型3折集成，输出P90旺季备货上界）"
+                placeholder="用白话补充本次重算要求（如：旺季热销品防断货、适当放宽安全备货上限）"
                 value={intentText}
                 onChange={(e) => setIntentText(e.target.value)}
                 onKeyDown={(e) => {
@@ -899,16 +900,16 @@ export default function DemandPage() {
                 }}
               />
               <button className="btn btn-primary" disabled={orchestrating} onClick={() => void handleRunOrchestration()}>
-                {orchestrating ? 'AI 多模型仿真中…' : 'AI 编排生成待审预测草案'}
+                {orchestrating ? '正在重算推演…' : '生成对比草案'}
               </button>
             </div>
 
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 11.5 }}>
-              <span style={{ color: 'var(--faint)' }}>快捷意图：</span>
+              <span style={{ color: 'var(--faint)' }}>常用思路：</span>
               {[
-                '开启断货还原2倍上限，启用全局模型3折集成，拉宽P90旺季备货上界',
-                '关闭断货还原，收紧VIF≤4.0，保守降库存导向并开启层级调和',
-                '针对新品与间歇商品强化画像路由和Global集成',
+                '旺季保供导向：补回历史缺货压低的需求，适当放宽备货安全上限',
+                '稳健控库存导向：收紧外部因素过滤，按常规销量保守测算',
+                '新品与低频品加强关联商品参考测算',
               ].map((p) => (
                 <button key={p} className="btn btn-sm" style={{ fontSize: 11 }} onClick={() => setIntentText(p)}>
                   {p}
@@ -918,9 +919,9 @@ export default function DemandPage() {
 
             {studio && studio.drafts.length > 0 && (
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--line-soft)' }}>
-                <span style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>草案切换：</span>
+                <span style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>历史试算记录：</span>
                 <button className={`btn btn-sm ${activeDraftId === null ? 'btn-primary' : ''}`} onClick={() => setActiveDraftId(null)}>
-                  收起草案对比
+                  收起对比
                 </button>
                 {studio.drafts.slice(0, 5).map((dr) => (
                   <button
@@ -928,7 +929,7 @@ export default function DemandPage() {
                     className={`btn btn-sm ${activeDraftId === dr.draft_id ? 'btn-soft' : ''}`}
                     onClick={() => setActiveDraftId(dr.draft_id)}
                   >
-                    {dr.draft_id} v{dr.version_no}
+                    第 {dr.version_no} 版
                     <span className={`pill ${dr.status === '已批准发布' ? 'pill-ok' : dr.status === '待人工审核' ? 'pill-warn' : 'pill-neutral'}`} style={{ marginLeft: 4 }}>
                       {dr.status}
                     </span>
@@ -945,10 +946,10 @@ export default function DemandPage() {
               <div className="card-head">
                 <div>
                   <h3 className="card-title">
-                    预测草案审核面板 · {activeDemandDraft.draft_id} (v{activeDemandDraft.version_no}) · {activeDemandDraft.playbook_name}
+                    预测方案对比审核（第 {activeDemandDraft.version_no} 版 · {activeDemandDraft.playbook_name}）
                   </h3>
                   <div className="card-sub">
-                    {activeDemandDraft.user_intent || '按剧本与生效知识库自动编排'}
+                    {activeDemandDraft.user_intent || '按本厂预测规则与历史规律自动测算'}
                     {activeDemandDraft.published_version ? ` · 已发布为 ${activeDemandDraft.published_version}` : ''}
                   </div>
                 </div>
@@ -957,38 +958,38 @@ export default function DemandPage() {
                     {activeDemandDraft.status}
                   </span>
                   {activeDemandDraft.created_kb_rule_id && (
-                    <span className="pill pill-ok">沉淀规则 {activeDemandDraft.created_kb_rule_id}</span>
+                    <span className="pill pill-ok" title={`规则编号：${activeDemandDraft.created_kb_rule_id}`}>已沉淀为本厂规则</span>
                   )}
                 </div>
               </div>
 
               <div className="kpi-grid-4" style={{ marginBottom: 14 }}>
-                <div className="kpi-card" title={`对应统计误差指标 WAPE（越低越准）`}>
-                  <div className="kpi-label"><span>历史预测准度（vs {activeDemandDraft.shadow_diff.baseline_version}）</span></div>
+                <div className="kpi-card" title="历史留出回测的加权绝对误差率，越低代表越贴近真实销量">
+                  <div className="kpi-label"><span>历史预测误差率（对比 {activeDemandDraft.shadow_diff.baseline_version}）</span></div>
                   <div className="kpi-value tnum">
                     {activeDemandDraft.shadow_diff.wape_after}%{' '}
                     <span style={{ fontSize: 13 }} className={activeDemandDraft.shadow_diff.wape_delta <= 0 ? 'diff-pos' : 'diff-neg'}>
                       ({activeDemandDraft.shadow_diff.wape_delta >= 0 ? '+' : ''}{activeDemandDraft.shadow_diff.wape_delta}%)
                     </span>
                   </div>
-                  <div className="kpi-meta">线上 {activeDemandDraft.shadow_diff.wape_before}% · Bias {activeDemandDraft.shadow_diff.bias_after}%</div>
+                  <div className="kpi-meta">当前线上 {activeDemandDraft.shadow_diff.wape_before}% · 整体偏移 {activeDemandDraft.shadow_diff.bias_after}%</div>
                 </div>
                 <div className="kpi-card">
-                  <div className="kpi-label"><span>断货需求还原（Uncensoring）</span></div>
+                  <div className="kpi-label"><span>历史缺货需求还原</span></div>
                   <div className="kpi-value tnum">{activeDemandDraft.shadow_diff.uncensored_weeks} 周</div>
-                  <div className="kpi-meta">还原潜在需求 +{fmtNum(activeDemandDraft.shadow_diff.restored_qty_total)} 件</div>
+                  <div className="kpi-meta">补回被断货压低的需求 +{fmtNum(activeDemandDraft.shadow_diff.restored_qty_total)} 件</div>
                 </div>
                 <div className="kpi-card">
-                  <div className="kpi-label"><span>12 周 P50 主预测 & P10~P90 区间</span></div>
+                  <div className="kpi-label"><span>未来 12 周预测总量与备货区间</span></div>
                   <div className="kpi-value tnum">{fmtNum(activeDemandDraft.shadow_diff.total_12w_after)} 件</div>
                   <div className="kpi-meta">
-                    区间 {fmtNum(activeDemandDraft.shadow_diff.total_12w_p10)} ~ {fmtNum(activeDemandDraft.shadow_diff.total_12w_p90)}
+                    备货区间 {fmtNum(activeDemandDraft.shadow_diff.total_12w_p10)} ~ {fmtNum(activeDemandDraft.shadow_diff.total_12w_p90)}
                   </div>
                 </div>
                 <div className="kpi-card">
-                  <div className="kpi-label"><span>层级调和 / 知识库规则</span></div>
+                  <div className="kpi-label"><span>品类汇总对齐 / 命中规则</span></div>
                   <div className="kpi-value tnum">
-                    {activeDemandDraft.shadow_diff.reconciled_categories} 品类 / {activeDemandDraft.matched_rules.length} 规则
+                    {activeDemandDraft.shadow_diff.reconciled_categories} 品类 / {activeDemandDraft.matched_rules.length} 条规则
                   </div>
                   <div className="kpi-meta">较线上总量 {activeDemandDraft.shadow_diff.total_12w_delta >= 0 ? '+' : ''}{fmtNum(activeDemandDraft.shadow_diff.total_12w_delta)} 件</div>
                 </div>
@@ -996,13 +997,13 @@ export default function DemandPage() {
 
               <div className="grid-12" style={{ marginBottom: 14 }}>
                 <div className="col-6" style={{ background: 'var(--surface-alt)', border: '1px solid var(--line-soft)', borderRadius: 10, padding: 12 }}>
-                  <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 6 }}>未来 12 周全量 P10 / P50 / P90 概率分位数区间带（周总量）</div>
+                  <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 6 }}>未来 12 周预测总量与安全备货区间（每周）</div>
                   <ChartLegendBar
                     unitNote="单位：件 / 周"
                     items={[
-                      { label: 'P50 主预测', color: '#2563eb', kind: 'line' },
-                      { label: 'P90 防缺货上界', color: '#d97706', kind: 'dashed' },
-                      { label: 'P10~P90 概率带', color: '#bfdbfe', kind: 'band' },
+                      { label: '主预测值', color: '#2563eb', kind: 'line' },
+                      { label: '防缺货上限', color: '#d97706', kind: 'dashed' },
+                      { label: '备货安全区间', color: '#bfdbfe', kind: 'band' },
                     ]}
                   />
                   <div style={{ height: 205 }}>
@@ -1030,9 +1031,9 @@ export default function DemandPage() {
                                 badge="概率区间"
                                 badgeTone="forecast"
                                 rows={[
-                                  { label: 'P90 防缺货上界', value: `${fmtNum(pt.p90, 0)} 件`, color: '#d97706' },
-                                  { label: 'P50 主预测总量', value: `${fmtNum(pt.p50, 0)} 件`, color: '#2563eb', bold: true },
-                                  { label: 'P10 保守下界', value: `${fmtNum(pt.p10, 0)} 件`, color: '#64748b' },
+                                  { label: '防缺货上限', value: `${fmtNum(pt.p90, 0)} 件`, color: '#d97706' },
+                                  { label: '主预测总量', value: `${fmtNum(pt.p50, 0)} 件`, color: '#2563eb', bold: true },
+                                  { label: '保守备货下限', value: `${fmtNum(pt.p10, 0)} 件`, color: '#64748b' },
                                 ]}
                                 footer={`波动带宽：±${fmtNum(Math.round((pt.p90 - pt.p10) / 2), 0)} 件`}
                                 footerTone="neutral"
@@ -1040,21 +1041,21 @@ export default function DemandPage() {
                             );
                           }}
                         />
-                        <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10~P90 概率带" fill="#bfdbfe" stroke="none" fillOpacity={0.55} />
-                        <Line isAnimationActive={false} type="monotone" dataKey="p10" name="P10 保守下界" stroke="#64748b" strokeWidth={1.3} strokeDasharray="3 3" dot={false} />
-                        <Line isAnimationActive={false} type="monotone" dataKey="p50" name="P50 主预测" stroke="#2563eb" strokeWidth={2.4} dot={{ r: 3, fill: '#2563eb', stroke: '#fff', strokeWidth: 1.2 }} />
-                        <Line isAnimationActive={false} type="monotone" dataKey="p90" name="P90 防缺货上界" stroke="#d97706" strokeWidth={1.6} strokeDasharray="4 4" dot={false} />
+                        <Area isAnimationActive={false} type="monotone" dataKey="band" name="备货安全区间" fill="#bfdbfe" stroke="none" fillOpacity={0.55} />
+                        <Line isAnimationActive={false} type="monotone" dataKey="p10" name="保守备货下限" stroke="#64748b" strokeWidth={1.3} strokeDasharray="3 3" dot={false} />
+                        <Line isAnimationActive={false} type="monotone" dataKey="p50" name="主预测值" stroke="#2563eb" strokeWidth={2.4} dot={{ r: 3, fill: '#2563eb', stroke: '#fff', strokeWidth: 1.2 }} />
+                        <Line isAnimationActive={false} type="monotone" dataKey="p90" name="防缺货上限" stroke="#d97706" strokeWidth={1.6} strokeDasharray="4 4" dot={false} />
                       </ComposedChart>
                     </ResponsiveContainer>
                   </div>
                 </div>
 
                 <div className="col-6" style={{ background: 'var(--surface-alt)', border: '1px solid var(--line-soft)', borderRadius: 10, padding: 12 }}>
-                  <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 8 }}>白盒编排轨迹（5步）& 逐层 WAPE 增益</div>
+                  <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 8 }}>测算过程追溯（5 步）与各环节提准贡献</div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 8 }}>
                     {activeDemandDraft.trace.map((t) => (
                       <div key={t.step} style={{ fontSize: 11.5 }}>
-                        <span className="pill pill-neutral" style={{ marginRight: 5 }}>Step {t.step}</span>
+                        <span className="pill pill-neutral" style={{ marginRight: 5 }}>第 {t.step} 步</span>
                         <strong>{t.summary}</strong>
                       </div>
                     ))}
@@ -1062,7 +1063,7 @@ export default function DemandPage() {
                   {(activeDemandDraft.result_summary.fva_layers || []).length > 0 && (
                     <table className="data-table" style={{ fontSize: 11.5 }}>
                       <thead>
-                        <tr><th>预测层级</th><th className="num">回测 WAPE</th><th className="num">较上层增益</th></tr>
+                        <tr><th>测算环节</th><th className="num">历史误差率</th><th className="num">较上步提准</th></tr>
                       </thead>
                       <tbody>
                         {(activeDemandDraft.result_summary.fva_layers || []).map((l) => (
@@ -1080,14 +1081,14 @@ export default function DemandPage() {
 
               <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 10, padding: 12 }}>
                 <div style={{ fontWeight: 700, fontSize: 12.5, color: '#92400e', marginBottom: 6 }}>
-                  人工审核与预测经验沉淀飞轮（批准即发布新预测版本；退回即沉淀为 KB 规则并重算新版）
+                  预测审核与经验沉淀（批准即发布新预测版本；退回即记住这条经验并重算新版）
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                   <input
                     type="text"
                     className="text-input"
                     style={{ flex: 1, minWidth: 260, background: '#fff' }}
-                    placeholder="填写预测审核经验（如：关闭断货还原并收紧 VIF≤4.0，保守降库存导向）"
+                    placeholder="填写调整意见（如：淡季保守备货，关闭断货还原并收紧波动区间）"
                     value={reviewFeedback}
                     onChange={(e) => setReviewFeedback(e.target.value)}
                   />
@@ -1204,7 +1205,7 @@ export default function DemandPage() {
                       text={
                         detail?.model_selection
                           ? `历史数据覆盖 ${detail.history_weeks || detail.history.length} 周（${detail.history_months || 12} 个月）。按月口径已按标准自然月日历天数折算，消除大小月失真。优选模型：${detail.model_selection.selected_model}（基线误差 ${detail.model_selection.wape_baseline ?? '—'}%）。`
-                          : '左深灰曲线为历史实绩，右紫线为未来预测，阴影为 P10~P90 备货区间。'
+                          : '左深灰曲线为历史实绩，右紫线为未来预测，浅紫阴影为建议备货安全区间。'
                       }
                     />
                     {detail?.recommended_granularity === 'month' && skuGranularity === 'week' && (
@@ -1285,7 +1286,7 @@ export default function DemandPage() {
                         { label: '历史实绩', color: '#475569', kind: skuGranularity === 'year' ? 'bar' : 'line' },
                         { label: `${skuHorizonLabel}预测`, color: '#7c3aed', kind: skuGranularity === 'year' ? 'bar' : 'line' },
                         ...(skuGranularity !== 'year' ? [{ label: '算法基线', color: '#2563eb', kind: 'dashed' as const }] : []),
-                        ...(showBand && skuGranularity !== 'year' ? [{ label: '备货区间 (P10~P90)', color: '#ddd6fe', kind: 'band' as const }] : []),
+                        ...(showBand && skuGranularity !== 'year' ? [{ label: '备货安全区间', color: '#ddd6fe', kind: 'band' as const }] : []),
                       ]}
                     />
                     <div style={{ height: 278 }}>
@@ -1338,7 +1339,7 @@ export default function DemandPage() {
                                       ? [{ label: '模型基础预测', value: `${fmtNum(pt.baseline, 0)} ${unit}`, color: '#2563eb' }]
                                       : []),
                                     ...(showBand && pt.ciLower != null && pt.ciUpper != null
-                                      ? [{ label: '备货区间 (P10~P90)', value: `${fmtNum(pt.ciLower, 0)} ~ ${fmtNum(pt.ciUpper, 0)} ${unit}`, color: '#a78bfa' }]
+                                      ? [{ label: '备货安全区间', value: `${fmtNum(pt.ciLower, 0)} ~ ${fmtNum(pt.ciUpper, 0)} ${unit}`, color: '#a78bfa' }]
                                       : []),
                                   ]
                                 : [{ label: `历史${skuPeriodUnit}实际销量`, value: `${fmtNum(pt.actual || 0, 0)} ${unit}`, color: '#475569', bold: true }];
@@ -1741,49 +1742,48 @@ export default function DemandPage() {
           <div className="card col-12">
             <div className="card-head">
               <div>
-                <h3 className="card-title">企业需求预测算子工具库（7 个可插拔算子）</h3>
-                <div className="card-sub">面向不同行业与促销周期：可自由启停断货还原、外生因子入模、Global 集成与层级调和</div>
+                <h3 className="card-title">预测算法开关与策略参数</h3>
+                <div className="card-sub">可按业务需要启停缺货需求还原、外部因素关联、多模型融合与品类汇总对齐</div>
               </div>
               <button className="btn btn-primary" onClick={() => void handleRunOrchestration('', '')}>
-                按当前算子执行 AI 预测编排
+                按当前配置重算对比
               </button>
             </div>
 
             <div style={{ overflowX: 'auto' }}>
-              <table className="data-table" style={{ minWidth: 820 }}>
+              <table className="data-table" style={{ width: '100%' }}>
                 <thead>
                   <tr>
-                    <th style={{ width: 52 }}>顺序</th>
-                    <th style={{ width: 96 }}>阶段</th>
-                    <th style={{ width: 240 }}>算子名称与说明</th>
-                    <th style={{ width: 88 }}>状态</th>
-                    <th style={{ minWidth: 220 }}>参数配置（JSON）</th>
-                    <th style={{ width: 142 }}>操作</th>
+                    <th style={{ width: 46 }}>顺序</th>
+                    <th style={{ width: 84 }}>环节</th>
+                    <th>策略项与说明</th>
+                    <th style={{ width: 78 }}>状态</th>
+                    <th style={{ width: 175 }}>高级参数</th>
+                    <th style={{ width: 136 }}>操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   {(studio?.operators || []).map((op) => (
-                    <tr key={op.op_id}>
+                    <tr key={op.op_id} title={`绑定规则：${op.kb_binding}`}>
                       <td className="tnum" style={{ fontWeight: 700 }}>{op.seq_order}</td>
                       <td><span className="pill pill-neutral">{op.stage}</span></td>
                       <td>
                         <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                           {op.is_locked && <LockIcon size={12} />}
-                          <span>{op.name}</span>
-                          <span className="pill pill-brand">{op.kb_binding}</span>
+                          <span>{humanizeRuleText(op.name)}</span>
                         </div>
-                        <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 3 }}>{op.description}</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 3 }}>{humanizeRuleText(op.description)}</div>
                       </td>
                       <td>
                         <span className={`pill ${op.is_enabled ? 'pill-ok' : 'pill-neutral'}`}>
-                          {op.is_locked ? '锁定启用' : op.is_enabled ? '已启用' : '已停用'}
+                          {op.is_locked ? '强制启用' : op.is_enabled ? '已启用' : '已停用'}
                         </span>
                       </td>
                       <td>
                         <input
                           type="text"
                           className="text-input"
-                          style={{ width: '100%', minWidth: 200, fontFamily: 'monospace', fontSize: 11.5 }}
+                          style={{ width: '100%', fontFamily: 'monospace', fontSize: 11.5 }}
                           value={opParamDrafts[op.op_id] ?? JSON.stringify(op.params)}
                           onChange={(e) => setOpParamDrafts((prev) => ({ ...prev, [op.op_id]: e.target.value }))}
                         />
@@ -1791,7 +1791,7 @@ export default function DemandPage() {
                       <td>
                         <div style={{ display: 'flex', gap: 6 }}>
                           <button className={`btn btn-sm ${op.is_enabled ? '' : 'btn-soft'}`} disabled={op.is_locked} onClick={() => void handleToggleOp(op)}>
-                            {op.is_locked ? '硬护栏' : op.is_enabled ? '停用' : '启用'}
+                            {op.is_locked ? '底线保护' : op.is_enabled ? '停用' : '启用'}
                           </button>
                           <button className="btn btn-sm btn-primary" onClick={() => void handleSaveOpParams(op)}>保存参数</button>
                         </div>
@@ -1806,8 +1806,8 @@ export default function DemandPage() {
           <div className="card col-7">
             <div className="card-head">
               <div>
-                <h3 className="card-title">预测剧本库 & 保存企业自定义剧本</h3>
-                <div className="card-sub">一键切换旺季促销 / 日常抗噪 / 新品冷启动算子组合</div>
+                <h3 className="card-title">常用预测策略模板</h3>
+                <div className="card-sub">一键切换旺季促销、日常稳健或新品参考模式</div>
               </div>
             </div>
             <div className="list-stack" style={{ marginBottom: 14 }}>
@@ -1820,7 +1820,7 @@ export default function DemandPage() {
                         {pb.is_builtin ? '系统模板' : '企业自定义'}
                       </span>
                     </div>
-                    <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>{pb.description}</div>
+                    <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>{humanizeRuleText(pb.description)}</div>
                   </div>
                   <button
                     className="btn btn-sm btn-soft"
@@ -1847,15 +1847,15 @@ export default function DemandPage() {
           <div className="card col-5">
             <div className="card-head">
               <div>
-                <h3 className="card-title">FVA 逐层预测增值复盘 & 生效知识库</h3>
+                <h3 className="card-title">各环节提准复盘与本厂预测规则</h3>
                 <div className="card-sub">
-                  较 Naive 累计降误差 +{studio?.fva_attribution.total_fva_vs_naive ?? 0}pt · 负增值商品 {studio?.fva_attribution.negative_event_skus ?? 0} 个
+                  较传统基线累计提准 +{studio?.fva_attribution.total_fva_vs_naive ?? 0} 个百分点 · 负向调整商品 {studio?.fva_attribution.negative_event_skus ?? 0} 款
                 </div>
               </div>
             </div>
             <table className="data-table" style={{ marginBottom: 14, fontSize: 12 }}>
               <thead>
-                <tr><th>层级</th><th className="num">WAPE</th><th className="num">FVA 增益</th><th>判定</th></tr>
+                <tr><th>预测环节</th><th className="num">历史误差率</th><th className="num">提准贡献</th><th>效果判定</th></tr>
               </thead>
               <tbody>
                 {(studio?.fva_attribution.layers || []).map((l) => (
@@ -1870,13 +1870,13 @@ export default function DemandPage() {
             </table>
             <div className="list-stack" style={{ maxHeight: 220, overflowY: 'auto' }}>
               {(studio?.active_demand_kb_rules || []).slice(0, 6).map((r) => (
-                <div key={r.rule_id} className="list-item" style={{ alignItems: 'flex-start' }}>
+                <div key={r.rule_id} className="list-item" style={{ alignItems: 'flex-start' }} title={`规则编号：${r.rule_id}`}>
                   <div>
                     <div style={{ fontWeight: 700, fontSize: 12 }}>
-                      <span className="pill pill-brand" style={{ marginRight: 5 }}>{r.rule_id}</span>
-                      {r.description}
+                      <span className="pill pill-brand" style={{ marginRight: 5 }}>生效中</span>
+                      {humanizeRuleText(r.description)}
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>{r.action}</div>
+                    <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>{humanizeRuleText(r.action)}</div>
                   </div>
                 </div>
               ))}

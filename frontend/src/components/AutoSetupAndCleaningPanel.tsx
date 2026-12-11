@@ -58,12 +58,12 @@ interface CleaningStudio {
   drafts: CleaningDraft[];
 }
 
-const SAMPLE_SOP = `华南食品厂计划与排产管理制度：
-1. 商超渠道按箱发货，标准换算 1箱=12件；双11与年货节大促高峰保留不平滑。
+const SAMPLE_SOP = `企业计划与排产管理制度示例：
+1. 批发出库按箱核算，标准换算 1箱=12件；大促与旺季销量高峰保留不平滑。
 2. 退货单按 2 周内跨周红冲抵消净额。
-3. 饮料类产品强受暑期高温影响，礼盒与糕点强受春节年货季影响。
-4. 需求预测开启断货还原 1.85 倍上限，采用全局模型 3 折集成并输出 P90 备货上界。
-5. L2 产线严禁周末加班；含花生、坚果与乳酸菌产品排在最后并执行 CIP 清洗隔离。`;
+3. 季节性品类自动关联对应旺季日历与外部影响因素。
+4. 历史缺货期开启需求还原（上限 1.85 倍），输出稳健备货上下限区间。
+5. 重点瓶颈产线严禁周末加班；切换特殊工艺或高清洁度品项时排在班次最后并预留 45 分钟清洗切换时间。`;
 
 export default function AutoSetupAndCleaningPanel() {
   const { refreshTick, refreshAll, pushToast } = useAppContext();

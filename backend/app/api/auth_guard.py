@@ -17,6 +17,16 @@ ROLE_ALLOWED_ROUTES: dict[str, list[str]] = {
     "数据管理员": ["/", "/ops", "/config", "/demand"],
 }
 
+# 统一业务域写操作角色矩阵（杜绝裸奔接口与散落硬编码角色名）
+ROLE_ADMIN: tuple[str, ...] = ("管理层",)
+ROLE_DEMAND_WRITE: tuple[str, ...] = ("管理层", "需求计划员")
+ROLE_SOP_WRITE: tuple[str, ...] = ("管理层", "需求计划员", "排程主管")
+ROLE_APS_WRITE: tuple[str, ...] = ("管理层", "排程主管")
+ROLE_EXEC_WRITE: tuple[str, ...] = ("管理层", "排程主管")
+ROLE_DATA_WRITE: tuple[str, ...] = ("管理层", "数据管理员")
+ROLE_DATA_OR_DEMAND: tuple[str, ...] = ("管理层", "数据管理员", "需求计划员")
+ROLE_ALL_OPERATORS: tuple[str, ...] = ("管理层", "需求计划员", "排程主管", "数据管理员")
+
 
 def resolve_request_user(
     x_platform_token: str | None = Header(default=None),

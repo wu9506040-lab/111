@@ -230,8 +230,6 @@ interface RecentManualMove {
   learnPayload?: Record<string, unknown>;
 }
 
-const PALETTE = ['#2563eb', '#6d28d9', '#059669', '#d97706', '#0891b2', '#475569', '#be185d'];
-
 const HORIZON_OPTIONS: { days: number; label: string }[] = [
   { days: 3, label: '3 天细排' },
   { days: 7, label: '7 天本周' },
@@ -248,10 +246,11 @@ function shiftIsoDate(iso: string, deltaDays: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function colorForCategory(cat: string): string {
-  let h = 0;
-  for (let i = 0; i < cat.length; i++) h = (h * 31 + cat.charCodeAt(i)) >>> 0;
-  return PALETTE[h % PALETTE.length];
+function colorForJobStatus(j: GanttJob): string {
+  if (j.is_frozen) return '#64748b';
+  if (!j.on_time) return '#dc2626';
+  if (j.rerouted_from) return '#0d9488';
+  return '#2563eb';
 }
 
 function loadBarColor(pct: number): string {
@@ -270,7 +269,9 @@ export default function ApsPage() {
   const [diag, setDiag] = useState<ApsDiagnostics | null>(null);
   const [horizonDays, setHorizonDays] = useState<number>(7);
   const [customStartDate, setCustomStartDate] = useState<string>('');
-  const [viewMode, setViewMode] = useState<'gantt' | 'table'>('gantt');
+  const [viewMode, setViewMode] = useState<'gantt' | 'orders' | 'table'>('gantt');
+  const [sandboxOpen, setSandboxOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [rowEdits, setRowEdits] = useState<Record<string, { line: string; due: string; prio: string }>>({});
   const [savingRowId, setSavingRowId] = useState<string | null>(null);
   const [dragJob, setDragJob] = useState<GanttJob | null>(null);
@@ -940,14 +941,17 @@ export default function ApsPage() {
 
   return (
     <div style={{ paddingBottom: recentMove ? 68 : 12 }}>
-      {/* 顶部极简标题与高频工具条 */}
+      {/* 顶部极简标题与 3 个主入口 */}
       <div className="page-head" style={{ marginBottom: 12 }}>
         <div>
           <h1 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             智能排产
+            <span className={`pill ${activeDraft || sandboxOpen ? 'pill-warn' : 'pill-ok'}`} style={{ fontSize: 11.5 }}>
+              {activeDraft ? '推演对比中' : sandboxOpen ? '沙盘推演态' : '已定稿生效'}
+            </span>
             <InfoTip
-              title="有限产能排产工作台"
-              text={`当前排程周期 ${data.plan_week}。可直接拖拽甘特图中的未锁定工单改线改日，或用一句话提排产要求，改完随时可一键撤销。`}
+              title="排产决策与推演工作台"
+              text={`当前周期 ${data.plan_week}。默认展示已定稿的清爽排程；点击「模拟推演」可自由试错并对比效果，满意再定稿。`}
             />
             <WhyButton
               label="为什么这样排"
@@ -961,40 +965,73 @@ export default function ApsPage() {
             />
           </h1>
         </div>
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', position: 'relative' }}>
+          <button
+            className={`btn btn-sm ${sandboxOpen || activeDraft ? 'btn-primary' : 'btn-soft'}`}
+            onClick={() => {
+              if (activeDraft) {
+                handleDiscardDraft();
+                setSandboxOpen(false);
+              } else {
+                setSandboxOpen((v) => !v);
+              }
+            }}
+          >
+            {activeDraft ? '退出推演对比' : sandboxOpen ? '收起模拟推演' : '模拟推演'}
+          </button>
           <button className="btn btn-primary btn-sm" onClick={() => setAddWoOpen(true)}>
-            + 新增工单/新品
+            + 新增工单
           </button>
-          <button className="btn btn-sm" onClick={() => setAddLineOpen(true)}>
-            + 新增产线
-          </button>
-          <button
-            className={`btn btn-sm ${viewMode === 'table' ? 'btn-primary' : 'btn-soft'}`}
-            onClick={() => setViewMode((m) => (m === 'gantt' ? 'table' : 'gantt'))}
-          >
-            {viewMode === 'table' ? '返回甘特图' : '修改工单'}
-          </button>
-          <button className="btn btn-sm" onClick={() => setRulesDrawerOpen(true)}>
-            已沉淀经验 ({diag?.active_rule_count ?? 0})
-          </button>
-          <button
-            className={`btn btn-sm ${showUrgentSim ? 'btn-primary' : ''}`}
-            onClick={() => setShowUrgentSim((v) => !v)}
-          >
-            {showUrgentSim ? '收起急单试算' : '急单试算'}
-          </button>
-          <button className="btn btn-sm" onClick={() => setFeasibilityOpen(true)}>
-            截图急单
-          </button>
-          <button className="btn btn-sm" onClick={() => navigate('/config')} title="导入新 Excel/CSV 工单、商品或库存数据，入库后自动联动重排">
-            导入新数据
-          </button>
-          <a href={exportDownloadUrl('dispatch', factory)} className="btn btn-sm" style={{ textDecoration: 'none' }}>
-            导出派工单
-          </a>
-          <a href={exportDownloadUrl('picking', factory)} className="btn btn-sm" style={{ textDecoration: 'none' }}>
-            导出领料单
-          </a>
+          <div style={{ position: 'relative' }}>
+            <button
+              className="btn btn-sm"
+              onClick={() => setMoreMenuOpen((v) => !v)}
+            >
+              更多 ▾
+            </button>
+            {moreMenuOpen && (
+              <div
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  top: 'calc(100% + 6px)',
+                  minWidth: 168,
+                  background: '#ffffff',
+                  border: '1px solid var(--line)',
+                  borderRadius: 10,
+                  boxShadow: '0 12px 28px rgba(15, 23, 42, 0.14)',
+                  padding: 6,
+                  zIndex: 50,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                }}
+              >
+                <button className="btn btn-sm" style={{ justifyContent: 'flex-start', border: 'none', background: 'transparent' }} onClick={() => { setMoreMenuOpen(false); setAddLineOpen(true); }}>
+                  + 新增产线
+                </button>
+                <button className="btn btn-sm" style={{ justifyContent: 'flex-start', border: 'none', background: 'transparent' }} onClick={() => { setMoreMenuOpen(false); setShowUrgentSim((v) => !v); }}>
+                  {showUrgentSim ? '收起急单试算' : '急单试算'}
+                </button>
+                <button className="btn btn-sm" style={{ justifyContent: 'flex-start', border: 'none', background: 'transparent' }} onClick={() => { setMoreMenuOpen(false); setFeasibilityOpen(true); }}>
+                  截图急单评估
+                </button>
+                <button className="btn btn-sm" style={{ justifyContent: 'flex-start', border: 'none', background: 'transparent' }} onClick={() => { setMoreMenuOpen(false); setRulesDrawerOpen(true); }}>
+                  本厂规矩 ({diag?.active_rule_count ?? 0})
+                </button>
+                <div style={{ height: 1, background: 'var(--line-soft)', margin: '3px 0' }} />
+                <button className="btn btn-sm" style={{ justifyContent: 'flex-start', border: 'none', background: 'transparent' }} onClick={() => { setMoreMenuOpen(false); navigate('/config'); }}>
+                  导入新数据
+                </button>
+                <a href={exportDownloadUrl('dispatch', factory)} className="btn btn-sm" style={{ justifyContent: 'flex-start', border: 'none', background: 'transparent', textDecoration: 'none' }} onClick={() => setMoreMenuOpen(false)}>
+                  导出派工单
+                </a>
+                <a href={exportDownloadUrl('picking', factory)} className="btn btn-sm" style={{ justifyContent: 'flex-start', border: 'none', background: 'transparent', textDecoration: 'none' }} onClick={() => setMoreMenuOpen(false)}>
+                  导出领料单
+                </a>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1197,8 +1234,9 @@ export default function ApsPage() {
         </div>
       )}
 
-      {/* ② 排产建议 & 一句话调排产（常驻清爽 1 块） */}
-      <div className="card" style={{ marginBottom: 12, padding: '12px 16px' }}>
+      {/* ② 按需展开的「模拟推演」沙盘区（默认收起，让 80% 视野直接留给排程画布） */}
+      {(sandboxOpen || activeDraft) && (
+      <div className="card" style={{ marginBottom: 12, padding: '12px 16px', borderColor: '#c7d2fe', background: '#fafbff' }}>
         {/* 实时诊断建议 */}
         {diag && diag.suggestions.length > 0 && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
@@ -1365,21 +1403,25 @@ export default function ApsPage() {
           </div>
         )}
       </div>
+      )}
 
-      {/* ③ 交互式产线排程甘特图 / 表格快改（屏幕 C 位主角） */}
+      {/* ③ 交互式排程主画布（产线排布 / 订单交期 / 表格快改） */}
       <div className="card" style={{ marginBottom: 12 }}>
         <div className="card-head" style={{ marginBottom: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center', margin: 0 }}>
-              {viewMode === 'gantt' ? '产线排程甘特图' : '工单快改列表'}
+              {viewMode === 'gantt' ? '产线排布' : viewMode === 'orders' ? '订单交期' : '工单快改'}
               <InfoTip
-                title="简单操作说明"
-                text="两种改法任选：① 切到「表格快改」，直接在每行下拉选产线/交期/优先级保存；② 在甘特图直接点色块或拖拽换线。改完可直接顺手记住为本厂经验。"
+                title="视图说明"
+                text="产线排布：看各产线负荷与连续生产；订单交期：一眼看每单能不能按期交货；表格快改：批量改线、改交期、改优先级。"
               />
             </h3>
             <div className="seg-group">
               <button className={`seg-btn ${viewMode === 'gantt' ? 'active' : ''}`} onClick={() => setViewMode('gantt')}>
-                甘特图
+                产线排布
+              </button>
+              <button className={`seg-btn ${viewMode === 'orders' ? 'active' : ''}`} onClick={() => setViewMode('orders')}>
+                订单交期
               </button>
               <button className={`seg-btn ${viewMode === 'table' ? 'active' : ''}`} onClick={() => setViewMode('table')}>
                 表格快改
@@ -1448,22 +1490,26 @@ export default function ApsPage() {
 
           {viewMode === 'gantt' ? (
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', fontSize: 11.5, color: 'var(--muted)' }}>
-              <span style={{ color: '#2563eb', fontWeight: 600 }}>点击色块或切「表格快改」调单</span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <LockIcon size={11} /> 锁定
+                <span style={{ width: 10, height: 10, borderRadius: 2, background: '#2563eb', display: 'inline-block' }} /> 正常按期
               </span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <span style={{ width: 10, height: 10, borderRadius: 2, background: '#cbd5e1', display: 'inline-block' }} /> 换线
+                <span style={{ width: 10, height: 10, borderRadius: 2, background: '#0d9488', display: 'inline-block' }} /> 跨线分流
               </span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <span style={{ width: 10, height: 10, borderRadius: 2, background: '#f59e0b', display: 'inline-block' }} /> 清洗
+                <span style={{ width: 10, height: 10, borderRadius: 2, background: '#dc2626', display: 'inline-block' }} /> 预计延期
               </span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <span style={{ width: 10, height: 10, borderRadius: 2, border: '1px dashed #dc2626', background: '#fee2e2', display: 'inline-block' }} /> 保养
+                <LockIcon size={11} /> 已锁定
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ width: 10, height: 10, borderRadius: 2, background: '#cbd5e1', display: 'inline-block' }} /> 换线/保养
               </span>
             </div>
+          ) : viewMode === 'orders' ? (
+            <span style={{ fontSize: 12, color: 'var(--muted)' }}>风险与延期单自动置顶，点击右侧按钮可直接调产线或改交期</span>
           ) : (
-            <span style={{ fontSize: 12, color: 'var(--muted)' }}>直接改下拉框点「保存」即重排，支持「保存并记住」自动沉淀经验</span>
+            <span style={{ fontSize: 12, color: 'var(--muted)' }}>直接改下拉框点「保存」即重排，支持批量勾选调整</span>
           )}
         </div>
 
@@ -1528,50 +1574,125 @@ export default function ApsPage() {
           </div>
 
           {diag && (
-            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center', fontSize: 11.5 }}>
-              <span style={{ color: 'var(--muted)', fontWeight: 600 }}>已沉淀经验：</span>
-              {diag.factory_rules
-                .filter((r) => r.status === '生效')
-                .slice(0, 3)
-                .map((r) => (
-                  <button
-                    key={r.rule_id}
-                    type="button"
-                    onClick={() => setRulesDrawerOpen(true)}
-                    style={{
-                      border: '1px solid #e2e8f0',
-                      background: '#f8fafc',
-                      color: '#334155',
-                      borderRadius: 999,
-                      padding: '2px 8px',
-                      fontSize: 11,
-                      cursor: 'pointer',
-                    }}
-                    title={r.plain_effect}
-                  >
-                    {r.plain_title.length > 14 ? `${r.plain_title.slice(0, 14)}…` : r.plain_title}
-                  </button>
-                ))}
-              <button
-                type="button"
-                onClick={() => setRulesDrawerOpen(true)}
-                style={{
-                  border: 'none',
-                  background: 'transparent',
-                  color: '#2563eb',
-                  fontWeight: 700,
-                  fontSize: 11.5,
-                  cursor: 'pointer',
-                  padding: '2px 4px',
-                }}
-              >
-                + 管理 ({diag.active_rule_count})
-              </button>
-            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ fontSize: 11.5 }}
+              onClick={() => setRulesDrawerOpen(true)}
+            >
+              本厂规矩 ({diag.active_rule_count})
+            </button>
           )}
         </div>
 
-        {viewMode === 'table' ? (
+        {viewMode === 'orders' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {[...filteredItems]
+              .sort((a, b) => {
+                const score = (x: GanttJob) =>
+                  x.status === '缺料待排' ? 0 : x.status === '排不下' ? 1 : !x.on_time ? 2 : 3;
+                return score(a) - score(b);
+              })
+              .map((j) => {
+                const isShortage = j.status === '缺料待排';
+                const isOverflow = j.status === '排不下';
+                const isLate = j.status === '已排产' && !j.on_time;
+                const sSlot = j.start_slot ?? j.start_day ?? 0;
+                const eSlot = j.end_slot ?? sSlot + 0.5;
+                const barLeft = Math.max(0, Math.min(96, (sSlot / totalDaySlots) * 100));
+                const barWidth = Math.max(4, Math.min(100 - barLeft, ((eSlot - sSlot) / totalDaySlots) * 100));
+                const dueMarker = Math.max(2, Math.min(98, ((j.due_day + 0.9) / totalDaySlots) * 100));
+                const barBg = isLate ? '#dc2626' : j.rerouted_from ? '#0d9488' : '#2563eb';
+                return (
+                  <div
+                    key={j.mo_id}
+                    className="list-item"
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'minmax(180px, 1.3fr) minmax(220px, 2.2fr) auto',
+                      gap: 14,
+                      alignItems: 'center',
+                      borderColor: isShortage || isLate || isOverflow ? '#fecaca' : 'var(--line-soft)',
+                      background: isShortage || isLate || isOverflow ? '#fffafa' : '#ffffff',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--ink)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span>{j.sku_name}</span>
+                        {j.is_frozen && <LockIcon size={11} />}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>
+                        {lineNameOf(j.line_code)} · {fmtNum(j.plan_qty)} 件 · 承诺交期 {j.due_date.slice(5)}
+                      </div>
+                    </div>
+
+                    <div>
+                      {j.status === '已排产' ? (
+                        <div style={{ position: 'relative', height: 22, background: '#f1f5f9', borderRadius: 6, overflow: 'hidden' }}>
+                          <div
+                            style={{
+                              position: 'absolute',
+                              left: `${barLeft}%`,
+                              width: `${barWidth}%`,
+                              top: 3,
+                              bottom: 3,
+                              borderRadius: 4,
+                              background: barBg,
+                            }}
+                            title={`排产时段：${j.start_date.slice(5)} ~ ${j.end_date.slice(5)}`}
+                          />
+                          {j.due_day < totalDaySlots && (
+                            <div
+                              style={{
+                                position: 'absolute',
+                                left: `${dueMarker}%`,
+                                top: 0,
+                                bottom: 0,
+                                width: 2,
+                                background: isLate ? '#dc2626' : '#0f172a',
+                                opacity: 0.65,
+                              }}
+                              title={`承诺交期：${j.due_date}`}
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: 12, color: '#b91c1c' }}>
+                          {j.shortage_detail || '当前排程周期内产能不足，暂未排入'}
+                        </div>
+                      )}
+                      {j.status === '已排产' && (
+                        <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 3 }}>
+                          预计排产：{j.start_date.slice(5)} ~ {j.end_date.slice(5)}（{j.plan_hours}h）
+                        </div>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      {isShortage ? (
+                        <span className="pill pill-risk">缺料待排</span>
+                      ) : isOverflow ? (
+                        <span className="pill pill-risk">周期溢出</span>
+                      ) : isLate ? (
+                        <span className="pill pill-warn">预计延期</span>
+                      ) : (
+                        <span className="pill pill-ok">按期交付</span>
+                      )}
+                      {isShortage ? (
+                        <button className="btn btn-sm" onClick={() => navigate('/sop')}>
+                          去催料
+                        </button>
+                      ) : (
+                        <button className="btn btn-sm btn-soft" onClick={() => openJobDrawer(j)}>
+                          调整
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        ) : viewMode === 'table' ? (
           <div>
             {/* 批量调整栏（勾选 1 单以上自动亮起） */}
             {selectedMoIds.length > 0 && (
@@ -1882,13 +2003,14 @@ export default function ApsPage() {
                             pointerEvents: 'none',
                             display: 'flex',
                             alignItems: 'flex-start',
-                            justifyContent: 'center',
+                            justifyContent: 'flex-end',
+                            borderColor: 'rgba(100,116,139,0.35)',
                             background:
-                              'repeating-linear-gradient(135deg, rgba(220,38,38,0.12), rgba(220,38,38,0.12) 4px, rgba(254,226,226,0.22) 4px, rgba(254,226,226,0.22) 8px)',
+                              'repeating-linear-gradient(135deg, rgba(148,163,184,0.16), rgba(148,163,184,0.16) 4px, rgba(241,245,249,0.22) 4px, rgba(241,245,249,0.22) 8px)',
                           }}
                           title={`${dt.down_type} (${dt.impact_h}h)：${dt.reason}`}
                         >
-                          <span style={{ fontSize: 9, fontWeight: 700, color: '#b91c1c', background: 'rgba(255,255,255,0.9)', padding: '0 3px', borderRadius: 3, marginTop: 1 }}>
+                          <span style={{ fontSize: 9, fontWeight: 600, color: '#475569', background: 'rgba(255,255,255,0.88)', padding: '0 4px', borderRadius: 3, margin: '2px 3px 0 0' }}>
                             保养
                           </span>
                         </div>
@@ -1910,7 +2032,7 @@ export default function ApsPage() {
                       const cEnd = Math.min(totalDaySlots, eSlot);
                       const leftPct = Math.max(0.2, (cStart / totalDaySlots) * 100);
                       const widthPct = Math.max(2.0, ((cEnd - cStart) / totalDaySlots) * 100 - 0.2);
-                      const bg = colorForCategory(j.category);
+                      const bg = colorForJobStatus(j);
 
                       const hasSetup =
                         j.setup_start_slot !== null &&
@@ -2023,7 +2145,7 @@ export default function ApsPage() {
                       <span>{c.sku_name}</span>
                       <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--muted)' }}>· {lineNameOf(c.line_code)}</span>
                     </div>
-                    <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{c.detail}</div>
+                    <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{(c.detail || '').replace(/L\d+\s+/g, '')}</div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                     <span className={`pill ${isShortage ? 'pill-risk' : 'pill-warn'}`}>{c.type}</span>

@@ -4,6 +4,7 @@ import AutoPlanAndClarificationBar from '../components/AutoPlanAndClarificationB
 import { InfoTip } from '../components/InfoTip';
 import { RootCauseAuditCard } from '../components/Phase9Panels';
 import { useAppContext } from '../store/AppContext';
+import { cleanAdvicePrefix, humanizeRuleText } from '../utils/terminology';
 
 type LogTab = 'cleaning' | 'factors' | 'audit' | 'agent' | 'trace';
 
@@ -392,7 +393,7 @@ export default function OpsPage() {
                         </span>
                       </div>
                       <div style={{ fontSize: 12, color: 'var(--ink-2)' }}>
-                        建议：{(t.ai_advice || '').replace(/^AI\s*建议[：:]\s*/i, '')}
+                        建议：{humanizeRuleText(cleanAdvicePrefix(t.ai_advice))}
                       </div>
                       {t.status === '待审核' ? (
                         <div style={{ display: 'flex', gap: 6 }}>
@@ -571,29 +572,31 @@ export default function OpsPage() {
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="card-head">
           <div>
-            <h3 className="card-title">企业规则知识库（{data.knowledge_rules.length} 条）</h3>
-            <div className="card-sub">KB-008（空理由拦截）与 KB-010（缺料不排产）为强制底线规则</div>
+            <h3 className="card-title">企业业务规则总览（{data.knowledge_rules.filter((r) => r.status !== '已合并').length} 条）</h3>
+            <div className="card-sub">「事件必须填写原因」与「缺料工单不进入排产」为系统强制安全底线</div>
           </div>
         </div>
         <div className="tbl-wrap" style={{ maxHeight: 360, overflowY: 'auto' }}>
           <table className="tbl">
             <thead>
               <tr>
-                <th style={{ padding: '8px 8px' }}>编号</th>
-                <th style={{ padding: '8px 8px' }}>规则说明与处置动作</th>
+                <th style={{ padding: '8px 8px' }}>所属环节</th>
+                <th style={{ padding: '8px 8px' }}>规则说明与生效动作</th>
                 <th style={{ padding: '8px 6px' }}>状态</th>
                 <th style={{ padding: '8px 6px' }}>操作</th>
               </tr>
             </thead>
             <tbody>
-              {data.knowledge_rules.map((r) => {
-                const locked = r.rule_id === 'KB-008' || r.rule_id === 'KB-010';
+              {data.knowledge_rules.filter((r) => r.status !== '已合并').map((r) => {
+                const locked = r.rule_id === 'KB-008' || r.rule_id === 'KB-010' || r.rule_id === 'KB-014';
                 return (
-                  <tr key={r.rule_id}>
-                    <td style={{ fontWeight: 700, padding: '8px 8px' }}>{r.rule_id}</td>
+                  <tr key={r.rule_id} title={`规则编号：${r.rule_id}`}>
+                    <td style={{ padding: '8px 8px' }}>
+                      <span className="pill pill-neutral">{r.category || '通用'}</span>
+                    </td>
                     <td style={{ whiteSpace: 'normal', padding: '8px 8px', lineHeight: 1.4 }}>
-                      <div style={{ fontWeight: 600, color: 'var(--ink)' }}>{r.description}</div>
-                      <div style={{ fontSize: 11, color: 'var(--muted)' }}>{r.action || r.condition}</div>
+                      <div style={{ fontWeight: 600, color: 'var(--ink)' }}>{humanizeRuleText(r.description)}</div>
+                      <div style={{ fontSize: 11, color: 'var(--muted)' }}>{humanizeRuleText(r.action || r.condition)}</div>
                     </td>
                     <td style={{ padding: '8px 6px' }}>
                       <span className={`pill ${r.status === '生效' ? 'pill-ok' : 'pill-neutral'}`}>{r.status}</span>

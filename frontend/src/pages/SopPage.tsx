@@ -15,6 +15,7 @@ import { ChartLegendBar, ChartTooltipCard, formatCompactQty, formatQtyAxis, nice
 import { InfoTip } from '../components/InfoTip';
 import { SopBriefingModal } from '../components/Phase9Panels';
 import { useAppContext } from '../store/AppContext';
+import { stripLinePrefix } from '../utils/terminology';
 
 interface SopOverview {
   focus_month: string;
@@ -196,6 +197,9 @@ export default function SopPage() {
   const [focusMonth, setFocusMonth] = useState('');
   const [sbOtHours, setSbOtHours] = useState(0);
   const [sbSubQty, setSbSubQty] = useState(0);
+  const [showSandboxSliders, setShowSandboxSliders] = useState(false);
+  const [matSearch, setMatSearch] = useState('');
+  const [onlyRiskMat, setOnlyRiskMat] = useState(false);
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [mpsWeeks, setMpsWeeks] = useState(1);
   const [selectedMpsSkus, setSelectedMpsSkus] = useState<string[]>([]);
@@ -206,6 +210,23 @@ export default function SopPage() {
   const [mps, setMps] = useState<MpsPreviewData | null>(null);
   const [msg, setMsg] = useState('');
 
+  const syncSlidersToScenario = (s: SopOverview['scenarios'][number] | undefined) => {
+    if (!s) return;
+    const text = `${s.scenario_name} ${s.description} ${s.key_change}`;
+    const hMatch = text.match(/(\d+(?:\.\d+)?)\s*h/i);
+    const qMatch = text.match(/外协[^\d]*([\d,]+)\s*件/);
+    if (s.scenario_name.includes('加班')) {
+      setSbOtHours(hMatch ? Math.round(Number(hMatch[1])) : 48);
+      setSbSubQty(0);
+    } else if (s.scenario_name.includes('外协')) {
+      setSbOtHours(0);
+      setSbSubQty(qMatch ? Number(qMatch[1].replace(/,/g, '')) : 0);
+    } else {
+      setSbOtHours(0);
+      setSbSubQty(0);
+    }
+  };
+
   useEffect(() => {
     let alive = true;
     apiGet<SopOverview>('/sop/overview', { version: version || undefined, factory, focus_month: focusMonth || undefined })
@@ -213,6 +234,8 @@ export default function SopPage() {
         if (alive) {
           setData(res);
           if (!focusMonth && res.focus_month) setFocusMonth(res.focus_month);
+          const activeSc = res.scenarios.find((x) => x.is_selected);
+          syncSlidersToScenario(activeSc);
         }
       })
       .catch(() => {});
@@ -252,7 +275,7 @@ export default function SopPage() {
         horizon_weeks: mpsWeeks,
       });
       setMsg(
-        `已下发 ${res.created_count} 张 MPS 生产工单（合计 ${fmtNum(res.total_qty)} 件）至 APS 排产：当前 ${res.aps_after.selected_plan_id} 准时率 ${res.aps_after.otd_pct}%、负荷 ${res.aps_after.load_pct}%（缺料待排 ${res.aps_after.shortage_jobs} 单）。`
+        `已下发 ${res.created_count} 张补产工单（合计 ${fmtNum(res.total_qty)} 件）至智能排产：当前准时交付率 ${res.aps_after.otd_pct}%、产线负荷 ${res.aps_after.load_pct}%（缺料待排 ${res.aps_after.shortage_jobs} 单）。`
       );
       refreshAll();
     } catch (e) {
@@ -263,8 +286,11 @@ export default function SopPage() {
   };
 
   const selectScenario = async (name: string) => {
-    const res = await apiPost<{ selected_scene: string; linked_aps_plan?: string }>('/sop/scenarios/select', { scenario_name: name });
-    const text = `已选定「${name}」并同步联动 APS 主方案为「${res.linked_aps_plan || '方案C'}」`;
+    await apiPost<{ selected_scene: string; linked_aps_plan?: string }>('/sop/scenarios/select', { scenario_name: name });
+    const picked = data?.scenarios.find((x) => x.scenario_name === name);
+    syncSlidersToScenario(picked);
+    const cleanName = name.replace(/^S\d+\s*/i, '');
+    const text = `已采用「${cleanName}」方案，并自动同步联动智能排产策略`;
     setMsg(text);
     pushToast('ok', text);
     refreshAll();
@@ -272,7 +298,7 @@ export default function SopPage() {
 
   const adoptAdvice = async (id: string) => {
     await apiPost(`/sop/advices/${id}/adopt`, {});
-    setMsg(`已采纳 S&OP 处置建议 ${id}。`);
+    setMsg('已采纳该产销处置建议。');
     refreshAll();
   };
 
@@ -298,23 +324,25 @@ export default function SopPage() {
   const sbCovPct = baseDem > 0 ? Math.min(100, Math.round((sbTotalCap / baseDem) * 1000) / 10) : 100;
   const sbOtd = baseDem > 0 ? Math.round(Math.max(40, Math.min(99, otdAnchor * Math.min(1, sbTotalCap / baseDem))) * 10) / 10 : otdAnchor;
 
-  const applySandboxPreset = (modeKey: 'zero' | 'ot' | 'mix') => {
-    if (modeKey === 'zero') {
-      setSbOtHours(0);
-      setSbSubQty(0);
-      return;
-    }
-    if (modeKey === 'ot') {
-      const needH = Math.min(maxOtH, Math.ceil(rawShortage / bnRate));
-      setSbOtHours(needH);
-      setSbSubQty(0);
-      return;
-    }
-    const otCapH = Math.min(maxOtH, Math.round(data.sandbox_params?.monthly_ot_cap_h || 80));
-    const remAfterOt = Math.max(0, rawShortage - otCapH * bnRate);
-    setSbOtHours(otCapH);
-    setSbSubQty(Math.min(maxSubQty, Math.ceil(remAfterOt / 200) * 200));
-  };
+  const cleanLineText = (t: string) =>
+    (t || '').replace(/\bL\d+\s*/g, '').replace(/\bOTD\b/gi, '准时率');
+
+  const matQ = matSearch.trim().toLowerCase();
+  const filteredProcItems = (proc?.items || []).filter((p) => {
+    if (onlyRiskMat && p.urgency !== '紧急催料' && p.urgency !== '本周必下') return false;
+    if (!matQ) return true;
+    return p.material_name.toLowerCase().includes(matQ) || p.supplier.toLowerCase().includes(matQ);
+  });
+  const filteredMatItems = (mat?.materials || []).filter((m) => {
+    if (onlyRiskMat && m.plan_week_gap <= 0 && m.jan_gap <= 0) return false;
+    if (!matQ) return true;
+    return m.material_name.toLowerCase().includes(matQ) || m.supplier.toLowerCase().includes(matQ);
+  });
+  const filteredFgItems = (mat?.finished_goods || []).filter((fg) => {
+    if (onlyRiskMat && fg.fefo_status !== '临期风险' && fg.status !== '不足1周') return false;
+    if (!matQ) return true;
+    return fg.sku_name.toLowerCase().includes(matQ) || fg.category.toLowerCase().includes(matQ);
+  });
 
   return (
     <div>
@@ -365,10 +393,10 @@ export default function SopPage() {
 
       <div className="tabs">
         <button className={`tab-btn ${tab === 'balance' ? 'active' : ''}`} onClick={() => setTab('balance')}>
-          产销平衡会（S&OP 经理）
+          产销平衡与沙盘
         </button>
         <button className={`tab-btn ${tab === 'materials' ? 'active' : ''}`} onClick={() => setTab('materials')}>
-          采购催料与齐套（物控/采购）
+          采购催料与齐套
           {(proc?.urgent_count || 0) > 0 && (
             <span className="pill pill-risk" style={{ marginLeft: 6 }}>
               {proc?.urgent_count} 紧急催料
@@ -376,7 +404,7 @@ export default function SopPage() {
           )}
         </button>
         <button className={`tab-btn ${tab === 'mps' ? 'active' : ''}`} onClick={() => setTab('mps')}>
-          MPS 生产建议下发 ({mps?.total_suggested_orders || 0})
+          补产工单下发 ({mps?.total_suggested_orders || 0})
         </button>
       </div>
 
@@ -400,7 +428,7 @@ export default function SopPage() {
                   <InfoTip text="按各产线当月可用工时、标准产出节拍与综合有效产出率折算得出。" />
                 </span>
               </div>
-              <div className="kpi-value">{fmtNum(data.kpis.focus_capacity, 1)} 件</div>
+              <div className="kpi-value">{fmtNum(Math.round(data.kpis.focus_capacity), 0)} 件</div>
               <div className="kpi-meta">全厂月度可产出上限</div>
             </div>
             <div className="kpi-card">
@@ -411,9 +439,9 @@ export default function SopPage() {
                 </span>
               </div>
               <div className="kpi-value" style={{ color: data.kpis.focus_gap < 0 ? 'var(--risk)' : 'var(--ok)' }}>
-                {data.kpis.focus_gap >= 0 ? `+${fmtNum(data.kpis.focus_gap, 1)}` : fmtNum(data.kpis.focus_gap, 1)} 件
+                {data.kpis.focus_gap >= 0 ? `+${fmtNum(Math.round(data.kpis.focus_gap), 0)}` : fmtNum(Math.round(data.kpis.focus_gap), 0)} 件
               </div>
-              <div className="kpi-meta">当前策略：{data.selected_scene}</div>
+              <div className="kpi-meta">当前策略：{data.selected_scene.replace(/^S\d+\s*/i, '')}</div>
             </div>
             <div className="kpi-card">
               <div className="kpi-label">
@@ -422,7 +450,7 @@ export default function SopPage() {
                   <InfoTip text="当月粗能力负荷最高、最先触达产能上限的产线。" />
                 </span>
               </div>
-              <div className="kpi-value">{data.kpis.bottleneck_line}</div>
+              <div className="kpi-value">{stripLinePrefix(data.kpis.bottleneck_line)}</div>
               <div className="kpi-meta">负荷率 {data.kpis.bottleneck_load_pct}%</div>
             </div>
           </div>
@@ -573,9 +601,9 @@ export default function SopPage() {
                   <div
                     key={r.category}
                     className="bar-row"
-                    title={`${r.line_name}（${r.category}）：需求 ${fmtNum(r.demand_qty, 0)} 件 / 有效产能 ${fmtNum(r.capacity_qty, 0)} 件，差额 ${r.gap_qty >= 0 ? '+' : ''}${fmtNum(r.gap_qty, 0)} 件`}
+                    title={`${stripLinePrefix(r.line_name, r.line_code)}（${r.category}）：需求 ${fmtNum(r.demand_qty, 0)} 件 / 有效产能 ${fmtNum(r.capacity_qty, 0)} 件，差额 ${r.gap_qty >= 0 ? '+' : ''}${fmtNum(r.gap_qty, 0)} 件`}
                   >
-                    <span className="bar-label">{r.line_name} · {r.category}</span>
+                    <span className="bar-label">{stripLinePrefix(r.line_name, r.line_code)} · {r.category}</span>
                     <div className="bar-track">
                       <div
                         className="bar-fill"
@@ -593,21 +621,30 @@ export default function SopPage() {
               </div>
             </div>
 
-            {/* 交互式产销沙盘 + S0-S3 场景对比 */}
+            {/* 产销平衡方案对比与微调 */}
             <div className="card col-12">
               <div className="card-head">
-                <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
-                  产销平衡沙盘与方案对比（{focusMonth || data.focus_month}）
-                  <InfoTip text="拖动下方加班与外协滑块可毫秒级实时测算缺口、额外成本与预计准时率；选定下方标准方案后将同步联动下游车间排产策略。" />
-                </h3>
+                <div>
+                  <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
+                    产销缺口应对方案（{focusMonth || data.focus_month}）
+                    <InfoTip text="直接对比维持现状、安排加班、外协分流、延后交付四种办法的缺口与额外成本；点右上角「微调加班与外协」可自由拖动试算。" />
+                  </h3>
+                  <div className="card-sub">
+                    选中最合适的一套办法后，系统会自动同步到下游智能排产；需要精细算账时可展开滑块微调
+                  </div>
+                </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <button className="btn btn-sm" onClick={() => applySandboxPreset('zero')}>重置基准</button>
-                  <button className="btn btn-sm btn-soft" onClick={() => applySandboxPreset('ot')}>优先加班填平</button>
-                  <button className="btn btn-sm btn-soft" onClick={() => applySandboxPreset('mix')}>加班 + 外协填平</button>
+                  <button
+                    className={`btn btn-sm ${showSandboxSliders ? 'btn-primary' : 'btn-soft'}`}
+                    onClick={() => setShowSandboxSliders((v) => !v)}
+                  >
+                    {showSandboxSliders ? '收起数字微调' : '微调加班与外协'}
+                  </button>
                 </div>
               </div>
 
-              {/* 实时拖动沙盘推演条 */}
+              {/* 按需展开的同步微调滑块 */}
+              {showSandboxSliders && (
               <div
                 style={{
                   display: 'grid',
@@ -616,8 +653,8 @@ export default function SopPage() {
                   padding: 14,
                   marginBottom: 14,
                   borderRadius: 10,
-                  background: 'linear-gradient(135deg, #f8fbff 0%, #ffffff 65%, #f5f3ff 100%)',
-                  border: '1px solid #bfdbfe',
+                  background: '#f8fafc',
+                  border: '1px solid #cbd5e1',
                   alignItems: 'center',
                 }}
               >
@@ -625,7 +662,7 @@ export default function SopPage() {
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4 }}>
                       <span style={{ fontWeight: 600, color: '#0f172a' }}>
-                        {data.kpis.bottleneck_line} 加班扩能
+                        {stripLinePrefix(data.kpis.bottleneck_line)} 加班扩能
                       </span>
                       <span className="tnum" style={{ color: '#2563eb', fontWeight: 700 }}>
                         {sbOtHours} 小时（+{fmtNum(sbOtGain)} 件 · ¥{sbOtCostWan.toFixed(1)} 万）
@@ -663,13 +700,13 @@ export default function SopPage() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                     <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '8px 10px' }}>
-                      <div style={{ fontSize: 11, color: '#64748b' }}>推演后供需差额</div>
-                      <div className="tnum" style={{ fontSize: 15, fontWeight: 700, color: sbGap < 0 ? 'var(--risk)' : 'var(--ok)', marginTop: 2 }}>
+                      <div style={{ fontSize: 11, color: '#64748b' }}>试算后缺口</div>
+                      <div className="tnum" style={{ fontSize: 15, fontWeight: 700, color: sbGap < 0 ? 'var(--risk)' : 'var(--ok)', marginTop: 2, whiteSpace: 'nowrap' }}>
                         {sbGap >= 0 ? `+${fmtNum(sbGap)}` : fmtNum(sbGap)} 件
                       </div>
                     </div>
                     <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '8px 10px' }}>
-                      <div style={{ fontSize: 11, color: '#64748b' }}>预计额外成本</div>
+                      <div style={{ fontSize: 11, color: '#64748b' }}>预计多花成本</div>
                       <div className="tnum" style={{ fontSize: 15, fontWeight: 700, color: '#0f172a', marginTop: 2 }}>
                         ¥{sbTotalCostWan.toFixed(1)} 万
                       </div>
@@ -693,7 +730,7 @@ export default function SopPage() {
                         style={{
                           width: `${Math.min(100, sbCovPct)}%`,
                           height: '100%',
-                          background: sbCovPct >= 100 ? '#10b981' : '#6d28d9',
+                          background: sbCovPct >= 100 ? '#10b981' : '#2563eb',
                           transition: 'width 0.12s ease',
                         }}
                       />
@@ -701,9 +738,15 @@ export default function SopPage() {
                   </div>
                 </div>
               </div>
+              )}
 
               <div className="kpi-grid-4" style={{ marginBottom: 0 }}>
-                {data.scenarios.map((s) => (
+                {data.scenarios.map((s) => {
+                  const cleanTitle = s.scenario_name.replace(/^S\d+\s*/i, '');
+                  const cleanDesc = cleanLineText(s.description);
+                  const cleanConclusion = cleanLineText(s.conclusion);
+                  const roundedGap = Math.round(s.gap_qty);
+                  return (
                   <div
                     key={s.scenario_name}
                     className="card"
@@ -713,30 +756,31 @@ export default function SopPage() {
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                      <strong style={{ color: 'var(--ink)' }}>{s.scenario_name}</strong>
+                      <strong style={{ color: 'var(--ink)' }}>{cleanTitle}</strong>
                       {s.is_recommended && <span className="pill pill-brand">推荐</span>}
                     </div>
-                    <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 10 }}>{s.description}</div>
+                    <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 10 }}>{cleanDesc}</div>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 5, fontSize: 12, marginBottom: 10 }}>
-                      <span style={{ color: 'var(--muted)' }}>缺口</span>
-                      <strong className="tnum" style={{ color: s.gap_qty < 0 ? 'var(--risk)' : 'var(--ok)' }}>
-                        {s.gap_qty >= 0 ? `+${fmtNum(s.gap_qty, 1)}` : fmtNum(s.gap_qty, 1)} 件
+                      <span style={{ color: 'var(--muted)' }}>产销缺口</span>
+                      <strong className="tnum" style={{ color: roundedGap < 0 ? 'var(--risk)' : 'var(--ok)' }}>
+                        {roundedGap >= 0 ? `+${fmtNum(roundedGap, 0)}` : fmtNum(roundedGap, 0)} 件
                       </strong>
-                      <span style={{ color: 'var(--muted)' }}>成本增量</span>
+                      <span style={{ color: 'var(--muted)' }}>预计多花成本</span>
                       <strong className="tnum">¥{s.extra_cost_wan} 万</strong>
-                      <span style={{ color: 'var(--muted)' }}>预计 OTD</span>
+                      <span style={{ color: 'var(--muted)' }}>预计准时率</span>
                       <strong className="tnum">{s.est_otd_pct}%</strong>
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 10 }}>{s.conclusion}</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 10 }}>{cleanConclusion}</div>
                     <button
                       className={`btn btn-sm ${s.is_selected ? 'btn-primary' : ''}`}
                       style={{ width: '100%', justifyContent: 'center' }}
                       onClick={() => void selectScenario(s.scenario_name)}
                     >
-                      {s.is_selected ? '✓ 当前已选方案' : '设为推荐方案'}
+                      {s.is_selected ? '✓ 当前正在执行' : '采用这个方案'}
                     </button>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
@@ -752,9 +796,9 @@ export default function SopPage() {
                 {data.advices.map((a) => (
                   <div key={a.advice_id} className="list-item">
                     <div>
-                      <div style={{ fontWeight: 700, color: 'var(--ink)' }}>{a.title}</div>
+                      <div style={{ fontWeight: 700, color: 'var(--ink)' }}>{cleanLineText(a.title)}</div>
                       <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                        {a.detail} · 收益：<strong>{a.gain_text}</strong> · 成本：{a.cost_text}
+                        {cleanLineText(a.detail)} · 收益：<strong>{a.gain_text}</strong> · 成本：{a.cost_text}
                       </div>
                     </div>
                     {a.status === '已采纳' ? (
@@ -775,9 +819,12 @@ export default function SopPage() {
           <div className="card col-12">
             <div className="card-head">
               <div>
-                <h3 className="card-title">S&amp;OP 净需求 → MPS 建议生产工单 → APS 排产闭环</h3>
+                <h3 className="card-title">
+                  产销缺口转生产计划
+                  <InfoTip text="净补产量 = 未来周预测 + 安全库存 − 现有库存 − 在途库存 − 已有工单（按 50 件标准批量向上取整），下发后直接进入智能排产。" />
+                </h3>
                 <div className="card-sub">
-                  白盒净需求公式：建议补产 = 向上取整50(max(0, 未来周预测 + 安全库存 − 成品在库 − 在途 − 已有本周工单))
+                  根据未来需求、现有库存与在制工单自动算出需要补产的工单，一键下发到智能排产
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -790,10 +837,10 @@ export default function SopPage() {
                   disabled={committingMps || !selectedMpsSkus.length}
                   onClick={() => void commitMpsOrders()}
                 >
-                  {committingMps ? '下发重排中...' : `确认下发所选 ${selectedMpsSkus.length} 张工单至 APS`}
+                  {committingMps ? '下发重排中...' : `确认下发所选 ${selectedMpsSkus.length} 张工单去排产`}
                 </button>
                 <button className="btn btn-soft" onClick={() => navigate('/aps')}>
-                  前往 APS 甘特图 →
+                  前往智能排产 →
                 </button>
               </div>
             </div>
@@ -817,11 +864,11 @@ export default function SopPage() {
                     <div className="kpi-meta">建议交期：{mps.due_date}</div>
                   </div>
                   <div className="kpi-card">
-                    <div className="kpi-label"><span>BOM 齐套预检</span></div>
+                    <div className="kpi-label"><span>物料齐套预检</span></div>
                     <div className="kpi-value">
                       {mps.kitting_ready_count} 可排 / <span style={{ color: 'var(--risk)' }}>{mps.shortage_count} 缺料</span>
                     </div>
-                    <div className="kpi-meta">缺料工单入 APS 后受 KB-010 保护</div>
+                    <div className="kpi-meta">缺料工单进入排产后将自动安全拦截保护</div>
                   </div>
                 </div>
 
@@ -835,7 +882,7 @@ export default function SopPage() {
                       <thead>
                         <tr>
                           <th>选择</th>
-                          <th>SKU</th>
+                          <th>商品</th>
                           <th>产线</th>
                           <th className="num">周预测</th>
                           <th className="num">在库+在途</th>
@@ -844,7 +891,7 @@ export default function SopPage() {
                           <th className="num">净缺口</th>
                           <th className="num">建议工单量</th>
                           <th className="num">工时(h)</th>
-                          <th>BOM 齐套</th>
+                          <th>物料齐套</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -860,7 +907,7 @@ export default function SopPage() {
                             <td style={{ fontWeight: 700 }} title={`商品编号：${it.sku_id}`}>
                               {it.sku_name}
                             </td>
-                            <td>{it.line_code}</td>
+                            <td title={`产线编码：${it.line_code}`}>{stripLinePrefix(it.line_name || it.line_code)}</td>
                             <td className="num">{fmtNum(it.forecast_qty)}</td>
                             <td className="num">{fmtNum(it.on_hand + it.in_transit)}</td>
                             <td className="num">{fmtNum(it.safety_stock)}</td>
@@ -896,15 +943,35 @@ export default function SopPage() {
         </div>
       ) : (
         <div className="grid-12">
-          {/* 物控/采购员第一眼必看：红标紧急采购催料单置顶！ */}
+          <div className="card col-12" style={{ padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                className="text-input"
+                style={{ width: 220, padding: '5px 10px', fontSize: 12.5 }}
+                placeholder="搜物料、商品或供应商…"
+                value={matSearch}
+                onChange={(e) => setMatSearch(e.target.value)}
+              />
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer', color: 'var(--ink)' }}>
+                <input type="checkbox" checked={onlyRiskMat} onChange={(e) => setOnlyRiskMat(e.target.checked)} />
+                只看缺料 / 临期风险
+              </label>
+            </div>
+            <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+              催料单 {filteredProcItems.length} 项 · 原料台账 {filteredMatItems.length} 种
+            </span>
+          </div>
+
+          {/* 红标紧急采购催料单置顶 */}
           <div className="card col-12" style={{ borderColor: '#fecaca', background: '#fffafa' }}>
             <div className="card-head">
               <div>
                 <h3 className="card-title">
-                  采购紧急请购与催料单（{proc?.total_requisitions ?? 0} 项 · 紧急催料 {proc?.urgent_count ?? 0} 项）
+                  采购紧急请购与催料单（{filteredProcItems.length} 项 · 紧急催料 {proc?.urgent_count ?? 0} 项）
                 </h3>
                 <div className="card-sub">
-                  按多级 BOM 净缺口 + 安全库存 + 供应商交期与最小起订量 (MOQ) 自动倒推最晚下单日，红标项须今日立刻联系供应商
+                  按物料净缺口、安全库存、供应商交货周期与最低起订量自动倒推最晚下单日，红标项建议今日立即联系供应商
                 </div>
               </div>
               <a
@@ -919,27 +986,25 @@ export default function SopPage() {
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th>单号</th>
                     <th>紧急程度</th>
-                    <th>物料</th>
+                    <th>物料名称</th>
                     <th>供应商</th>
                     <th className="num">净缺口</th>
-                    <th className="num">起订量 MOQ</th>
+                    <th className="num">最低起订量</th>
                     <th className="num">建议采购量</th>
                     <th>最晚下单日</th>
                     <th>采购建议</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(proc?.items || []).map((p) => (
-                    <tr key={p.req_id}>
-                      <td className="tnum" style={{ fontWeight: 700 }}>{p.req_id}</td>
+                  {filteredProcItems.map((p) => (
+                    <tr key={p.req_id} title={`单号：${p.req_id} · 物料编码：${p.material_id}`}>
                       <td>
                         <span className={`pill ${p.urgency === '紧急催料' ? 'pill-risk' : p.urgency === '本周必下' ? 'pill-warn' : 'pill-brand'}`}>
                           {p.urgency}
                         </span>
                       </td>
-                      <td style={{ fontWeight: 600 }}>{p.material_id} · {p.material_name}</td>
+                      <td style={{ fontWeight: 600 }}>{p.material_name}</td>
                       <td>{p.supplier} ({p.lead_time_days}天)</td>
                       <td className="num">{fmtNum(p.net_shortage, 1)} {p.unit}</td>
                       <td className="num">{fmtNum(p.moq)}</td>
@@ -959,15 +1024,17 @@ export default function SopPage() {
 
           <div className="card col-12">
             <div className="card-head">
-              <h3 className="card-title">计划周工单齐套判定（按交期顺序分配）</h3>
-              <span className="card-sub">单物料最大缺口 &gt; 20% 判缺料（KB-010 拦截不排产）</span>
+              <h3 className="card-title">
+                本周工单齐套判定（按交期顺序分配）
+                <InfoTip text="单种原料/包材最大缺口超过 20% 时判为缺料，系统将自动拦截不进排产，避免产线停工待料。" />
+              </h3>
+              <span className="card-sub">缺料工单将自动拦在待排区，待采购到料后解锁</span>
             </div>
             <div className="tbl-wrap" style={{ maxHeight: 300, overflowY: 'auto' }}>
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th>工单</th>
-                    <th>SKU</th>
+                    <th>商品</th>
                     <th>产线</th>
                     <th>交期</th>
                     <th className="num">计划量</th>
@@ -976,11 +1043,13 @@ export default function SopPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(mat?.work_order_kitting || []).map((w) => (
-                    <tr key={w.mo_id}>
-                      <td style={{ fontWeight: 700, color: 'var(--brand)' }}>{w.mo_id}</td>
-                      <td>{w.sku_name}</td>
-                      <td>{w.line_code}</td>
+                  {(mat?.work_order_kitting || []).map((w) => {
+                    const matchedLine = data.rccp_focus.find((r) => r.line_code === w.line_code);
+                    const lineLabel = stripLinePrefix(matchedLine?.line_name, w.line_code);
+                    return (
+                    <tr key={w.mo_id} title={`工单号：${w.mo_id}`}>
+                      <td style={{ fontWeight: 700, color: 'var(--ink)' }}>{w.sku_name}</td>
+                      <td>{lineLabel}</td>
                       <td>{w.due_date}</td>
                       <td className="num">{fmtNum(w.plan_qty)}</td>
                       <td>
@@ -990,7 +1059,8 @@ export default function SopPage() {
                       </td>
                       <td style={{ fontSize: 11.5, color: 'var(--muted)' }}>{w.shortage_detail}</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -999,9 +1069,9 @@ export default function SopPage() {
           <div className="card col-12">
             <div className="card-head">
               <div>
-                <h3 className="card-title">成品库存覆盖与 FEFO 保质期预警（{mat?.finished_goods.length ?? 0} SKU）</h3>
+                <h3 className="card-title">成品库存周转与保质期预警（{mat?.finished_goods.length ?? 0} 款商品）</h3>
                 <div className="card-sub">
-                  周转覆盖天数超过保质期 60% 自动标记为「临期风险」，MPS 投产批量自动按保质期 50% 封顶防呆
+                  库存可售天数超过保质期 60% 自动标记为「临期风险」，补产批量自动按保质期上限防呆
                 </div>
               </div>
               {(mat?.fefo_warning_count || 0) > 0 && (
@@ -1012,18 +1082,18 @@ export default function SopPage() {
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th>SKU</th>
+                    <th>商品</th>
                     <th className="num">现有库存</th>
                     <th className="num">周均需求</th>
-                    <th className="num">覆盖天数</th>
+                    <th className="num">可售天数</th>
                     <th className="num">保质期(天)</th>
                     <th className="num">效期占用%</th>
-                    <th>FEFO 效期判定</th>
+                    <th>保质期状态</th>
                     <th>库存状态</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(mat?.finished_goods || []).map((fg) => (
+                  {filteredFgItems.map((fg) => (
                     <tr key={fg.sku_id}>
                       <td style={{ fontWeight: 600 }}>{fg.sku_name}</td>
                       <td className="num">{fmtNum(fg.on_hand)}</td>
@@ -1053,30 +1123,28 @@ export default function SopPage() {
           <div className="card col-12">
             <div className="card-head">
               <h3 className="card-title">全量原料/包材库存台账（{mat?.materials.length ?? 0} 种物料）</h3>
-              <span className="card-sub">多级 BOM 递归展开需求 vs 现有与在途余量</span>
+              <span className="card-sub">按产品配方自动展开需求，对比现有与在途余量</span>
             </div>
             <div className="tbl-wrap" style={{ maxHeight: 320, overflowY: 'auto' }}>
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th>物料</th>
-                    <th>名称</th>
+                    <th>物料名称</th>
                     <th>供应商</th>
                     <th className="num">现有库存</th>
                     <th className="num">在途</th>
                     <th>到货日</th>
-                    <th className="num">计划周需求</th>
-                    <th className="num">计划周缺口</th>
-                    <th className="num">1月毛需求</th>
-                    <th className="num">1月净缺口</th>
+                    <th className="num">本周需求</th>
+                    <th className="num">本周缺口</th>
+                    <th className="num">峰值月需求</th>
+                    <th className="num">峰值月缺口</th>
                     <th>状态</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(mat?.materials || []).map((m) => (
-                    <tr key={m.material_id}>
-                      <td style={{ fontWeight: 700, color: 'var(--brand)' }}>{m.material_id}</td>
-                      <td>{m.material_name}</td>
+                  {filteredMatItems.map((m) => (
+                    <tr key={m.material_id} title={`物料编号：${m.material_id}`}>
+                      <td style={{ fontWeight: 700, color: 'var(--ink)' }}>{m.material_name}</td>
                       <td>{m.supplier}</td>
                       <td className="num">{fmtNum(m.on_hand)} {m.unit}</td>
                       <td className="num">{fmtNum(m.in_transit)}</td>

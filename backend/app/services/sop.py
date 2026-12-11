@@ -483,12 +483,14 @@ def get_materials_and_kitting(
             "eta_date": str(r["eta_date"] or ""),
             "lead_time_days": int(r["lead_time_days"] or 7),
             "supplier": str(r["supplier"]),
+            "min_shelf_life_days": int(r["min_shelf_life_days"] or 90),
             "rem_on_hand": max(0.0, oh - ss),
             "safety_buffer": min(oh, ss),
             "rem_in_transit": float(r["in_transit"] or 0.0),
             "plan_week_demand": 0.0,
             "allocated_shortage": 0.0,
             "safety_stock_touched": False,
+            "affected_mos": set(),
         }
 
     prio_rank = {"急": 0, "高": 1, "中": 2, "低": 3}
@@ -526,9 +528,11 @@ def get_materials_and_kitting(
                         "material_name": str(leaf["material_name"]),
                         "unit": str(leaf["unit"]),
                         "plan_week_demand": 0.0,
+                        "affected_mos": set(),
                     },
                 )
                 ml["plan_week_demand"] += req
+                ml["affected_mos"].add(str(wo["mo_id"]))
                 continue
             st["plan_week_demand"] += req
             # 先扣扣除安全库存底线后的可用现货
@@ -542,6 +546,7 @@ def get_materials_and_kitting(
                 rem -= take_tr
             if rem > 1e-6:
                 st["allocated_shortage"] += rem
+                st["affected_mos"].add(str(wo["mo_id"]))
                 if st["safety_buffer"] > 0:
                     st["safety_stock_touched"] = True
                 ratio = rem / max(req, 1e-6)
@@ -591,6 +596,7 @@ def get_materials_and_kitting(
             "unit": st["unit"],
             "supplier": st["supplier"],
             "lead_time_days": st["lead_time_days"],
+            "min_shelf_life_days": st["min_shelf_life_days"],
             "on_hand": st["on_hand"],
             "safety_stock": st["safety_stock"],
             "usable_on_hand": round(max(0.0, st["on_hand"] - st["safety_stock"]), 1),
@@ -599,6 +605,7 @@ def get_materials_and_kitting(
             "focus_month": peak_month,
             "plan_week_demand": pw_dem,
             "plan_week_gap": pw_gap,
+            "affected_mo": sorted(st["affected_mos"]),
             "jan_demand": jan_dem,
             "jan_gap": jan_gap,
             "status": status,

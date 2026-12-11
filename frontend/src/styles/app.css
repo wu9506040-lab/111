@@ -520,6 +520,15 @@ body {
   background: #f8fbff;
 }
 
+/* 库存与齐套：六列单表在窄屏下允许换行，避免横向滚动把状态/建议挤出可视区 */
+.tbl.inventory-tbl th,
+.tbl.inventory-tbl td {
+  white-space: normal;
+  word-break: break-word;
+  padding: 8px 7px;
+  vertical-align: top;
+}
+
 .tbl .num {
   text-align: right;
   font-variant-numeric: tabular-nums;

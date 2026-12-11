@@ -72,6 +72,7 @@ export default function DemandPage() {
   const [adjustMode, setAdjustMode] = useState<'pct' | 'qty'>('pct');
   const [adjustValue, setAdjustValue] = useState('20');
   const [simRunning, setSimRunning] = useState(false);
+  const [syncingBatch, setSyncingBatch] = useState(false);
 
   const horizonWeeks = granularity === 'week' ? 12 : 27;
   const activeVersion = meta?.enterprise.active_version || '';
@@ -81,6 +82,17 @@ export default function DemandPage() {
   const simDemand = simActive && simState.affected.demand;
   const diff = simState.result?.diff;
   const simRatio = simDemand && diff && diff.old_forecast_sum > 0 ? diff.new_forecast_sum / diff.old_forecast_sum : 1;
+
+  /** 单品模拟只缩放命中的 SKU；全公司模拟才允许所有 SKU 共用比例。 */
+  function skuSimRatio(skuId: string): number {
+    const draft = simState.result?.demand_draft;
+    if (!simDemand || !draft) return 1;
+    if (draft.scope === 'sku') {
+      return draft.sku_id === skuId ? 1 + Number(draft.pct || 0) / 100 : 1;
+    }
+    if (draft.scope === 'company') return simRatio;
+    return 1;
+  }
 
   useEffect(() => {
     let alive = true;
@@ -130,13 +142,16 @@ export default function DemandPage() {
   const chartPoints = useMemo(() => buildBalancedTimeSeries(rawPoints, granularity, horizonWeeks), [rawPoints, granularity, horizonWeeks]);
 
   const chartData = useMemo(() => {
-    const pts = chartPoints.map((p) => ({ ...p, simForecast: simDemand && p.forecast != null ? Math.round(p.forecast * simRatio) : null }));
+    const ratio = selectedSku ? skuSimRatio(selectedSku) : 1;
+    const simOn = simDemand && ratio !== 1;
+    const pts = chartPoints.map((p) => ({ ...p, simForecast: simOn && p.forecast != null ? Math.round(p.forecast * ratio) : null }));
     const firstFc = pts.findIndex((p) => p.phase === 'forecast');
-    if (simDemand && firstFc > 0 && pts[firstFc - 1].actual != null) {
-      pts[firstFc - 1].simForecast = Math.round(Number(pts[firstFc - 1].actual) * simRatio);
+    if (simOn && firstFc > 0 && pts[firstFc - 1].actual != null) {
+      pts[firstFc - 1].simForecast = Math.round(Number(pts[firstFc - 1].actual) * ratio);
     }
     return pts;
-  }, [chartPoints, simDemand, simRatio]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chartPoints, simDemand, simRatio, selectedSku, simState.result?.demand_draft]);
 
   const forecastPoints = chartData.filter((p) => p.phase === 'forecast');
 
@@ -186,13 +201,52 @@ export default function DemandPage() {
     pushToast('info', `已手调 ${changed} 个 SKU，12 周合计 ${fmtSignedQty(delta)}；请通过顶部模拟条统一发布生效`);
   }
 
+  async function syncBatchEdits() {
+    if (!overview || syncingBatch || batchDelta.changed === 0) return;
+    const edits = overview.skus
+      .map((s) => ({ row: s, value: simEdits[s.sku_id] }))
+      .filter((x): x is { row: DemandSkuRow; value: number } => x.value != null && x.value !== x.row.current_12w);
+    if (!edits.length) return;
+    let text = '';
+    if (edits.length === 1) {
+      const { row, value } = edits[0];
+      if (!row.current_12w) { pushToast('warn', '该 SKU 无有效预测基数，无法换算手调幅度'); return; }
+      const pct = Math.round(((value - row.current_12w) / row.current_12w) * 1000) / 10;
+      if (Math.abs(pct) < 0.05) { pushToast('info', '手调幅度不足 0.1%，无需同步模拟条'); return; }
+      text = `${row.sku_name} 未来 12 周需求${pct >= 0 ? '上调' : '下调'}${Math.abs(pct)}%`;
+    } else {
+      const companyTotal = overview.kpis.forecast_12w_total;
+      if (!companyTotal) { pushToast('warn', '公司预测总量为空，无法折算多 SKU 加权幅度'); return; }
+      const pct = Math.round((batchDelta.delta / companyTotal) * 1000) / 10;
+      if (Math.abs(pct) < 0.05) { pushToast('info', '多个 SKU 手调相互抵消，净变动不足 0.1%，无需同步'); return; }
+      text = `全公司 未来 12 周需求${pct >= 0 ? '上调' : '下调'}${Math.abs(pct)}%`;
+    }
+    setSyncingBatch(true);
+    try {
+      const res = await runGlobalSimEvent(text);
+      if (res) {
+        openGlobalSim();
+        pushToast('ok', `已将 ${edits.length} 个 SKU 的手调同步到模拟条：${text}`);
+      }
+    } finally {
+      setSyncingBatch(false);
+    }
+  }
+
   async function handleSkuSim() {
     if (!selectedRow || simRunning) return;
     const v = Number(adjustValue);
     if (!v || Number.isNaN(v)) { pushToast('warn', '请先填写有效的调整幅度或目标量'); return; }
-    const text = adjustMode === 'pct'
-      ? `${selectedRow.sku_name} 未来 12 周需求${v >= 0 ? '上调' : '下调'}${Math.abs(v)}%`
-      : `${selectedRow.sku_name} 未来 12 周需求调整为 ${v} 件`;
+    let text = '';
+    if (adjustMode === 'pct') {
+      text = `${selectedRow.sku_name} 未来 12 周需求${v >= 0 ? '上调' : '下调'}${Math.abs(v)}%`;
+    } else {
+      const base = selectedRow.current_12w;
+      if (!base || base <= 0) { pushToast('warn', '当前 SKU 无有效预测基数，请改用幅度调整'); return; }
+      const pct = Math.round(((v - base) / base) * 1000) / 10;
+      if (Math.abs(pct) < 0.05) { pushToast('info', '目标量与当前 12 周预测一致，无需推演'); return; }
+      text = `${selectedRow.sku_name} 未来 12 周需求${pct >= 0 ? '上调' : '下调'}${Math.abs(pct)}%`;
+    }
     setSimRunning(true);
     try {
       const res = await runGlobalSimEvent(text);
@@ -211,6 +265,7 @@ export default function DemandPage() {
   const simNew = diff?.new_forecast_sum ?? k.forecast_12w_total;
   const accuracy = Math.round((100 - (k.adjusted_wape ?? k.baseline_wape)) * 10) / 10;
   const unit = detail?.sku.unit || selectedRow?.unit || '件';
+  const selectedSimActive = Boolean(simDemand && selectedSku && skuSimRatio(selectedSku) !== 1);
 
   const kpiCards: { label: string; value: ReactNode; meta: ReactNode; badge?: boolean }[] = [
     {
@@ -358,7 +413,7 @@ export default function DemandPage() {
                   { label: '历史实绩', color: '#475569', kind: 'line' },
                   { label: '算法基线', color: '#2563eb', kind: 'dashed' },
                   { label: '生效预测', color: '#7c3aed', kind: 'line' },
-                  ...(simDemand ? [{ label: '模拟预测', color: '#f59e0b', kind: 'line' as const }] : []),
+                  ...(selectedSimActive ? [{ label: '模拟预测', color: '#f59e0b', kind: 'line' as const }] : []),
                   { label: '备货区间', color: '#ddd6fe', kind: 'band' },
                 ]}
               />
@@ -389,7 +444,7 @@ export default function DemandPage() {
                           ? [
                               { label: '生效预测', value: `${fmtNum(pt.forecast || 0, 0)} ${unit}`, color: '#7c3aed', bold: true },
                               ...(pt.baseline != null ? [{ label: '算法基线', value: `${fmtNum(pt.baseline, 0)} ${unit}`, color: '#2563eb' }] : []),
-                              ...(simDemand && pt.simForecast != null ? [{ label: '模拟预测', value: `${fmtNum(pt.simForecast, 0)} ${unit}`, color: '#f59e0b' }] : []),
+                              ...(selectedSimActive && pt.simForecast != null ? [{ label: '模拟预测', value: `${fmtNum(pt.simForecast, 0)} ${unit}`, color: '#f59e0b' }] : []),
                               ...(pt.ciLower != null && pt.ciUpper != null
                                 ? [{ label: '备货区间', value: `${fmtNum(pt.ciLower, 0)} ~ ${fmtNum(pt.ciUpper, 0)} ${unit}`, color: '#a78bfa' }]
                                 : []),
@@ -420,7 +475,7 @@ export default function DemandPage() {
                     <Line isAnimationActive={false} type="monotone" dataKey="baselineLine" name="算法基线" stroke="#2563eb" strokeWidth={1.6} strokeDasharray="5 4" dot={false} />
                     <Line isAnimationActive={false} type="monotone" dataKey="forecastLine" name="生效预测" stroke="#7c3aed" strokeWidth={2.4}
                       dot={granularity === 'month' ? { r: 3, fill: '#7c3aed' } : false} activeDot={{ r: 4.5, fill: '#6d28d9', stroke: '#fff', strokeWidth: 1.5 }} />
-                    {simDemand && (
+                    {selectedSimActive && (
                       <Line isAnimationActive={false} type="monotone" dataKey="simForecast" name="模拟预测" stroke="#f59e0b" strokeWidth={2} strokeDasharray="2 3" dot={false} />
                     )}
                   </ComposedChart>
@@ -446,7 +501,7 @@ export default function DemandPage() {
                   <>
                     <span style={{ fontSize: 12, color: '#92400e' }}>
                       模拟态：全公司 12 周总量 {fmtNum(simOld, 0)} → <strong>{fmtNum(simNew, 0)}</strong>
-                      {simDemand ? '（已影响需求侧）' : '（当前模拟未改需求侧）'}
+                      {simDemand ? (selectedSimActive ? '（已影响当前 SKU）' : '（本轮单品调整不影响当前 SKU）') : '（当前模拟未改需求侧）'}
                     </span>
                     <div style={rowStyle}>
                       <div className="seg-group">
@@ -478,7 +533,9 @@ export default function DemandPage() {
               {simActive && batchDelta.changed > 0 && (
                 <>
                   <span className="pill pill-warn">已手调 {batchDelta.changed} 个 SKU · {fmtSignedQty(batchDelta.delta)}</span>
-                  <button className="btn btn-sm btn-soft" onClick={openGlobalSim}>去模拟条发布</button>
+                  <button className="btn btn-sm btn-soft" disabled={syncingBatch} onClick={() => void syncBatchEdits()}>
+                    {syncingBatch ? '同步中…' : '同步手调到模拟条'}
+                  </button>
                 </>
               )}
               <input className="text-input" style={{ width: 150, padding: '4px 8px' }} placeholder="搜索商品..." value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -545,7 +602,8 @@ export default function DemandPage() {
         width={480}
       >
         {ledgerSku && (() => {
-          const simDelta = simDemand ? Math.round(ledgerSku.current_12w * (simRatio - 1) * 10) / 10 : 0;
+          const ledgerRatio = skuSimRatio(ledgerSku.sku_id);
+          const simDelta = simDemand && ledgerRatio !== 1 ? Math.round(ledgerSku.current_12w * (ledgerRatio - 1) * 10) / 10 : 0;
           const lines = [
             { label: '历史统计基线', value: ledgerSku.baseline_12w, note: '近 12 周实绩外推' },
             { label: '季节与因子贡献', value: ledgerSku.factor_12w, note: '节假日 / 促销日历 / 渠道权重' },

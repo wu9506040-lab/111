@@ -98,6 +98,9 @@ def _resolve_date(conn: sqlite3.Connection, text: str) -> str:
 
     t = text or ""
     base_d = _base_date()
+    m = re.search(r"(\d{1,3})\s*(?:天|日)后", t)
+    if m:
+        return (base_d + timedelta(days=int(m.group(1)))).isoformat()
     if "后天" in t:
         return (base_d + timedelta(days=2)).isoformat()
     if "明天" in t or "明日" in t:
@@ -360,6 +363,10 @@ def _simulate_market(
     sku_id = _resolve_sku(conn, text)
     pct_m = re.search(r"([+\-]?\d+(?:\.\d+)?)\s*%", text or "")
     pct = float(pct_m.group(1)) if pct_m else 0.0
+    # “下调 20%”这种不带负号的写法，必须按语义取负，不能把降需求推成涨需求
+    down = any(w in (text or "") for w in ("下调", "减少", "砍单", "下滑", "降低"))
+    if down and pct > 0:
+        pct = -pct
     if not pct:
         up = any(w in text for w in ("上调", "增加", "加了", "追加", "增长", "大促", "旺季"))
         pct = 15.0 if up else -15.0

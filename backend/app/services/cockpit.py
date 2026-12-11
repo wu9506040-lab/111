@@ -77,6 +77,32 @@ def _compute_cockpit_overview(
     cap_by_wk = {str(r["week_start"]): round(float(r["cap"] or 0.0), 1) for r in cap_rows}
     avg_wk_cap = round(sum(cap_by_wk.values()) / len(cap_by_wk), 1) if cap_by_wk else 0.0
 
+    # 12 周固定口径：与 simulator._forecast_total 严格 1:1（生效版本逐周 current_qty 汇总，不受趋势图跨度影响）
+    base_by_wk: dict[str, float] = defaultdict(float)
+    cat_mix: dict[str, float] = defaultdict(float)
+    for r in weekly_fc_base:
+        base_by_wk[str(r["week_start"])] += float(r["current_qty"] or 0.0)
+        cat_mix[str(r["category"] or "其他")] += float(r["current_qty"] or 0.0)
+    forecast_12w_total = round(sum(base_by_wk.values()), 1)
+    fc12_cap = sum(cap_by_wk.get(w, 0.0) for w in base_by_wk)
+    forecast_load_pct = round((forecast_12w_total / fc12_cap) * 100.0, 1) if fc12_cap > 0 else 0.0
+    wk_loads = [
+        (w, base_by_wk[w] / cap_by_wk[w] * 100.0)
+        for w in base_by_wk
+        if cap_by_wk.get(w, 0.0) > 0
+    ]
+    peak_pair = max(wk_loads, key=lambda p: p[1]) if wk_loads else ("", 0.0)
+    forecast_load_peak_pct = round(peak_pair[1], 1)
+    forecast_load_peak_week = str(peak_pair[0])
+    category_mix = [
+        {
+            "category": cat,
+            "qty": round(qty, 1),
+            "share_pct": round((qty / forecast_12w_total) * 100.0, 1) if forecast_12w_total > 0 else 0.0,
+        }
+        for cat, qty in sorted(cat_mix.items(), key=lambda kv: kv[1], reverse=True)
+    ]
+
     trend: list[dict[str, Any]] = []
     for r in hist_rows:
         ws = str(r["week_start"])
@@ -156,14 +182,23 @@ def _compute_cockpit_overview(
     shortage_mats = sum(1 for m in mat_ov["materials"] if m["status"] == "缺料")
 
     kpis = {
+        # 12 周主口径：与排产页/模拟经营条完全一致，顶部卡 1 只用这一个数
+        "forecast_12w_total": forecast_12w_total,
+        "forecast_12w_weeks": len(base_by_wk),
         "backtest_accuracy_pct": round(100.0 - wape, 1),
         "backtest_wape_pct": wape,
         "fva_pt": demand_ov["kpis"]["fva"],
         "plan_achieve_pct": exec_ov["kpis"]["plan_achieve_pct"],
         "aps_otd_pct": active_aps["otd_pct"],
         "aps_load_pct": active_aps["load_pct"],
+        "week_load_pct": active_aps["load_pct"],
+        "forecast_load_pct": forecast_load_pct,
+        "forecast_load_peak_pct": forecast_load_peak_pct,
+        "forecast_load_peak_week": forecast_load_peak_week,
         "aps_scheduled_hours": active_aps["scheduled_hours"],
         "aps_available_hours": active_aps["available_hours"],
+        "aps_version": str(active_aps.get("plan_id") or ""),
+        "aps_late_jobs": int(active_aps.get("late_jobs") or 0),
         "inventory_coverage_days": avg_cov_days,
         "low_inventory_skus": low_inv_skus,
         "shortage_materials": shortage_mats,
@@ -201,19 +236,19 @@ def _compute_cockpit_overview(
         },
         {
             "title": f"待人工拍板异常 {pending_reviews} 项（含销售事件 {demand_ov['kpis']['pending_events']} 条待确认）",
-            "detail": "未确认事件不计入生效预测，可在计划指挥台集中审阅",
+            "detail": "未确认事件不计入生效预测，需在需求预测页集中审阅确认",
             "level": "高" if pending_reviews >= 3 else ("中" if pending_reviews > 0 else "低"),
-            "route": "/ops",
+            "route": "/demand",
         },
         {
             "title": f"近期报工损失工时 {exec_ov['kpis']['lost_hours_total']}h，计划达成率 {exec_ov['kpis']['plan_achieve_pct']}%",
             "detail": (
-                f"主要损失来自「{top_cause['category']}」（{top_cause['lost_hours']}h），支持一键回流校准"
+                f"主要损失来自「{top_cause['category']}」（{top_cause['lost_hours']}h），已回流校准排产参数"
                 if top_cause
                 else "当前产线执行偏差在可控范围内"
             ),
             "level": "中" if exec_ov["kpis"]["plan_achieve_pct"] < 96 else "低",
-            "route": "/execution",
+            "route": "/aps",
         },
         {
             "title": f"{low_inv_skus} 款成品库存不足 1 周，{shortage_mats} 种原料存在缺料风险",
@@ -242,8 +277,8 @@ def _compute_cockpit_overview(
     if pending_reviews > 0:
         today_actions.append({
             "title": f"处理 {pending_reviews} 条异常消息，确认后自动联动预测并沉淀规则",
-            "action_label": "查看异常消息",
-            "route": "/ops",
+            "action_label": "去确认异常",
+            "route": "/demand",
         })
     if pending_urgent:
         today_actions.append({
@@ -253,17 +288,38 @@ def _compute_cockpit_overview(
         })
     elif top_cause:
         today_actions.append({
-            "title": f"将「{top_cause['category']}」实测损失 {top_cause['lost_hours']}h 归因回流企业参数并重排",
-            "action_label": "查看执行反馈",
-            "route": "/execution",
+            "title": f"将「{top_cause['category']}」实测损失 {top_cause['lost_hours']}h 归因回流排产参数并重排",
+            "action_label": "查看排产影响",
+            "route": "/aps",
         })
+
+    # 产线负荷分布（本周），按负荷从高到低，供总览页右栏直接点进排产页
+    line_loads = sorted(
+        [
+            {
+                "line_code": ls["line_code"],
+                "line_name": ls["line_name"],
+                "factory_code": ls["factory_code"],
+                "load_pct": ls["load_pct"],
+                "scheduled_hours": ls["scheduled_hours"],
+                "available_hours": ls["available_hours"],
+                "shortage_count": int(ls.get("shortage_count") or 0),
+            }
+            for ls in (active_aps.get("line_summary") or [])
+        ],
+        key=lambda x: x["load_pct"],
+        reverse=True,
+    )
 
     return {
         "version": demand_ov["version"],
+        "aps_version": str(active_aps.get("plan_id") or ""),
         "mode": mode,
         "factory": fac,
         "kpis": kpis,
         "trend": trend,
+        "category_mix": category_mix,
+        "line_loads": line_loads,
         "factory_loads": factory_loads,
         "heatmap_weeks": [w[5:] for w in next4_wks],
         "heatmap": heatmap,

@@ -634,7 +634,15 @@ def publish(
     """按实际变动范围分别落库，并写入 operation_snapshots 归档（可回滚）。"""
     ts = now_cst()
     written: list[str] = []
-    version_name = (aps_version_name or demand_version_name or f"{datetime.now(CST).strftime('%Y%m%d')}-V1").strip()
+    demand_version = (demand_version_name or "").strip()
+    aps_version = (aps_version_name or "").strip()
+    if not demand_version and not aps_version:
+        aps_version = f"{datetime.now(CST).strftime('%Y%m%d')}-V1"
+    if publish_demand and demand_draft and not demand_version:
+        # 只发了需求却没带版本名：单独补一个，别去复用排产版本
+        demand_version = f"FC-{datetime.now(CST).strftime('%Y%m%d%H%M')}"
+    if publish_aps and aps_draft and not aps_version:
+        aps_version = demand_version or f"{datetime.now(CST).strftime('%Y%m%d')}-V1"
     module_type = "aps" if publish_aps else ("demand" if publish_demand else "aps")
 
     persisted: dict[str, Any] = {}
@@ -642,14 +650,12 @@ def publish(
     demand_persisted: dict[str, Any] = {}
 
     if publish_demand and demand_draft:
-        demand_version = (demand_version_name or version_name).strip()
         demand_persisted = _publish_demand(
             conn,
             draft=demand_draft,
             version_name=demand_version,
             actor=actor,
         )
-        version_name = demand_version
         written.append("需求预测版本")
 
     if publish_aps and aps_draft:
@@ -660,7 +666,7 @@ def publish(
             plan_data = {
                 **(aps_draft.get("plan_summary") or {}),
                 **{k: v for k, v in aps_draft.items() if k not in ("plan_summary", "items")},
-                "plan_id": version_name,
+                "plan_id": aps_version,
                 "strategy": "模拟经营发布",
                 "horizon_days": int(aps_draft.get("horizon_days") or 7),
                 "items": items,
@@ -680,7 +686,7 @@ def publish(
                 conn,
                 operator_config=_operator_config(conn),
                 factory="all",
-                plan_id=version_name,
+                plan_id=aps_version,
                 strategy="模拟经营发布·插单重排",
                 horizon_days=int(aps_draft.get("horizon_days") or 7),
             )
@@ -688,7 +694,7 @@ def publish(
             plan_data = {k: v for k, v in solved.items() if k != "items"}
             plan_data.update(
                 {
-                    "plan_id": version_name,
+                    "plan_id": aps_version,
                     "strategy": "模拟经营发布·插单重排",
                     "horizon_days": int(solved.get("horizon_days") or aps_draft.get("horizon_days") or 7),
                     "items": items,
@@ -702,7 +708,7 @@ def publish(
             persisted = aps.persist_active_aps_schedule(
                 conn,
                 plan_data=plan_data,
-                source_draft_id=version_name,
+                source_draft_id=aps_version,
                 actor=actor,
             )
             written.append("排产生效表")
@@ -736,10 +742,25 @@ def publish(
             )
         written.append("停机事件")
 
+    # 归档记录里需求版本与排产版本分开写，两者互不覆盖
+    versions_written = [
+        v
+        for v, on in (
+            (demand_version, bool(publish_demand and demand_draft)),
+            (aps_version, bool(publish_aps and aps_draft)),
+        )
+        if on and v
+    ]
+    record_ref = " + ".join(versions_written) or (demand_version or aps_version)
+    if len(versions_written) == 2:
+        module_type = "mixed"
+
     snapshot_id = f"SNAP-{datetime.now(CST).strftime('%Y%m%d%H%M%S')}"
     payload = {
         "publish_demand": publish_demand,
         "publish_aps": publish_aps,
+        "demand_version": demand_version if (publish_demand and demand_draft) else "",
+        "aps_version": aps_version if (publish_aps and aps_draft) else "",
         "demand_draft": demand_draft,
         "aps_draft": {k: v for k, v in (aps_draft or {}).items() if k != "items"},
         "maint_blocks": maint_blocks or [],
@@ -754,11 +775,11 @@ def publish(
             snapshot_id,
             "模拟经营",
             "发布生效",
-            version_name,
+            record_ref,
             json.dumps(payload, ensure_ascii=False),
             "可回滚",
             actor,
-            version_name,
+            record_ref,
             module_type,
             note,
             ts,
@@ -767,7 +788,9 @@ def publish(
 
     return {
         "snapshot_id": snapshot_id,
-        "version_name": version_name,
+        "version_name": record_ref,
+        "demand_version": demand_version if (publish_demand and demand_draft) else "",
+        "aps_version": aps_version if (publish_aps and aps_draft) else "",
         "module_type": module_type,
         "written": written or ["版本归档"],
         "persisted": persisted,

@@ -507,8 +507,17 @@ def demand_pipeline_run(
     body: PipelineRunReq,
     _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
 ) -> dict[str, Any]:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
     with db_session() as conn:
-        return ok(forecasting.run_demand_pipeline(conn, trigger_by=body.trigger_by, actor=body.actor))
+        result = forecasting.run_demand_pipeline(conn, trigger_by=body.trigger_by, actor=body.actor)
+        now_cst = datetime.now(ZoneInfo("Asia/Shanghai"))
+        stamp = now_cst.strftime("%Y-%m-%d %H:%M:%S")
+        ver = str(result.get("version") or "v1.0")
+        result["version_name"] = f"FC-{now_cst.strftime('%Y%m%d')}-{ver}-即时预测"
+        result["computed_at"] = stamp
+        return ok(result)
 
 
 @router.get("/demand/events")

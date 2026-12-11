@@ -371,6 +371,7 @@ CREATE TABLE IF NOT EXISTS material_inventory (
     jan_gross_demand  REAL NOT NULL DEFAULT 0.0,
     jan_net_gap       REAL NOT NULL DEFAULT 0.0,
     time_risk         TEXT NOT NULL DEFAULT '',
+    min_shelf_life_days INTEGER NOT NULL DEFAULT 90,
     notes             TEXT NOT NULL DEFAULT ''
 );
 
@@ -382,6 +383,7 @@ CREATE TABLE IF NOT EXISTS finished_goods_inventory (
     safety_stock   REAL NOT NULL DEFAULT 0.0,
     avg_wk_demand  REAL NOT NULL DEFAULT 0.0,
     coverage_weeks REAL NOT NULL DEFAULT 0.0,
+    min_shelf_life_days INTEGER NOT NULL DEFAULT 90,
     status         TEXT NOT NULL DEFAULT '充足',
     notes          TEXT NOT NULL DEFAULT ''
 );
@@ -1059,6 +1061,9 @@ CREATE TABLE IF NOT EXISTS operation_snapshots (
     payload_json   TEXT NOT NULL DEFAULT '{}',
     status         TEXT NOT NULL DEFAULT '可回滚',
     actor          TEXT NOT NULL DEFAULT '系统',
+    version_name   TEXT NOT NULL DEFAULT '',
+    module_type    TEXT NOT NULL DEFAULT 'aps',
+    note           TEXT NOT NULL DEFAULT '',
     created_at     TEXT NOT NULL DEFAULT '',
     rolled_back_at TEXT NOT NULL DEFAULT ''
 );

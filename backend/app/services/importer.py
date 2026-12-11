@@ -510,7 +510,9 @@ def import_seed_workbooks(
             cov_wk = round(oh / avg_wk, 2) if avg_wk > 0 else 0.0
             status = "无需求" if avg_wk <= 0 else ("不足1周" if cov_wk < 1 else ("1-2周" if cov_wk < 2 else "充足"))
             conn.execute(
-                "INSERT OR REPLACE INTO finished_goods_inventory VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO finished_goods_inventory"
+                " (sku_id, sku_name, on_hand, in_transit, safety_stock, avg_wk_demand, coverage_weeks, status, notes)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
                 (_str(r.get("SKU")), _str(r.get("商品名称")), oh, _float(r.get("在途数量"), 0.0),
                  _float(r.get("安全库存"), 0.0), avg_wk, cov_wk, status, _str(r.get("备注"))),
             )

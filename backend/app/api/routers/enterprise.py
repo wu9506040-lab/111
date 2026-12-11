@@ -35,6 +35,7 @@ from backend.app.services import (
     retrieval,
     root_cause,
     snapshots,
+    simulator,
     sop,
     sop_briefing,
     tracing,
@@ -765,6 +766,80 @@ def onboarding_apply_api(
                 return_mode=body.return_mode,
                 autonomy_mode=body.autonomy_mode,
                 run_initial_plan=body.run_initial_plan,
+                actor=body.actor,
+            )
+        )
+
+
+# ============================================================================
+# 全局模拟经营：事件分流推演与版本发布
+# ============================================================================
+
+
+class SimPublishReq(BaseModel):
+    publish_demand: bool = False
+    demand_version_name: str = ""
+    publish_aps: bool = False
+    aps_version_name: str = ""
+    note: str = ""
+    demand_draft: dict[str, Any] | None = None
+    aps_draft: dict[str, Any] | None = None
+    maint_blocks: list[dict[str, Any]] | None = None
+    actor: str = "计划员"
+
+
+@router.post("/sim/parse-and-run")
+async def sim_parse_and_run_api(
+    text: str = Form(default=""),
+    factory: str = Form(default="all"),
+    actor: str = Form(default="计划员"),
+    files: list[UploadFile] | None = File(default=None),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> dict[str, Any]:
+    """接收一句话（可带附件），分流为工厂侧/插单/市场侧/混合四类事件并做只读推演。"""
+    merged_text = text or ""
+    file_names: list[str] = []
+    settings = get_settings()
+    if files:
+        for f in files:
+            if not f or not f.filename:
+                continue
+            file_names.append(f.filename)
+            try:
+                blob = await read_upload_bytes_limited(f, settings.max_upload_mb)
+                validate_upload_bytes(blob, f.filename)
+            except UploadTooLargeError as exc:
+                return err("UPLOAD_TOO_LARGE", str(exc), 413)
+            if f.filename.lower().endswith((".csv", ".txt", ".md")):
+                try:
+                    merged_text += "\n" + blob.decode("utf-8", errors="ignore")[:2000]
+                except Exception:
+                    pass
+    if file_names:
+        merged_text += f"\n[附件：{', '.join(file_names)}]"
+
+    with db_session() as conn:
+        return ok(simulator.parse_and_run(conn, text=merged_text, factory=factory, actor=actor))
+
+
+@router.post("/sim/publish")
+def sim_publish_api(
+    body: SimPublishReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> dict[str, Any]:
+    """按实际变动范围发布：可只发预测、只发排产或同时发布，并写入版本归档快照。"""
+    with db_session() as conn:
+        return ok(
+            simulator.publish(
+                conn,
+                publish_demand=body.publish_demand,
+                demand_version_name=body.demand_version_name,
+                publish_aps=body.publish_aps,
+                aps_version_name=body.aps_version_name,
+                note=body.note,
+                demand_draft=body.demand_draft,
+                aps_draft=body.aps_draft,
+                maint_blocks=body.maint_blocks,
                 actor=body.actor,
             )
         )

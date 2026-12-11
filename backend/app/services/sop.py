@@ -14,6 +14,68 @@ from backend.app.services import aps
 from backend.app.services import forecasting
 
 
+def _build_inventory_products(conn: sqlite3.Connection, factory: str | None = None) -> list[dict[str, Any]]:
+    """成品库存看板：安全库存、近期预测、当前排产、最短剩余保质期与处置建议。"""
+    rows = conn.execute(
+        """
+        SELECT f.sku_id, COALESCE(NULLIF(f.sku_name, ''), s.sku_name, f.sku_id) AS sku_name,
+               f.on_hand, f.in_transit, f.safety_stock, f.avg_wk_demand, f.coverage_weeks,
+               COALESCE(f.min_shelf_life_days, 90) AS min_shelf_life_days,
+               COALESCE(s.unit, '件') AS unit, COALESCE(s.factory_code, '') AS factory_code,
+               COALESCE(s.category, '') AS category
+        FROM finished_goods_inventory f
+        LEFT JOIN skus s ON s.sku_id = f.sku_id
+        WHERE (? = 'all' OR s.factory_code = ?)
+        ORDER BY (f.on_hand - f.safety_stock) ASC, f.coverage_weeks ASC
+        """,
+        (factory or "all", factory or "all"),
+    ).fetchall()
+
+    scheduled: dict[str, float] = {}
+    for r in conn.execute("SELECT sku_id, SUM(plan_qty) AS qty FROM active_aps_schedule GROUP BY sku_id").fetchall():
+        scheduled[str(r["sku_id"])] = float(r["qty"] or 0.0)
+
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        on_hand = float(r["on_hand"] or 0.0)
+        safety = float(r["safety_stock"] or 0.0)
+        shelf = int(r["min_shelf_life_days"] or 90)
+        avg_wk = float(r["avg_wk_demand"] or 0.0)
+        cov_wk = float(r["coverage_weeks"] or 0.0)
+        if on_hand < safety:
+            alert_type = "shortage"
+            status_text = "低于安全库存"
+            suggestion = f"缺口 {safety - on_hand:,.0f}，建议补排或紧急采购"
+        elif shelf <= 30:
+            alert_type = "expiry"
+            status_text = "临期风险"
+            suggestion = f"剩余保质期 {shelf} 天，建议优先出货或促销"
+        else:
+            alert_type = "ok"
+            status_text = "正常"
+            suggestion = "水位正常，按计划生产"
+        out.append(
+            {
+                "sku_id": str(r["sku_id"]),
+                "sku_name": str(r["sku_name"]),
+                "category": str(r["category"]),
+                "factory_code": str(r["factory_code"]),
+                "unit": str(r["unit"]),
+                "stock_qty": round(on_hand, 1),
+                "in_transit": round(float(r["in_transit"] or 0.0), 1),
+                "safety_stock": round(safety, 1),
+                "forecast_qty": round(avg_wk * 4.0, 1),
+                "scheduled_qty": round(scheduled.get(str(r["sku_id"]), 0.0), 1),
+                "coverage_weeks": round(cov_wk, 1),
+                "min_shelf_life_days": shelf,
+                "alert_type": alert_type,
+                "status_text": status_text,
+                "suggestion": suggestion,
+            }
+        )
+    return out
+
+
 def get_sop_overview(
     conn: sqlite3.Connection,
     *,
@@ -295,6 +357,7 @@ def get_sop_overview(
             "next_month_gap": round(float(next_m_gap), 1),
         },
         "otd_calibration_basis": otd_basis,
+        "products": _build_inventory_products(conn, factory),
     }
 
 
@@ -565,15 +628,26 @@ def get_materials_and_kitting(
             fefo_status = "效期关注"
         else:
             fefo_status = "效期安全"
+        on_hand = float(r["on_hand"] or 0.0)
+        safety = float(r["safety_stock"] or 0.0)
+        if on_hand < safety:
+            alert_type = "shortage"
+            suggestion = f"低于安全库存 {safety - on_hand:,.0f}，建议补排或紧急采购"
+        elif life_usage_pct >= 60.0:
+            alert_type = "expiry"
+            suggestion = f"库存已吃掉保质期 {life_usage_pct:.0f}%，建议优先出货或促销"
+        else:
+            alert_type = "ok"
+            suggestion = "水位正常，按计划生产"
         fg_list.append({
             "sku_id": str(r["sku_id"]),
             "sku_name": str(r["sku_name"]),
             "category": str(r["category"]),
             "main_line": str(r["main_line"]),
             "unit": str(r["unit"]),
-            "on_hand": float(r["on_hand"]),
+            "on_hand": on_hand,
             "in_transit": float(r["in_transit"]),
-            "safety_stock": float(r["safety_stock"]),
+            "safety_stock": safety,
             "avg_wk_demand": float(r["avg_wk_demand"]),
             "coverage_weeks": cov_wk,
             "coverage_days": cov_days,
@@ -581,6 +655,8 @@ def get_materials_and_kitting(
             "life_usage_pct": life_usage_pct,
             "fefo_status": fefo_status,
             "status": str(r["status"]),
+            "alert_type": alert_type,
+            "suggestion": suggestion,
         })
 
     return {

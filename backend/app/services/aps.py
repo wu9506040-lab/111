@@ -1327,6 +1327,151 @@ def load_active_aps_schedule(
     return plan, dict(meta)
 
 
+def _load_sku_allowed_lines(conn: sqlite3.Connection, lines_by_code: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
+    """按企业跨线分流配置推导每个 SKU 允许生产的产线集合（默认主线 + 同厂备线）。"""
+    main_line: dict[str, str] = {}
+    for r in conn.execute("SELECT sku_id, main_line FROM skus").fetchall():
+        main_line[str(r["sku_id"])] = str(r["main_line"] or "")
+
+    routing_map: dict[str, list[str]] = {}
+    try:
+        row = conn.execute(
+            "SELECT params_json FROM aps_orchestration_operators WHERE op_id = 'op_alt_line_routing'"
+        ).fetchone()
+        if row and row["params_json"]:
+            params = json.loads(str(row["params_json"]) or "{}")
+            routing_map = {str(k): [str(x) for x in (v or [])] for k, v in (params.get("routing_map") or {}).items()}
+    except Exception:
+        routing_map = {}
+
+    out: dict[str, list[str]] = {}
+    for sku_id, ml in main_line.items():
+        allowed: list[str] = []
+        if ml:
+            allowed.append(ml)
+        for alt in routing_map.get(ml, []):
+            if alt in lines_by_code and alt not in allowed:
+                allowed.append(alt)
+        if not allowed:
+            factory = ""
+            for code, info in lines_by_code.items():
+                if not factory:
+                    factory = str(info.get("factory_code") or "")
+                    allowed = [code]
+                elif str(info.get("factory_code") or "") == factory:
+                    allowed.append(code)
+        out[sku_id] = allowed
+    return out
+
+
+def _load_line_setup_defaults(conn: sqlite3.Connection) -> dict[str, float]:
+    """读取换线基准分钟数，用于白盒展示（不同品类切换的默认换线时长）。"""
+    try:
+        row = conn.execute("SELECT base_changeover_min FROM enterprise_config WHERE id = 1").fetchone()
+        if row and row["base_changeover_min"] is not None:
+            return {"base": float(row["base_changeover_min"])}
+    except Exception:
+        pass
+    return {"base": 15.0}
+
+
+def _enrich_plan_timeline(
+    conn: sqlite3.Connection,
+    plan: dict[str, Any],
+    *,
+    downtime_events: list[dict[str, Any]],
+    horizon_days: int,
+    week_start: date,
+    lines_by_code: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """为连续时间轴甘特图补齐字段：每单开始小时/时长/允许产线/锁定态/白盒依据，以及清洗块与检修块。"""
+    if not isinstance(plan, dict) or not plan.get("items"):
+        return plan
+
+    allowed_lines_map = _load_sku_allowed_lines(conn, lines_by_code)
+    items = plan.get("items") or []
+    cleaning_blocks: list[dict[str, Any]] = []
+
+    for it in items:
+        line_code = str(it.get("line_code") or "")
+        hpd = float((lines_by_code.get(line_code) or {}).get("hours_per_day") or 8.0)
+        hpd = hpd if hpd > 0 else 8.0
+        it["axis_hours_per_day"] = hpd
+        it["duration_hours"] = round(float(it.get("plan_hours") or 0.0), 3)
+
+        sd = it.get("start_day")
+        sh = it.get("start_hour")
+        if sd is None or sh is None:
+            it["axis_start_hour"] = None
+        else:
+            it["axis_start_hour"] = round(max(0.0, int(sd) * hpd + (float(sh) - 8.0)), 3)
+
+        it["due_hour"] = round(float(it.get("due_day") or 0) * hpd + hpd, 2)
+        it["locked"] = bool(it.get("is_frozen"))
+        it["allowed_lines"] = allowed_lines_map.get(str(it.get("sku_id")), [line_code] if line_code else [])
+        it["changeover_rule"] = str(it.get("setup_type") or ("同品类免换线" if not it.get("setup_hours") else "常规换线"))
+
+        status = str(it.get("status") or "")
+        if status == "排不下":
+            reason = "本周期产能不足，未排入下期"
+        elif it.get("is_frozen"):
+            reason = "冻结期内已锁定，保持原位不动"
+        elif str(it.get("kitting_status") or "") == "缺料":
+            reason = "物料未齐套，转入等待队列"
+        elif it.get("rerouted_from"):
+            reason = f"由 {it.get('rerouted_from')} 跨线分流而来"
+        elif it.get("on_time") is False:
+            reason = f"交期风险：预计 {it.get('end_date')} 完成，晚于交期 {it.get('due_date')}"
+        elif float(it.get("setup_hours") or 0) > 0:
+            reason = f"按交期顺序排入，前序换线 {float(it.get('setup_hours')):g}h"
+        else:
+            reason = "按交期顺序排入，与前一单同品类免换线"
+        it["reason"] = reason
+
+        if str(it.get("setup_type")) == "CIP深度清洗" and float(it.get("setup_hours") or 0) > 0 and it["axis_start_hour"] is not None:
+            setup_h = round(float(it.get("setup_hours") or 0.0), 3)
+            cleaning_blocks.append(
+                {
+                    "line_code": line_code,
+                    "start_hour": round(max(0.0, it["axis_start_hour"] - setup_h), 3),
+                    "hours": setup_h,
+                    "type": "clean",
+                    "label": "CIP 清洗",
+                    "mo_id": str(it.get("mo_id") or ""),
+                }
+            )
+
+    maint_blocks: list[dict[str, Any]] = []
+    for ev in downtime_events or []:
+        try:
+            ds = date.fromisoformat(str(ev.get("start_date") or "")[:10])
+            de = date.fromisoformat(str(ev.get("end_date") or "")[:10])
+        except ValueError:
+            continue
+        day_idx = (ds - week_start).days
+        if day_idx < 0 or day_idx >= horizon_days:
+            continue
+        line_code = str(ev.get("line_code") or "")
+        hpd = float((lines_by_code.get(line_code) or {}).get("hours_per_day") or 8.0)
+        hpd = hpd if hpd > 0 else 8.0
+        span_days = max(1, (de - ds).days + 1)
+        hours = float(ev.get("impact_h") or 0.0) or min(hpd * span_days, hpd)
+        maint_blocks.append(
+            {
+                "line_code": line_code,
+                "start_hour": round(day_idx * hpd, 3),
+                "hours": round(min(hours, hpd), 3),
+                "type": "maint",
+                "label": str(ev.get("reason") or ev.get("down_type") or "停机检修"),
+                "down_type": str(ev.get("down_type") or ""),
+            }
+        )
+
+    plan["cleaning_blocks"] = cleaning_blocks
+    plan["maint_blocks"] = maint_blocks
+    return plan
+
+
 def get_aps_overview(
     conn: sqlite3.Connection,
     *,
@@ -1517,6 +1662,16 @@ def get_aps_overview(
         }
     )
 
+    for _p in (plan_a, plan_b, plan_c, active_plan):
+        _enrich_plan_timeline(
+            conn,
+            _p,
+            downtime_events=downtime_events,
+            horizon_days=eff_horizon,
+            week_start=week_start,
+            lines_by_code=lines,
+        )
+
     return {
         "plan_week": f"{week_start.isoformat()} ~ {(week_start + timedelta(days=eff_horizon - 1)).isoformat()}",
         "start_date": week_start.isoformat(),
@@ -1530,7 +1685,7 @@ def get_aps_overview(
         "selected_plan_id": selected_plan_id,
         "linked_sop_scene": linked_sop_scene,
         "plans_comparison": [
-            {k: v for k, v in p.items() if k not in ("items", "downtime_blocks")}
+            {k: v for k, v in p.items() if k not in ("items", "downtime_blocks", "cleaning_blocks", "maint_blocks")}
             for p in (plan_a, plan_b, plan_c)
         ],
         "active_plan": active_plan,

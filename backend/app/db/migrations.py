@@ -31,6 +31,12 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("knowledge_rules", "structured_patch_json", "TEXT NOT NULL DEFAULT '{}'"),
     # Batch C: BOM 工艺损耗率
     ("bom_items", "scrap_rate", "REAL NOT NULL DEFAULT 0.0"),
+    # Refactor V2: 库存保质期与版本归档元数据
+    ("finished_goods_inventory", "min_shelf_life_days", "INTEGER NOT NULL DEFAULT 90"),
+    ("material_inventory", "min_shelf_life_days", "INTEGER NOT NULL DEFAULT 90"),
+    ("operation_snapshots", "version_name", "TEXT NOT NULL DEFAULT ''"),
+    ("operation_snapshots", "module_type", "TEXT NOT NULL DEFAULT 'aps'"),
+    ("operation_snapshots", "note", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 INDEX_STATEMENTS: list[str] = [

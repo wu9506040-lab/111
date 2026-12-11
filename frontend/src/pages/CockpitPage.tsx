@@ -148,7 +148,6 @@ export default function CockpitPage() {
   const totalCapacity12w = forecastPoints.reduce((acc, x) => acc + (x.capacity || 0), 0);
   const gapWeeks = forecastPoints.filter((t) => t.isOverCap);
   const peakFactory = [...data.factory_loads].sort((a, b) => b.load_pct - a.load_pct)[0];
-  const highRisks = data.risks.filter((r) => r.level === '高');
 
   // 自动拆分给老板看的「经营亮点/成绩」与「需定方向的关键问题」
   const highlights = [
@@ -205,58 +204,41 @@ export default function CockpitPage() {
       <SopBriefingModal open={briefingOpen} onClose={() => setBriefingOpen(false)} />
       <WhiteBoxDrawer open={!!explainTarget} target={explainTarget} onClose={() => setExplainTarget(null)} />
 
-      {/* 2. AI 经营总评：一分为二「成绩亮点」vs「需定方向问题」+ 老板快捷追问 AI */}
+      {/* 2. 极简一屏经营脉搏条（一眼看清大盘方向，细节点击问 AI） */}
       <div
         className="card"
         style={{
           marginBottom: 16,
-          borderColor: '#bfdbfe',
-          background: 'linear-gradient(135deg, #f8fbff 0%, #ffffff 65%, #f5f3ff 100%)',
-          padding: '14px 18px',
+          padding: '12px 18px',
+          background: 'linear-gradient(135deg, #f8fafc 0%, #ffffff 70%, #f5f3ff 100%)',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="pill pill-brand">经营摘要</span>
-            <span style={{ fontSize: 12.5, color: 'var(--ink)', fontWeight: 600 }}>
-              未来 12 周预计总需求 {fmtNum(totalForecast12w, 0)} 件 · 当前策略：{meta?.enterprise.active_sop_scene || 'S1 加班扩能'}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span className="pill pill-brand">经营脉搏</span>
+            <span style={{ fontSize: 13, color: 'var(--ink)', fontWeight: 600 }}>
+              未来 12 周预计需求 {fmtNum(totalForecast12w, 0)} 件 · 当前策略：{meta?.enterprise.active_sop_scene || '加班扩能'}
             </span>
           </div>
-          <span className={`pill ${highRisks.length > 0 ? 'pill-warn' : 'pill-ok'}`}>
-            高优先级关注 {highRisks.length} 项
-          </span>
-        </div>
-
-        <div className="grid-12" style={{ gap: 12 }}>
-          <div className="col-6" style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 9, padding: '10px 12px' }}>
-            <div style={{ fontSize: 12, fontWeight: 700, color: '#166534', marginBottom: 5 }}>✓ 经营成绩与正向亮点</div>
-            <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12.5, color: '#14532d', lineHeight: 1.7 }}>
-              {highlights.map((h) => (
-                <li key={h}>{h}</li>
-              ))}
-            </ul>
-          </div>
-          <div className="col-6" style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 9, padding: '10px 12px' }}>
-            <div style={{ fontSize: 12, fontWeight: 700, color: '#92400e', marginBottom: 5 }}>⚠ 需管理层关注与定方向的问题</div>
-            <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12.5, color: '#78350f', lineHeight: 1.7 }}>
-              {executiveIssues.map((it) => (
-                <li key={it}>{it}</li>
-              ))}
-            </ul>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--line-soft)' }}>
-          <span style={{ fontSize: 11.5, color: 'var(--faint)' }}>快捷追问：</span>
-          {[
-            '本月和下月最大的产能缺口在哪里？加班还是外协更划算？',
-            '哪些明星单品快断货了？缺料影响了哪些交付？',
-            '最近预测准度和车间计划达成率表现如何？核心瓶颈是什么？',
-          ].map((q) => (
-            <button key={q} className="btn btn-sm btn-soft" style={{ fontSize: 11.5 }} onClick={() => askAiWith(q)}>
-              {q}
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            {highlights[0] && (
+              <span className="pill pill-ok" title={highlights.join('；')}>
+                ✓ {highlights[0].length > 26 ? `${highlights[0].slice(0, 26)}…` : highlights[0]}
+              </span>
+            )}
+            {executiveIssues[0] && (
+              <span className="pill pill-warn" title={executiveIssues.join('；')}>
+                ⚠ {executiveIssues[0].length > 26 ? `${executiveIssues[0].slice(0, 26)}…` : executiveIssues[0]}
+              </span>
+            )}
+            <button
+              className="btn btn-sm btn-soft"
+              style={{ fontSize: 11.5 }}
+              onClick={() => askAiWith('请帮我梳理当前最大的产能缺口、缺料风险，以及管理层接下来最该定的方向')}
+            >
+              问 AI 详情 →
             </button>
-          ))}
+          </div>
         </div>
       </div>
 
@@ -264,7 +246,7 @@ export default function CockpitPage() {
       <div className="kpi-grid-6" style={{ marginBottom: 16 }}>
         <div className="kpi-card">
           <div className="kpi-label">
-            <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', whiteSpace: 'nowrap' }}>
               需求预测准度
               <InfoTip text={`基于历史留出回测测算（误差率 ${kpis.backtest_wape_pct}%），较传统基线提准 +${kpis.fva_pt}%。`} />
             </span>

@@ -1,5 +1,13 @@
 # 智造计划智能体平台
 
+> **评审须知（2026-12-11）**
+> 仓库当前处在「7 页收敛为 4 页 + 全局模拟经营」的重构中，分支 `feat/refactor-4page-prototype`（已与 `master` 同步）。
+> - 已完成 **Step 1（后端）**：`/api/v1/sim/parse-and-run`、`/api/v1/sim/publish`、库存 `min_shelf_life_days`、排产时间轴 `cleaning_blocks/maint_blocks`、快照版本归档字段。
+> - 已完成 **Step 2（前端外壳）**：导航只留 总览/需求预测/库存与齐套/智能排产；执行页、配置页入口移除（旧地址重定向）；顶栏新增「数据鲜度」「模拟经营」；新增 `frontend/src/components/GlobalSimBar.tsx`。
+> - **未完成**：四个业务页面本体仍是旧版（Step 3~6）。因此下文仍按旧五页描述，指标口径尚未与排产页对齐，属已知差异。
+> - 启动方式：`npm install && npm run build`（在 `frontend/`），后端 `python -m uvicorn backend.app.main:app --port 8001`；本机验证用的是 8002 端口 + 独立数据库副本。
+> - 后端自动化测试现状：`89 passed`。
+
 面向制造企业的 **AI 原生供应链计划与排产闭环产品**：以一条清晰主线贯通 **经营总览 → 需求预测 → 产销与齐套 → 智能排产 → 执行反馈**，配套 **经营推演分支**、**全程白盒可解释追溯**、**多方案决策与一键回滚**、**按阈值驱动的异常消息中心** 以及 **受控 AI 副驾驶**，支持单厂私有化开箱部署（SQLite WAL / PostgreSQL 16 无缝切换）。
 
 ---

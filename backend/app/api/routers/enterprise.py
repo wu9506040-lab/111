@@ -808,10 +808,12 @@ async def sim_parse_and_run_api(
                 continue
             file_names.append(f.filename)
             try:
-                blob = await read_upload_bytes_limited(f, settings.max_upload_mb)
-                validate_upload_bytes(blob, f.filename)
+                blob = await read_upload_bytes_limited(f, max_mb=settings.max_upload_mb)
+                validate_upload_bytes(f.filename, blob, max_mb=settings.max_upload_mb)
             except UploadTooLargeError as exc:
                 return err("UPLOAD_TOO_LARGE", str(exc), 413)
+            except ValueError as exc:
+                return err("UPLOAD_INVALID", str(exc), 400)
             pending.append((f.filename, blob))
 
     with db_session() as conn:
@@ -844,7 +846,7 @@ async def sim_parse_and_run_api(
                     except Exception:
                         pass
                     if sheet_lines:
-                        merged_text += f"\n[表格《{name}》前 30 行]\n" + "\n".join(sheet_lines)
+                        merged_text += f"\n[表格《{name}》节选]\n" + "\n".join(sheet_lines)
                     else:
                         file_notes.append(f"{name}：表格为空")
                 except Exception as exc:  # .xls 旧格式或缺依赖时降级，不阻断推演

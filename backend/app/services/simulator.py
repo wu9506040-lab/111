@@ -134,10 +134,13 @@ def _resolve_date(conn: sqlite3.Connection, text: str) -> str:
 
 
 def _resolve_qty(text: str) -> float:
-    m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(?:箱|件|个|盒|袋)", text or "")
+    # 先剔掉 SKU 编码和日期，避免把 "SKU-1001" / "2026-12-18" 当成数量
+    cleaned = re.sub(r"SKU[-\s]?\d+", " ", text or "", flags=re.IGNORECASE)
+    cleaned = re.sub(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}", " ", cleaned)
+    m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(?:箱|件|个|盒|袋)", cleaned)
     if m:
         return float(m.group(1).replace(",", ""))
-    m = re.search(r"(\d[\d,]*(?:\.\d+)?)", text or "")
+    m = re.search(r"(\d[\d,]*(?:\.\d+)?)", cleaned)
     if m:
         return float(m.group(1).replace(",", ""))
     return 0.0

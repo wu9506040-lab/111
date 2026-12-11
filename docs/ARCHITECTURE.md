@@ -7,10 +7,10 @@
 ```mermaid
 flowchart TB
   UI["React 18 + TypeScript + Vite + Recharts\n计划主线 5 页 + 设置与数据中心 + 顶栏异常通知中心 + 全局白盒抽屉 + 经营推演分支 + AI 副驾驶"]
-  API["FastAPI REST API (/api/v1/*)\nRBAC 签名鉴权 | 请求限流与上传魔数守卫 | 异步重算队列 | X-Trace-ID 链路日志"]
+  API["FastAPI REST API (/api/v1/* · 137 路由)\n全量写接口 RBAC 鉴权 + 生产门禁 | 上传魔数守卫 | 异步重算队列 | X-Trace-ID 链路日志"]
   AGENT["受控 AI Agent Harness 编排层\nPlanner(LLM/本地降级) + 角色工具裁剪(27工具) + 观测压缩 + 后置验真门 + 禁写红线 + 动作台账"]
-  ENG["确定性业务与算法计算引擎\n12步双轨清洗 | 分品类因子工坊 | 52周季节多模型预测(4~52w) | 多方案决策 | 白盒归因 | 异常通知总线\n多级防环BOM与齐套 | 14算子+CP-SAT有限排产 | 经营沙箱应用/回滚 | MES节拍校准 | 7类Excel/Word导出"]
-  DB[("双引擎数据中台（SQLite WAL / PostgreSQL 16，84 张表）\n主数据与MDM | 双轨销量与多版本预测 | 产能/BOM/工单/唯一生效排程 | 知识库/切片/画像 | 告警/快照/Trace/Outbox")]
+  ENG["确定性业务与算法计算引擎\n12步双轨清洗 | 17因子筛选 | 52周季节多模型预测(4~52w) | 多方案决策 | 白盒归因 | 异常通知总线\n多级防环BOM与齐套 | 3~90天有限排产(含订单交期/CP-SAT) | 经营沙箱应用/回滚 | 节拍校准 | 7类导出"]
+  DB[("双引擎数据中台（SQLite WAL / PostgreSQL 16，85 张表）\n主数据与MDM | 双轨销量与多版本预测 | 产能/BOM/工单/唯一生效排程 | 知识库/切片/画像 | 告警/快照/Trace/Outbox")]
 
   UI -->|HTTP JSON / XLSX / DOCX| API
   API --> AGENT
@@ -22,7 +22,7 @@ flowchart TB
 
 ---
 
-## 2. 双引擎数据中台 Schema（84 张表）
+## 2. 双引擎数据中台 Schema（85 张表）
 
 通过 `backend/app/db/adapter.py` 屏蔽 SQLite WAL 与 PostgreSQL 16（`psycopg` 连接池）方言差异，启动时自动由 `backend/app/db/migrations.py` 增量补齐新表新列（支持老库无损升级）：
 
@@ -83,7 +83,7 @@ flowchart TB
   - 经营推演分支：`GET /api/v1/cockpit/sandbox/meta`、`POST /api/v1/cockpit/sandbox/simulate`、`POST /api/v1/cockpit/sandbox/apply`
   - 需求预测：`GET /api/v1/demand/overview`、`GET /api/v1/demand/skus/{sku_id}?horizon_weeks=4..52`、事件起草/采纳与 AI 编排接口
   - 产销与齐套：`GET /api/v1/sop/overview`、`GET /api/v1/sop/briefing`、`GET /api/v1/sop/briefing/export`、采购请购与 MPS 转工单
-  - 智能排产：`GET /api/v1/aps/overview`、AI 编排/微调/插单、`POST /api/v1/aps/urgent/feasibility-check|file`
+  - 智能排产：`GET /api/v1/aps/overview?horizon_days=3..90`、新增产线/工单/新品（`POST /api/v1/aps/lines`、`/aps/work-orders`）、批量调单（`/aps/work-orders/batch-move`）、经验学习与规则开关（`/aps/rules/learn`、`PUT /api/v1/aps/rules/{rule_id}`）、急单评估（`POST /api/v1/aps/urgent/feasibility-check|file`）
   - 执行反馈：`GET /api/v1/execution/overview`、报工与节拍校准回滚
 - **白盒归因与异常通知**：
   - `GET /api/v1/explain/forecast`、`GET /api/v1/explain/schedule`

@@ -4,7 +4,7 @@
 - 全部后端源码（`backend/`，FastAPI + LightGBM + OR-Tools CP-SAT + 受控 AI Agent Harness + 多方案/白盒/通知/沙箱引擎）
 - 全部前端源码（`frontend/`，React 18 + TypeScript + Vite + Recharts，收敛后的 5 页主线 + 设置中心 + 顶栏通知铃铛 + 经营推演分支 + 多周期下拉图）
 - 完整演示数据集（`数据/` 01~07 标准制造 Excel）
-- 已调优数据库快照（`var/platform.db` 及本地密钥 `var/.local_secret`，包含 84 张表、52 周完整年度季节历史、当前生效版本 `v1.2`、清洗规则、排产方案与告警配置）
+- 干净仓库源码与环境模板（已剔除本地 `.env`、`var/.local_secret` 与历史 `var/exports/*`，首次启动时自动初始化 85 张表、导入演示数据集并生成目标环境独立密钥；生产模式默认禁用 `/auth/switch` 免密切换）
 - 完整架构、产品与演示文档（`docs/FULL_SYSTEM_DESIGN.md`、`docs/ARCHITECTURE.md`、`docs/PRD.md`、`docs/PRODUCT_DEMO_PLAYBOOK.md`、`docs/EXTERNAL_KB_INTEGRATION_CONTRACT.md`）
 - Docker 镜像构建文件与三种编排方案（`Dockerfile`、`docker-compose.yml`、`docker-compose.sqlite.yml`、`docker-compose.prod.yml`）
 
@@ -31,7 +31,7 @@
    ```
 4. 等待构建启动完成，浏览器访问：**http://localhost:8000**
 
-> **数据无损自动继承说明**：首次启动 PostgreSQL 空库时，系统会自动检测到挂载目录里的 `./var/platform.db`，自动将全部 **84 张表**、52 周历史业务数据与自增序列无损迁移进 PostgreSQL 16，无需任何手动导入！若从零初始化空库后希望快速补齐 52 周年度季节演示历史，可运行：
+> **数据初始化与自动迁移说明**：首次启动空库时，系统自动初始化 **85 张表**并导入 `数据/` 下的标准制造数据集；若挂载目录中已有历史 `./var/platform.db`，启动 PostgreSQL 时会自动无损迁移数据与自增序列进 PostgreSQL 16。如需一键补齐 52 周年度季节演示历史，可运行：
 > ```bash
 > docker compose exec platform python backend/scripts/backfill_yearly_history.py --force
 > ```

@@ -84,12 +84,12 @@ def _compute_cockpit_overview(
         base_by_wk[str(r["week_start"])] += float(r["current_qty"] or 0.0)
         cat_mix[str(r["category"] or "其他")] += float(r["current_qty"] or 0.0)
     forecast_12w_total = round(sum(base_by_wk.values()), 1)
-    fc12_cap = sum(cap_by_wk.get(w, 0.0) for w in base_by_wk)
+    fc12_cap = sum(cap_by_wk.get(w, avg_wk_cap) for w in base_by_wk)
     forecast_load_pct = round((forecast_12w_total / fc12_cap) * 100.0, 1) if fc12_cap > 0 else 0.0
     wk_loads = [
-        (w, base_by_wk[w] / cap_by_wk[w] * 100.0)
+        (w, base_by_wk[w] / cap_by_wk.get(w, avg_wk_cap) * 100.0)
         for w in base_by_wk
-        if cap_by_wk.get(w, 0.0) > 0
+        if cap_by_wk.get(w, avg_wk_cap) > 0
     ]
     peak_pair = max(wk_loads, key=lambda p: p[1]) if wk_loads else ("", 0.0)
     forecast_load_peak_pct = round(peak_pair[1], 1)
@@ -310,6 +310,10 @@ def _compute_cockpit_overview(
         key=lambda x: x["load_pct"],
         reverse=True,
     )
+
+    # 严重度排序（稳定排序，同级保持原顺序），保证总览页 Top3 先暴露真正高风险项
+    level_rank = {"高": 0, "中": 1, "低": 2}
+    risks = sorted(risks, key=lambda r: level_rank.get(str(r.get("level")), 3))
 
     return {
         "version": demand_ov["version"],

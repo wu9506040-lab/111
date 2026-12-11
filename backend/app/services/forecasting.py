@@ -1220,12 +1220,17 @@ def get_demand_overview(
     ver = _resolve_version(conn, version)
     weekly = get_three_layer_weekly_rows(conn, version=ver, factory=factory)
 
-    # 历史周销量按 SKU 聚合（排除重复行）
+    # 历史周销量按 SKU 聚合（排除重复行，仅取最近 12 个完整自然周，避免把 52 周累计误标成「近 12 周」）
     hist_sql = """
         SELECT h.sku_id, SUM(CASE WHEN h.actual_qty IS NOT NULL AND h.actual_qty > 0 THEN h.actual_qty ELSE 0 END) AS hist_12w
         FROM sales_history h
         JOIN skus s ON s.sku_id = h.sku_id
         WHERE h.is_duplicate = '否'
+          AND h.week_start >= (
+              SELECT date(MAX(week_start), '-77 days')
+              FROM sales_history
+              WHERE actual_qty IS NOT NULL AND actual_qty > 0
+          )
     """
     hist_params: list[Any] = []
     if factory and factory != "all":
@@ -1352,8 +1357,9 @@ def get_demand_overview(
     sku_list.sort(key=lambda x: (risk_order.get(x["risk_level"], 2), -x["current_12w"]))
 
     avg_wape_base = round(float(np.mean(wape_base_vals)), 1) if wape_base_vals else 0.0
-    avg_wape_ev = round(float(np.mean(wape_ev_vals)), 1) if wape_ev_vals else 0.0
-    avg_fva = round(avg_wape_base - avg_wape_ev, 1)
+    # 无已到期实绩可核验时诚实为空，不能用 0 冒充「含事件误差 0%」
+    avg_wape_ev: float | None = round(float(np.mean(wape_ev_vals)), 1) if wape_ev_vals else None
+    avg_fva: float | None = round(avg_wape_base - avg_wape_ev, 1) if avg_wape_ev is not None else None
 
     versions = [dict(r) for r in conn.execute("SELECT * FROM forecast_versions ORDER BY published_at DESC").fetchall()]
     pending_events_total = int(conn.execute("SELECT COUNT(*) c FROM demand_events WHERE status = '待审核'").fetchone()["c"])

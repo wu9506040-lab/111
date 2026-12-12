@@ -106,6 +106,8 @@ export function ChartTooltipCard({
   badge,
   badgeTone = 'neutral',
   rows,
+  note,
+  noteTone = 'neutral',
   footer,
   footerTone = 'neutral',
 }: {
@@ -113,6 +115,8 @@ export function ChartTooltipCard({
   badge?: string;
   badgeTone?: 'history' | 'forecast' | 'risk' | 'ok' | 'neutral';
   rows: TooltipRow[];
+  note?: string;
+  noteTone?: 'risk' | 'ok' | 'warn' | 'neutral';
   footer?: string;
   footerTone?: 'risk' | 'ok' | 'warn' | 'neutral';
 }) {
@@ -129,6 +133,12 @@ export function ChartTooltipCard({
     warn: { background: '#fffbeb', color: '#92400e', borderTop: '1px solid #fde68a' },
     neutral: { background: '#f8fafc', color: '#475569', borderTop: '1px solid #e2e8f0' },
   };
+  const noteStyle: Record<string, React.CSSProperties> = {
+    risk: { background: '#fff7f7', color: '#9f1239', borderLeft: '3px solid #ef4444' },
+    ok: { background: '#f7fefb', color: '#065f46', borderLeft: '3px solid #10b981' },
+    warn: { background: '#fffdf5', color: '#92400e', borderLeft: '3px solid #f59e0b' },
+    neutral: { background: '#f8fafc', color: '#475569', borderLeft: '3px solid #94a3b8' },
+  };
   return (
     <div
       style={{
@@ -136,7 +146,8 @@ export function ChartTooltipCard({
         border: '1px solid #cbd5e1',
         borderRadius: 10,
         boxShadow: '0 8px 24px rgba(15, 23, 42, 0.12)',
-        minWidth: 210,
+        minWidth: 238,
+        maxWidth: 322,
         overflow: 'hidden',
         fontSize: 12,
       }}
@@ -197,6 +208,18 @@ export function ChartTooltipCard({
           </div>
         ))}
       </div>
+      {note && (
+        <div
+          style={{
+            ...noteStyle[noteTone],
+            padding: '6px 10px 7px 9px',
+            fontSize: 11.5,
+            lineHeight: 1.65,
+          }}
+        >
+          {note}
+        </div>
+      )}
       {footer && (
         <div
           style={{
@@ -366,10 +389,93 @@ export interface BalancedChartPoint {
   loadPct: number | null;
   isOverCap: boolean;
   daysCovered: number;
+  /** 较上一周期（历史用实际、预测用预测值）的环比涨跌百分比 */
+  momPct: number | null;
+  /** 面向前台业务人员的周期解读与建议，避免只给数字 */
+  explainNote: string;
 }
 
 function daysInCalendarMonth(year: number, month1Based: number): number {
   return new Date(Date.UTC(year, month1Based, 0)).getUTCDate();
+}
+
+function buildExplainNote(
+  point: BalancedChartPoint,
+  momPct: number | null,
+  granularity: TimeGranularity,
+  regularAvgCap: number,
+): string {
+  const period = granularity === 'week' ? '本周' : granularity === 'month' ? '本月' : '本期';
+  const momText =
+    momPct == null
+      ? ''
+      : `较上期${momPct >= 0 ? '增长' : '回落'} ${Math.abs(momPct).toFixed(1)}%`;
+
+  if (point.phase === 'history') {
+    if (momPct == null) return `${period}为区间起点，暂无上期环比；历史实绩按已确认出货统计。`;
+    if (momPct >= 8) return `${period}${momText}，处于旺季爬坡/补库阶段；结合库存与在途判断是否能延续。`;
+    if (momPct <= -8) return `${period}${momText}，属于淡季回落/去库存阶段；关注是否已触及安全库存。`;
+    return `${period}${momText}，出货节奏总体平稳；可作为预测基线与产能匹配的参照。`;
+  }
+
+  const isLowCapacity =
+    point.capacity != null &&
+    regularAvgCap > 0 &&
+    point.capacity < regularAvgCap * 0.8;
+  const loadOver = point.loadPct != null ? Math.max(0, point.loadPct - 100) : 0;
+
+  if (point.capacity == null) {
+    const eventText =
+      point.eventDelta != null && Math.abs(point.eventDelta) >= 0.5
+        ? `含事件/因子净增减 ${point.eventDelta > 0 ? '+' : ''}${fmtNum(point.eventDelta, 0)}，`
+        : '暂无人工事件调整，';
+    return `预测需求以算法基线为主，${eventText}建议结合备货区间与物料齐套安排库存。`;
+  }
+
+  if (isLowCapacity) {
+    const capRatio = Math.round((Number(point.capacity) / regularAvgCap) * 100);
+    const overText = point.isOverCap && loadOver > 0 ? `，且需求仍超有效产能 ${loadOver.toFixed(1)}%` : '';
+    return `含节假日/有效工作日减少，产能仅为常规均值的 ${capRatio}%${overText}；建议提前至前月备库并锁定关键物料。`;
+  }
+  if (point.isOverCap) {
+    const overPct = loadOver > 0 ? loadOver.toFixed(1) : '—';
+    return `需求超有效产能 ${overPct}%，建议前置备货、评估加班/外协或调整交付承诺。`;
+  }
+  if (point.gap != null && point.gap > 0) {
+    return `有效产能富余 ${fmtNum(point.gap, 0)} 件，可承接提前备库或插单${momText ? `；${momText}` : ''}。`;
+  }
+  return `需求与有效产能基本匹配${momText ? `（${momText}）` : ''}；建议按周滚动复核事件与物料齐套。`;
+}
+
+function decorateBusinessFields(
+  points: BalancedChartPoint[],
+  granularity: TimeGranularity,
+): BalancedChartPoint[] {
+  const forecastCaps = points
+    .filter((p) => p.phase === 'forecast' && p.capacity != null && p.capacity > 0)
+    .map((p) => Number(p.capacity));
+  const avgCap = forecastCaps.length
+    ? forecastCaps.reduce((sum, cap) => sum + cap, 0) / forecastCaps.length
+    : 0;
+  const regularCaps = forecastCaps.filter((cap) => cap >= avgCap * 0.5);
+  const regularAvgCap = regularCaps.length
+    ? regularCaps.reduce((sum, cap) => sum + cap, 0) / regularCaps.length
+    : avgCap;
+
+  return points.map((point, idx) => {
+    const prev = points[idx - 1];
+    const curr = point.phase === 'history' ? point.actual : point.forecast;
+    const prevValue = prev ? (prev.phase === 'history' ? prev.actual : prev.forecast) : null;
+    const momPct =
+      curr != null && prevValue != null && prevValue !== 0
+        ? Math.round(((curr - prevValue) / prevValue) * 1000) / 10
+        : null;
+    return {
+      ...point,
+      momPct,
+      explainNote: buildExplainNote(point, momPct, granularity, regularAvgCap),
+    };
+  });
 }
 
 /**
@@ -403,38 +509,43 @@ export function buildBalancedTimeSeries(
     const histSlice = histRaw.slice(-histKeep);
     const combined = [...histSlice, ...fcSlice];
     const axisLabels = buildWeekAxisLabels(combined.map((p) => p.week));
-    return finalize(
-      combined.map((pt, idx) => {
-        const isFc = pt.phase === 'forecast';
-        const act = !isFc && pt.actual != null ? Math.round(pt.actual) : null;
-        const fc = isFc && pt.forecast != null ? Math.round(pt.forecast) : null;
-        const base = isFc && pt.baseline != null ? Math.round(pt.baseline) : null;
-        const cap = isFc && pt.capacity != null ? Math.round(pt.capacity) : null;
-        const lo = isFc && pt.ciLower != null ? Math.round(pt.ciLower) : null;
-        const hi = isFc && pt.ciUpper != null ? Math.round(pt.ciUpper) : null;
-        const gap = isFc && fc != null && cap != null ? cap - fc : null;
-        const loadPct = isFc && fc != null && cap != null && cap > 0 ? Math.round((fc / cap) * 1000) / 10 : null;
-        return {
-          key: `${pt.phase}:${pt.week}`,
-          axisLabel: axisLabels[idx] || pt.week.slice(5),
-          rangeTitle: formatWeekRange(pt.week),
-          phase: pt.phase,
-          actual: act,
-          forecast: fc,
-          forecastLine: fc,
-          baseline: base,
-          baselineLine: base,
-          capacity: cap,
-          ciLower: lo,
-          ciUpper: hi,
-          band: isFc && lo != null && hi != null ? [lo, hi] : null,
-          eventDelta: isFc && fc != null && base != null ? fc - base : null,
-          gap,
-          loadPct,
-          isOverCap: Boolean(isFc && fc != null && cap != null && fc > cap),
-          daysCovered: 7,
-        };
-      })
+    return decorateBusinessFields(
+      finalize(
+        combined.map((pt, idx) => {
+          const isFc = pt.phase === 'forecast';
+          const act = !isFc && pt.actual != null ? Math.round(pt.actual) : null;
+          const fc = isFc && pt.forecast != null ? Math.round(pt.forecast) : null;
+          const base = isFc && pt.baseline != null ? Math.round(pt.baseline) : null;
+          const cap = isFc && pt.capacity != null ? Math.round(pt.capacity) : null;
+          const lo = isFc && pt.ciLower != null ? Math.round(pt.ciLower) : null;
+          const hi = isFc && pt.ciUpper != null ? Math.round(pt.ciUpper) : null;
+          const gap = isFc && fc != null && cap != null ? cap - fc : null;
+          const loadPct = isFc && fc != null && cap != null && cap > 0 ? Math.round((fc / cap) * 1000) / 10 : null;
+          return {
+            key: `${pt.phase}:${pt.week}`,
+            axisLabel: axisLabels[idx] || pt.week.slice(5),
+            rangeTitle: formatWeekRange(pt.week),
+            phase: pt.phase,
+            actual: act,
+            forecast: fc,
+            forecastLine: fc,
+            baseline: base,
+            baselineLine: base,
+            capacity: cap,
+            ciLower: lo,
+            ciUpper: hi,
+            band: isFc && lo != null && hi != null ? [lo, hi] : null,
+            eventDelta: isFc && fc != null && base != null ? fc - base : null,
+            gap,
+            loadPct,
+            isOverCap: Boolean(isFc && fc != null && cap != null && fc > cap),
+            daysCovered: 7,
+            momPct: null,
+            explainNote: '',
+          };
+        })
+      ),
+      granularity
     );
   }
 
@@ -452,7 +563,7 @@ export function buildBalancedTimeSeries(
     const fcEndYear = fc52[fc52.length - 1]?.week.slice(0, 4) || '未来';
     const gap = fcCap != null ? fcCap - fcTot : null;
     const loadPct = fcCap != null && fcCap > 0 ? Math.round((fcTot / fcCap) * 1000) / 10 : null;
-    return [
+    return decorateBusinessFields([
       {
         key: 'history:year',
         axisLabel: `${histEndYear} 近一年实绩`,
@@ -472,6 +583,8 @@ export function buildBalancedTimeSeries(
         loadPct: null,
         isOverCap: false,
         daysCovered: hist52.length * 7,
+        momPct: null,
+        explainNote: '',
       },
       {
         key: 'forecast:year',
@@ -492,8 +605,10 @@ export function buildBalancedTimeSeries(
         loadPct,
         isOverCap: Boolean(fcCap != null && fcTot > fcCap),
         daysCovered: fc52.length * 7,
+        momPct: null,
+        explainNote: '',
       },
-    ];
+    ], granularity);
   }
 
   // granularity === 'month'：精确按日历天分摊每周 7 天到对应自然月，彻底消除 5-周一月虚高
@@ -573,6 +688,8 @@ export function buildBalancedTimeSeries(
           loadPct,
           isOverCap: Boolean(isFc && fc != null && cap != null && fc > cap),
           daysCovered: fullDays,
+          momPct: null,
+          explainNote: '',
         };
       });
   };
@@ -583,5 +700,5 @@ export function buildBalancedTimeSeries(
   const histKeepMonths = targetFcMonths <= 3 ? 9 : 12;
   const histMonths = histMonthsAll.slice(-histKeepMonths);
 
-  return finalize([...histMonths, ...fcMonthsAll]);
+  return decorateBusinessFields(finalize([...histMonths, ...fcMonthsAll]), granularity);
 }

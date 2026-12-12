@@ -92,8 +92,18 @@ def _compute_cockpit_overview(
         if cap_by_wk.get(w, avg_wk_cap) > 0
     ]
     peak_pair = max(wk_loads, key=lambda p: p[1]) if wk_loads else ("", 0.0)
-    forecast_load_peak_pct = round(peak_pair[1], 1)
-    forecast_load_peak_week = str(peak_pair[0])
+    raw_peak_week, raw_peak_pct = str(peak_pair[0]), float(peak_pair[1])
+    peak_capacity = cap_by_wk.get(raw_peak_week, avg_wk_cap)
+    peak_is_holiday = bool(raw_peak_week and avg_wk_cap > 0 and peak_capacity < avg_wk_cap * 0.5)
+    regular_wk_loads = [
+        pair
+        for pair in wk_loads
+        if cap_by_wk.get(pair[0], avg_wk_cap) >= avg_wk_cap * 0.5
+    ]
+    regular_peak_pair = max(regular_wk_loads, key=lambda p: p[1]) if regular_wk_loads else peak_pair
+    forecast_load_peak_pct = round(float(regular_peak_pair[1] if peak_is_holiday else raw_peak_pct), 1)
+    forecast_load_peak_week = str(regular_peak_pair[0] if peak_is_holiday else raw_peak_week)
+    holiday_label = "春节周" if peak_is_holiday and raw_peak_week[5:7] == "02" else "节假日周"
     category_mix = [
         {
             "category": cat,
@@ -195,8 +205,14 @@ def _compute_cockpit_overview(
         "forecast_load_pct": forecast_load_pct,
         "forecast_load_peak_pct": forecast_load_peak_pct,
         "forecast_load_peak_week": forecast_load_peak_week,
+        "forecast_load_peak_is_holiday": peak_is_holiday,
+        "forecast_load_holiday_peak_pct": round(raw_peak_pct, 1) if peak_is_holiday else 0.0,
+        "forecast_load_holiday_peak_week": raw_peak_week if peak_is_holiday else "",
+        "forecast_load_holiday_label": holiday_label if peak_is_holiday else "",
         "aps_scheduled_hours": active_aps["scheduled_hours"],
         "aps_available_hours": active_aps["available_hours"],
+        "aps_total_jobs": int(active_aps.get("total_jobs") or 0),
+        "aps_on_time_jobs": int(active_aps.get("on_time_jobs") or 0),
         "aps_version": str(active_aps.get("plan_id") or ""),
         "aps_late_jobs": int(active_aps.get("late_jobs") or 0),
         "inventory_coverage_days": avg_cov_days,

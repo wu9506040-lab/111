@@ -1361,6 +1361,28 @@ body {
 .topbar-left .ent-name { white-space: nowrap; flex: none; }
 .topbar-left .as-of { white-space: nowrap; flex: none; }
 .topbar-right { display: flex; align-items: center; gap: 8px; flex: none; }
+.ai-label { display: inline-flex; align-items: center; white-space: nowrap; }
+.ai-hotkey { color: rgba(255, 255, 255, 0.72); font-weight: 500; }
+@media (max-width: 1366px) {
+  .topbar { padding: 6px 12px; gap: 6px; }
+  .topbar-left { gap: 6px; }
+  .topbar-right { gap: 5px; }
+  .topbar-left .ent-name {
+    flex: 0 1 180px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .topbar .ctx-select { max-width: 148px; }
+  .topbar-right > .pill {
+    max-width: 132px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .topbar-right .btn { padding-left: 8px; padding-right: 8px; }
+  .topbar .ai-hotkey { display: none; }
+}
 @media (max-width: 1200px) {
   .topbar-left .ent-name { display: none; }
 }

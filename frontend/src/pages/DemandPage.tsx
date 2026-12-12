@@ -6,7 +6,7 @@ import {
 } from 'recharts';
 import { apiGet, apiPost, exportDownloadUrl, fmtNum } from '../api/client';
 import {
-  BalancedChartPoint, ChartLegendBar, ChartTooltipCard, RawWeeklyPoint, TimeGranularity,
+  BalancedChartPoint, ChartLegendBar, ChartTooltipCard, RawWeeklyPoint, TimeGranularity, TooltipRow,
   buildBalancedTimeSeries, fmtSignedQty, formatQtyAxis, niceAxisUpper,
 } from '../components/ChartUtils';
 import { SlideDrawer } from '../components/SlideDrawer';
@@ -157,7 +157,7 @@ export default function DemandPage() {
     const pts = chartPoints.map((p) => ({ ...p, simForecast: simOn && p.forecast != null ? Math.round(p.forecast * ratio) : null }));
     const firstFc = pts.findIndex((p) => p.phase === 'forecast');
     if (simOn && firstFc > 0 && pts[firstFc - 1].actual != null) {
-      pts[firstFc - 1].simForecast = Math.round(Number(pts[firstFc - 1].actual) * ratio);
+      pts[firstFc - 1].simForecast = Math.round(Number(pts[firstFc - 1].actual));
     }
     return pts;
   }, [chartPoints, simDemand, simRatio, selectedSku, simState.result?.demand_draft]);
@@ -449,22 +449,34 @@ export default function DemandPage() {
                         const pt = payload[0]?.payload as BalancedChartPoint & { simForecast?: number | null };
                         if (!pt) return null;
                         const isFc = pt.phase === 'forecast';
-                        const rows = isFc
+                        const momText = pt.momPct == null
+                          ? '—'
+                          : `MoM ${pt.momPct >= 0 ? '+' : ''}${pt.momPct.toFixed(1)}%`;
+                        const rows: TooltipRow[] = isFc
                           ? [
                               { label: '生效预测', value: `${fmtNum(pt.forecast || 0, 0)} ${unit}`, color: '#7c3aed', bold: true },
                               ...(pt.baseline != null ? [{ label: '算法基线', value: `${fmtNum(pt.baseline, 0)} ${unit}`, color: '#2563eb' }] : []),
+                              ...(pt.eventDelta != null && Math.abs(pt.eventDelta) >= 0.5
+                                ? [{ label: '事件/因子净增减', value: fmtSignedQty(pt.eventDelta, unit), color: '#f59e0b' }]
+                                : []),
                               ...(selectedSimActive && pt.simForecast != null ? [{ label: '模拟预测', value: `${fmtNum(pt.simForecast, 0)} ${unit}`, color: '#f59e0b' }] : []),
                               ...(pt.ciLower != null && pt.ciUpper != null
                                 ? [{ label: '备货区间', value: `${fmtNum(pt.ciLower, 0)} ~ ${fmtNum(pt.ciUpper, 0)} ${unit}`, color: '#a78bfa' }]
                                 : []),
+                              { label: '较上期环比', value: momText, color: '#64748b' },
                             ]
-                          : [{ label: '历史实际销量', value: `${fmtNum(pt.actual || 0, 0)} ${unit}`, color: '#475569', bold: true }];
+                          : [
+                              { label: '历史实际销量', value: `${fmtNum(pt.actual || 0, 0)} ${unit}`, color: '#475569', bold: true },
+                              { label: '较上期环比', value: momText, color: '#64748b' },
+                            ];
                         return (
                           <ChartTooltipCard
                             title={pt.rangeTitle}
                             badge={isFc ? '未来预测' : '历史实绩'}
                             badgeTone={isFc ? 'forecast' : 'history'}
                             rows={rows}
+                            note={pt.explainNote}
+                            noteTone={isFc ? ((pt.eventDelta || 0) !== 0 ? 'warn' : 'ok') : 'neutral'}
                             footer={isFc
                               ? (pt.eventDelta || 0) !== 0 ? `事件净影响：${fmtSignedQty(pt.eventDelta || 0, unit)}` : '无人工事件调整，与算法基线一致'
                               : granularity === 'month' ? '按自然月日历天数折算的实际出货量' : '该周 7 天实际出货合计'}

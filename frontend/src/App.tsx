@@ -227,7 +227,7 @@ function ShellLayout() {
                     switchUser(e.target.value).catch(() => {});
                   }}
                   title="切换当前角色身份（实时生效岗位权限并记录真实审计人）"
-                  style={{ maxWidth: 180, whiteSpace: 'nowrap', height: 30, lineHeight: '20px' }}
+                  style={{ maxWidth: 'clamp(112px, 14vw, 180px)', whiteSpace: 'nowrap', height: 30, lineHeight: '20px' }}
                 >
                   {users.map((u) => {
                     const shortName = u.display_name.replace(/（.*?）/g, '').trim();
@@ -260,7 +260,7 @@ function ShellLayout() {
               title="快捷键 Ctrl+K 呼出/收起 AI 助手"
             >
               <SparklesIcon size={13} />
-              {aiOpen ? '收起 AI' : 'AI 助手 (Ctrl+K)'}
+              {aiOpen ? '收起 AI' : <span className="ai-label">AI 助手<span className="ai-hotkey"> (Ctrl+K)</span></span>}
             </button>
           </div>
         </header>

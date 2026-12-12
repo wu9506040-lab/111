@@ -3,8 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import {
   Bar,
   CartesianGrid,
+  Cell,
   ComposedChart,
   Line,
+  ReferenceArea,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -17,6 +20,7 @@ import {
   ChartTooltipCard,
   formatQtyAxis,
   TimeGranularity,
+  TooltipRow,
 } from '../components/ChartUtils';
 import { InfoTip } from '../components/InfoTip';
 import { useAppContext } from '../store/AppContext';
@@ -39,6 +43,12 @@ interface CockpitData {
     forecast_load_pct: number;
     forecast_load_peak_pct: number;
     forecast_load_peak_week: string;
+    forecast_load_peak_is_holiday?: boolean;
+    forecast_load_holiday_peak_pct?: number;
+    forecast_load_holiday_peak_week?: string;
+    forecast_load_holiday_label?: string;
+    aps_total_jobs?: number;
+    aps_on_time_jobs?: number;
     aps_scheduled_hours: number;
     aps_available_hours: number;
     aps_version: string;
@@ -128,6 +138,12 @@ export default function CockpitPage() {
     }));
     return buildBalancedTimeSeries(raw, chartGranularity, chartHorizon);
   }, [data, chartGranularity, chartHorizon]);
+
+  const forecastPoints = chartPoints.filter((p) => p.phase === 'forecast');
+  const firstForecast = forecastPoints[0];
+  const lastForecast = forecastPoints[forecastPoints.length - 1];
+  const hasOverCap = forecastPoints.some((p) => p.isOverCap);
+  const denseMonthAxis = chartGranularity === 'month' && chartPoints.length <= 15;
 
   if (error) return <div className="banner banner-err">加载经营总览失败：{error}</div>;
   if (!data) return <div className="banner banner-info">正在汇总公司经营大盘数据...</div>;
@@ -236,8 +252,12 @@ export default function CockpitPage() {
             {kpis.week_load_pct}%
           </div>
           <div className="kpi-meta">
-            预测期平均 {kpis.forecast_load_pct}% · 峰值 {kpis.forecast_load_peak_pct}%
-            {kpis.forecast_load_peak_week ? `（${kpis.forecast_load_peak_week} 当周）` : ''}
+            预测期平均 {kpis.forecast_load_pct}% · 常规周峰值 {kpis.forecast_load_peak_pct}%
+            {kpis.forecast_load_peak_is_holiday && kpis.forecast_load_holiday_peak_week
+              ? `（${kpis.forecast_load_holiday_peak_week} ${kpis.forecast_load_holiday_label || '节假日周'}除外）`
+              : kpis.forecast_load_peak_week
+                ? `（${kpis.forecast_load_peak_week} 当周）`
+                : ''}
           </div>
         </div>
 
@@ -256,10 +276,10 @@ export default function CockpitPage() {
             )}
           </div>
           <div className="kpi-meta">
-            延期 {lateValue} 单
+            准时 {kpis.aps_on_time_jobs ?? '—'}/{kpis.aps_total_jobs ?? '—'} 单 · 排产延期 {lateValue} 单
             {simOn('aps') && lateBefore != null && <span>（原 {lateBefore} 单）</span>}
             {isInsertEstimate && simOn('aps') && <span style={{ color: '#b45309' }}> · 插单估算</span>}
-            <span> · 缺料待排 {kpis.shortage_work_orders} 单</span>
+            <span> · 缺料未排 {kpis.shortage_work_orders} 单（计入未按期）</span>
           </div>
         </div>
 
@@ -328,16 +348,28 @@ export default function CockpitPage() {
           <div style={{ display: 'flex', gap: 14, fontSize: 11, color: 'var(--muted)', marginBottom: 6, flexWrap: 'wrap' }}>
             <span><span style={{ display: 'inline-block', width: 8, height: 8, background: '#94a3b8', borderRadius: 2, marginRight: 4 }} />历史实绩</span>
             <span><span style={{ display: 'inline-block', width: 8, height: 8, background: '#7c3aed', borderRadius: 2, marginRight: 4 }} />预测需求</span>
-            <span><span style={{ display: 'inline-block', width: 14, height: 0, borderTop: '2px dashed #059669', marginRight: 4, verticalAlign: 'middle' }} />有效产能</span>
+            <span><span style={{ display: 'inline-block', width: 14, height: 0, borderTop: '2px solid #059669', marginRight: 4, verticalAlign: 'middle' }} />有效产能</span>
+            {hasOverCap && (
+              <span><span style={{ display: 'inline-block', width: 8, height: 8, background: '#ef4444', borderRadius: 2, marginRight: 4 }} />超产能预警</span>
+            )}
           </div>
           <div style={{ height: 300 }}>
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={chartPoints} margin={{ top: 18, right: 16, left: 6, bottom: 6 }}>
+              <ComposedChart data={chartPoints} margin={{ top: 22, right: 18, left: 6, bottom: 6 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
+                {firstForecast && lastForecast && (
+                  <ReferenceArea
+                    x1={firstForecast.axisLabel}
+                    x2={lastForecast.axisLabel}
+                    fill="#f5f3ff"
+                    fillOpacity={0.55}
+                    ifOverflow="extendDomain"
+                  />
+                )}
                 <XAxis
                   dataKey="axisLabel"
-                  interval="preserveStartEnd"
-                  minTickGap={18}
+                  interval={denseMonthAxis ? 0 : 'preserveStartEnd'}
+                  minTickGap={denseMonthAxis ? 0 : 22}
                   tick={{ fontSize: 11, fill: '#475569' }}
                   tickLine={false}
                   axisLine={{ stroke: '#cbd5e1' }}
@@ -355,41 +387,83 @@ export default function CockpitPage() {
                     const pt = payload[0]?.payload as BalancedChartPoint | undefined;
                     if (!pt) return null;
                     const isFc = pt.phase === 'forecast';
-                    const rows = isFc
+                    const momText = pt.momPct == null
+                      ? '—'
+                      : `MoM ${pt.momPct >= 0 ? '+' : ''}${pt.momPct.toFixed(1)}%`;
+                    const rows: TooltipRow[] = isFc
                       ? [
                           { label: '预测需求', value: `${fmtNum(pt.forecast || 0, 0)} 件`, color: pt.isOverCap ? '#dc2626' : '#7c3aed', bold: true },
+                          ...(pt.baseline != null ? [{ label: '算法基线', value: `${fmtNum(pt.baseline, 0)} 件`, color: '#a78bfa' }] : []),
+                          ...(pt.eventDelta != null && Math.abs(pt.eventDelta) >= 0.5
+                            ? [{ label: '事件/因子净增减', value: `${pt.eventDelta > 0 ? '+' : ''}${fmtNum(pt.eventDelta, 0)} 件`, color: '#f59e0b' }]
+                            : []),
+                          { label: '较上期环比', value: momText, color: '#64748b' },
                           ...(pt.capacity != null ? [{ label: '有效产能', value: `${fmtNum(pt.capacity, 0)} 件`, color: '#059669' }] : []),
+                          ...(pt.loadPct != null
+                            ? [{ label: '负荷率', value: `${pt.loadPct}%`, color: pt.isOverCap ? '#dc2626' : '#059669', bold: pt.isOverCap }]
+                            : []),
                         ]
-                      : [{ label: '历史实绩', value: `${fmtNum(pt.actual || 0, 0)} 件`, color: '#475569', bold: true }];
+                      : [
+                          { label: '历史实绩', value: `${fmtNum(pt.actual || 0, 0)} 件`, color: '#475569', bold: true },
+                          { label: '较上期环比', value: momText, color: '#64748b' },
+                        ];
                     const footer = isFc
-                      ? pt.isOverCap
-                        ? `缺口 ${fmtNum(Math.abs(pt.gap || 0), 0)} 件（负荷 ${pt.loadPct ?? '—'}%）`
-                        : `富余 +${fmtNum(pt.gap || 0, 0)} 件（负荷 ${pt.loadPct ?? '—'}%）`
-                      : '该周期实际出货合计';
+                      ? pt.capacity == null
+                        ? '未配置同期有效产能口径'
+                        : pt.gap != null && pt.gap < 0
+                          ? `缺口 ${fmtNum(Math.abs(pt.gap), 0)} 件 · 负荷 ${pt.loadPct ?? '—'}%`
+                          : `富余 +${fmtNum(pt.gap || 0, 0)} 件 · 负荷 ${pt.loadPct ?? '—'}%`
+                      : '实绩已确认 · 作为预测基线参照';
+                    const noteTone: 'risk' | 'warn' | 'ok' | 'neutral' = !isFc
+                      ? 'neutral'
+                      : pt.isOverCap
+                        ? 'risk'
+                        : pt.explainNote.includes('节假日')
+                          ? 'warn'
+                          : 'ok';
                     return (
                       <ChartTooltipCard
                         title={pt.rangeTitle}
-                        badge={isFc ? '预测' : '实绩'}
+                        badge={isFc ? (pt.isOverCap ? '预测 · 超产能' : '预测') : '实绩'}
                         badgeTone={isFc ? (pt.isOverCap ? 'risk' : 'forecast') : 'history'}
                         rows={rows}
+                        note={pt.explainNote}
+                        noteTone={noteTone}
                         footer={footer}
                         footerTone={isFc ? (pt.isOverCap ? 'risk' : 'ok') : 'neutral'}
                       />
                     );
                   }}
                 />
-                <Bar isAnimationActive={false} dataKey="actual" name="历史实绩" fill="#94a3b8" radius={[6, 6, 0, 0]} maxBarSize={30} />
-                <Bar isAnimationActive={false} dataKey="forecast" name="预测需求" fill="#7c3aed" radius={[6, 6, 0, 0]} maxBarSize={30} />
+                <Bar isAnimationActive={false} dataKey="actual" name="历史实绩" stackId="demand" fill="#94a3b8" radius={[6, 6, 0, 0]} maxBarSize={32} />
+                <Bar isAnimationActive={false} dataKey="forecast" name="预测需求" stackId="demand" radius={[6, 6, 0, 0]} maxBarSize={32}>
+                  {chartPoints.map((pt) => (
+                    <Cell
+                      key={pt.key}
+                      fill={pt.isOverCap ? '#ef4444' : '#7c3aed'}
+                      stroke={pt.isOverCap ? '#b91c1c' : undefined}
+                      strokeWidth={pt.isOverCap ? 1.5 : 0}
+                    />
+                  ))}
+                </Bar>
                 <Line
                   isAnimationActive={false}
-                  type="monotone"
+                  type="linear"
                   dataKey="capacity"
                   name="有效产能"
                   stroke="#059669"
-                  strokeWidth={2}
-                  strokeDasharray="5 3"
-                  dot={false}
+                  strokeWidth={2.2}
+                  dot={{ r: 3.5, fill: '#fff', stroke: '#059669', strokeWidth: 2 }}
+                  activeDot={{ r: 5.5, fill: '#059669', stroke: '#fff', strokeWidth: 2 }}
                 />
+                {firstForecast && (
+                  <ReferenceLine
+                    x={firstForecast.axisLabel}
+                    stroke="#a78bfa"
+                    strokeDasharray="4 4"
+                    label={{ value: '预测 →', position: 'insideTopRight', fill: '#7c3aed', fontSize: 10, fontWeight: 600 }}
+                  />
+                )}
               </ComposedChart>
             </ResponsiveContainer>
           </div>

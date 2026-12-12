@@ -13,6 +13,7 @@ import {
   YAxis,
 } from 'recharts';
 import { apiPost, fmtNum } from '../api/client';
+import { BRAND } from '../brand';
 import { formatQtyAxis } from './ChartUtils';
 import { useAppContext } from '../store/AppContext';
 
@@ -84,8 +85,8 @@ interface ChatItem {
   id: string;
   role: 'user' | 'bot';
   text: string;
+  sourceQuestion?: string;
   meta?: Omit<AgentResponse, 'answer'>;
-  draftSubmitted?: string;
 }
 
 const ROUTE_QUESTIONS: Record<string, string[]> = {
@@ -105,7 +106,7 @@ const ROUTE_QUESTIONS: Record<string, string[]> = {
     '生成本周产销协同会前简报',
     '测算本周建议补产工单',
     '当前紧缺原料影响了哪些商品和工单？',
-    '导出产销平衡报表',
+    '库存与齐套看板的数据口径是什么？',
   ],
   '/aps': [
     '山姆渠道加急采购酥心糖礼盒 800 件，能不能接单？',
@@ -113,13 +114,34 @@ const ROUTE_QUESTIONS: Record<string, string[]> = {
     '方案 A/B/C 排产怎么对比？',
     '为什么有工单被缺料拦截了？',
   ],
-  '/execution': ['做一次计划失真体检，看看为什么总延期', '哪些产线工时偏差最大？', '导出执行偏差报表'],
-  '/config': [
-    '查一下酥心糖礼盒 500g 的商品画像与上下游关系',
-    '数据中台完备度体检，还缺哪些表？',
-  ],
-  '/ops': ['做一次计划失真体检，看看为什么总延期', '待审核异常有哪些？', '生成本周产销会前简报'],
 };
+
+function normalizeRoute(route: string): string {
+  const path = (route.split('?')[0] || '/').replace(/\/+$/, '') || '/';
+  if (path === '/' || path === '/demand' || path === '/sop' || path === '/aps') return path;
+  if (path.startsWith('/demand')) return '/demand';
+  if (path.startsWith('/sop')) return '/sop';
+  if (path.startsWith('/aps')) return '/aps';
+  return '/';
+}
+
+function draftToSimText(draft: ActionDraft, fallback: string): string {
+  const title = draft.title?.trim();
+  const rationale = draft.rationale?.trim();
+  if (title) return title;
+  if (rationale) return rationale;
+  return fallback;
+}
+
+function answerToSimText(message: ChatItem): string {
+  const answer = message.text
+    .replace(/[#>*`|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const question = (message.sourceQuestion || '').replace(/\s+/g, ' ').trim();
+  const prompt = answer || question;
+  return prompt.slice(0, 420);
+}
 
 function renderFormattedAnswer(text: string) {
   const rawLines = text.split('\n');
@@ -310,22 +332,33 @@ function InlineChart({ spec }: { spec: ChartSpec }) {
 export default function AiSidebar() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const { meta, factory, mode, version, selectedSku, aiOpen, setAiOpen, pendingPrompt, consumePendingPrompt, refreshAll, pushToast } =
-    useAppContext();
+  const {
+    meta,
+    factory,
+    mode,
+    version,
+    selectedSku,
+    aiOpen,
+    setAiOpen,
+    pendingPrompt,
+    consumePendingPrompt,
+    openGlobalSim,
+    runGlobalSimEvent,
+  } = useAppContext();
 
   const [wide, setWide] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [submittingDraftId, setSubmittingDraftId] = useState<string | null>(null);
+  const [simulatingId, setSimulatingId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatItem[]>([
     {
       id: 'welcome',
       role: 'bot',
       text:
-        '### 受控 AI Agent Harness 助手已就绪\n' +
+        `### ${BRAND.name} · 受控 AI 助手已就绪\n` +
         '- 看板上**有的和没画出来的中台数据**均可随时追问（如“酥心糖礼盒下个月每周预测”、“核心紧缺料影响哪些工单”），自动返回**真实数字 + 交互图表 + 上下游影响链**。\n' +
-        '- 支持基于 SKU 画像与类比品生成冷启动/促销/缺料草案，并在对话内一键提交人工审核。\n' +
-        '- 可在「配置与画像档案 → AI 模型配置」中随时接入 DeepSeek / 通义千问 / Ollama 等任意 OpenAI 兼容模型。',
+        '- 我只读不改数：任何调整建议都会先带入顶部**模拟经营**推演，确认 Diff 后再统一发布。\n' +
+        '- 需要接入 DeepSeek / 通义千问 / Ollama，请在左侧「后台与算法配置」抽屉中设置。',
     },
   ]);
 
@@ -353,6 +386,7 @@ export default function AiSidebar() {
           id: res.plan_id,
           role: 'bot',
           text: res.answer,
+          sourceQuestion: trimmed,
           meta: {
             plan_id: res.plan_id,
             trace_id: res.trace_id,
@@ -380,34 +414,14 @@ export default function AiSidebar() {
     }
   };
 
-  const handleSubmitDraft = async (msgId: string, draft: ActionDraft) => {
-    setSubmittingDraftId(msgId);
-    try {
-      const endpoint = draft.endpoint || '/demand/events';
-      const body = draft.payload || draft.submit_payload || {};
-      const res = await apiPost<Record<string, unknown>>(endpoint, body);
-      const summary =
-        draft.kind === 'demand_event'
-          ? `已提交审核队列（事件 ${String(res.event_id || '')} · ${String(res.status || '待审核')}）`
-          : draft.kind === 'mps_commit'
-            ? `已下发 ${String(res.created_count || 0)} 张 MPS 工单至 APS 排产`
-            : draft.kind === 'sop_scenario'
-              ? `已切换 S&OP 方案为「${String(res.selected_scene || '')}」（联动 APS ${String(res.linked_aps_plan || '')}）`
-              : draft.kind === 'aps_move'
-                ? `已调优工单 ${String(res.mo_id || '')} 优先级为「${String(res.priority || '')}」并重排`
-                : draft.kind === 'review_act'
-                  ? `已完成审核 ${String(res.todo_id || '')}（生成规则 ${String(res.created_rule_id || '无')}）`
-                  : '人工确认执行成功';
-      setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, draftSubmitted: summary } : m)));
-      pushToast('ok', summary);
-      refreshAll();
-    } catch (e) {
-      const errMsg = `执行失败：${(e as Error).message}`;
-      setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, draftSubmitted: errMsg } : m)));
-      pushToast('err', errMsg);
-    } finally {
-      setSubmittingDraftId(null);
-    }
+  const sendToSim = async (messageId: string, prompt: string) => {
+    const text = prompt.trim();
+    if (!text || simulatingId) return;
+    setSimulatingId(messageId);
+    setAiOpen(false);
+    openGlobalSim();
+    await runGlobalSimEvent(text);
+    setSimulatingId(null);
   };
 
   useEffect(() => {
@@ -431,9 +445,9 @@ export default function AiSidebar() {
       <div className="ai-header">
         <div className="ai-avatar">AI</div>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--ink)' }}>计划智能体助手</div>
+          <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--ink)' }}>AI 助手 · {BRAND.shortName}</div>
           <div style={{ fontSize: 11, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {meta?.llm_configured ? `真 LLM: ${meta.llm_model}` : '本地工具编排模式（可在配置页接 LLM）'}
+            {meta?.llm_configured ? `真 LLM: ${meta.llm_model}` : `${BRAND.name} · 本地工具编排模式`}
           </div>
         </div>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
@@ -498,11 +512,9 @@ export default function AiSidebar() {
 
               {/* 关系网状中台上下游影响链 */}
               {m.meta?.impact_chain && m.meta.impact_chain.length > 0 && (
-                <div style={{ marginTop: 8, padding: '7px 9px', background: '#fff', border: '1px solid var(--line)', borderRadius: 8 }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)', marginBottom: 5 }}>
-                    网状中台上下游影响链
-                  </div>
-                  <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                <div className="ai-impact">
+                  <div className="ai-impact-title">网状中台上下游影响链</div>
+                  <div className="flex-row" style={{ flexWrap: 'wrap' }}>
                     {m.meta.impact_chain.map((chip, idx) => (
                       <span
                         key={idx}
@@ -525,61 +537,50 @@ export default function AiSidebar() {
                 </div>
               )}
 
-              {/* 白盒证据链 */}
+              {/* 白盒依据：公式与关键步骤在气泡内直接可见 */}
               {m.meta?.whitebox_evidence && m.meta.whitebox_evidence.length > 0 && (
-                <details style={{ marginTop: 7, fontSize: 11.5, color: 'var(--muted)' }}>
-                  <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink-2)' }}>
-                    查看白盒依据 ({m.meta.whitebox_evidence.length})
-                  </summary>
-                  <ul style={{ margin: '4px 0 0 16px', padding: 0 }}>
+                <div className="ai-evidence">
+                  <div className="ai-evidence-title">白盒计算依据 · {m.meta.whitebox_evidence.length} 步</div>
+                  <ol className="ai-evidence-list">
                     {m.meta.whitebox_evidence.map((ev, idx) => (
-                      <li key={idx} style={{ marginBottom: 2 }}>
-                        {ev}
+                      <li key={idx}>
+                        <span className="ai-evidence-step">步骤 {idx + 1}</span>
+                        <span>{ev}</span>
                       </li>
                     ))}
-                  </ul>
-                </details>
+                  </ol>
+                </div>
               )}
 
-              {/* 可确认草案卡（人工确认门控） */}
+              {/* 只读调整建议：不在对话里直接写库，统一带入顶部模拟经营 */}
               {m.meta?.action_draft && (
-                <div
-                  style={{
-                    marginTop: 8,
-                    padding: '9px 10px',
-                    background: '#f5f3ff',
-                    border: '1px solid #ddd6fe',
-                    borderRadius: 8,
-                  }}
-                >
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#5b21b6', marginBottom: 4 }}>
-                    待确认草案：{m.meta.action_draft.title}
-                  </div>
-                  {m.draftSubmitted ? (
-                    <div style={{ fontSize: 11.5, color: '#047857', fontWeight: 600 }}>✓ {m.draftSubmitted}</div>
-                  ) : (
+                <div className="ai-draft-card">
+                  <div className="ai-draft-title">可带入模拟条的调整建议：{m.meta.action_draft.title}</div>
+                  {m.meta.action_draft.rationale && (
+                    <div className="ai-draft-rationale">{m.meta.action_draft.rationale}</div>
+                  )}
+                  <div className="ai-draft-actions">
                     <button
                       className="btn btn-primary btn-sm"
-                      disabled={submittingDraftId === m.id}
-                      onClick={() => void handleSubmitDraft(m.id, m.meta!.action_draft!)}
+                      disabled={simulatingId === m.id}
+                      onClick={() => void sendToSim(m.id, draftToSimText(m.meta!.action_draft!, answerToSimText(m)))}
                     >
-                      {submittingDraftId === m.id
-                        ? '执行中...'
-                        : m.meta.action_draft.button_label || '确认提交审核队列（不直接覆盖基线）'}
+                      {simulatingId === m.id ? '带入中…' : '带入模拟经营推演 →'}
                     </button>
-                  )}
+                    <span className="sub-text">只读建议，不直接写库</span>
+                  </div>
                 </div>
               )}
 
               {m.meta && m.meta.citations.length > 0 && (
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+                <div className="ai-citation-row">
                   {m.meta.citations.map((c, idx) =>
                     c.external === 'true' ? (
                       <a key={idx} href={c.route} className="btn btn-sm btn-soft" style={{ textDecoration: 'none' }}>
                         ↓ {c.label}
                       </a>
                     ) : (
-                      <button key={idx} className="btn btn-sm btn-soft" onClick={() => navigate(c.route)}>
+                      <button key={idx} className="btn btn-sm btn-soft" onClick={() => navigate(normalizeRoute(c.route))}>
                         → {c.label}
                       </button>
                     )
@@ -588,9 +589,9 @@ export default function AiSidebar() {
               )}
 
               {m.meta && (m.meta.trace_id || (m.meta.verifier_notes && m.meta.verifier_notes.length > 0)) && (
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8, paddingTop: 6, borderTop: '1px dashed var(--line-soft)', fontSize: 10.5, color: 'var(--faint)' }}>
+                <div className="ai-trace">
                   {m.meta.trace_id && (
-                    <span className="tnum" style={{ cursor: 'pointer' }} onClick={() => navigate('/ops')} title="前往 /ops 治理页查看全链路 Trace 瀑布图">
+                    <span className="tnum" title="Trace 仅保留在后台日志与运维抽屉，不跳转主路由">
                       Trace: {m.meta.trace_id}
                     </span>
                   )}
@@ -600,12 +601,25 @@ export default function AiSidebar() {
                   )}
                 </div>
               )}
+
+              {m.id !== 'welcome' && (
+                <div className="ai-sim-row">
+                  <button
+                    className="btn btn-sm btn-soft"
+                    disabled={simulatingId === m.id}
+                    onClick={() => void sendToSim(m.id, answerToSimText(m))}
+                  >
+                    {simulatingId === m.id ? '带入中…' : '带入模拟经营推演 →'}
+                  </button>
+                  <span className="sub-text">把当前问题或建议带入顶部模拟条，先看 Diff 再发布</span>
+                </div>
+              )}
             </div>
           )
         )}
         {loading && (
           <div className="ai-msg-bot" style={{ color: 'var(--muted)' }}>
-            正在调度 Agent Harness 工具穿透中台数据并生成图表...
+            正在查询中台数据并生成图表…
           </div>
         )}
       </div>

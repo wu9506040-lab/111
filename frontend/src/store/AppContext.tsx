@@ -253,7 +253,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setApsDraftEdited = useCallback((draft: Record<string, any> | null) => {
-    setSimState((prev) => ({ ...prev, apsDraftEdited: draft }));
+    setSimState((prev) => ({
+      ...prev,
+      apsDraftEdited: draft,
+      affected: draft ? { ...prev.affected, aps: true } : prev.affected,
+    }));
   }, []);
 
   const runGlobalSimEvent = useCallback(
@@ -288,8 +292,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const publishGlobalSim = useCallback(
     async (opts?: { demandVersionName?: string; apsVersionName?: string; note?: string }) => {
       const res = simState.result;
-      if (!res) {
-        pushToast('warn', '还没有可发布的推演结果');
+      const hasApsDraft = Boolean(simState.apsDraftEdited);
+      if (!res && !hasApsDraft) {
+        pushToast('warn', '还没有可发布的推演结果或排产草稿');
         return;
       }
       const stamp = new Date();
@@ -298,14 +303,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const apsName = opts?.apsVersionName || `APS-${ymd}-重排版`;
       try {
         await apiPost('/sim/publish', {
-          publish_demand: Boolean(simState.affected.demand && res.demand_draft),
+          publish_demand: Boolean(simState.affected.demand && res?.demand_draft),
           demand_version_name: demandName,
-          publish_aps: Boolean(simState.affected.aps && (simState.apsDraftEdited || res.aps_draft)),
+          publish_aps: Boolean(simState.affected.aps && (simState.apsDraftEdited || res?.aps_draft)),
           aps_version_name: apsName,
-          note: opts?.note || res.summary,
-          demand_draft: res.demand_draft,
-          aps_draft: simState.apsDraftEdited || res.aps_draft,
-          maint_blocks: res.maint_blocks,
+          note: opts?.note || res?.summary || '排产甘特手工拖拽调整发布',
+          demand_draft: res?.demand_draft ?? null,
+          aps_draft: simState.apsDraftEdited || res?.aps_draft || null,
+          maint_blocks: res?.maint_blocks ?? [],
           actor: currentUser.display_name,
         });
         setSimState((prev) => ({

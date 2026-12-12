@@ -9,6 +9,41 @@ const EVENT_LABEL: Record<string, string> = {
   mixed: '混合事件',
 };
 
+interface SpeechResultEventLike {
+  results?: {
+    [index: number]: {
+      [index: number]: { transcript?: string };
+    };
+  };
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechResultEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+interface SpeechRecognitionConstructor {
+  new (): SpeechRecognitionLike;
+}
+
+type SpeechWindow = Window & {
+  SpeechRecognition?: SpeechRecognitionConstructor;
+  webkitSpeechRecognition?: SpeechRecognitionConstructor;
+};
+
+interface MaintBlockLike {
+  line_code?: string;
+  start_date?: string;
+  hours?: number;
+  label?: string;
+  type?: string;
+}
+
 /**
  * 全局模拟经营条：一句话说清「出什么事了」，系统分流推演，给出改前改后与白盒口径，
  * 人工确认后按影响范围发布，覆盖为新的生效版本。它常驻在顶栏下方，四页共用。
@@ -29,7 +64,7 @@ export default function GlobalSimBar() {
   const [listening, setListening] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const recognitionRef = useRef<any>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   useEffect(() => {
     if (simState.composerOpen && inputRef.current) inputRef.current.focus();
@@ -58,6 +93,7 @@ export default function GlobalSimBar() {
   }, [simState.active]);
 
   const result = simState.result;
+  const hasPublishable = Boolean(result || simState.apsDraftEdited);
 
   const submit = async () => {
     if (!text.trim() && !files.length) return;
@@ -67,7 +103,7 @@ export default function GlobalSimBar() {
   };
 
   const toggleVoice = () => {
-    const W = window as any;
+    const W = window as SpeechWindow;
     const SR = W.SpeechRecognition || W.webkitSpeechRecognition;
     if (!SR) {
       alert('当前浏览器不支持语音转文字，请直接打字或改用 Chrome / Edge');
@@ -82,7 +118,7 @@ export default function GlobalSimBar() {
     rec.lang = 'zh-CN';
     rec.continuous = false;
     rec.interimResults = false;
-    rec.onresult = (ev: any) => {
+    rec.onresult = (ev: SpeechResultEventLike) => {
       const said = ev.results?.[0]?.[0]?.transcript || '';
       setText((prev) => (prev ? `${prev}${said}` : said));
     };
@@ -140,9 +176,9 @@ export default function GlobalSimBar() {
           </button>
           <button
             className="btn btn-sm btn-primary"
-            disabled={!result || simState.running}
+            disabled={!hasPublishable || simState.running}
             onClick={() => setConfirmOpen(true)}
-            title={result ? '把草稿按影响范围发布为新的生效版本' : '先推演一次再发布'}
+            title={hasPublishable ? '把草稿按影响范围发布为新的生效版本' : '先推演一次或手工拖拽一张工单再发布'}
           >
             发布生效
           </button>
@@ -218,6 +254,13 @@ export default function GlobalSimBar() {
           </div>
         )}
 
+        {!result && simState.apsDraftEdited && (
+          <div className="sim-rule" style={{ background: '#f5f3ff' }}>
+            <span className="sim-rule-tag">排产草稿</span>
+            <span>当前只有甘特手工拖拽调整，未经过事件推演；确认后按「智能排产」影响范围发布。</span>
+          </div>
+        )}
+
         {result && (
           <div className="sim-result">
             <div className="sim-result-line">
@@ -246,7 +289,10 @@ export default function GlobalSimBar() {
                 <span className="sim-rule-tag">新增停机块</span>
                 <span>
                   {result.maint_blocks
-                    .map((b: any) => `${b.line_code} ${b.start_date} 起 ${fmtNum(b.hours, 1)}h（${b.label || b.type}）`)
+                    .map((raw) => {
+                      const b = raw as MaintBlockLike;
+                      return `${b.line_code || ''} ${b.start_date || ''} 起 ${fmtNum(b.hours || 0, 1)}h（${b.label || b.type || '停机'}）`;
+                    })
                     .join('；')}
                 </span>
               </div>
@@ -255,7 +301,7 @@ export default function GlobalSimBar() {
         )}
       </div>
 
-      {confirmOpen && result && (
+      {confirmOpen && hasPublishable && (
         <div className="sim-confirm-mask" onClick={() => setConfirmOpen(false)}>
           <div className="sim-confirm" onClick={(e) => e.stopPropagation()}>
             <div style={{ fontSize: 14.5, fontWeight: 700 }}>确认发布这一版吗？</div>
@@ -265,7 +311,7 @@ export default function GlobalSimBar() {
               影响范围：
               {simState.affected.demand ? ' 需求预测' : ''}
               {simState.affected.inventory ? ' 库存与齐套' : ''}
-              {simState.affected.aps ? ' 智能排产' : ''}
+              {simState.affected.aps ? ` 智能排产${simState.apsDraftEdited ? `（${result ? '含手工拖拽草稿' : '手工拖拽草稿'}）` : ''}` : ''}
               {!(simState.affected.demand || simState.affected.inventory || simState.affected.aps) && ' 无（本次推演未产生可发布变动）'}
             </div>
             <div style={{ display: 'flex', gap: 8, marginTop: 16, justifyContent: 'flex-end' }}>

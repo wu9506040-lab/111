@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { CSSProperties } from 'react';
 import { apiGet, fmtNum } from '../api/client';
+import { downloadCsv } from '../utils/csv';
 import { useAppContext } from '../store/AppContext';
 
 interface Product {
@@ -55,19 +56,9 @@ const materialSuggestion = (m: Material): string => {
   return '齐套充足，按计划领用';
 };
 
-const csvCell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-
-function downloadCsv(rows: (string | number)[][], filename: string) {
-  const csv = '\ufeff' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+/** 原料风险判定：缺料、低于安全库存、已触安全库存或临期，任一命中即需关注。 */
+function isRiskMaterial(m: Material): boolean {
+  return m.status !== '充足' || m.on_hand < m.safety_stock || (m.min_shelf_life_days ?? 90) <= 30;
 }
 
 export default function SopPage() {
@@ -103,11 +94,6 @@ export default function SopPage() {
   const factoryName = (code: string) =>
     meta?.factories.find((f) => f.factory_code === code)?.factory_name || code || '—';
 
-  const riskMaterials = useMemo(
-    () => materials.filter((m) => m.status !== '充足' || m.on_hand < m.safety_stock || (m.min_shelf_life_days ?? 90) <= 30),
-    [materials],
-  );
-
   const visibleProducts = useMemo(() => {
     const kw = search.trim().toLowerCase();
     return products.filter((p) => {
@@ -120,14 +106,14 @@ export default function SopPage() {
     const kw = search.trim().toLowerCase();
     return materials
       .filter((m) => {
-        if (onlyRisk && !riskMaterials.some((r) => r.material_id === m.material_id)) return false;
+        if (onlyRisk && !isRiskMaterial(m)) return false;
         return !kw || `${m.material_name}${m.material_id}${m.supplier}${m.material_type}`.toLowerCase().includes(kw);
       })
       .sort((a, b) => {
         const rank = (m: Material) => (m.status === '缺料' ? 0 : m.on_hand < m.safety_stock || m.status === '触及安全库存' ? 1 : 2);
         return rank(a) - rank(b) || b.plan_week_gap - a.plan_week_gap;
       });
-  }, [materials, riskMaterials, onlyRisk, search]);
+  }, [materials, onlyRisk, search]);
 
   const shortageCount = view === 'product'
     ? products.filter((p) => p.alert_type === 'shortage').length
@@ -179,7 +165,10 @@ export default function SopPage() {
       .then((res) => {
         if (res) pushToast('ok', `已生成补排推演草稿：${p.sku_name} ${fmtNum(qty)} ${p.unit}`);
       })
-      .finally(() => setReplenishing(''));
+      .catch((e: unknown) => {
+        // 页面已经跳走，不再 setReplenishing；只把失败原因交给全局 toast。
+        pushToast('err', `补排推演失败：${e instanceof Error ? e.message : '未知错误'}`);
+      });
   }
 
   if (loading && !products.length && !materials.length) {
@@ -293,7 +282,7 @@ export default function SopPage() {
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 5 }}>
                           <span style={{ fontSize: 11.5, color: '#475569', wordBreak: 'break-word' }}>{p.suggestion}</span>
-                          {p.alert_type !== 'ok' && (
+                          {p.alert_type === 'shortage' && (
                             <button
                               className="btn btn-sm btn-soft"
                               style={{ whiteSpace: 'nowrap' }}

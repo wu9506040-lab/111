@@ -53,6 +53,21 @@ function stampToSeconds(raw?: string): string {
   return s.length === 16 ? `${s}:00` : s;
 }
 
+/** 单品模拟只缩放命中的 SKU；全公司模拟才允许所有 SKU 共用比例。 */
+function skuSimRatio(
+  draft: Record<string, unknown> | null | undefined,
+  skuId: string,
+  demandAffected: boolean,
+  companyRatio: number,
+): number {
+  if (!demandAffected || !draft) return 1;
+  if (draft.scope === 'sku') {
+    return draft.sku_id === skuId ? 1 + Number(draft.pct || 0) / 100 : 1;
+  }
+  if (draft.scope === 'company') return companyRatio;
+  return 1;
+}
+
 export default function DemandPage() {
   const {
     meta, version, setVersion, factory, selectedSku, setSelectedSku, refreshTick, refreshAll,
@@ -83,16 +98,9 @@ export default function DemandPage() {
   const diff = simState.result?.diff;
   const simRatio = simDemand && diff && diff.old_forecast_sum > 0 ? diff.new_forecast_sum / diff.old_forecast_sum : 1;
 
-  /** 单品模拟只缩放命中的 SKU；全公司模拟才允许所有 SKU 共用比例。 */
-  function skuSimRatio(skuId: string): number {
-    const draft = simState.result?.demand_draft;
-    if (!simDemand || !draft) return 1;
-    if (draft.scope === 'sku') {
-      return draft.sku_id === skuId ? 1 + Number(draft.pct || 0) / 100 : 1;
-    }
-    if (draft.scope === 'company') return simRatio;
-    return 1;
-  }
+  /** 当前页面统一从全局草稿取数：只有命中当前 SKU 时才返回非 1 比例。 */
+  const ratioForSku = (skuId: string) =>
+    skuSimRatio(simState.result?.demand_draft, skuId, simDemand, simRatio);
 
   useEffect(() => {
     let alive = true;
@@ -142,7 +150,9 @@ export default function DemandPage() {
   const chartPoints = useMemo(() => buildBalancedTimeSeries(rawPoints, granularity, horizonWeeks), [rawPoints, granularity, horizonWeeks]);
 
   const chartData = useMemo(() => {
-    const ratio = selectedSku ? skuSimRatio(selectedSku) : 1;
+    const ratio = selectedSku
+      ? skuSimRatio(simState.result?.demand_draft, selectedSku, simDemand, simRatio)
+      : 1;
     const simOn = simDemand && ratio !== 1;
     const pts = chartPoints.map((p) => ({ ...p, simForecast: simOn && p.forecast != null ? Math.round(p.forecast * ratio) : null }));
     const firstFc = pts.findIndex((p) => p.phase === 'forecast');
@@ -150,7 +160,6 @@ export default function DemandPage() {
       pts[firstFc - 1].simForecast = Math.round(Number(pts[firstFc - 1].actual) * ratio);
     }
     return pts;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chartPoints, simDemand, simRatio, selectedSku, simState.result?.demand_draft]);
 
   const forecastPoints = chartData.filter((p) => p.phase === 'forecast');
@@ -265,7 +274,7 @@ export default function DemandPage() {
   const simNew = diff?.new_forecast_sum ?? k.forecast_12w_total;
   const accuracy = Math.round((100 - (k.adjusted_wape ?? k.baseline_wape)) * 10) / 10;
   const unit = detail?.sku.unit || selectedRow?.unit || '件';
-  const selectedSimActive = Boolean(simDemand && selectedSku && skuSimRatio(selectedSku) !== 1);
+  const selectedSimActive = Boolean(simDemand && selectedSku && ratioForSku(selectedSku) !== 1);
 
   const kpiCards: { label: string; value: ReactNode; meta: ReactNode; badge?: boolean }[] = [
     {
@@ -602,7 +611,7 @@ export default function DemandPage() {
         width={480}
       >
         {ledgerSku && (() => {
-          const ledgerRatio = skuSimRatio(ledgerSku.sku_id);
+          const ledgerRatio = ratioForSku(ledgerSku.sku_id);
           const simDelta = simDemand && ledgerRatio !== 1 ? Math.round(ledgerSku.current_12w * (ledgerRatio - 1) * 10) / 10 : 0;
           const lines = [
             { label: '历史统计基线', value: ledgerSku.baseline_12w, note: '近 12 周实绩外推' },

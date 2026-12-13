@@ -354,7 +354,7 @@ export default function SopPage() {
                       </td>
                       <td>
                         <span className={`pill ${m.status === '缺料' ? 'pill-risk' : m.status === '充足' && !low && !expiring ? 'pill-ok' : 'pill-warn'}`}>
-                          {m.status === '缺料' ? '缺料' : low || m.status === '触及安全库存' ? '低水位' : expiring ? '临期' : '正常'}
+                          {m.status === '缺料' ? '缺料' : m.status === '触及安全库存' ? '触及安全库存' : low ? '低水位' : expiring ? '临期' : '正常'}
                         </span>
                       </td>
                       <td style={{ fontSize: 11.5, color: '#475569' }}>{materialSuggestion(m)}</td>

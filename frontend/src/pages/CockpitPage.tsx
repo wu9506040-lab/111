@@ -6,6 +6,7 @@ import {
   ComposedChart,
   Line,
   ReferenceArea,
+  ReferenceDot,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -116,12 +117,83 @@ function riskPillClass(level: string): string {
   return 'pill-ok';
 }
 
+function compactRiskTitle(title: string): string {
+  const firstClause = title.split(/[，（）(]/)[0].trim();
+  return firstClause || title;
+}
+
+interface ChartLabelBox {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
+function OverCapBadge({ viewBox, text }: { viewBox?: ChartLabelBox; text: string }) {
+  const centerX = (viewBox?.x ?? 0) + (viewBox?.width ?? 0) / 2;
+  const centerY = viewBox?.y ?? 0;
+  const badgeWidth = Math.max(82, text.length * 7 + 18);
+  return (
+    <g transform={`translate(${centerX}, ${centerY})`} pointerEvents="none">
+      <rect
+        x={-badgeWidth / 2}
+        y={-34}
+        width={badgeWidth}
+        height={19}
+        rx={9.5}
+        fill="#be123c"
+        stroke="#ffffff"
+        strokeWidth={1.5}
+      />
+      <text x={0} y={-20.5} textAnchor="middle" fill="#ffffff" fontSize={10} fontWeight={700}>
+        {text}
+      </text>
+    </g>
+  );
+}
+
+function EndLineLabels({ viewBox }: { viewBox?: ChartLabelBox }) {
+  const x = (viewBox?.x ?? 0) + (viewBox?.width ?? 0) + 8;
+  const y = viewBox?.y ?? 0;
+  return (
+    <g pointerEvents="none">
+      <text x={x} y={y - 4} fill="#4F46E5" fontSize={11} fontWeight={700}>
+        预测
+      </text>
+      <text x={x} y={y + 12} fill="#0D9488" fontSize={11} fontWeight={700}>
+        产能
+      </text>
+    </g>
+  );
+}
+
+function compactGap(gap: number | null): string {
+  if (gap == null) return '—';
+  const abs = Math.abs(gap);
+  if (abs >= 10000) return `${(abs / 10000).toFixed(1)}万`;
+  return `${fmtNum(abs, 0)} 件`;
+}
+
+function compactReason(point: BalancedChartPoint, overPct: number | null): { text: string; tone: 'risk' | 'warn' } | null {
+  const isHoliday = point.explainNote.includes('节假日') || point.explainNote.includes('春节');
+  const hasEvent = point.eventDelta != null && Math.abs(point.eventDelta) >= 0.5;
+  if (!point.isOverCap && !isHoliday && !hasEvent) return null;
+  if (isHoliday) return { text: '含春节放假，有效产能大幅回落', tone: 'warn' };
+  if (hasEvent && point.eventDelta != null) {
+    return {
+      text: `促销事件拉动 ${point.eventDelta > 0 ? '+' : ''}${fmtNum(point.eventDelta, 0)} 件`,
+      tone: 'warn',
+    };
+  }
+  return { text: `需求超有效产能 ${overPct ?? '—'}%`, tone: 'risk' };
+}
+
 export default function CockpitPage() {
   const { version, factory, mode, refreshTick, meta, simState, openGlobalSim, askAiWith } = useAppContext();
   const navigate = useNavigate();
   const [data, setData] = useState<CockpitData | null>(null);
   const [chartGranularity, setChartGranularity] = useState<TimeGranularity>('month');
-  const [chartHorizon, setChartHorizon] = useState<number>(12);
+  const [chartHorizon, setChartHorizon] = useState<number>(27);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -161,9 +233,11 @@ export default function CockpitPage() {
     const spread = Math.min(0.25, Math.max(0.01, Number.isFinite(rawWape) ? Number(rawWape) / 100 : 0.12));
     const historyKeys = chartPoints.filter((p) => p.phase === 'history').map((p) => p.key);
     const boundaryKey = historyKeys[historyKeys.length - 1];
+    const firstForecastCapacity = chartPoints.find((p) => p.phase === 'forecast' && p.capacity != null)?.capacity ?? null;
     return chartPoints.map((point) => {
       const forecast = point.forecast;
       const isBoundary = boundaryKey != null && point.key === boundaryKey && point.actual != null;
+      const capacity = isBoundary && point.capacity == null ? firstForecastCapacity : point.capacity;
       const confidenceRange =
         point.phase === 'forecast' && forecast != null && Number.isFinite(forecast)
           ? ([
@@ -177,7 +251,7 @@ export default function CockpitPage() {
         point.isOverCap && point.capacity != null && forecast != null && forecast > point.capacity
           ? ([Math.round(point.capacity), Math.round(forecast)] as [number, number])
           : null;
-      return { ...point, confidenceRange, overCapRange };
+      return { ...point, capacity, confidenceRange, overCapRange };
     });
   }, [chartPoints, data?.kpis.backtest_wape_pct]);
 
@@ -200,26 +274,6 @@ export default function CockpitPage() {
     },
     null,
   );
-
-  const forecastTags = forecastPoints
-    .map((point) => {
-      if (point.explainNote.includes('节假日') || point.explainNote.includes('春节')) {
-        return { key: `${point.key}-holiday`, label: `${point.axisLabel} 节假日`, tone: 'holiday' };
-      }
-      if (point.eventDelta != null && point.eventDelta >= 0.5) {
-        return {
-          key: `${point.key}-event`,
-          label: `${point.axisLabel} 事件 +${fmtNum(point.eventDelta, 0)}`,
-          tone: 'event',
-        };
-      }
-      return null;
-    })
-    .filter((tag): tag is { key: string; label: string; tone: string } => tag != null);
-  const eventTags = [
-    ...forecastTags.filter((tag) => tag.tone === 'holiday'),
-    ...forecastTags.filter((tag) => tag.tone !== 'holiday'),
-  ].slice(0, 4);
 
   if (error) return <div className="banner banner-err">加载经营总览失败：{error}</div>;
   if (!data) return <div className="banner banner-info">正在汇总公司经营大盘数据...</div>;
@@ -255,10 +309,15 @@ export default function CockpitPage() {
     return <circle cx={props.cx} cy={props.cy} r={4.2} fill="#ffffff" stroke="#334155" strokeWidth={2} />;
   };
 
-  const diagnosisLead = worstOverCap
-    ? `预测期平均负荷 ${kpis.forecast_load_pct}%，${worstOverCap.axisLabel} 缺口 ${fmtNum(Math.abs(worstOverCap.gap ?? 0), 0)} 件（负荷 ${worstOverCap.loadPct ?? '—'}%），是当前最大供需矛盾。`
-    : `预测期平均负荷 ${kpis.forecast_load_pct}%，当前未出现超产能月份，重点转向交付与齐套。`;
-  const diagnosisTail = `${kpis.shortage_work_orders} 单工单缺料未排，库存平均覆盖 ${kpis.inventory_coverage_days} 天；先锁定「${firstRisk?.title || '关键物料'}」，再决定备库、加班或外协。`;
+  const holidayPoint = forecastPoints.find(
+    (point) => point.explainNote.includes('春节') || point.explainNote.includes('节假日'),
+  );
+  const holidayLabel = holidayPoint?.explainNote.includes('春节') ? '春节' : '节假日';
+  const worstGapBadge =
+    worstOverCap?.gap != null
+      ? `缺口 -${compactGap(worstOverCap.gap)} · ${Math.round(worstOverCap.loadPct ?? 0)}%`
+      : '';
+  const diagnosisConclusion = firstRisk?.title || `预测期平均负荷 ${kpis.forecast_load_pct}%，暂无重大缺口`;
 
   return (
     <div className="cockpit-page">
@@ -388,10 +447,10 @@ export default function CockpitPage() {
                 供需平衡与产能预测
                 <InfoTip
                   title="图表口径"
-                  text="灰线为历史实绩，靛紫线为滚动预测需求，灰点线为算法基线，青绿虚线为同期有效产能上限；淡紫半透明带为按回测 WAPE 估算的 P10–P90 区间，珊瑚红包络为预测高于产能的风险区域。按月使用自然月日历天口径，切换跨度只影响图表，不影响上方 12 周主 KPI。"
+                  text="灰线为历史实绩，靛紫线为滚动预测需求，青绿虚线为同期有效产能上限；淡紫极淡带为按回测 WAPE 估算的 P10–P90 区间，珊瑚红包络为预测高于产能的风险区域。按月使用自然月日历天口径，切换跨度只影响图表，不影响上方 12 周主 KPI。"
                 />
               </h3>
-              <p className="cockpit-chart-subtitle">实绩 / 滚动预测 / 产能上限 · 置信区间与超产风险同图判读</p>
+              <p className="cockpit-chart-subtitle">实绩 / 滚动预测 / 产能上限 · 超产风险一眼可见</p>
             </div>
             <div className="cockpit-chart-controls">
               <div className="seg-group">
@@ -421,7 +480,6 @@ export default function CockpitPage() {
           <div className="cockpit-chart-legend" aria-label="图例">
             <span className="cockpit-legend-item"><i className="cockpit-legend-line is-actual" />历史实绩</span>
             <span className="cockpit-legend-item"><i className="cockpit-legend-line is-forecast" />预测需求</span>
-            <span className="cockpit-legend-item"><i className="cockpit-legend-line is-baseline" />算法基线</span>
             <span className="cockpit-legend-item"><i className="cockpit-legend-line is-capacity" />有效产能</span>
             <span className="cockpit-legend-item"><i className="cockpit-legend-band is-confidence" />P10–P90 区间</span>
             {hasOverCap && <span className="cockpit-legend-item"><i className="cockpit-legend-band is-risk" />超产能风险</span>}
@@ -429,15 +487,15 @@ export default function CockpitPage() {
 
           <div className="cockpit-chart-canvas">
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={chartData} margin={{ top: 24, right: 18, left: 6, bottom: 4 }}>
+              <ComposedChart data={chartData} margin={{ top: 24, right: 68, left: 6, bottom: 4 }}>
                 <defs>
                   <linearGradient id="cockpitActualFill" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#334155" stopOpacity={0.12} />
                     <stop offset="100%" stopColor="#334155" stopOpacity={0} />
                   </linearGradient>
                   <linearGradient id="cockpitOverCapFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#f43f5e" stopOpacity={0.26} />
-                    <stop offset="100%" stopColor="#f43f5e" stopOpacity={0.06} />
+                    <stop offset="0%" stopColor="#f43f5e" stopOpacity={0.34} />
+                    <stop offset="100%" stopColor="#f43f5e" stopOpacity={0.1} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
@@ -473,53 +531,43 @@ export default function CockpitPage() {
                     const pt = payload[0]?.payload as CockpitChartPoint | undefined;
                     if (!pt) return null;
                     const isFc = pt.phase === 'forecast';
-                    const momText = pt.momPct == null
-                      ? '—'
-                      : `MoM ${pt.momPct >= 0 ? '+' : ''}${pt.momPct.toFixed(1)}%`;
-                    const gapText = pt.gap == null
-                      ? '—'
-                      : pt.gap < 0
-                        ? `缺口 ${fmtNum(Math.abs(pt.gap), 0)} 件`
-                        : `富余 +${fmtNum(pt.gap, 0)} 件`;
-                    const overPct = pt.loadPct != null && pt.loadPct > 100
-                      ? Math.round((pt.loadPct - 100) * 10) / 10
-                      : null;
+                    const overPct =
+                      pt.loadPct != null && pt.loadPct > 100 ? Math.round((pt.loadPct - 100) * 10) / 10 : null;
+                    const gapValue =
+                      pt.gap == null
+                        ? '—'
+                        : pt.gap < 0
+                          ? `-${fmtNum(Math.abs(pt.gap), 0)} 件`
+                          : `+${fmtNum(pt.gap, 0)} 件`;
+                    const reason = isFc ? compactReason(pt, overPct) : null;
+                    const title = pt.rangeTitle.replace(/\s*（.*$/, '').trim();
                     const rows: TooltipRow[] = isFc
                       ? [
-                          { label: '预测需求', value: `${fmtNum(pt.forecast || 0, 0)} 件`, color: '#818cf8', bold: true },
-                          ...(pt.baseline != null ? [{ label: '算法基线', value: `${fmtNum(pt.baseline, 0)} 件`, color: '#94a3b8' }] : []),
-                          ...(pt.eventDelta != null && Math.abs(pt.eventDelta) >= 0.5
-                            ? [{ label: '事件/因子净增减', value: `${pt.eventDelta > 0 ? '+' : ''}${fmtNum(pt.eventDelta, 0)} 件`, color: '#fbbf24' }]
-                            : []),
-                          ...(pt.capacity != null ? [{ label: '有效产能', value: `${fmtNum(pt.capacity, 0)} 件`, color: '#2dd4bf' }] : []),
-                          ...(pt.loadPct != null
-                            ? [{ label: '产能负荷', value: `${pt.loadPct}%`, color: pt.isOverCap ? '#fb7185' : '#2dd4bf', bold: pt.isOverCap }]
-                            : []),
-                          { label: '供需缺口', value: gapText, color: pt.isOverCap ? '#fb7185' : '#34d399', bold: pt.isOverCap },
-                          { label: '环比', value: momText, color: '#cbd5e1' },
+                          { label: '预测需求', value: `${fmtNum(pt.forecast ?? 0, 0)} 件`, color: '#818cf8', bold: true },
+                          {
+                            label: '有效产能',
+                            value: pt.capacity == null ? '—' : `${fmtNum(pt.capacity, 0)} 件`,
+                            color: '#2dd4bf',
+                          },
+                          {
+                            label: '供需缺口',
+                            value: gapValue,
+                            color: pt.isOverCap ? '#fb7185' : '#34d399',
+                            bold: pt.isOverCap,
+                          },
                         ]
-                      : [
-                          { label: '历史实绩', value: `${fmtNum(pt.actual || 0, 0)} 件`, color: '#cbd5e1', bold: true },
-                          { label: '环比', value: momText, color: '#94a3b8' },
-                        ];
-                    const noteTone: 'risk' | 'warn' | 'ok' | 'neutral' = !isFc
-                      ? 'neutral'
-                      : pt.isOverCap
-                        ? 'risk'
-                        : pt.explainNote.includes('节假日')
-                          ? 'warn'
-                          : 'ok';
+                      : [{ label: '历史实绩', value: `${fmtNum(pt.actual ?? 0, 0)} 件`, color: '#cbd5e1', bold: true }];
                     return (
                       <ChartTooltipCard
                         theme="dark"
-                        title={pt.rangeTitle}
-                        badge={isFc ? (overPct != null ? `超产 ${overPct}%` : '预测') : '实绩'}
+                        minWidth={210}
+                        maxWidth={256}
+                        title={title}
+                        badge={isFc ? (overPct != null ? `超产 ${overPct}%` : '产能内') : undefined}
                         badgeTone={isFc ? (pt.isOverCap ? 'risk' : 'forecast') : 'history'}
                         rows={rows}
-                        note={pt.explainNote}
-                        noteTone={noteTone}
-                        footer={isFc ? (pt.isOverCap ? '珊瑚红包络 = 预测高于产能的风险区间' : '供需处于产能包络内') : '已确认实绩 · 作为预测基线参照'}
-                        footerTone={isFc ? (pt.isOverCap ? 'risk' : 'ok') : 'neutral'}
+                        note={reason?.text}
+                        noteTone={reason?.tone}
                       />
                     );
                   }}
@@ -530,7 +578,7 @@ export default function CockpitPage() {
                   dataKey="confidenceRange"
                   name="P10–P90 区间"
                   fill="#6366f1"
-                  fillOpacity={0.09}
+                  fillOpacity={0.05}
                   stroke="none"
                 />
                 <Area
@@ -555,20 +603,10 @@ export default function CockpitPage() {
                 <Line
                   isAnimationActive={false}
                   type="monotone"
-                  dataKey="baselineLine"
-                  name="算法基线"
-                  stroke="#94A3B8"
-                  strokeWidth={1.6}
-                  strokeDasharray="2 4"
-                  dot={false}
-                />
-                <Line
-                  isAnimationActive={false}
-                  type="monotone"
                   dataKey="forecastLine"
                   name="预测需求"
                   stroke="#4F46E5"
-                  strokeWidth={2.8}
+                  strokeWidth={3}
                   dot={renderBoundaryDot}
                   activeDot={{ r: 5, fill: '#4f46e5', stroke: '#ffffff', strokeWidth: 2 }}
                 />
@@ -578,7 +616,7 @@ export default function CockpitPage() {
                   dataKey="capacity"
                   name="有效产能"
                   stroke="#0D9488"
-                  strokeWidth={2}
+                  strokeWidth={2.2}
                   strokeDasharray="6 4"
                   dot={false}
                   activeDot={{ r: 4.5, fill: '#0d9488', stroke: '#ffffff', strokeWidth: 2 }}
@@ -586,25 +624,56 @@ export default function CockpitPage() {
                 {lastHistory && (
                   <ReferenceLine
                     x={lastHistory.axisLabel}
-                    stroke="#a78bfa"
+                    stroke="#4f46e5"
+                    strokeWidth={1.4}
                     strokeDasharray="4 4"
-                    label={{ value: '今天 / 预测 →', position: 'insideTopRight', fill: '#6d28d9', fontSize: 10, fontWeight: 600 }}
+                    label={{ value: '今天 / 预测 →', position: 'insideTopRight', fill: '#4f46e5', fontSize: 10, fontWeight: 600 }}
+                  />
+                )}
+                {worstOverCap?.forecast != null && (
+                  <>
+                    <ReferenceDot
+                      x={worstOverCap.axisLabel}
+                      y={worstOverCap.forecast}
+                      r={10}
+                      fill="#f43f5e"
+                      fillOpacity={0.16}
+                      stroke="none"
+                      isFront
+                    />
+                    <ReferenceDot
+                      x={worstOverCap.axisLabel}
+                      y={worstOverCap.forecast}
+                      r={4.5}
+                      fill="#f43f5e"
+                      stroke="#ffffff"
+                      strokeWidth={2}
+                      isFront
+                      label={(props) => <OverCapBadge viewBox={props.viewBox} text={worstGapBadge} />}
+                    />
+                  </>
+                )}
+                {lastForecast?.forecast != null && (
+                  <ReferenceDot
+                    x={lastForecast.axisLabel}
+                    y={lastForecast.forecast}
+                    r={0.1}
+                    fill="none"
+                    stroke="none"
+                    label={(props) => <EndLineLabels viewBox={props.viewBox} />}
+                  />
+                )}
+                {holidayPoint && (
+                  <ReferenceLine
+                    x={holidayPoint.axisLabel}
+                    stroke="#ddd6fe"
+                    strokeDasharray="2 4"
+                    label={{ value: holidayLabel, position: 'insideBottom', fill: '#7c3aed', fontSize: 10 }}
                   />
                 )}
               </ComposedChart>
             </ResponsiveContainer>
           </div>
-
-          {eventTags.length > 0 && (
-            <div className="cockpit-event-strip" aria-label="周期事件提示">
-              <span className="cockpit-event-label">事件</span>
-              {eventTags.map((tag) => (
-                <span key={tag.key} className={`cockpit-event-tag is-${tag.tone}`}>
-                  {tag.label}
-                </span>
-              ))}
-            </div>
-          )}
         </section>
 
         <aside className="card cockpit-diagnosis">
@@ -615,13 +684,8 @@ export default function CockpitPage() {
             </span>
           </div>
           <h3 className="cockpit-diagnosis-title">今天的拍板顺序</h3>
-          <p className={`cockpit-diagnosis-line ${worstOverCap ? 'is-alert' : ''}`}>
-            <strong>核心矛盾：</strong>
-            {diagnosisLead}
-          </p>
-          <p className="cockpit-diagnosis-line">
-            <strong>执行卡点：</strong>
-            {diagnosisTail}
+          <p className={`cockpit-diagnosis-line cockpit-diagnosis-conclusion ${worstOverCap ? 'is-alert' : ''}`}>
+            {diagnosisConclusion}
           </p>
 
           <div className="cockpit-risk-list">
@@ -636,10 +700,12 @@ export default function CockpitPage() {
                 >
                   <span className={`pill ${riskPillClass(risk.level)} cockpit-risk-level`}>{idx + 1}</span>
                   <span className="cockpit-risk-copy">
-                    <strong>{risk.title}</strong>
-                    <small>{risk.detail}</small>
+                    <strong>{compactRiskTitle(risk.title)}</strong>
+                    <span className="cockpit-risk-meta">
+                      <span className="cockpit-risk-detail">{risk.detail}</span>
+                      <span className="cockpit-risk-action">{action.label}</span>
+                    </span>
                   </span>
-                  <span className="cockpit-risk-action">{action.label}</span>
                 </button>
               );
             })}

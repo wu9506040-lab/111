@@ -111,6 +111,8 @@ export function ChartTooltipCard({
   footer,
   footerTone = 'neutral',
   theme = 'light',
+  minWidth = 238,
+  maxWidth = 322,
 }: {
   title: string;
   badge?: string;
@@ -121,6 +123,8 @@ export function ChartTooltipCard({
   footer?: string;
   footerTone?: 'risk' | 'ok' | 'warn' | 'neutral';
   theme?: 'light' | 'dark';
+  minWidth?: number;
+  maxWidth?: number;
 }) {
   const isDark = theme === 'dark';
   const badgeStyle: Record<string, React.CSSProperties> = isDark
@@ -174,8 +178,8 @@ export function ChartTooltipCard({
         border: isDark ? '1px solid rgba(148, 163, 184, 0.28)' : '1px solid #cbd5e1',
         borderRadius: 12,
         boxShadow: isDark ? '0 16px 36px rgba(2, 6, 23, 0.38)' : '0 8px 24px rgba(15, 23, 42, 0.12)',
-        minWidth: 238,
-        maxWidth: 322,
+        minWidth,
+        maxWidth,
         overflow: 'hidden',
         fontSize: 12,
       }}

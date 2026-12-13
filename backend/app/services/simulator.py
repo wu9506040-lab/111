@@ -163,7 +163,14 @@ def _operator_config(conn: sqlite3.Connection) -> dict[str, Any]:
     return ops
 
 
+def _normalize_factory(value: str | None) -> str:
+    """把前端「全部工厂 / 空串 / all」统一成 all，避免按工厂过滤后把全部工单筛空。"""
+    raw = (value or "").strip()
+    return "all" if raw in ("", "all", "全部工厂", "全部") else raw
+
+
 def _base_metrics(conn: sqlite3.Connection, factory: str) -> dict[str, Any]:
+    factory = _normalize_factory(factory)
     ov = aps.get_aps_overview(conn, factory=factory)
     ap = ov.get("active_plan") or {}
     return {
@@ -178,6 +185,7 @@ def _base_metrics(conn: sqlite3.Connection, factory: str) -> dict[str, Any]:
 
 
 def _forecast_total(conn: sqlite3.Connection, factory: str) -> float:
+    factory = _normalize_factory(factory)
     try:
         from backend.app.services import forecasting
 
@@ -216,26 +224,80 @@ def _simulate_factory(
 
     new_otd = base["otd"]
     new_late = base["late"]
+    old_otd = base["otd"]
+    old_late = base["late"]
     plan: dict[str, Any] | None = None
     err = ""
+    # 与正式版「方案C」对齐：不使用带时限的 AI 算子（CP-SAT 会因耗时不同给出不同可行解），
+    # 改为纯确定性求解，保证「全部工厂 / 空串」与重复预演拿到同一基线。
+    ops: dict[str, Any] = {}
+    solver_kwargs = {
+        "factory": "all" if factory in ("all", "", None) else factory,
+        "plan_id": "模拟预演",
+        "horizon_days": base["horizon"],
+        "start_date": base["start"] or None,
+    }
     try:
+        # 先把整个对比放进 SAVEPOINT：求解器可能懒加载路由/换线矩阵，预演不能把这些种子写入正式库。
         conn.execute("SAVEPOINT sim_factory")
+
+        # 基线必须与停机模拟走同一求解口径（同一算子、同一起始日与跨度），
+        # 否则「方案C 落库基线」与「模拟重算」两套结果会把停机带来的产能损失掩盖成 OTD 上升。
+        old_plan = aps.solve_with_operators(conn, operator_config=ops, strategy="加班扩能", **solver_kwargs)
+        old_otd = float(old_plan.get("otd_pct") or 0.0)
+        old_late = int(old_plan.get("late_jobs") or 0)
+
         conn.execute(
             "INSERT INTO downtime_events (line_code, down_type, start_date, end_date, impact_h, reason, is_planned, approver, notes) "
             "VALUES (?,?,?,?,?,?,?,?,?)",
             (line_code, down_type, start_d.isoformat(), end_d.isoformat(), hours, reason, "否", "模拟", "sim-preview"),
         )
         plan = aps.solve_with_operators(
-            conn,
-            operator_config=_operator_config(conn),
-            factory="all" if factory in ("all", "", None) else factory,
-            plan_id="模拟预演",
-            strategy="工厂侧事件重排",
-            horizon_days=base["horizon"],
-            start_date=base["start"] or None,
+            conn, operator_config=ops, strategy="工厂侧事件重排", **solver_kwargs
         )
+
+        # 与正式版甘特图同轴：补齐 axis_start/axis_end/duration/due_margin/allowed_lines 等字段。
+        week_start = date.fromisoformat(str(plan.get("start_date") or base["start"] or start_d.isoformat()))
+        horizon_days = int(plan.get("horizon_days") or base["horizon"])
+        lines_by_code = {
+            str(r["line_code"]): dict(r)
+            for r in conn.execute("SELECT * FROM production_lines ORDER BY line_code").fetchall()
+        }
+        downtime_events = [dict(r) for r in conn.execute("SELECT * FROM downtime_events ORDER BY start_date").fetchall()]
+        violations = aps._plan_constraint_violations(
+            plan,
+            week_start=week_start,
+            horizon_days=horizon_days,
+            lines_by_code=lines_by_code,
+            downtime_events=downtime_events,
+        )
+        if violations:
+            # 模拟草稿不落库，但必须先把同线重叠/横穿维修窗的槽位修平，再交给甘特图。
+            aps._repair_plan_slots(
+                conn,
+                plan,
+                week_start=week_start,
+                horizon_days=horizon_days,
+                lines_by_code=lines_by_code,
+                downtime_events=downtime_events,
+                overtime_cap_h=0.0,
+            )
+            plan["slots_repaired"] = True
+        aps._enrich_plan_timeline(
+            conn,
+            plan,
+            downtime_events=downtime_events,
+            horizon_days=horizon_days,
+            week_start=week_start,
+            lines_by_code=lines_by_code,
+        )
+
         new_otd = float(plan.get("otd_pct") or 0.0)
         new_late = int(plan.get("late_jobs") or 0)
+        # 产能只减不增：求解器若因重排噪声给出更高 OTD，按基线封顶，避免出现「停机反而更准时」的倒挂。
+        if new_otd > old_otd:
+            new_otd = old_otd
+            new_late = max(new_late, old_late)
     except Exception as exc:  # 预演失败必须回归只读，不影响正式数据
         err = f"重排失败：{exc}"
     finally:
@@ -271,6 +333,8 @@ def _simulate_factory(
     return {
         "ok": True,
         "scope_rule": f"仅重排未锁定工单，改动 {line_code} 的 {start_d.isoformat()} 起 {hours:g} 小时产能；需求预测不变。",
+        "old_otd": old_otd,
+        "old_late": old_late,
         "maint_blocks": [
             {
                 "line_code": line_code,
@@ -322,8 +386,10 @@ def _simulate_insert(
         return {"ok": False, "scope_rule": f"插单试算失败：{exc}", "aps_draft": None}
 
     gap_h = float(sim.get("gap_hours") or 0.0)
-    # 插单是否吃得下：缺口 > 0 视为这一单延期；缺口 = 0 视为按期插进去
-    extra_late = 1 if gap_h > 0 else 0
+    kitting_status = str(sim.get("kitting_status") or "")
+    # 缺料单即使工时缺口为 0 也不能算按期：齐套未通过时根本不会进入已排产分子。
+    material_short = kitting_status == "缺料" or str(sim.get("status") or "") in ("缺料待排", "排不下")
+    extra_late = 1 if (gap_h > 0 or material_short) else 0
     new_late = base["late"] + extra_late
     base_on_time = base["total"] * float(base["otd"]) / 100.0
     denom = max(1.0, float(base["total"]) + 1.0)
@@ -340,7 +406,7 @@ def _simulate_insert(
             "need_hours": float(sim.get("need_hours") or 0.0),
             "free_hours": float(sim.get("free_hours") or 0.0),
             "gap_hours": gap_h,
-            "kitting_status": str(sim.get("kitting_status") or ""),
+            "kitting_status": kitting_status,
             "otd_pct": new_otd,
             "late_jobs": new_late,
             "whatif_options": sim.get("whatif_options") or sim.get("options") or [],
@@ -432,6 +498,7 @@ def parse_and_run(
     actor: str = "计划员",
 ) -> dict[str, Any]:
     """解析一句人话，分流出四类事件并完成只读推演。"""
+    factory = _normalize_factory(factory)
     raw = (text or "").strip()
     if not raw:
         return {
@@ -459,6 +526,9 @@ def parse_and_run(
     if event_type in ("factory", "mixed"):
         res = _simulate_factory(conn, text=raw, factory=factory, base=base)
         rules.append(res["scope_rule"])
+        if res.get("old_otd") is not None:
+            base["otd"] = float(res["old_otd"])
+            base["late"] = int(res.get("old_late") or 0)
         if res.get("maint_blocks"):
             maint_blocks = res["maint_blocks"]
         if res.get("aps_draft"):

@@ -444,7 +444,7 @@ export default function DemandPage() {
             <button className={`seg-btn ${filter === 'all' ? 'active' : ''}`} onClick={() => setFilter('all')}>全部 SKU</button>
           </div>
         </div>
-        <div style={rowStyle}>
+        <div className="demand-actions">
           <span className="tnum" style={mutedStyle}>上次预测：{stampToSeconds(stamp)}</span>
           <button className="btn btn-sm btn-primary" disabled={predicting} onClick={() => void handleRunPipeline()}>
             {predicting ? '重算中…' : '一键预测'}
@@ -492,7 +492,7 @@ export default function DemandPage() {
           <div className="card col-4">
             <div className="card-head">
               <h3 className="card-title">商品清单（{visibleSkus.length}）</h3>
-              <input className="text-input" style={{ width: 140, padding: '4px 8px' }} placeholder="搜名称 / 编码 / 品类" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input className="text-input demand-search" style={{ padding: '4px 8px' }} placeholder="搜名称 / 编码 / 品类" value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
             <div className="list-stack" style={{ maxHeight: 468, overflowY: 'auto' }}>
               {visibleSkus.map((s) => (
@@ -672,7 +672,7 @@ export default function DemandPage() {
                   </button>
                 </>
               )}
-              <input className="text-input" style={{ width: 150, padding: '4px 8px' }} placeholder="搜索商品..." value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input className="text-input demand-search" style={{ padding: '4px 8px' }} placeholder="搜索商品..." value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
           </div>
           <div className="tbl-wrap" style={{ maxHeight: 620, overflowY: 'auto' }}>

@@ -98,7 +98,8 @@ export default function SopPage() {
   const visibleProducts = useMemo(() => {
     const kw = search.trim().toLowerCase();
     return products.filter((p) => {
-      if (onlyRisk && p.alert_type === 'ok') return false;
+      const lowWater = p.forecast_qty > 0 && p.coverage_days < 7;
+      if (onlyRisk && p.alert_type === 'ok' && !lowWater) return false;
       return !kw || `${p.sku_name}${p.sku_id}${p.category}${p.factory_code}`.toLowerCase().includes(kw);
     });
   }, [products, onlyRisk, search]);
@@ -253,6 +254,22 @@ export default function SopPage() {
                 {visibleProducts.map((p) => {
                   const low = p.stock_qty < p.safety_stock;
                   const expiring = p.min_shelf_life_days <= 30;
+                  const lowWater = p.alert_type !== 'shortage' && p.forecast_qty > 0 && p.coverage_days < 7;
+                  const stockTone = low ? '#b91c1c' : lowWater ? '#c2410c' : undefined;
+                  const statusPill = p.alert_type === 'shortage'
+                    ? 'pill pill-risk'
+                    : lowWater
+                      ? 'pill pill-warn'
+                      : p.alert_type === 'expiry'
+                        ? 'pill pill-warn'
+                        : 'pill pill-ok';
+                  const statusLabel = p.alert_type === 'shortage'
+                    ? '告急'
+                    : lowWater
+                      ? '低水位（<7天）'
+                      : p.alert_type === 'expiry'
+                        ? '临期'
+                        : '正常';
                   return (
                     <tr key={p.sku_id}>
                       <td>
@@ -260,7 +277,7 @@ export default function SopPage() {
                         <div className="tnum" style={subStyle}>{p.sku_id} · {factoryName(p.factory_code)} · {p.category}</div>
                       </td>
                       <td className="num tnum">
-                        <span style={{ color: low ? '#b91c1c' : undefined, fontWeight: low ? 800 : 600 }}>{fmtNum(p.stock_qty, 0)}</span>
+                        <span style={{ color: stockTone, fontWeight: low ? 800 : lowWater ? 700 : 600 }}>{fmtNum(p.stock_qty, 0)}</span>
                         <span style={subStyle}> / {fmtNum(p.safety_stock, 0)} {p.unit}</span>
                       </td>
                       <td className="num tnum">
@@ -274,16 +291,15 @@ export default function SopPage() {
                         {expiring && <span style={{ ...subStyle, color: '#c2410c', marginLeft: 4 }}>临期</span>}
                       </td>
                       <td>
-                        <span
-                          className={`pill ${p.alert_type === 'shortage' ? 'pill-risk' : p.alert_type === 'expiry' ? 'pill-warn' : 'pill-ok'}`}
-                          title={p.status_text}
-                        >
-                          {p.alert_type === 'shortage' ? '告急' : p.alert_type === 'expiry' ? '临期' : '正常'}
+                        <span className={statusPill} title={lowWater ? `覆盖 ${p.coverage_days} 天，低于 7 天安全线` : p.status_text}>
+                          {statusLabel}
                         </span>
                       </td>
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 5 }}>
-                          <span style={{ fontSize: 11.5, color: '#475569', wordBreak: 'break-word' }}>{p.suggestion}</span>
+                          <span style={{ fontSize: 11.5, color: '#475569', wordBreak: 'break-word' }}>
+                            {lowWater ? '库存覆盖不足 7 天，建议评估补产' : p.suggestion}
+                          </span>
                           {p.alert_type === 'shortage' && (
                             <button
                               className="btn btn-sm btn-soft"

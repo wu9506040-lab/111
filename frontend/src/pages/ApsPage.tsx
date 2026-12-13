@@ -148,16 +148,30 @@ function mergeSimJobs(rawItems: Record<string, unknown>[], baseItems: ApsJob[]):
       const candidate = raw as Partial<ApsJob>;
       const base = baseById.get(String(candidate.mo_id || ''));
       if (!base) return null;
+      const status = String(candidate.status ?? base.status ?? '');
+      const duration = Math.max(0, Number(candidate.duration_hours ?? candidate.plan_hours ?? base.duration_hours ?? 0));
+      const hasStart = candidate.start_day != null && typeof candidate.start_hour === 'number';
+      const unschedulable = status === '排不下' || status === '缺料待排';
+      let start: number | null = null;
+      if (hasStart && !unschedulable) {
+        start = typeof candidate.axis_start_hour === 'number'
+          ? clampStart(candidate.axis_start_hour)
+          : clampStart(Number(candidate.start_day) * HOURS_PER_DAY + (Number(candidate.start_hour) - 8));
+      }
+      let end: number | null = null;
+      if (start != null) {
+        end = typeof candidate.axis_end_hour === 'number'
+          ? clampStart(candidate.axis_end_hour)
+          : clampStart(start + duration);
+      }
       const merged: ApsJob = {
         ...base,
         ...candidate,
         allowed_lines: Array.isArray(candidate.allowed_lines) ? candidate.allowed_lines : base.allowed_lines,
-        duration_hours: Number(candidate.duration_hours ?? candidate.plan_hours ?? base.duration_hours ?? 0),
-        axis_start_hour: candidate.axis_start_hour !== undefined
-          ? (candidate.axis_start_hour === null ? null : clampStart(Number(candidate.axis_start_hour)))
-          : (candidate.start_day != null && typeof candidate.start_hour === 'number'
-            ? clampStart(candidate.start_day * HOURS_PER_DAY + (candidate.start_hour - 8))
-            : base.axis_start_hour),
+        duration_hours: duration,
+        // 禁止继承基线的旧轴坐标：candidate 未重排时必须是 null，否则 18h 工单会被旧 end 压扁。
+        axis_start_hour: start,
+        axis_end_hour: end,
         changeover_rule: candidate.changeover_rule || base.changeover_rule,
         locked: candidate.locked ?? base.locked,
         is_frozen: candidate.is_frozen ?? base.is_frozen,
@@ -307,6 +321,10 @@ export default function ApsPage() {
   }, [activeDraft, draftJobs.length, data?.available_skus]);
 
   const weekStart = data?.start_date || '';
+  const moveAxis = Math.min(HORIZON_HOURS - 0.5, Math.max(0, Math.round((Number(moveStart) || 0) * 2) / 2));
+  const moveDay = Math.min(DAYS - 1, Math.floor(moveAxis / HOURS_PER_DAY));
+  const maxClock = moveDay === DAYS - 1 ? 15.5 : 16;
+  const moveClock = Math.min(maxClock, Math.max(8, 8 + moveAxis - moveDay * HOURS_PER_DAY));
   const insertDay = simInsert ? dayIndex(simInsert.due_date, weekStart) : -1;
   const insertDuration = simInsert ? Math.max(1, Math.min(HOURS_PER_DAY, simInsert.need_hours || 4)) : 0;
   const insertStart = insertDay >= 0 && simInsert ? insertDay * HOURS_PER_DAY + Math.max(0, HOURS_PER_DAY - insertDuration) : 0;
@@ -352,6 +370,7 @@ export default function ApsPage() {
 
   const simDiff = simActive ? simState.result?.diff : null;
   const baseOtd = Number(plan?.otd_pct || 0);
+  const otdBefore = simDiff ? Number(simDiff.old_otd || baseOtd) : baseOtd;
   const otd = simDiff ? Number(simDiff.new_otd || 0) : baseOtd;
   const loadPct = (activeDraft ? draftNumber(activeDraft, 'load_pct') : null) ?? Number(plan?.load_pct || 0);
   const computedLate = jobs.filter((j) => !j.is_frozen && j.status !== '缺料待排' && (j.on_time === false || j.status === '排不下')).length;
@@ -516,7 +535,7 @@ export default function ApsPage() {
           <div className="kpi-label">准时交付率 OTD {isInsertSim && <span className="aps-estimate-tag">估算</span>}</div>
           <div className="kpi-value">
             {simDiff ? (
-              <span className="aps-kpi-flow"><span className="aps-kpi-old">{fmtNum(baseOtd, 1)}%</span><span className="aps-kpi-arrow">→</span><span className="aps-kpi-new">{fmtNum(otd, 1)}%</span></span>
+              <span className="aps-kpi-flow"><span className="aps-kpi-old">{fmtNum(otdBefore, 1)}%</span><span className="aps-kpi-arrow">→</span><span className="aps-kpi-new">{fmtNum(otd, 1)}%</span></span>
             ) : `${fmtNum(otd, 1)}%`}
           </div>
           <div className="kpi-meta">{simDiff ? '模拟推演值，发布前不落库' : `本周 ${plan.total_jobs} 张工单的预计按期完成率`}</div>
@@ -746,12 +765,37 @@ export default function ApsPage() {
                       {allowedLines.map((line) => <option key={line.line_code} value={line.line_code}>{line.line_name}</option>)}
                     </select>
                   </label>
-                  <label>开工时刻（0=Day1 08:00）
-                    <input type="number" min={0} max={HORIZON_HOURS - 0.5} step={0.5} value={moveStart} onChange={(e) => setMoveStart(e.target.value)} />
+                  <label>开工日期
+                    <select
+                      value={moveDay}
+                      onChange={(e) => {
+                        const day = Number(e.target.value);
+                        const clock = Math.min(moveClock, day === DAYS - 1 ? 15.5 : 16);
+                        setMoveStart(String(day * HOURS_PER_DAY + (clock - 8)));
+                      }}
+                    >
+                      {Array.from({ length: DAYS }, (_, i) => (
+                        <option key={i} value={i}>Day {i + 1} · {shiftIso(weekStart, i).slice(5)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>开工时段
+                    <select
+                      value={moveClock}
+                      onChange={(e) => {
+                        const clock = Number(e.target.value);
+                        setMoveStart(String(moveDay * HOURS_PER_DAY + (clock - 8)));
+                      }}
+                    >
+                      {Array.from({ length: Math.round((maxClock - 8) * 2) + 1 }, (_, i) => {
+                        const clock = 8 + i * 0.5;
+                        return <option key={clock} value={clock}>{clockText(clock)}</option>;
+                      })}
+                    </select>
                   </label>
                 </div>
                 <div className="aps-drawer-note">
-                  目标开工：<strong>{formatHour(Number(moveStart) || 0)}</strong>；拖拽或输入后只写入模拟草稿，发布前不改变正式排程。
+                  目标开工：<strong>{formatHour(moveAxis)}</strong>；按日期与时段调整后只写入模拟草稿，发布前不改变正式排程。
                 </div>
                 <div className="aps-actions">
                   <button className="btn btn-sm btn-soft" disabled={selectedJob.is_frozen} onClick={applyDrawerMove}>写入模拟草稿</button>

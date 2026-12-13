@@ -1607,6 +1607,7 @@ def _repair_plan_slots(
     horizon_days: int,
     lines_by_code: dict[str, dict[str, Any]],
     downtime_events: list[dict[str, Any]],
+    overtime_cap_h: float = 2.0,
 ) -> dict[str, Any]:
     """生效排程自愈：按交期顺序在同一产线内顺序重排，硬性绕开停机维修窗并消除重叠。"""
     max_day = max(0, horizon_days - 1)
@@ -1622,7 +1623,7 @@ def _repair_plan_slots(
         hpd = float(linfo.get("hours_per_day") or 8.0) or 8.0
         wk_days = int(linfo.get("workdays_per_wk") or 6)
         workdays = list(range(max(1, min(7, wk_days))))
-        ot_cap = 2.0
+        ot_cap = max(0.0, float(overtime_cap_h))
         span = hpd + ot_cap
         weekend_cap = max(ot_cap, min(hpd, 8.0))
         rows.sort(

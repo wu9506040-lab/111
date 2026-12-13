@@ -2406,3 +2406,22 @@ body {
   color: var(--muted);
   align-items: center;
 }
+
+/* 需求预测顶部工具条：宽屏单行，窄屏才允许折行 */
+.demand-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.demand-search {
+  width: 120px;
+  flex: 0 1 120px;
+}
+
+@media (max-width: 1180px) {
+  .demand-actions {
+    flex-wrap: wrap;
+  }
+}

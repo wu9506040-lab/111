@@ -110,6 +110,7 @@ export function ChartTooltipCard({
   noteTone = 'neutral',
   footer,
   footerTone = 'neutral',
+  theme = 'light',
 }: {
   title: string;
   badge?: string;
@@ -119,33 +120,60 @@ export function ChartTooltipCard({
   noteTone?: 'risk' | 'ok' | 'warn' | 'neutral';
   footer?: string;
   footerTone?: 'risk' | 'ok' | 'warn' | 'neutral';
+  theme?: 'light' | 'dark';
 }) {
-  const badgeStyle: Record<string, React.CSSProperties> = {
-    history: { background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' },
-    forecast: { background: '#f5f3ff', color: '#6d28d9', border: '1px solid #ddd6fe' },
-    risk: { background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca' },
-    ok: { background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0' },
-    neutral: { background: '#f8fafc', color: '#475569', border: '1px solid #e2e8f0' },
-  };
-  const footerStyle: Record<string, React.CSSProperties> = {
-    risk: { background: '#fef2f2', color: '#b91c1c', borderTop: '1px solid #fecaca' },
-    ok: { background: '#ecfdf5', color: '#047857', borderTop: '1px solid #a7f3d0' },
-    warn: { background: '#fffbeb', color: '#92400e', borderTop: '1px solid #fde68a' },
-    neutral: { background: '#f8fafc', color: '#475569', borderTop: '1px solid #e2e8f0' },
-  };
-  const noteStyle: Record<string, React.CSSProperties> = {
-    risk: { background: '#fff7f7', color: '#9f1239', borderLeft: '3px solid #ef4444' },
-    ok: { background: '#f7fefb', color: '#065f46', borderLeft: '3px solid #10b981' },
-    warn: { background: '#fffdf5', color: '#92400e', borderLeft: '3px solid #f59e0b' },
-    neutral: { background: '#f8fafc', color: '#475569', borderLeft: '3px solid #94a3b8' },
-  };
+  const isDark = theme === 'dark';
+  const badgeStyle: Record<string, React.CSSProperties> = isDark
+    ? {
+        history: { background: 'rgba(148, 163, 184, 0.18)', color: '#e2e8f0', border: '1px solid rgba(148, 163, 184, 0.28)' },
+        forecast: { background: 'rgba(99, 102, 241, 0.24)', color: '#c7d2fe', border: '1px solid rgba(129, 140, 248, 0.36)' },
+        risk: { background: 'rgba(244, 63, 94, 0.2)', color: '#fecdd3', border: '1px solid rgba(251, 113, 133, 0.36)' },
+        ok: { background: 'rgba(16, 185, 129, 0.18)', color: '#a7f3d0', border: '1px solid rgba(52, 211, 153, 0.32)' },
+        neutral: { background: 'rgba(148, 163, 184, 0.16)', color: '#e2e8f0', border: '1px solid rgba(148, 163, 184, 0.24)' },
+      }
+    : {
+        history: { background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' },
+        forecast: { background: '#f5f3ff', color: '#6d28d9', border: '1px solid #ddd6fe' },
+        risk: { background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca' },
+        ok: { background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0' },
+        neutral: { background: '#f8fafc', color: '#475569', border: '1px solid #e2e8f0' },
+      };
+  const footerStyle: Record<string, React.CSSProperties> = isDark
+    ? {
+        risk: { background: 'rgba(244, 63, 94, 0.12)', color: '#fecdd3', borderTop: '1px solid rgba(251, 113, 133, 0.22)' },
+        ok: { background: 'rgba(16, 185, 129, 0.1)', color: '#a7f3d0', borderTop: '1px solid rgba(52, 211, 153, 0.2)' },
+        warn: { background: 'rgba(245, 158, 11, 0.12)', color: '#fde68a', borderTop: '1px solid rgba(251, 191, 36, 0.22)' },
+        neutral: { background: 'rgba(148, 163, 184, 0.1)', color: '#cbd5e1', borderTop: '1px solid rgba(148, 163, 184, 0.18)' },
+      }
+    : {
+        risk: { background: '#fef2f2', color: '#b91c1c', borderTop: '1px solid #fecaca' },
+        ok: { background: '#ecfdf5', color: '#047857', borderTop: '1px solid #a7f3d0' },
+        warn: { background: '#fffbeb', color: '#92400e', borderTop: '1px solid #fde68a' },
+        neutral: { background: '#f8fafc', color: '#475569', borderTop: '1px solid #e2e8f0' },
+      };
+  const noteStyle: Record<string, React.CSSProperties> = isDark
+    ? {
+        risk: { background: 'rgba(244, 63, 94, 0.1)', color: '#fecdd3', borderLeft: '3px solid #fb7185' },
+        ok: { background: 'rgba(16, 185, 129, 0.08)', color: '#a7f3d0', borderLeft: '3px solid #34d399' },
+        warn: { background: 'rgba(245, 158, 11, 0.1)', color: '#fde68a', borderLeft: '3px solid #fbbf24' },
+        neutral: { background: 'rgba(148, 163, 184, 0.1)', color: '#cbd5e1', borderLeft: '3px solid #94a3b8' },
+      }
+    : {
+        risk: { background: '#fff7f7', color: '#9f1239', borderLeft: '3px solid #ef4444' },
+        ok: { background: '#f7fefb', color: '#065f46', borderLeft: '3px solid #10b981' },
+        warn: { background: '#fffdf5', color: '#92400e', borderLeft: '3px solid #f59e0b' },
+        neutral: { background: '#f8fafc', color: '#475569', borderLeft: '3px solid #94a3b8' },
+      };
+  const textColor = isDark ? '#f8fafc' : '#0f172a';
+  const labelColor = isDark ? '#cbd5e1' : '#475569';
+  const dividerColor = isDark ? 'rgba(148, 163, 184, 0.18)' : '#f1f5f9';
   return (
     <div
       style={{
-        background: '#ffffff',
-        border: '1px solid #cbd5e1',
-        borderRadius: 10,
-        boxShadow: '0 8px 24px rgba(15, 23, 42, 0.12)',
+        background: isDark ? 'rgba(15, 23, 42, 0.96)' : '#ffffff',
+        border: isDark ? '1px solid rgba(148, 163, 184, 0.28)' : '1px solid #cbd5e1',
+        borderRadius: 12,
+        boxShadow: isDark ? '0 16px 36px rgba(2, 6, 23, 0.38)' : '0 8px 24px rgba(15, 23, 42, 0.12)',
         minWidth: 238,
         maxWidth: 322,
         overflow: 'hidden',
@@ -155,14 +183,14 @@ export function ChartTooltipCard({
       <div
         style={{
           padding: '8px 11px 6px',
-          borderBottom: '1px solid #f1f5f9',
+          borderBottom: `1px solid ${dividerColor}`,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 8,
         }}
       >
-        <strong style={{ color: '#0f172a', fontSize: 12 }}>{title}</strong>
+        <strong style={{ color: textColor, fontSize: 12 }}>{title}</strong>
         {badge && (
           <span
             style={{
@@ -181,7 +209,7 @@ export function ChartTooltipCard({
       <div style={{ padding: '7px 11px', display: 'flex', flexDirection: 'column', gap: 4 }}>
         {rows.map((r) => (
           <div key={r.label} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14 }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#475569' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: labelColor }}>
               {r.color && (
                 <span
                   style={{
@@ -199,7 +227,7 @@ export function ChartTooltipCard({
             <span
               className="tnum"
               style={{
-                color: '#0f172a',
+                color: textColor,
                 fontWeight: r.bold ? 700 : 600,
               }}
             >
@@ -481,11 +509,13 @@ function decorateBusinessFields(
 /**
  * 将周序列按「按周 / 按月（精确按日历天分摊，消除5周一月失真）/ 按年」聚合，
  * 并自动匹配黄金视觉比例（历史占约 55%~68%，预测占约 32%~45%）与历史→预测平滑桥接点。
+ * `historyMonthsOverride` 可按页面单独收窄历史窗口（如经营总览默认只保留最近 6 个月）。
  */
 export function buildBalancedTimeSeries(
   rawPoints: RawWeeklyPoint[],
   granularity: TimeGranularity,
-  horizonWeeks: number
+  horizonWeeks: number,
+  historyMonthsOverride?: number
 ): BalancedChartPoint[] {
   const histRaw = rawPoints.filter((p) => p.phase === 'history');
   const fcRaw = rawPoints.filter((p) => p.phase === 'forecast');
@@ -696,8 +726,8 @@ export function buildBalancedTimeSeries(
 
   const histMonthsAll = aggregatePhaseMonthly(histRaw, 'history');
   const fcMonthsAll = aggregatePhaseMonthly(fcRaw, 'forecast').slice(0, targetFcMonths);
-  // 黄金比例：未来 3 个月配近 9 个月历史（75:25）；未来 6 个月配 12 个月历史（67:33）；未来 12 个月配 12 个月历史（50:50）
-  const histKeepMonths = targetFcMonths <= 3 ? 9 : 12;
+  // 现代决策视图：经营总览按月默认只取最近 6 个月历史；其他页面沿用黄金比例
+  const histKeepMonths = historyMonthsOverride ?? (targetFcMonths <= 3 ? 9 : 12);
   const histMonths = histMonthsAll.slice(-histKeepMonths);
 
   return decorateBusinessFields(finalize([...histMonths, ...fcMonthsAll]), granularity);

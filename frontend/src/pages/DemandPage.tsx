@@ -12,8 +12,7 @@ import {
 import { SlideDrawer } from '../components/SlideDrawer';
 import { useAppContext } from '../store/AppContext';
 
-interface DemandSkuRow {
-  sku_id: string; sku_name: string; category: string; main_line: string; unit: string; status: string;
+interface DemandSkuRow {  sku_id: string; sku_name: string; category: string; main_line: string; unit: string; status: string;
   hist_12w: number; baseline_12w: number; factor_12w: number; event_12w: number; current_12w: number;
   selected_model: string; wape_baseline: number | null; wape_with_events: number | null; fva: number | null;
   pending_events: number; adopted_events: number; risk_level: string; risk_reason: string;
@@ -29,8 +28,14 @@ interface DemandOverview {
   skus: DemandSkuRow[];
 }
 
-interface SkuDetail {
-  sku: { sku_id: string; sku_name: string; category: string; main_line: string; unit: string; status: string };
+interface EventWeekImpact { week_start: string; week_end: string; delta_qty: number }
+interface SalesEventRow {
+  event_id: string; sku_id: string; event_type: string; reason: string;
+  total_impact: number; status: string; owner: string; source: string; created_at: string;
+  weeks?: EventWeekImpact[];
+}
+
+interface SkuDetail {  sku: { sku_id: string; sku_name: string; category: string; main_line: string; unit: string; status: string };
   history: { week_start: string; actual_qty: number | null; stockout_days: number }[];
   forecast: {
     week_start: string; baseline_qty: number; factor_qty: number; event_qty: number;
@@ -88,6 +93,12 @@ export default function DemandPage() {
   const [adjustValue, setAdjustValue] = useState('20');
   const [simRunning, setSimRunning] = useState(false);
   const [syncingBatch, setSyncingBatch] = useState(false);
+  const [eventsOpen, setEventsOpen] = useState(false);
+  const [eventRows, setEventRows] = useState<SalesEventRow[]>([]);
+  const [eventTab, setEventTab] = useState<'pending' | 'adopted'>('pending');
+  const [eventBusy, setEventBusy] = useState('');
+  const [newEvent, setNewEvent] = useState({ sku_id: '', event_type: '促销', reason: '', weeks: 4 });
+  const [eventDraft, setEventDraft] = useState<{ weeks: EventWeekImpact[]; event_type: string; total: number } | null>(null);
 
   const horizonWeeks = granularity === 'week' ? 12 : 27;
   const activeVersion = meta?.enterprise.active_version || '';
@@ -267,6 +278,93 @@ export default function DemandPage() {
     }
   }
 
+  /** 拉取全部销售事件（含逐周影响），供审批抽屉展示与操作后刷新。 */
+  async function refreshEvents() {
+    try {
+      const rows = await apiGet<SalesEventRow[]>('/demand/events');
+      setEventRows(rows);
+      return rows;
+    } catch (e) {
+      pushToast('err', `销售事件加载失败：${(e as Error).message}`);
+      return [] as SalesEventRow[];
+    }
+  }
+
+  async function openEventsDrawer() {
+    setEventsOpen(true);
+    if (!newEvent.sku_id && overview?.skus.length) {
+      setNewEvent((prev) => ({ ...prev, sku_id: overview.skus[0].sku_id }));
+    }
+    const rows = await refreshEvents();
+    if (!rows.some((r) => r.status === '待审核')) setEventTab('adopted');
+  }
+
+  async function handleEventDecision(row: SalesEventRow, decision: 'adopt' | 'reject') {
+    setEventBusy(row.event_id);
+    try {
+      const res = await apiPost<{ new_status: string; total_impact: number }>(
+        `/demand/events/${row.event_id}/decision`,
+        { decision, actor: currentUser?.display_name || '计划主管', notes: decision === 'adopt' ? '审批通过，纳入需求预测' : '审批驳回，不纳入预测' },
+      );
+      pushToast('ok', `${row.event_id} 已${res.new_status === '已采纳' ? '采纳' : '驳回'}（影响 ${fmtSignedQty(res.total_impact)}）`);
+      await refreshEvents();
+      refreshAll();
+      pushToast('info', '数据已刷新：如需把事件增量写入预测版本，请点击顶部「一键预测」重算');
+    } catch (e) {
+      pushToast('err', `事件审批失败：${(e as Error).message}`);
+    } finally {
+      setEventBusy('');
+    }
+  }
+
+  async function handleDraftEvent() {
+    if (!newEvent.sku_id) { pushToast('warn', '请先选择 SKU'); return; }
+    if (!newEvent.reason.trim()) { pushToast('warn', '必须填写业务原因（无原因事件会被规则 KB-008 拦截）'); return; }
+    setEventBusy('draft');
+    try {
+      const res = await apiPost<{ event_type: string; weeks: EventWeekImpact[]; total_delta: number }>(
+        '/demand/events/draft',
+        { sku_id: newEvent.sku_id, reason: newEvent.reason.trim(), weeks: newEvent.weeks, version: version || undefined },
+      );
+      setEventDraft({ weeks: res.weeks || [], event_type: res.event_type, total: Number(res.total_delta || 0) });
+      setNewEvent((prev) => ({ ...prev, event_type: res.event_type || prev.event_type }));
+      pushToast('ok', `已生成影响草稿：${res.event_type} · 合计 ${fmtSignedQty(res.total_delta)}`);
+    } catch (e) {
+      pushToast('err', `影响测算失败：${(e as Error).message}`);
+    } finally {
+      setEventBusy('');
+    }
+  }
+
+  async function handleSubmitEvent(autoAdopt: boolean) {
+    if (!eventDraft || !newEvent.sku_id) return;
+    setEventBusy('submit');
+    try {
+      const res = await apiPost<{ event_id: string; status: string; total_impact: number }>(
+        '/demand/events',
+        {
+          sku_id: newEvent.sku_id,
+          event_type: eventDraft.event_type || newEvent.event_type,
+          reason: newEvent.reason.trim(),
+          weekly_deltas: eventDraft.weeks.map((w) => ({ week_start: w.week_start, delta_qty: w.delta_qty })),
+          owner: currentUser?.display_name || '计划员',
+          source: '手动录入',
+          auto_adopt: autoAdopt,
+        },
+      );
+      pushToast('ok', `${res.event_id} 已提交（${res.status}）· 合计 ${fmtSignedQty(res.total_impact)}`);
+      setEventDraft(null);
+      setNewEvent((prev) => ({ ...prev, reason: '' }));
+      await refreshEvents();
+      refreshAll();
+      pushToast('info', '数据已刷新：点击顶部「一键预测」可把已采纳事件重算进预测');
+    } catch (e) {
+      pushToast('err', `事件提交失败：${(e as Error).message}`);
+    } finally {
+      setEventBusy('');
+    }
+  }
+
   if (!overview) return <div className="empty-state"><div>正在加载需求预测数据…</div></div>;
 
   const k = overview.kpis;
@@ -276,7 +374,7 @@ export default function DemandPage() {
   const unit = detail?.sku.unit || selectedRow?.unit || '件';
   const selectedSimActive = Boolean(simDemand && selectedSku && ratioForSku(selectedSku) !== 1);
 
-  const kpiCards: { label: string; value: ReactNode; meta: ReactNode; badge?: boolean }[] = [
+  const kpiCards: { label: string; value: ReactNode; meta: ReactNode; badge?: boolean; badgeLabel?: string; onClick?: () => void; hint?: string }[] = [
     {
       label: '未来 12 周预测总量',
       badge: simDemand,
@@ -308,8 +406,12 @@ export default function DemandPage() {
     },
     {
       label: '销售事件',
+      badge: k.pending_events > 0,
+      badgeLabel: `待审 ${k.pending_events}`,
       value: <>{k.adopted_events} 条已采纳</>,
       meta: <>待审 {k.pending_events} · 拦截 {k.intercepted_events} · 净增量 {fmtSignedQty(k.event_impact_total)}</>,
+      onClick: () => void openEventsDrawer(),
+      hint: '打开销售事件审批抽屉',
     },
   ];
 
@@ -347,6 +449,9 @@ export default function DemandPage() {
           <button className="btn btn-sm btn-primary" disabled={predicting} onClick={() => void handleRunPipeline()}>
             {predicting ? '重算中…' : '一键预测'}
           </button>
+          <button className="btn btn-sm" onClick={() => void openEventsDrawer()} title="查看并审批待审销售事件">
+            销售事件{k.pending_events > 0 ? ` · 待审 ${k.pending_events}` : ''}
+          </button>
           <a className="btn btn-sm" style={{ textDecoration: 'none' }} href={exportDownloadUrl('forecast', factory, effectiveVersion)}>导出预测表</a>
           <button className="btn btn-sm btn-soft" onClick={openGlobalSim}>模拟调整预测</button>
         </div>
@@ -362,10 +467,18 @@ export default function DemandPage() {
       {/* KPI 摘要 */}
       <div className="kpi-grid-4" style={{ marginBottom: 14 }}>
         {kpiCards.map((c) => (
-          <div className="kpi-card" key={c.label}>
+          <div
+            className={`kpi-card ${c.onClick ? 'is-clickable' : ''}`}
+            key={c.label}
+            role={c.onClick ? 'button' : undefined}
+            tabIndex={c.onClick ? 0 : undefined}
+            title={c.hint}
+            onClick={c.onClick}
+            onKeyDown={c.onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); c.onClick?.(); } } : undefined}
+          >
             <div className="kpi-label">
               {c.label}
-              {c.badge && <span className="pill pill-warn" style={{ marginLeft: 6 }}>模拟</span>}
+              {c.badge && <span className={`pill ${c.badgeLabel ? 'pill-risk' : 'pill-warn'}`} style={{ marginLeft: 6 }}>{c.badgeLabel || '模拟'}</span>}
             </div>
             <div className="kpi-value tnum">{c.value}</div>
             <div className="kpi-meta">{c.meta}</div>
@@ -615,6 +728,119 @@ export default function DemandPage() {
       )}
 
       {/* 白盒抽屉：加减法构成账 */}
+      <SlideDrawer
+        open={eventsOpen}
+        onClose={() => setEventsOpen(false)}
+        title="销售事件审批"
+        subtitle={`待审 ${eventRows.filter((r) => r.status === '待审核').length} 条 · 已采纳 ${eventRows.filter((r) => r.status === '已采纳').length} 条 · 审批后需一键预测才写入版本`}
+        width={560}
+      >
+        <div className="event-drawer">
+          <div className="seg-group" style={{ marginBottom: 12 }}>
+            <button className={`seg-btn ${eventTab === 'pending' ? 'active' : ''}`} onClick={() => setEventTab('pending')}>
+              待审 {eventRows.filter((r) => r.status === '待审核').length}
+            </button>
+            <button className={`seg-btn ${eventTab === 'adopted' ? 'active' : ''}`} onClick={() => setEventTab('adopted')}>
+              已采纳 {eventRows.filter((r) => r.status === '已采纳').length}
+            </button>
+            <button className="seg-btn" onClick={() => void refreshEvents()}>刷新</button>
+          </div>
+
+          {(() => {
+            const rows = eventRows.filter((r) => (eventTab === 'pending' ? r.status === '待审核' : r.status === '已采纳'));
+            if (!rows.length) {
+              return <div className="empty-state" style={{ padding: '24px 0' }}>暂无{eventTab === 'pending' ? '待审批' : '已采纳'}销售事件</div>;
+            }
+            return (
+              <div className="event-list">
+                {rows.map((r) => (
+                  <div className="event-card" key={r.event_id}>
+                    <div className="event-card-head">
+                      <span className="event-card-id">{r.event_id}</span>
+                      <span className="pill pill-soft">{r.event_type}</span>
+                      <span className={`pill ${r.status === '已采纳' ? 'pill-ok' : 'pill-warn'}`}>{r.status}</span>
+                      <strong className="event-card-impact">{fmtSignedQty(r.total_impact)}</strong>
+                    </div>
+                    <div className="event-card-sku">{r.sku_id} · {overview.skus.find((s) => s.sku_id === r.sku_id)?.sku_name || '—'} · 来源 {r.source || '—'} · {r.owner || '—'}</div>
+                    <div className="event-card-reason">{r.reason}</div>
+                    {(r.weeks || []).length > 0 && (
+                      <div className="event-week-list">
+                        {(r.weeks || []).slice(0, 6).map((w) => (
+                          <span className="event-week-chip" key={`${r.event_id}-${w.week_start}`}>
+                            {w.week_start.slice(5)} <strong className={w.delta_qty >= 0 ? 'is-up' : 'is-down'}>{fmtSignedQty(w.delta_qty)}</strong>
+                          </span>
+                        ))}
+                        {(r.weeks || []).length > 6 && <span className="event-week-more">+{(r.weeks || []).length - 6} 周</span>}
+                      </div>
+                    )}
+                    {eventTab === 'pending' && (
+                      <div className="event-card-actions">
+                        <button className="btn btn-sm btn-primary" disabled={eventBusy === r.event_id} onClick={() => void handleEventDecision(r, 'adopt')}>
+                          采纳
+                        </button>
+                        <button className="btn btn-sm" disabled={eventBusy === r.event_id} onClick={() => void handleEventDecision(r, 'reject')}>
+                          驳回
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+
+          <div className="event-form">
+            <div className="event-form-title">手动新增促销 / 大客户事件</div>
+            <div className="event-form-row">
+              <label>
+                SKU
+                <select value={newEvent.sku_id} onChange={(e) => { setNewEvent((p) => ({ ...p, sku_id: e.target.value })); setEventDraft(null); }}>
+                  {overview.skus.map((s) => <option key={s.sku_id} value={s.sku_id}>{s.sku_id} · {s.sku_name}</option>)}
+                </select>
+              </label>
+              <label>
+                事件类型
+                <select value={newEvent.event_type} onChange={(e) => setNewEvent((p) => ({ ...p, event_type: e.target.value }))}>
+                  {['促销', '上新', '大单/团购', '供应/缺货', '节后回落', '停产'].map((t) => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </label>
+              <label>
+                影响周数
+                <input type="number" min={1} max={12} value={newEvent.weeks} onChange={(e) => setNewEvent((p) => ({ ...p, weeks: Math.max(1, Math.min(12, Number(e.target.value) || 1)) }))} />
+              </label>
+            </div>
+            <textarea
+              className="event-form-reason"
+              placeholder="填写业务原因（如：双十二大促，乳酸菌饮品加推 2 万箱，持续 3 周）——无原因事件会被规则拦截"
+              value={newEvent.reason}
+              onChange={(e) => setNewEvent((p) => ({ ...p, reason: e.target.value }))}
+              rows={3}
+            />
+            <div className="event-form-actions">
+              <button className="btn btn-sm" disabled={eventBusy === 'draft'} onClick={() => void handleDraftEvent()}>
+                {eventBusy === 'draft' ? '测算中…' : '生成影响草稿'}
+              </button>
+              {eventDraft && (
+                <>
+                  <span className="sub-text">合计 {fmtSignedQty(eventDraft.total)} · {eventDraft.weeks.length} 周</span>
+                  <button className="btn btn-sm btn-primary" disabled={eventBusy === 'submit'} onClick={() => void handleSubmitEvent(false)}>提交待审</button>
+                  <button className="btn btn-sm" disabled={eventBusy === 'submit'} onClick={() => void handleSubmitEvent(true)}>直接采纳</button>
+                </>
+              )}
+            </div>
+            {eventDraft && (
+              <div className="event-draft-weeks">
+                {eventDraft.weeks.map((w) => (
+                  <span className="event-week-chip" key={w.week_start}>
+                    {w.week_start.slice(5)} <strong className={w.delta_qty >= 0 ? 'is-up' : 'is-down'}>{fmtSignedQty(w.delta_qty)}</strong>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </SlideDrawer>
+
       <SlideDrawer
         open={Boolean(ledgerSku)}
         onClose={() => setLedgerSku(null)}

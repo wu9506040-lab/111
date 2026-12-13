@@ -24,6 +24,11 @@ const DemandPage = lazy(() => import('./pages/DemandPage'));
 const OpsPage = lazy(() => import('./pages/OpsPage'));
 const SopPage = lazy(() => import('./pages/SopPage'));
 
+interface FreshnessLine {
+  key: string; label: string; status: string;
+  last_sync: string; records: number; unit: string; source: string; note: string;
+}
+
 interface NavGroup {
   group: string;
   items: {
@@ -72,11 +77,23 @@ function ShellLayout() {
   const [configOpen, setConfigOpen] = useState(false);
   const [configTab, setConfigTab] = useState<'config' | 'ops'>('config');
   const [freshOpen, setFreshOpen] = useState(false);
+  const [freshLines, setFreshLines] = useState<FreshnessLine[]>([]);
+  const [freshLoading, setFreshLoading] = useState(false);
   const [recalcBusy, setRecalcBusy] = useState(false);
   const [loginName, setLoginName] = useState('admin');
   const [loginPwd, setLoginPwd] = useState('123456');
   const [activeJob, setActiveJob] = useState<{ job_id: string; title: string; progress_pct: number; stage_label: string; status: string } | null>(null);
   const allowedRoutes = currentUser.allowed_routes || ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config'];
+
+  /** 打开数据鲜度抽屉时实时拉取三条数据线的同步时间与记录数。 */
+  const openFreshness = () => {
+    setFreshOpen(true);
+    setFreshLoading(true);
+    apiGet<{ lines: FreshnessLine[] }>('/ingestion/state')
+      .then((res) => setFreshLines(res.lines || []))
+      .catch((e) => pushToast('err', `数据鲜度加载失败：${(e as Error).message}`))
+      .finally(() => setFreshLoading(false));
+  };
 
   // 路由直跳 RBAC 守卫：防止低权角色通过手打地址栏绕过菜单隐藏
   useEffect(() => {
@@ -244,7 +261,7 @@ function ShellLayout() {
               </>
             )}
             <NotificationCenter />
-            <button className="btn btn-sm btn-ghost" onClick={() => setFreshOpen(true)} title="WMS 库存 / ERP 订单 / 预测三条数据各自的鲜度">
+            <button className="btn btn-sm btn-ghost" onClick={openFreshness} title="WMS 库存 / ERP 订单 / 预测三条数据各自的鲜度">
               数据鲜度
             </button>
             <button
@@ -322,29 +339,21 @@ function ShellLayout() {
         width={520}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {[
-            {
-              title: 'WMS 成品/原料库存',
-              tag: '准实时',
-              desc: '客户 WMS 每 15 分钟推一次库存快照；排产只读它算齐套，不反向写库存。',
-            },
-            {
-              title: 'ERP 销售订单与交期',
-              tag: '实时监听 · 不自动改图',
-              desc: '新订单进来只进「待评审池」，是否插单由计划员在模拟经营里试算后决定，避免系统自己改掉已发布的排产表。',
-            },
-            {
-              title: '需求预测',
-              tag: '每周定时 + 可立即重算',
-              desc: '默认每周一凌晨跑三层预测；临时大促或砍单，点下面的按钮立刻重算一版并生成新版本号。',
-            },
-          ].map((row) => (
-            <div key={row.title} className="card" style={{ padding: '12px 14px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <strong style={{ fontSize: 13 }}>{row.title}</strong>
-                <span className="pill pill-brand">{row.tag}</span>
+          {freshLoading && <div className="empty-state">正在读取数据中台同步状态…</div>}
+          {!freshLoading && freshLines.length === 0 && (
+            <div className="empty-state">暂无接入记录：请先在「后台配置 · 数据接入」上传 WMS / ERP 数据</div>
+          )}
+          {freshLines.map((row) => (
+            <div key={row.key} className="card" style={{ padding: '12px 14px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 13 }}>{row.label}</strong>
+                <span className={`pill ${row.status === '就绪' ? 'pill-ok' : 'pill-warn'}`}>{row.status}</span>
+                <span className="sub-text">上次同步：{row.last_sync ? row.last_sync.replace('T', ' ').slice(0, 16) : '初始快照导入'}</span>
               </div>
-              <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 6, lineHeight: 1.7 }}>{row.desc}</div>
+              <div style={{ fontSize: 12, color: 'var(--ink-2)', marginTop: 6, lineHeight: 1.7 }}>
+                <span className="tnum">{row.records.toLocaleString()}</span> {row.unit} · {row.source}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4, lineHeight: 1.7 }}>{row.note}</div>
             </div>
           ))}
 

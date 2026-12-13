@@ -31,9 +31,31 @@ def _build_inventory_products(conn: sqlite3.Connection, factory: str | None = No
         (factory or "all", factory or "all"),
     ).fetchall()
 
+    # 当前排产量严格取「唯一生效排程表」中真正排上的工单（缺料待排/排不下不计入），并按工厂过滤
     scheduled: dict[str, float] = {}
-    for r in conn.execute("SELECT sku_id, SUM(plan_qty) AS qty FROM active_aps_schedule GROUP BY sku_id").fetchall():
+    sched_rows = conn.execute(
+        """
+        SELECT sku_id, SUM(plan_qty) AS qty
+        FROM active_aps_schedule
+        WHERE status = '已排产' AND (? = 'all' OR factory_code = ?)
+        GROUP BY sku_id
+        """,
+        (factory or "all", factory or "all"),
+    ).fetchall()
+    for r in sched_rows:
         scheduled[str(r["sku_id"])] = float(r["qty"] or 0.0)
+    if not scheduled:
+        # 兼容尚未发布生效排程的数据库：以已下达且不缺料的工单计划量兜底，避免全表显示 0
+        for r in conn.execute(
+            """
+            SELECT sku_id, SUM(plan_qty) AS qty
+            FROM work_orders
+            WHERE kitting_status != '缺料' AND (? = 'all' OR factory_code = ?)
+            GROUP BY sku_id
+            """,
+            (factory or "all", factory or "all"),
+        ).fetchall():
+            scheduled[str(r["sku_id"])] = float(r["qty"] or 0.0)
 
     out: list[dict[str, Any]] = []
     for r in rows:
@@ -67,6 +89,7 @@ def _build_inventory_products(conn: sqlite3.Connection, factory: str | None = No
                 "forecast_qty": round(avg_wk * 4.0, 1),
                 "scheduled_qty": round(scheduled.get(str(r["sku_id"]), 0.0), 1),
                 "coverage_weeks": round(cov_wk, 1),
+                "coverage_days": round(cov_wk * 7.0, 1),
                 "min_shelf_life_days": shelf,
                 "alert_type": alert_type,
                 "status_text": status_text,
@@ -484,7 +507,10 @@ def get_materials_and_kitting(
             "lead_time_days": int(r["lead_time_days"] or 7),
             "supplier": str(r["supplier"]),
             "min_shelf_life_days": int(r["min_shelf_life_days"] or 90),
+            "seed_plan_demand": float(r["plan_week_demand"] or 0.0),
             "rem_on_hand": max(0.0, oh - ss),
+            "alloc_on_hand": oh,
+            "bom_demand": 0.0,
             "safety_buffer": min(oh, ss),
             "rem_in_transit": float(r["in_transit"] or 0.0),
             "plan_week_demand": 0.0,
@@ -535,7 +561,13 @@ def get_materials_and_kitting(
                 ml["affected_mos"].add(str(wo["mo_id"]))
                 continue
             st["plan_week_demand"] += req
-            # 先扣扣除安全库存底线后的可用现货
+            st["bom_demand"] += req
+            # 当前排产需求对应的受影响工单：按交期先后用现货 on_hand 真实冲抵（不预扣安全库存，安全库存只用于状态判定）
+            take_alloc = min(st["alloc_on_hand"], req)
+            st["alloc_on_hand"] -= take_alloc
+            if req - take_alloc > 1e-6:
+                st["affected_mos"].add(str(wo["mo_id"]))
+            # 齐套判定仍保留安全库存红线（不动用安全库存）
             take_oh = min(st["rem_on_hand"], req)
             st["rem_on_hand"] -= take_oh
             rem = req - take_oh
@@ -578,17 +610,21 @@ def get_materials_and_kitting(
 
     materials_summary: list[dict[str, Any]] = []
     for mid, st in inv_state.items():
-        pw_dem = round(st["plan_week_demand"], 1)
-        # 真实分时齐套缺口：直接汇总按交期顺序分配后的实际缺口（考虑在途 ETA 与安全库存红线）
-        pw_gap = round(st["allocated_shortage"], 1)
+        # 排产需求以 ERP 计划周需求快照为准（与 /aps 工单口径同源）；缺失时退回 BOM 展开值
+        pw_dem = round(st["seed_plan_demand"] if st["seed_plan_demand"] > 0 else st["bom_demand"], 1)
+        # 硬缺口严格 = max(0, 排产需求 - 现货)，绝不把「未扣 on_hand 的需求」直接当缺口，也不预扣安全库存
+        pw_gap = round(max(0.0, pw_dem - st["on_hand"]), 1)
         usable_total = max(0.0, st["on_hand"] - st["safety_stock"]) + st["in_transit"]
         jan_dem = round(mat_month_req.get((peak_month, mid), 0.0), 1) if peak_month else 0.0
         jan_gap = max(0.0, round(jan_dem - usable_total, 1))
-        status = (
-            "缺料"
-            if pw_gap > 0
-            else ("触及安全库存" if (st["on_hand"] < st["safety_stock"] or st["safety_stock_touched"]) else "充足")
-        )
+        if pw_gap > 0:
+            # 红标：现货已不够本周排产，真缺料
+            status = "缺料"
+        elif st["on_hand"] < st["safety_stock"] or (st["on_hand"] - pw_dem) < st["safety_stock"]:
+            # 橙标：能排上，但吃掉后水位已贴近/低于安全库存红线
+            status = "触及安全库存"
+        else:
+            status = "充足"
         materials_summary.append({
             "material_id": mid,
             "material_name": st["material_name"],
@@ -604,6 +640,7 @@ def get_materials_and_kitting(
             "eta_date": st["eta_date"] or "—",
             "focus_month": peak_month,
             "plan_week_demand": pw_dem,
+            "bom_demand": round(st["bom_demand"], 1),
             "plan_week_gap": pw_gap,
             "affected_mo": sorted(st["affected_mos"]),
             "jan_demand": jan_dem,

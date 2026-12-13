@@ -13,6 +13,7 @@ import openpyxl
 
 from backend.app.config import get_settings
 from backend.app.db.connection import append_audit, now_iso
+from backend.app.services.shelf_life import material_min_shelf_life, sku_min_shelf_life
 
 
 def _str(val: Any, default: str = "") -> str:
@@ -488,18 +489,22 @@ def import_seed_workbooks(
             status = "缺料" if pw_gap > 0 else ("低于安全库存" if on_hand < safety else "充足")
             jan_dem = _float(r.get("1月毛需求"), 0.0)
             jan_gap = max(0.0, round(jan_dem - on_hand - in_transit, 2))
+            mid = _str(r.get("物料"))
+            mtype = _str(r.get("物料类型"), "原料")
             conn.execute(
                 """
                 INSERT OR REPLACE INTO material_inventory
                 (material_id, material_name, material_type, unit, on_hand, safety_stock,
                  in_transit, eta_date, lead_time_days, supplier, plan_week_demand,
-                 plan_week_gap, status, jan_gross_demand, jan_net_gap, time_risk, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 plan_week_gap, status, jan_gross_demand, jan_net_gap, time_risk, notes,
+                 min_shelf_life_days)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
-                (_str(r.get("物料")), _str(r.get("物料名称")), _str(r.get("物料类型"), "原料"),
+                (mid, _str(r.get("物料名称")), mtype,
                  _str(r.get("单位"), "kg"), on_hand, safety, in_transit, _str(r.get("在途到货日")),
                  _int(r.get("供应周期"), 7), _str(r.get("供应商")), pw_dem, pw_gap, status,
-                 jan_dem, jan_gap, _str(r.get("计划周时间风险")), _str(r.get("备注"))),
+                 jan_dem, jan_gap, _str(r.get("计划周时间风险")), _str(r.get("备注")),
+                 material_min_shelf_life(mid, mtype)),
             )
         counts["material_inventory"] = len(rows)
 
@@ -509,12 +514,14 @@ def import_seed_workbooks(
             avg_wk = _float(r.get("周均需求"), 0.0)
             cov_wk = round(oh / avg_wk, 2) if avg_wk > 0 else 0.0
             status = "无需求" if avg_wk <= 0 else ("不足1周" if cov_wk < 1 else ("1-2周" if cov_wk < 2 else "充足"))
+            sid = _str(r.get("SKU"))
             conn.execute(
                 "INSERT OR REPLACE INTO finished_goods_inventory"
-                " (sku_id, sku_name, on_hand, in_transit, safety_stock, avg_wk_demand, coverage_weeks, status, notes)"
-                " VALUES (?,?,?,?,?,?,?,?,?)",
-                (_str(r.get("SKU")), _str(r.get("商品名称")), oh, _float(r.get("在途数量"), 0.0),
-                 _float(r.get("安全库存"), 0.0), avg_wk, cov_wk, status, _str(r.get("备注"))),
+                " (sku_id, sku_name, on_hand, in_transit, safety_stock, avg_wk_demand, coverage_weeks, status, notes, min_shelf_life_days)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (sid, _str(r.get("商品名称")), oh, _float(r.get("在途数量"), 0.0),
+                 _float(r.get("安全库存"), 0.0), avg_wk, cov_wk, status, _str(r.get("备注")),
+                 sku_min_shelf_life(sid, None)),
             )
         counts["finished_goods_inventory"] = len(rows)
     finally:

@@ -11,8 +11,8 @@ interface ApsJob {
   plan_qty: number; plan_hours: number; setup_hours: number; setup_type?: string;
   is_frozen: boolean; locked?: boolean;
   start_day: number | null; start_hour: number;
-  axis_start_hour: number | null; duration_hours: number;
-  start_date: string; due_date: string; due_hour: number;
+  axis_start_hour: number | null; axis_end_hour?: number | null; duration_hours: number;
+  start_date: string; due_date: string; due_hour: number; due_margin_hours?: number | null;
   kitting_status: string; shortage_detail: string;
   on_time: boolean; status: string;
   allowed_lines: string[]; changeover_rule?: string; reason?: string;
@@ -23,6 +23,7 @@ interface LineLoad {
 }
 interface TimelineBlock {
   line_code: string; start_hour: number; hours: number; type: string; label: string;
+  rule?: string; mo_id?: string; sku_name?: string;
 }
 interface ApsPlan {
   plan_id: string; items: ApsJob[]; line_summary: LineLoad[];
@@ -83,10 +84,19 @@ function formatHour(hour: number): string {
   return `Day ${day} ${clockText(8 + h - (day - 1) * HOURS_PER_DAY)}`;
 }
 
+function axisEnd(job: ApsJob): number | null {
+  if (typeof job.axis_end_hour === 'number') return clampStart(job.axis_end_hour);
+  const start = axisStart(job);
+  if (start == null) return null;
+  return clampStart(start + Number(job.duration_hours || job.plan_hours || 0));
+}
+
 function windowText(job: ApsJob): string {
   const start = axisStart(job);
   if (start == null) return '未排入本周';
-  return `${formatHour(start)} → ${formatHour(start + Number(job.duration_hours || job.plan_hours || 0))}`;
+  const end = axisEnd(job);
+  if (end == null) return `${formatHour(start)} → 未排入本周`;
+  return `${formatHour(start)} → ${formatHour(end)}`;
 }
 
 function jobTone(job: ApsJob, simChanged: boolean): JobTone {
@@ -173,6 +183,7 @@ function movedJob(job: ApsJob, lineCode: string, lineName: string, start: number
     line_code: lineCode,
     line_name: lineName,
     axis_start_hour: start,
+    axis_end_hour: start + duration,
     start_day: startDay,
     start_hour: startClock,
     start_date: shiftIso(weekStart, startDay),
@@ -570,21 +581,29 @@ export default function ApsPage() {
                       onDragOver={(e) => { e.preventDefault(); if (dragJob) setDragOverLine(line.line_code); }}
                       onDrop={(e) => handleDrop(e, line)}
                     >
-                      {blocks.map((b, i) => (
-                        <div
-                          key={`${b.type}-${b.line_code}-${b.start_hour}-${i}`}
-                          className={`aps-block ${b.type === 'clean' ? 'aps-block-clean' : 'aps-block-maint'}`}
-                          style={{ left: `${(b.start_hour / HORIZON_HOURS) * 100}%`, width: `${(b.hours / HORIZON_HOURS) * 100}%` }}
-                          title={`${b.label} · ${fmtNum(b.hours, 2)}h`}
-                        >
-                          <span className="aps-block-label">{b.label}</span>
-                        </div>
-                      ))}
+                      {blocks.map((b, i) => {
+                        const isMaint = b.type === 'maint';
+                        const tip = isMaint
+                          ? `${b.label} · 停机 ${fmtNum(b.hours, 1)}h（工单已整段绕开）`
+                          : `${b.label}${b.rule && b.rule !== b.label ? ` · ${b.rule}` : ''} · ${fmtNum(b.hours, 2)}h${b.mo_id ? ` · 前置于 ${b.mo_id}` : ''}`;
+                        return (
+                          <div
+                            key={`${b.type}-${b.line_code}-${b.start_hour}-${i}`}
+                            className={`aps-block ${isMaint ? 'aps-block-maint' : 'aps-block-clean'}`}
+                            style={{ left: `${(b.start_hour / HORIZON_HOURS) * 100}%`, width: `${(b.hours / HORIZON_HOURS) * 100}%` }}
+                            title={tip}
+                          >
+                            {isMaint && <span className="aps-block-label">{b.label}</span>}
+                          </div>
+                        );
+                      })}
                       {jobs.filter((j) => j.line_code === line.line_code && axisStart(j) != null).map((job) => {
                         const start = axisStart(job) || 0;
                         const duration = Math.max(0.5, Number(job.duration_hours || job.plan_hours || 0.5));
+                        const end = axisEnd(job);
+                        const span = Math.max(0.5, (end == null ? start + duration : end) - start);
                         const left = (start / HORIZON_HOURS) * 100;
-                        const width = Math.min(100 - left, Math.max(1.2, (duration / HORIZON_HOURS) * 100));
+                        const width = Math.min(100 - left, Math.max(1.2, (span / HORIZON_HOURS) * 100));
                         const changed = simChangedIds.has(job.mo_id);
                         const tone = jobTone(job, changed);
                         const dim = onlyAbnormal && tone !== 'late' && tone !== 'shortage' && tone !== 'sim';
@@ -713,6 +732,7 @@ export default function ApsPage() {
               <div className="aps-drawer-title">三、交期差账与建议</div>
               <div className="aps-kv"><span>预计完工</span><span>{windowText(selectedJob)}</span></div>
               <div className="aps-kv"><span>承诺交期</span><strong className={selectedJob.on_time ? '' : 'aps-risk-text'}>{selectedJob.due_date}</strong></div>
+              <div className="aps-kv"><span>交期余量</span><strong className={(selectedJob.due_margin_hours ?? 0) < 0 ? 'aps-risk-text' : 'aps-ok-text'}>{selectedJob.due_margin_hours == null ? '—' : `${fmtNum(selectedJob.due_margin_hours, 1)} h`}</strong></div>
               <div className="aps-kv"><span>交期结论</span><strong className={selectedJob.on_time ? 'aps-ok-text' : 'aps-risk-text'}>{selectedJob.on_time ? '预计按期' : '预计延期'}</strong></div>
               <div className="aps-drawer-note">{selectedJob.reason || '按交期顺序排入，未发现额外冲突。'}</div>
             </section>

@@ -146,7 +146,8 @@ def list_notifications(
     # 3. 成品库存覆盖不足提醒（受 inventory_min_days 阈值控制）
     low_fgs = [
         fg for fg in (mat_ov.get("finished_goods") or [])
-        if float(fg.get("avg_wk_demand") or 0.0) > 0 and float(fg.get("coverage_days") or 999.0) < rules["inventory_min_days"]
+        if float(fg.get("avg_wk_demand") or 0.0) > 0
+        and (999.0 if fg.get("coverage_days") is None else float(fg["coverage_days"])) < rules["inventory_min_days"]
     ]
     if low_fgs:
         sample_fg = "、".join(str(x.get("sku_name") or x.get("sku_id")) for x in low_fgs[:3])

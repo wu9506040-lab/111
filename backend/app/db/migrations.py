@@ -142,10 +142,54 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
     from backend.app.db.adapter import get_dialect
 
     _sanitize_legacy_dirty_records(conn)
+    _backfill_inventory_shelf_life(conn)
 
     if get_dialect(conn) == "sqlite":
         conn.execute("PRAGMA user_version = 4")
     return applied
+
+
+def _backfill_inventory_shelf_life(conn: Any) -> None:
+    """把成品/原料默认 90 天的保质期补齐为真实差异化天数（幂等，仅覆盖仍为默认值的行）。"""
+    from backend.app.services.shelf_life import material_min_shelf_life, sku_min_shelf_life
+
+    try:
+        fg_rows = conn.execute(
+            """
+            SELECT f.sku_id, COALESCE(s.category, '') AS category, f.min_shelf_life_days
+            FROM finished_goods_inventory f
+            LEFT JOIN skus s ON s.sku_id = f.sku_id
+            """
+        ).fetchall()
+    except Exception:
+        fg_rows = []
+    for r in fg_rows:
+        cur = int(r["min_shelf_life_days"] or 0)
+        if cur not in (0, 90):
+            continue
+        val = sku_min_shelf_life(str(r["sku_id"]), str(r["category"] or ""))
+        if val != cur:
+            conn.execute(
+                "UPDATE finished_goods_inventory SET min_shelf_life_days = ? WHERE sku_id = ?",
+                (val, str(r["sku_id"])),
+            )
+
+    try:
+        mat_rows = conn.execute(
+            "SELECT material_id, material_type, min_shelf_life_days FROM material_inventory"
+        ).fetchall()
+    except Exception:
+        mat_rows = []
+    for r in mat_rows:
+        cur = int(r["min_shelf_life_days"] or 0)
+        if cur not in (0, 90):
+            continue
+        val = material_min_shelf_life(str(r["material_id"]), str(r["material_type"] or ""))
+        if val != cur:
+            conn.execute(
+                "UPDATE material_inventory SET min_shelf_life_days = ? WHERE material_id = ?",
+                (val, str(r["material_id"])),
+            )
 
 
 def _sanitize_legacy_dirty_records(conn: Any) -> None:

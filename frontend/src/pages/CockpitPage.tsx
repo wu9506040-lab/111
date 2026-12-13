@@ -152,16 +152,13 @@ function OverCapBadge({ viewBox, text }: { viewBox?: ChartLabelBox; text: string
   );
 }
 
-function EndLineLabels({ viewBox }: { viewBox?: ChartLabelBox }) {
+function EndLineLabel({ viewBox, text, color }: { viewBox?: ChartLabelBox; text: string; color: string }) {
   const x = (viewBox?.x ?? 0) + (viewBox?.width ?? 0) + 8;
   const y = viewBox?.y ?? 0;
   return (
     <g pointerEvents="none">
-      <text x={x} y={y - 4} fill="#4F46E5" fontSize={11} fontWeight={700}>
-        预测
-      </text>
-      <text x={x} y={y + 12} fill="#0D9488" fontSize={11} fontWeight={700}>
-        产能
+      <text x={x} y={y + 4} fill={color} fontSize={11} fontWeight={700}>
+        {text}
       </text>
     </g>
   );
@@ -260,6 +257,7 @@ export default function CockpitPage() {
   const lastHistory = historyPoints[historyPoints.length - 1];
   const lastForecast = forecastPoints[forecastPoints.length - 1];
   const hasOverCap = forecastPoints.some((p) => p.isOverCap);
+  const horizonLabel = chartHorizon === 27 ? '27 周（约 6 个月）' : `${chartHorizon} 周`;
   const denseMonthAxis = chartGranularity === 'month' && chartData.length <= 15;
 
   const overCapPoints = forecastPoints.filter((p) => p.isOverCap && p.gap != null);
@@ -660,7 +658,17 @@ export default function CockpitPage() {
                     r={0.1}
                     fill="none"
                     stroke="none"
-                    label={(props) => <EndLineLabels viewBox={props.viewBox} />}
+                    label={(props) => <EndLineLabel viewBox={props.viewBox} text="预测" color="#4F46E5" />}
+                  />
+                )}
+                {lastForecast?.capacity != null && (
+                  <ReferenceDot
+                    x={lastForecast.axisLabel}
+                    y={lastForecast.capacity}
+                    r={0.1}
+                    fill="none"
+                    stroke="none"
+                    label={(props) => <EndLineLabel viewBox={props.viewBox} text="产能" color="#0D9488" />}
                   />
                 )}
                 {holidayPoint && (
@@ -679,6 +687,7 @@ export default function CockpitPage() {
         <aside className="card cockpit-diagnosis">
           <div className="cockpit-diagnosis-head">
             <span className="cockpit-eyebrow">经营诊断</span>
+            <span className="cockpit-diagnosis-window">未来 12 周优先拍板</span>
             <span className={`pill ${worstOverCap ? 'pill-risk' : 'pill-ok'} cockpit-diagnosis-badge`}>
               {worstOverCap ? '需拍板' : '基本平衡'}
             </span>
@@ -686,6 +695,11 @@ export default function CockpitPage() {
           <h3 className="cockpit-diagnosis-title">今天的拍板顺序</h3>
           <p className={`cockpit-diagnosis-line cockpit-diagnosis-conclusion ${worstOverCap ? 'is-alert' : ''}`}>
             {diagnosisConclusion}
+          </p>
+          <p className="cockpit-diagnosis-scope">
+            {chartHorizon > 12
+              ? `主图展示 ${horizonLabel}，图中缺口徽章取全展望期最大点；本栏结论与风险卡均按未来 12 周口径`
+              : '主图与本栏同为未来 12 周口径，数字可直接对齐'}
           </p>
 
           <div className="cockpit-risk-list">

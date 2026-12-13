@@ -17,6 +17,7 @@ interface Product {
   forecast_qty: number;
   scheduled_qty: number;
   coverage_weeks: number;
+  coverage_days: number;
   min_shelf_life_days: number;
   alert_type: 'shortage' | 'expiry' | 'ok';
   status_text: string;
@@ -115,11 +116,12 @@ export default function SopPage() {
       });
   }, [materials, onlyRisk, search]);
 
+  // 成品側与「经营总览」「通知抽屉」统一：覆盖不足 7 天即计入低水位/告急（0 天也计入），临期单独按 ≤30 天统计。
   const shortageCount = view === 'product'
-    ? products.filter((p) => p.alert_type === 'shortage').length
+    ? products.filter((p) => p.alert_type === 'shortage' || (p.forecast_qty > 0 && p.coverage_days < 7)).length
     : materials.filter((m) => m.status === '缺料').length;
   const warningCount = view === 'product'
-    ? products.filter((p) => p.alert_type === 'expiry').length
+    ? products.filter((p) => p.min_shelf_life_days <= 30).length
     : materials.filter((m) => m.status !== '缺料' && (m.status === '触及安全库存' || m.on_hand < m.safety_stock || (m.min_shelf_life_days ?? 90) <= 30)).length;
 
   const banner = simState.active && simState.result?.inventory_draft
@@ -218,8 +220,8 @@ export default function SopPage() {
             />
           </div>
           <div style={rowStyle}>
-            <span className={`pill ${shortageCount > 0 ? 'pill-risk' : 'pill-ok'}`}>缺货/告急 {shortageCount}</span>
-            <span className={`pill ${warningCount > 0 ? 'pill-warn' : 'pill-ok'}`}>临期/低水位 {warningCount}</span>
+            <span className={`pill ${shortageCount > 0 ? 'pill-risk' : 'pill-ok'}`}>低水位/告急 {shortageCount}</span>
+            <span className={`pill ${warningCount > 0 ? 'pill-warn' : 'pill-ok'}`}>临期 ≤30 天 {warningCount}</span>
             <button className="btn btn-sm" onClick={exportList}>导出缺货与建议清单</button>
           </div>
         </div>

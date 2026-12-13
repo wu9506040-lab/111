@@ -188,7 +188,18 @@ def _compute_cockpit_overview(
     fg_list = mat_ov["finished_goods"]
     valid_cov = [x["coverage_days"] for x in fg_list if x["avg_wk_demand"] > 0]
     avg_cov_days = round(sum(valid_cov) / len(valid_cov), 1) if valid_cov else 0.0
-    low_inv_skus = sum(1 for x in fg_list if x["status"] == "不足1周")
+    # 低水位口径与「通知抽屉」「库存与齐套」严格一致：按用户阈值 inventory_min_days + 有需求判定
+    inv_min_days = 7.0
+    rule_row = conn.execute("SELECT inventory_min_days FROM alert_rules WHERE id = 1").fetchone()
+    if rule_row:
+        inv_min_days = float(rule_row["inventory_min_days"] or 7.0)
+    low_inv_list = [
+        x
+        for x in fg_list
+        if float(x.get("avg_wk_demand") or 0.0) > 0
+        and (999.0 if x.get("coverage_days") is None else float(x["coverage_days"])) < inv_min_days
+    ]
+    low_inv_skus = len(low_inv_list)
     shortage_mats = sum(1 for m in mat_ov["materials"] if m["status"] == "缺料")
 
     kpis = {
@@ -230,7 +241,7 @@ def _compute_cockpit_overview(
     focus_gap = sop_ov["kpis"]["focus_gap"]
     bn_line = sop_ov["kpis"]["bottleneck_line"]
     bn_load = sop_ov["kpis"]["bottleneck_load_pct"]
-    low_cats = sorted({x["category"] for x in fg_list if x["status"] == "不足1周"})[:2]
+    low_cats = sorted({str(x["category"]) for x in low_inv_list if x.get("category")})[:2]
     top_cause = exec_ov["causes"][0] if exec_ov["causes"] else None
 
     risks = [
@@ -267,7 +278,7 @@ def _compute_cockpit_overview(
             "route": "/aps",
         },
         {
-            "title": f"{low_inv_skus} 款成品库存不足 1 周，{shortage_mats} 种原料存在缺料风险",
+            "title": f"{low_inv_skus} 款成品覆盖低于 {inv_min_days:.0f} 天，{shortage_mats} 种原料存在缺料风险",
             "detail": f"优先核查{'、'.join(low_cats) if low_cats else '低库存品类'}补产计划及物料到货期",
             "level": "中" if (low_inv_skus > 0 or shortage_mats > 0) else "低",
             "route": "/sop",

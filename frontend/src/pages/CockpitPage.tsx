@@ -25,13 +25,19 @@ import {
 import { InfoTip } from '../components/InfoTip';
 import { useAppContext } from '../store/AppContext';
 
+interface DemandKpiLite {
+  version: string;
+  kpis: {
+    pending_events: number;
+  };
+}
+
 interface CockpitData {
   version: string;
   aps_version: string;
   mode: string;
   factory: string;
-  kpis: {
-    forecast_12w_total: number;
+  kpis: {    forecast_12w_total: number;
     forecast_12w_weeks: number;
     backtest_accuracy_pct: number;
     backtest_wape_pct: number;
@@ -189,6 +195,7 @@ export default function CockpitPage() {
   const { version, factory, mode, refreshTick, meta, simState, openGlobalSim, askAiWith } = useAppContext();
   const navigate = useNavigate();
   const [data, setData] = useState<CockpitData | null>(null);
+  const [pendingEvents, setPendingEvents] = useState(0);
   const [chartGranularity, setChartGranularity] = useState<TimeGranularity>('month');
   const [chartHorizon, setChartHorizon] = useState<number>(27);
   const [error, setError] = useState('');
@@ -208,6 +215,9 @@ export default function CockpitPage() {
       .catch((e) => {
         if (alive) setError((e as Error).message);
       });
+    apiGet<DemandKpiLite>('/demand/overview', { version: version || undefined, factory, mode: 'adj' })
+      .then((res) => { if (alive) setPendingEvents(Number(res.kpis.pending_events || 0)); })
+      .catch(() => { /* 总览不因需求附属摘要失败而中断 */ });
     return () => {
       alive = false;
     };
@@ -294,9 +304,10 @@ export default function CockpitPage() {
   const firstRisk = decisionItems[0];
 
   const decisionAction = (route: string, idx: number) => {
+    if (route === '/sop') return { label: '查缺料与在途 →', onClick: () => navigate('/sop?tab=material&onlyRisk=1') };
+    if (route === '/aps') return { label: '看异常工单 →', onClick: () => navigate('/aps?onlyAbnormal=1') };
+    if (route === '/demand') return { label: '去确认需求 →', onClick: () => navigate('/demand?openEvents=1') };
     if (idx === 0) return { label: '进模拟测算 →', onClick: openGlobalSim };
-    if (route === '/sop') return { label: '看缺货建议 →', onClick: () => navigate('/sop') };
-    if (route === '/aps') return { label: '看排产影响 →', onClick: () => navigate('/aps') };
     return { label: '去确认异常 →', onClick: () => navigate(toCockpitRoute(route)) };
   };
 
@@ -331,6 +342,32 @@ export default function CockpitPage() {
         </div>
       </div>
 
+      <nav className="cockpit-flowline" aria-label="需求预测到智能排产的产销主线">
+        <button type="button" className="cockpit-flow-step" onClick={() => navigate('/demand?openEvents=1')}>
+          <span className="cockpit-flow-index">①</span>
+          <span className="cockpit-flow-copy">
+            <strong>需求预测</strong>
+            <small>{data.version || '当前版本'} · 待审事件 {pendingEvents}</small>
+          </span>
+        </button>
+        <span className="cockpit-flow-arrow">→</span>
+        <button type="button" className="cockpit-flow-step" onClick={() => navigate('/sop?tab=product&onlyRisk=1')}>
+          <span className="cockpit-flow-index">②</span>
+          <span className="cockpit-flow-copy">
+            <strong>库存与齐套</strong>
+            <small>低水位 {kpis.low_inventory_skus} · 缺料 {kpis.shortage_materials}</small>
+          </span>
+        </button>
+        <span className="cockpit-flow-arrow">→</span>
+        <button type="button" className="cockpit-flow-step" onClick={() => navigate('/aps?onlyAbnormal=1')}>
+          <span className="cockpit-flow-index">③</span>
+          <span className="cockpit-flow-copy">
+            <strong>智能排产</strong>
+            <small>当前方案 · OTD {fmtNum(otdValue, 1)}%</small>
+          </span>
+        </button>
+      </nav>
+
       <div className="card cockpit-version-bar">
         <div className="cockpit-version-row">
           <span className="pill pill-brand">版本同步</span>
@@ -352,7 +389,14 @@ export default function CockpitPage() {
       </div>
 
       <section className="cockpit-kpi-strip" aria-label="经营级 KPI">
-        <div className={`cockpit-kpi-cell ${simOn('demand') ? 'is-simulated' : ''}`}>
+        <div
+          className={`cockpit-kpi-cell is-clickable ${simOn('demand') ? 'is-simulated' : ''}`}
+          onClick={() => navigate('/demand')}
+          onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); navigate('/demand'); } }}
+          role="link"
+          tabIndex={0}
+          title="点击查看需求预测与事件审批"
+        >
           {simOn('demand') && <span className="pill pill-warn cockpit-kpi-sim">模拟</span>}
           <div className="cockpit-kpi-label">
             <span className="cockpit-kpi-label-text">
@@ -369,7 +413,14 @@ export default function CockpitPage() {
           </div>
         </div>
 
-        <div className="cockpit-kpi-cell">
+        <div
+          className="cockpit-kpi-cell is-clickable"
+          onClick={() => navigate('/aps')}
+          onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); navigate('/aps'); } }}
+          role="link"
+          tabIndex={0}
+          title="点击查看本周执行负荷与排产明细"
+        >
           <div className="cockpit-kpi-label">
             <span className="cockpit-kpi-label-text">
               本周执行负荷 / 预测负荷
@@ -387,7 +438,14 @@ export default function CockpitPage() {
           </div>
         </div>
 
-        <div className={`cockpit-kpi-cell ${simOn('aps') ? 'is-simulated' : ''}`}>
+        <div
+          className={`cockpit-kpi-cell is-clickable ${simOn('aps') ? 'is-simulated' : ''}`}
+          onClick={() => navigate('/aps?onlyAbnormal=1')}
+          onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); navigate('/aps?onlyAbnormal=1'); } }}
+          role="link"
+          tabIndex={0}
+          title="点击查看异常工单与排产影响"
+        >
           {simOn('aps') && <span className="pill pill-warn cockpit-kpi-sim">模拟</span>}
           <div className="cockpit-kpi-label">
             <span className="cockpit-kpi-label-text">
@@ -409,11 +467,11 @@ export default function CockpitPage() {
 
         <div
           className={`cockpit-kpi-cell is-clickable ${simOn('inventory') ? 'is-simulated' : ''}`}
-          onClick={() => navigate('/sop')}
+          onClick={() => navigate('/sop?tab=product&onlyRisk=1')}
           onKeyDown={(event) => {
             if (event.key === 'Enter' || event.key === ' ') {
               event.preventDefault();
-              navigate('/sop');
+              navigate('/sop?tab=product&onlyRisk=1');
             }
           }}
           role="link"
@@ -552,6 +610,11 @@ export default function CockpitPage() {
                             value: gapValue,
                             color: pt.isOverCap ? '#fb7185' : '#34d399',
                             bold: pt.isOverCap,
+                          },
+                          {
+                            label: '状态判定',
+                            value: pt.isOverCap ? '超产能 · 需拍板' : '产能内 · 可执行',
+                            color: pt.isOverCap ? '#fb7185' : '#2dd4bf',
                           },
                         ]
                       : [{ label: '历史实绩', value: `${fmtNum(pt.actual ?? 0, 0)} 件`, color: '#cbd5e1', bold: true }];

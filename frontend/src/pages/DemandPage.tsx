@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceLine,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -13,8 +14,9 @@ import { SlideDrawer } from '../components/SlideDrawer';
 import { useAppContext } from '../store/AppContext';
 
 interface DemandSkuRow {  sku_id: string; sku_name: string; category: string; main_line: string; unit: string; status: string;
+  demand_class: string; selected_model: string;
   hist_12w: number; baseline_12w: number; factor_12w: number; event_12w: number; current_12w: number;
-  selected_model: string; wape_baseline: number | null; wape_with_events: number | null; fva: number | null;
+  wape_baseline: number | null; wape_with_events: number | null; fva: number | null;
   pending_events: number; adopted_events: number; risk_level: string; risk_reason: string;
 }
 
@@ -35,18 +37,20 @@ interface SalesEventRow {
   weeks?: EventWeekImpact[];
 }
 
-interface SkuDetail {  sku: { sku_id: string; sku_name: string; category: string; main_line: string; unit: string; status: string };
+interface SkuDetail {  sku: { sku_id: string; sku_name: string; category: string; main_line: string; unit: string; status: string; demand_class?: string };
   history: { week_start: string; actual_qty: number | null; stockout_days: number }[];
   forecast: {
     week_start: string; baseline_qty: number; factor_qty: number; event_qty: number;
     current_qty: number; ci_lower: number; ci_upper: number; threshold_flag: string;
   }[];
-  model_selection: { selected_model: string; wape_baseline: number | null; wape_with_events: number | null; fva: number | null } | null;
+  model_selection: {
+    selected_model: string; wape_baseline: number | null; wape_with_events: number | null; fva: number | null;
+    runner_up_model?: string; runner_up_wape?: number | null; selection_reason?: string; degrade_note?: string;
+  } | null;
 }
 
 const rowStyle: CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' };
 const betweenStyle: CSSProperties = { ...rowStyle, justifyContent: 'space-between' };
-const mutedStyle: CSSProperties = { fontSize: 11.5, color: 'var(--muted)' };
 const noteStyle: CSSProperties = { fontSize: 12, color: '#475569', lineHeight: 1.6 };
 
 const riskPill = (level: string) =>
@@ -74,6 +78,7 @@ function skuSimRatio(
 }
 
 export default function DemandPage() {
+  const [searchParams] = useSearchParams();
   const {
     meta, version, setVersion, factory, selectedSku, setSelectedSku, refreshTick, refreshAll,
     pushToast, currentUser, simState, openGlobalSim, runGlobalSimEvent,
@@ -88,6 +93,7 @@ export default function DemandPage() {
   const [predicting, setPredicting] = useState(false);
   const [manualStamp, setManualStamp] = useState('');
   const [ledgerSku, setLedgerSku] = useState<DemandSkuRow | null>(null);
+  const [skuDrawerOpen, setSkuDrawerOpen] = useState(false);
   const [simEdits, setSimEdits] = useState<Record<string, number>>({});
   const [adjustMode, setAdjustMode] = useState<'pct' | 'qty'>('pct');
   const [adjustValue, setAdjustValue] = useState('20');
@@ -95,10 +101,12 @@ export default function DemandPage() {
   const [syncingBatch, setSyncingBatch] = useState(false);
   const [eventsOpen, setEventsOpen] = useState(false);
   const [eventRows, setEventRows] = useState<SalesEventRow[]>([]);
+  const [eventLoading, setEventLoading] = useState(false);
   const [eventTab, setEventTab] = useState<'pending' | 'adopted'>('pending');
   const [eventBusy, setEventBusy] = useState('');
   const [newEvent, setNewEvent] = useState({ sku_id: '', event_type: '促销', reason: '', weeks: 4 });
   const [eventDraft, setEventDraft] = useState<{ weeks: EventWeekImpact[]; event_type: string; total: number } | null>(null);
+  const urlIntentHandled = useRef(false);
 
   const horizonWeeks = granularity === 'week' ? 12 : 27;
   const activeVersion = meta?.enterprise.active_version || '';
@@ -136,6 +144,14 @@ export default function DemandPage() {
 
   useEffect(() => { setManualStamp(''); }, [effectiveVersion]);
   useEffect(() => { if (!simActive) setSimEdits({}); }, [simActive]);
+
+  useEffect(() => {
+    if (!overview || urlIntentHandled.current) return;
+    if (searchParams.get('openEvents') === '1') {
+      urlIntentHandled.current = true;
+      void openEventsDrawer();
+    }
+  }, [overview, searchParams]);
 
   const selectedRow = useMemo(() => overview?.skus.find((s) => s.sku_id === selectedSku) || null, [overview, selectedSku]);
 
@@ -280,6 +296,7 @@ export default function DemandPage() {
 
   /** 拉取全部销售事件（含逐周影响），供审批抽屉展示与操作后刷新。 */
   async function refreshEvents() {
+    setEventLoading(true);
     try {
       const rows = await apiGet<SalesEventRow[]>('/demand/events');
       setEventRows(rows);
@@ -287,6 +304,8 @@ export default function DemandPage() {
     } catch (e) {
       pushToast('err', `销售事件加载失败：${(e as Error).message}`);
       return [] as SalesEventRow[];
+    } finally {
+      setEventLoading(false);
     }
   }
 
@@ -392,17 +411,18 @@ export default function DemandPage() {
     },
     {
       label: '历史回测准确度',
+      badge: k.fva_negative_skus > 0,
+      badgeLabel: k.fva_negative_skus > 0 ? `FVA 负增值 ${k.fva_negative_skus}` : undefined,
       value: <>{accuracy}%</>,
-      meta: k.adjusted_wape != null ? (
-        <>基线 WAPE {k.baseline_wape}% → 含事件 {k.adjusted_wape}% · FVA {k.fva != null && k.fva >= 0 ? '+' : ''}{k.fva} pt</>
-      ) : (
-        <>基线 WAPE {k.baseline_wape}% · 含事件误差待实绩核验（不虚报）</>
+      meta: (
+        <>基线 WAPE {k.baseline_wape ?? '—'}% → 含事件 {k.adjusted_wape != null ? `${k.adjusted_wape}%` : '待实绩核验'} ·
+          FVA {k.fva != null ? `${k.fva >= 0 ? '+' : ''}${k.fva} pt` : '待核验'}</>
       ),
     },
     {
       label: '异常 / 待关注 SKU',
       value: <>{riskCount} <span style={{ fontSize: 13, color: 'var(--muted)' }}>/ {overview.skus.length}</span></>,
-      meta: <>高风险 {overview.skus.filter((s) => s.risk_level === '高').length} 款 · 负增益 {k.fva_negative_skus} 款</>,
+      meta: <>高风险 {overview.skus.filter((s) => s.risk_level === '高').length} 款 · 负增值 {k.fva_negative_skus} 款</>,
     },
     {
       label: '销售事件',
@@ -418,15 +438,15 @@ export default function DemandPage() {
   return (
     <div>
       {/* 顶部工具栏 */}
-      <div style={{ ...betweenStyle, marginBottom: 14 }}>
-        <div style={rowStyle}>
+      <div className="demand-toolbar">
+        <div className="demand-toolbar-main">
           <span
             className={`pill ${simDemand ? 'pill-warn' : readonly ? '' : 'pill-ok'}`}
             style={readonly && !simDemand ? { background: '#f1f5f9', color: '#475569' } : undefined}
           >
             {simDemand ? '模拟变动中' : readonly ? '历史归档只读' : '当前执行版'}
           </span>
-          <select className="ctx-select tnum" style={{ height: 30, fontSize: 12.5 }} value={effectiveVersion} onChange={(e) => setVersion(e.target.value)}>
+          <select className="ctx-select tnum demand-version" value={effectiveVersion} onChange={(e) => setVersion(e.target.value)}>
             {(meta?.versions?.length ? meta.versions : [{ version: overview.version, status: '已发布' }]).map((v) => (
               <option key={v.version} value={v.version}>版本 {v.version}（{v.status}）</option>
             ))}
@@ -445,7 +465,7 @@ export default function DemandPage() {
           </div>
         </div>
         <div className="demand-actions">
-          <span className="tnum" style={mutedStyle}>上次预测：{stampToSeconds(stamp)}</span>
+          <span className="demand-last-run tnum">上次预测：{stampToSeconds(stamp)}</span>
           <button className="btn btn-sm btn-primary" disabled={predicting} onClick={() => void handleRunPipeline()}>
             {predicting ? '重算中…' : '一键预测'}
           </button>
@@ -498,16 +518,21 @@ export default function DemandPage() {
               {visibleSkus.map((s) => (
                 <div
                   key={s.sku_id}
-                  className="list-item clickable"
+                  className={`list-item clickable demand-sku-row ${s.sku_id === selectedSku ? 'is-selected' : ''} ${s.risk_level === '高' || (s.fva != null && s.fva < 0) ? 'is-watch' : ''}`}
                   title={`${s.sku_id} · ${s.category} · ${s.risk_reason}`}
                   style={{
                     borderColor: s.sku_id === selectedSku ? 'var(--brand)' : undefined,
                     background: s.sku_id === selectedSku ? 'var(--brand-soft)' : undefined,
                   }}
-                  onClick={() => setSelectedSku(s.sku_id)}
+                  onClick={() => { setSelectedSku(s.sku_id); setSkuDrawerOpen(true); }}
                 >
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 700, fontSize: 12.5, color: 'var(--ink)' }}>{s.sku_name}</div>
+                    <div className="demand-sku-badges">
+                      <span className="demand-tag">ABC-XYZ · {s.demand_class || '未分级'}</span>
+                      <span className="demand-tag is-model">{s.selected_model || '未选模'}</span>
+                      {s.fva != null && s.fva < 0 && <span className="demand-tag is-negative">FVA {s.fva} pt</span>}
+                    </div>
                     <div style={{ fontSize: 11, color: 'var(--muted)' }}>12 周 {fmtNum(s.current_12w, 0)} {s.unit} · {s.risk_reason}</div>
                   </div>
                   <span className={riskPill(s.risk_level)}>{s.risk_level}</span>
@@ -689,10 +714,15 @@ export default function DemandPage() {
                   const growth = s.hist_12w > 0 ? Math.round(((s.current_12w - s.hist_12w) / s.hist_12w) * 1000) / 10 : null;
                   const adj = s.factor_12w + s.event_12w;
                   return (
-                    <tr key={s.sku_id}>
+                    <tr key={s.sku_id} className={s.risk_level === '高' || (s.fva != null && s.fva < 0) ? 'demand-row-watch' : undefined}>
                       <td>
                         <div style={{ fontWeight: 600 }}>{s.sku_name}</div>
                         <div className="tnum" style={{ fontSize: 10.5, color: 'var(--muted)' }}>{s.sku_id}</div>
+                        <div className="demand-sku-badges">
+                          <span className="demand-tag">ABC-XYZ · {s.demand_class || '未分级'}</span>
+                          <span className="demand-tag is-model">{s.selected_model || '未选模'}</span>
+                          {s.fva != null && s.fva < 0 && <span className="demand-tag is-negative">FVA {s.fva} pt</span>}
+                        </div>
                       </td>
                       <td>{s.category}</td>
                       <td className="num tnum">{fmtNum(s.hist_12w, 0)}</td>
@@ -727,12 +757,106 @@ export default function DemandPage() {
         </div>
       )}
 
+      <SlideDrawer
+        open={Boolean(selectedRow) && skuDrawerOpen}
+        onClose={() => setSkuDrawerOpen(false)}
+        title={selectedRow ? `${selectedRow.sku_name} · 单品预测详情` : '单品预测详情'}
+        subtitle={selectedRow ? `${selectedRow.sku_id} · ${selectedRow.category} · 主产线 ${selectedRow.main_line}` : ''}
+        width={620}
+      >
+        {selectedRow && (() => {
+          const model = detail?.model_selection?.selected_model || selectedRow.selected_model || '未选模';
+          const wapeBase = detail?.model_selection?.wape_baseline ?? selectedRow.wape_baseline;
+          const wapeEvents = detail?.model_selection?.wape_with_events ?? selectedRow.wape_with_events;
+          const fva = detail?.model_selection?.fva ?? selectedRow.fva;
+          return (
+            <div className="demand-sku-detail">
+              <div className="demand-algo-strip">
+                <div><span>选模</span><strong>{model || '—'}</strong></div>
+                <div><span>WAPE</span><strong>{wapeBase != null ? `${wapeBase}%` : '—'} → {wapeEvents != null ? `${wapeEvents}%` : '待实绩'}</strong></div>
+                <div><span>FVA</span><strong className={fva != null && fva < 0 ? 'is-risk' : ''}>{fva != null ? `${fva >= 0 ? '+' : ''}${fva} pt` : '待核验'}</strong></div>
+                <div className="is-wide"><span>风险归因</span><strong>{selectedRow.risk_reason || '暂无风险归因'}</strong></div>
+              </div>
+              {detail?.model_selection?.selection_reason && (
+                <div className="demand-drawer-note">选模依据：{detail.model_selection.selection_reason}</div>
+              )}
+
+              <div className="demand-drawer-chart-head">
+                <strong>销量走势与预测</strong>
+                <span>{granularity === 'week' ? '按周 · 未来 12 周' : '按月 · 未来约 6 个月'} · 灰=实绩，蓝虚线=基线，紫=生效预测</span>
+              </div>
+              <div className="demand-drawer-chart">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={chartData} margin={{ top: 12, right: 12, left: 2, bottom: 4 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
+                    <XAxis dataKey="axisLabel" interval="preserveStartEnd" minTickGap={18} tick={{ fontSize: 10, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} />
+                    <YAxis tick={{ fontSize: 10, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={44} />
+                    <Area isAnimationActive={false} type="monotone" dataKey="actual" name="历史实绩" stroke="#475569" strokeWidth={1.8} fill="#e2e8f0" fillOpacity={0.35} dot={false} />
+                    <Line isAnimationActive={false} type="monotone" dataKey="baselineLine" name="算法基线" stroke="#2563eb" strokeWidth={1.4} strokeDasharray="5 4" dot={false} />
+                    <Line isAnimationActive={false} type="monotone" dataKey="forecastLine" name="生效预测" stroke="#7c3aed" strokeWidth={2.1} dot={false} />
+                    {selectedSimActive && (
+                      <Line isAnimationActive={false} type="monotone" dataKey="simForecast" name="模拟预测" stroke="#f59e0b" strokeWidth={1.8} strokeDasharray="2 3" dot={false} />
+                    )}
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="demand-drawer-facts">
+                <span>近 12 周实绩 <strong>{fmtNum(selectedRow.hist_12w, 0)} {selectedRow.unit}</strong></span>
+                <span>当前预测 <strong>{fmtNum(selectedRow.current_12w, 0)} {selectedRow.unit}</strong></span>
+                <span>已采纳事件 <strong>{selectedRow.adopted_events} 条</strong></span>
+                <span>待审事件 <strong>{selectedRow.pending_events} 条</strong></span>
+              </div>
+
+              {simActive ? (
+                <div className="demand-drawer-sim">
+                  <div>
+                    <strong>模拟态 · 单品手调</strong>
+                    <span>只写入模拟草稿，未发布不影响生效预测</span>
+                  </div>
+                  <div className="demand-drawer-sim-controls">
+                    <div className="seg-group">
+                      <button className={`seg-btn ${adjustMode === 'pct' ? 'active' : ''}`} onClick={() => setAdjustMode('pct')}>幅度 %</button>
+                      <button className={`seg-btn ${adjustMode === 'qty' ? 'active' : ''}`} onClick={() => setAdjustMode('qty')}>目标量</button>
+                    </div>
+                    <input type="number" className="text-input tnum" value={adjustValue} onChange={(e) => setAdjustValue(e.target.value)} />
+                    <button className="btn btn-sm btn-primary" disabled={simRunning} onClick={() => void handleSkuSim()}>
+                      {simRunning ? '推演中…' : '在模拟条中重算'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="demand-drawer-note">正式版只读：需要手调预测时，请先点击顶部「模拟调整预测」进入沙盒。</div>
+              )}
+
+              <div className="demand-drawer-actions">
+                <button className="btn btn-sm" onClick={() => { setSkuDrawerOpen(false); setLedgerSku(selectedRow); }}>
+                  展开算法白盒账单 →
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+      </SlideDrawer>
+
       {/* 白盒抽屉：加减法构成账 */}
+      {simActive && batchDelta.changed > 0 && (
+        <div className="demand-sim-dock" role="status">
+          <span>
+            已手调 <strong>{batchDelta.changed}</strong> 个 SKU，合计变动{' '}
+            <strong className={batchDelta.delta >= 0 ? 'is-up' : 'is-down'}>{fmtSignedQty(batchDelta.delta)}</strong>
+          </span>
+          <button className="btn btn-sm btn-primary" disabled={syncingBatch} onClick={() => void syncBatchEdits()}>
+            {syncingBatch ? '同步中…' : '同步到模拟条'}
+          </button>
+        </div>
+      )}
+
       <SlideDrawer
         open={eventsOpen}
         onClose={() => setEventsOpen(false)}
         title="销售事件审批"
-        subtitle={`待审 ${eventRows.filter((r) => r.status === '待审核').length} 条 · 已采纳 ${eventRows.filter((r) => r.status === '已采纳').length} 条 · 审批后需一键预测才写入版本`}
+        subtitle={eventLoading ? '正在加载销售事件…' : `待审 ${eventRows.filter((r) => r.status === '待审核').length} 条 · 已采纳 ${eventRows.filter((r) => r.status === '已采纳').length} 条 · 审批后需一键预测才写入版本`}
         width={560}
       >
         <div className="event-drawer">
@@ -746,7 +870,9 @@ export default function DemandPage() {
             <button className="seg-btn" onClick={() => void refreshEvents()}>刷新</button>
           </div>
 
-          {(() => {
+          {eventLoading ? (
+            <div className="empty-state" style={{ padding: '24px 0' }}>正在加载销售事件…</div>
+          ) : (() => {
             const rows = eventRows.filter((r) => (eventTab === 'pending' ? r.status === '待审核' : r.status === '已采纳'));
             if (!rows.length) {
               return <div className="empty-state" style={{ padding: '24px 0' }}>暂无{eventTab === 'pending' ? '待审批' : '已采纳'}销售事件</div>;

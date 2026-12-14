@@ -3,19 +3,41 @@ import { apiGet } from '../../api/client';
 import { useAppContext } from '../../store/AppContext';
 import { ModalShell } from './ModalShell';
 
+interface BriefingSection {
+  title: string;
+  bullets?: string[];
+}
+
+interface BriefingDecisionTopic {
+  topic_no: string | number;
+  title: string;
+  owner: string;
+  fact: string;
+  recommendation: string;
+}
+
+interface SopBriefingData {
+  title?: string;
+  subtitle?: string;
+  download_docx_url?: string;
+  executive_summary?: string;
+  sections?: BriefingSection[];
+  decision_topics?: BriefingDecisionTopic[];
+}
+
 export function SopBriefingModal({ open, onClose, focusMonth = '2027-01' }: { open: boolean; onClose: () => void; focusMonth?: string }) {
   const { factory, pushToast } = useAppContext();
-  const [data, setData] = useState<any>(null);
+  const [data, setData] = useState<SopBriefingData | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setLoading(true);
-    apiGet<any>('/sop/briefing', { factory, focus_month: focusMonth })
+    apiGet<SopBriefingData>('/sop/briefing', { factory, focus_month: focusMonth })
       .then(setData)
       .catch((e) => pushToast('err', e instanceof Error ? e.message : '生成简报失败'))
       .finally(() => setLoading(false));
-  }, [open, factory, focusMonth]);
+  }, [open, factory, focusMonth, pushToast]);
 
   return (
     <ModalShell
@@ -39,7 +61,7 @@ export function SopBriefingModal({ open, onClose, focusMonth = '2027-01' }: { op
             <strong>一分钟高管摘要：</strong>
             {data.executive_summary}
           </div>
-          {(data.sections || []).map((s: any) => (
+          {(data.sections || []).map((s: BriefingSection) => (
             <div key={s.title} style={{ padding: '11px 14px', borderRadius: 10, background: 'var(--surface-alt)', border: '1px solid var(--line)' }}>
               <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--ink)', marginBottom: 6 }}>{s.title}</div>
               <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.7, color: 'var(--ink-2)' }}>
@@ -49,7 +71,7 @@ export function SopBriefingModal({ open, onClose, focusMonth = '2027-01' }: { op
           ))}
           <div style={{ padding: '11px 14px', borderRadius: 10, background: 'var(--warn-soft)', border: '1px solid #fde68a' }}>
             <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8, color: '#92400e' }}>本次产销会待拍板议题清单</div>
-            {(data.decision_topics || []).map((t: any) => (
+            {(data.decision_topics || []).map((t: BriefingDecisionTopic) => (
               <div key={t.topic_no} style={{ fontSize: 12.5, marginBottom: 8 }}>
                 <div>
                   <strong>{t.topic_no}. {t.title}</strong>{' '}

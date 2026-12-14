@@ -4,23 +4,103 @@ import { useAppContext } from '../../store/AppContext';
 
 const SYNC_ROLES = ['管理层', '计划主管', '数据管理员'];
 
+interface ConnectorRow {
+  connector_id: string;
+  name: string;
+  endpoint_url: string;
+  system_type: string;
+  direction: string;
+  target_table: string;
+  last_status: string;
+}
+
+interface ConnectorsData {
+  connectors?: ConnectorRow[];
+}
+
+interface EkbProtocol {
+  id: string;
+  label: string;
+}
+
+interface EkbSource {
+  source_id: string;
+  protocol?: string;
+  endpoint_url?: string;
+  min_authority?: string;
+  last_status?: string;
+  mcp_search_tool?: string;
+  mcp_changes_tool?: string;
+}
+
+interface ExternalKbData {
+  sources?: EkbSource[];
+  protocols?: EkbProtocol[];
+}
+
+interface DistillDoc {
+  title: string;
+  domain: string;
+  authority: string;
+  reason?: string;
+}
+
+interface DistillResult {
+  scanned_count: number;
+  admitted_count: number;
+  dropped_noise_count: number;
+  invalidated_count: number;
+  chunks_indexed: number;
+  distilled_imports: unknown[];
+  admitted_docs?: DistillDoc[];
+  dropped_noise?: DistillDoc[];
+}
+
+interface ConnectorSyncResult {
+  status: string;
+  record_count: number;
+  elapsed_ms: number;
+}
+
+interface HubMapping {
+  mapping_id: string;
+  external_system: string;
+  external_code: string;
+  internal_id: string;
+  external_name: string;
+}
+
+interface MetricCatalogItem {
+  metric_code: string;
+  metric_name: string;
+  domain: string;
+  formula_text: string;
+}
+
+interface DataHubData {
+  mdm_count: number;
+  metric_count: number;
+  mdm_mappings?: HubMapping[];
+  metric_catalog?: MetricCatalogItem[];
+}
+
 export function ConnectorsPanel() {
   const { pushToast, refreshAll, canAct, roleDenyReason } = useAppContext();
-  const [data, setData] = useState<any>(null);
+  const [data, setData] = useState<ConnectorsData | null>(null);
   const [syncing, setSyncing] = useState('');
-  const [ekb, setEkb] = useState<any>(null);
+  const [ekb, setEkb] = useState<ExternalKbData | null>(null);
   const [ekbProto, setEkbProto] = useState('mock_sandbox');
   const [ekbUrl, setEkbUrl] = useState('');
   const [ekbMinAuth, setEkbMinAuth] = useState('L2');
   const [ekbBusy, setEkbBusy] = useState(false);
-  const [distillRes, setDistillRes] = useState<any>(null);
-  const [hub, setHub] = useState<any>(null);
+  const [distillRes, setDistillRes] = useState<DistillResult | null>(null);
+  const [hub, setHub] = useState<DataHubData | null>(null);
   const [hubOpen, setHubOpen] = useState(false);
 
   const load = () => {
-    apiGet<any>('/connectors').then(setData).catch(() => {});
-    apiGet<any>('/data-hub/overview').then(setHub).catch(() => {});
-    apiGet<any>('/external-kb/sources')
+    apiGet<ConnectorsData>('/connectors').then(setData).catch(() => {});
+    apiGet<DataHubData>('/data-hub/overview').then(setHub).catch(() => {});
+    apiGet<ExternalKbData>('/external-kb/sources')
       .then((res) => {
         setEkb(res);
         const s0 = res?.sources?.[0];
@@ -64,7 +144,7 @@ export function ConnectorsPanel() {
     if (!src0) return;
     setEkbBusy(true);
     try {
-      const r = await apiPost<any>(`/external-kb/sources/${src0.source_id}/sync-distill`, {});
+      const r = await apiPost<DistillResult>(`/external-kb/sources/${src0.source_id}/sync-distill`, {});
       setDistillRes(r);
       pushToast('ok', `AI 安检蒸馏完成：扫描 ${r.scanned_count} 篇 → 放行 ${r.admitted_count} / 拦噪 ${r.dropped_noise_count} / 清理作废 ${r.invalidated_count}`);
       load();
@@ -98,7 +178,7 @@ export function ConnectorsPanel() {
               </tr>
             </thead>
             <tbody>
-              {(data.connectors || []).map((c: any) => (
+              {(data.connectors || []).map((c: ConnectorRow) => (
                 <tr key={c.connector_id}>
                   <td>
                     <strong>{c.name}</strong>
@@ -115,7 +195,7 @@ export function ConnectorsPanel() {
                       onClick={async () => {
                         setSyncing(c.connector_id);
                         try {
-                          const r = await apiPost<any>(`/connectors/${c.connector_id}/sync`, { dry_run: true });
+                          const r = await apiPost<ConnectorSyncResult>(`/connectors/${c.connector_id}/sync`, { dry_run: true });
                           pushToast('ok', `${c.name}：${r.status}（${r.record_count} 条记录，耗时 ${r.elapsed_ms}ms）`);
                           load();
                         } catch (e) {
@@ -151,7 +231,7 @@ export function ConnectorsPanel() {
             <label className="field-label">
               接入协议（支持无缝切换）
               <select className="text-input" value={ekbProto} onChange={(e) => setEkbProto(e.target.value)}>
-                {(ekb.protocols || []).map((p: any) => (
+                {(ekb.protocols || []).map((p: EkbProtocol) => (
                   <option key={p.id} value={p.id}>{p.label}</option>
                 ))}
               </select>
@@ -187,16 +267,16 @@ export function ConnectorsPanel() {
               <div style={{ fontWeight: 700, color: 'var(--ink)', marginBottom: 6 }}>
                 本次 AI 安检蒸馏回执：扫描 {distillRes.scanned_count} 篇 → 放行 {distillRes.admitted_count} 篇（新增 {distillRes.chunks_indexed} 条切片、{distillRes.distilled_imports.length} 份规则草案）｜拦截杂音 {distillRes.dropped_noise_count} 篇｜清理作废 {distillRes.invalidated_count} 篇
               </div>
-              {distillRes.admitted_docs?.length > 0 && (
+              {distillRes.admitted_docs?.length ? (
                 <div style={{ color: 'var(--ok)', marginBottom: 4 }}>
-                  放行：{distillRes.admitted_docs.map((d: any) => `${d.title} [${d.domain}/${d.authority}]`).join('；')}
+                  放行：{(distillRes.admitted_docs || []).map((d: DistillDoc) => `${d.title} [${d.domain}/${d.authority}]`).join('；')}
                 </div>
-              )}
-              {distillRes.dropped_noise?.length > 0 && (
+              ) : null}
+              {distillRes.dropped_noise?.length ? (
                 <div style={{ color: 'var(--muted)' }}>
-                  已拦噪：{distillRes.dropped_noise.map((d: any) => `${d.title}（${d.reason}）`).join('；')}
+                  已拦噪：{(distillRes.dropped_noise || []).map((d: DistillDoc) => `${d.title}（${d.reason || '规则拦截'}）`).join('；')}
                 </div>
-              )}
+              ) : null}
             </div>
           )}
         </div>
@@ -229,7 +309,7 @@ export function ConnectorsPanel() {
                     </tr>
                   </thead>
                   <tbody>
-                    {(hub.mdm_mappings || []).map((m: any) => (
+                    {(hub.mdm_mappings || []).map((m: HubMapping) => (
                       <tr key={m.mapping_id}>
                         <td><span className="pill pill-neutral">{m.external_system}</span></td>
                         <td className="tnum"><code>{m.external_code}</code></td>
@@ -250,7 +330,7 @@ export function ConnectorsPanel() {
                     </tr>
                   </thead>
                   <tbody>
-                    {(hub.metric_catalog || []).map((mt: any) => (
+                    {(hub.metric_catalog || []).map((mt: MetricCatalogItem) => (
                       <tr key={mt.metric_code}>
                         <td>
                           <strong>{mt.metric_name}</strong>

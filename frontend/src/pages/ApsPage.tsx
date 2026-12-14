@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiGet, fmtNum } from '../api/client';
 import { LockIcon } from '../components/Icons';
 import { SlideDrawer } from '../components/SlideDrawer';
@@ -16,6 +17,7 @@ interface ApsJob {
   kitting_status: string; shortage_detail: string;
   on_time: boolean; status: string;
   allowed_lines: string[]; changeover_rule?: string; reason?: string;
+  multi_stage_note?: string; rerouted_from?: string;
 }
 interface LineLoad {
   line_code: string; line_name: string;
@@ -121,6 +123,13 @@ function toneLabel(tone: JobTone, job: ApsJob): string {
   if (tone === 'shortage') return '缺料待排';
   if (tone === 'late') return job.status === '排不下' ? '排不下' : '预计延期';
   return '按期排产';
+}
+
+function jobTooltip(job: ApsJob, tone: JobTone): string {
+  const margin = job.due_margin_hours == null
+    ? '交期余量 —'
+    : `交期余量 ${job.due_margin_hours >= 0 ? '+' : ''}${fmtNum(job.due_margin_hours, 1)}h`;
+  return `${job.mo_id} · ${job.sku_name} · ${windowText(job)} · 工时 ${fmtNum(job.duration_hours || job.plan_hours, 1)}h · 换线 ${fmtNum(job.setup_hours, 2)}h · ${margin} · ${toneLabel(tone, job)}`;
 }
 
 function readObjects(value: unknown): Record<string, unknown>[] {
@@ -231,6 +240,8 @@ function uniqueBlocks(blocks: TimelineBlock[]): TimelineBlock[] {
 }
 
 export default function ApsPage() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const {
     meta, factory, refreshTick, pushToast, simState, openGlobalSim, exitGlobalSim,
     setApsDraftEdited,
@@ -239,6 +250,7 @@ export default function ApsPage() {
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<'gantt' | 'table'>('gantt');
   const [onlyAbnormal, setOnlyAbnormal] = useState(false);
+  const [urlIntentHandled, setUrlIntentHandled] = useState(false);
   const [viewVersion, setViewVersion] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [moveLine, setMoveLine] = useState('');
@@ -349,6 +361,18 @@ export default function ApsPage() {
     if (!selectedJob) return [];
     return lineLoads.filter((l) => selectedJob.allowed_lines.includes(l.line_code));
   }, [selectedJob, lineLoads]);
+
+  useEffect(() => {
+    if (!data || urlIntentHandled) return;
+    const focusMo = searchParams.get('focusMo');
+    if (searchParams.get('onlyAbnormal') === '1') setOnlyAbnormal(true);
+    if (focusMo) {
+      const hit = jobs.find((job) => job.mo_id === focusMo);
+      if (hit) setSelectedId(hit.mo_id);
+      else pushToast('warn', `未找到工单 ${focusMo}，已返回当前排产总览`);
+    }
+    setUrlIntentHandled(true);
+  }, [data, jobs, searchParams, urlIntentHandled, pushToast]);
 
   useEffect(() => {
     if (!viewVersion && activeVersion) setViewVersion(activeVersion);
@@ -571,7 +595,9 @@ export default function ApsPage() {
             <span><i className="aps-dot aps-dot-late" />延期</span>
             <span><i className="aps-dot aps-dot-shortage" />缺料</span>
             <span><i className="aps-dot aps-dot-sim" />模拟新调</span>
-            <span><LockIcon size={10} />锁定工单</span>
+            <span><LockIcon size={10} />冻结锁定</span>
+            <span><i className="aps-swatch aps-swatch-clean" />换线 / CIP</span>
+            <span><i className="aps-swatch aps-swatch-maint" />停机检修</span>
           </div>
           <div className="aps-gantt-scroll">
             <div className="aps-gantt-inner">
@@ -635,7 +661,7 @@ export default function ApsPage() {
                             draggable={draggable}
                             className={`aps-job aps-job-${tone} ${draggable ? 'is-draggable' : ''} ${dim ? 'is-dim' : ''}`}
                             style={{ left: `${left}%`, width: `${width}%` }}
-                            title={`${job.mo_id} · ${job.sku_name} · ${windowText(job)} · 点击白盒依据`}
+                            title={`${jobTooltip(job, tone)}${job.is_frozen ? ' · 冻结期内已锁定' : ''}`}
                             onClick={() => openDrawer(job)}
                             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') openDrawer(job); }}
                             onDragStart={(e) => { if (!draggable) { e.preventDefault(); return; } setDragJob(job); e.dataTransfer.effectAllowed = 'move'; }}
@@ -685,36 +711,59 @@ export default function ApsPage() {
         <div className="card">
           <div className="card-head">
             <h3 className="card-title">排产明细（{tableJobs.length}）</h3>
-            <span className="sub-text">正式态只读 · 点击「白盒依据」查看约束与交期差账</span>
+            <span className="sub-text">正式态只读 · 点击任意行查看「白盒依据」</span>
           </div>
           <div className="tbl-wrap aps-table-wrap">
             <table className="tbl aps-tbl">
               <colgroup>
-                <col className="aps-col-mo" /><col className="aps-col-sku" /><col className="aps-col-line" />
-                <col className="aps-col-qty" /><col className="aps-col-hours" /><col className="aps-col-window" />
-                <col className="aps-col-due" /><col className="aps-col-status" /><col className="aps-col-op" />
+                <col className="aps-col-mo" /><col className="aps-col-line" /><col className="aps-col-window" />
+                <col className="aps-col-hours" /><col className="aps-col-due" /><col className="aps-col-kitting" />
+                <col className="aps-col-status" /><col className="aps-col-op" />
               </colgroup>
               <thead>
                 <tr>
-                  <th>工单号</th><th>SKU</th><th>产线</th><th className="num">数量</th><th className="num">计划 / 换线</th>
-                  <th>开工-完工</th><th>承诺交期</th><th>状态</th><th>操作</th>
+                  <th>工单号 / SKU</th><th>产线</th><th>排程时段</th><th className="num">工时 / 换线</th>
+                  <th className="num">承诺交期 / 余量</th><th>齐套状态</th><th>状态标签</th><th>排产依据</th>
                 </tr>
               </thead>
               <tbody>
                 {tableJobs.map((job) => {
                   const changed = simChangedIds.has(job.mo_id);
                   const tone = jobTone(job, changed);
+                  const margin = job.due_margin_hours;
                   return (
-                    <tr key={job.mo_id}>
-                      <td className="tnum">{job.mo_id}</td>
-                      <td><strong>{job.sku_name}</strong><div className="sub-text tnum">{job.sku_id}</div></td>
+                    <tr
+                      key={job.mo_id}
+                      className="aps-table-row"
+                      tabIndex={0}
+                      onClick={() => openDrawer(job)}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDrawer(job); } }}
+                    >
+                      <td>
+                        <div className="aps-mo-cell">
+                          <strong className="tnum">{job.mo_id}</strong>
+                          <span>{job.sku_name}</span>
+                        </div>
+                        <div className="sub-text tnum">{job.sku_id} · {fmtNum(job.plan_qty)} {unitOf(job)}</div>
+                      </td>
                       <td>{job.line_name}</td>
-                      <td className="num tnum">{fmtNum(job.plan_qty)} {unitOf(job)}</td>
-                      <td className="num tnum">{fmtNum(job.plan_hours, 1)} / {fmtNum(job.setup_hours, 2)}h</td>
                       <td className="aps-time-cell tnum">{windowText(job)}</td>
-                      <td className={job.on_time ? 'tnum' : 'tnum aps-risk-text'}>{job.due_date}</td>
+                      <td className="num tnum">
+                        <div>{fmtNum(job.plan_hours, 1)}h</div>
+                        <div className="sub-text">换线 {fmtNum(job.setup_hours, 2)}h</div>
+                      </td>
+                      <td className="num tnum">
+                        <div className={job.on_time ? '' : 'aps-risk-text'}>{job.due_date}</div>
+                        <div className={`sub-text ${margin != null && margin < 0 ? 'aps-risk-text' : 'aps-ok-text'}`}>
+                          {margin == null ? '余量 —' : `余量 ${margin >= 0 ? '+' : ''}${fmtNum(margin, 1)}h`}
+                        </div>
+                      </td>
+                      <td><span className={`pill ${job.kitting_status === '缺料' ? 'pill-risk' : job.kitting_status === '部分齐套' ? 'pill-warn' : 'pill-ok'}`}>{job.kitting_status || '待确认'}</span></td>
                       <td><span className={toneClass(tone)}>{toneLabel(tone, job)}</span></td>
-                      <td><button className="btn btn-sm btn-soft" onClick={() => openDrawer(job)}>白盒依据</button></td>
+                      <td>
+                        <span className="aps-row-link">查看依据 →</span>
+                        {job.multi_stage_note && <div className="sub-text">多工序</div>}
+                      </td>
                     </tr>
                   );
                 })}
@@ -738,7 +787,21 @@ export default function ApsPage() {
               <div className="aps-kv"><span>齐套状态</span><strong className={selectedJob.kitting_status === '缺料' ? 'aps-risk-text' : ''}>{selectedJob.kitting_status || '待确认'}</strong></div>
               <div className="aps-kv"><span>冻结 / 锁定</span><span>{selectedJob.is_frozen ? '已领料锁定，保持原位' : '未锁定，可在模拟态挪动'}</span></div>
               <div className="aps-kv"><span>缺料明细</span><span>{selectedJob.shortage_detail || '无缺料记录'}</span></div>
+              {(selectedJob.multi_stage_note || selectedJob.rerouted_from) && (
+                <div className="aps-kv">
+                  <span>工艺 / 分流</span>
+                  <span>
+                    {selectedJob.multi_stage_note || '单道工序'}
+                    {selectedJob.rerouted_from ? ` · 由 ${selectedJob.rerouted_from} 跨线分流` : ''}
+                  </span>
+                </div>
+              )}
               <div className="aps-drawer-note">物料不齐套时系统只生成待排建议，不会为了凑排程强行占用库存。</div>
+              {(selectedJob.status === '缺料待排' || selectedJob.kitting_status === '缺料') && (
+                <button className="btn btn-sm btn-soft aps-drawer-jump" onClick={() => navigate('/sop?tab=material&onlyRisk=1')}>
+                  去库存核对缺料与在途 ETA →
+                </button>
+              )}
             </section>
             <section className="aps-drawer-section">
               <div className="aps-drawer-title">二、换线与清洗规则</div>
@@ -759,15 +822,19 @@ export default function ApsPage() {
             {simState.active && !archiveReadonly && (
               <section className="aps-drawer-section">
                 <div className="aps-drawer-title">模拟态 · 调整该工单</div>
+                {selectedJob.is_frozen && (
+                  <div className="banner banner-warn aps-lock-banner">冻结期内已锁定：该工单已进入执行冻结区，禁止拖拽与调单，模拟重排也保持原位。</div>
+                )}
                 <div className="aps-drawer-form">
                   <label>改到哪条产线
-                    <select value={moveLine || selectedJob.line_code} onChange={(e) => setMoveLine(e.target.value)}>
+                    <select value={moveLine || selectedJob.line_code} disabled={selectedJob.is_frozen} onChange={(e) => setMoveLine(e.target.value)}>
                       {allowedLines.map((line) => <option key={line.line_code} value={line.line_code}>{line.line_name}</option>)}
                     </select>
                   </label>
                   <label>开工日期
                     <select
                       value={moveDay}
+                      disabled={selectedJob.is_frozen}
                       onChange={(e) => {
                         const day = Number(e.target.value);
                         const clock = Math.min(moveClock, day === DAYS - 1 ? 15.5 : 16);
@@ -782,6 +849,7 @@ export default function ApsPage() {
                   <label>开工时段
                     <select
                       value={moveClock}
+                      disabled={selectedJob.is_frozen}
                       onChange={(e) => {
                         const clock = Number(e.target.value);
                         setMoveStart(String(moveDay * HOURS_PER_DAY + (clock - 8)));

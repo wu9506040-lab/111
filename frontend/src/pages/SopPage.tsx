@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { CSSProperties } from 'react';
 import { apiGet, fmtNum } from '../api/client';
 import { downloadCsv } from '../utils/csv';
@@ -46,8 +46,6 @@ interface Material {
 interface SopOverviewLite { products: Product[] }
 interface MaterialsData { materials: Material[] }
 
-const rowStyle: CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' };
-const betweenStyle: CSSProperties = { ...rowStyle, justifyContent: 'space-between' };
 const subStyle: CSSProperties = { fontSize: 10.5, color: 'var(--muted)' };
 
 const materialSuggestion = (m: Material): string => {
@@ -64,6 +62,7 @@ function isRiskMaterial(m: Material): boolean {
 
 export default function SopPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const {
     meta, version, factory, refreshTick, pushToast, simState, openGlobalSim, runGlobalSimEvent,
   } = useAppContext();
@@ -74,6 +73,12 @@ export default function SopPage() {
   const [materials, setMaterials] = useState<Material[]>([]);
   const [loading, setLoading] = useState(true);
   const [replenishing, setReplenishing] = useState('');
+
+  useEffect(() => {
+    const tab = searchParams.get('tab');
+    if (tab === 'product' || tab === 'material') setView(tab);
+    setOnlyRisk(searchParams.get('onlyRisk') === '1');
+  }, [searchParams]);
 
   useEffect(() => {
     let alive = true;
@@ -197,42 +202,40 @@ export default function SopPage() {
         </div>
       )}
 
-      <div className="card" style={{ padding: '10px 14px', marginBottom: 12 }}>
-        <div style={betweenStyle}>
-          <div style={rowStyle}>
-            <div className="seg-group">
-              <button className={`seg-btn ${view === 'product' ? 'active' : ''}`} onClick={() => { setView('product'); setSearch(''); }}>
-                成品库存
-              </button>
-              <button className={`seg-btn ${view === 'material' ? 'active' : ''}`} onClick={() => { setView('material'); setSearch(''); }}>
-                原料库存
-              </button>
-            </div>
-            <label style={{ ...rowStyle, fontSize: 12, cursor: 'pointer', userSelect: 'none' }}>
-              <input type="checkbox" checked={onlyRisk} onChange={(e) => setOnlyRisk(e.target.checked)} />
-              只看缺货 / 预警
-            </label>
-            <input
-              className="text-input"
-              style={{ width: 250, padding: '5px 9px' }}
-              placeholder={view === 'product' ? '搜 SKU 编码、名称或工厂' : '搜原料编码、名称或供应商'}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+      <div className="card sop-toolbar">
+        <div className="sop-toolbar-main">
+          <div className="seg-group">
+            <button className={`seg-btn ${view === 'product' ? 'active' : ''}`} onClick={() => { setView('product'); setSearch(''); }}>
+              成品库存
+            </button>
+            <button className={`seg-btn ${view === 'material' ? 'active' : ''}`} onClick={() => { setView('material'); setSearch(''); }}>
+              原料库存
+            </button>
           </div>
-          <div style={rowStyle}>
-            <span className={`pill ${shortageCount > 0 ? 'pill-risk' : 'pill-ok'}`}>低水位/告急 {shortageCount}</span>
-            <span className={`pill ${warningCount > 0 ? 'pill-warn' : 'pill-ok'}`}>临期 ≤30 天 {warningCount}</span>
-            <button className="btn btn-sm" onClick={exportList}>导出缺货与建议清单</button>
-          </div>
+          <label className="sop-risk-check">
+            <input type="checkbox" checked={onlyRisk} onChange={(e) => setOnlyRisk(e.target.checked)} />
+            只看缺货 / 预警
+          </label>
+          <input
+            className="text-input sop-search"
+            placeholder={view === 'product' ? '搜 SKU 编码、名称或工厂' : '搜原料编码、名称或供应商'}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+        <div className="sop-toolbar-side">
+          <span className={`pill ${shortageCount > 0 ? 'pill-risk' : 'pill-ok'}`}>{view === 'product' ? '低水位/告急' : '缺料'} {shortageCount}</span>
+          <span className={`pill ${warningCount > 0 ? 'pill-warn' : 'pill-ok'}`}>{view === 'product' ? '临期 ≤30 天' : '补料关注'} {warningCount}</span>
+          <button className="btn btn-sm" onClick={exportList}>导出缺货与建议清单</button>
         </div>
       </div>
+
 
       {view === 'product' ? (
         <div className="card">
           <div className="card-head">
             <h3 className="card-title">成品库存（{visibleProducts.length}）</h3>
-            <span style={subStyle}>低于安全库存标红 · 保质期 ≤30 天标橙</span>
+            <span style={subStyle}>低于安全库存标红 · 覆盖不足 7 天标橙 · 保质期 ≤30 天单独提示</span>
           </div>
           <div className="tbl-wrap" style={{ maxHeight: 650, overflowY: 'auto' }}>
             <table className="tbl inventory-tbl" style={{ width: '100%', tableLayout: 'fixed' }}>
@@ -254,22 +257,10 @@ export default function SopPage() {
                 {visibleProducts.map((p) => {
                   const low = p.stock_qty < p.safety_stock;
                   const expiring = p.min_shelf_life_days <= 30;
-                  const lowWater = p.alert_type !== 'shortage' && p.forecast_qty > 0 && p.coverage_days < 7;
+                  const lowWater = !low && p.forecast_qty > 0 && p.coverage_days < 7;
                   const stockTone = low ? '#b91c1c' : lowWater ? '#c2410c' : undefined;
-                  const statusPill = p.alert_type === 'shortage'
-                    ? 'pill pill-risk'
-                    : lowWater
-                      ? 'pill pill-warn'
-                      : p.alert_type === 'expiry'
-                        ? 'pill pill-warn'
-                        : 'pill pill-ok';
-                  const statusLabel = p.alert_type === 'shortage'
-                    ? '告急'
-                    : lowWater
-                      ? '低水位（<7天）'
-                      : p.alert_type === 'expiry'
-                        ? '临期'
-                        : '正常';
+                  const statusPill = low ? 'pill pill-risk' : lowWater ? 'pill pill-warn' : 'pill pill-ok';
+                  const statusLabel = low ? '告急' : lowWater ? '低水位（<7天）' : '正常';
                   return (
                     <tr key={p.sku_id}>
                       <td>
@@ -279,6 +270,12 @@ export default function SopPage() {
                       <td className="num tnum">
                         <span style={{ color: stockTone, fontWeight: low ? 800 : lowWater ? 700 : 600 }}>{fmtNum(p.stock_qty, 0)}</span>
                         <span style={subStyle}> / {fmtNum(p.safety_stock, 0)} {p.unit}</span>
+                        <div className="sop-stock-sub">
+                          <span>{p.in_transit > 0 ? `在途 ${fmtNum(p.in_transit, 0)} ${p.unit}` : '无在途'}</span>
+                          <span className={p.forecast_qty > 0 && p.coverage_days < 7 ? 'is-low' : ''}>
+                            覆盖 {fmtNum(p.coverage_days, 1)} 天
+                          </span>
+                        </div>
                       </td>
                       <td className="num tnum">
                         <span>{fmtNum(p.forecast_qty, 0)}</span>
@@ -324,7 +321,7 @@ export default function SopPage() {
         <div className="card">
           <div className="card-head">
             <h3 className="card-title">原料库存（{visibleMaterials.length}）</h3>
-            <span style={subStyle}>低安全库存标红 · 保质期 ≤30 天标橙 · 缺口按当前排产工单分配</span>
+            <span className="sop-scope-note">现货可售不含在途；齐套缺口按本周排产工单净算 · 保质期 ≤30 天标橙</span>
           </div>
           <div className="tbl-wrap" style={{ maxHeight: 650, overflowY: 'auto' }}>
             <table className="tbl inventory-tbl" style={{ width: '100%', tableLayout: 'fixed' }}>
@@ -357,12 +354,34 @@ export default function SopPage() {
                       <td className="num tnum">
                         <span style={{ color: low ? '#b91c1c' : undefined, fontWeight: low ? 800 : 600 }}>{fmtNum(m.on_hand, 1)}</span>
                         <span style={subStyle}> / {fmtNum(m.safety_stock, 1)} {m.unit}</span>
+                        <div className="sop-stock-sub">
+                          {m.in_transit > 0 ? (
+                            <span>在途 {fmtNum(m.in_transit, 1)} {m.unit} · ETA {m.eta_date ? m.eta_date.slice(5) : '待确认'}</span>
+                          ) : (
+                            <span>无在途 · 交期 {fmtNum(m.lead_time_days, 0)} 天</span>
+                          )}
+                        </div>
                       </td>
                       <td className="num tnum">
                         <span style={{ fontWeight: 600 }}>{fmtNum(m.plan_week_demand, 1)} {m.unit}</span>
-                        <div style={subStyle} title={mos.join(' / ') || '无受影响工单'}>
-                          {mos.length ? `影响 ${mos.length} 单：${mos.slice(0, 2).join('、')}${mos.length > 2 ? '…' : ''}` : '无缺料工单'}
-                        </div>
+                        {mos.length ? (
+                          <div className="sop-mo-list" title={mos.join(' / ')}>
+                            <span>影响 {mos.length} 单：</span>
+                            {mos.slice(0, 2).map((mo) => (
+                              <button
+                                key={mo}
+                                type="button"
+                                className="sop-mo-link"
+                                onClick={() => navigate(`/aps?focusMo=${encodeURIComponent(mo)}&onlyAbnormal=1`)}
+                              >
+                                {mo}
+                              </button>
+                            ))}
+                            {mos.length > 2 && <span>+{mos.length - 2}</span>}
+                          </div>
+                        ) : (
+                          <div className="sop-stock-sub">无缺料工单</div>
+                        )}
                       </td>
                       <td className="num tnum">
                         <span style={{ color: expiring ? '#c2410c' : undefined, fontWeight: expiring ? 800 : 500 }}>{shelf} 天</span>

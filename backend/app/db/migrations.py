@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
@@ -143,10 +144,86 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
 
     _sanitize_legacy_dirty_records(conn)
     _backfill_inventory_shelf_life(conn)
+    _backfill_demo_aps_samples(conn)
 
     if get_dialect(conn) == "sqlite":
         conn.execute("PRAGMA user_version = 4")
     return applied
+
+
+def _backfill_demo_aps_samples(conn: Any) -> None:
+    """幂等补齐演示所需的多工序静置与第二张 Day 1 冻结工单，不改动库存缺口 / 排程冲突 / OTD 口径。"""
+    from backend.app.services.aps_cpsat import DEFAULT_ROUTING_OPS, ensure_routing_and_matrix_seeded
+
+    try:
+        ensure_routing_and_matrix_seeded(conn)
+    except Exception:
+        return
+
+    # 1) 把新增的多工序路线回填到已生效排程的 item_json，保证 /aps/overview 正式计划可直接展示白盒依据
+    for sku_id in ("SKU-1001", "SKU-1007"):
+        ops = sorted(
+            [op for op in DEFAULT_ROUTING_OPS if op[0] == sku_id],
+            key=lambda op: op[1],
+        )
+        if len(ops) < 2:
+            continue
+        pre, post = ops[0], ops[-1]
+        note = f"前道 {pre[3]}({pre[2]}) + 静置 {pre[5]}h → 后道 {post[3]}({post[2]})"
+        try:
+            rows = conn.execute(
+                "SELECT mo_id, item_json FROM active_aps_schedule WHERE sku_id = ?",
+                (sku_id,),
+            ).fetchall()
+        except Exception:
+            rows = []
+        for row in rows:
+            try:
+                item = json.loads(str(row["item_json"] or "{}"))
+            except (TypeError, ValueError):
+                item = {}
+            if not isinstance(item, dict) or item.get("multi_stage_note"):
+                continue
+            item["multi_stage_note"] = note
+            conn.execute(
+                "UPDATE active_aps_schedule SET item_json = ? WHERE mo_id = ?",
+                (json.dumps(item, ensure_ascii=False), str(row["mo_id"])),
+            )
+
+    # 2) 第二张冻结工单：Day 1 L2 首单 MO-2612-007。使用标记位保证只播种一次，后续人工解冻不会被重复覆盖。
+    marker = "demo_seed:second_day1_frozen"
+    if conn.execute("SELECT 1 FROM system_kv WHERE k = ?", (marker,)).fetchone():
+        return
+    wo = conn.execute(
+        "SELECT is_frozen, freeze_note FROM work_orders WHERE mo_id = 'MO-2612-007'"
+    ).fetchone()
+    if not wo:
+        return
+    if int(wo["is_frozen"] or 0) == 0:
+        freeze_note = "已开工，冻结期内不重排（Day 1 L2 首单）"
+        conn.execute(
+            "UPDATE work_orders SET is_frozen = 1, freeze_note = ? WHERE mo_id = 'MO-2612-007'",
+            (freeze_note,),
+        )
+        active = conn.execute(
+            "SELECT item_json FROM active_aps_schedule WHERE mo_id = 'MO-2612-007'"
+        ).fetchone()
+        if active:
+            try:
+                item = json.loads(str(active["item_json"] or "{}"))
+            except (TypeError, ValueError):
+                item = {}
+            if isinstance(item, dict):
+                item["is_frozen"] = 1
+                item["freeze_note"] = freeze_note
+                conn.execute(
+                    "UPDATE active_aps_schedule SET is_frozen = 1, item_json = ? WHERE mo_id = 'MO-2612-007'",
+                    (json.dumps(item, ensure_ascii=False),),
+                )
+    conn.execute(
+        "INSERT INTO system_kv (k, val, updated_at) VALUES (?, '1', ?)",
+        (marker, "2026-12-14"),
+    )
 
 
 def _backfill_inventory_shelf_life(conn: Any) -> None:

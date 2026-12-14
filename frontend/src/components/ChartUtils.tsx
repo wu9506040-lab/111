@@ -94,6 +94,27 @@ export function niceAxisUpper(maxVal: number): number {
   return Math.ceil(niceFrac * exp);
 }
 
+export interface ChartViewBox {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
+/** 预测起点胶囊：挂在历史 / 预测分界线上方，不压住折线峰值。 */
+export function PredictionStartPill({ viewBox }: { viewBox?: ChartViewBox }) {
+  const x = (viewBox?.x ?? 0) + 6;
+  const y = Math.max(2, (viewBox?.y ?? 0) - 20);
+  return (
+    <g className="chart-prediction-pill" transform={`translate(${x}, ${y})`} pointerEvents="none">
+      <rect x={0} y={0} width={58} height={18} rx={9} />
+      <text x={29} y={12.5} textAnchor="middle" fontSize={10} fontWeight={700}>
+        预测起点
+      </text>
+    </g>
+  );
+}
+
 export interface TooltipRow {
   label: string;
   value: string;
@@ -459,9 +480,9 @@ function buildExplainNote(
   if (point.capacity == null) {
     const eventText =
       point.eventDelta != null && Math.abs(point.eventDelta) >= 0.5
-        ? `含事件/因子净增减 ${point.eventDelta > 0 ? '+' : ''}${fmtNum(point.eventDelta, 0)}，`
-        : '暂无人工事件调整，';
-    return `预测需求以算法基线为主，${eventText}建议结合备货区间与物料齐套安排库存。`;
+        ? `净增减 ${point.eventDelta > 0 ? '+' : ''}${fmtNum(point.eventDelta, 0)}，`
+        : '';
+    return `预测期${eventText}按备货区间与物料齐套滚动复核。`;
   }
 
   if (isLowCapacity) {

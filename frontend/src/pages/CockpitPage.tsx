@@ -18,10 +18,19 @@ import {
   BalancedChartPoint,
   buildBalancedTimeSeries,
   ChartTooltipCard,
+  ChartViewBox,
   formatQtyAxis,
+  PredictionStartPill,
   TimeGranularity,
   TooltipRow,
 } from '../components/ChartUtils';
+import {
+  EventPointItem,
+  SalesEvent,
+  buildEventAttribution,
+  compactEventSummary,
+  factorReason,
+} from '../components/eventAttribution';
 import { InfoTip } from '../components/InfoTip';
 import { useAppContext } from '../store/AppContext';
 
@@ -99,6 +108,13 @@ type CockpitRoute = '/' | '/demand' | '/sop' | '/aps';
 interface CockpitChartPoint extends BalancedChartPoint {
   confidenceRange: [number, number] | null;
   overCapRange: [number, number] | null;
+  eventItems: EventPointItem[];
+}
+
+interface CockpitDotProps {
+  cx?: number;
+  cy?: number;
+  payload?: CockpitChartPoint;
 }
 
 const CHART_HORIZONS = [
@@ -177,17 +193,18 @@ function compactGap(gap: number | null): string {
   return `${fmtNum(abs, 0)} 件`;
 }
 
-function compactReason(point: BalancedChartPoint, overPct: number | null): { text: string; tone: 'risk' | 'warn' } | null {
+function compactReason(
+  point: CockpitChartPoint,
+  overPct: number | null,
+  granularity: TimeGranularity,
+): { text: string; tone: 'risk' | 'warn' } | null {
   const isHoliday = point.explainNote.includes('节假日') || point.explainNote.includes('春节');
-  const hasEvent = point.eventDelta != null && Math.abs(point.eventDelta) >= 0.5;
-  if (!point.isOverCap && !isHoliday && !hasEvent) return null;
+  const eventText = compactEventSummary(point.eventItems, '件', 2);
+  const factorText = eventText ? null : factorReason(point, granularity, '件');
+  if (!point.isOverCap && !isHoliday && !eventText && !factorText) return null;
   if (isHoliday) return { text: '含春节放假，有效产能大幅回落', tone: 'warn' };
-  if (hasEvent && point.eventDelta != null) {
-    return {
-      text: `促销事件拉动 ${point.eventDelta > 0 ? '+' : ''}${fmtNum(point.eventDelta, 0)} 件`,
-      tone: 'warn',
-    };
-  }
+  if (eventText) return { text: eventText, tone: 'warn' };
+  if (factorText) return { text: factorText, tone: 'warn' };
   return { text: `需求超有效产能 ${overPct ?? '—'}%`, tone: 'risk' };
 }
 
@@ -196,6 +213,7 @@ export default function CockpitPage() {
   const navigate = useNavigate();
   const [data, setData] = useState<CockpitData | null>(null);
   const [pendingEvents, setPendingEvents] = useState(0);
+  const [eventRows, setEventRows] = useState<SalesEvent[]>([]);
   const [chartGranularity, setChartGranularity] = useState<TimeGranularity>('month');
   const [chartHorizon, setChartHorizon] = useState<number>(27);
   const [error, setError] = useState('');
@@ -223,6 +241,14 @@ export default function CockpitPage() {
     };
   }, [version, factory, mode, chartHorizon, refreshTick]);
 
+  useEffect(() => {
+    let alive = true;
+    apiGet<SalesEvent[]>('/demand/events', { status: '已采纳' })
+      .then((rows) => { if (alive) setEventRows(rows); })
+      .catch(() => { if (alive) setEventRows([]); });
+    return () => { alive = false; };
+  }, [refreshTick, version, factory]);
+
   const chartPoints = useMemo<BalancedChartPoint[]>(() => {
     const raw = (data?.trend || []).map((t) => ({
       week: t.week,
@@ -234,6 +260,11 @@ export default function CockpitPage() {
     }));
     return buildBalancedTimeSeries(raw, chartGranularity, chartHorizon, 6);
   }, [data, chartGranularity, chartHorizon]);
+
+  const eventAttribution = useMemo(
+    () => buildEventAttribution(eventRows, chartPoints, chartGranularity),
+    [eventRows, chartPoints, chartGranularity],
+  );
 
   const chartData = useMemo<CockpitChartPoint[]>(() => {
     const rawWape = data?.kpis.backtest_wape_pct;
@@ -251,22 +282,29 @@ export default function CockpitPage() {
               Math.max(0, Math.round(forecast * (1 - spread))),
               Math.round(forecast * (1 + spread)),
             ] as [number, number])
-          : isBoundary
-            ? ([Number(point.actual), Number(point.actual)] as [number, number])
-            : null;
+          : null;
       const overCapRange =
         point.isOverCap && point.capacity != null && forecast != null && forecast > point.capacity
           ? ([Math.round(point.capacity), Math.round(forecast)] as [number, number])
           : null;
-      return { ...point, capacity, confidenceRange, overCapRange };
+      return {
+        ...point,
+        capacity,
+        confidenceRange,
+        overCapRange,
+        eventItems: eventAttribution.get(point.key)?.items ?? [],
+      };
     });
-  }, [chartPoints, data?.kpis.backtest_wape_pct]);
+  }, [chartPoints, eventAttribution, data?.kpis.backtest_wape_pct]);
 
   const historyPoints = chartPoints.filter((p) => p.phase === 'history');
   const forecastPoints = chartPoints.filter((p) => p.phase === 'forecast');
+  const firstHistory = historyPoints[0];
   const lastHistory = historyPoints[historyPoints.length - 1];
+  const firstForecast = forecastPoints[0];
   const lastForecast = forecastPoints[forecastPoints.length - 1];
   const hasOverCap = forecastPoints.some((p) => p.isOverCap);
+  const hasBusinessEvents = chartData.some((point) => point.eventItems.some((item) => item.status === '已采纳'));
   const horizonLabel = chartHorizon === 27 ? '27 周（约 6 个月）' : `${chartHorizon} 周`;
   const denseMonthAxis = chartGranularity === 'month' && chartData.length <= 15;
 
@@ -312,10 +350,36 @@ export default function CockpitPage() {
   };
 
   const boundaryKey = lastHistory?.key;
-  const renderBoundaryDot = (props: { cx?: number; cy?: number; payload?: unknown }) => {
-    const point = props.payload as BalancedChartPoint | undefined;
+  const renderBoundaryDot = (props: CockpitDotProps) => {
+    const point = props.payload;
     if (!boundaryKey || point?.key !== boundaryKey || props.cx == null || props.cy == null) return <g />;
     return <circle cx={props.cx} cy={props.cy} r={4.2} fill="#ffffff" stroke="#334155" strokeWidth={2} />;
+  };
+  const renderBusinessDot = (props: CockpitDotProps, phase: 'history' | 'forecast') => {
+    const point = props.payload;
+    if (!point || props.cx == null || props.cy == null) return <g />;
+    const hasAdopted = point.eventItems.some((item) => item.status === '已采纳' && Math.abs(item.delta) >= 0.5);
+    if (!hasAdopted) return <g />;
+    return (
+      <g>
+        <circle
+          cx={props.cx}
+          cy={props.cy}
+          r={5}
+          fill="#f59e0b"
+          stroke="#ffffff"
+          strokeWidth={2}
+          data-event-dot={phase}
+        />
+      </g>
+    );
+  };
+  const renderForecastDot = (props: CockpitDotProps) => {
+    const point = props.payload;
+    if (point?.eventItems.some((item) => item.status === '已采纳' && Math.abs(item.delta) >= 0.5)) {
+      return renderBusinessDot(props, 'forecast');
+    }
+    return renderBoundaryDot(props);
   };
 
   const holidayPoint = forecastPoints.find(
@@ -538,12 +602,13 @@ export default function CockpitPage() {
             <span className="cockpit-legend-item"><i className="cockpit-legend-line is-forecast" />预测需求</span>
             <span className="cockpit-legend-item"><i className="cockpit-legend-line is-capacity" />有效产能</span>
             <span className="cockpit-legend-item"><i className="cockpit-legend-band is-confidence" />P10–P90 区间</span>
+            {hasBusinessEvents && <span className="cockpit-legend-item"><i className="cockpit-legend-dot" />含业务事件</span>}
             {hasOverCap && <span className="cockpit-legend-item"><i className="cockpit-legend-band is-risk" />超产能风险</span>}
           </div>
 
           <div className="cockpit-chart-canvas">
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={chartData} margin={{ top: 24, right: 68, left: 6, bottom: 4 }}>
+              <ComposedChart data={chartData} margin={{ top: 34, right: 68, left: 6, bottom: 4 }}>
                 <defs>
                   <linearGradient id="cockpitActualFill" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#334155" stopOpacity={0.12} />
@@ -555,13 +620,24 @@ export default function CockpitPage() {
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
+                {firstHistory && lastHistory && (
+                  <ReferenceArea
+                    x1={firstHistory.axisLabel}
+                    x2={lastHistory.axisLabel}
+                    fill="#f1f5f9"
+                    fillOpacity={0.78}
+                    ifOverflow="extendDomain"
+                    label={{ value: '历史实绩', position: 'insideTopLeft', fill: '#64748b', fontSize: 11, fontWeight: 600, dx: 4, dy: 2 }}
+                  />
+                )}
                 {lastHistory && lastForecast && (
                   <ReferenceArea
                     x1={lastHistory.axisLabel}
                     x2={lastForecast.axisLabel}
-                    fill="#f5f3ff"
-                    fillOpacity={0.46}
+                    fill="#3b82f6"
+                    fillOpacity={0.075}
                     ifOverflow="extendDomain"
+                    label={{ value: '未来预测区间 →', position: 'insideTopLeft', fill: '#4f46e5', fontSize: 11, fontWeight: 600, dx: 4, dy: 2 }}
                   />
                 )}
                 <XAxis
@@ -595,7 +671,11 @@ export default function CockpitPage() {
                         : pt.gap < 0
                           ? `-${fmtNum(Math.abs(pt.gap), 0)} 件`
                           : `+${fmtNum(pt.gap, 0)} 件`;
-                    const reason = isFc ? compactReason(pt, overPct) : null;
+                    const reason = isFc
+                      ? compactReason(pt, overPct, chartGranularity)
+                      : pt.eventItems.some((item) => item.status === '已采纳')
+                        ? { text: compactEventSummary(pt.eventItems, '件', 2), tone: 'warn' as const }
+                        : null;
                     const title = pt.rangeTitle.replace(/\s*（.*$/, '').trim();
                     const rows: TooltipRow[] = isFc
                       ? [
@@ -655,11 +735,11 @@ export default function CockpitPage() {
                   type="monotone"
                   dataKey="actual"
                   name="历史实绩"
-                  stroke="#334155"
+                  stroke="#1e293b"
                   strokeWidth={2.2}
                   fill="url(#cockpitActualFill)"
-                  dot={false}
-                  activeDot={{ r: 5, fill: '#334155', stroke: '#ffffff', strokeWidth: 2 }}
+                  dot={(props) => renderBusinessDot(props, 'history')}
+                  activeDot={{ r: 5, fill: '#1e293b', stroke: '#ffffff', strokeWidth: 2 }}
                 />
                 <Line
                   isAnimationActive={false}
@@ -668,7 +748,7 @@ export default function CockpitPage() {
                   name="预测需求"
                   stroke="#4F46E5"
                   strokeWidth={3}
-                  dot={renderBoundaryDot}
+                  dot={renderForecastDot}
                   activeDot={{ r: 5, fill: '#4f46e5', stroke: '#ffffff', strokeWidth: 2 }}
                 />
                 <Line
@@ -682,13 +762,13 @@ export default function CockpitPage() {
                   dot={false}
                   activeDot={{ r: 4.5, fill: '#0d9488', stroke: '#ffffff', strokeWidth: 2 }}
                 />
-                {lastHistory && (
+                {lastHistory && firstForecast && (
                   <ReferenceLine
                     x={lastHistory.axisLabel}
                     stroke="#4f46e5"
-                    strokeWidth={1.4}
+                    strokeWidth={1.5}
                     strokeDasharray="4 4"
-                    label={{ value: '今天 / 预测 →', position: 'insideTopRight', fill: '#4f46e5', fontSize: 10, fontWeight: 600 }}
+                    label={(props) => <PredictionStartPill viewBox={props.viewBox as ChartViewBox} />}
                   />
                 )}
                 {worstOverCap?.forecast != null && (

@@ -7,9 +7,13 @@ import {
 } from 'recharts';
 import { apiGet, apiPost, exportDownloadUrl, fmtNum } from '../api/client';
 import {
-  BalancedChartPoint, ChartLegendBar, ChartTooltipCard, RawWeeklyPoint, TimeGranularity, TooltipRow,
-  buildBalancedTimeSeries, fmtSignedQty, formatQtyAxis, niceAxisUpper,
+  BalancedChartPoint, ChartLegendBar, ChartTooltipCard, ChartViewBox, PredictionStartPill, RawWeeklyPoint,
+  TimeGranularity, TooltipRow, buildBalancedTimeSeries, fmtSignedQty, formatQtyAxis, niceAxisUpper,
 } from '../components/ChartUtils';
+import {
+  EventPointItem, EventWeekImpact, SalesEvent, buildEventAttribution, buildEventBarItems,
+  compactEventReason, compactEventSummary, factorReason,
+} from '../components/eventAttribution';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { useAppContext } from '../store/AppContext';
 
@@ -30,12 +34,7 @@ interface DemandOverview {
   skus: DemandSkuRow[];
 }
 
-interface EventWeekImpact { week_start: string; week_end: string; delta_qty: number }
-interface SalesEventRow {
-  event_id: string; sku_id: string; event_type: string; reason: string;
-  total_impact: number; status: string; owner: string; source: string; created_at: string;
-  weeks?: EventWeekImpact[];
-}
+type SalesEventRow = SalesEvent;
 
 interface SkuDetail {  sku: { sku_id: string; sku_name: string; category: string; main_line: string; unit: string; status: string; demand_class?: string };
   history: { week_start: string; actual_qty: number | null; stockout_days: number }[];
@@ -43,10 +42,22 @@ interface SkuDetail {  sku: { sku_id: string; sku_name: string; category: string
     week_start: string; baseline_qty: number; factor_qty: number; event_qty: number;
     current_qty: number; ci_lower: number; ci_upper: number; threshold_flag: string;
   }[];
+  events?: SalesEventRow[];
   model_selection: {
     selected_model: string; wape_baseline: number | null; wape_with_events: number | null; fva: number | null;
     runner_up_model?: string; runner_up_wape?: number | null; selection_reason?: string; degrade_note?: string;
   } | null;
+}
+
+interface DemandChartPoint extends BalancedChartPoint {
+  simForecast: number | null;
+  eventItems: EventPointItem[];
+}
+
+interface DemandDotProps {
+  cx?: number;
+  cy?: number;
+  payload?: DemandChartPoint;
 }
 
 const rowStyle: CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' };
@@ -60,6 +71,12 @@ function stampToSeconds(raw?: string): string {
   if (!raw) return '—';
   const s = raw.replace('T', ' ').slice(0, 19);
   return s.length === 16 ? `${s}:00` : s;
+}
+
+function stampToShort(raw?: string): string {
+  const full = stampToSeconds(raw);
+  if (full === '—') return full;
+  return full.length >= 16 ? full.slice(5, 16) : full;
 }
 
 /** 单品模拟只缩放命中的 SKU；全公司模拟才允许所有 SKU 共用比例。 */
@@ -93,7 +110,10 @@ export default function DemandPage() {
   const [predicting, setPredicting] = useState(false);
   const [manualStamp, setManualStamp] = useState('');
   const [ledgerSku, setLedgerSku] = useState<DemandSkuRow | null>(null);
+  const [ledgerEvents, setLedgerEvents] = useState<SalesEventRow[]>([]);
+  const [ledgerEventsLoading, setLedgerEventsLoading] = useState(false);
   const [skuDrawerOpen, setSkuDrawerOpen] = useState(false);
+  const [hoverEventKey, setHoverEventKey] = useState('');
   const [simEdits, setSimEdits] = useState<Record<string, number>>({});
   const [adjustMode, setAdjustMode] = useState<'pct' | 'qty'>('pct');
   const [adjustValue, setAdjustValue] = useState('20');
@@ -144,6 +164,28 @@ export default function DemandPage() {
 
   useEffect(() => { setManualStamp(''); }, [effectiveVersion]);
   useEffect(() => { if (!simActive) setSimEdits({}); }, [simActive]);
+  useEffect(() => { setHoverEventKey(''); }, [selectedSku, granularity]);
+
+  /** 批量表格的因子+事件列需要全量事件摘要，页面加载即静默拉取。 */
+  useEffect(() => {
+    void refreshEvents(false);
+  }, [refreshTick]);
+
+  /** 白盒抽屉中的“逐条已采纳事件”按当前被点击 SKU 拉取，避免串 SKU。 */
+  useEffect(() => {
+    if (!ledgerSku?.sku_id) {
+      setLedgerEvents([]);
+      setLedgerEventsLoading(false);
+      return;
+    }
+    let alive = true;
+    setLedgerEventsLoading(true);
+    apiGet<SalesEventRow[]>('/demand/events', { sku_id: ledgerSku.sku_id, status: '已采纳' })
+      .then((rows) => { if (alive) setLedgerEvents(rows); })
+      .catch(() => { if (alive) setLedgerEvents([]); })
+      .finally(() => { if (alive) setLedgerEventsLoading(false); });
+    return () => { alive = false; };
+  }, [ledgerSku?.sku_id, refreshTick]);
 
   useEffect(() => {
     if (!overview || urlIntentHandled.current) return;
@@ -176,20 +218,43 @@ export default function DemandPage() {
 
   const chartPoints = useMemo(() => buildBalancedTimeSeries(rawPoints, granularity, horizonWeeks), [rawPoints, granularity, horizonWeeks]);
 
-  const chartData = useMemo(() => {
+  const chartEvents = useMemo(
+    () => (detail?.events ?? []).filter((event) => event.status === '已采纳' || event.status === '待审核'),
+    [detail],
+  );
+  const eventAttribution = useMemo(
+    () => buildEventAttribution(chartEvents, chartPoints, granularity),
+    [chartEvents, chartPoints, granularity],
+  );
+  const eventBarItems = useMemo(
+    () => buildEventBarItems(chartEvents, chartPoints, granularity, 4),
+    [chartEvents, chartPoints, granularity],
+  );
+
+  const chartData = useMemo<DemandChartPoint[]>(() => {
     const ratio = selectedSku
       ? skuSimRatio(simState.result?.demand_draft, selectedSku, simDemand, simRatio)
       : 1;
     const simOn = simDemand && ratio !== 1;
-    const pts = chartPoints.map((p) => ({ ...p, simForecast: simOn && p.forecast != null ? Math.round(p.forecast * ratio) : null }));
+    const pts: DemandChartPoint[] = chartPoints.map((p) => ({
+      ...p,
+      simForecast: simOn && p.forecast != null ? Math.round(p.forecast * ratio) : null,
+      eventItems: eventAttribution.get(p.key)?.items ?? [],
+    }));
     const firstFc = pts.findIndex((p) => p.phase === 'forecast');
     if (simOn && firstFc > 0 && pts[firstFc - 1].actual != null) {
       pts[firstFc - 1].simForecast = Math.round(Number(pts[firstFc - 1].actual));
     }
     return pts;
-  }, [chartPoints, simDemand, simRatio, selectedSku, simState.result?.demand_draft]);
+  }, [chartPoints, eventAttribution, simDemand, simRatio, selectedSku, simState.result?.demand_draft]);
 
+  const historyPoints = chartData.filter((p) => p.phase === 'history');
   const forecastPoints = chartData.filter((p) => p.phase === 'forecast');
+  const firstHistory = historyPoints[0];
+  const lastHistory = historyPoints[historyPoints.length - 1];
+  const firstForecast = forecastPoints[0];
+  const lastForecast = forecastPoints[forecastPoints.length - 1];
+  const activeEventPoint = hoverEventKey ? chartData.find((p) => p.key === hoverEventKey) : undefined;
 
   const batchDelta = useMemo(() => {
     let changed = 0; let delta = 0;
@@ -294,15 +359,15 @@ export default function DemandPage() {
     }
   }
 
-  /** 拉取全部销售事件（含逐周影响），供审批抽屉展示与操作后刷新。 */
-  async function refreshEvents() {
+  /** 拉取全部销售事件（含逐周影响），供审批抽屉、归因条与批量表摘要使用。 */
+  async function refreshEvents(notify = true) {
     setEventLoading(true);
     try {
       const rows = await apiGet<SalesEventRow[]>('/demand/events');
       setEventRows(rows);
       return rows;
     } catch (e) {
-      pushToast('err', `销售事件加载失败：${(e as Error).message}`);
+      if (notify) pushToast('err', `销售事件加载失败：${(e as Error).message}`);
       return [] as SalesEventRow[];
     } finally {
       setEventLoading(false);
@@ -393,6 +458,53 @@ export default function DemandPage() {
   const unit = detail?.sku.unit || selectedRow?.unit || '件';
   const selectedSimActive = Boolean(simDemand && selectedSku && ratioForSku(selectedSku) !== 1);
 
+  /** 批量表“因子 + 事件修正”列的轻浮层摘要，只展示已纳入预测的已采纳事件。 */
+  const batchEventTitle = (row: DemandSkuRow): string | undefined => {
+    const rows = eventRows
+      .filter((event) => event.sku_id === row.sku_id && event.status === '已采纳' && event.reason.trim())
+      .sort((a, b) => Math.abs(b.total_impact) - Math.abs(a.total_impact))
+      .slice(0, 2);
+    return rows.length
+      ? rows.map((event) => compactEventReason(event.reason, event.total_impact, row.unit)).join('；')
+      : undefined;
+  };
+
+  function renderDemandDot(props: DemandDotProps, phase: 'history' | 'forecast') {
+    const point = props.payload;
+    if (!point || props.cx == null || props.cy == null) return <g />;
+    const isActive = point.key === hoverEventKey;
+    const adopted = point.eventItems.some((item) => item.status === '已采纳' && Math.abs(item.delta) >= 0.5);
+    if (isActive || adopted) {
+      const radius = isActive ? 7 : 5;
+      return (
+        <g>
+          {isActive && <circle cx={props.cx} cy={props.cy} r={11} fill="#f59e0b" fillOpacity={0.2} />}
+          <circle
+            cx={props.cx}
+            cy={props.cy}
+            r={radius}
+            fill="#f59e0b"
+            stroke="#ffffff"
+            strokeWidth={2}
+            style={{ cursor: selectedRow ? 'pointer' : undefined }}
+            onClick={() => { if (selectedRow) setLedgerSku(selectedRow); }}
+          />
+        </g>
+      );
+    }
+    if (granularity !== 'month') return <g />;
+    return (
+      <circle
+        cx={props.cx}
+        cy={props.cy}
+        r={3}
+        fill={phase === 'history' ? '#1e293b' : '#7c3aed'}
+        stroke="#ffffff"
+        strokeWidth={1.2}
+      />
+    );
+  }
+
   const kpiCards: { label: string; value: ReactNode; meta: ReactNode; badge?: boolean; badgeLabel?: string; onClick?: () => void; hint?: string }[] = [
     {
       label: '未来 12 周预测总量',
@@ -465,7 +577,7 @@ export default function DemandPage() {
           </div>
         </div>
         <div className="demand-actions">
-          <span className="demand-last-run tnum">上次预测：{stampToSeconds(stamp)}</span>
+          <span className="demand-last-run tnum">上次预测 {stampToShort(stamp)}</span>
           <button className="btn btn-sm btn-primary" disabled={predicting} onClick={() => void handleRunPipeline()}>
             {predicting ? '重算中…' : '一键预测'}
           </button>
@@ -512,7 +624,7 @@ export default function DemandPage() {
           <div className="card col-4">
             <div className="card-head">
               <h3 className="card-title">商品清单（{visibleSkus.length}）</h3>
-              <input className="text-input demand-search" style={{ padding: '4px 8px' }} placeholder="搜名称 / 编码 / 品类" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input className="text-input demand-search" style={{ padding: '4px 8px' }} placeholder="搜名称 / 编码" value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
             <div className="list-stack" style={{ maxHeight: 468, overflowY: 'auto' }}>
               {visibleSkus.map((s) => (
@@ -557,16 +669,17 @@ export default function DemandPage() {
               <ChartLegendBar
                 unitNote={`${unit} / ${granularity === 'week' ? '周' : '月'}`}
                 items={[
-                  { label: '历史实绩', color: '#475569', kind: 'line' },
+                  { label: '历史实绩', color: '#1e293b', kind: 'line' },
                   { label: '算法基线', color: '#2563eb', kind: 'dashed' },
                   { label: '生效预测', color: '#7c3aed', kind: 'line' },
                   ...(selectedSimActive ? [{ label: '模拟预测', color: '#f59e0b', kind: 'line' as const }] : []),
+                  ...(eventBarItems.length ? [{ label: '含业务事件', color: '#f59e0b', kind: 'dot' as const }] : []),
                   { label: '备货区间', color: '#ddd6fe', kind: 'band' },
                 ]}
               />
               <div style={{ height: 296 }}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={chartData} margin={{ top: 22, right: 18, left: 6, bottom: 6 }}>
+                  <ComposedChart data={chartData} margin={{ top: 32, right: 18, left: 6, bottom: 6 }}>
                     <defs>
                       <linearGradient id="demandHistGrad" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="0%" stopColor="#64748b" stopOpacity={0.2} />
@@ -574,8 +687,25 @@ export default function DemandPage() {
                       </linearGradient>
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
-                    {forecastPoints.length > 0 && (
-                      <ReferenceArea x1={forecastPoints[0].axisLabel} x2={forecastPoints[forecastPoints.length - 1].axisLabel} fill="#f5f3ff" fillOpacity={0.5} ifOverflow="extendDomain" />
+                    {firstHistory && lastHistory && (
+                      <ReferenceArea
+                        x1={firstHistory.axisLabel}
+                        x2={lastHistory.axisLabel}
+                        fill="#f1f5f9"
+                        fillOpacity={0.78}
+                        ifOverflow="extendDomain"
+                        label={{ value: '历史实绩', position: 'insideTopLeft', fill: '#64748b', fontSize: 11, fontWeight: 600, dx: 4, dy: 2 }}
+                      />
+                    )}
+                    {lastHistory && lastForecast && (
+                      <ReferenceArea
+                        x1={lastHistory.axisLabel}
+                        x2={lastForecast.axisLabel}
+                        fill="#3b82f6"
+                        fillOpacity={0.075}
+                        ifOverflow="extendDomain"
+                        label={{ value: '未来预测区间 →', position: 'insideTopLeft', fill: '#4f46e5', fontSize: 11, fontWeight: 600, dx: 4, dy: 2 }}
+                      />
                     )}
                     <XAxis dataKey="axisLabel" interval="preserveStartEnd" minTickGap={granularity === 'week' ? 22 : 16}
                       tick={{ fontSize: 11, fill: '#475569' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} />
@@ -584,19 +714,20 @@ export default function DemandPage() {
                     <Tooltip
                       content={({ active, payload }) => {
                         if (!active || !payload || !payload.length) return null;
-                        const pt = payload[0]?.payload as BalancedChartPoint & { simForecast?: number | null };
+                        const pt = payload[0]?.payload as DemandChartPoint | undefined;
                         if (!pt) return null;
                         const isFc = pt.phase === 'forecast';
                         const momText = pt.momPct == null
                           ? '—'
                           : `MoM ${pt.momPct >= 0 ? '+' : ''}${pt.momPct.toFixed(1)}%`;
+                        const adoptedEvents = pt.eventItems.filter((item) => item.status === '已采纳');
+                        const eventNote = compactEventSummary(adoptedEvents, unit, 2);
+                        const factorNote = eventNote ? null : factorReason(pt, granularity, unit);
+                        const reasonNote = eventNote || factorNote || undefined;
                         const rows: TooltipRow[] = isFc
                           ? [
                               { label: '生效预测', value: `${fmtNum(pt.forecast || 0, 0)} ${unit}`, color: '#7c3aed', bold: true },
                               ...(pt.baseline != null ? [{ label: '算法基线', value: `${fmtNum(pt.baseline, 0)} ${unit}`, color: '#2563eb' }] : []),
-                              ...(pt.eventDelta != null && Math.abs(pt.eventDelta) >= 0.5
-                                ? [{ label: '事件/因子净增减', value: fmtSignedQty(pt.eventDelta, unit), color: '#f59e0b' }]
-                                : []),
                               ...(selectedSimActive && pt.simForecast != null ? [{ label: '模拟预测', value: `${fmtNum(pt.simForecast, 0)} ${unit}`, color: '#f59e0b' }] : []),
                               ...(pt.ciLower != null && pt.ciUpper != null
                                 ? [{ label: '备货区间', value: `${fmtNum(pt.ciLower, 0)} ~ ${fmtNum(pt.ciUpper, 0)} ${unit}`, color: '#a78bfa' }]
@@ -613,33 +744,83 @@ export default function DemandPage() {
                             badge={isFc ? '未来预测' : '历史实绩'}
                             badgeTone={isFc ? 'forecast' : 'history'}
                             rows={rows}
-                            note={pt.explainNote}
-                            noteTone={isFc ? ((pt.eventDelta || 0) !== 0 ? 'warn' : 'ok') : 'neutral'}
-                            footer={isFc
-                              ? (pt.eventDelta || 0) !== 0 ? `事件净影响：${fmtSignedQty(pt.eventDelta || 0, unit)}` : '无人工事件调整，与算法基线一致'
-                              : granularity === 'month' ? '按自然月日历天数折算的实际出货量' : '该周 7 天实际出货合计'}
-                            footerTone={isFc && (pt.eventDelta || 0) !== 0 ? 'warn' : 'neutral'}
+                            note={reasonNote}
+                            noteTone={reasonNote ? 'warn' : 'neutral'}
+                            footer={!isFc
+                              ? granularity === 'month' ? '按自然月日历天数折算的实际出货量' : '该周 7 天实际出货合计'
+                              : undefined}
                           />
                         );
                       }}
                     />
-                    {forecastPoints.length > 0 && (
-                      <ReferenceLine x={forecastPoints[0].axisLabel} stroke="#7c3aed" strokeDasharray="4 4"
-                        label={{ value: '预测 →', position: 'insideTopLeft', dx: 6, fontSize: 11, fill: '#6d28d9', fontWeight: 600 }} />
+                    {lastHistory && firstForecast && (
+                      <ReferenceLine
+                        x={lastHistory.axisLabel}
+                        stroke="#4f46e5"
+                        strokeWidth={1.5}
+                        strokeDasharray="4 4"
+                        label={(props) => <PredictionStartPill viewBox={props.viewBox as ChartViewBox} />}
+                      />
+                    )}
+                    {activeEventPoint && (
+                      <ReferenceLine
+                        x={activeEventPoint.axisLabel}
+                        stroke="#f59e0b"
+                        strokeWidth={1.3}
+                        strokeDasharray="3 3"
+                        label={{ value: '事件节点', position: 'insideTopRight', fill: '#b45309', fontSize: 10, fontWeight: 600 }}
+                      />
                     )}
                     <Area isAnimationActive={false} type="monotone" dataKey="band" name="备货区间" fill="#ddd6fe" stroke="none" fillOpacity={0.5} />
-                    <Area isAnimationActive={false} type="monotone" dataKey="actual" name="历史实绩" stroke="#475569" strokeWidth={2.2}
-                      fill="url(#demandHistGrad)" dot={granularity === 'month' ? { r: 3, fill: '#475569', stroke: '#fff', strokeWidth: 1.2 } : false}
-                      activeDot={{ r: 4.5, fill: '#334155', stroke: '#fff', strokeWidth: 1.5 }} />
+                    <Area isAnimationActive={false} type="monotone" dataKey="actual" name="历史实绩" stroke="#1e293b" strokeWidth={2.2}
+                      fill="url(#demandHistGrad)" dot={(props) => renderDemandDot(props, 'history')}
+                      activeDot={{ r: 4.5, fill: '#1e293b', stroke: '#fff', strokeWidth: 1.5 }} />
                     <Line isAnimationActive={false} type="monotone" dataKey="baselineLine" name="算法基线" stroke="#2563eb" strokeWidth={1.6} strokeDasharray="5 4" dot={false} />
                     <Line isAnimationActive={false} type="monotone" dataKey="forecastLine" name="生效预测" stroke="#7c3aed" strokeWidth={2.4}
-                      dot={granularity === 'month' ? { r: 3, fill: '#7c3aed' } : false} activeDot={{ r: 4.5, fill: '#6d28d9', stroke: '#fff', strokeWidth: 1.5 }} />
+                      dot={(props) => renderDemandDot(props, 'forecast')} activeDot={{ r: 4.5, fill: '#6d28d9', stroke: '#fff', strokeWidth: 1.5 }} />
                     {selectedSimActive && (
                       <Line isAnimationActive={false} type="monotone" dataKey="simForecast" name="模拟预测" stroke="#f59e0b" strokeWidth={2} strokeDasharray="2 3" dot={false} />
                     )}
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
+
+              {eventBarItems.length > 0 && (
+                <div className="demand-event-strip">
+                  <div className="demand-event-strip-head">
+                    <strong>关键事件归因</strong>
+                    <span>悬停高亮图表节点 · 点击查看「为什么是这个数」</span>
+                  </div>
+                  <div className="demand-event-list">
+                    {eventBarItems.map((item) => (
+                      <button
+                        key={`${item.event_id}-${item.pointKey}`}
+                        type="button"
+                        className={`demand-event-item ${hoverEventKey === item.pointKey ? 'is-active' : ''}`}
+                        onMouseEnter={() => setHoverEventKey(item.pointKey)}
+                        onMouseLeave={() => setHoverEventKey('')}
+                        onFocus={() => setHoverEventKey(item.pointKey)}
+                        onBlur={() => setHoverEventKey('')}
+                        onClick={() => {
+                          setHoverEventKey(item.pointKey);
+                          if (selectedRow) setLedgerSku(selectedRow);
+                        }}
+                        title={`${item.dateLabel} · ${item.reason} · ${fmtSignedQty(item.delta, unit)}`}
+                      >
+                        <span className={`demand-event-dot ${item.status === '待审核' ? 'is-pending' : 'is-adopted'}`} />
+                        <span className="demand-event-main">
+                          <span className="demand-event-date tnum">{item.dateLabel}</span>
+                          <span className="demand-event-type">{item.event_type}</span>
+                          <strong className={item.delta >= 0 ? 'is-up' : 'is-down'}>{fmtSignedQty(item.delta, unit)}</strong>
+                          <em>{item.timingLabel}</em>
+                          {item.status === '待审核' && <i>待审</i>}
+                        </span>
+                        <span className="demand-event-reason">{item.reason}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* 底部条：正式态只读数字 / 模拟态可推演 */}
               <div style={{
@@ -697,7 +878,7 @@ export default function DemandPage() {
                   </button>
                 </>
               )}
-              <input className="text-input demand-search" style={{ padding: '4px 8px' }} placeholder="搜索商品..." value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input className="text-input demand-search" style={{ padding: '4px 8px' }} placeholder="搜名称 / 编码" value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
           </div>
           <div className="tbl-wrap" style={{ maxHeight: 620, overflowY: 'auto' }}>
@@ -727,7 +908,7 @@ export default function DemandPage() {
                       <td>{s.category}</td>
                       <td className="num tnum">{fmtNum(s.hist_12w, 0)}</td>
                       <td className="num tnum">{fmtNum(s.baseline_12w, 0)}</td>
-                      <td className="num tnum" style={{ color: adj !== 0 ? '#6d28d9' : 'var(--muted)', fontWeight: adj !== 0 ? 600 : 400 }}>
+                      <td className="num tnum" title={batchEventTitle(s)} style={{ color: adj !== 0 ? '#6d28d9' : 'var(--muted)', fontWeight: adj !== 0 ? 600 : 400 }}>
                         {adj === 0 ? '—' : fmtSignedQty(adj)}
                       </td>
                       <td className="num">
@@ -787,11 +968,34 @@ export default function DemandPage() {
               </div>
               <div className="demand-drawer-chart">
                 <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={chartData} margin={{ top: 12, right: 12, left: 2, bottom: 4 }}>
+                  <ComposedChart data={chartData} margin={{ top: 26, right: 12, left: 2, bottom: 4 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
+                    {firstHistory && lastHistory && (
+                      <ReferenceArea
+                        x1={firstHistory.axisLabel}
+                        x2={lastHistory.axisLabel}
+                        fill="#f1f5f9"
+                        fillOpacity={0.78}
+                        ifOverflow="extendDomain"
+                        label={{ value: '历史实绩', position: 'insideTopLeft', fill: '#64748b', fontSize: 10, fontWeight: 600, dx: 3, dy: 1 }}
+                      />
+                    )}
+                    {lastHistory && lastForecast && (
+                      <ReferenceArea
+                        x1={lastHistory.axisLabel}
+                        x2={lastForecast.axisLabel}
+                        fill="#3b82f6"
+                        fillOpacity={0.075}
+                        ifOverflow="extendDomain"
+                        label={{ value: '未来预测区间 →', position: 'insideTopLeft', fill: '#4f46e5', fontSize: 10, fontWeight: 600, dx: 3, dy: 1 }}
+                      />
+                    )}
+                    {lastHistory && firstForecast && (
+                      <ReferenceLine x={lastHistory.axisLabel} stroke="#4f46e5" strokeWidth={1.3} strokeDasharray="4 4" />
+                    )}
                     <XAxis dataKey="axisLabel" interval="preserveStartEnd" minTickGap={18} tick={{ fontSize: 10, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} />
                     <YAxis tick={{ fontSize: 10, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={44} />
-                    <Area isAnimationActive={false} type="monotone" dataKey="actual" name="历史实绩" stroke="#475569" strokeWidth={1.8} fill="#e2e8f0" fillOpacity={0.35} dot={false} />
+                    <Area isAnimationActive={false} type="monotone" dataKey="actual" name="历史实绩" stroke="#1e293b" strokeWidth={1.8} fill="#e2e8f0" fillOpacity={0.35} dot={false} />
                     <Line isAnimationActive={false} type="monotone" dataKey="baselineLine" name="算法基线" stroke="#2563eb" strokeWidth={1.4} strokeDasharray="5 4" dot={false} />
                     <Line isAnimationActive={false} type="monotone" dataKey="forecastLine" name="生效预测" stroke="#7c3aed" strokeWidth={2.1} dot={false} />
                     {selectedSimActive && (
@@ -806,6 +1010,36 @@ export default function DemandPage() {
                 <span>当前预测 <strong>{fmtNum(selectedRow.current_12w, 0)} {selectedRow.unit}</strong></span>
                 <span>已采纳事件 <strong>{selectedRow.adopted_events} 条</strong></span>
                 <span>待审事件 <strong>{selectedRow.pending_events} 条</strong></span>
+              </div>
+
+              <div className="demand-ledger-events">
+                <div className="demand-ledger-events-head">
+                  <strong>已采纳销售事件明细</strong>
+                  <span>{ledgerEventsLoading ? '加载中…' : `${ledgerEvents.length} 条`}</span>
+                </div>
+                {ledgerEventsLoading ? (
+                  <div className="demand-ledger-events-empty">正在核对该 SKU 的已采纳事件…</div>
+                ) : ledgerEvents.length === 0 ? (
+                  <div className="demand-ledger-events-empty">当前 SKU 暂无已采纳销售事件</div>
+                ) : (
+                  <div className="demand-ledger-events-list">
+                    {ledgerEvents.map((event) => (
+                      <div className="demand-ledger-event" key={event.event_id}>
+                        <div className="demand-ledger-event-date tnum">
+                          {event.start_week.slice(5).replace('-', '/')}
+                          {event.end_week && event.end_week !== event.start_week ? ` ~ ${event.end_week.slice(5).replace('-', '/')}` : ''}
+                        </div>
+                        <div className="demand-ledger-event-copy">
+                          <strong>{event.reason || event.event_type}</strong>
+                          <span>{event.event_id} · 提报人 {event.owner || '—'} · 影响周 {event.start_week.slice(5)} 起</span>
+                        </div>
+                        <strong className={event.total_impact >= 0 ? 'is-up' : 'is-down'}>
+                          {fmtSignedQty(event.total_impact, selectedRow.unit)}
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {simActive ? (
@@ -1007,6 +1241,36 @@ export default function DemandPage() {
                   <div style={{ fontSize: 13, fontWeight: 700, color: '#4c1d95' }}>＝ 当前 12 周预测</div>
                   <div className="tnum" style={{ fontSize: 18, fontWeight: 800, color: '#5b21b6' }}>{fmtNum(total, 0)} {ledgerSku.unit}</div>
                 </div>
+              </div>
+
+              <div className="demand-ledger-events">
+                <div className="demand-ledger-events-head">
+                  <strong>已采纳销售事件明细</strong>
+                  <span>{ledgerEventsLoading ? '加载中…' : `${ledgerEvents.length} 条`}</span>
+                </div>
+                {ledgerEventsLoading ? (
+                  <div className="demand-ledger-events-empty">正在核对该 SKU 的已采纳事件…</div>
+                ) : ledgerEvents.length === 0 ? (
+                  <div className="demand-ledger-events-empty">当前 SKU 暂无已采纳销售事件</div>
+                ) : (
+                  <div className="demand-ledger-events-list">
+                    {ledgerEvents.map((event) => (
+                      <div className="demand-ledger-event" key={event.event_id}>
+                        <div className="demand-ledger-event-date tnum">
+                          {event.start_week.slice(5).replace('-', '/')}
+                          {event.end_week && event.end_week !== event.start_week ? ` ~ ${event.end_week.slice(5).replace('-', '/')}` : ''}
+                        </div>
+                        <div className="demand-ledger-event-copy">
+                          <strong>{event.reason || event.event_type}</strong>
+                          <span>{event.event_id} · 提报人 {event.owner || '—'} · 影响周 {event.start_week.slice(5)} 起</span>
+                        </div>
+                        <strong className={event.total_impact >= 0 ? 'is-up' : 'is-down'}>
+                          {fmtSignedQty(event.total_impact, ledgerSku.unit)}
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {Math.abs(gap) >= 0.2 && (

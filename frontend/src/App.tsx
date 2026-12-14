@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { apiGet, apiPost } from './api/client';
 import { BRAND } from './brand';
@@ -7,21 +7,13 @@ import GlobalSimBar from './components/GlobalSimBar';
 import NotificationCenter from './components/NotificationCenter';
 import { ModalShell } from './components/Phase9Panels';
 import { SlideDrawer } from './components/SlideDrawer';
-import {
-  ApsIcon,
-  CockpitIcon,
-  ConfigIcon,
-  DemandIcon,
-  SopIcon,
-  SparklesIcon,
-} from './components/Icons';
+import { SparklesIcon } from './components/Icons';
 import { AppProvider, useAppContext } from './store/AppContext';
 
 const ApsPage = lazy(() => import('./pages/ApsPage'));
 const CockpitPage = lazy(() => import('./pages/CockpitPage'));
-const ConfigPage = lazy(() => import('./pages/ConfigPage'));
 const DemandPage = lazy(() => import('./pages/DemandPage'));
-const OpsPage = lazy(() => import('./pages/OpsPage'));
+const GovernanceCenter = lazy(() => import('./pages/GovernanceCenter'));
 const SopPage = lazy(() => import('./pages/SopPage'));
 
 interface FreshnessLine {
@@ -29,31 +21,21 @@ interface FreshnessLine {
   last_sync: string; records: number; unit: string; source: string; note: string;
 }
 
-interface NavGroup {
-  group: string;
-  items: {
-    path: string;
-    label: string;
-    icon: React.ReactNode;
-    badgeKey?: 'pending_reviews' | 'unseen_profiles';
-  }[];
+interface NavItem {
+  path: string;
+  label: string;
 }
 
-// 计划主线只留 4 个页面：总览 / 需求 / 库存齐套 / 排产。执行反馈交给客户 MES，不在这里重复汇报。
-const NAV_GROUPS: NavGroup[] = [
-  {
-    group: '计划主线',
-    items: [
-      { path: '/', label: '经营总览', icon: <CockpitIcon /> },
-      { path: '/demand', label: '需求预测', icon: <DemandIcon /> },
-      { path: '/sop', label: '库存与齐套', icon: <SopIcon /> },
-      { path: '/aps', label: '智能排产', icon: <ApsIcon /> },
-    ],
-  },
+// V3.0 一级工作台只保留 4 个 Tab（设置与运维收进顶栏双层治理中心）
+const NAV_ITEMS: NavItem[] = [
+  { path: '/', label: '经营总览' },
+  { path: '/demand', label: '销售预测' },
+  { path: '/sop', label: '库存健康' },
+  { path: '/aps', label: '智能排产 (MPS/APS)' },
 ];
 
 function ShellLayout() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const navigate = useNavigate();
   const {
     meta,
@@ -74,8 +56,6 @@ function ShellLayout() {
   } = useAppContext();
 
   const [loginOpen, setLoginOpen] = useState(false);
-  const [configOpen, setConfigOpen] = useState(false);
-  const [configTab, setConfigTab] = useState<'config' | 'ops'>('config');
   const [freshOpen, setFreshOpen] = useState(false);
   const [freshLines, setFreshLines] = useState<FreshnessLine[]>([]);
   const [freshLoading, setFreshLoading] = useState(false);
@@ -83,7 +63,14 @@ function ShellLayout() {
   const [loginName, setLoginName] = useState('admin');
   const [loginPwd, setLoginPwd] = useState('123456');
   const [activeJob, setActiveJob] = useState<{ job_id: string; title: string; progress_pct: number; stage_label: string; status: string } | null>(null);
-  const allowedRoutes = currentUser.allowed_routes || ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config'];
+  const allowedRoutes = currentUser.allowed_routes || ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'];
+  const inGovernance = pathname === '/governance';
+  const activeNav = NAV_ITEMS.find((n) => n.path === pathname);
+  const crumbTail = inGovernance
+    ? new URLSearchParams(search).get('layer') === 'ops'
+      ? '系统设置与运维 · 实施排障视角'
+      : '系统设置与运维 · 企业管理员治理层'
+    : activeNav?.label || '经营总览';
 
   /** 打开数据鲜度抽屉时实时拉取三条数据线的同步时间与记录数。 */
   const openFreshness = () => {
@@ -141,38 +128,99 @@ function ShellLayout() {
 
   return (
     <div className="app-shell">
-      <nav className="sidebar">
-        <div className="brand-box">
-          <div className="brand-logo">{BRAND.logoChar}</div>
-          <div style={{ minWidth: 0 }}>
-            <div className="brand-title" style={{ fontSize: 14.5, whiteSpace: 'nowrap' }}>{BRAND.shortName}</div>
-            <div
-              className="brand-sub"
-              title={BRAND.tagline}
-              style={{ fontSize: 9.5, letterSpacing: 0, lineHeight: 1.35, whiteSpace: 'normal' }}
-            >
-              {BRAND.tagline}
+      <div className="top-shell">
+        <header className="hdr-tier1">
+          <div className="hdr-brand">
+            <div className="brand-mark">{BRAND.logoChar}</div>
+            <div className="brand-block">
+              <div className="brand-name">MTS 智能产销决策平台</div>
+              <div className="brand-crumb" title={`${meta?.enterprise.enterprise_name || BRAND.workspaceFallback} / ${crumbTail}`}>
+                {meta?.enterprise.enterprise_name || BRAND.workspaceFallback}
+                <span className="crumb-sep">/</span>
+                {crumbTail}
+              </div>
             </div>
           </div>
-        </div>
 
-        {NAV_GROUPS.map((g) => (
-          <div key={g.group}>
-            <div className="nav-group-label">{g.group}</div>
-            {g.items.map((item) => {
-              const active = pathname === item.path;
+          <div className="hdr-right">
+            <div className="hdr-meta">
+              <select className="ctx-select ctx-select-sm" value={factory} onChange={(e) => setFactory(e.target.value)} title="工厂范围">
+                <option value="all">全部工厂</option>
+                {(meta?.factories || []).map((f) => (
+                  <option key={f.factory_code} value={f.factory_code}>
+                    {f.factory_code} · {f.factory_name}
+                  </option>
+                ))}
+              </select>
+              <span className="hdr-asof tnum" title="计划基准日">基准日 {meta?.enterprise.as_of_date || '—'}</span>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-sim-entry"
+              onClick={openGlobalSim}
+              title="一键模拟推演：说一句，系统跨页重排一版给你看"
+            >
+              模拟推演
+            </button>
+
+            <button
+              type="button"
+              className={`btn-ai-pill ${aiOpen ? 'on' : ''}`}
+              onClick={() => setAiOpen(!aiOpen)}
+              title="快捷键 Ctrl+K 呼出 AI 决策助手"
+            >
+              <SparklesIcon size={13} />
+              AI 决策助手
+            </button>
+
+            <NotificationCenter />
+
+            <button
+              type="button"
+              className={`icon-btn ${inGovernance ? 'on' : ''}`}
+              onClick={() => navigate('/governance')}
+              title="系统设置与运维：双层治理中心（企业管理员 / 实施运维）"
+              aria-label="系统设置与运维"
+            >
+              <span aria-hidden="true">⚙</span>
+            </button>
+
+            {users.length > 0 ? (
+              <select
+                className="user-chip"
+                value={currentUser.username}
+                onChange={(e) => {
+                  switchUser(e.target.value).catch(() => {});
+                }}
+                title="切换当前角色身份（实时生效岗位权限并记录真实审计人）"
+              >
+                {users.map((u) => {
+                  const shortName = u.display_name.replace(/（.*?）/g, '').trim();
+                  return (
+                    <option key={u.username} value={u.username}>
+                      {shortName} · {u.role}
+                    </option>
+                  );
+                })}
+              </select>
+            ) : (
+              <span className="user-chip user-chip-static">{currentUser.display_name} · {currentUser.role}</span>
+            )}
+          </div>
+        </header>
+
+        <div className="hdr-tier2">
+          <nav className="nav-tabs" aria-label="一级工作台">
+            {NAV_ITEMS.map((item) => {
               const allowed = allowedRoutes.includes(item.path);
-              const badgeVal =
-                item.badgeKey === 'pending_reviews'
-                  ? meta?.badges.pending_reviews || 0
-                  : item.badgeKey === 'unseen_profiles'
-                    ? meta?.badges.unseen_profiles || 0
-                    : 0;
+              const active = pathname === item.path;
               return (
                 <button
                   key={item.path}
-                  className={`nav-btn ${active ? 'active' : ''}`}
-                  style={allowed ? undefined : { opacity: 0.42 }}
+                  type="button"
+                  className={`nav-tab ${active ? 'active' : ''}`}
+                  style={allowed ? undefined : { opacity: 0.45 }}
                   title={allowed ? item.label : `当前角色「${currentUser.role}」无权访问此页面`}
                   onClick={() => {
                     if (!allowed) {
@@ -182,154 +230,52 @@ function ShellLayout() {
                     navigate(item.path);
                   }}
                 >
-                  {item.icon}
-                  <span>{item.label}</span>
-                  {badgeVal > 0 && (
-                    <span className={`nav-badge ${item.badgeKey === 'unseen_profiles' ? 'muted' : ''}`}>
-                      {badgeVal}
-                    </span>
-                  )}
+                  {item.label}
                 </button>
               );
             })}
-          </div>
-        ))}
+          </nav>
 
-        <div className="sidebar-foot">
-          <div>{meta?.enterprise.enterprise_name || '本地企业工作台'}</div>
-          <div>模板：{meta?.enterprise.industry_tpl || '制造计划'}</div>
-          <div className="tnum">基准日：{meta?.enterprise.as_of_date || '—'}</div>
-          <button
-            className="btn btn-sm btn-ghost"
-            style={{ marginTop: 8, width: '100%' }}
-            onClick={() => setConfigOpen(true)}
-            title="连接器、算法参数、词表与运维入口都收在这里"
-          >
-            <ConfigIcon size={12} /> 后台与算法配置
-          </button>
-        </div>
-      </nav>
-
-      <div className="main-col">
-        <header className="topbar">
-          <div className="topbar-left">
-            <span className="ent-name" style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ink)' }}>
-              {meta?.enterprise.enterprise_name || BRAND.workspaceFallback}
-            </span>
-            <select className="ctx-select" value={factory} onChange={(e) => setFactory(e.target.value)} title="工厂范围">
-              <option value="all">全部工厂</option>
-              {(meta?.factories || []).map((f) => (
-                <option key={f.factory_code} value={f.factory_code}>
-                  {f.factory_code} · {f.factory_name}
-                </option>
-              ))}
-            </select>
-            <span className="as-of tnum" style={{ fontSize: 11.5, color: 'var(--faint)' }}>
-              基准日 {meta?.enterprise.as_of_date || '—'}
-            </span>
-          </div>
-
-          <div className="topbar-right">
+          <div className="hdr-tier2-right">
             {activeJob && (
-              <span className="pill pill-brand tnum" title={activeJob.stage_label} style={{ padding: '4px 10px' }}>
+              <span className="pill pill-brand tnum" title={activeJob.stage_label}>
                 后台计算 {activeJob.progress_pct}% · {activeJob.title}
               </span>
             )}
-            {users.length > 0 && (
-              <>
-                <select
-                  className="ctx-select"
-                  value={currentUser.username}
-                  onChange={(e) => {
-                    switchUser(e.target.value).catch(() => {});
-                  }}
-                  title="切换当前角色身份（实时生效岗位权限并记录真实审计人）"
-                  style={{ maxWidth: 'clamp(112px, 14vw, 180px)', whiteSpace: 'nowrap', height: 30, lineHeight: '20px' }}
-                >
-                  {users.map((u) => {
-                    const shortName = u.display_name.replace(/（.*?）/g, '').trim();
-                    return (
-                      <option key={u.username} value={u.username}>
-                        {shortName} · {u.role}
-                      </option>
-                    );
-                  })}
-                </select>
-                <button className="btn btn-sm btn-ghost" onClick={() => setLoginOpen(true)} title="账号密码登录">
-                  登录
-                </button>
-              </>
-            )}
-            <NotificationCenter />
-            <button className="btn btn-sm btn-ghost" onClick={openFreshness} title="WMS 库存 / ERP 订单 / 预测三条数据各自的鲜度">
+            <button type="button" className="link-btn" onClick={openFreshness} title="WMS 库存 / ERP 订单 / 预测三条数据各自的鲜度">
               数据鲜度
             </button>
-            <button
-              className={`btn btn-sm ${simState.active ? 'btn-soft' : 'btn-ghost'}`}
-              onClick={openGlobalSim}
-              title="有情况就点这里：说一句，系统重排一版给你看，确认后覆盖生效"
-            >
-              模拟经营
-            </button>
-            <button
-              className={`btn btn-sm ${aiOpen ? 'btn-soft' : 'btn-primary'}`}
-              onClick={() => setAiOpen(!aiOpen)}
-              title="快捷键 Ctrl+K 呼出/收起 AI 助手"
-            >
-              <SparklesIcon size={13} />
-              {aiOpen ? '收起 AI' : <span className="ai-label">AI 助手<span className="ai-hotkey"> (Ctrl+K)</span></span>}
+            <button type="button" className="link-btn" onClick={() => setLoginOpen(true)} title="账号密码登录">
+              登录
             </button>
           </div>
-        </header>
-
-        {simState.active && <GlobalSimBar />}
-
-        <main className="page-scroll">
-          <Suspense fallback={<div className="empty-state">页面模块加载中…</div>}>
-            <Routes>
-              <Route path="/" element={<CockpitPage />} />
-              <Route path="/demand" element={<DemandPage />} />
-              <Route path="/sop" element={<SopPage />} />
-              <Route path="/aps" element={<ApsPage />} />
-              {/* 执行反馈由客户 MES 承担；运维与回滚、后台配置统一收进侧边栏抽屉 */}
-              <Route path="/execution" element={<Navigate to="/" replace />} />
-              <Route path="/config" element={<Navigate to="/" replace />} />
-              <Route path="/ops" element={<Navigate to="/" replace />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </Suspense>
-        </main>
+        </div>
       </div>
 
-      <AiSidebar />
+      {simState.active && <GlobalSimBar />}
 
-      <SlideDrawer
-        open={configOpen}
-        onClose={() => setConfigOpen(false)}
-        title="后台与算法配置"
-        subtitle="连接器 · 算法参数 · 词表规则 · 运维与回滚（日常排产不需要进来）"
-        width={920}
-        headerExtra={
-          <div style={{ display: 'flex', gap: 6 }}>
-            {([
-              ['config', '算法与数据'],
-              ['ops', '运维与回滚'],
-            ] as const).map(([k, label]) => (
-              <button
-                key={k}
-                className={`btn btn-sm ${configTab === k ? 'btn-primary' : 'btn-ghost'}`}
-                onClick={() => setConfigTab(k)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        }
-      >
-        <Suspense fallback={<div className="empty-state">模块加载中…</div>}>
-          {configTab === 'config' ? <ConfigPage /> : <OpsPage />}
-        </Suspense>
-      </SlideDrawer>
+      <div className="shell-body">
+        <div className="main-col">
+          <main className="page-scroll">
+            <Suspense fallback={<div className="empty-state">页面模块加载中…</div>}>
+              <Routes>
+                <Route path="/" element={<CockpitPage />} />
+                <Route path="/demand" element={<DemandPage />} />
+                <Route path="/sop" element={<SopPage />} />
+                <Route path="/aps" element={<ApsPage />} />
+                <Route path="/governance" element={<GovernanceCenter />} />
+                {/* 兼容旧入口与通知深链：统一收口到双层治理中心 */}
+                <Route path="/config" element={<Navigate to="/governance?layer=admin" replace />} />
+                <Route path="/ops" element={<Navigate to="/governance?layer=ops" replace />} />
+                <Route path="/execution" element={<Navigate to="/" replace />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
+          </main>
+        </div>
+
+        <AiSidebar />
+      </div>
 
       <SlideDrawer
         open={freshOpen}

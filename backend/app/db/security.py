@@ -123,10 +123,10 @@ def verify_session_token(token: str) -> dict[str, str] | None:
 
 
 ROLE_ALLOWED_ROUTES: dict[str, list[str]] = {
-    "管理层": ["/", "/ops", "/demand", "/sop", "/aps", "/execution", "/config"],
-    "需求计划员": ["/", "/ops", "/demand", "/sop", "/config"],
-    "排程主管": ["/", "/ops", "/sop", "/aps", "/execution"],
-    "数据管理员": ["/", "/ops", "/config", "/demand"],
+    "管理层": ["/", "/ops", "/demand", "/sop", "/aps", "/execution", "/config", "/governance"],
+    "需求计划员": ["/", "/ops", "/demand", "/sop", "/config", "/governance"],
+    "排程主管": ["/", "/ops", "/sop", "/aps", "/execution", "/governance"],
+    "数据管理员": ["/", "/ops", "/config", "/demand", "/governance"],
 }
 
 

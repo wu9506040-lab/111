@@ -38,6 +38,7 @@ from backend.app.services import (
     factor_studio,
     forecasting,
     governance,
+    governance_center as governance_center_service,
     graph,
     importer,
     ingestion,
@@ -1231,6 +1232,131 @@ def config_screen_factors(
         ent = conn.execute("SELECT active_batch_id FROM enterprise_config WHERE id = 1").fetchone()
         bid = str(ent["active_batch_id"]) if ent else "B20261207-03"
         return ok(forecasting.screen_factors(conn, bid, actor="计划员"))
+
+
+# ---- 双层治理中心（企业管理员治理层 + 实施运维排障层） ----
+
+class GovPolicyUpdateReq(BaseModel):
+    policy_key: str
+    value_num: float
+    actor: str = "企业管理员"
+
+
+class GovFlagUpdateReq(BaseModel):
+    enabled: bool
+    actor: str = "企业管理员"
+
+
+class GovQuarantineResolveReq(BaseModel):
+    action: str = Field(default="fix", pattern="^(fix|ignore)$")
+    actor: str = "数据管理员"
+
+
+class GovChangeRequestReq(BaseModel):
+    scenario: str
+    scope: str = ""
+    kpi_preview: dict[str, Any] = Field(default_factory=dict)
+    actor: str = "计划主管"
+    note: str = ""
+    cr_no: str | None = None
+
+
+@router.get("/governance/center")
+def governance_center() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(governance_center_service.get_governance_center(conn))
+
+
+@router.post("/governance/reconciliation/run")
+def governance_reconciliation_run(
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_OR_DEMAND)),
+) -> Any:
+    with db_session() as conn:
+        return ok(governance_center_service.run_reconciliation(conn, actor="数据管理员"))
+
+
+@router.post("/governance/quarantine/{item_id}/resolve")
+def governance_resolve_quarantine(
+    item_id: str,
+    body: GovQuarantineResolveReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(governance_center_service.resolve_quarantine(conn, item_id, body.action, actor=body.actor))
+    except ValueError as exc:
+        return err("QUARANTINE_ERROR", str(exc), 422)
+
+
+@router.put("/governance/policies")
+def governance_update_policy(
+    body: GovPolicyUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(governance_center_service.update_policy(conn, body.policy_key, body.value_num, actor=body.actor))
+    except ValueError as exc:
+        return err("POLICY_ERROR", str(exc), 422)
+
+
+@router.put("/governance/flags/{flag_key}")
+def governance_set_flag(
+    flag_key: str,
+    body: GovFlagUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(governance_center_service.set_flag(conn, flag_key, body.enabled, actor=body.actor))
+    except ValueError as exc:
+        return err("FLAG_ERROR", str(exc), 422)
+
+
+@router.post("/governance/unit-conversions/{record_id}/replay")
+def governance_replay_unit_conversion(
+    record_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(governance_center_service.replay_unit_conversion(conn, record_id, actor="运维工程师"))
+    except ValueError as exc:
+        return err("REPLAY_ERROR", str(exc), 422)
+
+
+@router.get("/governance/change-requests")
+def governance_change_requests(limit: int = Query(default=8, ge=1, le=50)) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(governance_center_service.get_change_requests(conn, limit=limit))
+
+
+@router.get("/governance/change-requests/next")
+def governance_next_change_request() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(governance_center_service.next_change_request_no(conn))
+
+
+@router.post("/governance/change-requests")
+def governance_create_change_request(
+    body: GovChangeRequestReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                governance_center_service.create_change_request(
+                    conn,
+                    scenario=body.scenario,
+                    scope=body.scope,
+                    kpi_preview=body.kpi_preview,
+                    actor=body.actor,
+                    note=body.note,
+                    cr_no=body.cr_no,
+                )
+            )
+    except ValueError as exc:
+        return err("CHANGE_REQUEST_ERROR", str(exc), 422)
 
 
 @router.get("/profiles")

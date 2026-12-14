@@ -32,6 +32,7 @@ from backend.app.services import (
     demand_orchestrator,
     enterprise_kb_bridge,
     factor_studio,
+    governance_center,
     importer,
     job_runner,
     profiles,
@@ -97,6 +98,7 @@ def ensure_platform_ready() -> None:
                 autonomy_and_docs.ensure_autonomy_and_schedule_seeded(conn)
                 data_hub.ensure_data_hub_seeded(conn)
                 enterprise_kb_bridge.ensure_external_kb_seeded(conn)
+                governance_center.ensure_governance_center_seeded(conn)
                 recovered = job_runner.recover_stale_jobs(conn)
                 _log_json("INFO", "platform_ready", dialect=dialect, env=get_settings().platform_env, recovered_jobs=recovered)
     finally:

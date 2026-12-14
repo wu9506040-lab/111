@@ -66,6 +66,8 @@ export interface SimState {
   /** 计划员在甘特草稿上手工挪过的工单，发布时一并落库。 */
   apsDraftEdited: Record<string, any> | null;
   publishedVersion: string;
+  /** 发布后由治理中心统一签发的变更单号（CR-YYYYMMDD-NN）。 */
+  publishedCr: string;
 }
 
 const EMPTY_SIM: SimState = {
@@ -77,6 +79,7 @@ const EMPTY_SIM: SimState = {
   affected: { demand: false, inventory: false, aps: false },
   apsDraftEdited: null,
   publishedVersion: '',
+  publishedCr: '',
 };
 
 interface AppContextValue {
@@ -115,6 +118,15 @@ interface AppContextValue {
   publishGlobalSim: (opts?: { demandVersionName?: string; apsVersionName?: string; note?: string }) => Promise<void>;
 }
 
+const GOVERNANCE_ROUTE = '/governance';
+
+/** 兼容历史账号数据：治理中心入口对所有岗位开放，缺失时前端补齐，避免被路由守卫误拦。 */
+function withGovernanceRoute(user: LocalUser): LocalUser {
+  const routes = user.allowed_routes || [];
+  if (routes.includes(GOVERNANCE_ROUTE)) return user;
+  return { ...user, allowed_routes: [...routes, GOVERNANCE_ROUTE] };
+}
+
 const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -134,7 +146,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     username: 'admin',
     display_name: '张厂长',
     role: '管理层',
-    allowed_routes: ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config'],
+    allowed_routes: ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'],
   });
 
   const loadMeta = useCallback(() => {
@@ -154,8 +166,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     apiGet<{ users: LocalUser[] }>('/auth/users')
       .then((res) => {
         if (res.users?.length) {
-          setUsers(res.users);
-          setCurrentUser((prev) => res.users.find((u) => u.username === prev.username) || res.users[0]);
+          const normalized = res.users.map(withGovernanceRoute);
+          setUsers(normalized);
+          setCurrentUser((prev) => normalized.find((u) => u.username === prev.username) || normalized[0]);
         }
       })
       .catch(() => {});
@@ -164,13 +177,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const switchUser = useCallback(async (username: string) => {
     const res = await apiPost<LocalUser & { token: string }>('/auth/switch', { username });
     if (res.token) window.localStorage.setItem('platform_auth_token', res.token);
-    setCurrentUser({
+    setCurrentUser(withGovernanceRoute({
       user_id: res.user_id,
       username: res.username,
       display_name: res.display_name,
       role: res.role,
       allowed_routes: res.allowed_routes,
-    });
+    }));
     setToasts((prev) => [
       ...prev.slice(-3),
       { id: `u-${Date.now()}`, kind: 'info', text: `已切换身份：${res.display_name}（${res.role} · RBAC 权限已生效）` },
@@ -180,13 +193,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const loginUser = useCallback(async (username: string, password: string) => {
     const res = await apiPost<LocalUser & { token: string }>('/auth/login', { username, password });
     if (res.token) window.localStorage.setItem('platform_auth_token', res.token);
-    setCurrentUser({
+    setCurrentUser(withGovernanceRoute({
       user_id: res.user_id,
       username: res.username,
       display_name: res.display_name,
       role: res.role,
       allowed_routes: res.allowed_routes,
-    });
+    }));
     setToasts((prev) => [
       ...prev.slice(-3),
       { id: `l-${Date.now()}`, kind: 'ok', text: `登录成功：${res.display_name}（${res.role}）` },
@@ -301,6 +314,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const ymd = `${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, '0')}${String(stamp.getDate()).padStart(2, '0')}`;
       const demandName = opts?.demandVersionName || `FC-${ymd}-即时预测`;
       const apsName = opts?.apsVersionName || `APS-${ymd}-重排版`;
+      const scopeText = [
+        simState.affected.demand ? '需求预测' : '',
+        simState.affected.inventory ? '库存健康' : '',
+        simState.affected.aps ? '智能排产' : '',
+      ]
+        .filter(Boolean)
+        .join(' / ');
       try {
         await apiPost('/sim/publish', {
           publish_demand: Boolean(simState.affected.demand && res?.demand_draft),
@@ -313,13 +333,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           maint_blocks: res?.maint_blocks ?? [],
           actor: currentUser.display_name,
         });
+        let crNo = '';
+        try {
+          const cr = await apiPost<{ cr_no: string; status: string }>('/governance/change-requests', {
+            scenario: res?.summary || '排产甘特手工拖拽调整',
+            scope: scopeText || '智能排产',
+            kpi_preview: res
+              ? {
+                  forecast_sum: res.diff.new_forecast_sum,
+                  otd: res.diff.new_otd,
+                  late_count: res.diff.new_late_count,
+                }
+              : {},
+            actor: currentUser.display_name,
+            note: opts?.note || res?.scope_rule || '',
+          });
+          crNo = cr.cr_no;
+        } catch (crErr) {
+          pushToast('warn', `已发布，但统一变更单签发失败：${crErr instanceof Error ? crErr.message : '未知错误'}`);
+        }
         setSimState((prev) => ({
           ...prev,
           active: false,
           composerOpen: false,
           publishedVersion: simState.affected.aps ? apsName : demandName,
+          publishedCr: crNo,
         }));
-        pushToast('ok', `已发布生效：${simState.affected.aps ? apsName : demandName}，页面已按新版本覆盖`);
+        pushToast('ok', `已发布生效：${simState.affected.aps ? apsName : demandName}${crNo ? ` · 统一变更单 ${crNo}` : ''}`);
         refreshAll();
       } catch (err) {
         pushToast('err', err instanceof Error ? err.message : '发布失败');

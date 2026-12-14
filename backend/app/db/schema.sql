@@ -1251,3 +1251,109 @@ CREATE TABLE IF NOT EXISTS external_kb_sources (
     last_status            TEXT NOT NULL DEFAULT '就绪(仿真预留)',
     updated_at             TEXT NOT NULL DEFAULT ''
 );
+
+-- ============================================================================
+-- 双层治理中心（V3.0）：每日账实核对 / 脏数据隔离 / 三速时钟 / 影子试运行 / 单位换算留痕 / 统一变更单
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS gov_wms_stock (
+    sku_id         TEXT PRIMARY KEY,
+    wms_qty        REAL NOT NULL DEFAULT 0,
+    warehouse_code TEXT NOT NULL DEFAULT '',
+    counted_at     TEXT NOT NULL DEFAULT '',
+    source         TEXT NOT NULL DEFAULT 'WMS 每日回传'
+);
+
+CREATE TABLE IF NOT EXISTS gov_recon_daily (
+    recon_date       TEXT PRIMARY KEY,
+    erp_qty          REAL NOT NULL DEFAULT 0,
+    wms_qty          REAL NOT NULL DEFAULT 0,
+    diff_qty         REAL NOT NULL DEFAULT 0,
+    diff_pct         REAL NOT NULL DEFAULT 0,
+    sku_rows         INTEGER NOT NULL DEFAULT 0,
+    quarantined_rows INTEGER NOT NULL DEFAULT 0,
+    breaker_threshold REAL NOT NULL DEFAULT 0.5,
+    status           TEXT NOT NULL DEFAULT '正常',
+    frozen_orders    INTEGER NOT NULL DEFAULT 0,
+    note             TEXT NOT NULL DEFAULT '',
+    updated_at       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS gov_quarantine (
+    item_id        TEXT PRIMARY KEY,
+    detected_at    TEXT NOT NULL DEFAULT '',
+    source_system  TEXT NOT NULL DEFAULT '',
+    entity         TEXT NOT NULL DEFAULT '',
+    issue          TEXT NOT NULL DEFAULT '',
+    raw_value      TEXT NOT NULL DEFAULT '',
+    expected_value TEXT NOT NULL DEFAULT '',
+    affected_rows  INTEGER NOT NULL DEFAULT 1,
+    status         TEXT NOT NULL DEFAULT '待处置',
+    owner          TEXT NOT NULL DEFAULT '',
+    note           TEXT NOT NULL DEFAULT '',
+    resolved_at    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS gov_policies (
+    policy_key   TEXT PRIMARY KEY,
+    label        TEXT NOT NULL,
+    category     TEXT NOT NULL DEFAULT '三速时钟',
+    value_num    REAL NOT NULL DEFAULT 0,
+    unit         TEXT NOT NULL DEFAULT '',
+    min_num      REAL NOT NULL DEFAULT 0,
+    max_num      REAL NOT NULL DEFAULT 100,
+    description  TEXT NOT NULL DEFAULT '',
+    updated_by   TEXT NOT NULL DEFAULT '',
+    updated_at   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS gov_flags (
+    flag_key     TEXT PRIMARY KEY,
+    label        TEXT NOT NULL,
+    is_enabled   INTEGER NOT NULL DEFAULT 0,
+    description  TEXT NOT NULL DEFAULT '',
+    updated_by   TEXT NOT NULL DEFAULT '',
+    updated_at   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS gov_shadow_runs (
+    run_date             TEXT PRIMARY KEY,
+    accuracy_delta_pct   REAL NOT NULL DEFAULT 0,
+    saved_changeover_hours REAL NOT NULL DEFAULT 0,
+    is_readonly          INTEGER NOT NULL DEFAULT 1,
+    sample_orders        INTEGER NOT NULL DEFAULT 0,
+    note                 TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS gov_unit_conversions (
+    record_id       TEXT PRIMARY KEY,
+    rule_code       TEXT NOT NULL,
+    from_unit       TEXT NOT NULL DEFAULT '',
+    to_unit         TEXT NOT NULL DEFAULT '',
+    factor          REAL NOT NULL DEFAULT 1,
+    raw_value       TEXT NOT NULL DEFAULT '',
+    converted_value TEXT NOT NULL DEFAULT '',
+    expected_value  TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT '已生效',
+    trace_id        TEXT NOT NULL DEFAULT '',
+    etl_batch_id    TEXT NOT NULL DEFAULT '',
+    solver_run_id   TEXT NOT NULL DEFAULT '',
+    applied_at      TEXT NOT NULL DEFAULT '',
+    replay_count    INTEGER NOT NULL DEFAULT 0,
+    note            TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS gov_change_requests (
+    cr_no            TEXT PRIMARY KEY,
+    created_at       TEXT NOT NULL DEFAULT '',
+    scenario         TEXT NOT NULL DEFAULT '',
+    scope            TEXT NOT NULL DEFAULT '',
+    kpi_preview_json TEXT NOT NULL DEFAULT '{}',
+    status           TEXT NOT NULL DEFAULT '待审批',
+    actor            TEXT NOT NULL DEFAULT '',
+    note             TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_gov_recon_date ON gov_recon_daily(recon_date);
+CREATE INDEX IF NOT EXISTS idx_gov_quarantine_status ON gov_quarantine(status, detected_at);
+CREATE INDEX IF NOT EXISTS idx_gov_cr_created ON gov_change_requests(created_at);

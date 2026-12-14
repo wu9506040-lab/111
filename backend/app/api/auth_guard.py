@@ -9,12 +9,12 @@ from fastapi import Header, HTTPException
 from backend.app.db import security
 from backend.app.db.connection import append_audit, db_session
 
-# 4 大岗位页面访问范围与能力说明
+# 4 大岗位页面访问范围与能力说明（/governance 为双层治理中心，替代原 /config、/ops 两个入口）
 ROLE_ALLOWED_ROUTES: dict[str, list[str]] = {
-    "管理层": ["/", "/ops", "/demand", "/sop", "/aps", "/execution", "/config"],
-    "需求计划员": ["/", "/ops", "/demand", "/sop", "/config"],
-    "排程主管": ["/", "/ops", "/sop", "/aps", "/execution"],
-    "数据管理员": ["/", "/ops", "/config", "/demand"],
+    "管理层": ["/", "/ops", "/demand", "/sop", "/aps", "/execution", "/config", "/governance"],
+    "需求计划员": ["/", "/ops", "/demand", "/sop", "/config", "/governance"],
+    "排程主管": ["/", "/ops", "/sop", "/aps", "/execution", "/governance"],
+    "数据管理员": ["/", "/ops", "/config", "/demand", "/governance"],
 }
 
 # 统一业务域写操作角色矩阵（杜绝裸奔接口与散落硬编码角色名）

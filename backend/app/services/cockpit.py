@@ -184,7 +184,12 @@ def _compute_cockpit_overview(
         })
 
     # 5) 6 大核心 KPI
-    wape = demand_ov["kpis"]["baseline_wape"] if mode == "base" else demand_ov["kpis"]["adjusted_wape"]
+    kpi_raw = demand_ov.get("kpis") or {}
+    wape_value = kpi_raw.get("baseline_wape") if mode == "base" else kpi_raw.get("adjusted_wape")
+    # 含事件 WAPE 在「尚无已到期实绩可核验」时为空，经营总览回退到基线 WAPE，避免整页 500。
+    if wape_value is None:
+        wape_value = kpi_raw.get("baseline_wape")
+    wape = float(wape_value) if wape_value is not None else None
     fg_list = mat_ov["finished_goods"]
     valid_cov = [x["coverage_days"] for x in fg_list if x["avg_wk_demand"] > 0]
     avg_cov_days = round(sum(valid_cov) / len(valid_cov), 1) if valid_cov else 0.0
@@ -206,9 +211,9 @@ def _compute_cockpit_overview(
         # 12 周主口径：与排产页/模拟经营条完全一致，顶部卡 1 只用这一个数
         "forecast_12w_total": forecast_12w_total,
         "forecast_12w_weeks": len(base_by_wk),
-        "backtest_accuracy_pct": round(100.0 - wape, 1),
-        "backtest_wape_pct": wape,
-        "fva_pt": demand_ov["kpis"]["fva"],
+        "backtest_accuracy_pct": round(100.0 - wape, 1) if wape is not None else 0.0,
+        "backtest_wape_pct": wape if wape is not None else 0.0,
+        "fva_pt": float(kpi_raw["fva"]) if kpi_raw.get("fva") is not None else 0.0,
         "plan_achieve_pct": exec_ov["kpis"]["plan_achieve_pct"],
         "aps_otd_pct": active_aps["otd_pct"],
         "aps_load_pct": active_aps["load_pct"],

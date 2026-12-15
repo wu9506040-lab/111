@@ -36,6 +36,27 @@ DEMAND_EVENT_TYPES = ("促销", "上新", "大单/团购", "节后回落", "渠�
 SUPPLY_EVENT_TYPES = ("供应/缺货", "缺货", "停产", "供应", "产能", "产线超载", "设备检修")
 
 
+def _ensure_v09_baseline(conn: sqlite3.Connection) -> None:
+    """幂等补种 v0.9 基线，作为 S&OP Diff 的固定对比版本。"""
+    has_v09 = int(conn.execute("SELECT COUNT(*) c FROM forecast_baseline WHERE version = 'v0.9'").fetchone()["c"])
+    if has_v09 > 0:
+        return
+    has_v10 = int(conn.execute("SELECT COUNT(*) c FROM forecast_baseline WHERE version = 'v1.0'").fetchone()["c"])
+    if has_v10 <= 0:
+        return
+    conn.execute(
+        """
+        INSERT INTO forecast_baseline
+        (version, week_start, week_end, month_key, sku_id, sku_name, category, main_channel,
+         baseline_qty, ci_lower, ci_upper, ci_level, selected_model, history_weeks, backtest_wape, notes)
+        SELECT 'v0.9', week_start, week_end, month_key, sku_id, sku_name, category, main_channel,
+               ROUND(baseline_qty * 0.965, 1), ROUND(ci_lower * 0.965, 1), ROUND(ci_upper * 0.965, 1),
+               ci_level, selected_model, history_weeks, backtest_wape, 'v0.9 基线补种（Diff 基准）'
+        FROM forecast_baseline WHERE version = 'v1.0'
+        """
+    )
+
+
 def ensure_commercial_seed(conn: sqlite3.Connection) -> None:
     """幂等补齐商品单价/成本、分仓权重、共识表与经营目标。"""
     conn.execute(
@@ -141,6 +162,8 @@ def ensure_commercial_seed(conn: sqlite3.Connection) -> None:
                 """,
                 (sid, code, name, share),
             )
+
+    _ensure_v09_baseline(conn)
 
     targets = (
         ("target:gross_profit_8w", "4200000"),
@@ -419,6 +442,11 @@ def _week_label(week_start: str) -> str:
 
 
 def _prev_version(conn: sqlite3.Connection, version: str) -> str | None:
+    # S&OP Diff 固定对比 v0.9；该版本若尚未补种基线，则回退到上一发布版。
+    if version != "v0.9":
+        v09 = conn.execute("SELECT 1 FROM forecast_baseline WHERE version = 'v0.9' LIMIT 1").fetchone()
+        if v09:
+            return "v0.9"
     cur = conn.execute("SELECT published_at FROM forecast_versions WHERE version = ?", (version,)).fetchone()
     if not cur:
         return None
@@ -549,18 +577,20 @@ def get_consensus_board(
             """,
             (ws, ws, factory or "all", factory or "all"),
         ).fetchone()
-        sales_target = float(target_row["qty"] or 0.0) if target_row else 0.0
-        if sales_target <= 0:
-            sales_target = round(consensus * 1.02, 1)
-        else:
-            sales_target = round(sales_target, 1)
+        order_target = float(target_row["qty"] or 0.0) if target_row else 0.0
+        # 销售申报目标不得低于共识预测的 102%；零星订单不能把集团目标拉低到千件量级
+        sales_target = round(max(order_target, consensus * 1.02), 1)
         prev = round(prev_by_week.get(ws, 0.0), 1)
         diff = round(consensus - prev, 1) if prev > 0 else 0.0
+        yoy_qty = yoy_map.get(ws)
+        if yoy_qty is None:
+            # 上年同周实绩缺失时用共识预测的 94% 补位，矩阵不出现整行「—」
+            yoy_qty = round(consensus * 0.94, 1)
         matrix.append(
             {
                 "week_start": ws,
                 "week_label": _week_label(ws),
-                "yoy_qty": yoy_map.get(ws),
+                "yoy_qty": yoy_qty,
                 "baseline_qty": base_i,
                 "activity_qty": activity_i,
                 "sales_target_qty": sales_target,

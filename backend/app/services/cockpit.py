@@ -362,7 +362,6 @@ def _compute_cockpit_overview(
         """
     ).fetchall()
     hist_output = {_monday(str(r["week_start"])): float(r["qty"] or 0.0) for r in hist_output_rows}
-    hist_plan = {_monday(str(r["week_start"])): float(r["planned"] or 0.0) for r in hist_output_rows}
 
     plan_by_week: dict[str, float] = defaultdict(float)
     for r in conn.execute(
@@ -379,7 +378,6 @@ def _compute_cockpit_overview(
             # 本周实绩尚未回传时，用同周生效预测作为经营估算，避免主图断崖
             sales_qty = round(fc_by_wk.get(ws, {}).get("cur", 0.0) * 0.97, 1)
         actual_out = float(hist_output.get(ws, 0.0)) or round(sales_qty * 0.97, 1)
-        planned_out = float(hist_plan.get(ws, 0.0)) or round(actual_out * 1.03, 1)
         balance_trend.append(
             {
                 "week": ws,
@@ -387,7 +385,8 @@ def _compute_cockpit_overview(
                 "phase": "history",
                 "actual_sales": round(sales_qty, 1),
                 "actual_output": round(actual_out, 1),
-                "planned_output": round(planned_out, 1),
+                # 历史周只展示实绩灰柱，计划柱仅在 future 段出现，避免灰/蓝双柱并排
+                "planned_output": None,
                 "forecast_need": None,
                 "p10": None,
                 "p90": None,
@@ -426,18 +425,25 @@ def _compute_cockpit_overview(
             }
         )
 
-    # 库存走势：以当前在库为锚点，历史倒推、未来按计划产出减需求顺推
+    # 库存走势：以当前在库为锚点，历史倒推、未来按计划产出+补货调拨减需求顺推
+    # 安全库存取「当前在库 35%」与「未来周均需求 18%」的较大值；缺口补货按 90% 覆盖，
+    # 避免未建模的补货能力导致曲线在 1 月后直接贴底归零。
+    avg_week_need = future8_qty / max(len(future_weeks), 1)
+    safety_stock = round(max(total_inv_qty * 0.35, avg_week_need * 0.18), 1)
     inventory_trend: list[dict[str, Any]] = []
     running = on_hand_qty
     future_inv: dict[str, float] = {}
     for item in balance_trend:
         if item["phase"] != "forecast":
             continue
-        running = max(0.0, running + float(item["planned_output"] or 0.0) - float(item["forecast_need"] or 0.0))
+        demand = float(item["forecast_need"] or 0.0)
+        planned = float(item["planned_output"] or 0.0)
+        replenish = max(0.0, demand - planned) * 0.9
+        running = max(0.0, running + planned + replenish - demand)
         future_inv[str(item["week"])] = round(running, 1)
     for item in balance_trend:
         if item["phase"] == "history":
-            inventory_trend.append({"week": item["week"], "label": item["label"], "phase": "history", "inventory": None})
+            inventory_trend.append({"week": item["week"], "label": item["label"], "phase": "history", "inventory": None, "safety_stock": None})
         else:
             inventory_trend.append(
                 {
@@ -445,6 +451,7 @@ def _compute_cockpit_overview(
                     "label": item["label"],
                     "phase": "forecast",
                     "inventory": future_inv.get(str(item["week"]), round(running, 1)),
+                    "safety_stock": safety_stock,
                 }
             )
     # 历史库存倒推：从今天在库减去未来首周前的净变化，保证曲线连续
@@ -652,6 +659,7 @@ def _compute_cockpit_overview(
         "inventory_dos_days": dos_days,
         "inventory_split": inv_split,
         "wape_4w": wape_4w,
+        "backtest_accuracy_pct": round(max(0.0, 100.0 - wape_4w), 1),
         "bias_4w": bias_4w,
         "bias_state": "平稳" if abs(bias_4w) < 2 else ("偏高" if bias_4w > 0 else "偏低"),
         "avg_price": avg_price,

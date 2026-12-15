@@ -303,6 +303,17 @@ export default function DemandPage() {
     return true;
   };
 
+  const ledgerRows = overview ? overview.skus.filter((s) => nodeFilter(s)) : [];
+  const ledgerBase = ledgerRows.reduce((acc, s) => acc + s.baseline_12w, 0);
+  const ledgerFactor = ledgerRows.reduce((acc, s) => acc + s.factor_12w, 0);
+  const ledgerEvent = ledgerRows.reduce((acc, s) => acc + s.event_12w, 0);
+  const ledgerTotal = ledgerRows.reduce((acc, s) => acc + s.current_12w, 0);
+  const ledgerTop = [...ledgerRows].sort((a, b) => b.current_12w - a.current_12w).slice(0, 3);
+  const ledgerAnomalies = [...ledgerRows]
+    .filter((s) => s.status !== '停产' && (s.risk_level === '高' || s.pending_events > 0 || (s.wape_with_events ?? s.wape_baseline ?? 0) > 15))
+    .sort((a, b) => (b.pending_events * 100 + (b.wape_with_events ?? b.wape_baseline ?? 0)) - (a.pending_events * 100 + (a.wape_with_events ?? a.wape_baseline ?? 0)))
+    .slice(0, 3);
+
   const displayUnit = metric === 'amount' ? '万元' : scopedUnit;
 
   const chartData = useMemo<ChartPoint[]>(() => {
@@ -367,10 +378,16 @@ export default function DemandPage() {
         activityCount: block ? block.activities.filter((x) => x.included).length : 0,
       });
     });
+    const rawHistory = points.filter((p) => p.phase === 'history');
+    const lastHistoryPoint = rawHistory[rawHistory.length - 1];
+    if (lastHistoryPoint && lastHistoryPoint.actual != null) {
+      lastHistoryPoint.baseline = lastHistoryPoint.actual;
+      lastHistoryPoint.consensus = lastHistoryPoint.actual;
+    }
     if (granularity === 'week') return points;
     const groups = new Map<string, ChartPoint[]>();
     points.forEach((p) => groups.set(monthKey(p.key), [...(groups.get(monthKey(p.key)) || []), p]));
-    return Array.from(groups.entries()).map(([mk, rows]) => {
+    const monthly = Array.from(groups.entries()).map<ChartPoint>(([mk, rows]) => {
       const sum = (pick: (p: ChartPoint) => number | null) => rows.reduce((acc, p) => acc + Number(pick(p) || 0), 0);
       const history = rows.every((p) => p.phase === 'history');
       return {
@@ -387,6 +404,12 @@ export default function DemandPage() {
         activityCount: rows.reduce((acc, p) => acc + p.activityCount, 0),
       };
     });
+    const lastHistGroup = [...monthly].reverse().find((p) => p.phase === 'history');
+    if (lastHistGroup && lastHistGroup.actual != null) {
+      lastHistGroup.baseline = lastHistGroup.actual;
+      lastHistGroup.consensus = lastHistGroup.actual;
+    }
+    return monthly;
   }, [scope, board, selectedNodeId, selectedNode, granularity, metric, nodeRatio]);
 
   const historyPoints = chartData.filter((p) => p.phase === 'history');
@@ -558,6 +581,13 @@ export default function DemandPage() {
     setSelectedNodeId(node.id);
     const sid = skuOfNode(node.id);
     if (sid) setSelectedSku(sid);
+  }
+
+  function openLedgerSku(skuId: string) {
+    if (!scope) return;
+    const node = Object.values(scope.nodes).find((n) => n.level === 'spu' && skuOfNode(n.id) === skuId);
+    if (node) selectNode(node);
+    setLedgerOpen(true);
   }
 
   function renderNode(node: ScopeNode, depth: number): ReactElement | null {
@@ -762,8 +792,8 @@ export default function DemandPage() {
                     );
                   }}
                 />
-                {forecastPoints[0] && (
-                  <ReferenceLine x={forecastPoints[0].label} stroke="#f97316" strokeDasharray="4 4" label={{ value: '今日（预测起点）', position: 'top', fill: '#c2410c', fontSize: 10, fontWeight: 700 }} />
+                {lastHistory && (
+                  <ReferenceLine x={lastHistory.label} stroke="#f97316" strokeDasharray="4 4" label={{ value: '今日（预测起点）', position: 'top', fill: '#c2410c', fontSize: 10, fontWeight: 700 }} />
                 )}
               </ComposedChart>
             </ResponsiveContainer>
@@ -838,10 +868,10 @@ export default function DemandPage() {
                 ))}
               </tr>
               <tr>
-                <td className="v3-matrix-label">较上周发布版变动（Diff）</td>
+                <td className="v3-matrix-label">较上周发布版变动（Diff vs {board.previous_version || 'v0.9'}）</td>
                 {board.matrix.map((row) => (
                   <td key={row.week_start} className={row.diff_qty > 0 ? 'is-up' : row.diff_qty < 0 ? 'is-down' : ''}>
-                    {row.diff_qty === 0 ? '—' : fmtSignedQty(row.diff_qty)}
+                    {fmtSignedQty(row.diff_qty)}
                   </td>
                 ))}
               </tr>
@@ -942,7 +972,7 @@ export default function DemandPage() {
         </div>
       </SlideDrawer>
 
-      <SlideDrawer open={ledgerOpen} onClose={() => setLedgerOpen(false)} title={scopedRow ? `${scopedRow.sku_name} · 为什么是这个数` : '为什么是这个数'} subtitle={scopedRow ? `${scopedRow.sku_id} · ${scopedRow.category} · 未来 12 周` : '请先在左侧选择具体 SPU / 分仓 SKU'} width={500}>
+      <SlideDrawer open={ledgerOpen} onClose={() => setLedgerOpen(false)} title={scopedRow ? `${scopedRow.sku_name} · 为什么是这个数` : `${scopedLabel} · 为什么是这个数`} subtitle={scopedRow ? `${scopedRow.sku_id} · ${scopedRow.category} · 未来 12 周` : `${ledgerRows.length} 个 SKU 聚合 · 未来 12 周 · Middle-Out 汇总`} width={500}>
         {scopedRow ? (
           <div className="v3-ledger">
             <div className="v3-ledger-head">
@@ -959,7 +989,48 @@ export default function DemandPage() {
             </div>
             <div className="v3-ledger-note">历史区间与标题分栏展示：数据版本 {overview.version} · 影响周 {board.weeks[0] ? `${weekLabel(board.weeks[0])} 起` : '—'}；工厂停机、设备检修与原料缺料属于供应侧问题，不会写入需求预测。</div>
           </div>
-        ) : <div className="empty-state">请选择具体 SPU 查看白盒账单</div>}
+        ) : (
+          <div className="v3-ledger">
+            <div className="v3-ledger-head">
+              <div><span>历史统计基线</span><strong>{fmtNum(ledgerBase, 0)}</strong></div>
+              <div><span>季节与因子贡献</span><strong>{fmtSignedQty(ledgerFactor)}</strong></div>
+              <div><span>已采纳商业活动</span><strong>{fmtSignedQty(ledgerEvent)}</strong></div>
+              <div className="is-total"><span>聚合最终预测</span><strong>{fmtNum(ledgerTotal, 0)}</strong></div>
+            </div>
+            <div className="v3-ledger-formula">基线 + 因子 + 活动 = {fmtNum(ledgerBase + ledgerFactor + ledgerEvent, 0)}</div>
+            <div className="v3-ledger-meta">
+              <span>审阅范围 <strong>{scopedLabel}</strong></span>
+              <span>SKU <strong>{ledgerRows.length}</strong></span>
+              <span>WAPE <strong>{scopeWape}%</strong></span>
+              <span>FVA <strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong></span>
+            </div>
+            <div className="v3-ledger-section">
+              <h4>Top 3 贡献 SKU</h4>
+              <div className="v3-ledger-list">
+                {ledgerTop.map((s) => (
+                  <button type="button" className="v3-ledger-row" key={`top-${s.sku_id}`} onClick={() => openLedgerSku(s.sku_id)}>
+                    <span className="v3-ledger-sku"><strong>{s.sku_name}</strong><small>{s.sku_id} · {s.category}</small></span>
+                    <span className="v3-ledger-value">{fmtNum(s.current_12w, 0)}<em>{s.demand_class}</em></span>
+                    <i>查看 →</i>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="v3-ledger-section">
+              <h4>Top 3 异常 SKU</h4>
+              <div className="v3-ledger-list">
+                {ledgerAnomalies.length ? ledgerAnomalies.map((s) => (
+                  <button type="button" className="v3-ledger-row is-warn" key={`risk-${s.sku_id}`} onClick={() => openLedgerSku(s.sku_id)}>
+                    <span className="v3-ledger-sku"><strong>{s.sku_name}</strong><small>{s.risk_reason}</small></span>
+                    <span className="v3-ledger-value">{s.wape_with_events ?? s.wape_baseline ?? 0}%<em>WAPE</em></span>
+                    <i>查看 →</i>
+                  </button>
+                )) : <div className="empty-state">当前范围无高偏差异常 SKU</div>}
+              </div>
+            </div>
+            <div className="v3-ledger-note">聚合口径：先由 SPU 共识预测汇总到{selectedNode?.level === 'category' ? '品类' : '集团'}，贡献排名按未来 12 周预测总量；异常按待审活动数与 WAPE 降序。点击任意 SKU 可下钻查看白盒账单。</div>
+          </div>
+        )}
       </SlideDrawer>
     </div>
   );

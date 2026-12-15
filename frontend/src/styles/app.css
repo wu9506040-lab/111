@@ -3282,6 +3282,14 @@ body {
 .v3-inv-split .is-onhand { background: #0f766e; }
 .v3-inv-split .is-transit { background: #38bdf8; }
 .v3-inv-split .is-slow { background: #f97316; }
+.v3-inv-stack { margin-top: 8px; }
+.v3-inv-stack .v3-inv-split { margin-top: 0; }
+.v3-inv-split-legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; font-size: 9.5px; color: var(--muted); line-height: 1.25; }
+.v3-inv-split-legend span { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.v3-inv-split-legend i { width: 7px; height: 7px; border-radius: 2px; display: inline-block; }
+.v3-inv-split-legend i.is-onhand { background: #0f766e; }
+.v3-inv-split-legend i.is-transit { background: #38bdf8; }
+.v3-inv-split-legend i.is-slow { background: #f97316; }
 .v3-bias-tag { display: inline-block; margin-top: 8px; font-size: 10.5px; padding: 1px 7px; border-radius: 999px; }
 .v3-bias-tag.is-ok { color: #047857; background: #ecfdf5; border: 1px solid #a7f3d0; }
 .v3-bias-tag.is-warn { color: #b45309; background: #fffbeb; border: 1px solid #fde68a; }
@@ -3292,6 +3300,9 @@ body {
 .v3-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .v3-legend i { width: 16px; height: 0; border-top: 2px solid; display: inline-block; }
 .v3-legend i.is-bar { border: 0; height: 8px; background: #94a3b8; }
+.v3-legend i.is-plan { border: 0; height: 8px; background: #7c9cbf; }
+.v3-legend i.is-inventory { border-color: #2563eb; }
+.v3-legend i.is-safety { border-color: #f59e0b; border-top-style: dashed; }
 .v3-legend i.is-sales { border-color: #0f172a; }
 .v3-legend i.is-demand { border-color: #4f46e5; border-top-style: dashed; }
 .v3-legend i.is-band { border: 0; height: 8px; background: #c7d2fe; }
@@ -3419,6 +3430,20 @@ body {
 .v3-legend i.is-consensus { background: #6d28d9; height: 3px; }
 .v3-legend i.is-band { background: #c4b5fd; height: 8px; opacity: 0.7; }
 .v3-legend i.is-dot { width: 7px; height: 7px; border-radius: 50%; background: #f59e0b; }
+.v3-demand .v3-legend i.is-sales,
+.v3-demand .v3-legend i.is-restored,
+.v3-demand .v3-legend i.is-baseline,
+.v3-demand .v3-legend i.is-consensus {
+  width: 16px;
+  height: 0;
+  border-radius: 0;
+  background: none;
+}
+.v3-demand .v3-legend i.is-sales { border-top: 2px solid #1e293b; }
+.v3-demand .v3-legend i.is-restored { border-top: 2px dashed #94a3b8; }
+.v3-demand .v3-legend i.is-baseline { border-top: 2px dashed #2563eb; }
+.v3-demand .v3-legend i.is-consensus { border-top: 3px solid #6d28d9; }
+.v3-demand .v3-legend i.is-band { background: #c4b5fd; opacity: 0.7; }
 .v3-demand-chart { width: 100%; height: 330px; }
 .v3-activity-dot { cursor: pointer; }
 .v3-demand-chart-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 10.5px; color: var(--muted); padding: 7px 2px 0; }
@@ -3495,6 +3520,18 @@ body {
 .v3-ledger-meta { display: flex; gap: 8px; flex-wrap: wrap; font-size: 10px; color: var(--muted); }
 .v3-ledger-meta strong { color: var(--ink-2); }
 .v3-ledger-note { font-size: 9.5px; color: var(--faint); line-height: 1.6; border-top: 1px solid var(--line-soft); padding-top: 7px; }
+.v3-ledger-section { display: flex; flex-direction: column; gap: 5px; }
+.v3-ledger-section h4 { margin: 2px 0 0; font-size: 10.5px; color: var(--ink-2); }
+.v3-ledger-list { display: flex; flex-direction: column; gap: 4px; }
+.v3-ledger-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; width: 100%; border: 1px solid var(--line-soft); background: #fff; border-radius: 7px; padding: 6px 7px; text-align: left; cursor: pointer; }
+.v3-ledger-row:hover { border-color: #c4b5fd; background: #faf8ff; }
+.v3-ledger-row.is-warn:hover { border-color: #fbbf24; background: #fffdf5; }
+.v3-ledger-sku { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.v3-ledger-sku strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--ink); }
+.v3-ledger-sku small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; color: var(--faint); }
+.v3-ledger-value { display: flex; flex-direction: column; align-items: flex-end; font-size: 11px; font-weight: 700; color: var(--ink); }
+.v3-ledger-value em { font-style: normal; font-size: 8.5px; font-weight: 500; color: var(--faint); }
+.v3-ledger-row i { font-style: normal; font-size: 9.5px; color: #6d28d9; white-space: nowrap; }
 @media (max-width: 1280px) {
   .v3-scope-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .v3-demand-grid { grid-template-columns: 260px minmax(0, 1fr); }

@@ -1323,6 +1323,9 @@ def get_demand_overview(
         risk_level = "高" if (agg["over"] > 0 or (fva is not None and float(fva) < 0) or pending_ev_by_sku.get(sid, 0) >= 2 or str(s["main_line"]) in bottleneck_lines) else ("中" if risk_reasons else "低")
         display_total = round(agg["base"], 1) if mode == "base" else round(agg["cur"], 1)
 
+        selected_model = str(sel.get("selected_model") or "").strip()
+        if selected_model in ("", "—", "-", "None"):
+            selected_model = "停产置零" if str(s["status"]) == "停产" else "LightGBM"
         sku_list.append(
             {
                 "sku_id": sid,
@@ -1342,7 +1345,7 @@ def get_demand_overview(
                 "event_12w": round(agg["evt"], 1),
                 "current_12w": round(agg["cur"], 1),
                 "display_12w": display_total,
-                "selected_model": str(sel.get("selected_model") or "LightGBM"),
+                "selected_model": selected_model,
                 "wape_baseline": wb,
                 "wape_with_events": we,
                 "fva": fva,

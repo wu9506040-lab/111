@@ -15,7 +15,7 @@ interface BalancePoint {
   phase: 'history' | 'forecast';
   actual_sales: number | null;
   actual_output: number | null;
-  planned_output: number;
+  planned_output: number | null;
   forecast_need: number | null;
   p10: number | null;
   p90: number | null;
@@ -66,6 +66,7 @@ interface CockpitV3 {
     inventory_dos_days: number;
     inventory_split: { normal_pct: number; transit_pct: number; slow_pct: number };
     wape_4w: number;
+    backtest_accuracy_pct: number;
     bias_4w: number;
     bias_state: string;
     avg_price: number;
@@ -74,7 +75,7 @@ interface CockpitV3 {
     future8_weeks: number;
   };
   balance_trend: BalancePoint[];
-  inventory_trend: { week: string; label: string; phase: string; inventory: number | null }[];
+  inventory_trend: { week: string; label: string; phase: string; inventory: number | null; safety_stock: number | null }[];
   events: {
     kind: string;
     week: string;
@@ -188,7 +189,7 @@ export default function CockpitPage() {
       ...p,
       actual_sales: p.actual_sales == null ? null : p.actual_sales * catShare,
       actual_output: p.actual_output == null ? null : p.actual_output * catShare,
-      planned_output: p.planned_output * catShare,
+      planned_output: p.planned_output == null ? null : p.planned_output * catShare,
       forecast_need: p.forecast_need == null ? null : p.forecast_need * catShare,
       p10: p.p10 == null ? null : p.p10 * catShare,
       p90: p.p90 == null ? null : p.p90 * catShare,
@@ -197,25 +198,28 @@ export default function CockpitPage() {
       gap: p.gap == null ? null : p.gap * catShare,
     }));
     if (granularity === 'week') {
-      return scaled.map((p) => ({
+      const result = scaled.map<ChartPoint>((p) => ({
         ...p,
         axis: p.label,
         band: p.p10 != null && p.p90 != null ? [Number((p.p10 * factor).toFixed(1)), Number((p.p90 * factor).toFixed(1))] : null,
         actual_sales: p.actual_sales == null ? null : Number((p.actual_sales * factor).toFixed(1)),
         actual_output: p.actual_output == null ? null : Number((p.actual_output * factor).toFixed(1)),
-        planned_output: Number((p.planned_output * factor).toFixed(1)),
+        planned_output: p.planned_output == null ? null : Number((p.planned_output * factor).toFixed(1)),
         forecast_need: p.forecast_need == null ? null : Number((p.forecast_need * factor).toFixed(1)),
         effective_capacity: p.effective_capacity == null ? null : Number((p.effective_capacity * factor).toFixed(1)),
         design_capacity: p.design_capacity == null ? null : Number((p.design_capacity * factor).toFixed(1)),
         gap: p.gap == null ? null : Number((p.gap * factor).toFixed(1)),
       }));
+      const lastHist = [...result].reverse().find((p) => p.phase === 'history');
+      if (lastHist && lastHist.actual_sales != null) lastHist.forecast_need = lastHist.actual_sales;
+      return result;
     }
     const groups = new Map<string, BalancePoint[]>();
     scaled.forEach((p) => {
       const key = p.week.slice(0, 7);
       groups.set(key, [...(groups.get(key) || []), p]);
     });
-    return Array.from(groups.entries()).map(([key, rows]) => {
+    const monthly = Array.from(groups.entries()).map<ChartPoint>(([key, rows]) => {
       const sum = (pick: (p: BalancePoint) => number | null) =>
         rows.reduce((acc, p) => acc + Number(pick(p) || 0), 0) * factor;
       const avg = (pick: (p: BalancePoint) => number | null) => {
@@ -225,6 +229,7 @@ export default function CockpitPage() {
       const history = rows.every((p) => p.phase === 'history');
       const p10 = sum((p) => p.p10);
       const p90 = sum((p) => p.p90);
+      const bandValue: [number, number] | null = history ? null : [Number(p10.toFixed(1)), Number(p90.toFixed(1))];
       return {
         ...rows[0],
         week: `${key}-01`,
@@ -233,16 +238,19 @@ export default function CockpitPage() {
         phase: history ? 'history' : 'forecast',
         actual_sales: history ? Number(sum((p) => p.actual_sales).toFixed(1)) : null,
         actual_output: history ? Number(sum((p) => p.actual_output).toFixed(1)) : null,
-        planned_output: Number(sum((p) => p.planned_output).toFixed(1)),
+        planned_output: history ? null : Number(sum((p) => p.planned_output).toFixed(1)),
         forecast_need: history ? null : Number(sum((p) => p.forecast_need).toFixed(1)),
         p10: history ? null : p10,
         p90: history ? null : p90,
         effective_capacity: avg((p) => p.effective_capacity),
         design_capacity: avg((p) => p.design_capacity),
         gap: history ? null : Number((sum((p) => p.forecast_need) - (avg((p) => p.effective_capacity) || 0)).toFixed(1)),
-        band: history ? null : [Number(p10.toFixed(1)), Number(p90.toFixed(1))],
+        band: bandValue,
       };
     });
+    const lastHistGroup = [...monthly].reverse().find((p) => p.phase === 'history');
+    if (lastHistGroup && lastHistGroup.actual_sales != null) lastHistGroup.forecast_need = lastHistGroup.actual_sales;
+    return monthly;
   }, [data, metric, granularity, catShare]);
 
   const inventoryPoints = useMemo(() => {
@@ -252,6 +260,7 @@ export default function CockpitPage() {
       ...p,
       axis: p.label,
       inventory: p.inventory == null ? null : Number((p.inventory * catShare * factor).toFixed(1)),
+      safety_stock: p.safety_stock == null ? null : Number((p.safety_stock * catShare * factor).toFixed(1)),
     }));
   }, [data, metric, catShare]);
 
@@ -295,7 +304,7 @@ export default function CockpitPage() {
     const rows: TooltipRow[] = pt.phase === 'forecast'
       ? [
           { label: '预测需求', value: metricLabel(pt.forecast_need), color: '#4f46e5', bold: true },
-          { label: '计划 MPS 产出', value: metricLabel(pt.planned_output), color: '#0f766e' },
+          { label: '计划 MPS 产出', value: metricLabel(pt.planned_output), color: '#64748b' },
           { label: '有效产能', value: metricLabel(pt.effective_capacity), color: '#dc2626' },
           {
             label: '供需缺口',
@@ -307,7 +316,7 @@ export default function CockpitPage() {
       : [
           { label: '历史销量', value: metricLabel(pt.actual_sales), color: '#1e293b', bold: true },
           { label: '实际产出', value: metricLabel(pt.actual_output), color: '#64748b' },
-          { label: '计划产出', value: metricLabel(pt.planned_output), color: '#0f766e' },
+          { label: '计划产出', value: metricLabel(pt.planned_output), color: '#64748b' },
         ];
     return (
       <div className="v3-chart-tooltip">
@@ -369,10 +378,10 @@ export default function CockpitPage() {
     },
     {
       key: 'wape',
-      label: '预测准确度（近 4 周 WAPE）',
-      value: `${kpis.wape_4w}%`,
-      meta: `Bias ${kpis.bias_4w > 0 ? '+' : ''}${kpis.bias_4w}% · 状态 ${kpis.bias_state}`,
-      extra: '近 4 周滚动朴素基线回测，正 Bias 表示预测偏高',
+      label: '预测准确度（近 4 周）',
+      value: `${kpis.backtest_accuracy_pct}%`,
+      meta: `WAPE ${kpis.wape_4w}% · Bias ${kpis.bias_4w > 0 ? '+' : ''}${kpis.bias_4w}% · ${kpis.bias_state}`,
+      extra: '准确度 = 100 - WAPE；基于近 4 周滚动朴素基线回测，正 Bias 表示预测偏高',
       simulated: false,
     },
   ];
@@ -430,10 +439,17 @@ export default function CockpitPage() {
               </div>
             )}
             {c.key === 'inventory' && (
-              <div className="v3-inv-split">
-                <span className="is-onhand" style={{ width: `${kpis.inventory_split.normal_pct}%` }}>现货 {kpis.inventory_split.normal_pct}%</span>
-                <span className="is-transit" style={{ width: `${kpis.inventory_split.transit_pct}%` }}>在途 {kpis.inventory_split.transit_pct}%</span>
-                <span className="is-slow" style={{ width: `${kpis.inventory_split.slow_pct}%` }}>临期 {kpis.inventory_split.slow_pct}%</span>
+              <div className="v3-inv-stack">
+                <div className="v3-inv-split" aria-label={`库存结构：现货 ${kpis.inventory_split.normal_pct}%，在途 ${kpis.inventory_split.transit_pct}%，临期 ${kpis.inventory_split.slow_pct}%`}>
+                  <span className="is-onhand" style={{ width: `${kpis.inventory_split.normal_pct}%` }} />
+                  <span className="is-transit" style={{ width: `${kpis.inventory_split.transit_pct}%` }} />
+                  <span className="is-slow" style={{ width: `${kpis.inventory_split.slow_pct}%` }} />
+                </div>
+                <div className="v3-inv-split-legend">
+                  <span><i className="is-onhand" />现货 {kpis.inventory_split.normal_pct}%</span>
+                  <span><i className="is-transit" />在途 {kpis.inventory_split.transit_pct}%</span>
+                  <span><i className="is-slow" />临期 {kpis.inventory_split.slow_pct}%</span>
+                </div>
               </div>
             )}
             {c.key === 'wape' && <span className={`v3-bias-tag is-${kpis.bias_state === '平稳' ? 'ok' : 'warn'}`}>{kpis.bias_state}</span>}
@@ -457,12 +473,22 @@ export default function CockpitPage() {
         </div>
 
         <div className="v3-legend">
-          <span><i className="is-bar" />实际/计划产出</span>
-          <span><i className="is-sales" />实际销量</span>
-          <span><i className="is-demand" />未来预测需求</span>
-          <span><i className="is-band" />P10–P90</span>
-          <span><i className="is-cap" />有效产能</span>
-          <span><i className="is-design" />设计最大产能</span>
+          {view === 'balance' ? (
+            <>
+              <span><i className="is-bar" />实际产出</span>
+              <span><i className="is-plan" />计划 MPS 产出</span>
+              <span><i className="is-sales" />实际销量</span>
+              <span><i className="is-demand" />未来预测需求</span>
+              <span><i className="is-band" />P10–P90</span>
+              <span><i className="is-cap" />有效产能</span>
+              <span><i className="is-design" />设计最大产能</span>
+            </>
+          ) : (
+            <>
+              <span><i className="is-inventory" />预计库存</span>
+              <span><i className="is-safety" />安全库存线</span>
+            </>
+          )}
         </div>
 
         <div className="v3-chart-canvas" style={{ height: chartHeight }}>
@@ -484,11 +510,11 @@ export default function CockpitPage() {
                   />
                 )}
                 <XAxis dataKey="axis" tick={{ fontSize: 11, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} tickMargin={8} />
-                <YAxis tick={{ fontSize: 11, fill: '#64748b' }} tickFormatter={(v: number) => fmtNum(v, 0)} tickLine={false} axisLine={false} width={48} />
+                <YAxis tick={{ fontSize: 11, fill: '#64748b' }} tickFormatter={(v: number) => fmtNum(v, 1)} tickLine={false} axisLine={false} width={48} />
                 <Tooltip cursor={{ stroke: '#4f46e5', strokeWidth: 1, strokeDasharray: '3 3' }} content={chartTooltip} />
                 <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="#818cf8" fillOpacity={0.14} stroke="none" />
                 <Bar isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#94a3b8" barSize={18} radius={[3, 3, 0, 0]} />
-                <Bar isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#5eead4" barSize={18} radius={[3, 3, 0, 0]} />
+                <Bar isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#7c9cbf" barSize={18} radius={[3, 3, 0, 0]} />
                 <Line isAnimationActive={false} type="monotone" dataKey="actual_sales" name="实际销量" stroke="#0f172a" strokeWidth={2.6} dot={false} connectNulls={false} />
                 <Line isAnimationActive={false} type="monotone" dataKey="forecast_need" name="未来预测需求" stroke="#4f46e5" strokeWidth={2.4} strokeDasharray="7 5" dot={false} connectNulls={false} />
                 <Line isAnimationActive={false} type="monotone" dataKey="effective_capacity" name="有效产能" stroke="#dc2626" strokeWidth={2} dot={false} connectNulls />
@@ -526,22 +552,26 @@ export default function CockpitPage() {
                 <ReferenceArea x1={firstHistory?.axis} x2={lastHistory?.axis} fill="#FFFFFF" fillOpacity={1} ifOverflow="extendDomain" />
                 <ReferenceArea x1={lastHistory?.axis} x2={points[points.length - 1]?.axis} fill="#EFF6FF" fillOpacity={1} ifOverflow="extendDomain" />
                 <XAxis dataKey="axis" tick={{ fontSize: 11, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} />
-                <YAxis tick={{ fontSize: 11, fill: '#64748b' }} tickFormatter={(v: number) => fmtNum(v, 0)} tickLine={false} axisLine={false} width={48} />
+                <YAxis tick={{ fontSize: 11, fill: '#64748b' }} tickFormatter={(v: number) => fmtNum(v, 1)} tickLine={false} axisLine={false} width={48} />
                 <Tooltip
                   content={({ active, payload }) => {
                     if (!active || !payload?.length) return null;
-                    const row = payload[0]?.payload as { axis?: string; inventory?: number | null } | undefined;
+                    const row = payload[0]?.payload as { axis?: string; inventory?: number | null; safety_stock?: number | null } | undefined;
                     if (!row) return null;
                     return (
                       <ChartTooltipCard
                         theme="light"
                         title={`${row.axis || '—'} · 全网库存`}
-                        rows={[{ label: '在库 + 在途', value: `${fmtNum(row.inventory, 1)} ${unit}`, color: '#2563eb', bold: true }]}
+                        rows={[
+                          { label: '在库 + 在途', value: `${fmtNum(row.inventory, 1)} ${unit}`, color: '#2563eb', bold: true },
+                          { label: '安全库存线', value: `${fmtNum(row.safety_stock, 1)} ${unit}`, color: '#f59e0b' },
+                        ]}
                       />
                     );
                   }}
                 />
-                <Area isAnimationActive={false} type="monotone" dataKey="inventory" name="全网库存" stroke="#2563eb" strokeWidth={2.4} fill="#dbeafe" fillOpacity={0.7} connectNulls />
+                <Area isAnimationActive={false} type="monotone" dataKey="inventory" name="预计库存" stroke="#2563eb" strokeWidth={2.4} fill="#dbeafe" fillOpacity={0.7} connectNulls />
+                <Line isAnimationActive={false} type="monotone" dataKey="safety_stock" name="安全库存线" stroke="#f59e0b" strokeWidth={1.8} strokeDasharray="6 4" dot={false} connectNulls />
               </ComposedChart>
             )}
           </ResponsiveContainer>

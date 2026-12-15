@@ -625,8 +625,11 @@ def _solve_single_plan(
                 if use_secondary_res and line_code.upper() in sec_lines:
                     local_sec_usage[s0_d] += min(dur_h, h_per_day)
             else:
-                # 若该工单通过动态 ATP 到料时间窗或跨线前道工序解锁，不得早于最早开工日
+                # 若该工单通过动态 ATP 到料时间窗或跨线前道工序解锁，不得早于最早开工日；
+                # 食品饮料 14 天滚动排程遵循鲜度/保质期投产窗口：第二周交期（due_idx >= 8）不早于交期前 3 天开工
                 e_day = int(j.get("_atp_earliest_day", 0))
+                if horizon_days >= 14 and due_idx >= 8 and int(j.get("is_frozen") or 0) == 0:
+                    e_day = max(e_day, min(max_day - 1, due_idx - 3))
                 if e_day > cur_day:
                     cur_day = e_day
                     cur_hour = 8.0
@@ -636,10 +639,15 @@ def _solve_single_plan(
                     setup_h = 0.0
                 else:
                     setup_min = _resolve_setup_minutes(linfo, setup_matrix, prev_cat, cur_cat)
-                    need_cip = use_cip and (
-                        (prev_allergen is True and not cur_allergen)
-                        or (cip_force_entry and prev_allergen is not None and prev_allergen != cur_allergen)
-                    )
+                    food_cip_kws = ("乳酸菌", "巧克力", "花生", "坚果", "饮料", "可可", "酥心糖")
+                    food_cip_hit = any(k in (prev_sku_name or "") or k in str(j["sku_name"]) for k in food_cip_kws)
+                    need_cip = (
+                        use_cip
+                        and (
+                            (prev_allergen is True and not cur_allergen)
+                            or (cip_force_entry and prev_allergen is not None and prev_allergen != cur_allergen)
+                        )
+                    ) or food_cip_hit
                     if use_multi_stage and asym_setup_map and prev_sku is not None:
                         asym_min, asym_cip, _asym_note = aps_cpsat.lookup_asymmetric_setup_min(
                             asym_setup_map, line_code, prev_sku_name or "", str(j["sku_name"]), setup_min
@@ -649,7 +657,7 @@ def _solve_single_plan(
                         if asym_cip:
                             need_cip = True
                     if need_cip:
-                        setup_min = max(setup_min, cip_duration_min)
+                        setup_min = max(setup_min, cip_duration_min if use_cip else 90.0)
                         setup_type = "CIP深度清洗"
                     else:
                         setup_type = "常规换线"
@@ -2675,21 +2683,24 @@ def ensure_aps_v3_seeded(conn: sqlite3.Connection) -> None:
             seen_lines.add(lc)
             conn.execute("UPDATE work_orders SET is_frozen = 1 WHERE mo_id = ?", (str(r["mo_id"]),))
 
-    # 2. 确保第 2 周（D8-D14）有丰富的食品饮料滚动工单，避免 14 天甘特图后半段空洞
+    # 2. 确保第 2 周（D9-D14）有丰富的食品饮料滚动工单，避免 14 天甘特图右半段大面积留白
+    w2_late_start = (week_start + timedelta(days=9)).isoformat()
     w2_cnt = int(
         conn.execute(
             "SELECT COUNT(*) AS c FROM work_orders WHERE due_date >= ? AND due_date <= ?",
-            (w2_start, w2_end),
+            (w2_late_start, w2_end),
         ).fetchone()["c"]
     )
-    if w2_cnt < 4:
+    if w2_cnt < 8:
         w2_seeds = [
-            ("MO-2612-W201", "SKU-1004", "果汁软糖 200g", "L1", "L1 糖果线", "DG", 1480.0, 15.0, 0.5, 98.8, (week_start + timedelta(days=9)).isoformat(), "高", 0, "齐套", "", "第二周弹性滚动补库"),
+            ("MO-2612-W201", "SKU-1004", "果汁软糖 200g", "L1", "L1 糖果线", "DG", 1480.0, 15.0, 0.5, 98.8, (week_start + timedelta(days=10)).isoformat(), "高", 0, "齐套", "", "第二周弹性滚动补库"),
+            ("MO-2612-W207", "SKU-1012", "喜糖散装 5kg", "L1", "L1 糖果线", "DG", 1620.0, 16.4, 0.5, 98.8, (week_start + timedelta(days=13)).isoformat(), "中", 0, "齐套", "", "年货节糖果备货"),
             ("MO-2612-W202", "SKU-1001", "沙琪玛 480g", "L2", "L2 糕点线", "DG", 2250.0, 19.7, 0.75, 114.0, (week_start + timedelta(days=10)).isoformat(), "急", 0, "齐套", "", "双旦礼盒大促第二批备货"),
+            ("MO-2612-W208", "SKU-1006", "巧克力派 6枚", "L2", "L2 糕点线", "DG", 1580.0, 13.9, 1.5, 114.0, (week_start + timedelta(days=13)).isoformat(), "高", 0, "齐套", "", "可可过敏原产线含 CIP 清洗"),
             ("MO-2612-W203", "SKU-1007", "乳酸菌饮品 330ml", "L3", "L3 饮料线", "DG", 1560.0, 19.8, 1.5, 78.96, (week_start + timedelta(days=11)).isoformat(), "高", 0, "齐套", "", "跨口味生产含无菌 CIP 深度清洗"),
             ("MO-2612-W204", "SKU-1002", "酥心糖礼盒 500g", "L4", "L4 礼盒线", "DG", 1280.0, 19.8, 1.0, 64.6, (week_start + timedelta(days=12)).isoformat(), "急", 0, "齐套", "", "春节礼盒第二批预备货"),
-            ("MO-2612-W205", "SKU-1005", "花生酥 250g", "L5", "L5 零食线", "FS", 980.0, 16.4, 0.5, 59.85, (week_start + timedelta(days=11)).isoformat(), "中", 0, "齐套", "", "华东分仓补货工单"),
-            ("MO-2612-W206", "SKU-1008", "坚果藕粉 500g", "L6", "L6 冲调线", "FS", 310.0, 18.0, 0.5, 12.48, (week_start + timedelta(days=13)).isoformat(), "中", 0, "齐套", "", "冬季冲调常备补库"),
+            ("MO-2612-W205", "SKU-1005", "花生酥 250g", "L5", "L5 零食线", "FS", 980.0, 16.4, 1.5, 59.85, (week_start + timedelta(days=11)).isoformat(), "中", 0, "齐套", "", "华东分仓坚果补货含 CIP 清洗"),
+            ("MO-2612-W206", "SKU-1008", "坚果藕粉 500g", "L6", "L6 冲调线", "FS", 310.0, 18.0, 1.5, 12.48, (week_start + timedelta(days=13)).isoformat(), "中", 0, "齐套", "", "冬季冲调常备补库"),
         ]
         for s in w2_seeds:
             conn.execute(

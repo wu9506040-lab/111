@@ -578,17 +578,20 @@ export default function ApsPage() {
                     );
                   })}
 
-                  {/* 换线 / CIP 清洗损耗块 */}
+                  {/* 换线 / CIP 清洗损耗块（置顶可见，不被相邻工单遮挡） */}
                   {lineCips.map((cb, cIdx) => {
-                    const leftPct = Math.max(0, Math.min(98, (cb.start_hour / totalAxisH) * 100));
-                    const widthPct = Math.max(1.2, Math.min(4.5, (cb.hours / totalAxisH) * 100));
+                    const leftPct = Math.max(0, Math.min(97.5, (cb.start_hour / totalAxisH) * 100));
+                    const widthPct = Math.max(1.8, Math.min(5.0, (cb.hours / totalAxisH) * 100));
+                    const isCip = cb.type === 'cip';
                     return (
                       <div
                         key={`c-${cIdx}`}
-                        className={`v3-gantt-cip ${cb.type === 'cip' ? 'is-cip' : ''}`}
+                        className={`v3-gantt-cip ${isCip ? 'is-cip' : ''}`}
                         style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
                         title={`${cb.label}（${cb.hours}h）· ${cb.rule || ''} · 前置工单 ${cb.mo_id || ''}`}
-                      />
+                      >
+                        {isCip ? 'CIP' : '换'}
+                      </div>
                     );
                   })}
 
@@ -633,11 +636,17 @@ export default function ApsPage() {
             </div>
           </div>
           <div className="tbl-wrap">
-            <table className="tbl">
+            <table className="tbl v3-compact-tbl">
+              <colgroup>
+                <col style={{ width: '37%' }} />
+                <col style={{ width: '13%' }} />
+                <col style={{ width: '15%' }} />
+                <col style={{ width: '15%' }} />
+                <col style={{ width: '20%' }} />
+              </colgroup>
               <thead>
                 <tr>
-                  <th>工单号 / 商品</th>
-                  <th>产线</th>
+                  <th>工单号 / 商品 / 产线</th>
                   <th className="num">计划量</th>
                   <th>交期</th>
                   <th>状态</th>
@@ -651,11 +660,12 @@ export default function ApsPage() {
                     <tr key={j.mo_id}>
                       <td>
                         <strong>{j.sku_name}</strong>
-                        <div className="v3-cell-sub tnum">{j.mo_id} · {j.shortage_detail || j.reason || '需人工评估'}</div>
+                        <div className="v3-cell-sub tnum">
+                          {j.mo_id} · {j.line_name} · {j.shortage_detail || j.reason || '需人工评估'}
+                        </div>
                       </td>
-                      <td>{j.line_name}</td>
                       <td className="num tnum">{fmtNum(j.plan_qty, 0)} 箱</td>
-                      <td className="tnum">{j.due_date}</td>
+                      <td className="tnum">{j.due_date.slice(5)}</td>
                       <td><span className={tonePill(tone)}>{toneLabel(tone)}</span></td>
                       <td>
                         <div className="v3-inline-acts">
@@ -670,7 +680,7 @@ export default function ApsPage() {
                 })}
                 {!abnormalPool.length && (
                   <tr>
-                    <td colSpan={6} className="v3-empty-inline">当前 14 天排程无异常阻塞工单</td>
+                    <td colSpan={5} className="v3-empty-inline">当前 14 天排程无异常阻塞工单</td>
                   </tr>
                 )}
               </tbody>

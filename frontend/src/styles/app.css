@@ -3998,11 +3998,33 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
-.v3-alt-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.v3-alt-info strong { font-size: 11.5px; color: var(--ink); }
-.v3-alt-info small { font-size: 10px; color: var(--faint); }
+.v3-alt-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.v3-alt-info strong {
+  font-size: 11px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.v3-alt-info small { font-size: 9.5px; color: var(--faint); white-space: nowrap; }
+.v3-alt-cell .btn { flex: none; white-space: nowrap; }
+
+.v3-compact-tbl {
+  width: 100%;
+  table-layout: fixed;
+}
+.v3-compact-tbl th, .v3-compact-tbl td {
+  padding: 7px 6px;
+  font-size: 11.5px;
+  word-break: break-word;
+}
+.v3-wrap-cell {
+  white-space: normal;
+  line-height: 1.35;
+  font-size: 10.5px;
+}
 .btn-warn-outline {
   border: 1px solid #f59e0b;
   background: #fffbeb;
@@ -4237,14 +4259,26 @@ body {
 
 .v3-gantt-cip {
   position: absolute;
-  top: 12px;
-  bottom: 12px;
-  border-radius: 3px;
-  background: #a78bfa;
-  border: 1px solid #7c3aed;
-  z-index: 3;
+  top: 11px;
+  bottom: 11px;
+  min-width: 16px;
+  border-radius: 4px;
+  background: #f59e0b;
+  border: 1.5px solid #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
+  color: #fff;
+  font-size: 8.5px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 6;
+  pointer-events: auto;
 }
-.v3-gantt-cip.is-cip { background: #7c3aed; }
+.v3-gantt-cip.is-cip {
+  background: #7c3aed;
+  min-width: 22px;
+}
 
 .v3-gantt-job {
   position: absolute;

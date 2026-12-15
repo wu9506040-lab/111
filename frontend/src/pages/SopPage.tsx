@@ -114,6 +114,7 @@ interface ProductSummary {
   near_expiry: boolean;
   stock_value_wan: number;
   status: string;
+  shortage_wh_hint?: string;
   warehouse_levels: WarehouseLevel[];
 }
 
@@ -389,13 +390,34 @@ export default function SopPage() {
       }));
     }
     const tp = selectedAlert.transfer_plan;
-    const deltaTransfer = (isSingleWarehouse ? 0 : transferQty) - tp.recommended_transfer_qty;
+    const effTransfer = isSingleWarehouse ? 0 : transferQty;
+    const deltaTransfer = effTransfer - tp.recommended_transfer_qty;
     const deltaProduce = produceQty - tp.recommended_produce_qty;
+    const w1ProdShare = effTransfer === 0 ? 0.45 : 0;
+    const w2ProdShare = effTransfer === 0 ? 0.55 : 1;
     return base.map((pt, idx) => ({
       ...pt,
-      with_plan: Math.round(pt.with_plan + deltaTransfer + (idx >= 1 ? deltaProduce : 0)),
+      with_plan: Math.round(
+        pt.with_plan
+        + deltaTransfer
+        + (idx === 0 ? deltaProduce * w1ProdShare : deltaProduce * (w1ProdShare + w2ProdShare)),
+      ),
     }));
   }, [selectedAlert, isSingleWarehouse, transferQty, produceQty, promoDiscountPct]);
+
+  const yAxisDomain = useMemo<[number, number]>(() => {
+    if (!liveProjection.length) return [0, 1000];
+    const safety = liveProjection[0]?.safety_line ?? 0;
+    let minVal = 0;
+    let maxVal = Math.max(safety * 1.25, 200);
+    for (const pt of liveProjection) {
+      minVal = Math.min(minVal, pt.no_action, pt.with_plan);
+      maxVal = Math.max(maxVal, pt.no_action, pt.with_plan, pt.safety_line * 1.2);
+    }
+    const padLow = minVal < 0 ? Math.floor(minVal * 1.12 / 100) * 100 : 0;
+    const padHigh = Math.ceil((maxVal * 1.1) / 100) * 100;
+    return [padLow, Math.max(padHigh, 200)];
+  }, [liveProjection]);
 
   const filteredMaterials = useMemo(() => {
     const list = matData?.materials ?? [];
@@ -776,13 +798,14 @@ export default function SopPage() {
                         <ComposedChart data={liveProjection} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                           <XAxis dataKey="week" tick={{ fontSize: 11, fill: '#64748b' }} />
-                          <YAxis tick={{ fontSize: 11, fill: '#64748b' }} width={46} />
+                          <YAxis tick={{ fontSize: 11, fill: '#64748b' }} width={52} domain={yAxisDomain} />
                           <Tooltip content={<ProjectionTooltip />} />
+                          <ReferenceLine y={0} stroke="#cbd5e1" strokeWidth={1} />
                           <ReferenceLine
                             y={liveProjection[0]?.safety_line ?? 0}
                             stroke="#64748b"
                             strokeDasharray="4 4"
-                            label={{ value: '安全线', position: 'insideTopRight', fontSize: 10, fill: '#475569' }}
+                            label={{ value: `安全线 ${fmtNum(liveProjection[0]?.safety_line ?? 0, 0)}`, position: 'insideTopRight', fontSize: 10, fill: '#475569' }}
                           />
                           <Area
                             type="monotone"
@@ -1036,10 +1059,10 @@ export default function SopPage() {
                       <td>
                         <span className={
                           p.status === '缺货断档' ? 'pill pill-risk'
-                            : p.status === '临期预警' ? 'pill pill-warn'
+                            : p.status === '分仓缺货' || p.status === '临期预警' ? 'pill pill-warn'
                               : p.status === '积压超储' ? 'pill pill-info' : 'pill pill-ok'
                         }>
-                          {p.status}
+                          {p.status === '分仓缺货' && p.shortage_wh_hint ? `分仓缺货 (${p.shortage_wh_hint})` : p.status}
                         </span>
                       </td>
                     </tr>
@@ -1072,15 +1095,24 @@ export default function SopPage() {
           </div>
 
           <div className="tbl-wrap">
-            <table className="tbl">
+            <table className="tbl v3-compact-tbl">
+              <colgroup>
+                <col style={{ width: '18%' }} />
+                <col style={{ width: '12%' }} />
+                <col style={{ width: '9%' }} />
+                <col style={{ width: '9%' }} />
+                <col style={{ width: '11%' }} />
+                <col style={{ width: '12%' }} />
+                <col style={{ width: '9%' }} />
+                <col style={{ width: '20%' }} />
+              </colgroup>
               <thead>
                 <tr>
-                  <th>物料名称 / 编码</th>
-                  <th>供应商</th>
-                  <th className="num">现货 / 安全库存</th>
-                  <th className="num">14天排产需求</th>
+                  <th>物料 / 供应商</th>
+                  <th className="num">现货 / 安全线</th>
+                  <th className="num">14天需求</th>
                   <th className="num">有效缺口</th>
-                  <th>在途 PO 与 ETA</th>
+                  <th>在途 PO / ETA</th>
                   <th>齐套状态</th>
                   <th>受影响工单</th>
                   <th>已审批替代料操作</th>
@@ -1093,9 +1125,8 @@ export default function SopPage() {
                     <tr key={m.material_id}>
                       <td>
                         <strong>{m.material_name}</strong>
-                        <div className="v3-cell-sub tnum">{m.material_id} · {m.material_type}</div>
+                        <div className="v3-cell-sub tnum">{m.material_id} · {m.material_type} · {m.supplier}</div>
                       </td>
-                      <td>{m.supplier}</td>
                       <td className="num tnum">
                         <strong className={m.on_hand < m.safety_stock ? 'is-risk-txt' : ''}>{fmtNum(m.on_hand, 0)}</strong>
                         <span className="v3-cell-sub"> / {fmtNum(m.safety_stock, 0)} {m.unit}</span>
@@ -1127,26 +1158,26 @@ export default function SopPage() {
                           {m.status} ({m.kitting_pct}%)
                         </span>
                       </td>
-                      <td className="tnum">
-                        {m.affected_mo.length ? m.affected_mo.slice(0, 3).join('、') : '—'}
+                      <td className="tnum v3-wrap-cell">
+                        {m.affected_mo.length ? m.affected_mo.slice(0, 3).join(' / ') : '—'}
                       </td>
                       <td>
                         {alt ? (
                           <div className="v3-alt-cell">
                             <div className="v3-alt-info">
-                              <strong>{alt.alt_material_name}</strong>
+                              <strong title={alt.alt_material_name}>{alt.alt_material_name}</strong>
                               <small>
-                                可用 {fmtNum(alt.available_qty, 0)}{alt.unit} · 成本 {alt.cost_delta_pct >= 0 ? '+' : ''}{alt.cost_delta_pct}% · {alt.approved_by}
+                                可用 {fmtNum(alt.available_qty, 0)}{alt.unit} · {alt.cost_delta_pct >= 0 ? '+' : ''}{alt.cost_delta_pct}%
                               </small>
                             </div>
                             <button
-                              className={`btn btn-sm ${alt.is_enabled ? 'btn-warn-outline' : 'btn-primary'}`}
+                              className={`btn btn-xs ${alt.is_enabled ? 'btn-warn-outline' : 'btn-primary'}`}
                               disabled={togglingMid === m.material_id}
                               onClick={() => { void handleToggleAlternate(m); }}
                             >
                               {togglingMid === m.material_id
                                 ? '重算中…'
-                                : alt.is_enabled ? '撤销替代料' : '一键启用替代料'}
+                                : alt.is_enabled ? '撤销替代' : '启用替代料'}
                             </button>
                           </div>
                         ) : (

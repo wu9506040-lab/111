@@ -1661,6 +1661,23 @@ def get_inventory_health_v3(
             alert_kind = "overstock"
             target_wh = worst_over
 
+        short_whs = [
+            x["warehouse_name"].replace("华南", "").replace("华东", "").replace("华北", "").replace("中转仓", "仓").replace("分仓", "仓").replace("总仓", "总仓")
+            for x in w_scoped
+            if x["on_hand"] < x["safety_stock"] or x["dos_days"] < 7.5
+        ]
+        if alert_kind == "shortage":
+            if oh_sum < ss_sum:
+                prod_status = "缺货断档"
+            else:
+                prod_status = "分仓缺货"
+        elif alert_kind == "expiry":
+            prod_status = "临期预警"
+        elif alert_kind == "overstock":
+            prod_status = "积压超储"
+        else:
+            prod_status = "健康适中"
+
         products_out.append(
             {
                 "sku_id": sid,
@@ -1677,7 +1694,8 @@ def get_inventory_health_v3(
                 "total_shelf_life_days": tot_life,
                 "near_expiry": life_ratio < (1.0 / 3.0),
                 "stock_value_wan": round((oh_sum + it_sum) * cost / 10000.0, 2),
-                "status": "缺货断档" if alert_kind == "shortage" else ("临期预警" if alert_kind == "expiry" else ("积压超储" if alert_kind == "overstock" else "健康适中")),
+                "status": prod_status,
+                "shortage_wh_hint": "、".join(short_whs[:2]) if prod_status == "分仓缺货" else "",
                 "warehouse_levels": w_list,
             }
         )
@@ -1716,26 +1734,52 @@ def get_inventory_health_v3(
                 title = f"{target_wh['warehouse_name']} 高库存积压 · 周转 {target_wh['dos_days']} 天"
                 subtitle = f"超储 {int(gap_qty):,} {sinfo['unit']} · 占压资金 ¥{impact_rev_wan:.1f}万，建议暂停补产并调减配货"
 
-            # 8 周未来安全水位走势
+            # 8 周未来安全水位走势（纳入常规周度 MPS 补货供给，确保不干预跌破红线、采纳方案后稳居安全线之上）
             proj_8w: list[dict[str, Any]] = []
             cur_no = float(target_wh["on_hand"])
             cur_yes = float(target_wh["on_hand"])
             wk_dem = max(60.0, float(target_wh["avg_wk_demand"]))
             ss_line = float(target_wh["safety_stock"])
+            # 若单仓/缺货场景，确保 gap_qty 足以让 W+1~W+2 补足后高出安全库存线
+            if alert_kind == "shortage":
+                w1_net_base = cur_no + float(target_wh["in_transit"]) + wk_dem * 0.55 - wk_dem * 1.05
+                w2_net_base = w1_net_base + wk_dem * 0.72 - wk_dem * 1.22
+                min_needed = max(ss_line * 1.18 - min(w1_net_base, w2_net_base), gap_qty)
+                gap_qty = round(max(250.0, min_needed), 0)
+                rec_transfer = round(min(gap_qty * 0.62, donor["max_transferable"]) if donor else 0.0, 0)
+                rec_produce = round(max(0.0, gap_qty - rec_transfer), 0)
+                impact_rev_wan = round(gap_qty * price / 10000.0, 2)
+                impact_margin_wan = round(gap_qty * margin / 10000.0, 2)
+                title = f"{target_wh['warehouse_name']} 预计 4 天内断货 · 缺口 {int(gap_qty):,} {sinfo['unit']}"
+                subtitle = f"当前可用 {int(target_wh['on_hand']):,} {sinfo['unit']}（仅够 {target_wh['dos_days']} 天）· 影响营收 ¥{impact_rev_wan:.1f}万"
+
             for w_idx in range(1, 9):
-                dem_factor = 1.28 if w_idx == 2 else (1.15 if w_idx == 3 else 0.95)
-                w_dem = wk_dem * dem_factor
-                inflow_no = float(target_wh["in_transit"]) if w_idx == 1 else (wk_dem * 0.82 if alert_kind != "overstock" else wk_dem * 0.6)
-                inflow_yes = inflow_no
-                if alert_kind == "shortage" and w_idx == 1:
-                    inflow_yes += rec_transfer
-                if alert_kind == "shortage" and w_idx == 2:
-                    inflow_yes += rec_produce
-                if alert_kind in ("expiry", "overstock") and w_idx in (1, 2):
-                    w_dem_yes = w_dem * 1.45
-                    inflow_yes = 0.0
+                if w_idx == 1:
+                    w_dem = wk_dem * 1.05
+                    reg_supply = float(target_wh["in_transit"]) + (wk_dem * 0.55 if alert_kind == "shortage" else wk_dem * 0.90)
+                elif w_idx == 2:
+                    w_dem = wk_dem * 1.22
+                    reg_supply = wk_dem * 0.72 if alert_kind == "shortage" else wk_dem * 0.92
+                elif w_idx == 3:
+                    w_dem = wk_dem * 1.08
+                    reg_supply = wk_dem * 1.05 if alert_kind != "overstock" else wk_dem * 0.80
                 else:
-                    w_dem_yes = w_dem
+                    w_dem = wk_dem * 0.96
+                    reg_supply = wk_dem * 0.98 if alert_kind != "overstock" else wk_dem * 0.85
+
+                inflow_no = reg_supply
+                inflow_yes = reg_supply
+                w_dem_yes = w_dem
+
+                if alert_kind == "shortage":
+                    if w_idx == 1:
+                        inflow_yes += rec_transfer + (rec_produce * 0.45 if rec_transfer == 0 else 0.0)
+                    elif w_idx == 2:
+                        inflow_yes += rec_produce * (0.55 if rec_transfer == 0 else 1.0)
+                elif alert_kind in ("expiry", "overstock") and w_idx in (1, 2, 3):
+                    w_dem_yes = w_dem * 1.38
+                    inflow_yes = reg_supply * 0.35
+
                 cur_no = round(cur_no + inflow_no - w_dem, 0)
                 cur_yes = round(cur_yes + inflow_yes - w_dem_yes, 0)
                 proj_8w.append(

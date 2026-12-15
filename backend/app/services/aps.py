@@ -639,9 +639,10 @@ def _solve_single_plan(
                     setup_h = 0.0
                 else:
                     setup_min = _resolve_setup_minutes(linfo, setup_matrix, prev_cat, cur_cat)
-                    food_cip_kws = ("乳酸菌", "巧克力", "花生", "坚果", "饮料", "可可", "酥心糖")
-                    food_cip_hit = horizon_days >= 14 and any(
-                        k in (prev_sku_name or "") or k in str(j["sku_name"]) for k in food_cip_kws
+                    food_cip_kws = ("乳酸菌", "巧克力", "坚果", "可可")
+                    food_cip_hit = horizon_days >= 14 and (
+                        any(k in (prev_sku_name or "") for k in food_cip_kws)
+                        and not any(k in str(j["sku_name"]) for k in food_cip_kws)
                     )
                     need_cip = (
                         use_cip
@@ -2875,8 +2876,10 @@ def recompute_aps_v3(
     ov = get_aps_overview(
         conn,
         factory=factory,
+        plan_id="方案C",
+        allow_overtime=True,
         horizon_days=horizon_days,
-        optimize_changeover=True,
+        optimize_changeover=False,
         enforce_freeze=True,
     )
     active = ov["active_plan"]

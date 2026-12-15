@@ -393,8 +393,8 @@ export default function SopPage() {
     const effTransfer = isSingleWarehouse ? 0 : transferQty;
     const deltaTransfer = effTransfer - tp.recommended_transfer_qty;
     const deltaProduce = produceQty - tp.recommended_produce_qty;
-    const w1ProdShare = effTransfer === 0 ? 0.45 : 0;
-    const w2ProdShare = effTransfer === 0 ? 0.55 : 1;
+    const w1ProdShare = effTransfer === 0 ? 0.65 : 0;
+    const w2ProdShare = effTransfer === 0 ? 0.35 : 1;
     return base.map((pt, idx) => ({
       ...pt,
       with_plan: Math.round(

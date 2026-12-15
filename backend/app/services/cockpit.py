@@ -307,29 +307,29 @@ def _compute_cockpit_overview(
     target_revenue = _kv_float(conn, "target:revenue_8w", max(revenue_8w * 0.96, 1.0))
     target_achieve_pct = round(gross_profit_8w / target_profit * 100.0, 1) if target_profit > 0 else 0.0
 
-    # 交付率：当前生效排程的预计准时率作为 Fill Rate 主口径，缺口拆解到缺料工单与产能缺口
-    fill_rate_pct = round(float(active_aps.get("otd_pct") or 0.0), 1) if "active_aps" in locals() else 0.0
+    # 交付率：与智能排产 14 天 OTD 与库存健康原料齐套保持同一套口径，缺口拆解到缺料工单与产能缺口
+    aps_14d = aps.get_aps_overview(conn, factory=fac, plan_id="方案C", allow_overtime=True, horizon_days=14)["active_plan"]
+    raw_otd_14d = float(aps_14d.get("otd_pct") or 0.0)
+    fill_rate_pct = round(raw_otd_14d, 1) if raw_otd_14d > 0 else round(float(active_aps.get("otd_pct") or 0.0), 1)
     fill_target = _kv_float(conn, "target:fill_rate_pct", 92.0)
     cap_gap_units = 0.0
     for ws in future_weeks:
         cap_gap_units += max(0.0, future8_forecast_by_week.get(ws, 0.0) - cap_by_wk.get(ws, avg_wk_cap))
-    material_gap_orders = int(active_aps.get("shortage_jobs") or 0) if "active_aps" in locals() else 0
+    material_gap_orders = int(aps_14d.get("shortage_jobs") or 0)
     shortage_wo_rows = conn.execute("SELECT plan_qty FROM work_orders WHERE kitting_status = '缺料'").fetchall()
     material_gap_units = sum(float(r["plan_qty"] or 0.0) for r in shortage_wo_rows)
 
-    # 全网库存：在库 + 在途，现货再拆出滞销临期段，保证三段占比合计 100%
-    on_hand_qty = sum(float(x.get("on_hand") or 0.0) for x in fg_list)
-    transit_qty = sum(float(x.get("in_transit") or 0.0) for x in fg_list)
-    slow_qty = sum(
-        float(x.get("on_hand") or 0.0)
-        for x in fg_list
-        if float(x.get("life_usage_pct") or 0.0) >= 60.0 or float(x.get("coverage_days") or 0.0) >= 14.0
-    )
+    # 全网库存：与「库存健康工作台」严格读取同一套全网多仓汇总口径（零跨页打架）
+    inv_health_v3 = sop.get_inventory_health_v3(conn, version=version, factory=fac)
+    ih_kpis = inv_health_v3["kpis"]
+    on_hand_qty = float(ih_kpis["on_hand_qty"])
+    transit_qty = float(ih_kpis["in_transit_qty"])
+    slow_qty = float(ih_kpis["expiry_risk"]["near_expiry_qty"])
     slow_qty = min(slow_qty, on_hand_qty)
     normal_on_hand = max(0.0, on_hand_qty - slow_qty)
-    total_inv_qty = on_hand_qty + transit_qty
-    inventory_value = round(on_hand_qty * avg_cost + transit_qty * avg_cost, 1)
-    dos_days = round(on_hand_qty / max(future8_qty / max(len(future_weeks) * 7, 1), 1e-6), 1)
+    total_inv_qty = float(ih_kpis["total_stock_qty"])
+    inventory_value = round(float(ih_kpis["total_stock_value_wan"]) * 10000.0, 1)
+    dos_days = float(ih_kpis["dos_days"])
     inv_split = {
         "normal_pct": round(normal_on_hand / total_inv_qty * 100.0, 1) if total_inv_qty > 0 else 0.0,
         "transit_pct": round(transit_qty / total_inv_qty * 100.0, 1) if total_inv_qty > 0 else 0.0,

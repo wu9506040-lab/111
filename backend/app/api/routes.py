@@ -928,14 +928,20 @@ def aps_overview(
     start_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
     with db_session() as conn:
+        eff_plan_id = plan_id
+        eff_ot = allow_overtime
         if (horizon_days or 7) >= 14:
             aps.ensure_aps_v3_seeded(conn)
+            if eff_plan_id is None:
+                eff_plan_id = "方案C"
+            if eff_ot is None:
+                eff_ot = True
         return ok(
             aps.get_aps_overview(
                 conn,
                 factory=factory,
-                plan_id=plan_id,
-                allow_overtime=allow_overtime,
+                plan_id=eff_plan_id,
+                allow_overtime=eff_ot,
                 optimize_changeover=optimize_changeover,
                 enforce_freeze=enforce_freeze,
                 horizon_days=horizon_days,

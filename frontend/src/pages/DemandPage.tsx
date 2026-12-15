@@ -347,7 +347,7 @@ export default function DemandPage() {
   const isSkuScope = selectedNode?.level === 'spu' || selectedNode?.level === 'warehouse';
   const scopedRow = isSkuScope ? selectedRow : null;
   const scopedLabel = selectedNode?.level === 'root' ? '集团大盘' : (selectedNode?.label || '集团大盘');
-  const scopedUnit = scopedRow?.unit || '件';
+  const scopedUnit = '箱';
   const selectedBlock = board?.blocks.find((b) => b.week_start === selectedWeek) || board?.blocks[0] || null;
 
   const nodeRatio = useMemo(() => {
@@ -579,7 +579,7 @@ export default function DemandPage() {
         week_start: selectedBlock.week_start,
         actor: currentUser?.display_name || '需求计划员',
       });
-      pushToast('ok', `已按 Middle-Out 权重下拆 ${res.children.length} 个分仓 SKU，合计 ${fmtNum(res.total, 0)} 件并落库`);
+      pushToast('ok', `已按 Middle-Out 权重下拆 ${res.children.length} 个分仓 SKU，合计 ${fmtNum(res.total, 0)} 箱并落库`);
     } catch (e) {
       pushToast('err', `下拆失败：${(e as Error).message}`);
     } finally {
@@ -765,7 +765,7 @@ export default function DemandPage() {
           </div>
           <div className="seg-group">
             <button className={`seg-btn ${metric === 'amount' ? 'active' : ''}`} onClick={() => setMetric('amount')}>金额 万元</button>
-            <button className={`seg-btn ${metric === 'qty' ? 'active' : ''}`} onClick={() => setMetric('qty')}>数量 箱/件</button>
+            <button className={`seg-btn ${metric === 'qty' ? 'active' : ''}`} onClick={() => setMetric('qty')}>数量 箱</button>
           </div>
         </div>
         <div className="v3-demand-actions">
@@ -793,7 +793,7 @@ export default function DemandPage() {
           <strong>{selectedNode?.label || '集团大盘'}</strong>
           <small>{selectedNode?.demand_class || 'ABC-XYZ 全量'} · {scopeSkuCount} 个 SKU</small>
         </div>
-        <div className="v3-scope-item"><span>未来 {futureN} 周预测总额</span><strong>{fmtNum(total8, metric === 'amount' ? 1 : 0)} {metric === 'amount' ? '万元' : '件'}</strong></div>
+        <div className="v3-scope-item"><span>未来 {futureN} 周预测总额</span><strong>{fmtNum(total8, metric === 'amount' ? 1 : 0)} {metric === 'amount' ? '万元' : '箱'}</strong></div>
         <div className="v3-scope-item"><span>近 4 周 WAPE</span><strong>{scopeWape}%</strong></div>
         <div className="v3-scope-item"><span>预测偏差 Bias</span><strong className={summary.bias_4w > 2 ? 'is-warn' : summary.bias_4w < -2 ? 'is-risk' : 'is-ok'}>{summary.bias_4w > 0 ? '+' : ''}{summary.bias_4w}% · {summary.bias_state}</strong></div>
         <div className="v3-scope-item"><span>人工干预增值 FVA</span><strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong></div>

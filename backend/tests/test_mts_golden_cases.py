@@ -583,4 +583,81 @@ def test_v3_closed_loop_net_req_aps_3way_interventions_dispatch_feedback(isolate
     assert any(m["aps_scheduled_qty"] > 0 for m in bd["matrix"])
 
 
+def test_v3_single_source_of_truth_cross_page_reconciliation(isolated_app):
+    """全站单一真值口径（Single Source of Truth）跨页对账防回归测试。"""
+    client, _ = isolated_app
+
+    ck = client.get("/api/v1/cockpit/overview?horizon_weeks=12").json()["data"]
+    ih = client.get("/api/v1/sop/health").json()["data"]
+    ap = client.get("/api/v1/aps/overview?horizon_days=14").json()["data"]["active_plan"]
+    dm = client.get("/api/v1/demand/overview").json()["data"]
+    sc = client.get("/api/v1/demand/scope").json()["data"]
+    sim = client.post(
+        "/api/v1/sim/parse-and-run",
+        data={"text": "客户急单 酥心糖礼盒 500箱 下周三要", "factory": "all"},
+        headers={"X-User": "admin"},
+    ).json()["data"]
+    assert sim["parsed_ok"] is True
+
+    ck_k = ck["kpis"]
+    ih_k = ih["kpis"]
+
+    # 1) cockpit 与 sop/inventory-health 的 3 仓库存口径 100% 相等
+    assert ck_k["inventory_total_qty"] == ih_k["total_stock_qty"]
+    assert ck_k["inventory_on_hand_qty"] == ih_k["on_hand_qty"]
+    assert ck_k["inventory_transit_qty"] == ih_k["in_transit_qty"]
+    assert ck_k["inventory_dos_days"] == ih_k["dos_days"]
+    assert ck_k["inventory_coverage_days"] == ih_k["dos_days"]
+    assert ck_k["inventory_slow_qty"] == ih_k["expiry_risk"]["near_expiry_qty"]
+    shortage_cnt = next(b["count"] for b in ih_k["health_buckets"] if b["key"] == "shortage")
+    assert ck_k["low_inventory_skus"] == shortage_cnt
+    # resource_insights 临期预警来自 3 仓新表，总临期量严格等于 3,663 箱
+    over_top = ck["resource_insights"]["overstock_top"]
+    assert len(over_top) == 3
+    assert round(sum(x["on_hand"] for x in over_top), 1) == ih_k["expiry_risk"]["near_expiry_qty"]
+    assert any("巧克力派" in x["sku_name"] for x in over_top)
+    assert any("花生酥" in x["sku_name"] for x in over_top)
+    # W50 库存走势起点锚定当前在库
+    w50_inv = next(x for x in ck["inventory_trend"] if x["week"] == ck["window_meta"]["anchor_week"])
+    assert w50_inv["inventory"] == ck_k["inventory_on_hand_qty"]
+
+    # 2) cockpit、aps(14d)、simulator 基线 OTD、late_jobs、bottleneck_line 100% 相等
+    ap_bn = max(ap["line_summary"], key=lambda x: float(x["load_pct"]))
+    assert ck_k["aps_otd_pct"] == ap["otd_pct"]
+    assert ck_k["fill_rate_pct"] == ap["otd_pct"]
+    assert ck_k["aps_load_pct"] == ap["load_pct"]
+    assert ck_k["aps_late_jobs"] == ap["late_jobs"]
+    assert ck["resource_insights"]["bottleneck_line"]["line_name"] == ap_bn["line_name"]
+    assert ck["resource_insights"]["bottleneck_line"]["load_pct"] == ap_bn["load_pct"]
+    assert sim["diff"]["old_otd"] == ap["otd_pct"]
+    assert sim["diff"]["old_late_count"] == ap["late_jobs"]
+    assert sim["diff"]["baseline_bottleneck_line"]["line_name"] == ap_bn["line_name"]
+    assert sim["diff"]["baseline_bottleneck_line"]["load_pct"] == ap_bn["load_pct"]
+
+    # 3) cockpit 6 大品类加总严格等于 category=all（含毛利、库存量、库存资金、产能缺口）
+    cats = ck["filter_meta"]["categories"]
+    assert len(cats) == 6
+    sum_gp = 0.0
+    sum_inv_qty = 0.0
+    sum_inv_val = 0.0
+    sum_cap_gap = 0.0
+    for c in cats:
+        ck_c = client.get(f"/api/v1/cockpit/overview?horizon_weeks=12&category={c}").json()["data"]["kpis"]
+        sum_gp += float(ck_c["gross_profit_8w"])
+        sum_inv_qty += float(ck_c["inventory_total_qty"])
+        sum_inv_val += float(ck_c["inventory_value"])
+        sum_cap_gap += float(ck_c["capacity_gap_units"])
+    assert abs(sum_gp - float(ck_k["gross_profit_8w"])) <= 0.5
+    assert abs(sum_inv_qty - float(ck_k["inventory_total_qty"])) <= 0.1
+    assert abs(sum_inv_val - float(ck_k["inventory_value"])) <= 0.5
+    assert abs(sum_cap_gap - float(ck_k["capacity_gap_units"])) <= 0.5
+
+    # 4) demand/overview 与 demand/scope 的 WAPE 和 pending_events 100% 相等
+    assert dm["kpis"]["wape_4w"] == sc["summary"]["wape_4w"]
+    assert dm["kpis"]["baseline_wape"] == sc["summary"]["wape_4w"]
+    assert dm["kpis"]["pending_events"] == sc["summary"]["pending_events"]
+    assert dm["kpis"]["pending_events"] == 7
+
+
+
 

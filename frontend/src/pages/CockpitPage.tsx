@@ -467,7 +467,7 @@ export default function CockpitPage() {
       label: category === 'all' ? '全网总库存（在库 + 在途）' : `${category}总库存（在库 + 在途）`,
       value: `${fmtNum(inventoryDisplay, invSmallCases ? 0 : 2)} ${invUnitLabel}`,
       meta: `DOS ${kpis.inventory_dos_days} 天 · 在库 ${fmtInvQty(kpis.inventory_on_hand_qty)} · 在途 ${fmtInvQty(kpis.inventory_transit_qty)}`,
-      extra: `滞销临期 ${fmtNum(kpis.inventory_slow_qty, 0)} 件 · 资金占用 ${fmtNum(inventoryValue / 10000, 1)} 万元`,
+      extra: `滞销临期 ${fmtNum(kpis.inventory_slow_qty, 0)} 箱 · 资金占用 ${fmtNum(inventoryValue / 10000, 1)} 万元`,
       simulated: Boolean(simState.active && simState.affected.inventory),
     },
     {
@@ -589,7 +589,7 @@ export default function CockpitPage() {
             </>
           ) : (
             <>
-              <span><i className="is-inventory" />预计库存</span>
+              <span><i className="is-inventory" />预计在库库存（W50 起点在库 {fmtNum(kpis.inventory_on_hand_qty, 0)} 箱 · 在途 {fmtNum(kpis.inventory_transit_qty, 0)} 箱）</span>
               <span><i className="is-safety" />安全库存线</span>
             </>
           )}
@@ -723,7 +723,10 @@ export default function CockpitPage() {
                         theme="light"
                         title={row.week ? formatWeekTooltipTitle(row.week, row.phase === 'history' ? 'history' : 'forecast', anchorWeek, granularity, '未来预测') : `${row.axis || '—'} · 全网库存`}
                         rows={[
-                          { label: '在库 + 在途', value: `${fmtNum(row.inventory, tooltipDecimals)} ${chartUnit}`, color: '#2563eb', bold: true },
+                          { label: row.week === anchorWeek ? 'W50 起点在库' : '预计在库库存', value: `${fmtNum(row.inventory, tooltipDecimals)} ${chartUnit}`, color: '#2563eb', bold: true },
+                          ...(row.week === anchorWeek
+                            ? [{ label: '当前在途库存', value: `${fmtNum(useRawCases ? kpis.inventory_transit_qty : kpis.inventory_transit_qty / 10000, tooltipDecimals)} ${chartUnit}`, color: '#0ea5e9' }]
+                            : []),
                           { label: '安全库存线', value: `${fmtNum(row.safety_stock, tooltipDecimals)} ${chartUnit}`, color: '#f59e0b' },
                         ]}
                       />
@@ -799,18 +802,18 @@ export default function CockpitPage() {
             {data.resource_insights.stockout_top.map((x, idx) => (
               <div className="v3-risk-row" key={x.sku_id}>
                 <span className="v3-rank">{idx + 1}</span>
-                <div><strong>{x.sku_name}</strong><small>{x.sku_id} · 周均需求 {fmtNum(x.weekly_demand, 0)}</small></div>
+                <div><strong>{x.sku_name}</strong><small>{x.sku_id} · 周均需求 {fmtNum(x.weekly_demand, 0)} 箱</small></div>
                 <span className="v3-risk-num is-risk">覆盖 {x.coverage_days} 天</span>
               </div>
             ))}
           </div>
           <div className="v3-risk-block">
-            <div className="v3-risk-title">库存积压 / 临期预警 Top 2</div>
+            <div className="v3-risk-title">库存积压 / 临期预警</div>
             {data.resource_insights.overstock_top.map((x, idx) => (
-              <div className="v3-risk-row" key={x.sku_id}>
+              <div className="v3-risk-row" key={`${x.sku_id}-${idx}`}>
                 <span className="v3-rank">{idx + 1}</span>
                 <div><strong>{x.sku_name}</strong><small>{x.sku_id} · {x.status}</small></div>
-                <span className="v3-risk-num is-warn">在库 {fmtNum(x.on_hand, 0)}</span>
+                <span className="v3-risk-num is-warn">在库 {fmtNum(x.on_hand, 0)} 箱</span>
               </div>
             ))}
           </div>

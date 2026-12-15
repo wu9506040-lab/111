@@ -383,7 +383,7 @@ def _v3_baseline(conn: sqlite3.Connection, factory: str) -> dict[str, Any]:
     ck = cockpit.get_cockpit_overview(conn, factory=fac)
     inv = sop.get_inventory_health_v3(conn, factory=fac)
     mat = sop.get_materials_v3(conn, factory=fac)
-    aps_ov = aps.get_aps_overview(conn, factory=fac, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    aps_ov = aps.get_aps_overview(conn, factory=fac, horizon_days=14)
 
     ck_k = ck["kpis"]
     ap = aps_ov.get("active_plan") or {}
@@ -1185,6 +1185,11 @@ def recompute(
             "new_late_count": new_late,
             "old_otd": old_otd,
             "new_otd": new_otd,
+            "baseline_bottleneck_line": {
+                "line_code": str(base["bottleneck_line"].get("line_code") or ""),
+                "line_name": str(base["bottleneck_line"].get("line_name") or ""),
+                "load_pct": float(base["bottleneck_line"].get("load_pct") or 0.0),
+            },
             "old_inventory_qty": old_inv,
             "new_inventory_qty": new_inv,
             "old_kitting_pct": old_kit,

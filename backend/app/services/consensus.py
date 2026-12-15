@@ -326,7 +326,7 @@ def get_scope(
     pending = len(demand_pending)
     fva = overview["kpis"].get("fva")
     if fva is None:
-        base_wape = float(overview["kpis"].get("baseline_wape") or 0.0)
+        base_wape = float(overview["kpis"].get("sku_model_avg_wape") or overview["kpis"].get("baseline_wape") or 0.0)
         fva = round(base_wape - float(wape), 1) if base_wape > 0 else None
     total = float(overview["kpis"]["forecast_12w_total"])
     h_weeks = max(4, min(16, int(horizon_weeks)))

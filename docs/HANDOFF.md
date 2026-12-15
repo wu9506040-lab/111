@@ -5,6 +5,23 @@
 
 ---
 
+## 2026-12-15 · 全站单一真值口径（Single Source of Truth）跨页对账统一
+
+- **完成阶段**：彻底消除经营总览、销售预测、库存健康、智能排产与平行推演之间的 6 处跨页数字打架问题，全站所有核心指标实现单源供给与 100% 跨页对账一致。
+- **6 项核心修复**：
+  1. **全站统一成品数量单位为「箱」**（`CockpitPage.tsx`、`DemandPage.tsx`、`cockpit.py`）：销售预测页 `171,030`、Y 轴及分段按钮统一为 `箱`（清除 `件` / `箱/件`）；经营总览副文案与后端告警统一为 `滞销临期 3,663 箱`（原料保留各自采购单位如 `套/kg`）。
+  2. **库存彻底废除旧单仓口径，全站统一读 3 仓新表**（`cockpit.py`、`sop.py`）：
+     - `cockpit.resource_insights`（缺货排行与积压/临期预警）直接读取 `sop.get_inventory_health_v3` 真实 3 仓数据，临期预警精准展示 `巧克力派 6枚（东莞总仓）1,710 箱`、`花生酥 250g（东莞总仓）1,107 箱`、`花生酥 250g（嘉兴中转仓）846 箱`（合计 `3,663 箱`）；
+     - `cockpit.kpis.inventory_coverage_days` 与 `low_inventory_skus` 对齐至 3 仓真值（`DOS = 21.3 天`、缺货断档 `5 项`）；
+     - 「库存走势」图 W50 起点严格锚定当前在库 `60,510 箱`（图例与 Tooltip 同步标注 `在库 60,510 箱 · 在途 4,470 箱`），与顶栏 `在库 6.05 万箱` 清晰对应。
+  3. **瓶颈产线、交付率、延期单数统一由 `aps.py` 单一出口供给**（`aps.py`、`cockpit.py`、`simulator.py`）：将 14 天排程种子初始化与默认策略归一化内聚到 `aps.get_aps_overview(horizon_days=14)`，经营总览、APS 与平行推演基线 100% 统一为 `OTD 85.7%`、`延期 2 单`、`瓶颈 L1 糖果线 71.5%`。
+  4. **修复产能缺口跨品类抵消与库存资金精度**（`cockpit.py`、`sop.py`）：`capacity_gap_units` 改为逐品类/产线累加（严禁空产线富余产能抵消瓶颈缺口，`27,753.7 箱`）；`sop.get_inventory_health_v3` 暴露精确元级 `total_stock_value_yuan`，6 大品类加总（毛利 `4,409,224.4`、库存 `64,980.0`、资金 `2,852,677.4`、产能缺口 `27,753.7`）与 `category=all` 严格相等。
+  5. **统一 `/api/v1/demand/overview` 与 `/api/v1/demand/scope` 口径**（`forecasting.py`、`consensus.py`）：两接口均统一返回近 4 周滚动回测 `WAPE = 4.8%`（准确度 `95.2%`）与需求侧待审事件 `pending_events = 7 条`。
+  6. **新增跨页对账防回归测试**（`backend/tests/test_mts_golden_cases.py`）：新增 `test_v3_single_source_of_truth_cross_page_reconciliation`，强断言 4 大跨页对账规则。
+- **验收结果**：`npm run build` **0 报错**、`frontend/src` `any` / `eslint-disable` **0 匹配**、`pytest -q` **102 passed, 0 failed**、`git diff` **0 密钥泄露**。
+
+---
+
 ## 2026-12-15 · 全链路闭环打通（净需求核算 → APS 三向调节与 4 大人工干预 → 车间派工领料 + 向上回传销售预测）+ W49→W50 曲线无缝衔接
 
 - **完成阶段**：基于 `1353a68` 打通「需求定盘算净需求 → 生成待排产工单池 → APS 甘特图三向调节、实时红绿灯与 4 大人工干预 → 向下输出车间派工领料单 + 向上回传销售预测对账」全链路闭环，并修复经营总览与销售预测主图在 `W49 11/30 → W50 12/07` 之间的曲线断点。

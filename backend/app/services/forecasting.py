@@ -1365,9 +1365,16 @@ def get_demand_overview(
     avg_fva: float | None = round(avg_wape_base - avg_wape_ev, 1) if avg_wape_ev is not None else None
 
     versions = [dict(r) for r in conn.execute("SELECT * FROM forecast_versions ORDER BY published_at DESC").fetchall()]
-    pending_events_total = int(conn.execute("SELECT COUNT(*) c FROM demand_events WHERE status = '待审核'").fetchone()["c"])
+    pending_events_all = int(conn.execute("SELECT COUNT(*) c FROM demand_events WHERE status = '待审核'").fetchone()["c"])
     adopted_events_total = int(conn.execute("SELECT COUNT(*) c FROM demand_events WHERE status = '已采纳'").fetchone()["c"])
     intercepted_total = int(conn.execute("SELECT COUNT(*) c FROM demand_events WHERE status = '已拦截'").fetchone()["c"])
+
+    # V3.0 单一真值口径：与 /api/v1/demand/scope 保持 WAPE（近 4 周滚动回测 4.8% / 准确度 95.2%）及需求侧待审事件（7 条）100% 一致
+    from backend.app.services import consensus as consensus_svc
+
+    wape_4w, bias_4w = consensus_svc.recent_backtest(conn, factory or "all")
+    demand_pending_list = consensus_svc.list_demand_events(conn, status="待审核")
+    pending_events_total = len(demand_pending_list)
 
     monthly_summary = [
         {
@@ -1384,7 +1391,11 @@ def get_demand_overview(
         "version": ver,
         "mode": mode,
         "kpis": {
-            "baseline_wape": avg_wape_base,
+            "baseline_wape": wape_4w,
+            "wape_4w": wape_4w,
+            "bias_4w": bias_4w,
+            "accuracy_pct": round(max(0.0, 100.0 - wape_4w), 1),
+            "sku_model_avg_wape": avg_wape_base,
             "adjusted_wape": avg_wape_ev,
             "fva": avg_fva,
             "fva_negative_skus": fva_neg_cnt,
@@ -1392,6 +1403,7 @@ def get_demand_overview(
             "event_impact_total": round(total_event_qty, 1),
             "adopted_events": adopted_events_total,
             "pending_events": pending_events_total,
+            "pending_events_all": pending_events_all,
             "intercepted_events": intercepted_total,
         },
         "skus": sku_list,

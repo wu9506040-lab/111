@@ -1735,6 +1735,12 @@ def get_aps_overview(
     start_date: str | None = None,
 ) -> dict[str, Any]:
     """实时求解方案 A/B/C 或读取唯一生效排程表，支持 3~90 天任意排程跨度与自定义起始日期。"""
+    if horizon_days is not None and int(horizon_days) >= 14:
+        ensure_aps_v3_seeded(conn)
+        if plan_id is None:
+            plan_id = "方案C"
+        if allow_overtime is None:
+            allow_overtime = True
     week_start, is_custom_start = _resolve_custom_start_date(conn, start_date)
     constraints = _load_constraints(conn)
     setup_matrix = _load_changeover_min(conn)

@@ -20,7 +20,9 @@ def test_seed_import_matches_data_dictionary_checksums(isolated_app):
     assert monthly["2027-02"] == 61200.0
     assert data["kpis"]["forecast_12w_total"] == 232230.0
     assert data["kpis"]["adopted_events"] == 27
-    assert data["kpis"]["pending_events"] == 10
+    # V3.0 单一真值口径：demand/overview 仅统计需求侧待审事件（7 条，排除供给侧产线/缺料异常），与 demand/scope 100% 一致
+    assert data["kpis"]["pending_events"] == 7
+    assert data["kpis"]["pending_events_all"] == 10
     assert data["kpis"]["intercepted_events"] == 2
 
 

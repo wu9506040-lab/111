@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime, timedelta
 from typing import Any
 
 from backend.app.db.connection import now_iso
@@ -184,3 +185,114 @@ def get_trace_waterfall(conn: Any, trace_id: str) -> dict[str, Any] | None:
         "total_ms": max((x["elapsed_ms"] for x in items), default=0),
         "spans": items,
     }
+
+
+# 与治理中心单位换算留痕对应的三条业务 Trace：trace_id / etl_batch_id / solver_run_id 三号同源
+_DEMO_TRACES: tuple[dict[str, str], ...] = (
+    {
+        "trace_id": "TRC-20261214-0842",
+        "route": "POST /api/v1/governance/unit-conversions/UC-20261214-04/replay",
+        "etl": "ETL-20261214-0210",
+        "solver": "APS-20261214-0615",
+        "rule": "RULE-UNIT-04",
+    },
+    {
+        "trace_id": "TRC-20261213-1120",
+        "route": "POST /api/v1/ingestion/wms/batch",
+        "etl": "ETL-20261213-0600",
+        "solver": "APS-20261213-0700",
+        "rule": "RULE-UNIT-02",
+    },
+    {
+        "trace_id": "TRC-20261212-0935",
+        "route": "POST /api/v1/ingestion/erp/orders",
+        "etl": "ETL-20261212-0520",
+        "solver": "APS-20261212-0700",
+        "rule": "RULE-UNIT-01",
+    },
+)
+
+
+def ensure_demo_traces(conn: Any) -> None:
+    """没有业务血缘 Trace 时幂等补 3 条演示链路，避免运维视角首屏空白。
+
+    判据不是「表里有没有请求日志」，而是「有没有带 etl_batch_id 的真实业务链路」；
+    演示 Span 使用固定 span_id，重启不会重复写入。
+    """
+    business = conn.execute(
+        "SELECT COUNT(*) AS c FROM trace_spans WHERE attributes_json LIKE '%etl_batch_id%'"
+    ).fetchone()
+    if business and int(business["c"]) > 0:
+        return
+
+    base_now = datetime.now()
+    for idx, demo in enumerate(_DEMO_TRACES):
+        base = base_now - timedelta(minutes=4 + idx * 9)
+        trace_id = demo["trace_id"]
+        prefix = f"SPN-DEMO-{idx + 1}"
+        span_rows = (
+            (
+                f"{prefix}-HTTP",
+                trace_id,
+                "",
+                "http",
+                demo["route"],
+                "ok",
+                base.strftime("%Y-%m-%d %H:%M:%S"),
+                72,
+                {"method": "POST", "route": demo["route"], "trace_id": trace_id},
+            ),
+            (
+                f"{prefix}-ETL",
+                trace_id,
+                f"{prefix}-HTTP",
+                "etl",
+                "WMS/ERP 增量抽取与单位归一",
+                "ok",
+                (base + timedelta(seconds=1)).strftime("%Y-%m-%d %H:%M:%S"),
+                48,
+                {"etl_batch_id": demo["etl"], "rule_code": demo["rule"], "rows": 1480},
+            ),
+            (
+                f"{prefix}-SOLVER",
+                trace_id,
+                f"{prefix}-HTTP",
+                "solver",
+                "APS 重排与受影响工单回写",
+                "ok",
+                (base + timedelta(seconds=2)).strftime("%Y-%m-%d %H:%M:%S"),
+                96,
+                {"solver_run_id": demo["solver"], "rule_code": demo["rule"], "orders": 26},
+            ),
+            (
+                f"{prefix}-AUDIT",
+                trace_id,
+                f"{prefix}-HTTP",
+                "db",
+                "gov_unit_conversions 审计落库",
+                "ok",
+                (base + timedelta(seconds=3)).strftime("%Y-%m-%d %H:%M:%S"),
+                12,
+                {"table": "gov_unit_conversions", "rule_code": demo["rule"]},
+            ),
+        )
+        for row in span_rows:
+            exists = conn.execute("SELECT 1 FROM trace_spans WHERE span_id = ?", (row[0],)).fetchone()
+            if exists:
+                continue
+            conn.execute(
+                "INSERT INTO trace_spans "
+                "(span_id, trace_id, parent_span_id, span_kind, name, status, started_at, elapsed_ms, attributes_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    row[0],
+                    row[1],
+                    row[2],
+                    row[3],
+                    row[4],
+                    row[5],
+                    row[6],
+                    row[7],
+                    json.dumps(row[8], ensure_ascii=False, default=str),
+                ),
+            )

@@ -330,6 +330,21 @@ export default function GovernanceCenter() {
     }
   };
 
+  /** 开关型三速时钟参数（如周度预测锁版）：直接写 1/0，不经过数字输入框。 */
+  const togglePolicy = async (policy: GovPolicy) => {
+    const next = policy.value_num ? 0 : 1;
+    setBusy(policy.policy_key);
+    try {
+      await apiPut('/governance/policies', { policy_key: policy.policy_key, value_num: next });
+      setBanner({ kind: 'ok', text: `${policy.label} 已${next ? '开启' : '关闭'}` });
+      load();
+    } catch (e) {
+      setBanner({ kind: 'err', text: e instanceof Error ? e.message : '开关切换失败' });
+    } finally {
+      setBusy('');
+    }
+  };
+
   const toggleFlag = async (flag: GovFlag) => {
     setBusy(flag.flag_key);
     try {
@@ -367,7 +382,10 @@ export default function GovernanceCenter() {
   const today = reconciliation.today;
   const blankWarehouse = quarantine.items.filter((i) => i.issue.includes('缺仓') && i.status === '待处置').length;
   const shadowFlag = flags.items.find((f) => f.flag_key === 'shadow_mode');
-  const rows = [...reconciliation.history].slice(-7);
+  // 对账明细按日期倒序，首行与顶部 KPI 卡使用同一份“今日实算”快照
+  const reconRows = [...reconciliation.history];
+  if (!reconRows.some((r) => r.recon_date === today.recon_date)) reconRows.push(today);
+  const rows = reconRows.sort((a, b) => b.recon_date.localeCompare(a.recon_date)).slice(0, 7);
   const chartData = reconciliation.history.map((h) => ({
     date: h.recon_date.slice(5),
     diff_pct: h.diff_pct,
@@ -612,22 +630,41 @@ export default function GovernanceCenter() {
                           <span>{p.description}</span>
                         </div>
                         <div className="gov-policy-edit">
-                          <input
-                            className="text-input gov-num-input tnum"
-                            value={policyDraft[p.policy_key] ?? String(p.value_num)}
-                            onChange={(e) => setPolicyDraft((prev) => ({ ...prev, [p.policy_key]: e.target.value }))}
-                            title={`取值 ${p.min_num}–${p.max_num}${p.unit === '开关' ? '（1 开 / 0 关）' : p.unit}`}
-                          />
-                          <span className="gov-unit">{p.unit}</span>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            disabled={!canGovern || busy === p.policy_key}
-                            title={denyTip || '保存并写入审计日志'}
-                            onClick={() => void savePolicy(p)}
-                          >
-                            {busy === p.policy_key ? '保存中…' : '保存'}
-                          </button>
+                          {p.unit === '开关' || p.policy_key === 'demand_lock_weekly' ? (
+                            <button
+                              type="button"
+                              className={`gov-switch gov-switch-inline ${p.value_num ? 'on' : ''}`}
+                              role="switch"
+                              aria-checked={Boolean(p.value_num)}
+                              disabled={!canGovern || busy === p.policy_key}
+                              title={denyTip || '切换后立即生效并写入审计日志'}
+                              onClick={() => void togglePolicy(p)}
+                            >
+                              <span className="gov-switch-knob" />
+                              <span className="gov-switch-text">
+                                {p.value_num ? '已开启 · 周一 09:00 锁版' : '已关闭 · 周内可改预测'}
+                              </span>
+                            </button>
+                          ) : (
+                            <>
+                              <input
+                                className="text-input gov-num-input tnum"
+                                value={policyDraft[p.policy_key] ?? String(p.value_num)}
+                                onChange={(e) => setPolicyDraft((prev) => ({ ...prev, [p.policy_key]: e.target.value }))}
+                                title={`取值 ${p.min_num}–${p.max_num}${p.unit === '开关' ? '（1 开 / 0 关）' : p.unit}`}
+                              />
+                              <span className="gov-unit">{p.unit}</span>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={!canGovern || busy === p.policy_key}
+                                title={denyTip || '保存并写入审计日志'}
+                                onClick={() => void savePolicy(p)}
+                              >
+                                {busy === p.policy_key ? '保存中…' : '保存'}
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     ))}

@@ -313,8 +313,8 @@ def ensure_governance_center_seeded(conn: Any) -> None:
                 "箱",
                 0.025,
                 "120,000 瓶",
-                "12.0 万箱",
-                "3.0 万箱",
+                "3,000 箱",
+                "3,000 箱",
                 "已纠正",
                 "TRC-20261214-0842",
                 "ETL-20261214-0210",
@@ -381,6 +381,13 @@ def ensure_governance_center_seeded(conn: Any) -> None:
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 r,
             )
+
+    # 历史库若按旧口径落过 12.0 万箱，启动时归一为 3,000 箱，避免与隔离区期望值差 10 倍
+    conn.execute(
+        "UPDATE gov_unit_conversions SET converted_value = ?, expected_value = ? "
+        "WHERE rule_code = ? AND raw_value = ?",
+        ("3,000 箱", "3,000 箱", "RULE-UNIT-04", "120,000 瓶"),
+    )
 
     if _table_count(conn, "gov_recon_daily") == 0:
         today_snap = _recon_snapshot(conn, today.isoformat())

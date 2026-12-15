@@ -4801,3 +4801,159 @@ body {
   font-weight: 600;
   color: #1e293b;
 }
+
+/* ==================== 阶段一~三 闭环新增样式 ==================== */
+.v3-netreq-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+.v3-netreq-title strong { font-size: 12.5px; color: #0f172a; display: block; }
+.v3-netreq-title small { font-size: 10.5px; color: #64748b; }
+.v3-netreq-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.v3-netreq-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #334155;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 3px 7px;
+}
+.v3-netreq-field input {
+  width: 44px;
+  border: none;
+  outline: none;
+  font-weight: 700;
+  text-align: center;
+  color: #0f172a;
+  font-size: 12px;
+}
+.v3-netreq-field em { font-style: normal; color: #64748b; }
+.v3-netreq-stat {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+  padding: 0 6px;
+  border-left: 1px solid #e2e8f0;
+}
+.v3-netreq-stat span { font-size: 10px; color: #64748b; }
+.v3-netreq-stat strong { font-size: 12.5px; color: #1d4ed8; }
+
+.v3-matrix tr.is-aps-feedback td { background: #f0fdf4; }
+.v3-matrix tr.is-aps-feedback td.v3-matrix-label { background: #f0fdf4; color: #166534; font-weight: 700; }
+.v3-matrix tr.is-supply-gap td { background: #fffbeb; }
+.v3-matrix tr.is-supply-gap td.v3-matrix-label { background: #fffbeb; color: #92400e; font-weight: 700; }
+.v3-matrix td.is-gap-neg { color: #dc2626; font-weight: 800; }
+.v3-matrix td.is-gap-ok { color: #059669; font-weight: 700; }
+.v3-inline-jump {
+  margin-left: 6px;
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+}
+.v3-inline-jump:hover { text-decoration: underline; }
+
+.v3-tl-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+}
+.v3-tl-dot.is-green { background: #22c55e; }
+.v3-tl-dot.is-red { background: #ef4444; box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.4); }
+.v3-tl-dot.is-yellow_override { background: #facc15; }
+.v3-repl-badge {
+  background: #fef08a;
+  color: #854d0e;
+  font-size: 8.5px;
+  font-weight: 800;
+  padding: 0 3px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+.v3-tl-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.v3-tl-pill.is-green { background: #dcfce7; color: #166534; }
+.v3-tl-pill.is-red { background: #fee2e2; color: #b91c1c; }
+.v3-tl-pill.is-yellow_override { background: #fef9c3; color: #854d0e; }
+.v3-tl-issues {
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.v3-line-step-row { display: flex; align-items: center; gap: 6px; }
+.v3-line-step-row select { flex: 1; }
+.v3-intervene-box {
+  margin-top: 12px;
+  padding: 10px;
+  border-radius: 8px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.v3-intervene-box h5 { margin: 0; font-size: 12px; color: #9a3412; }
+.v3-int-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed #fed7aa;
+}
+.v3-int-row > span { font-size: 11px; font-weight: 600; color: #7c2d12; }
+.v3-int-ctrl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.v3-int-ctrl .v3-select, .v3-int-ctrl .text-input { flex: 1; min-width: 120px; font-size: 11px; }
+
+.v3-cap-list { display: flex; flex-direction: column; gap: 10px; }
+.v3-cap-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+.v3-cap-row strong { display: block; font-size: 12.5px; color: #0f172a; }
+.v3-cap-row small { font-size: 10.5px; color: #64748b; }
+.v3-cap-ctrl { display: flex; align-items: center; gap: 6px; }
+.v3-cap-ctrl input { width: 84px; text-align: right; font-weight: 700; }
+.v3-cap-ctrl span { font-size: 11px; color: #64748b; }
+
+.v3-dispatch-modal { max-width: 960px; width: 92vw; }
+.v3-dispatch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}

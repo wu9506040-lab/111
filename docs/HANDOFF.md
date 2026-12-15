@@ -5,6 +5,33 @@
 
 ---
 
+## 2026-12-15 · 全链路闭环打通（净需求核算 → APS 三向调节与 4 大人工干预 → 车间派工领料 + 向上回传销售预测）+ W49→W50 曲线无缝衔接
+
+- **完成阶段**：基于 `1353a68` 打通「需求定盘算净需求 → 生成待排产工单池 → APS 甘特图三向调节、实时红绿灯与 4 大人工干预 → 向下输出车间派工领料单 + 向上回传销售预测对账」全链路闭环，并修复经营总览与销售预测主图在 `W49 11/30 → W50 12/07` 之间的曲线断点。
+- **新增 / 扩展接口清单**：
+  - `GET /api/v1/demand/net-requirements` & `POST /api/v1/demand/generate-work-orders`（[consensus.py](file:///e:/new/backend/app/services/consensus.py)、[routes.py](file:///e:/new/backend/app/api/routes.py)）：按 `净生产需求 = max(0, 共识/实单 − 当前可用库存 + 安全库存水位)` 与 `最晚完工日 = 客户交期 − 物流提前期` 核算净缺口，持久化 `safety_stock_days` / `transit_lead_days`，生成待排产工单池并联动 APS 重排。
+  - `PUT /api/v1/aps/lines/{line_code}/capacity`（[aps_closed_loop.py](file:///e:/new/backend/app/services/aps_closed_loop.py)）：调整产线日产能/节拍，重算该线工单工时与周产能日历，甘特图条宽同步变窄/变宽。
+  - `PUT /api/v1/aps/downtime/{downtime_id}`：平移检修日期或压缩检修时长，实时刷新产线可用工时与甘特图。
+  - `POST /api/v1/aps/work-orders/{mo_id}/intervene`：支持 4 大人工干预动作（`expedite_po` 催采购改 ETA、`borrow_shared_material` 挪用远期公用料并挂 `待补采提醒`、`use_alternate` 启用已审批替代料、`split_or_overtime` 拆单/周末加班 `+4h/+8h`）+ `yellow_override` 黄色警告兜底放行，全部写入治理中心审计留痕。
+  - `GET /api/v1/aps/dispatch-sheet`：按「车间 → 产线 → 日期 → SKU」输出生产派工指令单与展开后的仓库领料清单（支持日期筛选与 CSV 导出）。
+  - `GET /api/v1/demand/consensus` 扩展向上回传：按集团大盘 / 品类 / 单 SKU 实时汇总 `实际可排产（APS 回传）` 与 `产销缺口（实际排产 − 共识需求）`。
+- **前端升级**：
+  - `frontend/src/pages/DemandPage.tsx`：新增「净需求与交期倒推」可调参数条，共识矩阵固定新增「实际可排产（APS 回传）」与「产销缺口」两行（负缺口红字高亮 + 快捷跳转排产/调拨）；在 `W49 11/30` 补写纯绘图衔接点消除断线（Tooltip 仍仅展示历史实绩）。
+  - `frontend/src/pages/CockpitPage.tsx`：在 `W49 11/30` 补写纯绘图衔接点消除全品类与小品类（冲调）曲线断点，Tooltip 保持干净。
+  - `frontend/src/pages/ApsPage.tsx` & `frontend/src/styles/app.css`：甘特图每条工单展示 `SKU-XXXX + 品名`、红/绿/黄状态灯与 `待补采` 徽标（保持 0 重叠）；补齐上下换线快捷按钮、点击检修窗编辑弹窗、「工艺与日产能设置」抽屉、右侧工单抽屉 4 大干预 + 黄灯放行面板及「车间派工与领料单」弹窗。
+- **回归测试**：`backend/tests/test_mts_golden_cases.py` 新增 `test_v3_closed_loop_net_req_aps_3way_interventions_dispatch_feedback`。
+
+### Playwright `1440×900` 全链路实测结果（0 报错、0 溢出、0 重叠）
+1. **W49 11/30 → W50 12/07 无缝衔接**：截图目视确认经营总览（全品类 + 冲调小品类）与销售预测主图在 `W49 11/30 → W50 12/07` 完全连续无断线。
+2. **销售预测页（`/demand`）**：`1440/1440` 零溢出，展示「净需求与交期倒推」可调条，共识矩阵明确呈现「实际可排产（APS 回传）」与「产销缺口（实际排产 − 共识需求）」两行。
+3. **APS 甘特图（`/aps`）**：`1440/1440` 零溢出，26 条工单 **26/26** 展示 `SKU-XXXX` 编码与状态灯，全产线 `getBoundingClientRect()` 重叠数 = **`0`**。
+4. **工艺与日产能调优**：将 `L1` 日产能从 `790` 调高至 `1,185 箱/天`，对应甘特图工单条实测像素宽度由 **`286.4px` 缩窄至 `124.6px`**（随后恢复基线）。
+5. **红灯工单人工干预**：执行「挪用远期公用料（借调转绿）」后，远期工单在甘特图上出现 **`待补采`** 徽标（`replenish_badges_on_gantt=1`）。
+6. **车间派工与领料单**：弹窗实时渲染 **`26`** 条车间派工指令与 **`52`** 条仓库领料明细；全程控制台报错 **`0`**、页面异常 **`0`**、HTTP `>=400` **`0`**。
+7. **工程红线**：`npm run build` **0 报错**、`frontend/src` `any` / `eslint-disable` **0 匹配**、`pytest -q` **101 passed, 0 failed**、`git diff` **0 密钥泄露**。
+
+---
+
 ## 2026-12-15 · 平行推演轻量化改造与甘特图沙箱原地编辑闭环（默认收起顶栏 + `aps_draft.items` + 发布覆盖）
 
 - **完成阶段**：基于 `b643dc2` 完成全站平行推演顶栏瘦身（默认收起仅 53px）、策略勾选/加班切换即时重算、后端补齐 `aps_draft.items` 与 `aps_overrides` 甘特图原地手调回算、APS/SOP 原地沙箱编辑与一键发布覆盖闭环。

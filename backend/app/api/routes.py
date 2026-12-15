@@ -588,6 +588,56 @@ def demand_consensus_publish(
         return err("CONSENSUS_PUBLISH_ERROR", str(exc), 422)
 
 
+class GenerateWorkOrdersReq(BaseModel):
+    version: str | None = None
+    factory: str = "all"
+    safety_stock_days: float | None = None
+    transit_lead_days: int | None = None
+    sku_safety_overrides: dict[str, float] | None = None
+    actor: str = "需求计划员"
+
+
+@router.get("/demand/net-requirements")
+def demand_net_requirements(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+    safety_stock_days: float | None = Query(default=None, ge=0, le=60),
+    transit_lead_days: int | None = Query(default=None, ge=0, le=14),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            consensus.compute_net_requirements(
+                conn,
+                version=version,
+                factory=factory,
+                safety_stock_days=safety_stock_days,
+                transit_lead_days=transit_lead_days,
+            )
+        )
+
+
+@router.post("/demand/generate-work-orders")
+def demand_generate_work_orders(
+    body: GenerateWorkOrdersReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.generate_work_orders_from_demand(
+                    conn,
+                    version=body.version,
+                    factory=body.factory,
+                    safety_stock_days=body.safety_stock_days,
+                    transit_lead_days=body.transit_lead_days,
+                    sku_safety_overrides=body.sku_safety_overrides,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("GENERATE_WO_ERROR", str(exc), 422)
+
+
 @router.get("/demand/overview")
 def demand_overview(
     version: str | None = Query(default=None),
@@ -996,6 +1046,122 @@ def aps_sync_mes_v3(
                 actor=body.actor,
             )
         )
+
+
+class LineCapacityUpdateReq(BaseModel):
+    daily_capacity_cases: float | None = Field(default=None, gt=0)
+    net_rate: float | None = Field(default=None, gt=0)
+    hours_per_day: float | None = Field(default=None, ge=4.0, le=20.0)
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class DowntimeUpdateReq(BaseModel):
+    start_date: str | None = None
+    impact_h: float | None = Field(default=None, ge=1.0, le=16.0)
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class WoInterventionReq(BaseModel):
+    action: str
+    new_eta_date: str = ""
+    donor_mo_id: str = ""
+    material_id: str = ""
+    split_qty: float = 0.0
+    overtime_hours: int = 0
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+@router.put("/aps/lines/{line_code}/capacity")
+def aps_update_line_capacity(
+    line_code: str,
+    body: LineCapacityUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_line_capacity(
+                    conn,
+                    line_code=line_code,
+                    daily_capacity_cases=body.daily_capacity_cases,
+                    net_rate=body.net_rate,
+                    hours_per_day=body.hours_per_day,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("LINE_CAPACITY_ERROR", str(exc), 422)
+
+
+@router.put("/aps/downtime/{downtime_id}")
+def aps_update_downtime_window(
+    downtime_id: int,
+    body: DowntimeUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_downtime_window(
+                    conn,
+                    downtime_id=downtime_id,
+                    start_date=body.start_date,
+                    impact_h=body.impact_h,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DOWNTIME_UPDATE_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders/{mo_id}/intervene")
+def aps_intervene_work_order(
+    mo_id: str,
+    body: WoInterventionReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.apply_wo_intervention(
+                    conn,
+                    mo_id=mo_id,
+                    action=body.action,
+                    new_eta_date=body.new_eta_date,
+                    donor_mo_id=body.donor_mo_id,
+                    material_id=body.material_id,
+                    split_qty=body.split_qty,
+                    overtime_hours=body.overtime_hours,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_INTERVENE_ERROR", str(exc), 422)
+
+
+@router.get("/aps/dispatch-sheet")
+def aps_dispatch_sheet(
+    factory: str = Query(default="all"),
+    target_date: str = Query(default="all"),
+) -> dict[str, Any]:
+    from backend.app.services import aps_closed_loop
+
+    with db_session() as conn:
+        return ok(aps_closed_loop.get_dispatch_sheet(conn, factory=factory, target_date=target_date))
 
 
 @router.post("/aps/lines")

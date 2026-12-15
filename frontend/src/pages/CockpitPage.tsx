@@ -253,6 +253,11 @@ export default function CockpitPage() {
         design_capacity: roundVal(p.design_capacity == null ? null : p.design_capacity * factor, dec),
         gap: roundVal(p.gap == null ? null : p.gap * factor, dec),
       }));
+      // 在最后一周历史实绩点（W49 11/30）补写纯绘图衔接点，消除 W49 → W50 曲线断点（Tooltip 仍仅展示历史实绩）
+      const lastHist = [...result].reverse().find((p) => p.phase === 'history');
+      if (lastHist && lastHist.actual_sales != null) {
+        lastHist.forecast_need = lastHist.actual_sales;
+      }
       return result;
     }
     const groups = new Map<string, BalancePoint[]>();
@@ -292,6 +297,10 @@ export default function CockpitPage() {
         band: bandValue,
       };
     });
+    const lastHistMonth = [...monthly].reverse().find((p) => p.phase === 'history');
+    if (lastHistMonth && lastHistMonth.actual_sales != null) {
+      lastHistMonth.forecast_need = lastHistMonth.actual_sales;
+    }
     return monthly;
   }, [data, metric, granularity, useRawCases, anchorYear]);
 
@@ -342,18 +351,21 @@ export default function CockpitPage() {
   const displayPoints = useMemo(() => {
     if (!sim) return points;
     const capDeltaRatio = sim.event_type === 'factory' ? 0.92 : 1;
+    const lastHistWeek = [...points].reverse().find((p) => p.phase === 'history')?.week;
     return points.map((p) => ({
       ...p,
       sim_forecast_need:
-        p.forecast_need == null
-          ? null
-          : Number((p.forecast_need * (simRatio !== 1 ? simRatio : 1.04) * (p.phase === 'history' ? 1 : 1)).toFixed(1)),
+        p.phase === 'history'
+          ? (p.week === lastHistWeek && p.actual_sales != null ? p.actual_sales : null)
+          : p.forecast_need == null
+            ? null
+            : Number((p.forecast_need * (simRatio !== 1 ? simRatio : 1.04)).toFixed(useRawCases ? 0 : 2)),
       sim_effective_capacity:
         p.effective_capacity == null || p.phase === 'history'
           ? null
-          : Number((p.effective_capacity * capDeltaRatio).toFixed(1)),
+          : Number((p.effective_capacity * capDeltaRatio).toFixed(useRawCases ? 0 : 2)),
     }));
-  }, [points, sim, simRatio]);
+  }, [points, sim, simRatio, useRawCases]);
 
   if (error) return <div className="banner banner-err">加载经营总览失败：{error}</div>;
   if (!data) return <div className="banner banner-info">正在汇总公司经营大盘数据...</div>;

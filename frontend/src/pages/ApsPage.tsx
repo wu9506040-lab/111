@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { apiGet, apiPost, fmtNum } from '../api/client';
+import { apiGet, apiPost, apiPut, fmtNum } from '../api/client';
 import { LockIcon } from '../components/Icons';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { useAppContext } from '../store/AppContext';
@@ -45,6 +45,11 @@ interface ApsJob {
   is_sandbox_new?: boolean;
   is_sandbox_modified?: boolean;
   sandbox_note?: string;
+  check_status?: 'green' | 'red' | 'yellow_override';
+  check_issues?: string[];
+  replenish_warning?: string;
+  override_reason?: string;
+  overtime_hours_added?: number;
 }
 
 interface LineLoad {
@@ -57,7 +62,9 @@ interface LineLoad {
 }
 
 interface TimelineBlock {
+  id?: number;
   line_code: string;
+  start_date?: string;
   start_hour: number;
   hours: number;
   type: string;
@@ -65,6 +72,78 @@ interface TimelineBlock {
   rule?: string;
   mo_id?: string;
   sku_name?: string;
+}
+
+interface LineCapacityItem {
+  line_code: string;
+  line_name: string;
+  factory_code: string;
+  category: string;
+  hours_per_day: number;
+  workdays_per_wk: number;
+  net_rate: number;
+  daily_capacity_cases: number;
+}
+
+interface DonorCandidate {
+  mo_id: string;
+  sku_id: string;
+  sku_name: string;
+  line_name: string;
+  due_date: string;
+  plan_qty: number;
+}
+
+interface TrafficMeta {
+  check_status: 'green' | 'red' | 'yellow_override';
+  check_issues: string[];
+  replenish_warning: string;
+  override_reason: string;
+  donor_candidates: DonorCandidate[];
+}
+
+interface DispatchRow {
+  mo_id: string;
+  factory_code: string;
+  workshop_name: string;
+  line_code: string;
+  line_name: string;
+  start_date: string;
+  due_date: string;
+  sku_id: string;
+  sku_name: string;
+  plan_qty: number;
+  plan_hours: number;
+  is_frozen: boolean;
+  check_status: string;
+}
+
+interface PickingRow {
+  mo_id: string;
+  line_name: string;
+  start_date: string;
+  sku_id: string;
+  sku_name: string;
+  material_id: string;
+  material_name: string;
+  required_qty: number;
+  unit: string;
+  on_hand: number;
+  status: string;
+}
+
+interface DispatchSheetData {
+  factory: string;
+  target_date: string;
+  available_dates: string[];
+  summary: {
+    total_orders: number;
+    total_qty: number;
+    total_hours: number;
+    total_materials: number;
+  };
+  dispatch_rows: DispatchRow[];
+  picking_rows: PickingRow[];
 }
 
 interface AiRecommendation {
@@ -112,6 +191,8 @@ interface ApsOverviewV3 {
   active_plan: ApsPlan;
   ai_recommendations: AiRecommendation[];
   bom_eta_map: Record<string, BomEtaEntry[]>;
+  traffic_meta?: Record<string, TrafficMeta>;
+  line_capacities?: LineCapacityItem[];
 }
 
 interface MesSyncResult {
@@ -368,7 +449,7 @@ function tonePill(tone: JobTone): string {
 export default function ApsPage() {
   const navigate = useNavigate();
   const {
-    factory, refreshTick, currentUser, pushToast,
+    factory, refreshTick, refreshAll, currentUser, pushToast,
     simState, openGlobalSim, runGlobalSimEvent, applySimApsOverride,
   } = useAppContext();
 
@@ -385,6 +466,28 @@ export default function ApsPage() {
   const [editDueDate, setEditDueDate] = useState<string>('');
   const [savingMove, setSavingMove] = useState<boolean>(false);
   const [runningRecId, setRunningRecId] = useState<string>('');
+
+  // 阶段二三向调节 & 4大干预 & 阶段三车间派工领料单状态
+  const [capDrawerOpen, setCapDrawerOpen] = useState<boolean>(false);
+  const [capDraft, setCapDraft] = useState<Record<string, string>>({});
+  const [savingCapLine, setSavingCapLine] = useState<string>('');
+  const [editingMaint, setEditingMaint] = useState<TimelineBlock | null>(null);
+  const [maintDate, setMaintDate] = useState<string>('');
+  const [maintHours, setMaintHours] = useState<number>(4);
+  const [savingMaint, setSavingMaint] = useState<boolean>(false);
+
+  const [intervening, setIntervening] = useState<string>('');
+  const [expEta, setExpEta] = useState<string>('2026-12-09');
+  const [donorMo, setDonorMo] = useState<string>('');
+  const [altMatId, setAltMatId] = useState<string>('M-003');
+  const [splitQty, setSplitQty] = useState<number>(0);
+  const [overrideReason, setOverrideReason] = useState<string>('');
+
+  const [dispatchOpen, setDispatchOpen] = useState<boolean>(false);
+  const [dispatchDate, setDispatchDate] = useState<string>('all');
+  const [dispatchTab, setDispatchTab] = useState<'dispatch' | 'picking'>('dispatch');
+  const [dispatchData, setDispatchData] = useState<DispatchSheetData | null>(null);
+  const [dispatchLoading, setDispatchLoading] = useState<boolean>(false);
 
   const loadOverview = useCallback(() => {
     let alive = true;
@@ -481,7 +584,128 @@ export default function ApsPage() {
     if (!selectedJob) return;
     setEditLine(selectedJob.line_code);
     setEditDueDate(selectedJob.due_date);
-  }, [selectedJob]);
+    setSplitQty(Math.max(100, Math.round(selectedJob.plan_qty * 0.6)));
+    const donors = data?.traffic_meta?.[selectedJob.mo_id]?.donor_candidates ?? [];
+    setDonorMo(donors[0]?.mo_id || '');
+    setOverrideReason('');
+  }, [selectedJob, data?.traffic_meta]);
+
+  useEffect(() => {
+    if (!data?.line_capacities) return;
+    const next: Record<string, string> = {};
+    data.line_capacities.forEach((lc) => {
+      next[lc.line_code] = String(Math.round(lc.daily_capacity_cases));
+    });
+    setCapDraft(next);
+  }, [data?.line_capacities]);
+
+  const loadDispatchSheet = useCallback((dateVal: string) => {
+    setDispatchLoading(true);
+    apiGet<DispatchSheetData>('/aps/dispatch-sheet', { factory, target_date: dateVal })
+      .then((res) => setDispatchData(res))
+      .catch((e: unknown) => pushToast('err', `派工领料单加载失败：${e instanceof Error ? e.message : '未知错误'}`))
+      .finally(() => setDispatchLoading(false));
+  }, [factory, pushToast]);
+
+  async function handleSaveLineCapacity(lineCode: string) {
+    const val = Number(capDraft[lineCode]);
+    if (!Number.isFinite(val) || val <= 0) {
+      pushToast('warn', '请输入有效的日产能箱数');
+      return;
+    }
+    setSavingCapLine(lineCode);
+    try {
+      const res = await apiPut<{ old_daily_capacity: number; new_daily_capacity: number; overview: ApsOverviewV3 }>(
+        `/aps/lines/${lineCode}/capacity`,
+        { daily_capacity_cases: val, factory, actor: currentUser.display_name },
+      );
+      setData(res.overview);
+      refreshAll();
+      pushToast('ok', `${lineCode} 日产能已调整：${fmtNum(res.old_daily_capacity, 0)} → ${fmtNum(res.new_daily_capacity, 0)} 箱/天，甘特图工单条宽与 OTD 已重算`);
+    } catch (e: unknown) {
+      pushToast('err', `日产能更新失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setSavingCapLine('');
+    }
+  }
+
+  async function handleSaveMaint() {
+    if (!editingMaint || !editingMaint.id) {
+      setEditingMaint(null);
+      return;
+    }
+    setSavingMaint(true);
+    try {
+      const res = await apiPut<{ overview: ApsOverviewV3 }>(`/aps/downtime/${editingMaint.id}`, {
+        start_date: maintDate,
+        impact_h: maintHours,
+        factory,
+        actor: currentUser.display_name,
+      });
+      setData(res.overview);
+      setEditingMaint(null);
+      refreshAll();
+      pushToast('ok', `检修窗口已调整至 ${maintDate}（${maintHours}h），产线可用工时与甘特图已刷新`);
+    } catch (e: unknown) {
+      pushToast('err', `检修窗口调整失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setSavingMaint(false);
+    }
+  }
+
+  async function handleIntervene(
+    action: 'expedite_po' | 'borrow_shared_material' | 'use_alternate' | 'split_or_overtime' | 'yellow_override',
+    extra?: { overtime_hours?: number; split_qty?: number },
+  ) {
+    if (!selectedJob) return;
+    setIntervening(action);
+    try {
+      const res = await apiPost<{ receipt: string; overview: ApsOverviewV3 }>(
+        `/aps/work-orders/${selectedJob.mo_id}/intervene`,
+        {
+          action,
+          new_eta_date: expEta,
+          donor_mo_id: donorMo,
+          material_id: altMatId,
+          split_qty: extra?.split_qty ?? 0,
+          overtime_hours: extra?.overtime_hours ?? 0,
+          reason: overrideReason,
+          factory,
+          actor: currentUser.display_name,
+        },
+      );
+      setData(res.overview);
+      refreshAll();
+      pushToast('ok', `人工干预已生效并写入审计日志（回执 ${res.receipt}）`);
+    } catch (e: unknown) {
+      pushToast('err', `干预执行失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setIntervening('');
+    }
+  }
+
+  function handleExportDispatchCsv() {
+    if (!dispatchData) return;
+    const stamp = new Date().toISOString().slice(0, 10);
+    if (dispatchTab === 'dispatch') {
+      const rows: (string | number)[][] = [
+        ['车间', '产线', '排产日期', '承诺交期', '工单号', 'SKU编码', '商品名称', '计划量(箱)', '工时(h)', '校验状态'],
+        ...dispatchData.dispatch_rows.map((r) => [
+          r.workshop_name, r.line_name, r.start_date, r.due_date, r.mo_id, r.sku_id, r.sku_name, r.plan_qty, r.plan_hours, r.check_status,
+        ]),
+      ];
+      downloadCsv(rows, `车间生产派工指令单-${dispatchDate}-${stamp}.csv`);
+    } else {
+      const rows: (string | number)[][] = [
+        ['排产日期', '产线', '工单号', 'SKU编码', '商品名称', '物料编码', '物料名称', '需领用量', '单位', '当前在库', '库存状态'],
+        ...dispatchData.picking_rows.map((r) => [
+          r.start_date, r.line_name, r.mo_id, r.sku_id, r.sku_name, r.material_id, r.material_name, r.required_qty, r.unit, r.on_hand, r.status,
+        ]),
+      ];
+      downloadCsv(rows, `仓库领料清单-${dispatchDate}-${stamp}.csv`);
+    }
+    pushToast('ok', '已导出车间派工 / 仓库领料 CSV');
+  }
 
   const bottleneckLine = useMemo(() => {
     if (!lines.length) return null;
@@ -634,6 +858,18 @@ export default function ApsPage() {
         </div>
 
         <div className="v3-aps-actions">
+          <button className="btn btn-sm" onClick={() => setCapDrawerOpen(true)}>
+            工艺与日产能设置
+          </button>
+          <button
+            className="btn btn-sm"
+            onClick={() => {
+              setDispatchOpen(true);
+              loadDispatchSheet(dispatchDate);
+            }}
+          >
+            车间派工与领料单
+          </button>
           <button className="btn btn-sm" disabled={recomputing} onClick={() => { void handleRecompute(); }}>
             {recomputing ? '求解重算中…' : '重算最优排程'}
           </button>
@@ -820,8 +1056,9 @@ export default function ApsPage() {
                     if (blk.kind === 'maint' && blk.maint) {
                       const mb = blk.maint;
                       return (
-                        <div
+                        <button
                           key={blk.key}
+                          type="button"
                           className="v3-gantt-maint"
                           style={{
                             left: `${blk.leftPct}%`,
@@ -829,10 +1066,16 @@ export default function ApsPage() {
                             top: `${topPx}px`,
                             height: `${LANE_ITEM_H}px`,
                           }}
-                          title={`设备检修：${mb.label}（${mb.hours}h）`}
+                          title={`设备检修（点击可平移或压缩）：${mb.label}（${mb.hours}h）`}
+                          onClick={() => {
+                            if (!mb.id) return;
+                            setEditingMaint(mb);
+                            setMaintDate(mb.start_date || data?.start_date || '2026-12-10');
+                            setMaintHours(mb.hours || 4);
+                          }}
                         >
                           检修
-                        </div>
+                        </button>
                       );
                     }
                     if (blk.kind === 'cip' && blk.cip) {
@@ -858,10 +1101,13 @@ export default function ApsPage() {
                       const job = blk.job;
                       const tone = getJobTone(job, freezeDays, simChangedIds.has(job.mo_id));
                       const isSel = selectedMoId === job.mo_id;
+                      const tlStatus = job.check_status || (tone === 'late' || tone === 'shortage' ? 'red' : 'green');
                       return (
                         <button
                           key={blk.key}
                           type="button"
+                          data-mo-id={job.mo_id}
+                          data-line-code={job.line_code}
                           className={`v3-gantt-job is-${tone} ${isSel ? 'is-selected' : ''}`}
                           style={{
                             left: `${blk.leftPct}%`,
@@ -869,12 +1115,14 @@ export default function ApsPage() {
                             top: `${topPx}px`,
                             height: `${LANE_ITEM_H}px`,
                           }}
-                          title={`${job.mo_id} · ${job.sku_name} · ${fmtNum(job.plan_qty, 0)}箱 · 工时 ${fmtNum(job.plan_hours, 1)}h · 换线 ${fmtNum(job.setup_hours, 2)}h · 交期 ${job.due_date}${job.sandbox_note ? ` · ${job.sandbox_note}` : ''}`}
+                          title={`${job.mo_id} · ${job.sku_id} ${job.sku_name} · ${fmtNum(job.plan_qty, 0)}箱 · 工时 ${fmtNum(job.plan_hours, 1)}h · 换线 ${fmtNum(job.setup_hours, 2)}h · 交期 ${job.due_date}${job.replenish_warning ? ` · ${job.replenish_warning}` : ''}${job.sandbox_note ? ` · ${job.sandbox_note}` : ''}`}
                           onClick={() => handleSelectJob(job)}
                         >
+                          <i className={`v3-tl-dot is-${tlStatus}`} aria-label={`状态灯:${tlStatus}`} />
                           {tone === 'locked' && <LockIcon size={10} />}
                           {tone === 'sim' && <span className="v3-sim-badge">沙箱</span>}
-                          <span className="v3-job-txt">{job.sku_name}</span>
+                          {job.replenish_warning && <span className="v3-repl-badge">待补采</span>}
+                          <span className="v3-job-txt">{job.sku_id} {job.sku_name}</span>
                         </button>
                       );
                     }
@@ -996,14 +1244,35 @@ export default function ApsPage() {
           const frozen = isJobInFreezeZone(selectedJob, freezeDays);
           const tone = getJobTone(selectedJob, freezeDays, simChangedIds.has(selectedJob.mo_id));
           const bomEntries = data?.bom_eta_map?.[selectedJob.mo_id] ?? [];
+          const tMeta = data?.traffic_meta?.[selectedJob.mo_id];
+          const tlStatus = selectedJob.check_status || tMeta?.check_status || (tone === 'late' || tone === 'shortage' ? 'red' : 'green');
+          const tlIssues = selectedJob.check_issues || tMeta?.check_issues || [];
+          const donors = tMeta?.donor_candidates ?? [];
+          const allowedLines = selectedJob.allowed_lines.length ? selectedJob.allowed_lines : lines.map((l) => l.line_code);
+          const curLineIdx = allowedLines.indexOf(editLine);
 
           return (
             <div className="v3-wo-drawer">
               <div className="v3-wo-head-strip">
                 <span className={tonePill(tone)}>{toneLabel(tone)}</span>
+                <span className={`v3-tl-pill is-${tlStatus}`}>
+                  {tlStatus === 'green' ? '● 绿灯通过' : tlStatus === 'yellow_override' ? '● 黄灯特批放行' : '● 红灯预警'}
+                </span>
                 <span className="tnum">计划量：{fmtNum(selectedJob.plan_qty, 0)} 箱</span>
                 <span className="tnum">工时：{fmtNum(selectedJob.plan_hours, 1)} h</span>
               </div>
+
+              {selectedJob.replenish_warning && (
+                <div className="v3-sim-drawer-note">⚠️ {selectedJob.replenish_warning}</div>
+              )}
+              {tlStatus === 'yellow_override' && selectedJob.override_reason && (
+                <div className="v3-sim-drawer-note">🟡 黄色特批放行原因：{selectedJob.override_reason}</div>
+              )}
+              {tlIssues.length > 0 && (
+                <div className="v3-tl-issues">
+                  {tlIssues.map((iss, idx) => <div key={idx}>• {iss}</div>)}
+                </div>
+              )}
 
               {frozen && (
                 <div className="v3-freeze-alert">
@@ -1055,13 +1324,31 @@ export default function ApsPage() {
                   )}
                   <div className="v3-wo-form">
                     <label>
-                      <span>目标产线</span>
-                      <select className="v3-select" value={editLine} onChange={(e) => setEditLine(e.target.value)}>
-                        {(selectedJob.allowed_lines.length ? selectedJob.allowed_lines : lines.map((l) => l.line_code)).map((lc) => {
-                          const lName = lines.find((x) => x.line_code === lc)?.line_name || lc;
-                          return <option key={lc} value={lc}>{lName}</option>;
-                        })}
-                      </select>
+                      <span>目标产线（上下换线）</span>
+                      <div className="v3-line-step-row">
+                        <select className="v3-select" value={editLine} onChange={(e) => setEditLine(e.target.value)}>
+                          {allowedLines.map((lc) => {
+                            const lName = lines.find((x) => x.line_code === lc)?.line_name || lc;
+                            return <option key={lc} value={lc}>{lName}</option>;
+                          })}
+                        </select>
+                        <button
+                          type="button"
+                          className="btn btn-xs"
+                          disabled={curLineIdx <= 0}
+                          onClick={() => { if (curLineIdx > 0) setEditLine(allowedLines[curLineIdx - 1]); }}
+                        >
+                          ↑ 上移
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-xs"
+                          disabled={curLineIdx < 0 || curLineIdx >= allowedLines.length - 1}
+                          onClick={() => { if (curLineIdx >= 0 && curLineIdx < allowedLines.length - 1) setEditLine(allowedLines[curLineIdx + 1]); }}
+                        >
+                          ↓ 下移
+                        </button>
+                      </div>
                     </label>
                     <label>
                       <span>调整目标交期（D{freezeDays + 1}–D{horizonDays} 弹性区）</span>
@@ -1086,12 +1373,331 @@ export default function ApsPage() {
                       {savingMove ? '正在保存并重排…' : '保存改线/移日并实时刷新'}
                     </button>
                   </div>
+
+                  {/* 4 大人工干预动作 + 黄色警告兜底放行 */}
+                  {!isSandboxMode && (tlStatus === 'red' || selectedJob.kitting_status === '缺料' || selectedJob.on_time === false) && (
+                    <div className="v3-intervene-box">
+                      <h5>红灯异常 · 4 大人工干预动作（均写入审计日志）</h5>
+
+                      <div className="v3-int-row">
+                        <span>1) 催采购提前到货（改 ETA）</span>
+                        <div className="v3-int-ctrl">
+                          <input type="date" className="text-input" value={expEta} onChange={(e) => setExpEta(e.target.value)} />
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-primary"
+                            disabled={intervening !== ''}
+                            onClick={() => { void handleIntervene('expedite_po'); }}
+                          >
+                            催采转绿
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="v3-int-row">
+                        <span>2) 挪用远期公用料（远期单挂待补采提醒）</span>
+                        <div className="v3-int-ctrl">
+                          <select className="v3-select" value={donorMo} onChange={(e) => setDonorMo(e.target.value)}>
+                            {donors.map((d) => (
+                              <option key={d.mo_id} value={d.mo_id}>
+                                {d.mo_id} · {d.sku_name} ({d.due_date.slice(5)})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-primary"
+                            disabled={intervening !== '' || !donorMo}
+                            onClick={() => { void handleIntervene('borrow_shared_material'); }}
+                          >
+                            借调转绿
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="v3-int-row">
+                        <span>3) 启用已审批替代料</span>
+                        <div className="v3-int-ctrl">
+                          <select className="v3-select" value={altMatId} onChange={(e) => setAltMatId(e.target.value)}>
+                            <option value="M-003">M-003 → 环保可降解内托 (ALT-M003)</option>
+                            <option value="M-006">M-006 → 国产碱化可可粉 (ALT-M006)</option>
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-primary"
+                            disabled={intervening !== ''}
+                            onClick={() => { void handleIntervene('use_alternate'); }}
+                          >
+                            启用替代料
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="v3-int-row">
+                        <span>4) 拆单先产齐套量 / 周末加班班次</span>
+                        <div className="v3-int-ctrl">
+                          <input
+                            type="number"
+                            className="text-input"
+                            style={{ width: 84 }}
+                            min={50}
+                            max={Math.max(50, selectedJob.plan_qty - 50)}
+                            value={splitQty}
+                            onChange={(e) => setSplitQty(Number(e.target.value) || 0)}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            disabled={intervening !== ''}
+                            onClick={() => { void handleIntervene('split_or_overtime', { split_qty: splitQty }); }}
+                          >
+                            一键拆单
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            disabled={intervening !== ''}
+                            onClick={() => { void handleIntervene('split_or_overtime', { overtime_hours: 4 }); }}
+                          >
+                            加班+4h
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            disabled={intervening !== ''}
+                            onClick={() => { void handleIntervene('split_or_overtime', { overtime_hours: 8 }); }}
+                          >
+                            加班+8h
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="v3-int-row is-override">
+                        <span>兜底：带黄色警告特批放行</span>
+                        <div className="v3-int-ctrl">
+                          <input
+                            type="text"
+                            className="text-input"
+                            placeholder="填写特批放行原因"
+                            value={overrideReason}
+                            onChange={(e) => setOverrideReason(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            disabled={intervening !== ''}
+                            onClick={() => { void handleIntervene('yellow_override'); }}
+                          >
+                            黄灯放行
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           );
         })()}
       </SlideDrawer>
+
+      {/* 工艺与日产能设置抽屉（三向调节·长短） */}
+      <SlideDrawer
+        open={capDrawerOpen}
+        title="工艺与日产能设置（三向调节·长短）"
+        subtitle="调整各产线日产能（箱/天）后，系统实时重算工单耗时、甘特图条宽、产线负荷与向上回传口径"
+        width={480}
+        onClose={() => setCapDrawerOpen(false)}
+      >
+        <div className="v3-cap-list">
+          {(data?.line_capacities ?? []).map((lc) => (
+            <div key={lc.line_code} className="v3-cap-row" data-cap-line={lc.line_code}>
+              <div>
+                <strong>{lc.line_name}</strong>
+                <small className="tnum">当前节拍 {fmtNum(lc.net_rate, 1)} 箱/h · {lc.hours_per_day}h/天 · {lc.workdays_per_wk}天/周</small>
+              </div>
+              <div className="v3-cap-ctrl">
+                <input
+                  type="number"
+                  className="text-input tnum"
+                  min={100}
+                  max={20000}
+                  step={50}
+                  value={capDraft[lc.line_code] ?? String(Math.round(lc.daily_capacity_cases))}
+                  onChange={(e) => setCapDraft((prev) => ({ ...prev, [lc.line_code]: e.target.value }))}
+                />
+                <span>箱/天</span>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-primary"
+                  disabled={savingCapLine === lc.line_code}
+                  onClick={() => { void handleSaveLineCapacity(lc.line_code); }}
+                >
+                  {savingCapLine === lc.line_code ? '重算中…' : '保存重算'}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </SlideDrawer>
+
+      {/* 设备检修窗口平移/压缩精简弹窗（三向调节·左右） */}
+      {editingMaint && (
+        <div className="modal-backdrop" onClick={() => setEditingMaint(null)}>
+          <div className="modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <strong>调整设备检修窗口 · {editingMaint.line_code}</strong>
+              <button type="button" className="link-btn" onClick={() => setEditingMaint(null)}>关闭</button>
+            </div>
+            <div className="modal-body">
+              <p className="sub-text" style={{ marginBottom: 10 }}>{editingMaint.label}</p>
+              <div className="v3-wo-form">
+                <label>
+                  <span>平移检修日期</span>
+                  <input type="date" className="text-input" value={maintDate} onChange={(e) => setMaintDate(e.target.value)} />
+                </label>
+                <label>
+                  <span>压缩/调整检修时长（小时）</span>
+                  <input
+                    type="number"
+                    className="text-input"
+                    min={1}
+                    max={16}
+                    step={0.5}
+                    value={maintHours}
+                    onChange={(e) => setMaintHours(Number(e.target.value) || 1)}
+                  />
+                </label>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+                <button type="button" className="btn btn-sm" onClick={() => setEditingMaint(null)}>取消</button>
+                <button type="button" className="btn btn-sm btn-primary" disabled={savingMaint} onClick={() => { void handleSaveMaint(); }}>
+                  {savingMaint ? '保存中…' : '保存并刷新甘特图'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 阶段三向下输出：车间生产派工与仓库领料单弹窗 */}
+      {dispatchOpen && (
+        <div className="modal-backdrop" onClick={() => setDispatchOpen(false)}>
+          <div className="modal-card v3-dispatch-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <strong>车间生产派工指令单 &amp; 仓库领料清单</strong>
+                <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>
+                  按「车间 → 产线 → 日期 → SKU」汇总最终可执行派工与 BOM 领料明细
+                </small>
+              </div>
+              <button type="button" className="link-btn" onClick={() => setDispatchOpen(false)}>关闭</button>
+            </div>
+            <div className="modal-body">
+              <div className="v3-dispatch-bar">
+                <div className="seg-group">
+                  <button
+                    type="button"
+                    className={`seg-btn ${dispatchTab === 'dispatch' ? 'active' : ''}`}
+                    onClick={() => setDispatchTab('dispatch')}
+                  >
+                    生产派工指令单 ({dispatchData?.dispatch_rows.length ?? 0})
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${dispatchTab === 'picking' ? 'active' : ''}`}
+                    onClick={() => setDispatchTab('picking')}
+                  >
+                    仓库领料清单 ({dispatchData?.picking_rows.length ?? 0})
+                  </button>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <select
+                    className="v3-select"
+                    value={dispatchDate}
+                    onChange={(e) => {
+                      setDispatchDate(e.target.value);
+                      loadDispatchSheet(e.target.value);
+                    }}
+                  >
+                    <option value="all">全部 14 天排程</option>
+                    {(dispatchData?.available_dates ?? []).map((dt) => (
+                      <option key={dt} value={dt}>{dt}</option>
+                    ))}
+                  </select>
+                  <button type="button" className="btn btn-sm btn-primary" onClick={handleExportDispatchCsv}>
+                    导出 CSV
+                  </button>
+                </div>
+              </div>
+
+              {dispatchLoading ? (
+                <div className="empty-state">正在汇总车间派工与仓库领料清单…</div>
+              ) : dispatchTab === 'dispatch' ? (
+                <div className="tbl-wrap" style={{ maxHeight: 420, overflow: 'auto' }}>
+                  <table className="tbl v3-compact-tbl">
+                    <thead>
+                      <tr>
+                        <th>车间</th>
+                        <th>产线</th>
+                        <th>排产日期</th>
+                        <th>工单号</th>
+                        <th>SKU / 商品</th>
+                        <th className="num">计划量</th>
+                        <th className="num">工时</th>
+                        <th>校验灯</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(dispatchData?.dispatch_rows ?? []).map((r) => (
+                        <tr key={r.mo_id}>
+                          <td>{r.workshop_name}</td>
+                          <td>{r.line_name}</td>
+                          <td className="tnum">{r.start_date}</td>
+                          <td className="tnum">{r.mo_id}</td>
+                          <td><strong>{r.sku_id}</strong> {r.sku_name}</td>
+                          <td className="num tnum">{fmtNum(r.plan_qty, 0)} 箱</td>
+                          <td className="num tnum">{fmtNum(r.plan_hours, 1)} h</td>
+                          <td><span className={`v3-tl-pill is-${r.check_status}`}>{r.check_status === 'green' ? '绿灯' : r.check_status === 'yellow_override' ? '黄灯特批' : '红灯'}</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="tbl-wrap" style={{ maxHeight: 420, overflow: 'auto' }}>
+                  <table className="tbl v3-compact-tbl">
+                    <thead>
+                      <tr>
+                        <th>排产日期</th>
+                        <th>产线 / 工单</th>
+                        <th>产品 SKU</th>
+                        <th>物料编码 / 品名</th>
+                        <th className="num">需领用量</th>
+                        <th className="num">当前在库</th>
+                        <th>状态</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(dispatchData?.picking_rows ?? []).map((r, idx) => (
+                        <tr key={`${r.mo_id}-${r.material_id}-${idx}`}>
+                          <td className="tnum">{r.start_date}</td>
+                          <td>{r.line_name} · {r.mo_id}</td>
+                          <td>{r.sku_id} {r.sku_name}</td>
+                          <td><strong>{r.material_id}</strong> {r.material_name}</td>
+                          <td className="num tnum"><strong>{fmtNum(r.required_qty, 1)} {r.unit}</strong></td>
+                          <td className="num tnum">{fmtNum(r.on_hand, 1)} {r.unit}</td>
+                          <td><span className={`pill ${r.status === '库存充足' ? 'pill-ok' : 'pill-warn'}`}>{r.status}</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

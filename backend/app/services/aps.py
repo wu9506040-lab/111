@@ -1521,7 +1521,9 @@ def _enrich_plan_timeline(
         hours = float(ev.get("impact_h") or 0.0) or min(hpd * span_days, hpd)
         maint_blocks.append(
             {
+                "id": ev.get("id"),
                 "line_code": line_code,
+                "start_date": str(ev.get("start_date") or "")[:10],
                 "start_hour": round(day_idx * hpd, 3),
                 "hours": round(min(hours, hpd), 3),
                 "type": "maint",
@@ -1962,6 +1964,8 @@ def get_aps_overview(
         "shadow_mode": v3_meta["shadow_mode"],
         "ai_recommendations": v3_meta["ai_recommendations"],
         "bom_eta_map": v3_meta["bom_eta_map"],
+        "traffic_meta": v3_meta["traffic_meta"],
+        "line_capacities": v3_meta["line_capacities"],
         "is_persisted_active": is_persisted_active,
         "active_source_draft_id": active_source_draft_id,
         "day_labels": [
@@ -2854,11 +2858,18 @@ def _build_aps_v3_meta(
         },
     ]
 
+    from backend.app.services import aps_closed_loop
+
+    traffic_meta = aps_closed_loop.enrich_aps_items_with_traffic_light(conn, items)
+    line_capacities = aps_closed_loop.get_line_capacities(conn, factory="all")
+
     return {
         "freeze_days": freeze_days,
         "shadow_mode": shadow_mode,
         "ai_recommendations": recs,
         "bom_eta_map": bom_eta_map,
+        "traffic_meta": traffic_meta,
+        "line_capacities": line_capacities,
     }
 
 

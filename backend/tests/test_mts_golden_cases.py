@@ -459,3 +459,128 @@ def test_v3_sim_aps_draft_items_overrides_and_l3_dedup(isolated_app) -> None:
     assert len(r_after.json()["data"]["active_plan"]["items"]) == base_count
 
 
+def test_v3_closed_loop_net_req_aps_3way_interventions_dispatch_feedback(isolated_app) -> None:
+    """全链路闭环回归：
+    ① 调整安全库存/物流天数后净需求与最晚完工日计算准确；
+    ② 调高日产能后工单耗时缩短且 OTD / 向上回传变化；
+    ③ 催采购改 ETA、挪用远期公用料挂待补采标记、拆单、黄色警告放行全通并写审计日志；
+    ④ 车间派工与领料单按产线/日期正确输出；
+    ⑤ APS 排产结果按 SKU×周真实回传销售预测并算出供需缺口。
+    """
+    from datetime import date
+
+    client, _ = isolated_app
+    hdr = {"X-User": "admin"}
+
+    # ① 净需求与交期倒推核算
+    r_net1 = client.get("/api/v1/demand/net-requirements?safety_stock_days=7&transit_lead_days=2")
+    r_net2 = client.get("/api/v1/demand/net-requirements?safety_stock_days=14&transit_lead_days=4")
+    assert r_net1.status_code == 200 and r_net2.status_code == 200
+    d1, d2 = r_net1.json()["data"], r_net2.json()["data"]
+    assert d2["total_net_qty"] > d1["total_net_qty"]
+    it1 = d1["items"][0]
+    it2 = next(x for x in d2["items"] if x["sku_id"] == it1["sku_id"])
+    assert (date.fromisoformat(it1["customer_due_date"]) - date.fromisoformat(it1["latest_finish_date"])).days == 2
+    assert (date.fromisoformat(it2["customer_due_date"]) - date.fromisoformat(it2["latest_finish_date"])).days == 4
+
+    r_gen = client.post(
+        "/api/v1/demand/generate-work-orders",
+        json={"safety_stock_days": 8, "transit_lead_days": 2, "factory": "all", "actor": "需求计划员"},
+        headers=hdr,
+    )
+    assert r_gen.status_code == 200
+    assert r_gen.json()["data"]["pending_order_count"] > 0
+
+    # ② 调高日产能后该线工单耗时缩短
+    r_aps0 = client.get("/api/v1/aps/overview?horizon_days=14")
+    assert r_aps0.status_code == 200
+    aps0 = r_aps0.json()["data"]
+    l1_jobs_before = [j for j in aps0["active_plan"]["items"] if j["line_code"] == "L1" and j["status"] == "已排产"]
+    l1_hours_before = sum(j["plan_hours"] for j in l1_jobs_before)
+    l1_cap = next(c for c in aps0["line_capacities"] if c["line_code"] == "L1")
+
+    r_cap = client.put(
+        "/api/v1/aps/lines/L1/capacity",
+        json={"daily_capacity_cases": round(l1_cap["daily_capacity_cases"] * 1.4, 0), "factory": "all", "actor": "张厂长"},
+        headers=hdr,
+    )
+    assert r_cap.status_code == 200
+    aps1 = r_cap.json()["data"]["overview"]
+    l1_jobs_after = [j for j in aps1["active_plan"]["items"] if j["line_code"] == "L1" and j["status"] == "已排产"]
+    l1_hours_after = sum(j["plan_hours"] for j in l1_jobs_after)
+    assert l1_hours_after < l1_hours_before
+
+    # 检修窗口调整
+    maints = aps1["active_plan"].get("maint_blocks") or []
+    if maints and maints[0].get("id"):
+        r_m = client.put(
+            f"/api/v1/aps/downtime/{maints[0]['id']}",
+            json={"start_date": "2026-12-12", "impact_h": 2.0, "factory": "all", "actor": "张厂长"},
+            headers=hdr,
+        )
+        assert r_m.status_code == 200
+
+    # ③ 4 大人工干预 + 黄色兜底放行
+    items_now = aps1["active_plan"]["items"]
+    red_jobs = [j for j in items_now if j.get("check_status") == "red" or j.get("kitting_status") == "缺料"]
+    flex_jobs = [j for j in items_now if not j.get("is_frozen") and j.get("kitting_status") == "齐套"]
+    assert len(flex_jobs) >= 2
+    target_a = red_jobs[0]["mo_id"] if red_jobs else flex_jobs[0]["mo_id"]
+    donor_id = flex_jobs[-1]["mo_id"]
+
+    # 3a 挪用远期公用料 → 远期单挂待补采提醒
+    r_b = client.post(
+        f"/api/v1/aps/work-orders/{target_a}/intervene",
+        json={"action": "borrow_shared_material", "donor_mo_id": donor_id, "factory": "all", "actor": "张厂长"},
+        headers=hdr,
+    )
+    assert r_b.status_code == 200
+    donor_after = next(j for j in r_b.json()["data"]["overview"]["active_plan"]["items"] if j["mo_id"] == donor_id)
+    assert "待补采" in (donor_after.get("replenish_warning") or "")
+
+    # 3b 催采购提前
+    r_e = client.post(
+        f"/api/v1/aps/work-orders/{target_a}/intervene",
+        json={"action": "expedite_po", "new_eta_date": "2026-12-09", "factory": "all", "actor": "张厂长"},
+        headers=hdr,
+    )
+    assert r_e.status_code == 200
+
+    # 3c 拆单
+    split_mo = flex_jobs[0]["mo_id"]
+    r_sp = client.post(
+        f"/api/v1/aps/work-orders/{split_mo}/intervene",
+        json={"action": "split_or_overtime", "split_qty": round(flex_jobs[0]["plan_qty"] * 0.5, 0), "overtime_hours": 4, "factory": "all", "actor": "张厂长"},
+        headers=hdr,
+    )
+    assert r_sp.status_code == 200
+    assert any(j["mo_id"] == f"{split_mo}-B" for j in r_sp.json()["data"]["overview"]["active_plan"]["items"])
+
+    # 3d 黄色警告兜底放行
+    r_y = client.post(
+        f"/api/v1/aps/work-orders/{flex_jobs[1]['mo_id']}/intervene",
+        json={"action": "yellow_override", "reason": "大客户特批放行", "factory": "all", "actor": "张厂长"},
+        headers=hdr,
+    )
+    assert r_y.status_code == 200
+    y_job = next(j for j in r_y.json()["data"]["overview"]["active_plan"]["items"] if j["mo_id"] == flex_jobs[1]["mo_id"])
+    assert y_job["check_status"] == "yellow_override"
+
+    # ④ 车间派工与领料单输出
+    r_disp = client.get("/api/v1/aps/dispatch-sheet?factory=all&target_date=all")
+    assert r_disp.status_code == 200
+    disp = r_disp.json()["data"]
+    assert disp["summary"]["total_orders"] > 0
+    assert len(disp["dispatch_rows"]) > 0
+    assert len(disp["picking_rows"]) > 0
+
+    # ⑤ APS 排产结果按 SKU×周回传销售预测并算出供需缺口
+    r_bd = client.get("/api/v1/demand/consensus?horizon_weeks=8")
+    assert r_bd.status_code == 200
+    bd = r_bd.json()["data"]
+    assert all("aps_scheduled_qty" in m and "supply_demand_gap" in m for m in bd["matrix"])
+    assert len(bd.get("aps_feedback_by_sku") or {}) > 0
+    assert any(m["aps_scheduled_qty"] > 0 for m in bd["matrix"])
+
+
+

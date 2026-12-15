@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceLine,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -131,6 +131,8 @@ interface MatrixRow {
   activity_qty: number;
   sales_target_qty: number;
   consensus_qty: number;
+  aps_scheduled_qty?: number;
+  supply_demand_gap?: number;
   diff_qty: number;
   edited: boolean;
   closed: boolean;
@@ -145,6 +147,32 @@ interface Board {
   activities: Activity[];
   formula_closed: boolean;
   locked: boolean;
+  aps_feedback_by_sku?: Record<string, Record<string, number>>;
+  aps_feedback_by_cat?: Record<string, Record<string, number>>;
+}
+
+interface NetReqItem {
+  sku_id: string;
+  sku_name: string;
+  category: string;
+  main_line: string;
+  source_week: string;
+  gross_qty: number;
+  available_inv: number;
+  safety_stock_qty: number;
+  net_qty: number;
+  customer_due_date: string;
+  latest_finish_date: string;
+}
+
+interface NetReqSummary {
+  version: string;
+  safety_stock_days: number;
+  transit_lead_days: number;
+  total_net_qty: number;
+  pending_order_count: number;
+  items: NetReqItem[];
+  pending_pool: NetReqItem[];
 }
 
 interface SkuDetail {
@@ -216,6 +244,7 @@ function monthKey(iso: string): string {
 }
 
 export default function DemandPage() {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
     meta, version, setVersion, factory, selectedSku, setSelectedSku, refreshTick, refreshAll,
@@ -243,6 +272,9 @@ export default function DemandPage() {
   const [eventRows, setEventRows] = useState<Activity[]>([]);
   const [eventLoading, setEventLoading] = useState(false);
   const [manualStamp, setManualStamp] = useState('');
+  const [ssDays, setSsDays] = useState<number>(7);
+  const [transitDays, setTransitDays] = useState<number>(2);
+  const [netReq, setNetReq] = useState<NetReqSummary | null>(null);
   const urlIntentHandled = useRef(false);
 
   const activeVersion = meta?.enterprise.active_version || '';
@@ -293,6 +325,19 @@ export default function DemandPage() {
       void openEvents();
     }
   }, [overview, searchParams]);
+
+  useEffect(() => {
+    let alive = true;
+    apiGet<NetReqSummary>('/demand/net-requirements', {
+      version: version || undefined,
+      factory,
+      safety_stock_days: ssDays,
+      transit_lead_days: transitDays,
+    })
+      .then((res) => { if (alive) setNetReq(res); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [version, factory, ssDays, transitDays, refreshTick]);
 
   useEffect(() => { setManualStamp(''); }, [effectiveVersion]);
 
@@ -399,6 +444,12 @@ export default function DemandPage() {
         activityCount: block ? block.activities.filter((x) => x.included).length : 0,
       });
     });
+    // 在最后一周历史实绩点（W49 11/30）补写纯绘图衔接点，消除 W49 → W50 曲线断点（Tooltip 仍仅展示历史实绩）
+    const lastHistPoint = [...points].reverse().find((p) => p.phase === 'history');
+    if (lastHistPoint && lastHistPoint.actual != null) {
+      lastHistPoint.baseline = lastHistPoint.actual;
+      lastHistPoint.consensus = lastHistPoint.actual;
+    }
     if (granularity === 'week') return points;
     const groups = new Map<string, ChartPoint[]>();
     points.forEach((p) => groups.set(monthKey(p.key), [...(groups.get(monthKey(p.key)) || []), p]));
@@ -419,6 +470,11 @@ export default function DemandPage() {
         activityCount: rows.reduce((acc, p) => acc + p.activityCount, 0),
       };
     });
+    const lastHistMonth = [...monthly].reverse().find((p) => p.phase === 'history');
+    if (lastHistMonth && lastHistMonth.actual != null) {
+      lastHistMonth.baseline = lastHistMonth.actual;
+      lastHistMonth.consensus = lastHistMonth.actual;
+    }
     return monthly;
   }, [scope, board, selectedNodeId, selectedNode, granularity, metric, nodeRatio, histN, futureN, anchorWeek, anchorYear]);
 
@@ -535,12 +591,24 @@ export default function DemandPage() {
     if (!board) return;
     setBusy('publish');
     try {
-      const res = await apiPost<{ receipt_no: string; total_qty: number; message: string }>('/demand/consensus/publish', {
+      const res = await apiPost<{ message: string; pending_order_count: number; total_net_qty: number; aps_otd_pct: number }>(
+        '/demand/generate-work-orders',
+        {
+          version: board.version,
+          factory,
+          safety_stock_days: ssDays,
+          transit_lead_days: transitDays,
+          actor: currentUser?.display_name || '需求计划员',
+        },
+      );
+      await apiPost<{ receipt_no: string; total_qty: number; message: string }>('/demand/consensus/publish', {
         version: board.version,
         weeks: board.weeks,
         actor: currentUser?.display_name || '需求计划员',
       });
-      pushToast('ok', `${res.message} · 合计 ${fmtNum(res.total_qty, 0)} 件`);
+      await refreshBoard();
+      refreshAll();
+      pushToast('ok', res.message);
     } catch (e) {
       pushToast('err', `发布排产失败：${(e as Error).message}`);
     } finally {
@@ -706,7 +774,7 @@ export default function DemandPage() {
             {pipelineBusy ? '重算中…' : '智能重算（草稿态）'}
           </button>
           <button className="btn btn-sm btn-primary" disabled={busy === 'publish'} onClick={() => void handlePublish()}>
-            发布新版至排产（MPS）
+            {busy === 'publish' ? '生成排产中…' : '发布新版至排产（生成待排工单池）'}
           </button>
           <a className="btn btn-sm" href={exportDownloadUrl('forecast', factory, effectiveVersion)}>导出</a>
         </div>
@@ -831,10 +899,60 @@ export default function DemandPage() {
       </div>
 
       <section className="card v3-consensus-card">
+        {/* 阶段一：净需求与交期倒推可调参数条 */}
+        <div className="v3-netreq-bar">
+          <div className="v3-netreq-title">
+            <strong>净需求与交期倒推</strong>
+            <small>净生产需求 = max(0, 共识/实单 − 当前可用库存 + 安全库存) · 最晚完工日 = 客户交期 − 物流提前期</small>
+          </div>
+          <div className="v3-netreq-controls">
+            <label className="v3-netreq-field">
+              <span>安全库存水位</span>
+              <input
+                type="number"
+                min={0}
+                max={30}
+                step={1}
+                value={ssDays}
+                onChange={(e) => setSsDays(Math.max(0, Math.min(30, Number(e.target.value) || 0)))}
+              />
+              <em>天</em>
+            </label>
+            <label className="v3-netreq-field">
+              <span>物流运输提前期</span>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                step={1}
+                value={transitDays}
+                onChange={(e) => setTransitDays(Math.max(0, Math.min(10, Number(e.target.value) || 0)))}
+              />
+              <em>天</em>
+            </label>
+            <div className="v3-netreq-stat tnum">
+              <span>净缺口汇总</span>
+              <strong>{fmtNum(netReq?.total_net_qty ?? 0, 0)} 箱</strong>
+            </div>
+            <div className="v3-netreq-stat tnum">
+              <span>待排产工单池</span>
+              <strong>{netReq?.pending_order_count ?? 0} 笔</strong>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={busy === 'publish'}
+              onClick={() => void handlePublish()}
+            >
+              {busy === 'publish' ? '生成中…' : '生成待排产工单池 → APS'}
+            </button>
+          </div>
+        </div>
+
         <div className="card-head">
           <div>
             <h3 className="card-title">产销共识调整矩阵（S&amp;OP 需求协同表）</h3>
-            <p className="v3-chart-subtitle">点击任意周次切换下方需求构成拆解 · 共识预测单元格可直接在线编辑</p>
+            <p className="v3-chart-subtitle">点击任意周次切换下方需求构成拆解 · 底部两行实时联动 APS 排产回传与产销缺口</p>
           </div>
           <div className="v3-consensus-actions">
             {board.previous_version && <span className="v3-count">对比上一版 {board.previous_version}</span>}
@@ -896,6 +1014,60 @@ export default function DemandPage() {
                   </td>
                 ))}
               </tr>
+              {(() => {
+                const scopeApsByWk = (ws: string, row: MatrixRow): number => {
+                  if (!selectedNode || selectedNode.level === 'root') {
+                    return Number(row.aps_scheduled_qty ?? 0);
+                  }
+                  if (selectedNode.level === 'category') {
+                    return Number(board.aps_feedback_by_cat?.[selectedNode.label]?.[ws] ?? 0);
+                  }
+                  const sid = skuOfNode(selectedNode.id);
+                  return Number(board.aps_feedback_by_sku?.[sid]?.[ws] ?? 0) * nodeRatio;
+                };
+                const scopeDemByWk = (ws: string, row: MatrixRow): number => {
+                  if (!selectedNode || selectedNode.level === 'root') return row.consensus_qty;
+                  const pt = chartData.find((c) => c.key === ws && c.phase === 'forecast');
+                  if (pt && pt.consensus != null && metric === 'qty') return pt.consensus;
+                  const rawSum = scope.flat_forecast
+                    .filter((r) => r.week_start === ws && nodeFilter(r))
+                    .reduce((acc, r) => acc + r.current_qty, 0);
+                  return Math.round(rawSum * nodeRatio);
+                };
+                return (
+                  <>
+                    <tr className="is-aps-feedback">
+                      <td className="v3-matrix-label">
+                        实际可排产（APS 回传）
+                        <button type="button" className="v3-inline-jump" onClick={() => navigate('/aps')}>去排产 →</button>
+                      </td>
+                      {board.matrix.map((row) => (
+                        <td key={row.week_start} className="tnum">
+                          <strong>{fmtNum(scopeApsByWk(row.week_start, row), 0)}</strong>
+                        </td>
+                      ))}
+                    </tr>
+                    <tr className="is-supply-gap">
+                      <td className="v3-matrix-label">
+                        产销缺口（实际排产 − 共识需求）
+                        <button type="button" className="v3-inline-jump" onClick={() => navigate('/sop')}>去调拨 →</button>
+                      </td>
+                      {board.matrix.map((row) => {
+                        const gap = Math.round(scopeApsByWk(row.week_start, row) - scopeDemByWk(row.week_start, row));
+                        return (
+                          <td
+                            key={row.week_start}
+                            className={`tnum ${gap < 0 ? 'is-gap-neg' : 'is-gap-ok'}`}
+                            title={gap < 0 ? `供给缺口 ${fmtNum(gap, 0)}，建议前往库存调拨或 APS 加班/提速` : '产能满足共识需求'}
+                          >
+                            {gap > 0 ? `+${fmtNum(gap, 0)}` : fmtNum(gap, 0)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </>
+                );
+              })()}
             </tbody>
           </table>
         </div>

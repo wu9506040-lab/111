@@ -44,6 +44,8 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("skus", "carton_qty", "INTEGER NOT NULL DEFAULT 24"),
     ("skus", "gross_margin", "REAL NOT NULL DEFAULT 0.38"),
     ("skus", "pallet_qty", "INTEGER NOT NULL DEFAULT 50"),
+    # V3.1 产销全闭环：工单拖拽指定排程起始日
+    ("work_orders", "pinned_start_date", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 INDEX_STATEMENTS: list[str] = [
@@ -223,6 +225,61 @@ def _ensure_v3_phase3_schema(conn: Any) -> None:
             approved_by TEXT NOT NULL DEFAULT '品控部',
             updated_at TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (material_id, alt_material_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sku_line_rates (
+            sku_id TEXT NOT NULL,
+            line_code TEXT NOT NULL,
+            net_rate REAL NOT NULL DEFAULT 60.0,
+            eff_factor REAL NOT NULL DEFAULT 1.0,
+            is_primary INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (sku_id, line_code)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_daily_calendar (
+            line_code TEXT NOT NULL,
+            plan_date TEXT NOT NULL,
+            shift_mode TEXT NOT NULL DEFAULT 'standard',
+            base_hours REAL NOT NULL DEFAULT 8.0,
+            overtime_hours REAL NOT NULL DEFAULT 0.0,
+            is_off INTEGER NOT NULL DEFAULT 0,
+            overtime_cost_rate REAL NOT NULL DEFAULT 1240.0,
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (line_code, plan_date)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS shortage_allocations (
+            sku_id TEXT NOT NULL,
+            channel_name TEXT NOT NULL,
+            priority_rank INTEGER NOT NULL DEFAULT 1,
+            share_pct REAL NOT NULL DEFAULT 25.0,
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (sku_id, channel_name)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sku_consensus_overrides (
+            version TEXT NOT NULL,
+            week_start TEXT NOT NULL,
+            sku_id TEXT NOT NULL,
+            override_qty REAL NOT NULL DEFAULT 0.0,
+            note TEXT NOT NULL DEFAULT '',
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (version, week_start, sku_id)
         )
         """
     )

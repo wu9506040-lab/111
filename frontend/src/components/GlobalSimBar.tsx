@@ -65,7 +65,15 @@ export default function GlobalSimBar() {
     publishGlobalSim,
     pushToast,
     setSimAffected,
+    sandbox,
+    undoSandboxOp,
+    commitSandbox,
+    discardSandbox,
   } = useAppContext();
+
+  const [sandboxLogOpen, setSandboxLogOpen] = useState(false);
+  const [sandboxCommitOpen, setSandboxCommitOpen] = useState(false);
+  const [sandboxNote, setSandboxNote] = useState('');
 
   const [text, setText] = useState('');
   const [files, setFiles] = useState<File[]>([]);
@@ -217,7 +225,230 @@ export default function GlobalSimBar() {
     setListening(true);
   };
 
-  if (!simState.active) return null;
+  if (!simState.active && !sandbox.active) return null;
+
+  // 全维度交互模拟推演沙箱模式（支持需求全维调参 + 甘特图全维人为干预 + 正式版 vs 模拟版对比 + 覆盖/放弃）
+  if (sandbox.active && !simState.active) {
+    const sb = sandbox.data;
+    const cmp = sb?.comparison;
+    const opsCount = sb?.ops_count ?? 0;
+    const fmtDelta = (val: number, suffix = '', digits = 1) =>
+      `${val > 0 ? '+' : ''}${fmtNum(val, digits)}${suffix}`;
+
+    return (
+      <div className="sim-banner v3-sandbox-banner" role="status" aria-live="polite" data-sandbox-active="1">
+        <div className="sim-banner-main">
+          <span className="sim-banner-tag">
+            <span className="sim-banner-dot" />
+            模拟推演沙箱
+          </span>
+
+          <div className="sim-banner-scenario">
+            <strong>正式版 vs 模拟版实时对比（已试算 {opsCount} 项调整）</strong>
+            <span>在「销售预测」与「智能排产」任意调参、拖拽、加班、增删检修均仅在沙箱生效，不污染正式库</span>
+          </div>
+
+          {cmp && (
+            <div className="sim-banner-kpis">
+              <span className="sim-banner-kpi" data-sb-kpi="otd">
+                交付率 <b className="tnum">{fmtNum(cmp.formal.otd_pct, 1)}%</b>
+                <span className="sim-arrow">→</span>
+                <b className="tnum sim-kpi-after">{fmtNum(cmp.sandbox.otd_pct, 1)}%</b>
+                {cmp.delta.otd_pct !== 0 && <em className="v3-sb-delta">{fmtDelta(cmp.delta.otd_pct, 'pt')}</em>}
+              </span>
+              <span className="sim-banner-kpi" data-sb-kpi="gap">
+                产销缺口 <b className="tnum">{fmtNum(cmp.formal.gap_cases, 0)}</b>
+                <span className="sim-arrow">→</span>
+                <b className="tnum sim-kpi-after">{fmtNum(cmp.sandbox.gap_cases, 0)} 箱</b>
+              </span>
+              <span className="sim-banner-kpi" data-sb-kpi="load">
+                峰值负荷 <b className="tnum">{fmtNum(cmp.formal.max_line_load_pct, 1)}%</b>
+                <span className="sim-arrow">→</span>
+                <b className="tnum sim-kpi-after">{fmtNum(cmp.sandbox.max_line_load_pct, 1)}%</b>
+              </span>
+              <span className="sim-banner-kpi" data-sb-kpi="cost">
+                额外成本 <b className="tnum sim-kpi-after">¥{fmtNum(cmp.delta.extra_cost_yuan, 0)}</b>
+              </span>
+            </div>
+          )}
+
+          <div className="sim-banner-actions">
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => setSandboxLogOpen((v) => !v)}
+            >
+              {sandboxLogOpen ? '收起对比明细 ▴' : `对比明细 (${opsCount}) ▾`}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              disabled={sandbox.running || opsCount === 0}
+              onClick={() => void undoSandboxOp()}
+            >
+              ↩ 沙箱撤销
+            </button>
+            {location.pathname !== '/demand' && (
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/demand')}>
+                去调需求
+              </button>
+            )}
+            {location.pathname !== '/aps' && (
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/aps')}>
+                去调排产
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm btn-cr"
+              disabled={sandbox.running || opsCount === 0}
+              onClick={() => setSandboxCommitOpen(true)}
+            >
+              确认覆盖正式版
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              disabled={sandbox.running}
+              onClick={() => void discardSandbox()}
+            >
+              放弃推演
+            </button>
+          </div>
+        </div>
+
+        {sandboxLogOpen && cmp && sb && (
+          <div className="sim-workbench">
+            <div className="sim-steps-col">
+              <div className="sim-panel-head">
+                <strong>正式版 vs 模拟版 核心指标对比</strong>
+                <span>会话 {sb.session_id} · 创建于 {sb.created_at}</span>
+              </div>
+              <table className="sim-compare-table">
+                <thead>
+                  <tr>
+                    <th>经营与排产指标</th>
+                    <th>正式版（当前落库）</th>
+                    <th>模拟版（沙箱试算）</th>
+                    <th>变动 Diff</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>14 天交付达成率 (OTD)</td>
+                    <td className="tnum">{fmtNum(cmp.formal.otd_pct, 1)}%</td>
+                    <td className="tnum"><strong>{fmtNum(cmp.sandbox.otd_pct, 1)}%</strong></td>
+                    <td className={`tnum ${cmp.delta.otd_pct >= 0 ? 'is-good' : 'is-bad'}`}>{fmtDelta(cmp.delta.otd_pct, ' pt')}</td>
+                  </tr>
+                  <tr>
+                    <td>预测满足率（APS 回传/共识）</td>
+                    <td className="tnum">{fmtNum(cmp.formal.fulfillment_rate_pct, 1)}%</td>
+                    <td className="tnum"><strong>{fmtNum(cmp.sandbox.fulfillment_rate_pct, 1)}%</strong></td>
+                    <td className={`tnum ${cmp.delta.fulfillment_rate_pct >= 0 ? 'is-good' : 'is-bad'}`}>{fmtDelta(cmp.delta.fulfillment_rate_pct, ' pt')}</td>
+                  </tr>
+                  <tr>
+                    <td>产销缺口箱数</td>
+                    <td className="tnum">{fmtNum(cmp.formal.gap_cases, 0)} 箱</td>
+                    <td className="tnum"><strong>{fmtNum(cmp.sandbox.gap_cases, 0)} 箱</strong></td>
+                    <td className={`tnum ${cmp.delta.gap_cases <= 0 ? 'is-good' : 'is-bad'}`}>{fmtDelta(cmp.delta.gap_cases, ' 箱', 0)}</td>
+                  </tr>
+                  <tr>
+                    <td>最高产线负荷（瓶颈线）</td>
+                    <td className="tnum">{fmtNum(cmp.formal.max_line_load_pct, 1)}% ({cmp.formal.bottleneck_line})</td>
+                    <td className="tnum"><strong>{fmtNum(cmp.sandbox.max_line_load_pct, 1)}% ({cmp.sandbox.bottleneck_line})</strong></td>
+                    <td className={`tnum ${cmp.delta.max_line_load_pct <= 0 ? 'is-good' : 'is-bad'}`}>{fmtDelta(cmp.delta.max_line_load_pct, ' pt')}</td>
+                  </tr>
+                  <tr>
+                    <td>加班与增班额外成本</td>
+                    <td className="tnum">¥{fmtNum(cmp.formal.overtime_cost_yuan, 0)}</td>
+                    <td className="tnum"><strong>¥{fmtNum(cmp.sandbox.overtime_cost_yuan, 0)}</strong></td>
+                    <td className={`tnum ${cmp.delta.extra_cost_yuan <= 0 ? 'is-good' : 'is-bad'}`}>¥{fmtDelta(cmp.delta.extra_cost_yuan, '', 0)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div className="sim-controls-col">
+              <div className="sim-panel-head">
+                <strong>沙箱操作轨迹（{opsCount} 项，按顺序可回放覆盖）</strong>
+                <span>未点「确认覆盖正式版」前，刷新或放弃均零污染</span>
+              </div>
+              {opsCount === 0 ? (
+                <div className="empty-state" style={{ padding: '18px 10px' }}>
+                  <div>尚未产生沙箱改动：请直接前往「销售预测」调参/促销，或在「智能排产」拖拽工单、调节拍、加开班次、删改检修或新增备用产线。</div>
+                </div>
+              ) : (
+                <ol className="v3-sb-oplist">
+                  {sb.ops.map((op) => (
+                    <li key={op.id}>
+                      <strong>{op.id}</strong>
+                      <span>{op.label}</span>
+                      <small className="tnum">{op.at.slice(11)}</small>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          </div>
+        )}
+
+        {sandboxCommitOpen && cmp && sb && (
+          <div className="modal-backdrop" onClick={() => setSandboxCommitOpen(false)}>
+            <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+              <div className="modal-head">
+                <strong>确认覆盖正式版计划（共 {opsCount} 项沙箱改动）</strong>
+                <button type="button" className="link-btn" onClick={() => setSandboxCommitOpen(false)}>关闭</button>
+              </div>
+              <div className="modal-body">
+                <p className="sub-text" style={{ marginBottom: 10 }}>
+                  覆盖前系统将自动拍摄全量回滚快照，确认后以下 {opsCount} 项改动将原子持久化写入正式数据库并全站同步：
+                </p>
+                <ol className="v3-sb-oplist" style={{ marginBottom: 10 }}>
+                  {sb.ops.map((op) => (
+                    <li key={op.id}>
+                      <strong>{op.id}</strong>
+                      <span>{op.label}</span>
+                    </li>
+                  ))}
+                </ol>
+                <div className="sim-modal-summary" style={{ marginBottom: 10 }}>
+                  OTD <b>{fmtNum(cmp.formal.otd_pct, 1)}% → {fmtNum(cmp.sandbox.otd_pct, 1)}%</b> ·
+                  产销缺口 <b>{fmtNum(cmp.formal.gap_cases, 0)} → {fmtNum(cmp.sandbox.gap_cases, 0)} 箱</b> ·
+                  额外成本 <b>¥{fmtNum(cmp.delta.extra_cost_yuan, 0)}</b>
+                </div>
+                <label className="sim-field">
+                  <span>覆盖说明（写入治理审计日志）</span>
+                  <input
+                    type="text"
+                    placeholder="如：大促加量+L2周末开班确认方案"
+                    value={sandboxNote}
+                    onChange={(e) => setSandboxNote(e.target.value)}
+                  />
+                </label>
+              </div>
+              <div className="modal-foot">
+                <button type="button" className="btn btn-ghost" onClick={() => setSandboxCommitOpen(false)}>继续推演</button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={sandbox.running}
+                  onClick={async () => {
+                    const ok = await commitSandbox(sandboxNote);
+                    if (ok) {
+                      setSandboxCommitOpen(false);
+                      setSandboxNote('');
+                    }
+                  }}
+                >
+                  {sandbox.running ? '正在落库…' : '确认覆盖正式版并持久化'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const skus = result?.options_meta?.skus ?? [];
   const lines = result?.options_meta?.lines ?? [];

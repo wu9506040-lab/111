@@ -90,6 +90,33 @@ class ConsensusCellReq(BaseModel):
     version: str = ""
     week_start: str
     consensus_qty: float = Field(ge=0)
+    sku_id: str = "ALL"
+    note: str = ""
+    actor: str = "需求计划员"
+
+
+class DemandBulkAdjustReq(BaseModel):
+    version: str | None = None
+    factory: str = "all"
+    scope_type: str = "all"
+    scope_value: str = ""
+    sku_ids: list[str] | None = None
+    weeks: list[str] | None = None
+    pct: float = Field(..., ge=-50.0, le=100.0)
+    note: str = ""
+    actor: str = "需求计划员"
+
+
+class DemandPromoReq(BaseModel):
+    version: str | None = None
+    factory: str = "all"
+    sku_ids: list[str]
+    weeks: list[str] | None = None
+    lift_pct: float = Field(default=20.0, ge=-50.0, le=200.0)
+    extra_qty_per_sku: float = Field(default=0.0, ge=0.0)
+    discount_rate: float = Field(default=0.92, ge=0.5, le=1.0)
+    promo_cost_yuan: float = Field(default=15000.0, ge=0.0)
+    promo_name: str = "临时大促活动"
     actor: str = "需求计划员"
 
 
@@ -544,10 +571,84 @@ def demand_consensus_update(
                     week_start=body.week_start,
                     consensus_qty=body.consensus_qty,
                     actor=body.actor,
+                    sku_id=body.sku_id,
+                    note=body.note,
                 )
             )
     except ValueError as exc:
         return err("CONSENSUS_UPDATE_ERROR", str(exc), 422)
+
+
+@router.post("/demand/bulk-adjust")
+def demand_bulk_adjust(
+    body: DemandBulkAdjustReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.bulk_adjust_demand(
+                    conn,
+                    version=body.version,
+                    factory=body.factory,
+                    scope_type=body.scope_type,
+                    scope_value=body.scope_value,
+                    sku_ids=body.sku_ids,
+                    weeks=body.weeks,
+                    pct=body.pct,
+                    actor=body.actor,
+                    note=body.note,
+                )
+            )
+    except ValueError as exc:
+        return err("DEMAND_BULK_ADJUST_ERROR", str(exc), 422)
+
+
+@router.post("/demand/promo-simulate")
+def demand_promo_simulate(body: DemandPromoReq) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.simulate_promo_batch(
+                    conn,
+                    version=body.version,
+                    factory=body.factory,
+                    sku_ids=body.sku_ids,
+                    weeks=body.weeks,
+                    lift_pct=body.lift_pct,
+                    extra_qty_per_sku=body.extra_qty_per_sku,
+                    discount_rate=body.discount_rate,
+                    promo_cost_yuan=body.promo_cost_yuan,
+                )
+            )
+    except ValueError as exc:
+        return err("DEMAND_PROMO_SIM_ERROR", str(exc), 422)
+
+
+@router.post("/demand/promo-apply")
+def demand_promo_apply(
+    body: DemandPromoReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.apply_promo_batch(
+                    conn,
+                    version=body.version,
+                    factory=body.factory,
+                    sku_ids=body.sku_ids,
+                    weeks=body.weeks,
+                    lift_pct=body.lift_pct,
+                    extra_qty_per_sku=body.extra_qty_per_sku,
+                    discount_rate=body.discount_rate,
+                    promo_cost_yuan=body.promo_cost_yuan,
+                    promo_name=body.promo_name,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DEMAND_PROMO_APPLY_ERROR", str(exc), 422)
 
 
 @router.post("/demand/consensus/split")
@@ -1157,11 +1258,492 @@ def aps_intervene_work_order(
 def aps_dispatch_sheet(
     factory: str = Query(default="all"),
     target_date: str = Query(default="all"),
+    line_code: str = Query(default="all"),
 ) -> dict[str, Any]:
     from backend.app.services import aps_closed_loop
 
     with db_session() as conn:
-        return ok(aps_closed_loop.get_dispatch_sheet(conn, factory=factory, target_date=target_date))
+        return ok(
+            aps_closed_loop.get_dispatch_sheet(
+                conn,
+                factory=factory,
+                target_date=target_date,
+                line_code=line_code,
+            )
+        )
+
+
+class DragMoveWoReq(BaseModel):
+    target_line_code: str
+    target_start_date: str
+    target_due_date: str | None = None
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class SkuLineRateReq(BaseModel):
+    sku_id: str
+    line_code: str
+    net_rate: float | None = Field(default=None, gt=0)
+    eff_factor: float | None = Field(default=None, gt=0)
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class DailyCalendarReq(BaseModel):
+    plan_date: str
+    shift_mode: str = "standard"
+    base_hours: float | None = Field(default=None, ge=0.0, le=24.0)
+    overtime_hours: float | None = Field(default=None, ge=0.0, le=12.0)
+    is_off: bool = False
+    notes: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class DowntimeCreateReq(BaseModel):
+    line_code: str
+    down_type: str = "突发故障"
+    start_date: str
+    impact_h: float = Field(default=4.0, ge=1.0, le=24.0)
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class ManagedWoCreateReq(BaseModel):
+    sku_id: str
+    line_code: str = ""
+    qty: float = Field(..., gt=0)
+    due_date: str
+    priority: str = "高"
+    is_urgent_insert: bool = False
+    pinned_start_date: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class WoSplitReq(BaseModel):
+    split_qty: float = Field(..., gt=0)
+    target_line_code: str = ""
+    target_due_date: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class WoMergeReq(BaseModel):
+    mo_ids: list[str]
+    target_due_date: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class ShortageAllocReq(BaseModel):
+    sku_id: str
+    allocations: list[dict[str, Any]]
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class ApsUndoReq(BaseModel):
+    snapshot_id: str | None = None
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class SandboxStartReq(BaseModel):
+    factory: str = "all"
+    actor: str = "计划员"
+
+
+class SandboxOpReq(BaseModel):
+    op_type: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    actor: str = "计划员"
+
+
+class SandboxCommitReq(BaseModel):
+    actor: str = "计划员"
+    note: str = ""
+
+
+@router.post("/aps/work-orders/{mo_id}/drag-move")
+def aps_drag_move_wo(
+    mo_id: str,
+    body: DragMoveWoReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.drag_move_work_order(
+                    conn,
+                    mo_id=mo_id,
+                    target_line_code=body.target_line_code,
+                    target_start_date=body.target_start_date,
+                    target_due_date=body.target_due_date,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_DRAG_MOVE_REJECTED", str(exc), 422)
+
+
+@router.put("/aps/sku-rates")
+def aps_update_sku_rate(
+    body: SkuLineRateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_sku_line_rate(
+                    conn,
+                    sku_id=body.sku_id,
+                    line_code=body.line_code,
+                    net_rate=body.net_rate,
+                    eff_factor=body.eff_factor,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SKU_RATE_ERROR", str(exc), 422)
+
+
+@router.put("/aps/lines/{line_code}/daily-calendar")
+def aps_update_daily_calendar(
+    line_code: str,
+    body: DailyCalendarReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_line_daily_calendar(
+                    conn,
+                    line_code=line_code,
+                    plan_date=body.plan_date,
+                    shift_mode=body.shift_mode,
+                    base_hours=body.base_hours,
+                    overtime_hours=body.overtime_hours,
+                    is_off=body.is_off,
+                    notes=body.notes,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DAILY_CALENDAR_ERROR", str(exc), 422)
+
+
+@router.post("/aps/downtime")
+def aps_create_downtime(
+    body: DowntimeCreateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.create_downtime_event(
+                    conn,
+                    line_code=body.line_code,
+                    down_type=body.down_type,
+                    start_date=body.start_date,
+                    impact_h=body.impact_h,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DOWNTIME_CREATE_ERROR", str(exc), 422)
+
+
+@router.delete("/aps/downtime/{downtime_id}")
+def aps_delete_downtime(
+    downtime_id: int,
+    factory: str = Query(default="all"),
+    actor: str = Query(default="排程员"),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.delete_downtime_event(
+                    conn,
+                    downtime_id=downtime_id,
+                    factory=factory,
+                    actor=actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DOWNTIME_DELETE_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders/manage")
+def aps_create_managed_wo(
+    body: ManagedWoCreateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.create_work_order_managed(
+                    conn,
+                    sku_id=body.sku_id,
+                    line_code=body.line_code,
+                    qty=body.qty,
+                    due_date=body.due_date,
+                    priority=body.priority,
+                    is_urgent_insert=body.is_urgent_insert,
+                    pinned_start_date=body.pinned_start_date,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_CREATE_ERROR", str(exc), 422)
+
+
+@router.delete("/aps/work-orders/{mo_id}")
+def aps_cancel_wo(
+    mo_id: str,
+    factory: str = Query(default="all"),
+    actor: str = Query(default="排程员"),
+    reason: str = Query(default=""),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.cancel_work_order(
+                    conn,
+                    mo_id=mo_id,
+                    reason=reason,
+                    factory=factory,
+                    actor=actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_CANCEL_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders/{mo_id}/split")
+def aps_split_wo(
+    mo_id: str,
+    body: WoSplitReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.split_work_order(
+                    conn,
+                    mo_id=mo_id,
+                    split_qty=body.split_qty,
+                    target_line_code=body.target_line_code,
+                    target_due_date=body.target_due_date,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_SPLIT_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders/merge")
+def aps_merge_wos(
+    body: WoMergeReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.merge_work_orders(
+                    conn,
+                    mo_ids=body.mo_ids,
+                    target_due_date=body.target_due_date,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_MERGE_ERROR", str(exc), 422)
+
+
+@router.get("/aps/shortage-allocation")
+def aps_shortage_allocation_get(factory: str = Query(default="all")) -> dict[str, Any]:
+    from backend.app.services import aps_closed_loop
+
+    with db_session() as conn:
+        return ok(aps_closed_loop.get_shortage_allocations(conn, factory=factory))
+
+
+@router.put("/aps/shortage-allocation")
+def aps_shortage_allocation_put(
+    body: ShortageAllocReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_shortage_allocations(
+                    conn,
+                    sku_id=body.sku_id,
+                    allocations=body.allocations,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SHORTAGE_ALLOC_ERROR", str(exc), 422)
+
+
+@router.get("/aps/undo-history")
+def aps_undo_history(limit: int = Query(default=10, ge=1, le=30)) -> dict[str, Any]:
+    from backend.app.services import aps_closed_loop
+
+    with db_session() as conn:
+        return ok({"items": aps_closed_loop.get_undo_history(conn, limit=limit)})
+
+
+@router.post("/aps/undo")
+def aps_undo_action(
+    body: ApsUndoReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.undo_last_aps_action(
+                    conn,
+                    snapshot_id=body.snapshot_id,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("APS_UNDO_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# 4.5 全维度高保真模拟推演沙箱（正式版 vs 模拟版对比 / 撤销 / 确认覆盖 / 放弃）
+# ============================================================================
+
+
+@router.post("/sandbox/start")
+def sandbox_start(
+    body: SandboxStartReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> dict[str, Any]:
+    from backend.app.services import sandbox_engine
+
+    with db_session() as conn:
+        return ok(sandbox_engine.start_sandbox(conn, factory=body.factory, actor=body.actor))
+
+
+@router.get("/sandbox/{session_id}")
+def sandbox_get(session_id: str) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(sandbox_engine.get_sandbox_state(conn, session_id=session_id))
+    except ValueError as exc:
+        return err("SANDBOX_NOT_FOUND", str(exc), 404)
+
+
+@router.post("/sandbox/{session_id}/op")
+def sandbox_apply_op(
+    session_id: str,
+    body: SandboxOpReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(
+                sandbox_engine.apply_sandbox_op(
+                    conn,
+                    session_id=session_id,
+                    op_type=body.op_type,
+                    payload=body.payload,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SANDBOX_OP_ERROR", str(exc), 422)
+
+
+@router.post("/sandbox/{session_id}/undo")
+def sandbox_undo(
+    session_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(sandbox_engine.undo_sandbox_op(conn, session_id=session_id))
+    except ValueError as exc:
+        return err("SANDBOX_UNDO_ERROR", str(exc), 422)
+
+
+@router.post("/sandbox/{session_id}/commit")
+def sandbox_commit(
+    session_id: str,
+    body: SandboxCommitReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(
+                sandbox_engine.commit_sandbox_to_live(
+                    conn,
+                    session_id=session_id,
+                    actor=body.actor,
+                    note=body.note,
+                )
+            )
+    except ValueError as exc:
+        return err("SANDBOX_COMMIT_ERROR", str(exc), 422)
+
+
+@router.delete("/sandbox/{session_id}")
+def sandbox_discard(
+    session_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> dict[str, Any]:
+    from backend.app.services import sandbox_engine
+
+    return ok(sandbox_engine.discard_sandbox(session_id))
 
 
 @router.post("/aps/lines")

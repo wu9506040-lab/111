@@ -659,5 +659,264 @@ def test_v3_single_source_of_truth_cross_page_reconciliation(isolated_app):
     assert dm["kpis"]["pending_events"] == 7
 
 
+def test_v31_three_link_factory_closed_loop_interventions_and_sandbox(isolated_app) -> None:
+    """三环节全维度真闭环回归：
+    1) 环节一：异常峰值过滤日志、单SKU编辑、整体按比例调整、多SKU批量促销测算/应用、产销满足率实时对账；
+    2) 环节二：双层「产线 ▸ 多SKU」结构、拖拽换线改期（冻结区防误触 + 目标线节拍重算）、SKU独立节拍调整、
+       按产线×日期调班次加班与成本联动、启用备用产线、增删改检修/故障顺延、急单插队(挤占提示)、拆单/合单/取消、
+       缺货渠道优先分货、一键 Undo 回滚；
+    3) 沙箱闭环：开启模拟推演 → 需求+APS 多步操作 → 正式 vs 模拟实时对比 → 放弃推演零污染 → 确认覆盖正式版持久化；
+    4) 环节三：按日 × 产线 × SKU 车间生产计划指令单输出。
+    """
+    client, _ = isolated_app
+    hdr = _admin_headers(client)
+
+    # ---------- 环节一：预测与需求人为干预 ----------
+    bd0 = client.get("/api/v1/demand/consensus?horizon_weeks=8", headers=hdr).json()["data"]
+    assert "reconciliation_summary" in bd0
+    assert "fulfillment_rate_pct" in bd0["reconciliation_summary"]
+    assert "anomaly_filters" in bd0
+    wk0 = bd0["weeks"][0]
+
+    # 单 SKU 详情包含历史异常峰值过滤日志
+    det = client.get("/api/v1/demand/skus/SKU-1001", headers=hdr).json()["data"]
+    assert "anomaly_filter_log" in det
+
+    # 多 SKU 批量促销测算（纯试算不污染）+ 应用
+    sim_promo = client.post(
+        "/api/v1/demand/promo-simulate",
+        json={
+            "sku_ids": ["SKU-1001", "SKU-1002"],
+            "weeks": bd0["weeks"][:2],
+            "lift_pct": 25,
+            "discount_rate": 0.9,
+            "promo_cost_yuan": 12000,
+        },
+        headers=hdr,
+    )
+    assert sim_promo.status_code == 200
+    sp_data = sim_promo.json()["data"]
+    assert sp_data["summary"]["incremental_qty"] > 0
+    assert len(sp_data["sku_impacts"]) == 2
+
+    app_promo = client.post(
+        "/api/v1/demand/promo-apply",
+        json={
+            "sku_ids": ["SKU-1001", "SKU-1002"],
+            "weeks": bd0["weeks"][:2],
+            "lift_pct": 25,
+            "discount_rate": 0.9,
+            "promo_cost_yuan": 12000,
+            "promo_name": "测试大促",
+        },
+        headers=hdr,
+    )
+    assert app_promo.status_code == 200
+    assert app_promo.json()["data"]["board"]["matrix"][0]["consensus_qty"] > bd0["matrix"][0]["consensus_qty"]
+
+    # 单 SKU 编辑 + 整体比例调参
+    r_sku_ed = client.put(
+        "/api/v1/demand/consensus",
+        json={"version": bd0["version"], "week_start": wk0, "consensus_qty": 950, "sku_id": "SKU-1001"},
+        headers=hdr,
+    )
+    assert r_sku_ed.status_code == 200
+
+    r_bulk = client.post(
+        "/api/v1/demand/bulk-adjust",
+        json={"version": bd0["version"], "scope_type": "all", "weeks": bd0["weeks"][:2], "pct": 5.0},
+        headers=hdr,
+    )
+    assert r_bulk.status_code == 200
+    assert r_bulk.json()["data"]["affected_sku_count"] > 0
+
+    # ---------- 环节二：APS 双层视图 + 全维度人为干预 + Undo ----------
+    ov0 = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    assert len(ov0.get("sku_rows_by_line") or {}) > 0
+    assert len(ov0.get("daily_calendar_matrix") or {}) > 0
+    assert len(ov0.get("sku_line_rates") or {}) > 0
+
+    items0 = ov0["active_plan"]["items"]
+    frozen_wo = next(j for j in items0 if j["is_frozen"])
+    flex_wo = next(j for j in items0 if not j["is_frozen"] and j["status"] == "已排产")
+    d_frz = ov0["day_labels"][1]["date"]
+    d_flex = ov0["day_labels"][5]["date"]
+
+    # 1) 冻结区防误触拦截（拖拽冻结工单 OR 拖入 D1-D3）
+    r_bad1 = client.post(
+        f"/api/v1/aps/work-orders/{frozen_wo['mo_id']}/drag-move",
+        json={"target_line_code": frozen_wo["line_code"], "target_start_date": d_flex},
+        headers=hdr,
+    )
+    assert r_bad1.status_code == 422
+
+    r_bad2 = client.post(
+        f"/api/v1/aps/work-orders/{flex_wo['mo_id']}/drag-move",
+        json={"target_line_code": flex_wo["line_code"], "target_start_date": d_frz},
+        headers=hdr,
+    )
+    assert r_bad2.status_code == 422
+
+    # 2) 新增备用产线 L7 → 立即可拖拽跨线分流并按目标线节拍重算工时
+    r_line = client.post(
+        "/api/v1/aps/lines",
+        json={"line_name": "L7 备用高速包装线", "factory_code": "DG", "category": "通用", "hours_per_day": 8, "workdays_per_wk": 6, "net_rate": 110},
+        headers=hdr,
+    )
+    assert r_line.status_code == 200
+    new_lc = r_line.json()["data"]["line_code"]
+
+    r_drag = client.post(
+        f"/api/v1/aps/work-orders/{flex_wo['mo_id']}/drag-move",
+        json={"target_line_code": new_lc, "target_start_date": d_flex},
+        headers=hdr,
+    )
+    assert r_drag.status_code == 200
+    drag_d = r_drag.json()["data"]
+    assert drag_d["to_line"] == new_lc
+    assert drag_d["new_hours"] > 0
+
+    # 3) 调 SKU×产线节拍（调大 2 倍，工单耗时变短）
+    r_rate = client.put(
+        "/api/v1/aps/sku-rates",
+        json={"sku_id": flex_wo["sku_id"], "line_code": new_lc, "net_rate": 220.0},
+        headers=hdr,
+    )
+    assert r_rate.status_code == 200
+    moved_after_rate = next(j for j in r_rate.json()["data"]["overview"]["active_plan"]["items"] if j["mo_id"] == flex_wo["mo_id"])
+    assert moved_after_rate["plan_hours"] <= drag_d["new_hours"]
+
+    # 4) 按产线 × 日期调班次加班（双班 16h）更新当日容量上限与加班成本
+    r_cal = client.put(
+        f"/api/v1/aps/lines/{new_lc}/daily-calendar",
+        json={"plan_date": d_flex, "shift_mode": "double_shift", "base_hours": 16, "overtime_hours": 0},
+        headers=hdr,
+    )
+    assert r_cal.status_code == 200
+    cal_cell = next(c for c in r_cal.json()["data"]["overview"]["daily_calendar_matrix"][new_lc] if c["plan_date"] == d_flex)
+    assert cal_cell["cap_hours"] == 16.0
+
+    # 5) 新增突发故障 + 删除检修窗口
+    r_dt = client.post(
+        "/api/v1/aps/downtime",
+        json={"line_code": "L1", "down_type": "突发故障", "start_date": d_flex, "impact_h": 4.0, "reason": "伺服抢修"},
+        headers=hdr,
+    )
+    assert r_dt.status_code == 200
+    dt_id = r_dt.json()["data"]["downtime_id"]
+
+    r_dt_del = client.delete(f"/api/v1/aps/downtime/{dt_id}", headers=hdr)
+    assert r_dt_del.status_code == 200
+
+    # 6) 急单插队 + 拆单 + 合单 + 取消
+    r_urg = client.post(
+        "/api/v1/aps/work-orders/manage",
+        json={"sku_id": "SKU-1001", "line_code": "L1", "qty": 600, "due_date": d_flex, "is_urgent_insert": True},
+        headers=hdr,
+    )
+    assert r_urg.status_code == 200
+    urg_mo = r_urg.json()["data"]["mo_id"]
+
+    r_sp = client.post(
+        f"/api/v1/aps/work-orders/{urg_mo}/split",
+        json={"split_qty": 300, "target_line_code": "L1", "target_due_date": d_flex},
+        headers=hdr,
+    )
+    assert r_sp.status_code == 200
+    sp_mo = r_sp.json()["data"]["new_mo_id"]
+
+    r_mg = client.post(
+        "/api/v1/aps/work-orders/merge",
+        json={"mo_ids": [urg_mo, sp_mo], "target_due_date": d_flex},
+        headers=hdr,
+    )
+    assert r_mg.status_code == 200
+    assert r_mg.json()["data"]["total_qty"] == 600.0
+
+    r_can = client.delete(f"/api/v1/aps/work-orders/{urg_mo}", headers=hdr)
+    assert r_can.status_code == 200
+    assert not any(j["mo_id"] == urg_mo for j in r_can.json()["data"]["overview"]["active_plan"]["items"])
+
+    # 7) Undo 一键撤销取消工单 -> 工单恢复
+    r_undo = client.post("/api/v1/aps/undo", json={"factory": "all"}, headers=hdr)
+    assert r_undo.status_code == 200
+    assert any(j["mo_id"] == urg_mo for j in r_undo.json()["data"]["overview"]["active_plan"]["items"])
+
+    # 8) 缺货渠道优先分货
+    r_al0 = client.get("/api/v1/aps/shortage-allocation", headers=hdr)
+    assert r_al0.status_code == 200
+    al_items = r_al0.json()["data"]["items"]
+    assert len(al_items) > 0
+    r_al1 = client.put(
+        "/api/v1/aps/shortage-allocation",
+        json={
+            "sku_id": al_items[0]["sku_id"],
+            "allocations": [
+                {"channel_name": "华东电商大促", "priority_rank": 1, "share_pct": 50},
+                {"channel_name": "华南商超直供", "priority_rank": 2, "share_pct": 30},
+                {"channel_name": "华北KA连锁", "priority_rank": 3, "share_pct": 20},
+            ],
+        },
+        headers=hdr,
+    )
+    assert r_al1.status_code == 200
+
+    # ---------- 环节三：按日 × 产线 × SKU 车间生产计划指令单 ----------
+    r_disp = client.get("/api/v1/aps/dispatch-sheet?factory=all&target_date=all&line_code=all", headers=hdr)
+    assert r_disp.status_code == 200
+    disp = r_disp.json()["data"]
+    assert len(disp.get("daily_plan_rows") or []) > 0
+    assert all({"plan_date", "line_code", "sku_id", "daily_qty", "shift_label"}.issubset(r.keys()) for r in disp["daily_plan_rows"])
+
+    # ---------- 模拟推演沙箱闭环：放弃零污染 vs 确认覆盖正式版持久化 ----------
+    live_jobs_before_sb = len(client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]["active_plan"]["items"])
+    sb1 = client.post("/api/v1/sandbox/start", json={"factory": "all"}, headers=hdr).json()["data"]
+    sb1_id = sb1["session_id"]
+
+    # 沙箱内做需求调参 + 新增急单
+    op1 = client.post(
+        f"/api/v1/sandbox/{sb1_id}/op",
+        json={"op_type": "demand_bulk_adjust", "payload": {"scope_type": "all", "pct": 10.0}},
+        headers=hdr,
+    )
+    assert op1.status_code == 200
+    op2 = client.post(
+        f"/api/v1/sandbox/{sb1_id}/op",
+        json={"op_type": "aps_wo_create", "payload": {"sku_id": "SKU-1002", "line_code": "L1", "qty": 500, "due_date": d_flex, "is_urgent_insert": True}},
+        headers=hdr,
+    )
+    assert op2.status_code == 200
+    op2_d = op2.json()["data"]
+    assert op2_d["ops_count"] == 2
+    assert op2_d["comparison"]["sandbox"]["total_jobs"] == live_jobs_before_sb + 1
+    assert op2_d["comparison"]["formal"]["total_jobs"] == live_jobs_before_sb
+
+    # 沙箱撤销 1 步
+    sb_undo = client.post(f"/api/v1/sandbox/{sb1_id}/undo", json={}, headers=hdr)
+    assert sb_undo.status_code == 200
+    assert sb_undo.json()["data"]["ops_count"] == 1
+
+    # 放弃沙箱 -> 正式库零污染
+    r_disc = client.delete(f"/api/v1/sandbox/{sb1_id}", headers=hdr)
+    assert r_disc.status_code == 200
+    live_jobs_after_disc = len(client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]["active_plan"]["items"])
+    assert live_jobs_after_disc == live_jobs_before_sb
+
+    # 开启第二个沙箱并「确认覆盖正式版」-> 正式库持久生效
+    sb2 = client.post("/api/v1/sandbox/start", json={"factory": "all"}, headers=hdr).json()["data"]
+    sb2_id = sb2["session_id"]
+    client.post(
+        f"/api/v1/sandbox/{sb2_id}/op",
+        json={"op_type": "aps_wo_create", "payload": {"sku_id": "SKU-1002", "line_code": "L1", "qty": 450, "due_date": d_flex, "is_urgent_insert": True}},
+        headers=hdr,
+    )
+    r_commit = client.post(f"/api/v1/sandbox/{sb2_id}/commit", json={"actor": "张厂长", "note": "沙箱覆盖测试"}, headers=hdr)
+    assert r_commit.status_code == 200
+    assert r_commit.json()["data"]["committed"] is True
+    live_jobs_after_commit = len(client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]["active_plan"]["items"])
+    assert live_jobs_after_commit == live_jobs_before_sb + 1
+
+
+
 
 

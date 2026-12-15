@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiGet, apiPost, apiPostForm } from '../api/client';
+import { apiDelete, apiGet, apiPost, apiPostForm } from '../api/client';
 
 export interface LocalUser {
   user_id: string;
@@ -155,6 +155,73 @@ export interface SimState {
   publishedCr: string;
 }
 
+export interface SandboxKpis {
+  otd_pct: number;
+  late_jobs: number;
+  overflow_jobs: number;
+  total_jobs: number;
+  avg_load_pct: number;
+  max_line_load_pct: number;
+  bottleneck_line: string;
+  overloaded_days_count: number;
+  overtime_cost_yuan: number;
+  demand_total_qty: number;
+  scheduled_total_qty: number;
+  gap_cases: number;
+  fulfillment_rate_pct: number;
+}
+
+export interface SandboxComparison {
+  formal: SandboxKpis;
+  sandbox: SandboxKpis;
+  delta: {
+    otd_pct: number;
+    gap_cases: number;
+    max_line_load_pct: number;
+    avg_load_pct: number;
+    extra_cost_yuan: number;
+    fulfillment_rate_pct: number;
+    late_jobs: number;
+  };
+}
+
+export interface SandboxOpRecord {
+  id: string;
+  op_type: string;
+  label: string;
+  at: string;
+}
+
+export interface SandboxPayload {
+  session_id: string;
+  factory: string;
+  actor: string;
+  created_at: string;
+  ops_count: number;
+  ops: SandboxOpRecord[];
+  comparison: SandboxComparison;
+  aps_overview: Record<string, unknown>;
+  demand_board: Record<string, unknown>;
+  last_op_summary?: {
+    squeezed_orders?: Record<string, unknown>[];
+    pushed_orders?: Record<string, unknown>[];
+  };
+}
+
+export interface SandboxState {
+  active: boolean;
+  sessionId: string;
+  running: boolean;
+  data: SandboxPayload | null;
+}
+
+const EMPTY_SANDBOX: SandboxState = {
+  active: false,
+  sessionId: '',
+  running: false,
+  data: null,
+};
+
 const EMPTY_SIM: SimState = {
   active: false,
   composerOpen: false,
@@ -214,6 +281,12 @@ interface AppContextValue {
     note?: string;
     selectedChangeIds?: string[];
   }) => Promise<void>;
+  sandbox: SandboxState;
+  startSandbox: () => Promise<SandboxPayload | null>;
+  runSandboxOp: (opType: string, payload: Record<string, unknown>) => Promise<SandboxPayload | null>;
+  undoSandboxOp: () => Promise<SandboxPayload | null>;
+  commitSandbox: (note?: string) => Promise<boolean>;
+  discardSandbox: () => Promise<void>;
 }
 
 const GOVERNANCE_ROUTE = '/governance';
@@ -239,6 +312,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [refreshTick, setRefreshTick] = useState(0);
   const [users, setUsers] = useState<LocalUser[]>([]);
   const [simState, setSimState] = useState<SimState>(EMPTY_SIM);
+  const [sandbox, setSandbox] = useState<SandboxState>(EMPTY_SANDBOX);
   const [currentUser, setCurrentUser] = useState<LocalUser>({
     user_id: 'U-ADMIN',
     username: 'admin',
@@ -345,6 +419,103 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     [canAct, currentUser],
   );
+
+  // ---------------- 全维度高保真模拟推演沙箱 ----------------
+  const startSandbox = useCallback(async (): Promise<SandboxPayload | null> => {
+    setSandbox((prev) => ({ ...prev, active: true, running: true }));
+    try {
+      const res = await apiPost<SandboxPayload>('/sandbox/start', {
+        factory,
+        actor: currentUser.display_name,
+      });
+      setSandbox({ active: true, sessionId: res.session_id, running: false, data: res });
+      pushToast('info', '已开启模拟推演沙箱：需求调整与甘特图全部干预均在沙箱试算，不影响正式版');
+      return res;
+    } catch (err) {
+      setSandbox(EMPTY_SANDBOX);
+      pushToast('err', err instanceof Error ? err.message : '开启模拟推演沙箱失败');
+      return null;
+    }
+  }, [factory, currentUser.display_name, pushToast]);
+
+  const runSandboxOp = useCallback(
+    async (opType: string, payload: Record<string, unknown>): Promise<SandboxPayload | null> => {
+      let sid = sandbox.sessionId;
+      if (!sid) {
+        const started = await startSandbox();
+        if (!started) return null;
+        sid = started.session_id;
+      }
+      setSandbox((prev) => ({ ...prev, running: true }));
+      try {
+        const res = await apiPost<SandboxPayload>(`/sandbox/${sid}/op`, {
+          op_type: opType,
+          payload,
+          actor: currentUser.display_name,
+        });
+        setSandbox({ active: true, sessionId: res.session_id, running: false, data: res });
+        return res;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '沙箱操作执行失败');
+        return null;
+      }
+    },
+    [sandbox.sessionId, startSandbox, currentUser.display_name, pushToast],
+  );
+
+  const undoSandboxOp = useCallback(async (): Promise<SandboxPayload | null> => {
+    if (!sandbox.sessionId) return null;
+    setSandbox((prev) => ({ ...prev, running: true }));
+    try {
+      const res = await apiPost<SandboxPayload>(`/sandbox/${sandbox.sessionId}/undo`, {});
+      setSandbox({ active: true, sessionId: res.session_id, running: false, data: res });
+      pushToast('ok', '已撤销沙箱内上一步操作');
+      return res;
+    } catch (err) {
+      setSandbox((prev) => ({ ...prev, running: false }));
+      pushToast('warn', err instanceof Error ? err.message : '沙箱撤销失败');
+      return null;
+    }
+  }, [sandbox.sessionId, pushToast]);
+
+  const commitSandbox = useCallback(
+    async (note?: string): Promise<boolean> => {
+      if (!sandbox.sessionId) return false;
+      setSandbox((prev) => ({ ...prev, running: true }));
+      try {
+        const res = await apiPost<{ applied_ops_count: number; rollback_snapshot_id: string }>(
+          `/sandbox/${sandbox.sessionId}/commit`,
+          { actor: currentUser.display_name, note: note || '' },
+        );
+        setSandbox(EMPTY_SANDBOX);
+        setSimState(EMPTY_SIM);
+        refreshAll();
+        pushToast('ok', `已将 ${res.applied_ops_count} 项沙箱调整确认覆盖正式版并持久化落库（备份快照 ${res.rollback_snapshot_id}）`);
+        return true;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '覆盖正式版失败');
+        return false;
+      }
+    },
+    [sandbox.sessionId, currentUser.display_name, refreshAll, pushToast],
+  );
+
+  const discardSandbox = useCallback(async () => {
+    const sid = sandbox.sessionId;
+    setSandbox(EMPTY_SANDBOX);
+    setSimState(EMPTY_SIM);
+    if (sid) {
+      try {
+        await apiDelete(`/sandbox/${sid}`);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+    refreshAll();
+    pushToast('info', '已放弃本次模拟推演，正式版计划已还原且毫发无损');
+  }, [sandbox.sessionId, refreshAll, pushToast]);
 
   // ---------------- 全局模拟经营 ----------------
   const openGlobalSim = useCallback(() => {
@@ -601,6 +772,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setSimAffected,
         setApsDraftEdited,
         publishGlobalSim,
+        sandbox,
+        startSandbox,
+        runSandboxOp,
+        undoSandboxOp,
+        commitSandbox,
+        discardSandbox,
       }}
     >
       {children}

@@ -558,7 +558,13 @@ def import_seed_workbooks(
             raw_qty = _maybe_float(r.get("计划数量"))
             plan_qty = raw_qty if raw_qty is not None else round((ph - sh) * nr / 10.0) * 10.0
             conn.execute(
-                "INSERT OR REPLACE INTO work_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                """
+                INSERT OR REPLACE INTO work_orders
+                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
+                 setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
+                 mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
                 (_str(r.get("工单号")), _str(r.get("SKU")), _str(r.get("商品名称")),
                  _str(r.get("产线")), _str(r.get("产线名称")), _str(r.get("工厂")),
                  max(0.0, plan_qty), ph, sh, nr, _str(r.get("交期")), _str(r.get("优先级"), "中"),

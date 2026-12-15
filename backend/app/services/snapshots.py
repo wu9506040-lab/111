@@ -55,14 +55,20 @@ def create_snapshot(
         ]
         payload = {"lines": lines, "effective_from_week": cur_wk, "future_calendar": future_cal}
     elif domain == "plan_bundle":
-        # 全量主线计划快照：用于推演分支应用回主线或主线方案切换，支持 100% 完整撤销
+        # 全量主线计划快照：用于推演分支应用回主线、APS 全维度人工干预与需求调参，支持 100% 完整撤销
+        from backend.app.db.adapter import safe_execute_optional
+
+        def _dump_opt(tbl: str) -> list[dict[str, Any]]:
+            cur = safe_execute_optional(conn, f"SELECT * FROM {tbl}")
+            return [dict(r) for r in cur.fetchall()] if cur is not None else []
+
         meta = conn.execute("SELECT * FROM active_aps_meta WHERE id = 1").fetchone()
         sched = [dict(r) for r in conn.execute("SELECT * FROM active_aps_schedule").fetchall()]
         ops = [dict(r) for r in conn.execute("SELECT op_id, is_enabled, params_json FROM aps_orchestration_operators").fetchall()]
         fb_rows = [dict(r) for r in conn.execute("SELECT id, baseline_qty FROM forecast_baseline").fetchall()]
         wo_rows = [dict(r) for r in conn.execute("SELECT * FROM work_orders").fetchall()]
-        line_rows = [dict(r) for r in conn.execute("SELECT line_code, hours_per_day, weekly_hours, net_rate, eff_ratio FROM production_lines").fetchall()]
-        cal_rows = [dict(r) for r in conn.execute("SELECT id, hours_per_day, available_hours, effective_cap FROM line_weekly_calendar").fetchall()]
+        line_rows = [dict(r) for r in conn.execute("SELECT * FROM production_lines").fetchall()]
+        cal_rows = [dict(r) for r in conn.execute("SELECT * FROM line_weekly_calendar").fetchall()]
         payload = {
             "meta": dict(meta) if meta else None,
             "schedule": sched,
@@ -71,6 +77,13 @@ def create_snapshot(
             "work_orders": wo_rows,
             "production_lines": line_rows,
             "line_weekly_calendar": cal_rows,
+            "downtime_events": _dump_opt("downtime_events"),
+            "line_daily_calendar": _dump_opt("line_daily_calendar"),
+            "sku_line_rates": _dump_opt("sku_line_rates"),
+            "aps_wo_interventions": _dump_opt("aps_wo_interventions"),
+            "shortage_allocations": _dump_opt("shortage_allocations"),
+            "sku_consensus_overrides": _dump_opt("sku_consensus_overrides"),
+            "sop_consensus": _dump_opt("sop_consensus"),
         }
 
     snap_id = _next_snapshot_id(conn)
@@ -208,25 +221,56 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
                 )
         detail = f"已恢复 {len(payload.get('lines') or [])} 条产线标准节拍及当前/未来周历（历史周历完整保留）"
     elif domain == "plan_bundle":
+        from backend.app.db.adapter import safe_execute_optional
+        from backend.app.db.cache import bump_write_version
+
+        def _restore_table(tbl: str, rows: list[dict[str, Any]] | None) -> None:
+            if rows is None:
+                return
+            if safe_execute_optional(conn, f"DELETE FROM {tbl}") is None:
+                return
+            for r in rows:
+                cols = list(r.keys())
+                conn.execute(
+                    f"INSERT INTO {tbl} ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                    [r[c] for c in cols],
+                )
+
         for fb in payload.get("forecast_baseline") or []:
             conn.execute("UPDATE forecast_baseline SET baseline_qty=? WHERE id=?", (fb["baseline_qty"], fb["id"]))
-        for ln in payload.get("production_lines") or []:
-            conn.execute(
-                "UPDATE production_lines SET hours_per_day=?, weekly_hours=?, net_rate=?, eff_ratio=? WHERE line_code=?",
-                (ln["hours_per_day"], ln["weekly_hours"], ln["net_rate"], ln["eff_ratio"], ln["line_code"]),
-            )
-        for cal in payload.get("line_weekly_calendar") or []:
-            conn.execute(
-                "UPDATE line_weekly_calendar SET hours_per_day=?, available_hours=?, effective_cap=? WHERE id=?",
-                (cal["hours_per_day"], cal["available_hours"], cal["effective_cap"], cal["id"]),
-            )
-        conn.execute("DELETE FROM work_orders")
-        for wo in payload.get("work_orders") or []:
-            cols = list(wo.keys())
-            conn.execute(
-                f"INSERT INTO work_orders ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
-                [wo[c] for c in cols],
-            )
+        pl_rows = payload.get("production_lines") or []
+        if pl_rows and "line_name" in pl_rows[0]:
+            _restore_table("production_lines", pl_rows)
+        else:
+            for ln in pl_rows:
+                conn.execute(
+                    "UPDATE production_lines SET hours_per_day=?, weekly_hours=?, net_rate=?, eff_ratio=? WHERE line_code=?",
+                    (ln["hours_per_day"], ln["weekly_hours"], ln["net_rate"], ln["eff_ratio"], ln["line_code"]),
+                )
+        cal_rows = payload.get("line_weekly_calendar") or []
+        if cal_rows and "line_code" in cal_rows[0]:
+            _restore_table("line_weekly_calendar", cal_rows)
+        else:
+            for cal in cal_rows:
+                conn.execute(
+                    "UPDATE line_weekly_calendar SET hours_per_day=?, available_hours=?, effective_cap=? WHERE id=?",
+                    (cal["hours_per_day"], cal["available_hours"], cal["effective_cap"], cal["id"]),
+                )
+        _restore_table("work_orders", payload.get("work_orders") or [])
+        if "downtime_events" in payload:
+            _restore_table("downtime_events", payload.get("downtime_events"))
+        if "line_daily_calendar" in payload:
+            _restore_table("line_daily_calendar", payload.get("line_daily_calendar"))
+        if "sku_line_rates" in payload:
+            _restore_table("sku_line_rates", payload.get("sku_line_rates"))
+        if "aps_wo_interventions" in payload:
+            _restore_table("aps_wo_interventions", payload.get("aps_wo_interventions"))
+        if "shortage_allocations" in payload:
+            _restore_table("shortage_allocations", payload.get("shortage_allocations"))
+        if "sku_consensus_overrides" in payload:
+            _restore_table("sku_consensus_overrides", payload.get("sku_consensus_overrides"))
+        if "sop_consensus" in payload:
+            _restore_table("sop_consensus", payload.get("sop_consensus"))
         conn.execute("DELETE FROM active_aps_schedule")
         conn.execute("DELETE FROM active_aps_meta")
         meta = payload.get("meta")
@@ -247,7 +291,8 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
                 "UPDATE aps_orchestration_operators SET is_enabled=?, params_json=? WHERE op_id=?",
                 (op["is_enabled"], op["params_json"], op["op_id"]),
             )
-        detail = f"已完整回滚主线计划（恢复 {len(payload.get('work_orders') or [])} 张工单、产线班制与排程状态）"
+        bump_write_version(conn)
+        detail = f"已完整回滚主线计划（恢复 {len(payload.get('work_orders') or [])} 张工单、产线班制、检修、节拍与排程状态）"
     else:
         raise ValueError(f"暂不支持回滚域：{domain}")
 

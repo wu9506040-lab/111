@@ -1147,6 +1147,19 @@ def get_three_layer_weekly_rows(
     ).fetchall():
         evt_map[(str(r["sku_id"]), str(r["week_start"]))] = float(r["delta"] or 0.0)
 
+    # 读取单 SKU / 批量 / 临时促销人工共识覆盖（若存在，保证全站四页单源真值同步）
+    from backend.app.db.adapter import safe_execute_optional
+
+    ovr_map: dict[tuple[str, str], float] = {}
+    ovr_cur = safe_execute_optional(
+        conn,
+        "SELECT sku_id, week_start, override_qty FROM sku_consensus_overrides WHERE version = ?",
+        (ver,),
+    )
+    if ovr_cur is not None:
+        for r in ovr_cur.fetchall():
+            ovr_map[(str(r["sku_id"]), str(r["week_start"]))] = float(r["override_qty"] or 0.0)
+
     out: list[dict[str, Any]] = []
     for r in base_rows:
         sid = str(r["sku_id"])
@@ -1164,7 +1177,12 @@ def get_three_layer_weekly_rows(
             adj_lo = 0.0
             adj_hi = 0.0
         else:
-            current = max(0.0, round(base + fac + evt, 1))
+            if (sid, ws) in ovr_map:
+                target_cur = max(0.0, round(ovr_map[(sid, ws)], 1))
+                evt = round(evt + (target_cur - max(0.0, round(base + fac + evt, 1))), 1)
+                current = target_cur
+            else:
+                current = max(0.0, round(base + fac + evt, 1))
             # 备货区间随最终生效预测（含因子与已采纳事件）同步平移，并按正交方差合成人工事件约 ±20% 执行不确定性
             hw_lo = max(0.0, base - base_lo)
             hw_hi = max(0.0, base_hi - base)
@@ -1628,6 +1646,38 @@ def get_sku_detail(
         else "该商品出货频次高，默认按周追踪峰值，也可随时切换「按月」查看全年季节规律"
     )
 
+    # 历史异常峰值过滤与缺货还原白盒明细
+    anom_rows = conn.execute(
+        """
+        SELECT week_start, channel, raw_qty, actual_qty, clean_adj, stockout_days,
+               is_duplicate, quality_flag, anomaly_note
+        FROM sales_history
+        WHERE sku_id = ?
+          AND (is_duplicate = '是' OR quality_flag != '正常' OR ABS(clean_adj) > 0.1 OR stockout_days > 0)
+        ORDER BY week_start DESC
+        LIMIT 20
+        """,
+        (sku_id,),
+    ).fetchall()
+    anomaly_filter_log = [
+        {
+            "week_start": str(r["week_start"]),
+            "channel": str(r["channel"] or "全渠道"),
+            "raw_qty": round(float(r["raw_qty"] or 0.0), 1),
+            "actual_qty": round(float(r["actual_qty"] or 0.0), 1),
+            "clean_adj": round(float(r["clean_adj"] or 0.0), 1),
+            "stockout_days": int(r["stockout_days"] or 0),
+            "is_duplicate": str(r["is_duplicate"] or "否") == "是",
+            "quality_flag": str(r["quality_flag"] or "正常"),
+            "anomaly_note": str(r["anomaly_note"] or (
+                "重复单据已去重过滤" if str(r["is_duplicate"]) == "是"
+                else f"缺货 {int(r['stockout_days'] or 0)} 天已还原需求" if int(r["stockout_days"] or 0) > 0
+                else "异常峰值已平滑过滤"
+            )),
+        }
+        for r in anom_rows
+    ]
+
     return {
         "sku": dict(sku),
         "version": ver,
@@ -1639,6 +1689,7 @@ def get_sku_detail(
         "recommended_granularity_reason": rec_gran_reason,
         "forecast": forecast,
         "waterfall": waterfall,
+        "anomaly_filter_log": anomaly_filter_log,
         "model_selection": dict(sel) if sel else None,
         "events": [dict(e) for e in ev_rows],
         "profile": prof,

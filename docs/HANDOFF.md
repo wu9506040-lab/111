@@ -5,6 +5,51 @@
 
 ---
 
+## 2026-12-15 · 三环节工厂级真闭环升级（预测与需求白盒调参 → 双层展开 APS 全维度人为干预与沙箱覆盖 → 车间按日生产计划单 & 趋势图 W49|W50 柱间中缝精修）
+
+- **完成阶段**：在不破坏四页单一真值口径与基线不变量的前提下，一步到位打通真实食品快消工厂「预测与订单需求 → 工单与有限产能 APS 排产（双层展开 + 全维度可撤销人为干预 + 高保真模拟沙箱）→ 车间按日×产线×SKU 生产计划指令单输出 & 实际排产实时回传预测对账」三环节完整真交互闭环，并彻底修复驾驶舱与需求页趋势图历史/预测分界线劈开 W50 柱体的视觉割裂。
+
+### 1. 新架构与核心改动清单
+- **底层 Schema 与全量 Undo 快照（[migrations.py](file:///e:/new/backend/app/db/migrations.py)、[snapshots.py](file:///e:/new/backend/app/services/snapshots.py)、[importer.py](file:///e:/new/backend/app/services/importer.py)）**：
+  - 幂等新增 `work_orders.pinned_start_date` 及 4 张闭环表：`sku_line_rates`（SKU×产线独立工艺节拍）、`line_daily_calendar`（产线×日期班次/加班/停线）、`shortage_allocations`（产能不足缺货渠道优先分货）、`sku_consensus_overrides`（单 SKU 周度共识覆写，单源同步至四页）；
+  - `plan_bundle` 回滚快照全面扩展覆盖上述全量表及 `downtime_events` / `production_lines` / `sop_consensus`，保障每一项 APS 与需求干预均可一键 `Undo` 完整回滚；
+  - `ensure_aps_v3_seeded` 引入 `system_seed_flags` 单次初始化守卫，彻底杜绝用户手工取消工单或删除检修后被刷新重新回灌。
+- **环节一 · 预测与订单需求（[forecasting.py](file:///e:/new/backend/app/services/forecasting.py)、[consensus.py](file:///e:/new/backend/app/services/consensus.py)、[DemandPage.tsx](file:///e:/new/frontend/src/pages/DemandPage.tsx)）**：
+  - 白盒化「为什么是这个数」抽屉补齐**历史异常峰值过滤与缺货还原审计明细**；
+  - 新增 `POST /api/v1/demand/bulk-adjust`（集团/品类/单 SKU 整体按比例调参）、`POST /api/v1/demand/promo-simulate` & `POST /api/v1/demand/promo-apply`（多 SKU 批量临时促销测算，实时联动预计增量、净毛利变动、促销 ROI 与安全库存 DOS 预警），扩展 `PUT /api/v1/demand/consensus` 支持单 SKU 周度编辑；
+  - 可展开单 SKU 净需求明细（支持单 SKU 安全库存覆写）与四项对账总览条 + 矩阵底部三行并列展示「共识预测」「实际排产（APS 回传）」「产销缺口」「预测满足率」。
+- **环节二 · 双层可展开 APS 有限产能排产 + 全维度人为干预（[aps.py](file:///e:/new/backend/app/services/aps.py)、[aps_closed_loop.py](file:///e:/new/backend/app/services/aps_closed_loop.py)、[ApsPage.tsx](file:///e:/new/frontend/src/pages/ApsPage.tsx)、[ApsInterventionModals.tsx](file:///e:/new/frontend/src/components/ApsInterventionModals.tsx)）**：
+  - **Y 轴「产线 ▸ 多 SKU」双层折叠/展开甘特图**：父行展示产线汇总负荷与 14 天逐日产能负荷条（基于 `_advance_slot` 精确逐日工时台账，超载明确红格预警）；展开子行展示该产线独立 SKU 行与独立节拍（`箱/h`）；
+  - **全维度真交互人为干预（全部支持 Undo 与沙箱试算）**：
+    - `POST /api/v1/aps/work-orders/{mo_id}/drag-move`：原生鼠标直接拖拽改日期与跨产线换线，按目标线 SKU 节拍自动重算工时并报告受挤占工单，前 3 天冻结区防误触硬拦截；
+    - `PUT /api/v1/aps/sku-rates`：调整 SKU×产线节拍/效率，甘特条像素宽度实时变窄/变宽；
+    - `PUT /api/v1/aps/lines/{line_code}/daily-calendar`：按产线×日期切换常规单班/平日加班+2h/+4h/双班 16h/三班 22h/周末开班/停线，实时重算当日上限、负荷与班次加班成本；
+    - `POST /api/v1/aps/lines`：新增启用备用产线（如 `L7 备用高速包装线`）立即可参与跨线拖拽与拆单分流；
+    - `POST /api/v1/aps/downtime` / `PUT` / `DELETE /api/v1/aps/downtime/{id}`：检修与突发故障全生命周期管控（推迟、缩短、删除为急单让路、新增故障自动顺延后续工单）；
+    - `POST /api/v1/aps/work-orders/manage` / `DELETE` / `split` / `merge`：工单新增、急单插队（明确提示被挤占的工单与延误影响）、跨线拆单、同 SKU 合单、取消工单；
+    - `GET/PUT /api/v1/aps/shortage-allocation`：产能不足缺货时的区域/渠道优先分货（保谁、欠谁）；
+    - `POST /api/v1/aps/undo`：全维度一键撤销。
+- **高保真模拟推演沙箱引擎（[sandbox_engine.py](file:///e:/new/backend/app/services/sandbox_engine.py)、[AppContext.tsx](file:///e:/new/frontend/src/store/AppContext.tsx)、[GlobalSimBar.tsx](file:///e:/new/frontend/src/components/GlobalSimBar.tsx)）**：
+  - 新增 `/api/v1/sandbox/{start, op, undo, commit}` 与 `DELETE /api/v1/sandbox/{id}`：基于 SQLite `conn.backup()` 内存克隆库执行与正式环境 100% 相同的需求与 APS 全维度操作，实时输出「正式版 vs 模拟版」OTD、产销缺口箱数、峰值产线负荷与额外成本对比，支持沙箱内逐步撤销、「放弃推演」零污染还原，以及「确认覆盖正式版」先拍快照再事务原子持久化落库。
+- **环节三 · 车间生产计划单 & 趋势图 W49|W50 柱间中缝精修（[ForecastSeamOverlay.tsx](file:///e:/new/frontend/src/components/ForecastSeamOverlay.tsx)、[CockpitPage.tsx](file:///e:/new/frontend/src/pages/CockpitPage.tsx)、[DemandPage.tsx](file:///e:/new/frontend/src/pages/DemandPage.tsx)、[app.css](file:///e:/new/frontend/src/styles/app.css)）**：
+  - `GET /api/v1/aps/dispatch-sheet` 升级默认输出「按日 × 产线 × SKU 生产计划指令单」（支持按日期与产线筛选并一键导出 CSV），同步补齐 `.modal-card/.modal-head/.modal-foot` 统一弹窗容器样式；
+  - 新增纯 Recharts `ForecastSeamOverlay`（精确区分 `scaleBand` 与 `scalePoint` 坐标系），让 `#EFF6FF` 浅蓝预测背景与橙色虚线「今日（预测起点）」严格从 **W49 与 W50 之间的柱间中缝**干净切分，绝不劈开任何柱体。
+
+### 2. 全链路自动化验收结果（`1440×900` Playwright E2E + Pytest + 生产构建）
+1. **趋势图 W49|W50 柱间中缝像素实测**：
+   - 驾驶舱「产销平衡」：`bgX = seamX = 476.0px`，`w49Right (461.5px) < seamClientX (515.0px) < w50Left (568.0px)`，**`splitsAnyBar = false`**，12 周连续无跳周，X 轴刻度重叠数 **`0`**；
+   - 驾驶舱「库存走势」：`bgX = seamX = 457.36px`，重叠数 **`0`**；需求页主图：`bgX = seamX = 375.0px`，重叠数 **`0`**。
+2. **环节一需求闭环**：白盒异常峰值过滤审计可见；多 SKU 促销测算并应用 + 整体 `+5%` 比例调整 + 净需求一键生成工单后，四项对账指标实时联动更新（共识预测 `171,030 → 183,260 箱`、APS 回传 `143,287 → 145,807 箱`、满足率 `83.8% → 79.6%`）。
+3. **环节二 APS 双层甘特图与全维度干预**：
+   - `L1` 展开双层 `产线 ▸ 多 SKU` 子行，全画布工单条与检修块重叠数 **`0`**；
+   - 调高 SKU×产线节拍 2 倍后，对应甘特条像素宽度由 **`199.4px` 实时缩窄至 `70.6px`**；
+   - 点击产线日负荷格切为「双班 16h」即时刷新为 `双班`；新增备用线 `L7` 即刻渲染至 Y 轴；原生鼠标将 `MO-2612-020` 从 `L6` 拖拽跨线至 `L7` 并自动按目标线节拍重算工时；
+   - 新增故障停机 → 删除检修、急单插队（弹出被挤占工单告警）→ 拆单 → 合单 → 取消 `MO-2612-W207` → 点击「↩ 撤销」完整还原 `MO-2612-W207`、缺货渠道优先分货保存全通。
+4. **环节三车间计划单 & 沙箱持久化**：车间按日×产线×SKU 计划单输出 **`61`** 行并成功导出 CSV（`车间按日生产计划指令单-all-2026-12-15.csv`）；开启模拟推演沙箱执行急单插队 → 顶栏实时展示「正式版 vs 模拟版」Diff → 点击「确认覆盖正式版」→ `page.reload()` 全页刷新后工单数由 **`29` 持久化保持为 `30`**。
+5. **工程与视口红线**：四页 `1440×900` 零横向溢出（`scrollWidth <= 1440`）、控制台报错 **`0`**、页面异常 **`0`**、HTTP `>=400` **`0`**；`npm.cmd run build` **`0` 报错**；`frontend/src` `any`/`eslint-disable` **`0` 匹配**；`pytest -q` **103 passed, 0 failed**；`git diff` **0 密钥泄露**。
+
+---
+
 ## 2026-12-15 · 全站单一真值口径（Single Source of Truth）跨页对账统一
 
 - **完成阶段**：彻底消除经营总览、销售预测、库存健康、智能排产与平行推演之间的 6 处跨页数字打架问题，全站所有核心指标实现单源供给与 100% 跨页对账一致。

@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Area, Bar, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot,
-  ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { apiGet, fmtNum } from '../api/client';
 import { ChartTooltipCard, TooltipRow, niceAxisUpper } from '../components/ChartUtils';
+import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
 import { InfoTip } from '../components/InfoTip';
 import { useAppContext } from '../store/AppContext';
 import { formatMonthAxis, formatWeekAxis, formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
@@ -132,13 +133,6 @@ interface ChartPoint extends BalancePoint {
   band: [number, number] | null;
 }
 
-interface RenderBox {
-  x?: number;
-  y?: number;
-  width?: number;
-  height?: number;
-}
-
 function buildUniqueTicks(maxVal: number, isInt: boolean): { domain: [number, number]; ticks: number[]; decimals: number } {
   const safeMax = Math.max(maxVal, isInt ? 10 : 0.1);
   if (isInt) {
@@ -156,19 +150,6 @@ function buildUniqueTicks(maxVal: number, isInt: boolean): { domain: [number, nu
   const step = Math.max(1 / scale, Math.round(niceNorm * mag * scale) / scale);
   const ticks = [0, step, step * 2, step * 3, step * 4].map((v) => Number(v.toFixed(decimals)));
   return { domain: [0, ticks[4]], ticks, decimals };
-}
-
-function StartBadge({ viewBox }: { viewBox?: RenderBox }) {
-  const x = (viewBox?.x ?? 0) + (viewBox?.width ?? 0);
-  const y = viewBox?.y ?? 0;
-  return (
-    <g pointerEvents="none">
-      <rect x={x - 55} y={y + 6} width={110} height={20} rx={10} fill="#f97316" />
-      <text x={x} y={y + 20} textAnchor="middle" fill="#fff" fontSize={10.5} fontWeight={700}>
-        今日（预测起点）
-      </text>
-    </g>
-  );
 }
 
 export default function CockpitPage() {
@@ -331,11 +312,12 @@ export default function CockpitPage() {
     return buildUniqueTicks(maxV * 1.12, useRawCases);
   }, [points, inventoryPoints, view, useRawCases]);
 
-  const historyPoints = points.filter((p) => p.phase === 'history');
   const forecastPoints = points.filter((p) => p.phase === 'forecast');
-  const firstHistory = historyPoints[0];
-  const lastHistory = historyPoints[historyPoints.length - 1];
   const firstForecast = forecastPoints[0];
+  const lastForecast = forecastPoints[forecastPoints.length - 1];
+  const invForecastPoints = inventoryPoints.filter((p) => p.phase === 'forecast');
+  const firstInvForecast = invForecastPoints[0];
+  const lastInvForecast = invForecastPoints[invForecastPoints.length - 1];
 
   const eventByWeek = useMemo(() => {
     const map = new Map<string, NonNullable<CockpitV3['events']>[number]>();
@@ -600,20 +582,19 @@ export default function CockpitPage() {
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
               <ComposedChart data={displayPoints} margin={{ top: 56, right: 66, left: 12, bottom: 8 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
-                {firstHistory && lastHistory && (
-                  <ReferenceArea x1={firstHistory.axis} x2={lastHistory.axis} fill="#FFFFFF" fillOpacity={1} ifOverflow="extendDomain" />
-                )}
-                {firstForecast && (
+                {firstForecast && lastForecast && (
                   <ReferenceArea
                     x1={firstForecast.axis}
-                    x2={points[points.length - 1]?.axis}
-                    fill="#EFF6FF"
-                    fillOpacity={1}
+                    x2={lastForecast.axis}
                     ifOverflow="extendDomain"
-                    label={{ value: `未来预测与计划（未来${futureCount}周）`, position: 'insideTopRight', fill: '#2563eb', fontSize: 10.5, fontWeight: 600, dx: -8, dy: 4 }}
+                    shape={renderForecastZoneBg({
+                      futureCount: forecastPoints.length,
+                      hasBars: true,
+                      label: `未来预测与计划（未来${futureCount}周）`,
+                    })}
                   />
                 )}
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
                 <XAxis dataKey="axis" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} tickMargin={8} interval={0} />
                 <YAxis
                   domain={yAxisCfg.domain}
@@ -636,13 +617,18 @@ export default function CockpitPage() {
                 )}
                 <Line isAnimationActive={false} type="monotone" dataKey="effective_capacity" name="有效产能" stroke="#dc2626" strokeWidth={2.5} dot={false} connectNulls />
                 <Line isAnimationActive={false} type="monotone" dataKey="design_capacity" name="设计最大产能" stroke="#d97706" strokeWidth={2} strokeDasharray="5 4" dot={false} connectNulls />
-                {firstForecast && (
-                  <ReferenceLine
-                    x={firstForecast.axis}
-                    stroke="#f97316"
-                    strokeWidth={1.8}
-                    strokeDasharray="4 4"
-                    label={(props) => <StartBadge viewBox={props.viewBox as RenderBox} />}
+                {firstForecast && lastForecast && (
+                  <ReferenceArea
+                    x1={firstForecast.axis}
+                    x2={lastForecast.axis}
+                    isFront
+                    ifOverflow="extendDomain"
+                    shape={renderForecastSeamDivider({
+                      futureCount: forecastPoints.length,
+                      hasBars: true,
+                      badgeText: '今日（预测起点）',
+                      badgeOffsetY: -26,
+                    })}
                   />
                 )}
                 {(() => {
@@ -695,13 +681,19 @@ export default function CockpitPage() {
               </ComposedChart>
             ) : (
               <ComposedChart data={inventoryPoints} margin={{ top: 44, right: 66, left: 12, bottom: 8 }}>
+                {firstInvForecast && lastInvForecast && (
+                  <ReferenceArea
+                    x1={firstInvForecast.axis}
+                    x2={lastInvForecast.axis}
+                    ifOverflow="extendDomain"
+                    shape={renderForecastZoneBg({
+                      futureCount: invForecastPoints.length,
+                      hasBars: false,
+                      label: `未来库存预测（未来${futureCount}周）`,
+                    })}
+                  />
+                )}
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
-                {firstHistory && lastHistory && (
-                  <ReferenceArea x1={firstHistory.axis} x2={lastHistory.axis} fill="#FFFFFF" fillOpacity={1} ifOverflow="extendDomain" />
-                )}
-                {firstForecast && (
-                  <ReferenceArea x1={firstForecast.axis} x2={points[points.length - 1]?.axis} fill="#EFF6FF" fillOpacity={1} ifOverflow="extendDomain" />
-                )}
                 <XAxis dataKey="axis" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} interval={0} />
                 <YAxis
                   domain={yAxisCfg.domain}
@@ -735,13 +727,17 @@ export default function CockpitPage() {
                 />
                 <Area isAnimationActive={false} type="monotone" dataKey="inventory" name="预计库存" stroke="#2563eb" strokeWidth={2.4} fill="#dbeafe" fillOpacity={0.7} connectNulls />
                 <Line isAnimationActive={false} type="monotone" dataKey="safety_stock" name="安全库存线" stroke="#f59e0b" strokeWidth={1.8} strokeDasharray="6 4" dot={false} connectNulls />
-                {firstForecast && (
-                  <ReferenceLine
-                    x={firstForecast.axis}
-                    stroke="#f97316"
-                    strokeWidth={1.8}
-                    strokeDasharray="4 4"
-                    label={(props) => <StartBadge viewBox={props.viewBox as RenderBox} />}
+                {firstInvForecast && lastInvForecast && (
+                  <ReferenceArea
+                    x1={firstInvForecast.axis}
+                    x2={lastInvForecast.axis}
+                    isFront
+                    ifOverflow="extendDomain"
+                    shape={renderForecastSeamDivider({
+                      futureCount: invForecastPoints.length,
+                      badgeText: '今日（预测起点）',
+                      badgeOffsetY: -24,
+                    })}
                   />
                 )}
               </ComposedChart>

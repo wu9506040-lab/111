@@ -51,6 +51,8 @@ function ShellLayout() {
     loginUser,
     pushToast,
     simState,
+    sandbox,
+    startSandbox,
     openGlobalSim,
     refreshAll,
   } = useAppContext();
@@ -157,11 +159,17 @@ function ShellLayout() {
 
             <button
               type="button"
-              className="btn btn-sim-entry"
-              onClick={openGlobalSim}
-              title="一键模拟推演：说一句，系统跨页重排一版给你看"
+              className={`btn btn-sim-entry ${sandbox.active ? 'is-active' : ''}`}
+              onClick={() => {
+                if (sandbox.active) {
+                  openGlobalSim();
+                } else {
+                  void startSandbox();
+                }
+              }}
+              title="开启模拟推演沙箱：所有需求调参与甘特图干预均在沙箱试算，实时对比正式版并可一键覆盖"
             >
-              模拟推演
+              {sandbox.active ? `模拟推演中 (${sandbox.data?.ops_count ?? 0})` : '模拟推演'}
             </button>
 
             <button
@@ -252,7 +260,7 @@ function ShellLayout() {
         </div>
       </div>
 
-      {simState.active && <GlobalSimBar />}
+      {(simState.active || sandbox.active) && <GlobalSimBar />}
 
       <div className="shell-body">
         <div className="main-col">

@@ -687,6 +687,7 @@ def get_consensus_board(
             yoy_qty = round(consensus * 0.94, 1)
         aps_sched = round(aps_sched_by_wk.get(ws, 0.0), 1)
         supply_gap = round(aps_sched - consensus, 1)
+        fulfill_pct = round(min(100.0, (aps_sched / consensus) * 100.0), 1) if consensus > 0 else 100.0
         matrix.append(
             {
                 "week_start": ws,
@@ -701,6 +702,7 @@ def get_consensus_board(
                 "gross_requirement_qty": gross_req,
                 "aps_scheduled_qty": aps_sched,
                 "supply_demand_gap": supply_gap,
+                "fulfillment_rate_pct": fulfill_pct,
                 "diff_qty": diff,
                 "edited": cur is not None,
                 "closed": closed,
@@ -728,6 +730,45 @@ def get_consensus_board(
             }
         )
 
+    tot_cons = round(sum(float(m["consensus_qty"]) for m in matrix), 1)
+    tot_aps = round(sum(float(m["aps_scheduled_qty"]) for m in matrix), 1)
+    tot_gap = round(tot_aps - tot_cons, 1)
+    tot_fulfill = round(min(100.0, (tot_aps / tot_cons) * 100.0), 1) if tot_cons > 0 else 100.0
+
+    # 历史异常峰值与缺货还原汇总（供需求预测逻辑白盒化面板展示）
+    anom_rows = conn.execute(
+        """
+        SELECT h.week_start, h.sku_id, COALESCE(NULLIF(h.sku_name, ''), s.sku_name, h.sku_id) AS sku_name,
+               h.raw_qty, h.actual_qty, h.clean_adj, h.stockout_days, h.is_duplicate, h.quality_flag, h.anomaly_note
+        FROM sales_history h
+        JOIN skus s ON s.sku_id = h.sku_id
+        WHERE (? = 'all' OR s.factory_code = ?)
+          AND (h.is_duplicate = '是' OR h.quality_flag != '正常' OR ABS(h.clean_adj) > 0.1 OR h.stockout_days > 0)
+        ORDER BY h.week_start DESC
+        LIMIT 16
+        """,
+        (factory or "all", factory or "all"),
+    ).fetchall()
+    anomaly_filters = [
+        {
+            "week_start": str(r["week_start"]),
+            "sku_id": str(r["sku_id"]),
+            "sku_name": str(r["sku_name"]),
+            "raw_qty": round(float(r["raw_qty"] or 0.0), 1),
+            "actual_qty": round(float(r["actual_qty"] or 0.0), 1),
+            "clean_adj": round(float(r["clean_adj"] or 0.0), 1),
+            "stockout_days": int(r["stockout_days"] or 0),
+            "is_duplicate": str(r["is_duplicate"] or "否") == "是",
+            "quality_flag": str(r["quality_flag"] or "正常"),
+            "anomaly_note": str(r["anomaly_note"] or (
+                "重复销售单据已过滤" if str(r["is_duplicate"]) == "是"
+                else f"缺货 {int(r['stockout_days'] or 0)} 天已还原需求" if int(r["stockout_days"] or 0) > 0
+                else "历史异常峰值已平滑过滤"
+            )),
+        }
+        for r in anom_rows
+    ]
+
     return {
         "version": ver,
         "previous_version": prev_ver or "",
@@ -736,6 +777,13 @@ def get_consensus_board(
         "blocks": blocks,
         "activities": next((b["activities"] for b in blocks), []),
         "formula_closed": all_closed,
+        "reconciliation_summary": {
+            "total_consensus_qty": tot_cons,
+            "total_aps_scheduled_qty": tot_aps,
+            "total_supply_gap": tot_gap,
+            "fulfillment_rate_pct": tot_fulfill,
+        },
+        "anomaly_filters": anomaly_filters,
         "aps_feedback_by_sku": {k: {wk: round(v, 1) for wk, v in m.items()} for k, m in aps_sched_by_sku_wk.items()},
         "aps_feedback_by_cat": {k: {wk: round(v, 1) for wk, v in m.items()} for k, m in aps_sched_by_cat_wk.items()},
         "locked": bool(
@@ -756,8 +804,69 @@ def upsert_consensus(
     week_start: str,
     consensus_qty: float,
     actor: str,
+    sku_id: str = "ALL",
+    note: str = "",
 ) -> dict[str, Any]:
+    from backend.app.db.cache import bump_write_version
+    from backend.app.db.connection import append_audit
+    from backend.app.services import snapshots as snapshot_service
+
     ver = forecasting._resolve_version(conn, version)
+    sid = (sku_id or "ALL").strip()
+    now = date.today().isoformat()
+
+    # 单 SKU 级共识编辑：写入 sku_consensus_overrides，自动穿透影响大盘、品类、净需求与驾驶舱
+    if sid and sid != "ALL":
+        srow = conn.execute("SELECT sku_id, sku_name FROM skus WHERE sku_id = ?", (sid,)).fetchone()
+        if srow is None:
+            raise ValueError(f"未找到商品 {sid}")
+        snapshot_service.create_snapshot(
+            conn,
+            domain="plan_bundle",
+            action_label=f"单SKU共识编辑：{sid} ({week_start})",
+            target_ref=f"{sid}@{week_start}",
+            actor=actor,
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sku_consensus_overrides (
+                version TEXT NOT NULL,
+                week_start TEXT NOT NULL,
+                sku_id TEXT NOT NULL,
+                override_qty REAL NOT NULL DEFAULT 0.0,
+                note TEXT NOT NULL DEFAULT '',
+                updated_by TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (version, week_start, sku_id)
+            )
+            """
+        )
+        new_q = max(0.0, round(float(consensus_qty), 1))
+        conn.execute(
+            """
+            INSERT INTO sku_consensus_overrides (version, week_start, sku_id, override_qty, note, updated_by, updated_at)
+            VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(version, week_start, sku_id) DO UPDATE SET
+                override_qty=excluded.override_qty, note=excluded.note,
+                updated_by=excluded.updated_by, updated_at=excluded.updated_at
+            """,
+            (ver, week_start, sid, new_q, note or "单SKU共识人工调整", actor, now),
+        )
+        # 清除该周旧 ALL 手工锁定行，保证集团合计严格等于各 SKU 之和（零数字打架）
+        conn.execute("DELETE FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'", (ver, week_start))
+        append_audit(
+            conn,
+            actor=actor,
+            action_type="单SKU预测共识调整",
+            target_obj=f"{sid} ({srow['sku_name']}) · {week_start}",
+            before_val="原预测值",
+            after_val=f"共识预测 {new_q:,.1f} 箱",
+            approval_status="已生效",
+            notes=note or "单SKU共识微调",
+        )
+        bump_write_version(conn)
+        return get_consensus_board(conn, version=ver, horizon_weeks=12)
+
     board = get_consensus_board(conn, version=ver, horizon_weeks=12)
     block = next((b for b in board["blocks"] if b["week_start"] == week_start), None)
     matrix_row = next((m for m in board["matrix"] if m["week_start"] == week_start), None)
@@ -769,7 +878,6 @@ def upsert_consensus(
     seasonal = round(float(consensus_qty) - base - activity + pull, 1)
     sales_target = float(matrix_row["sales_target_qty"]) if matrix_row else round(float(consensus_qty) * 1.02, 1)
     prev_diff = float(matrix_row["diff_qty"]) if matrix_row else 0.0
-    now = date.today().isoformat()
     existing = conn.execute(
         "SELECT 1 FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'",
         (ver, week_start),
@@ -816,7 +924,345 @@ def upsert_consensus(
                 now,
             ),
         )
+    bump_write_version(conn)
     return get_consensus_board(conn, version=ver, horizon_weeks=12)
+
+
+def bulk_adjust_demand(
+    conn: sqlite3.Connection,
+    *,
+    version: str | None = None,
+    factory: str = "all",
+    scope_type: str = "all",
+    scope_value: str = "",
+    sku_ids: list[str] | None = None,
+    weeks: list[str] | None = None,
+    pct: float = 0.0,
+    actor: str = "需求计划员",
+    note: str = "",
+) -> dict[str, Any]:
+    """整体/品类/多SKU 按比例批量调整预测（-50% ~ +100%），写入单源覆盖并同步刷新四页口径。"""
+    from backend.app.db.cache import bump_write_version
+    from backend.app.db.connection import append_audit
+    from backend.app.services import snapshots as snapshot_service
+
+    ver = forecasting._resolve_version(conn, version)
+    pct_val = max(-50.0, min(100.0, float(pct)))
+    if abs(pct_val) < 1e-6:
+        raise ValueError("调整比例不能为 0%")
+
+    weekly = forecasting.get_three_layer_weekly_rows(conn, version=ver, factory=factory)
+    target_weeks = set(weeks) if weeks else set(_future_weeks(weekly, 8, conn=conn))
+    selected_skus = {s.strip() for s in (sku_ids or []) if s.strip()}
+
+    snapshot_service.create_snapshot(
+        conn,
+        domain="plan_bundle",
+        action_label=f"预测批量按比例调整 {pct_val:+.1f}%",
+        target_ref=f"{scope_type}:{scope_value or 'ALL'}",
+        actor=actor,
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sku_consensus_overrides (
+            version TEXT NOT NULL,
+            week_start TEXT NOT NULL,
+            sku_id TEXT NOT NULL,
+            override_qty REAL NOT NULL DEFAULT 0.0,
+            note TEXT NOT NULL DEFAULT '',
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (version, week_start, sku_id)
+        )
+        """
+    )
+
+    factor = 1.0 + pct_val / 100.0
+    now = date.today().isoformat()
+    affected_skus: set[str] = set()
+    delta_total = 0.0
+    for r in weekly:
+        ws = str(r["week_start"])
+        sid = str(r["sku_id"])
+        cat = str(r.get("category") or "")
+        if ws not in target_weeks:
+            continue
+        if selected_skus and sid not in selected_skus:
+            continue
+        if not selected_skus and scope_type == "category" and scope_value and cat != scope_value:
+            continue
+        if not selected_skus and scope_type == "sku" and scope_value and sid != scope_value:
+            continue
+        old_q = float(r.get("current_qty") or 0.0)
+        new_q = max(0.0, round(old_q * factor, 1))
+        delta_total += new_q - old_q
+        affected_skus.add(sid)
+        conn.execute(
+            """
+            INSERT INTO sku_consensus_overrides (version, week_start, sku_id, override_qty, note, updated_by, updated_at)
+            VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(version, week_start, sku_id) DO UPDATE SET
+                override_qty=excluded.override_qty, note=excluded.note,
+                updated_by=excluded.updated_by, updated_at=excluded.updated_at
+            """,
+            (ver, ws, sid, new_q, note or f"批量比例调整 {pct_val:+.1f}%", actor, now),
+        )
+    for ws in target_weeks:
+        conn.execute("DELETE FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'", (ver, ws))
+
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="批量按比例调整预测",
+        target_obj=f"{len(affected_skus)} SKU × {len(target_weeks)} 周",
+        before_val=f"范围 {scope_type}:{scope_value or '全盘'}",
+        after_val=f"比例 {pct_val:+.1f}% · 预测净变动 {delta_total:+,.1f} 箱",
+        approval_status="已生效",
+        notes=note or "批量按比例调参",
+    )
+    bump_write_version(conn)
+    return {
+        "version": ver,
+        "pct": pct_val,
+        "affected_sku_count": len(affected_skus),
+        "affected_weeks": sorted(target_weeks),
+        "delta_qty": round(delta_total, 1),
+        "board": get_consensus_board(conn, version=ver, factory=factory, horizon_weeks=8),
+    }
+
+
+def simulate_promo_batch(
+    conn: sqlite3.Connection,
+    *,
+    version: str | None = None,
+    factory: str = "all",
+    sku_ids: list[str],
+    weeks: list[str] | None = None,
+    lift_pct: float = 20.0,
+    extra_qty_per_sku: float = 0.0,
+    discount_rate: float = 0.92,
+    promo_cost_yuan: float = 15000.0,
+) -> dict[str, Any]:
+    """多 SKU 批量临时促销测算（只读）：实时联动毛利、营收、各 SKU 库存水位 DOS 及安全库存预警。"""
+    ver = forecasting._resolve_version(conn, version)
+    clean_skus = [s.strip() for s in sku_ids if s.strip()]
+    if not clean_skus:
+        raise ValueError("请至少勾选 1 个参与促销的 SKU")
+    disc = max(0.5, min(1.0, float(discount_rate)))
+    lift = max(-50.0, min(200.0, float(lift_pct)))
+    extra_q = max(0.0, float(extra_qty_per_sku))
+    p_cost = max(0.0, float(promo_cost_yuan))
+
+    weekly = forecasting.get_three_layer_weekly_rows(conn, version=ver, factory=factory)
+    target_weeks = list(weeks) if weeks else _future_weeks(weekly, 2, conn=conn)
+    wk_set = set(target_weeks)
+
+    sku_meta = {
+        str(r["sku_id"]): dict(r)
+        for r in conn.execute("SELECT sku_id, sku_name, category, main_line, unit_price, unit_cost FROM skus").fetchall()
+    }
+    # 读取 3 仓真实在库与安全库存
+    wh_inv: dict[str, dict[str, float]] = defaultdict(lambda: {"on_hand": 0.0, "safety_stock": 0.0, "avg_wk": 0.0})
+    for r in conn.execute(
+        "SELECT sku_id, SUM(on_hand) AS oh, SUM(safety_stock) AS ss, SUM(avg_wk_demand) AS aw FROM warehouse_inventory GROUP BY sku_id"
+    ).fetchall():
+        wh_inv[str(r["sku_id"])] = {
+            "on_hand": float(r["oh"] or 0.0),
+            "safety_stock": float(r["ss"] or 0.0),
+            "avg_wk": float(r["aw"] or 0.0),
+        }
+    if not wh_inv:
+        for r in conn.execute("SELECT sku_id, on_hand, safety_stock, avg_wk_demand FROM finished_goods_inventory").fetchall():
+            wh_inv[str(r["sku_id"])] = {
+                "on_hand": float(r["on_hand"] or 0.0),
+                "safety_stock": float(r["safety_stock"] or 0.0),
+                "avg_wk": float(r["avg_wk_demand"] or 0.0),
+            }
+
+    base_by_sku: dict[str, float] = defaultdict(float)
+    for r in weekly:
+        if str(r["sku_id"]) in clean_skus and str(r["week_start"]) in wk_set:
+            base_by_sku[str(r["sku_id"])] += float(r.get("current_qty") or 0.0)
+
+    sku_impacts: list[dict[str, Any]] = []
+    tot_base_qty = 0.0
+    tot_delta_qty = 0.0
+    tot_rev_before = 0.0
+    tot_rev_after = 0.0
+    tot_gp_before = 0.0
+    tot_gp_after = 0.0
+    risk_count = 0
+
+    for sid in clean_skus:
+        meta = sku_meta.get(sid)
+        if not meta:
+            continue
+        price = float(meta.get("unit_price") or 52.0)
+        cost = float(meta.get("unit_cost") or 32.0)
+        base_q = round(base_by_sku.get(sid, 0.0), 1)
+        delta_q = round(base_q * (lift / 100.0) + extra_q * max(1, len(wk_set)), 1)
+        after_q = round(max(0.0, base_q + delta_q), 1)
+
+        rev_b = base_q * price
+        rev_a = after_q * price * disc
+        gp_b = base_q * (price - cost)
+        gp_a = after_q * (price * disc - cost)
+
+        inv = wh_inv.get(sid) or {"on_hand": 800.0, "safety_stock": 400.0, "avg_wk": max(100.0, base_q / max(1, len(wk_set)))}
+        oh = inv["on_hand"]
+        ss = inv["safety_stock"]
+        wk_dem_before = max(10.0, inv["avg_wk"] or (base_q / max(1, len(wk_set))))
+        wk_dem_after = max(10.0, wk_dem_before + delta_q / max(1, len(wk_set)))
+        dos_before = round(oh / (wk_dem_before / 7.0), 1)
+        proj_oh_after = round(oh - delta_q, 1)
+        dos_after = round(max(0.0, proj_oh_after) / (wk_dem_after / 7.0), 1)
+        breaches_ss = proj_oh_after < ss
+        if breaches_ss:
+            risk_count += 1
+
+        tot_base_qty += base_q
+        tot_delta_qty += delta_q
+        tot_rev_before += rev_b
+        tot_rev_after += rev_a
+        tot_gp_before += gp_b
+        tot_gp_after += gp_a
+        sku_impacts.append(
+            {
+                "sku_id": sid,
+                "sku_name": str(meta["sku_name"]),
+                "category": str(meta["category"]),
+                "main_line": str(meta["main_line"]),
+                "base_qty": base_q,
+                "delta_qty": delta_q,
+                "after_qty": after_q,
+                "on_hand": round(oh, 0),
+                "safety_stock": round(ss, 0),
+                "projected_on_hand_after": proj_oh_after,
+                "dos_before": dos_before,
+                "dos_after": dos_after,
+                "breaches_safety_stock": breaches_ss,
+                "gp_delta_yuan": round(gp_a - gp_b, 1),
+            }
+        )
+
+    net_gp_delta = round((tot_gp_after - tot_gp_before) - p_cost, 1)
+    roi = round(net_gp_delta / p_cost, 2) if p_cost > 0 else 0.0
+    return {
+        "version": ver,
+        "weeks": target_weeks,
+        "lift_pct": lift,
+        "extra_qty_per_sku": extra_q,
+        "discount_rate": disc,
+        "promo_cost_yuan": p_cost,
+        "summary": {
+            "sku_count": len(sku_impacts),
+            "base_qty": round(tot_base_qty, 1),
+            "incremental_qty": round(tot_delta_qty, 1),
+            "after_qty": round(tot_base_qty + tot_delta_qty, 1),
+            "revenue_delta_yuan": round(tot_rev_after - tot_rev_before, 1),
+            "gross_profit_delta_yuan": round(tot_gp_after - tot_gp_before, 1),
+            "net_profit_delta_yuan": net_gp_delta,
+            "promo_roi": roi,
+            "safety_stock_breach_count": risk_count,
+        },
+        "sku_impacts": sku_impacts,
+    }
+
+
+def apply_promo_batch(
+    conn: sqlite3.Connection,
+    *,
+    version: str | None = None,
+    factory: str = "all",
+    sku_ids: list[str],
+    weeks: list[str] | None = None,
+    lift_pct: float = 20.0,
+    extra_qty_per_sku: float = 0.0,
+    discount_rate: float = 0.92,
+    promo_cost_yuan: float = 15000.0,
+    promo_name: str = "临时大促活动",
+    actor: str = "需求计划员",
+) -> dict[str, Any]:
+    """将多 SKU 临时促销测算结果正式写入预测共识并生成审计/撤销快照。"""
+    from backend.app.db.cache import bump_write_version
+    from backend.app.db.connection import append_audit
+    from backend.app.services import snapshots as snapshot_service
+
+    sim = simulate_promo_batch(
+        conn,
+        version=version,
+        factory=factory,
+        sku_ids=sku_ids,
+        weeks=weeks,
+        lift_pct=lift_pct,
+        extra_qty_per_sku=extra_qty_per_sku,
+        discount_rate=discount_rate,
+        promo_cost_yuan=promo_cost_yuan,
+    )
+    ver = sim["version"]
+    wk_set = set(sim["weeks"])
+    clean_skus = set(sku_ids)
+
+    snapshot_service.create_snapshot(
+        conn,
+        domain="plan_bundle",
+        action_label=f"应用多SKU促销：{promo_name} ({len(clean_skus)} SKU)",
+        target_ref=",".join(sorted(clean_skus)[:4]),
+        actor=actor,
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sku_consensus_overrides (
+            version TEXT NOT NULL,
+            week_start TEXT NOT NULL,
+            sku_id TEXT NOT NULL,
+            override_qty REAL NOT NULL DEFAULT 0.0,
+            note TEXT NOT NULL DEFAULT '',
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (version, week_start, sku_id)
+        )
+        """
+    )
+
+    weekly = forecasting.get_three_layer_weekly_rows(conn, version=ver, factory=factory)
+    now = date.today().isoformat()
+    for r in weekly:
+        sid = str(r["sku_id"])
+        ws = str(r["week_start"])
+        if sid not in clean_skus or ws not in wk_set:
+            continue
+        old_q = float(r.get("current_qty") or 0.0)
+        new_q = max(0.0, round(old_q * (1.0 + sim["lift_pct"] / 100.0) + sim["extra_qty_per_sku"], 1))
+        conn.execute(
+            """
+            INSERT INTO sku_consensus_overrides (version, week_start, sku_id, override_qty, note, updated_by, updated_at)
+            VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(version, week_start, sku_id) DO UPDATE SET
+                override_qty=excluded.override_qty, note=excluded.note,
+                updated_by=excluded.updated_by, updated_at=excluded.updated_at
+            """,
+            (ver, ws, sid, new_q, f"{promo_name} (+{sim['lift_pct']}%)", actor, now),
+        )
+    for ws in wk_set:
+        conn.execute("DELETE FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'", (ver, ws))
+
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="多SKU临时促销落盘",
+        target_obj=f"{promo_name} ({len(clean_skus)} SKU)",
+        before_val=f"原预测 {sim['summary']['base_qty']:,.0f} 箱",
+        after_val=f"增量 +{sim['summary']['incremental_qty']:,.0f} 箱 · 预计净毛利变动 {sim['summary']['net_profit_delta_yuan']:+,.0f} 元",
+        approval_status="已生效",
+        notes=f"折扣 {sim['discount_rate']} · 活动费 {sim['promo_cost_yuan']:,.0f} 元",
+    )
+    bump_write_version(conn)
+    return {
+        **sim,
+        "applied": True,
+        "board": get_consensus_board(conn, version=ver, factory=factory, horizon_weeks=8),
+    }
 
 
 def split_consensus(

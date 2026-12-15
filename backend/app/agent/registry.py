@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -40,6 +41,19 @@ class AgentTool:
 def _tool_cockpit(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
     ov = cockpit.get_cockpit_overview(conn, version=args.get("version"), factory=args.get("factory") or "all")
     k = ov["kpis"]
+    future_balance = [
+        {
+            "week": p.get("week"),
+            "label": p.get("label"),
+            "forecast_need": p.get("forecast_need"),
+            "planned_output": p.get("planned_output"),
+            "effective_capacity": p.get("effective_capacity"),
+            "design_capacity": p.get("design_capacity"),
+            "gap": p.get("gap"),
+        }
+        for p in (ov.get("balance_trend") or [])
+        if p.get("phase") == "forecast"
+    ][:8]
     return {
         "kpis": {
             "gross_profit_8w_yuan": k["gross_profit_8w"],
@@ -56,11 +70,12 @@ def _tool_cockpit(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, A
             "bias_4w_pct": k["bias_4w"],
             "material_gap_orders": k["material_gap_orders"],
         },
+        "capacity_unit": "箱/周",
+        "weekly_capacity_and_demand": future_balance,
+        "events": ov.get("events", []),
         "top_alerts": ov.get("alerts", [])[:5],
-        "risks": ov.get("risks", []),
-        "today_actions": ov.get("today_actions", []),
         "resource_insights": ov.get("resource_insights", {}),
-        "factory_loads": ov["factory_loads"],
+        "line_loads": ov.get("line_loads", []),
     }
 
 
@@ -237,6 +252,97 @@ def _tool_inventory_health_v3(conn: sqlite3.Connection, args: dict[str, Any]) ->
             "health_buckets": [(b["label"], b["pct"]) for b in h["kpis"]["health_buckets"]],
         },
         "transfer_and_alert_plans": enriched_alerts,
+    }
+
+
+def _tool_platform_knowledge(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+    """权威平台全链路架构、前端指标口径字典与真实 SKU-产线映射。"""
+    topic = str(args.get("topic") or "").strip().lower()
+    sku_lines = [
+        {
+            "sku_id": str(r["sku_id"]),
+            "sku_name": str(r["sku_name"]),
+            "category": str(r["category"] or ""),
+            "line_code": str(r["main_line"] or ""),
+            "line_name": str(r["line_name"] or r["main_line"] or ""),
+        }
+        for r in conn.execute(
+            """
+            SELECT s.sku_id, s.sku_name, s.category, s.main_line, l.line_name
+            FROM skus s
+            LEFT JOIN production_lines l ON l.line_code = s.main_line
+            WHERE s.status != '停产'
+            ORDER BY s.sku_id
+            """
+        ).fetchall()
+    ]
+    architecture = {
+        "platform": "MTS 智能产销决策平台 V3.0（食品饮料行业演示企业：东莞智造食品有限公司）",
+        "structure": "4 大核心工作台 + 1 个全站平行推演态 + 1 个双层治理中心（4+1+1）",
+        "workbenches": [
+            {
+                "name": "1. 经营总览 (/)",
+                "role": "全局指挥驾驶舱：监控未来 8 周毛利、现货交付率 Fill Rate、全网总库存与 DOS、近 4 周预测准确度，以及 12 周产销平衡与库存走势大盘；识别产能缺口/需求峰值后可一键拉起全站平行推演。",
+            },
+            {
+                "name": "2. 销售预测 (/demand)",
+                "role": "需求共识起点：4 级 Middle-Out 树（集团→品类→SPU→分仓 SKU）、12 周预测曲线、S&OP 共识矩阵与 Demand Building Blocks 严格闭合公式；输出最终共识需求与实单冲减 GR_t 给库存与排产。",
+            },
+            {
+                "name": "3. 库存健康 (/sop)",
+                "role": "产销承上启下层：含「成品库存与分仓调拨」（3 仓水位对比、跨仓调拨+紧急补产实时算账滑块，支持单仓 N=1 自动降级）与「原材料齐套与保供」（缺料预警、在途 PO ETA、已审批替代料一键启用/撤销）；输出补产建议与齐套状态给排产。",
+            },
+            {
+                "name": "4. 智能排产 MPS/APS (/aps)",
+                "role": "车间执行落地点：14 天双区甘特图（D1–D3 硬冻结区 + D4–D14 弹性排程区）、换线与食品 CIP 深度清洗可视化、缺料拦截校验与 MES 影子下发（Shadow Mode）。",
+            },
+        ],
+        "cross_page_linkage": "销售预测（共识需求 GR_t） → 库存健康（算净缺口、跨仓调拨、原料齐套与替代料） → 智能排产（有限产能 14 天排程与冻结派工） → 经营总览（实时汇总毛利/交付率/库存/产销平衡闭环）；任意页面触发「全站平行推演态」都会跨 4 页同步对比 Diff，审核签发统一变更单（CR-...）后才生效。",
+        "governance": "右上角 ⚙️ 双层治理中心：企业管理员层（三速时钟参数、每日 ERP-WMS 对账与 0.5% 熔断、脏数据隔离、模型配置）+ 运维排障层（双血缘 Trace 瀑布与原地重放）。",
+    }
+    glossary = {
+        "有效产能": {
+            "definition": "产线在扣除合理换线/食品 CIP 清洗损耗与计划设备检修后，实际可用于正常生产的净产能上限。",
+            "formula": "有效产能 = 设计最大产能 − 换线/CIP 清洗损耗 − 计划设备检修耗时",
+            "difference_from_design_capacity": "设计最大产能是理论满负荷上限（未扣换线与检修）；有效产能是真实可排产上限，当周预测需求超过有效产能时，经营总览主图即标记「产能缺口」。",
+        },
+        "预测准确度与WAPE": {
+            "definition": "预测准确度与 WAPE（加权绝对百分比误差）互为补数，均基于近 4 周滚动历史回测计算。",
+            "formula": "预测准确度 = 100% − WAPE；WAPE = Σ|实际销量 − 预测销量| / Σ实际销量",
+            "example": "WAPE 4.8% 对应预测准确度 95.2%（100% - 4.8%）；Bias > 0 表示预测偏高，Bias < 0 表示预测偏低。",
+        },
+        "Demand Building Blocks": {
+            "definition": "需求预测白盒拆解的严格闭合加法公式。",
+            "formula": "共识预测 = 基础自然需求 + 季节性增量 + 已确认商业活动净增量 − 促后透支回落",
+        },
+        "实单冲减": {
+            "definition": "中时钟（计划层）防止预测与真实客户订单重复计算的标准公式。",
+            "formula": "总需求 GR_t = max(共识预测 F_t, 已接实单 O_t)",
+        },
+        "库存5色健康度与食品临期": {
+            "definition": "按覆盖天数与效期将库存划分为 5 色：健康适中、偏低预警、缺货断档、积压超储、临期呆滞；食品饮料行业剩余保质期 < 1/3 即触发临期预警。",
+            "single_warehouse_degradation": "多仓表 warehouses[] 默认 3 仓（华南东莞总仓/华东嘉兴中转仓/华北天津分仓）；当企业仅 1 仓（N=1）时前端自动隐藏跨仓调拨滑块与干线运费，平滑降级为单仓安全库存 + 紧急补产/促销清仓建议。",
+        },
+        "三速时钟与风控护栏": {
+            "slow_clock": "慢时钟（策略层）：安全库存 ±15% 死区防抖，死区内微小波动不触发补产重排报警。",
+            "medium_clock": "中时钟（计划层）：周度实单冲减 GR_t = max(F_t, O_t)。",
+            "fast_clock": "快时钟（执行层）：前 3 天（D1–D3）硬冻结区禁止直接改排（须走全站平行推演紧急插单审批）；每日 ERP-WMS 账实对账差异超 0.5% 触发熔断；Shadow Mode 影子下发只预览不写正式 MES 派工。",
+        },
+    }
+
+    if topic:
+        matched_glossary = {
+            k: v for k, v in glossary.items()
+            if topic in k.lower() or topic in json.dumps(v, ensure_ascii=False).lower()
+        }
+    else:
+        matched_glossary = glossary
+
+    return {
+        "architecture": architecture,
+        "glossary": matched_glossary or glossary,
+        "sku_line_mapping": sku_lines,
+        "warehouses": ["华南东莞总仓 (WH-DG)", "华东嘉兴中转仓 (WH-JX)", "华北天津分仓 (WH-TJ)"],
     }
 
 
@@ -918,6 +1024,17 @@ TOOLS: dict[str, AgentTool] = {
             parameters={"type": "object", "properties": {}},
             handler=_tool_governance_center_v3,
         ),
+        AgentTool(
+            name="query_platform_knowledge",
+            description="权威查询本平台 4+1+1 产品架构、四页联动关系、前端指标口径与公式（有效产能、WAPE与准确度、Demand Building Blocks、实单冲减、5色健康度、三速时钟/冻结期/熔断/Shadow Mode/单仓降级）及全量 SKU 所属产线真实映射",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "topic": {"type": "string", "description": "可选主题关键词，如 有效产能 / WAPE / 架构 / 产线 / 冻结期；留空返回完整权威口径"},
+                },
+            },
+            handler=_tool_platform_knowledge,
+        ),
     )
 }
 
@@ -955,6 +1072,7 @@ TOOL_META: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "query_demand_consensus": ("core", "read_only", ()),
     "query_inventory_health": ("core", "read_only", ()),
     "query_governance_center": ("core", "read_only", ()),
+    "query_platform_knowledge": ("core", "read_only", ()),
 }
 
 _ROUTE_DOMAIN_MAP = {
@@ -995,6 +1113,7 @@ _V3_CORE_TOOLS = (
     "query_materials_kitting",
     "query_aps_schedule",
     "query_governance_center",
+    "query_platform_knowledge",
     "simulate_urgent_order",
 )
 

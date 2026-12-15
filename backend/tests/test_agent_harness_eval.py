@@ -122,8 +122,12 @@ def test_harness_local_fallback_covers_phase9_tools_and_ledger_fields():
         assert runs and "tokens_in" in runs[0] and "verifier_notes" in runs[0]
 
 
-def test_harness_circuit_breaker_and_max_rounds_synthesis():
-    """7. LLM 熔断器快速降级 + 跑满 4 轮后强制收口总结不丢弃已有工具结果。"""
+def test_harness_circuit_breaker_and_agno_model_agnostic():
+    """7. LLM 熔断器 + 模型无关 Agno OpenAILike 工厂 + 上下文防污染 + 权威知识工具。"""
+    from types import SimpleNamespace
+    from backend.app.agent import agno_harness
+
+    # 7a. 熔断器快速降级
     llm_client.reset_circuit_breaker()
     for _ in range(3):
         llm_client._record_cb_failure("simulated_503")
@@ -132,38 +136,53 @@ def test_harness_circuit_breaker_and_max_rounds_synthesis():
     assert st["cooldown_remaining_sec"] > 0
     llm_client.reset_circuit_breaker()
 
-    # 模拟 LLM 前 4 轮都发工具调用、第 5 次（tool_choice="none"）输出最终总结
-    call_counter = {"n": 0}
-    fake_cfg = llm_client.RuntimeLLMConfig("deepseek", "https://mock", "sk-test", "mock-model", 0.1, True, "db")
+    # 7b. build_agno_model 完全模型无关，适配任意 OpenAI 兼容厂商
+    for preset, url, key, model_id in [
+        ("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "sk-qwen", "qwen-plus"),
+        ("deepseek", "https://api.deepseek.com/v1", "sk-ds", "deepseek-chat"),
+        ("openai", "https://api.openai.com/v1", "sk-oa", "gpt-4o-mini"),
+        ("doubao", "https://ark.cn-beijing.volces.com/api/v3", "sk-ark", "doubao-1-5-pro-32k"),
+        ("ollama", "http://127.0.0.1:11434/v1", "", "qwen2.5:14b"),
+        ("custom", "https://gateway.example.com/v1", "sk-custom", "vllm-model"),
+    ]:
+        cfg = llm_client.RuntimeLLMConfig(preset, url, key, model_id, 0.1, True, "db")
+        m = agno_harness.build_agno_model(cfg)
+        assert m.id == model_id
+        assert str(m.base_url).rstrip("/") == url.rstrip("/")
 
-    def fake_chat_ex(_conn, *, messages, tools_schema, tool_choice="auto", **_kw):
-        call_counter["n"] += 1
-        if tool_choice == "none":
-            return {
-                "choices": [{"message": {"content": "综合前序工具查询：全厂态势稳健，详见驾驶舱。"}}],
-                "usage": {"prompt_tokens": 120, "completion_tokens": 30},
-            }, fake_cfg, ""
-        return {
-            "choices": [{
-                "message": {
-                    "role": "assistant",
-                    "tool_calls": [{
-                        "id": f"tc_{call_counter['n']}",
-                        "type": "function",
-                        "function": {"name": "get_cockpit_summary", "arguments": '{"factory": "all"}'},
-                    }],
-                }
-            }],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 20},
-        }, fake_cfg, ""
+    # 7c. 上下文防污染：在 / 问全局概念时自动剥离前端默认附带的 sku_id
+    sanitized = agno_harness._sanitize_context({"route": "/", "sku_id": "SKU-1002", "factory": "all"}, "有效产能是什么", [])
+    assert "sku_id" not in sanitized
+
+    # 7d. 权威平台知识工具包含有效产能公式与 SKU-1002 -> L4 礼盒线真实映射
+    with db_session() as conn:
+        pk = registry.execute_tool(conn, "query_platform_knowledge", {"topic": "有效产能"})
+        assert "有效产能" in pk["glossary"]
+        assert "设计最大产能" in pk["glossary"]["有效产能"]["formula"]
+        sku1002 = next(x for x in pk["sku_line_mapping"] if x["sku_id"] == "SKU-1002")
+        assert sku1002["line_code"] == "L4"
+
+    # 7e. Agno Agent 运行闭环 + 透出 tokens 与 mode
+    fake_cfg = llm_client.RuntimeLLMConfig("deepseek", "https://mock/v1", "sk-test", "mock-agno-model", 0.1, True, "db")
+
+    def fake_agent_run(self, input=None, **_kw):
+        # 触发一次绑定的真实工具以验证 tool_traces / citations / cache 透出
+        for t in (self.tools or []):
+            if getattr(t, "__name__", "") == "get_cockpit_summary":
+                t(factory="all")
+                t(factory="all")  # 第二次命中运行内幂等缓存
+                break
+        return SimpleNamespace(
+            content="综合前序工具查询：全厂态势稳健，详见经营总览。",
+            metrics=SimpleNamespace(input_tokens=150, output_tokens=45),
+        )
 
     with db_session() as conn:
         with patch.object(llm_client, "get_effective_llm_config", return_value=fake_cfg), \
-             patch.object(llm_client, "chat_with_tools_ex", side_effect=fake_chat_ex):
-            res = orchestrator.ask_agent(conn, question="汇报全局态势", context={"role": "管理层"})
+             patch.object(agno_harness.Agent, "run", new=fake_agent_run):
+            res = orchestrator.ask_agent(conn, question="汇报全局态势", context={"role": "管理层", "route": "/"})
             assert res["mode"] == "llm_function_calling"
+            assert res["model"] == "mock-agno-model"
             assert "全厂态势稳健" in res["answer"]
-            assert res["fallback_reason"] == "max_rounds_synthesized"
-            # 第 2/3/4 次相同参数调用应命中运行内幂等缓存
             assert any(t.get("cached") for t in res["tool_calls"])
-            assert res["tokens"]["in"] > 0
+            assert res["tokens"]["in"] == 150 and res["tokens"]["out"] == 45

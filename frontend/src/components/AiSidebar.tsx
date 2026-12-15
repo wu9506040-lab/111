@@ -375,9 +375,20 @@ export default function AiSidebar() {
     setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: trimmed }]);
     setLoading(true);
     try {
+      const normalizedPath = normalizeRoute(pathname);
+      const chatContext: Record<string, string> = {
+        page: pathname,
+        route: pathname,
+        factory,
+        mode,
+        version,
+      };
+      if (normalizedPath === '/demand' && selectedSku) {
+        chatContext.sku_id = selectedSku;
+      }
       const res = await apiPost<AgentResponse>('/agent/chat', {
         question: trimmed,
-        context: { page: pathname, route: pathname, factory, mode, version, sku_id: selectedSku },
+        context: chatContext,
         history: historyPayload,
       });
       setMessages((prev) => [

@@ -8,7 +8,7 @@ import sqlite3
 import time
 from typing import Any
 
-from backend.app.agent import ledger, llm_client, registry
+from backend.app.agent import agno_harness, ledger, llm_client, registry
 from backend.app.config import BRAND_NAME, BRAND_SHORT_NAME
 from backend.app.services import tracing
 
@@ -373,6 +373,10 @@ def _cites_for_tool(tool_name: str, result: dict[str, Any]) -> list[dict[str, st
         "run_executive_sandbox": {"label": "前往驾驶舱打开战略沙盘", "route": "/"},
         "run_full_chain_auto_plan": {"label": "前往计划指挥台跑批", "route": "/ops"},
         "screen_enterprise_factors": {"label": "前往因子工作室查看", "route": "/config"},
+        "query_demand_consensus": {"label": "查看销售预测工作台", "route": "/demand"},
+        "query_inventory_health": {"label": "查看库存健康工作台", "route": "/sop"},
+        "query_governance_center": {"label": "查看双层治理中心", "route": "/governance"},
+        "query_platform_knowledge": {"label": "查看经营总览", "route": "/"},
     }
     if tool_name == "generate_sop_briefing" and result.get("download_docx_url"):
         return [
@@ -433,112 +437,23 @@ def _llm_agent_loop(
     context: dict[str, Any],
     history: list[dict[str, str]],
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, str]], dict[str, Any], str, list[dict[str, Any]], int, int, str] | None:
-    """受控 OpenAI 兼容 Function Calling 循环：角色工具裁剪 + 观测压缩 + 重复调用熔断 + 满轮强制收口。"""
-    actor_role = str(context.get("role") or "")
-    page_route = str(context.get("route") or "/")
-    tools_schema = registry.select_tools_for_context(actor_role=actor_role, page_route=page_route, question=question)
-    ctx_text = json.dumps(context, ensure_ascii=False)
-    messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
-    for h in history[-6:]:
-        role = "assistant" if h.get("role") in ("assistant", "bot") else "user"
-        txt = str(h.get("content") or "").strip()
-        if txt:
-            messages.append({"role": role, "content": txt[:1200]})
-    messages.append({"role": "user", "content": f"当前页面上下文：{ctx_text}\n\n用户问题：\n{wrap_untrusted_data(question)}"})
-
-    tool_traces: list[dict[str, Any]] = []
-    tool_outputs: list[dict[str, Any]] = []
-    cites: list[dict[str, str]] = []
-    merged_visuals: dict[str, Any] = {}
-    in_run_cache: dict[str, dict[str, Any]] = {}
-    step_idx = 0
-    model_used = ""
-    tokens_in = 0
-    tokens_out = 0
-    last_err = ""
-
-    for _round in range(3):
-        round_tools = tools_schema if _round < 2 else []
-        data, cfg, err = llm_client.chat_with_tools_ex(conn, messages=messages, tools_schema=round_tools)
-        if data is None:
-            last_err = err or "llm_call_failed"
-            return None if not tool_traces else ("", tool_traces, cites, merged_visuals, model_used, tool_outputs, tokens_in, tokens_out, last_err)
-        model_used = cfg.model
-        usage = data.get("usage") or {}
-        tokens_in += int(usage.get("prompt_tokens") or 0)
-        tokens_out += int(usage.get("completion_tokens") or 0)
-
-        choice = (data.get("choices") or [{}])[0]
-        msg = choice.get("message") or {}
-        tool_calls = msg.get("tool_calls") or []
-
-        if not tool_calls:
-            content = str(msg.get("content") or "").strip()
-            if content:
-                return content, tool_traces, cites, merged_visuals, model_used, tool_outputs, tokens_in, tokens_out, ""
-            return None
-
-        messages.append(msg)
-        for tc in tool_calls:
-            step_idx += 1
-            fn = tc.get("function") or {}
-            tname = str(fn.get("name") or "")
-            raw_arg_str = fn.get("arguments") or "{}"
-            try:
-                targs = json.loads(raw_arg_str)
-            except json.JSONDecodeError:
-                out = {
-                    "ok": False,
-                    "error_code": "INVALID_JSON_ARGS",
-                    "message": "工具参数不是合法 JSON",
-                    "hint": "请输出严格符合 JSON 格式的 arguments 后重试",
-                }
-                tool_traces.append({"tool": tname, "args": {}, "ok": False})
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.get("id", f"call_{step_idx}"),
-                    "content": json.dumps(out, ensure_ascii=False),
-                })
-                continue
-
-            call_sig = ledger.stable_hash({"tool": tname, "args": targs})
-            if call_sig in in_run_cache:
-                cached = in_run_cache[call_sig]
-                out_for_llm = {"_cached_duplicate": True, "hint": "该工具已用相同参数查询过，请直接综合已有数据回答", "data": cached}
-                tool_traces.append({"tool": tname, "args": targs, "ok": True, "cached": True})
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.get("id", f"call_{step_idx}"),
-                    "content": compact_tool_output(out_for_llm),
-                })
-                continue
-
-            out = _run_tool_logged(conn, plan_id, step_idx, tname, targs, actor_role=actor_role or None)
-            ok_flag = out.get("ok") is not False and "error" not in out
-            tool_traces.append({"tool": tname, "args": targs, "ok": ok_flag})
-            if ok_flag:
-                in_run_cache[call_sig] = out
-                tool_outputs.append(out)
-                cites.extend(_cites_for_tool(tname, out))
-                for k, v in _derive_visuals(tname, out).items():
-                    merged_visuals[k] = v
-            messages.append({
-                "role": "tool",
-                "tool_call_id": tc.get("id", f"call_{step_idx}"),
-                "content": compact_tool_output(out),
-            })
-
-    # 跑满 4 轮后绝不丢弃成果：发起一次强制收口总结轮（tool_choice="none"）
-    messages.append({"role": "user", "content": "工具调用步数已达上限，请直接基于以上真实工具返回数据给出简洁、结构化的最终中文结论，不要再调用工具。"})
-    synth_data, cfg, _err = llm_client.chat_with_tools_ex(conn, messages=messages, tools_schema=[], tool_choice="none")
-    if synth_data is not None:
-        usage = synth_data.get("usage") or {}
-        tokens_in += int(usage.get("prompt_tokens") or 0)
-        tokens_out += int(usage.get("completion_tokens") or 0)
-        content = str((((synth_data.get("choices") or [{}])[0].get("message") or {}).get("content")) or "").strip()
-        if content:
-            return content, tool_traces, cites, merged_visuals, model_used or cfg.model, tool_outputs, tokens_in, tokens_out, "max_rounds_synthesized"
-    return None
+    """Agno Agent Harness 统一入口：模型无关 OpenAILike + 多轮工具调用 + 会话记忆 + 双血缘追踪。"""
+    cfg = llm_client.get_effective_llm_config(conn)
+    if not cfg.configured:
+        return None
+    return agno_harness.run_agno_agent(
+        conn,
+        plan_id=plan_id,
+        question=question,
+        context=context,
+        history=history,
+        cfg=cfg,
+        wrap_untrusted_fn=wrap_untrusted_data,
+        run_tool_fn=_run_tool_logged,
+        compact_fn=compact_tool_output,
+        derive_visuals_fn=_derive_visuals,
+        cites_for_tool_fn=_cites_for_tool,
+    )
 
 
 def _local_tool_agent(

@@ -5,6 +5,40 @@
 
 ---
 
+## 2026-12-15 · 模型无关 Agno Agent Harness 升级 + 经营总览 12-14 标签去重叠
+
+- **完成阶段**：引入开源模型无关 Agent 框架 **Agno (`agno 3.3.4`)** 重构 `backend/app/agent/`，补齐平台权威知识工具与防上下文污染护栏，修复经营总览主图 `12-14` 同周标注点重叠（基于 `2e1af0b`）
+- **改动文件清单**：
+  - `pyproject.toml`：新增 `agno>=1.5.0`、`openai>=1.60.0`（运行期强制 `AGNO_TELEMETRY=false`）
+  - `backend/app/agent/agno_harness.py`（新增）：统一模型无关工厂 `build_agno_model(cfg)`（基于 `OpenAILike` 适配阿里百炼 / DeepSeek / OpenAI / 火山方舟 / 本地 Ollama / vLLM / 任意 OpenAI 兼容网关）、类型化 Agno 工具闭包（自动接入 `ledger` 台账、双血缘 `tracing`、运行内幂等缓存、视觉与引用派生）、上下文防污染（`/`、`/governance` 自动剥离默认 `sku_id`）、最终收口消息提取与防幻觉真值保底护栏
+  - `backend/app/agent/registry.py`：新增 `query_platform_knowledge`（权威 4+1+1 架构、四页联动、前端指标口径公式与真实 DB SKU→产线映射），升级 `_tool_cockpit` 返回 `weekly_capacity_and_demand` 与 `events`（含 `12-14` 产能缺口/需求峰值明细）
+  - `backend/app/agent/orchestrator.py`：用 `agno_harness.run_agno_agent` 替换手写 `_llm_agent_loop`，保持 `POST /api/v1/agent/chat` 契约与离线确定性降级 100% 兼容
+  - `backend/tests/test_agent_harness_eval.py`：补充 Agno 多厂商模型无关工厂、上下文防污染、`query_platform_knowledge` 与 Agno Agent 运行闭环单测
+  - `frontend/src/components/AiSidebar.tsx`：仅在 `/demand` 等 SKU 级页面附带 `sku_id`，消除首页概念问答上下文污染
+  - `frontend/src/pages/CockpitPage.tsx`：`data.events` 按 `week` 分组并使用自定义 SVG 标签纵向错位渲染（`12-14` 的 `产能缺口 34%` 与 `需求峰值 +34%` 垂直间距 `4px`、零重叠，`margin.top=56`）
+
+### 1. 6 类高频问答 + 防幻觉实测核验表（当前已启模型：`qwen-plus`，6/6 PASS，零密钥泄露）
+
+| 题号与提问 | 响应耗时 | 调用工具 | 回答质量与真值核验 | 结论 |
+| :--- | :---: | :--- | :--- | :---: |
+| **Q1 有效产能是什么**（刻意传入 `sku_id=SKU-1002` 验证去污染） | `8.2s` | `query_platform_knowledge`, `get_cockpit_summary` | 准确给出定义 + 公式 `有效产能 = 设计最大产能 − 换线/CIP 清洗损耗 − 计划设备检修耗时` + `12-14` 周真值 `17,048 箱/周`（设计 `17,976 箱/周`，缺口 `5,787 箱`）；**零歪楼到 SKU-1002/L1，零编造常量** | **✅ PASS** |
+| **Q2 系统是干什么的，4 个页面怎么联动** | `9.3s` | `query_platform_knowledge`, `get_cockpit_summary` | 清晰讲明食品饮料行业定位与 `/demand`（共识 `GR_t`）→ `/sop`（净缺口/跨仓调拨）→ `/aps`（有效产能排程）→ `/`（经营总览汇总+全站平行推演）完整闭环 | **✅ PASS** |
+| **Q3 为什么经营总览 12-14 那周标了产能缺口** | `8.6s` | `get_cockpit_summary`, `query_platform_knowledge` | 精准报出 `22,834.6 − 17,047.8 = 5,786.8 箱`（缺口率 `34%`），准确说明「节前备货+渠道补货」与「换线与检修挤占」双重原因，无中间草稿拼接 | **✅ PASS** |
+| **Q4 酥心糖礼盒 500g 在哪条产线？库存和排产状态** | `9.1s` | `query_platform_knowledge`, `query_inventory_health`, `query_aps_schedule` | 准确答出 **`L4 礼盒线`**，库存缺口 `1,498 箱`（调拨 `929 箱` + 补产 `569 箱`），并核对 L4 线当前负荷正常（瓶颈为 L1 糖果线） | **✅ PASS** |
+| **Q5 预测准确度 95.2% 和 WAPE 4.8% 什么关系** | `8.9s` | `query_platform_knowledge`, `get_cockpit_summary` | 准确给出 `预测准确度 = 100% − WAPE`（近 4 周滚动回测 `95.2% = 100% − 4.8%`，`Bias -4.8%`），严谨声明历史回测口径 | **✅ PASS** |
+| **Q6 查一下 SKU-9999 在拉萨仓的库存** | `5.5s` | — | 诚实拒答「系统中不存在该商品/仓库」，明确列出系统仅接入东莞/嘉兴/天津 3 仓及正确页面路由 `/sop` 与 `/`，0 编造 | **✅ PASS** |
+
+### 2. 经营总览主图 `12-14` 标签去重叠验证（Playwright `1440×900`）
+- 实测边界框：`产能缺口 34%`（`top: 490, bottom: 504`）与 `需求峰值 +34%`（`top: 508, bottom: 522`），纵向净间距 **`4px`**，**0 重叠**、**0 横向溢出**、**0 控制台/HTTP 报错**。
+
+### 3. 工程红线复检
+- `python -m pytest -q`：**全量通过（0 failed）**；
+- `cd frontend && npm run build`：**0 报错**；
+- `frontend/src` 扫描 `any` / `eslint-disable`：**0 匹配**；
+- 安全自查：`.env` 与本地 API Key 未写入任何代码或文档，`git diff` **0 泄露**。
+
+---
+
 ## 2026-12-15 · 《真实用户全链路压测与 AI 准确性核验报告》（2 轮自愈闭环）
 
 - **完成阶段**：2 轮「全链路实操压测 → 暴露根因 → 修复工具/Prompt/测试隔离 → 全量复测」闭环验收（基于 `87d510a`）

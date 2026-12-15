@@ -494,7 +494,7 @@ export default function CockpitPage() {
         <div className="v3-chart-canvas" style={{ height: chartHeight }}>
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
-              <ComposedChart data={points} margin={{ top: 36, right: 66, left: 8, bottom: 8 }}>
+              <ComposedChart data={points} margin={{ top: 56, right: 66, left: 8, bottom: 8 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
                 {firstHistory && lastHistory && (
                   <ReferenceArea x1={firstHistory.axis} x2={lastHistory.axis} fill="#FFFFFF" fillOpacity={1} ifOverflow="extendDomain" />
@@ -528,23 +528,53 @@ export default function CockpitPage() {
                     label={(props) => <StartBadge viewBox={props.viewBox as RenderBox} />}
                   />
                 )}
-                {data.events.map((e) => {
-                  const point = points.find((p) => p.week === e.week);
-                  if (!point || point.forecast_need == null) return null;
-                  return (
-                    <ReferenceDot
-                      key={`${e.kind}-${e.week}`}
-                      x={point.axis}
-                      y={point.forecast_need}
-                      r={5}
-                      fill={e.kind === 'gap' ? '#dc2626' : '#f59e0b'}
-                      stroke="#fff"
-                      strokeWidth={2}
-                      isFront
-                      label={{ value: e.label, position: 'top', fill: e.kind === 'gap' ? '#b91c1c' : '#b45309', fontSize: 10, fontWeight: 700 }}
-                    />
-                  );
-                })}
+                {(() => {
+                  const byWeek = new Map<string, NonNullable<CockpitV3['events']>>();
+                  data.events.forEach((ev) => {
+                    const list = byWeek.get(ev.week) ?? [];
+                    list.push(ev);
+                    byWeek.set(ev.week, list);
+                  });
+                  const nodes: JSX.Element[] = [];
+                  byWeek.forEach((evs, wk) => {
+                    const point = points.find((p) => p.week === wk);
+                    if (!point || point.forecast_need == null) return;
+                    evs.forEach((e, idx) => {
+                      const isGap = e.kind === 'gap';
+                      nodes.push(
+                        <ReferenceDot
+                          key={`${e.kind}-${e.week}`}
+                          x={point.axis}
+                          y={point.forecast_need ?? 0}
+                          r={5}
+                          fill={isGap ? '#dc2626' : '#f59e0b'}
+                          fillOpacity={idx === 0 ? 1 : 0}
+                          stroke="#fff"
+                          strokeWidth={idx === 0 ? 2 : 0}
+                          strokeOpacity={idx === 0 ? 1 : 0}
+                          isFront
+                          label={(props: { viewBox?: { x?: number; y?: number } }) => {
+                            const cx = Number(props.viewBox?.x ?? 0);
+                            const cy = Number(props.viewBox?.y ?? 0);
+                            return (
+                              <text
+                                x={cx}
+                                y={cy - 10 - idx * 18}
+                                textAnchor="middle"
+                                fill={isGap ? '#b91c1c' : '#b45309'}
+                                fontSize={10.5}
+                                fontWeight={700}
+                              >
+                                {e.label}
+                              </text>
+                            );
+                          }}
+                        />,
+                      );
+                    });
+                  });
+                  return nodes;
+                })()}
               </ComposedChart>
             ) : (
               <ComposedChart data={inventoryPoints} margin={{ top: 36, right: 66, left: 8, bottom: 8 }}>

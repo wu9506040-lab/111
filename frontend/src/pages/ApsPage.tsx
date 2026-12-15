@@ -1,881 +1,817 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { apiGet, fmtNum } from '../api/client';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { apiGet, apiPost, fmtNum } from '../api/client';
 import { LockIcon } from '../components/Icons';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { useAppContext } from '../store/AppContext';
 import { downloadCsv } from '../utils/csv';
-interface DayLabel { label: string; date: string; is_weekend: boolean }
+
+interface DayLabel {
+  label: string;
+  date: string;
+  is_weekend: boolean;
+}
+
 interface ApsJob {
-  mo_id: string; sku_id: string; sku_name: string;
-  line_code: string; line_name: string;
-  plan_qty: number; plan_hours: number; setup_hours: number; setup_type?: string;
-  is_frozen: boolean; locked?: boolean;
-  start_day: number | null; start_hour: number;
-  axis_start_hour: number | null; axis_end_hour?: number | null; duration_hours: number;
-  start_date: string; due_date: string; due_hour: number; due_margin_hours?: number | null;
-  kitting_status: string; shortage_detail: string;
-  on_time: boolean; status: string;
-  allowed_lines: string[]; changeover_rule?: string; reason?: string;
-  multi_stage_note?: string; rerouted_from?: string;
+  mo_id: string;
+  sku_id: string;
+  sku_name: string;
+  line_code: string;
+  line_name: string;
+  plan_qty: number;
+  plan_hours: number;
+  setup_hours: number;
+  setup_type?: string;
+  is_frozen: boolean;
+  locked?: boolean;
+  start_day: number | null;
+  start_hour: number;
+  axis_hours_per_day?: number;
+  axis_start_hour: number | null;
+  axis_end_hour?: number | null;
+  duration_hours: number;
+  start_date: string;
+  end_date?: string;
+  due_date: string;
+  due_hour: number;
+  due_margin_hours?: number | null;
+  kitting_status: string;
+  shortage_detail: string;
+  on_time: boolean;
+  status: string;
+  allowed_lines: string[];
+  changeover_rule?: string;
+  reason?: string;
 }
+
 interface LineLoad {
-  line_code: string; line_name: string;
-  load_pct: number; scheduled_hours: number; available_hours: number; job_count: number;
+  line_code: string;
+  line_name: string;
+  load_pct: number;
+  scheduled_hours: number;
+  available_hours: number;
+  job_count: number;
 }
+
 interface TimelineBlock {
-  line_code: string; start_hour: number; hours: number; type: string; label: string;
-  rule?: string; mo_id?: string; sku_name?: string;
+  line_code: string;
+  start_hour: number;
+  hours: number;
+  type: string;
+  label: string;
+  rule?: string;
+  mo_id?: string;
+  sku_name?: string;
 }
+
+interface AiRecommendation {
+  id: string;
+  tag: string;
+  level: string;
+  title: string;
+  impact: string;
+  scenario_prompt: string;
+}
+
+interface BomEtaEntry {
+  material_id: string;
+  material_name: string;
+  in_transit: number;
+  eta_date: string;
+  unit: string;
+  status: string;
+}
+
 interface ApsPlan {
-  plan_id: string; items: ApsJob[]; line_summary: LineLoad[];
-  cleaning_blocks?: TimelineBlock[]; maint_blocks?: TimelineBlock[];
-  otd_pct: number; total_jobs: number; late_jobs: number;
-  load_pct: number; setup_hours: number; cip_hours?: number;
-}
-interface ApsOverview {
-  plan_week: string; start_date?: string; selected_plan_id: string;
-  day_labels: DayLabel[]; active_plan: ApsPlan;
-  available_skus?: { sku_id: string; sku_name: string; main_line: string; category: string; unit: string }[];
-}
-interface SimInsert {
-  sku_id: string; sku_name: string; qty: number; due_date: string;
-  need_hours: number; kitting_status: string; line_code: string;
-}
-type JobTone = 'normal' | 'late' | 'shortage' | 'sim' | 'locked';
-const DAYS = 7;
-const HOURS_PER_DAY = 8;
-const HORIZON_HOURS = DAYS * HOURS_PER_DAY;
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-function shiftIso(iso: string, deltaDays: number): string {
-  const parts = (iso || '').split('-').map(Number);
-  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return iso || '';
-  return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays)).toISOString().slice(0, 10);
+  plan_id: string;
+  items: ApsJob[];
+  line_summary: LineLoad[];
+  cleaning_blocks?: TimelineBlock[];
+  maint_blocks?: TimelineBlock[];
+  otd_pct: number;
+  total_jobs: number;
+  late_jobs: number;
+  shortage_jobs?: number;
+  overflow_jobs?: number;
+  load_pct: number;
+  setup_hours: number;
+  cip_hours?: number;
 }
 
-function dayIndex(iso: string, startIso: string): number {
-  if (!iso || !startIso) return -1;
-  const a = Date.parse(`${iso.slice(0, 10)}T00:00:00Z`);
-  const b = Date.parse(`${startIso.slice(0, 10)}T00:00:00Z`);
-  if (Number.isNaN(a) || Number.isNaN(b)) return -1;
-  return Math.round((a - b) / DAY_MS);
+interface ApsOverviewV3 {
+  plan_week: string;
+  start_date: string;
+  horizon_days: number;
+  freeze_days: number;
+  shadow_mode: boolean;
+  selected_plan_id: string;
+  day_labels: DayLabel[];
+  active_plan: ApsPlan;
+  ai_recommendations: AiRecommendation[];
+  bom_eta_map: Record<string, BomEtaEntry[]>;
 }
 
-function clampStart(hour: number): number {
-  return Math.max(0, Math.min(HORIZON_HOURS - 0.5, Math.round(hour * 2) / 2));
+interface MesSyncResult {
+  mode: 'shadow' | 'live';
+  synced: boolean;
+  batch_no: string;
+  frozen_count: number;
+  message: string;
 }
 
-function axisStart(job: ApsJob): number | null {
-  if (typeof job.axis_start_hour === 'number') return clampStart(job.axis_start_hour);
-  if (job.start_day == null || typeof job.start_hour !== 'number') return null;
-  return clampStart(job.start_day * HOURS_PER_DAY + (job.start_hour - 8));
+type JobTone = 'locked' | 'normal' | 'late' | 'shortage' | 'sim';
+
+const HORIZON_DAYS = 14;
+
+function isJobInFreezeZone(job: ApsJob, freezeDays: number): boolean {
+  if (job.is_frozen || job.locked) return true;
+  if (job.start_day !== null && job.start_day < freezeDays) return true;
+  return false;
 }
 
-function clockText(hour: number): string {
-  const totalMinutes = Math.round(hour * 60);
-  const h = Math.floor(totalMinutes / 60);
-  const m = totalMinutes % 60;
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-}
-
-function formatHour(hour: number): string {
-  if (hour >= HORIZON_HOURS) return 'Day 7 16:00';
-  const h = Math.max(0, Math.min(HORIZON_HOURS - 0.001, hour));
-  const day = Math.floor(h / HOURS_PER_DAY) + 1;
-  return `Day ${day} ${clockText(8 + h - (day - 1) * HOURS_PER_DAY)}`;
-}
-
-function axisEnd(job: ApsJob): number | null {
-  if (typeof job.axis_end_hour === 'number') return clampStart(job.axis_end_hour);
-  const start = axisStart(job);
-  if (start == null) return null;
-  return clampStart(start + Number(job.duration_hours || job.plan_hours || 0));
-}
-
-function windowText(job: ApsJob): string {
-  const start = axisStart(job);
-  if (start == null) return '未排入本周';
-  const end = axisEnd(job);
-  if (end == null) return `${formatHour(start)} → 未排入本周`;
-  return `${formatHour(start)} → ${formatHour(end)}`;
-}
-
-function jobTone(job: ApsJob, simChanged: boolean): JobTone {
-  if (job.is_frozen) return 'locked';
+function getJobTone(job: ApsJob, freezeDays: number, simChanged: boolean): JobTone {
+  if (isJobInFreezeZone(job, freezeDays)) return 'locked';
   if (simChanged) return 'sim';
-  if (job.status === '缺料待排') return 'shortage';
+  if (job.status === '缺料待排' || job.kitting_status === '缺料') return 'shortage';
   if (job.status === '排不下' || job.on_time === false) return 'late';
   return 'normal';
 }
 
-function toneClass(tone: JobTone): string {
-  if (tone === 'late') return 'pill pill-risk';
-  if (tone === 'shortage') return 'pill pill-warn';
-  if (tone === 'sim') return 'pill pill-sim';
+function toneLabel(tone: JobTone): string {
+  if (tone === 'locked') return '冻结锁定';
+  if (tone === 'sim') return '推演草稿';
+  if (tone === 'shortage') return '缺料拦截';
+  if (tone === 'late') return '预计延期';
+  return '正常排产';
+}
+
+function tonePill(tone: JobTone): string {
   if (tone === 'locked') return 'pill pill-lock';
+  if (tone === 'sim') return 'pill pill-sim';
+  if (tone === 'shortage') return 'pill pill-warn';
+  if (tone === 'late') return 'pill pill-risk';
   return 'pill pill-ok';
-}
-
-function toneLabel(tone: JobTone, job: ApsJob): string {
-  if (tone === 'sim') return '模拟调整';
-  if (tone === 'locked') return '已锁定';
-  if (tone === 'shortage') return '缺料待排';
-  if (tone === 'late') return job.status === '排不下' ? '排不下' : '预计延期';
-  return '按期排产';
-}
-
-function jobTooltip(job: ApsJob, tone: JobTone): string {
-  const margin = job.due_margin_hours == null
-    ? '交期余量 —'
-    : `交期余量 ${job.due_margin_hours >= 0 ? '+' : ''}${fmtNum(job.due_margin_hours, 1)}h`;
-  return `${job.mo_id} · ${job.sku_name} · ${windowText(job)} · 工时 ${fmtNum(job.duration_hours || job.plan_hours, 1)}h · 换线 ${fmtNum(job.setup_hours, 2)}h · ${margin} · ${toneLabel(tone, job)}`;
-}
-
-function readObjects(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null)
-    : [];
-}
-
-function draftString(draft: Record<string, unknown> | null | undefined, key: string): string {
-  const value = draft?.[key];
-  return typeof value === 'string' ? value : '';
-}
-
-function draftNumber(draft: Record<string, unknown> | null | undefined, key: string): number | null {
-  const value = draft?.[key];
-  if (value === null || value === undefined || value === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
-
-function mergeSimJobs(rawItems: Record<string, unknown>[], baseItems: ApsJob[]): ApsJob[] {
-  const baseById = new Map(baseItems.map((j) => [j.mo_id, j]));
-  return rawItems
-    .map((raw) => {
-      const candidate = raw as Partial<ApsJob>;
-      const base = baseById.get(String(candidate.mo_id || ''));
-      if (!base) return null;
-      const status = String(candidate.status ?? base.status ?? '');
-      const duration = Math.max(0, Number(candidate.duration_hours ?? candidate.plan_hours ?? base.duration_hours ?? 0));
-      const hasStart = candidate.start_day != null && typeof candidate.start_hour === 'number';
-      const unschedulable = status === '排不下' || status === '缺料待排';
-      let start: number | null = null;
-      if (hasStart && !unschedulable) {
-        start = typeof candidate.axis_start_hour === 'number'
-          ? clampStart(candidate.axis_start_hour)
-          : clampStart(Number(candidate.start_day) * HOURS_PER_DAY + (Number(candidate.start_hour) - 8));
-      }
-      let end: number | null = null;
-      if (start != null) {
-        end = typeof candidate.axis_end_hour === 'number'
-          ? clampStart(candidate.axis_end_hour)
-          : clampStart(start + duration);
-      }
-      const merged: ApsJob = {
-        ...base,
-        ...candidate,
-        allowed_lines: Array.isArray(candidate.allowed_lines) ? candidate.allowed_lines : base.allowed_lines,
-        duration_hours: duration,
-        // 禁止继承基线的旧轴坐标：candidate 未重排时必须是 null，否则 18h 工单会被旧 end 压扁。
-        axis_start_hour: start,
-        axis_end_hour: end,
-        changeover_rule: candidate.changeover_rule || base.changeover_rule,
-        locked: candidate.locked ?? base.locked,
-        is_frozen: candidate.is_frozen ?? base.is_frozen,
-      };
-      return merged;
-    })
-    .filter((j): j is ApsJob => j !== null);
-}
-
-function buildDraft(plan: ApsPlan, items: ApsJob[]): Record<string, unknown> {
-  const summary = { ...plan } as Partial<ApsPlan>;
-  delete summary.items;
-  return { ...summary, plan_summary: summary, items };
-}
-
-function movedJob(job: ApsJob, lineCode: string, lineName: string, start: number, weekStart: string): ApsJob {
-  const duration = Math.max(0.5, Number(job.duration_hours || job.plan_hours || 0.5));
-  const startDay = Math.floor(start / HOURS_PER_DAY);
-  const startClock = start - startDay * HOURS_PER_DAY + 8;
-  const dueHour = Number(job.due_hour || 0);
-  return {
-    ...job,
-    line_code: lineCode,
-    line_name: lineName,
-    axis_start_hour: start,
-    axis_end_hour: start + duration,
-    start_day: startDay,
-    start_hour: startClock,
-    start_date: shiftIso(weekStart, startDay),
-    on_time: dueHour > 0 ? start + duration <= dueHour + 0.001 : job.on_time,
-    reason: '模拟经营手工调整，待统一发布',
-    is_frozen: false,
-    locked: false,
-  };
-}
-
-function simMaintBlocks(raw: unknown, weekStart: string): TimelineBlock[] {
-  return readObjects(raw)
-    .map((item) => {
-      const line = String(item.line_code || '');
-      const idx = dayIndex(String(item.start_date || ''), weekStart);
-      if (!line || idx < 0 || idx >= DAYS) return null;
-      const hours = Math.max(0.5, Math.min(HOURS_PER_DAY, Number(item.hours || 0) || 1));
-      return {
-        line_code: line,
-        start_hour: idx * HOURS_PER_DAY,
-        hours,
-        type: String(item.type || 'maint'),
-        label: String(item.label || '停机检修'),
-      };
-    })
-    .filter((b): b is TimelineBlock => b !== null);
-}
-
-function uniqueBlocks(blocks: TimelineBlock[]): TimelineBlock[] {
-  return blocks.filter((b, i) => blocks.findIndex((x) => x.line_code === b.line_code && x.start_hour === b.start_hour && x.hours === b.hours && x.type === b.type) === i);
 }
 
 export default function ApsPage() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
   const {
-    meta, factory, refreshTick, pushToast, simState, openGlobalSim, exitGlobalSim,
-    setApsDraftEdited,
+    factory, refreshTick, currentUser, pushToast,
+    simState, openGlobalSim, runGlobalSimEvent,
   } = useAppContext();
-  const [data, setData] = useState<ApsOverview | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<'gantt' | 'table'>('gantt');
-  const [onlyAbnormal, setOnlyAbnormal] = useState(false);
-  const [urlIntentHandled, setUrlIntentHandled] = useState(false);
-  const [viewVersion, setViewVersion] = useState('');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [moveLine, setMoveLine] = useState('');
-  const [moveStart, setMoveStart] = useState('0');
-  const [dragJob, setDragJob] = useState<ApsJob | null>(null);
-  const [dragOverLine, setDragOverLine] = useState<string | null>(null);
 
-  useEffect(() => {
+  const [data, setData] = useState<ApsOverviewV3 | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [recomputing, setRecomputing] = useState<boolean>(false);
+  const [syncingMes, setSyncingMes] = useState<boolean>(false);
+  const [mesNotice, setMesNotice] = useState<MesSyncResult | null>(null);
+
+  const [search, setSearch] = useState<string>('');
+  const [onlyAbnormal, setOnlyAbnormal] = useState<boolean>(false);
+  const [selectedMoId, setSelectedMoId] = useState<string | null>(null);
+  const [editLine, setEditLine] = useState<string>('');
+  const [editDueDate, setEditDueDate] = useState<string>('');
+  const [savingMove, setSavingMove] = useState<boolean>(false);
+  const [runningRecId, setRunningRecId] = useState<string>('');
+
+  const loadOverview = useCallback(() => {
     let alive = true;
     setLoading(true);
-    apiGet<ApsOverview>('/aps/overview', { factory })
-      .then((res) => { if (alive) setData(res); })
-      .catch((e: unknown) => {
-        if (alive) pushToast('err', `排产计划加载失败：${e instanceof Error ? e.message : '未知错误'}`);
+    apiGet<ApsOverviewV3>('/aps/overview', { factory, horizon_days: HORIZON_DAYS })
+      .then((res) => {
+        if (alive) setData(res);
       })
-      .finally(() => { if (alive) setLoading(false); });
+      .catch((e: unknown) => {
+        if (alive) pushToast('err', `智能排产加载失败：${e instanceof Error ? e.message : '未知错误'}`);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
     return () => { alive = false; };
-  }, [factory, refreshTick, pushToast]);
+  }, [factory, pushToast]);
+
+  useEffect(() => {
+    return loadOverview();
+  }, [loadOverview, refreshTick]);
 
   const plan = data?.active_plan;
-  const activeVersion = meta?.enterprise.active_version || '';
-  const versions = meta?.versions || [];
-  const archiveReadonly = Boolean(activeVersion && viewVersion && viewVersion !== activeVersion);
-  const simActive = simState.active && Boolean(simState.result?.aps_draft || simState.apsDraftEdited);
-  const activeDraft = simActive
-    ? (simState.apsDraftEdited || (simState.result?.aps_draft ?? null))
-    : null;
-  const draftJobs = useMemo(() => (activeDraft ? readObjects(activeDraft.items) : []), [activeDraft]);
-  const baseJobs = useMemo(() => plan?.items || [], [plan?.items]);
-  const jobs = useMemo(
-    () => (draftJobs.length ? mergeSimJobs(draftJobs, baseJobs) : baseJobs),
-    [draftJobs, baseJobs],
-  );
+  const freezeDays = data?.freeze_days ?? 3;
+  const horizonDays = data?.horizon_days ?? HORIZON_DAYS;
+  const dayLabels = useMemo(() => (data?.day_labels ?? []).slice(0, horizonDays), [data, horizonDays]);
+  const lines = useMemo(() => plan?.line_summary ?? [], [plan]);
+  const allJobs = useMemo(() => plan?.items ?? [], [plan]);
+  const cleaningBlocks = useMemo(() => plan?.cleaning_blocks ?? [], [plan]);
+  const maintBlocks = useMemo(() => plan?.maint_blocks ?? [], [plan]);
+
+  // 检测推演态中发生变动的工单
   const simChangedIds = useMemo(() => {
-    if (!simActive || !draftJobs.length) return new Set<string>();
-    const baseById = new Map(baseJobs.map((j) => [j.mo_id, j]));
-    return new Set(
-      jobs
-        .filter((j) => {
-          const base = baseById.get(j.mo_id);
-          if (!base) return false;
-          const a = axisStart(base);
-          const b = axisStart(j);
-          return base.line_code !== j.line_code || (a == null) !== (b == null) || (a != null && b != null && Math.abs(a - b) > 0.01);
-        })
-        .map((j) => j.mo_id),
-    );
-  }, [simActive, draftJobs.length, jobs, baseJobs]);
-  const lineLoads = useMemo<LineLoad[]>(() => {
-    const base = plan?.line_summary || [];
-    const raw = activeDraft ? readObjects(activeDraft.line_summary) : [];
-    if (!raw.length) return base;
-    return base.map((line) => {
-      const hit = raw.find((x) => String(x.line_code || '') === line.line_code);
-      return hit ? {
-        ...line,
-        load_pct: Number(hit.load_pct ?? line.load_pct),
-        scheduled_hours: Number(hit.scheduled_hours ?? line.scheduled_hours),
-        available_hours: Number(hit.available_hours ?? line.available_hours),
-        job_count: Number(hit.job_count ?? line.job_count),
-      } : line;
+    const set = new Set<string>();
+    if (!simState.active) return set;
+    const rawItems = simState.apsDraftEdited?.items ?? simState.result?.aps_draft?.items;
+    if (!Array.isArray(rawItems)) return set;
+    const baseById = new Map(allJobs.map((j) => [j.mo_id, j]));
+    rawItems.forEach((raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return;
+      const obj = raw as Partial<ApsJob>;
+      const id = String(obj.mo_id || '');
+      const base = baseById.get(id);
+      if (!base) return;
+      if (obj.line_code && obj.line_code !== base.line_code) set.add(id);
+      else if (obj.start_day !== undefined && obj.start_day !== base.start_day) set.add(id);
     });
-  }, [plan?.line_summary, activeDraft]);
+    return set;
+  }, [simState.active, simState.apsDraftEdited, simState.result, allJobs]);
 
-  const simInsert = useMemo<SimInsert | null>(() => {
-    if (!activeDraft || draftJobs.length) return null;
-    const skuId = draftString(activeDraft, 'sku_id');
-    if (!skuId) return null;
-    const sku = data?.available_skus?.find((x) => x.sku_id === skuId);
-    const lineCode = draftString(activeDraft, 'line_code') || sku?.main_line || '';
-    return {
-      sku_id: skuId,
-      sku_name: draftString(activeDraft, 'sku_name') || sku?.sku_name || skuId,
-      qty: draftNumber(activeDraft, 'qty') || 0,
-      due_date: draftString(activeDraft, 'due_date'),
-      need_hours: draftNumber(activeDraft, 'need_hours') || 0,
-      kitting_status: draftString(activeDraft, 'kitting_status'),
-      line_code: lineCode,
-    };
-  }, [activeDraft, draftJobs.length, data?.available_skus]);
+  const visibleJobs = useMemo(() => {
+    const kw = search.trim().toLowerCase();
+    return allJobs.filter((j) => {
+      if (onlyAbnormal) {
+        const abn = j.status === '缺料待排' || j.status === '排不下' || j.kitting_status === '缺料' || j.on_time === false;
+        if (!abn) return false;
+      }
+      if (!kw) return true;
+      return `${j.mo_id}${j.sku_id}${j.sku_name}${j.line_name}`.toLowerCase().includes(kw);
+    });
+  }, [allJobs, onlyAbnormal, search]);
 
-  const weekStart = data?.start_date || '';
-  const moveAxis = Math.min(HORIZON_HOURS - 0.5, Math.max(0, Math.round((Number(moveStart) || 0) * 2) / 2));
-  const moveDay = Math.min(DAYS - 1, Math.floor(moveAxis / HOURS_PER_DAY));
-  const maxClock = moveDay === DAYS - 1 ? 15.5 : 16;
-  const moveClock = Math.min(maxClock, Math.max(8, 8 + moveAxis - moveDay * HOURS_PER_DAY));
-  const insertDay = simInsert ? dayIndex(simInsert.due_date, weekStart) : -1;
-  const insertDuration = simInsert ? Math.max(1, Math.min(HOURS_PER_DAY, simInsert.need_hours || 4)) : 0;
-  const insertStart = insertDay >= 0 && simInsert ? insertDay * HOURS_PER_DAY + Math.max(0, HOURS_PER_DAY - insertDuration) : 0;
-
-  const extendMaint = simState.active ? simMaintBlocks(simState.result?.maint_blocks, weekStart) : [];
-  const maintBlocks = uniqueBlocks([...(plan?.maint_blocks || []), ...extendMaint]);
-  const cleaningBlocks = uniqueBlocks([
-    ...(plan?.cleaning_blocks || []),
-    ...jobs
-      .filter((j) => j.setup_type === 'CIP深度清洗' && j.setup_hours > 0 && axisStart(j) != null)
-      .map((j) => ({
-        line_code: j.line_code,
-        start_hour: Math.max(0, (axisStart(j) || 0) - j.setup_hours),
-        hours: j.setup_hours,
-        type: 'clean',
-        label: 'CIP 清洗',
-      })),
-  ]);
-
-  const selectedJob = useMemo(() => jobs.find((j) => j.mo_id === selectedId) || null, [jobs, selectedId]);
-  const allowedLines = useMemo(() => {
-    if (!selectedJob) return [];
-    return lineLoads.filter((l) => selectedJob.allowed_lines.includes(l.line_code));
-  }, [selectedJob, lineLoads]);
+  const selectedJob = useMemo(
+    () => (selectedMoId ? allJobs.find((j) => j.mo_id === selectedMoId) ?? null : null),
+    [allJobs, selectedMoId],
+  );
 
   useEffect(() => {
-    if (!data || urlIntentHandled) return;
-    const focusMo = searchParams.get('focusMo');
-    if (searchParams.get('onlyAbnormal') === '1') setOnlyAbnormal(true);
-    if (focusMo) {
-      const hit = jobs.find((job) => job.mo_id === focusMo);
-      if (hit) setSelectedId(hit.mo_id);
-      else pushToast('warn', `未找到工单 ${focusMo}，已返回当前排产总览`);
-    }
-    setUrlIntentHandled(true);
-  }, [data, jobs, searchParams, urlIntentHandled, pushToast]);
-
-  useEffect(() => {
-    if (!viewVersion && activeVersion) setViewVersion(activeVersion);
-  }, [activeVersion, viewVersion]);
-
-  useEffect(() => {
-    if (selectedJob) {
-      setMoveLine(selectedJob.line_code);
-      setMoveStart(String(axisStart(selectedJob) ?? 0));
-    }
+    if (!selectedJob) return;
+    setEditLine(selectedJob.line_code);
+    setEditDueDate(selectedJob.due_date);
   }, [selectedJob]);
 
-  useEffect(() => {
-    if (archiveReadonly && simState.active) {
-      exitGlobalSim();
-      pushToast('info', '已退出模拟：历史版本只读，请先返回当前执行版');
+  const bottleneckLine = useMemo(() => {
+    if (!lines.length) return null;
+    return lines.reduce((best, cur) => (cur.load_pct > best.load_pct ? cur : best), lines[0]);
+  }, [lines]);
+
+  const shortageJobs = useMemo(
+    () => allJobs.filter((j) => j.status === '缺料待排' || j.kitting_status === '缺料'),
+    [allJobs],
+  );
+
+  const abnormalPool = useMemo(
+    () => allJobs.filter((j) => j.status === '缺料待排' || j.status === '排不下' || j.kitting_status === '缺料' || j.on_time === false),
+    [allJobs],
+  );
+
+  const totalSetupAndCip = useMemo(() => {
+    const s = Number(plan?.setup_hours ?? 0);
+    const c = Number(plan?.cip_hours ?? 0);
+    return Number((s + c).toFixed(1));
+  }, [plan]);
+
+  const flexDayOptions = useMemo(() => dayLabels.slice(freezeDays), [dayLabels, freezeDays]);
+
+  function handleSelectJob(job: ApsJob) {
+    setSelectedMoId(job.mo_id);
+    if (isJobInFreezeZone(job, freezeDays)) {
+      pushToast('warn', `🔒 ${job.mo_id}（${job.sku_name}）处于前 ${freezeDays} 天硬冻结区，禁止直接改排；如需紧急插单请走全站平行推演。`);
     }
-  }, [archiveReadonly, simState.active, exitGlobalSim, pushToast]);
-
-  const simDiff = simActive ? simState.result?.diff : null;
-  const baseOtd = Number(plan?.otd_pct || 0);
-  const otdBefore = simDiff ? Number(simDiff.old_otd || baseOtd) : baseOtd;
-  const otd = simDiff ? Number(simDiff.new_otd || 0) : baseOtd;
-  const loadPct = (activeDraft ? draftNumber(activeDraft, 'load_pct') : null) ?? Number(plan?.load_pct || 0);
-  const computedLate = jobs.filter((j) => !j.is_frozen && j.status !== '缺料待排' && (j.on_time === false || j.status === '排不下')).length;
-  const lateCount = activeDraft ? Math.max(Number(draftNumber(activeDraft, 'late_jobs') || 0), computedLate) : Number(plan?.late_jobs || 0);
-  const shortageCount = jobs.filter((j) => j.status === '缺料待排').length;
-  const setupHours = (activeDraft ? draftNumber(activeDraft, 'setup_hours') : null) ?? Number(plan?.setup_hours || 0);
-  const cipHours = (activeDraft ? draftNumber(activeDraft, 'cip_hours') : null) ?? Number(plan?.cip_hours || 0);
-  const changeoverHours = setupHours + cipHours;
-  const isInsertSim = simActive && Boolean(simInsert);
-  const unscheduled = jobs.filter((j) => axisStart(j) == null || j.status === '缺料待排' || j.status === '排不下');
-  const unitOfSku = (skuId: string) => data?.available_skus?.find((s) => s.sku_id === skuId)?.unit || '件';
-  const unitOf = (job: ApsJob) => unitOfSku(job.sku_id);
-  const dayLabels = useMemo<DayLabel[]>(() => {
-    const raw = data?.day_labels || [];
-    return Array.from({ length: DAYS }, (_, i) => raw[i] || {
-      label: `Day ${i + 1}`,
-      date: shiftIso(weekStart, i),
-      is_weekend: false,
-    });
-  }, [data?.day_labels, weekStart]);
-
-  const tableJobs = useMemo(() => {
-    const order = new Map(lineLoads.map((l, i) => [l.line_code, i]));
-    return [...jobs].sort((a, b) => {
-      const lineDiff = (order.get(a.line_code) ?? 99) - (order.get(b.line_code) ?? 99);
-      if (lineDiff) return lineDiff;
-      return (axisStart(a) ?? 999) - (axisStart(b) ?? 999) || a.mo_id.localeCompare(b.mo_id);
-    });
-  }, [jobs, lineLoads]);
-
-  function toastIfReadonly(): boolean {
-    if (!archiveReadonly) return false;
-    pushToast('warn', '历史版本只读，请先返回当前执行版');
-    return true;
   }
 
-  function openDrawer(job: ApsJob) {
-    setSelectedId(job.mo_id);
+  async function handleRecompute() {
+    setRecomputing(true);
+    try {
+      const updated = await apiPost<ApsOverviewV3>('/aps/recompute', {
+        factory,
+        horizon_days: HORIZON_DAYS,
+        actor: currentUser.display_name,
+      });
+      setData(updated);
+      pushToast('ok', `14 天最优排程重算完成：OTD ${updated.active_plan.otd_pct}%，前 ${updated.freeze_days} 天冻结区已锁定保护`);
+    } catch (e: unknown) {
+      pushToast('err', `重算排程失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setRecomputing(false);
+    }
   }
 
-  function applyMove(job: ApsJob, lineCode: string, start: number) {
-    if (!simState.active) {
-      pushToast('warn', '正式版只读：请先点「模拟调整排产」进入模拟态');
-      return;
-    }
-    if (toastIfReadonly()) return;
-    if (job.is_frozen) {
-      pushToast('warn', '该工单已领料锁定，不能移动');
-      return;
-    }
-    if (!job.allowed_lines.length || !job.allowed_lines.includes(lineCode)) {
-      pushToast('warn', `${job.sku_name} 只允许排在 ${job.allowed_lines.join(' / ') || '原产线'}，已拒绝拖拽`);
-      return;
-    }
-    if (!plan) return;
-    const targetLine = lineLoads.find((l) => l.line_code === lineCode);
-    const moved = movedJob(job, lineCode, targetLine?.line_name || lineCode, clampStart(start), weekStart);
-    const currentItems = jobs.map((j) => (j.mo_id === job.mo_id ? moved : j));
-    const baseDraft = activeDraft && draftJobs.length ? activeDraft : buildDraft(plan, currentItems);
-    setApsDraftEdited({ ...baseDraft, items: currentItems });
-    pushToast('ok', `已写入模拟草稿：${job.mo_id} → ${targetLine?.line_name || lineCode} · ${windowText(moved)}`);
-  }
-
-  function handleDrop(event: React.DragEvent<HTMLDivElement>, line: LineLoad) {
-    event.preventDefault();
-    setDragOverLine(null);
-    const job = dragJob;
-    setDragJob(null);
-    if (!job) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const start = clampStart(((event.clientX - rect.left) / Math.max(1, rect.width)) * HORIZON_HOURS);
-    applyMove(job, line.line_code, start);
-  }
-
-  function exportSchedule() {
-    if (!plan) return;
-    const stamp = new Date();
-    const ymd = `${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, '0')}${String(stamp.getDate()).padStart(2, '0')}`;
+  function handleExportFrozenCsv() {
+    const frozenJobs = allJobs.filter((j) => isJobInFreezeZone(j, freezeDays) && j.kitting_status !== '缺料');
+    const stamp = new Date().toISOString().slice(0, 10);
     const rows: (string | number)[][] = [
-      ['工单号', 'SKU编码', 'SKU名称', '产线', '数量', '单位', '计划工时(h)', '换线工时(h)', '开工-完工', '承诺交期', '状态', '齐套状态'],
-      ...tableJobs.map((j) => [
-        j.mo_id, j.sku_id, j.sku_name, j.line_name, j.plan_qty, unitOf(j), j.plan_hours, j.setup_hours,
-        windowText(j), j.due_date, toneLabel(jobTone(j, simChangedIds.has(j.mo_id)), j), j.kitting_status,
+      ['工单号', 'SKU编码', '商品名称', '产线', '计划产量(箱)', '计划工时(h)', '换线/CIP(h)', '排产开始日', '交期', '齐套状态', '冻结区标识'],
+      ...frozenJobs.map((j) => [
+        j.mo_id, j.sku_id, j.sku_name, j.line_name, j.plan_qty, j.plan_hours,
+        j.setup_hours, j.start_date || '—', j.due_date, j.kitting_status, `D1-D${freezeDays}硬冻结`,
       ]),
     ];
-    downloadCsv(rows, `智能排产计划-${ymd}.csv`);
-    pushToast('ok', `已导出 ${tableJobs.length} 条排产明细（UTF-8 BOM）`);
+    downloadCsv(rows, `冻结期车间派工单-D1至D${freezeDays}-${stamp}.csv`);
+    pushToast('ok', `已导出 ${frozenJobs.length} 笔前 ${freezeDays} 天冻结期已齐套派工单 (CSV)`);
   }
 
-  function applyDrawerMove() {
+  async function handleSyncMes() {
+    setSyncingMes(true);
+    try {
+      const res = await apiPost<MesSyncResult>('/aps/sync-mes', {
+        factory,
+        horizon_days: HORIZON_DAYS,
+        actor: currentUser.display_name,
+      });
+      setMesNotice(res);
+      pushToast(res.mode === 'shadow' ? 'warn' : 'ok', res.message);
+    } catch (e: unknown) {
+      pushToast('err', `同步下发 MES 失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setSyncingMes(false);
+    }
+  }
+
+  async function handleSaveMove() {
     if (!selectedJob) return;
-    const start = Number(moveStart);
-    if (!Number.isFinite(start)) {
-      pushToast('warn', '请填写有效的开工时刻');
+    if (isJobInFreezeZone(selectedJob, freezeDays)) {
+      pushToast('warn', '冻结期工单不可直接移动，请使用全站平行推演进行紧急插单评估');
       return;
     }
-    applyMove(selectedJob, moveLine || selectedJob.line_code, start);
+    setSavingMove(true);
+    try {
+      await apiPost(`/aps/work-orders/${selectedJob.mo_id}/move`, {
+        new_line_code: editLine,
+        new_due_date: editDueDate,
+        actor: currentUser.display_name,
+      });
+      pushToast('ok', `已调整 ${selectedJob.mo_id} 至 ${editLine} · 交期 ${editDueDate}，正在刷新 14 天甘特图`);
+      const refreshed = await apiGet<ApsOverviewV3>('/aps/overview', { factory, horizon_days: HORIZON_DAYS });
+      setData(refreshed);
+    } catch (e: unknown) {
+      pushToast('err', `改线/移日失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setSavingMove(false);
+    }
   }
 
-  function syncMoveToSimBar() {
-    if (!selectedJob) return;
-    applyDrawerMove();
+  async function handleTriggerSim(prompt: string, recId?: string) {
+    if (recId) setRunningRecId(recId);
     openGlobalSim();
-    pushToast('info', '该工单调整已写入模拟草稿，可在顶部模拟条统一发布');
+    try {
+      const res = await runGlobalSimEvent(prompt);
+      if (res) {
+        pushToast('ok', '已拉起橙色全站平行推演态，可实时对比 OTD、瓶颈负荷与变更单影响');
+      }
+    } finally {
+      if (recId) setRunningRecId('');
+    }
   }
 
-  if (loading && !data) return <div className="empty-state">正在加载排产计划与产线负荷…</div>;
-  if (!data || !plan) return <div className="empty-state">当前工厂暂无可用排产计划</div>;
+  if (loading && !data) {
+    return <div className="empty-state"><div>正在求解 14 天有限产能双区车间甘特图…</div></div>;
+  }
 
-  const versionLabel = simState.active ? '模拟变动中' : archiveReadonly ? '历史归档只读' : '当前执行版';
-  const versionPillClass = simState.active ? 'pill pill-warn' : archiveReadonly ? 'pill' : 'pill pill-ok';
+  const freezePct = (freezeDays / horizonDays) * 100;
 
   return (
-    <div>
-      <div className="page-head">
-        <div>
-          <h1>智能排产</h1>
-          <div className="sub-text">按交期、物料齐套与产线能力排程 · 模拟态可挪单，正式版只读</div>
+    <div className="v3-aps">
+      {/* 顶部版本与主操作栏 */}
+      <div className="v3-aps-topbar">
+        <div className="v3-aps-meta">
+          <span className="v3-version-pill">排产计划：{data?.selected_plan_id || '方案A'}</span>
+          <span className="v3-freeze-pill">
+            <LockIcon size={12} /> 前 {freezeDays} 天硬冻结区保护 (D1–D{freezeDays})
+          </span>
+          <span className="v3-window-chip">{data?.plan_week || '14天滚动窗口'}</span>
+          {data?.shadow_mode && (
+            <span className="v3-shadow-pill" title="治理中心已开启 Shadow Mode，下发 MES 仅留存影子快照">
+              Shadow Mode 影子试运行中
+            </span>
+          )}
         </div>
-        <div className="sub-text">{data.plan_week} · {plan.plan_id || data.selected_plan_id}</div>
+
+        <div className="v3-aps-actions">
+          <button className="btn btn-sm" disabled={recomputing} onClick={() => { void handleRecompute(); }}>
+            {recomputing ? '求解重算中…' : '重算最优排程'}
+          </button>
+          <button className="btn btn-sm" onClick={handleExportFrozenCsv}>
+            导出冻结期派工单 (CSV)
+          </button>
+          <button className="btn btn-primary btn-sm" disabled={syncingMes} onClick={() => { void handleSyncMes(); }}>
+            {syncingMes ? '下发处理中…' : data?.shadow_mode ? '同步下发 MES（影子模式）' : '同步下发 MES'}
+          </button>
+        </div>
       </div>
 
-      <div className="card aps-toolbar">
-        <div className="aps-toolbar-row">
-          <div className="aps-toolbar-left">
-            <span className={`${versionPillClass} aps-version-pill`}>{versionLabel}</span>
-            <select className="ctx-select aps-version-select" value={viewVersion} onChange={(e) => setViewVersion(e.target.value)} aria-label="切换历史版本">
-              {(versions.length ? versions : [{ version: activeVersion, status: '已发布', batch_id: '', published_at: '' }]).map((v) => (
-                <option key={v.version} value={v.version}>{v.version} · {v.status}</option>
-              ))}
-            </select>
-            <div className="seg-group">
-              <button className={`seg-btn ${view === 'gantt' ? 'active' : ''}`} onClick={() => setView('gantt')}>甘特图</button>
-              <button className={`seg-btn ${view === 'table' ? 'active' : ''}`} onClick={() => setView('table')}>排产明细表</button>
-            </div>
-            <label className="aps-check">
+      {/* Shadow Mode / MES 下发回执横幅 */}
+      {mesNotice && (
+        <div className={`banner ${mesNotice.mode === 'shadow' ? 'banner-warn' : 'banner-ok'} v3-sim-notice`}>
+          <span>
+            <strong>{mesNotice.mode === 'shadow' ? 'Shadow Mode 影子保护提示' : 'MES 下发成功'}</strong> · {mesNotice.message}
+          </span>
+          <button className="btn btn-xs" onClick={() => setMesNotice(null)}>关闭提示</button>
+        </div>
+      )}
+
+      {/* 顶部 4 项核心指标 */}
+      <div className="v3-aps-kpis">
+        <div className="card v3-kpi-card">
+          <div className="v3-kpi-head">
+            <span>14 天 OTD 达成率</span>
+            <span className={`pill ${(plan?.late_jobs ?? 0) === 0 ? 'pill-ok' : 'pill-warn'}`}>
+              {plan?.late_jobs ?? 0} 单延期风险
+            </span>
+          </div>
+          <div className="v3-kpi-val tnum">{fmtNum(plan?.otd_pct ?? 0, 1)}%</div>
+          <div className="v3-kpi-foot">共 {plan?.total_jobs ?? 0} 笔 14 天排产工单 · 目标 ≥ 96.0%</div>
+        </div>
+
+        <div className="card v3-kpi-card">
+          <div className="v3-kpi-head">
+            <span>瓶颈产线负荷</span>
+            <span className={`pill ${(bottleneckLine?.load_pct ?? 0) >= 90 ? 'pill-risk' : 'pill-ok'}`}>
+              {(bottleneckLine?.load_pct ?? 0) >= 90 ? '负荷偏紧' : '受控'}
+            </span>
+          </div>
+          <div className="v3-kpi-val tnum">{fmtNum(bottleneckLine?.load_pct ?? plan?.load_pct ?? 0, 1)}%</div>
+          <div className="v3-kpi-foot">
+            瓶颈：{bottleneckLine?.line_name || '—'}（已排 {fmtNum(bottleneckLine?.scheduled_hours ?? 0, 1)}h / 可用 {fmtNum(bottleneckLine?.available_hours ?? 0, 1)}h）
+          </div>
+        </div>
+
+        <div className="card v3-kpi-card">
+          <div className="v3-kpi-head">
+            <span>换线与 CIP 清洗总耗时</span>
+            <span className="pill pill-info">食品无菌标准</span>
+          </div>
+          <div className="v3-kpi-val tnum">{fmtNum(totalSetupAndCip, 1)} h</div>
+          <div className="v3-kpi-foot">
+            常规换线 {fmtNum(plan?.setup_hours ?? 0, 1)}h · 过敏原/无菌 CIP 深度清洗 {fmtNum(plan?.cip_hours ?? 0, 1)}h
+          </div>
+        </div>
+
+        <div className="card v3-kpi-card">
+          <div className="v3-kpi-head">
+            <span>缺料拦截工单数</span>
+            <span className={`pill ${shortageJobs.length > 0 ? 'pill-risk' : 'pill-ok'}`}>
+              {shortageJobs.length > 0 ? 'KB-010 拦截中' : '全部齐套'}
+            </span>
+          </div>
+          <div className="v3-kpi-val tnum">{shortageJobs.length} 笔</div>
+          <div className="v3-kpi-foot">
+            <button type="button" className="v3-link-btn" onClick={() => navigate('/sop?tab=material')}>
+              前往库存健康查看替代料解锁 →
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 14 天双区车间甘特图 */}
+      <div className="card v3-gantt-card">
+        <div className="v3-gantt-head">
+          <div>
+            <h3>14 天双区车间产线排程甘特图（D1–D{horizonDays}）</h3>
+            <small>前 {freezeDays} 天为硬冻结区禁止直接改排；D{freezeDays + 1}–D{horizonDays} 弹性区点击工单即可改线/移日</small>
+          </div>
+          <div className="v3-gantt-tools">
+            <label className="sop-risk-check">
               <input type="checkbox" checked={onlyAbnormal} onChange={(e) => setOnlyAbnormal(e.target.checked)} />
-              只高亮异常单
+              仅看异常工单
             </label>
+            <input
+              className="text-input v3-queue-search"
+              placeholder="搜工单号 / SKU / 产线"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
           </div>
-          <div className="aps-toolbar-right">
-            <button className="btn btn-sm" onClick={exportSchedule}>导出排产表</button>
-            <button className="btn btn-sm btn-primary" disabled={archiveReadonly} onClick={() => openGlobalSim()}>模拟调整排产</button>
-          </div>
         </div>
-      </div>
 
-      {archiveReadonly && (
-        <div className="banner banner-info aps-readonly-banner">
-          <span>历史版本 <strong>{viewVersion}</strong> 已归档：当前只读视图仍展示当前生效计划（历史甘特接口未开放），不可拖拽或写入草稿。</span>
-          <button className="btn btn-sm btn-soft" onClick={() => setViewVersion(activeVersion)}>返回当前执行版</button>
+        {/* 图例 */}
+        <div className="v3-gantt-legend">
+          <span><i className="v3-lg is-locked" />冻结锁定 (D1–D{freezeDays})</span>
+          <span><i className="v3-lg is-normal" />正常排产</span>
+          <span><i className="v3-lg is-late" />预计延期</span>
+          <span><i className="v3-lg is-shortage" />缺料拦截</span>
+          <span><i className="v3-lg is-cip" />换线 / CIP 清洗损耗</span>
+          <span><i className="v3-lg is-maint" />设备检修窗口</span>
+          {simState.active && <span><i className="v3-lg is-sim" />推演草稿变动</span>}
         </div>
-      )}
-      {simState.active && simState.result && !simActive && (
-        <div className="banner banner-warn aps-banner-gap">
-          本次模拟只影响需求/库存侧，未生成排产草稿；排产仍按当前生效计划展示。
-        </div>
-      )}
 
-      <div className="kpi-grid-4 aps-kpi-row">
-        <div className="kpi-card">
-          <div className="kpi-label">准时交付率 OTD {isInsertSim && <span className="aps-estimate-tag">估算</span>}</div>
-          <div className="kpi-value">
-            {simDiff ? (
-              <span className="aps-kpi-flow"><span className="aps-kpi-old">{fmtNum(otdBefore, 1)}%</span><span className="aps-kpi-arrow">→</span><span className="aps-kpi-new">{fmtNum(otd, 1)}%</span></span>
-            ) : `${fmtNum(otd, 1)}%`}
-          </div>
-          <div className="kpi-meta">{simDiff ? '模拟推演值，发布前不落库' : `本周 ${plan.total_jobs} 张工单的预计按期完成率`}</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">产线平均负荷</div>
-          <div className="kpi-value">{fmtNum(loadPct, 1)}%</div>
-          <div className="kpi-meta">已排工时 / 可用工时</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">延期 / 缺料待排</div>
-          <div className="kpi-value">{fmtNum(lateCount, 0)} <span className="sub-text">/</span> {fmtNum(shortageCount, 0)}</div>
-          <div className="kpi-meta">张工单需要计划员关注</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">换线清洗总工时</div>
-          <div className="kpi-value">{fmtNum(changeoverHours, 2)} h</div>
-          <div className="kpi-meta">换线 {fmtNum(setupHours, 2)}h · CIP {fmtNum(cipHours, 2)}h</div>
-        </div>
-      </div>
-
-      {view === 'gantt' ? (
-        <div className="card aps-gantt-card">
-          <div className="card-head">
-            <div className="flex-row">
-              <h3 className="card-title">连续排程 · 7 天 × 8h</h3>
-              {simActive && <span className="pill pill-warn">模拟草稿可拖拽</span>}
+        {/* 甘特时间轴网格（零横向滚动条，完整适配 1440x900） */}
+        <div className="v3-gantt-wrap">
+          {/* 分区横幅：硬冻结区 vs 弹性排程区 */}
+          <div className="v3-gantt-zone-row">
+            <div className="v3-gantt-lane-col">产线与负荷</div>
+            <div className="v3-gantt-zone-track">
+              <div className="v3-zone-frozen" style={{ width: `${freezePct}%` }}>
+                <LockIcon size={11} /> 硬冻结区 (D1–D{freezeDays} · 禁止改排)
+              </div>
+              <div className="v3-zone-flex" style={{ width: `${100 - freezePct}%` }}>
+                弹性排程区 (D{freezeDays + 1}–D{horizonDays} · 点击工单支持改线/移日)
+              </div>
             </div>
-            <span className="sub-text">横轴固定 56h；灰斜纹=换线清洗，红斜纹=停机检修</span>
           </div>
-          <div className="aps-legend">
-            <span><i className="aps-dot aps-dot-normal" />正常</span>
-            <span><i className="aps-dot aps-dot-late" />延期</span>
-            <span><i className="aps-dot aps-dot-shortage" />缺料</span>
-            <span><i className="aps-dot aps-dot-sim" />模拟新调</span>
-            <span><LockIcon size={10} />冻结锁定</span>
-            <span><i className="aps-swatch aps-swatch-clean" />换线 / CIP</span>
-            <span><i className="aps-swatch aps-swatch-maint" />停机检修</span>
+
+          {/* 14 天日期表头 */}
+          <div className="v3-gantt-days-row">
+            <div className="v3-gantt-lane-col is-sub">东莞一厂 / 佛山二厂</div>
+            <div className="v3-gantt-days-grid" style={{ gridTemplateColumns: `repeat(${horizonDays}, minmax(0, 1fr))` }}>
+              {dayLabels.map((d, idx) => (
+                <div
+                  key={d.date}
+                  className={`v3-gantt-day-cell ${idx < freezeDays ? 'is-frozen-day' : ''} ${d.is_weekend ? 'is-wknd' : ''}`}
+                >
+                  <strong>D{idx + 1}</strong>
+                  <span>{d.date.slice(5)}</span>
+                </div>
+              ))}
+            </div>
           </div>
-          <div className="aps-gantt-scroll">
-            <div className="aps-gantt-inner">
-              <div className="aps-gantt-head">
-                <div className="aps-gantt-head-label">产线 / 负荷</div>
-                <div className="aps-day-head">
-                  {dayLabels.map((d, i) => (
-                    <div key={`${d.date}-${i}`} className={`aps-day-cell ${d.is_weekend ? 'is-weekend' : ''}`}>
-                      <strong>Day {i + 1} · {d.label}</strong>
-                      <span>{d.date ? d.date.slice(5) : '—'}</span>
-                    </div>
-                  ))}
+
+          {/* 各产线泳道 */}
+          {lines.map((line) => {
+            const lineJobs = visibleJobs.filter(
+              (j) => j.line_code === line.line_code && j.axis_start_hour !== null && j.status !== '缺料待排' && j.status !== '排不下',
+            );
+            const hpd = lineJobs[0]?.axis_hours_per_day || 8;
+            const totalAxisH = horizonDays * hpd;
+            const lineCips = cleaningBlocks.filter((b) => b.line_code === line.line_code);
+            const lineMaints = maintBlocks.filter((b) => b.line_code === line.line_code);
+
+            return (
+              <div key={line.line_code} className="v3-gantt-lane">
+                <div className="v3-gantt-lane-col is-line">
+                  <div className="v3-lane-name">
+                    <strong>{line.line_name}</strong>
+                    <span className={`tnum ${line.load_pct >= 90 ? 'is-risk-txt' : ''}`}>{line.load_pct}%</span>
+                  </div>
+                  <div className="v3-wh-sat-track">
+                    <div
+                      className="v3-wh-sat-fill"
+                      style={{
+                        width: `${Math.min(100, line.load_pct)}%`,
+                        background: line.load_pct >= 90 ? '#ef4444' : line.load_pct >= 75 ? '#f59e0b' : '#10b981',
+                      }}
+                    />
+                  </div>
+                  <small className="tnum">{line.job_count} 单 · {fmtNum(line.scheduled_hours, 1)}h</small>
+                </div>
+
+                <div className="v3-gantt-track">
+                  {/* 冻结区淡灰底纹与红线边界 */}
+                  <div className="v3-track-freeze-bg" style={{ width: `${freezePct}%` }} />
+                  <div className="v3-track-freeze-line" style={{ left: `${freezePct}%` }} />
+
+                  {/* 14 天背景网格线 */}
+                  <div className="v3-track-grid" style={{ gridTemplateColumns: `repeat(${horizonDays}, minmax(0, 1fr))` }}>
+                    {dayLabels.map((d, idx) => (
+                      <div key={d.date} className={`v3-track-cell ${d.is_weekend ? 'is-wknd' : ''} ${idx < freezeDays ? 'is-frz' : ''}`} />
+                    ))}
+                  </div>
+
+                  {/* 设备检修块 */}
+                  {lineMaints.map((mb, mIdx) => {
+                    const leftPct = Math.max(0, Math.min(96, (mb.start_hour / totalAxisH) * 100));
+                    const widthPct = Math.max(2.5, Math.min(100 - leftPct, (mb.hours / totalAxisH) * 100));
+                    return (
+                      <div
+                        key={`m-${mIdx}`}
+                        className="v3-gantt-maint"
+                        style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                        title={`设备检修：${mb.label}（${mb.hours}h）`}
+                      >
+                        检修
+                      </div>
+                    );
+                  })}
+
+                  {/* 换线 / CIP 清洗损耗块 */}
+                  {lineCips.map((cb, cIdx) => {
+                    const leftPct = Math.max(0, Math.min(98, (cb.start_hour / totalAxisH) * 100));
+                    const widthPct = Math.max(1.2, Math.min(4.5, (cb.hours / totalAxisH) * 100));
+                    return (
+                      <div
+                        key={`c-${cIdx}`}
+                        className={`v3-gantt-cip ${cb.type === 'cip' ? 'is-cip' : ''}`}
+                        style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                        title={`${cb.label}（${cb.hours}h）· ${cb.rule || ''} · 前置工单 ${cb.mo_id || ''}`}
+                      />
+                    );
+                  })}
+
+                  {/* 工单条 */}
+                  {lineJobs.map((job) => {
+                    const startH = job.axis_start_hour ?? 0;
+                    const durH = Math.max(2, job.duration_hours || job.plan_hours || 4);
+                    const leftPct = Math.max(0, Math.min(95, (startH / totalAxisH) * 100));
+                    const widthPct = Math.max(4.8, Math.min(100 - leftPct, (durH / totalAxisH) * 100));
+                    const tone = getJobTone(job, freezeDays, simChangedIds.has(job.mo_id));
+                    const isSel = selectedMoId === job.mo_id;
+
+                    return (
+                      <button
+                        key={job.mo_id}
+                        type="button"
+                        className={`v3-gantt-job is-${tone} ${isSel ? 'is-selected' : ''}`}
+                        style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                        title={`${job.mo_id} · ${job.sku_name} · ${fmtNum(job.plan_qty, 0)}箱 · 工时 ${fmtNum(job.plan_hours, 1)}h · 换线 ${fmtNum(job.setup_hours, 2)}h · 交期 ${job.due_date}`}
+                        onClick={() => handleSelectJob(job)}
+                      >
+                        {tone === 'locked' && <LockIcon size={10} />}
+                        <span className="v3-job-txt">{job.sku_name}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-              {lineLoads.map((line) => {
-                const blocks = [...cleaningBlocks, ...maintBlocks].filter((b) => b.line_code === line.line_code);
-                return (
-                  <div className="aps-gantt-row" key={line.line_code}>
-                    <div className="aps-line-meta">
-                      <strong title={line.line_name}>{line.line_name}</strong>
-                      <span className="sub-text">{line.job_count} 单 · 负荷 {fmtNum(line.load_pct, 0)}%</span>
-                    </div>
-                    <div
-                      className={`aps-track ${dragOverLine === line.line_code ? 'is-drop' : ''}`}
-                      aria-label={`${line.line_name} 时间轴`}
-                      onDragOver={(e) => { e.preventDefault(); if (dragJob) setDragOverLine(line.line_code); }}
-                      onDrop={(e) => handleDrop(e, line)}
-                    >
-                      {blocks.map((b, i) => {
-                        const isMaint = b.type === 'maint';
-                        const tip = isMaint
-                          ? `${b.label} · 停机 ${fmtNum(b.hours, 1)}h（工单已整段绕开）`
-                          : `${b.label}${b.rule && b.rule !== b.label ? ` · ${b.rule}` : ''} · ${fmtNum(b.hours, 2)}h${b.mo_id ? ` · 前置于 ${b.mo_id}` : ''}`;
-                        return (
-                          <div
-                            key={`${b.type}-${b.line_code}-${b.start_hour}-${i}`}
-                            className={`aps-block ${isMaint ? 'aps-block-maint' : 'aps-block-clean'}`}
-                            style={{ left: `${(b.start_hour / HORIZON_HOURS) * 100}%`, width: `${(b.hours / HORIZON_HOURS) * 100}%` }}
-                            title={tip}
-                          >
-                            {isMaint && <span className="aps-block-label">{b.label}</span>}
-                          </div>
-                        );
-                      })}
-                      {jobs.filter((j) => j.line_code === line.line_code && axisStart(j) != null).map((job) => {
-                        const start = axisStart(job) || 0;
-                        const duration = Math.max(0.5, Number(job.duration_hours || job.plan_hours || 0.5));
-                        const end = axisEnd(job);
-                        const span = Math.max(0.5, (end == null ? start + duration : end) - start);
-                        const left = (start / HORIZON_HOURS) * 100;
-                        const width = Math.min(100 - left, Math.max(1.2, (span / HORIZON_HOURS) * 100));
-                        const changed = simChangedIds.has(job.mo_id);
-                        const tone = jobTone(job, changed);
-                        const dim = onlyAbnormal && tone !== 'late' && tone !== 'shortage' && tone !== 'sim';
-                        const draggable = simState.active && !archiveReadonly && !job.is_frozen && job.status === '已排产';
-                        return (
-                          <div
-                            key={job.mo_id}
-                            role="button"
-                            tabIndex={0}
-                            draggable={draggable}
-                            className={`aps-job aps-job-${tone} ${draggable ? 'is-draggable' : ''} ${dim ? 'is-dim' : ''}`}
-                            style={{ left: `${left}%`, width: `${width}%` }}
-                            title={`${jobTooltip(job, tone)}${job.is_frozen ? ' · 冻结期内已锁定' : ''}`}
-                            onClick={() => openDrawer(job)}
-                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') openDrawer(job); }}
-                            onDragStart={(e) => { if (!draggable) { e.preventDefault(); return; } setDragJob(job); e.dataTransfer.effectAllowed = 'move'; }}
-                            onDragEnd={() => { setDragJob(null); setDragOverLine(null); }}
-                          >
-                            {job.is_frozen && <LockIcon size={10} />}
-                            <span className="aps-job-label">{job.sku_name}</span>
-                            {width > 5 && <span className="aps-job-hours">{fmtNum(duration, 1)}h</span>}
-                          </div>
-                        );
-                      })}
-                      {simInsert && simInsert.line_code === line.line_code && insertDay >= 0 && (
-                        <div
-                          className="aps-sim-insert"
-                          style={{ left: `${(insertStart / HORIZON_HOURS) * 100}%`, width: `${(insertDuration / HORIZON_HOURS) * 100}%` }}
-                          title={`模拟插单：${simInsert.sku_name} ${fmtNum(simInsert.qty)} ${simInsert.kitting_status}`}
-                          onClick={() => pushToast('info', `模拟插单 ${simInsert.sku_name} ${fmtNum(simInsert.qty)} · 交期 ${simInsert.due_date} · ${simInsert.kitting_status || '待齐套'}`)}
-                        >
-                          插单
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-          {unscheduled.length > 0 && (
-            <div className="aps-queue">
-              <div className="aps-queue-head">未排 / 缺料待排 {unscheduled.length} 张 <span className="sub-text">点击查看白盒依据</span></div>
-              <div className="aps-queue-list">
-                {unscheduled.map((job) => (
-                  <button key={job.mo_id} className="aps-queue-chip" onClick={() => openDrawer(job)}>
-                    {job.mo_id} · {job.sku_name} · {job.status}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          {simInsert && (
-            <div className="aps-sim-note">
-              模拟插单草稿：{simInsert.sku_name} {fmtNum(simInsert.qty)} {unitOfSku(simInsert.sku_id)} · 交期 {simInsert.due_date} · {simInsert.kitting_status || '待齐套'}；仅展示，不写入正式排程。
-            </div>
-          )}
+            );
+          })}
         </div>
-      ) : (
-        <div className="card">
-          <div className="card-head">
-            <h3 className="card-title">排产明细（{tableJobs.length}）</h3>
-            <span className="sub-text">正式态只读 · 点击任意行查看「白盒依据」</span>
+      </div>
+
+      {/* 下方双栏：异常工单池 + AI 排程调度推荐 */}
+      <div className="v3-aps-bottom">
+        {/* 左侧：待排产/异常工单池 */}
+        <div className="card v3-aps-pool">
+          <div className="v3-panel-head">
+            <div>
+              <h3>待排产与异常工单池（{abnormalPool.length} 笔）</h3>
+              <small>包含缺料拦截（KB-010）、产能溢出及交期延期风险工单</small>
+            </div>
           </div>
-          <div className="tbl-wrap aps-table-wrap">
-            <table className="tbl aps-tbl">
-              <colgroup>
-                <col className="aps-col-mo" /><col className="aps-col-line" /><col className="aps-col-window" />
-                <col className="aps-col-hours" /><col className="aps-col-due" /><col className="aps-col-kitting" />
-                <col className="aps-col-status" /><col className="aps-col-op" />
-              </colgroup>
+          <div className="tbl-wrap">
+            <table className="tbl">
               <thead>
                 <tr>
-                  <th>工单号 / SKU</th><th>产线</th><th>排程时段</th><th className="num">工时 / 换线</th>
-                  <th className="num">承诺交期 / 余量</th><th>齐套状态</th><th>状态标签</th><th>排产依据</th>
+                  <th>工单号 / 商品</th>
+                  <th>产线</th>
+                  <th className="num">计划量</th>
+                  <th>交期</th>
+                  <th>状态</th>
+                  <th>操作</th>
                 </tr>
               </thead>
               <tbody>
-                {tableJobs.map((job) => {
-                  const changed = simChangedIds.has(job.mo_id);
-                  const tone = jobTone(job, changed);
-                  const margin = job.due_margin_hours;
+                {abnormalPool.map((j) => {
+                  const tone = getJobTone(j, freezeDays, simChangedIds.has(j.mo_id));
                   return (
-                    <tr
-                      key={job.mo_id}
-                      className="aps-table-row"
-                      tabIndex={0}
-                      onClick={() => openDrawer(job)}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDrawer(job); } }}
-                    >
+                    <tr key={j.mo_id}>
                       <td>
-                        <div className="aps-mo-cell">
-                          <strong className="tnum">{job.mo_id}</strong>
-                          <span>{job.sku_name}</span>
-                        </div>
-                        <div className="sub-text tnum">{job.sku_id} · {fmtNum(job.plan_qty)} {unitOf(job)}</div>
+                        <strong>{j.sku_name}</strong>
+                        <div className="v3-cell-sub tnum">{j.mo_id} · {j.shortage_detail || j.reason || '需人工评估'}</div>
                       </td>
-                      <td>{job.line_name}</td>
-                      <td className="aps-time-cell tnum">{windowText(job)}</td>
-                      <td className="num tnum">
-                        <div>{fmtNum(job.plan_hours, 1)}h</div>
-                        <div className="sub-text">换线 {fmtNum(job.setup_hours, 2)}h</div>
-                      </td>
-                      <td className="num tnum">
-                        <div className={job.on_time ? '' : 'aps-risk-text'}>{job.due_date}</div>
-                        <div className={`sub-text ${margin != null && margin < 0 ? 'aps-risk-text' : 'aps-ok-text'}`}>
-                          {margin == null ? '余量 —' : `余量 ${margin >= 0 ? '+' : ''}${fmtNum(margin, 1)}h`}
-                        </div>
-                      </td>
-                      <td><span className={`pill ${job.kitting_status === '缺料' ? 'pill-risk' : job.kitting_status === '部分齐套' ? 'pill-warn' : 'pill-ok'}`}>{job.kitting_status || '待确认'}</span></td>
-                      <td><span className={toneClass(tone)}>{toneLabel(tone, job)}</span></td>
+                      <td>{j.line_name}</td>
+                      <td className="num tnum">{fmtNum(j.plan_qty, 0)} 箱</td>
+                      <td className="tnum">{j.due_date}</td>
+                      <td><span className={tonePill(tone)}>{toneLabel(tone)}</span></td>
                       <td>
-                        <span className="aps-row-link">查看依据 →</span>
-                        {job.multi_stage_note && <div className="sub-text">多工序</div>}
+                        <div className="v3-inline-acts">
+                          <button className="btn btn-xs" onClick={() => handleSelectJob(j)}>详情</button>
+                          {(j.kitting_status === '缺料' || j.status === '缺料待排') && (
+                            <button className="btn btn-xs" onClick={() => navigate('/sop?tab=material')}>去齐套</button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
                 })}
+                {!abnormalPool.length && (
+                  <tr>
+                    <td colSpan={6} className="v3-empty-inline">当前 14 天排程无异常阻塞工单</td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         </div>
-      )}
 
+        {/* 右侧：AI 智能排程调度推荐卡片 */}
+        <div className="card v3-aps-ai">
+          <div className="v3-panel-head">
+            <div>
+              <h3>AI 智能排程调度推荐</h3>
+              <small>一键拉起橙色全站平行推演态，实时对比 OTD、CIP 省时与毛利变化</small>
+            </div>
+          </div>
+          <div className="v3-rec-list">
+            {(data?.ai_recommendations ?? []).map((rec) => (
+              <div key={rec.id} className="v3-rec-card">
+                <div className="v3-rec-top">
+                  <span className={`pill ${rec.level === 'risk' ? 'pill-risk' : rec.level === 'warn' ? 'pill-warn' : 'pill-info'}`}>
+                    {rec.tag}
+                  </span>
+                  <button
+                    className="btn btn-primary btn-xs"
+                    disabled={runningRecId === rec.id}
+                    onClick={() => { void handleTriggerSim(rec.scenario_prompt, rec.id); }}
+                  >
+                    {runningRecId === rec.id ? '推演中…' : '拉起全站推演对比'}
+                  </button>
+                </div>
+                <strong className="v3-rec-title">{rec.title}</strong>
+                <p className="v3-rec-impact">{rec.impact}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* 右侧精简工单详情抽屉 */}
       <SlideDrawer
         open={Boolean(selectedJob)}
-        onClose={() => setSelectedId(null)}
-        title={selectedJob ? `${selectedJob.sku_name} · 排产白盒依据` : '排产白盒依据'}
-        subtitle={selectedJob ? `${selectedJob.mo_id} · ${selectedJob.line_name} · ${windowText(selectedJob)}` : ''}
-        width={520}
+        title={selectedJob ? `工单详情 · ${selectedJob.mo_id}` : '工单详情'}
+        subtitle={selectedJob ? `${selectedJob.sku_name} (${selectedJob.sku_id}) · ${selectedJob.line_name}` : ''}
+        onClose={() => setSelectedMoId(null)}
       >
-        {selectedJob && (
-          <div className="aps-drawer">
-            <section className="aps-drawer-section">
-              <div className="aps-drawer-title">一、物料与齐套约束</div>
-              <div className="aps-kv"><span>齐套状态</span><strong className={selectedJob.kitting_status === '缺料' ? 'aps-risk-text' : ''}>{selectedJob.kitting_status || '待确认'}</strong></div>
-              <div className="aps-kv"><span>冻结 / 锁定</span><span>{selectedJob.is_frozen ? '已领料锁定，保持原位' : '未锁定，可在模拟态挪动'}</span></div>
-              <div className="aps-kv"><span>缺料明细</span><span>{selectedJob.shortage_detail || '无缺料记录'}</span></div>
-              {(selectedJob.multi_stage_note || selectedJob.rerouted_from) && (
-                <div className="aps-kv">
-                  <span>工艺 / 分流</span>
-                  <span>
-                    {selectedJob.multi_stage_note || '单道工序'}
-                    {selectedJob.rerouted_from ? ` · 由 ${selectedJob.rerouted_from} 跨线分流` : ''}
-                  </span>
-                </div>
-              )}
-              <div className="aps-drawer-note">物料不齐套时系统只生成待排建议，不会为了凑排程强行占用库存。</div>
-              {(selectedJob.status === '缺料待排' || selectedJob.kitting_status === '缺料') && (
-                <button className="btn btn-sm btn-soft aps-drawer-jump" onClick={() => navigate('/sop?tab=material&onlyRisk=1')}>
-                  去库存核对缺料与在途 ETA →
-                </button>
-              )}
-            </section>
-            <section className="aps-drawer-section">
-              <div className="aps-drawer-title">二、换线与清洗规则</div>
-              <div className="aps-kv"><span>换线规则</span><span>{selectedJob.changeover_rule || '常规换线'}</span></div>
-              <div className="aps-kv"><span>换线耗时</span><span>{fmtNum(selectedJob.setup_hours, 2)} h{selectedJob.setup_type ? ` · ${selectedJob.setup_type}` : ''}</span></div>
-              <div className="aps-kv"><span>工单计划工时</span><span>{fmtNum(selectedJob.plan_hours, 1)} h</span></div>
-              <div className="aps-drawer-note">换线清洗块按时间轴灰斜纹展示；CIP 深度清洗会单独占用换线时段。</div>
-            </section>
-            <section className="aps-drawer-section">
-              <div className="aps-drawer-title">三、交期差账与建议</div>
-              <div className="aps-kv"><span>预计完工</span><span>{windowText(selectedJob)}</span></div>
-              <div className="aps-kv"><span>承诺交期</span><strong className={selectedJob.on_time ? '' : 'aps-risk-text'}>{selectedJob.due_date}</strong></div>
-              <div className="aps-kv"><span>交期余量</span><strong className={(selectedJob.due_margin_hours ?? 0) < 0 ? 'aps-risk-text' : 'aps-ok-text'}>{selectedJob.due_margin_hours == null ? '—' : `${fmtNum(selectedJob.due_margin_hours, 1)} h`}</strong></div>
-              <div className="aps-kv"><span>交期结论</span><strong className={selectedJob.on_time ? 'aps-ok-text' : 'aps-risk-text'}>{selectedJob.on_time ? '预计按期' : '预计延期'}</strong></div>
-              <div className="aps-drawer-note">{selectedJob.reason || '按交期顺序排入，未发现额外冲突。'}</div>
-            </section>
+        {selectedJob && (() => {
+          const frozen = isJobInFreezeZone(selectedJob, freezeDays);
+          const tone = getJobTone(selectedJob, freezeDays, simChangedIds.has(selectedJob.mo_id));
+          const bomEntries = data?.bom_eta_map?.[selectedJob.mo_id] ?? [];
 
-            {simState.active && !archiveReadonly && (
-              <section className="aps-drawer-section">
-                <div className="aps-drawer-title">模拟态 · 调整该工单</div>
-                {selectedJob.is_frozen && (
-                  <div className="banner banner-warn aps-lock-banner">冻结期内已锁定：该工单已进入执行冻结区，禁止拖拽与调单，模拟重排也保持原位。</div>
-                )}
-                <div className="aps-drawer-form">
-                  <label>改到哪条产线
-                    <select value={moveLine || selectedJob.line_code} disabled={selectedJob.is_frozen} onChange={(e) => setMoveLine(e.target.value)}>
-                      {allowedLines.map((line) => <option key={line.line_code} value={line.line_code}>{line.line_name}</option>)}
-                    </select>
-                  </label>
-                  <label>开工日期
-                    <select
-                      value={moveDay}
-                      disabled={selectedJob.is_frozen}
-                      onChange={(e) => {
-                        const day = Number(e.target.value);
-                        const clock = Math.min(moveClock, day === DAYS - 1 ? 15.5 : 16);
-                        setMoveStart(String(day * HOURS_PER_DAY + (clock - 8)));
-                      }}
+          return (
+            <div className="v3-wo-drawer">
+              <div className="v3-wo-head-strip">
+                <span className={tonePill(tone)}>{toneLabel(tone)}</span>
+                <span className="tnum">计划量：{fmtNum(selectedJob.plan_qty, 0)} 箱</span>
+                <span className="tnum">工时：{fmtNum(selectedJob.plan_hours, 1)} h</span>
+              </div>
+
+              {frozen && (
+                <div className="v3-freeze-alert">
+                  <strong>🔒 前 {freezeDays} 天硬冻结区保护</strong>
+                  <p>该工单已领料开工，系统禁止在正式计划中直接改线或移日。如需评估紧急插单或设备异常改排，请进入全站平行推演态。</p>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      const prompt = `评估紧急插单并调整冻结期工单 ${selectedJob.mo_id}（${selectedJob.sku_name}，${selectedJob.plan_qty}箱）的产线与交期影响`;
+                      setSelectedMoId(null);
+                      void handleTriggerSim(prompt);
+                    }}
+                  >
+                    拉起全站平行推演（紧急插单）
+                  </button>
+                </div>
+              )}
+
+              <div className="v3-wo-grid">
+                <div><span>排产起始</span><strong className="tnum">{selectedJob.start_date || '待排'}</strong></div>
+                <div><span>承诺交期</span><strong className="tnum">{selectedJob.due_date}</strong></div>
+                <div><span>换线 / CIP 耗时</span><strong className="tnum">{fmtNum(selectedJob.setup_hours, 2)} h</strong></div>
+                <div><span>换线工艺规则</span><strong>{selectedJob.changeover_rule || '常规换线'}</strong></div>
+              </div>
+
+              <div className="v3-wo-sec">
+                <h4>BOM 齐套状态与原料到货 ETA</h4>
+                <div className="v3-bom-list">
+                  {bomEntries.map((b) => (
+                    <div key={b.material_id} className="v3-bom-item">
+                      <div>
+                        <strong>{b.material_name}</strong>
+                        <small>{b.material_id} · 在途 {fmtNum(b.in_transit, 0)} {b.unit}</small>
+                      </div>
+                      <div className="v3-bom-right">
+                        <span className={`pill ${b.status === '齐套' ? 'pill-ok' : 'pill-risk'}`}>{b.status}</span>
+                        <small className="tnum">ETA: {b.eta_date}</small>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {!frozen && (
+                <div className="v3-wo-sec v3-wo-edit">
+                  <h4>弹性区人工改线 / 移日（实时重排）</h4>
+                  <div className="v3-wo-form">
+                    <label>
+                      <span>目标产线</span>
+                      <select className="v3-select" value={editLine} onChange={(e) => setEditLine(e.target.value)}>
+                        {(selectedJob.allowed_lines.length ? selectedJob.allowed_lines : lines.map((l) => l.line_code)).map((lc) => {
+                          const lName = lines.find((x) => x.line_code === lc)?.line_name || lc;
+                          return <option key={lc} value={lc}>{lName}</option>;
+                        })}
+                      </select>
+                    </label>
+                    <label>
+                      <span>调整目标交期（D{freezeDays + 1}–D{horizonDays} 弹性区）</span>
+                      <select className="v3-select" value={editDueDate} onChange={(e) => setEditDueDate(e.target.value)}>
+                        {!flexDayOptions.some((d) => d.date === editDueDate) && (
+                          <option value={editDueDate}>{editDueDate}（当前交期）</option>
+                        )}
+                        {flexDayOptions.map((d, idx) => (
+                          <option key={d.date} value={d.date}>
+                            D{freezeDays + idx + 1} · {d.date} ({d.label})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="v3-wo-edit-acts">
+                    <button
+                      className="btn btn-primary"
+                      disabled={savingMove}
+                      onClick={() => { void handleSaveMove(); }}
                     >
-                      {Array.from({ length: DAYS }, (_, i) => (
-                        <option key={i} value={i}>Day {i + 1} · {shiftIso(weekStart, i).slice(5)}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>开工时段
-                    <select
-                      value={moveClock}
-                      disabled={selectedJob.is_frozen}
-                      onChange={(e) => {
-                        const clock = Number(e.target.value);
-                        setMoveStart(String(moveDay * HOURS_PER_DAY + (clock - 8)));
-                      }}
-                    >
-                      {Array.from({ length: Math.round((maxClock - 8) * 2) + 1 }, (_, i) => {
-                        const clock = 8 + i * 0.5;
-                        return <option key={clock} value={clock}>{clockText(clock)}</option>;
-                      })}
-                    </select>
-                  </label>
+                      {savingMove ? '正在保存并重排…' : '保存改线/移日并实时刷新'}
+                    </button>
+                  </div>
                 </div>
-                <div className="aps-drawer-note">
-                  目标开工：<strong>{formatHour(moveAxis)}</strong>；按日期与时段调整后只写入模拟草稿，发布前不改变正式排程。
-                </div>
-                <div className="aps-actions">
-                  <button className="btn btn-sm btn-soft" disabled={selectedJob.is_frozen} onClick={applyDrawerMove}>写入模拟草稿</button>
-                  <button className="btn btn-sm btn-primary" disabled={selectedJob.is_frozen} onClick={syncMoveToSimBar}>同步到模拟条</button>
-                </div>
-              </section>
-            )}
-            {!simState.active && (
-              <div className="banner banner-info">正式版严格只读：点击工具栏「模拟调整排产」后才能拖拽或改开工时刻。</div>
-            )}
-          </div>
-        )}
+              )}
+            </div>
+          );
+        })()}
       </SlideDrawer>
     </div>
   );

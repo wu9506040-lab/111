@@ -811,6 +811,54 @@ def sop_materials(
         return ok(sop.get_materials_and_kitting(conn, version=version, factory=factory))
 
 
+class AlternateToggleReq(BaseModel):
+    enabled: bool
+    actor: str = "计划员"
+
+
+@router.get("/sop/health")
+def sop_health_v3(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+    warehouse: str = Query(default="all"),
+    category: str = Query(default="all"),
+    single_warehouse: bool = Query(default=False),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            sop.get_inventory_health_v3(
+                conn,
+                version=version,
+                factory=factory,
+                warehouse=warehouse,
+                category=category,
+                single_warehouse=single_warehouse,
+            )
+        )
+
+
+@router.get("/sop/materials-v3")
+def sop_materials_v3(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(sop.get_materials_v3(conn, version=version, factory=factory))
+
+
+@router.post("/sop/alternates/{material_id}/toggle")
+def sop_toggle_alternate(
+    material_id: str,
+    body: AlternateToggleReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(sop.toggle_material_alternate(conn, material_id, enabled=body.enabled, actor=body.actor))
+    except ValueError as exc:
+        return err("ALTERNATE_NOT_FOUND", str(exc), 404)
+
+
 @router.post("/sop/scenarios/select")
 def sop_select_scenario(
     body: ScenarioSelectReq,
@@ -880,6 +928,7 @@ def aps_overview(
     start_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
     with db_session() as conn:
+        aps.ensure_aps_v3_seeded(conn)
         return ok(
             aps.get_aps_overview(
                 conn,
@@ -890,6 +939,43 @@ def aps_overview(
                 enforce_freeze=enforce_freeze,
                 horizon_days=horizon_days,
                 start_date=start_date,
+            )
+        )
+
+
+class ApsActionReq(BaseModel):
+    factory: str = "all"
+    horizon_days: int = 14
+    actor: str = "排程员"
+
+
+@router.post("/aps/recompute")
+def aps_recompute_v3(
+    body: ApsActionReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            aps.recompute_aps_v3(
+                conn,
+                factory=body.factory,
+                horizon_days=body.horizon_days,
+                actor=body.actor,
+            )
+        )
+
+
+@router.post("/aps/sync-mes")
+def aps_sync_mes_v3(
+    body: ApsActionReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            aps.sync_aps_to_mes(
+                conn,
+                factory=body.factory,
+                actor=body.actor,
             )
         )
 

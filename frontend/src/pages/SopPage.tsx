@@ -1,30 +1,167 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import type { CSSProperties } from 'react';
-import { apiGet, fmtNum } from '../api/client';
-import { downloadCsv } from '../utils/csv';
+import {
+  Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
+} from 'recharts';
+import { apiGet, apiPost, fmtNum } from '../api/client';
+import { ChartTooltipCard, type TooltipRow } from '../components/ChartUtils';
 import { useAppContext } from '../store/AppContext';
+import { downloadCsv } from '../utils/csv';
 
-interface Product {
+interface WarehouseInfo {
+  warehouse_code: string;
+  warehouse_name: string;
+  role: string;
+  region: string;
+  capacity_cases: number;
+  used_cases: number;
+  saturation_pct: number;
+  status: string;
+  freight_per_truck: number;
+  cases_per_truck: number;
+}
+
+interface HealthBucket {
+  key: string;
+  label: string;
+  color: string;
+  count: number;
+  pct: number;
+  hint: string;
+}
+
+interface AgingBucket {
+  key: string;
+  label: string;
+  color: string;
+  pct: number;
+}
+
+interface WarehouseLevel {
+  warehouse_code: string;
+  warehouse_name: string;
+  role: string;
+  on_hand: number;
+  in_transit: number;
+  safety_stock: number;
+  avg_wk_demand: number;
+  daily_demand: number;
+  dos_days: number;
+  min_shelf_life_days: number;
+  total_shelf_life_days: number;
+  shelf_life_ratio: number;
+  max_transferable: number;
+}
+
+interface TransferPlan {
+  from_warehouse_code: string;
+  from_warehouse_name: string;
+  from_on_hand: number;
+  from_safety_stock: number;
+  from_daily_demand: number;
+  max_transfer_qty: number;
+  recommended_transfer_qty: number;
+  recommended_produce_qty: number;
+  cases_per_truck: number;
+  freight_per_truck_yuan: number;
+}
+
+interface ProjectionPoint {
+  week: string;
+  no_action: number;
+  with_plan: number;
+  safety_line: number;
+}
+
+interface InventoryAlert {
+  alert_id: string;
   sku_id: string;
   sku_name: string;
   category: string;
-  factory_code: string;
+  demand_class: string;
   unit: string;
-  stock_qty: number;
-  in_transit: number;
-  safety_stock: number;
-  forecast_qty: number;
-  scheduled_qty: number;
-  coverage_weeks: number;
-  coverage_days: number;
+  severity: 'shortage' | 'expiry' | 'overstock';
+  warehouse_code: string;
+  warehouse_name: string;
+  title: string;
+  subtitle: string;
+  gap_qty: number;
+  impact_revenue_wan: number;
+  impact_margin_wan: number;
+  unit_price: number;
+  unit_cost: number;
+  unit_margin: number;
   min_shelf_life_days: number;
-  alert_type: 'shortage' | 'expiry' | 'ok';
-  status_text: string;
-  suggestion: string;
+  total_shelf_life_days: number;
+  warehouse_levels: WarehouseLevel[];
+  transfer_plan: TransferPlan;
+  projection_8w: ProjectionPoint[];
 }
 
-interface Material {
+interface ProductSummary {
+  sku_id: string;
+  sku_name: string;
+  category: string;
+  demand_class: string;
+  unit: string;
+  on_hand: number;
+  in_transit: number;
+  safety_stock: number;
+  avg_wk_demand: number;
+  dos_days: number;
+  min_shelf_life_days: number;
+  total_shelf_life_days: number;
+  near_expiry: boolean;
+  stock_value_wan: number;
+  status: string;
+  warehouse_levels: WarehouseLevel[];
+}
+
+interface InventoryHealthResponse {
+  warehouses: WarehouseInfo[];
+  categories: string[];
+  kpis: {
+    total_stock_qty: number;
+    on_hand_qty: number;
+    in_transit_qty: number;
+    total_stock_value_wan: number;
+    on_hand_value_wan: number;
+    in_transit_value_wan: number;
+    dos_days: number;
+    dos_target_days: number;
+    health_buckets: HealthBucket[];
+    expiry_risk: {
+      near_expiry_count: number;
+      near_expiry_qty: number;
+      near_expiry_value_wan: number;
+      shelf_life_rule: string;
+      aging_buckets: AgingBucket[];
+    };
+    capacity_summary: {
+      avg_saturation_pct: number;
+      congested_count: number;
+      material_kitting_rate_pct: number;
+      blocked_wo_count: number;
+    };
+  };
+  alerts: InventoryAlert[];
+  products: ProductSummary[];
+  updated_at: string;
+}
+
+interface MaterialAlternate {
+  alt_material_id: string;
+  alt_material_name: string;
+  supplier: string;
+  available_qty: number;
+  unit: string;
+  cost_delta_pct: number;
+  is_enabled: boolean;
+  approved_by: string;
+  can_release_count: number;
+}
+
+interface MaterialItemV3 {
   material_id: string;
   material_name: string;
   material_type: string;
@@ -33,373 +170,995 @@ interface Material {
   lead_time_days: number;
   on_hand: number;
   safety_stock: number;
-  usable_on_hand: number;
   in_transit: number;
   eta_date: string;
   plan_week_demand: number;
-  plan_week_gap: number;
-  affected_mo?: string[];
-  min_shelf_life_days?: number;
+  raw_gap: number;
+  effective_gap: number;
+  kitting_pct: number;
   status: string;
+  affected_mo: string[];
+  alternate: MaterialAlternate | null;
 }
 
-interface SopOverviewLite { products: Product[] }
-interface MaterialsData { materials: Material[] }
+interface MaterialsV3Response {
+  kpis: {
+    kitting_rate_pct: number;
+    base_kitting_rate_pct: number;
+    kitting_delta_pct: number;
+    shortage_material_count: number;
+    blocked_wo_count: number;
+    released_wo_count: number;
+    active_alternate_count: number;
+    total_alt_available_qty: number;
+    total_work_orders: number;
+  };
+  materials: MaterialItemV3[];
+  updated_at: string;
+}
 
-const subStyle: CSSProperties = { fontSize: 10.5, color: 'var(--muted)' };
+type ViewTab = 'product' | 'material';
+type MetricUnit = 'qty' | 'amount';
+type SeverityFilter = 'all' | 'shortage' | 'expiry' | 'overstock';
 
-const materialSuggestion = (m: Material): string => {
-  if (m.status === '缺料') return `排产缺口 ${fmtNum(m.plan_week_gap, 0)} ${m.unit}，建议催料或替代`;
-  if (m.on_hand < m.safety_stock) return `低于安全库存 ${fmtNum(m.safety_stock - m.on_hand, 0)} ${m.unit}，建议补料`;
-  if (m.status === '触及安全库存') return '已动用安全库存，建议本周补料';
-  return '齐套充足，按计划领用';
+interface ChartTooltipProps {
+  active?: boolean;
+  payload?: { name?: string; value?: number; color?: string }[];
+  label?: string;
+}
+
+function ProjectionTooltip({ active, payload, label }: ChartTooltipProps) {
+  if (!active || !payload || !payload.length) return null;
+  const rows: TooltipRow[] = payload.map((p) => ({
+    label: p.name || '',
+    value: `${fmtNum(p.value ?? 0, 0)} 箱`,
+    color: p.color,
+  }));
+  return <ChartTooltipCard title={`未来周期 ${label || ''}`} rows={rows} />;
+}
+
+const SEVERITY_LABEL: Record<InventoryAlert['severity'], string> = {
+  shortage: '缺货断档',
+  expiry: '临期 <1/3',
+  overstock: '积压超储',
 };
 
-/** 原料风险判定：缺料、低于安全库存、已触安全库存或临期，任一命中即需关注。 */
-function isRiskMaterial(m: Material): boolean {
-  return m.status !== '充足' || m.on_hand < m.safety_stock || (m.min_shelf_life_days ?? 90) <= 30;
-}
+const SEVERITY_PILL: Record<InventoryAlert['severity'], string> = {
+  shortage: 'pill pill-risk',
+  expiry: 'pill pill-warn',
+  overstock: 'pill pill-info',
+};
 
 export default function SopPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
-    meta, version, factory, refreshTick, pushToast, simState, openGlobalSim, runGlobalSimEvent,
+    version, factory, refreshTick, currentUser, pushToast,
+    simState, openGlobalSim, runGlobalSimEvent,
   } = useAppContext();
-  const [view, setView] = useState<'product' | 'material'>('product');
-  const [onlyRisk, setOnlyRisk] = useState(false);
-  const [search, setSearch] = useState('');
-  const [products, setProducts] = useState<Product[]>([]);
-  const [materials, setMaterials] = useState<Material[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [replenishing, setReplenishing] = useState('');
+
+  const [view, setView] = useState<ViewTab>('product');
+  const [unit, setUnit] = useState<MetricUnit>('qty');
+  const [whFilter, setWhFilter] = useState<string>('all');
+  const [catFilter, setCatFilter] = useState<string>('all');
+  const [sevFilter, setSevFilter] = useState<SeverityFilter>('all');
+  const [search, setSearch] = useState<string>('');
+  const [matOnlyRisk, setMatOnlyRisk] = useState<boolean>(false);
+
+  const [health, setHealth] = useState<InventoryHealthResponse | null>(null);
+  const [matData, setMatData] = useState<MaterialsV3Response | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [selectedAlertId, setSelectedAlertId] = useState<string>('');
+  const [transferQty, setTransferQty] = useState<number>(0);
+  const [produceQty, setProduceQty] = useState<number>(0);
+  const [promoDiscountPct, setPromoDiscountPct] = useState<number>(12);
+  const [togglingMid, setTogglingMid] = useState<string>('');
+  const [submittingSim, setSubmittingSim] = useState<boolean>(false);
 
   useEffect(() => {
     const tab = searchParams.get('tab');
-    if (tab === 'product' || tab === 'material') setView(tab);
-    setOnlyRisk(searchParams.get('onlyRisk') === '1');
+    if (tab === 'material' || tab === 'product') setView(tab);
+    if (searchParams.get('onlyRisk') === '1') {
+      setSevFilter('shortage');
+      setMatOnlyRisk(true);
+    }
   }, [searchParams]);
 
-  useEffect(() => {
+  const loadData = useCallback(() => {
     let alive = true;
     setLoading(true);
     Promise.all([
-      apiGet<SopOverviewLite>('/sop/overview', { version: version || undefined, factory }),
-      apiGet<MaterialsData>('/sop/materials', { version: version || undefined, factory }),
+      apiGet<InventoryHealthResponse>('/sop/health', {
+        version: version || undefined,
+        factory,
+        warehouse: whFilter,
+        category: catFilter,
+      }),
+      apiGet<MaterialsV3Response>('/sop/materials-v3', {
+        version: version || undefined,
+        factory,
+      }),
     ])
-      .then(([ov, mat]) => {
+      .then(([hRes, mRes]) => {
         if (!alive) return;
-        setProducts(ov.products || []);
-        setMaterials(mat.materials || []);
+        setHealth(hRes);
+        setMatData(mRes);
       })
-      .catch((e) => { if (alive) pushToast('err', `库存数据加载失败：${(e as Error).message}`); })
-      .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-  }, [version, factory, refreshTick, pushToast]);
-
-  const factoryName = (code: string) =>
-    meta?.factories.find((f) => f.factory_code === code)?.factory_name || code || '—';
-
-  const visibleProducts = useMemo(() => {
-    const kw = search.trim().toLowerCase();
-    return products.filter((p) => {
-      const lowWater = p.forecast_qty > 0 && p.coverage_days < 7;
-      if (onlyRisk && p.alert_type === 'ok' && !lowWater) return false;
-      return !kw || `${p.sku_name}${p.sku_id}${p.category}${p.factory_code}`.toLowerCase().includes(kw);
-    });
-  }, [products, onlyRisk, search]);
-
-  const visibleMaterials = useMemo(() => {
-    const kw = search.trim().toLowerCase();
-    return materials
-      .filter((m) => {
-        if (onlyRisk && !isRiskMaterial(m)) return false;
-        return !kw || `${m.material_name}${m.material_id}${m.supplier}${m.material_type}`.toLowerCase().includes(kw);
+      .catch((e: unknown) => {
+        if (alive) pushToast('err', `库存健康数据加载失败：${e instanceof Error ? e.message : '未知错误'}`);
       })
-      .sort((a, b) => {
-        const rank = (m: Material) => (m.status === '缺料' ? 0 : m.on_hand < m.safety_stock || m.status === '触及安全库存' ? 1 : 2);
-        return rank(a) - rank(b) || b.plan_week_gap - a.plan_week_gap;
+      .finally(() => {
+        if (alive) setLoading(false);
       });
-  }, [materials, onlyRisk, search]);
+    return () => { alive = false; };
+  }, [version, factory, whFilter, catFilter, pushToast]);
 
-  // 成品側与「经营总览」「通知抽屉」统一：覆盖不足 7 天即计入低水位/告急（0 天也计入），临期单独按 ≤30 天统计。
-  const shortageCount = view === 'product'
-    ? products.filter((p) => p.alert_type === 'shortage' || (p.forecast_qty > 0 && p.coverage_days < 7)).length
-    : materials.filter((m) => m.status === '缺料').length;
-  const warningCount = view === 'product'
-    ? products.filter((p) => p.min_shelf_life_days <= 30).length
-    : materials.filter((m) => m.status !== '缺料' && (m.status === '触及安全库存' || m.on_hand < m.safety_stock || (m.min_shelf_life_days ?? 90) <= 30)).length;
+  useEffect(() => {
+    return loadData();
+  }, [loadData, refreshTick]);
 
-  const banner = simState.active && simState.result?.inventory_draft
-    ? {
-        note: String(simState.result.inventory_draft.note || '模拟经营正在推演库存影响'),
-        sku: String(simState.result.inventory_draft.sku_id || '全公司'),
-        delta: Number(simState.result.inventory_draft.stock_delta || simState.result.inventory_draft.forecast_delta || 0),
+  const warehouses = useMemo(() => health?.warehouses ?? [], [health]);
+  const isSingleWarehouse = warehouses.length === 1;
+
+  const filteredAlerts = useMemo(() => {
+    const list = health?.alerts ?? [];
+    const kw = search.trim().toLowerCase();
+    return list.filter((a) => {
+      if (sevFilter !== 'all' && a.severity !== sevFilter) return false;
+      if (!kw) return true;
+      return `${a.sku_name}${a.sku_id}${a.warehouse_name}${a.category}`.toLowerCase().includes(kw);
+    });
+  }, [health, sevFilter, search]);
+
+  const selectedAlert = useMemo(() => {
+    if (!filteredAlerts.length) return null;
+    return filteredAlerts.find((a) => a.alert_id === selectedAlertId) ?? filteredAlerts[0];
+  }, [filteredAlerts, selectedAlertId]);
+
+  useEffect(() => {
+    if (!selectedAlert) return;
+    setSelectedAlertId(selectedAlert.alert_id);
+    if (isSingleWarehouse) {
+      setTransferQty(0);
+      setProduceQty(selectedAlert.severity === 'shortage' ? selectedAlert.gap_qty : 0);
+    } else {
+      setTransferQty(selectedAlert.transfer_plan.recommended_transfer_qty);
+      setProduceQty(selectedAlert.transfer_plan.recommended_produce_qty);
+    }
+    setPromoDiscountPct(selectedAlert.severity === 'expiry' ? 15 : 10);
+  }, [selectedAlert?.alert_id, isSingleWarehouse]);
+
+  // 实时算账逻辑（多仓调拨 + 紧急补产 / 单仓降级）
+  const liveCalc = useMemo(() => {
+    if (!selectedAlert) return null;
+    const tp = selectedAlert.transfer_plan;
+    const effTransfer = isSingleWarehouse ? 0 : Math.min(transferQty, tp.max_transfer_qty);
+    const effProduce = produceQty;
+    const trucks = effTransfer > 0 ? Math.ceil(effTransfer / Math.max(1, tp.cases_per_truck)) : 0;
+    const freightWan = Number(((trucks * tp.freight_per_truck_yuan) / 10000).toFixed(2));
+    const donorRemOh = Math.max(0, tp.from_on_hand - effTransfer);
+    const donorRemDays = tp.from_daily_demand > 0 ? Number((donorRemOh / tp.from_daily_demand).toFixed(1)) : 0;
+    const donorSafe = donorRemDays >= 14;
+
+    if (selectedAlert.severity === 'shortage') {
+      const coveredQty = Math.min(selectedAlert.gap_qty, effTransfer + effProduce);
+      const savedMarginWan = Number(((coveredQty * selectedAlert.unit_margin) / 10000).toFixed(2));
+      const overtimeExtraWan = Number(((effProduce * selectedAlert.unit_cost * 0.06) / 10000).toFixed(2));
+      const netGainWan = Number((savedMarginWan - freightWan - overtimeExtraWan).toFixed(2));
+      const gapCleared = effTransfer + effProduce >= selectedAlert.gap_qty;
+      return {
+        trucks,
+        freightWan,
+        donorRemDays,
+        donorSafe,
+        savedMarginWan,
+        overtimeExtraWan,
+        netGainWan,
+        gapCleared,
+        coveredQty,
+      };
+    }
+
+    // 临期或积压清仓算账
+    const clearQty = Math.round(selectedAlert.gap_qty * Math.min(0.95, 0.5 + promoDiscountPct * 0.025));
+    const recoveredCashWan = Number(((clearQty * selectedAlert.unit_price * (1 - promoDiscountPct / 100)) / 10000).toFixed(2));
+    const discountCostWan = Number(((clearQty * selectedAlert.unit_price * (promoDiscountPct / 100)) / 10000).toFixed(2));
+    const avoidWriteoffWan = Number(((clearQty * selectedAlert.unit_cost * (selectedAlert.severity === 'expiry' ? 0.85 : 0.25)) / 10000).toFixed(2));
+    const netGainWan = Number((avoidWriteoffWan - discountCostWan).toFixed(2));
+    return {
+      trucks: 0,
+      freightWan: 0,
+      donorRemDays,
+      donorSafe: true,
+      savedMarginWan: recoveredCashWan,
+      overtimeExtraWan: discountCostWan,
+      netGainWan,
+      gapCleared: clearQty >= selectedAlert.gap_qty * 0.8,
+      coveredQty: clearQty,
+    };
+  }, [selectedAlert, isSingleWarehouse, transferQty, produceQty, promoDiscountPct]);
+
+  const liveProjection = useMemo(() => {
+    if (!selectedAlert) return [];
+    const base = selectedAlert.projection_8w;
+    if (selectedAlert.severity !== 'shortage') {
+      const clearBoost = promoDiscountPct * 12;
+      return base.map((pt, idx) => ({
+        ...pt,
+        with_plan: Math.max(pt.safety_line * 0.8, Math.round(pt.no_action - (idx >= 1 ? clearBoost : 0))),
+      }));
+    }
+    const tp = selectedAlert.transfer_plan;
+    const deltaTransfer = (isSingleWarehouse ? 0 : transferQty) - tp.recommended_transfer_qty;
+    const deltaProduce = produceQty - tp.recommended_produce_qty;
+    return base.map((pt, idx) => ({
+      ...pt,
+      with_plan: Math.round(pt.with_plan + deltaTransfer + (idx >= 1 ? deltaProduce : 0)),
+    }));
+  }, [selectedAlert, isSingleWarehouse, transferQty, produceQty, promoDiscountPct]);
+
+  const filteredMaterials = useMemo(() => {
+    const list = matData?.materials ?? [];
+    const kw = search.trim().toLowerCase();
+    return list.filter((m) => {
+      if (matOnlyRisk && m.status === '齐套充足') return false;
+      if (!kw) return true;
+      return `${m.material_name}${m.material_id}${m.supplier}${m.material_type}`.toLowerCase().includes(kw);
+    });
+  }, [matData, matOnlyRisk, search]);
+
+  async function handleToggleAlternate(m: MaterialItemV3) {
+    if (!m.alternate) return;
+    const nextEnabled = !m.alternate.is_enabled;
+    setTogglingMid(m.material_id);
+    try {
+      const updated = await apiPost<MaterialsV3Response>(`/sop/alternates/${m.material_id}/toggle`, {
+        enabled: nextEnabled,
+        actor: currentUser.display_name,
+      });
+      setMatData(updated);
+      pushToast(
+        'ok',
+        nextEnabled
+          ? `已启用替代料「${m.alternate.alt_material_name}」，原料齐套率实时重算为 ${updated.kpis.kitting_rate_pct}%`
+          : `已撤销替代料「${m.alternate.alt_material_name}」，原料齐套率回退为 ${updated.kpis.kitting_rate_pct}%`,
+      );
+    } catch (e: unknown) {
+      pushToast('err', `替代料切换失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setTogglingMid('');
+    }
+  }
+
+  async function handleJoinGlobalSim() {
+    if (!selectedAlert || !liveCalc) return;
+    setSubmittingSim(true);
+    let scenarioText = '';
+    if (selectedAlert.severity === 'shortage') {
+      if (!isSingleWarehouse && transferQty > 0) {
+        scenarioText = `${selectedAlert.sku_name} 从${selectedAlert.transfer_plan.from_warehouse_name}调拨 ${transferQty} ${selectedAlert.unit} 至 ${selectedAlert.warehouse_name}（${liveCalc.trucks}辆重卡，运费¥${liveCalc.freightWan}万），并紧急补产 ${produceQty} ${selectedAlert.unit}，3天后交货`;
+      } else {
+        scenarioText = `${selectedAlert.sku_name} 在${selectedAlert.warehouse_name}紧急补产 ${Math.max(produceQty, 300)} ${selectedAlert.unit}，3天后交货`;
       }
-    : null;
+    } else {
+      scenarioText = `${selectedAlert.sku_name} 在${selectedAlert.warehouse_name}启动 ${promoDiscountPct}% 折扣促销清仓，加速消化 ${liveCalc.coveredQty} ${selectedAlert.unit}`;
+    }
+    openGlobalSim();
+    try {
+      const res = await runGlobalSimEvent(scenarioText);
+      if (res) {
+        pushToast('ok', `已将「${selectedAlert.sku_name}」调拨/补产方案加入橙色全站平行推演态`);
+      }
+    } finally {
+      setSubmittingSim(false);
+    }
+  }
 
-  function exportList() {
+  function handleExportCsv() {
     const stamp = new Date().toISOString().slice(0, 10);
     if (view === 'product') {
       const rows: (string | number)[][] = [
-        ['成品编码', '成品名称', '工厂', '现有库存', '安全库存', '近期预测', '当前排产', '最短剩余保质期(天)', '预警状态', '系统建议'],
-        ...visibleProducts.map((p) => [
-          p.sku_id, p.sku_name, factoryName(p.factory_code), p.stock_qty, p.safety_stock,
-          p.forecast_qty, p.scheduled_qty, p.min_shelf_life_days, p.status_text, p.suggestion,
+        ['SKU编码', '商品名称', '品类', '现有库存', '在途库存', '安全库存', '周转天数(DOS)', '最短保质期(天)', '总保质期(天)', '库存金额(万元)', '健康状态'],
+        ...(health?.products ?? []).map((p) => [
+          p.sku_id, p.sku_name, p.category, p.on_hand, p.in_transit, p.safety_stock,
+          p.dos_days, p.min_shelf_life_days, p.total_shelf_life_days, p.stock_value_wan, p.status,
         ]),
       ];
-      downloadCsv(rows, `库存预警清单-成品-${stamp}.csv`);
+      downloadCsv(rows, `库存健康明细-成品-${stamp}.csv`);
+      pushToast('ok', `已导出 ${health?.products.length ?? 0} 条成品库存健康明细`);
     } else {
       const rows: (string | number)[][] = [
-        ['原料编码', '原料名称', '供应商', '现有库存', '安全库存', '排产需求', '最短剩余保质期(天)', '预警状态', '受影响工单', '系统建议'],
-        ...visibleMaterials.map((m) => [
-          m.material_id, m.material_name, m.supplier, m.on_hand, m.safety_stock,
-          m.plan_week_demand, m.min_shelf_life_days ?? 90, m.status,
-          (m.affected_mo || []).join(' / ') || '—', materialSuggestion(m),
+        ['物料编码', '物料名称', '类型', '供应商', '现有库存', '安全库存', '在途PO', '到货ETA', '排产需求', '有效缺口', '齐套率(%)', '状态'],
+        ...filteredMaterials.map((m) => [
+          m.material_id, m.material_name, m.material_type, m.supplier, m.on_hand, m.safety_stock,
+          m.in_transit, m.eta_date || '—', m.plan_week_demand, m.effective_gap, m.kitting_pct, m.status,
         ]),
       ];
-      downloadCsv(rows, `库存预警清单-原料-${stamp}.csv`);
+      downloadCsv(rows, `原料齐套与替代料清单-${stamp}.csv`);
+      pushToast('ok', `已导出 ${filteredMaterials.length} 条原料齐套清单`);
     }
-    pushToast('ok', `已导出当前筛选的 ${view === 'product' ? visibleProducts.length : visibleMaterials.length} 条清单`);
   }
 
-  function quickReplenish(p: Product) {
-    const qty = Math.max(500, Math.round((p.safety_stock + p.forecast_qty - p.stock_qty - p.scheduled_qty) / 100) * 100);
-    const text = `${p.sku_name} 紧急补排 ${qty} ${p.unit}，3天后交货`;
-    setReplenishing(p.sku_id);
-    openGlobalSim();
-    navigate('/aps');
-    void runGlobalSimEvent(text)
-      .then((res) => {
-        if (res) pushToast('ok', `已生成补排推演草稿：${p.sku_name} ${fmtNum(qty)} ${p.unit}`);
-      })
-      .catch((e: unknown) => {
-        // 页面已经跳走，不再 setReplenishing；只把失败原因交给全局 toast。
-        pushToast('err', `补排推演失败：${e instanceof Error ? e.message : '未知错误'}`);
-      });
+  if (loading && !health && !matData) {
+    return <div className="empty-state"><div>正在同步全网分仓库存与 BOM 齐套数据…</div></div>;
   }
 
-  if (loading && !products.length && !materials.length) {
-    return <div className="empty-state"><div>正在同步 WMS 库存与齐套水位…</div></div>;
-  }
+  const kpis = health?.kpis;
+  const matKpis = matData?.kpis;
 
   return (
-    <div>
-      <div className="page-head">
-        <div>
-          <h1>库存与齐套</h1>
-          <div style={{ ...subStyle, marginTop: 2 }}>成品水位、保质期与原料齐套的准实时看板 · 数据随工厂与刷新自动更新</div>
+    <div className="v3-sop">
+      {/* 顶栏双视角切换与口径工具条 */}
+      <div className="v3-sop-topbar">
+        <div className="v3-sop-tabs">
+          <button
+            className={`v3-sop-tab ${view === 'product' ? 'is-active' : ''}`}
+            onClick={() => { setView('product'); setSearch(''); }}
+          >
+            成品库存与分仓调拨
+            <span className="v3-tab-badge">{health?.alerts.length ?? 0}</span>
+          </button>
+          <button
+            className={`v3-sop-tab ${view === 'material' ? 'is-active' : ''}`}
+            onClick={() => { setView('material'); setSearch(''); }}
+          >
+            原材料齐套与保供
+            <span className={`v3-tab-badge ${(matKpis?.blocked_wo_count ?? 0) > 0 ? 'is-risk' : ''}`}>
+              {matKpis?.shortage_material_count ?? 0}
+            </span>
+          </button>
+          {isSingleWarehouse && (
+            <span className="v3-single-wh-pill" title="当前仅配置 1 个仓库，已自动隐藏跨仓调拨与干线运费">
+              单仓模式 · 自动降级
+            </span>
+          )}
+        </div>
+
+        <div className="v3-sop-controls">
+          {view === 'product' && (
+            <>
+              <div className="seg-group">
+                <button className={`seg-btn ${unit === 'qty' ? 'active' : ''}`} onClick={() => setUnit('qty')}>按箱</button>
+                <button className={`seg-btn ${unit === 'amount' ? 'active' : ''}`} onClick={() => setUnit('amount')}>按万元</button>
+              </div>
+              {!isSingleWarehouse && (
+                <select className="v3-select" value={whFilter} onChange={(e) => setWhFilter(e.target.value)} aria-label="选择仓库">
+                  <option value="all">全网仓库 ({warehouses.length}仓)</option>
+                  {warehouses.map((w) => (
+                    <option key={w.warehouse_code} value={w.warehouse_code}>
+                      {w.warehouse_name} ({w.role})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select className="v3-select" value={catFilter} onChange={(e) => setCatFilter(e.target.value)} aria-label="选择品类">
+                <option value="all">全部品类</option>
+                {(health?.categories ?? []).map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </>
+          )}
+          <button className="btn btn-sm" onClick={handleExportCsv}>导出 CSV</button>
         </div>
       </div>
 
-      {banner && (
-        <div className="banner banner-warn" style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+      {/* 推演态横幅 */}
+      {simState.active && simState.result?.inventory_draft && (
+        <div className="banner banner-warn v3-sim-notice">
           <span>
-            <strong>模拟推演中</strong> · {banner.note} · 影响 {banner.sku}
-            {banner.delta !== 0 && <> · 预估库存变动 {banner.delta > 0 ? '+' : ''}{fmtNum(banner.delta, 0)}</>}
+            <strong>全站平行推演态</strong> · {String(simState.result.inventory_draft.note || simState.result.summary)}
           </span>
-          <span style={{ whiteSpace: 'nowrap' }}>仅叠加展示，不篡改 WMS 真实库存</span>
+          <span>当前测算仅在沙盒生效，不改动 WMS 账面库存</span>
         </div>
       )}
 
-      <div className="card sop-toolbar">
-        <div className="sop-toolbar-main">
-          <div className="seg-group">
-            <button className={`seg-btn ${view === 'product' ? 'active' : ''}`} onClick={() => { setView('product'); setSearch(''); }}>
-              成品库存
-            </button>
-            <button className={`seg-btn ${view === 'material' ? 'active' : ''}`} onClick={() => { setView('material'); setSearch(''); }}>
-              原料库存
-            </button>
+      {/* 顶部 4 张 KPI 卡 */}
+      <div className="v3-sop-kpis">
+        {/* KPI 1：总库存与 DOS */}
+        <div className="card v3-kpi-card">
+          <div className="v3-kpi-head">
+            <span>全网总库存与周转 (DOS)</span>
+            <span className={`pill ${(kpis?.dos_days ?? 0) <= (kpis?.dos_target_days ?? 35) ? 'pill-ok' : 'pill-warn'}`}>
+              DOS {fmtNum(kpis?.dos_days ?? 0, 1)} 天
+            </span>
           </div>
-          <label className="sop-risk-check">
-            <input type="checkbox" checked={onlyRisk} onChange={(e) => setOnlyRisk(e.target.checked)} />
-            只看缺货 / 预警
-          </label>
-          <input
-            className="text-input sop-search"
-            placeholder={view === 'product' ? '搜 SKU 编码、名称或工厂' : '搜原料编码、名称或供应商'}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+          <div className="v3-kpi-val tnum">
+            {unit === 'qty'
+              ? `${fmtNum(kpis?.total_stock_qty ?? 0, 0)} 箱`
+              : `¥${fmtNum(kpis?.total_stock_value_wan ?? 0, 1)} 万`}
+          </div>
+          <div className="v3-kpi-sub tnum">
+            <span>
+              现货 {unit === 'qty' ? `${fmtNum(kpis?.on_hand_qty ?? 0, 0)} 箱` : `¥${fmtNum(kpis?.on_hand_value_wan ?? 0, 1)}万`}
+            </span>
+            <span>
+              在途 {unit === 'qty' ? `${fmtNum(kpis?.in_transit_qty ?? 0, 0)} 箱` : `¥${fmtNum(kpis?.in_transit_value_wan ?? 0, 1)}万`}
+            </span>
+          </div>
+          <div className="v3-kpi-foot">目标周转 ≤ {kpis?.dos_target_days ?? 35} 天 · 东莞智造食品全网口径</div>
         </div>
-        <div className="sop-toolbar-side">
-          <span className={`pill ${shortageCount > 0 ? 'pill-risk' : 'pill-ok'}`}>{view === 'product' ? '低水位/告急' : '缺料'} {shortageCount}</span>
-          <span className={`pill ${warningCount > 0 ? 'pill-warn' : 'pill-ok'}`}>{view === 'product' ? '临期 ≤30 天' : '补料关注'} {warningCount}</span>
-          <button className="btn btn-sm" onClick={exportList}>导出缺货与建议清单</button>
+
+        {/* KPI 2：5 色健康度进度条（窄段不叠字） */}
+        <div className="card v3-kpi-card">
+          <div className="v3-kpi-head">
+            <span>全网库存健康度（5 色分布）</span>
+            <span className="v3-kpi-hint">按仓-SKU 实时体检</span>
+          </div>
+          <div className="v3-health-bar" role="img" aria-label="全网库存5色健康度分布">
+            {(kpis?.health_buckets ?? []).map((b) => (
+              <div
+                key={b.key}
+                className="v3-health-seg"
+                style={{ width: `${Math.max(b.pct, b.count > 0 ? 4 : 0)}%`, background: b.color }}
+                title={`${b.label}：${b.pct}%（${b.count} 项 · ${b.hint}）`}
+              >
+                {b.pct >= 14 ? `${Math.round(b.pct)}%` : ''}
+              </div>
+            ))}
+          </div>
+          <div className="v3-health-legend">
+            {(kpis?.health_buckets ?? []).map((b) => (
+              <div key={b.key} className="v3-health-leg-item">
+                <span className="v3-dot-lbl">
+                  <i style={{ background: b.color }} />
+                  {b.label}
+                </span>
+                <strong className="tnum">{b.pct}%</strong>
+                <small>{b.count}项</small>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* KPI 3：食品临期 (<1/3 保质期) 与呆滞资金 */}
+        <div className="card v3-kpi-card">
+          <div className="v3-kpi-head">
+            <span>食品临期 (&lt;1/3保质期) 与库龄</span>
+            <span className="pill pill-warn">{kpis?.expiry_risk.near_expiry_count ?? 0} 批次预警</span>
+          </div>
+          <div className="v3-kpi-val tnum">
+            {unit === 'qty'
+              ? `${fmtNum(kpis?.expiry_risk.near_expiry_qty ?? 0, 0)} 箱`
+              : `¥${fmtNum(kpis?.expiry_risk.near_expiry_value_wan ?? 0, 1)} 万`}
+          </div>
+          <div className="v3-health-bar v3-aging-bar">
+            {(kpis?.expiry_risk.aging_buckets ?? []).map((a) => (
+              <div
+                key={a.key}
+                className="v3-health-seg"
+                style={{ width: `${Math.max(a.pct, a.pct > 0 ? 4 : 0)}%`, background: a.color }}
+                title={`${a.label}：${a.pct}%`}
+              />
+            ))}
+          </div>
+          <div className="v3-kpi-foot">
+            占压资金 ¥{fmtNum(kpis?.expiry_risk.near_expiry_value_wan ?? 0, 1)}万 · 严格执行食品 1/3 允收红线
+          </div>
+        </div>
+
+        {/* KPI 4：库容饱和度 / 原料齐套率 */}
+        <div className="card v3-kpi-card">
+          {view === 'product' ? (
+            <>
+              <div className="v3-kpi-head">
+                <span>各仓库容饱和度</span>
+                <span className={`pill ${(kpis?.capacity_summary.congested_count ?? 0) > 0 ? 'pill-warn' : 'pill-ok'}`}>
+                  均值 {fmtNum(kpis?.capacity_summary.avg_saturation_pct ?? 0, 1)}%
+                </span>
+              </div>
+              <div className="v3-wh-sat-list">
+                {warehouses.map((w) => {
+                  const tone = w.saturation_pct >= 80 ? '#ef4444' : w.saturation_pct >= 55 ? '#10b981' : '#3b82f6';
+                  return (
+                    <div key={w.warehouse_code} className="v3-wh-sat-row">
+                      <span className="v3-wh-sat-name">{w.warehouse_name}</span>
+                      <div className="v3-wh-sat-track">
+                        <div className="v3-wh-sat-fill" style={{ width: `${Math.min(100, w.saturation_pct)}%`, background: tone }} />
+                      </div>
+                      <strong className="tnum">{w.saturation_pct}%</strong>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="v3-kpi-head">
+                <span>未来 14 天原料齐套率</span>
+                <span className={`pill ${(matKpis?.blocked_wo_count ?? 0) > 0 ? 'pill-risk' : 'pill-ok'}`}>
+                  拦截 {matKpis?.blocked_wo_count ?? 0} 单
+                </span>
+              </div>
+              <div className="v3-kpi-val tnum">
+                {fmtNum(matKpis?.kitting_rate_pct ?? 0, 1)}%
+                {(matKpis?.kitting_delta_pct ?? 0) > 0 && (
+                  <small className="v3-delta-up">+{matKpis?.kitting_delta_pct}% 替代料增益</small>
+                )}
+              </div>
+              <div className="v3-kpi-sub tnum">
+                <span>已启用替代料 {matKpis?.active_alternate_count ?? 0} 项</span>
+                <span>释放工单 {matKpis?.released_wo_count ?? 0} 笔</span>
+              </div>
+              <div className="v3-kpi-foot">共 {matKpis?.total_work_orders ?? 0} 笔 14 天排产工单参与 BOM 齐套校验</div>
+            </>
+          )}
         </div>
       </div>
 
-
+      {/* 主工作区：成品分仓调拨 vs 原材料齐套 */}
       {view === 'product' ? (
-        <div className="card">
-          <div className="card-head">
-            <h3 className="card-title">成品库存（{visibleProducts.length}）</h3>
-            <span style={subStyle}>低于安全库存标红 · 覆盖不足 7 天标橙 · 保质期 ≤30 天单独提示</span>
-          </div>
-          <div className="tbl-wrap" style={{ maxHeight: 650, overflowY: 'auto' }}>
-            <table className="tbl inventory-tbl" style={{ width: '100%', tableLayout: 'fixed' }}>
-              <colgroup>
-                <col style={{ width: '22%' }} /><col style={{ width: '16%' }} /><col style={{ width: '16%' }} />
-                <col style={{ width: '9%' }} /><col style={{ width: '10%' }} /><col style={{ width: '27%' }} />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>成品</th>
-                  <th className="num">现有库存 / 安全库存</th>
-                  <th className="num">近期预测 / 当前排产</th>
-                  <th className="num">最短剩余保质期</th>
-                  <th>预警状态</th>
-                  <th>系统建议</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleProducts.map((p) => {
-                  const low = p.stock_qty < p.safety_stock;
-                  const expiring = p.min_shelf_life_days <= 30;
-                  const lowWater = !low && p.forecast_qty > 0 && p.coverage_days < 7;
-                  const stockTone = low ? '#b91c1c' : lowWater ? '#c2410c' : undefined;
-                  const statusPill = low ? 'pill pill-risk' : lowWater ? 'pill pill-warn' : 'pill pill-ok';
-                  const statusLabel = low ? '告急' : lowWater ? '低水位（<7天）' : '正常';
+        <>
+          <div className="v3-sop-main-grid">
+            {/* 左侧：异常待办队列 */}
+            <div className="card v3-sop-queue">
+              <div className="v3-panel-head">
+                <div>
+                  <h3>异常待办队列 ({filteredAlerts.length})</h3>
+                  <small>优先处理断货风险、食品 &lt;1/3 临期与高库龄积压</small>
+                </div>
+              </div>
+              <div className="v3-queue-filters">
+                <div className="seg-group">
+                  <button className={`seg-btn ${sevFilter === 'all' ? 'active' : ''}`} onClick={() => setSevFilter('all')}>全部</button>
+                  <button className={`seg-btn ${sevFilter === 'shortage' ? 'active' : ''}`} onClick={() => setSevFilter('shortage')}>缺货</button>
+                  <button className={`seg-btn ${sevFilter === 'expiry' ? 'active' : ''}`} onClick={() => setSevFilter('expiry')}>临期</button>
+                  <button className={`seg-btn ${sevFilter === 'overstock' ? 'active' : ''}`} onClick={() => setSevFilter('overstock')}>积压</button>
+                </div>
+                <input
+                  className="text-input v3-queue-search"
+                  placeholder="搜 SKU / 仓库 / 品类"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+
+              <div className="v3-queue-list">
+                {filteredAlerts.map((a) => {
+                  const active = selectedAlert?.alert_id === a.alert_id;
                   return (
-                    <tr key={p.sku_id}>
-                      <td>
-                        <div style={{ fontWeight: 600 }}>{p.sku_name}</div>
-                        <div className="tnum" style={subStyle}>{p.sku_id} · {factoryName(p.factory_code)} · {p.category}</div>
-                      </td>
-                      <td className="num tnum">
-                        <span style={{ color: stockTone, fontWeight: low ? 800 : lowWater ? 700 : 600 }}>{fmtNum(p.stock_qty, 0)}</span>
-                        <span style={subStyle}> / {fmtNum(p.safety_stock, 0)} {p.unit}</span>
-                        <div className="sop-stock-sub">
-                          <span>{p.in_transit > 0 ? `在途 ${fmtNum(p.in_transit, 0)} ${p.unit}` : '无在途'}</span>
-                          <span className={p.forecast_qty > 0 && p.coverage_days < 7 ? 'is-low' : ''}>
-                            覆盖 {fmtNum(p.coverage_days, 1)} 天
-                          </span>
-                        </div>
-                      </td>
-                      <td className="num tnum">
-                        <span>{fmtNum(p.forecast_qty, 0)}</span>
-                        <span style={subStyle}> / {fmtNum(p.scheduled_qty, 0)} {p.unit}</span>
-                      </td>
-                      <td className="num tnum">
-                        <span style={{ color: expiring ? '#c2410c' : undefined, fontWeight: expiring ? 800 : 500 }}>
-                          {p.min_shelf_life_days} 天
-                        </span>
-                        {expiring && <span style={{ ...subStyle, color: '#c2410c', marginLeft: 4 }}>临期</span>}
-                      </td>
-                      <td>
-                        <span className={statusPill} title={lowWater ? `覆盖 ${p.coverage_days} 天，低于 7 天安全线` : p.status_text}>
-                          {statusLabel}
-                        </span>
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 5 }}>
-                          <span style={{ fontSize: 11.5, color: '#475569', wordBreak: 'break-word' }}>
-                            {lowWater ? '库存覆盖不足 7 天，建议评估补产' : p.suggestion}
-                          </span>
-                          {p.alert_type === 'shortage' && (
-                            <button
-                              className="btn btn-sm btn-soft"
-                              style={{ whiteSpace: 'nowrap' }}
-                              disabled={replenishing === p.sku_id}
-                              onClick={() => quickReplenish(p)}
-                            >
-                              {replenishing === p.sku_id ? '生成中…' : '一键补排 →'}
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
+                    <button
+                      key={a.alert_id}
+                      type="button"
+                      className={`v3-queue-item ${active ? 'is-selected' : ''}`}
+                      onClick={() => setSelectedAlertId(a.alert_id)}
+                    >
+                      <div className="v3-queue-item-top">
+                        <strong>{a.sku_name}</strong>
+                        <span className={SEVERITY_PILL[a.severity]}>{SEVERITY_LABEL[a.severity]}</span>
+                      </div>
+                      <div className="v3-queue-meta tnum">
+                        <span>{a.sku_id} · {a.demand_class}</span>
+                        <span>{a.warehouse_name}</span>
+                      </div>
+                      <div className="v3-queue-title">{a.title}</div>
+                      <div className="v3-queue-sub">{a.subtitle}</div>
+                    </button>
                   );
                 })}
-              </tbody>
-            </table>
+                {!filteredAlerts.length && (
+                  <div className="v3-empty-inline">当前筛选条件下无待处理库存异常</div>
+                )}
+              </div>
+            </div>
+
+            {/* 右侧：分仓水位对比 + 调拨/补产实时算账工作区 */}
+            <div className="card v3-sop-decision">
+              {selectedAlert && liveCalc ? (
+                <>
+                  <div className="v3-decision-head">
+                    <div>
+                      <div className="v3-decision-title">
+                        <h3>{selectedAlert.sku_name}</h3>
+                        <span className={SEVERITY_PILL[selectedAlert.severity]}>{SEVERITY_LABEL[selectedAlert.severity]}</span>
+                        <span className="v3-wh-tag">{selectedAlert.warehouse_name}</span>
+                      </div>
+                      <div className="v3-decision-sub">{selectedAlert.title} · {selectedAlert.subtitle}</div>
+                    </div>
+                    <div className="v3-decision-impact tnum">
+                      <span>涉险毛利/资金</span>
+                      <strong>¥{fmtNum(selectedAlert.impact_margin_wan, 1)} 万</strong>
+                    </div>
+                  </div>
+
+                  {/* 未来 8 周安全库存走势图 */}
+                  <div className="v3-chart-box">
+                    <div className="v3-chart-head">
+                      <strong>未来 8 周库存安全水位推演（随下方滑块实时重算）</strong>
+                      <div className="v3-mini-legend">
+                        <span><i style={{ background: '#ef4444' }} />不干预走势</span>
+                        <span><i style={{ background: '#10b981' }} />采纳方案后</span>
+                        <span><i style={{ background: '#64748b' }} />安全库存红线</span>
+                      </div>
+                    </div>
+                    <div style={{ width: '100%', height: 175 }}>
+                      <ResponsiveContainer>
+                        <ComposedChart data={liveProjection} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                          <XAxis dataKey="week" tick={{ fontSize: 11, fill: '#64748b' }} />
+                          <YAxis tick={{ fontSize: 11, fill: '#64748b' }} width={46} />
+                          <Tooltip content={<ProjectionTooltip />} />
+                          <ReferenceLine
+                            y={liveProjection[0]?.safety_line ?? 0}
+                            stroke="#64748b"
+                            strokeDasharray="4 4"
+                            label={{ value: '安全线', position: 'insideTopRight', fontSize: 10, fill: '#475569' }}
+                          />
+                          <Area
+                            type="monotone"
+                            dataKey="with_plan"
+                            name="采纳方案后"
+                            stroke="#10b981"
+                            strokeWidth={2.2}
+                            fill="#d1fae5"
+                            fillOpacity={0.45}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="no_action"
+                            name="不干预走势"
+                            stroke="#ef4444"
+                            strokeWidth={2}
+                            strokeDasharray="5 4"
+                            dot={{ r: 3 }}
+                          />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+
+                  {/* 各分仓水位横向对比 */}
+                  <div className="v3-wh-compare">
+                    <div className="v3-subsec-title">
+                      {isSingleWarehouse ? '单仓安全水位体检' : '全网分仓水位与可调拨余量对比'}
+                    </div>
+                    <div className="v3-wh-compare-grid">
+                      {selectedAlert.warehouse_levels.map((wl) => {
+                        const ratio = Math.min(100, Math.round((wl.on_hand / Math.max(1, wl.safety_stock * 2)) * 100));
+                        const isTarget = wl.warehouse_code === selectedAlert.warehouse_code;
+                        return (
+                          <div key={wl.warehouse_code} className={`v3-wh-card ${isTarget ? 'is-target' : ''}`}>
+                            <div className="v3-wh-card-top">
+                              <strong>{wl.warehouse_name}</strong>
+                              <span className={`pill ${wl.on_hand < wl.safety_stock ? 'pill-risk' : wl.dos_days > 42 ? 'pill-info' : 'pill-ok'}`}>
+                                {wl.dos_days} 天
+                              </span>
+                            </div>
+                            <div className="v3-wh-card-nums tnum">
+                              <span>现货 {fmtNum(wl.on_hand, 0)}</span>
+                              <span>安全线 {fmtNum(wl.safety_stock, 0)}</span>
+                              <span>在途 {fmtNum(wl.in_transit, 0)}</span>
+                            </div>
+                            <div className="v3-wh-sat-track">
+                              <div
+                                className="v3-wh-sat-fill"
+                                style={{
+                                  width: `${ratio}%`,
+                                  background: wl.on_hand < wl.safety_stock ? '#ef4444' : wl.dos_days > 42 ? '#3b82f6' : '#10b981',
+                                }}
+                              />
+                            </div>
+                            {!isSingleWarehouse && (
+                              <div className="v3-wh-card-foot tnum">
+                                可调出余量：{fmtNum(wl.max_transferable, 0)} {selectedAlert.unit} · 效期 {wl.min_shelf_life_days}天
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 实时算账滑块区（多仓调拨 vs 单仓降级） */}
+                  <div className="v3-calc-panel">
+                    {selectedAlert.severity === 'shortage' ? (
+                      <>
+                        {!isSingleWarehouse && selectedAlert.transfer_plan.max_transfer_qty > 0 && (
+                          <div className="v3-slider-row">
+                            <div className="v3-slider-head">
+                              <span>
+                                <strong>跨仓紧急调拨</strong>（{selectedAlert.transfer_plan.from_warehouse_name} → {selectedAlert.warehouse_name}）
+                              </span>
+                              <strong className="tnum">
+                                {fmtNum(transferQty, 0)} {selectedAlert.unit} / 上限 {fmtNum(selectedAlert.transfer_plan.max_transfer_qty, 0)}
+                              </strong>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={Math.max(100, selectedAlert.transfer_plan.max_transfer_qty)}
+                              step={50}
+                              value={transferQty}
+                              onChange={(e) => setTransferQty(Number(e.target.value))}
+                            />
+                          </div>
+                        )}
+                        <div className="v3-slider-row">
+                          <div className="v3-slider-head">
+                            <span>
+                              <strong>{isSingleWarehouse ? '单仓紧急补产追单' : '工厂紧急补产追单'}</strong>（推至智能排产弹性区）
+                            </span>
+                            <strong className="tnum">
+                              {fmtNum(produceQty, 0)} {selectedAlert.unit}
+                            </strong>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={Math.max(500, Math.round(selectedAlert.gap_qty * 1.5))}
+                            step={50}
+                            value={produceQty}
+                            onChange={(e) => setProduceQty(Number(e.target.value))}
+                          />
+                        </div>
+
+                        <div className={`v3-calc-metrics ${isSingleWarehouse ? 'is-single' : ''}`}>
+                          {!isSingleWarehouse && (
+                            <>
+                              <div className="v3-calc-box">
+                                <span>需调派重卡</span>
+                                <strong className="tnum">{liveCalc.trucks} 辆</strong>
+                                <small>17.5m半挂 ({fmtNum(selectedAlert.transfer_plan.cases_per_truck, 0)}箱/车)</small>
+                              </div>
+                              <div className="v3-calc-box">
+                                <span>干线运费预估</span>
+                                <strong className="tnum">¥{fmtNum(liveCalc.freightWan, 2)} 万</strong>
+                                <small>¥{fmtNum(selectedAlert.transfer_plan.freight_per_truck_yuan / 10000, 2)}万/车</small>
+                              </div>
+                              <div className="v3-calc-box">
+                                <span>调出仓剩余安全天数</span>
+                                <strong className={`tnum ${liveCalc.donorSafe ? 'is-ok' : 'is-risk'}`}>
+                                  {liveCalc.donorRemDays} 天
+                                </strong>
+                                <small>{liveCalc.donorSafe ? '高于14天安全垫' : '低于14天预警线'}</small>
+                              </div>
+                            </>
+                          )}
+                          <div className="v3-calc-box">
+                            <span>预计挽回毛利</span>
+                            <strong className="tnum is-ok">¥{fmtNum(liveCalc.savedMarginWan, 2)} 万</strong>
+                            <small>覆盖 {fmtNum(liveCalc.coveredQty, 0)} {selectedAlert.unit} 缺口</small>
+                          </div>
+                          <div className="v3-calc-box is-net">
+                            <span>综合净收益</span>
+                            <strong className={`tnum ${liveCalc.netGainWan >= 0 ? 'is-ok' : 'is-risk'}`}>
+                              {liveCalc.netGainWan >= 0 ? '+' : ''}¥{fmtNum(liveCalc.netGainWan, 2)} 万
+                            </strong>
+                            <small>{liveCalc.gapCleared ? '缺口已完全消除' : '仍存少量缺口'}</small>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="v3-slider-row">
+                          <div className="v3-slider-head">
+                            <span>
+                              <strong>{selectedAlert.severity === 'expiry' ? '食品临期特惠促销力度' : '积压商品渠道清仓折扣'}</strong>
+                            </span>
+                            <strong className="tnum">折让 {promoDiscountPct}%（预计加速消化 {fmtNum(liveCalc.coveredQty, 0)} {selectedAlert.unit}）</strong>
+                          </div>
+                          <input
+                            type="range"
+                            min={5}
+                            max={30}
+                            step={1}
+                            value={promoDiscountPct}
+                            onChange={(e) => setPromoDiscountPct(Number(e.target.value))}
+                          />
+                        </div>
+                        <div className="v3-calc-metrics is-single">
+                          <div className="v3-calc-box">
+                            <span>预计回笼现金</span>
+                            <strong className="tnum is-ok">¥{fmtNum(liveCalc.savedMarginWan, 2)} 万</strong>
+                            <small>按折后出厂价核算</small>
+                          </div>
+                          <div className="v3-calc-box">
+                            <span>促销折让成本</span>
+                            <strong className="tnum">¥{fmtNum(liveCalc.overtimeExtraWan, 2)} 万</strong>
+                            <small>折让率 {promoDiscountPct}%</small>
+                          </div>
+                          <div className="v3-calc-box is-net">
+                            <span>避免报废/持有净收益</span>
+                            <strong className={`tnum ${liveCalc.netGainWan >= 0 ? 'is-ok' : 'is-risk'}`}>
+                              {liveCalc.netGainWan >= 0 ? '+' : ''}¥{fmtNum(liveCalc.netGainWan, 2)} 万
+                            </strong>
+                            <small>食品效期 {selectedAlert.min_shelf_life_days}/{selectedAlert.total_shelf_life_days} 天</small>
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    <div className="v3-calc-actions">
+                      <button
+                        className="btn btn-primary"
+                        disabled={submittingSim}
+                        onClick={() => { void handleJoinGlobalSim(); }}
+                      >
+                        {submittingSim ? '正在写入推演态…' : '一键加入全站平行推演态'}
+                      </button>
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => navigate('/aps')}
+                      >
+                        前往智能排产核验产能
+                      </button>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="v3-empty-inline">请从左侧选择一条库存异常查看分仓水位与算账方案</div>
+              )}
+            </div>
           </div>
-          {!visibleProducts.length && <div className="empty-state">当前筛选下没有成品库存记录</div>}
-        </div>
+
+          {/* 底部全量成品库存健康明细 */}
+          <div className="card v3-sop-table-card">
+            <div className="v3-panel-head">
+              <div>
+                <h3>全网成品库存明细（{health?.products.length ?? 0} SKU）</h3>
+                <small>实时聚合多仓现货、在途、安全库存、周转天数（DOS）与食品保质期红线</small>
+              </div>
+            </div>
+            <div className="tbl-wrap">
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>商品名称 / SKU</th>
+                    <th>品类 / 分类</th>
+                    <th className="num">现有库存 / 安全线</th>
+                    <th className="num">在途库存</th>
+                    <th className="num">周转天数 (DOS)</th>
+                    <th className="num">最短剩余保质期</th>
+                    <th className="num">库存资金</th>
+                    <th>健康状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(health?.products ?? []).map((p) => (
+                    <tr key={p.sku_id}>
+                      <td>
+                        <strong>{p.sku_name}</strong>
+                        <div className="v3-cell-sub tnum">{p.sku_id}</div>
+                      </td>
+                      <td>{p.category} · <span className="v3-tag-mini">{p.demand_class}</span></td>
+                      <td className="num tnum">
+                        <strong className={p.on_hand < p.safety_stock ? 'is-risk-txt' : ''}>{fmtNum(p.on_hand, 0)}</strong>
+                        <span className="v3-cell-sub"> / {fmtNum(p.safety_stock, 0)} {p.unit}</span>
+                      </td>
+                      <td className="num tnum">{fmtNum(p.in_transit, 0)} {p.unit}</td>
+                      <td className="num tnum">{fmtNum(p.dos_days, 1)} 天</td>
+                      <td className="num tnum">
+                        <span className={p.near_expiry ? 'is-warn-txt' : ''}>
+                          {p.min_shelf_life_days} / {p.total_shelf_life_days} 天
+                        </span>
+                      </td>
+                      <td className="num tnum">¥{fmtNum(p.stock_value_wan, 1)} 万</td>
+                      <td>
+                        <span className={
+                          p.status === '缺货断档' ? 'pill pill-risk'
+                            : p.status === '临期预警' ? 'pill pill-warn'
+                              : p.status === '积压超储' ? 'pill pill-info' : 'pill pill-ok'
+                        }>
+                          {p.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
       ) : (
-        <div className="card">
-          <div className="card-head">
-            <h3 className="card-title">原料库存（{visibleMaterials.length}）</h3>
-            <span className="sop-scope-note">现货可售不含在途；齐套缺口按本周排产工单净算 · 保质期 ≤30 天标橙</span>
+        /* 视角 2：原材料与包材齐套保供 */
+        <div className="card v3-sop-mat-card">
+          <div className="v3-panel-head">
+            <div>
+              <h3>原材料与包材 BOM 齐套明细（未来 14 天排产需求）</h3>
+              <small>支持在途 PO ETA 跟踪，以及已审批替代料一键启用/撤销（实时重算齐套率与释放工单数）</small>
+            </div>
+            <div className="v3-mat-toolbar">
+              <label className="sop-risk-check">
+                <input type="checkbox" checked={matOnlyRisk} onChange={(e) => setMatOnlyRisk(e.target.checked)} />
+                仅看缺料 / 预警物料
+              </label>
+              <input
+                className="text-input v3-queue-search"
+                placeholder="搜原料名称 / 编码 / 供应商"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
           </div>
-          <div className="tbl-wrap" style={{ maxHeight: 650, overflowY: 'auto' }}>
-            <table className="tbl inventory-tbl" style={{ width: '100%', tableLayout: 'fixed' }}>
-              <colgroup>
-                <col style={{ width: '22%' }} /><col style={{ width: '14%' }} /><col style={{ width: '17%' }} />
-                <col style={{ width: '9%' }} /><col style={{ width: '10%' }} /><col style={{ width: '28%' }} />
-              </colgroup>
+
+          <div className="tbl-wrap">
+            <table className="tbl">
               <thead>
                 <tr>
-                  <th>原料</th>
-                  <th className="num">现有库存 / 安全库存</th>
-                  <th className="num">当前排产需求</th>
-                  <th className="num">最短剩余保质期</th>
-                  <th>预警状态</th>
-                  <th>系统建议</th>
+                  <th>物料名称 / 编码</th>
+                  <th>供应商</th>
+                  <th className="num">现货 / 安全库存</th>
+                  <th className="num">14天排产需求</th>
+                  <th className="num">有效缺口</th>
+                  <th>在途 PO 与 ETA</th>
+                  <th>齐套状态</th>
+                  <th>受影响工单</th>
+                  <th>已审批替代料操作</th>
                 </tr>
               </thead>
               <tbody>
-                {visibleMaterials.map((m) => {
-                  const low = m.on_hand < m.safety_stock;
-                  const shelf = m.min_shelf_life_days ?? 90;
-                  const expiring = shelf <= 30;
-                  const mos = m.affected_mo || [];
+                {filteredMaterials.map((m) => {
+                  const alt = m.alternate;
                   return (
                     <tr key={m.material_id}>
                       <td>
-                        <div style={{ fontWeight: 600 }}>{m.material_name}</div>
-                        <div className="tnum" style={subStyle}>{m.material_id} · {m.supplier} · {m.material_type}</div>
+                        <strong>{m.material_name}</strong>
+                        <div className="v3-cell-sub tnum">{m.material_id} · {m.material_type}</div>
                       </td>
+                      <td>{m.supplier}</td>
                       <td className="num tnum">
-                        <span style={{ color: low ? '#b91c1c' : undefined, fontWeight: low ? 800 : 600 }}>{fmtNum(m.on_hand, 1)}</span>
-                        <span style={subStyle}> / {fmtNum(m.safety_stock, 1)} {m.unit}</span>
-                        <div className="sop-stock-sub">
-                          {m.in_transit > 0 ? (
-                            <span>在途 {fmtNum(m.in_transit, 1)} {m.unit} · ETA {m.eta_date ? m.eta_date.slice(5) : '待确认'}</span>
-                          ) : (
-                            <span>无在途 · 交期 {fmtNum(m.lead_time_days, 0)} 天</span>
-                          )}
-                        </div>
+                        <strong className={m.on_hand < m.safety_stock ? 'is-risk-txt' : ''}>{fmtNum(m.on_hand, 0)}</strong>
+                        <span className="v3-cell-sub"> / {fmtNum(m.safety_stock, 0)} {m.unit}</span>
                       </td>
+                      <td className="num tnum">{fmtNum(m.plan_week_demand, 0)} {m.unit}</td>
                       <td className="num tnum">
-                        <span style={{ fontWeight: 600 }}>{fmtNum(m.plan_week_demand, 1)} {m.unit}</span>
-                        {mos.length ? (
-                          <div className="sop-mo-list" title={mos.join(' / ')}>
-                            <span>影响 {mos.length} 单：</span>
-                            {mos.slice(0, 2).map((mo) => (
-                              <button
-                                key={mo}
-                                type="button"
-                                className="sop-mo-link"
-                                onClick={() => navigate(`/aps?focusMo=${encodeURIComponent(mo)}&onlyAbnormal=1`)}
-                              >
-                                {mo}
-                              </button>
-                            ))}
-                            {mos.length > 2 && <span>+{mos.length - 2}</span>}
-                          </div>
+                        {m.effective_gap > 0 ? (
+                          <strong className="is-risk-txt">-{fmtNum(m.effective_gap, 0)} {m.unit}</strong>
                         ) : (
-                          <div className="sop-stock-sub">无缺料工单</div>
+                          <span className="is-ok-txt">0</span>
                         )}
                       </td>
-                      <td className="num tnum">
-                        <span style={{ color: expiring ? '#c2410c' : undefined, fontWeight: expiring ? 800 : 500 }}>{shelf} 天</span>
-                        {expiring && <span style={{ ...subStyle, color: '#c2410c', marginLeft: 4 }}>临期</span>}
+                      <td className="tnum">
+                        {m.in_transit > 0 ? (
+                          <div>
+                            <strong>{fmtNum(m.in_transit, 0)} {m.unit}</strong>
+                            <div className="v3-cell-sub">ETA {m.eta_date || '待确认'}</div>
+                          </div>
+                        ) : (
+                          <span className="v3-cell-sub">无在途 PO</span>
+                        )}
                       </td>
                       <td>
-                        <span className={`pill ${m.status === '缺料' ? 'pill-risk' : m.status === '充足' && !low && !expiring ? 'pill-ok' : 'pill-warn'}`}>
-                          {m.status === '缺料' ? '缺料' : m.status === '触及安全库存' ? '触及安全库存' : low ? '低水位' : expiring ? '临期' : '正常'}
+                        <span className={
+                          m.status === '缺料' ? 'pill pill-risk'
+                            : m.status === '替代料已齐套' ? 'pill pill-ok'
+                              : m.status === '低于安全库存' ? 'pill pill-warn' : 'pill pill-ok'
+                        }>
+                          {m.status} ({m.kitting_pct}%)
                         </span>
                       </td>
-                      <td style={{ fontSize: 11.5, color: '#475569' }}>{materialSuggestion(m)}</td>
+                      <td className="tnum">
+                        {m.affected_mo.length ? m.affected_mo.slice(0, 3).join('、') : '—'}
+                      </td>
+                      <td>
+                        {alt ? (
+                          <div className="v3-alt-cell">
+                            <div className="v3-alt-info">
+                              <strong>{alt.alt_material_name}</strong>
+                              <small>
+                                可用 {fmtNum(alt.available_qty, 0)}{alt.unit} · 成本 {alt.cost_delta_pct >= 0 ? '+' : ''}{alt.cost_delta_pct}% · {alt.approved_by}
+                              </small>
+                            </div>
+                            <button
+                              className={`btn btn-sm ${alt.is_enabled ? 'btn-warn-outline' : 'btn-primary'}`}
+                              disabled={togglingMid === m.material_id}
+                              onClick={() => { void handleToggleAlternate(m); }}
+                            >
+                              {togglingMid === m.material_id
+                                ? '重算中…'
+                                : alt.is_enabled ? '撤销替代料' : '一键启用替代料'}
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="v3-cell-sub">无需替代</span>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
-          {!visibleMaterials.length && <div className="empty-state">当前筛选下没有原料库存记录</div>}
         </div>
       )}
     </div>

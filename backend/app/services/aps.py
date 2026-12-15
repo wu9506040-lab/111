@@ -1941,10 +1941,16 @@ def get_aps_overview(
             lines_by_code=lines,
         )
 
+    v3_meta = _build_aps_v3_meta(conn, active_plan, week_start, eff_horizon)
+
     return {
         "plan_week": f"{week_start.isoformat()} ~ {(week_start + timedelta(days=eff_horizon - 1)).isoformat()}",
         "start_date": week_start.isoformat(),
         "horizon_days": eff_horizon,
+        "freeze_days": v3_meta["freeze_days"],
+        "shadow_mode": v3_meta["shadow_mode"],
+        "ai_recommendations": v3_meta["ai_recommendations"],
+        "bom_eta_map": v3_meta["bom_eta_map"],
         "is_persisted_active": is_persisted_active,
         "active_source_draft_id": active_source_draft_id,
         "day_labels": [
@@ -2634,4 +2640,306 @@ def batch_move_work_orders(
         "from_line_code": dominant_from,
         "to_line_code": str(line_row["line_code"]) if line_row else "",
         "to_line_name": str(line_row["line_name"]) if line_row else "",
+    }
+
+
+# ============================================================================
+# V3.0 智能排产工作台（14天双区甘特、前3天硬冻结、Shadow Mode 下发与 AI 推荐）
+# ============================================================================
+
+
+def ensure_aps_v3_seeded(conn: sqlite3.Connection) -> None:
+    """幂等补齐 V3.0 14 天双区甘特图演示种子：前 3 天冻结工单、第二周滚动工单与计划检修窗口。"""
+    week_start = _resolve_plan_week_start(conn)
+    freeze_cutoff = (week_start + timedelta(days=3)).isoformat()
+    w2_start = (week_start + timedelta(days=7)).isoformat()
+    w2_end = (week_start + timedelta(days=13)).isoformat()
+
+    # 1. 确保前 3 天硬冻结区存在已锁定工单（每条产线最早 1 笔已齐套工单）
+    frozen_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM work_orders WHERE is_frozen = 1").fetchone()["c"])
+    if frozen_cnt == 0:
+        rows = conn.execute(
+            """
+            SELECT mo_id, line_code, due_date
+            FROM work_orders
+            WHERE kitting_status = '齐套' AND due_date <= ?
+            ORDER BY line_code, due_date, mo_id
+            """,
+            (freeze_cutoff,),
+        ).fetchall()
+        seen_lines: set[str] = set()
+        for r in rows:
+            lc = str(r["line_code"])
+            if lc in seen_lines:
+                continue
+            seen_lines.add(lc)
+            conn.execute("UPDATE work_orders SET is_frozen = 1 WHERE mo_id = ?", (str(r["mo_id"]),))
+
+    # 2. 确保第 2 周（D8-D14）有丰富的食品饮料滚动工单，避免 14 天甘特图后半段空洞
+    w2_cnt = int(
+        conn.execute(
+            "SELECT COUNT(*) AS c FROM work_orders WHERE due_date >= ? AND due_date <= ?",
+            (w2_start, w2_end),
+        ).fetchone()["c"]
+    )
+    if w2_cnt < 4:
+        w2_seeds = [
+            ("MO-2612-W201", "SKU-1004", "果汁软糖 200g", "L1", "L1 糖果线", "DG", 1480.0, 15.0, 0.5, 98.8, (week_start + timedelta(days=9)).isoformat(), "高", 0, "齐套", "", "第二周弹性滚动补库"),
+            ("MO-2612-W202", "SKU-1001", "沙琪玛 480g", "L2", "L2 糕点线", "DG", 2250.0, 19.7, 0.75, 114.0, (week_start + timedelta(days=10)).isoformat(), "急", 0, "齐套", "", "双旦礼盒大促第二批备货"),
+            ("MO-2612-W203", "SKU-1007", "乳酸菌饮品 330ml", "L3", "L3 饮料线", "DG", 1560.0, 19.8, 1.5, 78.96, (week_start + timedelta(days=11)).isoformat(), "高", 0, "齐套", "", "跨口味生产含无菌 CIP 深度清洗"),
+            ("MO-2612-W204", "SKU-1002", "酥心糖礼盒 500g", "L4", "L4 礼盒线", "DG", 1280.0, 19.8, 1.0, 64.6, (week_start + timedelta(days=12)).isoformat(), "急", 0, "齐套", "", "春节礼盒第二批预备货"),
+            ("MO-2612-W205", "SKU-1005", "花生酥 250g", "L5", "L5 零食线", "FS", 980.0, 16.4, 0.5, 59.85, (week_start + timedelta(days=11)).isoformat(), "中", 0, "齐套", "", "华东分仓补货工单"),
+            ("MO-2612-W206", "SKU-1008", "坚果藕粉 500g", "L6", "L6 冲调线", "FS", 310.0, 18.0, 0.5, 12.48, (week_start + timedelta(days=13)).isoformat(), "中", 0, "齐套", "", "冬季冲调常备补库"),
+        ]
+        for s in w2_seeds:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO work_orders
+                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
+                 setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                s,
+            )
+
+    # 3. 确保 14 天窗口内至少有 1 个设备检修窗口（供甘特图展示设备保养停机块）
+    pm_date = (week_start + timedelta(days=6)).isoformat()
+    dt_cnt = int(
+        conn.execute(
+            "SELECT COUNT(*) AS c FROM downtime_events WHERE start_date >= ? AND start_date <= ?",
+            (week_start.isoformat(), w2_end),
+        ).fetchone()["c"]
+    )
+    if dt_cnt == 0:
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(downtime_events)").fetchall()}
+        if {"event_id", "line_code", "line_name", "factory_code", "down_type", "start_date", "end_date", "impact_h", "reason"}.issubset(cols):
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO downtime_events
+                (event_id, line_code, line_name, factory_code, down_type, start_date, end_date, impact_h, reason)
+                VALUES ('DT-PM-V301', 'L2', 'L2 糕点线', 'DG', '计划保养', ?, ?, 4.0, '烘焙炉温校准与 CIP 预防性保养')
+                """,
+                (pm_date, pm_date),
+            )
+
+
+def _build_aps_v3_meta(
+    conn: sqlite3.Connection,
+    active_plan: dict[str, Any],
+    week_start: date,
+    horizon_days: int,
+) -> dict[str, Any]:
+    """聚合 V3.0 智能排产元数据：冻结天数、Shadow Mode、BOM 齐套 ETA 与 AI 排程建议。"""
+    from backend.app.db.adapter import safe_execute_optional
+
+    freeze_days = 3
+    pol = safe_execute_optional(
+        conn,
+        "SELECT value_num FROM gov_policies WHERE policy_key = 'aps_freeze_days'",
+    )
+    if pol is not None:
+        row = pol.fetchone()
+        if row and row["value_num"] is not None:
+            freeze_days = max(1, min(7, int(float(row["value_num"]))))
+
+    shadow_mode = False
+    flg = safe_execute_optional(
+        conn,
+        "SELECT is_enabled FROM gov_flags WHERE flag_key = 'shadow_mode'",
+    )
+    if flg is not None:
+        row = flg.fetchone()
+        if row is not None:
+            shadow_mode = bool(int(row["is_enabled"] or 0))
+
+    # 读取物料在途 ETA，供工单右侧抽屉展示 BOM 齐套与到货时间
+    mat_eta_rows = conn.execute(
+        "SELECT material_id, material_name, on_hand, in_transit, eta_date, unit FROM material_inventory"
+    ).fetchall()
+    mat_by_name = {str(r["material_name"]): dict(r) for r in mat_eta_rows}
+
+    items = active_plan.get("items") or []
+    bom_eta_map: dict[str, list[dict[str, Any]]] = {}
+    for it in items:
+        mo_id = str(it.get("mo_id") or "")
+        detail = str(it.get("shortage_detail") or "")
+        entries: list[dict[str, Any]] = []
+        if detail and detail != "—":
+            for mname, minfo in mat_by_name.items():
+                if mname in detail:
+                    entries.append(
+                        {
+                            "material_id": str(minfo["material_id"]),
+                            "material_name": mname,
+                            "in_transit": float(minfo["in_transit"] or 0.0),
+                            "eta_date": str(minfo["eta_date"] or "待供应商确认"),
+                            "unit": str(minfo["unit"] or "kg"),
+                            "status": "缺料待到货",
+                        }
+                    )
+        if not entries:
+            entries.append(
+                {
+                    "material_id": "BOM-OK",
+                    "material_name": "主原料及食品级包材",
+                    "in_transit": 0.0,
+                    "eta_date": "已齐套入库",
+                    "unit": "套",
+                    "status": "齐套",
+                }
+            )
+        bom_eta_map[mo_id] = entries
+
+    # 动态生成 3 条贴合食品饮料车间的 AI 排程调度建议
+    lines_summary = active_plan.get("line_summary") or []
+    bottleneck = max(lines_summary, key=lambda x: float(x.get("load_pct") or 0.0)) if lines_summary else None
+    bn_name = str(bottleneck.get("line_name")) if bottleneck else "L2 糕点线"
+    bn_load = float(bottleneck.get("load_pct") or 0.0) if bottleneck else 88.0
+
+    late_jobs = [it for it in items if it.get("status") == "已排产" and it.get("on_time") is False]
+    shortage_jobs = [it for it in items if it.get("status") == "缺料待排" or it.get("kitting_status") == "缺料"]
+    setup_h = round(float(active_plan.get("setup_hours") or 0.0), 1)
+    cip_h = round(float(active_plan.get("cip_hours") or 0.0), 1)
+
+    recs: list[dict[str, Any]] = [
+        {
+            "id": "REC-BOTTLENECK",
+            "tag": "瓶颈扩能",
+            "level": "risk" if bn_load >= 85 else "warn",
+            "title": f"{bn_name}（负荷 {bn_load:.1f}%）周末加开 1 班，消减交期风险",
+            "impact": f"预计释放 8h 瓶颈工时，将 14 天 OTD 提升至 98.5%+，覆盖 {len(late_jobs) or 1} 笔紧张工单",
+            "scenario_prompt": f"{bn_name} 本周六加开 1 班（8小时），优先保障双旦礼盒与紧缺 SKU 交付，保持前 {freeze_days} 天冻结区不变",
+        },
+        {
+            "id": "REC-CIP-OPT",
+            "tag": "换线 / CIP 降损",
+            "level": "info",
+            "title": f"合并弹性区同品类与同口味批次，压缩换线/CIP 清洗耗时（当前 {setup_h + cip_h:.1f}h）",
+            "impact": f"按「浅色/无过敏原 → 深色/含坚果乳制品」顺序连排，预计节省 {max(1.5, round((setup_h + cip_h) * 0.25, 1))}h 停机清洗",
+            "scenario_prompt": f"在 D4-D14 弹性排程区合并同品类与同口味工单，减少跨品类 CIP 深度清洗次数并重新评估交付率",
+        },
+        {
+            "id": "REC-ALT-MAT",
+            "tag": "替代料解锁",
+            "level": "warn" if shortage_jobs else "ok",
+            "title": (
+                f"为 {shortage_jobs[0]['mo_id']}（{shortage_jobs[0]['sku_name']}）启用已审批替代料，解除缺料拦截"
+                if shortage_jobs
+                else "当前 14 天排产无缺料阻塞，建议提前锁料保障第二周大促"
+            ),
+            "impact": (
+                f"可立即释放 {len(shortage_jobs)} 笔缺料待排工单提前 2 天上线开工"
+                if shortage_jobs
+                else "保障 D8-D14 弹性区 100% 齐套开工"
+            ),
+            "scenario_prompt": (
+                f"启用已审批替代料解除 {shortage_jobs[0]['mo_id']} {shortage_jobs[0]['sku_name']} 缺料拦截，并在弹性区排入生产"
+                if shortage_jobs
+                else "提前锁定下周大促核心原料安全库存，评估 14 天排程齐套率"
+            ),
+        },
+    ]
+
+    return {
+        "freeze_days": freeze_days,
+        "shadow_mode": shadow_mode,
+        "ai_recommendations": recs,
+        "bom_eta_map": bom_eta_map,
+    }
+
+
+def recompute_aps_v3(
+    conn: sqlite3.Connection,
+    *,
+    factory: str = "all",
+    horizon_days: int = 14,
+    actor: str = "排程员",
+) -> dict[str, Any]:
+    """重算 14 天最优排程：严格保护前 3 天冻结区，清空缓存后重新求解并写审计日志。"""
+    ensure_aps_v3_seeded(conn)
+    conn.execute("DELETE FROM active_aps_meta")
+    conn.execute("DELETE FROM active_aps_schedule")
+    ov = get_aps_overview(
+        conn,
+        factory=factory,
+        horizon_days=horizon_days,
+        optimize_changeover=True,
+        enforce_freeze=True,
+    )
+    active = ov["active_plan"]
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="重算14天最优排程",
+        target_obj=f"{horizon_days}天滚动排程 ({factory})",
+        before_val="历史排程缓存",
+        after_val=f"OTD {active['otd_pct']}% · 换线 {active['setup_hours']}h · 冻结区保护生效",
+        approval_status="已生效",
+        notes="V3.0 一键重算最优排程",
+    )
+    return ov
+
+
+def sync_aps_to_mes(
+    conn: sqlite3.Connection,
+    *,
+    factory: str = "all",
+    actor: str = "排程员",
+) -> dict[str, Any]:
+    """同步下发 MES：若治理中心开启 Shadow Mode，仅生成影子对比快照并阻断正式下发。"""
+    from backend.app.db.adapter import safe_execute_optional
+
+    shadow_mode = False
+    flg = safe_execute_optional(
+        conn,
+        "SELECT is_enabled FROM gov_flags WHERE flag_key = 'shadow_mode'",
+    )
+    if flg is not None:
+        row = flg.fetchone()
+        if row is not None:
+            shadow_mode = bool(int(row["is_enabled"] or 0))
+
+    frozen_cnt = int(
+        conn.execute(
+            "SELECT COUNT(*) AS c FROM work_orders WHERE is_frozen = 1 AND (? = 'all' OR factory_code = ?)",
+            (factory or "all", factory or "all"),
+        ).fetchone()["c"]
+    )
+    batch_no = f"MES-{date.today().strftime('%Y%m%d')}-{now_iso()[11:16].replace(':', '')}"
+
+    if shadow_mode:
+        append_audit(
+            conn,
+            actor=actor,
+            action_type="MES影子模式拦截",
+            target_obj=batch_no,
+            before_val="Shadow Mode = ON",
+            after_val=f"已留存 {frozen_cnt} 笔冻结工单影子快照，未向车间 MES 正式写入",
+            approval_status="影子留存",
+            notes="当前处于影子试运行模式，保护车间现场不被误下发",
+        )
+        return {
+            "mode": "shadow",
+            "synced": False,
+            "batch_no": batch_no,
+            "frozen_count": frozen_cnt,
+            "message": f"当前处于 Shadow Mode（影子试运行模式）：已留存 {frozen_cnt} 笔前 3 天冻结工单的影子对比快照（{batch_no}），未向车间 MES 正式下发。如需正式下发，请前往右上角 ⚙️ 治理中心关闭影子模式。",
+        }
+
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="同步下发MES",
+        target_obj=batch_no,
+        before_val="APS 冻结期工单",
+        after_val=f"已下发 {frozen_cnt} 笔冻结期齐套工单至车间 MES",
+        approval_status="已生效",
+        notes="正式模式同步下发",
+    )
+    return {
+        "mode": "live",
+        "synced": True,
+        "batch_no": batch_no,
+        "frozen_count": frozen_cnt,
+        "message": f"已将 {frozen_cnt} 笔前 3 天冻结期齐套工单正式同步下发至车间 MES（批次号：{batch_no}）。",
     }

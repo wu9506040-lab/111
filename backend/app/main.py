@@ -24,6 +24,7 @@ from backend.app.config import BRAND_NAME, get_settings
 from backend.app.db.adapter import acquire_distributed_lock, bootstrap_lock, get_dialect
 from backend.app.db.connection import db_session, get_connection, init_db, is_seeded, now_iso
 from backend.app.services import (
+    aps,
     aps_orchestrator,
     autonomy_and_docs,
     cleaning_orchestrator,
@@ -37,6 +38,7 @@ from backend.app.services import (
     importer,
     job_runner,
     profiles,
+    sop,
     tracing,
 )
 
@@ -101,6 +103,8 @@ def ensure_platform_ready() -> None:
                 enterprise_kb_bridge.ensure_external_kb_seeded(conn)
                 governance_center.ensure_governance_center_seeded(conn)
                 consensus.ensure_commercial_seed(conn)
+                sop.ensure_inventory_health_seeded(conn)
+                aps.ensure_aps_v3_seeded(conn)
                 tracing.ensure_demo_traces(conn)
                 recovered = job_runner.recover_stale_jobs(conn)
                 _log_json("INFO", "platform_ready", dialect=dialect, env=get_settings().platform_env, recovered_jobs=recovered)

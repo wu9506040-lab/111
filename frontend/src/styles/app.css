@@ -2965,10 +2965,10 @@ body {
   border-left: 4px solid #f97316;
   border-bottom: 1px solid #fdba74;
   color: #9a3412;
-  padding: 8px 22px 10px;
+  padding: 6px 16px;
   z-index: 9;
 }
-.sim-banner-main { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.sim-banner-main { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; min-height: 40px; }
 .sim-banner-tag {
   display: inline-flex;
   align-items: center;
@@ -2994,31 +2994,31 @@ body {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  flex: 1 1 320px;
-  min-width: 0;
+  flex: 1 1 160px;
+  min-width: 110px;
 }
 .sim-banner-scenario strong {
-  font-size: 12.5px;
+  font-size: 12px;
   color: #7c2d12;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.sim-banner-scenario span { font-size: 10.5px; color: #b45309; }
-.sim-banner-kpis { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sim-banner-scenario span { font-size: 10px; color: #b45309; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sim-banner-kpis { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; flex-shrink: 0; }
 .sim-banner-kpi {
-  background: rgba(255, 255, 255, 0.78);
+  background: rgba(255, 255, 255, 0.84);
   border: 1px solid #fed7aa;
   border-radius: 6px;
-  padding: 3px 8px;
-  font-size: 11.5px;
+  padding: 2px 7px;
+  font-size: 11px;
   color: #9a3412;
   white-space: nowrap;
 }
 .sim-banner-kpi b { color: #7c2d12; }
 .sim-arrow { margin: 0 3px; color: #d97706; }
 .sim-kpi-after { color: #9a3412; }
-.sim-banner-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sim-banner-actions { margin-left: auto; display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; flex-shrink: 0; }
 .btn-cr {
   background: #ea580c;
   border: 1px solid #c2410c;
@@ -4325,7 +4325,32 @@ body {
 .v3-gantt-job.is-normal { background: #0d9488; border-color: #0f766e; }
 .v3-gantt-job.is-late { background: #dc2626; border-color: #b91c1c; }
 .v3-gantt-job.is-shortage { background: #d97706; border-color: #b45309; }
-.v3-gantt-job.is-sim { background: #ea580c; border-color: #c2410c; }
+.v3-gantt-job.is-sim {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 2px dashed #ea580c;
+  box-shadow: 0 1px 4px rgba(234, 88, 12, 0.22);
+}
+.v3-sim-badge {
+  background: #ea580c;
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.3;
+  padding: 0 4px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+.v3-sim-drawer-note {
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #fff7ed;
+  border: 1px dashed #fb923c;
+  color: #9a3412;
+  font-size: 11.5px;
+  font-weight: 600;
+}
 .v3-job-txt {
   white-space: nowrap;
   overflow: hidden;

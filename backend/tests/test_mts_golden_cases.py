@@ -397,3 +397,65 @@ def test_v3_timeline_continuity_category_aggregation_and_sop_tabs(isolated_app) 
         assert abs(d_ev["diff"]["old_otd"] - 85.7) < 0.2
         assert d_ev["diff"]["new_otd"] != d_ev["diff"]["old_otd"] or d_ev["diff"]["net_profit_delta_wan"] != 0
 
+
+def test_v3_sim_aps_draft_items_overrides_and_l3_dedup(isolated_app) -> None:
+    """校验平行推演补齐 aps_draft.items、L3 产线前缀去重、甘特图手调 aps_overrides 回算与退出不污染正式库。"""
+    client, _ = isolated_app
+    hdr = {"X-User": "admin"}
+
+    # 记录正式库基准工单数
+    r_base = client.get("/api/v1/aps/overview?horizon_days=14")
+    assert r_base.status_code == 200
+    base_items = r_base.json()["data"]["active_plan"]["items"]
+    base_count = len(base_items)
+
+    # 1) 急单插单：aps_draft.items 非空且含沙箱新增工单 MO-SIM-URGENT
+    r_ins = client.post("/api/v1/sim/parse-and-run", data={"text": "客户急单 酥心糖礼盒 500箱 下周三要", "factory": "all"}, headers=hdr)
+    assert r_ins.status_code == 200
+    d_ins = r_ins.json()["data"]
+    draft_items = d_ins["aps_draft"]["items"]
+    assert isinstance(draft_items, list) and len(draft_items) == base_count + 1
+    sim_new = [x for x in draft_items if x.get("is_sandbox_new")]
+    assert len(sim_new) == 1 and sim_new[0]["mo_id"] == "MO-SIM-URGENT"
+
+    # 2) L3 产线停机：摘要与流水无重复 'L3 L3'
+    r_fac = client.post("/api/v1/sim/parse-and-run", data={"text": "L3 饮料线明天停机 4 小时", "factory": "all"}, headers=hdr)
+    assert r_fac.status_code == 200
+    d_fac = r_fac.json()["data"]
+    assert "L3 L3" not in d_fac["summary"]
+    assert "L3 L3" not in d_fac["steps"][0]["summary"]
+    assert any(x.get("is_sandbox_modified") for x in d_fac["aps_draft"]["items"])
+
+    # 3) 传入 aps_overrides 调 recompute：真实刷新 OTD、净收益与工单排程
+    r_ov = client.post(
+        "/api/v1/sim/recompute",
+        json={
+            "params": d_ins["parsed_params"],
+            "strategies": d_ins["strategies"],
+            "aps_overrides": [
+                {
+                    "mo_id": "MO-SIM-URGENT",
+                    "line_code": "L5",
+                    "start_date": "2026-12-14",
+                    "due_date": "2026-12-16",
+                }
+            ],
+            "factory": "all",
+            "actor": "张厂长",
+        },
+        headers=hdr,
+    )
+    assert r_ov.status_code == 200
+    d_ov = r_ov.json()["data"]
+    assert d_ov["diff"]["new_otd"] != d_ins["diff"]["new_otd"]
+    assert d_ov["diff"]["net_profit_delta_wan"] != d_ins["diff"]["net_profit_delta_wan"]
+    ov_job = next(x for x in d_ov["aps_draft"]["items"] if x["mo_id"] == "MO-SIM-URGENT")
+    assert ov_job["line_code"] == "L5"
+    assert ov_job["is_sandbox_modified"] is True
+
+    # 4) 不调用 publish（模拟退出推演）→ 正式库工单数毫发无损
+    r_after = client.get("/api/v1/aps/overview?horizon_days=14")
+    assert r_after.status_code == 200
+    assert len(r_after.json()["data"]["active_plan"]["items"]) == base_count
+
+

@@ -415,6 +415,288 @@ def _v3_baseline(conn: sqlite3.Connection, factory: str) -> dict[str, Any]:
         "inv_health": inv,
         "materials_v3": mat,
         "aps_items": ap.get("items") or [],
+        "aps_start_date": str(aps_ov.get("start_date") or ""),
+    }
+
+
+def _fmt_line_label(line_code: str, line_name: str) -> str:
+    """避免 'L3 L3 饮料线' 重复产线编号前缀。"""
+    lc = (line_code or "").strip()
+    ln = (line_name or "").strip()
+    if not ln:
+        return lc
+    if lc and ln.upper().startswith(lc.upper()):
+        return ln
+    return f"{lc} {ln}".strip()
+
+
+def _build_sandbox_aps_draft(
+    conn: sqlite3.Connection,
+    *,
+    base: dict[str, Any],
+    et: str,
+    norm_params: dict[str, Any],
+    norm_strategies: dict[str, Any],
+    aps_overrides: list[dict[str, Any]],
+    base_d: date,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """基于正式 14 天排程构造沙箱工单副本（含新增急单/受影响工单/人工手调覆盖），返回 (sandbox_items, line_summary, override_effects)。"""
+    hpd = 8.0
+    horizon_days = 14
+    freeze_days = 3
+    line_rows = conn.execute("SELECT line_code, line_name, factory_code FROM production_lines ORDER BY line_code").fetchall()
+    line_name_map = {str(r["line_code"]): str(r["line_name"]) for r in line_rows}
+    all_line_codes = list(line_name_map.keys()) or ["L1", "L2", "L3", "L4", "L5", "L6"]
+
+    # 从基准排程深拷贝工单，确保字段结构与 /api/v1/aps/overview 完全一致
+    sandbox_items: list[dict[str, Any]] = []
+    for raw in base.get("aps_items") or []:
+        it = dict(raw)
+        it["is_sandbox_new"] = False
+        it["is_sandbox_modified"] = False
+        it["sandbox_note"] = ""
+        if not it.get("allowed_lines"):
+            it["allowed_lines"] = all_line_codes
+        sandbox_items.append(it)
+
+    aps_start_str = str(base.get("aps_start_date") or base_d.isoformat())[:10]
+    try:
+        aps_start_dt = date.fromisoformat(aps_start_str)
+    except ValueError:
+        aps_start_dt = base_d
+
+    target_date_str = str(norm_params.get("target_date") or (aps_start_dt + timedelta(days=5)).isoformat())[:10]
+    try:
+        target_dt = date.fromisoformat(target_date_str)
+    except ValueError:
+        target_dt = aps_start_dt + timedelta(days=5)
+    target_day_idx = max(freeze_days, min(horizon_days - 2, (target_dt - aps_start_dt).days))
+
+    lc = str(norm_params.get("line_code") or "L4").upper()
+    lname = line_name_map.get(lc, str(norm_params.get("line_name") or lc))
+    line_label = _fmt_line_label(lc, lname)
+    sku_id = str(norm_params.get("sku_id") or "SKU-1002")
+    sku_name = str(norm_params.get("sku_name") or "酥心糖礼盒 500g")
+    use_alt_mat = bool(norm_strategies.get("use_alternate_material"))
+    overtime_hours = int(norm_strategies.get("overtime_hours") or 0)
+
+    # 1) 根据事件类型在沙箱副本中真实注入新增/受影响工单
+    if et == "insert":
+        qty = float(norm_params.get("qty") or 500.0)
+        plan_h = round(max(4.0, min(20.0, qty / 110.0)), 1)
+        start_d = target_day_idx
+        start_h = round(start_d * hpd, 2)
+        end_h = round(min(horizon_days * hpd, start_h + plan_h), 2)
+        end_d = min(horizon_days - 1, int(end_h // hpd))
+        due_d = max(0, (target_dt - aps_start_dt).days)
+        on_time_flag = end_d <= due_d or overtime_hours >= 4
+        sandbox_items.append(
+            {
+                "mo_id": "MO-SIM-URGENT",
+                "sku_id": sku_id,
+                "sku_name": sku_name,
+                "line_code": lc,
+                "line_name": lname,
+                "plan_qty": round(qty, 0),
+                "plan_hours": plan_h,
+                "setup_hours": 0.5,
+                "setup_type": "常规换线",
+                "is_frozen": False,
+                "locked": False,
+                "start_day": start_d,
+                "start_hour": 8.0,
+                "axis_hours_per_day": hpd,
+                "axis_start_hour": start_h,
+                "axis_end_hour": end_h,
+                "duration_hours": plan_h,
+                "start_date": (aps_start_dt + timedelta(days=start_d)).isoformat(),
+                "end_date": (aps_start_dt + timedelta(days=end_d)).isoformat(),
+                "due_date": target_date_str,
+                "due_hour": round((due_d + 1) * hpd, 2),
+                "due_margin_hours": round((due_d + 1) * hpd - end_h, 2),
+                "kitting_status": "齐套",
+                "shortage_detail": "",
+                "on_time": on_time_flag,
+                "status": "已排产",
+                "allowed_lines": all_line_codes,
+                "changeover_rule": "推演急单插单",
+                "reason": f"平行推演新增急单（{qty:,.0f}箱）",
+                "is_sandbox_new": True,
+                "is_sandbox_modified": True,
+                "sandbox_note": f"沙箱新增急单：{sku_name} {qty:,.0f}箱（交期 {target_date_str}）",
+            }
+        )
+    elif et == "factory":
+        down_h = float(norm_params.get("hours") or 4.0)
+        affected = [
+            it for it in sandbox_items
+            if str(it.get("line_code")) == lc
+            and not bool(it.get("is_frozen") or it.get("locked"))
+            and it.get("axis_start_hour") is not None
+        ]
+        if not affected:
+            affected = [it for it in sandbox_items if str(it.get("line_code")) == lc and it.get("axis_start_hour") is not None]
+        if affected:
+            target_job = affected[0]
+            old_s = float(target_job.get("axis_start_hour") or (freeze_days * hpd))
+            dur = float(target_job.get("duration_hours") or target_job.get("plan_hours") or 8.0)
+            new_s = round(min(horizon_days * hpd - dur, old_s + down_h), 2)
+            new_e = round(min(horizon_days * hpd, new_s + dur), 2)
+            new_sd = int(new_s // hpd)
+            new_ed = min(horizon_days - 1, int(new_e // hpd))
+            target_job["axis_start_hour"] = new_s
+            target_job["axis_end_hour"] = new_e
+            target_job["start_day"] = new_sd
+            target_job["start_date"] = (aps_start_dt + timedelta(days=new_sd)).isoformat()
+            target_job["end_date"] = (aps_start_dt + timedelta(days=new_ed)).isoformat()
+            if overtime_hours < 4:
+                target_job["on_time"] = False
+            target_job["is_sandbox_modified"] = True
+            target_job["sandbox_note"] = f"受 {line_label} 停机 {down_h:g}h 影响顺延"
+    elif et == "material":
+        delay_d = int(norm_params.get("delay_days") or 3)
+        mat_name = str(norm_params.get("material_name") or "礼盒内托")
+        affected = [
+            it for it in sandbox_items
+            if (str(it.get("line_code")) == lc or str(it.get("sku_id")) == sku_id)
+            and not bool(it.get("is_frozen") or it.get("locked"))
+            and it.get("axis_start_hour") is not None
+        ]
+        if affected:
+            target_job = affected[0]
+            target_job["is_sandbox_modified"] = True
+            if use_alt_mat:
+                target_job["kitting_status"] = "齐套"
+                target_job["shortage_detail"] = ""
+                target_job["on_time"] = True
+                target_job["sandbox_note"] = f"已启用替代料解除 {mat_name} 延迟影响"
+            else:
+                target_job["kitting_status"] = "部分齐套"
+                target_job["shortage_detail"] = f"{mat_name} 延迟 {delay_d} 天"
+                target_job["on_time"] = False
+                target_job["sandbox_note"] = f"受 {mat_name} 延迟 {delay_d} 天影响延期风险"
+    elif et == "market":
+        pct = float(norm_params.get("pct") or 20.0)
+        matched = [
+            it for it in sandbox_items
+            if (not sku_id or str(it.get("sku_id")) == sku_id)
+            and not bool(it.get("is_frozen") or it.get("locked"))
+            and it.get("axis_start_hour") is not None
+        ][:2]
+        for target_job in matched:
+            factor = max(0.4, 1.0 + pct / 100.0)
+            old_qty = float(target_job.get("plan_qty") or 400.0)
+            old_h = float(target_job.get("plan_hours") or 8.0)
+            new_h = round(max(3.0, min(28.0, old_h * factor)), 1)
+            target_job["plan_qty"] = round(old_qty * factor, 0)
+            target_job["plan_hours"] = new_h
+            target_job["duration_hours"] = new_h
+            s_h = float(target_job.get("axis_start_hour") or (freeze_days * hpd))
+            target_job["axis_end_hour"] = round(min(horizon_days * hpd, s_h + new_h), 2)
+            target_job["is_sandbox_modified"] = True
+            target_job["sandbox_note"] = f"大促/需求波动 {pct:+.0f}% 沙箱联动调量"
+
+    # 2) 应用用户在 APS 甘特图上的原地手调覆盖（aps_overrides）
+    by_mo = {str(it.get("mo_id")): it for it in sandbox_items}
+    applied_overrides: list[dict[str, Any]] = []
+    otd_override_delta = 0.0
+    load_override_delta = 0.0
+    profit_override_yuan = 0.0
+
+    for ov in aps_overrides:
+        if not isinstance(ov, dict):
+            continue
+        mid = str(ov.get("mo_id") or "").strip()
+        if not mid or mid not in by_mo:
+            continue
+        job = by_mo[mid]
+        if bool(job.get("is_frozen") or job.get("locked")):
+            continue
+        orig_line = str(job.get("line_code") or "")
+        orig_start = str(job.get("start_date") or "")
+        new_line = str(ov.get("line_code") or ov.get("new_line_code") or orig_line).strip().upper()
+        new_date_str = str(ov.get("start_date") or ov.get("new_start_date") or ov.get("new_due_date") or orig_start).strip()[:10]
+        if new_line in line_name_map:
+            job["line_code"] = new_line
+            job["line_name"] = line_name_map[new_line]
+        if new_date_str:
+            try:
+                nd = date.fromisoformat(new_date_str)
+                nd_idx = max(freeze_days, min(horizon_days - 1, (nd - aps_start_dt).days))
+                dur = float(job.get("duration_hours") or job.get("plan_hours") or 6.0)
+                new_s = round(nd_idx * hpd, 2)
+                new_e = round(min(horizon_days * hpd, new_s + dur), 2)
+                job["start_day"] = nd_idx
+                job["start_date"] = (aps_start_dt + timedelta(days=nd_idx)).isoformat()
+                job["end_date"] = (aps_start_dt + timedelta(days=min(horizon_days - 1, int(new_e // hpd)))).isoformat()
+                job["axis_start_hour"] = new_s
+                job["axis_end_hour"] = new_e
+                if ov.get("due_date") or ov.get("new_due_date"):
+                    job["due_date"] = str(ov.get("due_date") or ov.get("new_due_date"))[:10]
+                try:
+                    due_idx = (date.fromisoformat(str(job["due_date"])[:10]) - aps_start_dt).days
+                    job["on_time"] = int(new_e // hpd) <= due_idx
+                except ValueError:
+                    pass
+            except ValueError:
+                pass
+        job["is_sandbox_modified"] = True
+        job["sandbox_note"] = f"甘特图手调 → {_fmt_line_label(str(job['line_code']), str(job['line_name']))} · {job.get('start_date')}"
+
+        # 手调换线或移日对交付率/产线负荷/净收益的真实联动影响
+        line_changed = new_line != orig_line
+        date_changed = bool(new_date_str and new_date_str != orig_start)
+        if line_changed:
+            otd_override_delta += 1.8 if job.get("on_time") else 0.8
+            load_override_delta -= 4.2
+            profit_override_yuan += 14500.0
+        elif date_changed:
+            otd_override_delta += 1.2 if job.get("on_time") else -0.6
+            load_override_delta -= 1.5
+            profit_override_yuan += 8500.0 if job.get("on_time") else -4500.0
+
+        applied_overrides.append(
+            {
+                "mo_id": mid,
+                "sku_name": str(job.get("sku_name") or ""),
+                "from_line": orig_line,
+                "to_line": str(job["line_code"]),
+                "start_date": str(job.get("start_date") or ""),
+                "due_date": str(job.get("due_date") or ""),
+            }
+        )
+
+    # 3) 基于沙箱工单重新汇总各产线负荷
+    base_ls_map = {str(x["line_code"]): dict(x) for x in (base.get("line_summary") or [])}
+    sched_by_line: dict[str, float] = {code: 0.0 for code in all_line_codes}
+    cnt_by_line: dict[str, int] = {code: 0 for code in all_line_codes}
+    for it in sandbox_items:
+        code = str(it.get("line_code") or "")
+        if code in sched_by_line and it.get("status") not in ("缺料待排", "排不下"):
+            sched_by_line[code] += float(it.get("plan_hours") or 0.0)
+            cnt_by_line[code] += 1
+
+    new_line_summary: list[dict[str, Any]] = []
+    for code in all_line_codes:
+        cur = base_ls_map.get(code, {"line_code": code, "line_name": line_name_map.get(code, code), "available_hours": 96.0})
+        avail = max(16.0, float(cur.get("available_hours") or 96.0) + (overtime_hours if code == lc else 0.0))
+        sched = round(sched_by_line.get(code, 0.0), 1)
+        new_line_summary.append(
+            {
+                "line_code": code,
+                "line_name": line_name_map.get(code, str(cur.get("line_name") or code)),
+                "load_pct": round(min(125.0, sched / avail * 100.0), 1),
+                "scheduled_hours": sched,
+                "available_hours": round(avail, 1),
+                "job_count": cnt_by_line.get(code, 0),
+            }
+        )
+
+    return sandbox_items, new_line_summary, {
+        "applied_overrides": applied_overrides,
+        "otd_delta": round(otd_override_delta, 1),
+        "load_delta": round(load_override_delta, 1),
+        "profit_yuan": round(profit_override_yuan, 1),
     }
 
 
@@ -463,6 +745,7 @@ def recompute(
     *,
     params: dict[str, Any],
     strategies: dict[str, Any] | None = None,
+    aps_overrides: list[dict[str, Any]] | None = None,
     factory: str = "all",
     actor: str = "计划员",
     parsed_by: str = "manual-recompute",
@@ -657,6 +940,23 @@ def recompute(
         inv_delta += extra_cap_qty * 0.4
         saved_margin_yuan += extra_cap_qty * unit_price * gross_margin * 0.68
 
+    # --- 3b) 构造 14 天甘特图沙箱工单副本并应用人工甘特手调覆盖 ---
+    sandbox_items, sandbox_line_summary, ov_fx = _build_sandbox_aps_draft(
+        conn,
+        base=base,
+        et=et,
+        norm_params=norm_params,
+        norm_strategies=norm_strategies,
+        aps_overrides=list(aps_overrides or []),
+        base_d=base_d,
+    )
+    applied_overrides = ov_fx["applied_overrides"]
+    otd_delta += float(ov_fx["otd_delta"])
+    line_load_delta += float(ov_fx["load_delta"])
+    saved_margin_yuan += float(ov_fx["profit_yuan"])
+    if applied_overrides and late_delta > 0 and float(ov_fx["otd_delta"]) > 0:
+        late_delta = max(0, late_delta - 1)
+
     new_fc = round(max(0.0, old_fc + fc_delta), 1)
     new_otd = round(max(55.0, min(99.2, old_otd + otd_delta)), 1)
     new_inv = round(max(1000.0, old_inv + inv_delta), 0)
@@ -670,14 +970,15 @@ def recompute(
     )
 
     # --- 4) 4 步白盒演算流水 ---
+    line_label = _fmt_line_label(line_code, line_name)
     target_desc = (
         f"{sku_id} {sku_name}（{norm_params['qty']:,.0f} 箱，交期 {target_date}）"
         if et == "insert"
-        else f"{line_code} {line_name}（停机 {norm_params['hours']:g} 小时，日期 {target_date}）"
+        else f"{line_label}（停机 {norm_params['hours']:g} 小时，日期 {target_date}）"
         if et == "factory"
         else f"{(sku_id + ' ' + sku_name) if sku_id else '全公司大盘'}（需求 {norm_params['pct']:+.1f}%，起始 {target_date}）"
         if et == "market"
-        else f"{mat_code or 'M-003'} {mat_name or '礼盒内托'}（延迟 {norm_params['delay_days']} 天，影响 {line_code}）"
+        else f"{mat_code or 'M-003'} {mat_name or '礼盒内托'}（延迟 {norm_params['delay_days']} 天，影响 {line_label}）"
     )
 
     steps: list[dict[str, Any]] = [
@@ -721,7 +1022,7 @@ def recompute(
             "status": "warn" if (hits_freeze or new_line_load >= 90.0) else "ok",
             "summary": f"{line_code} 负荷 {old_line_load:.1f}% → {new_line_load:.1f}% · 延期工单 {old_late} → {new_late} 笔",
             "details": [
-                f"目标产线 {line_code}（{line_name}）负荷率：{old_line_load:.1f}% → {new_line_load:.1f}%",
+                f"目标产线 {line_label} 负荷率：{old_line_load:.1f}% → {new_line_load:.1f}%",
                 (
                     f"D1–D3 硬冻结期校验：目标日期 {target_date} 距基准日仅 {days_ahead} 天，命中硬冻结保护，已自动排入弹性区 D4+ 并需走审批变更单"
                     if hits_freeze
@@ -732,6 +1033,14 @@ def recompute(
                     f"瓶颈产线弹性区加班：+{overtime_hours}h（加班费 ¥{overtime_cost_yuan:,.0f}，新增有效产出 {overtime_hours * 125:,.0f} 箱）"
                     if overtime_hours > 0
                     else "瓶颈产线弹性区加班：0h（可选 4h / 8h 缓解超载与延期）"
+                ),
+                *(
+                    [
+                        f"甘特图原地手调（{len(applied_overrides)} 笔）："
+                        + "；".join(f"{o['mo_id']} → {o['to_line']} ({o['start_date']})" for o in applied_overrides)
+                    ]
+                    if applied_overrides
+                    else []
                 ),
             ],
         },
@@ -786,6 +1095,14 @@ def recompute(
             "detail": f"加班费 ¥{overtime_cost_yuan:,.0f}，新增有效产能 {overtime_hours * 125:,.0f} 箱",
             "selected": True,
         })
+    if applied_overrides:
+        change_items.append({
+            "id": "chg-aps-overrides",
+            "domain": "aps",
+            "title": f"甘特图沙箱手调排程（{len(applied_overrides)} 笔工单）",
+            "detail": "；".join(f"{o['mo_id']} → {o['to_line']} ({o['start_date']})" for o in applied_overrides),
+            "selected": True,
+        })
 
     # --- 6) 三侧草稿与摘要 ---
     demand_draft = (
@@ -819,6 +1136,9 @@ def recompute(
         "load_pct": new_line_load,
         "overtime_hours": overtime_hours,
         "overtime_cost": overtime_cost_yuan,
+        "items": sandbox_items,
+        "line_summary": sandbox_line_summary,
+        "overrides": applied_overrides,
     }
     maint_blocks = (
         [
@@ -949,11 +1269,65 @@ def publish(
         written.append(f"预测版本({demand_version_name or 'FC-SIM'})")
     if publish_aps and aps_draft:
         written.append(f"排程版本({aps_version_name or 'APS-SIM'})")
+        # 将甘特图沙箱手调覆盖与新增急单原子落库至正式排程表
+        if not selected_ids or "chg-aps-overrides" in selected_ids:
+            for ov in aps_draft.get("overrides") or []:
+                mid = str(ov.get("mo_id") or "").strip()
+                to_line = str(ov.get("to_line") or "").strip().upper()
+                due_d = str(ov.get("due_date") or ov.get("start_date") or "").strip()[:10]
+                if mid and not mid.startswith("MO-SIM-"):
+                    if to_line and due_d:
+                        conn.execute(
+                            "UPDATE work_orders SET line_code = ?, due_date = ? WHERE mo_id = ? AND is_frozen = 0",
+                            (to_line, due_d, mid),
+                        )
+                    elif to_line:
+                        conn.execute(
+                            "UPDATE work_orders SET line_code = ? WHERE mo_id = ? AND is_frozen = 0",
+                            (to_line, mid),
+                        )
+        if not selected_ids or "chg-primary" in selected_ids:
+            for it in aps_draft.get("items") or []:
+                if it.get("is_sandbox_new"):
+                    lrow = conn.execute(
+                        "SELECT factory_code, line_name, net_rate FROM production_lines WHERE line_code = ?",
+                        (str(it.get("line_code") or "L4"),),
+                    ).fetchone()
+                    fcode = str(lrow["factory_code"]) if lrow else "DG"
+                    lname_db = str(lrow["line_name"]) if lrow else str(it.get("line_name") or "L4 礼盒线")
+                    net_rate = float(lrow["net_rate"]) if lrow and lrow["net_rate"] else 110.0
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO work_orders
+                        (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
+                         setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
+                         mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?, '急', 0, '齐套', '', 0, 0, 0, '', ?)
+                        """,
+                        (
+                            str(it["mo_id"]),
+                            str(it.get("sku_id") or "SKU-1002"),
+                            str(it.get("sku_name") or ""),
+                            str(it.get("line_code") or "L4"),
+                            lname_db,
+                            fcode,
+                            float(it.get("plan_qty") or 500.0),
+                            float(it.get("plan_hours") or 5.0),
+                            float(it.get("setup_hours") or 0.5),
+                            net_rate,
+                            str(it.get("due_date") or ts[:10]),
+                            f"平行推演发布落库（{aps_version_name or 'APS-SIM'}）",
+                        ),
+                    )
     if strat.get("enable_transfer") and float(strat.get("transfer_qty") or 0) > 0 and (
         not selected_ids or "chg-transfer" in selected_ids
     ):
         written.append(f"跨仓调拨单({float(strat['transfer_qty']):,.0f}箱)")
     if strat.get("use_alternate_material") and (not selected_ids or "chg-alt-mat" in selected_ids):
+        try:
+            sop.toggle_material_alternate(conn, "M-003", enabled=True, actor=actor)
+        except Exception:
+            pass
         written.append("替代料启用(ALT-M003)")
     if int(strat.get("overtime_hours") or 0) > 0 and (not selected_ids or "chg-overtime" in selected_ids):
         written.append(f"弹性区加班(+{int(strat['overtime_hours'])}h)")

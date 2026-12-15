@@ -42,6 +42,9 @@ interface ApsJob {
   allowed_lines: string[];
   changeover_rule?: string;
   reason?: string;
+  is_sandbox_new?: boolean;
+  is_sandbox_modified?: boolean;
+  sandbox_note?: string;
 }
 
 interface LineLoad {
@@ -366,7 +369,7 @@ export default function ApsPage() {
   const navigate = useNavigate();
   const {
     factory, refreshTick, currentUser, pushToast,
-    simState, openGlobalSim, runGlobalSimEvent,
+    simState, openGlobalSim, runGlobalSimEvent, applySimApsOverride,
   } = useAppContext();
 
   const [data, setData] = useState<ApsOverviewV3 | null>(null);
@@ -407,29 +410,55 @@ export default function ApsPage() {
   const freezeDays = data?.freeze_days ?? 3;
   const horizonDays = data?.horizon_days ?? HORIZON_DAYS;
   const dayLabels = useMemo(() => (data?.day_labels ?? []).slice(0, horizonDays), [data, horizonDays]);
-  const lines = useMemo(() => plan?.line_summary ?? [], [plan]);
-  const allJobs = useMemo(() => plan?.items ?? [], [plan]);
-  const cleaningBlocks = useMemo(() => plan?.cleaning_blocks ?? [], [plan]);
-  const maintBlocks = useMemo(() => plan?.maint_blocks ?? [], [plan]);
 
-  // 检测推演态中发生变动的工单
+  const activeSim = simState.active && simState.result && !simState.result.needs_clarification ? simState.result : null;
+  const sandboxItems = useMemo<ApsJob[] | null>(() => {
+    const raw = (simState.apsDraftEdited?.items ?? activeSim?.aps_draft?.items) as unknown;
+    return Array.isArray(raw) && raw.length > 0 ? (raw as ApsJob[]) : null;
+  }, [simState.apsDraftEdited, activeSim]);
+  const sandboxLineSummary = useMemo<LineLoad[] | null>(() => {
+    const raw = (simState.apsDraftEdited?.line_summary ?? activeSim?.aps_draft?.line_summary) as unknown;
+    return Array.isArray(raw) && raw.length > 0 ? (raw as LineLoad[]) : null;
+  }, [simState.apsDraftEdited, activeSim]);
+  const isSandboxMode = Boolean(activeSim && sandboxItems);
+
+  const lines = useMemo(() => sandboxLineSummary ?? plan?.line_summary ?? [], [sandboxLineSummary, plan]);
+  const allJobs = useMemo(() => sandboxItems ?? plan?.items ?? [], [sandboxItems, plan]);
+  const cleaningBlocks = useMemo(() => plan?.cleaning_blocks ?? [], [plan]);
+  const maintBlocks = useMemo(() => {
+    const base = plan?.maint_blocks ?? [];
+    if (!activeSim || !Array.isArray(activeSim.maint_blocks) || !activeSim.maint_blocks.length) return base;
+    const hpd = allJobs[0]?.axis_hours_per_day || 8;
+    const startIso = data?.start_date || '2026-12-07';
+    const extra: TimelineBlock[] = activeSim.maint_blocks.map((mb) => {
+      const sd = String(mb.start_date || startIso).slice(0, 10);
+      const dayDiff = Math.max(
+        0,
+        Math.min(
+          horizonDays - 1,
+          Math.round((Date.parse(sd) - Date.parse(startIso)) / 86400000),
+        ),
+      );
+      return {
+        line_code: String(mb.line_code || ''),
+        start_hour: dayDiff * hpd,
+        hours: Number(mb.hours || 4),
+        type: 'maint',
+        label: String(mb.label || '沙箱停机检修'),
+      };
+    });
+    return [...base, ...extra];
+  }, [plan, activeSim, allJobs, data?.start_date, horizonDays]);
+
+  // 检测推演态中发生变动的工单（含后端 is_sandbox_new / is_sandbox_modified 标记）
   const simChangedIds = useMemo(() => {
     const set = new Set<string>();
-    if (!simState.active) return set;
-    const rawItems = simState.apsDraftEdited?.items ?? simState.result?.aps_draft?.items;
-    if (!Array.isArray(rawItems)) return set;
-    const baseById = new Map(allJobs.map((j) => [j.mo_id, j]));
-    rawItems.forEach((raw: unknown) => {
-      if (!raw || typeof raw !== 'object') return;
-      const obj = raw as Partial<ApsJob>;
-      const id = String(obj.mo_id || '');
-      const base = baseById.get(id);
-      if (!base) return;
-      if (obj.line_code && obj.line_code !== base.line_code) set.add(id);
-      else if (obj.start_day !== undefined && obj.start_day !== base.start_day) set.add(id);
+    if (!activeSim) return set;
+    allJobs.forEach((j) => {
+      if (j.is_sandbox_new || j.is_sandbox_modified) set.add(j.mo_id);
     });
     return set;
-  }, [simState.active, simState.apsDraftEdited, simState.result, allJobs]);
+  }, [activeSim, allJobs]);
 
   const visibleJobs = useMemo(() => {
     const kw = search.trim().toLowerCase();
@@ -540,6 +569,19 @@ export default function ApsPage() {
     }
     setSavingMove(true);
     try {
+      if (isSandboxMode) {
+        const res = await applySimApsOverride({
+          mo_id: selectedJob.mo_id,
+          line_code: editLine,
+          start_date: editDueDate,
+          due_date: editDueDate,
+        });
+        if (res) {
+          setSelectedMoId(null);
+          pushToast('ok', `沙箱态已原地重排 ${selectedJob.mo_id} → ${editLine} · ${editDueDate}（交付率 ${res.diff.new_otd}%，未修改正式版）`);
+        }
+        return;
+      }
       await apiPost(`/aps/work-orders/${selectedJob.mo_id}/move`, {
         new_line_code: editLine,
         new_due_date: editDueDate,
@@ -618,13 +660,13 @@ export default function ApsPage() {
       <div className="v3-aps-kpis">
         <div className="card v3-kpi-card">
           <div className="v3-kpi-head">
-            <span>14 天 OTD 达成率</span>
-            <span className={`pill ${(plan?.late_jobs ?? 0) === 0 ? 'pill-ok' : 'pill-warn'}`}>
-              {plan?.late_jobs ?? 0} 单延期风险
+            <span>14 天 OTD 达成率{isSandboxMode ? '（沙箱）' : ''}</span>
+            <span className={`pill ${(isSandboxMode ? (activeSim?.diff.new_late_count ?? 0) : (plan?.late_jobs ?? 0)) === 0 ? 'pill-ok' : 'pill-warn'}`}>
+              {isSandboxMode ? (activeSim?.diff.new_late_count ?? 0) : (plan?.late_jobs ?? 0)} 单延期风险
             </span>
           </div>
-          <div className="v3-kpi-val tnum">{fmtNum(plan?.otd_pct ?? 0, 1)}%</div>
-          <div className="v3-kpi-foot">共 {plan?.total_jobs ?? 0} 笔 14 天排产工单 · 目标 ≥ 96.0%</div>
+          <div className="v3-kpi-val tnum">{fmtNum(isSandboxMode ? (activeSim?.diff.new_otd ?? plan?.otd_pct ?? 0) : (plan?.otd_pct ?? 0), 1)}%</div>
+          <div className="v3-kpi-foot">共 {allJobs.length} 笔 14 天排产工单 · 目标 ≥ 96.0%</div>
         </div>
 
         <div className="card v3-kpi-card">
@@ -827,10 +869,11 @@ export default function ApsPage() {
                             top: `${topPx}px`,
                             height: `${LANE_ITEM_H}px`,
                           }}
-                          title={`${job.mo_id} · ${job.sku_name} · ${fmtNum(job.plan_qty, 0)}箱 · 工时 ${fmtNum(job.plan_hours, 1)}h · 换线 ${fmtNum(job.setup_hours, 2)}h · 交期 ${job.due_date}`}
+                          title={`${job.mo_id} · ${job.sku_name} · ${fmtNum(job.plan_qty, 0)}箱 · 工时 ${fmtNum(job.plan_hours, 1)}h · 换线 ${fmtNum(job.setup_hours, 2)}h · 交期 ${job.due_date}${job.sandbox_note ? ` · ${job.sandbox_note}` : ''}`}
                           onClick={() => handleSelectJob(job)}
                         >
                           {tone === 'locked' && <LockIcon size={10} />}
+                          {tone === 'sim' && <span className="v3-sim-badge">沙箱</span>}
                           <span className="v3-job-txt">{job.sku_name}</span>
                         </button>
                       );
@@ -1006,7 +1049,10 @@ export default function ApsPage() {
 
               {!frozen && (
                 <div className="v3-wo-sec v3-wo-edit">
-                  <h4>弹性区人工改线 / 移日（实时重排）</h4>
+                  <h4>{isSandboxMode ? '沙箱原地改线 / 移日（实时联动顶栏，不改正式版）' : '弹性区人工改线 / 移日（实时重排）'}</h4>
+                  {selectedJob.sandbox_note && (
+                    <div className="v3-sim-drawer-note">{selectedJob.sandbox_note}</div>
+                  )}
                   <div className="v3-wo-form">
                     <label>
                       <span>目标产线</span>

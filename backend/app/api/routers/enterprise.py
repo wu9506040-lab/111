@@ -779,6 +779,7 @@ def onboarding_apply_api(
 class SimRecomputeReq(BaseModel):
     params: dict[str, Any]
     strategies: dict[str, Any] | None = None
+    aps_overrides: list[dict[str, Any]] | None = None
     factory: str = "all"
     actor: str = "计划员"
     parsed_by: str = "manual-recompute"
@@ -895,6 +896,7 @@ def sim_recompute_api(
                 conn,
                 params=body.params,
                 strategies=body.strategies,
+                aps_overrides=body.aps_overrides,
                 factory=body.factory,
                 actor=body.actor,
                 parsed_by=body.parsed_by,

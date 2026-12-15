@@ -235,7 +235,7 @@ export default function SopPage() {
   const [searchParams] = useSearchParams();
   const {
     version, factory, refreshTick, currentUser, pushToast,
-    simState, openGlobalSim, runGlobalSimEvent,
+    simState, openGlobalSim, runGlobalSimEvent, updateSimStrategies,
   } = useAppContext();
 
   const [view, setView] = useState<ViewTab>('product');
@@ -434,6 +434,16 @@ export default function SopPage() {
     const nextEnabled = !m.alternate.is_enabled;
     setTogglingMid(m.material_id);
     try {
+      if (simState.active && simState.result && !simState.result.needs_clarification) {
+        const res = await updateSimStrategies({ use_alternate_material: nextEnabled });
+        if (res) {
+          pushToast(
+            'ok',
+            `沙箱态：已${nextEnabled ? '启用' : '撤销'}替代料「${m.alternate.alt_material_name}」推演（齐套率 ${res.diff.new_kitting_pct ?? 92.9}%，未改动正式库）`,
+          );
+        }
+        return;
+      }
       const updated = await apiPost<MaterialsV3Response>(`/sop/alternates/${m.material_id}/toggle`, {
         enabled: nextEnabled,
         actor: currentUser.display_name,
@@ -455,18 +465,28 @@ export default function SopPage() {
   async function handleJoinGlobalSim() {
     if (!selectedAlert || !liveCalc) return;
     setSubmittingSim(true);
-    let scenarioText = '';
-    if (selectedAlert.severity === 'shortage') {
-      if (!isSingleWarehouse && transferQty > 0) {
-        scenarioText = `${selectedAlert.sku_name} 从${selectedAlert.transfer_plan.from_warehouse_name}调拨 ${transferQty} ${selectedAlert.unit} 至 ${selectedAlert.warehouse_name}（${liveCalc.trucks}辆重卡，运费¥${liveCalc.freightWan}万），并紧急补产 ${produceQty} ${selectedAlert.unit}，3天后交货`;
-      } else {
-        scenarioText = `${selectedAlert.sku_name} 在${selectedAlert.warehouse_name}紧急补产 ${Math.max(produceQty, 300)} ${selectedAlert.unit}，3天后交货`;
-      }
-    } else {
-      scenarioText = `${selectedAlert.sku_name} 在${selectedAlert.warehouse_name}启动 ${promoDiscountPct}% 折扣促销清仓，加速消化 ${liveCalc.coveredQty} ${selectedAlert.unit}`;
-    }
-    openGlobalSim();
     try {
+      if (simState.active && simState.result && !simState.result.needs_clarification && selectedAlert.severity === 'shortage') {
+        const res = await updateSimStrategies({
+          enable_transfer: !isSingleWarehouse && transferQty > 0,
+          transfer_qty: !isSingleWarehouse ? transferQty : 0,
+        });
+        if (res) {
+          pushToast('ok', `沙箱态已联动跨仓调拨 ${transferQty} ${selectedAlert.unit}（交付率 ${res.diff.new_otd}%，未改动正式库存）`);
+        }
+        return;
+      }
+      let scenarioText = '';
+      if (selectedAlert.severity === 'shortage') {
+        if (!isSingleWarehouse && transferQty > 0) {
+          scenarioText = `${selectedAlert.sku_name} 从${selectedAlert.transfer_plan.from_warehouse_name}调拨 ${transferQty} ${selectedAlert.unit} 至 ${selectedAlert.warehouse_name}（${liveCalc.trucks}辆重卡，运费¥${liveCalc.freightWan}万），并紧急补产 ${produceQty} ${selectedAlert.unit}，3天后交货`;
+        } else {
+          scenarioText = `${selectedAlert.sku_name} 在${selectedAlert.warehouse_name}紧急补产 ${Math.max(produceQty, 300)} ${selectedAlert.unit}，3天后交货`;
+        }
+      } else {
+        scenarioText = `${selectedAlert.sku_name} 在${selectedAlert.warehouse_name}启动 ${promoDiscountPct}% 折扣促销清仓，加速消化 ${liveCalc.coveredQty} ${selectedAlert.unit}`;
+      }
+      openGlobalSim();
       const res = await runGlobalSimEvent(scenarioText);
       if (res) {
         pushToast('ok', `已将「${selectedAlert.sku_name}」调拨/补产方案加入橙色全站平行推演态`);

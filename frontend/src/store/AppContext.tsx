@@ -56,6 +56,13 @@ export interface SimStrategies {
   overtime_hours: 0 | 4 | 8;
 }
 
+export interface SimApsOverride {
+  mo_id: string;
+  line_code: string;
+  start_date: string;
+  due_date: string;
+}
+
 export interface SimCompareRow {
   metric: string;
   unit: string;
@@ -141,6 +148,8 @@ export interface SimState {
   affected: { demand: boolean; inventory: boolean; aps: boolean };
   /** 计划员在甘特草稿上手工挪过的工单，发布时一并落库。 */
   apsDraftEdited: Record<string, unknown> | null;
+  /** 计划员在甘特图沙箱中的手调覆盖清单（供 recompute 回算与 publish 落库）。 */
+  apsOverrides: SimApsOverride[];
   publishedVersion: string;
   /** 发布后由治理中心统一签发的变更单号（CR-YYYYMMDD-NN）。 */
   publishedCr: string;
@@ -154,6 +163,7 @@ const EMPTY_SIM: SimState = {
   result: null,
   affected: { demand: false, inventory: false, aps: false },
   apsDraftEdited: null,
+  apsOverrides: [],
   publishedVersion: '',
   publishedCr: '',
 };
@@ -189,7 +199,13 @@ interface AppContextValue {
   exitGlobalSim: () => void;
   resetGlobalSim: () => void;
   runGlobalSimEvent: (text: string, files?: File[]) => Promise<SimResult | null>;
-  recomputeGlobalSim: (params: SimParams, strategies: SimStrategies) => Promise<SimResult | null>;
+  recomputeGlobalSim: (
+    params: SimParams,
+    strategies: SimStrategies,
+    apsOverrides?: SimApsOverride[],
+  ) => Promise<SimResult | null>;
+  applySimApsOverride: (override: SimApsOverride) => Promise<SimResult | null>;
+  updateSimStrategies: (patch: Partial<SimStrategies>) => Promise<SimResult | null>;
   setSimAffected: (next: { demand: boolean; inventory: boolean; aps: boolean }) => void;
   setApsDraftEdited: (draft: Record<string, unknown> | null) => void;
   publishGlobalSim: (opts?: {
@@ -375,6 +391,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setSimState((prev) => ({
           ...prev,
           running: false,
+          composerOpen: false,
           result: res,
           events: [...prev.events, trimmed].filter(Boolean).slice(-6),
           affected: {
@@ -383,6 +400,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             aps: Boolean(res.aps_draft),
           },
           apsDraftEdited: res.aps_draft,
+          apsOverrides: [],
         }));
         return res;
       } catch (err) {
@@ -395,12 +413,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const recomputeGlobalSim = useCallback(
-    async (params: SimParams, strategies: SimStrategies): Promise<SimResult | null> => {
+    async (
+      params: SimParams,
+      strategies: SimStrategies,
+      apsOverrides?: SimApsOverride[],
+    ): Promise<SimResult | null> => {
+      const nextOverrides = apsOverrides ?? simState.apsOverrides;
       setSimState((prev) => ({ ...prev, running: true, active: true }));
       try {
         const res = await apiPost<SimResult>('/sim/recompute', {
           params,
           strategies,
+          aps_overrides: nextOverrides,
           factory,
           actor: currentUser.display_name,
           parsed_by: 'manual-recompute',
@@ -415,8 +439,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             aps: Boolean(res.aps_draft),
           },
           apsDraftEdited: res.aps_draft,
+          apsOverrides: nextOverrides,
         }));
-        pushToast('ok', `已按人工调整重算：交付率 ${res.diff.old_otd}% → ${res.diff.new_otd}%`);
         return res;
       } catch (err) {
         setSimState((prev) => ({ ...prev, running: false }));
@@ -424,7 +448,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [factory, currentUser.display_name, pushToast],
+    [factory, currentUser.display_name, pushToast, simState.apsOverrides],
+  );
+
+  const applySimApsOverride = useCallback(
+    async (override: SimApsOverride): Promise<SimResult | null> => {
+      const curParams = simState.result?.parsed_params;
+      if (!curParams) return null;
+      const curStrat: SimStrategies = simState.result?.strategies ?? {
+        enable_transfer: false,
+        transfer_qty: 0,
+        use_alternate_material: false,
+        overtime_hours: 0,
+      };
+      const nextOverrides = [
+        ...simState.apsOverrides.filter((o) => o.mo_id !== override.mo_id),
+        override,
+      ];
+      return recomputeGlobalSim(curParams, curStrat, nextOverrides);
+    },
+    [simState.result, simState.apsOverrides, recomputeGlobalSim],
+  );
+
+  const updateSimStrategies = useCallback(
+    async (patch: Partial<SimStrategies>): Promise<SimResult | null> => {
+      const curParams = simState.result?.parsed_params;
+      if (!curParams) return null;
+      const curStrat: SimStrategies = simState.result?.strategies ?? {
+        enable_transfer: false,
+        transfer_qty: 0,
+        use_alternate_material: false,
+        overtime_hours: 0,
+      };
+      const nextStrat: SimStrategies = { ...curStrat, ...patch };
+      return recomputeGlobalSim(curParams, nextStrat, simState.apsOverrides);
+    },
+    [simState.result, simState.apsOverrides, recomputeGlobalSim],
   );
 
   const publishGlobalSim = useCallback(
@@ -488,6 +547,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ...prev,
           active: false,
           composerOpen: false,
+          apsOverrides: [],
+          apsDraftEdited: null,
+          result: null,
           publishedVersion: simState.affected.aps ? apsName : demandName,
           publishedCr: crNo,
         }));
@@ -534,6 +596,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         resetGlobalSim,
         runGlobalSimEvent,
         recomputeGlobalSim,
+        applySimApsOverride,
+        updateSimStrategies,
         setSimAffected,
         setApsDraftEdited,
         publishGlobalSim,

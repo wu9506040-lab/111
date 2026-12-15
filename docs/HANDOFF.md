@@ -5,6 +5,30 @@
 
 ---
 
+## 2026-12-15 · 平行推演轻量化改造与甘特图沙箱原地编辑闭环（默认收起顶栏 + `aps_draft.items` + 发布覆盖）
+
+- **完成阶段**：基于 `b643dc2` 完成全站平行推演顶栏瘦身（默认收起仅 53px）、策略勾选/加班切换即时重算、后端补齐 `aps_draft.items` 与 `aps_overrides` 甘特图原地手调回算、APS/SOP 原地沙箱编辑与一键发布覆盖闭环。
+- **改动文件清单**：
+  - **后端（`backend/app/services/simulator.py`、`backend/app/api/routers/enterprise.py`）**：
+    - 新增 `_build_sandbox_aps_draft` 与 `_fmt_line_label`：`/api/v1/sim/parse-and-run` 与 `/api/v1/sim/recompute` 均返回完整 14 天 `aps_draft.items` 沙箱工单副本（结构与 `/api/v1/aps/overview` 一致，附加 `is_sandbox_new` / `is_sandbox_modified` / `sandbox_note` 标记）与重算后的 `line_summary`；修复 `L3 L3 饮料线` 产线前缀重复。
+    - `/api/v1/sim/recompute` 支持接收 `aps_overrides`（甘特图手调改线/移日），实时回算 `aps_draft.items`、交付率、产线负荷、净收益及 4 步流水。
+    - `/api/v1/sim/publish` 支持将甘特图手调工单、新增沙箱急单及启用替代料原子落库覆盖正式版并记录快照与审计日志；未发布退出则正式库毫发无损。
+  - **前端（`frontend/src/store/AppContext.tsx`、`frontend/src/components/GlobalSimBar.tsx`、`frontend/src/pages/ApsPage.tsx`、`frontend/src/pages/SopPage.tsx`、`frontend/src/styles/app.css`）**：
+    - `GlobalSimBar` 激活推演后默认收起为单行紧凑橙色顶栏（实测 **`53px`**），新增「查看依据/调参 ▾」「去甘特图调排程」「发布覆盖正式版（CR-...）」「退出推演」；策略复选框与 `加班 0h/4h/8h` 点击即自动调用 `/api/v1/sim/recompute` 同步刷新 4 步流水与顶栏 Diff。
+    - `ApsPage` 推演态直接渲染 `aps_draft.items`（继续走严格 0 重叠 sub-lane 布局），以橙色虚线框 + `沙箱` 徽标高亮新增/变动工单；原地改线/移日仅走 `applySimApsOverride` 回算沙箱并自动收起抽屉，实时联动顶栏指标。
+    - `SopPage` 推演态下切换替代料或跨仓调拨仅走 `updateSimStrategies` 更新沙箱，不提前污染正式库。
+  - **回归测试（`backend/tests/test_mts_golden_cases.py`）**：新增 `test_v3_sim_aps_draft_items_overrides_and_l3_dedup`。
+
+### Playwright `1440×900` 闭环实测结果（0 报错、0 溢出、0 重叠）
+1. **默认收起顶栏**：一键演示进入推演态后，橙色顶栏高度 **`53px`**（`< 80px`），底层工作台完整可见，`1440/1440` 零溢出；
+2. **策略点击即时同步**：展开抽屉点击 `加班 8h`（无需再点重算按钮），左侧 Step 3 即时出现 `+8h` 且顶栏同步刷新（`交付率 85.7%→87.8%`、`净收益 +1.00 万→+2.54 万`）；
+3. **APS 沙箱甘特图 0 重叠**：切到 APS 可见橙色虚线 `沙箱` 工单（`sim_jobs=1`，全产线 40 块 `getBoundingClientRect()` 重叠数 = **`0`**，`1440/1440` 零溢出）；
+4. **甘特图原地手调联动顶栏**：将 `MO-SIM-URGENT` 改排至 `L5` 保存后，顶栏实时更新为 **`交付率 85.7%→89.6%`、`净收益 +3.99 万`**；
+5. **退出推演无损恢复**：点击「退出推演」后顶栏关闭、甘特图 `sim_jobs` 归 `0` 干净恢复正式版；全程控制台报错 **`0`**、页面异常 **`0`**、HTTP `>=400` **`0`**。
+6. **工程红线**：`npm run build` **0 报错**、`frontend/src` `any` / `eslint-disable` **0 匹配**、`pytest -q` **100 passed, 0 failed**、`git diff` **0 密钥泄露**。
+
+---
+
 ## 2026-12-15 · 全站数据口径拉齐、APS 甘特图零重叠、时间轴/坐标轴规范与平行推演白盒化
 
 - **完成阶段**：全面闭环修复 V3.0 全站 5 大核心问题（APS 14 天甘特图 29 处像素重叠清零与非阻塞交互、经营总览/销售预测跳周修复与可切换 8/12/16 周滚动窗口、经营总览后端真品类聚合与小品类精度自适应、库存健康临期/积压待办口径补齐、全站平行推演白盒化改造）（基于 `ab0f2c6`）

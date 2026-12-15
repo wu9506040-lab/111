@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { apiGet, fmtNum } from '../api/client';
 import {
   type SimParams,
@@ -53,6 +54,8 @@ type SpeechWindow = Window & {
  * 全站平行推演态工作台：白盒 4 步演算流水 + 人工可编辑参数 + 3 大应对策略组合拳 + 可逐条审查的统一变更单发布。
  */
 export default function GlobalSimBar() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const {
     simState,
     exitGlobalSim,
@@ -93,7 +96,7 @@ export default function GlobalSimBar() {
     }
   }, [simState.composerOpen]);
 
-  // 同步后端返回的结构化参数、策略和改动清单到可编辑表单
+  // 同步后端返回的结构化参数、策略和改动清单到可编辑表单；默认保持顶部横幅紧凑收起，不遮挡底层工作台
   useEffect(() => {
     const res = simState.result;
     if (!res) return;
@@ -122,7 +125,7 @@ export default function GlobalSimBar() {
       });
       setCheckedChangeIds(nextMap);
     }
-    setDetailsOpen(true);
+    setComposerOpen(false);
   }, [simState.result]);
 
   useEffect(() => {
@@ -176,15 +179,15 @@ export default function GlobalSimBar() {
     }
     if (res && !res.needs_clarification) {
       setComposerOpen(false);
-      setDetailsOpen(true);
+      setDetailsOpen(false);
     }
   };
 
   const handleStrategyChange = (patch: Partial<SimStrategies>) => {
     const next: SimStrategies = { ...editStrategies, ...patch };
     setEditStrategies(next);
-    if (editParams && !simState.running) {
-      void recomputeGlobalSim(editParams, next);
+    if (editParams) {
+      void recomputeGlobalSim(editParams, next, simState.apsOverrides);
     }
   };
 
@@ -282,7 +285,20 @@ export default function GlobalSimBar() {
               className="btn btn-sm btn-ghost"
               onClick={() => setDetailsOpen((v) => !v)}
             >
-              {detailsOpen ? '收起白盒详情 ▲' : '推演过程与对比详情 ▼'}
+              {detailsOpen ? '收起依据/调参 ▴' : '查看依据/调参 ▾'}
+            </button>
+          )}
+          {hasValidResult && location.pathname !== '/aps' && (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => {
+                setDetailsOpen(false);
+                setComposerOpen(false);
+                navigate('/aps');
+              }}
+            >
+              去甘特图调排程
             </button>
           )}
           <button
@@ -291,7 +307,7 @@ export default function GlobalSimBar() {
             disabled={!hasPublishable || simState.running}
             onClick={() => setConfirmOpen(true)}
           >
-            生成并发布统一变更单{nextCr ? ` (${nextCr})` : ''}
+            发布覆盖正式版{nextCr ? ` (${nextCr})` : ''}
           </button>
           <button type="button" className="btn btn-sm btn-ghost" onClick={exitGlobalSim}>
             退出推演
@@ -477,7 +493,11 @@ export default function GlobalSimBar() {
                       setEditParams({ ...editParams, line_code: e.target.value, line_name: found?.line_name || e.target.value });
                     }}
                   >
-                    {lines.map((l) => <option key={l.line_code} value={l.line_code}>{l.line_code} {l.line_name}</option>)}
+                    {lines.map((l) => (
+                      <option key={l.line_code} value={l.line_code}>
+                        {l.line_name.startsWith(l.line_code) ? l.line_name : `${l.line_code} ${l.line_name}`}
+                      </option>
+                    ))}
                   </select>
                 </label>
               ) : editParams.event_type === 'material' ? (
@@ -598,7 +618,7 @@ export default function GlobalSimBar() {
                       step={50}
                       value={editStrategies.transfer_qty}
                       onChange={(e) => setEditStrategies({ ...editStrategies, transfer_qty: Number(e.target.value) })}
-                      onMouseUp={() => { if (editParams && !simState.running) void recomputeGlobalSim(editParams, editStrategies); }}
+                      onMouseUp={() => { if (editParams) void recomputeGlobalSim(editParams, editStrategies, simState.apsOverrides); }}
                     />
                     <span className="tnum">{editStrategies.transfer_qty} 箱</span>
                   </div>
@@ -638,7 +658,7 @@ export default function GlobalSimBar() {
                 type="button"
                 className="btn btn-primary"
                 disabled={simState.running}
-                onClick={() => { if (editParams) void recomputeGlobalSim(editParams, editStrategies); }}
+                onClick={() => { if (editParams) void recomputeGlobalSim(editParams, editStrategies, simState.apsOverrides); }}
               >
                 {simState.running ? '正在重算...' : '按修改重算'}
               </button>

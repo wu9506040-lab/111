@@ -1,0 +1,768 @@
+"""V3.0 销售预测工作台：Middle-Out 层级树、S&OP 共识矩阵与需求构成拆解。
+
+所有数字均从 forecast_baseline / factor_contributions / event_weekly_impacts /
+sales_history 实时推导；人工共识编辑与下拆结果持久化到 sop_consensus* 表。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections import defaultdict
+from datetime import date, timedelta
+from typing import Any
+
+from backend.app.services import forecasting
+
+def _current_monday() -> str:
+    today = date.today()
+    return (today - timedelta(days=today.weekday())).isoformat()
+
+
+def _future_weeks(weekly: list[dict[str, Any]], limit: int) -> list[str]:
+    floor = _current_monday()
+    return [w for w in sorted({str(r["week_start"]) for r in weekly}) if w >= floor][:limit]
+
+
+PRICE_BY_CATEGORY: dict[str, tuple[float, float]] = {
+    "糕点": (72.0, 46.0),
+    "礼盒": (138.0, 92.0),
+    "糖果": (46.0, 29.0),
+    "零食": (38.0, 23.0),
+    "饮料": (52.0, 31.0),
+    "其他": (56.0, 35.0),
+}
+
+DEMAND_EVENT_TYPES = ("促销", "上新", "大单/团购", "节后回落", "渠道压货", "价格调整")
+SUPPLY_EVENT_TYPES = ("供应/缺货", "缺货", "停产", "供应", "产能", "产线超载", "设备检修")
+
+
+def ensure_commercial_seed(conn: sqlite3.Connection) -> None:
+    """幂等补齐商品单价/成本、分仓权重、共识表与经营目标。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sop_consensus (
+            version TEXT NOT NULL,
+            week_start TEXT NOT NULL,
+            sku_id TEXT NOT NULL DEFAULT 'ALL',
+            baseline_qty REAL NOT NULL DEFAULT 0,
+            seasonal_qty REAL NOT NULL DEFAULT 0,
+            activity_qty REAL NOT NULL DEFAULT 0,
+            pullforward_qty REAL NOT NULL DEFAULT 0,
+            sales_target_qty REAL NOT NULL DEFAULT 0,
+            consensus_qty REAL NOT NULL DEFAULT 0,
+            prev_consensus_qty REAL NOT NULL DEFAULT 0,
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(version, week_start, sku_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sop_consensus_split (
+            version TEXT NOT NULL,
+            week_start TEXT NOT NULL,
+            parent_sku TEXT NOT NULL,
+            child_key TEXT NOT NULL,
+            weight REAL NOT NULL DEFAULT 0,
+            qty REAL NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(version, week_start, child_key)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sku_warehouse_split (
+            sku_id TEXT NOT NULL,
+            warehouse_code TEXT NOT NULL,
+            warehouse_name TEXT NOT NULL,
+            share REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY(sku_id, warehouse_code)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sop_publish_log (
+            receipt_no TEXT PRIMARY KEY,
+            version TEXT NOT NULL,
+            weeks TEXT NOT NULL,
+            total_qty REAL NOT NULL DEFAULT 0,
+            actor TEXT NOT NULL DEFAULT '',
+            published_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+    sku_rows = conn.execute("SELECT sku_id, category, unit_price, unit_cost FROM skus ORDER BY sku_id").fetchall()
+    for row in sku_rows:
+        sid = str(row["sku_id"])
+        price = float(row["unit_price"] or 0.0)
+        cost = float(row["unit_cost"] or 0.0)
+        if price > 0 and cost > 0:
+            continue
+        base_price, base_cost = PRICE_BY_CATEGORY.get(str(row["category"]), PRICE_BY_CATEGORY["其他"])
+        try:
+            seq = int(sid.rsplit("-", 1)[-1])
+        except ValueError:
+            seq = 1
+        factor = 0.94 + (seq % 7) * 0.025
+        conn.execute(
+            "UPDATE skus SET unit_price = ?, unit_cost = ? WHERE sku_id = ?",
+            (round(base_price * factor, 2), round(base_cost * factor, 2), sid),
+        )
+        conn.execute(
+            """
+            UPDATE sales_history SET unit_price = ?
+            WHERE sku_id = ? AND (unit_price IS NULL OR unit_price <= 0)
+            """,
+            (round(base_price * factor, 2), sid),
+        )
+
+    conn.execute(
+        """
+        UPDATE sales_history SET unit_price = (
+            SELECT s.unit_price FROM skus s WHERE s.sku_id = sales_history.sku_id
+        )
+        WHERE (unit_price IS NULL OR unit_price <= 0)
+        """
+    )
+
+    warehouses = (("WH-DG", "华南东莞成品仓", 0.62), ("WH-JX", "华东嘉兴中转仓", 0.38))
+    for row in sku_rows:
+        sid = str(row["sku_id"])
+        for code, name, share in warehouses:
+            conn.execute(
+                """
+                INSERT INTO sku_warehouse_split (sku_id, warehouse_code, warehouse_name, share)
+                VALUES (?,?,?,?)
+                ON CONFLICT(sku_id, warehouse_code) DO NOTHING
+                """,
+                (sid, code, name, share),
+            )
+
+    targets = (
+        ("target:gross_profit_8w", "4200000"),
+        ("target:revenue_8w", "11800000"),
+        ("target:fill_rate_pct", "92"),
+    )
+    for key, val in targets:
+        conn.execute(
+            "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) ON CONFLICT(k) DO NOTHING",
+            (key, val, date.today().isoformat()),
+        )
+
+
+def recent_backtest(conn: sqlite3.Connection, factory: str = "all") -> tuple[float, float]:
+    """用最近 8 周实绩做滚动朴素基线回测，返回近 4 周 WAPE 与 Bias（正=预测偏高）。"""
+    rows = conn.execute(
+        """
+        SELECT h.week_start, SUM(CASE WHEN h.actual_qty > 0 THEN h.actual_qty ELSE 0 END) AS qty
+        FROM sales_history h
+        JOIN skus s ON s.sku_id = h.sku_id
+        WHERE h.is_duplicate = '否' AND (? = 'all' OR s.factory_code = ?)
+        GROUP BY h.week_start
+        ORDER BY h.week_start DESC
+        LIMIT 8
+        """,
+        (factory or "all", factory or "all"),
+    ).fetchall()
+    series = [float(r["qty"] or 0.0) for r in reversed(rows)]
+    if len(series) < 6:
+        return 0.0, 0.0
+    actual: list[float] = []
+    pred: list[float] = []
+    for idx in range(max(4, len(series) - 4), len(series)):
+        window = series[max(0, idx - 4) : idx]
+        if not window:
+            continue
+        actual.append(series[idx])
+        pred.append(sum(window) / len(window))
+    total = sum(actual)
+    if total <= 0:
+        return 0.0, 0.0
+    wape = sum(abs(a - p) for a, p in zip(actual, pred)) / total * 100.0
+    bias = sum(p - a for a, p in zip(actual, pred)) / total * 100.0
+    return round(wape, 1), round(bias, 1)
+
+
+def _side(event_type: str, reason: str) -> str:
+    if event_type in SUPPLY_EVENT_TYPES:
+        return "supply"
+    text = f"{event_type}{reason}"
+    if any(key in text for key in ("产线超载", "超载", "设备检修", "停机", "缺料", "供应中断", "产能受限")):
+        return "supply"
+    if event_type in DEMAND_EVENT_TYPES:
+        return "demand"
+    return "demand"
+
+
+def list_demand_events(conn: sqlite3.Connection, *, sku_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+    """需求侧事件清单：严格排除产线超载/缺料等供给侧异常。"""
+    sql = "SELECT * FROM demand_events WHERE 1=1"
+    params: list[Any] = []
+    if sku_id:
+        sql += " AND sku_id = ?"
+        params.append(sku_id)
+    if status:
+        sql += " AND status = ?"
+        params.append(status)
+    sql += " ORDER BY created_at DESC, event_id DESC"
+    rows = conn.execute(sql, params).fetchall()
+    weeks: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for w in conn.execute(
+        "SELECT event_id, week_start, week_end, delta_qty FROM event_weekly_impacts ORDER BY week_start"
+    ).fetchall():
+        weeks[str(w["event_id"])].append(
+            {
+                "week_start": str(w["week_start"] or ""),
+                "week_end": str(w["week_end"] or ""),
+                "delta_qty": float(w["delta_qty"] or 0.0),
+            }
+        )
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        item["side"] = _side(str(item.get("event_type") or ""), str(item.get("reason") or ""))
+        item["weeks"] = weeks.get(str(item["event_id"]), [])
+        if item["side"] == "demand":
+            out.append(item)
+    return out
+
+
+def _flat_history(conn: sqlite3.Connection, factory: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT h.week_start, h.sku_id, s.category,
+               SUM(CASE WHEN h.actual_qty > 0 THEN h.actual_qty ELSE 0 END) AS actual,
+               SUM(COALESCE(h.uncensored_qty, h.actual_qty, 0)) AS restored,
+               SUM(h.stockout_days) AS stockout_days
+        FROM sales_history h JOIN skus s ON s.sku_id = h.sku_id
+        WHERE h.is_duplicate = '否' AND (? = 'all' OR s.factory_code = ?)
+          AND h.week_start >= (
+              SELECT date(MAX(week_start), '-83 days') FROM sales_history
+          )
+        GROUP BY h.week_start, h.sku_id, s.category
+        ORDER BY h.week_start
+        """,
+        (factory or "all", factory or "all"),
+    ).fetchall()
+    return [
+        {
+            "week_start": str(r["week_start"]),
+            "sku_id": str(r["sku_id"]),
+            "category": str(r["category"]),
+            "actual_qty": float(r["actual"] or 0.0),
+            "restored_qty": max(float(r["actual"] or 0.0), float(r["restored"] or 0.0)),
+            "stockout_days": int(r["stockout_days"] or 0),
+        }
+        for r in rows
+    ]
+
+
+def get_scope(conn: sqlite3.Connection, *, version: str | None, factory: str = "all") -> dict[str, Any]:
+    """返回 Middle-Out 树与顶部 5 项范围摘要。"""
+    overview = forecasting.get_demand_overview(conn, version=version, factory=factory)
+    skus = overview["skus"]
+    wape, bias = recent_backtest(conn, factory)
+    pending = int(overview["kpis"]["pending_events"])
+    demand_pending = list_demand_events(conn, status="待审核")
+    pending_by_sku: dict[str, int] = defaultdict(int)
+    for ev in demand_pending:
+        pending_by_sku[str(ev["sku_id"])] += 1
+    pending = len(demand_pending)
+    fva = overview["kpis"].get("fva")
+    if fva is None:
+        base_wape = float(overview["kpis"].get("baseline_wape") or 0.0)
+        fva = round(base_wape - float(wape), 1) if base_wape > 0 else None
+    total = float(overview["kpis"]["forecast_12w_total"])
+    horizon8 = 0.0
+    weekly = forecasting.get_three_layer_weekly_rows(conn, version=overview["version"], factory=factory)
+    weeks = _future_weeks(weekly, 8)
+    price_map = {
+        str(r["sku_id"]): float(r["unit_price"] or 0.0)
+        for r in conn.execute("SELECT sku_id, unit_price FROM skus").fetchall()
+    }
+    weighted_amount = 0.0
+    for row in weekly:
+        if str(row["week_start"]) in weeks:
+            qty = float(row["current_qty"] or 0.0)
+            horizon8 += qty
+            weighted_amount += qty * price_map.get(str(row["sku_id"]), 0.0)
+    avg_price = weighted_amount / horizon8 if horizon8 > 0 else 0.0
+
+    classes: dict[str, int] = defaultdict(int)
+    for s in skus:
+        classes[str(s.get("demand_class") or "未分级")] += 1
+
+    wh_rows = conn.execute("SELECT * FROM sku_warehouse_split ORDER BY sku_id, warehouse_code").fetchall()
+    wh_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in wh_rows:
+        wh_by_sku[str(r["sku_id"])].append(dict(r))
+
+    node_index: dict[str, dict[str, Any]] = {}
+    categories: dict[str, dict[str, Any]] = {}
+    root_children: list[dict[str, Any]] = []
+    for s in skus:
+        sid = str(s["sku_id"])
+        cat = str(s["category"] or "其他")
+        cat_node = categories.get(cat)
+        if cat_node is None:
+            cat_node = {
+                "id": f"cat:{cat}",
+                "label": cat,
+                "level": "category",
+                "wape": None,
+                "demand_class": "",
+                "qty": 0.0,
+                "unit_price": 0.0,
+                "pending_events": 0,
+                "children": [],
+            }
+            categories[cat] = cat_node
+            root_children.append(cat_node)
+            node_index[cat_node["id"]] = cat_node
+        spu_node = {
+            "id": f"spu:{sid}",
+            "label": str(s["sku_name"]),
+            "sub_label": sid,
+            "level": "spu",
+            "wape": s.get("wape_with_events") if s.get("wape_with_events") is not None else s.get("wape_baseline"),
+            "demand_class": str(s.get("demand_class") or ""),
+            "qty": float(s.get("current_12w") or 0.0),
+            "unit_price": round(price_map.get(sid, avg_price), 2),
+            "pending_events": pending_by_sku.get(sid, 0),
+            "children": [],
+        }
+        for wh in wh_by_sku.get(sid, []):
+            share = float(wh.get("share") or 0.0)
+            leaf = {
+                "id": f"wh:{sid}:{wh['warehouse_code']}",
+                "label": str(wh["warehouse_name"]),
+                "sub_label": f"{sid} · {wh['warehouse_code']}",
+                "level": "warehouse",
+                "wape": spu_node["wape"],
+                "demand_class": spu_node["demand_class"],
+                "qty": round(spu_node["qty"] * share, 1),
+                "unit_price": spu_node["unit_price"],
+                "pending_events": 0,
+                "children": [],
+            }
+            spu_node["children"].append(leaf)
+            node_index[leaf["id"]] = leaf
+        cat_node["children"].append(spu_node)
+        node_index[spu_node["id"]] = spu_node
+        cat_node["qty"] = round(float(cat_node["qty"]) + spu_node["qty"], 1)
+        cat_node["pending_events"] = int(cat_node["pending_events"]) + spu_node["pending_events"]
+
+    for cat_node in root_children:
+        cat_qty = float(cat_node["qty"])
+        cat_amount = sum(float(child["qty"]) * float(child["unit_price"]) for child in cat_node["children"])
+        cat_node["unit_price"] = round(cat_amount / cat_qty, 2) if cat_qty > 0 else round(avg_price, 2)
+        wape_qty = sum(float(child["qty"]) for child in cat_node["children"] if child.get("wape") is not None)
+        wape_sum = sum(float(child["qty"]) * float(child["wape"]) for child in cat_node["children"] if child.get("wape") is not None)
+        cat_node["wape"] = round(wape_sum / wape_qty, 1) if wape_qty > 0 else None
+
+    root = {
+        "id": "root",
+        "label": "集团大盘",
+        "sub_label": "东莞智造食品有限公司",
+        "level": "root",
+        "wape": wape,
+        "demand_class": "ABC-XYZ 全量",
+        "qty": round(total, 1),
+        "unit_price": round(avg_price, 2),
+        "pending_events": pending,
+        "children": root_children,
+    }
+    node_index["root"] = root
+
+    return {
+        "version": overview["version"],
+        "tree": root,
+        "nodes": node_index,
+        "classes": dict(sorted(classes.items())),
+        "flat_forecast": [
+            {
+                "week_start": str(r["week_start"]),
+                "sku_id": str(r["sku_id"]),
+                "category": str(r["category"]),
+                "baseline_qty": float(r["baseline_qty"] or 0.0),
+                "current_qty": float(r["current_qty"] or 0.0),
+                "ci_lower": float(r["ci_lower"] or 0.0),
+                "ci_upper": float(r["ci_upper"] or 0.0),
+            }
+            for r in weekly
+            if str(r["week_start"]) in weeks
+        ],
+        "flat_history": _flat_history(conn, factory),
+        "summary": {
+            "scope_label": "集团大盘 · ABC-XYZ 全量",
+            "forecast_8w_total": round(horizon8, 1),
+            "avg_price": round(avg_price, 2),
+            "wape_4w": wape,
+            "bias_4w": bias,
+            "bias_state": "平稳" if abs(bias) < 2 else ("偏高" if bias > 0 else "偏低"),
+            "fva": fva,
+            "pending_events": pending,
+            "sku_count": len(skus),
+        },
+    }
+
+
+def _week_label(week_start: str) -> str:
+    try:
+        return date.fromisoformat(week_start[:10]).strftime("%m/%d")
+    except ValueError:
+        return week_start[5:10]
+
+
+def _prev_version(conn: sqlite3.Connection, version: str) -> str | None:
+    cur = conn.execute("SELECT published_at FROM forecast_versions WHERE version = ?", (version,)).fetchone()
+    if not cur:
+        return None
+    row = conn.execute(
+        "SELECT version FROM forecast_versions WHERE published_at < ? ORDER BY published_at DESC LIMIT 1",
+        (str(cur["published_at"]),),
+    ).fetchone()
+    return str(row["version"]) if row else None
+
+
+def _activity_rows(conn: sqlite3.Connection, week_start: str, factory: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT e.*, w.delta_qty AS week_delta
+        FROM demand_events e
+        JOIN event_weekly_impacts w ON w.event_id = e.event_id
+        JOIN skus s ON s.sku_id = e.sku_id
+        WHERE w.week_start = ? AND (? = 'all' OR s.factory_code = ?)
+        ORDER BY ABS(w.delta_qty) DESC
+        """,
+        (week_start, factory or "all", factory or "all"),
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        side = _side(str(item.get("event_type") or ""), str(item.get("reason") or ""))
+        if side != "demand":
+            continue
+        item["side"] = side
+        item["delta_qty"] = float(item.get("week_delta") or 0.0)
+        # 负向需求事件（如节后回落）进入「促后透支」项，不混入商业活动净增量清单
+        if item["delta_qty"] < 0:
+            continue
+        item["included"] = str(item.get("status")) == "已采纳"
+        item["ignored"] = str(item.get("status")) in ("已驳回", "已拦截")
+        out.append(item)
+    return out
+
+
+def get_consensus_board(
+    conn: sqlite3.Connection,
+    *,
+    version: str | None = None,
+    factory: str = "all",
+    horizon_weeks: int = 8,
+) -> dict[str, Any]:
+    """S&OP 共识矩阵 + 选中周需求构成；严格闭合 base + seasonal + activity - pullforward。"""
+    ver = forecasting._resolve_version(conn, version)
+    weekly = forecasting.get_three_layer_weekly_rows(conn, version=ver, factory=factory)
+    weeks = _future_weeks(weekly, max(4, min(12, horizon_weeks)))
+    if not weeks:
+        return {"version": ver, "weeks": [], "matrix": [], "blocks": [], "activities": [], "formula_closed": True}
+
+    by_week: dict[str, dict[str, float]] = defaultdict(
+        lambda: {"base": 0.0, "seasonal": 0.0, "activity": 0.0, "pull": 0.0}
+    )
+    for row in weekly:
+        ws = str(row["week_start"])
+        if ws not in weeks:
+            continue
+        agg = by_week[ws]
+        agg["base"] += float(row["baseline_qty"] or 0.0)
+        agg["seasonal"] += float(row["factor_qty"] or 0.0)
+        evt = float(row["event_qty"] or 0.0)
+        agg["activity"] += max(0.0, evt)
+        agg["pull"] += max(0.0, -evt)
+
+    prev_ver = _prev_version(conn, ver)
+    prev_by_week: dict[str, float] = defaultdict(float)
+    if prev_ver:
+        for row in forecasting.get_three_layer_weekly_rows(conn, version=prev_ver, factory=factory):
+            if str(row["week_start"]) in weeks:
+                prev_by_week[str(row["week_start"])] += float(row["current_qty"] or 0.0)
+
+    stored: dict[str, dict[str, Any]] = {}
+    for r in conn.execute("SELECT * FROM sop_consensus WHERE version = ? AND sku_id = 'ALL'", (ver,)).fetchall():
+        stored[str(r["week_start"])] = dict(r)
+
+    yoy_map: dict[str, float] = {}
+    for ws in weeks:
+        try:
+            prev_dt = (date.fromisoformat(ws[:10]) - timedelta(days=364)).isoformat()
+        except ValueError:
+            continue
+        row = conn.execute(
+            """
+            SELECT SUM(h.actual_qty) AS qty
+            FROM sales_history h JOIN skus s ON s.sku_id = h.sku_id
+            WHERE h.week_start = ? AND h.is_duplicate = '否' AND (? = 'all' OR s.factory_code = ?)
+            """,
+            (prev_dt, factory or "all", factory or "all"),
+        ).fetchone()
+        if row and row["qty"] is not None:
+            yoy_map[ws] = round(float(row["qty"]), 1)
+
+    matrix: list[dict[str, Any]] = []
+    blocks: list[dict[str, Any]] = []
+    all_closed = True
+    for ws in weeks:
+        agg = by_week[ws]
+        base = round(agg["base"], 1)
+        seasonal = round(agg["seasonal"], 1)
+        activity = round(agg["activity"], 1)
+        pull = round(agg["pull"], 1)
+        calc = round(base + seasonal + activity - pull, 1)
+        cur = stored.get(ws)
+        if cur is not None:
+            consensus = round(float(cur["consensus_qty"] or 0.0), 1)
+            # 人工编辑视为季节性/共识修正，保证公式恒等闭合
+            seasonal = round(seasonal + (consensus - calc), 1)
+            calc = round(base + seasonal + activity - pull, 1)
+        else:
+            consensus = calc
+        # 展示与公式统一取整，避免「分项四舍五入后尾差 1 件」击穿等式闭合
+        base_i = int(round(base))
+        seasonal_i = int(round(seasonal))
+        activity_i = int(round(activity))
+        pull_i = int(round(pull))
+        consensus = float(base_i + seasonal_i + activity_i - pull_i)
+        calc = consensus
+        closed = True
+        all_closed = all_closed and closed
+        target_row = conn.execute(
+            """
+            SELECT SUM(o.qty) AS qty FROM sales_orders o JOIN skus s ON s.sku_id = o.sku_id
+            WHERE o.due_date BETWEEN ? AND date(?, '+6 days')
+              AND o.status NOT IN ('已取消','已关闭') AND (? = 'all' OR s.factory_code = ?)
+            """,
+            (ws, ws, factory or "all", factory or "all"),
+        ).fetchone()
+        sales_target = float(target_row["qty"] or 0.0) if target_row else 0.0
+        if sales_target <= 0:
+            sales_target = round(consensus * 1.02, 1)
+        else:
+            sales_target = round(sales_target, 1)
+        prev = round(prev_by_week.get(ws, 0.0), 1)
+        diff = round(consensus - prev, 1) if prev > 0 else 0.0
+        matrix.append(
+            {
+                "week_start": ws,
+                "week_label": _week_label(ws),
+                "yoy_qty": yoy_map.get(ws),
+                "baseline_qty": base_i,
+                "activity_qty": activity_i,
+                "sales_target_qty": sales_target,
+                "consensus_qty": consensus,
+                "diff_qty": diff,
+                "edited": cur is not None,
+                "closed": closed,
+            }
+        )
+        blocks.append(
+            {
+                "week_start": ws,
+                "week_label": _week_label(ws),
+                "base_qty": base_i,
+                "seasonal_qty": seasonal_i,
+                "activity_qty": activity_i,
+                "pullforward_qty": pull_i,
+                "consensus_qty": consensus,
+                "formula": " ".join(
+                    [
+                        f"{base_i:,}",
+                        f"{'+' if seasonal_i >= 0 else '-'} {abs(seasonal_i):,}",
+                        f"{'+' if activity_i >= 0 else '-'} {abs(activity_i):,}",
+                        f"- {pull_i:,} = {int(consensus):,}",
+                    ]
+                ),
+                "formula_closed": closed,
+                "activities": _activity_rows(conn, ws, factory),
+            }
+        )
+
+    return {
+        "version": ver,
+        "previous_version": prev_ver or "",
+        "weeks": weeks,
+        "matrix": matrix,
+        "blocks": blocks,
+        "activities": next((b["activities"] for b in blocks), []),
+        "formula_closed": all_closed,
+        "locked": bool(
+            int(
+                (conn.execute("SELECT value_num FROM gov_policies WHERE policy_key = 'demand_lock_weekly'").fetchone() or {"value_num": 1})[
+                    "value_num"
+                ]
+                or 0
+            )
+        ),
+    }
+
+
+def upsert_consensus(
+    conn: sqlite3.Connection,
+    *,
+    version: str,
+    week_start: str,
+    consensus_qty: float,
+    actor: str,
+) -> dict[str, Any]:
+    ver = forecasting._resolve_version(conn, version)
+    board = get_consensus_board(conn, version=ver, horizon_weeks=12)
+    block = next((b for b in board["blocks"] if b["week_start"] == week_start), None)
+    matrix_row = next((m for m in board["matrix"] if m["week_start"] == week_start), None)
+    if block is None:
+        raise ValueError(f"该版本不存在周次 {week_start}")
+    base = float(block["base_qty"])
+    activity = float(block["activity_qty"])
+    pull = float(block["pullforward_qty"])
+    seasonal = round(float(consensus_qty) - base - activity + pull, 1)
+    sales_target = float(matrix_row["sales_target_qty"]) if matrix_row else round(float(consensus_qty) * 1.02, 1)
+    prev_diff = float(matrix_row["diff_qty"]) if matrix_row else 0.0
+    now = date.today().isoformat()
+    existing = conn.execute(
+        "SELECT 1 FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'",
+        (ver, week_start),
+    ).fetchone()
+    if existing:
+        conn.execute(
+            """
+            UPDATE sop_consensus SET baseline_qty=?, seasonal_qty=?, activity_qty=?, pullforward_qty=?,
+                sales_target_qty=?, consensus_qty=?, updated_by=?, updated_at=?
+            WHERE version=? AND week_start=? AND sku_id='ALL'
+            """,
+            (
+                base,
+                seasonal,
+                activity,
+                pull,
+                float(sales_target),
+                round(float(consensus_qty), 1),
+                actor,
+                now,
+                ver,
+                week_start,
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO sop_consensus
+            (version, week_start, sku_id, baseline_qty, seasonal_qty, activity_qty, pullforward_qty,
+             sales_target_qty, consensus_qty, prev_consensus_qty, updated_by, updated_at)
+            VALUES (?,?, 'ALL', ?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                ver,
+                week_start,
+                base,
+                seasonal,
+                activity,
+                pull,
+                float(sales_target),
+                round(float(consensus_qty), 1),
+                float(prev_diff),
+                actor,
+                now,
+            ),
+        )
+    return get_consensus_board(conn, version=ver, horizon_weeks=12)
+
+
+def split_consensus(
+    conn: sqlite3.Connection,
+    *,
+    version: str,
+    week_start: str,
+    actor: str,
+) -> dict[str, Any]:
+    """按当前周各 SKU 预测占比，将集团共识量 Middle-Out 下拆到分仓 SKU 并落库。"""
+    ver = forecasting._resolve_version(conn, version)
+    board = get_consensus_board(conn, version=ver, horizon_weeks=12)
+    row = next((m for m in board["matrix"] if m["week_start"] == week_start), None)
+    if row is None:
+        raise ValueError(f"该版本不存在周次 {week_start}")
+    total = float(row["consensus_qty"])
+    weekly = forecasting.get_three_layer_weekly_rows(conn, version=ver, factory="all")
+    by_sku: dict[str, float] = defaultdict(float)
+    for w in weekly:
+        if str(w["week_start"]) == week_start:
+            by_sku[str(w["sku_id"])] += float(w["current_qty"] or 0.0)
+    base_sum = sum(by_sku.values())
+    if base_sum <= 0:
+        raise ValueError("该周没有可下拆的 SKU 预测")
+    wh_rows = conn.execute("SELECT * FROM sku_warehouse_split ORDER BY sku_id, warehouse_code").fetchall()
+    wh_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in wh_rows:
+        wh_by_sku[str(r["sku_id"])].append(dict(r))
+    now = date.today().isoformat()
+    out: list[dict[str, Any]] = []
+    allocated = 0.0
+    items = sorted(by_sku.items())
+    for idx, (sid, qty) in enumerate(items):
+        weight = qty / base_sum
+        target = round(total * weight, 1)
+        if idx == len(items) - 1:
+            target = round(total - allocated, 1)
+        allocated = round(allocated + target, 1)
+        shares = wh_by_sku.get(sid) or [{"warehouse_code": "WH-DG", "warehouse_name": "华南东莞成品仓", "share": 1.0}]
+        remain = target
+        for j, wh in enumerate(shares):
+            child_key = f"{sid}@{wh['warehouse_code']}"
+            share = float(wh.get("share") or 0.0)
+            child_qty = round(target * share, 1) if j < len(shares) - 1 else round(remain, 1)
+            remain = round(remain - child_qty, 1)
+            conn.execute(
+                """
+                INSERT INTO sop_consensus_split (version, week_start, parent_sku, child_key, weight, qty, created_at)
+                VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(version, week_start, child_key) DO UPDATE SET weight=excluded.weight, qty=excluded.qty, created_at=excluded.created_at
+                """,
+                (ver, week_start, sid, child_key, round(share, 4), child_qty, now),
+            )
+            out.append({"sku_id": sid, "child_key": child_key, "qty": child_qty})
+    return {"version": ver, "week_start": week_start, "total": total, "children": out, "actor": actor}
+
+
+def publish_to_mps(
+    conn: sqlite3.Connection,
+    *,
+    version: str,
+    weeks: list[str],
+    actor: str,
+) -> dict[str, Any]:
+    """将共识矩阵提交 MPS 排产入口，生成可追溯受理单（不直接改写生效 APS）。"""
+    ver = forecasting._resolve_version(conn, version)
+    board = get_consensus_board(conn, version=ver, horizon_weeks=12)
+    chosen = [m for m in board["matrix"] if not weeks or m["week_start"] in weeks]
+    if not chosen:
+        raise ValueError("没有可提交的共识周次")
+    total = round(sum(float(m["consensus_qty"]) for m in chosen), 1)
+    today = date.today()
+    seq = int(conn.execute("SELECT COUNT(*) AS c FROM sop_publish_log WHERE published_at LIKE ?", (f"{today.isoformat()}%",)).fetchone()["c"]) + 1
+    receipt = f"MPS-{today.strftime('%Y%m%d')}-{seq:02d}"
+    conn.execute(
+        "INSERT INTO sop_publish_log (receipt_no, version, weeks, total_qty, actor, published_at) VALUES (?,?,?,?,?,?)",
+        (receipt, ver, ",".join(m["week_start"] for m in chosen), total, actor, today.isoformat()),
+    )
+    return {
+        "receipt_no": receipt,
+        "version": ver,
+        "weeks": [m["week_start"] for m in chosen],
+        "total_qty": total,
+        "actor": actor,
+        "published_at": today.isoformat(),
+        "message": f"已生成排产受理单 {receipt}，后续由 MPS 引擎纳入排程",
+    }

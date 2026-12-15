@@ -27,6 +27,7 @@ from backend.app.services import (
     aps_orchestrator,
     autonomy_and_docs,
     cleaning_orchestrator,
+    consensus,
     connectors,
     data_hub,
     demand_orchestrator,
@@ -99,6 +100,7 @@ def ensure_platform_ready() -> None:
                 data_hub.ensure_data_hub_seeded(conn)
                 enterprise_kb_bridge.ensure_external_kb_seeded(conn)
                 governance_center.ensure_governance_center_seeded(conn)
+                consensus.ensure_commercial_seed(conn)
                 tracing.ensure_demo_traces(conn)
                 recovered = job_runner.recover_stale_jobs(conn)
                 _log_json("INFO", "platform_ready", dialect=dialect, env=get_settings().platform_env, recovered_jobs=recovered)

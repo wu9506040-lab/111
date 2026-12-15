@@ -9,9 +9,15 @@ export interface EventWeekImpact {
   delta_qty: number;
 }
 
+export type EventSide = 'demand' | 'supply';
+
+const SUPPLY_EVENT_TYPES = new Set(['供应/缺货', '缺货', '停产', '供应', '产能', '产线超载', '设备检修']);
+const SUPPLY_EVENT_KEYWORDS = ['产线超载', '超载', '设备检修', '停机', '缺料', '供应中断', '产能受限'];
+
 export interface SalesEvent {
   event_id: string;
   event_type: string;
+  side?: EventSide;
   sku_id: string;
   sku_name: string;
   start_week: string;
@@ -83,6 +89,14 @@ export function expandEventWeeks(event: SalesEvent): EventWeekImpact[] {
   }));
 }
 
+/** 需求侧事件与供给侧异常必须分流，产线超载/检修等不得进入需求事件清单。 */
+export function eventSide(event: SalesEvent): EventSide {
+  if (event.side === 'demand' || event.side === 'supply') return event.side;
+  if (SUPPLY_EVENT_TYPES.has(event.event_type)) return 'supply';
+  const text = `${event.event_type}${event.reason || ''}`;
+  return SUPPLY_EVENT_KEYWORDS.some((keyword) => text.includes(keyword)) ? 'supply' : 'demand';
+}
+
 /** 将周起始日映射到当前图表节点；周视图精确到周，月视图取自然月。 */
 export function resolvePointKey(
   points: BalancedChartPoint[],
@@ -106,7 +120,7 @@ export function buildEventAttribution(
   granularity: TimeGranularity,
 ): Map<string, EventPointBucket> {
   const buckets = new Map<string, EventPointBucket>();
-  events.forEach((event) => {
+  events.filter((event) => eventSide(event) === 'demand').forEach((event) => {
     expandEventWeeks(event).forEach((week) => {
       const key = resolvePointKey(points, week.week_start, granularity);
       if (!key) return;
@@ -137,7 +151,7 @@ export function buildEventBarItems(
   limit = 4,
 ): EventBarItem[] {
   const items: EventBarItem[] = [];
-  events.forEach((event) => {
+  events.filter((event) => eventSide(event) === 'demand').forEach((event) => {
     if (event.status !== '已采纳' && event.status !== '待审核') return;
     const rows = expandEventWeeks(event);
     let anchorKey = '';

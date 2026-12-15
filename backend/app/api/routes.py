@@ -31,6 +31,7 @@ from backend.app.services import (
     autonomy_and_docs,
     cleaning_orchestrator,
     cockpit,
+    consensus,
     demand_orchestrator,
     events,
     execution,
@@ -83,6 +84,25 @@ class EventDecisionReq(BaseModel):
 class PipelineRunReq(BaseModel):
     trigger_by: str = "手动重算"
     actor: str = "计划员"
+
+
+class ConsensusCellReq(BaseModel):
+    version: str = ""
+    week_start: str
+    consensus_qty: float = Field(ge=0)
+    actor: str = "需求计划员"
+
+
+class ConsensusSplitReq(BaseModel):
+    version: str = ""
+    week_start: str
+    actor: str = "需求计划员"
+
+
+class ConsensusPublishReq(BaseModel):
+    version: str = ""
+    weeks: list[str] = Field(default_factory=list)
+    actor: str = "需求计划员"
 
 
 class ScenarioSelectReq(BaseModel):
@@ -480,6 +500,83 @@ def ops_experience_route(
 # ============================================================================
 
 
+@router.get("/demand/scope")
+def demand_scope(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(consensus.get_scope(conn, version=version, factory=factory))
+
+
+@router.get("/demand/consensus")
+def demand_consensus(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+    horizon_weeks: int = Query(default=8, ge=4, le=12),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(consensus.get_consensus_board(conn, version=version, factory=factory, horizon_weeks=horizon_weeks))
+
+
+@router.put("/demand/consensus")
+def demand_consensus_update(
+    body: ConsensusCellReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.upsert_consensus(
+                    conn,
+                    version=body.version,
+                    week_start=body.week_start,
+                    consensus_qty=body.consensus_qty,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("CONSENSUS_UPDATE_ERROR", str(exc), 422)
+
+
+@router.post("/demand/consensus/split")
+def demand_consensus_split(
+    body: ConsensusSplitReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.split_consensus(
+                    conn,
+                    version=body.version,
+                    week_start=body.week_start,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("CONSENSUS_SPLIT_ERROR", str(exc), 422)
+
+
+@router.post("/demand/consensus/publish")
+def demand_consensus_publish(
+    body: ConsensusPublishReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.publish_to_mps(
+                    conn,
+                    version=body.version,
+                    weeks=body.weeks,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("CONSENSUS_PUBLISH_ERROR", str(exc), 422)
+
+
 @router.get("/demand/overview")
 def demand_overview(
     version: str | None = Query(default=None),
@@ -522,9 +619,15 @@ def demand_pipeline_run(
 
 
 @router.get("/demand/events")
-def demand_events_list(sku_id: str | None = Query(default=None), status: str | None = Query(default=None)) -> dict[str, Any]:
+def demand_events_list(
+    sku_id: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    side: str = Query(default="demand"),
+) -> dict[str, Any]:
     with db_session() as conn:
-        return ok(events.list_events(conn, sku_id=sku_id, status=status))
+        if side == "all":
+            return ok(events.list_events(conn, sku_id=sku_id, status=status))
+        return ok(consensus.list_demand_events(conn, sku_id=sku_id, status=status))
 
 
 @router.post("/demand/events/draft")

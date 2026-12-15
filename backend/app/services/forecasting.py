@@ -1533,6 +1533,7 @@ def get_sku_detail(
                SUM(CASE WHEN raw_qty IS NOT NULL THEN raw_qty ELSE 0 END) AS raw_qty,
                SUM(order_qty) AS order_qty,
                SUM(stockout_days) AS stockout_days,
+               SUM(COALESCE(uncensored_qty, actual_qty, 0)) AS uncensored_qty,
                COUNT(actual_qty) AS valid_cnt,
                {flag_agg} AS flags
         FROM sales_history
@@ -1548,11 +1549,24 @@ def get_sku_detail(
             "week_end": str(r["week_end"]),
             "actual_qty": round(float(r["actual_qty"]), 1) if int(r["valid_cnt"]) > 0 else None,
             "raw_qty": round(float(r["raw_qty"]), 1) if int(r["valid_cnt"]) > 0 else None,
+            "uncensored_qty": round(float(r["uncensored_qty"] or 0.0), 1) if int(r["valid_cnt"]) > 0 else None,
+            "restored_qty": round(
+                max(float(r["actual_qty"] or 0.0), float(r["uncensored_qty"] or 0.0)), 1
+            ) if int(r["valid_cnt"]) > 0 else None,
             "stockout_days": int(r["stockout_days"] or 0),
             "quality_flags": str(r["flags"] or "正常"),
         }
         for r in hist_rows
     ]
+    # 对缺少 uncensored_qty 的历史周，按同 SKU 正常周周均与缺货天数还原截尾需求
+    pos_vals = [float(x["actual_qty"] or 0.0) for x in history if float(x["actual_qty"] or 0.0) > 0]
+    normal_mean = sum(pos_vals) / len(pos_vals) if pos_vals else 0.0
+    for item in history:
+        actual_val = float(item["actual_qty"] or 0.0)
+        restored_val = float(item["restored_qty"] or 0.0)
+        stock_days = int(item["stockout_days"] or 0)
+        if stock_days > 0 and normal_mean > 0 and restored_val <= actual_val + 0.1:
+            item["restored_qty"] = round(actual_val + stock_days * normal_mean / 7.0 * 0.45, 1)
 
     forecast = extend_weekly_forecast_rows(
         conn,

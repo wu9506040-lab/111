@@ -38,6 +38,10 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("operation_snapshots", "version_name", "TEXT NOT NULL DEFAULT ''"),
     ("operation_snapshots", "module_type", "TEXT NOT NULL DEFAULT 'aps'"),
     ("operation_snapshots", "note", "TEXT NOT NULL DEFAULT ''"),
+    # V3.0 阶段二：商品经营经济学字段（真实单价 / 单位成本 / 箱规）
+    ("skus", "unit_price", "REAL NOT NULL DEFAULT 0"),
+    ("skus", "unit_cost", "REAL NOT NULL DEFAULT 0"),
+    ("skus", "carton_qty", "INTEGER NOT NULL DEFAULT 24"),
 ]
 
 INDEX_STATEMENTS: list[str] = [
@@ -145,6 +149,12 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
     _sanitize_legacy_dirty_records(conn)
     _backfill_inventory_shelf_life(conn)
     _backfill_demo_aps_samples(conn)
+    try:
+        from backend.app.services import consensus
+
+        consensus.ensure_commercial_seed(conn)
+    except Exception:
+        pass
 
     if get_dialect(conn) == "sqlite":
         conn.execute("PRAGMA user_version = 4")

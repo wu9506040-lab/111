@@ -776,6 +776,14 @@ def onboarding_apply_api(
 # ============================================================================
 
 
+class SimRecomputeReq(BaseModel):
+    params: dict[str, Any]
+    strategies: dict[str, Any] | None = None
+    factory: str = "all"
+    actor: str = "计划员"
+    parsed_by: str = "manual-recompute"
+
+
 class SimPublishReq(BaseModel):
     publish_demand: bool = False
     demand_version_name: str = ""
@@ -785,6 +793,8 @@ class SimPublishReq(BaseModel):
     demand_draft: dict[str, Any] | None = None
     aps_draft: dict[str, Any] | None = None
     maint_blocks: list[dict[str, Any]] | None = None
+    selected_change_ids: list[str] | None = None
+    strategies: dict[str, Any] | None = None
     actor: str = "计划员"
 
 
@@ -873,12 +883,31 @@ async def sim_parse_and_run_api(
         return ok(simulator.parse_and_run(conn, text=merged_text, factory=factory, actor=actor))
 
 
+@router.post("/sim/recompute")
+def sim_recompute_api(
+    body: SimRecomputeReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> dict[str, Any]:
+    """人工微调推演参数或勾选 3 大策略组合拳后，即时重算 4 步白盒流水与四页业财对比。"""
+    with db_session() as conn:
+        return ok(
+            simulator.recompute(
+                conn,
+                params=body.params,
+                strategies=body.strategies,
+                factory=body.factory,
+                actor=body.actor,
+                parsed_by=body.parsed_by,
+            )
+        )
+
+
 @router.post("/sim/publish")
 def sim_publish_api(
     body: SimPublishReq,
     _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> dict[str, Any]:
-    """按实际变动范围发布：可只发预测、只发排产或同时发布，并写入版本归档快照。"""
+    """按人工审查后的改动清单发布生效，并写入版本快照与审计日志。"""
     with db_session() as conn:
         return ok(
             simulator.publish(
@@ -891,6 +920,8 @@ def sim_publish_api(
                 demand_draft=body.demand_draft,
                 aps_draft=body.aps_draft,
                 maint_blocks=body.maint_blocks,
+                selected_change_ids=body.selected_change_ids,
+                strategies=body.strategies,
                 actor=body.actor,
             )
         )

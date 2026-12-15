@@ -4433,3 +4433,321 @@ body {
 @media (max-width: 980px) {
   .v3-sop-main-grid { grid-template-columns: 1fr; }
 }
+
+
+/* ===== 全站平行推演态：白盒 4 步流水 + 人工可编辑参数 + 策略组合拳 ===== */
+.sim-examples-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.sim-examples-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #9a3412;
+}
+.sim-example-chip {
+  border: 1px solid #fdba74;
+  background: #fff7ed;
+  color: #9a3412;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.sim-example-chip:hover:not(:disabled) {
+  background: #ffedd5;
+  border-color: #f97316;
+}
+.sim-clarify-box {
+  background: #fef3c7;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.sim-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 14px;
+  padding: 14px 18px 16px;
+  background: #fffaf5;
+  border-top: 1px solid #fed7aa;
+  color: #1e293b;
+}
+.sim-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.sim-panel-head strong {
+  font-size: 13.5px;
+  color: #0f172a;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.sim-panel-head span {
+  font-size: 11.5px;
+  color: #64748b;
+}
+.sim-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sim-step-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #2563eb;
+  border-radius: 8px;
+  padding: 9px 12px;
+}
+.sim-step-card.is-warn {
+  border-left-color: #f59e0b;
+}
+.sim-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.sim-step-num {
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.sim-step-summary {
+  font-size: 12px;
+  color: #475569;
+  margin-left: auto;
+}
+.sim-step-bullets {
+  margin: 4px 0 0 16px;
+  padding: 0;
+  font-size: 12px;
+  color: #334155;
+  line-height: 1.55;
+}
+.sim-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.sim-compare-table th,
+.sim-compare-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid #f1f5f9;
+  text-align: left;
+}
+.sim-compare-table th {
+  color: #64748b;
+  font-weight: 600;
+  background: #f8fafc;
+}
+.sim-compare-table td.is-good {
+  color: #059669;
+  font-weight: 700;
+}
+.sim-compare-table td.is-bad {
+  color: #dc2626;
+  font-weight: 700;
+}
+.sim-controls-col {
+  background: #ffffff;
+  border: 1px solid #fed7aa;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sim-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.sim-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #475569;
+}
+.sim-field select,
+.sim-field input {
+  height: 32px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  color: #0f172a;
+  background: #fff;
+}
+.sim-strategy-box {
+  border-top: 1px dashed #fed7aa;
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sim-strategy-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #9a3412;
+}
+.sim-strategy-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  color: #1e293b;
+}
+.sim-check-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.sim-transfer-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-left: 22px;
+}
+.sim-transfer-ctrl input[type="range"] {
+  flex: 1;
+}
+.sim-ot-label {
+  font-size: 12px;
+  color: #475569;
+}
+.sim-recompute-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid #f1f5f9;
+}
+.sim-recompute-hint {
+  font-size: 11.5px;
+  color: #64748b;
+}
+.sim-change-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.sim-change-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  cursor: pointer;
+}
+.sim-change-item strong {
+  display: block;
+  font-size: 13px;
+  color: #0f172a;
+}
+.sim-change-item span {
+  display: block;
+  font-size: 12px;
+  color: #64748b;
+  margin-top: 2px;
+}
+.sim-modal-summary {
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  color: #9a3412;
+}
+.v3-legend .is-sim-curve {
+  background: none;
+  border-top: 2.5px dashed #f97316;
+  height: 0;
+  width: 18px;
+  border-radius: 0;
+  display: inline-block;
+  vertical-align: middle;
+}
+/* 经营总览 12 周大盘图例：显式高优先级，确保虚线/实线/柱色与图内 100% 一致 */
+.v3-cockpit .v3-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 6px 14px 2px;
+  font-size: 11px;
+  color: #475569;
+}
+.v3-cockpit .v3-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.v3-cockpit .v3-legend i {
+  width: 18px;
+  height: 0;
+  border-radius: 0;
+  background: none;
+  display: inline-block;
+}
+.v3-cockpit .v3-legend i.is-bar {
+  width: 14px;
+  height: 9px;
+  border-radius: 2px;
+  background: #cbd5e1;
+  border: 1px solid #94a3b8;
+}
+.v3-cockpit .v3-legend i.is-plan {
+  width: 14px;
+  height: 9px;
+  border-radius: 2px;
+  background: rgba(96, 165, 250, 0.85);
+  border: none;
+}
+.v3-cockpit .v3-legend i.is-band {
+  width: 14px;
+  height: 9px;
+  border-radius: 2px;
+  background: #c7d2fe;
+  border: none;
+}
+.v3-cockpit .v3-legend i.is-sales {
+  border-top: 2.5px solid #0f172a;
+}
+.v3-cockpit .v3-legend i.is-demand {
+  border-top: 2.5px dashed #4f46e5;
+}
+.v3-cockpit .v3-legend i.is-cap {
+  border-top: 2.5px solid #dc2626;
+}
+.v3-cockpit .v3-legend i.is-design {
+  border-top: 2px dashed #d97706;
+}
+.v3-cockpit .v3-legend i.is-inventory {
+  border-top: 2.5px solid #2563eb;
+}
+.v3-cockpit .v3-legend i.is-safety {
+  border-top: 2px dashed #f59e0b;
+}

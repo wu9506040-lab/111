@@ -33,11 +33,75 @@ export interface ToastItem {
   text: string;
 }
 
-/** 一次模拟推演的后端返回：事件类型、白盒口径、改前改后差值、三侧草稿。 */
+export interface SimParams {
+  event_type: 'insert' | 'factory' | 'market' | 'material';
+  sku_id: string;
+  sku_name: string;
+  line_code: string;
+  line_name: string;
+  material_code: string;
+  material_name: string;
+  qty: number;
+  pct: number;
+  hours: number;
+  delay_days: number;
+  target_date: string;
+  note: string;
+}
+
+export interface SimStrategies {
+  enable_transfer: boolean;
+  transfer_qty: number;
+  use_alternate_material: boolean;
+  overtime_hours: 0 | 4 | 8;
+}
+
+export interface SimCompareRow {
+  metric: string;
+  unit: string;
+  before: number;
+  after: number;
+  delta: number;
+  good: boolean;
+}
+
+export interface SimStep {
+  step_no: number;
+  key: 'parse' | 'inventory' | 'schedule' | 'finance';
+  title: string;
+  status: 'ok' | 'warn';
+  summary: string;
+  details?: string[];
+  comparison?: SimCompareRow[];
+}
+
+export interface SimChangeItem {
+  id: string;
+  domain: 'demand' | 'inventory' | 'aps';
+  title: string;
+  detail: string;
+  selected: boolean;
+}
+
+export interface SimOptionsMeta {
+  skus: { sku_id: string; sku_name: string; main_line: string }[];
+  lines: { line_code: string; line_name: string }[];
+  materials: { material_code: string; material_name: string }[];
+}
+
+/** 一次模拟推演的后端返回：事件类型、4步白盒流水、可编辑参数、策略组合与改前改后差值。 */
 export interface SimResult {
-  event_type: 'factory' | 'insert' | 'market' | 'mixed';
+  event_type: 'factory' | 'insert' | 'market' | 'material' | 'mixed' | 'clarify';
+  needs_clarification?: boolean;
+  clarification_message?: string;
+  examples?: { id: string; label: string; text: string }[];
   scope_rule: string;
   summary: string;
+  parsed_params?: SimParams | null;
+  strategies?: SimStrategies;
+  steps?: SimStep[];
+  change_items?: SimChangeItem[];
+  options_meta?: SimOptionsMeta;
   diff: {
     old_forecast_sum: number;
     new_forecast_sum: number;
@@ -45,11 +109,23 @@ export interface SimResult {
     new_late_count: number;
     old_otd: number;
     new_otd: number;
+    old_inventory_qty?: number;
+    new_inventory_qty?: number;
+    old_kitting_pct?: number;
+    new_kitting_pct?: number;
+    net_profit_delta_wan?: number;
+    line_code?: string;
+    old_line_load?: number;
+    new_line_load?: number;
+    transfer_trucks?: number;
+    freight_cost_yuan?: number;
+    src_remain_dos?: number;
+    overtime_cost_yuan?: number;
   };
-  demand_draft: Record<string, any> | null;
-  inventory_draft: Record<string, any> | null;
-  aps_draft: Record<string, any> | null;
-  maint_blocks: Record<string, any>[];
+  demand_draft: Record<string, unknown> | null;
+  inventory_draft: Record<string, unknown> | null;
+  aps_draft: Record<string, unknown> | null;
+  maint_blocks: Record<string, unknown>[];
   computed_at: string;
   parsed_by: string;
   actor: string;
@@ -64,7 +140,7 @@ export interface SimState {
   /** 三侧影响范围：由后端 event_type 自动点亮，也允许人工改只看某几侧。 */
   affected: { demand: boolean; inventory: boolean; aps: boolean };
   /** 计划员在甘特草稿上手工挪过的工单，发布时一并落库。 */
-  apsDraftEdited: Record<string, any> | null;
+  apsDraftEdited: Record<string, unknown> | null;
   publishedVersion: string;
   /** 发布后由治理中心统一签发的变更单号（CR-YYYYMMDD-NN）。 */
   publishedCr: string;
@@ -113,9 +189,15 @@ interface AppContextValue {
   exitGlobalSim: () => void;
   resetGlobalSim: () => void;
   runGlobalSimEvent: (text: string, files?: File[]) => Promise<SimResult | null>;
+  recomputeGlobalSim: (params: SimParams, strategies: SimStrategies) => Promise<SimResult | null>;
   setSimAffected: (next: { demand: boolean; inventory: boolean; aps: boolean }) => void;
-  setApsDraftEdited: (draft: Record<string, any> | null) => void;
-  publishGlobalSim: (opts?: { demandVersionName?: string; apsVersionName?: string; note?: string }) => Promise<void>;
+  setApsDraftEdited: (draft: Record<string, unknown> | null) => void;
+  publishGlobalSim: (opts?: {
+    demandVersionName?: string;
+    apsVersionName?: string;
+    note?: string;
+    selectedChangeIds?: string[];
+  }) => Promise<void>;
 }
 
 const GOVERNANCE_ROUTE = '/governance';
@@ -265,7 +347,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSimState((prev) => ({ ...prev, affected: next }));
   }, []);
 
-  const setApsDraftEdited = useCallback((draft: Record<string, any> | null) => {
+  const setApsDraftEdited = useCallback((draft: Record<string, unknown> | null) => {
     setSimState((prev) => ({
       ...prev,
       apsDraftEdited: draft,
@@ -280,6 +362,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSimState((prev) => ({ ...prev, running: true, active: true }));
       try {
         const res = await apiPostForm<SimResult>('/sim/parse-and-run', { text: trimmed, factory, actor: currentUser.display_name }, files);
+        if (res.needs_clarification) {
+          setSimState((prev) => ({
+            ...prev,
+            running: false,
+            composerOpen: true,
+            result: res,
+          }));
+          pushToast('warn', res.clarification_message || '请描述具体的产销推演事件');
+          return res;
+        }
         setSimState((prev) => ({
           ...prev,
           running: false,
@@ -302,11 +394,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [factory, currentUser.display_name, pushToast],
   );
 
+  const recomputeGlobalSim = useCallback(
+    async (params: SimParams, strategies: SimStrategies): Promise<SimResult | null> => {
+      setSimState((prev) => ({ ...prev, running: true, active: true }));
+      try {
+        const res = await apiPost<SimResult>('/sim/recompute', {
+          params,
+          strategies,
+          factory,
+          actor: currentUser.display_name,
+          parsed_by: 'manual-recompute',
+        });
+        setSimState((prev) => ({
+          ...prev,
+          running: false,
+          result: res,
+          affected: {
+            demand: Boolean(res.demand_draft),
+            inventory: Boolean(res.inventory_draft),
+            aps: Boolean(res.aps_draft),
+          },
+          apsDraftEdited: res.aps_draft,
+        }));
+        pushToast('ok', `已按人工调整重算：交付率 ${res.diff.old_otd}% → ${res.diff.new_otd}%`);
+        return res;
+      } catch (err) {
+        setSimState((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '按调整重算失败');
+        return null;
+      }
+    },
+    [factory, currentUser.display_name, pushToast],
+  );
+
   const publishGlobalSim = useCallback(
-    async (opts?: { demandVersionName?: string; apsVersionName?: string; note?: string }) => {
+    async (opts?: {
+      demandVersionName?: string;
+      apsVersionName?: string;
+      note?: string;
+      selectedChangeIds?: string[];
+    }) => {
       const res = simState.result;
       const hasApsDraft = Boolean(simState.apsDraftEdited);
-      if (!res && !hasApsDraft) {
+      if ((!res || res.needs_clarification) && !hasApsDraft) {
         pushToast('warn', '还没有可发布的推演结果或排产草稿');
         return;
       }
@@ -331,6 +461,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           demand_draft: res?.demand_draft ?? null,
           aps_draft: simState.apsDraftEdited || res?.aps_draft || null,
           maint_blocks: res?.maint_blocks ?? [],
+          selected_change_ids: opts?.selectedChangeIds ?? (res?.change_items || []).filter((c) => c.selected).map((c) => c.id),
+          strategies: res?.strategies ?? null,
           actor: currentUser.display_name,
         });
         let crNo = '';
@@ -401,6 +533,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         exitGlobalSim,
         resetGlobalSim,
         runGlobalSimEvent,
+        recomputeGlobalSim,
         setSimAffected,
         setApsDraftEdited,
         publishGlobalSim,

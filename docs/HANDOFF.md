@@ -5,6 +5,37 @@
 
 ---
 
+## 2026-12-15 · 经营总览 12 周大盘视觉精修 + 白盒人机协同平行推演工作台
+
+- **完成阶段**：① 经营总览 12 周产销平衡大盘企业级配色/线型/真虚线图例与 2 位小数 Tooltip 精修；② 全站平行推演态（`GlobalSimBar` + `/api/v1/sim/parse-and-run` + `/api/v1/sim/recompute` + `/api/v1/sim/publish`）升级为 4 步白盒透明 + 人工可编辑参数 + 3 大应对策略组合拳 + 可逐条审查变更单发布（基于 `ab0f2c6`）
+- **改动文件清单**：
+  - `backend/app/services/simulator.py` + `backend/app/api/routers/enterprise.py`：
+    - 接入模型无关 `agno_harness.build_agno_model(cfg)` 结构化意图解析（支持 `insert` / `factory` / `market` / `material` 4 类事件），无效闲聊明确返回 `needs_clarification=True` 引导澄清，**彻底消灭旧版兜底 `-15%`**；
+    - 对齐 V3.0 统一基准（交付率 `85.7%` / 全网总库存 `64,980 箱` / 原料齐套率 `92.9%` / 14 天 APS），清理旧版 `67.9%` 冲突；
+    - 新增 `POST /api/v1/sim/recompute` 与 `steps[]` 4 步白盒演算流水、3 大策略组合拳实时算账（跨仓紧急调拨 / 启用已审批替代料 / 瓶颈产线弹性区加班 `0h/4h/8h`）及 `change_items[]` 可逐条勾选改动清单；升级 `POST /api/v1/sim/publish` 写入快照与 `append_audit` 审计日志。
+  - `frontend/src/store/AppContext.tsx` + `frontend/src/components/GlobalSimBar.tsx`：
+    - 输入框上方提供 4 个一键示例场景胶囊；下方可展开/收起「4 步白盒演算流水 + 人工纠偏参数表单 + 3 大应对策略组合拳」；点击 `按调整重算` 实时刷新 4 步流水与四页对比；发布弹窗支持逐条勾选/剔除改动项。
+  - `frontend/src/pages/CockpitPage.tsx` + `frontend/src/styles/app.css`：
+    - `实际产出（历史）` 改为中性浅灰 `#cbd5e1`（描边 `#94a3b8`），`计划 MPS 产出（未来）` 改为通透天蓝 `#60a5fa`（0.85 不透明度）；
+    - `实际销量` `#0f172a`（2.5px）、`未来预测需求` 靛蓝虚线 `#4f46e5`（2.5px + 节点圆点）、`有效产能` 警戒红实线 `#dc2626`（2.5px）、`设计最大产能` 暖橙虚线 `#d97706`（2px），彻底消除双红线打架；
+    - 独立高优先级 `.v3-cockpit .v3-legend` 真虚线/实线/柱色图例 100% 一致；
+    - Tooltip 统一保留 **2 位小数**（如 `1.71 万箱`、`2.28 万箱`），历史周仅显示 `历史销量` 与 `实际产出`（隐藏空值 `计划产出`）；推演态叠加橙色推演对比虚线。
+  - `backend/tests/test_mts_golden_cases.py`：新增 `test_whitebox_global_sim_parse_clarify_recompute_publish` 回归用例。
+
+### Playwright `1440×900` 实测验收结果（0 报错、0 溢出）
+1. **经营总览主图精修**：
+   - 图例实测样式：`demand` 为 `dashed rgb(79, 70, 229)`、`design` 为 `dashed rgb(217, 119, 6)`、`bar` 为 `rgb(203, 213, 225)`、`plan` 为 `rgba(96, 165, 250, 0.85)`；
+   - 历史周 Tooltip：`11-23 周 · 历史实绩 | 历史销量 1.71 万箱 | 实际产出 1.66 万箱`（2 位小数，无 `计划产出`）；
+   - 未来周 Tooltip：`12-14 周 · 未来预测 | 预测需求 2.28 万箱 | 计划 MPS 产出 1.67 万箱 | 有效产能 1.70 万箱 | 设计最大产能 1.80 万箱 | 供需缺口 +0.58 万箱`；
+2. **白盒推演全链路闭环**：
+   - 闲聊输入「你好呀今天天气真不错」→ 明确弹出澄清引导（`不会自动乱猜 -15%`）；
+   - 点击示例「急单插单 · 酥心糖礼盒 500箱」→ 展开 4 步白盒流水（`交付率 85.7%→83.4%`、`齐套率 92.9%→92.9%`、`净收益 +1.00 万`）；
+   - 人工改数量为 `800` + 勾选 `启用已审批替代料` + `加班 4h` → 点击 `按调整重算` → 实测改善至 **`交付率 85.7%→86.9%`、`齐套率 92.9%→96.4%`、`净收益 +5.90 万`**；
+   - 点击 `生成并发布统一变更单` → 展示 3 条可审查改动项 → 确认发布返回 `200 OK`（`/sim/publish` + `/governance/change-requests`）并干净退出恢复基线；
+3. **工程红线**：`python -m pytest -q` 全绿（98 passed, 0 failed）、`cd frontend && npm run build` 0 报错、`frontend/src` `any` / `eslint-disable` 0 匹配、`git diff` 0 密钥泄露。
+
+---
+
 ## 2026-12-15 · 模型无关 Agno Agent Harness 升级 + 经营总览 12-14 标签去重叠
 
 - **完成阶段**：引入开源模型无关 Agent 框架 **Agno (`agno 3.3.4`)** 重构 `backend/app/agent/`，补齐平台权威知识工具与防上下文污染护栏，修复经营总览主图 `12-14` 同周标注点重叠（基于 `2e1af0b`）

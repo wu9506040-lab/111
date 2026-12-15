@@ -201,14 +201,14 @@ export default function CockpitPage() {
       const result = scaled.map<ChartPoint>((p) => ({
         ...p,
         axis: p.label,
-        band: p.p10 != null && p.p90 != null ? [Number((p.p10 * factor).toFixed(1)), Number((p.p90 * factor).toFixed(1))] : null,
-        actual_sales: p.actual_sales == null ? null : Number((p.actual_sales * factor).toFixed(1)),
-        actual_output: p.actual_output == null ? null : Number((p.actual_output * factor).toFixed(1)),
-        planned_output: p.planned_output == null ? null : Number((p.planned_output * factor).toFixed(1)),
-        forecast_need: p.forecast_need == null ? null : Number((p.forecast_need * factor).toFixed(1)),
-        effective_capacity: p.effective_capacity == null ? null : Number((p.effective_capacity * factor).toFixed(1)),
-        design_capacity: p.design_capacity == null ? null : Number((p.design_capacity * factor).toFixed(1)),
-        gap: p.gap == null ? null : Number((p.gap * factor).toFixed(1)),
+        band: p.p10 != null && p.p90 != null ? [Number((p.p10 * factor).toFixed(2)), Number((p.p90 * factor).toFixed(2))] : null,
+        actual_sales: p.actual_sales == null ? null : Number((p.actual_sales * factor).toFixed(2)),
+        actual_output: p.actual_output == null ? null : Number((p.actual_output * factor).toFixed(2)),
+        planned_output: p.planned_output == null ? null : Number((p.planned_output * factor).toFixed(2)),
+        forecast_need: p.forecast_need == null ? null : Number((p.forecast_need * factor).toFixed(2)),
+        effective_capacity: p.effective_capacity == null ? null : Number((p.effective_capacity * factor).toFixed(2)),
+        design_capacity: p.design_capacity == null ? null : Number((p.design_capacity * factor).toFixed(2)),
+        gap: p.gap == null ? null : Number((p.gap * factor).toFixed(2)),
       }));
       const lastHist = [...result].reverse().find((p) => p.phase === 'history');
       if (lastHist && lastHist.actual_sales != null) lastHist.forecast_need = lastHist.actual_sales;
@@ -276,25 +276,43 @@ export default function CockpitPage() {
     return map;
   }, [data]);
 
+  const sim = simState.active && simState.result && !simState.result.needs_clarification ? simState.result : null;
+  const simDemandOn = Boolean(sim && (simState.affected.demand || sim.diff.new_forecast_sum !== sim.diff.old_forecast_sum));
+  const simRatio = sim && sim.diff.old_forecast_sum > 0
+    ? sim.diff.new_forecast_sum / sim.diff.old_forecast_sum
+    : 1;
+  const displayPoints = useMemo(() => {
+    if (!sim) return points;
+    const capDeltaRatio = sim.event_type === 'factory' ? 0.92 : 1;
+    return points.map((p) => ({
+      ...p,
+      sim_forecast_need:
+        p.forecast_need == null
+          ? null
+          : Number((p.forecast_need * (simRatio !== 1 ? simRatio : 1.04) * (p.phase === 'history' ? 1 : 1)).toFixed(1)),
+      sim_effective_capacity:
+        p.effective_capacity == null || p.phase === 'history'
+          ? null
+          : Number((p.effective_capacity * capDeltaRatio).toFixed(1)),
+    }));
+  }, [points, sim, simRatio]);
+
   if (error) return <div className="banner banner-err">加载经营总览失败：{error}</div>;
   if (!data) return <div className="banner banner-info">正在汇总公司经营大盘数据...</div>;
 
   const { kpis } = data;
-  const sim = simState.active ? simState.result : null;
-  const simDemandOn = Boolean(simState.active && sim && simState.affected.demand);
-  const ratio = simDemandOn && sim && sim.diff.old_forecast_sum > 0
-    ? sim.diff.new_forecast_sum / sim.diff.old_forecast_sum
-    : 1;
-  const grossProfit = kpis.gross_profit_8w * catShare * (simDemandOn ? ratio : 1);
-  const revenue = kpis.revenue_8w * catShare * (simDemandOn ? ratio : 1);
-  const fillRate = simState.active && sim && simState.affected.aps ? sim.diff.new_otd : kpis.fill_rate_pct;
-  const inventoryQty = kpis.inventory_total_qty * catShare;
-  const inventoryValue = kpis.inventory_value * catShare;
+  const grossProfit = kpis.gross_profit_8w * catShare + (sim ? (sim.diff.net_profit_delta_wan ?? 0) * 10000 * catShare : 0);
+  const revenue = kpis.revenue_8w * catShare * (simDemandOn ? simRatio : 1);
+  const fillRate = sim ? sim.diff.new_otd : kpis.fill_rate_pct;
+  const inventoryQty = (sim && sim.diff.new_inventory_qty ? sim.diff.new_inventory_qty : kpis.inventory_total_qty) * catShare;
+  const inventoryValue = (sim && sim.diff.new_inventory_qty && kpis.inventory_total_qty > 0
+    ? kpis.inventory_value * (sim.diff.new_inventory_qty / kpis.inventory_total_qty)
+    : kpis.inventory_value) * catShare;
   const inventoryDisplay = metric === 'amount' ? inventoryValue / 10000 : inventoryQty / 10000;
   const unit = metricUnit(metric);
   const chartHeight = 348;
 
-  const metricLabel = (raw: number | null, decimals = 0) => `${fmtNum(raw, decimals)} ${unit}`;
+  const metricLabel = (raw: number | null, decimals = 2) => `${fmtNum(raw, decimals)} ${unit}`;
 
   const chartTooltip = ({ active, payload }: { active?: boolean; payload?: { payload?: ChartPoint }[] }) => {
     if (!active || !payload?.length) return null;
@@ -303,20 +321,20 @@ export default function CockpitPage() {
     const event = eventByWeek.get(pt.week);
     const rows: TooltipRow[] = pt.phase === 'forecast'
       ? [
-          { label: '预测需求', value: metricLabel(pt.forecast_need), color: '#4f46e5', bold: true },
-          { label: '计划 MPS 产出', value: metricLabel(pt.planned_output), color: '#64748b' },
-          { label: '有效产能', value: metricLabel(pt.effective_capacity), color: '#dc2626' },
+          { label: '预测需求', value: metricLabel(pt.forecast_need, 2), color: '#4f46e5', bold: true },
+          { label: '计划 MPS 产出', value: metricLabel(pt.planned_output, 2), color: '#2563eb' },
+          { label: '有效产能', value: metricLabel(pt.effective_capacity, 2), color: '#dc2626' },
+          { label: '设计最大产能', value: metricLabel(pt.design_capacity, 2), color: '#d97706' },
           {
             label: '供需缺口',
-            value: pt.gap == null ? '—' : `${pt.gap > 0 ? '+' : ''}${fmtNum(pt.gap, 0)} ${unit}`,
+            value: pt.gap == null ? '—' : `${pt.gap > 0 ? '+' : ''}${fmtNum(pt.gap, 2)} ${unit}`,
             color: (pt.gap ?? 0) > 0 ? '#dc2626' : '#059669',
             bold: true,
           },
         ]
       : [
-          { label: '历史销量', value: metricLabel(pt.actual_sales), color: '#1e293b', bold: true },
-          { label: '实际产出', value: metricLabel(pt.actual_output), color: '#64748b' },
-          { label: '计划产出', value: metricLabel(pt.planned_output), color: '#64748b' },
+          { label: '历史销量', value: metricLabel(pt.actual_sales, 2), color: '#0f172a', bold: true },
+          { label: '实际产出', value: metricLabel(pt.actual_output, 2), color: '#64748b' },
         ];
     return (
       <div className="v3-chart-tooltip">
@@ -482,6 +500,7 @@ export default function CockpitPage() {
               <span><i className="is-band" />P10–P90</span>
               <span><i className="is-cap" />有效产能</span>
               <span><i className="is-design" />设计最大产能</span>
+              {sim && <span><i className="is-sim-curve" />推演对比需求</span>}
             </>
           ) : (
             <>
@@ -494,7 +513,7 @@ export default function CockpitPage() {
         <div className="v3-chart-canvas" style={{ height: chartHeight }}>
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
-              <ComposedChart data={points} margin={{ top: 56, right: 66, left: 8, bottom: 8 }}>
+              <ComposedChart data={displayPoints} margin={{ top: 56, right: 66, left: 8, bottom: 8 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
                 {firstHistory && lastHistory && (
                   <ReferenceArea x1={firstHistory.axis} x2={lastHistory.axis} fill="#FFFFFF" fillOpacity={1} ifOverflow="extendDomain" />
@@ -513,12 +532,15 @@ export default function CockpitPage() {
                 <YAxis tick={{ fontSize: 11, fill: '#64748b' }} tickFormatter={(v: number) => fmtNum(v, 1)} tickLine={false} axisLine={false} width={48} />
                 <Tooltip cursor={{ stroke: '#4f46e5', strokeWidth: 1, strokeDasharray: '3 3' }} content={chartTooltip} />
                 <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="#818cf8" fillOpacity={0.14} stroke="none" />
-                <Bar isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#94a3b8" barSize={18} radius={[3, 3, 0, 0]} />
-                <Bar isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#7c9cbf" barSize={18} radius={[3, 3, 0, 0]} />
-                <Line isAnimationActive={false} type="monotone" dataKey="actual_sales" name="实际销量" stroke="#0f172a" strokeWidth={2.6} dot={false} connectNulls={false} />
-                <Line isAnimationActive={false} type="monotone" dataKey="forecast_need" name="未来预测需求" stroke="#4f46e5" strokeWidth={2.4} strokeDasharray="7 5" dot={false} connectNulls={false} />
-                <Line isAnimationActive={false} type="monotone" dataKey="effective_capacity" name="有效产能" stroke="#dc2626" strokeWidth={2} dot={false} connectNulls />
-                <Line isAnimationActive={false} type="monotone" dataKey="design_capacity" name="设计最大产能" stroke="#f87171" strokeWidth={1.6} strokeDasharray="4 4" dot={false} connectNulls />
+                <Bar isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#cbd5e1" stroke="#94a3b8" strokeWidth={1} barSize={18} radius={[3, 3, 0, 0]} />
+                <Bar isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#60a5fa" fillOpacity={0.85} barSize={18} radius={[3, 3, 0, 0]} />
+                <Line isAnimationActive={false} type="monotone" dataKey="actual_sales" name="实际销量" stroke="#0f172a" strokeWidth={2.5} dot={false} connectNulls={false} />
+                <Line isAnimationActive={false} type="monotone" dataKey="forecast_need" name="未来预测需求" stroke="#4f46e5" strokeWidth={2.5} strokeDasharray="6 4" dot={{ r: 3, fill: '#4f46e5', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                {sim && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="sim_forecast_need" name="推演对比需求" stroke="#f97316" strokeWidth={2.5} strokeDasharray="5 3" dot={false} connectNulls={false} />
+                )}
+                <Line isAnimationActive={false} type="monotone" dataKey="effective_capacity" name="有效产能" stroke="#dc2626" strokeWidth={2.5} dot={false} connectNulls />
+                <Line isAnimationActive={false} type="monotone" dataKey="design_capacity" name="设计最大产能" stroke="#d97706" strokeWidth={2} strokeDasharray="5 4" dot={false} connectNulls />
                 {lastHistory && firstForecast && (
                   <ReferenceLine
                     x={lastHistory.axis}

@@ -1,13 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiGet, fmtNum } from '../api/client';
-import { useAppContext } from '../store/AppContext';
+import {
+  type SimParams,
+  type SimStrategies,
+  useAppContext,
+} from '../store/AppContext';
 
 const EVENT_LABEL: Record<string, string> = {
-  factory: '工厂侧',
-  insert: '插单',
-  market: '市场侧',
+  factory: '产线停机检修',
+  insert: '客户急单插单',
+  market: '市场需求变动',
+  material: '原料到货延迟',
   mixed: '混合事件',
+  clarify: '需澄清场景',
 };
+
+const QUICK_EXAMPLES = [
+  { id: 'ex-insert', label: '急单插单 · 酥心糖礼盒 500箱', text: '客户急单 酥心糖礼盒 500箱 下周三要' },
+  { id: 'ex-factory', label: 'L4 线停机 4h', text: 'L4 礼盒线周四上午停机检修 4 小时' },
+  { id: 'ex-market', label: '大促加量 20%', text: '年货节大促加量 20%，重点备货礼盒品类' },
+  { id: 'ex-material', label: '礼盒内托延迟 3 天', text: '礼盒内托供应商通知到货延迟 3 天' },
+];
 
 interface SpeechResultEventLike {
   results?: {
@@ -36,17 +49,8 @@ type SpeechWindow = Window & {
   webkitSpeechRecognition?: SpeechRecognitionConstructor;
 };
 
-interface MaintBlockLike {
-  line_code?: string;
-  start_date?: string;
-  hours?: number;
-  label?: string;
-  type?: string;
-}
-
 /**
- * 全站平行推演态横幅：橙色全宽常驻在双层顶栏下方，四个一级工作台共享同一份草稿上下文。
- * 场景摘要 → 跨页 KPI 预览 → 一键签发统一变更单（CR）→ 退出推演，全程不污染正式生效计划。
+ * 全站平行推演态工作台：白盒 4 步演算流水 + 人工可编辑参数 + 3 大应对策略组合拳 + 可逐条审查的统一变更单发布。
  */
 export default function GlobalSimBar() {
   const {
@@ -54,6 +58,7 @@ export default function GlobalSimBar() {
     exitGlobalSim,
     resetGlobalSim,
     runGlobalSimEvent,
+    recomputeGlobalSim,
     publishGlobalSim,
     pushToast,
     setSimAffected,
@@ -63,20 +68,63 @@ export default function GlobalSimBar() {
   const [files, setFiles] = useState<File[]>([]);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [listening, setListening] = useState(false);
-  const [expanded, setExpanded] = useState(simState.composerOpen);
+  const [composerOpen, setComposerOpen] = useState(simState.composerOpen);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [nextCr, setNextCr] = useState('');
+
+  // 人工可编辑参数 + 3 大应对策略组合拳状态
+  const [editParams, setEditParams] = useState<SimParams | null>(null);
+  const [editStrategies, setEditStrategies] = useState<SimStrategies>({
+    enable_transfer: false,
+    transfer_qty: 400,
+    use_alternate_material: false,
+    overtime_hours: 0,
+  });
+  const [checkedChangeIds, setCheckedChangeIds] = useState<Record<string, boolean>>({});
+
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   useEffect(() => {
     if (simState.composerOpen) {
-      setExpanded(true);
+      setComposerOpen(true);
       window.setTimeout(() => inputRef.current?.focus(), 40);
     }
   }, [simState.composerOpen]);
 
-  // 预留当日下一个统一变更单号，发布时由后端按同一规则签发
+  // 同步后端返回的结构化参数、策略和改动清单到可编辑表单
+  useEffect(() => {
+    const res = simState.result;
+    if (!res) return;
+    if (res.needs_clarification) {
+      setComposerOpen(true);
+      setDetailsOpen(false);
+      return;
+    }
+    if (res.parsed_params) {
+      setEditParams({ ...res.parsed_params });
+    }
+    if (res.strategies) {
+      setEditStrategies({
+        enable_transfer: Boolean(res.strategies.enable_transfer),
+        transfer_qty: res.strategies.transfer_qty || 400,
+        use_alternate_material: Boolean(res.strategies.use_alternate_material),
+        overtime_hours: (res.strategies.overtime_hours === 4 || res.strategies.overtime_hours === 8
+          ? res.strategies.overtime_hours
+          : 0),
+      });
+    }
+    if (res.change_items) {
+      const nextMap: Record<string, boolean> = {};
+      res.change_items.forEach((it) => {
+        nextMap[it.id] = it.selected;
+      });
+      setCheckedChangeIds(nextMap);
+    }
+    setDetailsOpen(true);
+  }, [simState.result]);
+
   useEffect(() => {
     if (!simState.active) return;
     let alive = true;
@@ -92,7 +140,6 @@ export default function GlobalSimBar() {
     };
   }, [simState.active, simState.result]);
 
-  // Ctrl+V 直接粘贴截图
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       if (!simState.active) return;
@@ -115,15 +162,27 @@ export default function GlobalSimBar() {
   }, [simState.active]);
 
   const result = simState.result;
-  const hasPublishable = Boolean(result || simState.apsDraftEdited);
+  const hasValidResult = Boolean(result && !result.needs_clarification);
+  const hasPublishable = Boolean(hasValidResult || simState.apsDraftEdited);
   const scenario = result?.summary || simState.events[simState.events.length - 1] || '';
 
-  const submit = async () => {
-    if (!text.trim() && !files.length) return;
-    await runGlobalSimEvent(text, files);
-    setText('');
-    setFiles([]);
-    setExpanded(false);
+  const submit = async (overrideText?: string) => {
+    const payloadText = (overrideText ?? text).trim();
+    if (!payloadText && !files.length) return;
+    const res = await runGlobalSimEvent(payloadText, overrideText ? undefined : files);
+    if (!overrideText) {
+      setText('');
+      setFiles([]);
+    }
+    if (res && !res.needs_clarification) {
+      setComposerOpen(false);
+      setDetailsOpen(true);
+    }
+  };
+
+  const handleRecompute = async () => {
+    if (!editParams) return;
+    await recomputeGlobalSim(editParams, editStrategies);
   };
 
   const toggleVoice = () => {
@@ -154,6 +213,13 @@ export default function GlobalSimBar() {
 
   if (!simState.active) return null;
 
+  const skus = result?.options_meta?.skus ?? [];
+  const lines = result?.options_meta?.lines ?? [];
+  const materials = result?.options_meta?.materials ?? [];
+  const selectedIds = Object.entries(checkedChangeIds)
+    .filter(([, on]) => on)
+    .map(([id]) => id);
+
   return (
     <div className="sim-banner" role="status" aria-live="polite">
       <div className="sim-banner-main">
@@ -163,31 +229,29 @@ export default function GlobalSimBar() {
         </span>
 
         <div className="sim-banner-scenario" title={scenario || '等待描述场景'}>
-          <strong>{scenario ? scenario.slice(0, 92) : '等待你描述一个场景'}</strong>
+          <strong>{scenario ? scenario.slice(0, 96) : '等待你描述或选择推演场景'}</strong>
           <span>
-            {result
+            {hasValidResult && result
               ? `${EVENT_LABEL[result.event_type] || '事件'} · 解析器 ${result.parsed_by} · ${result.computed_at}`
-              : '四个工作台共享同一份草稿，未签发变更单前不生效'}
+              : 'AI 出初稿，人来调优 · 未签发变更单前不污染正式生效计划'}
           </span>
         </div>
 
         <div className="sim-banner-kpis">
-          {result ? (
+          {hasValidResult && result ? (
             <>
               <span className="sim-banner-kpi">
-                12 周需求 <b className="tnum">{fmtNum(result.diff.old_forecast_sum, 0)}</b>
-                <span className="sim-arrow">→</span>
-                <b className="tnum sim-kpi-after">{fmtNum(result.diff.new_forecast_sum, 0)}</b>
-              </span>
-              <span className="sim-banner-kpi">
-                按期交付 <b className="tnum">{fmtNum(result.diff.old_otd, 1)}%</b>
+                交付率 <b className="tnum">{fmtNum(result.diff.old_otd, 1)}%</b>
                 <span className="sim-arrow">→</span>
                 <b className="tnum sim-kpi-after">{fmtNum(result.diff.new_otd, 1)}%</b>
               </span>
               <span className="sim-banner-kpi">
-                延期工单 <b className="tnum">{result.diff.old_late_count}</b>
+                齐套率 <b className="tnum">{fmtNum(result.diff.old_kitting_pct ?? 92.9, 1)}%</b>
                 <span className="sim-arrow">→</span>
-                <b className="tnum sim-kpi-after">{result.diff.new_late_count}</b>
+                <b className="tnum sim-kpi-after">{fmtNum(result.diff.new_kitting_pct ?? 92.9, 1)}%</b>
+              </span>
+              <span className="sim-banner-kpi">
+                净收益 <b className="tnum sim-kpi-after">{(result.diff.net_profit_delta_wan ?? 0) >= 0 ? '+' : ''}{fmtNum(result.diff.net_profit_delta_wan ?? 0, 2)} 万</b>
               </span>
             </>
           ) : (
@@ -200,7 +264,6 @@ export default function GlobalSimBar() {
                   type="button"
                   className={`sim-chip ${on ? 'on' : ''}`}
                   onClick={() => setSimAffected({ ...simState.affected, [key]: !on })}
-                  title="点击切换本侧是否纳入推演影响范围"
                 >
                   {on ? '●' : '○'} {label}
                 </button>
@@ -210,26 +273,57 @@ export default function GlobalSimBar() {
         </div>
 
         <div className="sim-banner-actions">
+          {hasValidResult && (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => setDetailsOpen((v) => !v)}
+            >
+              {detailsOpen ? '收起白盒详情 ▲' : '推演过程与对比详情 ▼'}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-sm btn-cr"
             disabled={!hasPublishable || simState.running}
             onClick={() => setConfirmOpen(true)}
-            title={hasPublishable ? '按影响范围发布，并签发跨页统一变更单' : '先推演一次或手工拖拽一张工单再发布'}
           >
             生成并发布统一变更单{nextCr ? ` (${nextCr})` : ''}
           </button>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={exitGlobalSim} title="退出推演，不保存草稿">
+          <button type="button" className="btn btn-sm btn-ghost" onClick={exitGlobalSim}>
             退出推演
           </button>
-          <button type="button" className="link-btn sim-expand" onClick={() => setExpanded((v) => !v)}>
-            {expanded ? '收起场景' : '调整场景'}
+          <button type="button" className="link-btn sim-expand" onClick={() => setComposerOpen((v) => !v)}>
+            {composerOpen ? '收起输入' : '新场景'}
           </button>
         </div>
       </div>
 
-      {expanded && (
+      {/* 场景输入与 4 个快捷示例 */}
+      {composerOpen && (
         <div className="sim-banner-body">
+          <div className="sim-examples-row">
+            <span className="sim-examples-label">快捷体验场景：</span>
+            {QUICK_EXAMPLES.map((ex) => (
+              <button
+                key={ex.id}
+                type="button"
+                className="sim-example-chip"
+                disabled={simState.running}
+                onClick={() => void submit(ex.text)}
+              >
+                {ex.label}
+              </button>
+            ))}
+          </div>
+
+          {result?.needs_clarification && (
+            <div className="sim-clarify-box" role="alert">
+              <strong>需要明确业务事件：</strong>
+              <span>{result.clarification_message}</span>
+            </div>
+          )}
+
           <div
             className="sim-input-wrap"
             onDragOver={(e) => e.preventDefault()}
@@ -250,119 +344,355 @@ export default function GlobalSimBar() {
                   void submit();
                 }
               }}
-              placeholder="出什么事了？例如：3号线明天上午停机4小时做检修 / 客户急单 沙琪玛 500箱 下周三要 / 618大促华南需求上调20%"
               rows={2}
+              placeholder="用一句人话描述要推演的业务事件（如：客户急单 酥心糖礼盒 500箱 下周三要 / L4 礼盒线周四停机 4 小时 / 年货大促加量 20%），Ctrl+Enter 立即推演"
             />
-            <div className="sim-input-actions">
-              <input
-                ref={fileRef}
-                type="file"
-                multiple
-                accept=".xlsx,.xls,.csv,.pdf,image/*"
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  const picked = Array.from(e.target.files || []);
-                  if (picked.length) setFiles((prev) => [...prev, ...picked]);
-                  if (fileRef.current) fileRef.current.value = '';
-                }}
-              />
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => fileRef.current?.click()} title="上传 Excel / CSV / PDF / 图片">
-                附件
-              </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${listening ? 'btn-soft' : 'btn-ghost'}`}
-                onClick={toggleVoice}
-                title="语音说一句（Web Speech API）"
-              >
-                {listening ? '收音中…' : '语音'}
-              </button>
-              <button type="button" className="btn btn-sm btn-primary" onClick={() => void submit()} disabled={simState.running}>
-                {simState.running ? '推演中…' : '推演一版'}
-              </button>
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => resetGlobalSim()} title="清空本轮草稿，回到当前生效计划">
-                重置
-              </button>
+            <div className="sim-input-tools">
+              <div className="sim-tool-left">
+                <button type="button" className="btn btn-sm btn-ghost" onClick={toggleVoice}>
+                  {listening ? '正在听...' : '语音输入'}
+                </button>
+                <button type="button" className="btn btn-sm btn-ghost" onClick={() => fileRef.current?.click()}>
+                  上传附件
+                </button>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  multiple
+                  accept=".csv,.txt,.md,.xlsx,.xls,.pdf,.png,.jpg,.jpeg,.webp"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const picked = Array.from(e.target.files || []);
+                    if (picked.length) setFiles((prev) => [...prev, ...picked]);
+                    e.target.value = '';
+                  }}
+                />
+                {files.map((f, idx) => (
+                  <span key={`${f.name}-${idx}`} className="sim-file-chip">
+                    {f.name}
+                    <button type="button" onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}>×</button>
+                  </span>
+                ))}
+              </div>
+              <div className="sim-tool-right">
+                {hasValidResult && (
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={resetGlobalSim}>
+                    重置场景
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={simState.running || (!text.trim() && !files.length)}
+                  onClick={() => void submit()}
+                >
+                  {simState.running ? '白盒推演中...' : '开始白盒推演'}
+                </button>
+              </div>
             </div>
           </div>
-
-          {files.length > 0 && (
-            <div className="sim-files">
-              {files.map((f, idx) => (
-                <span key={`${f.name}-${idx}`} className="pill">
-                  {f.name}
-                  <button
-                    type="button"
-                    onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
-                    style={{ border: 'none', background: 'transparent', cursor: 'pointer', marginLeft: 4 }}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-
-          {!result && simState.apsDraftEdited && (
-            <div className="sim-rule">
-              <span className="sim-rule-tag">排产草稿</span>
-              <span>当前只有甘特手工拖拽调整，未经过事件推演；确认后按「智能排产」影响范围发布。</span>
-            </div>
-          )}
-
-          {result && (
-            <div className="sim-result">
-              <div className="sim-rule">
-                <span className="sim-rule-tag">为什么这么排</span>
-                <span>{result.scope_rule}</span>
-              </div>
-
-              {result.maint_blocks.length > 0 && (
-                <div className="sim-rule">
-                  <span className="sim-rule-tag">新增停机块</span>
-                  <span>
-                    {result.maint_blocks
-                      .map((raw) => {
-                        const b = raw as MaintBlockLike;
-                        return `${b.line_code || ''} ${b.start_date || ''} 起 ${fmtNum(b.hours || 0, 1)}h（${b.label || b.type || '停机'}）`;
-                      })
-                      .join('；')}
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
         </div>
       )}
 
-      {confirmOpen && hasPublishable && (
-        <div className="sim-confirm-mask" onClick={() => setConfirmOpen(false)}>
-          <div className="sim-confirm" onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontSize: 14.5, fontWeight: 700 }}>签发统一变更单并发布这一版？</div>
-            <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 8, lineHeight: 1.7 }}>
-              发布后覆盖当前生效版本，产线按新表执行；旧版本留档可追溯。
-              <br />
-              影响范围：
-              {simState.affected.demand ? ' 销售预测' : ''}
-              {simState.affected.inventory ? ' 库存健康' : ''}
-              {simState.affected.aps ? ` 智能排产${simState.apsDraftEdited ? '（含手工拖拽草稿）' : ''}` : ''}
-              {!(simState.affected.demand || simState.affected.inventory || simState.affected.aps) && ' 无（本次推演未产生可发布变动）'}
-              <br />
-              变更单号：<strong className="tnum">{nextCr || '发布时自动签发'}</strong>
+      {/* 白盒 4 步推演过程 + 人工可编辑参数 + 3 大策略组合拳 */}
+      {hasValidResult && result && detailsOpen && editParams && (
+        <div className="sim-workbench">
+          <div className="sim-steps-col">
+            <div className="sim-panel-head">
+              <strong>4 步白盒演算流水</strong>
+              <span>{result.scope_rule}</span>
             </div>
-            <div style={{ display: 'flex', gap: 8, marginTop: 16, justifyContent: 'flex-end' }}>
-              <button className="btn btn-sm btn-ghost" onClick={() => setConfirmOpen(false)}>
-                再看看
-              </button>
+            <div className="sim-steps-list">
+              {(result.steps || []).map((st) => (
+                <div key={st.key} className={`sim-step-card is-${st.status}`}>
+                  <div className="sim-step-head">
+                    <span className="sim-step-num">Step {st.step_no}</span>
+                    <strong>{st.title}</strong>
+                    <span className="sim-step-summary">{st.summary}</span>
+                  </div>
+                  {st.details && st.details.length > 0 && (
+                    <ul className="sim-step-bullets">
+                      {st.details.map((d, i) => <li key={i}>{d}</li>)}
+                    </ul>
+                  )}
+                  {st.comparison && st.comparison.length > 0 && (
+                    <table className="sim-compare-table">
+                      <thead>
+                        <tr>
+                          <th>业财指标（V3.0 统一基准）</th>
+                          <th>推演前</th>
+                          <th>推演后</th>
+                          <th>差值</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {st.comparison.map((row) => (
+                          <tr key={row.metric}>
+                            <td>{row.metric}</td>
+                            <td className="tnum">{fmtNum(row.before, row.unit === '箱' ? 0 : 1)} {row.unit}</td>
+                            <td className="tnum"><strong>{fmtNum(row.after, row.unit === '箱' ? 0 : 1)} {row.unit}</strong></td>
+                            <td className={`tnum ${row.good ? 'is-good' : 'is-bad'}`}>
+                              {row.delta > 0 ? '+' : ''}{fmtNum(row.delta, row.unit === '箱' ? 0 : (row.unit === '万元' ? 2 : 1))} {row.unit}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="sim-controls-col">
+            <div className="sim-panel-head">
+              <strong>人工纠偏与应对策略组合拳</strong>
+              <span>修改任意参数或勾选策略，点击「按调整重算」实时更新</span>
+            </div>
+
+            <div className="sim-form-grid">
+              <label className="sim-field">
+                <span>事件类型</span>
+                <select
+                  value={editParams.event_type}
+                  onChange={(e) => setEditParams({ ...editParams, event_type: e.target.value as SimParams['event_type'] })}
+                >
+                  <option value="insert">客户急单插单</option>
+                  <option value="factory">产线停机检修</option>
+                  <option value="market">市场需求变动</option>
+                  <option value="material">原料到货延迟</option>
+                </select>
+              </label>
+
+              {editParams.event_type === 'factory' ? (
+                <label className="sim-field">
+                  <span>目标产线</span>
+                  <select
+                    value={editParams.line_code}
+                    onChange={(e) => {
+                      const found = lines.find((l) => l.line_code === e.target.value);
+                      setEditParams({ ...editParams, line_code: e.target.value, line_name: found?.line_name || e.target.value });
+                    }}
+                  >
+                    {lines.map((l) => <option key={l.line_code} value={l.line_code}>{l.line_code} {l.line_name}</option>)}
+                  </select>
+                </label>
+              ) : editParams.event_type === 'material' ? (
+                <label className="sim-field">
+                  <span>目标物料</span>
+                  <select
+                    value={editParams.material_code || (materials[0]?.material_code ?? '')}
+                    onChange={(e) => {
+                      const found = materials.find((m) => m.material_code === e.target.value);
+                      setEditParams({ ...editParams, material_code: e.target.value, material_name: found?.material_name || e.target.value });
+                    }}
+                  >
+                    {materials.map((m) => <option key={m.material_code} value={m.material_code}>{m.material_code} {m.material_name}</option>)}
+                  </select>
+                </label>
+              ) : (
+                <label className="sim-field">
+                  <span>目标商品 (SKU)</span>
+                  <select
+                    value={editParams.sku_id}
+                    onChange={(e) => {
+                      const found = skus.find((s) => s.sku_id === e.target.value);
+                      setEditParams({
+                        ...editParams,
+                        sku_id: e.target.value,
+                        sku_name: found?.sku_name || '',
+                        line_code: found?.main_line || editParams.line_code,
+                      });
+                    }}
+                  >
+                    {editParams.event_type === 'market' && <option value="">全公司大盘</option>}
+                    {skus.map((s) => <option key={s.sku_id} value={s.sku_id}>{s.sku_id} {s.sku_name}</option>)}
+                  </select>
+                </label>
+              )}
+
+              {editParams.event_type === 'insert' && (
+                <label className="sim-field">
+                  <span>急单数量（箱）</span>
+                  <input
+                    type="number"
+                    min={50}
+                    max={5000}
+                    step={50}
+                    value={editParams.qty}
+                    onChange={(e) => setEditParams({ ...editParams, qty: Number(e.target.value) || 0 })}
+                  />
+                </label>
+              )}
+              {editParams.event_type === 'factory' && (
+                <label className="sim-field">
+                  <span>停机时长（小时）</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={48}
+                    step={1}
+                    value={editParams.hours}
+                    onChange={(e) => setEditParams({ ...editParams, hours: Number(e.target.value) || 0 })}
+                  />
+                </label>
+              )}
+              {editParams.event_type === 'market' && (
+                <label className="sim-field">
+                  <span>需求变动（%）</span>
+                  <input
+                    type="number"
+                    min={-60}
+                    max={80}
+                    step={5}
+                    value={editParams.pct}
+                    onChange={(e) => setEditParams({ ...editParams, pct: Number(e.target.value) || 0 })}
+                  />
+                </label>
+              )}
+              {editParams.event_type === 'material' && (
+                <label className="sim-field">
+                  <span>到货延迟（天）</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    step={1}
+                    value={editParams.delay_days}
+                    onChange={(e) => setEditParams({ ...editParams, delay_days: Number(e.target.value) || 1 })}
+                  />
+                </label>
+              )}
+
+              <label className="sim-field">
+                <span>目标日期</span>
+                <input
+                  type="date"
+                  value={editParams.target_date}
+                  onChange={(e) => setEditParams({ ...editParams, target_date: e.target.value })}
+                />
+              </label>
+            </div>
+
+            <div className="sim-strategy-box">
+              <div className="sim-strategy-title">应对策略组合拳（可多选联动算账）</div>
+
+              <div className="sim-strategy-row">
+                <label className="sim-check-label">
+                  <input
+                    type="checkbox"
+                    checked={editStrategies.enable_transfer}
+                    onChange={(e) => setEditStrategies({ ...editStrategies, enable_transfer: e.target.checked })}
+                  />
+                  <span>跨仓紧急调拨（东莞总仓 → 嘉兴仓）</span>
+                </label>
+                {editStrategies.enable_transfer && (
+                  <div className="sim-transfer-ctrl">
+                    <input
+                      type="range"
+                      min={100}
+                      max={1200}
+                      step={50}
+                      value={editStrategies.transfer_qty}
+                      onChange={(e) => setEditStrategies({ ...editStrategies, transfer_qty: Number(e.target.value) })}
+                    />
+                    <span className="tnum">{editStrategies.transfer_qty} 箱</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="sim-strategy-row">
+                <label className="sim-check-label">
+                  <input
+                    type="checkbox"
+                    checked={editStrategies.use_alternate_material}
+                    onChange={(e) => setEditStrategies({ ...editStrategies, use_alternate_material: e.target.checked })}
+                  />
+                  <span>启用已审批替代料（ALT-M003，齐套 +3.5pt / 释放 1 笔缺料单）</span>
+                </label>
+              </div>
+
+              <div className="sim-strategy-row">
+                <span className="sim-ot-label">瓶颈产线弹性区加班：</span>
+                <div className="seg-group">
+                  {([0, 4, 8] as const).map((h) => (
+                    <button
+                      key={h}
+                      type="button"
+                      className={`seg-btn ${editStrategies.overtime_hours === h ? 'active' : ''}`}
+                      onClick={() => setEditStrategies({ ...editStrategies, overtime_hours: h })}
+                    >
+                      {h === 0 ? '不加班 (0h)' : `加班 ${h}h`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="sim-recompute-foot">
               <button
-                className="btn btn-sm btn-primary"
+                type="button"
+                className="btn btn-primary"
+                disabled={simState.running}
+                onClick={() => void handleRecompute()}
+              >
+                {simState.running ? '正在重算...' : '按调整重算'}
+              </button>
+              <span className="sim-recompute-hint">
+                实时刷新 4 步白盒流水与四个工作台推演对比
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 可逐条审查/撤销的统一变更单发布弹窗 */}
+      {confirmOpen && (
+        <div className="modal-backdrop" onClick={() => setConfirmOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <strong>签发并发布统一变更单{nextCr ? `（${nextCr}）` : ''}</strong>
+              <button type="button" className="link-btn" onClick={() => setConfirmOpen(false)}>关闭</button>
+            </div>
+            <div className="modal-body">
+              <p className="sub-text" style={{ marginBottom: 10 }}>
+                请逐条审查即将生效的人机协同改动项（可取消勾选单条改动以剔除），确认后将写入版本快照与治理中心审计日志：
+              </p>
+              <div className="sim-change-list">
+                {(result?.change_items || []).map((item) => (
+                  <label key={item.id} className="sim-change-item">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(checkedChangeIds[item.id])}
+                      onChange={(e) => setCheckedChangeIds((prev) => ({ ...prev, [item.id]: e.target.checked }))}
+                    />
+                    <div>
+                      <strong>{item.title}</strong>
+                      <span>{item.detail}</span>
+                    </div>
+                  </label>
+                ))}
+              </div>
+              {hasValidResult && result && (
+                <div className="sim-modal-summary">
+                  交付率 <b>{result.diff.old_otd}% → {result.diff.new_otd}%</b> ·
+                  齐套率 <b>{result.diff.old_kitting_pct}% → {result.diff.new_kitting_pct}%</b> ·
+                  综合净收益 <b>{(result.diff.net_profit_delta_wan ?? 0) >= 0 ? '+' : ''}{fmtNum(result.diff.net_profit_delta_wan ?? 0, 2)} 万元</b>
+                </div>
+              )}
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn btn-ghost" onClick={() => setConfirmOpen(false)}>返回继续调整</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={selectedIds.length === 0}
                 onClick={async () => {
                   setConfirmOpen(false);
-                  await publishGlobalSim();
-                  setText('');
+                  await publishGlobalSim({ selectedChangeIds: selectedIds });
                 }}
               >
-                确认签发并发布
+                确认发布选中改动（{selectedIds.length} 项）
               </button>
             </div>
           </div>

@@ -252,3 +252,71 @@ def test_v3_all_core_workbench_endpoints_200_ok(isolated_app):
     rec = client.post("/api/v1/aps/recompute", json={"factory": "all", "horizon_days": 14, "actor": "测试"}, headers=hdr)
     assert rec.status_code == 200
     assert rec.json()["data"]["active_plan"]["cip_hours"] > 0
+
+
+def test_whitebox_global_sim_parse_clarify_recompute_publish(isolated_app):
+    """8. 全站平行推演白盒升级：闲聊不兜底 -15%、4 步白盒流水、人工调参+策略重算改善、变更单发布审计。"""
+    client, _ = isolated_app
+    hdr = _admin_headers(client)
+
+    # 8a. 无效闲聊输入 → 明确要求澄清，绝不兜底成 -15%
+    r_chat = client.post("/api/v1/sim/parse-and-run", data={"text": "你好呀今天天气真不错", "factory": "all"}, headers=hdr)
+    assert r_chat.status_code == 200
+    d_chat = r_chat.json()["data"]
+    assert d_chat["event_type"] == "clarify"
+    assert d_chat["needs_clarification"] is True
+    assert d_chat["demand_draft"] is None
+
+    # 8b. 正常急单场景 → 4 步白盒流水 + V3.0 统一基准（非旧 67.9%）
+    r_sim = client.post("/api/v1/sim/parse-and-run", data={"text": "客户急单 酥心糖礼盒 500箱 下周三要", "factory": "all"}, headers=hdr)
+    assert r_sim.status_code == 200
+    d_sim = r_sim.json()["data"]
+    assert d_sim["needs_clarification"] is False
+    assert len(d_sim["steps"]) == 4
+    assert d_sim["diff"]["old_otd"] >= 80.0
+    assert d_sim["diff"]["old_kitting_pct"] >= 90.0
+
+    # 8c. 人工修改数量 + 勾选替代料 + 弹性区加班 4h → 重算后交付率、齐套率与净收益真实改善
+    params = dict(d_sim["parsed_params"])
+    params["qty"] = 800
+    r_re = client.post(
+        "/api/v1/sim/recompute",
+        json={
+            "params": params,
+            "strategies": {
+                "enable_transfer": True,
+                "transfer_qty": 500,
+                "use_alternate_material": True,
+                "overtime_hours": 4,
+            },
+            "factory": "all",
+            "actor": "张厂长",
+        },
+        headers=hdr,
+    )
+    assert r_re.status_code == 200
+    d_re = r_re.json()["data"]
+    assert d_re["diff"]["new_otd"] > d_sim["diff"]["new_otd"]
+    assert d_re["diff"]["new_kitting_pct"] > d_sim["diff"]["new_kitting_pct"]
+    assert d_re["diff"]["net_profit_delta_wan"] > d_sim["diff"]["net_profit_delta_wan"]
+    assert len(d_re["change_items"]) >= 4
+
+    # 8d. 发布统一变更单 → 200 OK 且返回快照号
+    r_pub = client.post(
+        "/api/v1/sim/publish",
+        json={
+            "publish_demand": True,
+            "demand_version_name": "FC-TEST-SIM",
+            "publish_aps": True,
+            "aps_version_name": "APS-TEST-SIM",
+            "note": "pytest 白盒推演发布验证",
+            "demand_draft": d_re["demand_draft"],
+            "aps_draft": d_re["aps_draft"],
+            "selected_change_ids": [c["id"] for c in d_re["change_items"]],
+            "strategies": d_re["strategies"],
+            "actor": "张厂长",
+        },
+        headers=hdr,
+    )
+    assert r_pub.status_code == 200
+    assert r_pub.json()["data"]["snapshot_id"].startswith("SNAP-")

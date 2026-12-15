@@ -519,12 +519,13 @@ def chat_with_tools_ex(
         "model": cfg.model,
         "messages": messages,
         "temperature": cfg.temperature if temperature is None else temperature,
+        "max_tokens": 850,
     }
     if tools_schema and tool_choice != "none":
         body["tools"] = tools_schema
         body["tool_choice"] = tool_choice
 
-    data, err = _post_with_retry(endpoint, headers=headers, payload=body, timeout=timeout, max_retries=2)
+    data, err = _post_with_retry(endpoint, headers=headers, payload=body, timeout=max(timeout, 35.0), max_retries=1)
     return data, cfg, err
 
 

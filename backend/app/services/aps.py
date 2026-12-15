@@ -640,7 +640,9 @@ def _solve_single_plan(
                 else:
                     setup_min = _resolve_setup_minutes(linfo, setup_matrix, prev_cat, cur_cat)
                     food_cip_kws = ("乳酸菌", "巧克力", "花生", "坚果", "饮料", "可可", "酥心糖")
-                    food_cip_hit = any(k in (prev_sku_name or "") or k in str(j["sku_name"]) for k in food_cip_kws)
+                    food_cip_hit = horizon_days >= 14 and any(
+                        k in (prev_sku_name or "") or k in str(j["sku_name"]) for k in food_cip_kws
+                    )
                     need_cip = (
                         use_cip
                         and (

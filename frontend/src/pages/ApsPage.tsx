@@ -658,9 +658,12 @@ export default function ApsPage() {
                   const tone = getJobTone(j, freezeDays, simChangedIds.has(j.mo_id));
                   return (
                     <tr key={j.mo_id}>
-                      <td>
+                      <td className="v3-pool-main-cell">
                         <strong>{j.sku_name}</strong>
-                        <div className="v3-cell-sub tnum">
+                        <div
+                          className="v3-cell-sub v3-pool-sub tnum"
+                          title={`${j.mo_id} · ${j.line_name} · ${j.shortage_detail || j.reason || '需人工评估'}`}
+                        >
                           {j.mo_id} · {j.line_name} · {j.shortage_detail || j.reason || '需人工评估'}
                         </div>
                       </td>

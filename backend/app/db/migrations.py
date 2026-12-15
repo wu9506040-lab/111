@@ -38,10 +38,12 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("operation_snapshots", "version_name", "TEXT NOT NULL DEFAULT ''"),
     ("operation_snapshots", "module_type", "TEXT NOT NULL DEFAULT 'aps'"),
     ("operation_snapshots", "note", "TEXT NOT NULL DEFAULT ''"),
-    # V3.0 阶段二：商品经营经济学字段（真实单价 / 单位成本 / 箱规）
+    # V3.0 阶段二/三：商品经营经济学与物流托盘字段（单价 / 单位成本 / 毛利率 / 箱规 / 整托装箱数）
     ("skus", "unit_price", "REAL NOT NULL DEFAULT 0"),
     ("skus", "unit_cost", "REAL NOT NULL DEFAULT 0"),
     ("skus", "carton_qty", "INTEGER NOT NULL DEFAULT 24"),
+    ("skus", "gross_margin", "REAL NOT NULL DEFAULT 0.38"),
+    ("skus", "pallet_qty", "INTEGER NOT NULL DEFAULT 50"),
 ]
 
 INDEX_STATEMENTS: list[str] = [
@@ -149,6 +151,7 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
     _sanitize_legacy_dirty_records(conn)
     _backfill_inventory_shelf_life(conn)
     _backfill_demo_aps_samples(conn)
+    _ensure_v3_phase3_schema(conn)
     try:
         from backend.app.services import consensus
 
@@ -157,8 +160,111 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
         pass
 
     if get_dialect(conn) == "sqlite":
-        conn.execute("PRAGMA user_version = 4")
+        conn.execute("PRAGMA user_version = 5")
     return applied
+
+
+def _ensure_v3_phase3_schema(conn: Any) -> None:
+    """幂等建表并补齐 V3.0 阶段三业财、多仓、运费矩阵与替代料持久化表结构。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS warehouses (
+            warehouse_code TEXT PRIMARY KEY,
+            warehouse_name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'RDC',
+            region TEXT NOT NULL DEFAULT '',
+            capacity_cases REAL NOT NULL DEFAULT 10000,
+            freight_per_truck REAL NOT NULL DEFAULT 10000,
+            cases_per_truck REAL NOT NULL DEFAULT 1500,
+            is_active INTEGER NOT NULL DEFAULT 1
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS warehouse_inventory (
+            warehouse_code TEXT NOT NULL,
+            sku_id TEXT NOT NULL,
+            on_hand REAL NOT NULL DEFAULT 0,
+            in_transit REAL NOT NULL DEFAULT 0,
+            safety_stock REAL NOT NULL DEFAULT 0,
+            avg_wk_demand REAL NOT NULL DEFAULT 0,
+            min_shelf_life_days INTEGER NOT NULL DEFAULT 90,
+            total_shelf_life_days INTEGER NOT NULL DEFAULT 180,
+            PRIMARY KEY (warehouse_code, sku_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS freight_matrix (
+            from_warehouse_code TEXT NOT NULL,
+            to_warehouse_code TEXT NOT NULL,
+            freight_per_truck REAL NOT NULL DEFAULT 10500,
+            cases_per_truck REAL NOT NULL DEFAULT 1500,
+            lead_time_days INTEGER NOT NULL DEFAULT 2,
+            unit_freight_yuan REAL NOT NULL DEFAULT 7.0,
+            PRIMARY KEY (from_warehouse_code, to_warehouse_code)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS alternate_bom (
+            material_id TEXT NOT NULL,
+            alt_material_id TEXT NOT NULL,
+            alt_material_name TEXT NOT NULL,
+            supplier TEXT NOT NULL DEFAULT '',
+            available_qty REAL NOT NULL DEFAULT 0,
+            unit TEXT NOT NULL DEFAULT 'kg',
+            conversion_ratio REAL NOT NULL DEFAULT 1.0,
+            cost_delta_pct REAL NOT NULL DEFAULT 0.0,
+            is_enabled INTEGER NOT NULL DEFAULT 0,
+            approved_by TEXT NOT NULL DEFAULT '品控部',
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (material_id, alt_material_id)
+        )
+        """
+    )
+
+    # 幂等补齐运费矩阵种子（华南东莞总仓 / 华东嘉兴中转仓 / 华北天津分仓）
+    fm_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM freight_matrix").fetchone()["c"])
+    if fm_cnt == 0:
+        routes = [
+            ("WH-DG", "WH-JX", 10500.0, 1500.0, 2, 7.0),
+            ("WH-JX", "WH-DG", 10500.0, 1500.0, 2, 7.0),
+            ("WH-DG", "WH-TJ", 13800.0, 1500.0, 3, 9.2),
+            ("WH-TJ", "WH-DG", 13800.0, 1500.0, 3, 9.2),
+            ("WH-JX", "WH-TJ", 8800.0, 1500.0, 2, 5.87),
+            ("WH-TJ", "WH-JX", 8800.0, 1500.0, 2, 5.87),
+        ]
+        for r in routes:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO freight_matrix
+                (from_warehouse_code, to_warehouse_code, freight_per_truck, cases_per_truck, lead_time_days, unit_freight_yuan)
+                VALUES (?,?,?,?,?,?)
+                """,
+                r,
+            )
+
+    # 幂等回填 SKU 毛利率与托盘装箱系数
+    sku_cols = _table_columns(conn, "skus")
+    if {"unit_price", "unit_cost", "gross_margin", "pallet_qty"}.issubset(sku_cols):
+        conn.execute(
+            """
+            UPDATE skus
+            SET gross_margin = ROUND((unit_price - unit_cost) / unit_price, 4)
+            WHERE unit_price > 0 AND unit_cost > 0 AND (gross_margin <= 0 OR ABS(gross_margin - 0.38) < 1e-6)
+            """
+        )
+        conn.execute(
+            """
+            UPDATE skus
+            SET pallet_qty = CASE WHEN category LIKE '%礼盒%' THEN 40 ELSE 50 END
+            WHERE pallet_qty IS NULL OR pallet_qty <= 0
+            """
+        )
 
 
 def _backfill_demo_aps_samples(conn: Any) -> None:

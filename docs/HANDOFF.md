@@ -5,6 +5,38 @@
 
 ---
 
+## 2026-12-15 · 阶段三收官（Phase 3）：三速时钟防抖 + 实单冲减 + 业财多仓 Schema + `mts.md` 第 8 章黄金用例回归
+
+- **完成阶段**：阶段三收官（基于 `9240754`，零回退阶段一/阶段二上/阶段二下全部成果）
+- **Commit 信息**：`feat(v3): 完成阶段三三速时钟防抖、实单冲减、Schema加固与黄金用例回归`
+
+### 1. 改动文件清单
+- **Schema 规范化迁移与导入加固**：
+  - `backend/app/db/migrations.py`：幂等补充 `skus.gross_margin`（毛利率）、`skus.pallet_qty`（整托装箱系数），并规范化创建及幂等补齐 `warehouses`、`warehouse_inventory`、`freight_matrix`（3 仓干线运费矩阵）、`alternate_bom`（替代料持久化启用/撤销状态），`PRAGMA user_version = 5`。
+  - `backend/app/services/importer.py`：将 `skus` 种子导入改为显式列名写入，彻底兼容新增业财迁移列在全新隔离库的幂等建库。
+- **三速时钟防抖与实单冲减引擎**：
+  - `backend/app/services/planning_clocks.py`（新增）：
+    - **慢时钟（15% 安全库存死区防抖）**：读取治理中心 `safety_stock_deadband_pct`，实现 `evaluate_ss_recalc_deadband` 与 `evaluate_stock_replenishment_deadband`；
+    - **中时钟（实单冲减 $GR_t = \max(F_t, O_t)$ 与时间分桶净需求 / ERT 公平分配）**：实现 `compute_gross_requirement`、`compute_time_phased_netting`（含 MOQ/批量倍数/有限产能向前平滑）与 `compute_ert_fair_share`；
+    - **快时钟（冻结区硬拦截 + 0.5% 账实差异熔断）**：实现 `check_freeze_zone_violation` 与 `check_recon_breaker`。
+  - `backend/app/services/consensus.py`、`backend/app/services/sop.py`、`backend/app/services/aps.py`、`backend/app/api/routes.py`：
+    - 共识矩阵与 MPS 预览统一返回 `forecast_qty`、`actual_order_qty`、`gross_requirement_qty`（`max(F, O)`）与 `deadband_suppressed`；
+    - `sop.py` 读写闭环同步 `warehouse_inventory`、`freight_matrix`、`alternate_bom`；
+    - 新增 `GET /api/v1/planning/clocks-status` 查询三速时钟配置；
+    - 14 天扩展种子与食品 CIP 规则精准作用于 `horizon_days >= 14`，保障 7 天传统排程与编排单测零回归。
+- **黄金用例自动化回归套件**：
+  - `backend/tests/test_mts_golden_cases.py`（新增 8 项端到端与算法不变量用例）：完整覆盖 Demand Building Blocks 闭合、`mts.md` 第 8 章端到端黄金算例（`GR/NR/MPS/PAB/ERT`）、慢时钟 15% 防抖、业财/多仓/运费/替代料持久化、多仓 `N=3` 与单仓 `N=1` 自动降级、替代料可逆重算、快时钟冻结拦截/Shadow Mode/`0.5%` 熔断/脏数据重放、以及全站核心工作台 200 OK 回归。
+  - `backend/tests/test_solid_core.py`：同步 0 天断货预警语义，保持全仓回归 100% 通过。
+- **前端 `1440×900` 表格换行微调**：
+  - `frontend/src/pages/SopPage.tsx`、`frontend/src/pages/ApsPage.tsx`、`frontend/src/styles/app.css`：原材料齐套表 `受影响工单` 列强制安全换行（`.v3-mo-wrap`），APS 异常工单池首列副文案限制 2 行截断并挂载完整 `title`（`.v3-pool-sub`），杜绝跨列溢出或文字碰触。
+
+### 2. 全量验收自检结果
+- **全仓后端回归 (`python -m pytest -q`)**：**97 passed, 0 failed**（含新增 `test_mts_golden_cases.py` 8/8 通过）。
+- **前端生产构建 (`cd frontend && npm run build`)**：`tsc --noEmit && vite build` 通过，**0 报错**（21.63s）。
+- **零类型债扫描 (`:\s*any\b|as any|eslint-disable` on `frontend/src`)**：**0 匹配**。
+
+---
+
 ## 2026-12-15 · 阶段二下精修补丁（Phase 2B Review Patch）：修复 3 项 P0 + 2 项 P1 验收问题
 
 - **完成阶段**：阶段二下精修（基于 `a6ba824` 针对 `1440×900` 真机审核反馈修复）

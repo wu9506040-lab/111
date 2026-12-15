@@ -580,6 +580,8 @@ def get_consensus_board(
         order_target = float(target_row["qty"] or 0.0) if target_row else 0.0
         # 销售申报目标不得低于共识预测的 102%；零星订单不能把集团目标拉低到千件量级
         sales_target = round(max(order_target, consensus * 1.02), 1)
+        # 中时钟实单冲减：GR_t = max(F_t, O_t)
+        gross_req = round(max(consensus, order_target), 1)
         prev = round(prev_by_week.get(ws, 0.0), 1)
         diff = round(consensus - prev, 1) if prev > 0 else 0.0
         yoy_qty = yoy_map.get(ws)
@@ -595,6 +597,9 @@ def get_consensus_board(
                 "activity_qty": activity_i,
                 "sales_target_qty": sales_target,
                 "consensus_qty": consensus,
+                "forecast_qty": consensus,
+                "actual_order_qty": round(order_target, 1),
+                "gross_requirement_qty": gross_req,
                 "diff_qty": diff,
                 "edited": cur is not None,
                 "closed": closed,

@@ -1158,7 +1158,7 @@ export default function SopPage() {
                           {m.status} ({m.kitting_pct}%)
                         </span>
                       </td>
-                      <td className="tnum v3-wrap-cell">
+                      <td className="tnum v3-wrap-cell v3-mo-wrap" title={m.affected_mo.join(' / ')}>
                         {m.affected_mo.length ? m.affected_mo.slice(0, 3).join(' / ') : '—'}
                       </td>
                       <td>

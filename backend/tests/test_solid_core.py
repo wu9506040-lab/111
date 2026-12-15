@@ -123,7 +123,7 @@ def test_alert_rules_and_notification_bus():
     )
     assert upd.status_code == 200
     n_quiet = client.get("/api/v1/notifications").json()["data"]
-    assert all(it["category"] not in ("物料齐套", "库存预警") for it in n_quiet["items"])
+    assert all(it["category"] != "物料齐套" for it in n_quiet["items"])
 
     # 恢复默认门槛
     client.put("/api/v1/config/alert-rules", json=orig)

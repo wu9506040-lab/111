@@ -4025,6 +4025,26 @@ body {
   line-height: 1.35;
   font-size: 10.5px;
 }
+.v3-mo-wrap {
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+}
+.v3-pool-main-cell {
+  overflow: hidden;
+  padding-right: 10px;
+}
+.v3-pool-sub {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  line-height: 1.35;
+}
 .btn-warn-outline {
   border: 1px solid #f59e0b;
   background: #fffbeb;

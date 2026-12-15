@@ -12,6 +12,7 @@ from typing import Any
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import aps
 from backend.app.services import forecasting
+from backend.app.services import planning_clocks
 
 
 def _build_inventory_products(conn: sqlite3.Connection, factory: str | None = None) -> list[dict[str, Any]]:
@@ -911,14 +912,28 @@ def preview_mps_work_orders(
             [ver, sid, *target_weeks],
         ).fetchone()
         forecast_qty = round(float(fc_r["dem"] or 0.0), 1) if fc_r else 0.0
+        # 中时钟实单冲减：读取客户实单（sales_orders）并计算 GR_t = max(F_t, O_t)
+        ord_r = conn.execute(
+            "SELECT SUM(qty) AS qty FROM sales_orders WHERE sku_id = ? AND status != '已取消'",
+            (sid,),
+        ).fetchone()
+        actual_order_qty = round(float(ord_r["qty"] or 0.0), 1) if ord_r else 0.0
+        netting = planning_clocks.compute_gross_requirement(forecast_qty, actual_order_qty)
+        gross_requirement_qty = netting["gross_requirement_qty"]
+
         fg = fg_map.get(sid) or {}
         on_hand = round(float(fg.get("on_hand") or 0.0), 1)
         in_transit = round(float(fg.get("in_transit") or 0.0), 1)
         safety = round(float(fg.get("safety_stock") or 0.0), 1)
         open_mo = round(existing_wo.get(sid, 0.0), 1)
 
-        net_gap = round(max(0.0, forecast_qty + safety - on_hand - in_transit - open_mo), 1)
-        suggested_qty = float(math.ceil(net_gap / 50.0) * 50) if net_gap >= 25.0 else 0.0
+        # 慢时钟 15% 安全库存防抖死区判定
+        deadband_pct = float(planning_clocks.get_clock_policies(conn)["slow_clock"]["safety_stock_deadband_pct"])
+        db_check = planning_clocks.evaluate_stock_replenishment_deadband(on_hand, safety, deadband_pct=deadband_pct)
+
+        net_gap = round(max(0.0, gross_requirement_qty + safety - on_hand - in_transit - open_mo), 1)
+        deadband_suppressed = bool(db_check["in_deadband"] and net_gap <= safety * (deadband_pct / 100.0))
+        suggested_qty = 0.0 if deadband_suppressed else (float(math.ceil(net_gap / 50.0) * 50) if net_gap >= 25.0 else 0.0)
         # FEFO 保质期单批上限保护：单次投产批量不超过保质期 50% 的可消化销量，避免生产即临期
         shelf_life_days = int(s["shelf_life_days"] or 180)
         avg_daily = max(float(fg.get("avg_wk_demand") or forecast_qty or 70.0) / 7.0, 1.0)
@@ -960,6 +975,10 @@ def preview_mps_work_orders(
                 "factory_code": str(s["factory_code"]),
                 "unit": str(s["unit"]),
                 "forecast_qty": forecast_qty,
+                "actual_order_qty": actual_order_qty,
+                "gross_requirement_qty": gross_requirement_qty,
+                "consumption_source": netting["consumption_source"],
+                "deadband_suppressed": deadband_suppressed,
                 "on_hand": on_hand,
                 "in_transit": in_transit,
                 "safety_stock": safety,
@@ -1286,6 +1305,20 @@ def ensure_inventory_health_seeded(conn: sqlite3.Connection) -> None:
                     ),
                 )
 
+    # 同步规范表 warehouse_inventory（幂等镜像，保障阶段三 Schema 读写闭环）
+    wi_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='warehouse_inventory'").fetchone()
+    if wi_tbl:
+        wi_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM warehouse_inventory").fetchone()["c"])
+        if wi_cnt == 0:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO warehouse_inventory
+                (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days)
+                SELECT warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days
+                FROM warehouse_sku_stock
+                """
+            )
+
     alt_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM material_alternates").fetchone()["c"])
     if alt_cnt == 0:
         ts = now_iso()
@@ -1308,6 +1341,20 @@ def ensure_inventory_health_seeded(conn: sqlite3.Connection) -> None:
                     alt["approved_by"],
                     ts,
                 ),
+            )
+
+    # 同步规范表 alternate_bom（持久化替代料启用/撤销状态，重启不丢失）
+    ab_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='alternate_bom'").fetchone()
+    if ab_tbl:
+        ab_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM alternate_bom").fetchone()["c"])
+        if ab_cnt == 0:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO alternate_bom
+                (material_id, alt_material_id, alt_material_name, supplier, available_qty, unit, conversion_ratio, cost_delta_pct, is_enabled, approved_by, updated_at)
+                SELECT material_id, alt_material_id, alt_material_name, supplier, available_qty, unit, conversion_ratio, cost_delta_pct, is_enabled, approved_by, updated_at
+                FROM material_alternates
+                """
             )
 
 
@@ -1467,10 +1514,17 @@ def toggle_material_alternate(
     row = conn.execute("SELECT * FROM material_alternates WHERE material_id = ?", (material_id,)).fetchone()
     if row is None:
         raise ValueError(f"物料 {material_id} 暂无已审批替代料方案")
+    ts = now_iso()
     conn.execute(
         "UPDATE material_alternates SET is_enabled = ?, updated_at = ? WHERE material_id = ?",
-        (1 if enabled else 0, now_iso(), material_id),
+        (1 if enabled else 0, ts, material_id),
     )
+    ab_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='alternate_bom'").fetchone()
+    if ab_tbl:
+        conn.execute(
+            "UPDATE alternate_bom SET is_enabled = ?, updated_at = ? WHERE material_id = ?",
+            (1 if enabled else 0, ts, material_id),
+        )
     append_audit(
         conn,
         actor=actor,
@@ -1792,6 +1846,17 @@ def get_inventory_health_v3(
                 )
 
             freight_truck = float(wh_by_code[target_wh["warehouse_code"]]["freight_per_truck"] or 10500.0)
+            cases_per_truck = float(wh_by_code[target_wh["warehouse_code"]]["cases_per_truck"] or 1500.0)
+            if donor:
+                fm_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='freight_matrix'").fetchone()
+                if fm_tbl:
+                    fm_row = conn.execute(
+                        "SELECT freight_per_truck, cases_per_truck FROM freight_matrix WHERE from_warehouse_code = ? AND to_warehouse_code = ?",
+                        (donor["warehouse_code"], target_wh["warehouse_code"]),
+                    ).fetchone()
+                    if fm_row:
+                        freight_truck = float(fm_row["freight_per_truck"] or freight_truck)
+                        cases_per_truck = float(fm_row["cases_per_truck"] or cases_per_truck)
             if freight_truck <= 0:
                 freight_truck = 10500.0
 
@@ -1826,7 +1891,7 @@ def get_inventory_health_v3(
                         "max_transfer_qty": donor["max_transferable"] if donor else 0.0,
                         "recommended_transfer_qty": rec_transfer,
                         "recommended_produce_qty": rec_produce,
-                        "cases_per_truck": float(wh_by_code[target_wh["warehouse_code"]]["cases_per_truck"] or 1500.0),
+                        "cases_per_truck": cases_per_truck,
                         "freight_per_truck_yuan": freight_truck,
                     },
                     "projection_8w": proj_8w,
@@ -1858,10 +1923,12 @@ def get_inventory_health_v3(
     congested_cnt = sum(1 for w in warehouses_out if w["saturation_pct"] >= 80.0)
     dos_overall = round(total_oh_qty / max(total_daily_dem, 1.0), 1)
     categories = sorted({str(s["category"]) for s in sku_info.values() if s["category"]})
+    clock_policies = planning_clocks.get_clock_policies(conn)
 
     return {
         "warehouses": warehouses_out,
         "categories": categories,
+        "clock_policies": clock_policies,
         "kpis": {
             "total_stock_qty": round(total_oh_qty + total_it_qty, 0),
             "on_hand_qty": round(total_oh_qty, 0),

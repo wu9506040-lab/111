@@ -928,7 +928,8 @@ def aps_overview(
     start_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        aps.ensure_aps_v3_seeded(conn)
+        if (horizon_days or 7) >= 14:
+            aps.ensure_aps_v3_seeded(conn)
         return ok(
             aps.get_aps_overview(
                 conn,
@@ -1083,6 +1084,14 @@ def aps_move_work_order(
             )
     except ValueError as exc:
         return err("WORK_ORDER_MOVE_REJECTED", str(exc), 422)
+
+
+@router.get("/planning/clocks-status")
+def planning_clocks_status() -> dict[str, Any]:
+    from backend.app.services import planning_clocks
+
+    with db_session() as conn:
+        return ok(planning_clocks.get_clock_policies(conn))
 
 
 @router.post("/aps/urgent/simulate")

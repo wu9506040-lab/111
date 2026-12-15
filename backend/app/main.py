@@ -104,7 +104,6 @@ def ensure_platform_ready() -> None:
                 governance_center.ensure_governance_center_seeded(conn)
                 consensus.ensure_commercial_seed(conn)
                 sop.ensure_inventory_health_seeded(conn)
-                aps.ensure_aps_v3_seeded(conn)
                 tracing.ensure_demo_traces(conn)
                 recovered = job_runner.recover_stale_jobs(conn)
                 _log_json("INFO", "platform_ready", dialect=dialect, env=get_settings().platform_env, recovered_jobs=recovered)

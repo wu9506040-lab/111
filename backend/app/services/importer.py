@@ -163,7 +163,13 @@ def import_seed_workbooks(
         rows = _read_sheet_dicts(wb1, "SKU主数据")
         for r in rows:
             conn.execute(
-                "INSERT OR REPLACE INTO skus VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                """
+                INSERT OR REPLACE INTO skus
+                (sku_id, sku_name, brand, category, main_channel, second_channel, main_channel_share,
+                 main_line, factory_code, unit, shelf_life_days, launch_date, demand_class, owner,
+                 status, seasonality_amp, confidence_band, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
                 (_str(r.get("SKU")), _str(r.get("商品名称")), _str(r.get("品牌")),
                  _str(r.get("品类")), _str(r.get("主渠道")), _str(r.get("第二渠道")),
                  _float(r.get("主渠道占比"), 1.0), _str(r.get("主产线")), _str(r.get("工厂")),

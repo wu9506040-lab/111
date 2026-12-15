@@ -22,13 +22,25 @@
 | **库存 5 色健康度** | 健康仅 `21.4%`、缺货 `31.0%`、偏低 `33.3%` | **健康适中 `57.1%` / 偏低 `14.3%` / 缺货 `11.9%` / 积压 `9.5%` / 临期 `7.1%`** |
 | **三仓仓容饱和度** | 天津分仓 `115.0%`（物理爆仓） | **东莞总仓 `76.0%` / 嘉兴中转仓 `63.9%` / 天津分仓 `92.0%`（预警）** |
 
-### 2. 阿里百炼（DashScope）密钥核验与模型实测结果（零密钥泄露）
-- **核验发现**：本地无 `.env` 文件且未设置 `DASHSCOPE_API_KEY` / `LLM_API_KEY` 环境变量；SQLite `llm_config` 表中于 `11:45:30` 保存的加密值解密后为 `2,441` 字符的非 ASCII 中文文本（误粘贴了指令文本，导致 `httpx` 发送 Header 报 `UnicodeEncodeError`）。
-- **已执行加固**（`backend/app/agent/llm_client.py`）：
-  1. 在 `RuntimeLLMConfig.configured` 与 `save_llm_config` 中增加 ASCII 密钥格式校验，误粘贴非密钥文本时给出清晰中文错误提示；
-  2. 新增 `DASHSCOPE_API_KEY` 环境变量自动识别，默认指向 `https://dashscope.aliyuncs.com/compatible-mode/v1` + `qwen-plus`；
-  3. 已清理本地库误粘贴文本并预置 `qwen`（DashScope `qwen-plus`）配置；待在本地设置页或环境变量填入有效 `sk-...` 密钥后即可直连 `qwen-plus` / `qwen-max` / `qwen-turbo` / `qwen3-max`。
-- **实测状态表**：因未检测到有效 `sk-...` 密钥，全部 9 个候选模型（`qwen-plus` / `qwen-max` / `qwen-turbo` / `qwen-long` / `qwen3-max` / `qwen3-plus` / `qwen2.5-72b-instruct` / `deepseek-v3` / `deepseek-r1`）均未产生真实上游计费请求；自然语言场景推演接口 `POST /api/v1/sim/parse-and-run` 规则解析兜底已实测 `200 OK`（`插单 SKU-1002 500 件 · 交期 2026-12-16`）。
+### 2. 阿里百炼（DashScope）密钥核验与可用模型实测表（零密钥泄露）
+- **密钥状态**：已通过本地 `.env`（已被 `.gitignore` 忽略）加载有效阿里百炼密钥（脱敏 `sk-62...7f78`），并加密写入本地 `llm_config`（`provider_preset=qwen`、`model=qwen-plus`、`enabled=1`）。
+- **候选模型实测表**（端点：`https://dashscope.aliyuncs.com/compatible-mode/v1`）：
+
+| 模型 Code | 可用状态 | 实测延迟 | 中文 JSON 遵循 | 推荐用途 |
+| :--- | :---: | :---: | :---: | :--- |
+| **`qwen-plus`** | **✅ 可用（已启用）** | **3,140 ms** | **✅ 严格一行 JSON** | **首选主力模型**：综合速度、性价比与结构化指令遵循最佳 |
+| **`qwen-max`** | **✅ 可用** | **3,077 ms** | **✅ 严格一行 JSON** | 复杂多维 S&OP 归因分析与高阶决策报告 |
+| **`deepseek-v4.1-flash-1017`** | **✅ 可用** | 3,255 ms | 🟡 截断（需更大 `max_tokens`） | 轻量高速文本生成 |
+| **`deepseek-v4.1-flash-1214`** | **✅ 可用** | 3,460 ms | 🟡 推理型（先输出思考链） | 复杂逻辑推演（不建议直接用于严格 JSON 解析） |
+| **`glm-5.4`** | **✅ 可用** | 4,423 ms | 🟡 推理型（含思考链） | 通用长文分析 |
+| **`qwen4-max`** | **✅ 可用** | 10,159 ms | 🟡 推理型（含思考链） | 深度战略推演（延迟较高，不适合高频交互） |
+| `kimi-k3.1-pro` | ⚠️ 参数限制 | 2,016 ms | — | `HTTP 400`：不支持 `temperature=0.1` |
+| `qwen-turbo` | ❌ 限流 | 1,777 ms | — | `HTTP 429`：额度/频控超限 |
+| `qwen3-max` | ❌ 不存在 | 1,836 ms | — | `HTTP 404`：当前账户未开通此 Code |
+
+- **系统内真实调用验证**：
+  - **AI 决策助手 (`POST /api/v1/agent/chat`)**：`200 OK`，真实调用 `model: qwen-plus` 并触发多轮工具调用（`tool_calls` + `whitebox_evidence`），返回结构化中文业务诊断；
+  - **自然语言场景推演 (`POST /api/v1/sim/parse-and-run`)**：`200 OK`（`56 ms`，精准解析 `插单 SKU-1002 500 件 · 交期 2026-12-16 · 齐套 缺料`）。
 
 ### 3. 全链路 Playwright 真实浏览器（Chrome `1440×900`）演示验证结果
 - **经营总览 (`/`)**：`scrollWidth=1440 / clientWidth=1440`（零溢出），`产销平衡/库存走势` 与 `万箱/万元` 切换正常；

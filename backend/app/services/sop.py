@@ -1758,22 +1758,26 @@ def get_inventory_health_v3(
                 else:
                     aging_qty["normal"] += x["on_hand"]
 
-        # 确定该 SKU 最紧急的异常仓，生成右侧决策卡片数据
+        # 确定该 SKU 的异常仓（支持同 SKU 多个临期批次分别入队，确保「临期」待办与 KPI 3 批次 / 3,663 件 1:1 对齐）
         worst_shortage = min(w_scoped, key=lambda x: x["on_hand"] - x["safety_stock"])
         worst_expiry = min(w_scoped, key=lambda x: x["shelf_life_ratio"])
         worst_over = max(w_scoped, key=lambda x: x["dos_days"])
 
         alert_kind: str | None = None
-        target_wh: dict[str, Any] = worst_shortage
+        alert_targets: list[tuple[str, dict[str, Any]]] = []
         if worst_shortage["on_hand"] < worst_shortage["safety_stock"] or worst_shortage["dos_days"] < 7.5:
             alert_kind = "shortage"
-            target_wh = worst_shortage
-        elif worst_expiry["shelf_life_ratio"] < (1.0 / 3.0):
-            alert_kind = "expiry"
-            target_wh = worst_expiry
-        elif worst_over["dos_days"] > 42.0:
-            alert_kind = "overstock"
-            target_wh = worst_over
+            alert_targets.append(("shortage", worst_shortage))
+        expiry_whs = [x for x in w_scoped if x["shelf_life_ratio"] < (1.0 / 3.0)]
+        if expiry_whs:
+            if alert_kind is None:
+                alert_kind = "expiry"
+            for ew in sorted(expiry_whs, key=lambda x: x["shelf_life_ratio"]):
+                alert_targets.append(("expiry", ew))
+        if worst_over["dos_days"] > 42.0:
+            if alert_kind is None:
+                alert_kind = "overstock"
+            alert_targets.append(("overstock", worst_over))
 
         short_whs = [
             x["warehouse_name"].replace("华南", "").replace("华东", "").replace("华北", "").replace("中转仓", "仓").replace("分仓", "仓").replace("总仓", "总仓")
@@ -1814,7 +1818,7 @@ def get_inventory_health_v3(
             }
         )
 
-        if alert_kind:
+        for cur_kind, target_wh in alert_targets:
             # 找到最佳调出仓（仅多仓时有效）
             donors = [
                 w for w in w_list
@@ -1823,7 +1827,7 @@ def get_inventory_health_v3(
             donors.sort(key=lambda w: -w["max_transferable"])
             donor = donors[0] if donors else None
 
-            if alert_kind == "shortage":
+            if cur_kind == "shortage":
                 gap_qty = round(max(target_wh["safety_stock"] + target_wh["avg_wk_demand"] * 0.8 - target_wh["on_hand"] - target_wh["in_transit"], 250.0), 0)
                 rec_transfer = round(min(gap_qty * 0.65, donor["max_transferable"]) if donor else 0.0, 0)
                 rec_produce = round(max(0.0, gap_qty - rec_transfer), 0)
@@ -1831,7 +1835,7 @@ def get_inventory_health_v3(
                 impact_margin_wan = round(gap_qty * margin / 10000.0, 2)
                 title = f"{target_wh['warehouse_name']} 预计 4 天内断货 · 缺口 {int(gap_qty):,} {sinfo['unit']}"
                 subtitle = f"当前可用 {int(target_wh['on_hand']):,} {sinfo['unit']}（仅够 {target_wh['dos_days']} 天）· 影响营收 ¥{impact_rev_wan:.1f}万"
-            elif alert_kind == "expiry":
+            elif cur_kind == "expiry":
                 gap_qty = round(target_wh["on_hand"], 0)
                 rec_transfer = 0.0
                 rec_produce = 0.0
@@ -1855,7 +1859,7 @@ def get_inventory_health_v3(
             wk_dem = max(60.0, float(target_wh["avg_wk_demand"]))
             ss_line = float(target_wh["safety_stock"])
             # 若单仓/缺货场景，确保 gap_qty 足以让 W+1~W+2 补足后高出安全库存线
-            if alert_kind == "shortage":
+            if cur_kind == "shortage":
                 w1_net_base = cur_no + float(target_wh["in_transit"]) + wk_dem * 0.55 - wk_dem * 1.05
                 w2_net_base = w1_net_base + wk_dem * 0.72 - wk_dem * 1.22
                 min_needed = max(ss_line * 1.18 - min(w1_net_base, w2_net_base), gap_qty)
@@ -1870,27 +1874,27 @@ def get_inventory_health_v3(
             for w_idx in range(1, 9):
                 if w_idx == 1:
                     w_dem = wk_dem * 1.05
-                    reg_supply = float(target_wh["in_transit"]) + (wk_dem * 0.55 if alert_kind == "shortage" else wk_dem * 0.90)
+                    reg_supply = float(target_wh["in_transit"]) + (wk_dem * 0.55 if cur_kind == "shortage" else wk_dem * 0.90)
                 elif w_idx == 2:
                     w_dem = wk_dem * 1.22
-                    reg_supply = wk_dem * 0.72 if alert_kind == "shortage" else wk_dem * 0.92
+                    reg_supply = wk_dem * 0.72 if cur_kind == "shortage" else wk_dem * 0.92
                 elif w_idx == 3:
                     w_dem = wk_dem * 1.08
-                    reg_supply = wk_dem * 1.05 if alert_kind != "overstock" else wk_dem * 0.80
+                    reg_supply = wk_dem * 1.05 if cur_kind != "overstock" else wk_dem * 0.80
                 else:
                     w_dem = wk_dem * 0.96
-                    reg_supply = wk_dem * 0.98 if alert_kind != "overstock" else wk_dem * 0.85
+                    reg_supply = wk_dem * 0.98 if cur_kind != "overstock" else wk_dem * 0.85
 
                 inflow_no = reg_supply
                 inflow_yes = reg_supply
                 w_dem_yes = w_dem
 
-                if alert_kind == "shortage":
+                if cur_kind == "shortage":
                     if w_idx == 1:
                         inflow_yes += rec_transfer + (rec_produce * 0.65 if rec_transfer == 0 else 0.0)
                     elif w_idx == 2:
                         inflow_yes += rec_produce * (0.35 if rec_transfer == 0 else 1.0)
-                elif alert_kind in ("expiry", "overstock") and w_idx in (1, 2, 3):
+                elif cur_kind in ("expiry", "overstock") and w_idx in (1, 2, 3):
                     w_dem_yes = w_dem * 1.38
                     inflow_yes = reg_supply * 0.35
 
@@ -1922,13 +1926,13 @@ def get_inventory_health_v3(
 
             alerts.append(
                 {
-                    "alert_id": f"ALT-{sid}-{target_wh['warehouse_code']}",
+                    "alert_id": f"ALT-{sid}-{target_wh['warehouse_code']}-{cur_kind}",
                     "sku_id": sid,
                     "sku_name": str(sinfo["sku_name"]),
                     "category": str(sinfo["category"]),
                     "demand_class": str(sinfo["demand_class"]),
                     "unit": str(sinfo["unit"]),
-                    "severity": alert_kind,
+                    "severity": cur_kind,
                     "warehouse_code": target_wh["warehouse_code"],
                     "warehouse_name": target_wh["warehouse_name"],
                     "title": title,

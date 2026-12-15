@@ -421,6 +421,7 @@ def _v3_baseline(conn: sqlite3.Connection, factory: str) -> dict[str, Any]:
 def _clarify_response(raw: str, parsed_by: str, opts: dict[str, Any]) -> dict[str, Any]:
     return {
         "event_type": "clarify",
+        "parsed_ok": False,
         "needs_clarification": True,
         "clarification_message": (
             f"暂未从「{raw[:40]}」中识别出可量化的产销事件（系统不会自动乱猜 -15%）。"
@@ -846,6 +847,7 @@ def recompute(
 
     return {
         "event_type": et,
+        "parsed_ok": True,
         "needs_clarification": False,
         "clarification_message": "",
         "examples": DEFAULT_EXAMPLES,

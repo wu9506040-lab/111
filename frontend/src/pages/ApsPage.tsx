@@ -122,6 +122,215 @@ interface MesSyncResult {
 type JobTone = 'locked' | 'normal' | 'late' | 'shortage' | 'sim';
 
 const HORIZON_DAYS = 14;
+const LANE_ROW_PAD = 8;
+const LANE_ITEM_H = 34;
+const LANE_ROW_GAP = 6;
+const LANE_ROW_STRIDE = LANE_ITEM_H + LANE_ROW_GAP;
+const LANE_GAP_PCT = 0.35;
+const CIP_INNER_GAP_PCT = 0.22;
+const MAX_NUDGE_PCT = 1.6;
+
+interface PlacedBlock {
+  key: string;
+  kind: 'maint' | 'cip' | 'job';
+  leftPct: number;
+  widthPct: number;
+  subLane: number;
+  maint?: TimelineBlock;
+  cip?: TimelineBlock;
+  job?: ApsJob;
+}
+
+interface LaneLayoutResult {
+  blocks: PlacedBlock[];
+  subLaneCount: number;
+  trackHeight: number;
+}
+
+/**
+ * 严格非重叠泳道布局引擎：
+ * 1) 按真实比例坐标 [axis_start_hour, axis_end_hour] 计算每个块；
+ * 2) 换线/CIP 作为前置独立紧凑胶囊紧贴关联工单左侧（绝不压盖工单正文）；
+ * 3) 同泳道严格满足 next.left >= prev.right + gap，极端密集时自动分配子行并自适应增高，保证 0px 重叠。
+ */
+function layoutLaneItems(
+  jobs: ApsJob[],
+  cips: TimelineBlock[],
+  maints: TimelineBlock[],
+  totalAxisH: number,
+): LaneLayoutResult {
+  const safeAxis = Math.max(1, totalAxisH);
+  const toPct = (h: number) => Math.max(0, Math.min(100, (h / safeAxis) * 100));
+
+  const cipByMo = new Map<string, TimelineBlock>();
+  const orphanCips: TimelineBlock[] = [];
+  const jobMoSet = new Set(jobs.map((j) => j.mo_id));
+  cips.forEach((cb) => {
+    if (cb.mo_id && jobMoSet.has(cb.mo_id) && !cipByMo.has(cb.mo_id)) {
+      cipByMo.set(cb.mo_id, cb);
+    } else {
+      orphanCips.push(cb);
+    }
+  });
+
+  type Unit =
+    | { kind: 'maint'; desiredLeft: number; width: number; maint: TimelineBlock; key: string }
+    | { kind: 'orphanCip'; desiredLeft: number; width: number; cip: TimelineBlock; key: string }
+    | {
+        kind: 'job';
+        desiredLeft: number;
+        totalWidth: number;
+        cipWidth: number;
+        jobWidth: number;
+        cip?: TimelineBlock;
+        job: ApsJob;
+        key: string;
+      };
+
+  const units: Unit[] = [];
+
+  maints.forEach((mb, idx) => {
+    const startPct = toPct(mb.start_hour);
+    const rawW = (Math.max(1, mb.hours) / safeAxis) * 100;
+    const width = Math.max(2.6, Math.min(100 - startPct, rawW));
+    units.push({ kind: 'maint', desiredLeft: startPct, width, maint: mb, key: `m-${idx}` });
+  });
+
+  orphanCips.forEach((cb, idx) => {
+    const startPct = toPct(cb.start_hour);
+    const width = cb.type === 'cip' ? 2.1 : 1.45;
+    units.push({ kind: 'orphanCip', desiredLeft: startPct, width, cip: cb, key: `oc-${idx}` });
+  });
+
+  jobs.forEach((job) => {
+    const startH = job.axis_start_hour ?? 0;
+    const endH =
+      job.axis_end_hour !== null && job.axis_end_hour !== undefined && job.axis_end_hour > startH
+        ? job.axis_end_hour
+        : startH + Math.max(2, job.duration_hours || job.plan_hours || 4);
+    const jobStartPct = toPct(startH);
+    const jobEndPct = toPct(endH);
+    const cip = cipByMo.get(job.mo_id);
+
+    if (cip) {
+      const cipW = cip.type === 'cip' ? 2.1 : 1.45;
+      const cipStartPct = Math.min(jobStartPct, toPct(cip.start_hour));
+      const desiredJobLeft = cipStartPct + cipW + CIP_INNER_GAP_PCT;
+      const rawJobW = Math.max(3.2, jobEndPct - desiredJobLeft);
+      const totalWidth = cipW + CIP_INNER_GAP_PCT + rawJobW;
+      units.push({
+        kind: 'job',
+        desiredLeft: cipStartPct,
+        totalWidth,
+        cipWidth: cipW,
+        jobWidth: rawJobW,
+        cip,
+        job,
+        key: job.mo_id,
+      });
+    } else {
+      const rawJobW = Math.max(3.2, jobEndPct - jobStartPct);
+      units.push({
+        kind: 'job',
+        desiredLeft: jobStartPct,
+        totalWidth: rawJobW,
+        cipWidth: 0,
+        jobWidth: rawJobW,
+        job,
+        key: job.mo_id,
+      });
+    }
+  });
+
+  units.sort((a, b) => {
+    if (Math.abs(a.desiredLeft - b.desiredLeft) > 0.01) return a.desiredLeft - b.desiredLeft;
+    const rank = (k: Unit['kind']) => (k === 'maint' ? 0 : k === 'orphanCip' ? 1 : 2);
+    return rank(a.kind) - rank(b.kind);
+  });
+
+  const subLaneEnds: number[] = [-LANE_GAP_PCT];
+  const blocks: PlacedBlock[] = [];
+
+  for (const u of units) {
+    const unitW = u.kind === 'job' ? u.totalWidth : u.width;
+    let chosenLane = -1;
+    let placedLeft = u.desiredLeft;
+
+    for (let li = 0; li < subLaneEnds.length; li += 1) {
+      const minAllowed = subLaneEnds[li] + LANE_GAP_PCT;
+      if (u.desiredLeft >= minAllowed) {
+        chosenLane = li;
+        placedLeft = u.desiredLeft;
+        break;
+      }
+      if (minAllowed - u.desiredLeft <= MAX_NUDGE_PCT && minAllowed + unitW <= 99.8) {
+        chosenLane = li;
+        placedLeft = minAllowed;
+        break;
+      }
+    }
+
+    if (chosenLane === -1) {
+      chosenLane = subLaneEnds.length;
+      subLaneEnds.push(-LANE_GAP_PCT);
+      placedLeft = Math.max(0, u.desiredLeft);
+    }
+
+    // 边界保护：确保不超过 99.8% 右边界，且绝不向左侵入同子行前一块
+    const minLaneLeft = Math.max(0, subLaneEnds[chosenLane] + LANE_GAP_PCT);
+    placedLeft = Math.max(minLaneLeft, placedLeft);
+    const maxAvailW = Math.max(1.4, 99.8 - placedLeft);
+
+    if (u.kind === 'maint') {
+      const w = Math.min(u.width, maxAvailW);
+      blocks.push({ key: u.key, kind: 'maint', leftPct: placedLeft, widthPct: w, subLane: chosenLane, maint: u.maint });
+      subLaneEnds[chosenLane] = placedLeft + w;
+    } else if (u.kind === 'orphanCip') {
+      const w = Math.min(u.width, maxAvailW);
+      blocks.push({ key: u.key, kind: 'cip', leftPct: placedLeft, widthPct: w, subLane: chosenLane, cip: u.cip });
+      subLaneEnds[chosenLane] = placedLeft + w;
+    } else if (u.cip) {
+      const cipW = Math.min(u.cipWidth, maxAvailW * 0.4);
+      const jobLeft = placedLeft + cipW + CIP_INNER_GAP_PCT;
+      const jobW = Math.max(1.8, Math.min(u.jobWidth, 99.8 - jobLeft));
+      blocks.push({
+        key: `cip-${u.job.mo_id}`,
+        kind: 'cip',
+        leftPct: placedLeft,
+        widthPct: cipW,
+        subLane: chosenLane,
+        cip: u.cip,
+      });
+      blocks.push({
+        key: u.job.mo_id,
+        kind: 'job',
+        leftPct: jobLeft,
+        widthPct: jobW,
+        subLane: chosenLane,
+        job: u.job,
+      });
+      subLaneEnds[chosenLane] = jobLeft + jobW;
+    } else {
+      const jobW = Math.max(1.8, Math.min(u.jobWidth, maxAvailW));
+      blocks.push({
+        key: u.job.mo_id,
+        kind: 'job',
+        leftPct: placedLeft,
+        widthPct: jobW,
+        subLane: chosenLane,
+        job: u.job,
+      });
+      subLaneEnds[chosenLane] = placedLeft + jobW;
+    }
+  }
+
+  const subLaneCount = Math.max(1, subLaneEnds.length);
+  const trackHeight = Math.max(
+    54,
+    LANE_ROW_PAD * 2 + subLaneCount * LANE_ITEM_H + (subLaneCount - 1) * LANE_ROW_GAP,
+  );
+  return { blocks, subLaneCount, trackHeight };
+}
 
 function isJobInFreezeZone(job: ApsJob, freezeDays: number): boolean {
   if (job.is_frozen || job.locked) return true;
@@ -530,9 +739,10 @@ export default function ApsPage() {
             const totalAxisH = horizonDays * hpd;
             const lineCips = cleaningBlocks.filter((b) => b.line_code === line.line_code);
             const lineMaints = maintBlocks.filter((b) => b.line_code === line.line_code);
+            const layout = layoutLaneItems(lineJobs, lineCips, lineMaints, totalAxisH);
 
             return (
-              <div key={line.line_code} className="v3-gantt-lane">
+              <div key={line.line_code} className="v3-gantt-lane" data-line={line.line_code}>
                 <div className="v3-gantt-lane-col is-line">
                   <div className="v3-lane-name">
                     <strong>{line.line_name}</strong>
@@ -550,7 +760,7 @@ export default function ApsPage() {
                   <small className="tnum">{line.job_count} 单 · {fmtNum(line.scheduled_hours, 1)}h</small>
                 </div>
 
-                <div className="v3-gantt-track">
+                <div className="v3-gantt-track" style={{ height: `${layout.trackHeight}px` }}>
                   {/* 冻结区淡灰底纹与红线边界 */}
                   <div className="v3-track-freeze-bg" style={{ width: `${freezePct}%` }} />
                   <div className="v3-track-freeze-line" style={{ left: `${freezePct}%` }} />
@@ -562,61 +772,70 @@ export default function ApsPage() {
                     ))}
                   </div>
 
-                  {/* 设备检修块 */}
-                  {lineMaints.map((mb, mIdx) => {
-                    const leftPct = Math.max(0, Math.min(96, (mb.start_hour / totalAxisH) * 100));
-                    const widthPct = Math.max(2.5, Math.min(100 - leftPct, (mb.hours / totalAxisH) * 100));
-                    return (
-                      <div
-                        key={`m-${mIdx}`}
-                        className="v3-gantt-maint"
-                        style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                        title={`设备检修：${mb.label}（${mb.hours}h）`}
-                      >
-                        检修
-                      </div>
-                    );
-                  })}
-
-                  {/* 换线 / CIP 清洗损耗块（置顶可见，不被相邻工单遮挡） */}
-                  {lineCips.map((cb, cIdx) => {
-                    const leftPct = Math.max(0, Math.min(97.5, (cb.start_hour / totalAxisH) * 100));
-                    const widthPct = Math.max(1.8, Math.min(5.0, (cb.hours / totalAxisH) * 100));
-                    const isCip = cb.type === 'cip';
-                    return (
-                      <div
-                        key={`c-${cIdx}`}
-                        className={`v3-gantt-cip ${isCip ? 'is-cip' : ''}`}
-                        style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                        title={`${cb.label}（${cb.hours}h）· ${cb.rule || ''} · 前置工单 ${cb.mo_id || ''}`}
-                      >
-                        {isCip ? 'CIP' : '换'}
-                      </div>
-                    );
-                  })}
-
-                  {/* 工单条 */}
-                  {lineJobs.map((job) => {
-                    const startH = job.axis_start_hour ?? 0;
-                    const durH = Math.max(2, job.duration_hours || job.plan_hours || 4);
-                    const leftPct = Math.max(0, Math.min(95, (startH / totalAxisH) * 100));
-                    const widthPct = Math.max(4.8, Math.min(100 - leftPct, (durH / totalAxisH) * 100));
-                    const tone = getJobTone(job, freezeDays, simChangedIds.has(job.mo_id));
-                    const isSel = selectedMoId === job.mo_id;
-
-                    return (
-                      <button
-                        key={job.mo_id}
-                        type="button"
-                        className={`v3-gantt-job is-${tone} ${isSel ? 'is-selected' : ''}`}
-                        style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                        title={`${job.mo_id} · ${job.sku_name} · ${fmtNum(job.plan_qty, 0)}箱 · 工时 ${fmtNum(job.plan_hours, 1)}h · 换线 ${fmtNum(job.setup_hours, 2)}h · 交期 ${job.due_date}`}
-                        onClick={() => handleSelectJob(job)}
-                      >
-                        {tone === 'locked' && <LockIcon size={10} />}
-                        <span className="v3-job-txt">{job.sku_name}</span>
-                      </button>
-                    );
+                  {/* 严格非重叠布局块（检修 / 换线与CIP / 工单条） */}
+                  {layout.blocks.map((blk) => {
+                    const topPx = LANE_ROW_PAD + blk.subLane * LANE_ROW_STRIDE;
+                    if (blk.kind === 'maint' && blk.maint) {
+                      const mb = blk.maint;
+                      return (
+                        <div
+                          key={blk.key}
+                          className="v3-gantt-maint"
+                          style={{
+                            left: `${blk.leftPct}%`,
+                            width: `${blk.widthPct}%`,
+                            top: `${topPx}px`,
+                            height: `${LANE_ITEM_H}px`,
+                          }}
+                          title={`设备检修：${mb.label}（${mb.hours}h）`}
+                        >
+                          检修
+                        </div>
+                      );
+                    }
+                    if (blk.kind === 'cip' && blk.cip) {
+                      const cb = blk.cip;
+                      const isCip = cb.type === 'cip';
+                      return (
+                        <div
+                          key={blk.key}
+                          className={`v3-gantt-cip ${isCip ? 'is-cip' : ''}`}
+                          style={{
+                            left: `${blk.leftPct}%`,
+                            width: `${blk.widthPct}%`,
+                            top: `${topPx + 3}px`,
+                            height: `${LANE_ITEM_H - 6}px`,
+                          }}
+                          title={`${cb.label}（${cb.hours}h）· ${cb.rule || '换线工艺'} · 前置工单 ${cb.mo_id || ''}`}
+                        >
+                          {isCip ? 'CIP' : '换'}
+                        </div>
+                      );
+                    }
+                    if (blk.kind === 'job' && blk.job) {
+                      const job = blk.job;
+                      const tone = getJobTone(job, freezeDays, simChangedIds.has(job.mo_id));
+                      const isSel = selectedMoId === job.mo_id;
+                      return (
+                        <button
+                          key={blk.key}
+                          type="button"
+                          className={`v3-gantt-job is-${tone} ${isSel ? 'is-selected' : ''}`}
+                          style={{
+                            left: `${blk.leftPct}%`,
+                            width: `${blk.widthPct}%`,
+                            top: `${topPx}px`,
+                            height: `${LANE_ITEM_H}px`,
+                          }}
+                          title={`${job.mo_id} · ${job.sku_name} · ${fmtNum(job.plan_qty, 0)}箱 · 工时 ${fmtNum(job.plan_hours, 1)}h · 换线 ${fmtNum(job.setup_hours, 2)}h · 交期 ${job.due_date}`}
+                          onClick={() => handleSelectJob(job)}
+                        >
+                          {tone === 'locked' && <LockIcon size={10} />}
+                          <span className="v3-job-txt">{job.sku_name}</span>
+                        </button>
+                      );
+                    }
+                    return null;
                   })}
                 </div>
               </div>
@@ -672,7 +891,7 @@ export default function ApsPage() {
                       <td><span className={tonePill(tone)}>{toneLabel(tone)}</span></td>
                       <td>
                         <div className="v3-inline-acts">
-                          <button className="btn btn-xs" onClick={() => handleSelectJob(j)}>详情</button>
+                          <button className="btn btn-xs" data-drawer-keep-open="1" onClick={() => handleSelectJob(j)}>详情</button>
                           {(j.kitting_status === '缺料' || j.status === '缺料待排') && (
                             <button className="btn btn-xs" onClick={() => navigate('/sop?tab=material')}>去齐套</button>
                           )}
@@ -722,9 +941,10 @@ export default function ApsPage() {
         </div>
       </div>
 
-      {/* 右侧精简工单详情抽屉 */}
+      {/* 右侧精简工单详情抽屉（nonBlocking：点击外部关闭，或直接点击弹性区工单无缝切换） */}
       <SlideDrawer
         open={Boolean(selectedJob)}
+        nonBlocking
         title={selectedJob ? `工单详情 · ${selectedJob.mo_id}` : '工单详情'}
         subtitle={selectedJob ? `${selectedJob.sku_name} (${selectedJob.sku_id}) · ${selectedJob.line_name}` : ''}
         onClose={() => setSelectedMoId(null)}

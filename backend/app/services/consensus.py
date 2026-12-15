@@ -13,14 +13,33 @@ from typing import Any
 
 from backend.app.services import forecasting
 
+def _anchor_monday(conn: sqlite3.Connection) -> date:
+    """读取企业基准日（as_of_date，默认 2026-12-07 周一）作为滚动预测起点，避免系统时钟偏移导致跳周。"""
+    row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
+    if row and row["as_of_date"]:
+        try:
+            d = date.fromisoformat(str(row["as_of_date"])[:10])
+            return d - timedelta(days=d.weekday())
+        except ValueError:
+            pass
+    today = date.today()
+    return today - timedelta(days=today.weekday())
+
+
 def _current_monday() -> str:
     today = date.today()
     return (today - timedelta(days=today.weekday())).isoformat()
 
 
-def _future_weeks(weekly: list[dict[str, Any]], limit: int) -> list[str]:
-    floor = _current_monday()
-    return [w for w in sorted({str(r["week_start"]) for r in weekly}) if w >= floor][:limit]
+def _future_weeks(weekly: list[dict[str, Any]], limit: int, conn: sqlite3.Connection | None = None) -> list[str]:
+    anchor_dt = _anchor_monday(conn) if conn is not None else date.fromisoformat(_current_monday())
+    # 严格按 7 天连续递增生成未来周序列，杜绝跳周
+    avail = {str(r["week_start"]) for r in weekly}
+    seq = [(anchor_dt + timedelta(days=7 * i)).isoformat() for i in range(max(1, int(limit)))]
+    if not avail or any(w in avail for w in seq):
+        return seq
+    floor = anchor_dt.isoformat()
+    return [w for w in sorted(avail) if w >= floor][:limit]
 
 
 PRICE_BY_CATEGORY: dict[str, tuple[float, float]] = {
@@ -177,19 +196,23 @@ def ensure_commercial_seed(conn: sqlite3.Connection) -> None:
         )
 
 
-def recent_backtest(conn: sqlite3.Connection, factory: str = "all") -> tuple[float, float]:
-    """用最近 8 周实绩做滚动朴素基线回测，返回近 4 周 WAPE 与 Bias（正=预测偏高）。"""
+def recent_backtest(conn: sqlite3.Connection, factory: str = "all", category: str = "all") -> tuple[float, float]:
+    """用最近 8 周实绩做滚动朴素基线回测，返回近 4 周 WAPE 与 Bias（正=预测偏高）。支持按工厂与品类真聚合。"""
+    fac = factory or "all"
+    cat = category or "all"
     rows = conn.execute(
         """
         SELECT h.week_start, SUM(CASE WHEN h.actual_qty > 0 THEN h.actual_qty ELSE 0 END) AS qty
         FROM sales_history h
         JOIN skus s ON s.sku_id = h.sku_id
-        WHERE h.is_duplicate = '否' AND (? = 'all' OR s.factory_code = ?)
+        WHERE h.is_duplicate = '否'
+          AND (? = 'all' OR s.factory_code = ?)
+          AND (? = 'all' OR s.category = ?)
         GROUP BY h.week_start
         ORDER BY h.week_start DESC
         LIMIT 8
         """,
-        (factory or "all", factory or "all"),
+        (fac, fac, cat, cat),
     ).fetchall()
     series = [float(r["qty"] or 0.0) for r in reversed(rows)]
     if len(series) < 6:
@@ -284,7 +307,13 @@ def _flat_history(conn: sqlite3.Connection, factory: str) -> list[dict[str, Any]
     ]
 
 
-def get_scope(conn: sqlite3.Connection, *, version: str | None, factory: str = "all") -> dict[str, Any]:
+def get_scope(
+    conn: sqlite3.Connection,
+    *,
+    version: str | None,
+    factory: str = "all",
+    horizon_weeks: int = 8,
+) -> dict[str, Any]:
     """返回 Middle-Out 树与顶部 5 项范围摘要。"""
     overview = forecasting.get_demand_overview(conn, version=version, factory=factory)
     skus = overview["skus"]
@@ -300,9 +329,12 @@ def get_scope(conn: sqlite3.Connection, *, version: str | None, factory: str = "
         base_wape = float(overview["kpis"].get("baseline_wape") or 0.0)
         fva = round(base_wape - float(wape), 1) if base_wape > 0 else None
     total = float(overview["kpis"]["forecast_12w_total"])
+    h_weeks = max(4, min(16, int(horizon_weeks)))
     horizon8 = 0.0
-    weekly = forecasting.get_three_layer_weekly_rows(conn, version=overview["version"], factory=factory)
-    weeks = _future_weeks(weekly, 8)
+    weekly_base = forecasting.get_three_layer_weekly_rows(conn, version=overview["version"], factory=factory)
+    weekly = forecasting.extend_weekly_forecast_rows(conn, weekly_base, horizon_weeks=max(12, h_weeks), factory=factory)
+    weeks = _future_weeks(weekly, h_weeks, conn=conn)
+    anchor_week = _anchor_monday(conn).isoformat()
     price_map = {
         str(r["sku_id"]): float(r["unit_price"] or 0.0)
         for r in conn.execute("SELECT sku_id, unit_price FROM skus").fetchall()
@@ -430,6 +462,8 @@ def get_scope(conn: sqlite3.Connection, *, version: str | None, factory: str = "
             "fva": fva,
             "pending_events": pending,
             "sku_count": len(skus),
+            "anchor_week": anchor_week,
+            "horizon_weeks": h_weeks,
         },
     }
 
@@ -495,8 +529,10 @@ def get_consensus_board(
 ) -> dict[str, Any]:
     """S&OP 共识矩阵 + 选中周需求构成；严格闭合 base + seasonal + activity - pullforward。"""
     ver = forecasting._resolve_version(conn, version)
-    weekly = forecasting.get_three_layer_weekly_rows(conn, version=ver, factory=factory)
-    weeks = _future_weeks(weekly, max(4, min(12, horizon_weeks)))
+    h_weeks = max(4, min(16, int(horizon_weeks)))
+    weekly_base = forecasting.get_three_layer_weekly_rows(conn, version=ver, factory=factory)
+    weekly = forecasting.extend_weekly_forecast_rows(conn, weekly_base, horizon_weeks=max(12, h_weeks), factory=factory)
+    weeks = _future_weeks(weekly, h_weeks, conn=conn)
     if not weeks:
         return {"version": ver, "weeks": [], "matrix": [], "blocks": [], "activities": [], "formula_closed": True}
 

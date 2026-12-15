@@ -320,3 +320,80 @@ def test_whitebox_global_sim_parse_clarify_recompute_publish(isolated_app):
     )
     assert r_pub.status_code == 200
     assert r_pub.json()["data"]["snapshot_id"].startswith("SNAP-")
+
+
+def test_v3_timeline_continuity_category_aggregation_and_sop_tabs(isolated_app) -> None:
+    """V3.0 全站口径回归：
+    1) Cockpit & Demand 周序列相邻严格 7 天且含基准周 2026-12-07（支持 8/12/16 滚动窗口）；
+    2) Cockpit 品类过滤后 KPI 子项（在库+在途=总库存、实单+预测=总营收）严格自洽；
+    3) SOP 临期/积压待办均非空且口径与总览一致；
+    4) 推演 4 类事件（插单/停机/大促/原料延迟）与闲聊 parsed_ok=False 校验。
+    """
+    from datetime import date
+
+    client, _ = isolated_app
+
+    for hw, exp_hist, exp_fut in ((8, 2, 6), (12, 4, 8), (16, 4, 12)):
+        r = client.get(f"/api/v1/cockpit/overview?horizon_weeks={hw}")
+        assert r.status_code == 200
+        d = r.json()["data"]
+        bt = d["balance_trend"]
+        assert len(bt) == hw
+        wks = [p["week"] for p in bt]
+        assert "2026-12-07" in wks
+        diffs = [(date.fromisoformat(wks[i + 1]) - date.fromisoformat(wks[i])).days for i in range(len(wks) - 1)]
+        assert set(diffs) == {7}, f"hw={hw} 存在跳周: {wks}"
+        hist_pts = [p for p in bt if p["phase"] == "history"]
+        fc_pts = [p for p in bt if p["phase"] == "forecast"]
+        assert len(hist_pts) == exp_hist and len(fc_pts) == exp_fut
+        assert fc_pts[0]["week"] == "2026-12-07"
+
+    # Demand 共识与 Scope 同样以 2026-12-07 为起点连续 7 天递增
+    r_con = client.get("/api/v1/demand/consensus?horizon_weeks=8")
+    assert r_con.status_code == 200
+    c_wks = r_con.json()["data"]["weeks"]
+    assert c_wks[0] == "2026-12-07"
+    assert {(date.fromisoformat(c_wks[i + 1]) - date.fromisoformat(c_wks[i])).days for i in range(len(c_wks) - 1)} == {7}
+
+    # 品类真聚合自洽校验（含小品类 冲调）
+    r_all = client.get("/api/v1/cockpit/overview?category=all")
+    r_ct = client.get("/api/v1/cockpit/overview?category=冲调")
+    assert r_all.status_code == 200 and r_ct.status_code == 200
+    k_all = r_all.json()["data"]["kpis"]
+    k_ct = r_ct.json()["data"]["kpis"]
+    assert k_ct["inventory_total_qty"] < k_all["inventory_total_qty"]
+    assert abs((k_ct["inventory_on_hand_qty"] + k_ct["inventory_transit_qty"]) - k_ct["inventory_total_qty"]) <= 1.0
+    assert abs((k_ct["revenue_locked"] + k_ct["revenue_forecast"]) - k_ct["revenue_8w"]) <= 1.0
+
+    # SOP 临期 / 积压 待办均非空且临期合计与 KPI 对齐
+    r_sop = client.get("/api/v1/sop/health")
+    assert r_sop.status_code == 200
+    sop_d = r_sop.json()["data"]
+    exp_alerts = [a for a in sop_d["alerts"] if a["severity"] == "expiry"]
+    ovr_alerts = [a for a in sop_d["alerts"] if a["severity"] == "overstock"]
+    assert len(exp_alerts) >= 2
+    assert len(ovr_alerts) >= 2
+    assert abs(sum(a["gap_qty"] for a in exp_alerts) - sop_d["kpis"]["expiry_risk"]["near_expiry_qty"]) <= 1.0
+
+    # 推演：闲聊返回 parsed_ok=False；4 类事件均产生真实指标变化
+    hdr = {"X-User": "admin"}
+    r_chat = client.post("/api/v1/sim/parse-and-run", data={"text": "今天天气不错呀", "factory": "all"}, headers=hdr)
+    assert r_chat.status_code == 200
+    d_chat = r_chat.json()["data"]
+    assert d_chat["parsed_ok"] is False
+    assert d_chat["needs_clarification"] is True
+
+    for prompt, exp_type in (
+        ("酥心糖礼盒大促 +500 箱", "insert"),
+        ("礼盒内托延迟 3 天到货", "material"),
+        ("L3 饮料线明天停机 4 小时", "factory"),
+        ("年货节大促加量 20%", "market"),
+    ):
+        r_ev = client.post("/api/v1/sim/parse-and-run", data={"text": prompt, "factory": "all"}, headers=hdr)
+        assert r_ev.status_code == 200
+        d_ev = r_ev.json()["data"]
+        assert d_ev["parsed_ok"] is True
+        assert d_ev["event_type"] == exp_type
+        assert abs(d_ev["diff"]["old_otd"] - 85.7) < 0.2
+        assert d_ev["diff"]["new_otd"] != d_ev["diff"]["old_otd"] or d_ev["diff"]["net_profit_delta_wan"] != 0
+

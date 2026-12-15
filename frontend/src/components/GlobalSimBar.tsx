@@ -180,9 +180,12 @@ export default function GlobalSimBar() {
     }
   };
 
-  const handleRecompute = async () => {
-    if (!editParams) return;
-    await recomputeGlobalSim(editParams, editStrategies);
+  const handleStrategyChange = (patch: Partial<SimStrategies>) => {
+    const next: SimStrategies = { ...editStrategies, ...patch };
+    setEditStrategies(next);
+    if (editParams && !simState.running) {
+      void recomputeGlobalSim(editParams, next);
+    }
   };
 
   const toggleVoice = () => {
@@ -582,7 +585,7 @@ export default function GlobalSimBar() {
                   <input
                     type="checkbox"
                     checked={editStrategies.enable_transfer}
-                    onChange={(e) => setEditStrategies({ ...editStrategies, enable_transfer: e.target.checked })}
+                    onChange={(e) => handleStrategyChange({ enable_transfer: e.target.checked })}
                   />
                   <span>跨仓紧急调拨（东莞总仓 → 嘉兴仓）</span>
                 </label>
@@ -595,6 +598,7 @@ export default function GlobalSimBar() {
                       step={50}
                       value={editStrategies.transfer_qty}
                       onChange={(e) => setEditStrategies({ ...editStrategies, transfer_qty: Number(e.target.value) })}
+                      onMouseUp={() => { if (editParams && !simState.running) void recomputeGlobalSim(editParams, editStrategies); }}
                     />
                     <span className="tnum">{editStrategies.transfer_qty} 箱</span>
                   </div>
@@ -606,7 +610,7 @@ export default function GlobalSimBar() {
                   <input
                     type="checkbox"
                     checked={editStrategies.use_alternate_material}
-                    onChange={(e) => setEditStrategies({ ...editStrategies, use_alternate_material: e.target.checked })}
+                    onChange={(e) => handleStrategyChange({ use_alternate_material: e.target.checked })}
                   />
                   <span>启用已审批替代料（ALT-M003，齐套 +3.5pt / 释放 1 笔缺料单）</span>
                 </label>
@@ -620,7 +624,7 @@ export default function GlobalSimBar() {
                       key={h}
                       type="button"
                       className={`seg-btn ${editStrategies.overtime_hours === h ? 'active' : ''}`}
-                      onClick={() => setEditStrategies({ ...editStrategies, overtime_hours: h })}
+                      onClick={() => handleStrategyChange({ overtime_hours: h })}
                     >
                       {h === 0 ? '不加班 (0h)' : `加班 ${h}h`}
                     </button>
@@ -634,9 +638,9 @@ export default function GlobalSimBar() {
                 type="button"
                 className="btn btn-primary"
                 disabled={simState.running}
-                onClick={() => void handleRecompute()}
+                onClick={() => { if (editParams) void recomputeGlobalSim(editParams, editStrategies); }}
               >
-                {simState.running ? '正在重算...' : '按调整重算'}
+                {simState.running ? '正在重算...' : '按修改重算'}
               </button>
               <span className="sim-recompute-hint">
                 实时刷新 4 步白盒流水与四个工作台推演对比

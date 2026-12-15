@@ -8,6 +8,7 @@ import { apiGet, apiPost, apiPut, exportDownloadUrl, fmtNum } from '../api/clien
 import { ChartTooltipCard, TooltipRow, fmtSignedQty, formatQtyAxis, niceAxisUpper } from '../components/ChartUtils';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { useAppContext } from '../store/AppContext';
+import { formatMonthAxis, formatWeekAxis, formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
 interface DemandSkuRow {
   sku_id: string;
@@ -86,6 +87,8 @@ interface ScopeData {
     fva: number | null;
     pending_events: number;
     sku_count: number;
+    anchor_week?: string;
+    horizon_weeks?: number;
   };
 }
 
@@ -181,6 +184,19 @@ interface ChartPoint {
 type Metric = 'qty' | 'amount';
 type Granularity = 'week' | 'month';
 type TreeFilter = 'all' | 'exception' | 'highbias';
+type RollingWindow = 8 | 12 | 16;
+
+function windowSplit(w: RollingWindow): { histN: number; futureN: number } {
+  if (w === 8) return { histN: 2, futureN: 6 };
+  if (w === 16) return { histN: 4, futureN: 12 };
+  return { histN: 4, futureN: 8 };
+}
+
+function addDaysIso(iso: string, days: number): string {
+  const parts = iso.slice(0, 10).split('-').map(Number);
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
+  return dt.toISOString().slice(0, 10);
+}
 
 function activityId(a: Activity): string {
   return `${a.event_id}-${a.start_week}`;
@@ -212,6 +228,8 @@ export default function DemandPage() {
   const [detail, setDetail] = useState<SkuDetail | null>(null);
   const [metric, setMetric] = useState<Metric>('qty');
   const [granularity, setGranularity] = useState<Granularity>('week');
+  const [rollingWindow, setRollingWindow] = useState<RollingWindow>(12);
+  const { histN, futureN } = windowSplit(rollingWindow);
   const [selectedNodeId, setSelectedNodeId] = useState('root');
   const [expanded, setExpanded] = useState<Set<string>>(new Set(['root']));
   const [treeSearch, setTreeSearch] = useState('');
@@ -241,15 +259,15 @@ export default function DemandPage() {
 
   useEffect(() => {
     let alive = true;
-    apiGet<ScopeData>('/demand/scope', { version: version || undefined, factory })
+    apiGet<ScopeData>('/demand/scope', { version: version || undefined, factory, horizon_weeks: futureN })
       .then((res) => { if (alive) setScope(res); })
       .catch((e) => { if (alive) pushToast('err', `Middle-Out 树加载失败：${(e as Error).message}`); });
     return () => { alive = false; };
-  }, [version, factory, refreshTick, pushToast]);
+  }, [version, factory, futureN, refreshTick, pushToast]);
 
   useEffect(() => {
     let alive = true;
-    apiGet<Board>('/demand/consensus', { version: version || undefined, factory, horizon_weeks: 8 })
+    apiGet<Board>('/demand/consensus', { version: version || undefined, factory, horizon_weeks: futureN })
       .then((res) => {
         if (!alive) return;
         setBoard(res);
@@ -257,7 +275,7 @@ export default function DemandPage() {
       })
       .catch((e) => { if (alive) pushToast('err', `S&OP 共识矩阵加载失败：${(e as Error).message}`); });
     return () => { alive = false; };
-  }, [version, factory, refreshTick, pushToast]);
+  }, [version, factory, futureN, refreshTick, pushToast]);
 
   useEffect(() => {
     if (!selectedSku) return;
@@ -315,13 +333,17 @@ export default function DemandPage() {
     .slice(0, 3);
 
   const displayUnit = metric === 'amount' ? '万元' : scopedUnit;
+  const anchorWeek = scope?.summary.anchor_week || board?.weeks[0] || '2026-12-07';
+  const anchorYear = Number(anchorWeek.slice(0, 4)) || 2026;
 
   const chartData = useMemo<ChartPoint[]>(() => {
     if (!scope) return [];
     const amountFactor = metric === 'amount' ? ((selectedNode?.unit_price || scope.summary.avg_price || 0) / 10000) : 1;
-    const forecastStart = board?.weeks[0] || '2026-12-14';
-    const histRows = scope.flat_history.filter(nodeFilter).filter((r) => r.week_start < forecastStart);
-    const weeksHist = Array.from(new Set(histRows.map((r) => r.week_start))).sort().slice(-4);
+    // 严格按 7 天连续生成 histN 历史周 + futureN 未来周（以 anchorWeek=2026-12-07 为起点，零跳周）
+    const weeksHist = Array.from({ length: histN }, (_, idx) => addDaysIso(anchorWeek, -7 * (histN - idx)));
+    const weeksFc = Array.from({ length: futureN }, (_, idx) => addDaysIso(anchorWeek, 7 * idx));
+
+    const histRows = scope.flat_history.filter(nodeFilter);
     const histAgg = new Map<string, { actual: number; restored: number }>();
     histRows.forEach((r) => {
       if (!weeksHist.includes(r.week_start)) return;
@@ -331,7 +353,6 @@ export default function DemandPage() {
       histAgg.set(r.week_start, cur);
     });
     const fcRows = scope.flat_forecast.filter(nodeFilter);
-    const weeksFc = Array.from(new Set(fcRows.map((r) => r.week_start))).sort().slice(0, 8);
     const fcAgg = new Map<string, { baseline: number; current: number; p10: number; p90: number }>();
     fcRows.forEach((r) => {
       if (!weeksFc.includes(r.week_start)) return;
@@ -347,7 +368,7 @@ export default function DemandPage() {
       const a = histAgg.get(ws) || { actual: 0, restored: 0 };
       points.push({
         key: ws,
-        label: weekLabel(ws),
+        label: formatWeekAxis(ws, anchorYear),
         phase: 'history',
         actual: Number((a.actual * nodeRatio * amountFactor).toFixed(1)),
         restored: Number((a.restored * nodeRatio * amountFactor).toFixed(1)),
@@ -364,7 +385,7 @@ export default function DemandPage() {
       const activityTotal = block ? block.activities.reduce((acc, x) => acc + (x.included ? x.delta_qty : 0), 0) : 0;
       points.push({
         key: ws,
-        label: weekLabel(ws),
+        label: formatWeekAxis(ws, anchorYear),
         phase: 'forecast',
         actual: null,
         restored: null,
@@ -378,12 +399,6 @@ export default function DemandPage() {
         activityCount: block ? block.activities.filter((x) => x.included).length : 0,
       });
     });
-    const rawHistory = points.filter((p) => p.phase === 'history');
-    const lastHistoryPoint = rawHistory[rawHistory.length - 1];
-    if (lastHistoryPoint && lastHistoryPoint.actual != null) {
-      lastHistoryPoint.baseline = lastHistoryPoint.actual;
-      lastHistoryPoint.consensus = lastHistoryPoint.actual;
-    }
     if (granularity === 'week') return points;
     const groups = new Map<string, ChartPoint[]>();
     points.forEach((p) => groups.set(monthKey(p.key), [...(groups.get(monthKey(p.key)) || []), p]));
@@ -393,7 +408,7 @@ export default function DemandPage() {
       return {
         ...rows[0],
         key: `${mk}-01`,
-        label: `${Number(mk.slice(5, 7))}月`,
+        label: formatMonthAxis(mk),
         phase: history ? 'history' : 'forecast',
         actual: history ? Number(sum((p) => p.actual).toFixed(1)) : null,
         restored: history ? Number(sum((p) => p.restored).toFixed(1)) : null,
@@ -404,18 +419,14 @@ export default function DemandPage() {
         activityCount: rows.reduce((acc, p) => acc + p.activityCount, 0),
       };
     });
-    const lastHistGroup = [...monthly].reverse().find((p) => p.phase === 'history');
-    if (lastHistGroup && lastHistGroup.actual != null) {
-      lastHistGroup.baseline = lastHistGroup.actual;
-      lastHistGroup.consensus = lastHistGroup.actual;
-    }
     return monthly;
-  }, [scope, board, selectedNodeId, selectedNode, granularity, metric, nodeRatio]);
+  }, [scope, board, selectedNodeId, selectedNode, granularity, metric, nodeRatio, histN, futureN, anchorWeek, anchorYear]);
 
   const historyPoints = chartData.filter((p) => p.phase === 'history');
   const forecastPoints = chartData.filter((p) => p.phase === 'forecast');
   const firstHistory = historyPoints[0];
   const lastHistory = historyPoints[historyPoints.length - 1];
+  const firstForecast = forecastPoints[0];
   const lastForecast = forecastPoints[forecastPoints.length - 1];
 
   const visibleSkuIds = useMemo(() => {
@@ -449,7 +460,7 @@ export default function DemandPage() {
   const riskCount = overview.skus.filter((s) => s.pending_events > 0 || (s.wape_with_events ?? s.wape_baseline ?? 0) > 15).length;
 
   async function refreshBoard() {
-    const res = await apiGet<Board>('/demand/consensus', { version: version || undefined, factory, horizon_weeks: 8 });
+    const res = await apiGet<Board>('/demand/consensus', { version: version || undefined, factory, horizon_weeks: futureN });
     setBoard(res);
     setSelectedWeek((prev) => (prev && res.weeks.includes(prev) ? prev : res.weeks[0] || ''));
   }
@@ -495,7 +506,7 @@ export default function DemandPage() {
       });
       setBoard(res);
       setDraftCell((prev) => { const next = { ...prev }; delete next[row.week_start]; return next; });
-      pushToast('ok', `${weekLabel(row.week_start)} 周共识预测已保存，需求构成公式同步闭合`);
+      pushToast('ok', `${formatWeekRange(row.week_start, anchorYear)} 共识预测已保存，需求构成公式同步闭合`);
     } catch (e) {
       pushToast('err', `共识预测保存失败：${(e as Error).message}`);
     } finally {
@@ -651,8 +662,8 @@ export default function DemandPage() {
     return (
       <ChartTooltipCard
         theme="light"
-        minWidth={224}
-        title={`${weekLabel(pt.key)} 周 · ${pt.phase === 'history' ? '历史实绩' : '未来共识'}`}
+        minWidth={232}
+        title={formatWeekTooltipTitle(pt.key, pt.phase, anchorWeek, granularity, '未来共识')}
         badge={pt.activityCount > 0 ? `${pt.activityCount} 个活动` : undefined}
         badgeTone={pt.activityCount > 0 ? 'risk' : 'forecast'}
         rows={rows}
@@ -670,7 +681,16 @@ export default function DemandPage() {
           <span className="pill pill-brand">当前生效版本</span>
           <strong className="tnum">{effectiveVersion || '—'}</strong>
           {board.locked && <span className="v3-lock-pill">🔒 基准只读</span>}
-          <span className="v3-window-chip">{weekLabel(board.weeks[0])} — {weekLabel(board.weeks[board.weeks.length - 1])} · 12 周滚动</span>
+          <select
+            className="ctx-select v3-select v3-window-select"
+            aria-label="滚动时间区间"
+            value={rollingWindow}
+            onChange={(e) => setRollingWindow(Number(e.target.value) as RollingWindow)}
+          >
+            <option value={8}>8 周滚动（近 2 + 未来 6）</option>
+            <option value={12}>12 周滚动（近 4 + 未来 8）</option>
+            <option value={16}>16 周滚动（近 4 + 未来 12）</option>
+          </select>
           <div className="seg-group">
             <button className={`seg-btn ${granularity === 'week' ? 'active' : ''}`} onClick={() => setGranularity('week')}>周</button>
             <button className={`seg-btn ${granularity === 'month' ? 'active' : ''}`} onClick={() => setGranularity('month')}>月</button>
@@ -705,7 +725,7 @@ export default function DemandPage() {
           <strong>{selectedNode?.label || '集团大盘'}</strong>
           <small>{selectedNode?.demand_class || 'ABC-XYZ 全量'} · {scopeSkuCount} 个 SKU</small>
         </div>
-        <div className="v3-scope-item"><span>未来 8 周预测总额</span><strong>{fmtNum(total8, metric === 'amount' ? 1 : 0)} {metric === 'amount' ? '万元' : '件'}</strong></div>
+        <div className="v3-scope-item"><span>未来 {futureN} 周预测总额</span><strong>{fmtNum(total8, metric === 'amount' ? 1 : 0)} {metric === 'amount' ? '万元' : '件'}</strong></div>
         <div className="v3-scope-item"><span>近 4 周 WAPE</span><strong>{scopeWape}%</strong></div>
         <div className="v3-scope-item"><span>预测偏差 Bias</span><strong className={summary.bias_4w > 2 ? 'is-warn' : summary.bias_4w < -2 ? 'is-risk' : 'is-ok'}>{summary.bias_4w > 0 ? '+' : ''}{summary.bias_4w}% · {summary.bias_state}</strong></div>
         <div className="v3-scope-item"><span>人工干预增值 FVA</span><strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong></div>
@@ -743,8 +763,8 @@ export default function DemandPage() {
         <section className="card v3-forecast-card">
           <div className="card-head">
             <div>
-              <h3 className="card-title">12 周滚动需求预测曲线</h3>
-              <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 缺货还原 · 基线 · 共识 · P10–P90 · 商业活动</p>
+              <h3 className="card-title">{rollingWindow} 周滚动需求预测曲线</h3>
+              <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 缺货还原 · 基线 · 共识 · P10–P90 · 商业活动 · 单位：{displayUnit}</p>
             </div>
             <button className="btn btn-sm btn-soft" onClick={() => setLedgerOpen(true)}>为什么是这个数</button>
           </div>
@@ -757,17 +777,18 @@ export default function DemandPage() {
             <span><i className="is-dot" />商业活动</span>
           </div>
           <div className="v3-demand-chart">
+            <div className="v3-yaxis-unit">单位：{displayUnit}</div>
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={chartData} margin={{ top: 26, right: 20, left: 4, bottom: 4 }}>
+              <ComposedChart data={chartData} margin={{ top: 30, right: 20, left: 8, bottom: 4 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
                 {firstHistory && lastHistory && (
                   <ReferenceArea x1={firstHistory.label} x2={lastHistory.label} fill="#FFFFFF" fillOpacity={1} ifOverflow="extendDomain" />
                 )}
-                {lastHistory && lastForecast && (
-                  <ReferenceArea x1={lastHistory.label} x2={lastForecast.label} fill="#EFF6FF" fillOpacity={1} ifOverflow="extendDomain" />
+                {firstForecast && lastForecast && (
+                  <ReferenceArea x1={firstForecast.label} x2={lastForecast.label} fill="#EFF6FF" fillOpacity={1} ifOverflow="extendDomain" />
                 )}
-                <XAxis dataKey="label" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} minTickGap={14} />
-                <YAxis domain={[0, (m: number) => niceAxisUpper(m)]} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={48} />
+                <XAxis dataKey="label" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} minTickGap={8} />
+                <YAxis domain={[0, (m: number) => niceAxisUpper(m)]} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={52} />
                 <Tooltip content={chartTooltip} cursor={{ stroke: '#7c3aed', strokeDasharray: '3 3' }} />
                 <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="#c4b5fd" fillOpacity={0.28} stroke="none" />
                 <Line isAnimationActive={false} type="monotone" dataKey="actual" name="实际销量" stroke="#1e293b" strokeWidth={2.3} dot={false} connectNulls={false} />
@@ -792,19 +813,19 @@ export default function DemandPage() {
                     );
                   }}
                 />
-                {lastHistory && (
-                  <ReferenceLine x={lastHistory.label} stroke="#f97316" strokeDasharray="4 4" label={{ value: '今日（预测起点）', position: 'top', fill: '#c2410c', fontSize: 10, fontWeight: 700 }} />
+                {firstForecast && (
+                  <ReferenceLine x={firstForecast.label} stroke="#f97316" strokeWidth={1.8} strokeDasharray="4 4" label={{ value: '今日（预测起点）', position: 'top', fill: '#c2410c', fontSize: 10, fontWeight: 700 }} />
                 )}
               </ComposedChart>
             </ResponsiveContainer>
           </div>
           <div className="v3-phase-strip">
-            <span className="is-history">历史实绩（近 4 周）</span>
-            <span className="is-future">未来预测与计划（未来 8 周）</span>
+            <span className="is-history">历史实绩（近 {histN} 周）</span>
+            <span className="is-future">未来预测与计划（未来 {futureN} 周）</span>
           </div>
           <div className="v3-demand-chart-foot">
             <span>当前范围：<strong>{scopedLabel}</strong> · {scopedRow ? `优选模型 ${scopedRow.selected_model || detail?.model_selection?.selected_model || 'LightGBM'}` : '集团组合预测'}</span>
-            <span>未来 8 周共识 <strong>{fmtNum(forecastPoints.reduce((acc, p) => acc + Number(p.consensus || 0), 0), 0)} {displayUnit}</strong></span>
+            <span>未来 {futureN} 周共识 <strong>{fmtNum(forecastPoints.reduce((acc, p) => acc + Number(p.consensus || 0), 0), 0)} {displayUnit}</strong></span>
           </div>
         </section>
       </div>
@@ -884,7 +905,7 @@ export default function DemandPage() {
         <div className="card-head">
           <div>
             <h3 className="card-title">当前选中周活动与需求构成拆解（Demand Building Blocks）</h3>
-            <p className="v3-chart-subtitle">{formulaBlock ? `${weekLabel(formulaBlock.week_start)} 周 · 共识会口径` : '请选择周次'}</p>
+            <p className="v3-chart-subtitle">{formulaBlock ? `${formatWeekRange(formulaBlock.week_start, anchorYear)} · 共识会口径` : '请选择周次'}</p>
           </div>
           {formulaBlock && (
             <span className={`v3-closed-pill ${formulaBlock.formula_closed ? 'is-ok' : 'is-risk'}`}>

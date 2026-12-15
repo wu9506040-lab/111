@@ -464,11 +464,21 @@ def meta_context() -> dict[str, Any]:
 def cockpit_overview(
     version: str | None = Query(default=None),
     factory: str = Query(default="all"),
+    category: str = Query(default="all"),
     mode: str = Query(default="adj"),
     horizon_weeks: int = Query(default=12, ge=4, le=52),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        return ok(cockpit.get_cockpit_overview(conn, version=version, factory=factory, mode=mode, horizon_weeks=horizon_weeks))
+        return ok(
+            cockpit.get_cockpit_overview(
+                conn,
+                version=version,
+                factory=factory,
+                category=category,
+                mode=mode,
+                horizon_weeks=horizon_weeks,
+            )
+        )
 
 
 @router.get("/cockpit/proactive-packs")
@@ -504,16 +514,17 @@ def ops_experience_route(
 def demand_scope(
     version: str | None = Query(default=None),
     factory: str = Query(default="all"),
+    horizon_weeks: int = Query(default=8, ge=4, le=16),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        return ok(consensus.get_scope(conn, version=version, factory=factory))
+        return ok(consensus.get_scope(conn, version=version, factory=factory, horizon_weeks=horizon_weeks))
 
 
 @router.get("/demand/consensus")
 def demand_consensus(
     version: str | None = Query(default=None),
     factory: str = Query(default="all"),
-    horizon_weeks: int = Query(default=8, ge=4, le=12),
+    horizon_weeks: int = Query(default=8, ge=4, le=16),
 ) -> dict[str, Any]:
     with db_session() as conn:
         return ok(consensus.get_consensus_board(conn, version=version, factory=factory, horizon_weeks=horizon_weeks))

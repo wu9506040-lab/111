@@ -54,11 +54,13 @@ def isolated_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """为单个集成测试用例提供全新隔离的 SQLite 库与 FastAPI TestClient。"""
     from fastapi.testclient import TestClient
 
+    from backend.app.db import security
     from backend.app.main import app, ensure_platform_ready
 
     db_file = tmp_path / "isolated_case.db"
     monkeypatch.setenv("PLATFORM_DB_PATH", str(db_file))
     monkeypatch.delenv("DATABASE_URL", raising=False)
     ensure_platform_ready()
-    with TestClient(app) as client:
+    admin_token = security.issue_session_token("U-ADMIN", "admin", "管理层")
+    with TestClient(app, headers={"X-Platform-Token": admin_token}) as client:
         yield client, db_file

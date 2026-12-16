@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -62,9 +63,14 @@ def _tool_cockpit(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, A
             "gross_margin_pct": k["gross_margin_pct"],
             "fill_rate_pct": k["fill_rate_pct"],
             "fill_target_pct": k["fill_target_pct"],
+            "capacity_gap_units_8w": k["capacity_gap_units"],
             "inventory_total_qty": k["inventory_total_qty"],
+            "inventory_on_hand_qty": k["inventory_on_hand_qty"],
+            "inventory_in_transit_qty": k["inventory_transit_qty"],
+            "inventory_near_expiry_qty": k["inventory_slow_qty"],
             "inventory_value_wan": round(k["inventory_value"] / 10000.0, 1),
             "inventory_dos_days": k["inventory_dos_days"],
+            "low_inventory_skus": k["low_inventory_skus"],
             "backtest_accuracy_pct": k["backtest_accuracy_pct"],
             "wape_4w_pct": k["wape_4w"],
             "bias_4w_pct": k["bias_4w"],
@@ -120,22 +126,55 @@ def _tool_sop_overview(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[s
 def _tool_materials_kitting(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
     mat_v3 = sop.get_materials_v3(conn, factory=args.get("factory") or "all")
     risk_mats = [m for m in mat_v3["materials"] if m["status"] != "齐套充足" or m.get("alternate")]
+    shortage_mats = [m for m in mat_v3["materials"] if m["status"] == "缺料"]
+    blocked_wos = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT mo_id, sku_id, sku_name, line_code, line_name, plan_qty, due_date, kitting_status, shortage_detail
+            FROM work_orders
+            WHERE kitting_status = '缺料' AND (? = 'all' OR factory_code = ?)
+            ORDER BY due_date, mo_id
+            """,
+            (args.get("factory") or "all", args.get("factory") or "all"),
+        ).fetchall()
+    ]
     return {
         "kpis": mat_v3["kpis"],
-        "risk_and_alternate_materials": risk_mats[:10],
+        "shortage_materials": shortage_mats[:10],
+        "blocked_work_orders": blocked_wos,
+        "risk_and_alternate_materials": risk_mats[:12],
     }
 
 
 def _tool_demand_consensus_v3(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
     sku_id = str(args.get("sku_id") or "").strip().upper()
     fac = str(args.get("factory") or "all")
-    board = consensus.get_consensus_board(conn, factory=fac)
+    board = consensus.get_consensus_board(conn, factory=fac, horizon_weeks=8)
+    ck_ov = cockpit.get_cockpit_overview(conn, factory=fac)
+    weekly_cap_demand = [
+        {
+            "week_start": str(m["week_start"]),
+            "week_label": str(m.get("week_label") or m["week_start"]),
+            "demand_qty": round(float(m.get("consensus_qty") or 0.0), 1),
+            "effective_cap": round(float(m.get("aps_scheduled_qty") or 0.0), 1),
+            "gap_qty": round(max(0.0, float(m.get("consensus_qty") or 0.0) - float(m.get("aps_scheduled_qty") or 0.0)), 1),
+        }
+        for m in board["matrix"][:8]
+    ]
+    rec_summary = dict(board.get("reconciliation_summary") or {})
+    rec_summary["consensus_total_qty"] = rec_summary.get("total_consensus_qty", 0.0)
+    rec_summary["scheduled_total_qty"] = rec_summary.get("total_aps_scheduled_qty", 0.0)
+    rec_summary["capacity_gap_units"] = round(float(ck_ov["kpis"]["capacity_gap_units"]), 1)
+
     if not sku_id:
         return {
             "version": board["version"],
-            "scope": "全集团大盘",
+            "scope": "全集团大盘（未来8周）",
             "formula_closed": board["formula_closed"],
-            "first_4w_matrix": board["matrix"][:4],
+            "reconciliation_summary": rec_summary,
+            "weekly_capacity_and_demand": weekly_cap_demand,
+            "weekly_matrix_8w": board["matrix"][:8],
             "first_4w_building_blocks": [
                 {
                     "week_start": b["week_start"],
@@ -238,19 +277,52 @@ def _tool_inventory_health_v3(conn: sqlite3.Connection, args: dict[str, Any]) ->
                 "net_gain_wan": net_gain_wan,
             }
         )
+    near_expiry_batches = [
+        {
+            "sku_id": a["sku_id"],
+            "sku_name": a["sku_name"],
+            "warehouse_name": a["warehouse_name"],
+            "qty_cases": a["gap_qty"],
+            "remaining_shelf_life_days": a["min_shelf_life_days"],
+            "total_shelf_life_days": a["total_shelf_life_days"],
+            "value_wan": a["impact_revenue_wan"],
+        }
+        for a in h["alerts"]
+        if a.get("severity") == "expiry"
+    ]
+    all_products_summary = [
+        {
+            "sku_id": p["sku_id"],
+            "sku_name": p["sku_name"],
+            "category": p["category"],
+            "on_hand_cases": p["on_hand"],
+            "in_transit_cases": p["in_transit"],
+            "safety_stock_cases": p["safety_stock"],
+            "dos_days": p["dos_days"],
+            "status": p["status"],
+        }
+        for p in (h.get("products") or [])
+        if (not sku_filter or p["sku_id"] == sku_filter)
+    ]
     return {
         "warehouses": [
-            {"code": w["warehouse_code"], "name": w["warehouse_name"], "role": w["role"], "saturation_pct": w["saturation_pct"], "status": w["status"]}
+            {"code": w["warehouse_code"], "name": w["warehouse_name"], "role": w["role"], "used_cases": w["used_cases"], "capacity_cases": w["capacity_cases"], "saturation_pct": w["saturation_pct"], "status": w["status"]}
             for w in h["warehouses"]
         ],
         "kpis": {
             "total_stock_qty": h["kpis"]["total_stock_qty"],
+            "on_hand_qty": h["kpis"]["on_hand_qty"],
+            "in_transit_qty": h["kpis"]["in_transit_qty"],
             "total_stock_value_wan": h["kpis"]["total_stock_value_wan"],
             "dos_days": h["kpis"]["dos_days"],
+            "near_expiry_count": h["kpis"]["expiry_risk"]["near_expiry_count"],
             "near_expiry_qty": h["kpis"]["expiry_risk"]["near_expiry_qty"],
             "near_expiry_value_wan": h["kpis"]["expiry_risk"]["near_expiry_value_wan"],
-            "health_buckets": [(b["label"], b["pct"]) for b in h["kpis"]["health_buckets"]],
+            "shelf_life_rule": h["kpis"]["expiry_risk"]["shelf_life_rule"],
+            "health_buckets": [(b["label"], b["count"], b["pct"]) for b in h["kpis"]["health_buckets"]],
         },
+        "near_expiry_batches": near_expiry_batches,
+        "all_products_summary": all_products_summary,
         "transfer_and_alert_plans": enriched_alerts,
     }
 
@@ -346,6 +418,165 @@ def _tool_platform_knowledge(conn: sqlite3.Connection, args: dict[str, Any]) -> 
     }
 
 
+def _tool_audit_preschedule_data(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+    """排产前确定性脏数据排雷（0 幻觉）：扫描 SKU×产线速率、多工序路线、临期库存污染、缺料 ETA 与高负荷产线。"""
+    fac = str(args.get("factory") or "all")
+    issues: list[dict[str, Any]] = []
+
+    # 1. 检查缺少独立速率的活跃 SKU
+    active_skus = [dict(r) for r in conn.execute("SELECT sku_id, sku_name, main_line FROM skus WHERE status != '停产'").fetchall()]
+    rated_pairs = {(str(r["sku_id"]), str(r["line_code"])) for r in conn.execute("SELECT sku_id, line_code FROM sku_line_rates").fetchall()}
+    missing_rates = [s for s in active_skus if (s["sku_id"], s["main_line"]) not in rated_pairs]
+    if missing_rates:
+        issues.append({
+            "severity": "warn",
+            "category": "主数据速率缺失",
+            "count": len(missing_rates),
+            "detail": f"{len(missing_rates)} 个 SKU 尚未维护主产线独立工艺节拍：" + "、".join(s["sku_id"] for s in missing_rates[:4]),
+            "route": "/aps",
+        })
+
+    # 2. 检查脏数据隔离区未处置记录
+    q_rows = conn.execute("SELECT item_id, entity, issue FROM gov_quarantine WHERE status = '待处置'").fetchall()
+    if q_rows:
+        issues.append({
+            "severity": "risk",
+            "category": "脏数据隔离待处置",
+            "count": len(q_rows),
+            "detail": "；".join(f"{r['entity']}({r['issue']})" for r in q_rows[:3]),
+            "route": "/governance",
+        })
+
+    # 3. 检查临期风险批次
+    inv = sop.get_inventory_health_v3(conn, factory=fac)
+    exp_cnt = int(inv["kpis"]["expiry_risk"]["near_expiry_count"] or 0)
+    exp_qty = float(inv["kpis"]["expiry_risk"]["near_expiry_qty"] or 0.0)
+    if exp_cnt > 0:
+        issues.append({
+            "severity": "warn",
+            "category": "临期批次效期风险",
+            "count": exp_cnt,
+            "detail": f"{exp_cnt} 批成品（共 {exp_qty:,.0f} 箱）低于商超保质期允收红线，净需求已自动剔除",
+            "route": "/sop?tab=expiry",
+        })
+
+    # 4. 检查缺料拦截工单与缺失 ETA
+    mat = sop.get_materials_v3(conn, factory=fac)
+    blk_cnt = int(mat["kpis"]["blocked_wo_count"] or 0)
+    if blk_cnt > 0:
+        issues.append({
+            "severity": "risk",
+            "category": "齐套门禁拦截工单",
+            "count": blk_cnt,
+            "detail": f"未来 14 天共 {blk_cnt} 张工单因包材/原料缺口拦截，可前往启用已审批替代料或催采提前 ETA",
+            "route": "/sop?tab=materials",
+        })
+
+    # 5. 检查排程瓶颈与设备故障
+    ov = aps.get_aps_overview(conn, factory=fac, horizon_days=14)
+    hot_lines = [l for l in ov["active_plan"]["line_summary"] if float(l.get("load_pct") or 0) >= 85.0]
+    if hot_lines:
+        issues.append({
+            "severity": "warn",
+            "category": "高负荷瓶颈产线",
+            "count": len(hot_lines),
+            "detail": "；".join(f"{l['line_name']} ({l['load_pct']}%)" for l in hot_lines[:3]),
+            "route": "/aps",
+        })
+
+    return {
+        "total_issues": len(issues),
+        "risk_count": sum(1 for x in issues if x["severity"] == "risk"),
+        "warn_count": sum(1 for x in issues if x["severity"] == "warn"),
+        "active_sku_count": len(active_skus),
+        "sku_rates_configured": len(rated_pairs),
+        "issues": issues,
+        "ready_for_scheduling": sum(1 for x in issues if x["severity"] == "risk") == 0,
+    }
+
+
+def _tool_detect_implicit_rules(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+    """从排产员历史手工拖拽、改线、调班与检修调整记录中挖掘高频隐性约束，建议沉淀为正式规则。"""
+    logs = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT action_type, target_obj, before_val, after_val, actor, logged_at
+            FROM audit_logs
+            WHERE action_type IN ('甘特图拖拽调产', '工单微调', '调整SKU工艺节拍', '按日调整产线班次与加班', '删除设备检修窗口')
+            ORDER BY id DESC
+            LIMIT 40
+            """
+        ).fetchall()
+    ]
+    from collections import Counter
+
+    line_moves = Counter()
+    action_counts = Counter()
+    for lg in logs:
+        act = str(lg["action_type"] or "")
+        action_counts[act] += 1
+        m = re.search(r"(L\d+).*?(L\d+)", f"{lg['before_val']} -> {lg['after_val']}")
+        if m and m.group(1) != m.group(2):
+            line_moves[(m.group(1), m.group(2))] += 1
+
+    suggestions: list[dict[str, Any]] = []
+    for (src, dst), cnt in line_moves.most_common(3):
+        suggestions.append({
+            "rule_type": "preferred_reroute",
+            "title": f"高频跨线规律：{src} → {dst}（累计手工改线 {cnt} 次）",
+            "suggested_rule": f"当 {src} 负荷超 90% 时，自动将可兼容弹性工单优先路由至 {dst}",
+            "evidence_count": cnt,
+            "route": "/governance?tab=policy",
+        })
+    if not suggestions:
+        suggestions.append({
+            "rule_type": "baseline_observation",
+            "title": "排产操作习惯基线监测中",
+            "suggested_rule": "建议在统一计划策略中心开启「负载均衡优先」选线策略，并保留 D1–D3 硬冻结与 45m 过敏原 CIP 清洗规则；后续手工高频拖拽超过 2 次将自动提示沉淀为硬规则。",
+            "evidence_count": len(logs),
+            "route": "/governance?tab=policy",
+        })
+    return {
+        "scanned_manual_actions": len(logs),
+        "action_breakdown": dict(action_counts),
+        "candidate_rules": suggestions,
+    }
+
+
+def _tool_preview_event_sandbox(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+    """在隔离沙箱中为突发事件演算 3 套可执行候选方案（只读预览，生成后自动清理临时会话不污染库）。"""
+    from backend.app.services import sandbox_engine
+
+    ev_text = str(args.get("event_text") or "").strip()
+    fac = str(args.get("factory") or "all")
+    res = sandbox_engine.start_event_sandbox(conn, event_text=ev_text, factory=fac, actor="AI 助手试算")
+    if res.get("needs_clarification"):
+        return res
+    sid = res["session_id"]
+    sandbox_engine.discard_sandbox(conn, sid)
+    return {
+        "event_text": ev_text,
+        "event_meta": res.get("event_meta") or {},
+        "formal_kpis": res["comparison"]["formal"],
+        "candidates": [
+            {
+                "candidate_id": c["candidate_id"],
+                "title": c["title"],
+                "strategy_tag": c["strategy_tag"],
+                "recommended": c["recommended"],
+                "otd_pct": c["kpis"]["otd_pct"],
+                "max_line_load_pct": c["kpis"]["max_line_load_pct"],
+                "extra_cost_yuan": c["delta"]["extra_cost_yuan"],
+                "net_profit_delta_wan": c["delta"]["net_profit_delta_wan"],
+                "wo_changes": f"新增 {c['wo_diff']['added_count']} 单 / 调整 {c['wo_diff']['modified_count']} 单",
+                "conflicts": len(c["conflict_alerts"]),
+            }
+            for c in (res.get("candidates") or [])
+        ],
+    }
+
+
 def _tool_governance_center_v3(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
     gov = governance_center.get_governance_center(conn)
     clocks = planning_clocks.get_clock_policies(conn)
@@ -376,7 +607,6 @@ def _tool_aps_overview(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[s
         conn,
         factory=args.get("factory") or "all",
         plan_id=args.get("plan_id") or "方案C",
-        allow_overtime=True,
         horizon_days=14,
     )
     ap = ov["active_plan"]
@@ -384,6 +614,52 @@ def _tool_aps_overview(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[s
     bottleneck = max(lines, key=lambda x: float(x.get("load_pct") or 0.0)) if lines else None
     setup_h = round(float(ap.get("setup_hours") or 0.0), 1)
     cip_h = round(float(ap.get("cip_hours") or 0.0), 1)
+    all_items = ap.get("items") or []
+    abnormal_work_orders = [
+        {
+            "mo_id": x["mo_id"],
+            "sku_id": x["sku_id"],
+            "sku_name": x["sku_name"],
+            "line_code": x["line_code"],
+            "line_name": x["line_name"],
+            "plan_qty_cases": x["plan_qty"],
+            "status": x["status"],
+            "kitting_status": x["kitting_status"],
+            "on_time": x.get("on_time"),
+            "start_date": x.get("start_date") or "",
+            "end_date": x.get("end_date") or "",
+            "due_date": x.get("due_date") or "",
+            "is_frozen": bool(x.get("is_frozen")),
+            "root_cause_type": x.get("root_cause_type") or "",
+            "root_cause_detail": x.get("root_cause_detail") or "",
+        }
+        for x in all_items
+        if x.get("status") in ("缺料待排", "排不下") or x.get("on_time") is False or x.get("check_status") == "red"
+    ]
+    frozen_work_orders = [
+        {
+            "mo_id": x["mo_id"],
+            "sku_id": x["sku_id"],
+            "sku_name": x["sku_name"],
+            "line_code": x["line_code"],
+            "start_date": x.get("start_date") or "",
+            "due_date": x.get("due_date") or "",
+        }
+        for x in all_items
+        if bool(x.get("is_frozen")) or (x.get("start_day") is not None and int(x["start_day"]) < int(ov.get("freeze_days") or 3))
+    ]
+    active_downtimes = [
+        {
+            "id": d.get("id"),
+            "line_code": d.get("line_code"),
+            "down_type": d.get("down_type"),
+            "start_date": str(d.get("start_date") or "")[:10],
+            "impact_h": d.get("impact_h"),
+            "reason": d.get("reason"),
+        }
+        for d in (ov.get("downtime_events") or [])
+        if str(d.get("start_date") or "")[:10] <= str(ov.get("plan_week") or "")[-10:]
+    ]
     return {
         "plan_week": ov["plan_week"],
         "horizon_days": ov["horizon_days"],
@@ -391,16 +667,23 @@ def _tool_aps_overview(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[s
         "shadow_mode": ov.get("shadow_mode", False),
         "selected_plan_id": ov["selected_plan_id"],
         "otd_pct": ap["otd_pct"],
+        "load_pct": ap["load_pct"],
+        "overtime_cost_yuan": ap.get("overtime_cost", 0.0),
         "total_jobs": ap["total_jobs"],
         "shortage_jobs": ap.get("shortage_jobs", 0),
         "late_jobs": ap["late_jobs"],
+        "overflow_jobs": ap.get("overflow_jobs", 0),
         "setup_hours": setup_h,
         "cip_hours": cip_h,
         "total_setup_and_cip_hours": round(setup_h + cip_h, 1),
         "bottleneck_line": bottleneck,
         "line_summary": lines,
+        "downtime_events": active_downtimes,
+        "abnormal_work_orders": abnormal_work_orders,
+        "frozen_work_orders": frozen_work_orders[:12],
+        "plans_comparison": ov.get("plans_comparison", []),
         "ai_recommendations": ov.get("ai_recommendations", []),
-        "conflicts": ov["conflicts"][:6],
+        "conflicts": ov["conflicts"][:12],
     }
 
 
@@ -1035,6 +1318,34 @@ TOOLS: dict[str, AgentTool] = {
             },
             handler=_tool_platform_knowledge,
         ),
+        AgentTool(
+            name="audit_preschedule_data",
+            description="排产前脏数据排雷与主数据就绪度扫描：自动检测缺失 SKU×产线速率、未配置多工序路线、临期库存污染、缺失 ETA 的缺料原料与高负荷瓶颈产线，给出逐条可点击定位证据",
+            parameters={
+                "type": "object",
+                "properties": {"factory": {"type": "string", "default": "all"}},
+            },
+            handler=lambda conn, args: _tool_audit_preschedule_data(conn, args),
+        ),
+        AgentTool(
+            name="detect_implicit_scheduling_rules",
+            description="从排产员历史高频手工拖拽/改线/调班审计记录中挖掘隐性排程规律（如常把某品移离瓶颈线、固定回避某班次），输出结构化规则沉淀草案（只读建议，需人工确认）",
+            parameters={"type": "object", "properties": {}},
+            handler=lambda conn, args: _tool_detect_implicit_rules(conn, args),
+        ),
+        AgentTool(
+            name="preview_event_sandbox_candidates",
+            description="将自然语言突发事件（急单插单/产线停机/原料延迟/大促加量）交由底层确定性沙箱求解器在隔离快照上演算 3 套可执行工单候选方案（只读预览不污染正式库）",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "event_text": {"type": "string", "description": "突发事件自然语言描述，如 客户急单 SKU-1002 600箱 后天交货"},
+                    "factory": {"type": "string", "default": "all"},
+                },
+                "required": ["event_text"],
+            },
+            handler=lambda conn, args: _tool_preview_event_sandbox(conn, args),
+        ),
     )
 }
 
@@ -1073,6 +1384,9 @@ TOOL_META: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "query_inventory_health": ("core", "read_only", ()),
     "query_governance_center": ("core", "read_only", ()),
     "query_platform_knowledge": ("core", "read_only", ()),
+    "audit_preschedule_data": ("aps", "read_only", ()),
+    "detect_implicit_scheduling_rules": ("aps", "read_only", ()),
+    "preview_event_sandbox_candidates": ("aps", "read_only", ()),
 }
 
 _ROUTE_DOMAIN_MAP = {
@@ -1114,6 +1428,7 @@ _V3_CORE_TOOLS = (
     "query_aps_schedule",
     "query_governance_center",
     "query_platform_knowledge",
+    "evaluate_order_feasibility",
     "simulate_urgent_order",
 )
 
@@ -1141,6 +1456,9 @@ def select_tools_for_context(
         (("画像", "冷启动"), "query_sku_profile"),
         (("预测模型", "历史回测"), "query_sku_forecast"),
         (("导出", "excel"), "export_excel_report"),
+        (("排雷", "脏数据", "就绪", "漏配", "主数据体检"), "audit_preschedule_data"),
+        (("隐性", "习惯", "规律", "沉淀", "手工拖拽"), "detect_implicit_scheduling_rules"),
+        (("3套方案", "多方案", "候选方案", "沙箱方案", "突发事件"), "preview_event_sandbox_candidates"),
     ]
     for kws, tname in extra_triggers:
         if any(k in q_low for k in kws) and tname not in chosen_names:

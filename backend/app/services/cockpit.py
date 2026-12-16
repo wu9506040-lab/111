@@ -119,10 +119,9 @@ def _compute_cockpit_overview(
         weekly_fc_base = weekly_fc_all_base
         weekly_fc = weekly_fc_all
 
-    sop_ov = sop.get_sop_overview(conn, version=version, factory=fac)
     aps_ov = aps.get_aps_overview(conn, factory=fac, horizon_days=14)
     exec_ov = execution.get_execution_overview(conn, factory=fac)
-    mat_ov = sop.get_materials_and_kitting(conn, version=version, factory=fac)
+    mat_v3 = sop.get_materials_v3(conn, version=version, factory=fac)
 
     # 1) 历史实际销量（按周聚合，排除重复行，支持品类真聚合）
     hist_sql = """
@@ -307,22 +306,7 @@ def _compute_cockpit_overview(
     if wape_value is None:
         wape_value = kpi_raw.get("baseline_wape")
     wape = float(wape_value) if wape_value is not None else None
-    fg_list = mat_ov["finished_goods"]
-    valid_cov = [x["coverage_days"] for x in fg_list if x["avg_wk_demand"] > 0]
-    avg_cov_days = round(sum(valid_cov) / len(valid_cov), 1) if valid_cov else 0.0
-    # 低水位口径与「通知抽屉」「库存与齐套」严格一致：按用户阈值 inventory_min_days + 有需求判定
-    inv_min_days = 7.0
-    rule_row = conn.execute("SELECT inventory_min_days FROM alert_rules WHERE id = 1").fetchone()
-    if rule_row:
-        inv_min_days = float(rule_row["inventory_min_days"] or 7.0)
-    low_inv_list = [
-        x
-        for x in fg_list
-        if float(x.get("avg_wk_demand") or 0.0) > 0
-        and (999.0 if x.get("coverage_days") is None else float(x["coverage_days"])) < inv_min_days
-    ]
-    low_inv_skus = len(low_inv_list)
-    shortage_mats = sum(1 for m in mat_ov["materials"] if m["status"] == "缺料")
+    shortage_mats = int(mat_v3["kpis"].get("shortage_material_count") or 0)
 
     # V3.0 经营经济学：真实 SKU 单价 / 成本（缺失时按品类种子已补齐）推导收入、毛利与库存金额
     sku_econ = {
@@ -697,8 +681,8 @@ def _compute_cockpit_overview(
         default=None,
     )
     scarce_material = sorted(
-        [m for m in mat_ov["materials"] if str(m.get("status")) == "缺料"],
-        key=lambda m: float(m.get("plan_week_gap") or 0.0),
+        [m for m in (mat_v3.get("materials") or []) if str(m.get("status")) == "缺料"],
+        key=lambda m: float(m.get("effective_gap") or m.get("raw_gap") or 0.0),
         reverse=True,
     )[:1]
     resource_insights = {
@@ -727,7 +711,7 @@ def _compute_cockpit_overview(
         "scarce_material": (
             {
                 "material_name": scarce_material[0]["material_name"],
-                "gap_qty": float(scarce_material[0].get("plan_week_gap") or 0.0),
+                "gap_qty": float(scarce_material[0].get("effective_gap") or scarce_material[0].get("raw_gap") or 0.0),
                 "unit": scarce_material[0].get("unit") or "",
                 "lead_time_days": int(scarce_material[0].get("lead_time_days") or 0),
             }
@@ -815,6 +799,7 @@ def _compute_cockpit_overview(
         "low_inventory_skus": low_inv_skus,
         "shortage_materials": shortage_mats,
         "shortage_work_orders": active_aps["shortage_jobs"],
+        "blocked_work_orders": active_aps["shortage_jobs"],
         # V3.0 经营总览 4 张核心 KPI
         "gross_profit_8w": gross_profit_8w,
         "revenue_8w": round(revenue_8w, 1),
@@ -847,31 +832,39 @@ def _compute_cockpit_overview(
         "future8_weeks": len(future_weeks),
     }
 
-    # 6) 100% 动态提炼 Top 风险与今日行动建议（零硬编码演示文案）
+    # 6) 100% 动态提炼 Top 风险与今日行动建议（与全站 V3 SSOT 100% 同源）
     pending_reviews = int(conn.execute("SELECT COUNT(*) c FROM review_todos WHERE status='待审核'").fetchone()["c"])
     pending_urgent = conn.execute(
         "SELECT insert_id, sku_id, sku_name, qty FROM urgent_orders WHERE status != '已处理' ORDER BY insert_id LIMIT 1"
     ).fetchone()
-    focus_m = sop_ov["focus_month"]
-    focus_gap = sop_ov["kpis"]["focus_gap"]
-    bn_line = sop_ov["kpis"]["bottleneck_line"]
-    bn_load = sop_ov["kpis"]["bottleneck_load_pct"]
-    low_cats = sorted({str(x["category"]) for x in low_inv_list if x.get("category")})[:2]
+    focus_m = future_weeks[0][:7] if future_weeks else today_key[:7]
+    focus_gap = -round(cap_gap_units, 1) if cap_gap_units > 0 else 0.0
+    bn_line = str(bottleneck["line_name"]) if bottleneck else "产线均衡"
+    bn_load = float(bottleneck["load_pct"]) if bottleneck else 0.0
+    inv_min_days = 7.0
+    rule_row = conn.execute("SELECT inventory_min_days FROM alert_rules WHERE id = 1").fetchone()
+    if rule_row:
+        inv_min_days = float(rule_row["inventory_min_days"] or 7.0)
+    low_cats = sorted({
+        str(p["category"])
+        for p in ih_products
+        if p.get("status") in ("缺货断档", "分仓缺货") or float(p.get("dos_days") or 999.0) < inv_min_days
+    })[:2]
     top_cause = exec_ov["causes"][0] if exec_ov["causes"] else None
 
     risks = [
         {
             "title": (
-                f"{focus_m} 供需缺口 {abs(focus_gap):,.0f} 箱，{bn_line}负荷 {bn_load}%"
+                f"未来 {len(future_weeks)} 周产能缺口 {abs(focus_gap):,.0f} 箱，瓶颈 {bn_line} 14天负荷 {bn_load}%"
                 if focus_gap < 0
-                else f"{focus_m} 整体产能平衡（富余 +{focus_gap:,.0f} 箱）"
+                else f"未来 {len(future_weeks)} 周整体产能平衡（瓶颈 {bn_line} 负荷 {bn_load}%）"
             ),
-            "detail": f"当前策略：{sop_ov['selected_scene']}，可前往产销协同对比扩能与外协方案",
-            "level": "高" if focus_gap < 0 or bn_load >= 100 else "低",
-            "route": "/sop",
+            "detail": "与销售预测 8 周产能缺口同源核算，可前往智能排产调整班次或启用模拟推演",
+            "level": "高" if focus_gap < 0 or bn_load >= 90 else "低",
+            "route": "/aps",
         },
         {
-            "title": f"本周生产排程：准时率 {active_aps['otd_pct']}%，缺料待排 {active_aps['shortage_jobs']} 单",
+            "title": f"14 天生产排程：交付达成率 {active_aps['otd_pct']}%，缺料待排 {active_aps['shortage_jobs']} 单",
             "detail": f"已排 {active_aps['scheduled_hours']}h / 可用 {active_aps['available_hours']}h，换线 {active_aps['setup_hours']}h",
             "level": "高" if (active_aps["overflow_jobs"] > 0 or active_aps["shortage_jobs"] > 0) else "中",
             "route": "/aps",
@@ -893,28 +886,27 @@ def _compute_cockpit_overview(
             "route": "/aps",
         },
         {
-            "title": f"{low_inv_skus} 款成品覆盖低于 {inv_min_days:.0f} 天，{shortage_mats} 种原料存在缺料风险",
-            "detail": f"优先核查{'、'.join(low_cats) if low_cats else '低库存品类'}补产计划及物料到货期",
+            "title": f"{low_inv_skus} 项分仓库存缺货断档，{shortage_mats} 种原料存在缺料风险",
+            "detail": f"优先核查{'、'.join(low_cats) if low_cats else '低库存品类'}跨仓调拨、补产计划及替代料方案",
             "level": "中" if (low_inv_skus > 0 or shortage_mats > 0) else "低",
             "route": "/sop",
         },
     ]
 
-    rec_scene = next((s for s in sop_ov["scenarios"] if s["is_recommended"]), None)
-    mps_preview = sop.preview_mps_work_orders(conn, version=version, factory=fac, horizon_weeks=1)
+    net_req_preview = consensus_service.compute_net_requirements(conn, version=version, factory=fac)
 
     today_actions: list[dict[str, str]] = []
-    if focus_gap < 0 and rec_scene:
+    if focus_gap < 0:
         today_actions.append({
-            "title": f"评估 {focus_m}「{rec_scene['scenario_name']}」以缓解 {bn_line} 瓶颈（缺口 {abs(focus_gap):,.0f} 箱）",
-            "action_label": "对比扩能方案",
-            "route": "/sop",
+            "title": f"消化 {bn_line} 瓶颈及未来 {len(future_weeks)} 周产能缺口（{abs(focus_gap):,.0f} 箱）",
+            "action_label": "去排产调班分流",
+            "route": "/aps",
         })
-    if mps_preview["total_suggested_orders"] > 0:
+    if net_req_preview["pending_order_count"] > 0:
         today_actions.append({
-            "title": f"核对并下发本周 {mps_preview['total_suggested_orders']} 张建议补产工单（合计 {mps_preview['total_suggested_qty']:,.0f} 箱）",
-            "action_label": "核对补产工单",
-            "route": "/sop",
+            "title": f"核对并投放 {net_req_preview['pending_order_count']} 项净需求补产计划（合计 {net_req_preview['total_planned_order_qty']:,.0f} 箱）",
+            "action_label": "去需求定盘转工单",
+            "route": "/demand",
         })
     if pending_reviews > 0:
         today_actions.append({

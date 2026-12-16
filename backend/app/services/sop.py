@@ -1585,6 +1585,29 @@ def toggle_material_alternate(
             "UPDATE alternate_bom SET is_enabled = ?, updated_at = ? WHERE material_id = ?",
             (1 if enabled else 0, ts, material_id),
         )
+    # 联动更新受该原料阻塞的工单齐套状态，并清除 APS 缓存使排产页与总览 OTD 即时刷新
+    try:
+        m_row = conn.execute("SELECT material_name FROM material_inventory WHERE material_id = ?", (material_id,)).fetchone()
+        m_name = str(m_row["material_name"]) if m_row else ""
+        if m_name:
+            if enabled:
+                conn.execute(
+                    "UPDATE work_orders SET kitting_status = '齐套', notes = CASE WHEN notes LIKE '%替代料%' THEN notes ELSE notes || ' [已启用替代料]' END "
+                    "WHERE kitting_status = '缺料' AND shortage_detail LIKE ?",
+                    (f"%{m_name}%",),
+                )
+            else:
+                conn.execute(
+                    "UPDATE work_orders SET kitting_status = '缺料' "
+                    "WHERE notes LIKE '%[已启用替代料]%' AND shortage_detail LIKE ?",
+                    (f"%{m_name}%",),
+                )
+        conn.execute("DELETE FROM active_aps_meta")
+        conn.execute("DELETE FROM active_aps_schedule")
+        from backend.app.db.cache import bump_write_version
+        bump_write_version(conn)
+    except Exception:
+        pass
     append_audit(
         conn,
         actor=actor,
@@ -1607,8 +1630,13 @@ def get_inventory_health_v3(
     category: str = "all",
     single_warehouse: bool = False,
 ) -> dict[str, Any]:
-    """V3.0 库存健康工作台总接口：多仓网络体检、5色健康度、食品<1/3临期预警与跨仓调拨实时算账。"""
+    """V3.0 库存健康工作台总接口：多仓网络体检、5色健康度、食品商超允收期临期预警与跨仓调拨实时算账。"""
+    from backend.app.services import planning_policy
+
     ensure_inventory_health_seeded(conn)
+    shared_pol = planning_policy.get_shared_policy(conn)["policy"]
+    acceptance_ratio = float(shared_pol.get("shelf_life_acceptance_ratio", 1.0 / 3.0))
+    acceptance_label = f"< {round(acceptance_ratio * 100):.0f}% 保质期红线" if abs(acceptance_ratio - 1.0 / 3.0) > 0.02 else "< 1/3 保质期红线"
     econ = _sku_econ_map(conn)
 
     wh_rows = conn.execute("SELECT * FROM warehouses WHERE is_active = 1 ORDER BY role ASC, warehouse_code ASC").fetchall()
@@ -1733,9 +1761,9 @@ def get_inventory_health_v3(
         tot_life = max(x["total_shelf_life_days"] for x in w_scoped)
         life_ratio = min_life / max(tot_life, 1)
 
-        # 按每仓-SKU 粒度判定健康分桶与库龄
+        # 按每仓-SKU 粒度判定健康分桶与库龄（实时遵循统一策略中心商超允收保质期红线）
         for x in w_scoped:
-            is_near_exp = x["shelf_life_ratio"] < (1.0 / 3.0)
+            is_near_exp = x["shelf_life_ratio"] < acceptance_ratio
             if is_near_exp:
                 bucket_counts["expiry"] += 1
                 near_expiry_count += 1
@@ -1768,7 +1796,7 @@ def get_inventory_health_v3(
         if worst_shortage["on_hand"] < worst_shortage["safety_stock"] or worst_shortage["dos_days"] < 7.5:
             alert_kind = "shortage"
             alert_targets.append(("shortage", worst_shortage))
-        expiry_whs = [x for x in w_scoped if x["shelf_life_ratio"] < (1.0 / 3.0)]
+        expiry_whs = [x for x in w_scoped if x["shelf_life_ratio"] < acceptance_ratio]
         if expiry_whs:
             if alert_kind is None:
                 alert_kind = "expiry"
@@ -1810,7 +1838,7 @@ def get_inventory_health_v3(
                 "dos_days": dos_avg,
                 "min_shelf_life_days": min_life,
                 "total_shelf_life_days": tot_life,
-                "near_expiry": life_ratio < (1.0 / 3.0),
+                "near_expiry": life_ratio < acceptance_ratio,
                 "stock_value_wan": round((oh_sum + it_sum) * cost / 10000.0, 2),
                 "status": prod_status,
                 "shortage_wh_hint": "、".join(short_whs[:2]) if prod_status == "分仓缺货" else "",
@@ -2010,7 +2038,7 @@ def get_inventory_health_v3(
                 "near_expiry_count": near_expiry_count,
                 "near_expiry_qty": round(near_expiry_qty, 0),
                 "near_expiry_value_wan": round(near_expiry_val / 10000.0, 1),
-                "shelf_life_rule": "< 1/3 保质期红线",
+                "shelf_life_rule": acceptance_label,
                 "aging_buckets": aging_buckets,
             },
             "capacity_summary": {

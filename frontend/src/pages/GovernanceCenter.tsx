@@ -11,6 +11,7 @@ import {
   YAxis,
 } from 'recharts';
 import { apiGet, apiPost, apiPut, fmtNum } from '../api/client';
+import SharedPolicyPanel from '../components/SharedPolicyPanel';
 import { useAppContext } from '../store/AppContext';
 
 const ConfigPage = lazy(() => import('./ConfigPage'));
@@ -218,7 +219,9 @@ export default function GovernanceCenter() {
   const [params, setParams] = useSearchParams();
   const initialLayer: GovLayer = params.get('layer') === 'ops' ? 'ops' : 'admin';
   const [layer, setLayer] = useState<GovLayer>(initialLayer);
-  const [adminView, setAdminView] = useState<'summary' | 'config'>('summary');
+  const [adminView, setAdminView] = useState<'summary' | 'policy' | 'config'>(
+    params.get('tab') === 'policy' ? 'policy' : params.get('tab') === 'config' ? 'config' : 'summary',
+  );
   const [data, setData] = useState<GovCenterPayload | null>(null);
   const [connectors, setConnectors] = useState<ConnectorItem[]>([]);
   const [traces, setTraces] = useState<TraceItem[]>([]);
@@ -259,6 +262,9 @@ export default function GovernanceCenter() {
 
   useEffect(() => {
     setLayer(params.get('layer') === 'ops' ? 'ops' : 'admin');
+    const tab = params.get('tab');
+    if (tab === 'policy') setAdminView('policy');
+    else if (tab === 'config') setAdminView('config');
   }, [params]);
 
   const switchLayer = (next: GovLayer) => {
@@ -286,7 +292,7 @@ export default function GovernanceCenter() {
     setBusy('recon');
     try {
       const snap = await apiPost<GovReconDay>('/governance/reconciliation/run', {});
-      setBanner({ kind: 'ok', text: `对账完成：ERP ${fmtNum(snap.erp_qty, 0)} 件 / WMS ${fmtNum(snap.wms_qty, 0)} 件，差异 ${snap.diff_pct}% · ${snap.status}` });
+      setBanner({ kind: 'ok', text: `对账完成：ERP ${fmtNum(snap.erp_qty, 0)} 箱 / WMS ${fmtNum(snap.wms_qty, 0)} 箱，差异 ${snap.diff_pct}% · ${snap.status}` });
       load();
     } catch (e) {
       setBanner({ kind: 'err', text: e instanceof Error ? e.message : '对账失败' });
@@ -445,6 +451,9 @@ export default function GovernanceCenter() {
               <button type="button" className={`seg-btn ${adminView === 'summary' ? 'active' : ''}`} onClick={() => setAdminView('summary')}>
                 治理总览
               </button>
+              <button type="button" className={`seg-btn ${adminView === 'policy' ? 'active' : ''}`} data-gov-policy-tab="1" onClick={() => setAdminView('policy')}>
+                统一计划策略中心
+              </button>
               <button type="button" className={`seg-btn ${adminView === 'config' ? 'active' : ''}`} onClick={() => setAdminView('config')}>
                 参数与规则配置
               </button>
@@ -454,7 +463,9 @@ export default function GovernanceCenter() {
             </span>
           </div>
 
-          {adminView === 'config' ? (
+          {adminView === 'policy' ? (
+            <SharedPolicyPanel />
+          ) : adminView === 'config' ? (
             <Suspense fallback={<div className="empty-state">配置模块加载中…</div>}>
               <ConfigPage embedded />
             </Suspense>
@@ -463,9 +474,9 @@ export default function GovernanceCenter() {
               <div className="gov-kpi-grid">
                 <div className="card gov-kpi">
                   <div className="gov-kpi-label">ERP / WMS 账实总额核对</div>
-                  <div className="gov-kpi-value tnum">{fmtNum(today.erp_qty, 0)} <span className="gov-kpi-unit">件（账面）</span></div>
+                  <div className="gov-kpi-value tnum">{fmtNum(today.erp_qty, 0)} <span className="gov-kpi-unit">箱（三仓账面）</span></div>
                   <div className="gov-kpi-meta">
-                    实盘 {fmtNum(today.wms_qty, 0)} 件 · 差异 <b className={today.diff_pct > reconciliation.threshold_pct ? 'gov-risk' : 'gov-ok'}>{today.diff_pct}%</b>
+                    实盘 {fmtNum(today.wms_qty, 0)} 箱 · 差异 <b className={today.diff_pct > reconciliation.threshold_pct ? 'gov-risk' : 'gov-ok'}>{today.diff_pct}%</b>
                     <span className={`pill ${today.status === '熔断' ? 'pill-risk' : 'pill-ok'} gov-pill-inline`}>
                       {today.status === '熔断' ? '已熔断锁死' : '阈值内安全'}
                     </span>

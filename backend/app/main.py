@@ -37,6 +37,7 @@ from backend.app.services import (
     governance_center,
     importer,
     job_runner,
+    planning_policy,
     profiles,
     sop,
     tracing,
@@ -102,6 +103,7 @@ def ensure_platform_ready() -> None:
                 data_hub.ensure_data_hub_seeded(conn)
                 enterprise_kb_bridge.ensure_external_kb_seeded(conn)
                 governance_center.ensure_governance_center_seeded(conn)
+                planning_policy.ensure_planning_policy_seeded(conn)
                 consensus.ensure_commercial_seed(conn)
                 sop.ensure_inventory_health_seeded(conn)
                 tracing.ensure_demo_traces(conn)

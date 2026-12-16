@@ -22,7 +22,7 @@ from backend.app.services import (
     sop,
 )
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")})
 
 
 def test_p0_wape_fva_no_fabrication():

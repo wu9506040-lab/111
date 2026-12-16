@@ -151,7 +151,12 @@ def import_seed_workbooks(
             std_rate = _float(r.get("标准产出率"), 100.0)
             eff_ratio = _float(r.get("有效产出率"), 0.95)
             conn.execute(
-                "INSERT OR REPLACE INTO production_lines VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                """
+                INSERT OR REPLACE INTO production_lines
+                (line_code, line_name, factory_code, category, shift_text, workdays_per_wk, hours_per_day,
+                 weekly_hours, std_rate, eff_ratio, net_rate, changeover_min, status, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
                 (_str(r.get("产线")), _str(r.get("产线名称")), _str(r.get("工厂")),
                  _str(r.get("品类")), _str(r.get("班次")), wk_days, h_day,
                  round(wk_days * h_day, 2), std_rate, eff_ratio,

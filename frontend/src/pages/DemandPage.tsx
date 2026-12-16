@@ -203,11 +203,40 @@ interface Board {
     total_consensus_qty: number;
     total_aps_scheduled_qty: number;
     total_supply_gap: number;
+    capacity_gap_units?: number;
     fulfillment_rate_pct: number;
   };
   anomaly_filters?: AnomalyFilterEntry[];
   aps_feedback_by_sku?: Record<string, Record<string, number>>;
   aps_feedback_by_cat?: Record<string, Record<string, number>>;
+  atp_feedback_by_sku?: Record<string, {
+    sku_id?: string;
+    sku_name?: string;
+    latest_atp_date?: string;
+    latest_finish_date?: string;
+    earliest_due_date?: string;
+    scheduled_mo_count?: number;
+    late_mo_count?: number;
+    blocked_mo_count?: number;
+    atp_status?: string;
+    on_time?: boolean;
+  }>;
+}
+
+interface SemiFinishedOrder {
+  sfg_code?: string;
+  semi_mo_id?: string;
+  parent_sku_id: string;
+  parent_sku_name: string;
+  stage_name: string;
+  planned_qty?: number;
+  qty?: number;
+  unit?: string;
+  qc_hold_hours: number;
+  due_date: string;
+  line_code?: string;
+  main_line?: string;
+  kitting_status?: string;
 }
 
 interface NetReqItem {
@@ -218,8 +247,15 @@ interface NetReqItem {
   source_week: string;
   gross_qty: number;
   available_inv: number;
+  excluded_near_expiry_qty?: number;
+  wip_and_transit_qty?: number;
   safety_stock_qty: number;
   net_qty: number;
+  planned_order_qty?: number;
+  order_tier?: string;
+  drp_transfer_hint?: string;
+  kitting_status?: string;
+  shortage_detail?: string;
   customer_due_date: string;
   latest_finish_date: string;
 }
@@ -229,9 +265,14 @@ interface NetReqSummary {
   safety_stock_days: number;
   transit_lead_days: number;
   total_net_qty: number;
+  total_planned_order_qty?: number;
+  total_excluded_near_expiry_qty?: number;
+  formal_mo_count?: number;
+  planned_order_count?: number;
   pending_order_count: number;
   items: NetReqItem[];
   pending_pool: NetReqItem[];
+  semi_finished_orders?: SemiFinishedOrder[];
 }
 
 interface SkuDetail {
@@ -392,11 +433,18 @@ export default function DemandPage() {
 
   useEffect(() => {
     if (!overview || urlIntentHandled.current) return;
+    const skuParam = searchParams.get('sku');
+    if (skuParam) {
+      setSelectedSku(skuParam);
+      setTreeSearch(skuParam);
+      setSelectedNodeId(`sku:${skuParam}`);
+      urlIntentHandled.current = true;
+    }
     if (searchParams.get('openEvents') === '1') {
       urlIntentHandled.current = true;
       void openEvents();
     }
-  }, [overview, searchParams]);
+  }, [overview, searchParams, setSelectedSku]);
 
   useEffect(() => {
     let alive = true;
@@ -1168,6 +1216,13 @@ export default function DemandPage() {
             <button
               type="button"
               className="btn btn-sm"
+              onClick={() => navigate('/governance?tab=policy')}
+            >
+              策略中心
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
               onClick={() => setNetReqDetailOpen((v) => !v)}
             >
               {netReqDetailOpen ? '收起净需求明细 ▴' : '净需求明细 ▾'}
@@ -1183,37 +1238,54 @@ export default function DemandPage() {
           </div>
         </div>
 
-        {/* 可展开：按 SKU 待生产净需求明细（含单 SKU 安全库存覆写） */}
+        {/* 可展开：按 SKU 待生产净需求明细（效期剔除 + WIP/在途 + MOQ/整锅批量成型 + 正式/弹性分层） */}
         {netReqDetailOpen && netReq && (
           <div className="v3-netreq-detail-wrap">
+            <div className="sub-text" style={{ marginBottom: 6 }}>
+              已按三仓效期允收门槛自动剔除临期库存 <strong>{fmtNum(netReq.total_excluded_near_expiry_qty ?? 0, 0)} 箱</strong>，
+              成型 <strong>{netReq.formal_mo_count ?? 0} 笔正式生产工单 (MO)</strong> 与 <strong>{netReq.planned_order_count ?? 0} 笔弹性计划订单</strong>（按统一策略中心 MOQ/整锅倍数与损耗放大）。
+            </div>
             <table className="tbl v3-compact-tbl">
               <thead>
                 <tr>
                   <th>SKU</th>
                   <th>主产线</th>
-                  <th className="num">2周毛需求(箱)</th>
-                  <th className="num">现有可用库存(箱)</th>
-                  <th className="num">安全库存(箱·可调)</th>
-                  <th className="num">待生产净需求(箱)</th>
-                  <th>客户交期</th>
-                  <th>最晚完工日</th>
+                  <th className="num">2周毛需求</th>
+                  <th className="num">效期可用(剔临期)</th>
+                  <th className="num">在制/在途</th>
+                  <th className="num">安全库存(可调)</th>
+                  <th className="num">净缺口 → 批量成型</th>
+                  <th>分层投放 / 跨仓建议</th>
+                  <th>BOM 齐套门禁</th>
+                  <th>最晚完工 / APS 回写 ATP</th>
                 </tr>
               </thead>
               <tbody>
-                {netReq.items.slice(0, 12).map((it) => {
+                {netReq.items.slice(0, 14).map((it) => {
                   const effSs = skuSsOverrides[it.sku_id] ?? it.safety_stock_qty;
-                  const effNet = Math.max(0, Math.round(it.gross_qty - it.available_inv + effSs));
+                  const wip = it.wip_and_transit_qty ?? 0;
+                  const effNet = Math.max(0, Math.round(it.gross_qty - it.available_inv - wip + effSs));
+                  const plannedQty = it.planned_order_qty ?? effNet;
+                  const isFormal = (it.order_tier || '').includes('正式');
+                  const atp = effectiveBoard.atp_feedback_by_sku?.[it.sku_id];
+                  const kitOk = (it.kitting_status || '齐套') === '齐套';
                   return (
                     <tr key={it.sku_id}>
                       <td><strong>{it.sku_name}</strong> <small className="tnum">{it.sku_id}</small></td>
                       <td>{it.main_line}</td>
                       <td className="num tnum">{fmtNum(it.gross_qty, 0)}</td>
-                      <td className="num tnum">{fmtNum(it.available_inv, 0)}</td>
+                      <td className="num tnum">
+                        {fmtNum(it.available_inv, 0)}
+                        {(it.excluded_near_expiry_qty ?? 0) > 0 && (
+                          <small style={{ color: '#c2410c', display: 'block' }}>剔临期 {fmtNum(it.excluded_near_expiry_qty, 0)}</small>
+                        )}
+                      </td>
+                      <td className="num tnum">{fmtNum(wip, 0)}</td>
                       <td className="num">
                         <input
                           type="number"
                           className="v3-cell-input tnum"
-                          style={{ width: 78 }}
+                          style={{ width: 74 }}
                           min={0}
                           step={50}
                           value={effSs}
@@ -1221,15 +1293,74 @@ export default function DemandPage() {
                         />
                       </td>
                       <td className={`num tnum ${effNet > 0 ? 'is-gap-neg' : 'is-gap-ok'}`}>
-                        <strong>{fmtNum(effNet, 0)}</strong>
+                        <strong>{fmtNum(plannedQty, 0)} 箱</strong>
+                        {plannedQty !== effNet && <small style={{ display: 'block', color: '#64748b' }}>净 {fmtNum(effNet, 0)}</small>}
                       </td>
-                      <td className="tnum">{it.customer_due_date.slice(5)}</td>
-                      <td className="tnum"><strong>{it.latest_finish_date.slice(5)}</strong></td>
+                      <td>
+                        <span className={`pill ${effNet <= 0 ? 'pill-ok' : isFormal ? 'pill-brand' : 'pill-neutral'}`}>
+                          {effNet <= 0 ? '库存充足' : it.order_tier || '正式生产工单 (MO)'}
+                        </span>
+                        {it.drp_transfer_hint && <small style={{ display: 'block', color: '#1d4ed8' }}>{it.drp_transfer_hint}</small>}
+                      </td>
+                      <td>
+                        <span className={`pill ${kitOk ? 'pill-ok' : 'pill-risk'}`} title={it.shortage_detail || '原料齐套'}>
+                          {it.kitting_status || '齐套'}
+                        </span>
+                      </td>
+                      <td className="tnum">
+                        <strong>{(it.latest_finish_date || '').slice(5)}</strong>
+                        {atp && (atp.latest_atp_date || atp.latest_finish_date) && (
+                          <small
+                            style={{
+                              display: 'block',
+                              color: (atp.late_mo_count ?? 0) > 0 || atp.on_time === false ? '#b91c1c' : '#047857',
+                            }}
+                            data-atp-sku={it.sku_id}
+                          >
+                            ATP {(atp.latest_atp_date || atp.latest_finish_date || '').slice(5)}
+                          </small>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
+
+            {(netReq.semi_finished_orders?.length ?? 0) > 0 && (
+              <div style={{ marginTop: 12 }} data-semi-finished-pool="1">
+                <div className="sub-text" style={{ marginBottom: 6 }}>
+                  <strong>多级 BOM 关键半成品建议工单池（共 {netReq.semi_finished_orders?.length} 笔）</strong>
+                  · 自动拆解前道加工/配料工序并预留质检静置缓冲
+                </div>
+                <table className="tbl v3-compact-tbl">
+                  <thead>
+                    <tr>
+                      <th>半成品建议单</th>
+                      <th>成品 SKU</th>
+                      <th>前道工序</th>
+                      <th>产线</th>
+                      <th className="num">建议量</th>
+                      <th className="num">质检静置缓冲</th>
+                      <th>要求完工日</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(netReq.semi_finished_orders ?? []).slice(0, 8).map((sf, idx) => (
+                      <tr key={sf.sfg_code || sf.semi_mo_id || `sf-${idx}`}>
+                        <td className="tnum"><strong>{sf.sfg_code || sf.semi_mo_id}</strong></td>
+                        <td>{sf.parent_sku_id} {sf.parent_sku_name}</td>
+                        <td><span className="pill pill-info">{sf.stage_name}</span></td>
+                        <td>{sf.line_code || sf.main_line}</td>
+                        <td className="num tnum"><strong>{fmtNum(sf.planned_qty ?? sf.qty ?? 0, 0)} {sf.unit || '箱'}</strong></td>
+                        <td className="num tnum">{sf.qc_hold_hours} h</td>
+                        <td className="tnum">{sf.due_date}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 
@@ -1238,8 +1369,8 @@ export default function DemandPage() {
           const rec = effectiveBoard.reconciliation_summary;
           const totalCons = rec?.total_consensus_qty ?? effectiveBoard.matrix.reduce((a, r) => a + r.consensus_qty, 0);
           const totalAps = rec?.total_aps_scheduled_qty ?? effectiveBoard.matrix.reduce((a, r) => a + Number(r.aps_scheduled_qty ?? 0), 0);
-          const totalGap = Math.round(totalAps - totalCons);
-          const fulfillPct = totalCons > 0 ? Math.min(100, Number(((totalAps / totalCons) * 100).toFixed(1))) : 100;
+          const totalGap = rec?.capacity_gap_units !== undefined ? -Number(rec.capacity_gap_units) : Math.round(totalAps - totalCons);
+          const fulfillPct = rec?.fulfillment_rate_pct ?? (totalCons > 0 ? Math.min(100, Number(((totalAps / totalCons) * 100).toFixed(1))) : 100);
           return (
             <div className="v3-recon-strip" data-demand-reconciliation="1">
               <div className="v3-recon-cards">

@@ -258,7 +258,19 @@ export default function SopPage() {
 
   useEffect(() => {
     const tab = searchParams.get('tab');
-    if (tab === 'material' || tab === 'product') setView(tab);
+    const skuParam = searchParams.get('sku');
+    if (tab === 'material' || tab === 'materials') {
+      setView('material');
+    } else if (tab === 'expiry') {
+      setView('product');
+      setSevFilter('expiry');
+    } else if (tab === 'product') {
+      setView('product');
+    }
+    if (skuParam) {
+      setView('product');
+      setSearch(skuParam);
+    }
     if (searchParams.get('onlyRisk') === '1') {
       setSevFilter('shortage');
       setMatOnlyRisk(true);

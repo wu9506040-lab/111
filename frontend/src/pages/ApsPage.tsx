@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiDelete, apiGet, apiPost, apiPut, fmtNum } from '../api/client';
 import {
   AddBackupLineModal,
@@ -373,11 +373,14 @@ function shiftShortLabel(cell: DailyCalendarCell): string {
 
 export default function ApsPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const {
     factory, refreshTick, refreshAll, currentUser, pushToast,
-    simState, openGlobalSim, runGlobalSimEvent, applySimApsOverride,
-    sandbox, runSandboxOp, undoSandboxOp,
+    simState, applySimApsOverride,
+    sandbox, startEventSandbox, runSandboxOp, undoSandboxOp,
   } = useAppContext();
+
+  const [highlightMoId, setHighlightMoId] = useState<string>('');
 
   const [data, setData] = useState<ApsOverviewV3 | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -397,6 +400,8 @@ export default function ApsPage() {
   const [selectedMoId, setSelectedMoId] = useState<string | null>(null);
   const [editLine, setEditLine] = useState<string>('');
   const [editDueDate, setEditDueDate] = useState<string>('');
+  const [editQty, setEditQty] = useState<number>(0);
+  const [editLocked, setEditLocked] = useState<boolean>(false);
   const [savingMove, setSavingMove] = useState<boolean>(false);
   const [runningRecId, setRunningRecId] = useState<string>('');
 
@@ -433,7 +438,7 @@ export default function ApsPage() {
   const [dispatchOpen, setDispatchOpen] = useState<boolean>(false);
   const [dispatchDate, setDispatchDate] = useState<string>('all');
   const [dispatchLine, setDispatchLine] = useState<string>('all');
-  const [dispatchTab, setDispatchTab] = useState<'daily' | 'dispatch' | 'picking'>('daily');
+  const [dispatchTab, setDispatchTab] = useState<'daily' | 'dispatch' | 'picking' | 'expedite'>('daily');
   const [dispatchData, setDispatchData] = useState<DispatchSheetData | null>(null);
   const [dispatchLoading, setDispatchLoading] = useState<boolean>(false);
 
@@ -688,11 +693,17 @@ export default function ApsPage() {
     }
   }
 
-  async function handleDragMove(moId: string, targetLineCode: string, targetDate: string, dayIdx: number) {
+  async function handleDragMove(
+    moId: string,
+    targetLineCode: string,
+    targetDate: string,
+    dayIdx: number,
+    targetStartHour = 0,
+  ) {
     const job = allJobs.find((j) => j.mo_id === moId);
     if (!job) return;
-    if (isJobInFreezeZone(job, freezeDays)) {
-      pushToast('warn', `🔒 ${moId} 处于前 ${freezeDays} 天硬冻结区，防误触已拦截`);
+    if (isJobInFreezeZone(job, freezeDays) || job.is_locked) {
+      pushToast('warn', `🔒 ${moId} 处于硬冻结区或已手工锁单，禁止拖拽`);
       return;
     }
     if (dayIdx < freezeDays) {
@@ -705,13 +716,17 @@ export default function ApsPage() {
         mo_id: moId,
         target_line_code: targetLineCode,
         target_start_date: targetDate,
+        target_start_hour: targetStartHour,
         factory,
         actor: currentUser.display_name,
       };
       if (sandbox.active) {
         const sbRes = await runSandboxOp('aps_drag_move', payload);
         if (sbRes) {
-          pushToast('ok', `沙箱态已拖拽 ${moId} → ${targetLineCode}（${targetDate}），已按目标产线节拍重算工单时长`);
+          pushToast(
+            'ok',
+            `沙箱态已精细吸附 ${moId} → ${targetLineCode}（${targetDate} +${targetStartHour}h），已真实重排并刷新全量指标`,
+          );
         }
         return;
       }
@@ -723,12 +738,20 @@ export default function ApsPage() {
         old_hours: number;
         new_hours: number;
         new_rate: number;
+        conflict_warnings?: string[];
         squeezed_orders: { mo_id: string; sku_name: string; line_code: string; from_start: string; to_start: string; became_late: boolean }[];
         overview: ApsOverviewV3;
       }>(`/aps/work-orders/${moId}/drag-move`, payload);
       setData(res.overview);
       refreshAll();
-      pushToast('ok', `已拖拽 ${moId} → ${res.to_line}（${res.target_start_date}），按节拍 ${res.new_rate} 箱/h 重算工时 ${res.old_hours}h → ${res.new_hours}h`);
+      if (res.conflict_warnings?.length) {
+        pushToast('warn', `⚠ 已移至 ${res.to_line}（${res.target_start_date} +${targetStartHour}h），存在约束预警：${res.conflict_warnings[0]}`);
+      } else {
+        pushToast(
+          'ok',
+          `已精细吸附 ${moId} → ${res.to_line}（${res.target_start_date} +${targetStartHour}h），按节拍 ${res.new_rate} 箱/h 重算工时 ${res.old_hours}h → ${res.new_hours}h`,
+        );
+      }
       if (res.squeezed_orders?.length) {
         setImpactNotice({
           title: `拖拽调产 ${moId} 导致 ${res.squeezed_orders.length} 笔工单顺延/受挤占`,
@@ -777,6 +800,40 @@ export default function ApsPage() {
       pushToast('ok', `${payload.line_code} ${payload.plan_date} 班次已更新（产能变动 ${res.delta_hours >= 0 ? '+' : ''}${res.delta_hours}h），负荷与加班成本已重算`);
     } catch (e: unknown) {
       pushToast('err', `班次/加班更新失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setOpBusy(false);
+    }
+  }
+
+  async function handleSaveDailyShiftBatch(payload: {
+    line_code: string;
+    plan_dates: string[];
+    shift_mode: string;
+    base_hours: number;
+    overtime_hours: number;
+    is_off: boolean;
+    notes: string;
+  }) {
+    setOpBusy(true);
+    try {
+      if (sandbox.active) {
+        const res = await runSandboxOp('aps_daily_calendar_batch', payload);
+        if (res) {
+          setShiftModalTarget(null);
+          pushToast('ok', `沙箱态已批量更新 ${payload.line_code} 共 ${payload.plan_dates.length} 天班次与加班`);
+        }
+        return;
+      }
+      const res = await apiPut<{ updated_days: number; overview: ApsOverviewV3 }>(
+        `/aps/lines/${payload.line_code}/daily-calendar-batch`,
+        { ...payload, factory, actor: currentUser.display_name },
+      );
+      setData(res.overview);
+      setShiftModalTarget(null);
+      refreshAll();
+      pushToast('ok', `已批量更新 ${payload.line_code} 共 ${res.updated_days} 天班次与加班（支持单次撤销整批回退）`);
+    } catch (e: unknown) {
+      pushToast('err', `批量排班失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
       setOpBusy(false);
     }
@@ -1227,6 +1284,38 @@ export default function ApsPage() {
     pushToast('ok', '已导出车间生产计划单 CSV');
   }
 
+  function handleExportDispatchXlsx() {
+    const qs = new URLSearchParams({
+      factory,
+      target_date: dispatchDate,
+      line_code: dispatchLine,
+    });
+    const url = `/api/v1/aps/dispatch-sheet/export?${qs.toString()}`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `车间生产计划指令单-${dispatchDate}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    pushToast('ok', '已开始下载车间生产计划指令单 Excel (.xlsx)');
+  }
+
+  useEffect(() => {
+    const hi = searchParams.get('highlight');
+    const skuParam = searchParams.get('sku');
+    if (skuParam) {
+      setSearch(skuParam);
+    }
+    if (hi && allJobs.length > 0) {
+      const target = allJobs.find((j) => j.mo_id.toUpperCase() === hi.toUpperCase());
+      if (target) {
+        setSelectedMoId(target.mo_id);
+        setHighlightMoId(target.mo_id);
+        setExpandedLines((prev) => new Set([...prev, target.line_code]));
+      }
+    }
+  }, [searchParams, allJobs]);
+
   const bottleneckLine = useMemo(() => {
     if (!lines.length) return null;
     return lines.reduce((best, cur) => (cur.load_pct > best.load_pct ? cur : best), lines[0]);
@@ -1252,8 +1341,68 @@ export default function ApsPage() {
 
   function handleSelectJob(job: ApsJob) {
     setSelectedMoId(job.mo_id);
+    setEditQty(Math.round(job.plan_qty));
+    setEditLocked(Boolean(job.is_locked));
     if (isJobInFreezeZone(job, freezeDays)) {
-      pushToast('warn', `🔒 ${job.mo_id}（${job.sku_name}）处于前 ${freezeDays} 天硬冻结区，禁止直接改排；如需紧急插单请开启模拟推演。`);
+      pushToast('warn', `🔒 ${job.mo_id}（${job.sku_name}）处于前 ${freezeDays} 天硬冻结区，禁止直接改排；如需紧急插单请开启事件推演沙箱。`);
+    }
+  }
+
+  async function handleSaveQtyLock() {
+    if (!selectedJob) return;
+    if (!Number.isFinite(editQty) || editQty <= 0) {
+      pushToast('warn', '计划数量须大于 0 箱');
+      return;
+    }
+    setOpBusy(true);
+    try {
+      const payload = {
+        mo_id: selectedJob.mo_id,
+        new_qty: editQty,
+        is_locked: editLocked,
+        factory,
+        actor: currentUser.display_name,
+      };
+      if (sandbox.active) {
+        const res = await runSandboxOp('aps_wo_qty_lock', payload);
+        if (res) {
+          pushToast('ok', `沙箱态已更新 ${selectedJob.mo_id}：数量 ${editQty} 箱 · ${editLocked ? '已锁单防重排' : '已解锁'}`);
+        }
+        return;
+      }
+      const res = await apiPut<{ overview: ApsOverviewV3 }>(`/aps/work-orders/${selectedJob.mo_id}/qty-lock`, payload);
+      setData(res.overview);
+      refreshAll();
+      pushToast('ok', `已更新 ${selectedJob.mo_id}：数量 ${editQty} 箱 · ${editLocked ? '已锁单' : '未锁定'}，工时与排程已重算`);
+    } catch (e: unknown) {
+      pushToast('err', `更新工单数量/锁单失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setOpBusy(false);
+    }
+  }
+
+  async function handleEnableAltFromDispatch(materialId: string) {
+    setOpBusy(true);
+    try {
+      if (sandbox.active) {
+        const res = await runSandboxOp('sop_toggle_alternate', { material_id: materialId, enable: true });
+        if (res) pushToast('ok', `沙箱态已启用 ${materialId} 替代料并重新校验齐套`);
+        return;
+      }
+      await apiPost('/sop/materials-v3/alternate-toggle', {
+        material_id: materialId,
+        enable: true,
+        actor: currentUser.display_name,
+      });
+      loadDispatchSheet(dispatchDate, dispatchLine);
+      const refreshed = await apiGet<ApsOverviewV3>('/aps/overview', { factory, horizon_days: HORIZON_DAYS });
+      setData(refreshed);
+      refreshAll();
+      pushToast('ok', `已一键启用 ${materialId} 替代料，缺料拦截工单已自动解锁并重排`);
+    } catch (e: unknown) {
+      pushToast('err', `启用替代料失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setOpBusy(false);
     }
   }
 
@@ -1343,12 +1492,8 @@ export default function ApsPage() {
 
   async function handleTriggerSim(prompt: string, recId?: string) {
     if (recId) setRunningRecId(recId);
-    openGlobalSim();
     try {
-      const res = await runGlobalSimEvent(prompt);
-      if (res) {
-        pushToast('ok', '已拉起全站平行推演对比');
-      }
+      await startEventSandbox(prompt);
     } finally {
       if (recId) setRunningRecId('');
     }
@@ -1394,10 +1539,13 @@ export default function ApsPage() {
                 onDrop={(e) => {
                   e.preventDefault();
                   const moId = e.dataTransfer.getData('text/plain') || draggingMoRef.current || draggingMoId;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const ratio = rect.width > 0 ? Math.max(0, Math.min(0.99, (e.clientX - rect.left) / rect.width)) : 0;
+                  const snappedSlotHour = Math.min(6, Math.max(0, Math.floor(ratio * 4) * 2));
                   draggingMoRef.current = null;
                   setDraggingMoId(null);
                   setDragHoverKey(null);
-                  if (moId) void handleDragMove(moId, lineCode, d.date, idx);
+                  if (moId) void handleDragMove(moId, lineCode, d.date, idx, snappedSlotHour);
                 }}
               />
             );
@@ -1468,7 +1616,7 @@ export default function ApsPage() {
                 data-sku-id={job.sku_id}
                 data-line-code={job.line_code}
                 data-frozen={frozen ? '1' : '0'}
-                className={`v3-gantt-job is-${tone} ${isSel ? 'is-selected' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
+                className={`v3-gantt-job is-${tone} ${isSel ? 'is-selected' : ''} ${highlightMoId === job.mo_id ? 'v3-deep-highlight' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
                 style={{
                   left: `${blk.leftPct}%`,
                   width: `${blk.widthPct}%`,
@@ -1567,6 +1715,9 @@ export default function ApsPage() {
           </button>
           <button type="button" className="btn btn-sm" onClick={() => setCapDrawerOpen(true)}>
             日产能
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => navigate('/governance?tab=policy')}>
+            策略中心
           </button>
           <button
             type="button"
@@ -2020,6 +2171,12 @@ export default function ApsPage() {
                   {tlIssues.map((iss, idx) => <div key={idx}>• {iss}</div>)}
                 </div>
               )}
+              {(selectedJob.conflict_reasons?.length ?? 0) > 0 && (
+                <div className="v3-tl-issues" style={{ background: '#fef2f2', borderColor: '#fecaca', color: '#991b1b' }} data-wo-conflicts="1">
+                  <strong>⚠ 排程约束冲突明细：</strong>
+                  {selectedJob.conflict_reasons?.map((cr, idx) => <div key={idx}>• {cr}</div>)}
+                </div>
+              )}
 
               {frozen && (
                 <div className="v3-freeze-alert">
@@ -2074,6 +2231,44 @@ export default function ApsPage() {
 
               {!frozen && (
                 <>
+                  <div className="v3-wo-sec v3-wo-edit">
+                    <h4>精细微调 · 改量与锁单防重排</h4>
+                    <div className="v3-wo-form">
+                      <label>
+                        <span>工单计划量（箱）</span>
+                        <input
+                          type="number"
+                          className="text-input tnum"
+                          min={50}
+                          step={50}
+                          data-wo-edit-qty="1"
+                          value={editQty}
+                          onChange={(e) => setEditQty(Number(e.target.value) || 0)}
+                        />
+                      </label>
+                      <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 18 }}>
+                        <input
+                          type="checkbox"
+                          data-wo-edit-lock="1"
+                          checked={editLocked}
+                          onChange={(e) => setEditLocked(e.target.checked)}
+                        />
+                        <span>手工锁单（重排时固定位置不移动）</span>
+                      </label>
+                    </div>
+                    <div className="v3-wo-edit-acts">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-soft"
+                        disabled={opBusy}
+                        data-wo-save-qty-lock="1"
+                        onClick={() => { void handleSaveQtyLock(); }}
+                      >
+                        {opBusy ? '重算中…' : '保存改量 / 锁单状态'}
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="v3-wo-sec v3-wo-edit">
                     <h4>换线 / 改交期（支持换至备用线）</h4>
                     <div className="v3-wo-form">
@@ -2311,15 +2506,17 @@ export default function ApsPage() {
         </div>
       )}
 
-      {/* 按产线 × 日期调节班次与加班弹窗 */}
+      {/* 按产线 × 日期调节班次与加班弹窗（支持单日 + 批量多日排班） */}
       <DailyShiftModal
         open={Boolean(shiftModalTarget)}
         lineCode={shiftModalTarget?.lineCode || ''}
         lineName={shiftModalTarget?.lineName || ''}
         cell={shiftModalTarget?.cell || null}
+        dayLabels={dayLabels}
         busy={opBusy}
         onClose={() => setShiftModalTarget(null)}
         onSubmit={(p) => { void handleSaveDailyShift(p); }}
+        onSubmitBatch={(p) => { void handleSaveDailyShiftBatch(p); }}
       />
 
       {/* SKU × 产线独立工艺节拍调整弹窗 */}
@@ -2422,6 +2619,14 @@ export default function ApsPage() {
                   >
                     仓库领料清单 ({dispatchData?.picking_rows.length ?? 0})
                   </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${dispatchTab === 'expedite' ? 'active' : ''}`}
+                    data-dispatch-tab="expedite"
+                    onClick={() => setDispatchTab('expedite')}
+                  >
+                    缺料催料/替代料 ({dispatchData?.expedite_and_alternate_rows?.length ?? 0})
+                  </button>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <select
@@ -2450,17 +2655,42 @@ export default function ApsPage() {
                       <option key={ln.line_code} value={ln.line_code}>{ln.line_name}</option>
                     ))}
                   </select>
-                  <button type="button" className="btn btn-sm btn-primary" data-export-dispatch-csv="1" onClick={handleExportDispatchCsv}>
+                  <button type="button" className="btn btn-sm" data-export-dispatch-csv="1" onClick={handleExportDispatchCsv}>
                     导出 CSV
+                  </button>
+                  <button type="button" className="btn btn-sm btn-primary" data-export-dispatch-xlsx="1" onClick={handleExportDispatchXlsx}>
+                    导出 Excel (.xlsx)
                   </button>
                 </div>
               </div>
+
+              {dispatchData?.abnormal_items && dispatchData.abnormal_items.length > 0 && (
+                <div className="v3-dispatch-abnormal-bar" data-dispatch-abnormals="1">
+                  <strong style={{ color: '#b91c1c' }}>异常工单快速定位 ({dispatchData.abnormal_items.length})：</strong>
+                  {dispatchData.abnormal_items.slice(0, 5).map((ab) => (
+                    <button
+                      key={ab.mo_id}
+                      type="button"
+                      className="btn btn-xs"
+                      title={`${ab.root_cause_type}：${ab.root_cause_detail}`}
+                      onClick={() => {
+                        setDispatchOpen(false);
+                        setSelectedMoId(ab.mo_id);
+                        setHighlightMoId(ab.mo_id);
+                        setExpandedLines((prev) => new Set([...prev, ab.line_code]));
+                      }}
+                    >
+                      {ab.mo_id} · {ab.sku_name} ({ab.root_cause_type.slice(0, 4)}) →
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {dispatchLoading ? (
                 <div className="empty-state">正在汇总车间按日生产计划指令单…</div>
               ) : dispatchTab === 'daily' ? (
                 <div className="tbl-wrap" style={{ maxHeight: 430, overflow: 'auto' }}>
-                  <table className="tbl v3-compact-tbl" data-daily-plan-table="1">
+                  <table className="tbl v3-compact-tbl v3-dispatch-table" data-daily-plan-table="1">
                     <thead>
                       <tr>
                         <th>日期 / 日序</th>
@@ -2528,13 +2758,14 @@ export default function ApsPage() {
                     </tbody>
                   </table>
                 </div>
-              ) : (
+              ) : dispatchTab === 'picking' ? (
                 <div className="tbl-wrap" style={{ maxHeight: 430, overflow: 'auto' }}>
                   <table className="tbl v3-compact-tbl">
                     <thead>
                       <tr>
                         <th>排产日期</th>
                         <th>产线 / 工单</th>
+                        <th>工序</th>
                         <th>产品 SKU</th>
                         <th>物料编码 / 品名</th>
                         <th className="num">需领用量</th>
@@ -2547,6 +2778,7 @@ export default function ApsPage() {
                         <tr key={`${r.mo_id}-${r.material_id}-${idx}`}>
                           <td className="tnum">{r.start_date}</td>
                           <td>{r.line_name} · {r.mo_id}</td>
+                          <td><span className="pill pill-neutral">{r.stage_name || '灌装/包装'}</span></td>
                           <td>{r.sku_id} {r.sku_name}</td>
                           <td><strong>{r.material_id}</strong> {r.material_name}</td>
                           <td className="num tnum"><strong>{fmtNum(r.required_qty, 1)} {r.unit}</strong></td>
@@ -2554,6 +2786,69 @@ export default function ApsPage() {
                           <td><span className={`pill ${r.status === '库存充足' ? 'pill-ok' : 'pill-warn'}`}>{r.status}</span></td>
                         </tr>
                       ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="tbl-wrap" style={{ maxHeight: 430, overflow: 'auto' }}>
+                  <table className="tbl v3-compact-tbl" data-expedite-table="1">
+                    <thead>
+                      <tr>
+                        <th>拦截工单</th>
+                        <th>SKU / 产线</th>
+                        <th>缺口物料</th>
+                        <th className="num">缺口量</th>
+                        <th>在途 ETA</th>
+                        <th>替代料方案与处置建议</th>
+                        <th>执行动作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(dispatchData?.expedite_and_alternate_rows ?? []).length === 0 ? (
+                        <tr>
+                          <td colSpan={7} style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>
+                            当前全部排产工单物料齐套，无缺料催料或待替代项。
+                          </td>
+                        </tr>
+                      ) : (
+                        (dispatchData?.expedite_and_alternate_rows ?? []).map((r, idx) => (
+                          <tr key={`${r.material_id}-${r.mo_id || idx}`}>
+                            <td className="tnum">
+                              <strong>{(r.impacted_mos?.length ? r.impacted_mos.join(', ') : r.mo_id) || '多笔关联工单'}</strong>
+                              <br /><small>{r.supplier || r.due_date || '14天齐套扫描'}</small>
+                            </td>
+                            <td>{r.sku_name ? `${r.sku_id} ${r.sku_name}` : `需用 ${fmtNum(r.required_qty ?? 0, 0)} / 在库 ${fmtNum(r.on_hand ?? 0, 0)}`}<br /><small>{r.line_name || `在途 ${fmtNum(r.in_transit ?? 0, 0)} ${r.unit}`}</small></td>
+                            <td><strong>{r.material_id}</strong> {r.material_name}</td>
+                            <td className="num tnum" style={{ color: '#b91c1c' }}><strong>{fmtNum(r.shortage_gap ?? r.shortage_qty ?? 0, 1)} {r.unit}</strong></td>
+                            <td className="tnum">{r.current_eta || r.eta_date || '待确认'}</td>
+                            <td>
+                              <div>{r.recommended_action || r.action_suggestion}</div>
+                              {r.alt_material_id && (
+                                <small style={{ color: '#1d4ed8' }}>
+                                  已审批替代料：{r.alt_material_id} {r.alt_material_name}
+                                </small>
+                              )}
+                            </td>
+                            <td>
+                              {r.alt_material_id && !r.alt_enabled ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-xs btn-primary"
+                                  disabled={opBusy}
+                                  data-enable-alt-btn={r.material_id}
+                                  onClick={() => void handleEnableAltFromDispatch(r.material_id)}
+                                >
+                                  一键启用替代料
+                                </button>
+                              ) : (
+                                <span className={`pill ${r.alt_enabled ? 'pill-ok' : 'pill-warn'}`}>
+                                  {r.alt_enabled ? '替代料已启用' : '待采购催料'}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>

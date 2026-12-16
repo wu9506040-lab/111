@@ -6,7 +6,7 @@ import os
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.app.agent import ledger, llm_client, orchestrator
@@ -605,7 +605,10 @@ def demand_bulk_adjust(
 
 
 @router.post("/demand/promo-simulate")
-def demand_promo_simulate(body: DemandPromoReq) -> Any:
+def demand_promo_simulate(
+    body: DemandPromoReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
     try:
         with db_session() as conn:
             return ok(
@@ -1096,8 +1099,6 @@ def aps_overview(
             aps.ensure_aps_v3_seeded(conn)
             if eff_plan_id is None:
                 eff_plan_id = "方案C"
-            if eff_ot is None:
-                eff_ot = True
         return ok(
             aps.get_aps_overview(
                 conn,
@@ -1273,10 +1274,43 @@ def aps_dispatch_sheet(
         )
 
 
+@router.get("/aps/dispatch-sheet/export")
+def aps_dispatch_sheet_export(
+    factory: str = Query(default="all"),
+    target_date: str = Query(default="all"),
+    line_code: str = Query(default="all"),
+) -> Any:
+    from urllib.parse import quote
+    from fastapi.responses import Response
+    from backend.app.services import aps_closed_loop
+
+    with db_session() as conn:
+        xlsx_bytes, filename = aps_closed_loop.export_dispatch_sheet_xlsx(
+            conn,
+            factory=factory,
+            target_date=target_date,
+            line_code=line_code,
+        )
+    encoded = quote(filename)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"},
+    )
+
+
 class DragMoveWoReq(BaseModel):
     target_line_code: str
     target_start_date: str
     target_due_date: str | None = None
+    target_start_hour: float | None = Field(default=None, ge=0.0, le=16.0)
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class WoQtyLockReq(BaseModel):
+    new_qty: float | None = Field(default=None, gt=0)
+    is_locked: bool | None = None
     factory: str = "all"
     actor: str = "排程员"
 
@@ -1356,6 +1390,18 @@ class SandboxStartReq(BaseModel):
     actor: str = "计划员"
 
 
+class SandboxEventReq(BaseModel):
+    event_text: str = ""
+    params: dict[str, Any] | None = None
+    factory: str = "all"
+    actor: str = "计划员"
+
+
+class SandboxSelectCandidateReq(BaseModel):
+    candidate_id: str
+    actor: str = "计划员"
+
+
 class SandboxOpReq(BaseModel):
     op_type: str
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -1384,12 +1430,37 @@ def aps_drag_move_wo(
                     target_line_code=body.target_line_code,
                     target_start_date=body.target_start_date,
                     target_due_date=body.target_due_date,
+                    target_start_hour=body.target_start_hour,
                     factory=body.factory,
                     actor=body.actor,
                 )
             )
     except ValueError as exc:
         return err("WO_DRAG_MOVE_REJECTED", str(exc), 422)
+
+
+@router.put("/aps/work-orders/{mo_id}/qty-lock")
+def aps_update_wo_qty_lock(
+    mo_id: str,
+    body: WoQtyLockReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_work_order_qty_or_lock(
+                    conn,
+                    mo_id=mo_id,
+                    new_qty=body.new_qty,
+                    is_locked=body.is_locked,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_QTY_LOCK_ERROR", str(exc), 422)
 
 
 @router.put("/aps/sku-rates")
@@ -1442,6 +1513,45 @@ def aps_update_daily_calendar(
             )
     except ValueError as exc:
         return err("DAILY_CALENDAR_ERROR", str(exc), 422)
+
+
+class DailyCalendarBatchReq(BaseModel):
+    plan_dates: list[str]
+    shift_mode: str = "standard"
+    base_hours: float | None = Field(default=None, ge=0.0, le=24.0)
+    overtime_hours: float | None = Field(default=None, ge=0.0, le=12.0)
+    is_off: bool = False
+    notes: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+@router.put("/aps/lines/{line_code}/daily-calendar-batch")
+def aps_update_daily_calendar_batch(
+    line_code: str,
+    body: DailyCalendarBatchReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_line_daily_calendar_batch(
+                    conn,
+                    line_code=line_code,
+                    plan_dates=body.plan_dates,
+                    shift_mode=body.shift_mode,
+                    base_hours=body.base_hours,
+                    overtime_hours=body.overtime_hours,
+                    is_off=body.is_off,
+                    notes=body.notes,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DAILY_CALENDAR_BATCH_ERROR", str(exc), 422)
 
 
 @router.post("/aps/downtime")
@@ -1666,6 +1776,48 @@ def sandbox_start(
         return ok(sandbox_engine.start_sandbox(conn, factory=body.factory, actor=body.actor))
 
 
+@router.post("/sandbox/event")
+def sandbox_start_event(
+    body: SandboxEventReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> dict[str, Any]:
+    """统一事件驱动快照沙箱：解析事件 → 真求解器输出 3 套可执行候选工单方案供并排对比与自由微调。"""
+    from backend.app.services import sandbox_engine
+
+    with db_session() as conn:
+        return ok(
+            sandbox_engine.start_event_sandbox(
+                conn,
+                event_text=body.event_text,
+                params=body.params,
+                factory=body.factory,
+                actor=body.actor,
+            )
+        )
+
+
+@router.post("/sandbox/{session_id}/select-candidate")
+def sandbox_select_candidate(
+    session_id: str,
+    body: SandboxSelectCandidateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(
+                sandbox_engine.select_sandbox_candidate(
+                    conn,
+                    session_id=session_id,
+                    candidate_id=body.candidate_id,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SANDBOX_CANDIDATE_ERROR", str(exc), 422)
+
+
 @router.get("/sandbox/{session_id}")
 def sandbox_get(session_id: str) -> Any:
     from backend.app.services import sandbox_engine
@@ -1743,7 +1895,67 @@ def sandbox_discard(
 ) -> dict[str, Any]:
     from backend.app.services import sandbox_engine
 
-    return ok(sandbox_engine.discard_sandbox(session_id))
+    with db_session() as conn:
+        return ok(sandbox_engine.discard_sandbox(conn, session_id))
+
+
+# ============================================================================
+# 统一共享计划策略中心（行业默认开箱模板 + 6 组跨环节联动规则）
+# ============================================================================
+
+
+class SharedPolicyUpdateReq(BaseModel):
+    patch: dict[str, Any] = Field(default_factory=dict)
+    updates: dict[str, Any] = Field(default_factory=dict)
+    actor: str = "企业管理员"
+
+
+class SharedPolicyTemplateReq(BaseModel):
+    template_code: str
+    actor: str = "企业管理员"
+
+
+@router.get("/policies/shared")
+def get_shared_policy_api() -> dict[str, Any]:
+    from backend.app.services import planning_policy
+
+    with db_session() as conn:
+        return ok(planning_policy.get_shared_policy(conn))
+
+
+@router.put("/policies/shared")
+def update_shared_policy_api(
+    body: SharedPolicyUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
+    from backend.app.services import planning_policy
+
+    try:
+        merged_patch = {**(body.updates or {}), **(body.patch or {})}
+        with db_session() as conn:
+            return ok(planning_policy.update_shared_policy(conn, patch=merged_patch, actor=body.actor))
+    except ValueError as exc:
+        return err("POLICY_UPDATE_ERROR", str(exc), 422)
+
+
+@router.post("/policies/shared/apply-template")
+def apply_shared_policy_template_api(
+    body: SharedPolicyTemplateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
+    from backend.app.services import planning_policy
+
+    try:
+        with db_session() as conn:
+            return ok(
+                planning_policy.apply_industry_template(
+                    conn,
+                    template_code=body.template_code,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("POLICY_TEMPLATE_ERROR", str(exc), 422)
 
 
 @router.post("/aps/lines")
@@ -2523,6 +2735,33 @@ def agent_chat(
         safe_ctx["route"] = safe_ctx["page"]
     with db_session() as conn:
         return ok(orchestrator.ask_agent(conn, question=body.question, context=safe_ctx, history=body.history))
+
+
+@router.post("/agent/chat/stream")
+def agent_chat_stream(
+    body: AgentChatReq,
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> StreamingResponse:
+    """SSE 流式 AI 助手对话接口：实时返回中文业务查数进度、逐段文本与最终结构化溯源卡片。"""
+    safe_ctx = dict(body.context or {})
+    safe_ctx["role"] = str(user.get("role") or "管理层")
+    safe_ctx["username"] = str(user.get("username") or "admin")
+    if "route" not in safe_ctx and safe_ctx.get("page"):
+        safe_ctx["route"] = safe_ctx["page"]
+    gen = orchestrator.stream_agent_chat(
+        question=body.question,
+        context=safe_ctx,
+        history=body.history,
+    )
+    return StreamingResponse(
+        gen,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/agent/runs")

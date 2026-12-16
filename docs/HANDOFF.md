@@ -1,7 +1,39 @@
-# MTS 智能产销决策平台 V3.0 — 研发交接日志（HANDOFF）
+# MTS 智能产销决策平台 V3.0 / V4.0 — 研发交接日志（HANDOFF）
 
 > 唯一开发分支：`feat/refactor-4page-prototype`  
 > 演示企业：`东莞智造食品有限公司`（食品饮料行业）
+
+---
+
+## 2026-12-16 · V4.0 商用级系统性重构（L1/L2 分层配置 + 统一事件快照沙箱 3 方案真求解与自由微调 + 多工序精细排产与 BOM 执行闭环 + 可信赖企业级 AI 助手 + 严格 RBAC）
+
+- **完成阶段**：彻底终结双轨推演打架与写死假 KPI 常量、打通「需求预测与实单冲销 → 效期感知 MRP 净需求与多级 BOM 半成品池 → 多工序/多线/班次小时级精细排产（APS）→ 4 表车间派工/领料/催料单与 ATP 完工期回写供需」全链路真闭环，并将 AI 助手升级为确定性算账与 AI 诊断严格分工、流式结构化模板与可点击溯源的企业级形态，同时全面封堵未认证默认提权与高危删改接口权限漏洞。
+
+### 1. 五大核心架构升级清单
+1. **SSOT 单一真相源与「L1 通用内核 + L2 食品快消配置包」分层模型（[planning_policy.py](file:///e:/new/backend/app/services/planning_policy.py)、[SharedPolicyPanel.tsx](file:///e:/new/frontend/src/components/SharedPolicyPanel.tsx)、[migrations.py](file:///e:/new/backend/app/db/migrations.py)）**：
+   - 全站 6 大模块（经营总览、销售预测、库存健康与齐套、14 天智能排产、消息通知中心、治理中心）统一实时口径，全网总库存 `64,980 箱`（现货 `60,510 箱` + 在途 `4,470 箱`，可售 `21.3 天`）、14 天基线正班交付率 `67.9%`（基线加班费严格 `¥0`）、8 周产销缺口 `27,753.7 箱`，误差为 `0`；
+   - 统一计划策略中心显式切分 **L1 通用制造计划内核**（三段时界/冻结期、MOQ/整锅/损耗、多线自动选线策略 `fastest_delivery / lowest_changeover / lowest_cost / load_balance`、多工序串联、并发多工位、正班与加班费率）与 **L2 食品快消行业配置包**（商超剩余保质期允收门槛、FEFO 效期先出、DRP 跨仓优先、质检静置缓冲时长、过敏原 CIP 深度清洗矩阵）；修改任意配置全链路实时生效；
+   - 幂等导出 `ensure_v4_schema_columns(conn)` 并在 APS/沙箱入口与启动自检中兜底执行，彻底根除历史旧库未迁移导致拖拽/拆单 500 报错；全站成品单位彻底统一为「箱」。
+2. **多工序有限产能精细排产、速率联动与 BOM 下游 4 表闭环（[aps.py](file:///e:/new/backend/app/services/aps.py)、[aps_closed_loop.py](file:///e:/new/backend/app/services/aps_closed_loop.py)、[consensus.py](file:///e:/new/backend/app/services/consensus.py)、[ApsPage.tsx](file:///e:/new/frontend/src/pages/ApsPage.tsx)、[DemandPage.tsx](file:///e:/new/frontend/src/pages/DemandPage.tsx)）**：
+   - 净需求与多级 BOM 展开直接输出 **关键半成品建议工单池（`semi_finished_orders`）** 与实盘 **BOM 齐套状态**，并将最新 APS 预计完工期（**`atp_feedback_by_sku`**）自动回写至销售预测页；
+   - `PUT /api/v1/aps/sku-rates` 修改单品产线速率后，自动级联重算 `line_weekly_calendar.effective_cap`、需求负荷与甘特工时；
+   - 甘特图拖拽告别整天死锁，按落点位置精细吸附班次小时槽（`0h/2h/4h/6h`，`target_start_hour`），新增 `PUT /api/v1/aps/work-orders/{mo_id}/qty-lock` 精细改量与手工锁单，超载/越界/缺料触发真实红框冲突明细；
+   - 车间生产计划单升级为 **4 表执行闭环 + 4 Sheet 真 Excel（`.xlsx`）导出**：① 按日×产线×SKU 生产计划单、② 工单派工汇总、③ 按工序仓库领料清单（含 `stage_name`）、④ **缺料催料与替代料确认单**（支持弹窗内一键启用替代料解锁工单）。
+3. **统一事件驱动快照沙箱：真求解 3 套候选方案 → 全维微调 → 逐单 Diff → 一键转正 & 回滚（[sandbox_engine.py](file:///e:/new/backend/app/services/sandbox_engine.py)、[simulator.py](file:///e:/new/backend/app/services/simulator.py)、[GlobalSimBar.tsx](file:///e:/new/frontend/src/components/GlobalSimBar.tsx)、[AppContext.tsx](file:///e:/new/frontend/src/store/AppContext.tsx)）**：
+   - 合并冲突的双轨推演状态，全系统收口为唯一数据库持久化 `sandbox_sessions`（支持多进程/SQLite/PG + TTL 自动回收，并在 SQLite `backup()` 前提交挂起事务彻底消除同连接自锁）；
+   - 彻底清零 `simulator.py` 中写死的常量假 KPI（`+1.8%` / `-4.2%` / `+14500` 等），所有推演统一调用隔离克隆库上的确定性 APS+BOM+库存求解器；
+   - 新增 `POST /api/v1/sandbox/event` 与 `POST /api/v1/sandbox/{id}/select-candidate`：突发事件（急单插单、产线停机、原料延迟、大促加量）自动演算 **3 套可执行新工单候选方案（A/B/C）** 与真实 `wo_diff` / `conflict_alerts`；选中任一方案均可在甘特图自由微调（拖拽、改量、锁单、加班、换线、启替代料），每次微调实时重排并如实预警瓶颈冲突，支持多步撤销、逐单 Diff 对比、一键转正签发 `CR-...` 变更单与 `POST /api/v1/ops/snapshots/{id}/rollback` 一键回滚。
+4. **可信赖企业级 AI 决策助手（[orchestrator.py](file:///e:/new/backend/app/agent/orchestrator.py)、[registry.py](file:///e:/new/backend/app/agent/registry.py)、[agno_harness.py](file:///e:/new/backend/app/agent/agno_harness.py)、[AiSidebar.tsx](file:///e:/new/frontend/src/components/AiSidebar.tsx)）**：
+   - 无损上下文透传全量活跃 SKU（修复 `SKU-1012` 截断与 `multimodal_parser` 单位错乘 12 倍 Bug）；新增 3 个高阶诊断工具：`audit_preschedule_data`（排产前脏数据排雷）、`detect_implicit_scheduling_rules`（手工拖拽隐性规律挖掘）、`preview_event_sandbox_candidates`（沙箱 3 方案预览）；
+   - 新增 `POST /api/v1/agent/chat/stream` SSE 流式接口（实时中文查数进度 → 逐段输出 → 结构化场景卡片），每条结论附带可点击直达定位的来源徽章与默认折叠的纯中文白盒算式，严守 D1–D3 冻结区删改红线与不存在实体拒答，真大模型与本地降级双模式 0 崩溃。
+5. **生产级 RBAC 安全防线与布局零遮挡（[auth_guard.py](file:///e:/new/backend/app/api/auth_guard.py)、[app.css](file:///e:/new/frontend/src/styles/app.css)）**：
+   - 移除开发态未认证静默提权，全部写/删/发布/沙箱接口严格返回 `401`（未登录）或 `403`（越权角色），`Authorization: Bearer` 与 `X-Platform-Token` 规范兼容；前端启动自动签发会话令牌；`.toast-stack` 移至右下角彻底消除遮挡沙箱顶部按钮的问题。
+
+### 2. 全链路自动化与实机验收结果
+1. **后端自动化回归**：`pytest backend/tests/ -q` **105 passed, 0 failed**（含全新 `test_v4_unified_event_sandbox_candidates_finetune_bottleneck_rate_cascade_and_bom` 覆盖 5 大工厂核心场景与旧库兼容）。
+2. **前端构建与静态红线**：`npm.cmd run build`（`tsc --noEmit && vite build`）**0 报错**；`frontend/src` 中 `any` / `as any` / `eslint-disable` 均为 **`0`**。
+3. **真大模型（`qwen-plus`）7 场景 + SSE 流式实测**：大盘问候、全网与临期库存（`64,980 箱 / 21.3 天`）、`SKU-1012 1200 箱`急单直发、红灯工单真实根因（`67.9%`，精准区分设备故障顺延 4 单 / 缺料拦截 2 单 / 产能冲突 3 单）、8 周供需对比（`27,753.7 箱`）、`SKU-9999` + `拉萨仓` + 冻结区 `MO-2612-001` 复合红线拦截、排产前脏数据排雷，全部 100% 数值对齐、0 内部字段泄露、`progress → delta → complete` SSE 全通。
+4. **Playwright `1440×900` 实机全闭环验收**：经营总览、销售预测（净需求展开 + 半成品建议工单池 + 10 个 SKU ATP 回写）、智能排产（双层展开 + 4 表车间计划单含缺料催料/替代料确认单）、统一事件快照沙箱（急单出 3 套候选方案 → 切换方案 → 逐单 Diff → 锁单微调 → 一键转正 → 一键回滚还原零污染）、统一策略中心 L1/L2 分层及 AI 侧边栏流式结构化卡片全部实机通过，控制台报错 **`0`**、页面异常 **`0`**、异常 HTTP **`0`**、横向溢出 **`0`**。
 
 ---
 

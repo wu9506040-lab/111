@@ -1,4 +1,4 @@
-"""统一异常提醒规则与消息通知总线：用户只在设置里定好异常门槛，超标才发轻量通知并直达主线对应位置。"""
+"""统一异常提醒规则与消息通知总线（全站 SSOT 同源口径：14天APS / 3仓库存健康 / V3原料齐套）。"""
 
 from __future__ import annotations
 
@@ -104,15 +104,16 @@ def list_notifications(
     factory: str = "all",
     include_dismissed: bool = False,
 ) -> dict[str, Any]:
-    """严格按用户配置的异常提醒规则扫描当前主线，输出干净的轻量消息列表。"""
+    """严格按全站单一真值源（14天APS / 3仓库存健康 / V3物料齐套）扫描异常并直达合法路由。"""
     rules = get_alert_rules(conn)
     state_rows = conn.execute("SELECT notif_key, status FROM notification_states").fetchall()
     states = {str(r["notif_key"]): str(r["status"]) for r in state_rows}
 
     raw_items: list[dict[str, Any]] = []
 
-    # 1. 产线超载提醒（受 load_warn_pct 阈值控制）
-    aps_ov = aps.get_aps_overview(conn, factory=factory)
+    # 1. 14 天产线超载提醒（与智能排产 / 经营总览 100% 同源）
+    aps.ensure_aps_v3_seeded(conn)
+    aps_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     active = aps_ov["active_plan"]
     for ls in active.get("line_summary") or []:
         lp = float(ls.get("load_pct") or 0.0)
@@ -121,75 +122,109 @@ def list_notifications(
                 "notif_key": f"LINE_LOAD_{ls['line_code']}",
                 "category": "产能超载",
                 "severity": "高" if lp >= 105 else "中",
-                "title": f"{ls['line_name']} 负荷达到 {lp:.1f}%",
-                "detail": f"已超过您设定的 {rules['load_warn_pct']:.0f}% 警戒线（已排 {ls['scheduled_hours']}h / 可用 {ls['available_hours']}h），可在主线对比扩能或分流方案。",
+                "title": f"{ls['line_name']} 14天负荷达到 {lp:.1f}%",
+                "detail": f"已超过设定警戒线 {rules['load_warn_pct']:.0f}%（已排 {ls['scheduled_hours']}h / 可用 {ls['available_hours']}h），可在排产页调班次或分流。",
                 "route": "/aps",
-                "action_label": "去排产查看",
+                "action_label": "去排产处理",
             })
 
-    # 2. 物料缺料提醒（受 notify_material_shortage 开关控制）
-    mat_ov = sop.get_materials_and_kitting(conn, factory=factory)
-    if rules["notify_material_shortage"]:
-        short_mats = [m for m in mat_ov.get("materials") or [] if m.get("status") == "缺料"]
-        if short_mats:
-            sample = "、".join(str(m.get("material_name") or m.get("material_code")) for m in short_mats[:3])
-            raw_items.append({
-                "notif_key": f"MAT_SHORTAGE_{len(short_mats)}",
-                "category": "物料齐套",
-                "severity": "高",
-                "title": f"{len(short_mats)} 种物料存在缺料风险",
-                "detail": f"涉及 {sample} 等，当前有 {active['shortage_jobs']} 张工单因此暂缓排产。",
-                "route": "/sop",
-                "action_label": "查看齐套与采购",
-            })
-
-    # 3. 成品库存覆盖不足提醒（受 inventory_min_days 阈值控制）
-    low_fgs = [
-        fg for fg in (mat_ov.get("finished_goods") or [])
-        if float(fg.get("avg_wk_demand") or 0.0) > 0
-        and (999.0 if fg.get("coverage_days") is None else float(fg["coverage_days"])) < rules["inventory_min_days"]
-    ]
-    if low_fgs:
-        sample_fg = "、".join(str(x.get("sku_name") or x.get("sku_id")) for x in low_fgs[:3])
+    # 2. 14 天红灯延期/故障受阻工单提醒
+    late_mos = [x for x in (active.get("items") or []) if x.get("status") == "已排产" and x.get("on_time") is False]
+    if late_mos:
+        sample_mo = "、".join(f"{x['mo_id']}({x['sku_name']})" for x in late_mos[:2])
         raw_items.append({
-            "notif_key": f"LOW_FG_{len(low_fgs)}",
-            "category": "库存预警",
-            "severity": "中",
-            "title": f"{len(low_fgs)} 款商品库存低于 {rules['inventory_min_days']:.0f} 天",
-            "detail": f"涉及 {sample_fg} 等，建议核对近期预测与补产安排。",
-            "route": "/demand",
-            "action_label": "查看需求与库存",
+            "notif_key": f"APS_LATE_{len(late_mos)}",
+            "category": "交期预警",
+            "severity": "高",
+            "title": f"{len(late_mos)} 张排产工单存在交期延误风险",
+            "detail": f"涉及 {sample_mo}，当前 14 天交付达成率 {active['otd_pct']}%，可前往甘特图调整检修或跨线分流。",
+            "route": "/aps",
+            "action_label": "定位异常工单",
         })
 
-    # 4. 待确认业务/数据异常（受 notify_data_anomaly 开关控制）
+    # 3. 物料齐套提醒（严格使用 V3 同源口径，与库存健康 / 驾驶舱 / APS 一致）
+    mat_v3 = sop.get_materials_v3(conn, factory=factory)
+    if rules["notify_material_shortage"]:
+        short_mats = [m for m in (mat_v3.get("materials") or []) if m.get("status") == "缺料"]
+        blocked_wo_cnt = int(mat_v3["kpis"].get("blocked_wo_count") or 0)
+        if short_mats or blocked_wo_cnt > 0:
+            sample = "、".join(str(m.get("material_name") or m.get("material_id")) for m in short_mats[:3])
+            raw_items.append({
+                "notif_key": f"MAT_SHORTAGE_{len(short_mats)}_{blocked_wo_cnt}",
+                "category": "物料齐套",
+                "severity": "高",
+                "title": f"{len(short_mats)} 种原料缺料 · 拦截 {blocked_wo_cnt} 张工单",
+                "detail": f"涉及 {sample} 等（14天齐套率 {mat_v3['kpis']['kitting_rate_pct']}%），可一键启用已审批替代料释放产能。",
+                "route": "/sop",
+                "action_label": "查看齐套与替代料",
+            })
+
+    # 4. 3 仓成品库存缺货与临期预警（严格使用 get_inventory_health_v3 SSOT）
+    inv_v3 = sop.get_inventory_health_v3(conn, factory=factory)
+    shortage_bucket = next((b for b in (inv_v3["kpis"].get("health_buckets") or []) if b.get("key") == "shortage"), None)
+    shortage_slots = int(shortage_bucket["count"]) if shortage_bucket else 0
+    low_prods = [
+        p for p in (inv_v3.get("products") or [])
+        if p.get("status") in ("缺货断档", "分仓缺货") or float(p.get("dos_days") or 999.0) < rules["inventory_min_days"]
+    ]
+    if shortage_slots > 0 or low_prods:
+        sample_fg = "、".join(str(x.get("sku_name") or x.get("sku_id")) for x in low_prods[:3])
+        raw_items.append({
+            "notif_key": f"LOW_FG_{shortage_slots}",
+            "category": "库存预警",
+            "severity": "高" if shortage_slots >= 3 else "中",
+            "title": f"{shortage_slots} 项分仓库存缺货断档（全网周转 {inv_v3['kpis']['dos_days']} 天）",
+            "detail": f"重点关注 {sample_fg}，建议优先评估跨仓调拨或安排补产。",
+            "route": "/sop",
+            "action_label": "去库存健康处置",
+        })
+
+    near_exp_qty = float(inv_v3["kpis"]["expiry_risk"].get("near_expiry_qty") or 0.0)
+    near_exp_cnt = int(inv_v3["kpis"]["expiry_risk"].get("near_expiry_count") or 0)
+    if near_exp_qty > 0:
+        raw_items.append({
+            "notif_key": f"NEAR_EXPIRY_{near_exp_cnt}",
+            "category": "效期预警",
+            "severity": "中",
+            "title": f"{near_exp_cnt} 批成品触发临期预警（合计 {near_exp_qty:,.0f} 箱）",
+            "detail": f"剩余保质期低于商超允收红线（{inv_v3['kpis']['expiry_risk'].get('shelf_life_rule', '< 1/3 保质期')}），建议安排促销消化。",
+            "route": "/sop",
+            "action_label": "查看临期清仓",
+        })
+
+    # 5. 待确认业务/数据异常（路由统一指向合法 V3 入口 /demand 或 /governance）
     if rules["notify_data_anomaly"]:
         todos = conn.execute(
             "SELECT todo_id, todo_type, title, ai_advice FROM review_todos WHERE status = '待审核' ORDER BY submitted_at DESC LIMIT 5"
         ).fetchall()
         for td in todos:
             advice = re.sub(r"^AI\s*建议[：:]\s*", "", str(td["ai_advice"] or "").strip())
+            advice = advice.replace(" 件", " 箱")
+            title_clean = str(td["title"] or "").replace(" 件", " 箱")
+            t_type = str(td["todo_type"] or "数据异常")
+            target_route = "/demand" if "需求" in t_type else ("/aps" if "产能" in t_type else "/governance")
             raw_items.append({
                 "notif_key": f"TODO_{td['todo_id']}",
-                "category": str(td["todo_type"] or "数据异常"),
+                "category": t_type,
                 "severity": "中",
-                "title": str(td["title"]),
-                "detail": advice or "后台巡检发现异常数据或待确认事件，确认后自动更新主线。",
-                "route": "/ops",
+                "title": title_clean,
+                "detail": advice or "系统巡检发现待确认业务异常，确认后自动更新全链路计划。",
+                "route": target_route,
                 "action_label": "去确认处理",
             })
 
-    # 5. 实测节拍明显偏离提醒
+    # 6. 实测节拍明显偏离提醒（成品单位统一为 箱/h，路由指向 /aps）
     drifted = [c for c in execution.compute_mes_rate_calibrations(conn, factory=factory) if c.get("needs_calibration")]
     if drifted:
         worst = max(drifted, key=lambda x: abs(float(x.get("drift_pct") or 0.0)))
         raw_items.append({
             "notif_key": f"MES_DRIFT_{worst['line_code']}",
-            "category": "执行偏差",
+            "category": "节拍偏差",
             "severity": "中",
             "title": f"{worst['line_name']} 实测节拍偏离 {worst['drift_pct']:+.1f}%",
-            "detail": f"近 {worst['report_count']} 单实测 {worst['actual_mes_rate']} 件/h（标准 {worst['configured_net_rate']} 件/h），可一键校准。",
-            "route": "/execution",
-            "action_label": "去校准节拍",
+            "detail": f"近 {worst['report_count']} 单实测 {worst['actual_mes_rate']} 箱/h（标准 {worst['configured_net_rate']} 箱/h），可在排产页校准节拍。",
+            "route": "/aps",
+            "action_label": "去排产校准",
         })
 
     items: list[dict[str, Any]] = []
@@ -208,6 +243,18 @@ def list_notifications(
         "unread_count": unread_count,
         "total_count": len(items),
         "rules": rules,
+        "ssot_summary": {
+            "total_stock_qty": inv_v3["kpis"]["total_stock_qty"],
+            "dos_days": inv_v3["kpis"]["dos_days"],
+            "shortage_slots": shortage_slots,
+            "near_expiry_qty": near_exp_qty,
+            "kitting_rate_pct": mat_v3["kpis"]["kitting_rate_pct"],
+            "blocked_wo_count": int(mat_v3["kpis"].get("blocked_wo_count") or 0),
+            "blocked_work_orders": int(mat_v3["kpis"].get("blocked_wo_count") or 0),
+            "otd_pct": float(active.get("otd_pct") or 0.0),
+            "aps_otd_pct": float(active.get("otd_pct") or 0.0),
+            "max_line_load_pct": max((float(l.get("load_pct") or 0.0) for l in (active.get("line_summary") or [])), default=0.0),
+        },
         "items": items,
     }
 

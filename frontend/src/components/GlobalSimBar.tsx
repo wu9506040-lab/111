@@ -66,14 +66,21 @@ export default function GlobalSimBar() {
     pushToast,
     setSimAffected,
     sandbox,
+    startEventSandbox,
+    selectSandboxCandidate,
+    setSandboxComposerOpen,
     undoSandboxOp,
     commitSandbox,
+    rollbackLastCommit,
+    dismissCommitReceipt,
     discardSandbox,
   } = useAppContext();
 
   const [sandboxLogOpen, setSandboxLogOpen] = useState(false);
   const [sandboxCommitOpen, setSandboxCommitOpen] = useState(false);
   const [sandboxNote, setSandboxNote] = useState('');
+  const [sandboxEventText, setSandboxEventText] = useState('');
+  const [sandboxCandidatesOpen, setSandboxCandidatesOpen] = useState(true);
 
   const [text, setText] = useState('');
   const [files, setFiles] = useState<File[]>([]);
@@ -225,27 +232,77 @@ export default function GlobalSimBar() {
     setListening(true);
   };
 
-  if (!simState.active && !sandbox.active) return null;
+  if (!simState.active && !sandbox.active) {
+    if (!sandbox.lastCommitReceipt) return null;
+    const rcpt = sandbox.lastCommitReceipt;
+    return (
+      <div className="sim-banner v3-sandbox-banner" role="status" data-sandbox-commit-receipt="1" style={{ background: '#ecfdf5', borderColor: '#6ee7b7' }}>
+        <div className="sim-banner-main">
+          <span className="sim-banner-tag" style={{ background: '#059669', color: '#fff' }}>已转正下发车间</span>
+          <div className="sim-banner-scenario">
+            <strong>
+              已生效 {rcpt.applied_ops_count} 项沙箱排产调整
+              {rcpt.change_request_id ? ` · 变更单 ${rcpt.change_request_id}` : ''}
+            </strong>
+            <span>快照 {rcpt.rollback_snapshot_id} 已留存（{rcpt.committed_at}），发现异常可随时一键回滚还原</span>
+          </div>
+          <div className="sim-banner-actions">
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              data-sandbox-rollback-btn="1"
+              onClick={() => void rollbackLastCommit()}
+            >
+              ↩ 一键回滚至发布前快照
+            </button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={dismissCommitReceipt}>
+              关闭提示
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
-  // 全维度交互模拟推演沙箱模式（支持需求全维调参 + 甘特图全维人为干预 + 正式版 vs 模拟版对比 + 覆盖/放弃）
-  if (sandbox.active && !simState.active) {
+  // 统一事件驱动快照沙箱（单轨真引擎：突发事件 -> 3套可执行新工单方案 -> 全维精细微调 -> 逐单 Diff -> 一键转正 & 回滚）
+  if (sandbox.active) {
     const sb = sandbox.data;
     const cmp = sb?.comparison;
     const opsCount = sb?.ops_count ?? 0;
+    const candidates = sb?.candidates ?? [];
+    const woDiff = sb?.wo_diff;
+    const conflictAlerts = sb?.conflict_alerts ?? [];
+    const activeCand = candidates.find((c) => c.candidate_id === sb?.active_candidate_id);
     const fmtDelta = (val: number, suffix = '', digits = 1) =>
       `${val > 0 ? '+' : ''}${fmtNum(val, digits)}${suffix}`;
+
+    const runEvent = async (txt?: string) => {
+      const q = (txt ?? sandboxEventText).trim();
+      if (!q) return;
+      const res = await startEventSandbox(q);
+      if (res) {
+        setSandboxEventText('');
+        setSandboxCandidatesOpen(true);
+      }
+    };
 
     return (
       <div className="sim-banner v3-sandbox-banner" role="status" aria-live="polite" data-sandbox-active="1">
         <div className="sim-banner-main">
           <span className="sim-banner-tag">
             <span className="sim-banner-dot" />
-            模拟推演沙箱
+            统一事件推演沙箱
           </span>
 
           <div className="sim-banner-scenario">
-            <strong>正式版 vs 模拟版实时对比（已试算 {opsCount} 项调整）</strong>
-            <span>在「销售预测」与「智能排产」任意调参、拖拽、加班、增删检修均仅在沙箱生效，不污染正式库</span>
+            <strong>
+              {sb?.event_meta?.summary
+                ? `${sb.event_meta.summary}${activeCand ? ` · 当前：${activeCand.title}` : ''}`
+                : `正式版 vs 模拟版实时对比（已试算 ${opsCount} 项调整）`}
+            </strong>
+            <span>
+              克隆隔离快照运行真实有限产能求解器 · 任何拖拽/改量/锁单/加班均实时重算且零污染正式库
+            </span>
           </div>
 
           {cmp && (
@@ -275,41 +332,57 @@ export default function GlobalSimBar() {
           <div className="sim-banner-actions">
             <button
               type="button"
+              className="btn btn-sm btn-soft"
+              data-sandbox-event-toggle="1"
+              onClick={() => setSandboxComposerOpen(!sandbox.composerOpen)}
+            >
+              {sandbox.composerOpen ? '收起事件输入' : '⚡ 突发事件出3方案'}
+            </button>
+            {candidates.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setSandboxCandidatesOpen((v) => !v)}
+              >
+                {sandboxCandidatesOpen ? `收起候选方案 (${candidates.length}) ▴` : `候选方案 (${candidates.length}) ▾`}
+              </button>
+            )}
+            <button
+              type="button"
               className="btn btn-sm btn-ghost"
+              data-sandbox-diff-toggle="1"
               onClick={() => setSandboxLogOpen((v) => !v)}
             >
-              {sandboxLogOpen ? '收起对比明细 ▴' : `对比明细 (${opsCount}) ▾`}
+              {sandboxLogOpen ? '收起逐单 Diff ▴' : `逐单 Diff (${opsCount}) ▾`}
             </button>
             <button
               type="button"
               className="btn btn-sm btn-ghost"
               disabled={sandbox.running || opsCount === 0}
+              data-sandbox-undo-btn="1"
               onClick={() => void undoSandboxOp()}
             >
               ↩ 沙箱撤销
             </button>
-            {location.pathname !== '/demand' && (
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/demand')}>
-                去调需求
-              </button>
-            )}
             {location.pathname !== '/aps' && (
               <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/aps')}>
-                去调排产
+                去甘特图微调
               </button>
             )}
             <button
               type="button"
               className="btn btn-sm btn-cr"
               disabled={sandbox.running || opsCount === 0}
+              data-sandbox-commit-open="1"
               onClick={() => setSandboxCommitOpen(true)}
             >
-              确认覆盖正式版
+              一键转正下发车间
             </button>
             <button
               type="button"
               className="btn btn-sm btn-ghost"
               disabled={sandbox.running}
+              data-sandbox-discard-btn="1"
               onClick={() => void discardSandbox()}
             >
               放弃推演
@@ -317,8 +390,156 @@ export default function GlobalSimBar() {
           </div>
         </div>
 
+        {/* 真实约束冲突与超载实时告警条（绝不虚增利润） */}
+        {conflictAlerts.length > 0 && (
+          <div
+            data-sandbox-conflicts="1"
+            style={{
+              marginTop: 8,
+              padding: '6px 12px',
+              borderRadius: 8,
+              background: '#fef2f2',
+              border: '1px solid #fecaca',
+              color: '#991b1b',
+              fontSize: 12,
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 10,
+              alignItems: 'center',
+            }}
+          >
+            <strong>⚠ 真实有限产能冲突预警 ({conflictAlerts.length})：</strong>
+            {conflictAlerts.slice(0, 4).map((al, i) => (
+              <span key={`${al.code}-${i}`} className="pill pill-risk" style={{ fontSize: 11.5 }}>
+                {al.message}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* 突发事件自然语言输入栏（直接驱动统一事件快照沙箱演算 3 套可执行候选方案） */}
+        {sandbox.composerOpen && (
+          <div
+            data-sandbox-event-composer="1"
+            style={{
+              marginTop: 10,
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: '#ffffff',
+              border: '1px solid #fed7aa',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input
+                type="text"
+                className="text-input"
+                style={{ flex: 1 }}
+                data-sandbox-event-input="1"
+                placeholder="输入突发事件（如：客户急单 酥心糖礼盒 500箱 下周三要 / L4 礼盒线停机 4 小时 / 礼盒内托延迟 3 天）"
+                value={sandboxEventText}
+                onChange={(e) => setSandboxEventText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void runEvent();
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={sandbox.running || !sandboxEventText.trim()}
+                data-sandbox-event-submit="1"
+                onClick={() => void runEvent()}
+              >
+                {sandbox.running ? '确定性引擎演算中…' : '演算 3 套候选工单方案'}
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              <span className="sub-text" style={{ fontSize: 11.5 }}>典型真实工厂突发场景：</span>
+              {QUICK_EXAMPLES.map((ex) => (
+                <button
+                  key={ex.id}
+                  type="button"
+                  className="btn btn-xs btn-soft"
+                  disabled={sandbox.running}
+                  data-sandbox-quick-chip={ex.id}
+                  onClick={() => void runEvent(ex.text)}
+                >
+                  {ex.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 3 套可执行新工单候选方案并排对比卡片 */}
+        {candidates.length > 0 && sandboxCandidatesOpen && (
+          <div
+            data-sandbox-candidates="1"
+            style={{
+              marginTop: 10,
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+              gap: 10,
+            }}
+          >
+            {candidates.map((cand) => {
+              const isSelected = cand.candidate_id === sb?.active_candidate_id;
+              const cCmp = cand.comparison;
+              const addedN = cand.wo_diff?.added?.length ?? 0;
+              const modN = cand.wo_diff?.modified?.length ?? 0;
+              const alertN = cand.conflict_alerts?.length ?? 0;
+              return (
+                <div
+                  key={cand.candidate_id}
+                  data-sandbox-candidate-card={cand.candidate_id}
+                  style={{
+                    background: isSelected ? '#fffbeb' : '#ffffff',
+                    border: isSelected ? '2px solid #d97706' : '1px solid #e2e8f0',
+                    borderRadius: 10,
+                    padding: '10px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <strong style={{ fontSize: 13 }}>{cand.title}</strong>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      {cand.recommended && <span className="pill pill-brand" style={{ fontSize: 10.5 }}>推荐</span>}
+                      {isSelected && <span className="pill pill-ok" style={{ fontSize: 10.5 }}>当前微调中</span>}
+                    </div>
+                  </div>
+                  <div className="sub-text" style={{ fontSize: 11.5 }}>{cand.subtitle}</div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 4, fontSize: 12 }} className="tnum">
+                    <span>交付率：<strong>{fmtNum(cCmp.sandbox.otd_pct, 1)}%</strong> ({fmtDelta(cCmp.delta.otd_pct, 'pt')})</span>
+                    <span>峰值负荷：<strong>{fmtNum(cCmp.sandbox.max_line_load_pct, 1)}%</strong></span>
+                    <span>加班成本：<strong>¥{fmtNum(cCmp.sandbox.overtime_cost_yuan, 0)}</strong></span>
+                    <span>工单变动：<strong>+{addedN}增 / {modN}改</strong></span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 4 }}>
+                    <span className={`pill ${alertN > 0 ? 'pill-risk' : 'pill-ok'}`} style={{ fontSize: 10.5 }}>
+                      {alertN > 0 ? `⚠ ${alertN} 项冲突` : '✓ 约束通过'}
+                    </span>
+                    <button
+                      type="button"
+                      className={`btn btn-xs ${isSelected ? 'btn-soft' : 'btn-primary'}`}
+                      disabled={sandbox.running || isSelected}
+                      data-select-candidate-btn={cand.candidate_id}
+                      onClick={() => void selectSandboxCandidate(cand.candidate_id)}
+                    >
+                      {isSelected ? '已选中 · 可在下方甘特图微调' : '选中此方案并微调'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {sandboxLogOpen && cmp && sb && (
-          <div className="sim-workbench">
+          <div className="sim-workbench" data-sandbox-diff-panel="1">
             <div className="sim-steps-col">
               <div className="sim-panel-head">
                 <strong>正式版 vs 模拟版 核心指标对比</strong>
@@ -370,14 +591,62 @@ export default function GlobalSimBar() {
 
             <div className="sim-controls-col">
               <div className="sim-panel-head">
-                <strong>沙箱操作轨迹（{opsCount} 项，按顺序可回放覆盖）</strong>
-                <span>未点「确认覆盖正式版」前，刷新或放弃均零污染</span>
+                <strong>逐单 Diff 对比（+{woDiff?.added?.length ?? 0} 新增 / {woDiff?.modified?.length ?? 0} 改排 / {woDiff?.removed?.length ?? 0} 删除）</strong>
+                <span>操作轨迹 {opsCount} 步 · 未转正前零污染</span>
               </div>
-              {opsCount === 0 ? (
-                <div className="empty-state" style={{ padding: '18px 10px' }}>
-                  <div>尚未产生沙箱改动：请直接前往「销售预测」调参/促销，或在「智能排产」拖拽工单、调节拍、加开班次、删改检修或新增备用产线。</div>
+              {woDiff && (woDiff.added.length > 0 || woDiff.modified.length > 0 || woDiff.removed.length > 0) ? (
+                <div style={{ maxHeight: 165, overflowY: 'auto', marginBottom: 8 }}>
+                  <table className="tbl v3-compact-tbl">
+                    <thead>
+                      <tr>
+                        <th>类型</th>
+                        <th>工单 / 商品</th>
+                        <th>产线</th>
+                        <th className="num">数量(箱)</th>
+                        <th>排期 / 变动明细</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {woDiff.added.map((it) => (
+                        <tr key={`add-${it.mo_id}`}>
+                          <td><span className="pill pill-ok">新增</span></td>
+                          <td><strong>{it.mo_id}</strong> {it.sku_name}</td>
+                          <td>{it.line_code}</td>
+                          <td className="num tnum">{fmtNum(it.plan_qty, 0)}</td>
+                          <td className="tnum">{it.start_date || '待排'} ~ {it.due_date}</td>
+                        </tr>
+                      ))}
+                      {woDiff.modified.map((it) => (
+                        <tr key={`mod-${it.mo_id}`}>
+                          <td><span className="pill pill-warn">改排</span></td>
+                          <td><strong>{it.mo_id}</strong> {it.sku_name}</td>
+                          <td>{it.line_code}</td>
+                          <td className="num tnum">{fmtNum(it.plan_qty, 0)}</td>
+                          <td className="tnum">
+                            {Object.entries(it.changes || {})
+                              .map(([k, v]) => `${k}: ${String(v.formal)}→${String(v.sandbox)}`)
+                              .join(' · ')}
+                          </td>
+                        </tr>
+                      ))}
+                      {woDiff.removed.map((it) => (
+                        <tr key={`rem-${it.mo_id}`}>
+                          <td><span className="pill pill-risk">删除</span></td>
+                          <td><strong>{it.mo_id}</strong> {it.sku_name}</td>
+                          <td>{it.line_code}</td>
+                          <td className="num tnum">{fmtNum(it.plan_qty, 0)}</td>
+                          <td className="tnum">已取消释放产能</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               ) : (
+                <div className="empty-state" style={{ padding: '12px 10px' }}>
+                  <div>尚未产生工单级 Diff：可点击上方「⚡ 突发事件出3方案」，或直接前往甘特图拖拽、改量、锁单、加班。</div>
+                </div>
+              )}
+              {opsCount > 0 && (
                 <ol className="v3-sb-oplist">
                   {sb.ops.map((op) => (
                     <li key={op.id}>
@@ -394,14 +663,14 @@ export default function GlobalSimBar() {
 
         {sandboxCommitOpen && cmp && sb && (
           <div className="modal-backdrop" onClick={() => setSandboxCommitOpen(false)}>
-            <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-card" style={{ maxWidth: 540 }} onClick={(e) => e.stopPropagation()}>
               <div className="modal-head">
-                <strong>确认覆盖正式版计划（共 {opsCount} 项沙箱改动）</strong>
+                <strong>一键转正下发车间（共 {opsCount} 项沙箱调整）</strong>
                 <button type="button" className="link-btn" onClick={() => setSandboxCommitOpen(false)}>关闭</button>
               </div>
               <div className="modal-body">
                 <p className="sub-text" style={{ marginBottom: 10 }}>
-                  覆盖前系统将自动拍摄全量回滚快照，确认后以下 {opsCount} 项改动将原子持久化写入正式数据库并全站同步：
+                  转正前系统将自动拍摄全量版本快照并签发统一变更单（CR），确认后新工单即刻生效并可导出车间派工与领料单，随时支持一键回滚：
                 </p>
                 <ol className="v3-sb-oplist" style={{ marginBottom: 10 }}>
                   {sb.ops.map((op) => (
@@ -417,21 +686,22 @@ export default function GlobalSimBar() {
                   额外成本 <b>¥{fmtNum(cmp.delta.extra_cost_yuan, 0)}</b>
                 </div>
                 <label className="sim-field">
-                  <span>覆盖说明（写入治理审计日志）</span>
+                  <span>转正与变更单说明（写入治理审计日志）</span>
                   <input
                     type="text"
-                    placeholder="如：大促加量+L2周末开班确认方案"
+                    placeholder="如：酥心糖急单方案A确认转正并下发车间"
                     value={sandboxNote}
                     onChange={(e) => setSandboxNote(e.target.value)}
                   />
                 </label>
               </div>
               <div className="modal-foot">
-                <button type="button" className="btn btn-ghost" onClick={() => setSandboxCommitOpen(false)}>继续推演</button>
+                <button type="button" className="btn btn-ghost" onClick={() => setSandboxCommitOpen(false)}>继续微调</button>
                 <button
                   type="button"
                   className="btn btn-primary"
                   disabled={sandbox.running}
+                  data-sandbox-commit-confirm="1"
                   onClick={async () => {
                     const ok = await commitSandbox(sandboxNote);
                     if (ok) {
@@ -440,7 +710,7 @@ export default function GlobalSimBar() {
                     }
                   }}
                 >
-                  {sandbox.running ? '正在落库…' : '确认覆盖正式版并持久化'}
+                  {sandbox.running ? '正在转正落库…' : '确认转正并下发车间'}
                 </button>
               </div>
             </div>

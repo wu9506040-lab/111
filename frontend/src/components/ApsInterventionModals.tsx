@@ -21,6 +21,11 @@ export interface ApsJob {
   net_rate?: number;
   is_frozen: boolean;
   locked?: boolean;
+  is_locked?: boolean;
+  pinned_start_hour?: number | null;
+  stage_label?: string;
+  order_level?: string;
+  conflict_reasons?: string[];
   start_day: number | null;
   end_day?: number | null;
   start_hour: number;
@@ -48,6 +53,8 @@ export interface ApsJob {
   replenish_warning?: string;
   override_reason?: string;
   overtime_hours_added?: number;
+  root_cause_type?: string;
+  root_cause_detail?: string;
 }
 
 export interface LineLoad {
@@ -177,12 +184,39 @@ export interface PickingRow {
   start_date: string;
   sku_id: string;
   sku_name: string;
+  stage_name?: string;
   material_id: string;
   material_name: string;
   required_qty: number;
   unit: string;
   on_hand: number;
   status: string;
+}
+
+export interface ExpediteAlternateRow {
+  mo_id?: string;
+  sku_id?: string;
+  sku_name?: string;
+  line_name?: string;
+  due_date?: string;
+  supplier?: string;
+  material_id: string;
+  material_name: string;
+  required_qty?: number;
+  on_hand?: number;
+  in_transit?: number;
+  shortage_gap?: number;
+  shortage_qty?: number;
+  unit: string;
+  current_eta?: string;
+  eta_date?: string;
+  impacted_mos?: string[];
+  has_alternate?: boolean;
+  alt_material_id?: string;
+  alt_material_name?: string;
+  alt_enabled?: boolean;
+  recommended_action?: string;
+  action_suggestion?: string;
 }
 
 export interface DispatchSheetData {
@@ -197,10 +231,22 @@ export interface DispatchSheetData {
     total_qty: number;
     total_hours: number;
     total_materials: number;
+    expedite_count?: number;
   };
   daily_plan_rows?: DailyPlanRow[];
   dispatch_rows: DispatchRow[];
   picking_rows: PickingRow[];
+  expedite_and_alternate_rows?: ExpediteAlternateRow[];
+  abnormal_items?: {
+    mo_id: string;
+    sku_id: string;
+    sku_name: string;
+    line_code: string;
+    due_date: string;
+    status: string;
+    root_cause_type: string;
+    root_cause_detail: string;
+  }[];
 }
 
 export interface ShortageChannelRow {
@@ -249,14 +295,17 @@ export function DailyShiftModal({
   lineCode,
   lineName,
   cell,
+  dayLabels = [],
   busy,
   onClose,
   onSubmit,
+  onSubmitBatch,
 }: {
   open: boolean;
   lineCode: string;
   lineName: string;
   cell: DailyCalendarCell | null;
+  dayLabels?: DayLabel[];
   busy: boolean;
   onClose: () => void;
   onSubmit: (payload: {
@@ -268,11 +317,22 @@ export function DailyShiftModal({
     is_off: boolean;
     notes: string;
   }) => void;
+  onSubmitBatch?: (payload: {
+    line_code: string;
+    plan_dates: string[];
+    shift_mode: string;
+    base_hours: number;
+    overtime_hours: number;
+    is_off: boolean;
+    notes: string;
+  }) => void;
 }) {
   const [shiftMode, setShiftMode] = useState('standard');
   const [baseHours, setBaseHours] = useState(8);
   const [otHours, setOtHours] = useState(0);
   const [notes, setNotes] = useState('');
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedDates, setSelectedDates] = useState<string[]>([]);
 
   useEffect(() => {
     if (!cell) return;
@@ -281,16 +341,23 @@ export function DailyShiftModal({
     setBaseHours(cell.base_hours);
     setOtHours(cell.overtime_hours);
     setNotes('');
+    setBatchMode(false);
+    setSelectedDates([cell.plan_date]);
   }, [cell]);
 
   if (!open || !cell) return null;
 
   const isOff = shiftMode === 'shutdown';
-  const estExtraCost = isOff ? 0 : Math.round((Math.max(0, baseHours - 8) * 0.35 + otHours) * 1240);
+  const activeDates = batchMode && selectedDates.length > 0 ? selectedDates : [cell.plan_date];
+  const estExtraCost = isOff ? 0 : Math.round((Math.max(0, baseHours - 8) * 0.35 + otHours) * 1240) * activeDates.length;
+
+  const toggleDate = (dt: string) => {
+    setSelectedDates((prev) => (prev.includes(dt) ? prev.filter((x) => x !== dt) : [...prev, dt]));
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()} data-modal="daily-shift">
+      <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()} data-modal="daily-shift">
         <div className="modal-head">
           <div>
             <strong>班次与加班调节 · {lineName} ({lineCode})</strong>
@@ -301,6 +368,59 @@ export function DailyShiftModal({
           <button type="button" className="link-btn" onClick={onClose}>关闭</button>
         </div>
         <div className="modal-body">
+          {dayLabels.length > 1 && onSubmitBatch && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+              <div className="seg-group">
+                <button type="button" className={`seg-btn ${!batchMode ? 'active' : ''}`} onClick={() => setBatchMode(false)}>
+                  单日调班
+                </button>
+                <button type="button" className={`seg-btn ${batchMode ? 'active' : ''}`} data-shift-batch-tab="1" onClick={() => setBatchMode(true)}>
+                  批量多日排班
+                </button>
+              </div>
+              {batchMode && (
+                <div style={{ display: 'flex', gap: 5 }}>
+                  <button
+                    type="button"
+                    className="btn btn-xs"
+                    onClick={() => setSelectedDates(dayLabels.filter((d) => d.is_weekend).map((d) => d.date))}
+                  >
+                    全选周末
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-xs"
+                    onClick={() => setSelectedDates(dayLabels.slice(0, 7).map((d) => d.date))}
+                  >
+                    首周7天
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {batchMode && dayLabels.length > 0 && (
+            <div style={{ marginBottom: 10 }}>
+              <div className="sub-text">勾选要批量应用班次的日期（已选 {selectedDates.length} 天，单次撤销可整批回退）：</div>
+              <div className="v3-batch-days-grid">
+                {dayLabels.map((d) => {
+                  const picked = selectedDates.includes(d.date);
+                  return (
+                    <button
+                      key={d.date}
+                      type="button"
+                      className={`v3-batch-day-chip ${picked ? 'is-picked' : ''}`}
+                      data-batch-date={d.date}
+                      onClick={() => toggleDate(d.date)}
+                    >
+                      {d.date.slice(5)} {d.is_weekend ? '休' : ''}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="v3-shift-presets">
             {SHIFT_PRESETS.map((p) => (
               <button
@@ -354,8 +474,8 @@ export function DailyShiftModal({
             />
           </label>
           <div className="v3-modal-hint tnum" style={{ marginTop: 10 }}>
-            调整后当日上限：<strong>{isOff ? '0 h（停线）' : `${fmtNum(Math.max(0, baseHours + otHours - cell.downtime_hours), 1)} h`}</strong>
-            （已扣检修 {cell.downtime_hours}h）· 预计额外班次/加班成本：<strong>¥{fmtNum(estExtraCost, 0)}</strong>
+            适用天数：<strong>{activeDates.length} 天</strong> · 单日上限：<strong>{isOff ? '0 h（停线）' : `${fmtNum(Math.max(0, baseHours + otHours), 1)} h`}</strong>
+            · 预计额外班次/加班成本：<strong>¥{fmtNum(estExtraCost, 0)}</strong>
           </div>
         </div>
         <div className="modal-foot">
@@ -363,21 +483,33 @@ export function DailyShiftModal({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={busy}
+            disabled={busy || (batchMode && selectedDates.length === 0)}
             data-daily-shift-save="1"
-            onClick={() =>
-              onSubmit({
-                line_code: lineCode,
-                plan_date: cell.plan_date,
-                shift_mode: shiftMode,
-                base_hours: isOff ? 0 : baseHours,
-                overtime_hours: isOff ? 0 : otHours,
-                is_off: isOff,
-                notes,
-              })
-            }
+            onClick={() => {
+              if (batchMode && onSubmitBatch && selectedDates.length > 0) {
+                onSubmitBatch({
+                  line_code: lineCode,
+                  plan_dates: selectedDates,
+                  shift_mode: shiftMode,
+                  base_hours: isOff ? 0 : baseHours,
+                  overtime_hours: isOff ? 0 : otHours,
+                  is_off: isOff,
+                  notes,
+                });
+              } else {
+                onSubmit({
+                  line_code: lineCode,
+                  plan_date: cell.plan_date,
+                  shift_mode: shiftMode,
+                  base_hours: isOff ? 0 : baseHours,
+                  overtime_hours: isOff ? 0 : otHours,
+                  is_off: isOff,
+                  notes,
+                });
+              }
+            }}
           >
-            {busy ? '正在重算…' : '应用班次并重算产能'}
+            {busy ? '正在重算…' : batchMode ? `批量应用 ${selectedDates.length} 天并重算` : '应用班次并重算产能'}
           </button>
         </div>
       </div>

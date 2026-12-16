@@ -169,6 +169,9 @@ export interface SandboxKpis {
   scheduled_total_qty: number;
   gap_cases: number;
   fulfillment_rate_pct: number;
+  net_profit_wan?: number;
+  kitting_rate_pct?: number;
+  setup_and_cip_hours?: number;
 }
 
 export interface SandboxComparison {
@@ -182,6 +185,9 @@ export interface SandboxComparison {
     extra_cost_yuan: number;
     fulfillment_rate_pct: number;
     late_jobs: number;
+    net_profit_delta_wan?: number;
+    kitting_rate_delta?: number;
+    setup_hours_delta?: number;
   };
 }
 
@@ -190,6 +196,52 @@ export interface SandboxOpRecord {
   op_type: string;
   label: string;
   at: string;
+}
+
+export interface SandboxWoDiffItem {
+  mo_id: string;
+  sku_id: string;
+  sku_name: string;
+  line_code: string;
+  plan_qty: number;
+  start_date?: string;
+  due_date?: string;
+  status?: string;
+  changes?: Record<string, { formal: unknown; sandbox: unknown }>;
+}
+
+export interface SandboxWoDiff {
+  added: SandboxWoDiffItem[];
+  removed: SandboxWoDiffItem[];
+  modified: SandboxWoDiffItem[];
+  summary_text?: string;
+}
+
+export interface SandboxConflictAlert {
+  level: 'error' | 'warn';
+  code: string;
+  message: string;
+  mo_id?: string;
+  line_code?: string;
+}
+
+export interface SandboxCandidate {
+  candidate_id: string;
+  title: string;
+  subtitle: string;
+  strategy_tag: string;
+  recommended?: boolean;
+  ops_count: number;
+  comparison: SandboxComparison;
+  wo_diff: SandboxWoDiff;
+  conflict_alerts: SandboxConflictAlert[];
+}
+
+export interface SandboxEventMeta {
+  event_text?: string;
+  event_type?: string;
+  summary?: string;
+  parsed_params?: Record<string, unknown>;
 }
 
 export interface SandboxPayload {
@@ -202,24 +254,42 @@ export interface SandboxPayload {
   comparison: SandboxComparison;
   aps_overview: Record<string, unknown>;
   demand_board: Record<string, unknown>;
+  event_meta?: SandboxEventMeta | null;
+  candidates?: SandboxCandidate[];
+  active_candidate_id?: string;
+  wo_diff?: SandboxWoDiff;
+  conflict_alerts?: SandboxConflictAlert[];
   last_op_summary?: {
     squeezed_orders?: Record<string, unknown>[];
     pushed_orders?: Record<string, unknown>[];
+    conflict_warnings?: string[];
   };
+}
+
+export interface SandboxCommitReceipt {
+  applied_ops_count: number;
+  rollback_snapshot_id: string;
+  change_request_id?: string;
+  note?: string;
+  committed_at: string;
 }
 
 export interface SandboxState {
   active: boolean;
   sessionId: string;
   running: boolean;
+  composerOpen: boolean;
   data: SandboxPayload | null;
+  lastCommitReceipt: SandboxCommitReceipt | null;
 }
 
 const EMPTY_SANDBOX: SandboxState = {
   active: false,
   sessionId: '',
   running: false,
+  composerOpen: false,
   data: null,
+  lastCommitReceipt: null,
 };
 
 const EMPTY_SIM: SimState = {
@@ -282,10 +352,15 @@ interface AppContextValue {
     selectedChangeIds?: string[];
   }) => Promise<void>;
   sandbox: SandboxState;
-  startSandbox: () => Promise<SandboxPayload | null>;
+  startSandbox: (openComposer?: boolean) => Promise<SandboxPayload | null>;
+  startEventSandbox: (eventText: string) => Promise<SandboxPayload | null>;
+  selectSandboxCandidate: (candidateId: string) => Promise<SandboxPayload | null>;
+  setSandboxComposerOpen: (open: boolean) => void;
   runSandboxOp: (opType: string, payload: Record<string, unknown>) => Promise<SandboxPayload | null>;
   undoSandboxOp: () => Promise<SandboxPayload | null>;
   commitSandbox: (note?: string) => Promise<boolean>;
+  rollbackLastCommit: () => Promise<boolean>;
+  dismissCommitReceipt: () => void;
   discardSandbox: () => Promise<void>;
 }
 
@@ -335,15 +410,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [loadMeta, refreshTick]);
 
   useEffect(() => {
+    let alive = true;
+    const ensureSignedSession = async () => {
+      try {
+        const me = await apiGet<LocalUser & { authenticated?: boolean }>('/auth/me');
+        if (!alive) return;
+        if (me && me.authenticated) {
+          setCurrentUser(withGovernanceRoute(me));
+          return;
+        }
+        const switched = await apiPost<LocalUser & { token: string }>('/auth/switch', { username: 'admin' });
+        if (!alive) return;
+        if (switched.token) window.localStorage.setItem('platform_auth_token', switched.token);
+        setCurrentUser(withGovernanceRoute({
+          user_id: switched.user_id,
+          username: switched.username,
+          display_name: switched.display_name,
+          role: switched.role,
+          allowed_routes: switched.allowed_routes,
+        }));
+      } catch {
+        // 保持只读降级态
+      }
+    };
+    void ensureSignedSession();
     apiGet<{ users: LocalUser[] }>('/auth/users')
       .then((res) => {
-        if (res.users?.length) {
-          const normalized = res.users.map(withGovernanceRoute);
-          setUsers(normalized);
-          setCurrentUser((prev) => normalized.find((u) => u.username === prev.username) || normalized[0]);
-        }
+        if (!alive || !res.users?.length) return;
+        const normalized = res.users.map(withGovernanceRoute);
+        setUsers(normalized);
       })
       .catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, []);
 
   const switchUser = useCallback(async (username: string) => {
@@ -420,16 +520,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [canAct, currentUser],
   );
 
-  // ---------------- 全维度高保真模拟推演沙箱 ----------------
-  const startSandbox = useCallback(async (): Promise<SandboxPayload | null> => {
-    setSandbox((prev) => ({ ...prev, active: true, running: true }));
+  // ---------------- 统一事件驱动快照沙箱（单轨真引擎） ----------------
+  const setSandboxComposerOpen = useCallback((open: boolean) => {
+    setSandbox((prev) => ({ ...prev, composerOpen: open }));
+  }, []);
+
+  const dismissCommitReceipt = useCallback(() => {
+    setSandbox((prev) => ({ ...prev, lastCommitReceipt: null }));
+  }, []);
+
+  const startSandbox = useCallback(async (openComposer = true): Promise<SandboxPayload | null> => {
+    setSimState(EMPTY_SIM);
+    setSandbox((prev) => ({ ...prev, active: true, running: true, composerOpen: openComposer }));
     try {
       const res = await apiPost<SandboxPayload>('/sandbox/start', {
         factory,
         actor: currentUser.display_name,
       });
-      setSandbox({ active: true, sessionId: res.session_id, running: false, data: res });
-      pushToast('info', '已开启模拟推演沙箱：需求调整与甘特图全部干预均在沙箱试算，不影响正式版');
+      setSandbox((prev) => ({
+        active: true,
+        sessionId: res.session_id,
+        running: false,
+        composerOpen: openComposer,
+        data: res,
+        lastCommitReceipt: prev.lastCommitReceipt,
+      }));
+      pushToast('info', '已开启统一事件推演沙箱：可输入突发事件一键演算 3 套可执行候选方案，或直接在甘特图/需求页自由微调');
       return res;
     } catch (err) {
       setSandbox(EMPTY_SANDBOX);
@@ -438,11 +554,65 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [factory, currentUser.display_name, pushToast]);
 
+  const startEventSandbox = useCallback(
+    async (eventText: string): Promise<SandboxPayload | null> => {
+      const trimmed = (eventText || '').trim();
+      if (!trimmed) return null;
+      setSimState(EMPTY_SIM);
+      setSandbox((prev) => ({ ...prev, active: true, running: true }));
+      try {
+        const res = await apiPost<SandboxPayload>('/sandbox/event', {
+          event_text: trimmed,
+          factory,
+          actor: currentUser.display_name,
+        });
+        setSandbox((prev) => ({
+          active: true,
+          sessionId: res.session_id,
+          running: false,
+          composerOpen: false,
+          data: res,
+          lastCommitReceipt: prev.lastCommitReceipt,
+        }));
+        const candCount = res.candidates?.length ?? 0;
+        pushToast('ok', `确定性 APS 沙箱已针对突发事件演算完成 ${candCount} 套可执行工单候选方案，可并排对比并自由微调`);
+        return res;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '突发事件沙箱推演失败');
+        return null;
+      }
+    },
+    [factory, currentUser.display_name, pushToast],
+  );
+
+  const selectSandboxCandidate = useCallback(
+    async (candidateId: string): Promise<SandboxPayload | null> => {
+      if (!sandbox.sessionId) return null;
+      setSandbox((prev) => ({ ...prev, running: true }));
+      try {
+        const res = await apiPost<SandboxPayload>(`/sandbox/${sandbox.sessionId}/select-candidate`, {
+          candidate_id: candidateId,
+          actor: currentUser.display_name,
+        });
+        setSandbox((prev) => ({ ...prev, active: true, sessionId: res.session_id, running: false, data: res }));
+        const activeTitle = res.candidates?.find((c) => c.candidate_id === candidateId)?.title || candidateId;
+        pushToast('ok', `已切换至「${activeTitle}」，甘特图与工单清单已同步刷新，可继续精细微调`);
+        return res;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '切换候选方案失败');
+        return null;
+      }
+    },
+    [sandbox.sessionId, currentUser.display_name, pushToast],
+  );
+
   const runSandboxOp = useCallback(
     async (opType: string, payload: Record<string, unknown>): Promise<SandboxPayload | null> => {
       let sid = sandbox.sessionId;
       if (!sid) {
-        const started = await startSandbox();
+        const started = await startSandbox(false);
         if (!started) return null;
         sid = started.session_id;
       }
@@ -453,7 +623,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           payload,
           actor: currentUser.display_name,
         });
-        setSandbox({ active: true, sessionId: res.session_id, running: false, data: res });
+        setSandbox((prev) => ({ ...prev, active: true, sessionId: res.session_id, running: false, data: res }));
+        const alerts = res.conflict_alerts ?? [];
+        if (alerts.some((a) => a.level === 'error')) {
+          pushToast('warn', `⚠ 排程引擎检测到真实冲突：${alerts[0].message}`);
+        }
         return res;
       } catch (err) {
         setSandbox((prev) => ({ ...prev, running: false }));
@@ -469,8 +643,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSandbox((prev) => ({ ...prev, running: true }));
     try {
       const res = await apiPost<SandboxPayload>(`/sandbox/${sandbox.sessionId}/undo`, {});
-      setSandbox({ active: true, sessionId: res.session_id, running: false, data: res });
-      pushToast('ok', '已撤销沙箱内上一步操作');
+      setSandbox((prev) => ({ ...prev, active: true, sessionId: res.session_id, running: false, data: res }));
+      pushToast('ok', '已撤销沙箱内上一步操作并重新求解');
       return res;
     } catch (err) {
       setSandbox((prev) => ({ ...prev, running: false }));
@@ -484,14 +658,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!sandbox.sessionId) return false;
       setSandbox((prev) => ({ ...prev, running: true }));
       try {
-        const res = await apiPost<{ applied_ops_count: number; rollback_snapshot_id: string }>(
-          `/sandbox/${sandbox.sessionId}/commit`,
-          { actor: currentUser.display_name, note: note || '' },
-        );
-        setSandbox(EMPTY_SANDBOX);
+        const res = await apiPost<{
+          applied_ops_count: number;
+          rollback_snapshot_id: string;
+          change_request_id?: string;
+        }>(`/sandbox/${sandbox.sessionId}/commit`, {
+          actor: currentUser.display_name,
+          note: note || '',
+        });
+        const receipt: SandboxCommitReceipt = {
+          applied_ops_count: res.applied_ops_count,
+          rollback_snapshot_id: res.rollback_snapshot_id,
+          change_request_id: res.change_request_id,
+          note: note || '',
+          committed_at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+        };
+        setSandbox({ ...EMPTY_SANDBOX, lastCommitReceipt: receipt });
         setSimState(EMPTY_SIM);
         refreshAll();
-        pushToast('ok', `已将 ${res.applied_ops_count} 项沙箱调整确认覆盖正式版并持久化落库（备份快照 ${res.rollback_snapshot_id}）`);
+        pushToast(
+          'ok',
+          `已转正下发车间：${res.applied_ops_count} 项调整生效${res.change_request_id ? ` · 变更单 ${res.change_request_id}` : ''}（支持一键回滚）`,
+        );
         return true;
       } catch (err) {
         setSandbox((prev) => ({ ...prev, running: false }));
@@ -502,9 +690,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [sandbox.sessionId, currentUser.display_name, refreshAll, pushToast],
   );
 
+  const rollbackLastCommit = useCallback(async (): Promise<boolean> => {
+    const snapId = sandbox.lastCommitReceipt?.rollback_snapshot_id;
+    if (!snapId) return false;
+    try {
+      await apiPost(`/ops/snapshots/${snapId}/rollback`, { actor: currentUser.display_name });
+      setSandbox((prev) => ({ ...prev, lastCommitReceipt: null }));
+      refreshAll();
+      pushToast('ok', `已一键回滚至发布前快照 ${snapId}，正式工单与排程已完整还原`);
+      return true;
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : '版本快照回滚失败');
+      return false;
+    }
+  }, [sandbox.lastCommitReceipt, currentUser.display_name, refreshAll, pushToast]);
+
   const discardSandbox = useCallback(async () => {
     const sid = sandbox.sessionId;
-    setSandbox(EMPTY_SANDBOX);
+    setSandbox((prev) => ({ ...EMPTY_SANDBOX, lastCommitReceipt: prev.lastCommitReceipt }));
     setSimState(EMPTY_SIM);
     if (sid) {
       try {
@@ -517,10 +720,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     pushToast('info', '已放弃本次模拟推演，正式版计划已还原且毫发无损');
   }, [sandbox.sessionId, refreshAll, pushToast]);
 
-  // ---------------- 全局模拟经营 ----------------
+  // ---------------- 全局模拟经营入口（已收敛至统一事件驱动沙箱，消除双轨冲突） ----------------
   const openGlobalSim = useCallback(() => {
-    setSimState((prev) => ({ ...prev, active: true, composerOpen: true }));
-  }, []);
+    if (sandbox.active) {
+      setSandbox((prev) => ({ ...prev, composerOpen: true }));
+    } else {
+      void startSandbox(true);
+    }
+  }, [sandbox.active, startSandbox]);
 
   const exitGlobalSim = useCallback(() => {
     setSimState({ ...EMPTY_SIM });
@@ -774,9 +981,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         publishGlobalSim,
         sandbox,
         startSandbox,
+        startEventSandbox,
+        selectSandboxCandidate,
+        setSandboxComposerOpen,
         runSandboxOp,
         undoSandboxOp,
         commitSandbox,
+        rollbackLastCommit,
+        dismissCommitReceipt,
         discardSandbox,
       }}
     >

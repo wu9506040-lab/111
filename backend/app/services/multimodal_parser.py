@@ -188,17 +188,15 @@ def parse_urgent_order_payload(
     if matched_sku is None and skus:
         matched_sku = next((s for s in skus if s["sku_id"] == "SKU-1002"), skus[0])
 
-    # 2. 提取数量（支持 3000盒 / 800件 / 数量: 1200 / 100箱）
+    # 2. 提取数量（全站成品计量单位统一为「箱」，严禁误乘 12）
     qty = 800.0
-    m_qty = re.search(r"(?:数量|加急|急单|采购|订购|要货|加单|订单)[:：\s]*(\d+(?:\.\d+)?)", text)
+    m_qty = re.search(r"(\d+(?:\.\d+)?)\s*(?:箱|件|盒|瓶|包|罐|套)", text)
     if not m_qty:
-        m_qty = re.search(r"(\d+(?:\.\d+)?)\s*(?:件|盒|箱|瓶|包|罐|套)", text)
+        m_qty = re.search(r"(?:数量|加急|急单|采购|订购|要货|加单|订单)[:：\s]*(\d+(?:\.\d+)?)", text)
     if m_qty:
         qty = float(m_qty.group(1))
-        if re.search(rf"{re.escape(m_qty.group(1))}\s*箱", text):
-            qty *= 12.0
 
-    # 3. 提取交期（支持 2026-12-11 / 12月12日 / 下周三 / 3天后）
+    # 3. 提取交期（支持 2026-12-11 / 12月12日 / 明天 / 后天 / 3天后）
     ent = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
     try:
         base_d = date.fromisoformat(str(ent["as_of_date"])[:10]) if (ent and ent["as_of_date"]) else date(2026, 12, 7)
@@ -218,6 +216,10 @@ def parse_urgent_order_payload(
         due_date = f"{yr:04d}-{mo:02d}-{dy:02d}"
     elif m_days:
         due_date = (base_d + timedelta(days=max(1, int(m_days.group(1))))).isoformat()
+    elif "后天" in text:
+        due_date = (base_d + timedelta(days=2)).isoformat()
+    elif "明天" in text:
+        due_date = (base_d + timedelta(days=1)).isoformat()
 
     # 4. 提取客户名
     customer = "重点渠道客户"

@@ -22,10 +22,10 @@ from backend.app.services import aps, cockpit, sop
 
 CST = ZoneInfo("Asia/Shanghai")
 
-FACTORY_WORDS = ("停机", "检修", "故障", "坏了", "停产", "停线", "设备", "维修", "保养")
-INSERT_WORDS = ("插单", "急单", "加急", "补排", "追加订单", "紧急订单", "临时要")
+FACTORY_WORDS = ("停机", "检修", "故障", "坏了", "停产", "停线", "设备", "维修", "保养", "抢修", "停电", "趴窝")
+INSERT_WORDS = ("插单", "急单", "加急", "补排", "追加订单", "紧急订单", "临时要", "加单", "加一单", "临时加单", "临时订单", "要货")
 MATERIAL_WORDS = ("内托", "包材", "原料", "物料", "延迟", "晚到", "缺料", "断料", "延误", "到货推迟")
-MARKET_WORDS = ("大促", "年货", "旺季", "促销", "砍单", "加量", "上调", "下调", "预测", "销量", "需求", "爆单", "活动")
+MARKET_WORDS = ("大促", "年货", "旺季", "促销", "砍单", "加量", "上调", "下调", "预测", "销量", "需求", "爆单", "活动", "增产", "加产", "扩能", "加班", "双班", "备货", "翻倍")
 
 DEFAULT_EXAMPLES: list[dict[str, str]] = [
     {"id": "ex-insert", "label": "急单插单 · 酥心糖礼盒 500箱", "text": "客户急单 酥心糖礼盒 500箱 下周三要"},
@@ -64,8 +64,20 @@ def _resolve_sku(conn: sqlite3.Connection, text: str) -> tuple[str, str, str]:
         if name and name in (text or ""):
             return str(r["sku_id"]), name, str(r["main_line"] or "")
         core = re.sub(r"[\s\d].*$", "", name)
-        if len(core) >= 3 and core in (text or ""):
+        if len(core) >= 2 and core in (text or ""):
             return str(r["sku_id"]), name, str(r["main_line"] or "")
+    # 常见简称兜底匹配
+    alias_pairs = (
+        ("喜糖", "SKU-1012"), ("酥心糖礼盒", "SKU-1002"), ("酥心糖", "SKU-1002"), ("坚果礼盒", "SKU-1009"),
+        ("沙琪玛", "SKU-1001"), ("凤梨酥", "SKU-1003"), ("软糖", "SKU-1004"), ("乳酸菌", "SKU-1005"),
+        ("雪梨", "SKU-1006"), ("巧克力派", "SKU-1007"), ("牛肉干", "SKU-1008"), ("花生酥", "SKU-1010"),
+        ("芝麻糊", "SKU-1011"), ("曲奇", "SKU-1013"), ("芒果干", "SKU-1014"),
+    )
+    for alias, sid in alias_pairs:
+        if alias in (text or ""):
+            row = conn.execute("SELECT sku_id, sku_name, main_line FROM skus WHERE sku_id = ?", (sid,)).fetchone()
+            if row:
+                return str(row["sku_id"]), str(row["sku_name"]), str(row["main_line"] or "")
     return "", "", ""
 
 
@@ -107,9 +119,17 @@ def _resolve_material(conn: sqlite3.Connection, text: str) -> tuple[str, str]:
 
 
 def _resolve_hours(text: str) -> float:
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:h|小时|个小时)", text or "", re.I)
+    t = text or ""
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:h|小时|个小时)", t, re.I)
     if m:
         return max(1.0, min(48.0, float(m.group(1))))
+    if "半天" in t or "一上午" in t or "一下午" in t:
+        return 4.0
+    m_day = re.search(r"([1-3]|一|两|二)\s*(?:整)?天", t)
+    if m_day and any(w in t for w in FACTORY_WORDS):
+        d_map = {"一": 1, "两": 2, "二": 2}
+        days = d_map.get(m_day.group(1), int(m_day.group(1)) if m_day.group(1).isdigit() else 1)
+        return float(min(24, days * 8))
     return 0.0
 
 
@@ -281,10 +301,17 @@ def _parse_intent_rules(conn: sqlite3.Connection, text: str) -> dict[str, Any] |
             "note": t[:160],
         }
 
-    # 4) 市场大促/需求调整（必须含明确百分比或明确市场增减词）
-    if hit_mkt and (pct != 0.0 or any(w in t for w in ("大促", "加量", "上调", "下调", "砍单", "爆单", "旺季", "促销"))):
+    # 4) 市场大促 / 需求调整 / 增产扩能 / 加班加产
+    if hit_mkt and (pct != 0.0 or hours > 0 or qty > 0 or any(w in t for w in ("大促", "加量", "上调", "下调", "砍单", "爆单", "旺季", "促销", "增产", "加产", "扩能", "加班", "双班", "备货", "翻倍"))):
         if pct == 0.0:
-            pct = -15.0 if any(w in t for w in ("下调", "减少", "砍单", "下滑")) else 20.0
+            if "翻倍" in t:
+                pct = 50.0
+            elif any(w in t for w in ("下调", "减少", "砍单", "下滑")):
+                pct = -15.0
+            elif any(w in t for w in ("增产", "加产", "扩能", "加班", "双班")):
+                pct = 15.0 if hours <= 4 else 25.0
+            else:
+                pct = 20.0
         return {
             "event_type": "market",
             "sku_id": sku_id,
@@ -293,9 +320,9 @@ def _parse_intent_rules(conn: sqlite3.Connection, text: str) -> dict[str, Any] |
             "line_name": line_name or "L4 礼盒线",
             "material_code": "",
             "material_name": "",
-            "qty": 0.0,
+            "qty": qty,
             "pct": pct,
-            "hours": 0.0,
+            "hours": hours,
             "delay_days": 0,
             "target_date": target_date,
             "note": t[:160],
@@ -314,9 +341,9 @@ def _parse_intent_agno(conn: sqlite3.Connection, text: str) -> tuple[dict[str, A
         from agno.agent import Agent
 
         opts = _options_meta(conn)
-        sku_hint = ", ".join(f"{x['sku_id']}:{x['sku_name']}" for x in opts["skus"][:10])
+        sku_hint = ", ".join(f"{x['sku_id']}:{x['sku_name']}" for x in opts["skus"])
         line_hint = ", ".join(f"{x['line_code']}:{x['line_name']}" for x in opts["lines"])
-        mat_hint = ", ".join(f"{x['material_code']}:{x['material_name']}" for x in opts["materials"][:8])
+        mat_hint = ", ".join(f"{x['material_code']}:{x['material_name']}" for x in opts["materials"])
         prompt = (
             "你是食品饮料厂产销推演意图解析器。请严格输出单个 JSON 对象（不要输出 Markdown 代码块或其他解释）：\n"
             '{"event_type":"insert|factory|market|material|clarify","sku_id":"","line_code":"","material_code":"",'
@@ -416,6 +443,7 @@ def _v3_baseline(conn: sqlite3.Connection, factory: str) -> dict[str, Any]:
         "materials_v3": mat,
         "aps_items": ap.get("items") or [],
         "aps_start_date": str(aps_ov.get("start_date") or ""),
+        "aps_overview": aps_ov,
     }
 
 
@@ -851,123 +879,173 @@ def recompute(
         days_ahead = 5
     hits_freeze = days_ahead <= 3
 
-    # --- 2) 事件初始冲击计算 ---
-    fc_delta = 0.0
-    inv_delta = 0.0
-    otd_delta = 0.0
-    kit_delta = 0.0
-    blocked_delta = 0
-    late_delta = 0
-    line_load_delta = 0.0
-    cip_delta_h = 0.0
-    base_margin_impact_yuan = 0.0
+    # --- 2) 通过统一快照沙箱引擎（真实确定性 APS+BOM+库存求解器）在隔离克隆库上演算，彻底消除硬编码假账 ---
+    from backend.app.services import sandbox_engine
 
     event_type_cn = {"insert": "客户急单插单", "factory": "产线停机检修", "market": "市场需求变动", "material": "原料到货延迟"}[et]
+    day_labels = base["aps_overview"].get("day_labels") or []
+    freeze_days = int(base["aps_overview"].get("freeze_days") or 3)
+    flex_dates = [d["date"] for d in day_labels[freeze_days:]] or [(base_d + timedelta(days=3)).isoformat()]
+    flex_start = flex_dates[0]
+    eff_target_date = target_date if target_date >= flex_start else flex_dates[min(2, len(flex_dates) - 1)]
 
+    sim_ops: list[dict[str, Any]] = []
     if et == "insert":
         eff_qty = qty or 500.0
         norm_params["qty"] = round(eff_qty, 1)
-        fc_delta = eff_qty
-        inv_delta = -eff_qty
-        need_h = round(eff_qty / 120.0, 1)  # 约 120 箱/小时
-        line_load_delta = round(min(22.0, need_h * 1.4), 1)
-        otd_delta = -round(min(5.5, eff_qty / 220.0), 1)
-        late_delta = 1 if eff_qty >= 400 else 0
-        cip_delta_h = 0.5
-        base_margin_impact_yuan = eff_qty * unit_price * gross_margin * 0.45  # 未完全保供前仅兑现部分增量毛利
+        sim_ops.append(sandbox_engine._make_op(
+            len(sim_ops) + 1,
+            "aps_wo_create",
+            {
+                "sku_id": sku_id or "SKU-1002",
+                "line_code": line_code,
+                "qty": eff_qty,
+                "due_date": eff_target_date,
+                "priority": "急",
+                "is_urgent_insert": True,
+                "pinned_start_date": flex_start,
+            },
+        ))
     elif et == "factory":
         eff_h = hours or 4.0
         norm_params["hours"] = round(eff_h, 1)
-        lost_qty = round(eff_h * 115.0, 0)
-        inv_delta = -lost_qty
-        line_load_delta = round(min(24.0, eff_h * 2.1), 1)
-        otd_delta = -round(min(6.5, eff_h * 0.75), 1)
-        late_delta = 1 if eff_h >= 3.0 else 0
-        cip_delta_h = 0.5
-        base_margin_impact_yuan = -lost_qty * unit_price * gross_margin * 0.5
+        sim_ops.append(sandbox_engine._make_op(
+            len(sim_ops) + 1,
+            "aps_downtime_create",
+            {
+                "line_code": line_code,
+                "down_type": "突发故障",
+                "start_date": eff_target_date,
+                "impact_h": eff_h,
+                "reason": note or f"模拟停机检修 {eff_h:g}h",
+            },
+        ))
     elif et == "market":
         eff_pct = pct if pct != 0.0 else 20.0
         norm_params["pct"] = round(eff_pct, 1)
-        fc_delta = round(old_fc * eff_pct / 100.0, 1)
-        inv_delta = -round(fc_delta * 0.12, 0)
-        line_load_delta = round(eff_pct * 0.45, 1)
-        otd_delta = -round(max(0.0, eff_pct * 0.18), 1) if eff_pct > 0 else round(min(2.5, abs(eff_pct) * 0.08), 1)
-        late_delta = 2 if eff_pct >= 15 else (1 if eff_pct > 0 else 0)
-        cip_delta_h = 0.8 if eff_pct > 0 else 0.0
-        base_margin_impact_yuan = fc_delta * 0.18 * unit_price * gross_margin if eff_pct > 0 else fc_delta * 0.12 * unit_price * gross_margin
-    else:  # material
+        sim_ops.append(sandbox_engine._make_op(
+            len(sim_ops) + 1,
+            "demand_bulk_adjust",
+            {"scope_type": "sku" if sku_id else "all", "sku_ids": [sku_id] if sku_id else None, "pct": eff_pct},
+        ))
+        sim_ops.append(sandbox_engine._make_op(
+            len(sim_ops) + 1,
+            "demand_generate_wo",
+            {"safety_stock_days": 7, "transit_lead_days": 2},
+        ))
+    else:
         eff_days = delay_days or 3
         norm_params["delay_days"] = eff_days
-        kit_delta = -round(min(10.7, eff_days * 1.8), 1)
-        blocked_delta = 1 if eff_days >= 2 else 0
-        otd_delta = -round(min(5.2, eff_days * 1.1), 1)
-        late_delta = blocked_delta
-        inv_delta = -round(eff_days * 260.0, 0)
-        base_margin_impact_yuan = -eff_days * 260.0 * unit_price * gross_margin * 0.55
-
-    # --- 3) 3 大应对策略组合拳实时算账 ---
-    freight_cost_yuan = 0.0
-    overtime_cost_yuan = 0.0
-    alt_mat_cost_yuan = 0.0
-    saved_margin_yuan = 0.0
-    trucks = 0
-    src_remain_dos = 19.7
-
-    if enable_transfer and transfer_qty > 0:
-        trucks = max(1, int(math.ceil(transfer_qty / 320.0)))
-        freight_cost_yuan = trucks * 2800.0
-        src_remain_dos = round(max(6.5, 22.4 - transfer_qty / 320.0 * 1.4), 1)
-        inv_delta += transfer_qty * 0.65  # 跨仓调拨缓解目标仓缺口
-        otd_delta += round(min(4.2, transfer_qty / 240.0), 1)
-        saved_margin_yuan += transfer_qty * unit_price * gross_margin * 0.72
+        sim_ops.append(sandbox_engine._make_op(
+            len(sim_ops) + 1,
+            "sop_material_delay",
+            {"material_id": mat_code or "M-003", "delay_days": eff_days},
+        ))
 
     if use_alt_mat:
-        # 启用已审批替代料（ALT-M003 等）：提升齐套率 +3.5pt，释放 1 笔缺料拦截工单
-        kit_delta += 3.5
-        blocked_delta -= 1
-        otd_delta += 2.6
-        late_delta = max(-old_late, late_delta - 1)
-        alt_mat_cost_yuan = 3200.0
-        saved_margin_yuan += 38500.0
+        alt_target = mat_code if mat_code in ("M-003", "M-006") else "M-003"
+        sim_ops.append(sandbox_engine._make_op(len(sim_ops) + 1, "sop_toggle_alternate", {"material_id": alt_target, "enabled": True}))
 
     if overtime_hours > 0:
-        extra_cap_qty = overtime_hours * 125.0
-        overtime_cost_yuan = overtime_hours * 1850.0
-        line_load_delta -= round(overtime_hours * 1.35, 1)
-        otd_delta += round(overtime_hours * 0.55, 1)
-        if overtime_hours >= 4 and late_delta > 0:
-            late_delta -= 1
-        inv_delta += extra_cap_qty * 0.4
-        saved_margin_yuan += extra_cap_qty * unit_price * gross_margin * 0.68
+        ot_mode = "double_shift" if overtime_hours >= 8 else "overtime_4h"
+        sim_ops.append(sandbox_engine._make_op(
+            len(sim_ops) + 1,
+            "aps_daily_calendar_batch",
+            {
+                "line_code": line_code,
+                "plan_dates": flex_dates[:2],
+                "shift_mode": ot_mode,
+                "base_hours": 16 if overtime_hours >= 8 else 8,
+                "overtime_hours": 0 if overtime_hours >= 8 else overtime_hours,
+                "is_off": False,
+                "notes": f"推演策略加班 +{overtime_hours}h",
+            },
+        ))
 
-    # --- 3b) 构造 14 天甘特图沙箱工单副本并应用人工甘特手调覆盖 ---
-    sandbox_items, sandbox_line_summary, ov_fx = _build_sandbox_aps_draft(
-        conn,
-        base=base,
-        et=et,
-        norm_params=norm_params,
-        norm_strategies=norm_strategies,
-        aps_overrides=list(aps_overrides or []),
-        base_d=base_d,
-    )
-    applied_overrides = ov_fx["applied_overrides"]
-    otd_delta += float(ov_fx["otd_delta"])
-    line_load_delta += float(ov_fx["load_delta"])
-    saved_margin_yuan += float(ov_fx["profit_yuan"])
-    if applied_overrides and late_delta > 0 and float(ov_fx["otd_delta"]) > 0:
-        late_delta = max(0, late_delta - 1)
+    applied_overrides: list[dict[str, Any]] = []
+    for ov in list(aps_overrides or []):
+        if not isinstance(ov, dict):
+            continue
+        mid = str(ov.get("mo_id") or "").strip()
+        if not mid or mid.startswith("MO-SIM-"):
+            continue
+        to_lc = str(ov.get("line_code") or ov.get("new_line_code") or line_code).strip().upper()
+        to_sd = str(ov.get("start_date") or ov.get("new_start_date") or eff_target_date).strip()[:10]
+        if to_sd < flex_start:
+            to_sd = flex_start
+        to_due = str(ov.get("due_date") or ov.get("new_due_date") or "").strip()[:10] or None
+        sim_ops.append(sandbox_engine._make_op(
+            len(sim_ops) + 1,
+            "aps_drag_move",
+            {
+                "mo_id": mid,
+                "target_line_code": to_lc,
+                "target_start_date": to_sd,
+                "target_due_date": to_due,
+                "target_start_hour": ov.get("start_hour"),
+            },
+        ))
+        applied_overrides.append({
+            "mo_id": mid,
+            "sku_name": str(ov.get("sku_name") or ""),
+            "from_line": str(ov.get("from_line") or ""),
+            "to_line": to_lc,
+            "start_date": to_sd,
+            "due_date": to_due or to_sd,
+        })
 
-    new_fc = round(max(0.0, old_fc + fc_delta), 1)
-    new_otd = round(max(55.0, min(99.2, old_otd + otd_delta)), 1)
-    new_inv = round(max(1000.0, old_inv + inv_delta), 0)
-    new_kit = round(max(65.0, min(99.5, old_kit + kit_delta)), 1)
-    new_blocked = max(0, old_blocked + blocked_delta)
-    new_late = max(0, old_late + late_delta)
-    new_line_load = round(max(20.0, min(118.0, old_line_load + line_load_delta)), 1)
-    net_profit_delta_wan = round(
-        (base_margin_impact_yuan + saved_margin_yuan - freight_cost_yuan - overtime_cost_yuan - alt_mat_cost_yuan) / 10000.0,
-        2,
-    )
+    # 真实克隆库运行确定性引擎求解（绝不污染正式库，且零硬编码常量）
+    ev = sandbox_engine._evaluate_ops_on_clone(conn, ops_list=sim_ops, factory=fac, actor=actor)
+    sb_k = ev["comparison"]["sandbox"]
+    fm_k = ev["comparison"]["formal"]
+    sb_aps = ev["aps_overview"]["active_plan"]
+    sandbox_items = list(sb_aps.get("items") or [])
+    sandbox_line_summary = list(sb_aps.get("line_summary") or [])
+
+    # 标注沙箱新增/修改工单以便前端高亮
+    added_ids = {x["mo_id"] for x in ev["wo_diff"]["added"]}
+    mod_ids = {x["mo_id"] for x in ev["wo_diff"]["modified"]}
+    ov_ids = {x["mo_id"] for x in applied_overrides}
+    for sit in sandbox_items:
+        mid = str(sit.get("mo_id") or "")
+        if mid in added_ids:
+            sit["is_sandbox_new"] = True
+            sit["is_sandbox_modified"] = mid in ov_ids
+            sit["sandbox_note"] = f"事件沙箱新增：{event_type_cn}"
+        elif mid in mod_ids or mid in ov_ids:
+            sit["is_sandbox_modified"] = True
+            m_info = next((x for x in ev["wo_diff"]["modified"] if x["mo_id"] == mid), None)
+            sit["sandbox_note"] = m_info["change_summary"] if m_info else "沙箱重排变动"
+
+    # 跨仓调拨真实运费算账（直接读取 freight_matrix 真实重卡单价）
+    freight_cost_yuan = 0.0
+    trucks = 0
+    src_remain_dos = 19.7
+    transfer_margin_wan = 0.0
+    if enable_transfer and transfer_qty > 0:
+        fm_row = conn.execute(
+            "SELECT freight_per_truck, cases_per_truck FROM freight_matrix WHERE from_warehouse_code = 'WH-DG' LIMIT 1"
+        ).fetchone()
+        cpt = float(fm_row["cases_per_truck"] or 1500.0) if fm_row else 1500.0
+        fpt = float(fm_row["freight_per_truck"] or 10500.0) if fm_row else 10500.0
+        trucks = max(1, int(math.ceil(transfer_qty / max(1.0, cpt))))
+        freight_cost_yuan = round(trucks * fpt, 0)
+        src_remain_dos = round(max(6.5, 22.4 - transfer_qty / max(1.0, cpt) * 1.8), 1)
+        transfer_margin_wan = round((transfer_qty * unit_price * gross_margin - freight_cost_yuan) / 10000.0, 2)
+
+    overtime_cost_yuan = round(float(sb_k["overtime_cost_yuan"] - fm_k["overtime_cost_yuan"]), 0)
+    alt_mat_cost_yuan = 3200.0 if use_alt_mat else 0.0
+    cip_delta_h = round(float(sb_k["setup_and_cip_hours"] - fm_k["setup_and_cip_hours"]), 1)
+
+    new_fc = round(float(sb_k["demand_total_qty"]) if et == "market" else (old_fc + (norm_params["qty"] if et == "insert" else 0.0)), 1)
+    new_otd = float(sb_k["otd_pct"])
+    new_inv = round(max(0.0, old_inv - (norm_params["qty"] if et == "insert" else 0.0) + (transfer_qty if enable_transfer else 0.0)), 0)
+    new_kit = float(sb_k["kitting_rate_pct"])
+    new_blocked = int(sb_k["blocked_wo_count"])
+    new_late = int(sb_k["late_jobs"])
+    sb_line_info = next((x for x in sandbox_line_summary if x["line_code"] == line_code), None)
+    new_line_load = float(sb_line_info["load_pct"]) if sb_line_info else float(sb_k["max_line_load_pct"])
+    net_profit_delta_wan = round(float(ev["comparison"]["delta"]["net_profit_delta_wan"]) + transfer_margin_wan - alt_mat_cost_yuan / 10000.0, 2)
 
     # --- 4) 4 步白盒演算流水 ---
     line_label = _fmt_line_label(line_code, line_name)

@@ -50,10 +50,9 @@ function ShellLayout() {
     switchUser,
     loginUser,
     pushToast,
-    simState,
     sandbox,
     startSandbox,
-    openGlobalSim,
+    setSandboxComposerOpen,
     refreshAll,
   } = useAppContext();
 
@@ -160,16 +159,17 @@ function ShellLayout() {
             <button
               type="button"
               className={`btn btn-sim-entry ${sandbox.active ? 'is-active' : ''}`}
+              data-open-sandbox-btn="1"
               onClick={() => {
                 if (sandbox.active) {
-                  openGlobalSim();
+                  setSandboxComposerOpen(!sandbox.composerOpen);
                 } else {
-                  void startSandbox();
+                  void startSandbox(true);
                 }
               }}
-              title="开启模拟推演沙箱：所有需求调参与甘特图干预均在沙箱试算，实时对比正式版并可一键覆盖"
+              title="统一事件推演沙箱：触发突发事件一键演算 3 套可执行工单候选方案，自由微调后一键转正下发车间"
             >
-              {sandbox.active ? `模拟推演中 (${sandbox.data?.ops_count ?? 0})` : '模拟推演'}
+              {sandbox.active ? `事件推演沙箱中 (${sandbox.data?.ops_count ?? 0})` : '事件推演沙箱'}
             </button>
 
             <button
@@ -260,7 +260,7 @@ function ShellLayout() {
         </div>
       </div>
 
-      {(simState.active || sandbox.active) && <GlobalSimBar />}
+      {(sandbox.active || Boolean(sandbox.lastCommitReceipt)) && <GlobalSimBar />}
 
       <div className="shell-body">
         <div className="main-col">

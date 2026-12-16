@@ -169,7 +169,11 @@ def ensure_commercial_seed(conn: sqlite3.Connection) -> None:
         """
     )
 
-    warehouses = (("WH-DG", "华南东莞成品仓", 0.62), ("WH-JX", "华东嘉兴中转仓", 0.38))
+    warehouses = (
+        ("WH-DG", "华南东莞总仓", 0.52),
+        ("WH-JX", "华东嘉兴中转仓", 0.30),
+        ("WH-TJ", "华北天津分仓", 0.18),
+    )
     for row in sku_rows:
         sid = str(row["sku_id"])
         for code, name, share in warehouses:
@@ -177,7 +181,7 @@ def ensure_commercial_seed(conn: sqlite3.Connection) -> None:
                 """
                 INSERT INTO sku_warehouse_split (sku_id, warehouse_code, warehouse_name, share)
                 VALUES (?,?,?,?)
-                ON CONFLICT(sku_id, warehouse_code) DO NOTHING
+                ON CONFLICT(sku_id, warehouse_code) DO UPDATE SET warehouse_name=excluded.warehouse_name, share=excluded.share
                 """,
                 (sid, code, name, share),
             )
@@ -582,6 +586,7 @@ def get_consensus_board(
     aps_sched_by_wk: dict[str, float] = defaultdict(float)
     aps_sched_by_sku_wk: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     aps_sched_by_cat_wk: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    atp_feedback_by_sku: dict[str, dict[str, Any]] = {}
     try:
         from backend.app.services import aps as aps_svc
 
@@ -593,7 +598,36 @@ def get_consensus_board(
         }
         aps_covered_wks: set[str] = set()
         for it in aps_items:
-            if str(it.get("status") or "") not in ("已排产",):
+            sid = str(it.get("sku_id") or "")
+            ed = str(it.get("end_date") or it.get("start_date") or "")[:10]
+            due_d = str(it.get("due_date") or "")[:10]
+            st_it = str(it.get("status") or "")
+            if sid:
+                prev_atp = atp_feedback_by_sku.get(sid)
+                if prev_atp is None:
+                    atp_feedback_by_sku[sid] = {
+                        "sku_id": sid,
+                        "sku_name": str(it.get("sku_name") or sid),
+                        "latest_atp_date": ed if st_it == "已排产" else "",
+                        "earliest_due_date": due_d,
+                        "scheduled_mo_count": 1 if st_it == "已排产" else 0,
+                        "blocked_mo_count": 1 if st_it == "缺料待排" else 0,
+                        "late_mo_count": 1 if (st_it == "已排产" and it.get("on_time") is False) else 0,
+                        "atp_status": "准时可交" if (st_it == "已排产" and it.get("on_time", True)) else ("缺料待排" if st_it == "缺料待排" else "交期预警"),
+                    }
+                else:
+                    if st_it == "已排产":
+                        prev_atp["scheduled_mo_count"] += 1
+                        if ed and (not prev_atp["latest_atp_date"] or ed > prev_atp["latest_atp_date"]):
+                            prev_atp["latest_atp_date"] = ed
+                    if st_it == "缺料待排":
+                        prev_atp["blocked_mo_count"] += 1
+                        prev_atp["atp_status"] = "缺料待排"
+                    if st_it == "已排产" and it.get("on_time") is False:
+                        prev_atp["late_mo_count"] += 1
+                        if prev_atp["atp_status"] == "准时可交":
+                            prev_atp["atp_status"] = "交期预警"
+            if st_it not in ("已排产",):
                 continue
             sd = str(it.get("start_date") or it.get("due_date") or "")[:10]
             try:
@@ -602,7 +636,6 @@ def get_consensus_board(
             except ValueError:
                 continue
             q = float(it.get("plan_qty") or 0.0)
-            sid = str(it.get("sku_id") or "")
             cat = sku_cat_map.get(sid, "其他")
             aps_covered_wks.add(ws_it)
             aps_sched_by_wk[ws_it] += q
@@ -735,6 +768,59 @@ def get_consensus_board(
     tot_gap = round(tot_aps - tot_cons, 1)
     tot_fulfill = round(min(100.0, (tot_aps / tot_cons) * 100.0), 1) if tot_cons > 0 else 100.0
 
+    # 与经营总览 100% 同源的 8 周产能缺口（按品类逐周累加 max(0, 需求 - 有效产能)，严禁空产线富余抵消瓶颈）
+    raw_cal_rows = conn.execute(
+        """
+        SELECT line_code, week_start, SUM(effective_cap) AS eff_cap
+        FROM line_weekly_calendar
+        WHERE (? = 'all' OR factory_code = ?)
+        GROUP BY line_code, week_start
+        """,
+        (factory or "all", factory or "all"),
+    ).fetchall()
+    all_cat_rows = conn.execute(
+        "SELECT sku_id, category, main_line FROM skus WHERE (? = 'all' OR factory_code = ?)",
+        (factory or "all", factory or "all"),
+    ).fetchall()
+    sku_to_cat = {str(r["sku_id"]): str(r["category"] or "其他") for r in all_cat_rows}
+    all_cats_set = sorted({str(r["category"] or "其他") for r in all_cat_rows})
+    line_tot_d: dict[str, float] = defaultdict(float)
+    line_cat_d: dict[tuple[str, str], float] = defaultdict(float)
+    for r in weekly_base:
+        lc = str(r.get("main_line") or "")
+        cname = sku_to_cat.get(str(r["sku_id"]), str(r.get("category") or "其他"))
+        q = float(r.get("current_qty") or 0.0)
+        line_tot_d[lc] += q
+        line_cat_d[(lc, cname)] += q
+    fc_cat_wk: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for r in weekly:
+        ws_r = str(r["week_start"])
+        if ws_r not in weeks:
+            continue
+        cname = sku_to_cat.get(str(r["sku_id"]), str(r.get("category") or "其他"))
+        fc_cat_wk[cname][ws_r] += float(r.get("current_qty") or 0.0)
+    capacity_gap_total = 0.0
+    for cname in all_cats_set:
+        c_sh: dict[str, float] = {}
+        for lc, td_val in line_tot_d.items():
+            if td_val > 0 and line_cat_d.get((lc, cname), 0.0) > 0:
+                c_sh[lc] = line_cat_d[(lc, cname)] / td_val
+        if not c_sh:
+            for r in all_cat_rows:
+                if str(r["category"] or "其他") == cname and r["main_line"]:
+                    c_sh[str(r["main_line"])] = 1.0
+        cat_cap_acc: dict[str, float] = defaultdict(float)
+        for r in raw_cal_rows:
+            sh = c_sh.get(str(r["line_code"]), 0.0)
+            if sh > 0:
+                cat_cap_acc[str(r["week_start"])] += float(r["eff_cap"] or 0.0) * sh
+        cat_cap_wk = {ws_k: round(v, 1) for ws_k, v in cat_cap_acc.items()}
+        cat_avg_c = round(sum(cat_cap_wk.values()) / len(cat_cap_wk), 1) if cat_cap_wk else 0.0
+        for ws_w in weeks:
+            fc_w = round(fc_cat_wk[cname].get(ws_w, 0.0), 1)
+            capacity_gap_total += max(0.0, fc_w - cat_cap_wk.get(ws_w, cat_avg_c))
+    capacity_gap_total = round(capacity_gap_total, 1)
+
     # 历史异常峰值与缺货还原汇总（供需求预测逻辑白盒化面板展示）
     anom_rows = conn.execute(
         """
@@ -781,11 +867,13 @@ def get_consensus_board(
             "total_consensus_qty": tot_cons,
             "total_aps_scheduled_qty": tot_aps,
             "total_supply_gap": tot_gap,
+            "capacity_gap_units": capacity_gap_total,
             "fulfillment_rate_pct": tot_fulfill,
         },
         "anomaly_filters": anomaly_filters,
         "aps_feedback_by_sku": {k: {wk: round(v, 1) for wk, v in m.items()} for k, m in aps_sched_by_sku_wk.items()},
         "aps_feedback_by_cat": {k: {wk: round(v, 1) for wk, v in m.items()} for k, m in aps_sched_by_cat_wk.items()},
+        "atp_feedback_by_sku": atp_feedback_by_sku,
         "locked": bool(
             int(
                 (conn.execute("SELECT value_num FROM gov_policies WHERE policy_key = 'demand_lock_weekly'").fetchone() or {"value_num": 1})[
@@ -1377,16 +1465,40 @@ def compute_net_requirements(
     transit_lead_days: int | None = None,
     sku_safety_overrides: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """净需求与交期倒推核算：
-    净生产需求 = max(0, 共识预测/实单量 - 当前可用库存 + 安全库存水位)
-    最晚完工日 = 客户要求交货日 - 物流运输提前期(天)
+    """企业级效期感知逐期净需求与批量成型核算（100% 读取 3 仓 SSOT 与统一共享计划策略中心）：
+    1. 三段时界与实单冲销：按需求时界/计划时界策略推导毛需求（GR_t）；
+    2. 效期感知可用库存：读取全网 3 仓库存，剔除剩余保质期低于商超允收期红线（默认 1/3）的临期批次；
+    3. 扣减在制工单（WIP）与在途调拨，并标记可先跨仓调拨（DRP）缓解的分仓缺口；
+    4. 经 MOQ / 整锅整罐倍数 / 工艺损耗率放大成型，并按投放窗口拆分为「正式生产工单 (MO)」与「弹性计划订单」。
     """
+    import math
+    from backend.app.services import planning_policy, sop
+
+    sop.ensure_inventory_health_seeded(conn)
+    shared = planning_policy.get_shared_policy(conn)["policy"]
+
     ver = forecasting._resolve_version(conn, version)
     fac = factory or "all"
-    ss_days = float(safety_stock_days) if safety_stock_days is not None else _get_kv_num(conn, "demand:safety_stock_days", 7.0)
+    ss_days = (
+        float(safety_stock_days)
+        if safety_stock_days is not None
+        else float(shared.get("default_safety_stock_days", _get_kv_num(conn, "demand:safety_stock_days", 7.0)))
+    )
     ss_days = max(0.0, min(60.0, ss_days))
-    transit_days = int(transit_lead_days) if transit_lead_days is not None else int(_get_kv_num(conn, "demand:transit_lead_days", 2.0))
+    transit_days = (
+        int(transit_lead_days)
+        if transit_lead_days is not None
+        else int(shared.get("default_transit_lead_days", _get_kv_num(conn, "demand:transit_lead_days", 2.0)))
+    )
     transit_days = max(0, min(14, transit_days))
+    acc_ratio = float(shared.get("shelf_life_acceptance_ratio", 0.333))
+    lot_rule = str(shared.get("lot_sizing_rule") or "FOQ")
+    lot_mult = max(1, int(shared.get("lot_multiple_cases") or 50))
+    moq_cases = max(1, int(shared.get("moq_cases") or 200))
+    scrap_pct = max(0.0, float(shared.get("process_scrap_pct") or 0.0))
+    release_fence_days = max(1, int(shared.get("wo_release_fence_days") or 7))
+    consumption_mode = str(shared.get("consumption_mode") or "max_consume")
+    prefer_drp = bool(shared.get("prefer_drp_transfer", True))
     overrides = sku_safety_overrides or {}
 
     anchor_dt = _anchor_monday(conn)
@@ -1417,13 +1529,52 @@ def compute_net_requirements(
         if ws in target_weeks:
             ord_by_sku_wk[(str(r["sku_id"]), ws)] += float(r["qty"] or 0.0)
 
-    fg_map = {
-        str(r["sku_id"]): dict(r)
-        for r in conn.execute("SELECT sku_id, on_hand, in_transit, safety_stock, avg_wk_demand FROM finished_goods_inventory").fetchall()
-    }
+    # 3 仓 SSOT 效期感知库存（与经营总览、库存健康、治理中心 100% 同源）
+    wh_by_sku: dict[str, dict[str, float]] = defaultdict(
+        lambda: {"total_on_hand": 0.0, "usable_on_hand": 0.0, "near_expiry_excluded": 0.0, "in_transit": 0.0, "safety_stock": 0.0, "avg_wk_demand": 0.0, "drp_transferable": 0.0}
+    )
+    for r in conn.execute(
+        """
+        SELECT sku_id, warehouse_code, on_hand, in_transit, safety_stock, avg_wk_demand,
+               min_shelf_life_days, total_shelf_life_days
+        FROM warehouse_sku_stock
+        """
+    ).fetchall():
+        sid = str(r["sku_id"])
+        oh = float(r["on_hand"] or 0.0)
+        it = float(r["in_transit"] or 0.0)
+        ss = float(r["safety_stock"] or 0.0)
+        aw = float(r["avg_wk_demand"] or 0.0)
+        rem = int(r["min_shelf_life_days"] or 90)
+        tot = max(30, int(r["total_shelf_life_days"] or 180))
+        rec = wh_by_sku[sid]
+        rec["total_on_hand"] += oh
+        rec["in_transit"] += it
+        rec["safety_stock"] += ss
+        rec["avg_wk_demand"] += aw
+        if (rem / tot) < acc_ratio:
+            rec["near_expiry_excluded"] += oh
+        else:
+            rec["usable_on_hand"] += oh
+            rec["drp_transferable"] += max(0.0, oh - ss * 1.05)
+
+    # 在制/已排产工单量（WIP）按 SKU 汇总
+    wip_by_sku: dict[str, float] = defaultdict(float)
+    for r in conn.execute(
+        """
+        SELECT sku_id, SUM(plan_qty) AS qty
+        FROM work_orders
+        WHERE due_date BETWEEN ? AND ?
+          AND (? = 'all' OR factory_code = ?)
+        GROUP BY sku_id
+        """,
+        (target_weeks[0], (anchor_dt + timedelta(days=13)).isoformat(), fac, fac),
+    ).fetchall():
+        wip_by_sku[str(r["sku_id"])] = float(r["qty"] or 0.0)
+
     sku_rows = conn.execute(
         """
-        SELECT sku_id, sku_name, category, main_line, factory_code, COALESCE(unit, '箱') AS unit
+        SELECT sku_id, sku_name, category, main_line, factory_code, '箱' AS unit
         FROM skus
         WHERE status != '停产' AND (? = 'all' OR factory_code = ?)
         ORDER BY sku_id
@@ -1433,25 +1584,66 @@ def compute_net_requirements(
 
     items: list[dict[str, Any]] = []
     total_net_qty = 0.0
+    total_planned_order_qty = 0.0
+    total_near_expiry_excluded = 0.0
+    formal_mo_count = 0
+    planned_order_count = 0
+
     for s in sku_rows:
         sid = str(s["sku_id"])
-        fg = fg_map.get(sid) or {}
-        avail_inv = float(fg.get("on_hand") or 0.0)
-        avg_wk = max(50.0, float(fg.get("avg_wk_demand") or 0.0))
+        inv = wh_by_sku.get(sid) or {"total_on_hand": 0.0, "usable_on_hand": 0.0, "near_expiry_excluded": 0.0, "in_transit": 0.0, "safety_stock": 0.0, "avg_wk_demand": 0.0, "drp_transferable": 0.0}
+        total_oh = round(inv["total_on_hand"], 0)
+        usable_oh = round(inv["usable_on_hand"], 0)
+        near_exp = round(inv["near_expiry_excluded"], 0)
+        in_tr = round(inv["in_transit"], 0)
+        wip_q = round(wip_by_sku.get(sid, 0.0), 0)
+        avg_wk = max(50.0, float(inv["avg_wk_demand"] or 0.0))
         daily_dem = avg_wk / 7.0
         ss_qty = round(float(overrides[sid]), 0) if sid in overrides else round(daily_dem * ss_days, 0)
 
-        gross_w1 = max(fc_by_sku_wk.get((sid, target_weeks[0]), 0.0), ord_by_sku_wk.get((sid, target_weeks[0]), 0.0))
-        gross_w2 = max(fc_by_sku_wk.get((sid, target_weeks[1]), 0.0), ord_by_sku_wk.get((sid, target_weeks[1]), 0.0))
-        gross_2w = round(gross_w1 + gross_w2, 0)
-        net_qty = round(max(0.0, gross_2w - avail_inv + ss_qty), 0)
+        fc_w1 = fc_by_sku_wk.get((sid, target_weeks[0]), 0.0)
+        fc_w2 = fc_by_sku_wk.get((sid, target_weeks[1]), 0.0)
+        ord_w1 = ord_by_sku_wk.get((sid, target_weeks[0]), 0.0)
+        ord_w2 = ord_by_sku_wk.get((sid, target_weeks[1]), 0.0)
 
-        source_wk = target_weeks[0] if gross_w1 > avail_inv else target_weeks[1]
+        if consumption_mode == "order_only_dtf" and ord_w1 > 0:
+            gross_w1 = ord_w1
+        else:
+            gross_w1 = max(fc_w1, ord_w1)
+        gross_w2 = max(fc_w2, ord_w2)
+        gross_2w = round(gross_w1 + gross_w2, 0)
+
+        # 效期感知可用供应 = 剔除临期后可用现货 + 在途调拨 + 已有在制工单(WIP)
+        effective_supply = usable_oh + in_tr + wip_q
+        raw_net = max(0.0, gross_2w + ss_qty - effective_supply)
+        drp_suggested = round(min(raw_net * 0.4, inv["drp_transferable"]), 0) if (prefer_drp and raw_net > 0 and inv["drp_transferable"] > 0) else 0.0
+        net_qty = round(max(0.0, raw_net - drp_suggested), 0)
+
+        # 批量化成型（工艺损耗放大 + MOQ + 整锅倍数）
+        if net_qty > 0:
+            with_scrap = net_qty * (1.0 + scrap_pct / 100.0)
+            sized = max(float(moq_cases), with_scrap)
+            if lot_rule in ("FOQ", "POQ"):
+                sized = math.ceil(sized / lot_mult) * lot_mult
+            planned_order_qty = round(sized, 0)
+        else:
+            planned_order_qty = 0.0
+
+        source_wk = target_weeks[0] if (gross_w1 + ss_qty > effective_supply) else target_weeks[1]
         src_dt = date.fromisoformat(source_wk)
         customer_due_dt = src_dt + timedelta(days=6)
         latest_finish_dt = customer_due_dt - timedelta(days=transit_days)
+        days_to_finish = (latest_finish_dt - anchor_dt).days
+        order_tier = "正式生产工单 (MO)" if (planned_order_qty > 0 and days_to_finish <= release_fence_days) else ("弹性计划订单" if planned_order_qty > 0 else "库存充足")
+        if planned_order_qty > 0:
+            if order_tier == "正式生产工单 (MO)":
+                formal_mo_count += 1
+            else:
+                planned_order_count += 1
 
         total_net_qty += net_qty
+        total_planned_order_qty += planned_order_qty
+        total_near_expiry_excluded += near_exp
         items.append(
             {
                 "sku_id": sid,
@@ -1459,28 +1651,109 @@ def compute_net_requirements(
                 "category": str(s["category"]),
                 "main_line": str(s["main_line"] or "L4"),
                 "factory_code": str(s["factory_code"] or "DG"),
-                "unit": str(s["unit"] or "箱"),
+                "unit": "箱",
                 "source_week": source_wk,
                 "gross_qty": gross_2w,
-                "available_inv": round(avail_inv, 0),
+                "total_on_hand": total_oh,
+                "near_expiry_excluded": near_exp,
+                "available_inv": usable_oh,
+                "in_transit_qty": in_tr,
+                "wip_qty": wip_q,
+                "drp_transfer_qty": drp_suggested,
                 "safety_stock_qty": ss_qty,
                 "net_qty": net_qty,
+                "planned_order_qty": planned_order_qty,
+                "order_tier": order_tier,
                 "customer_due_date": customer_due_dt.isoformat(),
                 "latest_finish_date": latest_finish_dt.isoformat(),
             }
         )
 
-    pending_orders = [it for it in items if it["net_qty"] > 0]
-    pending_orders.sort(key=lambda x: -x["net_qty"])
+    pending_orders = [it for it in items if it["planned_order_qty"] > 0]
+    pending_orders.sort(key=lambda x: -x["planned_order_qty"])
+
+    # MRP 多级 BOM 与多工序展开：输出成品齐套校验 + 关键半成品建议工单池（前道加工 + 质检静置缓冲）
+    bom_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for b in conn.execute("SELECT sku_id, material_id, material_name, unit, usage_per_unit FROM bom_items").fetchall():
+        bom_by_sku[str(b["sku_id"])].append(dict(b))
+    mat_oh = {
+        str(r["material_id"]): float(r["on_hand"] or 0.0)
+        for r in conn.execute("SELECT material_id, on_hand FROM material_inventory").fetchall()
+    }
+    routing_stage1: dict[str, dict[str, Any]] = {}
+    try:
+        from backend.app.services import aps_cpsat
+
+        aps_cpsat.ensure_routing_and_matrix_seeded(conn)
+        for rr in conn.execute("SELECT * FROM routing_operations WHERE op_seq = 1").fetchall():
+            routing_stage1[str(rr["sku_id"])] = dict(rr)
+    except Exception:
+        pass
+
+    semi_finished_orders: list[dict[str, Any]] = []
+    for it in items:
+        pq = float(it["planned_order_qty"] or 0.0)
+        sid = it["sku_id"]
+        kit_status = "齐套"
+        short_list: list[str] = []
+        if pq > 0:
+            for b in bom_by_sku.get(sid, []):
+                need = pq * float(b["usage_per_unit"] or 0.0)
+                avail = mat_oh.get(str(b["material_id"]), need)
+                if need > avail + 1e-6:
+                    short_list.append(f"{b['material_id']} {b['material_name']} 缺 {round(need - avail, 1)}{b['unit']}")
+            if short_list:
+                kit_status = "缺料"
+            r1 = routing_stage1.get(sid)
+            if r1:
+                s1_rate = max(10.0, float(r1.get("std_rate") or 100.0))
+                wait_h = float(r1.get("wait_after_hours") or shared.get("qc_hold_hours_default", 1.5))
+                semi_finished_orders.append(
+                    {
+                        "sfg_code": f"SFG-{sid}",
+                        "parent_sku_id": sid,
+                        "parent_sku_name": it["sku_name"],
+                        "stage_name": str(r1.get("op_name") or "前道配料/烘焙"),
+                        "line_code": str(r1.get("line_code") or it["main_line"]),
+                        "planned_qty": pq,
+                        "est_hours": round(pq / s1_rate, 1),
+                        "qc_hold_hours": wait_h,
+                        "due_date": it["latest_finish_date"],
+                        "kitting_status": kit_status,
+                        "notes": str(r1.get("notes") or f"完工后需质检静置 {wait_h}h 再转后道包装"),
+                    }
+                )
+        it["kitting_status"] = kit_status
+        it["shortage_detail"] = "；".join(short_list)
+        it["excluded_near_expiry_qty"] = it["near_expiry_excluded"]
+        it["wip_and_transit_qty"] = round(float(it["wip_qty"]) + float(it["in_transit_qty"]), 0)
+        it["drp_transfer_hint"] = f"建议先跨仓调拨 {int(it['drp_transfer_qty'])} 箱" if float(it["drp_transfer_qty"]) > 0 else ""
+
     return {
         "version": ver,
         "factory": fac,
         "safety_stock_days": round(ss_days, 1),
         "transit_lead_days": transit_days,
+        "policy_snapshot": {
+            "shelf_life_acceptance_pct": round(acc_ratio * 100.0, 1),
+            "lot_sizing_rule": lot_rule,
+            "lot_multiple_cases": lot_mult,
+            "moq_cases": moq_cases,
+            "process_scrap_pct": scrap_pct,
+            "wo_release_fence_days": release_fence_days,
+            "consumption_mode": consumption_mode,
+        },
         "total_net_qty": round(total_net_qty, 0),
+        "total_planned_order_qty": round(total_planned_order_qty, 0),
+        "total_near_expiry_excluded": round(total_near_expiry_excluded, 0),
+        "total_excluded_near_expiry_qty": round(total_near_expiry_excluded, 0),
+        "formal_mo_count": formal_mo_count,
+        "planned_order_count": planned_order_count,
+        "semi_finished_order_count": len(semi_finished_orders),
         "pending_order_count": len(pending_orders),
         "items": items,
         "pending_pool": pending_orders,
+        "semi_finished_orders": semi_finished_orders,
     }
 
 
@@ -1585,18 +1858,19 @@ def generate_work_orders_from_demand(
                 ),
             )
             synced_wo_cnt += 1
-        elif item["net_qty"] >= 200:
+        elif item.get("planned_order_qty", item["net_qty"]) >= 100:
+            order_qty = float(item.get("planned_order_qty") or item["net_qty"])
             linfo = line_map.get(item["main_line"]) or next(iter(line_map.values()))
             rate = max(10.0, float(linfo.get("net_rate") or 60.0))
-            plan_h = round(max(2.0, min(24.0, item["net_qty"] / rate)), 1)
+            plan_h = round(max(2.0, min(24.0, order_qty / rate)), 1)
             mo_id = f"MO-NET-{item['sku_id'].replace('SKU-', '')}"
             conn.execute(
                 """
                 INSERT OR REPLACE INTO work_orders
                 (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
                  setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
-                 mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
-                VALUES (?,?,?,?,?,?,?,?, 0.25, ?, ?, '中', 0, '齐套', '', 0, 0, 0, '', ?)
+                 mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes, pinned_start_date)
+                VALUES (?,?,?,?,?,?,?,?, 0.25, ?, ?, '中', 0, '齐套', '', 0, 0, 0, '', ?, '')
                 """,
                 (
                     mo_id,
@@ -1605,11 +1879,11 @@ def generate_work_orders_from_demand(
                     str(linfo["line_code"]),
                     str(linfo["line_name"]),
                     str(linfo["factory_code"]),
-                    item["net_qty"],
+                    order_qty,
                     plan_h,
                     rate,
                     item["latest_finish_date"],
-                    f"需求净缺口自动生成（源周 {item['source_week']}）",
+                    f"{item.get('order_tier', '正式生产工单')} · 净缺口 {item['net_qty']:,.0f} 箱批量成型（源周 {item['source_week']}）",
                 ),
             )
             synced_wo_cnt += 1

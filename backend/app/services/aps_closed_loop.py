@@ -17,6 +17,9 @@ from backend.app.db.connection import append_audit, now_iso
 
 
 def ensure_intervention_table(conn: sqlite3.Connection) -> None:
+    from backend.app.db import migrations
+
+    migrations.ensure_v4_schema_columns(conn)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS aps_wo_interventions (
@@ -209,7 +212,7 @@ def undo_last_aps_action(
         target_snap = str(hist[0]["snapshot_id"])
     res = snapshot_service.rollback_snapshot(conn, snapshot_id=target_snap, actor=actor)
     bump_write_version(conn)
-    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     return {
         "undone_snapshot_id": target_snap,
         "detail": res.get("detail") or "已撤销上一步操作",
@@ -255,7 +258,12 @@ def enrich_aps_items_with_traffic_light(
             detail = str(it.get("shortage_detail") or "关键原料/包材库存不足")
             issues.append(f"物料齐套红灯：{detail}")
         if is_late:
-            issues.append(f"交期/班次红灯：排产完工日超出承诺交期 {it.get('due_date') or ''}")
+            rc_type = str(it.get("root_cause_type") or "")
+            rc_detail = str(it.get("root_cause_detail") or "")
+            if rc_type == "设备故障/检修顺延" and rc_detail:
+                issues.append(f"设备故障顺延红灯：{rc_detail}")
+            else:
+                issues.append(f"交期/班次红灯：排产完工日超出承诺交期 {it.get('due_date') or ''}")
 
         saved_status = str(rec.get("check_status") or "")
         if saved_status == "yellow_override":
@@ -372,7 +380,7 @@ def update_line_capacity(
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
 
-    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     append_audit(
         conn,
         actor=actor,
@@ -423,7 +431,7 @@ def update_downtime_window(
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
 
-    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     append_audit(
         conn,
         actor=actor,
@@ -679,7 +687,7 @@ def apply_wo_intervention(
     conn.execute("DELETE FROM active_aps_meta")
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
-    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     return {
         "mo_id": mo_id,
         "action": act,
@@ -695,10 +703,11 @@ def drag_move_work_order(
     target_line_code: str,
     target_start_date: str,
     target_due_date: str | None = None,
+    target_start_hour: float | None = None,
     factory: str = "all",
     actor: str = "排程员",
 ) -> dict[str, Any]:
-    """甘特图拖拽改日期 / 跨产线换线：强制校验前 3 天冻结区、按目标线 SKU 独立节拍重算工单长度并返回受挤占工单。"""
+    """甘特图精细班次拖拽改期 / 跨产线换线：支持班次小时级吸附、冻结区/锁单拦截、目标线 SKU 独立节拍重算与瓶颈超载冲突实时告警。"""
     from backend.app.services import aps
 
     ensure_intervention_table(conn)
@@ -707,7 +716,9 @@ def drag_move_work_order(
         raise ValueError(f"未找到工单：{mo_id}")
 
     if int(wo["is_frozen"] or 0) == 1:
-        raise ValueError(f"工单 {mo_id}（{wo['sku_name']}）处于冻结锁定状态，禁止直接拖拽改排")
+        raise ValueError(f"工单 {mo_id}（{wo['sku_name']}）处于前 3 天硬冻结区，禁止直接拖拽改排")
+    if int(wo["is_locked"] or 0) == 1:
+        raise ValueError(f"工单 {mo_id}（{wo['sku_name']}）已被排产员人工锁单，请先解锁后再移动")
 
     week_start = aps._resolve_plan_week_start(conn)
     pol = conn.execute("SELECT value_num FROM gov_policies WHERE policy_key = 'aps_freeze_days'").fetchone()
@@ -727,7 +738,7 @@ def drag_move_work_order(
     if lrow is None:
         raise ValueError(f"目标产线不存在：{t_lc}")
 
-    before_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    before_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     before_by_mo = {
         str(it["mo_id"]): (str(it.get("start_date") or ""), str(it.get("end_date") or ""), bool(it.get("on_time", True)))
         for it in (before_ov.get("active_plan", {}).get("items") or [])
@@ -742,6 +753,7 @@ def drag_move_work_order(
     new_hours = round(max(1.5, plan_qty / max(new_rate, 1.0)), 1)
     old_lc = str(wo["line_code"])
     new_due = (target_due_date.strip()[:10] if (target_due_date and target_due_date.strip()) else str(wo["due_date"]))
+    snapped_h = round(max(0.0, min(16.0, float(target_start_hour))), 1) if target_start_hour is not None else None
 
     snap_id = _snapshot_before_aps_mutation(conn, f"拖拽调产：{mo_id} → {t_lc} ({sd_clean})", mo_id, actor)
 
@@ -749,20 +761,24 @@ def drag_move_work_order(
         """
         UPDATE work_orders
         SET line_code = ?, line_name = ?, factory_code = ?, net_rate = ?, plan_hours = ?,
-            pinned_start_date = ?, due_date = ?
+            pinned_start_date = ?, pinned_start_hour = ?, due_date = ?
         WHERE mo_id = ?
         """,
-        (t_lc, str(lrow["line_name"]), str(lrow["factory_code"]), new_rate, new_hours, sd_clean, new_due, mo_id),
+        (t_lc, str(lrow["line_name"]), str(lrow["factory_code"]), new_rate, new_hours, sd_clean, snapped_h, new_due, mo_id),
     )
     conn.execute("DELETE FROM active_aps_meta")
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
 
-    after_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    after_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     squeezed: list[dict[str, Any]] = []
+    moved_item = None
     for it in (after_ov.get("active_plan", {}).get("items") or []):
         mid = str(it["mo_id"])
-        if mid == mo_id or mid not in before_by_mo:
+        if mid == mo_id:
+            moved_item = it
+            continue
+        if mid not in before_by_mo:
             continue
         b_sd, b_ed, b_ot = before_by_mo[mid]
         a_sd, a_ed, a_ot = str(it.get("start_date") or ""), str(it.get("end_date") or ""), bool(it.get("on_time", True))
@@ -778,27 +794,98 @@ def drag_move_work_order(
                 }
             )
 
+    conflict_warnings: list[str] = []
+    t_ls = next((ls for ls in (after_ov.get("active_plan", {}).get("line_summary") or []) if ls["line_code"] == t_lc), None)
+    if t_ls and float(t_ls.get("load_pct") or 0.0) >= 95.0:
+        conflict_warnings.append(f"瓶颈超载告警：{t_lc} 负荷已升至 {t_ls['load_pct']}%，建议加班或改派备线")
+    if moved_item and moved_item.get("status") == "排不下":
+        conflict_warnings.append(f"排不下告警：{mo_id} 在 {t_lc} 产能不足已溢出排程窗口")
+    elif moved_item and moved_item.get("on_time") is False:
+        conflict_warnings.append(f"交期延期告警：{mo_id} 预计完工日 {moved_item.get('end_date')} 晚于交期 {moved_item.get('due_date')}")
+    if moved_item and str(moved_item.get("kitting_status") or "") == "缺料":
+        conflict_warnings.append(f"物料缺料拦截：{moved_item.get('shortage_detail') or '上游原料不足'}")
+
     append_audit(
         conn,
         actor=actor,
         action_type="甘特图拖拽调产",
         target_obj=f"{mo_id} ({wo['sku_name']})",
         before_val=f"{old_lc} · {old_hours}h",
-        after_val=f"{t_lc} · 起始 {sd_clean} · 节拍 {new_rate:.1f}箱/h → {new_hours}h（快照 {snap_id}）",
+        after_val=f"{t_lc} · 起始 {sd_clean}{f' +{snapped_h:g}h' if snapped_h is not None else ''} · 节拍 {new_rate:.1f}箱/h → {new_hours}h（快照 {snap_id}）",
         approval_status="已生效",
-        notes=f"受影响顺延工单 {len(squeezed)} 笔",
+        notes=f"受影响顺延工单 {len(squeezed)} 笔" + (f"；{'；'.join(conflict_warnings)}" if conflict_warnings else ""),
     )
     return {
         "mo_id": mo_id,
         "from_line": old_lc,
         "to_line": t_lc,
         "target_start_date": sd_clean,
+        "target_start_hour": snapped_h,
         "old_hours": old_hours,
         "new_hours": new_hours,
         "new_rate": new_rate,
         "squeezed_orders": squeezed,
+        "conflict_warnings": conflict_warnings,
         "snapshot_id": snap_id,
         "overview": after_ov,
+    }
+
+
+def update_work_order_qty_or_lock(
+    conn: sqlite3.Connection,
+    *,
+    mo_id: str,
+    new_qty: float | None = None,
+    is_locked: bool | None = None,
+    factory: str = "all",
+    actor: str = "排程员",
+) -> dict[str, Any]:
+    """微调单张工单计划产量（自动按 SKU×产线节拍重算工时）或人工锁单/解锁（支持完整撤销）。"""
+    from backend.app.services import aps
+
+    ensure_intervention_table(conn)
+    wo = conn.execute("SELECT * FROM work_orders WHERE mo_id = ?", (mo_id,)).fetchone()
+    if wo is None:
+        raise ValueError(f"未找到工单：{mo_id}")
+    if int(wo["is_frozen"] or 0) == 1 and new_qty is not None:
+        raise ValueError(f"工单 {mo_id} 处于硬冻结区，禁止修改计划数量")
+
+    snap_id = _snapshot_before_aps_mutation(conn, f"微调工单：{mo_id}", mo_id, actor)
+    cur_qty = float(wo["plan_qty"] or 0.0)
+    cur_locked = int(wo["is_locked"] or 0)
+    eff_qty = round(max(20.0, float(new_qty)), 0) if (new_qty is not None and float(new_qty) > 0) else cur_qty
+    eff_locked = (1 if is_locked else 0) if is_locked is not None else cur_locked
+
+    rates = get_sku_line_rates(conn)
+    rinfo = rates.get(f"{wo['sku_id']}@{wo['line_code']}")
+    rate_val = float(rinfo["net_rate"]) if rinfo else float(wo["net_rate"] or 60.0)
+    new_hours = round(max(1.5, eff_qty / max(rate_val, 1.0)), 1)
+
+    conn.execute(
+        "UPDATE work_orders SET plan_qty = ?, plan_hours = ?, net_rate = ?, is_locked = ? WHERE mo_id = ?",
+        (eff_qty, new_hours, rate_val, eff_locked, mo_id),
+    )
+    conn.execute("DELETE FROM active_aps_meta")
+    conn.execute("DELETE FROM active_aps_schedule")
+    bump_write_version(conn)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="工单数量与锁单微调",
+        target_obj=mo_id,
+        before_val=f"{cur_qty:,.0f} 箱 / 锁单={cur_locked}",
+        after_val=f"{eff_qty:,.0f} 箱 ({new_hours}h) / 锁单={eff_locked}（快照 {snap_id}）",
+        approval_status="已生效",
+        notes="实时重算工时并联动排程",
+    )
+    return {
+        "mo_id": mo_id,
+        "plan_qty": eff_qty,
+        "plan_hours": new_hours,
+        "is_locked": bool(eff_locked),
+        "snapshot_id": snap_id,
+        "overview": ov,
     }
 
 
@@ -855,11 +942,27 @@ def update_sku_line_rate(
         conn.execute("UPDATE work_orders SET plan_hours = ?, net_rate = ? WHERE mo_id = ?", (new_h, new_rate, str(w["mo_id"])))
         updated_mos.append(str(w["mo_id"]))
 
+    # 联动刷新该产线未来周历加权有效产能（使需求页与经营总览的 8 周负荷与产能缺口立即按新节拍重算）
+    primary_rates = [
+        float(r["net_rate"])
+        for r in conn.execute(
+            "SELECT net_rate FROM sku_line_rates WHERE line_code = ? AND is_primary = 1 AND net_rate > 0",
+            (lc,),
+        ).fetchall()
+    ]
+    if primary_rates:
+        avg_line_rate = round(sum(primary_rates) / len(primary_rates), 2)
+        wk_start_iso = aps._resolve_plan_week_start(conn).isoformat()
+        conn.execute(
+            "UPDATE line_weekly_calendar SET net_rate = ?, effective_cap = ROUND(available_hours * ?, 1) WHERE line_code = ? AND week_start >= ?",
+            (avg_line_rate, avg_line_rate, lc, wk_start_iso),
+        )
+
     conn.execute("DELETE FROM active_aps_meta")
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
 
-    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     append_audit(
         conn,
         actor=actor,
@@ -967,7 +1070,7 @@ def update_line_daily_calendar(
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
 
-    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     append_audit(
         conn,
         actor=actor,
@@ -986,6 +1089,114 @@ def update_line_daily_calendar(
         "overtime_hours": eff_ot,
         "is_off": eff_off,
         "delta_hours": delta_h,
+        "snapshot_id": snap_id,
+        "overview": ov,
+    }
+
+
+def update_line_daily_calendar_batch(
+    conn: sqlite3.Connection,
+    *,
+    line_code: str,
+    plan_dates: list[str],
+    shift_mode: str = "standard",
+    base_hours: float | None = None,
+    overtime_hours: float | None = None,
+    is_off: bool = False,
+    notes: str = "",
+    factory: str = "all",
+    actor: str = "排程员",
+) -> dict[str, Any]:
+    """按产线 × 多日期批量调节班次与加班（仅生成 1 条 Undo 快照，支持一键整周/多日排班）。"""
+    from backend.app.services import aps
+
+    ensure_intervention_table(conn)
+    lc = line_code.strip().upper()
+    lrow = conn.execute("SELECT * FROM production_lines WHERE line_code = ?", (lc,)).fetchone()
+    if lrow is None:
+        raise ValueError(f"未找到产线 {lc}")
+    clean_dates = sorted({str(d).strip()[:10] for d in (plan_dates or []) if str(d).strip()})
+    if not clean_dates:
+        raise ValueError("请至少选择 1 个需要调班的日期")
+
+    preset_map: dict[str, tuple[float, float, bool]] = {
+        "standard": (8.0, 0.0, False),
+        "overtime_2h": (8.0, 2.0, False),
+        "overtime_4h": (8.0, 4.0, False),
+        "double_shift": (16.0, 0.0, False),
+        "triple_shift": (22.0, 0.0, False),
+        "weekend_open": (8.0, 2.0, False),
+        "shutdown": (0.0, 0.0, True),
+    }
+    def_base, def_ot, def_off = preset_map.get(shift_mode, (8.0, 0.0, is_off))
+    eff_off = bool(is_off or def_off or shift_mode == "shutdown")
+    eff_base = 0.0 if eff_off else max(0.0, min(24.0, float(base_hours if base_hours is not None else def_base)))
+    eff_ot = 0.0 if eff_off else max(0.0, min(12.0, float(overtime_hours if overtime_hours is not None else def_ot)))
+
+    snap_id = _snapshot_before_aps_mutation(conn, f"批量调班：{lc} ({len(clean_dates)}天 · {shift_mode})", f"{lc}@batch", actor)
+    cost_params = aps.load_planning_cost_params(conn)
+    ot_rate = float(cost_params.get("overtime_cost_per_hour") or 1240.0)
+    ts = now_iso()
+    rate = float(lrow["net_rate"] or 60.0)
+    total_delta = 0.0
+
+    for p_date in clean_dates:
+        try:
+            d_obj = date.fromisoformat(p_date)
+        except ValueError as exc:
+            raise ValueError(f"无效日期：{p_date}") from exc
+        prev_rec = conn.execute(
+            "SELECT base_hours, overtime_hours, is_off FROM line_daily_calendar WHERE line_code = ? AND plan_date = ?",
+            (lc, p_date),
+        ).fetchone()
+        default_day_h = 0.0 if d_obj.weekday() == 6 else float(lrow["hours_per_day"] or 8.0)
+        old_day_h = (0.0 if int(prev_rec["is_off"] or 0) == 1 else float(prev_rec["base_hours"] or 0.0) + float(prev_rec["overtime_hours"] or 0.0)) if prev_rec else default_day_h
+        new_day_h = 0.0 if eff_off else (eff_base + eff_ot)
+        delta_h = round(new_day_h - old_day_h, 2)
+        total_delta += delta_h
+        conn.execute(
+            """
+            INSERT INTO line_daily_calendar (line_code, plan_date, shift_mode, base_hours, overtime_hours, is_off, overtime_cost_rate, notes, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(line_code, plan_date) DO UPDATE SET
+                shift_mode=excluded.shift_mode, base_hours=excluded.base_hours,
+                overtime_hours=excluded.overtime_hours, is_off=excluded.is_off,
+                overtime_cost_rate=excluded.overtime_cost_rate, notes=excluded.notes, updated_at=excluded.updated_at
+            """,
+            (lc, p_date, shift_mode, eff_base, eff_ot, 1 if eff_off else 0, ot_rate, notes or "批量排班", ts),
+        )
+        if abs(delta_h) > 1e-4:
+            wk_start = (d_obj - timedelta(days=d_obj.weekday())).isoformat()
+            conn.execute(
+                """
+                UPDATE line_weekly_calendar
+                SET available_hours = MAX(0.0, ROUND(available_hours + ?, 1)),
+                    effective_cap = MAX(0.0, ROUND(effective_cap + ?, 1))
+                WHERE line_code = ? AND week_start = ?
+                """,
+                (delta_h, round(delta_h * rate, 1), lc, wk_start),
+            )
+
+    conn.execute("DELETE FROM active_aps_meta")
+    conn.execute("DELETE FROM active_aps_schedule")
+    bump_write_version(conn)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="批量调整产线班次与加班",
+        target_obj=f"{lc} · {len(clean_dates)} 天",
+        before_val="原排班",
+        after_val=f"{shift_mode} · 净增 {total_delta:+.1f}h · OTD {ov['active_plan']['otd_pct']}%",
+        approval_status="已生效",
+        notes=f"日期：{','.join(clean_dates[:5])}（快照 {snap_id}）",
+    )
+    return {
+        "line_code": lc,
+        "plan_dates": clean_dates,
+        "updated_days": len(clean_dates),
+        "shift_mode": shift_mode,
+        "delta_hours": round(total_delta, 1),
         "snapshot_id": snap_id,
         "overview": ov,
     }
@@ -1014,7 +1225,7 @@ def create_downtime_event(
     dtype = down_type.strip() or "突发故障"
     rsn = reason.strip() or (f"{lc} 突发设备故障抢修" if "故障" in dtype else f"{lc} 计划设备检修")
 
-    before_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    before_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     before_start = {
         str(it["mo_id"]): str(it.get("start_date") or "")
         for it in (before_ov.get("active_plan", {}).get("items") or [])
@@ -1042,7 +1253,7 @@ def create_downtime_event(
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
 
-    after_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    after_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     pushed: list[dict[str, Any]] = []
     for it in (after_ov.get("active_plan", {}).get("items") or []):
         mid = str(it["mo_id"])
@@ -1093,7 +1304,7 @@ def delete_downtime_event(
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
 
-    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     append_audit(
         conn,
         actor=actor,
@@ -1124,7 +1335,7 @@ def create_work_order_managed(
     from backend.app.services import aps
 
     ensure_intervention_table(conn)
-    before_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    before_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     before_map = {
         str(it["mo_id"]): (str(it.get("start_date") or ""), str(it.get("end_date") or ""), bool(it.get("on_time", True)))
         for it in (before_ov.get("active_plan", {}).get("items") or [])
@@ -1158,7 +1369,7 @@ def create_work_order_managed(
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
 
-    after_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    after_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     squeezed: list[dict[str, Any]] = []
     for it in (after_ov.get("active_plan", {}).get("items") or []):
         mid = str(it["mo_id"])
@@ -1209,7 +1420,7 @@ def cancel_work_order(
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
 
-    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     append_audit(
         conn,
         actor=actor,
@@ -1300,7 +1511,7 @@ def split_work_order(
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
 
-    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     append_audit(
         conn,
         actor=actor,
@@ -1338,6 +1549,27 @@ def merge_work_orders(
     if len(skus) > 1:
         raise ValueError("合单仅支持相同 SKU 的工单合并（避免混料与过敏原风险）")
 
+    # 严格防呆：禁止跨工厂或跨不兼容产线合单
+    factories = {str(r.get("factory_code") or "") for r in rows}
+    if len(factories) > 1:
+        raise ValueError("合单失败：所选工单分属不同工厂，禁止跨厂合并")
+    lines_by_code = {
+        str(r["line_code"]): dict(r)
+        for r in conn.execute("SELECT * FROM production_lines").fetchall()
+    }
+    allowed_map = aps._load_sku_allowed_lines(conn, lines_by_code)
+    sid_only = next(iter(skus))
+    allowed_for_sku = set(allowed_map.get(sid_only) or [])
+    wo_lines = {str(r["line_code"]) for r in rows}
+    if len(wo_lines) > 1:
+        # 校验每条涉及产线均在允许的兼容路线中，且品类工艺兼容（或其中之一为通用/备用线）
+        cats = {str((lines_by_code.get(lc) or {}).get("category") or "") for lc in wo_lines}
+        non_generic_cats = {c for c in cats if c and c not in ("通用", "备用")}
+        if len(non_generic_cats) > 1 or (allowed_for_sku and not wo_lines.issubset(allowed_for_sku)):
+            raise ValueError(
+                f"合单已拦截：工单分属工艺不兼容的产线（{' / '.join(sorted(wo_lines))}），请先跨线调整至同一兼容产线后再合单"
+            )
+
     rows.sort(key=lambda x: (str(x["due_date"]), str(x["mo_id"])))
     primary = rows[0]
     keep_mo = str(primary["mo_id"])
@@ -1360,7 +1592,7 @@ def merge_work_orders(
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
 
-    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     append_audit(
         conn,
         actor=actor,
@@ -1507,8 +1739,24 @@ def get_dispatch_sheet(
     """阶段三向下输出：按「日期 × 产线 × SKU」生成车间可执行生产计划指令单 + 仓库领料清单。"""
     from backend.app.services import aps
 
-    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", allow_overtime=True, horizon_days=14)
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
+    freeze_days = int(ov.get("freeze_days") or 3)
     items = [it for it in (ov.get("active_plan", {}).get("items") or []) if str(it.get("status") or "") == "已排产"]
+    abnormal_items = [
+        {
+            "mo_id": str(it["mo_id"]),
+            "sku_id": str(it["sku_id"]),
+            "sku_name": str(it.get("sku_name") or ""),
+            "line_code": str(it.get("line_code") or ""),
+            "line_name": str(it.get("line_name") or ""),
+            "status": str(it.get("status") or ""),
+            "due_date": str(it.get("due_date") or ""),
+            "root_cause_type": str(it.get("root_cause_type") or ""),
+            "root_cause_detail": str(it.get("root_cause_detail") or ""),
+        }
+        for it in (ov.get("active_plan", {}).get("items") or [])
+        if str(it.get("status") or "") in ("缺料待排", "排不下") or it.get("on_time") is False
+    ]
     daily_cal = ov.get("daily_calendar_matrix") or {}
     sku_rates = ov.get("sku_line_rates") or {}
     fac_names = {
@@ -1517,18 +1765,26 @@ def get_dispatch_sheet(
     }
     bom_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for b in conn.execute(
-        "SELECT sku_id, material_id, material_name, unit, usage_per_unit, COALESCE(scrap_rate, 0.0) AS scrap_rate FROM bom_items"
+        "SELECT sku_id, material_id, material_name, unit, usage_per_unit, COALESCE(scrap_rate, 0.0) AS scrap_rate, COALESCE(stage_name, '后道包装') AS stage_name FROM bom_items"
     ).fetchall():
         bom_by_sku[str(b["sku_id"])].append(dict(b))
     mat_inv = {
         str(r["material_id"]): dict(r)
-        for r in conn.execute("SELECT material_id, on_hand, unit, status FROM material_inventory").fetchall()
+        for r in conn.execute("SELECT material_id, on_hand, in_transit, eta_date, unit, status FROM material_inventory").fetchall()
+    }
+    mat_master = {
+        str(r["material_id"]): dict(r)
+        for r in conn.execute("SELECT material_id, material_name, supplier, lead_time_days FROM materials").fetchall()
+    }
+    alt_by_mat = {
+        str(r["material_id"]): dict(r)
+        for r in conn.execute("SELECT * FROM material_alternates").fetchall()
     }
 
-    week_start = date.fromisoformat(str(ov.get("start_date") or "2026-12-07")[:10])
+    week_start = date.fromisoformat(str(ov.get("start_date") or aps._resolve_plan_week_start(conn).isoformat())[:10])
     horizon_days = int(ov.get("horizon_days") or 14)
 
-    # 按日 × 产线 × SKU 展开每日可执行计划明细（跨天工单按天精准拆分产量与工时）
+    # 按日 × 产线 × SKU 展开每日可执行计划明细（严格采用求解器精确逐日工时 day_usage_map，确保单班工时与排产工时 100% 自洽，冻结状态严格对齐 D1-D3）
     shift_label_map = {
         "standard": "常规单班(8h)",
         "overtime_2h": "平日加班(8+2h)",
@@ -1552,24 +1808,43 @@ def get_dispatch_sheet(
         ed_idx = it.get("end_day")
         if sd_idx is None or ed_idx is None:
             continue
-        span_days = [d for d in range(max(0, int(sd_idx)), min(horizon_days - 1, int(ed_idx)) + 1)]
-        if not span_days:
-            continue
         tot_q = float(it.get("plan_qty") or 0.0)
         tot_h = float(it.get("plan_hours") or 0.0)
+        setup_h = float(it.get("setup_hours") or 0.0)
         sid = str(it.get("sku_id") or "")
         fcode = str(it.get("factory_code") or "DG")
         fname = fac_names.get(fcode, fcode)
         rate_val = float((sku_rates.get(f"{sid}@{lc_it}") or {}).get("net_rate") or it.get("net_rate") or 60.0)
         cal_days = {int(c["day_idx"]): c for c in (daily_cal.get(lc_it) or [])}
-        per_day_q = tot_q / len(span_days)
-        per_day_h = tot_h / len(span_days)
-        for pos, d_idx in enumerate(span_days):
-            p_date = (week_start + timedelta(days=d_idx)).isoformat()
+
+        usage_map: dict[str, float] = dict(it.get("day_usage_map") or {})
+        day_entries: list[tuple[int, str, float]] = []
+        if usage_map:
+            for d_str, hrs in sorted(usage_map.items()):
+                try:
+                    d_i = (date.fromisoformat(d_str[:10]) - week_start).days
+                except ValueError:
+                    continue
+                if 0 <= d_i < horizon_days and float(hrs) > 1e-4:
+                    day_entries.append((d_i, d_str[:10], float(hrs)))
+        if not day_entries:
+            span_days = [d for d in range(max(0, int(sd_idx)), min(horizon_days - 1, int(ed_idx)) + 1)]
+            valid_span = [d for d in span_days if float((cal_days.get(d) or {}).get("cap_hours") or 0.0) > 0.1] or span_days
+            for d_i in valid_span:
+                p_date = (week_start + timedelta(days=d_i)).isoformat()
+                day_entries.append((d_i, p_date, (tot_h + setup_h) / max(1, len(valid_span))))
+
+        sum_h_entries = sum(x[2] for x in day_entries) or 1.0
+        for pos, (d_idx, p_date, raw_day_h) in enumerate(day_entries):
             if td != "all" and p_date != td:
                 continue
             cinfo = cal_days.get(d_idx) or {}
             smode = str(cinfo.get("shift_mode") or "standard")
+            cap_h = float(cinfo.get("cap_hours") or 8.0)
+            # 当日工时严格不超过当日班次上限，且产量按精确工时占比拆分
+            eff_day_h = round(min(raw_day_h, cap_h) if cap_h > 0 else raw_day_h, 1)
+            eff_day_q = round(tot_q * (raw_day_h / sum_h_entries), 0)
+            is_day_frozen = d_idx < freeze_days
             daily_plan_rows.append(
                 {
                     "plan_date": p_date,
@@ -1578,18 +1853,22 @@ def get_dispatch_sheet(
                     "line_code": lc_it,
                     "line_name": str(it.get("line_name") or lc_it),
                     "shift_label": shift_label_map.get(smode, smode),
-                    "day_cap_hours": float(cinfo.get("cap_hours") or 8.0),
+                    "day_cap_hours": cap_h,
                     "day_load_pct": float(cinfo.get("load_pct") or 0.0),
                     "mo_id": str(it["mo_id"]),
                     "sku_id": sid,
                     "sku_name": str(it.get("sku_name") or ""),
-                    "daily_qty": round(per_day_q, 0),
-                    "daily_hours": round(per_day_h, 1),
+                    "daily_qty": eff_day_q,
+                    "daily_hours": eff_day_h,
                     "net_rate": round(rate_val, 1),
-                    "setup_note": (str(it.get("setup_type") or "换线") + f" {float(it.get('setup_hours') or 0):g}h") if (pos == 0 and float(it.get("setup_hours") or 0) > 0) else "连产免换线",
+                    "setup_note": (str(it.get("setup_type") or "换线") + f" {setup_h:g}h") if (pos == 0 and setup_h > 0) else "连产免换线",
                     "due_date": str(it.get("due_date") or ""),
-                    "is_frozen": bool(it.get("is_frozen") or it.get("locked")),
+                    "is_frozen": is_day_frozen,
+                    "freeze_status_label": f"冻结执行 (D1–D{freeze_days})" if is_day_frozen else "弹性计划",
                     "check_status": str(it.get("check_status") or "green"),
+                    "on_time": bool(it.get("on_time", True)),
+                    "root_cause_type": str(it.get("root_cause_type") or "正常"),
+                    "root_cause_detail": str(it.get("root_cause_detail") or ""),
                 }
             )
     daily_plan_rows.sort(key=lambda x: (x["plan_date"], x["line_code"], x["sku_id"], x["mo_id"]))
@@ -1643,6 +1922,7 @@ def get_dispatch_sheet(
                     "mo_id": str(it["mo_id"]),
                     "line_name": str(it.get("line_name") or ""),
                     "start_date": str(it.get("start_date") or ""),
+                    "stage_name": str(b.get("stage_name") or ("前道配料" if unit in ("kg", "L") else "后道包装")),
                     "sku_id": sid,
                     "sku_name": str(it.get("sku_name") or ""),
                     "material_id": mid,
@@ -1650,7 +1930,7 @@ def get_dispatch_sheet(
                     "required_qty": req_qty,
                     "unit": unit,
                     "on_hand": round(oh, 1),
-                    "status": "库存充足" if oh >= req_qty else "需核对在途",
+                    "status": "库存充足" if oh >= req_qty else "需催料/核对在途",
                 }
             )
             agg = picking_agg.get(mid)
@@ -1667,10 +1947,57 @@ def get_dispatch_sheet(
                 agg["total_required_qty"] = round(agg["total_required_qty"] + req_qty, 1)
                 agg["mo_count"] += 1
 
+    # 3. 缺料加急催料 / 替代料确认单（闭环 BOM 缺口到采购催料与替代料确认执行）
+    expedite_and_alternate_rows: list[dict[str, Any]] = []
+    shortage_mos_by_mat: dict[str, list[str]] = defaultdict(list)
+    for pr in picking_rows:
+        if pr["status"] != "库存充足":
+            shortage_mos_by_mat[pr["material_id"]].append(pr["mo_id"])
+    for it_ab in abnormal_items:
+        if "缺料" in it_ab.get("root_cause_type", ""):
+            for b in bom_by_sku.get(it_ab["sku_id"], []):
+                shortage_mos_by_mat[str(b["material_id"])].append(it_ab["mo_id"])
+
+    for mid, agg in sorted(picking_agg.items()):
+        minfo = mat_inv.get(mid) or {}
+        oh = float(minfo.get("on_hand") or 0.0)
+        it_qty = float(minfo.get("in_transit") or 0.0)
+        tot_req = float(agg["total_required_qty"] or 0.0)
+        gap_qty = round(max(0.0, tot_req - oh), 1)
+        alt = alt_by_mat.get(mid)
+        if gap_qty <= 0 and not shortage_mos_by_mat.get(mid) and not alt:
+            continue
+        mm = mat_master.get(mid) or {}
+        impacted = sorted(set(shortage_mos_by_mat.get(mid) or []))
+        expedite_and_alternate_rows.append(
+            {
+                "material_id": mid,
+                "material_name": agg["material_name"],
+                "supplier": str(mm.get("supplier") or "主供应商"),
+                "required_qty": tot_req,
+                "on_hand": round(oh, 1),
+                "in_transit": round(it_qty, 1),
+                "shortage_gap": gap_qty,
+                "unit": agg["unit"],
+                "current_eta": str(minfo.get("eta_date") or "待确认"),
+                "impacted_mos": impacted,
+                "has_alternate": alt is not None,
+                "alt_material_id": str(alt["alt_material_id"]) if alt else "",
+                "alt_material_name": str(alt["alt_material_name"]) if alt else "无替代料",
+                "alt_enabled": bool(int(alt.get("is_enabled") or 0)) if alt else False,
+                "recommended_action": (
+                    f"已启用替代料 {alt['alt_material_name']}" if (alt and int(alt.get("is_enabled") or 0))
+                    else f"可一键启用替代料 {alt['alt_material_name']} 或催采提前到货" if alt
+                    else "加急催采提前到货 ETA"
+                ),
+            }
+        )
+
     return {
         "factory": factory,
         "target_date": td,
         "line_code": lc_filter,
+        "freeze_days": freeze_days,
         "available_dates": available_dates,
         "available_lines": [{"line_code": c, "line_name": n} for c, n in available_lines],
         "summary": {
@@ -1679,9 +2006,110 @@ def get_dispatch_sheet(
             "total_qty": round(sum(r["plan_qty"] for r in dispatch_rows), 0),
             "total_hours": round(sum(r["plan_hours"] for r in dispatch_rows), 1),
             "total_materials": len(picking_agg),
+            "abnormal_count": len(abnormal_items),
+            "expedite_count": len(expedite_and_alternate_rows),
         },
+        "abnormal_items": abnormal_items,
         "daily_plan_rows": daily_plan_rows,
         "dispatch_rows": dispatch_rows,
         "picking_rows": picking_rows,
+        "expedite_and_alternate_rows": expedite_and_alternate_rows,
         "picking_summary": sorted(picking_agg.values(), key=lambda x: -x["total_required_qty"]),
     }
+
+
+def export_dispatch_sheet_xlsx(
+    conn: sqlite3.Connection,
+    *,
+    factory: str = "all",
+    target_date: str = "all",
+    line_code: str = "all",
+) -> tuple[bytes, str]:
+    """将车间生产计划指令单导出为带样式的多工作表真实 Excel (.xlsx) 文件。"""
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    sheet = get_dispatch_sheet(conn, factory=factory, target_date=target_date, line_code=line_code)
+    wb = Workbook()
+    header_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+    header_font = Font(bold=True, color="FFFFFF", size=10)
+    zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+
+    def _populate(ws: Any, headers: list[str], rows: list[list[Any]]) -> None:
+        ws.append(headers)
+        for col_idx in range(1, len(headers) + 1):
+            cell = ws.cell(row=1, column=col_idx)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        for r_idx, row in enumerate(rows, start=2):
+            ws.append(row)
+            if r_idx % 2 == 1:
+                for col_idx in range(1, len(headers) + 1):
+                    ws.cell(row=r_idx, column=col_idx).fill = zebra_fill
+        ws.freeze_panes = "A2"
+        for col in ws.columns:
+            max_len = max(len(str(c.value or "")) for c in col)
+            ws.column_dimensions[col[0].column_letter].width = min(38, max(11, int(max_len * 1.45) + 3))
+
+    ws_daily = wb.active
+    ws_daily.title = "按日生产计划指令单"
+    _populate(
+        ws_daily,
+        ["计划日期", "日序", "车间", "产线", "当日班次", "班次上限(h)", "工单号", "SKU编码", "商品名称", "当日计划(箱)", "当日工时(h)", "节拍(箱/h)", "换线/CIP说明", "承诺交期", "区域状态", "异常根因"],
+        [
+            [
+                r["plan_date"], r["day_label"], r["workshop_name"], r["line_name"], r["shift_label"], r["day_cap_hours"],
+                r["mo_id"], r["sku_id"], r["sku_name"], r["daily_qty"], r["daily_hours"], r["net_rate"], r["setup_note"],
+                r["due_date"], r["freeze_status_label"], r["root_cause_type"],
+            ]
+            for r in sheet["daily_plan_rows"]
+        ],
+    )
+
+    ws_wo = wb.create_sheet("工单派工汇总")
+    _populate(
+        ws_wo,
+        ["车间", "产线", "排产开工日", "承诺交期", "工单号", "SKU编码", "商品名称", "计划产量(箱)", "工时(h)", "冻结区", "校验状态"],
+        [
+            [
+                r["workshop_name"], r["line_name"], r["start_date"], r["due_date"], r["mo_id"], r["sku_id"],
+                r["sku_name"], r["plan_qty"], r["plan_hours"], "是" if r["is_frozen"] else "否",
+                "绿灯" if r["check_status"] == "green" else ("黄灯特批" if r["check_status"] == "yellow_override" else "红灯预警"),
+            ]
+            for r in sheet["dispatch_rows"]
+        ],
+    )
+
+    ws_pick = wb.create_sheet("仓库按工单工序领料单")
+    _populate(
+        ws_pick,
+        ["排产日期", "产线", "工单号", "工序段", "SKU编码", "商品名称", "物料编码", "物料名称", "需领用量", "单位", "当前在库", "库存状态"],
+        [
+            [
+                r["start_date"], r["line_name"], r["mo_id"], r.get("stage_name", "后道包装"), r["sku_id"], r["sku_name"],
+                r["material_id"], r["material_name"], r["required_qty"], r["unit"], r["on_hand"], r["status"],
+            ]
+            for r in sheet["picking_rows"]
+        ],
+    )
+
+    ws_exp = wb.create_sheet("缺料催料与替代料确认单")
+    _populate(
+        ws_exp,
+        ["物料编码", "物料名称", "供应商", "总需用量", "在库", "在途", "缺口", "单位", "当前ETA", "受影响工单", "替代料方案", "处置建议"],
+        [
+            [
+                r["material_id"], r["material_name"], r["supplier"], r["required_qty"], r["on_hand"], r["in_transit"],
+                r["shortage_gap"], r["unit"], r["current_eta"], ", ".join(r["impacted_mos"]), r["alt_material_name"], r["recommended_action"],
+            ]
+            for r in (sheet.get("expedite_and_alternate_rows") or [])
+        ],
+    )
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    stamp = (sheet["available_dates"][0] if sheet["available_dates"] else "plan")
+    filename = f"车间生产计划指令单-{line_code}-{target_date}-{stamp}.xlsx"
+    return buf.getvalue(), filename

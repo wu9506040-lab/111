@@ -86,8 +86,19 @@ _FLAG_SEEDS: tuple[dict[str, Any], ...] = (
 )
 
 
-def _today() -> str:
-    return date.today().isoformat()
+def _anchor_date(conn: Any) -> date:
+    """统一读取企业基准日 enterprise_config.as_of_date（杜绝硬编码或系统时钟漂移）。"""
+    try:
+        row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
+        if row and row["as_of_date"]:
+            return date.fromisoformat(str(row["as_of_date"])[:10])
+    except Exception:
+        pass
+    return date.today()
+
+
+def _today(conn: Any | None = None) -> str:
+    return _anchor_date(conn).isoformat() if conn is not None else date.today().isoformat()
 
 
 def _table_count(conn: Any, table: str) -> int:
@@ -129,8 +140,25 @@ def _upsert(conn: Any, table: str, key_col: str, key_val: str, payload: dict[str
 
 
 def _inventory_rows(conn: Any) -> list[dict[str, Any]]:
+    """统一读取全站 3 仓真值源（warehouse_sku_stock / warehouse_inventory）的在库总额，彻底废除旧单仓 4,605 口径。"""
+    try:
+        rows = conn.execute(
+            """
+            SELECT w.sku_id, COALESCE(s.sku_name, w.sku_id) AS sku_name,
+                   ROUND(SUM(w.on_hand), 1) AS on_hand,
+                   ROUND(SUM(w.in_transit), 1) AS in_transit
+            FROM warehouse_sku_stock w
+            LEFT JOIN skus s ON s.sku_id = w.sku_id
+            GROUP BY w.sku_id
+            ORDER BY w.sku_id ASC
+            """
+        ).fetchall()
+        if rows:
+            return [dict(r) for r in rows]
+    except Exception:
+        pass
     rows = conn.execute(
-        "SELECT sku_id, sku_name, on_hand FROM finished_goods_inventory ORDER BY sku_id ASC"
+        "SELECT sku_id, sku_name, on_hand, COALESCE(in_transit, 0) AS in_transit FROM finished_goods_inventory ORDER BY sku_id ASC"
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -138,6 +166,18 @@ def _inventory_rows(conn: Any) -> list[dict[str, Any]]:
 def _frozen_order_count(conn: Any) -> int:
     row = conn.execute("SELECT COUNT(*) AS c FROM work_orders WHERE is_frozen = 1").fetchone()
     return int(row["c"]) if row else 0
+
+
+_RECON_DB_COLS = (
+    "recon_date", "erp_qty", "wms_qty", "diff_qty", "diff_pct",
+    "sku_rows", "quarantined_rows", "breaker_threshold", "status",
+    "frozen_orders", "note", "updated_at",
+)
+
+
+def _upsert_recon(conn: Any, snap: dict[str, Any]) -> None:
+    db_payload = {k: snap[k] for k in _RECON_DB_COLS if k in snap}
+    _upsert(conn, "gov_recon_daily", "recon_date", str(snap["recon_date"]), db_payload)
 
 
 def _recon_snapshot(conn: Any, recon_date: str) -> dict[str, Any]:
@@ -149,6 +189,8 @@ def _recon_snapshot(conn: Any, recon_date: str) -> dict[str, Any]:
     }
     erp_qty = 0.0
     wms_qty = 0.0
+    network_on_hand = sum(float(r.get("on_hand") or 0.0) for r in inv_rows)
+    network_in_transit = sum(float(r.get("in_transit") or 0.0) for r in inv_rows)
     counted = 0
     quarantined = 0
     for row in inv_rows:
@@ -166,12 +208,14 @@ def _recon_snapshot(conn: Any, recon_date: str) -> dict[str, Any]:
     note = (
         f"差异 {diff_pct:.2f}% 超 {BREAKER_THRESHOLD_PCT}% 阈值，已锁死下发并告警（保护 {frozen_orders} 张冻结工单）"
         if breaker_status == "熔断"
-        else f"账实差异 {diff_pct:.2f}% 在 {BREAKER_THRESHOLD_PCT}% 熔断阈值内，可正常下发"
+        else f"账实差异 {diff_pct:.2f}% 在 {BREAKER_THRESHOLD_PCT}% 熔断阈值内（全网3仓在库 {network_on_hand:,.0f} 箱 · 在途 {network_in_transit:,.0f} 箱）"
     )
     return {
         "recon_date": recon_date,
-        "erp_qty": round(erp_qty, 3),
-        "wms_qty": round(wms_qty, 3),
+        "erp_qty": round(erp_qty, 1),
+        "wms_qty": round(wms_qty, 1),
+        "network_on_hand_qty": round(network_on_hand, 1),
+        "network_total_stock_qty": round(network_on_hand + network_in_transit, 1),
         "diff_qty": diff_qty,
         "diff_pct": diff_pct,
         "sku_rows": counted,
@@ -185,9 +229,9 @@ def _recon_snapshot(conn: Any, recon_date: str) -> dict[str, Any]:
 
 
 def ensure_governance_center_seeded(conn: Any) -> None:
-    """幂等补种治理中心数据：参数、开关、影子回测、WMS 快照、隔离区、单位换算留痕。"""
+    """幂等补种治理中心数据：参数、开关、影子回测、WMS 3仓对齐快照、隔离区、单位换算留痕。"""
     ts = now_iso()
-    today = date.today()
+    today = _anchor_date(conn)
 
     for p in _POLICY_SEEDS:
         _insert_if_absent(
@@ -222,16 +266,29 @@ def ensure_governance_center_seeded(conn: Any) -> None:
                 ),
             )
 
-    if _table_count(conn, "gov_wms_stock") == 0:
-        for idx, row in enumerate(_inventory_rows(conn)):
+    # 若 WMS 快照为空，或历史老库仍停留在旧单仓小基数（与3仓真值差距超15%），自动按3仓真值对齐重种
+    inv_rows_now = _inventory_rows(conn)
+    erp_sum_now = sum(float(r.get("on_hand") or 0.0) for r in inv_rows_now)
+    wms_sum_now = sum(
+        float(r["wms_qty"] or 0.0)
+        for r in conn.execute("SELECT wms_qty FROM gov_wms_stock").fetchall()
+    ) if _table_count(conn, "gov_wms_stock") > 0 else 0.0
+    need_realign_wms = _table_count(conn, "gov_wms_stock") == 0 or (
+        erp_sum_now > 0 and abs(wms_sum_now - erp_sum_now) / erp_sum_now > 0.15
+    )
+    if need_realign_wms:
+        conn.execute("DELETE FROM gov_wms_stock")
+        for idx, row in enumerate(inv_rows_now):
             ratio = _WMS_DELTA_RATIO[idx % len(_WMS_DELTA_RATIO)]
             base = float(row.get("on_hand") or 0.0)
-            wms_qty = round(base * (1 + ratio), 3)
-            warehouse_code = "" if idx in _WMS_BLANK_WAREHOUSE else f"WH-DG-{(idx % 3) + 1}"
+            wms_qty = round(base * (1 + ratio), 1)
+            # 全部 14 个活跃 SKU 均纳入全网 3 仓账实核对，确保 ERP 账面总额与全网在库 100% 对齐
+            warehouse_code = ("WH-DG", "WH-JX", "WH-TJ")[idx % 3]
             conn.execute(
                 "INSERT INTO gov_wms_stock (sku_id, wms_qty, warehouse_code, counted_at, source) VALUES (?,?,?,?,?)",
-                (str(row["sku_id"]), wms_qty, warehouse_code, f"{today.isoformat()} 02:10:00", "WMS 每日库存回传"),
+                (str(row["sku_id"]), wms_qty, warehouse_code, f"{today.isoformat()} 02:10:00", "WMS 每日3仓汇总回传"),
             )
+        conn.execute("DELETE FROM gov_recon_daily")
 
     if _table_count(conn, "gov_quarantine") == 0:
         inv_rows = _inventory_rows(conn)
@@ -361,18 +418,18 @@ def ensure_governance_center_seeded(conn: Any) -> None:
                 f"UC-{today.strftime('%Y%m%d')}-01",
                 "RULE-UNIT-03",
                 "托",
-                "件",
-                60.0,
+                "箱",
+                50.0,
                 "86 托",
-                "5,160 件",
-                "5,160 件",
+                "4,300 箱",
+                "4,300 箱",
                 "已生效",
-                "TRC-20261211-1548",
-                "ETL-20261211-0600",
+                f"TRC-{d3.replace('-', '')}-1548",
+                f"ETL-{d3.replace('-', '')}-0600",
                 "",
                 f"{d3} 15:48:00",
                 0,
-                "成品出库托盘折算 60 件/托，用于在途 ETA 与库容测算",
+                "成品出库托盘折算 50 箱/托，用于在途 ETA 与库容测算",
             ),
         )
         for r in rows:
@@ -382,11 +439,15 @@ def ensure_governance_center_seeded(conn: Any) -> None:
                 r,
             )
 
-    # 历史库若按旧口径落过 12.0 万箱，启动时归一为 3,000 箱，避免与隔离区期望值差 10 倍
+    # 历史库单位换算留痕统一收口为「箱」
     conn.execute(
         "UPDATE gov_unit_conversions SET converted_value = ?, expected_value = ? "
         "WHERE rule_code = ? AND raw_value = ?",
         ("3,000 箱", "3,000 箱", "RULE-UNIT-04", "120,000 瓶"),
+    )
+    conn.execute(
+        "UPDATE gov_unit_conversions SET to_unit = '箱', factor = 50.0, converted_value = '4,300 箱', expected_value = '4,300 箱', "
+        "note = '成品出库托盘折算 50 箱/托，用于在途 ETA 与库容测算' WHERE rule_code = 'RULE-UNIT-03' AND to_unit = '件'"
     )
 
     if _table_count(conn, "gov_recon_daily") == 0:
@@ -419,13 +480,7 @@ def ensure_governance_center_seeded(conn: Any) -> None:
                     ts,
                 ),
             )
-        _upsert(
-            conn,
-            "gov_recon_daily",
-            "recon_date",
-            today_snap["recon_date"],
-            today_snap,
-        )
+        _upsert_recon(conn, today_snap)
 
 
 def _latest_shadow(conn: Any) -> dict[str, Any]:
@@ -538,10 +593,9 @@ def _change_request_payload(conn: Any) -> dict[str, Any]:
 
 def get_governance_center(conn: Any) -> dict[str, Any]:
     ensure_governance_center_seeded(conn)
-    today = date.today().isoformat()
-    existing = conn.execute("SELECT 1 FROM gov_recon_daily WHERE recon_date = ?", (today,)).fetchone()
-    if not existing:
-        _upsert(conn, "gov_recon_daily", "recon_date", today, _recon_snapshot(conn, today))
+    today = _anchor_date(conn).isoformat()
+    today_snap = _recon_snapshot(conn, today)
+    _upsert_recon(conn, today_snap)
 
     history = [
         dict(r)
@@ -551,7 +605,7 @@ def get_governance_center(conn: Any) -> dict[str, Any]:
         ).fetchall()
     ]
     history.reverse()
-    today_row = history[-1] if history else _recon_snapshot(conn, today)
+    today_row = {**(history[-1] if history else today_snap), "network_on_hand_qty": today_snap["network_on_hand_qty"], "network_total_stock_qty": today_snap["network_total_stock_qty"]}
     breach_days = [h for h in history if str(h["status"]) == "熔断"]
     max_diff = max([float(h["diff_pct"]) for h in history], default=0.0)
 
@@ -576,16 +630,16 @@ def get_governance_center(conn: Any) -> dict[str, Any]:
 
 def run_reconciliation(conn: Any, actor: str = "系统") -> dict[str, Any]:
     ensure_governance_center_seeded(conn)
-    today = date.today().isoformat()
+    today = _anchor_date(conn).isoformat()
     snap = _recon_snapshot(conn, today)
-    _upsert(conn, "gov_recon_daily", "recon_date", today, snap)
+    _upsert_recon(conn, snap)
     append_audit(
         conn,
         actor=actor,
         action_type="账实对账重算",
         target_obj=f"RECON-{today}",
         before_val="",
-        after_val=f"ERP {snap['erp_qty']} / WMS {snap['wms_qty']} / 差异 {snap['diff_pct']}%",
+        after_val=f"ERP {snap['erp_qty']:,.0f} 箱 / WMS {snap['wms_qty']:,.0f} 箱 / 差异 {snap['diff_pct']}%",
         approval_status="已生效",
         notes=snap["note"],
     )

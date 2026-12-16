@@ -3323,7 +3323,7 @@ body {
 .v3-legend i.is-demand { border-color: #4f46e5; border-top-style: dashed; }
 .v3-legend i.is-band { border: 0; height: 8px; background: #c7d2fe; }
 .v3-legend i.is-cap { border-color: #dc2626; }
-.v3-legend i.is-design { border-color: #0d9488; border-top-style: dotted; }
+.v3-legend i.is-design { border-color: #64748b; border-top-style: dashed; }
 .v3-chart-canvas { width: 100%; }
 .v3-chart-tooltip { display: flex; flex-direction: column; gap: 5px; }
 .v3-tooltip-sim {
@@ -4786,7 +4786,28 @@ body {
   border-top: 2.5px solid #dc2626;
 }
 .v3-cockpit .v3-legend i.is-design {
-  border-top: 2.5px dotted #0d9488;
+  border-top: 2px dashed #64748b;
+}
+.v3-legend-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  transition: opacity 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.v3-legend-btn:hover {
+  background: #f1f5f9;
+  border-color: #e2e8f0;
+}
+.v3-legend-btn.is-hidden {
+  opacity: 0.42;
+  text-decoration: line-through;
 }
 .v3-cockpit .v3-legend i.is-inventory {
   border-top: 2.5px solid #2563eb;

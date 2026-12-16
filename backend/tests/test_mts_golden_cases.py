@@ -1823,3 +1823,55 @@ def test_v61_slot_backfill_causality_freeze_modes_and_pm_bd_pdm_lifecycle(isolat
         json={"updates": {"freeze_mode": "hybrid", "allow_freeze_gap_insert": False, "freeze_days": 3}, "actor": "张厂长"},
         headers=hdr,
     )
+
+
+def test_v62_chart_capacity_physics_continuity_and_real_aps_inventory_curve(isolated_app) -> None:
+    """V6.2 全站图表物理层级、零断程连续性与真实库存/APS 曲线回归验收：
+    1) 物理产能层级硬不变量：12 周全窗口每一周严格满足 design_capacity >= effective_capacity（即使调高 SKU 节拍或开双三班也永不倒挂）；
+    2) 12 周零断程连续性：历史周（W46-W49）与预测周均具备 effective_capacity / design_capacity，库存走势 12 周均具备 safety_stock；
+    3) 真实 APS 产出回流与库存动态滚算：W50 计划产出直连实时 14 天 APS 排程（plan_source == 'aps'），库存走势未来 8 周不再是一条死水平线。
+    """
+    client, _ = isolated_app
+    hdr = _admin_headers(client)
+
+    # 1) 初始态校验
+    ck0 = client.get("/api/v1/cockpit/overview?horizon_weeks=12", headers=hdr).json()["data"]
+    bt = ck0["balance_trend"]
+    assert len(bt) == 12
+    for row in bt:
+        assert row["effective_capacity"] is not None and row["effective_capacity"] > 0, f"周 {row['week']} 缺少有效产能导致断程"
+        assert row["design_capacity"] is not None and row["design_capacity"] > 0, f"周 {row['week']} 缺少设计最大产能导致断程"
+        assert row["design_capacity"] >= row["effective_capacity"], (
+            f"物理倒挂：{row['week']} design_capacity({row['design_capacity']}) < effective_capacity({row['effective_capacity']})"
+        )
+
+    fc_rows = [r for r in bt if r["phase"] == "forecast"]
+    assert fc_rows[0]["plan_source"] == "aps", "W50 计划产出应直连实时 APS 排程而非退化兜底"
+
+    # 库存走势：全 12 周具备安全线 + 未来 8 周库存存在真实波动（非 7 周死水平线）
+    it_rows = ck0["inventory_trend"]
+    assert len(it_rows) == 12
+    for row in it_rows:
+        assert row["safety_stock"] is not None and row["safety_stock"] > 0
+    future_invs = [float(r["inventory"]) for r in it_rows if r["phase"] == "forecast"]
+    assert len(set(round(v, 1) for v in future_invs)) >= 3, f"未来 8 周库存不应退化为死水平线：{future_invs}"
+
+    # 2) 极端压力测试：大幅调高 L2 某 SKU 节拍 + 给 L2 某日开三班，验证 design_capacity 依然 >= effective_capacity 永不倒挂
+    r_rate = client.put(
+        "/api/v1/aps/sku-rates",
+        json={"sku_id": "SKU-1006", "line_code": "L2", "net_rate": 240.0, "actor": "工艺主管"},
+        headers=hdr,
+    )
+    assert r_rate.status_code == 200
+    r_cal = client.put(
+        "/api/v1/aps/lines/L2/daily-calendar",
+        json={"plan_date": "2026-12-11", "shift_mode": "triple_shift", "base_hours": 22.0, "overtime_hours": 0.0, "actor": "排程主管"},
+        headers=hdr,
+    )
+    assert r_cal.status_code == 200
+
+    ck1 = client.get("/api/v1/cockpit/overview?horizon_weeks=12", headers=hdr).json()["data"]
+    for row in ck1["balance_trend"]:
+        assert row["design_capacity"] >= row["effective_capacity"], (
+            f"调高节拍+三班后出现物理倒挂：{row['week']} design={row['design_capacity']} < eff={row['effective_capacity']}"
+        )

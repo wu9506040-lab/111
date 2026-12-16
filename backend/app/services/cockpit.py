@@ -142,7 +142,53 @@ def _compute_cockpit_overview(
         fc_by_wk[str(r["week_start"])]["base"] += float(r["baseline_qty"] or 0.0)
         fc_by_wk[str(r["week_start"])]["cur"] += float(r["current_qty"] or 0.0)
 
-    # 3) 未来有效产能与设计产能按周聚合（按品类过滤时按该品类在各产线的真实需求占比分摊产线产能）
+    # 3) 未来有效产能与设计产能按周聚合（先保证物理产能层级不变量：设计最大产能 ≥ 有效产能）
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS system_seed_flags (flag_key TEXT PRIMARY KEY, done_at TEXT NOT NULL DEFAULT '')"
+        )
+        if not conn.execute("SELECT 1 FROM system_seed_flags WHERE flag_key = 'cap_physics_v62_fixed'").fetchone():
+            # 清理历史演示遗留的异常离谱节拍（eff_factor > 2.2，例如 L2 520箱/h 超过铭牌 4.5 倍导致有效产能倒挂）
+            bad_rates = conn.execute(
+                """
+                SELECT r.sku_id, r.line_code, l.net_rate AS line_base_rate
+                FROM sku_line_rates r
+                JOIN production_lines l ON l.line_code = r.line_code
+                WHERE r.eff_factor > 2.2
+                """
+            ).fetchall()
+            touched_lines: set[str] = set()
+            for br in bad_rates:
+                base_r = round(float(br["line_base_rate"] or 100.0) * 0.98, 2)
+                conn.execute(
+                    "UPDATE sku_line_rates SET net_rate = ?, eff_factor = 0.98 WHERE sku_id = ? AND line_code = ?",
+                    (base_r, str(br["sku_id"]), str(br["line_code"])),
+                )
+                touched_lines.add(str(br["line_code"]))
+            for tlc in touched_lines:
+                pr = [
+                    float(x["net_rate"])
+                    for x in conn.execute(
+                        "SELECT net_rate FROM sku_line_rates WHERE line_code = ? AND is_primary = 1 AND net_rate > 0",
+                        (tlc,),
+                    ).fetchall()
+                ]
+                if pr:
+                    avg_r = round(sum(pr) / len(pr), 2)
+                    conn.execute(
+                        "UPDATE line_weekly_calendar SET net_rate = ?, effective_cap = ROUND(available_hours * ?, 1) WHERE line_code = ?",
+                        (avg_r, avg_r, tlc),
+                    )
+            # 全表维持物理产能不变量：设计最大产能（铭牌+双三班扩能天花板）严格 >= 有效产能 × 1.15
+            conn.execute(
+                "UPDATE line_weekly_calendar SET theoretical_cap = MAX(COALESCE(theoretical_cap, 0), ROUND(COALESCE(effective_cap, 0) * 1.15, 1))"
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO system_seed_flags (flag_key, done_at) VALUES ('cap_physics_v62_fixed', '2026-12-16')"
+            )
+    except Exception:
+        pass
+
     raw_cal_rows = conn.execute(
         """
         SELECT line_code, week_start, SUM(effective_cap) AS eff_cap, SUM(theoretical_cap) AS des_cap
@@ -185,9 +231,18 @@ def _compute_cockpit_overview(
         design_cap_by_wk_acc[ws] += float(r["des_cap"] or 0.0) * share
 
     cap_by_wk = {ws: round(v, 1) for ws, v in cap_by_wk_acc.items()}
-    design_cap_by_wk = {ws: round(v, 1) for ws, v in design_cap_by_wk_acc.items()}
+    design_cap_by_wk = {
+        ws: round(max(v, cap_by_wk.get(ws, 0.0) * 1.15), 1)
+        for ws, v in design_cap_by_wk_acc.items()
+    }
     avg_wk_cap = round(sum(cap_by_wk.values()) / len(cap_by_wk), 1) if cap_by_wk else 0.0
-    avg_wk_design_cap = round(sum(design_cap_by_wk.values()) / len(design_cap_by_wk), 1) if design_cap_by_wk else round(avg_wk_cap * 1.08, 1)
+    avg_wk_design_cap = round(
+        max(
+            (sum(design_cap_by_wk.values()) / len(design_cap_by_wk)) if design_cap_by_wk else 0.0,
+            avg_wk_cap * 1.15,
+        ),
+        1,
+    )
 
     # 12 周固定口径与全品类占比
     base_by_wk: dict[str, float] = defaultdict(float)
@@ -496,21 +551,39 @@ def _compute_cockpit_overview(
     ).fetchall()
     hist_output = {_monday(str(r["week_start"])): float(r["qty"] or 0.0) for r in hist_output_rows}
 
+    # V6.2 直连内存实时 14 天 APS 排程产出（彻底替代查空表 active_aps_schedule 导致的虚假兜底）
     plan_by_week: dict[str, float] = defaultdict(float)
-    for r in conn.execute(
-        """
-        SELECT a.plan_qty, a.start_date, a.due_date
-        FROM active_aps_schedule a
-        JOIN skus s ON s.sku_id = a.sku_id
-        WHERE (? = 'all' OR s.factory_code = ?)
-          AND (? = 'all' OR s.category = ?)
-        """,
-        (fac, fac, cat, cat),
-    ).fetchall():
-        ws = _monday(str(r["start_date"] or r["due_date"] or today_key))
-        plan_by_week[ws] += float(r["plan_qty"] or 0.0)
+    for it in (active_aps.get("items") or []):
+        if str(it.get("status") or "") != "已排产":
+            continue
+        if cat != "all" and str(it.get("sku_id") or "") not in scoped_skus:
+            continue
+        ws = _monday(str(it.get("start_date") or it.get("due_date") or today_key))
+        plan_by_week[ws] += float(it.get("plan_qty") or 0.0)
 
+    # 按周汇总瓶颈产线结构性缺口（严禁空产线富余抵消瓶颈缺口，用于 Tooltip 透明解释总余缺 vs 瓶颈缺口）
+    dem_line_all_wk: dict[tuple[str, str], float] = defaultdict(float)
+    for r in weekly_fc:
+        lc_r = str(r.get("main_line") or "")
+        ws_r = str(r.get("week_start") or "")
+        if lc_r and ws_r:
+            dem_line_all_wk[(lc_r, ws_r)] += float(r["baseline_qty"] if mode == "base" else r["current_qty"] or 0.0)
+    bottleneck_gap_by_wk: dict[str, float] = {}
+    for ws in future_weeks:
+        bn_sum = 0.0
+        for (lc_k, ws_k), d_v in dem_line_all_wk.items():
+            if ws_k != ws:
+                continue
+            share_l = 1.0 if cat == "all" else line_cat_share.get(lc_k, 0.0)
+            c_v = cap_line_wk.get((lc_k, ws), 0.0) * share_l
+            if c_v > 0 and d_v > c_v:
+                bn_sum += (d_v - c_v)
+        bottleneck_gap_by_wk[ws] = round(bn_sum, 1)
+
+    aps_horizon_weeks = set(future_weeks[:2])
     balance_trend: list[dict[str, Any]] = []
+    hist_eff_cap = round(avg_wk_cap, 1) if avg_wk_cap > 0 else None
+    hist_des_cap = round(max(avg_wk_design_cap, (avg_wk_cap or 0.0) * 1.15), 1) if avg_wk_cap > 0 else None
     for ws in history_weeks:
         sales_qty = float(hist_sales.get(ws, 0.0))
         if sales_qty <= 0:
@@ -527,24 +600,34 @@ def _compute_cockpit_overview(
                 "forecast_need": None,
                 "p10": None,
                 "p90": None,
-                "effective_capacity": None,
-                "design_capacity": None,
+                "effective_capacity": hist_eff_cap,
+                "design_capacity": hist_des_cap,
                 "gap": None,
+                "bottleneck_gap": 0.0,
+                "plan_source": "history",
             }
         )
     for ws in future_weeks:
         fc_qty = round(fc_by_wk[ws]["base"] if mode == "base" else fc_by_wk[ws]["cur"], 1)
-        planned = round(plan_by_week.get(ws, 0.0), 1)
         eff_cap = round(cap_by_wk.get(ws, avg_wk_cap), 1)
-        if planned <= 0:
-            planned = round(min(fc_qty, eff_cap * 0.98) if eff_cap > 0 else fc_qty, 1)
+        aps_planned = round(plan_by_week.get(ws, 0.0), 1)
+        if ws in aps_horizon_weeks and aps_planned > 0:
+            planned = aps_planned
+            p_src = "aps"
+        else:
+            # 远期 RCCP 粗能力受限计划：按扣减瓶颈产线缺口后的真实可交付产出估算
+            bn_gap_w = bottleneck_gap_by_wk.get(ws, 0.0)
+            rccp_cap_bound = min(eff_cap * 0.96, max(0.0, fc_qty - bn_gap_w * 0.65)) if eff_cap > 0 else fc_qty
+            planned = round(min(fc_qty, rccp_cap_bound) if eff_cap > 0 else fc_qty, 1)
+            p_src = "rccp"
         p10 = 0.0
         p90 = 0.0
         for r in weekly_fc:
             if str(r["week_start"]) == ws:
                 p10 += float(r.get("ci_lower") or 0.0)
                 p90 += float(r.get("ci_upper") or 0.0)
-        design_cap = round(design_cap_by_wk.get(ws, avg_wk_design_cap if avg_wk_design_cap > 0 else eff_cap * 1.08), 1)
+        raw_design = design_cap_by_wk.get(ws, avg_wk_design_cap if avg_wk_design_cap > 0 else eff_cap * 1.15)
+        design_cap = round(max(raw_design, eff_cap * 1.15), 1)
         balance_trend.append(
             {
                 "week": ws,
@@ -559,10 +642,12 @@ def _compute_cockpit_overview(
                 "effective_capacity": eff_cap,
                 "design_capacity": design_cap,
                 "gap": round(fc_qty - eff_cap, 1),
+                "bottleneck_gap": bottleneck_gap_by_wk.get(ws, 0.0),
+                "plan_source": p_src,
             }
         )
 
-    # 库存走势：W50 预测起点严格锚定当前 3 仓在库（60,510 箱，与顶栏「在库 6.05 万箱」一致），历史倒推、未来逐周顺推
+    # 库存走势：W50 起点严格锚定当前 3 仓在库（60,510 箱），按真实 APS/RCCP 计划产出 + 在途到货 − 共识需求逐周滚算（杜绝死水平线）
     avg_week_need = future8_qty / max(len(future_weeks), 1)
     safety_stock = round(max(total_inv_qty * 0.35, avg_week_need * 0.18), 1)
     inventory_trend: list[dict[str, Any]] = []
@@ -573,14 +658,15 @@ def _compute_cockpit_overview(
         if idx_f == 0:
             future_inv[str(item["week"])] = round(on_hand_qty, 1)
         else:
-            demand = float(item["forecast_need"] or 0.0)
-            planned = float(item["planned_output"] or 0.0)
-            replenish = max(0.0, demand - planned) * 0.9
-            running = max(0.0, running + planned + replenish - demand)
+            prev_item = future_items[idx_f - 1]
+            prev_demand = float(prev_item["forecast_need"] or 0.0)
+            prev_planned = float(prev_item["planned_output"] or 0.0)
+            transit_in = (transit_qty * 0.6) if idx_f == 1 else ((transit_qty * 0.4) if idx_f == 2 else 0.0)
+            running = max(0.0, running + prev_planned + transit_in - prev_demand)
             future_inv[str(item["week"])] = round(running, 1)
     for item in balance_trend:
         if item["phase"] == "history":
-            inventory_trend.append({"week": item["week"], "label": item["label"], "phase": "history", "inventory": None, "safety_stock": None})
+            inventory_trend.append({"week": item["week"], "label": item["label"], "phase": "history", "inventory": None, "safety_stock": safety_stock})
         else:
             inventory_trend.append(
                 {

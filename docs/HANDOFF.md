@@ -5,6 +5,21 @@
 
 ---
 
+## 2026-12-16 · V6.2 全站图表物理层级、零断程连续性、真实 APS/库存曲线与交互图例重构
+
+- **完成阶段**：针对经营总览产销平衡图出现的「设计最大产能反而低于有效产能倒挂」「W50 悬空断程」「悬停双绿点与区间带重影圆点」开展举一反 100 跨页排查，一次性修复全站 4 页图表数据链路与视觉呈现缺陷。
+- **核心修复清单**：
+  1. **产能物理层级硬守恒与脏节拍清洗（[cockpit.py](file:///e:/new/backend/app/services/cockpit.py)、[aps_closed_loop.py](file:///e:/new/backend/app/services/aps_closed_loop.py)）**：清洗历史遗留 `L2` 异常超高节拍（`eff_factor > 2.2`）导致的 `effective_cap > theoretical_cap` 倒挂，并在调节 SKU 节拍与单日/批量双三班写入口强制守恒 `theoretical_cap ≥ effective_cap × 1.15`，确保全窗口任意周严格满足 **`设计最大产能 ≥ 有效产能 ≥ 计划产出`**。
+  2. **12 周全曲线零断程 + 真实 APS 产出与库存滚算（[cockpit.py](file:///e:/new/backend/app/services/cockpit.py)、[CockpitPage.tsx](file:///e:/new/frontend/src/pages/CockpitPage.tsx)、[DemandPage.tsx](file:///e:/new/frontend/src/pages/DemandPage.tsx)）**：
+     - 补齐 `W46–W49` 历史有效/设计产能基准与安全库存线，并将 `P10–P90` 置信带从 `W49` 丝滑展开，彻底消灭 `W50` 悬空断程；
+     - `W50–W51`「计划产出」改为直连内存实时 `active_aps["items"]`（告别查空表 `active_aps_schedule` 退化），远期 `W52+` 按 RCCP 扣减瓶颈缺口核算；库存走势改为真实逐周供需与在途滚算，彻底消灭 7 周死水平线；修复经营总览按「月」切换跨历史/预测混合月丢数。
+  3. **消灭双绿点与区间带重影 + 全站交互图例（[CockpitPage.tsx](file:///e:/new/frontend/src/pages/CockpitPage.tsx)、[DemandPage.tsx](file:///e:/new/frontend/src/pages/DemandPage.tsx)、[SopPage.tsx](file:///e:/new/frontend/src/pages/SopPage.tsx)、[app.css](file:///e:/new/frontend/src/styles/app.css)）**：
+     - 全站区间带 `<Area>` 统一配置 `activeDot={false}` 彻底消除悬停双鬼影圆点；`设计最大产能` 改用灰蓝虚线 `#64748b` 与绿色「全厂产能富余」彻底解耦；Tooltip 统一正负语义（`全厂产能富余 +X` / `全厂产能缺口 -X`）并与展示数值严格自洽，附带「瓶颈产线结构性缺口」；
+     - 经营总览与销售预测图例升级为**可点击显隐的交互式图例**；库存健康 8 周水位图新增首次断货拐点标注（`ReferenceDot`）。
+- **验证结果**：`test_v62_chart_capacity_physics_continuity_and_real_aps_inventory_curve` + SSOT 对账全绿（后端总计 **110 passed**），`npm.cmd run build` 0 报错、`0` 类型逃逸，Playwright `1440×900` 悬停截图实机验证 0 倒挂、0 断程、0 鬼影圆点、0 报错。
+
+---
+
 ## 2026-12-16 · V6.1 真实工厂 APS 底层引擎大重构（两阶段槽位回填 + 真实因果归因 + 产品化冻结策略 + PM/BD/PdM 设备三态生命周期 + 全局单例悬浮总线）
 
 - **完成阶段**：基于对 SAP PP/DS、Asprova、Siemens Opcenter APS 与 MES/Andon/CMMS 的真实工业调研，彻底重构 APS 求解器游标逻辑、根因归因、车间冻结治理、设备停机三态语义与全站悬浮窗交互。

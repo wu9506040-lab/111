@@ -401,6 +401,15 @@ export default function DemandPage() {
   const [eventsOpen, setEventsOpen] = useState(false);
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [fcConfigOpen, setFcConfigOpen] = useState(false);
+  const [hiddenDemandSeries, setHiddenDemandSeries] = useState<Set<string>>(() => new Set());
+  const toggleDemandSeries = (key: string) => {
+    setHiddenDemandSeries((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
   const [fcConfig, setFcConfig] = useState<ForecastConfigData | null>(null);
   const [fcForcedModel, setFcForcedModel] = useState('auto');
   const [fcStockoutRestore, setFcStockoutRestore] = useState(true);
@@ -662,11 +671,12 @@ export default function DemandPage() {
         activities: block ? block.activities : [],
       });
     });
-    // 在最后一周历史实绩点（W49 11/30）补写纯绘图衔接点，消除 W49 → W50 曲线断点（Tooltip 仍仅展示历史实绩）
+    // 在最后一周历史实绩点（W49 11/30）补写纯绘图衔接点，让基线、共识与 P10–P90 置信带从 W49 丝滑展开零断程（Tooltip 仍仅展示历史实绩）
     const lastHistPoint = [...points].reverse().find((p) => p.phase === 'history');
     if (lastHistPoint && lastHistPoint.actual != null) {
       lastHistPoint.baseline = lastHistPoint.actual;
       lastHistPoint.consensus = lastHistPoint.actual;
+      lastHistPoint.band = [lastHistPoint.actual, lastHistPoint.actual];
     }
     if (granularity === 'week') return points;
     const groups = new Map<string, ChartPoint[]>();
@@ -1343,12 +1353,29 @@ export default function DemandPage() {
               </div>
             </div>
           )}
-          <div className="v3-legend">
-            <span><i className="is-sales" />实际销量</span>
-            <span><i className="is-restored" />缺货还原需求</span>
-            <span><i className="is-baseline" />系统统计基线</span>
-            <span><i className="is-consensus" />最终共识预测</span>
-            <span><i className="is-band" />P10–P90</span>
+          <div className="v3-legend" data-demand-legend="1">
+            {[
+              { key: 'actual', cls: 'is-sales', label: '实际销量' },
+              { key: 'restored', cls: 'is-restored', label: '缺货还原需求' },
+              { key: 'baseline', cls: 'is-baseline', label: '系统统计基线' },
+              { key: 'consensus', cls: 'is-consensus', label: '最终共识预测' },
+              { key: 'band', cls: 'is-band', label: 'P10–P90' },
+            ].map((item) => {
+              const off = hiddenDemandSeries.has(item.key);
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`v3-legend-btn ${off ? 'is-hidden' : ''}`}
+                  data-legend-toggle={item.key}
+                  title={off ? `点击显示「${item.label}」` : `点击隐藏「${item.label}」`}
+                  onClick={() => toggleDemandSeries(item.key)}
+                >
+                  <i className={item.cls} />
+                  {item.label}
+                </button>
+              );
+            })}
             <span><i className="is-dot" />商业活动</span>
           </div>
           <div className="v3-demand-chart">
@@ -1371,10 +1398,19 @@ export default function DemandPage() {
                 <XAxis dataKey="label" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} minTickGap={8} tickMargin={8} padding={{ left: 16, right: 16 }} />
                 <YAxis domain={[0, (m: number) => niceAxisUpper(m)]} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={52} />
                 <Tooltip content={chartTooltip} cursor={{ stroke: '#7c3aed', strokeDasharray: '3 3' }} />
-                <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="#c4b5fd" fillOpacity={0.28} stroke="none" />
-                <Line isAnimationActive={false} type="monotone" dataKey="actual" name="实际销量" stroke="#1e293b" strokeWidth={2.3} dot={false} connectNulls={false} />
-                <Line isAnimationActive={false} type="monotone" dataKey="restored" name="缺货还原需求" stroke="#94a3b8" strokeWidth={1.8} strokeDasharray="6 4" dot={false} connectNulls={false} />
-                <Line isAnimationActive={false} type="monotone" dataKey="baseline" name="系统统计基线" stroke="#2563eb" strokeWidth={1.7} strokeDasharray="5 4" dot={false} connectNulls={false} />
+                {!hiddenDemandSeries.has('band') && (
+                  <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="#c4b5fd" fillOpacity={0.28} stroke="none" activeDot={false} />
+                )}
+                {!hiddenDemandSeries.has('actual') && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="actual" name="实际销量" stroke="#1e293b" strokeWidth={2.3} dot={false} activeDot={{ r: 4, fill: '#1e293b', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                )}
+                {!hiddenDemandSeries.has('restored') && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="restored" name="缺货还原需求" stroke="#94a3b8" strokeWidth={1.8} strokeDasharray="6 4" dot={false} activeDot={{ r: 3.5, fill: '#94a3b8', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                )}
+                {!hiddenDemandSeries.has('baseline') && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="baseline" name="系统统计基线" stroke="#2563eb" strokeWidth={1.7} strokeDasharray="5 4" dot={false} activeDot={{ r: 3.5, fill: '#2563eb', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                )}
+                {!hiddenDemandSeries.has('consensus') && (
                 <Line
                   isAnimationActive={false}
                   type="monotone"
@@ -1382,6 +1418,7 @@ export default function DemandPage() {
                   name="最终共识预测"
                   stroke="#6d28d9"
                   strokeWidth={2.6}
+                  activeDot={{ r: 4.5, fill: '#6d28d9', stroke: '#fff', strokeWidth: 1.5 }}
                   dot={(props) => {
                     const point = props.payload as ChartPoint | undefined;
                     const cx = Number(props.cx || 0);
@@ -1406,6 +1443,7 @@ export default function DemandPage() {
                     );
                   }}
                 />
+                )}
                 {firstForecast && lastForecast && (
                   <ReferenceArea
                     x1={firstForecast.label}

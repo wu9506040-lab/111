@@ -25,6 +25,8 @@ interface BalancePoint {
   effective_capacity: number | null;
   design_capacity: number | null;
   gap: number | null;
+  bottleneck_gap?: number | null;
+  plan_source?: 'history' | 'aps' | 'rccp';
 }
 
 interface CockpitV3 {
@@ -164,8 +166,18 @@ export default function CockpitPage() {
   const [rollingWindow, setRollingWindow] = useState<RollingWindow>(12);
   const [category, setCategory] = useState('all');
   const [view, setView] = useState<ChartView>('balance');
+  const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState('');
   const [updatedAt] = useState(() => new Date().toLocaleString('zh-CN', { hour12: false }));
+
+  const toggleSeries = (key: string) => {
+    setHiddenSeries((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   useEffect(() => {
     let alive = true;
@@ -236,11 +248,13 @@ export default function CockpitPage() {
         effective_capacity: roundVal(p.effective_capacity == null ? null : p.effective_capacity * factor, dec),
         design_capacity: roundVal(p.design_capacity == null ? null : p.design_capacity * factor, dec),
         gap: roundVal(p.gap == null ? null : p.gap * factor, dec),
+        bottleneck_gap: roundVal(p.bottleneck_gap == null ? null : p.bottleneck_gap * factor, dec),
       }));
-      // 在最后一周历史实绩点（W49 11/30）补写纯绘图衔接点，消除 W49 → W50 曲线断点（Tooltip 仍仅展示历史实绩）
+      // 在最后一周历史实绩点（W49 11/30）补写纯绘图衔接点，让预测需求与 P10–P90 置信带从 W49 丝滑展开零断程（Tooltip 仍仅展示历史实绩）
       const lastHist = [...result].reverse().find((p) => p.phase === 'history');
       if (lastHist && lastHist.actual_sales != null) {
         lastHist.forecast_need = lastHist.actual_sales;
+        lastHist.band = [lastHist.actual_sales, lastHist.actual_sales];
       }
       return result;
     }
@@ -256,34 +270,44 @@ export default function CockpitPage() {
         const vals = rows.map(pick).filter((v): v is number => v != null);
         return vals.length ? vals.reduce((a, b) => a + b, 0) * factor : null;
       };
-      const history = rows.every((p) => p.phase === 'history');
-      const p10 = sum((p) => p.p10);
-      const p90 = sum((p) => p.p90);
-      const bandValue: [number, number] | null = history ? null : [Number(p10.toFixed(dec)), Number(p90.toFixed(dec))];
+      const allHistory = rows.every((p) => p.phase === 'history');
+      const hasMixed = !allHistory && rows.some((p) => p.phase === 'history');
+      const p10 = sum((p) => (p.phase === 'history' ? p.actual_sales : p.p10));
+      const p90 = sum((p) => (p.phase === 'history' ? p.actual_sales : p.p90));
+      const bandValue: [number, number] | null = allHistory ? null : [Number(p10.toFixed(dec)), Number(p90.toFixed(dec))];
       const effCap = sumCap((p) => p.effective_capacity);
       const desCap = sumCap((p) => p.design_capacity);
-      const fcSum = sum((p) => p.forecast_need);
+      // 混合月（如半月历史+半月预测）同时计入月内已实现实绩与剩余预测，杜绝半月丢数
+      const fcSum = hasMixed
+        ? sum((p) => (p.phase === 'history' ? p.actual_sales : p.forecast_need))
+        : sum((p) => p.forecast_need);
+      const planSum = hasMixed
+        ? sum((p) => (p.phase === 'history' ? p.actual_output : p.planned_output))
+        : sum((p) => p.planned_output);
+      const bnSum = sum((p) => p.bottleneck_gap ?? 0);
       return {
         ...rows[0],
         week: `${key}-01`,
         label: key,
         axis: formatMonthAxis(key),
-        phase: history ? 'history' : 'forecast',
-        actual_sales: history ? Number(sum((p) => p.actual_sales).toFixed(dec)) : null,
-        actual_output: history ? Number(sum((p) => p.actual_output).toFixed(dec)) : null,
-        planned_output: history ? null : Number(sum((p) => p.planned_output).toFixed(dec)),
-        forecast_need: history ? null : Number(fcSum.toFixed(dec)),
-        p10: history ? null : p10,
-        p90: history ? null : p90,
+        phase: allHistory ? 'history' : 'forecast',
+        actual_sales: allHistory ? Number(sum((p) => p.actual_sales).toFixed(dec)) : null,
+        actual_output: allHistory ? Number(sum((p) => p.actual_output).toFixed(dec)) : null,
+        planned_output: allHistory ? null : Number(planSum.toFixed(dec)),
+        forecast_need: allHistory ? null : Number(fcSum.toFixed(dec)),
+        p10: allHistory ? null : p10,
+        p90: allHistory ? null : p90,
         effective_capacity: effCap == null ? null : Number(effCap.toFixed(dec)),
         design_capacity: desCap == null ? null : Number(desCap.toFixed(dec)),
-        gap: history ? null : Number((fcSum - (effCap || 0)).toFixed(dec)),
+        gap: allHistory ? null : Number((fcSum - (effCap || 0)).toFixed(dec)),
+        bottleneck_gap: allHistory ? 0 : Number(bnSum.toFixed(dec)),
         band: bandValue,
       };
     });
     const lastHistMonth = [...monthly].reverse().find((p) => p.phase === 'history');
     if (lastHistMonth && lastHistMonth.actual_sales != null) {
       lastHistMonth.forecast_need = lastHistMonth.actual_sales;
+      lastHistMonth.band = [lastHistMonth.actual_sales, lastHistMonth.actual_sales];
     }
     return monthly;
   }, [data, metric, granularity, useRawCases, anchorYear]);
@@ -399,25 +423,45 @@ export default function CockpitPage() {
     const pt = payload[0]?.payload;
     if (!pt) return null;
     const event = eventByWeek.get(pt.week);
+    const surplusVal =
+      pt.effective_capacity != null && pt.forecast_need != null
+        ? Number((pt.effective_capacity - pt.forecast_need).toFixed(tooltipDecimals))
+        : null;
+    const planTag = pt.plan_source === 'aps' ? '计划产出（APS实排）' : '计划产出（RCCP）';
     const rows: TooltipRow[] = pt.phase === 'forecast'
       ? [
           { label: '预测需求', value: metricLabel(pt.forecast_need), color: '#4f46e5', bold: true },
           ...(pt.sim_forecast_need != null
             ? [{ label: '推演对比需求', value: metricLabel(pt.sim_forecast_need), color: '#f97316', bold: true }]
             : []),
-          { label: '计划 MPS 产出', value: metricLabel(pt.planned_output), color: '#2563eb' },
-          { label: '有效产能', value: metricLabel(pt.effective_capacity), color: '#dc2626' },
-          { label: '设计最大产能', value: metricLabel(pt.design_capacity), color: '#0d9488' },
+          { label: planTag, value: metricLabel(pt.planned_output), color: '#2563eb' },
+          { label: '有效产能（可用红线）', value: metricLabel(pt.effective_capacity), color: '#dc2626' },
+          { label: '设计最大产能（天花板）', value: metricLabel(pt.design_capacity), color: '#64748b' },
           {
-            label: '供需缺口',
-            value: pt.gap == null ? '—' : `${pt.gap > 0 ? '+' : ''}${fmtNum(pt.gap, tooltipDecimals)} ${chartUnit}`,
-            color: (pt.gap ?? 0) > 0 ? '#dc2626' : '#059669',
+            label: surplusVal != null && surplusVal < 0 ? '全厂产能缺口' : '全厂产能富余',
+            value:
+              surplusVal == null
+                ? '—'
+                : `${surplusVal > 0 ? '+' : ''}${fmtNum(surplusVal, tooltipDecimals)} ${chartUnit}`,
+            color: surplusVal != null && surplusVal < 0 ? '#dc2626' : '#059669',
             bold: true,
           },
+          ...((pt.bottleneck_gap ?? 0) > 0
+            ? [
+                {
+                  label: '瓶颈产线结构性缺口',
+                  value: `${fmtNum(pt.bottleneck_gap, tooltipDecimals)} ${chartUnit}`,
+                  color: '#d97706',
+                },
+              ]
+            : []),
         ]
       : [
           { label: '历史销量', value: metricLabel(pt.actual_sales), color: '#0f172a', bold: true },
           { label: '实际产出', value: metricLabel(pt.actual_output), color: '#64748b' },
+          ...(pt.effective_capacity != null
+            ? [{ label: '同期有效产能基准', value: metricLabel(pt.effective_capacity), color: '#dc2626' }]
+            : []),
         ];
     return (
       <div className="v3-chart-tooltip">
@@ -644,17 +688,34 @@ export default function CockpitPage() {
           </div>
         </div>
 
-        <div className="v3-legend">
+        <div className="v3-legend" data-cockpit-legend="1">
           {view === 'balance' ? (
             <>
-              <span><i className="is-bar" />实际产出</span>
-              <span><i className="is-plan" />计划 MPS 产出</span>
-              <span><i className="is-sales" />实际销量</span>
-              <span><i className="is-demand" />未来预测需求</span>
-              <span><i className="is-band" />P10–P90</span>
-              <span><i className="is-cap" />有效产能</span>
-              <span><i className="is-design" />设计最大产能</span>
-              {showSimLine && <span><i className="is-sim-curve" />推演对比需求</span>}
+              {[
+                { key: 'actual_output', cls: 'is-bar', label: '实际产出' },
+                { key: 'planned_output', cls: 'is-plan', label: '计划产出(APS/RCCP)' },
+                { key: 'actual_sales', cls: 'is-sales', label: '实际销量' },
+                { key: 'forecast_need', cls: 'is-demand', label: '未来预测需求' },
+                { key: 'band', cls: 'is-band', label: 'P10–P90' },
+                { key: 'effective_capacity', cls: 'is-cap', label: '有效产能' },
+                { key: 'design_capacity', cls: 'is-design', label: '设计最大产能' },
+                ...(showSimLine ? [{ key: 'sim_forecast_need', cls: 'is-sim-curve', label: '推演对比需求' }] : []),
+              ].map((item) => {
+                const off = hiddenSeries.has(item.key);
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className={`v3-legend-btn ${off ? 'is-hidden' : ''}`}
+                    data-legend-toggle={item.key}
+                    title={off ? `点击显示「${item.label}」` : `点击隐藏「${item.label}」`}
+                    onClick={() => toggleSeries(item.key)}
+                  >
+                    <i className={item.cls} />
+                    {item.label}
+                  </button>
+                );
+              })}
             </>
           ) : (
             <>
@@ -694,16 +755,30 @@ export default function CockpitPage() {
                   width={54}
                 />
                 <Tooltip cursor={{ stroke: '#4f46e5', strokeWidth: 1, strokeDasharray: '3 3' }} content={chartTooltip} />
-                <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="#818cf8" fillOpacity={0.14} stroke="none" />
-                <Bar isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#cbd5e1" stroke="#94a3b8" strokeWidth={1} barSize={18} radius={[3, 3, 0, 0]} />
-                <Bar isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#3b82f6" fillOpacity={0.88} barSize={18} radius={[3, 3, 0, 0]} />
-                <Line isAnimationActive={false} type="monotone" dataKey="actual_sales" name="实际销量" stroke="#0f172a" strokeWidth={2.5} dot={false} connectNulls={false} />
-                <Line isAnimationActive={false} type="monotone" dataKey="forecast_need" name="未来预测需求" stroke="#4f46e5" strokeWidth={2.5} strokeDasharray="6 4" dot={{ r: 3, fill: '#4f46e5', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
-                {showSimLine && (
-                  <Line isAnimationActive={false} type="monotone" dataKey="sim_forecast_need" name="推演对比需求" stroke="#f97316" strokeWidth={2.8} strokeDasharray="6 3" dot={{ r: 3.5, fill: '#f97316', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                {!hiddenSeries.has('band') && (
+                  <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="#818cf8" fillOpacity={0.14} stroke="none" activeDot={false} />
                 )}
-                <Line isAnimationActive={false} type="monotone" dataKey="effective_capacity" name="有效产能" stroke="#dc2626" strokeWidth={2.5} dot={false} connectNulls />
-                <Line isAnimationActive={false} type="monotone" dataKey="design_capacity" name="设计最大产能" stroke="#0d9488" strokeWidth={2} strokeDasharray="2 4" dot={false} connectNulls />
+                {!hiddenSeries.has('actual_output') && (
+                  <Bar isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#cbd5e1" stroke="#94a3b8" strokeWidth={1} barSize={18} radius={[3, 3, 0, 0]} />
+                )}
+                {!hiddenSeries.has('planned_output') && (
+                  <Bar isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#3b82f6" fillOpacity={0.88} barSize={18} radius={[3, 3, 0, 0]} />
+                )}
+                {!hiddenSeries.has('actual_sales') && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="actual_sales" name="实际销量" stroke="#0f172a" strokeWidth={2.5} dot={false} activeDot={{ r: 4, fill: '#0f172a', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                )}
+                {!hiddenSeries.has('forecast_need') && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="forecast_need" name="未来预测需求" stroke="#4f46e5" strokeWidth={2.5} strokeDasharray="6 4" dot={{ r: 3, fill: '#4f46e5', stroke: '#fff', strokeWidth: 1.5 }} activeDot={{ r: 4.5, fill: '#4f46e5', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                )}
+                {showSimLine && !hiddenSeries.has('sim_forecast_need') && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="sim_forecast_need" name="推演对比需求" stroke="#f97316" strokeWidth={2.8} strokeDasharray="6 3" dot={{ r: 3.5, fill: '#f97316', stroke: '#fff', strokeWidth: 1.5 }} activeDot={{ r: 4.5, fill: '#f97316', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                )}
+                {!hiddenSeries.has('effective_capacity') && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="effective_capacity" name="有效产能" stroke="#dc2626" strokeWidth={2.5} dot={false} activeDot={{ r: 4, fill: '#dc2626', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
+                )}
+                {!hiddenSeries.has('design_capacity') && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="design_capacity" name="设计最大产能" stroke="#64748b" strokeWidth={1.8} strokeDasharray="4 4" dot={false} activeDot={{ r: 3.5, fill: '#64748b', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
+                )}
                 {firstForecast && lastForecast && (
                   <ReferenceArea
                     x1={firstForecast.axis}
@@ -815,8 +890,8 @@ export default function CockpitPage() {
                     );
                   }}
                 />
-                <Area isAnimationActive={false} type="monotone" dataKey="inventory" name="预计库存" stroke="#2563eb" strokeWidth={2.4} fill="#dbeafe" fillOpacity={0.7} connectNulls />
-                <Line isAnimationActive={false} type="monotone" dataKey="safety_stock" name="安全库存线" stroke="#f59e0b" strokeWidth={1.8} strokeDasharray="6 4" dot={false} connectNulls />
+                <Area isAnimationActive={false} type="monotone" dataKey="inventory" name="预计库存" stroke="#2563eb" strokeWidth={2.4} fill="#dbeafe" fillOpacity={0.7} activeDot={{ r: 4, fill: '#2563eb', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
+                <Line isAnimationActive={false} type="monotone" dataKey="safety_stock" name="安全库存线" stroke="#f59e0b" strokeWidth={1.8} strokeDasharray="6 4" dot={false} activeDot={false} connectNulls />
                 {firstInvForecast && lastInvForecast && (
                   <ReferenceArea
                     x1={firstInvForecast.axis}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { apiGet, apiPost, apiPut, fmtNum } from '../api/client';
 import { ChartTooltipCard, type TooltipRow } from '../components/ChartUtils';
@@ -1117,6 +1117,7 @@ export default function SopPage() {
                             strokeWidth={2.2}
                             fill="#d1fae5"
                             fillOpacity={0.45}
+                            activeDot={{ r: 4, fill: '#10b981', stroke: '#fff', strokeWidth: 1.5 }}
                           />
                           <Line
                             type="monotone"
@@ -1125,8 +1126,30 @@ export default function SopPage() {
                             stroke="#ef4444"
                             strokeWidth={2}
                             strokeDasharray="5 4"
-                            dot={{ r: 3 }}
+                            dot={{ r: 3, fill: '#ef4444', stroke: '#fff', strokeWidth: 1 }}
+                            activeDot={{ r: 4.5, fill: '#ef4444', stroke: '#fff', strokeWidth: 1.5 }}
                           />
+                          {(() => {
+                            const firstStockout = liveProjection.find((pt) => pt.no_action < 0);
+                            if (!firstStockout) return null;
+                            return (
+                              <ReferenceDot
+                                x={firstStockout.week}
+                                y={firstStockout.no_action}
+                                r={5}
+                                fill="#dc2626"
+                                stroke="#fff"
+                                strokeWidth={2}
+                                label={{
+                                  value: `${firstStockout.week} 断货拐点`,
+                                  position: 'top',
+                                  fontSize: 10,
+                                  fontWeight: 700,
+                                  fill: '#b91c1c',
+                                }}
+                              />
+                            );
+                          })()}
                         </ComposedChart>
                       </ResponsiveContainer>
                     </div>

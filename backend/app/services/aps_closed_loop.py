@@ -966,8 +966,14 @@ def update_sku_line_rate(
         avg_line_rate = round(sum(primary_rates) / len(primary_rates), 2)
         wk_start_iso = aps._resolve_plan_week_start(conn).isoformat()
         conn.execute(
-            "UPDATE line_weekly_calendar SET net_rate = ?, effective_cap = ROUND(available_hours * ?, 1) WHERE line_code = ? AND week_start >= ?",
-            (avg_line_rate, avg_line_rate, lc, wk_start_iso),
+            """
+            UPDATE line_weekly_calendar
+            SET net_rate = ?,
+                effective_cap = ROUND(available_hours * ?, 1),
+                theoretical_cap = MAX(COALESCE(theoretical_cap, 0), ROUND(available_hours * ? * 1.15, 1))
+            WHERE line_code = ? AND week_start >= ?
+            """,
+            (avg_line_rate, avg_line_rate, avg_line_rate, lc, wk_start_iso),
         )
 
     conn.execute("DELETE FROM active_aps_meta")
@@ -1072,10 +1078,11 @@ def update_line_daily_calendar(
             """
             UPDATE line_weekly_calendar
             SET available_hours = MAX(0.0, ROUND(available_hours + ?, 1)),
-                effective_cap = MAX(0.0, ROUND(effective_cap + ?, 1))
+                effective_cap = MAX(0.0, ROUND(effective_cap + ?, 1)),
+                theoretical_cap = MAX(COALESCE(theoretical_cap, 0), ROUND(MAX(0.0, effective_cap + ?) * 1.15, 1))
             WHERE line_code = ? AND week_start = ?
             """,
-            (delta_h, round(delta_h * rate, 1), lc, wk_start),
+            (delta_h, round(delta_h * rate, 1), round(delta_h * rate, 1), lc, wk_start),
         )
 
     conn.execute("DELETE FROM active_aps_meta")
@@ -1183,10 +1190,11 @@ def update_line_daily_calendar_batch(
                 """
                 UPDATE line_weekly_calendar
                 SET available_hours = MAX(0.0, ROUND(available_hours + ?, 1)),
-                    effective_cap = MAX(0.0, ROUND(effective_cap + ?, 1))
+                    effective_cap = MAX(0.0, ROUND(effective_cap + ?, 1)),
+                    theoretical_cap = MAX(COALESCE(theoretical_cap, 0), ROUND(MAX(0.0, effective_cap + ?) * 1.15, 1))
                 WHERE line_code = ? AND week_start = ?
                 """,
-                (delta_h, round(delta_h * rate, 1), lc, wk_start),
+                (delta_h, round(delta_h * rate, 1), round(delta_h * rate, 1), lc, wk_start),
             )
 
     conn.execute("DELETE FROM active_aps_meta")

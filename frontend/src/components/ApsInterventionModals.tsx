@@ -360,9 +360,9 @@ export function DailyShiftModal({
       <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()} data-modal="daily-shift">
         <div className="modal-head">
           <div>
-            <strong>班次与加班调节 · {lineName} ({lineCode})</strong>
+            <strong>单线班次与加班调节 · {lineName} ({lineCode})</strong>
             <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>
-              日期 {cell.plan_date}（D{cell.day_idx + 1}）· 当前已占 {fmtNum(cell.used_hours, 1)}h / 上限 {fmtNum(cell.cap_hours, 1)}h（负荷 {cell.load_pct}%）
+              仅作用于 {lineCode} 本产线，不影响其他产线 · 日期 {cell.plan_date}（D{cell.day_idx + 1}）· 已占 {fmtNum(cell.used_hours, 1)}h / 上限 {fmtNum(cell.cap_hours, 1)}h
             </small>
           </div>
           <button type="button" className="link-btn" onClick={onClose}>关闭</button>

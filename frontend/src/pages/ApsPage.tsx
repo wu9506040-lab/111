@@ -363,7 +363,7 @@ function tonePill(tone: JobTone): string {
 }
 
 function shiftShortLabel(cell: DailyCalendarCell): string {
-  if (cell.is_off) return '停线';
+  if (cell.is_off) return cell.is_custom ? '已停线' : '周日休';
   if (cell.is_overloaded) return `超${Math.round(cell.load_pct)}%`;
   if (cell.shift_mode === 'double_shift') return '双班';
   if (cell.shift_mode === 'triple_shift') return '三班';

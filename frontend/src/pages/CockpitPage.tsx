@@ -131,6 +131,8 @@ type RollingWindow = 8 | 12 | 16;
 interface ChartPoint extends BalancePoint {
   axis: string;
   band: [number, number] | null;
+  sim_forecast_need?: number | null;
+  sim_effective_capacity?: number | null;
 }
 
 function buildUniqueTicks(maxVal: number, isInt: boolean): { domain: [number, number]; ticks: number[]; decimals: number } {
@@ -154,7 +156,7 @@ function buildUniqueTicks(maxVal: number, isInt: boolean): { domain: [number, nu
 
 export default function CockpitPage() {
   const navigate = useNavigate();
-  const { version, factory, setFactory, mode, refreshTick, simState, openGlobalSim, runGlobalSimEvent, pushToast } = useAppContext();
+  const { version, factory, setFactory, mode, refreshTick, simState, sandbox, startEventSandbox, openGlobalSim, pushToast } = useAppContext();
   const [data, setData] = useState<CockpitV3 | null>(null);
   const [metric, setMetric] = useState<Metric>('qty');
   const [granularity, setGranularity] = useState<Granularity>('week');
@@ -326,28 +328,49 @@ export default function CockpitPage() {
   }, [data]);
 
   const sim = simState.active && simState.result && !simState.result.needs_clarification ? simState.result : null;
-  const simDemandOn = Boolean(sim && (simState.affected.demand || sim.diff.new_forecast_sum !== sim.diff.old_forecast_sum));
+  const sbActive = Boolean(sandbox.active && sandbox.data);
+  const showSimLine = Boolean(sim || sbActive);
+  const simDemandOn = Boolean(
+    (sim && (simState.affected.demand || sim.diff.new_forecast_sum !== sim.diff.old_forecast_sum))
+    || (sbActive && (sandbox.data?.comparison?.delta?.gap_cases ?? 0) !== 0),
+  );
   const simRatio = sim && sim.diff.old_forecast_sum > 0
     ? sim.diff.new_forecast_sum / sim.diff.old_forecast_sum
-    : 1;
+    : sbActive && (sandbox.data?.comparison?.formal?.demand_total_qty ?? 0) > 0
+      ? (sandbox.data?.comparison?.sandbox?.demand_total_qty ?? 0) / (sandbox.data?.comparison?.formal?.demand_total_qty ?? 1)
+      : 1;
   const displayPoints = useMemo(() => {
-    if (!sim) return points;
-    const capDeltaRatio = sim.event_type === 'factory' ? 0.92 : 1;
+    if (!sim && !sbActive) return points;
+    const capDeltaRatio = sim?.event_type === 'factory' ? 0.92 : 1;
     const lastHistWeek = [...points].reverse().find((p) => p.phase === 'history')?.week;
-    return points.map((p) => ({
-      ...p,
-      sim_forecast_need:
-        p.phase === 'history'
-          ? (p.week === lastHistWeek && p.actual_sales != null ? p.actual_sales : null)
-          : p.forecast_need == null
+    const sbMatrix = (sandbox.data?.demand_board as { matrix?: { week_start: string; consensus_qty: number }[] } | undefined)?.matrix;
+    const sbWeekMap = new Map<string, number>();
+    if (sbActive && Array.isArray(sbMatrix)) {
+      sbMatrix.forEach((m) => sbWeekMap.set(m.week_start, Number(m.consensus_qty || 0)));
+    }
+    const dec = useRawCases ? 0 : 2;
+    return points.map((p) => {
+      const sbRaw = sbWeekMap.get(p.week);
+      const sbScaled = sbRaw != null && category === 'all' && granularity === 'week'
+        ? Number((sbRaw * chartFactor).toFixed(dec))
+        : null;
+      return {
+        ...p,
+        sim_forecast_need:
+          p.phase === 'history'
+            ? (p.week === lastHistWeek && p.actual_sales != null ? p.actual_sales : null)
+            : sbScaled != null
+              ? sbScaled
+              : p.forecast_need == null
+                ? null
+                : Number((p.forecast_need * (simRatio !== 1 ? simRatio : 1.04)).toFixed(dec)),
+        sim_effective_capacity:
+          p.effective_capacity == null || p.phase === 'history'
             ? null
-            : Number((p.forecast_need * (simRatio !== 1 ? simRatio : 1.04)).toFixed(useRawCases ? 0 : 2)),
-      sim_effective_capacity:
-        p.effective_capacity == null || p.phase === 'history'
-          ? null
-          : Number((p.effective_capacity * capDeltaRatio).toFixed(useRawCases ? 0 : 2)),
-    }));
-  }, [points, sim, simRatio, useRawCases]);
+            : Number((p.effective_capacity * capDeltaRatio).toFixed(dec)),
+      };
+    });
+  }, [points, sim, sbActive, sandbox.data, simRatio, useRawCases, category, granularity, chartFactor]);
 
   if (error) return <div className="banner banner-err">加载经营总览失败：{error}</div>;
   if (!data) return <div className="banner banner-info">正在汇总公司经营大盘数据...</div>;
@@ -378,9 +401,12 @@ export default function CockpitPage() {
     const rows: TooltipRow[] = pt.phase === 'forecast'
       ? [
           { label: '预测需求', value: metricLabel(pt.forecast_need), color: '#4f46e5', bold: true },
+          ...(pt.sim_forecast_need != null
+            ? [{ label: '推演对比需求', value: metricLabel(pt.sim_forecast_need), color: '#f97316', bold: true }]
+            : []),
           { label: '计划 MPS 产出', value: metricLabel(pt.planned_output), color: '#2563eb' },
           { label: '有效产能', value: metricLabel(pt.effective_capacity), color: '#dc2626' },
-          { label: '设计最大产能', value: metricLabel(pt.design_capacity), color: '#d97706' },
+          { label: '设计最大产能', value: metricLabel(pt.design_capacity), color: '#0d9488' },
           {
             label: '供需缺口',
             value: pt.gap == null ? '—' : `${pt.gap > 0 ? '+' : ''}${fmtNum(pt.gap, tooltipDecimals)} ${chartUnit}`,
@@ -416,10 +442,7 @@ export default function CockpitPage() {
 
   async function handleSim(scenario: string) {
     try {
-      const res = await runGlobalSimEvent(scenario);
-      if (res) {
-        pushToast('ok', `已进入全站平行推演：${scenario}`);
-      }
+      await startEventSandbox(scenario);
     } catch (e) {
       pushToast('err', `推演启动失败：${(e as Error).message}`);
     }
@@ -547,7 +570,7 @@ export default function CockpitPage() {
           <div>
             <h3 className="card-title">
               {category === 'all' ? '全公司' : `${category}品类`}产销平衡大盘（{rollingWindow} 周滚动趋势）
-              <InfoTip text="柱=实际产出/计划 MPS 产出；深色实线=实际销量；主色虚线=未来预测需求；浅紫带=P10–P90；红色实线=有效产能；橙色虚线=设计最大产能。历史区纯白、未来区浅蓝。" />
+              <InfoTip text="柱=实际产出/计划 MPS 产出；深色实线=实际销量；主色虚线=未来预测需求；浅紫带=P10–P90；红色实线=有效产能；青绿点线=设计最大产能；亮橙虚线=推演对比需求。历史区纯白、未来区浅蓝。" />
             </h3>
             <p className="v3-chart-subtitle">实际产出 / 计划 MPS / 实际销量 / 未来需求 / 置信带 / 有效产能 / 设计产能 · 单位：{chartUnit}{useRawCases ? '（小品类自动切换为箱）' : ''}</p>
           </div>
@@ -567,7 +590,7 @@ export default function CockpitPage() {
               <span><i className="is-band" />P10–P90</span>
               <span><i className="is-cap" />有效产能</span>
               <span><i className="is-design" />设计最大产能</span>
-              {sim && <span><i className="is-sim-curve" />推演对比需求</span>}
+              {showSimLine && <span><i className="is-sim-curve" />推演对比需求</span>}
             </>
           ) : (
             <>
@@ -612,11 +635,11 @@ export default function CockpitPage() {
                 <Bar isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#3b82f6" fillOpacity={0.88} barSize={18} radius={[3, 3, 0, 0]} />
                 <Line isAnimationActive={false} type="monotone" dataKey="actual_sales" name="实际销量" stroke="#0f172a" strokeWidth={2.5} dot={false} connectNulls={false} />
                 <Line isAnimationActive={false} type="monotone" dataKey="forecast_need" name="未来预测需求" stroke="#4f46e5" strokeWidth={2.5} strokeDasharray="6 4" dot={{ r: 3, fill: '#4f46e5', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
-                {sim && (
-                  <Line isAnimationActive={false} type="monotone" dataKey="sim_forecast_need" name="推演对比需求" stroke="#f97316" strokeWidth={2.5} strokeDasharray="5 3" dot={false} connectNulls={false} />
+                {showSimLine && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="sim_forecast_need" name="推演对比需求" stroke="#f97316" strokeWidth={2.8} strokeDasharray="6 3" dot={{ r: 3.5, fill: '#f97316', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
                 )}
                 <Line isAnimationActive={false} type="monotone" dataKey="effective_capacity" name="有效产能" stroke="#dc2626" strokeWidth={2.5} dot={false} connectNulls />
-                <Line isAnimationActive={false} type="monotone" dataKey="design_capacity" name="设计最大产能" stroke="#d97706" strokeWidth={2} strokeDasharray="5 4" dot={false} connectNulls />
+                <Line isAnimationActive={false} type="monotone" dataKey="design_capacity" name="设计最大产能" stroke="#0d9488" strokeWidth={2} strokeDasharray="2 4" dot={false} connectNulls />
                 {firstForecast && lastForecast && (
                   <ReferenceArea
                     x1={firstForecast.axis}

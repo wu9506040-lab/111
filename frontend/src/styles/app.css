@@ -3322,7 +3322,7 @@ body {
 .v3-legend i.is-demand { border-color: #4f46e5; border-top-style: dashed; }
 .v3-legend i.is-band { border: 0; height: 8px; background: #c7d2fe; }
 .v3-legend i.is-cap { border-color: #dc2626; }
-.v3-legend i.is-design { border-color: #f87171; border-top-style: dashed; }
+.v3-legend i.is-design { border-color: #0d9488; border-top-style: dotted; }
 .v3-chart-canvas { width: 100%; }
 .v3-chart-tooltip { display: flex; flex-direction: column; gap: 5px; }
 .v3-tooltip-sim {
@@ -4787,7 +4787,7 @@ body {
   border-top: 2.5px solid #dc2626;
 }
 .v3-cockpit .v3-legend i.is-design {
-  border-top: 2px dashed #d97706;
+  border-top: 2.5px dotted #0d9488;
 }
 .v3-cockpit .v3-legend i.is-inventory {
   border-top: 2.5px solid #2563eb;

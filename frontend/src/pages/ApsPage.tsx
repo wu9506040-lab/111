@@ -96,12 +96,43 @@ interface ApsPlan {
   overloaded_days_count?: number;
 }
 
+interface ApsPolicyUi {
+  aps_edit_mode: 'strict_sandbox' | 'protected_with_override' | 'direct_edit';
+  sandbox_auto_navigate_aps: boolean;
+  default_regenerate_mode: 'keep_locked' | 'clear_manual' | 'sync_demand_full';
+  enable_ss_borrow_pool: boolean;
+  changeover_mode: 'allergen_cip' | 'color_scent_clean' | 'mold_tooling' | 'none';
+  hold_stage_label: string;
+  primary_unit: string;
+  template_name: string;
+}
+
+interface RegeneratePreview {
+  factory: string;
+  horizon_days: number;
+  total_jobs: number;
+  frozen_count: number;
+  locked_count: number;
+  pinned_manual_count: number;
+  shortage_wo_count: number;
+  active_downtime_count: number;
+  pending_net_demand_cases: number;
+  pending_sku_count: number;
+  line_selection_strategy: string;
+  line_selection_label: string;
+  total_available_hours: number;
+  current_otd_pct: number;
+  current_load_pct: number;
+  current_overtime_cost: number;
+}
+
 interface ApsOverviewV3 {
   plan_week: string;
   start_date: string;
   horizon_days: number;
   freeze_days: number;
   shadow_mode: boolean;
+  policy_ui?: ApsPolicyUi;
   selected_plan_id: string;
   day_labels: DayLabel[];
   active_plan: ApsPlan;
@@ -114,6 +145,29 @@ interface ApsOverviewV3 {
   daily_calendar_matrix?: Record<string, DailyCalendarCell[]>;
   undo_stack?: UndoStackItem[];
   available_skus?: AvailableSkuItem[];
+  regenerate_summary?: {
+    mode: string;
+    mode_label: string;
+    cleared_manual_pins: number;
+    synced_new_orders: number;
+    otd_before: number;
+    otd_after: number;
+    load_before: number;
+    load_after: number;
+    snapshot_id?: string;
+  };
+  sequence_summary?: {
+    changeover_mode: string;
+    mode_label: string;
+    setup_before_hours: number;
+    setup_after_hours: number;
+    saved_hours: number;
+    est_extra_cases: number;
+    reordered_jobs: number;
+    otd_before: number;
+    otd_after: number;
+    snapshot_id?: string;
+  };
 }
 
 interface MesSyncResult {
@@ -379,12 +433,19 @@ export default function ApsPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
-    factory, refreshTick, refreshAll, currentUser, pushToast,
+    meta, factory, refreshTick, refreshAll, currentUser, pushToast,
     simState, applySimApsOverride,
-    sandbox, startEventSandbox, runSandboxOp, undoSandboxOp,
+    sandbox, startSandbox, startEventSandbox, runSandboxOp, undoSandboxOp,
   } = useAppContext();
 
   const [highlightMoId, setHighlightMoId] = useState<string>('');
+  const [directEditMode, setDirectEditMode] = useState<boolean>(false);
+  const [regenModalOpen, setRegenModalOpen] = useState<boolean>(false);
+  const [regenPreview, setRegenPreview] = useState<RegeneratePreview | null>(null);
+  const [regenLoading, setRegenLoading] = useState<boolean>(false);
+  const [regenMode, setRegenMode] = useState<'keep_locked' | 'clear_manual' | 'sync_demand_full'>('keep_locked');
+  const [optimizingSeq, setOptimizingSeq] = useState<boolean>(false);
+  const [rippleMoIds, setRippleMoIds] = useState<Set<string>>(() => new Set());
 
   const [data, setData] = useState<ApsOverviewV3 | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -1604,20 +1665,104 @@ export default function ApsPage() {
     }
   }
 
-  async function handleRecompute() {
+  async function handleRecompute(modeOverride?: 'keep_locked' | 'clear_manual' | 'sync_demand_full', runInSandbox = false) {
+    const effMode = modeOverride || regenMode;
     setRecomputing(true);
     try {
+      if (runInSandbox || sandbox.active) {
+        if (!sandbox.active) {
+          const started = await startSandbox(false);
+          if (!started) return;
+        }
+        const res = await runSandboxOp('aps_regenerate', { mode: effMode, horizon_days: HORIZON_DAYS });
+        if (res) {
+          setRegenModalOpen(false);
+          pushToast('ok', `沙箱已按最新实况生成新排产（对比交付率 ${res.comparison.formal.otd_pct}% → ${res.comparison.sandbox.otd_pct}%，满意后一键转正）`);
+        }
+        return;
+      }
       const updated = await apiPost<ApsOverviewV3>('/aps/recompute', {
+        factory,
+        horizon_days: HORIZON_DAYS,
+        mode: effMode,
+        actor: currentUser.display_name,
+      });
+      setData(updated);
+      setRegenModalOpen(false);
+      refreshAll();
+      const rs = updated.regenerate_summary;
+      pushToast(
+        'ok',
+        rs
+          ? `已按最新实况重排（${rs.mode_label}）：OTD ${rs.otd_before}% → ${rs.otd_after}%${rs.cleared_manual_pins > 0 ? `，清理手拖 ${rs.cleared_manual_pins} 单` : ''}（支持一键撤销）`
+          : `14 天最优排程重算完成：OTD ${updated.active_plan.otd_pct}%`,
+      );
+    } catch (e: unknown) {
+      pushToast('err', `按最新实况重新生成失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setRecomputing(false);
+    }
+  }
+
+  async function openRegenerateModal() {
+    const defMode = effectiveData?.policy_ui?.default_regenerate_mode || meta?.policy_ui?.default_regenerate_mode || 'keep_locked';
+    setRegenMode(defMode);
+    setRegenModalOpen(true);
+    setRegenLoading(true);
+    try {
+      const prev = await apiGet<RegeneratePreview>('/aps/regenerate-preview', { factory, horizon_days: HORIZON_DAYS });
+      setRegenPreview(prev);
+    } catch {
+      setRegenPreview(null);
+    } finally {
+      setRegenLoading(false);
+    }
+  }
+
+  async function handleOptimizeSequence() {
+    const apsEditModeNow = effectiveData?.policy_ui?.aps_edit_mode || meta?.policy_ui?.aps_edit_mode || 'protected_with_override';
+    const canEditNow = sandbox.active || apsEditModeNow === 'direct_edit' || (apsEditModeNow === 'protected_with_override' && directEditMode);
+    setOptimizingSeq(true);
+    try {
+      if (!canEditNow) {
+        const started = await startSandbox(false);
+        if (!started) return;
+        const res = await runSandboxOp('aps_optimize_sequence', { horizon_days: HORIZON_DAYS });
+        if (res) {
+          pushToast('ok', `已自动切入隔离沙箱完成「一键少换线/少洗线智能排顺」，请在顶部核对换线耗时与交付率对比后决定是否转正`);
+        }
+        return;
+      }
+      if (sandbox.active) {
+        const res = await runSandboxOp('aps_optimize_sequence', { horizon_days: HORIZON_DAYS });
+        if (res) {
+          pushToast('ok', `沙箱已完成「一键少换线/少洗线智能排顺」，换线/CIP 损耗已压缩`);
+        }
+        return;
+      }
+      const updated = await apiPost<ApsOverviewV3>('/aps/optimize-sequence', {
         factory,
         horizon_days: HORIZON_DAYS,
         actor: currentUser.display_name,
       });
       setData(updated);
-      pushToast('ok', `14 天最优排程重算完成：OTD ${updated.active_plan.otd_pct}%，前 ${updated.freeze_days} 天冻结区已锁定保护`);
+      refreshAll();
+      const sq = updated.sequence_summary;
+      const movedIds = new Set(
+        (updated.active_plan?.items ?? []).filter((j) => !j.is_frozen && !j.is_locked).map((j) => j.mo_id),
+      );
+      setRippleMoIds(movedIds);
+      window.setTimeout(() => setRippleMoIds(new Set()), 4500);
+      pushToast(
+        'ok',
+        sq
+          ? `${sq.mode_label}完成：换线/CIP ${sq.setup_before_hours}h → ${sq.setup_after_hours}h（节省 ${sq.saved_hours}h ≈ 释放 ${fmtNum(sq.est_extra_cases, 0)} 箱产能）`
+          : '智能少换线排顺已完成',
+      );
     } catch (e: unknown) {
-      pushToast('err', `重算排程失败：${e instanceof Error ? e.message : '未知错误'}`);
+      pushToast('err', `智能排顺失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
-      setRecomputing(false);
+      setOptimizingSeq(false);
     }
   }
 
@@ -1696,6 +1841,45 @@ export default function ApsPage() {
       if (recId) setRunningRecId('');
     }
   }
+
+  const apsPolicyUi = effectiveData?.policy_ui || meta?.policy_ui;
+  const apsEditMode = apsPolicyUi?.aps_edit_mode || 'protected_with_override';
+  const changeoverMode = apsPolicyUi?.changeover_mode || 'allergen_cip';
+  const enableSsBorrowPool = apsPolicyUi?.enable_ss_borrow_pool ?? true;
+  const canEditGantt = sandbox.active || apsEditMode === 'direct_edit' || (apsEditMode === 'protected_with_override' && directEditMode);
+  const seqBtnLabel =
+    changeoverMode === 'color_scent_clean'
+      ? '✨ 一键少清罐排顺'
+      : changeoverMode === 'mold_tooling'
+        ? '✨ 一键少换模排顺'
+        : '✨ 一键少洗线排顺';
+
+  async function ensureEditableAndRun(actionLabel: string, fn: () => void) {
+    if (canEditGantt) {
+      fn();
+      return;
+    }
+    const started = await startSandbox(false);
+    if (started) {
+      pushToast('info', `当前为正式防误触保护态，已为您自动进入隔离沙箱执行「${actionLabel}」（改乱可一键放弃，满意后再转正）`);
+      fn();
+    }
+  }
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName || '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (canUndo && !opBusy) {
+          e.preventDefault();
+          void handleUndo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canUndo, opBusy]);
 
   if (loading && !effectiveData) {
     return <div className="empty-state"><div>正在求解 14 天有限产能双层车间甘特图…</div></div>;
@@ -1846,7 +2030,11 @@ export default function ApsPage() {
                 ...(job.root_cause_detail ? [`异常归因：${job.root_cause_detail}`] : []),
                 ...(job.manual_override_note ? [`人工经验备注：${job.manual_override_note}`] : []),
               ],
-              footer: frozen ? `前 ${freezeDays} 天硬冻结区保护 · 点击查看工单白盒详情` : '支持直接拖拽改日/换线 · 点击打开详情与分批/重叠微调',
+              footer: frozen
+                ? `前 ${freezeDays} 天硬冻结区保护 · 点击查看工单白盒详情`
+                : canEditGantt
+                  ? '沙箱/编辑已解锁 · 支持直接拖拽改日/换线 · 点击打开详情与分批微调'
+                  : '🔒 正式发布防误触只读态 · 点顶栏「进入沙箱调产」即可拖拽改日/跨线 · 点击查看工单详情',
             };
             return (
               <RichHoverCard
@@ -1859,12 +2047,13 @@ export default function ApsPage() {
                 <div
                   role="button"
                   tabIndex={0}
-                  draggable={!frozen}
+                  draggable={canEditGantt && !frozen}
                   data-mo-id={job.mo_id}
                   data-sku-id={job.sku_id}
                   data-line-code={job.line_code}
                   data-frozen={frozen ? '1' : '0'}
-                  className={`v3-gantt-job is-${tone} ${isSel ? 'is-selected' : ''} ${highlightMoId === job.mo_id ? 'v3-deep-highlight' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
+                  data-editable={canEditGantt && !frozen ? '1' : '0'}
+                  className={`v3-gantt-job is-${tone} ${!canEditGantt && !frozen ? 'is-readonly' : ''} ${rippleMoIds.has(job.mo_id) ? 'is-ripple' : ''} ${isSel ? 'is-selected' : ''} ${highlightMoId === job.mo_id ? 'v3-deep-highlight' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
                   style={{
                     left: `${blk.leftPct}%`,
                     width: `${blk.widthPct}%`,
@@ -1875,6 +2064,11 @@ export default function ApsPage() {
                     if (frozen) {
                       e.preventDefault();
                       pushToast('warn', `🔒 ${job.mo_id} 位于前 ${freezeDays} 天冻结区，禁止拖拽`);
+                      return;
+                    }
+                    if (!canEditGantt) {
+                      e.preventDefault();
+                      pushToast('info', '🔒 正式排产已开启防误触保护：请点击顶栏「进入沙箱调产」自由拖拽（改乱可一键放弃）');
                       return;
                     }
                     e.dataTransfer.setData('text/plain', job.mo_id);
@@ -1923,52 +2117,116 @@ export default function ApsPage() {
       {/* 顶部版本与全维度干预工具栏 */}
       <div className="v3-aps-topbar">
         <div className="v3-aps-meta">
-          <span className="v3-version-pill">
-            {sandbox.active ? '🧪 模拟推演沙箱中' : `排产计划：${effectiveData?.selected_plan_id || '方案C'}`}
+          <span
+            className={`v3-version-pill ${sandbox.active ? 'is-sandbox' : canEditGantt ? 'is-direct' : 'is-protected'}`}
+            data-aps-edit-badge={sandbox.active ? 'sandbox' : canEditGantt ? 'direct' : 'protected'}
+          >
+            {sandbox.active
+              ? '🧪 沙箱调产中（可拖拽 · 改乱一键放弃）'
+              : canEditGantt
+                ? '🔓 正式版直改模式（每次改动留撤销快照）'
+                : '🔒 正式排产（防误触只读 · 点沙箱自由调）'}
           </span>
           <span className="v3-freeze-pill">
-            <LockIcon size={12} /> 硬冻结区 D1–D{freezeDays}
+            <LockIcon size={12} /> 冻结 D1–D{freezeDays}
           </span>
           <span className="v3-window-chip">{effectiveData?.plan_week || '14天滚动窗口'}</span>
           {overloadedDays > 0 && (
-            <span className="pill pill-risk tnum">⚠ {overloadedDays} 产线日超载预警</span>
+            <span className="pill pill-risk tnum">⚠ {overloadedDays} 产线日超载</span>
           )}
         </div>
 
         <div className="v3-aps-actions">
+          {!sandbox.active && (
+            <button
+              type="button"
+              className="btn btn-sm btn-sim-entry"
+              data-aps-enter-sandbox="1"
+              onClick={() => void startSandbox(false)}
+              title="克隆当前正式排程到隔离沙箱：自由拖拽/拆合单/加班对比，改乱一键放弃，满意后转正"
+            >
+              🧪 进入沙箱调产
+            </button>
+          )}
+          {!sandbox.active && apsEditMode === 'protected_with_override' && (
+            <button
+              type="button"
+              className={`btn btn-sm ${directEditMode ? 'btn-warn-outline' : ''}`}
+              data-aps-direct-edit-toggle="1"
+              onClick={() => {
+                const next = !directEditMode;
+                setDirectEditMode(next);
+                pushToast(
+                  next ? 'warn' : 'ok',
+                  next
+                    ? '已临时解锁正式版直接拖拽编辑（建议大幅调产仍优先使用「进入沙箱调产」，避免误操作）'
+                    : '已恢复正式排产只读防误触保护',
+                );
+              }}
+              title="按策略中心 L0 配置允许临时解锁直改正式版（默认关闭防误触）"
+            >
+              {directEditMode ? '🔒 锁回只读' : '🔓 临时直改'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm btn-soft"
+            data-open-regenerate-modal="1"
+            disabled={recomputing || opBusy}
+            onClick={() => void openRegenerateModal()}
+            title="按当前最新需求、库存、班次、故障与节拍重新生成排产（支持保锁单/清空手拖/全量同步 3 档模式 + 沙箱对比）"
+          >
+            🔄 按最新实况重排
+          </button>
+          {changeoverMode !== 'none' && (
+            <button
+              type="button"
+              className="btn btn-sm btn-soft"
+              data-optimize-sequence-btn="1"
+              disabled={optimizingSeq || opBusy}
+              onClick={() => void handleOptimizeSequence()}
+              title="自动聚团同品类/无敏优先，压缩换线与清洗耗时释放有效产能"
+            >
+              {optimizingSeq ? '排顺中…' : seqBtnLabel}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-sm"
             disabled={!canUndo || opBusy}
-            title={canUndo ? `撤销：${lastUndoLabel}` : '暂无可撤销操作'}
+            title={canUndo ? `撤销：${lastUndoLabel}（快捷键 Ctrl+Z）` : '暂无可撤销操作'}
             data-aps-undo-btn="1"
             onClick={() => { void handleUndo(); }}
           >
             ↩ 撤销
           </button>
-          <button type="button" className="btn btn-sm btn-soft" data-open-create-wo="1" onClick={() => setCreateWoOpen(true)}>
-            + 新增/急单插队
+          <button type="button" className="btn btn-sm" data-open-create-wo="1" onClick={() => void ensureEditableAndRun('新增/急单插队', () => setCreateWoOpen(true))}>
+            + 急单插队
           </button>
-          <button type="button" className="btn btn-sm" data-open-add-line="1" onClick={() => setAddLineOpen(true)}>
-            + 备用产线
+          <button type="button" className="btn btn-sm" data-open-add-line="1" onClick={() => void ensureEditableAndRun('新增备用产线', () => setAddLineOpen(true))}>
+            + 备线
           </button>
-          <button type="button" className="btn btn-sm" data-open-create-dt="1" onClick={() => setCreateDtOpen(true)}>
-            + 故障/检修
+          <button type="button" className="btn btn-sm" data-open-create-dt="1" onClick={() => void ensureEditableAndRun('新增故障/检修', () => setCreateDtOpen(true))}>
+            + 检修/故障
           </button>
-          <button type="button" className="btn btn-sm" data-open-merge-wo="1" onClick={() => setMergeWoOpen(true)}>
+          <button type="button" className="btn btn-sm" data-open-merge-wo="1" onClick={() => void ensureEditableAndRun('合单', () => setMergeWoOpen(true))}>
             合单
           </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-soft"
-            data-open-ss-balance="1"
-            onClick={() => {
-              setSsBalanceOpen(true);
-              loadSsBalanceBoard();
-            }}
-          >
-            安全库存平衡池
-          </button>
+          {enableSsBorrowPool && (
+            <button
+              type="button"
+              className="btn btn-sm btn-soft"
+              data-open-ss-balance="1"
+              onClick={() => {
+                void ensureEditableAndRun('安全库存平衡池', () => {
+                  setSsBalanceOpen(true);
+                  loadSsBalanceBoard();
+                });
+              }}
+            >
+              安全库存池
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-sm"
@@ -1998,14 +2256,9 @@ export default function ApsPage() {
             车间生产计划单
           </button>
           {!sandbox.active && (
-            <>
-              <button type="button" className="btn btn-sm" disabled={recomputing} onClick={() => { void handleRecompute(); }}>
-                {recomputing ? '重算中…' : '重算'}
-              </button>
-              <button type="button" className="btn btn-sm" disabled={syncingMes} onClick={() => { void handleSyncMes(); }}>
-                {syncingMes ? '下发中…' : '下发MES'}
-              </button>
-            </>
+            <button type="button" className="btn btn-sm" disabled={syncingMes} onClick={() => { void handleSyncMes(); }}>
+              {syncingMes ? '下发中…' : '下发MES'}
+            </button>
           )}
         </div>
       </div>
@@ -2218,7 +2471,7 @@ export default function ApsPage() {
                           className="v3-mini-line-pill is-add"
                           data-parallel-add-line={line.line_code}
                           title={`向 ${line.line_name} 同日并排添加多 SKU 与多工序并发`}
-                          onClick={() => setParallelAddLine({ lineCode: line.line_code, lineName: line.line_name })}
+                          onClick={() => void ensureEditableAndRun(`${line.line_name} 同线并排SKU`, () => setParallelAddLine({ lineCode: line.line_code, lineName: line.line_name }))}
                         >
                           +并排SKU
                         </button>
@@ -2305,7 +2558,7 @@ export default function ApsPage() {
                               type="button"
                               data-day-cell={`${line.line_code}-${dl.date}`}
                               className={`v3-gantt-daily-cell tnum ${cell.is_overloaded ? 'is-overloaded' : ''} ${cell.is_off ? 'is-off' : ''} ${cell.is_custom ? 'is-custom' : ''}`}
-                              onClick={() => setShiftModalTarget({ lineCode: line.line_code, lineName: line.line_name, cell })}
+                              onClick={() => void ensureEditableAndRun(`${line.line_name} ${dl.date} 班次加班`, () => setShiftModalTarget({ lineCode: line.line_code, lineName: line.line_name, cell }))}
                             >
                               {shiftShortLabel(cell)}
                             </button>
@@ -3369,6 +3622,95 @@ export default function ApsPage() {
                   </table>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 「按当前最新实况重新生成排产」智能 3 档重排弹窗 */}
+      {regenModalOpen && (
+        <div className="modal-mask" onClick={() => setRegenModalOpen(false)}>
+          <div className="modal-card v3-regen-modal" data-regenerate-modal="1" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <h3>🔄 按当前最新实况重新生成 14 天排产</h3>
+                <small>同步最新需求、三仓库存、设备故障、班次加班与节拍配置；改乱了无需狂点撤销，一键清爽重算</small>
+              </div>
+              <button type="button" className="btn btn-xs" onClick={() => setRegenModalOpen(false)}>关闭</button>
+            </div>
+            <div className="modal-body">
+              <div className="v3-regen-stats">
+                {regenLoading ? (
+                  <div className="sub-text">正在汇总最新工厂实况快照…</div>
+                ) : regenPreview ? (
+                  <>
+                    <div className="v3-regen-stat"><span>冻结区保护</span><strong className="tnum">{regenPreview.frozen_count} 单</strong></div>
+                    <div className="v3-regen-stat"><span>人工锁单/手拖</span><strong className="tnum">{regenPreview.pinned_manual_count} 单</strong></div>
+                    <div className="v3-regen-stat"><span>故障/检修事件</span><strong className="tnum">{regenPreview.active_downtime_count} 项</strong></div>
+                    <div className="v3-regen-stat"><span>缺料拦截</span><strong className="tnum is-risk-txt">{regenPreview.shortage_wo_count} 单</strong></div>
+                    <div className="v3-regen-stat"><span>最新待产净需求</span><strong className="tnum">{fmtNum(regenPreview.pending_net_demand_cases, 0)} 箱</strong></div>
+                    <div className="v3-regen-stat"><span>当前选线策略</span><strong>{regenPreview.line_selection_label}</strong></div>
+                  </>
+                ) : null}
+              </div>
+
+              <div className="v3-regen-opt-list">
+                <label className={`v3-regen-opt ${regenMode === 'keep_locked' ? 'is-active' : ''}`} data-regen-mode="keep_locked">
+                  <input type="radio" name="regenMode" checked={regenMode === 'keep_locked'} onChange={() => setRegenMode('keep_locked')} />
+                  <div>
+                    <div className="v3-regen-opt-head">
+                      <strong>🛡️ 保留冻结区与人工锁单 · 按最新实况局部重排</strong>
+                      <span className="pill pill-ok">推荐默认</span>
+                    </div>
+                    <small>不动前 {freezeDays} 天冻结区与手工勾选「锁单」的工单，同步最新 SKU 节拍、班次日历、故障与齐套后重排其余弹性单。</small>
+                  </div>
+                </label>
+
+                <label className={`v3-regen-opt ${regenMode === 'clear_manual' ? 'is-active' : ''}`} data-regen-mode="clear_manual">
+                  <input type="radio" name="regenMode" checked={regenMode === 'clear_manual'} onChange={() => setRegenMode('clear_manual')} />
+                  <div>
+                    <div className="v3-regen-opt-head">
+                      <strong>🧹 清空全部人工拖拽 · 恢复系统最优初稿</strong>
+                      <span className="pill pill-brand">告别狂点撤销</span>
+                    </div>
+                    <small>保留前 {freezeDays} 天冻结区，一键清除所有非冻结区手拖锚点与并排改动，用当前有效产能与节拍从头算出干净最优排程。</small>
+                  </div>
+                </label>
+
+                <label className={`v3-regen-opt ${regenMode === 'sync_demand_full' ? 'is-active' : ''}`} data-regen-mode="sync_demand_full">
+                  <input type="radio" name="regenMode" checked={regenMode === 'sync_demand_full'} onChange={() => setRegenMode('sync_demand_full')} />
+                  <div>
+                    <div className="v3-regen-opt-head">
+                      <strong>🚀 同步最新需求与三仓库存 · 重建弹性工单并全线精排</strong>
+                      <span className="pill pill-warn">全链路刷新</span>
+                    </div>
+                    <small>先按最新共识预测 + 客户实单 + 效期可用现货 + 安全库存重算净需求并补齐 D{freezeDays + 1}–D14 弹性工单，再全线精排并回传供需。</small>
+                  </div>
+                </label>
+              </div>
+            </div>
+            <div className="modal-foot" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span className="sub-text">所有重排均自动留存快照，随时支持一键回滚或 Ctrl+Z 撤销</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  data-regen-sandbox-btn="1"
+                  disabled={recomputing}
+                  onClick={() => void handleRecompute(regenMode, true)}
+                >
+                  {recomputing ? '沙箱生成中…' : '🧪 在沙箱生成并对比（推荐）'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-soft"
+                  data-regen-direct-btn="1"
+                  disabled={recomputing}
+                  onClick={() => void handleRecompute(regenMode, false)}
+                >
+                  {recomputing ? '生成中…' : sandbox.active ? '应用到当前沙箱' : '⚡ 直接重排并生效'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

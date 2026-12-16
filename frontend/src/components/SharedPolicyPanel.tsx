@@ -15,6 +15,18 @@ interface SharedPolicyResponse {
   updated_at: string;
   templates: PolicyTemplateItem[];
   policy: {
+    aps_edit_mode?: 'strict_sandbox' | 'protected_with_override' | 'direct_edit';
+    sandbox_auto_navigate_aps?: boolean;
+    default_regenerate_mode?: 'keep_locked' | 'clear_manual' | 'sync_demand_full';
+    enable_ss_borrow_pool?: boolean;
+    warehouse_mode?: 'auto' | 'multi_drp' | 'single';
+    primary_unit?: string;
+    enable_shelf_life_control?: boolean;
+    channel_shelf_life_ka_pct?: number;
+    channel_shelf_life_ecom_pct?: number;
+    channel_shelf_life_clearance_pct?: number;
+    changeover_mode?: 'allergen_cip' | 'color_scent_clean' | 'mold_tooling' | 'none';
+    hold_stage_label?: string;
     freeze_days: number;
     demand_fence_days: number;
     planning_fence_days: number;
@@ -119,9 +131,9 @@ export default function SharedPolicyPanel() {
       <div className="card" style={{ marginBottom: 14 }}>
         <div className="card-head">
           <div>
-            <h3 className="card-title">开箱即用 · 行业计划策略模板</h3>
+            <h3 className="card-title">开箱即用 · 跨行业计划策略模板（5 大企业预设）</h3>
             <p className="sub-text" style={{ margin: '2px 0 0' }}>
-              一键切换快消食品行业预设积木，自动同步「销售预测 → 净需求转工单 → 14天智能排产」全链路参数
+              一套通用内核 + 可插拔配置积木：一键切换食品快消 / 短保乳饮 / 日化美妆 / 通用离散制造形态，全站 4 页与 AI 助手实时联动变身
             </p>
           </div>
           <div className="flex-row">
@@ -168,6 +180,153 @@ export default function SharedPolicyPanel() {
               </div>
             );
           })}
+        </div>
+      </div>
+
+      <div className="policy-layer-header" data-policy-layer="L0" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '14px 0 8px' }}>
+        <div>
+          <strong style={{ fontSize: 13.5 }}>L0 企业工作流与交互治理（Enterprise Workflow Governance）</strong>
+          <span className="sub-text" style={{ marginLeft: 8 }}>按企业管理松紧度自由配置：排产防误触保护、点模拟自动跳排产、默认重排策略、单/多仓模式与计量单位</span>
+        </div>
+        <span className="pill pill-ok">L0 治理层</span>
+      </div>
+
+      <div className="policy-group-grid">
+        <div className="policy-group-card">
+          <div className="policy-group-head">
+            <strong>0. 排产编辑防误触与沙箱工作流</strong>
+            <span className="pill pill-ok">L0 · 协同安全</span>
+          </div>
+          <div className="policy-field-list">
+            <div className="policy-field-row">
+              <div className="policy-field-meta">
+                <strong>排产编辑安全模式</strong>
+                <small>严谨大厂可强制全走沙箱；默认只读防误触+允许临时解锁直改；敏捷小厂可直拖</small>
+              </div>
+              <div className="policy-field-ctrl">
+                <select
+                  className="ctx-select ctx-select-sm"
+                  data-policy-input="aps_edit_mode"
+                  value={draft.aps_edit_mode || 'protected_with_override'}
+                  onChange={(e) =>
+                    setDraft((prev) =>
+                      prev
+                        ? { ...prev, aps_edit_mode: e.target.value as NonNullable<SharedPolicyResponse['policy']['aps_edit_mode']> }
+                        : prev,
+                    )
+                  }
+                >
+                  <option value="protected_with_override">正式只读 + 沙箱为主 + 允许临时直改（推荐）</option>
+                  <option value="strict_sandbox">严控模式：仅沙箱可调产，转正审批后生效</option>
+                  <option value="direct_edit">敏捷模式：允许在正式版直接拖拽编辑</option>
+                </select>
+              </div>
+            </div>
+            <div className="policy-field-row">
+              <div className="policy-field-meta">
+                <strong>开启模拟/沙箱自动跳转至排产页</strong>
+                <small>在经营总览/预测/库存页点「事件推演沙箱」时，自动切至 14 天甘特图方便直接拖拽</small>
+              </div>
+              <div className="policy-field-ctrl">
+                <input
+                  type="checkbox"
+                  data-policy-input="sandbox_auto_navigate_aps"
+                  checked={draft.sandbox_auto_navigate_aps ?? true}
+                  onChange={(e) => updateBool('sandbox_auto_navigate_aps', e.target.checked)}
+                />
+                <span className="sub-text">{(draft.sandbox_auto_navigate_aps ?? true) ? '自动跳排产' : '留在当前页'}</span>
+              </div>
+            </div>
+            <div className="policy-field-row">
+              <div className="policy-field-meta">
+                <strong>「按最新实况重排」默认档位</strong>
+                <small>决定点击重新生成排产时的默认预选模式</small>
+              </div>
+              <div className="policy-field-ctrl">
+                <select
+                  className="ctx-select ctx-select-sm"
+                  data-policy-input="default_regenerate_mode"
+                  value={draft.default_regenerate_mode || 'keep_locked'}
+                  onChange={(e) =>
+                    setDraft((prev) =>
+                      prev
+                        ? { ...prev, default_regenerate_mode: e.target.value as NonNullable<SharedPolicyResponse['policy']['default_regenerate_mode']> }
+                        : prev,
+                    )
+                  }
+                >
+                  <option value="keep_locked">保留冻结与锁单 · 局部重排</option>
+                  <option value="clear_manual">清空人工拖拽 · 恢复最优初稿</option>
+                  <option value="sync_demand_full">同步最新需求库存 · 重建工单</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="policy-group-card">
+          <div className="policy-group-head">
+            <strong>0b. 组织架构、蓄水池与主计量单位</strong>
+            <span className="pill pill-ok">L0 · 企业画像</span>
+          </div>
+          <div className="policy-field-list">
+            <div className="policy-field-row">
+              <div className="policy-field-meta">
+                <strong>允许借用安全库存蓄水池削峰</strong>
+                <small>排产超载时允许动用部分安全库存缓冲，并在淡日自动生成回补工单</small>
+              </div>
+              <div className="policy-field-ctrl">
+                <input
+                  type="checkbox"
+                  data-policy-input="enable_ss_borrow_pool"
+                  checked={draft.enable_ss_borrow_pool ?? true}
+                  onChange={(e) => updateBool('enable_ss_borrow_pool', e.target.checked)}
+                />
+                <span className="sub-text">{(draft.enable_ss_borrow_pool ?? true) ? '允许借库回补' : '严禁动安全垫'}</span>
+              </div>
+            </div>
+            <div className="policy-field-row">
+              <div className="policy-field-meta">
+                <strong>仓储网络模式</strong>
+                <small>单仓企业自动降级隐藏跨仓调拨与干线运费</small>
+              </div>
+              <div className="policy-field-ctrl">
+                <select
+                  className="ctx-select ctx-select-sm"
+                  data-policy-input="warehouse_mode"
+                  value={draft.warehouse_mode || 'auto'}
+                  onChange={(e) =>
+                    setDraft((prev) =>
+                      prev ? { ...prev, warehouse_mode: e.target.value as NonNullable<SharedPolicyResponse['policy']['warehouse_mode']> } : prev,
+                    )
+                  }
+                >
+                  <option value="auto">自动检测（多仓协同 / 单仓自动降级）</option>
+                  <option value="multi_drp">多仓 DRP 调拨协同</option>
+                  <option value="single">单仓直发模式（隐藏跨仓）</option>
+                </select>
+              </div>
+            </div>
+            <div className="policy-field-row">
+              <div className="policy-field-meta">
+                <strong>企业成品主计量单位</strong>
+                <small>按行业选择成品统计单位（食品常用「箱」，离散常用「件/套」）</small>
+              </div>
+              <div className="policy-field-ctrl">
+                <select
+                  className="ctx-select ctx-select-sm"
+                  data-policy-input="primary_unit"
+                  value={draft.primary_unit || '箱'}
+                  onChange={(e) => setDraft((prev) => (prev ? { ...prev, primary_unit: e.target.value } : prev))}
+                >
+                  <option value="箱">箱（食品/饮料/日化）</option>
+                  <option value="件">件（离散/服装/包材）</option>
+                  <option value="套">套（礼盒/组装件）</option>
+                  <option value="托">托（大宗仓储）</option>
+                </select>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -323,20 +482,78 @@ export default function SharedPolicyPanel() {
 
       <div className="policy-layer-header" data-policy-layer="L2" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '16px 0 8px' }}>
         <div>
-          <strong style={{ fontSize: 13.5 }}>L2 食品快消行业配置包（FMCG Industry Pack）</strong>
-          <span className="sub-text" style={{ marginLeft: 8 }}>食品饮料专属工艺规则：商超允收期与 FEFO、过敏原 CIP 深度清洗与质检静置缓冲</span>
+          <strong style={{ fontSize: 13.5 }}>L2 行业特性可插拔配置包（Industry Feature Pack）</strong>
+          <span className="sub-text" style={{ marginLeft: 8 }}>效期与分渠道允收开关（关闭即切离散库龄）、换产清洗模式（食品 CIP / 日化清罐 / 离散换模）与静置缓冲</span>
         </div>
-        <span className="pill pill-warn">L2 食品快消</span>
+        <span className="pill pill-warn">L2 行业插槽</span>
       </div>
 
       <div className="policy-group-grid">
-        {/* 2. 食品效期允收与库存安全垫 */}
+        {/* 3. 效期与分渠道允收策略 */}
         <div className="policy-group-card">
           <div className="policy-group-head">
-            <strong>3. 食品效期允收、FEFO 与安全垫</strong>
+            <strong>3. 效期管控开关、分渠道允收与安全垫</strong>
             <span className="pill pill-warn">L2 · 库存 ↔ 净需求</span>
           </div>
           <div className="policy-field-list">
+            <div className="policy-field-row">
+              <div className="policy-field-meta">
+                <strong>启用保质期 / 效期管控（食品/日化/医药）</strong>
+                <small>关闭后，库存健康页自动切为离散制造「库龄呆滞监控」，隐藏临期红线</small>
+              </div>
+              <div className="policy-field-ctrl">
+                <input
+                  type="checkbox"
+                  data-policy-input="enable_shelf_life_control"
+                  checked={draft.enable_shelf_life_control ?? true}
+                  onChange={(e) => updateBool('enable_shelf_life_control', e.target.checked)}
+                />
+                <span className="sub-text">{(draft.enable_shelf_life_control ?? true) ? '效期+渠道分级' : '已关(切库龄模式)'}</span>
+              </div>
+            </div>
+            {(draft.enable_shelf_life_control ?? true) && (
+              <div className="policy-field-row">
+                <div className="policy-field-meta">
+                  <strong>分渠道保质期允收分级（高端商超 / 电商 / 特通）</strong>
+                  <small>跌破山姆/KA 红线自动提醒改配电商，提前 30 天保毛利</small>
+                </div>
+                <div className="policy-field-ctrl" style={{ gap: 4 }}>
+                  <input
+                    type="number"
+                    className="text-input gov-num-input tnum"
+                    style={{ width: 54 }}
+                    min={40}
+                    max={90}
+                    data-policy-input="channel_shelf_life_ka_pct"
+                    value={draft.channel_shelf_life_ka_pct ?? 67}
+                    onChange={(e) => updateNum('channel_shelf_life_ka_pct', Math.max(40, Math.min(90, Number(e.target.value) || 67)))}
+                  />
+                  <span className="gov-unit">KA%</span>
+                  <input
+                    type="number"
+                    className="text-input gov-num-input tnum"
+                    style={{ width: 54 }}
+                    min={25}
+                    max={80}
+                    data-policy-input="channel_shelf_life_ecom_pct"
+                    value={draft.channel_shelf_life_ecom_pct ?? 50}
+                    onChange={(e) => updateNum('channel_shelf_life_ecom_pct', Math.max(25, Math.min(80, Number(e.target.value) || 50)))}
+                  />
+                  <span className="gov-unit">电商%</span>
+                  <input
+                    type="number"
+                    className="text-input gov-num-input tnum"
+                    style={{ width: 54 }}
+                    min={15}
+                    max={60}
+                    data-policy-input="channel_shelf_life_clearance_pct"
+                    value={draft.channel_shelf_life_clearance_pct ?? 33}
+                    onChange={(e) => updateNum('channel_shelf_life_clearance_pct', Math.max(15, Math.min(60, Number(e.target.value) || 33)))}
+                  />
+                  <span className="gov-unit">特通%</span>
+                </div>
+              </div>
+            )}
             <div className="policy-field-row">
               <div className="policy-field-meta">
                 <strong>商超剩余保质期允收门槛</strong>
@@ -476,13 +693,36 @@ export default function SharedPolicyPanel() {
           </div>
         </div>
 
-        {/* 4. 食品工艺：质检静置缓冲、换线与过敏原清洗（CIP） */}
+        {/* 5. 换线/清洗模式与静置缓冲 */}
         <div className="policy-group-card">
           <div className="policy-group-head">
-            <strong>5. 质检静置缓冲、换线与过敏原 CIP 矩阵</strong>
-            <span className="pill pill-violet">L2 · 食品工艺</span>
+            <strong>5. 换线清洗模式、静置缓冲与工艺矩阵</strong>
+            <span className="pill pill-violet">L2 · 行业工艺</span>
           </div>
           <div className="policy-field-list">
+            <div className="policy-field-row">
+              <div className="policy-field-meta">
+                <strong>换产 / 清洗约束类型</strong>
+                <small>自动适配食品过敏原 CIP、日化色号清罐或离散换模，联动「一键少换线排顺」</small>
+              </div>
+              <div className="policy-field-ctrl">
+                <select
+                  className="ctx-select ctx-select-sm"
+                  data-policy-input="changeover_mode"
+                  value={draft.changeover_mode || 'allergen_cip'}
+                  onChange={(e) =>
+                    setDraft((prev) =>
+                      prev ? { ...prev, changeover_mode: e.target.value as NonNullable<SharedPolicyResponse['policy']['changeover_mode']> } : prev,
+                    )
+                  }
+                >
+                  <option value="allergen_cip">食品过敏原 + 口味 CIP 深洗</option>
+                  <option value="color_scent_clean">日化/化工 色号香型清罐</option>
+                  <option value="mold_tooling">离散制造 换模/换治具调机</option>
+                  <option value="none">无特殊换产清洗约束</option>
+                </select>
+              </div>
+            </div>
             <div className="policy-field-row">
               <div className="policy-field-meta">
                 <strong>半成品 / 冷却质检静置缓冲时长</strong>

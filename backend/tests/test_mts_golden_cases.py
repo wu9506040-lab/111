@@ -965,7 +965,7 @@ def test_v32_six_module_ssot_policy_cascade_rbac_sandbox_and_ai(isolated_app):
 
     # ---------- 2. 统一计划策略中心三端联动 ----------
     pol0 = client.get("/api/v1/policies/shared", headers=hdr).json()["data"]
-    assert len(pol0["templates"]) == 3
+    assert len(pol0["templates"]) == 5
     r_upd = client.put(
         "/api/v1/policies/shared",
         json={"updates": {"freeze_days": 4, "moq_cases": 500, "shelf_life_acceptance_ratio": 0.4}, "actor": "测试主管"},
@@ -1558,3 +1558,104 @@ def test_v51_whitebox_hover_pab_config_and_ai_precision(isolated_app) -> None:
     d_wh = r_wh.json()["data"]
     assert d_wh["structured_card"]["template"] == "inventory_expiry"
     assert "库容" in (d_wh["structured_card"].get("table") or {}).get("title", "")
+
+
+def test_v6_productization_l0_l1_l2_regenerate_sequence_and_channel_tiers(isolated_app) -> None:
+    """V6.0 三层可配置产品化 + 排产 3 档按最新实况重排 + 一键少洗线排顺 + 分渠道效期/离散切换闭环验收。"""
+    client, _ = isolated_app
+    hdr = _admin_headers(client)
+
+    # ---------- 1. L0/L1/L2 5 大跨行业模板切换与全站实时联动 ----------
+    pol0 = client.get("/api/v1/policies/shared", headers=hdr).json()["data"]
+    tpl_codes = [t["code"] for t in pol0["templates"]]
+    assert set(tpl_codes) >= {
+        "fmcg_standard",
+        "peak_festival_sprint",
+        "short_shelf_life_fresh",
+        "cosmetics_chemical_pack",
+        "discrete_general_mfg",
+    }
+    assert pol0["policy"]["aps_edit_mode"] == "protected_with_override"
+    assert pol0["policy"]["sandbox_auto_navigate_aps"] is True
+    assert pol0["policy"]["enable_shelf_life_control"] is True
+
+    # 套用「通用离散制造模板」-> 立即联动关闭效期管控、切为换模调机与敏捷直改
+    r_disc = client.post(
+        "/api/v1/policies/shared/apply-template",
+        json={"template_code": "discrete_general_mfg", "actor": "实施顾问"},
+        headers=hdr,
+    )
+    assert r_disc.status_code == 200, r_disc.text
+    meta_disc = client.get("/api/v1/meta/context", headers=hdr).json()["data"]
+    assert meta_disc["policy_ui"]["aps_edit_mode"] == "direct_edit"
+    assert meta_disc["policy_ui"]["enable_shelf_life_control"] is False
+    assert meta_disc["policy_ui"]["changeover_mode"] == "mold_tooling"
+
+    sop_disc = client.get("/api/v1/sop/health", headers=hdr).json()["data"]
+    assert sop_disc["policy_ui"]["enable_shelf_life_control"] is False
+    assert sop_disc["channel_shelf_life_alerts"] == []
+
+    # 切回「食品快消标准模板」-> 恢复效期管控 + 分渠道允收分级预警
+    r_fmcg = client.post(
+        "/api/v1/policies/shared/apply-template",
+        json={"template_code": "fmcg_standard", "actor": "实施顾问"},
+        headers=hdr,
+    )
+    assert r_fmcg.status_code == 200
+    sop_fmcg = client.get("/api/v1/sop/health", headers=hdr).json()["data"]
+    assert sop_fmcg["policy_ui"]["enable_shelf_life_control"] is True
+    assert sop_fmcg["policy_ui"]["channel_shelf_life_ka_pct"] == 67
+    assert len(sop_fmcg["channel_shelf_life_alerts"]) >= 1
+
+    # ---------- 2. 「按最新实况重新生成排产」预览 + 3 档模式 + 沙箱零污染 ----------
+    prev0 = client.get("/api/v1/aps/regenerate-preview?horizon_days=14", headers=hdr).json()["data"]
+    assert prev0["frozen_count"] >= 1
+    assert prev0["total_jobs"] >= 10
+    assert prev0["line_selection_label"]
+
+    # 先手工拖拽并锁一单，验证 clear_manual 能一键清空手拖锚点
+    aps0 = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    flex_wo = next(j for j in aps0["active_plan"]["items"] if not j["is_frozen"] and j["status"] == "已排产")
+    d_flex = aps0["day_labels"][5]["date"]
+    r_mv = client.post(
+        f"/api/v1/aps/work-orders/{flex_wo['mo_id']}/drag-move",
+        json={"target_line_code": flex_wo["line_code"], "target_start_date": d_flex, "actor": "排程员"},
+        headers=hdr,
+    )
+    assert r_mv.status_code == 200
+    prev1 = client.get("/api/v1/aps/regenerate-preview?horizon_days=14", headers=hdr).json()["data"]
+    assert prev1["pinned_manual_count"] >= 1
+
+    # 模式 1: keep_locked
+    r_rk = client.post("/api/v1/aps/recompute", json={"factory": "all", "horizon_days": 14, "mode": "keep_locked"}, headers=hdr)
+    assert r_rk.status_code == 200
+    assert r_rk.json()["data"]["regenerate_summary"]["mode"] == "keep_locked"
+
+    # 模式 2: clear_manual -> 清空手拖锚点恢复清爽最优初稿
+    r_rc = client.post("/api/v1/aps/recompute", json={"factory": "all", "horizon_days": 14, "mode": "clear_manual"}, headers=hdr)
+    assert r_rc.status_code == 200
+    assert r_rc.json()["data"]["regenerate_summary"]["cleared_manual_pins"] >= 1
+    prev2 = client.get("/api/v1/aps/regenerate-preview?horizon_days=14", headers=hdr).json()["data"]
+    assert prev2["pinned_manual_count"] == 0
+
+    # 模式 3: sync_demand_full
+    r_rs = client.post("/api/v1/aps/recompute", json={"factory": "all", "horizon_days": 14, "mode": "sync_demand_full"}, headers=hdr)
+    assert r_rs.status_code == 200
+    assert r_rs.json()["data"]["regenerate_summary"]["mode"] == "sync_demand_full"
+
+    # ---------- 3. 一键少洗线/少换产智能排顺（正式版 + 沙箱版） ----------
+    r_seq = client.post("/api/v1/aps/optimize-sequence", json={"factory": "all", "horizon_days": 14}, headers=hdr)
+    assert r_seq.status_code == 200, r_seq.text
+    seq_s = r_seq.json()["data"]["sequence_summary"]
+    assert seq_s["changeover_mode"] == "allergen_cip"
+    assert seq_s["reordered_jobs"] >= 1
+
+    # 沙箱内跑 aps_regenerate + aps_optimize_sequence 零污染正式库
+    sb = client.post("/api/v1/sandbox/start", json={"factory": "all"}, headers=hdr).json()["data"]
+    sid = sb["session_id"]
+    r_sb_reg = client.post(f"/api/v1/sandbox/{sid}/op", json={"op_type": "aps_regenerate", "payload": {"mode": "clear_manual"}}, headers=hdr)
+    assert r_sb_reg.status_code == 200, r_sb_reg.text
+    r_sb_seq = client.post(f"/api/v1/sandbox/{sid}/op", json={"op_type": "aps_optimize_sequence", "payload": {}}, headers=hdr)
+    assert r_sb_seq.status_code == 200, r_sb_seq.text
+    assert r_sb_seq.json()["data"]["ops_count"] == 2
+    client.delete(f"/api/v1/sandbox/{sid}", headers=hdr)

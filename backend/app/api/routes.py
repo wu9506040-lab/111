@@ -468,6 +468,8 @@ def meta_context() -> dict[str, Any]:
             ).fetchone()["c"]
         )
         llm_cfg = llm_client.get_effective_llm_config(conn)
+        from backend.app.services import planning_policy as _pp_meta
+        _mp = _pp_meta.get_shared_policy(conn)["policy"]
         return ok({
             "enterprise": dict(ent) if ent else {},
             "factories": factories,
@@ -476,6 +478,19 @@ def meta_context() -> dict[str, Any]:
                 "pending_reviews": pending_reviews,
                 "pending_events": pending_events,
                 "unseen_profiles": unseen_profiles,
+            },
+            "policy_ui": {
+                "aps_edit_mode": str(_mp.get("aps_edit_mode") or "protected_with_override"),
+                "sandbox_auto_navigate_aps": bool(_mp.get("sandbox_auto_navigate_aps", True)),
+                "default_regenerate_mode": str(_mp.get("default_regenerate_mode") or "keep_locked"),
+                "enable_ss_borrow_pool": bool(_mp.get("enable_ss_borrow_pool", True)),
+                "enable_shelf_life_control": bool(_mp.get("enable_shelf_life_control", True)),
+                "changeover_mode": str(_mp.get("changeover_mode") or "allergen_cip"),
+                "hold_stage_label": str(_mp.get("hold_stage_label") or "冷却/质检静置"),
+                "primary_unit": str(_mp.get("primary_unit") or "箱"),
+                "warehouse_mode": str(_mp.get("warehouse_mode") or "auto"),
+                "template_code": str(_mp.get("template_code") or "fmcg_standard"),
+                "template_name": str(_mp.get("template_name") or "食品快消标准模板（默认）"),
             },
             "llm_configured": llm_cfg.configured,
             "llm_model": llm_cfg.model if llm_cfg.configured else "local-tool-planner-v1",
@@ -1226,7 +1241,17 @@ def aps_overview(
 class ApsActionReq(BaseModel):
     factory: str = "all"
     horizon_days: int = 14
+    mode: str = "keep_locked"
     actor: str = "排程员"
+
+
+@router.get("/aps/regenerate-preview")
+def aps_regenerate_preview(
+    factory: str = Query(default="all"),
+    horizon_days: int = Query(default=14, ge=3, le=90),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(aps.get_regenerate_preview(conn, factory=factory, horizon_days=horizon_days))
 
 
 @router.post("/aps/recompute")
@@ -1237,6 +1262,23 @@ def aps_recompute_v3(
     with db_session() as conn:
         return ok(
             aps.recompute_aps_v3(
+                conn,
+                factory=body.factory,
+                horizon_days=body.horizon_days,
+                mode=body.mode,
+                actor=body.actor,
+            )
+        )
+
+
+@router.post("/aps/optimize-sequence")
+def aps_optimize_sequence_v3(
+    body: ApsActionReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            aps.optimize_changeover_sequence(
                 conn,
                 factory=body.factory,
                 horizon_days=body.horizon_days,

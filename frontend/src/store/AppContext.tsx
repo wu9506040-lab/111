@@ -23,6 +23,19 @@ export interface MetaContextData {
   factories: { factory_code: string; factory_name: string }[];
   versions: { version: string; batch_id: string; status: string; published_at: string }[];
   badges: { pending_reviews: number; pending_events: number; unseen_profiles: number };
+  policy_ui?: {
+    aps_edit_mode: 'strict_sandbox' | 'protected_with_override' | 'direct_edit';
+    sandbox_auto_navigate_aps: boolean;
+    default_regenerate_mode: 'keep_locked' | 'clear_manual' | 'sync_demand_full';
+    enable_ss_borrow_pool: boolean;
+    enable_shelf_life_control: boolean;
+    changeover_mode: 'allergen_cip' | 'color_scent_clean' | 'mold_tooling' | 'none';
+    hold_stage_label: string;
+    primary_unit: string;
+    warehouse_mode: string;
+    template_code: string;
+    template_name: string;
+  };
   llm_configured: boolean;
   llm_model: string;
 }

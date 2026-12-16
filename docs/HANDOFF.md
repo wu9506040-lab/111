@@ -5,6 +5,32 @@
 
 ---
 
+## 2026-12-16 · V6.0 三层可配置产品化引擎（L0/L1/L2 + 5 大跨行业模板）+ 排产防误触只读/沙箱自动跳转/3 档按最新实况重排/一键少洗线排顺 + 分渠道效期自适应
+
+- **完成阶段**：结合 Kinaxis Maestro、PlanetTogether、Siemens Opcenter APS、Asprova、SAP PP/DS 与 o9 Digital Brain 最佳实践，彻底完成产品化三层可配置升级与排产防误触闭环，实现一套内核通过配置无代码适配食品快消、短保乳饮、日化美妆与通用离散制造等多类工厂。
+
+### 1. 四大核心能力交付清单
+1. **三层可配置产品化策略中心（L0 + L1 + L2）与 5 大开箱行业模板（[planning_policy.py](file:///e:/new/backend/app/services/planning_policy.py)、[SharedPolicyPanel.tsx](file:///e:/new/frontend/src/components/SharedPolicyPanel.tsx)）**：
+   - 新增 **L0 企业工作流与交互治理层**：`aps_edit_mode`（`strict_sandbox` 仅沙箱 / `protected_with_override` 默认正式只读+沙箱为主+允许临时直改 / `direct_edit` 敏捷直拖）、`sandbox_auto_navigate_aps`（点模拟自动跳 `/aps`）、`default_regenerate_mode`、`enable_ss_borrow_pool`、`warehouse_mode`、`primary_unit`；
+   - 升级 **L2 可插拔行业特性插槽**：`enable_shelf_life_control` 效期开关（关闭后自动切离散库龄模式）、分渠道允收分级（高端商超 KA `67%` / 电商 `50%` / 特通 `33%`）、`changeover_mode`（食品过敏原 CIP / 日化色号清罐 / 离散换模 / 无约束）、`hold_stage_label`；
+   - 扩展至 **5 大跨行业开箱模板**：`fmcg_standard`（食品快消标准）、`peak_festival_sprint`（旺季冲刺）、`short_shelf_life_fresh`（短保鲜度）、`cosmetics_chemical_pack`（日化美妆/化工灌装）、`discrete_general_mfg`（通用离散/包材/小家电），并通过 `/meta/context`、`/aps/overview`、`/sop/health` 全站实时生效。
+2. **排产「正式防误触 · 沙箱自动跳转 · 改乱一键放弃 · Ctrl+Z 撤销」（[App.tsx](file:///e:/new/frontend/src/App.tsx)、[GlobalSimBar.tsx](file:///e:/new/frontend/src/components/GlobalSimBar.tsx)、[ApsPage.tsx](file:///e:/new/frontend/src/pages/ApsPage.tsx)）**：
+   - 默认正式态 `🔒 正式排产（防误触只读）` 禁用甘特误拖拽，点击编辑类按钮自动无缝克隆进隔离沙箱安全调产（改乱点一次「放弃推演」1 秒归零，无需狂点撤销），并按策略保留默认关闭的「🔓 临时直改」快捷切换；
+   - 在经营总览/销售预测/库存健康任意页点击顶栏「事件推演沙箱」或发起事件推演，按 L0 配置自动平滑跳转 `/aps` 甘特图；顶栏保留「前往甘特图调产 →」；支持 `Ctrl+Z` 快捷撤销。
+3. **「🔄 按最新实况重新生成排产」3 档智能重排 + 「✨ 一键少洗线/少换产排顺」（[aps.py](file:///e:/new/backend/app/services/aps.py)、[sandbox_engine.py](file:///e:/new/backend/app/services/sandbox_engine.py)、[routes.py](file:///e:/new/backend/app/api/routes.py)）**：
+   - 新增 `GET /api/v1/aps/regenerate-preview` 实时工厂实况快照与 `POST /api/v1/aps/recompute` 3 档模式（`keep_locked` 保锁单局部重排 / `clear_manual` 清空人工拖拽恢复最优初稿 / `sync_demand_full` 同步最新需求库存重建弹性工单并全线精排），弹窗支持「🧪 在沙箱生成并对比（推荐）」与「⚡ 直接重排并生效」双出口；
+   - 新增 `POST /api/v1/aps/optimize-sequence`（及沙箱 `aps_optimize_sequence`），按企业 `changeover_mode` 自动同品聚团、无敏优先排顺，实报节省换产/CIP 工时与等效释放箱数，并附带甘特图连带波纹高亮。
+4. **库存健康「分渠道效期提前预警 / 离散库龄自适应」（[sop.py](file:///e:/new/backend/app/services/sop.py)、[SopPage.tsx](file:///e:/new/frontend/src/pages/SopPage.tsx)）**：
+   - 开启效期时自动展示 `KA ≥67% / 电商 ≥50% / 特通 ≥33%` 分渠道允收分级预警条，提前 30 天指引商超临近红线批次改配电商消化保毛利；
+   - 切换离散制造模板关闭效期后，库存页 KPI 与提示自动平滑切为「无保质期 · 库龄呆滞模式」。
+
+### 2. 全量验证结果
+- **后端全量回归**：`pytest backend/tests/ -q` **108 passed, 0 failed**（含全新 `test_v6_productization_l0_l1_l2_regenerate_sequence_and_channel_tiers`）。
+- **前端构建与静态红线**：`tsc --noEmit && vite build` **0 报错**；`frontend/src` 中 `any` / `as any` / `eslint-disable` **`0` 匹配**。
+- **Playwright `1440×900` 实机验收**：经营总览点沙箱自动跳 `/aps` 并解锁拖拽、3 档按最新实况重排弹窗与沙箱执行、一键少洗线排顺、放弃推演还原只读保护态（`0` 可误拖单）与临时直改开关切换、库存分渠道效期条、策略中心 L0/L1/L2 与 5 大模板切离散模板实时隐藏效期全部通过，`overflow_x = 0`，控制台报错 `0`、页面异常 `0`、HTTP `>=400` `0`。
+
+---
+
 ## 2026-12-16 · V5.1 举一反千 · 全站白盒悬浮窗 + 真实数据闭环 + 人工干预配置 + AI 彻底根治答非所问
 
 - **完成阶段**：针对实机体验暴露的甘特图每日 24h 时间分配不可见、销售预测事件与模型配置不白盒、库存健康不干预走势失真/缺图例/缺安全库存与方案配置，以及 AI 助手在 `27w01` / `SKU-1001` / 临期批次 / CIP 规定 / 分仓库容等多场景答非所问与字段错配，完成 4 波系统性全栈升级与真机验收。

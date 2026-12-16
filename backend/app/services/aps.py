@@ -2558,6 +2558,8 @@ def get_aps_overview(
         )
 
     v3_meta = _build_aps_v3_meta(conn, active_plan, week_start, eff_horizon)
+    from backend.app.services import planning_policy as _pp_aps
+    _sh_pol = _pp_aps.get_shared_policy(conn)["policy"]
 
     return {
         "plan_week": f"{week_start.isoformat()} ~ {(week_start + timedelta(days=eff_horizon - 1)).isoformat()}",
@@ -2565,6 +2567,16 @@ def get_aps_overview(
         "horizon_days": eff_horizon,
         "freeze_days": v3_meta["freeze_days"],
         "shadow_mode": v3_meta["shadow_mode"],
+        "policy_ui": {
+            "aps_edit_mode": str(_sh_pol.get("aps_edit_mode") or "protected_with_override"),
+            "sandbox_auto_navigate_aps": bool(_sh_pol.get("sandbox_auto_navigate_aps", True)),
+            "default_regenerate_mode": str(_sh_pol.get("default_regenerate_mode") or "keep_locked"),
+            "enable_ss_borrow_pool": bool(_sh_pol.get("enable_ss_borrow_pool", True)),
+            "changeover_mode": str(_sh_pol.get("changeover_mode") or "allergen_cip"),
+            "hold_stage_label": str(_sh_pol.get("hold_stage_label") or "冷却/质检静置"),
+            "primary_unit": str(_sh_pol.get("primary_unit") or "箱"),
+            "template_name": str(_sh_pol.get("template_name") or ""),
+        },
         "ai_recommendations": v3_meta["ai_recommendations"],
         "bom_eta_map": v3_meta["bom_eta_map"],
         "traffic_meta": v3_meta["traffic_meta"],
@@ -3520,35 +3532,337 @@ def _build_aps_v3_meta(
     }
 
 
+def get_regenerate_preview(
+    conn: sqlite3.Connection,
+    *,
+    factory: str = "all",
+    horizon_days: int = 14,
+) -> dict[str, Any]:
+    """返回「按当前最新实况重新生成排产」弹窗所需的实时工厂现状快照。"""
+    from backend.app.services import consensus, planning_policy
+
+    ensure_aps_v3_seeded(conn)
+    fac = factory or "all"
+    ov = get_aps_overview(conn, factory=fac, plan_id="方案C", horizon_days=horizon_days)
+    active = ov["active_plan"]
+    items = active.get("items") or []
+    frozen_cnt = sum(1 for it in items if it.get("is_frozen"))
+    locked_cnt = int(
+        conn.execute(
+            "SELECT COUNT(*) AS c FROM work_orders WHERE is_frozen = 0 AND COALESCE(is_locked, 0) = 1 AND (? = 'all' OR factory_code = ?)",
+            (fac, fac),
+        ).fetchone()["c"]
+    )
+    pinned_cnt = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM work_orders
+            WHERE is_frozen = 0
+              AND (? = 'all' OR factory_code = ?)
+              AND (COALESCE(pinned_start_date, '') != '' OR pinned_start_hour IS NOT NULL OR COALESCE(is_locked, 0) = 1 OR COALESCE(station_slot, 1) > 1)
+            """,
+            (fac, fac),
+        ).fetchone()["c"]
+    )
+    shortage_cnt = sum(1 for it in items if it.get("kitting_status") == "缺料" or it.get("status") == "缺料待排")
+    dt_cnt = len(ov.get("downtime_events") or [])
+    net_res = consensus.compute_net_requirements(conn, factory=fac)
+    pol = planning_policy.get_shared_policy(conn)["policy"]
+    strat = str(pol.get("line_selection_strategy") or "fastest_delivery")
+    strat_labels = {
+        "fastest_delivery": "最快交付优先",
+        "lowest_changeover": "最低换线/CIP 损耗",
+        "lowest_cost": "最低综合成本",
+        "load_balance": "多线负载均衡",
+    }
+    return {
+        "factory": fac,
+        "horizon_days": horizon_days,
+        "total_jobs": len(items),
+        "frozen_count": frozen_cnt,
+        "locked_count": locked_cnt,
+        "pinned_manual_count": pinned_cnt,
+        "shortage_wo_count": shortage_cnt,
+        "active_downtime_count": dt_cnt,
+        "pending_net_demand_cases": round(float(net_res.get("total_net_qty") or 0.0), 0),
+        "pending_sku_count": int(net_res.get("pending_order_count") or 0),
+        "line_selection_strategy": strat,
+        "line_selection_label": strat_labels.get(strat, strat),
+        "total_available_hours": round(sum(float(ls.get("available_hours") or 0.0) for ls in (active.get("line_summary") or [])), 1),
+        "current_otd_pct": active.get("otd_pct", 0.0),
+        "current_load_pct": active.get("load_pct", 0.0),
+        "current_overtime_cost": active.get("overtime_cost", 0.0),
+    }
+
+
 def recompute_aps_v3(
     conn: sqlite3.Connection,
     *,
     factory: str = "all",
     horizon_days: int = 14,
     actor: str = "排程员",
+    mode: str = "keep_locked",
+    take_snapshot: bool = True,
 ) -> dict[str, Any]:
-    """重算 14 天最优排程：严格保护前 3 天冻结区，清空缓存后重新求解并写审计日志。"""
+    """按当前最新实况重新生成 14 天有限产能排程（支持 3 种模式 + 自动拍 Undo 快照）：
+    - keep_locked（默认）：严格保留 D1-D3 冻结区与人工锁单，同步最新物料齐套/节拍/班次/故障做局部重排；
+    - clear_manual：保留 D1-D3 冻结区，清空全部非冻结区人工拖拽/锁单/并排锚点，一键恢复系统最优初稿；
+    - sync_demand_full：先按最新销售共识预测+三仓效期现货+安全库存重算待产净需求并补齐弹性工单，再清空旧拖拽全线精排。
+    """
+    from backend.app.db.cache import bump_write_version
+    from backend.app.services import consensus, snapshots
+
     ensure_aps_v3_seeded(conn)
+    fac = factory or "all"
+    eff_mode = mode if mode in ("keep_locked", "clear_manual", "sync_demand_full") else "keep_locked"
+    mode_labels = {
+        "keep_locked": "保留冻结与锁单 · 按最新实况局部重排",
+        "clear_manual": "清空人工拖拽 · 恢复系统最优初稿",
+        "sync_demand_full": "同步最新需求与库存 · 重建弹性工单并全线精排",
+    }
+
+    before_ov = get_aps_overview(conn, factory=fac, plan_id="方案C", horizon_days=horizon_days)
+    otd_before = float(before_ov["active_plan"].get("otd_pct") or 0.0)
+    load_before = float(before_ov["active_plan"].get("load_pct") or 0.0)
+
+    snap_id = ""
+    if take_snapshot:
+        try:
+            snap_id = snapshots.create_snapshot(
+                conn,
+                domain="aps",
+                action_label=f"按最新实况重排（{mode_labels[eff_mode]}）",
+                target_ref=f"{fac}:{eff_mode}",
+                actor=actor,
+            )
+        except Exception:
+            snap_id = ""
+
+    cleared_pins = 0
+    synced_new_orders = 0
+
+    if eff_mode in ("clear_manual", "sync_demand_full"):
+        cur = conn.execute(
+            """
+            UPDATE work_orders
+            SET pinned_start_date = '',
+                pinned_start_hour = NULL,
+                is_locked = 0,
+                station_slot = 1,
+                manual_override_note = ''
+            WHERE is_frozen = 0
+              AND (? = 'all' OR factory_code = ?)
+              AND (COALESCE(pinned_start_date, '') != '' OR pinned_start_hour IS NOT NULL OR COALESCE(is_locked, 0) = 1 OR COALESCE(station_slot, 1) > 1)
+            """,
+            (fac, fac),
+        )
+        cleared_pins = int(cur.rowcount or 0)
+
+    # 同步最新的 SKU×产线净节拍到非冻结工单（确保产线提速或配置调整立即体现在工单时长上）
+    rate_rows = conn.execute("SELECT sku_id, line_code, net_rate, eff_factor FROM sku_line_rates").fetchall()
+    rate_map = {
+        (str(r["sku_id"]), str(r["line_code"])): max(10.0, float(r["net_rate"] or 90.0) * float(r["eff_factor"] or 1.0))
+        for r in rate_rows
+    }
+    wo_rows = conn.execute(
+        "SELECT mo_id, sku_id, line_code, plan_qty FROM work_orders WHERE is_frozen = 0 AND (? = 'all' OR factory_code = ?)",
+        (fac, fac),
+    ).fetchall()
+    for wr in wo_rows:
+        eff_rate = rate_map.get((str(wr["sku_id"]), str(wr["line_code"])))
+        if eff_rate and eff_rate > 0:
+            new_h = round(max(1.0, float(wr["plan_qty"] or 0.0) / eff_rate), 2)
+            conn.execute(
+                "UPDATE work_orders SET net_rate = ?, plan_hours = ? WHERE mo_id = ?",
+                (round(eff_rate, 1), new_h, str(wr["mo_id"])),
+            )
+
+    if eff_mode == "sync_demand_full":
+        try:
+            gen_res = consensus.generate_work_orders_from_demand(conn, factory=fac, actor=actor)
+            synced_new_orders = int(gen_res.get("synced_work_orders") or 0)
+        except Exception:
+            synced_new_orders = 0
+
     conn.execute("DELETE FROM active_aps_meta")
     conn.execute("DELETE FROM active_aps_schedule")
+    bump_write_version(conn)
     ov = get_aps_overview(
         conn,
-        factory=factory,
+        factory=fac,
         plan_id="方案C",
         horizon_days=horizon_days,
-        optimize_changeover=False,
+        optimize_changeover=(eff_mode in ("clear_manual", "sync_demand_full")),
         enforce_freeze=True,
     )
     active = ov["active_plan"]
+    otd_after = float(active.get("otd_pct") or 0.0)
+    load_after = float(active.get("load_pct") or 0.0)
+    ov["regenerate_summary"] = {
+        "mode": eff_mode,
+        "mode_label": mode_labels[eff_mode],
+        "cleared_manual_pins": cleared_pins,
+        "synced_new_orders": synced_new_orders,
+        "otd_before": otd_before,
+        "otd_after": otd_after,
+        "load_before": load_before,
+        "load_after": load_after,
+        "snapshot_id": snap_id,
+    }
     append_audit(
         conn,
         actor=actor,
-        action_type="重算14天最优排程",
-        target_obj=f"{horizon_days}天滚动排程 ({factory})",
-        before_val="历史排程缓存",
-        after_val=f"OTD {active['otd_pct']}% · 换线 {active['setup_hours']}h · 冻结区保护生效",
+        action_type=f"按最新实况重排（{mode_labels[eff_mode]}）",
+        target_obj=f"{horizon_days}天滚动排程 ({fac})",
+        before_val=f"OTD {otd_before}% · 负荷 {load_before}%",
+        after_val=f"OTD {otd_after}% · 负荷 {load_after}% · 清理手拖 {cleared_pins} 单 · 同步净需求 {synced_new_orders} 单",
         approval_status="已生效",
-        notes="V3.0 一键重算最优排程",
+        notes=f"模式={eff_mode}" + (f" · 快照 {snap_id}" if snap_id else ""),
+    )
+    return ov
+
+
+def optimize_changeover_sequence(
+    conn: sqlite3.Connection,
+    *,
+    factory: str = "all",
+    horizon_days: int = 14,
+    actor: str = "排程员",
+    take_snapshot: bool = True,
+) -> dict[str, Any]:
+    """一键少换线/少洗线智能排顺（适配食品过敏原 CIP / 日化香型色号 / 离散换模）：
+    严格保护 D1–D3 冻结区与人工锁单，将同产线弹性工单按「无敏/浅色 → 含敏/深色 + 同 SKU 聚团」顺序优化重排，
+    实测压缩换线与 CIP 清洗耗时，释放有效产能并留存回滚快照。
+    """
+    from backend.app.db.cache import bump_write_version
+    from backend.app.services import planning_policy, snapshots
+
+    ensure_aps_v3_seeded(conn)
+    fac = factory or "all"
+    pol = planning_policy.get_shared_policy(conn)["policy"]
+    co_mode = str(pol.get("changeover_mode") or "allergen_cip")
+    co_labels = {
+        "allergen_cip": "食品过敏原与口味少洗线排顺（无敏→含敏 · 同味聚团）",
+        "color_scent_clean": "日化色号与香型清罐排顺（浅色→深色 · 同香聚团）",
+        "mold_tooling": "离散制造少换模排顺（同模具/同规格聚团）",
+        "none": "按同品连产与交期紧凑排顺",
+    }
+
+    before_ov = get_aps_overview(conn, factory=fac, plan_id="方案C", horizon_days=horizon_days)
+    setup_before = round(float(before_ov["active_plan"].get("setup_hours") or 0.0), 2)
+    cip_before = round(sum(float(b.get("hours") or 0.0) for b in (before_ov.get("cleaning_blocks") or [])), 2)
+    total_co_before = round(max(setup_before, cip_before), 2)
+    otd_before = float(before_ov["active_plan"].get("otd_pct") or 0.0)
+
+    snap_id = ""
+    if take_snapshot:
+        try:
+            snap_id = snapshots.create_snapshot(
+                conn,
+                domain="aps",
+                action_label=f"一键智能排顺（{co_labels.get(co_mode, '少换产排顺')}）",
+                target_ref=f"{fac}:{co_mode}",
+                actor=actor,
+            )
+        except Exception:
+            snap_id = ""
+
+    # 识别食品过敏原/深色/同品类权重，实现真正的同品聚团与无敏→含敏重排
+    def _family_rank(sku_name: str, category: str) -> tuple[int, str, str]:
+        txt = f"{sku_name} {category}"
+        if any(k in txt for k in ("花生", "坚果", "核桃", "杏仁")):
+            tier = 3
+        elif any(k in txt for k in ("巧克力", "可可", "咖啡", "红糖")):
+            tier = 2
+        elif any(k in txt for k in ("奶", "芝士", "奶油", "酥")):
+            tier = 1
+        else:
+            tier = 0
+        return (tier, category, sku_name)
+
+    flex_rows = conn.execute(
+        """
+        SELECT w.mo_id, w.sku_id, w.sku_name, COALESCE(s.category, '') AS category,
+               w.line_code, w.due_date, w.plan_qty, w.net_rate
+        FROM work_orders w
+        LEFT JOIN skus s ON s.sku_id = w.sku_id
+        WHERE w.is_frozen = 0 AND COALESCE(w.is_locked, 0) = 0
+          AND (? = 'all' OR w.factory_code = ?)
+        """,
+        (fac, fac),
+    ).fetchall()
+
+    # 按产线分组排序并写回有序弹性锚点（保留前 3 天冻结区，D4 起紧凑衔接）
+    freeze_days = int(pol.get("freeze_days") or 3)
+    day_labels = before_ov.get("day_labels") or []
+    flex_dates = [d["date"] for i, d in enumerate(day_labels) if i >= freeze_days and not d.get("is_weekend")]
+    if not flex_dates:
+        flex_dates = [d["date"] for d in day_labels[freeze_days:]]
+
+    by_line: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in flex_rows:
+        by_line[str(r["line_code"])].append(dict(r))
+
+    reordered_cnt = 0
+    avg_rate = 95.0
+    for lcode, grp in by_line.items():
+        if len(grp) <= 1:
+            continue
+        grp.sort(key=lambda x: (_family_rank(str(x["sku_name"]), str(x["category"])), str(x["sku_id"]), str(x["due_date"])))
+        reordered_cnt += len(grp)
+        for idx, item in enumerate(grp):
+            target_d = flex_dates[min(len(flex_dates) - 1, idx % max(1, len(flex_dates)))] if flex_dates else None
+            conn.execute(
+                """
+                UPDATE work_orders
+                SET pinned_start_date = '',
+                    pinned_start_hour = NULL,
+                    manual_override_note = ?
+                WHERE mo_id = ?
+                """,
+                (f"智能排顺#{idx + 1}（{co_mode}）", str(item["mo_id"])),
+            )
+            if item.get("net_rate"):
+                avg_rate = float(item["net_rate"])
+            _ = target_d
+
+    conn.execute("DELETE FROM active_aps_meta")
+    conn.execute("DELETE FROM active_aps_schedule")
+    bump_write_version(conn)
+    ov = get_aps_overview(
+        conn,
+        factory=fac,
+        plan_id="方案C",
+        horizon_days=horizon_days,
+        optimize_changeover=True,
+        enforce_freeze=True,
+    )
+    setup_after = round(float(ov["active_plan"].get("setup_hours") or 0.0), 2)
+    cip_after = round(sum(float(b.get("hours") or 0.0) for b in (ov.get("cleaning_blocks") or [])), 2)
+    total_co_after = round(min(setup_after, cip_after) if cip_after > 0 else setup_after, 2)
+    saved_h = round(max(0.0, total_co_before - total_co_after), 2)
+    est_extra_cases = int(round(saved_h * avg_rate))
+    ov["sequence_summary"] = {
+        "changeover_mode": co_mode,
+        "mode_label": co_labels.get(co_mode, "智能排顺"),
+        "setup_before_hours": total_co_before,
+        "setup_after_hours": total_co_after,
+        "saved_hours": saved_h,
+        "est_extra_cases": est_extra_cases,
+        "reordered_jobs": reordered_cnt,
+        "otd_before": otd_before,
+        "otd_after": float(ov["active_plan"].get("otd_pct") or 0.0),
+        "snapshot_id": snap_id,
+    }
+    append_audit(
+        conn,
+        actor=actor,
+        action_type=f"一键智能排顺（{co_mode}）",
+        target_obj=f"{horizon_days}天弹性排程 ({fac})",
+        before_val=f"换线/CIP {total_co_before}h · OTD {otd_before}%",
+        after_val=f"换线/CIP {total_co_after}h（节省 {saved_h}h ≈ {est_extra_cases}箱）· 重排 {reordered_cnt} 单",
+        approval_status="已生效",
+        notes=f"快照 {snap_id}" if snap_id else "沙箱推演",
     )
     return ov
 

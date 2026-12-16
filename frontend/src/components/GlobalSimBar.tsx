@@ -57,6 +57,7 @@ export default function GlobalSimBar() {
   const navigate = useNavigate();
   const location = useLocation();
   const {
+    meta,
     simState,
     exitGlobalSim,
     resetGlobalSim,
@@ -290,6 +291,9 @@ export default function GlobalSimBar() {
       if (res) {
         setSandboxEventText('');
         setSandboxCandidatesOpen(true);
+        if ((meta?.policy_ui?.sandbox_auto_navigate_aps ?? true) && location.pathname !== '/aps') {
+          navigate('/aps');
+        }
       }
     };
 
@@ -378,8 +382,8 @@ export default function GlobalSimBar() {
               ↩ 撤销
             </button>
             {location.pathname !== '/aps' && (
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/aps')}>
-                去甘特图
+              <button type="button" className="btn btn-sm btn-soft" data-sandbox-goto-aps="1" onClick={() => navigate('/aps')}>
+                前往甘特图调产 →
               </button>
             )}
             <button

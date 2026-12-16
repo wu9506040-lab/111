@@ -146,9 +146,34 @@ interface ProductSummary {
   warehouse_levels: WarehouseLevel[];
 }
 
+interface ChannelShelfLifeAlert {
+  sku_id: string;
+  sku_name: string;
+  warehouse_name: string;
+  on_hand: number;
+  remain_days: number;
+  total_days: number;
+  ratio_pct: number;
+  tier_label: string;
+  recommended_action: string;
+  tone: 'risk' | 'warn' | 'info';
+}
+
+interface SopPolicyUi {
+  enable_shelf_life_control: boolean;
+  channel_shelf_life_ka_pct: number;
+  channel_shelf_life_ecom_pct: number;
+  channel_shelf_life_clearance_pct: number;
+  warehouse_mode: string;
+  primary_unit: string;
+  template_name: string;
+}
+
 interface InventoryHealthResponse {
   warehouses: WarehouseInfo[];
   categories: string[];
+  policy_ui?: SopPolicyUi;
+  channel_shelf_life_alerts?: ChannelShelfLifeAlert[];
   kpis: {
     total_stock_qty: number;
     on_hand_qty: number;
@@ -374,7 +399,10 @@ export default function SopPage() {
   }, [loadData, refreshTick]);
 
   const warehouses = useMemo(() => health?.warehouses ?? [], [health]);
-  const isSingleWarehouse = warehouses.length === 1;
+  const policyUi = health?.policy_ui;
+  const shelfLifeEnabled = policyUi?.enable_shelf_life_control ?? true;
+  const isSingleWarehouse = warehouses.length === 1 || policyUi?.warehouse_mode === 'single';
+  const channelAlerts = health?.channel_shelf_life_alerts ?? [];
 
   const filteredAlerts = useMemo(() => {
     const list = health?.alerts ?? [];
@@ -808,12 +836,16 @@ export default function SopPage() {
           </div>
         </RichHoverCard>
 
-        {/* KPI 3：食品临期 (<1/3 保质期) 与库龄分布（补齐颜色图例说明） */}
+        {/* KPI 3：食品临期 (<1/3 保质期) 与库龄分布（关闭效期时自动切为通用离散库龄呆滞视图） */}
         <RichHoverCard
-          title="食品临期 (<1/3保质期) 与库龄结构"
-          badge={`${kpis?.expiry_risk.near_expiry_count ?? 0} 批预警`}
+          title={shelfLifeEnabled ? '食品临期 (<1/3保质期) 与分渠道效期' : '通用库存库龄结构与呆滞监控'}
+          badge={shelfLifeEnabled ? `${kpis?.expiry_risk.near_expiry_count ?? 0} 批预警` : '库龄呆滞视图'}
           badgeTone="warn"
-          formula="剩余保质期 ÷ 总保质期 < 33.3%（商超允收红线）即标紫预警，并在需求净算中自动剔除"
+          formula={
+            shelfLifeEnabled
+              ? `高端商超 ≥ ${policyUi?.channel_shelf_life_ka_pct ?? 67}% · 电商 ≥ ${policyUi?.channel_shelf_life_ecom_pct ?? 50}% · 特通清仓红线 < ${policyUi?.channel_shelf_life_clearance_pct ?? 33}%`
+              : '已在统一策略中心关闭保质期管控：按库龄天数监控周转（>42天偏慢积压预警）'
+          }
           rows={(kpis?.expiry_risk.aging_buckets ?? []).map((a) => ({
             label: a.label,
             value: `${a.pct}%`,
@@ -821,14 +853,17 @@ export default function SopPage() {
             tone: a.key === 'expiry' ? 'risk' : a.key === 'slow' ? 'warn' : 'ok',
           }))}
           bullets={[
-            `当前临期库存 ${fmtNum(kpis?.expiry_risk.near_expiry_qty ?? 0, 0)} 箱，占压资金 ¥${fmtNum(kpis?.expiry_risk.near_expiry_value_wan ?? 0, 1)} 万`,
-            '点击此卡或切换左侧「临期」标签可直接启动特惠促销清仓算账。',
+            shelfLifeEnabled
+              ? `当前临期库存 ${fmtNum(kpis?.expiry_risk.near_expiry_qty ?? 0, 0)} 箱，占压资金 ¥${fmtNum(kpis?.expiry_risk.near_expiry_value_wan ?? 0, 1)} 万；分渠道分级命中 ${channelAlerts.length} 批`
+              : '当前采用离散制造/无保质期策略，如需开启效期管控可前往「统一计划策略中心」切换。',
           ]}
         >
-          <div className="card v3-kpi-card" style={{ cursor: 'pointer' }} onClick={() => setSevFilter('expiry')}>
+          <div className="card v3-kpi-card" data-sop-shelf-card="1" style={{ cursor: 'pointer' }} onClick={() => setSevFilter(shelfLifeEnabled ? 'expiry' : 'overstock')}>
             <div className="v3-kpi-head">
-              <span>食品临期 (&lt;1/3保质期) 与库龄</span>
-              <span className="pill pill-warn">{kpis?.expiry_risk.near_expiry_count ?? 0} 批次预警</span>
+              <span>{shelfLifeEnabled ? '食品临期 (<1/3保质期) 与库龄' : '库存库龄与呆滞资金（无保质期模式）'}</span>
+              <span className="pill pill-warn">
+                {shelfLifeEnabled ? `${kpis?.expiry_risk.near_expiry_count ?? 0} 批次预警` : '已关效期 · 库龄模式'}
+              </span>
             </div>
             <div className="v3-kpi-val tnum">
               {unit === 'qty'
@@ -854,7 +889,9 @@ export default function SopPage() {
               ))}
             </div>
             <div className="v3-kpi-foot">
-              占压资金 ¥{fmtNum(kpis?.expiry_risk.near_expiry_value_wan ?? 0, 1)}万 · 严格执行食品 1/3 允收红线
+              {shelfLifeEnabled
+                ? `占压 ¥${fmtNum(kpis?.expiry_risk.near_expiry_value_wan ?? 0, 1)}万 · KA≥${policyUi?.channel_shelf_life_ka_pct ?? 67}% / 电商≥${policyUi?.channel_shelf_life_ecom_pct ?? 50}% / 特通≥${policyUi?.channel_shelf_life_clearance_pct ?? 33}%`
+                : '当前企业策略关闭效期管控 · 按库龄与周转天数监控呆滞风险'}
             </div>
           </div>
         </RichHoverCard>
@@ -940,6 +977,35 @@ export default function SopPage() {
           )}
         </div>
       </div>
+
+      {/* 分渠道效期允收提前预警条（开启效期且存在跌破高端商超/电商红线批次时自动展示） */}
+      {view === 'product' && shelfLifeEnabled && channelAlerts.length > 0 && (
+        <div className="card v3-channel-tier-bar" data-channel-shelf-bar="1">
+          <div className="v3-channel-tier-head">
+            <div>
+              <strong>🎯 分渠道保质期允收分级预警（高端商超 ≥{policyUi?.channel_shelf_life_ka_pct ?? 67}% · 电商 ≥{policyUi?.channel_shelf_life_ecom_pct ?? 50}% · 特通 ≥{policyUi?.channel_shelf_life_clearance_pct ?? 33}%）</strong>
+              <small>提前 30 天拦截临近商超红线批次并建议改配电商/经销消化，避免等到跌破 1/3 才折价报废</small>
+            </div>
+            <button type="button" className="btn btn-xs" onClick={() => navigate('/governance?tab=policy')}>
+              调整渠道允收红线 →
+            </button>
+          </div>
+          <div className="v3-channel-tier-chips">
+            {channelAlerts.slice(0, 4).map((ca, idx) => (
+              <div key={`${ca.sku_id}-${ca.warehouse_name}-${idx}`} className={`v3-channel-chip is-${ca.tone}`}>
+                <div className="v3-channel-chip-top">
+                  <strong>{ca.sku_name}</strong>
+                  <span className={`pill pill-${ca.tone === 'risk' ? 'risk' : ca.tone === 'warn' ? 'warn' : 'info'}`}>{ca.tier_label}</span>
+                </div>
+                <div className="v3-channel-chip-sub tnum">
+                  {ca.warehouse_name} · {fmtNum(ca.on_hand, 0)}箱 · 剩 {ca.remain_days}/{ca.total_days}天 ({ca.ratio_pct}%)
+                </div>
+                <small>{ca.recommended_action}</small>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 主工作区：成品分仓调拨 vs 原材料齐套 */}
       {view === 'product' ? (

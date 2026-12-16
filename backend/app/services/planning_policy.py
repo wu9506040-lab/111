@@ -27,6 +27,13 @@ from backend.app.db.connection import append_audit, now_iso
 DEFAULT_POLICY: dict[str, Any] = {
     "template_code": "fmcg_standard",
     "template_name": "食品快消标准模板（默认）",
+    # --- L0 企业工作流与交互治理 ---
+    "aps_edit_mode": "protected_with_override",  # strict_sandbox | protected_with_override | direct_edit
+    "sandbox_auto_navigate_aps": True,
+    "default_regenerate_mode": "keep_locked",  # keep_locked | clear_manual | sync_demand_full
+    "enable_ss_borrow_pool": True,
+    "warehouse_mode": "auto",  # auto | multi_drp | single
+    "primary_unit": "箱",  # 箱 | 件 | 托 | 套 | 瓶
     # --- L1 通用制造计划内核 ---
     "demand_time_fence_days": 7,
     "planning_time_fence_days": 21,
@@ -54,10 +61,16 @@ DEFAULT_POLICY: dict[str, Any] = {
     "eta_driven_earliest_start": True,
     "schedule_grace_days": 1,
     "urgent_order_priority_reservation": True,
-    # --- L2 食品快消行业配置包 ---
+    # --- L2 行业特性可插拔配置包 ---
+    "enable_shelf_life_control": True,
     "shelf_life_acceptance_ratio": 0.333,
+    "channel_shelf_life_ka_pct": 67,
+    "channel_shelf_life_ecom_pct": 50,
+    "channel_shelf_life_clearance_pct": 33,
     "fefo_enabled": True,
     "prefer_drp_transfer": True,
+    "changeover_mode": "allergen_cip",  # allergen_cip | color_scent_clean | mold_tooling | none
+    "hold_stage_label": "冷却/质检静置",
     "multi_stage_enabled": True,
     "qc_hold_hours_default": 1.5,
     "allergen_cip_minutes": 45,
@@ -115,6 +128,54 @@ INDUSTRY_TEMPLATES: dict[str, dict[str, Any]] = {
             "line_selection_strategy": "lowest_changeover",
             "qc_hold_hours_default": 2.0,
             "allergen_cip_minutes": 60,
+            "aps_edit_mode": "strict_sandbox",
+            "channel_shelf_life_ka_pct": 75,
+            "channel_shelf_life_ecom_pct": 60,
+            "channel_shelf_life_clearance_pct": 50,
+        },
+    },
+    "cosmetics_chemical_pack": {
+        "template_code": "cosmetics_chemical_pack",
+        "template_name": "日化美妆 / 化工灌装模板",
+        "description": "面向洗护/美妆/精细化工灌装厂：色号与香型清罐换产（35m）、陈化静置 2h、24个月长效期 33% 预警、沙箱为主+允许临时直改。",
+        "highlights": ["色号香型清罐 35m", "陈化静置 2.0h", "33% 效期预警", "沙箱+直改"],
+        "values": {
+            **DEFAULT_POLICY,
+            "template_code": "cosmetics_chemical_pack",
+            "template_name": "日化美妆 / 化工灌装模板",
+            "aps_edit_mode": "protected_with_override",
+            "enable_shelf_life_control": True,
+            "shelf_life_acceptance_ratio": 0.333,
+            "channel_shelf_life_ka_pct": 60,
+            "channel_shelf_life_ecom_pct": 45,
+            "channel_shelf_life_clearance_pct": 33,
+            "changeover_mode": "color_scent_clean",
+            "hold_stage_label": "陈化静置/理化检验",
+            "qc_hold_hours_default": 2.0,
+            "allergen_cip_minutes": 35,
+            "standard_changeover_minutes": 15,
+            "primary_unit": "箱",
+        },
+    },
+    "discrete_general_mfg": {
+        "template_code": "discrete_general_mfg",
+        "template_name": "通用离散 / 包材 / 小家电模板",
+        "description": "面向无保质期离散制造厂：自动关闭效期临期与过敏原 CIP，切为换模调机（25m）与库龄呆滞监控，支持敏捷直改排程。",
+        "highlights": ["关闭效期切库龄", "换模调机 25m", "敏捷直改排程", "通用件/箱"],
+        "values": {
+            **DEFAULT_POLICY,
+            "template_code": "discrete_general_mfg",
+            "template_name": "通用离散 / 包材 / 小家电模板",
+            "aps_edit_mode": "direct_edit",
+            "enable_shelf_life_control": False,
+            "fefo_enabled": False,
+            "changeover_mode": "mold_tooling",
+            "hold_stage_label": "老化测试/首件检验",
+            "multi_stage_enabled": False,
+            "qc_hold_hours_default": 0.0,
+            "allergen_cip_minutes": 25,
+            "standard_changeover_minutes": 10,
+            "primary_unit": "箱",
         },
     },
 }
@@ -371,6 +432,7 @@ def get_shared_policy(conn: sqlite3.Connection) -> dict[str, Any]:
         "updated_by": str(row["updated_by"]) if row else "系统默认",
         "updated_at": str(row["updated_at"]) if row else "",
         "groups": POLICY_GROUPS,
+        "l0_workflow_groups": [g for g in POLICY_GROUPS if g["layer"] == "L0"],
         "l1_kernel_groups": [g for g in POLICY_GROUPS if g["layer"] == "L1"],
         "l2_fmcg_groups": [g for g in POLICY_GROUPS if g["layer"] == "L2"],
         "templates": templates_out,
@@ -396,7 +458,7 @@ def _coerce_policy_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
         "demand_time_fence_days": (1, 14),
         "planning_time_fence_days": (7, 42),
         "freeze_days": (1, 7),
-        "aps_horizon_days": (7, 28),
+        "aps_horizon_days": (7, 30),
         "default_transit_lead_days": (0, 14),
         "lot_multiple_cases": (1, 1000),
         "moq_cases": (10, 5000),
@@ -404,6 +466,9 @@ def _coerce_policy_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
         "schedule_grace_days": (0, 5),
         "allergen_cip_minutes": (10, 240),
         "standard_changeover_minutes": (5, 120),
+        "channel_shelf_life_ka_pct": (30, 90),
+        "channel_shelf_life_ecom_pct": (20, 80),
+        "channel_shelf_life_clearance_pct": (10, 70),
     }
     float_bounds = {
         "default_safety_stock_days": (0.0, 60.0),
@@ -426,6 +491,9 @@ def _coerce_policy_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
         "fefo_enabled",
         "multi_stage_enabled",
         "parallel_stations_enabled",
+        "sandbox_auto_navigate_aps",
+        "enable_ss_borrow_pool",
+        "enable_shelf_life_control",
     }
 
     for k, v in norm_patch.items():
@@ -459,6 +527,18 @@ def _coerce_policy_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
             next_p["line_weight_changeover"] = wc
             next_p["line_weight_cost"] = wcost
             next_p["line_weight_balance"] = wb
+        elif k == "aps_edit_mode" and str(v) in ("strict_sandbox", "protected_with_override", "direct_edit"):
+            next_p[k] = str(v)
+        elif k == "default_regenerate_mode" and str(v) in ("keep_locked", "clear_manual", "sync_demand_full"):
+            next_p[k] = str(v)
+        elif k == "warehouse_mode" and str(v) in ("auto", "multi_drp", "single"):
+            next_p[k] = str(v)
+        elif k == "changeover_mode" and str(v) in ("allergen_cip", "color_scent_clean", "mold_tooling", "none"):
+            next_p[k] = str(v)
+        elif k == "primary_unit" and str(v).strip() in ("箱", "件", "托", "套", "瓶", "kg"):
+            next_p[k] = str(v).strip()
+        elif k == "hold_stage_label" and str(v).strip():
+            next_p[k] = str(v).strip()[:24]
         elif k in ("template_code", "template_name"):
             next_p[k] = str(v)
 

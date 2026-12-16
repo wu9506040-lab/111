@@ -2036,8 +2036,11 @@ def get_inventory_health_v3(
                         [
                             {
                                 "id": "opt_balanced",
+                                "option_id": "opt_balanced",
                                 "title": "方案 A · 调拨+补产均衡（推荐）",
+                                "subtitle": f"先调拨 {int(rec_transfer):,} 箱 48h 止血断货 + 工厂弹性区补产 {int(rec_produce):,} 箱回补安全垫",
                                 "tag": "综合净收益最高",
+                                "recommended": True,
                                 "transfer_qty": rec_transfer,
                                 "produce_qty": rec_produce,
                                 "discount_pct": 0,
@@ -2045,7 +2048,9 @@ def get_inventory_health_v3(
                             },
                             {
                                 "id": "opt_transfer_max",
+                                "option_id": "opt_transfer_max",
                                 "title": "方案 B · 全力跨仓急救（最快止血）",
+                                "subtitle": "最大化从富余总仓紧急调货，零等待排产周期，适合 KA 商超防罚款",
                                 "tag": "48h 不断货",
                                 "transfer_qty": round(min(gap_qty, donor["max_transferable"]) if donor else 0.0, 0),
                                 "produce_qty": round(max(0.0, gap_qty - (min(gap_qty, donor["max_transferable"]) if donor else 0.0)), 0),
@@ -2054,7 +2059,9 @@ def get_inventory_health_v3(
                             },
                             {
                                 "id": "opt_produce_only",
+                                "option_id": "opt_produce_only",
                                 "title": "方案 C · 纯工厂追产（零干线运费）",
+                                "subtitle": f"不动异地仓安全库存，直接向 APS 弹性区下发 {int(gap_qty):,} 箱加急补产工单",
                                 "tag": "零跨仓运费",
                                 "transfer_qty": 0,
                                 "produce_qty": gap_qty,
@@ -2066,20 +2073,27 @@ def get_inventory_health_v3(
                         else [
                             {
                                 "id": "opt_promo_fast",
+                                "option_id": "opt_promo_fast",
                                 "title": "方案 A · 商超/电商 15% 特惠快消（推荐）",
+                                "subtitle": f"未来 3 周定向折让 15% 加速消化临期/超储 {int(gap_qty):,} 箱，同时暂停后续补产",
                                 "tag": "防报废止损",
+                                "recommended": True,
                                 "transfer_qty": 0,
                                 "produce_qty": 0,
                                 "discount_pct": 15,
+                                "promo_discount_pct": 15,
                                 "summary": f"未来 3 周定向折让 15% 加速消化临期/超储 {int(gap_qty):,} 箱，同时暂停后续补产",
                             },
                             {
                                 "id": "opt_channel_deep",
+                                "option_id": "opt_channel_deep",
                                 "title": "方案 B · 特通渠道 25% 深度清仓",
+                                "subtitle": "对接社区团购/零食量贩渠道整批清货，7 天内彻底消除临期报废与库容占压",
                                 "tag": "最快回笼现金",
                                 "transfer_qty": 0,
                                 "produce_qty": 0,
                                 "discount_pct": 25,
+                                "promo_discount_pct": 25,
                                 "summary": "对接社区团购/零食量贩渠道整批清货，7 天内彻底消除临期报废与库容占压",
                             },
                         ]
@@ -2128,10 +2142,60 @@ def get_inventory_health_v3(
     categories = sorted({str(s["category"]) for s in sku_info.values() if s["category"]})
     clock_policies = planning_clocks.get_clock_policies(conn)
 
+    # 读取 L0/L2 产品化策略配置：驱动分渠道效期分级（高端商超 67% / 电商 50% / 特通 33%）及离散制造关效期自适应
+    from backend.app.services import planning_policy as _pp
+
+    shared_pol = _pp.get_shared_policy(conn)["policy"]
+    enable_shelf_life = bool(shared_pol.get("enable_shelf_life_control", True))
+    ka_pct = int(shared_pol.get("channel_shelf_life_ka_pct", 67) or 67)
+    ecom_pct = int(shared_pol.get("channel_shelf_life_ecom_pct", 50) or 50)
+    clr_pct = int(shared_pol.get("channel_shelf_life_clearance_pct", 33) or 33)
+    channel_shelf_life_alerts: list[dict[str, Any]] = []
+    if enable_shelf_life:
+        for prod in products_out:
+            for wl in prod.get("warehouse_levels") or []:
+                ratio_pct = round(float(wl.get("shelf_life_ratio") or 1.0) * 100.0, 1)
+                if ratio_pct < ka_pct and float(wl.get("on_hand") or 0.0) > 0:
+                    if ratio_pct < clr_pct:
+                        tier = "特通清仓红线"
+                        action = f"已跌破 {clr_pct}% 允收线，严禁发商超/电商，立即特通/折扣清仓"
+                        tone = "risk"
+                    elif ratio_pct < ecom_pct:
+                        tier = "仅可特通/社区团购"
+                        action = f"已跌破电商 {ecom_pct}% 线，提前转配特通/团购渠道防报废"
+                        tone = "warn"
+                    else:
+                        tier = "禁发高端商超 → 转配电商"
+                        action = f"已跌破山姆/KA {ka_pct}% 允收线，优先自动分流至电商/经销渠道保毛利"
+                        tone = "info"
+                    channel_shelf_life_alerts.append({
+                        "sku_id": prod["sku_id"],
+                        "sku_name": prod["sku_name"],
+                        "warehouse_name": wl["warehouse_name"],
+                        "on_hand": wl["on_hand"],
+                        "remain_days": wl["min_shelf_life_days"],
+                        "total_days": wl["total_shelf_life_days"],
+                        "ratio_pct": ratio_pct,
+                        "tier_label": tier,
+                        "recommended_action": action,
+                        "tone": tone,
+                    })
+        channel_shelf_life_alerts.sort(key=lambda x: x["ratio_pct"])
+
     return {
         "warehouses": warehouses_out,
         "categories": categories,
         "clock_policies": clock_policies,
+        "policy_ui": {
+            "enable_shelf_life_control": enable_shelf_life,
+            "channel_shelf_life_ka_pct": ka_pct,
+            "channel_shelf_life_ecom_pct": ecom_pct,
+            "channel_shelf_life_clearance_pct": clr_pct,
+            "warehouse_mode": str(shared_pol.get("warehouse_mode") or "auto"),
+            "primary_unit": str(shared_pol.get("primary_unit") or "箱"),
+            "template_name": str(shared_pol.get("template_name") or ""),
+        },
+        "channel_shelf_life_alerts": channel_shelf_life_alerts[:8],
         "kpis": {
             "total_stock_qty": round(total_oh_qty + total_it_qty, 0),
             "on_hand_qty": round(total_oh_qty, 0),

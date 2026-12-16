@@ -161,10 +161,19 @@ function ShellLayout() {
               className={`btn btn-sim-entry ${sandbox.active ? 'is-active' : ''}`}
               data-open-sandbox-btn="1"
               onClick={() => {
+                const autoJump = meta?.policy_ui?.sandbox_auto_navigate_aps ?? true;
                 if (sandbox.active) {
-                  setSandboxComposerOpen(!sandbox.composerOpen);
+                  if (autoJump && pathname !== '/aps') {
+                    navigate('/aps');
+                    setSandboxComposerOpen(true);
+                  } else {
+                    setSandboxComposerOpen(!sandbox.composerOpen);
+                  }
                 } else {
                   void startSandbox(true);
+                  if (autoJump && pathname !== '/aps') {
+                    navigate('/aps');
+                  }
                 }
               }}
               title="统一事件推演沙箱：触发突发事件一键演算 3 套可执行工单候选方案，自由微调后一键转正下发车间"

@@ -144,6 +144,15 @@ def _clone_to_memory(live_conn: Any) -> sqlite3.Connection:
 
 
 def _describe_op(op_type: str, payload: dict[str, Any]) -> str:
+    if op_type == "aps_optimize_sequence":
+        return "一键少换线/少洗线智能排顺（同味/同敏聚团降 CIP 损耗）"
+    if op_type == "aps_regenerate":
+        m_map = {
+            "keep_locked": "保留锁单局部重排",
+            "clear_manual": "清空手拖恢复系统最优初稿",
+            "sync_demand_full": "同步最新供需全量重排",
+        }
+        return f"按最新实况重新生成排产：{m_map.get(str(payload.get('mode') or 'keep_locked'), '局部重排')}"
     if op_type == "aps_drag_move":
         sh = payload.get("target_start_hour")
         sh_txt = f" +{sh}h" if sh is not None else ""
@@ -213,6 +222,23 @@ def _describe_op(op_type: str, payload: dict[str, Any]) -> str:
 def _execute_op(conn: Any, op_type: str, payload: dict[str, Any], factory: str, actor: str) -> dict[str, Any]:
     """在指定连接（隔离克隆库 / SAVEPOINT / 正式库）上执行真实确定性操作。"""
     p = dict(payload or {})
+    if op_type == "aps_optimize_sequence":
+        return aps.optimize_changeover_sequence(
+            conn,
+            factory=factory,
+            horizon_days=int(p.get("horizon_days") or 14),
+            actor=actor,
+            take_snapshot=False,
+        )
+    if op_type == "aps_regenerate":
+        return aps.recompute_aps_v3(
+            conn,
+            factory=factory,
+            horizon_days=int(p.get("horizon_days") or 14),
+            actor=actor,
+            mode=str(p.get("mode") or "keep_locked"),
+            take_snapshot=False,
+        )
     if op_type == "aps_drag_move":
         return aps_closed_loop.drag_move_work_order(
             conn,

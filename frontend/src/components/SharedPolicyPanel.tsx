@@ -232,9 +232,10 @@ export default function SharedPolicyPanel() {
                   type="number"
                   className="text-input gov-num-input tnum"
                   min={3}
-                  max={30}
-                  value={draft.consumption_window_days}
-                  onChange={(e) => updateNum('consumption_window_days', Math.max(3, Math.min(30, Number(e.target.value) || 7)))}
+                  max={42}
+                  data-policy-input="consumption_window_days"
+                  value={draft.consumption_window_days ?? draft.planning_fence_days ?? 21}
+                  onChange={(e) => updateNum('consumption_window_days', Math.max(3, Math.min(42, Number(e.target.value) || 21)))}
                 />
                 <span className="gov-unit">天</span>
               </div>
@@ -344,13 +345,13 @@ export default function SharedPolicyPanel() {
               <div className="policy-field-ctrl">
                 <input
                   type="number"
-                  className="text-input gov-num-input tnum"
+                  className="text-input gov-num-input is-decimal tnum"
                   min={0.15}
                   max={0.8}
                   step={0.05}
                   data-policy-input="shelf_life_acceptance_ratio"
-                  value={draft.shelf_life_acceptance_ratio}
-                  onChange={(e) => updateNum('shelf_life_acceptance_ratio', Math.max(0.15, Math.min(0.8, Number(e.target.value) || 0.33)))}
+                  value={draft.shelf_life_acceptance_ratio ?? 0.333}
+                  onChange={(e) => updateNum('shelf_life_acceptance_ratio', Math.max(0.15, Math.min(0.8, Number(e.target.value) || 0.333)))}
                 />
                 <span className="gov-unit">比例</span>
               </div>
@@ -400,10 +401,10 @@ export default function SharedPolicyPanel() {
           </div>
         </div>
 
-        {/* 3. 批量成型、MOQ 与工艺损耗 */}
+        {/* 4. 批量成型、MOQ 与工艺损耗 */}
         <div className="policy-group-card">
           <div className="policy-group-head">
-            <strong>3. 批量成型、最小起产与分层投放</strong>
+            <strong>4. 批量成型、最小起产与分层投放</strong>
             <span className="pill pill-ok">净需求 → 工单</span>
           </div>
           <div className="policy-field-list">

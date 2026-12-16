@@ -1,7 +1,36 @@
-# MTS 智能产销决策平台 V3.0 / V4.0 — 研发交接日志（HANDOFF）
+# MTS 智能产销决策平台 V3.0 / V4.0 / V5.0 — 研发交接日志（HANDOFF）
 
 > 唯一开发分支：`feat/refactor-4page-prototype`  
 > 演示企业：`东莞智造食品有限公司`（食品饮料行业）
+
+---
+
+## 2026-12-16 · V5.0 人机共驾 · 真实工厂活排产 + P1/P2/P3 体验与可靠性精修
+
+- **完成阶段**：基于 V4.0 基线落地真实食品工厂 4 大「人机共驾（系统出默认初稿 + 人工全维拍板改写 + 完整 Undo + 隔离沙箱）」核心排产能力，并彻底修复离线降级 AI 汇总指标、策略中心表单、沙箱顶栏截断、AI 抽屉推荐问题占高及单测路径依赖等 5 项实测缺陷。
+
+### 1. V5.0 人机共驾四大真实工厂活排产能力
+1. **「人休机不停」产线独立班制日历（[aps.py](file:///e:/new/backend/app/services/aps.py)、[aps_closed_loop.py](file:///e:/new/backend/app/services/aps_closed_loop.py)、[ApsInterventionModals.tsx](file:///e:/new/frontend/src/components/ApsInterventionModals.tsx)、[ApsPage.tsx](file:///e:/new/frontend/src/pages/ApsPage.tsx)）**：
+   - 打破全厂统一周日放假，每条产线独立配置 `continuous_ops`（7 天连轴倒班、人休机不停）或单线错峰轮休日（`rest_weekday=0..6`）及并发工位数（`parallel_stations`），`PUT /api/v1/aps/lines/{line_code}/calendar-policy` 仅作用于所选单线，支持完整 Undo 与沙箱试算。
+2. **「同线多 SKU 并发 & 多工序流水重叠」可视化 + 人工直接添加/调参**：
+   - 展开产线 SKU 子行即可直观看到每张工单的前道加工 ▸ 冷却/质检静置 ▸ 灌装/包装三段流水重叠进度条（`stage_segments[]`）；
+   - 新增 `+并排SKU` 入口（`POST /api/v1/aps/lines/{line_code}/parallel-add`）与工单详情抽屉重叠比例/并发工位调节（`PUT /api/v1/aps/work-orders/{mo_id}/overlap`），支持同一产线同日并排多 SKU（`station_slot=2/3`），实时叠加当日产线总产能上限校验与人工经验备注。
+3. **「安全库存蓄水池」动态借用 + 人工逐 SKU 改写 + 自动淡日回补单**：
+   - 新增「安全库存平衡池」（`GET /api/v1/aps/safety-stock-balance`、`POST /api/v1/aps/safety-stock-balance/apply`），直连全站 SSOT `finished_goods_inventory` 现货与安全库存，系统给出高负荷工单借用初稿、人工按经验逐单改写借用箱数/回补日期/备注，确认后当期缩减工时削峰并自动在未来淡日生成关联回补工单（`MO-REPL-...`），写入 `safety_stock_borrows` 台账且全量支持 Undo。
+4. **「人工分批交付（首批先发保不断货 + 尾批滚结）」**：
+   - 工单详情抽屉新增 `POST /api/v1/aps/work-orders/{mo_id}/partial-delivery`，人工指定首批保发箱数与尾批补发交期，自动拆分首批与 `{mo_id}-BO` 尾批欠单并留痕审计（支持 Undo 与沙箱）。
+
+### 2. P1 / P2 / P3 实测缺陷清零
+- **P1 离线降级 `local_fallback` 0% / 0 单修复（[orchestrator.py](file:///e:/new/backend/app/agent/orchestrator.py)）**：对齐 `_tool_aps_overview` 顶层汇总字段（`otd_pct` / `total_jobs` / `load_pct` / `overtime_cost_yuan`）及库存/大盘离线兜底键名，断网或无 Key 场景下红灯异常工单诊断与全站实时口径 100% 一致。
+- **P1「统一计划策略中心」3 处渲染修复（[planning_policy.py](file:///e:/new/backend/app/services/planning_policy.py)、[SharedPolicyPanel.tsx](file:///e:/new/frontend/src/components/SharedPolicyPanel.tsx)、[app.css](file:///e:/new/frontend/src/styles/app.css)）**：补齐 `consumption_window_days` 双向映射与默认值回填（`21` 天）；修正 L2 右侧卡片重复编号 `3.` → `4.`（完整有序 `1.~5.`）；加宽小数输入框至 `88px` 彻底消除 `0.333` 裁切。
+- **P2 沙箱顶栏截断 & 触发路径优化（[GlobalSimBar.tsx](file:///e:/new/frontend/src/components/GlobalSimBar.tsx)）**：精简顶栏文案为 `正式 vs 模拟（已试算 N 项）`，1440px 零省略号截断；点击头部「事件推演沙箱」一步直达事件输入栏与 4 个预设场景并自动聚焦输入框。
+- **P2 AI 抽屉推荐问题自动折叠（[AiSidebar.tsx](file:///e:/new/frontend/src/components/AiSidebar.tsx)）**：首轮发出消息后自动折叠为单行横向可滚胶囊条（含展开/收起切换），释放底部约 1/4 高度给对话滚动区。
+- **P3 工程路径解耦（[test_prod_architecture.py](file:///e:/new/backend/tests/test_prod_architecture.py)、[conftest.py](file:///e:/new/backend/tests/conftest.py)）**：改用 `Path(__file__).resolve()` 定位仓库根与 `schema_pg.sql` 并自动注入 `sys.path`，在仓库根目录或 `backend/` 目录无 `PYTHONPATH` 均可直接全绿。
+
+### 3. 全量验证结果
+- **后端全量回归**：`pytest backend/tests/ -q` **106 passed, 0 failed**；在 `backend/` 目录下无 `PYTHONPATH` 跑 `pytest tests/test_prod_architecture.py -q` **7 passed, 0 failed**。
+- **前端构建与红线**：`tsc --noEmit && vite build` **0 报错**，`frontend/src` 类型逃逸（`any` / `as any` / `eslint-disable`）**0 匹配**。
+- **Playwright `1440×900` 实机全链路**：沙箱一步展开零截断、策略中心 3 项修复、AI 抽屉发消息自动折叠、L1 独立 7 天连轴（L2 保持周日休）、多工序重叠可视化、同线并排加 SKU + 借库回补、安全库存平衡池、分批保发与全链 Undo 全部通过；`overflow_x = 0`，控制台报错 `0`、页面异常 `0`、HTTP `>=400` 报错 `0`。
 
 ---
 

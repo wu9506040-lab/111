@@ -14,6 +14,9 @@ import {
   type DispatchSheetData,
   type LineLoad,
   MergeWoModal,
+  ParallelAddSkuModal,
+  SafetyStockBalanceModal,
+  type SafetyStockBalanceBoard,
   type ShortageAllocationBoard,
   ShortageAllocationModal,
   type SkuLineRateEntry,
@@ -402,6 +405,12 @@ export default function ApsPage() {
   const [editDueDate, setEditDueDate] = useState<string>('');
   const [editQty, setEditQty] = useState<number>(0);
   const [editLocked, setEditLocked] = useState<boolean>(false);
+  const [editOverlapPct, setEditOverlapPct] = useState<number>(35);
+  const [editStationSlot, setEditStationSlot] = useState<number>(1);
+  const [editManualNote, setEditManualNote] = useState<string>('');
+  const [partialFirstQty, setPartialFirstQty] = useState<number>(0);
+  const [partialBackDue, setPartialBackDue] = useState<string>('');
+  const [partialReason, setPartialReason] = useState<string>('');
   const [savingMove, setSavingMove] = useState<boolean>(false);
   const [runningRecId, setRunningRecId] = useState<string>('');
 
@@ -433,6 +442,10 @@ export default function ApsPage() {
   const [shortageOpen, setShortageOpen] = useState<boolean>(false);
   const [shortageBoard, setShortageBoard] = useState<ShortageAllocationBoard | null>(null);
   const [shortageLoading, setShortageLoading] = useState<boolean>(false);
+  const [parallelAddLine, setParallelAddLine] = useState<{ lineCode: string; lineName: string } | null>(null);
+  const [ssBalanceOpen, setSsBalanceOpen] = useState<boolean>(false);
+  const [ssBalanceBoard, setSsBalanceBoard] = useState<SafetyStockBalanceBoard | null>(null);
+  const [ssBalanceLoading, setSsBalanceLoading] = useState<boolean>(false);
 
   // 车间生产计划指令单 & 仓库领料弹窗
   const [dispatchOpen, setDispatchOpen] = useState<boolean>(false);
@@ -651,6 +664,14 @@ export default function ApsPage() {
       .then((res) => setShortageBoard(res))
       .catch((e: unknown) => pushToast('err', `缺货分货方案加载失败：${e instanceof Error ? e.message : '未知错误'}`))
       .finally(() => setShortageLoading(false));
+  }, [factory, pushToast]);
+
+  const loadSsBalanceBoard = useCallback(() => {
+    setSsBalanceLoading(true);
+    apiGet<SafetyStockBalanceBoard>('/aps/safety-stock-balance', { factory })
+      .then((res) => setSsBalanceBoard(res))
+      .catch((e: unknown) => pushToast('err', `安全库存平衡板加载失败：${e instanceof Error ? e.message : '未知错误'}`))
+      .finally(() => setSsBalanceLoading(false));
   }, [factory, pushToast]);
 
   function toggleExpandLine(lineCode: string) {
@@ -1343,8 +1364,184 @@ export default function ApsPage() {
     setSelectedMoId(job.mo_id);
     setEditQty(Math.round(job.plan_qty));
     setEditLocked(Boolean(job.is_locked));
+    setEditOverlapPct(Math.round((job.overlap_ratio ?? 0.35) * 100));
+    setEditStationSlot(Math.max(1, job.station_slot ?? 1));
+    setEditManualNote(job.manual_override_note || '');
+    setPartialFirstQty(Math.max(50, Math.round((job.plan_qty * 0.7) / 50) * 50));
+    setPartialBackDue(dayLabels[Math.min(dayLabels.length - 1, freezeDays + 3)]?.date || job.due_date);
+    setPartialReason('');
     if (isJobInFreezeZone(job, freezeDays)) {
       pushToast('warn', `🔒 ${job.mo_id}（${job.sku_name}）处于前 ${freezeDays} 天硬冻结区，禁止直接改排；如需紧急插单请开启事件推演沙箱。`);
+    }
+  }
+
+  async function handleSaveLineCalendarPolicy(payload: {
+    line_code: string;
+    continuous_ops: boolean;
+    rest_weekday: number;
+    parallel_stations: number;
+  }) {
+    setOpBusy(true);
+    try {
+      if (sandbox.active) {
+        const res = await runSandboxOp('aps_line_calendar_policy', payload);
+        if (res) {
+          setShiftModalTarget(null);
+          pushToast('ok', `沙箱态已更新 ${payload.line_code} 独立周期班制（不影响其他产线）`);
+        }
+        return;
+      }
+      const res = await apiPut<{ mode_label: string; overview: ApsOverviewV3 }>(
+        `/aps/lines/${payload.line_code}/calendar-policy`,
+        { ...payload, factory, actor: currentUser.display_name },
+      );
+      setData(res.overview);
+      setShiftModalTarget(null);
+      refreshAll();
+      pushToast('ok', `${payload.line_code} 已切换为「${res.mode_label}」（仅作用于本产线，支持一键撤销）`);
+    } catch (e: unknown) {
+      pushToast('err', `更新单线班制失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setOpBusy(false);
+    }
+  }
+
+  async function handleParallelAddSku(payload: {
+    line_code: string;
+    sku_id: string;
+    plan_date: string;
+    qty: number;
+    station_slot: number;
+    overlap_ratio: number;
+    ss_borrow_qty: number;
+    replenish_date: string;
+    due_date: string;
+    note: string;
+  }) {
+    setOpBusy(true);
+    try {
+      if (sandbox.active) {
+        const res = await runSandboxOp('aps_parallel_add', payload);
+        if (res) {
+          setParallelAddLine(null);
+          setExpandedLines((prev) => new Set([...prev, payload.line_code]));
+          pushToast('ok', `沙箱态已在 ${payload.line_code} 工位${payload.station_slot} 并排添加 ${payload.sku_id}`);
+        }
+        return;
+      }
+      const res = await apiPost<{
+        mo_id: string;
+        replenish_mo_id: string;
+        ss_borrow_qty: number;
+        overview: ApsOverviewV3;
+      }>(`/aps/lines/${payload.line_code}/parallel-add`, { ...payload, factory, actor: currentUser.display_name });
+      setData(res.overview);
+      setParallelAddLine(null);
+      setExpandedLines((prev) => new Set([...prev, payload.line_code]));
+      refreshAll();
+      pushToast(
+        'ok',
+        `已同线并排添加 ${res.mo_id}${res.ss_borrow_qty > 0 ? `（借安全库存 ${res.ss_borrow_qty}箱，自动生成回补单 ${res.replenish_mo_id}）` : ''}`,
+      );
+    } catch (e: unknown) {
+      pushToast('err', `同线并排添加 SKU 失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setOpBusy(false);
+    }
+  }
+
+  async function handleSaveOverlapAndStation() {
+    if (!selectedJob) return;
+    setOpBusy(true);
+    try {
+      const payload = {
+        mo_id: selectedJob.mo_id,
+        overlap_ratio: editOverlapPct / 100,
+        station_slot: editStationSlot,
+        manual_override_note: editManualNote,
+        factory,
+        actor: currentUser.display_name,
+      };
+      if (sandbox.active) {
+        const res = await runSandboxOp('aps_wo_overlap', payload);
+        if (res) pushToast('ok', `沙箱态已更新 ${selectedJob.mo_id} 多工序重叠 ${editOverlapPct}% · 工位${editStationSlot}`);
+        return;
+      }
+      const res = await apiPut<{ overview: ApsOverviewV3 }>(`/aps/work-orders/${selectedJob.mo_id}/overlap`, payload);
+      setData(res.overview);
+      refreshAll();
+      pushToast('ok', `已更新 ${selectedJob.mo_id}：前道→后道重叠 ${editOverlapPct}% · 并发工位 ${editStationSlot}`);
+    } catch (e: unknown) {
+      pushToast('err', `调整多工序重叠失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setOpBusy(false);
+    }
+  }
+
+  async function handleApplySsBalance(
+    adjustments: { mo_id: string; borrow_qty: number; replenish_date: string; reason: string }[],
+  ) {
+    setOpBusy(true);
+    try {
+      if (sandbox.active) {
+        const res = await runSandboxOp('aps_ss_borrow_balance', { adjustments });
+        if (res) {
+          setSsBalanceOpen(false);
+          pushToast('ok', `沙箱态已执行 ${adjustments.length} 笔安全库存蓄水池借用平衡并生成淡日回补单`);
+        }
+        return;
+      }
+      const res = await apiPost<{
+        applied_count: number;
+        total_borrowed_qty: number;
+        total_hours_freed: number;
+        created_replenish_mos: string[];
+        overview: ApsOverviewV3;
+      }>('/aps/safety-stock-balance/apply', { adjustments, factory, actor: currentUser.display_name });
+      setData(res.overview);
+      setSsBalanceOpen(false);
+      refreshAll();
+      pushToast(
+        'ok',
+        `已借用安全库存 ${fmtNum(res.total_borrowed_qty, 0)} 箱（释放 ${res.total_hours_freed}h 产线负荷），自动生成 ${res.created_replenish_mos.length} 笔淡日回补单`,
+      );
+    } catch (e: unknown) {
+      pushToast('err', `安全库存平衡执行失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setOpBusy(false);
+    }
+  }
+
+  async function handleApplyPartialDelivery() {
+    if (!selectedJob) return;
+    setOpBusy(true);
+    try {
+      const payload = {
+        mo_id: selectedJob.mo_id,
+        first_batch_qty: partialFirstQty,
+        backorder_due_date: partialBackDue,
+        reason: partialReason,
+        factory,
+        actor: currentUser.display_name,
+      };
+      if (sandbox.active) {
+        const res = await runSandboxOp('aps_partial_delivery', payload);
+        if (res) pushToast('ok', `沙箱态已分批保发 ${selectedJob.mo_id}：首批 ${partialFirstQty}箱 + 尾批滚结`);
+        return;
+      }
+      const res = await apiPost<{
+        backorder_mo_id: string;
+        first_batch_qty: number;
+        backorder_qty: number;
+        overview: ApsOverviewV3;
+      }>(`/aps/work-orders/${selectedJob.mo_id}/partial-delivery`, payload);
+      setData(res.overview);
+      refreshAll();
+      pushToast('ok', `分批交付完成：首批先发 ${res.first_batch_qty}箱保不断货，尾批 ${res.backorder_mo_id} (${res.backorder_qty}箱) 已滚结`);
+    } catch (e: unknown) {
+      pushToast('err', `分批交付失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setOpBusy(false);
     }
   }
 
@@ -1651,6 +1848,9 @@ export default function ApsPage() {
                 <i className={`v3-tl-dot is-${tlStatus}`} aria-label={`状态灯:${tlStatus}`} />
                 {tone === 'locked' && <LockIcon size={10} />}
                 {tone === 'sim' && <span className="v3-sim-badge">沙箱</span>}
+                {(job.station_slot ?? 1) >= 2 && <span className="v3-v5-tag is-slot">工位{job.station_slot}</span>}
+                {(job.ss_borrow_qty ?? 0) > 0 && <span className="v3-v5-tag is-ss" title={`借安全库存 ${job.ss_borrow_qty}箱 · ${job.ss_replenish_date}回补`}>借库</span>}
+                {(job.partial_deliver_qty ?? 0) > 0 && <span className="v3-v5-tag is-bo">分批</span>}
                 {job.replenish_warning && <span className="v3-repl-badge">待补采</span>}
                 <span className="v3-job-txt">{job.sku_id} {job.sku_name}</span>
               </div>
@@ -1701,6 +1901,17 @@ export default function ApsPage() {
           </button>
           <button type="button" className="btn btn-sm" data-open-merge-wo="1" onClick={() => setMergeWoOpen(true)}>
             合单
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-soft"
+            data-open-ss-balance="1"
+            onClick={() => {
+              setSsBalanceOpen(true);
+              loadSsBalanceBoard();
+            }}
+          >
+            安全库存平衡池
           </button>
           <button
             type="button"
@@ -1931,8 +2142,31 @@ export default function ApsPage() {
                         }}
                       />
                     </div>
-                    <small className="tnum">
-                      {line.job_count}单 · {skuRows.length} SKU · {fmtNum(line.scheduled_hours, 0)}/{fmtNum(line.available_hours, 0)}h
+                    <small className="tnum" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                      <span>{line.job_count}单 · {skuRows.length} SKU · {fmtNum(line.scheduled_hours, 0)}/{fmtNum(line.available_hours, 0)}h</span>
+                      <span style={{ display: 'inline-flex', gap: 3 }}>
+                        <button
+                          type="button"
+                          className="v3-mini-line-pill"
+                          data-line-cal-pill={line.line_code}
+                          title="点击设置本产线独立班制（人休机不停 / 单线错峰轮休）"
+                          onClick={() => {
+                            const sampleCell = dayCells[freezeDays] || dayCells[0];
+                            if (sampleCell) setShiftModalTarget({ lineCode: line.line_code, lineName: line.line_name, cell: sampleCell });
+                          }}
+                        >
+                          {line.continuous_ops || line.rest_weekday === -1 ? '7天连轴' : line.rest_weekday === 2 ? '周三休' : line.rest_weekday === 1 ? '周二休' : '周日休'}
+                        </button>
+                        <button
+                          type="button"
+                          className="v3-mini-line-pill is-add"
+                          data-parallel-add-line={line.line_code}
+                          title={`向 ${line.line_name} 同日并排添加多 SKU 与多工序并发`}
+                          onClick={() => setParallelAddLine({ lineCode: line.line_code, lineName: line.line_name })}
+                        >
+                          +并排SKU
+                        </button>
+                      </span>
                     </small>
                   </div>
 
@@ -2017,6 +2251,22 @@ export default function ApsPage() {
                           </div>
                           <div className="v3-gantt-track-col">
                             {renderTrackBlocks(skuLayout.blocks, line.line_code, skuLayout.trackHeight)}
+                            {skuJobs[0]?.stage_segments && skuJobs[0].stage_segments.length > 0 && (
+                              <div className="v3-stage-overlap-strip" data-stage-segments="1" title="前道加工 → 冷却/质检静置 → 灌装/包装 多工序流水重叠进度（点击工单可人工微调重叠比例）">
+                                <span className="v3-stage-label">多工序重叠 {Math.round((skuJobs[0].overlap_ratio ?? 0.35) * 100)}%</span>
+                                <div className="v3-stage-bars">
+                                  {skuJobs[0].stage_segments.map((seg) => (
+                                    <div
+                                      key={`${skuJobs[0].mo_id}-st-${seg.step_no}`}
+                                      className={`v3-stage-bar is-${seg.tone}`}
+                                      style={{ left: `${seg.start_pct}%`, width: `${Math.min(100 - seg.start_pct, seg.width_pct)}%` }}
+                                    >
+                                      <span>{seg.step_no}.{seg.stage_name} ({seg.hours}h)</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
                           </div>
                         </div>
                       );
@@ -2270,6 +2520,116 @@ export default function ApsPage() {
                   </div>
 
                   <div className="v3-wo-sec v3-wo-edit">
+                    <h4>多工序流水重叠与同线并发工位（人工经验微调）</h4>
+                    {selectedJob.stage_segments && selectedJob.stage_segments.length > 0 && (
+                      <div className="v3-stage-overlap-strip is-drawer" style={{ marginBottom: 8 }}>
+                        <div className="v3-stage-bars">
+                          {selectedJob.stage_segments.map((seg) => (
+                            <div
+                              key={`drw-st-${seg.step_no}`}
+                              className={`v3-stage-bar is-${seg.tone}`}
+                              style={{ left: `${seg.start_pct}%`, width: `${Math.min(100 - seg.start_pct, seg.width_pct)}%` }}
+                            >
+                              <span>{seg.step_no}.{seg.stage_name} ({seg.hours}h)</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <div className="v3-wo-form">
+                      <label>
+                        <span>前道→后道重叠转批比例：{editOverlapPct}%</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={80}
+                          step={5}
+                          data-wo-overlap-slider="1"
+                          value={editOverlapPct}
+                          onChange={(e) => setEditOverlapPct(Number(e.target.value))}
+                        />
+                      </label>
+                      <label>
+                        <span>同线并发工位</span>
+                        <select className="v3-select" value={editStationSlot} onChange={(e) => setEditStationSlot(Number(e.target.value))}>
+                          <option value={1}>工位 1（主通道）</option>
+                          <option value={2}>工位 2（并行通道）</option>
+                          <option value={3}>工位 3（并行通道）</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6, fontSize: 12 }}>
+                      <span>人工经验备注（班长/计划员现场判断）</span>
+                      <input
+                        type="text"
+                        className="text-input"
+                        placeholder="如：2号封口机刚调好，前道熬完第一锅即并行包装"
+                        value={editManualNote}
+                        onChange={(e) => setEditManualNote(e.target.value)}
+                      />
+                    </label>
+                    <div className="v3-wo-edit-acts">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-soft"
+                        disabled={opBusy}
+                        data-wo-save-overlap="1"
+                        onClick={() => { void handleSaveOverlapAndStation(); }}
+                      >
+                        保存多工序重叠 / 工位
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="v3-wo-sec v3-wo-edit">
+                    <h4>分批交付（首批先发保不断货 + 尾批自动滚结）</h4>
+                    <div className="v3-wo-form">
+                      <label>
+                        <span>首批保发箱数（余量转尾批欠单）</span>
+                        <input
+                          type="number"
+                          className="text-input tnum"
+                          min={50}
+                          max={Math.max(50, selectedJob.plan_qty - 50)}
+                          step={50}
+                          data-partial-first-qty="1"
+                          value={partialFirstQty}
+                          onChange={(e) => setPartialFirstQty(Number(e.target.value) || 0)}
+                        />
+                      </label>
+                      <label>
+                        <span>尾批补发交期</span>
+                        <select className="v3-select" value={partialBackDue} onChange={(e) => setPartialBackDue(e.target.value)}>
+                          {flexDayOptions.map((d, idx) => (
+                            <option key={d.date} value={d.date}>D{freezeDays + idx + 1} · {d.date}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6, fontSize: 12 }}>
+                      <span>客户沟通 / 经验备注</span>
+                      <input
+                        type="text"
+                        className="text-input"
+                        placeholder="如：已与商超确认先发首批保货架不断货，余量后天补齐"
+                        value={partialReason}
+                        onChange={(e) => setPartialReason(e.target.value)}
+                      />
+                    </label>
+                    <div className="v3-wo-edit-acts">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-soft"
+                        disabled={opBusy || partialFirstQty <= 0 || partialFirstQty >= selectedJob.plan_qty}
+                        data-partial-submit="1"
+                        onClick={() => { void handleApplyPartialDelivery(); }}
+                      >
+                        确认分批保发（生成 -BO 尾单）
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="v3-wo-sec v3-wo-edit">
                     <h4>换线 / 改交期（支持换至备用线）</h4>
                     <div className="v3-wo-form">
                       <label>
@@ -2506,17 +2866,50 @@ export default function ApsPage() {
         </div>
       )}
 
-      {/* 按产线 × 日期调节班次与加班弹窗（支持单日 + 批量多日排班） */}
+      {/* 按产线 × 日期调节班次与加班弹窗（支持单日 + 批量多日排班 + 单线独立不停机/轮休策略） */}
       <DailyShiftModal
         open={Boolean(shiftModalTarget)}
         lineCode={shiftModalTarget?.lineCode || ''}
         lineName={shiftModalTarget?.lineName || ''}
         cell={shiftModalTarget?.cell || null}
         dayLabels={dayLabels}
+        currentContinuousOps={Boolean(lines.find((l) => l.line_code === shiftModalTarget?.lineCode)?.continuous_ops)}
+        currentRestWeekday={lines.find((l) => l.line_code === shiftModalTarget?.lineCode)?.rest_weekday ?? 6}
+        currentParallelStations={lines.find((l) => l.line_code === shiftModalTarget?.lineCode)?.parallel_stations ?? 1}
         busy={opBusy}
         onClose={() => setShiftModalTarget(null)}
         onSubmit={(p) => { void handleSaveDailyShift(p); }}
         onSubmitBatch={(p) => { void handleSaveDailyShiftBatch(p); }}
+        onSubmitLinePolicy={(p) => { void handleSaveLineCalendarPolicy(p); }}
+      />
+
+      {/* V5.0 同线并排添加多 SKU & 多工序并发弹窗 */}
+      <ParallelAddSkuModal
+        open={Boolean(parallelAddLine)}
+        lineCode={parallelAddLine?.lineCode || ''}
+        lineName={parallelAddLine?.lineName || ''}
+        skus={effectiveData?.available_skus ?? []}
+        dayLabels={dayLabels}
+        freezeDays={freezeDays}
+        dailyCapCases={
+          effectiveData?.line_capacities?.find((c) => c.line_code === parallelAddLine?.lineCode)?.daily_capacity_cases ?? 900
+        }
+        dayUsedCasesByDate={Object.fromEntries(
+          (dailyCalMatrix[parallelAddLine?.lineCode || ''] ?? []).map((c) => [c.plan_date, c.used_qty]),
+        )}
+        busy={opBusy}
+        onClose={() => setParallelAddLine(null)}
+        onSubmit={(p) => { void handleParallelAddSku(p); }}
+      />
+
+      {/* V5.0 安全库存蓄水池平衡弹窗（削峰填谷 + 人工拍板 + 自动淡日回补） */}
+      <SafetyStockBalanceModal
+        open={ssBalanceOpen}
+        board={ssBalanceBoard}
+        loading={ssBalanceLoading}
+        busy={opBusy}
+        onClose={() => setSsBalanceOpen(false)}
+        onApply={(adj) => { void handleApplySsBalance(adj); }}
       />
 
       {/* SKU × 产线独立工艺节拍调整弹窗 */}

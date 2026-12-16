@@ -84,6 +84,7 @@ def create_snapshot(
             "shortage_allocations": _dump_opt("shortage_allocations"),
             "sku_consensus_overrides": _dump_opt("sku_consensus_overrides"),
             "sop_consensus": _dump_opt("sop_consensus"),
+            "safety_stock_borrows": _dump_opt("safety_stock_borrows"),
         }
 
     snap_id = _next_snapshot_id(conn)
@@ -271,6 +272,8 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
             _restore_table("sku_consensus_overrides", payload.get("sku_consensus_overrides"))
         if "sop_consensus" in payload:
             _restore_table("sop_consensus", payload.get("sop_consensus"))
+        if "safety_stock_borrows" in payload:
+            _restore_table("safety_stock_borrows", payload.get("safety_stock_borrows"))
         conn.execute("DELETE FROM active_aps_schedule")
         conn.execute("DELETE FROM active_aps_meta")
         meta = payload.get("meta")

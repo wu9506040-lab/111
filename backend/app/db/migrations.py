@@ -84,7 +84,7 @@ def _table_columns(conn: Any, table_name: str) -> set[str]:
 
 
 def ensure_v4_schema_columns(conn: Any) -> None:
-    """运行期防御性列迁移：确保历史未迁移旧库执行拖拽/拆单/沙箱写操作时 0 报错（杜绝 500）。"""
+    """运行期防御性列迁移：确保历史未迁移旧库执行拖拽/拆单/沙箱/人机共驾写操作时 0 报错（杜绝 500）。"""
     v4_cols = [
         ("work_orders", "pinned_start_date", "TEXT NOT NULL DEFAULT ''"),
         ("work_orders", "pinned_start_hour", "REAL"),
@@ -92,8 +92,17 @@ def ensure_v4_schema_columns(conn: Any) -> None:
         ("work_orders", "parent_mo_id", "TEXT NOT NULL DEFAULT ''"),
         ("work_orders", "stage_label", "TEXT NOT NULL DEFAULT ''"),
         ("work_orders", "order_level", "TEXT NOT NULL DEFAULT 'FG'"),
+        ("work_orders", "station_slot", "INTEGER NOT NULL DEFAULT 1"),
+        ("work_orders", "overlap_ratio", "REAL NOT NULL DEFAULT 0.35"),
+        ("work_orders", "ss_borrow_qty", "REAL NOT NULL DEFAULT 0.0"),
+        ("work_orders", "ss_replenish_date", "TEXT NOT NULL DEFAULT ''"),
+        ("work_orders", "partial_deliver_qty", "REAL NOT NULL DEFAULT 0.0"),
+        ("work_orders", "backorder_qty", "REAL NOT NULL DEFAULT 0.0"),
+        ("work_orders", "manual_override_note", "TEXT NOT NULL DEFAULT ''"),
         ("production_lines", "parallel_stations", "INTEGER NOT NULL DEFAULT 1"),
         ("production_lines", "aux_resource_code", "TEXT NOT NULL DEFAULT ''"),
+        ("production_lines", "continuous_ops", "INTEGER NOT NULL DEFAULT 0"),
+        ("production_lines", "rest_weekday", "INTEGER NOT NULL DEFAULT 6"),
         ("sandbox_sessions", "event_meta_json", "TEXT NOT NULL DEFAULT '{}'"),
         ("sandbox_sessions", "candidates_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("sandbox_sessions", "active_candidate_id", "TEXT NOT NULL DEFAULT ''"),
@@ -105,6 +114,32 @@ def ensure_v4_schema_columns(conn: Any) -> None:
                 conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_def}")
         except Exception:
             pass
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS safety_stock_borrows (
+                borrow_id TEXT PRIMARY KEY,
+                mo_id TEXT NOT NULL,
+                sku_id TEXT NOT NULL,
+                sku_name TEXT NOT NULL DEFAULT '',
+                line_code TEXT NOT NULL DEFAULT '',
+                plan_date TEXT NOT NULL DEFAULT '',
+                demand_qty REAL NOT NULL DEFAULT 0.0,
+                scheduled_prod_qty REAL NOT NULL DEFAULT 0.0,
+                borrowed_ss_qty REAL NOT NULL DEFAULT 0.0,
+                remaining_ss_qty REAL NOT NULL DEFAULT 0.0,
+                remaining_dos_days REAL NOT NULL DEFAULT 0.0,
+                replenish_date TEXT NOT NULL DEFAULT '',
+                replenish_mo_id TEXT NOT NULL DEFAULT '',
+                actor TEXT NOT NULL DEFAULT '排程员',
+                reason TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT '已生效',
+                created_at TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+    except Exception:
+        pass
 
 
 def run_migrations(conn: sqlite3.Connection) -> list[str]:

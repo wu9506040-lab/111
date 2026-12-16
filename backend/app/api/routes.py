@@ -1463,6 +1463,185 @@ def aps_update_wo_qty_lock(
         return err("WO_QTY_LOCK_ERROR", str(exc), 422)
 
 
+class LineCalendarPolicyReq(BaseModel):
+    continuous_ops: bool = False
+    rest_weekday: int = 6
+    parallel_stations: int | None = None
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class ParallelAddSkuReq(BaseModel):
+    sku_id: str
+    plan_date: str
+    qty: float = 500.0
+    station_slot: int = 2
+    overlap_ratio: float = 0.35
+    ss_borrow_qty: float = 0.0
+    replenish_date: str = ""
+    due_date: str = ""
+    note: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class WoOverlapReq(BaseModel):
+    overlap_ratio: float | None = None
+    station_slot: int | None = None
+    manual_override_note: str | None = None
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class SsBalanceApplyReq(BaseModel):
+    adjustments: list[dict[str, Any]]
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class PartialDeliveryReq(BaseModel):
+    first_batch_qty: float
+    backorder_due_date: str
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+@router.put("/aps/lines/{line_code}/calendar-policy")
+def aps_update_line_calendar_policy(
+    line_code: str,
+    body: LineCalendarPolicyReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_line_calendar_policy(
+                    conn,
+                    line_code=line_code,
+                    continuous_ops=body.continuous_ops,
+                    rest_weekday=body.rest_weekday,
+                    parallel_stations=body.parallel_stations,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("LINE_CALENDAR_POLICY_ERROR", str(exc), 422)
+
+
+@router.post("/aps/lines/{line_code}/parallel-add")
+def aps_parallel_add_sku(
+    line_code: str,
+    body: ParallelAddSkuReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.parallel_add_sku_to_line(
+                    conn,
+                    line_code=line_code,
+                    sku_id=body.sku_id,
+                    plan_date=body.plan_date,
+                    qty=body.qty,
+                    station_slot=body.station_slot,
+                    overlap_ratio=body.overlap_ratio,
+                    ss_borrow_qty=body.ss_borrow_qty,
+                    replenish_date=body.replenish_date,
+                    due_date=body.due_date,
+                    note=body.note,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("PARALLEL_ADD_ERROR", str(exc), 422)
+
+
+@router.put("/aps/work-orders/{mo_id}/overlap")
+def aps_update_wo_overlap(
+    mo_id: str,
+    body: WoOverlapReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_wo_overlap_and_station(
+                    conn,
+                    mo_id=mo_id,
+                    overlap_ratio=body.overlap_ratio,
+                    station_slot=body.station_slot,
+                    manual_override_note=body.manual_override_note,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_OVERLAP_ERROR", str(exc), 422)
+
+
+@router.get("/aps/safety-stock-balance")
+def aps_get_safety_stock_balance(factory: str = Query(default="all")) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    with db_session() as conn:
+        return ok(aps_closed_loop.get_safety_stock_balance_board(conn, factory=factory))
+
+
+@router.post("/aps/safety-stock-balance/apply")
+def aps_apply_safety_stock_balance(
+    body: SsBalanceApplyReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.apply_safety_stock_balance(
+                    conn,
+                    adjustments=body.adjustments,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SS_BALANCE_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders/{mo_id}/partial-delivery")
+def aps_partial_delivery(
+    mo_id: str,
+    body: PartialDeliveryReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.apply_partial_delivery(
+                    conn,
+                    mo_id=mo_id,
+                    first_batch_qty=body.first_batch_qty,
+                    backorder_due_date=body.backorder_due_date,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("PARTIAL_DELIVERY_ERROR", str(exc), 422)
+
+
 @router.put("/aps/sku-rates")
 def aps_update_sku_rate(
     body: SkuLineRateReq,

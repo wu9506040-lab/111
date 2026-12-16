@@ -1233,6 +1233,165 @@ def test_v4_unified_event_sandbox_candidates_finetune_bottleneck_rate_cascade_an
         assert len(d_ai["structured_card"].get("source_badges") or []) >= 1
 
 
+def test_v5_human_in_loop_continuous_line_parallel_sku_ss_borrow_and_partial_delivery(isolated_app) -> None:
+    """V5.0 人机共驾四大真实工厂场景闭环验收（含单线人休机不停、同线多SKU并发与多工序流水重叠、安全库存借用+淡日回补、分批保发、完整 Undo 与隔离沙箱）。"""
+    client, _ = isolated_app
+    hdr = _admin_headers(client)
+
+    # 初始基线
+    ov0 = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    base_count = len(ov0["active_plan"]["items"])
+    # 所有工单均包含多工序流水重叠分段 stage_segments
+    assert all(len(it.get("stage_segments") or []) == 3 for it in ov0["active_plan"]["items"])
+
+    # ---------- 1. 单线「人休机不停（7天连轴）」：仅改 L1，L2 保持周日休 ----------
+    r_cal = client.put(
+        "/api/v1/aps/lines/L1/calendar-policy",
+        json={"continuous_ops": True, "rest_weekday": -1, "parallel_stations": 2, "note": "糖果旺季 L1 人员轮休不停机"},
+        headers=hdr,
+    )
+    assert r_cal.status_code == 200, r_cal.text
+    ov1 = r_cal.json()["data"]["overview"]
+    l1_sun = next(c for c in ov1["daily_calendar_matrix"]["L1"] if c["day_idx"] == 13)
+    l2_sun = next(c for c in ov1["daily_calendar_matrix"]["L2"] if c["day_idx"] == 13)
+    assert l1_sun["is_off"] is False and l1_sun["cap_hours"] >= 8.0, f"L1 周日应开启连轴: {l1_sun}"
+    assert l2_sun["is_off"] is True, f"L2 未修改应仍保持周日休: {l2_sun}"
+    l1_sum = next(x for x in ov1["active_plan"]["line_summary"] if x["line_code"] == "L1")
+    assert l1_sum["continuous_ops"] is True and l1_sum["parallel_stations"] >= 2
+
+    # 撤销 -> L1 恢复周日休
+    assert client.post("/api/v1/aps/undo", json={}, headers=hdr).status_code == 200
+    ov1_back = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    l1_sun_back = next(c for c in ov1_back["daily_calendar_matrix"]["L1"] if c["day_idx"] == 13)
+    assert l1_sun_back["is_off"] is True
+
+    # ---------- 2. 同线多 SKU 并发添加 + 安全库存借用 + 自动淡日回补单 ----------
+    r_par = client.post(
+        "/api/v1/aps/lines/L1/parallel-add",
+        json={
+            "sku_id": "SKU-1002",
+            "plan_date": "2026-12-11",
+            "qty": 600,
+            "station_slot": 2,
+            "overlap_ratio": 0.55,
+            "ss_borrow_qty": 100,
+            "replenish_date": "2026-12-17",
+            "note": "同线并排双糖，借用100箱安全库存削峰",
+        },
+        headers=hdr,
+    )
+    assert r_par.status_code == 200, r_par.text
+    par_d = r_par.json()["data"]
+    assert par_d["station_slot"] == 2
+    assert par_d["scheduled_prod_qty"] == 500.0
+    assert par_d["ss_borrow_qty"] == 100.0
+    assert str(par_d["replenish_mo_id"]).startswith("MO-REPL-")
+    new_mo_id = par_d["mo_id"]
+    added_item = next(it for it in par_d["overview"]["active_plan"]["items"] if it["mo_id"] == new_mo_id)
+    assert added_item["station_slot"] == 2
+    assert added_item["overlap_ratio"] == 0.55
+    assert added_item["ss_borrow_qty"] == 100.0
+    assert len(added_item["stage_segments"]) == 3
+    # 流水重叠调大 -> 后道起始百分比提前
+    r_ov = client.put(
+        f"/api/v1/aps/work-orders/{new_mo_id}/overlap",
+        json={"overlap_ratio": 0.75, "station_slot": 2, "manual_override_note": "班长确认半成品直供灌装"},
+        headers=hdr,
+    )
+    assert r_ov.status_code == 200, r_ov.text
+    upd_item = next(it for it in r_ov.json()["data"]["overview"]["active_plan"]["items"] if it["mo_id"] == new_mo_id)
+    assert upd_item["overlap_ratio"] == 0.75
+    assert upd_item["stage_segments"][2]["start_pct"] < added_item["stage_segments"][2]["start_pct"]
+
+    # 连续两次 Undo -> 完整恢复至初始工单数
+    assert client.post("/api/v1/aps/undo", json={}, headers=hdr).status_code == 200
+    assert client.post("/api/v1/aps/undo", json={}, headers=hdr).status_code == 200
+    assert len(client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]["active_plan"]["items"]) == base_count
+
+    # ---------- 3. 安全库存蓄水池动态借用测算板 + 人工覆盖执行 + Undo ----------
+    r_board = client.get("/api/v1/aps/safety-stock-balance", headers=hdr)
+    assert r_board.status_code == 200, r_board.text
+    cands = r_board.json()["data"]["candidates"]
+    assert len(cands) >= 1
+    target_cand = cands[0]
+    r_ss = client.post(
+        "/api/v1/aps/safety-stock-balance/apply",
+        json={
+            "adjustments": [
+                {
+                    "mo_id": target_cand["mo_id"],
+                    "borrow_qty": 100,
+                    "replenish_date": target_cand["suggested_replenish_date"],
+                    "reason": "人工核准借用100箱安全库存保本日不加班",
+                }
+            ]
+        },
+        headers=hdr,
+    )
+    assert r_ss.status_code == 200, r_ss.text
+    ss_d = r_ss.json()["data"]
+    assert ss_d["applied_count"] == 1
+    assert ss_d["total_borrowed_qty"] == 100.0
+    assert len(ss_d["created_replenish_mos"]) == 1
+    # 撤销 -> 恢复
+    assert client.post("/api/v1/aps/undo", json={}, headers=hdr).status_code == 200
+    assert len(client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]["active_plan"]["items"]) == base_count
+
+    # ---------- 4. 人工分批交付（首批保发 + 尾批 -BO 滚结）+ Undo ----------
+    flex_wo = next(it for it in ov0["active_plan"]["items"] if not it.get("is_frozen") and float(it.get("plan_qty") or 0) >= 200)
+    r_pd = client.post(
+        f"/api/v1/aps/work-orders/{flex_wo['mo_id']}/partial-delivery",
+        json={
+            "first_batch_qty": int(float(flex_wo["plan_qty"]) * 0.6),
+            "backorder_due_date": "2026-12-18",
+            "reason": "大客户同意先发60%保货架不断货",
+        },
+        headers=hdr,
+    )
+    assert r_pd.status_code == 200, r_pd.text
+    pd_d = r_pd.json()["data"]
+    assert str(pd_d["backorder_mo_id"]).startswith(f"{flex_wo['mo_id']}-BO")
+    assert pd_d["first_batch_qty"] + pd_d["backorder_qty"] == float(flex_wo["plan_qty"])
+    assert client.post("/api/v1/aps/undo", json={}, headers=hdr).status_code == 200
+    assert len(client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]["active_plan"]["items"]) == base_count
+
+    # ---------- 5. 统一事件沙箱执行 V5 全部动作零污染正式库 ----------
+    r_sb = client.post(
+        "/api/v1/sandbox/event",
+        json={"event_type": "urgent_order", "title": "V5 沙箱人机共驾推演", "sku_id": "SKU-1002", "qty": 600, "due_date": "2026-12-14"},
+        headers=hdr,
+    )
+    assert r_sb.status_code == 200, r_sb.text
+    sid = r_sb.json()["data"]["session_id"]
+    for op_type, payload in [
+        ("aps_line_calendar_policy", {"line_code": "L1", "continuous_ops": True, "rest_weekday": -1, "parallel_stations": 2}),
+        ("aps_parallel_add", {"line_code": "L1", "sku_id": "SKU-1002", "plan_date": "2026-12-12", "qty": 400, "station_slot": 2, "overlap_ratio": 0.5, "ss_borrow_qty": 80}),
+    ]:
+        r_op = client.post(f"/api/v1/sandbox/{sid}/op", json={"op_type": op_type, "payload": payload}, headers=hdr)
+        assert r_op.status_code == 200, f"{op_type} failed: {r_op.text}"
+    # 正式库保持 0 污染
+    ov_after_sb = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    assert len(ov_after_sb["active_plan"]["items"]) == base_count
+    assert next(c for c in ov_after_sb["daily_calendar_matrix"]["L1"] if c["day_idx"] == 13)["is_off"] is True
+    client.delete(f"/api/v1/sandbox/{sid}", headers=hdr)
+
+    # ---------- 6. P1 回归：local_fallback 红灯工单诊断严禁 0% / 0单，策略中心 consumption_window_days 回填非空 ----------
+    pol_d = client.get("/api/v1/policies/shared", headers=hdr).json()["data"]["policy"]
+    assert int(pol_d.get("consumption_window_days") or 0) >= 7
+    r_fb = client.post(
+        "/api/v1/agent/chat",
+        json={"question": "当前有哪些红灯异常工单？分析真实根因", "context": {"factory": "all"}},
+        headers=hdr,
+    )
+    assert r_fb.status_code == 200, r_fb.text
+    fb_d = r_fb.json()["data"]
+    assert "总工单 **0 单**" not in fb_d["answer"] and "总工单 0 单" not in fb_d["answer"]
+    assert "准时率 0%" not in fb_d["answer"] and "准时交付率 **0%**" not in fb_d["answer"]
+    assert f"总工单 **{base_count} 单**" in fb_d["answer"]
+
+
+
+
 
 
 

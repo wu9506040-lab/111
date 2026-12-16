@@ -162,6 +162,16 @@ def _describe_op(op_type: str, payload: dict[str, Any]) -> str:
     if op_type == "aps_daily_calendar_batch":
         dates = payload.get("plan_dates") or []
         return f"批量调班：{payload.get('line_code')} {len(dates)}天 ({payload.get('shift_mode')})"
+    if op_type == "aps_line_calendar_policy":
+        return f"单线班制：{payload.get('line_code')} → {'7天连轴不停机' if payload.get('continuous_ops') else '错峰轮休'}"
+    if op_type == "aps_parallel_add":
+        return f"同线并排SKU：{payload.get('sku_id')} {payload.get('qty')}箱 → {payload.get('line_code')} (工位{payload.get('station_slot', 2)})"
+    if op_type == "aps_wo_overlap":
+        return f"调多工序重叠：{payload.get('mo_id')} (重叠{int(float(payload.get('overlap_ratio') or 0.35)*100)}%)"
+    if op_type == "aps_ss_borrow_balance":
+        return f"安全库存蓄水池借用平衡（{len(payload.get('adjustments') or [])} 笔）"
+    if op_type == "aps_partial_delivery":
+        return f"分批交付保发：{payload.get('mo_id')} 首批 {payload.get('first_batch_qty')}箱"
     if op_type == "aps_create_line":
         return f"新增备用产线：{payload.get('line_name')}"
     if op_type == "aps_downtime_create":
@@ -256,6 +266,59 @@ def _execute_op(conn: Any, op_type: str, payload: dict[str, Any], factory: str, 
             overtime_hours=p.get("overtime_hours"),
             is_off=bool(p.get("is_off", False)),
             notes=str(p.get("notes") or ""),
+            factory=factory,
+            actor=actor,
+        )
+    if op_type == "aps_line_calendar_policy":
+        return aps_closed_loop.update_line_calendar_policy(
+            conn,
+            line_code=str(p["line_code"]),
+            continuous_ops=bool(p.get("continuous_ops", False)),
+            rest_weekday=int(p.get("rest_weekday", 6)),
+            parallel_stations=p.get("parallel_stations"),
+            factory=factory,
+            actor=actor,
+        )
+    if op_type == "aps_parallel_add":
+        return aps_closed_loop.parallel_add_sku_to_line(
+            conn,
+            line_code=str(p["line_code"]),
+            sku_id=str(p["sku_id"]),
+            plan_date=str(p["plan_date"]),
+            qty=float(p.get("qty") or 500.0),
+            station_slot=int(p.get("station_slot") or 2),
+            overlap_ratio=float(p.get("overlap_ratio") if p.get("overlap_ratio") is not None else 0.35),
+            ss_borrow_qty=float(p.get("ss_borrow_qty") or 0.0),
+            replenish_date=str(p.get("replenish_date") or ""),
+            due_date=str(p.get("due_date") or ""),
+            note=str(p.get("note") or ""),
+            factory=factory,
+            actor=actor,
+        )
+    if op_type == "aps_wo_overlap":
+        return aps_closed_loop.update_wo_overlap_and_station(
+            conn,
+            mo_id=str(p["mo_id"]),
+            overlap_ratio=p.get("overlap_ratio"),
+            station_slot=p.get("station_slot"),
+            manual_override_note=p.get("manual_override_note"),
+            factory=factory,
+            actor=actor,
+        )
+    if op_type == "aps_ss_borrow_balance":
+        return aps_closed_loop.apply_safety_stock_balance(
+            conn,
+            adjustments=list(p.get("adjustments") or []),
+            factory=factory,
+            actor=actor,
+        )
+    if op_type == "aps_partial_delivery":
+        return aps_closed_loop.apply_partial_delivery(
+            conn,
+            mo_id=str(p["mo_id"]),
+            first_batch_qty=float(p["first_batch_qty"]),
+            backorder_due_date=str(p["backorder_due_date"]),
+            reason=str(p.get("reason") or ""),
             factory=factory,
             actor=actor,
         )

@@ -1313,13 +1313,14 @@ def _local_tool_agent(
     # 场景 D：红灯工单真实根因与排产诊断
     elif any(k in q for k in ("红灯", "异常工单", "根因", "故障", "延期", "排不下", "排产", "甘特", "加班", "换线", "负荷", "清洗")):
         res = call("query_aps_schedule", {"factory": fac, "horizon_days": 14})
-        k = res.get("kpi") or res.get("kpis") or {}
+        k = res.get("kpi") or res.get("kpis") or res
+        ot_cost = float(k.get("overtime_cost_yuan") if k.get("overtime_cost_yuan") is not None else (k.get("overtime_cost") or 0))
         abnormals = res.get("abnormal_work_orders") or []
         equip = [a for a in abnormals if "设备" in str(a.get("root_cause_type") or "")]
         mat = [a for a in abnormals if "缺料" in str(a.get("root_cause_type") or "")]
         title = f"14 天排产与红灯工单根因诊断（准时率 {k.get('otd_pct', 0)}%）"
         bullets = [
-            f"**14 天排程大盘**：总工单 **{k.get('total_jobs', 0)} 单**，准时交付率 **{k.get('otd_pct', 0)}%**，产线平均负荷 **{k.get('load_pct', 0)}%**，基线加班成本 **¥{float(k.get('overtime_cost', 0)):,.0f}**。",
+            f"**14 天排程大盘**：总工单 **{k.get('total_jobs', 0)} 单**，准时交付率 **{k.get('otd_pct', 0)}%**，产线平均负荷 **{k.get('load_pct', 0)}%**，基线加班成本 **¥{ot_cost:,.0f}**。",
         ]
         if equip:
             bullets.append(
@@ -1353,13 +1354,18 @@ def _local_tool_agent(
         ]
         if whs:
             bullets.append(
-                "**分仓分布**：" + "；".join(f"{w.get('warehouse_name')} {float(w.get('on_hand_qty') or w.get('on_hand') or 0):,.0f} 箱" for w in whs[:3]) + "。"
+                "**分仓分布**："
+                + "；".join(
+                    f"{w.get('name') or w.get('warehouse_name')} {float(w.get('used_cases') or w.get('on_hand_qty') or w.get('on_hand') or 0):,.0f} 箱"
+                    for w in whs[:3]
+                )
+                + "。"
             )
         if batches:
             bullets.append(
                 f"**临期预警（{len(batches)} 批）**："
                 + "；".join(
-                    f"{b.get('sku_id')} {b.get('sku_name')}（{b.get('warehouse_name') or b.get('warehouse_code')}）{float(b.get('qty') or 0):,.0f} 箱，剩余 {b.get('remain_days') or b.get('remaining_days')} 天"
+                    f"{b.get('sku_id')} {b.get('sku_name')}（{b.get('warehouse_name') or b.get('warehouse_code')}）{float(b.get('qty_cases') or b.get('qty') or 0):,.0f} 箱，剩余 {b.get('remaining_shelf_life_days') or b.get('remain_days') or b.get('remaining_days')} 天"
                     for b in batches[:3]
                 )
                 + "。建议优先定向促销或特通渠道消化，并在净需求计算中自动剔除超允收期批次。"
@@ -1528,10 +1534,17 @@ def ask_agent(
                     # 若 LLM 空口吐出了未核验数字，改用真值大盘摘要覆盖防止幻觉
                     if re.search(r"\d+(?:\.\d+)?(?:%|万|箱|件|天)", answer_text):
                         k = ck.get("kpis") or {}
+                        gp_w = float(k.get("gross_profit_8w_wan") or k.get("gross_margin_wan") or 0)
+                        otd_v = float(k.get("fill_rate_pct") or k.get("aps_otd_pct") or 0)
+                        tot_stk_v = float(k.get("inventory_total_qty") or k.get("total_stock_qty") or 0)
+                        oh_stk_v = float(k.get("inventory_on_hand_qty") or k.get("on_hand_qty") or 0)
+                        dos_v = float(k.get("inventory_dos_days") or k.get("dos_days") or 0)
+                        gap_v = float(k.get("capacity_gap_units_8w") or k.get("capacity_gap_units") or 0)
+                        blk_v = int(k.get("material_gap_orders") if k.get("material_gap_orders") is not None else (k.get("blocked_work_orders") or 0))
                         answer_text = (
                             f"### {BRAND_SHORT_NAME}实时经营态势总览\n"
-                            f"- **经营与交付**：预测净毛利 **¥{float(k.get('gross_margin_wan', 0)):,.1f} 万**，14 天排程准时交付率 **{k.get('aps_otd_pct', 0)}%**，产线平均负荷 **{k.get('aps_load_pct', 0)}%**，缺料拦截 **{k.get('blocked_work_orders', 0)} 单**。\n"
-                            f"- **库存与供需**：全网总库存 **{float(k.get('total_stock_qty', 0)):,.0f} 箱**（在库现货 **{float(k.get('on_hand_qty', 0)):,.0f} 箱**，平均可售 **{k.get('dos_days', 0)} 天**），未来 8 周产销缺口 **{float(k.get('capacity_gap_units', 0)):,.1f} 箱**。\n"
+                            f"- **经营与交付**：未来 8 周预测净毛利 **¥{gp_w:,.1f} 万**，14 天排程准时交付率 **{otd_v}%**，缺料拦截 **{blk_v} 单**。\n"
+                            f"- **库存与供需**：全网总库存 **{tot_stk_v:,.0f} 箱**（在库现货 **{oh_stk_v:,.0f} 箱**，平均可售 **{dos_v} 天**），未来 8 周产销缺口 **{gap_v:,.1f} 箱**。\n"
                             f"- **历史预测参考**：近 4 周历史回测准确度 **{k.get('backtest_accuracy_pct', 0)}%**。"
                         )
             else:

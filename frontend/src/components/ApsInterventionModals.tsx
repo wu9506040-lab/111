@@ -7,6 +7,15 @@ export interface DayLabel {
   is_weekend: boolean;
 }
 
+export interface StageSegment {
+  step_no: number;
+  stage_name: string;
+  tone: 'prep' | 'qc' | 'pack' | string;
+  hours: number;
+  start_pct: number;
+  width_pct: number;
+}
+
 export interface ApsJob {
   mo_id: string;
   sku_id: string;
@@ -25,6 +34,14 @@ export interface ApsJob {
   pinned_start_hour?: number | null;
   stage_label?: string;
   order_level?: string;
+  station_slot?: number;
+  overlap_ratio?: number;
+  stage_segments?: StageSegment[];
+  ss_borrow_qty?: number;
+  ss_replenish_date?: string;
+  partial_deliver_qty?: number;
+  backorder_qty?: number;
+  manual_override_note?: string;
   conflict_reasons?: string[];
   start_day: number | null;
   end_day?: number | null;
@@ -62,6 +79,9 @@ export interface LineLoad {
   line_name: string;
   factory_code?: string;
   category?: string;
+  continuous_ops?: boolean;
+  rest_weekday?: number;
+  parallel_stations?: number;
   load_pct: number;
   scheduled_hours: number;
   available_hours: number;
@@ -284,10 +304,18 @@ const SHIFT_PRESETS: { value: string; label: string; base: number; ot: number; o
   { value: 'standard', label: '常规单班（8h）', base: 8, ot: 0, off: false },
   { value: 'overtime_2h', label: '平日加班 +2h（10h）', base: 8, ot: 2, off: false },
   { value: 'overtime_4h', label: '平日加班 +4h（12h）', base: 8, ot: 4, off: false },
-  { value: 'double_shift', label: '双班满开（16h）', base: 16, ot: 0, off: false },
-  { value: 'triple_shift', label: '三班连轴（22h）', base: 22, ot: 0, off: false },
+  { value: 'double_shift', label: '双班倒（16h）', base: 16, ot: 0, off: false },
+  { value: 'triple_shift', label: '三班连轴不停（22h）', base: 22, ot: 0, off: false },
   { value: 'weekend_open', label: '周末开班（8+2h）', base: 8, ot: 2, off: false },
-  { value: 'shutdown', label: '计划停线 / 休班（0h）', base: 0, ot: 0, off: true },
+  { value: 'shutdown', label: '单线计划停线（0h）', base: 0, ot: 0, off: true },
+];
+
+const REST_WD_OPTIONS: { value: number; label: string }[] = [
+  { value: -1, label: '人休机不停（四班三倒 · 7天连轴无休）' },
+  { value: 6, label: '单线周日公休（6天/周）' },
+  { value: 2, label: '单线周三错峰轮休（周日照常开班）' },
+  { value: 1, label: '单线周二错峰轮休（周日照常开班）' },
+  { value: 5, label: '单线周六错峰轮休（周日照常开班）' },
 ];
 
 export function DailyShiftModal({
@@ -296,16 +324,23 @@ export function DailyShiftModal({
   lineName,
   cell,
   dayLabels = [],
+  currentContinuousOps = false,
+  currentRestWeekday = 6,
+  currentParallelStations = 1,
   busy,
   onClose,
   onSubmit,
   onSubmitBatch,
+  onSubmitLinePolicy,
 }: {
   open: boolean;
   lineCode: string;
   lineName: string;
   cell: DailyCalendarCell | null;
   dayLabels?: DayLabel[];
+  currentContinuousOps?: boolean;
+  currentRestWeekday?: number;
+  currentParallelStations?: number;
   busy: boolean;
   onClose: () => void;
   onSubmit: (payload: {
@@ -326,6 +361,12 @@ export function DailyShiftModal({
     is_off: boolean;
     notes: string;
   }) => void;
+  onSubmitLinePolicy?: (payload: {
+    line_code: string;
+    continuous_ops: boolean;
+    rest_weekday: number;
+    parallel_stations: number;
+  }) => void;
 }) {
   const [shiftMode, setShiftMode] = useState('standard');
   const [baseHours, setBaseHours] = useState(8);
@@ -333,6 +374,8 @@ export function DailyShiftModal({
   const [notes, setNotes] = useState('');
   const [batchMode, setBatchMode] = useState(false);
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
+  const [restWd, setRestWd] = useState<number>(6);
+  const [stations, setStations] = useState<number>(1);
 
   useEffect(() => {
     if (!cell) return;
@@ -343,7 +386,9 @@ export function DailyShiftModal({
     setNotes('');
     setBatchMode(false);
     setSelectedDates([cell.plan_date]);
-  }, [cell]);
+    setRestWd(currentContinuousOps ? -1 : currentRestWeekday);
+    setStations(Math.max(1, currentParallelStations));
+  }, [cell, currentContinuousOps, currentRestWeekday, currentParallelStations]);
 
   if (!open || !cell) return null;
 
@@ -477,6 +522,68 @@ export function DailyShiftModal({
             适用天数：<strong>{activeDates.length} 天</strong> · 单日上限：<strong>{isOff ? '0 h（停线）' : `${fmtNum(Math.max(0, baseHours + otHours), 1)} h`}</strong>
             · 预计额外班次/加班成本：<strong>¥{fmtNum(estExtraCost, 0)}</strong>
           </div>
+
+          {onSubmitLinePolicy && (
+            <div
+              data-line-policy-box="1"
+              style={{
+                marginTop: 12,
+                padding: '10px 12px',
+                borderRadius: 8,
+                background: '#f8fafc',
+                border: '1px solid #cbd5e1',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <strong style={{ fontSize: 12.5 }}>单线独立轮休 / 人休机不停设置（仅影响 {lineCode}）</strong>
+                <span className="pill pill-brand" style={{ fontSize: 10.5 }}>设备日历 ≠ 人事放假</span>
+              </div>
+              <div className="sim-form-grid">
+                <label className="sim-field">
+                  <span>{lineCode} 本线周期运转模式</span>
+                  <select
+                    className="v3-select"
+                    data-line-rest-select="1"
+                    value={restWd}
+                    onChange={(e) => setRestWd(Number(e.target.value))}
+                  >
+                    {REST_WD_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="sim-field">
+                  <span>同线并发工位数（多 SKU 并排）</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={6}
+                    value={stations}
+                    data-line-stations-input="1"
+                    onChange={(e) => setStations(Math.max(1, Math.min(6, Number(e.target.value) || 1)))}
+                  />
+                </label>
+              </div>
+              <div style={{ marginTop: 8, display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-soft"
+                  disabled={busy}
+                  data-line-policy-save="1"
+                  onClick={() =>
+                    onSubmitLinePolicy({
+                      line_code: lineCode,
+                      continuous_ops: restWd === -1,
+                      rest_weekday: restWd,
+                      parallel_stations: stations,
+                    })
+                  }
+                >
+                  应用 {lineCode} 独立周期班制
+                </button>
+              </div>
+            </div>
+          )}
         </div>
         <div className="modal-foot">
           <button type="button" className="btn btn-ghost" onClick={onClose}>取消</button>
@@ -1284,6 +1391,502 @@ export function ShortageAllocationModal({
             }}
           >
             {busy ? '保存中…' : '保存优先分货方案'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// V5.0 人机共驾弹窗 1：同线并排添加多 SKU & 多工序重叠（可顺带借用安全库存平衡）
+// ============================================================================
+export function ParallelAddSkuModal({
+  open,
+  lineCode,
+  lineName,
+  skus,
+  dayLabels,
+  freezeDays,
+  dailyCapCases,
+  dayUsedCasesByDate,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  open: boolean;
+  lineCode: string;
+  lineName: string;
+  skus: AvailableSkuItem[];
+  dayLabels: DayLabel[];
+  freezeDays: number;
+  dailyCapCases: number;
+  dayUsedCasesByDate: Record<string, number>;
+  busy: boolean;
+  onClose: () => void;
+  onSubmit: (payload: {
+    line_code: string;
+    sku_id: string;
+    plan_date: string;
+    qty: number;
+    station_slot: number;
+    overlap_ratio: number;
+    ss_borrow_qty: number;
+    replenish_date: string;
+    due_date: string;
+    note: string;
+  }) => void;
+}) {
+  const flexDays = useMemo(() => dayLabels.slice(freezeDays), [dayLabels, freezeDays]);
+  const [skuId, setSkuId] = useState(skus[0]?.sku_id || 'SKU-1001');
+  const [planDate, setPlanDate] = useState(flexDays[0]?.date || '2026-12-10');
+  const [qty, setQty] = useState(600);
+  const [stationSlot, setStationSlot] = useState(2);
+  const [overlapPct, setOverlapPct] = useState(40);
+  const [ssBorrow, setSsBorrow] = useState(0);
+  const [replDate, setReplDate] = useState(flexDays[Math.min(4, Math.max(0, flexDays.length - 1))]?.date || '2026-12-16');
+  const [note, setNote] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const sameLineSku = skus.find((s) => s.main_line === lineCode) || skus[0];
+    if (sameLineSku) setSkuId(sameLineSku.sku_id);
+    if (flexDays[0]) setPlanDate(flexDays[0].date);
+    if (flexDays[Math.min(4, Math.max(0, flexDays.length - 1))]) {
+      setReplDate(flexDays[Math.min(4, Math.max(0, flexDays.length - 1))].date);
+    }
+    setQty(500);
+    setStationSlot(2);
+    setOverlapPct(40);
+    setSsBorrow(0);
+    setNote('');
+  }, [open, lineCode, skus, flexDays]);
+
+  if (!open) return null;
+
+  const existingUsed = dayUsedCasesByDate[planDate] ?? 0;
+  const prodQty = Math.max(0, qty - ssBorrow);
+  const totalAfter = existingUsed + prodQty;
+  const overflowCases = Math.max(0, Math.round(totalAfter - dailyCapCases));
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()} data-modal="parallel-add-sku">
+        <div className="modal-head">
+          <div>
+            <strong>同线并排添加多 SKU &amp; 多工序并发 · {lineName} ({lineCode})</strong>
+            <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>
+              支持在同产线同一天并排跑多个 SKU 与多工序流水重叠；超出产线日上限时，人工可直接决定借用多少安全库存并定回补日
+            </small>
+          </div>
+          <button type="button" className="link-btn" onClick={onClose}>关闭</button>
+        </div>
+        <div className="modal-body">
+          <div className="sim-form-grid">
+            <label className="sim-field">
+              <span>并排添加的 SKU</span>
+              <select className="v3-select" data-parallel-sku-select="1" value={skuId} onChange={(e) => setSkuId(e.target.value)}>
+                {skus.map((s) => (
+                  <option key={s.sku_id} value={s.sku_id}>{s.sku_id} · {s.sku_name}（主线 {s.main_line}）</option>
+                ))}
+              </select>
+            </label>
+            <label className="sim-field">
+              <span>并排生产日期（弹性区）</span>
+              <select className="v3-select" data-parallel-date-select="1" value={planDate} onChange={(e) => setPlanDate(e.target.value)}>
+                {flexDays.map((d, idx) => (
+                  <option key={d.date} value={d.date}>D{freezeDays + idx + 1} · {d.date}</option>
+                ))}
+              </select>
+            </label>
+            <label className="sim-field">
+              <span>客户需求总量（箱）</span>
+              <input
+                type="number"
+                min={50}
+                step={50}
+                data-parallel-qty-input="1"
+                value={qty}
+                onChange={(e) => setQty(Math.max(50, Number(e.target.value) || 50))}
+              />
+            </label>
+            <label className="sim-field">
+              <span>并发工位 / 分支通道</span>
+              <select className="v3-select" value={stationSlot} onChange={(e) => setStationSlot(Number(e.target.value))}>
+                <option value={2}>工位 2（与工位 1 同日并排）</option>
+                <option value={3}>工位 3（三通道并排）</option>
+                <option value={1}>工位 1（主线顺排）</option>
+              </select>
+            </label>
+          </div>
+
+          <div style={{ marginTop: 10 }}>
+            <label className="sim-field">
+              <span>前道 → 后道流水重叠转批比例：<strong>{overlapPct}%</strong>（前道完成 {100 - overlapPct}% 即同步启动后道包装）</span>
+              <input
+                type="range"
+                min={0}
+                max={80}
+                step={5}
+                value={overlapPct}
+                onChange={(e) => setOverlapPct(Number(e.target.value))}
+              />
+            </label>
+          </div>
+
+          <div
+            style={{
+              marginTop: 10,
+              padding: '10px 12px',
+              borderRadius: 8,
+              background: overflowCases > 0 ? '#fff7ed' : '#ecfdf5',
+              border: `1px solid ${overflowCases > 0 ? '#fdba74' : '#6ee7b7'}`,
+              fontSize: 12.5,
+            }}
+            className="tnum"
+          >
+            <div>
+              {lineCode} 当日上限约 <strong>{fmtNum(dailyCapCases, 0)} 箱</strong> · 已排 {fmtNum(existingUsed, 0)} 箱 + 本次实产 <strong>{fmtNum(prodQty, 0)} 箱</strong> = <strong>{fmtNum(totalAfter, 0)} 箱</strong>
+              {overflowCases > 0 ? (
+                <span style={{ color: '#c2410c', marginLeft: 6 }}>
+                  （超上限 {fmtNum(overflowCases, 0)} 箱 → 建议下方借用安全库存平衡）
+                </span>
+              ) : (
+                <span style={{ color: '#047857', marginLeft: 6 }}>（✓ 产能受控，零加班）</span>
+              )}
+            </div>
+            {overflowCases > 0 && (
+              <button
+                type="button"
+                className="btn btn-xs btn-soft"
+                style={{ marginTop: 6 }}
+                data-parallel-auto-borrow="1"
+                onClick={() => setSsBorrow(Math.min(qty - 50, overflowCases))}
+              >
+                一键按缺口借用安全库存 {Math.min(qty - 50, overflowCases)} 箱（保 100% 交付 + 零加班）
+              </button>
+            )}
+          </div>
+
+          <div className="sim-form-grid" style={{ marginTop: 10 }}>
+            <label className="sim-field">
+              <span>人工决定：本次借用安全库存（箱，0 = 不动库存）</span>
+              <input
+                type="number"
+                min={0}
+                max={Math.max(0, qty - 50)}
+                step={50}
+                data-parallel-ss-borrow="1"
+                value={ssBorrow}
+                onChange={(e) => setSsBorrow(Math.max(0, Math.min(qty - 50, Number(e.target.value) || 0)))}
+              />
+            </label>
+            <label className="sim-field">
+              <span>自动生成安全库存回补单日期</span>
+              <select className="v3-select" disabled={ssBorrow <= 0} value={replDate} onChange={(e) => setReplDate(e.target.value)}>
+                {flexDays.map((d) => (
+                  <option key={d.date} value={d.date}>{d.date}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <label className="sim-field" style={{ marginTop: 8 }}>
+            <span>人工经验备注（写入工单与审计）</span>
+            <input
+              type="text"
+              placeholder="如：两款糖共用熬糖锅、2号机并排包装，差额先借安全库存下周补回"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </label>
+        </div>
+        <div className="modal-foot">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>取消</button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy}
+            data-parallel-submit="1"
+            onClick={() =>
+              onSubmit({
+                line_code: lineCode,
+                sku_id: skuId,
+                plan_date: planDate,
+                qty,
+                station_slot: stationSlot,
+                overlap_ratio: overlapPct / 100,
+                ss_borrow_qty: ssBorrow,
+                replenish_date: replDate,
+                due_date: planDate,
+                note,
+              })
+            }
+          >
+            {busy ? '排程重算中…' : ssBorrow > 0 ? `确认并排生产 ${prodQty}箱 + 借安全库存 ${ssBorrow}箱` : `确认同线并排添加 ${qty}箱`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// V5.0 人机共驾弹窗 2：安全库存蓄水池平衡（系统出初稿 + 人工逐 SKU 改写 + 自动淡日回补）
+// ============================================================================
+export interface SafetyStockBalanceCandidate {
+  mo_id: string;
+  sku_id: string;
+  sku_name: string;
+  line_code: string;
+  line_name: string;
+  line_load_pct: number;
+  start_date: string;
+  due_date: string;
+  on_time: boolean;
+  plan_qty: number;
+  net_rate: number;
+  on_hand_qty: number;
+  daily_demand: number;
+  safety_stock_qty: number;
+  redline_qty: number;
+  max_borrowable_qty: number;
+  suggested_borrow_qty: number;
+  current_ss_borrow_qty: number;
+  suggested_replenish_date: string;
+  is_tight: boolean;
+}
+
+export interface SafetyStockBorrowRecord {
+  borrow_id: string;
+  mo_id: string;
+  sku_id: string;
+  sku_name: string;
+  line_code: string;
+  plan_date: string;
+  demand_qty: number;
+  scheduled_prod_qty: number;
+  borrowed_ss_qty: number;
+  remaining_ss_qty: number;
+  remaining_dos_days: number;
+  replenish_date: string;
+  replenish_mo_id: string;
+  actor: string;
+  reason: string;
+  status: string;
+  created_at: string;
+}
+
+export interface SafetyStockBalanceBoard {
+  safety_stock_days: number;
+  available_replenish_dates: string[];
+  candidates: SafetyStockBalanceCandidate[];
+  active_borrows: SafetyStockBorrowRecord[];
+}
+
+export function SafetyStockBalanceModal({
+  open,
+  board,
+  loading,
+  busy,
+  onClose,
+  onApply,
+}: {
+  open: boolean;
+  board: SafetyStockBalanceBoard | null;
+  loading: boolean;
+  busy: boolean;
+  onClose: () => void;
+  onApply: (adjustments: { mo_id: string; borrow_qty: number; replenish_date: string; reason: string }[]) => void;
+}) {
+  const [draftBorrow, setDraftBorrow] = useState<Record<string, number>>({});
+  const [draftRepl, setDraftRepl] = useState<Record<string, string>>({});
+  const [draftReason, setDraftReason] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!open || !board) return;
+    const bMap: Record<string, number> = {};
+    const rMap: Record<string, string> = {};
+    const nMap: Record<string, string> = {};
+    board.candidates.forEach((c) => {
+      bMap[c.mo_id] = c.suggested_borrow_qty;
+      rMap[c.mo_id] = c.suggested_replenish_date;
+      nMap[c.mo_id] = '';
+    });
+    setDraftBorrow(bMap);
+    setDraftRepl(rMap);
+    setDraftReason(nMap);
+  }, [open, board]);
+
+  if (!open) return null;
+
+  const cands = board?.candidates ?? [];
+  const activeCount = cands.filter((c) => (draftBorrow[c.mo_id] ?? 0) > 0).length;
+  const totalBorrow = cands.reduce((acc, c) => acc + (draftBorrow[c.mo_id] ?? 0), 0);
+  const estHoursFreed = cands.reduce(
+    (acc, c) => acc + ((draftBorrow[c.mo_id] ?? 0) / Math.max(1, c.net_rate || 60)),
+    0,
+  );
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" style={{ maxWidth: 940 }} onClick={(e) => e.stopPropagation()} data-modal="ss-balance">
+        <div className="modal-head">
+          <div>
+            <strong>安全库存蓄水池平衡（削峰填谷 · 人工拍板借用 + 自动淡日回补）</strong>
+            <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>
+              库存本来就是拿来平衡产能峰谷的：系统先给出高负荷工单借用初稿，您可根据真实业务经验逐单改成 0（保安全垫）或加借，确认后自动在淡日生成回补工单
+            </small>
+          </div>
+          <button type="button" className="link-btn" onClick={onClose}>关闭</button>
+        </div>
+        <div className="modal-body">
+          {loading || !board ? (
+            <div className="empty-state">正在核算各工单三仓现货、安全库存红线与产线空闲回补窗…</div>
+          ) : (
+            <>
+              <div className="v3-shortage-kpis" style={{ marginBottom: 10 }}>
+                <div><span>拟借库工单数</span><strong className="tnum">{activeCount} 笔</strong></div>
+                <div><span>拟借用安全库存合计</span><strong className="tnum is-gap-ok">{fmtNum(totalBorrow, 0)} 箱</strong></div>
+                <div><span>预计释放当期产线工时</span><strong className="tnum">{fmtNum(estHoursFreed, 1)} h（零加班费）</strong></div>
+                <div><span>自动生成淡日回补单</span><strong className="tnum">{activeCount} 笔</strong></div>
+              </div>
+
+              <div className="tbl-wrap" style={{ maxHeight: 330, overflowY: 'auto' }}>
+                <table className="tbl v3-compact-tbl" data-ss-balance-table="1">
+                  <thead>
+                    <tr>
+                      <th>工单 / SKU</th>
+                      <th>产线负荷</th>
+                      <th className="num">原排产(箱)</th>
+                      <th className="num">在库 / 安全垫</th>
+                      <th className="num">人工决定借用(箱)</th>
+                      <th>淡日回补日期</th>
+                      <th>人工经验备注</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {cands.slice(0, 12).map((c) => {
+                      const val = draftBorrow[c.mo_id] ?? 0;
+                      return (
+                        <tr key={c.mo_id}>
+                          <td>
+                            <strong>{c.mo_id}</strong> {c.sku_name}
+                            <br />
+                            <small className="tnum">{c.sku_id} · 交期 {c.due_date.slice(5)} {!c.on_time ? '⚠延期风险' : ''}</small>
+                          </td>
+                          <td>
+                            <span className={`pill ${c.line_load_pct >= 85 ? 'pill-risk' : 'pill-neutral'}`}>
+                              {c.line_code} {c.line_load_pct}%
+                            </span>
+                          </td>
+                          <td className="num tnum">
+                            <strong>{fmtNum(c.plan_qty, 0)}</strong>
+                            {val > 0 && <small style={{ display: 'block', color: '#047857' }}>实产 {fmtNum(c.plan_qty - val, 0)}</small>}
+                          </td>
+                          <td className="num tnum">
+                            {fmtNum(c.on_hand_qty, 0)} / {fmtNum(c.safety_stock_qty, 0)}
+                            <small style={{ display: 'block', color: '#64748b' }}>最多可借 {fmtNum(c.max_borrowable_qty, 0)}</small>
+                          </td>
+                          <td className="num">
+                            <input
+                              type="number"
+                              className="v3-cell-input tnum"
+                              style={{ width: 76 }}
+                              min={0}
+                              max={Math.max(0, Math.min(c.plan_qty - 50, c.max_borrowable_qty))}
+                              step={50}
+                              data-ss-borrow-input={c.mo_id}
+                              value={val}
+                              onChange={(e) => {
+                                const v = Math.max(0, Math.min(c.plan_qty - 50, Number(e.target.value) || 0));
+                                setDraftBorrow((prev) => ({ ...prev, [c.mo_id]: v }));
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <select
+                              className="v3-select"
+                              disabled={val <= 0}
+                              value={draftRepl[c.mo_id] || c.suggested_replenish_date}
+                              onChange={(e) => setDraftRepl((prev) => ({ ...prev, [c.mo_id]: e.target.value }))}
+                            >
+                              {board.available_replenish_dates.map((dt) => (
+                                <option key={dt} value={dt}>{dt.slice(5)}</option>
+                              ))}
+                            </select>
+                          </td>
+                          <td>
+                            <input
+                              type="text"
+                              className="text-input"
+                              style={{ width: 165, padding: '3px 6px', fontSize: 11.5 }}
+                              placeholder="如：大促品不动 / 先借后补"
+                              value={draftReason[c.mo_id] || ''}
+                              onChange={(e) => setDraftReason((prev) => ({ ...prev, [c.mo_id]: e.target.value }))}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {board.active_borrows.length > 0 && (
+                <div style={{ marginTop: 12 }}>
+                  <div className="sub-text" style={{ marginBottom: 4 }}>
+                    <strong>已生效安全库存借用与淡日回补台账（{board.active_borrows.length} 笔）</strong>
+                  </div>
+                  <div className="tbl-wrap" style={{ maxHeight: 130, overflowY: 'auto' }}>
+                    <table className="tbl v3-compact-tbl">
+                      <thead>
+                        <tr>
+                          <th>原工单 / 商品</th>
+                          <th className="num">借用箱数</th>
+                          <th>关联回补工单</th>
+                          <th>计划回补日</th>
+                          <th>决策人 / 经验备注</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {board.active_borrows.slice(0, 6).map((b) => (
+                          <tr key={b.borrow_id}>
+                            <td><strong>{b.mo_id}</strong> {b.sku_name}</td>
+                            <td className="num tnum is-gap-ok"><strong>{fmtNum(b.borrowed_ss_qty, 0)} 箱</strong></td>
+                            <td className="tnum">{b.replenish_mo_id}</td>
+                            <td className="tnum">{b.replenish_date}</td>
+                            <td>{b.actor} · {b.reason}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        <div className="modal-foot">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>取消</button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy || activeCount === 0}
+            data-ss-balance-apply="1"
+            onClick={() => {
+              const list = cands
+                .filter((c) => (draftBorrow[c.mo_id] ?? 0) > 0)
+                .map((c) => ({
+                  mo_id: c.mo_id,
+                  borrow_qty: draftBorrow[c.mo_id] ?? 0,
+                  replenish_date: draftRepl[c.mo_id] || c.suggested_replenish_date,
+                  reason: draftReason[c.mo_id] || '人工拍板借用安全库存平衡产能，淡日自动回补',
+                }));
+              if (list.length > 0) onApply(list);
+            }}
+          >
+            {busy ? '重排并生成回补单中…' : `确认借用 ${fmtNum(totalBorrow, 0)} 箱安全库存并自动建回补单`}
           </button>
         </div>
       </div>

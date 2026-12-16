@@ -234,6 +234,7 @@ POLICY_GROUPS: list[dict[str, Any]] = [
 _KEY_ALIASES: dict[str, str] = {
     "demand_fence_days": "demand_time_fence_days",
     "planning_fence_days": "planning_time_fence_days",
+    "consumption_window_days": "planning_time_fence_days",
     "horizon_days": "aps_horizon_days",
     "safety_stock_days": "default_safety_stock_days",
     "transit_lead_days": "default_transit_lead_days",
@@ -343,6 +344,7 @@ def get_shared_policy(conn: sqlite3.Connection) -> dict[str, Any]:
     # 补充前端直接使用的便捷派生别名（保持双向一致）
     merged["demand_fence_days"] = merged["demand_time_fence_days"]
     merged["planning_fence_days"] = merged["planning_time_fence_days"]
+    merged["consumption_window_days"] = merged["planning_time_fence_days"]
     merged["horizon_days"] = merged["aps_horizon_days"]
     merged["safety_stock_days"] = merged["default_safety_stock_days"]
     merged["transit_lead_days"] = merged["default_transit_lead_days"]

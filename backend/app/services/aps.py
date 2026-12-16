@@ -356,6 +356,47 @@ def _check_urgent_kitting(conn: sqlite3.Connection, sku_id: str, qty: float) -> 
     return "齐套", "", 0.0
 
 
+def _build_stage_segments(category: str, plan_hours: float, overlap_ratio: float = 0.35) -> list[dict[str, Any]]:
+    """根据食品品类与前道→后道转批重叠比例，生成真实多工序流水重叠甘特分段（用于展开子行与工单抽屉可视化）。"""
+    tot_h = max(0.5, float(plan_hours or 1.0))
+    ov = max(0.0, min(0.8, float(overlap_ratio if overlap_ratio is not None else 0.35)))
+    cat = str(category or "")
+    if "糖" in cat or "零食" in cat:
+        names = ("前道熬糖/拌料", "冷却成型/静置", "高速枕包/装盒")
+        shares = (0.38, 0.24, 0.38)
+    elif "饮料" in cat or "冲调" in cat:
+        names = ("前道配料/杀菌", "保温/理化抽检", "无菌灌装/贴标")
+        shares = (0.35, 0.25, 0.40)
+    elif "礼盒" in cat:
+        names = ("内袋分装/备料", "质检/称重复核", "礼盒装配/塑封")
+        shares = (0.36, 0.20, 0.44)
+    else:
+        names = ("前道和面/烘焙", "冷却静置/检重", "成品包装/装箱")
+        shares = (0.40, 0.22, 0.38)
+
+    d1, d2, d3 = [round(tot_h * s, 2) for s in shares]
+    # 重叠转批：前道完成 (1 - ov) 比例即转入下道并行作业
+    t1_s = 0.0
+    t1_e = d1
+    t2_s = round(max(0.0, t1_e * (1.0 - ov)), 2)
+    t2_e = round(t2_s + d2, 2)
+    t3_s = round(max(t2_s, t2_e - d2 * ov), 2)
+    t3_e = round(t3_s + d3, 2)
+    span = max(t3_e, 0.1)
+    tones = ("prep", "qc", "pack")
+    segs = []
+    for idx, (nm, ts, te, dur) in enumerate(zip(names, (t1_s, t2_s, t3_s), (t1_e, t2_e, t3_e), (d1, d2, d3))):
+        segs.append({
+            "step_no": idx + 1,
+            "stage_name": nm,
+            "tone": tones[idx],
+            "hours": dur,
+            "start_pct": round((ts / span) * 100.0, 1),
+            "width_pct": round(max(12.0, ((te - ts) / span) * 100.0), 1),
+        })
+    return segs
+
+
 def _is_allergen_job(
     job: dict[str, Any],
     keywords: list[str],
@@ -549,14 +590,23 @@ def _solve_single_plan(
         linfo = lines[line_code]
         wk_days_cnt = int(linfo["workdays_per_wk"])
         h_per_day = float(linfo["hours_per_day"])
-        workdays = list(range(wk_days_cnt))
-        raw_base_avail = line_avail_h.get(line_code, wk_days_cnt * h_per_day)
+        continuous_ops = int(linfo.get("continuous_ops") or 0) == 1
+        rest_wd_raw = linfo.get("rest_weekday")
+        rest_wd = -1 if continuous_ops else (int(rest_wd_raw) if rest_wd_raw is not None else (6 if wk_days_cnt <= 6 else -1))
+        if rest_wd < 0 or rest_wd > 6:
+            workdays = [0, 1, 2, 3, 4, 5, 6]
+        else:
+            workdays = [d for d in range(7) if d != rest_wd]
+        eff_wk_days = len(workdays)
+        raw_base_avail = line_avail_h.get(line_code, eff_wk_days * h_per_day)
+        if continuous_ops:
+            raw_base_avail = max(raw_base_avail, eff_wk_days * h_per_day)
         line_buf_h = (
             buf_hours_val
             if (use_maint_buf and buf_hours_val > 0 and (not buf_target_lines or line_code.upper() in buf_target_lines))
             else 0.0
         )
-        base_avail = max(h_per_day, raw_base_avail - line_buf_h) + (wk_days_cnt * h_per_day if horizon_days > 7 else 0.0)
+        base_avail = max(h_per_day, raw_base_avail - line_buf_h) + (eff_wk_days * h_per_day if horizon_days > 7 else 0.0)
         line_allow_ot = eff_allow_ot and (line_code.upper() not in banned_ot_lines)
         line_ot_cap = eff_ot_cap if line_allow_ot else 0.0
         line_allow_wknd_ot = line_allow_ot and eff_allow_wknd_ot
@@ -688,13 +738,20 @@ def _solve_single_plan(
                     e_day = max(e_day, p_idx)
                 elif horizon_days >= 14 and due_idx >= 8 and int(j.get("is_frozen") or 0) == 0:
                     e_day = max(e_day, min(max_day - 1, due_idx - 3))
-                if e_day > cur_day:
-                    cur_day = e_day
-                    cur_hour = 8.0 + max(0.0, min(h_per_day - 0.5, pinned_sh)) if (pinned_sd and pinned_sh is not None) else 8.0
-                elif pinned_sd and pinned_sh is not None and e_day == cur_day:
-                    desired_h = 8.0 + max(0.0, min(h_per_day - 0.5, pinned_sh))
-                    if desired_h > cur_hour:
-                        cur_hour = desired_h
+                station_slot = max(1, int(j.get("station_slot") or 1))
+                is_parallel_slot = station_slot >= 2 and bool(pinned_sd)
+                if is_parallel_slot:
+                    from_day = e_day
+                    from_hour = 8.0 + max(0.0, min(h_per_day - 0.5, pinned_sh)) if pinned_sh is not None else 8.0
+                    setup_start_slot = _slot_fraction(from_day, from_hour, 8.0, slot_span)
+                else:
+                    if e_day > cur_day:
+                        cur_day = e_day
+                        cur_hour = 8.0 + max(0.0, min(h_per_day - 0.5, pinned_sh)) if (pinned_sd and pinned_sh is not None) else 8.0
+                    elif pinned_sd and pinned_sh is not None and e_day == cur_day:
+                        desired_h = 8.0 + max(0.0, min(h_per_day - 0.5, pinned_sh))
+                        if desired_h > cur_hour:
+                            cur_hour = desired_h
 
                 setup_type = ""
                 if prev_sku is None or prev_sku == str(j["sku_id"]):
@@ -733,7 +790,8 @@ def _solve_single_plan(
                         cur_day += 1
                         cur_hour = 8.0
                 setup_start_slot = _slot_fraction(cur_day, cur_hour, 8.0, slot_span)
-                from_day, from_hour = cur_day, cur_hour
+                if not is_parallel_slot:
+                    from_day, from_hour = cur_day, cur_hour
                 job_day_usage: dict[int, float] = {}
                 for _attempt in range(4):
                     attempt_usage: dict[int, float] = {}
@@ -773,11 +831,12 @@ def _solve_single_plan(
                     on_time = s1_d <= due_idx
                     start_date_str = (week_start + timedelta(days=s0_d)).isoformat()
                     end_date_str = (week_start + timedelta(days=s1_d)).isoformat()
-                    cur_day, cur_hour = s1_d, s1_h
-                    prev_sku = str(j["sku_id"])
-                    prev_sku_name = str(j["sku_name"])
-                    prev_cat = cur_cat
-                    prev_allergen = cur_allergen
+                    if not is_parallel_slot:
+                        cur_day, cur_hour = s1_d, s1_h
+                        prev_sku = str(j["sku_id"])
+                        prev_sku_name = str(j["sku_name"])
+                        prev_cat = cur_cat
+                        prev_allergen = cur_allergen
                     line_sched_h += dur_h
                     line_setup_h += setup_h
                     if setup_type == "CIP深度清洗":
@@ -821,6 +880,14 @@ def _solve_single_plan(
                 "is_frozen": bool(j["is_frozen"]),
                 "is_locked": bool(j.get("is_locked") or j.get("is_frozen")),
                 "pinned_start_hour": j.get("pinned_start_hour"),
+                "station_slot": max(1, int(j.get("station_slot") or 1)),
+                "overlap_ratio": round(float(j.get("overlap_ratio") if j.get("overlap_ratio") is not None else 0.35), 2),
+                "stage_segments": _build_stage_segments(cur_cat, dur_h, float(j.get("overlap_ratio") if j.get("overlap_ratio") is not None else 0.35)),
+                "ss_borrow_qty": round(float(j.get("ss_borrow_qty") or 0.0), 1),
+                "ss_replenish_date": str(j.get("ss_replenish_date") or ""),
+                "partial_deliver_qty": round(float(j.get("partial_deliver_qty") or 0.0), 1),
+                "backorder_qty": round(float(j.get("backorder_qty") or 0.0), 1),
+                "manual_override_note": str(j.get("manual_override_note") or ""),
                 "kitting_status": str(j["kitting_status"]),
                 "shortage_detail": str(j["shortage_detail"] or ""),
                 "used_overtime": used_ot,
@@ -1220,6 +1287,9 @@ def _solve_single_plan(
             "line_name": str(linfo["line_name"]),
             "factory_code": str(linfo["factory_code"]),
             "category": line_cat,
+            "continuous_ops": int(linfo.get("continuous_ops") or 0) == 1,
+            "rest_weekday": -1 if int(linfo.get("continuous_ops") or 0) == 1 else int(linfo.get("rest_weekday") if linfo.get("rest_weekday") is not None else 6),
+            "parallel_stations": max(1, int(linfo.get("parallel_stations") or 1)),
             "scheduled_hours": round(ev["line_sched_h"] + ev["line_setup_h"], 2),
             "available_hours": round(ev["eff_avail"], 2),
             "buffer_hours": round(ev["line_buf_h"], 2),
@@ -2033,7 +2103,9 @@ def get_aps_overview(
 ) -> dict[str, Any]:
     """实时求解方案 A/B/C 或读取唯一生效排程表，支持 3~90 天任意排程跨度与自定义起始日期。"""
     from backend.app.services import planning_policy
+    from backend.app.db import migrations
 
+    migrations.ensure_v4_schema_columns(conn)
     shared_pol = planning_policy.get_shared_policy(conn)["policy"]
     allow_implicit_ot = bool(shared_pol.get("allow_implicit_baseline_overtime", False))
     grace_days = max(0, int(shared_pol.get("schedule_grace_days", 0) or 0))
@@ -2216,6 +2288,39 @@ def get_aps_overview(
             enforce_freeze=freeze_on, enforce_kitting=kit_on,
             due_weight=due_w, setup_weight=setup_w, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
         )
+
+    # 补齐 V5.0 人机共驾字段（兼容历史持久化的 active_aps_schedule 记录）
+    wo_by_id = {str(w["mo_id"]): w for w in work_orders}
+    for item in active_plan.get("items") or []:
+        w_ref = wo_by_id.get(str(item.get("mo_id") or "")) or {}
+        if "station_slot" not in item:
+            item["station_slot"] = max(1, int(w_ref.get("station_slot") or 1))
+        if "overlap_ratio" not in item:
+            item["overlap_ratio"] = round(float(w_ref.get("overlap_ratio") if w_ref.get("overlap_ratio") is not None else 0.35), 2)
+        if not item.get("stage_segments"):
+            item["stage_segments"] = _build_stage_segments(
+                str(item.get("category") or w_ref.get("category") or ""),
+                float(item.get("plan_hours") or 0.0),
+                float(item.get("overlap_ratio") if item.get("overlap_ratio") is not None else 0.35),
+            )
+        if "ss_borrow_qty" not in item:
+            item["ss_borrow_qty"] = round(float(w_ref.get("ss_borrow_qty") or 0.0), 1)
+        if "ss_replenish_date" not in item:
+            item["ss_replenish_date"] = str(w_ref.get("ss_replenish_date") or "")
+        if "partial_deliver_qty" not in item:
+            item["partial_deliver_qty"] = round(float(w_ref.get("partial_deliver_qty") or 0.0), 1)
+        if "backorder_qty" not in item:
+            item["backorder_qty"] = round(float(w_ref.get("backorder_qty") or 0.0), 1)
+        if "manual_override_note" not in item:
+            item["manual_override_note"] = str(w_ref.get("manual_override_note") or "")
+    for ls in active_plan.get("line_summary") or []:
+        l_ref = lines.get(str(ls.get("line_code") or "")) or {}
+        if "continuous_ops" not in ls:
+            ls["continuous_ops"] = bool(int(l_ref.get("continuous_ops") or 0))
+        if "rest_weekday" not in ls:
+            ls["rest_weekday"] = int(l_ref.get("rest_weekday") if l_ref.get("rest_weekday") is not None else 6)
+        if "parallel_stations" not in ls:
+            ls["parallel_stations"] = max(1, int(l_ref.get("parallel_stations") or 1))
 
     # 精准区分每个异常/红灯工单的真实业务根因（杜绝把设备故障停机误诊为缺料）
     dt_by_line: dict[str, list[dict[str, Any]]] = defaultdict(list)

@@ -300,6 +300,7 @@ export default function AiSidebar() {
   const [wide, setWide] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [quickExpanded, setQuickExpanded] = useState(false);
   const [simulatingId, setSimulatingId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatItem[]>([
     {
@@ -326,6 +327,7 @@ export default function AiSidebar() {
 
     const userId = `u-${Date.now()}`;
     const botId = `b-${Date.now() + 1}`;
+    setQuickExpanded(false);
     setMessages((prev) => [
       ...prev,
       { id: userId, role: 'user', text: trimmed },
@@ -692,20 +694,59 @@ export default function AiSidebar() {
         )}
       </div>
 
-      <div className="ai-quick-bar">
-        {quickQuestions.map((q) => (
-          <button
-            key={q}
-            type="button"
-            className="btn btn-sm"
-            style={{ fontSize: 11, fontWeight: 500, borderRadius: 99 }}
-            disabled={loading}
-            onClick={() => void sendQuestion(q)}
-          >
-            {q}
-          </button>
-        ))}
-      </div>
+      {(() => {
+        const hasConversation = messages.some((m) => m.role === 'user');
+        if (hasConversation && !quickExpanded) {
+          return (
+            <div className="ai-quick-bar is-collapsed" data-ai-quick-collapsed="1">
+              <button
+                type="button"
+                className="ai-quick-toggle-btn"
+                onClick={() => setQuickExpanded(true)}
+              >
+                💡 快捷推荐问题 ({quickQuestions.length}) 展开 ▴
+              </button>
+              <div className="ai-quick-scroll-row">
+                {quickQuestions.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    className="btn btn-xs ai-quick-chip-compact"
+                    disabled={loading}
+                    onClick={() => void sendQuestion(q)}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        }
+        return (
+          <div className="ai-quick-bar" data-ai-quick-collapsed="0">
+            {hasConversation && (
+              <div className="ai-quick-head">
+                <span>快捷推荐问题</span>
+                <button type="button" className="link-btn" onClick={() => setQuickExpanded(false)}>
+                  收起 ▾
+                </button>
+              </div>
+            )}
+            {quickQuestions.map((q) => (
+              <button
+                key={q}
+                type="button"
+                className="btn btn-sm"
+                style={{ fontSize: 11, fontWeight: 500, borderRadius: 99 }}
+                disabled={loading}
+                onClick={() => void sendQuestion(q)}
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+        );
+      })()}
 
       <div className="ai-input-bar">
         <input

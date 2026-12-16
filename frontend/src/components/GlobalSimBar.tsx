@@ -101,8 +101,15 @@ export default function GlobalSimBar() {
   const [checkedChangeIds, setCheckedChangeIds] = useState<Record<string, boolean>>({});
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const sandboxEventInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  useEffect(() => {
+    if (sandbox.active && sandbox.composerOpen) {
+      window.setTimeout(() => sandboxEventInputRef.current?.focus(), 60);
+    }
+  }, [sandbox.active, sandbox.composerOpen]);
 
   useEffect(() => {
     if (simState.composerOpen) {
@@ -291,17 +298,23 @@ export default function GlobalSimBar() {
         <div className="sim-banner-main">
           <span className="sim-banner-tag">
             <span className="sim-banner-dot" />
-            统一事件推演沙箱
+            推演沙箱
           </span>
 
           <div className="sim-banner-scenario">
-            <strong>
+            <strong
+              title={
+                sb?.event_meta?.summary
+                  ? `${sb.event_meta.summary}${activeCand ? ` · 当前：${activeCand.title}` : ''}`
+                  : `正式 vs 模拟（已试算 ${opsCount} 项）`
+              }
+            >
               {sb?.event_meta?.summary
-                ? `${sb.event_meta.summary}${activeCand ? ` · 当前：${activeCand.title}` : ''}`
-                : `正式版 vs 模拟版实时对比（已试算 ${opsCount} 项调整）`}
+                ? `${sb.event_meta.summary}${activeCand ? ` · ${activeCand.title}` : ''}`
+                : `正式 vs 模拟（已试算 ${opsCount} 项）`}
             </strong>
             <span>
-              克隆隔离快照运行真实有限产能求解器 · 任何拖拽/改量/锁单/加班均实时重算且零污染正式库
+              隔离快照真引擎重算 · 零污染正式库
             </span>
           </div>
 
@@ -336,7 +349,7 @@ export default function GlobalSimBar() {
               data-sandbox-event-toggle="1"
               onClick={() => setSandboxComposerOpen(!sandbox.composerOpen)}
             >
-              {sandbox.composerOpen ? '收起事件输入' : '⚡ 突发事件出3方案'}
+              {sandbox.composerOpen ? '收起事件' : '⚡ 突发事件'}
             </button>
             {candidates.length > 0 && (
               <button
@@ -344,7 +357,7 @@ export default function GlobalSimBar() {
                 className="btn btn-sm btn-ghost"
                 onClick={() => setSandboxCandidatesOpen((v) => !v)}
               >
-                {sandboxCandidatesOpen ? `收起候选方案 (${candidates.length}) ▴` : `候选方案 (${candidates.length}) ▾`}
+                {sandboxCandidatesOpen ? `收起方案 (${candidates.length}) ▴` : `候选方案 (${candidates.length}) ▾`}
               </button>
             )}
             <button
@@ -353,7 +366,7 @@ export default function GlobalSimBar() {
               data-sandbox-diff-toggle="1"
               onClick={() => setSandboxLogOpen((v) => !v)}
             >
-              {sandboxLogOpen ? '收起逐单 Diff ▴' : `逐单 Diff (${opsCount}) ▾`}
+              {sandboxLogOpen ? '收起 Diff ▴' : `Diff (${opsCount}) ▾`}
             </button>
             <button
               type="button"
@@ -362,11 +375,11 @@ export default function GlobalSimBar() {
               data-sandbox-undo-btn="1"
               onClick={() => void undoSandboxOp()}
             >
-              ↩ 沙箱撤销
+              ↩ 撤销
             </button>
             {location.pathname !== '/aps' && (
               <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/aps')}>
-                去甘特图微调
+                去甘特图
               </button>
             )}
             <button
@@ -376,7 +389,7 @@ export default function GlobalSimBar() {
               data-sandbox-commit-open="1"
               onClick={() => setSandboxCommitOpen(true)}
             >
-              一键转正下发车间
+              转正下发车间
             </button>
             <button
               type="button"
@@ -434,6 +447,7 @@ export default function GlobalSimBar() {
           >
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <input
+                ref={sandboxEventInputRef}
                 type="text"
                 className="text-input"
                 style={{ flex: 1 }}

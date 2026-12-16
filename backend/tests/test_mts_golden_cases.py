@@ -1659,3 +1659,167 @@ def test_v6_productization_l0_l1_l2_regenerate_sequence_and_channel_tiers(isolat
     assert r_sb_seq.status_code == 200, r_sb_seq.text
     assert r_sb_seq.json()["data"]["ops_count"] == 2
     client.delete(f"/api/v1/sandbox/{sid}", headers=hdr)
+
+
+def test_v61_slot_backfill_causality_freeze_modes_and_pm_bd_pdm_lifecycle(isolated_app) -> None:
+    """V6.1 真实工厂 APS 底层引擎大重构端到端验收：
+    1) 两阶段槽位日历 + 空档自动回填：把 L1 的 MO-2612-W201 拖到 2026-12-12 后，MO-2612-003 (4.8h, 交期 12-13) 自动回填进前面的空闲窗口并准时完工，绝不被动推至 12-15 变红；
+    2) 历史不合理未来「突发故障」种子已自动清洗为 PM 计划检修 / PdM 预测预警；
+    3) 严格三态设备事件：显式登记未来日期 BD(突发故障)被 422 拦截，登记今日 D1 BD 后支持提前修好恢复(early_recovery)、延长 ETTR(extend_ettr)、带病降速(degrade_speed 70%)，PdM 支持转为计划检修(convert_pdm_to_pm)；
+    4) 冻结策略产品化：支持 hybrid / fixed_days / order_status + allow_freeze_gap_insert，切为 order_status 后允许把非冻结单拖入冻结期空闲产能槽（而冻结单仍受保护）。
+    """
+    client, _ = isolated_app
+    hdr = _admin_headers(client)
+
+    # ---------- 1. 验证历史未来突发故障种子已清洗，且拖动 W201 至 12-12 时 003 自动回填准时完工 ----------
+    ov0 = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    anchor_date = ov0["start_date"]
+    maints0 = ov0["active_plan"].get("maint_blocks") or []
+    # 所有未来日期 (start_date > anchor_date) 的默认种子块不再是 BD 突发故障
+    for mb in maints0:
+        if mb["start_date"] > anchor_date:
+            assert mb.get("event_category") in ("PM", "PdM"), f"未来日期不应存在默认 BD 故障块：{mb}"
+
+    # 把 MO-2612-W201 (SKU-1004) 拖到 2026-12-12（D6）
+    r_drag = client.post(
+        "/api/v1/aps/work-orders/MO-2612-W201/drag-move",
+        json={"target_line_code": "L1", "target_start_date": "2026-12-12", "actor": "排程主管"},
+        headers=hdr,
+    )
+    assert r_drag.status_code == 200, r_drag.text
+    items_after = r_drag.json()["data"]["overview"]["active_plan"]["items"]
+    w201 = next(it for it in items_after if it["mo_id"] == "MO-2612-W201")
+    mo003 = next(it for it in items_after if it["mo_id"] == "MO-2612-003")
+    assert w201["start_date"] == "2026-12-12"
+    # 核心验收：MO-2612-003 (4.8h, due 2026-12-13) 自动回填在 W201 之前的空档，绝不被挤到 12-14/12-15 变红！
+    assert mo003["end_date"] <= "2026-12-12", f"MO-2612-003 应自动回填空档并在 12-12 前完工，实际：{mo003['start_date']} -> {mo003['end_date']}"
+    assert mo003["on_time"] is True, f"MO-2612-003 应准时绿色，实际归因：{mo003.get('root_cause_detail')}"
+
+    # ---------- 2. 严格三态设备事件：PM / BD / PdM 全生命周期 ----------
+    # 2a) 显式登记未来日期突发故障 BD -> 必须 422 拦截
+    r_bad_bd = client.post(
+        "/api/v1/aps/downtime",
+        json={
+            "line_code": "L2",
+            "down_type": "突发故障",
+            "event_category": "BD",
+            "start_date": "2026-12-12",
+            "impact_h": 4.0,
+            "reason": "非法未来故障",
+        },
+        headers=hdr,
+    )
+    assert r_bad_bd.status_code == 422
+
+    # 2b) 登记今日 D1 真实 MES/Andon 突发故障 BD -> 成功
+    r_bd = client.post(
+        "/api/v1/aps/downtime",
+        json={
+            "line_code": "L2",
+            "down_type": "突发故障",
+            "event_category": "BD",
+            "source": "MES/Andon 实时报修",
+            "start_date": anchor_date,
+            "impact_h": 3.0,
+            "reason": "烘焙隧道温控模块突发故障",
+        },
+        headers=hdr,
+    )
+    assert r_bd.status_code == 200, r_bd.text
+    bd_id = r_bd.json()["data"]["downtime_id"]
+    assert r_bd.json()["data"]["event_category"] == "BD"
+
+    # 2c) 延长预计修复 ETTR (+2h -> 5.0h)
+    r_ext = client.post(
+        f"/api/v1/aps/downtime/{bd_id}/lifecycle",
+        json={"action": "extend_ettr", "delta_hours": 2.0, "actor": "设备班长"},
+        headers=hdr,
+    )
+    assert r_ext.status_code == 200, r_ext.text
+    bd_blk_ext = next(b for b in r_ext.json()["data"]["overview"]["active_plan"]["maint_blocks"] if b["id"] == bd_id)
+    assert bd_blk_ext["impact_h"] == 5.0
+
+    # 2d) 转为带病降速运行 (70% 节拍保急单)
+    r_deg = client.post(
+        f"/api/v1/aps/downtime/{bd_id}/lifecycle",
+        json={"action": "degrade_speed", "degraded_speed_pct": 70, "actor": "生产厂长"},
+        headers=hdr,
+    )
+    assert r_deg.status_code == 200, r_deg.text
+    bd_blk_deg = next(b for b in r_deg.json()["data"]["overview"]["active_plan"]["maint_blocks"] if b["id"] == bd_id)
+    assert bd_blk_deg["status"] == "degraded"
+    assert bd_blk_deg["degraded_speed_pct"] == 70
+
+    # 2e) 提前修好恢复开机 (early_recovery) -> 停机块消失、产能立即释放
+    r_rec = client.post(
+        f"/api/v1/aps/downtime/{bd_id}/lifecycle",
+        json={"action": "early_recovery", "actual_hours": 0.0, "actor": "设备班长"},
+        headers=hdr,
+    )
+    assert r_rec.status_code == 200, r_rec.text
+    assert all(b["id"] != bd_id for b in r_rec.json()["data"]["overview"]["active_plan"]["maint_blocks"])
+
+    # 2f) 登记 PdM 设备预测预警 (不阻断产能) -> 一键转为 PM 计划检修
+    r_pdm = client.post(
+        "/api/v1/aps/downtime",
+        json={
+            "line_code": "L3",
+            "down_type": "设备预测预警",
+            "event_category": "PdM",
+            "start_date": "2026-12-15",
+            "impact_h": 3.0,
+            "reason": "IoT 振动异常预警",
+        },
+        headers=hdr,
+    )
+    assert r_pdm.status_code == 200, r_pdm.text
+    pdm_id = r_pdm.json()["data"]["downtime_id"]
+    r_conv = client.post(
+        f"/api/v1/aps/downtime/{pdm_id}/lifecycle",
+        json={"action": "convert_pdm_to_pm", "target_date": "2026-12-16", "impact_h": 3.0, "actor": "计划主管"},
+        headers=hdr,
+    )
+    assert r_conv.status_code == 200, r_conv.text
+    conv_blk = next(b for b in r_conv.json()["data"]["overview"]["active_plan"]["maint_blocks"] if b["id"] == pdm_id)
+    assert conv_blk["event_category"] == "PM"
+    assert conv_blk["start_date"] == "2026-12-16"
+
+    # ---------- 3. 产品化冻结策略：fixed_days / order_status / hybrid + 空槽插单 ----------
+    # 默认 hybrid + allow_freeze_gap_insert=False -> 拖非冻结单到 D2 (2026-12-08) 被拦截
+    r_frz_deny = client.post(
+        "/api/v1/aps/work-orders/MO-2612-003/drag-move",
+        json={"target_line_code": "L1", "target_start_date": "2026-12-08", "actor": "排程员"},
+        headers=hdr,
+    )
+    assert r_frz_deny.status_code == 422
+
+    # 切为按工单状态冻结 (order_status) -> 非冻结单可插入 D1-D3 空槽，而冻结单 MO-2612-001 仍被锁死
+    r_pol = client.put(
+        "/api/v1/policies/shared",
+        json={"updates": {"freeze_mode": "order_status", "allow_freeze_gap_insert": True}, "actor": "张厂长"},
+        headers=hdr,
+    )
+    assert r_pol.status_code == 200
+    assert r_pol.json()["data"]["policy"]["freeze_mode"] == "order_status"
+
+    r_gap_ok = client.post(
+        "/api/v1/aps/work-orders/MO-2612-003/drag-move",
+        json={"target_line_code": "L1", "target_start_date": "2026-12-09", "actor": "排程员"},
+        headers=hdr,
+    )
+    assert r_gap_ok.status_code == 200, r_gap_ok.text
+    # 冻结工单依然受硬保护不可拖拽
+    frozen_wo = next(it for it in ov0["active_plan"]["items"] if it["is_frozen"])
+    r_frozen_still_locked = client.post(
+        f"/api/v1/aps/work-orders/{frozen_wo['mo_id']}/drag-move",
+        json={"target_line_code": frozen_wo["line_code"], "target_start_date": "2026-12-12", "actor": "排程员"},
+        headers=hdr,
+    )
+    assert r_frozen_still_locked.status_code == 422
+
+    # 恢复默认策略
+    client.put(
+        "/api/v1/policies/shared",
+        json={"updates": {"freeze_mode": "hybrid", "allow_freeze_gap_insert": False, "freeze_days": 3}, "actor": "张厂长"},
+        headers=hdr,
+    )

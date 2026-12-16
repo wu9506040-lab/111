@@ -27,6 +27,8 @@ interface SharedPolicyResponse {
     channel_shelf_life_clearance_pct?: number;
     changeover_mode?: 'allergen_cip' | 'color_scent_clean' | 'mold_tooling' | 'none';
     hold_stage_label?: string;
+    freeze_mode?: 'fixed_days' | 'order_status' | 'hybrid';
+    allow_freeze_gap_insert?: boolean;
     freeze_days: number;
     demand_fence_days: number;
     planning_fence_days: number;
@@ -216,9 +218,9 @@ export default function SharedPolicyPanel() {
                     )
                   }
                 >
-                  <option value="protected_with_override">正式只读 + 沙箱为主 + 允许临时直改（推荐）</option>
-                  <option value="strict_sandbox">严控模式：仅沙箱可调产，转正审批后生效</option>
-                  <option value="direct_edit">敏捷模式：允许在正式版直接拖拽编辑</option>
+                  <option value="protected_with_override">正式只读 + 沙箱调产 + 临时直改</option>
+                  <option value="strict_sandbox">严控模式：仅沙箱调产转正</option>
+                  <option value="direct_edit">敏捷模式：正式版直接拖拽</option>
                 </select>
               </div>
             </div>
@@ -348,20 +350,59 @@ export default function SharedPolicyPanel() {
           <div className="policy-field-list">
             <div className="policy-field-row">
               <div className="policy-field-meta">
-                <strong>车间硬冻结天数（D1–DN）</strong>
-                <small>冻结区内已领料工单禁止直接拖拽、删除或改排</small>
+                <strong>车间冻结策略模式</strong>
+                <small>不同行业差异巨大：快消常按 1–3 天混合冻结；机械/离散厂常按“已开工/已领料工单状态”冻结</small>
+              </div>
+              <div className="policy-field-ctrl">
+                <select
+                  className="ctx-select ctx-select-sm"
+                  data-policy-input="freeze_mode"
+                  value={draft.freeze_mode || 'hybrid'}
+                  onChange={(e) =>
+                    setDraft((prev) =>
+                      prev
+                        ? { ...prev, freeze_mode: e.target.value as NonNullable<SharedPolicyResponse['policy']['freeze_mode']> }
+                        : prev,
+                    )
+                  }
+                >
+                  <option value="hybrid">混合冻结（按天 + 锁单，推荐）</option>
+                  <option value="fixed_days">按固定日历天数硬冻结</option>
+                  <option value="order_status">按工单执行状态冻结</option>
+                </select>
+              </div>
+            </div>
+            <div className="policy-field-row">
+              <div className="policy-field-meta">
+                <strong>车间冻结窗口（D1–DN）</strong>
+                <small>可按企业工艺灵活设为 0–7 天；0 天即不按日历硬封，仅按工单锁定态保护</small>
               </div>
               <div className="policy-field-ctrl">
                 <input
                   type="number"
                   className="text-input gov-num-input tnum"
-                  min={1}
+                  min={0}
                   max={7}
                   data-policy-input="freeze_days"
                   value={draft.freeze_days}
-                  onChange={(e) => updateNum('freeze_days', Math.max(1, Math.min(7, Number(e.target.value) || 3)))}
+                  onChange={(e) => updateNum('freeze_days', Math.max(0, Math.min(7, Number(e.target.value) || 0)))}
                 />
                 <span className="gov-unit">天</span>
+              </div>
+            </div>
+            <div className="policy-field-row">
+              <div className="policy-field-meta">
+                <strong>允许向冻结期空闲产能槽插单</strong>
+                <small>开启后：冻结区内已下达工单仍锁死不动，但 D1–DN 剩余空产能允许紧急补单填入</small>
+              </div>
+              <div className="policy-field-ctrl">
+                <input
+                  type="checkbox"
+                  data-policy-input="allow_freeze_gap_insert"
+                  checked={draft.allow_freeze_gap_insert ?? false}
+                  onChange={(e) => updateBool('allow_freeze_gap_insert', e.target.checked)}
+                />
+                <span className="sub-text">{(draft.allow_freeze_gap_insert ?? false) ? '允许空槽插单' : '严禁拖入冻结期'}</span>
               </div>
             </div>
             <div className="policy-field-row">

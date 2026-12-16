@@ -103,9 +103,15 @@ export interface TimelineBlock {
   id?: number;
   line_code: string;
   start_date?: string;
+  end_date?: string;
   start_hour: number;
   hours: number;
+  impact_h?: number;
   type: string;
+  event_category?: 'PM' | 'BD' | 'PdM';
+  status?: 'active' | 'recovered' | 'degraded' | 'converted';
+  degraded_speed_pct?: number;
+  source?: string;
   label: string;
   rule?: string;
   mo_id?: string;
@@ -860,38 +866,114 @@ export function CreateDowntimeModal({
   onSubmit: (payload: {
     line_code: string;
     down_type: string;
+    event_category: 'PM' | 'BD' | 'PdM';
+    source: string;
     start_date: string;
     impact_h: number;
     reason: string;
   }) => void;
 }) {
+  const todayDate = dayLabels[0]?.date || '2026-12-07';
+  const defaultFutureDate = dayLabels[4]?.date || todayDate;
+  const [eventCat, setEventCat] = useState<'PM' | 'BD' | 'PdM'>('PM');
   const [lineCode, setLineCode] = useState(lines[0]?.line_code || 'L1');
-  const [downType, setDownType] = useState('突发故障');
-  const [startDate, setStartDate] = useState(dayLabels[4]?.date || dayLabels[0]?.date || '2026-12-11');
+  const [downType, setDownType] = useState('计划检修');
+  const [startDate, setStartDate] = useState(defaultFutureDate);
   const [impactH, setImpactH] = useState(4);
-  const [reason, setReason] = useState('主传动伺服异常突发抢修');
+  const [reason, setReason] = useState('季度例行预防性检修与关键件校准');
 
   useEffect(() => {
     if (!open) return;
     if (lines.length && !lines.some((l) => l.line_code === lineCode)) setLineCode(lines[0].line_code);
-    if (dayLabels[4]?.date) setStartDate(dayLabels[4].date);
-  }, [open, lines, dayLabels, lineCode]);
+    if (eventCat === 'BD') {
+      setStartDate(todayDate);
+    } else if (dayLabels[4]?.date) {
+      setStartDate(dayLabels[4].date);
+    }
+  }, [open, lines, dayLabels, lineCode, eventCat, todayDate]);
 
   if (!open) return null;
 
+  const switchCategory = (cat: 'PM' | 'BD' | 'PdM') => {
+    setEventCat(cat);
+    if (cat === 'PM') {
+      setDownType('计划检修');
+      setStartDate(defaultFutureDate);
+      setImpactH(4);
+      setReason('季度例行预防性检修与关键件校准');
+    } else if (cat === 'BD') {
+      setDownType('突发故障');
+      setStartDate(todayDate);
+      setImpactH(3);
+      setReason('MES/Andon 现场报修：主传动伺服异常突发停机抢修');
+    } else {
+      setDownType('设备预测预警');
+      setStartDate(dayLabels[5]?.date || defaultFutureDate);
+      setImpactH(3);
+      setReason('IoT 振动/温升监测预警：建议提前安排检修或降速扛单');
+    }
+  };
+
+  const effSource =
+    eventCat === 'BD'
+      ? 'MES/Andon 实时报修'
+      : eventCat === 'PdM'
+        ? 'IoT 传感器预测预警'
+        : 'CMMS/设备维保计划';
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()} data-modal="create-downtime">
+      <div className="modal-card" style={{ maxWidth: 500 }} onClick={(e) => e.stopPropagation()} data-modal="create-downtime">
         <div className="modal-head">
           <div>
-            <strong>新增突发故障 / 计划检修停机</strong>
+            <strong>设备计划检修 / 现场突发报修 / 预测预警</strong>
             <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>
-              登记停机后系统将自动顺延受影响产线的后续工单并列出延误清单
+              严格区分三类真实工厂设备事件：计划检修可移期取消，突发故障仅限今日报修并支持提前修好/延长/降速
             </small>
           </div>
           <button type="button" className="link-btn" onClick={onClose}>关闭</button>
         </div>
         <div className="modal-body">
+          <div className="seg-group" style={{ marginBottom: 12, width: '100%' }}>
+            <button
+              type="button"
+              className={`seg-btn ${eventCat === 'PM' ? 'active' : ''}`}
+              data-dt-cat-tab="PM"
+              onClick={() => switchCategory('PM')}
+            >
+              📅 计划检修 (PM)
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${eventCat === 'BD' ? 'active' : ''}`}
+              data-dt-cat-tab="BD"
+              onClick={() => switchCategory('BD')}
+            >
+              🚨 今日突发报修 (BD)
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${eventCat === 'PdM' ? 'active' : ''}`}
+              data-dt-cat-tab="PdM"
+              onClick={() => switchCategory('PdM')}
+            >
+              📡 设备预测预警 (PdM)
+            </button>
+          </div>
+
+          <div
+            className="v3-modal-hint"
+            style={{
+              marginBottom: 10,
+              background: eventCat === 'BD' ? '#fef2f2' : eventCat === 'PdM' ? '#fffbeb' : '#eff6ff',
+              borderColor: eventCat === 'BD' ? '#fecaca' : eventCat === 'PdM' ? '#fde68a' : '#bfdbfe',
+            }}
+          >
+            {eventCat === 'PM' && '📅 计划检修（CMMS）：提前预约的保养/大修窗口，可随时推迟、缩短或取消给急单让路。'}
+            {eventCat === 'BD' && `🚨 现场突发故障（MES/Andon）：无人能预知未来故障，故严格限定登记今日（${todayDate} / D1）。登记后支持「提前修好恢复」「延长 ETTR」「带病降速运行」。`}
+            {eventCat === 'PdM' && '📡 设备预测隐患预警（IoT）：传感器提前捕捉的隐患信号，暂不硬阻断排产，可一键转为计划检修或降速扛急单。'}
+          </div>
+
           <div className="sim-form-grid">
             <label className="sim-field">
               <span>受影响产线</span>
@@ -902,28 +984,48 @@ export function CreateDowntimeModal({
               </select>
             </label>
             <label className="sim-field">
-              <span>停机类型</span>
+              <span>事件子类</span>
               <select value={downType} onChange={(e) => setDownType(e.target.value)}>
-                <option value="突发故障">突发故障停机</option>
-                <option value="计划检修">计划设备检修</option>
-                <option value="模具保养">模具深度保养</option>
+                {eventCat === 'PM' && (
+                  <>
+                    <option value="计划检修">计划设备检修</option>
+                    <option value="模具保养">模具深度保养</option>
+                    <option value="CIP大保养">周期性 CIP 大保养</option>
+                  </>
+                )}
+                {eventCat === 'BD' && (
+                  <>
+                    <option value="突发故障">现场突发故障抢修</option>
+                    <option value="紧急停机">质量/安全紧急停线</option>
+                  </>
+                )}
+                {eventCat === 'PdM' && (
+                  <>
+                    <option value="设备预测预警">IoT 振动/温升预警</option>
+                    <option value="关键备件寿命预警">关键易损件寿命预警</option>
+                  </>
+                )}
               </select>
             </label>
             <label className="sim-field">
-              <span>停机日期</span>
-              <select value={startDate} onChange={(e) => setStartDate(e.target.value)}>
-                {dayLabels.map((d, idx) => (
-                  <option key={d.date} value={d.date}>D{idx + 1} · {d.date} ({d.label})</option>
-                ))}
-              </select>
+              <span>{eventCat === 'BD' ? '发生日期（锁定今日 D1）' : '计划/预警日期'}</span>
+              {eventCat === 'BD' ? (
+                <input type="text" value={`D1 · ${todayDate}（今日现场）`} readOnly disabled data-dt-bd-date-locked="1" />
+              ) : (
+                <select value={startDate} onChange={(e) => setStartDate(e.target.value)}>
+                  {dayLabels.map((d, idx) => (
+                    <option key={d.date} value={d.date}>D{idx + 1} · {d.date} ({d.label})</option>
+                  ))}
+                </select>
+              )}
             </label>
             <label className="sim-field">
-              <span>预计停机时长（h）</span>
-              <input type="number" min={1} max={16} step={0.5} value={impactH} onChange={(e) => setImpactH(Number(e.target.value) || 4)} />
+              <span>{eventCat === 'BD' ? '预计修复时长 ETTR（h）' : eventCat === 'PdM' ? '若检修预计耗时（h）' : '计划检修时长（h）'}</span>
+              <input type="number" min={0.5} max={16} step={0.5} value={impactH} onChange={(e) => setImpactH(Number(e.target.value) || 2)} />
             </label>
           </div>
           <label className="sim-field" style={{ marginTop: 10 }}>
-            <span>故障 / 检修说明</span>
+            <span>现场说明 / 来源备注（{effSource}）</span>
             <input type="text" value={reason} onChange={(e) => setReason(e.target.value)} />
           </label>
         </div>
@@ -934,9 +1036,25 @@ export function CreateDowntimeModal({
             className="btn btn-primary"
             disabled={busy}
             data-dt-create-save="1"
-            onClick={() => onSubmit({ line_code: lineCode, down_type: downType, start_date: startDate, impact_h: impactH, reason })}
+            onClick={() =>
+              onSubmit({
+                line_code: lineCode,
+                down_type: downType,
+                event_category: eventCat,
+                source: effSource,
+                start_date: eventCat === 'BD' ? todayDate : startDate,
+                impact_h: impactH,
+                reason,
+              })
+            }
           >
-            {busy ? '登记重排中…' : '登记停机并自动顺延工单'}
+            {busy
+              ? '重排中…'
+              : eventCat === 'BD'
+                ? '登记今日突发故障并重排'
+                : eventCat === 'PdM'
+                  ? '挂起设备预测预警（不阻塞）'
+                  : '登记计划检修并重排'}
           </button>
         </div>
       </div>

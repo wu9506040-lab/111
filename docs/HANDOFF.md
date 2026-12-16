@@ -5,6 +5,37 @@
 
 ---
 
+## 2026-12-16 · V6.1 真实工厂 APS 底层引擎大重构（两阶段槽位回填 + 真实因果归因 + 产品化冻结策略 + PM/BD/PdM 设备三态生命周期 + 全局单例悬浮总线）
+
+- **完成阶段**：基于对 SAP PP/DS、Asprova、Siemens Opcenter APS 与 MES/Andon/CMMS 的真实工业调研，彻底重构 APS 求解器游标逻辑、根因归因、车间冻结治理、设备停机三态语义与全站悬浮窗交互。
+
+### 1. 五大底层重构交付清单
+1. **两阶段槽位日历 + 空档自动回填求解引擎（[aps.py](file:///e:/new/backend/app/services/aps.py)）**：
+   - 新增 `_snap_to_open_slot` 与两阶段求解队列：Stage 1 优先锚定冻结工单与人工拖拽固定（`pinned_start_date`）工单并占位，Stage 2 将其余未固定灵活工单按真实交期顺序自动回填至最早可用空档（跳过被占区间与停机窗，且不横穿停机/固定块）；
+   - 彻底解决「把 `MO-2612-W201` 拖到 `12-12` 后，单向游标跳过 `12-10`/`12-11` 空档并把 `MO-2612-003 (4.8h, 交期 12-13)` 硬挤到 `12-14/12-15` 变红」的历史底层缺陷；同步清理排序键混用 `pinned_start_date` 与 `due_date` 的问题。
+2. **真实因果根因归因引擎（[aps.py](file:///e:/new/backend/app/services/aps.py)）**：
+   - 重写异常工单 `root_cause_type` / `root_cause_detail` 归因逻辑：核查停机日至开工日之间是否存在大段空置产能日，精准区分 **「设备故障/检修顺延」**、**「人工指定排期/前序挤占」**、**「产线轮休/周末停线跨期」** 与 **「产能超载/交期冲突」**，杜绝把无关的未来检修或人工挤占错怪给设备故障。
+3. **产品化车间冻结策略（[planning_policy.py](file:///e:/new/backend/app/services/planning_policy.py)、[aps_closed_loop.py](file:///e:/new/backend/app/services/aps_closed_loop.py)、[SharedPolicyPanel.tsx](file:///e:/new/frontend/src/components/SharedPolicyPanel.tsx)、[ApsPage.tsx](file:///e:/new/frontend/src/pages/ApsPage.tsx)）**：
+   - 打破写死 3 天日历冻结，L1 策略中心新增可配置 `freeze_mode`（`hybrid` 混合冻结 / `fixed_days` 固定日历天数 0–7 天 / `order_status` 按工单执行状态冻结）与 `allow_freeze_gap_insert`（允许向冻结期空闲产能槽插单），经 `/meta/context` 与 `/aps/overview` 全站联动并在排产页顶栏实时展示。
+4. **严格三态设备事件语义（`PM` 计划检修 / `BD` 今日突发故障 / `PdM` 预测隐患预警）与全生命周期（[migrations.py](file:///e:/new/backend/app/db/migrations.py)、[aps.py](file:///e:/new/backend/app/services/aps.py)、[aps_closed_loop.py](file:///e:/new/backend/app/services/aps_closed_loop.py)、[sandbox_engine.py](file:///e:/new/backend/app/services/sandbox_engine.py)、[routes.py](file:///e:/new/backend/app/api/routes.py)、[ApsInterventionModals.tsx](file:///e:/new/frontend/src/components/ApsInterventionModals.tsx)、[ApsPage.tsx](file:///e:/new/frontend/src/pages/ApsPage.tsx)）**：
+   - 幂等迁移 `downtime_events` 4 个新列（`event_category`, `status`, `degraded_speed_pct`, `source`）并自动清洗历史不合理的未来「突发故障」种子（`L1 12-10` → `PM 计划检修`，`L3 12-16` → `PdM 设备预测预警`）；
+   - 显式登记 `BD`（现场突发故障）严格限定今日 `D1`（未来日期拦截并返回 422 引导选用 `PM` 或 `PdM`）；
+   - 新增 `POST /api/v1/aps/downtime/{id}/lifecycle`（同步接入沙箱 `aps_downtime_lifecycle`）与分支弹窗：
+     - `PM`（计划检修）：支持改期、缩短或取消给急单让路；
+     - `BD`（实时突发故障）：支持 **✅ 提前修好恢复开机（Early Recovery）**、**⏱ 延长预计修复时长（ETTR）**、**🐢 转为带病降速运行（40%–95% 节拍折减）**；
+     - `PdM`（设备预测预警）：默认 `0h` 不阻断排产，支持一键 **🔧 转为计划检修 (PM)** 或 **🐢 带病降速扛急单**。
+5. **全局单例互斥悬浮总线与全站重叠/裁切专项检修（[RichHoverCard.tsx](file:///e:/new/frontend/src/components/RichHoverCard.tsx)、[ApsPage.tsx](file:///e:/new/frontend/src/pages/ApsPage.tsx)、[DemandPage.tsx](file:///e:/new/frontend/src/pages/DemandPage.tsx)、[SopPage.tsx](file:///e:/new/frontend/src/pages/SopPage.tsx)、[CockpitPage.tsx](file:///e:/new/frontend/src/pages/CockpitPage.tsx)、[SharedPolicyPanel.tsx](file:///e:/new/frontend/src/components/SharedPolicyPanel.tsx)、[app.css](file:///e:/new/frontend/src/styles/app.css)）**：
+   - 引入模块级全局互斥事件总线（`_broadcastHover`）与 `pointerdown` / `dragstart` / `scroll` / `Escape` 全局自动收起守卫，移除粘滞 `onFocus` 触发，并将悬浮窗层级规范为 `z-index: 950`（严格低于右侧抽屉 `1200` 与弹窗 `1250`），且抽屉/弹窗开启时禁止背景穿透悬浮，彻底根治双悬浮窗叠压及悬浮窗压盖右侧抽屉；
+   - 重构多工序流水重叠视图：右侧抽屉升级为 3 行独立轨道瀑布阶梯图（`.v3-stage-waterfall`），展开 SKU 子行分离为纯净 3 轨细进度条 + 右侧图例胶囊（`.v3-stage-legend`），彻底根治 11px 容器腰斩文字重叠；
+   - 同步检修全站 6 处扩散问题：① 甘特图窄预警块 `white-space: nowrap; min-width: 34px` 清零垂直换行裁切；② 产线左侧列拆为统计行 + 按钮行告别 3 行碎字挤压；③ 展开子行衔接条与异常工单池补齐优雅省略号（`text-overflow: ellipsis`）；④ 销售预测与库存健康 Recharts `XAxis` 增加左右 `padding: 16` 清零 `W46/0` 与 `W+1/-800` 刻度碰撞；⑤ 经营总览 `W51` 双事件标签拉开 20px 间距并加白描边防粘连；⑥ 策略中心下拉框加宽并精简选项文案消除截断。
+
+### 2. 全量验证结果
+- **后端全量回归**：`pytest backend/tests/ -q` **109 passed, 0 failed**（含全新 `test_v61_slot_backfill_causality_freeze_modes_and_pm_bd_pdm_lifecycle`）。
+- **前端构建与静态红线**：`tsc --noEmit && vite build` **0 报错**；`frontend/src` 中 `any` / `as any` / `eslint-disable` **`0` 匹配**。
+- **Playwright `1440×900` 实机验收**：全局悬浮窗单例互斥实测 `[1, 1, 1]`、沙箱拖拽 `MO-2612-W201` 至 `12-12` 后 `MO-2612-003` 自动回填保持准时绿态、未来无非法 `BD` 种子、`PM`/`PdM`/`BD` 三态弹窗与今日报修锁定 `D1`、带病降速 `70%` 与提前修好恢复开机、策略中心 `freeze_mode` 与空槽插单开关全通过，`overflow_x = 0`，控制台报错 `0`、页面异常 `0`、HTTP `>=400` `0`。
+
+---
+
 ## 2026-12-16 · V6.0 三层可配置产品化引擎（L0/L1/L2 + 5 大跨行业模板）+ 排产防误触只读/沙箱自动跳转/3 档按最新实况重排/一键少洗线排顺 + 分渠道效期自适应
 
 - **完成阶段**：结合 Kinaxis Maestro、PlanetTogether、Siemens Opcenter APS、Asprova、SAP PP/DS 与 o9 Digital Brain 最佳实践，彻底完成产品化三层可配置升级与排产防误触闭环，实现一套内核通过配置无代码适配食品快消、短保乳饮、日化美妆与通用离散制造等多类工厂。

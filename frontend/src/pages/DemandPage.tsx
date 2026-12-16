@@ -1368,7 +1368,7 @@ export default function DemandPage() {
                   />
                 )}
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
-                <XAxis dataKey="label" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} minTickGap={8} />
+                <XAxis dataKey="label" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} minTickGap={8} tickMargin={8} padding={{ left: 16, right: 16 }} />
                 <YAxis domain={[0, (m: number) => niceAxisUpper(m)]} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={52} />
                 <Tooltip content={chartTooltip} cursor={{ stroke: '#7c3aed', strokeDasharray: '3 3' }} />
                 <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="#c4b5fd" fillOpacity={0.28} stroke="none" />

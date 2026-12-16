@@ -749,11 +749,14 @@ export default function CockpitPage() {
                             return (
                               <text
                                 x={cx}
-                                y={cy - 10 - idx * 18}
+                                y={cy - 14 - idx * 20}
                                 textAnchor="middle"
                                 fill={isGap ? '#b91c1c' : '#b45309'}
                                 fontSize={10.5}
                                 fontWeight={700}
+                                paintOrder="stroke"
+                                stroke="#ffffff"
+                                strokeWidth={3}
                               >
                                 {e.label}
                               </text>

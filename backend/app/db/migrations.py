@@ -60,6 +60,11 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("sandbox_sessions", "event_meta_json", "TEXT NOT NULL DEFAULT '{}'"),
     ("sandbox_sessions", "candidates_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("sandbox_sessions", "active_candidate_id", "TEXT NOT NULL DEFAULT ''"),
+    # V6.1 停机事件三态语义化：计划检修(PM) / 现场突发故障(BD) / 预测隐患预警(PdM) + 恢复/降速生命周期
+    ("downtime_events", "event_category", "TEXT NOT NULL DEFAULT 'PM'"),
+    ("downtime_events", "status", "TEXT NOT NULL DEFAULT 'active'"),
+    ("downtime_events", "degraded_speed_pct", "INTEGER NOT NULL DEFAULT 100"),
+    ("downtime_events", "source", "TEXT NOT NULL DEFAULT 'CMMS/设备维保计划'"),
 ]
 
 INDEX_STATEMENTS: list[str] = [
@@ -106,6 +111,10 @@ def ensure_v4_schema_columns(conn: Any) -> None:
         ("sandbox_sessions", "event_meta_json", "TEXT NOT NULL DEFAULT '{}'"),
         ("sandbox_sessions", "candidates_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("sandbox_sessions", "active_candidate_id", "TEXT NOT NULL DEFAULT ''"),
+        ("downtime_events", "event_category", "TEXT NOT NULL DEFAULT 'PM'"),
+        ("downtime_events", "status", "TEXT NOT NULL DEFAULT 'active'"),
+        ("downtime_events", "degraded_speed_pct", "INTEGER NOT NULL DEFAULT 100"),
+        ("downtime_events", "source", "TEXT NOT NULL DEFAULT 'CMMS/设备维保计划'"),
     ]
     for tbl, col, col_def in v4_cols:
         try:

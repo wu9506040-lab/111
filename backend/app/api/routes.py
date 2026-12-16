@@ -481,6 +481,8 @@ def meta_context() -> dict[str, Any]:
             },
             "policy_ui": {
                 "aps_edit_mode": str(_mp.get("aps_edit_mode") or "protected_with_override"),
+                "freeze_mode": str(_mp.get("freeze_mode") or "hybrid"),
+                "allow_freeze_gap_insert": bool(_mp.get("allow_freeze_gap_insert", False)),
                 "sandbox_auto_navigate_aps": bool(_mp.get("sandbox_auto_navigate_aps", True)),
                 "default_regenerate_mode": str(_mp.get("default_regenerate_mode") or "keep_locked"),
                 "enable_ss_borrow_pool": bool(_mp.get("enable_ss_borrow_pool", True)),
@@ -1489,9 +1491,24 @@ class DailyCalendarReq(BaseModel):
 
 class DowntimeCreateReq(BaseModel):
     line_code: str
-    down_type: str = "突发故障"
+    down_type: str = "计划检修"
     start_date: str
-    impact_h: float = Field(default=4.0, ge=1.0, le=24.0)
+    impact_h: float = Field(default=4.0, ge=0.5, le=24.0)
+    reason: str = ""
+    event_category: str = ""
+    source: str = ""
+    degraded_speed_pct: int = Field(default=100, ge=40, le=100)
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class DowntimeLifecycleReq(BaseModel):
+    action: str  # early_recovery | extend_ettr | degrade_speed | convert_pdm_to_pm
+    delta_hours: float = Field(default=2.0, ge=0.5, le=16.0)
+    actual_hours: float | None = Field(default=None, ge=0.0, le=24.0)
+    degraded_speed_pct: int = Field(default=70, ge=40, le=95)
+    target_date: str | None = None
+    impact_h: float | None = Field(default=None, ge=0.5, le=24.0)
     reason: str = ""
     factory: str = "all"
     actor: str = "排程员"
@@ -1902,12 +1919,44 @@ def aps_create_downtime(
                     start_date=body.start_date,
                     impact_h=body.impact_h,
                     reason=body.reason,
+                    event_category=body.event_category,
+                    source=body.source,
+                    degraded_speed_pct=body.degraded_speed_pct,
                     factory=body.factory,
                     actor=body.actor,
                 )
             )
     except ValueError as exc:
         return err("DOWNTIME_CREATE_ERROR", str(exc), 422)
+
+
+@router.post("/aps/downtime/{downtime_id}/lifecycle")
+def aps_downtime_lifecycle(
+    downtime_id: int,
+    body: DowntimeLifecycleReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_downtime_lifecycle(
+                    conn,
+                    downtime_id=downtime_id,
+                    action=body.action,
+                    delta_hours=body.delta_hours,
+                    actual_hours=body.actual_hours,
+                    degraded_speed_pct=body.degraded_speed_pct,
+                    target_date=body.target_date,
+                    impact_h=body.impact_h,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DOWNTIME_LIFECYCLE_ERROR", str(exc), 422)
 
 
 @router.delete("/aps/downtime/{downtime_id}")

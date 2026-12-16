@@ -56,9 +56,33 @@ interface Props {
 /**
  * 全站统一富悬浮解释窗（HUD Popover）：
  * - 通过 Portal 挂载到 document.body，彻底避免父容器 overflow 裁切；
- * - 自动按视口边界上下左右翻转，1440×900 零溢出；
- * - 统一承载公式白盒、24h 时刻切片彩条、明细键值与归因要点。
+ * - V6.1 全局互斥单例总线：任意时刻全屏严格最多只允许 1 张悬浮窗打开，彻底消灭双悬浮窗叠压；
+ * - 拖拽、点击、滚动或按 Escape 时自动即时收起，1440×900 零溢出。
  */
+let _hoverSeq = 0;
+let _activeHoverId: string | null = null;
+const _hoverListeners = new Set<(activeId: string | null) => void>();
+let _globalEventsBound = false;
+
+function _broadcastHover(id: string | null) {
+  _activeHoverId = id;
+  _hoverListeners.forEach((fn) => fn(id));
+}
+
+function _ensureGlobalHoverGuards() {
+  if (_globalEventsBound || typeof window === 'undefined') return;
+  _globalEventsBound = true;
+  const dismiss = () => {
+    if (_activeHoverId !== null) _broadcastHover(null);
+  };
+  window.addEventListener('pointerdown', dismiss, true);
+  window.addEventListener('dragstart', dismiss, true);
+  window.addEventListener('scroll', dismiss, true);
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') dismiss();
+  });
+}
+
 export function RichHoverCard({
   content: contentProp,
   title,
@@ -83,6 +107,11 @@ export function RichHoverCard({
     : title
       ? { title, badge, badgeTone, subtitle, formula, timelineHeader, timelineTotalHours, timelineSegments, rows, bullets, footer }
       : null;
+  const idRef = useRef<string>('');
+  if (!idRef.current) {
+    _hoverSeq += 1;
+    idRef.current = `rhc-${_hoverSeq}`;
+  }
   const triggerRef = useRef<HTMLElement | null>(null);
   const timerRef = useRef<number | null>(null);
   const [open, setOpen] = useState(false);
@@ -91,6 +120,26 @@ export function RichHoverCard({
     left: 0,
     placeAbove: false,
   });
+
+  useEffect(() => {
+    _ensureGlobalHoverGuards();
+    const myId = idRef.current;
+    const onActiveChange = (activeId: string | null) => {
+      if (activeId !== myId) {
+        if (timerRef.current !== null) {
+          window.clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
+        setOpen(false);
+      }
+    };
+    _hoverListeners.add(onActiveChange);
+    return () => {
+      _hoverListeners.delete(onActiveChange);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      if (_activeHoverId === myId) _broadcastHover(null);
+    };
+  }, []);
 
   const computePos = useCallback(() => {
     const el = triggerRef.current;
@@ -112,9 +161,16 @@ export function RichHoverCard({
 
   const handleEnter = useCallback(() => {
     if (disabled || !content) return;
+    if (triggerRef.current) {
+      const inOverlay = Boolean(triggerRef.current.closest('[role="dialog"], .modal-card'));
+      const overlayOpen = Boolean(document.querySelector('[role="dialog"], .modal-card'));
+      if (overlayOpen && !inOverlay) return;
+    }
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    const myId = idRef.current;
     timerRef.current = window.setTimeout(() => {
       computePos();
+      _broadcastHover(myId);
       setOpen(true);
     }, 90);
   }, [disabled, content, computePos]);
@@ -124,13 +180,10 @@ export function RichHoverCard({
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+    if (_activeHoverId === idRef.current) {
+      _broadcastHover(null);
+    }
     setOpen(false);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    };
   }, []);
 
   const Tag = as;
@@ -149,8 +202,7 @@ export function RichHoverCard({
         className={className}
         onMouseEnter={handleEnter}
         onMouseLeave={handleLeave}
-        onFocus={handleEnter}
-        onBlur={handleLeave}
+        onClick={handleLeave}
       >
         {children}
       </Tag>

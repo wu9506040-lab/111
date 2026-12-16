@@ -200,6 +200,142 @@ def _slot_fraction(day_idx: int, hour: float, day_start: float, slot_span: float
     return round(day_idx + rel, 4)
 
 
+def _normalize_downtime_category(ev: dict[str, Any]) -> tuple[str, str, int, str]:
+    """将停机事件归一化为严格三态语义：(event_category[PM|BD|PdM], status[active|recovered|degraded|converted], degraded_speed_pct, source)。"""
+    raw_cat = str(ev.get("event_category") or "").strip()
+    dtype = str(ev.get("down_type") or "").strip()
+    if raw_cat in ("PM", "BD", "PdM"):
+        cat = raw_cat
+    elif "预警" in dtype or "PdM" in dtype or "隐患" in dtype:
+        cat = "PdM"
+    elif "故障" in dtype or "抢修" in dtype:
+        cat = "BD"
+    else:
+        cat = "PM"
+
+    raw_st = str(ev.get("status") or "active").strip().lower()
+    st = raw_st if raw_st in ("active", "recovered", "degraded", "converted") else "active"
+    sp = int(ev.get("degraded_speed_pct") or 100)
+    sp = max(40, min(100, sp))
+    src = str(ev.get("source") or "").strip()
+    if not src:
+        src = "MES/Andon 实时报修" if cat == "BD" else ("IoT 传感器预测预警" if cat == "PdM" else "CMMS/设备维保计划")
+    return cat, st, sp, src
+
+
+def _normalize_legacy_downtime_seeds(conn: sqlite3.Connection, week_start: date) -> None:
+    """幂等清洗历史不合理的未来「突发故障」种子数据：未来日期停机归类为计划检修(PM)或预测隐患预警(PdM)。"""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS system_seed_flags (flag_key TEXT PRIMARY KEY, done_at TEXT NOT NULL DEFAULT '')"
+    )
+    if conn.execute("SELECT 1 FROM system_seed_flags WHERE flag_key = 'downtime_v61_normalized'").fetchone():
+        return
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(downtime_events)").fetchall()}
+    if not {"event_category", "status", "degraded_speed_pct", "source"}.issubset(cols):
+        return
+    anchor_iso = week_start.isoformat()
+    rows = conn.execute("SELECT * FROM downtime_events").fetchall()
+    for r in rows:
+        ev = dict(r)
+        ev_id = ev["id"]
+        sd = str(ev.get("start_date") or "")[:10]
+        lc = str(ev.get("line_code") or "").upper()
+        dtype = str(ev.get("down_type") or "")
+        if "故障" in dtype and sd > anchor_iso:
+            if lc == "L3" and sd <= (week_start + timedelta(days=13)).isoformat():
+                conn.execute(
+                    """
+                    UPDATE downtime_events
+                    SET event_category = 'PdM', down_type = '设备预测预警', status = 'active',
+                        degraded_speed_pct = 100, source = 'IoT 传感器预测预警',
+                        reason = 'IoT 振动与温升监测预警：灌装阀组轴承轻度异常（可转计划检修或降速扛单）'
+                    WHERE id = ?
+                    """,
+                    (ev_id,),
+                )
+            else:
+                new_reason = str(ev.get("reason") or "")
+                if "温控故障" in new_reason:
+                    new_reason = "浇注机温控模块计划校温与预防性检修（6h）"
+                elif "故障" in new_reason:
+                    new_reason = new_reason.replace("故障", "计划预防性检修")
+                conn.execute(
+                    """
+                    UPDATE downtime_events
+                    SET event_category = 'PM', down_type = '计划检修', status = 'active',
+                        degraded_speed_pct = 100, source = 'CMMS/设备维保计划', reason = ?
+                    WHERE id = ?
+                    """,
+                    (new_reason, ev_id),
+                )
+        else:
+            cat, st, sp, src = _normalize_downtime_category(ev)
+            conn.execute(
+                "UPDATE downtime_events SET event_category = ?, status = ?, degraded_speed_pct = ?, source = ? WHERE id = ?",
+                (cat, st, sp, src, ev_id),
+            )
+    conn.execute(
+        "INSERT OR REPLACE INTO system_seed_flags (flag_key, done_at) VALUES ('downtime_v61_normalized', ?)",
+        (now_iso(),),
+    )
+
+
+def _snap_to_open_slot(
+    day_i: int,
+    hr: float,
+    *,
+    workdays: list[int],
+    day_start: float,
+    day_end: float,
+    allow_overtime: bool,
+    overtime_cap_h: float,
+    allow_weekend_ot: bool,
+    weekend_ot_cap_h: float | None,
+    blocked_slots: list[tuple[int, float, int, float]],
+    daily_caps: dict[int, tuple[float, float, bool]],
+    max_day: int,
+) -> tuple[int, float, bool]:
+    """将任意起始时刻精确吸附到下一个真实可用产能槽起点（自动跳过停机窗、已占工单区间及休息日）。"""
+    d, h = day_i, hr
+    wknd_cap = float(weekend_ot_cap_h) if weekend_ot_cap_h is not None else float(overtime_cap_h)
+    for _ in range(300):
+        changed = True
+        while changed:
+            changed = False
+            for bs_d, bs_h, be_d, be_h in blocked_slots:
+                if (d, h) >= (bs_d, bs_h - 1e-6) and (d, h) < (be_d, be_h - 1e-6):
+                    d, h = be_d, be_h
+                    changed = True
+        if d > max_day:
+            return max_day, day_end, True
+        override = daily_caps.get(d)
+        if override is not None:
+            ov_base_h, ov_ot_h, ov_is_off = override
+            if ov_is_off or (ov_base_h + ov_ot_h) <= 1e-6:
+                d += 1
+                h = day_start
+                continue
+            effective_end = day_start + ov_base_h + max(0.0, ov_ot_h)
+        else:
+            is_workday = (d % 7) in workdays
+            if not is_workday:
+                if not (allow_overtime and allow_weekend_ot) or wknd_cap <= 1e-6:
+                    d += 1
+                    h = day_start
+                    continue
+                effective_end = day_start + min(wknd_cap, max(0.0, day_end - day_start + overtime_cap_h))
+            else:
+                effective_end = day_end + (overtime_cap_h if allow_overtime else 0.0)
+        if h < day_start:
+            h = day_start
+        if h >= effective_end - 1e-6:
+            d += 1
+            h = day_start
+            continue
+        return d, round(h, 2), False
+    return max_day, day_end, True
+
+
 def _first_window_hit(
     start: tuple[int, float],
     end: tuple[int, float],
@@ -542,6 +678,7 @@ def _solve_single_plan(
             continue
         if de < week_start or ds > week_end:
             continue
+        ev_cat, ev_status, ev_speed, ev_source = _normalize_downtime_category(dt_ev)
         start_d = max(0, (ds - week_start).days)
         end_d = min(max_day, (de - week_start).days)
         raw_lc = str(dt_ev["line_code"] or "").strip().upper()
@@ -552,11 +689,17 @@ def _solve_single_plan(
             line_ot_ok = eff_allow_ot and (lc.upper() not in banned_ot_lines)
             span = h_per_day + (eff_ot_cap if line_ot_ok else 0.0)
             imp = float(dt_ev["impact_h"] or h_per_day)
+            blocks_cap = (ev_status == "active" and ev_cat != "PdM")
             frac_w = min(float(end_d - start_d + 1), max(0.18, imp / max(span, 1.0)))
             downtime_blocks.append({
                 "id": dt_ev.get("id"),
                 "line_code": lc,
                 "down_type": str(dt_ev["down_type"]),
+                "event_category": ev_cat,
+                "status": ev_status,
+                "degraded_speed_pct": ev_speed,
+                "source": ev_source,
+                "blocks_capacity": blocks_cap,
                 "reason": str(dt_ev["reason"]),
                 "start_date": str(dt_ev["start_date"])[:10],
                 "end_date": str(dt_ev["end_date"])[:10],
@@ -644,19 +787,37 @@ def _solve_single_plan(
                         daily_cal_shift_cost += (ov_base - h_per_day) * 420.0
         base_avail = max(4.0, base_avail + daily_cal_avail_delta)
 
-        # 收集该产线已生效的冻结原位槽位（KB-014 真正锁定原位，非冻结工单避让这些固定区间）
-        # 同时把停机维修窗（设备故障/计划保养）作为硬性不可用区间，确保任一工单都不横穿维修
+        # 收集该产线停机窗（仅 active 状态的 PM / BD 阻断产能；recovered 释放产能；PdM 不阻断产能；degraded 按降速比例折减当日有效产能）
         blocked_slots: list[tuple[int, float, int, float]] = []
         line_windows: list[tuple[int, float, int, float]] = []
         for blk in downtime_blocks:
             if str(blk.get("line_code")) != line_code:
                 continue
+            b_status = str(blk.get("status") or "active")
+            b_cat = str(blk.get("event_category") or "PM")
+            if b_status == "recovered" or b_cat == "PdM":
+                continue
             s_slot = float(blk.get("start_slot") or 0.0)
             e_slot = float(blk.get("end_slot") or 0.0)
-            if e_slot <= s_slot + 1e-6:
-                continue
             s_day = int(s_slot)
             e_day = int(e_slot)
+            if b_status == "degraded":
+                sp_pct = max(40, min(95, int(blk.get("degraded_speed_pct") or 70))) / 100.0
+                for deg_d in range(max(0, s_day), min(max_day, e_day) + 1):
+                    if deg_d in line_daily_caps:
+                        ob, oo, ooff = line_daily_caps[deg_d]
+                        if not ooff:
+                            line_daily_caps[deg_d] = (round(ob * sp_pct, 2), round(oo * sp_pct, 2), False)
+                    else:
+                        is_wd_deg = (deg_d % 7) in workdays
+                        if is_wd_deg:
+                            eff_b = round(h_per_day * sp_pct, 2)
+                            eff_o = round((line_ot_cap if line_allow_ot else 0.0) * sp_pct, 2)
+                            line_daily_caps[deg_d] = (eff_b, eff_o, False)
+                            base_avail = max(4.0, base_avail - (h_per_day - eff_b))
+                continue
+            if e_slot <= s_slot + 1e-6:
+                continue
             line_windows.append(
                 (
                     s_day,
@@ -666,40 +827,116 @@ def _solve_single_plan(
                 )
             )
         blocked_slots.extend(line_windows)
+        hard_blocks: list[tuple[int, float, int, float]] = list(line_windows)
         if eff_freeze:
             for j in ordered:
                 if int(j.get("is_frozen") or 0) == 1:
                     lk = f_locks.get(str(j["mo_id"]))
                     if lk and lk.get("line_code") == line_code and int(lk["end_day"]) <= max_day:
-                        blocked_slots.append((int(lk["start_day"]), float(lk["start_hour"]), int(lk["end_day"]), float(lk["end_hour"])))
+                        slot_t = (int(lk["start_day"]), float(lk["start_hour"]), int(lk["end_day"]), float(lk["end_hour"]))
+                        blocked_slots.append(slot_t)
+                        hard_blocks.append(slot_t)
 
-        cur_day = 0
-        cur_hour = 8.0
+        init_day = 0
+        init_hour = 8.0
         unplanned_loss = max(0.0, wk_days_cnt * h_per_day - max(h_per_day, raw_base_avail - line_buf_h))
         if unplanned_loss > 0:
-            cur_day, cur_hour, _, _, _ = _advance_slot(
+            init_day, init_hour, _, _, _ = _advance_slot(
                 0, 8.0, unplanned_loss, workdays=workdays, day_start=8.0, day_end=8.0 + h_per_day,
                 allow_overtime=False, overtime_cap_h=0.0, allow_weekend_ot=False, weekend_ot_cap_h=0.0, max_day=max_day,
             )
+
+        # V6.1 两阶段槽位日历引擎（Slot-Calendar + Gap Backfill）：
+        # Stage 1：先锚定所有冻结工单与人工指定起排日（pinned）工单，占据对应时间槽；
+        # Stage 2：再将所有未固定灵活工单按优先级/交期顺次填入最早可用空档（包括被跳过的 D4/D5 空档），彻底根除单向游标挤压！
+        stage1_frozen: list[dict[str, Any]] = []
+        stage1_pinned: list[dict[str, Any]] = []
+        stage2_flex: list[dict[str, Any]] = []
+        for j in ordered:
+            if eff_freeze and int(j.get("is_frozen") or 0) == 1:
+                stage1_frozen.append(j)
+            elif str(j.get("pinned_start_date") or "").strip():
+                stage1_pinned.append(j)
+            else:
+                stage2_flex.append(j)
+        stage1_pinned.sort(
+            key=lambda x: (
+                str(x.get("pinned_start_date") or "")[:10],
+                float(x.get("pinned_start_hour") or 0.0),
+                int(x.get("station_slot") or 1),
+                str(x["mo_id"]),
+            )
+        )
+        execution_queue: list[tuple[str, dict[str, Any]]] = (
+            [("frozen", j) for j in stage1_frozen]
+            + [("pinned", j) for j in stage1_pinned]
+            + [("flex", j) for j in stage2_flex]
+        )
+
+        # 已落位串行工单时间轴记录：(start_d, start_h, end_d, end_h, sku_id, sku_name, category, is_allergen)
+        placed_serial: list[tuple[int, float, int, float, str, str, str, bool]] = []
+
+        def _find_prev_serial(at_d: int, at_h: float) -> tuple[str | None, str | None, str | None, bool | None]:
+            best: tuple[int, float, int, float, str, str, str, bool] | None = None
+            for rec in placed_serial:
+                if (rec[2], rec[3]) <= (at_d, at_h + 1e-6):
+                    if best is None or (rec[2], rec[3]) > (best[2], best[3]):
+                        best = rec
+            if best is None:
+                return None, None, None, None
+            return best[4], best[5], best[6], best[7]
+
+        def _calc_setup_against_prev(
+            job_obj: dict[str, Any],
+            cur_cat_v: str,
+            cur_alg_v: bool,
+            p_sku: str | None,
+            p_name: str | None,
+            p_cat: str | None,
+            p_alg: bool | None,
+        ) -> tuple[float, str]:
+            if p_sku is None or p_sku == str(job_obj["sku_id"]):
+                return 0.0, ""
+            setup_min = _resolve_setup_minutes(linfo, setup_matrix, p_cat, cur_cat_v)
+            food_cip_kws = ("乳酸菌", "巧克力", "坚果", "可可")
+            food_cip_hit = horizon_days >= 14 and (
+                any(k in (p_name or "") for k in food_cip_kws)
+                and not any(k in str(job_obj["sku_name"]) for k in food_cip_kws)
+            )
+            need_cip = (
+                use_cip
+                and (
+                    (p_alg is True and not cur_alg_v)
+                    or (cip_force_entry and p_alg is not None and p_alg != cur_alg_v)
+                )
+            ) or food_cip_hit
+            if use_multi_stage and asym_setup_map and p_sku is not None:
+                asym_min, asym_cip, _asym_note = aps_cpsat.lookup_asymmetric_setup_min(
+                    asym_setup_map, line_code, p_name or "", str(job_obj["sku_name"]), setup_min
+                )
+                if asym_min > setup_min:
+                    setup_min = asym_min
+                if asym_cip:
+                    need_cip = True
+            if need_cip:
+                setup_min = max(setup_min, cip_duration_min if use_cip else 90.0)
+                return round(setup_min / 60.0, 2), "CIP深度清洗"
+            return round(setup_min / 60.0, 2), "常规换线"
 
         line_sched_h = 0.0
         line_setup_h = 0.0
         line_cip_h = 0.0
         line_ot_h = 0.0
-        prev_sku: str | None = None
-        prev_sku_name: str | None = None
-        prev_cat: str | None = None
-        prev_allergen: bool | None = None
         items_out: list[dict[str, Any]] = []
 
-        for j in ordered:
+        for stage_tag, j in execution_queue:
             cur_cat = str(j.get("category") or line_cat)
             cur_allergen = _is_allergen_job(j, cip_keywords, sku_tags) if use_cip else False
             dur_h = float(j["plan_hours"])
             due_idx = _day_index(str(j["due_date"]), week_start, max_day=max_day)
 
-            # KB-014 真正锁定原位：若冻结工单在生效排程中已有锁定时间槽，原封不动保留起止时间，绝不从第 0 天重算
-            lk = f_locks.get(str(j["mo_id"])) if (eff_freeze and int(j.get("is_frozen") or 0) == 1) else None
+            # KB-014 真正锁定原位：若冻结工单在生效排程中已有锁定时间槽，原封不动保留起止时间
+            lk = f_locks.get(str(j["mo_id"])) if (stage_tag == "frozen") else None
             if lk and lk.get("line_code") == line_code and int(lk["end_day"]) <= max_day:
                 s0_d, s0_h = int(lk["start_day"]), float(lk["start_hour"])
                 s1_d, s1_h = int(lk["end_day"]), float(lk["end_hour"])
@@ -715,10 +952,8 @@ def _solve_single_plan(
                 on_time = s1_d <= due_idx
                 start_date_str = str(lk.get("start_date") or (week_start + timedelta(days=s0_d)).isoformat())
                 end_date_str = str(lk.get("end_date") or (week_start + timedelta(days=s1_d)).isoformat())
-                prev_sku = str(j["sku_id"])
-                prev_sku_name = str(j["sku_name"])
-                prev_cat = cur_cat
-                prev_allergen = cur_allergen
+                job_day_usage = {}
+                placed_serial.append((s0_d, s0_h, s1_d, s1_h, str(j["sku_id"]), str(j["sku_name"]), cur_cat, cur_allergen))
                 line_sched_h += dur_h
                 line_setup_h += setup_h
                 if setup_type == "CIP深度清洗":
@@ -727,95 +962,91 @@ def _solve_single_plan(
                 if use_secondary_res and line_code.upper() in sec_lines:
                     local_sec_usage[s0_d] += min(dur_h, h_per_day)
             else:
-                # 若该工单通过动态 ATP 到料时间窗、跨线前道工序或人工拖拽指定起始日，尊重最早开工日；
-                # 食品饮料 14 天滚动排程遵循鲜度/保质期投产窗口：第二周交期（due_idx >= 8）不早于交期前 3 天开工
                 e_day = int(j.get("_atp_earliest_day", 0))
                 pinned_sd = str(j.get("pinned_start_date") or "").strip()[:10]
                 pinned_sh_raw = j.get("pinned_start_hour")
                 pinned_sh = float(pinned_sh_raw) if (pinned_sh_raw is not None and str(pinned_sh_raw).strip() != "") else None
-                if pinned_sd and int(j.get("is_frozen") or 0) == 0:
+                if stage_tag == "pinned" and pinned_sd:
                     p_idx = _day_index(pinned_sd, week_start, max_day=max_day)
                     e_day = max(e_day, p_idx)
-                elif horizon_days >= 14 and due_idx >= 8 and int(j.get("is_frozen") or 0) == 0:
-                    e_day = max(e_day, min(max_day - 1, due_idx - 3))
-                station_slot = max(1, int(j.get("station_slot") or 1))
-                is_parallel_slot = station_slot >= 2 and bool(pinned_sd)
-                if is_parallel_slot:
                     from_day = e_day
                     from_hour = 8.0 + max(0.0, min(h_per_day - 0.5, pinned_sh)) if pinned_sh is not None else 8.0
-                    setup_start_slot = _slot_fraction(from_day, from_hour, 8.0, slot_span)
                 else:
-                    if e_day > cur_day:
-                        cur_day = e_day
-                        cur_hour = 8.0 + max(0.0, min(h_per_day - 0.5, pinned_sh)) if (pinned_sd and pinned_sh is not None) else 8.0
-                    elif pinned_sd and pinned_sh is not None and e_day == cur_day:
-                        desired_h = 8.0 + max(0.0, min(h_per_day - 0.5, pinned_sh))
-                        if desired_h > cur_hour:
-                            cur_hour = desired_h
-
-                setup_type = ""
-                if prev_sku is None or prev_sku == str(j["sku_id"]):
-                    setup_h = 0.0
-                else:
-                    setup_min = _resolve_setup_minutes(linfo, setup_matrix, prev_cat, cur_cat)
-                    food_cip_kws = ("乳酸菌", "巧克力", "坚果", "可可")
-                    food_cip_hit = horizon_days >= 14 and (
-                        any(k in (prev_sku_name or "") for k in food_cip_kws)
-                        and not any(k in str(j["sku_name"]) for k in food_cip_kws)
-                    )
-                    need_cip = (
-                        use_cip
-                        and (
-                            (prev_allergen is True and not cur_allergen)
-                            or (cip_force_entry and prev_allergen is not None and prev_allergen != cur_allergen)
-                        )
-                    ) or food_cip_hit
-                    if use_multi_stage and asym_setup_map and prev_sku is not None:
-                        asym_min, asym_cip, _asym_note = aps_cpsat.lookup_asymmetric_setup_min(
-                            asym_setup_map, line_code, prev_sku_name or "", str(j["sku_name"]), setup_min
-                        )
-                        if asym_min > setup_min:
-                            setup_min = asym_min
-                        if asym_cip:
-                            need_cip = True
-                    if need_cip:
-                        setup_min = max(setup_min, cip_duration_min if use_cip else 90.0)
-                        setup_type = "CIP深度清洗"
+                    if stage_tag == "flex" and horizon_days >= 14 and due_idx >= 8 and int(j.get("is_frozen") or 0) == 0:
+                        e_day = max(e_day, min(max_day - 1, due_idx - 3))
+                    if e_day <= init_day:
+                        from_day, from_hour = init_day, init_hour
                     else:
-                        setup_type = "常规换线"
-                    setup_h = round(setup_min / 60.0, 2)
+                        from_day, from_hour = e_day, 8.0
+
+                station_slot = max(1, int(j.get("station_slot") or 1))
+                is_parallel_slot = station_slot >= 2 and bool(pinned_sd)
+                active_blocked = list(line_windows) if is_parallel_slot else list(blocked_slots)
+                active_hard = list(line_windows) if is_parallel_slot else list(hard_blocks)
 
                 if use_secondary_res and line_code.upper() in sec_lines:
-                    while cur_day <= max_day and (local_sec_usage[cur_day] + min(dur_h, h_per_day) > sec_daily_cap_h + 1e-6):
-                        cur_day += 1
-                        cur_hour = 8.0
-                setup_start_slot = _slot_fraction(cur_day, cur_hour, 8.0, slot_span)
-                if not is_parallel_slot:
-                    from_day, from_hour = cur_day, cur_hour
-                job_day_usage: dict[int, float] = {}
-                for _attempt in range(4):
-                    attempt_usage: dict[int, float] = {}
-                    setup_start_slot = _slot_fraction(from_day, from_hour, 8.0, slot_span)
-                    s0_d, s0_h, ov0, ot0, ot_h0 = _advance_slot(
-                        from_day, from_hour, setup_h, workdays=workdays, day_start=8.0, day_end=8.0 + h_per_day,
-                        allow_overtime=line_allow_ot, overtime_cap_h=line_ot_cap,
-                        allow_weekend_ot=line_allow_wknd_ot, weekend_ot_cap_h=line_wknd_cap,
-                        blocked_slots=blocked_slots, daily_caps=line_daily_caps, max_day=max_day,
-                        day_usage=attempt_usage,
+                    while from_day <= max_day and (local_sec_usage[from_day] + min(dur_h, h_per_day) > sec_daily_cap_h + 1e-6):
+                        from_day += 1
+                        from_hour = 8.0
+
+                job_day_usage = {}
+                setup_h = 0.0
+                setup_type = ""
+                s0_d, s0_h, s1_d, s1_h = from_day, from_hour, from_day, from_hour
+                ov0 = ov1 = False
+                ot0 = ot1 = False
+                ot_h0 = ot_h1 = 0.0
+                setup_start_d, setup_start_h = from_day, from_hour
+                setup_start_slot = _slot_fraction(from_day, from_hour, 8.0, slot_span)
+
+                for _attempt in range(14):
+                    snap_d, snap_h, snap_ov = _snap_to_open_slot(
+                        from_day,
+                        from_hour,
+                        workdays=workdays,
+                        day_start=8.0,
+                        day_end=8.0 + h_per_day,
+                        allow_overtime=line_allow_ot,
+                        overtime_cap_h=line_ot_cap,
+                        allow_weekend_ot=line_allow_wknd_ot,
+                        weekend_ot_cap_h=line_wknd_cap,
+                        blocked_slots=active_blocked,
+                        daily_caps=line_daily_caps,
+                        max_day=max_day,
                     )
+                    if snap_ov:
+                        ov0 = ov1 = True
+                        s0_d, s0_h, s1_d, s1_h = max_day, 8.0 + h_per_day, max_day, 8.0 + h_per_day
+                        break
+                    setup_start_d, setup_start_h = snap_d, snap_h
+                    p_sku, p_name, p_cat, p_alg = _find_prev_serial(snap_d, snap_h)
+                    setup_h, setup_type = _calc_setup_against_prev(j, cur_cat, cur_allergen, p_sku, p_name, p_cat, p_alg)
+                    attempt_usage: dict[int, float] = {}
+                    setup_start_slot = _slot_fraction(snap_d, snap_h, 8.0, slot_span)
+                    if setup_h > 1e-6:
+                        s0_d, s0_h, ov0, ot0, ot_h0 = _advance_slot(
+                            snap_d, snap_h, setup_h, workdays=workdays, day_start=8.0, day_end=8.0 + h_per_day,
+                            allow_overtime=line_allow_ot, overtime_cap_h=line_ot_cap,
+                            allow_weekend_ot=line_allow_wknd_ot, weekend_ot_cap_h=line_wknd_cap,
+                            blocked_slots=active_blocked, daily_caps=line_daily_caps, max_day=max_day,
+                            day_usage=attempt_usage,
+                        )
+                    else:
+                        s0_d, s0_h, ov0, ot0, ot_h0 = snap_d, snap_h, False, False, 0.0
                     s1_d, s1_h, ov1, ot1, ot_h1 = _advance_slot(
                         s0_d, s0_h, dur_h, workdays=workdays, day_start=8.0, day_end=8.0 + h_per_day,
                         allow_overtime=line_allow_ot, overtime_cap_h=line_ot_cap,
                         allow_weekend_ot=line_allow_wknd_ot, weekend_ot_cap_h=line_wknd_cap,
-                        blocked_slots=blocked_slots, daily_caps=line_daily_caps, max_day=max_day,
+                        blocked_slots=active_blocked, daily_caps=line_daily_caps, max_day=max_day,
                         day_usage=attempt_usage,
                     )
                     job_day_usage = attempt_usage
-                    hit = _first_window_hit((s0_d, s0_h), (s1_d, s1_h), line_windows)
+                    hit = _first_window_hit((setup_start_d, setup_start_h), (s1_d, s1_h), active_hard)
                     if hit is None or ov0 or ov1:
                         break
-                    # 整段工时无法在停机前完成 → 顺延到维修窗结束后再整单开排，确保甘特图上不横穿维修块
+                    # 当前空档不足以完整放下整单（会横穿停机或已固定工单）→ 自动跳到该阻塞区间结束后继续寻槽
                     from_day, from_hour = hit[2], hit[3]
+
                 job_start_slot = _slot_fraction(s0_d, s0_h, 8.0, slot_span)
                 job_end_slot = max(job_start_slot + 0.06, _slot_fraction(s1_d, s1_h, 8.0, slot_span))
                 overflow = ov0 or ov1
@@ -832,11 +1063,10 @@ def _solve_single_plan(
                     start_date_str = (week_start + timedelta(days=s0_d)).isoformat()
                     end_date_str = (week_start + timedelta(days=s1_d)).isoformat()
                     if not is_parallel_slot:
-                        cur_day, cur_hour = s1_d, s1_h
-                        prev_sku = str(j["sku_id"])
-                        prev_sku_name = str(j["sku_name"])
-                        prev_cat = cur_cat
-                        prev_allergen = cur_allergen
+                        occ = (setup_start_d, setup_start_h, s1_d, s1_h)
+                        blocked_slots.append(occ)
+                        hard_blocks.append(occ)
+                        placed_serial.append((s0_d, s0_h, s1_d, s1_h, str(j["sku_id"]), str(j["sku_name"]), cur_cat, cur_allergen))
                     line_sched_h += dur_h
                     line_setup_h += setup_h
                     if setup_type == "CIP深度清洗":
@@ -969,7 +1199,31 @@ def _solve_single_plan(
         slices_by_day: dict[int, list[dict[str, Any]]] = defaultdict(list)
         for blk in downtime_blocks:
             if str(blk.get("line_code")) == line_code:
+                b_status = str(blk.get("status") or "active")
+                b_cat = str(blk.get("event_category") or "PM")
+                if b_status == "recovered" or b_cat == "PdM":
+                    continue
                 sd_b = int(float(blk.get("start_slot") or 0.0))
+                if b_status == "degraded":
+                    sp_pct = max(40, min(95, int(blk.get("degraded_speed_pct") or 70)))
+                    loss_h = round(h_per_day * (1.0 - sp_pct / 100.0), 2)
+                    dt_h_by_day[sd_b] += loss_h
+                    if 0 <= sd_b <= max_day and loss_h > 0:
+                        slices_by_day[sd_b].append({
+                            "mo_id": str(blk.get("id") or "DT"),
+                            "sku_id": "",
+                            "sku_name": f"带病降速运行 ({sp_pct}%)",
+                            "kind": "downtime",
+                            "start_hour": round(8.0 + h_per_day - loss_h, 2),
+                            "end_hour": round(8.0 + h_per_day, 2),
+                            "start_clock": _fmt_clock(8.0 + h_per_day - loss_h),
+                            "end_clock": _fmt_clock(8.0 + h_per_day),
+                            "hours": loss_h,
+                            "qty": 0,
+                            "station_slot": 1,
+                            "setup_type": str(blk.get("reason") or ""),
+                        })
+                    continue
                 imp_b = float(blk.get("impact_h") or 0.0)
                 dt_h_by_day[sd_b] += imp_b
                 if 0 <= sd_b <= max_day and imp_b > 0:
@@ -1228,8 +1482,8 @@ def _solve_single_plan(
         free = [j for j in runnable if not (eff_freeze and int(j["is_frozen"]) == 1)]
 
         def _eff_sort_date(j: dict[str, Any]) -> str:
-            p = str(j.get("pinned_start_date") or "").strip()[:10]
-            return p if p else str(j["due_date"])
+            # V6.1：两阶段引擎已在 Stage 1 独立锚定 pinned 工单，此处严格按真实承诺交期排序，避免手动拖拽扰乱灵活工单优先级
+            return str(j["due_date"])
 
         if use_cluster or strategy == "换线优先" or (strategy == "自定义权重" and eff_setup_w > eff_due_w) or (ops and eff_setup_w > eff_due_w):
             free.sort(
@@ -1597,7 +1851,14 @@ def solve_with_operators(
             (week_start.isoformat(),),
         ).fetchall()
     }
+    _normalize_legacy_downtime_seeds(conn, week_start)
     downtime_events = [dict(r) for r in conn.execute("SELECT * FROM downtime_events ORDER BY start_date").fetchall()]
+    for _de in downtime_events:
+        _c, _s, _sp, _src = _normalize_downtime_category(_de)
+        _de["event_category"] = _c
+        _de["status"] = _s
+        _de["degraded_speed_pct"] = _sp
+        _de["source"] = _src
 
     # 读取按产线 × 日期的班次/加班精细覆写（未配置时为空，完全保持原基线）
     from backend.app.db.adapter import safe_execute_optional
@@ -1932,6 +2193,9 @@ def _enrich_plan_timeline(
 
     maint_blocks: list[dict[str, Any]] = []
     for ev in downtime_events or []:
+        ev_cat, ev_status, ev_speed, ev_source = _normalize_downtime_category(ev)
+        if ev_status == "recovered":
+            continue
         try:
             ds = date.fromisoformat(str(ev.get("start_date") or "")[:10])
             de = date.fromisoformat(str(ev.get("end_date") or "")[:10])
@@ -1947,14 +2211,26 @@ def _enrich_plan_timeline(
             hpd = hpd if hpd > 0 else 8.0
             span_days = max(1, (de - ds).days + 1)
             hours = float(ev.get("impact_h") or 0.0) or min(hpd * span_days, hpd)
+            if ev_cat == "PdM":
+                vis_h = min(2.5, max(1.5, hours * 0.4))
+            elif ev_status == "degraded":
+                vis_h = max(2.0, round(hpd * (1.0 - ev_speed / 100.0), 2))
+            else:
+                vis_h = min(hours, hpd)
             maint_blocks.append(
                 {
                     "id": ev.get("id"),
                     "line_code": line_code,
                     "start_date": str(ev.get("start_date") or "")[:10],
+                    "end_date": str(ev.get("end_date") or ev.get("start_date") or "")[:10],
                     "start_hour": round(day_idx * hpd, 3),
-                    "hours": round(min(hours, hpd), 3),
+                    "hours": round(vis_h, 3),
+                    "impact_h": round(hours, 2),
                     "type": "maint",
+                    "event_category": ev_cat,
+                    "status": ev_status,
+                    "degraded_speed_pct": ev_speed,
+                    "source": ev_source,
                     "label": str(ev.get("reason") or ev.get("down_type") or "停机检修"),
                     "down_type": str(ev.get("down_type") or ""),
                 }
@@ -2310,7 +2586,14 @@ def get_aps_overview(
             (week_start.isoformat(),),
         ).fetchall()
     }
+    _normalize_legacy_downtime_seeds(conn, week_start)
     downtime_events = [dict(r) for r in conn.execute("SELECT * FROM downtime_events ORDER BY start_date").fetchall()]
+    for _de in downtime_events:
+        _c, _s, _sp, _src = _normalize_downtime_category(_de)
+        _de["event_category"] = _c
+        _de["status"] = _s
+        _de["degraded_speed_pct"] = _sp
+        _de["source"] = _src
 
     # 读取按产线 × 日期的班次/加班精细覆写（未配置时为空，完全保持原基线）
     from backend.app.db.adapter import safe_execute_optional
@@ -2462,12 +2745,18 @@ def get_aps_overview(
         if "parallel_stations" not in ls:
             ls["parallel_stations"] = max(1, int(l_ref.get("parallel_stations") or 1))
 
-    # 精准区分每个异常/红灯工单的真实业务根因（杜绝把设备故障停机误诊为缺料）
+    # V6.1 真实因果根因归因：严格区分「停机真实阻塞 / 前序人工插单挤占 / 轮休停线跨期 / 产线满负荷瓶颈」，杜绝错怪不相关检修或故障
     dt_by_line: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for dt_ev in downtime_events:
+        _cat, _st, _sp, _src = _normalize_downtime_category(dt_ev)
+        if _st == "recovered" or _cat == "PdM":
+            continue
         raw_dlc = str(dt_ev.get("line_code") or "").upper()
         for tlc in (list(lines.keys()) if raw_dlc == "ALL" else [raw_dlc]):
-            dt_by_line[tlc].append(dt_ev)
+            dt_by_line[tlc].append({**dt_ev, "event_category": _cat, "status": _st, "degraded_speed_pct": _sp})
+
+    items_by_mo = {str(it.get("mo_id") or ""): it for it in (active_plan.get("items") or [])}
+    cal_matrix_all = active_plan.get("daily_calendar_matrix") or {}
 
     for item in active_plan.get("items") or []:
         lc_it = str(item.get("line_code") or "")
@@ -2477,27 +2766,80 @@ def get_aps_overview(
             item["root_cause_type"] = "物料缺料拦截"
             item["root_cause_detail"] = str(item.get("shortage_detail") or "关键原料或包材未齐套")
         elif st_it == "排不下" or item.get("on_time") is False:
-            # 检查该产线在交期前是否存在设备故障/计划检修事件
             sd_str = str(item.get("start_date") or "")[:10]
+            ed_str = str(item.get("end_date") or "")[:10]
             due_str = str(item.get("due_date") or "")[:10]
-            hit_dt = next(
-                (
-                    d for d in dt_by_line.get(lc_it, [])
-                    if str(d.get("start_date") or "")[:10] <= due_str
-                    and (not sd_str or str(d.get("end_date") or d.get("start_date") or "")[:10] >= week_start.isoformat())
-                    and str(d.get("line_code") or "").upper() != "ALL"
-                ),
-                None,
+            line_cal_days = cal_matrix_all.get(lc_it) or []
+            s_day_idx = item.get("start_day")
+            e_day_idx = item.get("end_day")
+            w_ref_pin = str((wo_by_id.get(str(item.get("mo_id") or "")) or {}).get("pinned_start_date") or "").strip()[:10]
+            prev_mo = str(item.get("prev_mo_id") or "")
+            prev_item = items_by_mo.get(prev_mo) if prev_mo else None
+            prev_pin = str((wo_by_id.get(prev_mo) or {}).get("pinned_start_date") or "").strip()[:10] if prev_mo else ""
+
+            # 1) 检查是否因真实有效停机直接阻塞（要求停机发生在开工前/中且停机日至本单开工日之间不存在大段空闲日）
+            hit_dt = None
+            for d in dt_by_line.get(lc_it, []):
+                if str(d.get("line_code") or "").upper() == "ALL":
+                    continue
+                d_start = str(d.get("start_date") or "")[:10]
+                if not (week_start.isoformat() <= d_start <= due_str):
+                    continue
+                if sd_str and d_start > sd_str:
+                    continue
+                # 核查停机日与本单开工日之间是否有空置未排班日（若有空闲日说明非该停机直接推迟）
+                try:
+                    dt_idx = (date.fromisoformat(d_start) - week_start).days
+                except ValueError:
+                    dt_idx = -1
+                if s_day_idx is not None and dt_idx >= 0 and int(s_day_idx) > dt_idx + 1:
+                    idle_between = [
+                        c for c in line_cal_days
+                        if dt_idx < int(c.get("day_idx", -1)) < int(s_day_idx)
+                        and not c.get("is_off")
+                        and float(c.get("cap_hours") or 0.0) - float(c.get("used_hours") or 0.0) >= 3.0
+                    ]
+                    if idle_between:
+                        continue
+                hit_dt = d
+                break
+
+            # 2) 检查是否因人工指定起始日或前序人工锁单挤占导致延期
+            manual_squeezed = bool(w_ref_pin and w_ref_pin >= due_str) or bool(
+                prev_item is not None and prev_pin and str(prev_item.get("end_date") or "")[:10] >= due_str
             )
-            if hit_dt:
+
+            # 3) 检查是否跨过周日/轮休停线日导致顺延
+            off_crossed = [
+                str(c.get("plan_date") or "")
+                for c in line_cal_days
+                if s_day_idx is not None
+                and e_day_idx is not None
+                and int(s_day_idx) < int(c.get("day_idx", -1)) < int(e_day_idx)
+                and bool(c.get("is_off"))
+            ]
+
+            if manual_squeezed:
+                item["root_cause_type"] = "人工指定排期/前序挤占"
+                if w_ref_pin and w_ref_pin >= due_str:
+                    item["root_cause_detail"] = f"本单已被人工固定于 {w_ref_pin} 开工，预计 {ed_str or '超期'} 完工（晚于承诺交期 {due_str}）；可释放手拖锁定或调整交期"
+                else:
+                    item["root_cause_detail"] = f"受前序人工排期工单 {prev_mo}（完工 {prev_item.get('end_date') if prev_item else ''}）挤占，本单推迟至 {ed_str or '超期'} 完工（承诺交期 {due_str}）"
+            elif hit_dt:
+                dt_label = "突发故障抢修" if hit_dt.get("event_category") == "BD" else "计划检修"
                 item["root_cause_type"] = "设备故障/检修顺延"
                 item["root_cause_detail"] = (
-                    f"{lc_it} 于 {str(hit_dt.get('start_date'))[:10]} 发生「{hit_dt.get('down_type') or '检修'}」"
-                    f"（{hit_dt.get('reason') or '停机'}，停机 {float(hit_dt.get('impact_h') or 0):g}h），导致后续工单顺延至 {item.get('end_date') or '超期'} 完工（承诺交期 {due_str}）"
+                    f"{lc_it} 于 {str(hit_dt.get('start_date'))[:10]} 存在「{dt_label}」"
+                    f"（{hit_dt.get('reason') or '停机'}，影响 {float(hit_dt.get('impact_h') or 0):g}h），导致后续工单顺延至 {ed_str or '超期'} 完工（承诺交期 {due_str}）"
+                )
+            elif off_crossed:
+                item["root_cause_type"] = "产线轮休/周末停线跨期"
+                item["root_cause_detail"] = (
+                    f"{lc_it} 在 {', '.join(off_crossed)} 为轮休停线日，工单跨休顺延至 {ed_str or '超期'} 完工（承诺交期 {due_str}）；可点击当日班次格单日开班化解"
                 )
             else:
                 item["root_cause_type"] = "产能超载/交期冲突"
-                item["root_cause_detail"] = f"产线负荷紧张，预计 {item.get('end_date') or '跨期'} 完工，超出承诺交期 {due_str}"
+                item["root_cause_detail"] = f"{lc_it} 交期前排程饱和，预计 {ed_str or '跨期'} 完工，超出承诺交期 {due_str}；建议加班、拆单或换线分流"
         else:
             item["root_cause_type"] = "正常"
             item["root_cause_detail"] = ""
@@ -2569,6 +2911,8 @@ def get_aps_overview(
         "shadow_mode": v3_meta["shadow_mode"],
         "policy_ui": {
             "aps_edit_mode": str(_sh_pol.get("aps_edit_mode") or "protected_with_override"),
+            "freeze_mode": str(_sh_pol.get("freeze_mode") or "hybrid"),
+            "allow_freeze_gap_insert": bool(_sh_pol.get("allow_freeze_gap_insert", False)),
             "sandbox_auto_navigate_aps": bool(_sh_pol.get("sandbox_auto_navigate_aps", True)),
             "default_regenerate_mode": str(_sh_pol.get("default_regenerate_mode") or "keep_locked"),
             "enable_ss_borrow_pool": bool(_sh_pol.get("enable_ss_borrow_pool", True)),

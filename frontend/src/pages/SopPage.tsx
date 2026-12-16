@@ -1096,7 +1096,7 @@ export default function SopPage() {
                       <ResponsiveContainer>
                         <ComposedChart data={liveProjection} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                          <XAxis dataKey="week" tick={{ fontSize: 11, fill: '#64748b' }} />
+                          <XAxis dataKey="week" tick={{ fontSize: 11, fill: '#64748b' }} tickMargin={6} padding={{ left: 16, right: 16 }} />
                           <YAxis tick={{ fontSize: 11, fill: '#64748b' }} width={52} domain={yAxisDomain} />
                           <Tooltip content={<ProjectionTooltip />} />
                           {yAxisDomain[0] < 0 && (

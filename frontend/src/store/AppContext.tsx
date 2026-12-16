@@ -25,6 +25,8 @@ export interface MetaContextData {
   badges: { pending_reviews: number; pending_events: number; unseen_profiles: number };
   policy_ui?: {
     aps_edit_mode: 'strict_sandbox' | 'protected_with_override' | 'direct_edit';
+    freeze_mode?: 'fixed_days' | 'order_status' | 'hybrid';
+    allow_freeze_gap_insert?: boolean;
     sandbox_auto_navigate_aps: boolean;
     default_regenerate_mode: 'keep_locked' | 'clear_manual' | 'sync_demand_full';
     enable_ss_borrow_pool: boolean;

@@ -184,7 +184,9 @@ def _describe_op(op_type: str, payload: dict[str, Any]) -> str:
     if op_type == "aps_create_line":
         return f"新增备用产线：{payload.get('line_name')}"
     if op_type == "aps_downtime_create":
-        return f"新增{payload.get('down_type', '故障')}：{payload.get('line_code')} {payload.get('start_date')} ({payload.get('impact_h')}h)"
+        return f"新增{payload.get('down_type', '停机')}({payload.get('event_category') or 'PM'})：{payload.get('line_code')} {payload.get('start_date')} ({payload.get('impact_h')}h)"
+    if op_type == "aps_downtime_lifecycle":
+        return f"设备处置({payload.get('action')})：#{payload.get('downtime_id')}"
     if op_type == "aps_downtime_update":
         return f"调整检修：#{payload.get('downtime_id')} → {payload.get('start_date')} ({payload.get('impact_h')}h)"
     if op_type == "aps_downtime_delete":
@@ -364,9 +366,26 @@ def _execute_op(conn: Any, op_type: str, payload: dict[str, Any], factory: str, 
         return aps_closed_loop.create_downtime_event(
             conn,
             line_code=str(p["line_code"]),
-            down_type=str(p.get("down_type") or "突发故障"),
+            down_type=str(p.get("down_type") or "计划检修"),
             start_date=str(p["start_date"]),
             impact_h=float(p.get("impact_h") or 4.0),
+            reason=str(p.get("reason") or ""),
+            event_category=str(p.get("event_category") or ""),
+            source=str(p.get("source") or ""),
+            degraded_speed_pct=int(p.get("degraded_speed_pct") or 100),
+            factory=factory,
+            actor=actor,
+        )
+    if op_type == "aps_downtime_lifecycle":
+        return aps_closed_loop.update_downtime_lifecycle(
+            conn,
+            downtime_id=int(p["downtime_id"]),
+            action=str(p["action"]),
+            delta_hours=float(p.get("delta_hours") or 2.0),
+            actual_hours=p.get("actual_hours"),
+            degraded_speed_pct=int(p.get("degraded_speed_pct") or 70),
+            target_date=p.get("target_date"),
+            impact_h=p.get("impact_h"),
             reason=str(p.get("reason") or ""),
             factory=factory,
             actor=actor,

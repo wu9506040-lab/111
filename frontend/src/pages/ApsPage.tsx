@@ -98,6 +98,8 @@ interface ApsPlan {
 
 interface ApsPolicyUi {
   aps_edit_mode: 'strict_sandbox' | 'protected_with_override' | 'direct_edit';
+  freeze_mode?: 'fixed_days' | 'order_status' | 'hybrid';
+  allow_freeze_gap_insert?: boolean;
   sandbox_auto_navigate_aps: boolean;
   default_regenerate_mode: 'keep_locked' | 'clear_manual' | 'sync_demand_full';
   enable_ss_borrow_pool: boolean;
@@ -483,6 +485,8 @@ export default function ApsPage() {
   const [editingMaint, setEditingMaint] = useState<TimelineBlock | null>(null);
   const [maintDate, setMaintDate] = useState<string>('');
   const [maintHours, setMaintHours] = useState<number>(4);
+  const [degradeSpeedPct, setDegradeSpeedPct] = useState<number>(70);
+  const [extendDeltaH, setExtendDeltaH] = useState<number>(2);
   const [savingMaint, setSavingMaint] = useState<boolean>(false);
 
   const [intervening, setIntervening] = useState<string>('');
@@ -789,8 +793,13 @@ export default function ApsPage() {
       pushToast('warn', `🔒 ${moId} 处于硬冻结区或已手工锁单，禁止拖拽`);
       return;
     }
-    if (dayIdx < freezeDays) {
-      pushToast('warn', `🔒 目标日期 ${targetDate}（D${dayIdx + 1}）位于前 ${freezeDays} 天硬冻结区，禁止拖入`);
+    const curFreezeMode = effectiveData?.policy_ui?.freeze_mode || meta?.policy_ui?.freeze_mode || 'hybrid';
+    const allowGapInsert = effectiveData?.policy_ui?.allow_freeze_gap_insert ?? meta?.policy_ui?.allow_freeze_gap_insert ?? false;
+    const blockFreezeDrop =
+      dayIdx < freezeDays &&
+      (curFreezeMode === 'fixed_days' || (curFreezeMode === 'hybrid' && !allowGapInsert));
+    if (blockFreezeDrop) {
+      pushToast('warn', `🔒 目标日期 ${targetDate}（D${dayIdx + 1}）位于前 ${freezeDays} 天硬冻结区，禁止拖入（可在策略中心开启“允许冻结期空槽插单”或切为“按工单状态冻结”）`);
       return;
     }
     setOpBusy(true);
@@ -987,6 +996,8 @@ export default function ApsPage() {
   async function handleCreateDowntime(payload: {
     line_code: string;
     down_type: string;
+    event_category: 'PM' | 'BD' | 'PdM';
+    source: string;
     start_date: string;
     impact_h: number;
     reason: string;
@@ -997,22 +1008,24 @@ export default function ApsPage() {
         const res = await runSandboxOp('aps_downtime_create', payload);
         if (res) {
           setCreateDtOpen(false);
-          pushToast('ok', `沙箱态已登记 ${payload.line_code} ${payload.down_type}（${payload.impact_h}h），后续工单已自动顺延`);
+          pushToast('ok', `沙箱态已登记 ${payload.line_code} ${payload.down_type}（${payload.impact_h}h），已按真实设备语义重排`);
         }
         return;
       }
       const res = await apiPost<{
         downtime_id: number;
+        event_category?: string;
         pushed_orders: { mo_id: string; sku_name: string; from: string; to: string }[];
         overview: ApsOverviewV3;
       }>('/aps/downtime', { ...payload, factory, actor: currentUser.display_name });
       setData(res.overview);
       setCreateDtOpen(false);
       refreshAll();
-      pushToast('ok', `已登记 ${payload.line_code} ${payload.down_type}（${payload.start_date} · ${payload.impact_h}h），自动顺延 ${res.pushed_orders.length} 笔工单`);
+      const catTag = payload.event_category === 'BD' ? '今日突发报修' : payload.event_category === 'PdM' ? '预测隐患预警' : '计划检修';
+      pushToast('ok', `已登记 ${payload.line_code} ${catTag}（${payload.start_date} · ${payload.impact_h}h），影响顺延 ${res.pushed_orders.length} 笔工单`);
       if (res.pushed_orders.length) {
         setImpactNotice({
-          title: `${payload.line_code} 新增${payload.down_type}（${payload.impact_h}h）导致 ${res.pushed_orders.length} 笔工单顺延`,
+          title: `${payload.line_code} 新增${catTag}（${payload.impact_h}h）导致 ${res.pushed_orders.length} 笔工单顺延`,
           items: res.pushed_orders.map((p) => ({
             mo_id: p.mo_id,
             sku_name: p.sku_name,
@@ -1022,9 +1035,50 @@ export default function ApsPage() {
         });
       }
     } catch (e: unknown) {
-      pushToast('err', `新增故障/检修失败：${e instanceof Error ? e.message : '未知错误'}`);
+      pushToast('err', `登记停机/预警失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
       setOpBusy(false);
+    }
+  }
+
+  async function handleDowntimeLifecycle(
+    action: 'early_recovery' | 'extend_ettr' | 'degrade_speed' | 'convert_pdm_to_pm',
+    extra: { delta_hours?: number; actual_hours?: number; degraded_speed_pct?: number; target_date?: string; impact_h?: number } = {},
+  ) {
+    if (!editingMaint || !editingMaint.id) return;
+    setSavingMaint(true);
+    try {
+      const payload = {
+        downtime_id: editingMaint.id,
+        action,
+        delta_hours: extra.delta_hours ?? extendDeltaH,
+        actual_hours: extra.actual_hours,
+        degraded_speed_pct: extra.degraded_speed_pct ?? degradeSpeedPct,
+        target_date: extra.target_date ?? maintDate,
+        impact_h: extra.impact_h,
+        factory,
+        actor: currentUser.display_name,
+      };
+      if (sandbox.active) {
+        const res = await runSandboxOp('aps_downtime_lifecycle', payload);
+        if (res) {
+          setEditingMaint(null);
+          pushToast('ok', `沙箱态已完成设备处置（${action}），甘特图产能与工单已实时重排`);
+        }
+        return;
+      }
+      const res = await apiPost<{ summary: string; overview: ApsOverviewV3 }>(
+        `/aps/downtime/${editingMaint.id}/lifecycle`,
+        payload,
+      );
+      setData(res.overview);
+      setEditingMaint(null);
+      refreshAll();
+      pushToast('ok', res.summary || '设备状态处置完成并已重排');
+    } catch (e: unknown) {
+      pushToast('err', `设备状态处置失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setSavingMaint(false);
     }
   }
 
@@ -1844,9 +1898,17 @@ export default function ApsPage() {
 
   const apsPolicyUi = effectiveData?.policy_ui || meta?.policy_ui;
   const apsEditMode = apsPolicyUi?.aps_edit_mode || 'protected_with_override';
+  const freezeMode = apsPolicyUi?.freeze_mode || 'hybrid';
+  const allowFreezeGapInsert = apsPolicyUi?.allow_freeze_gap_insert ?? false;
   const changeoverMode = apsPolicyUi?.changeover_mode || 'allergen_cip';
   const enableSsBorrowPool = apsPolicyUi?.enable_ss_borrow_pool ?? true;
   const canEditGantt = sandbox.active || apsEditMode === 'direct_edit' || (apsEditMode === 'protected_with_override' && directEditMode);
+  const freezeBadgeText =
+    freezeMode === 'order_status'
+      ? '按工单状态冻结（仅锁已下达单）'
+      : freezeMode === 'fixed_days'
+        ? `硬冻结 D1–D${freezeDays}`
+        : `冻结 D1–D${freezeDays} · 混合模式${allowFreezeGapInsert ? '（空槽可插）' : ''}`;
   const seqBtnLabel =
     changeoverMode === 'color_scent_clean'
       ? '✨ 一键少清罐排顺'
@@ -1903,7 +1965,7 @@ export default function ApsPage() {
           {dayLabels.map((d, idx) => {
             const cellKey = `${lineCode}-${d.date}`;
             const isOver = dragHoverKey === cellKey;
-            const isFrz = idx < freezeDays;
+            const isFrz = idx < freezeDays && (freezeMode === 'fixed_days' || (freezeMode === 'hybrid' && !allowFreezeGapInsert));
             return (
               <div
                 key={d.date}
@@ -1939,28 +2001,76 @@ export default function ApsPage() {
           const topPx = LANE_ROW_PAD + blk.subLane * LANE_ROW_STRIDE;
           if (blk.kind === 'maint' && blk.maint) {
             const mb = blk.maint;
+            const evCat = mb.event_category || (mb.down_type?.includes('预警') ? 'PdM' : mb.down_type?.includes('故障') ? 'BD' : 'PM');
+            const evStatus = mb.status || 'active';
+            const clsTone =
+              evStatus === 'degraded'
+                ? 'is-degraded'
+                : evCat === 'BD'
+                  ? 'is-bd'
+                  : evCat === 'PdM'
+                    ? 'is-pdm'
+                    : 'is-pm';
+            const shortTxt =
+              evStatus === 'degraded'
+                ? `降速${mb.degraded_speed_pct ?? 70}%`
+                : evCat === 'BD'
+                  ? '故障'
+                  : evCat === 'PdM'
+                    ? '预警'
+                    : '检修';
+            const dtHover: RichHoverContent = {
+              title: `${mb.line_code} · ${evCat === 'BD' ? '现场突发故障 (BD)' : evCat === 'PdM' ? '设备预测预警 (PdM)' : '计划检修 (PM)'}`,
+              badge: evStatus === 'degraded' ? `带病降速 ${mb.degraded_speed_pct ?? 70}%` : evCat === 'PdM' ? '不阻断排产' : `停机 ${mb.impact_h ?? mb.hours}h`,
+              badgeTone: evCat === 'BD' ? 'risk' : evCat === 'PdM' || evStatus === 'degraded' ? 'warn' : 'neutral',
+              subtitle: mb.label,
+              rows: [
+                { label: '日期', value: mb.start_date || '—' },
+                { label: '数据来源', value: mb.source || (evCat === 'BD' ? 'MES/Andon 实时报修' : evCat === 'PdM' ? 'IoT 传感器预警' : 'CMMS 维保计划') },
+                {
+                  label: '产能影响',
+                  value:
+                    evCat === 'PdM'
+                      ? '0h（预警态，尚未停机）'
+                      : evStatus === 'degraded'
+                        ? `产线按 ${mb.degraded_speed_pct ?? 70}% 节拍降速运行`
+                        : `硬性停机 ${mb.impact_h ?? mb.hours}h`,
+                  tone: evCat === 'BD' ? 'risk' : evCat === 'PdM' ? 'ok' : 'warn',
+                },
+              ],
+              footer:
+                evCat === 'BD'
+                  ? '点击打开实时故障处置台：支持提前修好恢复开机 / 延长 ETTR / 转为带病降速运行'
+                  : evCat === 'PdM'
+                    ? '点击可一键转为计划检修（PM）、带病降速扛急单或忽略预警'
+                    : '点击可推迟日期、缩短时长或取消计划检修（为急单让路）',
+            };
             return (
-              <button
-                key={blk.key}
-                type="button"
-                className="v3-gantt-maint"
-                data-maint-id={mb.id ?? ''}
-                style={{
-                  left: `${blk.leftPct}%`,
-                  width: `${blk.widthPct}%`,
-                  top: `${topPx}px`,
-                  height: `${LANE_ITEM_H}px`,
-                }}
-                title={`设备检修/故障（点击可推迟、缩短或删除）：${mb.label}（${mb.hours}h）`}
-                onClick={() => {
-                  if (!mb.id) return;
-                  setEditingMaint(mb);
-                  setMaintDate(mb.start_date || effectiveData?.start_date || '2026-12-10');
-                  setMaintHours(mb.hours || 4);
-                }}
-              >
-                {mb.down_type?.includes('故障') ? '故障' : '检修'}
-              </button>
+              <RichHoverCard key={blk.key} content={dtHover} width={340} as="div" className="v3-gantt-job-wrap">
+                <button
+                  type="button"
+                  className={`v3-gantt-maint ${clsTone}`}
+                  data-maint-id={mb.id ?? ''}
+                  data-maint-cat={evCat}
+                  data-maint-status={evStatus}
+                  style={{
+                    left: `${blk.leftPct}%`,
+                    width: `${blk.widthPct}%`,
+                    top: `${topPx}px`,
+                    height: `${LANE_ITEM_H}px`,
+                  }}
+                  onClick={() => {
+                    if (!mb.id) return;
+                    setEditingMaint(mb);
+                    setMaintDate(mb.start_date || effectiveData?.start_date || '2026-12-10');
+                    setMaintHours(mb.impact_h || mb.hours || 4);
+                    setDegradeSpeedPct(mb.degraded_speed_pct && mb.degraded_speed_pct < 100 ? mb.degraded_speed_pct : 70);
+                    setExtendDeltaH(2);
+                  }}
+                >
+                  {shortTxt}
+                </button>
+              </RichHoverCard>
             );
           }
           if (blk.kind === 'cip' && blk.cip) {
@@ -2127,8 +2237,8 @@ export default function ApsPage() {
                 ? '🔓 正式版直改模式（每次改动留撤销快照）'
                 : '🔒 正式排产（防误触只读 · 点沙箱自由调）'}
           </span>
-          <span className="v3-freeze-pill">
-            <LockIcon size={12} /> 冻结 D1–D{freezeDays}
+          <span className="v3-freeze-pill" data-aps-freeze-pill="1">
+            <LockIcon size={12} /> {freezeBadgeText}
           </span>
           <span className="v3-window-chip">{effectiveData?.plan_week || '14天滚动窗口'}</span>
           {overloadedDays > 0 && (
@@ -2451,9 +2561,11 @@ export default function ApsPage() {
                         }}
                       />
                     </div>
-                    <small className="tnum" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                      <span>{line.job_count}单 · {skuRows.length} SKU · {fmtNum(line.scheduled_hours, 0)}/{fmtNum(line.available_hours, 0)}h</span>
-                      <span style={{ display: 'inline-flex', gap: 3 }}>
+                    <div className="v3-lane-sub-stack">
+                      <small className="tnum v3-lane-stat-line">
+                        {line.job_count}单 · {skuRows.length} SKU · {fmtNum(line.scheduled_hours, 0)}/{fmtNum(line.available_hours, 0)}h
+                      </small>
+                      <div className="v3-lane-pill-row">
                         <button
                           type="button"
                           className="v3-mini-line-pill"
@@ -2475,8 +2587,8 @@ export default function ApsPage() {
                         >
                           +并排SKU
                         </button>
-                      </span>
-                    </small>
+                      </div>
+                    </div>
                   </div>
 
                   <div className="v3-gantt-track-col">
@@ -2615,30 +2727,39 @@ export default function ApsPage() {
                             {renderTrackBlocks(skuLayout.blocks, line.line_code, skuLayout.trackHeight)}
                             {skuJobs.length > 0 && (
                               <div className="v3-sku-continuity-bar" data-sku-continuity="1">
-                                {skuJobs.slice(0, 3).map((sj) => (
-                                  <span key={`cont-${sj.mo_id}`} className="v3-cont-chip tnum">
-                                    <strong>{sj.mo_id}</strong> {sj.start_date?.slice(5)} {sj.clock_start || '08:00'}→{sj.clock_end || '—'} ({fmtNum(sj.plan_hours, 1)}h)
-                                    {(sj.station_slot ?? 1) >= 2
-                                      ? ` · ∥ 工位${sj.station_slot}并排`
+                                {skuJobs.slice(0, 3).map((sj) => {
+                                  const contTail =
+                                    (sj.station_slot ?? 1) >= 2
+                                      ? `∥ 工位${sj.station_slot}并排`
                                       : sj.prev_mo_id
-                                        ? ` · ↳ 接 ${sj.prev_mo_id}${sj.setup_hours && sj.setup_hours > 0 ? ` (+${fmtNum(sj.setup_hours, 1)}h清洗)` : ' (无缝接续)'}`
-                                        : ' · 本线首单'}
-                                  </span>
-                                ))}
+                                        ? `↳ 接 ${sj.prev_mo_id}${sj.setup_hours && sj.setup_hours > 0 ? ` (+${fmtNum(sj.setup_hours, 1)}h洗)` : ' (免洗)'}`
+                                        : '本线首单';
+                                  const fullTitle = `${sj.mo_id} ${sj.start_date?.slice(5)} ${sj.clock_start || '08:00'}→${sj.clock_end || '—'} (${fmtNum(sj.plan_hours, 1)}h) · ${contTail}`;
+                                  return (
+                                    <span key={`cont-${sj.mo_id}`} className="v3-cont-chip tnum" title={fullTitle}>
+                                      <strong>{sj.mo_id}</strong> {sj.start_date?.slice(5)} {sj.clock_start || '08:00'}→{sj.clock_end || '—'} ({fmtNum(sj.plan_hours, 1)}h) · {contTail}
+                                    </span>
+                                  );
+                                })}
                               </div>
                             )}
                             {skuJobs[0]?.stage_segments && skuJobs[0].stage_segments.length > 0 && (
                               <div className="v3-stage-overlap-strip" data-stage-segments="1" title="前道加工 → 冷却/质检静置 → 灌装/包装 多工序流水重叠进度（点击工单可人工微调重叠比例）">
                                 <span className="v3-stage-label">多工序重叠 {Math.round((skuJobs[0].overlap_ratio ?? 0.35) * 100)}%</span>
-                                <div className="v3-stage-bars">
+                                <div className="v3-stage-bars" aria-hidden="true">
                                   {skuJobs[0].stage_segments.map((seg) => (
                                     <div
                                       key={`${skuJobs[0].mo_id}-st-${seg.step_no}`}
                                       className={`v3-stage-bar is-${seg.tone}`}
                                       style={{ left: `${seg.start_pct}%`, width: `${Math.min(100 - seg.start_pct, seg.width_pct)}%` }}
-                                    >
-                                      <span>{seg.step_no}.{seg.stage_name} ({seg.hours}h)</span>
-                                    </div>
+                                    />
+                                  ))}
+                                </div>
+                                <div className="v3-stage-legend">
+                                  {skuJobs[0].stage_segments.map((seg) => (
+                                    <span key={`leg-${skuJobs[0].mo_id}-${seg.step_no}`} className={`v3-stage-pill is-${seg.tone} tnum`}>
+                                      <i />{seg.step_no}.{seg.stage_name} {seg.hours}h
+                                    </span>
                                   ))}
                                 </div>
                               </div>
@@ -2898,18 +3019,25 @@ export default function ApsPage() {
                   <div className="v3-wo-sec v3-wo-edit">
                     <h4>多工序流水重叠与同线并发工位（人工经验微调）</h4>
                     {selectedJob.stage_segments && selectedJob.stage_segments.length > 0 && (
-                      <div className="v3-stage-overlap-strip is-drawer" style={{ marginBottom: 8 }}>
-                        <div className="v3-stage-bars">
-                          {selectedJob.stage_segments.map((seg) => (
-                            <div
-                              key={`drw-st-${seg.step_no}`}
-                              className={`v3-stage-bar is-${seg.tone}`}
-                              style={{ left: `${seg.start_pct}%`, width: `${Math.min(100 - seg.start_pct, seg.width_pct)}%` }}
-                            >
-                              <span>{seg.step_no}.{seg.stage_name} ({seg.hours}h)</span>
+                      <div className="v3-stage-waterfall" data-drawer-stage-waterfall="1">
+                        {selectedJob.stage_segments.map((seg) => (
+                          <div key={`drw-st-${seg.step_no}`} className="v3-wf-row">
+                            <div className="v3-wf-meta">
+                              <span className={`v3-wf-dot is-${seg.tone}`} />
+                              <span className="v3-wf-name">{seg.step_no}. {seg.stage_name}</span>
+                              <strong className="v3-wf-hrs tnum">{seg.hours}h</strong>
                             </div>
-                          ))}
-                        </div>
+                            <div className="v3-wf-track">
+                              <div
+                                className={`v3-wf-bar is-${seg.tone}`}
+                                style={{
+                                  left: `${seg.start_pct}%`,
+                                  width: `${Math.max(12, Math.min(100 - seg.start_pct, seg.width_pct))}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     )}
                     <div className="v3-wo-form">
@@ -3192,55 +3320,224 @@ export default function ApsPage() {
         </div>
       </SlideDrawer>
 
-      {/* 设备检修/故障窗口编辑与删除弹窗 */}
-      {editingMaint && (
-        <div className="modal-backdrop" onClick={() => setEditingMaint(null)}>
-          <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()} data-modal="edit-maint">
-            <div className="modal-head">
-              <strong>管控设备检修 / 故障窗口 · {editingMaint.line_code}</strong>
-              <button type="button" className="link-btn" onClick={() => setEditingMaint(null)}>关闭</button>
-            </div>
-            <div className="modal-body">
-              <p className="sub-text" style={{ marginBottom: 10 }}>{editingMaint.label}</p>
-              <div className="v3-wo-form">
-                <label>
-                  <span>推迟 / 平移检修日期</span>
-                  <input type="date" className="text-input" value={maintDate} onChange={(e) => setMaintDate(e.target.value)} />
-                </label>
-                <label>
-                  <span>缩短 / 调整检修时长（小时）</span>
-                  <input
-                    type="number"
-                    className="text-input"
-                    min={1}
-                    max={16}
-                    step={0.5}
-                    value={maintHours}
-                    onChange={(e) => setMaintHours(Number(e.target.value) || 1)}
-                  />
-                </label>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 14 }}>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-danger"
-                  disabled={savingMaint}
-                  data-maint-delete-btn="1"
-                  onClick={() => { void handleDeleteMaint(); }}
-                >
-                  删除检修（为急单让路）
-                </button>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" className="btn btn-sm" onClick={() => setEditingMaint(null)}>取消</button>
-                  <button type="button" className="btn btn-sm btn-primary" disabled={savingMaint} data-maint-save-btn="1" onClick={() => { void handleSaveMaint(); }}>
-                    {savingMaint ? '保存中…' : '保存调整'}
-                  </button>
+      {/* V6.1 设备停机/预警三态管控弹窗（严格区分 PM 计划检修 / BD 今日突发故障 / PdM 预测隐患预警） */}
+      {editingMaint && (() => {
+        const evCat = editingMaint.event_category || (editingMaint.down_type?.includes('预警') ? 'PdM' : editingMaint.down_type?.includes('故障') ? 'BD' : 'PM');
+        const evStatus = editingMaint.status || 'active';
+        return (
+          <div className="modal-backdrop" onClick={() => setEditingMaint(null)}>
+            <div className="modal-card" style={{ maxWidth: 490 }} onClick={(e) => e.stopPropagation()} data-modal="edit-maint" data-edit-maint-cat={evCat}>
+              <div className="modal-head">
+                <div>
+                  <strong>
+                    {evCat === 'BD'
+                      ? `🚨 实时突发故障处置台 · ${editingMaint.line_code}`
+                      : evCat === 'PdM'
+                        ? `📡 设备预测隐患预警处置 · ${editingMaint.line_code}`
+                        : `📅 管控计划检修窗口 · ${editingMaint.line_code}`}
+                  </strong>
+                  <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>
+                    来源：{editingMaint.source || (evCat === 'BD' ? 'MES/Andon 实时报修' : evCat === 'PdM' ? 'IoT 传感器预警' : 'CMMS 维保计划')} · 日期 {editingMaint.start_date}
+                  </small>
                 </div>
+                <button type="button" className="link-btn" onClick={() => setEditingMaint(null)}>关闭</button>
+              </div>
+              <div className="modal-body">
+                <p className="sub-text" style={{ marginBottom: 10 }}>{editingMaint.label}</p>
+
+                {evCat === 'PM' && (
+                  <>
+                    <div className="v3-wo-form">
+                      <label>
+                        <span>推迟 / 平移计划检修日期</span>
+                        <input type="date" className="text-input" value={maintDate} onChange={(e) => setMaintDate(e.target.value)} />
+                      </label>
+                      <label>
+                        <span>缩短 / 调整检修时长（小时）</span>
+                        <input
+                          type="number"
+                          className="text-input"
+                          min={0.5}
+                          max={16}
+                          step={0.5}
+                          value={maintHours}
+                          onChange={(e) => setMaintHours(Number(e.target.value) || 1)}
+                        />
+                      </label>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 14 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        disabled={savingMaint}
+                        data-maint-delete-btn="1"
+                        onClick={() => { void handleDeleteMaint(); }}
+                      >
+                        取消检修（为急单让路）
+                      </button>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button type="button" className="btn btn-sm" onClick={() => setEditingMaint(null)}>关闭</button>
+                        <button type="button" className="btn btn-sm btn-primary" disabled={savingMaint} data-maint-save-btn="1" onClick={() => { void handleSaveMaint(); }}>
+                          {savingMaint ? '保存中…' : '保存检修调整'}
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {evCat === 'BD' && (
+                  <>
+                    <div className="v3-modal-hint" style={{ background: '#fef2f2', borderColor: '#fecaca' }}>
+                      当前状态：<strong>{evStatus === 'degraded' ? `带病降速运行 (${editingMaint.degraded_speed_pct ?? 70}%)` : `抢修停机中（预计 ETTR ${editingMaint.impact_h ?? editingMaint.hours}h）`}</strong>。真实突发故障不可「改期到下周」，请按现场抢修进展执行以下处置：
+                    </div>
+                    <div className="v3-bd-action-grid">
+                      <div className="v3-bd-action-card">
+                        <div>
+                          <strong>✅ 提前修好，立即恢复开机（Early Recovery）</strong>
+                          <small>释放剩余停机产能，自动把被顺延的工单拉回原窗口</small>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={savingMaint}
+                          data-bd-action="early_recovery"
+                          onClick={() => { void handleDowntimeLifecycle('early_recovery', { actual_hours: 0 }); }}
+                        >
+                          提前恢复
+                        </button>
+                      </div>
+                      <div className="v3-bd-action-card">
+                        <div>
+                          <strong>⏱ 备件未到，延长预计修复时长（ETTR）</strong>
+                          <small>
+                            延长
+                            <input
+                              type="number"
+                              min={0.5}
+                              max={12}
+                              step={0.5}
+                              value={extendDeltaH}
+                              onChange={(e) => setExtendDeltaH(Math.max(0.5, Number(e.target.value) || 2))}
+                              style={{ width: 52, margin: '0 4px', padding: '1px 4px' }}
+                            />
+                            小时，联动顺延后续工单并重算交付风险
+                          </small>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-warn-outline"
+                          disabled={savingMaint}
+                          data-bd-action="extend_ettr"
+                          onClick={() => { void handleDowntimeLifecycle('extend_ettr', { delta_hours: extendDeltaH }); }}
+                        >
+                          延长 +{extendDeltaH}h
+                        </button>
+                      </div>
+                      <div className="v3-bd-action-card">
+                        <div>
+                          <strong>🐢 转为带病降速运行保急单（Degraded Speed）</strong>
+                          <small>
+                            以
+                            <input
+                              type="number"
+                              min={40}
+                              max={95}
+                              step={5}
+                              value={degradeSpeedPct}
+                              onChange={(e) => setDegradeSpeedPct(Math.max(40, Math.min(95, Number(e.target.value) || 70)))}
+                              style={{ width: 54, margin: '0 4px', padding: '1px 4px' }}
+                            />
+                            % 节拍恢复连续生产（适合高毛利急单临时顶产）
+                          </small>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-soft"
+                          disabled={savingMaint}
+                          data-bd-action="degrade_speed"
+                          onClick={() => { void handleDowntimeLifecycle('degrade_speed', { degraded_speed_pct: degradeSpeedPct }); }}
+                        >
+                          降速 {degradeSpeedPct}%
+                        </button>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        style={{ color: '#dc2626', fontSize: 12 }}
+                        disabled={savingMaint}
+                        data-maint-delete-btn="1"
+                        onClick={() => { void handleDeleteMaint(); }}
+                      >
+                        误报记录 · 撤销此故障单
+                      </button>
+                      <button type="button" className="btn btn-sm" onClick={() => setEditingMaint(null)}>关闭</button>
+                    </div>
+                  </>
+                )}
+
+                {evCat === 'PdM' && (
+                  <>
+                    <div className="v3-modal-hint" style={{ background: '#fffbeb', borderColor: '#fde68a' }}>
+                      当前为 IoT 预测预警态（<strong>0h 停机</strong>，尚未阻断排产）。建议趁低峰期转为计划检修防突发趴窝，或降速扛过急单高峰。
+                    </div>
+                    <div className="v3-wo-form" style={{ marginTop: 10 }}>
+                      <label>
+                        <span>转计划检修的目标日期</span>
+                        <input type="date" className="text-input" value={maintDate} onChange={(e) => setMaintDate(e.target.value)} />
+                      </label>
+                      <label>
+                        <span>预计检修耗时（h）</span>
+                        <input
+                          type="number"
+                          className="text-input"
+                          min={1}
+                          max={12}
+                          step={0.5}
+                          value={maintHours}
+                          onChange={(e) => setMaintHours(Number(e.target.value) || 3)}
+                        />
+                      </label>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 14 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        disabled={savingMaint}
+                        data-maint-delete-btn="1"
+                        onClick={() => { void handleDeleteMaint(); }}
+                      >
+                        忽略/解除预警
+                      </button>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-soft"
+                          disabled={savingMaint}
+                          data-pdm-action="degrade_speed"
+                          onClick={() => { void handleDowntimeLifecycle('degrade_speed', { degraded_speed_pct: 75 }); }}
+                        >
+                          降速 75% 扛急单
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={savingMaint}
+                          data-pdm-action="convert_pdm_to_pm"
+                          onClick={() => { void handleDowntimeLifecycle('convert_pdm_to_pm', { target_date: maintDate, impact_h: maintHours }); }}
+                        >
+                          转为计划检修 (PM)
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 按产线 × 日期调节班次与加班弹窗（支持单日 + 批量多日排班 + 单线独立不停机/轮休策略） */}
       <DailyShiftModal

@@ -722,8 +722,13 @@ def drag_move_work_order(
         raise ValueError(f"工单 {mo_id}（{wo['sku_name']}）已被排产员人工锁单，请先解锁后再移动")
 
     week_start = aps._resolve_plan_week_start(conn)
+    from backend.app.services import planning_policy as _pp_drag
+
+    spol = _pp_drag.get_shared_policy(conn)["policy"]
+    freeze_mode = str(spol.get("freeze_mode") or "hybrid")
+    allow_gap_insert = bool(spol.get("allow_freeze_gap_insert", False))
     pol = conn.execute("SELECT value_num FROM gov_policies WHERE policy_key = 'aps_freeze_days'").fetchone()
-    freeze_days = max(1, min(7, int(float(pol["value_num"])))) if (pol and pol["value_num"] is not None) else 3
+    freeze_days = max(0, min(7, int(float(pol["value_num"])))) if (pol and pol["value_num"] is not None) else int(spol.get("freeze_days", 3))
 
     sd_clean = target_start_date.strip()[:10]
     try:
@@ -731,8 +736,14 @@ def drag_move_work_order(
     except ValueError as exc:
         raise ValueError(f"目标日期无效：{target_start_date}") from exc
     day_offset = (sd_dt - week_start).days
-    if day_offset < freeze_days:
-        raise ValueError(f"目标日期 {sd_clean} 位于前 {freeze_days} 天硬冻结区（D1–D{freeze_days}），防误触已拦截")
+    block_freeze_drop = (
+        day_offset < freeze_days
+        and (freeze_mode == "fixed_days" or (freeze_mode == "hybrid" and not allow_gap_insert))
+    )
+    if block_freeze_drop:
+        raise ValueError(
+            f"目标日期 {sd_clean} 位于前 {freeze_days} 天硬冻结区（D1–D{freeze_days}），防误触已拦截（如需向冻结期空闲产能槽插单，可在策略中心开启「允许冻结期空闲槽插单」或切为「按工单状态冻结」）"
+        )
 
     t_lc = target_line_code.strip().upper()
     lrow = conn.execute("SELECT * FROM production_lines WHERE line_code = ?", (t_lc,)).fetchone()
@@ -1207,24 +1218,66 @@ def create_downtime_event(
     conn: sqlite3.Connection,
     *,
     line_code: str,
-    down_type: str = "突发故障",
+    down_type: str = "计划检修",
     start_date: str,
     impact_h: float = 4.0,
     reason: str = "",
+    event_category: str = "",
+    source: str = "",
+    degraded_speed_pct: int = 100,
     factory: str = "all",
     actor: str = "排程员",
 ) -> dict[str, Any]:
-    """新增设备检修或突发故障停机：自动顺延后续工单并返回受影响工单清单。"""
+    """新增停机事件（严格区分三态：PM 计划检修 / BD 今日现场突发报修 / PdM 预测隐患预警）。"""
+    from backend.app.db import migrations
     from backend.app.services import aps
 
+    migrations.ensure_v4_schema_columns(conn)
     lc = line_code.strip().upper()
     lrow = conn.execute("SELECT * FROM production_lines WHERE line_code = ?", (lc,)).fetchone()
     if lrow is None:
         raise ValueError(f"未找到产线 {lc}")
     sd = start_date.strip()[:10]
-    hrs = round(max(1.0, min(24.0, float(impact_h))), 1)
-    dtype = down_type.strip() or "突发故障"
-    rsn = reason.strip() or (f"{lc} 突发设备故障抢修" if "故障" in dtype else f"{lc} 计划设备检修")
+    try:
+        sd_obj = date.fromisoformat(sd)
+    except ValueError as exc:
+        raise ValueError(f"无效停机日期：{start_date}") from exc
+
+    week_start = aps._resolve_plan_week_start(conn)
+    explicit_cat = event_category.strip()
+    if explicit_cat in ("PM", "BD", "PdM"):
+        cat = explicit_cat
+    elif "预警" in down_type or "PdM" in down_type:
+        cat = "PdM"
+    elif "故障" in down_type:
+        cat = "BD"
+    else:
+        cat = "PM"
+
+    # 真实工厂业务边界：显式登记「现场突发故障(BD)」只允许登记今日(D1)已发生故障，未来日期必须走计划检修(PM)或设备预测预警(PdM)
+    if explicit_cat == "BD" and sd_obj > week_start:
+        raise ValueError(
+            f"实时突发故障（BD）仅限登记今日（{week_start.isoformat()} / D1）现场已发生的停机；"
+            f"{sd} 为未来日期，请改选「计划检修（PM）」或「设备预测预警（PdM）」"
+        )
+
+    hrs = round(max(0.5, min(24.0, float(impact_h))), 1)
+    sp_pct = max(40, min(100, int(degraded_speed_pct or 100)))
+    if cat == "BD":
+        dtype = down_type.strip() or "突发故障"
+        eff_src = source.strip() or "MES/Andon 实时报修"
+    elif cat == "PdM":
+        dtype = down_type.strip() or "设备预测预警"
+        eff_src = source.strip() or "IoT 传感器预测预警"
+    else:
+        dtype = down_type.strip() or "计划检修"
+        eff_src = source.strip() or "CMMS/设备维保计划"
+
+    rsn = reason.strip() or (
+        f"{lc} 现场突发设备故障抢修（ETTR {hrs}h）"
+        if cat == "BD"
+        else (f"{lc} 传感器监测到设备隐患预警" if cat == "PdM" else f"{lc} 计划设备预防性检修")
+    )
 
     before_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     before_start = {
@@ -1233,15 +1286,25 @@ def create_downtime_event(
         if str(it.get("line_code")) == lc
     }
 
-    snap_id = _snapshot_before_aps_mutation(conn, f"新增{dtype}：{lc} {sd} ({hrs}h)", lc, actor)
+    snap_id = _snapshot_before_aps_mutation(conn, f"新增{dtype}({cat})：{lc} {sd} ({hrs}h)", lc, actor)
     cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(downtime_events)").fetchall()}
-    if "is_planned" in cols:
+    if {"is_planned", "event_category", "status", "degraded_speed_pct", "source"}.issubset(cols):
+        cur = conn.execute(
+            """
+            INSERT INTO downtime_events
+            (line_code, down_type, start_date, end_date, impact_h, reason, is_planned, approver, notes,
+             event_category, status, degraded_speed_pct, source)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (lc, dtype, sd, sd, hrs, rsn, "否" if cat == "BD" else "是", actor, f"由 {actor} 登记（快照 {snap_id}）", cat, "active", sp_pct, eff_src),
+        )
+    elif "is_planned" in cols:
         cur = conn.execute(
             """
             INSERT INTO downtime_events (line_code, down_type, start_date, end_date, impact_h, reason, is_planned, approver, notes)
             VALUES (?,?,?,?,?,?,?,?,?)
             """,
-            (lc, dtype, sd, sd, hrs, rsn, "否" if "故障" in dtype else "是", actor, f"由 {actor} 登记（快照 {snap_id}）"),
+            (lc, dtype, sd, sd, hrs, rsn, "否" if cat == "BD" else "是", actor, f"由 {actor} 登记（快照 {snap_id}）"),
         )
     else:
         cur = conn.execute(
@@ -1266,10 +1329,10 @@ def create_downtime_event(
     append_audit(
         conn,
         actor=actor,
-        action_type=f"新增{dtype}停机",
-        target_obj=f"检修#{new_id} ({lc})",
+        action_type=f"新增{dtype}({cat})",
+        target_obj=f"停机#{new_id} ({lc})",
         before_val="正常排产",
-        after_val=f"{sd} · {hrs}h ({rsn}) · 顺延 {len(pushed)} 笔工单",
+        after_val=f"{sd} · {hrs}h · 来源 {eff_src} ({rsn}) · 顺延 {len(pushed)} 笔工单",
         approval_status="已生效",
         notes=f"快照 {snap_id}",
     )
@@ -1279,9 +1342,111 @@ def create_downtime_event(
         "start_date": sd,
         "impact_h": hrs,
         "down_type": dtype,
+        "event_category": cat,
+        "status": "active",
+        "source": eff_src,
         "pushed_orders": pushed,
         "snapshot_id": snap_id,
         "overview": after_ov,
+    }
+
+
+def update_downtime_lifecycle(
+    conn: sqlite3.Connection,
+    *,
+    downtime_id: int,
+    action: str,
+    delta_hours: float = 2.0,
+    actual_hours: float | None = None,
+    degraded_speed_pct: int = 70,
+    target_date: str | None = None,
+    impact_h: float | None = None,
+    reason: str = "",
+    factory: str = "all",
+    actor: str = "排程员",
+) -> dict[str, Any]:
+    """设备故障/预测预警生命周期处置：提前修好恢复开机(early_recovery) / 延长预计修复(extend_ettr) / 带病降速运行(degrade_speed) / 预警转计划检修(convert_pdm_to_pm)。"""
+    from backend.app.db import migrations
+    from backend.app.services import aps
+
+    migrations.ensure_v4_schema_columns(conn)
+    row = conn.execute("SELECT * FROM downtime_events WHERE id = ?", (int(downtime_id),)).fetchone()
+    if row is None:
+        raise ValueError(f"未找到设备停机/预警记录 #{downtime_id}")
+    ev = dict(row)
+    lc = str(ev["line_code"])
+    act = action.strip().lower()
+    old_h = float(ev.get("impact_h") or 4.0)
+    old_st = str(ev.get("status") or "active")
+
+    snap_id = _snapshot_before_aps_mutation(conn, f"设备处置({act})：#{downtime_id} ({lc})", str(downtime_id), actor)
+
+    if act == "early_recovery":
+        eff_actual = round(max(0.0, float(actual_hours if actual_hours is not None else 0.0)), 1)
+        note_txt = f"提前修好恢复开机（实际停机 {eff_actual}h，原预计 {old_h}h）"
+        conn.execute(
+            "UPDATE downtime_events SET status = 'recovered', impact_h = ?, reason = ? WHERE id = ?",
+            (eff_actual, f"{ev.get('reason') or ''} · {note_txt}".strip(" ·"), int(downtime_id)),
+        )
+        new_status = "recovered"
+        summary = f"已标记提前修好恢复开机，立即释放 {lc} 剩余产能并拉回延误工单"
+    elif act == "extend_ettr":
+        new_h = round(max(1.0, min(24.0, float(impact_h) if impact_h is not None else (old_h + max(0.5, float(delta_hours))))), 1)
+        conn.execute(
+            "UPDATE downtime_events SET status = 'active', impact_h = ?, reason = ? WHERE id = ?",
+            (new_h, reason.strip() or f"{ev.get('reason') or '故障抢修'}（预计修复延长至 {new_h}h）", int(downtime_id)),
+        )
+        new_status = "active"
+        summary = f"预计修复时长已由 {old_h}h 延长至 {new_h}h，后续工单已按最新 ETTR 自动顺延"
+    elif act == "degrade_speed":
+        sp = max(40, min(95, int(degraded_speed_pct or 70)))
+        conn.execute(
+            "UPDATE downtime_events SET status = 'degraded', degraded_speed_pct = ?, reason = ? WHERE id = ?",
+            (sp, reason.strip() or f"{ev.get('reason') or '设备异常'}（已转带病降速 {sp}% 运行保急单）", int(downtime_id)),
+        )
+        new_status = "degraded"
+        summary = f"已转为带病降速运行（{sp}% 有效节拍），产线恢复连续产出并按降速后产能重排"
+    elif act == "convert_pdm_to_pm":
+        new_d = (target_date or str(ev.get("start_date") or "")).strip()[:10]
+        new_h = round(max(1.0, min(16.0, float(impact_h if impact_h is not None else max(2.0, old_h)))), 1)
+        conn.execute(
+            """
+            UPDATE downtime_events
+            SET event_category = 'PM', down_type = '计划检修', status = 'active',
+                start_date = ?, end_date = ?, impact_h = ?, degraded_speed_pct = 100,
+                source = 'PdM预警转计划检修', reason = ?
+            WHERE id = ?
+            """,
+            (new_d, new_d, new_h, reason.strip() or f"由预测预警转为计划检修：{ev.get('reason') or ''}", int(downtime_id)),
+        )
+        new_status = "active"
+        summary = f"已将预测预警转为 {new_d} 计划检修（{new_h}h），防突发趴窝"
+    else:
+        raise ValueError(f"不支持的设备处置动作：{action}")
+
+    conn.execute("DELETE FROM active_aps_meta")
+    conn.execute("DELETE FROM active_aps_schedule")
+    bump_write_version(conn)
+
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
+    append_audit(
+        conn,
+        actor=actor,
+        action_type=f"设备状态处置({act})",
+        target_obj=f"停机#{downtime_id} ({lc})",
+        before_val=f"状态 {old_st} · {old_h}h",
+        after_val=f"{summary} · OTD {ov['active_plan']['otd_pct']}%",
+        approval_status="已生效",
+        notes=f"快照 {snap_id}",
+    )
+    return {
+        "downtime_id": int(downtime_id),
+        "line_code": lc,
+        "action": act,
+        "status": new_status,
+        "summary": summary,
+        "snapshot_id": snap_id,
+        "overview": ov,
     }
 
 

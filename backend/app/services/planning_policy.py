@@ -37,7 +37,9 @@ DEFAULT_POLICY: dict[str, Any] = {
     # --- L1 通用制造计划内核 ---
     "demand_time_fence_days": 7,
     "planning_time_fence_days": 21,
+    "freeze_mode": "hybrid",  # fixed_days | order_status | hybrid
     "freeze_days": 3,
+    "allow_freeze_gap_insert": False,
     "aps_horizon_days": 14,
     "consumption_mode": "max_consume",  # max_consume | order_only_dtf
     "default_safety_stock_days": 7.0,
@@ -118,7 +120,9 @@ INDUSTRY_TEMPLATES: dict[str, dict[str, Any]] = {
             **DEFAULT_POLICY,
             "template_code": "short_shelf_life_fresh",
             "template_name": "短保鲜度优先模板",
+            "freeze_mode": "fixed_days",
             "freeze_days": 2,
+            "allow_freeze_gap_insert": False,
             "default_safety_stock_days": 4.0,
             "shelf_life_acceptance_ratio": 0.5,
             "lot_sizing_rule": "L4L",
@@ -167,6 +171,9 @@ INDUSTRY_TEMPLATES: dict[str, dict[str, Any]] = {
             "template_code": "discrete_general_mfg",
             "template_name": "通用离散 / 包材 / 小家电模板",
             "aps_edit_mode": "direct_edit",
+            "freeze_mode": "order_status",
+            "freeze_days": 1,
+            "allow_freeze_gap_insert": True,
             "enable_shelf_life_control": False,
             "fefo_enabled": False,
             "changeover_mode": "mold_tooling",
@@ -190,7 +197,18 @@ POLICY_GROUPS: list[dict[str, Any]] = [
         "fields": [
             {"key": "demand_time_fence_days", "label": "需求时界（实单主导）", "type": "int", "unit": "天", "min": 1, "max": 14},
             {"key": "planning_time_fence_days", "label": "计划时界（实单冲销预测）", "type": "int", "unit": "天", "min": 7, "max": 42},
-            {"key": "freeze_days", "label": "车间硬冻结区（D1–DN）", "type": "int", "unit": "天", "min": 1, "max": 7},
+            {
+                "key": "freeze_mode",
+                "label": "车间冻结策略模式",
+                "type": "select",
+                "options": [
+                    {"value": "hybrid", "label": "混合冻结（按天窗口 + 已领料/锁单保护，推荐）"},
+                    {"value": "fixed_days", "label": "按固定日历天数硬冻结（D1–DN）"},
+                    {"value": "order_status", "label": "按工单执行状态冻结（仅锁已下达/开工单）"},
+                ],
+            },
+            {"key": "freeze_days", "label": "车间冻结窗口（D1–DN）", "type": "int", "unit": "天", "min": 0, "max": 7},
+            {"key": "allow_freeze_gap_insert", "label": "允许冻结期空闲产能槽插单", "type": "bool"},
             {"key": "aps_horizon_days", "label": "有限产能排程展望期", "type": "int", "unit": "天", "min": 7, "max": 28},
         ],
     },
@@ -396,7 +414,7 @@ def get_shared_policy(conn: sqlite3.Connection) -> dict[str, Any]:
             "SELECT policy_key, value_num FROM gov_policies WHERE policy_key IN ('aps_freeze_days', 'safety_stock_deadband_pct')"
         ).fetchall():
             if str(gr["policy_key"]) == "aps_freeze_days" and gr["value_num"] is not None:
-                merged["freeze_days"] = max(1, min(7, int(round(float(gr["value_num"])))))
+                merged["freeze_days"] = max(0, min(7, int(round(float(gr["value_num"])))))
             elif str(gr["policy_key"]) == "safety_stock_deadband_pct" and gr["value_num"] is not None:
                 merged["safety_stock_deadband_pct"] = round(float(gr["value_num"]), 1)
     except Exception:
@@ -457,7 +475,7 @@ def _coerce_policy_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
     int_bounds = {
         "demand_time_fence_days": (1, 14),
         "planning_time_fence_days": (7, 42),
-        "freeze_days": (1, 7),
+        "freeze_days": (0, 7),
         "aps_horizon_days": (7, 30),
         "default_transit_lead_days": (0, 14),
         "lot_multiple_cases": (1, 1000),
@@ -494,6 +512,7 @@ def _coerce_policy_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
         "sandbox_auto_navigate_aps",
         "enable_ss_borrow_pool",
         "enable_shelf_life_control",
+        "allow_freeze_gap_insert",
     }
 
     for k, v in norm_patch.items():
@@ -528,6 +547,8 @@ def _coerce_policy_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
             next_p["line_weight_cost"] = wcost
             next_p["line_weight_balance"] = wb
         elif k == "aps_edit_mode" and str(v) in ("strict_sandbox", "protected_with_override", "direct_edit"):
+            next_p[k] = str(v)
+        elif k == "freeze_mode" and str(v) in ("fixed_days", "order_status", "hybrid"):
             next_p[k] = str(v)
         elif k == "default_regenerate_mode" and str(v) in ("keep_locked", "clear_manual", "sync_demand_full"):
             next_p[k] = str(v)

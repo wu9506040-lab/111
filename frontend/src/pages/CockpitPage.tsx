@@ -8,6 +8,7 @@ import { apiGet, fmtNum } from '../api/client';
 import { ChartTooltipCard, TooltipRow, niceAxisUpper } from '../components/ChartUtils';
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
 import { InfoTip } from '../components/InfoTip';
+import { RichHoverCard, type HoverRow } from '../components/RichHoverCard';
 import { useAppContext } from '../store/AppContext';
 import { formatMonthAxis, formatWeekAxis, formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
@@ -450,7 +451,18 @@ export default function CockpitPage() {
 
   const fmtInvQty = (q: number) => (invSmallCases ? `${fmtNum(q, 0)} 箱` : `${fmtNum(q / 10000, 2)} 万箱`);
 
-  const kpiCards = [
+  const kpiCards: {
+    key: string;
+    label: string;
+    value: string;
+    meta: string;
+    extra: string;
+    simulated: boolean;
+    hoverFormula: string;
+    hoverRows: HoverRow[];
+    hoverBullets: string[];
+    hoverRoute: string;
+  }[] = [
     {
       key: 'profit',
       label: `预计总毛利（未来 ${futureCount} 周）`,
@@ -458,6 +470,16 @@ export default function CockpitPage() {
       meta: `总营收 ${fmtNum(revenue / 10000, 1)} 万元 · 毛利率 ${kpis.gross_margin_pct}%`,
       extra: `目标达成 ${kpis.target_achieve_pct}% · 实单已锁 ${fmtNum(kpis.revenue_locked / 10000, 1)} 万 / 预测转化 ${fmtNum(kpis.revenue_forecast / 10000, 1)} 万`,
       simulated: simDemandOn,
+      hoverFormula: `预计总毛利 = ∑(未来 ${futureCount} 周各 SKU 共识需求 × (出厂单价 − 单位制造成本))`,
+      hoverRows: [
+        { label: `未来 ${futureCount} 周预计营收`, value: `¥${fmtNum(revenue / 10000, 1)} 万`, bold: true },
+        { label: '目标达成进度', value: `${kpis.target_achieve_pct}%（目标 ¥${fmtNum(kpis.target_profit_8w / 10000, 1)} 万）`, tone: kpis.target_achieve_pct >= 95 ? 'ok' : 'warn' },
+        { label: '已锁客户实单营收', value: `¥${fmtNum(kpis.revenue_locked / 10000, 1)} 万 (${kpis.locked_pct}%)` },
+        { label: '滚动预测转化营收', value: `¥${fmtNum(kpis.revenue_forecast / 10000, 1)} 万` },
+        { label: '平均单箱毛利', value: `¥${fmtNum(kpis.avg_margin_per_unit, 1)} / 箱（均价 ¥${fmtNum(kpis.avg_price, 1)}）` },
+      ],
+      hoverBullets: ['可前往「销售预测」调整促销活动或单品预测，毛利将按同口径实时重算。'],
+      hoverRoute: '/demand',
     },
     {
       key: 'fill',
@@ -466,6 +488,15 @@ export default function CockpitPage() {
       meta: `目标线 ${kpis.fill_target_pct}% · 差 ${Math.max(0, Number((kpis.fill_target_pct - fillRate).toFixed(1)))} pt`,
       extra: `缺料 ${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱 · 产能缺口 ${fmtNum(kpis.capacity_gap_units, 0)} 箱`,
       simulated: Boolean(simState.active && simState.affected.aps),
+      hoverFormula: '交付率 = 14 天排程准时完工工单数 ÷ 14 天计划总工单数（与智能排产页 100% 同源）',
+      hoverRows: [
+        { label: '14 天总排产工单', value: `${kpis.aps_total_jobs} 单（准时 ${kpis.aps_on_time_jobs} / 延期 ${kpis.aps_late_jobs}）`, bold: true },
+        { label: '物料缺料拦截', value: `${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱`, tone: kpis.material_gap_orders > 0 ? 'risk' : 'ok' },
+        { label: '8 周产销产能缺口', value: `${fmtNum(kpis.capacity_gap_units, 0)} 箱`, tone: kpis.capacity_gap_units > 0 ? 'warn' : 'ok' },
+        { label: '14 天产线平均负荷', value: `${kpis.aps_load_pct}%（已排 ${fmtNum(kpis.aps_scheduled_hours, 0)}h / 可用 ${fmtNum(kpis.aps_available_hours, 0)}h）` },
+      ],
+      hoverBullets: ['缺料拦截可在「库存健康 → 原料齐套」启用替代料解锁；故障延期可在「智能排产」调班或切备线。'],
+      hoverRoute: '/aps',
     },
     {
       key: 'inventory',
@@ -474,6 +505,15 @@ export default function CockpitPage() {
       meta: `DOS ${kpis.inventory_dos_days} 天 · 在库 ${fmtInvQty(kpis.inventory_on_hand_qty)} · 在途 ${fmtInvQty(kpis.inventory_transit_qty)}`,
       extra: `滞销临期 ${fmtNum(kpis.inventory_slow_qty, 0)} 箱 · 资金占用 ${fmtNum(inventoryValue / 10000, 1)} 万元`,
       simulated: Boolean(simState.active && simState.affected.inventory),
+      hoverFormula: '全网总库存 = 华南东莞总仓 + 华东嘉兴中转仓 + 华北天津分仓（现货 + 在途调拨）；DOS = 现货 ÷ 日均需求',
+      hoverRows: [
+        { label: '三仓在库现货', value: `${fmtNum(kpis.inventory_on_hand_qty, 0)} 箱 (${kpis.inventory_split.normal_pct}%)`, bold: true },
+        { label: '在途调拨库存', value: `${fmtNum(kpis.inventory_transit_qty, 0)} 箱 (${kpis.inventory_split.transit_pct}%)` },
+        { label: '临期 <1/3 保质期', value: `${fmtNum(kpis.inventory_slow_qty, 0)} 箱 (${kpis.inventory_split.slow_pct}%)`, tone: kpis.inventory_slow_qty > 0 ? 'warn' : 'ok' },
+        { label: '低库存预警单品', value: `${kpis.low_inventory_skus} 款 · 占用资金 ¥${fmtNum(inventoryValue / 10000, 1)} 万` },
+      ],
+      hoverBullets: ['全网总库存与「库存健康」「销售预测净需求」「治理中心 ERP-WMS 对账」完全零偏差对齐。'],
+      hoverRoute: '/sop',
     },
     {
       key: 'wape',
@@ -482,6 +522,15 @@ export default function CockpitPage() {
       meta: `WAPE ${kpis.wape_4w}% · Bias ${kpis.bias_4w > 0 ? '+' : ''}${kpis.bias_4w}% · ${kpis.bias_state}`,
       extra: '准确度 = 100 - WAPE；基于近 4 周滚动朴素基线回测，正 Bias 表示预测偏高',
       simulated: false,
+      hoverFormula: 'WAPE = ∑|历史预测 − 实际销量| ÷ ∑实际销量 × 100%；预测准确度 = 100% − WAPE',
+      hoverRows: [
+        { label: '近 4 周历史准确度', value: `${kpis.backtest_accuracy_pct}%`, bold: true, tone: 'ok' },
+        { label: '加权绝对误差 WAPE', value: `${kpis.wape_4w}%` },
+        { label: '预测偏差 Bias', value: `${kpis.bias_4w > 0 ? '+' : ''}${kpis.bias_4w}%（${kpis.bias_state}）` },
+        { label: '模型择优机制', value: '全量 14 SKU 独立多模型留出回测赛马' },
+      ],
+      hoverBullets: ['点击进入「销售预测 → 白盒模型与人工配置」可查看每款 SKU 胜出模型并人工覆盖。'],
+      hoverRoute: '/demand?open=config',
     },
   ];
 
@@ -525,43 +574,58 @@ export default function CockpitPage() {
 
       <section className="v3-kpi-grid">
         {kpiCards.map((c) => (
-          <article className={`v3-kpi-card ${c.simulated ? 'is-simulated' : ''}`} key={c.key}>
-            <div className="v3-kpi-head">
-              <span>{c.label}</span>
-              <InfoTip text={c.extra} />
-            </div>
-            <div className="v3-kpi-value tnum">{c.value}</div>
-            <div className="v3-kpi-meta">{c.meta}</div>
-            <div className="v3-kpi-extra">{c.extra}</div>
-            {c.simulated && <span className="v3-sim-pill">推演对比中</span>}
-            {c.key === 'profit' && (
-              <div className="v3-split-bar" title="实单已锁 / 预测转化">
-                <span className="is-locked" style={{ width: `${Math.min(100, kpis.locked_pct)}%` }} />
-                <span className="is-forecast" style={{ width: `${Math.max(0, 100 - Math.min(100, kpis.locked_pct))}%` }} />
+          <RichHoverCard
+            key={c.key}
+            title={c.label}
+            badge={c.value}
+            badgeTone={c.key === 'fill' && fillRate < kpis.fill_target_pct ? 'warn' : 'brand'}
+            formula={c.hoverFormula}
+            rows={c.hoverRows}
+            bullets={c.hoverBullets}
+            footer="点击此卡片可直达下钻工作台核验明细"
+          >
+            <article
+              className={`v3-kpi-card ${c.simulated ? 'is-simulated' : ''}`}
+              style={{ cursor: 'pointer' }}
+              onClick={() => navigate(c.hoverRoute)}
+            >
+              <div className="v3-kpi-head">
+                <span>{c.label}</span>
+                <InfoTip text={c.extra} />
               </div>
-            )}
-            {c.key === 'fill' && (
-              <div className="v3-target-line">
-                <span style={{ width: `${Math.min(100, fillRate)}%` }} />
-                <i style={{ left: `${Math.min(100, kpis.fill_target_pct)}%` }} />
-              </div>
-            )}
-            {c.key === 'inventory' && (
-              <div className="v3-inv-stack">
-                <div className="v3-inv-split" aria-label={`库存结构：现货 ${kpis.inventory_split.normal_pct}%，在途 ${kpis.inventory_split.transit_pct}%，临期 ${kpis.inventory_split.slow_pct}%`}>
-                  <span className="is-onhand" style={{ width: `${kpis.inventory_split.normal_pct}%` }} />
-                  <span className="is-transit" style={{ width: `${kpis.inventory_split.transit_pct}%` }} />
-                  <span className="is-slow" style={{ width: `${kpis.inventory_split.slow_pct}%` }} />
+              <div className="v3-kpi-value tnum">{c.value}</div>
+              <div className="v3-kpi-meta">{c.meta}</div>
+              <div className="v3-kpi-extra">{c.extra}</div>
+              {c.simulated && <span className="v3-sim-pill">推演对比中</span>}
+              {c.key === 'profit' && (
+                <div className="v3-split-bar" title="实单已锁 / 预测转化">
+                  <span className="is-locked" style={{ width: `${Math.min(100, kpis.locked_pct)}%` }} />
+                  <span className="is-forecast" style={{ width: `${Math.max(0, 100 - Math.min(100, kpis.locked_pct))}%` }} />
                 </div>
-                <div className="v3-inv-split-legend">
-                  <span><i className="is-onhand" />现货 {kpis.inventory_split.normal_pct}%</span>
-                  <span><i className="is-transit" />在途 {kpis.inventory_split.transit_pct}%</span>
-                  <span><i className="is-slow" />临期 {kpis.inventory_split.slow_pct}%</span>
+              )}
+              {c.key === 'fill' && (
+                <div className="v3-target-line">
+                  <span style={{ width: `${Math.min(100, fillRate)}%` }} />
+                  <i style={{ left: `${Math.min(100, kpis.fill_target_pct)}%` }} />
                 </div>
-              </div>
-            )}
-            {c.key === 'wape' && <span className={`v3-bias-tag is-${kpis.bias_state === '平稳' ? 'ok' : 'warn'}`}>{kpis.bias_state}</span>}
-          </article>
+              )}
+              {c.key === 'inventory' && (
+                <div className="v3-inv-stack">
+                  <div className="v3-inv-split" aria-label={`库存结构：现货 ${kpis.inventory_split.normal_pct}%，在途 ${kpis.inventory_split.transit_pct}%，临期 ${kpis.inventory_split.slow_pct}%`}>
+                    <span className="is-onhand" style={{ width: `${kpis.inventory_split.normal_pct}%` }} />
+                    <span className="is-transit" style={{ width: `${kpis.inventory_split.transit_pct}%` }} />
+                    <span className="is-slow" style={{ width: `${kpis.inventory_split.slow_pct}%` }} />
+                  </div>
+                  <div className="v3-inv-split-legend">
+                    <span><i className="is-onhand" />现货 {kpis.inventory_split.normal_pct}%</span>
+                    <span><i className="is-transit" />在途 {kpis.inventory_split.transit_pct}%</span>
+                    <span><i className="is-slow" />临期 {kpis.inventory_split.slow_pct}%</span>
+                  </div>
+                </div>
+              )}
+              {c.key === 'wape' && <span className={`v3-bias-tag is-${kpis.bias_state === '平稳' ? 'ok' : 'warn'}`}>{kpis.bias_state}</span>}
+            </article>
+          </RichHoverCard>
         ))}
       </section>
 

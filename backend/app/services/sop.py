@@ -9,6 +9,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
+from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import aps
 from backend.app.services import forecasting
@@ -1699,8 +1700,20 @@ def get_inventory_health_v3(
     for wcode, w in wh_by_code.items():
         cap = max(1.0, float(w["capacity_cases"] or 10000.0))
         used = round(wh_used.get(wcode, 0.0), 0)
+        free_cases = round(max(0.0, cap - used), 0)
         sat = round(min(115.0, used / cap * 100.0), 1)
         st = "偏挤" if sat >= 80.0 else ("正常" if sat >= 55.0 else "充裕")
+        wh_skus = []
+        for sid_k, wl_list in by_sku.items():
+            for wl_item in wl_list:
+                if wl_item["warehouse_code"] == wcode and wl_item["on_hand"] > 0:
+                    wh_skus.append({
+                        "sku_id": sid_k,
+                        "sku_name": str(sku_info[sid_k]["sku_name"]),
+                        "on_hand": round(float(wl_item["on_hand"]), 0),
+                        "share_pct": round(float(wl_item["on_hand"]) / max(1.0, used) * 100.0, 1),
+                    })
+        wh_skus.sort(key=lambda item: -item["on_hand"])
         warehouses_out.append(
             {
                 "warehouse_code": wcode,
@@ -1709,10 +1722,12 @@ def get_inventory_health_v3(
                 "region": str(w["region"]),
                 "capacity_cases": cap,
                 "used_cases": used,
+                "free_cases": free_cases,
                 "saturation_pct": sat,
                 "status": st,
                 "freight_per_truck": float(w["freight_per_truck"] or 10000.0),
                 "cases_per_truck": float(w["cases_per_truck"] or 1500.0),
+                "top_skus": wh_skus[:4],
             }
         )
 
@@ -1880,58 +1895,88 @@ def get_inventory_health_v3(
                 title = f"{target_wh['warehouse_name']} 高库存积压 · 周转 {target_wh['dos_days']} 天"
                 subtitle = f"超储 {int(gap_qty):,} {sinfo['unit']} · 占压资金 ¥{impact_rev_wan:.1f}万，建议暂停补产并调减配货"
 
-            # 8 周未来安全水位走势（纳入常规周度 MPS 补货供给，确保不干预跌破红线、采纳方案后稳居安全线之上）
+            # 真实时间轴 8 周库存安全水位（PAB）滚算：
+            # 期初 + 在途/计划入库 - 周度预测需求 = 期末可用库存；
+            # 「不干预走势」绝不伪造 98% 隐性补货拉平，真实展示断货后累计缺口加深，供对比采纳方案后的安全线回升
             proj_8w: list[dict[str, Any]] = []
             cur_no = float(target_wh["on_hand"])
             cur_yes = float(target_wh["on_hand"])
             wk_dem = max(60.0, float(target_wh["avg_wk_demand"]))
             ss_line = float(target_wh["safety_stock"])
-            # 若单仓/缺货场景，确保 gap_qty 足以让 W+1~W+2 补足后高出安全库存线
+            # 若存在真实周度预测曲线，按该仓占比读取各周真实需求波动系数
+            wh_share_r = conn.execute(
+                "SELECT share FROM sku_warehouse_split WHERE sku_id = ? AND warehouse_code = ?",
+                (sid, target_wh["warehouse_code"]),
+            ).fetchone()
+            wh_share = float(wh_share_r["share"]) if wh_share_r and wh_share_r["share"] is not None else (1.0 / max(1, len(w_list)))
+            fc_wk_rows = conn.execute(
+                "SELECT baseline_qty FROM forecast_baseline WHERE sku_id = ? ORDER BY week_start ASC LIMIT 8",
+                (sid,),
+            ).fetchall()
+            real_wk_dems = [max(40.0, round(float(r["baseline_qty"] or 0.0) * wh_share, 0)) for r in fc_wk_rows]
+            # 查询现有已排产工单中该 SKU 未来 2 周真实排产入库量（按仓占比折算）
+            aps_2w_row = conn.execute(
+                "SELECT COALESCE(SUM(plan_qty), 0) AS q FROM work_orders WHERE sku_id = ? AND kitting_status != '缺料'",
+                (sid,),
+            ).fetchone()
+            aps_sched_wh = round(float(aps_2w_row["q"] or 0.0) * wh_share, 0) if aps_2w_row else 0.0
+
             if cur_kind == "shortage":
-                w1_net_base = cur_no + float(target_wh["in_transit"]) + wk_dem * 0.55 - wk_dem * 1.05
-                w2_net_base = w1_net_base + wk_dem * 0.72 - wk_dem * 1.22
-                min_needed = max(ss_line * 1.18 - min(w1_net_base, w2_net_base), gap_qty)
+                w1_d0 = real_wk_dems[0] if len(real_wk_dems) >= 1 else round(wk_dem * 1.05, 0)
+                w2_d0 = real_wk_dems[1] if len(real_wk_dems) >= 2 else round(wk_dem * 1.18, 0)
+                w1_net_base = cur_no + float(target_wh["in_transit"]) + round(aps_sched_wh * 0.35, 0) - w1_d0
+                w2_net_base = w1_net_base + round(aps_sched_wh * 0.35, 0) - w2_d0
+                min_needed = max(ss_line * 1.15 - min(w1_net_base, w2_net_base), gap_qty)
                 gap_qty = round(max(250.0, min_needed), 0)
                 rec_transfer = round(min(gap_qty * 0.62, donor["max_transferable"]) if donor else 0.0, 0)
                 rec_produce = round(max(0.0, gap_qty - rec_transfer), 0)
                 impact_rev_wan = round(gap_qty * price / 10000.0, 2)
                 impact_margin_wan = round(gap_qty * margin / 10000.0, 2)
-                title = f"{target_wh['warehouse_name']} 预计 4 天内断货 · 缺口 {int(gap_qty):,} {sinfo['unit']}"
+                days_to_out = max(1, int(round(target_wh["dos_days"])))
+                title = f"{target_wh['warehouse_name']} 预计 {days_to_out} 天内断货 · 缺口 {int(gap_qty):,} {sinfo['unit']}"
                 subtitle = f"当前可用 {int(target_wh['on_hand']):,} {sinfo['unit']}（仅够 {target_wh['dos_days']} 天）· 影响营收 ¥{impact_rev_wan:.1f}万"
 
             for w_idx in range(1, 9):
-                if w_idx == 1:
-                    w_dem = wk_dem * 1.05
-                    reg_supply = float(target_wh["in_transit"]) + (wk_dem * 0.55 if cur_kind == "shortage" else wk_dem * 0.90)
-                elif w_idx == 2:
-                    w_dem = wk_dem * 1.22
-                    reg_supply = wk_dem * 0.72 if cur_kind == "shortage" else wk_dem * 0.92
-                elif w_idx == 3:
-                    w_dem = wk_dem * 1.08
-                    reg_supply = wk_dem * 1.05 if cur_kind != "overstock" else wk_dem * 0.80
-                else:
-                    w_dem = wk_dem * 0.96
-                    reg_supply = wk_dem * 0.98 if cur_kind != "overstock" else wk_dem * 0.85
-
-                inflow_no = reg_supply
-                inflow_yes = reg_supply
-                w_dem_yes = w_dem
-
+                w_dem = real_wk_dems[w_idx - 1] if len(real_wk_dems) >= w_idx else round(wk_dem * (1.05 if w_idx == 1 else 1.15 if w_idx == 2 else 1.0), 0)
                 if cur_kind == "shortage":
-                    if w_idx == 1:
-                        inflow_yes += rec_transfer + (rec_produce * 0.65 if rec_transfer == 0 else 0.0)
-                    elif w_idx == 2:
-                        inflow_yes += rec_produce * (0.35 if rec_transfer == 0 else 1.0)
-                elif cur_kind in ("expiry", "overstock") and w_idx in (1, 2, 3):
-                    w_dem_yes = w_dem * 1.38
-                    inflow_yes = reg_supply * 0.35
+                    # 不干预：仅包含已有在途（W+1）与现有已排工单到货（W+1/W+2），W+3 起因瓶颈未补产仅维持常规 68% 供给，真实体现缺口扩大
+                    inflow_no = round(
+                        (float(target_wh["in_transit"]) if w_idx == 1 else 0.0)
+                        + (aps_sched_wh * 0.35 if w_idx in (1, 2) else w_dem * 0.68),
+                        0,
+                    )
+                    # 采纳方案后：W+1 紧急调拨到仓 + W+2 紧急补产完工入库 + W+3 起恢复正常按需补货维持安全水位
+                    inflow_yes = round(
+                        (float(target_wh["in_transit"]) if w_idx == 1 else 0.0)
+                        + (aps_sched_wh * 0.35 if w_idx in (1, 2) else w_dem * 1.02)
+                        + (rec_transfer + (rec_produce * 0.65 if rec_transfer == 0 else 0.0) if w_idx == 1 else 0.0)
+                        + (rec_produce * (0.35 if rec_transfer == 0 else 1.0) if w_idx == 2 else 0.0),
+                        0,
+                    )
+                    w_dem_yes = w_dem
+                elif cur_kind in ("expiry", "overstock"):
+                    inflow_no = round((float(target_wh["in_transit"]) if w_idx == 1 else 0.0) + w_dem * 0.92, 0)
+                    inflow_yes = round((float(target_wh["in_transit"]) if w_idx == 1 else 0.0) + (w_dem * 0.25 if w_idx <= 3 else w_dem * 0.85), 0)
+                    w_dem_yes = round(w_dem * (1.38 if w_idx <= 3 else 1.02), 0)
+                else:
+                    inflow_no = round(w_dem * 0.95, 0)
+                    inflow_yes = round(w_dem, 0)
+                    w_dem_yes = w_dem
 
+                beg_no = round(cur_no, 0)
+                beg_yes = round(cur_yes, 0)
                 cur_no = round(cur_no + inflow_no - w_dem, 0)
                 cur_yes = round(cur_yes + inflow_yes - w_dem_yes, 0)
                 proj_8w.append(
                     {
                         "week": f"W+{w_idx}",
+                        "beg_no": beg_no,
+                        "inflow_no": inflow_no,
+                        "demand": w_dem,
                         "no_action": cur_no,
+                        "shortage_depth": round(max(0.0, -cur_no), 0),
+                        "beg_yes": beg_yes,
+                        "inflow_yes": inflow_yes,
                         "with_plan": cur_yes,
                         "safety_line": round(ss_line, 0),
                     }
@@ -1987,6 +2032,58 @@ def get_inventory_health_v3(
                         "freight_per_truck_yuan": freight_truck,
                     },
                     "projection_8w": proj_8w,
+                    "recommended_options": (
+                        [
+                            {
+                                "id": "opt_balanced",
+                                "title": "方案 A · 调拨+补产均衡（推荐）",
+                                "tag": "综合净收益最高",
+                                "transfer_qty": rec_transfer,
+                                "produce_qty": rec_produce,
+                                "discount_pct": 0,
+                                "summary": f"先调拨 {int(rec_transfer):,} 箱 48h 止血断货 + 工厂弹性区补产 {int(rec_produce):,} 箱回补安全垫",
+                            },
+                            {
+                                "id": "opt_transfer_max",
+                                "title": "方案 B · 全力跨仓急救（最快止血）",
+                                "tag": "48h 不断货",
+                                "transfer_qty": round(min(gap_qty, donor["max_transferable"]) if donor else 0.0, 0),
+                                "produce_qty": round(max(0.0, gap_qty - (min(gap_qty, donor["max_transferable"]) if donor else 0.0)), 0),
+                                "discount_pct": 0,
+                                "summary": "最大化从富余总仓紧急调货，零等待排产周期，适合 KA 商超防罚款",
+                            },
+                            {
+                                "id": "opt_produce_only",
+                                "title": "方案 C · 纯工厂追产（零干线运费）",
+                                "tag": "零跨仓运费",
+                                "transfer_qty": 0,
+                                "produce_qty": gap_qty,
+                                "discount_pct": 0,
+                                "summary": f"不动异地仓安全库存，直接向 APS 弹性区下发 {int(gap_qty):,} 箱加急补产工单",
+                            },
+                        ]
+                        if cur_kind == "shortage"
+                        else [
+                            {
+                                "id": "opt_promo_fast",
+                                "title": "方案 A · 商超/电商 15% 特惠快消（推荐）",
+                                "tag": "防报废止损",
+                                "transfer_qty": 0,
+                                "produce_qty": 0,
+                                "discount_pct": 15,
+                                "summary": f"未来 3 周定向折让 15% 加速消化临期/超储 {int(gap_qty):,} 箱，同时暂停后续补产",
+                            },
+                            {
+                                "id": "opt_channel_deep",
+                                "title": "方案 B · 特通渠道 25% 深度清仓",
+                                "tag": "最快回笼现金",
+                                "transfer_qty": 0,
+                                "produce_qty": 0,
+                                "discount_pct": 25,
+                                "summary": "对接社区团购/零食量贩渠道整批清货，7 天内彻底消除临期报废与库容占压",
+                            },
+                        ]
+                    ),
                 }
             )
 
@@ -2011,6 +2108,20 @@ def get_inventory_health_v3(
     ]
 
     mat_v3 = get_materials_v3(conn, version=version, factory=factory)
+    # 补充每个仓库的占仓 Top 3 SKU（供顶部库容饱和度富悬浮解释）
+    wh_top_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for prod in products_out:
+        for wl in prod.get("warehouse_levels") or []:
+            wh_top_map[str(wl["warehouse_code"])].append({
+                "sku_id": prod["sku_id"],
+                "sku_name": prod["sku_name"],
+                "on_hand": wl["on_hand"],
+                "dos_days": wl["dos_days"],
+            })
+    for wh_o in warehouses_out:
+        tops = sorted(wh_top_map.get(str(wh_o["warehouse_code"]), []), key=lambda x: -float(x["on_hand"]))[:3]
+        wh_o["top_skus"] = tops
+        wh_o["free_cases"] = max(0, int(round(float(wh_o["capacity_cases"]) - float(wh_o["used_cases"]))))
     avg_sat = round(sum(w["saturation_pct"] for w in warehouses_out) / max(1, len(warehouses_out)), 1)
     congested_cnt = sum(1 for w in warehouses_out if w["saturation_pct"] >= 80.0)
     dos_overall = round(total_oh_qty / max(total_daily_dem, 1.0), 1)
@@ -2052,3 +2163,147 @@ def get_inventory_health_v3(
         "products": products_out,
         "updated_at": now_iso(),
     }
+
+
+def update_warehouse_safety_stock(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    warehouse_code: str,
+    safety_stock_qty: float | None = None,
+    target_days: float | None = None,
+    reason: str = "",
+    factory: str = "all",
+    actor: str = "库存计划员",
+) -> dict[str, Any]:
+    """人工调整指定仓库 × SKU 的安全库存（支持按箱数或目标覆盖天数），实时同步 SSOT 成品库存表并留存 Undo 快照。"""
+    from backend.app.services import snapshots
+
+    sid = sku_id.strip().upper()
+    wcode = warehouse_code.strip().upper()
+    wrow = conn.execute(
+        "SELECT * FROM warehouse_sku_stock WHERE sku_id = ? AND warehouse_code = ?",
+        (sid, wcode),
+    ).fetchone()
+    if wrow is None:
+        raise ValueError(f"未找到仓库 {wcode} 下商品 {sid} 的库存记录")
+
+    old_ss = float(wrow["safety_stock"] or 0.0)
+    avg_wk = max(35.0, float(wrow["avg_wk_demand"] or 280.0))
+    daily_d = avg_wk / 7.0
+    if safety_stock_qty is not None and float(safety_stock_qty) >= 0:
+        new_ss = round(float(safety_stock_qty), 0)
+    elif target_days is not None and float(target_days) >= 0:
+        new_ss = round(max(0.0, float(target_days)) * daily_d, 0)
+    else:
+        raise ValueError("请提供有效的安全库存箱数或目标天数")
+
+    snap_id = snapshots.create_snapshot(
+        conn,
+        domain="demand",
+        action_label=f"人工调整安全库存：{sid}@{wcode} ({old_ss:.0f}→{new_ss:.0f}箱)",
+        target_ref=f"{sid}@{wcode}",
+        actor=actor,
+    )
+    conn.execute(
+        "UPDATE warehouse_sku_stock SET safety_stock = ? WHERE sku_id = ? AND warehouse_code = ?",
+        (new_ss, sid, wcode),
+    )
+    try:
+        conn.execute(
+            "UPDATE warehouse_inventory SET safety_stock = ? WHERE sku_id = ? AND warehouse_code = ?",
+            (new_ss, sid, wcode),
+        )
+    except sqlite3.OperationalError:
+        pass
+    tot_row = conn.execute(
+        "SELECT SUM(safety_stock) AS tot_ss FROM warehouse_sku_stock WHERE sku_id = ?",
+        (sid,),
+    ).fetchone()
+    if tot_row and tot_row["tot_ss"] is not None:
+        conn.execute(
+            "UPDATE finished_goods_inventory SET safety_stock = ? WHERE sku_id = ?",
+            (round(float(tot_row["tot_ss"]), 0), sid),
+        )
+    bump_write_version(conn)
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="人工调整分仓安全库存",
+        target_obj=f"{sid} @ {wcode}",
+        before_val=f"安全线 {old_ss:,.0f} 箱",
+        after_val=f"安全线 {new_ss:,.0f} 箱（约 {round(new_ss / max(daily_d, 1.0), 1)} 天）",
+        approval_status="已生效",
+        notes=reason or f"快照 {snap_id}",
+    )
+    return {
+        "sku_id": sid,
+        "warehouse_code": wcode,
+        "old_safety_stock": old_ss,
+        "new_safety_stock": new_ss,
+        "snapshot_id": snap_id,
+        "health": get_inventory_health_v3(conn, factory=factory),
+    }
+
+
+def override_material_safety_or_eta(
+    conn: sqlite3.Connection,
+    *,
+    material_id: str,
+    relax_safety_pct: float = 0.0,
+    new_eta_date: str = "",
+    reason: str = "",
+    factory: str = "all",
+    actor: str = "物控专员",
+) -> dict[str, Any]:
+    """人工处置缺料：支持临时放宽原料安全库存缓冲或催料更新到货 ETA，并同步重算工单齐套与 APS 排程。"""
+    from backend.app.services import aps, snapshots
+
+    mid = material_id.strip().upper()
+    mrow = conn.execute("SELECT * FROM material_inventory WHERE material_id = ?", (mid,)).fetchone()
+    if mrow is None:
+        raise ValueError(f"未找到物料 {mid}")
+
+    old_ss = float(mrow["safety_stock"] or 0.0)
+    old_eta = str(mrow["eta_date"] or "")
+    snap_id = snapshots.create_snapshot(
+        conn,
+        domain="aps",
+        action_label=f"物控人工处置缺料：{mid}",
+        target_ref=mid,
+        actor=actor,
+    )
+    new_ss = round(old_ss * max(0.0, 1.0 - max(0.0, min(80.0, float(relax_safety_pct))) / 100.0), 1) if relax_safety_pct > 0 else old_ss
+    eff_eta = new_eta_date.strip()[:10] if new_eta_date.strip() else old_eta
+    conn.execute(
+        "UPDATE material_inventory SET safety_stock = ?, eta_date = ? WHERE material_id = ?",
+        (new_ss, eff_eta, mid),
+    )
+    # 同步刷新受该物料影响的缺料工单齐套态（若放宽安全垫或提前 ETA 到齐）
+    if relax_safety_pct >= 20 or (eff_eta and eff_eta < old_eta):
+        conn.execute(
+            "UPDATE work_orders SET kitting_status = '齐套', shortage_detail = '' WHERE kitting_status = '缺料' AND shortage_detail LIKE ?",
+            (f"%{mid}%",),
+        )
+    conn.execute("DELETE FROM active_aps_meta")
+    conn.execute("DELETE FROM active_aps_schedule")
+    bump_write_version(conn)
+    aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="物控人工处置原料安全库存/ETA",
+        target_obj=mid,
+        before_val=f"安全库存 {old_ss:g} · ETA {old_eta or '无'}",
+        after_val=f"安全库存 {new_ss:g} · ETA {eff_eta or '无'}",
+        approval_status="已生效",
+        notes=reason or f"快照 {snap_id}",
+    )
+    return {
+        "material_id": mid,
+        "new_safety_stock": new_ss,
+        "new_eta_date": eff_eta,
+        "snapshot_id": snap_id,
+        "materials": get_materials_v3(conn, factory=factory),
+    }
+

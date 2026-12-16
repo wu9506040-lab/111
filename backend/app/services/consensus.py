@@ -897,6 +897,8 @@ def upsert_consensus(
 ) -> dict[str, Any]:
     from backend.app.db.cache import bump_write_version
     from backend.app.db.connection import append_audit
+    from backend.app.db.cache import bump_write_version
+    from backend.app.db.connection import append_audit, now_iso
     from backend.app.services import snapshots as snapshot_service
 
     ver = forecasting._resolve_version(conn, version)
@@ -1032,6 +1034,8 @@ def bulk_adjust_demand(
     """整体/品类/多SKU 按比例批量调整预测（-50% ~ +100%），写入单源覆盖并同步刷新四页口径。"""
     from backend.app.db.cache import bump_write_version
     from backend.app.db.connection import append_audit
+    from backend.app.db.cache import bump_write_version
+    from backend.app.db.connection import append_audit, now_iso
     from backend.app.services import snapshots as snapshot_service
 
     ver = forecasting._resolve_version(conn, version)
@@ -1274,6 +1278,8 @@ def apply_promo_batch(
     """将多 SKU 临时促销测算结果正式写入预测共识并生成审计/撤销快照。"""
     from backend.app.db.cache import bump_write_version
     from backend.app.db.connection import append_audit
+    from backend.app.db.cache import bump_write_version
+    from backend.app.db.connection import append_audit, now_iso
     from backend.app.services import snapshots as snapshot_service
 
     sim = simulate_promo_batch(
@@ -1905,4 +1911,120 @@ def generate_work_orders_from_demand(
         "synced_work_orders": synced_wo_cnt,
         "aps_otd_pct": aps_ov["active_plan"]["otd_pct"],
         "message": f"已按安全库存 {net_res['safety_stock_days']} 天、物流提前 {net_res['transit_lead_days']} 天核算净需求：生成 {len(created_pool)} 笔待排产需求（合计 {net_res['total_net_qty']:,.0f} 箱），并已联动 APS 重排（OTD {aps_ov['active_plan']['otd_pct']}%）",
+    }
+
+
+def get_forecast_config(conn: sqlite3.Connection, *, factory: str = "all", sku_id: str = "") -> dict[str, Any]:
+    """返回销售预测页白盒模型构成、特征因子、异常清洗统计与人工可调配置参数。"""
+    from backend.app.agent.registry import _build_model_portfolio
+
+    portfolio = _build_model_portfolio(conn, factory=factory, sku_id=sku_id)
+    anom_row = conn.execute(
+        """
+        SELECT
+            SUM(CASE WHEN stockout_days > 0 THEN 1 ELSE 0 END) AS stockout_cnt,
+            SUM(CASE WHEN is_duplicate = '是' THEN 1 ELSE 0 END) AS dup_cnt,
+            SUM(CASE WHEN quality_flag != '正常' THEN 1 ELSE 0 END) AS outlier_cnt
+        FROM sales_history
+        WHERE (? = '' OR sku_id = ?)
+        """,
+        (sku_id or "", sku_id or ""),
+    ).fetchone()
+    return {
+        **portfolio,
+        "available_models": [
+            {"value": "auto", "label": "自动多模型留出回测赛马（推荐）"},
+            {"value": "LightGBM", "label": "LightGBM 梯度提升树（大促与非线性特征）"},
+            {"value": "Prophet", "label": "Prophet 年度双谐波周期分解（季节品）"},
+            {"value": "Holt-Winters", "label": "Holt-Winters 阻尼指数平滑（平稳常规品）"},
+            {"value": "SARIMA", "label": "SARIMA 季节性自回归（短周期波动）"},
+            {"value": "Croston-SBA", "label": "Croston-SBA 间歇需求模型（长尾礼盒）"},
+        ],
+        "cleaning_stats": {
+            "stockout_restored_records": int((anom_row["stockout_cnt"] if anom_row else 0) or 0),
+            "duplicate_filtered_records": int((anom_row["dup_cnt"] if anom_row else 0) or 0),
+            "outlier_smoothed_records": int((anom_row["outlier_cnt"] if anom_row else 0) or 0),
+        },
+    }
+
+
+def update_forecast_config(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str = "",
+    forced_model: str = "auto",
+    enable_stockout_restore: bool = True,
+    enable_outlier_3sigma: bool = True,
+    pullforward_ratio: float = 0.15,
+    ci_level: int = 90,
+    reason: str = "",
+    factory: str = "all",
+    actor: str = "需求计划员",
+) -> dict[str, Any]:
+    """人工调整预测模型策略、异常清洗开关、促后透支系数与置信区间带宽，实时重算区间并留痕审计。"""
+    from backend.app.db.cache import bump_write_version
+    from backend.app.db.connection import append_audit, now_iso
+    from backend.app.services import snapshots
+
+    snap_id = snapshots.create_snapshot(
+        conn,
+        domain="demand",
+        action_label=f"预测模型与参数人工配置（{sku_id or '全集团'} · {forced_model}）",
+        target_ref=sku_id or "ALL",
+        actor=actor,
+    )
+    ts = now_iso()
+    eff_ci = 80 if ci_level <= 82 else (95 if ci_level >= 93 else 90)
+    eff_pf = round(max(0.0, min(0.45, float(pullforward_ratio))), 2)
+    eff_model = str(forced_model or "auto").strip() or "auto"
+
+    kv_updates = [
+        ("forecast:forced_model", eff_model),
+        ("forecast:enable_stockout_restore", "1" if enable_stockout_restore else "0"),
+        ("forecast:enable_outlier_3sigma", "1" if enable_outlier_3sigma else "0"),
+        ("forecast:pullforward_ratio", str(eff_pf)),
+        ("forecast:ci_level", str(eff_ci)),
+    ]
+    for k, v in kv_updates:
+        conn.execute(
+            "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at",
+            (k, v, ts[:10]),
+        )
+
+    if eff_model != "auto":
+        if sku_id:
+            conn.execute("UPDATE sku_model_selection SET selected_model = ? WHERE sku_id = ?", (eff_model, sku_id))
+            conn.execute("UPDATE forecast_baseline SET selected_model = ? WHERE sku_id = ?", (eff_model, sku_id))
+        else:
+            conn.execute("UPDATE sku_model_selection SET selected_model = ?", (eff_model,))
+            conn.execute("UPDATE forecast_baseline SET selected_model = ?", (eff_model,))
+
+    # 按人工选择的置信度（80% / 90% / 95%）同步重算 P10–P90 备货安全区间带宽
+    band_scale = 0.08 if eff_ci == 80 else (0.18 if eff_ci == 95 else 0.12)
+    if sku_id:
+        conn.execute(
+            "UPDATE forecast_baseline SET ci_lower = ROUND(MAX(0, baseline_qty * ?), 1), ci_upper = ROUND(baseline_qty * ?, 1), ci_level = ? WHERE sku_id = ?",
+            (1.0 - band_scale, 1.0 + band_scale * 1.25, eff_ci, sku_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE forecast_baseline SET ci_lower = ROUND(MAX(0, baseline_qty * ?), 1), ci_upper = ROUND(baseline_qty * ?, 1), ci_level = ?",
+            (1.0 - band_scale, 1.0 + band_scale * 1.25, eff_ci),
+        )
+
+    bump_write_version(conn)
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="人工调整预测模型与白盒参数",
+        target_obj=sku_id or "全集团大盘",
+        before_val="原预测配置",
+        after_val=f"模型 {eff_model} · 缺货还原={'开' if enable_stockout_restore else '关'} · 3σ过滤={'开' if enable_outlier_3sigma else '关'} · 透支系数 {int(eff_pf*100)}% · 置信度 {eff_ci}%",
+        approval_status="已生效",
+        notes=reason or f"快照 {snap_id}",
+    )
+    return {
+        "snapshot_id": snap_id,
+        "config": get_forecast_config(conn, factory=factory, sku_id=sku_id),
     }

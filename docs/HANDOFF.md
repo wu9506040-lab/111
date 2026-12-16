@@ -5,6 +5,31 @@
 
 ---
 
+## 2026-12-16 · V5.1 举一反千 · 全站白盒悬浮窗 + 真实数据闭环 + 人工干预配置 + AI 彻底根治答非所问
+
+- **完成阶段**：针对实机体验暴露的甘特图每日 24h 时间分配不可见、销售预测事件与模型配置不白盒、库存健康不干预走势失真/缺图例/缺安全库存与方案配置，以及 AI 助手在 `27w01` / `SKU-1001` / 临期批次 / CIP 规定 / 分仓库容等多场景答非所问与字段错配，完成 4 波系统性全栈升级与真机验收。
+
+### 1. 四大核心升级清单
+1. **APS 甘特图 24h 时间切片与全链富悬浮解释窗（[RichHoverCard.tsx](file:///e:/new/frontend/src/components/RichHoverCard.tsx)、[aps.py](file:///e:/new/backend/app/services/aps.py)、[ApsPage.tsx](file:///e:/new/frontend/src/pages/ApsPage.tsx)）**：
+   - 新增全站复用 Portal 富悬浮窗 `RichHoverCard`（自动视口边界避让、`display: contents` 坐标兜底）；
+   - 后端逐日生成精确时间切片 `slices[]`（如 `08:00–18:00 SKU1 10h` → `CIP` → `18:45–次日04:45 SKU2 10h`）及工单 `clock_start`/`clock_end`、`prev_mo_id`/`next_mo_id`、跨日续排与过产效期预警；
+   - 甘特图每张工单条与每个日产能格均挂载 `RichHoverCard`，展开 SKU 子行新增前后序衔接条（`↳ 接 MO-xxxx` / `∥ 工位2并排`）。
+2. **销售预测事件透明化 + 白盒模型与人工配置面板（[consensus.py](file:///e:/new/backend/app/services/consensus.py)、[routes.py](file:///e:/new/backend/app/api/routes.py)、[DemandPage.tsx](file:///e:/new/frontend/src/pages/DemandPage.tsx)）**：
+   - 趋势图悬停 Tooltip 逐条列明当周具体商业活动与增量，黄色活动点上方直接渲染内联事件胶囊，点击直达白盒拆解抽屉，支持 `?week=...&open=ledger|config` 深链；
+   - 新增 `GET/PUT /api/v1/demand/forecast-config` 与可折叠「白盒模型与人工预测配置」面板，展示全量 14 款商品真实留出回测胜出模型分布（Prophet / LightGBM / Holt-Winters / SARIMA / Croston-SBA）、异常清洗统计，并支持人工覆盖模型、开关缺货还原与 3σ 过滤、调整促后透支系数与置信区间带宽（完整留痕快照）；顶部 4 项 KPI 全部挂载白盒公式悬浮窗。
+3. **库存健康真实 8 周 PAB 滚算 + 人工调安全线 + 3 套推荐方案 + 全站 KPI 白盒悬浮窗（[sop.py](file:///e:/new/backend/app/services/sop.py)、[SopPage.tsx](file:///e:/new/frontend/src/pages/SopPage.tsx)、[CockpitPage.tsx](file:///e:/new/frontend/src/pages/CockpitPage.tsx)）**：
+   - 重写 `projection_8w` 彻底移除旧版假 98% 供需平线，按真实周预测与已排产/在途到货逐周滚算 `beg_no / inflow_no / demand / no_action / shortage_depth`，图表新增负值断货红区与逐周核算台账 Tooltip；
+   - 新增分仓 `PUT /api/v1/sop/safety-stock` 行内「调安全线」编辑、3 套点击套用推荐方案卡（`recommended_options[]`）、可编辑「调出仓保底安全天数」、原料页 `POST /api/v1/sop/materials/safety-override` 放宽安全垫解锁，以及临期卡库龄颜色图例、5 色健康度点击联动筛选、单仓 `top_skus` / `free_cases` 悬浮解释窗；驾驶舱 4 张核心 KPI 卡同步补齐白盒公式悬浮窗。
+4. **AI 决策助手系统性根治答非所问与字段错配（[registry.py](file:///e:/new/backend/app/agent/registry.py)、[agno_harness.py](file:///e:/new/backend/app/agent/agno_harness.py)、[orchestrator.py](file:///e:/new/backend/app/agent/orchestrator.py)、[AiSidebar.tsx](file:///e:/new/frontend/src/components/AiSidebar.tsx)）**：
+   - **根治 7 大根因**：① `agno_harness.py` 暴露 `query_demand_consensus(target_week=...)` 与全新 **`query_sku_360(sku_id=...)`** 工具；② 修复 `near_expiry_batches` 字段错配（`qty_cases` / `remaining_shelf_life_days`），彻底消除临期表 `0 箱 / 剩 - 天`；③ 修复 `_derive_visuals` 仓库图表键名与 `_tool_inventory_health_v3` 中文仓名自动映射（`华北天津分仓 → WH-TJ`）；④ 重构 `_build_structured_card` 为**意图优先分发器**（新增 `sku_360`、`forecast_explain`、`policy_knowledge` 专属卡 + 分仓库容饱和度表，杜绝全局 `64,980 箱` 卡劫持单品提问，杜绝“清洗”关键词误导至红灯工单）；⑤ 修复 `_sanitize_business_language` 消除 `中  字段` 空洞与 `GR_t` / `/demand` 黑话；⑥ 重设计 5 个路由页面专属高价值推荐问题。
+
+### 2. 全量验证结果
+- **后端自动化回归**：`pytest backend/tests/ -q` **107 passed, 0 failed**（新增 `test_v51_whitebox_hover_pab_config_and_ai_precision` 覆盖 24h 切片、模型配置、真实 PAB、安全库存与 AI 5 场景防答非所问）。
+- **前端构建与静态红线**：`tsc --noEmit && vite build` **0 报错**；`frontend/src` 中 `any` / `as any` / `eslint-disable` **`0` 匹配**。
+- **真实大模型（`qwen-plus`）+ Playwright `1440×900` 实机全链路验收**：`27w01` 预测白盒、单品 `SKU-1001` 360 核查、临期批次非零明细、CIP/冻结区规则、华北天津分仓库容 91.9% 全部 100% 精准命中；经营总览/销售预测/库存健康/智能排产富悬浮窗、预测模型配置面板、库龄图例、3 套方案、调安全线与 AI 侧边栏全通，`overflow_x = 0`，控制台报错 `0`、页面异常 `0`、HTTP `>=400` `0`。
+
+---
+
 ## 2026-12-16 · V5.0 人机共驾 · 真实工厂活排产 + P1/P2/P3 体验与可靠性精修
 
 - **完成阶段**：基于 V4.0 基线落地真实食品工厂 4 大「人机共驾（系统出默认初稿 + 人工全维拍板改写 + 完整 Undo + 隔离沙箱）」核心排产能力，并彻底修复离线降级 AI 汇总指标、策略中心表单、沙箱顶栏截断、AI 抽屉推荐问题占高及单测路径依赖等 5 项实测缺陷。

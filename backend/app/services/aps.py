@@ -920,29 +920,136 @@ def _solve_single_plan(
         )
         eff_avail = base_avail + (line_ot_h if line_allow_ot else 0.0)
 
-        # 按产线 × 日期汇总所有 SKU 消耗产能之和与当日产能上限硬约束台账
+        # 按产线 × 日期汇总所有 SKU 消耗产能之和与当日产能上限硬约束台账 + 小时级时间切片（供甘特图 24h 富悬浮窗与跨行接续）
+        def _fmt_clock(h_val: float) -> str:
+            total_min = int(round(max(0.0, float(h_val)) * 60.0))
+            day_off = total_min // (24 * 60)
+            rem = total_min % (24 * 60)
+            hh, mm = divmod(rem, 60)
+            prefix = "次日" if day_off >= 1 else ""
+            return f"{prefix}{hh:02d}:{mm:02d}"
+
+        # 先按开工先后串起同线前后序工单链接，并补齐精确起止时刻与防超产临期预警
+        sched_ordered = sorted(
+            [x for x in items_out if x.get("status") == "已排产" and x.get("start_day") is not None],
+            key=lambda x: (int(x["start_day"]), float(x.get("start_hour") or 8.0), int(x.get("station_slot") or 1), str(x["mo_id"])),
+        )
+        for idx_o, it_o in enumerate(sched_ordered):
+            sh_v = float(it_o.get("start_hour") or 8.0)
+            eh_v = float(it_o.get("end_hour") or (sh_v + float(it_o.get("plan_hours") or 0.0)))
+            it_o["clock_start"] = _fmt_clock(sh_v)
+            it_o["clock_end"] = _fmt_clock(eh_v)
+            prev_o = sched_ordered[idx_o - 1] if idx_o > 0 else None
+            next_o = sched_ordered[idx_o + 1] if idx_o + 1 < len(sched_ordered) else None
+            it_o["prev_mo_id"] = str(prev_o["mo_id"]) if prev_o else ""
+            it_o["prev_sku_name"] = str(prev_o["sku_name"]) if prev_o else ""
+            it_o["next_mo_id"] = str(next_o["mo_id"]) if next_o else ""
+            it_o["next_sku_name"] = str(next_o["sku_name"]) if next_o else ""
+            it_o["continuation_from_prev_day"] = bool(
+                prev_o is not None
+                and str(prev_o.get("sku_id")) == str(it_o.get("sku_id"))
+                and int(prev_o.get("end_day") or -1) < int(it_o.get("start_day") or 0)
+                and float(it_o.get("setup_hours") or 0.0) <= 0.01
+            )
+        for it_o in items_out:
+            it_o.setdefault("clock_start", "")
+            it_o.setdefault("clock_end", "")
+            it_o.setdefault("prev_mo_id", "")
+            it_o.setdefault("prev_sku_name", "")
+            it_o.setdefault("next_mo_id", "")
+            it_o.setdefault("next_sku_name", "")
+            it_o.setdefault("continuation_from_prev_day", False)
+            # 防超产变临期估算：按单品日均消耗推算售罄天数（食品快消典型保质期 180天 × 2/3 允收可售窗 = 120天，短保品更严）
+            est_daily = max(25.0, float(it_o.get("plan_qty") or 0.0) / 14.0)
+            est_sellout = round(float(it_o.get("plan_qty") or 0.0) / est_daily, 1)
+            it_o["sellout_days_est"] = est_sellout
+            it_o["overproduction_expiry_risk"] = bool(float(it_o.get("plan_qty") or 0.0) >= 2400.0 and est_sellout >= 45.0)
+
         dt_h_by_day: dict[int, float] = defaultdict(float)
+        slices_by_day: dict[int, list[dict[str, Any]]] = defaultdict(list)
         for blk in downtime_blocks:
             if str(blk.get("line_code")) == line_code:
                 sd_b = int(float(blk.get("start_slot") or 0.0))
-                dt_h_by_day[sd_b] += float(blk.get("impact_h") or 0.0)
+                imp_b = float(blk.get("impact_h") or 0.0)
+                dt_h_by_day[sd_b] += imp_b
+                if 0 <= sd_b <= max_day and imp_b > 0:
+                    slices_by_day[sd_b].append({
+                        "mo_id": str(blk.get("id") or "DT"),
+                        "sku_id": "",
+                        "sku_name": str(blk.get("down_type") or "检修停机"),
+                        "kind": "downtime",
+                        "start_hour": 8.0,
+                        "end_hour": round(8.0 + imp_b, 2),
+                        "start_clock": _fmt_clock(8.0),
+                        "end_clock": _fmt_clock(8.0 + imp_b),
+                        "hours": round(imp_b, 2),
+                        "qty": 0,
+                        "station_slot": 1,
+                        "setup_type": str(blk.get("reason") or ""),
+                    })
 
         used_h_by_day: dict[int, float] = defaultdict(float)
         used_qty_by_day: dict[int, float] = defaultdict(float)
         sku_set_by_day: dict[int, set[str]] = defaultdict(set)
+        day_cursor_h: dict[int, float] = defaultdict(lambda: 8.0)
         for it_o in items_out:
             exact_usage = it_o.pop("_day_usage", None) or {}
             if it_o.get("status") != "已排产" or it_o.get("start_day") is None or it_o.get("end_day") is None:
                 continue
             tot_h_i = float(it_o.get("plan_hours") or 0.0) + float(it_o.get("setup_hours") or 0.0)
             tot_q_i = float(it_o.get("plan_qty") or 0.0)
+            setup_i = float(it_o.get("setup_hours") or 0.0)
+            slot_i = max(1, int(it_o.get("station_slot") or 1))
             if exact_usage:
                 u_sum = sum(exact_usage.values()) or 1.0
-                for d_x, hrs_x in exact_usage.items():
-                    if 0 <= int(d_x) <= max_day and hrs_x > 1e-6:
-                        used_h_by_day[int(d_x)] += hrs_x
-                        used_qty_by_day[int(d_x)] += tot_q_i * (hrs_x / u_sum)
-                        sku_set_by_day[int(d_x)].add(str(it_o["sku_id"]))
+                first_d_flag = True
+                for d_x, hrs_x in sorted(exact_usage.items()):
+                    di = int(d_x)
+                    if 0 <= di <= max_day and hrs_x > 1e-6:
+                        used_h_by_day[di] += hrs_x
+                        q_x = round(tot_q_i * (hrs_x / u_sum), 0)
+                        used_qty_by_day[di] += q_x
+                        sku_set_by_day[di].add(str(it_o["sku_id"]))
+                        st_h = float(it_o.get("start_hour") or 8.0) if (di == int(it_o["start_day"]) and slot_i == 1) else (day_cursor_h[di] if slot_i == 1 else float(it_o.get("start_hour") or 8.0))
+                        if slot_i == 1:
+                            st_h = max(st_h, day_cursor_h[di])
+                        rem_h = float(hrs_x)
+                        if first_d_flag and setup_i > 0.01:
+                            su_h = min(setup_i, rem_h)
+                            slices_by_day[di].append({
+                                "mo_id": str(it_o["mo_id"]),
+                                "sku_id": str(it_o["sku_id"]),
+                                "sku_name": str(it_o.get("setup_type") or "换线清洗"),
+                                "kind": "cip" if "CIP" in str(it_o.get("setup_type") or "") else "setup",
+                                "start_hour": round(st_h, 2),
+                                "end_hour": round(st_h + su_h, 2),
+                                "start_clock": _fmt_clock(st_h),
+                                "end_clock": _fmt_clock(st_h + su_h),
+                                "hours": round(su_h, 2),
+                                "qty": 0,
+                                "station_slot": slot_i,
+                                "setup_type": str(it_o.get("setup_type") or "换线"),
+                            })
+                            st_h += su_h
+                            rem_h = max(0.0, rem_h - su_h)
+                        first_d_flag = False
+                        if rem_h > 0.01:
+                            slices_by_day[di].append({
+                                "mo_id": str(it_o["mo_id"]),
+                                "sku_id": str(it_o["sku_id"]),
+                                "sku_name": str(it_o["sku_name"]),
+                                "kind": "run",
+                                "start_hour": round(st_h, 2),
+                                "end_hour": round(st_h + rem_h, 2),
+                                "start_clock": _fmt_clock(st_h),
+                                "end_clock": _fmt_clock(st_h + rem_h),
+                                "hours": round(rem_h, 2),
+                                "qty": int(q_x),
+                                "station_slot": slot_i,
+                                "setup_type": "",
+                            })
+                            if slot_i == 1:
+                                day_cursor_h[di] = round(st_h + rem_h, 2)
                 continue
             sd_i = int(it_o["start_day"])
             ed_i = int(it_o["end_day"])
@@ -952,9 +1059,24 @@ def _solve_single_plan(
             if not span_days_i:
                 continue
             if len(span_days_i) == 1:
-                used_h_by_day[span_days_i[0]] += tot_h_i
-                used_qty_by_day[span_days_i[0]] += tot_q_i
-                sku_set_by_day[span_days_i[0]].add(str(it_o["sku_id"]))
+                d0 = span_days_i[0]
+                used_h_by_day[d0] += tot_h_i
+                used_qty_by_day[d0] += tot_q_i
+                sku_set_by_day[d0].add(str(it_o["sku_id"]))
+                slices_by_day[d0].append({
+                    "mo_id": str(it_o["mo_id"]),
+                    "sku_id": str(it_o["sku_id"]),
+                    "sku_name": str(it_o["sku_name"]),
+                    "kind": "run",
+                    "start_hour": round(sh_i, 2),
+                    "end_hour": round(sh_i + tot_h_i, 2),
+                    "start_clock": _fmt_clock(sh_i),
+                    "end_clock": _fmt_clock(sh_i + tot_h_i),
+                    "hours": round(tot_h_i, 2),
+                    "qty": int(round(tot_q_i)),
+                    "station_slot": slot_i,
+                    "setup_type": "",
+                })
                 continue
             day_slices: list[float] = []
             for d_x in span_days_i:
@@ -973,10 +1095,27 @@ def _solve_single_plan(
                 day_slices.append(s_h)
             s_sum = sum(day_slices) or 1.0
             for d_x, sl in zip(span_days_i, day_slices):
-                used_h_by_day[d_x] += tot_h_i * (sl / s_sum)
-                used_qty_by_day[d_x] += tot_q_i * (sl / s_sum)
+                add_h = tot_h_i * (sl / s_sum)
+                add_q = tot_q_i * (sl / s_sum)
+                used_h_by_day[d_x] += add_h
+                used_qty_by_day[d_x] += add_q
                 if sl > 0.05:
                     sku_set_by_day[d_x].add(str(it_o["sku_id"]))
+                    st_x = sh_i if d_x == sd_i else 8.0
+                    slices_by_day[d_x].append({
+                        "mo_id": str(it_o["mo_id"]),
+                        "sku_id": str(it_o["sku_id"]),
+                        "sku_name": str(it_o["sku_name"]),
+                        "kind": "run",
+                        "start_hour": round(st_x, 2),
+                        "end_hour": round(st_x + add_h, 2),
+                        "start_clock": _fmt_clock(st_x),
+                        "end_clock": _fmt_clock(st_x + add_h),
+                        "hours": round(add_h, 2),
+                        "qty": int(round(add_q)),
+                        "station_slot": slot_i,
+                        "setup_type": "",
+                    })
 
         daily_ledger: list[dict[str, Any]] = []
         for d_i in range(horizon_days):
@@ -1016,6 +1155,7 @@ def _solve_single_plan(
                     "sku_count": len(sku_set_by_day.get(d_i, set())),
                     "load_pct": load_d,
                     "is_overloaded": overloaded_d,
+                    "slices": sorted(slices_by_day.get(d_i, []), key=lambda s: (float(s["start_hour"]), int(s["station_slot"]))),
                 }
             )
 

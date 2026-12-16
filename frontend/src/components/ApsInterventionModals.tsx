@@ -72,6 +72,15 @@ export interface ApsJob {
   overtime_hours_added?: number;
   root_cause_type?: string;
   root_cause_detail?: string;
+  clock_start?: string;
+  clock_end?: string;
+  prev_mo_id?: string;
+  prev_sku_name?: string;
+  next_mo_id?: string;
+  next_sku_name?: string;
+  continuation_from_prev_day?: boolean;
+  sellout_days_est?: number;
+  overproduction_expiry_risk?: boolean;
 }
 
 export interface LineLoad {
@@ -104,6 +113,21 @@ export interface TimelineBlock {
   down_type?: string;
 }
 
+export interface DailyTimeSlice {
+  mo_id: string;
+  sku_id: string;
+  sku_name: string;
+  kind: 'run' | 'setup' | 'cip' | 'downtime';
+  start_hour: number;
+  end_hour: number;
+  start_clock: string;
+  end_clock: string;
+  hours: number;
+  qty: number;
+  station_slot: number;
+  setup_type?: string;
+}
+
 export interface DailyCalendarCell {
   day_idx: number;
   plan_date: string;
@@ -119,6 +143,7 @@ export interface DailyCalendarCell {
   sku_count: number;
   load_pct: number;
   is_overloaded: boolean;
+  slices?: DailyTimeSlice[];
 }
 
 export interface SkuLineRowMeta {

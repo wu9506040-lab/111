@@ -5927,3 +5927,352 @@ body {
   top: 7.2px;
   background: #10b981;
 }
+
+/* ==================== 全站统一富悬浮解释窗 (RichHoverCard HUD) ==================== */
+.v3-daily-cell-wrap {
+  display: flex;
+  min-width: 0;
+}
+.v3-daily-cell-wrap > .v3-gantt-daily-cell {
+  width: 100%;
+}
+.v3-gantt-job-wrap {
+  display: contents;
+}
+.v3-rich-hover-card {
+  z-index: 9999;
+  pointer-events: none;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 11px;
+  padding: 11px 13px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+  font-size: 11.5px;
+  line-height: 1.5;
+  animation: rhcFade 110ms ease-out;
+}
+@keyframes rhcFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.v3-rhc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.v3-rhc-head strong {
+  font-size: 12.5px;
+  color: #0f172a;
+  font-weight: 700;
+}
+.v3-rhc-sub {
+  font-size: 11px;
+  color: #475569;
+  margin-bottom: 7px;
+}
+.v3-rhc-formula {
+  padding: 5px 8px;
+  margin-bottom: 7px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  color: #334155;
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.v3-rhc-timeline {
+  margin: 6px 0 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+.v3-rhc-tl-head {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #334155;
+  margin-bottom: 5px;
+}
+.v3-rhc-tl-bar {
+  display: flex;
+  gap: 2px;
+  height: 9px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: #e2e8f0;
+  margin-bottom: 6px;
+}
+.v3-rhc-tl-seg {
+  display: block;
+  height: 100%;
+  min-width: 4px;
+  border-radius: 2px;
+}
+.v3-rhc-tl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.v3-rhc-tl-row {
+  display: grid;
+  grid-template-columns: 8px 82px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+}
+.v3-rhc-tl-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.v3-rhc-tl-clock {
+  color: #475569;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.v3-rhc-tl-name {
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.v3-rhc-tl-hrs {
+  color: #1e293b;
+  white-space: nowrap;
+}
+.v3-rhc-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid #f1f5f9;
+}
+.v3-rhc-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+}
+.v3-rhc-row span {
+  color: #64748b;
+  flex: none;
+}
+.v3-rhc-row strong {
+  color: #0f172a;
+  text-align: right;
+}
+.v3-rhc-row strong.is-rhc-ok { color: #047857; }
+.v3-rhc-row strong.is-rhc-warn { color: #b45309; }
+.v3-rhc-row strong.is-rhc-risk { color: #b91c1c; }
+.v3-rhc-row strong.is-rhc-brand { color: #1d4ed8; }
+.v3-rhc-bullets {
+  margin: 6px 0 0;
+  padding-left: 15px;
+  font-size: 10.5px;
+  color: #334155;
+}
+.v3-rhc-bullets li { margin-bottom: 2px; }
+.v3-rhc-foot {
+  margin-top: 7px;
+  padding-top: 5px;
+  border-top: 1px dashed #e2e8f0;
+  font-size: 10px;
+  color: #64748b;
+}
+
+.v3-sku-continuity-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 3px;
+}
+.v3-cont-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  color: #334155;
+  font-size: 10px;
+  white-space: nowrap;
+}
+.v3-cont-chip strong { color: #1d4ed8; }
+
+/* ==================== 销售预测白盒模型与人工配置面板 ==================== */
+.v3-fc-config-panel {
+  margin: 8px 0 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.v3-fc-model-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.v3-fc-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #334155;
+}
+.v3-fc-model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.v3-fc-model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef2ff;
+  border: 1px solid #c7d2fe;
+  color: #3730a3;
+  font-size: 11px;
+  cursor: help;
+}
+.v3-fc-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 11px;
+  color: #475569;
+}
+.v3-fc-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px dashed #cbd5e1;
+}
+.v3-fc-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: #334155;
+  white-space: nowrap;
+}
+.v3-fc-ctrl.is-check { cursor: pointer; }
+.v3-fc-ctrl em { font-style: normal; color: #64748b; }
+
+
+/* ===== Wave 3: 库存健康图例、安全库存编辑与 3 方案卡片 ===== */
+.v3-aging-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: #475569;
+}
+.v3-aging-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.v3-aging-leg-item i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+.v3-ss-edit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 6px;
+}
+.v3-ss-input {
+  width: 72px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid #93c5fd;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: #0f172a;
+}
+.btn-link-xs {
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0 2px;
+  white-space: nowrap;
+}
+.btn-link-xs:hover {
+  text-decoration: underline;
+}
+.v3-opt-cards {
+  margin-top: 10px;
+}
+.v3-opt-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+.v3-opt-card {
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.v3-opt-card:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+.v3-opt-card.is-active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 0 0 1px #2563eb;
+}
+.v3-opt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 12px;
+  color: #0f172a;
+}
+.v3-opt-card small {
+  font-size: 11px;
+  color: #475569;
+  line-height: 1.4;
+}
+.v3-donor-floor-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.v3-donor-floor-input {
+  width: 38px;
+  height: 18px;
+  padding: 0 3px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  font-size: 11px;
+  text-align: center;
+}

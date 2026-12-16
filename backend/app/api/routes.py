@@ -547,6 +547,52 @@ def demand_scope(
         return ok(consensus.get_scope(conn, version=version, factory=factory, horizon_weeks=horizon_weeks))
 
 
+class ForecastConfigReq(BaseModel):
+    sku_id: str = ""
+    forced_model: str = "auto"
+    enable_stockout_restore: bool = True
+    enable_outlier_3sigma: bool = True
+    pullforward_ratio: float = 0.15
+    ci_level: int = 90
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "需求计划员"
+
+
+@router.get("/demand/forecast-config")
+def demand_get_forecast_config(
+    factory: str = Query(default="all"),
+    sku_id: str = Query(default=""),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(consensus.get_forecast_config(conn, factory=factory, sku_id=sku_id))
+
+
+@router.put("/demand/forecast-config")
+def demand_update_forecast_config(
+    body: ForecastConfigReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.update_forecast_config(
+                    conn,
+                    sku_id=body.sku_id,
+                    forced_model=body.forced_model,
+                    enable_stockout_restore=body.enable_stockout_restore,
+                    enable_outlier_3sigma=body.enable_outlier_3sigma,
+                    pullforward_ratio=body.pullforward_ratio,
+                    ci_level=body.ci_level,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return fail(str(exc), 400)
+
+
 @router.get("/demand/consensus")
 def demand_consensus(
     version: str | None = Query(default=None),
@@ -1009,6 +1055,70 @@ def sop_materials_v3(
 ) -> dict[str, Any]:
     with db_session() as conn:
         return ok(sop.get_materials_v3(conn, version=version, factory=factory))
+
+
+class SafetyStockUpdateReq(BaseModel):
+    sku_id: str
+    warehouse_code: str
+    safety_stock_qty: float | None = None
+    target_days: float | None = None
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "库存计划员"
+
+
+class MaterialSafetyOverrideReq(BaseModel):
+    material_id: str
+    relax_safety_pct: float = 0.0
+    new_eta_date: str = ""
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "物控专员"
+
+
+@router.put("/sop/safety-stock")
+def sop_update_safety_stock(
+    body: SafetyStockUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                sop.update_warehouse_safety_stock(
+                    conn,
+                    sku_id=body.sku_id,
+                    warehouse_code=body.warehouse_code,
+                    safety_stock_qty=body.safety_stock_qty,
+                    target_days=body.target_days,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SAFETY_STOCK_UPDATE_ERROR", str(exc), 400)
+
+
+@router.post("/sop/materials/safety-override")
+def sop_override_material_safety(
+    body: MaterialSafetyOverrideReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                sop.override_material_safety_or_eta(
+                    conn,
+                    material_id=body.material_id,
+                    relax_safety_pct=body.relax_safety_pct,
+                    new_eta_date=body.new_eta_date,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("MATERIAL_OVERRIDE_ERROR", str(exc), 400)
 
 
 @router.post("/sop/alternates/{material_id}/toggle")

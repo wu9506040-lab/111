@@ -7,6 +7,7 @@ import {
 import { apiGet, apiPost, apiPut, exportDownloadUrl, fmtNum } from '../api/client';
 import { ChartTooltipCard, TooltipRow, fmtSignedQty, formatQtyAxis, niceAxisUpper } from '../components/ChartUtils';
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
+import { RichHoverCard } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { useAppContext } from '../store/AppContext';
 import { formatMonthAxis, formatWeekAxis, formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
@@ -96,6 +97,7 @@ interface ScopeData {
 interface Activity {
   event_id: string;
   event_type: string;
+  title?: string;
   sku_id: string;
   sku_name: string;
   start_week: string;
@@ -308,6 +310,34 @@ interface ChartPoint {
   band: [number, number] | null;
   eventDelta: number;
   activityCount: number;
+  activities: Activity[];
+}
+
+interface ForecastConfigData {
+  total_skus_modeled: number;
+  model_distribution: {
+    model_name: string;
+    sku_count: number;
+    share_pct: number;
+    avg_wape_pct: number;
+    description: string;
+    sample_skus: string[];
+  }[];
+  selection_method: string;
+  active_factors: string[];
+  preprocessing: {
+    stockout_restore: boolean;
+    outlier_3sigma: boolean;
+    pullforward_ratio: number;
+    ci_level: number;
+    forced_model: string;
+  };
+  available_models: { value: string; label: string }[];
+  cleaning_stats: {
+    stockout_restored_records: number;
+    duplicate_filtered_records: number;
+    outlier_smoothed_records: number;
+  };
 }
 
 type Metric = 'qty' | 'amount';
@@ -370,6 +400,14 @@ export default function DemandPage() {
   const [pipelineBusy, setPipelineBusy] = useState(false);
   const [eventsOpen, setEventsOpen] = useState(false);
   const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [fcConfigOpen, setFcConfigOpen] = useState(false);
+  const [fcConfig, setFcConfig] = useState<ForecastConfigData | null>(null);
+  const [fcForcedModel, setFcForcedModel] = useState('auto');
+  const [fcStockoutRestore, setFcStockoutRestore] = useState(true);
+  const [fcOutlier3Sigma, setFcOutlier3Sigma] = useState(true);
+  const [fcPullforwardPct, setFcPullforwardPct] = useState(15);
+  const [fcCiLevel, setFcCiLevel] = useState(90);
+  const [fcSaving, setFcSaving] = useState(false);
   const [eventRows, setEventRows] = useState<Activity[]>([]);
   const [eventLoading, setEventLoading] = useState(false);
   const [manualStamp, setManualStamp] = useState('');
@@ -432,8 +470,54 @@ export default function DemandPage() {
   }, [selectedSku, version, refreshTick]);
 
   useEffect(() => {
+    let alive = true;
+    const skuKey = skuOfNode(selectedNodeId);
+    apiGet<ForecastConfigData>('/demand/forecast-config', { factory, sku_id: skuKey })
+      .then((res) => {
+        if (!alive) return;
+        setFcConfig(res);
+        setFcForcedModel(res.preprocessing.forced_model || 'auto');
+        setFcStockoutRestore(Boolean(res.preprocessing.stockout_restore));
+        setFcOutlier3Sigma(Boolean(res.preprocessing.outlier_3sigma));
+        setFcPullforwardPct(Math.round((res.preprocessing.pullforward_ratio ?? 0.15) * 100));
+        setFcCiLevel(res.preprocessing.ci_level || 90);
+      })
+      .catch(() => { /* ignore */ });
+    return () => { alive = false; };
+  }, [factory, selectedNodeId, refreshTick]);
+
+  async function handleSaveForecastConfig() {
+    setFcSaving(true);
+    try {
+      const skuKey = skuOfNode(selectedNodeId);
+      const res = await apiPut<{ snapshot_id: string; config: ForecastConfigData }>('/demand/forecast-config', {
+        sku_id: skuKey,
+        forced_model: fcForcedModel,
+        enable_stockout_restore: fcStockoutRestore,
+        enable_outlier_3sigma: fcOutlier3Sigma,
+        pullforward_ratio: fcPullforwardPct / 100,
+        ci_level: fcCiLevel,
+        factory,
+        actor: currentUser?.display_name || '需求计划员',
+      });
+      setFcConfig(res.config);
+      refreshAll();
+      pushToast('ok', `预测模型与白盒配置已生效（模型：${fcForcedModel === 'auto' ? '多模型自动赛马' : fcForcedModel} · 置信度 ${fcCiLevel}%）`);
+    } catch (e: unknown) {
+      pushToast('err', `预测配置保存失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setFcSaving(false);
+    }
+  }
+
+  useEffect(() => {
     if (!overview || urlIntentHandled.current) return;
     const skuParam = searchParams.get('sku');
+    const wkParam = searchParams.get('week');
+    const openParam = searchParams.get('open');
+    if (wkParam) setSelectedWeek(wkParam.slice(0, 10));
+    if (openParam === 'ledger') setLedgerOpen(true);
+    if (openParam === 'config') setFcConfigOpen(true);
     if (skuParam) {
       setSelectedSku(skuParam);
       setTreeSearch(skuParam);
@@ -549,6 +633,7 @@ export default function DemandPage() {
         band: null,
         eventDelta: 0,
         activityCount: 0,
+        activities: [],
       });
     });
     weeksFc.forEach((ws) => {
@@ -558,7 +643,8 @@ export default function DemandPage() {
         ? activeBoard?.matrix.find((m) => m.week_start === ws)
         : undefined;
       const effCurrent = sbRow ? sbRow.consensus_qty : a.current;
-      const activityTotal = block ? block.activities.reduce((acc, x) => acc + (x.included ? x.delta_qty : 0), 0) : 0;
+      const incActs = block ? block.activities.filter((x) => x.included) : [];
+      const activityTotal = incActs.reduce((acc, x) => acc + x.delta_qty, 0);
       points.push({
         key: ws,
         label: formatWeekAxis(ws, anchorYear),
@@ -572,7 +658,8 @@ export default function DemandPage() {
           Number((a.p90 * nodeRatio * amountFactor).toFixed(1)),
         ],
         eventDelta: Number((activityTotal * nodeRatio * amountFactor).toFixed(1)),
-        activityCount: block ? block.activities.filter((x) => x.included).length : 0,
+        activityCount: incActs.length,
+        activities: block ? block.activities : [],
       });
     });
     // 在最后一周历史实绩点（W49 11/30）补写纯绘图衔接点，消除 W49 → W50 曲线断点（Tooltip 仍仅展示历史实绩）
@@ -599,6 +686,7 @@ export default function DemandPage() {
         band: history ? null : [Number(sum((p) => p.band?.[0] ?? 0).toFixed(1)), Number(sum((p) => p.band?.[1] ?? 0).toFixed(1))],
         eventDelta: sum((p) => p.eventDelta),
         activityCount: rows.reduce((acc, p) => acc + p.activityCount, 0),
+        activities: rows.flatMap((p) => p.activities || []),
       };
     });
     const lastHistMonth = [...monthly].reverse().find((p) => p.phase === 'history');
@@ -965,6 +1053,7 @@ export default function DemandPage() {
     if (!active || !payload?.length) return null;
     const pt = payload[0]?.payload;
     if (!pt) return null;
+    const weekActs = (pt.activities || []).slice(0, 4);
     const rows: TooltipRow[] = pt.phase === 'history'
       ? [
           { label: '实际销量', value: `${fmtNum(pt.actual, 0)} ${displayUnit}`, color: '#1e293b', bold: true },
@@ -973,15 +1062,23 @@ export default function DemandPage() {
       : [
           { label: '共识预测', value: `${fmtNum(pt.consensus, 0)} ${displayUnit}`, color: '#6d28d9', bold: true },
           { label: '系统统计基线', value: `${fmtNum(pt.baseline, 0)} ${displayUnit}`, color: '#2563eb' },
-          { label: 'P10–P90', value: pt.band ? `${fmtNum(pt.band[0], 0)} ~ ${fmtNum(pt.band[1], 0)}` : '—', color: '#818cf8' },
+          { label: `置信区间 (P${Math.round((100 - fcCiLevel) / 2)}–P${Math.round(100 - (100 - fcCiLevel) / 2)})`, value: pt.band ? `${fmtNum(pt.band[0], 0)} ~ ${fmtNum(pt.band[1], 0)}` : '—', color: '#818cf8' },
           { label: '已纳入活动净增量', value: fmtSignedQty(pt.eventDelta, displayUnit), color: '#d97706' },
+          ...weekActs.map((a) => {
+            const lbl = a.title || a.reason || a.event_type || '商业活动';
+            return {
+              label: `⚡ ${lbl.slice(0, 14)}${lbl.length > 14 ? '…' : ''}`,
+              value: `${a.delta_qty >= 0 ? '+' : ''}${fmtNum(a.delta_qty, 0)}箱 (${a.status})`,
+              color: a.included ? '#d97706' : '#94a3b8',
+            };
+          }),
         ];
     return (
       <ChartTooltipCard
         theme="light"
-        minWidth={232}
+        minWidth={286}
         title={formatWeekTooltipTitle(pt.key, pt.phase, anchorWeek, granularity, '未来共识')}
-        badge={pt.activityCount > 0 ? `${pt.activityCount} 个活动` : undefined}
+        badge={pt.activityCount > 0 ? `${pt.activityCount} 个活动 · 点击看拆解` : undefined}
         badgeTone={pt.activityCount > 0 ? 'risk' : 'forecast'}
         rows={rows}
       />
@@ -1052,10 +1149,70 @@ export default function DemandPage() {
           <strong>{selectedNode?.label || '集团大盘'}</strong>
           <small>{selectedNode?.demand_class || 'ABC-XYZ 全量'} · {scopeSkuCount} 个 SKU</small>
         </div>
-        <div className="v3-scope-item"><span>未来 {futureN} 周预测总额</span><strong>{fmtNum(total8, metric === 'amount' ? 1 : 0)} {metric === 'amount' ? '万元' : '箱'}</strong></div>
-        <div className="v3-scope-item"><span>近 4 周 WAPE</span><strong>{scopeWape}%</strong></div>
-        <div className="v3-scope-item"><span>预测偏差 Bias</span><strong className={summary.bias_4w > 2 ? 'is-warn' : summary.bias_4w < -2 ? 'is-risk' : 'is-ok'}>{summary.bias_4w > 0 ? '+' : ''}{summary.bias_4w}% · {summary.bias_state}</strong></div>
-        <div className="v3-scope-item"><span>人工干预增值 FVA</span><strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong></div>
+        <RichHoverCard
+          as="div"
+          className="v3-scope-item"
+          content={{
+            title: `未来 ${futureN} 周共识预测总额`,
+            badge: effectiveVersion || 'v1.7',
+            formula: '共识预测 = 基础自然需求 + 季节增量 + 已采纳商业活动 − 促后透支回落',
+            rows: [
+              { label: '统计基线覆盖模型', value: fcConfig ? fcConfig.model_distribution.slice(0, 3).map((m) => `${m.model_name}(${m.sku_count})`).join(' / ') : '多模型自动赛马', tone: 'brand' },
+              { label: '历史清洗处理', value: fcConfig ? `断货还原 ${fcConfig.cleaning_stats.stockout_restored_records} 条 · 3σ过滤 ${fcConfig.cleaning_stats.outlier_smoothed_records} 条` : '已开启缺货还原与异常过滤' },
+            ],
+            footer: '点击下方「模型与算法配置 ⚙」可人工切换模型或调整清洗开关',
+          }}
+        >
+          <span>未来 {futureN} 周预测总额</span><strong>{fmtNum(total8, metric === 'amount' ? 1 : 0)} {metric === 'amount' ? '万元' : '箱'}</strong>
+        </RichHoverCard>
+        <RichHoverCard
+          as="div"
+          className="v3-scope-item"
+          content={{
+            title: '近 4 周滚动回测误差 (WAPE)',
+            badge: `准确度 ${fmtNum(Math.max(0, 100 - scopeWape), 1)}%`,
+            badgeTone: scopeWape <= 8 ? 'ok' : 'warn',
+            formula: 'WAPE = ∑|实际销量 − 预测销量| ÷ ∑实际销量 × 100%',
+            rows: [
+              { label: '当前范围 WAPE', value: `${scopeWape}%`, tone: scopeWape <= 8 ? 'ok' : 'warn' },
+              { label: '模型择优口径', value: '严格按时间截断留出回测，未到期未来周不计入' },
+            ],
+          }}
+        >
+          <span>近 4 周 WAPE</span><strong>{scopeWape}%</strong>
+        </RichHoverCard>
+        <RichHoverCard
+          as="div"
+          className="v3-scope-item"
+          content={{
+            title: '预测偏差 (Bias) 诊断',
+            badge: summary.bias_state,
+            badgeTone: Math.abs(summary.bias_4w) <= 2 ? 'ok' : 'warn',
+            formula: 'Bias = ∑(预测销量 − 实际销量) ÷ ∑实际销量 × 100%',
+            bullets: [
+              '正值（> +2%）说明长期高估，容易导致产多积压与临期风险；',
+              '负值（< -2%）说明长期低估，容易导致旺季断货欠单；',
+              '±2% 以内为健康无偏状态。',
+            ],
+          }}
+        >
+          <span>预测偏差 Bias</span><strong className={summary.bias_4w > 2 ? 'is-warn' : summary.bias_4w < -2 ? 'is-risk' : 'is-ok'}>{summary.bias_4w > 0 ? '+' : ''}{summary.bias_4w}% · {summary.bias_state}</strong>
+        </RichHoverCard>
+        <RichHoverCard
+          as="div"
+          className="v3-scope-item"
+          content={{
+            title: '人工干预增值 (FVA)',
+            badge: summary.fva != null && summary.fva >= 0 ? '正增益' : '待核验',
+            badgeTone: summary.fva != null && summary.fva >= 0 ? 'ok' : 'neutral',
+            formula: 'FVA = 纯算法基线 WAPE − 人工协同调整后 WAPE（正值代表人工调得更准）',
+            bullets: [
+              '用于量化销售/计划团队人工干预是否真正提升了预测准度，避免“越调越偏”。',
+            ],
+          }}
+        >
+          <span>人工干预增值 FVA</span><strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong>
+        </RichHoverCard>
         <button type="button" className="v3-scope-item is-action" onClick={() => void openEvents()}>
           <span>待确认商业活动</span><strong>{scopePending} 条 <i>→</i></strong>
         </button>
@@ -1093,8 +1250,99 @@ export default function DemandPage() {
               <h3 className="card-title">{rollingWindow} 周滚动需求预测曲线</h3>
               <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 缺货还原 · 基线 · 共识 · P10–P90 · 商业活动 · 单位：{displayUnit}</p>
             </div>
-            <button className="btn btn-sm btn-soft" onClick={() => setLedgerOpen(true)}>为什么是这个数</button>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${fcConfigOpen ? 'btn-primary' : 'btn-soft'}`}
+                data-open-forecast-config="1"
+                onClick={() => setFcConfigOpen((v) => !v)}
+              >
+                {fcConfigOpen ? '收起模型与配置 ▴' : '模型与算法配置 ⚙'}
+              </button>
+              <button className="btn btn-sm btn-soft" data-open-demand-ledger="1" onClick={() => setLedgerOpen(true)}>
+                为什么是这个数
+              </button>
+            </div>
           </div>
+          {fcConfigOpen && fcConfig && (
+            <div className="v3-fc-config-panel" data-forecast-config-panel="1">
+              <div className="v3-fc-model-strip">
+                <span className="v3-fc-label">当前真实优选模型构成（共 {fcConfig.total_skus_modeled} 款商品独立回测择优）：</span>
+                <div className="v3-fc-model-chips">
+                  {fcConfig.model_distribution.map((m) => (
+                    <RichHoverCard
+                      key={m.model_name}
+                      as="span"
+                      content={{
+                        title: `${m.model_name}（覆盖 ${m.sku_count} 款 · ${m.share_pct}%）`,
+                        badge: `均误差 WAPE ${m.avg_wape_pct}%`,
+                        badgeTone: 'ok',
+                        subtitle: m.description,
+                        bullets: [`代表商品：${m.sample_skus.join('、')}`],
+                      }}
+                    >
+                      <span className="v3-fc-model-chip tnum">
+                        <strong>{m.model_name}</strong> {m.sku_count}款 ({m.share_pct}%) · WAPE {m.avg_wape_pct}%
+                      </span>
+                    </RichHoverCard>
+                  ))}
+                </div>
+              </div>
+              <div className="v3-fc-meta-line">
+                <span>生效外部因子：<strong>{fcConfig.active_factors.join(' · ')}</strong></span>
+                <span>历史预处理：缺货还原 <strong>{fcConfig.cleaning_stats.stockout_restored_records}</strong> 条 · 3σ平滑 <strong>{fcConfig.cleaning_stats.outlier_smoothed_records}</strong> 条 · 去重 <strong>{fcConfig.cleaning_stats.duplicate_filtered_records}</strong> 条</span>
+              </div>
+              <div className="v3-fc-controls">
+                <label className="v3-fc-ctrl">
+                  <span>预测模型策略</span>
+                  <select className="v3-select" data-fc-model-select="1" value={fcForcedModel} onChange={(e) => setFcForcedModel(e.target.value)}>
+                    {fcConfig.available_models.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="v3-fc-ctrl is-check">
+                  <input type="checkbox" checked={fcStockoutRestore} onChange={(e) => setFcStockoutRestore(e.target.checked)} />
+                  <span>开启缺货销量还原</span>
+                </label>
+                <label className="v3-fc-ctrl is-check">
+                  <input type="checkbox" checked={fcOutlier3Sigma} onChange={(e) => setFcOutlier3Sigma(e.target.checked)} />
+                  <span>3σ 异常尖峰过滤</span>
+                </label>
+                <label className="v3-fc-ctrl">
+                  <span>促后透支回落</span>
+                  <input
+                    type="number"
+                    className="text-input tnum"
+                    style={{ width: 62 }}
+                    min={0}
+                    max={45}
+                    step={5}
+                    value={fcPullforwardPct}
+                    onChange={(e) => setFcPullforwardPct(Math.max(0, Math.min(45, Number(e.target.value) || 0)))}
+                  />
+                  <em>%</em>
+                </label>
+                <label className="v3-fc-ctrl">
+                  <span>备货置信带</span>
+                  <select className="v3-select" value={fcCiLevel} onChange={(e) => setFcCiLevel(Number(e.target.value))}>
+                    <option value={80}>80% (P10–P90 紧凑)</option>
+                    <option value={90}>90% (P05–P95 标准)</option>
+                    <option value={95}>95% (P02–P98 稳健)</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={fcSaving}
+                  data-fc-config-save="1"
+                  onClick={() => void handleSaveForecastConfig()}
+                >
+                  {fcSaving ? '重算中…' : '保存预测配置并重算'}
+                </button>
+              </div>
+            </div>
+          )}
           <div className="v3-legend">
             <span><i className="is-sales" />实际销量</span>
             <span><i className="is-restored" />缺货还原需求</span>
@@ -1139,9 +1387,21 @@ export default function DemandPage() {
                     const cx = Number(props.cx || 0);
                     const cy = Number(props.cy || 0);
                     if (!point || point.activityCount <= 0) return <g />;
+                    const firstTitle = (point.activities?.[0]?.title || `${point.activityCount}个活动`).slice(0, 8);
                     return (
-                      <g className="v3-activity-dot" onClick={() => setSelectedWeek(point.key)}>
+                      <g
+                        className="v3-activity-dot"
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          setSelectedWeek(point.key);
+                          setLedgerOpen(true);
+                        }}
+                      >
                         <circle cx={cx} cy={cy} r={6} fill="#f59e0b" stroke="#fff" strokeWidth={2} />
+                        <rect x={cx - 34} y={cy - 26} width={68} height={16} rx={4} fill="#fffbeb" stroke="#fcd34d" strokeWidth={1} />
+                        <text x={cx} y={cy - 15} textAnchor="middle" fill="#b45309" fontSize={9.5} fontWeight={700}>
+                          {firstTitle}
+                        </text>
                       </g>
                     );
                   }}

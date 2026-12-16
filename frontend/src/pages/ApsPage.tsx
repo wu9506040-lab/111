@@ -26,6 +26,7 @@ import {
   type UndoStackItem,
 } from '../components/ApsInterventionModals';
 import { LockIcon } from '../components/Icons';
+import { RichHoverCard, type RichHoverContent } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { useAppContext } from '../store/AppContext';
 import { downloadCsv } from '../utils/csv';
@@ -1803,57 +1804,112 @@ export default function ApsPage() {
             const tone = getJobTone(job, freezeDays, simChangedIds.has(job.mo_id));
             const isSel = selectedMoId === job.mo_id;
             const tlStatus = job.check_status || (tone === 'late' || tone === 'shortage' ? 'red' : 'green');
+            const jobHover: RichHoverContent = {
+              title: `${job.mo_id} · ${job.sku_name}`,
+              badge: frozen ? '冻结锁定' : tone === 'late' ? '交期风险' : tone === 'shortage' ? '缺料拦截' : '正常排产',
+              badgeTone: frozen ? 'neutral' : tone === 'late' || tone === 'shortage' ? 'risk' : 'ok',
+              subtitle: `${job.sku_id} · ${job.line_name}（工位 ${job.station_slot ?? 1} · 流水重叠 ${Math.round((job.overlap_ratio ?? 0.35) * 100)}%）`,
+              rows: [
+                {
+                  label: '排程起止时刻',
+                  value: `${job.start_date?.slice(5) || '—'} ${job.clock_start || '08:00'} → ${job.end_date?.slice(5) || '—'} ${job.clock_end || '—'}`,
+                  tone: 'brand',
+                },
+                {
+                  label: '生产数量与工时',
+                  value: `${fmtNum(job.plan_qty, 0)} 箱 · 净加工 ${fmtNum(job.plan_hours, 1)}h${(job.setup_hours ?? 0) > 0 ? ` + 换线/CIP ${fmtNum(job.setup_hours ?? 0, 2)}h` : ''}`,
+                },
+                {
+                  label: '承诺交期 / 齐套',
+                  value: `${job.due_date || '—'} · ${job.kitting_status}`,
+                  tone: job.on_time && job.kitting_status === '齐套' ? 'ok' : 'risk',
+                },
+                ...(job.prev_mo_id || job.next_mo_id
+                  ? [
+                      {
+                        label: '同线前后接续',
+                        value: `${job.prev_mo_id ? `接 ${job.prev_mo_id}(${job.prev_sku_name?.slice(0, 6) || ''})` : '本线首单'} → 本单${job.next_mo_id ? ` → ${job.next_mo_id}` : ''}`,
+                      },
+                    ]
+                  : []),
+                ...(job.continuation_from_prev_day
+                  ? [{ label: '跨日连续生产', value: '与前日同 SKU 续产（免重洗 0h）', tone: 'ok' as const }]
+                  : []),
+                ...((job.ss_borrow_qty ?? 0) > 0
+                  ? [{ label: '安全库存借用', value: `已借 ${fmtNum(job.ss_borrow_qty ?? 0, 0)} 箱（${job.ss_replenish_date} 淡日回补）`, tone: 'warn' as const }]
+                  : []),
+                ...(job.overproduction_expiry_risk
+                  ? [{ label: '防超产临期预警', value: `预计售罄 ${job.sellout_days_est} 天，建议拆小批防滞销`, tone: 'warn' as const }]
+                  : []),
+              ],
+              bullets: [
+                ...(job.root_cause_detail ? [`异常归因：${job.root_cause_detail}`] : []),
+                ...(job.manual_override_note ? [`人工经验备注：${job.manual_override_note}`] : []),
+              ],
+              footer: frozen ? `前 ${freezeDays} 天硬冻结区保护 · 点击查看工单白盒详情` : '支持直接拖拽改日/换线 · 点击打开详情与分批/重叠微调',
+            };
             return (
-              <div
+              <RichHoverCard
                 key={blk.key}
-                role="button"
-                tabIndex={0}
-                draggable={!frozen}
-                data-mo-id={job.mo_id}
-                data-sku-id={job.sku_id}
-                data-line-code={job.line_code}
-                data-frozen={frozen ? '1' : '0'}
-                className={`v3-gantt-job is-${tone} ${isSel ? 'is-selected' : ''} ${highlightMoId === job.mo_id ? 'v3-deep-highlight' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
-                style={{
-                  left: `${blk.leftPct}%`,
-                  width: `${blk.widthPct}%`,
-                  top: `${topPx}px`,
-                  height: `${LANE_ITEM_H}px`,
-                }}
-                onDragStart={(e) => {
-                  if (frozen) {
-                    e.preventDefault();
-                    pushToast('warn', `🔒 ${job.mo_id} 位于前 ${freezeDays} 天冻结区，禁止拖拽`);
-                    return;
-                  }
-                  e.dataTransfer.setData('text/plain', job.mo_id);
-                  e.dataTransfer.effectAllowed = 'move';
-                  draggingMoRef.current = job.mo_id;
-                  setDraggingMoId(job.mo_id);
-                }}
-                onDragEnd={() => {
-                  draggingMoRef.current = null;
-                  setDraggingMoId(null);
-                  setDragHoverKey(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    handleSelectJob(job);
-                  }
-                }}
-                title={`${job.mo_id} · ${job.sku_id} ${job.sku_name} · ${fmtNum(job.plan_qty, 0)}箱 · 工时 ${fmtNum(job.plan_hours, 1)}h · 交期 ${job.due_date}${frozen ? ' · 冻结区锁定' : ' · 可直接拖拽换日/换线'}`}
-                onClick={() => handleSelectJob(job)}
+                content={jobHover}
+                width={350}
+                as="div"
+                className="v3-gantt-job-wrap"
               >
-                <i className={`v3-tl-dot is-${tlStatus}`} aria-label={`状态灯:${tlStatus}`} />
-                {tone === 'locked' && <LockIcon size={10} />}
-                {tone === 'sim' && <span className="v3-sim-badge">沙箱</span>}
-                {(job.station_slot ?? 1) >= 2 && <span className="v3-v5-tag is-slot">工位{job.station_slot}</span>}
-                {(job.ss_borrow_qty ?? 0) > 0 && <span className="v3-v5-tag is-ss" title={`借安全库存 ${job.ss_borrow_qty}箱 · ${job.ss_replenish_date}回补`}>借库</span>}
-                {(job.partial_deliver_qty ?? 0) > 0 && <span className="v3-v5-tag is-bo">分批</span>}
-                {job.replenish_warning && <span className="v3-repl-badge">待补采</span>}
-                <span className="v3-job-txt">{job.sku_id} {job.sku_name}</span>
-              </div>
+                <div
+                  role="button"
+                  tabIndex={0}
+                  draggable={!frozen}
+                  data-mo-id={job.mo_id}
+                  data-sku-id={job.sku_id}
+                  data-line-code={job.line_code}
+                  data-frozen={frozen ? '1' : '0'}
+                  className={`v3-gantt-job is-${tone} ${isSel ? 'is-selected' : ''} ${highlightMoId === job.mo_id ? 'v3-deep-highlight' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
+                  style={{
+                    left: `${blk.leftPct}%`,
+                    width: `${blk.widthPct}%`,
+                    top: `${topPx}px`,
+                    height: `${LANE_ITEM_H}px`,
+                  }}
+                  onDragStart={(e) => {
+                    if (frozen) {
+                      e.preventDefault();
+                      pushToast('warn', `🔒 ${job.mo_id} 位于前 ${freezeDays} 天冻结区，禁止拖拽`);
+                      return;
+                    }
+                    e.dataTransfer.setData('text/plain', job.mo_id);
+                    e.dataTransfer.effectAllowed = 'move';
+                    draggingMoRef.current = job.mo_id;
+                    setDraggingMoId(job.mo_id);
+                  }}
+                  onDragEnd={() => {
+                    draggingMoRef.current = null;
+                    setDraggingMoId(null);
+                    setDragHoverKey(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleSelectJob(job);
+                    }
+                  }}
+                  title={`${job.mo_id} · ${job.sku_id} ${job.sku_name} · ${fmtNum(job.plan_qty, 0)}箱 · 工时 ${fmtNum(job.plan_hours, 1)}h · 交期 ${job.due_date}${frozen ? ' · 冻结区锁定' : ' · 可直接拖拽换日/换线'}`}
+                  onClick={() => handleSelectJob(job)}
+                >
+                  <i className={`v3-tl-dot is-${tlStatus}`} aria-label={`状态灯:${tlStatus}`} />
+                  {tone === 'locked' && <LockIcon size={10} />}
+                  {tone === 'sim' && <span className="v3-sim-badge">沙箱</span>}
+                  {(job.station_slot ?? 1) >= 2 && <span className="v3-v5-tag is-slot">工位{job.station_slot}</span>}
+                  {(job.ss_borrow_qty ?? 0) > 0 && <span className="v3-v5-tag is-ss">借库</span>}
+                  {(job.partial_deliver_qty ?? 0) > 0 && <span className="v3-v5-tag is-bo">分批</span>}
+                  {job.overproduction_expiry_risk && <span className="v3-v5-tag is-ss">防超产</span>}
+                  {job.replenish_warning && <span className="v3-repl-badge">待补采</span>}
+                  <span className="v3-job-txt">
+                    {job.sku_id} {job.sku_name}
+                    {job.clock_start ? ` (${fmtNum(job.plan_hours, 1)}h)` : ''}
+                  </span>
+                </div>
+              </RichHoverCard>
             );
           }
           return null;
@@ -2190,17 +2246,70 @@ export default function ApsPage() {
                           load_pct: 0,
                           is_overloaded: false,
                         };
+                        const slicePalette = ['#2563eb', '#0d9488', '#7c3aed', '#0284c7', '#059669'];
+                        const cellSlices = cell.slices ?? [];
+                        const dayHover: RichHoverContent = {
+                          title: `${line.line_name} · ${dl.date}（D${idx + 1}）`,
+                          badge: cell.is_overloaded
+                            ? `超载 ${cell.load_pct}%`
+                            : cell.is_off
+                              ? cell.shift_mode === 'shutdown'
+                                ? '已停线'
+                                : '默认轮休'
+                              : `负荷 ${cell.load_pct}%`,
+                          badgeTone: cell.is_overloaded ? 'risk' : cell.is_off ? 'neutral' : cell.load_pct >= 85 ? 'warn' : 'ok',
+                          subtitle: cell.is_off
+                            ? '当日未排班（点击此格可单日开班/加班或调整单线连轴周期）'
+                            : `正班 ${cell.base_hours}h + 加班 ${cell.overtime_hours}h${cell.downtime_hours > 0 ? ` − 停机 ${cell.downtime_hours}h` : ''} = 上限 ${cell.cap_hours}h`,
+                          timelineHeader:
+                            cellSlices.length > 0
+                              ? `当日小时级排布明细（已排 ${cell.used_hours}h / 上限 ${cell.cap_hours}h · ${cell.sku_count} 个 SKU 共 ${fmtNum(cell.used_qty, 0)} 箱）`
+                              : undefined,
+                          timelineTotalHours: Math.max(cell.cap_hours || 8, cell.used_hours || 8),
+                          timelineSegments: cellSlices.map((sl, si) => ({
+                            label:
+                              sl.kind === 'run'
+                                ? `${sl.sku_id} ${sl.sku_name}${sl.station_slot >= 2 ? ` [工位${sl.station_slot}]` : ''}`
+                                : `${sl.sku_name}${sl.setup_type ? ` (${sl.setup_type})` : ''}`,
+                            startClock: sl.start_clock,
+                            endClock: sl.end_clock,
+                            hours: sl.hours,
+                            qty: sl.qty,
+                            color:
+                              sl.kind === 'downtime'
+                                ? '#ef4444'
+                                : sl.kind === 'cip'
+                                  ? '#f59e0b'
+                                  : sl.kind === 'setup'
+                                    ? '#94a3b8'
+                                    : slicePalette[si % slicePalette.length],
+                          })),
+                          rows:
+                            cellSlices.length === 0
+                              ? [
+                                  { label: '当日可用产能上限', value: `${cell.cap_hours} h` },
+                                  { label: '已排占用工时', value: `${cell.used_hours} h（空闲可承接插单/回补）`, tone: 'ok' },
+                                ]
+                              : [
+                                  {
+                                    label: '剩余可用工时',
+                                    value: `${fmtNum(Math.max(0, cell.cap_hours - cell.used_hours), 1)} h`,
+                                    tone: cell.is_overloaded ? 'risk' : 'ok',
+                                  },
+                                ],
+                          footer: '点击此格可调节当日班次（单班/双班/三班/加班/停线）或单线人休机不停',
+                        };
                         return (
-                          <button
-                            key={dl.date}
-                            type="button"
-                            data-day-cell={`${line.line_code}-${dl.date}`}
-                            className={`v3-gantt-daily-cell tnum ${cell.is_overloaded ? 'is-overloaded' : ''} ${cell.is_off ? 'is-off' : ''} ${cell.is_custom ? 'is-custom' : ''}`}
-                            title={`${line.line_name} ${dl.date}（D${idx + 1}）· 已用 ${cell.used_hours}h / 上限 ${cell.cap_hours}h（${cell.sku_count} 个 SKU 合计 ${fmtNum(cell.used_qty, 0)} 箱）· 点击调节班次/加班/停线`}
-                            onClick={() => setShiftModalTarget({ lineCode: line.line_code, lineName: line.line_name, cell })}
-                          >
-                            {shiftShortLabel(cell)}
-                          </button>
+                          <RichHoverCard key={dl.date} content={dayHover} width={370} as="div" className="v3-daily-cell-wrap">
+                            <button
+                              type="button"
+                              data-day-cell={`${line.line_code}-${dl.date}`}
+                              className={`v3-gantt-daily-cell tnum ${cell.is_overloaded ? 'is-overloaded' : ''} ${cell.is_off ? 'is-off' : ''} ${cell.is_custom ? 'is-custom' : ''}`}
+                              onClick={() => setShiftModalTarget({ lineCode: line.line_code, lineName: line.line_name, cell })}
+                            >
+                              {shiftShortLabel(cell)}
+                            </button>
+                          </RichHoverCard>
                         );
                       })}
                     </div>
@@ -2251,6 +2360,20 @@ export default function ApsPage() {
                           </div>
                           <div className="v3-gantt-track-col">
                             {renderTrackBlocks(skuLayout.blocks, line.line_code, skuLayout.trackHeight)}
+                            {skuJobs.length > 0 && (
+                              <div className="v3-sku-continuity-bar" data-sku-continuity="1">
+                                {skuJobs.slice(0, 3).map((sj) => (
+                                  <span key={`cont-${sj.mo_id}`} className="v3-cont-chip tnum">
+                                    <strong>{sj.mo_id}</strong> {sj.start_date?.slice(5)} {sj.clock_start || '08:00'}→{sj.clock_end || '—'} ({fmtNum(sj.plan_hours, 1)}h)
+                                    {(sj.station_slot ?? 1) >= 2
+                                      ? ` · ∥ 工位${sj.station_slot}并排`
+                                      : sj.prev_mo_id
+                                        ? ` · ↳ 接 ${sj.prev_mo_id}${sj.setup_hours && sj.setup_hours > 0 ? ` (+${fmtNum(sj.setup_hours, 1)}h清洗)` : ' (无缝接续)'}`
+                                        : ' · 本线首单'}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                             {skuJobs[0]?.stage_segments && skuJobs[0].stage_segments.length > 0 && (
                               <div className="v3-stage-overlap-strip" data-stage-segments="1" title="前道加工 → 冷却/质检静置 → 灌装/包装 多工序流水重叠进度（点击工单可人工微调重叠比例）">
                                 <span className="v3-stage-label">多工序重叠 {Math.round((skuJobs[0].overlap_ratio ?? 0.35) * 100)}%</span>

@@ -1397,3 +1397,164 @@ def test_v5_human_in_loop_continuous_line_parallel_sku_ss_borrow_and_partial_del
 
 
 
+
+def test_v51_whitebox_hover_pab_config_and_ai_precision(isolated_app) -> None:
+    """V5.1 举一反千全链路验证：
+    1) APS 24h 日切片 slices[]、工单 clock_start/end 与前序/后序衔接字段；
+    2) 销售预测白盒模型配置 GET/PUT /api/v1/demand/forecast-config + 实算 model_distribution；
+    3) 库存健康真实 8 周 PAB 滚算（无假 98% 平线）、分仓 top_skus/free_cases、3 套推荐方案、
+       PUT /api/v1/sop/safety-stock 持久化、POST /api/v1/sop/materials/safety-override 持久化；
+    4) AI 系统性防答非所问回归：
+       - 集团大盘 27w01 预测依据与模型 -> forecast_explain 卡 + 真实优选算法 + 0 术语空洞；
+       - sku-1001 库存多少/订单量多少/有缺口吗 -> sku_360 专属卡（严禁劫持为 64,980 箱全局临期卡！）+ 完整答全 3 问；
+       - 全网临期库存 -> 表格严禁出现「0 箱」或「剩 - 天」；
+       - 过敏原 CIP 与前 3 天冻结区规定 -> policy_knowledge 卡（严禁被“清洗”误导到红灯工单）；
+       - 华北天津分仓库容 91.9% -> 展示仓库饱和度明细表。
+    """
+    client, _ = isolated_app
+    hdr = _admin_headers(client)
+
+    # ---------- 1. APS 24h 时间切片与工单前后衔接 ----------
+    aps_d = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    items = aps_d["active_plan"]["items"]
+    scheduled_items = [it for it in items if it["status"] == "已排产"]
+    assert len(scheduled_items) >= 5
+    assert all(it.get("clock_start") and it.get("clock_end") for it in scheduled_items), "每个已排产工单必须具备起止钟点"
+    any_linked = any(it.get("prev_mo_id") or it.get("next_mo_id") for it in scheduled_items)
+    assert any_linked, "同线多单必须生成前后衔接指针"
+
+    cal = aps_d["daily_calendar_matrix"]
+    any_slices = False
+    for line_code, cells in cal.items():
+        for cell in cells:
+            if cell.get("used_hours", 0) > 0:
+                slices = cell.get("slices") or []
+                assert len(slices) >= 1, f"{line_code} {cell['date']} 有负荷时必须返回 24h 时间切片 slices[]"
+                assert slices[0].get("start_clock") and slices[0].get("end_clock")
+                any_slices = True
+    assert any_slices
+
+    # ---------- 2. 销售预测白盒模型配置 GET / PUT ----------
+    r_fc0 = client.get("/api/v1/demand/forecast-config", headers=hdr)
+    assert r_fc0.status_code == 200, r_fc0.text
+    fc0 = r_fc0.json()["data"]
+    assert fc0["total_skus_modeled"] >= 10
+    assert len(fc0["model_distribution"]) >= 2
+    assert len(fc0["available_models"]) >= 5
+
+    r_fc1 = client.put(
+        "/api/v1/demand/forecast-config",
+        json={
+            "forced_model": "Prophet",
+            "enable_stockout_restore": True,
+            "enable_outlier_3sigma": False,
+            "pullforward_ratio": 0.2,
+            "ci_level": 80,
+            "reason": "单测人工调整模型与置信带",
+        },
+        headers=hdr,
+    )
+    assert r_fc1.status_code == 200, r_fc1.text
+    fc1 = r_fc1.json()["data"]
+    assert fc1["config"]["preprocessing"]["forced_model"] == "Prophet"
+    assert fc1["config"]["preprocessing"]["outlier_3sigma"] is False
+    assert fc1["config"]["preprocessing"]["ci_level"] == 80
+    # 恢复默认 auto
+    client.put(
+        "/api/v1/demand/forecast-config",
+        json={"forced_model": "auto", "enable_stockout_restore": True, "enable_outlier_3sigma": True, "pullforward_ratio": 0.15, "ci_level": 90},
+        headers=hdr,
+    )
+
+    # ---------- 3. 库存健康真实 8 周 PAB、top_skus、安全库存人工修改、物料放宽安全垫 ----------
+    h0 = client.get("/api/v1/sop/health", headers=hdr).json()["data"]
+    assert all("free_cases" in w and "top_skus" in w for w in h0["warehouses"])
+    shortage_alert = next(a for a in h0["alerts"] if a["severity"] == "shortage")
+    proj = shortage_alert["projection_8w"]
+    assert len(proj) == 8
+    assert proj[-1]["no_action"] < proj[0]["no_action"], "不干预走势应沿周预测真实消耗下降，严禁 98% 假平线"
+    assert "beg_no" in proj[0] and "demand" in proj[0] and "inflow_no" in proj[0]
+    assert len(shortage_alert.get("recommended_options") or []) == 3
+
+    target_wl = shortage_alert["warehouse_levels"][0]
+    new_ss = round(float(target_wl["safety_stock"]) + 150.0, 0)
+    r_ss = client.put(
+        "/api/v1/sop/safety-stock",
+        json={"sku_id": shortage_alert["sku_id"], "warehouse_code": target_wl["warehouse_code"], "safety_stock_qty": new_ss},
+        headers=hdr,
+    )
+    assert r_ss.status_code == 200, r_ss.text
+    assert r_ss.json()["data"]["new_safety_stock"] == new_ss
+
+    mat0 = client.get("/api/v1/sop/materials-v3", headers=hdr).json()["data"]
+    risk_mat = next((m for m in mat0["materials"] if m["status"] in ("缺料", "低于安全库存")), mat0["materials"][0])
+    r_mo = client.post(
+        "/api/v1/sop/materials/safety-override",
+        json={"material_id": risk_mat["material_id"], "relax_safety_pct": 30, "reason": "单测放宽安全垫"},
+        headers=hdr,
+    )
+    assert r_mo.status_code == 200, r_mo.text
+    assert r_mo.json()["data"]["new_safety_stock"] <= float(risk_mat["safety_stock"])
+
+    # ---------- 4. AI 系统性防答非所问与字段真值校验 ----------
+    # 4a. 集团大盘 27w01 预测依据和模型
+    r_27w = client.post(
+        "/api/v1/agent/chat",
+        json={"question": "集团大盘预测27w01的依据是什么，采用的是什么模型，怎么算出来的", "context": {"factory": "all"}},
+        headers=hdr,
+    )
+    assert r_27w.status_code == 200, r_27w.text
+    d_27w = r_27w.json()["data"]
+    assert d_27w["structured_card"]["template"] == "forecast_explain"
+    assert "中  字段" not in d_27w["answer"] and "GR_t" not in d_27w["answer"] and "/demand" not in d_27w["answer"]
+    assert any(m in d_27w["answer"] for m in ("LightGBM", "Prophet", "Holt-Winters", "SARIMA", "Croston"))
+
+    # 4b. SKU-1001 单独问库存+订单量+缺口（严禁弹 64,980 全局临期卡，必须答全三问）
+    r_s1 = client.post(
+        "/api/v1/agent/chat",
+        json={"question": "sku-1001的库存有多少，订单量是多少，有缺口吗", "context": {"factory": "all"}},
+        headers=hdr,
+    )
+    assert r_s1.status_code == 200, r_s1.text
+    d_s1 = r_s1.json()["data"]
+    assert d_s1["structured_card"]["template"] == "sku_360", f"单品提问严禁劫持为 {d_s1['structured_card']['template']}"
+    assert "SKU-1001" in d_s1["structured_card"]["headline"]
+    assert "64,980" not in d_s1["structured_card"]["headline"]
+    assert "箱" in d_s1["answer"] and ("订单" in d_s1["answer"] or "实单" in d_s1["answer"])
+
+    # 4c. 临期批次表严禁出现 0 箱 或 剩 - 天
+    r_exp = client.post(
+        "/api/v1/agent/chat",
+        json={"question": "全网库存有多少箱？当前临期批次明细是什么？", "context": {"factory": "all"}},
+        headers=hdr,
+    )
+    assert r_exp.status_code == 200, r_exp.text
+    d_exp = r_exp.json()["data"]
+    assert d_exp["structured_card"]["template"] == "inventory_expiry"
+    tbl = d_exp["structured_card"].get("table")
+    assert tbl and len(tbl["rows"]) >= 1
+    for row in tbl["rows"]:
+        assert row[3] != "0 箱", f"临期批次数量字段错配导致 0 箱: {row}"
+        assert row[4] != "剩 - 天", f"临期剩余天数字段错配导致 剩 - 天: {row}"
+
+    # 4d. CIP 清洗与冻结区规定 -> policy_knowledge（严禁被“清洗”误导到红灯工单）
+    r_pol = client.post(
+        "/api/v1/agent/chat",
+        json={"question": "过敏原换线清洗（CIP）和前 3 天冻结区规定是什么？", "context": {"factory": "all"}},
+        headers=hdr,
+    )
+    assert r_pol.status_code == 200, r_pol.text
+    d_pol = r_pol.json()["data"]
+    assert d_pol["structured_card"]["template"] == "policy_knowledge"
+    assert "冻结" in d_pol["answer"] and "CIP" in d_pol["answer"]
+
+    # 4e. 华北天津分仓库容 91.9% -> 仓库饱和度明细表
+    r_wh = client.post(
+        "/api/v1/agent/chat",
+        json={"question": "华北天津分仓库容飙到 91.9%，为什么这么满？怎么降库？", "context": {"factory": "all"}},
+        headers=hdr,
+    )
+    assert r_wh.status_code == 200, r_wh.text
+    d_wh = r_wh.json()["data"]
+    assert d_wh["structured_card"]["template"] == "inventory_expiry"
+    assert "库容" in (d_wh["structured_card"].get("table") or {}).get("title", "")

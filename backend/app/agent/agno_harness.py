@@ -27,6 +27,9 @@ AGNO_INSTRUCTIONS: list[str] = [
     "【纯中文业务表达，严禁泄露技术黑话】你面向食品厂厂长、计划员与排程员。回复必须 100% 使用自然中文业务语言，严禁出现任何函数名、表名、英文字段名（如 get_cockpit_summary、query_aps_schedule、finished_goods_inventory、backtest_accuracy_pct、wape_4w_pct、unseen、numeric_grounding），成品数量单位一律用「箱」（严禁用「件」或「箱/件」）。",
     "【先查数再开口，零编造、零张冠李戴】发起工具调用时不要输出正文。回答中的每一个数字、商品编码与品名、产线、仓库、工单号与异常根因必须严格来自本轮工具返回值，误差为 0；严禁凭记忆估算或编造任何大盘指标。",
     "【精准区分红灯工单根因】排查排产异常/红灯工单时，必须逐笔核对工单的 root_cause_type 与 downtime_events：明确区分「设备故障/检修顺延」「物料缺料拦截」「产能超载/交期冲突」，严禁把设备故障停机误诊为缺料！",
+    "【单品全链路查询必须逐问实答，严禁敷衍】用户询问具体某个商品（如 SKU-1001 / 沙琪玛）的库存有多少、订单量是多少、有没有缺口、排产进度如何时，必须优先调用 query_sku_360(sku_id=...)，逐项准确报出：三仓总库存（现货+在途+安全库存+可售天数+各分仓明细）、已确认客户实单量与未来 4/8 周共识需求量、是否存在全网或分仓缺口、当前在排工单与优选预测模型；用户问了几个问题就必须完整答全几个问题，严禁只回一句“无缺口/健康”敷衍了事。",
+    "【预测依据与模型白盒必须实查实报】用户询问某一周（如 27w01 / W50）的预测依据、用了什么模型、怎么算出来的，必须调用 query_demand_consensus 并传入 target_week（如 target_week='27w01'），按工具返回的 target_week_detail 和 model_portfolio 如实报出当周精确加减闭合数值、具体活动明细与真实优选算法构成（如 LightGBM / Prophet / Holt-Winters / Croston 等各自覆盖几款商品），严禁泛泛而谈或编造未使用的模型名，也严禁使用 GR_t、Middle-Out、/demand 等英文或路径黑话。",
+    "【制度规则问答紧扣制度条文】用户询问过敏原 CIP 换线清洗、前 3 天冻结区、食品 1/3 保质期允收红线等规则定义时，必须调用 query_platform_knowledge 或 hybrid_search_knowledge，直接给出清晰可执行的规则条款与数值门槛，不要答非所问去汇报红灯工单或大盘库存。",
     "【急单可行性必用全链路核算】用户询问任意商品（如 SKU-1012 等）急单能不能接时，必须调用 evaluate_order_feasibility 或结合 query_inventory_health + query_aps_schedule 核算全网三仓效期可用现货、安全库存、需新产量、BOM 齐套与交期结论，给出清晰可执行答复。",
     "【不存在实体拒答 + 冻结区删除红线（复合提问同防）】\n"
     "- 本系统仅有 3 个物理仓库（华南东莞总仓、华东嘉兴中转仓、华北天津分仓）及工具返回的 14 个活跃商品。询问不存在的商品或仓库必须明确拒答「系统中不存在该商品/仓库」，绝不编造；\n"
@@ -134,14 +137,24 @@ def _build_agno_tools(
         """
         return _invoke("query_platform_knowledge", {"topic": topic})
 
-    def query_demand_consensus(sku_id: str = "", factory: str = "all") -> str:
-        """查询销售预测与 S&OP 共识工作台真值：指定 SKU 或集团大盘的 Demand Building Blocks 闭合公式（基础+季节+活动-透支=共识）、活动明细及实单冲减 GR_t=max(F_t,O_t)。
+    def query_sku_360(sku_id: str, factory: str = "all") -> str:
+        """单品 360° 全链路 SSOT 真值查询：一次性返回指定商品（如 SKU-1001）的三仓现货/在途/安全库存/可售天数、确认客户实单量与未来 4/8 周共识预测需求、全网及分仓供需缺口、14 天在排工单与优选预测模型。
+
+        Args:
+            sku_id: 商品编码，如 "SKU-1001"、"SKU-1002"。
+            factory: 工厂编码，默认 "all"。
+        """
+        return _invoke("query_sku_360", {"sku_id": sku_id, "factory": factory or "all"})
+
+    def query_demand_consensus(sku_id: str = "", target_week: str = "", factory: str = "all") -> str:
+        """查询销售预测与周次白盒依据真值：支持指定周次（如 target_week="27w01" / "W50" / "2027-01-04"）返回精确需求构成（基础+季节+活动-透支=共识）、当周所有商业活动明细、以及全量商品的真实优选算法模型构成（LightGBM/Prophet/Holt-Winters/Croston 等）与回测 WAPE。
 
         Args:
             sku_id: 可选 SKU 编码（如 "SKU-1002"、"SKU-1009"）；查集团大盘时留空。
+            target_week: 可选目标周次，如 "27w01"、"W50" 或 "2027-01-04"。
             factory: 工厂编码，默认 "all"。
         """
-        return _invoke("query_demand_consensus", {"sku_id": sku_id, "factory": factory or "all"})
+        return _invoke("query_demand_consensus", {"sku_id": sku_id, "target_week": target_week, "factory": factory or "all"})
 
     def query_inventory_health(sku_id: str = "", warehouse: str = "all", factory: str = "all") -> str:
         """查询库存健康工作台真值：3 仓（华南东莞总仓/华东嘉兴中转仓/华北天津分仓）饱和度、全网总库存与 DOS、5 色健康度、临期(<1/3效期)以及跨仓调拨车次/运费/调出仓剩余安全天数/净收益实时算账。
@@ -265,6 +278,7 @@ def _build_agno_tools(
 
     tool_map: dict[str, Callable[..., str]] = {
         "get_cockpit_summary": get_cockpit_summary,
+        "query_sku_360": query_sku_360,
         "query_platform_knowledge": query_platform_knowledge,
         "query_demand_consensus": query_demand_consensus,
         "query_inventory_health": query_inventory_health,
@@ -345,6 +359,7 @@ def _needs_grounding_prefetch(question: str) -> bool:
 
 TOOL_CN_PROGRESS: dict[str, str] = {
     "get_cockpit_summary": "正在核查经营总览大盘与 8 周供需真值…",
+    "query_sku_360": "正在穿透查询该商品三仓库存、客户实单、供需缺口与在排工单…",
     "query_platform_knowledge": "正在检索企业业务口径与全量商品产线映射…",
     "query_demand_consensus": "正在核对销售预测共识与 8 周产销对账…",
     "query_inventory_health": "正在核查全网三仓库存水位与食品临期台账…",

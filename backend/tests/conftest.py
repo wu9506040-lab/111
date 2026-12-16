@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
 import pytest
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 _TEST_TMP_DIR: Path | None = None
 _PREV_DB_PATH: str | None = None
@@ -15,13 +20,15 @@ _PREV_DB_URL: str | None = None
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """在任何测试模块导入之前切换数据库路径，杜绝收集阶段或导入副作用触碰生产库。"""
+    """在任何测试模块导入之前切换数据库路径并隔离外部 LLM 密钥，杜绝测试误触发外部计费或触碰生产库。"""
     global _TEST_TMP_DIR, _PREV_DB_PATH, _PREV_DB_URL
     _PREV_DB_PATH = os.environ.get("PLATFORM_DB_PATH")
     _PREV_DB_URL = os.environ.get("DATABASE_URL")
     _TEST_TMP_DIR = Path(tempfile.mkdtemp(prefix="smart_mfg_pytest_"))
     os.environ["PLATFORM_DB_PATH"] = str(_TEST_TMP_DIR / "platform_test.db")
     os.environ.pop("DATABASE_URL", None)
+    os.environ["LLM_API_KEY"] = ""
+    os.environ["DASHSCOPE_API_KEY"] = ""
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
@@ -52,11 +59,13 @@ def isolated_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """为单个集成测试用例提供全新隔离的 SQLite 库与 FastAPI TestClient。"""
     from fastapi.testclient import TestClient
 
+    from backend.app.db import security
     from backend.app.main import app, ensure_platform_ready
 
     db_file = tmp_path / "isolated_case.db"
     monkeypatch.setenv("PLATFORM_DB_PATH", str(db_file))
     monkeypatch.delenv("DATABASE_URL", raising=False)
     ensure_platform_ready()
-    with TestClient(app) as client:
+    admin_token = security.issue_session_token("U-ADMIN", "admin", "管理层")
+    with TestClient(app, headers={"X-Platform-Token": admin_token}) as client:
         yield client, db_file

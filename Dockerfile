@@ -1,4 +1,4 @@
-# 智造计划智能体平台 · 单厂私有化完整交付镜像（多阶段构建：Node 前端 + Python 3.12 后端）
+# 产销一体智能平台 · 单厂私有化完整交付镜像（多阶段构建：Node 前端 + Python 3.12 后端）
 FROM node:20-alpine AS ui-builder
 WORKDIR /app/frontend
 ARG NPM_REGISTRY=https://registry.npmmirror.com

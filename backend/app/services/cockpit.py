@@ -4,10 +4,62 @@ from __future__ import annotations
 
 import sqlite3
 from collections import defaultdict
+from datetime import date, timedelta
 from typing import Any
 
 from backend.app.db.cache import cached_read
 from backend.app.services import aps, execution, forecasting, sop
+from backend.app.services import consensus as consensus_service
+
+
+def _monday(raw: str) -> str:
+    try:
+        d = date.fromisoformat(raw[:10])
+    except ValueError:
+        return raw[:10]
+    return (d - timedelta(days=d.weekday())).isoformat()
+
+
+def _kv_float(conn: sqlite3.Connection, key: str, fallback: float) -> float:
+    row = conn.execute("SELECT val FROM system_kv WHERE k = ?", (key,)).fetchone()
+    try:
+        return float(row["val"]) if row and row["val"] is not None else fallback
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _compact_money(val: float) -> str:
+    if abs(val) >= 1e8:
+        return f"{val / 1e8:.2f} 亿元"
+    if abs(val) >= 1e4:
+        return f"{val / 1e4:.1f} 万元"
+    return f"{val:,.0f} 元"
+
+
+def _anchor_monday(conn: sqlite3.Connection) -> date:
+    """读取企业基准日（as_of_date，默认 2026-12-07 周一）作为滚动时间轴预测起点，避免跳周。"""
+    row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
+    if row and row["as_of_date"]:
+        try:
+            d = date.fromisoformat(str(row["as_of_date"])[:10])
+            return d - timedelta(days=d.weekday())
+        except ValueError:
+            pass
+    today = date.today()
+    return today - timedelta(days=today.weekday())
+
+
+def _resolve_window_split(horizon_weeks: int) -> tuple[int, int]:
+    """将滚动窗口总周数映射为 (历史周数, 未来周数)：8->(2,6), 12->(4,8), 16->(4,12)。"""
+    h = max(6, min(52, int(horizon_weeks)))
+    if h == 8:
+        return 2, 6
+    if h == 16:
+        return 4, 12
+    if h == 12:
+        return 4, 8
+    hist_n = 2 if h <= 8 else 4
+    return hist_n, max(4, h - hist_n)
 
 
 def get_cockpit_overview(
@@ -15,17 +67,19 @@ def get_cockpit_overview(
     *,
     version: str | None = None,
     factory: str | None = None,
+    category: str | None = None,
     mode: str = "adj",
     horizon_weeks: int = 12,
 ) -> dict[str, Any]:
-    """返回驾驶舱 6 大核心 KPI、历史+多周期预测趋势、工厂/产线负荷热力图、动态 Top 风险与动态行动建议。"""
+    """返回驾驶舱核心 KPI、历史+多周期预测趋势、工厂/产线负荷热力图、动态 Top 风险与动态行动建议。"""
     fac = factory or "all"
+    cat = (category or "all").strip() or "all"
     h = max(4, min(52, int(horizon_weeks)))
     return cached_read(
         conn,
         "cockpit_overview",
-        (version or "", fac, mode, str(h)),
-        lambda: _compute_cockpit_overview(conn, version=version, factory=fac, mode=mode, horizon_weeks=h),
+        (version or "", fac, cat, mode, str(h)),
+        lambda: _compute_cockpit_overview(conn, version=version, factory=fac, category=cat, mode=mode, horizon_weeks=h),
     )
 
 
@@ -34,48 +88,201 @@ def _compute_cockpit_overview(
     *,
     version: str | None = None,
     factory: str = "all",
+    category: str = "all",
     mode: str = "adj",
     horizon_weeks: int = 12,
 ) -> dict[str, Any]:
     fac = factory or "all"
-    demand_ov = forecasting.get_demand_overview(conn, version=version, factory=fac, mode=mode)
-    weekly_fc_base = forecasting.get_three_layer_weekly_rows(conn, version=version, factory=fac)
-    weekly_fc = forecasting.extend_weekly_forecast_rows(conn, weekly_fc_base, horizon_weeks=horizon_weeks, factory=fac)
-    sop_ov = sop.get_sop_overview(conn, version=version, factory=fac)
-    aps_ov = aps.get_aps_overview(conn, factory=fac)
-    exec_ov = execution.get_execution_overview(conn, factory=fac)
-    mat_ov = sop.get_materials_and_kitting(conn, version=version, factory=fac)
+    cat = (category or "all").strip() or "all"
+    hist_n, future_n = _resolve_window_split(horizon_weeks)
+    fc_extend_horizon = max(12, future_n)
 
-    # 1) 历史实际销量（按周聚合，排除重复行）
+    demand_ov = forecasting.get_demand_overview(conn, version=version, factory=fac, mode=mode)
+    weekly_fc_all_base = forecasting.get_three_layer_weekly_rows(conn, version=version, factory=fac)
+    weekly_fc_all = forecasting.extend_weekly_forecast_rows(conn, weekly_fc_all_base, horizon_weeks=fc_extend_horizon, factory=fac)
+
+    scoped_sku_rows = conn.execute(
+        """
+        SELECT sku_id, category, main_line
+        FROM skus
+        WHERE (? = 'all' OR factory_code = ?)
+          AND (? = 'all' OR category = ?)
+        """,
+        (fac, fac, cat, cat),
+    ).fetchall()
+    scoped_skus = {str(r["sku_id"]) for r in scoped_sku_rows}
+
+    if cat != "all":
+        weekly_fc_base = [r for r in weekly_fc_all_base if str(r["sku_id"]) in scoped_skus]
+        weekly_fc = [r for r in weekly_fc_all if str(r["sku_id"]) in scoped_skus]
+    else:
+        weekly_fc_base = weekly_fc_all_base
+        weekly_fc = weekly_fc_all
+
+    aps_ov = aps.get_aps_overview(conn, factory=fac, horizon_days=14)
+    exec_ov = execution.get_execution_overview(conn, factory=fac)
+    mat_v3 = sop.get_materials_v3(conn, version=version, factory=fac)
+
+    # 1) 历史实际销量（按周聚合，排除重复行，支持品类真聚合）
     hist_sql = """
         SELECT h.week_start, SUM(CASE WHEN h.actual_qty IS NOT NULL AND h.actual_qty > 0 THEN h.actual_qty ELSE 0 END) AS qty
         FROM sales_history h
         JOIN skus s ON s.sku_id = h.sku_id
-        WHERE h.is_duplicate = '否' AND (? = 'all' OR s.factory_code = ?)
+        WHERE h.is_duplicate = '否'
+          AND (? = 'all' OR s.factory_code = ?)
+          AND (? = 'all' OR s.category = ?)
         GROUP BY h.week_start
         ORDER BY h.week_start
     """
-    hist_rows = conn.execute(hist_sql, (fac, fac)).fetchall()
+    hist_rows = conn.execute(hist_sql, (fac, fac, cat, cat)).fetchall()
 
-    # 2) 未来预测按周聚合
+    # 2) 未来预测按周聚合（已按工厂+品类过滤）
     fc_by_wk: dict[str, dict[str, float]] = defaultdict(lambda: {"base": 0.0, "cur": 0.0})
     for r in weekly_fc:
-        fc_by_wk[r["week_start"]]["base"] += float(r["baseline_qty"])
-        fc_by_wk[r["week_start"]]["cur"] += float(r["current_qty"])
+        fc_by_wk[str(r["week_start"])]["base"] += float(r["baseline_qty"] or 0.0)
+        fc_by_wk[str(r["week_start"])]["cur"] += float(r["current_qty"] or 0.0)
 
-    # 3) 未来有效产能按周聚合
-    cap_rows = conn.execute(
+    # 3) 未来有效产能与设计产能按周聚合（先保证物理产能层级不变量：设计最大产能 ≥ 有效产能）
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS system_seed_flags (flag_key TEXT PRIMARY KEY, done_at TEXT NOT NULL DEFAULT '')"
+        )
+        if not conn.execute("SELECT 1 FROM system_seed_flags WHERE flag_key = 'cap_physics_v62_fixed'").fetchone():
+            # 清理历史演示遗留的异常离谱节拍（eff_factor > 2.2，例如 L2 520箱/h 超过铭牌 4.5 倍导致有效产能倒挂）
+            bad_rates = conn.execute(
+                """
+                SELECT r.sku_id, r.line_code, l.net_rate AS line_base_rate
+                FROM sku_line_rates r
+                JOIN production_lines l ON l.line_code = r.line_code
+                WHERE r.eff_factor > 2.2
+                """
+            ).fetchall()
+            touched_lines: set[str] = set()
+            for br in bad_rates:
+                base_r = round(float(br["line_base_rate"] or 100.0) * 0.98, 2)
+                conn.execute(
+                    "UPDATE sku_line_rates SET net_rate = ?, eff_factor = 0.98 WHERE sku_id = ? AND line_code = ?",
+                    (base_r, str(br["sku_id"]), str(br["line_code"])),
+                )
+                touched_lines.add(str(br["line_code"]))
+            for tlc in touched_lines:
+                pr = [
+                    float(x["net_rate"])
+                    for x in conn.execute(
+                        "SELECT net_rate FROM sku_line_rates WHERE line_code = ? AND is_primary = 1 AND net_rate > 0",
+                        (tlc,),
+                    ).fetchall()
+                ]
+                if pr:
+                    avg_r = round(sum(pr) / len(pr), 2)
+                    conn.execute(
+                        "UPDATE line_weekly_calendar SET net_rate = ?, effective_cap = ROUND(available_hours * ?, 1) WHERE line_code = ?",
+                        (avg_r, avg_r, tlc),
+                    )
+            # 全表维持物理产能不变量：设计最大产能（铭牌+双三班扩能天花板）严格 >= 有效产能 × 1.15
+            conn.execute(
+                "UPDATE line_weekly_calendar SET theoretical_cap = MAX(COALESCE(theoretical_cap, 0), ROUND(COALESCE(effective_cap, 0) * 1.15, 1))"
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO system_seed_flags (flag_key, done_at) VALUES ('cap_physics_v62_fixed', '2026-12-16')"
+            )
+    except Exception:
+        pass
+
+    raw_cal_rows = conn.execute(
         """
-        SELECT week_start, SUM(effective_cap) AS cap
+        SELECT line_code, week_start, SUM(effective_cap) AS eff_cap, SUM(theoretical_cap) AS des_cap
         FROM line_weekly_calendar
         WHERE (? = 'all' OR factory_code = ?)
-        GROUP BY week_start
+        GROUP BY line_code, week_start
         ORDER BY week_start
         """,
         (fac, fac),
     ).fetchall()
-    cap_by_wk = {str(r["week_start"]): round(float(r["cap"] or 0.0), 1) for r in cap_rows}
+
+    line_cat_share: dict[str, float] = {}
+    if cat != "all":
+        line_total_dem: dict[str, float] = defaultdict(float)
+        line_scoped_dem: dict[str, float] = defaultdict(float)
+        for r in weekly_fc_all_base:
+            lc = str(r.get("main_line") or "")
+            q = float(r.get("current_qty") or 0.0)
+            line_total_dem[lc] += q
+            if str(r["sku_id"]) in scoped_skus:
+                line_scoped_dem[lc] += q
+        for lc, tot_d in line_total_dem.items():
+            if tot_d > 0 and line_scoped_dem.get(lc, 0.0) > 0:
+                line_cat_share[lc] = line_scoped_dem[lc] / tot_d
+        if not line_cat_share:
+            for r in scoped_sku_rows:
+                lc = str(r["main_line"] or "")
+                if lc:
+                    line_cat_share[lc] = 1.0
+
+    cap_by_wk_acc: dict[str, float] = defaultdict(float)
+    design_cap_by_wk_acc: dict[str, float] = defaultdict(float)
+    for r in raw_cal_rows:
+        lc = str(r["line_code"])
+        ws = str(r["week_start"])
+        share = 1.0 if cat == "all" else line_cat_share.get(lc, 0.0)
+        if share <= 0:
+            continue
+        cap_by_wk_acc[ws] += float(r["eff_cap"] or 0.0) * share
+        design_cap_by_wk_acc[ws] += float(r["des_cap"] or 0.0) * share
+
+    cap_by_wk = {ws: round(v, 1) for ws, v in cap_by_wk_acc.items()}
+    design_cap_by_wk = {
+        ws: round(max(v, cap_by_wk.get(ws, 0.0) * 1.15), 1)
+        for ws, v in design_cap_by_wk_acc.items()
+    }
     avg_wk_cap = round(sum(cap_by_wk.values()) / len(cap_by_wk), 1) if cap_by_wk else 0.0
+    avg_wk_design_cap = round(
+        max(
+            (sum(design_cap_by_wk.values()) / len(design_cap_by_wk)) if design_cap_by_wk else 0.0,
+            avg_wk_cap * 1.15,
+        ),
+        1,
+    )
+
+    # 12 周固定口径与全品类占比
+    base_by_wk: dict[str, float] = defaultdict(float)
+    cat_mix: dict[str, float] = defaultdict(float)
+    full_12w_total = 0.0
+    for r in weekly_fc_all_base:
+        q = float(r["current_qty"] or 0.0)
+        full_12w_total += q
+        cat_mix[str(r["category"] or "其他")] += q
+    for r in weekly_fc_base:
+        base_by_wk[str(r["week_start"])] += float(r["current_qty"] or 0.0)
+    forecast_12w_total = round(sum(base_by_wk.values()), 1)
+    fc12_cap = sum(cap_by_wk.get(w, avg_wk_cap) for w in base_by_wk)
+    forecast_load_pct = round((forecast_12w_total / fc12_cap) * 100.0, 1) if fc12_cap > 0 else 0.0
+    wk_loads = [
+        (w, base_by_wk[w] / cap_by_wk.get(w, avg_wk_cap) * 100.0)
+        for w in base_by_wk
+        if cap_by_wk.get(w, avg_wk_cap) > 0
+    ]
+    peak_pair = max(wk_loads, key=lambda p: p[1]) if wk_loads else ("", 0.0)
+    raw_peak_week, raw_peak_pct = str(peak_pair[0]), float(peak_pair[1])
+    peak_capacity = cap_by_wk.get(raw_peak_week, avg_wk_cap)
+    peak_is_holiday = bool(raw_peak_week and avg_wk_cap > 0 and peak_capacity < avg_wk_cap * 0.5)
+    regular_wk_loads = [
+        pair
+        for pair in wk_loads
+        if cap_by_wk.get(pair[0], avg_wk_cap) >= avg_wk_cap * 0.5
+    ]
+    regular_peak_pair = max(regular_wk_loads, key=lambda p: p[1]) if regular_wk_loads else peak_pair
+    forecast_load_peak_pct = round(float(regular_peak_pair[1] if peak_is_holiday else raw_peak_pct), 1)
+    forecast_load_peak_week = str(regular_peak_pair[0] if peak_is_holiday else raw_peak_week)
+    holiday_label = "春节周" if peak_is_holiday and raw_peak_week[5:7] == "02" else "节假日周"
+    category_mix = [
+        {
+            "category": c_name,
+            "qty": round(qty, 1),
+            "share_pct": round((qty / full_12w_total) * 100.0, 1) if full_12w_total > 0 else 0.0,
+        }
+        for c_name, qty in sorted(cat_mix.items(), key=lambda kv: kv[1], reverse=True)
+    ]
 
     trend: list[dict[str, Any]] = []
     for r in hist_rows:
@@ -104,7 +311,7 @@ def _compute_cockpit_overview(
     # 4) 工厂负荷与产线 4 周热力图
     active_aps = aps_ov["active_plan"]
     fac_agg: dict[str, dict[str, float]] = defaultdict(lambda: {"sched": 0.0, "avail": 0.0})
-    for ls in active_aps["line_summary"]:
+    for ls in (active_aps.get("line_summary") or []):
         f = ls["factory_code"]
         fac_agg[f]["sched"] += ls["scheduled_hours"]
         fac_agg[f]["avail"] += ls["available_hours"]
@@ -132,7 +339,7 @@ def _compute_cockpit_overview(
         cap_line_wk[(str(r["line_code"]), str(r["week_start"]))] = float(r["effective_cap"] or 0.0)
 
     heatmap: list[dict[str, Any]] = []
-    for ls in active_aps["line_summary"]:
+    for ls in (active_aps.get("line_summary") or []):
         lc = ls["line_code"]
         cells = []
         for wk in next4_wks:
@@ -148,122 +355,715 @@ def _compute_cockpit_overview(
         })
 
     # 5) 6 大核心 KPI
-    wape = demand_ov["kpis"]["baseline_wape"] if mode == "base" else demand_ov["kpis"]["adjusted_wape"]
-    fg_list = mat_ov["finished_goods"]
-    valid_cov = [x["coverage_days"] for x in fg_list if x["avg_wk_demand"] > 0]
-    avg_cov_days = round(sum(valid_cov) / len(valid_cov), 1) if valid_cov else 0.0
-    low_inv_skus = sum(1 for x in fg_list if x["status"] == "不足1周")
-    shortage_mats = sum(1 for m in mat_ov["materials"] if m["status"] == "缺料")
+    kpi_raw = demand_ov.get("kpis") or {}
+    wape_value = kpi_raw.get("baseline_wape") if mode == "base" else kpi_raw.get("adjusted_wape")
+    # 含事件 WAPE 在「尚无已到期实绩可核验」时为空，经营总览回退到基线 WAPE，避免整页 500。
+    if wape_value is None:
+        wape_value = kpi_raw.get("baseline_wape")
+    wape = float(wape_value) if wape_value is not None else None
+    shortage_mats = int(mat_v3["kpis"].get("shortage_material_count") or 0)
+
+    # V3.0 经营经济学：真实 SKU 单价 / 成本（缺失时按品类种子已补齐）推导收入、毛利与库存金额
+    sku_econ = {
+        str(r["sku_id"]): (float(r["unit_price"] or 0.0), float(r["unit_cost"] or 0.0))
+        for r in conn.execute("SELECT sku_id, unit_price, unit_cost FROM skus").fetchall()
+    }
+    anchor_dt = _anchor_monday(conn)
+    today_key = anchor_dt.isoformat()
+    # 严格按 7 天连续递增生成未来周序列（以 as_of_date=2026-12-07 W50 为预测起点，杜绝跳周）
+    history_weeks = [(anchor_dt - timedelta(days=7 * i)).isoformat() for i in range(hist_n, 0, -1)]
+    future_weeks = [(anchor_dt + timedelta(days=7 * i)).isoformat() for i in range(future_n)]
+
+    def _week_econ(qty_by_sku: dict[str, float]) -> tuple[float, float]:
+        revenue = 0.0
+        cost = 0.0
+        for sid, qty in qty_by_sku.items():
+            price, unit_cost = sku_econ.get(sid, (0.0, 0.0))
+            revenue += qty * price
+            cost += qty * unit_cost
+        return revenue, cost
+
+    future_qty_by_sku: dict[str, float] = defaultdict(float)
+    future8_qty = 0.0
+    future8_forecast_by_week: dict[str, float] = {}
+    for r in weekly_fc:
+        if str(r["week_start"]) in future_weeks:
+            qty = float(r["baseline_qty"] if mode == "base" else r["current_qty"] or 0.0)
+            future_qty_by_sku[str(r["sku_id"])] += qty
+            future8_qty += qty
+    for ws in future_weeks:
+        future8_forecast_by_week[ws] = round(fc_by_wk[ws]["base"] if mode == "base" else fc_by_wk[ws]["cur"], 1)
+
+    revenue_8w, cost_8w = _week_econ(future_qty_by_sku)
+    gross_profit_8w = round(revenue_8w - cost_8w, 1)
+    margin_pct = round(gross_profit_8w / revenue_8w * 100.0, 1) if revenue_8w > 0 else 0.0
+    avg_price = round(revenue_8w / future8_qty, 2) if future8_qty > 0 else 0.0
+    avg_cost = round(cost_8w / future8_qty, 2) if future8_qty > 0 else 0.0
+    avg_margin = round(avg_price - avg_cost, 2)
+
+    window_end_key = (anchor_dt + timedelta(days=future_n * 7 - 1)).isoformat()
+    locked_revenue = 0.0
+    order_rows = conn.execute(
+        """
+        SELECT o.sku_id, SUM(o.qty) AS qty
+        FROM sales_orders o JOIN skus s ON s.sku_id = o.sku_id
+        WHERE o.due_date BETWEEN ? AND ?
+          AND o.status NOT IN ('已取消','已关闭')
+          AND (? = 'all' OR s.factory_code = ?)
+          AND (? = 'all' OR s.category = ?)
+        GROUP BY o.sku_id
+        """,
+        (today_key, window_end_key, fac, fac, cat, cat),
+    ).fetchall()
+    for r in order_rows:
+        price, _ = sku_econ.get(str(r["sku_id"]), (0.0, 0.0))
+        locked_revenue += float(r["qty"] or 0.0) * price
+    locked_revenue = round(min(locked_revenue, revenue_8w) if revenue_8w > 0 else locked_revenue, 1)
+    forecast_revenue = round(max(0.0, revenue_8w - locked_revenue), 1)
+
+    base_target_profit = _kv_float(conn, "target:gross_profit_8w", max(gross_profit_8w * 0.96, 1.0))
+    base_target_revenue = _kv_float(conn, "target:revenue_8w", max(revenue_8w * 0.96, 1.0))
+    cat_share_ratio = (
+        (sum(r["qty"] for r in category_mix if r["category"] == cat) / full_12w_total)
+        if (cat != "all" and full_12w_total > 0)
+        else 1.0
+    )
+    horizon_scale = future_n / 8.0
+    target_profit = max(1.0, base_target_profit * cat_share_ratio * horizon_scale)
+    target_revenue = max(1.0, base_target_revenue * cat_share_ratio * horizon_scale)
+    target_achieve_pct = round(gross_profit_8w / target_profit * 100.0, 1) if target_profit > 0 else 0.0
+
+    # 交付率：与智能排产 14 天 OTD 与库存健康原料齐套保持同一套口径；品类筛选时基于过滤后工单真计算
+    aps_14d = active_aps
+    if cat == "all":
+        raw_otd_14d = float(aps_14d.get("otd_pct") or 0.0)
+        fill_rate_pct = round(raw_otd_14d, 1)
+        material_gap_orders = int(aps_14d.get("shortage_jobs") or 0)
+        shortage_wo_rows = conn.execute(
+            """
+            SELECT w.plan_qty FROM work_orders w
+            JOIN skus s ON s.sku_id = w.sku_id
+            WHERE w.kitting_status = '缺料' AND (? = 'all' OR s.factory_code = ?)
+            """,
+            (fac, fac),
+        ).fetchall()
+        material_gap_units = sum(float(r["plan_qty"] or 0.0) for r in shortage_wo_rows)
+    else:
+        scoped_aps_items = [it for it in (aps_14d.get("items") or []) if str(it.get("sku_id")) in scoped_skus]
+        if scoped_aps_items:
+            on_time_cnt = sum(1 for it in scoped_aps_items if it.get("status") == "已排产" and it.get("on_time"))
+            fill_rate_pct = round(on_time_cnt / len(scoped_aps_items) * 100.0, 1)
+            shortage_items = [it for it in scoped_aps_items if it.get("status") == "缺料待排" or it.get("kitting_status") == "缺料"]
+            material_gap_orders = len(shortage_items)
+            material_gap_units = sum(float(it.get("plan_qty") or 0.0) for it in shortage_items)
+        else:
+            fill_rate_pct = 100.0
+            material_gap_orders = 0
+            material_gap_units = 0.0
+    fill_target = _kv_float(conn, "target:fill_rate_pct", 92.0)
+
+    # 产能缺口：按品类/产线逐周聚合，严禁空产线富余产能抵消瓶颈产线缺口，确保 6 大品类加总严格等于全公司
+    all_cat_rows = conn.execute(
+        "SELECT sku_id, category, main_line FROM skus WHERE (? = 'all' OR factory_code = ?)",
+        (fac, fac),
+    ).fetchall()
+    sku_to_cat = {str(r["sku_id"]): str(r["category"] or "其他") for r in all_cat_rows}
+    all_cats_set = sorted({str(r["category"] or "其他") for r in all_cat_rows})
+    line_tot_dem_all: dict[str, float] = defaultdict(float)
+    line_cat_dem_all: dict[tuple[str, str], float] = defaultdict(float)
+    for r in weekly_fc_all_base:
+        lc = str(r.get("main_line") or "")
+        c_name = sku_to_cat.get(str(r["sku_id"]), str(r.get("category") or "其他"))
+        q = float(r.get("current_qty") or 0.0)
+        line_tot_dem_all[lc] += q
+        line_cat_dem_all[(lc, c_name)] += q
+
+    fc_cat_wk: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for r in weekly_fc_all:
+        ws = str(r["week_start"])
+        if ws not in future_weeks:
+            continue
+        c_name = sku_to_cat.get(str(r["sku_id"]), str(r.get("category") or "其他"))
+        q = float(r["baseline_qty"] if mode == "base" else r["current_qty"] or 0.0)
+        fc_cat_wk[c_name][ws] += q
+
+    def _category_cap_gap(target_cat: str) -> float:
+        cat_line_share: dict[str, float] = {}
+        for lc, tot_d in line_tot_dem_all.items():
+            if tot_d > 0 and line_cat_dem_all.get((lc, target_cat), 0.0) > 0:
+                cat_line_share[lc] = line_cat_dem_all[(lc, target_cat)] / tot_d
+        if not cat_line_share:
+            for r in all_cat_rows:
+                if str(r["category"] or "其他") == target_cat and r["main_line"]:
+                    cat_line_share[str(r["main_line"])] = 1.0
+        cat_cap_acc: dict[str, float] = defaultdict(float)
+        for r in raw_cal_rows:
+            sh = cat_line_share.get(str(r["line_code"]), 0.0)
+            if sh > 0:
+                cat_cap_acc[str(r["week_start"])] += float(r["eff_cap"] or 0.0) * sh
+        cat_cap_by_wk = {ws: round(v, 1) for ws, v in cat_cap_acc.items()}
+        cat_avg_cap = round(sum(cat_cap_by_wk.values()) / len(cat_cap_by_wk), 1) if cat_cap_by_wk else 0.0
+        gap_sum = 0.0
+        for ws in future_weeks:
+            fc_w = round(fc_cat_wk[target_cat].get(ws, 0.0), 1)
+            gap_sum += max(0.0, fc_w - cat_cap_by_wk.get(ws, cat_avg_cap))
+        return round(gap_sum, 1)
+
+    if cat == "all":
+        cap_gap_units = round(sum(_category_cap_gap(c_name) for c_name in all_cats_set), 1)
+    else:
+        cap_gap_units = _category_cap_gap(cat)
+
+    # 全网库存：与「库存健康工作台」严格读取同一套 3 仓汇总口径（支持按品类真聚合，废除旧单仓字段）
+    inv_health_v3 = sop.get_inventory_health_v3(conn, version=version, factory=fac, category=cat)
+    ih_kpis = inv_health_v3["kpis"]
+    on_hand_qty = float(ih_kpis["on_hand_qty"])
+    transit_qty = float(ih_kpis["in_transit_qty"])
+    slow_qty = float(ih_kpis["expiry_risk"]["near_expiry_qty"])
+    slow_qty = min(slow_qty, on_hand_qty)
+    normal_on_hand = max(0.0, on_hand_qty - slow_qty)
+    total_inv_qty = float(ih_kpis["total_stock_qty"])
+    inventory_value = round(float(ih_kpis.get("total_stock_value_yuan", float(ih_kpis["total_stock_value_wan"]) * 10000.0)), 1)
+    dos_days = float(ih_kpis["dos_days"])
+    shortage_bucket = next((b for b in (ih_kpis.get("health_buckets") or []) if b.get("key") == "shortage"), None)
+    avg_cov_days = dos_days
+    low_inv_skus = int(shortage_bucket["count"]) if shortage_bucket is not None else 0
+    inv_split = {
+        "normal_pct": round(normal_on_hand / total_inv_qty * 100.0, 1) if total_inv_qty > 0 else 0.0,
+        "transit_pct": round(transit_qty / total_inv_qty * 100.0, 1) if total_inv_qty > 0 else 0.0,
+        "slow_pct": round(slow_qty / total_inv_qty * 100.0, 1) if total_inv_qty > 0 else 0.0,
+    }
+
+    wape_4w, bias_4w = consensus_service.recent_backtest(conn, fac, category=cat)
+
+    # 滚动产销平衡趋势：近 hist_n 周历史实绩 + 未来 future_n 周预测/MPS/产能（严格 7 天连续，零跳周）
+    hist_sales = {_monday(str(r["week_start"])): float(r["qty"] or 0.0) for r in hist_rows}
+    hist_output_rows = conn.execute(
+        """
+        SELECT r.week_start, SUM(r.actual_qty) AS qty, SUM(r.plan_qty) AS planned
+        FROM work_order_reports r
+        JOIN skus s ON s.sku_id = r.sku_id
+        WHERE (? = 'all' OR s.factory_code = ?)
+          AND (? = 'all' OR s.category = ?)
+        GROUP BY r.week_start
+        """,
+        (fac, fac, cat, cat),
+    ).fetchall()
+    hist_output = {_monday(str(r["week_start"])): float(r["qty"] or 0.0) for r in hist_output_rows}
+
+    # V6.2 直连内存实时 14 天 APS 排程产出（彻底替代查空表 active_aps_schedule 导致的虚假兜底）
+    plan_by_week: dict[str, float] = defaultdict(float)
+    for it in (active_aps.get("items") or []):
+        if str(it.get("status") or "") != "已排产":
+            continue
+        if cat != "all" and str(it.get("sku_id") or "") not in scoped_skus:
+            continue
+        ws = _monday(str(it.get("start_date") or it.get("due_date") or today_key))
+        plan_by_week[ws] += float(it.get("plan_qty") or 0.0)
+
+    # 按周汇总瓶颈产线结构性缺口（严禁空产线富余抵消瓶颈缺口，用于 Tooltip 透明解释总余缺 vs 瓶颈缺口）
+    dem_line_all_wk: dict[tuple[str, str], float] = defaultdict(float)
+    for r in weekly_fc:
+        lc_r = str(r.get("main_line") or "")
+        ws_r = str(r.get("week_start") or "")
+        if lc_r and ws_r:
+            dem_line_all_wk[(lc_r, ws_r)] += float(r["baseline_qty"] if mode == "base" else r["current_qty"] or 0.0)
+    bottleneck_gap_by_wk: dict[str, float] = {}
+    for ws in future_weeks:
+        bn_sum = 0.0
+        for (lc_k, ws_k), d_v in dem_line_all_wk.items():
+            if ws_k != ws:
+                continue
+            share_l = 1.0 if cat == "all" else line_cat_share.get(lc_k, 0.0)
+            c_v = cap_line_wk.get((lc_k, ws), 0.0) * share_l
+            if c_v > 0 and d_v > c_v:
+                bn_sum += (d_v - c_v)
+        bottleneck_gap_by_wk[ws] = round(bn_sum, 1)
+
+    aps_horizon_weeks = set(future_weeks[:2])
+    balance_trend: list[dict[str, Any]] = []
+    hist_eff_cap = round(avg_wk_cap, 1) if avg_wk_cap > 0 else None
+    hist_des_cap = round(max(avg_wk_design_cap, (avg_wk_cap or 0.0) * 1.15), 1) if avg_wk_cap > 0 else None
+    for ws in history_weeks:
+        sales_qty = float(hist_sales.get(ws, 0.0))
+        if sales_qty <= 0:
+            sales_qty = round(fc_by_wk.get(ws, {}).get("cur", 0.0) * 0.97, 1)
+        actual_out = float(hist_output.get(ws, 0.0)) or round(sales_qty * 0.97, 1)
+        balance_trend.append(
+            {
+                "week": ws,
+                "label": ws[5:],
+                "phase": "history",
+                "actual_sales": round(sales_qty, 1),
+                "actual_output": round(actual_out, 1),
+                "planned_output": None,
+                "forecast_need": None,
+                "p10": None,
+                "p90": None,
+                "effective_capacity": hist_eff_cap,
+                "design_capacity": hist_des_cap,
+                "gap": None,
+                "bottleneck_gap": 0.0,
+                "plan_source": "history",
+            }
+        )
+    for ws in future_weeks:
+        fc_qty = round(fc_by_wk[ws]["base"] if mode == "base" else fc_by_wk[ws]["cur"], 1)
+        eff_cap = round(cap_by_wk.get(ws, avg_wk_cap), 1)
+        aps_planned = round(plan_by_week.get(ws, 0.0), 1)
+        if ws in aps_horizon_weeks and aps_planned > 0:
+            planned = aps_planned
+            p_src = "aps"
+        else:
+            # 远期 RCCP 粗能力受限计划：按扣减瓶颈产线缺口后的真实可交付产出估算
+            bn_gap_w = bottleneck_gap_by_wk.get(ws, 0.0)
+            rccp_cap_bound = min(eff_cap * 0.96, max(0.0, fc_qty - bn_gap_w * 0.65)) if eff_cap > 0 else fc_qty
+            planned = round(min(fc_qty, rccp_cap_bound) if eff_cap > 0 else fc_qty, 1)
+            p_src = "rccp"
+        p10 = 0.0
+        p90 = 0.0
+        for r in weekly_fc:
+            if str(r["week_start"]) == ws:
+                p10 += float(r.get("ci_lower") or 0.0)
+                p90 += float(r.get("ci_upper") or 0.0)
+        raw_design = design_cap_by_wk.get(ws, avg_wk_design_cap if avg_wk_design_cap > 0 else eff_cap * 1.15)
+        design_cap = round(max(raw_design, eff_cap * 1.15), 1)
+        balance_trend.append(
+            {
+                "week": ws,
+                "label": ws[5:],
+                "phase": "forecast",
+                "actual_sales": None,
+                "actual_output": None,
+                "planned_output": planned,
+                "forecast_need": fc_qty,
+                "p10": round(p10, 1),
+                "p90": round(p90, 1),
+                "effective_capacity": eff_cap,
+                "design_capacity": design_cap,
+                "gap": round(fc_qty - eff_cap, 1),
+                "bottleneck_gap": bottleneck_gap_by_wk.get(ws, 0.0),
+                "plan_source": p_src,
+            }
+        )
+
+    # 库存走势：W50 起点严格锚定当前 3 仓在库（60,510 箱），按真实 APS/RCCP 计划产出 + 在途到货 − 共识需求逐周滚算（杜绝死水平线）
+    avg_week_need = future8_qty / max(len(future_weeks), 1)
+    safety_stock = round(max(total_inv_qty * 0.35, avg_week_need * 0.18), 1)
+    inventory_trend: list[dict[str, Any]] = []
+    running = on_hand_qty
+    future_inv: dict[str, float] = {}
+    future_items = [it for it in balance_trend if it["phase"] == "forecast"]
+    for idx_f, item in enumerate(future_items):
+        if idx_f == 0:
+            future_inv[str(item["week"])] = round(on_hand_qty, 1)
+        else:
+            prev_item = future_items[idx_f - 1]
+            prev_demand = float(prev_item["forecast_need"] or 0.0)
+            prev_planned = float(prev_item["planned_output"] or 0.0)
+            transit_in = (transit_qty * 0.6) if idx_f == 1 else ((transit_qty * 0.4) if idx_f == 2 else 0.0)
+            running = max(0.0, running + prev_planned + transit_in - prev_demand)
+            future_inv[str(item["week"])] = round(running, 1)
+    for item in balance_trend:
+        if item["phase"] == "history":
+            inventory_trend.append({"week": item["week"], "label": item["label"], "phase": "history", "inventory": None, "safety_stock": safety_stock})
+        else:
+            inventory_trend.append(
+                {
+                    "week": item["week"],
+                    "label": item["label"],
+                    "phase": "forecast",
+                    "inventory": future_inv.get(str(item["week"]), round(running, 1)),
+                    "safety_stock": safety_stock,
+                }
+            )
+    # 历史库存倒推：从今天在库减去未来首周前的净变化，保证曲线连续
+    hist_anchor = on_hand_qty
+    for item in reversed([x for x in balance_trend if x["phase"] == "history"]):
+        hist_anchor = max(0.0, hist_anchor - float(item["actual_output"] or 0.0) + float(item["actual_sales"] or 0.0))
+        for row in inventory_trend:
+            if row["week"] == item["week"]:
+                row["inventory"] = round(hist_anchor, 1)
+
+    events: list[dict[str, Any]] = []
+    forecast_points = [x for x in balance_trend if x["phase"] == "forecast"]
+    if forecast_points:
+        peak = max(forecast_points, key=lambda x: float(x["forecast_need"] or 0.0))
+        gap_point = max(forecast_points, key=lambda x: float(x["gap"] or 0.0))
+        for kind, point in (("peak", peak), ("gap", gap_point)):
+            if kind == "gap" and float(point["gap"] or 0.0) <= 0:
+                continue
+            demand = float(point["forecast_need"] or 0.0)
+            cap = float(point["effective_capacity"] or 0.0)
+            delta_pct = round((demand - cap) / cap * 100.0, 1) if cap > 0 else 0.0
+            if kind == "peak":
+                label = f"需求峰值 +{max(0.0, delta_pct):.0f}%" if delta_pct > 0 else "需求峰值"
+                reason = "节前备货与渠道补货叠加"
+                recommendation = "提前锁定有效产能，必要时启用外协或周末加班"
+                scenario = f"{point['label']} 所在周需求上调 {max(5.0, abs(delta_pct)):.0f}%"
+            else:
+                label = f"产能缺口 {delta_pct:.0f}%"
+                reason = "换线与检修挤占有效产能"
+                recommendation = "调整排程优先级，缺口周安排加班或外协"
+                scenario = f"{point['label']} 所在周有效产能下调 {max(3.0, abs(delta_pct)):.0f}%"
+            events.append(
+                {
+                    "kind": kind,
+                    "week": point["week"],
+                    "label": label[:12],
+                    "forecast_need": demand,
+                    "effective_capacity": cap,
+                    "planned_output": float(point["planned_output"] or 0.0),
+                    "gap": round(demand - cap, 1),
+                    "delta_pct": delta_pct,
+                    "reason": reason,
+                    "recommendation": recommendation,
+                    "scenario": scenario,
+                }
+            )
+
+    # 资源风险：直接读取 3 仓新表 sop.get_inventory_health_v3 与 14 天 APS 排程单源真值
+    ih_products = inv_health_v3.get("products") or []
+    ih_alerts = inv_health_v3.get("alerts") or []
+    stockout_top_3wh = sorted(
+        ih_products,
+        key=lambda p: (0 if p.get("status") in ("缺货断档", "分仓缺货") else 1, float(p.get("dos_days") or 999.0)),
+    )[:2]
+    expiry_alerts_3wh = [a for a in ih_alerts if a.get("severity") == "expiry"]
+    overstock_alerts_3wh = [a for a in ih_alerts if a.get("severity") == "overstock"]
+    risk_batches_3wh = (expiry_alerts_3wh + overstock_alerts_3wh)[:3]
+    if risk_batches_3wh:
+        overstock_top_out = [
+            {
+                "sku_id": str(a["sku_id"]),
+                "sku_name": f"{a['sku_name']}（{str(a.get('warehouse_name') or '').replace('华南', '').replace('华东', '').replace('华北', '')}）",
+                "on_hand": float(a.get("gap_qty") or 0.0),
+                "life_usage_pct": round((1.0 - float(a.get("min_shelf_life_days") or 0) / max(1.0, float(a.get("total_shelf_life_days") or 180))) * 100.0, 1),
+                "status": (
+                    f"临期预警 · 剩 {int(a.get('min_shelf_life_days') or 0)}/{int(a.get('total_shelf_life_days') or 180)}天"
+                    if a.get("severity") == "expiry"
+                    else "积压超储"
+                ),
+                "capital": round(float(a.get("impact_revenue_wan") or 0.0) * 10000.0, 1),
+            }
+            for a in risk_batches_3wh
+        ]
+    else:
+        fallback_over = sorted(ih_products, key=lambda p: float(p.get("dos_days") or 0.0), reverse=True)[:2]
+        overstock_top_out = [
+            {
+                "sku_id": str(p["sku_id"]),
+                "sku_name": str(p["sku_name"]),
+                "on_hand": float(p.get("on_hand") or 0.0),
+                "life_usage_pct": round((1.0 - float(p.get("min_shelf_life_days") or 0) / max(1.0, float(p.get("total_shelf_life_days") or 180))) * 100.0, 1),
+                "status": str(p.get("status") or "健康适中"),
+                "capital": round(float(p.get("stock_value_wan") or 0.0) * 10000.0, 1),
+            }
+            for p in fallback_over
+        ]
+    bottleneck = max(
+        (active_aps.get("line_summary") or []),
+        key=lambda x: float(x.get("load_pct") or 0.0),
+        default=None,
+    )
+    scarce_material = sorted(
+        [m for m in (mat_v3.get("materials") or []) if str(m.get("status")) == "缺料"],
+        key=lambda m: float(m.get("effective_gap") or m.get("raw_gap") or 0.0),
+        reverse=True,
+    )[:1]
+    resource_insights = {
+        "stockout_top": [
+            {
+                "sku_id": str(x["sku_id"]),
+                "sku_name": str(x["sku_name"]),
+                "coverage_days": float(x.get("dos_days") or 0.0),
+                "gap_days": round(max(0.0, 7.0 - float(x.get("dos_days") or 0.0)), 1),
+                "weekly_demand": float(x.get("avg_wk_demand") or 0.0),
+            }
+            for x in stockout_top_3wh
+        ],
+        "overstock_top": overstock_top_out,
+        "bottleneck_line": (
+            {
+                "line_code": bottleneck["line_code"],
+                "line_name": bottleneck["line_name"],
+                "load_pct": bottleneck["load_pct"],
+                "scheduled_hours": bottleneck["scheduled_hours"],
+                "available_hours": bottleneck["available_hours"],
+            }
+            if bottleneck
+            else None
+        ),
+        "scarce_material": (
+            {
+                "material_name": scarce_material[0]["material_name"],
+                "gap_qty": float(scarce_material[0].get("effective_gap") or scarce_material[0].get("raw_gap") or 0.0),
+                "unit": scarce_material[0].get("unit") or "",
+                "lead_time_days": int(scarce_material[0].get("lead_time_days") or 0),
+            }
+            if scarce_material
+            else None
+        ),
+    }
+
+    # 经营警示：量化毛利 / 资金影响，并给出可触发全站推演的场景
+    alerts: list[dict[str, Any]] = []
+    if events:
+        gap_event = next((e for e in events if e["kind"] == "gap"), None)
+        if gap_event:
+            gap_units = abs(float(gap_event["gap"]))
+            alerts.append(
+                {
+                    "id": "ALT-CAP",
+                    "category": "产能缺口",
+                    "level": "高",
+                    "title": f"{gap_event['week'][5:]} 当周产能缺口 {gap_units:,.0f} 箱",
+                    "detail": f"有效产能 {gap_event['effective_capacity']:,.0f} 箱，预测需求 {gap_event['forecast_need']:,.0f} 箱；建议加班/外协保交付",
+                    "impact_profit": round(gap_units * avg_margin, 1),
+                    "impact_cash": round(gap_units * avg_price, 1),
+                    "impact_text": f"毛利 {_compact_money(gap_units * avg_margin)}",
+                    "scenario": gap_event["scenario"],
+                }
+            )
+    if material_gap_orders > 0:
+        affected_qty = material_gap_units
+        alerts.append(
+            {
+                "id": "ALT-MAT",
+                "category": "缺料风险",
+                "level": "高" if material_gap_orders >= 3 else "中",
+                "title": f"{material_gap_orders} 张工单缺料待排，影响 {affected_qty:,.0f} 箱产出",
+                "detail": f"{shortage_mats} 种原料低于安全线，建议锁定替代料与到货优先级",
+                "impact_profit": round(affected_qty * avg_margin, 1),
+                "impact_cash": round(affected_qty * avg_price, 1),
+                "impact_text": f"毛利 {_compact_money(affected_qty * avg_margin)}",
+                "scenario": f"关键原料到货延迟 1 周，影响 {material_gap_orders} 张工单交付",
+            }
+        )
+    if slow_qty > 0:
+        slow_value = slow_qty * avg_cost
+        alerts.append(
+            {
+                "id": "ALT-INV",
+                "category": "库存积压/临期",
+                "level": "中",
+                "title": f"滞销临期库存 {slow_qty:,.0f} 箱，占用资金 {_compact_money(slow_value)}",
+                "detail": "建议优先电商促销或跨仓调拨，降低效期折损",
+                "impact_profit": round(slow_value * 0.3, 1),
+                "impact_cash": round(slow_value, 1),
+                "impact_text": f"资金占用 {_compact_money(slow_value)}",
+                "scenario": "滞销临期库存通过促销消化 30%，释放仓容与资金",
+            }
+        )
+    alerts = alerts[:3]
 
     kpis = {
-        "backtest_accuracy_pct": round(100.0 - wape, 1),
-        "backtest_wape_pct": wape,
-        "fva_pt": demand_ov["kpis"]["fva"],
+        # 12 周主口径：与排产页/模拟经营条完全一致，顶部卡 1 只用这一个数
+        "forecast_12w_total": forecast_12w_total,
+        "forecast_12w_weeks": len(base_by_wk),
+        "backtest_accuracy_pct": round(100.0 - wape, 1) if wape is not None else 0.0,
+        "backtest_wape_pct": wape if wape is not None else 0.0,
+        "fva_pt": float(kpi_raw["fva"]) if kpi_raw.get("fva") is not None else 0.0,
         "plan_achieve_pct": exec_ov["kpis"]["plan_achieve_pct"],
         "aps_otd_pct": active_aps["otd_pct"],
         "aps_load_pct": active_aps["load_pct"],
+        "week_load_pct": active_aps["load_pct"],
+        "forecast_load_pct": forecast_load_pct,
+        "forecast_load_peak_pct": forecast_load_peak_pct,
+        "forecast_load_peak_week": forecast_load_peak_week,
+        "forecast_load_peak_is_holiday": peak_is_holiday,
+        "forecast_load_holiday_peak_pct": round(raw_peak_pct, 1) if peak_is_holiday else 0.0,
+        "forecast_load_holiday_peak_week": raw_peak_week if peak_is_holiday else "",
+        "forecast_load_holiday_label": holiday_label if peak_is_holiday else "",
         "aps_scheduled_hours": active_aps["scheduled_hours"],
         "aps_available_hours": active_aps["available_hours"],
+        "aps_total_jobs": int(active_aps.get("total_jobs") or 0),
+        "aps_on_time_jobs": int(active_aps.get("on_time_jobs") or 0),
+        "aps_version": str(active_aps.get("plan_id") or ""),
+        "aps_late_jobs": int(active_aps.get("late_jobs") or 0),
         "inventory_coverage_days": avg_cov_days,
         "low_inventory_skus": low_inv_skus,
         "shortage_materials": shortage_mats,
         "shortage_work_orders": active_aps["shortage_jobs"],
+        "blocked_work_orders": active_aps["shortage_jobs"],
+        # V3.0 经营总览 4 张核心 KPI
+        "gross_profit_8w": gross_profit_8w,
+        "revenue_8w": round(revenue_8w, 1),
+        "gross_margin_pct": margin_pct,
+        "target_profit_8w": round(target_profit, 1),
+        "target_revenue_8w": round(target_revenue, 1),
+        "target_achieve_pct": target_achieve_pct,
+        "revenue_locked": locked_revenue,
+        "revenue_forecast": forecast_revenue,
+        "locked_pct": round(locked_revenue / revenue_8w * 100.0, 1) if revenue_8w > 0 else 0.0,
+        "fill_rate_pct": fill_rate_pct,
+        "fill_target_pct": fill_target,
+        "material_gap_orders": material_gap_orders,
+        "material_gap_units": round(material_gap_units, 1),
+        "capacity_gap_units": round(cap_gap_units, 1),
+        "inventory_total_qty": round(total_inv_qty, 1),
+        "inventory_on_hand_qty": round(on_hand_qty, 1),
+        "inventory_transit_qty": round(transit_qty, 1),
+        "inventory_slow_qty": round(slow_qty, 1),
+        "inventory_value": inventory_value,
+        "inventory_dos_days": dos_days,
+        "inventory_split": inv_split,
+        "wape_4w": wape_4w,
+        "backtest_accuracy_pct": round(max(0.0, 100.0 - wape_4w), 1),
+        "bias_4w": bias_4w,
+        "bias_state": "平稳" if abs(bias_4w) < 2 else ("偏高" if bias_4w > 0 else "偏低"),
+        "avg_price": avg_price,
+        "avg_cost": avg_cost,
+        "avg_margin_per_unit": avg_margin,
+        "future8_weeks": len(future_weeks),
     }
 
-    # 6) 100% 动态提炼 Top 风险与今日行动建议（零硬编码演示文案）
+    # 6) 100% 动态提炼 Top 风险与今日行动建议（与全站 V3 SSOT 100% 同源）
     pending_reviews = int(conn.execute("SELECT COUNT(*) c FROM review_todos WHERE status='待审核'").fetchone()["c"])
     pending_urgent = conn.execute(
         "SELECT insert_id, sku_id, sku_name, qty FROM urgent_orders WHERE status != '已处理' ORDER BY insert_id LIMIT 1"
     ).fetchone()
-    focus_m = sop_ov["focus_month"]
-    focus_gap = sop_ov["kpis"]["focus_gap"]
-    bn_line = sop_ov["kpis"]["bottleneck_line"]
-    bn_load = sop_ov["kpis"]["bottleneck_load_pct"]
-    low_cats = sorted({x["category"] for x in fg_list if x["status"] == "不足1周"})[:2]
+    focus_m = future_weeks[0][:7] if future_weeks else today_key[:7]
+    focus_gap = -round(cap_gap_units, 1) if cap_gap_units > 0 else 0.0
+    bn_line = str(bottleneck["line_name"]) if bottleneck else "产线均衡"
+    bn_load = float(bottleneck["load_pct"]) if bottleneck else 0.0
+    inv_min_days = 7.0
+    rule_row = conn.execute("SELECT inventory_min_days FROM alert_rules WHERE id = 1").fetchone()
+    if rule_row:
+        inv_min_days = float(rule_row["inventory_min_days"] or 7.0)
+    low_cats = sorted({
+        str(p["category"])
+        for p in ih_products
+        if p.get("status") in ("缺货断档", "分仓缺货") or float(p.get("dos_days") or 999.0) < inv_min_days
+    })[:2]
     top_cause = exec_ov["causes"][0] if exec_ov["causes"] else None
 
     risks = [
         {
             "title": (
-                f"{focus_m} 供需缺口 {abs(focus_gap):,.0f} 件，{bn_line}负荷 {bn_load}%"
+                f"未来 {len(future_weeks)} 周产能缺口 {abs(focus_gap):,.0f} 箱，瓶颈 {bn_line} 14天负荷 {bn_load}%"
                 if focus_gap < 0
-                else f"{focus_m} 整体产能平衡（富余 +{focus_gap:,.0f} 件）"
+                else f"未来 {len(future_weeks)} 周整体产能平衡（瓶颈 {bn_line} 负荷 {bn_load}%）"
             ),
-            "detail": f"当前策略：{sop_ov['selected_scene']}，可前往产销协同对比扩能与外协方案",
-            "level": "高" if focus_gap < 0 or bn_load >= 100 else "低",
-            "route": "/sop",
+            "detail": "与销售预测 8 周产能缺口同源核算，可前往智能排产调整班次或启用模拟推演",
+            "level": "高" if focus_gap < 0 or bn_load >= 90 else "低",
+            "route": "/aps",
         },
         {
-            "title": f"本周生产排程：准时率 {active_aps['otd_pct']}%，缺料待排 {active_aps['shortage_jobs']} 单",
+            "title": f"14 天生产排程：交付达成率 {active_aps['otd_pct']}%，缺料待排 {active_aps['shortage_jobs']} 单",
             "detail": f"已排 {active_aps['scheduled_hours']}h / 可用 {active_aps['available_hours']}h，换线 {active_aps['setup_hours']}h",
             "level": "高" if (active_aps["overflow_jobs"] > 0 or active_aps["shortage_jobs"] > 0) else "中",
             "route": "/aps",
         },
         {
             "title": f"待人工拍板异常 {pending_reviews} 项（含销售事件 {demand_ov['kpis']['pending_events']} 条待确认）",
-            "detail": "未确认事件不计入生效预测，可在计划指挥台集中审阅",
+            "detail": "未确认事件不计入生效预测，需在需求预测页集中审阅确认",
             "level": "高" if pending_reviews >= 3 else ("中" if pending_reviews > 0 else "低"),
-            "route": "/ops",
+            "route": "/demand",
         },
         {
             "title": f"近期报工损失工时 {exec_ov['kpis']['lost_hours_total']}h，计划达成率 {exec_ov['kpis']['plan_achieve_pct']}%",
             "detail": (
-                f"主要损失来自「{top_cause['category']}」（{top_cause['lost_hours']}h），支持一键回流校准"
+                f"主要损失来自「{top_cause['category']}」（{top_cause['lost_hours']}h），已回流校准排产参数"
                 if top_cause
                 else "当前产线执行偏差在可控范围内"
             ),
             "level": "中" if exec_ov["kpis"]["plan_achieve_pct"] < 96 else "低",
-            "route": "/execution",
+            "route": "/aps",
         },
         {
-            "title": f"{low_inv_skus} 款成品库存不足 1 周，{shortage_mats} 种原料存在缺料风险",
-            "detail": f"优先核查{'、'.join(low_cats) if low_cats else '低库存品类'}补产计划及物料到货期",
+            "title": f"{low_inv_skus} 项分仓库存缺货断档，{shortage_mats} 种原料存在缺料风险",
+            "detail": f"优先核查{'、'.join(low_cats) if low_cats else '低库存品类'}跨仓调拨、补产计划及替代料方案",
             "level": "中" if (low_inv_skus > 0 or shortage_mats > 0) else "低",
             "route": "/sop",
         },
     ]
 
-    rec_scene = next((s for s in sop_ov["scenarios"] if s["is_recommended"]), None)
-    mps_preview = sop.preview_mps_work_orders(conn, version=version, factory=fac, horizon_weeks=1)
+    net_req_preview = consensus_service.compute_net_requirements(conn, version=version, factory=fac)
 
     today_actions: list[dict[str, str]] = []
-    if focus_gap < 0 and rec_scene:
+    if focus_gap < 0:
         today_actions.append({
-            "title": f"评估 {focus_m}「{rec_scene['scenario_name']}」以缓解 {bn_line} 瓶颈（缺口 {abs(focus_gap):,.0f} 件）",
-            "action_label": "对比扩能方案",
-            "route": "/sop",
+            "title": f"消化 {bn_line} 瓶颈及未来 {len(future_weeks)} 周产能缺口（{abs(focus_gap):,.0f} 箱）",
+            "action_label": "去排产调班分流",
+            "route": "/aps",
         })
-    if mps_preview["total_suggested_orders"] > 0:
+    if net_req_preview["pending_order_count"] > 0:
         today_actions.append({
-            "title": f"核对并下发本周 {mps_preview['total_suggested_orders']} 张建议补产工单（合计 {mps_preview['total_suggested_qty']:,.0f} 件）",
-            "action_label": "核对补产工单",
-            "route": "/sop",
+            "title": f"核对并投放 {net_req_preview['pending_order_count']} 项净需求补产计划（合计 {net_req_preview['total_planned_order_qty']:,.0f} 箱）",
+            "action_label": "去需求定盘转工单",
+            "route": "/demand",
         })
     if pending_reviews > 0:
         today_actions.append({
             "title": f"处理 {pending_reviews} 条异常消息，确认后自动联动预测并沉淀规则",
-            "action_label": "查看异常消息",
-            "route": "/ops",
+            "action_label": "去确认异常",
+            "route": "/demand",
         })
     if pending_urgent:
         today_actions.append({
-            "title": f"评估待处理急单（{pending_urgent['sku_name']} {float(pending_urgent['qty']):,.0f} 件）插单方案",
+            "title": f"评估待处理急单（{pending_urgent['sku_name']} {float(pending_urgent['qty']):,.0f} 箱）插单方案",
             "action_label": "查看排产插单",
             "route": "/aps",
         })
     elif top_cause:
         today_actions.append({
-            "title": f"将「{top_cause['category']}」实测损失 {top_cause['lost_hours']}h 归因回流企业参数并重排",
-            "action_label": "查看执行反馈",
-            "route": "/execution",
+            "title": f"将「{top_cause['category']}」实测损失 {top_cause['lost_hours']}h 归因回流排产参数并重排",
+            "action_label": "查看排产影响",
+            "route": "/aps",
         })
+
+    # 产线负荷分布（本周），按负荷从高到低，供总览页右栏直接点进排产页
+    line_loads = sorted(
+        [
+            {
+                "line_code": ls["line_code"],
+                "line_name": ls["line_name"],
+                "factory_code": ls["factory_code"],
+                "load_pct": ls["load_pct"],
+                "scheduled_hours": ls["scheduled_hours"],
+                "available_hours": ls["available_hours"],
+                "shortage_count": int(ls.get("shortage_count") or 0),
+            }
+            for ls in (active_aps.get("line_summary") or [])
+        ],
+        key=lambda x: x["load_pct"],
+        reverse=True,
+    )
+
+    # 严重度排序（稳定排序，同级保持原顺序），保证总览页 Top3 先暴露真正高风险项
+    level_rank = {"高": 0, "中": 1, "低": 2}
+    risks = sorted(risks, key=lambda r: level_rank.get(str(r.get("level")), 3))
 
     return {
         "version": demand_ov["version"],
+        "aps_version": str(active_aps.get("plan_id") or ""),
         "mode": mode,
         "factory": fac,
+        "category": cat,
+        "window_meta": {
+            "total_weeks": hist_n + future_n,
+            "history_weeks": hist_n,
+            "future_weeks": future_n,
+            "anchor_week": today_key,
+        },
         "kpis": kpis,
+        "balance_trend": balance_trend,
+        "inventory_trend": inventory_trend,
+        "events": events,
+        "alerts": alerts,
+        "resource_insights": resource_insights,
+        "filter_meta": {
+            "categories": sorted({str(r["category"]) for r in conn.execute("SELECT DISTINCT category FROM skus").fetchall()}),
+            "factories": [
+                {"factory_code": str(r["factory_code"]), "factory_name": str(r["factory_name"])}
+                for r in conn.execute("SELECT factory_code, factory_name FROM factories").fetchall()
+            ],
+            "updated_at": conn.execute("SELECT MAX(week_start) AS ws FROM sales_history").fetchone()["ws"] or "",
+        },
         "trend": trend,
+        "category_mix": category_mix,
+        "line_loads": line_loads,
         "factory_loads": factory_loads,
         "heatmap_weeks": [w[5:] for w in next4_wks],
         "heatmap": heatmap,

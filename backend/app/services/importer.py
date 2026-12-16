@@ -13,6 +13,7 @@ import openpyxl
 
 from backend.app.config import get_settings
 from backend.app.db.connection import append_audit, now_iso
+from backend.app.services.shelf_life import material_min_shelf_life, sku_min_shelf_life
 
 
 def _str(val: Any, default: str = "") -> str:
@@ -150,7 +151,12 @@ def import_seed_workbooks(
             std_rate = _float(r.get("标准产出率"), 100.0)
             eff_ratio = _float(r.get("有效产出率"), 0.95)
             conn.execute(
-                "INSERT OR REPLACE INTO production_lines VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                """
+                INSERT OR REPLACE INTO production_lines
+                (line_code, line_name, factory_code, category, shift_text, workdays_per_wk, hours_per_day,
+                 weekly_hours, std_rate, eff_ratio, net_rate, changeover_min, status, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
                 (_str(r.get("产线")), _str(r.get("产线名称")), _str(r.get("工厂")),
                  _str(r.get("品类")), _str(r.get("班次")), wk_days, h_day,
                  round(wk_days * h_day, 2), std_rate, eff_ratio,
@@ -162,7 +168,13 @@ def import_seed_workbooks(
         rows = _read_sheet_dicts(wb1, "SKU主数据")
         for r in rows:
             conn.execute(
-                "INSERT OR REPLACE INTO skus VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                """
+                INSERT OR REPLACE INTO skus
+                (sku_id, sku_name, brand, category, main_channel, second_channel, main_channel_share,
+                 main_line, factory_code, unit, shelf_life_days, launch_date, demand_class, owner,
+                 status, seasonality_amp, confidence_band, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
                 (_str(r.get("SKU")), _str(r.get("商品名称")), _str(r.get("品牌")),
                  _str(r.get("品类")), _str(r.get("主渠道")), _str(r.get("第二渠道")),
                  _float(r.get("主渠道占比"), 1.0), _str(r.get("主产线")), _str(r.get("工厂")),
@@ -488,18 +500,22 @@ def import_seed_workbooks(
             status = "缺料" if pw_gap > 0 else ("低于安全库存" if on_hand < safety else "充足")
             jan_dem = _float(r.get("1月毛需求"), 0.0)
             jan_gap = max(0.0, round(jan_dem - on_hand - in_transit, 2))
+            mid = _str(r.get("物料"))
+            mtype = _str(r.get("物料类型"), "原料")
             conn.execute(
                 """
                 INSERT OR REPLACE INTO material_inventory
                 (material_id, material_name, material_type, unit, on_hand, safety_stock,
                  in_transit, eta_date, lead_time_days, supplier, plan_week_demand,
-                 plan_week_gap, status, jan_gross_demand, jan_net_gap, time_risk, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 plan_week_gap, status, jan_gross_demand, jan_net_gap, time_risk, notes,
+                 min_shelf_life_days)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
-                (_str(r.get("物料")), _str(r.get("物料名称")), _str(r.get("物料类型"), "原料"),
+                (mid, _str(r.get("物料名称")), mtype,
                  _str(r.get("单位"), "kg"), on_hand, safety, in_transit, _str(r.get("在途到货日")),
                  _int(r.get("供应周期"), 7), _str(r.get("供应商")), pw_dem, pw_gap, status,
-                 jan_dem, jan_gap, _str(r.get("计划周时间风险")), _str(r.get("备注"))),
+                 jan_dem, jan_gap, _str(r.get("计划周时间风险")), _str(r.get("备注")),
+                 material_min_shelf_life(mid, mtype)),
             )
         counts["material_inventory"] = len(rows)
 
@@ -509,10 +525,14 @@ def import_seed_workbooks(
             avg_wk = _float(r.get("周均需求"), 0.0)
             cov_wk = round(oh / avg_wk, 2) if avg_wk > 0 else 0.0
             status = "无需求" if avg_wk <= 0 else ("不足1周" if cov_wk < 1 else ("1-2周" if cov_wk < 2 else "充足"))
+            sid = _str(r.get("SKU"))
             conn.execute(
-                "INSERT OR REPLACE INTO finished_goods_inventory VALUES (?,?,?,?,?,?,?,?,?)",
-                (_str(r.get("SKU")), _str(r.get("商品名称")), oh, _float(r.get("在途数量"), 0.0),
-                 _float(r.get("安全库存"), 0.0), avg_wk, cov_wk, status, _str(r.get("备注"))),
+                "INSERT OR REPLACE INTO finished_goods_inventory"
+                " (sku_id, sku_name, on_hand, in_transit, safety_stock, avg_wk_demand, coverage_weeks, status, notes, min_shelf_life_days)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (sid, _str(r.get("商品名称")), oh, _float(r.get("在途数量"), 0.0),
+                 _float(r.get("安全库存"), 0.0), avg_wk, cov_wk, status, _str(r.get("备注")),
+                 sku_min_shelf_life(sid, None)),
             )
         counts["finished_goods_inventory"] = len(rows)
     finally:
@@ -543,7 +563,13 @@ def import_seed_workbooks(
             raw_qty = _maybe_float(r.get("计划数量"))
             plan_qty = raw_qty if raw_qty is not None else round((ph - sh) * nr / 10.0) * 10.0
             conn.execute(
-                "INSERT OR REPLACE INTO work_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                """
+                INSERT OR REPLACE INTO work_orders
+                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
+                 setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
+                 mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
                 (_str(r.get("工单号")), _str(r.get("SKU")), _str(r.get("商品名称")),
                  _str(r.get("产线")), _str(r.get("产线名称")), _str(r.get("工厂")),
                  max(0.0, plan_qty), ph, sh, nr, _str(r.get("交期")), _str(r.get("优先级"), "中"),

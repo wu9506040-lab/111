@@ -9,9 +9,96 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
+from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import aps
 from backend.app.services import forecasting
+from backend.app.services import planning_clocks
+
+
+def _build_inventory_products(conn: sqlite3.Connection, factory: str | None = None) -> list[dict[str, Any]]:
+    """成品库存看板：安全库存、近期预测、当前排产、最短剩余保质期与处置建议。"""
+    rows = conn.execute(
+        """
+        SELECT f.sku_id, COALESCE(NULLIF(f.sku_name, ''), s.sku_name, f.sku_id) AS sku_name,
+               f.on_hand, f.in_transit, f.safety_stock, f.avg_wk_demand, f.coverage_weeks,
+               COALESCE(f.min_shelf_life_days, 90) AS min_shelf_life_days,
+               COALESCE(s.unit, '件') AS unit, COALESCE(s.factory_code, '') AS factory_code,
+               COALESCE(s.category, '') AS category
+        FROM finished_goods_inventory f
+        LEFT JOIN skus s ON s.sku_id = f.sku_id
+        WHERE (? = 'all' OR s.factory_code = ?)
+        ORDER BY (f.on_hand - f.safety_stock) ASC, f.coverage_weeks ASC
+        """,
+        (factory or "all", factory or "all"),
+    ).fetchall()
+
+    # 当前排产量严格取「唯一生效排程表」中真正排上的工单（缺料待排/排不下不计入），并按工厂过滤
+    scheduled: dict[str, float] = {}
+    sched_rows = conn.execute(
+        """
+        SELECT sku_id, SUM(plan_qty) AS qty
+        FROM active_aps_schedule
+        WHERE status = '已排产' AND (? = 'all' OR factory_code = ?)
+        GROUP BY sku_id
+        """,
+        (factory or "all", factory or "all"),
+    ).fetchall()
+    for r in sched_rows:
+        scheduled[str(r["sku_id"])] = float(r["qty"] or 0.0)
+    if not scheduled:
+        # 兼容尚未发布生效排程的数据库：以已下达且不缺料的工单计划量兜底，避免全表显示 0
+        for r in conn.execute(
+            """
+            SELECT sku_id, SUM(plan_qty) AS qty
+            FROM work_orders
+            WHERE kitting_status != '缺料' AND (? = 'all' OR factory_code = ?)
+            GROUP BY sku_id
+            """,
+            (factory or "all", factory or "all"),
+        ).fetchall():
+            scheduled[str(r["sku_id"])] = float(r["qty"] or 0.0)
+
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        on_hand = float(r["on_hand"] or 0.0)
+        safety = float(r["safety_stock"] or 0.0)
+        shelf = int(r["min_shelf_life_days"] or 90)
+        avg_wk = float(r["avg_wk_demand"] or 0.0)
+        cov_wk = float(r["coverage_weeks"] or 0.0)
+        if on_hand < safety:
+            alert_type = "shortage"
+            status_text = "低于安全库存"
+            suggestion = f"缺口 {safety - on_hand:,.0f}，建议补排或紧急采购"
+        elif shelf <= 30:
+            alert_type = "expiry"
+            status_text = "临期风险"
+            suggestion = f"剩余保质期 {shelf} 天，建议优先出货或促销"
+        else:
+            alert_type = "ok"
+            status_text = "正常"
+            suggestion = "水位正常，按计划生产"
+        out.append(
+            {
+                "sku_id": str(r["sku_id"]),
+                "sku_name": str(r["sku_name"]),
+                "category": str(r["category"]),
+                "factory_code": str(r["factory_code"]),
+                "unit": str(r["unit"]),
+                "stock_qty": round(on_hand, 1),
+                "in_transit": round(float(r["in_transit"] or 0.0), 1),
+                "safety_stock": round(safety, 1),
+                "forecast_qty": round(avg_wk * 4.0, 1),
+                "scheduled_qty": round(scheduled.get(str(r["sku_id"]), 0.0), 1),
+                "coverage_weeks": round(cov_wk, 1),
+                "coverage_days": round(cov_wk * 7.0, 1),
+                "min_shelf_life_days": shelf,
+                "alert_type": alert_type,
+                "status_text": status_text,
+                "suggestion": suggestion,
+            }
+        )
+    return out
 
 
 def get_sop_overview(
@@ -295,6 +382,7 @@ def get_sop_overview(
             "next_month_gap": round(float(next_m_gap), 1),
         },
         "otd_calibration_basis": otd_basis,
+        "products": _build_inventory_products(conn, factory),
     }
 
 
@@ -420,12 +508,17 @@ def get_materials_and_kitting(
             "eta_date": str(r["eta_date"] or ""),
             "lead_time_days": int(r["lead_time_days"] or 7),
             "supplier": str(r["supplier"]),
+            "min_shelf_life_days": int(r["min_shelf_life_days"] or 90),
+            "seed_plan_demand": float(r["plan_week_demand"] or 0.0),
             "rem_on_hand": max(0.0, oh - ss),
+            "alloc_on_hand": oh,
+            "bom_demand": 0.0,
             "safety_buffer": min(oh, ss),
             "rem_in_transit": float(r["in_transit"] or 0.0),
             "plan_week_demand": 0.0,
             "allocated_shortage": 0.0,
             "safety_stock_touched": False,
+            "affected_mos": set(),
         }
 
     prio_rank = {"急": 0, "高": 1, "中": 2, "低": 3}
@@ -463,12 +556,20 @@ def get_materials_and_kitting(
                         "material_name": str(leaf["material_name"]),
                         "unit": str(leaf["unit"]),
                         "plan_week_demand": 0.0,
+                        "affected_mos": set(),
                     },
                 )
                 ml["plan_week_demand"] += req
+                ml["affected_mos"].add(str(wo["mo_id"]))
                 continue
             st["plan_week_demand"] += req
-            # 先扣扣除安全库存底线后的可用现货
+            st["bom_demand"] += req
+            # 当前排产需求对应的受影响工单：按交期先后用现货 on_hand 真实冲抵（不预扣安全库存，安全库存只用于状态判定）
+            take_alloc = min(st["alloc_on_hand"], req)
+            st["alloc_on_hand"] -= take_alloc
+            if req - take_alloc > 1e-6:
+                st["affected_mos"].add(str(wo["mo_id"]))
+            # 齐套判定仍保留安全库存红线（不动用安全库存）
             take_oh = min(st["rem_on_hand"], req)
             st["rem_on_hand"] -= take_oh
             rem = req - take_oh
@@ -479,6 +580,7 @@ def get_materials_and_kitting(
                 rem -= take_tr
             if rem > 1e-6:
                 st["allocated_shortage"] += rem
+                st["affected_mos"].add(str(wo["mo_id"]))
                 if st["safety_buffer"] > 0:
                     st["safety_stock_touched"] = True
                 ratio = rem / max(req, 1e-6)
@@ -510,17 +612,21 @@ def get_materials_and_kitting(
 
     materials_summary: list[dict[str, Any]] = []
     for mid, st in inv_state.items():
-        pw_dem = round(st["plan_week_demand"], 1)
-        # 真实分时齐套缺口：直接汇总按交期顺序分配后的实际缺口（考虑在途 ETA 与安全库存红线）
-        pw_gap = round(st["allocated_shortage"], 1)
+        # 排产需求以 ERP 计划周需求快照为准（与 /aps 工单口径同源）；缺失时退回 BOM 展开值
+        pw_dem = round(st["seed_plan_demand"] if st["seed_plan_demand"] > 0 else st["bom_demand"], 1)
+        # 硬缺口严格 = max(0, 排产需求 - 现货)，绝不把「未扣 on_hand 的需求」直接当缺口，也不预扣安全库存
+        pw_gap = round(max(0.0, pw_dem - st["on_hand"]), 1)
         usable_total = max(0.0, st["on_hand"] - st["safety_stock"]) + st["in_transit"]
         jan_dem = round(mat_month_req.get((peak_month, mid), 0.0), 1) if peak_month else 0.0
         jan_gap = max(0.0, round(jan_dem - usable_total, 1))
-        status = (
-            "缺料"
-            if pw_gap > 0
-            else ("触及安全库存" if (st["on_hand"] < st["safety_stock"] or st["safety_stock_touched"]) else "充足")
-        )
+        if pw_gap > 0:
+            # 红标：现货已不够本周排产，真缺料
+            status = "缺料"
+        elif st["on_hand"] < st["safety_stock"] or (st["on_hand"] - pw_dem) < st["safety_stock"]:
+            # 橙标：能排上，但吃掉后水位已贴近/低于安全库存红线
+            status = "触及安全库存"
+        else:
+            status = "充足"
         materials_summary.append({
             "material_id": mid,
             "material_name": st["material_name"],
@@ -528,6 +634,7 @@ def get_materials_and_kitting(
             "unit": st["unit"],
             "supplier": st["supplier"],
             "lead_time_days": st["lead_time_days"],
+            "min_shelf_life_days": st["min_shelf_life_days"],
             "on_hand": st["on_hand"],
             "safety_stock": st["safety_stock"],
             "usable_on_hand": round(max(0.0, st["on_hand"] - st["safety_stock"]), 1),
@@ -535,7 +642,9 @@ def get_materials_and_kitting(
             "eta_date": st["eta_date"] or "—",
             "focus_month": peak_month,
             "plan_week_demand": pw_dem,
+            "bom_demand": round(st["bom_demand"], 1),
             "plan_week_gap": pw_gap,
+            "affected_mo": sorted(st["affected_mos"]),
             "jan_demand": jan_dem,
             "jan_gap": jan_gap,
             "status": status,
@@ -565,15 +674,26 @@ def get_materials_and_kitting(
             fefo_status = "效期关注"
         else:
             fefo_status = "效期安全"
+        on_hand = float(r["on_hand"] or 0.0)
+        safety = float(r["safety_stock"] or 0.0)
+        if on_hand < safety:
+            alert_type = "shortage"
+            suggestion = f"低于安全库存 {safety - on_hand:,.0f}，建议补排或紧急采购"
+        elif life_usage_pct >= 60.0:
+            alert_type = "expiry"
+            suggestion = f"库存已吃掉保质期 {life_usage_pct:.0f}%，建议优先出货或促销"
+        else:
+            alert_type = "ok"
+            suggestion = "水位正常，按计划生产"
         fg_list.append({
             "sku_id": str(r["sku_id"]),
             "sku_name": str(r["sku_name"]),
             "category": str(r["category"]),
             "main_line": str(r["main_line"]),
             "unit": str(r["unit"]),
-            "on_hand": float(r["on_hand"]),
+            "on_hand": on_hand,
             "in_transit": float(r["in_transit"]),
-            "safety_stock": float(r["safety_stock"]),
+            "safety_stock": safety,
             "avg_wk_demand": float(r["avg_wk_demand"]),
             "coverage_weeks": cov_wk,
             "coverage_days": cov_days,
@@ -581,6 +701,8 @@ def get_materials_and_kitting(
             "life_usage_pct": life_usage_pct,
             "fefo_status": fefo_status,
             "status": str(r["status"]),
+            "alert_type": alert_type,
+            "suggestion": suggestion,
         })
 
     return {
@@ -791,14 +913,28 @@ def preview_mps_work_orders(
             [ver, sid, *target_weeks],
         ).fetchone()
         forecast_qty = round(float(fc_r["dem"] or 0.0), 1) if fc_r else 0.0
+        # 中时钟实单冲减：读取客户实单（sales_orders）并计算 GR_t = max(F_t, O_t)
+        ord_r = conn.execute(
+            "SELECT SUM(qty) AS qty FROM sales_orders WHERE sku_id = ? AND status != '已取消'",
+            (sid,),
+        ).fetchone()
+        actual_order_qty = round(float(ord_r["qty"] or 0.0), 1) if ord_r else 0.0
+        netting = planning_clocks.compute_gross_requirement(forecast_qty, actual_order_qty)
+        gross_requirement_qty = netting["gross_requirement_qty"]
+
         fg = fg_map.get(sid) or {}
         on_hand = round(float(fg.get("on_hand") or 0.0), 1)
         in_transit = round(float(fg.get("in_transit") or 0.0), 1)
         safety = round(float(fg.get("safety_stock") or 0.0), 1)
         open_mo = round(existing_wo.get(sid, 0.0), 1)
 
-        net_gap = round(max(0.0, forecast_qty + safety - on_hand - in_transit - open_mo), 1)
-        suggested_qty = float(math.ceil(net_gap / 50.0) * 50) if net_gap >= 25.0 else 0.0
+        # 慢时钟 15% 安全库存防抖死区判定
+        deadband_pct = float(planning_clocks.get_clock_policies(conn)["slow_clock"]["safety_stock_deadband_pct"])
+        db_check = planning_clocks.evaluate_stock_replenishment_deadband(on_hand, safety, deadband_pct=deadband_pct)
+
+        net_gap = round(max(0.0, gross_requirement_qty + safety - on_hand - in_transit - open_mo), 1)
+        deadband_suppressed = bool(db_check["in_deadband"] and net_gap <= safety * (deadband_pct / 100.0))
+        suggested_qty = 0.0 if deadband_suppressed else (float(math.ceil(net_gap / 50.0) * 50) if net_gap >= 25.0 else 0.0)
         # FEFO 保质期单批上限保护：单次投产批量不超过保质期 50% 的可消化销量，避免生产即临期
         shelf_life_days = int(s["shelf_life_days"] or 180)
         avg_daily = max(float(fg.get("avg_wk_demand") or forecast_qty or 70.0) / 7.0, 1.0)
@@ -840,6 +976,10 @@ def preview_mps_work_orders(
                 "factory_code": str(s["factory_code"]),
                 "unit": str(s["unit"]),
                 "forecast_qty": forecast_qty,
+                "actual_order_qty": actual_order_qty,
+                "gross_requirement_qty": gross_requirement_qty,
+                "consumption_source": netting["consumption_source"],
+                "deadband_suppressed": deadband_suppressed,
                 "on_hand": on_hand,
                 "in_transit": in_transit,
                 "safety_stock": safety,
@@ -944,3 +1084,1290 @@ def commit_mps_work_orders(
             "shortage_jobs": active["shortage_jobs"],
         },
     }
+
+
+# ============================================================================
+# V3.0 库存健康工作台：多仓网络、临期 <1/3 效期、跨仓调拨算账与替代料齐套
+# ============================================================================
+
+_DEFAULT_WAREHOUSES: tuple[dict[str, Any], ...] = (
+    {
+        "warehouse_code": "WH-DG",
+        "warehouse_name": "华南东莞总仓",
+        "role": "CDC",
+        "region": "华南",
+        "capacity_cases": 18000.0,
+        "freight_per_truck": 0.0,
+        "cases_per_truck": 1500.0,
+    },
+    {
+        "warehouse_code": "WH-JX",
+        "warehouse_name": "华东嘉兴中转仓",
+        "role": "RDC",
+        "region": "华东",
+        "capacity_cases": 9500.0,
+        "freight_per_truck": 10500.0,
+        "cases_per_truck": 1500.0,
+    },
+    {
+        "warehouse_code": "WH-TJ",
+        "warehouse_name": "华北天津分仓",
+        "role": "RDC",
+        "region": "华北",
+        "capacity_cases": 7500.0,
+        "freight_per_truck": 13800.0,
+        "cases_per_truck": 1500.0,
+    },
+)
+
+_DEFAULT_ALTERNATES: tuple[dict[str, Any], ...] = (
+    {
+        "material_id": "M-003",
+        "alt_material_id": "ALT-M003",
+        "alt_material_name": "海南金钻凤梨果馅（已审批替代料）",
+        "supplier": "海南绿源果业",
+        "available_qty": 650.0,
+        "unit": "kg",
+        "conversion_ratio": 1.0,
+        "cost_delta_pct": 2.4,
+        "approved_by": "品控部·王总监",
+    },
+    {
+        "material_id": "M-004",
+        "alt_material_id": "ALT-M004",
+        "alt_material_name": "国产浓缩果汁基料 B（已审批替代料）",
+        "supplier": "广东佳味食品科技",
+        "available_qty": 480.0,
+        "unit": "kg",
+        "conversion_ratio": 1.0,
+        "cost_delta_pct": -1.8,
+        "approved_by": "品控部·王总监",
+    },
+    {
+        "material_id": "M-002",
+        "alt_material_id": "ALT-M002",
+        "alt_material_name": "华南特级麦芽糖基料（已审批替代料）",
+        "supplier": "广西糖业集团",
+        "available_qty": 1800.0,
+        "unit": "kg",
+        "conversion_ratio": 1.0,
+        "cost_delta_pct": 1.5,
+        "approved_by": "研发部·李工",
+    },
+    {
+        "material_id": "M-006",
+        "alt_material_id": "ALT-M006",
+        "alt_material_name": "国产碱化可可粉 A2（已审批替代料）",
+        "supplier": "无锡可可原料厂",
+        "available_qty": 320.0,
+        "unit": "kg",
+        "conversion_ratio": 1.0,
+        "cost_delta_pct": -3.2,
+        "approved_by": "品控部·王总监",
+    },
+)
+
+
+def ensure_inventory_health_seeded(conn: sqlite3.Connection) -> None:
+    """幂等建表并补齐 V3.0 多仓分布、食品保质期与已审批替代料演示种子。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS warehouses (
+            warehouse_code TEXT PRIMARY KEY,
+            warehouse_name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'RDC',
+            region TEXT NOT NULL DEFAULT '',
+            capacity_cases REAL NOT NULL DEFAULT 10000,
+            freight_per_truck REAL NOT NULL DEFAULT 10000,
+            cases_per_truck REAL NOT NULL DEFAULT 1500,
+            is_active INTEGER NOT NULL DEFAULT 1
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS warehouse_sku_stock (
+            warehouse_code TEXT NOT NULL,
+            sku_id TEXT NOT NULL,
+            on_hand REAL NOT NULL DEFAULT 0,
+            in_transit REAL NOT NULL DEFAULT 0,
+            safety_stock REAL NOT NULL DEFAULT 0,
+            avg_wk_demand REAL NOT NULL DEFAULT 0,
+            min_shelf_life_days INTEGER NOT NULL DEFAULT 90,
+            total_shelf_life_days INTEGER NOT NULL DEFAULT 180,
+            PRIMARY KEY (warehouse_code, sku_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS material_alternates (
+            material_id TEXT PRIMARY KEY,
+            alt_material_id TEXT NOT NULL,
+            alt_material_name TEXT NOT NULL,
+            supplier TEXT NOT NULL DEFAULT '',
+            available_qty REAL NOT NULL DEFAULT 0,
+            unit TEXT NOT NULL DEFAULT 'kg',
+            conversion_ratio REAL NOT NULL DEFAULT 1.0,
+            cost_delta_pct REAL NOT NULL DEFAULT 0.0,
+            is_enabled INTEGER NOT NULL DEFAULT 0,
+            approved_by TEXT NOT NULL DEFAULT '品控部',
+            updated_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+    wh_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM warehouses").fetchone()["c"])
+    if wh_cnt == 0:
+        for wh in _DEFAULT_WAREHOUSES:
+            conn.execute(
+                """
+                INSERT INTO warehouses
+                (warehouse_code, warehouse_name, role, region, capacity_cases, freight_per_truck, cases_per_truck, is_active)
+                VALUES (?,?,?,?,?,?,?,1)
+                """,
+                (
+                    wh["warehouse_code"],
+                    wh["warehouse_name"],
+                    wh["role"],
+                    wh["region"],
+                    wh["capacity_cases"],
+                    wh["freight_per_truck"],
+                    wh["cases_per_truck"],
+                ),
+            )
+
+    # 幂等版本控制：确保全网 3 仓 5 色健康度与仓容饱和度始终符合 V3.0 年货旺季黄金主线口径
+    seed_ver_tag = "20261215-v3-golden"
+    meta_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
+    cur_ver = ""
+    if meta_tbl:
+        m_row = conn.execute("SELECT value FROM meta WHERE key = 'v3_golden_seed_ver'").fetchone()
+        if m_row:
+            cur_ver = str(m_row["value"] or "")
+
+    ws_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM warehouse_sku_stock").fetchone()["c"])
+    if ws_cnt == 0 or cur_ver != seed_ver_tag:
+        conn.execute("DELETE FROM warehouse_sku_stock")
+        fg_rows = conn.execute(
+            """
+            SELECT f.sku_id, f.on_hand, f.in_transit, f.safety_stock, f.avg_wk_demand,
+                   COALESCE(s.shelf_life_days, 180) AS shelf_life_days,
+                   COALESCE(s.category, '') AS category
+            FROM finished_goods_inventory f
+            LEFT JOIN skus s ON s.sku_id = f.sku_id
+            ORDER BY f.sku_id
+            """
+        ).fetchall()
+
+        # 明星演示主线（SKU-1002 酥心糖礼盒、SKU-1009 坚果礼盒）+ 标杆工厂 5 色健康度结构：
+        # 健康适中 ~57% / 偏低预警 ~17% / 缺货断档 ~9.5% / 积压超储 ~9.5% / 临期呆滞 ~7%
+        wh_used_totals = {"WH-DG": 0.0, "WH-JX": 0.0, "WH-TJ": 0.0}
+        for idx, r in enumerate(fg_rows):
+            sid = str(r["sku_id"])
+            base_it = float(r["in_transit"] or 0.0)
+            base_wk = max(160.0, float(r["avg_wk_demand"] or 0.0))
+            total_life = max(90, int(r["shelf_life_days"] or 180))
+
+            # (warehouse_code, demand_share, target_dos_days, life_ratio, extra_transit)
+            if sid in ("SKU-1002", "SKU-1009"):
+                # 明星主线：嘉兴仓急缺（~4.2天），东莞总仓健康富余（~25天）可跨仓调拨
+                plan_specs = [
+                    ("WH-DG", 0.44, 25.0, 0.76, 180.0),
+                    ("WH-JX", 0.36, 4.2, 0.72, 120.0),
+                    ("WH-TJ", 0.20, 20.0, 0.70, 60.0),
+                ]
+            elif sid == "SKU-1003":
+                # 区域缺货（嘉兴仓）+ 华北偏低预警
+                plan_specs = [
+                    ("WH-DG", 0.44, 22.0, 0.74, 120.0),
+                    ("WH-JX", 0.36, 4.6, 0.68, 90.0),
+                    ("WH-TJ", 0.20, 10.8, 0.70, 40.0),
+                ]
+            elif sid == "SKU-1004":
+                # 总仓缺货（单仓降级模式下亦可见断货补产演示）+ 嘉兴健康
+                plan_specs = [
+                    ("WH-DG", 0.44, 4.4, 0.72, 90.0),
+                    ("WH-JX", 0.36, 22.5, 0.74, 110.0),
+                    ("WH-TJ", 0.20, 10.5, 0.70, 40.0),
+                ]
+            elif sid == "SKU-1005":
+                # 食品临期预警（<1/3 保质期）
+                plan_specs = [
+                    ("WH-DG", 0.42, 18.0, 0.24, 0.0),
+                    ("WH-JX", 0.35, 16.5, 0.27, 0.0),
+                    ("WH-TJ", 0.23, 19.5, 0.64, 30.0),
+                ]
+            elif sid == "SKU-1006":
+                # 东莞临期 1 批 + 天津偏低
+                plan_specs = [
+                    ("WH-DG", 0.44, 17.0, 0.28, 0.0),
+                    ("WH-JX", 0.34, 21.0, 0.74, 60.0),
+                    ("WH-TJ", 0.22, 11.2, 0.72, 40.0),
+                ]
+            elif sid in ("SKU-1007", "SKU-1008"):
+                # 局部积压超储（>42天周转）
+                plan_specs = [
+                    ("WH-DG", 0.44, 46.0, 0.56, 80.0),
+                    ("WH-JX", 0.34, 21.5 if sid == "SKU-1007" else 11.0, 0.66, 50.0),
+                    ("WH-TJ", 0.22, 48.0, 0.50, 30.0),
+                ]
+            elif idx % 2 == 0:
+                # 其余品项：嘉兴偏低预警，其余健康
+                plan_specs = [
+                    ("WH-DG", 0.45, 22.0, 0.78, 120.0),
+                    ("WH-JX", 0.33, 11.5, 0.75, 80.0),
+                    ("WH-TJ", 0.22, 23.0, 0.72, 50.0),
+                ]
+            else:
+                # 全仓健康适中
+                plan_specs = [
+                    ("WH-DG", 0.45, 23.0, 0.80, 110.0),
+                    ("WH-JX", 0.33, 21.0, 0.76, 70.0),
+                    ("WH-TJ", 0.22, 24.0, 0.74, 40.0),
+                ]
+
+            for wh_code, dem_share, target_dos, life_ratio, extra_it in plan_specs:
+                wk_d = round(base_wk * dem_share, 1)
+                daily_d = wk_d / 7.0
+                oh_val = round(max(60.0, daily_d * target_dos), 0)
+                ss_val = round(max(100.0, daily_d * 8.0), 0)
+                it_val = round(base_it * dem_share + extra_it, 0)
+                rem_life = max(14, int(total_life * life_ratio))
+                wh_used_totals[wh_code] = wh_used_totals.get(wh_code, 0.0) + oh_val
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO warehouse_sku_stock
+                    (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """,
+                    (wh_code, sid, oh_val, it_val, ss_val, wk_d, rem_life, total_life),
+                )
+
+        # 按标杆工厂真实仓容饱和度校准仓容上限（东莞 ~76%、嘉兴 ~64%、天津 ~92% 偏高预警）
+        target_sat = {"WH-DG": 0.76, "WH-JX": 0.64, "WH-TJ": 0.92}
+        for wcode, sat in target_sat.items():
+            used = wh_used_totals.get(wcode, 0.0)
+            if used > 0:
+                cap = round(max(4000.0, used / sat) / 100.0) * 100.0
+                conn.execute("UPDATE warehouses SET capacity_cases = ? WHERE warehouse_code = ?", (cap, wcode))
+
+        # 同步规范表 warehouse_inventory
+        wi_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='warehouse_inventory'").fetchone()
+        if wi_tbl:
+            conn.execute("DELETE FROM warehouse_inventory")
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO warehouse_inventory
+                (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days)
+                SELECT warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days
+                FROM warehouse_sku_stock
+                """
+            )
+        if meta_tbl:
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES ('v3_golden_seed_ver', ?, ?)",
+                (seed_ver_tag, now_iso()),
+            )
+
+    alt_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM material_alternates").fetchone()["c"])
+    if alt_cnt == 0:
+        ts = now_iso()
+        for alt in _DEFAULT_ALTERNATES:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO material_alternates
+                (material_id, alt_material_id, alt_material_name, supplier, available_qty, unit, conversion_ratio, cost_delta_pct, is_enabled, approved_by, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,0,?,?)
+                """,
+                (
+                    alt["material_id"],
+                    alt["alt_material_id"],
+                    alt["alt_material_name"],
+                    alt["supplier"],
+                    alt["available_qty"],
+                    alt["unit"],
+                    alt["conversion_ratio"],
+                    alt["cost_delta_pct"],
+                    alt["approved_by"],
+                    ts,
+                ),
+            )
+
+    # 同步规范表 alternate_bom（持久化替代料启用/撤销状态，重启不丢失）
+    ab_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='alternate_bom'").fetchone()
+    if ab_tbl:
+        ab_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM alternate_bom").fetchone()["c"])
+        if ab_cnt == 0:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO alternate_bom
+                (material_id, alt_material_id, alt_material_name, supplier, available_qty, unit, conversion_ratio, cost_delta_pct, is_enabled, approved_by, updated_at)
+                SELECT material_id, alt_material_id, alt_material_name, supplier, available_qty, unit, conversion_ratio, cost_delta_pct, is_enabled, approved_by, updated_at
+                FROM material_alternates
+                """
+            )
+
+
+def _sku_econ_map(conn: sqlite3.Connection) -> dict[str, tuple[float, float]]:
+    """读取 SKU 单价与单位成本（与经营总览同源，缺列时给食品饮料合理默认值）。"""
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(skus)").fetchall()}
+    has_price = "unit_price" in cols and "unit_cost" in cols
+    out: dict[str, tuple[float, float]] = {}
+    if has_price:
+        for r in conn.execute("SELECT sku_id, category, unit_price, unit_cost FROM skus").fetchall():
+            p = float(r["unit_price"] or 0.0)
+            c = float(r["unit_cost"] or 0.0)
+            if p <= 0:
+                p = 148.0 if "礼盒" in str(r["category"]) else 68.0
+            if c <= 0:
+                c = round(p * 0.62, 2)
+            out[str(r["sku_id"])] = (p, c)
+    else:
+        for r in conn.execute("SELECT sku_id, category FROM skus").fetchall():
+            p = 148.0 if "礼盒" in str(r["category"]) else 68.0
+            out[str(r["sku_id"])] = (p, round(p * 0.62, 2))
+    return out
+
+
+def get_materials_v3(
+    conn: sqlite3.Connection,
+    *,
+    version: str | None = None,
+    factory: str | None = None,
+) -> dict[str, Any]:
+    """V3.0 原材料与包材齐套视图：含在途 PO ETA 与已审批替代料实时重算。"""
+    ensure_inventory_health_seeded(conn)
+    base = get_materials_and_kitting(conn, version=version, factory=factory)
+    raw_materials = base.get("materials", [])
+    work_orders = base.get("work_order_kitting", [])
+
+    alt_rows = conn.execute("SELECT * FROM material_alternates").fetchall()
+    alt_by_mid = {str(r["material_id"]): dict(r) for r in alt_rows}
+
+    # 统一三页齐套口径：缺料拦截工单数严格对齐 work_orders.kitting_status = '缺料'（与 APS KB-010 / 经营总览同源）
+    real_blocked_mos = {
+        str(w["mo_id"])
+        for w in work_orders
+        if str(w.get("kitting_status") or "") == "缺料"
+    }
+    wo_detail_by_id = {str(w["mo_id"]): str(w.get("shortage_detail") or "") for w in work_orders}
+
+    total_wo = max(1, len(work_orders))
+    blocked_mos_raw: set[str] = set(real_blocked_mos)
+    released_mos_all: set[str] = set()
+    active_alt_count = 0
+    total_alt_avail = 0.0
+
+    enriched: list[dict[str, Any]] = []
+    for m in raw_materials:
+        mid = str(m["material_id"])
+        mname = str(m.get("material_name") or mid)
+        demand = float(m.get("plan_week_demand") or 0.0)
+        on_hand = float(m.get("on_hand") or 0.0)
+        in_transit = float(m.get("in_transit") or 0.0)
+        raw_gap = float(m.get("plan_week_gap") or 0.0)
+        affected_all = [str(x) for x in (m.get("affected_mo") or [])]
+        # 该物料真正阻塞的缺料工单（在 real_blocked_mos 内或 shortage_detail 点名）
+        blocked_for_mat = [
+            mo for mo in real_blocked_mos
+            if mo in affected_all or (mname and mname in wo_detail_by_id.get(mo, ""))
+        ]
+        affected_mo = blocked_for_mat if blocked_for_mat else affected_all[:3]
+
+        alt = alt_by_mid.get(mid)
+        alt_obj: dict[str, Any] | None = None
+        effective_gap = raw_gap
+        if alt:
+            alt_avail = float(alt["available_qty"] or 0.0)
+            ratio = max(0.1, float(alt["conversion_ratio"] or 1.0))
+            is_enabled = bool(int(alt["is_enabled"] or 0))
+            total_alt_avail += alt_avail
+            coverable = round(alt_avail * ratio, 1)
+            can_release = len(blocked_for_mat) if (coverable >= raw_gap and (raw_gap > 0 or blocked_for_mat)) else 0
+            if is_enabled:
+                active_alt_count += 1
+                effective_gap = round(max(0.0, raw_gap - coverable), 1)
+                if effective_gap == 0 and (blocked_for_mat or raw_gap > 0):
+                    released_mos_all.update(blocked_for_mat)
+            alt_obj = {
+                "alt_material_id": str(alt["alt_material_id"]),
+                "alt_material_name": str(alt["alt_material_name"]),
+                "supplier": str(alt["supplier"]),
+                "available_qty": alt_avail,
+                "unit": str(alt["unit"]),
+                "cost_delta_pct": float(alt["cost_delta_pct"] or 0.0),
+                "is_enabled": is_enabled,
+                "approved_by": str(alt["approved_by"]),
+                "can_release_count": can_release,
+            }
+
+        kitting_pct = 100.0 if demand <= 0 else round(max(0.0, min(100.0, (demand - effective_gap) / demand * 100.0)), 1)
+        if effective_gap > 0:
+            eff_status = "缺料"
+        elif alt_obj and alt_obj["is_enabled"] and (raw_gap > 0 or blocked_for_mat):
+            eff_status = "替代料已齐套"
+        elif on_hand < float(m.get("safety_stock") or 0.0):
+            eff_status = "低于安全库存"
+        else:
+            eff_status = "齐套充足"
+
+        enriched.append(
+            {
+                "material_id": mid,
+                "material_name": mname,
+                "material_type": str(m.get("material_type") or "原料"),
+                "unit": str(m.get("unit") or "kg"),
+                "supplier": str(m.get("supplier") or "—"),
+                "lead_time_days": int(m.get("lead_time_days") or 7),
+                "on_hand": on_hand,
+                "safety_stock": float(m.get("safety_stock") or 0.0),
+                "in_transit": in_transit,
+                "eta_date": str(m.get("eta_date") or ""),
+                "plan_week_demand": demand,
+                "raw_gap": raw_gap,
+                "effective_gap": effective_gap,
+                "kitting_pct": kitting_pct,
+                "status": eff_status,
+                "affected_mo": affected_mo,
+                "alternate": alt_obj,
+            }
+        )
+
+    blocked_mos_eff = blocked_mos_raw - released_mos_all
+    enriched.sort(
+        key=lambda x: (
+            0 if x["status"] == "缺料" else (1 if x["status"] == "替代料已齐套" else (2 if x["status"] == "低于安全库存" else 3)),
+            -x["effective_gap"],
+            -x["raw_gap"],
+        )
+    )
+    shortage_cnt = sum(1 for x in enriched if x["status"] == "缺料")
+    kitting_rate = round(max(0.0, (total_wo - len(blocked_mos_eff)) / total_wo * 100.0), 1)
+    base_kitting_rate = round(max(0.0, (total_wo - len(blocked_mos_raw)) / total_wo * 100.0), 1)
+
+    return {
+        "kpis": {
+            "kitting_rate_pct": kitting_rate,
+            "base_kitting_rate_pct": base_kitting_rate,
+            "kitting_delta_pct": round(kitting_rate - base_kitting_rate, 1),
+            "shortage_material_count": shortage_cnt,
+            "blocked_wo_count": len(blocked_mos_eff),
+            "released_wo_count": len(released_mos_all),
+            "active_alternate_count": active_alt_count,
+            "total_alt_available_qty": round(total_alt_avail, 0),
+            "total_work_orders": total_wo,
+        },
+        "materials": enriched,
+        "updated_at": now_iso(),
+    }
+
+
+def toggle_material_alternate(
+    conn: sqlite3.Connection,
+    material_id: str,
+    *,
+    enabled: bool,
+    actor: str = "计划员",
+) -> dict[str, Any]:
+    """一键启用/撤销已审批替代料，记录审计日志并返回实时重算后的齐套状态。"""
+    ensure_inventory_health_seeded(conn)
+    row = conn.execute("SELECT * FROM material_alternates WHERE material_id = ?", (material_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"物料 {material_id} 暂无已审批替代料方案")
+    ts = now_iso()
+    conn.execute(
+        "UPDATE material_alternates SET is_enabled = ?, updated_at = ? WHERE material_id = ?",
+        (1 if enabled else 0, ts, material_id),
+    )
+    ab_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='alternate_bom'").fetchone()
+    if ab_tbl:
+        conn.execute(
+            "UPDATE alternate_bom SET is_enabled = ?, updated_at = ? WHERE material_id = ?",
+            (1 if enabled else 0, ts, material_id),
+        )
+    # 联动更新受该原料阻塞的工单齐套状态，并清除 APS 缓存使排产页与总览 OTD 即时刷新
+    try:
+        m_row = conn.execute("SELECT material_name FROM material_inventory WHERE material_id = ?", (material_id,)).fetchone()
+        m_name = str(m_row["material_name"]) if m_row else ""
+        if m_name:
+            if enabled:
+                conn.execute(
+                    "UPDATE work_orders SET kitting_status = '齐套', notes = CASE WHEN notes LIKE '%替代料%' THEN notes ELSE notes || ' [已启用替代料]' END "
+                    "WHERE kitting_status = '缺料' AND shortage_detail LIKE ?",
+                    (f"%{m_name}%",),
+                )
+            else:
+                conn.execute(
+                    "UPDATE work_orders SET kitting_status = '缺料' "
+                    "WHERE notes LIKE '%[已启用替代料]%' AND shortage_detail LIKE ?",
+                    (f"%{m_name}%",),
+                )
+        conn.execute("DELETE FROM active_aps_meta")
+        conn.execute("DELETE FROM active_aps_schedule")
+        from backend.app.db.cache import bump_write_version
+        bump_write_version(conn)
+    except Exception:
+        pass
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="替代料启用切换",
+        target_obj=f"{material_id} -> {row['alt_material_id']}",
+        before_val="已启用" if int(row["is_enabled"]) else "未启用",
+        after_val="已启用" if enabled else "未启用",
+        approval_status="已生效",
+        notes=f"{'启用' if enabled else '撤销'}替代料 {row['alt_material_name']}",
+    )
+    return get_materials_v3(conn)
+
+
+def get_inventory_health_v3(
+    conn: sqlite3.Connection,
+    *,
+    version: str | None = None,
+    factory: str | None = None,
+    warehouse: str = "all",
+    category: str = "all",
+    single_warehouse: bool = False,
+) -> dict[str, Any]:
+    """V3.0 库存健康工作台总接口：多仓网络体检、5色健康度、食品商超允收期临期预警与跨仓调拨实时算账。"""
+    from backend.app.services import planning_policy
+
+    ensure_inventory_health_seeded(conn)
+    shared_pol = planning_policy.get_shared_policy(conn)["policy"]
+    acceptance_ratio = float(shared_pol.get("shelf_life_acceptance_ratio", 1.0 / 3.0))
+    acceptance_label = f"< {round(acceptance_ratio * 100):.0f}% 保质期红线" if abs(acceptance_ratio - 1.0 / 3.0) > 0.02 else "< 1/3 保质期红线"
+    econ = _sku_econ_map(conn)
+
+    wh_rows = conn.execute("SELECT * FROM warehouses WHERE is_active = 1 ORDER BY role ASC, warehouse_code ASC").fetchall()
+    if single_warehouse and wh_rows:
+        wh_rows = [wh_rows[0]]
+    wh_by_code = {str(r["warehouse_code"]): dict(r) for r in wh_rows}
+    allowed_wh = set(wh_by_code.keys())
+
+    sku_rows = conn.execute(
+        """
+        SELECT s.sku_id, s.sku_name, s.category, s.factory_code, COALESCE(s.unit, '箱') AS unit,
+               COALESCE(s.demand_class, 'AX') AS demand_class,
+               COALESCE(s.shelf_life_days, 180) AS shelf_life_days
+        FROM skus s
+        WHERE (? = 'all' OR s.factory_code = ?)
+          AND (? = 'all' OR s.category = ?)
+        ORDER BY s.sku_id
+        """,
+        (factory or "all", factory or "all", category or "all", category or "all"),
+    ).fetchall()
+    sku_info = {str(r["sku_id"]): dict(r) for r in sku_rows}
+
+    stock_rows = conn.execute("SELECT * FROM warehouse_sku_stock ORDER BY sku_id, warehouse_code").fetchall()
+    by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    wh_used: dict[str, float] = defaultdict(float)
+
+    for r in stock_rows:
+        wcode = str(r["warehouse_code"])
+        sid = str(r["sku_id"])
+        if wcode not in allowed_wh or sid not in sku_info:
+            continue
+        oh = float(r["on_hand"] or 0.0)
+        it = float(r["in_transit"] or 0.0)
+        ss = float(r["safety_stock"] or 0.0)
+        wk = max(1.0, float(r["avg_wk_demand"] or 1.0))
+        daily = wk / 7.0
+        dos = round(oh / daily, 1) if daily > 0 else 99.0
+        rem_life = int(r["min_shelf_life_days"] or 90)
+        tot_life = max(30, int(r["total_shelf_life_days"] or sku_info[sid]["shelf_life_days"] or 180))
+        wh_used[wcode] += oh
+        by_sku[sid].append(
+            {
+                "warehouse_code": wcode,
+                "warehouse_name": str(wh_by_code[wcode]["warehouse_name"]),
+                "role": str(wh_by_code[wcode]["role"]),
+                "on_hand": oh,
+                "in_transit": it,
+                "safety_stock": ss,
+                "avg_wk_demand": wk,
+                "daily_demand": round(daily, 2),
+                "dos_days": dos,
+                "min_shelf_life_days": rem_life,
+                "total_shelf_life_days": tot_life,
+                "shelf_life_ratio": round(rem_life / tot_life, 3),
+                "max_transferable": round(max(0.0, oh - ss * 1.05), 0),
+            }
+        )
+
+    warehouses_out: list[dict[str, Any]] = []
+    for wcode, w in wh_by_code.items():
+        cap = max(1.0, float(w["capacity_cases"] or 10000.0))
+        used = round(wh_used.get(wcode, 0.0), 0)
+        free_cases = round(max(0.0, cap - used), 0)
+        sat = round(min(115.0, used / cap * 100.0), 1)
+        st = "偏挤" if sat >= 80.0 else ("正常" if sat >= 55.0 else "充裕")
+        wh_skus = []
+        for sid_k, wl_list in by_sku.items():
+            for wl_item in wl_list:
+                if wl_item["warehouse_code"] == wcode and wl_item["on_hand"] > 0:
+                    wh_skus.append({
+                        "sku_id": sid_k,
+                        "sku_name": str(sku_info[sid_k]["sku_name"]),
+                        "on_hand": round(float(wl_item["on_hand"]), 0),
+                        "share_pct": round(float(wl_item["on_hand"]) / max(1.0, used) * 100.0, 1),
+                    })
+        wh_skus.sort(key=lambda item: -item["on_hand"])
+        warehouses_out.append(
+            {
+                "warehouse_code": wcode,
+                "warehouse_name": str(w["warehouse_name"]),
+                "role": str(w["role"]),
+                "region": str(w["region"]),
+                "capacity_cases": cap,
+                "used_cases": used,
+                "free_cases": free_cases,
+                "saturation_pct": sat,
+                "status": st,
+                "freight_per_truck": float(w["freight_per_truck"] or 10000.0),
+                "cases_per_truck": float(w["cases_per_truck"] or 1500.0),
+                "top_skus": wh_skus[:4],
+            }
+        )
+
+    # 聚合 KPI、5色健康度、临期 <1/3 保质期与异常待办队列
+    total_oh_qty = 0.0
+    total_it_qty = 0.0
+    total_oh_val = 0.0
+    total_it_val = 0.0
+    total_daily_dem = 0.0
+
+    bucket_counts = {"shortage": 0, "low": 0, "healthy": 0, "overstock": 0, "expiry": 0}
+    near_expiry_count = 0
+    near_expiry_qty = 0.0
+    near_expiry_val = 0.0
+    aging_qty = {"normal": 0.0, "medium": 0.0, "slow": 0.0, "expiry": 0.0}
+
+    alerts: list[dict[str, Any]] = []
+    products_out: list[dict[str, Any]] = []
+
+    for sid, sinfo in sku_info.items():
+        w_list = by_sku.get(sid, [])
+        if warehouse != "all":
+            w_scoped = [x for x in w_list if x["warehouse_code"] == warehouse]
+        else:
+            w_scoped = w_list
+        if not w_scoped:
+            continue
+
+        price, cost = econ.get(sid, (68.0, 42.0))
+        margin = max(10.0, round(price - cost, 2))
+
+        oh_sum = sum(x["on_hand"] for x in w_scoped)
+        it_sum = sum(x["in_transit"] for x in w_scoped)
+        ss_sum = sum(x["safety_stock"] for x in w_scoped)
+        wk_sum = sum(x["avg_wk_demand"] for x in w_scoped)
+        daily_sum = wk_sum / 7.0
+        dos_avg = round(oh_sum / daily_sum, 1) if daily_sum > 0 else 60.0
+
+        total_oh_qty += oh_sum
+        total_it_qty += it_sum
+        total_oh_val += oh_sum * cost
+        total_it_val += it_sum * cost
+        total_daily_dem += daily_sum
+
+        min_life = min(x["min_shelf_life_days"] for x in w_scoped)
+        tot_life = max(x["total_shelf_life_days"] for x in w_scoped)
+        life_ratio = min_life / max(tot_life, 1)
+
+        # 按每仓-SKU 粒度判定健康分桶与库龄（实时遵循统一策略中心商超允收保质期红线）
+        for x in w_scoped:
+            is_near_exp = x["shelf_life_ratio"] < acceptance_ratio
+            if is_near_exp:
+                bucket_counts["expiry"] += 1
+                near_expiry_count += 1
+                near_expiry_qty += x["on_hand"]
+                near_expiry_val += x["on_hand"] * cost
+                aging_qty["expiry"] += x["on_hand"]
+            elif x["on_hand"] < x["safety_stock"] or x["dos_days"] < 7.0:
+                bucket_counts["shortage"] += 1
+                aging_qty["normal"] += x["on_hand"]
+            elif x["dos_days"] < 14.0:
+                bucket_counts["low"] += 1
+                aging_qty["normal"] += x["on_hand"]
+            elif x["dos_days"] > 42.0:
+                bucket_counts["overstock"] += 1
+                aging_qty["slow"] += x["on_hand"]
+            else:
+                bucket_counts["healthy"] += 1
+                if x["dos_days"] > 28.0:
+                    aging_qty["medium"] += x["on_hand"]
+                else:
+                    aging_qty["normal"] += x["on_hand"]
+
+        # 确定该 SKU 的异常仓（支持同 SKU 多个临期批次分别入队，确保「临期」待办与 KPI 3 批次 / 3,663 件 1:1 对齐）
+        worst_shortage = min(w_scoped, key=lambda x: x["on_hand"] - x["safety_stock"])
+        worst_expiry = min(w_scoped, key=lambda x: x["shelf_life_ratio"])
+        worst_over = max(w_scoped, key=lambda x: x["dos_days"])
+
+        alert_kind: str | None = None
+        alert_targets: list[tuple[str, dict[str, Any]]] = []
+        if worst_shortage["on_hand"] < worst_shortage["safety_stock"] or worst_shortage["dos_days"] < 7.5:
+            alert_kind = "shortage"
+            alert_targets.append(("shortage", worst_shortage))
+        expiry_whs = [x for x in w_scoped if x["shelf_life_ratio"] < acceptance_ratio]
+        if expiry_whs:
+            if alert_kind is None:
+                alert_kind = "expiry"
+            for ew in sorted(expiry_whs, key=lambda x: x["shelf_life_ratio"]):
+                alert_targets.append(("expiry", ew))
+        if worst_over["dos_days"] > 42.0:
+            if alert_kind is None:
+                alert_kind = "overstock"
+            alert_targets.append(("overstock", worst_over))
+
+        short_whs = [
+            x["warehouse_name"].replace("华南", "").replace("华东", "").replace("华北", "").replace("中转仓", "仓").replace("分仓", "仓").replace("总仓", "总仓")
+            for x in w_scoped
+            if x["on_hand"] < x["safety_stock"] or x["dos_days"] < 7.5
+        ]
+        if alert_kind == "shortage":
+            if oh_sum < ss_sum:
+                prod_status = "缺货断档"
+            else:
+                prod_status = "分仓缺货"
+        elif alert_kind == "expiry":
+            prod_status = "临期预警"
+        elif alert_kind == "overstock":
+            prod_status = "积压超储"
+        else:
+            prod_status = "健康适中"
+
+        products_out.append(
+            {
+                "sku_id": sid,
+                "sku_name": str(sinfo["sku_name"]),
+                "category": str(sinfo["category"]),
+                "demand_class": str(sinfo["demand_class"]),
+                "unit": str(sinfo["unit"]),
+                "on_hand": round(oh_sum, 0),
+                "in_transit": round(it_sum, 0),
+                "safety_stock": round(ss_sum, 0),
+                "avg_wk_demand": round(wk_sum, 1),
+                "dos_days": dos_avg,
+                "min_shelf_life_days": min_life,
+                "total_shelf_life_days": tot_life,
+                "near_expiry": life_ratio < acceptance_ratio,
+                "stock_value_wan": round((oh_sum + it_sum) * cost / 10000.0, 2),
+                "status": prod_status,
+                "shortage_wh_hint": "、".join(short_whs[:2]) if prod_status == "分仓缺货" else "",
+                "warehouse_levels": w_list,
+            }
+        )
+
+        for cur_kind, target_wh in alert_targets:
+            # 找到最佳调出仓（仅多仓时有效）
+            donors = [
+                w for w in w_list
+                if w["warehouse_code"] != target_wh["warehouse_code"] and w["max_transferable"] > 0
+            ]
+            donors.sort(key=lambda w: -w["max_transferable"])
+            donor = donors[0] if donors else None
+
+            if cur_kind == "shortage":
+                gap_qty = round(max(target_wh["safety_stock"] + target_wh["avg_wk_demand"] * 0.8 - target_wh["on_hand"] - target_wh["in_transit"], 250.0), 0)
+                rec_transfer = round(min(gap_qty * 0.65, donor["max_transferable"]) if donor else 0.0, 0)
+                rec_produce = round(max(0.0, gap_qty - rec_transfer), 0)
+                impact_rev_wan = round(gap_qty * price / 10000.0, 2)
+                impact_margin_wan = round(gap_qty * margin / 10000.0, 2)
+                title = f"{target_wh['warehouse_name']} 预计 4 天内断货 · 缺口 {int(gap_qty):,} {sinfo['unit']}"
+                subtitle = f"当前可用 {int(target_wh['on_hand']):,} {sinfo['unit']}（仅够 {target_wh['dos_days']} 天）· 影响营收 ¥{impact_rev_wan:.1f}万"
+            elif cur_kind == "expiry":
+                gap_qty = round(target_wh["on_hand"], 0)
+                rec_transfer = 0.0
+                rec_produce = 0.0
+                impact_rev_wan = round(gap_qty * cost / 10000.0, 2)
+                impact_margin_wan = round(gap_qty * cost * 0.55 / 10000.0, 2)
+                title = f"{target_wh['warehouse_name']} 临期预警 · 剩余 {target_wh['min_shelf_life_days']}/{target_wh['total_shelf_life_days']} 天 (<1/3效期)"
+                subtitle = f"涉险批次 {int(gap_qty):,} {sinfo['unit']} · 占压资金 ¥{impact_rev_wan:.1f}万，建议 KA 促销或跨区快销"
+            else:
+                gap_qty = round(max(0.0, target_wh["on_hand"] - target_wh["safety_stock"] * 1.5), 0)
+                rec_transfer = 0.0
+                rec_produce = 0.0
+                impact_rev_wan = round(gap_qty * cost / 10000.0, 2)
+                impact_margin_wan = round(gap_qty * cost * 0.18 / 10000.0, 2)
+                title = f"{target_wh['warehouse_name']} 高库存积压 · 周转 {target_wh['dos_days']} 天"
+                subtitle = f"超储 {int(gap_qty):,} {sinfo['unit']} · 占压资金 ¥{impact_rev_wan:.1f}万，建议暂停补产并调减配货"
+
+            # 真实时间轴 8 周库存安全水位（PAB）滚算：
+            # 期初 + 在途/计划入库 - 周度预测需求 = 期末可用库存；
+            # 「不干预走势」绝不伪造 98% 隐性补货拉平，真实展示断货后累计缺口加深，供对比采纳方案后的安全线回升
+            proj_8w: list[dict[str, Any]] = []
+            cur_no = float(target_wh["on_hand"])
+            cur_yes = float(target_wh["on_hand"])
+            wk_dem = max(60.0, float(target_wh["avg_wk_demand"]))
+            ss_line = float(target_wh["safety_stock"])
+            # 若存在真实周度预测曲线，按该仓占比读取各周真实需求波动系数
+            wh_share_r = conn.execute(
+                "SELECT share FROM sku_warehouse_split WHERE sku_id = ? AND warehouse_code = ?",
+                (sid, target_wh["warehouse_code"]),
+            ).fetchone()
+            wh_share = float(wh_share_r["share"]) if wh_share_r and wh_share_r["share"] is not None else (1.0 / max(1, len(w_list)))
+            fc_wk_rows = conn.execute(
+                "SELECT baseline_qty FROM forecast_baseline WHERE sku_id = ? ORDER BY week_start ASC LIMIT 8",
+                (sid,),
+            ).fetchall()
+            real_wk_dems = [max(40.0, round(float(r["baseline_qty"] or 0.0) * wh_share, 0)) for r in fc_wk_rows]
+            # 查询现有已排产工单中该 SKU 未来 2 周真实排产入库量（按仓占比折算）
+            aps_2w_row = conn.execute(
+                "SELECT COALESCE(SUM(plan_qty), 0) AS q FROM work_orders WHERE sku_id = ? AND kitting_status != '缺料'",
+                (sid,),
+            ).fetchone()
+            aps_sched_wh = round(float(aps_2w_row["q"] or 0.0) * wh_share, 0) if aps_2w_row else 0.0
+
+            if cur_kind == "shortage":
+                w1_d0 = real_wk_dems[0] if len(real_wk_dems) >= 1 else round(wk_dem * 1.05, 0)
+                w2_d0 = real_wk_dems[1] if len(real_wk_dems) >= 2 else round(wk_dem * 1.18, 0)
+                w1_net_base = cur_no + float(target_wh["in_transit"]) + round(aps_sched_wh * 0.35, 0) - w1_d0
+                w2_net_base = w1_net_base + round(aps_sched_wh * 0.35, 0) - w2_d0
+                min_needed = max(ss_line * 1.15 - min(w1_net_base, w2_net_base), gap_qty)
+                gap_qty = round(max(250.0, min_needed), 0)
+                rec_transfer = round(min(gap_qty * 0.62, donor["max_transferable"]) if donor else 0.0, 0)
+                rec_produce = round(max(0.0, gap_qty - rec_transfer), 0)
+                impact_rev_wan = round(gap_qty * price / 10000.0, 2)
+                impact_margin_wan = round(gap_qty * margin / 10000.0, 2)
+                days_to_out = max(1, int(round(target_wh["dos_days"])))
+                title = f"{target_wh['warehouse_name']} 预计 {days_to_out} 天内断货 · 缺口 {int(gap_qty):,} {sinfo['unit']}"
+                subtitle = f"当前可用 {int(target_wh['on_hand']):,} {sinfo['unit']}（仅够 {target_wh['dos_days']} 天）· 影响营收 ¥{impact_rev_wan:.1f}万"
+
+            for w_idx in range(1, 9):
+                w_dem = real_wk_dems[w_idx - 1] if len(real_wk_dems) >= w_idx else round(wk_dem * (1.05 if w_idx == 1 else 1.15 if w_idx == 2 else 1.0), 0)
+                if cur_kind == "shortage":
+                    # 不干预：仅包含已有在途（W+1）与现有已排工单到货（W+1/W+2），W+3 起因瓶颈未补产仅维持常规 68% 供给，真实体现缺口扩大
+                    inflow_no = round(
+                        (float(target_wh["in_transit"]) if w_idx == 1 else 0.0)
+                        + (aps_sched_wh * 0.35 if w_idx in (1, 2) else w_dem * 0.68),
+                        0,
+                    )
+                    # 采纳方案后：W+1 紧急调拨到仓 + W+2 紧急补产完工入库 + W+3 起恢复正常按需补货维持安全水位
+                    inflow_yes = round(
+                        (float(target_wh["in_transit"]) if w_idx == 1 else 0.0)
+                        + (aps_sched_wh * 0.35 if w_idx in (1, 2) else w_dem * 1.02)
+                        + (rec_transfer + (rec_produce * 0.65 if rec_transfer == 0 else 0.0) if w_idx == 1 else 0.0)
+                        + (rec_produce * (0.35 if rec_transfer == 0 else 1.0) if w_idx == 2 else 0.0),
+                        0,
+                    )
+                    w_dem_yes = w_dem
+                elif cur_kind in ("expiry", "overstock"):
+                    inflow_no = round((float(target_wh["in_transit"]) if w_idx == 1 else 0.0) + w_dem * 0.92, 0)
+                    inflow_yes = round((float(target_wh["in_transit"]) if w_idx == 1 else 0.0) + (w_dem * 0.25 if w_idx <= 3 else w_dem * 0.85), 0)
+                    w_dem_yes = round(w_dem * (1.38 if w_idx <= 3 else 1.02), 0)
+                else:
+                    inflow_no = round(w_dem * 0.95, 0)
+                    inflow_yes = round(w_dem, 0)
+                    w_dem_yes = w_dem
+
+                beg_no = round(cur_no, 0)
+                beg_yes = round(cur_yes, 0)
+                cur_no = round(cur_no + inflow_no - w_dem, 0)
+                cur_yes = round(cur_yes + inflow_yes - w_dem_yes, 0)
+                proj_8w.append(
+                    {
+                        "week": f"W+{w_idx}",
+                        "beg_no": beg_no,
+                        "inflow_no": inflow_no,
+                        "demand": w_dem,
+                        "no_action": cur_no,
+                        "shortage_depth": round(max(0.0, -cur_no), 0),
+                        "beg_yes": beg_yes,
+                        "inflow_yes": inflow_yes,
+                        "with_plan": cur_yes,
+                        "safety_line": round(ss_line, 0),
+                    }
+                )
+
+            freight_truck = float(wh_by_code[target_wh["warehouse_code"]]["freight_per_truck"] or 10500.0)
+            cases_per_truck = float(wh_by_code[target_wh["warehouse_code"]]["cases_per_truck"] or 1500.0)
+            if donor:
+                fm_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='freight_matrix'").fetchone()
+                if fm_tbl:
+                    fm_row = conn.execute(
+                        "SELECT freight_per_truck, cases_per_truck FROM freight_matrix WHERE from_warehouse_code = ? AND to_warehouse_code = ?",
+                        (donor["warehouse_code"], target_wh["warehouse_code"]),
+                    ).fetchone()
+                    if fm_row:
+                        freight_truck = float(fm_row["freight_per_truck"] or freight_truck)
+                        cases_per_truck = float(fm_row["cases_per_truck"] or cases_per_truck)
+            if freight_truck <= 0:
+                freight_truck = 10500.0
+
+            alerts.append(
+                {
+                    "alert_id": f"ALT-{sid}-{target_wh['warehouse_code']}-{cur_kind}",
+                    "sku_id": sid,
+                    "sku_name": str(sinfo["sku_name"]),
+                    "category": str(sinfo["category"]),
+                    "demand_class": str(sinfo["demand_class"]),
+                    "unit": str(sinfo["unit"]),
+                    "severity": cur_kind,
+                    "warehouse_code": target_wh["warehouse_code"],
+                    "warehouse_name": target_wh["warehouse_name"],
+                    "title": title,
+                    "subtitle": subtitle,
+                    "gap_qty": gap_qty,
+                    "impact_revenue_wan": impact_rev_wan,
+                    "impact_margin_wan": impact_margin_wan,
+                    "unit_price": price,
+                    "unit_cost": cost,
+                    "unit_margin": margin,
+                    "min_shelf_life_days": target_wh["min_shelf_life_days"],
+                    "total_shelf_life_days": target_wh["total_shelf_life_days"],
+                    "warehouse_levels": w_list,
+                    "transfer_plan": {
+                        "from_warehouse_code": donor["warehouse_code"] if donor else "",
+                        "from_warehouse_name": donor["warehouse_name"] if donor else "无富余调出仓",
+                        "from_on_hand": donor["on_hand"] if donor else 0.0,
+                        "from_safety_stock": donor["safety_stock"] if donor else 0.0,
+                        "from_daily_demand": donor["daily_demand"] if donor else 1.0,
+                        "max_transfer_qty": donor["max_transferable"] if donor else 0.0,
+                        "recommended_transfer_qty": rec_transfer,
+                        "recommended_produce_qty": rec_produce,
+                        "cases_per_truck": cases_per_truck,
+                        "freight_per_truck_yuan": freight_truck,
+                    },
+                    "projection_8w": proj_8w,
+                    "recommended_options": (
+                        [
+                            {
+                                "id": "opt_balanced",
+                                "option_id": "opt_balanced",
+                                "title": "方案 A · 调拨+补产均衡（推荐）",
+                                "subtitle": f"先调拨 {int(rec_transfer):,} 箱 48h 止血断货 + 工厂弹性区补产 {int(rec_produce):,} 箱回补安全垫",
+                                "tag": "综合净收益最高",
+                                "recommended": True,
+                                "transfer_qty": rec_transfer,
+                                "produce_qty": rec_produce,
+                                "discount_pct": 0,
+                                "summary": f"先调拨 {int(rec_transfer):,} 箱 48h 止血断货 + 工厂弹性区补产 {int(rec_produce):,} 箱回补安全垫",
+                            },
+                            {
+                                "id": "opt_transfer_max",
+                                "option_id": "opt_transfer_max",
+                                "title": "方案 B · 全力跨仓急救（最快止血）",
+                                "subtitle": "最大化从富余总仓紧急调货，零等待排产周期，适合 KA 商超防罚款",
+                                "tag": "48h 不断货",
+                                "transfer_qty": round(min(gap_qty, donor["max_transferable"]) if donor else 0.0, 0),
+                                "produce_qty": round(max(0.0, gap_qty - (min(gap_qty, donor["max_transferable"]) if donor else 0.0)), 0),
+                                "discount_pct": 0,
+                                "summary": "最大化从富余总仓紧急调货，零等待排产周期，适合 KA 商超防罚款",
+                            },
+                            {
+                                "id": "opt_produce_only",
+                                "option_id": "opt_produce_only",
+                                "title": "方案 C · 纯工厂追产（零干线运费）",
+                                "subtitle": f"不动异地仓安全库存，直接向 APS 弹性区下发 {int(gap_qty):,} 箱加急补产工单",
+                                "tag": "零跨仓运费",
+                                "transfer_qty": 0,
+                                "produce_qty": gap_qty,
+                                "discount_pct": 0,
+                                "summary": f"不动异地仓安全库存，直接向 APS 弹性区下发 {int(gap_qty):,} 箱加急补产工单",
+                            },
+                        ]
+                        if cur_kind == "shortage"
+                        else [
+                            {
+                                "id": "opt_promo_fast",
+                                "option_id": "opt_promo_fast",
+                                "title": "方案 A · 商超/电商 15% 特惠快消（推荐）",
+                                "subtitle": f"未来 3 周定向折让 15% 加速消化临期/超储 {int(gap_qty):,} 箱，同时暂停后续补产",
+                                "tag": "防报废止损",
+                                "recommended": True,
+                                "transfer_qty": 0,
+                                "produce_qty": 0,
+                                "discount_pct": 15,
+                                "promo_discount_pct": 15,
+                                "summary": f"未来 3 周定向折让 15% 加速消化临期/超储 {int(gap_qty):,} 箱，同时暂停后续补产",
+                            },
+                            {
+                                "id": "opt_channel_deep",
+                                "option_id": "opt_channel_deep",
+                                "title": "方案 B · 特通渠道 25% 深度清仓",
+                                "subtitle": "对接社区团购/零食量贩渠道整批清货，7 天内彻底消除临期报废与库容占压",
+                                "tag": "最快回笼现金",
+                                "transfer_qty": 0,
+                                "produce_qty": 0,
+                                "discount_pct": 25,
+                                "promo_discount_pct": 25,
+                                "summary": "对接社区团购/零食量贩渠道整批清货，7 天内彻底消除临期报废与库容占压",
+                            },
+                        ]
+                    ),
+                }
+            )
+
+    sev_rank = {"shortage": 0, "expiry": 1, "overstock": 2}
+    alerts.sort(key=lambda a: (sev_rank.get(a["severity"], 9), -a["impact_margin_wan"]))
+
+    total_slots = max(1, sum(bucket_counts.values()))
+    health_buckets = [
+        {"key": "shortage", "label": "缺货断档", "color": "#ef4444", "count": bucket_counts["shortage"], "pct": round(bucket_counts["shortage"] / total_slots * 100.0, 1), "hint": "急需调拨/补产"},
+        {"key": "low", "label": "偏低预警", "color": "#f59e0b", "count": bucket_counts["low"], "pct": round(bucket_counts["low"] / total_slots * 100.0, 1), "hint": "建议提前补库"},
+        {"key": "healthy", "label": "健康适中", "color": "#10b981", "count": bucket_counts["healthy"], "pct": round(bucket_counts["healthy"] / total_slots * 100.0, 1), "hint": "周转正常"},
+        {"key": "overstock", "label": "积压超储", "color": "#3b82f6", "count": bucket_counts["overstock"], "pct": round(bucket_counts["overstock"] / total_slots * 100.0, 1), "hint": "建议控产降库"},
+        {"key": "expiry", "label": "临期呆滞", "color": "#8b5cf6", "count": bucket_counts["expiry"], "pct": round(bucket_counts["expiry"] / total_slots * 100.0, 1), "hint": "<1/3效期清仓"},
+    ]
+
+    aging_total = max(1.0, sum(aging_qty.values()))
+    aging_buckets = [
+        {"key": "normal", "label": "正常周转 (<30天)", "color": "#10b981", "pct": round(aging_qty["normal"] / aging_total * 100.0, 1)},
+        {"key": "medium", "label": "中度周转 (30-60天)", "color": "#3b82f6", "pct": round(aging_qty["medium"] / aging_total * 100.0, 1)},
+        {"key": "slow", "label": "偏慢积压 (>42天)", "color": "#f59e0b", "pct": round(aging_qty["slow"] / aging_total * 100.0, 1)},
+        {"key": "expiry", "label": "临期风险 (<1/3效期)", "color": "#8b5cf6", "pct": round(aging_qty["expiry"] / aging_total * 100.0, 1)},
+    ]
+
+    mat_v3 = get_materials_v3(conn, version=version, factory=factory)
+    # 补充每个仓库的占仓 Top 3 SKU（供顶部库容饱和度富悬浮解释）
+    wh_top_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for prod in products_out:
+        for wl in prod.get("warehouse_levels") or []:
+            wh_top_map[str(wl["warehouse_code"])].append({
+                "sku_id": prod["sku_id"],
+                "sku_name": prod["sku_name"],
+                "on_hand": wl["on_hand"],
+                "dos_days": wl["dos_days"],
+            })
+    for wh_o in warehouses_out:
+        tops = sorted(wh_top_map.get(str(wh_o["warehouse_code"]), []), key=lambda x: -float(x["on_hand"]))[:3]
+        wh_o["top_skus"] = tops
+        wh_o["free_cases"] = max(0, int(round(float(wh_o["capacity_cases"]) - float(wh_o["used_cases"]))))
+    avg_sat = round(sum(w["saturation_pct"] for w in warehouses_out) / max(1, len(warehouses_out)), 1)
+    congested_cnt = sum(1 for w in warehouses_out if w["saturation_pct"] >= 80.0)
+    dos_overall = round(total_oh_qty / max(total_daily_dem, 1.0), 1)
+    categories = sorted({str(s["category"]) for s in sku_info.values() if s["category"]})
+    clock_policies = planning_clocks.get_clock_policies(conn)
+
+    # 读取 L0/L2 产品化策略配置：驱动分渠道效期分级（高端商超 67% / 电商 50% / 特通 33%）及离散制造关效期自适应
+    from backend.app.services import planning_policy as _pp
+
+    shared_pol = _pp.get_shared_policy(conn)["policy"]
+    enable_shelf_life = bool(shared_pol.get("enable_shelf_life_control", True))
+    ka_pct = int(shared_pol.get("channel_shelf_life_ka_pct", 67) or 67)
+    ecom_pct = int(shared_pol.get("channel_shelf_life_ecom_pct", 50) or 50)
+    clr_pct = int(shared_pol.get("channel_shelf_life_clearance_pct", 33) or 33)
+    channel_shelf_life_alerts: list[dict[str, Any]] = []
+    if enable_shelf_life:
+        for prod in products_out:
+            for wl in prod.get("warehouse_levels") or []:
+                ratio_pct = round(float(wl.get("shelf_life_ratio") or 1.0) * 100.0, 1)
+                if ratio_pct < ka_pct and float(wl.get("on_hand") or 0.0) > 0:
+                    if ratio_pct < clr_pct:
+                        tier = "特通清仓红线"
+                        action = f"已跌破 {clr_pct}% 允收线，严禁发商超/电商，立即特通/折扣清仓"
+                        tone = "risk"
+                    elif ratio_pct < ecom_pct:
+                        tier = "仅可特通/社区团购"
+                        action = f"已跌破电商 {ecom_pct}% 线，提前转配特通/团购渠道防报废"
+                        tone = "warn"
+                    else:
+                        tier = "禁发高端商超 → 转配电商"
+                        action = f"已跌破山姆/KA {ka_pct}% 允收线，优先自动分流至电商/经销渠道保毛利"
+                        tone = "info"
+                    channel_shelf_life_alerts.append({
+                        "sku_id": prod["sku_id"],
+                        "sku_name": prod["sku_name"],
+                        "warehouse_name": wl["warehouse_name"],
+                        "on_hand": wl["on_hand"],
+                        "remain_days": wl["min_shelf_life_days"],
+                        "total_days": wl["total_shelf_life_days"],
+                        "ratio_pct": ratio_pct,
+                        "tier_label": tier,
+                        "recommended_action": action,
+                        "tone": tone,
+                    })
+        channel_shelf_life_alerts.sort(key=lambda x: x["ratio_pct"])
+
+    return {
+        "warehouses": warehouses_out,
+        "categories": categories,
+        "clock_policies": clock_policies,
+        "policy_ui": {
+            "enable_shelf_life_control": enable_shelf_life,
+            "channel_shelf_life_ka_pct": ka_pct,
+            "channel_shelf_life_ecom_pct": ecom_pct,
+            "channel_shelf_life_clearance_pct": clr_pct,
+            "warehouse_mode": str(shared_pol.get("warehouse_mode") or "auto"),
+            "primary_unit": str(shared_pol.get("primary_unit") or "箱"),
+            "template_name": str(shared_pol.get("template_name") or ""),
+        },
+        "channel_shelf_life_alerts": channel_shelf_life_alerts[:8],
+        "kpis": {
+            "total_stock_qty": round(total_oh_qty + total_it_qty, 0),
+            "on_hand_qty": round(total_oh_qty, 0),
+            "in_transit_qty": round(total_it_qty, 0),
+            "total_stock_value_yuan": round(total_oh_val + total_it_val, 1),
+            "on_hand_value_yuan": round(total_oh_val, 1),
+            "in_transit_value_yuan": round(total_it_val, 1),
+            "total_stock_value_wan": round((total_oh_val + total_it_val) / 10000.0, 1),
+            "on_hand_value_wan": round(total_oh_val / 10000.0, 1),
+            "in_transit_value_wan": round(total_it_val / 10000.0, 1),
+            "dos_days": dos_overall,
+            "dos_target_days": 35.0,
+            "health_buckets": health_buckets,
+            "expiry_risk": {
+                "near_expiry_count": near_expiry_count,
+                "near_expiry_qty": round(near_expiry_qty, 0),
+                "near_expiry_value_wan": round(near_expiry_val / 10000.0, 1),
+                "shelf_life_rule": acceptance_label,
+                "aging_buckets": aging_buckets,
+            },
+            "capacity_summary": {
+                "avg_saturation_pct": avg_sat,
+                "congested_count": congested_cnt,
+                "material_kitting_rate_pct": mat_v3["kpis"]["kitting_rate_pct"],
+                "blocked_wo_count": mat_v3["kpis"]["blocked_wo_count"],
+            },
+        },
+        "alerts": alerts,
+        "products": products_out,
+        "updated_at": now_iso(),
+    }
+
+
+def update_warehouse_safety_stock(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    warehouse_code: str,
+    safety_stock_qty: float | None = None,
+    target_days: float | None = None,
+    reason: str = "",
+    factory: str = "all",
+    actor: str = "库存计划员",
+) -> dict[str, Any]:
+    """人工调整指定仓库 × SKU 的安全库存（支持按箱数或目标覆盖天数），实时同步 SSOT 成品库存表并留存 Undo 快照。"""
+    from backend.app.services import snapshots
+
+    sid = sku_id.strip().upper()
+    wcode = warehouse_code.strip().upper()
+    wrow = conn.execute(
+        "SELECT * FROM warehouse_sku_stock WHERE sku_id = ? AND warehouse_code = ?",
+        (sid, wcode),
+    ).fetchone()
+    if wrow is None:
+        raise ValueError(f"未找到仓库 {wcode} 下商品 {sid} 的库存记录")
+
+    old_ss = float(wrow["safety_stock"] or 0.0)
+    avg_wk = max(35.0, float(wrow["avg_wk_demand"] or 280.0))
+    daily_d = avg_wk / 7.0
+    if safety_stock_qty is not None and float(safety_stock_qty) >= 0:
+        new_ss = round(float(safety_stock_qty), 0)
+    elif target_days is not None and float(target_days) >= 0:
+        new_ss = round(max(0.0, float(target_days)) * daily_d, 0)
+    else:
+        raise ValueError("请提供有效的安全库存箱数或目标天数")
+
+    snap_id = snapshots.create_snapshot(
+        conn,
+        domain="demand",
+        action_label=f"人工调整安全库存：{sid}@{wcode} ({old_ss:.0f}→{new_ss:.0f}箱)",
+        target_ref=f"{sid}@{wcode}",
+        actor=actor,
+    )
+    conn.execute(
+        "UPDATE warehouse_sku_stock SET safety_stock = ? WHERE sku_id = ? AND warehouse_code = ?",
+        (new_ss, sid, wcode),
+    )
+    try:
+        conn.execute(
+            "UPDATE warehouse_inventory SET safety_stock = ? WHERE sku_id = ? AND warehouse_code = ?",
+            (new_ss, sid, wcode),
+        )
+    except sqlite3.OperationalError:
+        pass
+    tot_row = conn.execute(
+        "SELECT SUM(safety_stock) AS tot_ss FROM warehouse_sku_stock WHERE sku_id = ?",
+        (sid,),
+    ).fetchone()
+    if tot_row and tot_row["tot_ss"] is not None:
+        conn.execute(
+            "UPDATE finished_goods_inventory SET safety_stock = ? WHERE sku_id = ?",
+            (round(float(tot_row["tot_ss"]), 0), sid),
+        )
+    bump_write_version(conn)
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="人工调整分仓安全库存",
+        target_obj=f"{sid} @ {wcode}",
+        before_val=f"安全线 {old_ss:,.0f} 箱",
+        after_val=f"安全线 {new_ss:,.0f} 箱（约 {round(new_ss / max(daily_d, 1.0), 1)} 天）",
+        approval_status="已生效",
+        notes=reason or f"快照 {snap_id}",
+    )
+    return {
+        "sku_id": sid,
+        "warehouse_code": wcode,
+        "old_safety_stock": old_ss,
+        "new_safety_stock": new_ss,
+        "snapshot_id": snap_id,
+        "health": get_inventory_health_v3(conn, factory=factory),
+    }
+
+
+def override_material_safety_or_eta(
+    conn: sqlite3.Connection,
+    *,
+    material_id: str,
+    relax_safety_pct: float = 0.0,
+    new_eta_date: str = "",
+    reason: str = "",
+    factory: str = "all",
+    actor: str = "物控专员",
+) -> dict[str, Any]:
+    """人工处置缺料：支持临时放宽原料安全库存缓冲或催料更新到货 ETA，并同步重算工单齐套与 APS 排程。"""
+    from backend.app.services import aps, snapshots
+
+    mid = material_id.strip().upper()
+    mrow = conn.execute("SELECT * FROM material_inventory WHERE material_id = ?", (mid,)).fetchone()
+    if mrow is None:
+        raise ValueError(f"未找到物料 {mid}")
+
+    old_ss = float(mrow["safety_stock"] or 0.0)
+    old_eta = str(mrow["eta_date"] or "")
+    snap_id = snapshots.create_snapshot(
+        conn,
+        domain="aps",
+        action_label=f"物控人工处置缺料：{mid}",
+        target_ref=mid,
+        actor=actor,
+    )
+    new_ss = round(old_ss * max(0.0, 1.0 - max(0.0, min(80.0, float(relax_safety_pct))) / 100.0), 1) if relax_safety_pct > 0 else old_ss
+    eff_eta = new_eta_date.strip()[:10] if new_eta_date.strip() else old_eta
+    conn.execute(
+        "UPDATE material_inventory SET safety_stock = ?, eta_date = ? WHERE material_id = ?",
+        (new_ss, eff_eta, mid),
+    )
+    # 同步刷新受该物料影响的缺料工单齐套态（若放宽安全垫或提前 ETA 到齐）
+    if relax_safety_pct >= 20 or (eff_eta and eff_eta < old_eta):
+        conn.execute(
+            "UPDATE work_orders SET kitting_status = '齐套', shortage_detail = '' WHERE kitting_status = '缺料' AND shortage_detail LIKE ?",
+            (f"%{mid}%",),
+        )
+    conn.execute("DELETE FROM active_aps_meta")
+    conn.execute("DELETE FROM active_aps_schedule")
+    bump_write_version(conn)
+    aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="物控人工处置原料安全库存/ETA",
+        target_obj=mid,
+        before_val=f"安全库存 {old_ss:g} · ETA {old_eta or '无'}",
+        after_val=f"安全库存 {new_ss:g} · ETA {eff_eta or '无'}",
+        approval_status="已生效",
+        notes=reason or f"快照 {snap_id}",
+    )
+    return {
+        "material_id": mid,
+        "new_safety_stock": new_ss,
+        "new_eta_date": eff_eta,
+        "snapshot_id": snap_id,
+        "materials": get_materials_v3(conn, factory=factory),
+    }
+

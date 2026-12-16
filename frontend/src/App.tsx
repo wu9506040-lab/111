@@ -1,59 +1,41 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { apiGet } from './api/client';
+import { apiGet, apiPost } from './api/client';
+import { BRAND } from './brand';
 import AiSidebar from './components/AiSidebar';
+import GlobalSimBar from './components/GlobalSimBar';
 import NotificationCenter from './components/NotificationCenter';
 import { ModalShell } from './components/Phase9Panels';
-import {
-  ApsIcon,
-  CockpitIcon,
-  ConfigIcon,
-  DemandIcon,
-  ExecIcon,
-  SopIcon,
-  SparklesIcon,
-} from './components/Icons';
+import { SlideDrawer } from './components/SlideDrawer';
+import { SparklesIcon } from './components/Icons';
 import { AppProvider, useAppContext } from './store/AppContext';
 
 const ApsPage = lazy(() => import('./pages/ApsPage'));
 const CockpitPage = lazy(() => import('./pages/CockpitPage'));
-const ConfigPage = lazy(() => import('./pages/ConfigPage'));
 const DemandPage = lazy(() => import('./pages/DemandPage'));
-const ExecutionPage = lazy(() => import('./pages/ExecutionPage'));
-const OpsPage = lazy(() => import('./pages/OpsPage'));
+const GovernanceCenter = lazy(() => import('./pages/GovernanceCenter'));
 const SopPage = lazy(() => import('./pages/SopPage'));
 
-interface NavGroup {
-  group: string;
-  items: {
-    path: string;
-    label: string;
-    icon: React.ReactNode;
-    badgeKey?: 'pending_reviews' | 'unseen_profiles';
-  }[];
+interface FreshnessLine {
+  key: string; label: string; status: string;
+  last_sync: string; records: number; unit: string; source: string; note: string;
 }
 
-const NAV_GROUPS: NavGroup[] = [
-  {
-    group: '计划主线',
-    items: [
-      { path: '/', label: '经营总览', icon: <CockpitIcon /> },
-      { path: '/demand', label: '需求预测', icon: <DemandIcon /> },
-      { path: '/sop', label: '产销与齐套', icon: <SopIcon /> },
-      { path: '/aps', label: '智能排产', icon: <ApsIcon /> },
-      { path: '/execution', label: '执行反馈', icon: <ExecIcon /> },
-    ],
-  },
-  {
-    group: '后台与规则',
-    items: [
-      { path: '/config', label: '设置与数据中心', icon: <ConfigIcon /> },
-    ],
-  },
+interface NavItem {
+  path: string;
+  label: string;
+}
+
+// V3.0 一级工作台只保留 4 个 Tab（设置与运维收进顶栏双层治理中心）
+const NAV_ITEMS: NavItem[] = [
+  { path: '/', label: '经营总览' },
+  { path: '/demand', label: '销售预测' },
+  { path: '/sop', label: '库存健康' },
+  { path: '/aps', label: '智能排产 (MPS/APS)' },
 ];
 
 function ShellLayout() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const navigate = useNavigate();
   const {
     meta,
@@ -68,13 +50,38 @@ function ShellLayout() {
     switchUser,
     loginUser,
     pushToast,
+    sandbox,
+    startSandbox,
+    setSandboxComposerOpen,
+    refreshAll,
   } = useAppContext();
 
   const [loginOpen, setLoginOpen] = useState(false);
+  const [freshOpen, setFreshOpen] = useState(false);
+  const [freshLines, setFreshLines] = useState<FreshnessLine[]>([]);
+  const [freshLoading, setFreshLoading] = useState(false);
+  const [recalcBusy, setRecalcBusy] = useState(false);
   const [loginName, setLoginName] = useState('admin');
   const [loginPwd, setLoginPwd] = useState('123456');
   const [activeJob, setActiveJob] = useState<{ job_id: string; title: string; progress_pct: number; stage_label: string; status: string } | null>(null);
-  const allowedRoutes = currentUser.allowed_routes || ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config'];
+  const allowedRoutes = currentUser.allowed_routes || ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'];
+  const inGovernance = pathname === '/governance';
+  const activeNav = NAV_ITEMS.find((n) => n.path === pathname);
+  const crumbTail = inGovernance
+    ? new URLSearchParams(search).get('layer') === 'ops'
+      ? '系统设置与运维 · 实施排障视角'
+      : '系统设置与运维 · 企业管理员治理层'
+    : activeNav?.label || '经营总览';
+
+  /** 打开数据鲜度抽屉时实时拉取三条数据线的同步时间与记录数。 */
+  const openFreshness = () => {
+    setFreshOpen(true);
+    setFreshLoading(true);
+    apiGet<{ lines: FreshnessLine[] }>('/ingestion/state')
+      .then((res) => setFreshLines(res.lines || []))
+      .catch((e) => pushToast('err', `数据鲜度加载失败：${(e as Error).message}`))
+      .finally(() => setFreshLoading(false));
+  };
 
   // 路由直跳 RBAC 守卫：防止低权角色通过手打地址栏绕过菜单隐藏
   useEffect(() => {
@@ -122,32 +129,115 @@ function ShellLayout() {
 
   return (
     <div className="app-shell">
-      <nav className="sidebar">
-        <div className="brand-box">
-          <div className="brand-logo">智</div>
-          <div>
-            <div className="brand-title">智造计划智能体</div>
-            <div className="brand-sub">预测 · 排产 · 执行</div>
+      <div className="top-shell">
+        <header className="hdr-tier1">
+          <div className="hdr-brand">
+            <div className="brand-mark">{BRAND.logoChar}</div>
+            <div className="brand-block">
+              <div className="brand-name">MTS 智能产销决策平台</div>
+              <div className="brand-crumb" title={`${meta?.enterprise.enterprise_name || BRAND.workspaceFallback} / ${crumbTail}`}>
+                {meta?.enterprise.enterprise_name || BRAND.workspaceFallback}
+                <span className="crumb-sep">/</span>
+                {crumbTail}
+              </div>
+            </div>
           </div>
-        </div>
 
-        {NAV_GROUPS.map((g) => (
-          <div key={g.group}>
-            <div className="nav-group-label">{g.group}</div>
-            {g.items.map((item) => {
-              const active = pathname === item.path;
+          <div className="hdr-right">
+            <div className="hdr-meta">
+              <select className="ctx-select ctx-select-sm" value={factory} onChange={(e) => setFactory(e.target.value)} title="工厂范围">
+                <option value="all">全部工厂</option>
+                {(meta?.factories || []).map((f) => (
+                  <option key={f.factory_code} value={f.factory_code}>
+                    {f.factory_code} · {f.factory_name}
+                  </option>
+                ))}
+              </select>
+              <span className="hdr-asof tnum" title="计划基准日">基准日 {meta?.enterprise.as_of_date || '—'}</span>
+            </div>
+
+            <button
+              type="button"
+              className={`btn btn-sim-entry ${sandbox.active ? 'is-active' : ''}`}
+              data-open-sandbox-btn="1"
+              onClick={() => {
+                const autoJump = meta?.policy_ui?.sandbox_auto_navigate_aps ?? true;
+                if (sandbox.active) {
+                  if (autoJump && pathname !== '/aps') {
+                    navigate('/aps');
+                    setSandboxComposerOpen(true);
+                  } else {
+                    setSandboxComposerOpen(!sandbox.composerOpen);
+                  }
+                } else {
+                  void startSandbox(true);
+                  if (autoJump && pathname !== '/aps') {
+                    navigate('/aps');
+                  }
+                }
+              }}
+              title="统一事件推演沙箱：触发突发事件一键演算 3 套可执行工单候选方案，自由微调后一键转正下发车间"
+            >
+              {sandbox.active ? `事件推演沙箱中 (${sandbox.data?.ops_count ?? 0})` : '事件推演沙箱'}
+            </button>
+
+            <button
+              type="button"
+              className={`btn-ai-pill ${aiOpen ? 'on' : ''}`}
+              onClick={() => setAiOpen(!aiOpen)}
+              title="快捷键 Ctrl+K 呼出 AI 决策助手"
+            >
+              <SparklesIcon size={13} />
+              AI 决策助手
+            </button>
+
+            <NotificationCenter />
+
+            <button
+              type="button"
+              className={`icon-btn ${inGovernance ? 'on' : ''}`}
+              onClick={() => navigate('/governance')}
+              title="系统设置与运维：双层治理中心（企业管理员 / 实施运维）"
+              aria-label="系统设置与运维"
+            >
+              <span aria-hidden="true">⚙</span>
+            </button>
+
+            {users.length > 0 ? (
+              <select
+                className="user-chip"
+                value={currentUser.username}
+                onChange={(e) => {
+                  switchUser(e.target.value).catch(() => {});
+                }}
+                title="切换当前角色身份（实时生效岗位权限并记录真实审计人）"
+              >
+                {users.map((u) => {
+                  const shortName = u.display_name.replace(/（.*?）/g, '').trim();
+                  return (
+                    <option key={u.username} value={u.username}>
+                      {shortName} · {u.role}
+                    </option>
+                  );
+                })}
+              </select>
+            ) : (
+              <span className="user-chip user-chip-static">{currentUser.display_name} · {currentUser.role}</span>
+            )}
+          </div>
+        </header>
+
+        <div className="hdr-tier2">
+          <nav className="nav-tabs" aria-label="一级工作台">
+            {NAV_ITEMS.map((item) => {
               const allowed = allowedRoutes.includes(item.path);
-              const badgeVal =
-                item.badgeKey === 'pending_reviews'
-                  ? meta?.badges.pending_reviews || 0
-                  : item.badgeKey === 'unseen_profiles'
-                    ? meta?.badges.unseen_profiles || 0
-                    : 0;
+              const active = pathname === item.path;
               return (
                 <button
                   key={item.path}
-                  className={`nav-btn ${active ? 'active' : ''}`}
-                  style={allowed ? undefined : { opacity: 0.42 }}
+                  type="button"
+                  className={`nav-tab ${active ? 'active' : ''}`}
+                  style={allowed ? undefined : { opacity: 0.45 }}
                   title={allowed ? item.label : `当前角色「${currentUser.role}」无权访问此页面`}
                   onClick={() => {
                     if (!allowed) {
@@ -157,105 +247,102 @@ function ShellLayout() {
                     navigate(item.path);
                   }}
                 >
-                  {item.icon}
-                  <span>{item.label}</span>
-                  {badgeVal > 0 && (
-                    <span className={`nav-badge ${item.badgeKey === 'unseen_profiles' ? 'muted' : ''}`}>
-                      {badgeVal}
-                    </span>
-                  )}
+                  {item.label}
                 </button>
               );
             })}
-          </div>
-        ))}
+          </nav>
 
-        <div className="sidebar-foot">
-          <div>{meta?.enterprise.enterprise_name || '本地企业工作台'}</div>
-          <div>模板：{meta?.enterprise.industry_tpl || '制造计划'}</div>
-          <div className="tnum">基准日：{meta?.enterprise.as_of_date || '—'}</div>
-        </div>
-      </nav>
-
-      <div className="main-col">
-        <header className="topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ink)' }}>
-              {meta?.enterprise.enterprise_name || '智造计划工作台'}
-            </span>
-            <select className="ctx-select" value={factory} onChange={(e) => setFactory(e.target.value)} title="工厂范围">
-              <option value="all">全部工厂</option>
-              {(meta?.factories || []).map((f) => (
-                <option key={f.factory_code} value={f.factory_code}>
-                  {f.factory_code} · {f.factory_name}
-                </option>
-              ))}
-            </select>
-            <span style={{ fontSize: 11.5, color: 'var(--faint)' }} className="tnum">
-              基准日 {meta?.enterprise.as_of_date || '—'}
-            </span>
-          </div>
-
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+          <div className="hdr-tier2-right">
             {activeJob && (
-              <span className="pill pill-brand tnum" title={activeJob.stage_label} style={{ padding: '4px 10px' }}>
+              <span className="pill pill-brand tnum" title={activeJob.stage_label}>
                 后台计算 {activeJob.progress_pct}% · {activeJob.title}
               </span>
             )}
-            {users.length > 0 && (
-              <>
-                <select
-                  className="ctx-select"
-                  value={currentUser.username}
-                  onChange={(e) => {
-                    switchUser(e.target.value).catch(() => {});
-                  }}
-                  title="切换当前角色身份（实时生效岗位权限并记录真实审计人）"
-                  style={{ maxWidth: 180, whiteSpace: 'nowrap', height: 30, lineHeight: '20px' }}
-                >
-                  {users.map((u) => {
-                    const shortName = u.display_name.replace(/（.*?）/g, '').trim();
-                    return (
-                      <option key={u.username} value={u.username}>
-                        {shortName} · {u.role}
-                      </option>
-                    );
-                  })}
-                </select>
-                <button className="btn btn-sm btn-ghost" onClick={() => setLoginOpen(true)} title="账号密码登录">
-                  登录
-                </button>
-              </>
-            )}
-            <NotificationCenter />
-            <button
-              className={`btn btn-sm ${aiOpen ? 'btn-soft' : 'btn-primary'}`}
-              onClick={() => setAiOpen(!aiOpen)}
-              title="快捷键 Ctrl+K 呼出/收起 AI 助手"
-            >
-              <SparklesIcon size={13} />
-              {aiOpen ? '收起 AI' : 'AI 助手 (Ctrl+K)'}
+            <button type="button" className="link-btn" onClick={openFreshness} title="WMS 库存 / ERP 订单 / 预测三条数据各自的鲜度">
+              数据鲜度
+            </button>
+            <button type="button" className="link-btn" onClick={() => setLoginOpen(true)} title="账号密码登录">
+              登录
             </button>
           </div>
-        </header>
-
-        <main className="page-scroll">
-          <Suspense fallback={<div className="empty-state">页面模块加载中…</div>}>
-            <Routes>
-              <Route path="/" element={<CockpitPage />} />
-              <Route path="/demand" element={<DemandPage />} />
-              <Route path="/sop" element={<SopPage />} />
-              <Route path="/aps" element={<ApsPage />} />
-              <Route path="/execution" element={<ExecutionPage />} />
-              <Route path="/config" element={<ConfigPage />} />
-              <Route path="/ops" element={<OpsPage />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </Suspense>
-        </main>
+        </div>
       </div>
 
-      <AiSidebar />
+      {(sandbox.active || Boolean(sandbox.lastCommitReceipt)) && <GlobalSimBar />}
+
+      <div className="shell-body">
+        <div className="main-col">
+          <main className="page-scroll">
+            <Suspense fallback={<div className="empty-state">页面模块加载中…</div>}>
+              <Routes>
+                <Route path="/" element={<CockpitPage />} />
+                <Route path="/demand" element={<DemandPage />} />
+                <Route path="/sop" element={<SopPage />} />
+                <Route path="/aps" element={<ApsPage />} />
+                <Route path="/governance" element={<GovernanceCenter />} />
+                {/* 兼容旧入口与通知深链：统一收口到双层治理中心 */}
+                <Route path="/config" element={<Navigate to="/governance?layer=admin" replace />} />
+                <Route path="/ops" element={<Navigate to="/governance?layer=ops" replace />} />
+                <Route path="/execution" element={<Navigate to="/" replace />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
+          </main>
+        </div>
+
+        <AiSidebar />
+      </div>
+
+      <SlideDrawer
+        open={freshOpen}
+        onClose={() => setFreshOpen(false)}
+        title="数据鲜度"
+        subtitle="三条数据线各自多久更新一次、谁负责、能不能立刻重算"
+        width={520}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {freshLoading && <div className="empty-state">正在读取数据中台同步状态…</div>}
+          {!freshLoading && freshLines.length === 0 && (
+            <div className="empty-state">暂无接入记录：请先在「后台配置 · 数据接入」上传 WMS / ERP 数据</div>
+          )}
+          {freshLines.map((row) => (
+            <div key={row.key} className="card" style={{ padding: '12px 14px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 13 }}>{row.label}</strong>
+                <span className={`pill ${row.status === '就绪' ? 'pill-ok' : 'pill-warn'}`}>{row.status}</span>
+                <span className="sub-text">上次同步：{row.last_sync ? row.last_sync.replace('T', ' ').slice(0, 16) : '初始快照导入'}</span>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--ink-2)', marginTop: 6, lineHeight: 1.7 }}>
+                <span className="tnum">{row.records.toLocaleString()}</span> {row.unit} · {row.source}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4, lineHeight: 1.7 }}>{row.note}</div>
+            </div>
+          ))}
+
+          <button
+            className="btn btn-primary"
+            disabled={recalcBusy}
+            onClick={async () => {
+              setRecalcBusy(true);
+              try {
+                const res = await apiPost<{ version_name?: string; computed_at?: string }>('/demand/pipeline/run', {
+                  trigger_by: 'manual',
+                  actor: currentUser.display_name,
+                });
+                pushToast('ok', `预测已重算：${res.version_name || '新版本'}（${res.computed_at || ''}）`);
+                refreshAll();
+              } catch (err) {
+                pushToast('err', err instanceof Error ? err.message : '预测重算失败');
+              } finally {
+                setRecalcBusy(false);
+              }
+            }}
+          >
+            {recalcBusy ? '重算中…' : '立即一键重算预测'}
+          </button>
+        </div>
+      </SlideDrawer>
 
       <ModalShell
         open={loginOpen}

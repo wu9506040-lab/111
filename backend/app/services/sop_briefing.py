@@ -8,6 +8,7 @@ import zipfile
 from html import escape as xml_escape
 from typing import Any
 
+from backend.app.config import BRAND_NAME
 from backend.app.db.cache import cached_read
 from backend.app.db.connection import now_iso
 from backend.app.services import aps, cockpit, forecasting, sop
@@ -43,7 +44,7 @@ def _compute_sop_briefing(
     fva = forecasting.compute_fva_attribution(conn, factory=factory)
 
     ent = conn.execute("SELECT enterprise_name, as_of_date, active_version FROM enterprise_config WHERE id = 1").fetchone()
-    ent_name = str(ent["enterprise_name"]) if ent else "智造计划企业"
+    ent_name = str(ent["enterprise_name"]) if ent else BRAND_NAME
     as_of = str(ent["as_of_date"]) if ent else now_iso()[:10]
     ver = str(ent["active_version"]) if ent else "v1.0"
 

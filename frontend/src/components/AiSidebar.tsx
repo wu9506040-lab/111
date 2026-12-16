@@ -13,20 +13,9 @@ import {
   YAxis,
 } from 'recharts';
 import { apiPost, fmtNum } from '../api/client';
+import { BRAND } from '../brand';
 import { formatQtyAxis } from './ChartUtils';
 import { useAppContext } from '../store/AppContext';
-
-interface ToolTrace {
-  tool: string;
-  args: Record<string, unknown>;
-  ok: boolean;
-}
-
-interface Citation {
-  label: string;
-  route: string;
-  external?: string;
-}
 
 interface ChartSeries {
   key: string;
@@ -44,39 +33,65 @@ interface ChartSpec {
   data: Record<string, string | number>[];
 }
 
-interface ImpactChip {
-  role: string;
-  entity_type: string;
-  id: string;
-  label: string;
-  level: string;
-}
-
 interface ActionDraft {
   kind: string;
   title: string;
-  button_label?: string;
-  method?: string;
-  endpoint?: string;
-  payload?: Record<string, unknown>;
   rationale: string;
-  submit_payload?: Record<string, unknown>;
+}
+
+interface StructuredMetric {
+  label: string;
+  value: string;
+  unit?: string;
+  sub?: string;
+  tone?: 'ok' | 'warn' | 'risk' | 'brand' | 'neutral';
+}
+
+interface StructuredSourceBadge {
+  label: string;
+  route: string;
+  query?: string;
+  highlight_id?: string;
+  summary?: string;
+}
+
+interface StructuredWhitebox {
+  title: string;
+  formula: string;
+  detail: string;
+}
+
+interface StructuredActionBtn {
+  label: string;
+  kind: 'navigate' | 'simulate';
+  route?: string;
+  sim_prompt?: string;
+}
+
+interface StructuredCard {
+  template: string;
+  status_badge: { label: string; tone: 'ok' | 'warn' | 'risk' | 'brand' | 'neutral' };
+  headline: string;
+  metrics: StructuredMetric[];
+  table?: { title: string; columns: string[]; rows: string[][] } | null;
+  source_badges: StructuredSourceBadge[];
+  whitebox_calc: StructuredWhitebox[];
+  action_buttons: StructuredActionBtn[];
+  clarify_options: { label: string; prompt: string }[];
 }
 
 interface AgentResponse {
   plan_id: string;
-  trace_id?: string;
   mode: string;
   model: string;
   answer: string;
-  tool_calls: ToolTrace[];
-  citations: Citation[];
+  checked_sources?: string[];
+  citations: { label: string; route: string; external?: string }[];
   chart_spec?: ChartSpec | null;
-  impact_chain?: ImpactChip[];
   whitebox_evidence?: string[];
   action_draft?: ActionDraft | null;
+  structured_card?: StructuredCard | null;
   verifier_notes?: string[];
-  tokens?: { in: number; out: number };
   elapsed_ms: number;
 }
 
@@ -84,58 +99,68 @@ interface ChatItem {
   id: string;
   role: 'user' | 'bot';
   text: string;
+  sourceQuestion?: string;
+  streaming?: boolean;
+  progressSteps?: string[];
   meta?: Omit<AgentResponse, 'answer'>;
-  draftSubmitted?: string;
 }
 
 const ROUTE_QUESTIONS: Record<string, string[]> = {
   '/': [
-    '大促冲量 +30% 做一次经营沙盘推演',
-    '生成本周产销协同会前简报',
-    '有效产能是如何统计和折算的？',
-    '当前紧缺原料影响了哪些商品和工单？',
+    '集团大盘 27w01 预测的依据是什么？采用了哪些模型？',
+    'SKU-1001 的库存有多少？订单量是多少？有缺口吗？',
+    '当前有哪些红灯异常工单？真正原因和解法是什么？',
+    '华东急单需要 SKU-1012 1200 箱，后天交货，能不能接？',
   ],
   '/demand': [
-    '酥心糖礼盒 500g 下个月每周预测情况？',
-    '给喜糖散装 5kg 按类比品出冷启动草案',
-    '对比各品类未来需求预测变化',
-    '历史预测误差率是如何评估的？',
+    '集团大盘 27w01 预测的依据是什么？采用了哪些模型？',
+    'SKU-1001 的库存有多少？订单量是多少？有缺口吗？',
+    '未来 8 周产销供需缺口多少箱？哪一周缺口最大？',
+    '当前哪些 SKU 存在净需求缺口需要下发补产工单？',
   ],
   '/sop': [
-    '生成本周产销协同会前简报',
-    '测算本周建议补产工单',
-    '当前紧缺原料影响了哪些商品和工单？',
-    '导出产销平衡报表',
+    'SKU-1001 的库存有多少？订单量是多少？有缺口吗？',
+    '华北天津分仓库容飙到 91.9%，为什么这么满？怎么降库？',
+    '当前 3 批食品临期商品明细是什么？建议怎么加速消化？',
+    '哪些工单因缺料被拦截？启用已审批替代料能解锁几单？',
   ],
   '/aps': [
-    '山姆渠道加急采购酥心糖礼盒 800 件，能不能接单？',
-    '交叉污染转产洗线规定是什么？',
-    '方案 A/B/C 排产怎么对比？',
-    '为什么有工单被缺料拦截了？',
+    '当前有哪些红灯异常工单？真正原因和解法是什么？',
+    '山姆渠道急单需要酥心糖礼盒 800 箱，能不能接单？',
+    '帮我做排产前主数据与物料齐套排雷，有哪些漏配风险？',
+    '未来 8 周产销缺口怎么通过单线连轴加班或启用备线消化？',
   ],
-  '/execution': ['做一次计划失真体检，看看为什么总延期', '哪些产线工时偏差最大？', '导出执行偏差报表'],
-  '/config': [
-    '查一下酥心糖礼盒 500g 的商品画像与上下游关系',
-    '数据中台完备度体检，还缺哪些表？',
+  '/governance': [
+    'ERP 与 WMS 今日账实对账差异率多少？触发熔断了吗？',
+    '过敏原换线清洗（CIP）和前 3 天冻结区规定是什么？',
+    '帮我挖掘排产员近期高频手工调产的隐性约束规律',
+    '帮我做排产前主数据与齐套门禁全链路排雷',
   ],
-  '/ops': ['做一次计划失真体检，看看为什么总延期', '待审核异常有哪些？', '生成本周产销会前简报'],
 };
+
+function normalizeRoute(route: string): string {
+  const [pathPart, queryPart] = route.split('?');
+  const path = (pathPart || '/').replace(/\/+$/, '') || '/';
+  const valid = ['/', '/demand', '/sop', '/aps', '/governance'].includes(path) ? path : '/';
+  return queryPart ? `${valid}?${queryPart}` : valid;
+}
+
+function tonePillClass(tone?: string): string {
+  if (tone === 'ok') return 'pill pill-ok';
+  if (tone === 'warn') return 'pill pill-warn';
+  if (tone === 'risk') return 'pill pill-risk';
+  if (tone === 'brand') return 'pill pill-brand';
+  return 'pill pill-neutral';
+}
 
 function renderFormattedAnswer(text: string) {
   const rawLines = text.split('\n');
   const formatInline = (line: string) => {
     const cleaned = line.replace(/^[-*]\s+/, '');
-    const parts = cleaned.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+    const parts = cleaned.split(/(\*\*[^*]+\*\*)/g);
     return parts.map((p, i) => {
       if (p.startsWith('**') && p.endsWith('**')) {
         return <strong key={i}>{p.slice(2, -2)}</strong>;
-      }
-      if (p.startsWith('`') && p.endsWith('`')) {
-        return (
-          <code key={i} style={{ background: '#eef2f7', padding: '1px 4px', borderRadius: 4, fontSize: 11.5 }}>
-            {p.slice(1, -1)}
-          </code>
-        );
       }
       return <span key={i}>{p}</span>;
     });
@@ -152,7 +177,7 @@ function renderFormattedAnswer(text: string) {
         {bulletsBuf.map((b, idx) => (
           <li key={idx}>{formatInline(b)}</li>
         ))}
-      </ul>
+      </ul>,
     );
     bulletsBuf = [];
   };
@@ -169,16 +194,20 @@ function renderFormattedAnswer(text: string) {
       i++;
       continue;
     }
-    // Markdown 表格块解析（适配真实 LLM 表格输出）
+    if (line.startsWith('> ')) {
+      flushBullets(i);
+      blocks.push(
+        <div key={`q-${i}`} className="ai-callout">
+          {formatInline(line.slice(2))}
+        </div>,
+      );
+      i++;
+      continue;
+    }
     if (line.startsWith('|') && i + 1 < rawLines.length && /^\|[\s\-:|]+\|$/.test(rawLines[i + 1].trim())) {
       flushBullets(i);
       const parseRow = (r: string) =>
-        r
-          .trim()
-          .replace(/^\|/, '')
-          .replace(/\|$/, '')
-          .split('|')
-          .map((c) => c.trim());
+        r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
       const headers = parseRow(line);
       i += 2;
       const bodyRows: string[][] = [];
@@ -206,7 +235,7 @@ function renderFormattedAnswer(text: string) {
               ))}
             </tbody>
           </table>
-        </div>
+        </div>,
       );
       continue;
     }
@@ -219,82 +248,32 @@ function renderFormattedAnswer(text: string) {
 
 function InlineChart({ spec }: { spec: ChartSpec }) {
   if (!spec.data || spec.data.length === 0) return null;
-  const hasHistoryActual = spec.type === 'line' && spec.series.some((s) => s.key === 'actual');
   const unitText = spec.unit ? `单位：${spec.unit}` : '';
   return (
-    <div
-      style={{
-        marginTop: 8,
-        padding: '8px 10px',
-        background: '#fff',
-        border: '1px solid var(--line)',
-        borderRadius: 8,
-      }}
-    >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 }}>
-        <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ink)' }}>{spec.title}</div>
-        {unitText && <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>{unitText}</span>}
+    <div className="ai-chart-box">
+      <div className="ai-chart-head">
+        <span>{spec.title}</span>
+        {unitText && <small>{unitText}</small>}
       </div>
-      <div style={{ width: '100%', height: 185 }}>
+      <div style={{ width: '100%', height: 175 }}>
         <ResponsiveContainer>
           {spec.type === 'line' ? (
-            <ComposedChart data={spec.data} margin={{ top: 8, right: 10, left: 2, bottom: 0 }}>
+            <ComposedChart data={spec.data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
               <XAxis dataKey={spec.xKey} tick={{ fontSize: 10, fill: '#475569' }} tickLine={false} />
-              <YAxis
-                tick={{ fontSize: 10, fill: '#475569' }}
-                tickFormatter={(v: number) => formatQtyAxis(v)}
-                tickLine={false}
-                axisLine={false}
-                width={44}
-              />
-              <Tooltip
-                formatter={(v: number, name: string) => [`${fmtNum(v, 0)} ${spec.unit || ''}`.trim(), name]}
-                contentStyle={{ fontSize: 11, borderRadius: 8, borderColor: '#cbd5e1' }}
-              />
+              <YAxis tick={{ fontSize: 10, fill: '#475569' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={42} />
+              <Tooltip formatter={(v: number, name: string) => [`${fmtNum(v, 0)} ${spec.unit || ''}`.trim(), name]} contentStyle={{ fontSize: 11, borderRadius: 8 }} />
               <Legend wrapperStyle={{ fontSize: 10.5 }} />
-              {hasHistoryActual && (
-                <Bar
-                  isAnimationActive={false}
-                  dataKey="actual"
-                  name={spec.series.find((s) => s.key === 'actual')?.name || '历史实际'}
-                  fill="#cbd5e1"
-                  stroke="#94a3b8"
-                  radius={[3, 3, 0, 0]}
-                  maxBarSize={18}
-                />
-              )}
-              {spec.series
-                .filter((s) => !(hasHistoryActual && s.key === 'actual'))
-                .map((s) => (
-                  <Line
-                    key={s.key}
-                    isAnimationActive={false}
-                    type="monotone"
-                    dataKey={s.key}
-                    name={s.name}
-                    stroke={s.color}
-                    strokeWidth={2}
-                    strokeDasharray={s.dashed ? '4 3' : undefined}
-                    dot={{ r: 2.5 }}
-                  />
-                ))}
+              {spec.series.map((s) => (
+                <Line key={s.key} isAnimationActive={false} type="monotone" dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={2} strokeDasharray={s.dashed ? '4 3' : undefined} dot={{ r: 2.5 }} />
+              ))}
             </ComposedChart>
           ) : (
-            <BarChart data={spec.data} margin={{ top: 8, right: 10, left: 2, bottom: 0 }}>
+            <BarChart data={spec.data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
               <XAxis dataKey={spec.xKey} tick={{ fontSize: 10, fill: '#475569' }} tickLine={false} />
-              <YAxis
-                tick={{ fontSize: 10, fill: '#475569' }}
-                tickFormatter={(v: number) => formatQtyAxis(v)}
-                tickLine={false}
-                axisLine={false}
-                width={44}
-              />
-              <Tooltip
-                formatter={(v: number, name: string) => [`${fmtNum(v, 0)} ${spec.unit || ''}`.trim(), name]}
-                contentStyle={{ fontSize: 11, borderRadius: 8, borderColor: '#cbd5e1' }}
-              />
+              <YAxis tick={{ fontSize: 10, fill: '#475569' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={42} />
+              <Tooltip formatter={(v: number, name: string) => [`${fmtNum(v, 0)} ${spec.unit || ''}`.trim(), name]} contentStyle={{ fontSize: 11, borderRadius: 8 }} />
               <Legend wrapperStyle={{ fontSize: 10.5 }} />
               {spec.series.map((s) => (
                 <Bar key={s.key} isAnimationActive={false} dataKey={s.key} name={s.name} fill={s.color} radius={[4, 4, 0, 0]} maxBarSize={26} />
@@ -310,22 +289,34 @@ function InlineChart({ spec }: { spec: ChartSpec }) {
 export default function AiSidebar() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const { meta, factory, mode, version, selectedSku, aiOpen, setAiOpen, pendingPrompt, consumePendingPrompt, refreshAll, pushToast } =
-    useAppContext();
+  const {
+    meta,
+    factory,
+    mode,
+    version,
+    selectedSku,
+    aiOpen,
+    setAiOpen,
+    pendingPrompt,
+    consumePendingPrompt,
+    openGlobalSim,
+    runGlobalSimEvent,
+  } = useAppContext();
 
   const [wide, setWide] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [submittingDraftId, setSubmittingDraftId] = useState<string | null>(null);
+  const [quickExpanded, setQuickExpanded] = useState(false);
+  const [simulatingId, setSimulatingId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatItem[]>([
     {
       id: 'welcome',
       role: 'bot',
       text:
-        '### 受控 AI Agent Harness 助手已就绪\n' +
-        '- 看板上**有的和没画出来的中台数据**均可随时追问（如“酥心糖礼盒下个月每周预测”、“核心紧缺料影响哪些工单”），自动返回**真实数字 + 交互图表 + 上下游影响链**。\n' +
-        '- 支持基于 SKU 画像与类比品生成冷启动/促销/缺料草案，并在对话内一键提交人工审核。\n' +
-        '- 可在「配置与画像档案 → AI 模型配置」中随时接入 DeepSeek / 通义千问 / Ollama 等任意 OpenAI 兼容模型。',
+        `### ${BRAND.name} · 智能产销决策助手\n` +
+        '- 实时直连经营总览、三仓库存效期、14 天智能排产与物料齐套台账，全站数字 100% 同口径。\n' +
+        '- 每条结论均提供**可点击跳转的来源徽章**与**默认折叠的白盒算式依据**，并严守前 3 天冻结区安全红线。\n' +
+        '- 所有排产或插单建议均支持一键带入**模拟推演**，确认差值后再落库。',
     },
   ]);
 
@@ -339,75 +330,169 @@ export default function AiSidebar() {
       .filter((m) => m.id !== 'welcome')
       .slice(-6)
       .map((m) => ({ role: m.role === 'bot' ? 'assistant' : 'user', content: m.text }));
-    setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: trimmed }]);
+
+    const userId = `u-${Date.now()}`;
+    const botId = `b-${Date.now() + 1}`;
+    setQuickExpanded(false);
+    setMessages((prev) => [
+      ...prev,
+      { id: userId, role: 'user', text: trimmed },
+      {
+        id: botId,
+        role: 'bot',
+        text: '',
+        sourceQuestion: trimmed,
+        streaming: true,
+        progressSteps: ['正在连接实时产销台账...'],
+      },
+    ]);
     setLoading(true);
+
+    const normalizedPath = normalizeRoute(pathname).split('?')[0];
+    const chatContext: Record<string, string> = {
+      page: pathname,
+      route: pathname,
+      factory,
+      mode,
+      version,
+    };
+    if (normalizedPath === '/demand' && selectedSku) {
+      chatContext.sku_id = selectedSku;
+    }
+
+    const token = typeof window !== 'undefined' ? window.localStorage.getItem('platform_auth_token') : null;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers['X-Platform-Token'] = token;
+
     try {
-      const res = await apiPost<AgentResponse>('/agent/chat', {
-        question: trimmed,
-        context: { page: pathname, route: pathname, factory, mode, version, sku_id: selectedSku },
-        history: historyPayload,
+      const resp = await fetch('/api/v1/agent/chat/stream', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ question: trimmed, context: chatContext, history: historyPayload }),
       });
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: res.plan_id,
-          role: 'bot',
-          text: res.answer,
-          meta: {
-            plan_id: res.plan_id,
-            trace_id: res.trace_id,
-            mode: res.mode,
-            model: res.model,
-            tool_calls: res.tool_calls,
-            citations: res.citations,
-            chart_spec: res.chart_spec,
-            impact_chain: res.impact_chain,
-            whitebox_evidence: res.whitebox_evidence,
-            action_draft: res.action_draft,
-            verifier_notes: res.verifier_notes,
-            tokens: res.tokens,
-            elapsed_ms: res.elapsed_ms,
-          },
-        },
-      ]);
+
+      if (!resp.ok || !resp.body) {
+        // 回退非流式接口
+        const res = await apiPost<AgentResponse>('/agent/chat', {
+          question: trimmed,
+          context: chatContext,
+          history: historyPayload,
+        });
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === botId
+              ? { ...m, id: res.plan_id, text: res.answer, streaming: false, meta: { ...res } }
+              : m,
+          ),
+        );
+        return;
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buf = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const frames = buf.split('\n\n');
+        buf = frames.pop() || '';
+
+        for (const frame of frames) {
+          const lines = frame.split('\n');
+          let evType = 'message';
+          let dataStr = '';
+          for (const ln of lines) {
+            if (ln.startsWith('event:')) evType = ln.slice(6).trim();
+            else if (ln.startsWith('data:')) dataStr += ln.slice(5).trim();
+          }
+          if (!dataStr) continue;
+          try {
+            const parsed = JSON.parse(dataStr) as Record<string, unknown>;
+            if (evType === 'progress' && typeof parsed.label === 'string') {
+              const label = parsed.label;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === botId
+                    ? {
+                        ...m,
+                        progressSteps: m.progressSteps?.includes(label)
+                          ? m.progressSteps
+                          : [...(m.progressSteps || []), label],
+                      }
+                    : m,
+                ),
+              );
+            } else if (evType === 'delta' && typeof parsed.text === 'string') {
+              const piece = parsed.text;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === botId ? { ...m, text: (m.text || '') + piece } : m)),
+              );
+            } else if (evType === 'complete') {
+              const res = parsed as unknown as AgentResponse;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === botId
+                    ? {
+                        ...m,
+                        id: res.plan_id || botId,
+                        text: res.answer,
+                        streaming: false,
+                        meta: {
+                          plan_id: res.plan_id,
+                          mode: res.mode,
+                          model: res.model,
+                          checked_sources: res.checked_sources,
+                          citations: res.citations,
+                          chart_spec: res.chart_spec,
+                          whitebox_evidence: res.whitebox_evidence,
+                          action_draft: res.action_draft,
+                          structured_card: res.structured_card,
+                          verifier_notes: res.verifier_notes,
+                          elapsed_ms: res.elapsed_ms,
+                        },
+                      }
+                    : m,
+                ),
+              );
+            } else if (evType === 'error') {
+              const msg = typeof parsed.message === 'string' ? parsed.message : '分析服务暂时不可用';
+              setMessages((prev) =>
+                prev.map((m) => (m.id === botId ? { ...m, streaming: false, text: `### 核查中断\n- ${msg}` } : m)),
+              );
+            }
+          } catch {
+            // 忽略单帧解析异常
+          }
+        }
+      }
     } catch (e) {
-      setMessages((prev) => [
-        ...prev,
-        { id: `err-${Date.now()}`, role: 'bot', text: `### 请求异常\n- ${(e as Error).message}` },
-      ]);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === botId
+            ? { ...m, streaming: false, text: `### 请求异常\n- ${(e as Error).message}` }
+            : m,
+        ),
+      );
     } finally {
       setLoading(false);
     }
   };
 
-  const handleSubmitDraft = async (msgId: string, draft: ActionDraft) => {
-    setSubmittingDraftId(msgId);
-    try {
-      const endpoint = draft.endpoint || '/demand/events';
-      const body = draft.payload || draft.submit_payload || {};
-      const res = await apiPost<Record<string, unknown>>(endpoint, body);
-      const summary =
-        draft.kind === 'demand_event'
-          ? `已提交审核队列（事件 ${String(res.event_id || '')} · ${String(res.status || '待审核')}）`
-          : draft.kind === 'mps_commit'
-            ? `已下发 ${String(res.created_count || 0)} 张 MPS 工单至 APS 排产`
-            : draft.kind === 'sop_scenario'
-              ? `已切换 S&OP 方案为「${String(res.selected_scene || '')}」（联动 APS ${String(res.linked_aps_plan || '')}）`
-              : draft.kind === 'aps_move'
-                ? `已调优工单 ${String(res.mo_id || '')} 优先级为「${String(res.priority || '')}」并重排`
-                : draft.kind === 'review_act'
-                  ? `已完成审核 ${String(res.todo_id || '')}（生成规则 ${String(res.created_rule_id || '无')}）`
-                  : '人工确认执行成功';
-      setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, draftSubmitted: summary } : m)));
-      pushToast('ok', summary);
-      refreshAll();
-    } catch (e) {
-      const errMsg = `执行失败：${(e as Error).message}`;
-      setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, draftSubmitted: errMsg } : m)));
-      pushToast('err', errMsg);
-    } finally {
-      setSubmittingDraftId(null);
-    }
+  const sendToSim = async (messageId: string, prompt: string) => {
+    const text = prompt.trim();
+    if (!text || simulatingId) return;
+    setSimulatingId(messageId);
+    setAiOpen(false);
+    openGlobalSim();
+    await runGlobalSimEvent(text);
+    setSimulatingId(null);
+  };
+
+  const handleJumpBadge = (badge: StructuredSourceBadge) => {
+    const dest = normalizeRoute(`${badge.route}${badge.query || ''}`);
+    navigate(dest);
   };
 
   useEffect(() => {
@@ -427,21 +512,17 @@ export default function AiSidebar() {
   const quickQuestions = ROUTE_QUESTIONS[pathname] || ROUTE_QUESTIONS['/'];
 
   return (
-    <aside className={`ai-drawer ${aiOpen ? '' : 'closed'} ${wide ? 'wide' : ''}`}>
+    <aside className={`ai-drawer ${aiOpen ? '' : 'closed'} ${wide ? 'wide' : ''}`} data-ai-drawer="1">
       <div className="ai-header">
         <div className="ai-avatar">AI</div>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--ink)' }}>计划智能体助手</div>
+          <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--ink)' }}>决策助手 · {BRAND.shortName}</div>
           <div style={{ fontSize: 11, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {meta?.llm_configured ? `真 LLM: ${meta.llm_model}` : '本地工具编排模式（可在配置页接 LLM）'}
+            {meta?.llm_configured ? `智能大模型引擎 · ${meta.llm_model}` : `${BRAND.shortName} · 实时台账推理引擎`}
           </div>
         </div>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
-          <button
-            className="btn btn-sm"
-            onClick={() => setMessages((prev) => prev.slice(0, 1))}
-            title="清空多轮对话记忆"
-          >
+          <button className="btn btn-sm" onClick={() => setMessages((prev) => prev.slice(0, 1))} title="清空多轮对话记忆">
             清空
           </button>
           <button className="btn btn-sm" onClick={() => setWide((w) => !w)} title="展开/还原">
@@ -453,16 +534,7 @@ export default function AiSidebar() {
         </div>
       </div>
 
-      <div
-        style={{
-          padding: '8px 14px',
-          background: '#f8fafc',
-          borderBottom: '1px solid var(--line)',
-          display: 'flex',
-          gap: 6,
-          flexWrap: 'wrap',
-        }}
-      >
+      <div className="ai-ctx-bar">
         <span className="pill pill-neutral">版本 {version || 'v1.0'}</span>
         <span className="pill pill-brand">{mode === 'base' ? '统计基线' : '当前调整'}</span>
         <span className="pill pill-neutral">工厂 {factory === 'all' ? '全部' : factory}</span>
@@ -476,167 +548,217 @@ export default function AiSidebar() {
               {m.text}
             </div>
           ) : (
-            <div key={m.id} className="ai-msg-bot">
-              {m.meta && (
-                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 6 }}>
-                  <span className="pill pill-neutral">{m.meta.plan_id}</span>
-                  {m.meta.tool_calls.map((tc, i) => (
-                    <span key={i} className={`pill ${tc.ok ? 'pill-ok' : 'pill-risk'}`}>
-                      {tc.tool} {tc.ok ? '✓' : '✗'}
-                    </span>
-                  ))}
-                  <span style={{ fontSize: 10.5, color: 'var(--faint)', marginLeft: 'auto' }}>
-                    {m.meta.elapsed_ms}ms
-                  </span>
+            <div key={m.id} className="ai-msg-bot" data-ai-msg="bot">
+              {/* 流式中文查数进度条 */}
+              {m.streaming && m.progressSteps && m.progressSteps.length > 0 && (
+                <div className="ai-stream-progress" data-ai-progress="1">
+                  <span className="ai-pulse-dot" />
+                  <span>{m.progressSteps[m.progressSteps.length - 1]}</span>
                 </div>
               )}
 
-              {renderFormattedAnswer(m.text)}
+              {/* 企业级结构化场景卡片（结论卡 + 指标条 + 核算表） */}
+              {m.meta?.structured_card && (
+                <div className={`ai-sc-card is-${m.meta.structured_card.template}`} data-ai-template={m.meta.structured_card.template}>
+                  <div className="ai-sc-head">
+                    <span className={tonePillClass(m.meta.structured_card.status_badge.tone)}>
+                      {m.meta.structured_card.status_badge.label}
+                    </span>
+                    <span className="ai-sc-time tnum">{(m.meta.elapsed_ms / 1000).toFixed(1)}s</span>
+                  </div>
+                  <div className="ai-sc-headline">{m.meta.structured_card.headline}</div>
 
-              {/* 动态交互图表 */}
+                  {m.meta.structured_card.metrics.length > 0 && (
+                    <div className="ai-sc-metrics">
+                      {m.meta.structured_card.metrics.map((mt, idx) => (
+                        <div key={idx} className={`ai-sc-metric is-${mt.tone || 'neutral'}`}>
+                          <span className="ai-sc-m-label">{mt.label}</span>
+                          <strong className="tnum">
+                            {mt.value}
+                            {mt.unit && <em>{mt.unit}</em>}
+                          </strong>
+                          {mt.sub && <small>{mt.sub}</small>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {m.meta.structured_card.table && m.meta.structured_card.table.rows.length > 0 && (
+                    <div className="ai-sc-table-wrap">
+                      <div className="ai-sc-table-title">{m.meta.structured_card.table.title}</div>
+                      <table className="ai-md-table">
+                        <thead>
+                          <tr>
+                            {m.meta.structured_card.table.columns.map((col, ci) => (
+                              <th key={ci}>{col}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {m.meta.structured_card.table.rows.map((row, ri) => (
+                            <tr key={ri}>
+                              {row.map((cell, ci) => (
+                                <td key={ci}>{cell}</td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 正文分析 */}
+              {m.text && <div className="ai-answer-body">{renderFormattedAnswer(m.text)}</div>}
+
+              {/* 内联 Recharts 迷你图表 */}
               {m.meta?.chart_spec && <InlineChart spec={m.meta.chart_spec} />}
 
-              {/* 关系网状中台上下游影响链 */}
-              {m.meta?.impact_chain && m.meta.impact_chain.length > 0 && (
-                <div style={{ marginTop: 8, padding: '7px 9px', background: '#fff', border: '1px solid var(--line)', borderRadius: 8 }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)', marginBottom: 5 }}>
-                    网状中台上下游影响链
-                  </div>
-                  <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                    {m.meta.impact_chain.map((chip, idx) => (
-                      <span
+              {/* 克制反问快捷澄清选项 */}
+              {m.meta?.structured_card?.clarify_options && m.meta.structured_card.clarify_options.length > 0 && (
+                <div className="ai-clarify-chips">
+                  {m.meta.structured_card.clarify_options.map((opt, idx) => (
+                    <button key={idx} type="button" className="btn btn-sm btn-soft" onClick={() => void sendQuestion(opt.prompt)}>
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* 行内可点击跳转定位的中文业务来源徽章 */}
+              {m.meta?.structured_card?.source_badges && m.meta.structured_card.source_badges.length > 0 && (
+                <div className="ai-sc-sources" data-ai-sources="1">
+                  <span className="ai-sc-src-label">核验来源（点击直达定位）</span>
+                  <div className="ai-sc-src-list">
+                    {m.meta.structured_card.source_badges.map((sb, idx) => (
+                      <button
                         key={idx}
-                        className={`pill ${
-                          chip.level === 'risk'
-                            ? 'pill-risk'
-                            : chip.level === 'warn'
-                              ? 'pill-warn'
-                              : chip.level === 'ok'
-                                ? 'pill-ok'
-                                : chip.level === 'brand'
-                                  ? 'pill-brand'
-                                  : 'pill-neutral'
-                        }`}
+                        type="button"
+                        className="ai-source-badge"
+                        title={sb.summary || '点击跳转至对应业务页面并定位'}
+                        data-source-route={`${sb.route}${sb.query || ''}`}
+                        onClick={() => handleJumpBadge(sb)}
                       >
-                        {chip.role}：{chip.label}
-                      </span>
+                        ↗ {sb.label}
+                      </button>
                     ))}
                   </div>
                 </div>
               )}
 
-              {/* 白盒证据链 */}
-              {m.meta?.whitebox_evidence && m.meta.whitebox_evidence.length > 0 && (
-                <details style={{ marginTop: 7, fontSize: 11.5, color: 'var(--muted)' }}>
-                  <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink-2)' }}>
-                    查看白盒依据 ({m.meta.whitebox_evidence.length})
-                  </summary>
-                  <ul style={{ margin: '4px 0 0 16px', padding: 0 }}>
-                    {m.meta.whitebox_evidence.map((ev, idx) => (
-                      <li key={idx} style={{ marginBottom: 2 }}>
-                        {ev}
-                      </li>
+              {/* 默认折叠的「数据来源与计算依据」纯中文白盒算式 */}
+              {m.meta?.structured_card?.whitebox_calc && m.meta.structured_card.whitebox_calc.length > 0 && (
+                <details className="ai-whitebox-acc" data-ai-whitebox="1">
+                  <summary>数据来源与计算依据（{m.meta.structured_card.whitebox_calc.length} 项白盒核验）</summary>
+                  <div className="ai-whitebox-body">
+                    {m.meta.structured_card.whitebox_calc.map((wb, idx) => (
+                      <div key={idx} className="ai-whitebox-item">
+                        <strong>{wb.title}</strong>
+                        <div className="ai-whitebox-formula">{wb.formula}</div>
+                        {wb.detail && <div className="ai-whitebox-detail">{wb.detail}</div>}
+                      </div>
                     ))}
-                  </ul>
+                    {m.meta.checked_sources && m.meta.checked_sources.length > 0 && (
+                      <div className="ai-whitebox-checked">
+                        已核查台账：{Array.from(new Set(m.meta.checked_sources)).join(' · ')}
+                      </div>
+                    )}
+                  </div>
                 </details>
               )}
 
-              {/* 可确认草案卡（人工确认门控） */}
-              {m.meta?.action_draft && (
-                <div
-                  style={{
-                    marginTop: 8,
-                    padding: '9px 10px',
-                    background: '#f5f3ff',
-                    border: '1px solid #ddd6fe',
-                    borderRadius: 8,
-                  }}
-                >
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#5b21b6', marginBottom: 4 }}>
-                    待确认草案：{m.meta.action_draft.title}
-                  </div>
-                  {m.draftSubmitted ? (
-                    <div style={{ fontSize: 11.5, color: '#047857', fontWeight: 600 }}>✓ {m.draftSubmitted}</div>
-                  ) : (
-                    <button
-                      className="btn btn-primary btn-sm"
-                      disabled={submittingDraftId === m.id}
-                      onClick={() => void handleSubmitDraft(m.id, m.meta!.action_draft!)}
-                    >
-                      {submittingDraftId === m.id
-                        ? '执行中...'
-                        : m.meta.action_draft.button_label || '确认提交审核队列（不直接覆盖基线）'}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {m.meta && m.meta.citations.length > 0 && (
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-                  {m.meta.citations.map((c, idx) =>
-                    c.external === 'true' ? (
-                      <a key={idx} href={c.route} className="btn btn-sm btn-soft" style={{ textDecoration: 'none' }}>
-                        ↓ {c.label}
-                      </a>
-                    ) : (
-                      <button key={idx} className="btn btn-sm btn-soft" onClick={() => navigate(c.route)}>
-                        → {c.label}
+              {/* 一键可执行行动按钮 */}
+              {m.meta?.structured_card?.action_buttons && m.meta.structured_card.action_buttons.length > 0 && (
+                <div className="ai-sc-actions">
+                  {m.meta.structured_card.action_buttons.map((ab, idx) =>
+                    ab.kind === 'simulate' && ab.sim_prompt ? (
+                      <button
+                        key={idx}
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={simulatingId === m.id}
+                        onClick={() => void sendToSim(m.id, ab.sim_prompt!)}
+                      >
+                        {simulatingId === m.id ? '带入中…' : ab.label}
                       </button>
-                    )
-                  )}
-                </div>
-              )}
-
-              {m.meta && (m.meta.trace_id || (m.meta.verifier_notes && m.meta.verifier_notes.length > 0)) && (
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8, paddingTop: 6, borderTop: '1px dashed var(--line-soft)', fontSize: 10.5, color: 'var(--faint)' }}>
-                  {m.meta.trace_id && (
-                    <span className="tnum" style={{ cursor: 'pointer' }} onClick={() => navigate('/ops')} title="前往 /ops 治理页查看全链路 Trace 瀑布图">
-                      Trace: {m.meta.trace_id}
-                    </span>
-                  )}
-                  <span className="tnum">耗时 {m.meta.elapsed_ms}ms</span>
-                  {m.meta.verifier_notes && m.meta.verifier_notes.length > 0 && (
-                    <span style={{ color: 'var(--ok)' }}>✓ 已验真({m.meta.verifier_notes[0]})</span>
+                    ) : (
+                      <button
+                        key={idx}
+                        type="button"
+                        className="btn btn-sm btn-soft"
+                        onClick={() => navigate(normalizeRoute(ab.route || '/'))}
+                      >
+                        {ab.label} →
+                      </button>
+                    ),
                   )}
                 </div>
               )}
             </div>
-          )
-        )}
-        {loading && (
-          <div className="ai-msg-bot" style={{ color: 'var(--muted)' }}>
-            正在调度 Agent Harness 工具穿透中台数据并生成图表...
-          </div>
+          ),
         )}
       </div>
 
-      <div
-        style={{
-          padding: '8px 14px',
-          borderTop: '1px solid var(--line)',
-          display: 'flex',
-          gap: 6,
-          flexWrap: 'wrap',
-          background: '#fbfcfe',
-        }}
-      >
-        {quickQuestions.map((q) => (
-          <button
-            key={q}
-            className="btn btn-sm"
-            style={{ fontSize: 11, fontWeight: 500, borderRadius: 99 }}
-            onClick={() => void sendQuestion(q)}
-          >
-            {q}
-          </button>
-        ))}
-      </div>
+      {(() => {
+        const hasConversation = messages.some((m) => m.role === 'user');
+        if (hasConversation && !quickExpanded) {
+          return (
+            <div className="ai-quick-bar is-collapsed" data-ai-quick-collapsed="1">
+              <button
+                type="button"
+                className="ai-quick-toggle-btn"
+                onClick={() => setQuickExpanded(true)}
+              >
+                💡 快捷推荐问题 ({quickQuestions.length}) 展开 ▴
+              </button>
+              <div className="ai-quick-scroll-row">
+                {quickQuestions.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    className="btn btn-xs ai-quick-chip-compact"
+                    disabled={loading}
+                    onClick={() => void sendQuestion(q)}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        }
+        return (
+          <div className="ai-quick-bar" data-ai-quick-collapsed="0">
+            {hasConversation && (
+              <div className="ai-quick-head">
+                <span>快捷推荐问题</span>
+                <button type="button" className="link-btn" onClick={() => setQuickExpanded(false)}>
+                  收起 ▾
+                </button>
+              </div>
+            )}
+            {quickQuestions.map((q) => (
+              <button
+                key={q}
+                type="button"
+                className="btn btn-sm"
+                style={{ fontSize: 11, fontWeight: 500, borderRadius: 99 }}
+                disabled={loading}
+                onClick={() => void sendQuestion(q)}
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+        );
+      })()}
 
       <div className="ai-input-bar">
         <input
           className="text-input"
           style={{ flex: 1 }}
-          placeholder="追问任意商品/物料/品类，支持出图与草案..."
+          placeholder="问全网库存、任意 SKU 急单、红灯工单根因或 8 周供需..."
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -644,7 +766,7 @@ export default function AiSidebar() {
           }}
         />
         <button className="btn btn-primary" disabled={loading || !input.trim()} onClick={() => void sendQuestion(input)}>
-          发送
+          {loading ? '核查中…' : '发送'}
         </button>
       </div>
     </aside>

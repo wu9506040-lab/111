@@ -1,4 +1,4 @@
-"""智造计划智能体平台 FastAPI 主入口（含结构化日志、X-Request-ID 追踪、分布式定时锁与生产安全检查）。"""
+"""产销一体智能平台 FastAPI 主入口（含结构化日志、X-Request-ID 追踪、分布式定时锁与生产安全检查）。"""
 
 from __future__ import annotations
 
@@ -20,21 +20,26 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.app.api.deps import ok
 from backend.app.api.routes import router as v1_router
-from backend.app.config import get_settings
+from backend.app.config import BRAND_NAME, get_settings
 from backend.app.db.adapter import acquire_distributed_lock, bootstrap_lock, get_dialect
 from backend.app.db.connection import db_session, get_connection, init_db, is_seeded, now_iso
 from backend.app.services import (
+    aps,
     aps_orchestrator,
     autonomy_and_docs,
     cleaning_orchestrator,
+    consensus,
     connectors,
     data_hub,
     demand_orchestrator,
     enterprise_kb_bridge,
     factor_studio,
+    governance_center,
     importer,
     job_runner,
+    planning_policy,
     profiles,
+    sop,
     tracing,
 )
 
@@ -97,6 +102,11 @@ def ensure_platform_ready() -> None:
                 autonomy_and_docs.ensure_autonomy_and_schedule_seeded(conn)
                 data_hub.ensure_data_hub_seeded(conn)
                 enterprise_kb_bridge.ensure_external_kb_seeded(conn)
+                governance_center.ensure_governance_center_seeded(conn)
+                planning_policy.ensure_planning_policy_seeded(conn)
+                consensus.ensure_commercial_seed(conn)
+                sop.ensure_inventory_health_seeded(conn)
+                tracing.ensure_demo_traces(conn)
                 recovered = job_runner.recover_stale_jobs(conn)
                 _log_json("INFO", "platform_ready", dialect=dialect, env=get_settings().platform_env, recovered_jobs=recovered)
     finally:
@@ -129,7 +139,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="智造计划智能体平台 API",
+    title=f"{BRAND_NAME} API",
     version="2.0.0",
     description="需求预测 → 产销协同 (S&OP) → 智能排产 (APS) → 执行闭环 + 受控 AI Agent Harness",
     lifespan=lifespan,

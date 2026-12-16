@@ -1,43 +1,16 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Area,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  ComposedChart,
-  LabelList,
-  Line,
-  ReferenceArea,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
+  Area, CartesianGrid, ComposedChart, Line, ReferenceArea,
+  ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { apiGet, apiPost, apiPut, exportDownloadUrl, fmtNum } from '../api/client';
-import {
-  BalancedChartPoint,
-  buildBalancedTimeSeries,
-  buildWeekAxisLabels,
-  ChartLegendBar,
-  ChartTooltipCard,
-  defaultHorizonForGranularity,
-  fmtSignedQty,
-  formatCompactQty,
-  formatQtyAxis,
-  formatWeekRange,
-  GRANULARITY_LABELS,
-  HORIZON_PRESETS,
-  niceAxisUpper,
-  TimeGranularity,
-} from '../components/ChartUtils';
-import { LockIcon } from '../components/Icons';
-import { InfoTip } from '../components/InfoTip';
+import { ChartTooltipCard, TooltipRow, fmtSignedQty, formatQtyAxis, niceAxisUpper } from '../components/ChartUtils';
+import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
+import { RichHoverCard } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
-import { WhiteBoxDrawer, WhiteBoxTarget, WhyButton } from '../components/WhiteBoxDrawer';
 import { useAppContext } from '../store/AppContext';
-import { humanizeRuleText } from '../utils/terminology';
+import { formatMonthAxis, formatWeekAxis, formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
 interface DemandSkuRow {
   sku_id: string;
@@ -46,12 +19,13 @@ interface DemandSkuRow {
   main_line: string;
   unit: string;
   status: string;
+  demand_class: string;
+  selected_model: string;
   hist_12w: number;
   baseline_12w: number;
   factor_12w: number;
   event_12w: number;
   current_12w: number;
-  selected_model: string;
   wape_baseline: number | null;
   wape_with_events: number | null;
   fva: number | null;
@@ -65,8 +39,8 @@ interface DemandOverview {
   version: string;
   kpis: {
     baseline_wape: number;
-    adjusted_wape: number;
-    fva: number;
+    adjusted_wape: number | null;
+    fva: number | null;
     fva_negative_skus: number;
     forecast_12w_total: number;
     event_impact_total: number;
@@ -77,1809 +51,2167 @@ interface DemandOverview {
   skus: DemandSkuRow[];
 }
 
+interface ScopeNode {
+  id: string;
+  label: string;
+  sub_label?: string;
+  level: string;
+  wape: number | null;
+  demand_class: string;
+  qty: number;
+  unit_price: number;
+  pending_events: number;
+  children: ScopeNode[];
+}
+
+interface ScopeData {
+  version: string;
+  tree: ScopeNode;
+  nodes: Record<string, ScopeNode>;
+  classes: Record<string, number>;
+  flat_forecast: {
+    week_start: string;
+    sku_id: string;
+    category: string;
+    baseline_qty: number;
+    current_qty: number;
+    ci_lower: number;
+    ci_upper: number;
+  }[];
+  flat_history: { week_start: string; sku_id: string; category: string; actual_qty: number; restored_qty: number; stockout_days: number }[];
+  summary: {
+    scope_label: string;
+    forecast_8w_total: number;
+    avg_price: number;
+    wape_4w: number;
+    bias_4w: number;
+    bias_state: string;
+    fva: number | null;
+    pending_events: number;
+    sku_count: number;
+    anchor_week?: string;
+    horizon_weeks?: number;
+  };
+}
+
+interface Activity {
+  event_id: string;
+  event_type: string;
+  title?: string;
+  sku_id: string;
+  sku_name: string;
+  start_week: string;
+  end_week: string;
+  total_impact: number;
+  status: string;
+  owner: string;
+  reason: string;
+  source: string;
+  week_delta: number;
+  delta_qty: number;
+  included: boolean;
+  ignored: boolean;
+}
+
+interface Block {
+  week_start: string;
+  week_label: string;
+  base_qty: number;
+  seasonal_qty: number;
+  activity_qty: number;
+  pullforward_qty: number;
+  consensus_qty: number;
+  formula: string;
+  formula_closed: boolean;
+  activities: Activity[];
+}
+
+interface MatrixRow {
+  week_start: string;
+  week_label: string;
+  yoy_qty: number | null;
+  baseline_qty: number;
+  activity_qty: number;
+  sales_target_qty: number;
+  consensus_qty: number;
+  aps_scheduled_qty?: number;
+  supply_demand_gap?: number;
+  fulfillment_rate_pct?: number;
+  diff_qty: number;
+  edited: boolean;
+  closed: boolean;
+}
+
+interface AnomalyFilterEntry {
+  week_start: string;
+  sku_id?: string;
+  sku_name?: string;
+  channel?: string;
+  raw_qty: number;
+  actual_qty: number;
+  clean_adj: number;
+  stockout_days: number;
+  is_duplicate: boolean;
+  quality_flag: string;
+  anomaly_note: string;
+}
+
+interface PromoSimResult {
+  version: string;
+  weeks: string[];
+  lift_pct: number;
+  extra_qty_per_sku: number;
+  discount_rate: number;
+  promo_cost_yuan: number;
+  summary: {
+    sku_count: number;
+    base_qty: number;
+    incremental_qty: number;
+    after_qty: number;
+    revenue_delta_yuan: number;
+    gross_profit_delta_yuan: number;
+    net_profit_delta_yuan: number;
+    promo_roi: number;
+    safety_stock_breach_count: number;
+  };
+  sku_impacts: {
+    sku_id: string;
+    sku_name: string;
+    category: string;
+    main_line: string;
+    base_qty: number;
+    delta_qty: number;
+    after_qty: number;
+    on_hand: number;
+    safety_stock: number;
+    projected_on_hand_after: number;
+    dos_before: number;
+    dos_after: number;
+    breaches_safety_stock: boolean;
+    gp_delta_yuan: number;
+  }[];
+}
+
+interface Board {
+  version: string;
+  previous_version: string;
+  weeks: string[];
+  matrix: MatrixRow[];
+  blocks: Block[];
+  activities: Activity[];
+  formula_closed: boolean;
+  locked: boolean;
+  reconciliation_summary?: {
+    total_consensus_qty: number;
+    total_aps_scheduled_qty: number;
+    total_supply_gap: number;
+    capacity_gap_units?: number;
+    fulfillment_rate_pct: number;
+  };
+  anomaly_filters?: AnomalyFilterEntry[];
+  aps_feedback_by_sku?: Record<string, Record<string, number>>;
+  aps_feedback_by_cat?: Record<string, Record<string, number>>;
+  atp_feedback_by_sku?: Record<string, {
+    sku_id?: string;
+    sku_name?: string;
+    latest_atp_date?: string;
+    latest_finish_date?: string;
+    earliest_due_date?: string;
+    scheduled_mo_count?: number;
+    late_mo_count?: number;
+    blocked_mo_count?: number;
+    atp_status?: string;
+    on_time?: boolean;
+  }>;
+}
+
+interface SemiFinishedOrder {
+  sfg_code?: string;
+  semi_mo_id?: string;
+  parent_sku_id: string;
+  parent_sku_name: string;
+  stage_name: string;
+  planned_qty?: number;
+  qty?: number;
+  unit?: string;
+  qc_hold_hours: number;
+  due_date: string;
+  line_code?: string;
+  main_line?: string;
+  kitting_status?: string;
+}
+
+interface NetReqItem {
+  sku_id: string;
+  sku_name: string;
+  category: string;
+  main_line: string;
+  source_week: string;
+  gross_qty: number;
+  available_inv: number;
+  excluded_near_expiry_qty?: number;
+  wip_and_transit_qty?: number;
+  safety_stock_qty: number;
+  net_qty: number;
+  planned_order_qty?: number;
+  order_tier?: string;
+  drp_transfer_hint?: string;
+  kitting_status?: string;
+  shortage_detail?: string;
+  customer_due_date: string;
+  latest_finish_date: string;
+}
+
+interface NetReqSummary {
+  version: string;
+  safety_stock_days: number;
+  transit_lead_days: number;
+  total_net_qty: number;
+  total_planned_order_qty?: number;
+  total_excluded_near_expiry_qty?: number;
+  formal_mo_count?: number;
+  planned_order_count?: number;
+  pending_order_count: number;
+  items: NetReqItem[];
+  pending_pool: NetReqItem[];
+  semi_finished_orders?: SemiFinishedOrder[];
+}
+
 interface SkuDetail {
-  sku: { sku_id: string; sku_name: string; category: string; main_line: string; unit: string; status: string };
-  history: { week_start: string; actual_qty: number | null; stockout_days: number; quality_flags: string }[];
-  history_weeks?: number;
-  history_months?: number;
-  annual_seasonality_ready?: boolean;
-  recommended_granularity?: 'week' | 'month';
-  recommended_granularity_reason?: string;
+  sku: { sku_id: string; sku_name: string; category: string; main_line: string; unit: string; status: string; demand_class?: string };
+  history: { week_start: string; actual_qty: number | null; restored_qty: number | null; stockout_days: number }[];
   forecast: {
     week_start: string;
-    week_end: string;
     baseline_qty: number;
     factor_qty: number;
     event_qty: number;
     current_qty: number;
     ci_lower: number;
     ci_upper: number;
-    ci_lower_base?: number;
-    ci_upper_base?: number;
-    threshold_flag: string;
   }[];
-  waterfall: { name: string; value: number; kind: string }[];
   model_selection: {
     selected_model: string;
     wape_baseline: number | null;
     wape_with_events: number | null;
     fva: number | null;
-    runner_up_model: string;
-    runner_up_wape: number | null;
-    selection_reason: string;
+    selection_reason?: string;
   } | null;
-  events: {
-    event_id: string;
-    event_type: string;
-    start_week: string;
-    end_week: string;
-    total_impact: number;
-    reason: string;
-    owner: string;
-    status: string;
+  anomaly_filter_log?: AnomalyFilterEntry[];
+}
+
+interface ChartPoint {
+  key: string;
+  label: string;
+  phase: 'history' | 'forecast';
+  actual: number | null;
+  restored: number | null;
+  baseline: number | null;
+  consensus: number | null;
+  band: [number, number] | null;
+  eventDelta: number;
+  activityCount: number;
+  activities: Activity[];
+}
+
+interface ForecastConfigData {
+  total_skus_modeled: number;
+  model_distribution: {
+    model_name: string;
+    sku_count: number;
+    share_pct: number;
+    avg_wape_pct: number;
+    description: string;
+    sample_skus: string[];
   }[];
-}
-
-interface EventDraft {
-  sku_id: string;
-  event_type: string;
-  reason: string;
-  rationale: string;
-  total_delta: number;
-  over_threshold_weeks: number;
-  ai_advice_id: string;
-  weeks: {
-    week_start: string;
-    week_end: string;
-    baseline_qty: number;
-    delta_qty: number;
-    suggested_qty: number;
-    change_pct: number;
-    threshold_status: string;
-  }[];
-}
-
-interface DemandOperator {
-  op_id: string;
-  name: string;
-  stage: string;
-  description: string;
-  is_enabled: boolean;
-  is_locked: boolean;
-  seq_order: number;
-  params: Record<string, unknown>;
-  kb_binding: string;
-}
-
-interface DemandPlaybook {
-  playbook_id: string;
-  name: string;
-  description: string;
-  is_builtin: boolean;
-}
-
-interface DemandDraftRun {
-  draft_id: string;
-  version_no: number;
-  playbook_id: string;
-  playbook_name: string;
-  user_intent: string;
-  status: string;
-  ai_mode: string;
-  published_version: string;
-  created_kb_rule_id: string;
-  matched_rules: { rule_id: string; description: string; effect: string }[];
-  trace: { step: number; stage: string; summary: string; detail: string }[];
-  shadow_diff: {
-    baseline_version: string;
-    wape_before: number;
-    wape_after: number;
-    wape_delta: number;
-    bias_after: number;
-    total_12w_before: number;
-    total_12w_after: number;
-    total_12w_delta: number;
-    total_12w_p10: number;
-    total_12w_p90: number;
-    uncensored_weeks: number;
-    restored_qty_total: number;
-    reconciled_categories: number;
+  selection_method: string;
+  active_factors: string[];
+  preprocessing: {
+    stockout_restore: boolean;
+    outlier_3sigma: boolean;
+    pullforward_ratio: number;
+    ci_level: number;
+    forced_model: string;
   };
-  result_summary: {
-    weekly_band_series?: { week_start: string; p10_qty: number; p50_qty: number; p90_qty: number }[];
-    fva_layers?: { layer: string; wape: number; fva_vs_prev: number; note: string }[];
-    sku_results?: {
-      sku_id: string;
-      sku_name: string;
-      quadrant: string;
-      selected_model: string;
-      wape: number;
-      bias: number;
-      total_12w_p50: number;
-      dynamic_safety_stock: number;
-    }[];
+  available_models: { value: string; label: string }[];
+  cleaning_stats: {
+    stockout_restored_records: number;
+    duplicate_filtered_records: number;
+    outlier_smoothed_records: number;
   };
 }
 
-interface DemandStudio {
-  operators: DemandOperator[];
-  playbooks: DemandPlaybook[];
-  drafts: DemandDraftRun[];
-  active_demand_kb_rules: { rule_id: string; category: string; description: string; action: string; source: string; hit_count: number }[];
-  fva_attribution: {
-    layers: { layer: string; wape: number | null; fva_gain: number; verdict: string }[];
-    total_fva_vs_naive: number;
-    positive_event_skus: number;
-    negative_event_skus: number;
-  };
+type Metric = 'qty' | 'amount';
+type Granularity = 'week' | 'month';
+type TreeFilter = 'all' | 'exception' | 'highbias';
+type RollingWindow = 8 | 12 | 16;
+
+function windowSplit(w: RollingWindow): { histN: number; futureN: number } {
+  if (w === 8) return { histN: 2, futureN: 6 };
+  if (w === 16) return { histN: 4, futureN: 12 };
+  return { histN: 4, futureN: 8 };
+}
+
+function addDaysIso(iso: string, days: number): string {
+  const parts = iso.slice(0, 10).split('-').map(Number);
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+function activityId(a: Activity): string {
+  return `${a.event_id}-${a.start_week}`;
+}
+
+function skuOfNode(id: string): string {
+  const parts = id.split(':');
+  return parts[0] === 'wh' ? parts[1] || '' : parts[0] === 'spu' ? parts[1] || '' : '';
+}
+
+function weekLabel(iso: string): string {
+  return iso ? iso.slice(5).replace('-', '/') : '—';
+}
+
+function monthKey(iso: string): string {
+  return iso.slice(0, 7);
 }
 
 export default function DemandPage() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const {
-    meta,
-    version,
-    setVersion,
-    factory,
-    mode,
-    setMode,
-    selectedSku,
-    setSelectedSku,
-    refreshTick,
-    refreshAll,
-    pushToast,
+    meta, version, setVersion, factory, selectedSku, setSelectedSku, refreshTick, refreshAll,
+    pushToast, currentUser, simState, openGlobalSim, sandbox, runSandboxOp,
   } = useAppContext();
-  const [activeTab, setActiveTab] = useState<'forecast' | 'batch' | 'studio'>('forecast');
-  const [batchCategory, setBatchCategory] = useState<string>('全部');
-  const [batchRisk, setBatchRisk] = useState<string>('全部');
-  const [batchSort, setBatchSort] = useState<'risk' | 'forecast' | 'event' | 'wape'>('risk');
-  const [batchGroupByCat, setBatchGroupByCat] = useState(true);
-  const [eventDrawerSku, setEventDrawerSku] = useState<DemandSkuRow | null>(null);
-  const [explainTarget, setExplainTarget] = useState<WhiteBoxTarget | null>(null);
-  const [showOrchestrator, setShowOrchestrator] = useState(false);
+
   const [overview, setOverview] = useState<DemandOverview | null>(null);
-  const [studio, setStudio] = useState<DemandStudio | null>(null);
+  const [scope, setScope] = useState<ScopeData | null>(null);
+  const [board, setBoard] = useState<Board | null>(null);
   const [detail, setDetail] = useState<SkuDetail | null>(null);
-  const [search, setSearch] = useState('');
-  const [showBand, setShowBand] = useState(true);
-  const [skuGranularity, setSkuGranularity] = useState<TimeGranularity>('month');
-  const [skuHorizonWeeks, setSkuHorizonWeeks] = useState<number>(27);
-  const [skuChartView, setSkuChartView] = useState<'chart' | 'table'>('chart');
+  const [metric, setMetric] = useState<Metric>('qty');
+  const [granularity, setGranularity] = useState<Granularity>('week');
+  const [rollingWindow, setRollingWindow] = useState<RollingWindow>(12);
+  const { histN, futureN } = windowSplit(rollingWindow);
+  const [selectedNodeId, setSelectedNodeId] = useState('root');
+  const [expanded, setExpanded] = useState<Set<string>>(new Set(['root']));
+  const [treeSearch, setTreeSearch] = useState('');
+  const [treeFilter, setTreeFilter] = useState<TreeFilter>('all');
+  const [selectedWeek, setSelectedWeek] = useState('');
+  const [draftCell, setDraftCell] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState('');
+  const [pipelineBusy, setPipelineBusy] = useState(false);
+  const [eventsOpen, setEventsOpen] = useState(false);
+  const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [fcConfigOpen, setFcConfigOpen] = useState(false);
+  const [hiddenDemandSeries, setHiddenDemandSeries] = useState<Set<string>>(() => new Set());
+  const toggleDemandSeries = (key: string) => {
+    setHiddenDemandSeries((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+  const [fcConfig, setFcConfig] = useState<ForecastConfigData | null>(null);
+  const [fcForcedModel, setFcForcedModel] = useState('auto');
+  const [fcStockoutRestore, setFcStockoutRestore] = useState(true);
+  const [fcOutlier3Sigma, setFcOutlier3Sigma] = useState(true);
+  const [fcPullforwardPct, setFcPullforwardPct] = useState(15);
+  const [fcCiLevel, setFcCiLevel] = useState(90);
+  const [fcSaving, setFcSaving] = useState(false);
+  const [eventRows, setEventRows] = useState<Activity[]>([]);
+  const [eventLoading, setEventLoading] = useState(false);
+  const [manualStamp, setManualStamp] = useState('');
+  const [ssDays, setSsDays] = useState<number>(7);
+  const [transitDays, setTransitDays] = useState<number>(2);
+  const [netReq, setNetReq] = useState<NetReqSummary | null>(null);
+  const [netReqDetailOpen, setNetReqDetailOpen] = useState<boolean>(false);
+  const [skuSsOverrides, setSkuSsOverrides] = useState<Record<string, number>>({});
+  // 整体按比例调整 + 多 SKU 临时促销测算状态
+  const [bulkPct, setBulkPct] = useState<number>(10);
+  const [promoOpen, setPromoOpen] = useState<boolean>(false);
+  const [promoSkus, setPromoSkus] = useState<string[]>(['SKU-1002', 'SKU-1001']);
+  const [promoLiftPct, setPromoLiftPct] = useState<number>(25);
+  const [promoDiscount, setPromoDiscount] = useState<number>(0.92);
+  const [promoCost, setPromoCost] = useState<number>(15000);
+  const [promoName, setPromoName] = useState<string>('双旦多品联动大促');
+  const [promoSim, setPromoSim] = useState<PromoSimResult | null>(null);
+  const [promoBusy, setPromoBusy] = useState<boolean>(false);
+  const urlIntentHandled = useRef(false);
 
-  // AI Demand Orchestration state
-  const [playbookId, setPlaybookId] = useState<string>('DPB-PEAK-PROMO');
-  const [intentText, setIntentText] = useState('');
-  const [orchestrating, setOrchestrating] = useState(false);
-  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
-  const [reviewFeedback, setReviewFeedback] = useState('');
-  const [reviewing, setReviewing] = useState(false);
-
-  // Studio editing
-  const [opParamDrafts, setOpParamDrafts] = useState<Record<string, string>>({});
-  const [newPbName, setNewPbName] = useState('');
-  const [newPbDesc, setNewPbDesc] = useState('');
-
-  // 事件提交表单
-  const [eventText, setEventText] = useState('');
-  const [draft, setDraft] = useState<EventDraft | null>(null);
-  const [notice, setNotice] = useState<{ kind: 'ok' | 'err' | 'warn'; text: string } | null>(null);
+  const activeVersion = meta?.enterprise.active_version || '';
+  const effectiveVersion = version || overview?.version || activeVersion;
+  const archived = Boolean(activeVersion && effectiveVersion && effectiveVersion !== activeVersion);
 
   useEffect(() => {
     let alive = true;
-    Promise.all([
-      apiGet<DemandOverview>('/demand/overview', { version: version || undefined, factory, mode }),
-      apiGet<DemandStudio>('/demand/orchestration/studio', { factory }),
-    ])
-      .then(([ov, st]) => {
+    apiGet<DemandOverview>('/demand/overview', { version: version || undefined, factory, mode: 'adj' })
+      .then((res) => { if (alive) setOverview(res); })
+      .catch((e) => { if (alive) pushToast('err', `需求总览加载失败：${(e as Error).message}`); });
+    return () => { alive = false; };
+  }, [version, factory, refreshTick, pushToast]);
+
+  useEffect(() => {
+    let alive = true;
+    apiGet<ScopeData>('/demand/scope', { version: version || undefined, factory, horizon_weeks: futureN })
+      .then((res) => { if (alive) setScope(res); })
+      .catch((e) => { if (alive) pushToast('err', `Middle-Out 树加载失败：${(e as Error).message}`); });
+    return () => { alive = false; };
+  }, [version, factory, futureN, refreshTick, pushToast]);
+
+  useEffect(() => {
+    let alive = true;
+    apiGet<Board>('/demand/consensus', { version: version || undefined, factory, horizon_weeks: futureN })
+      .then((res) => {
         if (!alive) return;
-        setOverview(ov);
-        setStudio(st);
-        const mp: Record<string, string> = {};
-        st.operators.forEach((op) => {
-          mp[op.op_id] = JSON.stringify(op.params);
-        });
-        setOpParamDrafts(mp);
+        setBoard(res);
+        setSelectedWeek((prev) => (prev && res.weeks.includes(prev) ? prev : res.weeks[0] || ''));
       })
-      .catch((e) => {
-        if (alive) setNotice({ kind: 'err', text: (e as Error).message });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [version, factory, mode, refreshTick]);
+      .catch((e) => { if (alive) pushToast('err', `S&OP 共识矩阵加载失败：${(e as Error).message}`); });
+    return () => { alive = false; };
+  }, [version, factory, futureN, refreshTick, pushToast]);
 
   useEffect(() => {
     if (!selectedSku) return;
     let alive = true;
-    apiGet<SkuDetail>(`/demand/skus/${selectedSku}`, {
-      version: version || undefined,
-      horizon_weeks: skuHorizonWeeks,
-    })
+    apiGet<SkuDetail>(`/demand/skus/${selectedSku}`, { version: version || undefined, horizon_weeks: 12 })
+      .then((res) => { if (alive) setDetail(res); })
+      .catch(() => { if (alive) setDetail(null); });
+    return () => { alive = false; };
+  }, [selectedSku, version, refreshTick]);
+
+  useEffect(() => {
+    let alive = true;
+    const skuKey = skuOfNode(selectedNodeId);
+    apiGet<ForecastConfigData>('/demand/forecast-config', { factory, sku_id: skuKey })
       .then((res) => {
-        if (alive) {
-          setDetail(res);
-          setDraft(null);
-        }
+        if (!alive) return;
+        setFcConfig(res);
+        setFcForcedModel(res.preprocessing.forced_model || 'auto');
+        setFcStockoutRestore(Boolean(res.preprocessing.stockout_restore));
+        setFcOutlier3Sigma(Boolean(res.preprocessing.outlier_3sigma));
+        setFcPullforwardPct(Math.round((res.preprocessing.pullforward_ratio ?? 0.15) * 100));
+        setFcCiLevel(res.preprocessing.ci_level || 90);
       })
-      .catch(() => {
-        /* 忽略切换瞬态错误 */
-      });
-    return () => {
-      alive = false;
-    };
-  }, [selectedSku, version, skuHorizonWeeks, refreshTick]);
+      .catch(() => { /* ignore */ });
+    return () => { alive = false; };
+  }, [factory, selectedNodeId, refreshTick]);
 
-  const activeDemandDraft = studio?.drafts.find((d) => d.draft_id === activeDraftId) || null;
-
-  const activeSkuChartData = useMemo<BalancedChartPoint[]>(() => {
-    if (!detail) return [];
-    const raw = [
-      ...detail.history.map((x) => ({
-        week: x.week_start,
-        phase: 'history' as const,
-        actual: x.actual_qty,
-      })),
-      ...detail.forecast.map((x) => ({
-        week: x.week_start,
-        phase: 'forecast' as const,
-        baseline: x.baseline_qty,
-        forecast: mode === 'base' ? x.baseline_qty : x.current_qty,
-        ciLower: mode === 'base' ? (x.ci_lower_base ?? x.ci_lower) : x.ci_lower,
-        ciUpper: mode === 'base' ? (x.ci_upper_base ?? x.ci_upper) : x.ci_upper,
-      })),
-    ];
-    return buildBalancedTimeSeries(raw, skuGranularity, skuHorizonWeeks);
-  }, [detail, mode, skuGranularity, skuHorizonWeeks]);
-
-  const skuForecastPoints = useMemo(() => activeSkuChartData.filter((pt) => pt.phase === 'forecast'), [activeSkuChartData]);
-  const visibleSkuChartData = activeSkuChartData;
-  const skuHorizonOptions = HORIZON_PRESETS[skuGranularity];
-  const skuHorizonLabel = skuHorizonOptions.find((o) => o.weeks === skuHorizonWeeks)?.label || skuHorizonOptions[0].label;
-  const skuPeriodUnit = skuGranularity === 'year' ? '年' : skuGranularity === 'month' ? '月' : '周';
-
-  const draftBandData = useMemo(() => {
-    if (!activeDemandDraft?.result_summary?.weekly_band_series) return [];
-    const series = activeDemandDraft.result_summary.weekly_band_series;
-    const labels = buildWeekAxisLabels(series.map((w) => w.week_start));
-    return series.map((w, idx) => ({
-      week: w.week_start,
-      axisLabel: labels[idx] || w.week_start.slice(5),
-      weekRange: formatWeekRange(w.week_start),
-      p10: w.p10_qty,
-      p50: w.p50_qty,
-      band: [w.p10_qty, w.p90_qty] as [number, number],
-      p90: w.p90_qty,
-    }));
-  }, [activeDemandDraft]);
-
-  const filteredSkus = useMemo(() => {
-    if (!overview) return [];
-    const kw = search.trim().toLowerCase();
-    if (!kw) return overview.skus;
-    return overview.skus.filter(
-      (s) => s.sku_id.toLowerCase().includes(kw) || s.sku_name.toLowerCase().includes(kw) || s.category.includes(kw)
-    );
-  }, [overview, search]);
-
-  const handleRunOrchestration = async (overridePbId?: string, overrideIntent?: string) => {
-    setOrchestrating(true);
+  async function handleSaveForecastConfig() {
+    setFcSaving(true);
     try {
-      const targetPb = overridePbId !== undefined ? overridePbId : playbookId;
-      const targetIntent = overrideIntent !== undefined ? overrideIntent : intentText;
-      const dr = await apiPost<DemandDraftRun>('/demand/orchestration/run', {
-        playbook_id: targetPb || null,
-        user_intent: targetIntent,
+      const skuKey = skuOfNode(selectedNodeId);
+      const res = await apiPut<{ snapshot_id: string; config: ForecastConfigData }>('/demand/forecast-config', {
+        sku_id: skuKey,
+        forced_model: fcForcedModel,
+        enable_stockout_restore: fcStockoutRestore,
+        enable_outlier_3sigma: fcOutlier3Sigma,
+        pullforward_ratio: fcPullforwardPct / 100,
+        ci_level: fcCiLevel,
         factory,
+        actor: currentUser?.display_name || '需求计划员',
       });
-      setActiveDraftId(dr.draft_id);
-      setReviewFeedback('');
-      setActiveTab('forecast');
-      pushToast('ok', `AI 已生成新预测草案（第 ${dr.version_no} 版），预测误差率 ${dr.shadow_diff.wape_after}%`);
+      setFcConfig(res.config);
       refreshAll();
-    } catch (e) {
-      pushToast('err', (e as Error).message);
+      pushToast('ok', `预测模型与白盒配置已生效（模型：${fcForcedModel === 'auto' ? '多模型自动赛马' : fcForcedModel} · 置信度 ${fcCiLevel}%）`);
+    } catch (e: unknown) {
+      pushToast('err', `预测配置保存失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
-      setOrchestrating(false);
+      setFcSaving(false);
     }
+  }
+
+  useEffect(() => {
+    if (!overview || urlIntentHandled.current) return;
+    const skuParam = searchParams.get('sku');
+    const wkParam = searchParams.get('week');
+    const openParam = searchParams.get('open');
+    if (wkParam) setSelectedWeek(wkParam.slice(0, 10));
+    if (openParam === 'ledger') setLedgerOpen(true);
+    if (openParam === 'config') setFcConfigOpen(true);
+    if (skuParam) {
+      setSelectedSku(skuParam);
+      setTreeSearch(skuParam);
+      setSelectedNodeId(`sku:${skuParam}`);
+      urlIntentHandled.current = true;
+    }
+    if (searchParams.get('openEvents') === '1') {
+      urlIntentHandled.current = true;
+      void openEvents();
+    }
+  }, [overview, searchParams, setSelectedSku]);
+
+  useEffect(() => {
+    let alive = true;
+    apiGet<NetReqSummary>('/demand/net-requirements', {
+      version: version || undefined,
+      factory,
+      safety_stock_days: ssDays,
+      transit_lead_days: transitDays,
+    })
+      .then((res) => { if (alive) setNetReq(res); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [version, factory, ssDays, transitDays, refreshTick]);
+
+  useEffect(() => { setManualStamp(''); }, [effectiveVersion]);
+
+  const activeBoard: Board | null = useMemo(() => {
+    if (sandbox.active && sandbox.data?.demand_board) {
+      return sandbox.data.demand_board as unknown as Board;
+    }
+    return board;
+  }, [sandbox.active, sandbox.data, board]);
+
+  const selectedNode = scope?.nodes[selectedNodeId] || scope?.tree || null;
+  const selectedSkuId = skuOfNode(selectedNodeId) || selectedSku;
+  const selectedRow = overview?.skus.find((s) => s.sku_id === selectedSkuId) || null;
+  const isSkuScope = selectedNode?.level === 'spu' || selectedNode?.level === 'warehouse';
+  const scopedRow = isSkuScope ? selectedRow : null;
+  const scopedLabel = selectedNode?.level === 'root' ? '集团大盘' : (selectedNode?.label || '集团大盘');
+  const scopedUnit = '箱';
+  const selectedBlock = activeBoard?.blocks.find((b) => b.week_start === selectedWeek) || activeBoard?.blocks[0] || null;
+
+  const nodeRatio = useMemo(() => {
+    if (!selectedNode || !scope) return 1;
+    if (selectedNode.level === 'warehouse') {
+      const parent = scope.nodes[`spu:${skuOfNode(selectedNode.id)}`];
+      return parent && parent.qty > 0 ? selectedNode.qty / parent.qty : 1;
+    }
+    return 1;
+  }, [selectedNode, scope]);
+
+  const nodeFilter = (row: { sku_id: string; category: string }): boolean => {
+    if (!selectedNode || selectedNode.level === 'root') return true;
+    if (selectedNode.level === 'category') return row.category === selectedNode.label;
+    if (selectedNode.level === 'spu' || selectedNode.level === 'warehouse') return row.sku_id === skuOfNode(selectedNode.id);
+    return true;
   };
 
-  const handleReviewDemandDraft = async (decision: 'approve' | 'revise' | 'reject', reorchestrate = false) => {
-    if (!activeDemandDraft) return;
-    if (decision === 'revise' && !reviewFeedback.trim()) {
-      pushToast('warn', '请先输入预测调整经验再保存为本厂规则');
-      return;
+  const ledgerRows = overview ? overview.skus.filter((s) => nodeFilter(s)) : [];
+  const ledgerBase = ledgerRows.reduce((acc, s) => acc + s.baseline_12w, 0);
+  const ledgerFactor = ledgerRows.reduce((acc, s) => acc + s.factor_12w, 0);
+  const ledgerEvent = ledgerRows.reduce((acc, s) => acc + s.event_12w, 0);
+  const ledgerTotal = ledgerRows.reduce((acc, s) => acc + s.current_12w, 0);
+  const ledgerTop = [...ledgerRows].sort((a, b) => b.current_12w - a.current_12w).slice(0, 3);
+  const ledgerAnomalies = [...ledgerRows]
+    .filter((s) => s.status !== '停产' && (s.risk_level === '高' || s.pending_events > 0 || (s.wape_with_events ?? s.wape_baseline ?? 0) > 15))
+    .sort((a, b) => (b.pending_events * 100 + (b.wape_with_events ?? b.wape_baseline ?? 0)) - (a.pending_events * 100 + (a.wape_with_events ?? a.wape_baseline ?? 0)))
+    .slice(0, 3);
+
+  const displayUnit = metric === 'amount' ? '万元' : scopedUnit;
+  const anchorWeek = scope?.summary.anchor_week || board?.weeks[0] || '2026-12-07';
+  const anchorYear = Number(anchorWeek.slice(0, 4)) || 2026;
+
+  const chartData = useMemo<ChartPoint[]>(() => {
+    if (!scope) return [];
+    const amountFactor = metric === 'amount' ? ((selectedNode?.unit_price || scope.summary.avg_price || 0) / 10000) : 1;
+    // 严格按 7 天连续生成 histN 历史周 + futureN 未来周（以 anchorWeek=2026-12-07 为起点，零跳周）
+    const weeksHist = Array.from({ length: histN }, (_, idx) => addDaysIso(anchorWeek, -7 * (histN - idx)));
+    const weeksFc = Array.from({ length: futureN }, (_, idx) => addDaysIso(anchorWeek, 7 * idx));
+
+    const histRows = scope.flat_history.filter(nodeFilter);
+    const histAgg = new Map<string, { actual: number; restored: number }>();
+    histRows.forEach((r) => {
+      if (!weeksHist.includes(r.week_start)) return;
+      const cur = histAgg.get(r.week_start) || { actual: 0, restored: 0 };
+      cur.actual += r.actual_qty;
+      cur.restored += r.restored_qty;
+      histAgg.set(r.week_start, cur);
+    });
+    const fcRows = scope.flat_forecast.filter(nodeFilter);
+    const fcAgg = new Map<string, { baseline: number; current: number; p10: number; p90: number }>();
+    fcRows.forEach((r) => {
+      if (!weeksFc.includes(r.week_start)) return;
+      const cur = fcAgg.get(r.week_start) || { baseline: 0, current: 0, p10: 0, p90: 0 };
+      cur.baseline += r.baseline_qty;
+      cur.current += r.current_qty;
+      cur.p10 += r.ci_lower;
+      cur.p90 += r.ci_upper;
+      fcAgg.set(r.week_start, cur);
+    });
+    const points: ChartPoint[] = [];
+    weeksHist.forEach((ws) => {
+      const a = histAgg.get(ws) || { actual: 0, restored: 0 };
+      points.push({
+        key: ws,
+        label: formatWeekAxis(ws, anchorYear),
+        phase: 'history',
+        actual: Number((a.actual * nodeRatio * amountFactor).toFixed(1)),
+        restored: Number((a.restored * nodeRatio * amountFactor).toFixed(1)),
+        baseline: null,
+        consensus: null,
+        band: null,
+        eventDelta: 0,
+        activityCount: 0,
+        activities: [],
+      });
+    });
+    weeksFc.forEach((ws) => {
+      const a = fcAgg.get(ws) || { baseline: 0, current: 0, p10: 0, p90: 0 };
+      const block = activeBoard?.blocks.find((b) => b.week_start === ws);
+      const sbRow = sandbox.active && (!selectedNode || selectedNode.level === 'root')
+        ? activeBoard?.matrix.find((m) => m.week_start === ws)
+        : undefined;
+      const effCurrent = sbRow ? sbRow.consensus_qty : a.current;
+      const incActs = block ? block.activities.filter((x) => x.included) : [];
+      const activityTotal = incActs.reduce((acc, x) => acc + x.delta_qty, 0);
+      points.push({
+        key: ws,
+        label: formatWeekAxis(ws, anchorYear),
+        phase: 'forecast',
+        actual: null,
+        restored: null,
+        baseline: Number((a.baseline * nodeRatio * amountFactor).toFixed(1)),
+        consensus: Number((effCurrent * nodeRatio * amountFactor).toFixed(1)),
+        band: [
+          Number((a.p10 * nodeRatio * amountFactor).toFixed(1)),
+          Number((a.p90 * nodeRatio * amountFactor).toFixed(1)),
+        ],
+        eventDelta: Number((activityTotal * nodeRatio * amountFactor).toFixed(1)),
+        activityCount: incActs.length,
+        activities: block ? block.activities : [],
+      });
+    });
+    // 在最后一周历史实绩点（W49 11/30）补写纯绘图衔接点，让基线、共识与 P10–P90 置信带从 W49 丝滑展开零断程（Tooltip 仍仅展示历史实绩）
+    const lastHistPoint = [...points].reverse().find((p) => p.phase === 'history');
+    if (lastHistPoint && lastHistPoint.actual != null) {
+      lastHistPoint.baseline = lastHistPoint.actual;
+      lastHistPoint.consensus = lastHistPoint.actual;
+      lastHistPoint.band = [lastHistPoint.actual, lastHistPoint.actual];
     }
-    setReviewing(true);
+    if (granularity === 'week') return points;
+    const groups = new Map<string, ChartPoint[]>();
+    points.forEach((p) => groups.set(monthKey(p.key), [...(groups.get(monthKey(p.key)) || []), p]));
+    const monthly = Array.from(groups.entries()).map<ChartPoint>(([mk, rows]) => {
+      const sum = (pick: (p: ChartPoint) => number | null) => rows.reduce((acc, p) => acc + Number(pick(p) || 0), 0);
+      const history = rows.every((p) => p.phase === 'history');
+      return {
+        ...rows[0],
+        key: `${mk}-01`,
+        label: formatMonthAxis(mk),
+        phase: history ? 'history' : 'forecast',
+        actual: history ? Number(sum((p) => p.actual).toFixed(1)) : null,
+        restored: history ? Number(sum((p) => p.restored).toFixed(1)) : null,
+        baseline: history ? null : Number(sum((p) => p.baseline).toFixed(1)),
+        consensus: history ? null : Number(sum((p) => p.consensus).toFixed(1)),
+        band: history ? null : [Number(sum((p) => p.band?.[0] ?? 0).toFixed(1)), Number(sum((p) => p.band?.[1] ?? 0).toFixed(1))],
+        eventDelta: sum((p) => p.eventDelta),
+        activityCount: rows.reduce((acc, p) => acc + p.activityCount, 0),
+        activities: rows.flatMap((p) => p.activities || []),
+      };
+    });
+    const lastHistMonth = [...monthly].reverse().find((p) => p.phase === 'history');
+    if (lastHistMonth && lastHistMonth.actual != null) {
+      lastHistMonth.baseline = lastHistMonth.actual;
+      lastHistMonth.consensus = lastHistMonth.actual;
+    }
+    return monthly;
+  }, [scope, activeBoard, sandbox.active, selectedNodeId, selectedNode, granularity, metric, nodeRatio, histN, futureN, anchorWeek, anchorYear]);
+
+  const forecastPoints = chartData.filter((p) => p.phase === 'forecast');
+  const firstForecast = forecastPoints[0];
+  const lastForecast = forecastPoints[forecastPoints.length - 1];
+
+  const visibleSkuIds = useMemo(() => {
+    if (!overview) return new Set<string>();
+    const kw = treeSearch.trim().toLowerCase();
+    return new Set(
+      overview.skus
+        .filter((s) => {
+          const wape = s.wape_with_events ?? s.wape_baseline ?? 0;
+          if (treeFilter === 'exception' && s.pending_events === 0 && wape <= 15) return false;
+          if (treeFilter === 'highbias' && wape <= 15) return false;
+          return !kw || `${s.sku_name}${s.sku_id}${s.category}`.toLowerCase().includes(kw);
+        })
+        .map((s) => s.sku_id),
+    );
+  }, [overview, treeFilter, treeSearch]);
+
+  if (!overview || !scope || !activeBoard) return <div className="empty-state"><div>正在加载销售预测工作台…</div></div>;
+  const effectiveBoard = activeBoard;
+
+  const summary = scope.summary;
+  const total8 = forecastPoints.reduce((acc, p) => acc + Number(p.consensus || 0), 0);
+  const scopeWape = selectedNode?.wape ?? summary.wape_4w;
+  const scopeSkuCount = selectedNode?.level === 'category'
+    ? selectedNode.children.length
+    : selectedNode?.level === 'root' || !selectedNode
+      ? summary.sku_count
+      : 1;
+  const scopePending = selectedNode?.pending_events ?? summary.pending_events;
+  const publishedStamp = (meta?.versions ?? []).find((v) => v.version === effectiveVersion)?.published_at || '';
+  const stamp = manualStamp || publishedStamp;
+  const riskCount = overview.skus.filter((s) => s.pending_events > 0 || (s.wape_with_events ?? s.wape_baseline ?? 0) > 15).length;
+
+  async function refreshBoard() {
+    const res = await apiGet<Board>('/demand/consensus', { version: version || undefined, factory, horizon_weeks: futureN });
+    setBoard(res);
+    setSelectedWeek((prev) => (prev && res.weeks.includes(prev) ? prev : res.weeks[0] || ''));
+  }
+
+  async function handleDecision(activity: Activity, decision: 'adopt' | 'reject') {
+    setBusy(activity.event_id);
     try {
-      const res = await apiPost<{
-        draft: DemandDraftRun;
-        created_rule: { rule_id: string } | null;
-        published: { version: string; baseline_wape: number } | null;
-        new_draft: DemandDraftRun | null;
-      }>(`/demand/orchestration/drafts/${activeDemandDraft.draft_id}/review`, {
+      await apiPost<{ new_status: string; total_impact: number }>(`/demand/events/${activity.event_id}/decision`, {
         decision,
-        feedback_text: reviewFeedback.trim(),
-        save_as_kb_rule: Boolean(reviewFeedback.trim()),
-        reorchestrate,
+        actor: currentUser?.display_name || '需求计划员',
+        notes: decision === 'adopt' ? '共识会上纳入预测' : '共识会上忽略，不计入预测',
       });
-      if (decision === 'approve' && res.published) {
-        setVersion(res.published.version);
-        pushToast('ok', `已发布新预测版本 ${res.published.version}（误差率 ${res.published.baseline_wape}%），全量商品档案已同步刷新`);
-      } else if (decision === 'revise') {
-        if (res.new_draft) setActiveDraftId(res.new_draft.draft_id);
-        setReviewFeedback('');
-        pushToast(
-          'ok',
-          '已记住这条预测经验' +
-            (res.new_draft ? `，并按新规则重算第 ${res.new_draft.version_no} 版草案` : '')
-        );
-      } else {
-        pushToast('info', '已驳回本次预测草案');
-      }
+      await refreshBoard();
       refreshAll();
+      pushToast('ok', `${activity.event_id} 已${decision === 'adopt' ? '纳入' : '忽略'}，共识预测已实时重算`);
     } catch (e) {
-      pushToast('err', (e as Error).message);
+      pushToast('err', `活动决策失败：${(e as Error).message}`);
     } finally {
-      setReviewing(false);
+      setBusy('');
     }
-  };
+  }
 
-  const handleToggleOp = async (op: DemandOperator) => {
-    if (op.is_locked) {
-      pushToast('warn', `${op.name} 为预测硬护栏，不可关闭`);
+  async function commitCell(row: MatrixRow) {
+    if (!effectiveBoard) return;
+    const raw = draftCell[row.week_start];
+    if (raw == null) return;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 0) {
+      pushToast('warn', '共识预测必须是非负数字');
       return;
     }
+    const targetSku = isSkuScope && selectedSkuId ? selectedSkuId : 'ALL';
+    setBusy(`cell-${row.week_start}`);
     try {
-      await apiPut(`/demand/orchestration/operators/${op.op_id}`, { is_enabled: !op.is_enabled });
-      pushToast('ok', `预测算子「${op.name}」已${op.is_enabled ? '停用' : '启用'}`);
-      refreshAll();
-    } catch (e) {
-      pushToast('err', (e as Error).message);
-    }
-  };
-
-  const handleSaveOpParams = async (op: DemandOperator) => {
-    try {
-      const parsed = JSON.parse(opParamDrafts[op.op_id] || '{}') as Record<string, unknown>;
-      await apiPut(`/demand/orchestration/operators/${op.op_id}`, { params: parsed });
-      pushToast('ok', `已更新算子「${op.name}」参数`);
-      refreshAll();
-    } catch (e) {
-      pushToast('err', `参数格式错误：${(e as Error).message}`);
-    }
-  };
-
-  const handleSavePlaybook = async () => {
-    if (!newPbName.trim()) {
-      pushToast('warn', '请输入预测剧本名称');
-      return;
-    }
-    try {
-      const pb = await apiPost<DemandPlaybook>('/demand/orchestration/playbooks', {
-        name: newPbName.trim(),
-        description: newPbDesc.trim(),
-      });
-      setNewPbName('');
-      setNewPbDesc('');
-      setPlaybookId(pb.playbook_id);
-      pushToast('ok', `已保存企业预测剧本「${pb.name}」`);
-      refreshAll();
-    } catch (e) {
-      pushToast('err', (e as Error).message);
-    }
-  };
-
-  const batchCategories = useMemo(() => {
-    if (!overview) return ['全部'];
-    return ['全部', ...Array.from(new Set(overview.skus.map((s) => s.category)))];
-  }, [overview]);
-
-  const batchSkus = useMemo(() => {
-    if (!overview) return [];
-    const kw = search.trim().toLowerCase();
-    const list = overview.skus.filter((s) => {
-      if (batchCategory !== '全部' && s.category !== batchCategory) return false;
-      if (batchRisk !== '全部' && s.risk_level !== batchRisk) return false;
-      if (kw && !(s.sku_name.toLowerCase().includes(kw) || s.category.includes(kw) || s.sku_id.toLowerCase().includes(kw))) {
-        return false;
+      if (sandbox.active) {
+        await runSandboxOp('demand_upsert', {
+          version: effectiveBoard.version,
+          week_start: row.week_start,
+          consensus_qty: value,
+          sku_id: targetSku,
+          note: targetSku === 'ALL' ? '沙箱集团共识调整' : `沙箱单SKU(${targetSku})调整`,
+        });
+        setDraftCell((prev) => { const next = { ...prev }; delete next[row.week_start]; return next; });
+        pushToast('ok', `沙箱态已更新 ${targetSku === 'ALL' ? '集团' : targetSku} ${formatWeekRange(row.week_start, anchorYear)} 共识预测`);
+        return;
       }
-      return true;
-    });
-    const rOrder: Record<string, number> = { 高: 0, 中: 1, 低: 2 };
-    return [...list].sort((a, b) => {
-      if (batchSort === 'forecast') return b.current_12w - a.current_12w;
-      if (batchSort === 'event') return Math.abs(b.event_12w) - Math.abs(a.event_12w);
-      if (batchSort === 'wape') return (b.wape_baseline ?? -1) - (a.wape_baseline ?? -1);
-      return (rOrder[a.risk_level] ?? 2) - (rOrder[b.risk_level] ?? 2) || b.current_12w - a.current_12w;
-    });
-  }, [overview, search, batchCategory, batchRisk, batchSort]);
-
-  const batchGroups = useMemo(() => {
-    if (!batchGroupByCat) {
-      return [{ category: '全部商品', items: batchSkus }];
-    }
-    const map = new Map<string, DemandSkuRow[]>();
-    for (const s of batchSkus) {
-      const arr = map.get(s.category) || [];
-      arr.push(s);
-      map.set(s.category, arr);
-    }
-    return Array.from(map.entries()).map(([category, items]) => ({ category, items }));
-  }, [batchSkus, batchGroupByCat]);
-
-  const handleDraft = async (overrideSkuId?: string) => {
-    setNotice(null);
-    const targetSku = overrideSkuId || selectedSku;
-    try {
-      const res = await apiPost<EventDraft>('/demand/events/draft', {
+      const res = await apiPut<Board>('/demand/consensus', {
+        version: effectiveBoard.version,
+        week_start: row.week_start,
+        consensus_qty: value,
         sku_id: targetSku,
-        reason: eventText,
-        weeks: 4,
-        version: version || undefined,
+        actor: currentUser?.display_name || '需求计划员',
       });
-      setDraft(res);
-    } catch (e) {
-      setNotice({ kind: 'err', text: (e as Error).message });
-    }
-  };
-
-  const handleSubmitEvent = async (autoAdopt: boolean) => {
-    if (!draft) return;
-    setNotice(null);
-    try {
-      const res = await apiPost<{ event_id: string; status: string; over_threshold?: boolean }>('/demand/events', {
-        sku_id: draft.sku_id,
-        event_type: draft.event_type,
-        reason: draft.reason,
-        weekly_deltas: draft.weeks.map((w) => ({ week_start: w.week_start, week_end: w.week_end, delta_qty: w.delta_qty })),
-        auto_adopt: autoAdopt,
-        ai_advice_id: draft.ai_advice_id,
-      });
-      setDraft(null);
-      setEventText('');
+      setBoard(res);
+      setDraftCell((prev) => { const next = { ...prev }; delete next[row.week_start]; return next; });
       refreshAll();
-      setNotice({
-        kind: res.over_threshold ? 'warn' : 'ok',
-        text: `事件 ${res.event_id} 已写入（状态：${res.status}）${res.over_threshold ? '，因含超 ±50% 阈值周次已强制转入审核待办' : '，统计基线保持只读未覆写'}。`,
-      });
+      pushToast('ok', `${targetSku === 'ALL' ? '集团' : targetSku} · ${formatWeekRange(row.week_start, anchorYear)} 共识预测已保存，全站口径同步刷新`);
     } catch (e) {
-      setNotice({ kind: 'err', text: (e as Error).message });
+      pushToast('err', `共识预测保存失败：${(e as Error).message}`);
+    } finally {
+      setBusy('');
     }
-  };
+  }
 
-  const handleEventDecision = async (eventId: string, decision: string) => {
+  async function handleBulkAdjust() {
+    if (!effectiveBoard || !Number.isFinite(bulkPct) || Math.abs(bulkPct) < 0.1) {
+      pushToast('warn', '请输入非零调整比例（如 +10 或 -5）');
+      return;
+    }
+    const scopeType = selectedNode?.level === 'category' ? 'category' : (isSkuScope ? 'sku' : 'all');
+    const scopeVal = selectedNode?.level === 'category' ? selectedNode.label : (isSkuScope ? selectedSkuId : '');
+    setBusy('bulk');
     try {
-      await apiPost(`/demand/events/${eventId}/decision`, { decision, actor: '计划主管' });
+      if (sandbox.active) {
+        await runSandboxOp('demand_bulk_adjust', {
+          version: effectiveBoard.version,
+          scope_type: scopeType,
+          scope_value: scopeVal,
+          weeks: effectiveBoard.weeks,
+          pct: bulkPct,
+        });
+        pushToast('ok', `沙箱态已完成 ${scopedLabel} ${bulkPct > 0 ? '+' : ''}${bulkPct}% 批量调参`);
+        return;
+      }
+      const res = await apiPost<{ affected_sku_count: number; delta_qty: number; board: Board }>('/demand/bulk-adjust', {
+        version: effectiveBoard.version,
+        factory,
+        scope_type: scopeType,
+        scope_value: scopeVal,
+        weeks: effectiveBoard.weeks,
+        pct: bulkPct,
+        actor: currentUser?.display_name || '需求计划员',
+      });
+      setBoard(res.board);
       refreshAll();
-      setNotice({ kind: 'ok', text: `事件 ${eventId} 状态已更新，需求预测与 S&OP 供需已实时联动重算。` });
+      pushToast('ok', `已对 ${scopedLabel}（${res.affected_sku_count} 个 SKU）按 ${bulkPct > 0 ? '+' : ''}${bulkPct}% 调整，净变动 ${fmtSignedQty(res.delta_qty, '箱')}`);
     } catch (e) {
-      setNotice({ kind: 'err', text: (e as Error).message });
+      pushToast('err', `批量按比例调整失败：${(e as Error).message}`);
+    } finally {
+      setBusy('');
     }
+  }
+
+  async function runPromoPreview(
+    skusIn = promoSkus,
+    liftIn = promoLiftPct,
+    discIn = promoDiscount,
+    costIn = promoCost,
+  ) {
+    if (!effectiveBoard || skusIn.length === 0) {
+      setPromoSim(null);
+      return;
+    }
+    setPromoBusy(true);
+    try {
+      const res = await apiPost<PromoSimResult>('/demand/promo-simulate', {
+        version: effectiveBoard.version,
+        factory,
+        sku_ids: skusIn,
+        weeks: effectiveBoard.weeks.slice(0, 2),
+        lift_pct: liftIn,
+        discount_rate: discIn,
+        promo_cost_yuan: costIn,
+        promo_name: promoName,
+      });
+      setPromoSim(res);
+    } catch (e) {
+      pushToast('err', `促销测算失败：${(e as Error).message}`);
+    } finally {
+      setPromoBusy(false);
+    }
+  }
+
+  async function handleApplyPromo() {
+    if (!effectiveBoard || promoSkus.length === 0) return;
+    setPromoBusy(true);
+    try {
+      const payload = {
+        version: effectiveBoard.version,
+        factory,
+        sku_ids: promoSkus,
+        weeks: effectiveBoard.weeks.slice(0, 2),
+        lift_pct: promoLiftPct,
+        discount_rate: promoDiscount,
+        promo_cost_yuan: promoCost,
+        promo_name: promoName,
+        actor: currentUser?.display_name || '需求计划员',
+      };
+      if (sandbox.active) {
+        await runSandboxOp('demand_promo_apply', payload);
+        setPromoOpen(false);
+        pushToast('ok', `已将多 SKU 促销「${promoName}」加入模拟推演沙箱`);
+        return;
+      }
+      const res = await apiPost<PromoSimResult & { board: Board }>('/demand/promo-apply', payload);
+      setBoard(res.board);
+      setPromoOpen(false);
+      refreshAll();
+      pushToast('ok', `多 SKU 促销「${promoName}」已应用：增量 +${fmtNum(res.summary.incremental_qty, 0)} 箱，预计净毛利变动 ${fmtSignedQty(res.summary.net_profit_delta_yuan, '元')}`);
+    } catch (e) {
+      pushToast('err', `应用促销失败：${(e as Error).message}`);
+    } finally {
+      setPromoBusy(false);
+    }
+  }
+
+  async function handleSplit() {
+    if (!effectiveBoard || !selectedBlock) return;
+    setBusy('split');
+    try {
+      const res = await apiPost<{ total: number; children: { child_key: string; qty: number }[] }>('/demand/consensus/split', {
+        version: effectiveBoard.version,
+        week_start: selectedBlock.week_start,
+        actor: currentUser?.display_name || '需求计划员',
+      });
+      pushToast('ok', `已按 Middle-Out 权重下拆 ${res.children.length} 个分仓 SKU，合计 ${fmtNum(res.total, 0)} 箱并落库`);
+    } catch (e) {
+      pushToast('err', `下拆失败：${(e as Error).message}`);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function handlePublish() {
+    if (!effectiveBoard) return;
+    setBusy('publish');
+    try {
+      const woPayload = {
+        version: effectiveBoard.version,
+        factory,
+        safety_stock_days: ssDays,
+        transit_lead_days: transitDays,
+        sku_safety_overrides: Object.keys(skuSsOverrides).length ? skuSsOverrides : undefined,
+        actor: currentUser?.display_name || '需求计划员',
+      };
+      if (sandbox.active) {
+        await runSandboxOp('demand_generate_wo', woPayload);
+        pushToast('ok', '沙箱态已按最新净需求更新待排产工单并重算 APS');
+        return;
+      }
+      const res = await apiPost<{ message: string; pending_order_count: number; total_net_qty: number; aps_otd_pct: number }>(
+        '/demand/generate-work-orders',
+        woPayload,
+      );
+      await apiPost<{ receipt_no: string; total_qty: number; message: string }>('/demand/consensus/publish', {
+        version: effectiveBoard.version,
+        weeks: effectiveBoard.weeks,
+        actor: currentUser?.display_name || '需求计划员',
+      });
+      await refreshBoard();
+      refreshAll();
+      pushToast('ok', res.message);
+    } catch (e) {
+      pushToast('err', `发布排产失败：${(e as Error).message}`);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function handleRunPipeline() {
+    if (pipelineBusy) return;
+    setPipelineBusy(true);
+    try {
+      const res = await apiPost<{ version: string; version_name: string; computed_at: string; elapsed_ms: number; sku_count: number }>(
+        '/demand/pipeline/run', { trigger_by: '需求工作台智能重算（草稿态）', actor: currentUser.display_name },
+      );
+      setManualStamp(res.computed_at.replace('T', ' ').slice(0, 19));
+      setVersion(res.version);
+      refreshAll();
+      pushToast('ok', `草稿态重算完成：${res.version_name} · ${res.sku_count} 个 SKU · ${(res.elapsed_ms / 1000).toFixed(1)} 秒`);
+    } catch (e) {
+      pushToast('err', `智能重算失败：${(e as Error).message}`);
+    } finally {
+      setPipelineBusy(false);
+    }
+  }
+
+  async function openEvents() {
+    setEventsOpen(true);
+    setEventLoading(true);
+    try {
+      const rows = await apiGet<Activity[]>('/demand/events', { status: '待审核' });
+      setEventRows(rows);
+    } catch {
+      setEventRows([]);
+    } finally {
+      setEventLoading(false);
+    }
+  }
+
+  function toggleExpand(id: string) {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function selectNode(node: ScopeNode) {
+    setSelectedNodeId(node.id);
+    const sid = skuOfNode(node.id);
+    if (sid) setSelectedSku(sid);
+  }
+
+  function openLedgerSku(skuId: string) {
+    if (!scope) return;
+    const node = Object.values(scope.nodes).find((n) => n.level === 'spu' && skuOfNode(n.id) === skuId);
+    if (node) selectNode(node);
+    setLedgerOpen(true);
+  }
+
+  function renderNode(node: ScopeNode, depth: number): ReactElement | null {
+    const kw = treeSearch.trim().toLowerCase();
+    const children = node.children || [];
+    const childMatch = children.some((c) => `${c.label}${c.sub_label || ''}`.toLowerCase().includes(kw) || (c.children || []).some((cc) => `${cc.label}${cc.sub_label || ''}`.toLowerCase().includes(kw)));
+    if (kw && !`${node.label}${node.sub_label || ''}`.toLowerCase().includes(kw) && !childMatch) return null;
+    const sid = skuOfNode(node.id);
+    if (sid && !visibleSkuIds.has(sid)) return null;
+    const isOpen = expanded.has(node.id) || Boolean(kw);
+    const isSelected = node.id === selectedNodeId;
+    return (
+      <div key={node.id} className="v3-tree-branch">
+        <div
+          className={`v3-tree-node is-${node.level} ${isSelected ? 'is-selected' : ''}`}
+          style={{ paddingLeft: `${6 + depth * 13}px` }}
+          role="treeitem"
+          tabIndex={0}
+          aria-selected={isSelected}
+          onClick={() => selectNode(node)}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectNode(node); } }}
+        >
+          <button
+            type="button"
+            className={`v3-tree-toggle ${isOpen ? 'is-open' : ''}`}
+            aria-label={isOpen ? '收起' : '展开'}
+            onClick={(e) => { e.stopPropagation(); if (children.length) toggleExpand(node.id); }}
+          >
+            {children.length ? (isOpen ? '▾' : '▸') : '·'}
+          </button>
+          <span className="v3-tree-label">
+            <strong>{node.label}</strong>
+            {node.sub_label && <small>{node.sub_label}</small>}
+          </span>
+          <span className="v3-tree-meta">
+            {node.demand_class && <em>{node.demand_class}</em>}
+            {node.wape != null && <em>WAPE {node.wape}%</em>}
+            {node.pending_events > 0 && <i className="v3-red-dot" title={`${node.pending_events} 条待确认活动`} />}
+          </span>
+        </div>
+        {isOpen && children.map((child) => renderNode(child, depth + 1))}
+      </div>
+    );
+  }
+
+  const chartTooltip = ({ active, payload }: { active?: boolean; payload?: { payload?: ChartPoint }[] }) => {
+    if (!active || !payload?.length) return null;
+    const pt = payload[0]?.payload;
+    if (!pt) return null;
+    const weekActs = (pt.activities || []).slice(0, 4);
+    const rows: TooltipRow[] = pt.phase === 'history'
+      ? [
+          { label: '实际销量', value: `${fmtNum(pt.actual, 0)} ${displayUnit}`, color: '#1e293b', bold: true },
+          { label: '缺货还原需求', value: `${fmtNum(pt.restored, 0)} ${displayUnit}`, color: '#94a3b8' },
+        ]
+      : [
+          { label: '共识预测', value: `${fmtNum(pt.consensus, 0)} ${displayUnit}`, color: '#6d28d9', bold: true },
+          { label: '系统统计基线', value: `${fmtNum(pt.baseline, 0)} ${displayUnit}`, color: '#2563eb' },
+          { label: `置信区间 (P${Math.round((100 - fcCiLevel) / 2)}–P${Math.round(100 - (100 - fcCiLevel) / 2)})`, value: pt.band ? `${fmtNum(pt.band[0], 0)} ~ ${fmtNum(pt.band[1], 0)}` : '—', color: '#818cf8' },
+          { label: '已纳入活动净增量', value: fmtSignedQty(pt.eventDelta, displayUnit), color: '#d97706' },
+          ...weekActs.map((a) => {
+            const lbl = a.title || a.reason || a.event_type || '商业活动';
+            return {
+              label: `⚡ ${lbl.slice(0, 14)}${lbl.length > 14 ? '…' : ''}`,
+              value: `${a.delta_qty >= 0 ? '+' : ''}${fmtNum(a.delta_qty, 0)}箱 (${a.status})`,
+              color: a.included ? '#d97706' : '#94a3b8',
+            };
+          }),
+        ];
+    return (
+      <ChartTooltipCard
+        theme="light"
+        minWidth={286}
+        title={formatWeekTooltipTitle(pt.key, pt.phase, anchorWeek, granularity, '未来共识')}
+        badge={pt.activityCount > 0 ? `${pt.activityCount} 个活动 · 点击看拆解` : undefined}
+        badgeTone={pt.activityCount > 0 ? 'risk' : 'forecast'}
+        rows={rows}
+      />
+    );
   };
 
-  if (!overview) return <div className="banner banner-info">正在加载需求预测工作台...</div>;
+  const formulaBlock = selectedBlock;
+  const selectedActivities = formulaBlock?.activities || [];
 
   return (
-    <div>
-      <div className="page-head">
-        <div>
-          <h1 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            需求预测与销售事件
-            <InfoTip
-              title="需求预测工作台"
-              text="审阅各商品的历史出货与未来 12 周预测，查看因子拆解并录入促销/大单等业务事件。"
-            />
-            <WhyButton
-              label="为什么是这个数"
-              onClick={() =>
-                setExplainTarget({
-                  kind: 'forecast',
-                  skuId: selectedSku || undefined,
-                  version: version || undefined,
-                  factory,
-                })
-              }
-            />
-          </h1>
-        </div>
-        <WhiteBoxDrawer open={!!explainTarget} target={explainTarget} onClose={() => setExplainTarget(null)} />
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-          <div className="seg-group" title="切换预测展示口径">
-            <button className={`seg-btn ${mode === 'base' ? 'active' : ''}`} onClick={() => setMode('base')}>
-              统计基线
-            </button>
-            <button className={`seg-btn ${mode === 'adj' ? 'active' : ''}`} onClick={() => setMode('adj')}>
-              含事件调整
-            </button>
-          </div>
+    <div className="v3-demand">
+      <section className="v3-demand-versionbar">
+        <div className="v3-version-left">
+          <span className="pill pill-brand">当前生效版本</span>
+          <strong className="tnum">{effectiveVersion || '—'}</strong>
+          {effectiveBoard.locked && <span className="v3-lock-pill">🔒 基准只读</span>}
           <select
-            className="ctx-select tnum"
-            value={version || overview.version || 'v1.0'}
-            onChange={(e) => setVersion(e.target.value)}
-            title="切换预测版本"
+            className="ctx-select v3-select v3-window-select"
+            aria-label="滚动时间区间"
+            value={rollingWindow}
+            onChange={(e) => setRollingWindow(Number(e.target.value) as RollingWindow)}
           >
-            {(meta?.versions?.length ? meta.versions : [{ version: overview.version || 'v1.0', status: '已发布' }]).map((v) => (
-              <option key={v.version} value={v.version}>
-                版本 {v.version} ({v.status})
-              </option>
-            ))}
+            <option value={8}>8 周滚动（近 2 + 未来 6）</option>
+            <option value={12}>12 周滚动（近 4 + 未来 8）</option>
+            <option value={16}>16 周滚动（近 4 + 未来 12）</option>
           </select>
-          <button
-            className={`btn btn-sm ${showOrchestrator ? 'btn-soft' : 'btn-primary'}`}
-            onClick={() => setShowOrchestrator((v) => !v)}
-          >
-            {showOrchestrator ? '收起预测重算' : '重算预测 / 策略'}
-          </button>
-          <a href={exportDownloadUrl('forecast', factory, version)} className="btn btn-sm" style={{ textDecoration: 'none' }}>
-            导出 Excel
-          </a>
+          <div className="seg-group">
+            <button className={`seg-btn ${granularity === 'week' ? 'active' : ''}`} onClick={() => setGranularity('week')}>周</button>
+            <button className={`seg-btn ${granularity === 'month' ? 'active' : ''}`} onClick={() => setGranularity('month')}>月</button>
+          </div>
+          <div className="seg-group">
+            <button className={`seg-btn ${metric === 'amount' ? 'active' : ''}`} onClick={() => setMetric('amount')}>金额 万元</button>
+            <button className={`seg-btn ${metric === 'qty' ? 'active' : ''}`} onClick={() => setMetric('qty')}>数量 箱</button>
+          </div>
         </div>
-      </div>
+        <div className="v3-demand-actions">
+          <span className="v3-updated tnum">上次发布 {stamp ? stamp.replace('T', ' ').slice(5, 16) : '—'}</span>
+          <button
+            type="button"
+            className="btn btn-sm btn-soft"
+            onClick={() => {
+              setPromoOpen(true);
+              void runPromoPreview();
+            }}
+          >
+            多 SKU 临时促销测算
+          </button>
+          <button className="btn btn-sm" disabled={pipelineBusy} onClick={() => void handleRunPipeline()}>
+            {pipelineBusy ? '重算中…' : '智能重算（草稿态）'}
+          </button>
+          <button className="btn btn-sm btn-primary" disabled={busy === 'publish'} onClick={() => void handlePublish()}>
+            {busy === 'publish' ? '生成排产中…' : '一键生成/更新生产工单'}
+          </button>
+          <a className="btn btn-sm" href={exportDownloadUrl('forecast', factory, effectiveVersion)}>导出</a>
+        </div>
+      </section>
 
-      <div className="tabs" style={{ marginBottom: 16 }}>
-        <button className={`tab-btn ${activeTab === 'forecast' ? 'active' : ''}`} onClick={() => setActiveTab('forecast')}>
-          单品精析与事件
-          {studio && studio.drafts.filter((d) => d.status === '待人工审核').length > 0 && (
-            <span className="pill pill-warn" style={{ marginLeft: 6 }}>
-              {studio.drafts.filter((d) => d.status === '待人工审核').length} 待审草案
-            </span>
-          )}
-        </button>
-        <button className={`tab-btn ${activeTab === 'batch' ? 'active' : ''}`} onClick={() => setActiveTab('batch')}>
-          全品类批量表（{overview.skus.length}）
-        </button>
-        <button className={`tab-btn ${activeTab === 'studio' ? 'active' : ''}`} onClick={() => setActiveTab('studio')}>
-          预测策略与准度复盘
-        </button>
-      </div>
-
-      {notice && (
-        <div className={`banner ${notice.kind === 'ok' ? 'banner-ok' : notice.kind === 'warn' ? 'banner-warn' : 'banner-err'}`}>
-          {notice.text}
+      {archived && (
+        <div className="banner banner-warn">
+          正在查看历史归档版本 {effectiveVersion}，基线只读；切换回当前执行版可继续协同编辑。
+          <button className="btn btn-sm" onClick={() => setVersion(activeVersion)}>返回当前执行版</button>
         </div>
       )}
 
-      {activeTab === 'batch' ? (
-        <div className="card">
-          <div className="card-head" style={{ flexWrap: 'wrap', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center', marginRight: 6 }}>
-                全品类 12 周预测批量透视表
-                <InfoTip text="类 Excel 多维透视视角：按品类分组小计，快速筛选高风险商品；点击行尾「调事件」可直接从右侧滑出抽屉调整预测，点击「看曲线」进入单品精析。" />
-              </h3>
-              {batchCategories.map((cat) => (
-                <button
-                  key={cat}
-                  className={`btn btn-sm ${batchCategory === cat ? 'btn-primary' : ''}`}
-                  onClick={() => setBatchCategory(cat)}
-                >
-                  {cat}
-                </button>
-              ))}
+      <section className="v3-scope-strip">
+        <div className="v3-scope-item is-wide">
+          <span>当前审阅范围</span>
+          <strong>{selectedNode?.label || '集团大盘'}</strong>
+          <small>{selectedNode?.demand_class || 'ABC-XYZ 全量'} · {scopeSkuCount} 个 SKU</small>
+        </div>
+        <RichHoverCard
+          as="div"
+          className="v3-scope-item"
+          content={{
+            title: `未来 ${futureN} 周共识预测总额`,
+            badge: effectiveVersion || 'v1.7',
+            formula: '共识预测 = 基础自然需求 + 季节增量 + 已采纳商业活动 − 促后透支回落',
+            rows: [
+              { label: '统计基线覆盖模型', value: fcConfig ? fcConfig.model_distribution.slice(0, 3).map((m) => `${m.model_name}(${m.sku_count})`).join(' / ') : '多模型自动赛马', tone: 'brand' },
+              { label: '历史清洗处理', value: fcConfig ? `断货还原 ${fcConfig.cleaning_stats.stockout_restored_records} 条 · 3σ过滤 ${fcConfig.cleaning_stats.outlier_smoothed_records} 条` : '已开启缺货还原与异常过滤' },
+            ],
+            footer: '点击下方「模型与算法配置 ⚙」可人工切换模型或调整清洗开关',
+          }}
+        >
+          <span>未来 {futureN} 周预测总额</span><strong>{fmtNum(total8, metric === 'amount' ? 1 : 0)} {metric === 'amount' ? '万元' : '箱'}</strong>
+        </RichHoverCard>
+        <RichHoverCard
+          as="div"
+          className="v3-scope-item"
+          content={{
+            title: '近 4 周滚动回测误差 (WAPE)',
+            badge: `准确度 ${fmtNum(Math.max(0, 100 - scopeWape), 1)}%`,
+            badgeTone: scopeWape <= 8 ? 'ok' : 'warn',
+            formula: 'WAPE = ∑|实际销量 − 预测销量| ÷ ∑实际销量 × 100%',
+            rows: [
+              { label: '当前范围 WAPE', value: `${scopeWape}%`, tone: scopeWape <= 8 ? 'ok' : 'warn' },
+              { label: '模型择优口径', value: '严格按时间截断留出回测，未到期未来周不计入' },
+            ],
+          }}
+        >
+          <span>近 4 周 WAPE</span><strong>{scopeWape}%</strong>
+        </RichHoverCard>
+        <RichHoverCard
+          as="div"
+          className="v3-scope-item"
+          content={{
+            title: '预测偏差 (Bias) 诊断',
+            badge: summary.bias_state,
+            badgeTone: Math.abs(summary.bias_4w) <= 2 ? 'ok' : 'warn',
+            formula: 'Bias = ∑(预测销量 − 实际销量) ÷ ∑实际销量 × 100%',
+            bullets: [
+              '正值（> +2%）说明长期高估，容易导致产多积压与临期风险；',
+              '负值（< -2%）说明长期低估，容易导致旺季断货欠单；',
+              '±2% 以内为健康无偏状态。',
+            ],
+          }}
+        >
+          <span>预测偏差 Bias</span><strong className={summary.bias_4w > 2 ? 'is-warn' : summary.bias_4w < -2 ? 'is-risk' : 'is-ok'}>{summary.bias_4w > 0 ? '+' : ''}{summary.bias_4w}% · {summary.bias_state}</strong>
+        </RichHoverCard>
+        <RichHoverCard
+          as="div"
+          className="v3-scope-item"
+          content={{
+            title: '人工干预增值 (FVA)',
+            badge: summary.fva != null && summary.fva >= 0 ? '正增益' : '待核验',
+            badgeTone: summary.fva != null && summary.fva >= 0 ? 'ok' : 'neutral',
+            formula: 'FVA = 纯算法基线 WAPE − 人工协同调整后 WAPE（正值代表人工调得更准）',
+            bullets: [
+              '用于量化销售/计划团队人工干预是否真正提升了预测准度，避免“越调越偏”。',
+            ],
+          }}
+        >
+          <span>人工干预增值 FVA</span><strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong>
+        </RichHoverCard>
+        <button type="button" className="v3-scope-item is-action" onClick={() => void openEvents()}>
+          <span>待确认商业活动</span><strong>{scopePending} 条 <i>→</i></strong>
+        </button>
+      </section>
+
+      <div className="v3-demand-grid">
+        <aside className="card v3-tree-card">
+          <div className="card-head">
+            <h3 className="card-title">商品与层级筛选（Middle-Out）</h3>
+            <span className="v3-count">{visibleSkuIds.size} SKU</span>
+          </div>
+          <input
+            className="text-input v3-tree-search"
+            placeholder="搜索商品 / 编码 / 分仓"
+            value={treeSearch}
+            onChange={(e) => setTreeSearch(e.target.value)}
+          />
+          <div className="v3-tree-filters">
+            <button className={`seg-btn ${treeFilter === 'all' ? 'active' : ''}`} onClick={() => setTreeFilter('all')}>全部</button>
+            <button className={`seg-btn ${treeFilter === 'exception' ? 'active' : ''}`} onClick={() => setTreeFilter('exception')}>待处理异常</button>
+            <button className={`seg-btn ${treeFilter === 'highbias' ? 'active' : ''}`} onClick={() => setTreeFilter('highbias')}>仅看高偏差</button>
+          </div>
+          <div className="v3-tree" role="tree">
+            {renderNode(scope.tree, 0)}
+          </div>
+          <div className="v3-tree-foot">
+            <span>WAPE &gt; 15% 标红 · 红点=待确认活动</span>
+            <span>{riskCount} 个异常 SKU</span>
+          </div>
+        </aside>
+
+        <section className="card v3-forecast-card">
+          <div className="card-head">
+            <div>
+              <h3 className="card-title">{rollingWindow} 周滚动需求预测曲线</h3>
+              <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 缺货还原 · 基线 · 共识 · P10–P90 · 商业活动 · 单位：{displayUnit}</p>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <select className="ctx-select" value={batchRisk} onChange={(e) => setBatchRisk(e.target.value)}>
-                <option value="全部">全部风险</option>
-                <option value="高">仅高风险</option>
-                <option value="中">仅中风险</option>
-                <option value="低">仅平稳</option>
-              </select>
-              <select className="ctx-select" value={batchSort} onChange={(e) => setBatchSort(e.target.value as 'risk' | 'forecast' | 'event' | 'wape')}>
-                <option value="risk">按风险优先排序</option>
-                <option value="forecast">按 12 周预测降序</option>
-                <option value="event">按事件增量降序</option>
-                <option value="wape">按历史误差降序</option>
-              </select>
-              <input
-                className="text-input"
-                style={{ width: 150, padding: '4px 8px' }}
-                placeholder="搜索商品名称..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, cursor: 'pointer', color: 'var(--muted)' }}>
-                <input type="checkbox" checked={batchGroupByCat} onChange={(e) => setBatchGroupByCat(e.target.checked)} />
-                按品类小计
-              </label>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${fcConfigOpen ? 'btn-primary' : 'btn-soft'}`}
+                data-open-forecast-config="1"
+                onClick={() => setFcConfigOpen((v) => !v)}
+              >
+                {fcConfigOpen ? '收起模型与配置 ▴' : '模型与算法配置 ⚙'}
+              </button>
+              <button className="btn btn-sm btn-soft" data-open-demand-ledger="1" onClick={() => setLedgerOpen(true)}>
+                为什么是这个数
+              </button>
             </div>
           </div>
+          {fcConfigOpen && fcConfig && (
+            <div className="v3-fc-config-panel" data-forecast-config-panel="1">
+              <div className="v3-fc-model-strip">
+                <span className="v3-fc-label">当前真实优选模型构成（共 {fcConfig.total_skus_modeled} 款商品独立回测择优）：</span>
+                <div className="v3-fc-model-chips">
+                  {fcConfig.model_distribution.map((m) => (
+                    <RichHoverCard
+                      key={m.model_name}
+                      as="span"
+                      content={{
+                        title: `${m.model_name}（覆盖 ${m.sku_count} 款 · ${m.share_pct}%）`,
+                        badge: `均误差 WAPE ${m.avg_wape_pct}%`,
+                        badgeTone: 'ok',
+                        subtitle: m.description,
+                        bullets: [`代表商品：${m.sample_skus.join('、')}`],
+                      }}
+                    >
+                      <span className="v3-fc-model-chip tnum">
+                        <strong>{m.model_name}</strong> {m.sku_count}款 ({m.share_pct}%) · WAPE {m.avg_wape_pct}%
+                      </span>
+                    </RichHoverCard>
+                  ))}
+                </div>
+              </div>
+              <div className="v3-fc-meta-line">
+                <span>生效外部因子：<strong>{fcConfig.active_factors.join(' · ')}</strong></span>
+                <span>历史预处理：缺货还原 <strong>{fcConfig.cleaning_stats.stockout_restored_records}</strong> 条 · 3σ平滑 <strong>{fcConfig.cleaning_stats.outlier_smoothed_records}</strong> 条 · 去重 <strong>{fcConfig.cleaning_stats.duplicate_filtered_records}</strong> 条</span>
+              </div>
+              <div className="v3-fc-controls">
+                <label className="v3-fc-ctrl">
+                  <span>预测模型策略</span>
+                  <select className="v3-select" data-fc-model-select="1" value={fcForcedModel} onChange={(e) => setFcForcedModel(e.target.value)}>
+                    {fcConfig.available_models.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="v3-fc-ctrl is-check">
+                  <input type="checkbox" checked={fcStockoutRestore} onChange={(e) => setFcStockoutRestore(e.target.checked)} />
+                  <span>开启缺货销量还原</span>
+                </label>
+                <label className="v3-fc-ctrl is-check">
+                  <input type="checkbox" checked={fcOutlier3Sigma} onChange={(e) => setFcOutlier3Sigma(e.target.checked)} />
+                  <span>3σ 异常尖峰过滤</span>
+                </label>
+                <label className="v3-fc-ctrl">
+                  <span>促后透支回落</span>
+                  <input
+                    type="number"
+                    className="text-input tnum"
+                    style={{ width: 62 }}
+                    min={0}
+                    max={45}
+                    step={5}
+                    value={fcPullforwardPct}
+                    onChange={(e) => setFcPullforwardPct(Math.max(0, Math.min(45, Number(e.target.value) || 0)))}
+                  />
+                  <em>%</em>
+                </label>
+                <label className="v3-fc-ctrl">
+                  <span>备货置信带</span>
+                  <select className="v3-select" value={fcCiLevel} onChange={(e) => setFcCiLevel(Number(e.target.value))}>
+                    <option value={80}>80% (P10–P90 紧凑)</option>
+                    <option value={90}>90% (P05–P95 标准)</option>
+                    <option value={95}>95% (P02–P98 稳健)</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={fcSaving}
+                  data-fc-config-save="1"
+                  onClick={() => void handleSaveForecastConfig()}
+                >
+                  {fcSaving ? '重算中…' : '保存预测配置并重算'}
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="v3-legend" data-demand-legend="1">
+            {[
+              { key: 'actual', cls: 'is-sales', label: '实际销量' },
+              { key: 'restored', cls: 'is-restored', label: '缺货还原需求' },
+              { key: 'baseline', cls: 'is-baseline', label: '系统统计基线' },
+              { key: 'consensus', cls: 'is-consensus', label: '最终共识预测' },
+              { key: 'band', cls: 'is-band', label: 'P10–P90' },
+            ].map((item) => {
+              const off = hiddenDemandSeries.has(item.key);
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`v3-legend-btn ${off ? 'is-hidden' : ''}`}
+                  data-legend-toggle={item.key}
+                  title={off ? `点击显示「${item.label}」` : `点击隐藏「${item.label}」`}
+                  onClick={() => toggleDemandSeries(item.key)}
+                >
+                  <i className={item.cls} />
+                  {item.label}
+                </button>
+              );
+            })}
+            <span><i className="is-dot" />商业活动</span>
+          </div>
+          <div className="v3-demand-chart">
+            <div className="v3-yaxis-unit">单位：{displayUnit}</div>
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={chartData} margin={{ top: 34, right: 20, left: 8, bottom: 4 }}>
+                {firstForecast && lastForecast && (
+                  <ReferenceArea
+                    x1={firstForecast.label}
+                    x2={lastForecast.label}
+                    ifOverflow="extendDomain"
+                    shape={renderForecastZoneBg({
+                      futureCount: forecastPoints.length,
+                      hasBars: false,
+                      label: `未来共识预测（未来${futureN}周）`,
+                    })}
+                  />
+                )}
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
+                <XAxis dataKey="label" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} minTickGap={8} tickMargin={8} padding={{ left: 16, right: 16 }} />
+                <YAxis domain={[0, (m: number) => niceAxisUpper(m)]} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={52} />
+                <Tooltip content={chartTooltip} cursor={{ stroke: '#7c3aed', strokeDasharray: '3 3' }} />
+                {!hiddenDemandSeries.has('band') && (
+                  <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="#c4b5fd" fillOpacity={0.28} stroke="none" activeDot={false} />
+                )}
+                {!hiddenDemandSeries.has('actual') && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="actual" name="实际销量" stroke="#1e293b" strokeWidth={2.3} dot={false} activeDot={{ r: 4, fill: '#1e293b', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                )}
+                {!hiddenDemandSeries.has('restored') && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="restored" name="缺货还原需求" stroke="#94a3b8" strokeWidth={1.8} strokeDasharray="6 4" dot={false} activeDot={{ r: 3.5, fill: '#94a3b8', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                )}
+                {!hiddenDemandSeries.has('baseline') && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="baseline" name="系统统计基线" stroke="#2563eb" strokeWidth={1.7} strokeDasharray="5 4" dot={false} activeDot={{ r: 3.5, fill: '#2563eb', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                )}
+                {!hiddenDemandSeries.has('consensus') && (
+                <Line
+                  isAnimationActive={false}
+                  type="monotone"
+                  dataKey="consensus"
+                  name="最终共识预测"
+                  stroke="#6d28d9"
+                  strokeWidth={2.6}
+                  activeDot={{ r: 4.5, fill: '#6d28d9', stroke: '#fff', strokeWidth: 1.5 }}
+                  dot={(props) => {
+                    const point = props.payload as ChartPoint | undefined;
+                    const cx = Number(props.cx || 0);
+                    const cy = Number(props.cy || 0);
+                    if (!point || point.activityCount <= 0) return <g />;
+                    const firstTitle = (point.activities?.[0]?.title || `${point.activityCount}个活动`).slice(0, 8);
+                    return (
+                      <g
+                        className="v3-activity-dot"
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          setSelectedWeek(point.key);
+                          setLedgerOpen(true);
+                        }}
+                      >
+                        <circle cx={cx} cy={cy} r={6} fill="#f59e0b" stroke="#fff" strokeWidth={2} />
+                        <rect x={cx - 34} y={cy - 26} width={68} height={16} rx={4} fill="#fffbeb" stroke="#fcd34d" strokeWidth={1} />
+                        <text x={cx} y={cy - 15} textAnchor="middle" fill="#b45309" fontSize={9.5} fontWeight={700}>
+                          {firstTitle}
+                        </text>
+                      </g>
+                    );
+                  }}
+                />
+                )}
+                {firstForecast && lastForecast && (
+                  <ReferenceArea
+                    x1={firstForecast.label}
+                    x2={lastForecast.label}
+                    isFront
+                    ifOverflow="extendDomain"
+                    shape={renderForecastSeamDivider({
+                      futureCount: forecastPoints.length,
+                      badgeText: '今日（预测起点）',
+                      badgeOffsetY: -24,
+                    })}
+                  />
+                )}
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="v3-phase-strip">
+            <span className="is-history">历史实绩（近 {histN} 周）</span>
+            <span className="is-future">未来预测与计划（未来 {futureN} 周）</span>
+          </div>
+          <div className="v3-demand-chart-foot">
+            <span>当前范围：<strong>{scopedLabel}</strong> · {scopedRow ? `优选模型 ${scopedRow.selected_model || detail?.model_selection?.selected_model || 'LightGBM'}` : '集团组合预测'}</span>
+            <span>未来 {futureN} 周共识 <strong>{fmtNum(forecastPoints.reduce((acc, p) => acc + Number(p.consensus || 0), 0), 0)} {displayUnit}</strong></span>
+          </div>
+        </section>
+      </div>
 
-          <div className="tbl-wrap" style={{ maxHeight: 560, overflowY: 'auto' }}>
-            <table className="tbl">
+      <section className="card v3-consensus-card">
+        {/* 阶段一：净需求与交期倒推可调参数条 */}
+        <div className="v3-netreq-bar">
+          <div className="v3-netreq-title">
+            <strong>净需求与交期倒推</strong>
+            <small>净生产需求 = max(0, 共识/实单 − 当前可用库存 + 安全库存) · 最晚完工日 = 客户交期 − 物流提前期</small>
+          </div>
+          <div className="v3-netreq-controls">
+            <label className="v3-netreq-field">
+              <span>安全库存水位</span>
+              <input
+                type="number"
+                min={0}
+                max={30}
+                step={1}
+                value={ssDays}
+                onChange={(e) => setSsDays(Math.max(0, Math.min(30, Number(e.target.value) || 0)))}
+              />
+              <em>天</em>
+            </label>
+            <label className="v3-netreq-field">
+              <span>物流运输提前期</span>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                step={1}
+                value={transitDays}
+                onChange={(e) => setTransitDays(Math.max(0, Math.min(10, Number(e.target.value) || 0)))}
+              />
+              <em>天</em>
+            </label>
+            <div className="v3-netreq-stat tnum">
+              <span>净缺口汇总</span>
+              <strong>{fmtNum(netReq?.total_net_qty ?? 0, 0)} 箱</strong>
+            </div>
+            <div className="v3-netreq-stat tnum">
+              <span>待排产工单池</span>
+              <strong>{netReq?.pending_order_count ?? 0} 笔</strong>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => navigate('/governance?tab=policy')}
+            >
+              策略中心
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setNetReqDetailOpen((v) => !v)}
+            >
+              {netReqDetailOpen ? '收起净需求明细 ▴' : '净需求明细 ▾'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={busy === 'publish'}
+              onClick={() => void handlePublish()}
+            >
+              {busy === 'publish' ? '生成中…' : '一键生成/更新生产工单 → APS'}
+            </button>
+          </div>
+        </div>
+
+        {/* 可展开：按 SKU 待生产净需求明细（效期剔除 + WIP/在途 + MOQ/整锅批量成型 + 正式/弹性分层） */}
+        {netReqDetailOpen && netReq && (
+          <div className="v3-netreq-detail-wrap">
+            <div className="sub-text" style={{ marginBottom: 6 }}>
+              已按三仓效期允收门槛自动剔除临期库存 <strong>{fmtNum(netReq.total_excluded_near_expiry_qty ?? 0, 0)} 箱</strong>，
+              成型 <strong>{netReq.formal_mo_count ?? 0} 笔正式生产工单 (MO)</strong> 与 <strong>{netReq.planned_order_count ?? 0} 笔弹性计划订单</strong>（按统一策略中心 MOQ/整锅倍数与损耗放大）。
+            </div>
+            <table className="tbl v3-compact-tbl">
               <thead>
                 <tr>
-                  <th>商品名称</th>
-                  <th>品类</th>
+                  <th>SKU</th>
                   <th>主产线</th>
-                  <th className="num">近12周实际</th>
-                  <th className="num">算法基线</th>
-                  <th className="num">事件增量</th>
-                  <th className="num">最终12周预测</th>
-                  <th className="num">较历史环比</th>
-                  <th className="num">历史误差</th>
-                  <th>风险状态</th>
-                  <th>操作</th>
+                  <th className="num">2周毛需求</th>
+                  <th className="num">效期可用(剔临期)</th>
+                  <th className="num">在制/在途</th>
+                  <th className="num">安全库存(可调)</th>
+                  <th className="num">净缺口 → 批量成型</th>
+                  <th>分层投放 / 跨仓建议</th>
+                  <th>BOM 齐套门禁</th>
+                  <th>最晚完工 / APS 回写 ATP</th>
                 </tr>
               </thead>
               <tbody>
-                {batchGroups.map((grp) => {
-                  const sumHist = grp.items.reduce((s, x) => s + x.hist_12w, 0);
-                  const sumBase = grp.items.reduce((s, x) => s + x.baseline_12w, 0);
-                  const sumEvt = grp.items.reduce((s, x) => s + x.event_12w, 0);
-                  const sumCur = grp.items.reduce((s, x) => s + x.current_12w, 0);
-                  const grpGrowth = sumHist > 0 ? Math.round(((sumCur - sumHist) / sumHist) * 1000) / 10 : null;
+                {netReq.items.slice(0, 14).map((it) => {
+                  const effSs = skuSsOverrides[it.sku_id] ?? it.safety_stock_qty;
+                  const wip = it.wip_and_transit_qty ?? 0;
+                  const effNet = Math.max(0, Math.round(it.gross_qty - it.available_inv - wip + effSs));
+                  const plannedQty = it.planned_order_qty ?? effNet;
+                  const isFormal = (it.order_tier || '').includes('正式');
+                  const atp = effectiveBoard.atp_feedback_by_sku?.[it.sku_id];
+                  const kitOk = (it.kitting_status || '齐套') === '齐套';
                   return (
-                    <Fragment key={`grp-${grp.category}`}>
-                      {batchGroupByCat && (
-                        <tr style={{ background: '#f8fafc', fontWeight: 700 }}>
-                          <td colSpan={3} style={{ color: '#0f172a' }}>
-                            ▸ {grp.category}小计（{grp.items.length} 款商品）
-                          </td>
-                          <td className="num tnum">{fmtNum(sumHist, 0)}</td>
-                          <td className="num tnum">{fmtNum(sumBase, 0)}</td>
-                          <td className="num tnum" style={{ color: sumEvt !== 0 ? '#6d28d9' : 'var(--muted)' }}>
-                            {sumEvt === 0 ? '—' : `${sumEvt > 0 ? '+' : ''}${fmtNum(sumEvt, 0)}`}
-                          </td>
-                          <td className="num tnum" style={{ color: '#4c1d95' }}>{fmtNum(sumCur, 0)}</td>
-                          <td className="num tnum" style={{ color: (grpGrowth ?? 0) >= 0 ? '#047857' : '#b91c1c' }}>
-                            {grpGrowth != null ? `${grpGrowth >= 0 ? '+' : ''}${grpGrowth}%` : '—'}
-                          </td>
-                          <td colSpan={3} />
-                        </tr>
-                      )}
-                      {grp.items.map((s) => {
-                        const growth = s.hist_12w > 0 ? Math.round(((s.current_12w - s.hist_12w) / s.hist_12w) * 1000) / 10 : null;
-                        return (
-                          <tr key={s.sku_id}>
-                            <td style={{ fontWeight: 600, paddingLeft: batchGroupByCat ? 22 : undefined }} title={`商品编号：${s.sku_id}`}>
-                              {s.sku_name}
-                            </td>
-                            <td>{s.category}</td>
-                            <td>{s.main_line}</td>
-                            <td className="num tnum">{fmtNum(s.hist_12w, 0)}</td>
-                            <td className="num tnum">{fmtNum(s.baseline_12w, 0)}</td>
-                            <td className="num tnum" style={{ color: s.event_12w !== 0 ? '#6d28d9' : 'var(--muted)', fontWeight: s.event_12w !== 0 ? 600 : 400 }}>
-                              {s.event_12w === 0 ? '—' : `${s.event_12w > 0 ? '+' : ''}${fmtNum(s.event_12w, 0)}`}
-                            </td>
-                            <td className="num tnum" style={{ fontWeight: 700, color: '#0f172a' }}>
-                              {fmtNum(s.current_12w, 0)} {s.unit}
-                            </td>
-                            <td className="num tnum" style={{ color: (growth ?? 0) >= 0 ? '#047857' : '#b91c1c' }}>
-                              {growth != null ? `${growth >= 0 ? '+' : ''}${growth}%` : '新品'}
-                            </td>
-                            <td className="num tnum">{s.wape_baseline != null ? `${s.wape_baseline}%` : '—'}</td>
-                            <td>
-                              <span className={`pill ${s.risk_level === '高' ? 'pill-risk' : s.risk_level === '中' ? 'pill-warn' : 'pill-ok'}`}>
-                                {s.risk_level}
-                              </span>
-                            </td>
-                            <td>
-                              <div style={{ display: 'flex', gap: 5 }}>
-                                <button
-                                  className="btn btn-sm"
-                                  onClick={() => {
-                                    setSelectedSku(s.sku_id);
-                                    setActiveTab('forecast');
-                                  }}
-                                >
-                                  看曲线
-                                </button>
-                                <button
-                                  className="btn btn-sm btn-soft"
-                                  onClick={() => {
-                                    setSelectedSku(s.sku_id);
-                                    setEventDrawerSku(s);
-                                    setDraft(null);
-                                    setEventText('');
-                                  }}
-                                >
-                                  调事件
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </Fragment>
+                    <tr key={it.sku_id}>
+                      <td><strong>{it.sku_name}</strong> <small className="tnum">{it.sku_id}</small></td>
+                      <td>{it.main_line}</td>
+                      <td className="num tnum">{fmtNum(it.gross_qty, 0)}</td>
+                      <td className="num tnum">
+                        {fmtNum(it.available_inv, 0)}
+                        {(it.excluded_near_expiry_qty ?? 0) > 0 && (
+                          <small style={{ color: '#c2410c', display: 'block' }}>剔临期 {fmtNum(it.excluded_near_expiry_qty, 0)}</small>
+                        )}
+                      </td>
+                      <td className="num tnum">{fmtNum(wip, 0)}</td>
+                      <td className="num">
+                        <input
+                          type="number"
+                          className="v3-cell-input tnum"
+                          style={{ width: 74 }}
+                          min={0}
+                          step={50}
+                          value={effSs}
+                          onChange={(e) => setSkuSsOverrides((prev) => ({ ...prev, [it.sku_id]: Math.max(0, Number(e.target.value) || 0) }))}
+                        />
+                      </td>
+                      <td className={`num tnum ${effNet > 0 ? 'is-gap-neg' : 'is-gap-ok'}`}>
+                        <strong>{fmtNum(plannedQty, 0)} 箱</strong>
+                        {plannedQty !== effNet && <small style={{ display: 'block', color: '#64748b' }}>净 {fmtNum(effNet, 0)}</small>}
+                      </td>
+                      <td>
+                        <span className={`pill ${effNet <= 0 ? 'pill-ok' : isFormal ? 'pill-brand' : 'pill-neutral'}`}>
+                          {effNet <= 0 ? '库存充足' : it.order_tier || '正式生产工单 (MO)'}
+                        </span>
+                        {it.drp_transfer_hint && <small style={{ display: 'block', color: '#1d4ed8' }}>{it.drp_transfer_hint}</small>}
+                      </td>
+                      <td>
+                        <span className={`pill ${kitOk ? 'pill-ok' : 'pill-risk'}`} title={it.shortage_detail || '原料齐套'}>
+                          {it.kitting_status || '齐套'}
+                        </span>
+                      </td>
+                      <td className="tnum">
+                        <strong>{(it.latest_finish_date || '').slice(5)}</strong>
+                        {atp && (atp.latest_atp_date || atp.latest_finish_date) && (
+                          <small
+                            style={{
+                              display: 'block',
+                              color: (atp.late_mo_count ?? 0) > 0 || atp.on_time === false ? '#b91c1c' : '#047857',
+                            }}
+                            data-atp-sku={it.sku_id}
+                          >
+                            ATP {(atp.latest_atp_date || atp.latest_finish_date || '').slice(5)}
+                          </small>
+                        )}
+                      </td>
+                    </tr>
                   );
                 })}
               </tbody>
             </table>
-          </div>
 
-          <SlideDrawer
-            open={Boolean(eventDrawerSku)}
-            onClose={() => {
-              setEventDrawerSku(null);
-              setDraft(null);
-            }}
-            title={eventDrawerSku ? `${eventDrawerSku.sku_name} · 事件调整` : '事件调整'}
-            subtitle={eventDrawerSku ? `${eventDrawerSku.category} · 当前 12 周预测 ${fmtNum(eventDrawerSku.current_12w, 0)} ${eventDrawerSku.unit}` : ''}
-          >
-            {eventDrawerSku && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div style={{ fontSize: 12, color: '#475569' }}>
-                  输入未来促销、大单或断货事件，系统自动折算周度增量，算法基线保持只读不被覆写。
+            {(netReq.semi_finished_orders?.length ?? 0) > 0 && (
+              <div style={{ marginTop: 12 }} data-semi-finished-pool="1">
+                <div className="sub-text" style={{ marginBottom: 6 }}>
+                  <strong>多级 BOM 关键半成品建议工单池（共 {netReq.semi_finished_orders?.length} 笔）</strong>
+                  · 自动拆解前道加工/配料工序并预留质检静置缓冲
                 </div>
-                <textarea
-                  className="text-input"
-                  rows={3}
-                  style={{ width: '100%', resize: 'vertical' }}
-                  placeholder="例：双12 直播加档，预计每周增 600 件"
-                  value={eventText}
-                  onChange={(e) => setEventText(e.target.value)}
-                />
-                <button className="btn btn-primary" onClick={() => void handleDraft(eventDrawerSku.sku_id)}>
-                  生成周度增量建议
-                </button>
-                {draft && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <div className="banner banner-info" style={{ marginBottom: 0 }}>
-                      识别类型：<strong>{draft.event_type}</strong> · 4 周净影响{' '}
-                      <strong>{draft.total_delta >= 0 ? `+${draft.total_delta}` : draft.total_delta} 件</strong>
-                    </div>
-                    <table className="tbl">
-                      <thead>
-                        <tr>
-                          <th>周起始</th>
-                          <th className="num">基线</th>
-                          <th className="num">增减</th>
-                          <th className="num">调整后</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {draft.weeks.map((w) => (
-                          <tr key={w.week_start}>
-                            <td className="tnum">{w.week_start.slice(5)}</td>
-                            <td className="num tnum">{fmtNum(w.baseline_qty)}</td>
-                            <td className="num tnum" style={{ color: '#6d28d9', fontWeight: 600 }}>
-                              {w.delta_qty >= 0 ? `+${w.delta_qty}` : w.delta_qty}
-                            </td>
-                            <td className="num tnum" style={{ fontWeight: 700 }}>{fmtNum(w.suggested_qty)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <button
-                        className="btn btn-primary"
-                        style={{ flex: 1, justifyContent: 'center' }}
-                        onClick={async () => {
-                          await handleSubmitEvent(true);
-                          setEventDrawerSku(null);
-                        }}
-                      >
-                        采纳并生效
-                      </button>
-                      <button
-                        className="btn btn-soft"
-                        onClick={async () => {
-                          await handleSubmitEvent(false);
-                          setEventDrawerSku(null);
-                        }}
-                      >
-                        提交待审
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </SlideDrawer>
-        </div>
-      ) : activeTab === 'forecast' ? (
-        <>
-          {/* AI 预测编排指令台（默认折叠，让 SKU 异常工作台直上首屏 C 位；点击按钮或存在活动草案时展开） */}
-          {(showOrchestrator || activeDemandDraft !== null) && (
-          <div className="card" style={{ marginBottom: 16, borderColor: '#c7d2fe', background: '#fafbff' }}>
-            <div className="card-head">
-              <div>
-                <h3 className="card-title">预测重算与备货策略推演</h3>
-                <div className="card-sub">
-                  先按新策略试算一版预测草案与当前 {overview.version} 对比，确认合适后再正式发布
-                </div>
-              </div>
-              <span className="pill pill-brand">生效预测规则 {studio?.active_demand_kb_rules.length ?? 0} 条</span>
-            </div>
-
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
-              <select className="ctx-select" style={{ minWidth: 250 }} value={playbookId} onChange={(e) => setPlaybookId(e.target.value)}>
-                <option value="">按本厂当前默认预测策略</option>
-                {(studio?.playbooks || []).map((pb) => (
-                  <option key={pb.playbook_id} value={pb.playbook_id}>{pb.name}</option>
-                ))}
-              </select>
-              <input
-                type="text"
-                className="text-input"
-                style={{ flex: 1, minWidth: 240 }}
-                placeholder="用白话补充本次重算要求（如：旺季热销品防断货、适当放宽安全备货上限）"
-                value={intentText}
-                onChange={(e) => setIntentText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !orchestrating) void handleRunOrchestration();
-                }}
-              />
-              <button className="btn btn-primary" disabled={orchestrating} onClick={() => void handleRunOrchestration()}>
-                {orchestrating ? '正在重算推演…' : '生成对比草案'}
-              </button>
-            </div>
-
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 11.5 }}>
-              <span style={{ color: 'var(--faint)' }}>常用思路：</span>
-              {[
-                '旺季保供导向：补回历史缺货压低的需求，适当放宽备货安全上限',
-                '稳健控库存导向：收紧外部因素过滤，按常规销量保守测算',
-                '新品与低频品加强关联商品参考测算',
-              ].map((p) => (
-                <button key={p} className="btn btn-sm" style={{ fontSize: 11 }} onClick={() => setIntentText(p)}>
-                  {p}
-                </button>
-              ))}
-            </div>
-
-            {studio && studio.drafts.length > 0 && (
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--line-soft)' }}>
-                <span style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>历史试算记录：</span>
-                <button className={`btn btn-sm ${activeDraftId === null ? 'btn-primary' : ''}`} onClick={() => setActiveDraftId(null)}>
-                  收起对比
-                </button>
-                {studio.drafts.slice(0, 5).map((dr) => (
-                  <button
-                    key={dr.draft_id}
-                    className={`btn btn-sm ${activeDraftId === dr.draft_id ? 'btn-soft' : ''}`}
-                    onClick={() => setActiveDraftId(dr.draft_id)}
-                  >
-                    第 {dr.version_no} 版
-                    <span className={`pill ${dr.status === '已批准发布' ? 'pill-ok' : dr.status === '待人工审核' ? 'pill-warn' : 'pill-neutral'}`} style={{ marginLeft: 4 }}>
-                      {dr.status}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* 待审预测草案 · 影子对比 & P10-P90 区间 & 经验飞轮 */}
-          {activeDemandDraft && (
-            <div className="card" style={{ marginBottom: 16, borderColor: activeDemandDraft.status === '待人工审核' ? '#f59e0b' : 'var(--brand)' }}>
-              <div className="card-head">
-                <div>
-                  <h3 className="card-title">
-                    预测方案对比审核（第 {activeDemandDraft.version_no} 版 · {activeDemandDraft.playbook_name}）
-                  </h3>
-                  <div className="card-sub">
-                    {activeDemandDraft.user_intent || '按本厂预测规则与历史规律自动测算'}
-                    {activeDemandDraft.published_version ? ` · 已发布为 ${activeDemandDraft.published_version}` : ''}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <span className={`pill ${activeDemandDraft.status === '已批准发布' ? 'pill-ok' : 'pill-warn'}`}>
-                    {activeDemandDraft.status}
-                  </span>
-                  {activeDemandDraft.created_kb_rule_id && (
-                    <span className="pill pill-ok" title={`规则编号：${activeDemandDraft.created_kb_rule_id}`}>已沉淀为本厂规则</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="kpi-grid-4" style={{ marginBottom: 14 }}>
-                <div className="kpi-card" title="历史留出回测的加权绝对误差率，越低代表越贴近真实销量">
-                  <div className="kpi-label"><span>历史预测误差率（对比 {activeDemandDraft.shadow_diff.baseline_version}）</span></div>
-                  <div className="kpi-value tnum">
-                    {activeDemandDraft.shadow_diff.wape_after}%{' '}
-                    <span style={{ fontSize: 13 }} className={activeDemandDraft.shadow_diff.wape_delta <= 0 ? 'diff-pos' : 'diff-neg'}>
-                      ({activeDemandDraft.shadow_diff.wape_delta >= 0 ? '+' : ''}{activeDemandDraft.shadow_diff.wape_delta}%)
-                    </span>
-                  </div>
-                  <div className="kpi-meta">当前线上 {activeDemandDraft.shadow_diff.wape_before}% · 整体偏移 {activeDemandDraft.shadow_diff.bias_after}%</div>
-                </div>
-                <div className="kpi-card">
-                  <div className="kpi-label"><span>历史缺货需求还原</span></div>
-                  <div className="kpi-value tnum">{activeDemandDraft.shadow_diff.uncensored_weeks} 周</div>
-                  <div className="kpi-meta">补回被断货压低的需求 +{fmtNum(activeDemandDraft.shadow_diff.restored_qty_total)} 件</div>
-                </div>
-                <div className="kpi-card">
-                  <div className="kpi-label"><span>未来 12 周预测总量与备货区间</span></div>
-                  <div className="kpi-value tnum">{fmtNum(activeDemandDraft.shadow_diff.total_12w_after)} 件</div>
-                  <div className="kpi-meta">
-                    备货区间 {fmtNum(activeDemandDraft.shadow_diff.total_12w_p10)} ~ {fmtNum(activeDemandDraft.shadow_diff.total_12w_p90)}
-                  </div>
-                </div>
-                <div className="kpi-card">
-                  <div className="kpi-label"><span>品类汇总对齐 / 命中规则</span></div>
-                  <div className="kpi-value tnum">
-                    {activeDemandDraft.shadow_diff.reconciled_categories} 品类 / {activeDemandDraft.matched_rules.length} 条规则
-                  </div>
-                  <div className="kpi-meta">较线上总量 {activeDemandDraft.shadow_diff.total_12w_delta >= 0 ? '+' : ''}{fmtNum(activeDemandDraft.shadow_diff.total_12w_delta)} 件</div>
-                </div>
-              </div>
-
-              <div className="grid-12" style={{ marginBottom: 14 }}>
-                <div className="col-6" style={{ background: 'var(--surface-alt)', border: '1px solid var(--line-soft)', borderRadius: 10, padding: 12 }}>
-                  <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 6 }}>未来 12 周预测总量与安全备货区间（每周）</div>
-                  <ChartLegendBar
-                    unitNote="单位：件 / 周"
-                    items={[
-                      { label: '主预测值', color: '#2563eb', kind: 'line' },
-                      { label: '防缺货上限', color: '#d97706', kind: 'dashed' },
-                      { label: '备货安全区间', color: '#bfdbfe', kind: 'band' },
-                    ]}
-                  />
-                  <div style={{ height: 205 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <ComposedChart data={draftBandData} margin={{ top: 18, right: 12, left: 4, bottom: 4 }}>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                        <XAxis dataKey="axisLabel" interval={1} tick={{ fontSize: 10.5, fill: '#475569' }} tickLine={{ stroke: '#cbd5e1' }} axisLine={{ stroke: '#cbd5e1' }} />
-                        <YAxis
-                          domain={[0, (m: number) => niceAxisUpper(m)]}
-                          tick={{ fontSize: 10.5, fill: '#475569' }}
-                          tickFormatter={(v: number) => formatQtyAxis(v)}
-                          tickLine={false}
-                          axisLine={false}
-                          width={52}
-                          label={{ value: '件/周', position: 'top', offset: 8, fontSize: 10.5, fill: '#64748b' }}
-                        />
-                        <Tooltip
-                          content={({ active, payload }) => {
-                            if (!active || !payload || !payload.length) return null;
-                            const pt = payload[0]?.payload as (typeof draftBandData)[number] | undefined;
-                            if (!pt) return null;
-                            return (
-                              <ChartTooltipCard
-                                title={pt.weekRange}
-                                badge="概率区间"
-                                badgeTone="forecast"
-                                rows={[
-                                  { label: '防缺货上限', value: `${fmtNum(pt.p90, 0)} 件`, color: '#d97706' },
-                                  { label: '主预测总量', value: `${fmtNum(pt.p50, 0)} 件`, color: '#2563eb', bold: true },
-                                  { label: '保守备货下限', value: `${fmtNum(pt.p10, 0)} 件`, color: '#64748b' },
-                                ]}
-                                footer={`波动带宽：±${fmtNum(Math.round((pt.p90 - pt.p10) / 2), 0)} 件`}
-                                footerTone="neutral"
-                              />
-                            );
-                          }}
-                        />
-                        <Area isAnimationActive={false} type="monotone" dataKey="band" name="备货安全区间" fill="#bfdbfe" stroke="none" fillOpacity={0.55} />
-                        <Line isAnimationActive={false} type="monotone" dataKey="p10" name="保守备货下限" stroke="#64748b" strokeWidth={1.3} strokeDasharray="3 3" dot={false} />
-                        <Line isAnimationActive={false} type="monotone" dataKey="p50" name="主预测值" stroke="#2563eb" strokeWidth={2.4} dot={{ r: 3, fill: '#2563eb', stroke: '#fff', strokeWidth: 1.2 }} />
-                        <Line isAnimationActive={false} type="monotone" dataKey="p90" name="防缺货上限" stroke="#d97706" strokeWidth={1.6} strokeDasharray="4 4" dot={false} />
-                      </ComposedChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-
-                <div className="col-6" style={{ background: 'var(--surface-alt)', border: '1px solid var(--line-soft)', borderRadius: 10, padding: 12 }}>
-                  <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 8 }}>测算过程追溯（5 步）与各环节提准贡献</div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 8 }}>
-                    {activeDemandDraft.trace.map((t) => (
-                      <div key={t.step} style={{ fontSize: 11.5 }}>
-                        <span className="pill pill-neutral" style={{ marginRight: 5 }}>第 {t.step} 步</span>
-                        <strong>{t.summary}</strong>
-                      </div>
-                    ))}
-                  </div>
-                  {(activeDemandDraft.result_summary.fva_layers || []).length > 0 && (
-                    <table className="data-table" style={{ fontSize: 11.5 }}>
-                      <thead>
-                        <tr><th>测算环节</th><th className="num">历史误差率</th><th className="num">较上步提准</th></tr>
-                      </thead>
-                      <tbody>
-                        {(activeDemandDraft.result_summary.fva_layers || []).map((l) => (
-                          <tr key={l.layer}>
-                            <td>{l.layer}</td>
-                            <td className="num tnum" style={{ fontWeight: 700 }}>{l.wape}%</td>
-                            <td className="num tnum">{l.fva_vs_prev > 0 ? `+${l.fva_vs_prev}pt` : `${l.fva_vs_prev}pt`}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-              </div>
-
-              <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 10, padding: 12 }}>
-                <div style={{ fontWeight: 700, fontSize: 12.5, color: '#92400e', marginBottom: 6 }}>
-                  预测审核与经验沉淀（批准即发布新预测版本；退回即记住这条经验并重算新版）
-                </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                  <input
-                    type="text"
-                    className="text-input"
-                    style={{ flex: 1, minWidth: 260, background: '#fff' }}
-                    placeholder="填写调整意见（如：淡季保守备货，关闭断货还原并收紧波动区间）"
-                    value={reviewFeedback}
-                    onChange={(e) => setReviewFeedback(e.target.value)}
-                  />
-                  <button className="btn btn-primary" disabled={reviewing} onClick={() => void handleReviewDemandDraft('approve', false)}>
-                    批准发布新预测版本
-                  </button>
-                  <button className="btn btn-soft" disabled={reviewing} onClick={() => void handleReviewDemandDraft('revise', true)}>
-                    退回 · 沉淀为 KB 规则并重算新版
-                  </button>
-                  <button className="btn" disabled={reviewing} onClick={() => void handleReviewDemandDraft('reject', false)}>
-                    驳回草案
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 4 维 KPI（纯净指标 + 悬浮解释，隐藏技术术语与公式） */}
-          <div className="kpi-grid-4">
-            <div className="kpi-card">
-              <div className="kpi-label">
-                <span style={{ display: 'inline-flex', alignItems: 'center' }}>
-                  预测回测误差
-                  <InfoTip
-                    title="误差率与增益口径"
-                    text={`基于历史留出回测统计：算法基线误差 ${overview.kpis.baseline_wape}%，结合事件后 ${overview.kpis.adjusted_wape}%；平均提准 +${overview.kpis.fva} 个百分点（负向增益商品 ${overview.kpis.fva_negative_skus} 款）。数值越低代表越准确。`}
-                  />
-                </span>
-              </div>
-              <div className="kpi-value">{overview.kpis.baseline_wape}% → {overview.kpis.adjusted_wape}%</div>
-              <div className="kpi-meta">综合提准 +{overview.kpis.fva}%</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">
-                <span style={{ display: 'inline-flex', alignItems: 'center' }}>
-                  未来 12 周预测总量
-                  <InfoTip text={`当前生效版本 ${overview.version}，展示口径为「${mode === 'base' ? '仅算法基线' : '基线 + 因子 + 已采纳事件'}」。`} />
-                </span>
-              </div>
-              <div className="kpi-value">{fmtNum(overview.kpis.forecast_12w_total)} 件</div>
-              <div className="kpi-meta">版本 {overview.version} · {mode === 'base' ? '算法基线' : '含事件'}</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">
-                <span style={{ display: 'inline-flex', alignItems: 'center' }}>
-                  已采纳事件净增量
-                  <InfoTip text="业务团队提交并已审批生效的大促、大单等事件对未来 12 周预测的合计影响。" />
-                </span>
-              </div>
-              <div className="kpi-value" style={{ color: 'var(--violet)' }}>
-                {overview.kpis.event_impact_total >= 0 ? '+' : ''}{fmtNum(overview.kpis.event_impact_total)} 件
-              </div>
-              <div className="kpi-meta">{overview.kpis.adopted_events} 条事件已生效</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">
-                <span style={{ display: 'inline-flex', alignItems: 'center' }}>
-                  事件审核状态
-                  <InfoTip text="未通过审核或缺少原因说明的调整事件均会被自动拦截，绝不混入正式预测。" />
-                </span>
-              </div>
-              <div className="kpi-value">{overview.kpis.pending_events} 待审 / {overview.kpis.intercepted_events} 拦截</div>
-              <div className="kpi-meta">异常大幅变动自动转审</div>
-            </div>
-          </div>
-
-          <div className="grid-12">
-            <div className="card col-4">
-              <div className="card-head">
-                <h3 className="card-title">商品清单（{filteredSkus.length}）</h3>
-                <input
-                  className="text-input"
-                  style={{ width: 150, padding: '4px 8px' }}
-                  placeholder="搜商品名称/品类..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </div>
-              <div className="list-stack" style={{ maxHeight: 460, overflowY: 'auto' }}>
-                {filteredSkus.map((s) => (
-                  <div
-                    key={s.sku_id}
-                    className="list-item clickable"
-                    title={`商品编号：${s.sku_id} · 品类：${s.category} · 优选模型：${s.selected_model}`}
-                    style={{
-                      borderColor: s.sku_id === selectedSku ? 'var(--brand)' : undefined,
-                      background: s.sku_id === selectedSku ? 'var(--brand-soft)' : undefined,
-                    }}
-                    onClick={() => setSelectedSku(s.sku_id)}
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 700, color: 'var(--ink)', fontSize: 12.5 }}>
-                        {s.sku_name}
-                      </div>
-                      <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-                        {s.category} · 12周 {fmtNum(s.current_12w)} {s.unit} · {s.risk_reason.replace(/FVA为负\([^)]+\)/g, '人工调整待复核')}
-                      </div>
-                    </div>
-                    <span className={`pill ${s.risk_level === '高' ? 'pill-risk' : s.risk_level === '中' ? 'pill-warn' : 'pill-ok'}`}>
-                      {s.risk_level}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="col-8" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              <div className="card">
-                <div className="card-head" style={{ alignItems: 'center' }}>
-                  <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    {detail ? detail.sku.sku_name : '商品预测'} · 销量走势与预测
-                    <InfoTip
-                      title="模型与备货区间说明"
-                      text={
-                        detail?.model_selection
-                          ? `历史数据覆盖 ${detail.history_weeks || detail.history.length} 周（${detail.history_months || 12} 个月）。按月口径已按标准自然月日历天数折算，消除大小月失真。优选模型：${detail.model_selection.selected_model}（基线误差 ${detail.model_selection.wape_baseline ?? '—'}%）。`
-                          : '左深灰曲线为历史实绩，右紫线为未来预测，浅紫阴影为建议备货安全区间。'
-                      }
-                    />
-                    {detail?.recommended_granularity === 'month' && skuGranularity === 'week' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSkuGranularity('month');
-                          setSkuHorizonWeeks(defaultHorizonForGranularity('month'));
-                        }}
-                        title={detail.recommended_granularity_reason || '低频波动商品建议切换按月查看'}
-                        style={{
-                          padding: '1px 7px',
-                          fontSize: 11,
-                          fontWeight: 600,
-                          color: '#92400e',
-                          background: '#fffbeb',
-                          border: '1px solid #fde68a',
-                          borderRadius: 999,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        低频品 · 建议按月
-                      </button>
-                    )}
-                  </h3>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <select
-                      className="ctx-select"
-                      style={{ height: 28, fontSize: 12, padding: '0 8px' }}
-                      value={skuGranularity}
-                      title="选择周期颗粒度"
-                      onChange={(e) => {
-                        const next = e.target.value as TimeGranularity;
-                        setSkuGranularity(next);
-                        setSkuHorizonWeeks(defaultHorizonForGranularity(next));
-                      }}
-                    >
-                      {(['month', 'week', 'year'] as TimeGranularity[]).map((g) => (
-                        <option key={g} value={g}>
-                          {GRANULARITY_LABELS[g]}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      className="ctx-select"
-                      style={{ height: 28, fontSize: 12, padding: '0 8px' }}
-                      value={skuHorizonWeeks}
-                      title="选择预测展望期"
-                      onChange={(e) => setSkuHorizonWeeks(Number(e.target.value))}
-                    >
-                      {skuHorizonOptions.map((opt) => (
-                        <option key={opt.weeks} value={opt.weeks}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                    <div className="seg-group" title="切换图表或数据表">
-                      <button className={`seg-btn ${skuChartView === 'chart' ? 'active' : ''}`} onClick={() => setSkuChartView('chart')}>
-                        图
-                      </button>
-                      <button className={`seg-btn ${skuChartView === 'table' ? 'active' : ''}`} onClick={() => setSkuChartView('table')}>
-                        表
-                      </button>
-                    </div>
-                    {skuChartView === 'chart' && skuGranularity !== 'year' && (
-                      <button className={`btn btn-sm ${showBand ? 'btn-soft' : ''}`} style={{ height: 28 }} onClick={() => setShowBand((b) => !b)}>
-                        区间
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {skuChartView !== 'table' ? (
-                  <>
-                    <ChartLegendBar
-                      unitNote={`${detail?.sku.unit || '件'} / ${skuPeriodUnit}`}
-                      items={[
-                        { label: '历史实绩', color: '#475569', kind: skuGranularity === 'year' ? 'bar' : 'line' },
-                        { label: `${skuHorizonLabel}预测`, color: '#7c3aed', kind: skuGranularity === 'year' ? 'bar' : 'line' },
-                        ...(skuGranularity !== 'year' ? [{ label: '算法基线', color: '#2563eb', kind: 'dashed' as const }] : []),
-                        ...(showBand && skuGranularity !== 'year' ? [{ label: '备货安全区间', color: '#ddd6fe', kind: 'band' as const }] : []),
-                      ]}
-                    />
-                    <div style={{ height: 278 }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <ComposedChart data={visibleSkuChartData} margin={{ top: 22, right: 18, left: 6, bottom: 6 }}>
-                          <defs>
-                            <linearGradient id="skuHistGrad" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="0%" stopColor="#64748b" stopOpacity={0.2} />
-                              <stop offset="100%" stopColor="#64748b" stopOpacity={0.02} />
-                            </linearGradient>
-                          </defs>
-                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
-                          {skuGranularity !== 'year' && skuForecastPoints.length > 0 && (
-                            <ReferenceArea
-                              x1={skuForecastPoints[0].axisLabel}
-                              x2={skuForecastPoints[skuForecastPoints.length - 1].axisLabel}
-                              fill="#f5f3ff"
-                              fillOpacity={0.5}
-                              ifOverflow="extendDomain"
-                            />
-                          )}
-                          <XAxis
-                            dataKey="axisLabel"
-                            interval={skuGranularity === 'year' ? 0 : 'preserveStartEnd'}
-                            minTickGap={skuGranularity === 'week' ? 22 : 16}
-                            tick={{ fontSize: 11, fill: '#475569' }}
-                            tickLine={false}
-                            axisLine={{ stroke: '#cbd5e1' }}
-                          />
-                          <YAxis
-                            domain={[0, (m: number) => niceAxisUpper(m)]}
-                            tick={{ fontSize: 11, fill: '#475569' }}
-                            tickFormatter={(v: number) => formatQtyAxis(v)}
-                            tickLine={false}
-                            axisLine={false}
-                            width={52}
-                            label={{ value: `${detail?.sku.unit || '件'}/${skuPeriodUnit}`, position: 'top', offset: 10, fontSize: 11, fill: '#64748b' }}
-                          />
-                          <Tooltip
-                            content={({ active, payload }) => {
-                              if (!active || !payload || !payload.length) return null;
-                              const pt = payload[0]?.payload as BalancedChartPoint | undefined;
-                              if (!pt) return null;
-                              const unit = detail?.sku.unit || '件';
-                              const isFc = pt.phase === 'forecast';
-                              const rows = isFc
-                                ? [
-                                    { label: '最终生效预测', value: `${fmtNum(pt.forecast || 0, 0)} ${unit}`, color: '#7c3aed', bold: true },
-                                    ...(pt.baseline != null
-                                      ? [{ label: '模型基础预测', value: `${fmtNum(pt.baseline, 0)} ${unit}`, color: '#2563eb' }]
-                                      : []),
-                                    ...(showBand && pt.ciLower != null && pt.ciUpper != null
-                                      ? [{ label: '备货安全区间', value: `${fmtNum(pt.ciLower, 0)} ~ ${fmtNum(pt.ciUpper, 0)} ${unit}`, color: '#a78bfa' }]
-                                      : []),
-                                  ]
-                                : [{ label: `历史${skuPeriodUnit}实际销量`, value: `${fmtNum(pt.actual || 0, 0)} ${unit}`, color: '#475569', bold: true }];
-                              const delta = pt.eventDelta || 0;
-                              const footer = isFc
-                                ? delta !== 0
-                                  ? `事件调整净影响：${fmtSignedQty(delta, unit)}`
-                                  : `本${skuPeriodUnit}无人工事件调整（与模型基线一致）`
-                                : skuGranularity === 'month'
-                                  ? '按标准自然月日历天数折算的实际出货量'
-                                  : skuGranularity === 'year'
-                                    ? '近 52 周全年实际出货累计'
-                                    : '该周 7 天合计实际出货量';
-                              return (
-                                <ChartTooltipCard
-                                  title={pt.rangeTitle}
-                                  badge={isFc ? '未来预测' : '历史实绩'}
-                                  badgeTone={isFc ? 'forecast' : 'history'}
-                                  rows={rows}
-                                  footer={footer}
-                                  footerTone={isFc && delta !== 0 ? 'warn' : 'neutral'}
-                                />
-                              );
-                            }}
-                          />
-                          {skuGranularity !== 'year' && skuForecastPoints.length > 0 && (
-                            <ReferenceLine
-                              x={skuForecastPoints[0].axisLabel}
-                              stroke="#7c3aed"
-                              strokeDasharray="4 4"
-                              label={{ value: `${skuHorizonLabel} →`, position: 'insideTopLeft', dx: 6, fontSize: 11, fill: '#6d28d9', fontWeight: 600 }}
-                            />
-                          )}
-                          {skuGranularity === 'year' ? (
-                            <>
-                              <Bar isAnimationActive={false} dataKey="actual" name="近一年实绩" fill="#64748b" radius={[8, 8, 0, 0]} maxBarSize={76}>
-                                <LabelList dataKey="actual" position="top" offset={8} formatter={(v: number) => (v != null ? formatCompactQty(v) : '')} style={{ fontSize: 12, fontWeight: 700, fill: '#334155' }} />
-                              </Bar>
-                              <Bar isAnimationActive={false} dataKey="forecast" name="未来一年预测" fill="#7c3aed" radius={[8, 8, 0, 0]} maxBarSize={76}>
-                                <LabelList dataKey="forecast" position="top" offset={8} formatter={(v: number) => (v != null ? formatCompactQty(v) : '')} style={{ fontSize: 12, fontWeight: 700, fill: '#5b21b6' }} />
-                              </Bar>
-                            </>
-                          ) : (
-                            <>
-                              {showBand && (
-                                <Area
-                                  isAnimationActive={false}
-                                  type="monotone"
-                                  dataKey="band"
-                                  name="备货参考区间"
-                                  fill="#ddd6fe"
-                                  stroke="none"
-                                  fillOpacity={0.5}
-                                />
-                              )}
-                              <Area
-                                isAnimationActive={false}
-                                type="monotone"
-                                dataKey="actual"
-                                name="历史实际销量"
-                                stroke="#475569"
-                                strokeWidth={2.2}
-                                fill="url(#skuHistGrad)"
-                                dot={skuGranularity === 'month' ? { r: 3, fill: '#475569', stroke: '#ffffff', strokeWidth: 1.2 } : false}
-                                activeDot={{ r: 4.5, fill: '#334155', stroke: '#ffffff', strokeWidth: 1.5 }}
-                              />
-                              <Line
-                                isAnimationActive={false}
-                                type="monotone"
-                                dataKey="baselineLine"
-                                name="模型基础预测"
-                                stroke="#2563eb"
-                                strokeWidth={1.6}
-                                strokeDasharray="5 4"
-                                dot={false}
-                              />
-                              <Line
-                                isAnimationActive={false}
-                                type="monotone"
-                                dataKey="forecastLine"
-                                name="最终生效预测"
-                                stroke="#7c3aed"
-                                strokeWidth={2.6}
-                                dot={(props: { cx?: number; cy?: number; payload?: BalancedChartPoint; index?: number }) => {
-                                  if (props.cx == null || props.cy == null || props.payload?.phase !== 'forecast' || props.payload?.forecast == null) {
-                                    return <g key={`sku-fc-empty-${props.index}`} />;
-                                  }
-                                  return (
-                                    <circle
-                                      key={`sku-fc-dot-${props.index}`}
-                                      cx={props.cx}
-                                      cy={props.cy}
-                                      r={3.5}
-                                      fill="#7c3aed"
-                                      stroke="#ffffff"
-                                      strokeWidth={1.5}
-                                    />
-                                  );
-                                }}
-                              />
-                            </>
-                          )}
-                        </ComposedChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </>
-                ) : (
-                  <div className="tbl-wrap" style={{ maxHeight: 300, overflowY: 'auto' }}>
-                    <table className="tbl">
-                      <thead>
-                        <tr>
-                          <th>周期</th>
-                          <th className="num">模型基础预测</th>
-                          <th className="num">事件增减</th>
-                          <th className="num">最终生效预测</th>
-                          <th className="num">P10 ~ P90 备货参考</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {skuForecastPoints.map((w) => {
-                          const unit = detail?.sku.unit || '件';
-                          return (
-                            <tr key={w.key}>
-                              <td className="tnum" style={{ fontWeight: 600 }}>{w.rangeTitle}</td>
-                              <td className="num tnum">{fmtNum(w.baseline || 0, 0)} {unit}</td>
-                              <td className="num tnum" style={{ color: (w.eventDelta || 0) === 0 ? 'var(--muted)' : (w.eventDelta || 0) > 0 ? '#6d28d9' : 'var(--risk)', fontWeight: 600 }}>
-                                {(w.eventDelta || 0) === 0 ? '—' : fmtSignedQty(w.eventDelta || 0, unit)}
-                              </td>
-                              <td className="num tnum" style={{ fontWeight: 700, color: '#4c1d95' }}>
-                                {fmtNum(w.forecast || 0, 0)} {unit}
-                              </td>
-                              <td className="num tnum" style={{ color: 'var(--muted)' }}>
-                                {w.ciLower != null && w.ciUpper != null ? `${fmtNum(w.ciLower, 0)} ~ ${fmtNum(w.ciUpper, 0)}` : '—'}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-
-              <div className="card">
-                <div className="card-head">
-                  <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
-                    业务事件调整
-                    <InfoTip
-                      title="事件驱动调整规则"
-                      text="用自然语言告知 AI 促销、大单或断货等未来事件，AI 自动拆解为周度增量建议。算法基线保持只读不覆写，原因必填，单周变动超过 ±50% 将自动转人工审核。"
-                    />
-                  </h3>
-                </div>
-                <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
-                  <input
-                    className="text-input"
-                    style={{ flex: 1 }}
-                    placeholder="例：双12 直播加档，预计每周增 600 件；或：核心原料缺货预计下周减 300 件"
-                    value={eventText}
-                    onChange={(e) => setEventText(e.target.value)}
-                  />
-                  <button className="btn btn-primary" onClick={() => void handleDraft()}>
-                    生成周度建议
-                  </button>
-                </div>
-                {draft && (
-                  <div style={{ marginTop: 10 }}>
-                    <div className="banner banner-info">
-                      识别事件类型：<strong>{draft.event_type}</strong>（{draft.rationale}）· 预计 4 周净影响{' '}
-                      <strong>{draft.total_delta >= 0 ? `+${draft.total_delta}` : draft.total_delta} 件</strong>
-                      {draft.over_threshold_weeks > 0 && ` · 含 ${draft.over_threshold_weeks} 周超 ±50% 阈值`}
-                    </div>
-                    <div className="tbl-wrap" style={{ marginBottom: 10 }}>
-                      <table className="tbl">
-                        <thead>
-                          <tr>
-                            <th>周次</th>
-                            <th className="num">统计基线</th>
-                            <th className="num">AI 建议增减（可微调）</th>
-                            <th className="num">建议后预测</th>
-                            <th className="num">幅度</th>
-                            <th>阈值判定</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {draft.weeks.map((w, idx) => (
-                            <tr key={w.week_start}>
-                              <td>{w.week_start} ~ {w.week_end.slice(5)}</td>
-                              <td className="num">{fmtNum(w.baseline_qty)}</td>
-                              <td className="num">
-                                <input
-                                  type="number"
-                                  className="text-input tnum"
-                                  style={{ width: 92, textAlign: 'right', padding: '3px 6px' }}
-                                  value={w.delta_qty}
-                                  onChange={(e) => {
-                                    const val = Number(e.target.value) || 0;
-                                    const nextWeeks = draft.weeks.map((row, rIdx) => {
-                                      if (rIdx !== idx) return row;
-                                      const pct = row.baseline_qty > 0 ? Math.round((val / row.baseline_qty) * 1000) / 10 : 0;
-                                      return {
-                                        ...row,
-                                        delta_qty: val,
-                                        suggested_qty: Math.max(0, row.baseline_qty + val),
-                                        change_pct: pct,
-                                        threshold_status: Math.abs(pct) > 50 ? '超阈值' : '阈值内',
-                                      };
-                                    });
-                                    setDraft({
-                                      ...draft,
-                                      weeks: nextWeeks,
-                                      total_delta: nextWeeks.reduce((s, r) => s + r.delta_qty, 0),
-                                    });
-                                  }}
-                                />
-                              </td>
-                              <td className="num" style={{ fontWeight: 700 }}>{fmtNum(w.suggested_qty)}</td>
-                              <td className="num">{w.change_pct >= 0 ? `+${w.change_pct}%` : `${w.change_pct}%`}</td>
-                              <td>
-                                <span className={`pill ${w.threshold_status === '超阈值' ? 'pill-risk' : 'pill-ok'}`}>
-                                  {w.threshold_status}
-                                </span>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <button className="btn btn-primary" onClick={() => void handleSubmitEvent(true)}>
-                        采纳并生效（叠加至事件层）
-                      </button>
-                      <button className="btn btn-soft" onClick={() => void handleSubmitEvent(false)}>
-                        提交待审核
-                      </button>
-                      <button className="btn" onClick={() => setDraft(null)}>
-                        丢弃草稿
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="card col-5">
-              <div className="card-head">
-                <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
-                  12 周预测构成拆解
-                  <InfoTip text="将未来 12 周预测总量拆解为算法基线、有效业务因子（白名单）与已采纳事件三层，清楚交代每一份增量来源。" />
-                </h3>
-              </div>
-              {detail && (
-                <>
-                  <ChartLegendBar
-                    unitNote={`单位：${detail.sku.unit || '件'}`}
-                    items={[
-                      { label: '基线/合计', color: '#2563eb', kind: 'bar' },
-                      { label: '正向拉动', color: '#10b981', kind: 'bar' },
-                      { label: '负向扣减', color: '#ef4444', kind: 'bar' },
-                      { label: '业务事件', color: '#6d28d9', kind: 'bar' },
-                    ]}
-                  />
-                  <div style={{ height: 225 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={detail.waterfall} layout="vertical" margin={{ top: 4, left: 8, right: 56, bottom: 4 }}>
-                        <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#e2e8f0" />
-                        <XAxis
-                          type="number"
-                          tick={{ fontSize: 11, fill: '#475569' }}
-                          tickFormatter={(v: number) => formatQtyAxis(v)}
-                          tickLine={false}
-                          axisLine={{ stroke: '#cbd5e1' }}
-                        />
-                        <YAxis type="category" dataKey="name" width={82} tick={{ fontSize: 11.5, fill: '#334155' }} tickLine={false} axisLine={false} />
-                        <ReferenceLine x={0} stroke="#94a3b8" />
-                        <Tooltip
-                          content={({ active, payload }) => {
-                            if (!active || !payload || !payload.length) return null;
-                            const entry = payload[0]?.payload as { name: string; value: number; kind: string } | undefined;
-                            if (!entry) return null;
-                            const unit = detail.sku.unit || '件';
-                            const kindMap: Record<string, string> = {
-                              total: '总量/基线',
-                              event: '已采纳事件',
-                              factor: entry.value >= 0 ? '正向因子' : '负向因子',
-                            };
-                            const color =
-                              entry.kind === 'total'
-                                ? '#2563eb'
-                                : entry.kind === 'event'
-                                ? '#6d28d9'
-                                : entry.value < 0
-                                ? '#ef4444'
-                                : '#10b981';
-                            return (
-                              <ChartTooltipCard
-                                title={entry.name}
-                                badge={kindMap[entry.kind] || '贡献项'}
-                                badgeTone={entry.value < 0 ? 'risk' : entry.kind === 'event' ? 'forecast' : 'ok'}
-                                rows={[
-                                  {
-                                    label: '12 周累计贡献',
-                                    value: entry.kind === 'total' ? `${fmtNum(entry.value, 0)} ${unit}` : fmtSignedQty(entry.value, unit),
-                                    color,
-                                    bold: true,
-                                  },
-                                ]}
-                              />
-                            );
-                          }}
-                        />
-                        <Bar isAnimationActive={false} dataKey="value" radius={[0, 4, 4, 0]} maxBarSize={22}>
-                          {detail.waterfall.map((entry, idx) => (
-                            <Cell
-                              key={idx}
-                              fill={
-                                entry.kind === 'total'
-                                  ? '#2563eb'
-                                  : entry.kind === 'event'
-                                  ? '#6d28d9'
-                                  : entry.value < 0
-                                  ? '#ef4444'
-                                  : '#10b981'
-                              }
-                            />
-                          ))}
-                          <LabelList
-                            dataKey="value"
-                            position="right"
-                            formatter={(v: number) => (v != null ? formatCompactQty(v) : '')}
-                            style={{ fontSize: 11, fontWeight: 600, fill: '#334155' }}
-                          />
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="card col-7">
-              <div className="card-head">
-                <h3 className="card-title" style={{ display: 'inline-flex', alignItems: 'center' }}>
-                  {detail?.sku.sku_name || '当前商品'} · 销售事件记录（{detail?.events.length ?? 0}）
-                  <InfoTip text="记录该商品的所有促销与人工调整事件，支持直接采纳、驳回或撤销，全程留痕可追溯。" />
-                </h3>
-              </div>
-              <div className="tbl-wrap" style={{ maxHeight: 240, overflowY: 'auto' }}>
-                <table className="tbl">
+                <table className="tbl v3-compact-tbl">
                   <thead>
                     <tr>
-                      <th>事件ID</th>
-                      <th>类型</th>
-                      <th>影响周</th>
-                      <th className="num">影响合计</th>
-                      <th>原因</th>
-                      <th>状态</th>
-                      <th>操作</th>
+                      <th>半成品建议单</th>
+                      <th>成品 SKU</th>
+                      <th>前道工序</th>
+                      <th>产线</th>
+                      <th className="num">建议量</th>
+                      <th className="num">质检静置缓冲</th>
+                      <th>要求完工日</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {(detail?.events || []).map((ev) => (
-                      <tr key={ev.event_id}>
-                        <td style={{ fontWeight: 700, color: 'var(--brand)' }}>{ev.event_id}</td>
-                        <td>{ev.event_type}</td>
-                        <td>{ev.start_week.slice(5)} ~ {ev.end_week.slice(5)}</td>
-                        <td className="num" style={{ fontWeight: 600 }}>
-                          {ev.total_impact >= 0 ? `+${fmtNum(ev.total_impact)}` : fmtNum(ev.total_impact)}
-                        </td>
-                        <td style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis' }} title={ev.reason}>
-                          {ev.reason || '（空原因被拦截）'}
-                        </td>
-                        <td>
-                          <span className={`pill ${ev.status === '已采纳' ? 'pill-ok' : ev.status === '待审核' ? 'pill-warn' : 'pill-risk'}`}>
-                            {ev.status}
-                          </span>
-                        </td>
-                        <td>
-                          {ev.status === '待审核' && (
-                            <div style={{ display: 'flex', gap: 4 }}>
-                              <button className="btn btn-sm btn-primary" onClick={() => void handleEventDecision(ev.event_id, 'adopt')}>采纳</button>
-                              <button className="btn btn-sm" onClick={() => void handleEventDecision(ev.event_id, 'reject')}>驳回</button>
-                            </div>
-                          )}
-                          {ev.status === '已采纳' && (
-                            <button className="btn btn-sm" onClick={() => void handleEventDecision(ev.event_id, 'revoke')}>撤销</button>
-                          )}
-                        </td>
+                    {(netReq.semi_finished_orders ?? []).slice(0, 8).map((sf, idx) => (
+                      <tr key={sf.sfg_code || sf.semi_mo_id || `sf-${idx}`}>
+                        <td className="tnum"><strong>{sf.sfg_code || sf.semi_mo_id}</strong></td>
+                        <td>{sf.parent_sku_id} {sf.parent_sku_name}</td>
+                        <td><span className="pill pill-info">{sf.stage_name}</span></td>
+                        <td>{sf.line_code || sf.main_line}</td>
+                        <td className="num tnum"><strong>{fmtNum(sf.planned_qty ?? sf.qty ?? 0, 0)} {sf.unit || '箱'}</strong></td>
+                        <td className="num tnum">{sf.qc_hold_hours} h</td>
+                        <td className="tnum">{sf.due_date}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-            </div>
+            )}
           </div>
-        </>
-      ) : (
-        /* Tab 2: 预测编排层配置（7算子 + 剧本 + FVA 复盘 + 知识库） */
-        <div className="grid-12">
-          <div className="card col-12">
-            <div className="card-head">
-              <div>
-                <h3 className="card-title">预测算法开关与策略参数</h3>
-                <div className="card-sub">可按业务需要启停缺货需求还原、外部因素关联、多模型融合与品类汇总对齐</div>
-              </div>
-              <button className="btn btn-primary" onClick={() => void handleRunOrchestration('', '')}>
-                按当前配置重算对比
-              </button>
-            </div>
+        )}
 
-            <div style={{ overflowX: 'auto' }}>
-              <table className="data-table" style={{ width: '100%' }}>
-                <thead>
-                  <tr>
-                    <th style={{ width: 46 }}>顺序</th>
-                    <th style={{ width: 84 }}>环节</th>
-                    <th>策略项与说明</th>
-                    <th style={{ width: 78 }}>状态</th>
-                    <th style={{ width: 175 }}>高级参数</th>
-                    <th style={{ width: 136 }}>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(studio?.operators || []).map((op) => (
-                    <tr key={op.op_id} title={`绑定规则：${op.kb_binding}`}>
-                      <td className="tnum" style={{ fontWeight: 700 }}>{op.seq_order}</td>
-                      <td><span className="pill pill-neutral">{op.stage}</span></td>
-                      <td>
-                        <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                          {op.is_locked && <LockIcon size={12} />}
-                          <span>{humanizeRuleText(op.name)}</span>
-                        </div>
-                        <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 3 }}>{humanizeRuleText(op.description)}</div>
-                      </td>
-                      <td>
-                        <span className={`pill ${op.is_enabled ? 'pill-ok' : 'pill-neutral'}`}>
-                          {op.is_locked ? '强制启用' : op.is_enabled ? '已启用' : '已停用'}
-                        </span>
-                      </td>
-                      <td>
-                        <input
-                          type="text"
-                          className="text-input"
-                          style={{ width: '100%', fontFamily: 'monospace', fontSize: 11.5 }}
-                          value={opParamDrafts[op.op_id] ?? JSON.stringify(op.params)}
-                          onChange={(e) => setOpParamDrafts((prev) => ({ ...prev, [op.op_id]: e.target.value }))}
-                        />
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: 6 }}>
-                          <button className={`btn btn-sm ${op.is_enabled ? '' : 'btn-soft'}`} disabled={op.is_locked} onClick={() => void handleToggleOp(op)}>
-                            {op.is_locked ? '底线保护' : op.is_enabled ? '停用' : '启用'}
-                          </button>
-                          <button className="btn btn-sm btn-primary" onClick={() => void handleSaveOpParams(op)}>保存参数</button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div className="card col-7">
-            <div className="card-head">
-              <div>
-                <h3 className="card-title">常用预测策略模板</h3>
-                <div className="card-sub">一键切换旺季促销、日常稳健或新品参考模式</div>
-              </div>
-            </div>
-            <div className="list-stack" style={{ marginBottom: 14 }}>
-              {(studio?.playbooks || []).map((pb) => (
-                <div key={pb.playbook_id} className="list-item">
-                  <div>
-                    <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span>{pb.name}</span>
-                      <span className={`pill ${pb.is_builtin ? 'pill-brand' : 'pill-ok'}`}>
-                        {pb.is_builtin ? '系统模板' : '企业自定义'}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>{humanizeRuleText(pb.description)}</div>
-                  </div>
-                  <button
-                    className="btn btn-sm btn-soft"
-                    onClick={() => {
-                      setPlaybookId(pb.playbook_id);
-                      void handleRunOrchestration(pb.playbook_id, '');
-                    }}
-                  >
-                    套用并仿真
-                  </button>
+        {/* 四项产销对账总览条（共识预测 / 实际排产 APS 回传 / 产销缺口 / 预测满足率）+ 批量按比例调参 */}
+        {(() => {
+          const rec = effectiveBoard.reconciliation_summary;
+          const totalCons = rec?.total_consensus_qty ?? effectiveBoard.matrix.reduce((a, r) => a + r.consensus_qty, 0);
+          const totalAps = rec?.total_aps_scheduled_qty ?? effectiveBoard.matrix.reduce((a, r) => a + Number(r.aps_scheduled_qty ?? 0), 0);
+          const totalGap = rec?.capacity_gap_units !== undefined ? -Number(rec.capacity_gap_units) : Math.round(totalAps - totalCons);
+          const fulfillPct = rec?.fulfillment_rate_pct ?? (totalCons > 0 ? Math.min(100, Number(((totalAps / totalCons) * 100).toFixed(1))) : 100);
+          return (
+            <div className="v3-recon-strip" data-demand-reconciliation="1">
+              <div className="v3-recon-cards">
+                <div className="v3-recon-card">
+                  <span>共识预测（未来 {effectiveBoard.matrix.length} 周）</span>
+                  <strong className="tnum" data-recon="consensus">{fmtNum(totalCons, 0)} 箱</strong>
                 </div>
-              ))}
-            </div>
-            <div style={{ background: 'var(--surface-alt)', border: '1px solid var(--line-soft)', borderRadius: 10, padding: 12 }}>
-              <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 8 }}>将当前算子配置保存为新预测剧本</div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <input className="text-input" style={{ width: 200, background: '#fff' }} placeholder="新剧本名称" value={newPbName} onChange={(e) => setNewPbName(e.target.value)} />
-                <input className="text-input" style={{ flex: 1, minWidth: 160, background: '#fff' }} placeholder="适用场景说明" value={newPbDesc} onChange={(e) => setNewPbDesc(e.target.value)} />
-                <button className="btn btn-primary" onClick={() => void handleSavePlaybook()}>保存剧本</button>
-              </div>
-            </div>
-          </div>
-
-          <div className="card col-5">
-            <div className="card-head">
-              <div>
-                <h3 className="card-title">各环节提准复盘与本厂预测规则</h3>
-                <div className="card-sub">
-                  较传统基线累计提准 +{studio?.fva_attribution.total_fva_vs_naive ?? 0} 个百分点 · 负向调整商品 {studio?.fva_attribution.negative_event_skus ?? 0} 款
+                <div className="v3-recon-card">
+                  <span>实际排产（APS 实时回传）</span>
+                  <strong className="tnum" data-recon="aps">{fmtNum(totalAps, 0)} 箱</strong>
+                </div>
+                <div className={`v3-recon-card ${totalGap < 0 ? 'is-neg' : 'is-ok'}`}>
+                  <span>产销缺口（实排 − 共识）</span>
+                  <strong className="tnum" data-recon="gap">{totalGap > 0 ? `+${fmtNum(totalGap, 0)}` : fmtNum(totalGap, 0)} 箱</strong>
+                </div>
+                <div className={`v3-recon-card ${fulfillPct < 90 ? 'is-neg' : 'is-ok'}`}>
+                  <span>预测满足率</span>
+                  <strong className="tnum" data-recon="fulfillment">{fmtNum(fulfillPct, 1)}%</strong>
                 </div>
               </div>
+              <div className="v3-bulk-adjust-bar">
+                <span>范围：<strong>{scopedLabel}</strong></span>
+                <label className="v3-netreq-field">
+                  <span>整体比例调整</span>
+                  <input
+                    type="number"
+                    min={-50}
+                    max={100}
+                    step={5}
+                    value={bulkPct}
+                    onChange={(e) => setBulkPct(Number(e.target.value) || 0)}
+                    data-bulk-pct-input="1"
+                  />
+                  <em>%</em>
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-soft"
+                  disabled={busy === 'bulk' || archived}
+                  onClick={() => void handleBulkAdjust()}
+                  data-bulk-apply-btn="1"
+                >
+                  {busy === 'bulk' ? '调参中…' : '应用比例调整'}
+                </button>
+              </div>
             </div>
-            <table className="data-table" style={{ marginBottom: 14, fontSize: 12 }}>
-              <thead>
-                <tr><th>预测环节</th><th className="num">历史误差率</th><th className="num">提准贡献</th><th>效果判定</th></tr>
-              </thead>
-              <tbody>
-                {(studio?.fva_attribution.layers || []).map((l) => (
-                  <tr key={l.layer}>
-                    <td style={{ fontWeight: 600 }}>{l.layer}</td>
-                    <td className="num tnum">{l.wape != null ? `${l.wape}%` : '待实绩核验'}</td>
-                    <td className="num tnum">{l.wape != null ? (l.fva_gain > 0 ? `+${l.fva_gain}pt` : `${l.fva_gain}pt`) : '—'}</td>
-                    <td><span className={`pill ${l.verdict.includes('负') ? 'pill-risk' : l.verdict === '正向增值' ? 'pill-ok' : 'pill-neutral'}`}>{l.verdict}</span></td>
-                  </tr>
+          );
+        })()}
+
+        <div className="card-head">
+          <div>
+            <h3 className="card-title">产销共识调整矩阵（S&amp;OP 需求协同表 · {isSkuScope ? `单 SKU 编辑：${scopedLabel}` : '集团共识编辑'}）</h3>
+            <p className="v3-chart-subtitle">点击任意周次切换下方需求构成拆解 · 底部三行实时并列对账「实际排产 / 产销缺口 / 预测满足率」</p>
+          </div>
+          <div className="v3-consensus-actions">
+            {effectiveBoard.previous_version && <span className="v3-count">对比上一版 {effectiveBoard.previous_version}</span>}
+            <button className="btn btn-sm btn-soft" disabled={busy === 'split'} onClick={() => void handleSplit()}>
+              {busy === 'split' ? '拆分中…' : '确认并自动拆分至下级 SKU'}
+            </button>
+          </div>
+        </div>
+        <div className="tbl-wrap v3-matrix-wrap">
+          <table className="tbl v3-matrix">
+            <thead>
+              <tr>
+                <th className="v3-matrix-label">指标 / 周次</th>
+                {effectiveBoard.matrix.map((row) => (
+                  <th key={row.week_start} className={row.week_start === selectedWeek ? 'is-selected' : ''} onClick={() => setSelectedWeek(row.week_start)}>
+                    {row.week_label}
+                  </th>
                 ))}
-              </tbody>
-            </table>
-            <div className="list-stack" style={{ maxHeight: 220, overflowY: 'auto' }}>
-              {(studio?.active_demand_kb_rules || []).slice(0, 6).map((r) => (
-                <div key={r.rule_id} className="list-item" style={{ alignItems: 'flex-start' }} title={`规则编号：${r.rule_id}`}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 12 }}>
-                      <span className="pill pill-brand" style={{ marginRight: 5 }}>生效中</span>
-                      {humanizeRuleText(r.description)}
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td className="v3-matrix-label">去年同期实绩（YoY）</td>
+                {effectiveBoard.matrix.map((row) => <td key={row.week_start}>{row.yoy_qty == null ? '—' : fmtNum(row.yoy_qty, 0)}</td>)}
+              </tr>
+              <tr>
+                <td className="v3-matrix-label">系统统计基线预测</td>
+                {effectiveBoard.matrix.map((row) => <td key={row.week_start}>{fmtNum(row.baseline_qty, 0)}</td>)}
+              </tr>
+              <tr>
+                <td className="v3-matrix-label">已确认活动净增量</td>
+                {effectiveBoard.matrix.map((row) => <td key={row.week_start} className={row.activity_qty !== 0 ? 'is-up' : ''}>{fmtSignedQty(row.activity_qty)}</td>)}
+              </tr>
+              <tr>
+                <td className="v3-matrix-label">销售申报目标</td>
+                {effectiveBoard.matrix.map((row) => <td key={row.week_start}>{fmtNum(row.sales_target_qty, 0)}</td>)}
+              </tr>
+              <tr className="is-consensus">
+                <td className="v3-matrix-label">
+                  {isSkuScope ? `${scopedLabel} 共识预测` : '最终共识预测'} <span className="v3-edit-hint">可编辑</span>
+                </td>
+                {effectiveBoard.matrix.map((row) => {
+                  const skuWeekVal = isSkuScope
+                    ? Math.round(
+                        scope.flat_forecast
+                          .filter((r) => r.week_start === row.week_start && nodeFilter(r))
+                          .reduce((acc, r) => acc + r.current_qty, 0) * nodeRatio,
+                      )
+                    : Math.round(row.consensus_qty);
+                  return (
+                    <td key={row.week_start} className={row.week_start === selectedWeek ? 'is-selected' : ''}>
+                      <input
+                        type="number"
+                        className="v3-cell-input tnum"
+                        data-consensus-week={row.week_start}
+                        value={draftCell[row.week_start] ?? skuWeekVal}
+                        onChange={(e) => setDraftCell((prev) => ({ ...prev, [row.week_start]: e.target.value }))}
+                        onBlur={() => void commitCell(row)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                        disabled={archived || busy === `cell-${row.week_start}`}
+                      />
+                    </td>
+                  );
+                })}
+              </tr>
+              <tr>
+                <td className="v3-matrix-label">较上周发布版变动（Diff vs {effectiveBoard.previous_version || 'v0.9'}）</td>
+                {effectiveBoard.matrix.map((row) => (
+                  <td key={row.week_start} className={row.diff_qty > 0 ? 'is-up' : row.diff_qty < 0 ? 'is-down' : ''}>
+                    {fmtSignedQty(row.diff_qty)}
+                  </td>
+                ))}
+              </tr>
+              {(() => {
+                const scopeApsByWk = (ws: string, row: MatrixRow): number => {
+                  if (!selectedNode || selectedNode.level === 'root') {
+                    return Number(row.aps_scheduled_qty ?? 0);
+                  }
+                  if (selectedNode.level === 'category') {
+                    return Number(effectiveBoard.aps_feedback_by_cat?.[selectedNode.label]?.[ws] ?? 0);
+                  }
+                  const sid = skuOfNode(selectedNode.id);
+                  return Number(effectiveBoard.aps_feedback_by_sku?.[sid]?.[ws] ?? 0) * nodeRatio;
+                };
+                const scopeDemByWk = (ws: string, row: MatrixRow): number => {
+                  if (!selectedNode || selectedNode.level === 'root') return row.consensus_qty;
+                  const pt = chartData.find((c) => c.key === ws && c.phase === 'forecast');
+                  if (pt && pt.consensus != null && metric === 'qty') return pt.consensus;
+                  const rawSum = scope.flat_forecast
+                    .filter((r) => r.week_start === ws && nodeFilter(r))
+                    .reduce((acc, r) => acc + r.current_qty, 0);
+                  return Math.round(rawSum * nodeRatio);
+                };
+                return (
+                  <>
+                    <tr className="is-aps-feedback">
+                      <td className="v3-matrix-label">
+                        实际排产（APS 回传）
+                        <button type="button" className="v3-inline-jump" onClick={() => navigate('/aps')}>去排产 →</button>
+                      </td>
+                      {effectiveBoard.matrix.map((row) => (
+                        <td key={row.week_start} className="tnum">
+                          <strong>{fmtNum(scopeApsByWk(row.week_start, row), 0)}</strong>
+                        </td>
+                      ))}
+                    </tr>
+                    <tr className="is-supply-gap">
+                      <td className="v3-matrix-label">
+                        产销缺口（实际排产 − 共识预测）
+                        <button type="button" className="v3-inline-jump" onClick={() => navigate('/sop')}>去调拨 →</button>
+                      </td>
+                      {effectiveBoard.matrix.map((row) => {
+                        const gap = Math.round(scopeApsByWk(row.week_start, row) - scopeDemByWk(row.week_start, row));
+                        return (
+                          <td
+                            key={row.week_start}
+                            className={`tnum ${gap < 0 ? 'is-gap-neg' : 'is-gap-ok'}`}
+                            title={gap < 0 ? `供给缺口 ${fmtNum(gap, 0)}，建议前往库存调拨或 APS 加班/提速` : '产能满足共识需求'}
+                          >
+                            {gap > 0 ? `+${fmtNum(gap, 0)}` : fmtNum(gap, 0)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                    <tr className="is-fulfill-rate">
+                      <td className="v3-matrix-label">预测满足率（实排 ÷ 共识）</td>
+                      {effectiveBoard.matrix.map((row) => {
+                        const dem = scopeDemByWk(row.week_start, row);
+                        const apsQ = scopeApsByWk(row.week_start, row);
+                        const pct = dem > 0 ? Math.min(100, Number(((apsQ / dem) * 100).toFixed(1))) : 100;
+                        return (
+                          <td key={row.week_start} className={`tnum ${pct < 85 ? 'is-gap-neg' : pct < 96 ? 'is-warn' : 'is-gap-ok'}`}>
+                            <strong>{fmtNum(pct, 1)}%</strong>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </>
+                );
+              })()}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="card v3-blocks-card">
+        <div className="card-head">
+          <div>
+            <h3 className="card-title">当前选中周活动与需求构成拆解（Demand Building Blocks）</h3>
+            <p className="v3-chart-subtitle">{formulaBlock ? `${formatWeekRange(formulaBlock.week_start, anchorYear)} · 共识会口径` : '请选择周次'}</p>
+          </div>
+          {formulaBlock && (
+            <span className={`v3-closed-pill ${formulaBlock.formula_closed ? 'is-ok' : 'is-risk'}`}>
+              {formulaBlock.formula_closed ? '✓ 等式严格闭合' : '× 等式存在尾差'}
+            </span>
+          )}
+        </div>
+        {formulaBlock ? (
+          <div className="v3-blocks-grid">
+            <div className="v3-formula-side">
+              <div className="v3-formula">
+                <div className="v3-formula-term is-base"><span>基础自然需求</span><strong>{fmtNum(formulaBlock.base_qty, 0)}</strong></div>
+                <b>+</b>
+                <div className="v3-formula-term is-season"><span>季节性系数</span><strong>{fmtSignedQty(formulaBlock.seasonal_qty)}</strong></div>
+                <b>+</b>
+                <div className="v3-formula-term is-activity"><span>已确认商业活动</span><strong>{fmtSignedQty(formulaBlock.activity_qty)}</strong></div>
+                <b>−</b>
+                <div className="v3-formula-term is-pull"><span>促后透支</span><strong>{fmtNum(formulaBlock.pullforward_qty, 0)}</strong></div>
+                <b>=</b>
+                <div className="v3-formula-term is-total"><span>共识预测</span><strong>{fmtNum(formulaBlock.consensus_qty, 0)}</strong></div>
+              </div>
+              <div className="v3-formula-note">
+                <span>等式：{formulaBlock.formula}</span>
+                <span>人工编辑共识时，差额自动归入季节性修正，保证恒等闭合。</span>
+              </div>
+              <div className="v3-week-tabs">
+                {effectiveBoard.blocks.map((b) => (
+                  <button key={b.week_start} className={`v3-week-tab ${b.week_start === selectedWeek ? 'active' : ''}`} onClick={() => setSelectedWeek(b.week_start)}>
+                    {b.week_label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="v3-activity-side">
+              <div className="v3-activity-head">
+                <strong>当周商业活动明细</strong>
+                <span>{selectedActivities.length} 条 · 纳入后实时重算</span>
+              </div>
+              <div className="v3-activity-list">
+                {selectedActivities.map((a) => (
+                  <div className={`v3-activity-item ${a.included ? 'is-included' : a.ignored ? 'is-ignored' : ''}`} key={activityId(a)}>
+                    <div className="v3-activity-main">
+                      <span className="v3-activity-type">{a.event_type}</span>
+                      <strong>{a.reason || a.event_type}</strong>
+                      <small>{a.sku_name} · {a.event_id} · 来源 {a.source || '—'}</small>
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>{humanizeRuleText(r.action)}</div>
+                    <span className={`v3-activity-delta ${a.delta_qty >= 0 ? 'is-up' : 'is-down'}`}>{fmtSignedQty(a.delta_qty)}</span>
+                    <div className="v3-activity-actions">
+                      <button type="button" className="btn btn-sm btn-primary" disabled={busy === a.event_id || a.included || a.ignored} onClick={() => void handleDecision(a, 'adopt')}>
+                        {a.included ? '已纳入' : '纳入预测'}
+                      </button>
+                      <button type="button" className="btn btn-sm" disabled={busy === a.event_id || a.ignored} onClick={() => void handleDecision(a, 'reject')}>
+                        {a.ignored ? '已忽略' : '忽略'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {!selectedActivities.length && <div className="empty-state">当周无商业活动，需求构成仅含基础自然需求与季节性。</div>}
+              </div>
+            </div>
+          </div>
+        ) : <div className="empty-state">请选择周次</div>}
+      </section>
+
+      {simState.active && (
+        <div className="v3-sim-note">
+          全站平行推演中：当前页共识与曲线仍为正式版本，推演结果在顶部橙色横幅统一发布。
+          <button className="btn btn-sm btn-soft" onClick={openGlobalSim}>查看推演草稿 →</button>
+        </div>
+      )}
+
+      <SlideDrawer open={eventsOpen} onClose={() => setEventsOpen(false)} title="待确认商业活动" subtitle={`需求侧待审 ${eventRows.length} 条 · 产线超载/缺料等供给侧异常不在本清单`} width={520}>
+        <div className="v3-event-drawer">
+          {eventLoading ? <div className="empty-state">加载中…</div> : eventRows.length === 0 ? <div className="empty-state">暂无待确认需求侧活动</div> : eventRows.map((a) => (
+            <div className="v3-event-drawer-item" key={a.event_id}>
+              <div className="v3-event-drawer-head"><span className="pill pill-warn">{a.event_type}</span><strong>{a.event_id}</strong><span>{fmtSignedQty(a.total_impact)}</span></div>
+              <div className="v3-event-drawer-sku">{a.sku_name} · {a.sku_id} · {a.owner || '—'}</div>
+              <p>{a.reason}</p>
+              <div className="v3-event-drawer-actions">
+                <button className="btn btn-sm btn-primary" onClick={() => void handleDecision(a, 'adopt').then(() => setEventRows((rows) => rows.filter((x) => x.event_id !== a.event_id)))}>纳入预测</button>
+                <button className="btn btn-sm" onClick={() => void handleDecision(a, 'reject').then(() => setEventRows((rows) => rows.filter((x) => x.event_id !== a.event_id)))}>忽略</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </SlideDrawer>
+
+      <SlideDrawer open={ledgerOpen} onClose={() => setLedgerOpen(false)} title={scopedRow ? `${scopedRow.sku_name} · 为什么是这个数` : `${scopedLabel} · 为什么是这个数`} subtitle={scopedRow ? `${scopedRow.sku_id} · ${scopedRow.category} · 未来 12 周` : `${ledgerRows.length} 个 SKU 聚合 · 未来 12 周 · Middle-Out 汇总`} width={500}>
+        {scopedRow ? (
+          <div className="v3-ledger">
+            <div className="v3-ledger-head">
+              <div><span>历史统计基线</span><strong>{fmtNum(scopedRow.baseline_12w, 0)}</strong></div>
+              <div><span>季节与因子贡献</span><strong>{fmtSignedQty(scopedRow.factor_12w)}</strong></div>
+              <div><span>已采纳商业活动</span><strong>{fmtSignedQty(scopedRow.event_12w)}</strong></div>
+              <div className="is-total"><span>最终预测</span><strong>{fmtNum(scopedRow.current_12w, 0)} {scopedRow.unit}</strong></div>
+            </div>
+            <div className="v3-ledger-formula">基线 + 因子 + 活动 = {fmtNum(scopedRow.baseline_12w + scopedRow.factor_12w + scopedRow.event_12w, 0)}</div>
+            <div className="v3-ledger-meta">
+              <span>优选模型 <strong>{scopedRow.selected_model || 'LightGBM'}</strong></span>
+              <span>WAPE <strong>{scopedRow.wape_with_events ?? scopedRow.wape_baseline ?? '—'}%</strong></span>
+              <span>FVA <strong>{scopedRow.fva != null ? `${scopedRow.fva >= 0 ? '+' : ''}${scopedRow.fva} pt` : '待核验'}</strong></span>
+            </div>
+            <div className="v3-ledger-section">
+              <h4>历史异常峰值过滤与缺货还原记录（白盒清洗审计）</h4>
+              {(detail?.anomaly_filter_log ?? []).length ? (
+                <div className="v3-anom-list">
+                  {(detail?.anomaly_filter_log ?? []).slice(0, 6).map((a, idx) => (
+                    <div key={`${a.week_start}-${idx}`} className="v3-anom-row">
+                      <span className="tnum">{a.week_start}</span>
+                      <span className="pill pill-warn">{a.is_duplicate ? '重复去重' : a.stockout_days > 0 ? `缺货${a.stockout_days}天还原` : a.quality_flag}</span>
+                      <small>{a.anomaly_note}（原 {fmtNum(a.raw_qty, 0)} → 实 {fmtNum(a.actual_qty, 0)} 箱）</small>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="v3-ledger-note">该商品近期无异常峰值或重复脏单，建模直接使用全量净销量。</div>
+              )}
+            </div>
+            <div className="v3-ledger-note">历史区间与标题分栏展示：数据版本 {overview.version} · 影响周 {effectiveBoard.weeks[0] ? `${weekLabel(effectiveBoard.weeks[0])} 起` : '—'}；工厂停机、设备检修与原料缺料属于供应侧问题，不会写入需求预测。</div>
+          </div>
+        ) : (
+          <div className="v3-ledger">
+            <div className="v3-ledger-head">
+              <div><span>历史统计基线</span><strong>{fmtNum(ledgerBase, 0)}</strong></div>
+              <div><span>季节与因子贡献</span><strong>{fmtSignedQty(ledgerFactor)}</strong></div>
+              <div><span>已采纳商业活动</span><strong>{fmtSignedQty(ledgerEvent)}</strong></div>
+              <div className="is-total"><span>聚合最终预测</span><strong>{fmtNum(ledgerTotal, 0)}</strong></div>
+            </div>
+            <div className="v3-ledger-formula">基线 + 因子 + 活动 = {fmtNum(ledgerBase + ledgerFactor + ledgerEvent, 0)}</div>
+            <div className="v3-ledger-meta">
+              <span>审阅范围 <strong>{scopedLabel}</strong></span>
+              <span>SKU <strong>{ledgerRows.length}</strong></span>
+              <span>WAPE <strong>{scopeWape}%</strong></span>
+              <span>FVA <strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong></span>
+            </div>
+            <div className="v3-ledger-section">
+              <h4>Top 3 贡献 SKU</h4>
+              <div className="v3-ledger-list">
+                {ledgerTop.map((s) => (
+                  <button type="button" className="v3-ledger-row" key={`top-${s.sku_id}`} onClick={() => openLedgerSku(s.sku_id)}>
+                    <span className="v3-ledger-sku"><strong>{s.sku_name}</strong><small>{s.sku_id} · {s.category}</small></span>
+                    <span className="v3-ledger-value">{fmtNum(s.current_12w, 0)}<em>{s.demand_class}</em></span>
+                    <i>查看 →</i>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="v3-ledger-section">
+              <h4>Top 3 异常 SKU</h4>
+              <div className="v3-ledger-list">
+                {ledgerAnomalies.length ? ledgerAnomalies.map((s) => (
+                  <button type="button" className="v3-ledger-row is-warn" key={`risk-${s.sku_id}`} onClick={() => openLedgerSku(s.sku_id)}>
+                    <span className="v3-ledger-sku"><strong>{s.sku_name}</strong><small>{s.risk_reason}</small></span>
+                    <span className="v3-ledger-value">{s.wape_with_events ?? s.wape_baseline ?? 0}%<em>WAPE</em></span>
+                    <i>查看 →</i>
+                  </button>
+                )) : <div className="empty-state">当前范围无高偏差异常 SKU</div>}
+              </div>
+            </div>
+            <div className="v3-ledger-section">
+              <h4>历史异常峰值过滤与清洗明细（全盘）</h4>
+              {(effectiveBoard.anomaly_filters ?? []).length ? (
+                <div className="v3-anom-list">
+                  {(effectiveBoard.anomaly_filters ?? []).slice(0, 6).map((a, idx) => (
+                    <div key={`${a.week_start}-${a.sku_id}-${idx}`} className="v3-anom-row">
+                      <span className="tnum">{a.week_start}</span>
+                      <strong>{a.sku_name || a.sku_id}</strong>
+                      <small>{a.anomaly_note}（原 {fmtNum(a.raw_qty, 0)} → {fmtNum(a.actual_qty, 0)} 箱）</small>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="v3-ledger-note">历史数据清洗通过，无未过滤的异常尖峰。</div>
+              )}
+            </div>
+            <div className="v3-ledger-note">聚合口径：先由 SPU 共识预测汇总到{selectedNode?.level === 'category' ? '品类' : '集团'}，贡献排名按未来 12 周预测总量；异常按待审活动数与 WAPE 降序。点击任意 SKU 可下钻查看白盒账单。</div>
+          </div>
+        )}
+      </SlideDrawer>
+
+      {/* 多 SKU 批量临时促销测算弹窗（实时联动毛利与库存水位） */}
+      {promoOpen && (
+        <div className="modal-backdrop" onClick={() => setPromoOpen(false)}>
+          <div className="modal-card v3-promo-modal" style={{ maxWidth: 780 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <strong>多 SKU 批量临时促销测算（实时联动毛利与库存水位）</strong>
+                <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>
+                  勾选参与大促的商品并调节拉升幅度与折扣，实时查看毛利增减、促销 ROI 与安全库存预警
+                </small>
+              </div>
+              <button type="button" className="link-btn" onClick={() => setPromoOpen(false)}>关闭</button>
+            </div>
+            <div className="modal-body">
+              <div className="v3-promo-grid">
+                <div className="v3-promo-skus">
+                  <div className="v3-promo-sec-title">1. 勾选参与促销 SKU（已选 {promoSkus.length} 个）</div>
+                  <div className="v3-promo-sku-list">
+                    {overview.skus.filter((s) => s.status !== '停产').slice(0, 12).map((s) => {
+                      const checked = promoSkus.includes(s.sku_id);
+                      return (
+                        <label key={s.sku_id} className={`v3-promo-sku-item ${checked ? 'is-on' : ''}`}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                                ? [...promoSkus, s.sku_id]
+                                : promoSkus.filter((id) => id !== s.sku_id);
+                              setPromoSkus(next);
+                              void runPromoPreview(next, promoLiftPct, promoDiscount, promoCost);
+                            }}
+                          />
+                          <span><strong>{s.sku_name}</strong> <small>{s.sku_id} · {s.category}</small></span>
+                        </label>
+                      );
+                    })}
                   </div>
                 </div>
-              ))}
+                <div className="v3-promo-params">
+                  <div className="v3-promo-sec-title">2. 促销参数与实时财务/库存联动</div>
+                  <div className="sim-form-grid">
+                    <label className="sim-field">
+                      <span>活动名称</span>
+                      <input type="text" value={promoName} onChange={(e) => setPromoName(e.target.value)} />
+                    </label>
+                    <label className="sim-field">
+                      <span>销量拉升幅度（%）</span>
+                      <input
+                        type="number"
+                        min={-30}
+                        max={200}
+                        step={5}
+                        value={promoLiftPct}
+                        onChange={(e) => {
+                          const v = Number(e.target.value) || 0;
+                          setPromoLiftPct(v);
+                          void runPromoPreview(promoSkus, v, promoDiscount, promoCost);
+                        }}
+                      />
+                    </label>
+                    <label className="sim-field">
+                      <span>促销折扣（如 0.92 = 92折）</span>
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={1}
+                        step={0.02}
+                        value={promoDiscount}
+                        onChange={(e) => {
+                          const v = Number(e.target.value) || 0.92;
+                          setPromoDiscount(v);
+                          void runPromoPreview(promoSkus, promoLiftPct, v, promoCost);
+                        }}
+                      />
+                    </label>
+                    <label className="sim-field">
+                      <span>活动费用预算（元）</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={promoCost}
+                        onChange={(e) => {
+                          const v = Number(e.target.value) || 0;
+                          setPromoCost(v);
+                          void runPromoPreview(promoSkus, promoLiftPct, promoDiscount, v);
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  {promoSim && (
+                    <>
+                      <div className="v3-promo-kpis">
+                        <div>
+                          <span>预计增量销量</span>
+                          <strong className="tnum">+{fmtNum(promoSim.summary.incremental_qty, 0)} 箱</strong>
+                        </div>
+                        <div>
+                          <span>预计净毛利变动</span>
+                          <strong className={`tnum ${promoSim.summary.net_profit_delta_yuan >= 0 ? 'is-gap-ok' : 'is-gap-neg'}`}>
+                            {fmtSignedQty(promoSim.summary.net_profit_delta_yuan, '元')}
+                          </strong>
+                        </div>
+                        <div>
+                          <span>促销 ROI</span>
+                          <strong className="tnum">{promoSim.summary.promo_roi}x</strong>
+                        </div>
+                        <div>
+                          <span>安全库存预警</span>
+                          <strong className={`tnum ${promoSim.summary.safety_stock_breach_count > 0 ? 'is-gap-neg' : 'is-gap-ok'}`}>
+                            {promoSim.summary.safety_stock_breach_count} SKU
+                          </strong>
+                        </div>
+                      </div>
+                      <div className="tbl-wrap" style={{ maxHeight: 190, overflowY: 'auto' }}>
+                        <table className="tbl v3-compact-tbl">
+                          <thead>
+                            <tr>
+                              <th>SKU</th>
+                              <th className="num">增量(箱)</th>
+                              <th className="num">毛利变动(元)</th>
+                              <th className="num">DOS 变化</th>
+                              <th>库存水位</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {promoSim.sku_impacts.map((imp) => (
+                              <tr key={imp.sku_id}>
+                                <td><strong>{imp.sku_name}</strong></td>
+                                <td className="num tnum">+{fmtNum(imp.delta_qty, 0)}</td>
+                                <td className="num tnum">{fmtSignedQty(imp.gp_delta_yuan)}</td>
+                                <td className="num tnum">{imp.dos_before}d → {imp.dos_after}d</td>
+                                <td>
+                                  <span className={`pill ${imp.breaches_safety_stock ? 'pill-risk' : 'pill-ok'}`}>
+                                    {imp.breaches_safety_stock ? '跌破安全库存' : '水位安全'}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn btn-ghost" onClick={() => setPromoOpen(false)}>取消</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={promoBusy || promoSkus.length === 0}
+                onClick={() => void handleApplyPromo()}
+                data-promo-apply-btn="1"
+              >
+                {promoBusy ? '测算/应用中…' : sandbox.active ? '应用促销至模拟沙箱' : '确认应用促销至预测'}
+              </button>
             </div>
           </div>
         </div>

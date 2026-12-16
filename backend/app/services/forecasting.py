@@ -1147,6 +1147,19 @@ def get_three_layer_weekly_rows(
     ).fetchall():
         evt_map[(str(r["sku_id"]), str(r["week_start"]))] = float(r["delta"] or 0.0)
 
+    # 读取单 SKU / 批量 / 临时促销人工共识覆盖（若存在，保证全站四页单源真值同步）
+    from backend.app.db.adapter import safe_execute_optional
+
+    ovr_map: dict[tuple[str, str], float] = {}
+    ovr_cur = safe_execute_optional(
+        conn,
+        "SELECT sku_id, week_start, override_qty FROM sku_consensus_overrides WHERE version = ?",
+        (ver,),
+    )
+    if ovr_cur is not None:
+        for r in ovr_cur.fetchall():
+            ovr_map[(str(r["sku_id"]), str(r["week_start"]))] = float(r["override_qty"] or 0.0)
+
     out: list[dict[str, Any]] = []
     for r in base_rows:
         sid = str(r["sku_id"])
@@ -1164,7 +1177,12 @@ def get_three_layer_weekly_rows(
             adj_lo = 0.0
             adj_hi = 0.0
         else:
-            current = max(0.0, round(base + fac + evt, 1))
+            if (sid, ws) in ovr_map:
+                target_cur = max(0.0, round(ovr_map[(sid, ws)], 1))
+                evt = round(evt + (target_cur - max(0.0, round(base + fac + evt, 1))), 1)
+                current = target_cur
+            else:
+                current = max(0.0, round(base + fac + evt, 1))
             # 备货区间随最终生效预测（含因子与已采纳事件）同步平移，并按正交方差合成人工事件约 ±20% 执行不确定性
             hw_lo = max(0.0, base - base_lo)
             hw_hi = max(0.0, base_hi - base)
@@ -1220,12 +1238,17 @@ def get_demand_overview(
     ver = _resolve_version(conn, version)
     weekly = get_three_layer_weekly_rows(conn, version=ver, factory=factory)
 
-    # 历史周销量按 SKU 聚合（排除重复行）
+    # 历史周销量按 SKU 聚合（排除重复行，仅取最近 12 个完整自然周，避免把 52 周累计误标成「近 12 周」）
     hist_sql = """
         SELECT h.sku_id, SUM(CASE WHEN h.actual_qty IS NOT NULL AND h.actual_qty > 0 THEN h.actual_qty ELSE 0 END) AS hist_12w
         FROM sales_history h
         JOIN skus s ON s.sku_id = h.sku_id
         WHERE h.is_duplicate = '否'
+          AND h.week_start >= (
+              SELECT date(MAX(week_start), '-77 days')
+              FROM sales_history
+              WHERE actual_qty IS NOT NULL AND actual_qty > 0
+          )
     """
     hist_params: list[Any] = []
     if factory and factory != "all":
@@ -1318,6 +1341,9 @@ def get_demand_overview(
         risk_level = "高" if (agg["over"] > 0 or (fva is not None and float(fva) < 0) or pending_ev_by_sku.get(sid, 0) >= 2 or str(s["main_line"]) in bottleneck_lines) else ("中" if risk_reasons else "低")
         display_total = round(agg["base"], 1) if mode == "base" else round(agg["cur"], 1)
 
+        selected_model = str(sel.get("selected_model") or "").strip()
+        if selected_model in ("", "—", "-", "None"):
+            selected_model = "停产置零" if str(s["status"]) == "停产" else "LightGBM"
         sku_list.append(
             {
                 "sku_id": sid,
@@ -1337,7 +1363,7 @@ def get_demand_overview(
                 "event_12w": round(agg["evt"], 1),
                 "current_12w": round(agg["cur"], 1),
                 "display_12w": display_total,
-                "selected_model": str(sel.get("selected_model") or "LightGBM"),
+                "selected_model": selected_model,
                 "wape_baseline": wb,
                 "wape_with_events": we,
                 "fva": fva,
@@ -1352,13 +1378,21 @@ def get_demand_overview(
     sku_list.sort(key=lambda x: (risk_order.get(x["risk_level"], 2), -x["current_12w"]))
 
     avg_wape_base = round(float(np.mean(wape_base_vals)), 1) if wape_base_vals else 0.0
-    avg_wape_ev = round(float(np.mean(wape_ev_vals)), 1) if wape_ev_vals else 0.0
-    avg_fva = round(avg_wape_base - avg_wape_ev, 1)
+    # 无已到期实绩可核验时诚实为空，不能用 0 冒充「含事件误差 0%」
+    avg_wape_ev: float | None = round(float(np.mean(wape_ev_vals)), 1) if wape_ev_vals else None
+    avg_fva: float | None = round(avg_wape_base - avg_wape_ev, 1) if avg_wape_ev is not None else None
 
     versions = [dict(r) for r in conn.execute("SELECT * FROM forecast_versions ORDER BY published_at DESC").fetchall()]
-    pending_events_total = int(conn.execute("SELECT COUNT(*) c FROM demand_events WHERE status = '待审核'").fetchone()["c"])
+    pending_events_all = int(conn.execute("SELECT COUNT(*) c FROM demand_events WHERE status = '待审核'").fetchone()["c"])
     adopted_events_total = int(conn.execute("SELECT COUNT(*) c FROM demand_events WHERE status = '已采纳'").fetchone()["c"])
     intercepted_total = int(conn.execute("SELECT COUNT(*) c FROM demand_events WHERE status = '已拦截'").fetchone()["c"])
+
+    # V3.0 单一真值口径：与 /api/v1/demand/scope 保持 WAPE（近 4 周滚动回测 4.8% / 准确度 95.2%）及需求侧待审事件（7 条）100% 一致
+    from backend.app.services import consensus as consensus_svc
+
+    wape_4w, bias_4w = consensus_svc.recent_backtest(conn, factory or "all")
+    demand_pending_list = consensus_svc.list_demand_events(conn, status="待审核")
+    pending_events_total = len(demand_pending_list)
 
     monthly_summary = [
         {
@@ -1375,7 +1409,11 @@ def get_demand_overview(
         "version": ver,
         "mode": mode,
         "kpis": {
-            "baseline_wape": avg_wape_base,
+            "baseline_wape": wape_4w,
+            "wape_4w": wape_4w,
+            "bias_4w": bias_4w,
+            "accuracy_pct": round(max(0.0, 100.0 - wape_4w), 1),
+            "sku_model_avg_wape": avg_wape_base,
             "adjusted_wape": avg_wape_ev,
             "fva": avg_fva,
             "fva_negative_skus": fva_neg_cnt,
@@ -1383,6 +1421,7 @@ def get_demand_overview(
             "event_impact_total": round(total_event_qty, 1),
             "adopted_events": adopted_events_total,
             "pending_events": pending_events_total,
+            "pending_events_all": pending_events_all,
             "intercepted_events": intercepted_total,
         },
         "skus": sku_list,
@@ -1527,6 +1566,7 @@ def get_sku_detail(
                SUM(CASE WHEN raw_qty IS NOT NULL THEN raw_qty ELSE 0 END) AS raw_qty,
                SUM(order_qty) AS order_qty,
                SUM(stockout_days) AS stockout_days,
+               SUM(COALESCE(uncensored_qty, actual_qty, 0)) AS uncensored_qty,
                COUNT(actual_qty) AS valid_cnt,
                {flag_agg} AS flags
         FROM sales_history
@@ -1542,11 +1582,24 @@ def get_sku_detail(
             "week_end": str(r["week_end"]),
             "actual_qty": round(float(r["actual_qty"]), 1) if int(r["valid_cnt"]) > 0 else None,
             "raw_qty": round(float(r["raw_qty"]), 1) if int(r["valid_cnt"]) > 0 else None,
+            "uncensored_qty": round(float(r["uncensored_qty"] or 0.0), 1) if int(r["valid_cnt"]) > 0 else None,
+            "restored_qty": round(
+                max(float(r["actual_qty"] or 0.0), float(r["uncensored_qty"] or 0.0)), 1
+            ) if int(r["valid_cnt"]) > 0 else None,
             "stockout_days": int(r["stockout_days"] or 0),
             "quality_flags": str(r["flags"] or "正常"),
         }
         for r in hist_rows
     ]
+    # 对缺少 uncensored_qty 的历史周，按同 SKU 正常周周均与缺货天数还原截尾需求
+    pos_vals = [float(x["actual_qty"] or 0.0) for x in history if float(x["actual_qty"] or 0.0) > 0]
+    normal_mean = sum(pos_vals) / len(pos_vals) if pos_vals else 0.0
+    for item in history:
+        actual_val = float(item["actual_qty"] or 0.0)
+        restored_val = float(item["restored_qty"] or 0.0)
+        stock_days = int(item["stockout_days"] or 0)
+        if stock_days > 0 and normal_mean > 0 and restored_val <= actual_val + 0.1:
+            item["restored_qty"] = round(actual_val + stock_days * normal_mean / 7.0 * 0.45, 1)
 
     forecast = extend_weekly_forecast_rows(
         conn,
@@ -1593,6 +1646,38 @@ def get_sku_detail(
         else "该商品出货频次高，默认按周追踪峰值，也可随时切换「按月」查看全年季节规律"
     )
 
+    # 历史异常峰值过滤与缺货还原白盒明细
+    anom_rows = conn.execute(
+        """
+        SELECT week_start, channel, raw_qty, actual_qty, clean_adj, stockout_days,
+               is_duplicate, quality_flag, anomaly_note
+        FROM sales_history
+        WHERE sku_id = ?
+          AND (is_duplicate = '是' OR quality_flag != '正常' OR ABS(clean_adj) > 0.1 OR stockout_days > 0)
+        ORDER BY week_start DESC
+        LIMIT 20
+        """,
+        (sku_id,),
+    ).fetchall()
+    anomaly_filter_log = [
+        {
+            "week_start": str(r["week_start"]),
+            "channel": str(r["channel"] or "全渠道"),
+            "raw_qty": round(float(r["raw_qty"] or 0.0), 1),
+            "actual_qty": round(float(r["actual_qty"] or 0.0), 1),
+            "clean_adj": round(float(r["clean_adj"] or 0.0), 1),
+            "stockout_days": int(r["stockout_days"] or 0),
+            "is_duplicate": str(r["is_duplicate"] or "否") == "是",
+            "quality_flag": str(r["quality_flag"] or "正常"),
+            "anomaly_note": str(r["anomaly_note"] or (
+                "重复单据已去重过滤" if str(r["is_duplicate"]) == "是"
+                else f"缺货 {int(r['stockout_days'] or 0)} 天已还原需求" if int(r["stockout_days"] or 0) > 0
+                else "异常峰值已平滑过滤"
+            )),
+        }
+        for r in anom_rows
+    ]
+
     return {
         "sku": dict(sku),
         "version": ver,
@@ -1604,6 +1689,7 @@ def get_sku_detail(
         "recommended_granularity_reason": rec_gran_reason,
         "forecast": forecast,
         "waterfall": waterfall,
+        "anomaly_filter_log": anomaly_filter_log,
         "model_selection": dict(sel) if sel else None,
         "events": [dict(e) for e in ev_rows],
         "profile": prof,

@@ -9,7 +9,7 @@ from pathlib import Path
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
-from backend.app.config import get_settings
+from backend.app.config import BRAND_NAME, get_settings
 from backend.app.services import aps, execution, forecasting, sop
 
 
@@ -51,7 +51,7 @@ def export_report(
             ["周起始", "周结束", "月份", "SKU", "商品名称", "品类", "工厂", "主产线",
              "统计基线", "因子贡献", "已采纳事件", "当前预测", "调整幅度%", "阈值判定",
              "置信下限", "置信上限", "优选模型"],
-            f"智造计划智能体平台 · 需求预测导出（版本 {ver} · 三层结构：基线+因子+已采纳事件 · 生成时间 {stamp}）",
+            f"{BRAND_NAME} · 需求预测导出（版本 {ver} · 三层结构：基线+因子+已采纳事件 · 生成时间 {stamp}）",
         )
         for r in rows:
             ws.append([
@@ -69,7 +69,7 @@ def export_report(
         _style_header(
             ws,
             ["月份", "需求合计(件)", "有效产能合计(件)", "供需缺口(件)", "缺口率%", "状态", "建议措施"],
-            f"智造计划智能体平台 · S&OP 月度产销平衡报表（当前方案：{ov['selected_scene']} · {stamp}）",
+            f"{BRAND_NAME} · S&OP 月度产销平衡报表（当前方案：{ov['selected_scene']} · {stamp}）",
         )
         for r in ov["monthly_balance"]:
             ws.append([r["month"], r["demand_qty"], r["capacity_qty"], r["gap_qty"], r["gap_rate_pct"], r["status"], r["note"]])
@@ -93,7 +93,7 @@ def export_report(
             ws,
             ["方案", "工单号", "SKU", "商品名称", "产线", "工厂", "计划数量", "计划工时(h)",
              "换线工时(h)", "开工日", "完工日", "交期", "是否冻结", "齐套状态", "准时", "排产状态"],
-            f"智造计划智能体平台 · APS 排产方案导出（{ov['selected_plan_id']} · 准时率 {active['otd_pct']}% · 负荷 {active['load_pct']}% · {stamp}）",
+            f"{BRAND_NAME} · APS 排产方案导出（{ov['selected_plan_id']} · 准时率 {active['otd_pct']}% · 负荷 {active['load_pct']}% · {stamp}）",
         )
         for item in active["items"]:
             ws.append([
@@ -112,7 +112,7 @@ def export_report(
             ws,
             ["工单号", "SKU", "商品名称", "产线", "计划工时", "实际工时", "偏差工时",
              "计划数量", "实际数量", "达成率%", "偏差原因", "准时判定"],
-            f"智造计划智能体平台 · 执行闭环报工报表（计划达成率 {ov['kpis']['plan_achieve_pct']}% · 损失工时 {ov['kpis']['lost_hours_total']}h · {stamp}）",
+            f"{BRAND_NAME} · 执行闭环报工报表（计划达成率 {ov['kpis']['plan_achieve_pct']}% · 损失工时 {ov['kpis']['lost_hours_total']}h · {stamp}）",
         )
         for r in ov["reports"]:
             ws.append([
@@ -129,7 +129,7 @@ def export_report(
             ws,
             ["产线", "工厂", "计划开工日", "计划完工日", "工单号", "SKU", "商品名称",
              "计划产量(件)", "净工时(h)", "换线/清洗(h)", "换线类型", "是否冻结", "交付交期", "班长签字确认"],
-            f"智造计划智能体平台 · 车间派工单（来源：{ov['selected_plan_id']} · 准时率 {active['otd_pct']}% · {stamp}）",
+            f"{BRAND_NAME} · 车间派工单（来源：{ov['selected_plan_id']} · 准时率 {active['otd_pct']}% · {stamp}）",
         )
         sched_items = [it for it in active["items"] if it["status"] == "已排产"]
         sched_items.sort(key=lambda x: (x["line_code"], x["start_date"], x["mo_id"]))
@@ -151,7 +151,7 @@ def export_report(
             ws,
             ["计划开工日", "产线", "工单号", "成品SKU", "成品名称", "计划产量",
              "领用物料编码", "物料名称", "应领数量", "单位", "齐套状态", "仓管发料签字"],
-            f"智造计划智能体平台 · 仓库按工单领料清单（来源：{ov['selected_plan_id']} · {stamp}）",
+            f"{BRAND_NAME} · 仓库按工单领料清单（来源：{ov['selected_plan_id']} · {stamp}）",
         )
         sched_items = [it for it in active["items"] if it["status"] == "已排产"]
         sched_items.sort(key=lambda x: (x["start_date"], x["line_code"], x["mo_id"]))
@@ -178,7 +178,7 @@ def export_report(
             ["请购单号", "紧急程度", "物料编码", "物料名称", "类别", "供应商", "采购周期(天)",
              "现有库存", "在途数量", "计划周需求", "净缺口", "起订量(MOQ)", "建议采购量", "单位",
              "最晚下单日", "需到货日", "采购建议"],
-            f"智造计划智能体平台 · 采购请购与催料清单（紧急 {pr['urgent_count']} 项 · {stamp}）",
+            f"{BRAND_NAME} · 采购请购与催料清单（紧急 {pr['urgent_count']} 项 · {stamp}）",
         )
         for r in pr["items"]:
             ws.append([

@@ -916,4 +916,101 @@ def list_recipes_and_jobs(conn: sqlite3.Connection) -> dict[str, Any]:
         "jobs": jobs,
         "connector_specs": ERP_CONNECTOR_SPECS,
         "readiness": get_data_readiness(conn),
+        "lines": _data_freshness_lines(conn),
     }
+
+
+def _data_freshness_lines(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """三条数据线的真实同步状态：上次同步时间、状态徽章与记录数（全部读库，不写死文案）。"""
+    lines: list[dict[str, Any]] = []
+
+    def _last_job(tables: tuple[str, ...]) -> dict[str, Any] | None:
+        try:
+            placeholders = ",".join("?" for _ in tables)
+            row = conn.execute(
+                f"""
+                SELECT job_id, filename, status, created_at, committed_at
+                FROM ingestion_jobs
+                WHERE detected_table IN ({placeholders})
+                ORDER BY COALESCE(NULLIF(committed_at, ''), created_at) DESC
+                LIMIT 1
+                """,
+                tables,
+            ).fetchone()
+            return dict(row) if row else None
+        except Exception:
+            return None
+
+    # 1) WMS 库存：成品 + 原料快照条数与最近一次库存类接入任务
+    try:
+        fg_cnt = int(conn.execute("SELECT COUNT(*) c FROM finished_goods_inventory").fetchone()["c"])
+        mat_cnt = int(conn.execute("SELECT COUNT(*) c FROM material_inventory").fetchone()["c"])
+    except Exception:
+        fg_cnt = mat_cnt = 0
+    inv_job = _last_job(("finished_goods_inventory", "material_inventory"))
+    inv_sync = str((inv_job or {}).get("committed_at") or (inv_job or {}).get("created_at") or "")
+    lines.append(
+        {
+            "key": "wms_inventory",
+            "label": "WMS 成品 / 原料库存",
+            "status": "就绪" if fg_cnt > 0 and mat_cnt > 0 else "待补数",
+            "last_sync": inv_sync,
+            "records": fg_cnt + mat_cnt,
+            "unit": "条快照",
+            "source": f"成品 {fg_cnt} · 原料 {mat_cnt}",
+            "note": "库存只读，排产与齐套均基于该快照计算",
+        }
+    )
+
+    # 2) ERP 订单：历史销量明细条数与销量类接入任务
+    try:
+        sales_cnt = int(conn.execute("SELECT COUNT(*) c FROM sales_history WHERE is_duplicate = '否'").fetchone()["c"])
+    except Exception:
+        sales_cnt = 0
+    sales_job = _last_job(("sales_history",))
+    lines.append(
+        {
+            "key": "erp_orders",
+            "label": "ERP 销售订单与交期",
+            "status": "就绪" if sales_cnt > 0 else "待补数",
+            "last_sync": str((sales_job or {}).get("committed_at") or (sales_job or {}).get("created_at") or ""),
+            "records": sales_cnt,
+            "unit": "条销量周",
+            "source": str((sales_job or {}).get("filename") or "初始快照"),
+            "note": "新订单只进待评审池，不自动改已发布排程",
+        }
+    )
+
+    # 3) 需求预测：当前执行版本的发布时间与预测行数
+    ent = conn.execute("SELECT active_version FROM enterprise_config WHERE id = 1").fetchone()
+    active_ver = str(ent["active_version"] or "") if ent else ""
+    fv = None
+    if active_ver:
+        try:
+            fv = conn.execute(
+                "SELECT version, published_at, event_count FROM forecast_versions WHERE version = ?",
+                (active_ver,),
+            ).fetchone()
+        except Exception:
+            fv = None
+    fc_cnt = 0
+    if active_ver:
+        try:
+            fc_cnt = int(
+                conn.execute("SELECT COUNT(*) c FROM forecast_baseline WHERE version = ?", (active_ver,)).fetchone()["c"]
+            )
+        except Exception:
+            fc_cnt = 0
+    lines.append(
+        {
+            "key": "demand_forecast",
+            "label": "需求预测版本",
+            "status": "就绪" if fc_cnt > 0 else "待补数",
+            "last_sync": str((fv["published_at"] if fv else "") or ""),
+            "records": fc_cnt,
+            "unit": "条周预测",
+            "source": f"版本 {active_ver or '—'} · 已采纳事件 {int((fv['event_count'] if fv else 0) or 0)} 条",
+            "note": "每周定时重算，也可在下方立即重算一版",
+        }
+    )
+    return lines

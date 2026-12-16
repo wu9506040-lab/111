@@ -142,7 +142,7 @@ interface RoiDashboard {
   }[];
 }
 
-export default function OpsPage() {
+export default function OpsPage({ embedded = false }: { embedded?: boolean }) {
   const { factory, refreshTick, refreshAll, pushToast, canAct, roleDenyReason } = useAppContext();
   const canApproveOps = canAct(['管理层', '计划主管']);
   const opsDenyTip = roleDenyReason(['管理层', '计划主管']);
@@ -293,32 +293,42 @@ export default function OpsPage() {
 
   return (
     <div>
-      <div className="page-head">
-        <div>
-          <h1 style={{ display: 'flex', alignItems: 'center' }}>
-            计划指挥与拍板台
-            <InfoTip
-              title="计划指挥中心"
-              text="全链路一键或定时运行计划，集中处理 AI 提请拍板的少数例外、审核异常事件，并支持规则沉淀与安全回滚。"
-            />
-          </h1>
+      {!embedded && (
+        <div className="page-head">
+          <div>
+            <h1 style={{ display: 'flex', alignItems: 'center' }}>
+              计划指挥与拍板台
+              <InfoTip
+                title="计划指挥中心"
+                text="全链路一键或定时运行计划，集中处理 AI 提请拍板的少数例外、审核异常事件，并支持规则沉淀与安全回滚。"
+              />
+            </h1>
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            {data.pending_review_count > 0 && (
+              <button
+                className="btn btn-sm"
+                disabled={!canApproveOps || clearingInbox}
+                title={opsDenyTip || '一键归档所有示例待办与待澄清，进入清爽空白收件箱（不删业务数据）'}
+                onClick={() => void handleClearInbox()}
+              >
+                {clearingInbox ? '归档中…' : '清空当前待办'}
+              </button>
+            )}
+            <span className={`pill ${data.pending_review_count > 0 ? 'pill-risk' : 'pill-ok'}`} style={{ padding: '6px 12px', fontSize: 12 }}>
+              {data.pending_review_count > 0 ? `待处理：${data.pending_review_count} 条` : '已全部处理'}
+            </span>
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          {data.pending_review_count > 0 && (
-            <button
-              className="btn btn-sm"
-              disabled={!canApproveOps || clearingInbox}
-              title={opsDenyTip || '一键归档所有示例待办与待澄清，进入清爽空白收件箱（不删业务数据）'}
-              onClick={() => void handleClearInbox()}
-            >
-              {clearingInbox ? '归档中…' : '清空当前待办'}
-            </button>
-          )}
-          <span className={`pill ${data.pending_review_count > 0 ? 'pill-risk' : 'pill-ok'}`} style={{ padding: '6px 12px', fontSize: 12 }}>
-            {data.pending_review_count > 0 ? `待处理：${data.pending_review_count} 条` : '已全部处理'}
+      )}
+      {embedded && (
+        <div className="gov-embedded-bar">
+          <span>计划指挥与系统日志：待拍板例外、知识库规则、安全回滚快照</span>
+          <span className={`pill ${data.pending_review_count > 0 ? 'pill-risk' : 'pill-ok'}`}>
+            {data.pending_review_count > 0 ? `待处理 ${data.pending_review_count} 条` : '已全部处理'}
           </span>
         </div>
-      </div>
+      )}
 
       <div className="tabs" style={{ marginBottom: 14 }}>
         <button className={`tab-btn ${opsTab === 'command' ? 'active' : ''}`} onClick={() => setOpsTab('command')}>

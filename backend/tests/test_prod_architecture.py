@@ -41,7 +41,8 @@ def test_postgres_sql_dialect_translator_and_schema_pg_exists():
     assert "ON CONFLICT DO NOTHING" in pg_ins
     pg_info = adapter.translate_sql_for_pg("PRAGMA table_info(sales_history)")
     assert "information_schema.columns" in pg_info and "sales_history" in pg_info
-    assert Path("backend/app/db/schema_pg.sql").is_file()
+    repo_root = Path(__file__).resolve().parents[2]
+    assert (repo_root / "backend" / "app" / "db" / "schema_pg.sql").is_file()
 
 
 def test_bom_cycle_detection_and_safe_explosion():

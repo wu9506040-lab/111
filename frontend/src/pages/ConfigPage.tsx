@@ -254,7 +254,7 @@ const STATUS_META: Record<string, { label: string; cls: string }> = {
   rejected: { label: '已驳回', cls: 'pill-risk' },
 };
 
-export default function ConfigPage() {
+export default function ConfigPage({ embedded = false }: { embedded?: boolean }) {
   const { factory, version, refreshTick, refreshAll, askAiWith } = useAppContext();
   const [tab, setTab] = useState<ConfigTab>('enterprise');
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -612,20 +612,30 @@ export default function ConfigPage() {
 
   return (
     <div>
-      <div className="page-head">
-        <div>
-          <h1 style={{ display: 'flex', alignItems: 'center' }}>
-            数据中台与系统配置
-            <InfoTip
-              title="数据中台与配置中心"
-              text="集中管理企业制度文档自动解析、异构表格智能接入、12 步数据清洗、商品档案、产线与加班成本约束及大模型连接。"
-            />
-          </h1>
+      {!embedded && (
+        <div className="page-head">
+          <div>
+            <h1 style={{ display: 'flex', alignItems: 'center' }}>
+              数据中台与系统配置
+              <InfoTip
+                title="数据中台与配置中心"
+                text="集中管理企业制度文档自动解析、异构表格智能接入、12 步数据清洗、商品档案、产线与加班成本约束及大模型连接。"
+              />
+            </h1>
+          </div>
+          <button className="btn btn-primary btn-sm" onClick={() => setWizardOpen(true)}>
+            初始化向导
+          </button>
         </div>
-        <button className="btn btn-primary btn-sm" onClick={() => setWizardOpen(true)}>
-          初始化向导
-        </button>
-      </div>
+      )}
+      {embedded && (
+        <div className="gov-embedded-bar">
+          <span>参数与规则配置：偏好开关、清洗、数据接入、产线约束、模型服务</span>
+          <button className="btn btn-primary btn-sm" onClick={() => setWizardOpen(true)}>
+            初始化向导
+          </button>
+        </div>
+      )}
       <OnboardingWizardModal open={wizardOpen} onClose={() => setWizardOpen(false)} />
 
       {banner && <div className={`banner banner-${banner.type}`}>{banner.text}</div>}

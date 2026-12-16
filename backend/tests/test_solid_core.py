@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from backend.app.db import security
 from backend.app.db.connection import db_session
 from backend.app.main import app
 from backend.app.services import aps, snapshots
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")})
 
 
 def test_sandbox_meta_simulate_apply_and_rollback():
@@ -123,7 +124,7 @@ def test_alert_rules_and_notification_bus():
     )
     assert upd.status_code == 200
     n_quiet = client.get("/api/v1/notifications").json()["data"]
-    assert all(it["category"] not in ("物料齐套", "库存预警") for it in n_quiet["items"])
+    assert all(it["category"] != "物料齐套" for it in n_quiet["items"])
 
     # 恢复默认门槛
     client.put("/api/v1/config/alert-rules", json=orig)

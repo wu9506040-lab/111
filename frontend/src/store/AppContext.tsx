@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiGet, apiPost } from '../api/client';
+import { apiDelete, apiGet, apiPost, apiPostForm } from '../api/client';
 
 export interface LocalUser {
   user_id: string;
@@ -23,6 +23,21 @@ export interface MetaContextData {
   factories: { factory_code: string; factory_name: string }[];
   versions: { version: string; batch_id: string; status: string; published_at: string }[];
   badges: { pending_reviews: number; pending_events: number; unseen_profiles: number };
+  policy_ui?: {
+    aps_edit_mode: 'strict_sandbox' | 'protected_with_override' | 'direct_edit';
+    freeze_mode?: 'fixed_days' | 'order_status' | 'hybrid';
+    allow_freeze_gap_insert?: boolean;
+    sandbox_auto_navigate_aps: boolean;
+    default_regenerate_mode: 'keep_locked' | 'clear_manual' | 'sync_demand_full';
+    enable_ss_borrow_pool: boolean;
+    enable_shelf_life_control: boolean;
+    changeover_mode: 'allergen_cip' | 'color_scent_clean' | 'mold_tooling' | 'none';
+    hold_stage_label: string;
+    primary_unit: string;
+    warehouse_mode: string;
+    template_code: string;
+    template_name: string;
+  };
   llm_configured: boolean;
   llm_model: string;
 }
@@ -32,6 +47,278 @@ export interface ToastItem {
   kind: 'ok' | 'err' | 'info' | 'warn';
   text: string;
 }
+
+export interface SimParams {
+  event_type: 'insert' | 'factory' | 'market' | 'material';
+  sku_id: string;
+  sku_name: string;
+  line_code: string;
+  line_name: string;
+  material_code: string;
+  material_name: string;
+  qty: number;
+  pct: number;
+  hours: number;
+  delay_days: number;
+  target_date: string;
+  note: string;
+}
+
+export interface SimStrategies {
+  enable_transfer: boolean;
+  transfer_qty: number;
+  use_alternate_material: boolean;
+  overtime_hours: 0 | 4 | 8;
+}
+
+export interface SimApsOverride {
+  mo_id: string;
+  line_code: string;
+  start_date: string;
+  due_date: string;
+}
+
+export interface SimCompareRow {
+  metric: string;
+  unit: string;
+  before: number;
+  after: number;
+  delta: number;
+  good: boolean;
+}
+
+export interface SimStep {
+  step_no: number;
+  key: 'parse' | 'inventory' | 'schedule' | 'finance';
+  title: string;
+  status: 'ok' | 'warn';
+  summary: string;
+  details?: string[];
+  comparison?: SimCompareRow[];
+}
+
+export interface SimChangeItem {
+  id: string;
+  domain: 'demand' | 'inventory' | 'aps';
+  title: string;
+  detail: string;
+  selected: boolean;
+}
+
+export interface SimOptionsMeta {
+  skus: { sku_id: string; sku_name: string; main_line: string }[];
+  lines: { line_code: string; line_name: string }[];
+  materials: { material_code: string; material_name: string }[];
+}
+
+/** 一次模拟推演的后端返回：事件类型、4步白盒流水、可编辑参数、策略组合与改前改后差值。 */
+export interface SimResult {
+  event_type: 'factory' | 'insert' | 'market' | 'material' | 'mixed' | 'clarify';
+  needs_clarification?: boolean;
+  clarification_message?: string;
+  examples?: { id: string; label: string; text: string }[];
+  scope_rule: string;
+  summary: string;
+  parsed_params?: SimParams | null;
+  strategies?: SimStrategies;
+  steps?: SimStep[];
+  change_items?: SimChangeItem[];
+  options_meta?: SimOptionsMeta;
+  diff: {
+    old_forecast_sum: number;
+    new_forecast_sum: number;
+    old_late_count: number;
+    new_late_count: number;
+    old_otd: number;
+    new_otd: number;
+    old_inventory_qty?: number;
+    new_inventory_qty?: number;
+    old_kitting_pct?: number;
+    new_kitting_pct?: number;
+    net_profit_delta_wan?: number;
+    line_code?: string;
+    old_line_load?: number;
+    new_line_load?: number;
+    transfer_trucks?: number;
+    freight_cost_yuan?: number;
+    src_remain_dos?: number;
+    overtime_cost_yuan?: number;
+  };
+  demand_draft: Record<string, unknown> | null;
+  inventory_draft: Record<string, unknown> | null;
+  aps_draft: Record<string, unknown> | null;
+  maint_blocks: Record<string, unknown>[];
+  computed_at: string;
+  parsed_by: string;
+  actor: string;
+}
+
+export interface SimState {
+  active: boolean;
+  composerOpen: boolean;
+  running: boolean;
+  events: string[];
+  result: SimResult | null;
+  /** 三侧影响范围：由后端 event_type 自动点亮，也允许人工改只看某几侧。 */
+  affected: { demand: boolean; inventory: boolean; aps: boolean };
+  /** 计划员在甘特草稿上手工挪过的工单，发布时一并落库。 */
+  apsDraftEdited: Record<string, unknown> | null;
+  /** 计划员在甘特图沙箱中的手调覆盖清单（供 recompute 回算与 publish 落库）。 */
+  apsOverrides: SimApsOverride[];
+  publishedVersion: string;
+  /** 发布后由治理中心统一签发的变更单号（CR-YYYYMMDD-NN）。 */
+  publishedCr: string;
+}
+
+export interface SandboxKpis {
+  otd_pct: number;
+  late_jobs: number;
+  overflow_jobs: number;
+  total_jobs: number;
+  avg_load_pct: number;
+  max_line_load_pct: number;
+  bottleneck_line: string;
+  overloaded_days_count: number;
+  overtime_cost_yuan: number;
+  demand_total_qty: number;
+  scheduled_total_qty: number;
+  gap_cases: number;
+  fulfillment_rate_pct: number;
+  net_profit_wan?: number;
+  kitting_rate_pct?: number;
+  setup_and_cip_hours?: number;
+}
+
+export interface SandboxComparison {
+  formal: SandboxKpis;
+  sandbox: SandboxKpis;
+  delta: {
+    otd_pct: number;
+    gap_cases: number;
+    max_line_load_pct: number;
+    avg_load_pct: number;
+    extra_cost_yuan: number;
+    fulfillment_rate_pct: number;
+    late_jobs: number;
+    net_profit_delta_wan?: number;
+    kitting_rate_delta?: number;
+    setup_hours_delta?: number;
+  };
+}
+
+export interface SandboxOpRecord {
+  id: string;
+  op_type: string;
+  label: string;
+  at: string;
+}
+
+export interface SandboxWoDiffItem {
+  mo_id: string;
+  sku_id: string;
+  sku_name: string;
+  line_code: string;
+  plan_qty: number;
+  start_date?: string;
+  due_date?: string;
+  status?: string;
+  changes?: Record<string, { formal: unknown; sandbox: unknown }>;
+}
+
+export interface SandboxWoDiff {
+  added: SandboxWoDiffItem[];
+  removed: SandboxWoDiffItem[];
+  modified: SandboxWoDiffItem[];
+  summary_text?: string;
+}
+
+export interface SandboxConflictAlert {
+  level: 'error' | 'warn';
+  code: string;
+  message: string;
+  mo_id?: string;
+  line_code?: string;
+}
+
+export interface SandboxCandidate {
+  candidate_id: string;
+  title: string;
+  subtitle: string;
+  strategy_tag: string;
+  recommended?: boolean;
+  ops_count: number;
+  comparison: SandboxComparison;
+  wo_diff: SandboxWoDiff;
+  conflict_alerts: SandboxConflictAlert[];
+}
+
+export interface SandboxEventMeta {
+  event_text?: string;
+  event_type?: string;
+  summary?: string;
+  parsed_params?: Record<string, unknown>;
+}
+
+export interface SandboxPayload {
+  session_id: string;
+  factory: string;
+  actor: string;
+  created_at: string;
+  ops_count: number;
+  ops: SandboxOpRecord[];
+  comparison: SandboxComparison;
+  aps_overview: Record<string, unknown>;
+  demand_board: Record<string, unknown>;
+  event_meta?: SandboxEventMeta | null;
+  candidates?: SandboxCandidate[];
+  active_candidate_id?: string;
+  wo_diff?: SandboxWoDiff;
+  conflict_alerts?: SandboxConflictAlert[];
+  last_op_summary?: {
+    squeezed_orders?: Record<string, unknown>[];
+    pushed_orders?: Record<string, unknown>[];
+    conflict_warnings?: string[];
+  };
+}
+
+export interface SandboxCommitReceipt {
+  applied_ops_count: number;
+  rollback_snapshot_id: string;
+  change_request_id?: string;
+  note?: string;
+  committed_at: string;
+}
+
+export interface SandboxState {
+  active: boolean;
+  sessionId: string;
+  running: boolean;
+  composerOpen: boolean;
+  data: SandboxPayload | null;
+  lastCommitReceipt: SandboxCommitReceipt | null;
+}
+
+const EMPTY_SANDBOX: SandboxState = {
+  active: false,
+  sessionId: '',
+  running: false,
+  composerOpen: false,
+  data: null,
+  lastCommitReceipt: null,
+};
+
+const EMPTY_SIM: SimState = {
+  active: false,
+  composerOpen: false,
+  running: false,
+  events: [],
+  result: null,
+  affected: { demand: false, inventory: false, aps: false },
+  apsDraftEdited: null,
+  apsOverrides: [],
+  publishedVersion: '',
+  publishedCr: '',
+};
 
 interface AppContextValue {
   meta: MetaContextData | null;
@@ -59,6 +346,46 @@ interface AppContextValue {
   loginUser: (username: string, password: string) => Promise<void>;
   canAct: (allowedRoles: string[]) => boolean;
   roleDenyReason: (allowedRoles: string[]) => string;
+  simState: SimState;
+  openGlobalSim: () => void;
+  exitGlobalSim: () => void;
+  resetGlobalSim: () => void;
+  runGlobalSimEvent: (text: string, files?: File[]) => Promise<SimResult | null>;
+  recomputeGlobalSim: (
+    params: SimParams,
+    strategies: SimStrategies,
+    apsOverrides?: SimApsOverride[],
+  ) => Promise<SimResult | null>;
+  applySimApsOverride: (override: SimApsOverride) => Promise<SimResult | null>;
+  updateSimStrategies: (patch: Partial<SimStrategies>) => Promise<SimResult | null>;
+  setSimAffected: (next: { demand: boolean; inventory: boolean; aps: boolean }) => void;
+  setApsDraftEdited: (draft: Record<string, unknown> | null) => void;
+  publishGlobalSim: (opts?: {
+    demandVersionName?: string;
+    apsVersionName?: string;
+    note?: string;
+    selectedChangeIds?: string[];
+  }) => Promise<void>;
+  sandbox: SandboxState;
+  startSandbox: (openComposer?: boolean) => Promise<SandboxPayload | null>;
+  startEventSandbox: (eventText: string) => Promise<SandboxPayload | null>;
+  selectSandboxCandidate: (candidateId: string) => Promise<SandboxPayload | null>;
+  setSandboxComposerOpen: (open: boolean) => void;
+  runSandboxOp: (opType: string, payload: Record<string, unknown>) => Promise<SandboxPayload | null>;
+  undoSandboxOp: () => Promise<SandboxPayload | null>;
+  commitSandbox: (note?: string) => Promise<boolean>;
+  rollbackLastCommit: () => Promise<boolean>;
+  dismissCommitReceipt: () => void;
+  discardSandbox: () => Promise<void>;
+}
+
+const GOVERNANCE_ROUTE = '/governance';
+
+/** 兼容历史账号数据：治理中心入口对所有岗位开放，缺失时前端补齐，避免被路由守卫误拦。 */
+function withGovernanceRoute(user: LocalUser): LocalUser {
+  const routes = user.allowed_routes || [];
+  if (routes.includes(GOVERNANCE_ROUTE)) return user;
+  return { ...user, allowed_routes: [...routes, GOVERNANCE_ROUTE] };
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -74,12 +401,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
   const [users, setUsers] = useState<LocalUser[]>([]);
+  const [simState, setSimState] = useState<SimState>(EMPTY_SIM);
+  const [sandbox, setSandbox] = useState<SandboxState>(EMPTY_SANDBOX);
   const [currentUser, setCurrentUser] = useState<LocalUser>({
     user_id: 'U-ADMIN',
     username: 'admin',
     display_name: '张厂长',
     role: '管理层',
-    allowed_routes: ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config'],
+    allowed_routes: ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'],
   });
 
   const loadMeta = useCallback(() => {
@@ -96,26 +425,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [loadMeta, refreshTick]);
 
   useEffect(() => {
+    let alive = true;
+    const ensureSignedSession = async () => {
+      try {
+        const me = await apiGet<LocalUser & { authenticated?: boolean }>('/auth/me');
+        if (!alive) return;
+        if (me && me.authenticated) {
+          setCurrentUser(withGovernanceRoute(me));
+          return;
+        }
+        const switched = await apiPost<LocalUser & { token: string }>('/auth/switch', { username: 'admin' });
+        if (!alive) return;
+        if (switched.token) window.localStorage.setItem('platform_auth_token', switched.token);
+        setCurrentUser(withGovernanceRoute({
+          user_id: switched.user_id,
+          username: switched.username,
+          display_name: switched.display_name,
+          role: switched.role,
+          allowed_routes: switched.allowed_routes,
+        }));
+      } catch {
+        // 保持只读降级态
+      }
+    };
+    void ensureSignedSession();
     apiGet<{ users: LocalUser[] }>('/auth/users')
       .then((res) => {
-        if (res.users?.length) {
-          setUsers(res.users);
-          setCurrentUser((prev) => res.users.find((u) => u.username === prev.username) || res.users[0]);
-        }
+        if (!alive || !res.users?.length) return;
+        const normalized = res.users.map(withGovernanceRoute);
+        setUsers(normalized);
       })
       .catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, []);
 
   const switchUser = useCallback(async (username: string) => {
     const res = await apiPost<LocalUser & { token: string }>('/auth/switch', { username });
     if (res.token) window.localStorage.setItem('platform_auth_token', res.token);
-    setCurrentUser({
+    setCurrentUser(withGovernanceRoute({
       user_id: res.user_id,
       username: res.username,
       display_name: res.display_name,
       role: res.role,
       allowed_routes: res.allowed_routes,
-    });
+    }));
     setToasts((prev) => [
       ...prev.slice(-3),
       { id: `u-${Date.now()}`, kind: 'info', text: `已切换身份：${res.display_name}（${res.role} · RBAC 权限已生效）` },
@@ -125,13 +480,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const loginUser = useCallback(async (username: string, password: string) => {
     const res = await apiPost<LocalUser & { token: string }>('/auth/login', { username, password });
     if (res.token) window.localStorage.setItem('platform_auth_token', res.token);
-    setCurrentUser({
+    setCurrentUser(withGovernanceRoute({
       user_id: res.user_id,
       username: res.username,
       display_name: res.display_name,
       role: res.role,
       allowed_routes: res.allowed_routes,
-    });
+    }));
     setToasts((prev) => [
       ...prev.slice(-3),
       { id: `l-${Date.now()}`, kind: 'ok', text: `登录成功：${res.display_name}（${res.role}）` },
@@ -180,6 +535,426 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [canAct, currentUser],
   );
 
+  // ---------------- 统一事件驱动快照沙箱（单轨真引擎） ----------------
+  const setSandboxComposerOpen = useCallback((open: boolean) => {
+    setSandbox((prev) => ({ ...prev, composerOpen: open }));
+  }, []);
+
+  const dismissCommitReceipt = useCallback(() => {
+    setSandbox((prev) => ({ ...prev, lastCommitReceipt: null }));
+  }, []);
+
+  const startSandbox = useCallback(async (openComposer = true): Promise<SandboxPayload | null> => {
+    setSimState(EMPTY_SIM);
+    setSandbox((prev) => ({ ...prev, active: true, running: true, composerOpen: openComposer }));
+    try {
+      const res = await apiPost<SandboxPayload>('/sandbox/start', {
+        factory,
+        actor: currentUser.display_name,
+      });
+      setSandbox((prev) => ({
+        active: true,
+        sessionId: res.session_id,
+        running: false,
+        composerOpen: openComposer,
+        data: res,
+        lastCommitReceipt: prev.lastCommitReceipt,
+      }));
+      pushToast('info', '已开启统一事件推演沙箱：可输入突发事件一键演算 3 套可执行候选方案，或直接在甘特图/需求页自由微调');
+      return res;
+    } catch (err) {
+      setSandbox(EMPTY_SANDBOX);
+      pushToast('err', err instanceof Error ? err.message : '开启模拟推演沙箱失败');
+      return null;
+    }
+  }, [factory, currentUser.display_name, pushToast]);
+
+  const startEventSandbox = useCallback(
+    async (eventText: string): Promise<SandboxPayload | null> => {
+      const trimmed = (eventText || '').trim();
+      if (!trimmed) return null;
+      setSimState(EMPTY_SIM);
+      setSandbox((prev) => ({ ...prev, active: true, running: true }));
+      try {
+        const res = await apiPost<SandboxPayload>('/sandbox/event', {
+          event_text: trimmed,
+          factory,
+          actor: currentUser.display_name,
+        });
+        setSandbox((prev) => ({
+          active: true,
+          sessionId: res.session_id,
+          running: false,
+          composerOpen: false,
+          data: res,
+          lastCommitReceipt: prev.lastCommitReceipt,
+        }));
+        const candCount = res.candidates?.length ?? 0;
+        pushToast('ok', `确定性 APS 沙箱已针对突发事件演算完成 ${candCount} 套可执行工单候选方案，可并排对比并自由微调`);
+        return res;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '突发事件沙箱推演失败');
+        return null;
+      }
+    },
+    [factory, currentUser.display_name, pushToast],
+  );
+
+  const selectSandboxCandidate = useCallback(
+    async (candidateId: string): Promise<SandboxPayload | null> => {
+      if (!sandbox.sessionId) return null;
+      setSandbox((prev) => ({ ...prev, running: true }));
+      try {
+        const res = await apiPost<SandboxPayload>(`/sandbox/${sandbox.sessionId}/select-candidate`, {
+          candidate_id: candidateId,
+          actor: currentUser.display_name,
+        });
+        setSandbox((prev) => ({ ...prev, active: true, sessionId: res.session_id, running: false, data: res }));
+        const activeTitle = res.candidates?.find((c) => c.candidate_id === candidateId)?.title || candidateId;
+        pushToast('ok', `已切换至「${activeTitle}」，甘特图与工单清单已同步刷新，可继续精细微调`);
+        return res;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '切换候选方案失败');
+        return null;
+      }
+    },
+    [sandbox.sessionId, currentUser.display_name, pushToast],
+  );
+
+  const runSandboxOp = useCallback(
+    async (opType: string, payload: Record<string, unknown>): Promise<SandboxPayload | null> => {
+      let sid = sandbox.sessionId;
+      if (!sid) {
+        const started = await startSandbox(false);
+        if (!started) return null;
+        sid = started.session_id;
+      }
+      setSandbox((prev) => ({ ...prev, running: true }));
+      try {
+        const res = await apiPost<SandboxPayload>(`/sandbox/${sid}/op`, {
+          op_type: opType,
+          payload,
+          actor: currentUser.display_name,
+        });
+        setSandbox((prev) => ({ ...prev, active: true, sessionId: res.session_id, running: false, data: res }));
+        const alerts = res.conflict_alerts ?? [];
+        if (alerts.some((a) => a.level === 'error')) {
+          pushToast('warn', `⚠ 排程引擎检测到真实冲突：${alerts[0].message}`);
+        }
+        return res;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '沙箱操作执行失败');
+        return null;
+      }
+    },
+    [sandbox.sessionId, startSandbox, currentUser.display_name, pushToast],
+  );
+
+  const undoSandboxOp = useCallback(async (): Promise<SandboxPayload | null> => {
+    if (!sandbox.sessionId) return null;
+    setSandbox((prev) => ({ ...prev, running: true }));
+    try {
+      const res = await apiPost<SandboxPayload>(`/sandbox/${sandbox.sessionId}/undo`, {});
+      setSandbox((prev) => ({ ...prev, active: true, sessionId: res.session_id, running: false, data: res }));
+      pushToast('ok', '已撤销沙箱内上一步操作并重新求解');
+      return res;
+    } catch (err) {
+      setSandbox((prev) => ({ ...prev, running: false }));
+      pushToast('warn', err instanceof Error ? err.message : '沙箱撤销失败');
+      return null;
+    }
+  }, [sandbox.sessionId, pushToast]);
+
+  const commitSandbox = useCallback(
+    async (note?: string): Promise<boolean> => {
+      if (!sandbox.sessionId) return false;
+      setSandbox((prev) => ({ ...prev, running: true }));
+      try {
+        const res = await apiPost<{
+          applied_ops_count: number;
+          rollback_snapshot_id: string;
+          change_request_id?: string;
+        }>(`/sandbox/${sandbox.sessionId}/commit`, {
+          actor: currentUser.display_name,
+          note: note || '',
+        });
+        const receipt: SandboxCommitReceipt = {
+          applied_ops_count: res.applied_ops_count,
+          rollback_snapshot_id: res.rollback_snapshot_id,
+          change_request_id: res.change_request_id,
+          note: note || '',
+          committed_at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+        };
+        setSandbox({ ...EMPTY_SANDBOX, lastCommitReceipt: receipt });
+        setSimState(EMPTY_SIM);
+        refreshAll();
+        pushToast(
+          'ok',
+          `已转正下发车间：${res.applied_ops_count} 项调整生效${res.change_request_id ? ` · 变更单 ${res.change_request_id}` : ''}（支持一键回滚）`,
+        );
+        return true;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '覆盖正式版失败');
+        return false;
+      }
+    },
+    [sandbox.sessionId, currentUser.display_name, refreshAll, pushToast],
+  );
+
+  const rollbackLastCommit = useCallback(async (): Promise<boolean> => {
+    const snapId = sandbox.lastCommitReceipt?.rollback_snapshot_id;
+    if (!snapId) return false;
+    try {
+      await apiPost(`/ops/snapshots/${snapId}/rollback`, { actor: currentUser.display_name });
+      setSandbox((prev) => ({ ...prev, lastCommitReceipt: null }));
+      refreshAll();
+      pushToast('ok', `已一键回滚至发布前快照 ${snapId}，正式工单与排程已完整还原`);
+      return true;
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : '版本快照回滚失败');
+      return false;
+    }
+  }, [sandbox.lastCommitReceipt, currentUser.display_name, refreshAll, pushToast]);
+
+  const discardSandbox = useCallback(async () => {
+    const sid = sandbox.sessionId;
+    setSandbox((prev) => ({ ...EMPTY_SANDBOX, lastCommitReceipt: prev.lastCommitReceipt }));
+    setSimState(EMPTY_SIM);
+    if (sid) {
+      try {
+        await apiDelete(`/sandbox/${sid}`);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+    refreshAll();
+    pushToast('info', '已放弃本次模拟推演，正式版计划已还原且毫发无损');
+  }, [sandbox.sessionId, refreshAll, pushToast]);
+
+  // ---------------- 全局模拟经营入口（已收敛至统一事件驱动沙箱，消除双轨冲突） ----------------
+  const openGlobalSim = useCallback(() => {
+    if (sandbox.active) {
+      setSandbox((prev) => ({ ...prev, composerOpen: true }));
+    } else {
+      void startSandbox(true);
+    }
+  }, [sandbox.active, startSandbox]);
+
+  const exitGlobalSim = useCallback(() => {
+    setSimState({ ...EMPTY_SIM });
+  }, []);
+
+  const resetGlobalSim = useCallback(() => {
+    setSimState((prev) => ({ ...EMPTY_SIM, active: prev.active, composerOpen: true }));
+  }, []);
+
+  const setSimAffected = useCallback((next: { demand: boolean; inventory: boolean; aps: boolean }) => {
+    setSimState((prev) => ({ ...prev, affected: next }));
+  }, []);
+
+  const setApsDraftEdited = useCallback((draft: Record<string, unknown> | null) => {
+    setSimState((prev) => ({
+      ...prev,
+      apsDraftEdited: draft,
+      affected: draft ? { ...prev.affected, aps: true } : prev.affected,
+    }));
+  }, []);
+
+  const runGlobalSimEvent = useCallback(
+    async (text: string, files?: File[]): Promise<SimResult | null> => {
+      const trimmed = (text || '').trim();
+      if (!trimmed && !(files && files.length)) return null;
+      setSimState((prev) => ({ ...prev, running: true, active: true }));
+      try {
+        const res = await apiPostForm<SimResult>('/sim/parse-and-run', { text: trimmed, factory, actor: currentUser.display_name }, files);
+        if (res.needs_clarification) {
+          setSimState((prev) => ({
+            ...prev,
+            running: false,
+            composerOpen: true,
+            result: res,
+          }));
+          pushToast('warn', res.clarification_message || '请描述具体的产销推演事件');
+          return res;
+        }
+        setSimState((prev) => ({
+          ...prev,
+          running: false,
+          composerOpen: false,
+          result: res,
+          events: [...prev.events, trimmed].filter(Boolean).slice(-6),
+          affected: {
+            demand: Boolean(res.demand_draft),
+            inventory: Boolean(res.inventory_draft),
+            aps: Boolean(res.aps_draft),
+          },
+          apsDraftEdited: res.aps_draft,
+          apsOverrides: [],
+        }));
+        return res;
+      } catch (err) {
+        setSimState((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '模拟推演失败');
+        return null;
+      }
+    },
+    [factory, currentUser.display_name, pushToast],
+  );
+
+  const recomputeGlobalSim = useCallback(
+    async (
+      params: SimParams,
+      strategies: SimStrategies,
+      apsOverrides?: SimApsOverride[],
+    ): Promise<SimResult | null> => {
+      const nextOverrides = apsOverrides ?? simState.apsOverrides;
+      setSimState((prev) => ({ ...prev, running: true, active: true }));
+      try {
+        const res = await apiPost<SimResult>('/sim/recompute', {
+          params,
+          strategies,
+          aps_overrides: nextOverrides,
+          factory,
+          actor: currentUser.display_name,
+          parsed_by: 'manual-recompute',
+        });
+        setSimState((prev) => ({
+          ...prev,
+          running: false,
+          result: res,
+          affected: {
+            demand: Boolean(res.demand_draft),
+            inventory: Boolean(res.inventory_draft),
+            aps: Boolean(res.aps_draft),
+          },
+          apsDraftEdited: res.aps_draft,
+          apsOverrides: nextOverrides,
+        }));
+        return res;
+      } catch (err) {
+        setSimState((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '按调整重算失败');
+        return null;
+      }
+    },
+    [factory, currentUser.display_name, pushToast, simState.apsOverrides],
+  );
+
+  const applySimApsOverride = useCallback(
+    async (override: SimApsOverride): Promise<SimResult | null> => {
+      const curParams = simState.result?.parsed_params;
+      if (!curParams) return null;
+      const curStrat: SimStrategies = simState.result?.strategies ?? {
+        enable_transfer: false,
+        transfer_qty: 0,
+        use_alternate_material: false,
+        overtime_hours: 0,
+      };
+      const nextOverrides = [
+        ...simState.apsOverrides.filter((o) => o.mo_id !== override.mo_id),
+        override,
+      ];
+      return recomputeGlobalSim(curParams, curStrat, nextOverrides);
+    },
+    [simState.result, simState.apsOverrides, recomputeGlobalSim],
+  );
+
+  const updateSimStrategies = useCallback(
+    async (patch: Partial<SimStrategies>): Promise<SimResult | null> => {
+      const curParams = simState.result?.parsed_params;
+      if (!curParams) return null;
+      const curStrat: SimStrategies = simState.result?.strategies ?? {
+        enable_transfer: false,
+        transfer_qty: 0,
+        use_alternate_material: false,
+        overtime_hours: 0,
+      };
+      const nextStrat: SimStrategies = { ...curStrat, ...patch };
+      return recomputeGlobalSim(curParams, nextStrat, simState.apsOverrides);
+    },
+    [simState.result, simState.apsOverrides, recomputeGlobalSim],
+  );
+
+  const publishGlobalSim = useCallback(
+    async (opts?: {
+      demandVersionName?: string;
+      apsVersionName?: string;
+      note?: string;
+      selectedChangeIds?: string[];
+    }) => {
+      const res = simState.result;
+      const hasApsDraft = Boolean(simState.apsDraftEdited);
+      if ((!res || res.needs_clarification) && !hasApsDraft) {
+        pushToast('warn', '还没有可发布的推演结果或排产草稿');
+        return;
+      }
+      const stamp = new Date();
+      const ymd = `${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, '0')}${String(stamp.getDate()).padStart(2, '0')}`;
+      const demandName = opts?.demandVersionName || `FC-${ymd}-即时预测`;
+      const apsName = opts?.apsVersionName || `APS-${ymd}-重排版`;
+      const scopeText = [
+        simState.affected.demand ? '需求预测' : '',
+        simState.affected.inventory ? '库存健康' : '',
+        simState.affected.aps ? '智能排产' : '',
+      ]
+        .filter(Boolean)
+        .join(' / ');
+      try {
+        await apiPost('/sim/publish', {
+          publish_demand: Boolean(simState.affected.demand && res?.demand_draft),
+          demand_version_name: demandName,
+          publish_aps: Boolean(simState.affected.aps && (simState.apsDraftEdited || res?.aps_draft)),
+          aps_version_name: apsName,
+          note: opts?.note || res?.summary || '排产甘特手工拖拽调整发布',
+          demand_draft: res?.demand_draft ?? null,
+          aps_draft: simState.apsDraftEdited || res?.aps_draft || null,
+          maint_blocks: res?.maint_blocks ?? [],
+          selected_change_ids: opts?.selectedChangeIds ?? (res?.change_items || []).filter((c) => c.selected).map((c) => c.id),
+          strategies: res?.strategies ?? null,
+          actor: currentUser.display_name,
+        });
+        let crNo = '';
+        try {
+          const cr = await apiPost<{ cr_no: string; status: string }>('/governance/change-requests', {
+            scenario: res?.summary || '排产甘特手工拖拽调整',
+            scope: scopeText || '智能排产',
+            kpi_preview: res
+              ? {
+                  forecast_sum: res.diff.new_forecast_sum,
+                  otd: res.diff.new_otd,
+                  late_count: res.diff.new_late_count,
+                }
+              : {},
+            actor: currentUser.display_name,
+            note: opts?.note || res?.scope_rule || '',
+          });
+          crNo = cr.cr_no;
+        } catch (crErr) {
+          pushToast('warn', `已发布，但统一变更单签发失败：${crErr instanceof Error ? crErr.message : '未知错误'}`);
+        }
+        setSimState((prev) => ({
+          ...prev,
+          active: false,
+          composerOpen: false,
+          apsOverrides: [],
+          apsDraftEdited: null,
+          result: null,
+          publishedVersion: simState.affected.aps ? apsName : demandName,
+          publishedCr: crNo,
+        }));
+        pushToast('ok', `已发布生效：${simState.affected.aps ? apsName : demandName}${crNo ? ` · 统一变更单 ${crNo}` : ''}`);
+        refreshAll();
+      } catch (err) {
+        pushToast('err', err instanceof Error ? err.message : '发布失败');
+      }
+    },
+    [simState.result, simState.affected, simState.apsDraftEdited, currentUser.display_name, pushToast, refreshAll],
+  );
+
   return (
     <AppContext.Provider
       value={{
@@ -208,6 +983,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         loginUser,
         canAct,
         roleDenyReason,
+        simState,
+        openGlobalSim,
+        exitGlobalSim,
+        resetGlobalSim,
+        runGlobalSimEvent,
+        recomputeGlobalSim,
+        applySimApsOverride,
+        updateSimStrategies,
+        setSimAffected,
+        setApsDraftEdited,
+        publishGlobalSim,
+        sandbox,
+        startSandbox,
+        startEventSandbox,
+        selectSandboxCandidate,
+        setSandboxComposerOpen,
+        runSandboxOp,
+        undoSandboxOp,
+        commitSandbox,
+        rollbackLastCommit,
+        dismissCommitReceipt,
+        discardSandbox,
       }}
     >
       {children}

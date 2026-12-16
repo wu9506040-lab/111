@@ -420,4 +420,24 @@ def list_events(
         params.append(status)
     sql += " ORDER BY created_at DESC, event_id DESC"
     rows = conn.execute(sql, params).fetchall()
-    return [dict(r) for r in rows]
+    # 附带该事件逐周影响明细（SKU / 影响周次 / 增量），供审批抽屉直接展开
+    weeks_by_event: dict[str, list[dict[str, Any]]] = {}
+    try:
+        for w in conn.execute(
+            "SELECT event_id, week_start, week_end, delta_qty FROM event_weekly_impacts ORDER BY week_start"
+        ).fetchall():
+            weeks_by_event.setdefault(str(w["event_id"]), []).append(
+                {
+                    "week_start": str(w["week_start"] or ""),
+                    "week_end": str(w["week_end"] or ""),
+                    "delta_qty": float(w["delta_qty"] or 0.0),
+                }
+            )
+    except Exception:
+        weeks_by_event = {}
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        item["weeks"] = weeks_by_event.get(str(item["event_id"]), [])
+        out.append(item)
+    return out

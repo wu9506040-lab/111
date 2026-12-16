@@ -1,4 +1,4 @@
-# 智造计划智能体平台 · 一键 Docker 启动编排（PostgreSQL 16 + 前后端一体化容器）
+# 产销一体智能平台 · 一键 Docker 启动编排（PostgreSQL 16 + 前后端一体化容器）
 # 默认访问地址：http://localhost:8000
 # 首次启动时若 ./var/platform.db 存在，系统会自动将其全部历史数据、版本、规则无损迁移进 PostgreSQL 16
 services:

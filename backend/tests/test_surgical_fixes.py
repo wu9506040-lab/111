@@ -52,16 +52,19 @@ def test_agent_chat_enforces_token_role_against_spoofing():
 
 def test_upload_guard_blocks_fake_pdf_on_ingestion_and_feasibility():
     """3. /ingestion/preview 与 /aps/urgent/feasibility-file 均已接入上传魔数与后缀防崩守卫。"""
+    admin_hdr = {"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")}
     r1 = client.post(
         "/api/v1/ingestion/preview",
+        headers=admin_hdr,
         files={"file": ("malware.exe", b"MZ-FAKE-BIN", "application/octet-stream")},
     )
     assert r1.status_code == 422
 
     r2 = client.post(
         "/api/v1/aps/urgent/feasibility-file",
+        headers=admin_hdr,
         files={"file": ("fake.pdf", b"NOT_PDF_HEADER", "application/pdf")},
-        data={"hint_text": "加急 500件"},
+        data={"hint_text": "加急 500箱"},
     )
     assert r2.status_code == 422
 

@@ -1,4 +1,4 @@
-"""智造计划智能体平台统一 REST API（/api/v1/*）。"""
+"""产销一体智能平台统一 REST API（/api/v1/*）。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import os
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.app.agent import ledger, llm_client, orchestrator
@@ -31,6 +31,7 @@ from backend.app.services import (
     autonomy_and_docs,
     cleaning_orchestrator,
     cockpit,
+    consensus,
     demand_orchestrator,
     events,
     execution,
@@ -38,6 +39,7 @@ from backend.app.services import (
     factor_studio,
     forecasting,
     governance,
+    governance_center as governance_center_service,
     graph,
     importer,
     ingestion,
@@ -82,6 +84,52 @@ class EventDecisionReq(BaseModel):
 class PipelineRunReq(BaseModel):
     trigger_by: str = "手动重算"
     actor: str = "计划员"
+
+
+class ConsensusCellReq(BaseModel):
+    version: str = ""
+    week_start: str
+    consensus_qty: float = Field(ge=0)
+    sku_id: str = "ALL"
+    note: str = ""
+    actor: str = "需求计划员"
+
+
+class DemandBulkAdjustReq(BaseModel):
+    version: str | None = None
+    factory: str = "all"
+    scope_type: str = "all"
+    scope_value: str = ""
+    sku_ids: list[str] | None = None
+    weeks: list[str] | None = None
+    pct: float = Field(..., ge=-50.0, le=100.0)
+    note: str = ""
+    actor: str = "需求计划员"
+
+
+class DemandPromoReq(BaseModel):
+    version: str | None = None
+    factory: str = "all"
+    sku_ids: list[str]
+    weeks: list[str] | None = None
+    lift_pct: float = Field(default=20.0, ge=-50.0, le=200.0)
+    extra_qty_per_sku: float = Field(default=0.0, ge=0.0)
+    discount_rate: float = Field(default=0.92, ge=0.5, le=1.0)
+    promo_cost_yuan: float = Field(default=15000.0, ge=0.0)
+    promo_name: str = "临时大促活动"
+    actor: str = "需求计划员"
+
+
+class ConsensusSplitReq(BaseModel):
+    version: str = ""
+    week_start: str
+    actor: str = "需求计划员"
+
+
+class ConsensusPublishReq(BaseModel):
+    version: str = ""
+    weeks: list[str] = Field(default_factory=list)
+    actor: str = "需求计划员"
 
 
 class ScenarioSelectReq(BaseModel):
@@ -420,6 +468,8 @@ def meta_context() -> dict[str, Any]:
             ).fetchone()["c"]
         )
         llm_cfg = llm_client.get_effective_llm_config(conn)
+        from backend.app.services import planning_policy as _pp_meta
+        _mp = _pp_meta.get_shared_policy(conn)["policy"]
         return ok({
             "enterprise": dict(ent) if ent else {},
             "factories": factories,
@@ -428,6 +478,21 @@ def meta_context() -> dict[str, Any]:
                 "pending_reviews": pending_reviews,
                 "pending_events": pending_events,
                 "unseen_profiles": unseen_profiles,
+            },
+            "policy_ui": {
+                "aps_edit_mode": str(_mp.get("aps_edit_mode") or "protected_with_override"),
+                "freeze_mode": str(_mp.get("freeze_mode") or "hybrid"),
+                "allow_freeze_gap_insert": bool(_mp.get("allow_freeze_gap_insert", False)),
+                "sandbox_auto_navigate_aps": bool(_mp.get("sandbox_auto_navigate_aps", True)),
+                "default_regenerate_mode": str(_mp.get("default_regenerate_mode") or "keep_locked"),
+                "enable_ss_borrow_pool": bool(_mp.get("enable_ss_borrow_pool", True)),
+                "enable_shelf_life_control": bool(_mp.get("enable_shelf_life_control", True)),
+                "changeover_mode": str(_mp.get("changeover_mode") or "allergen_cip"),
+                "hold_stage_label": str(_mp.get("hold_stage_label") or "冷却/质检静置"),
+                "primary_unit": str(_mp.get("primary_unit") or "箱"),
+                "warehouse_mode": str(_mp.get("warehouse_mode") or "auto"),
+                "template_code": str(_mp.get("template_code") or "fmcg_standard"),
+                "template_name": str(_mp.get("template_name") or "食品快消标准模板（默认）"),
             },
             "llm_configured": llm_cfg.configured,
             "llm_model": llm_cfg.model if llm_cfg.configured else "local-tool-planner-v1",
@@ -443,11 +508,21 @@ def meta_context() -> dict[str, Any]:
 def cockpit_overview(
     version: str | None = Query(default=None),
     factory: str = Query(default="all"),
+    category: str = Query(default="all"),
     mode: str = Query(default="adj"),
     horizon_weeks: int = Query(default=12, ge=4, le=52),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        return ok(cockpit.get_cockpit_overview(conn, version=version, factory=factory, mode=mode, horizon_weeks=horizon_weeks))
+        return ok(
+            cockpit.get_cockpit_overview(
+                conn,
+                version=version,
+                factory=factory,
+                category=category,
+                mode=mode,
+                horizon_weeks=horizon_weeks,
+            )
+        )
 
 
 @router.get("/cockpit/proactive-packs")
@@ -479,6 +554,257 @@ def ops_experience_route(
 # ============================================================================
 
 
+@router.get("/demand/scope")
+def demand_scope(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+    horizon_weeks: int = Query(default=8, ge=4, le=16),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(consensus.get_scope(conn, version=version, factory=factory, horizon_weeks=horizon_weeks))
+
+
+class ForecastConfigReq(BaseModel):
+    sku_id: str = ""
+    forced_model: str = "auto"
+    enable_stockout_restore: bool = True
+    enable_outlier_3sigma: bool = True
+    pullforward_ratio: float = 0.15
+    ci_level: int = 90
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "需求计划员"
+
+
+@router.get("/demand/forecast-config")
+def demand_get_forecast_config(
+    factory: str = Query(default="all"),
+    sku_id: str = Query(default=""),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(consensus.get_forecast_config(conn, factory=factory, sku_id=sku_id))
+
+
+@router.put("/demand/forecast-config")
+def demand_update_forecast_config(
+    body: ForecastConfigReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.update_forecast_config(
+                    conn,
+                    sku_id=body.sku_id,
+                    forced_model=body.forced_model,
+                    enable_stockout_restore=body.enable_stockout_restore,
+                    enable_outlier_3sigma=body.enable_outlier_3sigma,
+                    pullforward_ratio=body.pullforward_ratio,
+                    ci_level=body.ci_level,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return fail(str(exc), 400)
+
+
+@router.get("/demand/consensus")
+def demand_consensus(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+    horizon_weeks: int = Query(default=8, ge=4, le=16),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(consensus.get_consensus_board(conn, version=version, factory=factory, horizon_weeks=horizon_weeks))
+
+
+@router.put("/demand/consensus")
+def demand_consensus_update(
+    body: ConsensusCellReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.upsert_consensus(
+                    conn,
+                    version=body.version,
+                    week_start=body.week_start,
+                    consensus_qty=body.consensus_qty,
+                    actor=body.actor,
+                    sku_id=body.sku_id,
+                    note=body.note,
+                )
+            )
+    except ValueError as exc:
+        return err("CONSENSUS_UPDATE_ERROR", str(exc), 422)
+
+
+@router.post("/demand/bulk-adjust")
+def demand_bulk_adjust(
+    body: DemandBulkAdjustReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.bulk_adjust_demand(
+                    conn,
+                    version=body.version,
+                    factory=body.factory,
+                    scope_type=body.scope_type,
+                    scope_value=body.scope_value,
+                    sku_ids=body.sku_ids,
+                    weeks=body.weeks,
+                    pct=body.pct,
+                    actor=body.actor,
+                    note=body.note,
+                )
+            )
+    except ValueError as exc:
+        return err("DEMAND_BULK_ADJUST_ERROR", str(exc), 422)
+
+
+@router.post("/demand/promo-simulate")
+def demand_promo_simulate(
+    body: DemandPromoReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.simulate_promo_batch(
+                    conn,
+                    version=body.version,
+                    factory=body.factory,
+                    sku_ids=body.sku_ids,
+                    weeks=body.weeks,
+                    lift_pct=body.lift_pct,
+                    extra_qty_per_sku=body.extra_qty_per_sku,
+                    discount_rate=body.discount_rate,
+                    promo_cost_yuan=body.promo_cost_yuan,
+                )
+            )
+    except ValueError as exc:
+        return err("DEMAND_PROMO_SIM_ERROR", str(exc), 422)
+
+
+@router.post("/demand/promo-apply")
+def demand_promo_apply(
+    body: DemandPromoReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.apply_promo_batch(
+                    conn,
+                    version=body.version,
+                    factory=body.factory,
+                    sku_ids=body.sku_ids,
+                    weeks=body.weeks,
+                    lift_pct=body.lift_pct,
+                    extra_qty_per_sku=body.extra_qty_per_sku,
+                    discount_rate=body.discount_rate,
+                    promo_cost_yuan=body.promo_cost_yuan,
+                    promo_name=body.promo_name,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DEMAND_PROMO_APPLY_ERROR", str(exc), 422)
+
+
+@router.post("/demand/consensus/split")
+def demand_consensus_split(
+    body: ConsensusSplitReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.split_consensus(
+                    conn,
+                    version=body.version,
+                    week_start=body.week_start,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("CONSENSUS_SPLIT_ERROR", str(exc), 422)
+
+
+@router.post("/demand/consensus/publish")
+def demand_consensus_publish(
+    body: ConsensusPublishReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.publish_to_mps(
+                    conn,
+                    version=body.version,
+                    weeks=body.weeks,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("CONSENSUS_PUBLISH_ERROR", str(exc), 422)
+
+
+class GenerateWorkOrdersReq(BaseModel):
+    version: str | None = None
+    factory: str = "all"
+    safety_stock_days: float | None = None
+    transit_lead_days: int | None = None
+    sku_safety_overrides: dict[str, float] | None = None
+    actor: str = "需求计划员"
+
+
+@router.get("/demand/net-requirements")
+def demand_net_requirements(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+    safety_stock_days: float | None = Query(default=None, ge=0, le=60),
+    transit_lead_days: int | None = Query(default=None, ge=0, le=14),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            consensus.compute_net_requirements(
+                conn,
+                version=version,
+                factory=factory,
+                safety_stock_days=safety_stock_days,
+                transit_lead_days=transit_lead_days,
+            )
+        )
+
+
+@router.post("/demand/generate-work-orders")
+def demand_generate_work_orders(
+    body: GenerateWorkOrdersReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.generate_work_orders_from_demand(
+                    conn,
+                    version=body.version,
+                    factory=body.factory,
+                    safety_stock_days=body.safety_stock_days,
+                    transit_lead_days=body.transit_lead_days,
+                    sku_safety_overrides=body.sku_safety_overrides,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("GENERATE_WO_ERROR", str(exc), 422)
+
+
 @router.get("/demand/overview")
 def demand_overview(
     version: str | None = Query(default=None),
@@ -507,14 +833,29 @@ def demand_pipeline_run(
     body: PipelineRunReq,
     _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
 ) -> dict[str, Any]:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
     with db_session() as conn:
-        return ok(forecasting.run_demand_pipeline(conn, trigger_by=body.trigger_by, actor=body.actor))
+        result = forecasting.run_demand_pipeline(conn, trigger_by=body.trigger_by, actor=body.actor)
+        now_cst = datetime.now(ZoneInfo("Asia/Shanghai"))
+        stamp = now_cst.strftime("%Y-%m-%d %H:%M:%S")
+        ver = str(result.get("version") or "v1.0")
+        result["version_name"] = f"FC-{now_cst.strftime('%Y%m%d')}-{ver}-即时预测"
+        result["computed_at"] = stamp
+        return ok(result)
 
 
 @router.get("/demand/events")
-def demand_events_list(sku_id: str | None = Query(default=None), status: str | None = Query(default=None)) -> dict[str, Any]:
+def demand_events_list(
+    sku_id: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    side: str = Query(default="demand"),
+) -> dict[str, Any]:
     with db_session() as conn:
-        return ok(events.list_events(conn, sku_id=sku_id, status=status))
+        if side == "all":
+            return ok(events.list_events(conn, sku_id=sku_id, status=status))
+        return ok(consensus.list_demand_events(conn, sku_id=sku_id, status=status))
 
 
 @router.post("/demand/events/draft")
@@ -698,6 +1039,118 @@ def sop_materials(
         return ok(sop.get_materials_and_kitting(conn, version=version, factory=factory))
 
 
+class AlternateToggleReq(BaseModel):
+    enabled: bool
+    actor: str = "计划员"
+
+
+@router.get("/sop/health")
+def sop_health_v3(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+    warehouse: str = Query(default="all"),
+    category: str = Query(default="all"),
+    single_warehouse: bool = Query(default=False),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            sop.get_inventory_health_v3(
+                conn,
+                version=version,
+                factory=factory,
+                warehouse=warehouse,
+                category=category,
+                single_warehouse=single_warehouse,
+            )
+        )
+
+
+@router.get("/sop/materials-v3")
+def sop_materials_v3(
+    version: str | None = Query(default=None),
+    factory: str = Query(default="all"),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(sop.get_materials_v3(conn, version=version, factory=factory))
+
+
+class SafetyStockUpdateReq(BaseModel):
+    sku_id: str
+    warehouse_code: str
+    safety_stock_qty: float | None = None
+    target_days: float | None = None
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "库存计划员"
+
+
+class MaterialSafetyOverrideReq(BaseModel):
+    material_id: str
+    relax_safety_pct: float = 0.0
+    new_eta_date: str = ""
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "物控专员"
+
+
+@router.put("/sop/safety-stock")
+def sop_update_safety_stock(
+    body: SafetyStockUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                sop.update_warehouse_safety_stock(
+                    conn,
+                    sku_id=body.sku_id,
+                    warehouse_code=body.warehouse_code,
+                    safety_stock_qty=body.safety_stock_qty,
+                    target_days=body.target_days,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SAFETY_STOCK_UPDATE_ERROR", str(exc), 400)
+
+
+@router.post("/sop/materials/safety-override")
+def sop_override_material_safety(
+    body: MaterialSafetyOverrideReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                sop.override_material_safety_or_eta(
+                    conn,
+                    material_id=body.material_id,
+                    relax_safety_pct=body.relax_safety_pct,
+                    new_eta_date=body.new_eta_date,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("MATERIAL_OVERRIDE_ERROR", str(exc), 400)
+
+
+@router.post("/sop/alternates/{material_id}/toggle")
+def sop_toggle_alternate(
+    material_id: str,
+    body: AlternateToggleReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(sop.toggle_material_alternate(conn, material_id, enabled=body.enabled, actor=body.actor))
+    except ValueError as exc:
+        return err("ALTERNATE_NOT_FOUND", str(exc), 404)
+
+
 @router.post("/sop/scenarios/select")
 def sop_select_scenario(
     body: ScenarioSelectReq,
@@ -767,18 +1220,1122 @@ def aps_overview(
     start_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
     with db_session() as conn:
+        eff_plan_id = plan_id
+        eff_ot = allow_overtime
+        if (horizon_days or 7) >= 14:
+            aps.ensure_aps_v3_seeded(conn)
+            if eff_plan_id is None:
+                eff_plan_id = "方案C"
         return ok(
             aps.get_aps_overview(
                 conn,
                 factory=factory,
-                plan_id=plan_id,
-                allow_overtime=allow_overtime,
+                plan_id=eff_plan_id,
+                allow_overtime=eff_ot,
                 optimize_changeover=optimize_changeover,
                 enforce_freeze=enforce_freeze,
                 horizon_days=horizon_days,
                 start_date=start_date,
             )
         )
+
+
+class ApsActionReq(BaseModel):
+    factory: str = "all"
+    horizon_days: int = 14
+    mode: str = "keep_locked"
+    actor: str = "排程员"
+
+
+@router.get("/aps/regenerate-preview")
+def aps_regenerate_preview(
+    factory: str = Query(default="all"),
+    horizon_days: int = Query(default=14, ge=3, le=90),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(aps.get_regenerate_preview(conn, factory=factory, horizon_days=horizon_days))
+
+
+@router.post("/aps/recompute")
+def aps_recompute_v3(
+    body: ApsActionReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            aps.recompute_aps_v3(
+                conn,
+                factory=body.factory,
+                horizon_days=body.horizon_days,
+                mode=body.mode,
+                actor=body.actor,
+            )
+        )
+
+
+@router.post("/aps/optimize-sequence")
+def aps_optimize_sequence_v3(
+    body: ApsActionReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            aps.optimize_changeover_sequence(
+                conn,
+                factory=body.factory,
+                horizon_days=body.horizon_days,
+                actor=body.actor,
+            )
+        )
+
+
+@router.post("/aps/sync-mes")
+def aps_sync_mes_v3(
+    body: ApsActionReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            aps.sync_aps_to_mes(
+                conn,
+                factory=body.factory,
+                actor=body.actor,
+            )
+        )
+
+
+class LineCapacityUpdateReq(BaseModel):
+    daily_capacity_cases: float | None = Field(default=None, gt=0)
+    net_rate: float | None = Field(default=None, gt=0)
+    hours_per_day: float | None = Field(default=None, ge=4.0, le=20.0)
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class DowntimeUpdateReq(BaseModel):
+    start_date: str | None = None
+    impact_h: float | None = Field(default=None, ge=1.0, le=16.0)
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class WoInterventionReq(BaseModel):
+    action: str
+    new_eta_date: str = ""
+    donor_mo_id: str = ""
+    material_id: str = ""
+    split_qty: float = 0.0
+    overtime_hours: int = 0
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+@router.put("/aps/lines/{line_code}/capacity")
+def aps_update_line_capacity(
+    line_code: str,
+    body: LineCapacityUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_line_capacity(
+                    conn,
+                    line_code=line_code,
+                    daily_capacity_cases=body.daily_capacity_cases,
+                    net_rate=body.net_rate,
+                    hours_per_day=body.hours_per_day,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("LINE_CAPACITY_ERROR", str(exc), 422)
+
+
+@router.put("/aps/downtime/{downtime_id}")
+def aps_update_downtime_window(
+    downtime_id: int,
+    body: DowntimeUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_downtime_window(
+                    conn,
+                    downtime_id=downtime_id,
+                    start_date=body.start_date,
+                    impact_h=body.impact_h,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DOWNTIME_UPDATE_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders/{mo_id}/intervene")
+def aps_intervene_work_order(
+    mo_id: str,
+    body: WoInterventionReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.apply_wo_intervention(
+                    conn,
+                    mo_id=mo_id,
+                    action=body.action,
+                    new_eta_date=body.new_eta_date,
+                    donor_mo_id=body.donor_mo_id,
+                    material_id=body.material_id,
+                    split_qty=body.split_qty,
+                    overtime_hours=body.overtime_hours,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_INTERVENE_ERROR", str(exc), 422)
+
+
+@router.get("/aps/dispatch-sheet")
+def aps_dispatch_sheet(
+    factory: str = Query(default="all"),
+    target_date: str = Query(default="all"),
+    line_code: str = Query(default="all"),
+) -> dict[str, Any]:
+    from backend.app.services import aps_closed_loop
+
+    with db_session() as conn:
+        return ok(
+            aps_closed_loop.get_dispatch_sheet(
+                conn,
+                factory=factory,
+                target_date=target_date,
+                line_code=line_code,
+            )
+        )
+
+
+@router.get("/aps/dispatch-sheet/export")
+def aps_dispatch_sheet_export(
+    factory: str = Query(default="all"),
+    target_date: str = Query(default="all"),
+    line_code: str = Query(default="all"),
+) -> Any:
+    from urllib.parse import quote
+    from fastapi.responses import Response
+    from backend.app.services import aps_closed_loop
+
+    with db_session() as conn:
+        xlsx_bytes, filename = aps_closed_loop.export_dispatch_sheet_xlsx(
+            conn,
+            factory=factory,
+            target_date=target_date,
+            line_code=line_code,
+        )
+    encoded = quote(filename)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"},
+    )
+
+
+class DragMoveWoReq(BaseModel):
+    target_line_code: str
+    target_start_date: str
+    target_due_date: str | None = None
+    target_start_hour: float | None = Field(default=None, ge=0.0, le=16.0)
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class WoQtyLockReq(BaseModel):
+    new_qty: float | None = Field(default=None, gt=0)
+    is_locked: bool | None = None
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class SkuLineRateReq(BaseModel):
+    sku_id: str
+    line_code: str
+    net_rate: float | None = Field(default=None, gt=0)
+    eff_factor: float | None = Field(default=None, gt=0)
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class DailyCalendarReq(BaseModel):
+    plan_date: str
+    shift_mode: str = "standard"
+    base_hours: float | None = Field(default=None, ge=0.0, le=24.0)
+    overtime_hours: float | None = Field(default=None, ge=0.0, le=12.0)
+    is_off: bool = False
+    notes: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class DowntimeCreateReq(BaseModel):
+    line_code: str
+    down_type: str = "计划检修"
+    start_date: str
+    impact_h: float = Field(default=4.0, ge=0.5, le=24.0)
+    reason: str = ""
+    event_category: str = ""
+    source: str = ""
+    degraded_speed_pct: int = Field(default=100, ge=40, le=100)
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class DowntimeLifecycleReq(BaseModel):
+    action: str  # early_recovery | extend_ettr | degrade_speed | convert_pdm_to_pm
+    delta_hours: float = Field(default=2.0, ge=0.5, le=16.0)
+    actual_hours: float | None = Field(default=None, ge=0.0, le=24.0)
+    degraded_speed_pct: int = Field(default=70, ge=40, le=95)
+    target_date: str | None = None
+    impact_h: float | None = Field(default=None, ge=0.5, le=24.0)
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class ManagedWoCreateReq(BaseModel):
+    sku_id: str
+    line_code: str = ""
+    qty: float = Field(..., gt=0)
+    due_date: str
+    priority: str = "高"
+    is_urgent_insert: bool = False
+    pinned_start_date: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class WoSplitReq(BaseModel):
+    split_qty: float = Field(..., gt=0)
+    target_line_code: str = ""
+    target_due_date: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class WoMergeReq(BaseModel):
+    mo_ids: list[str]
+    target_due_date: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class ShortageAllocReq(BaseModel):
+    sku_id: str
+    allocations: list[dict[str, Any]]
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class ApsUndoReq(BaseModel):
+    snapshot_id: str | None = None
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class SandboxStartReq(BaseModel):
+    factory: str = "all"
+    actor: str = "计划员"
+
+
+class SandboxEventReq(BaseModel):
+    event_text: str = ""
+    params: dict[str, Any] | None = None
+    factory: str = "all"
+    actor: str = "计划员"
+
+
+class SandboxSelectCandidateReq(BaseModel):
+    candidate_id: str
+    actor: str = "计划员"
+
+
+class SandboxOpReq(BaseModel):
+    op_type: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    actor: str = "计划员"
+
+
+class SandboxCommitReq(BaseModel):
+    actor: str = "计划员"
+    note: str = ""
+
+
+@router.post("/aps/work-orders/{mo_id}/drag-move")
+def aps_drag_move_wo(
+    mo_id: str,
+    body: DragMoveWoReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.drag_move_work_order(
+                    conn,
+                    mo_id=mo_id,
+                    target_line_code=body.target_line_code,
+                    target_start_date=body.target_start_date,
+                    target_due_date=body.target_due_date,
+                    target_start_hour=body.target_start_hour,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_DRAG_MOVE_REJECTED", str(exc), 422)
+
+
+@router.put("/aps/work-orders/{mo_id}/qty-lock")
+def aps_update_wo_qty_lock(
+    mo_id: str,
+    body: WoQtyLockReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_work_order_qty_or_lock(
+                    conn,
+                    mo_id=mo_id,
+                    new_qty=body.new_qty,
+                    is_locked=body.is_locked,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_QTY_LOCK_ERROR", str(exc), 422)
+
+
+class LineCalendarPolicyReq(BaseModel):
+    continuous_ops: bool = False
+    rest_weekday: int = 6
+    parallel_stations: int | None = None
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class ParallelAddSkuReq(BaseModel):
+    sku_id: str
+    plan_date: str
+    qty: float = 500.0
+    station_slot: int = 2
+    overlap_ratio: float = 0.35
+    ss_borrow_qty: float = 0.0
+    replenish_date: str = ""
+    due_date: str = ""
+    note: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class WoOverlapReq(BaseModel):
+    overlap_ratio: float | None = None
+    station_slot: int | None = None
+    manual_override_note: str | None = None
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class SsBalanceApplyReq(BaseModel):
+    adjustments: list[dict[str, Any]]
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+class PartialDeliveryReq(BaseModel):
+    first_batch_qty: float
+    backorder_due_date: str
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+@router.put("/aps/lines/{line_code}/calendar-policy")
+def aps_update_line_calendar_policy(
+    line_code: str,
+    body: LineCalendarPolicyReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_line_calendar_policy(
+                    conn,
+                    line_code=line_code,
+                    continuous_ops=body.continuous_ops,
+                    rest_weekday=body.rest_weekday,
+                    parallel_stations=body.parallel_stations,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("LINE_CALENDAR_POLICY_ERROR", str(exc), 422)
+
+
+@router.post("/aps/lines/{line_code}/parallel-add")
+def aps_parallel_add_sku(
+    line_code: str,
+    body: ParallelAddSkuReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.parallel_add_sku_to_line(
+                    conn,
+                    line_code=line_code,
+                    sku_id=body.sku_id,
+                    plan_date=body.plan_date,
+                    qty=body.qty,
+                    station_slot=body.station_slot,
+                    overlap_ratio=body.overlap_ratio,
+                    ss_borrow_qty=body.ss_borrow_qty,
+                    replenish_date=body.replenish_date,
+                    due_date=body.due_date,
+                    note=body.note,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("PARALLEL_ADD_ERROR", str(exc), 422)
+
+
+@router.put("/aps/work-orders/{mo_id}/overlap")
+def aps_update_wo_overlap(
+    mo_id: str,
+    body: WoOverlapReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_wo_overlap_and_station(
+                    conn,
+                    mo_id=mo_id,
+                    overlap_ratio=body.overlap_ratio,
+                    station_slot=body.station_slot,
+                    manual_override_note=body.manual_override_note,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_OVERLAP_ERROR", str(exc), 422)
+
+
+@router.get("/aps/safety-stock-balance")
+def aps_get_safety_stock_balance(factory: str = Query(default="all")) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    with db_session() as conn:
+        return ok(aps_closed_loop.get_safety_stock_balance_board(conn, factory=factory))
+
+
+@router.post("/aps/safety-stock-balance/apply")
+def aps_apply_safety_stock_balance(
+    body: SsBalanceApplyReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.apply_safety_stock_balance(
+                    conn,
+                    adjustments=body.adjustments,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SS_BALANCE_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders/{mo_id}/partial-delivery")
+def aps_partial_delivery(
+    mo_id: str,
+    body: PartialDeliveryReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.apply_partial_delivery(
+                    conn,
+                    mo_id=mo_id,
+                    first_batch_qty=body.first_batch_qty,
+                    backorder_due_date=body.backorder_due_date,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("PARTIAL_DELIVERY_ERROR", str(exc), 422)
+
+
+@router.put("/aps/sku-rates")
+def aps_update_sku_rate(
+    body: SkuLineRateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_sku_line_rate(
+                    conn,
+                    sku_id=body.sku_id,
+                    line_code=body.line_code,
+                    net_rate=body.net_rate,
+                    eff_factor=body.eff_factor,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SKU_RATE_ERROR", str(exc), 422)
+
+
+@router.put("/aps/lines/{line_code}/daily-calendar")
+def aps_update_daily_calendar(
+    line_code: str,
+    body: DailyCalendarReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_line_daily_calendar(
+                    conn,
+                    line_code=line_code,
+                    plan_date=body.plan_date,
+                    shift_mode=body.shift_mode,
+                    base_hours=body.base_hours,
+                    overtime_hours=body.overtime_hours,
+                    is_off=body.is_off,
+                    notes=body.notes,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DAILY_CALENDAR_ERROR", str(exc), 422)
+
+
+class DailyCalendarBatchReq(BaseModel):
+    plan_dates: list[str]
+    shift_mode: str = "standard"
+    base_hours: float | None = Field(default=None, ge=0.0, le=24.0)
+    overtime_hours: float | None = Field(default=None, ge=0.0, le=12.0)
+    is_off: bool = False
+    notes: str = ""
+    factory: str = "all"
+    actor: str = "排程员"
+
+
+@router.put("/aps/lines/{line_code}/daily-calendar-batch")
+def aps_update_daily_calendar_batch(
+    line_code: str,
+    body: DailyCalendarBatchReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_line_daily_calendar_batch(
+                    conn,
+                    line_code=line_code,
+                    plan_dates=body.plan_dates,
+                    shift_mode=body.shift_mode,
+                    base_hours=body.base_hours,
+                    overtime_hours=body.overtime_hours,
+                    is_off=body.is_off,
+                    notes=body.notes,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DAILY_CALENDAR_BATCH_ERROR", str(exc), 422)
+
+
+@router.post("/aps/downtime")
+def aps_create_downtime(
+    body: DowntimeCreateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.create_downtime_event(
+                    conn,
+                    line_code=body.line_code,
+                    down_type=body.down_type,
+                    start_date=body.start_date,
+                    impact_h=body.impact_h,
+                    reason=body.reason,
+                    event_category=body.event_category,
+                    source=body.source,
+                    degraded_speed_pct=body.degraded_speed_pct,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DOWNTIME_CREATE_ERROR", str(exc), 422)
+
+
+@router.post("/aps/downtime/{downtime_id}/lifecycle")
+def aps_downtime_lifecycle(
+    downtime_id: int,
+    body: DowntimeLifecycleReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_downtime_lifecycle(
+                    conn,
+                    downtime_id=downtime_id,
+                    action=body.action,
+                    delta_hours=body.delta_hours,
+                    actual_hours=body.actual_hours,
+                    degraded_speed_pct=body.degraded_speed_pct,
+                    target_date=body.target_date,
+                    impact_h=body.impact_h,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DOWNTIME_LIFECYCLE_ERROR", str(exc), 422)
+
+
+@router.delete("/aps/downtime/{downtime_id}")
+def aps_delete_downtime(
+    downtime_id: int,
+    factory: str = Query(default="all"),
+    actor: str = Query(default="排程员"),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.delete_downtime_event(
+                    conn,
+                    downtime_id=downtime_id,
+                    factory=factory,
+                    actor=actor,
+                )
+            )
+    except ValueError as exc:
+        return err("DOWNTIME_DELETE_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders/manage")
+def aps_create_managed_wo(
+    body: ManagedWoCreateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.create_work_order_managed(
+                    conn,
+                    sku_id=body.sku_id,
+                    line_code=body.line_code,
+                    qty=body.qty,
+                    due_date=body.due_date,
+                    priority=body.priority,
+                    is_urgent_insert=body.is_urgent_insert,
+                    pinned_start_date=body.pinned_start_date,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_CREATE_ERROR", str(exc), 422)
+
+
+@router.delete("/aps/work-orders/{mo_id}")
+def aps_cancel_wo(
+    mo_id: str,
+    factory: str = Query(default="all"),
+    actor: str = Query(default="排程员"),
+    reason: str = Query(default=""),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.cancel_work_order(
+                    conn,
+                    mo_id=mo_id,
+                    reason=reason,
+                    factory=factory,
+                    actor=actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_CANCEL_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders/{mo_id}/split")
+def aps_split_wo(
+    mo_id: str,
+    body: WoSplitReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.split_work_order(
+                    conn,
+                    mo_id=mo_id,
+                    split_qty=body.split_qty,
+                    target_line_code=body.target_line_code,
+                    target_due_date=body.target_due_date,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_SPLIT_ERROR", str(exc), 422)
+
+
+@router.post("/aps/work-orders/merge")
+def aps_merge_wos(
+    body: WoMergeReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.merge_work_orders(
+                    conn,
+                    mo_ids=body.mo_ids,
+                    target_due_date=body.target_due_date,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_MERGE_ERROR", str(exc), 422)
+
+
+@router.get("/aps/shortage-allocation")
+def aps_shortage_allocation_get(factory: str = Query(default="all")) -> dict[str, Any]:
+    from backend.app.services import aps_closed_loop
+
+    with db_session() as conn:
+        return ok(aps_closed_loop.get_shortage_allocations(conn, factory=factory))
+
+
+@router.put("/aps/shortage-allocation")
+def aps_shortage_allocation_put(
+    body: ShortageAllocReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.update_shortage_allocations(
+                    conn,
+                    sku_id=body.sku_id,
+                    allocations=body.allocations,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SHORTAGE_ALLOC_ERROR", str(exc), 422)
+
+
+@router.get("/aps/undo-history")
+def aps_undo_history(limit: int = Query(default=10, ge=1, le=30)) -> dict[str, Any]:
+    from backend.app.services import aps_closed_loop
+
+    with db_session() as conn:
+        return ok({"items": aps_closed_loop.get_undo_history(conn, limit=limit)})
+
+
+@router.post("/aps/undo")
+def aps_undo_action(
+    body: ApsUndoReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            return ok(
+                aps_closed_loop.undo_last_aps_action(
+                    conn,
+                    snapshot_id=body.snapshot_id,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("APS_UNDO_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# 4.5 全维度高保真模拟推演沙箱（正式版 vs 模拟版对比 / 撤销 / 确认覆盖 / 放弃）
+# ============================================================================
+
+
+@router.post("/sandbox/start")
+def sandbox_start(
+    body: SandboxStartReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> dict[str, Any]:
+    from backend.app.services import sandbox_engine
+
+    with db_session() as conn:
+        return ok(sandbox_engine.start_sandbox(conn, factory=body.factory, actor=body.actor))
+
+
+@router.post("/sandbox/event")
+def sandbox_start_event(
+    body: SandboxEventReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> dict[str, Any]:
+    """统一事件驱动快照沙箱：解析事件 → 真求解器输出 3 套可执行候选工单方案供并排对比与自由微调。"""
+    from backend.app.services import sandbox_engine
+
+    with db_session() as conn:
+        return ok(
+            sandbox_engine.start_event_sandbox(
+                conn,
+                event_text=body.event_text,
+                params=body.params,
+                factory=body.factory,
+                actor=body.actor,
+            )
+        )
+
+
+@router.post("/sandbox/{session_id}/select-candidate")
+def sandbox_select_candidate(
+    session_id: str,
+    body: SandboxSelectCandidateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(
+                sandbox_engine.select_sandbox_candidate(
+                    conn,
+                    session_id=session_id,
+                    candidate_id=body.candidate_id,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SANDBOX_CANDIDATE_ERROR", str(exc), 422)
+
+
+@router.get("/sandbox/{session_id}")
+def sandbox_get(session_id: str) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(sandbox_engine.get_sandbox_state(conn, session_id=session_id))
+    except ValueError as exc:
+        return err("SANDBOX_NOT_FOUND", str(exc), 404)
+
+
+@router.post("/sandbox/{session_id}/op")
+def sandbox_apply_op(
+    session_id: str,
+    body: SandboxOpReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(
+                sandbox_engine.apply_sandbox_op(
+                    conn,
+                    session_id=session_id,
+                    op_type=body.op_type,
+                    payload=body.payload,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SANDBOX_OP_ERROR", str(exc), 422)
+
+
+@router.post("/sandbox/{session_id}/undo")
+def sandbox_undo(
+    session_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(sandbox_engine.undo_sandbox_op(conn, session_id=session_id))
+    except ValueError as exc:
+        return err("SANDBOX_UNDO_ERROR", str(exc), 422)
+
+
+@router.post("/sandbox/{session_id}/commit")
+def sandbox_commit(
+    session_id: str,
+    body: SandboxCommitReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(
+                sandbox_engine.commit_sandbox_to_live(
+                    conn,
+                    session_id=session_id,
+                    actor=body.actor,
+                    note=body.note,
+                )
+            )
+    except ValueError as exc:
+        return err("SANDBOX_COMMIT_ERROR", str(exc), 422)
+
+
+@router.delete("/sandbox/{session_id}")
+def sandbox_discard(
+    session_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> dict[str, Any]:
+    from backend.app.services import sandbox_engine
+
+    with db_session() as conn:
+        return ok(sandbox_engine.discard_sandbox(conn, session_id))
+
+
+# ============================================================================
+# 统一共享计划策略中心（行业默认开箱模板 + 6 组跨环节联动规则）
+# ============================================================================
+
+
+class SharedPolicyUpdateReq(BaseModel):
+    patch: dict[str, Any] = Field(default_factory=dict)
+    updates: dict[str, Any] = Field(default_factory=dict)
+    actor: str = "企业管理员"
+
+
+class SharedPolicyTemplateReq(BaseModel):
+    template_code: str
+    actor: str = "企业管理员"
+
+
+@router.get("/policies/shared")
+def get_shared_policy_api() -> dict[str, Any]:
+    from backend.app.services import planning_policy
+
+    with db_session() as conn:
+        return ok(planning_policy.get_shared_policy(conn))
+
+
+@router.put("/policies/shared")
+def update_shared_policy_api(
+    body: SharedPolicyUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
+    from backend.app.services import planning_policy
+
+    try:
+        merged_patch = {**(body.updates or {}), **(body.patch or {})}
+        with db_session() as conn:
+            return ok(planning_policy.update_shared_policy(conn, patch=merged_patch, actor=body.actor))
+    except ValueError as exc:
+        return err("POLICY_UPDATE_ERROR", str(exc), 422)
+
+
+@router.post("/policies/shared/apply-template")
+def apply_shared_policy_template_api(
+    body: SharedPolicyTemplateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
+    from backend.app.services import planning_policy
+
+    try:
+        with db_session() as conn:
+            return ok(
+                planning_policy.apply_industry_template(
+                    conn,
+                    template_code=body.template_code,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("POLICY_TEMPLATE_ERROR", str(exc), 422)
 
 
 @router.post("/aps/lines")
@@ -884,6 +2441,14 @@ def aps_move_work_order(
             )
     except ValueError as exc:
         return err("WORK_ORDER_MOVE_REJECTED", str(exc), 422)
+
+
+@router.get("/planning/clocks-status")
+def planning_clocks_status() -> dict[str, Any]:
+    from backend.app.services import planning_clocks
+
+    with db_session() as conn:
+        return ok(planning_clocks.get_clock_policies(conn))
 
 
 @router.post("/aps/urgent/simulate")
@@ -1224,6 +2789,131 @@ def config_screen_factors(
         return ok(forecasting.screen_factors(conn, bid, actor="计划员"))
 
 
+# ---- 双层治理中心（企业管理员治理层 + 实施运维排障层） ----
+
+class GovPolicyUpdateReq(BaseModel):
+    policy_key: str
+    value_num: float
+    actor: str = "企业管理员"
+
+
+class GovFlagUpdateReq(BaseModel):
+    enabled: bool
+    actor: str = "企业管理员"
+
+
+class GovQuarantineResolveReq(BaseModel):
+    action: str = Field(default="fix", pattern="^(fix|ignore)$")
+    actor: str = "数据管理员"
+
+
+class GovChangeRequestReq(BaseModel):
+    scenario: str
+    scope: str = ""
+    kpi_preview: dict[str, Any] = Field(default_factory=dict)
+    actor: str = "计划主管"
+    note: str = ""
+    cr_no: str | None = None
+
+
+@router.get("/governance/center")
+def governance_center() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(governance_center_service.get_governance_center(conn))
+
+
+@router.post("/governance/reconciliation/run")
+def governance_reconciliation_run(
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_OR_DEMAND)),
+) -> Any:
+    with db_session() as conn:
+        return ok(governance_center_service.run_reconciliation(conn, actor="数据管理员"))
+
+
+@router.post("/governance/quarantine/{item_id}/resolve")
+def governance_resolve_quarantine(
+    item_id: str,
+    body: GovQuarantineResolveReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(governance_center_service.resolve_quarantine(conn, item_id, body.action, actor=body.actor))
+    except ValueError as exc:
+        return err("QUARANTINE_ERROR", str(exc), 422)
+
+
+@router.put("/governance/policies")
+def governance_update_policy(
+    body: GovPolicyUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(governance_center_service.update_policy(conn, body.policy_key, body.value_num, actor=body.actor))
+    except ValueError as exc:
+        return err("POLICY_ERROR", str(exc), 422)
+
+
+@router.put("/governance/flags/{flag_key}")
+def governance_set_flag(
+    flag_key: str,
+    body: GovFlagUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(governance_center_service.set_flag(conn, flag_key, body.enabled, actor=body.actor))
+    except ValueError as exc:
+        return err("FLAG_ERROR", str(exc), 422)
+
+
+@router.post("/governance/unit-conversions/{record_id}/replay")
+def governance_replay_unit_conversion(
+    record_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(governance_center_service.replay_unit_conversion(conn, record_id, actor="运维工程师"))
+    except ValueError as exc:
+        return err("REPLAY_ERROR", str(exc), 422)
+
+
+@router.get("/governance/change-requests")
+def governance_change_requests(limit: int = Query(default=8, ge=1, le=50)) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(governance_center_service.get_change_requests(conn, limit=limit))
+
+
+@router.get("/governance/change-requests/next")
+def governance_next_change_request() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(governance_center_service.next_change_request_no(conn))
+
+
+@router.post("/governance/change-requests")
+def governance_create_change_request(
+    body: GovChangeRequestReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                governance_center_service.create_change_request(
+                    conn,
+                    scenario=body.scenario,
+                    scope=body.scope,
+                    kpi_preview=body.kpi_preview,
+                    actor=body.actor,
+                    note=body.note,
+                    cr_no=body.cr_no,
+                )
+            )
+    except ValueError as exc:
+        return err("CHANGE_REQUEST_ERROR", str(exc), 422)
+
+
 @router.get("/profiles")
 def profiles_list(review_status: str | None = Query(default=None)) -> dict[str, Any]:
     with db_session() as conn:
@@ -1425,6 +3115,33 @@ def agent_chat(
         safe_ctx["route"] = safe_ctx["page"]
     with db_session() as conn:
         return ok(orchestrator.ask_agent(conn, question=body.question, context=safe_ctx, history=body.history))
+
+
+@router.post("/agent/chat/stream")
+def agent_chat_stream(
+    body: AgentChatReq,
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> StreamingResponse:
+    """SSE 流式 AI 助手对话接口：实时返回中文业务查数进度、逐段文本与最终结构化溯源卡片。"""
+    safe_ctx = dict(body.context or {})
+    safe_ctx["role"] = str(user.get("role") or "管理层")
+    safe_ctx["username"] = str(user.get("username") or "admin")
+    if "route" not in safe_ctx and safe_ctx.get("page"):
+        safe_ctx["route"] = safe_ctx["page"]
+    gen = orchestrator.stream_agent_chat(
+        question=body.question,
+        context=safe_ctx,
+        history=body.history,
+    )
+    return StreamingResponse(
+        gen,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/agent/runs")

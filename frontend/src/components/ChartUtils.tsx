@@ -94,6 +94,27 @@ export function niceAxisUpper(maxVal: number): number {
   return Math.ceil(niceFrac * exp);
 }
 
+export interface ChartViewBox {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
+/** 预测起点胶囊：挂在历史 / 预测分界线上方，不压住折线峰值。 */
+export function PredictionStartPill({ viewBox }: { viewBox?: ChartViewBox }) {
+  const x = (viewBox?.x ?? 0) + 6;
+  const y = Math.max(2, (viewBox?.y ?? 0) - 20);
+  return (
+    <g className="chart-prediction-pill" transform={`translate(${x}, ${y})`} pointerEvents="none">
+      <rect x={0} y={0} width={58} height={18} rx={9} />
+      <text x={29} y={12.5} textAnchor="middle" fontSize={10} fontWeight={700}>
+        预测起点
+      </text>
+    </g>
+  );
+}
+
 export interface TooltipRow {
   label: string;
   value: string;
@@ -106,37 +127,80 @@ export function ChartTooltipCard({
   badge,
   badgeTone = 'neutral',
   rows,
+  note,
+  noteTone = 'neutral',
   footer,
   footerTone = 'neutral',
+  theme = 'light',
+  minWidth = 238,
+  maxWidth = 322,
 }: {
   title: string;
   badge?: string;
   badgeTone?: 'history' | 'forecast' | 'risk' | 'ok' | 'neutral';
   rows: TooltipRow[];
+  note?: string;
+  noteTone?: 'risk' | 'ok' | 'warn' | 'neutral';
   footer?: string;
   footerTone?: 'risk' | 'ok' | 'warn' | 'neutral';
+  theme?: 'light' | 'dark';
+  minWidth?: number;
+  maxWidth?: number;
 }) {
-  const badgeStyle: Record<string, React.CSSProperties> = {
-    history: { background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' },
-    forecast: { background: '#f5f3ff', color: '#6d28d9', border: '1px solid #ddd6fe' },
-    risk: { background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca' },
-    ok: { background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0' },
-    neutral: { background: '#f8fafc', color: '#475569', border: '1px solid #e2e8f0' },
-  };
-  const footerStyle: Record<string, React.CSSProperties> = {
-    risk: { background: '#fef2f2', color: '#b91c1c', borderTop: '1px solid #fecaca' },
-    ok: { background: '#ecfdf5', color: '#047857', borderTop: '1px solid #a7f3d0' },
-    warn: { background: '#fffbeb', color: '#92400e', borderTop: '1px solid #fde68a' },
-    neutral: { background: '#f8fafc', color: '#475569', borderTop: '1px solid #e2e8f0' },
-  };
+  const isDark = theme === 'dark';
+  const badgeStyle: Record<string, React.CSSProperties> = isDark
+    ? {
+        history: { background: 'rgba(148, 163, 184, 0.18)', color: '#e2e8f0', border: '1px solid rgba(148, 163, 184, 0.28)' },
+        forecast: { background: 'rgba(99, 102, 241, 0.24)', color: '#c7d2fe', border: '1px solid rgba(129, 140, 248, 0.36)' },
+        risk: { background: 'rgba(244, 63, 94, 0.2)', color: '#fecdd3', border: '1px solid rgba(251, 113, 133, 0.36)' },
+        ok: { background: 'rgba(16, 185, 129, 0.18)', color: '#a7f3d0', border: '1px solid rgba(52, 211, 153, 0.32)' },
+        neutral: { background: 'rgba(148, 163, 184, 0.16)', color: '#e2e8f0', border: '1px solid rgba(148, 163, 184, 0.24)' },
+      }
+    : {
+        history: { background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' },
+        forecast: { background: '#f5f3ff', color: '#6d28d9', border: '1px solid #ddd6fe' },
+        risk: { background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca' },
+        ok: { background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0' },
+        neutral: { background: '#f8fafc', color: '#475569', border: '1px solid #e2e8f0' },
+      };
+  const footerStyle: Record<string, React.CSSProperties> = isDark
+    ? {
+        risk: { background: 'rgba(244, 63, 94, 0.12)', color: '#fecdd3', borderTop: '1px solid rgba(251, 113, 133, 0.22)' },
+        ok: { background: 'rgba(16, 185, 129, 0.1)', color: '#a7f3d0', borderTop: '1px solid rgba(52, 211, 153, 0.2)' },
+        warn: { background: 'rgba(245, 158, 11, 0.12)', color: '#fde68a', borderTop: '1px solid rgba(251, 191, 36, 0.22)' },
+        neutral: { background: 'rgba(148, 163, 184, 0.1)', color: '#cbd5e1', borderTop: '1px solid rgba(148, 163, 184, 0.18)' },
+      }
+    : {
+        risk: { background: '#fef2f2', color: '#b91c1c', borderTop: '1px solid #fecaca' },
+        ok: { background: '#ecfdf5', color: '#047857', borderTop: '1px solid #a7f3d0' },
+        warn: { background: '#fffbeb', color: '#92400e', borderTop: '1px solid #fde68a' },
+        neutral: { background: '#f8fafc', color: '#475569', borderTop: '1px solid #e2e8f0' },
+      };
+  const noteStyle: Record<string, React.CSSProperties> = isDark
+    ? {
+        risk: { background: 'rgba(244, 63, 94, 0.1)', color: '#fecdd3', borderLeft: '3px solid #fb7185' },
+        ok: { background: 'rgba(16, 185, 129, 0.08)', color: '#a7f3d0', borderLeft: '3px solid #34d399' },
+        warn: { background: 'rgba(245, 158, 11, 0.1)', color: '#fde68a', borderLeft: '3px solid #fbbf24' },
+        neutral: { background: 'rgba(148, 163, 184, 0.1)', color: '#cbd5e1', borderLeft: '3px solid #94a3b8' },
+      }
+    : {
+        risk: { background: '#fff7f7', color: '#9f1239', borderLeft: '3px solid #ef4444' },
+        ok: { background: '#f7fefb', color: '#065f46', borderLeft: '3px solid #10b981' },
+        warn: { background: '#fffdf5', color: '#92400e', borderLeft: '3px solid #f59e0b' },
+        neutral: { background: '#f8fafc', color: '#475569', borderLeft: '3px solid #94a3b8' },
+      };
+  const textColor = isDark ? '#f8fafc' : '#0f172a';
+  const labelColor = isDark ? '#cbd5e1' : '#475569';
+  const dividerColor = isDark ? 'rgba(148, 163, 184, 0.18)' : '#f1f5f9';
   return (
     <div
       style={{
-        background: '#ffffff',
-        border: '1px solid #cbd5e1',
-        borderRadius: 10,
-        boxShadow: '0 8px 24px rgba(15, 23, 42, 0.12)',
-        minWidth: 210,
+        background: isDark ? 'rgba(15, 23, 42, 0.96)' : '#ffffff',
+        border: isDark ? '1px solid rgba(148, 163, 184, 0.28)' : '1px solid #cbd5e1',
+        borderRadius: 12,
+        boxShadow: isDark ? '0 16px 36px rgba(2, 6, 23, 0.38)' : '0 8px 24px rgba(15, 23, 42, 0.12)',
+        minWidth,
+        maxWidth,
         overflow: 'hidden',
         fontSize: 12,
       }}
@@ -144,14 +208,14 @@ export function ChartTooltipCard({
       <div
         style={{
           padding: '8px 11px 6px',
-          borderBottom: '1px solid #f1f5f9',
+          borderBottom: `1px solid ${dividerColor}`,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 8,
         }}
       >
-        <strong style={{ color: '#0f172a', fontSize: 12 }}>{title}</strong>
+        <strong style={{ color: textColor, fontSize: 12 }}>{title}</strong>
         {badge && (
           <span
             style={{
@@ -170,7 +234,7 @@ export function ChartTooltipCard({
       <div style={{ padding: '7px 11px', display: 'flex', flexDirection: 'column', gap: 4 }}>
         {rows.map((r) => (
           <div key={r.label} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14 }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#475569' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: labelColor }}>
               {r.color && (
                 <span
                   style={{
@@ -188,7 +252,7 @@ export function ChartTooltipCard({
             <span
               className="tnum"
               style={{
-                color: '#0f172a',
+                color: textColor,
                 fontWeight: r.bold ? 700 : 600,
               }}
             >
@@ -197,6 +261,18 @@ export function ChartTooltipCard({
           </div>
         ))}
       </div>
+      {note && (
+        <div
+          style={{
+            ...noteStyle[noteTone],
+            padding: '6px 10px 7px 9px',
+            fontSize: 11.5,
+            lineHeight: 1.65,
+          }}
+        >
+          {note}
+        </div>
+      )}
       {footer && (
         <div
           style={{
@@ -366,20 +442,105 @@ export interface BalancedChartPoint {
   loadPct: number | null;
   isOverCap: boolean;
   daysCovered: number;
+  /** 较上一周期（历史用实际、预测用预测值）的环比涨跌百分比 */
+  momPct: number | null;
+  /** 面向前台业务人员的周期解读与建议，避免只给数字 */
+  explainNote: string;
 }
 
 function daysInCalendarMonth(year: number, month1Based: number): number {
   return new Date(Date.UTC(year, month1Based, 0)).getUTCDate();
 }
 
+function buildExplainNote(
+  point: BalancedChartPoint,
+  momPct: number | null,
+  granularity: TimeGranularity,
+  regularAvgCap: number,
+): string {
+  const period = granularity === 'week' ? '本周' : granularity === 'month' ? '本月' : '本期';
+  const momText =
+    momPct == null
+      ? ''
+      : `较上期${momPct >= 0 ? '增长' : '回落'} ${Math.abs(momPct).toFixed(1)}%`;
+
+  if (point.phase === 'history') {
+    if (momPct == null) return `${period}为区间起点，暂无上期环比；历史实绩按已确认出货统计。`;
+    if (momPct >= 8) return `${period}${momText}，处于旺季爬坡/补库阶段；结合库存与在途判断是否能延续。`;
+    if (momPct <= -8) return `${period}${momText}，属于淡季回落/去库存阶段；关注是否已触及安全库存。`;
+    return `${period}${momText}，出货节奏总体平稳；可作为预测基线与产能匹配的参照。`;
+  }
+
+  const isLowCapacity =
+    point.capacity != null &&
+    regularAvgCap > 0 &&
+    point.capacity < regularAvgCap * 0.8;
+  const loadOver = point.loadPct != null ? Math.max(0, point.loadPct - 100) : 0;
+
+  if (point.capacity == null) {
+    const eventText =
+      point.eventDelta != null && Math.abs(point.eventDelta) >= 0.5
+        ? `净增减 ${point.eventDelta > 0 ? '+' : ''}${fmtNum(point.eventDelta, 0)}，`
+        : '';
+    return `预测期${eventText}按备货区间与物料齐套滚动复核。`;
+  }
+
+  if (isLowCapacity) {
+    const capRatio = Math.round((Number(point.capacity) / regularAvgCap) * 100);
+    const overText = point.isOverCap && loadOver > 0 ? `，且需求仍超有效产能 ${loadOver.toFixed(1)}%` : '';
+    return `含节假日/有效工作日减少，产能仅为常规均值的 ${capRatio}%${overText}；建议提前至前月备库并锁定关键物料。`;
+  }
+  if (point.isOverCap) {
+    const overPct = loadOver > 0 ? loadOver.toFixed(1) : '—';
+    return `需求超有效产能 ${overPct}%，建议前置备货、评估加班/外协或调整交付承诺。`;
+  }
+  if (point.gap != null && point.gap > 0) {
+    return `有效产能富余 ${fmtNum(point.gap, 0)} 件，可承接提前备库或插单${momText ? `；${momText}` : ''}。`;
+  }
+  return `需求与有效产能基本匹配${momText ? `（${momText}）` : ''}；建议按周滚动复核事件与物料齐套。`;
+}
+
+function decorateBusinessFields(
+  points: BalancedChartPoint[],
+  granularity: TimeGranularity,
+): BalancedChartPoint[] {
+  const forecastCaps = points
+    .filter((p) => p.phase === 'forecast' && p.capacity != null && p.capacity > 0)
+    .map((p) => Number(p.capacity));
+  const avgCap = forecastCaps.length
+    ? forecastCaps.reduce((sum, cap) => sum + cap, 0) / forecastCaps.length
+    : 0;
+  const regularCaps = forecastCaps.filter((cap) => cap >= avgCap * 0.5);
+  const regularAvgCap = regularCaps.length
+    ? regularCaps.reduce((sum, cap) => sum + cap, 0) / regularCaps.length
+    : avgCap;
+
+  return points.map((point, idx) => {
+    const prev = points[idx - 1];
+    const curr = point.phase === 'history' ? point.actual : point.forecast;
+    const prevValue = prev ? (prev.phase === 'history' ? prev.actual : prev.forecast) : null;
+    const momPct =
+      curr != null && prevValue != null && prevValue !== 0
+        ? Math.round(((curr - prevValue) / prevValue) * 1000) / 10
+        : null;
+    return {
+      ...point,
+      momPct,
+      explainNote: buildExplainNote(point, momPct, granularity, regularAvgCap),
+    };
+  });
+}
+
 /**
  * 将周序列按「按周 / 按月（精确按日历天分摊，消除5周一月失真）/ 按年」聚合，
  * 并自动匹配黄金视觉比例（历史占约 55%~68%，预测占约 32%~45%）与历史→预测平滑桥接点。
+ * `historyMonthsOverride` 可按页面单独收窄历史窗口（如经营总览默认只保留最近 6 个月）。
  */
 export function buildBalancedTimeSeries(
   rawPoints: RawWeeklyPoint[],
   granularity: TimeGranularity,
-  horizonWeeks: number
+  horizonWeeks: number,
+  historyMonthsOverride?: number
 ): BalancedChartPoint[] {
   const histRaw = rawPoints.filter((p) => p.phase === 'history');
   const fcRaw = rawPoints.filter((p) => p.phase === 'forecast');
@@ -403,38 +564,43 @@ export function buildBalancedTimeSeries(
     const histSlice = histRaw.slice(-histKeep);
     const combined = [...histSlice, ...fcSlice];
     const axisLabels = buildWeekAxisLabels(combined.map((p) => p.week));
-    return finalize(
-      combined.map((pt, idx) => {
-        const isFc = pt.phase === 'forecast';
-        const act = !isFc && pt.actual != null ? Math.round(pt.actual) : null;
-        const fc = isFc && pt.forecast != null ? Math.round(pt.forecast) : null;
-        const base = isFc && pt.baseline != null ? Math.round(pt.baseline) : null;
-        const cap = isFc && pt.capacity != null ? Math.round(pt.capacity) : null;
-        const lo = isFc && pt.ciLower != null ? Math.round(pt.ciLower) : null;
-        const hi = isFc && pt.ciUpper != null ? Math.round(pt.ciUpper) : null;
-        const gap = isFc && fc != null && cap != null ? cap - fc : null;
-        const loadPct = isFc && fc != null && cap != null && cap > 0 ? Math.round((fc / cap) * 1000) / 10 : null;
-        return {
-          key: `${pt.phase}:${pt.week}`,
-          axisLabel: axisLabels[idx] || pt.week.slice(5),
-          rangeTitle: formatWeekRange(pt.week),
-          phase: pt.phase,
-          actual: act,
-          forecast: fc,
-          forecastLine: fc,
-          baseline: base,
-          baselineLine: base,
-          capacity: cap,
-          ciLower: lo,
-          ciUpper: hi,
-          band: isFc && lo != null && hi != null ? [lo, hi] : null,
-          eventDelta: isFc && fc != null && base != null ? fc - base : null,
-          gap,
-          loadPct,
-          isOverCap: Boolean(isFc && fc != null && cap != null && fc > cap),
-          daysCovered: 7,
-        };
-      })
+    return decorateBusinessFields(
+      finalize(
+        combined.map((pt, idx) => {
+          const isFc = pt.phase === 'forecast';
+          const act = !isFc && pt.actual != null ? Math.round(pt.actual) : null;
+          const fc = isFc && pt.forecast != null ? Math.round(pt.forecast) : null;
+          const base = isFc && pt.baseline != null ? Math.round(pt.baseline) : null;
+          const cap = isFc && pt.capacity != null ? Math.round(pt.capacity) : null;
+          const lo = isFc && pt.ciLower != null ? Math.round(pt.ciLower) : null;
+          const hi = isFc && pt.ciUpper != null ? Math.round(pt.ciUpper) : null;
+          const gap = isFc && fc != null && cap != null ? cap - fc : null;
+          const loadPct = isFc && fc != null && cap != null && cap > 0 ? Math.round((fc / cap) * 1000) / 10 : null;
+          return {
+            key: `${pt.phase}:${pt.week}`,
+            axisLabel: axisLabels[idx] || pt.week.slice(5),
+            rangeTitle: formatWeekRange(pt.week),
+            phase: pt.phase,
+            actual: act,
+            forecast: fc,
+            forecastLine: fc,
+            baseline: base,
+            baselineLine: base,
+            capacity: cap,
+            ciLower: lo,
+            ciUpper: hi,
+            band: isFc && lo != null && hi != null ? [lo, hi] : null,
+            eventDelta: isFc && fc != null && base != null ? fc - base : null,
+            gap,
+            loadPct,
+            isOverCap: Boolean(isFc && fc != null && cap != null && fc > cap),
+            daysCovered: 7,
+            momPct: null,
+            explainNote: '',
+          };
+        })
+      ),
+      granularity
     );
   }
 
@@ -452,7 +618,7 @@ export function buildBalancedTimeSeries(
     const fcEndYear = fc52[fc52.length - 1]?.week.slice(0, 4) || '未来';
     const gap = fcCap != null ? fcCap - fcTot : null;
     const loadPct = fcCap != null && fcCap > 0 ? Math.round((fcTot / fcCap) * 1000) / 10 : null;
-    return [
+    return decorateBusinessFields([
       {
         key: 'history:year',
         axisLabel: `${histEndYear} 近一年实绩`,
@@ -472,6 +638,8 @@ export function buildBalancedTimeSeries(
         loadPct: null,
         isOverCap: false,
         daysCovered: hist52.length * 7,
+        momPct: null,
+        explainNote: '',
       },
       {
         key: 'forecast:year',
@@ -492,8 +660,10 @@ export function buildBalancedTimeSeries(
         loadPct,
         isOverCap: Boolean(fcCap != null && fcTot > fcCap),
         daysCovered: fc52.length * 7,
+        momPct: null,
+        explainNote: '',
       },
-    ];
+    ], granularity);
   }
 
   // granularity === 'month'：精确按日历天分摊每周 7 天到对应自然月，彻底消除 5-周一月虚高
@@ -573,15 +743,17 @@ export function buildBalancedTimeSeries(
           loadPct,
           isOverCap: Boolean(isFc && fc != null && cap != null && fc > cap),
           daysCovered: fullDays,
+          momPct: null,
+          explainNote: '',
         };
       });
   };
 
   const histMonthsAll = aggregatePhaseMonthly(histRaw, 'history');
   const fcMonthsAll = aggregatePhaseMonthly(fcRaw, 'forecast').slice(0, targetFcMonths);
-  // 黄金比例：未来 3 个月配近 9 个月历史（75:25）；未来 6 个月配 12 个月历史（67:33）；未来 12 个月配 12 个月历史（50:50）
-  const histKeepMonths = targetFcMonths <= 3 ? 9 : 12;
+  // 现代决策视图：经营总览按月默认只取最近 6 个月历史；其他页面沿用黄金比例
+  const histKeepMonths = historyMonthsOverride ?? (targetFcMonths <= 3 ? 9 : 12);
   const histMonths = histMonthsAll.slice(-histKeepMonths);
 
-  return finalize([...histMonths, ...fcMonthsAll]);
+  return decorateBusinessFields(finalize([...histMonths, ...fcMonthsAll]), granularity);
 }

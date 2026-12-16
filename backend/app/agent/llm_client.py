@@ -165,7 +165,13 @@ class RuntimeLLMConfig:
             return False
         if self.provider_preset == "ollama" or "127.0.0.1" in self.base_url or "localhost" in self.base_url:
             return True
-        return bool(self.api_key)
+        if not self.api_key:
+            return False
+        try:
+            self.api_key.encode("ascii")
+        except UnicodeEncodeError:
+            return False
+        return True
 
 
 def _mask_key(raw: str) -> str:
@@ -201,6 +207,18 @@ def get_effective_llm_config(conn: sqlite3.Connection | None = None) -> RuntimeL
             base_url=env_llm.base_url,
             api_key=env_llm.api_key,
             model=env_llm.model,
+            temperature=0.1,
+            enabled=True,
+            source="env",
+        )
+
+    ds_key = os.environ.get("DASHSCOPE_API_KEY", "").strip()
+    if ds_key:
+        return RuntimeLLMConfig(
+            provider_preset="qwen",
+            base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            api_key=ds_key,
+            model=os.environ.get("DASHSCOPE_MODEL", "qwen-plus").strip() or "qwen-plus",
             temperature=0.1,
             enabled=True,
             source="env",
@@ -257,7 +275,12 @@ def save_llm_config(
     elif api_key.strip() == "__CLEAR__":
         final_key = ""
     else:
-        final_key = encrypt_secret(api_key.strip())
+        cleaned_key = api_key.strip()
+        try:
+            cleaned_key.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise ValueError("API Key 仅允许 ASCII 字符，请检查是否误粘贴了中文或非密钥文本") from exc
+        final_key = encrypt_secret(cleaned_key)
 
     ts = now_iso()
     conn.execute(
@@ -496,12 +519,13 @@ def chat_with_tools_ex(
         "model": cfg.model,
         "messages": messages,
         "temperature": cfg.temperature if temperature is None else temperature,
+        "max_tokens": 850,
     }
     if tools_schema and tool_choice != "none":
         body["tools"] = tools_schema
         body["tool_choice"] = tool_choice
 
-    data, err = _post_with_retry(endpoint, headers=headers, payload=body, timeout=timeout, max_retries=2)
+    data, err = _post_with_retry(endpoint, headers=headers, payload=body, timeout=max(timeout, 35.0), max_retries=1)
     return data, cfg, err
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
@@ -31,6 +32,39 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("knowledge_rules", "structured_patch_json", "TEXT NOT NULL DEFAULT '{}'"),
     # Batch C: BOM 工艺损耗率
     ("bom_items", "scrap_rate", "REAL NOT NULL DEFAULT 0.0"),
+    # Refactor V2: 库存保质期与版本归档元数据
+    ("finished_goods_inventory", "min_shelf_life_days", "INTEGER NOT NULL DEFAULT 90"),
+    ("material_inventory", "min_shelf_life_days", "INTEGER NOT NULL DEFAULT 90"),
+    ("operation_snapshots", "version_name", "TEXT NOT NULL DEFAULT ''"),
+    ("operation_snapshots", "module_type", "TEXT NOT NULL DEFAULT 'aps'"),
+    ("operation_snapshots", "note", "TEXT NOT NULL DEFAULT ''"),
+    # V3.0 阶段二/三：商品经营经济学与物流托盘字段（单价 / 单位成本 / 毛利率 / 箱规 / 整托装箱数）
+    ("skus", "unit_price", "REAL NOT NULL DEFAULT 0"),
+    ("skus", "unit_cost", "REAL NOT NULL DEFAULT 0"),
+    ("skus", "carton_qty", "INTEGER NOT NULL DEFAULT 24"),
+    ("skus", "gross_margin", "REAL NOT NULL DEFAULT 0.38"),
+    ("skus", "pallet_qty", "INTEGER NOT NULL DEFAULT 50"),
+    # V3.1 产销全闭环：工单拖拽指定排程起始日
+    ("work_orders", "pinned_start_date", "TEXT NOT NULL DEFAULT ''"),
+    # V4.0 商用级排产与统一事件沙箱：精细班次起排小时、人工锁单、工序与半成品层级、多工位并发与沙箱候选方案
+    ("work_orders", "pinned_start_hour", "REAL"),
+    ("work_orders", "is_locked", "INTEGER NOT NULL DEFAULT 0"),
+    ("work_orders", "parent_mo_id", "TEXT NOT NULL DEFAULT ''"),
+    ("work_orders", "stage_label", "TEXT NOT NULL DEFAULT ''"),
+    ("work_orders", "order_level", "TEXT NOT NULL DEFAULT 'FG'"),
+    ("production_lines", "parallel_stations", "INTEGER NOT NULL DEFAULT 1"),
+    ("production_lines", "aux_resource_code", "TEXT NOT NULL DEFAULT ''"),
+    ("routing_operations", "station_count", "INTEGER NOT NULL DEFAULT 1"),
+    ("routing_operations", "aux_resource", "TEXT NOT NULL DEFAULT ''"),
+    ("bom_items", "stage_name", "TEXT NOT NULL DEFAULT '后道包装'"),
+    ("sandbox_sessions", "event_meta_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("sandbox_sessions", "candidates_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("sandbox_sessions", "active_candidate_id", "TEXT NOT NULL DEFAULT ''"),
+    # V6.1 停机事件三态语义化：计划检修(PM) / 现场突发故障(BD) / 预测隐患预警(PdM) + 恢复/降速生命周期
+    ("downtime_events", "event_category", "TEXT NOT NULL DEFAULT 'PM'"),
+    ("downtime_events", "status", "TEXT NOT NULL DEFAULT 'active'"),
+    ("downtime_events", "degraded_speed_pct", "INTEGER NOT NULL DEFAULT 100"),
+    ("downtime_events", "source", "TEXT NOT NULL DEFAULT 'CMMS/设备维保计划'"),
 ]
 
 INDEX_STATEMENTS: list[str] = [
@@ -52,6 +86,69 @@ def _table_columns(conn: Any, table_name: str) -> set[str]:
     else:
         rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
     return {str(r["name"]) for r in rows}
+
+
+def ensure_v4_schema_columns(conn: Any) -> None:
+    """运行期防御性列迁移：确保历史未迁移旧库执行拖拽/拆单/沙箱/人机共驾写操作时 0 报错（杜绝 500）。"""
+    v4_cols = [
+        ("work_orders", "pinned_start_date", "TEXT NOT NULL DEFAULT ''"),
+        ("work_orders", "pinned_start_hour", "REAL"),
+        ("work_orders", "is_locked", "INTEGER NOT NULL DEFAULT 0"),
+        ("work_orders", "parent_mo_id", "TEXT NOT NULL DEFAULT ''"),
+        ("work_orders", "stage_label", "TEXT NOT NULL DEFAULT ''"),
+        ("work_orders", "order_level", "TEXT NOT NULL DEFAULT 'FG'"),
+        ("work_orders", "station_slot", "INTEGER NOT NULL DEFAULT 1"),
+        ("work_orders", "overlap_ratio", "REAL NOT NULL DEFAULT 0.35"),
+        ("work_orders", "ss_borrow_qty", "REAL NOT NULL DEFAULT 0.0"),
+        ("work_orders", "ss_replenish_date", "TEXT NOT NULL DEFAULT ''"),
+        ("work_orders", "partial_deliver_qty", "REAL NOT NULL DEFAULT 0.0"),
+        ("work_orders", "backorder_qty", "REAL NOT NULL DEFAULT 0.0"),
+        ("work_orders", "manual_override_note", "TEXT NOT NULL DEFAULT ''"),
+        ("production_lines", "parallel_stations", "INTEGER NOT NULL DEFAULT 1"),
+        ("production_lines", "aux_resource_code", "TEXT NOT NULL DEFAULT ''"),
+        ("production_lines", "continuous_ops", "INTEGER NOT NULL DEFAULT 0"),
+        ("production_lines", "rest_weekday", "INTEGER NOT NULL DEFAULT 6"),
+        ("sandbox_sessions", "event_meta_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("sandbox_sessions", "candidates_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("sandbox_sessions", "active_candidate_id", "TEXT NOT NULL DEFAULT ''"),
+        ("downtime_events", "event_category", "TEXT NOT NULL DEFAULT 'PM'"),
+        ("downtime_events", "status", "TEXT NOT NULL DEFAULT 'active'"),
+        ("downtime_events", "degraded_speed_pct", "INTEGER NOT NULL DEFAULT 100"),
+        ("downtime_events", "source", "TEXT NOT NULL DEFAULT 'CMMS/设备维保计划'"),
+    ]
+    for tbl, col, col_def in v4_cols:
+        try:
+            cols = _table_columns(conn, tbl)
+            if cols and col not in cols:
+                conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_def}")
+        except Exception:
+            pass
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS safety_stock_borrows (
+                borrow_id TEXT PRIMARY KEY,
+                mo_id TEXT NOT NULL,
+                sku_id TEXT NOT NULL,
+                sku_name TEXT NOT NULL DEFAULT '',
+                line_code TEXT NOT NULL DEFAULT '',
+                plan_date TEXT NOT NULL DEFAULT '',
+                demand_qty REAL NOT NULL DEFAULT 0.0,
+                scheduled_prod_qty REAL NOT NULL DEFAULT 0.0,
+                borrowed_ss_qty REAL NOT NULL DEFAULT 0.0,
+                remaining_ss_qty REAL NOT NULL DEFAULT 0.0,
+                remaining_dos_days REAL NOT NULL DEFAULT 0.0,
+                replenish_date TEXT NOT NULL DEFAULT '',
+                replenish_mo_id TEXT NOT NULL DEFAULT '',
+                actor TEXT NOT NULL DEFAULT '排程员',
+                reason TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT '已生效',
+                created_at TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+    except Exception:
+        pass
 
 
 def run_migrations(conn: sqlite3.Connection) -> list[str]:
@@ -82,8 +179,8 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
         ("允许周末加班", "软约束", 1.0, "开关", "控制 APS 在开启加班时是否允许非工作日排产（1=允许，0=禁止）", 1, 1, "支持由企业制度文档自动覆写"),
         ("周末加班工时上限", "软约束", 4.0, "小时/日", "非工作日（周末/休息日）单日最大加班上限，防止按整班白送产能", 1, 1, "支持按企业制度配置与文档提取"),
         ("加班综合费率", "成本参数", 1240.0, "元/小时", "S&OP 与 APS 统一口径的加班小时综合成本（人工+能耗）", 1, 1, "消除 S&OP 与 APS 费率不一致"),
-        ("外协单件成本", "成本参数", 40.0, "元/件", "S&OP 外协扩能场景的单件委外加工成本基准", 1, 1, "可按企业实际合同价配置"),
-        ("延交沟通折扣成本", "成本参数", 7.5, "元/件", "S&OP 需求延交场景的单件客户补偿/折扣估算基准", 1, 1, "可按企业客户协议配置"),
+        ("外协单件成本", "成本参数", 40.0, "元/箱", "S&OP 外协扩能场景的单箱委外加工成本基准", 1, 1, "可按企业实际合同价配置"),
+        ("延交沟通折扣成本", "成本参数", 7.5, "元/箱", "S&OP 需求延交场景的单箱客户补偿/折扣估算基准", 1, 1, "可按企业客户协议配置"),
         ("夜班日增工时", "成本参数", 4.0, "小时/日", "单条产线增开夜班时每日净增可用工时基准", 1, 1, "推演与扩能统一口径"),
         ("夜班周增成本", "成本参数", 8500.0, "元/周", "单条产线增开夜班的每周班组增量成本基准", 1, 1, "推演与扩能统一口径"),
     ]
@@ -136,10 +233,322 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
     from backend.app.db.adapter import get_dialect
 
     _sanitize_legacy_dirty_records(conn)
+    _backfill_inventory_shelf_life(conn)
+    _backfill_demo_aps_samples(conn)
+    _ensure_v3_phase3_schema(conn)
+    _ensure_v32_ssot_and_kb_seeds(conn)
+    try:
+        from backend.app.services import consensus, planning_policy
+
+        planning_policy.ensure_planning_policy_seeded(conn)
+        consensus.ensure_commercial_seed(conn)
+    except Exception:
+        pass
 
     if get_dialect(conn) == "sqlite":
-        conn.execute("PRAGMA user_version = 4")
+        conn.execute("PRAGMA user_version = 6")
     return applied
+
+
+def _ensure_v3_phase3_schema(conn: Any) -> None:
+    """幂等建表并补齐 V3.0 阶段三业财、多仓、运费矩阵与替代料持久化表结构。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS warehouses (
+            warehouse_code TEXT PRIMARY KEY,
+            warehouse_name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'RDC',
+            region TEXT NOT NULL DEFAULT '',
+            capacity_cases REAL NOT NULL DEFAULT 10000,
+            freight_per_truck REAL NOT NULL DEFAULT 10000,
+            cases_per_truck REAL NOT NULL DEFAULT 1500,
+            is_active INTEGER NOT NULL DEFAULT 1
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS warehouse_inventory (
+            warehouse_code TEXT NOT NULL,
+            sku_id TEXT NOT NULL,
+            on_hand REAL NOT NULL DEFAULT 0,
+            in_transit REAL NOT NULL DEFAULT 0,
+            safety_stock REAL NOT NULL DEFAULT 0,
+            avg_wk_demand REAL NOT NULL DEFAULT 0,
+            min_shelf_life_days INTEGER NOT NULL DEFAULT 90,
+            total_shelf_life_days INTEGER NOT NULL DEFAULT 180,
+            PRIMARY KEY (warehouse_code, sku_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS freight_matrix (
+            from_warehouse_code TEXT NOT NULL,
+            to_warehouse_code TEXT NOT NULL,
+            freight_per_truck REAL NOT NULL DEFAULT 10500,
+            cases_per_truck REAL NOT NULL DEFAULT 1500,
+            lead_time_days INTEGER NOT NULL DEFAULT 2,
+            unit_freight_yuan REAL NOT NULL DEFAULT 7.0,
+            PRIMARY KEY (from_warehouse_code, to_warehouse_code)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS alternate_bom (
+            material_id TEXT NOT NULL,
+            alt_material_id TEXT NOT NULL,
+            alt_material_name TEXT NOT NULL,
+            supplier TEXT NOT NULL DEFAULT '',
+            available_qty REAL NOT NULL DEFAULT 0,
+            unit TEXT NOT NULL DEFAULT 'kg',
+            conversion_ratio REAL NOT NULL DEFAULT 1.0,
+            cost_delta_pct REAL NOT NULL DEFAULT 0.0,
+            is_enabled INTEGER NOT NULL DEFAULT 0,
+            approved_by TEXT NOT NULL DEFAULT '品控部',
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (material_id, alt_material_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sku_line_rates (
+            sku_id TEXT NOT NULL,
+            line_code TEXT NOT NULL,
+            net_rate REAL NOT NULL DEFAULT 60.0,
+            eff_factor REAL NOT NULL DEFAULT 1.0,
+            is_primary INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (sku_id, line_code)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_daily_calendar (
+            line_code TEXT NOT NULL,
+            plan_date TEXT NOT NULL,
+            shift_mode TEXT NOT NULL DEFAULT 'standard',
+            base_hours REAL NOT NULL DEFAULT 8.0,
+            overtime_hours REAL NOT NULL DEFAULT 0.0,
+            is_off INTEGER NOT NULL DEFAULT 0,
+            overtime_cost_rate REAL NOT NULL DEFAULT 1240.0,
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (line_code, plan_date)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS shortage_allocations (
+            sku_id TEXT NOT NULL,
+            channel_name TEXT NOT NULL,
+            priority_rank INTEGER NOT NULL DEFAULT 1,
+            share_pct REAL NOT NULL DEFAULT 25.0,
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (sku_id, channel_name)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sku_consensus_overrides (
+            version TEXT NOT NULL,
+            week_start TEXT NOT NULL,
+            sku_id TEXT NOT NULL,
+            override_qty REAL NOT NULL DEFAULT 0.0,
+            note TEXT NOT NULL DEFAULT '',
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (version, week_start, sku_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS planning_policies (
+            id INTEGER PRIMARY KEY,
+            template_code TEXT NOT NULL DEFAULT 'fmcg_standard',
+            policy_json TEXT NOT NULL DEFAULT '{}',
+            updated_by TEXT NOT NULL DEFAULT '系统默认',
+            updated_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sandbox_sessions (
+            session_id TEXT PRIMARY KEY,
+            factory TEXT NOT NULL DEFAULT 'all',
+            actor TEXT NOT NULL DEFAULT '计划员',
+            ops_json TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            expires_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+    # 幂等补齐运费矩阵种子（华南东莞总仓 / 华东嘉兴中转仓 / 华北天津分仓）
+    fm_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM freight_matrix").fetchone()["c"])
+    if fm_cnt == 0:
+        routes = [
+            ("WH-DG", "WH-JX", 10500.0, 1500.0, 2, 7.0),
+            ("WH-JX", "WH-DG", 10500.0, 1500.0, 2, 7.0),
+            ("WH-DG", "WH-TJ", 13800.0, 1500.0, 3, 9.2),
+            ("WH-TJ", "WH-DG", 13800.0, 1500.0, 3, 9.2),
+            ("WH-JX", "WH-TJ", 8800.0, 1500.0, 2, 5.87),
+            ("WH-TJ", "WH-JX", 8800.0, 1500.0, 2, 5.87),
+        ]
+        for r in routes:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO freight_matrix
+                (from_warehouse_code, to_warehouse_code, freight_per_truck, cases_per_truck, lead_time_days, unit_freight_yuan)
+                VALUES (?,?,?,?,?,?)
+                """,
+                r,
+            )
+
+    # 幂等回填 SKU 毛利率与托盘装箱系数
+    sku_cols = _table_columns(conn, "skus")
+    if {"unit_price", "unit_cost", "gross_margin", "pallet_qty"}.issubset(sku_cols):
+        conn.execute(
+            """
+            UPDATE skus
+            SET gross_margin = ROUND((unit_price - unit_cost) / unit_price, 4)
+            WHERE unit_price > 0 AND unit_cost > 0 AND (gross_margin <= 0 OR ABS(gross_margin - 0.38) < 1e-6)
+            """
+        )
+        conn.execute(
+            """
+            UPDATE skus
+            SET pallet_qty = CASE WHEN category LIKE '%礼盒%' THEN 40 ELSE 50 END
+            WHERE pallet_qty IS NULL OR pallet_qty <= 0
+            """
+        )
+
+
+def _backfill_demo_aps_samples(conn: Any) -> None:
+    """幂等补齐演示所需的多工序静置与第二张 Day 1 冻结工单，不改动库存缺口 / 排程冲突 / OTD 口径。"""
+    from backend.app.services.aps_cpsat import DEFAULT_ROUTING_OPS, ensure_routing_and_matrix_seeded
+
+    try:
+        ensure_routing_and_matrix_seeded(conn)
+    except Exception:
+        return
+
+    # 1) 把新增的多工序路线回填到已生效排程的 item_json，保证 /aps/overview 正式计划可直接展示白盒依据
+    for sku_id in ("SKU-1001", "SKU-1007"):
+        ops = sorted(
+            [op for op in DEFAULT_ROUTING_OPS if op[0] == sku_id],
+            key=lambda op: op[1],
+        )
+        if len(ops) < 2:
+            continue
+        pre, post = ops[0], ops[-1]
+        note = f"前道 {pre[3]}({pre[2]}) + 静置 {pre[5]}h → 后道 {post[3]}({post[2]})"
+        try:
+            rows = conn.execute(
+                "SELECT mo_id, item_json FROM active_aps_schedule WHERE sku_id = ?",
+                (sku_id,),
+            ).fetchall()
+        except Exception:
+            rows = []
+        for row in rows:
+            try:
+                item = json.loads(str(row["item_json"] or "{}"))
+            except (TypeError, ValueError):
+                item = {}
+            if not isinstance(item, dict) or item.get("multi_stage_note"):
+                continue
+            item["multi_stage_note"] = note
+            conn.execute(
+                "UPDATE active_aps_schedule SET item_json = ? WHERE mo_id = ?",
+                (json.dumps(item, ensure_ascii=False), str(row["mo_id"])),
+            )
+
+    # 2) 第二张冻结工单：Day 1 L2 首单 MO-2612-007。使用标记位保证只播种一次，后续人工解冻不会被重复覆盖。
+    marker = "demo_seed:second_day1_frozen"
+    if conn.execute("SELECT 1 FROM system_kv WHERE k = ?", (marker,)).fetchone():
+        return
+    wo = conn.execute(
+        "SELECT is_frozen, freeze_note FROM work_orders WHERE mo_id = 'MO-2612-007'"
+    ).fetchone()
+    if not wo:
+        return
+    if int(wo["is_frozen"] or 0) == 0:
+        freeze_note = "已开工，冻结期内不重排（Day 1 L2 首单）"
+        conn.execute(
+            "UPDATE work_orders SET is_frozen = 1, freeze_note = ? WHERE mo_id = 'MO-2612-007'",
+            (freeze_note,),
+        )
+        active = conn.execute(
+            "SELECT item_json FROM active_aps_schedule WHERE mo_id = 'MO-2612-007'"
+        ).fetchone()
+        if active:
+            try:
+                item = json.loads(str(active["item_json"] or "{}"))
+            except (TypeError, ValueError):
+                item = {}
+            if isinstance(item, dict):
+                item["is_frozen"] = 1
+                item["freeze_note"] = freeze_note
+                conn.execute(
+                    "UPDATE active_aps_schedule SET is_frozen = 1, item_json = ? WHERE mo_id = 'MO-2612-007'",
+                    (json.dumps(item, ensure_ascii=False),),
+                )
+    conn.execute(
+        "INSERT INTO system_kv (k, val, updated_at) VALUES (?, '1', ?)",
+        (marker, "2026-12-14"),
+    )
+
+
+def _backfill_inventory_shelf_life(conn: Any) -> None:
+    """把成品/原料默认 90 天的保质期补齐为真实差异化天数（幂等，仅覆盖仍为默认值的行）。"""
+    from backend.app.services.shelf_life import material_min_shelf_life, sku_min_shelf_life
+
+    try:
+        fg_rows = conn.execute(
+            """
+            SELECT f.sku_id, COALESCE(s.category, '') AS category, f.min_shelf_life_days
+            FROM finished_goods_inventory f
+            LEFT JOIN skus s ON s.sku_id = f.sku_id
+            """
+        ).fetchall()
+    except Exception:
+        fg_rows = []
+    for r in fg_rows:
+        cur = int(r["min_shelf_life_days"] or 0)
+        if cur not in (0, 90):
+            continue
+        val = sku_min_shelf_life(str(r["sku_id"]), str(r["category"] or ""))
+        if val != cur:
+            conn.execute(
+                "UPDATE finished_goods_inventory SET min_shelf_life_days = ? WHERE sku_id = ?",
+                (val, str(r["sku_id"])),
+            )
+
+    try:
+        mat_rows = conn.execute(
+            "SELECT material_id, material_type, min_shelf_life_days FROM material_inventory"
+        ).fetchall()
+    except Exception:
+        mat_rows = []
+    for r in mat_rows:
+        cur = int(r["min_shelf_life_days"] or 0)
+        if cur not in (0, 90):
+            continue
+        val = material_min_shelf_life(str(r["material_id"]), str(r["material_type"] or ""))
+        if val != cur:
+            conn.execute(
+                "UPDATE material_inventory SET min_shelf_life_days = ? WHERE material_id = ?",
+                (val, str(r["material_id"])),
+            )
 
 
 def _sanitize_legacy_dirty_records(conn: Any) -> None:
@@ -227,5 +636,99 @@ def _sanitize_legacy_dirty_records(conn: Any) -> None:
                     "UPDATE review_todos SET title = ?, ai_advice = ? WHERE todo_id = ?",
                     (t1, a1, tid),
                 )
+    except Exception:
+        pass
+
+
+def _ensure_v32_ssot_and_kb_seeds(conn: Any) -> None:
+    """V3.2 统一成品单位为「箱」、播种差异化 SKU×产线工艺节拍，并补齐企业真实业务知识库切片。"""
+    # 1. 全站成品计量单位统一为「箱」
+    try:
+        conn.execute("UPDATE skus SET unit = '箱' WHERE unit IS NULL OR unit != '箱'")
+        conn.execute("UPDATE aps_constraints SET unit = '元/箱' WHERE unit = '元/件'")
+        conn.execute("UPDATE review_todos SET title = REPLACE(title, ' 件', ' 箱'), ai_advice = REPLACE(ai_advice, ' 件', ' 箱')")
+    except Exception:
+        pass
+
+    # 2. 幂等播种同产线不同 SKU 的真实工艺节拍差异（仅当该表为空或首次初始化标记未写入时执行）
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS system_seed_flags (flag_key TEXT PRIMARY KEY, done_at TEXT NOT NULL DEFAULT '')")
+        seeded_rates = conn.execute("SELECT 1 FROM system_seed_flags WHERE flag_key = 'v32_sku_rates_seeded'").fetchone()
+        if not seeded_rates:
+            lines = {
+                str(r["line_code"]): float(r["net_rate"] or 60.0)
+                for r in conn.execute("SELECT line_code, net_rate FROM production_lines").fetchall()
+            }
+            # 按食品真实工艺复杂度设定主线节拍差异（如礼盒装填慢于散装、坚果慢于软糖）
+            sku_eff_factors: dict[str, float] = {
+                "SKU-1001": 0.96,  # 沙琪玛 480g
+                "SKU-1002": 1.05,  # 酥心糖礼盒 500g
+                "SKU-1003": 0.92,  # 凤梨酥 320g
+                "SKU-1004": 1.12,  # 果汁软糖 200g
+                "SKU-1005": 0.94,  # 乳酸菌饮品 330ml
+                "SKU-1006": 1.06,  # 冰糖雪梨 500ml
+                "SKU-1007": 0.88,  # 巧克力派 6枚（夹心涂层节拍较慢）
+                "SKU-1008": 1.08,  # 牛肉干 100g
+                "SKU-1009": 0.86,  # 坚果礼盒 1kg（多小袋装盒节拍较慢）
+                "SKU-1010": 1.04,  # 花生酥 250g
+                "SKU-1011": 1.10,  # 芝麻糊 600g
+                "SKU-1012": 0.89,  # 喜糖散装 5kg（大包装称重封口较慢）
+                "SKU-1013": 0.91,  # 手工曲奇 150g（手工摆盘较慢）
+                "SKU-1014": 0.96,  # 芒果干 120g
+            }
+            for s in conn.execute("SELECT sku_id, main_line FROM skus WHERE status != '停产'").fetchall():
+                sid = str(s["sku_id"])
+                ml = str(s["main_line"] or "")
+                if not ml or ml not in lines:
+                    continue
+                eff = sku_eff_factors.get(sid, 1.0)
+                rate = round(lines[ml] * eff, 2)
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
+                    VALUES (?,?,?,?,1,'')
+                    """,
+                    (sid, ml, rate, eff),
+                )
+            conn.execute("INSERT OR IGNORE INTO system_seed_flags (flag_key, done_at) VALUES ('v32_sku_rates_seeded', 'v3.2')")
+    except Exception:
+        pass
+
+    # 3. 补齐企业真实业务知识库切片（避免全新库 kb_chunks 为 0 行）
+    try:
+        kb_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM kb_chunks").fetchone()["c"])
+        if kb_cnt == 0:
+            from backend.app.services import kb_engine
+
+            seed_docs = [
+                (
+                    "DOC-FMCG-SOP-01",
+                    "东莞智造食品_产销计划三段时界与实单冲销规范_v3.md",
+                    (
+                        "# 第一章 产销计划三段时界与实单冲销\n"
+                        "1. 需求时界（前 7 天）：车间已领料备货，由已确认客户实单主导，严禁随意篡改预测基线。\n"
+                        "2. 计划时界（第 8–21 天）：采用实单冲减预测规则（总需求 = 实单与共识预测较大值），防止重复下单。\n"
+                        "3. 滚动展望期（第 22 天及以后）：由统计基线叠加季节因子与已审批商业活动驱动中长期备料。\n\n"
+                        "# 第二章 食品商超允收期与效期感知净算\n"
+                        "1. 商超与 KA 渠道严格执行 1/3 剩余保质期允收红线：剩余保质期不足总保质期 1/3 的成品自动标记为临期呆滞，不得计入净需求可用库存。\n"
+                        "2. 净需求核算先扣减全网三仓（东莞总仓、嘉兴中转仓、天津分仓）可用现货、在途调拨与在制工单（WIP），优先通过跨仓调拨平衡区域缺口后再安排工厂补产。\n"
+                    ),
+                ),
+                (
+                    "DOC-FMCG-SOP-02",
+                    "东莞智造食品_批量成型与有限产能排产作业手册_v3.md",
+                    (
+                        "# 第一章 批量化成型与计划订单分层\n"
+                        "1. 净需求转生产订单前须经过批量规则放大：默认按整锅/整罐 50 箱倍数向上取整、不低于最小起产量 200 箱，并计入 2% 工艺损耗率。\n"
+                        "2. 交期在 7 天投放窗口内的需求下达为车间正式生产工单（MO），超出投放窗口的保持为弹性计划订单，待临近投放窗再转正。\n\n"
+                        "# 第二章 有限产能排产、D1-D3 硬冻结与过敏原 CIP 深洗\n"
+                        "1. 前 3 天（D1–D3）为硬冻结区，已领料开工工单严禁直接删除或拖拽改排；如遇客户紧急插单，须在模拟推演沙箱试算确认影响并走变更单审批。\n"
+                        "2. 含坚果、花生、乳制品及巧克力等过敏原品项切回普通品项前，强制执行 45 分钟以上 CIP 深度清洗与检测试纸复核，严防交叉污染。\n"
+                        "3. 每日凌晨 02:00 执行 ERP 与 WMS 账实核对，差异超过 0.5% 自动触发熔断锁死下游派工，待数据管理员处置隔离脏数据后解锁。\n"
+                    ),
+                ),
+            ]
+            for doc_id, fname, content in seed_docs:
+                kb_engine.chunk_and_index_document(conn, doc_id=doc_id, filename=fname, raw_text=content)
     except Exception:
         pass

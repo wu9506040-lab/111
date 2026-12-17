@@ -107,6 +107,266 @@ def _build_day_labels(week_start: date, horizon_days: int = 7) -> list[tuple[str
     return out
 
 
+def _resolve_effective_horizon(
+    week_start: date,
+    horizon_days: int | None,
+    end_date: str | None,
+    fallback_horizon: int = 7,
+) -> int:
+    """结合 start_date / end_date / horizon_days 自动推算实际视界天数（3~60 天，无 end_date 时兼容 3~90 天）。"""
+    if end_date:
+        try:
+            end_dt = date.fromisoformat(str(end_date).strip()[:10])
+            span = (end_dt - week_start).days + 1
+            return max(3, min(60, int(span)))
+        except ValueError:
+            pass
+    raw = horizon_days if horizon_days is not None else fallback_horizon
+    return max(3, min(90, int(raw)))
+
+
+def _normalize_wo_rates_and_hours(
+    conn: sqlite3.Connection,
+    work_orders: list[dict[str, Any]],
+    lines: dict[str, dict[str, Any]],
+) -> None:
+    """V10 A-01: 严格统一工单节拍与工时，优先按 sku_line_rates / routing_operations 重算 plan_hours = round(plan_qty / net_rate, 2)。"""
+    from backend.app.db.adapter import safe_execute_optional
+
+    sku_line_rate_map: dict[tuple[str, str], tuple[float, float, str]] = {}
+    sl_cur = safe_execute_optional(conn, "SELECT sku_id, line_code, net_rate, eff_factor, updated_at FROM sku_line_rates")
+    if sl_cur is not None:
+        for r in sl_cur.fetchall():
+            sid = str(r["sku_id"] or "")
+            lc = str(r["line_code"] or "")
+            nr = float(r["net_rate"] or 0.0)
+            ef = float(r["eff_factor"] or 1.0)
+            upd = str(r["updated_at"] or "").strip()
+            if sid and lc and nr > 0:
+                sku_line_rate_map[(sid, lc)] = (nr, ef, upd)
+
+    # 同 SKU×产线若配置多道工序，有效节拍取瓶颈工序（min std_rate），避免被较快前道拉高节拍
+    route_rate_by_sku_line: dict[tuple[str, str], float] = {}
+    route_min_rate_by_sku: dict[str, float] = {}
+    r_cur = safe_execute_optional(conn, "SELECT sku_id, line_code, std_rate FROM routing_operations ORDER BY sku_id, op_seq ASC")
+    if r_cur is not None:
+        for r in r_cur.fetchall():
+            sid = str(r["sku_id"] or "")
+            lc = str(r["line_code"] or "")
+            sr = float(r["std_rate"] or 0.0)
+            if sid and sr > 0:
+                if lc:
+                    prev = route_rate_by_sku_line.get((sid, lc))
+                    route_rate_by_sku_line[(sid, lc)] = sr if prev is None else min(prev, sr)
+                prev_sku = route_min_rate_by_sku.get(sid)
+                route_min_rate_by_sku[sid] = sr if prev_sku is None else min(prev_sku, sr)
+
+    for w in work_orders:
+        sid = str(w.get("sku_id") or "")
+        lc = str(w.get("line_code") or "")
+        qty = float(w.get("plan_qty") or 0.0)
+        line_nr = float((lines.get(lc) or {}).get("net_rate") or 0.0)
+        eff_rate = 0.0
+        wo_nr = float(w.get("net_rate") or 0.0)
+        sl_hit = sku_line_rate_map.get((sid, lc))
+        if sl_hit is not None:
+            nr, ef, upd = sl_hit
+            # 若为产线日产能调速（work_orders.net_rate 已被同步为最新 line_nr）或未手工覆写节拍，按 line_nr * eff_factor 同步缩放
+            if line_nr > 0 and ef > 0 and (not upd or abs(wo_nr - line_nr) < 0.25):
+                eff_rate = round(line_nr * ef, 2)
+            else:
+                eff_rate = nr
+        if eff_rate <= 0:
+            r_rate = route_rate_by_sku_line.get((sid, lc))
+            # 若产线日产能被调速且 wo_nr 已同步为最新 line_nr，不让静态旧 routing_operations.std_rate 盖掉调速结果
+            if line_nr > 0 and abs(wo_nr - line_nr) < 0.25 and (r_rate is None or abs(line_nr - r_rate) > 0.5):
+                eff_rate = line_nr
+            else:
+                eff_rate = (
+                    r_rate
+                    or line_nr
+                    or route_min_rate_by_sku.get(sid)
+                    or wo_nr
+                )
+        if eff_rate > 0:
+            w["net_rate"] = round(eff_rate, 2)
+            if qty > 0:
+                w["plan_hours"] = round(max(0.5, qty / eff_rate), 2)
+
+
+def _scope_matches_line(scope: str, line_code: str) -> bool:
+    import re as _re
+
+    s = str(scope or "").strip().upper()
+    lc = str(line_code or "").strip().upper()
+    if not s or s in ("ALL", "全部", "全部产线", "全厂"):
+        return True
+    if lc in _re.split(r"[,，、/\s]+", s):
+        return True
+    for m in _re.finditer(r"L(\d+)\s*[-~～至]\s*L?(\d+)", s):
+        lo, hi = int(m.group(1)), int(m.group(2))
+        lm = _re.match(r"^L(\d+)$", lc)
+        if lm and lo <= int(lm.group(1)) <= hi:
+            return True
+    return False
+
+
+def _parse_shift_hours(time_span: str, notes: str = "") -> float:
+    import re as _re
+
+    txt = str(time_span or "")
+    m = _re.search(r"(\d{1,2}):(\d{2})\s*[-~～]\s*(\d{1,2}):(\d{2})", txt)
+    if m:
+        sh, sm, eh, em = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+        start_m = sh * 60 + sm
+        end_m = eh * 60 + em
+        if end_m <= start_m:
+            end_m += 24 * 60
+        return round((end_m - start_m) / 60.0, 2)
+    m2 = _re.search(r"(\d+(?:\.\d+)?)\s*(?:h|小时)", f"{txt} {notes}", flags=_re.IGNORECASE)
+    if m2:
+        return round(float(m2.group(1)), 2)
+    return 8.0
+
+
+def _parse_exception_dates(name: str) -> list[date]:
+    import re as _re
+
+    txt = str(name or "").strip()
+    m_range = _re.search(r"(\d{4}-\d{2}-\d{2})\s*[~～至\-]\s*(?:(\d{4})-)?(\d{2}-\d{2})", txt)
+    if m_range:
+        try:
+            d1 = date.fromisoformat(m_range.group(1))
+            yr2 = m_range.group(2) or m_range.group(1)[:4]
+            d2 = date.fromisoformat(f"{yr2}-{m_range.group(3)}")
+            if d2 >= d1 and (d2 - d1).days <= 60:
+                return [d1 + timedelta(days=i) for i in range((d2 - d1).days + 1)]
+        except ValueError:
+            pass
+    m_one = _re.search(r"(\d{4}-\d{2}-\d{2})", txt)
+    if m_one:
+        try:
+            return [date.fromisoformat(m_one.group(1))]
+        except ValueError:
+            pass
+    return []
+
+
+def _apply_shifts_calendar_to_daily(
+    conn: sqlite3.Connection,
+    week_start: date,
+    horizon_days: int,
+    lines: dict[str, dict[str, Any]],
+    daily_calendar: dict[tuple[str, str], dict[str, Any]],
+) -> None:
+    """V10 G-01: 将配置中心 shifts_calendar（班次与日历例外）真实接入产线日历可用工时计算；
+    仅填充未被 line_daily_calendar 手工覆写的产线×日期格。"""
+    from backend.app.db.adapter import safe_execute_optional
+
+    cur = safe_execute_optional(conn, "SELECT * FROM shifts_calendar ORDER BY id")
+    if cur is None:
+        return
+    rows = [dict(r) for r in cur.fetchall()]
+    if not rows:
+        return
+
+    shift_rows = [r for r in rows if str(r.get("item_type") or "") == "班次"]
+    exc_rows = [r for r in rows if str(r.get("item_type") or "") == "日历例外"]
+
+    # 1) 班次启停与每日工时：按产线汇总处于「生效」状态的基准班次总工时
+    for lc, linfo in lines.items():
+        matched_shifts = [r for r in shift_rows if _scope_matches_line(str(r.get("scope") or ""), lc)]
+        if not matched_shifts:
+            continue
+        default_hpd = float(linfo.get("hours_per_day") or 8.0)
+        wk_days_cnt = int(linfo.get("workdays_per_wk") or 6)
+        continuous_ops = int(linfo.get("continuous_ops") or 0) == 1
+        rest_wd_raw = linfo.get("rest_weekday")
+        rest_wd = -1 if continuous_ops else (int(rest_wd_raw) if rest_wd_raw is not None else (6 if wk_days_cnt <= 6 else -1))
+        workdays = [0, 1, 2, 3, 4, 5, 6] if (rest_wd < 0 or rest_wd > 6) else [d for d in range(7) if d != rest_wd]
+
+        has_line_specific = any(
+            str(sr.get("scope") or "").strip().upper() not in ("", "ALL", "全部", "全部产线", "全厂")
+            for sr in matched_shifts
+        )
+        active_base_h = 0.0
+        for sr in matched_shifts:
+            st = str(sr.get("status") or "").strip()
+            nt = str(sr.get("notes") or "")
+            if st != "生效":
+                continue
+            # 「仅在加班方案中启用」的班次不计入常规白班基准工时，避免改变既有单班基线
+            if "仅在加班" in nt or "加班专用" in nt:
+                continue
+            active_base_h += _parse_shift_hours(str(sr.get("time_span") or ""), nt)
+        active_base_h = round(min(24.0, max(0.0, active_base_h)), 2)
+
+        # 全厂默认单班 8h 基线不压缩多班/连续运行产线（如 L3 16h），仅当显式配置该线班次或全厂班次已偏离默认 8h 时生效
+        if not has_line_specific and abs(active_base_h - 8.0) <= 0.05 and default_hpd > 8.0:
+            continue
+
+        if abs(active_base_h - default_hpd) > 0.05:
+            for d_i in range(horizon_days):
+                if (d_i % 7) not in workdays:
+                    continue
+                d_iso = (week_start + timedelta(days=d_i)).isoformat()
+                if (lc, d_iso) in daily_calendar:
+                    continue
+                daily_calendar[(lc, d_iso)] = {
+                    "line_code": lc,
+                    "plan_date": d_iso,
+                    "shift_mode": "shutdown" if active_base_h <= 0.01 else ("double_shift" if active_base_h >= 14.0 else "standard"),
+                    "base_hours": active_base_h,
+                    "overtime_hours": 0.0,
+                    "is_off": 1 if active_base_h <= 0.01 else 0,
+                    "source": "shifts_calendar",
+                }
+
+    # 2) 日历例外（停机/大修/放假/临时加开）
+    horizon_dates = {(week_start + timedelta(days=d_i)).isoformat() for d_i in range(horizon_days)}
+    for er in exc_rows:
+        st = str(er.get("status") or "").strip()
+        if st not in ("生效", "计划"):
+            continue
+        exc_dates = _parse_exception_dates(str(er.get("name") or ""))
+        if not exc_dates:
+            continue
+        scope = str(er.get("scope") or "全部产线")
+        ot_ok = str(er.get("overtime_ok") or "否").strip()
+        txt = f"{er.get('name') or ''} {er.get('notes') or ''}"
+        is_extra_open = any(k in txt for k in ("加开", "临时开班", "加班班次", "补班"))
+        for dt_obj in exc_dates:
+            d_iso = dt_obj.isoformat()
+            if d_iso not in horizon_dates:
+                continue
+            for lc, linfo in lines.items():
+                if not _scope_matches_line(scope, lc):
+                    continue
+                if (lc, d_iso) in daily_calendar and daily_calendar[(lc, d_iso)].get("source") != "shifts_calendar":
+                    continue
+                if is_extra_open:
+                    eh = _parse_shift_hours(str(er.get("time_span") or ""), str(er.get("notes") or ""))
+                    daily_calendar[(lc, d_iso)] = {
+                        "line_code": lc,
+                        "plan_date": d_iso,
+                        "shift_mode": "overtime_custom",
+                        "base_hours": eh,
+                        "overtime_hours": 0.0,
+                        "is_off": 0,
+                        "source": "shifts_calendar",
+                    }
+                elif ot_ok == "否" and any(k in txt for k in ("停机", "大修", "放假", "休息", "停产", "不排产", "保养")):
+                    daily_calendar[(lc, d_iso)] = {
+                        "line_code": lc,
+                        "plan_date": d_iso,
+                        "shift_mode": "shutdown",
+                        "base_hours": 0.0,
+                        "overtime_hours": 0.0,
+                        "is_off": 1,
+                        "source": "shifts_calendar",
+                    }
+
+
 def _resolve_custom_start_date(conn: sqlite3.Connection, start_date: str | None) -> tuple[date, bool]:
     """解析排程起始日：若用户传入有效 YYYY-MM-DD 则按自定义起始日排程，否则回退默认计划周。"""
     default_start = _resolve_plan_week_start(conn)
@@ -796,8 +1056,9 @@ def _solve_single_plan(
             if (use_maint_buf and buf_hours_val > 0 and (not buf_target_lines or line_code.upper() in buf_target_lines))
             else 0.0
         )
-        # 多工位产线的可用工时按实际工位数折算（2 个工位 = 2×单班工时），杜绝并排工单把单日负荷算成 300%+
-        base_avail = (max(h_per_day, raw_base_avail - line_buf_h) + (eff_wk_days * h_per_day if horizon_days > 7 else 0.0)) * stations_cnt
+        # 多工位产线的可用工时按实际工位数折算（2 个工位 = 2×单班工时），并按任意视界天数精确累加第 8 天及以后的工作日工时
+        extra_wd_cnt = sum(1 for d_i in range(7, horizon_days) if (d_i % 7) in workdays) if horizon_days > 7 else 0
+        base_avail = (max(h_per_day, raw_base_avail - line_buf_h) + extra_wd_cnt * h_per_day) * stations_cnt
         line_allow_ot = eff_allow_ot and (line_code.upper() not in banned_ot_lines)
         line_ot_cap = eff_ot_cap if line_allow_ot else 0.0
         line_allow_wknd_ot = line_allow_ot and eff_allow_wknd_ot
@@ -822,9 +1083,9 @@ def _solve_single_plan(
                 ov_base = 0.0 if ov_off else float(cal_rec.get("base_hours") or 0.0)
                 ov_ot = 0.0 if ov_off else float(cal_rec.get("overtime_hours") or 0.0)
                 line_daily_caps[d_i] = (ov_base, ov_ot, ov_off)
-                daily_cal_avail_delta += (ov_base + ov_ot) - def_h
+                daily_cal_avail_delta += ((ov_base + ov_ot) - def_h) * stations_cnt
                 ot_rate_day = float(cal_rec.get("overtime_cost_rate") or overtime_cost_per_hour)
-                if not ov_off:
+                if not ov_off and str(cal_rec.get("source") or "") != "shifts_calendar":
                     if ov_ot > 0:
                         daily_cal_shift_cost += ov_ot * ot_rate_day
                     if not is_wd_def and ov_base > 0:
@@ -1134,6 +1395,7 @@ def _solve_single_plan(
                 "factory_code": str(linfo["factory_code"]),
                 "plan_qty": float(j["plan_qty"]),
                 "plan_hours": dur_h,
+                "net_rate": round(float(j.get("net_rate") or linfo.get("net_rate") or 60.0), 2),
                 "setup_hours": setup_h,
                 "setup_type": setup_type,
                 "is_allergen": cur_allergen,
@@ -1303,60 +1565,73 @@ def _solve_single_plan(
             setup_i = float(it_o.get("setup_hours") or 0.0)
             slot_i = max(1, int(it_o.get("station_slot") or 1))
             if exact_usage:
-                u_sum = sum(exact_usage.values()) or 1.0
-                first_d_flag = True
+                # 先剥离换线/CIP 时长，再严格按净加工工时比例拆分每日产量，确保每日 qty / hours ≈ std_rate
+                day_parts: list[tuple[int, float, float, float]] = []
+                rem_setup_left = setup_i if setup_i > 0.01 else 0.0
                 for d_x, hrs_x in sorted(exact_usage.items()):
                     di = int(d_x)
                     if 0 <= di <= max_day and hrs_x > 1e-6:
                         used_h_by_day[di] += hrs_x
-                        q_x = round(tot_q_i * (hrs_x / u_sum), 0)
-                        used_qty_by_day[di] += q_x
-                        sku_set_by_day[di].add(str(it_o["sku_id"]))
                         st_h = float(it_o.get("start_hour") or 8.0) if (di == int(it_o["start_day"]) and slot_i == 1) else (day_cursor_h[di] if slot_i == 1 else float(it_o.get("start_hour") or 8.0))
                         if slot_i == 1:
                             st_h = max(st_h, day_cursor_h[di])
-                        rem_h = float(hrs_x)
-                        if first_d_flag and setup_i > 0.01:
-                            su_h = min(setup_i, rem_h)
-                            slices_by_day[di].append({
-                                "mo_id": str(it_o["mo_id"]),
-                                "sku_id": str(it_o["sku_id"]),
-                                "sku_name": str(it_o.get("setup_type") or "换线清洗"),
-                                "kind": "cip" if "CIP" in str(it_o.get("setup_type") or "") else "setup",
-                                "start_hour": round(st_h, 2),
-                                "end_hour": round(st_h + su_h, 2),
-                                "start_clock": _fmt_clock(st_h),
-                                "end_clock": _fmt_clock(st_h + su_h),
-                                "hours": round(su_h, 2),
-                                "qty": 0,
-                                "station_slot": slot_i,
-                                "setup_type": str(it_o.get("setup_type") or "换线"),
-                            })
-                            st_h += su_h
-                            rem_h = max(0.0, rem_h - su_h)
-                        first_d_flag = False
-                        if rem_h > 0.01:
-                            slices_by_day[di].append({
-                                "mo_id": str(it_o["mo_id"]),
-                                "sku_id": str(it_o["sku_id"]),
-                                "sku_name": str(it_o["sku_name"]),
-                                "kind": "run",
-                                "start_hour": round(st_h, 2),
-                                "end_hour": round(st_h + rem_h, 2),
-                                "start_clock": _fmt_clock(st_h),
-                                "end_clock": _fmt_clock(st_h + rem_h),
-                                "hours": round(rem_h, 2),
-                                "qty": int(q_x),
-                                "station_slot": slot_i,
-                                "setup_type": "",
-                            })
-                            if slot_i == 1:
-                                day_cursor_h[di] = round(st_h + rem_h, 2)
+                        su_h = min(rem_setup_left, float(hrs_x)) if rem_setup_left > 0.01 else 0.0
+                        rem_setup_left = max(0.0, rem_setup_left - su_h)
+                        run_h = max(0.0, float(hrs_x) - su_h)
+                        day_parts.append((di, st_h, su_h, run_h))
+                total_run_h = sum(p[3] for p in day_parts) or 1.0
+                run_indices = [idx for idx, p in enumerate(day_parts) if p[3] > 0.01]
+                last_run_idx = run_indices[-1] if run_indices else -1
+                alloc_qty_so_far = 0
+                tot_q_int = int(round(tot_q_i))
+                for idx, (di, st_h, su_h, run_h) in enumerate(day_parts):
+                    sku_set_by_day[di].add(str(it_o["sku_id"]))
+                    cur_st = st_h
+                    if su_h > 0.01:
+                        slices_by_day[di].append({
+                            "mo_id": str(it_o["mo_id"]),
+                            "sku_id": str(it_o["sku_id"]),
+                            "sku_name": str(it_o.get("setup_type") or "换线清洗"),
+                            "kind": "cip" if "CIP" in str(it_o.get("setup_type") or "") else "setup",
+                            "start_hour": round(cur_st, 2),
+                            "end_hour": round(cur_st + su_h, 2),
+                            "start_clock": _fmt_clock(cur_st),
+                            "end_clock": _fmt_clock(cur_st + su_h),
+                            "hours": round(su_h, 2),
+                            "qty": 0,
+                            "station_slot": slot_i,
+                            "setup_type": str(it_o.get("setup_type") or "换线"),
+                        })
+                        cur_st += su_h
+                    if run_h > 0.01:
+                        if idx == last_run_idx:
+                            q_x = max(0, tot_q_int - alloc_qty_so_far)
+                        else:
+                            q_x = int(round(tot_q_i * (run_h / total_run_h)))
+                            alloc_qty_so_far += q_x
+                        used_qty_by_day[di] += q_x
+                        slices_by_day[di].append({
+                            "mo_id": str(it_o["mo_id"]),
+                            "sku_id": str(it_o["sku_id"]),
+                            "sku_name": str(it_o["sku_name"]),
+                            "kind": "run",
+                            "start_hour": round(cur_st, 2),
+                            "end_hour": round(cur_st + run_h, 2),
+                            "start_clock": _fmt_clock(cur_st),
+                            "end_clock": _fmt_clock(cur_st + run_h),
+                            "hours": round(run_h, 2),
+                            "qty": int(q_x),
+                            "station_slot": slot_i,
+                            "setup_type": "",
+                        })
+                        if slot_i == 1:
+                            day_cursor_h[di] = round(cur_st + run_h, 2)
                 continue
             sd_i = int(it_o["start_day"])
             ed_i = int(it_o["end_day"])
             sh_i = float(it_o.get("start_hour") or 8.0)
             eh_i = float(it_o.get("end_hour") or sh_i)
+            plan_h_i = float(it_o.get("plan_hours") or 0.0)
             span_days_i = [d_x for d_x in range(max(0, sd_i), min(max_day, ed_i) + 1)]
             if not span_days_i:
                 continue
@@ -1365,16 +1640,32 @@ def _solve_single_plan(
                 used_h_by_day[d0] += tot_h_i
                 used_qty_by_day[d0] += tot_q_i
                 sku_set_by_day[d0].add(str(it_o["sku_id"]))
+                run_st_0 = sh_i
+                if setup_i > 0.01:
+                    slices_by_day[d0].append({
+                        "mo_id": str(it_o["mo_id"]),
+                        "sku_id": str(it_o["sku_id"]),
+                        "sku_name": str(it_o.get("setup_type") or "换线清洗"),
+                        "kind": "cip" if "CIP" in str(it_o.get("setup_type") or "") else "setup",
+                        "start_hour": round(max(8.0, sh_i - setup_i), 2),
+                        "end_hour": round(sh_i, 2),
+                        "start_clock": _fmt_clock(max(8.0, sh_i - setup_i)),
+                        "end_clock": _fmt_clock(sh_i),
+                        "hours": round(setup_i, 2),
+                        "qty": 0,
+                        "station_slot": slot_i,
+                        "setup_type": str(it_o.get("setup_type") or "换线"),
+                    })
                 slices_by_day[d0].append({
                     "mo_id": str(it_o["mo_id"]),
                     "sku_id": str(it_o["sku_id"]),
                     "sku_name": str(it_o["sku_name"]),
                     "kind": "run",
-                    "start_hour": round(sh_i, 2),
-                    "end_hour": round(sh_i + tot_h_i, 2),
-                    "start_clock": _fmt_clock(sh_i),
-                    "end_clock": _fmt_clock(sh_i + tot_h_i),
-                    "hours": round(tot_h_i, 2),
+                    "start_hour": round(run_st_0, 2),
+                    "end_hour": round(run_st_0 + plan_h_i, 2),
+                    "start_clock": _fmt_clock(run_st_0),
+                    "end_clock": _fmt_clock(run_st_0 + plan_h_i),
+                    "hours": round(plan_h_i, 2),
                     "qty": int(round(tot_q_i)),
                     "station_slot": slot_i,
                     "setup_type": "",
@@ -1396,28 +1687,50 @@ def _solve_single_plan(
                     s_h = max(0.0, d_end_h - 8.0)
                 day_slices.append(s_h)
             s_sum = sum(day_slices) or 1.0
-            for d_x, sl in zip(span_days_i, day_slices):
-                add_h = tot_h_i * (sl / s_sum)
-                add_q = tot_q_i * (sl / s_sum)
-                used_h_by_day[d_x] += add_h
+            active_days = [(d_x, sl) for d_x, sl in zip(span_days_i, day_slices) if sl > 0.05]
+            alloc_q2 = 0
+            tot_q_int2 = int(round(tot_q_i))
+            for idx2, (d_x, sl) in enumerate(active_days):
+                add_run_h = plan_h_i * (sl / s_sum)
+                add_su_h = setup_i if (idx2 == 0 and setup_i > 0.01) else 0.0
+                if idx2 == len(active_days) - 1:
+                    add_q = max(0, tot_q_int2 - alloc_q2)
+                else:
+                    add_q = int(round(tot_q_i * (sl / s_sum)))
+                    alloc_q2 += add_q
+                used_h_by_day[d_x] += add_run_h + add_su_h
                 used_qty_by_day[d_x] += add_q
-                if sl > 0.05:
-                    sku_set_by_day[d_x].add(str(it_o["sku_id"]))
-                    st_x = sh_i if d_x == sd_i else 8.0
+                sku_set_by_day[d_x].add(str(it_o["sku_id"]))
+                st_x = sh_i if d_x == sd_i else 8.0
+                if add_su_h > 0.01:
                     slices_by_day[d_x].append({
                         "mo_id": str(it_o["mo_id"]),
                         "sku_id": str(it_o["sku_id"]),
-                        "sku_name": str(it_o["sku_name"]),
-                        "kind": "run",
-                        "start_hour": round(st_x, 2),
-                        "end_hour": round(st_x + add_h, 2),
-                        "start_clock": _fmt_clock(st_x),
-                        "end_clock": _fmt_clock(st_x + add_h),
-                        "hours": round(add_h, 2),
-                        "qty": int(round(add_q)),
+                        "sku_name": str(it_o.get("setup_type") or "换线清洗"),
+                        "kind": "cip" if "CIP" in str(it_o.get("setup_type") or "") else "setup",
+                        "start_hour": round(max(8.0, st_x - add_su_h), 2),
+                        "end_hour": round(st_x, 2),
+                        "start_clock": _fmt_clock(max(8.0, st_x - add_su_h)),
+                        "end_clock": _fmt_clock(st_x),
+                        "hours": round(add_su_h, 2),
+                        "qty": 0,
                         "station_slot": slot_i,
-                        "setup_type": "",
+                        "setup_type": str(it_o.get("setup_type") or "换线"),
                     })
+                slices_by_day[d_x].append({
+                    "mo_id": str(it_o["mo_id"]),
+                    "sku_id": str(it_o["sku_id"]),
+                    "sku_name": str(it_o["sku_name"]),
+                    "kind": "run",
+                    "start_hour": round(st_x, 2),
+                    "end_hour": round(st_x + add_run_h, 2),
+                    "start_clock": _fmt_clock(st_x),
+                    "end_clock": _fmt_clock(st_x + add_run_h),
+                    "hours": round(add_run_h, 2),
+                    "qty": int(add_q),
+                    "station_slot": slot_i,
+                    "setup_type": "",
+                })
 
         daily_ledger: list[dict[str, Any]] = []
         for d_i in range(horizon_days):
@@ -1688,6 +2001,7 @@ def _solve_single_plan(
                 "factory_code": str(linfo["factory_code"]),
                 "plan_qty": float(j["plan_qty"]),
                 "plan_hours": float(j["plan_hours"]),
+                "net_rate": round(float(j.get("net_rate") or linfo.get("net_rate") or 60.0), 2),
                 "setup_hours": 0.0,
                 "setup_type": "",
                 "is_allergen": _is_allergen_job(j, cip_keywords, sku_tags) if use_cip else False,
@@ -1894,6 +2208,7 @@ def solve_with_operators(
             (factory or "all", factory or "all"),
         ).fetchall()
     ]
+    _normalize_wo_rates_and_hours(conn, work_orders, lines)
     sync_all_work_order_material_etas(conn, work_orders)
     frozen_locks = _load_frozen_locks(conn)
     line_avail_h = {
@@ -1920,6 +2235,7 @@ def solve_with_operators(
     if dc_cur is not None:
         for r in dc_cur.fetchall():
             daily_calendar[(str(r["line_code"]), str(r["plan_date"])[:10])] = dict(r)
+    _apply_shifts_calendar_to_daily(conn, week_start, horizon_days, lines, daily_calendar)
 
     sku_coverage = {
         str(r["sku_id"]): float(r["coverage_weeks"] or 99.0)
@@ -1958,6 +2274,7 @@ def solve_with_operators(
         sku_coverage=sku_coverage,
         sku_tags=sku_tags,
         frozen_locks=frozen_locks,
+        daily_calendar=daily_calendar,
         horizon_days=horizon_days,
     )
     for it in result.get("items") or []:
@@ -2678,6 +2995,7 @@ def get_aps_overview(
     enforce_kitting: bool = True,
     horizon_days: int | None = None,
     start_date: str | None = None,
+    end_date: str | None = None,
 ) -> dict[str, Any]:
     """实时求解方案 A/B/C 或读取唯一生效排程表，支持 3~90 天任意排程跨度与自定义起始日期。"""
     from backend.app.services import planning_policy
@@ -2687,28 +3005,25 @@ def get_aps_overview(
     shared_pol = planning_policy.get_shared_policy(conn)["policy"]
     allow_implicit_ot = bool(shared_pol.get("allow_implicit_baseline_overtime", False))
     grace_days = max(0, int(shared_pol.get("schedule_grace_days", 0) or 0))
-    if horizon_days is not None and int(horizon_days) >= 14:
-        ensure_aps_v3_seeded(conn)
-        if plan_id is None:
-            plan_id = "方案C"
-        if allow_overtime is None:
-            allow_overtime = allow_implicit_ot
+    req_plan_id = plan_id
+    req_allow_overtime = allow_overtime
     week_start, is_custom_start = _resolve_custom_start_date(conn, start_date)
     constraints = _load_constraints(conn)
     setup_matrix = _load_changeover_min(conn)
 
     persisted_plan, persisted_meta = load_active_aps_schedule(conn, factory=factory)
-    eff_horizon = max(
-        3,
-        min(
-            90,
-            int(
-                horizon_days
-                if horizon_days is not None
-                else (persisted_meta["horizon_days"] if persisted_meta else 7)
-            ),
-        ),
+    eff_horizon = _resolve_effective_horizon(
+        week_start,
+        horizon_days,
+        end_date,
+        fallback_horizon=(int(persisted_meta["horizon_days"]) if persisted_meta else 7),
     )
+    if (horizon_days is not None or end_date is not None) and eff_horizon >= 14:
+        ensure_aps_v3_seeded(conn)
+        if plan_id is None:
+            plan_id = "方案C"
+        if allow_overtime is None:
+            allow_overtime = allow_implicit_ot
     day_labels = _build_day_labels(week_start, eff_horizon)
 
     cost_params = load_planning_cost_params(conn)
@@ -2741,6 +3056,7 @@ def get_aps_overview(
             (factory or "all", factory or "all"),
         ).fetchall()
     ]
+    _normalize_wo_rates_and_hours(conn, work_orders, lines)
     frozen_locks = _load_frozen_locks(conn)
     line_avail_h = {
         str(r["line_code"]): float(r["available_hours"])
@@ -2766,6 +3082,7 @@ def get_aps_overview(
     if dc_cur is not None:
         for r in dc_cur.fetchall():
             daily_calendar[(str(r["line_code"]), str(r["plan_date"])[:10])] = dict(r)
+    _apply_shifts_calendar_to_daily(conn, week_start, eff_horizon, lines, daily_calendar)
 
     # 生效排程自愈：历史发布的排程若存在同线重叠或横穿停机维修窗，按交期顺序重排并回写唯一生效排程表
     if (
@@ -2847,12 +3164,19 @@ def get_aps_overview(
     active_source_draft_id = ""
 
     # 若存在已批准落库的唯一生效排程表，且当前请求未切换至特定 A/B/C、未切自定义起始日或不同跨度，优先返回唯一生效排程
+    cfg_active_plan = str(cfg["active_aps_plan"]).strip() if (cfg and cfg["active_aps_plan"]) else "方案C"
+    plan_matches_persisted = (
+        req_plan_id is None
+        or (persisted_meta is not None and str(req_plan_id) == str(persisted_meta["plan_id"]))
+        or str(req_plan_id) == cfg_active_plan
+    )
     if (
         persisted_plan is not None
         and persisted_meta is not None
         and not is_custom_start
-        and plan_id is None
-        and allow_overtime is None
+        and end_date is None
+        and plan_matches_persisted
+        and req_allow_overtime is None
         and optimize_changeover is None
         and enforce_freeze is not False
         and (horizon_days is None or int(horizon_days) == int(persisted_meta["horizon_days"]))
@@ -3072,10 +3396,16 @@ def get_aps_overview(
     from backend.app.services import planning_policy as _pp_aps
     _sh_pol = _pp_aps.get_shared_policy(conn)["policy"]
 
+    mat_alts = [
+        dict(r)
+        for r in conn.execute("SELECT * FROM material_alternates ORDER BY material_id").fetchall()
+    ]
     return {
         "plan_week": f"{week_start.isoformat()} ~ {(week_start + timedelta(days=eff_horizon - 1)).isoformat()}",
         "start_date": week_start.isoformat(),
+        "end_date": (week_start + timedelta(days=eff_horizon - 1)).isoformat(),
         "horizon_days": eff_horizon,
+        "material_alternates": mat_alts,
         "freeze_days": v3_meta["freeze_days"],
         "shadow_mode": v3_meta["shadow_mode"],
         "policy_ui": {
@@ -4025,8 +4355,11 @@ def _build_aps_v3_meta(
     late_jobs = [it for it in items if classify_work_order_bucket(it) == "late"]
     overflow_jobs = [it for it in items if classify_work_order_bucket(it) == "overflow"]
     shortage_jobs = [it for it in items if classify_work_order_bucket(it) == "shortage"]
-    setup_h = round(float(active_plan.get("setup_hours") or 0.0), 1)
-    cip_h = round(float(active_plan.get("cip_hours") or 0.0), 1)
+    setup_h_exact = float(active_plan.get("setup_hours") or 0.0)
+    cip_h_exact = float(active_plan.get("cip_hours") or 0.0)
+    total_chg_h_exact = setup_h_exact + cip_h_exact
+    setup_h = round(setup_h_exact, 2)
+    cip_h = round(cip_h_exact, 2)
     from backend.app.services import planning_policy as _pp_wb
 
     _wb_pol = _pp_wb.get_shared_policy(conn)["policy"]
@@ -4108,14 +4441,14 @@ def _build_aps_v3_meta(
             "id": "REC-CIP-OPT",
             "tag": "换线 / CIP 降损",
             "level": "info",
-            "title": f"合并弹性区同品类与同口味批次，压缩换线/CIP 清洗耗时（当前 {setup_h + cip_h:.1f}h）",
-            "impact": f"按「浅色/无过敏原 → 深色/含坚果乳制品」顺序连排，预计节省 {max(1.0, round((setup_h + cip_h) * 0.25, 1))}h 停机清洗（约 ¥{round(max(1.0, (setup_h + cip_h) * 0.25) * chg_cost_rate):,.0f} 损失）",
+            "title": f"合并弹性区同品类与同口味批次，压缩换线/CIP 清洗耗时（当前 {total_chg_h_exact:.2f}h）",
+            "impact": f"按「浅色/无过敏原 → 深色/含坚果乳制品」顺序连排，预计节省 {max(1.0, round(total_chg_h_exact * 0.25, 2))}h 停机清洗（约 ¥{round(max(1.0, total_chg_h_exact * 0.25) * chg_cost_rate):,.0f} 损失）",
             "line_code": "",
             "line_name": "全产线",
             "target_mo_ids": [],
             "before_after": [
-                {"label": "换线 + CIP 总耗时", "before": f"{setup_h + cip_h:.1f}h", "after": f"{round((setup_h + cip_h) * 0.75, 1):.1f}h"},
-                {"label": "停机清洗损失", "before": f"¥{round((setup_h + cip_h) * chg_cost_rate):,.0f}", "after": f"¥{round((setup_h + cip_h) * 0.75 * chg_cost_rate):,.0f}"},
+                {"label": "换线 + CIP 总耗时", "before": f"{total_chg_h_exact:.2f}h", "after": f"{round(total_chg_h_exact * 0.75, 2):.2f}h"},
+                {"label": "停机清洗损失", "before": f"¥{round(total_chg_h_exact * chg_cost_rate):,.0f}", "after": f"¥{round(total_chg_h_exact * 0.75 * chg_cost_rate):,.0f}"},
             ],
             "ops": [{"op_type": "aps_optimize_sequence", "payload": {"horizon_days": 14}}],
             "scenario_prompt": "在弹性排程区合并同品类与同口味工单，减少跨品类 CIP 深度清洗次数并重新评估交付率",
@@ -4154,7 +4487,7 @@ def _build_aps_v3_meta(
     cost_breakdown = {
         "setup_hours": setup_h,
         "cip_hours": cip_h,
-        "setup_cip_loss_yuan": round((setup_h + cip_h) * chg_cost_rate, 0),
+        "setup_cip_loss_yuan": round(total_chg_h_exact * chg_cost_rate, 0),
         "changeover_cost_rate_yuan": chg_cost_rate,
         "overtime_hours": round(float(active_plan.get("overtime_hours") or 0.0), 2),
         "overtime_cost_base_yuan": round(max(0.0, float(active_plan.get("overtime_cost") or 0.0) - float(active_plan.get("daily_shift_extra_cost") or 0.0)), 0),
@@ -4382,7 +4715,7 @@ def recompute_aps_v3(
     # 同步最新的 SKU×产线净节拍到非冻结工单（确保产线提速或配置调整立即体现在工单时长上）
     rate_rows = conn.execute("SELECT sku_id, line_code, net_rate, eff_factor FROM sku_line_rates").fetchall()
     rate_map = {
-        (str(r["sku_id"]), str(r["line_code"])): max(10.0, float(r["net_rate"] or 90.0) * float(r["eff_factor"] or 1.0))
+        (str(r["sku_id"]), str(r["line_code"])): max(10.0, float(r["net_rate"] or 90.0))
         for r in rate_rows
     }
     wo_rows = conn.execute(
@@ -4781,13 +5114,9 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
         end_d = str(it.get("end_date") or "")[:10]
         line = lines.get(str(it.get("line_code") or ""), {})
 
-        # 1) 企业配置的真实多工序路线（routing_operations：工序/线/节拍/最小静置/最大等待/副资源）+ 硬等待
+        # 1) V10 A-01: 严格优先渲染 routing_operations 真实配置工序（仅系统合成的单工序占位行或无配置时回退食品通用模板）
         db_ops = route_by_sku.get(sid, [])
         if len(db_ops) == 1 and ("标准工序" in str(db_ops[0].get("op_name") or "") or "默认工艺路线" in str(db_ops[0].get("notes") or "")):
-            # 仅系统合成的单工序占位路线：白盒展示沿用食品通用多工序模板（真实企业自定义路线优先）
-            db_ops = []
-        if len(db_ops) == 1 and ("标准工序" in str(db_ops[0].get("op_name") or "") or "默认工艺路线" in str(db_ops[0].get("notes") or "")):
-            # 仅系统合成的单工序占位路线：白盒展示沿用食品通用多工序模板（真实企业自定义路线优先）
             db_ops = []
         tpl = _FOOD_ROUTE_TEMPLATES.get(cat, _FOOD_ROUTE_TEMPLATES["_default"])
         proc_total = sum(x[1] for x in tpl) or 1.0
@@ -4886,34 +5215,79 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
         it["bom_losses"] = losses
         it["bom_loss_total_qty"] = round(sum(l["standard_need"] - l["need_with_loss"] for l in losses), 2)
 
-        # 4) 需求追溯 Pegging：客户订单 → 本工单 → 半成品上下游 → 成品交付
-        related_orders = []
-        for orow in orders_by_sku.get(sid, []):
-            dd = str(orow.get("due_date") or "")[:10]
-            try:
-                near = abs((date.fromisoformat(dd) - date.fromisoformat(end_d or dd)).days) <= 10
-            except ValueError:
-                near = True
-            if near and len(related_orders) < 4:
-                related_orders.append(
-                    {
-                        "order_id": str(orow["order_id"]),
-                        "customer": str(orow["customer"] or ""),
-                        "channel": str(orow["channel"] or ""),
-                        "qty": float(orow["qty"] or 0.0),
-                        "due_date": dd,
-                        "priority": str(orow["priority"] or ""),
-                        "order_type": "客户实单" if orow["qty"] else "预测",
-                    }
-                )
-        order_qty_sum = sum(o["qty"] for o in related_orders)
+        # 4) 需求追溯 Pegging 占位（下方按工单交期顺序逐箱切分绑定，杜绝同一 SKU 实单重复挂单）
+        it["pegging"] = None
+
+    # V10 A-01: 按工单交期顺序逐箱切分绑定客户实单（先绑定 linked_mo 匹配单，再按订单交期 FIFO 逐箱扣减）
+    order_pool_by_sku: dict[str, list[dict[str, Any]]] = {}
+    for sid_k, olist in orders_by_sku.items():
+        order_pool_by_sku[sid_k] = [
+            {
+                "order_id": str(o["order_id"]),
+                "customer": str(o["customer"] or ""),
+                "channel": str(o["channel"] or ""),
+                "total_qty": float(o["qty"] or 0.0),
+                "remaining_qty": float(o["qty"] or 0.0),
+                "due_date": str(o.get("due_date") or "")[:10],
+                "priority": str(o["priority"] or ""),
+                "linked_mo": str(o.get("linked_mo") or ""),
+            }
+            for o in olist
+            if float(o.get("qty") or 0.0) > 0
+        ]
+
+    ordered_for_pegging = sorted(
+        items,
+        key=lambda x: (str(x.get("due_date") or "2099-12-31"), str(x.get("start_date") or "2099-12-31"), str(x.get("mo_id") or "")),
+    )
+    for it in ordered_for_pegging:
+        sid = str(it.get("sku_id") or "")
+        mo_id = str(it.get("mo_id") or "")
+        qty = float(it.get("plan_qty") or 0.0)
+        pool = order_pool_by_sku.get(sid, [])
+        wo_rem = qty
+        related_orders: list[dict[str, Any]] = []
+        # 优先分配已显式关联到本工单的订单，其次按交期顺序逐箱切分
+        candidates = [o for o in pool if o["remaining_qty"] > 1e-6 and o["linked_mo"] == mo_id] + [
+            o for o in pool if o["remaining_qty"] > 1e-6 and o["linked_mo"] != mo_id
+        ]
+        for o in candidates:
+            if wo_rem <= 1e-6:
+                break
+            alloc = round(min(wo_rem, o["remaining_qty"]), 1)
+            if alloc <= 1e-6:
+                continue
+            o["remaining_qty"] = round(max(0.0, o["remaining_qty"] - alloc), 1)
+            wo_rem = round(max(0.0, wo_rem - alloc), 1)
+            related_orders.append(
+                {
+                    "order_id": o["order_id"],
+                    "customer": o["customer"],
+                    "channel": o["channel"],
+                    "qty": alloc,
+                    "order_total_qty": round(o["total_qty"], 1),
+                    "due_date": o["due_date"],
+                    "priority": o["priority"],
+                    "order_type": "客户实单",
+                }
+            )
+        order_qty_sum = round(sum(o["qty"] for o in related_orders), 1)
         forecast_fill = max(0.0, round(qty - order_qty_sum, 1))
+        real_ratio = round(min(100.0, order_qty_sum / max(1.0, qty) * 100.0), 1)
+        forecast_ratio = round(max(0.0, 100.0 - real_ratio), 1)
+        if order_qty_sum > 0 and forecast_fill > 0:
+            demand_src = "客户实单 + 预测净需求"
+        elif order_qty_sum > 0:
+            demand_src = "100% 客户实单覆盖"
+        else:
+            demand_src = "预测净需求补产（无对应客户实单）"
         it["pegging"] = {
-            "demand_source": "客户实单 + 预测净需求" if related_orders else "预测净需求补产（无对应客户实单）",
+            "demand_source": demand_src,
             "orders": related_orders,
-            "order_qty_sum": round(order_qty_sum, 1),
+            "order_qty_sum": order_qty_sum,
             "forecast_fill_qty": forecast_fill,
-            "forecast_ratio_pct": round(forecast_fill / max(1.0, qty) * 100.0, 1),
+            "real_order_ratio_pct": real_ratio,
+            "forecast_ratio_pct": forecast_ratio,
             "downstream": "成品入库 → 分仓配发 → 客户交付" if str(it.get("status")) == "已排产" else "待排入产能后才能承诺 ATP",
             "semi_finished": None,
         }

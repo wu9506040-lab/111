@@ -1340,6 +1340,39 @@ def get_demand_overview(
     hist_map = {str(r["sku_id"]): round(float(r["hist_12w"] or 0.0), 1) for r in conn.execute(hist_sql, hist_params).fetchall()}
 
     sel_map = {str(r["sku_id"]): dict(r) for r in conn.execute("SELECT * FROM sku_model_selection").fetchall()}
+
+    # 按 SKU 计算近 4 周滚动回测 Bias（(pred - actual) / actual * 100），补齐 14 SKU 偏差映射
+    sku_hist_rows = conn.execute(
+        """
+        SELECT h.sku_id, h.week_start, SUM(CASE WHEN h.actual_qty IS NOT NULL AND h.actual_qty > 0 THEN h.actual_qty ELSE 0 END) AS qty
+        FROM sales_history h
+        JOIN skus s ON s.sku_id = h.sku_id
+        WHERE h.is_duplicate = '否'
+          AND (? = 'all' OR s.factory_code = ?)
+        GROUP BY h.sku_id, h.week_start
+        ORDER BY h.sku_id, h.week_start
+        """,
+        (factory or "all", factory or "all"),
+    ).fetchall()
+    sku_series_map: dict[str, list[float]] = defaultdict(list)
+    for r in sku_hist_rows:
+        q = float(r["qty"] or 0.0)
+        if q > 0:
+            sku_series_map[str(r["sku_id"])].append(q)
+    sku_bias_map: dict[str, float] = {}
+    for sid_b, vals_b in sku_series_map.items():
+        if len(vals_b) >= 5:
+            tail = vals_b[-5:]
+            err_sum = 0.0
+            act_sum = 0.0
+            for idx_b in range(1, len(tail)):
+                pred_b = tail[idx_b - 1]
+                act_b = tail[idx_b]
+                err_sum += pred_b - act_b
+                act_sum += act_b
+            sku_bias_map[sid_b] = round((err_sum / act_sum) * 100.0, 1) if act_sum > 0 else 0.0
+        else:
+            sku_bias_map[sid_b] = 0.0
     sku_rows = conn.execute(
         "SELECT * FROM skus WHERE (? = 'all' OR factory_code = ?) ORDER BY sku_id",
         (factory or "all", factory or "all"),
@@ -1448,6 +1481,8 @@ def get_demand_overview(
                 "selected_model": selected_model,
                 "wape_baseline": wb,
                 "wape_with_events": we,
+                "bias": sku_bias_map.get(sid, 0.0),
+                "bias_4w": sku_bias_map.get(sid, 0.0),
                 "fva": fva,
                 "pending_events": pending_ev_by_sku.get(sid, 0),
                 "adopted_events": adopted_ev_by_sku.get(sid, 0),

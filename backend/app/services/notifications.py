@@ -1,4 +1,4 @@
-"""统一异常提醒规则与消息通知总线（全站 SSOT 同源口径：14天APS / 3仓库存健康 / V3原料齐套）。"""
+"""统一异常提醒规则与消息通知总线（全站 SSOT 同源口径：14天APS / 3仓库存健康 / V3原料齐套 / 预测漂移）。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import sqlite3
 from typing import Any
 
 from backend.app.db.connection import append_audit, now_iso
-from backend.app.services import aps, execution, sop
+from backend.app.services import aps, consensus, execution, forecasting, sop
 
 
 def _ensure_tables(conn: sqlite3.Connection) -> None:
@@ -90,12 +90,18 @@ def update_alert_rules(
         actor=actor,
         action_type="更新异常提醒规则",
         target_obj="alert_rules",
-        before_val=f"负荷>{cur['load_warn_pct']}% / 库存<{cur['inventory_min_days']}天",
-        after_val=f"负荷>{new_load}% / 库存<{new_inv}天",
+        before_val=f"负荷>{cur['load_warn_pct']}% / 库存<{cur['inventory_min_days']}天 / 漂移>{cur['forecast_drift_pct']}%",
+        after_val=f"负荷>{new_load}% / 库存<{new_inv}天 / 漂移>{new_drift}%",
         approval_status="已生效",
         notes="用户自定义异常消息触发门槛",
     )
     return get_alert_rules(conn)
+
+
+def _resolve_active_aps_plan(conn: sqlite3.Connection) -> str:
+    row = conn.execute("SELECT active_aps_plan FROM enterprise_config WHERE id = 1").fetchone()
+    plan = str(row["active_aps_plan"]).strip() if (row and row["active_aps_plan"]) else ""
+    return plan or "方案C"
 
 
 def list_notifications(
@@ -104,16 +110,17 @@ def list_notifications(
     factory: str = "all",
     include_dismissed: bool = False,
 ) -> dict[str, Any]:
-    """严格按全站单一真值源（14天APS / 3仓库存健康 / V3物料齐套）扫描异常并直达合法路由。"""
+    """严格按全站单一真值源（14天APS / 3仓库存健康 / V3物料齐套 / 预测漂移）扫描异常并直达合法路由。"""
     rules = get_alert_rules(conn)
     state_rows = conn.execute("SELECT notif_key, status FROM notification_states").fetchall()
     states = {str(r["notif_key"]): str(r["status"]) for r in state_rows}
 
     raw_items: list[dict[str, Any]] = []
 
-    # 1. 14 天产线超载提醒（与智能排产 / 经营总览 100% 同源）
+    # 1. 14 天产线超载提醒（动态读取 enterprise_config.active_aps_plan，不再硬编码 方案C）
     aps.ensure_aps_v3_seeded(conn)
-    aps_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
+    active_plan_id = _resolve_active_aps_plan(conn)
+    aps_ov = aps.get_aps_overview(conn, factory=factory, plan_id=active_plan_id, horizon_days=14)
     active = aps_ov["active_plan"]
     for ls in active.get("line_summary") or []:
         lp = float(ls.get("load_pct") or 0.0)
@@ -192,7 +199,55 @@ def list_notifications(
             "action_label": "查看临期清仓",
         })
 
-    # 5. 待确认业务/数据异常（路由统一指向合法 V3 入口 /demand 或 /governance）
+    # 5. 预测漂移预警（读取 alert_rules.forecast_drift_pct 真实触发）
+    drift_thresh = float(rules.get("forecast_drift_pct") or 15.0)
+    try:
+        wape_4w, bias_4w = consensus.recent_backtest(conn, factory=factory)
+        dem_ov = forecasting.get_demand_overview(conn, factory=factory)
+        drifted_skus = [
+            s for s in (dem_ov.get("skus") or [])
+            if str(s.get("status") or "") != "停产"
+            and (
+                abs(float(s.get("bias") or 0.0)) >= drift_thresh
+                or float(s.get("wape_baseline") or 0.0) >= drift_thresh
+            )
+        ]
+        if abs(bias_4w) >= drift_thresh or wape_4w >= drift_thresh or drifted_skus:
+            drifted_skus.sort(
+                key=lambda s: max(abs(float(s.get("bias") or 0.0)), float(s.get("wape_baseline") or 0.0)),
+                reverse=True,
+            )
+            top_sku = drifted_skus[0] if drifted_skus else None
+            sample_txt = "、".join(
+                f"{s['sku_name']}(WAPE {float(s.get('wape_baseline') or 0):.1f}%/Bias {float(s.get('bias') or 0):+.1f}%)"
+                for s in drifted_skus[:2]
+            )
+            max_drift = max(
+                abs(bias_4w),
+                wape_4w,
+                max((max(abs(float(s.get("bias") or 0.0)), float(s.get("wape_baseline") or 0.0)) for s in drifted_skus), default=0.0),
+            )
+            raw_items.append({
+                "notif_key": f"FORECAST_DRIFT_{int(round(drift_thresh))}_{len(drifted_skus)}",
+                "category": "预测漂移",
+                "severity": "高" if max_drift >= drift_thresh * 1.5 else "中",
+                "title": (
+                    f"{len(drifted_skus)} 款商品预测误差/偏差超过 {drift_thresh:.0f}% 警戒线"
+                    if drifted_skus
+                    else f"集团近 4 周预测漂移达到 {max(abs(bias_4w), wape_4w):.1f}%（门槛 {drift_thresh:.0f}%）"
+                ),
+                "detail": (
+                    f"重点单品：{sample_txt}（集团近4周 WAPE {wape_4w:.1f}% / Bias {bias_4w:+.1f}%），建议前往销售预测核查模型配置或复核事件。"
+                    if sample_txt
+                    else f"集团近4周 WAPE {wape_4w:.1f}%、Bias {bias_4w:+.1f}%，已超出设定漂移门槛 {drift_thresh:.0f}%。"
+                ),
+                "route": f"/demand?sku={top_sku['sku_id']}" if top_sku else "/demand",
+                "action_label": "去预测核查",
+            })
+    except Exception:
+        pass
+
+    # 6. 待确认业务/数据异常（路由统一指向合法入口 /demand /aps 或 /config?tab=data）
     if rules["notify_data_anomaly"]:
         todos = conn.execute(
             "SELECT todo_id, todo_type, title, ai_advice FROM review_todos WHERE status = '待审核' ORDER BY submitted_at DESC LIMIT 5"
@@ -202,7 +257,7 @@ def list_notifications(
             advice = advice.replace(" 件", " 箱")
             title_clean = str(td["title"] or "").replace(" 件", " 箱")
             t_type = str(td["todo_type"] or "数据异常")
-            target_route = "/demand" if "需求" in t_type else ("/aps" if "产能" in t_type else "/governance")
+            target_route = "/demand" if "需求" in t_type else ("/aps" if "产能" in t_type else "/config?tab=data")
             raw_items.append({
                 "notif_key": f"TODO_{td['todo_id']}",
                 "category": t_type,
@@ -213,7 +268,7 @@ def list_notifications(
                 "action_label": "去确认处理",
             })
 
-    # 6. 实测节拍明显偏离提醒（成品单位统一为 箱/h，路由指向 /aps）
+    # 7. 实测节拍明显偏离提醒（成品单位统一为 箱/h，路由指向 /aps）
     drifted = [c for c in execution.compute_mes_rate_calibrations(conn, factory=factory) if c.get("needs_calibration")]
     if drifted:
         worst = max(drifted, key=lambda x: abs(float(x.get("drift_pct") or 0.0)))
@@ -242,6 +297,7 @@ def list_notifications(
     return {
         "unread_count": unread_count,
         "total_count": len(items),
+        "active_aps_plan": active_plan_id,
         "rules": rules,
         "ssot_summary": {
             "total_stock_qty": inv_v3["kpis"]["total_stock_qty"],

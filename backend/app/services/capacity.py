@@ -1,21 +1,19 @@
-"""V8 标准工时产能引擎：以「工艺路线 × SKU/产线节拍」作为唯一物理产能硬通货。
+"""V8/V10 标准工时产能引擎：以「工艺路线 × SKU/产线节拍」作为唯一物理产能硬通货。
 
 核心原则：
 1. 顶层产能不再用产线固定箱/h「均值折箱」：需求按 SKU 完整工艺路线的每一道工序
    （前道/后道，可跨线）分别折算标准工时并归集到对应产线/工序；
-2. 有效产能箱数 = 当周真实产品结构下的等效产能（available_hours × mix_throughput），
-   产品结构从简单品换成复杂礼盒（同箱数、工时更高）时等效产能箱数与负荷率立即联动；
+2. 全公司/多产线聚合时按产线与 SKU 各自工艺路线独立计算有限产能后再求和，
+   杜绝拿最差单线负荷倒数等比压缩全公司产能造成的缺口放大失真；
 3. 需求、计划产出、有效产能、瓶颈结构性缺口严格闭合：
-   equivalent_capacity_cases = demand_qty × bottleneck_ratio
-   planned_output_cases = min(demand_qty, equivalent_capacity_cases)
-   bottleneck_gap_cases = demand_qty - planned_output_cases（= max(0, demand - eq_cap)）
+   planned_output_cases = Σ min(sku_qty, sku_eq_cap)
+   bottleneck_gap_cases = demand_qty - planned_output_cases（= Σ max(0, sku_qty - sku_eq_cap)）
 """
 
 from __future__ import annotations
 
 import sqlite3
 from collections import defaultdict
-from datetime import date, timedelta
 from typing import Any
 
 
@@ -128,7 +126,7 @@ def compute_capacity(
     base: dict[str, Any] | None = None,
     availability_override: dict[tuple[str, str], tuple[float, float]] | None = None,
 ) -> dict[str, Any]:
-    """按 SKU 完整工艺路线折算标准工时并计算周度工时负荷/等效产能/结构性缺口。
+    """按 SKU 完整工艺路线折算标准工时并按产线独立计算有限产能后再求和。
 
     demands 每行须含 sku_id, week_start, qty（箱）。
     availability_override: {(period_key, line_code): (available_hours, design_hours)}，用于月度/自定义周期聚合。
@@ -189,42 +187,54 @@ def compute_capacity(
         req_hours_by_line: dict[str, float] = defaultdict(float)
         line_mix_qty: dict[str, float] = defaultdict(float)
         line_ops: dict[str, set[str]] = defaultdict(set)
-        sku_hours_total = 0.0
+        sku_lines_map: dict[str, list[str]] = defaultdict(list)
+
         for sid, qty in sku_qty.items():
             if qty <= 0:
                 continue
             for op in routes.get(sid, []):
                 lc = str(op.get("line_code") or "")
                 if lc not in lines and fac != "all":
-                    # 该工序产线不属于当前筛选工厂时仍按产线存在计入，但若产线表不存在则跳过
                     if lc not in all_lines:
                         continue
                 rate = float(op.get("_rate") or 60.0)
                 hrs = qty / max(1.0, rate)
                 req_hours_by_line[lc] += hrs
-                sku_hours_total += hrs
                 line_mix_qty[lc] += qty
                 line_ops[lc].add(f"{sid}#{op.get('op_seq')}")
+                if lc not in sku_lines_map[sid]:
+                    sku_lines_map[sid].append(lc)
+
         total_hours = round(sum(req_hours_by_line.values()), 2)
         mix_rate = round(total_qty / total_hours, 3) if total_hours > 0 and total_qty > 0 else 0.0
 
         line_rows: list[dict[str, Any]] = []
+        line_ratio_map: dict[str, float] = {}
+        line_design_ratio_map: dict[str, float] = {}
         worst_ratio: float | None = None
         worst_line = ""
         worst_load = 0.0
         available_sum = 0.0
         factory_avail_sum = 0.0
-        for lc in sorted(lines.keys()):
+
+        candidate_lines = sorted(set(lines.keys()) | set(req_hours_by_line.keys()))
+        for lc in candidate_lines:
             av, ds = _line_hours(lc, ws)
-            factory_avail_sum += av
+            if lc in lines:
+                factory_avail_sum += av
             req_h = req_hours_by_line.get(lc, 0.0)
-            if req_h > 0 or av > 0:
-                pass
             if req_h <= 0:
                 continue
             available_sum += av
             ratio = (av / req_h) if av > 0 else 0.0
+            d_ratio = (ds / req_h) if ds > 0 else 0.0
+            line_ratio_map[lc] = ratio
+            line_design_ratio_map[lc] = max(ratio, d_ratio)
             load_pct = round((req_h / av) * 100.0, 1) if av > 0 else 999.0
+            l_qty = line_mix_qty.get(lc, 0.0)
+            l_eq_cases = round(l_qty * ratio, 1)
+            l_planned_cases = round(min(l_qty, l_eq_cases), 1)
+            l_gap_cases = round(max(0.0, l_qty - l_planned_cases), 1)
             line_rows.append(
                 {
                     "line_code": lc,
@@ -233,8 +243,10 @@ def compute_capacity(
                     "available_hours": round(av, 2),
                     "design_hours": round(ds, 2),
                     "load_pct": load_pct,
-                    "equivalent_cases": round(req_h * 0 + (req_h * ratio) * mix_rate, 1) if ratio is not None else 0.0,
-                    "mix_qty": round(line_mix_qty.get(lc, 0.0), 1),
+                    "equivalent_cases": l_eq_cases,
+                    "planned_cases": l_planned_cases,
+                    "gap_cases": l_gap_cases,
+                    "mix_qty": round(l_qty, 1),
                     "op_count": len(line_ops.get(lc, set())),
                 }
             )
@@ -242,35 +254,53 @@ def compute_capacity(
                 worst_ratio = ratio
                 worst_line = lc
                 worst_load = load_pct
-        # 无需求：负荷 0，等效产能 0（由上层图表按空档处理）
+
+        # V10 独立产线/SKU 有限产能求和：每个 SKU 仅受其自身工艺路线产线的产能约束，再汇总全厂
+        sku_eq_cap_sum = 0.0
+        sku_des_cap_sum = 0.0
+        sku_planned_sum = 0.0
+        sku_gap_sum = 0.0
+        sku_cap_detail: dict[str, dict[str, float]] = {}
+
+        for sid, qty in sku_qty.items():
+            if qty <= 0:
+                continue
+            s_lines = [lc for lc in sku_lines_map.get(sid, []) if lc in line_ratio_map]
+            if s_lines:
+                s_ratio = min(line_ratio_map[lc] for lc in s_lines)
+                s_d_ratio = min(line_design_ratio_map[lc] for lc in s_lines)
+            else:
+                s_ratio = 1.0
+                s_d_ratio = 1.0
+            s_eq = qty * max(0.0, s_ratio)
+            s_des = max(s_eq, qty * max(0.0, s_d_ratio))
+            s_plan = min(qty, s_eq)
+            s_gap = max(0.0, qty - s_plan)
+            sku_eq_cap_sum += s_eq
+            sku_des_cap_sum += s_des
+            sku_planned_sum += s_plan
+            sku_gap_sum += s_gap
+            sku_cap_detail[sid] = {
+                "demand_qty": round(qty, 2),
+                "effective_capacity_cases": round(s_eq, 2),
+                "planned_output_cases": round(s_plan, 2),
+                "bottleneck_gap_cases": round(s_gap, 2),
+            }
+
         if not line_rows or worst_ratio is None:
             bottleneck_ratio = 1.0 if total_qty <= 0 else 0.0
             worst_line = ""
             worst_load = 0.0
-        else:
-            bottleneck_ratio = max(0.0, worst_ratio)
-
-        eq_cap_cases = round(total_qty * bottleneck_ratio, 1) if total_qty > 0 else 0.0
-        if total_qty > 0 and bottleneck_ratio < 1.0:
-            # 严格闭合：有效产能不高于需求，缺口 = 需求 − 计划产出
-            planned_cases = round(max(0.0, min(total_qty, eq_cap_cases)), 1)
+            eq_cap_cases = 0.0
+            design_cases = 0.0
+            planned_cases = round(total_qty, 1) if total_qty <= 0 else 0.0
             gap_cases = round(max(0.0, total_qty - planned_cases), 1)
         else:
-            planned_cases = round(total_qty, 1)
-            gap_cases = 0.0
-        if total_qty > 0 and bottleneck_ratio > 1.0:
-            eq_cap_cases = round(total_qty * bottleneck_ratio, 1)
-
-        # 设计产能（理论工时口径，保证 >= 有效产能）
-        worst_design_ratio: float | None = None
-        for lr in line_rows:
-            req_h = float(lr["required_hours"])
-            d_h = float(lr["design_hours"])
-            if req_h <= 0:
-                continue
-            rr = d_h / req_h if d_h > 0 else 0.0
-            worst_design_ratio = rr if worst_design_ratio is None else min(worst_design_ratio, rr)
-        design_cases = round(max(eq_cap_cases, total_qty * (worst_design_ratio or 1.0)), 1) if total_qty > 0 else 0.0
+            bottleneck_ratio = max(0.0, worst_ratio)
+            eq_cap_cases = round(sku_eq_cap_sum, 1)
+            design_cases = round(max(eq_cap_cases, sku_des_cap_sum), 1)
+            planned_cases = round(min(total_qty, sku_planned_sum), 1)
+            gap_cases = round(max(0.0, total_qty - planned_cases), 1)
 
         weighted_load = round((total_hours / available_sum) * 100.0, 1) if available_sum > 0 else 0.0
         week_out[ws] = {
@@ -292,6 +322,7 @@ def compute_capacity(
             "mix_cases_per_hour": mix_rate,
             "lines": line_rows,
             "sku_demand": {k: round(v, 1) for k, v in sku_qty.items()},
+            "sku_cap_detail": sku_cap_detail,
         }
         agg_demand_qty += total_qty
         agg_demand_hours += total_hours
@@ -335,27 +366,49 @@ def category_capacity_gaps(
     factory: str | None = None,
     base: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """按品类分别以标准工时引擎计算等效产能与结构性缺口（跨页统一 SSOT）。"""
+    """按品类汇总标准工时引擎的等效产能与结构性缺口（与全公司周度缺口 100% 严格加总闭合）。"""
     b = base or load_capacity_base(conn, factory=factory)
+    full_snap = compute_capacity(conn, demands, factory=factory, base=b)
+    full_weeks = full_snap["weeks"]
     cats = sorted({str(s.get("category") or "其他") for s in b["skus"].values()})
+    sku_to_cat = {sid: str(s.get("category") or "其他") for sid, s in b["skus"].items()}
+    routes = b["routes"]
+
     rows: list[dict[str, Any]] = []
-    total_gap = 0.0
     for cat in cats:
-        c_skus = {sid for sid, s in b["skus"].items() if str(s.get("category") or "其他") == cat}
-        c_dem = [d for d in demands if str(d.get("sku_id") or "") in c_skus]
-        snap = compute_capacity(conn, c_dem, factory=factory, allowed_skus=c_skus, base=b)
-        weeks = snap["weeks"]
-        gap = round(sum(float(v.get("bottleneck_gap_cases") or 0.0) for v in weeks.values()), 1)
-        total_gap += gap
+        cat_dem_qty = 0.0
+        cat_dem_hours = 0.0
+        cat_eff_cap = 0.0
+        cat_gap = 0.0
+        cat_peak_load = 0.0
+        cat_bn_line = ""
+        for ws, wrow in full_weeks.items():
+            line_load_map = {str(lr["line_code"]): float(lr.get("load_pct") or 0.0) for lr in (wrow.get("lines") or [])}
+            for sid, detail in (wrow.get("sku_cap_detail") or {}).items():
+                if sku_to_cat.get(sid) != cat:
+                    continue
+                q = float(detail.get("demand_qty") or 0.0)
+                cat_dem_qty += q
+                cat_eff_cap += float(detail.get("effective_capacity_cases") or 0.0)
+                cat_gap += float(detail.get("bottleneck_gap_cases") or 0.0)
+                for op in routes.get(sid, []):
+                    lc = str(op.get("line_code") or "")
+                    rate = float(op.get("_rate") or 60.0)
+                    cat_dem_hours += q / max(1.0, rate)
+                    lp = line_load_map.get(lc, 0.0)
+                    if lp > cat_peak_load:
+                        cat_peak_load = lp
+                        cat_bn_line = lc
         rows.append(
             {
                 "category": cat,
-                "demand_qty": round(sum(float(v.get("demand_qty") or 0.0) for v in weeks.values()), 1),
-                "demand_hours": round(sum(float(v.get("demand_hours") or 0.0) for v in weeks.values()), 1),
-                "effective_capacity_cases": round(sum(float(v.get("effective_capacity_cases") or 0.0) for v in weeks.values()), 1),
-                "bottleneck_gap_cases": gap,
-                "peak_load_pct": round(max((float(v.get("bottleneck_load_pct") or 0.0) for v in weeks.values()), default=0.0), 1),
-                "bottleneck_line": next((str(v.get("bottleneck_line")) for v in weeks.values() if v.get("bottleneck_line")), ""),
+                "demand_qty": round(cat_dem_qty, 1),
+                "demand_hours": round(cat_dem_hours, 1),
+                "effective_capacity_cases": round(cat_eff_cap, 1),
+                "bottleneck_gap_cases": round(cat_gap, 1),
+                "peak_load_pct": round(cat_peak_load, 1),
+                "bottleneck_line": cat_bn_line,
             }
         )
-    return {"categories": rows, "capacity_gap_units": round(total_gap, 1)}
+    total_gap = round(sum(float(v.get("bottleneck_gap_cases") or 0.0) for v in full_weeks.values()), 1)
+    return {"categories": rows, "capacity_gap_units": total_gap}

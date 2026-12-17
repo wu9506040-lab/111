@@ -63,6 +63,49 @@ def _resolve_window_split(horizon_weeks: int) -> tuple[int, int]:
     return hist_n, max(4, h - hist_n)
 
 
+def _resolve_custom_weeks(
+    anchor_dt: date,
+    hist_n: int,
+    future_n: int,
+    start_date: str | None,
+    end_date: str | None,
+) -> tuple[list[str], list[str], bool, str, str]:
+    """解析任意起止日期为连续周一序列，并按 anchor_dt 切分为历史周与未来预测周。"""
+    default_start = anchor_dt - timedelta(days=7 * hist_n)
+    default_end = anchor_dt + timedelta(days=7 * max(0, future_n - 1))
+    if not start_date and not end_date:
+        hist_wks = [(anchor_dt - timedelta(days=7 * i)).isoformat() for i in range(hist_n, 0, -1)]
+        fut_wks = [(anchor_dt + timedelta(days=7 * i)).isoformat() for i in range(future_n)]
+        return hist_wks, fut_wks, False, "", ""
+
+    def _parse_mon(raw: str | None, fallback: date) -> date:
+        if not raw:
+            return fallback
+        try:
+            d = date.fromisoformat(str(raw)[:10])
+            return d - timedelta(days=d.weekday())
+        except ValueError:
+            return fallback
+
+    sd_dt = _parse_mon(start_date, default_start)
+    ed_dt = _parse_mon(end_date, default_end)
+    if ed_dt < sd_dt:
+        sd_dt, ed_dt = ed_dt, sd_dt
+    # 安全上限：最多 104 周，避免极端日期拖垮聚合
+    max_end = sd_dt + timedelta(days=7 * 103)
+    if ed_dt > max_end:
+        ed_dt = max_end
+    all_wks: list[str] = []
+    cur = sd_dt
+    while cur <= ed_dt:
+        all_wks.append(cur.isoformat())
+        cur += timedelta(days=7)
+    anchor_iso = anchor_dt.isoformat()
+    hist_wks = [w for w in all_wks if w < anchor_iso]
+    fut_wks = [w for w in all_wks if w >= anchor_iso]
+    return hist_wks, fut_wks, True, sd_dt.isoformat(), ed_dt.isoformat()
+
+
 def get_cockpit_overview(
     conn: sqlite3.Connection,
     *,
@@ -71,16 +114,29 @@ def get_cockpit_overview(
     category: str | None = None,
     mode: str = "adj",
     horizon_weeks: int = 12,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> dict[str, Any]:
     """返回驾驶舱核心 KPI、历史+多周期预测趋势、工厂/产线负荷热力图、动态 Top 风险与动态行动建议。"""
     fac = factory or "all"
     cat = (category or "all").strip() or "all"
     h = max(4, min(52, int(horizon_weeks)))
+    sd = (start_date or "").strip()[:10] or None
+    ed = (end_date or "").strip()[:10] or None
     return cached_read(
         conn,
         "cockpit_overview",
-        (version or "", fac, cat, mode, str(h)),
-        lambda: _compute_cockpit_overview(conn, version=version, factory=fac, category=cat, mode=mode, horizon_weeks=h),
+        (version or "", fac, cat, mode, str(h), sd or "", ed or ""),
+        lambda: _compute_cockpit_overview(
+            conn,
+            version=version,
+            factory=fac,
+            category=cat,
+            mode=mode,
+            horizon_weeks=h,
+            start_date=sd,
+            end_date=ed,
+        ),
     )
 
 
@@ -200,11 +256,25 @@ def _compute_cockpit_overview(
     category: str = "all",
     mode: str = "adj",
     horizon_weeks: int = 12,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> dict[str, Any]:
     fac = factory or "all"
     cat = (category or "all").strip() or "all"
-    hist_n, future_n = _resolve_window_split(horizon_weeks)
-    fc_extend_horizon = max(12, future_n)
+    hist_n_default, future_n_default = _resolve_window_split(horizon_weeks)
+    anchor_dt = _anchor_monday(conn)
+    today_key = anchor_dt.isoformat()
+    history_weeks, future_weeks, is_custom_range, range_sd, range_ed = _resolve_custom_weeks(
+        anchor_dt, hist_n_default, future_n_default, start_date, end_date
+    )
+    hist_n = len(history_weeks)
+    future_n = len(future_weeks)
+    if future_weeks:
+        last_fut_dt = date.fromisoformat(future_weeks[-1])
+        span_from_anchor = max(1, ((last_fut_dt - anchor_dt).days // 7) + 1)
+    else:
+        span_from_anchor = future_n_default
+    fc_extend_horizon = max(12, span_from_anchor)
 
     demand_ov = forecasting.get_demand_overview(conn, version=version, factory=fac, mode=mode)
     weekly_fc_all_base = forecasting.get_three_layer_weekly_rows(conn, version=version, factory=fac)
@@ -308,8 +378,7 @@ def _compute_cockpit_overview(
         ws_f = str(r["week_start"])
         qty_f = float(r["baseline_qty"] if mode == "base" else r["current_qty"] or 0.0)
         fc_selected_by_wk[ws_f][str(r["sku_id"])] += qty_f
-    _cap_anchor = _anchor_monday(conn)
-    _cap_future_set = {(_cap_anchor + timedelta(days=7 * i)).isoformat() for i in range(future_n)}
+    _cap_future_set = set(future_weeks)
     fc_demands = [
         {"sku_id": sid, "week_start": ws, "qty": qty}
         for ws, smap in fc_selected_by_wk.items()
@@ -326,8 +395,7 @@ def _compute_cockpit_overview(
     bottleneck_line_by_wk: dict[str, str] = {ws: str(row["bottleneck_line"]) for ws, row in cap_weeks.items()}
 
     # 历史周标准工时产能：按历史实销产品结构折算（与预测周同一引擎，杜绝两套账）
-    cap_anchor_dt = _anchor_monday(conn)
-    cap_hist_weeks = [(cap_anchor_dt - timedelta(days=7 * i)).isoformat() for i in range(hist_n, 0, -1)]
+    cap_hist_weeks = list(history_weeks)
     hist_dem_rows = conn.execute(
         """
         SELECT h.sku_id, h.week_start, SUM(COALESCE(h.actual_qty, 0)) AS qty
@@ -484,11 +552,7 @@ def _compute_cockpit_overview(
         str(r["sku_id"]): (float(r["unit_price"] or 0.0), float(r["unit_cost"] or 0.0))
         for r in conn.execute("SELECT sku_id, unit_price, unit_cost FROM skus").fetchall()
     }
-    anchor_dt = _anchor_monday(conn)
-    today_key = anchor_dt.isoformat()
-    # 严格按 7 天连续递增生成未来周序列（以 as_of_date=2026-12-07 W50 为预测起点，杜绝跳周）
-    history_weeks = [(anchor_dt - timedelta(days=7 * i)).isoformat() for i in range(hist_n, 0, -1)]
-    future_weeks = [(anchor_dt + timedelta(days=7 * i)).isoformat() for i in range(future_n)]
+    # history_weeks / future_weeks 已在顶部按滚动窗口或自定义 start_date~end_date 连续生成
 
     def _week_econ(qty_by_sku: dict[str, float]) -> tuple[float, float]:
         revenue = 0.0
@@ -517,7 +581,12 @@ def _compute_cockpit_overview(
     avg_cost = round(cost_8w / future8_qty, 2) if future8_qty > 0 else 0.0
     avg_margin = round(avg_price - avg_cost, 2)
 
-    window_end_key = (anchor_dt + timedelta(days=future_n * 7 - 1)).isoformat()
+    if future_weeks:
+        window_start_key = future_weeks[0]
+        window_end_key = (date.fromisoformat(future_weeks[-1]) + timedelta(days=6)).isoformat()
+    else:
+        window_start_key = today_key
+        window_end_key = today_key
     locked_revenue = 0.0
     order_rows = conn.execute(
         """
@@ -529,7 +598,7 @@ def _compute_cockpit_overview(
           AND (? = 'all' OR s.category = ?)
         GROUP BY o.sku_id
         """,
-        (today_key, window_end_key, fac, fac, cat, cat),
+        (window_start_key, window_end_key, fac, fac, cat, cat),
     ).fetchall()
     for r in order_rows:
         price, _ = sku_econ.get(str(r["sku_id"]), (0.0, 0.0))
@@ -570,9 +639,25 @@ def _compute_cockpit_overview(
     ).fetchall()
     sku_to_cat = {str(r["sku_id"]): str(r["category"] or "其他") for r in all_cat_rows}
     all_cats_set = sorted({str(r["category"] or "其他") for r in all_cat_rows})
-    _cat_gap_res = capacity_engine.category_capacity_gaps(conn, fc_demands, factory=fac, base=cap_base)
-    category_capacity_gaps = _cat_gap_res["categories"]
-    cap_gap_units = round(float(_cat_gap_res["capacity_gap_units"]), 1)
+    if cat == "all":
+        _cat_gap_res = capacity_engine.category_capacity_gaps(conn, fc_demands, factory=fac, base=cap_base)
+        category_capacity_gaps = _cat_gap_res["categories"]
+        cap_gap_units = round(float(_cat_gap_res["capacity_gap_units"]), 1)
+    else:
+        _all_fc_demands = [
+            {
+                "sku_id": str(r["sku_id"]),
+                "week_start": str(r["week_start"])[:10],
+                "qty": float(r["baseline_qty"] if mode == "base" else r["current_qty"] or 0.0),
+            }
+            for r in weekly_fc_all
+            if str(r["week_start"])[:10] in future_weeks
+        ]
+        _full_base = capacity_engine.load_capacity_base(conn, factory=fac)
+        _cat_gap_res = capacity_engine.category_capacity_gaps(conn, _all_fc_demands, factory=fac, base=_full_base)
+        category_capacity_gaps = _cat_gap_res["categories"]
+        _cat_row = next((x for x in category_capacity_gaps if x.get("category") == cat), None)
+        cap_gap_units = round(float(_cat_row["bottleneck_gap_cases"]), 1) if _cat_row else 0.0
 
     # 全网库存：与「库存健康工作台」严格读取同一套 3 仓汇总口径（支持按品类真聚合，废除旧单仓字段）
     inv_health_v3 = sop.get_inventory_health_v3(conn, version=version, factory=fac, category=cat)
@@ -622,7 +707,7 @@ def _compute_cockpit_overview(
         plan_by_week[ws] += float(it.get("plan_qty") or 0.0)
 
     # 瓶颈结构性缺口已由标准工时引擎按周给出（不重叠/不遗漏，严格闭合）
-    aps_horizon_weeks = set(future_weeks[:2])
+    aps_horizon_weeks = {anchor_dt.isoformat(), (anchor_dt + timedelta(days=7)).isoformat()}
     balance_trend: list[dict[str, Any]] = []
     hist_eff_cap = round(sum(float(v.get("effective_capacity_cases") or 0.0) for v in hist_cap_weeks.values()) / max(1, len(hist_cap_weeks)), 1) if hist_cap_weeks else (round(avg_wk_cap, 1) if avg_wk_cap > 0 else None)
     hist_des_cap = round(sum(float(v.get("design_capacity_cases") or 0.0) for v in hist_cap_weeks.values()) / max(1, len(hist_cap_weeks)), 1) if hist_cap_weeks else (round(avg_wk_design_cap, 1) if avg_wk_design_cap > 0 else None)
@@ -653,6 +738,7 @@ def _compute_cockpit_overview(
                 "bottleneck_load_pct": hrow.get("bottleneck_load_pct"),
                 "mix_cases_per_hour": hrow.get("mix_cases_per_hour"),
                 "plan_source": "history",
+                "plan_source_label": "历史实绩",
             }
         )
     for ws in future_weeks:
@@ -700,12 +786,19 @@ def _compute_cockpit_overview(
                 "bottleneck_load_pct": float(snap.get("bottleneck_load_pct") or 0.0),
                 "mix_cases_per_hour": float(snap.get("mix_cases_per_hour") or 0.0),
                 "plan_source": p_src,
+                "plan_source_label": "APS 实排" if p_src == "aps" else "粗产能规划",
             }
         )
 
     # 库存走势：W50 起点严格锚定当前 3 仓在库（60,510 箱），按真实 APS/RCCP 计划产出 + 在途到货 − 共识需求逐周滚算（杜绝死水平线）
-    avg_week_need = future8_qty / max(len(future_weeks), 1)
-    safety_stock = round(max(total_inv_qty * 0.35, avg_week_need * 0.18), 1)
+    from backend.app.services import planning_policy as _pp_cockpit
+    _shared_pol = _pp_cockpit.get_shared_policy(conn)["policy"]
+    ss_days = max(0.0, float(_shared_pol.get("default_safety_stock_days", 7.0)))
+    if future_weeks and future8_qty > 0:
+        avg_week_need = future8_qty / max(len(future_weeks), 1)
+    else:
+        avg_week_need = sum(float(hist_sales.get(w, 0.0)) for w in history_weeks) / max(len(history_weeks), 1)
+    safety_stock = round((avg_week_need / 7.0) * ss_days, 1)
     inventory_trend: list[dict[str, Any]] = []
     running = on_hand_qty
     future_inv: dict[str, float] = {}
@@ -751,27 +844,31 @@ def _compute_cockpit_overview(
                 continue
             demand = float(point["forecast_need"] or 0.0)
             cap = float(point["effective_capacity"] or 0.0)
-            delta_pct = round((demand - cap) / cap * 100.0, 1) if cap > 0 else 0.0
+            gap_val = round(float(point["gap"] or 0.0), 1)
+            bn_lc = str(point.get("bottleneck_line") or "")
+            gap_pct = round((gap_val / demand) * 100.0, 1) if demand > 0 else 0.0
+            peak_over_pct = round(((demand - cap) / cap) * 100.0, 1) if (cap > 0 and demand > cap) else 0.0
             if kind == "peak":
-                label = f"需求峰值 +{max(0.0, delta_pct):.0f}%" if delta_pct > 0 else "需求峰值"
+                label = f"需求峰值 +{peak_over_pct:.0f}%" if peak_over_pct > 0 else "需求峰值"
                 reason = "节前备货与渠道补货叠加"
                 recommendation = "提前锁定有效产能，必要时启用外协或周末加班"
-                scenario = f"{point['label']} 所在周需求上调 {max(5.0, abs(delta_pct)):.0f}%"
+                scenario = f"{point['label']} 所在周需求峰值为 {demand:,.0f} 箱，建议提前锁定 {bn_lc or '瓶颈产线'} 有效产能"
             else:
-                label = f"产能缺口 {delta_pct:.0f}%"
-                reason = "换线与检修挤占有效产能"
-                recommendation = "调整排程优先级，缺口周安排加班或外协"
-                scenario = f"{point['label']} 所在周有效产能下调 {max(3.0, abs(delta_pct)):.0f}%"
+                label = f"产能缺口 {gap_pct:.1f}%"
+                reason = f"瓶颈产线 {bn_lc or '主线'} 负荷超限形成结构性缺口"
+                recommendation = f"对 {bn_lc or '瓶颈产线'} 安排周末加班或跨线分流保交付"
+                scenario = f"{point['label']} 所在周 {bn_lc or '瓶颈产线'} 存在 {gap_val:,.0f} 箱产能缺口（占需求 {gap_pct:.1f}%），建议加班或跨线分流"
             events.append(
                 {
                     "kind": kind,
                     "week": point["week"],
-                    "label": label[:12],
+                    "label": label[:14],
+                    "bottleneck_line": bn_lc,
                     "forecast_need": demand,
                     "effective_capacity": cap,
                     "planned_output": float(point["planned_output"] or 0.0),
-                    "gap": round(demand - cap, 1),
-                    "delta_pct": delta_pct,
+                    "gap": gap_val,
+                    "delta_pct": gap_pct if kind == "gap" else peak_over_pct,
                     "reason": reason,
                     "recommendation": recommendation,
                     "scenario": scenario,
@@ -873,13 +970,14 @@ def _compute_cockpit_overview(
     if gap_event:
         gap_units = abs(float(gap_event["gap"]))
         focus_wk = str(gap_event["week"])
+        gap_bn_line = str(gap_event.get("bottleneck_line") or bottleneck_line_code or "")
         alerts.append(
             {
                 "id": "ALT-CAP",
                 "category": "产能缺口",
                 "level": "高",
                 "title": f"{focus_wk[5:]} 当周产能缺口 {gap_units:,.0f} 箱",
-                "detail": f"有效产能 {gap_event['effective_capacity']:,.0f} 箱，预测需求 {gap_event['forecast_need']:,.0f} 箱；建议瓶颈产线 {bottleneck_line_code or '弹性区'} 加班/外协保交付",
+                "detail": f"有效产能 {gap_event['effective_capacity']:,.0f} 箱，预测需求 {gap_event['forecast_need']:,.0f} 箱；建议瓶颈产线 {gap_bn_line or '弹性区'} 加班/外协保交付",
                 "impact_profit": round(gap_units * avg_margin, 1),
                 "impact_cash": round(gap_units * avg_price, 1),
                 "impact_text": f"毛利 {_compact_money(gap_units * avg_margin)}",
@@ -887,13 +985,13 @@ def _compute_cockpit_overview(
                 "playbook_type": "capacity_gap",
                 "focus_week": focus_wk,
                 "target_route": "/aps",
-                "target_query": f"focus=capacity&week={focus_wk}&alert=ALT-CAP",
+                "target_query": f"focus=capacity&week={focus_wk}&line={gap_bn_line}&alert=ALT-CAP",
                 "playbook_params": {
                     "event_type": "capacity_gap",
                     "playbook_type": "capacity_gap",
                     "alert_id": "ALT-CAP",
                     "week_start": focus_wk,
-                    "line_code": bottleneck_line_code,
+                    "line_code": gap_bn_line,
                     "gap_qty": round(gap_units, 0),
                 },
             }
@@ -1069,6 +1167,8 @@ def _compute_cockpit_overview(
         "avg_cost": avg_cost,
         "avg_margin_per_unit": avg_margin,
         "future8_weeks": len(future_weeks),
+        "safety_stock_days": ss_days,
+        "safety_stock_qty": safety_stock,
     }
 
     # 6) 100% 动态提炼 Top 风险与今日行动建议（与全站 V3 SSOT 100% 同源）
@@ -1199,7 +1299,26 @@ def _compute_cockpit_overview(
             "history_weeks": hist_n,
             "future_weeks": future_n,
             "anchor_week": today_key,
+            **({"range_start": range_sd, "range_end": range_ed} if is_custom_range else {}),
         },
+        **(
+            {
+                "range_summary": {
+                    "active": True,
+                    "empty": len(balance_trend) == 0,
+                    "start": balance_trend[0]["week"] if balance_trend else range_sd,
+                    "end": balance_trend[-1]["week"] if balance_trend else range_ed,
+                    "total_weeks": len(balance_trend),
+                    "history_weeks": hist_n,
+                    "future_weeks": future_n,
+                    "forecast_need_total": round(sum(float(p.get("forecast_need") or 0.0) for p in balance_trend), 1),
+                    "actual_sales_total": round(sum(float(p.get("actual_sales") or 0.0) for p in balance_trend), 1),
+                    "supply_gap_total": round(sum(float(p.get("gap") or 0.0) for p in balance_trend), 1),
+                }
+            }
+            if is_custom_range
+            else {}
+        ),
         "kpis": kpis,
         "capacity_standard_hours": kpis.get("capacity_standard_hours"),
         "capacity_view": {
@@ -1238,8 +1357,10 @@ def _compute_cockpit_overview(
 
 
 def clip_cockpit_range(result: dict[str, Any], start_date: str | None, end_date: str | None) -> dict[str, Any]:
-    """自由日历区间：按 start_date / end_date 截取趋势并实时重算区间合计，滚动预设与日历自选双模共存。"""
+    """自由日历区间兼容入口：若已由底层引擎按 start_date/end_date 真实查库延伸则直接透传。"""
     if not start_date and not end_date:
+        return result
+    if (result.get("range_summary") or {}).get("active"):
         return result
     sd = (start_date or "")[:10]
     ed = (end_date or "")[:10]

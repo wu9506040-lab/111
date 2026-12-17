@@ -93,6 +93,14 @@ interface ScopeData {
     anchor_week?: string;
     horizon_weeks?: number;
   };
+  range_meta?: {
+    start_date: string | null;
+    end_date: string | null;
+    active?: boolean;
+    is_custom?: boolean;
+    hist_weeks: string[];
+    forecast_weeks: string[];
+  };
 }
 
 interface Activity {
@@ -427,7 +435,15 @@ function activityId(a: Activity): string {
 
 function skuOfNode(id: string): string {
   const parts = id.split(':');
-  return parts[0] === 'wh' ? parts[1] || '' : parts[0] === 'spu' ? parts[1] || '' : '';
+  return parts[0] === 'wh' || parts[0] === 'spu' || parts[0] === 'sku' ? parts[1] || '' : '';
+}
+
+function ciBandLabel(level: number): string {
+  if (level === 80) return 'P10–P90';
+  if (level === 90) return 'P5–P95';
+  if (level === 95) return 'P2–P98';
+  const lo = Math.max(1, Math.round((100 - level) / 2));
+  return `P${lo}–P${100 - lo}`;
 }
 
 function weekLabel(iso: string): string {
@@ -453,6 +469,9 @@ export default function DemandPage() {
   const [metric, setMetric] = useState<Metric>('qty');
   const [granularity, setGranularity] = useState<Granularity>('week');
   const [rollingWindow, setRollingWindow] = useState<RollingWindow>(12);
+  const [dateStart, setDateStart] = useState<string>('');
+  const [dateEnd, setDateEnd] = useState<string>('');
+  const isCustomDateRange = Boolean(dateStart || dateEnd);
   const { histN, futureN } = windowSplit(rollingWindow);
   const [selectedNodeId, setSelectedNodeId] = useState('root');
   const [expanded, setExpanded] = useState<Set<string>>(new Set(['root']));
@@ -498,8 +517,8 @@ export default function DemandPage() {
   const [eventRows, setEventRows] = useState<Activity[]>([]);
   const [eventLoading, setEventLoading] = useState(false);
   const [manualStamp, setManualStamp] = useState('');
-  const [ssDays, setSsDays] = useState<number>(7);
-  const [transitDays, setTransitDays] = useState<number>(2);
+  const [ssDays, setSsDays] = useState<number | null>(null);
+  const [transitDays, setTransitDays] = useState<number | null>(null);
   const [netReq, setNetReq] = useState<NetReqSummary | null>(null);
   const [netReqDetailOpen, setNetReqDetailOpen] = useState<boolean>(false);
   const [skuSsOverrides, setSkuSsOverrides] = useState<Record<string, number>>({});
@@ -529,15 +548,27 @@ export default function DemandPage() {
 
   useEffect(() => {
     let alive = true;
-    apiGet<ScopeData>('/demand/scope', { version: version || undefined, factory, horizon_weeks: futureN })
+    apiGet<ScopeData>('/demand/scope', {
+      version: version || undefined,
+      factory,
+      horizon_weeks: futureN,
+      start_date: dateStart || undefined,
+      end_date: dateEnd || undefined,
+    })
       .then((res) => { if (alive) setScope(res); })
       .catch((e) => { if (alive) pushToast('err', `Middle-Out 树加载失败：${(e as Error).message}`); });
     return () => { alive = false; };
-  }, [version, factory, futureN, refreshTick, pushToast]);
+  }, [version, factory, futureN, dateStart, dateEnd, refreshTick, pushToast]);
 
   useEffect(() => {
     let alive = true;
-    apiGet<Board>('/demand/consensus', { version: version || undefined, factory, horizon_weeks: futureN })
+    apiGet<Board>('/demand/consensus', {
+      version: version || undefined,
+      factory,
+      horizon_weeks: futureN,
+      start_date: dateStart || undefined,
+      end_date: dateEnd || undefined,
+    })
       .then((res) => {
         if (!alive) return;
         setBoard(res);
@@ -545,7 +576,7 @@ export default function DemandPage() {
       })
       .catch((e) => { if (alive) pushToast('err', `S&OP 共识矩阵加载失败：${(e as Error).message}`); });
     return () => { alive = false; };
-  }, [version, factory, futureN, refreshTick, pushToast]);
+  }, [version, factory, futureN, dateStart, dateEnd, refreshTick, pushToast]);
 
   useEffect(() => {
     if (!selectedSku) return;
@@ -598,7 +629,7 @@ export default function DemandPage() {
   }
 
   useEffect(() => {
-    if (!overview || urlIntentHandled.current) return;
+    if (!overview || !scope || urlIntentHandled.current) return;
     const skuParam = searchParams.get('sku');
     const wkParam = searchParams.get('week');
     const openParam = searchParams.get('open');
@@ -606,26 +637,48 @@ export default function DemandPage() {
     if (openParam === 'ledger') setLedgerOpen(true);
     if (openParam === 'config') setFcConfigOpen(true);
     if (skuParam) {
-      setSelectedSku(skuParam);
-      setTreeSearch(skuParam);
-      setSelectedNodeId(`sku:${skuParam}`);
+      const normalized = skuParam.replace(/^(?:spu|sku):/i, '');
+      setSelectedSku(normalized);
+      setTreeSearch(normalized);
+      const targetId = scope.nodes[`spu:${normalized}`]
+        ? `spu:${normalized}`
+        : scope.nodes[`sku:${normalized}`]
+          ? `sku:${normalized}`
+          : `spu:${normalized}`;
+      setSelectedNodeId(targetId);
+      const matchedRow = overview.skus.find((s) => s.sku_id === normalized);
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        next.add('root');
+        if (matchedRow?.category) next.add(`cat:${matchedRow.category}`);
+        return next;
+      });
       urlIntentHandled.current = true;
     }
     if (searchParams.get('openEvents') === '1') {
       urlIntentHandled.current = true;
       void openEvents();
     }
-  }, [overview, searchParams, setSelectedSku]);
+  }, [overview, scope, searchParams, setSelectedSku]);
 
   useEffect(() => {
     let alive = true;
     apiGet<NetReqSummary>('/demand/net-requirements', {
       version: version || undefined,
       factory,
-      safety_stock_days: ssDays,
-      transit_lead_days: transitDays,
+      safety_stock_days: ssDays ?? undefined,
+      transit_lead_days: transitDays ?? undefined,
     })
-      .then((res) => { if (alive) setNetReq(res); })
+      .then((res) => {
+        if (!alive) return;
+        setNetReq(res);
+        if (ssDays === null && typeof res.safety_stock_days === 'number') {
+          setSsDays(res.safety_stock_days);
+        }
+        if (transitDays === null && typeof res.transit_lead_days === 'number') {
+          setTransitDays(res.transit_lead_days);
+        }
+      })
       .catch(() => {});
     return () => { alive = false; };
   }, [version, factory, ssDays, transitDays, refreshTick]);
@@ -666,7 +719,11 @@ export default function DemandPage() {
 
   const anchorWeek = scope?.summary.anchor_week || board?.weeks[0] || '2026-12-07';
   const anchorYear = Number(anchorWeek.slice(0, 4)) || 2026;
-  const futureWeeks = Array.from({ length: futureN }, (_, idx) => addDaysIso(anchorWeek, 7 * idx));
+  const customFcWeeks = (scope?.range_meta?.active || scope?.range_meta?.is_custom) && scope.range_meta.forecast_weeks?.length
+    ? scope.range_meta.forecast_weeks
+    : null;
+  const futureWeeks = customFcWeeks || Array.from({ length: futureN }, (_, idx) => addDaysIso(anchorWeek, 7 * idx));
+  const activeFutureN = futureWeeks.length;
   const futureWeekSet = new Set(futureWeeks);
   const ledgerRows = overview ? overview.skus.filter((s) => nodeFilter(s)) : [];
   const horizonRows = (scope?.flat_forecast ?? []).filter((r) => futureWeekSet.has(r.week_start) && nodeFilter(r));
@@ -726,9 +783,13 @@ export default function DemandPage() {
   const chartData = useMemo<ChartPoint[]>(() => {
     if (!scope) return [];
     const amountFactor = metric === 'amount' ? ((selectedNode?.unit_price || scope.summary.avg_price || 0) / 10000) : 1;
-    // 严格按 7 天连续生成 histN 历史周 + futureN 未来周（以 anchorWeek=2026-12-07 为起点，零跳周）
-    const weeksHist = Array.from({ length: histN }, (_, idx) => addDaysIso(anchorWeek, -7 * (histN - idx)));
-    const weeksFc = Array.from({ length: futureN }, (_, idx) => addDaysIso(anchorWeek, 7 * idx));
+    // 若用户选定自由起止日期，直接使用后端返回的真实历史周与延伸预测周；否则按滚动窗口生成连续周
+    const weeksHist = (scope.range_meta?.active || scope.range_meta?.is_custom)
+      ? (scope.range_meta.hist_weeks || [])
+      : Array.from({ length: histN }, (_, idx) => addDaysIso(anchorWeek, -7 * (histN - idx)));
+    const weeksFc = (scope.range_meta?.active || scope.range_meta?.is_custom)
+      ? (scope.range_meta.forecast_weeks || [])
+      : Array.from({ length: futureN }, (_, idx) => addDaysIso(anchorWeek, 7 * idx));
 
     const histRows = scope.flat_history.filter(nodeFilter);
     const histAgg = new Map<string, { actual: number; restored: number }>();
@@ -876,6 +937,21 @@ export default function DemandPage() {
 
   const summary = scope.summary;
   const total8 = ledgerTotal;
+  const total8AmountWan = (() => {
+    if (isRootLedger) {
+      const rawQty = horizonRows.reduce((acc, r) => acc + Number(r.current_qty || 0), 0);
+      const rawAmt = horizonRows.reduce((acc, r) => {
+        const up = scope.nodes[`spu:${r.sku_id}`]?.unit_price || summary.avg_price || 0;
+        return acc + Number(r.current_qty || 0) * up;
+      }, 0);
+      if (rawQty > 0 && rawAmt > 0) {
+        return Number(((rawAmt * (ledgerTotal / rawQty)) / 10000).toFixed(1));
+      }
+    }
+    const unitPrice = selectedNode?.unit_price || summary.avg_price || 0;
+    return Number(((ledgerTotal * nodeRatio * unitPrice) / 10000).toFixed(1));
+  })();
+  const ciLabel = ciBandLabel(fcCiLevel);
   const scopeWape = selectedNode?.wape ?? summary.wape_4w;
   const scopeSkuCount = selectedNode?.level === 'category'
     ? selectedNode.children.length
@@ -888,7 +964,13 @@ export default function DemandPage() {
   const riskCount = overview.skus.filter((s) => s.pending_events > 0 || (s.wape_with_events ?? s.wape_baseline ?? 0) > 15).length;
 
   async function refreshBoard() {
-    const res = await apiGet<Board>('/demand/consensus', { version: version || undefined, factory, horizon_weeks: futureN });
+    const res = await apiGet<Board>('/demand/consensus', {
+      version: version || undefined,
+      factory,
+      horizon_weeks: futureN,
+      start_date: dateStart || undefined,
+      end_date: dateEnd || undefined,
+    });
     setBoard(res);
     setSelectedWeek((prev) => (prev && res.weeks.includes(prev) ? prev : res.weeks[0] || ''));
   }
@@ -1071,12 +1153,17 @@ export default function DemandPage() {
 
   function editActivity(a: Activity) {
     setActEditing(a);
+    const actWeeks = a.weeks && a.weeks.length > 0 ? new Set(a.weeks.map((w) => w.week_start)) : null;
+    const baseSum = (scope?.flat_forecast ?? [])
+      .filter((r) => r.sku_id === a.sku_id && (actWeeks ? actWeeks.has(r.week_start) : (r.week_start >= a.start_week && r.week_start <= a.end_week)))
+      .reduce((acc, r) => acc + Number(r.baseline_qty || 0), 0);
+    const denom = baseSum > 0 ? baseSum : Math.max(1, (a.weeks?.length || 1) * 100);
     setActForm({
       event_type: a.event_type,
       sku_id: a.sku_id,
       start_week: a.start_week,
       end_week: a.end_week,
-      pct: Math.round((a.total_impact / Math.max(1, ((a.weeks?.length || 1) * 100))) * 100),
+      pct: Math.round((a.total_impact / denom) * 100),
       reason: a.reason || '',
       auto_adopt: a.status === '已采纳',
     });
@@ -1279,8 +1366,8 @@ export default function DemandPage() {
       const woPayload = {
         version: effectiveBoard.version,
         factory,
-        safety_stock_days: ssDays,
-        transit_lead_days: transitDays,
+        safety_stock_days: ssDays ?? netReq?.safety_stock_days ?? 7,
+        transit_lead_days: transitDays ?? netReq?.transit_lead_days ?? 2,
         sku_safety_overrides: Object.keys(skuSsOverrides).length ? skuSsOverrides : undefined,
         actor: currentUser?.display_name || '需求计划员',
       };
@@ -1409,15 +1496,16 @@ export default function DemandPage() {
     const pt = payload[0]?.payload;
     if (!pt) return null;
     const weekActs = (pt.activities || []).slice(0, 4);
+    const digits = metric === 'amount' ? 1 : 0;
     const rows: TooltipRow[] = pt.phase === 'history'
       ? [
-          { label: '实际销量', value: `${fmtNum(pt.actual, 0)} ${displayUnit}`, color: '#1e293b', bold: true },
-          { label: '缺货还原需求', value: `${fmtNum(pt.restored, 0)} ${displayUnit}`, color: '#94a3b8' },
+          { label: '实际销量', value: `${fmtNum(pt.actual, digits)} ${displayUnit}`, color: '#1e293b', bold: true },
+          { label: '缺货还原需求', value: `${fmtNum(pt.restored, digits)} ${displayUnit}`, color: '#94a3b8' },
         ]
       : [
-          { label: '共识预测', value: `${fmtNum(pt.consensus, 0)} ${displayUnit}`, color: '#6d28d9', bold: true },
-          { label: '系统统计基线', value: `${fmtNum(pt.baseline, 0)} ${displayUnit}`, color: '#2563eb' },
-          { label: `置信区间 (P${Math.round((100 - fcCiLevel) / 2)}–P${Math.round(100 - (100 - fcCiLevel) / 2)})`, value: pt.band ? `${fmtNum(pt.band[0], 0)} ~ ${fmtNum(pt.band[1], 0)}` : '—', color: '#818cf8' },
+          { label: '共识预测', value: `${fmtNum(pt.consensus, digits)} ${displayUnit}`, color: '#6d28d9', bold: true },
+          { label: '系统统计基线', value: `${fmtNum(pt.baseline, digits)} ${displayUnit}`, color: '#2563eb' },
+          { label: `置信区间 (${ciLabel})`, value: pt.band ? `${fmtNum(pt.band[0], digits)} ~ ${fmtNum(pt.band[1], digits)} ${displayUnit}` : '—', color: '#818cf8' },
           { label: '已纳入活动净增量', value: fmtSignedQty(pt.eventDelta, displayUnit), color: '#d97706' },
           ...weekActs.map((a) => {
             const lbl = a.title || a.reason || a.event_type || '商业活动';
@@ -1454,12 +1542,47 @@ export default function DemandPage() {
             className="ctx-select v3-select v3-window-select"
             aria-label="滚动时间区间"
             value={rollingWindow}
-            onChange={(e) => setRollingWindow(Number(e.target.value) as RollingWindow)}
+            onChange={(e) => {
+              setRollingWindow(Number(e.target.value) as RollingWindow);
+              setDateStart('');
+              setDateEnd('');
+            }}
           >
             <option value={8}>8 周滚动（近 2 + 未来 6）</option>
             <option value={12}>12 周滚动（近 4 + 未来 8）</option>
             <option value={16}>16 周滚动（近 4 + 未来 12）</option>
           </select>
+          <div className="v3-daterange-group" data-demand-daterange="1" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <input
+              type="date"
+              className="text-input"
+              aria-label="自定义开始日期"
+              title="自定义起止区间：开始日期"
+              value={dateStart}
+              onChange={(e) => setDateStart(e.target.value)}
+              style={{ height: 28, fontSize: 12, padding: '0 6px', width: 124 }}
+            />
+            <span style={{ color: 'var(--muted)', fontSize: 12 }}>~</span>
+            <input
+              type="date"
+              className="text-input"
+              aria-label="自定义结束日期"
+              title="自定义起止区间：结束日期"
+              value={dateEnd}
+              onChange={(e) => setDateEnd(e.target.value)}
+              style={{ height: 28, fontSize: 12, padding: '0 6px', width: 124 }}
+            />
+            {isCustomDateRange && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => { setDateStart(''); setDateEnd(''); }}
+                title="恢复快捷滚动区间"
+              >
+                恢复滚动
+              </button>
+            )}
+          </div>
           <div className="seg-group">
             <button className={`seg-btn ${granularity === 'week' ? 'active' : ''}`} onClick={() => setGranularity('week')}>周</button>
             <button className={`seg-btn ${granularity === 'month' ? 'active' : ''}`} onClick={() => setGranularity('month')}>月</button>
@@ -1528,7 +1651,7 @@ export default function DemandPage() {
             footer: '点击下方「模型与算法配置 ⚙」可人工切换模型或调整清洗开关',
           }}
         >
-          <span>未来 {futureN} 周预测总额</span><strong>{fmtNum(total8, metric === 'amount' ? 1 : 0)} {metric === 'amount' ? '万元' : '箱'}</strong>
+          <span>{isCustomDateRange ? `区间内 ${activeFutureN} 周预测总额` : `未来 ${activeFutureN} 周预测总额`}</span><strong>{fmtNum(metric === 'amount' ? total8AmountWan : total8, metric === 'amount' ? 1 : 0)} {metric === 'amount' ? '万元' : '箱'}</strong>
         </RichHoverCard>
         <RichHoverCard
           as="div"
@@ -1612,8 +1735,8 @@ export default function DemandPage() {
         <section className="card v3-forecast-card">
           <div className="card-head">
             <div>
-              <h3 className="card-title">{rollingWindow} 周滚动需求预测曲线</h3>
-              <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 缺货还原 · 基线 · 共识 · P10–P90 · 商业活动 · 单位：{displayUnit}</p>
+              <h3 className="card-title">{isCustomDateRange ? `自定义区间需求预测曲线（${dateStart || '起'} ~ ${dateEnd || '止'}）` : `${rollingWindow} 周滚动需求预测曲线`}</h3>
+              <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 缺货还原 · 基线 · 共识 · {ciLabel} · 商业活动 · 单位：{displayUnit}</p>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button
@@ -1692,8 +1815,8 @@ export default function DemandPage() {
                   <span>备货置信带</span>
                   <select className="v3-select" value={fcCiLevel} onChange={(e) => setFcCiLevel(Number(e.target.value))}>
                     <option value={80}>80% (P10–P90 紧凑)</option>
-                    <option value={90}>90% (P05–P95 标准)</option>
-                    <option value={95}>95% (P02–P98 稳健)</option>
+                    <option value={90}>90% (P5–P95 标准)</option>
+                    <option value={95}>95% (P2–P98 稳健)</option>
                   </select>
                 </label>
                 <button
@@ -1714,7 +1837,7 @@ export default function DemandPage() {
               { key: 'restored', cls: 'is-restored', label: '缺货还原需求' },
               { key: 'baseline', cls: 'is-baseline', label: '系统统计基线' },
               { key: 'consensus', cls: 'is-consensus', label: '最终共识预测' },
-              { key: 'band', cls: 'is-band', label: 'P10–P90' },
+              { key: 'band', cls: 'is-band', label: ciLabel },
             ].map((item) => {
               const off = hiddenDemandSeries.has(item.key);
               return (
@@ -1735,7 +1858,7 @@ export default function DemandPage() {
           </div>
           <div className="v3-demand-chart" style={{ '--seam': seamFrac } as CSSProperties}>
             <div className="v3-yaxis-unit">单位：{displayUnit}</div>
-            <div className="v3-demand-zone-label">未来共识预测（未来 {futureN} 周）</div>
+            <div className="v3-demand-zone-label">未来共识预测（{activeFutureN} 周）</div>
             <div className="v3-demand-seam-line" aria-hidden="true"><span>今日（预测起点）</span></div>
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={chartData} margin={{ top: 40, right: 20, left: 8, bottom: 4 }}>
@@ -1744,7 +1867,7 @@ export default function DemandPage() {
                 <YAxis domain={yAxisCfg.domain} ticks={yAxisCfg.ticks} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={52} />
                 <Tooltip content={chartTooltip} cursor={{ stroke: '#7c3aed', strokeDasharray: '3 3' }} />
                 {!hiddenDemandSeries.has('band') && (
-                  <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="#c4b5fd" fillOpacity={0.28} stroke="none" activeDot={false} />
+                  <Area isAnimationActive={false} type="monotone" dataKey="band" name={ciLabel} fill="#c4b5fd" fillOpacity={0.28} stroke="none" activeDot={false} />
                 )}
                 {!hiddenDemandSeries.has('actual') && (
                   <Line isAnimationActive={false} type="monotone" dataKey="actual" name="实际销量" stroke="#1e293b" strokeWidth={2.3} dot={false} activeDot={{ r: 4, fill: '#1e293b', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
@@ -1817,7 +1940,7 @@ export default function DemandPage() {
                 min={0}
                 max={30}
                 step={1}
-                value={ssDays}
+                value={ssDays ?? netReq?.safety_stock_days ?? 7}
                 onChange={(e) => setSsDays(Math.max(0, Math.min(30, Number(e.target.value) || 0)))}
               />
               <em>天</em>
@@ -1829,7 +1952,7 @@ export default function DemandPage() {
                 min={0}
                 max={10}
                 step={1}
-                value={transitDays}
+                value={transitDays ?? netReq?.transit_lead_days ?? 2}
                 onChange={(e) => setTransitDays(Math.max(0, Math.min(10, Number(e.target.value) || 0)))}
               />
               <em>天</em>

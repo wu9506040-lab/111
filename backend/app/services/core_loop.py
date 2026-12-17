@@ -1479,19 +1479,32 @@ def release_finished_batch(
         old = str(r["status"])
         if target == "已放行" and old not in ("待检", "已冻结"):
             raise ValueError(f"批次 {r['batch_no']} 当前状态为 {old}，不可放行")
-        if target == "已拒收" and old in ("已放行",):
-            # 拒收已放行批次时同步冲减在库
-            rem = float(r["remaining_qty"] or 0.0)
-            conn.execute(
-                "UPDATE warehouse_sku_stock SET on_hand = MAX(0, ROUND(on_hand - ?, 2)) WHERE warehouse_code = ? AND sku_id = ?",
-                (rem, str(r["warehouse_code"]), str(r["sku_id"])),
-            )
-            conn.execute("UPDATE finished_goods_inventory SET on_hand = MAX(0, ROUND(on_hand - ?, 2)) WHERE sku_id = ?", (rem, str(r["sku_id"])))
+        if target == "已拒收" and old == "已拒收":
+            raise ValueError(f"批次 {r['batch_no']} 已拒收，无需重复处置")
+        rem = float(r["remaining_qty"] or 0.0)
+        new_rem = rem
+        if target == "已拒收" and old in ("待检", "已放行", "已冻结"):
+            # 完工入库即计入在库；待检/已放行/已冻结批次拒收或报废时均须冲减在库，防止库存永久虚增
+            if rem > 0:
+                conn.execute(
+                    "UPDATE warehouse_sku_stock SET on_hand = MAX(0, ROUND(on_hand - ?, 2)) WHERE warehouse_code = ? AND sku_id = ?",
+                    (rem, str(r["warehouse_code"]), str(r["sku_id"])),
+                )
+                conn.execute(
+                    "UPDATE finished_goods_inventory SET on_hand = MAX(0, ROUND(on_hand - ?, 2)) WHERE sku_id = ?",
+                    (rem, str(r["sku_id"])),
+                )
+                lid = _next_id(conn, "stock_ledger", "ledger_id", "LED-")
+                conn.execute(
+                    "INSERT INTO stock_ledger (ledger_id, move_type, ref_id, sku_id, material_id, batch_no, warehouse_code, qty, occurred_at, notes) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (lid, "质检拒收冲减", str(r["mo_id"] or r["batch_no"]), str(r["sku_id"]), "", str(r["batch_no"]), str(r["warehouse_code"]), round(-rem, 2), ts, f"质检拒收/报废冲减（原状态：{old}）"),
+                )
+            new_rem = 0.0
         conn.execute(
-            "UPDATE finished_goods_batches SET status = ?, qa_checked_at = ?, updated_at = ? WHERE batch_no = ?",
-            (target, ts, ts, str(r["batch_no"])),
+            "UPDATE finished_goods_batches SET status = ?, remaining_qty = ?, qa_checked_at = ?, updated_at = ? WHERE batch_no = ?",
+            (target, new_rem, ts, ts, str(r["batch_no"])),
         )
-        out.append({"batch_no": str(r["batch_no"]), "old_status": old, "new_status": target, "remaining_qty": float(r["remaining_qty"] or 0.0)})
+        out.append({"batch_no": str(r["batch_no"]), "old_status": old, "new_status": target, "remaining_qty": new_rem, "deducted_qty": round(rem, 2) if target == "已拒收" and old in ("待检", "已放行", "已冻结") else 0.0})
     append_audit(
         conn, actor=actor, action_type="质检放行处置", target_obj=batch_no or mo_id,
         before_val=f"{len(out)} 个批次", after_val=f"→ {target}", approval_status="已生效",
@@ -1547,6 +1560,103 @@ def _writeback_actual_sales(
     return {"history_id": rid, "sku_id": sku_id, "week_start": wk, "channel": ch, "added_qty": round(qty, 2), "avg_before": round(old_q, 1), "new_qty": round(old_q + qty, 2)}
 
 
+_SUB_PACK_UNITS = {"瓶", "袋", "盒", "包", "支", "罐", "个"}
+
+
+def _convert_qty_to_base(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    qty: float,
+    unit: str | None,
+) -> tuple[float, float, str]:
+    """将订单/单据单位换算为 SKU 基础库存单位（通常为箱）。优先读配置中心 sku_unit_conversions，缺省回退 skus.carton_qty。"""
+    sku_row = conn.execute("SELECT unit, carton_qty FROM skus WHERE sku_id = ?", (sku_id,)).fetchone()
+    base_unit = str(sku_row["unit"] or "箱").strip() if sku_row else "箱"
+    u = (unit or "").strip()
+    q = float(qty or 0.0)
+    if not u or u == base_unit:
+        return round(q, 2), 1.0, base_unit
+    try:
+        from backend.app.services import config_center
+
+        config_center.ensure_config_center_schema(conn)
+        base_q = float(config_center.to_base_qty(conn, sku_id, q, u))
+        row = conn.execute(
+            "SELECT factor_to_base FROM sku_unit_conversions WHERE sku_id = ? AND unit_name = ?",
+            (sku_id, u),
+        ).fetchone()
+        factor = float(row["factor_to_base"]) if row and row["factor_to_base"] else (base_q / q if abs(q) > 1e-9 else 1.0)
+        return round(base_q, 2), round(factor, 6), base_unit
+    except Exception:
+        pass
+    if base_unit == "箱" and u in _SUB_PACK_UNITS:
+        carton = max(1.0, float((sku_row["carton_qty"] if sku_row else 24) or 24))
+        factor = 1.0 / carton
+        return round(q * factor, 2), round(factor, 6), base_unit
+    return round(q, 2), 1.0, base_unit
+
+
+def ensure_initial_finished_batches(conn: sqlite3.Connection) -> int:
+    """若 finished_goods_batches 为空但 warehouse_sku_stock 有现货，则按各仓现货与剩余效期自动初始化一批真实已放行成品批次，解除初始死锁。"""
+    ensure_v8_schema(conn)
+    cnt = int(conn.execute("SELECT COUNT(*) AS c FROM finished_goods_batches").fetchone()["c"] or 0)
+    if cnt > 0:
+        return 0
+    try:
+        ws_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM warehouse_sku_stock").fetchone()["c"] or 0)
+    except Exception:
+        ws_cnt = 0
+    if ws_cnt == 0:
+        try:
+            from backend.app.services import sop
+
+            sop.ensure_inventory_health_seeded(conn)
+        except Exception:
+            return 0
+    rows = conn.execute(
+        """
+        SELECT ws.warehouse_code, ws.sku_id, ws.on_hand, ws.min_shelf_life_days, ws.total_shelf_life_days,
+               COALESCE(s.sku_name, ws.sku_id) AS sku_name,
+               COALESCE(s.main_line, '') AS main_line,
+               COALESCE(s.shelf_life_days, 180) AS sku_shelf_life_days
+        FROM warehouse_sku_stock ws
+        LEFT JOIN skus s ON s.sku_id = ws.sku_id
+        WHERE COALESCE(ws.on_hand, 0) > 0
+        ORDER BY ws.sku_id, ws.warehouse_code
+        """
+    ).fetchall()
+    if not rows:
+        return 0
+    anchor = _anchor_date(conn)
+    ts = now_iso()
+    created = 0
+    for r in rows:
+        sid = str(r["sku_id"])
+        wh = str(r["warehouse_code"])
+        oh = round(float(r["on_hand"] or 0.0), 2)
+        if oh <= 0:
+            continue
+        tot_life = max(30, int(r["total_shelf_life_days"] or r["sku_shelf_life_days"] or 180))
+        rem_life = max(1, min(tot_life, int(r["min_shelf_life_days"] or int(tot_life * 0.7))))
+        exp_date = (anchor + timedelta(days=rem_life)).isoformat()
+        prod_date = (anchor + timedelta(days=rem_life - tot_life)).isoformat()
+        batch_no = f"INIT-{sid}-{wh}-{anchor.strftime('%Y%m%d')}"
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO finished_goods_batches
+            (batch_no, sku_id, sku_name, mo_id, line_code, warehouse_code, production_date, expiry_date,
+             total_shelf_life_days, qty, remaining_qty, status, qa_release_at, qa_checked_at, created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                batch_no, sid, str(r["sku_name"]), "INIT-STOCK", str(r["main_line"] or ""), wh,
+                prod_date, exp_date, tot_life, oh, oh, "已放行", ts[:16], ts, ts, ts,
+            ),
+        )
+        created += 1
+    return created
+
+
 def ship_sales_order(
     conn: sqlite3.Connection,
     *,
@@ -1569,22 +1679,25 @@ def ship_sales_order(
     except ValueError as exc:
         raise ValueError(f"出货日期非法：{ship_date}") from exc
     order = None
+    order_unit = ""
+    raw_order_ship_qty = 0.0
     if order_id:
         order = conn.execute("SELECT * FROM sales_orders WHERE order_id = ?", (order_id.strip(),)).fetchone()
         if order is None:
             raise ValueError(f"未找到销售订单：{order_id}")
         sid = str(order["sku_id"])
-        need_qty = float(qty if qty is not None else (float(order["qty"] or 0.0) - float(order["shipped_qty"] or 0.0)))
+        order_unit = str(order["unit"] or "").strip()
+        raw_order_ship_qty = float(qty if qty is not None else (float(order["qty"] or 0.0) - float(order["shipped_qty"] or 0.0)))
         customer_name = str(order["customer"] or customer)
         chan = str(channel or order["channel"] or "")
     else:
         sid = str(sku_id or "").strip().upper()
         if not sid:
             raise ValueError("销售出货须指定 order_id 或 sku_id")
-        need_qty = float(qty or 0.0)
+        raw_order_ship_qty = float(qty or 0.0)
         customer_name = customer
         chan = channel
-        if need_qty <= 0:
+        if raw_order_ship_qty <= 0:
             # 未明确订单与数量时，默认按该 SKU 最早未发货订单整单出货
             auto_order = conn.execute(
                 "SELECT * FROM sales_orders WHERE sku_id = ? AND status NOT IN ('已取消','已关闭','已发货') AND COALESCE(qty,0) > COALESCE(shipped_qty,0) ORDER BY due_date, order_id LIMIT 1",
@@ -1593,17 +1706,23 @@ def ship_sales_order(
             if auto_order is not None:
                 order = auto_order
                 order_id = str(auto_order["order_id"])
-                need_qty = float(auto_order["qty"] or 0.0) - float(auto_order["shipped_qty"] or 0.0)
+                order_unit = str(auto_order["unit"] or "").strip()
+                raw_order_ship_qty = float(auto_order["qty"] or 0.0) - float(auto_order["shipped_qty"] or 0.0)
                 customer_name = str(auto_order["customer"] or customer_name)
                 chan = str(chan or auto_order["channel"] or "")
-        if need_qty <= 0:
+        if raw_order_ship_qty <= 0:
             raise ValueError("出货数量必须大于 0")
-    if need_qty <= 0:
+    if raw_order_ship_qty <= 0:
         raise ValueError("订单已全部发货或无剩余待发数量")
     sku_row = conn.execute("SELECT * FROM skus WHERE sku_id = ?", (sid,)).fetchone()
     if sku_row is None:
         raise ValueError(f"未找到 SKU：{sid}")
     sku_name = str(sku_row["sku_name"])
+    base_unit = str(sku_row["unit"] or "箱").strip()
+    eff_order_unit = order_unit or base_unit
+    need_qty, conv_factor, base_unit = _convert_qty_to_base(conn, sid, raw_order_ship_qty, eff_order_unit)
+    if need_qty <= 0:
+        need_qty = 0.01
     pol = _policy(conn)
     rule = customer_acceptance_rule(conn, customer=customer_name, channel=chan, policy=pol)
     accept_ratio = float(rule["min_accept_ratio"])
@@ -1691,13 +1810,22 @@ def ship_sales_order(
     # 核销销售订单
     order_out = None
     if order is not None and order_id:
-        shipped_total = float(order["shipped_qty"] or 0.0) + need_qty
+        shipped_total = float(order["shipped_qty"] or 0.0) + raw_order_ship_qty
         new_status = "已发货" if shipped_total + 0.01 >= float(order["qty"] or 0.0) else "部分发货"
         conn.execute(
             "UPDATE sales_orders SET shipped_qty = ?, shipped_at = ?, status = ? WHERE order_id = ?",
             (round(shipped_total, 2), ts, new_status, order_id),
         )
-        order_out = {"order_id": order_id, "shipped_qty": round(shipped_total, 2), "order_qty": float(order["qty"] or 0.0), "status": new_status}
+        order_out = {
+            "order_id": order_id,
+            "shipped_qty": round(shipped_total, 2),
+            "order_qty": float(order["qty"] or 0.0),
+            "order_unit": eff_order_unit,
+            "base_qty_shipped": round(need_qty, 2),
+            "base_unit": base_unit,
+            "conversion_factor": conv_factor,
+            "status": new_status,
+        }
     # 实绩回写预测历史
     wb_res = _writeback_actual_sales(
         conn, sku_id=sid, sku_name=sku_name, channel=chan or str(sku_row["main_channel"] or "商超"),
@@ -1727,6 +1855,10 @@ def ship_sales_order(
         "sku_id": sid,
         "sku_name": sku_name,
         "qty": round(need_qty, 2),
+        "base_unit": base_unit,
+        "order_qty_shipped": round(raw_order_ship_qty, 2),
+        "order_unit": eff_order_unit,
+        "conversion_factor": conv_factor,
         "customer": customer_name,
         "channel": chan,
         "ship_date": ship_d,
@@ -1740,9 +1872,10 @@ def ship_sales_order(
 
 
 def get_execution_dashboard(conn: sqlite3.Connection, factory: str | None = None) -> dict[str, Any]:
-    """车间执行工作台数据：可报工工单、报工记录、待检/已放行批次、销售订单与出货记录。"""
+    """车间执行工作台数据：可报工/待入库工单、报工记录、待检/已放行批次、销售订单（含多单位换算）与出货记录。"""
     ensure_v8_schema(conn)
-    fac = factory or "all"
+    ensure_initial_finished_batches(conn)
+    fac = (factory or "all").strip() or "all"
     wos = [
         dict(r)
         for r in conn.execute(
@@ -1753,22 +1886,101 @@ def get_execution_dashboard(conn: sqlite3.Connection, factory: str | None = None
                    COALESCE(w.original_plan_qty,0) AS original_plan_qty, COALESCE(w.received_qty,0) AS received_qty,
                    w.pinned_start_date
             FROM work_orders w
-            WHERE (? = 'all' OR w.factory_code = ?) AND COALESCE(w.plan_qty,0) > 0
+            WHERE (? = 'all' OR w.factory_code = ?)
+              AND (COALESCE(w.plan_qty, 0) > 0 OR COALESCE(w.completed_qty, 0) > COALESCE(w.received_qty, 0))
             ORDER BY w.due_date, w.mo_id
             """,
             (fac, fac),
         ).fetchall()
     ]
-    reports = [dict(r) for r in conn.execute("SELECT * FROM mes_production_reports ORDER BY created_at DESC, report_id DESC LIMIT 100").fetchall()]
-    batches = [dict(r) for r in conn.execute("SELECT * FROM finished_goods_batches ORDER BY production_date DESC, batch_no DESC LIMIT 100").fetchall()]
-    shipments = [dict(r) for r in conn.execute("SELECT * FROM sales_shipments ORDER BY created_at DESC, shipment_id DESC LIMIT 100").fetchall()]
-    orders = [dict(r) for r in conn.execute("SELECT * FROM sales_orders ORDER BY due_date, order_id").fetchall()]
+    reports = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT r.* FROM mes_production_reports r
+            LEFT JOIN work_orders w ON w.mo_id = r.mo_id
+            WHERE (? = 'all' OR COALESCE(w.factory_code, '') = ?)
+            ORDER BY r.created_at DESC, r.report_id DESC LIMIT 200
+            """,
+            (fac, fac),
+        ).fetchall()
+    ]
+    batches = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT b.* FROM finished_goods_batches b
+            LEFT JOIN skus s ON s.sku_id = b.sku_id
+            WHERE (? = 'all' OR COALESCE(s.factory_code, '') = ?)
+            ORDER BY CASE b.status WHEN '待检' THEN 0 WHEN '已冻结' THEN 1 WHEN '已放行' THEN 2 ELSE 3 END,
+                     b.expiry_date ASC, b.batch_no DESC
+            LIMIT 300
+            """,
+            (fac, fac),
+        ).fetchall()
+    ]
+    shipments = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT sh.* FROM sales_shipments sh
+            LEFT JOIN skus s ON s.sku_id = sh.sku_id
+            WHERE (? = 'all' OR COALESCE(s.factory_code, '') = ?)
+            ORDER BY sh.created_at DESC, sh.shipment_id DESC LIMIT 200
+            """,
+            (fac, fac),
+        ).fetchall()
+    ]
+    raw_orders = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT o.* FROM sales_orders o
+            LEFT JOIN skus s ON s.sku_id = o.sku_id
+            WHERE (? = 'all' OR COALESCE(s.factory_code, '') = ?)
+            ORDER BY o.due_date, o.order_id
+            """,
+            (fac, fac),
+        ).fetchall()
+    ]
+    orders: list[dict[str, Any]] = []
+    for o in raw_orders:
+        sid = str(o["sku_id"])
+        rem_order = max(0.0, round(float(o.get("qty") or 0.0) - float(o.get("shipped_qty") or 0.0), 2))
+        o_unit = str(o.get("unit") or "箱").strip() or "箱"
+        rem_base, factor, base_u = _convert_qty_to_base(conn, sid, rem_order, o_unit)
+        if o_unit != base_u and factor > 0:
+            per_base = round(1.0 / factor, 2) if factor < 1.0 else round(factor, 2)
+            conv_hint = (
+                f"{rem_order:,.0f} {o_unit} ≈ {rem_base:,.2f} {base_u}（{per_base:g} {o_unit}/{base_u}）"
+                if factor < 1.0
+                else f"{rem_order:,.0f} {o_unit} = {rem_base:,.2f} {base_u}（1 {o_unit}={per_base:g} {base_u}）"
+            )
+        else:
+            conv_hint = ""
+        orders.append(
+            {
+                **o,
+                "base_unit": base_u,
+                "conversion_factor": factor,
+                "remaining_order_qty": rem_order,
+                "remaining_base_qty": rem_base,
+                "conversion_hint": conv_hint,
+            }
+        )
+    warehouses = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT warehouse_code, warehouse_name, role, region FROM warehouses WHERE is_active = 1 ORDER BY role ASC, warehouse_code ASC"
+        ).fetchall()
+    ]
     return {
         "work_orders": wos,
         "reports": reports,
         "batches": batches,
         "shipments": shipments,
         "sales_orders": orders,
+        "warehouses": warehouses,
         "policy": {k: _policy(conn).get(k) for k in ("fg_qa_hold_hours", "raw_qa_hold_hours", "shelf_life_acceptance_ratio")},
         "customer_rules": [dict(r) for r in conn.execute("SELECT * FROM customer_shelf_life_rules ORDER BY priority DESC, rule_id").fetchall()],
     }

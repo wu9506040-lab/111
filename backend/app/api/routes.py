@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 from typing import Any
 
@@ -51,6 +52,16 @@ from backend.app.services import (
 )
 
 router = APIRouter(prefix="/api/v1")
+
+
+def _call_with_supported_kwargs(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """按目标函数签名安全透传关键字参数，兼容并行演进的 service 签名。"""
+    sig = inspect.signature(fn)
+    params = sig.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(*args, **kwargs)
+    filtered = {k: v for k, v in kwargs.items() if k in params}
+    return fn(*args, **filtered)
 
 
 # ============================================================================
@@ -541,6 +552,8 @@ def cockpit_overview(
             category=category,
             mode=mode,
             horizon_weeks=horizon_weeks,
+            start_date=start_date,
+            end_date=end_date,
         )
         return ok(cockpit.clip_cockpit_range(res, start_date, end_date))
 
@@ -578,10 +591,21 @@ def ops_experience_route(
 def demand_scope(
     version: str | None = Query(default=None),
     factory: str = Query(default="all"),
-    horizon_weeks: int = Query(default=8, ge=4, le=16),
+    horizon_weeks: int = Query(default=8, ge=2, le=26),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        return ok(consensus.get_scope(conn, version=version, factory=factory, horizon_weeks=horizon_weeks))
+        return ok(
+            consensus.get_scope(
+                conn,
+                version=version,
+                factory=factory,
+                horizon_weeks=horizon_weeks,
+                start_date=start_date,
+                end_date=end_date,
+            )
+        )
 
 
 class ForecastConfigReq(BaseModel):
@@ -627,17 +651,28 @@ def demand_update_forecast_config(
                 )
             )
     except ValueError as exc:
-        return fail(str(exc), 400)
+        return err("FORECAST_CONFIG_ERROR", str(exc), 400)
 
 
 @router.get("/demand/consensus")
 def demand_consensus(
     version: str | None = Query(default=None),
     factory: str = Query(default="all"),
-    horizon_weeks: int = Query(default=8, ge=4, le=16),
+    horizon_weeks: int = Query(default=8, ge=2, le=26),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        return ok(consensus.get_consensus_board(conn, version=version, factory=factory, horizon_weeks=horizon_weeks))
+        return ok(
+            consensus.get_consensus_board(
+                conn,
+                version=version,
+                factory=factory,
+                horizon_weeks=horizon_weeks,
+                start_date=start_date,
+                end_date=end_date,
+            )
+        )
 
 
 @router.put("/demand/consensus")
@@ -1165,16 +1200,23 @@ def sop_health_v3(
     warehouse: str = Query(default="all"),
     category: str = Query(default="all"),
     single_warehouse: bool = Query(default=False),
+    horizon_weeks: int = Query(default=8, ge=2, le=26),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
-            sop.get_inventory_health_v3(
+            _call_with_supported_kwargs(
+                sop.get_inventory_health_v3,
                 conn,
                 version=version,
                 factory=factory,
                 warehouse=warehouse,
                 category=category,
                 single_warehouse=single_warehouse,
+                horizon_weeks=horizon_weeks,
+                start_date=start_date,
+                end_date=end_date,
             )
         )
 
@@ -1408,18 +1450,21 @@ def aps_overview(
     allow_overtime: bool | None = Query(default=None),
     optimize_changeover: bool | None = Query(default=None),
     enforce_freeze: bool | None = Query(default=None),
-    horizon_days: int | None = Query(default=None, ge=3, le=90),
+    horizon_days: int = Query(default=14, ge=3, le=60),
     start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
     with db_session() as conn:
         eff_plan_id = plan_id
         eff_ot = allow_overtime
-        if (horizon_days or 7) >= 14:
+        if horizon_days >= 14:
             aps.ensure_aps_v3_seeded(conn)
             if eff_plan_id is None:
-                eff_plan_id = "方案C"
+                ent_row = conn.execute("SELECT active_aps_plan FROM enterprise_config WHERE id = 1").fetchone()
+                eff_plan_id = str(ent_row["active_aps_plan"]).strip() if (ent_row and ent_row["active_aps_plan"]) else "方案C"
         return ok(
-            aps.get_aps_overview(
+            _call_with_supported_kwargs(
+                aps.get_aps_overview,
                 conn,
                 factory=factory,
                 plan_id=eff_plan_id,
@@ -1428,6 +1473,7 @@ def aps_overview(
                 enforce_freeze=enforce_freeze,
                 horizon_days=horizon_days,
                 start_date=start_date,
+                end_date=end_date,
             )
         )
 
@@ -4462,3 +4508,39 @@ def config_center_create_snapshot(
             return ok({"snapshot_id": snap_id, "domain": "config", "status": "可回滚"})
     except ValueError as exc:
         return err("CONFIG_SNAPSHOT_ERROR", str(exc), 422)
+
+
+@router.post("/traces/{trace_id}/feedback")
+def post_trace_feedback(
+    trace_id: str,
+    body: dict[str, Any],
+    _user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    try:
+        from backend.app.services import tracing as tracing_svc
+
+        with db_session() as conn:
+            return ok(
+                tracing_svc.save_trace_feedback(
+                    conn,
+                    trace_id,
+                    rating=str(body.get("rating") or ""),
+                    comment=str(body.get("comment") or ""),
+                    actor=str(body.get("actor") or _user.get("display_name") or "计划员"),
+                )
+            )
+    except ValueError as exc:
+        return err("TRACE_FEEDBACK_ERROR", str(exc), 422)
+
+
+@router.delete("/config-center/customer-rules/{rule_id}")
+def delete_config_customer_rule(
+    rule_id: str,
+    actor: str = Query(default="品控"),
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "排程主管", "计划主管")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(config_center.delete_customer_rule(conn, rule_id, actor=actor))
+    except ValueError as exc:
+        return err("CUSTOMER_RULE_DELETE_ERROR", str(exc), 422)

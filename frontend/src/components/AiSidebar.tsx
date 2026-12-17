@@ -141,7 +141,7 @@ const ROUTE_QUESTIONS: Record<string, string[]> = {
 function normalizeRoute(route: string): string {
   const [pathPart, queryPart] = route.split('?');
   const path = (pathPart || '/').replace(/\/+$/, '') || '/';
-  const valid = ['/', '/demand', '/sop', '/aps', '/governance'].includes(path) ? path : '/';
+  const valid = ['/', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'].includes(path) ? path : '/';
   return queryPart ? `${valid}?${queryPart}` : valid;
 }
 
@@ -299,8 +299,9 @@ export default function AiSidebar() {
     setAiOpen,
     pendingPrompt,
     consumePendingPrompt,
-    openGlobalSim,
-    runGlobalSimEvent,
+    simState,
+    exitGlobalSim,
+    startEventSandbox,
   } = useAppContext();
 
   const [wide, setWide] = useState(false);
@@ -485,8 +486,8 @@ export default function AiSidebar() {
     if (!text || simulatingId) return;
     setSimulatingId(messageId);
     setAiOpen(false);
-    openGlobalSim();
-    await runGlobalSimEvent(text);
+    if (simState.active) exitGlobalSim();
+    await startEventSandbox(text);
     setSimulatingId(null);
   };
 

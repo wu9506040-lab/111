@@ -483,6 +483,8 @@ export default function ApsPage() {
   const [dragHoverKey, setDragHoverKey] = useState<string | null>(null);
 
   const [selectedMoId, setSelectedMoId] = useState<string | null>(null);
+  const [poolOpen, setPoolOpen] = useState<boolean>(false);
+  const [aiRecsOpen, setAiRecsOpen] = useState<boolean>(false);
   const [editLine, setEditLine] = useState<string>('');
   const [editDueDate, setEditDueDate] = useState<string>('');
   const [editQty, setEditQty] = useState<number>(0);
@@ -2624,12 +2626,28 @@ export default function ApsPage() {
       <div className="card v3-gantt-card">
         <div className="v3-gantt-head">
           <div>
-            <h3>14 天双层有限产能排程甘特图（产线 ▸ 多 SKU · 拖拽调产 · 按日调班次）</h3>
-            <small>
-              点击产线左侧 ▸ 展开查看多 SKU 独立子行与独立节拍；点击每日负荷格可调班次/加班/停线；弹性区工单可直接拖拽换日或跨产线换线
-            </small>
+            <h3>14 天有限产能排程甘特图</h3>
+            <small>产线 ▸ SKU 展开 · 拖拽换日/换线 · 日格调班次 · 异常工单池与 AI 建议在右上角一键展开</small>
           </div>
           <div className="v3-gantt-tools">
+            <button
+              type="button"
+              className="btn btn-xs v3-insight-trigger is-risk"
+              data-open-pool="1"
+              onClick={() => setPoolOpen(true)}
+              title="打开待排产与异常工单池：缺料拦截、产能溢出与交期风险逐单处理"
+            >
+              ⚠ 异常池 <b className="tnum">{abnormalPool.length}</b>
+            </button>
+            <button
+              type="button"
+              className="btn btn-xs v3-insight-trigger is-ai"
+              data-open-ai-recs="1"
+              onClick={() => setAiRecsOpen(true)}
+              title="打开 AI 智能排程调度推荐：瓶颈加班、换线/CIP 聚团与替代料解锁"
+            >
+              ✦ AI 建议 <b className="tnum">{(effectiveData?.ai_recommendations ?? []).length}</b>
+            </button>
             <div className="seg-group" data-gantt-zoom="1" title="甘特图时间缩放：天 / 班次（早中晚）/ 小时">
               {(['day', 'shift', 'hour'] as const).map((z) => (
                 <button key={z} type="button" className={`seg-btn ${ganttZoom === z ? 'active' : ''}`} onClick={() => setGanttZoom(z)} data-gantt-zoom-btn={z}>
@@ -2982,9 +3000,15 @@ export default function ApsPage() {
         </div>
       </div>
 
-      {/* 下方双栏：异常工单池 + AI 排程调度推荐 */}
-      <div className="v3-aps-bottom">
-        <div className="card v3-aps-pool">
+      {/* 异常工单池与 AI 建议改用右侧抽屉：主画布只聚焦甘特图，页面不再向下堆叠 */}
+      <SlideDrawer
+        open={poolOpen}
+        title={`待排产与异常工单池（${abnormalPool.length} 笔）`}
+        subtitle="缺料拦截（KB-010）、产能溢出及交期延期风险工单，逐单查看或去齐套处理"
+        width={640}
+        onClose={() => setPoolOpen(false)}
+      >
+        <div className="card v3-aps-pool v3-drawer-card">
           <div className="v3-panel-head">
             <div>
               <h3>待排产与异常工单池（{abnormalPool.length} 笔）</h3>
@@ -3028,9 +3052,9 @@ export default function ApsPage() {
                       <td><span className={tonePill(tone)}>{toneLabel(tone)}</span></td>
                       <td>
                         <div className="v3-inline-acts">
-                          <button className="btn btn-xs" data-drawer-keep-open="1" onClick={() => handleSelectJob(j)}>详情</button>
+                          <button className="btn btn-xs" data-drawer-keep-open="1" onClick={() => { setPoolOpen(false); handleSelectJob(j); }}>详情</button>
                           {(j.kitting_status === '缺料' || j.status === '缺料待排') && (
-                            <button className="btn btn-xs" onClick={() => navigate('/sop?tab=material')}>去齐套</button>
+                            <button className="btn btn-xs" onClick={() => { setPoolOpen(false); navigate('/sop?tab=material'); }}>去齐套</button>
                           )}
                         </div>
                       </td>
@@ -3046,8 +3070,16 @@ export default function ApsPage() {
             </table>
           </div>
         </div>
+      </SlideDrawer>
 
-        <div className="card v3-aps-ai">
+      <SlideDrawer
+        open={aiRecsOpen}
+        title={`AI 智能排程调度推荐（${effectiveData?.ai_recommendations?.length ?? 0} 条）`}
+        subtitle="一键拉起平行推演对比 OTD、CIP 省时与毛利变化；建议应用自动拍快照可回滚"
+        width={560}
+        onClose={() => setAiRecsOpen(false)}
+      >
+        <div className="card v3-aps-ai v3-drawer-card">
           <div className="v3-panel-head">
             <div>
               <h3>AI 智能排程调度推荐</h3>
@@ -3103,7 +3135,7 @@ export default function ApsPage() {
             ))}
           </div>
         </div>
-      </div>
+      </SlideDrawer>
 
       {/* 右侧工单详情与干预抽屉 */}
       <SlideDrawer

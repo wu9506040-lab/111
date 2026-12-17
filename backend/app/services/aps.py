@@ -4049,7 +4049,7 @@ def _build_aps_v3_meta(
     bn_impact = (
         f"精准覆盖 {bn_code} 风险工单 {', '.join(str(x.get('mo_id')) for x in bn_risks[:4])}："
         f"14 天 OTD {otd_before:.1f}% → 预计 {otd_after:.1f}%（+{round(otd_after - otd_before, 1):.1f}pt），"
-        f"新增加班成本约 ¥{add_hours * 120:,.0f}"
+        f"新增加班成本约 ¥{add_hours * ot_rate:,.0f}"
         if bn_risks
         else f"14 天 OTD 维持 {otd_before:.1f}%，零额外加班成本"
     )

@@ -1845,9 +1845,9 @@ export default function DemandPage() {
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => navigate('/governance?tab=policy')}
+              onClick={() => navigate('/config?tab=rules')}
             >
-              策略中心
+              计划规则
             </button>
             <button
               type="button"
@@ -1872,7 +1872,7 @@ export default function DemandPage() {
           <div className="v3-netreq-detail-wrap">
             <div className="sub-text" style={{ marginBottom: 6 }}>
               已按三仓效期允收门槛自动剔除临期库存 <strong>{fmtNum(netReq.total_excluded_near_expiry_qty ?? 0, 0)} 箱</strong>，
-              成型 <strong>{netReq.formal_mo_count ?? 0} 笔正式生产工单 (MO)</strong> 与 <strong>{netReq.planned_order_count ?? 0} 笔弹性计划订单</strong>（按统一策略中心 MOQ/整锅倍数与损耗放大）。
+              成型 <strong>{netReq.formal_mo_count ?? 0} 笔正式生产工单 (MO)</strong> 与 <strong>{netReq.planned_order_count ?? 0} 笔弹性计划订单</strong>（按「计划与排程规则」中 MOQ/整批倍数与工艺损耗放大）。
             </div>
             <table className="tbl v3-compact-tbl">
               <thead>

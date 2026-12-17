@@ -25,6 +25,9 @@ def create_snapshot(
     actor: str = "系统",
 ) -> str:
     """在写库动作前自动采集轻量业务快照，支持随时一键回滚。"""
+    actor = (str(actor).strip() if actor is not None else "") or "系统"
+    if actor.lower() in ("undefined", "null", "none"):
+        actor = "系统"
     payload: dict[str, Any] = {}
     if domain == "cleaning":
         # 完整采集 sales_history 所有列，确保清洗若发生物理删行也可 100% 完整补回

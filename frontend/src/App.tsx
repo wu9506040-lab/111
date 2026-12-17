@@ -115,6 +115,25 @@ function ShellLayout() {
     };
   }, [pushToast]);
 
+  // 全局 Esc 关闭任意遮罩弹窗/抽屉，避免用户被弹窗挡住无法返回（任何页面一致）
+  useEffect(() => {
+    const onEscapeClose = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const masks = Array.from(document.querySelectorAll<HTMLElement>('.modal-backdrop, .modal-mask, .cc-drawer-mask'));
+      const visible = masks.find((el) => {
+        const r = el.getBoundingClientRect();
+        const st = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden';
+      });
+      if (visible) {
+        e.preventDefault();
+        visible.click();
+      }
+    };
+    window.addEventListener('keydown', onEscapeClose, true);
+    return () => window.removeEventListener('keydown', onEscapeClose, true);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {

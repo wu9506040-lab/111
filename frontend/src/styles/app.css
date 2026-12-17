@@ -7115,3 +7115,9 @@ body.nonblocking-drawer-open .toast-stack {
   .cc-rule-field { grid-template-columns: 1fr; }
   .cc-kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* V9 排产工具栏：压缩间距，避免「下发MES」单独掉到第二行形成孤行 */
+.v3-aps-actions { gap: 6px; }
+.v3-aps-actions > .btn { padding-left: 9px; padding-right: 9px; }
+.v3-aps-actions { gap: 4px; }
+.v3-aps-actions > .btn { padding-left: 7px; padding-right: 7px; font-size: 11.5px; }

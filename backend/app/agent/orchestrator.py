@@ -41,7 +41,7 @@ _LEAK_REPLACEMENTS: list[tuple[str, str]] = [
     (r"\bquery_inventory_health\b", "三仓库存健康台账"),
     (r"\bquery_materials_kitting\b", "物料齐套台账"),
     (r"\bquery_aps_schedule\b", "14天智能排产台账"),
-    (r"\bquery_governance_center\b", "双层治理对账台账"),
+    (r"\bquery_governance_center\b", "配置与排障账实对账台账"),
     (r"\bquery_platform_knowledge\b", "企业计划规则库"),
     (r"\bevaluate_order_feasibility\b", "急单接单可行性核算引擎"),
     (r"\bquery_sku_forecast\b", "单品预测台账"),
@@ -558,11 +558,11 @@ def _cites_for_tool(tool_name: str, result: dict[str, Any]) -> list[dict[str, st
         "query_inventory_health": {"label": "查看库存健康与临期预警", "route": "/sop"},
         "query_materials_kitting": {"label": "查看物料齐套与替代料", "route": "/sop"},
         "query_aps_schedule": {"label": "查看14天智能排产甘特图", "route": "/aps"},
-        "query_governance_center": {"label": "查看双层治理与对账中心", "route": "/governance"},
+        "query_governance_center": {"label": "查看配置与排障中心账实对账", "route": "/config"},
         "evaluate_order_feasibility": {"label": "前往智能排产安排急单", "route": "/aps"},
-        "query_platform_knowledge": {"label": "查看统一计划策略中心", "route": "/governance?tab=policy"},
-        "audit_preschedule_data": {"label": "前往治理中心处置异常", "route": "/governance"},
-        "detect_implicit_scheduling_rules": {"label": "前往统一策略中心沉淀规则", "route": "/governance?tab=policy"},
+        "query_platform_knowledge": {"label": "查看计划与排程规则", "route": "/config?tab=rules"},
+        "audit_preschedule_data": {"label": "前往配置与排障中心处置异常", "route": "/config"},
+        "detect_implicit_scheduling_rules": {"label": "前往计划与排程规则沉淀规则", "route": "/config?tab=rules"},
         "preview_event_sandbox_candidates": {"label": "打开统一事件沙箱微调", "route": "/aps"},
     }
     c = mapping.get(tool_name)
@@ -689,11 +689,11 @@ def _build_structured_card(
                 "summary": "查看甘特图 D1–D3 冻结锁定区与工单状态",
             })
             source_badges.append({
-                "label": "统一计划策略中心",
-                "route": "/governance",
+                "label": "计划与排程规则",
+                "route": "/config",
                 "query": "?tab=policy",
                 "highlight_id": "policy",
-                "summary": "冻结期天数由统一计划策略中心全局管控",
+                "summary": "冻结期天数由计划与排程规则全局管控",
             })
             whitebox.append({
                 "title": "前 3 天冻结区硬红线校验",
@@ -717,7 +717,7 @@ def _build_structured_card(
             "whitebox_calc": whitebox,
             "action_buttons": [
                 {"label": "前往智能排产查看冻结区", "kind": "navigate", "route": "/aps"},
-                {"label": "前往策略中心查看冻结规则", "kind": "navigate", "route": "/governance?tab=policy"},
+                {"label": "前往策略中心查看冻结规则", "kind": "navigate", "route": "/config?tab=rules"},
             ],
             "clarify_options": [],
         }
@@ -749,7 +749,7 @@ def _build_structured_card(
                 {"title": "确定性排雷范围", "formula": "逐项核验 SKU×产线速率表、脏数据隔离区、三仓效期批次、14天物料齐套与产线负荷", "detail": "全部结论基于实时数据库扫描，无任何抽样截断。"}
             ],
             "action_buttons": [
-                {"label": "前往治理中心处置脏数据", "kind": "navigate", "route": "/governance"},
+                {"label": "前往配置与排障中心处置脏数据", "kind": "navigate", "route": "/config"},
                 {"label": "前往智能排产查看瓶颈", "kind": "navigate", "route": "/aps"},
             ],
             "clarify_options": [],
@@ -773,13 +773,13 @@ def _build_structured_card(
                 "rows": [[c["title"], c["suggested_rule"]] for c in cands[:4]],
             },
             "source_badges": [
-                {"label": "前往统一策略中心配置", "route": "/governance", "query": "?tab=policy", "highlight_id": "policy", "summary": "将高频手工偏好固化为 L1 选线或 L2 工艺约束"},
+                {"label": "前往计划与排程规则配置", "route": "/config", "query": "?tab=rules", "highlight_id": "policy", "summary": "将高频手工偏好固化为选线偏好或工艺约束"},
             ],
             "whitebox_calc": [
                 {"title": "隐性规律挖掘逻辑", "formula": "统计审计日志中高频跨线拖拽、调班与节拍覆写模式 → 生成只读规则草案", "detail": "绝不自动改写正式排程规则，必须由主管审核后启用。"}
             ],
             "action_buttons": [
-                {"label": "前往统一计划策略中心沉淀", "kind": "navigate", "route": "/governance?tab=policy"},
+                {"label": "前往计划与排程规则沉淀", "kind": "navigate", "route": "/config?tab=rules"},
             ],
             "clarify_options": [],
         }
@@ -1057,12 +1057,12 @@ def _build_structured_card(
             ["前 3 天冻结区（D1–D3）", "硬冻结锁定", "已领料开工工单禁止直接删改；突发调整须走沙箱推演与审批"],
             ["过敏原换线清洗（CIP）", "强制深度清洗", "跨过敏原（坚果/奶制品/花生/巧克力）切换强制插入 1.0–1.5h CIP 清洗"],
             ["食品效期允收红线", "剩余 ≥ 1/3 保质期", "低于 1/3 剩余保质期批次自动标紫预警，净需求扣减自动剔除"],
-            ["ERP-WMS 账实熔断", "差异 ≤ 0.5%", "差异超 0.5% 自动熔断排产下发并推送治理中心核查"],
+            ["ERP-WMS 账实熔断", "差异 ≤ 0.5%", "差异超 0.5% 自动熔断排产下发并推送配置与排障中心核查"],
         ]
         return {
             "template": "policy_knowledge",
             "status_badge": {"label": "企业计划规则与标准口径", "tone": "brand"},
-            "headline": "已从统一计划策略中心与企业知识库检索标准执行规定（改一处全链路联动生效）",
+            "headline": "已从计划与排程规则与企业知识库检索标准执行规定（改一处全链路联动生效）",
             "metrics": [
                 {"label": "车间硬冻结期", "value": "3 天", "sub": "D1–D3 锁单保护", "tone": "risk"},
                 {"label": "过敏原 CIP 清洗", "value": "1.0–1.5h", "sub": "跨敏强制插入", "tone": "warn"},
@@ -1075,18 +1075,18 @@ def _build_structured_card(
                 "rows": policy_rows,
             },
             "source_badges": [
-                {"label": "统一计划策略中心", "route": "/governance", "query": "?tab=policy", "highlight_id": "policy", "summary": "支持按工厂实时修改冻结天数、CIP 矩阵、允收红线与批量规则"},
+                {"label": "计划与排程规则", "route": "/config", "query": "?tab=rules", "highlight_id": "policy", "summary": "支持按工厂实时修改冻结天数、CIP 矩阵、允收红线与批量规则"},
                 {"label": "智能排产甘特图", "route": "/aps", "query": "", "highlight_id": "aps", "summary": "在甘特图直接查看 D1–D3 冻结区与 CIP 清洗色块"},
             ],
             "whitebox_calc": [
                 {
                     "title": "统一策略联动机制",
-                    "formula": "统一计划策略中心（L1 通用内核 + L2 食品快消配置包）→ 实时驱动 需求净算 / 库存效期 / APS 精排",
+                    "formula": "计划与排程规则（唯一权威存储）→ 实时驱动 需求预测 / 库存效期 / 净需求与 APS 精排",
                     "detail": "所有规则均可按企业实际工艺与管理要求人工调整，不写死在代码中。",
                 }
             ],
             "action_buttons": [
-                {"label": "前往统一计划策略中心配置", "kind": "navigate", "route": "/governance?tab=policy"},
+                {"label": "前往计划与排程规则配置", "kind": "navigate", "route": "/config?tab=rules"},
                 {"label": "查看 14 天排产冻结与 CIP", "kind": "navigate", "route": "/aps"},
             ],
             "clarify_options": [],
@@ -1218,13 +1218,13 @@ def _build_structured_card(
             } if rows else None,
             "source_badges": [
                 {"label": "库存健康与效期看板", "route": "/sop", "query": "?tab=expiry" if not is_wh_sat_q else "", "highlight_id": "expiry", "summary": f"覆盖 {len(whs) or 3} 个仓库实时批次效期与库容"},
-                {"label": "治理中心 ERP-WMS 对账", "route": "/governance", "query": "", "highlight_id": "recon", "summary": "与三仓现货台账 0 偏差对齐"},
+                {"label": "配置与排障中心 ERP-WMS 对账", "route": "/config", "query": "", "highlight_id": "recon", "summary": "与三仓现货台账 0 偏差对齐"},
             ],
             "whitebox_calc": [
                 {
                     "title": "全网总库存与效期剔除口径",
                     "formula": "全网总库存 = 华南东莞总仓 + 华东嘉兴中转仓 + 华北天津分仓（在库现货 + 在途调拨）；剩余保质期低于商超允收门槛的批次自动标注预警并在净需求扣减中剔除",
-                    "detail": "与经营总览、库存健康、销售预测净需求及治理中心保持 100% 同一真值口径。",
+                    "detail": "与经营总览、库存健康、销售预测净需求及配置与排障中心保持 100% 同一真值口径。",
                 }
             ],
             "action_buttons": [
@@ -1310,7 +1310,7 @@ def _build_structured_card(
             "whitebox_calc": [
                 {
                     "title": "全站单一真值源（SSOT）核对",
-                    "formula": "经营总览 / 销售预测 / 库存健康 / 14天排产 / 通知中心 / 治理中心 共享同一套实时计算口径",
+                    "formula": "经营总览 / 销售预测 / 库存健康 / 14天排产 / 通知中心 / 配置与排障中心 共享同一套实时计算口径",
                     "detail": f"全网现货 {oh_stk:,.0f} 箱 + 在途 = {tot_stk:,.0f} 箱；历史回测准确度 {k.get('backtest_accuracy_pct', 0)}%。",
                 }
             ],
@@ -1776,7 +1776,7 @@ def _local_tool_agent(
     elif any(k in q for k in ("对账", "治理", "熔断", "影子", "erp", "wms", "策略")):
         res = call("query_governance_center", {})
         recon = res.get("reconciliation") or {}
-        title = "双层治理与账实对账核查"
+        title = "配置与排障中心账实对账核查"
         bullets = [
             f"**账实对账**：ERP 现货账面 **{float(recon.get('network_on_hand_qty') or recon.get('erp_qty') or 0):,.0f} 箱**，WMS 实盘 **{float(recon.get('wms_qty') or 0):,.0f} 箱**，差异率 **{recon.get('diff_pct', 0)}%**（熔断阈值 0.5%）。",
             "三仓账实与经营总览、库存健康 100% 同口径，当前无账实撕裂。",
@@ -1792,7 +1792,7 @@ def _local_tool_agent(
         if not bullets and pk_res.get("glossary"):
             bullets = [f"**{k}**：{v.get('definition', '')}（{v.get('formula', '')}）" for k, v in list(pk_res["glossary"].items())[:3]]
         if not bullets:
-            bullets = ["未检索到直接匹配条款，可前往「双层治理中心 → 统一计划策略中心」查看完整规则。"]
+            bullets = ["未检索到直接匹配条款，可前往「计划与排程规则」查看完整规则。"]
 
     # 场景 J：默认大盘问候与经营总览
     else:

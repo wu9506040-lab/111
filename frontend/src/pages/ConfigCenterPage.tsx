@@ -1364,7 +1364,7 @@ export default function ConfigCenterPage() {
                     {boot.snapshots.items.length === 0 && <tr><td colSpan={7} className="cc-empty">暂无快照：批准变更单或手动创建后展示</td></tr>}
                     {boot.snapshots.items.map((sn) => (
                       <tr key={txt(sn.snapshot_id)}>
-                        <td className="tnum"><strong>{txt(sn.snapshot_id)}</strong></td><td>{txt(sn.domain)}</td><td>{txt(sn.action_label)}</td><td>{txt(sn.actor)}</td>
+                        <td className="tnum"><strong>{txt(sn.snapshot_id)}</strong></td><td>{txt(sn.domain)}</td><td>{txt(sn.action_label)}</td><td>{['undefined', 'null', 'None', ''].includes(txt(sn.actor)) ? '系统' : txt(sn.actor)}</td>
                         <td><span className={`pill ${txt(sn.status) === '可回滚' ? 'pill-ok' : 'pill-neutral'}`}>{txt(sn.status)}</span></td>
                         <td className="tnum">{txt(sn.created_at).slice(0, 19)}</td>
                         <td>{txt(sn.status) === '可回滚' && <button type="button" className="btn btn-xs btn-soft" disabled={busy === `snap-${txt(sn.snapshot_id)}`} onClick={() => void rollbackSnapshot(txt(sn.snapshot_id))}>一键回滚</button>}</td>
@@ -1703,7 +1703,7 @@ export default function ConfigCenterPage() {
             </div>
             <div className="cc-evidence-block">
               <h4>3. 最终输出 / 决策依据</h4>
-              <pre className="cc-pre cc-final-answer" data-cc-final-answer="1">{traceDetail.final_answer || '（该任务无自然语言输出，详见上方步骤输出）'}</pre>
+              <pre className="cc-pre cc-final-answer" data-cc-final-answer="1">{(traceDetail.final_answer || '（该任务无自然语言输出，详见上方步骤输出）').replace(/^#{1,6}\s*/gm, '').replace(/\*\*/g, '')}</pre>
               {traceDetail.citations.length > 0 && (
                 <div className="cc-step-cites">
                   {traceDetail.citations.map((c, i) => <span key={i} className="pill pill-neutral">{txt(c.label || c.route)}</span>)}

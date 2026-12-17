@@ -149,10 +149,10 @@ interface ApsOverviewV3 {
   kpi_whitebox?: {
     otd: { total_jobs: number; on_time: number; late: number; overflow: number; shortage: number; other?: number; formula: string; on_time_mo_ids?: string[]; late_mo_ids: string[]; overflow_mo_ids: string[]; shortage_mo_ids: string[]; other_mo_ids?: string[] };
     bottleneck: { line_code: string; line_name: string; load_pct: number; scheduled_hours: number; available_hours: number; risk_jobs: number; risk_mo_ids: string[]; selection_rule: string; lines: { line_code: string; line_name: string; load_pct: number; risk_jobs: number }[] };
-    cost: { setup_hours: number; cip_hours: number; setup_cip_loss_yuan: number; overtime_hours: number; overtime_cost_base_yuan: number; shift_extra_cost_yuan: number; overtime_cost_total_yuan: number };
+    cost: { setup_hours: number; cip_hours: number; setup_cip_loss_yuan: number; changeover_cost_rate_yuan?: number; overtime_hours: number; overtime_cost_base_yuan: number; shift_extra_cost_yuan: number; overtime_cost_total_yuan: number };
     risk: { late: number; overflow: number; shortage: number; overloaded_days: number; total_risk: number };
   };
-  cost_breakdown?: { setup_hours: number; cip_hours: number; setup_cip_loss_yuan: number; overtime_hours: number; overtime_cost_base_yuan: number; shift_extra_cost_yuan: number; overtime_cost_total_yuan: number };
+  cost_breakdown?: { setup_hours: number; cip_hours: number; setup_cip_loss_yuan: number; changeover_cost_rate_yuan?: number; overtime_hours: number; overtime_cost_base_yuan: number; shift_extra_cost_yuan: number; overtime_cost_total_yuan: number };
   line_risk_summary?: { line_code: string; line_name: string; load_pct: number; risk_jobs: number; late_jobs: number; overflow_jobs: number; shortage_jobs: number }[];
   bom_eta_map: Record<string, BomEtaEntry[]>;
   traffic_meta?: Record<string, TrafficMeta>;
@@ -824,7 +824,7 @@ export default function ApsPage() {
       dayIdx < freezeDays &&
       (curFreezeMode === 'fixed_days' || (curFreezeMode === 'hybrid' && !allowGapInsert));
     if (blockFreezeDrop) {
-      pushToast('warn', `🔒 目标日期 ${targetDate}（D${dayIdx + 1}）位于前 ${freezeDays} 天硬冻结区，禁止拖入（可在策略中心开启“允许冻结期空槽插单”或切为“按工单状态冻结”）`);
+      pushToast('warn', `🔒 目标日期 ${targetDate}（D${dayIdx + 1}）位于前 ${freezeDays} 天硬冻结区，禁止拖入（可在「配置与排障中心 → 计划与排程规则 → 排程冻结、工艺衔接与选线」开启“允许冻结期空闲产能槽插单”或切为“按工单状态冻结”）`);
       return;
     }
     setOpBusy(true);
@@ -2345,7 +2345,7 @@ export default function ApsPage() {
                     : '已恢复正式排产只读防误触保护',
                 );
               }}
-              title="按策略中心 L0 配置允许临时解锁直改正式版（默认关闭防误触）"
+              title="按「计划与排程规则 → 排程人工干预保护级别」允许临时解锁直改正式版（默认关闭防误触）"
             >
               {directEditMode ? '🔒 锁回只读' : '🔓 临时直改'}
             </button>
@@ -2426,8 +2426,8 @@ export default function ApsPage() {
           <button type="button" className="btn btn-sm" onClick={() => setCapDrawerOpen(true)}>
             日产能
           </button>
-          <button type="button" className="btn btn-sm" onClick={() => navigate('/governance?tab=policy')}>
-            策略中心
+          <button type="button" className="btn btn-sm" onClick={() => navigate('/config?tab=rules')}>
+            计划规则
           </button>
           <button
             type="button"
@@ -2559,7 +2559,7 @@ export default function ApsPage() {
             title: '换线 / CIP 与加班成本 · 白盒溯源',
             badge: `${fmtNum(totalSetupAndCip, 1)}h 换线+CIP`,
             badgeTone: 'neutral',
-            formula: '额外成本 = 换线/CIP 停机损失（小时 × ¥380/h）+ 班后加班费 + 弹性区双班/加班班次附加费',
+            formula: `额外成本 = 换线/CIP 停机损失（小时 × ¥${fmtNum(costWb?.changeover_cost_rate_yuan ?? 380, 0)}/h，取自计划规则）+ 班后加班费 + 弹性区双班/加班班次附加费`,
             rows: [
               { label: '换线耗时', value: `${fmtNum(costWb?.setup_hours ?? plan?.setup_hours ?? 0, 2)} h`, bold: true },
               { label: '过敏原/深浅色 CIP 清洗耗时', value: `${fmtNum(costWb?.cip_hours ?? plan?.cip_hours ?? 0, 2)} h` },

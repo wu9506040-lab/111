@@ -801,7 +801,19 @@ def run_demand_pipeline(
     """完整跑通 8 步需求预测流水线，真算统计基线与回测择优，生成新版本并自动更新 SKU 画像档案。"""
     t0 = time.perf_counter()
     ts = now_iso()
-    batch_id = f"B{ts[:10].replace('-', '')}-{int(time.time()) % 100:02d}"
+    # 批次号按当日已有批次递增，杜绝 time.time()%100 撞号造成唯一键冲突
+    b_prefix = f"B{ts[:10].replace('-', '')}-"
+    b_suffixes = []
+    for _r in conn.execute("SELECT batch_id FROM pipeline_batches WHERE batch_id LIKE ?", (b_prefix + "%",)).fetchall():
+        try:
+            b_suffixes.append(int(str(_r[0]).rsplit("-", 1)[-1]))
+        except Exception:
+            pass
+    b_seq = max(b_suffixes, default=0) + 1
+    batch_id = f"{b_prefix}{b_seq:02d}"
+    while conn.execute("SELECT 1 FROM pipeline_batches WHERE batch_id = ?", (batch_id,)).fetchone():
+        b_seq += 1
+        batch_id = f"{b_prefix}{b_seq:02d}"
     new_version = _next_version(conn)
 
     steps_record: list[tuple[int, str, str, int, int, int, str]] = []
@@ -2329,7 +2341,19 @@ def publish_demand_draft_to_version(
 ) -> dict[str, Any]:
     """把人工批准的 AI 预测草案正式发布为新的 forecast_versions + forecast_baseline（含 P10/P90 区间），并刷新画像。"""
     ts = now_iso()
-    batch_id = f"B{ts[:10].replace('-', '')}-{int(time.time()) % 100:02d}"
+    # 批次号按当日已有批次递增，杜绝 time.time()%100 撞号造成唯一键冲突
+    b_prefix = f"B{ts[:10].replace('-', '')}-"
+    b_suffixes = []
+    for _r in conn.execute("SELECT batch_id FROM pipeline_batches WHERE batch_id LIKE ?", (b_prefix + "%",)).fetchall():
+        try:
+            b_suffixes.append(int(str(_r[0]).rsplit("-", 1)[-1]))
+        except Exception:
+            pass
+    b_seq = max(b_suffixes, default=0) + 1
+    batch_id = f"{b_prefix}{b_seq:02d}"
+    while conn.execute("SELECT 1 FROM pipeline_batches WHERE batch_id = ?", (batch_id,)).fetchone():
+        b_seq += 1
+        batch_id = f"{b_prefix}{b_seq:02d}"
     new_version = _next_version(conn)
 
     for r in draft_result.get("weekly_rows", []):

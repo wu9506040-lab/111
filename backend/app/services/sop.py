@@ -2256,7 +2256,10 @@ def get_inventory_health_v3(
                 "dos_days": wl["dos_days"],
             })
     for wh_o in warehouses_out:
-        tops = sorted(wh_top_map.get(str(wh_o["warehouse_code"]), []), key=lambda x: -float(x["on_hand"]))[:3]
+        tops = sorted(wh_top_map.get(str(wh_o["warehouse_code"]), []), key=lambda x: -float(x["on_hand"]))[:8]
+        used_cases = max(1.0, float(wh_o.get("used_cases") or 0.0))
+        for ts in tops:
+            ts["share_pct"] = round(float(ts.get("on_hand") or 0.0) / used_cases * 100.0, 1)
         wh_o["top_skus"] = tops
         wh_o["free_cases"] = max(0, int(round(float(wh_o["capacity_cases"]) - float(wh_o["used_cases"]))))
     avg_sat = round(sum(w["saturation_pct"] for w in warehouses_out) / max(1, len(warehouses_out)), 1)
@@ -2332,6 +2335,7 @@ def get_inventory_health_v3(
             "dos_days": dos_overall,
             "dos_target_days": 35.0,
             "health_buckets": health_buckets,
+            "health_total_slots": total_slots,
             "expiry_risk": {
                 "near_expiry_count": near_expiry_count,
                 "near_expiry_qty": round(near_expiry_qty, 0),

@@ -4027,6 +4027,11 @@ def _build_aps_v3_meta(
     shortage_jobs = [it for it in items if classify_work_order_bucket(it) == "shortage"]
     setup_h = round(float(active_plan.get("setup_hours") or 0.0), 1)
     cip_h = round(float(active_plan.get("cip_hours") or 0.0), 1)
+    from backend.app.services import planning_policy as _pp_wb
+
+    _wb_pol = _pp_wb.get_shared_policy(conn)["policy"]
+    chg_cost_rate = float(_wb_pol.get("changeover_downtime_cost_per_hour", 380.0) or 0.0)
+    ot_rate = float(_wb_pol.get("overtime_cost_per_hour", 1240.0) or 0.0)
 
     # 选择弹性区工作日/周末作为可执行加班日期
     flex_day_list = [
@@ -4090,7 +4095,7 @@ def _build_aps_v3_meta(
             "before_after": [
                 {"label": "14 天 OTD 达成率", "before": f"{otd_before:.1f}%", "after": f"{otd_after:.1f}%"},
                 {"label": "交付风险工单", "before": f"{len(bn_risks)} 笔（{bn_code}）", "after": f"{max(0, len(bn_risks) - fixable)} 笔（{bn_code}）"},
-                {"label": "额外加班成本", "before": "¥0", "after": f"¥{add_hours * 120:,.0f}"},
+                {"label": "额外加班成本", "before": "¥0", "after": f"¥{add_hours * ot_rate:,.0f}"},
                 {"label": "瓶颈产线负荷", "before": f"{bn_load:.1f}%", "after": f"{max(0.0, round(bn_load * 0.86, 1)):.1f}%（+{add_hours:.0f}h 可用工时）"},
             ],
             "ops": [
@@ -4104,13 +4109,13 @@ def _build_aps_v3_meta(
             "tag": "换线 / CIP 降损",
             "level": "info",
             "title": f"合并弹性区同品类与同口味批次，压缩换线/CIP 清洗耗时（当前 {setup_h + cip_h:.1f}h）",
-            "impact": f"按「浅色/无过敏原 → 深色/含坚果乳制品」顺序连排，预计节省 {max(1.0, round((setup_h + cip_h) * 0.25, 1))}h 停机清洗（约 ¥{round(max(1.0, (setup_h + cip_h) * 0.25) * 380):,.0f} 损失）",
+            "impact": f"按「浅色/无过敏原 → 深色/含坚果乳制品」顺序连排，预计节省 {max(1.0, round((setup_h + cip_h) * 0.25, 1))}h 停机清洗（约 ¥{round(max(1.0, (setup_h + cip_h) * 0.25) * chg_cost_rate):,.0f} 损失）",
             "line_code": "",
             "line_name": "全产线",
             "target_mo_ids": [],
             "before_after": [
                 {"label": "换线 + CIP 总耗时", "before": f"{setup_h + cip_h:.1f}h", "after": f"{round((setup_h + cip_h) * 0.75, 1):.1f}h"},
-                {"label": "停机清洗损失", "before": f"¥{round((setup_h + cip_h) * 380):,.0f}", "after": f"¥{round((setup_h + cip_h) * 0.75 * 380):,.0f}"},
+                {"label": "停机清洗损失", "before": f"¥{round((setup_h + cip_h) * chg_cost_rate):,.0f}", "after": f"¥{round((setup_h + cip_h) * 0.75 * chg_cost_rate):,.0f}"},
             ],
             "ops": [{"op_type": "aps_optimize_sequence", "payload": {"horizon_days": 14}}],
             "scenario_prompt": "在弹性排程区合并同品类与同口味工单，减少跨品类 CIP 深度清洗次数并重新评估交付率",
@@ -4149,7 +4154,8 @@ def _build_aps_v3_meta(
     cost_breakdown = {
         "setup_hours": setup_h,
         "cip_hours": cip_h,
-        "setup_cip_loss_yuan": round((setup_h + cip_h) * 380.0, 0),
+        "setup_cip_loss_yuan": round((setup_h + cip_h) * chg_cost_rate, 0),
+        "changeover_cost_rate_yuan": chg_cost_rate,
         "overtime_hours": round(float(active_plan.get("overtime_hours") or 0.0), 2),
         "overtime_cost_base_yuan": round(max(0.0, float(active_plan.get("overtime_cost") or 0.0) - float(active_plan.get("daily_shift_extra_cost") or 0.0)), 0),
         "shift_extra_cost_yuan": round(float(active_plan.get("daily_shift_extra_cost") or 0.0), 0),

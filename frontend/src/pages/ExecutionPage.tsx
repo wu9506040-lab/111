@@ -155,6 +155,7 @@ export default function ExecutionPage() {
     [data],
   );
   const pendingBatches = useMemo(() => (data?.batches || []).filter((b) => b.status === '待检'), [data]);
+  const releasedBatches = useMemo(() => (data?.batches || []).filter((b) => b.status === '已放行' && Number(b.remaining_qty) > 0), [data]);
   const undeliveredOrders = useMemo(
     () => (data?.sales_orders || []).filter((o) => !['已取消', '已关闭', '已发货'].includes(o.status) && Number(o.qty) - Number(o.shipped_qty || 0) > 0.01),
     [data],
@@ -296,6 +297,11 @@ export default function ExecutionPage() {
 
       {lastMsg && <div className="v3-exec-lastmsg" data-exec-last-msg="1">✅ {lastMsg}</div>}
 
+      {releasedBatches.length === 0 && (
+        <div className="banner banner-info" data-exec-no-batch-hint="1" style={{ marginBottom: 10 }}>
+          当前没有「已放行」成品批次，FEFO 出货按钮暂不可用：请先完成 <strong>车间报工 → 完工入库（生成待检批次）→ 质检放行</strong>；完成后对应 SKU 的整单出货将按近效期先出扣减批次并回写销量实绩。
+        </div>
+      )}
       <div className="v3-exec-kpis">
         <div className="v3-exec-kpi"><span>在排工单</span><strong>{data.work_orders.length}</strong></div>
         <div className="v3-exec-kpi"><span>待完工入库工单</span><strong>{receivableWos.length}</strong></div>
@@ -422,8 +428,15 @@ export default function ExecutionPage() {
                   <td className="tnum">{fmtNum(o.qty, 0)} {o.unit === '盒' || o.unit === '件' ? '箱' : o.unit}</td><td className="tnum">{fmtNum(o.shipped_qty, 0)}</td>
                   <td className="tnum">{o.due_date}</td><td><span className="pill pill-neutral">{o.status}</span></td>
                   <td>
-                    <button type="button" className="btn btn-xs btn-primary" disabled={busy === `ship-${o.order_id}`} onClick={() => void shipOrder(o)} data-exec-ship-order={o.order_id}>
-                      {busy === `ship-${o.order_id}` ? '出货中…' : `FEFO 整单出货 ${fmtNum(Number(o.qty) - Number(o.shipped_qty || 0), 0)} 箱`}
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-primary"
+                      disabled={busy === `ship-${o.order_id}` || !releasedBatches.some((b) => b.sku_id === o.sku_id)}
+                      title={releasedBatches.some((b) => b.sku_id === o.sku_id) ? '按近效期先出扣减已放行批次并核销订单' : `SKU ${o.sku_id} 暂无已放行可用批次，请先完成完工入库与质检放行`}
+                      onClick={() => void shipOrder(o)}
+                      data-exec-ship-order={o.order_id}
+                    >
+                      {busy === `ship-${o.order_id}` ? '出货中…' : releasedBatches.some((b) => b.sku_id === o.sku_id) ? `FEFO 整单出货 ${fmtNum(Number(o.qty) - Number(o.shipped_qty || 0), 0)} 箱` : `待质检放行后可出货 ${fmtNum(Number(o.qty) - Number(o.shipped_qty || 0), 0)} 箱`}
                     </button>
                   </td>
                 </tr>

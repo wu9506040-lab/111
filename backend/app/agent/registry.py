@@ -705,7 +705,7 @@ def _tool_platform_knowledge(conn: sqlite3.Connection, args: dict[str, Any]) -> 
     ]
     architecture = {
         "platform": "MTS 智能产销决策平台 V3.0（食品饮料行业演示企业：东莞智造食品有限公司）",
-        "structure": "4 大核心工作台 + 1 个全站平行推演态 + 1 个双层治理中心（4+1+1）",
+        "structure": "4 大核心工作台 + 1 个全站平行推演态 + 1 个配置与排障中心（扁平四页签）（4+1+1）",
         "workbenches": [
             {
                 "name": "1. 经营总览 (/)",
@@ -725,7 +725,7 @@ def _tool_platform_knowledge(conn: sqlite3.Connection, args: dict[str, Any]) -> 
             },
         ],
         "cross_page_linkage": "销售预测（共识需求 GR_t） → 库存健康（算净缺口、跨仓调拨、原料齐套与替代料） → 智能排产（有限产能 14 天排程与冻结派工） → 经营总览（实时汇总毛利/交付率/库存/产销平衡闭环）；任意页面触发「全站平行推演态」都会跨 4 页同步对比 Diff，审核签发统一变更单（CR-...）后才生效。",
-        "governance": "右上角 ⚙️ 双层治理中心：企业管理员层（三速时钟参数、每日 ERP-WMS 对账与 0.5% 熔断、脏数据隔离、模型配置）+ 运维排障层（双血缘 Trace 瀑布与原地重放）。",
+        "governance": "右上角 ⚙️ 配置与排障中心（扁平四页签）：企业管理员层（三速时钟参数、每日 ERP-WMS 对账与 0.5% 熔断、脏数据隔离、模型配置）+ 运维排障层（双血缘 Trace 瀑布与原地重放）。",
     }
     glossary = {
         "有效产能": {
@@ -799,7 +799,7 @@ def _tool_audit_preschedule_data(conn: sqlite3.Connection, args: dict[str, Any])
             "category": "脏数据隔离待处置",
             "count": len(q_rows),
             "detail": "；".join(f"{r['entity']}({r['issue']})" for r in q_rows[:3]),
-            "route": "/governance",
+            "route": "/config",
         })
 
     # 3. 检查临期风险批次
@@ -882,15 +882,15 @@ def _tool_detect_implicit_rules(conn: sqlite3.Connection, args: dict[str, Any]) 
             "title": f"高频跨线规律：{src} → {dst}（累计手工改线 {cnt} 次）",
             "suggested_rule": f"当 {src} 负荷超 90% 时，自动将可兼容弹性工单优先路由至 {dst}",
             "evidence_count": cnt,
-            "route": "/governance?tab=policy",
+            "route": "/config?tab=rules",
         })
     if not suggestions:
         suggestions.append({
             "rule_type": "baseline_observation",
             "title": "排产操作习惯基线监测中",
-            "suggested_rule": "建议在统一计划策略中心开启「负载均衡优先」选线策略，并保留 D1–D3 硬冻结与 45m 过敏原 CIP 清洗规则；后续手工高频拖拽超过 2 次将自动提示沉淀为硬规则。",
+            "suggested_rule": "建议在计划与排程规则开启「负载均衡优先」选线策略，并保留 D1–D3 硬冻结与 45m 过敏原 CIP 清洗规则；后续手工高频拖拽超过 2 次将自动提示沉淀为硬规则。",
             "evidence_count": len(logs),
-            "route": "/governance?tab=policy",
+            "route": "/config?tab=rules",
         })
     return {
         "scanned_manual_actions": len(logs),
@@ -1672,7 +1672,7 @@ TOOLS: dict[str, AgentTool] = {
         ),
         AgentTool(
             name="query_governance_center",
-            description="V3.0 双层治理中心真值查询：返回每日 ERP-WMS 账实对账差异与 0.5% 熔断阈值、脏数据隔离区明细、三速时钟参数（15%死区/3天冻结期）及 Shadow Mode 状态",
+            description="V3.0 配置与排障中心（扁平四页签）真值查询：返回每日 ERP-WMS 账实对账差异与 0.5% 熔断阈值、脏数据隔离区明细、三速时钟参数（15%死区/3天冻结期）及 Shadow Mode 状态",
             parameters={"type": "object", "properties": {}},
             handler=_tool_governance_center_v3,
         ),

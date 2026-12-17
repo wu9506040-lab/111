@@ -103,6 +103,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "delay_cost_per_case": 7.5,
     "extra_shift_hours_per_day": 4.0,
     "extra_shift_weekly_cost": 8500.0,
+    "changeover_downtime_cost_per_hour": 380.0,
 }
 
 # 全站唯一行业默认预设：仅作为「一键帮填默认规则值」的快捷助手，所有字段仍写入同一份 planning_policies 单一权威存储
@@ -231,6 +232,7 @@ POLICY_GROUPS: list[dict[str, Any]] = [
             {"key": "allow_weekend_overtime", "label": "允许周末/休息日加班", "type": "bool", "help": "关闭后非工作日只按调休/加班审批结果排产。"},
             {"key": "weekend_overtime_cap_hours", "label": "周末单日加班上限", "type": "float", "unit": "小时/日", "min": 0, "max": 12, "help": "非工作日单日最多可排的加班工时。"},
             {"key": "overtime_cost_per_hour", "label": "加班综合费率", "type": "float", "unit": "元/小时", "min": 200, "max": 5000, "help": "含人工与能耗的每小时加班成本。"},
+            {"key": "changeover_downtime_cost_per_hour", "label": "换线/CIP 停机损失单价", "type": "float", "unit": "元/小时", "min": 0, "max": 5000, "help": "换线或 CIP 清洗停机每小时的产能机会损失，用于排产成本白盒与优化建议估值。"},
             {"key": "allow_implicit_baseline_overtime", "label": "允许基线隐式自动加班", "type": "bool", "help": "关闭时正班排满才需显式加班，保持基线加班成本为 0。"},
             {"key": "subcontract_cost_per_case", "label": "外协加工单价", "type": "float", "unit": "元/箱", "min": 0, "max": 500, "help": "产能不足时委托外协的单箱成本估算。"},
             {"key": "delay_cost_per_case", "label": "延交补偿单价", "type": "float", "unit": "元/箱", "min": 0, "max": 200, "help": "交期延误时给客户的折扣/补偿估算。"},
@@ -494,6 +496,7 @@ def _coerce_policy_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
         "delay_cost_per_case": (0.0, 200.0),
         "extra_shift_hours_per_day": (1.0, 12.0),
         "extra_shift_weekly_cost": (0.0, 50000.0),
+        "changeover_downtime_cost_per_hour": (0.0, 5000.0),
     }
     bool_keys = {
         "prefer_drp_transfer",

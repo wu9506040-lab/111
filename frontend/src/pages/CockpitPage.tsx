@@ -105,6 +105,7 @@ interface CockpitV3 {
     inventory_on_hand_qty: number;
     inventory_transit_qty: number;
     inventory_slow_qty: number;
+    inventory_slow_value: number;
     inventory_value: number;
     inventory_dos_days: number;
     inventory_split: { normal_pct: number; transit_pct: number; slow_pct: number };
@@ -666,16 +667,18 @@ export default function CockpitPage() {
       label: category === 'all' ? '全网总库存（在库 + 在途）' : `${category}总库存（在库 + 在途）`,
       value: `${fmtNum(inventoryDisplay, invSmallCases ? 0 : 2)} ${invUnitLabel}`,
       meta: `DOS ${kpis.inventory_dos_days} 天 · 在库 ${fmtInvQty(kpis.inventory_on_hand_qty)} · 在途 ${fmtInvQty(kpis.inventory_transit_qty)}`,
-      extra: `滞销临期 ${fmtNum(kpis.inventory_slow_qty, 0)} 箱 · 资金占用 ${fmtNum(inventoryValue / 10000, 1)} 万元`,
+      extra: `滞销临期 ${fmtNum(kpis.inventory_slow_qty, 0)} 箱 · 占压资金 ${fmtNum(kpis.inventory_slow_value / 10000, 1)} 万元`,
       simulated: Boolean(simState.active && simState.affected.inventory),
       hoverFormula: '全网总库存 = 华南东莞总仓 + 华东嘉兴中转仓 + 华北天津分仓（现货 + 在途调拨）；DOS = 现货 ÷ 日均需求',
       hoverRows: [
         { label: '三仓在库现货', value: `${fmtNum(kpis.inventory_on_hand_qty, 0)} 箱 (${kpis.inventory_split.normal_pct}%)`, bold: true },
         { label: '在途调拨库存', value: `${fmtNum(kpis.inventory_transit_qty, 0)} 箱 (${kpis.inventory_split.transit_pct}%)` },
         { label: '临期 <1/3 保质期', value: `${fmtNum(kpis.inventory_slow_qty, 0)} 箱 (${kpis.inventory_split.slow_pct}%)`, tone: kpis.inventory_slow_qty > 0 ? 'warn' : 'ok' },
-        { label: '低库存预警单品', value: `${kpis.low_inventory_skus} 款 · 占用资金 ¥${fmtNum(inventoryValue / 10000, 1)} 万` },
+        { label: '滞销临期占压资金', value: `¥${fmtNum(kpis.inventory_slow_value / 10000, 1)} 万`, tone: kpis.inventory_slow_qty > 0 ? 'warn' : 'ok' },
+        { label: '低库存预警单品', value: `${kpis.low_inventory_skus} 款` },
+        { label: '全网库存占用资金', value: `¥${fmtNum(inventoryValue / 10000, 1)} 万` },
       ],
-      hoverBullets: ['全网总库存与「库存健康」「销售预测净需求」「治理中心 ERP-WMS 对账」完全零偏差对齐。'],
+      hoverBullets: ['全网总库存与「库存健康」「销售预测净需求」「配置与排障中心账实对账」完全零偏差对齐。'],
       hoverRoute: '/sop',
     },
     {

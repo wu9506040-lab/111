@@ -190,6 +190,7 @@ interface InventoryHealthResponse {
     in_transit_value_wan: number;
     dos_days: number;
     dos_target_days: number;
+    health_total_slots?: number;
     health_buckets: HealthBucket[];
     expiry_risk: {
       near_expiry_count: number;
@@ -697,6 +698,7 @@ export default function SopPage() {
   }
 
   const kpis = health?.kpis;
+  const healthTotal = kpis?.health_total_slots ?? 0;
   const matKpis = matData?.kpis;
 
   return (
@@ -779,7 +781,7 @@ export default function SopPage() {
             { label: '在途调拨库存', value: `${fmtNum(kpis?.in_transit_qty ?? 0, 0)} 箱（¥${fmtNum(kpis?.in_transit_value_wan ?? 0, 1)}万）` },
             { label: '目标周转红线', value: `≤ ${kpis?.dos_target_days ?? 35} 天` },
           ]}
-          bullets={['口径与经营总览、销售预测净需求及治理中心 ERP-WMS 对账 100% 同源。']}
+          bullets={['口径与经营总览、销售预测净需求及配置与排障中心账实对账 100% 同源。']}
         >
           <div className="card v3-kpi-card">
             <div className="v3-kpi-head">
@@ -807,13 +809,13 @@ export default function SopPage() {
 
         {/* KPI 2：5 色健康度进度条（支持点击筛选对应异常类别） */}
         <RichHoverCard
-          title="全网库存 5 色健康度判定标准"
+          title={`全网库存 5 色健康度判定标准（共 ${healthTotal} 个 SKU×仓组合）`}
           badge="点击色段联动筛选"
           badgeTone="brand"
           formula="逐仓×逐SKU 实时判定：临期(<1/3保质期) > 缺货(<安全线或DOS<7天) > 偏低(DOS<14天) > 积压(DOS>42天) > 健康"
           rows={(kpis?.health_buckets ?? []).map((b) => ({
             label: b.label,
-            value: `${b.pct}% · ${b.count} 项`,
+            value: `${b.pct}% · ${b.count} / ${healthTotal} 个 SKU×仓`,
             sub: b.hint,
           }))}
           footer="点击下方色条或图例项可直接筛出对应异常待办"
@@ -832,7 +834,7 @@ export default function SopPage() {
                     className="v3-health-seg"
                     style={{ width: `${Math.max(b.pct, b.count > 0 ? 4 : 0)}%`, background: b.color, cursor: 'pointer' }}
                     onClick={() => setSevFilter(mapSev)}
-                    title={`${b.label}：${b.pct}%（${b.count} 项 · ${b.hint}）`}
+                    title={`${b.label}：${b.count} / ${healthTotal} 个 SKU×仓（${b.pct}% · ${b.hint}）`}
                   >
                     {b.pct >= 14 ? `${Math.round(b.pct)}%` : ''}
                   </div>
@@ -849,7 +851,7 @@ export default function SopPage() {
                       {b.label}
                     </span>
                     <strong className="tnum">{b.pct}%</strong>
-                    <small>{b.count}项</small>
+                    <small>{b.count} 项×仓</small>
                   </div>
                 );
               })}
@@ -865,7 +867,7 @@ export default function SopPage() {
           formula={
             shelfLifeEnabled
               ? `高端商超 ≥ ${policyUi?.channel_shelf_life_ka_pct ?? 67}% · 电商 ≥ ${policyUi?.channel_shelf_life_ecom_pct ?? 50}% · 特通清仓红线 < ${policyUi?.channel_shelf_life_clearance_pct ?? 33}%`
-              : '已在统一策略中心关闭保质期管控：按库龄天数监控周转（>42天偏慢积压预警）'
+              : '已在配置与排障中心「计划与排程规则」关闭保质期管控：按库龄天数监控周转（>42天偏慢积压预警）'
           }
           rows={(kpis?.expiry_risk.aging_buckets ?? []).map((a) => ({
             label: a.label,
@@ -876,7 +878,7 @@ export default function SopPage() {
           bullets={[
             shelfLifeEnabled
               ? `当前临期库存 ${fmtNum(kpis?.expiry_risk.near_expiry_qty ?? 0, 0)} 箱，占压资金 ¥${fmtNum(kpis?.expiry_risk.near_expiry_value_wan ?? 0, 1)} 万；分渠道分级命中 ${channelAlerts.length} 批`
-              : '当前采用离散制造/无保质期策略，如需开启效期管控可前往「统一计划策略中心」切换。',
+              : '当前采用离散制造/无保质期策略，如需开启效期管控可前往「配置与排障 → 计划与排程规则 → 库存安全水位与效期红线」开启。',
           ]}
         >
           <div className="card v3-kpi-card" data-sop-shelf-card="1" style={{ cursor: 'pointer' }} onClick={() => setSevFilter(shelfLifeEnabled ? 'expiry' : 'overstock')}>
@@ -942,7 +944,7 @@ export default function SopPage() {
                         { label: '剩余可用库位', value: `${fmtNum(w.free_cases ?? Math.max(0, w.capacity_cases - w.used_cases), 0)} 箱`, tone: (w.free_cases ?? 0) < 2000 ? 'risk' : 'ok' },
                         ...(w.top_skus ?? []).slice(0, 3).map((ts) => ({
                           label: `占仓 Top · ${ts.sku_name}`,
-                          value: `${fmtNum(ts.on_hand, 0)} 箱 (${ts.share_pct}%)`,
+                          value: `${fmtNum(ts.on_hand, 0)} 箱 (${ts.share_pct !== undefined && ts.share_pct !== null ? ts.share_pct : '—'}%)`,
                         })),
                       ]}
                       footer="点击该仓行可按仓库筛选异常与全网库存明细"
@@ -1007,7 +1009,7 @@ export default function SopPage() {
               <strong>🎯 分渠道保质期允收分级预警（高端商超 ≥{policyUi?.channel_shelf_life_ka_pct ?? 67}% · 电商 ≥{policyUi?.channel_shelf_life_ecom_pct ?? 50}% · 特通 ≥{policyUi?.channel_shelf_life_clearance_pct ?? 33}%）</strong>
               <small>提前 30 天拦截临近商超红线批次并建议改配电商/经销消化，避免等到跌破 1/3 才折价报废</small>
             </div>
-            <button type="button" className="btn btn-xs" onClick={() => navigate('/governance?tab=policy')}>
+            <button type="button" className="btn btn-xs" onClick={() => navigate('/config?tab=rules')}>
               调整渠道允收红线 →
             </button>
           </div>

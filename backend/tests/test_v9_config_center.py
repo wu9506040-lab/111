@@ -336,3 +336,63 @@ def test_v9_ai_evidence_chain_and_trace_filters(isolated_app):
     # 3) 演示 Trace 已被彻底清除
     with db_session(db_file) as conn:
         assert conn.execute("SELECT COUNT(*) AS c FROM trace_spans WHERE span_id LIKE 'SPN-DEMO-%'").fetchone()["c"] == 0
+
+
+def test_v9_tooltip_metrics_cost_rate_and_legacy_change_request_guard(isolated_app):
+    """悬浮窗指标口径一致性：临期资金/健康度分母/换线停机费率来自单一规则；历史无 Diff 变更单不可空批准。"""
+    client, db_file = isolated_app
+    hdr = _hdr(client)
+
+    ck = client.get("/api/v1/cockpit/overview?horizon_weeks=12", headers=hdr).json()["data"]
+    k = ck["kpis"]
+    sop = client.get("/api/v1/sop/health?factory=all&warehouse=all&category=all", headers=hdr).json()["data"]
+    # 临期资金占用口径：经营总览=库存健康临期占压，不等于全网总库存资金
+    assert float(k["inventory_slow_value"]) == round(float(sop["kpis"]["expiry_risk"]["near_expiry_value_wan"]) * 10000, 1)
+    assert float(k["inventory_slow_value"]) < float(k["inventory_value"])
+    # 库存健康五色占比分母必须等于 SKU×仓组合数，所有分仓 Top SKU 占比均已计算
+    total_slots = int(sop["kpis"]["health_total_slots"])
+    assert total_slots == sum(int(b["count"]) for b in sop["kpis"]["health_buckets"]) == 42
+    assert abs(sum(float(b["pct"]) for b in sop["kpis"]["health_buckets"]) - 100.0) <= 0.2
+    for w in sop["warehouses"]:
+        for ts in w.get("top_skus") or []:
+            assert ts.get("share_pct") is not None and 0 < float(ts["share_pct"]) <= 100.0
+
+    # 换线/CIP 停机损失单价来自计划规则，可由配置中心修改并即时驱动 APS 成本白盒
+    pol = client.get("/api/v1/policies/shared", headers=hdr).json()["data"]["policy"]
+    assert float(pol["changeover_downtime_cost_per_hour"]) == 380.0
+    aps0 = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    cb0 = aps0["cost_breakdown"]
+    assert float(cb0["changeover_cost_rate_yuan"]) == 380.0
+    assert abs(float(cb0["setup_cip_loss_yuan"]) - (float(cb0["setup_hours"]) + float(cb0["cip_hours"])) * 380.0) <= 1.0
+    r_upd = client.post(
+        "/api/v1/config-center/rules",
+        json={"updates": {"changeover_downtime_cost_per_hour": 500.0}, "mode": "immediate", "actor": "测试"},
+        headers=hdr,
+    )
+    assert r_upd.status_code == 200, r_upd.text
+    aps1 = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    cb1 = aps1["cost_breakdown"]
+    assert float(cb1["changeover_cost_rate_yuan"]) == 500.0
+    assert float(cb1["setup_cip_loss_yuan"]) > float(cb0["setup_cip_loss_yuan"])
+
+    # 历史无 Diff 的变更单不能批准生效
+    with db_session(db_file) as conn:
+        conn.execute(
+            "INSERT INTO gov_change_requests (cr_no, created_at, scenario, scope, kpi_preview_json, status, actor, note, kind, before_json, after_json, diff_json, payload_json) "
+            "VALUES ('CR-LEGACY-01','2026-12-01 09:00:00','历史沙箱记录','历史','{}','待审批','系统','','policy','{}','{}','[]','{}')"
+        )
+    r_bad = client.post("/api/v1/config-center/change-requests/CR-LEGACY-01/approve", json={"actor": "测试"}, headers=hdr)
+    assert r_bad.status_code == 422
+    assert "历史" in r_bad.text or "差异" in r_bad.text
+
+
+def test_v9_pipeline_batch_ids_unique_under_rapid_runs(isolated_app):
+    """同秒连续触发预测重算不得因批次号撞号触发唯一键冲突（原 time.time()%100 偶发缺陷）。"""
+    client, _ = isolated_app
+    hdr = _hdr(client)
+    ids = []
+    for i in range(3):
+        r = client.post("/api/v1/demand/pipeline/run", json={"trigger_by": f"连跑批次号测试{i}", "actor": "测试"}, headers=hdr)
+        assert r.status_code == 200, r.text
+        ids.append(r.json()["data"]["batch_id"])
+    assert len(set(ids)) == 3, f"连续预测批次号重复：{ids}"

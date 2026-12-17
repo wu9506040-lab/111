@@ -121,6 +121,28 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
             pass
         _mark_done(conn, "v9_config_center_cleanup")
 
+    # 历史沙箱签发的旧变更单没有可执行 Diff，统一归档留痕，避免在审批列表里出现「批准但无变化」
+    if not _flag_done(conn, "v9_legacy_cr_archive"):
+        try:
+            conn.execute(
+                """
+                UPDATE gov_change_requests
+                SET status='已归档',
+                    note=CASE WHEN COALESCE(note,'') LIKE '%历史记录%' THEN note ELSE COALESCE(note,'') || '（历史记录：无逐字段 Diff，仅留痕，不参与审批）' END
+                WHERE status='待审批' AND (diff_json IS NULL OR TRIM(diff_json) IN ('', '[]'))
+                """
+            )
+        except Exception:
+            pass
+        _mark_done(conn, "v9_legacy_cr_archive")
+
+    # 清理历史前端传参异常写入的 actor='undefined'
+    try:
+        conn.execute("UPDATE operation_snapshots SET actor='系统' WHERE LOWER(COALESCE(actor,'')) IN ('undefined','null','none','')")
+        conn.execute("UPDATE audit_logs SET actor='系统' WHERE LOWER(COALESCE(actor,'')) IN ('undefined','null','none','')")
+    except Exception:
+        pass
+
     # 同步唯一权威策略到兼容投影表（若投影缺失或不一致）
     try:
         from backend.app.services import planning_policy
@@ -1201,6 +1223,8 @@ def approve_change_request(conn: sqlite3.Connection, cr_no: str, actor: str = "�
     snap_id = ""
     applied_note = ""
     if kind == "policy":
+        if not cr.get("payload"):
+            raise ValueError(f"变更单 {cr_no} 为历史留痕记录，缺少可执行配置差异，无法批准生效")
         snap_id = snapshots.create_snapshot(
             conn, domain="config",
             action_label=f"批准变更单 {cr_no}：{cr['scenario']}",

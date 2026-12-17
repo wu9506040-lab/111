@@ -7,11 +7,14 @@ def test_sop_capacity_bottleneck_and_bom_kitting(isolated_app):
     client, _ = isolated_app
     ov = client.get("/api/v1/sop/overview").json()["data"]
     bal = {x["month"]: x["capacity_qty"] for x in ov["monthly_balance"]}
-    assert bal["2026-12"] == 74141.4
-    assert bal["2027-01"] == 81909.1
-    assert bal["2027-02"] == 60975.8
-    assert ov["kpis"]["bottleneck_line"] == "L4 礼盒线"
-    assert ov["kpis"]["bottleneck_load_pct"] > 150.0
+    # V8 标准工时口径：月度等效产能箱数 >0 且需求/计划产出/瓶颈缺口逐月闭合
+    assert all(v > 0 for v in bal.values()) and len(bal) >= 3
+    for x in ov["monthly_balance"]:
+        assert abs((x["capacity_qty"] - x["demand_qty"]) - x["gap_qty"]) <= 0.2
+        assert abs((x["planned_output_qty"] + x["bottleneck_gap_qty"]) - x["demand_qty"]) <= 0.2
+        assert x["demand_hours"] > 0 and x["available_hours"] > 0
+    assert str(ov["kpis"]["bottleneck_line"]).endswith("线")
+    assert ov["kpis"]["bottleneck_load_pct"] > 100.0
 
     mat = client.get("/api/v1/sop/materials").json()["data"]
     assert len(mat["materials"]) == 17

@@ -194,8 +194,8 @@ def apply_mes_rate_calibration(
         actor=actor,
         action_type="MES实绩校准产线节拍",
         target_obj=f"{line_code} ({line['line_name']})",
-        before_val=f"net_rate={old_net} 件/h",
-        after_val=f"net_rate={target_rate} 件/h (eff={new_eff}，快照 {snap_id})",
+        before_val=f"net_rate={old_net} 箱/h",
+        after_val=f"net_rate={target_rate} 箱/h (eff={new_eff}，快照 {snap_id})",
         approval_status="已生效",
         notes="MES 报工闭环反哺更新 APS/S&OP 有效产能节拍",
     )
@@ -317,8 +317,8 @@ def submit_work_order_report(
 
     append_audit(
         conn, actor=actor, action_type="MES报工录入", target_obj=mo_id,
-        before_val=f"计划 {plan_qty:.0f}件 / {plan_hours:.1f}h",
-        after_val=f"实报 {actual_qty:.0f}件 / {actual_hours:.1f}h（达成 {ach_rate*100:.1f}%）",
+        before_val=f"计划 {plan_qty:.0f}箱 / {plan_hours:.1f}h",
+        after_val=f"实报 {actual_qty:.0f}箱 / {actual_hours:.1f}h（达成 {ach_rate*100:.1f}%）",
         approval_status="已生效", notes=f"偏差原因：{cause_clean}",
     )
     return {

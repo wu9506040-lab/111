@@ -21,7 +21,7 @@ DEFAULT_MDM_MAPPINGS: list[tuple[str, str, str, str, str]] = [
 DEFAULT_METRIC_CATALOG: list[tuple[str, str, str, str, str, str, str]] = [
     ("M_WAPE", "历史回测误差率 (WAPE)", "需求预测", "SUM(|实际销量 - 回测预测|) / SUM(|实际销量|) × 100%", "%", "sales_history,sku_model_selection", "需求计划员"),
     ("M_FVA", "预测增值 (FVA)", "需求预测", "朴素基线 WAPE - 含事件AI集成 WAPE（正值表示AI提准）", "pt", "sku_model_selection,forecast_versions", "需求计划员"),
-    ("M_EFF_CAP", "产线有效产能", "产销协同", "可用工时(扣减计划停机与维护缓冲) × 净节拍(件/小时)", "件", "line_weekly_calendar,production_lines,downtime_events", "计划主管"),
+    ("M_EFF_CAP", "产线有效产能", "产销协同", "可用工时(扣减计划停机与维护缓冲) × 净节拍(箱/小时)", "箱", "line_weekly_calendar,production_lines,downtime_events", "计划主管"),
     ("M_KITTING", "工单齐套率", "物料齐套", "齐套工单数 / 总工单数（在途仅当 ETA <= 交期 计入可用）", "%", "work_orders,bom_items,material_inventory", "采购/物控"),
     ("M_APS_OTD", "排程准时交付率 (OTD)", "智能排产", "预计完工日 <= 要求交期 的已排产工单数 / 总工单数 × 100%", "%", "work_orders,active_aps_schedule", "排程主管"),
     ("M_PLAN_ACHIEVE", "周计划达成率", "执行闭环", "SUM(实际完工量) / SUM(计划完工量) × 100%", "%", "execution_reports", "车间主任"),

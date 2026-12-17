@@ -19,6 +19,43 @@ def _active_rules(conn: sqlite3.Connection) -> set[str]:
     return {str(r["rule_id"]) for r in rows}
 
 
+def restored_demand_qty(actual_qty: Any, stockout_days: Any) -> float:
+    """确定性缺货需求还原公式：缺货 1~6 天按可售天数比例放大并封顶 1.85 倍，与 12 步清洗 cop_10 同源。"""
+    if actual_qty is None:
+        return 0.0
+    try:
+        val = max(0.0, float(actual_qty))
+        so = max(0, min(7, int(float(stockout_days or 0))))
+    except (TypeError, ValueError):
+        return 0.0
+    if so <= 0 or so >= 7 or val <= 0.0:
+        return round(val, 1)
+    return round(val * min(1.85, 1.0 / max(0.25, 1.0 - so / 7.0)), 1)
+
+
+def backfill_uncensored_qty(conn: sqlite3.Connection, *, only_ids: list[int] | None = None) -> int:
+    """把缺货还原后的标准需求值持久化回写 sales_history.uncensored_qty，保证下游预测/审计可直接追溯。"""
+    if only_ids:
+        placeholders = ",".join(["?"] * len(only_ids))
+        rows = conn.execute(
+            f"SELECT id, actual_qty, stockout_days FROM sales_history WHERE id IN ({placeholders})",
+            tuple(int(x) for x in only_ids),
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT id, actual_qty, stockout_days FROM sales_history").fetchall()
+    changed = 0
+    for r in rows:
+        restored = restored_demand_qty(r["actual_qty"], r["stockout_days"])
+        cur = conn.execute("SELECT uncensored_qty FROM sales_history WHERE id = ?", (int(r["id"]),)).fetchone()
+        if cur is None or cur["uncensored_qty"] is None or abs(float(cur["uncensored_qty"] or 0.0) - restored) > 1e-6:
+            conn.execute(
+                "UPDATE sales_history SET uncensored_qty = ? WHERE id = ?",
+                (restored, int(r["id"])),
+            )
+            changed += 1
+    return changed
+
+
 def run_cleaning_pipeline(
     conn: sqlite3.Connection,
     batch_id: str,
@@ -155,14 +192,18 @@ def run_cleaning_pipeline(
             log_row,
         )
 
+    # 缺货还原需求落库：所有历史行持久化 uncensored_qty，供预测基线与白盒审计直接追溯
+    uncensored_written = backfill_uncensored_qty(conn)
+    stats["uncensored_written"] = uncensored_written
+
     append_audit(
         conn,
         actor=actor,
         action_type="数据清洗",
         target_obj=f"批次 {batch_id}",
         before_val=f"总计 {stats['total_rows']} 行",
-        after_val=f"去重 {stats['duplicates']} / 断货 {stats['stockout_zero']} / 平滑 {stats['outliers_smoothed']} / 负值 {stats['negative_flagged']}",
+        after_val=f"去重 {stats['duplicates']} / 断货 {stats['stockout_zero']} / 平滑 {stats['outliers_smoothed']} / 负值 {stats['negative_flagged']} / 缺货还原落库 {uncensored_written}",
         approval_status="已生效",
         notes=f"应用 {len(active)} 条知识库规则",
     )
-    return {"batch_id": batch_id, "stats": stats, "new_log_count": len(new_logs)}
+    return {"batch_id": batch_id, "stats": stats, "new_log_count": len(new_logs), "uncensored_written": uncensored_written}

@@ -31,9 +31,9 @@ CANONICAL_TABLES: dict[str, dict[str, Any]] = {
         "aliases": {
             "sku_id": ["sku_id", "sku", "sku编码", "商品编码", "货号", "品号", "物料编号", "产品编码", "item_code", "product_id"],
             "sku_name": ["sku_name", "商品名称", "品名", "产品名称", "商品", "item_name"],
-            "week_start": ["week_start", "周起始日", "日期", "销售日期", "出库日期", "下单日期", "单据日期", "周次", "date", "order_date"],
-            "actual_qty": ["actual_qty", "销量", "实绩", "实际销量", "出库量", "发货量", "销售数量", "数量", "qty", "quantity", "sales_qty"],
-            "channel": ["channel", "渠道", "销售渠道", "平台", "大区", "门店渠道"],
+            "week_start": ["week_start", "week", "周起始日", "日期", "销售日期", "出库日期", "下单日期", "单据日期", "周次", "date", "order_date"],
+            "actual_qty": ["actual_qty", "销量", "实绩", "实际销量", "出库量", "发货量", "销售数量", "数量", "qty", "quantity", "sales_qty", "sales_amount", "sales"],
+            "channel": ["channel", "sales_channel", "渠道", "销售渠道", "平台", "大区", "门店渠道"],
             "stockout_days": ["stockout_days", "断货天数", "缺货天数", "无货天数"],
             "unit": ["unit", "单位", "计量单位"],
             "order_no": ["order_no", "单据号", "订单号", "流水号"],
@@ -97,13 +97,44 @@ CANONICAL_TABLES: dict[str, dict[str, Any]] = {
             "kitting_status": ["kitting_status", "齐套状态", "缺料状态"],
         },
     },
+    "warehouse_sku_stock": {
+        "label": "分仓库存快照 (warehouse_sku_stock)",
+        "required": ["sku_id", "warehouse_code", "on_hand"],
+        "optional": ["warehouse_name", "in_transit", "safety_stock", "min_shelf_life_days", "total_shelf_life_days"],
+        "aliases": {
+            "sku_id": ["sku_id", "sku", "sku编码", "商品编码", "货号", "品号", "成品编码"],
+            "warehouse_code": ["warehouse_code", "仓库编码", "仓码", "库位编码", "仓库代码", "warehouse"],
+            "warehouse_name": ["warehouse_name", "仓库名称", "仓库", "库位名称"],
+            "on_hand": ["on_hand", "on_hand_qty", "在库库存", "在库数量", "现存量", "可用库存", "库存数量", "库存", "stock_qty", "qty", "quantity"],
+            "in_transit": ["in_transit", "in_transit_qty", "在途库存", "在途数量", "在途量"],
+            "safety_stock": ["safety_stock", "安全库存", "最低库存"],
+            "min_shelf_life_days": ["min_shelf_life_days", "剩余保质期天", "剩余效期"],
+            "total_shelf_life_days": ["total_shelf_life_days", "总保质期天", "总保质期"],
+        },
+    },
+    "material_inventory": {
+        "label": "原料库存快照 (material_inventory)",
+        "required": ["material_id", "on_hand"],
+        "optional": ["material_name", "unit", "safety_stock", "in_transit", "eta_date", "lead_time_days", "supplier"],
+        "aliases": {
+            "material_id": ["material_id", "物料编码", "原料编码", "物料编号", "料号", "item_code"],
+            "material_name": ["material_name", "物料名称", "原料名称", "品名"],
+            "unit": ["unit", "单位", "计量单位"],
+            "on_hand": ["on_hand", "on_hand_qty", "在库库存", "原料库存", "库存数量", "现存量", "库存", "stock_qty", "qty", "quantity"],
+            "safety_stock": ["safety_stock", "安全库存", "最低库存"],
+            "in_transit": ["in_transit", "in_transit_qty", "在途库存", "在途量"],
+            "eta_date": ["eta_date", "预计到货日期", "到货日", "到货日期", "eta"],
+            "lead_time_days": ["lead_time_days", "采购提前期天", "提前期", "采购周期"],
+            "supplier": ["supplier", "供应商", "供应商名称"],
+        },
+    },
 }
 
 ERP_CONNECTOR_SPECS: list[dict[str, Any]] = [
     {
         "connector": "SAP / 用友 / 金蝶 ERP Webhook",
         "endpoint": "POST /api/v1/ingestion/preview (multipart/form-data 或 JSON)",
-        "tables": ["sales_history", "skus", "finished_goods_inventory", "bom_items"],
+        "tables": ["sales_history", "skus", "finished_goods_inventory", "warehouse_sku_stock", "material_inventory", "bom_items"],
         "auth": "API Token + 表头指纹配方自动放行",
         "status": "规范已就绪（本地上传即跑同款 Harness）",
     },
@@ -397,17 +428,26 @@ def _scan_row_exceptions(
         if req not in mapping:
             counts["missing_required_fields"] += 1
 
+    factory_codes = {str(x["factory_code"]) for x in conn.execute("SELECT factory_code FROM factories").fetchall()}
+    line_codes = {str(x["line_code"]) for x in conn.execute("SELECT line_code FROM production_lines").fetchall()}
+    hist_vals: dict[str, list[float]] = {}
+    if table_name == "sales_history":
+        for hr in conn.execute(
+            "SELECT sku_id, raw_qty FROM sales_history WHERE is_duplicate = '否' AND raw_qty IS NOT NULL AND raw_qty > 0 AND COALESCE(stockout_days,0) < 5"
+        ).fetchall():
+            hist_vals.setdefault(str(hr["sku_id"]), []).append(float(hr["raw_qty"]))
+
     seen_keys: set[tuple[str, ...]] = set()
     for idx, r in enumerate(rows, start=2):
         if _is_summary_row(r):
             counts["stripped_summary_rows"] += 1
             continue
         row_issues: list[str] = []
-        sku_v = str(r.get(mapping.get("sku_id", ""), "") or "").strip()
+        sku_v = str(r.get(mapping.get("sku_id", ""), "") or "").strip().upper()
         if "sku_id" in spec["required"] and not sku_v:
             row_issues.append("缺少 SKU 编码")
         elif sku_v and table_name != "skus" and sku_v not in known_skus:
-            row_issues.append(f"中台主数据暂无 {sku_v}（提交时将自动登记为待补全新品）")
+            row_issues.append(f"未知 SKU：{sku_v} 未在主数据登记（提交时自动隔离，不写入业务表）")
 
         if table_name == "sales_history":
             dt = _parse_date(r.get(mapping.get("week_start", "")))
@@ -418,6 +458,14 @@ def _scan_row_exceptions(
                 row_issues.append("销量为空（KB-002）")
             elif qty < 0:
                 row_issues.append(f"销量为负值 {qty}（KB-003 拦截）")
+            elif qty > 100000:
+                row_issues.append(f"极端尖峰 {qty:,.0f} 箱（KB-004 拦截）")
+            elif sku_v in hist_vals and len(hist_vals[sku_v]) >= 4:
+                arr = hist_vals[sku_v]
+                mean = sum(arr) / len(arr)
+                std = (sum((x - mean) ** 2 for x in arr) / max(1, len(arr) - 1)) ** 0.5
+                if qty > mean + 3.0 * std and qty > mean * 2.5:
+                    row_issues.append(f"极端尖峰 {qty:,.0f} 箱超历史均值+3σ（KB-004 拦截）")
             ch = str(r.get(mapping.get("channel", ""), "默认渠道") or "默认渠道").strip()
             if sku_v and dt is not None:
                 k = (sku_v, dt.isoformat(), ch, str(qty))
@@ -428,10 +476,44 @@ def _scan_row_exceptions(
             q = _parse_float(r.get(mapping.get("on_hand_qty", "")))
             if q is None or q < 0:
                 row_issues.append("在库数量无效或为负")
+        elif table_name == "warehouse_sku_stock":
+            q = _parse_float(r.get(mapping.get("on_hand", "")))
+            if q is None or q < 0:
+                row_issues.append("分仓在库数量无效或为负")
+            wh = str(r.get(mapping.get("warehouse_code", ""), "") or "").strip()
+            if not wh:
+                row_issues.append("缺少仓库编码（无法归属库位）")
+        elif table_name == "material_inventory":
+            q = _parse_float(r.get(mapping.get("on_hand", "")))
+            if q is None or q < 0:
+                row_issues.append("原料在库数量无效或为负")
+            mid = str(r.get(mapping.get("material_id", ""), "") or "").strip()
+            if not mid:
+                row_issues.append("缺少物料编码")
+            eta_raw = r.get(mapping.get("eta_date", ""))
+            if eta_raw not in (None, "") and _parse_date(eta_raw) is None:
+                row_issues.append("预计到货日期格式非法")
         elif table_name == "bom_items":
             q = _parse_float(r.get(mapping.get("qty_per_unit", "")))
             if q is None or q <= 0:
                 row_issues.append("BOM 单耗必须为正数")
+        elif table_name == "skus":
+            fac = str(r.get(mapping.get("factory_code", ""), "") or "").strip()
+            if fac and factory_codes and fac not in factory_codes:
+                row_issues.append(f"未知工厂编码 {fac}（可选：{', '.join(sorted(factory_codes))}）")
+            ln = str(r.get(mapping.get("main_line", ""), "") or "").strip()
+            if ln and line_codes and ln not in line_codes:
+                row_issues.append(f"未知产线编码 {ln}（可选：{', '.join(sorted(line_codes))}）")
+        elif table_name == "work_orders":
+            ln = str(r.get(mapping.get("line_code", ""), "") or "").strip()
+            if ln and line_codes and ln not in line_codes:
+                row_issues.append(f"未知产线编码 {ln}")
+            due = _parse_date(r.get(mapping.get("due_date", "")))
+            if due is None:
+                row_issues.append("交期日期格式非法")
+            pq = _parse_float(r.get(mapping.get("plan_qty", "")))
+            if pq is None or pq <= 0:
+                row_issues.append("计划数量必须为正数")
 
         if row_issues:
             counts["anomaly_rows"] += 1
@@ -563,7 +645,9 @@ def commit_ingestion_job(
     recipe_name: str = "",
     actor: str = "计划员",
 ) -> dict[str, Any]:
-    """人工确认例外项后正式写入统一数据中台，并沉淀企业接入配方与自动刷新画像。"""
+    """人工确认例外项后正式写入统一数据中台（校验→隔离→幂等 Upsert→回写缺货还原→刷新画像）。"""
+    from backend.app.services import importer as importer_svc
+
     job = conn.execute("SELECT * FROM ingestion_jobs WHERE job_id = ?", (job_id,)).fetchone()
     if job is None:
         raise ValueError(f"未找到数据接入任务：{job_id}")
@@ -576,7 +660,6 @@ def commit_ingestion_job(
     if tbl not in CANONICAL_TABLES:
         raise ValueError(f"未知目标中台表：{tbl}")
 
-    # column_mapping: {source_col: target_field}
     src_to_tgt: dict[str, str] = {}
     if column_mapping:
         src_to_tgt = {k: v for k, v in column_mapping.items() if v}
@@ -596,73 +679,131 @@ def commit_ingestion_job(
     batch_id = f"B{ts[:10].replace('-', '')}-{uuid.uuid4().hex[:4].upper()}"
     inserted = 0
     updated = 0
-    skipped = 0
     stripped_summary = 0
     affected_skus: set[str] = set()
+    quarantined: list[dict[str, Any]] = []
+    code_counts: dict[str, int] = defaultdict(int)
 
-    # 预先剥离合计/小计行
-    data_rows: list[dict[str, Any]] = []
-    for r in rows:
+    known_skus = {str(r["sku_id"]) for r in conn.execute("SELECT sku_id FROM skus").fetchall()}
+    valid_factories = {str(r["factory_code"]) for r in conn.execute("SELECT factory_code FROM factories").fetchall()}
+    valid_lines = {str(r["line_code"]) for r in conn.execute("SELECT line_code FROM production_lines").fetchall()}
+    line_factory = {
+        str(r["line_code"]): str(r["factory_code"])
+        for r in conn.execute("SELECT line_code, factory_code FROM production_lines").fetchall()
+    }
+    default_factory = "DG" if "DG" in valid_factories else (sorted(valid_factories)[0] if valid_factories else "DG")
+    spike_stats = importer_svc._sku_spike_stats(conn) if tbl == "sales_history" else {}
+
+    data_rows: list[tuple[int, dict[str, Any]]] = []
+    for idx, r in enumerate(rows, start=2):
         if _is_summary_row(r):
             stripped_summary += 1
         else:
-            data_rows.append(r)
+            data_rows.append((idx, r))
+
+    def add_quarantine(row_no: int, code: str, sku: str, reason: str, raw_row: dict[str, Any]) -> None:
+        code_counts[code] += 1
+        seed = repr(sorted((str(k), str(v)) for k, v in raw_row.items()))
+        item_id = "Q-ING-" + hashlib.sha1(f"{job_id}|{tbl}|{row_no}|{seed}|{reason}".encode("utf-8")).hexdigest()[:12].upper()
+        importer_svc.record_quarantine_row(
+            conn,
+            item_id=item_id,
+            source_system="ERP/异构接入",
+            entity=f"{job['filename']} · 第 {row_no} 行 · {sku or '未知'}",
+            issue=reason,
+            raw_value=seed[:400],
+            expected_value=f"符合 {CANONICAL_TABLES[tbl]['label']} 字段规范；外键与主数据存在",
+            note=f"接入任务 {job_id} 自动隔离（批次 {batch_id}）",
+        )
+        quarantined.append({"row_no": row_no, "sku_id": sku or "—", "code": code, "reason": reason, "item_id": item_id})
 
     if tbl == "sales_history":
-        # 若为日度粒度，先自动按 (sku_id, 周一, channel) 汇总为周度销量
-        agg: dict[tuple[str, str, str], dict[str, Any]] = defaultdict(lambda: {"qty": 0.0, "stockout": 0, "sku_name": ""})
+        agg: dict[tuple[str, str, str], dict[str, Any]] = defaultdict(
+            lambda: {"qty": 0.0, "stockout": 0, "sku_name": "", "category": "", "rows": []}
+        )
         seen_raw: set[tuple[str, str, str, float]] = set()
-        for r in data_rows:
-            sku_v = str(r.get(tgt_to_src["sku_id"], "") or "").strip()
+        seen_biz: dict[tuple[str, str, str], int] = {}
+        for row_no, r in data_rows:
+            sku_v = str(r.get(tgt_to_src["sku_id"], "") or "").strip().upper()
             dt = _parse_date(r.get(tgt_to_src["week_start"]))
             qty = _parse_float(r.get(tgt_to_src["actual_qty"]))
             ch = str(r.get(tgt_to_src.get("channel", ""), "默认渠道") or "默认渠道").strip()
             sk_name = str(r.get(tgt_to_src.get("sku_name", ""), "") or "").strip()
+            cat_v = str(r.get(tgt_to_src.get("category", ""), "") or "").strip()
             so_days = int(_parse_float(r.get(tgt_to_src.get("stockout_days", ""))) or 0)
 
-            if not sku_v or dt is None or qty is None or qty < 0:
-                skipped += 1
+            if not sku_v:
+                add_quarantine(row_no, "missing_field", "", "缺少 SKU 编码", r)
                 continue
-            dup_key = (sku_v, dt.isoformat(), ch, qty)
+            if sku_v not in known_skus:
+                add_quarantine(row_no, "unknown_sku", sku_v, f"未知 SKU「{sku_v}」：主数据未登记，已拦截不入历史销量", r)
+                continue
+            if dt is None:
+                add_quarantine(row_no, "invalid_date", sku_v, f"日期格式非法「{r.get(tgt_to_src['week_start'])}」", r)
+                continue
+            if qty is None:
+                add_quarantine(row_no, "invalid_qty", sku_v, "销量缺失或非数值", r)
+                continue
+            if qty < 0:
+                add_quarantine(row_no, "negative_qty", sku_v, f"销量为负值 {qty:g} 箱：退货冲减须走红冲/清洗流程（KB-003）", r)
+                continue
+            if qty > 100000.0:
+                add_quarantine(row_no, "extreme_spike", sku_v, f"极端尖峰：销量 {qty:,.0f} 箱超过单周合理上限 100,000 箱（KB-004）", r)
+                continue
+            if sku_v in spike_stats:
+                mean_h, std_h = spike_stats[sku_v]
+                upper_h = mean_h + 3.0 * std_h
+                if qty > upper_h and qty > mean_h * 2.5:
+                    add_quarantine(row_no, "extreme_spike", sku_v, f"极端尖峰：销量 {qty:,.0f} 箱超过历史均值+3σ 上限 {upper_h:,.0f} 箱（KB-004）", r)
+                    continue
+            dup_key = (sku_v, dt.isoformat(), ch, round(qty, 2))
             if skip_anomalies and dup_key in seen_raw:
-                skipped += 1
+                add_quarantine(row_no, "duplicate_row", sku_v, "文件内重复行（同 SKU/日期/渠道/销量，KB-001）", r)
                 continue
             seen_raw.add(dup_key)
-
             wk = _to_monday(dt)
+            if gran != "daily":
+                bkey = (sku_v, wk, ch)
+                if bkey in seen_biz:
+                    add_quarantine(row_no, "duplicate_row", sku_v, f"文件内重复行：与第 {seen_biz[bkey]} 行同 SKU/周/渠道（KB-001）", r)
+                    continue
+                seen_biz[bkey] = row_no
             bucket = agg[(sku_v, wk, ch)]
             bucket["qty"] += qty * mult
-            bucket["stockout"] = min(7, bucket["stockout"] + so_days)
+            bucket["stockout"] = min(7, bucket["stockout"] + max(0, so_days))
             if sk_name:
                 bucket["sku_name"] = sk_name
+            if cat_v:
+                bucket["category"] = cat_v
             affected_skus.add(sku_v)
 
-        known_skus = {str(x["sku_id"]) for x in conn.execute("SELECT sku_id FROM skus").fetchall()}
         for (sku_v, wk, ch), b in agg.items():
-            if sku_v not in known_skus:
-                conn.execute(
-                    "INSERT OR IGNORE INTO skus (sku_id, sku_name, category, main_channel, main_line, factory_code, unit, status, demand_class) "
-                    "VALUES (?, ?, '新接入品类', ?, 'L1', 'F1', '件', '在售', 'C-Z')",
-                    (sku_v, b["sku_name"] or sku_v, ch),
-                )
-                known_skus.add(sku_v)
-            wk_end = (date.fromisoformat(wk) + timedelta(days=6)).isoformat()
             q_val = round(b["qty"], 1)
-
-            # 幂等 Upsert：若同一 (sku_id, week_start, channel) 已存在非重复记录则原地覆盖更新，防止重复导入翻倍双计
+            if q_val > 100000.0:
+                add_quarantine(0, "extreme_spike", sku_v, f"周度聚合销量 {q_val:,.0f} 箱超过单周合理上限 100,000 箱（KB-004）", {"warehouse": ch, "qty": q_val})
+                continue
+            if sku_v in spike_stats:
+                mean_h, std_h = spike_stats.get(sku_v, (0.0, 0.0))
+                upper_h = mean_h + 3.0 * std_h
+                if q_val > upper_h and q_val > mean_h * 2.5:
+                    add_quarantine(0, "extreme_spike", sku_v, f"周度聚合销量 {q_val:,.0f} 箱超过历史均值+3σ 上限 {upper_h:,.0f} 箱（KB-004）", {"warehouse": ch, "qty": q_val})
+                    continue
+            wk_end = (date.fromisoformat(wk) + timedelta(days=6)).isoformat()
             existing = conn.execute(
                 "SELECT id FROM sales_history WHERE sku_id = ? AND week_start = ? AND channel = ? AND is_duplicate = '否' LIMIT 1",
                 (sku_v, wk, ch),
             ).fetchone()
+            unc = cleaning.restored_demand_qty(q_val, b["stockout"])
+            quality = "断货零销量" if b["stockout"] >= 5 and q_val == 0 else "正常"
             if existing is not None:
                 conn.execute(
                     """
                     UPDATE sales_history
                     SET order_qty = ?, raw_qty = ?, clean_adj = 0.0, actual_qty = ?,
-                        stockout_days = ?, quality_flag = '正常', anomaly_note = ?
+                        stockout_days = ?, quality_flag = ?, anomaly_note = ?, uncensored_qty = ?, clean_batch_id = ?
                     WHERE id = ?
                     """,
-                    (q_val, q_val, q_val, b["stockout"], f"AI幂等更新({job_id}/{batch_id})", int(existing["id"])),
+                    (q_val, q_val, q_val, b["stockout"], quality, f"AI幂等更新({job_id}/{batch_id})", unc, batch_id, int(existing["id"])),
                 )
                 updated += 1
             else:
@@ -670,22 +811,43 @@ def commit_ingestion_job(
                     """
                     INSERT INTO sales_history
                     (week_start, week_end, sku_id, sku_name, category, channel,
-                     order_qty, raw_qty, clean_adj, actual_qty, stockout_days, is_duplicate, quality_flag, anomaly_note)
-                    VALUES (?, ?, ?, ?, '', ?, ?, ?, 0.0, ?, ?, '否', '正常', ?)
+                     order_qty, raw_qty, clean_adj, actual_qty, stockout_days, is_duplicate,
+                     quality_flag, anomaly_note, uncensored_qty, clean_batch_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, '否', ?, ?, ?, ?)
                     """,
-                    (wk, wk_end, sku_v, b["sku_name"] or sku_v, ch, q_val, q_val, q_val, b["stockout"], f"AI接入({job_id}/{batch_id})"),
+                    (
+                        wk, wk_end, sku_v,
+                        b["sku_name"] or sku_v,
+                        b["category"] or "",
+                        ch, q_val, q_val, q_val, b["stockout"], quality,
+                        f"AI接入({job_id}/{batch_id})", unc, batch_id,
+                    ),
                 )
                 inserted += 1
 
         cleaning.run_cleaning_pipeline(conn, batch_id)
 
     elif tbl == "skus":
-        for r in data_rows:
-            sku_v = str(r.get(tgt_to_src["sku_id"], "") or "").strip()
+        for row_no, r in data_rows:
+            sku_v = str(r.get(tgt_to_src["sku_id"], "") or "").strip().upper()
             name_v = str(r.get(tgt_to_src["sku_name"], "") or "").strip()
             if not sku_v or not name_v:
-                skipped += 1
+                add_quarantine(row_no, "missing_field", sku_v, "缺少 SKU 编码或商品名称", r)
                 continue
+            fac = str(r.get(tgt_to_src.get("factory_code", ""), "") or "").strip() or default_factory
+            if valid_factories and fac not in valid_factories:
+                add_quarantine(row_no, "invalid_factory", sku_v, f"未知工厂编码 {fac}（可选：{', '.join(sorted(valid_factories))}）", r)
+                continue
+            line_v = str(r.get(tgt_to_src.get("main_line", ""), "") or "").strip()
+            if not line_v:
+                line_v = "L1" if "L1" in valid_lines else (sorted(valid_lines)[0] if valid_lines else "L1")
+            if valid_lines and line_v not in valid_lines:
+                add_quarantine(row_no, "invalid_line", sku_v, f"未知产线编码 {line_v}", r)
+                continue
+            unit_v = str(r.get(tgt_to_src.get("unit", ""), "") or "箱").strip()
+            if unit_v in ("件", "个"):
+                unit_v = "箱"
+            existed = conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (sku_v,)).fetchone()
             conn.execute(
                 """
                 INSERT INTO skus (sku_id, sku_name, category, main_line, factory_code, main_channel, unit, status, demand_class)
@@ -694,31 +856,40 @@ def commit_ingestion_job(
                     sku_name = excluded.sku_name,
                     category = COALESCE(NULLIF(excluded.category, ''), skus.category),
                     main_line = COALESCE(NULLIF(excluded.main_line, ''), skus.main_line),
-                    main_channel = COALESCE(NULLIF(excluded.main_channel, ''), skus.main_channel)
+                    factory_code = excluded.factory_code,
+                    main_channel = COALESCE(NULLIF(excluded.main_channel, ''), skus.main_channel),
+                    unit = excluded.unit,
+                    status = COALESCE(NULLIF(excluded.status, ''), skus.status)
                 """,
                 (
                     sku_v, name_v,
                     str(r.get(tgt_to_src.get("category", ""), "通用") or "通用").strip(),
-                    str(r.get(tgt_to_src.get("main_line", ""), "L1") or "L1").strip(),
-                    str(r.get(tgt_to_src.get("factory_code", ""), "F1") or "F1").strip(),
+                    line_v, fac,
                     str(r.get(tgt_to_src.get("main_channel", ""), "电商") or "电商").strip(),
-                    str(r.get(tgt_to_src.get("unit", ""), "件") or "件").strip(),
+                    unit_v,
                     str(r.get(tgt_to_src.get("status", ""), "在售") or "在售").strip(),
                     str(r.get(tgt_to_src.get("demand_class", ""), "B-Y") or "B-Y").strip(),
                 ),
             )
+            if existed:
+                updated += 1
+            else:
+                inserted += 1
             affected_skus.add(sku_v)
-            inserted += 1
 
     elif tbl == "finished_goods_inventory":
-        for r in data_rows:
-            sku_v = str(r.get(tgt_to_src["sku_id"], "") or "").strip()
+        for row_no, r in data_rows:
+            sku_v = str(r.get(tgt_to_src["sku_id"], "") or "").strip().upper()
             qty = _parse_float(r.get(tgt_to_src["on_hand_qty"]))
-            if not sku_v or qty is None or qty < 0:
-                skipped += 1
+            if not sku_v or sku_v not in known_skus:
+                add_quarantine(row_no, "unknown_sku", sku_v, f"未知 SKU「{sku_v}」：成品库存禁止写入未登记商品", r)
+                continue
+            if qty is None or qty < 0:
+                add_quarantine(row_no, "invalid_qty", sku_v, "在库数量无效或为负", r)
                 continue
             safety = _parse_float(r.get(tgt_to_src.get("safety_stock", ""))) or 0.0
             in_tr = _parse_float(r.get(tgt_to_src.get("in_transit_qty", ""))) or 0.0
+            existed = conn.execute("SELECT 1 FROM finished_goods_inventory WHERE sku_id = ?", (sku_v,)).fetchone()
             conn.execute(
                 """
                 INSERT INTO finished_goods_inventory (sku_id, sku_name, on_hand, in_transit, safety_stock, avg_wk_demand, coverage_weeks, status)
@@ -730,20 +901,134 @@ def commit_ingestion_job(
                 """,
                 (sku_v, sku_v, round(qty * mult, 1), round(in_tr * mult, 1), round(safety * mult, 1), round((qty * mult) / 1000.0, 2)),
             )
+            if existed:
+                updated += 1
+            else:
+                inserted += 1
             affected_skus.add(sku_v)
-            inserted += 1
+
+    elif tbl == "warehouse_sku_stock":
+        for row_no, r in data_rows:
+            sku_v = str(r.get(tgt_to_src["sku_id"], "") or "").strip().upper()
+            wh_v = str(r.get(tgt_to_src["warehouse_code"], "") or "").strip().upper()
+            qty = _parse_float(r.get(tgt_to_src["on_hand"]))
+            if not sku_v or sku_v not in known_skus:
+                add_quarantine(row_no, "unknown_sku", sku_v, f"未知 SKU「{sku_v}」：分仓库存禁止写入未登记商品", r)
+                continue
+            if not wh_v:
+                add_quarantine(row_no, "missing_field", sku_v, "缺少仓库编码（无法归属库位）", r)
+                continue
+            if qty is None or qty < 0:
+                add_quarantine(row_no, "invalid_qty", sku_v, "分仓在库数量无效或为负", r)
+                continue
+            in_tr = max(0.0, _parse_float(r.get(tgt_to_src.get("in_transit", ""))) or 0.0)
+            safety = max(0.0, _parse_float(r.get(tgt_to_src.get("safety_stock", ""))) or 0.0)
+            min_sl = int(_parse_float(r.get(tgt_to_src.get("min_shelf_life_days", ""))) or 90)
+            tot_sl = int(_parse_float(r.get(tgt_to_src.get("total_shelf_life_days", ""))) or 180)
+            if tot_sl <= 0 or min_sl < 0 or min_sl > tot_sl:
+                add_quarantine(row_no, "invalid_date", sku_v, "保质期天数关系非法（剩余效期须在 0~总保质期之间）", r)
+                continue
+            existed = conn.execute(
+                "SELECT 1 FROM warehouse_sku_stock WHERE warehouse_code = ? AND sku_id = ?", (wh_v, sku_v)
+            ).fetchone()
+            conn.execute(
+                """
+                INSERT INTO warehouse_sku_stock
+                (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days)
+                VALUES (?,?,?,?,?,?,?,?)
+                ON CONFLICT(warehouse_code, sku_id) DO UPDATE SET
+                    on_hand = excluded.on_hand,
+                    in_transit = excluded.in_transit,
+                    safety_stock = excluded.safety_stock,
+                    min_shelf_life_days = excluded.min_shelf_life_days,
+                    total_shelf_life_days = excluded.total_shelf_life_days
+                """,
+                (wh_v, sku_v, round(qty * mult, 1), round(in_tr * mult, 1), round(safety * mult, 1), round((qty * mult) / 4.0, 1), min_sl, tot_sl),
+            )
+            if existed:
+                updated += 1
+            else:
+                inserted += 1
+            affected_skus.add(sku_v)
+
+    elif tbl == "material_inventory":
+        for row_no, r in data_rows:
+            mid = str(r.get(tgt_to_src["material_id"], "") or "").strip().upper()
+            qty = _parse_float(r.get(tgt_to_src["on_hand"]))
+            if not mid:
+                add_quarantine(row_no, "missing_field", "", "缺少物料编码", r)
+                continue
+            if qty is None or qty < 0:
+                add_quarantine(row_no, "invalid_qty", mid, "原料在库数量无效或为负", r)
+                continue
+            mname = str(r.get(tgt_to_src.get("material_name", ""), "") or mid).strip()
+            unit_v = str(r.get(tgt_to_src.get("unit", ""), "") or "kg").strip()
+            safety = max(0.0, _parse_float(r.get(tgt_to_src.get("safety_stock", ""))) or 0.0)
+            in_tr = max(0.0, _parse_float(r.get(tgt_to_src.get("in_transit", ""))) or 0.0)
+            eta_raw = r.get(tgt_to_src.get("eta_date", ""))
+            if eta_raw not in (None, ""):
+                eta_dt = _parse_date(eta_raw)
+                if eta_dt is None:
+                    add_quarantine(row_no, "invalid_date", mid, f"预计到货日期格式非法「{eta_raw}」", r)
+                    continue
+                eta_s = eta_dt.isoformat()
+            else:
+                eta_s = ""
+            lead_days = max(0, int(_parse_float(r.get(tgt_to_src.get("lead_time_days", ""))) or 7))
+            supplier = str(r.get(tgt_to_src.get("supplier", ""), "") or "").strip()
+            existed = conn.execute("SELECT 1 FROM material_inventory WHERE material_id = ?", (mid,)).fetchone()
+            conn.execute(
+                """
+                INSERT INTO material_inventory
+                (material_id, material_name, material_type, unit, on_hand, safety_stock, in_transit, eta_date, lead_time_days, supplier, status)
+                VALUES (?,?, '原料', ?, ?, ?, ?, ?, ?, ?, '充足')
+                ON CONFLICT(material_id) DO UPDATE SET
+                    material_name = excluded.material_name,
+                    unit = excluded.unit,
+                    on_hand = excluded.on_hand,
+                    safety_stock = excluded.safety_stock,
+                    in_transit = excluded.in_transit,
+                    eta_date = excluded.eta_date,
+                    lead_time_days = excluded.lead_time_days,
+                    supplier = excluded.supplier
+                """,
+                (mid, mname, unit_v, round(qty * mult, 1), round(safety * mult, 1), round(in_tr * mult, 1), eta_s, lead_days, supplier),
+            )
+            conn.execute(
+                """
+                INSERT INTO materials (material_id, material_name, unit, supplier, lead_time_days, safety_stock)
+                VALUES (?,?,?,?,?,?)
+                ON CONFLICT(material_id) DO UPDATE SET
+                    material_name = excluded.material_name, unit = excluded.unit,
+                    supplier = COALESCE(NULLIF(excluded.supplier, ''), materials.supplier),
+                    lead_time_days = excluded.lead_time_days,
+                    safety_stock = excluded.safety_stock
+                """,
+                (mid, mname, unit_v, supplier, lead_days, round(safety * mult, 1)),
+            )
+            if existed:
+                updated += 1
+            else:
+                inserted += 1
 
     elif tbl == "bom_items":
-        for r in data_rows:
-            sku_v = str(r.get(tgt_to_src["sku_id"], "") or "").strip()
-            mat_v = str(r.get(tgt_to_src["material_id"], "") or "").strip()
+        for row_no, r in data_rows:
+            sku_v = str(r.get(tgt_to_src["sku_id"], "") or "").strip().upper()
+            mat_v = str(r.get(tgt_to_src["material_id"], "") or "").strip().upper()
             q = _parse_float(r.get(tgt_to_src["qty_per_unit"]))
-            if not sku_v or not mat_v or q is None or q <= 0:
-                skipped += 1
+            if not sku_v or sku_v not in known_skus:
+                add_quarantine(row_no, "unknown_sku", sku_v, f"未知 SKU「{sku_v}」：BOM 禁止挂接到未登记商品", r)
+                continue
+            if not mat_v:
+                add_quarantine(row_no, "missing_field", sku_v, "缺少物料编码", r)
+                continue
+            if q is None or q <= 0:
+                add_quarantine(row_no, "invalid_qty", sku_v, "BOM 单耗必须为正数", r)
                 continue
             mname = str(r.get(tgt_to_src.get("material_name", ""), mat_v) or mat_v).strip()
             unit_v = str(r.get(tgt_to_src.get("unit", ""), "kg") or "kg").strip()
             conn.execute("INSERT OR IGNORE INTO materials (material_id, material_name, unit, supplier, lead_time_days) VALUES (?,?,?,'待补全',7)", (mat_v, mname, unit_v))
+            existed = conn.execute("SELECT 1 FROM bom_items WHERE sku_id = ? AND material_id = ?", (sku_v, mat_v)).fetchone()
             conn.execute(
                 """
                 INSERT INTO bom_items (sku_id, sku_name, material_id, material_name, unit, usage_per_unit)
@@ -754,36 +1039,54 @@ def commit_ingestion_job(
                 """,
                 (sku_v, sku_v, mat_v, mname, unit_v, round(q * mult, 4)),
             )
+            if existed:
+                updated += 1
+            else:
+                inserted += 1
             affected_skus.add(sku_v)
-            inserted += 1
 
     elif tbl == "work_orders":
-        for r in data_rows:
+        for row_no, r in data_rows:
             mo_v = str(r.get(tgt_to_src["mo_id"], "") or "").strip()
-            sku_v = str(r.get(tgt_to_src["sku_id"], "") or "").strip()
+            sku_v = str(r.get(tgt_to_src["sku_id"], "") or "").strip().upper()
             qty = _parse_float(r.get(tgt_to_src["plan_qty"]))
             due = _parse_date(r.get(tgt_to_src["due_date"]))
-            if not mo_v or not sku_v or qty is None or qty <= 0 or due is None:
-                skipped += 1
+            if not mo_v or not sku_v:
+                add_quarantine(row_no, "missing_field", sku_v, "缺少工单号或 SKU 编码", r)
                 continue
-            line_c = str(r.get(tgt_to_src.get("line_code", ""), "L1") or "L1").strip()
+            if sku_v not in known_skus:
+                add_quarantine(row_no, "unknown_sku", sku_v, f"未知 SKU「{sku_v}」：工单禁止写入未登记商品", r)
+                continue
+            if qty is None or qty <= 0 or due is None:
+                add_quarantine(row_no, "invalid_qty", sku_v, "计划数量必须为正数且交期日期合法", r)
+                continue
+            line_c = str(r.get(tgt_to_src.get("line_code", ""), "") or "L1").strip()
+            if valid_lines and line_c not in valid_lines:
+                add_quarantine(row_no, "invalid_line", sku_v, f"未知产线编码 {line_c}", r)
+                continue
             prio = str(r.get(tgt_to_src.get("priority", ""), "中") or "中").strip()
             kit = str(r.get(tgt_to_src.get("kitting_status", ""), "齐套") or "齐套").strip()
+            fac = line_factory.get(line_c, default_factory)
+            existed = conn.execute("SELECT 1 FROM work_orders WHERE mo_id = ?", (mo_v,)).fetchone()
             conn.execute(
                 """
                 INSERT INTO work_orders
                 (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours, due_date, priority, kitting_status)
-                VALUES (?, ?, ?, ?, ?, 'F1', ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(mo_id) DO UPDATE SET
                     sku_id=excluded.sku_id, sku_name=excluded.sku_name,
                     line_code=excluded.line_code, line_name=excluded.line_name,
+                    factory_code=excluded.factory_code,
                     plan_qty=excluded.plan_qty, plan_hours=excluded.plan_hours,
                     due_date=excluded.due_date, priority=excluded.priority, kitting_status=excluded.kitting_status
                 """,
-                (mo_v, sku_v, sku_v, line_c, line_c, round(qty * mult, 1), round((qty * mult) / 100.0, 2), due.isoformat(), prio, kit),
+                (mo_v, sku_v, sku_v, line_c, line_c, fac, round(qty * mult, 1), round((qty * mult) / 100.0, 2), due.isoformat(), prio, kit),
             )
+            if existed:
+                updated += 1
+            else:
+                inserted += 1
             affected_skus.add(sku_v)
-            inserted += 1
 
     # 沉淀企业接入配方（下次同表头指纹自动命中）
     saved_recipe_id = str(job["recipe_id"] or "")
@@ -815,20 +1118,23 @@ def commit_ingestion_job(
     conn.execute(
         "INSERT INTO pipeline_batches (batch_id, batch_type, started_at, ended_at, duration, status, input_desc, output_desc, anomaly_cnt, notes) "
         "VALUES (?,'AI异构接入',?,?,'1s','成功',?,?,?,?)",
-        (batch_id, ts, ts, f"{job['filename']} ({len(rows)}行)", f"{tbl} 写入 {inserted} 条", skipped, f"配方 {saved_recipe_id or '无'}"),
+        (batch_id, ts, ts, f"{job['filename']} ({len(rows)}行)", f"{tbl} 写入 {inserted} 条 / 更新 {updated} 条", len(quarantined), f"配方 {saved_recipe_id or '无'}"),
     )
     append_audit(
         conn, actor=actor, action_type="AI异构数据入库", target_obj=f"{job['filename']} → {tbl}",
-        before_val=f"原始 {len(rows)} 行 ({gran})", after_val=f"入库 {inserted} 条 / 拦截跳过 {skipped} 条",
-        approval_status="已生效", notes=f"任务 {job_id}，沉淀配方 {saved_recipe_id}",
+        before_val=f"原始 {len(rows)} 行 ({gran})",
+        after_val=f"新增 {inserted} 条 / 更新 {updated} 条 / 隔离 {len(quarantined)} 条",
+        approval_status="已生效", notes=f"任务 {job_id}，沉淀配方 {saved_recipe_id}；校验分布 {dict(code_counts)}",
     )
 
-    # 若导入影响了工单、商品主数据、成品库存或 BOM，自动失效旧排程缓存以立即联动最新真实数据重排
-    if tbl in ("work_orders", "skus", "finished_goods_inventory", "bom_items") and inserted > 0:
+    if tbl in ("work_orders", "skus", "finished_goods_inventory", "warehouse_sku_stock", "material_inventory", "bom_items") and (inserted + updated) > 0:
         conn.execute("DELETE FROM active_aps_meta")
         conn.execute("DELETE FROM active_aps_schedule")
 
-    # 联动刷新 SKU 画像档案库
+    # 回写缺货还原需求值（非销售表导入也确保全表无空值）
+    if tbl != "sales_history":
+        cleaning.backfill_uncensored_qty(conn)
+
     prof_res = profiles.generate_profiles_for_batch(conn, batch_id, generated_by=f"ingestion-trigger:{job['ai_mode']}")
 
     return {
@@ -838,7 +1144,10 @@ def commit_ingestion_job(
         "granularity": gran,
         "inserted_rows": inserted,
         "updated_rows": updated,
-        "skipped_rows": skipped,
+        "skipped_rows": len(quarantined),
+        "quarantined_rows": len(quarantined),
+        "quarantined": quarantined[:30],
+        "validation_summary": dict(code_counts),
         "stripped_summary_rows": stripped_summary,
         "affected_skus": sorted(affected_skus),
         "saved_recipe_id": saved_recipe_id,

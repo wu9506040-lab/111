@@ -156,11 +156,11 @@ def get_sop_overview(
         gap = round(c - d, 1)
         gap_rate = round((gap / d) * 100.0, 1) if d > 0 else 0.0
         if gap >= 0:
-            st, note = "产能充足", f"{m} 产能整体富余 {gap:+,.0f} 件，可作为提前备货或检修窗口"
+            st, note = "产能充足", f"{m} 产能整体富余 {gap:+,.0f} 箱，可作为提前备货或检修窗口"
         elif gap_rate >= -5.0:
             st, note = "轻微缺口", f"{m} 缺口仅 {abs(gap_rate):.1f}%，班后小幅加班即可消化"
         else:
-            st, note = "缺口需处置", f"{m} 为需求高峰月（缺口 {abs(gap):,.0f} 件），需提前锁料并启动加班/外协方案"
+            st, note = "缺口需处置", f"{m} 为需求高峰月（缺口 {abs(gap):,.0f} 箱），需提前锁料并启动加班/外协方案"
         monthly_balance.append({
             "month": m,
             "demand_qty": d,
@@ -291,7 +291,7 @@ def get_sop_overview(
             focus_dem,
             focus_cap,
             "基准",
-            f"{resolved_focus} 缺口 {focus_cap - focus_dem:+,.0f} 件，{bn_name}（负荷 {bottleneck['load_pct'] if bottleneck else 0}%）为核心瓶颈",
+            f"{resolved_focus} 缺口 {focus_cap - focus_dem:+,.0f} 箱，{bn_name}（负荷 {bottleneck['load_pct'] if bottleneck else 0}%）为核心瓶颈",
             0.0,
             s0_otd,
         ),
@@ -300,34 +300,34 @@ def get_sop_overview(
             f"{bn_name} 班后与周末加班，月增 {ot_hours:.0f}h",
             focus_dem,
             round(focus_cap + ot_gain, 1),
-            f"{bn_code} 月增 {ot_hours:.0f}h（+{ot_gain:,.0f} 件）",
+            f"{bn_code} 月增 {ot_hours:.0f}h（+{ot_gain:,.0f} 箱）",
             "单位扩能成本最低、质量与交期可控，综合性价比最高",
             ot_cost_wan,
             s1_otd,
         ),
         (
             "S2 外协装盒",
-            f"瓶颈工序外协分流，月外协 {sub_qty:,.0f} 件",
+            f"瓶颈工序外协分流，月外协 {sub_qty:,.0f} 箱",
             focus_dem,
             round(focus_cap + sub_qty, 1),
-            f"外协 {sub_qty:,.0f} 件（仅后道/瓶颈工序）",
+            f"外协 {sub_qty:,.0f} 箱（仅后道/瓶颈工序）",
             "缺口消化幅度大、OTD 最高，但外协单件成本偏高且需质量检验",
             sub_cost_wan,
             s2_otd,
         ),
         (
             "S3 需求延交",
-            f"协商将 {resolved_focus} 部分订单（{shift_qty:,.0f} 件）延至 {next_m or '下月'}",
+            f"协商将 {resolved_focus} 部分订单（{shift_qty:,.0f} 箱）延至 {next_m or '下月'}",
             max(0.0, round(focus_dem - shift_qty, 1)),
             focus_cap,
-            f"{resolved_focus} -{shift_qty:,.0f} 件 → {next_m or '下月'}",
+            f"{resolved_focus} -{shift_qty:,.0f} 箱 → {next_m or '下月'}",
             (
                 f"{next_m} 富余产能足够承接，可低成本平滑高峰"
                 if shift_feasible
                 else (
-                    f"{next_m or '下月'} 自身已有缺口 {abs(next_m_gap):,.0f} 件，延交将加剧次月爆载，不建议"
+                    f"{next_m or '下月'} 自身已有缺口 {abs(next_m_gap):,.0f} 箱，延交将加剧次月爆载，不建议"
                     if next_m_gap < 0
-                    else f"{next_m or '下月'} 仅富余 {next_m_gap:,.0f} 件（不足承接 {shift_qty:,.0f} 件），延交将引发次月爆载，不建议"
+                    else f"{next_m or '下月'} 仅富余 {next_m_gap:,.0f} 箱（不足承接 {shift_qty:,.0f} 箱），延交将引发次月爆载，不建议"
                 )
             ),
             shift_cost_wan,
@@ -1065,7 +1065,7 @@ def commit_mps_work_orders(
         conn,
         actor=actor,
         action_type="MPS工单下发APS",
-        target_obj=f"新建 {len(created_mos)} 张工单 ({total_qty:.0f} 件)",
+        target_obj=f"新建 {len(created_mos)} 张工单 ({total_qty:.0f} 箱)",
         before_val=f"版本 {preview['version']} 净需求缺口",
         after_val=f"已下发至 APS ({aps_after['selected_plan_id']} · 准时率 {active['otd_pct']}% · 负荷 {active['load_pct']}%)",
         approval_status="已生效",
@@ -1834,7 +1834,7 @@ def get_inventory_health_v3(
                 else:
                     aging_qty["normal"] += x["on_hand"]
 
-        # 确定该 SKU 的异常仓（支持同 SKU 多个临期批次分别入队，确保「临期」待办与 KPI 3 批次 / 3,663 件 1:1 对齐）
+        # 确定该 SKU 的异常仓（支持同 SKU 多个临期批次分别入队，确保「临期」待办与 KPI 3 批次 / 3,663 箱 1:1 对齐）
         worst_shortage = min(w_scoped, key=lambda x: x["on_hand"] - x["safety_stock"])
         worst_expiry = min(w_scoped, key=lambda x: x["shelf_life_ratio"])
         worst_over = max(w_scoped, key=lambda x: x["dos_days"])
@@ -2353,6 +2353,14 @@ def update_warehouse_safety_stock(
     old_ss = float(active_sched["safety_stock_qty"]) if active_sched else old_ss_base
     avg_wk = max(35.0, float(wrow["avg_wk_demand"] or 280.0))
     daily_d = avg_wk / 7.0
+    if safety_stock_qty is not None and float(safety_stock_qty) < 0:
+        raise ValueError("安全库存箱数不得为负")
+    if target_days is not None and float(target_days) < 0:
+        raise ValueError("目标天数不得为负")
+    if safety_stock_qty is not None and float(safety_stock_qty) > 1000000:
+        raise ValueError("安全库存箱数超出合理业务上限（≤ 1,000,000 箱）")
+    if target_days is not None and float(target_days) > 365:
+        raise ValueError("目标天数超出合理业务上限（≤ 365 天）")
     if safety_stock_qty is not None and float(safety_stock_qty) >= 0:
         new_ss = round(float(safety_stock_qty), 0)
     elif target_days is not None and float(target_days) >= 0:
@@ -2505,6 +2513,12 @@ def bulk_update_safety_stock(
     ]
     if not targets:
         raise ValueError("所选范围下没有可调整的在售商品库存记录")
+    if safety_stock_qty is not None and not (0 <= float(safety_stock_qty) <= 1000000):
+        raise ValueError("批量安全库存箱数超出合理业务范围（0 ~ 1,000,000 箱）")
+    if target_days is not None and not (0 <= float(target_days) <= 365):
+        raise ValueError("批量目标天数超出合理业务范围（0 ~ 365 天）")
+    if delta_pct is not None and not (-95 <= float(delta_pct) <= 300):
+        raise ValueError("批量调整幅度超出合理业务范围（-95% ~ +300%）")
     use_schedule = bool(effective_from.strip() or effective_to.strip())
     ef = effective_from.strip()[:10] or _as_of_day(conn)
     et = effective_to.strip()[:10] or (date.fromisoformat(ef) + timedelta(days=60)).isoformat()
@@ -3250,11 +3264,18 @@ def update_sku_inventory_params(
     mode = (reorder_mode or base["reorder_mode"] or "min_max").strip()
     if mode not in ("min_max", "rop_qty", "dos_cover", "lot_for_lot"):
         raise ValueError("不支持的补货模式")
-    moq = round(float(moq_qty if moq_qty is not None else base["moq_qty"]), 0)
-    max_days = round(float(max_stock_days if max_stock_days is not None else base["max_stock_days"]), 1)
-    floor_days = round(float(transfer_floor_days if transfer_floor_days is not None else base["transfer_floor_days"]), 1)
-    if moq < 1 or max_days <= 0 or floor_days < 0:
-        raise ValueError("参数必须为正数（MOQ≥1、最大库容天数>0、调出保底天数≥0）")
+    try:
+        moq = round(float(moq_qty if moq_qty is not None else base["moq_qty"]), 0)
+        max_days = round(float(max_stock_days if max_stock_days is not None else base["max_stock_days"]), 1)
+        floor_days = round(float(transfer_floor_days if transfer_floor_days is not None else base["transfer_floor_days"]), 1)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("补货参数必须为合法数值") from exc
+    if not (1 <= moq <= 100000):
+        raise ValueError("MOQ 超出合理业务范围：须在 1 ~ 100,000 箱之间")
+    if not (1 <= max_days <= 365):
+        raise ValueError("最大库容天数超出合理业务范围：须在 1 ~ 365 天之间")
+    if not (0 <= floor_days <= 180):
+        raise ValueError("调出保底天数超出合理业务范围：须在 0 ~ 180 天之间")
     conn.execute(
         """
         INSERT INTO sku_inventory_params (sku_id, reorder_mode, moq_qty, max_stock_days, transfer_floor_days, updated_by, updated_at)

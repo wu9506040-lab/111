@@ -173,7 +173,7 @@ def explain_forecast(
         tuple(fc_params),
     ).fetchall()
     if contrib_rows:
-        parts = [f"{r['factor_name']}（{float(r['total_delta'] or 0):+,.0f} 件）" for r in contrib_rows]
+        parts = [f"{r['factor_name']}（{float(r['total_delta'] or 0):+,.0f} 箱）" for r in contrib_rows]
         drivers.append(f"主要量化驱动因子贡献：{'、'.join(parts)}。")
     else:
         pool_rows = conn.execute(

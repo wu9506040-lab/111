@@ -750,6 +750,13 @@ export default function DemandPage() {
       cur.p90 += r.ci_upper;
       fcAgg.set(r.week_start, cur);
     });
+    const skuCategoryMap = new Map((overview?.skus ?? []).map((s) => [s.sku_id, s.category]));
+    const activityMatchesNode = (act: Activity): boolean => {
+      if (!selectedNode || selectedNode.level === 'root') return true;
+      if (selectedNode.level === 'category') return skuCategoryMap.get(act.sku_id) === selectedNode.label;
+      if (selectedNode.level === 'spu' || selectedNode.level === 'warehouse') return act.sku_id === skuOfNode(selectedNode.id);
+      return true;
+    };
     const points: ChartPoint[] = [];
     weeksHist.forEach((ws) => {
       const a = histAgg.get(ws) || { actual: 0, restored: 0 };
@@ -774,7 +781,8 @@ export default function DemandPage() {
         ? activeBoard?.matrix.find((m) => m.week_start === ws)
         : undefined;
       const effCurrent = sbRow ? sbRow.consensus_qty : a.current;
-      const incActs = block ? block.activities.filter((x) => x.included) : [];
+      const scopedActs = block ? block.activities.filter(activityMatchesNode) : [];
+      const incActs = scopedActs.filter((x) => x.included);
       const activityTotal = incActs.reduce((acc, x) => acc + x.delta_qty, 0);
       points.push({
         key: ws,
@@ -790,7 +798,7 @@ export default function DemandPage() {
         ],
         eventDelta: Number((activityTotal * nodeRatio * amountFactor).toFixed(1)),
         activityCount: incActs.length,
-        activities: block ? block.activities : [],
+        activities: scopedActs,
       });
     });
     // 在最后一周历史实绩点（W49 11/30）补写纯绘图衔接点，让基线、共识与 P10–P90 置信带从 W49 丝滑展开零断程（Tooltip 仍仅展示历史实绩）
@@ -827,7 +835,7 @@ export default function DemandPage() {
       lastHistMonth.consensus = lastHistMonth.actual;
     }
     return monthly;
-  }, [scope, activeBoard, sandbox.active, selectedNodeId, selectedNode, granularity, metric, nodeRatio, histN, futureN, anchorWeek, anchorYear]);
+  }, [scope, activeBoard, overview, sandbox.active, selectedNodeId, selectedNode, granularity, metric, nodeRatio, histN, futureN, anchorWeek, anchorYear]);
 
   const histPointCount = chartData.filter((p) => p.phase === 'history').length;
   const totalPointCount = chartData.length;

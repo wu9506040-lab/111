@@ -137,7 +137,8 @@ def test_real_demand_pipeline_and_sku_profile_versioning(isolated_app):
 
     p2 = client.get("/api/v1/profiles/SKU-1002").json()["data"]
     assert p2["profile_version"] == 2
-    assert len(p2["version_history"]) == 2
+    # V7.4 幂等画像：按 SKU 业务主键原地更新覆盖，不重复追加行
+    assert len(p2["version_history"]) == 1
     assert p2["manual_notes"] == "春节核心礼盒，需提前 4 周锁料"
 
 

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import math
+import re
 import sqlite3
-from datetime import date, datetime
+from collections import defaultdict
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -178,7 +182,7 @@ def import_seed_workbooks(
                 (_str(r.get("SKU")), _str(r.get("商品名称")), _str(r.get("品牌")),
                  _str(r.get("品类")), _str(r.get("主渠道")), _str(r.get("第二渠道")),
                  _float(r.get("主渠道占比"), 1.0), _str(r.get("主产线")), _str(r.get("工厂")),
-                 _str(r.get("单位"), "件"), _int(r.get("保质期天"), 180), _str(r.get("上市日期")),
+                 _str(r.get("单位"), "箱"), _int(r.get("保质期天"), 180), _str(r.get("上市日期")),
                  _str(r.get("需求分类"), "A-X"), _str(r.get("负责人")), _str(r.get("状态"), "在售"),
                  _float(r.get("季节性幅度"), 0.0), _float(r.get("置信带宽"), 0.15), _str(r.get("备注"))),
             )
@@ -549,7 +553,7 @@ def import_seed_workbooks(
                 "INSERT OR REPLACE INTO sales_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (_str(r.get("订单号")), _str(r.get("客户")), _str(r.get("渠道")),
                  _str(r.get("SKU")), _str(r.get("商品名称")), _float(r.get("数量"), 0.0),
-                 _str(r.get("单位"), "件"), _str(r.get("下单日")), _str(r.get("交期")),
+                 _str(r.get("单位"), "箱"), _str(r.get("下单日")), _str(r.get("交期")),
                  _str(r.get("优先级"), "中"), _str(r.get("订单类型"), "常规单"),
                  _str(r.get("状态"), "待排产"), _str(r.get("关联工单")), _str(r.get("备注"))),
             )
@@ -649,9 +653,9 @@ def import_seed_workbooks(
 
         # 生成与 06 数据严格对齐的 S&OP 处置建议
         advices = [
-            ("ADV-01", "L4 礼盒线 1 月周日加班 + 班后加班（月增 120h）", "L4 1 月需求 23,400 件 vs 有效产能 12,403 件，加班可补 +7,752 件，性价比最高", "缺口 -7,752 件", "+18.6 万"),
-            ("ADV-02", "礼盒装盒工序外协 8,000 件（仅包装工序）", "保留厂内浇注与质检，仅外协装盒，可基本消化 1 月礼盒缺口", "缺口 -8,000 件", "+32.0 万"),
-            ("ADV-03", "糖果 L1 / 饮料 L3 富余产能承接跨品类包装辅助", "1 月糖果余量 +570 件、饮料余量 +960 件，需评估 40 分钟跨品类换线与模具匹配", "产能 +1,530 件", "+3.2 万"),
+            ("ADV-01", "L4 礼盒线 1 月周日加班 + 班后加班（月增 120h）", "L4 1 月需求 23,400 箱 vs 有效产能 12,403 箱，加班可补 +7,752 箱，性价比最高", "缺口 -7,752 箱", "+18.6 万"),
+            ("ADV-02", "礼盒装盒工序外协 8,000 箱（仅包装工序）", "保留厂内浇注与质检，仅外协装盒，可基本消化 1 月礼盒缺口", "缺口 -8,000 箱", "+32.0 万"),
+            ("ADV-03", "糖果 L1 / 饮料 L3 富余产能承接跨品类包装辅助", "1 月糖果余量 +570 箱、饮料余量 +960 箱，需评估 40 分钟跨品类换线与模具匹配", "产能 +1,530 箱", "+3.2 万"),
             ("ADV-04", "提前 4 周锁定酥心糖基料与凤梨馅安全库存", "1 月礼盒与糕点高峰前锁料，避免缺料导致工单进入待排队列", "齐套率 +10%", "库存占用可控"),
         ]
         for aid, title, detail, gain, cost in advices:
@@ -817,6 +821,153 @@ def import_seed_workbooks(
     return {"status": "ok", "seed_dir": str(base_dir), "counts": counts}
 
 
+def _norm_header(text: Any) -> str:
+    return re.sub(r"[\s_\-()（）]+", "", str(text or "").strip().lower())
+
+
+UPLOAD_SALES_ALIASES: dict[str, tuple[str, ...]] = {
+    "sku_id": ("sku_id", "sku", "sku编码", "商品编码", "货号", "品号", "物料编号", "产品编码", "item_code", "product_id"),
+    "sku_name": ("sku_name", "商品名称", "品名", "产品名称", "名称"),
+    "category": ("category", "品类", "类别", "产品品类"),
+    "week_start": ("week_start", "week", "week_start_date", "周起始", "周起始日", "日期", "date", "order_date", "销售日期", "出库日期", "下单日期", "单据日期", "周次"),
+    "week_end": ("week_end", "week_ending", "周结束", "周结束日"),
+    "actual_qty": ("actual_qty", "raw_qty", "原始销量", "销量", "实际销量", "实绩", "销售数量", "数量", "qty", "quantity", "sales_qty", "sale_amount", "sales_amount", "sales"),
+    "order_qty": ("order_qty", "订单量", "订单数量"),
+    "clean_adj": ("clean_adj", "清洗调整"),
+    "stockout_days": ("stockout_days", "断货天数", "缺货天数", "无货天数"),
+    "channel": ("channel", "sales_channel", "渠道", "销售渠道", "平台", "大区"),
+    "unit": ("unit", "单位", "计量单位"),
+    "is_duplicate": ("is_duplicate", "是否重复"),
+    "quality_flag": ("quality_flag", "数据质量标记"),
+    "anomaly_note": ("anomaly_note", "异常说明", "备注"),
+}
+
+
+def resolve_upload_columns(headers: list[str]) -> dict[str, str]:
+    norm_headers = {_norm_header(h): str(h).strip() for h in headers if str(h or "").strip()}
+    mapping: dict[str, str] = {}
+    used_headers: set[str] = set()
+    for target, aliases in UPLOAD_SALES_ALIASES.items():
+        for alias in aliases:
+            h = norm_headers.get(_norm_header(alias))
+            if h and h not in used_headers:
+                mapping[target] = h
+                used_headers.add(h)
+                break
+    return mapping
+
+
+def _parse_upload_date(val: Any) -> date | None:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    s = str(val).strip()
+    if not s:
+        return None
+    s = s.split("T")[0].split(" ")[0].replace("/", "-").replace(".", "-")
+    for fmt in ("%Y-%m-%d", "%Y%m%d", "%Y-%m"):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_upload_number(val: Any) -> float | None:
+    if val is None:
+        return None
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    s = str(val).strip().replace(",", "").replace("，", "")
+    if not s:
+        return None
+    if s.startswith("="):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def ensure_quarantine_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS gov_quarantine (
+            item_id TEXT PRIMARY KEY,
+            detected_at TEXT NOT NULL DEFAULT '',
+            source_system TEXT NOT NULL DEFAULT '',
+            entity TEXT NOT NULL DEFAULT '',
+            issue TEXT NOT NULL DEFAULT '',
+            raw_value TEXT NOT NULL DEFAULT '',
+            expected_value TEXT NOT NULL DEFAULT '',
+            affected_rows INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT '待处置',
+            owner TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            resolved_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+
+def record_quarantine_row(
+    conn: sqlite3.Connection,
+    *,
+    item_id: str,
+    source_system: str,
+    entity: str,
+    issue: str,
+    raw_value: str,
+    expected_value: str,
+    affected_rows: int = 1,
+    owner: str = "数据管理员",
+    note: str = "",
+) -> str:
+    """统一脏数据隔离落库：写入治理中心隔离队列，同一问题指纹幂等覆盖不重复膨胀。"""
+    ensure_quarantine_table(conn)
+    ts = now_iso()
+    exists = conn.execute("SELECT 1 FROM gov_quarantine WHERE item_id = ?", (item_id,)).fetchone()
+    if exists:
+        conn.execute(
+            """
+            UPDATE gov_quarantine
+            SET detected_at = ?, source_system = ?, entity = ?, issue = ?, raw_value = ?,
+                expected_value = ?, affected_rows = ?, owner = ?, note = ?
+            WHERE item_id = ?
+            """,
+            (ts, source_system, entity, issue, raw_value[:500], expected_value[:300], affected_rows, owner, note[:500], item_id),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO gov_quarantine
+            (item_id, detected_at, source_system, entity, issue, raw_value, expected_value,
+             affected_rows, status, owner, note, resolved_at)
+            VALUES (?,?,?,?,?,?,?,?, '待处置', ?, ?, '')
+            """,
+            (item_id, ts, source_system, entity, issue, raw_value[:500], expected_value[:300], affected_rows, owner, note[:500]),
+        )
+    return item_id
+
+
+def _sku_spike_stats(conn: sqlite3.Connection) -> dict[str, tuple[float, float]]:
+    vals: dict[str, list[float]] = defaultdict(list)
+    for r in conn.execute(
+        "SELECT sku_id, raw_qty FROM sales_history WHERE is_duplicate = '否' AND raw_qty IS NOT NULL AND raw_qty > 0 AND COALESCE(stockout_days, 0) < 5"
+    ).fetchall():
+        vals[str(r["sku_id"])].append(float(r["raw_qty"]))
+    out: dict[str, tuple[float, float]] = {}
+    for sid, arr in vals.items():
+        if len(arr) >= 4:
+            mean = sum(arr) / len(arr)
+            var = sum((x - mean) ** 2 for x in arr) / max(1, len(arr) - 1)
+            out[sid] = (mean, math.sqrt(max(0.0, var)))
+    return out
+
+
 def import_uploaded_sales_file(
     conn: sqlite3.Connection,
     filename: str,
@@ -824,13 +975,26 @@ def import_uploaded_sales_file(
     *,
     actor: str = "计划员",
 ) -> dict[str, Any]:
-    """支持企业上传自定义 CSV 或 Excel 历史销量文件，校验字段并写入数据中台。"""
+    """企业历史销量上传（Validate → Quarantine → Upsert → Recompute）：
+    兼容中英文标准列名，非法日期/未知 SKU/负值/极端 3σ 尖峰/重复行一律入隔离表，
+    合格行按 (sku_id, 周一, channel) 业务自然键幂等 Upsert，并回写缺货还原需求值。
+    """
+    from backend.app.services import cleaning
+
     ext = Path(filename).suffix.lower()
     rows: list[dict[str, Any]] = []
     if ext == ".csv":
-        text = content.decode("utf-8-sig")
+        text = None
+        for enc in ("utf-8-sig", "gb18030", "gbk", "utf-8"):
+            try:
+                text = content.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            raise ValueError("无法识别 CSV 文件编码，请保存为 UTF-8 或 GBK 编码")
         reader = csv.DictReader(io.StringIO(text))
-        rows = list(reader)
+        rows = [{str(k or "").strip(): v for k, v in r.items() if str(k or "").strip()} for r in reader]
     elif ext in (".xlsx", ".xlsm"):
         wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
         try:
@@ -841,67 +1005,223 @@ def import_uploaded_sales_file(
     else:
         raise ValueError(f"不支持的文件格式：{ext}（请上传 .csv 或 .xlsx）")
 
+    rows = [r for r in rows if any(str(v or "").strip() for v in r.values())]
     if not rows:
         raise ValueError("上传文件为空，没有可导入的数据行")
 
-    # 兼容中英文列名映射
-    alias_sku = ("SKU", "sku", "sku_id", "产品编码")
-    alias_wk = ("周起始", "week_start", "日期", "date")
-    alias_qty = ("原始销量", "raw_qty", "销量", "sale_amount", "qty")
-
-    def pick(row: dict[str, Any], aliases: tuple[str, ...]) -> Any:
-        for k in aliases:
-            if k in row and row[k] is not None and str(row[k]).strip() != "":
-                return row[k]
-        return None
+    headers = []
+    for r in rows[:5]:
+        for k in r.keys():
+            if k not in headers:
+                headers.append(k)
+    col_map = resolve_upload_columns(headers)
+    if "sku_id" not in col_map or "week_start" not in col_map or "actual_qty" not in col_map:
+        missing = [c for c in ("sku_id", "week_start", "actual_qty") if c not in col_map]
+        raise ValueError(f"缺少必要列映射：{', '.join(missing)}（需包含 SKU、周起始/日期、实际销量/销量，支持中英文表头）")
 
     sku_lookup = {
-        r["sku_id"]: (r["sku_name"], r["category"], r["main_channel"])
+        str(r["sku_id"]): (str(r["sku_name"] or r["sku_id"]), str(r["category"] or "通用"), str(r["main_channel"] or "默认渠道"))
         for r in conn.execute("SELECT sku_id, sku_name, category, main_channel FROM skus").fetchall()
     }
+    spike_stats = _sku_spike_stats(conn)
+    ts = now_iso()
+    batch_id = f"UP{ts[:10].replace('-', '')}-{hashlib.sha1(content[:2048] + filename.encode('utf-8')).hexdigest()[:6].upper()}"
+
+    def cell(row: dict[str, Any], target: str) -> Any:
+        h = col_map.get(target)
+        return row.get(h) if h else None
+
+    accepted: list[dict[str, Any]] = []
+    quarantine_items: list[dict[str, Any]] = []
+    seen_keys: dict[tuple[str, str, str], int] = {}
+    summary = {
+        "missing_field": 0,
+        "invalid_date": 0,
+        "unknown_sku": 0,
+        "invalid_qty": 0,
+        "negative_qty": 0,
+        "extreme_spike": 0,
+        "duplicate_row": 0,
+    }
+
+    def quarantine(row_no: int, code: str, sku: str, week_raw: str, reason: str, raw_row: dict[str, Any]) -> None:
+        summary[code] = summary.get(code, 0) + 1
+        preview = {str(k): str(v)[:40] for k, v in list(raw_row.items())[:8]}
+        seed = json_dumps = repr(sorted((str(k), str(v)) for k, v in raw_row.items()))
+        item_id = "Q-IMP-" + hashlib.sha1(f"{filename}|{row_no}|{seed}|{reason}".encode("utf-8")).hexdigest()[:12].upper()
+        record_quarantine_row(
+            conn,
+            item_id=item_id,
+            source_system="ERP/CSV上传",
+            entity=f"{filename} · 第 {row_no} 行 · {sku or '未知 SKU'}",
+            issue=reason,
+            raw_value=json_dumps[:400],
+            expected_value="日期合法 / 已登记 SKU / 销量≥0 / 非 3σ 极端尖峰 / 无重复",
+            note=f"批量上传自动隔离（批次 {batch_id}）；预览：{preview}",
+        )
+        quarantine_items.append({"row_no": row_no, "sku_id": sku or "—", "week_start": week_raw, "reason": reason, "code": code, "item_id": item_id})
+
+    for idx, r in enumerate(rows, start=2):
+        sku_raw = cell(r, "sku_id")
+        week_raw_obj = cell(r, "week_start")
+        sku_id = str(sku_raw or "").strip().upper()
+        week_raw = str(week_raw_obj or "").strip()
+        if not sku_id:
+            quarantine(idx, "missing_field", "", week_raw, "缺少 SKU 编码", r)
+            continue
+        if not week_raw:
+            quarantine(idx, "missing_field", sku_id, "", "缺少周起始/日期", r)
+            continue
+        if sku_id not in sku_lookup:
+            quarantine(idx, "unknown_sku", sku_id, week_raw, f"未知 SKU「{sku_id}」：主数据未登记，已拦截不入历史销量", r)
+            continue
+        dt = _parse_upload_date(week_raw_obj)
+        if dt is None:
+            quarantine(idx, "invalid_date", sku_id, week_raw, f"日期格式非法「{week_raw}」：无法解析为合法日期", r)
+            continue
+        qty = _parse_upload_number(cell(r, "actual_qty"))
+        if qty is None:
+            quarantine(idx, "invalid_qty", sku_id, week_raw, "销量缺失或非数值", r)
+            continue
+        if qty < 0:
+            quarantine(idx, "negative_qty", sku_id, week_raw, f"销量为负值 {qty:g} 箱：退货冲减须走红冲/清洗流程（KB-003）", r)
+            continue
+        if qty > 100000.0:
+            quarantine(idx, "extreme_spike", sku_id, week_raw, f"极端尖峰：销量 {qty:,.0f} 箱超过单周合理上限 100,000 箱（KB-004）", r)
+            continue
+        stats = spike_stats.get(sku_id)
+        if stats is not None:
+            mean, std = stats
+            upper = mean + 3.0 * std
+            # 同时要求超过历史均值 2.5 倍才判极端尖峰，避免把正常旺季促销误杀为脏数据
+            if qty > upper and qty > mean * 2.5:
+                quarantine(
+                    idx, "extreme_spike", sku_id, week_raw,
+                    f"极端尖峰：销量 {qty:,.0f} 箱超过历史均值+3σ 上限 {upper:,.0f} 箱（KB-004）", r,
+                )
+                continue
+        channel = str(cell(r, "channel") or "").strip() or sku_lookup[sku_id][2] or "默认渠道"
+        wk = (dt - timedelta(days=dt.weekday())).isoformat()
+        biz_key = (sku_id, wk, channel)
+        if biz_key in seen_keys:
+            quarantine(
+                idx, "duplicate_row", sku_id, week_raw,
+                f"文件内重复行：与第 {seen_keys[biz_key]} 行同 SKU / 周 / 渠道，已拦截", r,
+            )
+            continue
+        seen_keys[biz_key] = idx
+
+        sku_name = str(cell(r, "sku_name") or "").strip() or sku_lookup[sku_id][0]
+        category = str(cell(r, "category") or "").strip() or sku_lookup[sku_id][1]
+        stock_raw = _parse_upload_number(cell(r, "stockout_days"))
+        stockout_days = max(0, min(7, int(stock_raw))) if stock_raw is not None else 0
+        order_qty = _parse_upload_number(cell(r, "order_qty"))
+        if order_qty is None or order_qty < 0:
+            order_qty = qty
+        wk_end_raw = cell(r, "week_end")
+        wk_end_dt = _parse_upload_date(wk_end_raw)
+        wk_end = (wk_end_dt or (date.fromisoformat(wk) + timedelta(days=6))).isoformat()
+        accepted.append(
+            {
+                "row_no": idx,
+                "sku_id": sku_id,
+                "sku_name": sku_name,
+                "category": category,
+                "week_start": wk,
+                "week_end": wk_end,
+                "channel": channel,
+                "qty": round(qty, 2),
+                "order_qty": round(order_qty, 2),
+                "stockout_days": stockout_days,
+                "note": str(cell(r, "anomaly_note") or "").strip(),
+            }
+        )
 
     inserted = 0
-    for r in rows:
-        sku_id = _str(pick(r, alias_sku))
-        wk_start = _str(pick(r, alias_wk))
-        if not sku_id or not wk_start:
-            continue
-        raw_qty = _maybe_float(pick(r, alias_qty))
-        clean_adj = _float(r.get("清洗调整") or r.get("clean_adj"), 0.0)
-        actual_qty = None if raw_qty is None else round(raw_qty + clean_adj, 2)
-        wk_end = _str(r.get("周结束") or r.get("week_end")) or wk_start
-        sku_name, category, default_ch = sku_lookup.get(sku_id, (_str(r.get("商品名称"), sku_id), _str(r.get("品类"), "通用"), "电商"))
-        channel = _str(r.get("渠道") or r.get("channel"), default_ch)
+    updated = 0
+    affected_ids: list[int] = []
+    for it in accepted:
+        qty = it["qty"]
+        unc = cleaning.restored_demand_qty(qty, it["stockout_days"])
+        quality = "断货零销量" if it["stockout_days"] >= 5 and qty == 0 else "正常"
+        note = it["note"] or f"企业上传({batch_id})"
+        existing = conn.execute(
+            "SELECT id FROM sales_history WHERE sku_id = ? AND week_start = ? AND channel = ? AND is_duplicate = '否' ORDER BY id LIMIT 1",
+            (it["sku_id"], it["week_start"], it["channel"]),
+        ).fetchone()
+        if existing is not None:
+            rid = int(existing["id"])
+            conn.execute(
+                """
+                UPDATE sales_history
+                SET week_end = ?, sku_name = ?, category = ?, order_qty = ?, raw_qty = ?, clean_adj = 0.0,
+                    actual_qty = ?, stockout_days = ?, quality_flag = ?, anomaly_note = ?,
+                    uncensored_qty = ?, clean_batch_id = ?
+                WHERE id = ?
+                """,
+                (
+                    it["week_end"], it["sku_name"], it["category"], it["order_qty"], qty, qty,
+                    it["stockout_days"], quality, note, unc, batch_id, rid,
+                ),
+            )
+            updated += 1
+            affected_ids.append(rid)
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO sales_history
+                (week_start, week_end, sku_id, sku_name, category, channel, order_qty,
+                 raw_qty, clean_adj, actual_qty, stockout_days, is_duplicate, quality_flag,
+                 anomaly_note, uncensored_qty, clean_batch_id)
+                VALUES (?,?,?,?,?,?,?,?,0.0,?,?, '否', ?,?,?,?)
+                """,
+                (
+                    it["week_start"], it["week_end"], it["sku_id"], it["sku_name"], it["category"],
+                    it["channel"], it["order_qty"], qty, qty, it["stockout_days"], quality, note, unc, batch_id,
+                ),
+            )
+            rid = int(cur.lastrowid)
+            inserted += 1
+            affected_ids.append(rid)
+
+    cleaning.backfill_uncensored_qty(conn, only_ids=affected_ids) if affected_ids else 0
+    uncensored_written = len(affected_ids)
+    if affected_ids:
         conn.execute(
             """
-            INSERT INTO sales_history
-            (week_start, week_end, sku_id, sku_name, category, channel, order_qty,
-             raw_qty, clean_adj, actual_qty, stockout_days, is_duplicate, quality_flag, anomaly_note)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO cleaning_logs
+            (batch_id, step_name, target_obj, rule_name, row_count, before_val, after_val, adj_val, status, logged_at, notes)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
-                wk_start, wk_end, sku_id, sku_name, category, channel,
-                _maybe_float(r.get("订单量") or r.get("order_qty")),
-                raw_qty, clean_adj, actual_qty,
-                _int(r.get("断货天数") or r.get("stockout_days"), 0),
-                _str(r.get("是否重复") or r.get("is_duplicate"), "否"),
-                _str(r.get("数据质量标记") or r.get("quality_flag"), "正常"),
-                _str(r.get("异常说明") or r.get("anomaly_note")),
+                batch_id, "上传前置清洗", filename, "Validate→Quarantine→Upsert 校验链",
+                len(rows), f"原始 {len(rows)} 行",
+                f"合格 {len(accepted)} 行 / 隔离 {len(quarantine_items)} 行",
+                f"缺货还原落库 {uncensored_written} 行", "已处理", ts,
+                f"新增 {inserted} / 幂等更新 {updated} / 隔离 {len(quarantine_items)}；原因分布 {summary}",
             ),
         )
-        inserted += 1
-
-    if inserted == 0:
-        raise ValueError("未识别到有效数据行，请确认包含 SKU、周起始（或日期）、原始销量（或销量）列")
 
     append_audit(
         conn,
         actor=actor,
         action_type="文件导入",
         target_obj=filename,
-        before_val="—",
-        after_val=f"写入 {inserted} 行历史销量",
+        before_val=f"原始 {len(rows)} 行",
+        after_val=f"合格入库 {inserted + updated} 行（新增 {inserted} / 更新 {updated}），脏数据隔离 {len(quarantine_items)} 行",
         approval_status="已生效",
-        notes="用户上传文件入中台",
+        notes=f"批次 {batch_id}；清洗统计 {summary}；缺货还原需求已回写 uncensored_qty",
     )
-    return {"filename": filename, "inserted_rows": inserted}
+    return {
+        "filename": filename,
+        "batch_id": batch_id,
+        "total_rows": len(rows),
+        "inserted_rows": inserted,
+        "updated_rows": updated,
+        "quarantined_rows": len(quarantine_items),
+        "cleaning_summary": summary,
+        "uncensored_written": uncensored_written,
+        "quarantined": quarantine_items[:30],
+        "columns_mapped": col_map,
+        "message": f"共 {len(rows)} 行：合格入库 {inserted + updated} 行（新增 {inserted} / 幂等更新 {updated}），隔离 {len(quarantine_items)} 行已写入脏数据隔离表",
+    }

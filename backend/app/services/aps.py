@@ -3406,7 +3406,7 @@ def create_production_line(
     fac = factory_code.strip()
     if not fac:
         frow = conn.execute("SELECT factory_code FROM factories ORDER BY factory_code LIMIT 1").fetchone()
-        fac = str(frow["factory_code"]) if frow else "F1"
+        fac = str(frow["factory_code"]) if frow else "DG"
 
     rows = conn.execute("SELECT line_code FROM production_lines").fetchall()
     nums = [int(m.group(1)) for r in rows if (m := re.search(r"L(\d+)", str(r["line_code"]), re.I))]

@@ -82,7 +82,7 @@ def test_b1_b2_b3_cpsat_elasticity_and_connectors(isolated_app):
             "name": "测试ERP回推",
             "system_type": "金蝶ERP",
             "direction": "push",
-            "endpoint_url": "https://erp.test.local/sync",
+            "endpoint_url": "https://erp.example.com/sync",
             "auth_header": "sk-secret-token-999",
             "target_table": "procurement_requisitions",
         },

@@ -138,7 +138,7 @@ def _graph_for_sku(conn: sqlite3.Connection, sku_id: str, version: str) -> dict[
         is_bn = str(line["line_code"]) in bn_lines
         impact_chain.append({
             "role": "主产线", "entity_type": "line", "id": line["line_code"],
-            "label": f"{line['line_code']} {line['line_name']} ({round(float(line['weekly_hours']) * float(line['net_rate']))}件/周{' · 瓶颈' if is_bn else ''})",
+            "label": f"{line['line_code']} {line['line_name']} ({round(float(line['weekly_hours']) * float(line['net_rate']))}箱/周{' · 瓶颈' if is_bn else ''})",
             "level": "warn" if is_bn else "brand",
         })
     short_mats = [r for r in bom_rows if str(r["mat_status"] or "") in ("紧张", "缺料")]
@@ -290,7 +290,7 @@ def _graph_for_line(conn: sqlite3.Connection, line_code: str, version: str) -> d
     cap_per_wk = round(float(line["weekly_hours"]) * float(line["net_rate"]), 1)
 
     impact_chain = [
-        {"role": "产线", "entity_type": "line", "id": line_code, "label": f"{line_code} {line['line_name']}（周有效产能 {cap_per_wk} 件）", "level": "brand"},
+        {"role": "产线", "entity_type": "line", "id": line_code, "label": f"{line_code} {line['line_name']}（周有效产能 {cap_per_wk} 箱）", "level": "brand"},
         {"role": "承载SKU", "entity_type": "sku", "id": skus[0]["sku_id"] if skus else "", "label": f"{len(skus)} 个商品", "level": "neutral"},
         {"role": "本周排产工单", "entity_type": "work_order", "id": wos[0]["mo_id"] if wos else "", "label": f"{len(wos)} 张工单（冻结 {sum(1 for w in wos if w['is_frozen'])} 单）", "level": "warn" if len(wos) >= 4 else "ok"},
         {"role": "计划停机窗口", "entity_type": "downtime", "id": line_code, "label": f"{len(downs)} 次停机记录", "level": "warn" if downs else "ok"},
@@ -313,7 +313,7 @@ def _graph_for_work_order(conn: sqlite3.Connection, mo_id: str) -> dict[str, Any
     impact_chain = [
         {
             "role": "工单", "entity_type": "work_order", "id": mo_id,
-            "label": f"{mo_id} · {wo['sku_id']} ({round(float(wo['plan_qty']))} 件 · 交期 {wo['due_date']})",
+            "label": f"{mo_id} · {wo['sku_id']} ({round(float(wo['plan_qty']))} 箱 · 交期 {wo['due_date']})",
             "level": "risk" if wo["kitting_status"] == "缺料" else ("warn" if wo["is_frozen"] else "ok"),
         },
         *sku_graph["impact_chain"][:4],

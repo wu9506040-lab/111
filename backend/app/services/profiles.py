@@ -144,6 +144,26 @@ def _synthesize_tags_and_summary(
     return list(dict.fromkeys(tags)), summary, risk_text
 
 
+def dedupe_profiles(conn: sqlite3.Connection) -> int:
+    """幂等去重：每个 SKU 仅保留最高版本的一条画像记录，清理历史重复追加行。"""
+    rows = conn.execute(
+        "SELECT profile_id, sku_id, profile_version FROM sku_profiles ORDER BY sku_id, profile_version DESC, profile_id"
+    ).fetchall()
+    kept: set[str] = set()
+    removed = 0
+    for r in rows:
+        key = str(r["sku_id"])
+        if key in kept:
+            conn.execute(
+                "DELETE FROM sku_profiles WHERE profile_id = ? AND profile_version = ?",
+                (r["profile_id"], int(r["profile_version"])),
+            )
+            removed += 1
+        else:
+            kept.add(key)
+    return removed
+
+
 def generate_profiles_for_batch(
     conn: sqlite3.Connection,
     batch_id: str,
@@ -168,21 +188,36 @@ def generate_profiles_for_batch(
 
         # 保留上一版本的人工备注（不丢失企业知识），但新版本默认回到 unseen 供核查
         carry_notes = str(prev["manual_notes"]) if prev else ""
-        conn.execute(
-            """
-            INSERT INTO sku_profiles
-            (profile_id, sku_id, profile_version, batch_id, facts_json, ai_summary,
-             manual_notes, risk_explanation, tags_json, review_status, human_verified, generated_by, generated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,'unseen',0,?,?)
-            """,
-            (
-                profile_id, sku_id, next_ver, batch_id,
-                json.dumps(facts, ensure_ascii=False),
-                summary, carry_notes, risk_text,
-                json.dumps(tags, ensure_ascii=False),
-                generated_by, ts,
-            ),
-        )
+        tags_json = json.dumps(tags, ensure_ascii=False)
+        facts_json = json.dumps(facts, ensure_ascii=False)
+        if prev is not None:
+            # 幂等：同一 SKU 画像按业务主键原地更新覆盖（版本号递增留痕），杜绝重复生成时行数翻倍
+            conn.execute(
+                """
+                UPDATE sku_profiles
+                SET profile_version = ?, batch_id = ?, facts_json = ?, ai_summary = ?,
+                    manual_notes = ?, risk_explanation = ?, tags_json = ?, review_status = 'unseen',
+                    human_verified = 0, generated_by = ?, generated_at = ?
+                WHERE profile_id = ? AND profile_version = ?
+                """,
+                (
+                    next_ver, batch_id, facts_json, summary, carry_notes, risk_text, tags_json,
+                    generated_by, ts, profile_id, int(prev["profile_version"]),
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO sku_profiles
+                (profile_id, sku_id, profile_version, batch_id, facts_json, ai_summary,
+                 manual_notes, risk_explanation, tags_json, review_status, human_verified, generated_by, generated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,'unseen',0,?,?)
+                """,
+                (
+                    profile_id, sku_id, next_ver, batch_id, facts_json,
+                    summary, carry_notes, risk_text, tags_json, generated_by, ts,
+                ),
+            )
         created += 1
 
     return {"batch_id": batch_id, "generated_profiles": created}
@@ -496,21 +531,35 @@ def enrich_profile_with_ai(conn: sqlite3.Connection, sku_id: str, *, actor: str 
     profile_id = f"PROF-{sku_id}"
     ts = now_iso()
 
-    conn.execute(
-        """
-        INSERT INTO sku_profiles
-        (profile_id, sku_id, profile_version, batch_id, facts_json, ai_summary,
-         manual_notes, risk_explanation, tags_json, review_status, human_verified, generated_by, generated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,'unseen',0,?,?)
-        """,
-        (
-            profile_id, sku_id, next_ver, batch_id,
-            json.dumps(facts, ensure_ascii=False),
-            final_summary, carry_notes, final_risk,
-            json.dumps(list(dict.fromkeys(final_tags)), ensure_ascii=False),
-            ai_mode, ts,
-        ),
-    )
+    facts_json = json.dumps(facts, ensure_ascii=False)
+    tags_json = json.dumps(list(dict.fromkeys(final_tags)), ensure_ascii=False)
+    if prev is not None:
+        conn.execute(
+            """
+            UPDATE sku_profiles
+            SET profile_version = ?, batch_id = ?, facts_json = ?, ai_summary = ?,
+                manual_notes = ?, risk_explanation = ?, tags_json = ?, review_status = 'unseen',
+                human_verified = 0, generated_by = ?, generated_at = ?
+            WHERE profile_id = ? AND profile_version = ?
+            """,
+            (
+                next_ver, batch_id, facts_json, final_summary, carry_notes, final_risk, tags_json,
+                ai_mode, ts, profile_id, int(prev["profile_version"]),
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO sku_profiles
+            (profile_id, sku_id, profile_version, batch_id, facts_json, ai_summary,
+             manual_notes, risk_explanation, tags_json, review_status, human_verified, generated_by, generated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,'unseen',0,?,?)
+            """,
+            (
+                profile_id, sku_id, next_ver, batch_id, facts_json,
+                final_summary, carry_notes, final_risk, tags_json, ai_mode, ts,
+            ),
+        )
     ledger.record_action(
         conn, plan_id=plan_id, step_index=1, tool_name="enrich_sku_profile",
         args={"sku_id": sku_id, "version": next_ver},

@@ -34,7 +34,7 @@ def get_onboarding_wizard_state(conn: sqlite3.Connection) -> dict[str, Any]:
             {
                 "key": "box_ratio",
                 "question": "2. 发货表格如果出现“箱”，1 箱标准折合多少件？",
-                "options": ["12 件/箱", "24 件/箱", "6 件/箱（礼盒大箱）", "全部按件无需换算"],
+                "options": ["12 盒/箱", "24 盒/箱", "6 盒/箱（礼盒大箱）", "全部按箱无需换算"],
             },
             {
                 "key": "allergen_cip",
@@ -106,7 +106,7 @@ def apply_onboarding_answers(
         conn, op_id="cop_09_promo_outlier", is_enabled=True,
         params={"sigma_threshold": 4.5 if is_b2b else 3.0, "protect_promo_weeks": True}, actor=actor,
     )
-    applied_items.append(f"清洗 12 步已按「{tpl_label}」配齐（1箱={box_ratio}件，退货={return_mode}）")
+    applied_items.append(f"清洗 12 步已按「{tpl_label}」配齐（1箱={box_ratio}盒，退货={return_mode}）")
 
     # 2. 预测算子配置
     demand_orchestrator.update_demand_operator(

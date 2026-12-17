@@ -611,7 +611,7 @@ def run_ai_demand_orchestration(
     append_audit(
         conn, actor=actor, action_type="AI需求预测编排", target_obj=draft_id,
         before_val=f"线上 {base_ver} (WAPE {base_wape}%)",
-        after_val=f"草案 v{version_no} 待审核 (WAPE {sim['avg_wape']}%, P50 {sim['total_12w_p50']:,.0f}件)",
+        after_val=f"草案 v{version_no} 待审核 (WAPE {sim['avg_wape']}%, P50 {sim['total_12w_p50']:,.0f}箱)",
         approval_status="待人工审核", notes=user_intent.strip() or (sel_pb["name"] if sel_pb else "默认算子"),
     )
     row = conn.execute("SELECT * FROM demand_draft_runs WHERE draft_id = ?", (draft_id,)).fetchone()

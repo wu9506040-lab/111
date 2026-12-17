@@ -1791,6 +1791,7 @@ def compute_net_requirements(
         FROM work_orders
         WHERE due_date BETWEEN ? AND ?
           AND (? = 'all' OR factory_code = ?)
+          AND mo_id NOT LIKE 'MO-NET-%'
         GROUP BY sku_id
         """,
         (target_weeks[0], (anchor_dt + timedelta(days=13)).isoformat(), fac, fac),
@@ -1996,6 +1997,8 @@ def generate_work_orders_from_demand(
     from backend.app.db.connection import append_audit
     from backend.app.services import aps
 
+    # 先确保滚动演示工单/检修基线已就位，再核算净需求，避免首次调用落库后二次调用 WIP 集合漂移
+    aps.ensure_aps_v3_seeded(conn)
     if safety_stock_days is not None:
         _set_kv(conn, "demand:safety_stock_days", str(max(0.0, min(60.0, float(safety_stock_days)))))
     if transit_lead_days is not None:
@@ -2009,6 +2012,35 @@ def generate_work_orders_from_demand(
         transit_lead_days=transit_lead_days,
         sku_safety_overrides=sku_safety_overrides,
     )
+
+    # 幂等前置收敛：先把弹性工单交期与净需求最新完工日对齐再重算，避免第二次调用因 WIP 窗口漂移导致待排池抖动
+    for _converge in range(5):
+        changed_due = 0
+        for _item in net_res.get("pending_pool") or []:
+            _flex = conn.execute(
+                "SELECT mo_id, due_date FROM work_orders WHERE sku_id = ? AND is_frozen = 0 ORDER BY due_date DESC LIMIT 1",
+                (_item["sku_id"],),
+            ).fetchone()
+            if _flex is not None and str(_flex["due_date"] or "") != str(_item["latest_finish_date"] or ""):
+                conn.execute(
+                    "UPDATE work_orders SET due_date = ?, notes = ? WHERE mo_id = ?",
+                    (
+                        _item["latest_finish_date"],
+                        f"需求定盘净需求联动（安全库存 {net_res['safety_stock_days']}天 / 物流提前 {net_res['transit_lead_days']}天）",
+                        str(_flex["mo_id"]),
+                    ),
+                )
+                changed_due += 1
+        if changed_due == 0:
+            break
+        net_res = compute_net_requirements(
+            conn,
+            version=version,
+            factory=factory,
+            safety_stock_days=safety_stock_days,
+            transit_lead_days=transit_lead_days,
+            sku_safety_overrides=sku_safety_overrides,
+        )
 
     conn.execute(
         """

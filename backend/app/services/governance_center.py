@@ -407,10 +407,10 @@ def ensure_governance_center_seeded(conn: Any) -> None:
             (
                 f"UC-{today.strftime('%Y%m%d')}-02",
                 "RULE-UNIT-01",
-                "件",
+                "盒",
                 "箱",
                 0.05,
-                "24,000 件",
+                "24,000 盒",
                 "1,200 箱",
                 "1,200 箱",
                 "已生效",
@@ -419,7 +419,7 @@ def ensure_governance_center_seeded(conn: Any) -> None:
                 "APS-20261212-0700",
                 f"{d2} 09:35:00",
                 0,
-                "礼盒类 20 件/箱，与 WMS 出库单保持一致",
+                "礼盒类 20 盒/箱，与 WMS 出库单保持一致",
             ),
             (
                 f"UC-{today.strftime('%Y%m%d')}-01",

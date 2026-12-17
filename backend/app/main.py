@@ -112,6 +112,7 @@ def ensure_platform_ready() -> None:
                 from backend.app.services import data_foundation
 
                 data_foundation.ensure_v7_foundation(conn)
+                data_foundation.ensure_v74_integrity(conn)
                 from backend.app.services import aps as _aps_sync
 
                 _aps_sync.sync_all_work_order_material_etas(conn)

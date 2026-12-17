@@ -64,6 +64,9 @@ class ConnectorUpsertReq(BaseModel):
     direction: str = "push"
     endpoint_url: str
     auth_header: str = ""
+    auth_token: str = ""
+    token: str = ""
+    auth_header_enc: str = ""
     target_table: str = "active_aps_schedule"
     schedule_cron: str = "manual"
     is_enabled: bool = True
@@ -213,7 +216,7 @@ def upsert_connector_api(
                     system_type=body.system_type,
                     direction=body.direction,
                     endpoint_url=body.endpoint_url,
-                    auth_header=body.auth_header,
+                    auth_header=body.auth_header or body.auth_token or body.token or body.auth_header_enc,
                     target_table=body.target_table,
                     schedule_cron=body.schedule_cron,
                     is_enabled=body.is_enabled,

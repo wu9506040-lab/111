@@ -16,7 +16,8 @@ def test_12_step_true_cleaning_write_and_snapshot_rollback(isolated_app):
     before_cnt = conn.execute("SELECT COUNT(*) FROM sales_history").fetchone()[0]
     before_unc = conn.execute("SELECT COUNT(*) FROM sales_history WHERE uncensored_qty IS NOT NULL").fetchone()[0]
     conn.close()
-    assert before_unc == 0
+    # V7.4：缺货还原需求值在基线入库时即持久化，全表非空可追溯
+    assert before_unc == before_cnt and before_cnt > 0
 
     # 2. 执行 12 步 AI 诊断清洗（auto_execute=True，允许全跑落库）
     r = client.post(
@@ -54,7 +55,7 @@ def test_12_step_true_cleaning_write_and_snapshot_rollback(isolated_app):
     restored_unc = conn.execute("SELECT COUNT(*) FROM sales_history WHERE uncensored_qty IS NOT NULL").fetchone()[0]
     conn.close()
     assert restored_cnt == before_cnt
-    assert restored_unc == 0
+    assert restored_unc == before_unc
 
 
 def test_aps_single_source_of_truth_14_day_rolling_and_rollback(isolated_app):

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
+import socket
 import sqlite3
 import time
 import urllib.request
 import uuid
+from urllib.parse import urlparse
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -39,6 +42,96 @@ DEFAULT_CONNECTORS: list[dict[str, Any]] = [
     },
 ]
 
+_BLOCKED_HOSTNAMES = {
+    "localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback",
+    "metadata", "instance-data", "metadata.google.internal",
+    "metadata.opc.tencentyun.com", "metadata.tencentyun.com",
+}
+_BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost", ".lan", ".home.arpa", ".localdomain", ".svc", ".cluster.local")
+
+
+_BLOCKED_NETWORKS = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+        "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4",
+        "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8",
+    )
+)
+
+
+def _ip_is_blocked(ip: ipaddress._BaseAddress) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        return True
+    for net in _BLOCKED_NETWORKS:
+        if ip.version == net.version and ip in net:
+            return True
+    return False
+
+
+def validate_endpoint_url(raw_url: str) -> str:
+    """外部连接器 SSRF 防火墙：仅允许 http/https 公网地址，拦截回环/私网/链路本地/云元数据/危险主机名。"""
+    url = (raw_url or "").strip()
+    if not url:
+        raise ValueError("连接器 Endpoint URL 不能为空")
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("安全拦截：连接器仅支持 http/https 协议")
+    if parsed.username or parsed.password:
+        raise ValueError("安全拦截：Endpoint URL 不允许内嵌用户名/密码凭据")
+    host = (parsed.hostname or "").strip().rstrip(".").lower()
+    if not host:
+        raise ValueError("非法的 Endpoint URL：缺少主机名")
+    try:
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    except ValueError as exc:
+        raise ValueError("非法的 Endpoint URL：端口无效") from exc
+
+    if host in _BLOCKED_HOSTNAMES or any(host.endswith(sfx) for sfx in _BLOCKED_HOST_SUFFIXES):
+        raise ValueError(f"安全拦截：禁止连接本机/内网/云元数据主机「{host}」")
+
+    # 拒绝十进制/十六进制/八进制等混淆 IP 写法（如 2130706433 / 0x7f000001 / 0177.0.0.1）
+    if re.fullmatch(r"(?:0x[0-9a-f]+|0[0-7]*|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]*|\d+)){0,3}", host):
+        try:
+            ip_obj = ipaddress.ip_address(host)
+        except ValueError as exc:
+            raise ValueError(f"安全拦截：禁止使用混淆数字地址「{host}」") from exc
+        if _ip_is_blocked(ip_obj):
+            raise ValueError(f"安全拦截：禁止向回环/私网/链路本地地址 {ip_obj} 发起连接")
+    else:
+        ip_obj = None
+        try:
+            ip_obj = ipaddress.ip_address(host)
+        except ValueError:
+            ip_obj = None
+        if ip_obj is not None and _ip_is_blocked(ip_obj):
+            raise ValueError(f"安全拦截：禁止向回环/私网/链路本地地址 {ip_obj} 发起连接")
+
+    # 域名解析后的全部 A/AAAA 记录都必须落在公网段，防 DNS 绑定内网与云元数据
+    if ip_obj is None:
+        resolved: list[ipaddress._BaseAddress] = []
+        try:
+            for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+                try:
+                    resolved.append(ipaddress.ip_address(info[4][0]))
+                except ValueError:
+                    continue
+        except OSError:
+            resolved = []
+        for rip in resolved:
+            if _ip_is_blocked(rip):
+                raise ValueError(f"安全拦截：主机 {host} 解析到内网/回环地址 {rip}，已拒绝")
+    return url
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """禁用自动重定向，避免公网地址 302 跳转到内网/云元数据形成 SSRF 绕过。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        return None
+
 
 def ensure_connectors_seeded(conn: sqlite3.Connection) -> None:
     ts = now_iso()
@@ -59,7 +152,9 @@ def list_connectors(conn: sqlite3.Connection) -> dict[str, Any]:
     conns = []
     for r in conn.execute("SELECT * FROM external_connectors ORDER BY created_at DESC, connector_id ASC").fetchall():
         d = dict(r)
-        d["has_auth"] = bool(d.pop("auth_header_enc", ""))
+        has_auth = bool(d.pop("auth_header_enc", ""))
+        d["has_auth"] = has_auth
+        d["auth_header_masked"] = "已加密存储（******）" if has_auth else ""
         d["is_enabled"] = bool(d["is_enabled"])
         conns.append(d)
     logs = [
@@ -87,6 +182,9 @@ def upsert_connector(
     clean_name = name.strip()
     if not clean_name:
         raise ValueError("连接器名称不能为空")
+    clean_url = validate_endpoint_url(endpoint_url)
+    if target_table and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", target_table.strip()):
+        raise ValueError("target_table 仅允许合法表名标识符")
     ts = now_iso()
     enc_auth = security.encrypt_secret(auth_header) if auth_header.strip() else ""
 
@@ -98,7 +196,7 @@ def upsert_connector(
                 SET name=?, system_type=?, direction=?, endpoint_url=?, auth_header_enc=?, target_table=?, schedule_cron=?, is_enabled=?
                 WHERE connector_id=?
                 """,
-                (clean_name, system_type, direction, endpoint_url.strip(), enc_auth, target_table, schedule_cron, 1 if is_enabled else 0, connector_id),
+                (clean_name, system_type, direction, clean_url, enc_auth, target_table, schedule_cron, 1 if is_enabled else 0, connector_id),
             )
         else:
             conn.execute(
@@ -107,7 +205,7 @@ def upsert_connector(
                 SET name=?, system_type=?, direction=?, endpoint_url=?, target_table=?, schedule_cron=?, is_enabled=?
                 WHERE connector_id=?
                 """,
-                (clean_name, system_type, direction, endpoint_url.strip(), target_table, schedule_cron, 1 if is_enabled else 0, connector_id),
+                (clean_name, system_type, direction, clean_url, target_table, schedule_cron, 1 if is_enabled else 0, connector_id),
             )
         cid = connector_id
     else:
@@ -120,7 +218,7 @@ def upsert_connector(
             (connector_id, name, system_type, direction, endpoint_url, auth_header_enc, target_table, schedule_cron, is_enabled, last_sync_at, last_status, created_at)
             VALUES (?,?,?,?,?,?,?,?,?,'','就绪',?)
             """,
-            (cid, clean_name, system_type, direction, endpoint_url.strip(), enc_auth, target_table, schedule_cron, 1 if is_enabled else 0, ts),
+            (cid, clean_name, system_type, direction, clean_url, enc_auth, target_table, schedule_cron, 1 if is_enabled else 0, ts),
         )
     append_audit(
         conn, actor=actor, action_type="配置外部系统连接器", target_obj=f"{cid} ({clean_name})",
@@ -130,7 +228,9 @@ def upsert_connector(
     row = conn.execute("SELECT * FROM external_connectors WHERE connector_id = ?", (cid,)).fetchone()
     assert row is not None
     d = dict(row)
-    d["has_auth"] = bool(d.pop("auth_header_enc", ""))
+    has_auth = bool(d.pop("auth_header_enc", ""))
+    d["has_auth"] = has_auth
+    d["auth_header_masked"] = "已加密存储（******）" if has_auth else ""
     d["is_enabled"] = bool(d["is_enabled"])
     return d
 
@@ -185,20 +285,22 @@ def sync_connector(
         json.dumps({"cid": connector_id, "target": target, "records": records[:50]}, ensure_ascii=False, sort_keys=True).encode("utf-8")
     ).hexdigest()[:24]
     outbox_id = ""
-    if not dry_run and str(row["endpoint_url"] or "").startswith(("http://", "https://")):
+    if not dry_run:
+        live_url = validate_endpoint_url(str(row["endpoint_url"] or ""))
         outbox_id = enqueue_outbox(conn, connector_id=connector_id, idempotency_key=idem_key, payload=envelope)
         headers = {"Content-Type": "application/json", "Idempotency-Key": idem_key}
         auth_plain = security.decrypt_secret(str(row["auth_header_enc"] or ""))
         if auth_plain:
             headers["Authorization"] = auth_plain if auth_plain.startswith("Bearer ") else f"Bearer {auth_plain}"
         req = urllib.request.Request(
-            str(row["endpoint_url"]),
+            live_url,
             data=json.dumps(envelope, ensure_ascii=False).encode("utf-8"),
             headers=headers,
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            opener = urllib.request.build_opener(_NoRedirectHandler())
+            with opener.open(req, timeout=10) as resp:
                 http_status = int(resp.status)
             _mark_outbox_result(conn, outbox_id=outbox_id, ok_flag=http_status < 400, http_code=http_status, err_msg="")
         except Exception as exc:
@@ -337,8 +439,10 @@ def process_pending_outbox(conn: Any, *, limit: int = 10) -> dict[str, int]:
     for r in rows:
         oid = str(r["outbox_id"])
         url = str(r["endpoint_url"] or "")
-        if not url.startswith(("http://", "https://")):
-            _mark_outbox_result(conn, outbox_id=oid, ok_flag=False, http_code=0, err_msg="无效 endpoint_url")
+        try:
+            url = validate_endpoint_url(url)
+        except ValueError as exc:
+            _mark_outbox_result(conn, outbox_id=oid, ok_flag=False, http_code=0, err_msg=str(exc)[:180])
             retried += 1
             continue
         headers = {"Content-Type": "application/json", "Idempotency-Key": str(r["idempotency_key"])}
@@ -352,7 +456,8 @@ def process_pending_outbox(conn: Any, *, limit: int = 10) -> dict[str, int]:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
+            opener = urllib.request.build_opener(_NoRedirectHandler())
+            with opener.open(req, timeout=8) as resp:
                 code = int(resp.status)
             _mark_outbox_result(conn, outbox_id=oid, ok_flag=code < 400, http_code=code, err_msg="")
             if code < 400:

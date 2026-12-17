@@ -51,7 +51,7 @@ DEFAULT_CLEANING_OPERATORS: list[dict[str, Any]] = [
         "step_no": 3,
         "name": "单位与包装规格换算",
         "stage": "结构口径",
-        "description": "按企业包装换算表（箱/提/打/盒→件）自动统一计量单位；遇到未登记箱规时主动提问确认。",
+        "description": "按企业包装换算表（箱/提/打/盒→标准箱）自动统一计量单位；遇到未登记箱规时主动提问确认。",
         "is_enabled": 1,
         "is_locked": 0,
         "params": {"unit_map": {"箱": 12, "提": 6, "打": 12, "件": 1, "盒": 1}},
@@ -166,7 +166,7 @@ DEFAULT_CLEANING_PLAYBOOKS: list[dict[str, Any]] = [
         "playbook_id": "CPB-FOOD-CPG",
         "name": "食品快消标准清洗模板",
         "industry": "食品/快消",
-        "description": "启用箱件换算(1箱=12件)、大促尖峰豁免保护(3σ)、部分断货还原(1.85x)、在售断周补0与赠品剔除。",
+        "description": "启用箱盒换算(1箱=12盒)、大促尖峰豁免保护(3σ)、部分断货还原(1.85x)、在售断周补0与赠品剔除。",
         "is_builtin": 1,
         "operator_overrides": {
             "cop_03_unit_convert": {"enabled": True, "params": {"unit_map": {"箱": 12, "提": 6, "件": 1, "盒": 1}}},
@@ -596,7 +596,7 @@ def run_ai_cleaning_diagnosis(
                 exception_reasons.append(f"检测到 {cnt} 条负值退货单，请确认隔离或红冲口径")
         elif oid == "cop_03_unit_convert":
             box_r = op["params"].get("unit_map", {}).get("箱", 12)
-            action_desc = f"按企业箱规字典（1箱={box_r}件）归一化 {cnt} 条单位混用记录"
+            action_desc = f"按企业箱规字典（1箱={box_r}盒）归一化 {cnt} 条单位混用记录"
         elif oid == "cop_10_stockout_uncensor":
             action_desc = f"标记 {profile['stockout_zero_rows']} 条全周断货零销 + 预览还原 {profile['stockout_partial_rows']} 条部分断货潜在需求"
         elif oid == "cop_12_cross_table_guard":
@@ -836,7 +836,7 @@ def _execute_selected_cleaning_steps(
                     )
                     r["actual_qty"] = new_v
                     stats["unit_converted"] += 1
-                    logs.append((batch_id, "单位换算", f"{r['sku_id']}/{r['week_start']}", f"cop_03 (1{u_name}={mult}件)", 1, str(r["raw_qty"]), str(new_v), str(adj), "已处理", ts, note))
+                    logs.append((batch_id, "单位换算", f"{r['sku_id']}/{r['week_start']}", f"cop_03 (换算系数×{mult})", 1, str(r["raw_qty"]), str(new_v), str(adj), "已处理", ts, note))
                     break
 
     # 4. 渠道归一化 & 赠品剔除

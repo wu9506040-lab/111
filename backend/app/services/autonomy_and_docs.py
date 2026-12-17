@@ -396,7 +396,7 @@ def parse_rule_document(
     if box_m:
         cnt = int(box_m.group(1))
         config_patches["cleaning"]["cop_03_unit_convert"] = {"enabled": True, "params": {"unit_map": {"箱": cnt, "提": 6, "件": 1, "盒": 1}}}
-        extracted_rules.append({"domain": "数据清洗", "category": "数据质量", "title": f"箱件换算 1箱={cnt}件", "detail": f"自动配置单位换算算子：1箱={cnt}件"})
+        extracted_rules.append({"domain": "数据清洗", "category": "数据质量", "title": f"箱盒换算 1箱={cnt}盒", "detail": f"自动配置单位换算算子：1箱={cnt}盒"})
     elif "箱" in text:
         clarifications.append({
             "domain": "数据清洗",
@@ -404,8 +404,8 @@ def parse_rule_document(
             "severity": "高",
             "question": "制度文档提到了按“箱”发货，但未写明箱规换算率，请问标准换算比例是多少？",
             "context_detail": f"来自文档《{filename}》，缺少 1箱=N件 换算定义。",
-            "options": ["1箱=12件（常见快消）", "1箱=24件（标准整箱）", "1箱=6件（礼盒大箱）"],
-            "recommended_option": "1箱=12件（常见快消）",
+            "options": ["1箱=12盒（常见快消）", "1箱=24盒（标准整箱）", "1箱=6盒（礼盒大箱）"],
+            "recommended_option": "1箱=12盒（常见快消）",
         })
 
     if re.search(r"(?:大促|双11|双12|年货节).{0,12}(?:保留|不平滑|不压扁|豁免|保护)", text):
@@ -868,7 +868,7 @@ def run_full_chain_auto_plan(
         })
     else:
         exc_cnt += 1
-        delta_desc = f"12周总量变动 {dem_delta_pct:.1f}%（{delta_12w:+,.0f} 件）" if has_valid_base else f"首次生成 12 周预测总量 {sd_dem.get('total_12w_after', 0):,.0f} 件"
+        delta_desc = f"12周总量变动 {dem_delta_pct:.1f}%（{delta_12w:+,.0f} 箱）" if has_valid_base else f"首次生成 12 周预测总量 {sd_dem.get('total_12w_after', 0):,.0f} 箱"
         create_clarification(
             conn,
             domain="需求预测",
@@ -922,7 +922,7 @@ def run_full_chain_auto_plan(
             owner_role="需求计划员",
             severity="高" if shortage_suggested else "中",
             question=f"MPS 核算出 {len(suggested_list)} 张净需求建议工单（齐套 {len(kitted_suggested)} 张 / 缺料 {len(shortage_suggested)} 张），是否下发至排产池？",
-            context_detail=f"总补产需求 {sum(float(x.get('suggested_qty') or 0) for x in suggested_list):,.0f} 件，缺料项将自动同步采购请购。",
+            context_detail=f"总补产需求 {sum(float(x.get('suggested_qty') or 0) for x in suggested_list):,.0f} 箱，缺料项将自动同步采购请购。",
             options=["立即将齐套建议工单转入 APS 排产（推荐）", "暂缓下发，先在 S&OP 核对物料"],
             recommended_option="立即将齐套建议工单转入 APS 排产（推荐）",
             source_ref="MPS-PREVIEW",

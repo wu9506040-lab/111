@@ -67,7 +67,7 @@ def _compute_sop_briefing(
             "topic_no": 1,
             "title": f"{focus_month} 产销平衡方案拍板（推荐：{best_scene['scenario_name']}）",
             "owner": "S&OP 经理 / 厂长",
-            "fact": f"焦点月需求 {sop_ov['kpis']['focus_demand']:,.0f} 件 vs 有效产能 {sop_ov['kpis']['focus_capacity']:,.0f} 件，缺口 {sop_ov['kpis']['focus_gap']:,.0f} 件。",
+            "fact": f"焦点月需求 {sop_ov['kpis']['focus_demand']:,.0f} 箱 vs 有效产能 {sop_ov['kpis']['focus_capacity']:,.0f} 箱，缺口 {sop_ov['kpis']['focus_gap']:,.0f} 箱。",
             "recommendation": f"采用 {best_scene['scenario_name']}（预计额外成本 {sc_cost:.2f} 万元，OTD 升至 {sc_otd:.1f}%）。",
         })
     if urgent_procs:
@@ -115,9 +115,9 @@ def _compute_sop_briefing(
         {
             "title": f"二、{focus_month} 产销平衡与 S0–S3 场景对比",
             "bullets": [
-                f"焦点月总需求 {sop_ov['kpis']['focus_demand']:,.0f} 件，有效产能 {sop_ov['kpis']['focus_capacity']:,.0f} 件，产销缺口 {sop_ov['kpis']['focus_gap']:,.0f} 件。",
+                f"焦点月总需求 {sop_ov['kpis']['focus_demand']:,.0f} 箱，有效产能 {sop_ov['kpis']['focus_capacity']:,.0f} 箱，产销缺口 {sop_ov['kpis']['focus_gap']:,.0f} 箱。",
                 *[
-                    f"{sc['scenario_name']}：缺口 {sc['gap_qty']:,.0f} 件 / 增量成本 {float(sc.get('extra_cost_wan') or 0.0):.2f} 万元 / 预计 OTD {float(sc.get('est_otd_pct') or 0.0):.1f}%"
+                    f"{sc['scenario_name']}：缺口 {sc['gap_qty']:,.0f} 箱 / 增量成本 {float(sc.get('extra_cost_wan') or 0.0):.2f} 万元 / 预计 OTD {float(sc.get('est_otd_pct') or 0.0):.1f}%"
                     for sc in (sop_ov.get("scenarios") or [])
                 ],
             ],
@@ -150,7 +150,7 @@ def _compute_sop_briefing(
         "version": ver,
         "executive_summary": (
             f"截至基准日 {as_of}，全厂预测准度 {acc_pct}%、排程准时率 {active_plan['otd_pct']}%。"
-            f"{focus_month} 产销缺口 {sop_ov['kpis']['focus_gap']:,.0f} 件，需重点拍板 {len(decision_topics)} 项议题"
+            f"{focus_month} 产销缺口 {sop_ov['kpis']['focus_gap']:,.0f} 箱，需重点拍板 {len(decision_topics)} 项议题"
             f"（含 {len(urgent_procs)} 项紧急采购锁料）。"
         ),
         "sections": sections,

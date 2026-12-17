@@ -15,6 +15,8 @@ const CockpitPage = lazy(() => import('./pages/CockpitPage'));
 const DemandPage = lazy(() => import('./pages/DemandPage'));
 const GovernanceCenter = lazy(() => import('./pages/GovernanceCenter'));
 const SopPage = lazy(() => import('./pages/SopPage'));
+const ExecutionPage = lazy(() => import('./pages/ExecutionPage'));
+const CoreConfigPage = lazy(() => import('./pages/CoreConfigPage'));
 
 interface FreshnessLine {
   key: string; label: string; status: string;
@@ -32,6 +34,8 @@ const NAV_ITEMS: NavItem[] = [
   { path: '/demand', label: '销售预测' },
   { path: '/sop', label: '库存健康' },
   { path: '/aps', label: '智能排产 (MPS/APS)' },
+  { path: '/execution', label: '车间执行' },
+  { path: '/config', label: '核心配置' },
 ];
 
 function ShellLayout() {
@@ -280,11 +284,11 @@ function ShellLayout() {
                 <Route path="/demand" element={<DemandPage />} />
                 <Route path="/sop" element={<SopPage />} />
                 <Route path="/aps" element={<ApsPage />} />
+                <Route path="/execution" element={<ExecutionPage />} />
+                <Route path="/config" element={<CoreConfigPage />} />
                 <Route path="/governance" element={<GovernanceCenter />} />
-                {/* 兼容旧入口与通知深链：统一收口到双层治理中心 */}
-                <Route path="/config" element={<Navigate to="/governance?layer=admin" replace />} />
+                {/* 兼容旧入口与通知深链 */}
                 <Route path="/ops" element={<Navigate to="/governance?layer=ops" replace />} />
-                <Route path="/execution" element={<Navigate to="/" replace />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             </Suspense>

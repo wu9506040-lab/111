@@ -225,7 +225,7 @@ def refresh_seasonal_baseline(conn: sqlite3.Connection) -> dict[str, Any]:
 
     hist_rows = conn.execute(
         """
-        SELECT sku_id, week_start, SUM(CASE WHEN actual_qty IS NOT NULL THEN actual_qty ELSE 0 END) AS qty
+        SELECT sku_id, week_start, SUM(COALESCE(uncensored_qty, actual_qty, 0)) AS qty
         FROM sales_history
         WHERE is_duplicate = '否'
         GROUP BY sku_id, week_start
@@ -507,9 +507,12 @@ def ensure_v74_integrity(conn: sqlite3.Connection) -> dict[str, Any]:
     result: dict[str, Any] = {}
     result["factory_fixed"] = _cleanup_dirty_factories(conn)
 
-    # SKU 统一「箱」计量口径
+    # SKU / 订单 / 指标目录统一「箱」计量口径（清零裸「件/盒」单位字段）
     cur_u = conn.execute("UPDATE skus SET unit = '箱' WHERE COALESCE(unit, '') != '箱'")
     result["sku_unit_fixed"] = cur_u.rowcount or 0
+    cur_so_u = conn.execute("UPDATE sales_orders SET unit = '箱' WHERE TRIM(COALESCE(unit, '')) IN ('件', '盒')")
+    result["order_unit_fixed"] = cur_so_u.rowcount or 0
+    conn.execute("UPDATE metric_catalog SET unit = '箱' WHERE TRIM(COALESCE(unit, '')) = '件'")
 
     # 底表文本单位净化（数量「N 件」→「N 箱」；箱规公式 1箱=12件 → 1箱=12盒）
     unit_targets: dict[str, tuple[str, ...]] = {

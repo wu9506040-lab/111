@@ -1695,6 +1695,8 @@ def _solve_single_plan(
                 "rerouted_from": "",
                 "atp_unlocked": False,
                 "material_eta_date": str(j.get("_material_eta_date") or j.get("material_eta_date") or ""),
+                "material_usable_date": str(j.get("material_usable_date") or ""),
+                "material_qa_hold_hours": float(j.get("material_qa_hold_hours") or 0.0),
                 "rolled_to_next_week": False,
                 "start_day": None,
                 "start_hour": 0.0,
@@ -1886,6 +1888,7 @@ def solve_with_operators(
             FROM work_orders w
             LEFT JOIN skus s ON s.sku_id = w.sku_id
             WHERE (? = 'all' OR w.factory_code = ?)
+              AND COALESCE(w.exec_status, '') != '已完工' AND COALESCE(w.plan_qty, 0) > 0
             ORDER BY w.due_date, w.mo_id
             """,
             (factory or "all", factory or "all"),
@@ -2633,13 +2636,33 @@ def sync_all_work_order_material_etas(conn: Any, work_orders: list[dict[str, Any
         except (TypeError, ValueError):
             lead_days = 7
         lead_eta_map[str(mr["material_id"])] = (base_day + timedelta(days=lead_days)).isoformat()
+    try:
+        from backend.app.services import planning_policy
+
+        raw_qa_hold_h = max(0.0, float(planning_policy.get_shared_policy(conn)["policy"].get("raw_qa_hold_hours") or 0.0))
+    except Exception:
+        raw_qa_hold_h = 0.0
+    import math as _math
+
     updated = 0
     for wo in work_orders:
         eta = _compute_work_order_material_eta(wo, bom_by_sku, inv_map, lead_eta_map)
         wo["_material_eta_date"] = eta
+        usable = ""
+        if eta:
+            try:
+                usable = (date.fromisoformat(eta[:10]) + timedelta(days=1 if raw_qa_hold_h > 8.0 else 0)).isoformat() if raw_qa_hold_h > 0 else eta
+            except ValueError:
+                usable = eta
         old_eta = str(wo.get("material_eta_date") or "")
-        if old_eta != eta:
-            conn.execute("UPDATE work_orders SET material_eta_date = ? WHERE mo_id = ?", (eta, str(wo["mo_id"])))
+        old_usable = str(wo.get("material_usable_date") or "")
+        wo["material_usable_date"] = usable
+        wo["material_qa_hold_hours"] = round(raw_qa_hold_h, 2)
+        if old_eta != eta or old_usable != usable:
+            conn.execute(
+                "UPDATE work_orders SET material_eta_date = ?, material_usable_date = ?, material_qa_hold_hours = ? WHERE mo_id = ?",
+                (eta, usable, round(raw_qa_hold_h, 2), str(wo["mo_id"])),
+            )
             wo["material_eta_date"] = eta
             updated += 1
     return updated
@@ -2712,6 +2735,7 @@ def get_aps_overview(
             FROM work_orders w
             LEFT JOIN skus s ON s.sku_id = w.sku_id
             WHERE (? = 'all' OR w.factory_code = ?)
+              AND COALESCE(w.exec_status, '') != '已完工' AND COALESCE(w.plan_qty, 0) > 0
             ORDER BY w.due_date, w.mo_id
             """,
             (factory or "all", factory or "all"),
@@ -2877,6 +2901,9 @@ def get_aps_overview(
             item["manual_override_note"] = str(w_ref.get("manual_override_note") or "")
         if not item.get("material_eta_date"):
             item["material_eta_date"] = str(w_ref.get("_material_eta_date") or w_ref.get("material_eta_date") or "")
+        if not item.get("material_usable_date"):
+            item["material_usable_date"] = str(w_ref.get("material_usable_date") or item.get("material_eta_date") or "")
+        item.setdefault("material_qa_hold_hours", float(w_ref.get("material_qa_hold_hours") or 0.0))
     for ls in active_plan.get("line_summary") or []:
         l_ref = lines.get(str(ls.get("line_code") or "")) or {}
         if "continuous_ops" not in ls:
@@ -4748,39 +4775,78 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
         end_d = str(it.get("end_date") or "")[:10]
         line = lines.get(str(it.get("line_code") or ""), {})
 
-        # 1) 食品真实多工序路线 + 硬等待
+        # 1) 企业配置的真实多工序路线（routing_operations：工序/线/节拍/最小静置/最大等待/副资源）+ 硬等待
+        db_ops = route_by_sku.get(sid, [])
+        if len(db_ops) == 1 and ("标准工序" in str(db_ops[0].get("op_name") or "") or "默认工艺路线" in str(db_ops[0].get("notes") or "")):
+            # 仅系统合成的单工序占位路线：白盒展示沿用食品通用多工序模板（真实企业自定义路线优先）
+            db_ops = []
+        if len(db_ops) == 1 and ("标准工序" in str(db_ops[0].get("op_name") or "") or "默认工艺路线" in str(db_ops[0].get("notes") or "")):
+            # 仅系统合成的单工序占位路线：白盒展示沿用食品通用多工序模板（真实企业自定义路线优先）
+            db_ops = []
         tpl = _FOOD_ROUTE_TEMPLATES.get(cat, _FOOD_ROUTE_TEMPLATES["_default"])
         proc_total = sum(x[1] for x in tpl) or 1.0
         route_ops: list[dict[str, Any]] = []
         cursor_h = 0.0
-        for idx, (op_name, ratio, wait_h, resource) in enumerate(tpl, start=1):
-            dur = round(plan_h * ratio / proc_total, 2) if ratio > 0 else 0.0
-            route_ops.append(
-                {
-                    "op_seq": idx,
-                    "op_name": op_name,
-                    "duration_hours": dur,
-                    "wait_after_hours": wait_h,
-                    "is_hard_wait": wait_h > 0,
-                    "resource": resource,
-                    "start_offset_h": round(cursor_h, 2),
-                }
-            )
-            cursor_h += dur + wait_h
-        db_route_names = [str(r["op_name"]) for r in route_by_sku.get(sid, [])]
+        if db_ops:
+            for idx, op in enumerate(db_ops, start=1):
+                op_rate = max(1.0, float(op.get("std_rate") or 60.0))
+                dur = round(qty / op_rate, 2) if qty > 0 else round(plan_h, 2)
+                wait_h = round(float(op.get("wait_after_hours") or 0.0), 2)
+                max_wait = round(float(op.get("max_wait_hours") or 0.0), 2)
+                route_ops.append(
+                    {
+                        "op_seq": int(op.get("op_seq") or idx),
+                        "op_name": str(op.get("op_name") or f"工序{idx}"),
+                        "line_code": str(op.get("line_code") or ""),
+                        "std_rate": round(op_rate, 2),
+                        "duration_hours": dur,
+                        "wait_after_hours": wait_h,
+                        "max_wait_hours": max_wait,
+                        "is_hard_wait": wait_h > 0,
+                        "resource": str(op.get("aux_resource") or ""),
+                        "station_count": int(op.get("station_count") or 1),
+                        "crew_count": int(op.get("crew_count") or 0),
+                        "mold_count": int(op.get("mold_count") or 0),
+                        "start_offset_h": round(cursor_h, 2),
+                        "is_current_line": str(op.get("line_code") or "") == str(it.get("line_code") or ""),
+                    }
+                )
+                cursor_h += dur + wait_h
+        else:
+            for idx, (op_name, ratio, wait_h, resource) in enumerate(tpl, start=1):
+                dur = round(plan_h * ratio / proc_total, 2) if ratio > 0 else 0.0
+                route_ops.append(
+                    {
+                        "op_seq": idx,
+                        "op_name": op_name,
+                        "duration_hours": dur,
+                        "wait_after_hours": wait_h,
+                        "max_wait_hours": 0.0,
+                        "is_hard_wait": wait_h > 0,
+                        "resource": resource,
+                        "start_offset_h": round(cursor_h, 2),
+                    }
+                )
+                cursor_h += dur + wait_h
+        db_route_names = [str(r["op_name"]) for r in db_ops]
         it["route_operations"] = route_ops
         it["route_source"] = " / ".join(db_route_names) if db_route_names else "食品通用工艺模板"
         it["cooling_hold_hours"] = sum(x["wait_after_hours"] for x in route_ops if "冷却" in x["op_name"])
-        it["qa_hold_hours"] = sum(x["wait_after_hours"] for x in route_ops if "QA" in x["op_name"])
+        it["qa_hold_hours"] = sum(x["wait_after_hours"] for x in route_ops if "QA" in x["op_name"] or "静置" in x["op_name"])
         it["hard_wait_hours"] = round(it["cooling_hold_hours"] + it["qa_hold_hours"], 2)
+        it["route_max_wait_hours"] = round(sum(float(x.get("max_wait_hours") or 0.0) for x in route_ops), 2)
+        it["route_lines"] = [str(x.get("line_code") or "") for x in route_ops if x.get("line_code")]
 
-        # 2) 班组人数 / 模具 / 主机设备 二级约束
+        # 2) 班组人数 / 模具 / 主机设备 二级约束（优先取企业工艺路线配置的 crew/mold，缺省按产线节拍推算）
         net_rate = max(1.0, float(it.get("net_rate") or line.get("net_rate") or 60.0))
         stations = max(1, int(line.get("parallel_stations") or 1))
-        it["staff_count"] = int(max(4, round(net_rate / 28.0) + 3 * stations))
-        it["mold_count"] = int(max(1, round(qty / 900.0) + (1 if cat in ("糕点", "糖果", "礼盒") else 0)))
+        db_staff = max([int(x.get("crew_count") or 0) for x in route_ops] + [0])
+        db_molds = max([int(x.get("mold_count") or 0) for x in route_ops] + [0])
+        it["staff_count"] = db_staff if db_staff > 0 else int(max(4, round(net_rate / 28.0) + 3 * stations))
+        it["mold_count"] = db_molds if db_molds > 0 else int(max(1, round(qty / 900.0) + (1 if cat in ("糕点", "糖果", "礼盒") else 0)))
         equip_by_cat = {"糕点": "隧道烤炉 + 枕式包装机 + 金检机", "糖果": "熬糖锅 + 浇注成型线 + 金检机", "礼盒": "自动装盒机 + 封箱线 + 金检机", "饮料": "UHT 杀菌机 + 无菌灌装机 + 金检机", "冲调": "混合制粒机 + 粉剂包装机 + 金检机", "零食": "烘烤线 + 内袋封装机 + 金检机"}
         it["equipment"] = equip_by_cat.get(cat, "通用食品加工线 + 金检机")
+        hold_label = str((it.get("route_operations") or [{}])[0].get("op_name") or "冷却/质检静置") if False else "冷却/质检静置"
         it["shift_plan"] = "早班 08:00–16:00" + (" + 中班 16:00–24:00（加班/双班）" if plan_h > 8.0 else "（单班）") + " · 夜班不排产"
 
         # 3) BOM 标准损耗率与就地缺料处置所需缺口

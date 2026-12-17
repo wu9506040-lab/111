@@ -109,86 +109,114 @@ def get_sop_overview(
     focus_month: str | None = None,
 ) -> dict[str, Any]:
     """实时聚合三层预测需求 vs 产线日历有效产能，动态识别峰值月与瓶颈产线并计算 S0-S3 场景。"""
+    from backend.app.services import capacity as capacity_engine
+
     weekly_demand = forecasting.get_three_layer_weekly_rows(conn, version=version, factory=factory)
+    base = capacity_engine.load_capacity_base(conn, factory=factory)
+    sku_cat = {str(r["sku_id"]): str(r.get("category") or "其他") for r in base["skus"].values()}
 
     dem_mc: dict[tuple[str, str], float] = defaultdict(float)
     dem_m: dict[str, float] = defaultdict(float)
+    month_sku_qty: dict[tuple[str, str], float] = defaultdict(float)
+    months_set: set[str] = set()
     for row in weekly_demand:
-        m = row["month_key"]
-        c = row["category"]
-        q = float(row["current_qty"])
+        m = str(row["month_key"])
+        c = str(row["category"])
+        sid = str(row["sku_id"])
+        q = float(row["current_qty"] or 0.0)
         dem_mc[(m, c)] += q
         dem_m[m] += q
+        month_sku_qty[(m, sid)] += q
+        months_set.add(m)
 
-    cap_sql = """
-        SELECT c.month_key, c.factory_code, c.line_code, c.line_name, l.category, l.net_rate,
-               SUM(c.available_hours) AS avail_h,
-               SUM(c.theoretical_cap) AS theo_cap,
-               SUM(c.effective_cap) AS eff_cap
-        FROM line_weekly_calendar c
-        JOIN production_lines l ON l.line_code = c.line_code
-        WHERE (? = 'all' OR c.factory_code = ?)
-        GROUP BY c.month_key, c.factory_code, c.line_code, c.line_name, l.category, l.net_rate
-        ORDER BY c.month_key, c.line_code
-    """
-    cap_rows = conn.execute(cap_sql, (factory or "all", factory or "all")).fetchall()
-    cap_mc: dict[tuple[str, str], dict[str, Any]] = {}
-    cap_m: dict[str, float] = defaultdict(float)
-    for r in cap_rows:
-        m = str(r["month_key"])
-        cat = str(r["category"])
-        eff = round(float(r["eff_cap"] or 0.0), 1)
-        cap_mc[(m, cat)] = {
-            "line_code": str(r["line_code"]),
-            "line_name": str(r["line_name"]),
-            "factory_code": str(r["factory_code"]),
-            "net_rate": float(r["net_rate"] or 65.0),
-            "avail_hours": round(float(r["avail_h"] or 0.0), 1),
-            "effective_cap": eff,
-        }
-        cap_m[m] += eff
+    # 月度标准工时口径：可用工时来自企业产线周历逐周汇总到自然月；需求工时按 SKU 完整工艺路线逐工序归集到产线
+    avail_override: dict[tuple[str, str], tuple[float, float]] = {}
+    for r in conn.execute(
+        """
+        SELECT month_key, line_code, SUM(available_hours) AS ah, AVG(eff_ratio) AS er
+        FROM line_weekly_calendar
+        WHERE (? = 'all' OR factory_code = ?)
+        GROUP BY month_key, line_code
+        """,
+        (factory or "all", factory or "all"),
+    ).fetchall():
+        ah = round(float(r["ah"] or 0.0), 2)
+        er = max(0.5, min(1.0, float(r["er"] if r["er"] is not None else 0.95)))
+        avail_override[(str(r["month_key"]), str(r["line_code"]))] = (ah, round(ah / er, 2) if ah > 0 else 0.0)
+    month_demands = [
+        {"sku_id": sid, "week_start": m, "qty": q} for (m, sid), q in month_sku_qty.items()
+    ]
+    all_snap = capacity_engine.compute_capacity(
+        conn, month_demands, factory=factory, base=base, availability_override=avail_override
+    )
+    all_weeks = all_snap["weeks"]
+    cap_m: dict[str, float] = {m: round(float(all_weeks.get(m, {}).get("effective_capacity_cases") or 0.0), 1) for m in months_set}
 
-    months = sorted(set(dem_m.keys()) | set(cap_m.keys()))
+    months = sorted(months_set)
     monthly_balance: list[dict[str, Any]] = []
     for m in months:
-        d = round(dem_m.get(m, 0.0), 1)
-        c = round(cap_m.get(m, 0.0), 1)
+        snap = all_weeks.get(m, {})
+        d = round(float(snap.get("demand_qty") or dem_m.get(m, 0.0)), 1)
+        c = round(float(snap.get("effective_capacity_cases") or 0.0), 1)
         gap = round(c - d, 1)
         gap_rate = round((gap / d) * 100.0, 1) if d > 0 else 0.0
+        bn_gap = round(float(snap.get("bottleneck_gap_cases") or 0.0), 1)
         if gap >= 0:
-            st, note = "产能充足", f"{m} 产能整体富余 {gap:+,.0f} 箱，可作为提前备货或检修窗口"
+            st, note = "产能充足", f"{m} 产能整体富余 {gap:+,.0f} 箱（工时余量 {max(0.0, float(snap.get('available_hours') or 0.0) - float(snap.get('demand_hours') or 0.0)):,.1f}h），可作为提前备货或检修窗口"
         elif gap_rate >= -5.0:
             st, note = "轻微缺口", f"{m} 缺口仅 {abs(gap_rate):.1f}%，班后小幅加班即可消化"
         else:
-            st, note = "缺口需处置", f"{m} 为需求高峰月（缺口 {abs(gap):,.0f} 箱），需提前锁料并启动加班/外协方案"
+            st, note = "缺口需处置", f"{m} 为需求高峰月（按标准工时的瓶颈结构性缺口 {bn_gap:,.0f} 箱），需提前锁料并启动加班/外协方案"
         monthly_balance.append({
             "month": m,
             "demand_qty": d,
             "capacity_qty": c,
             "gap_qty": gap,
             "gap_rate_pct": gap_rate,
+            "demand_hours": round(float(snap.get("demand_hours") or 0.0), 2),
+            "available_hours": round(float(snap.get("available_hours") or 0.0), 2),
+            "load_pct": round(float(snap.get("bottleneck_load_pct") or 0.0), 1),
+            "weighted_load_pct": round(float(snap.get("weighted_load_pct") or 0.0), 1),
+            "planned_output_qty": round(float(snap.get("planned_output_cases") or 0.0), 1),
+            "bottleneck_gap_qty": bn_gap,
+            "bottleneck_line": str(snap.get("bottleneck_line") or ""),
+            "bottleneck_line_name": str(snap.get("bottleneck_line_name") or ""),
+            "mix_cases_per_hour": round(float(snap.get("mix_cases_per_hour") or 0.0), 3),
             "status": st,
             "note": note,
         })
 
-    # 若未传或月份不存在，自动聚焦缺口最大的峰值月
     if not focus_month or focus_month not in months:
         peak = min(monthly_balance, key=lambda x: x["gap_qty"]) if monthly_balance else None
         resolved_focus = peak["month"] if peak else (months[0] if months else "")
     else:
         resolved_focus = focus_month
 
-    cats = sorted({k[1] for k in dem_mc.keys()} | {k[1] for k in cap_mc.keys()})
+    # 品类 × 月产能缺口（标准工时引擎；同一品类多条产线全部参与工时汇总，不再后者覆盖前者）
+    cats = sorted({sku_cat.get(str(r["sku_id"]), str(r["category"])) for r in weekly_demand})
+    cat_weeks: dict[str, dict[str, Any]] = {}
+    for cat in cats:
+        cat_skus = {sid for sid, c in sku_cat.items() if c == cat}
+        c_dem = [
+            {"sku_id": sid, "week_start": m, "qty": q}
+            for (m, sid), q in month_sku_qty.items()
+            if sid in cat_skus
+        ]
+        cs = capacity_engine.compute_capacity(
+            conn, c_dem, factory=factory, allowed_skus=cat_skus, base=base, availability_override=avail_override
+        )
+        cat_weeks[cat] = cs["weeks"]
     category_gaps: list[dict[str, Any]] = []
     rccp_focus: list[dict[str, Any]] = []
     for m in months:
         for cat in cats:
-            d = round(dem_mc.get((m, cat), 0.0), 1)
-            cinfo = cap_mc.get((m, cat), {"line_code": "—", "line_name": "—", "factory_code": "", "net_rate": 65.0, "avail_hours": 0.0, "effective_cap": 0.0})
-            c = cinfo["effective_cap"]
+            snap = cat_weeks.get(cat, {}).get(m, {})
+            d = round(float(snap.get("demand_qty") or dem_mc.get((m, cat), 0.0)), 1)
+            c = round(float(snap.get("effective_capacity_cases") or 0.0), 1)
             gap = round(c - d, 1)
             gap_rate = round((gap / d) * 100.0, 1) if d > 0 else 0.0
-            util = round((d / c) * 100.0, 1) if c > 0 else 0.0
+            util = round(float(snap.get("bottleneck_load_pct") or 0.0), 1)
+            bn_gap = round(float(snap.get("bottleneck_gap_cases") or 0.0), 1)
             if gap >= 0:
                 st, action = "富余", "产能富余，可承接提前备货或预防保养"
             elif gap_rate >= -5.0:
@@ -198,14 +226,17 @@ def get_sop_overview(
             item = {
                 "month": m,
                 "category": cat,
-                "line_code": cinfo["line_code"],
-                "line_name": cinfo["line_name"],
-                "net_rate": cinfo["net_rate"],
+                "line_code": str(snap.get("bottleneck_line") or "—"),
+                "line_name": str(snap.get("bottleneck_line_name") or "—"),
+                "net_rate": round(float(snap.get("mix_cases_per_hour") or 0.0), 3),
                 "demand_qty": d,
                 "capacity_qty": c,
                 "gap_qty": gap,
                 "gap_rate_pct": gap_rate,
                 "load_pct": util,
+                "demand_hours": round(float(snap.get("demand_hours") or 0.0), 2),
+                "available_hours": round(float(snap.get("available_hours") or 0.0), 2),
+                "bottleneck_gap_qty": bn_gap,
                 "status": st,
                 "advice": action,
             }
@@ -216,18 +247,18 @@ def get_sop_overview(
     rccp_focus.sort(key=lambda x: -x["load_pct"])
     bottleneck = rccp_focus[0] if rccp_focus else None
 
-    # 动态推导 S0-S3 场景指标（完全由当前聚焦月需求、瓶颈线节拍、缺口量与下月富余产能真实计算）
-    focus_dem = round(dem_m.get(resolved_focus, 0.0), 1)
-    focus_cap = round(cap_m.get(resolved_focus, 0.0), 1)
-    raw_gap_abs = max(0.0, round(focus_dem - focus_cap, 1))
-    bn_code = bottleneck["line_code"] if bottleneck else "瓶颈线"
-    bn_name = bottleneck["line_name"] if bottleneck else "核心瓶颈线"
-    bn_net = float(bottleneck["net_rate"]) if bottleneck else 65.0
+    focus_snap = all_weeks.get(resolved_focus, {})
+    focus_dem = round(float(focus_snap.get("demand_qty") or dem_m.get(resolved_focus, 0.0)), 1)
+    focus_cap = round(float(focus_snap.get("effective_capacity_cases") or cap_m.get(resolved_focus, 0.0)), 1)
+    raw_gap_abs = max(0.0, round(float(focus_snap.get("bottleneck_gap_cases") or 0.0), 1))
+    bn_code = str(focus_snap.get("bottleneck_line") or (bottleneck["line_code"] if bottleneck else "瓶颈线"))
+    bn_name = str(focus_snap.get("bottleneck_line_name") or (bottleneck["line_name"] if bottleneck else "核心瓶颈线"))
+    bn_net = max(1.0, float(focus_snap.get("mix_cases_per_hour") or (bottleneck["net_rate"] if bottleneck else 65.0)))
 
-    # 找到聚焦月之后的下一个月评估延交可行性
     f_idx = months.index(resolved_focus) if resolved_focus in months else -1
     next_m = months[f_idx + 1] if (0 <= f_idx < len(months) - 1) else None
-    next_m_gap = round(cap_m.get(next_m, 0.0) - dem_m.get(next_m, 0.0), 1) if next_m else 0.0
+    next_snap = all_weeks.get(next_m, {}) if next_m else {}
+    next_m_gap = round(float(next_snap.get("effective_capacity_cases") or cap_m.get(next_m, 0.0)) - float(next_snap.get("demand_qty") or dem_m.get(next_m, 0.0)), 1) if next_m else 0.0
 
     cost_params = aps.load_planning_cost_params(conn)
     ot_rate = float(cost_params["overtime_cost_per_hour"])

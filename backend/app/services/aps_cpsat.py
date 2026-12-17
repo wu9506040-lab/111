@@ -326,12 +326,18 @@ def optimize_cross_line_precedence_cpsat(
         for step_pos in range(len(ops) - 1):
             up_lc = str(ops[step_pos]["line_code"])
             dn_lc = str(ops[step_pos + 1]["line_code"])
-            wait_tenths = max(0, int(round(float(ops[step_pos].get("wait_after_hours") or 0.0) * 10)))
+            wait_h = float(ops[step_pos].get("wait_after_hours") or 0.0)
+            max_wait_h = float(ops[step_pos].get("max_wait_hours") or 0.0)
+            wait_tenths = max(0, int(round(wait_h * 10)))
+            max_wait_tenths = int(round(max_wait_h * 10)) if max_wait_h > 0 else 0
             up_jobs = [i for i in by_lc_indices.get(up_lc, []) if str(flat_jobs[i][2].get("sku_id")) == sku_id]
             dn_jobs = [i for i in by_lc_indices.get(dn_lc, []) if str(flat_jobs[i][2].get("sku_id")) == sku_id]
             for u_i in up_jobs:
                 for d_i in dn_jobs:
                     model.Add(starts[d_i] >= ends[u_i] + wait_tenths)
+                    if max_wait_tenths > wait_tenths:
+                        # 最大等待超时硬约束：后道必须在静置窗口内开工，避免半成品超时报废
+                        model.Add(starts[d_i] <= ends[u_i] + max_wait_tenths)
                     downstream_indices.add(d_i)
                     precedence_links += 1
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import ExecutablePlanModal from '../components/ExecutablePlanModal';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiDelete, apiGet, apiPost, apiPut, fmtNum } from '../api/client';
 import {
@@ -532,6 +533,7 @@ export default function ApsPage() {
   const [applyingRecId, setApplyingRecId] = useState<string>('');
   const [ganttZoom, setGanttZoom] = useState<'day' | 'shift' | 'hour'>('day');
   const [ganttStart, setGanttStart] = useState<string>('');
+  const [execPlanOpen, setExecPlanOpen] = useState<boolean>(false);
 
   // 车间生产计划指令单 & 仓库领料弹窗
   const [dispatchOpen, setDispatchOpen] = useState<boolean>(false);
@@ -2379,6 +2381,9 @@ export default function ApsPage() {
             onClick={() => { void handleUndo(); }}
           >
             ↩ 撤销
+          </button>
+          <button type="button" className="btn btn-sm btn-primary" data-open-exec-plan="1" onClick={() => setExecPlanOpen(true)} title="生成可直接下发车间的可执行生产计划表（产线×日期×班次×开机时刻×工序×领料清单）并导出 Excel">
+            📋 可执行计划表
           </button>
           <button type="button" className="btn btn-sm" data-open-create-wo="1" onClick={() => void ensureEditableAndRun('新增/急单插队', () => setCreateWoOpen(true))}>
             + 急单插队
@@ -4319,6 +4324,7 @@ export default function ApsPage() {
           </div>
         </div>
       )}
+      <ExecutablePlanModal open={execPlanOpen} onClose={() => setExecPlanOpen(false)} factory={factory} />
     </div>
   );
 }

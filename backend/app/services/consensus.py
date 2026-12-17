@@ -458,6 +458,7 @@ def get_scope(
                 "category": str(r["category"]),
                 "baseline_qty": float(r["baseline_qty"] or 0.0),
                 "factor_qty": float(r.get("factor_qty") or 0.0),
+                "cannibal_qty": float(r.get("cannibal_qty") or 0.0),
                 "event_qty": float(r.get("event_qty") or 0.0),
                 "current_qty": float(r["current_qty"] or 0.0),
                 "ci_lower": float(r["ci_lower"] or 0.0),
@@ -785,7 +786,7 @@ def get_consensus_board(
     tot_gap = round(tot_aps - tot_cons, 1)
     tot_fulfill = round(min(100.0, (tot_aps / tot_cons) * 100.0), 1) if tot_cons > 0 else 100.0
 
-    # 与经营总览 100% 同源的 8 周产能缺口（按品类逐周累加 max(0, 需求 - 有效产能)，严禁空产线富余抵消瓶颈）
+    # 与经营总览 100% 同源的标准工时产能缺口（统一 capacity.category_capacity_gaps，禁止两套口径）
     raw_cal_rows = conn.execute(
         """
         SELECT line_code, week_start, SUM(effective_cap) AS eff_cap
@@ -816,27 +817,17 @@ def get_consensus_board(
             continue
         cname = sku_to_cat.get(str(r["sku_id"]), str(r.get("category") or "其他"))
         fc_cat_wk[cname][ws_r] += float(r.get("current_qty") or 0.0)
-    capacity_gap_total = 0.0
-    for cname in all_cats_set:
-        c_sh: dict[str, float] = {}
-        for lc, td_val in line_tot_d.items():
-            if td_val > 0 and line_cat_d.get((lc, cname), 0.0) > 0:
-                c_sh[lc] = line_cat_d[(lc, cname)] / td_val
-        if not c_sh:
-            for r in all_cat_rows:
-                if str(r["category"] or "其他") == cname and r["main_line"]:
-                    c_sh[str(r["main_line"])] = 1.0
-        cat_cap_acc: dict[str, float] = defaultdict(float)
-        for r in raw_cal_rows:
-            sh = c_sh.get(str(r["line_code"]), 0.0)
-            if sh > 0:
-                cat_cap_acc[str(r["week_start"])] += float(r["eff_cap"] or 0.0) * sh
-        cat_cap_wk = {ws_k: round(v, 1) for ws_k, v in cat_cap_acc.items()}
-        cat_avg_c = round(sum(cat_cap_wk.values()) / len(cat_cap_wk), 1) if cat_cap_wk else 0.0
-        for ws_w in weeks:
-            fc_w = round(fc_cat_wk[cname].get(ws_w, 0.0), 1)
-            capacity_gap_total += max(0.0, fc_w - cat_cap_wk.get(ws_w, cat_avg_c))
-    capacity_gap_total = round(capacity_gap_total, 1)
+    from backend.app.services import capacity as _cap_engine
+
+    _cap_base = _cap_engine.load_capacity_base(conn, factory=factory or "all")
+    _cap_demands = [
+        {"sku_id": str(r["sku_id"]), "week_start": str(r["week_start"]), "qty": float(r["current_qty"] or 0.0)}
+        for r in weekly
+        if str(r["week_start"]) in set(weeks)
+    ]
+    capacity_gap_total = round(
+        float(_cap_engine.category_capacity_gaps(conn, _cap_demands, factory=factory or "all", base=_cap_base)["capacity_gap_units"]), 1
+    )
 
     # 历史异常峰值与缺货还原汇总（供需求预测逻辑白盒化面板展示）
     anom_rows = conn.execute(
@@ -1725,6 +1716,22 @@ def compute_net_requirements(
     consumption_mode = str(shared.get("consumption_mode") or "max_consume")
     prefer_drp = bool(shared.get("prefer_drp_transfer", True))
     overrides = sku_safety_overrides or {}
+    from backend.app.services import core_loop
+
+    consume_window = max(1, min(28, int(shared.get("order_consume_window_days") or 7)))
+    dyn_ss_enabled = bool(shared.get("dynamic_safety_stock_enabled", False))
+    fg_qa_hours = max(0.0, float(shared.get("fg_qa_hold_hours") or 0.0))
+    raw_qa_hours = max(0.0, float(shared.get("raw_qa_hold_hours") or 0.0))
+    pending_qa = core_loop.pending_qa_qty_by_sku(conn)
+    sched_ss: dict[str, float] = {}
+    try:
+        from backend.app.services import sop as _sop_mod
+
+        active_sched = _sop_mod.active_safety_schedules(conn)
+        for (sid_s, wc_s), sch_s in active_sched.items():
+            sched_ss[sid_s] = round(float(sched_ss.get(sid_s, 0.0)) + float(sch_s.get("safety_stock_qty") or 0.0), 1)
+    except Exception:
+        sched_ss = {}
 
     anchor_dt = _anchor_monday(conn)
     target_weeks = [anchor_dt.isoformat(), (anchor_dt + timedelta(days=7)).isoformat()]
@@ -1737,6 +1744,7 @@ def compute_net_requirements(
             fc_by_sku_wk[(str(r["sku_id"]), ws)] += float(r["current_qty"] or 0.0)
 
     ord_by_sku_wk: dict[tuple[str, str], float] = defaultdict(float)
+    target_dts = [date.fromisoformat(tw) for tw in target_weeks]
     for r in conn.execute(
         """
         SELECT o.sku_id, o.due_date, SUM(o.qty) AS qty
@@ -1748,16 +1756,57 @@ def compute_net_requirements(
     ).fetchall():
         try:
             d = date.fromisoformat(str(r["due_date"])[:10])
-            ws = (d - timedelta(days=d.weekday())).isoformat()
         except ValueError:
             continue
-        if ws in target_weeks:
-            ord_by_sku_wk[(str(r["sku_id"]), ws)] += float(r["qty"] or 0.0)
+        assigned = ""
+        for tw, td in zip(target_weeks, target_dts):
+            delta_days = (d - td).days
+            if 0 <= delta_days < consume_window:
+                assigned = tw
+                break
+        if not assigned:
+            ws = (d - timedelta(days=d.weekday())).isoformat()
+            if ws in target_weeks:
+                assigned = ws
+        if assigned:
+            ord_by_sku_wk[(str(r["sku_id"]), assigned)] += float(r["qty"] or 0.0)
 
-    # 3 仓 SSOT 效期感知库存（与经营总览、库存健康、治理中心 100% 同源）
+    # 3 仓 SSOT 效期/质检感知库存：批次台账（已放行/待检/临期）+ 未入批次的存量按仓龄效期判定
     wh_by_sku: dict[str, dict[str, float]] = defaultdict(
-        lambda: {"total_on_hand": 0.0, "usable_on_hand": 0.0, "near_expiry_excluded": 0.0, "in_transit": 0.0, "safety_stock": 0.0, "avg_wk_demand": 0.0, "drp_transferable": 0.0}
+        lambda: {"total_on_hand": 0.0, "usable_on_hand": 0.0, "near_expiry_excluded": 0.0, "in_transit": 0.0, "safety_stock": 0.0, "avg_wk_demand": 0.0, "drp_transferable": 0.0, "qa_hold_excluded": 0.0}
     )
+    batch_agg: dict[tuple[str, str], dict[str, float]] = defaultdict(
+        lambda: {"released_ok": 0.0, "released_near": 0.0, "pending": 0.0, "other": 0.0, "total": 0.0}
+    )
+    try:
+        for b in conn.execute(
+            "SELECT sku_id, warehouse_code, remaining_qty, expiry_date, total_shelf_life_days, status FROM finished_goods_batches WHERE remaining_qty > 0"
+        ).fetchall():
+            sid_b = str(b["sku_id"])
+            wh_b = str(b["warehouse_code"] or "")
+            rq = float(b["remaining_qty"] or 0.0)
+            st_b = str(b["status"] or "")
+            bkey = (sid_b, wh_b)
+            batch_agg[bkey]["total"] += rq
+            if st_b == "待检":
+                batch_agg[bkey]["pending"] += rq
+                continue
+            if st_b != "已放行":
+                batch_agg[bkey]["other"] += rq
+                continue
+            try:
+                exp_dt = date.fromisoformat(str(b["expiry_date"] or "")[:10])
+                rem_b = (exp_dt - anchor_dt).days
+                tot_b = max(1, int(b["total_shelf_life_days"] or 180))
+                if rem_b >= 0 and (rem_b / tot_b) >= acc_ratio:
+                    batch_agg[bkey]["released_ok"] += rq
+                else:
+                    batch_agg[bkey]["released_near"] += rq
+            except ValueError:
+                batch_agg[bkey]["released_near"] += rq
+    except sqlite3.OperationalError:
+        batch_agg = defaultdict(lambda: {"released_ok": 0.0, "released_near": 0.0, "pending": 0.0, "other": 0.0, "total": 0.0})
+
     for r in conn.execute(
         """
         SELECT sku_id, warehouse_code, on_hand, in_transit, safety_stock, avg_wk_demand,
@@ -1766,6 +1815,7 @@ def compute_net_requirements(
         """
     ).fetchall():
         sid = str(r["sku_id"])
+        wh_c = str(r["warehouse_code"] or "")
         oh = float(r["on_hand"] or 0.0)
         it = float(r["in_transit"] or 0.0)
         ss = float(r["safety_stock"] or 0.0)
@@ -1777,11 +1827,21 @@ def compute_net_requirements(
         rec["in_transit"] += it
         rec["safety_stock"] += ss
         rec["avg_wk_demand"] += aw
-        if (rem / tot) < acc_ratio:
-            rec["near_expiry_excluded"] += oh
-        else:
-            rec["usable_on_hand"] += oh
-            rec["drp_transferable"] += max(0.0, oh - ss * 1.05)
+        bagg = batch_agg.get((sid, wh_c))
+        batch_total = float(bagg["total"]) if bagg else 0.0
+        legacy_oh = max(0.0, oh - batch_total)
+        legacy_usable = 0.0
+        if legacy_oh > 0:
+            if (rem / tot) < acc_ratio:
+                rec["near_expiry_excluded"] += legacy_oh
+            else:
+                legacy_usable = legacy_oh
+        if bagg:
+            rec["usable_on_hand"] += float(bagg["released_ok"])
+            rec["near_expiry_excluded"] += float(bagg["released_near"]) + float(bagg["other"])
+            rec["qa_hold_excluded"] += float(bagg["pending"])
+        rec["usable_on_hand"] += legacy_usable
+        rec["drp_transferable"] += max(0.0, legacy_usable + (float(bagg["released_ok"]) if bagg else 0.0) - ss * 1.05)
 
     # 在制/已排产工单量（WIP）按 SKU 汇总
     wip_by_sku: dict[str, float] = defaultdict(float)
@@ -1792,6 +1852,8 @@ def compute_net_requirements(
         WHERE due_date BETWEEN ? AND ?
           AND (? = 'all' OR factory_code = ?)
           AND mo_id NOT LIKE 'MO-NET-%'
+          AND mo_id NOT LIKE 'MO-SF-%'
+          AND COALESCE(exec_status, '') != '已完工'
         GROUP BY sku_id
         """,
         (target_weeks[0], (anchor_dt + timedelta(days=13)).isoformat(), fac, fac),
@@ -1819,13 +1881,29 @@ def compute_net_requirements(
         sid = str(s["sku_id"])
         inv = wh_by_sku.get(sid) or {"total_on_hand": 0.0, "usable_on_hand": 0.0, "near_expiry_excluded": 0.0, "in_transit": 0.0, "safety_stock": 0.0, "avg_wk_demand": 0.0, "drp_transferable": 0.0}
         total_oh = round(inv["total_on_hand"], 0)
-        usable_oh = round(inv["usable_on_hand"], 0)
+        qa_hold_qty = round(float(inv.get("qa_hold_excluded") or 0.0), 0)
+        usable_oh = round(max(0.0, inv["usable_on_hand"]), 0)
         near_exp = round(inv["near_expiry_excluded"], 0)
         in_tr = round(inv["in_transit"], 0)
         wip_q = round(wip_by_sku.get(sid, 0.0), 0)
         avg_wk = max(50.0, float(inv["avg_wk_demand"] or 0.0))
         daily_dem = avg_wk / 7.0
-        ss_qty = round(float(overrides[sid]), 0) if sid in overrides else round(daily_dem * ss_days, 0)
+        ss_info: dict[str, Any] = {"mode": "static", "safety_stock_days": round(ss_days, 1)}
+        if sid in overrides:
+            base_ss = round(float(overrides[sid]), 0)
+        elif dyn_ss_enabled:
+            dyn = core_loop.dynamic_safety_stock(conn, sid, shared, transit_days)
+            if dyn.get("available"):
+                base_ss = round(float(dyn["safety_stock_qty"]), 0)
+                ss_info = {"mode": "dynamic", **dyn}
+            else:
+                base_ss = round(daily_dem * ss_days, 0)
+        else:
+            base_ss = round(daily_dem * ss_days, 0)
+        if sched_ss.get(sid, 0.0) > 0:
+            base_ss = max(base_ss, round(float(sched_ss[sid]), 0))
+            ss_info = {**ss_info, "schedule_safety_stock_qty": round(float(sched_ss[sid]), 1)}
+        ss_qty = base_ss
 
         fc_w1 = fc_by_sku_wk.get((sid, target_weeks[0]), 0.0)
         fc_w2 = fc_by_sku_wk.get((sid, target_weeks[1]), 0.0)
@@ -1839,8 +1917,13 @@ def compute_net_requirements(
         gross_w2 = max(fc_w2, ord_w2)
         gross_2w = round(gross_w1 + gross_w2, 0)
 
-        # 效期感知可用供应 = 剔除临期后可用现货 + 在途调拨 + 已有在制工单(WIP)
+        # 效期感知可用供应 = 剔除临期/待检不可发后可用现货 + 在途调拨 + 已有在制工单(WIP)
         effective_supply = usable_oh + in_tr + wip_q
+        prelim_src = target_weeks[0] if (gross_w1 + ss_qty > effective_supply) else target_weeks[1]
+        prebuild_info = core_loop.peak_prebuild_qty(conn, sid, prelim_src, avg_wk, shared)
+        prebuild_qty = float(prebuild_info.get("prebuild_qty") or 0.0)
+        if prebuild_qty > 0:
+            ss_qty = round(ss_qty + prebuild_qty, 0)
         raw_net = max(0.0, gross_2w + ss_qty - effective_supply)
         drp_suggested = round(min(raw_net * 0.4, inv["drp_transferable"]), 0) if (prefer_drp and raw_net > 0 and inv["drp_transferable"] > 0) else 0.0
         net_qty = round(max(0.0, raw_net - drp_suggested), 0)
@@ -1892,6 +1975,14 @@ def compute_net_requirements(
                 "order_tier": order_tier,
                 "customer_due_date": customer_due_dt.isoformat(),
                 "latest_finish_date": latest_finish_dt.isoformat(),
+                "production_deadline_date": (latest_finish_dt - timedelta(days=math.ceil(fg_qa_hours / 24.0))).isoformat() if fg_qa_hours > 0 else latest_finish_dt.isoformat(),
+                "qa_hold_excluded_qty": qa_hold_qty,
+                "fg_qa_hold_hours": round(fg_qa_hours, 2),
+                "raw_qa_hold_hours": round(raw_qa_hours, 2),
+                "safety_stock_detail": ss_info,
+                "prebuild_uplift_qty": round(prebuild_qty, 1),
+                "prebuild_info": prebuild_info,
+                "order_consume_window_days": consume_window,
             }
         )
 
@@ -1917,40 +2008,90 @@ def compute_net_requirements(
         pass
 
     semi_finished_orders: list[dict[str, Any]] = []
+    routing_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    try:
+        for rr in conn.execute("SELECT * FROM routing_operations ORDER BY sku_id, op_seq").fetchall():
+            routing_by_sku[str(rr["sku_id"])].append(dict(rr))
+    except Exception:
+        pass
     for it in items:
         pq = float(it["planned_order_qty"] or 0.0)
         sid = it["sku_id"]
         kit_status = "齐套"
         short_list: list[str] = []
+        tree = core_loop.expand_bom_tree(conn, sid, pq) if pq > 0 else {"tree": [], "leaf_requirements": [], "semi_finished": [], "has_multi_level": False}
         if pq > 0:
-            for b in bom_by_sku.get(sid, []):
-                need = pq * float(b["usage_per_unit"] or 0.0)
-                avail = mat_oh.get(str(b["material_id"]), need)
-                if need > avail + 1e-6:
-                    short_list.append(f"{b['material_id']} {b['material_name']} 缺 {round(need - avail, 1)}{b['unit']}")
+            leaf_list = tree.get("leaf_requirements") or []
+            if leaf_list:
+                for leaf in leaf_list:
+                    mid = str(leaf["material_id"])
+                    need = float(leaf.get("qty") or 0.0)
+                    avail = mat_oh.get(mid, 0.0)
+                    if need > avail + 1e-6:
+                        short_list.append(f"{mid} {leaf['material_name']} 缺 {round(need - avail, 1)}{leaf['unit']}")
+            else:
+                for b in bom_by_sku.get(sid, []):
+                    need = pq * float(b["usage_per_unit"] or 0.0)
+                    avail = mat_oh.get(str(b["material_id"]), need)
+                    if need > avail + 1e-6:
+                        short_list.append(f"{b['material_id']} {b['material_name']} 缺 {round(need - avail, 1)}{b['unit']}")
             if short_list:
                 kit_status = "缺料"
-            r1 = routing_stage1.get(sid)
-            if r1:
-                s1_rate = max(10.0, float(r1.get("std_rate") or 100.0))
-                wait_h = float(r1.get("wait_after_hours") or shared.get("qc_hold_hours_default", 1.5))
+            # 显式多级 BOM 半成品节点 → 生成前道半成品建议工单
+            for semi in tree.get("semi_finished") or []:
+                smid = str(semi["semi_id"])
+                sops = routing_by_sku.get(smid) or []
+                sline = str(sops[0]["line_code"]) if sops else str((routing_by_sku.get(sid) or [{}])[0].get("line_code") or it["main_line"])
+                srate = max(10.0, float(sops[0]["std_rate"]) if sops else float((routing_by_sku.get(sid) or [{}])[0].get("std_rate") or 90.0))
+                swait = float(sops[0]["wait_after_hours"]) if sops else float(shared.get("qc_hold_hours_default", 1.5))
                 semi_finished_orders.append(
                     {
-                        "sfg_code": f"SFG-{sid}",
+                        "sfg_code": smid,
                         "parent_sku_id": sid,
                         "parent_sku_name": it["sku_name"],
-                        "stage_name": str(r1.get("op_name") or "前道配料/烘焙"),
-                        "line_code": str(r1.get("line_code") or it["main_line"]),
-                        "planned_qty": pq,
-                        "est_hours": round(pq / s1_rate, 1),
-                        "qc_hold_hours": wait_h,
+                        "stage_name": str(semi.get("stage_name") or (sops[0]["op_name"] if sops else "前道半成品工序")),
+                        "line_code": sline,
+                        "planned_qty": round(float(semi.get("qty") or 0.0), 1),
+                        "est_hours": round(float(semi.get("qty") or 0.0) / srate, 1),
+                        "std_rate": round(srate, 2),
+                        "qc_hold_hours": swait,
                         "due_date": it["latest_finish_date"],
                         "kitting_status": kit_status,
-                        "notes": str(r1.get("notes") or f"完工后需质检静置 {wait_h}h 再转后道包装"),
+                        "bom_children": tree.get("leaf_requirements") or [],
+                        "notes": str(semi.get("stage_name") or f"半成品 {smid} 完工后转后道 {sid} 包装"),
+                        "explicit_semi_bom": True,
                     }
                 )
+            if not (tree.get("semi_finished") or []):
+                r1 = routing_stage1.get(sid)
+                if r1:
+                    s1_rate = max(10.0, float(r1.get("std_rate") or 100.0))
+                    wait_h = float(r1.get("wait_after_hours") or shared.get("qc_hold_hours_default", 1.5))
+                    ops_chain = routing_by_sku.get(sid) or [r1]
+                    semi_finished_orders.append(
+                        {
+                            "sfg_code": f"SFG-{sid}",
+                            "parent_sku_id": sid,
+                            "parent_sku_name": it["sku_name"],
+                            "stage_name": str(r1.get("op_name") or "前道配料/烘焙"),
+                            "line_code": str(r1.get("line_code") or it["main_line"]),
+                            "planned_qty": pq,
+                            "est_hours": round(pq / s1_rate, 1),
+                            "std_rate": round(s1_rate, 2),
+                            "qc_hold_hours": wait_h,
+                            "max_wait_hours": float(r1.get("max_wait_hours") or 0.0),
+                            "route_stage_count": len(ops_chain),
+                            "route_lines": [str(x.get("line_code")) for x in ops_chain],
+                            "due_date": it["latest_finish_date"],
+                            "kitting_status": kit_status,
+                            "notes": str(r1.get("notes") or f"完工后需质检静置 {wait_h}h 再转后道包装"),
+                        }
+                    )
         it["kitting_status"] = kit_status
         it["shortage_detail"] = "；".join(short_list)
+        it["multi_level_bom"] = bool(tree.get("has_multi_level"))
+        it["bom_tree"] = tree.get("tree") or []
+        it["bom_leaf_requirements"] = tree.get("leaf_requirements") or []
         it["excluded_near_expiry_qty"] = it["near_expiry_excluded"]
         it["wip_and_transit_qty"] = round(float(it["wip_qty"]) + float(it["in_transit_qty"]), 0)
         it["drp_transfer_hint"] = f"建议先跨仓调拨 {int(it['drp_transfer_qty'])} 箱" if float(it["drp_transfer_qty"]) > 0 else ""
@@ -1975,6 +2116,11 @@ def compute_net_requirements(
         "total_excluded_near_expiry_qty": round(total_near_expiry_excluded, 0),
         "formal_mo_count": formal_mo_count,
         "planned_order_count": planned_order_count,
+        "dynamic_safety_stock_enabled": dyn_ss_enabled,
+        "service_level_pct": float(shared.get("safety_stock_service_level_pct") or 95.0),
+        "order_consume_window_days": consume_window,
+        "fg_qa_hold_hours": round(fg_qa_hours, 2),
+        "raw_qa_hold_hours": round(raw_qa_hours, 2),
         "semi_finished_order_count": len(semi_finished_orders),
         "pending_order_count": len(pending_orders),
         "items": items,
@@ -2072,6 +2218,13 @@ def generate_work_orders_from_demand(
     ts = date.today().isoformat()
     created_pool: list[dict[str, Any]] = []
     synced_wo_cnt = 0
+    created_semi_wos: list[str] = []
+    from backend.app.services import core_loop
+
+    routing_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for rr in conn.execute("SELECT * FROM routing_operations ORDER BY sku_id, op_seq").fetchall():
+        routing_by_sku[str(rr["sku_id"])].append(dict(rr))
+    semi_wo_notes_map: dict[str, list[str]] = defaultdict(list)
 
     for item in net_res["pending_pool"]:
         pool_id = f"POOL-{item['sku_id']}-{item['source_week'].replace('-', '')}"
@@ -2105,22 +2258,29 @@ def generate_work_orders_from_demand(
             "SELECT mo_id FROM work_orders WHERE sku_id = ? AND is_frozen = 0 ORDER BY due_date DESC LIMIT 1",
             (item["sku_id"],),
         ).fetchone()
+        fg_mo_id = ""
+        order_qty = float(item.get("planned_order_qty") or item.get("net_qty") or 0.0)
         if existing_flex:
+            fg_mo_id = str(existing_flex["mo_id"])
             conn.execute(
                 "UPDATE work_orders SET due_date = ?, notes = ? WHERE mo_id = ?",
                 (
                     item["latest_finish_date"],
                     f"需求定盘净需求联动（安全库存 {net_res['safety_stock_days']}天 / 物流提前 {net_res['transit_lead_days']}天）",
-                    str(existing_flex["mo_id"]),
+                    fg_mo_id,
                 ),
             )
             synced_wo_cnt += 1
-        elif item.get("planned_order_qty", item["net_qty"]) >= 100:
+        elif order_qty >= 100:
             order_qty = float(item.get("planned_order_qty") or item["net_qty"])
-            linfo = line_map.get(item["main_line"]) or next(iter(line_map.values()))
-            rate = max(10.0, float(linfo.get("net_rate") or 60.0))
-            plan_h = round(max(2.0, min(24.0, order_qty / rate)), 1)
+            _route_ops = routing_by_sku.get(str(item["sku_id"])) or []
+            _last_op = _route_ops[-1] if _route_ops else {}
+            _line_code = str(_last_op.get("line_code") or item["main_line"])
+            linfo = line_map.get(_line_code) or line_map.get(item["main_line"]) or next(iter(line_map.values()))
+            rate = max(1.0, float(_last_op.get("std_rate") or linfo.get("net_rate") or 60.0))
+            plan_h = round(max(0.5, order_qty / rate), 2)
             mo_id = f"MO-NET-{item['sku_id'].replace('SKU-', '')}"
+            fg_mo_id = mo_id
             conn.execute(
                 """
                 INSERT OR REPLACE INTO work_orders
@@ -2133,7 +2293,7 @@ def generate_work_orders_from_demand(
                     mo_id,
                     item["sku_id"],
                     item["sku_name"],
-                    str(linfo["line_code"]),
+                    _line_code,
                     str(linfo["line_name"]),
                     str(linfo["factory_code"]),
                     order_qty,
@@ -2144,6 +2304,53 @@ def generate_work_orders_from_demand(
                 ),
             )
             synced_wo_cnt += 1
+
+        # 多级 BOM 显式半成品：生成前道半成品衔接工单（parent_mo_id 关联成品工单，前置工序完工后再转后道）
+        if order_qty > 0:
+            tree_m = core_loop.expand_bom_tree(conn, item["sku_id"], order_qty)
+            for semi in tree_m.get("semi_finished") or []:
+                smid = str(semi["semi_id"])
+                sops = routing_by_sku.get(smid) or []
+                pops = routing_by_sku.get(item["sku_id"]) or []
+                sref = sops[0] if sops else (pops[0] if pops else {})
+                sline = str(sref.get("line_code") or item["main_line"])
+                slinfo = line_map.get(sline) or next(iter(line_map.values()))
+                srate = max(1.0, float(sref.get("std_rate") or slinfo.get("net_rate") or 60.0))
+                sqty = round(float(semi.get("qty") or 0.0), 1)
+                s_hours = round(max(0.5, sqty / srate), 2)
+                sm_mo = f"MO-SF-{item['sku_id'].replace('SKU-', '')}-{smid.replace('SFG-', '').replace(' ', '')}"[:40]
+                try:
+                    sdue = (date.fromisoformat(str(item["latest_finish_date"])[:10]) - timedelta(days=1)).isoformat()
+                except ValueError:
+                    sdue = str(item["latest_finish_date"])
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO work_orders
+                    (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
+                     setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
+                     mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes, parent_mo_id, stage_label,
+                     order_level, material_eta_date, pinned_start_date)
+                    VALUES (?,?,?,?,?,?,?,?, 0.5, ?, ?, '高', 0, ?, '', 0, 0, 0, '', ?, ?, ?, 1, '', '')
+                    """,
+                    (
+                        sm_mo, smid, f"{semi.get('semi_name') or smid}（半成品）",
+                        sline, str(slinfo.get("line_name")), str(item.get("factory_code") or slinfo.get("factory_code") or "DG"),
+                        sqty, s_hours, srate, sdue,
+                        item.get("kitting_status") or "齐套",
+                        f"半成品前置工序 {semi.get('stage_name') or '前道加工'} · 供给成品工单 {fg_mo_id or item['sku_id']} · 后道 {item['sku_name']}",
+                        fg_mo_id, str(semi.get("stage_name") or "半成品前道工序"),
+                    ),
+                )
+                created_semi_wos.append(sm_mo)
+                semi_wo_notes_map[fg_mo_id].append(f"{sm_mo}({smid})")
+
+    for _fg, _slist in semi_wo_notes_map.items():
+        _row = conn.execute("SELECT notes FROM work_orders WHERE mo_id = ?", (_fg,)).fetchone()
+        if _row is not None:
+            _old_note = str(_row["notes"] or "")
+            _add = "；前道半成品工单 " + "、".join(_slist)
+            if _add not in _old_note:
+                conn.execute("UPDATE work_orders SET notes = ?, order_level = 2, stage_label = CASE WHEN COALESCE(stage_label,'') = '' THEN '成品后道装配' ELSE stage_label END WHERE mo_id = ?", (_old_note + _add, _fg))
 
     aps_ov = aps.recompute_aps_v3(conn, factory=factory, horizon_days=14, actor=actor)
     append_audit(
@@ -2160,6 +2367,7 @@ def generate_work_orders_from_demand(
     return {
         **net_res,
         "synced_work_orders": synced_wo_cnt,
+        "created_semi_finished_work_orders": created_semi_wos,
         "aps_otd_pct": aps_ov["active_plan"]["otd_pct"],
         "message": f"已按安全库存 {net_res['safety_stock_days']} 天、物流提前 {net_res['transit_lead_days']} 天核算净需求：生成 {len(created_pool)} 笔待排产需求（合计 {net_res['total_net_qty']:,.0f} 箱），并已联动 APS 重排（OTD {aps_ov['active_plan']['otd_pct']}%）",
     }

@@ -6962,3 +6962,53 @@ body.nonblocking-drawer-open .toast-stack {
   right: calc(min(var(--nb-drawer-w, 440px), 94vw) + 28px);
   bottom: 24px;
 }
+
+/* ===================== V8 核心主闭环：配置中心 / 车间执行 / 可执行生产计划表 / 工时双视角 ===================== */
+.v3-cap-view-strip { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 4px 20px 0 60px; padding: 6px 9px; border-radius: 6px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 10.5px; color: #475569; }
+.v3-cap-view-strip strong { color: #1d4ed8; }
+.v3-exec-plan-modal .modal-body { padding-top: 8px; }
+.v3-exec-plan-strip { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 8px 10px; border-radius: 7px; background: #eff6ff; border: 1px solid #bfdbfe; font-size: 11.5px; color: #1e3a8a; margin-bottom: 8px; }
+.v3-exec-plan-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.v3-exec-plan-table th, .v3-exec-plan-table td { border: 1px solid #e2e8f0; padding: 5px 6px; text-align: left; vertical-align: top; white-space: normal; word-break: break-word; }
+.v3-exec-plan-table th { position: sticky; top: 0; background: #f1f5f9; color: #334155; font-size: 10.5px; z-index: 2; }
+.v3-exec-pick-list { margin-top: 4px; font-size: 10px; color: #475569; line-height: 1.55; }
+.v3-exec-pick-list .is-short { color: #b91c1c; font-weight: 700; }
+.v3-execution, .v3-core-config { display: flex; flex-direction: column; gap: 12px; padding: 2px 0 24px; }
+.v3-exec-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.v3-exec-head h2 { margin: 0 0 4px; font-size: 16px; color: var(--ink); }
+.v3-exec-head p { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.55; }
+.v3-exec-policy-pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.v3-exec-lastmsg { padding: 8px 11px; border-radius: 7px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; font-size: 11.5px; line-height: 1.5; }
+.v3-exec-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.v3-exec-kpi { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.v3-exec-kpi span { font-size: 10px; color: var(--muted); }
+.v3-exec-kpi strong { font-size: 17px; color: var(--ink); }
+.v3-exec-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.v3-exec-card, .v3-config-card { padding: 12px 14px; }
+.v3-exec-card h3, .v3-config-card h3 { margin: 0 0 8px; font-size: 12.5px; color: var(--ink); }
+.v3-exec-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-bottom: 8px; }
+.v3-exec-form label { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; color: var(--muted); min-width: 140px; }
+.v3-exec-form .text-input { height: 28px; font-size: 11.5px; }
+.v3-exec-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.v3-exec-file-btn { cursor: pointer; }
+.v3-exec-table-wrap { overflow-x: auto; max-width: 100%; }
+.v3-exec-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.v3-exec-table th, .v3-exec-table td { border-bottom: 1px solid var(--line-soft); padding: 5px 6px; text-align: left; vertical-align: middle; white-space: nowrap; }
+.v3-exec-table th { background: #f8fafc; color: #475569; font-size: 10.5px; font-weight: 700; }
+.v3-exec-sec-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.v3-exec-inline-label { font-size: 11px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+.v3-config-policy-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 10px; }
+.v3-config-policy-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; color: var(--muted); }
+.v3-config-policy-grid .text-input { height: 28px; font-size: 11px; }
+.v3-config-policy-grid small { color: var(--faint); font-size: 9.5px; }
+.v3-config-actions { display: flex; gap: 8px; align-items: center; margin-top: 9px; flex-wrap: wrap; }
+.v3-config-inline-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.v3-config-inline-row .text-input { height: 28px; font-size: 11px; max-width: 150px; }
+.v3-config-sku-head { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
+.v3-config-sku-head select { height: 28px; font-size: 11px; }
+.v3-config-two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.v3-config-card .text-input { height: 26px; font-size: 10.5px; padding: 2px 6px; }
+.v3-config-check { display: inline-flex; gap: 4px; align-items: center; font-size: 11px; color: var(--ink-2); white-space: nowrap; }
+.v3-config-analog { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.v3-config-analog h4 { margin: 0 0 4px; font-size: 11px; color: var(--ink-2); }
+@media (max-width: 1100px) { .v3-config-policy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .v3-exec-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .v3-config-two-col { grid-template-columns: 1fr; } }

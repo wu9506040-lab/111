@@ -755,10 +755,15 @@ def drag_move_work_order(
         keys_wo = set(wo.keys())
         eta_entity = str(wo["material_eta_date"] or "")[:10] if "material_eta_date" in keys_wo else ""
         kitting_wo = str(wo["kitting_status"] or "") if "kitting_status" in keys_wo else ""
+        usable_entity = str(wo["material_usable_date"] or "")[:10] if "material_usable_date" in keys_wo else ""
         # 仅对「缺料」硬阻断工单执行 ETA 硬钉拦截；部分齐套（缺口≤20%）仍按原规则允许弹性排产
         if kitting_wo == "缺料" and eta_entity and sd_clean < eta_entity:
             raise ValueError(
                 f"物料齐套硬约束拦截：工单 {mo_id} 物料最早到货 ETA 为 {eta_entity}，禁止早于到货日开工（目标 {sd_clean} 被拦截）"
+            )
+        if kitting_wo == "缺料" and usable_entity and sd_clean < usable_entity:
+            raise ValueError(
+                f"物料质检放行硬约束拦截：工单 {mo_id} 原料到货后须完成待检放行，最早可用日 {usable_entity}（目标 {sd_clean} 被拦截）"
             )
     except ValueError:
         raise

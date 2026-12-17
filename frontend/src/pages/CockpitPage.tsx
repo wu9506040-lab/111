@@ -28,6 +28,11 @@ interface BalancePoint {
   gap: number | null;
   bottleneck_gap?: number | null;
   plan_source?: 'history' | 'aps' | 'rccp';
+  demand_hours?: number | null;
+  available_hours?: number | null;
+  bottleneck_load_pct?: number | null;
+  bottleneck_line?: string;
+  mix_cases_per_hour?: number | null;
 }
 
 interface AlertResolution {
@@ -119,6 +124,11 @@ interface CockpitV3 {
     aps_fill_other_jobs?: number;
   };
   balance_trend: BalancePoint[];
+  capacity_standard_hours?: {
+    model: string;
+    formula: string;
+    weeks: { week: string; demand_qty: number; demand_hours: number; available_hours: number; effective_capacity_cases: number; design_capacity_cases: number; planned_output_cases: number; bottleneck_gap_cases: number; load_pct: number; bottleneck_line: string; mix_cases_per_hour: number }[];
+  };
   inventory_trend: { week: string; label: string; phase: string; inventory: number | null; safety_stock: number | null }[];
   events: {
     kind: string;
@@ -206,6 +216,7 @@ export default function CockpitPage() {
   const [yZero, setYZero] = useState(true);
   const [category, setCategory] = useState('all');
   const [view, setView] = useState<ChartView>('balance');
+  const [capView, setCapView] = useState<'cases' | 'hours'>('cases');
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState('');
   const [updatedAt] = useState(() => new Date().toLocaleString('zh-CN', { hour12: false }));
@@ -450,6 +461,47 @@ export default function CockpitPage() {
       };
     });
   }, [points, sim, sbActive, sandbox.data, simRatio, useRawCases, category, granularity, chartFactor]);
+
+  const chartDataPoints = useMemo(() => {
+    if (capView === 'cases') return displayPoints;
+    return displayPoints.map((p) => {
+      if (p.phase === 'history') {
+        return {
+          ...p,
+          actual_sales: null,
+          actual_output: null,
+          planned_output: null,
+          forecast_need: null,
+          effective_capacity: null,
+          design_capacity: null,
+          gap: null,
+          band: null,
+          sim_forecast_need: null,
+          sim_effective_capacity: null,
+        };
+      }
+      const mix = Number(p.mix_cases_per_hour || 0);
+      const toHours = (v: number | null | undefined): number | null => {
+        if (v == null) return null;
+        return mix > 0 ? Number((Number(v) / mix).toFixed(1)) : 0;
+      };
+      const dHours = p.demand_hours != null ? Number(Number(p.demand_hours).toFixed(1)) : null;
+      const aHours = p.available_hours != null ? Number(Number(p.available_hours).toFixed(1)) : null;
+      return {
+        ...p,
+        actual_sales: null,
+        actual_output: null,
+        planned_output: toHours(p.planned_output),
+        forecast_need: dHours,
+        effective_capacity: aHours,
+        design_capacity: aHours != null ? Number((aHours * 1.1).toFixed(1)) : null,
+        gap: dHours != null && aHours != null ? Number((dHours - aHours).toFixed(1)) : null,
+        band: null,
+        sim_forecast_need: null,
+        sim_effective_capacity: null,
+      };
+    });
+  }, [displayPoints, capView]);
 
   if (error) return <div className="banner banner-err">加载经营总览失败：{error}</div>;
   if (!data) return <div className="banner banner-info">正在汇总公司经营大盘数据...</div>;
@@ -755,7 +807,7 @@ export default function CockpitPage() {
               <InfoTip text="柱=实际产出/计划 MPS 产出；深色实线=实际销量；主色虚线=未来预测需求；浅紫带=P10–P90；红色实线=有效产能；青绿点线=设计最大产能；亮橙虚线=推演对比需求。历史区纯白、未来区浅蓝。" />
             </h3>
             <p className="v3-chart-subtitle">
-              实际产出 / 计划 MPS / 实际销量 / 未来需求 / 置信带 / 有效产能 / 设计产能 · 单位：{chartUnit}{useRawCases ? '（小品类自动切换为箱）' : ''}
+              实际产出 / 计划 MPS / 实际销量 / 未来需求 / 置信带 / 有效产能 / 设计产能 · 单位：{capView === 'hours' ? '标准工时 (h)' : chartUnit}{capView === 'cases' && useRawCases ? '（小品类自动切换为箱）' : ''}
               {data.range_summary?.active && !data.range_summary.empty
                 ? ` · 日历区间 ${data.range_summary.start} ~ ${data.range_summary.end}（${data.range_summary.total_weeks} 周；历史 ${data.range_summary.history_weeks} 周 + 未来 ${data.range_summary.future_weeks} 周；需求合计 ${fmtNum(data.range_summary.forecast_need_total ?? 0, 0)} 箱、实销 ${fmtNum(data.range_summary.actual_sales_total ?? 0, 0)} 箱、产销缺口 ${fmtNum(data.range_summary.supply_gap_total ?? 0, 0)} 箱）`
                 : ''}
@@ -767,6 +819,8 @@ export default function CockpitPage() {
             <button type="button" className={`seg-btn ${!yZero ? 'active' : ''}`} onClick={() => setYZero(false)} title="Y 轴聚焦波动区间">聚焦波动</button>
             <button className={`seg-btn ${view === 'balance' ? 'active' : ''}`} onClick={() => setView('balance')}>产销平衡</button>
             <button className={`seg-btn ${view === 'inventory' ? 'active' : ''}`} onClick={() => setView('inventory')}>库存走势</button>
+            <button type="button" className={`seg-btn ${capView === 'cases' ? 'active' : ''}`} onClick={() => setCapView('cases')} data-cap-view-btn="cases" title="按当周真实产品结构折算的等效箱数">等效箱数</button>
+            <button type="button" className={`seg-btn ${capView === 'hours' ? 'active' : ''}`} onClick={() => setCapView('hours')} data-cap-view-btn="hours" title="标准工时需求/可用工时/瓶颈负荷率">标准工时</button>
           </div>
         </div>
 
@@ -811,7 +865,7 @@ export default function CockpitPage() {
           <div className="v3-yaxis-unit">单位：{chartUnit}</div>
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
-              <ComposedChart data={displayPoints} margin={{ top: 56, right: 66, left: 12, bottom: 8 }}>
+              <ComposedChart data={chartDataPoints} margin={{ top: 56, right: 66, left: 12, bottom: 8 }}>
                 {firstForecast && lastForecast && (
                   <ReferenceArea
                     x1={firstForecast.axis}
@@ -990,6 +1044,24 @@ export default function CockpitPage() {
               </ComposedChart>
             )}
           </ResponsiveContainer>
+        </div>
+
+        <div className="v3-cap-view-strip" data-cap-view-strip="1">
+          {capView === 'hours' ? (
+            <>
+              <span>标准工时视图 · 预测周需求工时 <strong>{fmtNum(points.filter((x) => x.phase === 'forecast').reduce((a, x) => a + Number(x.demand_hours || 0), 0), 1)} h</strong></span>
+              <span>可用工时 <strong>{fmtNum(points.filter((x) => x.phase === 'forecast').reduce((a, x) => a + Number(x.available_hours || 0), 0), 1)} h</strong></span>
+              <span>峰值瓶颈负荷 <strong>{fmtNum(Math.max(0, ...points.filter((x) => x.phase === 'forecast').map((x) => Number(x.bottleneck_load_pct || 0))), 1)}%</strong></span>
+              <span>瓶颈产线 <strong>{points.filter((x) => x.phase === 'forecast').map((x) => x.bottleneck_line || '').find((x) => x) || '—'}</strong></span>
+            </>
+          ) : (
+            <>
+              <span>等效箱数视图 · 预测周需求 <strong>{fmtNum(points.filter((x) => x.phase === 'forecast').reduce((a, x) => a + Number(x.forecast_need || 0), 0), 0)} {chartUnit}</strong></span>
+              <span>当周结构等效产能 <strong>{fmtNum(points.filter((x) => x.phase === 'forecast').reduce((a, x) => a + Number(x.effective_capacity || 0), 0), 0)} {chartUnit}</strong></span>
+              <span>瓶颈结构性缺口 <strong>{fmtNum(points.filter((x) => x.phase === 'forecast').reduce((a, x) => a + Number(x.bottleneck_gap || 0), 0), 0)} {chartUnit}</strong></span>
+              <span>计划产出 = 需求 − 缺口（逐周闭合）</span>
+            </>
+          )}
         </div>
 
         <div className="v3-phase-strip is-cockpit" data-cockpit-phase-strip="1" style={{ '--seam': cockpitSeamFrac } as CSSProperties}>

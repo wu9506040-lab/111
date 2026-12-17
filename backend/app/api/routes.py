@@ -32,6 +32,7 @@ from backend.app.services import (
     cleaning_orchestrator,
     cockpit,
     consensus,
+    core_loop,
     demand_orchestrator,
     events,
     execution,
@@ -3772,3 +3773,256 @@ def sop_inventory_params_update(
             )
     except ValueError as exc:
         return err("INVENTORY_PARAMS_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# 9. V8 核心主闭环：全要素配置 / 可执行生产计划表 / 车间执行回流
+# ============================================================================
+
+
+@router.get("/core/config")
+def core_config_get() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(core_loop.get_core_config(conn))
+
+
+@router.put("/core/config/policy")
+def core_config_policy_update(body: dict[str, Any], _user: Any = Depends(require_roles("管理层", "数据管理员", "需求计划员", "排程主管"))) -> Any:
+    try:
+        with db_session() as conn:
+            patch = body.get("patch") if isinstance(body.get("patch"), dict) else {k: v for k, v in body.items() if k != "actor"}
+            return ok(core_loop.update_forecast_and_inventory_policy(conn, patch, actor=str(body.get("actor") or "计划经理")))
+    except ValueError as exc:
+        return err("CORE_CONFIG_ERROR", str(exc), 422)
+
+
+@router.put("/core/config/customer-rule")
+def core_config_customer_rule(body: dict[str, Any], _user: Any = Depends(require_roles("管理层", "数据管理员", "需求计划员", "排程主管"))) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(core_loop.upsert_customer_rule(conn, body, actor=str(body.get("actor") or "计划经理")))
+    except ValueError as exc:
+        return err("CORE_CUSTOMER_RULE_ERROR", str(exc), 422)
+
+
+@router.put("/core/config/routing/{sku_id}")
+def core_config_routing(sku_id: str, body: dict[str, Any], _user: Any = Depends(require_roles("管理层", "数据管理员", "排程主管"))) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(core_loop.upsert_sku_routing(conn, sku_id, body, actor=str(body.get("actor") or "工艺工程师")))
+    except ValueError as exc:
+        return err("CORE_ROUTING_ERROR", str(exc), 422)
+
+
+@router.put("/core/config/changeover")
+def core_config_changeover(body: dict[str, Any], _user: Any = Depends(require_roles("管理层", "数据管理员", "排程主管"))) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(core_loop.upsert_asymmetric_changeover(conn, body, actor=str(body.get("actor") or "工艺工程师")))
+    except ValueError as exc:
+        return err("CORE_CHANGEOVER_ERROR", str(exc), 422)
+
+
+@router.put("/core/config/bom/{sku_id}")
+def core_config_bom(sku_id: str, body: dict[str, Any], _user: Any = Depends(require_roles("管理层", "数据管理员", "排程主管"))) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(core_loop.upsert_bom_config(conn, sku_id, body, actor=str(body.get("actor") or "工艺工程师")))
+    except ValueError as exc:
+        return err("CORE_BOM_ERROR", str(exc), 422)
+
+
+@router.put("/core/config/analog/{sku_id}")
+def core_config_analog(sku_id: str, body: dict[str, Any], _user: Any = Depends(require_roles("管理层", "数据管理员", "需求计划员", "排程主管"))) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                core_loop.upsert_sku_analog(
+                    conn, sku_id, str(body.get("analog_sku_id") or ""),
+                    scale_factor=float(body.get("scale_factor") or 1.0),
+                    actor=str(body.get("actor") or "计划经理"),
+                )
+            )
+    except ValueError as exc:
+        return err("CORE_ANALOG_ERROR", str(exc), 422)
+
+
+@router.get("/core/trace/material/{material_id}")
+def core_trace_material(material_id: str) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(core_loop.trace_material_impact(conn, material_id))
+
+
+@router.get("/aps/executable-plan")
+def aps_executable_plan(
+    factory: str = Query(default="all"),
+    horizon_days: int = Query(default=14, ge=3, le=90),
+    start_date: str | None = Query(default=None),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(core_loop.build_executable_plan(conn, factory=factory, horizon_days=horizon_days, start_date=start_date))
+    except ValueError as exc:
+        return err("EXEC_PLAN_ERROR", str(exc), 422)
+
+
+@router.get("/aps/executable-plan/export")
+def aps_executable_plan_export(
+    factory: str = Query(default="all"),
+    horizon_days: int = Query(default=14, ge=3, le=90),
+    start_date: str | None = Query(default=None),
+) -> Any:
+    from urllib.parse import quote
+
+    try:
+        with db_session() as conn:
+            data, fname = core_loop.export_executable_plan_xlsx(conn, factory=factory, horizon_days=horizon_days, start_date=start_date)
+        return StreamingResponse(
+            iter([data]),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}"},
+        )
+    except ValueError as exc:
+        return err("EXEC_PLAN_EXPORT_ERROR", str(exc), 422)
+
+
+@router.get("/execution/dashboard")
+def execution_dashboard(factory: str = Query(default="all")) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(core_loop.get_execution_dashboard(conn, factory=factory))
+
+
+@router.post("/execution/mes-reports")
+def execution_mes_report_post(
+    body: dict[str, Any],
+    _user: Any = Depends(require_roles(*ROLE_EXEC_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                core_loop.report_work_order(
+                    conn,
+                    mo_id=str(body.get("mo_id") or ""),
+                    good_qty=float(body.get("good_qty") or 0.0),
+                    scrap_qty=float(body.get("scrap_qty") or 0.0),
+                    actual_hours=float(body.get("actual_hours") or 0.0),
+                    report_date=body.get("report_date"),
+                    operator=str(body.get("operator") or "车间班长"),
+                    notes=str(body.get("notes") or ""),
+                )
+            )
+    except (ValueError, TypeError) as exc:
+        return err("MES_REPORT_ERROR", str(exc), 422)
+
+
+@router.post("/execution/mes-reports/import")
+async def execution_mes_reports_import(
+    file: UploadFile = File(...),
+    _user: Any = Depends(require_roles(*ROLE_EXEC_WRITE)),
+) -> Any:
+    try:
+        content = await read_upload_bytes_limited(file)
+        with db_session() as conn:
+            return ok(core_loop.import_reports_bulk(conn, content, file.filename or "reports.csv"))
+    except UploadTooLargeError as exc:
+        return err("UPLOAD_TOO_LARGE", str(exc), 413)
+    except ValueError as exc:
+        return err("MES_REPORT_IMPORT_ERROR", str(exc), 422)
+
+
+@router.post("/execution/receipts")
+def execution_receipt_post(
+    body: dict[str, Any],
+    _user: Any = Depends(require_roles(*ROLE_EXEC_WRITE, *ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                core_loop.receipt_finished_goods(
+                    conn,
+                    mo_id=str(body.get("mo_id") or ""),
+                    qty=float(body.get("qty") or 0.0),
+                    warehouse_code=str(body.get("warehouse_code") or "WH-DG"),
+                    production_date=body.get("production_date"),
+                    auto_release=bool(body.get("auto_release") or False),
+                    operator=str(body.get("operator") or "仓库管理员"),
+                )
+            )
+    except (ValueError, TypeError) as exc:
+        return err("RECEIPT_ERROR", str(exc), 422)
+
+
+@router.post("/execution/qa-release")
+def execution_qa_release_post(
+    body: dict[str, Any],
+    _user: Any = Depends(require_roles(*ROLE_EXEC_WRITE, *ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                core_loop.release_finished_batch(
+                    conn,
+                    batch_no=str(body.get("batch_no") or ""),
+                    mo_id=str(body.get("mo_id") or ""),
+                    decision=str(body.get("decision") or "release"),
+                    actor=str(body.get("actor") or "质检员"),
+                )
+            )
+    except ValueError as exc:
+        return err("QA_RELEASE_ERROR", str(exc), 422)
+
+
+@router.post("/execution/shipments")
+def execution_shipment_post(
+    body: dict[str, Any],
+    _user: Any = Depends(require_roles(*ROLE_EXEC_WRITE, *ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                core_loop.ship_sales_order(
+                    conn,
+                    order_id=(str(body.get("order_id")) if body.get("order_id") else None),
+                    sku_id=(str(body.get("sku_id")) if body.get("sku_id") else None),
+                    qty=(float(body.get("qty")) if body.get("qty") is not None else None),
+                    customer=str(body.get("customer") or ""),
+                    channel=str(body.get("channel") or ""),
+                    ship_date=body.get("ship_date"),
+                    warehouse_code=(str(body.get("warehouse_code")) if body.get("warehouse_code") else None),
+                    actor=str(body.get("actor") or "仓库发货员"),
+                    refresh_forecast=bool(body.get("refresh_forecast", True)),
+                )
+            )
+    except (ValueError, TypeError) as exc:
+        return err("SHIPMENT_ERROR", str(exc), 422)
+
+
+@router.post("/execution/receipts/import")
+async def execution_receipts_import(
+    file: UploadFile = File(...),
+    _user: Any = Depends(require_roles(*ROLE_EXEC_WRITE, *ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        content = await read_upload_bytes_limited(file)
+        with db_session() as conn:
+            return ok(core_loop.import_receipts_bulk(conn, content, file.filename or "receipts.csv"))
+    except UploadTooLargeError as exc:
+        return err("UPLOAD_TOO_LARGE", str(exc), 413)
+    except ValueError as exc:
+        return err("RECEIPT_IMPORT_ERROR", str(exc), 422)
+
+
+@router.post("/execution/shipments/import")
+async def execution_shipments_import(
+    file: UploadFile = File(...),
+    refresh_forecast: bool = Query(default=True),
+    _user: Any = Depends(require_roles(*ROLE_EXEC_WRITE, *ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        content = await read_upload_bytes_limited(file)
+        with db_session() as conn:
+            return ok(core_loop.import_shipments_bulk(conn, content, file.filename or "shipments.csv", refresh_forecast=refresh_forecast))
+    except UploadTooLargeError as exc:
+        return err("UPLOAD_TOO_LARGE", str(exc), 413)
+    except ValueError as exc:
+        return err("SHIPMENT_IMPORT_ERROR", str(exc), 422)

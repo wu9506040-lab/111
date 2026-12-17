@@ -829,8 +829,8 @@ def run_demand_pipeline(
     agg_rows = conn.execute(
         """
         SELECT sku_id, week_start,
-               SUM(CASE WHEN actual_qty IS NOT NULL THEN actual_qty ELSE 0 END) AS qty,
-               COUNT(actual_qty) AS valid_cnt,
+               SUM(COALESCE(uncensored_qty, actual_qty, 0)) AS qty,
+               COUNT(COALESCE(uncensored_qty, actual_qty)) AS valid_cnt,
                SUM(stockout_days) AS stockout_days
         FROM sales_history
         WHERE is_duplicate = '否'
@@ -872,11 +872,26 @@ def run_demand_pipeline(
 
     # 按品类收集成熟 SKU 曲线供新品类比借历史
     peers_by_cat: dict[str, list[np.ndarray]] = defaultdict(list)
+    peers_by_sku: dict[str, np.ndarray] = {}
     for sku in sku_rows:
         sid = str(sku["sku_id"])
         pts = hist_by_sku.get(sid, [])
         if len(pts) >= 10 and str(sku["status"]) != "停产":
-            peers_by_cat[str(sku["category"])].append(np.array([v for _, v in pts], dtype=float))
+            arr = np.array([v for _, v in pts], dtype=float)
+            peers_by_cat[str(sku["category"])].append(arr)
+            peers_by_sku[sid] = arr
+    try:
+        from backend.app.services import planning_policy
+
+        _cold_pol = planning_policy.get_shared_policy(conn)["policy"]
+    except Exception:
+        _cold_pol = {}
+    _cold_enabled = bool(_cold_pol.get("cold_start_enabled", True))
+    _cold_min_weeks = max(4, min(26, int(_cold_pol.get("cold_start_min_weeks") or 8)))
+    _cold_analog_src = str(_cold_pol.get("cold_start_analog_source") or "same_category").strip()
+    _analog_map_rows = {
+        str(r["sku_id"]): dict(r) for r in conn.execute("SELECT * FROM sku_analog_map").fetchall()
+    } if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sku_analog_map'").fetchone() else {}
 
     # Step 5 & 6: 模型池训练与按 SKU 滚动回测择优
     s5_t = time.perf_counter()
@@ -904,13 +919,26 @@ def run_demand_pipeline(
             reason = "停产 SKU 预测强制置 0"
             preds = np.zeros(horizon, dtype=float)
             eff_band = 0.0
-        elif hist_wks < 10:
-            # KB-012 新品冷启动 -> 类比品法
+        elif hist_wks < _cold_min_weeks and _cold_enabled:
+            # KB-012 新品冷启动 -> 类比品法（支持企业配置类比来源 SKU / 同品类 / 缩放系数）
+            amap = _analog_map_rows.get(sid) or {}
+            analog_target = str(amap.get("analog_sku_id") or "").strip()
+            if not analog_target and _cold_analog_src.startswith("sku:"):
+                analog_target = _cold_analog_src.split(":", 1)[1].strip()
+            scale_analog = float(amap.get("scale_factor") or 1.0)
+            peer_use = peer_curves
+            if analog_target and analog_target in peers_by_sku:
+                peer_use = [peers_by_sku[analog_target] * max(0.05, scale_analog)]
+                analog_note = f"指定类比品 {analog_target}（缩放 {scale_analog:g}×）"
+            else:
+                if scale_analog != 1.0:
+                    peer_use = [c * max(0.05, scale_analog) for c in peer_curves]
+                analog_note = "同品类成熟类比品均值"
             best_model = "类比品"
-            best_wape, best_mae = _backtest_model(y, "类比品", peer_curves)
-            runner_up, runner_wape = "Holt-Winters", _backtest_model(y, "Holt-Winters", peer_curves)[0]
-            reason = f"历史仅 {hist_wks} 周（<10周），按 KB-012 采用同品类类比品法"
-            preds = _forecast_with_model(y, "类比品", horizon, peer_curves)
+            best_wape, best_mae = _backtest_model(y, "类比品", peer_use)
+            runner_up, runner_wape = "Holt-Winters", _backtest_model(y, "Holt-Winters", peer_use)[0]
+            reason = f"历史仅 {hist_wks} 周（<{_cold_min_weeks}周），按 KB-012 冷启动：{analog_note}"
+            preds = _forecast_with_model(y, "类比品", horizon, peer_use)
             eff_band = max(band, 0.28)
             model_wape_acc["类比品"].append(best_wape)
             model_mae_acc["类比品"].append(best_mae)
@@ -1169,12 +1197,43 @@ def get_three_layer_weekly_rows(
         for r in ovr_cur.fetchall():
             ovr_map[(str(r["sku_id"]), str(r["week_start"]))] = float(r["override_qty"] or 0.0)
 
+    # 跨 SKU 促销蚕食（企业配置 promo_cannibalization_pct）：被促 SKU 的正向活动增量按比例虹吸同品类兄弟 SKU
+    cannibal_map: dict[tuple[str, str], float] = defaultdict(float)
+    try:
+        from backend.app.services import planning_policy
+
+        _pol_fc = planning_policy.get_shared_policy(conn)["policy"]
+        _cann_pct = max(0.0, min(80.0, float(_pol_fc.get("promo_cannibalization_pct") or 0.0)))
+    except Exception:
+        _cann_pct = 0.0
+    if _cann_pct > 0 and evt_map:
+        cat_by_sku_fc = {str(r["sku_id"]): str(r["category"] or "") for r in base_rows}
+        status_by_sku_fc = {str(r["sku_id"]): str(r["sku_status"] or "") for r in base_rows}
+        active_by_cat_fc: dict[str, list[str]] = defaultdict(list)
+        for sid_k, cat_k in cat_by_sku_fc.items():
+            if status_by_sku_fc.get(sid_k) == "停产":
+                continue
+            active_by_cat_fc[cat_k].append(sid_k)
+        for (sid_p, ws_p), evt_v in evt_map.items():
+            if evt_v <= 0 or status_by_sku_fc.get(sid_p) == "停产":
+                continue
+            cat_p = cat_by_sku_fc.get(sid_p, "")
+            sibs = [x for x in sorted(set(active_by_cat_fc.get(cat_p, []))) if x != sid_p]
+            if not sibs:
+                continue
+            total_c = float(evt_v) * _cann_pct / 100.0
+            share_c = round(total_c / len(sibs), 2)
+            for sib in sibs:
+                cannibal_map[(sib, ws_p)] = round(cannibal_map.get((sib, ws_p), 0.0) - share_c, 2)
+
     out: list[dict[str, Any]] = []
     for r in base_rows:
         sid = str(r["sku_id"])
         ws = str(r["week_start"])
         base = float(r["baseline_qty"] or 0.0)
         fac = fac_map.get((sid, ws), 0.0)
+        cann = round(cannibal_map.get((sid, ws), 0.0), 1)
+        fac_total = round(fac + cann, 1) if str(r["sku_status"]) != "停产" else 0.0
         evt = evt_map.get((sid, ws), 0.0)
         base_lo = round(float(r["ci_lower"] or 0.0), 1)
         base_hi = round(float(r["ci_upper"] or 0.0), 1)
@@ -1188,10 +1247,10 @@ def get_three_layer_weekly_rows(
         else:
             if (sid, ws) in ovr_map:
                 target_cur = max(0.0, round(ovr_map[(sid, ws)], 1))
-                evt = round(evt + (target_cur - max(0.0, round(base + fac + evt, 1))), 1)
+                evt = round(evt + (target_cur - max(0.0, round(base + fac_total + evt, 1))), 1)
                 current = target_cur
             else:
-                current = max(0.0, round(base + fac + evt, 1))
+                current = max(0.0, round(base + fac_total + evt, 1))
             # 备货区间随最终生效预测（含因子与已采纳事件）同步平移，并按正交方差合成人工事件约 ±20% 执行不确定性
             hw_lo = max(0.0, base - base_lo)
             hw_hi = max(0.0, base_hi - base)
@@ -1221,7 +1280,9 @@ def get_three_layer_weekly_rows(
                 "main_line": str(r["main_line"]),
                 "unit": str(r["unit"]),
                 "baseline_qty": round(base, 1),
-                "factor_qty": round(fac, 1),
+                "factor_qty": fac_total,
+                "base_factor_qty": round(fac, 1),
+                "cannibal_qty": cann,
                 "event_qty": round(evt, 1),
                 "current_qty": current,
                 "adj_ratio": adj_ratio,

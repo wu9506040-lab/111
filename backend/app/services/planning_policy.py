@@ -77,6 +77,19 @@ DEFAULT_POLICY: dict[str, Any] = {
     "qc_hold_hours_default": 1.5,
     "allergen_cip_minutes": 45,
     "standard_changeover_minutes": 15,
+    # --- V8 核心主闭环企业可配置项（预测规则 / 库存策略 / 质检放行） ---
+    "order_consume_window_days": 7,
+    "promo_cannibalization_pct": 0.0,
+    "cold_start_enabled": True,
+    "cold_start_analog_source": "same_category",
+    "cold_start_min_weeks": 8,
+    "dynamic_safety_stock_enabled": False,
+    "safety_stock_service_level_pct": 95.0,
+    "safety_stock_lead_time_cv_pct": 20.0,
+    "peak_prebuild_weeks": 2,
+    "peak_prebuild_uplift_pct": 15.0,
+    "fg_qa_hold_hours": 4.0,
+    "raw_qa_hold_hours": 2.0,
 }
 
 INDUSTRY_TEMPLATES: dict[str, dict[str, Any]] = {
@@ -487,6 +500,9 @@ def _coerce_policy_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
         "channel_shelf_life_ka_pct": (30, 90),
         "channel_shelf_life_ecom_pct": (20, 80),
         "channel_shelf_life_clearance_pct": (10, 70),
+        "order_consume_window_days": (1, 28),
+        "cold_start_min_weeks": (4, 26),
+        "peak_prebuild_weeks": (0, 16),
     }
     float_bounds = {
         "default_safety_stock_days": (0.0, 60.0),
@@ -499,6 +515,12 @@ def _coerce_policy_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
         "line_weight_changeover": (0.0, 1.0),
         "line_weight_cost": (0.0, 1.0),
         "line_weight_balance": (0.0, 1.0),
+        "promo_cannibalization_pct": (0.0, 80.0),
+        "safety_stock_service_level_pct": (50.0, 99.9),
+        "safety_stock_lead_time_cv_pct": (0.0, 100.0),
+        "peak_prebuild_uplift_pct": (0.0, 100.0),
+        "fg_qa_hold_hours": (0.0, 72.0),
+        "raw_qa_hold_hours": (0.0, 72.0),
     }
     bool_keys = {
         "prefer_drp_transfer",
@@ -513,6 +535,8 @@ def _coerce_policy_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
         "enable_ss_borrow_pool",
         "enable_shelf_life_control",
         "allow_freeze_gap_insert",
+        "cold_start_enabled",
+        "dynamic_safety_stock_enabled",
     }
 
     for k, v in norm_patch.items():
@@ -560,6 +584,9 @@ def _coerce_policy_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
             next_p[k] = str(v).strip()
         elif k == "hold_stage_label" and str(v).strip():
             next_p[k] = str(v).strip()[:24]
+        elif k == "cold_start_analog_source":
+            val_s = str(v).strip()
+            next_p[k] = val_s[:64] if val_s else "same_category"
         elif k in ("template_code", "template_name"):
             next_p[k] = str(v)
 

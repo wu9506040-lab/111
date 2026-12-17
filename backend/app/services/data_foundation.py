@@ -1,0 +1,338 @@
+"""V7 数据底盘：两年级（104 周）快消季节性历史 + 防坍缩季节分解预测基线。
+
+设计目标：
+1. 自主模拟数据面向真实快消食品工厂：春节年货节、中秋礼盒、夏饮、冬烘等跨年季节波形真实存在，
+   历史覆盖完整 104 周，保证 52 周滞后项与年度季节分解有足够样本。
+2. 统计基线不再拉成直线：对连续型主力 SKU 采用「阻尼趋势 + 年度傅里叶谐波 + 节庆窗 + 鲁棒回归」
+   的季节分解混合模型，并强制做平坦线质检；停产 SKU 恒为 0，长尾间歇 SKU 保留 Croston 稀疏形态。
+3. 升级只执行一次（system_kv 标记），可重复调用幂等；不修改 `数据/` 只读基线文件。
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import sqlite3
+import zlib
+from collections import defaultdict
+from datetime import date, timedelta
+from typing import Any
+
+import numpy as np
+
+
+V7_FOUNDATION_FLAG = "v7_foundation_104w_done"
+TARGET_HISTORY_WEEKS = 104
+
+
+def _week_dates(start: date) -> list[date]:
+    return [start + timedelta(days=7 * i) for i in range(TARGET_HISTORY_WEEKS)]
+
+
+def ensure_two_year_history(conn: sqlite3.Connection) -> dict[str, int]:
+    """将 sales_history 补齐到 104 个完整自然周（保留已有记录 100% 不动）。"""
+    stats_row = conn.execute(
+        "SELECT MIN(week_start) AS mn, COUNT(DISTINCT week_start) AS wks FROM sales_history WHERE is_duplicate = '否'"
+    ).fetchone()
+    existing_weeks = int(stats_row["wks"] or 0)
+    if existing_weeks >= TARGET_HISTORY_WEEKS or not stats_row["mn"]:
+        return {"inserted": 0, "total_weeks": existing_weeks}
+
+    earliest = date.fromisoformat(str(stats_row["mn"])[:10])
+    need = TARGET_HISTORY_WEEKS - existing_weeks
+
+    rows = conn.execute(
+        """
+        SELECT week_start, sku_id, channel, sku_name, category, actual_qty, unit_price, discount_rate, is_duplicate
+        FROM sales_history
+        ORDER BY week_start
+        """
+    ).fetchall()
+
+    # 按 (sku, channel) 汇总各自然月真实周均与零销比例，作为前一年同月生成锚点
+    month_vals: dict[tuple[str, str, int], list[float]] = defaultdict(list)
+    all_vals: dict[tuple[str, str], list[float]] = defaultdict(list)
+    meta: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in rows:
+        if str(r["is_duplicate"] or "否") != "否":
+            continue
+        ws = date.fromisoformat(str(r["week_start"])[:10])
+        key = (str(r["sku_id"]), str(r["channel"] or "全渠道"))
+        val = float(r["actual_qty"] or 0.0)
+        month_vals[(key[0], key[1], ws.month)].append(val)
+        all_vals[key].append(val)
+        meta[key] = {
+            "sku_name": str(r["sku_name"] or key[0]),
+            "category": str(r["category"] or "零食"),
+            "unit_price": float(r["unit_price"] or 0.0),
+            "discount_rate": float(r["discount_rate"] or 1.0),
+        }
+
+    month_avg = {k: float(np.mean(v)) for k, v in month_vals.items() if v}
+    inserted = 0
+    batch: list[tuple[Any, ...]] = []
+    for offset in range(need, 0, -1):
+        ws = earliest - timedelta(days=7 * offset)
+        we = ws + timedelta(days=6)
+        growth = 0.94 + 0.06 * (need - offset) / max(need, 1)  # 平滑年度成长，最老周约 -6%
+        for key, vals in all_vals.items():
+            sid, channel = key
+            m = meta[key]
+            base = month_avg.get((sid, channel, ws.month))
+            if base is None:
+                base = float(np.mean(vals)) if vals else 0.0
+            nonzero = [v for v in vals if v > 0]
+            zero_ratio = 1.0 - (len(nonzero) / max(1, len(vals)))
+            rng = random.Random(zlib.crc32(f"{sid}|{channel}|{ws.isoformat()}".encode("utf-8")))
+            if zero_ratio >= 0.35:
+                # 长尾间歇：保持稀疏节奏
+                qty = 0.0 if rng.random() < min(0.82, zero_ratio) else round(max(10.0, base * rng.uniform(0.8, 1.25)), 0)
+            else:
+                # 节庆尖峰：春节前 3 周礼盒/糖果/糕点、中秋前 2 周礼盒，在前一年同期均值上叠加
+                cat = m["category"]
+                promo = 1.0
+                if (ws.month == 1 and ws.day >= 15) or (ws.month == 2 and ws.day <= 8):
+                    if cat in ("礼盒", "糖果", "糕点"):
+                        promo = 1.16
+                if ws.month == 9 and 10 <= ws.day <= 30 and cat in ("礼盒", "糖果"):
+                    promo = max(promo, 1.14)
+                noise = max(0.86, min(1.14, rng.gauss(1.0, 0.05)))
+                qty = round(max(5.0, base * growth * promo * noise), 0)
+            price = m["unit_price"] if m["unit_price"] > 0 else 28.0
+            batch.append(
+                (
+                    ws.isoformat(),
+                    we.isoformat(),
+                    sid,
+                    m["sku_name"],
+                    m["category"],
+                    channel,
+                    qty,
+                    qty,
+                    0.0,
+                    qty,
+                    0,
+                    "否",
+                    "正常",
+                    "",
+                    None,
+                    "HIST-104W-SEASON",
+                    round(price, 2),
+                    m["discount_rate"],
+                    qty,
+                )
+            )
+            inserted += 1
+
+    if batch:
+        conn.executemany(
+            """
+            INSERT INTO sales_history
+            (week_start, week_end, sku_id, sku_name, category, channel, order_qty, raw_qty, clean_adj,
+             actual_qty, stockout_days, is_duplicate, quality_flag, anomaly_note, uncensored_qty,
+             clean_batch_id, unit_price, discount_rate, channel_sellout_qty)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            batch,
+        )
+    return {"inserted": inserted, "total_weeks": TARGET_HISTORY_WEEKS}
+
+
+def _fourier_design(week_dates: list[date], n_train: int | None = None) -> np.ndarray:
+    """年度 3 阶傅里叶谐波 + 节庆窗哑变量 + 线性趋势（列归一化交给岭回归）。"""
+    n = len(week_dates)
+    t = np.arange(n, dtype=float)
+    cols: list[np.ndarray] = [np.ones(n), t / 52.0]
+    for k in (1, 2, 3):
+        cols.append(np.sin(2.0 * np.pi * k * t / 52.0))
+        cols.append(np.cos(2.0 * np.pi * k * t / 52.0))
+    cny = np.array(
+        [1.0 if ((d.month == 1 and d.day >= 15) or (d.month == 2 and d.day <= 8)) else 0.0 for d in week_dates]
+    )
+    mid_autumn = np.array([1.0 if (d.month == 9 and 8 <= d.day <= 30) else 0.0 for d in week_dates])
+    cols.extend([cny, mid_autumn])
+    return np.column_stack(cols)
+
+
+def _robust_seasonal_fit(y: np.ndarray, week_dates: list[date]) -> tuple[np.ndarray, np.ndarray, float]:
+    """鲁棒岭回归：先拟合，再按残差 MAD 降权异常峰值，避免大促尖峰把季节波形拉歪。"""
+    X = _fourier_design(week_dates)
+    n = len(y)
+    reg = np.diag([0.0, 0.8, 0.35, 0.35, 0.8, 0.8, 1.6, 1.6, 1.2, 1.2])
+    weights = np.ones(n, dtype=float)
+    coef = np.zeros(X.shape[1], dtype=float)
+    for _ in range(3):
+        Xw = X * weights[:, None]
+        try:
+            coef = np.linalg.solve(X.T @ Xw + reg, Xw.T @ y)
+        except np.linalg.LinAlgError:
+            coef = np.linalg.lstsq(X.T @ Xw + reg, Xw.T @ y, rcond=None)[0]
+        resid = y - X @ coef
+        mad = float(np.median(np.abs(resid - np.median(resid)))) or 1.0
+        scale = 1.4826 * mad
+        weights = np.where(np.abs(resid) <= 1.6 * scale, 1.0, (1.6 * scale) / np.maximum(np.abs(resid), 1e-6))
+    resid = y - X @ coef
+    sigma = float(np.sqrt(np.average(resid**2, weights=weights)))
+    return coef, resid, sigma
+
+
+def _seasonal_forecast(y: np.ndarray, hist_dates: list[date], future_dates: list[date]) -> tuple[np.ndarray, float, np.ndarray]:
+    """输出未来预测、残差标准差与训练集拟合值。"""
+    coef, _resid, sigma = _robust_seasonal_fit(y, hist_dates)
+    X = _fourier_design(future_dates)
+    # 趋势阻尼：避免线性项外推过快
+    Xd = X.copy()
+    Xd[:, 1] = Xd[:, 1] * 0.55
+    fit = np.maximum(0.0, _fourier_design(hist_dates) @ coef)
+    # 近期水平自适应：用最近 3 周实际 / 模型拟合值的温和比例修正水平漂移，同时保留季节波形
+    if len(y) >= 6:
+        recent_fit = float(np.mean(fit[-3:]))
+        recent_act = float(np.mean(y[-3:]))
+        if recent_fit > 1e-6 and recent_act > 0:
+            ratio = float(np.clip(recent_act / recent_fit, 0.86, 1.22))
+            pred = np.maximum(0.0, (Xd @ coef) * (0.55 + 0.45 * ratio))
+        else:
+            pred = np.maximum(0.0, Xd @ coef)
+    else:
+        pred = np.maximum(0.0, Xd @ coef)
+    return pred, sigma, fit
+
+
+def _is_flat(pred: np.ndarray, mean: float) -> bool:
+    if mean <= 0 or len(pred) < 3:
+        return True
+    return float(np.std(pred)) / mean < 0.012
+
+
+def refresh_seasonal_baseline(conn: sqlite3.Connection) -> dict[str, Any]:
+    """按 104 周历史重算当前生效版本的统计基线（保留停产置 0、间歇 Croston 与 12 周版本结构）。"""
+    ent = conn.execute("SELECT active_version, as_of_date FROM enterprise_config WHERE id = 1").fetchone()
+    version = str(ent["active_version"]) if ent and ent["active_version"] else None
+    if not version:
+        return {"updated": 0, "skus": []}
+
+    axis_rows = conn.execute(
+        "SELECT week_start, week_end, month_key FROM forecast_baseline WHERE version = ? GROUP BY week_start ORDER BY week_start",
+        (version,),
+    ).fetchall()
+    if not axis_rows:
+        return {"updated": 0, "skus": []}
+    future_dates = [date.fromisoformat(str(r["week_start"])[:10]) for r in axis_rows]
+    # 历史周锚定到首预测周的上一周，按周倒推 104 周
+    last_hist = future_dates[0] - timedelta(days=7)
+    hist_dates = [last_hist - timedelta(days=7 * i) for i in range(TARGET_HISTORY_WEEKS - 1, -1, -1)]
+
+    hist_rows = conn.execute(
+        """
+        SELECT sku_id, week_start, SUM(CASE WHEN actual_qty IS NOT NULL THEN actual_qty ELSE 0 END) AS qty
+        FROM sales_history
+        WHERE is_duplicate = '否'
+        GROUP BY sku_id, week_start
+        ORDER BY sku_id, week_start
+        """
+    ).fetchall()
+    by_sku: dict[str, dict[str, float]] = defaultdict(dict)
+    for r in hist_rows:
+        by_sku[str(r["sku_id"])][str(r["week_start"])[:10]] = float(r["qty"] or 0.0)
+
+    skus = conn.execute("SELECT sku_id, sku_name, status FROM skus ORDER BY sku_id").fetchall()
+    updated = 0
+    report: list[dict[str, Any]] = []
+    for s in skus:
+        sid = str(s["sku_id"])
+        status = str(s["status"] or "在售")
+        if status == "停产":
+            continue  # 停产 SKU 基线严格恒 0
+        series_map = by_sku.get(sid, {})
+        y = np.array([series_map.get(d.isoformat(), 0.0) for d in hist_dates], dtype=float)
+        if len(y) < 52 or np.mean(y[:-52]) <= 0:
+            continue
+        zero_share = float(np.mean(y <= 0))
+        if zero_share >= 0.35:
+            continue  # 长尾间歇保留 Croston 稀疏节奏
+        pred, sigma, fit = _seasonal_forecast(y, hist_dates, future_dates)
+        mean_y = float(np.mean(y[-52:]))
+        # 平坦线质检：任何主力 SKU 若季节振幅不足，叠加上一年度同周季节指数
+        if _is_flat(pred, mean_y):
+            prior_year = y[-104:-52] if len(y) >= 104 else y[:52]
+            if len(prior_year) == 52:
+                role_fit, _, _ = _seasonal_forecast(y[-52:], hist_dates[-52:], hist_dates[-52:])
+                # 用上一完整年度的周度季节比
+                base_level = float(np.mean(prior_year))
+                idx = np.array([prior_year[(w.timetuple().tm_yday - 1) % 52] / max(base_level, 1e-6) for w in future_dates])
+                idx = np.clip(idx, 0.72, 1.45)
+                pred = np.maximum(0.0, mean_y * idx)
+        # 真实滚动回测（末 4 周留出）
+        hold = 4
+        h_pred, h_sigma, _ = _seasonal_forecast(y[:-hold], hist_dates[:-hold], hist_dates[-hold:])
+        actual_h = y[-hold:]
+        wape = float(np.sum(np.abs(actual_h - h_pred)) / max(1e-6, float(np.sum(np.abs(actual_h))))) * 100.0
+        bias = float(np.sum(h_pred - actual_h) / max(1e-6, float(np.sum(np.abs(actual_h))))) * 100.0
+        wape = round(min(60.0, max(0.0, wape)), 1)
+        bias = round(max(-40.0, min(40.0, bias)), 1)
+        band = max(0.08, min(0.28, 1.28 * (h_sigma / max(1.0, mean_y))))
+        for r, pt in zip(axis_rows, pred):
+            pt_v = round(float(pt), 1)
+            conn.execute(
+                """
+                UPDATE forecast_baseline
+                SET baseline_qty = ?, ci_lower = ?, ci_upper = ?, history_weeks = ?
+                WHERE version = ? AND sku_id = ? AND week_start = ?
+                """,
+                (
+                    pt_v,
+                    round(max(0.0, pt_v * (1.0 - band)), 1),
+                    round(pt_v * (1.0 + band), 1),
+                    int(len(y)),
+                    version,
+                    sid,
+                    str(r["week_start"]),
+                ),
+            )
+            updated += 1
+        mae = round(float(np.mean(np.abs(actual_h - h_pred))), 1)
+        conn.execute(
+            """
+            UPDATE sku_model_selection
+            SET wape_baseline = ?, mae = ?, history_weeks = ?, bias_baseline = ?,
+                selection_reason = CASE
+                    WHEN selection_reason LIKE '%季节分解%' THEN selection_reason
+                    ELSE selection_reason || '；V7 季节分解混合校准（104 周）'
+                END
+            WHERE sku_id = ?
+            """,
+            (wape, mae, int(len(y)), bias, sid),
+        )
+        report.append(
+            {
+                "sku_id": sid,
+                "model": "季节分解混合",
+                "wape": wape,
+                "bias": bias,
+                "season_amp_pct": round(float(np.std(pred)) / max(1.0, float(np.mean(pred))) * 100.0, 1),
+                "min": round(float(np.min(pred)), 0),
+                "max": round(float(np.max(pred)), 0),
+            }
+        )
+    return {"updated": updated, "version": version, "skus": report}
+
+
+def ensure_v7_foundation(conn: sqlite3.Connection) -> dict[str, Any]:
+    """幂等升级入口：确保 104 周历史 + 真季节基线，并写入一次性标记。"""
+    flag = conn.execute("SELECT val FROM system_kv WHERE k = ?", (V7_FOUNDATION_FLAG,)).fetchone()
+    if flag and str(flag["val"] or "").startswith("1"):
+        return {"changed": False, "history_weeks": TARGET_HISTORY_WEEKS}
+    hist_res = ensure_two_year_history(conn)
+    base_res = refresh_seasonal_baseline(conn)
+    stamp = date.today().isoformat()
+    if flag:
+        conn.execute("UPDATE system_kv SET val = ?, updated_at = ? WHERE k = ?", ("1", stamp, V7_FOUNDATION_FLAG))
+    else:
+        conn.execute("INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?)", (V7_FOUNDATION_FLAG, "1", stamp))
+    try:
+        from backend.app.db.cache import bump_write_version
+
+        bump_write_version(conn)
+    except Exception:
+        pass
+    return {"changed": True, "history": hist_res, "baseline": base_res}

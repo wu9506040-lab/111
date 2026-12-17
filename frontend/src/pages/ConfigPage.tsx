@@ -1466,10 +1466,10 @@ export default function ConfigPage({ embedded = false }: { embedded?: boolean })
                     <th>产线名称</th>
                     <th>工厂</th>
                     <th>生产品类</th>
-                    <th className="num">节拍(件/h)</th>
+                    <th className="num">节拍(箱/h)</th>
                     <th className="num">OEE</th>
                     <th className="num">周可用工时(h)</th>
-                    <th className="num">有效周产能(件)</th>
+                    <th className="num">有效周产能(箱)</th>
                   </tr>
                 </thead>
                 <tbody>

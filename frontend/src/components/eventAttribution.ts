@@ -187,7 +187,7 @@ export function buildEventBarItems(
 }
 
 /** 紧凑三段式原因：具体动因 + 方向与幅度，控制在 22 字以内。 */
-export function compactEventReason(reason: string, delta: number, unit = '件'): string {
+export function compactEventReason(reason: string, delta: number, unit = '箱'): string {
   const amount = `${delta >= 0 ? '+' : ''}${fmtNum(delta, 0)} ${unit}`;
   const base = (reason || '业务事件').replace(/\s+/g, ' ').trim();
   const maxBase = Math.max(5, 22 - amount.length - 1);
@@ -196,7 +196,7 @@ export function compactEventReason(reason: string, delta: number, unit = '件'):
 }
 
 /** 将同一节点内相同原因合并，Top N + “等 N 项”，用于 Tooltip 与事件点摘要。 */
-export function compactEventSummary(items: EventPointItem[], unit = '件', max = 2): string {
+export function compactEventSummary(items: EventPointItem[], unit = '箱', max = 2): string {
   const groups = new Map<string, { reason: string; delta: number }>();
   items.forEach((item) => {
     const reason = (item.reason || item.event_type || '业务事件').trim();
@@ -211,7 +211,7 @@ export function compactEventSummary(items: EventPointItem[], unit = '件', max =
 }
 
 /** 没有人工事件但存在明显因子修正时，用与周期贴合的业务因子解释。 */
-export function factorReason(point: BalancedChartPoint, granularity: TimeGranularity, unit = '件'): string | null {
+export function factorReason(point: BalancedChartPoint, granularity: TimeGranularity, unit = '箱'): string | null {
   if (point.phase !== 'forecast' || point.eventDelta == null || Math.abs(point.eventDelta) < 0.5) return null;
   const period = point.key.split(':')[1] || '';
   const month = granularity === 'month' ? Number(period.slice(5, 7)) : Number(period.slice(5, 7));

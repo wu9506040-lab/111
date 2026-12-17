@@ -281,12 +281,23 @@ export interface SandboxPayload {
   };
 }
 
+export interface SandboxAlertResolution {
+  alert_id: string;
+  playbook_type: string;
+  title: string;
+  resolved_at: string;
+  receipt_text: string;
+  before?: Record<string, number | string | null>;
+  after?: Record<string, number | string | null>;
+}
+
 export interface SandboxCommitReceipt {
   applied_ops_count: number;
   rollback_snapshot_id: string;
   change_request_id?: string;
   note?: string;
   committed_at: string;
+  alert_resolution?: SandboxAlertResolution | null;
 }
 
 export interface SandboxState {
@@ -368,7 +379,7 @@ interface AppContextValue {
   }) => Promise<void>;
   sandbox: SandboxState;
   startSandbox: (openComposer?: boolean) => Promise<SandboxPayload | null>;
-  startEventSandbox: (eventText: string) => Promise<SandboxPayload | null>;
+  startEventSandbox: (eventText: string, params?: Record<string, unknown>) => Promise<SandboxPayload | null>;
   selectSandboxCandidate: (candidateId: string) => Promise<SandboxPayload | null>;
   setSandboxComposerOpen: (open: boolean) => void;
   runSandboxOp: (opType: string, payload: Record<string, unknown>) => Promise<SandboxPayload | null>;
@@ -570,14 +581,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [factory, currentUser.display_name, pushToast]);
 
   const startEventSandbox = useCallback(
-    async (eventText: string): Promise<SandboxPayload | null> => {
+    async (eventText: string, params?: Record<string, unknown>): Promise<SandboxPayload | null> => {
       const trimmed = (eventText || '').trim();
-      if (!trimmed) return null;
+      if (!trimmed && !params) return null;
       setSimState(EMPTY_SIM);
       setSandbox((prev) => ({ ...prev, active: true, running: true }));
       try {
         const res = await apiPost<SandboxPayload>('/sandbox/event', {
           event_text: trimmed,
+          ...(params ? { params } : {}),
           factory,
           actor: currentUser.display_name,
         });
@@ -677,6 +689,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           applied_ops_count: number;
           rollback_snapshot_id: string;
           change_request_id?: string;
+          alert_resolution?: SandboxAlertResolution | null;
         }>(`/sandbox/${sandbox.sessionId}/commit`, {
           actor: currentUser.display_name,
           note: note || '',
@@ -687,14 +700,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           change_request_id: res.change_request_id,
           note: note || '',
           committed_at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+          alert_resolution: res.alert_resolution ?? null,
         };
         setSandbox({ ...EMPTY_SANDBOX, lastCommitReceipt: receipt });
         setSimState(EMPTY_SIM);
         refreshAll();
-        pushToast(
-          'ok',
-          `已转正下发车间：${res.applied_ops_count} 项调整生效${res.change_request_id ? ` · 变更单 ${res.change_request_id}` : ''}（支持一键回滚）`,
-        );
+        if (res.alert_resolution?.receipt_text) {
+          pushToast(
+            'ok',
+            `控制塔红灯已熄灭 · 量化回执：${res.alert_resolution.receipt_text}${res.change_request_id ? `（变更单 ${res.change_request_id}）` : ''}`,
+          );
+        } else {
+          pushToast(
+            'ok',
+            `已转正下发车间：${res.applied_ops_count} 项调整生效${res.change_request_id ? ` · 变更单 ${res.change_request_id}` : ''}（支持一键回滚）`,
+          );
+        }
         return true;
       } catch (err) {
         setSandbox((prev) => ({ ...prev, running: false }));

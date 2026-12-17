@@ -441,3 +441,94 @@ def list_events(
         item["weeks"] = weeks_by_event.get(str(item["event_id"]), [])
         out.append(item)
     return out
+
+
+def update_event(
+    conn: sqlite3.Connection,
+    *,
+    event_id: str,
+    event_type: str = "",
+    reason: str = "",
+    weekly_deltas: list[dict[str, Any]] | None = None,
+    actor: str = "需求计划员",
+    auto_adopt: bool = False,
+) -> dict[str, Any]:
+    """编辑商业活动/事件：全生命周期修改周次范围、增量与原因，重新走原因必填与超阈值护栏。"""
+    row = conn.execute("SELECT * FROM demand_events WHERE event_id = ?", (event_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"未找到事件：{event_id}")
+    if str(row["status"]) in ("已取消", "已驳回", "已拦截"):
+        raise ValueError(f"事件当前状态为「{row['status']}」，不可再编辑；请新建活动")
+    clean_reason = reason.strip()
+    if not clean_reason:
+        raise ValueError("活动原因必填（KB-008），不允许保存空原因事件")
+    deltas = weekly_deltas if weekly_deltas is not None else [
+        {"week_start": str(w["week_start"]), "week_end": str(w.get("week_end") or ""), "delta_qty": float(w["delta_qty"])}
+        for w in conn.execute("SELECT week_start, week_end, delta_qty FROM event_weekly_impacts WHERE event_id = ?", (event_id,)).fetchall()
+    ]
+    if not deltas:
+        raise ValueError("至少需要保留 1 周的事件影响明细")
+    deltas = sorted(deltas, key=lambda x: str(x["week_start"]))
+    start_wk = str(deltas[0]["week_start"])
+    end_wk = str(deltas[-1]["week_start"])
+    total_impact = round(sum(float(w.get("delta_qty", 0.0)) for w in deltas), 1)
+    etype = (event_type or str(row["event_type"] or "促销")).strip()
+
+    # 读取当前生效版本基线，计算是否存在超 ±50% 阈值周
+    from backend.app.services import forecasting
+
+    active_ver = forecasting._resolve_version(conn, None)
+    base_lookup = {
+        str(r["week_start"]): float(r["baseline_qty"] or 0.0)
+        for r in conn.execute(
+            "SELECT week_start, baseline_qty FROM forecast_baseline WHERE sku_id = ? AND version = ?",
+            (str(row["sku_id"]), active_ver),
+        ).fetchall()
+    }
+    over_threshold = False
+    for w in deltas:
+        b = base_lookup.get(str(w["week_start"]), 0.0)
+        if b > 0 and abs(float(w.get("delta_qty", 0.0)) / b) > 0.5:
+            over_threshold = True
+            break
+    old_status = str(row["status"])
+    final_status = "已采纳" if (auto_adopt and not over_threshold) else ("待审核" if over_threshold or old_status == "已采纳" else old_status)
+    if auto_adopt and over_threshold:
+        final_status = "待审核"
+
+    conn.execute(
+        "UPDATE demand_events SET event_type = ?, reason = ?, start_week = ?, end_week = ?, total_impact = ?, status = ?, notes = ? WHERE event_id = ?",
+        (etype, clean_reason, start_wk, end_wk, total_impact, final_status,
+         "含超±50%阈值周次，强制转待审核" if over_threshold else "", event_id),
+    )
+    conn.execute("DELETE FROM event_weekly_impacts WHERE event_id = ?", (event_id,))
+    for w in deltas:
+        wk_s = str(w["week_start"])
+        wk_e = str(w.get("week_end") or (date.fromisoformat(wk_s) + timedelta(days=6)).isoformat())
+        conn.execute(
+            "INSERT INTO event_weekly_impacts (event_id, week_start, week_end, sku_id, delta_qty, status, event_type, notes) VALUES (?,?,?,?,?,?,?,?)",
+            (event_id, wk_s, wk_e, str(row["sku_id"]), float(w.get("delta_qty", 0.0)), final_status, etype, clean_reason),
+        )
+    _sync_active_version_event_count(conn)
+    append_audit(
+        conn, actor=actor, action_type="商业活动编辑", target_obj=f"{event_id} ({row['sku_id']})",
+        before_val=f"{old_status} · {row['start_week']}~{row['end_week']} · {float(row['total_impact']):+.0f} 箱",
+        after_val=f"{final_status} · {start_wk}~{end_wk} · {total_impact:+.0f} 箱", approval_status=final_status, notes=clean_reason,
+    )
+    return {"event_id": event_id, "status": final_status, "total_impact": total_impact, "over_threshold": over_threshold}
+
+
+def cancel_event(conn: sqlite3.Connection, *, event_id: str, actor: str = "需求计划员", reason: str = "") -> dict[str, Any]:
+    """作废/删除商业活动（软取消，保留审计轨迹，不再计入当前预测）。"""
+    row = conn.execute("SELECT * FROM demand_events WHERE event_id = ?", (event_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"未找到事件：{event_id}")
+    old_status = str(row["status"])
+    conn.execute("UPDATE demand_events SET status = '已取消', notes = ? WHERE event_id = ?", (reason or "人工取消商业活动", event_id))
+    conn.execute("UPDATE event_weekly_impacts SET status = '已取消' WHERE event_id = ?", (event_id,))
+    _sync_active_version_event_count(conn)
+    append_audit(
+        conn, actor=actor, action_type="商业活动取消", target_obj=f"{event_id} ({row['sku_id']})",
+        before_val=old_status, after_val="已取消", approval_status="已取消", notes=reason or f"原影响 {float(row['total_impact']):+.0f} 箱",
+    )
+    return {"event_id": event_id, "status": "已取消"}

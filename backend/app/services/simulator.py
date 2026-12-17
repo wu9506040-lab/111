@@ -415,7 +415,10 @@ def _v3_baseline(conn: sqlite3.Connection, factory: str) -> dict[str, Any]:
     ck_k = ck["kpis"]
     ap = aps_ov.get("active_plan") or {}
     lines = ap.get("line_summary") or []
-    bottleneck = max(lines, key=lambda x: float(x.get("load_pct") or 0.0)) if lines else {"line_code": "L1", "line_name": "L1 糖果线", "load_pct": 72.3}
+    tb_meta = aps_ov.get("bottleneck_line") or {}
+    bottleneck = next((x for x in lines if str(x.get("line_code")) == str(tb_meta.get("line_code"))), None) if tb_meta else None
+    if bottleneck is None:
+        bottleneck = max(lines, key=lambda x: float(x.get("load_pct") or 0.0)) if lines else {"line_code": "L1", "line_name": "L1 糖果线", "load_pct": 72.3}
 
     try:
         from backend.app.services import forecasting

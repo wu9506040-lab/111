@@ -211,7 +211,7 @@ export function WhiteBoxDrawer({
                       style={{ fontWeight: 700, color: ev.delta_qty >= 0 ? '#15803d' : '#b91c1c', whiteSpace: 'nowrap' }}
                     >
                       {ev.delta_qty >= 0 ? '+' : ''}
-                      {ev.delta_qty.toLocaleString('zh-CN')} 件
+                      {ev.delta_qty.toLocaleString('zh-CN')} 箱
                     </span>
                   </div>
                 ))}

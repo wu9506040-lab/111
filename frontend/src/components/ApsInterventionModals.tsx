@@ -81,6 +81,26 @@ export interface ApsJob {
   continuation_from_prev_day?: boolean;
   sellout_days_est?: number;
   overproduction_expiry_risk?: boolean;
+  route_operations?: { op_seq: number; op_name: string; duration_hours: number; wait_after_hours: number; is_hard_wait: boolean; resource: string; start_offset_h?: number }[];
+  route_source?: string;
+  cooling_hold_hours?: number;
+  qa_hold_hours?: number;
+  hard_wait_hours?: number;
+  staff_count?: number;
+  mold_count?: number;
+  equipment?: string;
+  shift_plan?: string;
+  bom_losses?: { material_id: string; material_name: string; unit: string; usage_per_unit: number; scrap_rate_pct: number; standard_need: number; need_with_loss: number; on_hand: number; in_transit: number; gap_qty: number; eta_date: string; supplier: string }[];
+  bom_loss_total_qty?: number;
+  pegging?: {
+    demand_source: string;
+    orders: { order_id: string; customer: string; channel: string; qty: number; due_date: string; priority: string; order_type: string }[];
+    order_qty_sum: number;
+    forecast_fill_qty: number;
+    forecast_ratio_pct: number;
+    downstream: string;
+    semi_finished: { upstream_mo_id: string; upstream_sku: string; upstream_line: string; upstream_end: string; link_type: string } | null;
+  };
 }
 
 export interface LineLoad {

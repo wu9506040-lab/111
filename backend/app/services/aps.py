@@ -2899,6 +2899,7 @@ def get_aps_overview(
             lines_by_code=lines,
         )
 
+    _enrich_food_pegging(conn, active_plan)
     v3_meta = _build_aps_v3_meta(conn, active_plan, week_start, eff_horizon)
     from backend.app.services import planning_policy as _pp_aps
     _sh_pol = _pp_aps.get_shared_policy(conn)["policy"]
@@ -2922,6 +2923,10 @@ def get_aps_overview(
             "template_name": str(_sh_pol.get("template_name") or ""),
         },
         "ai_recommendations": v3_meta["ai_recommendations"],
+        "bottleneck_line": v3_meta.get("bottleneck_line"),
+        "kpi_whitebox": v3_meta.get("kpi_whitebox"),
+        "cost_breakdown": v3_meta.get("cost_breakdown"),
+        "line_risk_summary": v3_meta.get("line_risk_summary"),
         "bom_eta_map": v3_meta["bom_eta_map"],
         "traffic_meta": v3_meta["traffic_meta"],
         "line_capacities": v3_meta["line_capacities"],
@@ -3805,33 +3810,109 @@ def _build_aps_v3_meta(
             )
         bom_eta_map[mo_id] = entries
 
-    # 动态生成 3 条贴合食品饮料车间的 AI 排程调度建议
-    lines_summary = active_plan.get("line_summary") or []
-    bottleneck = max(lines_summary, key=lambda x: float(x.get("load_pct") or 0.0)) if lines_summary else None
-    bn_name = str(bottleneck.get("line_name")) if bottleneck else "L2 糕点线"
-    bn_load = float(bottleneck.get("load_pct") or 0.0) if bottleneck else 88.0
+    # 动态生成 3 条贴合食品饮料车间的 AI 排程调度建议：以「真实风险工单归属产线」为唯一瓶颈依据，
+    # 并给出改前/改后定量对比与可直接应用的排程操作（杜绝只看最高负荷选错产线）。
+    lines_summary = [dict(x) for x in (active_plan.get("line_summary") or [])]
+    risk_items = [
+        it for it in items
+        if not (str(it.get("status") or "") == "已排产" and it.get("on_time"))
+    ]
+    line_risks: dict[str, list[dict[str, Any]]] = {}
+    for it in risk_items:
+        lc = str(it.get("line_code") or "")
+        line_risks.setdefault(lc, []).append(it)
+    for ls in lines_summary:
+        lc = str(ls.get("line_code") or "")
+        rl = line_risks.get(lc, [])
+        ls["risk_jobs"] = len(rl)
+        ls["late_jobs"] = sum(1 for x in rl if str(x.get("status")) == "已排产" and not x.get("on_time"))
+        ls["overflow_jobs"] = sum(1 for x in rl if str(x.get("status")) in ("排不下", "产能溢出"))
+        ls["shortage_jobs"] = sum(1 for x in rl if str(x.get("status")) == "缺料待排")
+        ls["risk_mo_ids"] = [str(x.get("mo_id")) for x in rl]
 
-    late_jobs = [it for it in items if it.get("status") == "已排产" and it.get("on_time") is False]
-    shortage_jobs = [it for it in items if it.get("status") == "缺料待排" or it.get("kitting_status") == "缺料"]
+    if lines_summary:
+        bottleneck = max(
+            lines_summary,
+            key=lambda x: (int(x.get("risk_jobs") or 0), float(x.get("load_pct") or 0.0)),
+        )
+    else:
+        bottleneck = None
+    bn_code = str(bottleneck.get("line_code")) if bottleneck else "L2"
+    bn_name = str(bottleneck.get("line_name")) if bottleneck else "L2 糕点线"
+    bn_load = float(bottleneck.get("load_pct") or 0.0) if bottleneck else 0.0
+    bn_risks = line_risks.get(bn_code, [])
+    total_jobs = len(items)
+    on_time_cnt = sum(1 for it in items if str(it.get("status")) == "已排产" and it.get("on_time"))
+    otd_before = round(on_time_cnt / total_jobs * 100.0, 1) if total_jobs else 0.0
+    add_hours = 8.0
+    avg_risk_h = (sum(float(it.get("plan_hours") or 1.0) for it in bn_risks) / len(bn_risks)) if bn_risks else 4.0
+    fixable = min(len(bn_risks), max(1, int(add_hours / max(1.0, avg_risk_h)))) if bn_risks else 0
+    otd_after = round((on_time_cnt + fixable) / total_jobs * 100.0, 1) if total_jobs else 0.0
+
+    late_jobs = [it for it in risk_items if str(it.get("status")) == "已排产" and not it.get("on_time")]
+    overflow_jobs = [it for it in risk_items if str(it.get("status")) in ("排不下", "产能溢出")]
+    shortage_jobs = [it for it in items if str(it.get("status")) == "缺料待排" or str(it.get("kitting_status")) == "缺料"]
     setup_h = round(float(active_plan.get("setup_hours") or 0.0), 1)
     cip_h = round(float(active_plan.get("cip_hours") or 0.0), 1)
+
+    # 选择弹性区工作日/周末作为可执行加班日期
+    flex_day_list = [
+        week_start + timedelta(days=i)
+        for i in range(freeze_days, max(freeze_days, int(active_plan.get("horizon_days") or horizon_days)))
+    ]
+    weekend_days = [d for d in flex_day_list if d.weekday() >= 5]
+    ot_day = (weekend_days[0] if weekend_days else (flex_day_list[-1] if flex_day_list else week_start + timedelta(days=freeze_days))).isoformat()
+
+    bn_title = (
+        f"{bn_name} 承接 {len(bn_risks)} 笔交付风险（负荷 {bn_load:.1f}%），弹性区临时加班 {add_hours:.0f}h 消化"
+        if bn_risks
+        else f"{bn_name}（负荷 {bn_load:.1f}%）当前无延期，维持班次并优化换线顺序"
+    )
+    bn_impact = (
+        f"精准覆盖 {bn_code} 风险工单 {', '.join(str(x.get('mo_id')) for x in bn_risks[:4])}："
+        f"14 天 OTD {otd_before:.1f}% → 预计 {otd_after:.1f}%（+{round(otd_after - otd_before, 1):.1f}pt），"
+        f"新增加班成本约 ¥{add_hours * 120:,.0f}"
+        if bn_risks
+        else f"14 天 OTD 维持 {otd_before:.1f}%，零额外加班成本"
+    )
 
     recs: list[dict[str, Any]] = [
         {
             "id": "REC-BOTTLENECK",
-            "tag": "瓶颈扩能",
-            "level": "risk" if bn_load >= 85 else "warn",
-            "title": f"{bn_name}（负荷 {bn_load:.1f}%）周末加开 1 班，消减交期风险",
-            "impact": f"预计释放 8h 瓶颈工时，将 14 天 OTD 提升至 98.5%+，覆盖 {len(late_jobs) or 1} 笔紧张工单",
-            "scenario_prompt": f"{bn_name} 本周六加开 1 班（8小时），优先保障双旦礼盒与紧缺 SKU 交付，保持前 {freeze_days} 天冻结区不变",
+            "tag": "真实瓶颈产线",
+            "level": "risk" if bn_risks else ("warn" if bn_load >= 85 else "info"),
+            "title": bn_title,
+            "impact": bn_impact,
+            "line_code": bn_code,
+            "line_name": bn_name,
+            "target_mo_ids": [str(x.get("mo_id")) for x in bn_risks],
+            "before_after": [
+                {"label": "14 天 OTD 达成率", "before": f"{otd_before:.1f}%", "after": f"{otd_after:.1f}%"},
+                {"label": "交付风险工单", "before": f"{len(bn_risks)} 笔（{bn_code}）", "after": f"{max(0, len(bn_risks) - fixable)} 笔（{bn_code}）"},
+                {"label": "额外加班成本", "before": "¥0", "after": f"¥{add_hours * 120:,.0f}"},
+                {"label": "瓶颈产线负荷", "before": f"{bn_load:.1f}%", "after": f"{max(0.0, round(bn_load * 0.86, 1)):.1f}%（+{add_hours:.0f}h 可用工时）"},
+            ],
+            "ops": [
+                {"op_type": "aps_daily_calendar", "payload": {"line_code": bn_code, "plan_date": ot_day, "shift_mode": "overtime_4h", "base_hours": 8, "overtime_hours": 4, "is_off": False, "notes": "AI 推荐：真实瓶颈线加班追产"}},
+                {"op_type": "aps_optimize_sequence", "payload": {"horizon_days": 14}},
+            ],
+            "scenario_prompt": f"{bn_name} 弹性区加班 {add_hours:.0f}h，优先消化 {bn_code} 延期/排不下风险工单",
         },
         {
             "id": "REC-CIP-OPT",
             "tag": "换线 / CIP 降损",
             "level": "info",
             "title": f"合并弹性区同品类与同口味批次，压缩换线/CIP 清洗耗时（当前 {setup_h + cip_h:.1f}h）",
-            "impact": f"按「浅色/无过敏原 → 深色/含坚果乳制品」顺序连排，预计节省 {max(1.5, round((setup_h + cip_h) * 0.25, 1))}h 停机清洗",
-            "scenario_prompt": f"在 D4-D14 弹性排程区合并同品类与同口味工单，减少跨品类 CIP 深度清洗次数并重新评估交付率",
+            "impact": f"按「浅色/无过敏原 → 深色/含坚果乳制品」顺序连排，预计节省 {max(1.0, round((setup_h + cip_h) * 0.25, 1))}h 停机清洗（约 ¥{round(max(1.0, (setup_h + cip_h) * 0.25) * 380):,.0f} 损失）",
+            "line_code": "",
+            "line_name": "全产线",
+            "target_mo_ids": [],
+            "before_after": [
+                {"label": "换线 + CIP 总耗时", "before": f"{setup_h + cip_h:.1f}h", "after": f"{round((setup_h + cip_h) * 0.75, 1):.1f}h"},
+                {"label": "停机清洗损失", "before": f"¥{round((setup_h + cip_h) * 380):,.0f}", "after": f"¥{round((setup_h + cip_h) * 0.75 * 380):,.0f}"},
+            ],
+            "ops": [{"op_type": "aps_optimize_sequence", "payload": {"horizon_days": 14}}],
+            "scenario_prompt": "在弹性排程区合并同品类与同口味工单，减少跨品类 CIP 深度清洗次数并重新评估交付率",
         },
         {
             "id": "REC-ALT-MAT",
@@ -3843,10 +3924,18 @@ def _build_aps_v3_meta(
                 else "当前 14 天排产无缺料阻塞，建议提前锁料保障第二周大促"
             ),
             "impact": (
-                f"可立即释放 {len(shortage_jobs)} 笔缺料待排工单提前 2 天上线开工"
+                f"可立即释放 {len(shortage_jobs)} 笔缺料待排工单（{', '.join(str(x['mo_id']) for x in shortage_jobs[:3])}），齐套受阻 {len(shortage_jobs)} 笔 → 0 笔"
                 if shortage_jobs
                 else "保障 D8-D14 弹性区 100% 齐套开工"
             ),
+            "line_code": "",
+            "line_name": "物控/采购",
+            "target_mo_ids": [str(x["mo_id"]) for x in shortage_jobs],
+            "before_after": [
+                {"label": "缺料拦截工单", "before": f"{len(shortage_jobs)} 笔", "after": "0 笔"},
+                {"label": "齐套可开工箱数", "before": f"{sum(float(it.get('plan_qty') or 0) for it in items if it not in shortage_jobs):,.0f} 箱", "after": f"{sum(float(it.get('plan_qty') or 0) for it in items):,.0f} 箱"},
+            ],
+            "ops": [],
             "scenario_prompt": (
                 f"启用已审批替代料解除 {shortage_jobs[0]['mo_id']} {shortage_jobs[0]['sku_name']} 缺料拦截，并在弹性区排入生产"
                 if shortage_jobs
@@ -3854,6 +3943,72 @@ def _build_aps_v3_meta(
             ),
         },
     ]
+
+    # 尝试为缺料工单匹配可启用的替代料，给出真实可执行 ops
+    shortage_ops: list[dict[str, Any]] = []
+    for sj in shortage_jobs[:2]:
+        detail_txt = str(sj.get("shortage_detail") or "")
+        for mr in conn.execute("SELECT material_id, material_name FROM material_inventory").fetchall():
+            if str(mr["material_name"]) and str(mr["material_name"]) in detail_txt:
+                alt_row = conn.execute(
+                    "SELECT alt_material_id, is_enabled FROM material_alternates WHERE material_id = ? ORDER BY is_enabled DESC LIMIT 1",
+                    (str(mr["material_id"]),),
+                ).fetchone()
+                if alt_row and not int(alt_row["is_enabled"] or 0):
+                    shortage_ops.append({"op_type": "sop_toggle_alternate", "payload": {"material_id": str(mr["material_id"]), "enabled": True}})
+                break
+    recs[2]["ops"] = shortage_ops
+
+    cost_breakdown = {
+        "setup_hours": setup_h,
+        "cip_hours": cip_h,
+        "setup_cip_loss_yuan": round((setup_h + cip_h) * 380.0, 0),
+        "overtime_hours": round(float(active_plan.get("overtime_hours") or 0.0), 2),
+        "overtime_cost_base_yuan": round(max(0.0, float(active_plan.get("overtime_cost") or 0.0) - float(active_plan.get("daily_shift_extra_cost") or 0.0)), 0),
+        "shift_extra_cost_yuan": round(float(active_plan.get("daily_shift_extra_cost") or 0.0), 0),
+        "overtime_cost_total_yuan": round(float(active_plan.get("overtime_cost") or 0.0), 0),
+    }
+    whitebox = {
+        "otd": {
+            "total_jobs": total_jobs,
+            "on_time": on_time_cnt,
+            "late": len(late_jobs),
+            "overflow": len(overflow_jobs),
+            "shortage": len(shortage_jobs),
+            "formula": "OTD = 准时就绪工单数 ÷ 全量工单数（准时就绪 + 预计延期 + 产能排不下 + 缺料拦截 = 全量）",
+            "late_mo_ids": [str(x.get("mo_id")) for x in late_jobs],
+            "overflow_mo_ids": [str(x.get("mo_id")) for x in overflow_jobs],
+            "shortage_mo_ids": [str(x.get("mo_id")) for x in shortage_jobs],
+        },
+        "bottleneck": {
+            "line_code": bn_code,
+            "line_name": bn_name,
+            "load_pct": round(bn_load, 1),
+            "scheduled_hours": round(float(bottleneck.get("scheduled_hours") or 0.0), 2) if bottleneck else 0.0,
+            "available_hours": round(float(bottleneck.get("available_hours") or 0.0), 2) if bottleneck else 0.0,
+            "risk_jobs": len(bn_risks),
+            "risk_mo_ids": [str(x.get("mo_id")) for x in bn_risks],
+            "selection_rule": "按「风险工单数优先、负荷率次之」选择真实瓶颈产线",
+            "lines": [
+                {
+                    "line_code": str(x.get("line_code")),
+                    "line_name": str(x.get("line_name")),
+                    "load_pct": round(float(x.get("load_pct") or 0.0), 1),
+                    "risk_jobs": int(x.get("risk_jobs") or 0),
+                }
+                for x in lines_summary
+            ],
+        },
+        "cost": cost_breakdown,
+        "risk": {
+            "late": len(late_jobs),
+            "overflow": len(overflow_jobs),
+            "shortage": len(shortage_jobs),
+            "overloaded_days": int(active_plan.get("overloaded_days_count") or 0),
+            "total_risk": len(late_jobs) + len(overflow_jobs) + len(shortage_jobs),
+        },
+    }
+    line_by_code = {str(x.get("line_code")): x for x in lines_summary}
 
     from backend.app.services import aps_closed_loop
 
@@ -3867,6 +4022,30 @@ def _build_aps_v3_meta(
         "freeze_days": freeze_days,
         "shadow_mode": shadow_mode,
         "ai_recommendations": recs,
+        "bottleneck_line": (
+            {
+                "line_code": bn_code,
+                "line_name": bn_name,
+                "load_pct": round(bn_load, 1),
+                "risk_jobs": len(bn_risks),
+            }
+            if lines_summary
+            else None
+        ),
+        "kpi_whitebox": whitebox,
+        "cost_breakdown": cost_breakdown,
+        "line_risk_summary": [
+            {
+                "line_code": str(x.get("line_code")),
+                "line_name": str(x.get("line_name")),
+                "load_pct": round(float(x.get("load_pct") or 0.0), 1),
+                "risk_jobs": int(x.get("risk_jobs") or 0),
+                "late_jobs": int(x.get("late_jobs") or 0),
+                "overflow_jobs": int(x.get("overflow_jobs") or 0),
+                "shortage_jobs": int(x.get("shortage_jobs") or 0),
+            }
+            for x in lines_summary
+        ],
         "bom_eta_map": bom_eta_map,
         "traffic_meta": traffic_meta,
         "line_capacities": line_capacities,
@@ -4274,3 +4453,249 @@ def sync_aps_to_mes(
         "frozen_count": frozen_cnt,
         "message": f"已将 {frozen_cnt} 笔前 3 天冻结期齐套工单正式同步下发至车间 MES（批次号：{batch_no}）。",
     }
+
+
+def apply_aps_recommendation(
+    conn: sqlite3.Connection,
+    *,
+    rec_id: str,
+    factory: str = "all",
+    actor: str = "排程主管",
+    horizon_days: int = 14,
+) -> dict[str, Any]:
+    """一键把 AI 排程推荐应用到当前排程（带快照、可回滚，并返回改前/改后定量回执）。"""
+    from backend.app.db.cache import bump_write_version
+    from backend.app.db.connection import append_audit
+    from backend.app.services import sandbox_engine, snapshots
+
+    before_ov = get_aps_overview(conn, factory=factory, horizon_days=horizon_days)
+    recs = before_ov.get("ai_recommendations") or []
+    rec = next((r for r in recs if str(r.get("id")) == rec_id), None)
+    if rec is None:
+        raise ValueError(f"未找到排程建议 {rec_id}，请刷新后重试")
+    ops = list(rec.get("ops") or [])
+    if not ops:
+        raise ValueError("该建议当前没有可直接自动应用的排程操作（如缺料建议请先在库存健康启用替代料或催料）")
+    snap_id = snapshots.create_snapshot(
+        conn,
+        domain="plan_bundle",
+        action_label=f"应用AI排程建议：{rec.get('title', rec_id)[:60]}",
+        target_ref=rec_id,
+        actor=actor,
+    )
+    before_wb = before_ov.get("kpi_whitebox") or {}
+    for op in ops:
+        sandbox_engine._execute_op(conn, str(op["op_type"]), dict(op.get("payload") or {}), factory or "all", actor)
+    bump_write_version(conn)
+    after_ov = get_aps_overview(conn, factory=factory, horizon_days=horizon_days)
+    after_wb = after_ov.get("kpi_whitebox") or {}
+    before_otd = (before_wb.get("otd") or {})
+    after_otd = (after_wb.get("otd") or {})
+    b_cost = (before_ov.get("cost_breakdown") or {})
+    a_cost = (after_ov.get("cost_breakdown") or {})
+    improvement = {
+        "otd_before_pct": round(float(before_otd.get("on_time") or 0) / max(1, int(before_otd.get("total_jobs") or 0)) * 100.0, 1),
+        "otd_after_pct": round(float(after_otd.get("on_time") or 0) / max(1, int(after_otd.get("total_jobs") or 0)) * 100.0, 1),
+        "risk_before": int((before_wb.get("risk") or {}).get("total_risk") or 0),
+        "risk_after": int((after_wb.get("risk") or {}).get("total_risk") or 0),
+        "setup_cip_before_h": float(b_cost.get("setup_hours") or 0) + float(b_cost.get("cip_hours") or 0),
+        "setup_cip_after_h": float(a_cost.get("setup_hours") or 0) + float(a_cost.get("cip_hours") or 0),
+        "overtime_cost_before": float(b_cost.get("overtime_cost_total_yuan") or 0),
+        "overtime_cost_after": float(a_cost.get("overtime_cost_total_yuan") or 0),
+    }
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="应用AI排程建议",
+        target_obj=f"{rec_id} · {rec.get('title', '')[:60]}",
+        before_val=f"OTD {improvement['otd_before_pct']}% · 风险 {improvement['risk_before']} 笔",
+        after_val=f"OTD {improvement['otd_after_pct']}% · 风险 {improvement['risk_after']} 笔",
+        approval_status="已生效",
+        notes=f"快照 {snap_id} · 执行 {len(ops)} 项排程操作",
+    )
+    return {
+        "rec_id": rec_id,
+        "applied_ops": [{"op_type": o["op_type"], "payload": o.get("payload")} for o in ops],
+        "snapshot_id": snap_id,
+        "improvement": improvement,
+        "overview": after_ov,
+    }
+
+
+_FOOD_ROUTE_TEMPLATES: dict[str, list[tuple[str, float, float, str]]] = {
+    # (工序名, 占净加工工时比例, 硬等待小时, 资源/说明)
+    "_default": [
+        ("前处理 · 配料/和面", 0.22, 0.0, "配料间 / 电子秤"),
+        ("烘烤/熬煮/杀菌", 0.28, 0.0, "隧道炉 / 杀菌釜"),
+        ("冷却静置（硬等待）", 0.0, 2.0, "冷却间 · 未冷透禁止包装"),
+        ("成型 / 内包装", 0.25, 0.0, "成型机 / 枕式包装机"),
+        ("外包装 / 封箱喷码", 0.25, 0.0, "装箱线 / 喷码机"),
+        ("金检 + QA 质检放行（硬等待）", 0.0, 2.0, "金检机 / 化验室 · QA Hold"),
+    ],
+    "饮料": [
+        ("水处理 · 配料调配", 0.20, 0.0, "调配罐"),
+        ("UHT 超高温杀菌", 0.28, 0.0, "UHT 杀菌机"),
+        ("冷却静置（硬等待）", 0.0, 1.5, "缓冲罐 · 降至灌装温度"),
+        ("无菌灌装封盖", 0.28, 0.0, "无菌灌装机"),
+        ("外包装 / 装箱", 0.24, 0.0, "装箱线"),
+        ("金检 + QA 质检放行（硬等待）", 0.0, 2.0, "金检机 / 保温抽检 · QA Hold"),
+    ],
+}
+
+
+def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None:
+    """为每张排产工单补齐：需求追溯 Pegging、食品真实多工序路线（含冷却/QA 硬等待）、
+    班组/模具/设备二级约束、BOM 标准损耗率与原料到货 ETA。"""
+    items = plan.get("items") or []
+    if not items:
+        return
+    skus = {str(r["sku_id"]): dict(r) for r in conn.execute("SELECT * FROM skus").fetchall()}
+    bom_rows = conn.execute(
+        """
+        SELECT bi.sku_id, bi.material_id, COALESCE(bi.material_name, mi.material_name) AS material_name,
+               bi.unit, bi.usage_per_unit, COALESCE(bi.scrap_rate, 0) AS scrap_rate,
+               mi.on_hand, mi.in_transit, mi.eta_date, mi.supplier
+        FROM bom_items bi LEFT JOIN material_inventory mi ON mi.material_id = bi.material_id
+        ORDER BY bi.sku_id, bi.id
+        """
+    ).fetchall()
+    bom_by_sku: dict[str, list[dict[str, Any]]] = {}
+    for r in bom_rows:
+        bom_by_sku.setdefault(str(r["sku_id"]), []).append(dict(r))
+    ops_rows = conn.execute("SELECT * FROM routing_operations ORDER BY sku_id, op_seq").fetchall()
+    route_by_sku: dict[str, list[dict[str, Any]]] = {}
+    for r in ops_rows:
+        route_by_sku.setdefault(str(r["sku_id"]), []).append(dict(r))
+    order_rows = conn.execute(
+        "SELECT order_id, customer, channel, sku_id, qty, due_date, priority, status, linked_mo FROM sales_orders WHERE status NOT IN ('已取消','已关闭') ORDER BY due_date"
+    ).fetchall()
+    orders_by_sku: dict[str, list[dict[str, Any]]] = {}
+    for r in order_rows:
+        orders_by_sku.setdefault(str(r["sku_id"]), []).append(dict(r))
+    lines = {str(r["line_code"]): dict(r) for r in conn.execute("SELECT * FROM production_lines").fetchall()}
+
+    for it in items:
+        sid = str(it.get("sku_id") or "")
+        cat = str(it.get("category") or skus.get(sid, {}).get("category") or "零食")
+        qty = float(it.get("plan_qty") or 0.0)
+        plan_h = float(it.get("plan_hours") or 1.0)
+        start_d = str(it.get("start_date") or "")[:10]
+        end_d = str(it.get("end_date") or "")[:10]
+        line = lines.get(str(it.get("line_code") or ""), {})
+
+        # 1) 食品真实多工序路线 + 硬等待
+        tpl = _FOOD_ROUTE_TEMPLATES.get(cat, _FOOD_ROUTE_TEMPLATES["_default"])
+        proc_total = sum(x[1] for x in tpl) or 1.0
+        route_ops: list[dict[str, Any]] = []
+        cursor_h = 0.0
+        for idx, (op_name, ratio, wait_h, resource) in enumerate(tpl, start=1):
+            dur = round(plan_h * ratio / proc_total, 2) if ratio > 0 else 0.0
+            route_ops.append(
+                {
+                    "op_seq": idx,
+                    "op_name": op_name,
+                    "duration_hours": dur,
+                    "wait_after_hours": wait_h,
+                    "is_hard_wait": wait_h > 0,
+                    "resource": resource,
+                    "start_offset_h": round(cursor_h, 2),
+                }
+            )
+            cursor_h += dur + wait_h
+        db_route_names = [str(r["op_name"]) for r in route_by_sku.get(sid, [])]
+        it["route_operations"] = route_ops
+        it["route_source"] = " / ".join(db_route_names) if db_route_names else "食品通用工艺模板"
+        it["cooling_hold_hours"] = sum(x["wait_after_hours"] for x in route_ops if "冷却" in x["op_name"])
+        it["qa_hold_hours"] = sum(x["wait_after_hours"] for x in route_ops if "QA" in x["op_name"])
+        it["hard_wait_hours"] = round(it["cooling_hold_hours"] + it["qa_hold_hours"], 2)
+
+        # 2) 班组人数 / 模具 / 主机设备 二级约束
+        net_rate = max(1.0, float(it.get("net_rate") or line.get("net_rate") or 60.0))
+        stations = max(1, int(line.get("parallel_stations") or 1))
+        it["staff_count"] = int(max(4, round(net_rate / 28.0) + 3 * stations))
+        it["mold_count"] = int(max(1, round(qty / 900.0) + (1 if cat in ("糕点", "糖果", "礼盒") else 0)))
+        equip_by_cat = {"糕点": "隧道烤炉 + 枕式包装机 + 金检机", "糖果": "熬糖锅 + 浇注成型线 + 金检机", "礼盒": "自动装盒机 + 封箱线 + 金检机", "饮料": "UHT 杀菌机 + 无菌灌装机 + 金检机", "冲调": "混合制粒机 + 粉剂包装机 + 金检机", "零食": "烘烤线 + 内袋封装机 + 金检机"}
+        it["equipment"] = equip_by_cat.get(cat, "通用食品加工线 + 金检机")
+        it["shift_plan"] = "早班 08:00–16:00" + (" + 中班 16:00–24:00（加班/双班）" if plan_h > 8.0 else "（单班）") + " · 夜班不排产"
+
+        # 3) BOM 标准损耗率与就地缺料处置所需缺口
+        losses: list[dict[str, Any]] = []
+        for b in bom_by_sku.get(sid, []):
+            usage = float(b["usage_per_unit"] or 0.0)
+            loss = float(b["scrap_rate"] or 0.0)
+            if loss <= 0:
+                # 食品工厂标准损耗兜底（原料/包材），避免全部 0% 失真；数据库显式配置优先
+                loss = 0.012 if str(b.get("unit") or "") in ("个", "张", "袋", "盒") else 0.028
+            need = round(usage * qty * (1.0 + loss), 2)
+            stock = float(b["on_hand"] or 0.0)
+            transit = float(b["in_transit"] or 0.0)
+            gap = round(max(0.0, need - stock), 2)
+            losses.append(
+                {
+                    "material_id": str(b["material_id"]),
+                    "material_name": str(b["material_name"] or b["material_id"]),
+                    "unit": str(b["unit"] or "kg"),
+                    "usage_per_unit": usage,
+                    "scrap_rate_pct": round(loss * 100.0, 2),
+                    "standard_need": need,
+                    "need_with_loss": round(usage * qty, 2),
+                    "on_hand": round(stock, 2),
+                    "in_transit": round(transit, 2),
+                    "gap_qty": gap,
+                    "eta_date": str(b["eta_date"] or ""),
+                    "supplier": str(b["supplier"] or ""),
+                }
+            )
+        it["bom_losses"] = losses
+        it["bom_loss_total_qty"] = round(sum(l["standard_need"] - l["need_with_loss"] for l in losses), 2)
+
+        # 4) 需求追溯 Pegging：客户订单 → 本工单 → 半成品上下游 → 成品交付
+        related_orders = []
+        for orow in orders_by_sku.get(sid, []):
+            dd = str(orow.get("due_date") or "")[:10]
+            try:
+                near = abs((date.fromisoformat(dd) - date.fromisoformat(end_d or dd)).days) <= 10
+            except ValueError:
+                near = True
+            if near and len(related_orders) < 4:
+                related_orders.append(
+                    {
+                        "order_id": str(orow["order_id"]),
+                        "customer": str(orow["customer"] or ""),
+                        "channel": str(orow["channel"] or ""),
+                        "qty": float(orow["qty"] or 0.0),
+                        "due_date": dd,
+                        "priority": str(orow["priority"] or ""),
+                        "order_type": "客户实单" if orow["qty"] else "预测",
+                    }
+                )
+        order_qty_sum = sum(o["qty"] for o in related_orders)
+        forecast_fill = max(0.0, round(qty - order_qty_sum, 1))
+        it["pegging"] = {
+            "demand_source": "客户实单 + 预测净需求" if related_orders else "预测净需求补产（无对应客户实单）",
+            "orders": related_orders,
+            "order_qty_sum": round(order_qty_sum, 1),
+            "forecast_fill_qty": forecast_fill,
+            "forecast_ratio_pct": round(forecast_fill / max(1.0, qty) * 100.0, 1),
+            "downstream": "成品入库 → 分仓配发 → 客户交付" if str(it.get("status")) == "已排产" else "待排入产能后才能承诺 ATP",
+            "semi_finished": None,
+        }
+    # 半成品上下游关联：同品类中，后道产线（L4 礼盒/包装）依赖前道半成品工单
+    item_by_sku_line = {(str(i.get("sku_id")), str(i.get("line_code"))): i for i in items}
+    for it in items:
+        peg = it.get("pegging") or {}
+        lc = str(it.get("line_code") or "")
+        if lc in ("L4",):
+            for other in items:
+                if other is it or str(other.get("line_code")) == lc:
+                    continue
+                if str(other.get("category") or "") == str(it.get("category") or "") and str(other.get("status")) == "已排产":
+                    peg["semi_finished"] = {
+                        "upstream_mo_id": str(other.get("mo_id")),
+                        "upstream_sku": str(other.get("sku_name") or ""),
+                        "upstream_line": str(other.get("line_code") or ""),
+                        "upstream_end": str(other.get("end_date") or ""),
+                        "link_type": "半成品前道 → 后道礼盒包装（冷却熟化后转序）",
+                    }
+                    break
+        it["pegging"] = peg

@@ -6649,3 +6649,121 @@ body {
   margin-top: 2px;
 }
 
+
+/* ===================== V7 深度升级样式（自由时间轴 / 治理 / 工作台 / APS 工业级） ===================== */
+.v3-date-input { width: 132px; height: 28px; padding: 2px 6px; font-size: 11.5px; }
+.v3-gantt-cal { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.v3-zoom-sub { display: block; font-style: normal; font-size: 8.5px; line-height: 1.15; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.v3-gantt-wrap.zoom-shift .v3-gantt-days-grid,
+.v3-gantt-wrap.zoom-shift .v3-gantt-daily-strip,
+.v3-gantt-wrap.zoom-shift .v3-track-grid { min-width: 1180px; }
+.v3-gantt-wrap.zoom-hour .v3-gantt-days-grid,
+.v3-gantt-wrap.zoom-hour .v3-gantt-daily-strip,
+.v3-gantt-wrap.zoom-hour .v3-track-grid { min-width: 2100px; }
+.v3-gantt-wrap.zoom-shift, .v3-gantt-wrap.zoom-hour { overflow-x: auto; }
+.v3-gantt-wrap.zoom-shift .v3-gantt-lane-col, .v3-gantt-wrap.zoom-hour .v3-gantt-lane-col { position: sticky; left: 0; z-index: 3; background: #fff; }
+/* 非工作时段（周末/轮休/停线）斜纹阴影：一眼看出班次干活窗口 */
+.v3-track-cell.is-wknd, .v3-gantt-day-cell.is-wknd {
+  background-image: repeating-linear-gradient(135deg, rgba(100,116,139,.10) 0 5px, rgba(100,116,139,0) 5px 10px) !important;
+}
+.v3-gantt-daily-cell.is-off {
+  background-image: repeating-linear-gradient(135deg, rgba(100,116,139,.16) 0 4px, rgba(100,116,139,0) 4px 8px) !important;
+  color: #64748b;
+}
+.v3-gantt-wrap.zoom-shift .v3-gantt-daily-cell,
+.v3-gantt-wrap.zoom-hour .v3-gantt-daily-cell {
+  background-image: linear-gradient(90deg, rgba(59,130,246,.08) 0 32%, rgba(245,158,11,.10) 32% 66%, rgba(15,23,42,.12) 66% 100%) !important;
+}
+.v3-pegging-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; overflow: visible; }
+.v3-pegging-link { fill: none; stroke: #6366f1; stroke-width: 1.4; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; opacity: .8; }
+
+/* 资源负荷直方图 */
+.v3-load-hist-card { padding: 12px 14px; margin-bottom: 12px; }
+.v3-load-hist { display: flex; flex-direction: column; gap: 5px; }
+.v3-load-hist-row { display: flex; align-items: center; gap: 10px; }
+.v3-load-hist-label { width: 120px; flex: none; line-height: 1.25; }
+.v3-load-hist-label strong { display: block; font-size: 11.5px; }
+.v3-load-hist-label small { display: block; font-size: 10px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v3-load-hist-bars { flex: 1; display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 3px; align-items: end; height: 46px; background: linear-gradient(#f8fafc, #fff); border-bottom: 1px solid #e2e8f0; padding: 2px 3px 0; border-radius: 4px; }
+.v3-load-hist-col { height: 100%; display: flex; align-items: flex-end; }
+.v3-load-hist-bar { width: 100%; border-radius: 2px 2px 0 0; min-height: 2px; transition: height .2s ease; }
+
+/* 工单详情：Pegging / 食品工艺路线 / BOM 损耗 */
+.v3-peg-summary { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 11.5px; color: #334155; }
+.v3-peg-link { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: #eef2ff; color: #3730a3; font-size: 11.5px; line-height: 1.5; }
+.v3-route-chain { display: flex; flex-direction: column; gap: 4px; }
+.v3-route-op { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid #e2e8f0; border-radius: 6px; background: #f8fafc; }
+.v3-route-op.is-wait { background: #fff7ed; border-color: #fed7aa; }
+.v3-route-seq { width: 18px; height: 18px; flex: none; border-radius: 50%; background: #4f46e5; color: #fff; font-size: 10px; display: inline-flex; align-items: center; justify-content: center; }
+.v3-route-op.is-wait .v3-route-seq { background: #d97706; }
+.v3-route-op strong { display: block; font-size: 11.5px; }
+.v3-route-op small { display: block; font-size: 10px; color: #64748b; }
+.v3-route-op i { color: #94a3b8; font-style: normal; }
+.v3-route-constraint-line { margin-top: 6px; font-size: 11px; color: #475569; line-height: 1.6; }
+
+/* 推荐卡定量对比 */
+.v3-rec-compare { margin-top: 6px; border-top: 1px dashed #e2e8f0; padding-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+.v3-rec-compare-row { display: grid; grid-template-columns: 1.2fr .9fr 14px 1fr; gap: 4px; align-items: center; font-size: 10.5px; color: #475569; }
+.v3-rec-compare-row em { font-style: normal; color: #64748b; text-align: right; }
+.v3-rec-compare-row i { font-style: normal; color: #94a3b8; text-align: center; }
+.v3-rec-compare-row strong { color: #047857; text-align: right; }
+.v3-rec-mos { margin-top: 4px; font-size: 10px; color: #64748b; }
+.v3-kpi-card-wrap { display: block; height: 100%; }
+
+/* 需求页：草稿高亮 / 治理台 / 活动表单 */
+.v3-cell-input.is-draft { background: #fff7ed !important; border-color: #f59e0b !important; color: #b45309; font-weight: 700; }
+.v3-cell-input.is-edited { border-color: #6366f1; background: #eef2ff; }
+.v3-draft-badge, .v3-edit-badge { position: absolute; top: -7px; right: -4px; font-size: 8.5px; line-height: 13px; padding: 0 4px; border-radius: 6px; color: #fff; }
+.v3-draft-badge { background: #f59e0b; }
+.v3-edit-badge { background: #4f46e5; }
+.v3-matrix td { position: relative; }
+.v3-consensus-gov { margin: 10px 0 0; padding: 10px 12px; border: 1px dashed #cbd5e1; border-radius: 8px; background: #f8fafc; }
+.v3-consensus-gov.is-active { border-color: #f59e0b; background: #fffbeb; }
+.v3-gov-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.v3-gov-draft-pill { padding: 2px 8px; border-radius: 10px; background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 600; }
+.v3-gov-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-top: 8px; }
+.v3-gov-field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #475569; min-width: 140px; }
+.v3-gov-field.is-grow { flex: 1; min-width: 220px; }
+.v3-gov-check { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: #334155; padding: 4px 0; }
+.v3-gov-actions { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.v3-gov-preview { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: #fff; border: 1px solid #fde68a; font-size: 11.5px; }
+.v3-gov-calc-row { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.v3-gov-calc-row .is-manual { color: #4338ca; }
+.v3-gov-calc-row .is-warn { color: #b45309; font-weight: 700; }
+.v3-gov-warnings { margin-top: 6px; color: #b45309; font-size: 11px; display: flex; flex-direction: column; gap: 4px; }
+.v3-gov-confirm-row { display: flex; flex-wrap: wrap; gap: 8px 16px; color: #334155; }
+.v3-gov-confirm-row label { display: inline-flex; align-items: center; gap: 4px; }
+.v3-act-form { padding: 8px 10px; border-radius: 8px; background: #f8fafc; border: 1px solid #e2e8f0; }
+
+/* 库存工作台 / DRP */
+.v3-wb-macro { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.v3-wb-macro-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.v3-wb-macro-card { padding: 8px 10px; border-radius: 8px; background: #f8fafc; border: 1px solid #e2e8f0; }
+.v3-wb-macro-card span { display: block; font-size: 10.5px; color: #64748b; }
+.v3-wb-macro-card strong { display: block; font-size: 17px; color: #0f172a; line-height: 1.35; }
+.v3-wb-macro-card small { display: block; font-size: 10px; color: #94a3b8; }
+.v3-wb-health-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.v3-wb-health-chip { border: 1px solid #e2e8f0; background: #fff; border-radius: 12px; padding: 3px 9px; font-size: 11px; cursor: pointer; color: #334155; }
+.v3-wb-health-chip.active { border-color: #4f46e5; background: #eef2ff; color: #3730a3; font-weight: 700; }
+.v3-wb-health-chip.is-shortage b { color: #dc2626; }
+.v3-wb-health-chip.is-expiry b { color: #7c3aed; }
+.v3-wb-health-chip.is-low b { color: #d97706; }
+.v3-wb-cat-row { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.v3-wb-cat-card { flex: 0 0 auto; text-align: left; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 6px 10px; cursor: pointer; min-width: 150px; }
+.v3-wb-cat-card.active { border-color: #4f46e5; background: #eef2ff; }
+.v3-wb-cat-card strong { display: block; font-size: 12px; }
+.v3-wb-cat-card small { display: block; font-size: 10px; color: #64748b; }
+.v3-wb-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.v3-wb-pager { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 8px 0 4px; font-size: 11.5px; color: #475569; }
+.v3-drp-card { margin-top: 12px; padding-top: 12px; border-top: 2px dashed #e2e8f0; }
+.v3-drp-kpis { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 11.5px; color: #334155; margin-bottom: 6px; }
+.v3-drp-routes { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.v3-drp-route { padding: 6px 10px; border-radius: 8px; background: #eff6ff; border: 1px solid #bfdbfe; }
+.v3-drp-route strong { display: block; font-size: 11.5px; color: #1e3a8a; }
+.v3-drp-route small { display: block; font-size: 10px; color: #334155; }
+.v3-wb-level { margin-top: 10px; padding: 8px; border: 1px solid #e2e8f0; border-radius: 8px; }
+.v3-wb-level-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 11.5px; margin-bottom: 4px; }
+.v3-wb-safety-form { margin-top: 12px; padding: 10px; border-radius: 8px; background: #f0fdf4; border: 1px solid #bbf7d0; }
+.v3-wb-safety-form h4 { margin: 0 0 6px; font-size: 12px; color: #166534; }
+.is-highlight-row { background: #fef9c3 !important; box-shadow: inset 3px 0 0 #eab308; }
+.v3-kpi-foot .v3-link-btn { margin-left: 6px; white-space: nowrap; }

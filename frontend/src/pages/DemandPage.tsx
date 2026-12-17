@@ -4,7 +4,7 @@ import {
   Area, CartesianGrid, ComposedChart, Line, ReferenceArea,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { apiGet, apiPost, apiPut, exportDownloadUrl, fmtNum } from '../api/client';
+import { apiDelete, apiGet, apiPost, apiPut, exportDownloadUrl, fmtNum } from '../api/client';
 import { ChartTooltipCard, TooltipRow, fmtSignedQty, formatQtyAxis, niceAxisUpper } from '../components/ChartUtils';
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
 import { RichHoverCard } from '../components/RichHoverCard';
@@ -111,6 +111,41 @@ interface Activity {
   delta_qty: number;
   included: boolean;
   ignored: boolean;
+  weeks?: { week_start: string; week_end?: string; delta_qty: number }[];
+}
+
+interface ConsensusPreview {
+  version: string;
+  week_start: string;
+  auto_qty: number;
+  baseline_qty: number;
+  seasonal_qty: number;
+  activity_qty: number;
+  pullforward_qty: number;
+  current_consensus_qty: number;
+  proposed_consensus_qty: number;
+  manual_adj_qty: number;
+  delta_qty: number;
+  delta_pct_vs_auto: number;
+  frozen: boolean;
+  freeze_weeks: string[];
+  threshold_exceeded: boolean;
+  warnings: string[];
+}
+
+interface ConsensusLog {
+  log_id: string;
+  week_start: string;
+  sku_id: string;
+  before_mode: string;
+  before_qty: number | null;
+  auto_qty: number;
+  after_qty: number;
+  reason_code: string;
+  reason_text: string;
+  actor: string;
+  created_at: string;
+  reverted: boolean;
 }
 
 interface Block {
@@ -119,6 +154,7 @@ interface Block {
   base_qty: number;
   seasonal_qty: number;
   activity_qty: number;
+  manual_adj_qty?: number;
   pullforward_qty: number;
   consensus_qty: number;
   formula: string;
@@ -131,7 +167,10 @@ interface MatrixRow {
   week_label: string;
   yoy_qty: number | null;
   baseline_qty: number;
+  seasonal_qty?: number;
   activity_qty: number;
+  manual_adj_qty?: number;
+  pullforward_qty?: number;
   sales_target_qty: number;
   consensus_qty: number;
   aps_scheduled_qty?: number;
@@ -203,11 +242,16 @@ interface Board {
   locked: boolean;
   reconciliation_summary?: {
     total_consensus_qty: number;
+    total_baseline_qty?: number;
+    total_seasonal_qty?: number;
+    total_activity_qty?: number;
+    total_manual_adj_qty?: number;
     total_aps_scheduled_qty: number;
     total_supply_gap: number;
     capacity_gap_units?: number;
     fulfillment_rate_pct: number;
   };
+  compare_version?: string;
   anomaly_filters?: AnomalyFilterEntry[];
   aps_feedback_by_sku?: Record<string, Record<string, number>>;
   aps_feedback_by_cat?: Record<string, Record<string, number>>;
@@ -397,6 +441,21 @@ export default function DemandPage() {
   const [selectedWeek, setSelectedWeek] = useState('');
   const [draftCell, setDraftCell] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
+  const [yZeroDemand, setYZeroDemand] = useState(true);
+  const [histViewN, setHistViewN] = useState<number>(26);
+  const [draftPreview, setDraftPreview] = useState<ConsensusPreview | null>(null);
+  const [reasonCode, setReasonCode] = useState('PROMO');
+  const [reasonText, setReasonText] = useState('');
+  const [confirmFreeze, setConfirmFreeze] = useState(false);
+  const [confirmThreshold, setConfirmThreshold] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [editLogs, setEditLogs] = useState<ConsensusLog[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [allActivities, setAllActivities] = useState<Activity[]>([]);
+  const [actEditing, setActEditing] = useState<Activity | null>(null);
+  const [actBusy, setActBusy] = useState(false);
+  const [actForm, setActForm] = useState({ event_type: '促销', sku_id: '', start_week: '', end_week: '', pct: 10, reason: '', auto_adopt: true });
   const [pipelineBusy, setPipelineBusy] = useState(false);
   const [eventsOpen, setEventsOpen] = useState(false);
   const [ledgerOpen, setLedgerOpen] = useState(false);
@@ -605,7 +664,7 @@ export default function DemandPage() {
     if (!scope) return [];
     const amountFactor = metric === 'amount' ? ((selectedNode?.unit_price || scope.summary.avg_price || 0) / 10000) : 1;
     // 严格按 7 天连续生成 histN 历史周 + futureN 未来周（以 anchorWeek=2026-12-07 为起点，零跳周）
-    const weeksHist = Array.from({ length: histN }, (_, idx) => addDaysIso(anchorWeek, -7 * (histN - idx)));
+    const weeksHist = Array.from({ length: histViewN }, (_, idx) => addDaysIso(anchorWeek, -7 * (histViewN - idx)));
     const weeksFc = Array.from({ length: futureN }, (_, idx) => addDaysIso(anchorWeek, 7 * idx));
 
     const histRows = scope.flat_history.filter(nodeFilter);
@@ -705,7 +764,7 @@ export default function DemandPage() {
       lastHistMonth.consensus = lastHistMonth.actual;
     }
     return monthly;
-  }, [scope, activeBoard, sandbox.active, selectedNodeId, selectedNode, granularity, metric, nodeRatio, histN, futureN, anchorWeek, anchorYear]);
+  }, [scope, activeBoard, sandbox.active, selectedNodeId, selectedNode, granularity, metric, nodeRatio, histN, histViewN, futureN, anchorWeek, anchorYear]);
 
   const forecastPoints = chartData.filter((p) => p.phase === 'forecast');
   const firstForecast = forecastPoints[0];
@@ -766,45 +825,245 @@ export default function DemandPage() {
     }
   }
 
-  async function commitCell(row: MatrixRow) {
+  function draftWeeks(): string[] {
+    return Object.keys(draftCell).filter((wk) => String(draftCell[wk] ?? '').trim() !== '');
+  }
+
+  function activeDraftWeek(): string {
+    const ws = draftWeeks();
+    if (!ws.length) return '';
+    if (ws.includes(selectedWeek)) return selectedWeek;
+    return ws[0];
+  }
+
+  async function runConsensusPreview() {
     if (!effectiveBoard) return;
-    const raw = draftCell[row.week_start];
-    if (raw == null) return;
-    const value = Number(raw);
+    const ws = activeDraftWeek();
+    if (!ws) {
+      pushToast('warn', '请先在矩阵中修改任意周的共识预测草稿');
+      return;
+    }
+    const value = Number(draftCell[ws]);
+    if (!Number.isFinite(value) || value < 0) {
+      pushToast('warn', '共识预测草稿必须是非负数字');
+      return;
+    }
+    setBusy(`preview-${ws}`);
+    try {
+      const pv = await apiPost<ConsensusPreview>('/demand/consensus/preview', {
+        version: effectiveBoard.version,
+        week_start: ws,
+        consensus_qty: value,
+        sku_id: isSkuScope && selectedSkuId ? selectedSkuId : 'ALL',
+      });
+      setDraftPreview(pv);
+      setSelectedWeek(ws);
+      setConfirmFreeze(false);
+      setConfirmThreshold(false);
+      pushToast('ok', `试算完成（未落库）：人工调整 ${pv.manual_adj_qty >= 0 ? '+' : ''}${fmtNum(pv.manual_adj_qty, 0)} 箱，较系统建议 ${pv.delta_pct_vs_auto >= 0 ? '+' : ''}${pv.delta_pct_vs_auto}%`);
+    } catch (e) {
+      pushToast('err', `草稿试算失败：${(e as Error).message}`);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function saveConsensusDraft(weekArg?: string) {
+    if (!effectiveBoard) return;
+    const ws = weekArg || activeDraftWeek();
+    if (!ws) {
+      pushToast('warn', '没有待保存的共识草稿');
+      return;
+    }
+    const value = Number(draftCell[ws]);
     if (!Number.isFinite(value) || value < 0) {
       pushToast('warn', '共识预测必须是非负数字');
       return;
     }
+    if (!reasonCode || !reasonText.trim()) {
+      pushToast('warn', '请先选择原因码并填写原因说明（原因必填，禁止无理由改数）');
+      return;
+    }
+    if (!draftPreview || draftPreview.week_start !== ws) {
+      pushToast('warn', '请先点击「试算草稿」核对人工调整拆解与护栏提示，再保存生效');
+      return;
+    }
     const targetSku = isSkuScope && selectedSkuId ? selectedSkuId : 'ALL';
-    setBusy(`cell-${row.week_start}`);
+    setBusy(`cell-${ws}`);
     try {
-      if (sandbox.active) {
-        await runSandboxOp('demand_upsert', {
-          version: effectiveBoard.version,
-          week_start: row.week_start,
-          consensus_qty: value,
-          sku_id: targetSku,
-          note: targetSku === 'ALL' ? '沙箱集团共识调整' : `沙箱单SKU(${targetSku})调整`,
-        });
-        setDraftCell((prev) => { const next = { ...prev }; delete next[row.week_start]; return next; });
-        pushToast('ok', `沙箱态已更新 ${targetSku === 'ALL' ? '集团' : targetSku} ${formatWeekRange(row.week_start, anchorYear)} 共识预测`);
-        return;
-      }
       const res = await apiPut<Board>('/demand/consensus', {
         version: effectiveBoard.version,
-        week_start: row.week_start,
+        week_start: ws,
         consensus_qty: value,
         sku_id: targetSku,
+        note: `${reasonCode} ${reasonText}`,
+        reason_code: reasonCode,
+        reason_text: reasonText,
+        confirm_freeze: confirmFreeze,
+        confirm_threshold: confirmThreshold,
         actor: currentUser?.display_name || '需求计划员',
       });
       setBoard(res);
-      setDraftCell((prev) => { const next = { ...prev }; delete next[row.week_start]; return next; });
+      setDraftCell((prev) => { const next = { ...prev }; delete next[ws]; return next; });
+      setDraftPreview(null);
+      setReasonText('');
       refreshAll();
-      pushToast('ok', `${targetSku === 'ALL' ? '集团' : targetSku} · ${formatWeekRange(row.week_start, anchorYear)} 共识预测已保存，全站口径同步刷新`);
+      pushToast('ok', `${targetSku === 'ALL' ? '集团' : targetSku} · ${formatWeekRange(ws, anchorYear)} 共识已保存并留痕，可随时在「变更历史」一键还原`);
+      if (historyOpen) void loadConsensusHistory();
     } catch (e) {
-      pushToast('err', `共识预测保存失败：${(e as Error).message}`);
+      pushToast('err', `共识保存失败：${(e as Error).message}`);
     } finally {
       setBusy('');
+    }
+  }
+
+  function discardDraft(weekArg?: string) {
+    const ws = weekArg || activeDraftWeek();
+    setDraftCell((prev) => { const next = { ...prev }; if (ws) delete next[ws]; else return {}; return next; });
+    setDraftPreview(null);
+    setConfirmFreeze(false);
+    setConfirmThreshold(false);
+  }
+
+  async function loadConsensusHistory() {
+    if (!effectiveBoard) return;
+    setHistoryLoading(true);
+    try {
+      const res = await apiGet<{ items: ConsensusLog[] }>('/demand/consensus/history', { version: effectiveBoard.version, limit: 50 });
+      setEditLogs(res.items || []);
+    } catch (e) {
+      pushToast('err', `变更历史加载失败：${(e as Error).message}`);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  async function openConsensusHistory() {
+    setHistoryOpen(true);
+    await loadConsensusHistory();
+  }
+
+  async function handleRevertLog(logId: string) {
+    setBusy(`revert-${logId}`);
+    try {
+      const res = await apiPost<Board>('/demand/consensus/revert', { log_id: logId, actor: currentUser?.display_name || '需求计划员' });
+      setBoard(res);
+      refreshAll();
+      await loadConsensusHistory();
+      pushToast('ok', `已一键还原变更 ${logId}，共识预测恢复至调整前状态`);
+    } catch (e) {
+      pushToast('err', `还原失败：${(e as Error).message}`);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function loadAllActivities() {
+    try {
+      const rows = await apiGet<Activity[]>('/demand/events', { side: 'all' });
+      setAllActivities(rows || []);
+    } catch {
+      setAllActivities([]);
+    }
+  }
+
+  async function openActivityManager() {
+    setActivityOpen(true);
+    setActEditing(null);
+    const defaultSku = isSkuScope && selectedSkuId ? selectedSkuId : (overview?.skus.find((x) => x.status !== '停产')?.sku_id || '');
+    setActForm({
+      event_type: '促销',
+      sku_id: defaultSku,
+      start_week: effectiveBoard?.weeks[0] || '',
+      end_week: effectiveBoard?.weeks[Math.min(2, Math.max(0, (effectiveBoard?.weeks.length || 1) - 1))] || '',
+      pct: 10,
+      reason: '',
+      auto_adopt: true,
+    });
+    await loadAllActivities();
+  }
+
+  function editActivity(a: Activity) {
+    setActEditing(a);
+    setActForm({
+      event_type: a.event_type,
+      sku_id: a.sku_id,
+      start_week: a.start_week,
+      end_week: a.end_week,
+      pct: Math.round((a.total_impact / Math.max(1, ((a.weeks?.length || 1) * 100))) * 100),
+      reason: a.reason || '',
+      auto_adopt: a.status === '已采纳',
+    });
+  }
+
+  async function submitActivityForm() {
+    if (!effectiveBoard) return;
+    if (!actForm.sku_id) { pushToast('warn', '请选择活动商品'); return; }
+    if (!actForm.start_week || !actForm.end_week || actForm.end_week < actForm.start_week) {
+      pushToast('warn', '结束周不得早于开始周');
+      return;
+    }
+    if (!actForm.reason.trim()) { pushToast('warn', '商业活动原因必填（KB-008）'); return; }
+    if (!Number.isFinite(actForm.pct) || actForm.pct === 0) { pushToast('warn', '请输入非零的影响幅度'); return; }
+    const wks = effectiveBoard.weeks.filter((w) => w >= actForm.start_week && w <= actForm.end_week);
+    if (!wks.length) { pushToast('warn', '所选周次区间内没有可用的预测周'); return; }
+    const blockByWeek = new Map(effectiveBoard.blocks.map((b) => [b.week_start, b]));
+    const skuFcByWeek = new Map(
+      (scope?.flat_forecast ?? []).filter((r) => r.sku_id === actForm.sku_id).map((r) => [r.week_start, r]),
+    );
+    const weekly_deltas = wks.map((w) => {
+      const sf = skuFcByWeek.get(w);
+      const b = blockByWeek.get(w);
+      // 以所选单 SKU 的统计基线为基数（避免拿集团大盘基数放大成超 ±50% 阈值被误转待审核）
+      const base = sf && sf.baseline_qty > 0
+        ? sf.baseline_qty
+        : Math.max(100, b ? (b.base_qty + b.seasonal_qty + b.activity_qty - b.pullforward_qty) / Math.max(1, overview?.skus.length ?? 14) : 300);
+      return { week_start: w, delta_qty: Math.round((base * actForm.pct) / 100) };
+    });
+    setActBusy(true);
+    try {
+      if (actEditing) {
+        await apiPut(`/demand/events/${actEditing.event_id}`, {
+          event_type: actForm.event_type,
+          reason: actForm.reason,
+          weekly_deltas,
+          actor: currentUser?.display_name || '需求计划员',
+          auto_adopt: actForm.auto_adopt,
+        });
+        pushToast('ok', `商业活动 ${actEditing.event_id} 已更新（${wks.length} 周），共识预测已重算`);
+      } else {
+        const res = await apiPost<{ event_id: string; status: string; total_impact: number }>('/demand/events', {
+          sku_id: actForm.sku_id,
+          event_type: actForm.event_type,
+          reason: actForm.reason,
+          weekly_deltas,
+          owner: currentUser?.display_name || '需求计划员',
+          source: '人工建单',
+          auto_adopt: actForm.auto_adopt,
+        });
+        pushToast('ok', `已新建商业活动 ${res.event_id}（${actForm.start_week}~${actForm.end_week}，影响 ${fmtSignedQty(res.total_impact)}），状态 ${res.status}`);
+      }
+      setActEditing(null);
+      await loadAllActivities();
+      refreshAll();
+    } catch (e) {
+      pushToast('err', `活动保存失败：${(e as Error).message}`);
+    } finally {
+      setActBusy(false);
+    }
+  }
+
+  async function cancelActivity(a: Activity) {
+    setActBusy(true);
+    try {
+      await apiDelete(`/demand/events/${a.event_id}?actor=${encodeURIComponent(currentUser?.display_name || '需求计划员')}&reason=${encodeURIComponent('人工取消商业活动')}`);
+      pushToast('ok', `活动 ${a.event_id} 已取消，不再计入共识预测`);
+      await loadAllActivities();
+      refreshAll();
+    } catch (e) {
+      pushToast('err', `活动取消失败：${(e as Error).message}`);
+    } finally {
+      setActBusy(false);
     }
   }
 
@@ -1123,6 +1382,17 @@ export default function DemandPage() {
             <button className={`seg-btn ${metric === 'amount' ? 'active' : ''}`} onClick={() => setMetric('amount')}>金额 万元</button>
             <button className={`seg-btn ${metric === 'qty' ? 'active' : ''}`} onClick={() => setMetric('qty')}>数量 箱</button>
           </div>
+          <select className="ctx-select v3-select v3-window-select" aria-label="历史回看周数" value={histViewN} onChange={(e) => setHistViewN(Number(e.target.value))} data-history-range="1">
+            <option value={4}>历史回看 近 4 周</option>
+            <option value={13}>历史回看 近 13 周（一季度）</option>
+            <option value={26}>历史回看 近 26 周（半年）</option>
+            <option value={52}>历史回看 近 52 周（完整年度季节）</option>
+            <option value={104}>历史回看 近 104 周（两年跨年周期）</option>
+          </select>
+          <div className="seg-group" data-yaxis-mode="1">
+            <button type="button" className={`seg-btn ${yZeroDemand ? 'active' : ''}`} onClick={() => setYZeroDemand(true)} title="主图 Y 轴从 0 起步">Y 从 0 起步</button>
+            <button type="button" className={`seg-btn ${!yZeroDemand ? 'active' : ''}`} onClick={() => setYZeroDemand(false)} title="Y 轴聚焦波动区间，清晰呈现季节波形">聚焦波动</button>
+          </div>
         </div>
         <div className="v3-demand-actions">
           <span className="v3-updated tnum">上次发布 {stamp ? stamp.replace('T', ' ').slice(5, 16) : '—'}</span>
@@ -1141,6 +1411,12 @@ export default function DemandPage() {
           </button>
           <button className="btn btn-sm btn-primary" disabled={busy === 'publish'} onClick={() => void handlePublish()}>
             {busy === 'publish' ? '生成排产中…' : '一键生成/更新生产工单'}
+          </button>
+          <button type="button" className="btn btn-sm btn-soft" onClick={() => { void openActivityManager(); }} data-open-activity-modal="1">
+            + 商业活动管理
+          </button>
+          <button type="button" className="btn btn-sm btn-soft" onClick={() => { void openConsensusHistory(); }} data-open-consensus-history="1">
+            变更历史
           </button>
           <a className="btn btn-sm" href={exportDownloadUrl('forecast', factory, effectiveVersion)}>导出</a>
         </div>
@@ -1396,7 +1672,7 @@ export default function DemandPage() {
                 )}
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
                 <XAxis dataKey="label" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} minTickGap={8} tickMargin={8} padding={{ left: 16, right: 16 }} />
-                <YAxis domain={[0, (m: number) => niceAxisUpper(m)]} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={52} />
+                <YAxis domain={yZeroDemand ? [0, (m: number) => niceAxisUpper(m)] : [(min: number) => Math.max(0, Math.floor(min * 0.88)), (max: number) => niceAxisUpper(max * 1.08)]} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={52} />
                 <Tooltip content={chartTooltip} cursor={{ stroke: '#7c3aed', strokeDasharray: '3 3' }} />
                 {!hiddenDemandSeries.has('band') && (
                   <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="#c4b5fd" fillOpacity={0.28} stroke="none" activeDot={false} />
@@ -1461,7 +1737,7 @@ export default function DemandPage() {
             </ResponsiveContainer>
           </div>
           <div className="v3-phase-strip">
-            <span className="is-history">历史实绩（近 {histN} 周）</span>
+            <span className="is-history">历史实绩（近 {histViewN} 周）</span>
             <span className="is-future">未来预测与计划（未来 {futureN} 周）</span>
           </div>
           <div className="v3-demand-chart-foot">
@@ -1667,7 +1943,7 @@ export default function DemandPage() {
           const rec = effectiveBoard.reconciliation_summary;
           const totalCons = rec?.total_consensus_qty ?? effectiveBoard.matrix.reduce((a, r) => a + r.consensus_qty, 0);
           const totalAps = rec?.total_aps_scheduled_qty ?? effectiveBoard.matrix.reduce((a, r) => a + Number(r.aps_scheduled_qty ?? 0), 0);
-          const totalGap = rec?.capacity_gap_units !== undefined ? -Number(rec.capacity_gap_units) : Math.round(totalAps - totalCons);
+          const totalGap = rec?.total_supply_gap !== undefined ? Number(rec.total_supply_gap) : Math.round(totalAps - totalCons);
           const fulfillPct = rec?.fulfillment_rate_pct ?? (totalCons > 0 ? Math.min(100, Number(((totalAps / totalCons) * 100).toFixed(1))) : 100);
           return (
             <div className="v3-recon-strip" data-demand-reconciliation="1">
@@ -1683,6 +1959,7 @@ export default function DemandPage() {
                 <div className={`v3-recon-card ${totalGap < 0 ? 'is-neg' : 'is-ok'}`}>
                   <span>产销缺口（实排 − 共识）</span>
                   <strong className="tnum" data-recon="gap">{totalGap > 0 ? `+${fmtNum(totalGap, 0)}` : fmtNum(totalGap, 0)} 箱</strong>
+                  <small className="sub-text">= {fmtNum(totalAps, 0)} − {fmtNum(totalCons, 0)}；人工调整合计 {fmtSignedQty(rec?.total_manual_adj_qty ?? 0)} 箱</small>
                 </div>
                 <div className={`v3-recon-card ${fulfillPct < 90 ? 'is-neg' : 'is-ok'}`}>
                   <span>预测满足率</span>
@@ -1724,7 +2001,8 @@ export default function DemandPage() {
             <p className="v3-chart-subtitle">点击任意周次切换下方需求构成拆解 · 底部三行实时并列对账「实际排产 / 产销缺口 / 预测满足率」</p>
           </div>
           <div className="v3-consensus-actions">
-            {effectiveBoard.previous_version && <span className="v3-count">对比上一版 {effectiveBoard.previous_version}</span>}
+            <span className="v3-count" data-matrix-version={effectiveBoard.version}>当前版本 {effectiveBoard.version}</span>
+            {effectiveBoard.previous_version && <span className="v3-count" data-matrix-compare-version={effectiveBoard.previous_version}>对比基线 {effectiveBoard.previous_version}</span>}
             <button className="btn btn-sm btn-soft" disabled={busy === 'split'} onClick={() => void handleSplit()}>
               {busy === 'split' ? '拆分中…' : '确认并自动拆分至下级 SKU'}
             </button>
@@ -1752,8 +2030,20 @@ export default function DemandPage() {
                 {effectiveBoard.matrix.map((row) => <td key={row.week_start}>{fmtNum(row.baseline_qty, 0)}</td>)}
               </tr>
               <tr>
+                <td className="v3-matrix-label">季节 / 因子修正</td>
+                {effectiveBoard.matrix.map((row) => <td key={row.week_start} className={(row.seasonal_qty ?? 0) !== 0 ? 'is-up' : ''}>{fmtSignedQty(row.seasonal_qty ?? 0)}</td>)}
+              </tr>
+              <tr>
                 <td className="v3-matrix-label">已确认活动净增量</td>
                 {effectiveBoard.matrix.map((row) => <td key={row.week_start} className={row.activity_qty !== 0 ? 'is-up' : ''}>{fmtSignedQty(row.activity_qty)}</td>)}
+              </tr>
+              <tr className="is-manual-adj" data-manual-adj-row="1">
+                <td className="v3-matrix-label">人工调整（独立行）</td>
+                {effectiveBoard.matrix.map((row) => (
+                  <td key={row.week_start} className={(row.manual_adj_qty ?? 0) !== 0 ? 'is-up' : ''} title="人工调整 = 最终共识 − (统计基线 + 季节/因子 + 活动 − 促后透支)">
+                    {fmtSignedQty(row.manual_adj_qty ?? 0)}
+                  </td>
+                ))}
               </tr>
               <tr>
                 <td className="v3-matrix-label">销售申报目标</td>
@@ -1772,17 +2062,24 @@ export default function DemandPage() {
                       )
                     : Math.round(row.consensus_qty);
                   return (
-                    <td key={row.week_start} className={row.week_start === selectedWeek ? 'is-selected' : ''}>
+                    <td key={row.week_start} className={`${row.week_start === selectedWeek ? 'is-selected' : ''} ${draftCell[row.week_start] != null ? 'is-draft-cell' : ''}`}>
                       <input
                         type="number"
-                        className="v3-cell-input tnum"
+                        className={`v3-cell-input tnum ${draftCell[row.week_start] != null ? 'is-draft' : ''} ${(row.manual_adj_qty ?? 0) !== 0 ? 'is-edited' : ''}`}
                         data-consensus-week={row.week_start}
                         value={draftCell[row.week_start] ?? skuWeekVal}
-                        onChange={(e) => setDraftCell((prev) => ({ ...prev, [row.week_start]: e.target.value }))}
-                        onBlur={() => void commitCell(row)}
-                        onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setDraftCell((prev) => ({ ...prev, [row.week_start]: v }));
+                          setDraftPreview((prev) => (prev && prev.week_start === row.week_start ? null : prev));
+                        }}
+                        onBlur={() => { if (draftCell[row.week_start] != null) setSelectedWeek(row.week_start); }}
+                        onKeyDown={(e) => { if (e.key === 'Enter') { setSelectedWeek(row.week_start); (e.target as HTMLInputElement).blur(); } }}
                         disabled={archived || busy === `cell-${row.week_start}`}
+                        title="草稿编辑不会失焦直写；请在矩阵下方填写原因码 → 试算 → 保存生效"
                       />
+                      {draftCell[row.week_start] != null && <span className="v3-draft-badge">草稿</span>}
+                      {(row.manual_adj_qty ?? 0) !== 0 && draftCell[row.week_start] == null && <span className="v3-edit-badge" title={`已生效人工调整 ${fmtSignedQty(row.manual_adj_qty ?? 0)} 箱`}>已调</span>}
                     </td>
                   );
                 })}
@@ -1865,6 +2162,90 @@ export default function DemandPage() {
             </tbody>
           </table>
         </div>
+        {(() => {
+          const ws = activeDraftWeek();
+          const pv = draftPreview && draftPreview.week_start === ws ? draftPreview : null;
+          const row = ws ? effectiveBoard.matrix.find((r) => r.week_start === ws) : undefined;
+          const draftVal = ws && draftCell[ws] != null ? Number(draftCell[ws]) : null;
+          const hasDraft = Boolean(ws);
+          return (
+            <div className={`v3-consensus-gov ${hasDraft ? 'is-active' : ''}`} data-consensus-gov="1">
+              <div className="v3-gov-head">
+                <strong>共识编辑治理台</strong>
+                {hasDraft ? (
+                  <span className="v3-gov-draft-pill">草稿周：{row ? formatWeekRange(ws, anchorYear) : ws} · 当前生效 {fmtNum(row?.consensus_qty ?? 0, 0)} 箱 → 草稿 {draftVal != null && Number.isFinite(draftVal) ? fmtNum(draftVal, 0) : '—'} 箱（失焦不直写）</span>
+                ) : (
+                  <span className="sub-text">矩阵单元格修改后仅为高亮草稿，必须依次「填原因码 → 试算草稿 → 保存生效」；支持冻结期与大幅越界保护、变更留痕与一键还原。</span>
+                )}
+              </div>
+              {hasDraft && (
+                <>
+                  <div className="v3-gov-form">
+                    <label className="v3-gov-field">
+                      <span>原因码（必填）</span>
+                      <select className="ctx-select" value={reasonCode} onChange={(e) => { setReasonCode(e.target.value); setDraftPreview(null); }}>
+                        <option value="PROMO">PROMO · 促销/大促活动</option>
+                        <option value="CHANNEL">CHANNEL · 渠道铺货/压货</option>
+                        <option value="SUPPLY">SUPPLY · 供给/缺料约束</option>
+                        <option value="SEASON">SEASON · 季节/节庆判断修正</option>
+                        <option value="NEW_PRODUCT">NEW_PRODUCT · 新品导入/冷启动</option>
+                        <option value="OTHER">OTHER · 其他业务判断</option>
+                      </select>
+                    </label>
+                    <label className="v3-gov-field is-grow">
+                      <span>原因说明（必填）</span>
+                      <input
+                        type="text"
+                        className="text-input"
+                        placeholder="例：华东区双旦礼盒团购订单提前锁定，上调未来两周共识"
+                        value={reasonText}
+                        onChange={(e) => setReasonText(e.target.value)}
+                        data-gov-reason-text="1"
+                      />
+                    </label>
+                    <div className="v3-gov-actions">
+                      <button type="button" className="btn btn-sm btn-soft" disabled={busy === `preview-${ws}`} onClick={() => void runConsensusPreview()} data-gov-preview-btn="1">
+                        {busy === `preview-${ws}` ? '试算中…' : '① 试算草稿'}
+                      </button>
+                      <button type="button" className="btn btn-sm btn-primary" disabled={!pv || busy === `cell-${ws}`} onClick={() => void saveConsensusDraft(ws)} data-gov-save-btn="1">
+                        {busy === `cell-${ws}` ? '保存中…' : '② 保存生效'}
+                      </button>
+                      <button type="button" className="btn btn-sm" onClick={() => discardDraft(ws)} data-gov-discard-btn="1">放弃草稿</button>
+                    </div>
+                  </div>
+                  {pv && (
+                    <div className="v3-gov-preview" data-consensus-preview="1">
+                      <div className="v3-gov-calc-row">
+                        <span>系统建议 = 基线 <strong>{fmtNum(pv.baseline_qty, 0)}</strong></span>
+                        <span>+ 季节/因子 <strong>{fmtSignedQty(pv.seasonal_qty)}</strong></span>
+                        <span>+ 活动 <strong>{fmtSignedQty(pv.activity_qty)}</strong></span>
+                        <span>− 促后透支 <strong>{fmtNum(pv.pullforward_qty, 0)}</strong></span>
+                        <span>= 系统建议 <strong>{fmtNum(pv.auto_qty, 0)}</strong></span>
+                        <span className="is-manual">+ 人工调整 <strong>{fmtSignedQty(pv.manual_adj_qty)}</strong></span>
+                        <span>= 草稿共识 <strong>{fmtNum(pv.proposed_consensus_qty, 0)}</strong> 箱</span>
+                        <span className={Math.abs(pv.delta_pct_vs_auto) > 30 ? 'is-warn' : ''}>较系统建议 {pv.delta_pct_vs_auto >= 0 ? '+' : ''}{pv.delta_pct_vs_auto}%</span>
+                      </div>
+                      {(pv.frozen || pv.threshold_exceeded) && (
+                        <div className="v3-gov-warnings">
+                          {pv.warnings.map((w, i) => <div key={i}>⚠ {w}</div>)}
+                          <div className="v3-gov-confirm-row">
+                            {pv.frozen && (
+                              <label><input type="checkbox" checked={confirmFreeze} onChange={(e) => setConfirmFreeze(e.target.checked)} data-confirm-freeze="1" /> 确认在冻结期（{pv.freeze_weeks.join('、')}）内修改并留痕</label>
+                            )}
+                            {pv.threshold_exceeded && (
+                              <label><input type="checkbox" checked={confirmThreshold} onChange={(e) => setConfirmThreshold(e.target.checked)} data-confirm-threshold="1" /> 确认本次大幅越界（±30% 以上）的业务依据</label>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      <div className="sub-text">试算不落库；点击「保存生效」后写入生效版本、记录原因码与操作人，刷新后仍持久化，可在「变更历史」一键还原。</div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })()}
       </section>
 
       <section className="card v3-blocks-card">
@@ -1888,6 +2269,8 @@ export default function DemandPage() {
                 <div className="v3-formula-term is-season"><span>季节性系数</span><strong>{fmtSignedQty(formulaBlock.seasonal_qty)}</strong></div>
                 <b>+</b>
                 <div className="v3-formula-term is-activity"><span>已确认商业活动</span><strong>{fmtSignedQty(formulaBlock.activity_qty)}</strong></div>
+                <b>+</b>
+                <div className="v3-formula-term is-manual"><span>人工调整</span><strong>{fmtSignedQty(formulaBlock.manual_adj_qty ?? 0)}</strong></div>
                 <b>−</b>
                 <div className="v3-formula-term is-pull"><span>促后透支</span><strong>{fmtNum(formulaBlock.pullforward_qty, 0)}</strong></div>
                 <b>=</b>
@@ -1895,7 +2278,7 @@ export default function DemandPage() {
               </div>
               <div className="v3-formula-note">
                 <span>等式：{formulaBlock.formula}</span>
-                <span>人工编辑共识时，差额自动归入季节性修正，保证恒等闭合。</span>
+                <span>人工编辑共识独立落入「人工调整」行，不污染统计基线与季节/活动口径，等式恒等闭合。</span>
               </div>
               <div className="v3-week-tabs">
                 {effectiveBoard.blocks.map((b) => (
@@ -1968,7 +2351,7 @@ export default function DemandPage() {
               <div><span>已采纳商业活动</span><strong>{fmtSignedQty(scopedRow.event_12w)}</strong></div>
               <div className="is-total"><span>最终预测</span><strong>{fmtNum(scopedRow.current_12w, 0)} {scopedRow.unit}</strong></div>
             </div>
-            <div className="v3-ledger-formula">基线 + 因子 + 活动 = {fmtNum(scopedRow.baseline_12w + scopedRow.factor_12w + scopedRow.event_12w, 0)}</div>
+            <div className="v3-ledger-formula">基线 + 因子 + 活动 = {fmtNum(scopedRow.baseline_12w + scopedRow.factor_12w + scopedRow.event_12w, 0)}（人工调整按周在矩阵独立成行）</div>
             <div className="v3-ledger-meta">
               <span>优选模型 <strong>{scopedRow.selected_model || 'LightGBM'}</strong></span>
               <span>WAPE <strong>{scopedRow.wape_with_events ?? scopedRow.wape_baseline ?? '—'}%</strong></span>
@@ -2212,6 +2595,151 @@ export default function DemandPage() {
               >
                 {promoBusy ? '测算/应用中…' : sandbox.active ? '应用促销至模拟沙箱' : '确认应用促销至预测'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 共识变更历史与一键还原 */}
+      {historyOpen && (
+        <div className="modal-backdrop" onClick={() => setHistoryOpen(false)}>
+          <div className="modal-card" style={{ maxWidth: 880 }} onClick={(e) => e.stopPropagation()} data-modal="consensus-history">
+            <div className="modal-head">
+              <div>
+                <strong>共识变更历史 · {effectiveBoard.version}</strong>
+                <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>每次保存均记录原因码、原因说明、改前/改后与操作人；支持一键还原到调整前状态</small>
+              </div>
+              <button type="button" className="link-btn" onClick={() => setHistoryOpen(false)}>关闭</button>
+            </div>
+            <div className="modal-body">
+              {historyLoading && <div className="empty-state">加载中…</div>}
+              {!historyLoading && editLogs.length === 0 && <div className="empty-state">暂无人工共识调整记录</div>}
+              {!historyLoading && editLogs.length > 0 && (
+                <div className="tbl-wrap">
+                  <table className="tbl v3-compact-tbl">
+                    <thead>
+                      <tr><th>时间</th><th>周次 / SKU</th><th className="num">改前</th><th className="num">改后</th><th>原因码 / 说明</th><th>操作人</th><th>操作</th></tr>
+                    </thead>
+                    <tbody>
+                      {editLogs.map((log) => (
+                        <tr key={log.log_id} data-log-id={log.log_id}>
+                          <td className="tnum">{log.created_at?.replace('T', ' ').slice(0, 16)}</td>
+                          <td>{log.week_start}{log.sku_id !== 'ALL' ? ` · ${log.sku_id}` : ' · 集团'}</td>
+                          <td className="tnum">{log.before_qty != null ? fmtNum(log.before_qty, 0) : '系统建议'}</td>
+                          <td className="tnum"><strong>{fmtNum(log.after_qty, 0)}</strong></td>
+                          <td><span className="pill pill-info">{log.reason_code}</span> {log.reason_text}</td>
+                          <td>{log.actor}</td>
+                          <td>
+                            {log.reverted ? (
+                              <span className="pill pill-ok">已还原</span>
+                            ) : (
+                              <button type="button" className="btn btn-sm btn-soft" disabled={busy === `revert-${log.log_id}`} onClick={() => void handleRevertLog(log.log_id)} data-revert-log={log.log_id}>
+                                {busy === `revert-${log.log_id}` ? '还原中…' : '一键还原'}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 商业活动与事件全生命周期管理 */}
+      {activityOpen && (
+        <div className="modal-backdrop" onClick={() => setActivityOpen(false)}>
+          <div className="modal-card" style={{ maxWidth: 980 }} onClick={(e) => e.stopPropagation()} data-modal="activity-manager">
+            <div className="modal-head">
+              <div>
+                <strong>商业活动与事件管理（全生命周期）</strong>
+                <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>支持自由新建/编辑任意跨周活动（促销、节庆备货、渠道铺货、新品上市等），原因必填，保存后自动重算共识预测</small>
+              </div>
+              <button type="button" className="link-btn" onClick={() => setActivityOpen(false)}>关闭</button>
+            </div>
+            <div className="modal-body">
+              <div className="v3-act-form" data-activity-form="1">
+                <div className="v3-gov-form">
+                  <label className="v3-gov-field">
+                    <span>活动类型</span>
+                    <select className="ctx-select" value={actForm.event_type} onChange={(e) => setActForm((f) => ({ ...f, event_type: e.target.value }))} data-act-type="1">
+                      {['促销', '节庆备货', '渠道铺货', '新品上市', '团购大单', '其他'].map((t) => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </label>
+                  <label className="v3-gov-field">
+                    <span>商品 SKU</span>
+                    <select className="ctx-select" value={actForm.sku_id} onChange={(e) => setActForm((f) => ({ ...f, sku_id: e.target.value }))} data-act-sku="1" disabled={Boolean(actEditing)}>
+                      <option value="">请选择 SKU</option>
+                      {(overview?.skus ?? []).filter((x) => x.status !== '停产').map((x) => <option key={x.sku_id} value={x.sku_id}>{x.sku_id} · {x.sku_name}</option>)}
+                    </select>
+                  </label>
+                  <label className="v3-gov-field">
+                    <span>开始周</span>
+                    <select className="ctx-select" value={actForm.start_week} onChange={(e) => setActForm((f) => ({ ...f, start_week: e.target.value, end_week: f.end_week && f.end_week >= e.target.value ? f.end_week : e.target.value }))} data-act-start="1">
+                      {effectiveBoard.weeks.map((w) => <option key={w} value={w}>{w}（{weekLabel(w)}）</option>)}
+                    </select>
+                  </label>
+                  <label className="v3-gov-field">
+                    <span>结束周</span>
+                    <select className="ctx-select" value={actForm.end_week} onChange={(e) => setActForm((f) => ({ ...f, end_week: e.target.value }))} data-act-end="1">
+                      {effectiveBoard.weeks.filter((w) => w >= actForm.start_week).map((w) => <option key={w} value={w}>{w}（{weekLabel(w)}）</option>)}
+                    </select>
+                  </label>
+                  <label className="v3-gov-field">
+                    <span>周影响幅度（%，可负）</span>
+                    <input type="number" className="text-input tnum" step={1} min={-80} max={200} value={actForm.pct} onChange={(e) => setActForm((f) => ({ ...f, pct: Number(e.target.value) || 0 }))} data-act-pct="1" />
+                  </label>
+                  <label className="v3-gov-field is-grow">
+                    <span>活动原因（必填）</span>
+                    <input type="text" className="text-input" placeholder="例：春节年货节礼盒团购提前铺货" value={actForm.reason} onChange={(e) => setActForm((f) => ({ ...f, reason: e.target.value }))} data-act-reason="1" />
+                  </label>
+                  <label className="v3-gov-check">
+                    <input type="checkbox" checked={actForm.auto_adopt} onChange={(e) => setActForm((f) => ({ ...f, auto_adopt: e.target.checked }))} />
+                    <span>保存后直接纳入预测（超 ±50% 阈值自动转待审核）</span>
+                  </label>
+                  <div className="v3-gov-actions">
+                    <button type="button" className="btn btn-sm btn-primary" disabled={actBusy} onClick={() => void submitActivityForm()} data-act-submit="1">
+                      {actBusy ? '保存中…' : actEditing ? '保存修改' : '新建活动并纳入预测'}
+                    </button>
+                    {actEditing && (
+                      <button type="button" className="btn btn-sm" onClick={() => { setActEditing(null); setActForm((f) => ({ ...f, reason: '', pct: 10 })); }}>取消编辑</button>
+                    )}
+                  </div>
+                </div>
+                <div className="sub-text">周影响量按「(统计基线 + 季节 + 活动 − 透支) × 幅度%」逐周生成；跨多周活动将逐周写入 event_weekly_impacts 并自动重算共识预测。</div>
+              </div>
+              <div className="tbl-wrap" style={{ marginTop: 12 }}>
+                <table className="tbl v3-compact-tbl">
+                  <thead>
+                    <tr><th>活动ID</th><th>类型</th><th>商品</th><th>周次范围</th><th className="num">总影响(箱)</th><th>状态</th><th>原因</th><th>操作</th></tr>
+                  </thead>
+                  <tbody>
+                    {allActivities.length === 0 && <tr><td colSpan={8}><div className="empty-state">暂无商业活动，请在左侧/上方新建</div></td></tr>}
+                    {allActivities.slice(0, 40).map((a) => (
+                      <tr key={a.event_id}>
+                        <td>{a.event_id}</td>
+                        <td>{a.event_type}</td>
+                        <td>{a.sku_id} {a.sku_name}</td>
+                        <td className="tnum">{a.start_week} ~ {a.end_week}</td>
+                        <td className="tnum">{fmtSignedQty(a.total_impact)}</td>
+                        <td><span className={`pill ${a.status === '已采纳' ? 'pill-ok' : a.status === '待审核' ? 'pill-warn' : 'pill-neutral'}`}>{a.status}</span></td>
+                        <td>{a.reason}</td>
+                        <td>
+                          {a.status !== '已取消' && a.status !== '已驳回' && (
+                            <span style={{ display: 'inline-flex', gap: 4 }}>
+                              <button type="button" className="btn btn-xs btn-soft" onClick={() => editActivity(a)} data-act-edit={a.event_id}>编辑</button>
+                              <button type="button" className="btn btn-xs" disabled={actBusy} onClick={() => void cancelActivity(a)} data-act-cancel={a.event_id}>取消</button>
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>

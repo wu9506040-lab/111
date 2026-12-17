@@ -378,7 +378,7 @@ export function ChartLegendBar({
   );
 }
 
-export function fmtSignedQty(v: number, unit = '件'): string {
+export function fmtSignedQty(v: number, unit = '箱'): string {
   return `${v >= 0 ? '+' : ''}${fmtNum(v, 0)} ${unit}`;
 }
 
@@ -495,7 +495,7 @@ function buildExplainNote(
     return `需求超有效产能 ${overPct}%，建议前置备货、评估加班/外协或调整交付承诺。`;
   }
   if (point.gap != null && point.gap > 0) {
-    return `有效产能富余 ${fmtNum(point.gap, 0)} 件，可承接提前备库或插单${momText ? `；${momText}` : ''}。`;
+    return `有效产能富余 ${fmtNum(point.gap, 0)} 箱，可承接提前备库或插单${momText ? `；${momText}` : ''}。`;
   }
   return `需求与有效产能基本匹配${momText ? `（${momText}）` : ''}；建议按周滚动复核事件与物料齐套。`;
 }

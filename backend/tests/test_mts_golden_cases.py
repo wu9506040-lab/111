@@ -629,7 +629,12 @@ def test_v3_single_source_of_truth_cross_page_reconciliation(isolated_app):
     assert w50_inv["inventory"] == ck_k["inventory_on_hand_qty"]
 
     # 2) cockpit、aps(14d)、simulator 基线 OTD、late_jobs、bottleneck_line 100% 相等
-    ap_bn = max(ap["line_summary"], key=lambda x: float(x["load_pct"]))
+    _risk_by_line: dict[str, int] = {}
+    for _it in ap.get("items") or []:
+        if not (str(_it.get("status") or "") == "已排产" and _it.get("on_time")):
+            _lc = str(_it.get("line_code") or "")
+            _risk_by_line[_lc] = _risk_by_line.get(_lc, 0) + 1
+    ap_bn = max(ap["line_summary"], key=lambda x: (_risk_by_line.get(str(x["line_code"]), 0), float(x["load_pct"])))
     assert ck_k["aps_otd_pct"] == ap["otd_pct"]
     assert ck_k["fill_rate_pct"] == ap["otd_pct"]
     assert ck_k["aps_load_pct"] == ap["load_pct"]
@@ -724,7 +729,10 @@ def test_v31_three_link_factory_closed_loop_interventions_and_sandbox(isolated_a
     # 单 SKU 编辑 + 整体比例调参
     r_sku_ed = client.put(
         "/api/v1/demand/consensus",
-        json={"version": bd0["version"], "week_start": wk0, "consensus_qty": 950, "sku_id": "SKU-1001"},
+        json={
+            "version": bd0["version"], "week_start": wk0, "consensus_qty": 950, "sku_id": "SKU-1001",
+            "reason_code": "PROMO", "reason_text": "单测单SKU共识调整（原因码必填）",
+        },
         headers=hdr,
     )
     assert r_sku_ed.status_code == 200

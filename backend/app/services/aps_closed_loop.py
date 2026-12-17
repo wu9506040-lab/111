@@ -750,6 +750,41 @@ def drag_move_work_order(
     if lrow is None:
         raise ValueError(f"目标产线不存在：{t_lc}")
 
+    # 物料齐套硬约束：所需原料现有库存不足、依赖在途到货时，开工日不得早于最晚到货 ETA
+    try:
+        need_rows = conn.execute(
+            """
+            SELECT bi.material_id, bi.material_name, bi.usage_per_unit, COALESCE(bi.scrap_rate, 0) AS scrap_rate,
+                   mi.on_hand, mi.eta_date, mi.material_name AS inv_name
+            FROM bom_items bi
+            LEFT JOIN material_inventory mi ON mi.material_id = bi.material_id
+            WHERE bi.sku_id = ?
+            """,
+            (str(wo["sku_id"]),),
+        ).fetchall()
+        blocking_eta = ""
+        blocking_names: list[str] = []
+        plan_qty_chk = float(wo["plan_qty"] or 0.0)
+        for nr in need_rows:
+            if not nr["eta_date"]:
+                continue
+            required = float(nr["usage_per_unit"] or 0.0) * plan_qty_chk * (1.0 + float(nr["scrap_rate"] or 0.0))
+            on_hand = float(nr["on_hand"] or 0.0)
+            if required > on_hand:
+                eta_s = str(nr["eta_date"])[:10]
+                if eta_s > sd_clean:
+                    if eta_s > blocking_eta:
+                        blocking_eta = eta_s
+                    blocking_names.append(f"{nr['inv_name'] or nr['material_name']}（缺 {required - on_hand:,.1f}，ETA {eta_s}）")
+        if blocking_eta and sd_clean < blocking_eta:
+            raise ValueError(
+                f"物料齐套硬约束拦截：{'、'.join(blocking_names[:3])} 尚未到货，最早可开工日不得早于 ETA {blocking_eta}（禁止左移至 {sd_clean}）"
+            )
+    except ValueError:
+        raise
+    except Exception:
+        pass
+
     before_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     before_by_mo = {
         str(it["mo_id"]): (str(it.get("start_date") or ""), str(it.get("end_date") or ""), bool(it.get("on_time", True)))

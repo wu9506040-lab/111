@@ -29,6 +29,31 @@ interface BalancePoint {
   plan_source?: 'history' | 'aps' | 'rccp';
 }
 
+interface AlertResolution {
+  alert_id: string;
+  playbook_type: string;
+  title: string;
+  resolved_at: string;
+  receipt_text: string;
+}
+
+interface AlertItem {
+  id: string;
+  category: string;
+  level: string;
+  title: string;
+  detail: string;
+  impact_profit: number;
+  impact_cash: number;
+  impact_text: string;
+  scenario: string;
+  playbook_type?: string;
+  focus_week?: string;
+  target_route?: string;
+  target_query?: string;
+  playbook_params?: Record<string, unknown>;
+}
+
 interface CockpitV3 {
   version: string;
   aps_version: string;
@@ -85,6 +110,12 @@ interface CockpitV3 {
     avg_cost: number;
     avg_margin_per_unit: number;
     future8_weeks: number;
+    fill_breakdown?: { key: string; label: string; count: number; qty: number }[];
+    aps_fill_total_jobs?: number;
+    aps_fill_late_jobs?: number;
+    aps_fill_overflow_jobs?: number;
+    aps_fill_shortage_jobs?: number;
+    aps_fill_other_jobs?: number;
   };
   balance_trend: BalancePoint[];
   inventory_trend: { week: string; label: string; phase: string; inventory: number | null; safety_stock: number | null }[];
@@ -101,17 +132,22 @@ interface CockpitV3 {
     recommendation: string;
     scenario: string;
   }[];
-  alerts: {
-    id: string;
-    category: string;
-    level: string;
-    title: string;
-    detail: string;
-    impact_profit: number;
-    impact_cash: number;
-    impact_text: string;
-    scenario: string;
-  }[];
+  alerts: AlertItem[];
+  resolved_alerts?: (AlertItem & { resolution: AlertResolution })[];
+  alert_summary?: { active: number; resolved: number; total: number };
+  range_summary?: {
+    active: boolean;
+    empty: boolean;
+    start?: string;
+    end?: string;
+    total_weeks?: number;
+    history_weeks?: number;
+    future_weeks?: number;
+    forecast_need_total?: number;
+    actual_sales_total?: number;
+    supply_gap_total?: number;
+    message?: string;
+  };
   resource_insights: {
     stockout_top: { sku_id: string; sku_name: string; coverage_days: number; gap_days: number; weekly_demand: number }[];
     overstock_top: { sku_id: string; sku_name: string; on_hand: number; life_usage_pct: number; status: string; capital: number }[];
@@ -164,6 +200,9 @@ export default function CockpitPage() {
   const [metric, setMetric] = useState<Metric>('qty');
   const [granularity, setGranularity] = useState<Granularity>('week');
   const [rollingWindow, setRollingWindow] = useState<RollingWindow>(12);
+  const [dateStart, setDateStart] = useState('');
+  const [dateEnd, setDateEnd] = useState('');
+  const [yZero, setYZero] = useState(true);
   const [category, setCategory] = useState('all');
   const [view, setView] = useState<ChartView>('balance');
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set());
@@ -188,11 +227,13 @@ export default function CockpitPage() {
       category,
       mode,
       horizon_weeks: rollingWindow,
+      start_date: dateStart || undefined,
+      end_date: dateEnd || undefined,
     })
       .then((res) => { if (alive) setData(res); })
       .catch((e) => { if (alive) setError((e as Error).message); });
     return () => { alive = false; };
-  }, [version, factory, category, mode, rollingWindow, refreshTick]);
+  }, [version, factory, category, mode, rollingWindow, dateStart, dateEnd, refreshTick]);
 
   const anchorWeek = data?.window_meta?.anchor_week || '2026-12-07';
   const anchorYear = Number(anchorWeek.slice(0, 4)) || 2026;
@@ -336,8 +377,14 @@ export default function CockpitPage() {
       });
     }
     const maxV = vals.length ? Math.max(...vals) : 1;
-    return buildUniqueTicks(maxV * 1.12, useRawCases);
-  }, [points, inventoryPoints, view, useRawCases]);
+    if (yZero) return buildUniqueTicks(maxV * 1.12, useRawCases);
+    const minV = vals.length ? Math.min(...vals) : 0;
+    const span = Math.max(maxV - minV, maxV * 0.04, 1);
+    const lo = Math.max(0, minV - span * 0.18);
+    const hi = maxV + span * 0.16;
+    const ticks = [0, 1, 2, 3, 4].map((i) => Number((lo + ((hi - lo) * i) / 4).toFixed(useRawCases ? 0 : 2)));
+    return { domain: [lo, hi] as [number, number], ticks, decimals: useRawCases ? 0 : 2 };
+  }, [points, inventoryPoints, view, useRawCases, yZero]);
 
   const forecastPoints = points.filter((p) => p.phase === 'forecast');
   const firstForecast = forecastPoints[0];
@@ -477,20 +524,25 @@ export default function CockpitPage() {
           noteTone={event ? 'warn' : 'neutral'}
         />
         {event && (
-          <button type="button" className="v3-tooltip-sim" onClick={() => void handleSim(event.scenario)}>
-            一键启动 What-If 模拟推演 →
+          <button type="button" className="v3-tooltip-sim" onClick={() => void handleSim(event.scenario, { focus_week: pt.week, event_type: event.kind === 'gap' ? 'capacity_gap' : 'demand_spike', week_start: pt.week, pct: event.delta_pct, gap_qty: event.gap, alert_title: `${pt.week} ${event.label}` })}>
+            聚焦 {pt.week.slice(5)} 启动 What-If 模拟推演 →
           </button>
         )}
       </div>
     );
   };
 
-  async function handleSim(scenario: string) {
+  async function handleSim(scenario: string, params?: Record<string, unknown>) {
     try {
-      await startEventSandbox(scenario);
+      await startEventSandbox(scenario, params);
     } catch (e) {
       pushToast('err', `推演启动失败：${(e as Error).message}`);
     }
+  }
+
+  function locateAlert(a: AlertItem) {
+    if (!a.target_route) return;
+    navigate(a.target_query ? `${a.target_route}?${a.target_query}` : a.target_route);
   }
 
   const fmtInvQty = (q: number) => (invSmallCases ? `${fmtNum(q, 0)} 箱` : `${fmtNum(q / 10000, 2)} 万箱`);
@@ -532,11 +584,16 @@ export default function CockpitPage() {
       meta: `目标线 ${kpis.fill_target_pct}% · 差 ${Math.max(0, Number((kpis.fill_target_pct - fillRate).toFixed(1)))} pt`,
       extra: `缺料 ${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱 · 产能缺口 ${fmtNum(kpis.capacity_gap_units, 0)} 箱`,
       simulated: Boolean(simState.active && simState.affected.aps),
-      hoverFormula: '交付率 = 14 天排程准时完工工单数 ÷ 14 天计划总工单数（与智能排产页 100% 同源）',
+      hoverFormula: `交付率 = 准时就绪工单 ÷ 全量工单 = ${kpis.aps_on_time_jobs} ÷ ${kpis.aps_total_jobs}（工单互斥分类合计必须等于总数）`,
       hoverRows: [
-        { label: '14 天总排产工单', value: `${kpis.aps_total_jobs} 单（准时 ${kpis.aps_on_time_jobs} / 延期 ${kpis.aps_late_jobs}）`, bold: true },
-        { label: '物料缺料拦截', value: `${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱`, tone: kpis.material_gap_orders > 0 ? 'risk' : 'ok' },
-        { label: '8 周产销产能缺口', value: `${fmtNum(kpis.capacity_gap_units, 0)} 箱`, tone: kpis.capacity_gap_units > 0 ? 'warn' : 'ok' },
+        { label: `14 天全量工单（合计 ${kpis.aps_total_jobs} 单）`, value: `${fmtNum(kpis.aps_total_jobs, 0)} 单`, bold: true },
+        ...(kpis.fill_breakdown ?? []).map((b) => ({
+          label: `  · ${b.label}`,
+          value: `${b.count} 单 / ${fmtNum(b.qty, 0)} 箱`,
+          tone: (b.key === 'on_time' ? 'ok' : b.key === 'shortage' || b.key === 'late' ? 'risk' : 'warn') as 'ok' | 'warn' | 'risk',
+        })),
+        { label: '子项工单数核对', value: `${(kpis.fill_breakdown ?? []).reduce((s, b) => s + b.count, 0)} = ${kpis.aps_total_jobs} ✓` },
+        { label: '8 周产能缺口（需求−产能）', value: `${fmtNum(kpis.capacity_gap_units, 0)} 箱`, tone: kpis.capacity_gap_units > 0 ? 'warn' : 'ok' },
         { label: '14 天产线平均负荷', value: `${kpis.aps_load_pct}%（已排 ${fmtNum(kpis.aps_scheduled_hours, 0)}h / 可用 ${fmtNum(kpis.aps_available_hours, 0)}h）` },
       ],
       hoverBullets: ['缺料拦截可在「库存健康 → 原料齐套」启用替代料解锁；故障延期可在「智能排产」调班或切备线。'],
@@ -597,6 +654,13 @@ export default function CockpitPage() {
             <option value={12}>12 周滚动（近 4 + 未来 8）</option>
             <option value={16}>16 周滚动（近 4 + 未来 12）</option>
           </select>
+          <span className="v3-filter-label" style={{ marginLeft: 4 }}>日历区间</span>
+          <input type="date" className="text-input v3-date-input" aria-label="开始日期" value={dateStart} onChange={(e) => setDateStart(e.target.value)} />
+          <span className="sub-text">至</span>
+          <input type="date" className="text-input v3-date-input" aria-label="结束日期" value={dateEnd} onChange={(e) => setDateEnd(e.target.value)} />
+          {(dateStart || dateEnd) && (
+            <button type="button" className="btn btn-xs btn-soft" onClick={() => { setDateStart(''); setDateEnd(''); }}>恢复滚动区间</button>
+          )}
         </div>
         <div className="v3-filter-group">
           <span className="v3-filter-label">数值口径</span>
@@ -680,9 +744,17 @@ export default function CockpitPage() {
               {category === 'all' ? '全公司' : `${category}品类`}产销平衡大盘（{rollingWindow} 周滚动趋势）
               <InfoTip text="柱=实际产出/计划 MPS 产出；深色实线=实际销量；主色虚线=未来预测需求；浅紫带=P10–P90；红色实线=有效产能；青绿点线=设计最大产能；亮橙虚线=推演对比需求。历史区纯白、未来区浅蓝。" />
             </h3>
-            <p className="v3-chart-subtitle">实际产出 / 计划 MPS / 实际销量 / 未来需求 / 置信带 / 有效产能 / 设计产能 · 单位：{chartUnit}{useRawCases ? '（小品类自动切换为箱）' : ''}</p>
+            <p className="v3-chart-subtitle">
+              实际产出 / 计划 MPS / 实际销量 / 未来需求 / 置信带 / 有效产能 / 设计产能 · 单位：{chartUnit}{useRawCases ? '（小品类自动切换为箱）' : ''}
+              {data.range_summary?.active && !data.range_summary.empty
+                ? ` · 日历区间 ${data.range_summary.start} ~ ${data.range_summary.end}（${data.range_summary.total_weeks} 周；历史 ${data.range_summary.history_weeks} 周 + 未来 ${data.range_summary.future_weeks} 周；需求合计 ${fmtNum(data.range_summary.forecast_need_total ?? 0, 0)} 箱、实销 ${fmtNum(data.range_summary.actual_sales_total ?? 0, 0)} 箱、产销缺口 ${fmtNum(data.range_summary.supply_gap_total ?? 0, 0)} 箱）`
+                : ''}
+              {data.range_summary?.active && data.range_summary.empty ? ` · ${data.range_summary.message || '所选区间无数据'}` : ''}
+            </p>
           </div>
           <div className="seg-group">
+            <button type="button" className={`seg-btn ${yZero ? 'active' : ''}`} onClick={() => setYZero(true)} title="Y 轴从 0 起步">Y 从 0 起步</button>
+            <button type="button" className={`seg-btn ${!yZero ? 'active' : ''}`} onClick={() => setYZero(false)} title="Y 轴聚焦波动区间">聚焦波动</button>
             <button className={`seg-btn ${view === 'balance' ? 'active' : ''}`} onClick={() => setView('balance')}>产销平衡</button>
             <button className={`seg-btn ${view === 'inventory' ? 'active' : ''}`} onClick={() => setView('inventory')}>库存走势</button>
           </div>
@@ -930,7 +1002,7 @@ export default function CockpitPage() {
         <article className="card v3-alert-card">
           <div className="card-head">
             <h3 className="card-title">当前核心经营警示与决策推荐</h3>
-            <span className="v3-count">{data.alerts.length} 项</span>
+            <span className="v3-count">活跃 {data.alerts.length} 项{(data.resolved_alerts ?? []).length > 0 ? ` · 已处置 ${(data.resolved_alerts ?? []).length} 项` : ''}</span>
           </div>
           <div className="v3-alert-list">
             {data.alerts.map((a) => (
@@ -938,18 +1010,47 @@ export default function CockpitPage() {
                 <div className="v3-alert-top">
                   <span className={`v3-alert-cat is-${a.category.includes('产能') ? 'cap' : a.category.includes('缺料') ? 'mat' : 'inv'}`}>{a.category}</span>
                   <span className={`pill ${a.level === '高' ? 'pill-risk' : 'pill-warn'}`}>{a.level}</span>
-                  <strong>{a.title}</strong>
+                  <strong
+                    role="button"
+                    tabIndex={0}
+                    style={{ cursor: a.target_route ? 'pointer' : 'default', textDecoration: a.target_route ? 'underline dotted' : 'none' }}
+                    onClick={() => locateAlert(a)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') locateAlert(a); }}
+                    title={a.target_route ? `精准跳转 ${a.target_route} 并高亮目标记录` : undefined}
+                  >
+                    {a.title}
+                  </strong>
                 </div>
                 <p>{a.detail}</p>
                 <div className="v3-alert-foot">
                   <span className="v3-impact">{a.impact_text} · 资金影响 {fmtNum(a.impact_cash / 10000, 1)} 万元</span>
-                  <button type="button" className="btn btn-sm btn-soft" onClick={() => void handleSim(a.scenario)}>
-                    一键模拟推演 →
-                  </button>
+                  <span style={{ display: 'inline-flex', gap: 6 }}>
+                    {a.target_route && (
+                      <button type="button" className="btn btn-sm btn-soft" onClick={() => locateAlert(a)}>
+                        定位到页面 →
+                      </button>
+                    )}
+                    <button type="button" className="btn btn-sm btn-soft" onClick={() => void handleSim(a.scenario, { ...(a.playbook_params ?? {}), alert_title: a.title })}>
+                      一键推演 →
+                    </button>
+                  </span>
                 </div>
               </div>
             ))}
-            {!data.alerts.length && <div className="empty-state">当前无重大经营警示</div>}
+            {(data.resolved_alerts ?? []).map((a) => (
+              <div className="v3-alert-item is-resolved" key={`resolved-${a.id}`} style={{ background: '#f0fdf4', borderColor: '#bbf7d0' }}>
+                <div className="v3-alert-top">
+                  <span className="pill pill-ok">已处置 · 红灯已熄灭</span>
+                  <strong>{a.title}</strong>
+                </div>
+                <p style={{ color: '#166534' }}>量化改善回执：{a.resolution.receipt_text}</p>
+                <div className="v3-alert-foot">
+                  <span className="v3-impact">处置人 {a.resolution.resolved_at.slice(0, 16)} · 剧本 {a.resolution.playbook_type}</span>
+                  <button type="button" className="btn btn-sm btn-soft" onClick={() => locateAlert(a)}>查看落库结果 →</button>
+                </div>
+              </div>
+            ))}
+            {!data.alerts.length && !(data.resolved_alerts ?? []).length && <div className="empty-state">当前无重大经营警示</div>}
           </div>
         </article>
 

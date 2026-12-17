@@ -635,20 +635,29 @@ def _backtest_model(y: np.ndarray, model_name: str, peer_curves: list[np.ndarray
 
 def _forecast_with_model(y: np.ndarray, model_name: str, horizon: int, peer_curves: list[np.ndarray]) -> np.ndarray:
     if model_name == "LightGBM":
-        return _predict_lgbm(y, horizon, robust=False)
-    if model_name == "XGBoost":
-        return _predict_lgbm(y, horizon, robust=True)
-    if model_name == "Prophet":
-        return _predict_prophet_style(y, horizon)
-    if model_name == "SARIMA":
-        return _predict_sarima_style(y, horizon)
-    if model_name == "Holt-Winters":
-        return _predict_holt_winters(y, horizon)
-    if model_name == "Croston":
-        return _predict_croston_sba(y, horizon)
-    if model_name == "类比品":
-        return _predict_analogous(y, peer_curves, horizon)
-    return _predict_naive(y, horizon)
+        pred = _predict_lgbm(y, horizon, robust=False)
+    elif model_name == "XGBoost":
+        pred = _predict_lgbm(y, horizon, robust=True)
+    elif model_name == "Prophet":
+        pred = _predict_prophet_style(y, horizon)
+    elif model_name == "SARIMA":
+        pred = _predict_sarima_style(y, horizon)
+    elif model_name == "Holt-Winters":
+        pred = _predict_holt_winters(y, horizon)
+    elif model_name == "Croston":
+        pred = _predict_croston_sba(y, horizon)
+    elif model_name == "类比品":
+        pred = _predict_analogous(y, peer_curves, horizon)
+    else:
+        pred = _predict_naive(y, horizon)
+    # 防树模型递归坍缩：多步输出近乎常数且历史存在明显季节波动时，改用季节分解形状
+    if model_name in ("LightGBM", "XGBoost") and len(y) >= 24:
+        mean_pred = float(np.mean(pred)) if len(pred) else 0.0
+        if mean_pred > 0 and float(np.std(pred)) / mean_pred < 0.015:
+            seasonal = _predict_prophet_style(y, horizon)
+            if float(np.std(seasonal)) > 1e-6:
+                pred = seasonal
+    return pred
 
 
 # ============================================================================

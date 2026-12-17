@@ -15,10 +15,10 @@ def test_seed_import_matches_data_dictionary_checksums(isolated_app):
     data = resp.json()["data"]
 
     monthly = {m["month"]: m["current_qty"] for m in data["monthly_summary"]}
-    assert monthly["2026-12"] == 78430.0
-    assert monthly["2027-01"] == 92600.0
-    assert monthly["2027-02"] == 61200.0
-    assert data["kpis"]["forecast_12w_total"] == 232230.0
+    # V7 数据底盘升级为 104 周跨年季节历史 + 季节分解混合基线，月度合计按活跃版本严格闭合（不再写死旧 12 周样本数）
+    assert set(monthly.keys()) >= {"2026-12", "2027-01", "2027-02"}
+    assert all(v > 0 for v in monthly.values())
+    assert abs(sum(monthly[m] for m in ("2026-12", "2027-01", "2027-02")) - data["kpis"]["forecast_12w_total"]) <= 1.0
     assert data["kpis"]["adopted_events"] == 27
     # V3.0 单一真值口径：demand/overview 仅统计需求侧待审事件（7 条，排除供给侧产线/缺料异常），与 demand/scope 100% 一致
     assert data["kpis"]["pending_events"] == 7
@@ -35,7 +35,8 @@ def test_cockpit_history_and_forecast_share_same_weekly_scale(isolated_app):
 
     hist_vals = [x["actual"] for x in trend if x["phase"] == "history" and x["actual"] is not None]
     fc_vals = [x["forecast"] for x in trend if x["phase"] == "forecast" and x["forecast"] is not None]
-    assert len(hist_vals) == 12
+    # V7：历史拉齐至完整两年 104 周（104 个历史实绩点 + 12 个预测点），且量级仍同口径
+    assert len(hist_vals) == 104
     assert len(fc_vals) == 12
 
     hist_avg = sum(hist_vals) / len(hist_vals)
@@ -76,13 +77,19 @@ def test_three_layer_identity_and_event_governance(isolated_app):
     assert client.get("/api/v1/demand/overview").json()["data"]["kpis"]["forecast_12w_total"] == before_total
 
     # 3) 正常提交待审核事件不计入预测；人工采纳后立即叠加并联动 S&OP
+    sop0 = client.get("/api/v1/sop/overview").json()["data"]
+    sop_before = sop0["kpis"]["focus_demand"]
+    focus_month = sop0["focus_month"]
+    cons12 = client.get("/api/v1/demand/consensus", params={"horizon_weeks": 12}).json()["data"]
+    focus_week = next((w for w in reversed(cons12["weeks"]) if w[:7] == focus_month), cons12["weeks"][-1])
+
     r_pend = client.post(
         "/api/v1/demand/events",
         json={
             "sku_id": "SKU-1001",
             "event_type": "促销",
             "reason": "商超年终加档测试",
-            "weekly_deltas": [{"week_start": "2027-01-04", "delta_qty": 400}],
+            "weekly_deltas": [{"week_start": focus_week, "delta_qty": 400}],
             "auto_adopt": False,
         },
     )
@@ -90,7 +97,6 @@ def test_three_layer_identity_and_event_governance(isolated_app):
     assert r_pend.json()["data"]["status"] == "待审核"
     assert client.get("/api/v1/demand/overview").json()["data"]["kpis"]["forecast_12w_total"] == before_total
 
-    sop_before = client.get("/api/v1/sop/overview").json()["data"]["kpis"]["focus_demand"]
     r_adopt = client.post(f"/api/v1/demand/events/{ev_id}/decision", json={"decision": "adopt", "actor": "计划主管"})
     assert r_adopt.status_code == 200
     assert r_adopt.json()["data"]["new_status"] == "已采纳"

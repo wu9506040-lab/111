@@ -565,7 +565,7 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
     max_load = max((float(x.get("load_pct") or 0.0) for x in lines), default=0.0)
     bn_line = max(lines, key=lambda x: float(x.get("load_pct") or 0.0)) if lines else None
     gap_cases = round(
-        float(rec.get("capacity_gap_units") or max(0.0, float(rec.get("total_consensus_qty") or 0.0) - float(rec.get("total_aps_scheduled_qty") or 0.0))),
+        float(rec.get("total_supply_gap") if rec.get("total_supply_gap") is not None else (float(rec.get("total_aps_scheduled_qty") or 0.0) - float(rec.get("total_consensus_qty") or 0.0))),
         0,
     )
     setup_cip = round(float(ap.get("setup_hours") or 0.0) + float(ap.get("cip_hours") or 0.0), 1)
@@ -841,6 +841,123 @@ def _build_event_candidate_blueprints(
     if not target_date or (day_labels and target_date < flex_dates[0]):
         target_date = flex_dates[min(2, len(flex_dates) - 1)]
 
+    # ---- 结构化业务剧本：滞销临期去化（促销/特通/暂停补产），绝不误判为需求暴涨+扩产 ----
+    if et == "clearance" or str(event_params.get("playbook_type") or "") == "slow_inventory_clearance":
+        from backend.app.services import consensus as _consensus
+
+        disc = max(5.0, min(40.0, float(event_params.get("discount_pct") or 15.0)))
+        target_sid = str(event_params.get("sku_id") or "").strip().upper()
+        if not target_sid:
+            top_row = live_conn.execute(
+                """
+                SELECT sku_id FROM warehouse_sku_stock
+                WHERE on_hand > 0
+                ORDER BY (CAST(COALESCE(min_shelf_life_days, 90) AS REAL) / MAX(CAST(COALESCE(total_shelf_life_days, 180) AS REAL), 1)) ASC, on_hand DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            target_sid = str(top_row["sku_id"]) if top_row else "SKU-1002"
+        wk_rows = live_conn.execute(
+            """
+            SELECT DISTINCT week_start FROM forecast_baseline
+            WHERE version = (SELECT active_version FROM enterprise_config WHERE id = 1)
+            ORDER BY week_start LIMIT 3
+            """
+        ).fetchall()
+        target_weeks = [str(r["week_start"]) for r in wk_rows]
+        promo_weeks = target_weeks[:2] if len(target_weeks) >= 2 else target_weeks
+        # 识别该 SKU 在弹性区可压减的排产工单（暂停补产）
+        flex_items = [
+            it for it in (formal_aps_ov.get("active_plan", {}).get("items") or [])
+            if str(it.get("sku_id") or "") == target_sid and not it.get("is_frozen") and str(it.get("status") or "") in ("已排产", "排不下")
+        ]
+        hold_ops = [
+            _make_op(2 + idx, "aps_wo_qty_lock", {"mo_id": str(it["mo_id"]), "new_qty": round(float(it.get("plan_qty") or 0.0) * 0.5, 0)})
+            for idx, it in enumerate(flex_items[:2])
+        ]
+        return [
+            {
+                "candidate_id": "A",
+                "title": f"方案 A · 定向促销 {disc:+.0f}% 加速去化 + 暂停补产",
+                "strategy_tag": "促销去化",
+                "description": f"对临期/滞销 SKU {target_sid} 未来 2 周做 {disc:.0f}% 定向促销拉动实销，同时将弹性区补产工单压减 50%，不新增任何班次或产能。",
+                "ops": [
+                    _make_op(1, "demand_promo_apply", {
+                        "sku_ids": [target_sid], "weeks": promo_weeks, "lift_pct": disc,
+                        "discount_rate": round(1.0 - disc / 100.0, 2), "promo_cost_yuan": 12000.0,
+                        "promo_name": f"临期定向促销 {disc:.0f}%",
+                    }),
+                    *hold_ops,
+                ],
+            },
+            {
+                "candidate_id": "B",
+                "title": f"方案 B · 特通/社区团购深度清仓 {min(25.0, disc + 10):.0f}% + 暂停补产",
+                "strategy_tag": "特通清仓",
+                "description": f"对接特通/社区团购渠道对 {target_sid} 整批让利清货，快速回笼现金并释放仓容，同步压减弹性补产。",
+                "ops": [
+                    _make_op(1, "demand_promo_apply", {
+                        "sku_ids": [target_sid], "weeks": target_weeks, "lift_pct": min(25.0, disc + 10),
+                        "discount_rate": round(1.0 - min(25.0, disc + 10) / 100.0, 2), "promo_cost_yuan": 9000.0,
+                        "promo_name": f"特通深度清仓 {min(25.0, disc + 10):.0f}%",
+                    }),
+                    *hold_ops,
+                ],
+            },
+            {
+                "candidate_id": "C",
+                "title": "方案 C · 仅温和促销去化（不调整生产）",
+                "strategy_tag": "轻量去化",
+                "description": f"仅对 {target_sid} 做 {max(5.0, disc - 5):.0f}% 温和促销加速周转，不改动现有排产，用于对比暂停补产的收益差。",
+                "ops": [
+                    _make_op(1, "demand_promo_apply", {
+                        "sku_ids": [target_sid], "weeks": promo_weeks, "lift_pct": max(5.0, disc - 5),
+                        "discount_rate": round(1.0 - max(5.0, disc - 5) / 100.0, 2), "promo_cost_yuan": 15000.0,
+                        "promo_name": f"温和促销 {max(5.0, disc - 5):.0f}%",
+                    }),
+                ],
+            },
+        ]
+
+    # ---- 结构化业务剧本：瓶颈产能缺口（加班/双班/换线优化，精准聚焦瓶颈产线） ----
+    if et == "capacity_gap" or str(event_params.get("playbook_type") or "") == "capacity_gap":
+        bn_code = str(event_params.get("line_code") or "").strip()
+        if not bn_code:
+            lines = formal_aps_ov.get("active_plan", {}).get("line_summary") or []
+            bn_code = str(max(lines, key=lambda x: float(x.get("load_pct") or 0.0)).get("line_code")) if lines else "L2"
+        ot_dates = flex_dates[:2]
+        return [
+            {
+                "candidate_id": "A",
+                "title": f"方案 A · 瓶颈产线 {bn_code} 弹性区 +4h 加班追产",
+                "strategy_tag": "瓶颈加班",
+                "description": f"仅在真实瓶颈产线 {bn_code} 的弹性区加开 +4h 班后加班，保持冻结区与其余产线不动，优先消化延期与排不下工单。",
+                "ops": [
+                    _make_op(1, "aps_daily_calendar_batch", {"line_code": bn_code, "plan_dates": ot_dates, "shift_mode": "overtime_4h", "base_hours": 8, "overtime_hours": 4, "is_off": False, "notes": "瓶颈线弹性加班追产"}),
+                    _make_op(2, "aps_optimize_sequence", {"horizon_days": 14}),
+                ],
+            },
+            {
+                "candidate_id": "B",
+                "title": f"方案 B · 瓶颈产线 {bn_code} 双班冲刺 + 换线合并",
+                "strategy_tag": "双班冲刺",
+                "description": f"在瓶颈产线 {bn_code} 弹性区开启双班（16h）并做同品类连排压缩换型，最大化吞吐但加班成本更高。",
+                "ops": [
+                    _make_op(1, "aps_daily_calendar_batch", {"line_code": bn_code, "plan_dates": ot_dates, "shift_mode": "double_shift", "base_hours": 16, "overtime_hours": 0, "is_off": False, "notes": "瓶颈线双班冲刺"}),
+                    _make_op(2, "aps_optimize_sequence", {"horizon_days": 14}),
+                ],
+            },
+            {
+                "candidate_id": "C",
+                "title": "方案 C · 不加班仅做换线排序优化",
+                "strategy_tag": "零加班优化",
+                "description": "不增加班次与加班成本，仅对弹性区做同品类/浅深色排序优化压缩换型与 CIP 时间，作为成本对照基线。",
+                "ops": [
+                    _make_op(1, "aps_optimize_sequence", {"horizon_days": 14}),
+                ],
+            },
+        ]
+
     # 选出低负荷兼容产线（供方案 B 跨线分流使用）
     route_choice = aps.select_optimal_line_for_sku(live_conn, sku_id=sku_id, qty=qty, due_date=target_date, strategy_override="load_balance")
     alt_line = next((c["line_code"] for c in route_choice["candidates"] if c["line_code"] != line_code), line_code)
@@ -1011,10 +1128,28 @@ def start_event_sandbox(
     purge_expired_sessions(live_conn)
 
     parsed_by = "structured"
-    if params and params.get("event_type"):
+    raw_t = (event_text or "").strip()
+    clearance_kw = ("滞销", "临期", "清仓", "库存消化", "促销消化", "积压去化")
+    if params and (params.get("event_type") or params.get("playbook_type")):
         event_params = dict(params)
+        if not event_params.get("event_type"):
+            event_params["event_type"] = "clearance" if event_params.get("playbook_type") == "slow_inventory_clearance" else "market"
+        if event_params.get("playbook_type") == "slow_inventory_clearance":
+            event_params["event_type"] = "clearance"
+    elif any(k in raw_t for k in clearance_kw):
+        pct_guess = 15.0
+        for token in raw_t.replace("％", "%").split("%"):
+            digits = "".join(ch for ch in token[-4:] if ch.isdigit())
+            if digits:
+                pct_guess = max(5.0, min(40.0, float(digits)))
+        event_params = {
+            "event_type": "clearance",
+            "playbook_type": "slow_inventory_clearance",
+            "discount_pct": pct_guess,
+            "clear_qty": 0.0,
+        }
+        parsed_by = "playbook"
     else:
-        raw_t = (event_text or "").strip()
         if not raw_t:
             return start_sandbox(live_conn, factory=factory, actor=actor, ttl_minutes=ttl_minutes)
         parsed = simulator._parse_intent_rules(live_conn, raw_t)
@@ -1218,6 +1353,7 @@ def commit_sandbox_to_live(
 
     if not ops_list:
         raise ValueError("沙箱内尚未产生任何调整操作，无需覆盖正式版")
+    before_kpis = _extract_kpis(live_conn, factory)[0]
 
     pre_snap = snapshots.create_snapshot(
         live_conn,
@@ -1237,6 +1373,26 @@ def commit_sandbox_to_live(
     bump_write_version(live_conn)
     final_kpis, final_aps_ov, final_demand_bd = _extract_kpis(live_conn, factory)
     dispatch_summary = aps_closed_loop.get_dispatch_sheet(live_conn, factory=factory)["summary"]
+
+    alert_resolution = None
+    try:
+        ev_meta_done = sess.get("event_meta") or {}
+        alert_id = str(ev_meta_done.get("alert_id") or "")
+        if alert_id:
+            from backend.app.services import cockpit as cockpit_svc
+
+            alert_resolution = cockpit_svc.record_alert_resolution(
+                live_conn,
+                alert_id=alert_id,
+                playbook_type=str(ev_meta_done.get("playbook_type") or ev_meta_done.get("event_type") or ""),
+                title=str(ev_meta_done.get("alert_title") or ev_meta_done.get("event_text") or f"经营警示 {alert_id}"),
+                actor=actor,
+                before=before_kpis,
+                after=final_kpis,
+                note=note or "",
+            )
+    except Exception:
+        alert_resolution = None
 
     # 签发治理中心统一变更单（CR-...）
     cr_no = ""
@@ -1283,6 +1439,7 @@ def commit_sandbox_to_live(
         "kpis": final_kpis,
         "aps_overview": final_aps_ov,
         "demand_board": final_demand_bd,
+        "alert_resolution": alert_resolution,
     }
 
 

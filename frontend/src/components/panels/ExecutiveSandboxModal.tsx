@@ -552,7 +552,7 @@ export function ExecutiveSandboxModal({ open, onClose }: { open: boolean; onClos
                     </div>
 
                     <div className="kpi-card" style={{ padding: '11px 12px' }}>
-                      <div className="kpi-label">供需差额 (件)</div>
+                      <div className="kpi-label">供需差额 (箱)</div>
                       <div className="tnum" style={{ fontSize: 18, fontWeight: 700, color: cmp.focus_gap_after < 0 ? 'var(--risk)' : 'var(--ok)' }}>
                         {cmp.focus_gap_after >= 0 ? `+${fmtNum(cmp.focus_gap_after, 0)}` : fmtNum(cmp.focus_gap_after, 0)}
                       </div>

@@ -106,6 +106,9 @@ def ensure_platform_ready() -> None:
                 planning_policy.ensure_planning_policy_seeded(conn)
                 consensus.ensure_commercial_seed(conn)
                 sop.ensure_inventory_health_seeded(conn)
+                from backend.app.services import data_foundation
+
+                data_foundation.ensure_v7_foundation(conn)
                 tracing.ensure_demo_traces(conn)
                 recovered = job_runner.recover_stale_jobs(conn)
                 _log_json("INFO", "platform_ready", dialect=dialect, env=get_settings().platform_env, recovered_jobs=recovered)

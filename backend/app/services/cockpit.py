@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections import defaultdict
 from datetime import date, timedelta
@@ -81,6 +82,150 @@ def get_cockpit_overview(
         (version or "", fac, cat, mode, str(h)),
         lambda: _compute_cockpit_overview(conn, version=version, factory=fac, category=cat, mode=mode, horizon_weeks=h),
     )
+
+
+FILL_CLASS_ORDER: tuple[tuple[str, str], ...] = (
+    ("on_time", "准时就绪"),
+    ("late", "预计延期"),
+    ("overflow", "产能溢出·排不下"),
+    ("shortage", "缺料拦截"),
+    ("other", "其他待排"),
+)
+
+
+def _classify_aps_item(it: dict[str, Any]) -> str:
+    status = str(it.get("status") or "")
+    if status == "已排产":
+        return "on_time" if it.get("on_time") else "late"
+    if status == "缺料待排" or (it.get("kitting_status") == "缺料" and status != "已排产"):
+        return "shortage"
+    if status in ("排不下", "产能溢出"):
+        return "overflow"
+    if status == "已排产" and not it.get("on_time"):
+        return "late"
+    return "other"
+
+
+def _build_fill_breakdown(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """交付率全量工单互斥分类：子项计数与箱数之和严格等于总工单。"""
+    acc: dict[str, dict[str, float]] = {k: {"count": 0, "qty": 0.0} for k, _ in FILL_CLASS_ORDER}
+    for it in items:
+        k = _classify_aps_item(it)
+        acc[k]["count"] += 1
+        acc[k]["qty"] += float(it.get("plan_qty") or 0.0)
+    labels = dict(FILL_CLASS_ORDER)
+    return [
+        {
+            "key": k,
+            "label": labels[k],
+            "count": int(acc[k]["count"]),
+            "qty": round(float(acc[k]["qty"]), 1),
+        }
+        for k, _ in FILL_CLASS_ORDER
+    ]
+
+
+def _ensure_resolution_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS cockpit_alert_resolutions (
+            alert_id TEXT PRIMARY KEY,
+            playbook_type TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            actor TEXT NOT NULL DEFAULT '',
+            resolved_at TEXT NOT NULL DEFAULT '',
+            before_json TEXT NOT NULL DEFAULT '{}',
+            after_json TEXT NOT NULL DEFAULT '{}',
+            receipt_text TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+
+def list_alert_resolutions(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    _ensure_resolution_table(conn)
+    out: dict[str, dict[str, Any]] = {}
+    for r in conn.execute("SELECT * FROM cockpit_alert_resolutions ORDER BY resolved_at DESC").fetchall():
+        d = dict(r)
+        try:
+            d["before"] = json.loads(d.pop("before_json") or "{}")
+            d["after"] = json.loads(d.pop("after_json") or "{}")
+        except (TypeError, ValueError):
+            d["before"], d["after"] = {}, {}
+        out[str(d["alert_id"])] = d
+    return out
+
+
+def record_alert_resolution(
+    conn: sqlite3.Connection,
+    *,
+    alert_id: str,
+    playbook_type: str,
+    title: str,
+    actor: str,
+    before: dict[str, Any],
+    after: dict[str, Any],
+    note: str = "",
+) -> dict[str, Any]:
+    """记录处置生效回执：总览对应红灯自动消灯，并保留处置前后量化改善。"""
+    _ensure_resolution_table(conn)
+    from backend.app.db.connection import append_audit, now_iso
+
+    b, a = dict(before or {}), dict(after or {})
+    parts: list[str] = []
+    if playbook_type == "slow_inventory_clearance":
+        metric_defs = (
+            ("促销拉动共识需求", "demand_total_qty", "箱"),
+            ("额外加班成本", "overtime_cost_yuan", "元"),
+            ("准时交付率", "otd_pct", "%"),
+        )
+    else:
+        metric_defs = (
+            ("准时交付率", "otd_pct", "%"),
+            ("最大产线负荷", "max_line_load_pct", "%"),
+            ("额外加班成本", "overtime_cost_yuan", "元"),
+            ("产销缺口", "gap_cases", "箱"),
+        )
+    for label, key, unit in metric_defs:
+        if key in b and key in a and b.get(key) is not None and a.get(key) is not None:
+            try:
+                bv, av = float(b[key]), float(a[key])
+            except (TypeError, ValueError):
+                continue
+            diff = av - bv
+            if abs(diff) >= 0.05:
+                parts.append(f"{label} {bv:,.1f}{unit} → {av:,.1f}{unit}（{diff:+,.1f}{unit}）")
+    receipt = "；".join(parts) if parts else (note or "处置已生效，风险指示灯已熄灭")
+    ts = now_iso()
+    conn.execute(
+        """
+        INSERT INTO cockpit_alert_resolutions
+        (alert_id, playbook_type, title, actor, resolved_at, before_json, after_json, receipt_text)
+        VALUES (?,?,?,?,?,?,?,?)
+        ON CONFLICT(alert_id) DO UPDATE SET
+            playbook_type=excluded.playbook_type, title=excluded.title, actor=excluded.actor,
+            resolved_at=excluded.resolved_at, before_json=excluded.before_json,
+            after_json=excluded.after_json, receipt_text=excluded.receipt_text
+        """,
+        (alert_id, playbook_type, title, actor, ts, json.dumps(b, ensure_ascii=False), json.dumps(a, ensure_ascii=False), receipt),
+    )
+    try:
+        append_audit(
+            conn, actor=actor, action_type="控制塔警示处置消灯", target_obj=f"{alert_id} · {title}",
+            before_val=json.dumps(b, ensure_ascii=False)[:180], after_val=json.dumps(a, ensure_ascii=False)[:180],
+            approval_status="已处置", notes=receipt,
+        )
+    except Exception:
+        pass
+    return {
+        "alert_id": alert_id,
+        "playbook_type": playbook_type,
+        "title": title,
+        "resolved_at": ts,
+        "before": b,
+        "after": a,
+        "receipt_text": receipt,
+    }
 
 
 def _compute_cockpit_overview(
@@ -433,33 +578,18 @@ def _compute_cockpit_overview(
     target_revenue = max(1.0, base_target_revenue * cat_share_ratio * horizon_scale)
     target_achieve_pct = round(gross_profit_8w / target_profit * 100.0, 1) if target_profit > 0 else 0.0
 
-    # 交付率：与智能排产 14 天 OTD 与库存健康原料齐套保持同一套口径；品类筛选时基于过滤后工单真计算
+    # 交付率：严格按 14 天排程全量工单互斥分类（准时就绪 / 预计延期 / 产能排不下 / 缺料拦截 / 其他），
+    # 子项工单数与箱数相加 100% 等于总工单，杜绝漏算缺料与产能溢出造成的账实不符。
     aps_14d = active_aps
-    if cat == "all":
-        raw_otd_14d = float(aps_14d.get("otd_pct") or 0.0)
-        fill_rate_pct = round(raw_otd_14d, 1)
-        material_gap_orders = int(aps_14d.get("shortage_jobs") or 0)
-        shortage_wo_rows = conn.execute(
-            """
-            SELECT w.plan_qty FROM work_orders w
-            JOIN skus s ON s.sku_id = w.sku_id
-            WHERE w.kitting_status = '缺料' AND (? = 'all' OR s.factory_code = ?)
-            """,
-            (fac, fac),
-        ).fetchall()
-        material_gap_units = sum(float(r["plan_qty"] or 0.0) for r in shortage_wo_rows)
-    else:
-        scoped_aps_items = [it for it in (aps_14d.get("items") or []) if str(it.get("sku_id")) in scoped_skus]
-        if scoped_aps_items:
-            on_time_cnt = sum(1 for it in scoped_aps_items if it.get("status") == "已排产" and it.get("on_time"))
-            fill_rate_pct = round(on_time_cnt / len(scoped_aps_items) * 100.0, 1)
-            shortage_items = [it for it in scoped_aps_items if it.get("status") == "缺料待排" or it.get("kitting_status") == "缺料"]
-            material_gap_orders = len(shortage_items)
-            material_gap_units = sum(float(it.get("plan_qty") or 0.0) for it in shortage_items)
-        else:
-            fill_rate_pct = 100.0
-            material_gap_orders = 0
-            material_gap_units = 0.0
+    all_aps_items = list(aps_14d.get("items") or [])
+    scoped_aps_items = all_aps_items if cat == "all" else [it for it in all_aps_items if str(it.get("sku_id")) in scoped_skus]
+    fill_breakdown = _build_fill_breakdown(scoped_aps_items)
+    fill_by_key = {x["key"]: x for x in fill_breakdown}
+    fill_total_jobs = sum(int(x["count"]) for x in fill_breakdown)
+    fill_on_time_cnt = int(fill_by_key["on_time"]["count"])
+    fill_rate_pct = round(fill_on_time_cnt / fill_total_jobs * 100.0, 1) if fill_total_jobs > 0 else 100.0
+    material_gap_orders = int(fill_by_key["shortage"]["count"])
+    material_gap_units = float(fill_by_key["shortage"]["qty"])
     fill_target = _kv_float(conn, "target:fill_rate_pct", 92.0)
 
     # 产能缺口：按品类/产线逐周聚合，严禁空产线富余产能抵消瓶颈产线缺口，确保 6 大品类加总严格等于全公司
@@ -761,11 +891,15 @@ def _compute_cockpit_overview(
             }
             for p in fallback_over
         ]
-    bottleneck = max(
-        (active_aps.get("line_summary") or []),
-        key=lambda x: float(x.get("load_pct") or 0.0),
-        default=None,
-    )
+    # 与 APS 推荐同一口径：风险工单数优先、负荷率次之的真实瓶颈产线
+    tb_meta = aps_ov.get("bottleneck_line") or {}
+    _line_summaries = active_aps.get("line_summary") or []
+    if tb_meta:
+        bottleneck = next((x for x in _line_summaries if str(x.get("line_code")) == str(tb_meta.get("line_code"))), None)
+    else:
+        bottleneck = None
+    if bottleneck is None:
+        bottleneck = max(_line_summaries, key=lambda x: float(x.get("load_pct") or 0.0), default=None)
     scarce_material = sorted(
         [m for m in (mat_v3.get("materials") or []) if str(m.get("status")) == "缺料"],
         key=lambda m: float(m.get("effective_gap") or m.get("raw_gap") or 0.0),
@@ -806,56 +940,110 @@ def _compute_cockpit_overview(
         ),
     }
 
-    # 经营警示：量化毛利 / 资金影响，并给出可触发全站推演的场景
+    # 经营警示：强类型业务剧本（Playbook）+ 量化毛利/资金影响 + 结构化周次聚焦
     alerts: list[dict[str, Any]] = []
-    if events:
-        gap_event = next((e for e in events if e["kind"] == "gap"), None)
-        if gap_event:
-            gap_units = abs(float(gap_event["gap"]))
-            alerts.append(
-                {
-                    "id": "ALT-CAP",
-                    "category": "产能缺口",
-                    "level": "高",
-                    "title": f"{gap_event['week'][5:]} 当周产能缺口 {gap_units:,.0f} 箱",
-                    "detail": f"有效产能 {gap_event['effective_capacity']:,.0f} 箱，预测需求 {gap_event['forecast_need']:,.0f} 箱；建议加班/外协保交付",
-                    "impact_profit": round(gap_units * avg_margin, 1),
-                    "impact_cash": round(gap_units * avg_price, 1),
-                    "impact_text": f"毛利 {_compact_money(gap_units * avg_margin)}",
-                    "scenario": gap_event["scenario"],
-                }
-            )
+    gap_event = next((e for e in events if e["kind"] == "gap"), None) if events else None
+    bottleneck_line_code = str(bottleneck["line_code"]) if bottleneck else ""
+    if gap_event:
+        gap_units = abs(float(gap_event["gap"]))
+        focus_wk = str(gap_event["week"])
+        alerts.append(
+            {
+                "id": "ALT-CAP",
+                "category": "产能缺口",
+                "level": "高",
+                "title": f"{focus_wk[5:]} 当周产能缺口 {gap_units:,.0f} 箱",
+                "detail": f"有效产能 {gap_event['effective_capacity']:,.0f} 箱，预测需求 {gap_event['forecast_need']:,.0f} 箱；建议瓶颈产线 {bottleneck_line_code or '弹性区'} 加班/外协保交付",
+                "impact_profit": round(gap_units * avg_margin, 1),
+                "impact_cash": round(gap_units * avg_price, 1),
+                "impact_text": f"毛利 {_compact_money(gap_units * avg_margin)}",
+                "scenario": gap_event["scenario"],
+                "playbook_type": "capacity_gap",
+                "focus_week": focus_wk,
+                "target_route": "/aps",
+                "target_query": f"focus=capacity&week={focus_wk}&alert=ALT-CAP",
+                "playbook_params": {
+                    "event_type": "capacity_gap",
+                    "playbook_type": "capacity_gap",
+                    "alert_id": "ALT-CAP",
+                    "week_start": focus_wk,
+                    "line_code": bottleneck_line_code,
+                    "gap_qty": round(gap_units, 0),
+                },
+            }
+        )
+    scarce_code = str(scarce_material[0].get("material_id") or "") if scarce_material else ""
+    scarce_name = str(scarce_material[0].get("material_name") or "") if scarce_material else ""
     if material_gap_orders > 0:
         affected_qty = material_gap_units
+        mat_title = f"{material_gap_orders} 张工单缺料待排，影响 {affected_qty:,.0f} 箱产出"
         alerts.append(
             {
                 "id": "ALT-MAT",
                 "category": "缺料风险",
                 "level": "高" if material_gap_orders >= 3 else "中",
-                "title": f"{material_gap_orders} 张工单缺料待排，影响 {affected_qty:,.0f} 箱产出",
-                "detail": f"{shortage_mats} 种原料低于安全线，建议锁定替代料与到货优先级",
+                "title": mat_title,
+                "detail": f"{shortage_mats} 种原料低于安全线（首要紧缺 {scarce_name or '关键原料'}），建议催料到货/启用替代料/放宽安全垫",
                 "impact_profit": round(affected_qty * avg_margin, 1),
                 "impact_cash": round(affected_qty * avg_price, 1),
                 "impact_text": f"毛利 {_compact_money(affected_qty * avg_margin)}",
                 "scenario": f"关键原料到货延迟 1 周，影响 {material_gap_orders} 张工单交付",
+                "playbook_type": "material_shortage",
+                "focus_week": future_weeks[0] if future_weeks else "",
+                "target_route": "/sop",
+                "target_query": f"tab=material&material={scarce_code}&alert=ALT-MAT",
+                "playbook_params": {
+                    "event_type": "material",
+                    "playbook_type": "material_shortage",
+                    "alert_id": "ALT-MAT",
+                    "material_id": scarce_code,
+                    "material_code": scarce_code or "M-003",
+                    "line_code": bottleneck_line_code or "L4",
+                    "delay_days": 3,
+                },
             }
         )
     if slow_qty > 0:
         slow_value = slow_qty * avg_cost
+        inv_week = future_weeks[0] if future_weeks else today_key
         alerts.append(
             {
                 "id": "ALT-INV",
                 "category": "库存积压/临期",
                 "level": "中",
                 "title": f"滞销临期库存 {slow_qty:,.0f} 箱，占用资金 {_compact_money(slow_value)}",
-                "detail": "建议优先电商促销或跨仓调拨，降低效期折损",
+                "detail": "建议定向促销/特通渠道去化或跨仓调拨，并暂停对应补产（严禁反向加产扩班）",
                 "impact_profit": round(slow_value * 0.3, 1),
                 "impact_cash": round(slow_value, 1),
                 "impact_text": f"资金占用 {_compact_money(slow_value)}",
-                "scenario": "滞销临期库存通过促销消化 30%，释放仓容与资金",
+                "scenario": "滞销临期库存通过定向促销与调拨消化 15%，暂停补产释放仓容与资金",
+                "playbook_type": "slow_inventory_clearance",
+                "focus_week": inv_week,
+                "target_route": "/sop",
+                "target_query": "tab=product&severity=expiry&alert=ALT-INV",
+                "playbook_params": {
+                    "event_type": "clearance",
+                    "playbook_type": "slow_inventory_clearance",
+                    "alert_id": "ALT-INV",
+                    "week_start": inv_week,
+                    "discount_pct": 15,
+                    "clear_qty": round(slow_qty, 0),
+                },
             }
         )
     alerts = alerts[:3]
+
+    # 已处置警示自动消灯：对应红灯退出活跃警示区，并附带处置前后量化回执
+    resolution_map = list_alert_resolutions(conn)
+    resolved_alerts: list[dict[str, Any]] = []
+    active_alerts: list[dict[str, Any]] = []
+    for a in alerts:
+        res = resolution_map.get(str(a["id"]))
+        if res:
+            resolved_alerts.append({**a, "resolution": res})
+        else:
+            active_alerts.append(a)
+    alerts = active_alerts
 
     kpis = {
         # 12 周主口径：与排产页/模拟经营条完全一致，顶部卡 1 只用这一个数
@@ -865,7 +1053,15 @@ def _compute_cockpit_overview(
         "backtest_wape_pct": wape if wape is not None else 0.0,
         "fva_pt": float(kpi_raw["fva"]) if kpi_raw.get("fva") is not None else 0.0,
         "plan_achieve_pct": exec_ov["kpis"]["plan_achieve_pct"],
-        "aps_otd_pct": active_aps["otd_pct"],
+        "aps_otd_pct": fill_rate_pct,
+        "aps_fill_total_jobs": fill_total_jobs,
+        "aps_fill_on_time_jobs": fill_on_time_cnt,
+        "aps_fill_late_jobs": int(fill_by_key["late"]["count"]),
+        "aps_fill_overflow_jobs": int(fill_by_key["overflow"]["count"]),
+        "aps_fill_shortage_jobs": int(fill_by_key["shortage"]["count"]),
+        "aps_fill_other_jobs": int(fill_by_key["other"]["count"]),
+        "aps_fill_total_qty": round(sum(float(x["qty"]) for x in fill_breakdown), 1),
+        "fill_breakdown": fill_breakdown,
         "aps_load_pct": active_aps["load_pct"],
         "week_load_pct": active_aps["load_pct"],
         "forecast_load_pct": forecast_load_pct,
@@ -877,15 +1073,17 @@ def _compute_cockpit_overview(
         "forecast_load_holiday_label": holiday_label if peak_is_holiday else "",
         "aps_scheduled_hours": active_aps["scheduled_hours"],
         "aps_available_hours": active_aps["available_hours"],
-        "aps_total_jobs": int(active_aps.get("total_jobs") or 0),
-        "aps_on_time_jobs": int(active_aps.get("on_time_jobs") or 0),
+        "aps_total_jobs": fill_total_jobs,
+        "aps_on_time_jobs": fill_on_time_cnt,
         "aps_version": str(active_aps.get("plan_id") or ""),
-        "aps_late_jobs": int(active_aps.get("late_jobs") or 0),
+        "aps_late_jobs": int(fill_by_key["late"]["count"]),
+        "aps_overflow_jobs": int(fill_by_key["overflow"]["count"]),
+        "aps_shortage_jobs": int(fill_by_key["shortage"]["count"]),
         "inventory_coverage_days": avg_cov_days,
         "low_inventory_skus": low_inv_skus,
         "shortage_materials": shortage_mats,
-        "shortage_work_orders": active_aps["shortage_jobs"],
-        "blocked_work_orders": active_aps["shortage_jobs"],
+        "shortage_work_orders": material_gap_orders,
+        "blocked_work_orders": material_gap_orders,
         # V3.0 经营总览 4 张核心 KPI
         "gross_profit_8w": gross_profit_8w,
         "revenue_8w": round(revenue_8w, 1),
@@ -1052,6 +1250,12 @@ def _compute_cockpit_overview(
         "inventory_trend": inventory_trend,
         "events": events,
         "alerts": alerts,
+        "resolved_alerts": resolved_alerts,
+        "alert_summary": {
+            "active": len(alerts),
+            "resolved": len(resolved_alerts),
+            "total": len(alerts) + len(resolved_alerts),
+        },
         "resource_insights": resource_insights,
         "filter_meta": {
             "categories": sorted({str(r["category"]) for r in conn.execute("SELECT DISTINCT category FROM skus").fetchall()}),
@@ -1070,3 +1274,53 @@ def _compute_cockpit_overview(
         "risks": risks,
         "today_actions": today_actions[:4],
     }
+
+
+def clip_cockpit_range(result: dict[str, Any], start_date: str | None, end_date: str | None) -> dict[str, Any]:
+    """自由日历区间：按 start_date / end_date 截取趋势并实时重算区间合计，滚动预设与日历自选双模共存。"""
+    if not start_date and not end_date:
+        return result
+    sd = (start_date or "")[:10]
+    ed = (end_date or "")[:10]
+
+    def _in(ws: str) -> bool:
+        w = str(ws)[:10]
+        if sd and w < sd:
+            return False
+        if ed and w > ed:
+            return False
+        return True
+
+    bt = [p for p in (result.get("balance_trend") or []) if _in(str(p.get("week") or ""))]
+    it = [p for p in (result.get("inventory_trend") or []) if _in(str(p.get("week") or ""))]
+    if not bt and not it:
+        result["range_summary"] = {"active": True, "empty": True, "message": "所选区间无数据，请调整起止日期"}
+        return result
+    hist_n = sum(1 for p in bt if p.get("phase") == "history")
+    fut_n = sum(1 for p in bt if p.get("phase") != "history")
+    fc_total = sum(float(p.get("forecast_need") or 0.0) for p in bt)
+    sales_total = sum(float(p.get("actual_sales") or 0.0) for p in bt)
+    gap_total = sum(float(p.get("gap") or 0.0) for p in bt)
+    result["balance_trend"] = bt
+    result["inventory_trend"] = it
+    result["window_meta"] = {
+        **(result.get("window_meta") or {}),
+        "history_weeks": hist_n,
+        "future_weeks": fut_n,
+        "total_weeks": len(bt),
+        "range_start": bt[0]["week"] if bt else sd,
+        "range_end": bt[-1]["week"] if bt else ed,
+    }
+    result["range_summary"] = {
+        "active": True,
+        "empty": False,
+        "start": bt[0]["week"] if bt else sd,
+        "end": bt[-1]["week"] if bt else ed,
+        "total_weeks": len(bt),
+        "history_weeks": hist_n,
+        "future_weeks": fut_n,
+        "forecast_need_total": round(fc_total, 1),
+        "actual_sales_total": round(sales_total, 1),
+        "supply_gap_total": round(gap_total, 1),
+    }
+    return result

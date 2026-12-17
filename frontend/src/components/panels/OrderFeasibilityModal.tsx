@@ -53,7 +53,7 @@ export function OrderFeasibilityModal({ open, onClose, onCommitted }: { open: bo
       {res && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className={`banner ${res.verdict_level === 'green' ? 'banner-ok' : res.verdict_level === 'red' ? 'banner-err' : 'banner-info'}`} style={{ marginBottom: 0 }}>
-            <strong>综合判定：{res.verdict}</strong> · {res.parsed.sku_name} × {fmtNum(res.parsed.qty)} 件（交期 {res.parsed.due_date}）
+            <strong>综合判定：{res.verdict}</strong> · {res.parsed.sku_name} × {fmtNum(res.parsed.qty)} 箱（交期 {res.parsed.due_date}）
           </div>
           <div className="kpi-grid-3">
             <div className="kpi-card">

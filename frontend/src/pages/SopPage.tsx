@@ -6,6 +6,7 @@ import {
 import { apiGet, apiPost, apiPut, fmtNum } from '../api/client';
 import { ChartTooltipCard, type TooltipRow } from '../components/ChartUtils';
 import { RichHoverCard } from '../components/RichHoverCard';
+import InventoryWorkbench from '../components/InventoryWorkbench';
 import { useAppContext } from '../store/AppContext';
 import { downloadCsv } from '../utils/csv';
 
@@ -61,6 +62,8 @@ interface WarehouseLevel {
   total_shelf_life_days: number;
   shelf_life_ratio: number;
   max_transferable: number;
+  base_safety_stock?: number;
+  safety_schedule?: { effective_from: string; effective_to: string; safety_stock_qty: number; reason: string } | null;
 }
 
 interface TransferPlan {
@@ -113,6 +116,10 @@ interface InventoryAlert {
   title: string;
   subtitle: string;
   gap_qty: number;
+  days_to_out?: number | null;
+  crossing_label?: string;
+  pallet_moq?: { pallet_qty: number; moq_qty: number; transfer_pallets: number; produce_batches: number };
+  economics?: { gross_margin_yuan: number; freight_yuan: number; produce_extra_yuan: number; net_benefit_yuan: number; trucks: number; formula: string };
   impact_revenue_wan: number;
   impact_margin_wan: number;
   unit_price: number;
@@ -341,6 +348,11 @@ export default function SopPage() {
   const [savingSs, setSavingSs] = useState<boolean>(false);
   const [activeOptionId, setActiveOptionId] = useState<string>('');
   const [overridingMid, setOverridingMid] = useState<string>('');
+  const [matOverrideTarget, setMatOverrideTarget] = useState<MaterialItemV3 | null>(null);
+  const [matRelaxPct, setMatRelaxPct] = useState<number>(30);
+  const [matEtaDate, setMatEtaDate] = useState<string>('');
+  const [matOverrideReason, setMatOverrideReason] = useState<string>('');
+  const [highlightAlert, setHighlightAlert] = useState<string>('');
   const [togglingMid, setTogglingMid] = useState<string>('');
   const [submittingSim, setSubmittingSim] = useState<boolean>(false);
 
@@ -362,6 +374,15 @@ export default function SopPage() {
     if (searchParams.get('onlyRisk') === '1') {
       setSevFilter('shortage');
       setMatOnlyRisk(true);
+    }
+    const sev = searchParams.get('severity');
+    if (sev === 'expiry') setSevFilter('expiry');
+    const alertParam = searchParams.get('alert') || '';
+    setHighlightAlert(alertParam);
+    if (tab === 'material' || alertParam === 'ALT-MAT') {
+      setView('material');
+      const matParam = searchParams.get('material');
+      if (matParam) setSearch(matParam);
     }
   }, [searchParams]);
 
@@ -460,20 +481,24 @@ export default function SopPage() {
     }
   }
 
-  async function handleRelaxMaterialSafety(m: MaterialItemV3) {
-    setOverridingMid(m.material_id);
+  async function handleSubmitMaterialOverride() {
+    if (!matOverrideTarget) return;
+    setOverridingMid(matOverrideTarget.material_id);
     try {
-      const res = await apiPost<{ new_safety_stock: number; materials: MaterialsV3Response }>('/sop/materials/safety-override', {
-        material_id: m.material_id,
-        relax_safety_pct: 30,
+      const res = await apiPost<{ new_safety_stock: number; new_eta_date: string; materials: MaterialsV3Response }>('/sop/materials/safety-override', {
+        material_id: matOverrideTarget.material_id,
+        relax_safety_pct: matRelaxPct,
+        new_eta_date: matEtaDate,
         factory,
         actor: currentUser.display_name,
-        reason: `物控人工放宽 ${m.material_name} 安全垫 30% 并释放受阻工单`,
+        reason: matOverrideReason || `物控人工放宽 ${matOverrideTarget.material_name} 安全垫 ${matRelaxPct}%${matEtaDate ? ` · 催料 ETA 更新为 ${matEtaDate}` : ''}`,
       });
       if (res.materials) setMatData(res.materials);
-      pushToast('ok', `已临时放宽「${m.material_name}」安全垫 30%（新安全线 ${fmtNum(res.new_safety_stock, 0)}${m.unit}），齐套率实时刷新`);
+      pushToast('ok', `已处置「${matOverrideTarget.material_name}」：安全垫放宽 ${matRelaxPct}% → 新安全线 ${fmtNum(res.new_safety_stock, 0)}${matOverrideTarget.unit}${matEtaDate ? `，催料 ETA ${res.new_eta_date || matEtaDate}` : ''}，齐套率已重算`);
+      setMatOverrideTarget(null);
+      setMatOverrideReason('');
     } catch (e: unknown) {
-      pushToast('err', `原料安全垫调整失败：${e instanceof Error ? e.message : '未知错误'}`);
+      pushToast('err', `原料处置失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
       setOverridingMid('');
     }
@@ -1141,7 +1166,7 @@ export default function SopPage() {
                                 stroke="#fff"
                                 strokeWidth={2}
                                 label={{
-                                  value: `${firstStockout.week} 断货拐点`,
+                                  value: `${selectedAlert.crossing_label || firstStockout.week} 断货拐点（${selectedAlert.days_to_out ?? '—'} 天内）`,
                                   position: 'top',
                                   fontSize: 10,
                                   fontWeight: 700,
@@ -1321,7 +1346,12 @@ export default function SopPage() {
                               <div className="v3-calc-box">
                                 <span>干线运费预估</span>
                                 <strong className="tnum">¥{fmtNum(liveCalc.freightWan, 2)} 万</strong>
-                                <small>¥{fmtNum(selectedAlert.transfer_plan.freight_per_truck_yuan / 10000, 2)}万/车</small>
+                                <small>¥{fmtNum(selectedAlert.transfer_plan.freight_per_truck_yuan / 10000, 2)}万/车 × {liveCalc.trucks} 车</small>
+                              </div>
+                              <div className="v3-calc-box" data-explicit-cost="overtime">
+                                <span>补产加班/能耗成本</span>
+                                <strong className="tnum">¥{fmtNum(liveCalc.overtimeExtraWan, 2)} 万</strong>
+                                <small>补产 {fmtNum(produceQty, 0)} 箱 × 成本 × 6%（明账列示）</small>
                               </div>
                               <div className="v3-calc-box">
                                 <span>调出仓剩余安全天数</span>
@@ -1353,7 +1383,7 @@ export default function SopPage() {
                             <strong className={`tnum ${liveCalc.netGainWan >= 0 ? 'is-ok' : 'is-risk'}`}>
                               {liveCalc.netGainWan >= 0 ? '+' : ''}¥{fmtNum(liveCalc.netGainWan, 2)} 万
                             </strong>
-                            <small>{liveCalc.gapCleared ? '缺口已完全消除' : '仍存少量缺口'}</small>
+                            <small>= 挽回毛利 ¥{fmtNum(liveCalc.savedMarginWan, 2)} − 运费 ¥{fmtNum(liveCalc.freightWan, 2)} − 补产成本 ¥{fmtNum(liveCalc.overtimeExtraWan, 2)}{liveCalc.gapCleared ? ' · 缺口已消除' : ' · 仍存少量缺口'}</small>
                           </div>
                         </div>
                       </>
@@ -1420,63 +1450,8 @@ export default function SopPage() {
             </div>
           </div>
 
-          {/* 底部全量成品库存健康明细 */}
-          <div className="card v3-sop-table-card">
-            <div className="v3-panel-head">
-              <div>
-                <h3>全网成品库存明细（{health?.products.length ?? 0} SKU）</h3>
-                <small>实时聚合多仓现货、在途、安全库存、周转天数（DOS）与食品保质期红线</small>
-              </div>
-            </div>
-            <div className="tbl-wrap">
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th>商品名称 / SKU</th>
-                    <th>品类 / 分类</th>
-                    <th className="num">现有库存 / 安全线</th>
-                    <th className="num">在途库存</th>
-                    <th className="num">周转天数 (DOS)</th>
-                    <th className="num">最短剩余保质期</th>
-                    <th className="num">库存资金</th>
-                    <th>健康状态</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(health?.products ?? []).map((p) => (
-                    <tr key={p.sku_id}>
-                      <td>
-                        <strong>{p.sku_name}</strong>
-                        <div className="v3-cell-sub tnum">{p.sku_id}</div>
-                      </td>
-                      <td>{p.category} · <span className="v3-tag-mini">{p.demand_class}</span></td>
-                      <td className="num tnum">
-                        <strong className={p.on_hand < p.safety_stock ? 'is-risk-txt' : ''}>{fmtNum(p.on_hand, 0)}</strong>
-                        <span className="v3-cell-sub"> / {fmtNum(p.safety_stock, 0)} {p.unit}</span>
-                      </td>
-                      <td className="num tnum">{fmtNum(p.in_transit, 0)} {p.unit}</td>
-                      <td className="num tnum">{fmtNum(p.dos_days, 1)} 天</td>
-                      <td className="num tnum">
-                        <span className={p.near_expiry ? 'is-warn-txt' : ''}>
-                          {p.min_shelf_life_days} / {p.total_shelf_life_days} 天
-                        </span>
-                      </td>
-                      <td className="num tnum">¥{fmtNum(p.stock_value_wan, 1)} 万</td>
-                      <td>
-                        <span className={
-                          p.status === '缺货断档' ? 'pill pill-risk'
-                            : p.status === '分仓缺货' || p.status === '临期预警' ? 'pill pill-warn'
-                              : p.status === '积压超储' ? 'pill pill-info' : 'pill pill-ok'
-                        }>
-                          {p.status === '分仓缺货' && p.shortage_wh_hint ? `分仓缺货 (${p.shortage_wh_hint})` : p.status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          {/* 底部海量 SKU 工作台：品类宏观 → 分页 SKU → 分仓×效期批次 + DRP 集单审批 */}
+          <InventoryWorkbench factory={factory} refreshKey={refreshTick} />
         </>
       ) : (
         /* 视角 2：原材料与包材齐套保供 */
@@ -1528,7 +1503,7 @@ export default function SopPage() {
                 {filteredMaterials.map((m) => {
                   const alt = m.alternate;
                   return (
-                    <tr key={m.material_id}>
+                    <tr key={m.material_id} className={highlightAlert === 'ALT-MAT' && search && (m.material_id.includes(search) || m.material_name.includes(search)) ? 'is-highlight-row' : ''} data-material-row={m.material_id}>
                       <td>
                         <strong>{m.material_name}</strong>
                         <div className="v3-cell-sub tnum">{m.material_id} · {m.material_type} · {m.supplier}</div>
@@ -1591,9 +1566,15 @@ export default function SopPage() {
                             type="button"
                             className="btn btn-xs btn-warn-outline"
                             disabled={overridingMid === m.material_id}
-                            onClick={() => { void handleRelaxMaterialSafety(m); }}
+                            data-material-override-btn={m.material_id}
+                            onClick={() => {
+                              setMatOverrideTarget(m);
+                              setMatRelaxPct(30);
+                              setMatEtaDate('');
+                              setMatOverrideReason('');
+                            }}
                           >
-                            {overridingMid === m.material_id ? '处置中…' : '临时放宽安全垫 30%'}
+                            {overridingMid === m.material_id ? '处置中…' : '放宽安全垫 / 催料改 ETA'}
                           </button>
                         ) : (
                           <span className="v3-cell-sub">无需替代</span>
@@ -1604,6 +1585,43 @@ export default function SopPage() {
                 })}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {matOverrideTarget && (
+        <div className="modal-backdrop" onClick={() => setMatOverrideTarget(null)}>
+          <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()} data-modal="material-override">
+            <div className="modal-head">
+              <div>
+                <strong>物控缺料处置 · {matOverrideTarget.material_name}</strong>
+                <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>{matOverrideTarget.material_id} · 供应商 {matOverrideTarget.supplier} · 当前安全线 {fmtNum(matOverrideTarget.safety_stock, 0)} {matOverrideTarget.unit}</small>
+              </div>
+              <button type="button" className="link-btn" onClick={() => setMatOverrideTarget(null)}>关闭</button>
+            </div>
+            <div className="modal-body">
+              <div className="v3-gov-form">
+                <label className="v3-gov-field">
+                  <span>临时放宽安全垫比例（%）</span>
+                  <input type="number" className="text-input tnum" min={0} max={80} step={5} value={matRelaxPct} onChange={(e) => setMatRelaxPct(Math.max(0, Math.min(80, Number(e.target.value) || 0)))} data-mat-relax-pct="1" />
+                </label>
+                <label className="v3-gov-field">
+                  <span>催料后预计到货日 ETA（可选）</span>
+                  <input type="date" className="text-input" value={matEtaDate} onChange={(e) => setMatEtaDate(e.target.value)} data-mat-new-eta="1" />
+                </label>
+                <label className="v3-gov-field is-grow">
+                  <span>处置说明（原因）</span>
+                  <input type="text" className="text-input" placeholder="例：供应商已确认提前 2 天到货，同步放宽安全垫释放受阻工单" value={matOverrideReason} onChange={(e) => setMatOverrideReason(e.target.value)} data-mat-reason="1" />
+                </label>
+              </div>
+              <div className="sub-text" style={{ marginTop: 8 }}>提交后将按最新库存余额与 ETA 重新校核 BOM 齐套并重排 APS；前端不再写死固定 30%，也不再用“一刀切清缺口”的假动作。</div>
+              <div className="v3-gov-actions" style={{ marginTop: 12 }}>
+                <button type="button" className="btn btn-primary" disabled={overridingMid === matOverrideTarget.material_id} onClick={() => void handleSubmitMaterialOverride()} data-mat-override-submit="1">
+                  {overridingMid === matOverrideTarget.material_id ? '重算中…' : '确认处置并重算齐套 / APS'}
+                </button>
+                <button type="button" className="btn btn-soft" onClick={() => setMatOverrideTarget(null)}>取消</button>
+              </div>
+            </div>
           </div>
         </div>
       )}

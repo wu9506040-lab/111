@@ -92,6 +92,23 @@ class ConsensusCellReq(BaseModel):
     consensus_qty: float = Field(ge=0)
     sku_id: str = "ALL"
     note: str = ""
+    reason_code: str = ""
+    reason_text: str = ""
+    confirm_freeze: bool = False
+    confirm_threshold: bool = False
+    dry_run: bool = False
+    actor: str = "需求计划员"
+
+
+class ConsensusPreviewReq(BaseModel):
+    version: str = ""
+    week_start: str
+    consensus_qty: float = Field(ge=0)
+    sku_id: str = "ALL"
+
+
+class ConsensusRevertReq(BaseModel):
+    log_id: str
     actor: str = "需求计划员"
 
 
@@ -511,18 +528,19 @@ def cockpit_overview(
     category: str = Query(default="all"),
     mode: str = Query(default="adj"),
     horizon_weeks: int = Query(default=12, ge=4, le=52),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        return ok(
-            cockpit.get_cockpit_overview(
-                conn,
-                version=version,
-                factory=factory,
-                category=category,
-                mode=mode,
-                horizon_weeks=horizon_weeks,
-            )
+        res = cockpit.get_cockpit_overview(
+            conn,
+            version=version,
+            factory=factory,
+            category=category,
+            mode=mode,
+            horizon_weeks=horizon_weeks,
         )
+        return ok(cockpit.clip_cockpit_range(res, start_date, end_date))
 
 
 @router.get("/cockpit/proactive-packs")
@@ -636,10 +654,54 @@ def demand_consensus_update(
                     actor=body.actor,
                     sku_id=body.sku_id,
                     note=body.note,
+                    reason_code=body.reason_code,
+                    reason_text=body.reason_text,
+                    confirm_freeze=body.confirm_freeze,
+                    confirm_threshold=body.confirm_threshold,
+                    dry_run=body.dry_run,
                 )
             )
     except ValueError as exc:
         return err("CONSENSUS_UPDATE_ERROR", str(exc), 422)
+
+
+@router.post("/demand/consensus/preview")
+def demand_consensus_preview(body: ConsensusPreviewReq) -> Any:
+    """草稿试算（不落库）：返回人工调整拆解与冻结/越界护栏提示。"""
+    try:
+        with db_session() as conn:
+            return ok(
+                consensus.preview_consensus_cell(
+                    conn,
+                    version=body.version,
+                    week_start=body.week_start,
+                    consensus_qty=body.consensus_qty,
+                    sku_id=body.sku_id,
+                )
+            )
+    except ValueError as exc:
+        return err("CONSENSUS_PREVIEW_ERROR", str(exc), 422)
+
+
+@router.get("/demand/consensus/history")
+def demand_consensus_history(
+    version: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(consensus.list_consensus_history(conn, version=version, limit=limit))
+
+
+@router.post("/demand/consensus/revert")
+def demand_consensus_revert(
+    body: ConsensusRevertReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(consensus.revert_consensus_change(conn, log_id=body.log_id, actor=body.actor))
+    except ValueError as exc:
+        return err("CONSENSUS_REVERT_ERROR", str(exc), 422)
 
 
 @router.post("/demand/bulk-adjust")
@@ -903,6 +965,56 @@ def demand_event_submit(
         return err("EVENT_SUBMIT_ERROR", str(exc), 422)
 
 
+class EventUpdateReq(BaseModel):
+    event_type: str = ""
+    reason: str = ""
+    weekly_deltas: list[dict[str, Any]] | None = None
+    actor: str = "需求计划员"
+    auto_adopt: bool = True
+
+
+class EventCancelReq(BaseModel):
+    actor: str = "需求计划员"
+    reason: str = ""
+
+
+@router.put("/demand/events/{event_id}")
+def demand_event_update(
+    event_id: str,
+    body: EventUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                events.update_event(
+                    conn,
+                    event_id=event_id,
+                    event_type=body.event_type,
+                    reason=body.reason,
+                    weekly_deltas=body.weekly_deltas,
+                    actor=body.actor,
+                    auto_adopt=body.auto_adopt,
+                )
+            )
+    except ValueError as exc:
+        return err("EVENT_UPDATE_ERROR", str(exc), 422)
+
+
+@router.delete("/demand/events/{event_id}")
+def demand_event_cancel(
+    event_id: str,
+    actor: str = Query(default="需求计划员"),
+    reason: str = Query(default=""),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(events.cancel_event(conn, event_id=event_id, actor=actor, reason=reason))
+    except ValueError as exc:
+        return err("EVENT_CANCEL_ERROR", str(exc), 422)
+
+
 @router.post("/demand/events/{event_id}/decision")
 def demand_event_decision(
     event_id: str,
@@ -1082,6 +1194,29 @@ class SafetyStockUpdateReq(BaseModel):
     reason: str = ""
     factory: str = "all"
     actor: str = "库存计划员"
+    effective_from: str = ""
+    effective_to: str = ""
+    auto_generate_wo: bool = False
+
+
+class SafetyStockBulkReq(BaseModel):
+    scope_type: str = "sku"
+    scope_value: str = ""
+    target_days: float | None = None
+    safety_stock_qty: float | None = None
+    delta_pct: float | None = None
+    effective_from: str = ""
+    effective_to: str = ""
+    reason: str = ""
+    factory: str = "all"
+    actor: str = "库存计划员"
+
+
+class DrpApproveReq(BaseModel):
+    proposal_ids: list[str]
+    factory: str = "all"
+    actor: str = "库存计划员"
+    note: str = ""
 
 
 class MaterialSafetyOverrideReq(BaseModel):
@@ -1110,10 +1245,65 @@ def sop_update_safety_stock(
                     reason=body.reason,
                     factory=body.factory,
                     actor=body.actor,
+                    effective_from=body.effective_from,
+                    effective_to=body.effective_to,
+                    auto_generate_wo=body.auto_generate_wo,
                 )
             )
     except ValueError as exc:
         return err("SAFETY_STOCK_UPDATE_ERROR", str(exc), 400)
+
+
+@router.post("/sop/safety-stock/bulk")
+def sop_bulk_update_safety_stock(
+    body: SafetyStockBulkReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                sop.bulk_update_safety_stock(
+                    conn,
+                    scope_type=body.scope_type,
+                    scope_value=body.scope_value,
+                    target_days=body.target_days,
+                    safety_stock_qty=body.safety_stock_qty,
+                    delta_pct=body.delta_pct,
+                    effective_from=body.effective_from,
+                    effective_to=body.effective_to,
+                    reason=body.reason,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SAFETY_STOCK_BULK_ERROR", str(exc), 400)
+
+
+@router.get("/sop/drp/plan")
+def sop_drp_plan(factory: str = Query(default="all")) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(sop.get_drp_plan(conn, factory=factory))
+
+
+@router.post("/sop/drp/approve")
+def sop_drp_approve(
+    body: DrpApproveReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                sop.approve_drp_proposals(
+                    conn,
+                    proposal_ids=body.proposal_ids,
+                    actor=body.actor,
+                    factory=body.factory,
+                    note=body.note,
+                )
+            )
+    except ValueError as exc:
+        return err("DRP_APPROVE_ERROR", str(exc), 400)
 
 
 @router.post("/sop/materials/safety-override")
@@ -1245,6 +1435,33 @@ class ApsActionReq(BaseModel):
     horizon_days: int = 14
     mode: str = "keep_locked"
     actor: str = "排程员"
+
+
+class ApsApplyRecommendationReq(BaseModel):
+    rec_id: str
+    factory: str = "all"
+    actor: str = "排程主管"
+    horizon_days: int = 14
+
+
+@router.post("/aps/recommendations/apply")
+def aps_apply_recommendation(
+    body: ApsApplyRecommendationReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                aps.apply_aps_recommendation(
+                    conn,
+                    rec_id=body.rec_id,
+                    factory=body.factory,
+                    actor=body.actor,
+                    horizon_days=body.horizon_days,
+                )
+            )
+    except ValueError as exc:
+        return err("APS_RECOMMENDATION_APPLY_ERROR", str(exc), 422)
 
 
 @router.get("/aps/regenerate-preview")
@@ -3495,3 +3712,68 @@ from backend.app.api.routers.enterprise import router as enterprise_router
 
 router.include_router(cleaning_factors_router)
 router.include_router(enterprise_router)
+
+
+@router.get("/sop/workbench")
+def sop_inventory_workbench(
+    category: str = Query(default="all"),
+    search: str = Query(default=""),
+    health: str = Query(default="all"),
+    warehouse: str = Query(default="all"),
+    factory: str = Query(default="all"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(
+            sop.get_inventory_workbench(
+                conn,
+                category=category,
+                search=search,
+                health=health,
+                warehouse=warehouse,
+                factory=factory,
+                page=page,
+                page_size=page_size,
+            )
+        )
+
+
+@router.get("/sop/workbench/sku/{sku_id}")
+def sop_inventory_workbench_sku(sku_id: str) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(sop.get_sku_workbench_detail(conn, sku_id))
+    except ValueError as exc:
+        return err("SKU_NOT_FOUND", str(exc), 404)
+
+
+class SkuInventoryParamsReq(BaseModel):
+    reorder_mode: str | None = None
+    moq_qty: float | None = None
+    max_stock_days: float | None = None
+    transfer_floor_days: float | None = None
+    actor: str = "库存计划员"
+
+
+@router.put("/sop/workbench/params/{sku_id}")
+def sop_inventory_params_update(
+    sku_id: str,
+    body: SkuInventoryParamsReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                sop.update_sku_inventory_params(
+                    conn,
+                    sku_id=sku_id,
+                    reorder_mode=body.reorder_mode,
+                    moq_qty=body.moq_qty,
+                    max_stock_days=body.max_stock_days,
+                    transfer_floor_days=body.transfer_floor_days,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("INVENTORY_PARAMS_ERROR", str(exc), 422)

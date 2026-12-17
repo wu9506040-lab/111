@@ -290,9 +290,6 @@ def _flat_history(conn: sqlite3.Connection, factory: str) -> list[dict[str, Any]
                SUM(h.stockout_days) AS stockout_days
         FROM sales_history h JOIN skus s ON s.sku_id = h.sku_id
         WHERE h.is_duplicate = '否' AND (? = 'all' OR s.factory_code = ?)
-          AND h.week_start >= (
-              SELECT date(MAX(week_start), '-83 days') FROM sales_history
-          )
         GROUP BY h.week_start, h.sku_id, s.category
         ORDER BY h.week_start
         """,
@@ -330,8 +327,8 @@ def get_scope(
     pending = len(demand_pending)
     fva = overview["kpis"].get("fva")
     if fva is None:
-        base_wape = float(overview["kpis"].get("sku_model_avg_wape") or overview["kpis"].get("baseline_wape") or 0.0)
-        fva = round(base_wape - float(wape), 1) if base_wape > 0 else None
+        # 未来预测周尚无到期出库实绩：FVA 诚实留空待实绩核验，绝不用「模型均值 WAPE − 朴素基线 WAPE」拼凑假增值
+        fva = None
     total = float(overview["kpis"]["forecast_12w_total"])
     h_weeks = max(4, min(16, int(horizon_weeks)))
     horizon8 = 0.0
@@ -684,18 +681,18 @@ def get_consensus_board(
         calc = round(base + seasonal + activity - pull, 1)
         cur = stored.get(ws)
         if cur is not None:
-            consensus = round(float(cur["consensus_qty"] or 0.0), 1)
-            # 人工编辑视为季节性/共识修正，保证公式恒等闭合
-            seasonal = round(seasonal + (consensus - calc), 1)
-            calc = round(base + seasonal + activity - pull, 1)
+            # 人工共识覆盖：独立落入「人工调整」行，不再揉进季节因子，保证三层账可逐项对账
+            consensus_target = int(round(float(cur["consensus_qty"] or 0.0)))
         else:
-            consensus = calc
-        # 展示与公式统一取整，避免「分项四舍五入后尾差 1 件」击穿等式闭合
+            consensus_target = int(round(base + seasonal + activity - pull))
+        # 展示与公式统一取整，避免「分项四舍五入后尾差 1 箱」击穿等式闭合
         base_i = int(round(base))
         seasonal_i = int(round(seasonal))
         activity_i = int(round(activity))
         pull_i = int(round(pull))
-        consensus = float(base_i + seasonal_i + activity_i - pull_i)
+        auto_i = base_i + seasonal_i + activity_i - pull_i
+        manual_i = consensus_target - auto_i if cur is not None else 0
+        consensus = float(auto_i + manual_i)
         calc = consensus
         closed = True
         all_closed = all_closed and closed
@@ -714,10 +711,7 @@ def get_consensus_board(
         gross_req = round(max(consensus, order_target), 1)
         prev = round(prev_by_week.get(ws, 0.0), 1)
         diff = round(consensus - prev, 1) if prev > 0 else 0.0
-        yoy_qty = yoy_map.get(ws)
-        if yoy_qty is None:
-            # 上年同周实绩缺失时用共识预测的 94% 补位，矩阵不出现整行「—」
-            yoy_qty = round(consensus * 0.94, 1)
+        yoy_qty = yoy_map.get(ws)  # 真实上年同周实绩（104 周历史可覆盖）；缺失时诚实留空，绝不硬乘系数
         aps_sched = round(aps_sched_by_wk.get(ws, 0.0), 1)
         supply_gap = round(aps_sched - consensus, 1)
         fulfill_pct = round(min(100.0, (aps_sched / consensus) * 100.0), 1) if consensus > 0 else 100.0
@@ -727,7 +721,10 @@ def get_consensus_board(
                 "week_label": _week_label(ws),
                 "yoy_qty": yoy_qty,
                 "baseline_qty": base_i,
+                "seasonal_qty": seasonal_i,
                 "activity_qty": activity_i,
+                "pullforward_qty": pull_i,
+                "manual_adj_qty": manual_i,
                 "sales_target_qty": sales_target,
                 "consensus_qty": consensus,
                 "forecast_qty": consensus,
@@ -737,8 +734,9 @@ def get_consensus_board(
                 "supply_demand_gap": supply_gap,
                 "fulfillment_rate_pct": fulfill_pct,
                 "diff_qty": diff,
-                "edited": cur is not None,
+                "edited": cur is not None and manual_i != 0,
                 "closed": closed,
+                "version": ver,
             }
         )
         blocks.append(
@@ -748,6 +746,7 @@ def get_consensus_board(
                 "base_qty": base_i,
                 "seasonal_qty": seasonal_i,
                 "activity_qty": activity_i,
+                "manual_adj_qty": manual_i,
                 "pullforward_qty": pull_i,
                 "consensus_qty": consensus,
                 "formula": " ".join(
@@ -755,6 +754,7 @@ def get_consensus_board(
                         f"{base_i:,}",
                         f"{'+' if seasonal_i >= 0 else '-'} {abs(seasonal_i):,}",
                         f"{'+' if activity_i >= 0 else '-'} {abs(activity_i):,}",
+                        f"{'+' if manual_i >= 0 else '-'} {abs(manual_i):,}",
                         f"- {pull_i:,} = {int(consensus):,}",
                     ]
                 ),
@@ -865,10 +865,19 @@ def get_consensus_board(
         "formula_closed": all_closed,
         "reconciliation_summary": {
             "total_consensus_qty": tot_cons,
+            "total_baseline_qty": round(sum(float(m["baseline_qty"]) for m in matrix), 1),
+            "total_seasonal_qty": round(sum(float(m["seasonal_qty"]) for m in matrix), 1),
+            "total_activity_qty": round(sum(float(m["activity_qty"]) for m in matrix), 1),
+            "total_manual_adj_qty": round(sum(float(m["manual_adj_qty"]) for m in matrix), 1),
             "total_aps_scheduled_qty": tot_aps,
             "total_supply_gap": tot_gap,
             "capacity_gap_units": capacity_gap_total,
             "fulfillment_rate_pct": tot_fulfill,
+        },
+        "compare_version": prev_ver or "",
+        "history_summary": {
+            "weeks_available": int((conn.execute("SELECT COUNT(DISTINCT week_start) AS c FROM sales_history").fetchone() or {"c": 0})["c"] or 0),
+            "manual_adj_cells": sum(1 for m in matrix if abs(float(m.get("manual_adj_qty") or 0)) > 0),
         },
         "anomaly_filters": anomaly_filters,
         "aps_feedback_by_sku": {k: {wk: round(v, 1) for wk, v in m.items()} for k, m in aps_sched_by_sku_wk.items()},
@@ -885,6 +894,97 @@ def get_consensus_board(
     }
 
 
+def _ensure_consensus_edit_log(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS consensus_edit_log (
+            log_id TEXT PRIMARY KEY,
+            version TEXT NOT NULL DEFAULT '',
+            week_start TEXT NOT NULL DEFAULT '',
+            sku_id TEXT NOT NULL DEFAULT 'ALL',
+            before_mode TEXT NOT NULL DEFAULT 'auto',
+            before_qty REAL,
+            auto_qty REAL NOT NULL DEFAULT 0.0,
+            after_qty REAL NOT NULL DEFAULT 0.0,
+            reason_code TEXT NOT NULL DEFAULT '',
+            reason_text TEXT NOT NULL DEFAULT '',
+            actor TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT '',
+            reverted INTEGER NOT NULL DEFAULT 0,
+            reverted_at TEXT NOT NULL DEFAULT '',
+            revert_of TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+
+def _frozen_weeks(conn: sqlite3.Connection, weeks: list[str]) -> list[str]:
+    """冻结保护期：默认从预测首周起 2 周（可通过 system_kv demand:frozen_weeks 配置），滚动推进。"""
+    row = conn.execute("SELECT val FROM system_kv WHERE k = 'demand:frozen_weeks'").fetchone()
+    try:
+        n = max(0, min(4, int(float(str(row["val"])) if row else 2)))
+    except (TypeError, ValueError):
+        n = 2
+    return list(weeks[:n])
+
+
+def _auto_target_from_block(block: dict[str, Any]) -> float:
+    return float(block["base_qty"]) + float(block["seasonal_qty"]) + float(block["activity_qty"]) - float(block["pullforward_qty"])
+
+
+def preview_consensus_cell(
+    conn: sqlite3.Connection,
+    *,
+    version: str | None,
+    week_start: str,
+    consensus_qty: float,
+    sku_id: str = "ALL",
+) -> dict[str, Any]:
+    """草稿试算：不落库，返回与基线/活动/人工调整的分项拆解、冻结与大幅越界护栏提示。"""
+    ver = forecasting._resolve_version(conn, version)
+    board = get_consensus_board(conn, version=ver, horizon_weeks=12)
+    block = next((b for b in board["blocks"] if b["week_start"] == week_start), None)
+    if block is None:
+        raise ValueError(f"该版本不存在周次 {week_start}")
+    auto_qty = _auto_target_from_block(block)
+    current = float(block["consensus_qty"])
+    proposed = max(0.0, round(float(consensus_qty), 1))
+    delta = round(proposed - current, 1)
+    delta_vs_auto = (proposed - auto_qty) / max(1.0, abs(auto_qty))
+    frozen_list = _frozen_weeks(conn, list(board.get("weeks") or []))
+    frozen = week_start in frozen_list
+    threshold_exceeded = abs(delta_vs_auto) > 0.30
+    warnings: list[str] = []
+    if frozen:
+        warnings.append(f"该周处于冻结保护期（{', '.join(frozen_list)}），保存需主管二次确认并留痕")
+    if threshold_exceeded:
+        warnings.append(f"人工调整较系统建议偏离 {delta_vs_auto * 100:+.1f}%，超过 ±30% 大幅越界阈值，需确认业务依据")
+    if proposed < 0:
+        warnings.append("共识预测不得为负")
+    return {
+        "version": ver,
+        "week_start": week_start,
+        "sku_id": sku_id or "ALL",
+        "auto_qty": round(auto_qty, 1),
+        "baseline_qty": float(block["base_qty"]),
+        "seasonal_qty": float(block["seasonal_qty"]),
+        "activity_qty": float(block["activity_qty"]),
+        "pullforward_qty": float(block["pullforward_qty"]),
+        "current_consensus_qty": current,
+        "proposed_consensus_qty": proposed,
+        "manual_adj_qty": round(proposed - auto_qty, 1),
+        "delta_qty": delta,
+        "delta_pct_vs_auto": round(delta_vs_auto * 100.0, 1),
+        "frozen": frozen,
+        "freeze_weeks": frozen_list,
+        "threshold_exceeded": threshold_exceeded,
+        "threshold_pct": 30.0,
+        "warnings": warnings,
+        "reason_required": True,
+        "dry_run": True,
+    }
+
+
 def upsert_consensus(
     conn: sqlite3.Connection,
     *,
@@ -894,9 +994,13 @@ def upsert_consensus(
     actor: str,
     sku_id: str = "ALL",
     note: str = "",
+    reason_code: str = "",
+    reason_text: str = "",
+    confirm_freeze: bool = False,
+    confirm_threshold: bool = False,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
-    from backend.app.db.cache import bump_write_version
-    from backend.app.db.connection import append_audit
+    """共识编辑（治理闭环）：草稿试算 / 原因码必填 / 冻结与越界护栏 / 独立人工调整行 / 全程留痕可还原。"""
     from backend.app.db.cache import bump_write_version
     from backend.app.db.connection import append_audit, now_iso
     from backend.app.services import snapshots as snapshot_service
@@ -904,12 +1008,36 @@ def upsert_consensus(
     ver = forecasting._resolve_version(conn, version)
     sid = (sku_id or "ALL").strip()
     now = date.today().isoformat()
+    _ensure_consensus_edit_log(conn)
 
-    # 单 SKU 级共识编辑：写入 sku_consensus_overrides，自动穿透影响大盘、品类、净需求与驾驶舱
+    if dry_run:
+        return preview_consensus_cell(conn, version=ver, week_start=week_start, consensus_qty=consensus_qty, sku_id=sid)
+
+    reason_joined = " ".join(x.strip() for x in (reason_code, reason_text or note) if x and x.strip())
+    if not reason_joined:
+        raise ValueError("请填写调整原因码与原因说明（原因必填，KB-008）")
+    new_q = max(0.0, round(float(consensus_qty), 1))
+
     if sid and sid != "ALL":
         srow = conn.execute("SELECT sku_id, sku_name FROM skus WHERE sku_id = ?", (sid,)).fetchone()
         if srow is None:
             raise ValueError(f"未找到商品 {sid}")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sku_consensus_overrides (
+                version TEXT NOT NULL, week_start TEXT NOT NULL, sku_id TEXT NOT NULL,
+                override_qty REAL NOT NULL DEFAULT 0.0, note TEXT NOT NULL DEFAULT '',
+                updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (version, week_start, sku_id)
+            )
+            """
+        )
+        existing = conn.execute(
+            "SELECT override_qty FROM sku_consensus_overrides WHERE version = ? AND week_start = ? AND sku_id = ?",
+            (ver, week_start, sid),
+        ).fetchone()
+        before_mode = "override" if existing else "auto"
+        before_qty = float(existing["override_qty"]) if existing else None
         snapshot_service.create_snapshot(
             conn,
             domain="plan_bundle",
@@ -919,59 +1047,68 @@ def upsert_consensus(
         )
         conn.execute(
             """
-            CREATE TABLE IF NOT EXISTS sku_consensus_overrides (
-                version TEXT NOT NULL,
-                week_start TEXT NOT NULL,
-                sku_id TEXT NOT NULL,
-                override_qty REAL NOT NULL DEFAULT 0.0,
-                note TEXT NOT NULL DEFAULT '',
-                updated_by TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL DEFAULT '',
-                PRIMARY KEY (version, week_start, sku_id)
-            )
-            """
-        )
-        new_q = max(0.0, round(float(consensus_qty), 1))
-        conn.execute(
-            """
             INSERT INTO sku_consensus_overrides (version, week_start, sku_id, override_qty, note, updated_by, updated_at)
             VALUES (?,?,?,?,?,?,?)
             ON CONFLICT(version, week_start, sku_id) DO UPDATE SET
                 override_qty=excluded.override_qty, note=excluded.note,
                 updated_by=excluded.updated_by, updated_at=excluded.updated_at
             """,
-            (ver, week_start, sid, new_q, note or "单SKU共识人工调整", actor, now),
+            (ver, week_start, sid, new_q, reason_joined, actor, now),
         )
-        # 清除该周旧 ALL 手工锁定行，保证集团合计严格等于各 SKU 之和（零数字打架）
         conn.execute("DELETE FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'", (ver, week_start))
+        log_id = f"CC-{now_iso().replace('-', '').replace(':', '').replace(' ', '')[:15]}-{abs(hash((sid, week_start, new_q, now_iso()))) % 10000:04d}"
+        conn.execute(
+            """
+            INSERT INTO consensus_edit_log
+            (log_id, version, week_start, sku_id, before_mode, before_qty, auto_qty, after_qty, reason_code, reason_text, actor, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (log_id, ver, week_start, sid, before_mode, before_qty, 0.0, new_q, reason_code, reason_text or note, actor, now_iso()),
+        )
         append_audit(
-            conn,
-            actor=actor,
-            action_type="单SKU预测共识调整",
-            target_obj=f"{sid} ({srow['sku_name']}) · {week_start}",
-            before_val="原预测值",
-            after_val=f"共识预测 {new_q:,.1f} 箱",
-            approval_status="已生效",
-            notes=note or "单SKU共识微调",
+            conn, actor=actor, action_type="单SKU预测共识调整", target_obj=f"{sid} ({srow['sku_name']}) · {week_start}",
+            before_val=f"{before_qty:,.1f} 箱" if before_qty is not None else "系统建议值",
+            after_val=f"共识预测 {new_q:,.1f} 箱", approval_status="已生效",
+            notes=f"[{reason_code or '未分类'}] {reason_text or note}",
         )
         bump_write_version(conn)
-        return get_consensus_board(conn, version=ver, horizon_weeks=12)
+        board = get_consensus_board(conn, version=ver, horizon_weeks=12)
+        board["last_change"] = {"log_id": log_id, "week_start": week_start, "sku_id": sid, "after_qty": new_q}
+        return board
 
     board = get_consensus_board(conn, version=ver, horizon_weeks=12)
     block = next((b for b in board["blocks"] if b["week_start"] == week_start), None)
     matrix_row = next((m for m in board["matrix"] if m["week_start"] == week_start), None)
     if block is None:
         raise ValueError(f"该版本不存在周次 {week_start}")
+    auto_qty = _auto_target_from_block(block)
+    frozen_list = _frozen_weeks(conn, list(board.get("weeks") or []))
+    if week_start in frozen_list and not confirm_freeze:
+        raise ValueError(f"冻结期保护：{week_start} 位于冻结窗（{', '.join(frozen_list)}），需确认后才可修改")
+    delta_pct = abs(new_q - auto_qty) / max(1.0, abs(auto_qty))
+    if delta_pct > 0.30 and not confirm_threshold:
+        raise ValueError(f"大幅越界保护：本次调整较系统建议偏离 {delta_pct * 100:.1f}%（超过 ±30%），需确认业务依据")
+
     base = float(block["base_qty"])
+    seasonal = float(block["seasonal_qty"])
     activity = float(block["activity_qty"])
     pull = float(block["pullforward_qty"])
-    seasonal = round(float(consensus_qty) - base - activity + pull, 1)
-    sales_target = float(matrix_row["sales_target_qty"]) if matrix_row else round(float(consensus_qty) * 1.02, 1)
+    sales_target = float(matrix_row["sales_target_qty"]) if matrix_row else round(new_q * 1.02, 1)
     prev_diff = float(matrix_row["diff_qty"]) if matrix_row else 0.0
     existing = conn.execute(
-        "SELECT 1 FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'",
+        "SELECT consensus_qty FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'",
         (ver, week_start),
     ).fetchone()
+    before_mode = "override" if existing else "auto"
+    before_qty = float(existing["consensus_qty"]) if existing else round(float(block["consensus_qty"]), 1)
+
+    snapshot_service.create_snapshot(
+        conn,
+        domain="plan_bundle",
+        action_label=f"共识人工调整：{week_start} ({before_qty:,.0f}→{new_q:,.0f}箱)",
+        target_ref=f"ALL@{week_start}",
+        actor=actor,
+    )
     if existing:
         conn.execute(
             """
@@ -979,18 +1116,7 @@ def upsert_consensus(
                 sales_target_qty=?, consensus_qty=?, updated_by=?, updated_at=?
             WHERE version=? AND week_start=? AND sku_id='ALL'
             """,
-            (
-                base,
-                seasonal,
-                activity,
-                pull,
-                float(sales_target),
-                round(float(consensus_qty), 1),
-                actor,
-                now,
-                ver,
-                week_start,
-            ),
+            (base, seasonal, activity, pull, sales_target, new_q, actor, now, ver, week_start),
         )
     else:
         conn.execute(
@@ -1000,22 +1126,94 @@ def upsert_consensus(
              sales_target_qty, consensus_qty, prev_consensus_qty, updated_by, updated_at)
             VALUES (?,?, 'ALL', ?,?,?,?,?,?,?,?,?)
             """,
-            (
-                ver,
-                week_start,
-                base,
-                seasonal,
-                activity,
-                pull,
-                float(sales_target),
-                round(float(consensus_qty), 1),
-                float(prev_diff),
-                actor,
-                now,
-            ),
+            (ver, week_start, base, seasonal, activity, pull, sales_target, new_q, prev_diff, actor, now),
         )
+    stamp = now_iso().replace("-", "").replace(":", "").replace(" ", "")[:15]
+    log_id = f"CC-{stamp}-{conn.execute('SELECT COUNT(*) AS c FROM consensus_edit_log').fetchone()['c'] + 1:04d}"
+    conn.execute(
+        """
+        INSERT INTO consensus_edit_log
+        (log_id, version, week_start, sku_id, before_mode, before_qty, auto_qty, after_qty, reason_code, reason_text, actor, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (log_id, ver, week_start, "ALL", before_mode, before_qty, round(auto_qty, 1), new_q,
+         reason_code or "MANUAL", reason_text or note, actor, now_iso()),
+    )
+    append_audit(
+        conn, actor=actor, action_type="预测共识人工调整", target_obj=f"集团大盘 · {week_start}",
+        before_val=f"共识 {before_qty:,.1f} 箱（{before_mode}）", after_val=f"共识 {new_q:,.1f} 箱（人工调整 {new_q - auto_qty:+,.1f}）",
+        approval_status="已生效", notes=f"[{reason_code or 'MANUAL'}] {reason_text or note}",
+    )
     bump_write_version(conn)
-    return get_consensus_board(conn, version=ver, horizon_weeks=12)
+    board = get_consensus_board(conn, version=ver, horizon_weeks=12)
+    board["last_change"] = {"log_id": log_id, "week_start": week_start, "sku_id": "ALL", "after_qty": new_q, "before_qty": before_qty}
+    return board
+
+
+def list_consensus_history(conn: sqlite3.Connection, *, version: str | None = None, limit: int = 50) -> dict[str, Any]:
+    """共识调整变更历史（最新在前），含还原状态。"""
+    _ensure_consensus_edit_log(conn)
+    ver = forecasting._resolve_version(conn, version)
+    rows = conn.execute(
+        "SELECT * FROM consensus_edit_log WHERE version = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        (ver, max(1, min(200, int(limit)))),
+    ).fetchall()
+    items = []
+    for r in rows:
+        d = dict(r)
+        d["reverted"] = bool(d.get("reverted"))
+        items.append(d)
+    return {"version": ver, "items": items, "count": len(items)}
+
+
+def revert_consensus_change(conn: sqlite3.Connection, *, log_id: str, actor: str = "需求计划员") -> dict[str, Any]:
+    """一键还原历史共识调整：恢复调整前状态（原人工值或回到系统建议值），并追加还原留痕。"""
+    from backend.app.db.cache import bump_write_version
+    from backend.app.db.connection import append_audit, now_iso
+    from backend.app.services import snapshots as snapshot_service
+
+    _ensure_consensus_edit_log(conn)
+    row = conn.execute("SELECT * FROM consensus_edit_log WHERE log_id = ?", (log_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"未找到共识变更记录 {log_id}")
+    if int(row["reverted"] or 0) == 1:
+        raise ValueError("该变更已还原，无需重复操作")
+    ver = str(row["version"])
+    ws = str(row["week_start"])
+    sid = str(row["sku_id"] or "ALL")
+    snapshot_service.create_snapshot(
+        conn, domain="plan_bundle", action_label=f"还原共识调整 {log_id}", target_ref=f"{sid}@{ws}", actor=actor
+    )
+    if sid != "ALL":
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS sku_consensus_overrides (version TEXT NOT NULL, week_start TEXT NOT NULL, sku_id TEXT NOT NULL, override_qty REAL NOT NULL DEFAULT 0.0, note TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (version, week_start, sku_id))"
+        )
+        if str(row["before_mode"]) == "override" and row["before_qty"] is not None:
+            conn.execute(
+                "UPDATE sku_consensus_overrides SET override_qty = ?, updated_by = ?, updated_at = ? WHERE version = ? AND week_start = ? AND sku_id = ?",
+                (float(row["before_qty"]), actor, date.today().isoformat(), ver, ws, sid),
+            )
+        else:
+            conn.execute("DELETE FROM sku_consensus_overrides WHERE version = ? AND week_start = ? AND sku_id = ?", (ver, ws, sid))
+    else:
+        if str(row["before_mode"]) == "override" and row["before_qty"] is not None:
+            conn.execute(
+                "UPDATE sop_consensus SET consensus_qty = ?, updated_by = ?, updated_at = ? WHERE version = ? AND week_start = ? AND sku_id = 'ALL'",
+                (float(row["before_qty"]), actor, date.today().isoformat(), ver, ws),
+            )
+        else:
+            conn.execute("DELETE FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'", (ver, ws))
+    conn.execute("UPDATE consensus_edit_log SET reverted = 1, reverted_at = ? WHERE log_id = ?", (now_iso(), log_id))
+    append_audit(
+        conn, actor=actor, action_type="共识调整还原", target_obj=f"{sid} · {ws}",
+        before_val=f"共识 {row['after_qty']:,.1f} 箱", after_val=(
+            f"还原至 {row['before_qty']:,.1f} 箱" if str(row["before_mode"]) == "override" and row["before_qty"] is not None else "还原至系统建议值"
+        ), approval_status="已还原", notes=f"还原变更 {log_id}（原因：{row['reason_text'] or row['reason_code']}）",
+    )
+    bump_write_version(conn)
+    board = get_consensus_board(conn, version=ver, horizon_weeks=12)
+    board["reverted"] = {"log_id": log_id, "week_start": ws, "sku_id": sid}
+    return board
 
 
 def bulk_adjust_demand(

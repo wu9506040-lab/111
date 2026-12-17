@@ -54,6 +54,22 @@ def create_snapshot(
             ).fetchall()
         ]
         payload = {"lines": lines, "effective_from_week": cur_wk, "future_calendar": future_cal}
+    elif domain == "config":
+        # 配置与规则全量快照：用于统一变更单批准前留痕与一键回滚恢复规则、主数据与计划状态
+        from backend.app.db.adapter import safe_execute_optional
+
+        def _dump_cfg(tbl: str) -> list[dict[str, Any]]:
+            cur = safe_execute_optional(conn, f"SELECT * FROM {tbl}")
+            return [dict(r) for r in cur.fetchall()] if cur is not None else []
+
+        cfg_tables = [
+            "planning_policies", "production_lines", "line_weekly_calendar", "shifts_calendar",
+            "downtime_events", "changeover_matrix", "sku_changeover_matrix", "sku_unit_conversions",
+            "routing_operations", "sku_line_rates", "bom_items", "sku_analog_map",
+            "customer_shelf_life_rules", "aps_constraints", "gov_policies", "gov_flags",
+            "active_aps_meta", "active_aps_schedule", "work_orders",
+        ]
+        payload = {f"cfg_{t}": _dump_cfg(t) for t in cfg_tables}
     elif domain == "plan_bundle":
         # 全量主线计划快照：用于推演分支应用回主线、APS 全维度人工干预与需求调参，支持 100% 完整撤销
         from backend.app.db.adapter import safe_execute_optional
@@ -221,6 +237,31 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
                     (l["net_rate"], l["eff_ratio"], l["net_rate"], l["line_code"], eff_wk),
                 )
         detail = f"已恢复 {len(payload.get('lines') or [])} 条产线标准节拍及当前/未来周历（历史周历完整保留）"
+    elif domain == "config":
+        from backend.app.db.cache import bump_write_version
+
+        restored = 0
+        for tbl in [
+            "planning_policies", "production_lines", "line_weekly_calendar", "shifts_calendar",
+            "downtime_events", "changeover_matrix", "sku_changeover_matrix", "sku_unit_conversions",
+            "routing_operations", "sku_line_rates", "bom_items", "sku_analog_map",
+            "customer_shelf_life_rules", "aps_constraints", "gov_policies", "gov_flags",
+            "active_aps_meta", "active_aps_schedule", "work_orders",
+        ]:
+            key = f"cfg_{tbl}"
+            if key not in payload:
+                continue
+            rows = payload.get(key) or []
+            conn.execute(f"DELETE FROM {tbl}")
+            for r in rows:
+                cols = list(r.keys())
+                conn.execute(
+                    f"INSERT INTO {tbl} ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                    [r[c] for c in cols],
+                )
+            restored += len(rows)
+        bump_write_version(conn)
+        detail = f"已恢复配置与计划状态至快照版本（{restored} 条规则/主数据/计划记录）"
     elif domain == "plan_bundle":
         from backend.app.db.adapter import safe_execute_optional
         from backend.app.db.cache import bump_write_version

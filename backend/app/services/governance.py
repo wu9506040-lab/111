@@ -10,32 +10,17 @@ from backend.app.agent import llm_client
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import events
 
-INDUSTRY_TEMPLATES: dict[str, dict[str, Any]] = {
-    "食品饮料": {
-        "planning_mode": "MTS 为主 + 礼盒 MTO",
-        "weights": {"交期权重": 0.5, "换线权重": 0.3, "成本权重": 0.2},
-        "freeze_days": 2,
-        "description": "短保质期、季节性强、促销频繁、换线频繁；默认开启保质期与加班策略。",
-    },
-    "离散制造": {
-        "planning_mode": "MTO 订单驱动 + 关键件备库",
-        "weights": {"交期权重": 0.6, "换线权重": 0.25, "成本权重": 0.15},
-        "freeze_days": 3,
-        "description": "BOM 多层、工序长、模具工装独占；默认强化交期权重与 3 天冻结期。",
-    },
-    "流程化工": {
-        "planning_mode": "连续生产 MTS",
-        "weights": {"交期权重": 0.3, "换线权重": 0.5, "成本权重": 0.2},
-        "freeze_days": 3,
-        "description": "切换清洗成本极高；默认提高换线最少权重以聚合连续批次。",
-    },
-    "医药": {
-        "planning_mode": "合规批次管理 + 检验放行前置",
-        "weights": {"交期权重": 0.55, "换线权重": 0.3, "成本权重": 0.15},
-        "freeze_days": 4,
-        "description": "GMP 审计追踪与严格冻结窗口；默认 4 天冻结期与全链路留痕。",
-    },
-}
+def _single_template_view() -> dict[str, dict[str, Any]]:
+    from backend.app.services import planning_policy
+
+    return {
+        "fmcg_standard": {
+            "planning_mode": "MTS 备货为主 + 礼盒 MTO",
+            "weights": {"交期权重": 0.5, "换线权重": 0.3, "成本权重": 0.2},
+            "freeze_days": 3,
+            "description": str(planning_policy.INDUSTRY_TEMPLATES["fmcg_standard"]["description"]),
+        }
+    }
 
 
 def get_ops_overview(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -183,7 +168,7 @@ def get_enterprise_config_bundle(conn: sqlite3.Connection) -> dict[str, Any]:
     ent = conn.execute("SELECT * FROM enterprise_config WHERE id = 1").fetchone()
     return {
         "enterprise": dict(ent) if ent else {},
-        "templates": [{"name": k, **v} for k, v in INDUSTRY_TEMPLATES.items()],
+        "templates": [{"name": k, **v} for k, v in _single_template_view().items()],
         "factories": [dict(r) for r in conn.execute("SELECT * FROM factories ORDER BY factory_code").fetchall()],
         "lines": [dict(r) for r in conn.execute("SELECT * FROM production_lines ORDER BY line_code").fetchall()],
         "shifts_calendar": [dict(r) for r in conn.execute("SELECT * FROM shifts_calendar ORDER BY id").fetchall()],
@@ -200,23 +185,17 @@ def get_enterprise_config_bundle(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def apply_industry_template(conn: sqlite3.Connection, template_name: str, *, actor: str = "管理员") -> dict[str, Any]:
-    tpl = INDUSTRY_TEMPLATES.get(template_name)
-    if tpl is None:
-        raise ValueError(f"未知行业模板：{template_name}")
-    old = conn.execute("SELECT industry_tpl FROM enterprise_config WHERE id = 1").fetchone()
-    conn.execute(
-        "UPDATE enterprise_config SET industry_tpl = ?, planning_mode = ?, updated_at = ? WHERE id = 1",
-        (template_name, tpl["planning_mode"], now_iso()),
-    )
-    conn.execute("UPDATE aps_constraints SET value_num = ? WHERE item_name = '冻结期'", (tpl["freeze_days"],))
-    for wname, wval in tpl["weights"].items():
-        conn.execute("UPDATE aps_constraints SET value_num = ? WHERE item_name = ?", (wval, wname))
-    append_audit(
-        conn, actor=actor, action_type="套用行业模板", target_obj=template_name,
-        before_val=str(old["industry_tpl"]) if old else "", after_val=f"{template_name} ({tpl['planning_mode']})",
-        approval_status="已生效", notes="更新约束与权重默认值",
-    )
-    return {"industry_tpl": template_name, "planning_mode": tpl["planning_mode"]}
+    """兼容旧入口：全站唯一默认预设，统一委托 planning_policy 写入同一权威存储。"""
+    from backend.app.services import planning_policy
+
+    code = template_name.strip()
+    if code not in planning_policy.INDUSTRY_TEMPLATES:
+        if code in ("食品饮料", "fmcg", "default", "食品制造默认规则"):
+            code = "fmcg_standard"
+        else:
+            raise ValueError(f"全站仅保留唯一开箱预设 fmcg_standard（食品制造默认规则），不再支持：{template_name}")
+    updated = planning_policy.apply_industry_template(conn, template_code=code, actor=actor)
+    return {"industry_tpl": "食品饮料", "planning_mode": "MTS 备货为主 + 礼盒 MTO", "active_template": updated.get("active_template")}
 
 
 def update_constraint(
@@ -227,24 +206,35 @@ def update_constraint(
     is_enabled: bool | None = None,
     actor: str = "计划员",
 ) -> dict[str, Any]:
-    row = conn.execute("SELECT * FROM aps_constraints WHERE item_name = ?", (item_name,)).fetchone()
-    if row is None:
-        raise ValueError(f"未找到约束项：{item_name}")
-    if int(row["is_editable"]) == 0:
-        raise ValueError(f"「{item_name}」为系统强制硬约束，不允许修改或关闭")
+    """兼容旧入口：映射到单一权威计划规则（不再直接改投影表，避免参数冲突）。"""
+    from backend.app.services import planning_policy
 
-    nv = float(row["value_num"]) if value_num is None else float(value_num)
-    ne = int(row["is_enabled"]) if is_enabled is None else (1 if is_enabled else 0)
-    conn.execute(
-        "UPDATE aps_constraints SET value_num = ?, is_enabled = ? WHERE item_name = ?",
-        (nv, ne, item_name),
-    )
-    append_audit(
-        conn, actor=actor, action_type="修改约束", target_obj=item_name,
-        before_val=f"值={row['value_num']} 启用={row['is_enabled']}",
-        after_val=f"值={nv} 启用={ne}", approval_status="已生效", notes="约束变更即时影响排产",
-    )
-    return {"item_name": item_name, "value_num": nv, "is_enabled": bool(ne)}
+    mapping = {
+        "冻结期": "freeze_days",
+        "每日工时": "default_shift_hours",
+        "换线时间": "standard_changeover_minutes",
+        "交期权重": "line_weight_delivery",
+        "换线权重": "line_weight_changeover",
+        "成本权重": "line_weight_cost",
+        "加班工时上限": "overtime_hours_cap",
+        "允许周末加班": "allow_weekend_overtime",
+        "周末加班工时上限": "weekend_overtime_cap_hours",
+        "加班综合费率": "overtime_cost_per_hour",
+        "外协单件成本": "subcontract_cost_per_case",
+        "延交沟通折扣成本": "delay_cost_per_case",
+        "夜班日增工时": "extra_shift_hours_per_day",
+        "夜班周增成本": "extra_shift_weekly_cost",
+    }
+    field = mapping.get(item_name)
+    if field is None:
+        raise ValueError(f"「{item_name}」不属于统一计划规则，请到配置与排障中心对应业务模块维护")
+    val: Any = bool(is_enabled) if (is_enabled is not None and field == "allow_weekend_overtime") else value_num
+    if val is None:
+        raise ValueError("请提供要修改的数值")
+    cur = planning_policy.get_shared_policy(conn)["policy"]
+    before = cur.get(field)
+    res = planning_policy.update_shared_policy(conn, patch={field: val}, actor=actor)
+    return {"item_name": item_name, "value_num": float(value_num) if value_num is not None else before, "is_enabled": True if is_enabled is None else bool(is_enabled), "field": field, "policy": res["policy"]}
 
 
 def update_changeover(
@@ -254,18 +244,10 @@ def update_changeover(
     duration_min: float,
     actor: str = "工艺工程师",
 ) -> dict[str, Any]:
-    if duration_min < 0:
-        raise ValueError("换线时长不能为负数")
-    row = conn.execute("SELECT duration_min FROM changeover_matrix WHERE scenario = ?", (scenario,)).fetchone()
-    if row is None:
-        raise ValueError(f"未找到换线场景：{scenario}")
-    conn.execute("UPDATE changeover_matrix SET duration_min = ? WHERE scenario = ?", (duration_min, scenario))
-    append_audit(
-        conn, actor=actor, action_type="修改换线矩阵", target_obj=scenario,
-        before_val=f"{row['duration_min']} 分钟", after_val=f"{duration_min} 分钟",
-        approval_status="已生效", notes="工艺校准",
-    )
-    return {"scenario": scenario, "duration_min": duration_min}
+    from backend.app.services import config_center
+
+    res = config_center.save_changeover_matrix(conn, {"scenario": scenario, "duration_min": duration_min}, actor=actor)
+    return {"scenario": res["scenario"], "duration_min": res["duration_min"]}
 
 
 def add_factor(

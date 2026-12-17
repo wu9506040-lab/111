@@ -28,6 +28,7 @@ from backend.app.services import (
     aps_orchestrator,
     autonomy_and_docs,
     cleaning_orchestrator,
+    config_center,
     consensus,
     connectors,
     data_hub,
@@ -116,6 +117,7 @@ def ensure_platform_ready() -> None:
                 from backend.app.services import core_loop
 
                 core_loop.ensure_v8_schema(conn)
+                config_center.ensure_config_center_schema(conn)
                 from backend.app.services import aps as _aps_sync
 
                 _aps_sync.sync_all_work_order_material_etas(conn)

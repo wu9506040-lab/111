@@ -978,7 +978,7 @@ def test_v32_six_module_ssot_policy_cascade_rbac_sandbox_and_ai(isolated_app):
 
     # ---------- 2. 统一计划策略中心三端联动 ----------
     pol0 = client.get("/api/v1/policies/shared", headers=hdr).json()["data"]
-    assert len(pol0["templates"]) == 5
+    assert len(pol0["templates"]) == 1
     r_upd = client.put(
         "/api/v1/policies/shared",
         json={"updates": {"freeze_days": 4, "moq_cases": 500, "shelf_life_acceptance_ratio": 0.4}, "actor": "测试主管"},
@@ -1583,43 +1583,29 @@ def test_v6_productization_l0_l1_l2_regenerate_sequence_and_channel_tiers(isolat
     client, _ = isolated_app
     hdr = _admin_headers(client)
 
-    # ---------- 1. L0/L1/L2 5 大跨行业模板切换与全站实时联动 ----------
+    # ---------- 1. V9 唯一开箱预设（不再存在多套互相覆盖的行业模板） ----------
     pol0 = client.get("/api/v1/policies/shared", headers=hdr).json()["data"]
     tpl_codes = [t["code"] for t in pol0["templates"]]
-    assert set(tpl_codes) >= {
-        "fmcg_standard",
-        "peak_festival_sprint",
-        "short_shelf_life_fresh",
-        "cosmetics_chemical_pack",
-        "discrete_general_mfg",
-    }
+    assert tpl_codes == ["fmcg_standard"]
     assert pol0["policy"]["aps_edit_mode"] == "protected_with_override"
     assert pol0["policy"]["sandbox_auto_navigate_aps"] is True
     assert pol0["policy"]["enable_shelf_life_control"] is True
 
-    # 套用「通用离散制造模板」-> 立即联动关闭效期管控、切为换模调机与敏捷直改
-    r_disc = client.post(
-        "/api/v1/policies/shared/apply-template",
-        json={"template_code": "discrete_general_mfg", "actor": "实施顾问"},
+    # 修改一个规则值后，再套用唯一预设应回填默认值（同一权威存储，不另起模板）
+    r_mod = client.put(
+        "/api/v1/policies/shared",
+        json={"updates": {"enable_shelf_life_control": False, "changeover_mode": "mold_tooling"}, "actor": "实施顾问"},
         headers=hdr,
     )
-    assert r_disc.status_code == 200, r_disc.text
-    meta_disc = client.get("/api/v1/meta/context", headers=hdr).json()["data"]
-    assert meta_disc["policy_ui"]["aps_edit_mode"] == "direct_edit"
-    assert meta_disc["policy_ui"]["enable_shelf_life_control"] is False
-    assert meta_disc["policy_ui"]["changeover_mode"] == "mold_tooling"
-
-    sop_disc = client.get("/api/v1/sop/health", headers=hdr).json()["data"]
-    assert sop_disc["policy_ui"]["enable_shelf_life_control"] is False
-    assert sop_disc["channel_shelf_life_alerts"] == []
-
-    # 切回「食品快消标准模板」-> 恢复效期管控 + 分渠道允收分级预警
-    r_fmcg = client.post(
+    assert r_mod.status_code == 200
+    sop_off = client.get("/api/v1/sop/health", headers=hdr).json()["data"]
+    assert sop_off["policy_ui"]["enable_shelf_life_control"] is False
+    r_reset = client.post(
         "/api/v1/policies/shared/apply-template",
         json={"template_code": "fmcg_standard", "actor": "实施顾问"},
         headers=hdr,
     )
-    assert r_fmcg.status_code == 200
+    assert r_reset.status_code == 200, r_reset.text
     sop_fmcg = client.get("/api/v1/sop/health", headers=hdr).json()["data"]
     assert sop_fmcg["policy_ui"]["enable_shelf_life_control"] is True
     assert sop_fmcg["policy_ui"]["channel_shelf_life_ka_pct"] == 67

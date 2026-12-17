@@ -31,6 +31,7 @@ from backend.app.services import (
     autonomy_and_docs,
     cleaning_orchestrator,
     cockpit,
+    config_center,
     consensus,
     core_loop,
     demand_orchestrator,
@@ -2699,8 +2700,30 @@ def aps_urgent_commit(
 
 @router.get("/aps/diagnostics")
 def aps_workbench_diagnostics(factory: str = Query(default="all")) -> dict[str, Any]:
+    importer_trace = None  # noqa: F841
     with db_session() as conn:
-        return ok(aps_orchestrator.get_aps_workbench_diagnostics(conn, factory=factory))
+        res = aps_orchestrator.get_aps_workbench_diagnostics(conn, factory=factory)
+        try:
+            from backend.app.services import tracing as _tracing
+
+            _tracing.record_span(
+                conn,
+                span_kind="aps_diag",
+                name="排产诊断（瓶颈/齐套/冻结/约束体检）",
+                elapsed_ms=25,
+                status="ok",
+                attributes={
+                    "module": "aps_diag", "ok": True, "args": {"factory": factory},
+                    "input": {"factory": factory},
+                    "output": _tracing.json.dumps(res, ensure_ascii=False, default=str)[:1200],
+                    "result_preview": _tracing.json.dumps(res, ensure_ascii=False, default=str)[:8000],
+                    "data_recalled": {"keys": list(res.keys())[:12] if isinstance(res, dict) else []},
+                    "rules": [{"rule_id": "APS-DIAG", "label": "排产体检规则", "detail": "冻结区/物料齐套/产能负荷/换线约束统一诊断"}],
+                },
+            )
+        except Exception:
+            pass
+        return ok(res)
 
 
 @router.post("/aps/rules/learn")
@@ -3018,15 +3041,19 @@ class GovFlagUpdateReq(BaseModel):
 class GovQuarantineResolveReq(BaseModel):
     action: str = Field(default="fix", pattern="^(fix|ignore)$")
     actor: str = "数据管理员"
+    fields: dict[str, Any] | None = None
 
 
 class GovChangeRequestReq(BaseModel):
-    scenario: str
+    scenario: str = ""
     scope: str = ""
     kpi_preview: dict[str, Any] = Field(default_factory=dict)
     actor: str = "计划主管"
     note: str = ""
     cr_no: str | None = None
+    kind: str = "policy"
+    patch: dict[str, Any] | None = None
+    payload: dict[str, Any] | None = None
 
 
 @router.get("/governance/center")
@@ -3051,6 +3078,8 @@ def governance_resolve_quarantine(
 ) -> Any:
     try:
         with db_session() as conn:
+            if body.action == "fix" and body.fields:
+                return ok(config_center.fix_quarantine_item(conn, item_id=item_id, fields=body.fields, actor=body.actor))
             return ok(governance_center_service.resolve_quarantine(conn, item_id, body.action, actor=body.actor))
     except ValueError as exc:
         return err("QUARANTINE_ERROR", str(exc), 422)
@@ -3121,6 +3150,9 @@ def governance_create_change_request(
                     actor=body.actor,
                     note=body.note,
                     cr_no=body.cr_no,
+                    kind=body.kind,
+                    patch=body.patch,
+                    payload=body.payload,
                 )
             )
     except ValueError as exc:
@@ -4026,3 +4058,407 @@ async def execution_shipments_import(
         return err("UPLOAD_TOO_LARGE", str(exc), 413)
     except ValueError as exc:
         return err("SHIPMENT_IMPORT_ERROR", str(exc), 422)
+
+
+# ============================================================================
+# V9 配置与排障中心（扁平单一数据源：基础主数据 / 计划规则 / 数据治理 / AI 排障）
+# ============================================================================
+
+
+class ConfigOpenReq(BaseModel):
+    mode: str = "immediate"
+    actor: str = "计划经理"
+
+
+class ConfigRulesUpdateReq(BaseModel):
+    updates: dict[str, Any] = Field(default_factory=dict)
+    mode: str = "immediate"  # immediate 立即生效 / pending 提交变更单审批
+    actor: str = "计划经理"
+    note: str = ""
+
+
+class ConfigUnitsReq(BaseModel):
+    base_unit: str = "箱"
+    conversions: list[dict[str, Any]] = Field(default_factory=list)
+    actor: str = "数据管理员"
+
+
+class ConfigChangeReq(BaseModel):
+    kind: str = "policy"
+    patch: dict[str, Any] | None = None
+    payload: dict[str, Any] | None = None
+    scenario: str = ""
+    scope: str = ""
+    actor: str = "计划经理"
+    note: str = ""
+    kpi_preview: dict[str, Any] = Field(default_factory=dict)
+
+
+class ConfigQuarantineFixReq(BaseModel):
+    fields: dict[str, Any] = Field(default_factory=dict)
+    actor: str = "数据管理员"
+
+
+class ConfigDecisionReq(BaseModel):
+    actor: str = "企业管理员"
+    reason: str = ""
+
+
+class ConfigSnapshotReq(BaseModel):
+    action_label: str = "手动安全快照"
+    target_ref: str = "配置与排障中心"
+    actor: str = "企业管理员"
+
+
+@router.get("/config-center/bootstrap")
+def config_center_bootstrap() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(config_center.get_config_center_bootstrap(conn))
+
+
+@router.post("/config-center/rules")
+@router.put("/config-center/rules")
+def config_center_update_rules(
+    body: ConfigRulesUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "需求计划员", "排程主管")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            from backend.app.services import planning_policy
+
+            if not body.updates:
+                return err("CONFIG_RULES_EMPTY", "未提供任何规则变更", 422)
+            if body.mode == "pending":
+                cr = config_center.create_config_change_request(
+                    conn, kind="policy", patch=body.updates, scenario=body.note or "计划规则变更",
+                    actor=body.actor, note=body.note,
+                )
+                return ok({"mode": "pending", "change_request": cr, "policy": planning_policy.get_shared_policy(conn)["policy"]})
+            before = planning_policy.get_shared_policy(conn)["policy"]
+            updated = planning_policy._coerce_policy_patch(before, dict(body.updates))
+            diff = config_center.policy_diff(before, updated)
+            if not diff:
+                return err("CONFIG_RULES_NOOP", "没有检测到任何规则差异", 422)
+            res = planning_policy.update_shared_policy(conn, patch=dict(body.updates), actor=body.actor)
+            return ok({"mode": "immediate", "policy": res["policy"], "diff": diff, "change_request": None})
+    except ValueError as exc:
+        return err("CONFIG_RULES_ERROR", str(exc), 422)
+
+
+@router.post("/config-center/rules/apply-preset")
+def config_center_apply_preset(
+    body: ConfigOpenReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "需求计划员", "排程主管")),
+) -> Any:
+    """唯一开箱预设：一键帮填默认规则值（写入同一份单源规则，可逐项微调）。"""
+    try:
+        with db_session() as conn:
+            from backend.app.services import planning_policy
+
+            default_pol = dict(planning_policy.INDUSTRY_TEMPLATES["fmcg_standard"]["values"])
+            patch = {k: v for k, v in default_pol.items() if k not in ("template_code", "template_name")}
+            if body.mode == "pending":
+                cr = config_center.create_config_change_request(
+                    conn, kind="policy", patch=patch, scenario="一键回填开箱默认规则", actor=body.actor, note=body.actor,
+                )
+                return ok({"mode": "pending", "change_request": cr})
+            before = planning_policy.get_shared_policy(conn)["policy"]
+            updated = planning_policy._coerce_policy_patch(before, patch)
+            diff = config_center.policy_diff(before, updated)
+            res = planning_policy.update_shared_policy(conn, patch=patch, actor=body.actor)
+            return ok({"mode": "immediate", "policy": res["policy"], "diff": diff, "template": planning_policy.INDUSTRY_TEMPLATES["fmcg_standard"]["template_name"]})
+    except ValueError as exc:
+        return err("CONFIG_PRESET_ERROR", str(exc), 422)
+
+
+@router.get("/config-center/units")
+def config_center_list_units() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok({"items": config_center.list_sku_units(conn)})
+
+
+@router.get("/config-center/units/{sku_id}")
+def config_center_get_units(sku_id: str) -> dict[str, Any]:
+    with db_session() as conn:
+        items = config_center.list_sku_units(conn, sku_id=sku_id)
+        if not items:
+            return err("CONFIG_UNIT_NOT_FOUND", f"未找到 SKU：{sku_id}", 404)
+        return ok(items[0])
+
+
+@router.get("/config-center/units")
+def config_center_list_units() -> dict[str, Any]:
+    with db_session() as conn:
+        return ok({"items": config_center.list_sku_units(conn)})
+
+
+@router.get("/config-center/units/{sku_id}")
+def config_center_get_units(sku_id: str) -> dict[str, Any]:
+    with db_session() as conn:
+        items = config_center.list_sku_units(conn, sku_id=sku_id)
+        if not items:
+            return err("CONFIG_UNIT_NOT_FOUND", f"未找到 SKU：{sku_id}", 404)
+        return ok(items[0])
+
+
+@router.put("/config-center/units/{sku_id}")
+def config_center_save_units(
+    sku_id: str,
+    body: ConfigUnitsReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "需求计划员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            res = config_center.upsert_sku_units(
+                conn, sku_id=sku_id, base_unit=body.base_unit, conversions=body.conversions, actor=body.actor,
+            )
+            return ok(res)
+    except ValueError as exc:
+        return err("CONFIG_UNIT_ERROR", str(exc), 422)
+
+
+@router.post("/config-center/lines")
+@router.put("/config-center/lines/{line_code}")
+def config_center_save_line(
+    body: dict[str, Any],
+    line_code: str | None = None,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "数据管理员")),
+) -> Any:
+    payload = dict(body or {})
+    if line_code:
+        payload["line_code"] = line_code
+    try:
+        with db_session() as conn:
+            return ok(config_center.save_production_line(conn, payload, actor=str(payload.get("actor") or "排程主管")))
+    except ValueError as exc:
+        return err("CONFIG_LINE_ERROR", str(exc), 422)
+
+
+@router.delete("/config-center/lines/{line_code}")
+def config_center_disable_line(
+    line_code: str,
+    actor: str = Query(default="排程主管"),
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "数据管理员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(config_center.save_production_line(conn, {"line_code": line_code, "status": "停用"}, actor=actor))
+    except ValueError as exc:
+        return err("CONFIG_LINE_ERROR", str(exc), 422)
+
+
+@router.post("/config-center/shifts")
+def config_center_save_shift(
+    body: dict[str, Any],
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "数据管理员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(config_center.save_shift_item(conn, body, actor=str(body.get("actor") or "排程主管")))
+    except ValueError as exc:
+        return err("CONFIG_SHIFT_ERROR", str(exc), 422)
+
+
+@router.delete("/config-center/shifts/{item_id}")
+def config_center_delete_shift(
+    item_id: int,
+    actor: str = Query(default="排程主管"),
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "数据管理员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(config_center.delete_shift_item(conn, item_id, actor=actor))
+    except ValueError as exc:
+        return err("CONFIG_SHIFT_ERROR", str(exc), 422)
+
+
+@router.post("/config-center/downtime")
+def config_center_save_downtime(
+    body: dict[str, Any],
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "数据管理员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(config_center.save_downtime(conn, body, actor=str(body.get("actor") or "排程主管")))
+    except ValueError as exc:
+        return err("CONFIG_DOWNTIME_ERROR", str(exc), 422)
+
+
+@router.delete("/config-center/downtime/{downtime_id}")
+def config_center_delete_downtime(
+    downtime_id: int,
+    actor: str = Query(default="排程主管"),
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "数据管理员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(config_center.delete_downtime_row(conn, downtime_id, actor=actor))
+    except ValueError as exc:
+        return err("CONFIG_DOWNTIME_ERROR", str(exc), 422)
+
+
+@router.post("/config-center/changeover")
+def config_center_save_changeover(
+    body: dict[str, Any],
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "数据管理员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(config_center.save_changeover_matrix(conn, body, actor=str(body.get("actor") or "工艺工程师")))
+    except ValueError as exc:
+        return err("CONFIG_CHANGEOVER_ERROR", str(exc), 422)
+
+
+@router.post("/config-center/customer-rules")
+def config_center_save_customer_rule(
+    body: dict[str, Any],
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "需求计划员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(core_loop.upsert_customer_rule(conn, body, actor=str(body.get("actor") or "计划经理")))
+    except ValueError as exc:
+        return err("CONFIG_CUSTOMER_RULE_ERROR", str(exc), 422)
+
+
+@router.get("/config-center/quarantine")
+def config_center_quarantine(status: str | None = Query(default=None)) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(config_center.list_quarantine(conn, status=status))
+
+
+@router.post("/config-center/quarantine/{item_id}/fix")
+def config_center_quarantine_fix(
+    item_id: str,
+    body: ConfigQuarantineFixReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "需求计划员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(config_center.fix_quarantine_item(conn, item_id=item_id, fields=body.fields, actor=body.actor))
+    except ValueError as exc:
+        return err("CONFIG_QUARANTINE_FIX_ERROR", str(exc), 422)
+
+
+@router.post("/config-center/quarantine/{item_id}/ignore")
+def config_center_quarantine_ignore(
+    item_id: str,
+    body: ConfigDecisionReq | None = None,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "需求计划员")),
+) -> Any:
+    try:
+        actor = (body.actor if body else "数据管理员") or "数据管理员"
+        with db_session() as conn:
+            return ok(config_center.ignore_quarantine_item(conn, item_id, actor=actor))
+    except ValueError as exc:
+        return err("CONFIG_QUARANTINE_IGNORE_ERROR", str(exc), 422)
+
+
+@router.post("/governance/change-requests/{cr_no}/approve")
+def governance_approve_change_request(cr_no: str, body: ConfigDecisionReq | None = None, _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员"))) -> Any:
+    try:
+        actor = (body.actor if body else "企业管理员") or "企业管理员"
+        with db_session() as conn:
+            return ok(config_center.approve_change_request(conn, cr_no, actor=actor))
+    except ValueError as exc:
+        return err("CHANGE_APPROVE_ERROR", str(exc), 422)
+
+
+@router.post("/governance/change-requests/{cr_no}/reject")
+def governance_reject_change_request(cr_no: str, body: ConfigDecisionReq | None = None, _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员"))) -> Any:
+    try:
+        actor = (body.actor if body else "企业管理员") or "企业管理员"
+        reason = (body.reason if body else "") or ""
+        with db_session() as conn:
+            return ok(config_center.reject_change_request(conn, cr_no, actor=actor, reason=reason))
+    except ValueError as exc:
+        return err("CHANGE_REJECT_ERROR", str(exc), 422)
+
+
+@router.post("/governance/change-requests/{cr_no}/approve")
+def governance_approve_change_request(cr_no: str, body: ConfigDecisionReq | None = None, _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员"))) -> Any:
+    try:
+        actor = (body.actor if body else "企业管理员") or "企业管理员"
+        with db_session() as conn:
+            return ok(config_center.approve_change_request(conn, cr_no, actor=actor))
+    except ValueError as exc:
+        return err("CHANGE_APPROVE_ERROR", str(exc), 422)
+
+
+@router.post("/governance/change-requests/{cr_no}/reject")
+def governance_reject_change_request(cr_no: str, body: ConfigDecisionReq | None = None, _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员"))) -> Any:
+    try:
+        actor = (body.actor if body else "企业管理员") or "企业管理员"
+        reason = (body.reason if body else "") or ""
+        with db_session() as conn:
+            return ok(config_center.reject_change_request(conn, cr_no, actor=actor, reason=reason))
+    except ValueError as exc:
+        return err("CHANGE_REJECT_ERROR", str(exc), 422)
+
+
+@router.get("/config-center/change-requests")
+def config_center_change_requests(limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(config_center.list_change_requests(conn, limit=limit))
+
+
+@router.post("/config-center/change-requests")
+def config_center_create_change_request(
+    body: ConfigChangeReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "需求计划员", "排程主管")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(config_center.create_config_change_request(
+                conn, kind=body.kind, patch=body.patch, payload=body.payload,
+                scenario=body.scenario, scope=body.scope, actor=body.actor, note=body.note,
+                kpi_preview=body.kpi_preview,
+            ))
+    except ValueError as exc:
+        return err("CONFIG_CHANGE_REQUEST_ERROR", str(exc), 422)
+
+
+@router.post("/config-center/change-requests/{cr_no}/approve")
+def config_center_approve_change_request(
+    cr_no: str,
+    body: ConfigDecisionReq | None = None,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员")),
+) -> Any:
+    try:
+        actor = (body.actor if body else "企业管理员") or "企业管理员"
+        with db_session() as conn:
+            return ok(config_center.approve_change_request(conn, cr_no, actor=actor))
+    except ValueError as exc:
+        return err("CONFIG_CHANGE_APPROVE_ERROR", str(exc), 422)
+
+
+@router.post("/config-center/change-requests/{cr_no}/reject")
+def config_center_reject_change_request(
+    cr_no: str,
+    body: ConfigDecisionReq | None = None,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员")),
+) -> Any:
+    try:
+        actor = (body.actor if body else "企业管理员") or "企业管理员"
+        reason = (body.reason if body else "") or ""
+        with db_session() as conn:
+            return ok(config_center.reject_change_request(conn, cr_no, actor=actor, reason=reason))
+    except ValueError as exc:
+        return err("CONFIG_CHANGE_REJECT_ERROR", str(exc), 422)
+
+
+@router.post("/config-center/snapshots")
+def config_center_create_snapshot(
+    body: ConfigSnapshotReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "需求计划员", "排程主管")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            from backend.app.services import snapshots as snap_service
+
+            snap_id = snap_service.create_snapshot(
+                conn, domain="config", action_label=body.action_label, target_ref=body.target_ref, actor=body.actor,
+            )
+            return ok({"snapshot_id": snap_id, "domain": "config", "status": "可回滚"})
+    except ValueError as exc:
+        return err("CONFIG_SNAPSHOT_ERROR", str(exc), 422)

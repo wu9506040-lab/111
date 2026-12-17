@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import json
 import math
 import re
 import sqlite3
@@ -832,6 +833,7 @@ UPLOAD_SALES_ALIASES: dict[str, tuple[str, ...]] = {
     "week_start": ("week_start", "week", "week_start_date", "周起始", "周起始日", "日期", "date", "order_date", "销售日期", "出库日期", "下单日期", "单据日期", "周次"),
     "week_end": ("week_end", "week_ending", "周结束", "周结束日"),
     "actual_qty": ("actual_qty", "raw_qty", "原始销量", "销量", "实际销量", "实绩", "销售数量", "数量", "qty", "quantity", "sales_qty", "sale_amount", "sales_amount", "sales"),
+    "warehouse_code": ("warehouse_code", "warehouse", "仓库编码", "仓库", "仓码", "仓库代码", "库位", "发货仓库"),
     "order_qty": ("order_qty", "订单量", "订单数量"),
     "clean_adj": ("clean_adj", "清洗调整"),
     "stockout_days": ("stockout_days", "断货天数", "缺货天数", "无货天数"),
@@ -925,31 +927,61 @@ def record_quarantine_row(
     affected_rows: int = 1,
     owner: str = "数据管理员",
     note: str = "",
+    raw_json: str = "",
+    target_table: str = "sales_history",
+    batch_ref: str = "",
 ) -> str:
     """统一脏数据隔离落库：写入治理中心隔离队列，同一问题指纹幂等覆盖不重复膨胀。"""
     ensure_quarantine_table(conn)
     ts = now_iso()
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(gov_quarantine)").fetchall()}
+    has_ext = "raw_json" in cols
     exists = conn.execute("SELECT 1 FROM gov_quarantine WHERE item_id = ?", (item_id,)).fetchone()
     if exists:
-        conn.execute(
-            """
-            UPDATE gov_quarantine
-            SET detected_at = ?, source_system = ?, entity = ?, issue = ?, raw_value = ?,
-                expected_value = ?, affected_rows = ?, owner = ?, note = ?
-            WHERE item_id = ?
-            """,
-            (ts, source_system, entity, issue, raw_value[:500], expected_value[:300], affected_rows, owner, note[:500], item_id),
-        )
+        if has_ext:
+            conn.execute(
+                """
+                UPDATE gov_quarantine
+                SET detected_at = ?, source_system = ?, entity = ?, issue = ?, raw_value = ?,
+                    expected_value = ?, affected_rows = ?, owner = ?, note = ?, raw_json = ?,
+                    target_table = ?, batch_ref = ?, status = '待处置', resolved_at = '', fixed_json = ''
+                WHERE item_id = ?
+                """,
+                (ts, source_system, entity, issue, raw_value[:4000], expected_value[:300], affected_rows, owner, note[:500],
+                 raw_json[:8000], target_table, batch_ref, item_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE gov_quarantine
+                SET detected_at = ?, source_system = ?, entity = ?, issue = ?, raw_value = ?,
+                    expected_value = ?, affected_rows = ?, owner = ?, note = ?
+                WHERE item_id = ?
+                """,
+                (ts, source_system, entity, issue, raw_value[:500], expected_value[:300], affected_rows, owner, note[:500], item_id),
+            )
     else:
-        conn.execute(
-            """
-            INSERT INTO gov_quarantine
-            (item_id, detected_at, source_system, entity, issue, raw_value, expected_value,
-             affected_rows, status, owner, note, resolved_at)
-            VALUES (?,?,?,?,?,?,?,?, '待处置', ?, ?, '')
-            """,
-            (item_id, ts, source_system, entity, issue, raw_value[:500], expected_value[:300], affected_rows, owner, note[:500]),
-        )
+        if has_ext:
+            conn.execute(
+                """
+                INSERT INTO gov_quarantine
+                (item_id, detected_at, source_system, entity, issue, raw_value, expected_value,
+                 affected_rows, status, owner, note, resolved_at, raw_json, target_table, batch_ref)
+                VALUES (?,?,?,?,?,?,?,?, '待处置', ?, ?, '', ?, ?, ?)
+                """,
+                (item_id, ts, source_system, entity, issue, raw_value[:4000], expected_value[:300], affected_rows, owner, note[:500],
+                 raw_json[:8000], target_table, batch_ref),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO gov_quarantine
+                (item_id, detected_at, source_system, entity, issue, raw_value, expected_value,
+                 affected_rows, status, owner, note, resolved_at)
+                VALUES (?,?,?,?,?,?,?,?, '待处置', ?, ?, '')
+                """,
+                (item_id, ts, source_system, entity, issue, raw_value[:500], expected_value[:300], affected_rows, owner, note[:500]),
+            )
     return item_id
 
 
@@ -1040,6 +1072,9 @@ def import_uploaded_sales_file(
         "unknown_sku": 0,
         "invalid_qty": 0,
         "negative_qty": 0,
+        "invalid_unit": 0,
+        "missing_warehouse": 0,
+        "unknown_warehouse": 0,
         "extreme_spike": 0,
         "duplicate_row": 0,
     }
@@ -1047,7 +1082,8 @@ def import_uploaded_sales_file(
     def quarantine(row_no: int, code: str, sku: str, week_raw: str, reason: str, raw_row: dict[str, Any]) -> None:
         summary[code] = summary.get(code, 0) + 1
         preview = {str(k): str(v)[:40] for k, v in list(raw_row.items())[:8]}
-        seed = json_dumps = repr(sorted((str(k), str(v)) for k, v in raw_row.items()))
+        json_dumps = json.dumps({str(k): (None if v is None else str(v)) for k, v in raw_row.items()}, ensure_ascii=False)
+        seed = repr(sorted((str(k), str(v)) for k, v in raw_row.items()))
         item_id = "Q-IMP-" + hashlib.sha1(f"{filename}|{row_no}|{seed}|{reason}".encode("utf-8")).hexdigest()[:12].upper()
         record_quarantine_row(
             conn,
@@ -1055,9 +1091,12 @@ def import_uploaded_sales_file(
             source_system="ERP/CSV上传",
             entity=f"{filename} · 第 {row_no} 行 · {sku or '未知 SKU'}",
             issue=reason,
-            raw_value=json_dumps[:400],
-            expected_value="日期合法 / 已登记 SKU / 销量≥0 / 非 3σ 极端尖峰 / 无重复",
+            raw_value=json_dumps[:4000],
+            expected_value="日期合法 / 已登记 SKU / 销量≥0 / 仓码与单位有效 / 非极端尖峰 / 无重复",
             note=f"批量上传自动隔离（批次 {batch_id}）；预览：{preview}",
+            raw_json=json_dumps,
+            target_table="sales_history",
+            batch_ref=batch_id,
         )
         quarantine_items.append({"row_no": row_no, "sku_id": sku or "—", "week_start": week_raw, "reason": reason, "code": code, "item_id": item_id})
 
@@ -1100,6 +1139,31 @@ def import_uploaded_sales_file(
                     f"极端尖峰：销量 {qty:,.0f} 箱超过历史均值+3σ 上限 {upper:,.0f} 箱（KB-004）", r,
                 )
                 continue
+        # 单位换算校验：出现单位列时按 SKU 多单位换算折算为基础单位，未配置的异常单位进入隔离
+        unit_raw = cell(r, "unit")
+        unit_txt = str(unit_raw or "").strip()
+        base_qty = qty
+        if unit_txt:
+            try:
+                from backend.app.services import config_center as _cc_units
+                base_qty = _cc_units.to_base_qty(conn, sku_id, qty, unit_txt)
+            except ValueError as exc:
+                quarantine(idx, "invalid_unit", sku_id, week_raw, f"单位无法换算：{exc}", r)
+                continue
+            if base_qty < 0 or base_qty > 100000.0:
+                quarantine(idx, "invalid_unit", sku_id, week_raw, f"单位换算后数量 {base_qty:,.0f} 超出合理范围", r)
+                continue
+        # 仓库校验：出现仓库列时缺仓码/未知仓码必须隔离，避免无归属库存入账
+        wh_col = col_map.get("warehouse_code")
+        if wh_col:
+            wh_txt = str(cell(r, "warehouse_code") or "").strip().upper()
+            if not wh_txt:
+                quarantine(idx, "missing_warehouse", sku_id, week_raw, "缺仓库码（无法归属库位）", r)
+                continue
+            exists_wh = conn.execute("SELECT 1 FROM warehouses WHERE warehouse_code = ?", (wh_txt,)).fetchone()
+            if exists_wh is None:
+                quarantine(idx, "unknown_warehouse", sku_id, week_raw, f"仓库码「{wh_txt}」未在主数据登记", r)
+                continue
         channel = str(cell(r, "channel") or "").strip() or sku_lookup[sku_id][2] or "默认渠道"
         wk = (dt - timedelta(days=dt.weekday())).isoformat()
         biz_key = (sku_id, wk, channel)
@@ -1130,7 +1194,7 @@ def import_uploaded_sales_file(
                 "week_start": wk,
                 "week_end": wk_end,
                 "channel": channel,
-                "qty": round(qty, 2),
+                "qty": round(base_qty, 4),
                 "order_qty": round(order_qty, 2),
                 "stockout_days": stockout_days,
                 "note": str(cell(r, "anomaly_note") or "").strip(),
@@ -1212,6 +1276,34 @@ def import_uploaded_sales_file(
         approval_status="已生效",
         notes=f"批次 {batch_id}；清洗统计 {summary}；缺货还原需求已回写 uncensored_qty",
     )
+    try:
+        from backend.app.services import tracing as _tracing
+
+        result_preview = json.dumps({
+            "filename": filename, "batch_id": batch_id, "total_rows": len(rows),
+            "inserted": inserted, "updated": updated, "quarantined": len(quarantine_items),
+            "quarantine_reasons": summary, "sample_quarantine": quarantine_items[:5],
+            "columns_mapped": col_map,
+        }, ensure_ascii=False, default=str)
+        _tracing.record_span(
+            conn,
+            span_kind="data_import",
+            name="表格导入校验与隔离入库",
+            elapsed_ms=max(1, len(rows)),
+            status="error" if (len(rows) > 0 and inserted + updated == 0 and len(quarantine_items) > 0) else "ok",
+            attributes={
+                "module": "data_import", "ok": True, "actor": actor, "filename": filename,
+                "args": {"filename": filename, "actor": actor, "columns_mapped": col_map},
+                "input": {"filename": filename, "columns": list(col_map.keys()), "total_rows": len(rows), "bytes": len(content)},
+                "output": f"合格入库 {inserted + updated} 行 / 隔离 {len(quarantine_items)} 行",
+                "result_preview": result_preview[:8000],
+                "data_recalled": {"levels": [], "quarantine_examples": quarantine_items[:3], "summary": summary},
+                "rules": [{"rule_id": "IMPORT-VALIDATE", "label": "上传前置校验规则", "detail": "SKU/日期/数值/仓码/单位/尖峰/重复 7 类校验"}],
+                "citations": [{"route": "table:gov_quarantine", "label": "脏数据隔离区"}],
+            },
+        )
+    except Exception:
+        pass
     return {
         "filename": filename,
         "batch_id": batch_id,

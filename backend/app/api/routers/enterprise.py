@@ -648,6 +648,26 @@ def list_traces_api(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, A
         return ok({"items": tracing.list_recent_traces(conn, limit=limit)})
 
 
+@router.get("/traces/evidence")
+def list_evidence_traces_api(
+    status: str | None = Query(default=None),
+    module: str | None = Query(default=None),
+    since: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(tracing.list_evidence_traces(conn, status=status, module=module, since=since, limit=limit))
+
+
+@router.get("/traces/{trace_id}/evidence")
+def get_trace_evidence_api(trace_id: str) -> Any:
+    with db_session() as conn:
+        ev = tracing.get_trace_evidence(conn, trace_id)
+        if ev is None:
+            return err("TRACE_NOT_FOUND", f"未找到链路 Trace：{trace_id}", 404)
+        return ok(ev)
+
+
 @router.get("/traces/{trace_id}")
 def get_trace_waterfall_api(trace_id: str) -> Any:
     with db_session() as conn:

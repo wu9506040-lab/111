@@ -25,13 +25,13 @@ def load_capacity_base(conn: sqlite3.Connection, *, factory: str | None = None) 
     lines = {
         str(r["line_code"]): dict(r)
         for r in conn.execute(
-            "SELECT * FROM production_lines WHERE (? = 'all' OR factory_code = ?) ORDER BY line_code",
+            "SELECT * FROM production_lines WHERE COALESCE(status, '启用') != '停用' AND (? = 'all' OR factory_code = ?) ORDER BY line_code",
             (fac, fac),
         ).fetchall()
     }
     all_lines = {
         str(r["line_code"]): dict(r)
-        for r in conn.execute("SELECT * FROM production_lines ORDER BY line_code").fetchall()
+        for r in conn.execute("SELECT * FROM production_lines WHERE COALESCE(status, '启用') != '停用' ORDER BY line_code").fetchall()
     }
     skus = {
         str(r["sku_id"]): dict(r)

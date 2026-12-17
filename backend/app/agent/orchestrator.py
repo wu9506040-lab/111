@@ -14,6 +14,7 @@ import re
 import sqlite3
 import threading
 import time
+import traceback
 from typing import Any, Callable, Iterator
 
 from backend.app.agent import agno_harness, ledger, llm_client, registry
@@ -411,13 +412,40 @@ def _run_tool_logged(
     actor_role: str | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
-    with tracing.start_span(conn, span_kind="tool", name=tool_name, attributes={"step": step_idx, "role": actor_role or ""}) as sp:
+    with tracing.start_span(
+        conn,
+        span_kind="tool",
+        name=tool_name,
+        attributes={"step": step_idx, "role": actor_role or "", "module": "ai_chat", "args": args},
+    ) as sp:
         try:
             res = registry.execute_tool(conn, tool_name, args, actor_role=actor_role)
             ms = int((time.perf_counter() - t0) * 1000)
             is_err = res.get("ok") is False or "error" in res
             sp["attrs"]["ok"] = not is_err
-            summary = json.dumps(res, ensure_ascii=False, default=str)[:400]
+            sp["attrs"]["elapsed_ms"] = ms
+            result_json = json.dumps(res, ensure_ascii=False, default=str)
+            sp["attrs"]["result_preview"] = result_json[:8000]
+            sp["attrs"]["result_bytes"] = len(result_json)
+            cites_tool: list[dict[str, Any]] = []
+            try:
+                cites_tool = _cites_for_tool(tool_name, res) or []
+            except Exception:
+                cites_tool = []
+            sp["attrs"]["citations"] = cites_tool
+            try:
+                if isinstance(res, dict):
+                    keys = list(res.keys())[:16]
+                    sp["attrs"]["data_recalled"] = {
+                        "tool": tool_name,
+                        "fields": keys,
+                        "record_count": int(res.get("record_count") or res.get("row_count") or len(res.get("items") or res.get("rows") or [])) if isinstance(res.get("items") or res.get("rows"), list) else int(res.get("record_count") or res.get("row_count") or 0),
+                    }
+            except Exception:
+                pass
+            if is_err:
+                sp["attrs"]["error"] = str(res.get("error") or "tool_error")[:300]
+            summary = result_json[:1000]
             ledger.record_action(
                 conn, plan_id=plan_id, step_index=step_idx, tool_name=tool_name,
                 args=args, output_summary=summary, status="error" if is_err else "ok",
@@ -427,6 +455,8 @@ def _run_tool_logged(
         except Exception as exc:
             ms = int((time.perf_counter() - t0) * 1000)
             sp["attrs"]["ok"] = False
+            sp["attrs"]["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+            sp["attrs"]["error_stack"] = traceback.format_exc()[-4000:]
             ledger.record_action(
                 conn, plan_id=plan_id, step_index=step_idx, tool_name=tool_name,
                 args=args, output_summary="", status="error", error_code=type(exc).__name__, elapsed_ms=ms,
@@ -1843,7 +1873,20 @@ def ask_agent(
     tool_outputs: list[dict[str, Any]] = []
     trace_id = tracing.get_current_trace_id()
 
-    with tracing.start_span(conn, span_kind="agent", name=f"ask_agent:{plan_id}", attributes={"role": actor_role, "mode": mode}):
+    with tracing.start_span(
+        conn,
+        span_kind="agent",
+        name=f"ask_agent:{plan_id}",
+        attributes={
+            "role": actor_role,
+            "mode": mode,
+            "module": "ai_chat",
+            "plan_id": plan_id,
+            "question": question,
+            "context": ctx,
+            "input": question,
+        },
+    ) as root_sp:
         # 缺失关键前提时直接走克制反问，不浪费 LLM 调用也不盲猜
         if missing_premise.get("triggered"):
             answer_text, traces, cites, visuals, tool_outputs = _local_tool_agent(
@@ -1949,6 +1992,24 @@ def ask_agent(
             missing_entities=missing_entities,
             missing_premise=missing_premise,
         )
+        root_sp["attrs"].update({
+            "plan_id": plan_id,
+            "model": str(model_used or ""),
+            "actual_mode": actual_mode,
+            "answer": answer_text,
+            "output": answer_text,
+            "citations": cites,
+            "rules": [
+                {"rule_id": c.get("route"), "label": c.get("label"), "detail": c.get("snippet") or c.get("detail") or ""}
+                for c in cites
+            ],
+            "tool_calls": [{"tool": x.get("tool"), "args": x.get("args"), "ok": x.get("ok")} for x in traces],
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+            "verifier_notes": verifier_notes,
+            "fallback_reason": fallback_reason,
+            "ok": True,
+        })
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     # 整理纯中文工具核查清单（绝不暴露底层函数名给前端气泡）

@@ -195,14 +195,15 @@ def test_v74_pipeline_idempotency_profiles_workorders_reconciliation(isolated_ap
         assert _count(conn, "work_orders") == w1
         assert _count(conn, "pending_work_orders") == p1
 
-    # 3) 账实对账连续两次：gov_recon_daily 记录数稳定不翻倍
+    # 3) 账实对账连续两次：首次落库当日快照，之后幂等不翻倍（V9 不再预种假历史）
+    a = client.post("/api/v1/governance/reconciliation/run", headers=hdr)
     with db_session(db_file) as conn:
         r_before = _count(conn, "gov_recon_daily")
-    a = client.post("/api/v1/governance/reconciliation/run", headers=hdr)
+    assert r_before == 1
     b = client.post("/api/v1/governance/reconciliation/run", headers=hdr)
     assert a.status_code == 200 and b.status_code == 200
     with db_session(db_file) as conn:
-        assert _count(conn, "gov_recon_daily") == r_before
+        assert _count(conn, "gov_recon_daily") == r_before == 1
 
 
 def test_v74_factory_fk_units_and_uncensored_clean(isolated_app):

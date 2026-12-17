@@ -13,10 +13,9 @@ import { AppProvider, useAppContext } from './store/AppContext';
 const ApsPage = lazy(() => import('./pages/ApsPage'));
 const CockpitPage = lazy(() => import('./pages/CockpitPage'));
 const DemandPage = lazy(() => import('./pages/DemandPage'));
-const GovernanceCenter = lazy(() => import('./pages/GovernanceCenter'));
+const ConfigCenterPage = lazy(() => import('./pages/ConfigCenterPage'));
 const SopPage = lazy(() => import('./pages/SopPage'));
 const ExecutionPage = lazy(() => import('./pages/ExecutionPage'));
-const CoreConfigPage = lazy(() => import('./pages/CoreConfigPage'));
 
 interface FreshnessLine {
   key: string; label: string; status: string;
@@ -35,11 +34,11 @@ const NAV_ITEMS: NavItem[] = [
   { path: '/sop', label: '库存健康' },
   { path: '/aps', label: '智能排产 (MPS/APS)' },
   { path: '/execution', label: '车间执行' },
-  { path: '/config', label: '核心配置' },
+  { path: '/config', label: '配置与排障' },
 ];
 
 function ShellLayout() {
-  const { pathname, search } = useLocation();
+  const { pathname } = useLocation();
   const navigate = useNavigate();
   const {
     meta,
@@ -69,13 +68,9 @@ function ShellLayout() {
   const [loginPwd, setLoginPwd] = useState('123456');
   const [activeJob, setActiveJob] = useState<{ job_id: string; title: string; progress_pct: number; stage_label: string; status: string } | null>(null);
   const allowedRoutes = currentUser.allowed_routes || ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'];
-  const inGovernance = pathname === '/governance';
+  const inGovernance = pathname === '/config' || pathname === '/governance';
   const activeNav = NAV_ITEMS.find((n) => n.path === pathname);
-  const crumbTail = inGovernance
-    ? new URLSearchParams(search).get('layer') === 'ops'
-      ? '系统设置与运维 · 实施排障视角'
-      : '系统设置与运维 · 企业管理员治理层'
-    : activeNav?.label || '经营总览';
+  const crumbTail = inGovernance ? '配置与排障中心' : activeNav?.label || '经营总览';
 
   /** 打开数据鲜度抽屉时实时拉取三条数据线的同步时间与记录数。 */
   const openFreshness = () => {
@@ -200,8 +195,8 @@ function ShellLayout() {
             <button
               type="button"
               className={`icon-btn ${inGovernance ? 'on' : ''}`}
-              onClick={() => navigate('/governance')}
-              title="系统设置与运维：双层治理中心（企业管理员 / 实施运维）"
+              onClick={() => navigate('/config')}
+              title="配置与排障中心（基础主数据 / 计划规则 / 数据治理 / AI 排障）"
               aria-label="系统设置与运维"
             >
               <span aria-hidden="true">⚙</span>
@@ -285,10 +280,10 @@ function ShellLayout() {
                 <Route path="/sop" element={<SopPage />} />
                 <Route path="/aps" element={<ApsPage />} />
                 <Route path="/execution" element={<ExecutionPage />} />
-                <Route path="/config" element={<CoreConfigPage />} />
-                <Route path="/governance" element={<GovernanceCenter />} />
+                <Route path="/config" element={<ConfigCenterPage />} />
+                <Route path="/governance" element={<ConfigCenterPage />} />
                 {/* 兼容旧入口与通知深链 */}
-                <Route path="/ops" element={<Navigate to="/governance?layer=ops" replace />} />
+                <Route path="/ops" element={<Navigate to="/config?tab=data" replace />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             </Suspense>

@@ -87,15 +87,39 @@ def cleaning_diagnose_api(
     _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        return ok(
-            cleaning_orchestrator.run_ai_cleaning_diagnosis(
-                conn,
-                playbook_id=body.playbook_id,
-                user_intent=body.user_intent,
-                auto_execute=body.auto_execute,
-                actor=body.actor,
-            )
+        res = cleaning_orchestrator.run_ai_cleaning_diagnosis(
+            conn,
+            playbook_id=body.playbook_id,
+            user_intent=body.user_intent,
+            auto_execute=body.auto_execute,
+            actor=body.actor,
         )
+        try:
+            import json as _json
+            from backend.app.services import tracing as _tracing
+
+            _tracing.record_span(
+                conn,
+                span_kind="ai_cleaning",
+                name="AI 清洗诊断（12 步按需选步与影子差异）",
+                elapsed_ms=40,
+                status="ok",
+                attributes={
+                    "module": "ai_cleaning", "ok": True,
+                    "args": {"playbook_id": body.playbook_id, "user_intent": body.user_intent, "auto_execute": body.auto_execute},
+                    "input": {"user_intent": body.user_intent, "playbook_id": body.playbook_id},
+                    "output": _json.dumps(res, ensure_ascii=False, default=str)[:1500],
+                    "result_preview": _json.dumps(res, ensure_ascii=False, default=str)[:8000],
+                    "data_recalled": {
+                        "selected_steps": [x.get("name") or x.get("op_id") for x in (res.get("selected_steps") or [])][:12],
+                        "skipped_steps": [x.get("name") or x.get("op_id") for x in (res.get("skipped_steps") or [])][:12],
+                    },
+                    "rules": [{"rule_id": "CLEAN-12", "label": "12 步清洗诊断规则", "detail": "仅对体检命中步骤执行并保留影子差异"}],
+                },
+            )
+        except Exception:
+            pass
+        return ok(res)
 
 
 @router.post("/cleaning/drafts/{draft_id}/apply")

@@ -3354,7 +3354,7 @@ def commit_urgent_order(
             new_ins_id, f"SO-URG-{max_ins + 1:03d}", sku_id, sim["sku_name"], qty,
             now_iso(), due_date, due_date, ",".join(sim["affected_mos"]),
             f"需工时 {sim['need_hours']}h，缺口 {sim['gap_hours']}h，齐套：{kit_status}",
-            f"已按 {option_id} 写入工单 {new_mo_id}（本周厂内 {eff_qty:.0f} 件 / {eff_hours}h）",
+            f"已按 {option_id} 写入工单 {new_mo_id}（本周厂内 {eff_qty:.0f} 箱 / {eff_hours}h）",
             "已处理", f"由 {actor} 确认加入排程",
         ),
     )
@@ -3362,7 +3362,7 @@ def commit_urgent_order(
     conn.execute("DELETE FROM active_aps_schedule")
     append_audit(
         conn, actor=actor, action_type="确认插单", target_obj=f"{new_ins_id} → {new_mo_id}",
-        before_val="模拟态", after_val=f"{sku_id} {eff_qty:.0f}件 / {eff_hours}h / 齐套:{kit_status} ({option_id})",
+        before_val="模拟态", after_val=f"{sku_id} {eff_qty:.0f}箱 / {eff_hours}h / 齐套:{kit_status} ({option_id})",
         approval_status="已生效", notes="写入工单并触发 APS 重排",
     )
     return {
@@ -3690,7 +3690,7 @@ def create_work_order_or_new_sku(
         action_type="新品建档并排产" if created_new_sku else "新增排产工单",
         target_obj=f"{new_mo_id} ({resolved_sku_name})",
         before_val="",
-        after_val=f"产线 {line['line_name']} / {qty:.0f}件 / {plan_hours}h / 交期 {due_iso} / 优先 {prio}",
+        after_val=f"产线 {line['line_name']} / {qty:.0f}箱 / {plan_hours}h / 交期 {due_iso} / 优先 {prio}",
         approval_status="已生效",
         notes=f"快照 {snap_id}",
     )

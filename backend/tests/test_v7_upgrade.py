@@ -421,3 +421,43 @@ def test_v7_governance_dates_not_after_as_of_and_work_order_eta_complete(isolate
         assert all(str(r["material_eta_date"])[:4].isdigit() for r in rows)
         legacy = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('warehouse_inventory','alternate_bom')").fetchall()]
         assert legacy == [], f"重复冗余表未清理: {legacy}"
+
+
+def test_v73_polish_no_overload_box_unit_events_and_pullforward_closure(isolated_app):
+    """V7.3 收尾回归：APS 无超载红格（含 L4 D6/D7）、商业活动全量「箱」单位、共识根账含促后透支严格闭合。"""
+    import re
+
+    client, _ = isolated_app
+    hdr = _hdr(client)
+
+    # 1) 全部产线日无超载红格；L4 礼盒线逐日负荷不超过 100%
+    ov = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    cal = ov["active_plan"]["daily_calendar_matrix"]
+    over = [(lc, d["plan_date"], d["load_pct"]) for lc, ds in cal.items() for d in ds if d.get("is_overloaded")]
+    assert over == [], f"排程不应出现超载红格: {over[:3]}"
+    l4 = cal.get("L4", [])
+    assert len(l4) >= 7
+    assert all(float(d.get("load_pct") or 0.0) <= 100.0 for d in l4), "L4 礼盒线存在超过 100% 的异常负荷"
+    assert all(not d.get("is_overloaded") for d in l4[5:7]), "L4 D6/D7 不得出现超载红格"
+
+    # 2) 商业活动列表/原因全部统一为「箱」，不得残留「N 件」
+    events = client.get("/api/v1/demand/events", headers=hdr).json()["data"]
+    assert events
+    for ev in events:
+        for field in ("reason", "notes"):
+            txt = str(ev.get(field) or "")
+            assert not re.search(r"\d[\d,.]*\s*件", txt), f"{ev.get('event_id')} {field} 残留件单位: {txt}"
+    e17 = next(e for e in events if e["event_id"] == "E17")
+    assert "200 箱" in e17["reason"] and "件" not in e17["reason"]
+
+    # 3) 集团共识分块账：基线 + 季节因子 + 活动 + 人工调整 − 促后透支 == 最终共识（逐箱闭合）
+    board = client.get("/api/v1/demand/consensus?horizon_weeks=8", headers=hdr).json()["data"]
+    blocks = board["blocks"]
+    base = sum(int(b["base_qty"]) for b in blocks)
+    seasonal = sum(int(b["seasonal_qty"]) for b in blocks)
+    activity = sum(int(b["activity_qty"]) for b in blocks)
+    manual = sum(int(b.get("manual_adj_qty") or 0) for b in blocks)
+    pull = sum(int(b["pullforward_qty"]) for b in blocks)
+    total = sum(int(b["consensus_qty"]) for b in blocks)
+    assert pull > 0
+    assert base + seasonal + activity + manual - pull == total

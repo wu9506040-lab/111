@@ -207,24 +207,24 @@ def explain_forecast(
         drivers.insert(0, f"当前可用历史数据为 {hist_wks} 周（{hist_mos} 个月），暂按短周期趋势外推；补齐至 12 个月可进一步提升同比季节准度。")
 
     breakdown = [
-        {"step": "历史规律基线", "value": f"{base_total:,.0f} 件", "note": f"基于清洗后历史销量与季节趋势推算（共 {weeks_cnt} 周）"},
+        {"step": "历史规律基线", "value": f"{base_total:,.0f} 箱", "note": f"基于清洗后历史销量与季节趋势推算（共 {weeks_cnt} 周）"},
         {
             "step": "已确认业务事件叠加",
-            "value": f"{event_delta:+,.0f} 件",
+            "value": f"{event_delta:+,.0f} 箱",
             "note": f"汇总 {len(event_items)} 项已生效业务调整（未确认事件不计入）" if event_items else "当前无额外事件叠加",
         },
-        {"step": "最终生效预测", "value": f"{cur_total:,.0f} 件", "note": "用于下游产能核对、物料齐套与排产的统一口径"},
+        {"step": "最终生效预测", "value": f"{cur_total:,.0f} 箱", "note": "用于下游产能核对、物料齐套与排产的统一口径"},
         {
             "step": "风险备货参考区间",
-            "value": f"{p10_total:,.0f} ~ {p90_total:,.0f} 件",
+            "value": f"{p10_total:,.0f} ~ {p90_total:,.0f} 箱",
             "note": "基于非对称历史残差与事件不确定度算出的保守~峰值备货区间",
         },
     ]
 
     summary = (
-        f"{title}：当前生效预测 {cur_total:,.0f} 件"
-        f"（历史基线 {base_total:,.0f} 件，已确认事件调整 {event_delta:+,.0f} 件），"
-        f"建议备货参考区间为 {p10_total:,.0f} ~ {p90_total:,.0f} 件。"
+        f"{title}：当前生效预测 {cur_total:,.0f} 箱"
+        f"（历史基线 {base_total:,.0f} 箱，已确认事件调整 {event_delta:+,.0f} 箱），"
+        f"建议备货参考区间为 {p10_total:,.0f} ~ {p90_total:,.0f} 箱。"
     )
 
     return {
@@ -269,7 +269,7 @@ def explain_schedule(
         status = str(wo.get("status") or "")
         line_name = str(wo.get("line_name") or wo.get("line_code") or "")
         breakdown = [
-            {"step": "当前排程状态", "value": status, "note": f"安排在 {line_name}，计划数量 {float(wo.get('plan_qty') or 0):,.0f} 件（约 {float(wo.get('plan_hours') or 0):.1f}h）"},
+            {"step": "当前排程状态", "value": status, "note": f"安排在 {line_name}，计划数量 {float(wo.get('plan_qty') or 0):,.0f} 箱（约 {float(wo.get('plan_hours') or 0):.1f}h）"},
             {"step": "交期与起止时间", "value": f"交期 {wo.get('due_date') or '—'}", "note": f"计划起止：{wo.get('start_date') or '待排'} ~ {wo.get('end_date') or '待排'}（{'按期交付' if wo.get('on_time') else '存在延期或待排风险'}）"},
             {"step": "换线与清洗耗时", "value": f"{float(wo.get('setup_hours') or 0):.2f} 小时", "note": str(wo.get("setup_type") or "同品类连续排产，无需额外大换线")},
             {"step": "物料齐套核验", "value": str(wo.get("kitting_status") or "已齐套"), "note": str(wo.get("missing_material") or "所需主辅料库存满足开工条件")},

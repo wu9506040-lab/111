@@ -105,6 +105,9 @@ def ensure_platform_ready() -> None:
                 governance_center.ensure_governance_center_seeded(conn)
                 planning_policy.ensure_planning_policy_seeded(conn)
                 consensus.ensure_commercial_seed(conn)
+                from backend.app.services import events as _events_unit
+
+                _events_unit.normalize_event_units(conn)
                 sop.ensure_inventory_health_seeded(conn)
                 from backend.app.services import data_foundation
 

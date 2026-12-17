@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Area, Bar, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot,
@@ -392,6 +393,12 @@ export default function CockpitPage() {
   const invForecastPoints = inventoryPoints.filter((p) => p.phase === 'forecast');
   const firstInvForecast = invForecastPoints[0];
   const lastInvForecast = invForecastPoints[invForecastPoints.length - 1];
+  // 分界色条与 Recharts 绘图区同源几何：主图 margin 左 12 + YAxis 54 = 66px，右 66px；橙色今日线位于首个预测点前的类目分界（历史点数 / 总点数）。
+  const cockpitTotalPoints = view === 'balance' ? points.length : inventoryPoints.length;
+  const cockpitHistPoints = view === 'balance'
+    ? points.filter((p) => p.phase === 'history').length
+    : inventoryPoints.filter((p) => p.phase === 'history').length;
+  const cockpitSeamFrac = cockpitTotalPoints > 0 ? cockpitHistPoints / cockpitTotalPoints : 0.5;
 
   const eventByWeek = useMemo(() => {
     const map = new Map<string, NonNullable<CockpitV3['events']>[number]>();
@@ -985,9 +992,9 @@ export default function CockpitPage() {
           </ResponsiveContainer>
         </div>
 
-        <div className="v3-phase-strip">
-          <span className="is-history">历史实绩（近 {histCount} 周）</span>
-          <span className="is-future">未来预测与计划（未来 {futureCount} 周）</span>
+        <div className="v3-phase-strip is-cockpit" data-cockpit-phase-strip="1" style={{ '--seam': cockpitSeamFrac } as CSSProperties}>
+          <span className="is-history" style={{ width: `${cockpitSeamFrac * 100}%` }}>历史实绩（近 {histCount} 周）</span>
+          <span className="is-future" style={{ width: `${(1 - cockpitSeamFrac) * 100}%` }}>未来预测与计划（未来 {futureCount} 周）</span>
         </div>
 
         <div className="v3-event-strip">

@@ -209,7 +209,7 @@ def _build_comparison_payload(
         })
 
     advice = (
-        f"{eff_month} 产销差额变动 {gap_delta:+,.0f} 件，"
+        f"{eff_month} 产销差额变动 {gap_delta:+,.0f} 箱，"
         f"订单准时率 {base_aps['otd_pct']}% → {sim_aps['otd_pct']}%（{otd_delta:+.1f}%），"
         f"综合增量成本约 ¥{total_extra_cost:+,.0f}，紧急催料项变动 {shortage_delta:+d} 项。"
     )

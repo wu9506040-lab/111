@@ -2486,21 +2486,37 @@ def parallel_add_sku_to_line(
 
     rate = resolve_sku_line_rate(conn, sid, lc)
     plan_h = round(max(1.0, prod_qty / max(rate, 1.0)), 2)
-    # 物理产能校验：按工位数折算当日可承载工时，禁止无上限并排导致单日 300%+ 超载
+    # 物理产能校验：读取当前生效排程目标日的真实已排工时（含自动排程工单，不只看 pinned 手工单），禁止并排加单造成单日超载红格
     cur_stations = max(1, int(lrow["parallel_stations"] or 1))
     next_stations = max(cur_stations, eff_slot)
     hpd_line = float(lrow["hours_per_day"] or 8.0)
-    existing_day_h = sum(
-        float(x["plan_hours"] or 0.0) + float(x["setup_hours"] or 0.0)
-        for x in conn.execute(
-            "SELECT plan_hours, setup_hours FROM work_orders WHERE line_code = ? AND pinned_start_date = ?",
-            (lc, p_date),
-        ).fetchall()
-    )
-    day_cap_h = hpd_line * next_stations
-    if existing_day_h + plan_h > day_cap_h + 0.5:
+    target_day = None
+    try:
+        ov_before = aps.get_aps_overview(conn, factory="all", plan_id="方案C", horizon_days=14)
+        line_days = ((ov_before.get("active_plan") or {}).get("daily_calendar_matrix") or {}).get(lc) or []
+        target_day = next((d for d in line_days if str(d.get("plan_date") or "")[:10] == p_date), None)
+    except Exception:
+        target_day = None
+    if target_day is not None:
+        if bool(target_day.get("is_off")) and float(target_day.get("cap_hours") or 0.0) <= 0.0:
+            raise ValueError(f"{lc} 在 {p_date} 为轮休/停线日，不可并排加单；请改选工作日或先调整当日班次")
+        existing_day_h = float(target_day.get("used_hours") or 0.0)
+        cap_day_total = float(target_day.get("cap_hours") or 0.0)
+        per_station_cap = max(1.0, cap_day_total / cur_stations) if cap_day_total > 0 else hpd_line
+    else:
+        existing_day_h = sum(
+            float(x["plan_hours"] or 0.0) + float(x["setup_hours"] or 0.0)
+            for x in conn.execute(
+                "SELECT plan_hours, setup_hours FROM work_orders WHERE line_code = ? AND pinned_start_date = ?",
+                (lc, p_date),
+            ).fetchall()
+        )
+        per_station_cap = hpd_line
+    day_cap_h = per_station_cap * next_stations
+    first_day_h = min(plan_h, per_station_cap)
+    if existing_day_h + first_day_h > day_cap_h + 0.5:
         raise ValueError(
-            f"{lc} 在 {p_date} 已有并排工时 {existing_day_h:.1f}h，新增后合计 {existing_day_h + plan_h:.1f}h 超出 {next_stations} 个工位当日产能 {day_cap_h:.0f}h；请改选其他日期或减少批量"
+            f"{lc} 在 {p_date} 已排 {existing_day_h:.1f}h，新增首日占用 {first_day_h:.1f}h 后合计 {existing_day_h + first_day_h:.1f}h，超出 {next_stations} 个工位当日产能 {day_cap_h:.0f}h；请改选其他日期或减少批量"
         )
     # 工位数确需增加时同步开放对应工位，容量台账按工位数同比例扩展
     if next_stations > cur_stations:

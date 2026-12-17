@@ -10,6 +10,35 @@ from typing import Any
 from backend.app.agent import llm_client
 from backend.app.db.connection import append_audit, now_iso
 
+_UNIT_JIAN_RE = re.compile(r"(\d[\d,.]*)\s*件")
+
+
+def box_unit(text: Any) -> str:
+    """全站展示与写入统一为「箱」：把业务文案中残留的「N 件」规范为「N 箱」。"""
+    return _UNIT_JIAN_RE.sub(r"\1 箱", str(text or ""))
+
+
+def normalize_event_units(conn: sqlite3.Connection) -> int:
+    """历史数据一次性纠偏：活动原因与备注中的「N 件」统一为「N 箱」，返回修正条数。"""
+    changed = 0
+    rows = conn.execute("SELECT event_id, reason, notes FROM demand_events").fetchall()
+    for r in rows:
+        old_reason = str(r["reason"] or "")
+        old_notes = str(r["notes"] or "")
+        new_reason = box_unit(old_reason)
+        new_notes = box_unit(old_notes)
+        if new_reason != old_reason or new_notes != old_notes:
+            conn.execute(
+                "UPDATE demand_events SET reason = ?, notes = ? WHERE event_id = ?",
+                (new_reason, new_notes, r["event_id"]),
+            )
+            conn.execute(
+                "UPDATE event_weekly_impacts SET notes = ? WHERE event_id = ?",
+                (new_reason, r["event_id"]),
+            )
+            changed += 1
+    return changed
+
 
 def _next_event_id(conn: sqlite3.Connection) -> str:
     rows = conn.execute("SELECT event_id FROM demand_events").fetchall()
@@ -71,7 +100,7 @@ def draft_event_impact(
     from backend.app.services import forecasting
 
     resolved_ver = forecasting._resolve_version(conn, version)
-    clean_reason = reason.strip()
+    clean_reason = box_unit(reason.strip())
     if not clean_reason:
         raise ValueError("必须填写业务事件原因，系统拒绝无原因调整（规则 KB-008）")
 
@@ -205,7 +234,7 @@ def submit_event(
 
     event_id = _next_event_id(conn)
     ts = now_iso()
-    clean_reason = reason.strip()
+    clean_reason = box_unit(reason.strip())
 
     if not weekly_deltas:
         raise ValueError("至少需要提供 1 周的事件影响明细")
@@ -283,9 +312,9 @@ def submit_event(
         todo_id = _next_todo_id(conn)
         prio = "高" if has_over_threshold else "中"
         advice = (
-            f"AI 建议：该事件包含超 ±50% 阈值周次（合计 {total_impact:+.0f} 件），需人工复核业务依据后再采纳"
+            f"AI 建议：该事件包含超 ±50% 阈值周次（合计 {total_impact:+.0f} 箱），需人工复核业务依据后再采纳"
             if has_over_threshold
-            else f"AI 建议：原因「{clean_reason}」清晰且在 ±50% 阈值内（合计 {total_impact:+.0f} 件），建议采纳"
+            else f"AI 建议：原因「{clean_reason}」清晰且在 ±50% 阈值内（合计 {total_impact:+.0f} 箱），建议采纳"
         )
         conn.execute(
             """
@@ -323,7 +352,7 @@ def submit_event(
     _sync_active_version_event_count(conn)
     append_audit(
         conn, actor=owner, action_type="事件录入", target_obj=f"{event_id} ({sku_id})",
-        before_val="—", after_val=f"{final_status} ({total_impact:+.0f} 件)",
+        before_val="—", after_val=f"{final_status} ({total_impact:+.0f} 箱)",
         approval_status=final_status, notes=clean_reason,
     )
     return {
@@ -438,6 +467,8 @@ def list_events(
     out: list[dict[str, Any]] = []
     for r in rows:
         item = dict(r)
+        item["reason"] = box_unit(item.get("reason"))
+        item["notes"] = box_unit(item.get("notes"))
         item["weeks"] = weeks_by_event.get(str(item["event_id"]), [])
         out.append(item)
     return out
@@ -459,7 +490,7 @@ def update_event(
         raise ValueError(f"未找到事件：{event_id}")
     if str(row["status"]) in ("已取消", "已驳回", "已拦截"):
         raise ValueError(f"事件当前状态为「{row['status']}」，不可再编辑；请新建活动")
-    clean_reason = reason.strip()
+    clean_reason = box_unit(reason.strip())
     if not clean_reason:
         raise ValueError("活动原因必填（KB-008），不允许保存空原因事件")
     deltas = weekly_deltas if weekly_deltas is not None else [
@@ -524,7 +555,10 @@ def cancel_event(conn: sqlite3.Connection, *, event_id: str, actor: str = "需�
     if row is None:
         raise ValueError(f"未找到事件：{event_id}")
     old_status = str(row["status"])
-    conn.execute("UPDATE demand_events SET status = '已取消', notes = ? WHERE event_id = ?", (reason or "人工取消商业活动", event_id))
+    conn.execute(
+        "UPDATE demand_events SET status = '已取消', notes = ? WHERE event_id = ?",
+        (box_unit(reason) or "人工取消商业活动", event_id),
+    )
     conn.execute("UPDATE event_weekly_impacts SET status = '已取消' WHERE event_id = ?", (event_id,))
     _sync_active_version_event_count(conn)
     append_audit(

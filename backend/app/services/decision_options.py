@@ -164,7 +164,7 @@ def get_mainline_decision_options(
     bn_line = str(sop_ov["kpis"]["bottleneck_line"])
     bn_load = float(sop_ov["kpis"]["bottleneck_load_pct"])
     situation = (
-        f"当前聚焦月 {eff_month} 存在 {abs(focus_gap):,.0f} 件供需缺口（最紧产线：{bn_line}，负荷 {bn_load:.1f}%）；"
+        f"当前聚焦月 {eff_month} 存在 {abs(focus_gap):,.0f} 箱供需缺口（最紧产线：{bn_line}，负荷 {bn_load:.1f}%）；"
         f"当前排程准时率 {base_otd:.1f}%，以下为系统实算的 3 套可选方案，请按当下经营侧重点选择。"
         if focus_gap < 0 or active.get("overflow_jobs", 0) > 0 or active.get("shortage_jobs", 0) > 0
         else f"当前全厂整体运转平稳（准时率 {base_otd:.1f}%，平均负荷 {active['load_pct']}%），您仍可随时切换不同经营侧重点对比效果。"

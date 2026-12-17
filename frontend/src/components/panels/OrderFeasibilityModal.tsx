@@ -25,7 +25,7 @@ interface FeasibilityResult {
 
 export function OrderFeasibilityModal({ open, onClose, onCommitted }: { open: boolean; onClose: () => void; onCommitted?: () => void }) {
   const { pushToast, refreshAll, canAct, roleDenyReason } = useAppContext();
-  const [text, setText] = useState('山姆渠道加急采购 酥心糖礼盒 500g 800件，要求 2026-12-12 交付');
+  const [text, setText] = useState('山姆渠道加急采购 酥心糖礼盒 500g 800箱，要求 2026-12-12 交付');
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<FeasibilityResult | null>(null);

@@ -2012,19 +2012,6 @@ export default function ApsPage() {
     lineCode: string,
     trackHeight: number,
   ) {
-    const jobBlks = blocks.filter((b) => b.kind === 'job' && b.job).sort((a, b) => a.leftPct - b.leftPct);
-    const pegLinks = jobBlks.slice(1).map((cur, i) => {
-      const prev = jobBlks[i];
-      const cj = cur.job;
-      const pj = prev.job;
-      if (!cj || !pj) return null;
-      const linked = cj.prev_mo_id === pj.mo_id || cj.sku_id === pj.sku_id || cj.continuation_from_prev_day;
-      if (!linked) return null;
-      const x1 = Math.min(99.5, prev.leftPct + prev.widthPct);
-      const x2 = cur.leftPct;
-      if (x2 <= x1 + 0.2) return null;
-      return { id: `${pj.mo_id}-${cj.mo_id}`, x1, x2, y: 50 + (cj.station_slot && cj.station_slot > 1 ? 12 : 0), label: `${pj.mo_id} → ${cj.mo_id}` };
-    }).filter((x): x is { id: string; x1: number; x2: number; y: number; label: string } => Boolean(x));
     return (
       <div className="v3-gantt-track" style={{ height: `${trackHeight}px` }}>
         <div className="v3-track-freeze-bg" style={{ width: `${freezePct}%` }} />
@@ -2167,6 +2154,8 @@ export default function ApsPage() {
             const frozen = isJobInFreezeZone(job, freezeDays);
             const tone = getJobTone(job, freezeDays, simChangedIds.has(job.mo_id));
             const isSel = selectedMoId === job.mo_id;
+            const isUltraNarrow = blk.widthPct < 4.6;
+            const isNarrow = blk.widthPct < 7.5;
             const tlStatus = job.check_status || (tone === 'late' || tone === 'shortage' ? 'red' : 'green');
             const jobHover: RichHoverContent = {
               title: `${job.mo_id} · ${job.sku_name}`,
@@ -2233,7 +2222,7 @@ export default function ApsPage() {
                   data-line-code={job.line_code}
                   data-frozen={frozen ? '1' : '0'}
                   data-editable={canEditGantt && !frozen ? '1' : '0'}
-                  className={`v3-gantt-job is-${tone} ${!canEditGantt && !frozen ? 'is-readonly' : ''} ${rippleMoIds.has(job.mo_id) ? 'is-ripple' : ''} ${isSel ? 'is-selected' : ''} ${highlightMoId === job.mo_id ? 'v3-deep-highlight' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
+                  className={`v3-gantt-job is-${tone} ${isNarrow ? 'is-narrow' : ''} ${isUltraNarrow ? 'is-ultra-narrow' : ''} ${!canEditGantt && !frozen ? 'is-readonly' : ''} ${rippleMoIds.has(job.mo_id) ? 'is-ripple' : ''} ${isSel ? 'is-selected' : ''} ${highlightMoId === job.mo_id ? 'v3-deep-highlight' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
                   style={{
                     left: `${blk.leftPct}%`,
                     width: `${blk.widthPct}%`,
@@ -2278,27 +2267,19 @@ export default function ApsPage() {
                   {blk.widthPct >= 7.5 && (job.partial_deliver_qty ?? 0) > 0 && <span className="v3-v5-tag is-bo">分批</span>}
                   {blk.widthPct >= 7.5 && job.overproduction_expiry_risk && <span className="v3-v5-tag is-ss">防超产</span>}
                   {blk.widthPct >= 7.5 && job.replenish_warning && <span className="v3-repl-badge">待补采</span>}
-                  <span className="v3-job-txt">
-                    {job.sku_id} {job.sku_name}
-                    {job.clock_start ? ` (${fmtNum(job.plan_hours, 1)}h)` : ''}
-                  </span>
+                  {!isUltraNarrow && (
+                    <span className={`v3-job-txt ${isNarrow ? 'is-compact' : ''}`}>
+                      {isNarrow
+                        ? job.sku_id.replace(/^SKU-/, '')
+                        : `${job.sku_id} ${job.sku_name}${job.clock_start ? ` (${fmtNum(job.plan_hours, 1)}h)` : ''}`}
+                    </span>
+                  )}
                 </div>
               </RichHoverCard>
             );
           }
           return null;
         })}
-        {pegLinks.length > 0 && (
-          <svg className="v3-pegging-overlay" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-            {pegLinks.map((lk) => (
-              <path
-                key={lk.id}
-                d={`M ${lk.x1} ${lk.y} C ${(lk.x1 + lk.x2) / 2} 20, ${(lk.x1 + lk.x2) / 2} ${lk.y + 16}, ${lk.x2} 38`}
-                className="v3-pegging-link"
-              />
-            ))}
-          </svg>
-        )}
       </div>
     );
   }
@@ -2667,6 +2648,7 @@ export default function ApsPage() {
             <input
               className="text-input v3-queue-search"
               placeholder="搜工单号 / SKU / 产线"
+              title="搜工单号 / SKU / 产线"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />

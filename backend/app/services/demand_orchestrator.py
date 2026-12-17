@@ -566,8 +566,8 @@ def run_ai_demand_orchestration(
         {
             "step": 4,
             "stage": "多模型滚动回测与分位数仿真",
-            "summary": f"核心 WAPE {sim['avg_wape']}%（较线上 {base_ver} {shadow_diff['wape_delta']:+.1f}%），断货还原 {sim['uncensored_weeks']} 周（+{sim['restored_qty_total']:,.0f} 件）",
-            "detail": f"P50 12周总量 {sim['total_12w_p50']:,.0f} 件（P10~P90 区间 {sim['total_12w_p10']:,.0f} ~ {sim['total_12w_p90']:,.0f}），层级调和 {sim['reconciled_categories']} 个品类",
+            "summary": f"核心 WAPE {sim['avg_wape']}%（较线上 {base_ver} {shadow_diff['wape_delta']:+.1f}%），断货还原 {sim['uncensored_weeks']} 周（+{sim['restored_qty_total']:,.0f} 箱）",
+            "detail": f"P50 12周总量 {sim['total_12w_p50']:,.0f} 箱（P10~P90 区间 {sim['total_12w_p10']:,.0f} ~ {sim['total_12w_p90']:,.0f}），层级调和 {sim['reconciled_categories']} 个品类",
         }
     )
     trace.append(

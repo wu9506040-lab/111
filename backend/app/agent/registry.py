@@ -1145,7 +1145,7 @@ def _tool_preview_mps(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[st
             "type": "bar",
             "title": f"MPS 净需求建议补产工单（{res['version']} · 未来 {len(res['target_weeks'])} 周）",
             "xKey": "sku_id",
-            "unit": "件",
+            "unit": "箱",
             "series": [
                 {"key": "net_gap", "name": "净需求缺口", "color": "#d97706"},
                 {"key": "suggested_qty", "name": "建议补产工单", "color": "#2563eb"},
@@ -1297,7 +1297,7 @@ def _tool_run_demand_orchestration(conn: sqlite3.Connection, args: dict[str, Any
             "type": "line",
             "title": f"AI 预测草案 {draft['draft_id']} 概率分位数（P10 / P50 / P90）",
             "xKey": "week",
-            "unit": "件",
+            "unit": "箱",
             "series": [
                 {"key": "p10", "name": "P10 下界", "color": "#94a3b8", "dashed": True},
                 {"key": "p50", "name": "P50 主预测", "color": "#2563eb"},
@@ -1311,7 +1311,7 @@ def _tool_run_demand_orchestration(conn: sqlite3.Connection, args: dict[str, Any
         "whitebox_evidence": [
             f"草案编号：{draft['draft_id']} (v{draft['version_no']}) · 状态：{draft['status']}（未覆盖线上基线）",
             f"核心 WAPE：{sd['wape_after']}%（较 {sd['baseline_version']} {sd['wape_delta']:+.1f}%）· 断货还原 {sd['uncensored_weeks']} 周",
-            f"层级调和：{sd['reconciled_categories']} 个品类 · 12 周 P10~P90 区间 {sd['total_12w_p10']:,.0f} ~ {sd['total_12w_p90']:,.0f} 件",
+            f"层级调和：{sd['reconciled_categories']} 个品类 · 12 周 P10~P90 区间 {sd['total_12w_p10']:,.0f} ~ {sd['total_12w_p90']:,.0f} 箱",
         ],
     }
 

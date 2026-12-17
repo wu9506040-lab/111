@@ -678,6 +678,7 @@ export default function DemandPage() {
   let ledgerFactor = 0;
   let ledgerEvent = 0;
   let ledgerManual = 0;
+  let ledgerPull = 0;
   let ledgerTotal = 0;
   const isRootLedger = !selectedNode || selectedNode.level === 'root';
   if (activeBoard && isRootLedger) {
@@ -685,26 +686,33 @@ export default function DemandPage() {
     ledgerFactor = activeBoard.blocks.reduce((acc, b) => acc + Number(b.seasonal_qty || 0), 0);
     ledgerEvent = activeBoard.blocks.reduce((acc, b) => acc + Number(b.activity_qty || 0), 0);
     ledgerManual = activeBoard.blocks.reduce((acc, b) => acc + Number(b.manual_adj_qty || 0), 0);
+    ledgerPull = activeBoard.blocks.reduce((acc, b) => acc + Number(b.pullforward_qty || 0), 0);
     ledgerTotal = activeBoard.blocks.reduce((acc, b) => acc + Number(b.consensus_qty || 0), 0);
   } else {
-    const perWeek = new Map<string, { base: number; factor: number; event: number }>();
+    const perWeek = new Map<string, { base: number; factor: number; activity: number; pull: number }>();
     horizonRows.forEach((r) => {
-      const w = perWeek.get(r.week_start) || { base: 0, factor: 0, event: 0 };
+      const w = perWeek.get(r.week_start) || { base: 0, factor: 0, activity: 0, pull: 0 };
       w.base += Number(r.baseline_qty || 0);
       w.factor += Number(r.factor_qty ?? Math.max(0, Number(r.current_qty || 0) - Number(r.baseline_qty || 0)));
-      w.event += Number(r.event_qty || 0);
+      // 周度明细 event_qty 为净事件影响（含负向促后透支回落）：拆分列示，保证抽屉逐项可加总闭合
+      const evt = Number(r.event_qty || 0);
+      w.activity += Math.max(0, evt);
+      w.pull += Math.max(0, -evt);
       perWeek.set(r.week_start, w);
     });
     perWeek.forEach((w) => {
       const bi = Math.round(w.base);
       const fi = Math.round(w.factor);
-      const ei = Math.round(w.event);
+      const ai = Math.round(w.activity);
+      const pi = Math.round(w.pull);
       ledgerBase += bi;
       ledgerFactor += fi;
-      ledgerEvent += ei;
-      ledgerTotal += bi + fi + ei;
+      ledgerEvent += ai;
+      ledgerPull += pi;
+      ledgerTotal += bi + fi + ai - pi;
     });
   }
+  const ledgerFormulaPlain = `基线 ${fmtNum(ledgerBase, 0)} + 季节/因子 ${fmtSignedQty(ledgerFactor)} + 活动 ${fmtSignedQty(ledgerEvent)}${ledgerManual !== 0 ? ` + 人工调整 ${fmtSignedQty(ledgerManual)}` : ''} − 促后透支 ${fmtNum(ledgerPull, 0)} = ${fmtNum(ledgerTotal, 0)}`;
   const ledgerTop = [...ledgerRows]
     .sort((a, b) => (horizonBySku.get(b.sku_id) ?? 0) - (horizonBySku.get(a.sku_id) ?? 0))
     .slice(0, 3);
@@ -2388,9 +2396,10 @@ export default function DemandPage() {
               <div><span>历史统计基线</span><strong>{fmtNum(ledgerBase, 0)}</strong></div>
               <div><span>季节与因子贡献</span><strong>{fmtSignedQty(ledgerFactor)}</strong></div>
               <div><span>已采纳商业活动</span><strong>{fmtSignedQty(ledgerEvent)}</strong></div>
+              <div className="is-pull"><span>促后透支（回落）</span><strong>{ledgerPull > 0 ? `−${fmtNum(ledgerPull, 0)}` : '0'}</strong></div>
               <div className="is-total"><span>最终预测</span><strong>{fmtNum(ledgerTotal, 0)} 箱</strong></div>
             </div>
-            <div className="v3-ledger-formula">基线 + 因子 + 活动{ledgerManual !== 0 ? ` + 人工调整 ${fmtSignedQty(ledgerManual)}` : ''} = {fmtNum(ledgerTotal, 0)}（未来 {futureN} 周 · 与顶部 KPI、共识矩阵合计一致）</div>
+            <div className="v3-ledger-formula">{ledgerFormulaPlain}（未来 {futureN} 周 · 与顶部 KPI、共识矩阵合计一致）</div>
             <div className="v3-ledger-meta">
               <span>优选模型 <strong>{scopedRow.selected_model || 'LightGBM'}</strong></span>
               <span>WAPE <strong>{scopedRow.wape_with_events ?? scopedRow.wape_baseline ?? '—'}%</strong></span>
@@ -2420,9 +2429,10 @@ export default function DemandPage() {
               <div><span>历史统计基线</span><strong>{fmtNum(ledgerBase, 0)}</strong></div>
               <div><span>季节与因子贡献</span><strong>{fmtSignedQty(ledgerFactor)}</strong></div>
               <div><span>已采纳商业活动</span><strong>{fmtSignedQty(ledgerEvent)}</strong></div>
+              <div className="is-pull"><span>促后透支（回落）</span><strong>{ledgerPull > 0 ? `−${fmtNum(ledgerPull, 0)}` : '0'}</strong></div>
               <div className="is-total"><span>聚合最终预测</span><strong>{fmtNum(ledgerTotal, 0)}</strong></div>
             </div>
-            <div className="v3-ledger-formula">基线 + 因子 + 活动{ledgerManual !== 0 ? ` + 人工调整 ${fmtSignedQty(ledgerManual)}` : ''} = {fmtNum(ledgerTotal, 0)}（未来 {futureN} 周）</div>
+            <div className="v3-ledger-formula">{ledgerFormulaPlain}（未来 {futureN} 周）</div>
             <div className="v3-ledger-meta">
               <span>审阅范围 <strong>{scopedLabel}</strong></span>
               <span>SKU <strong>{ledgerRows.length}</strong></span>

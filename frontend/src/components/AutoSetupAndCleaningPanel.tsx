@@ -59,7 +59,7 @@ interface CleaningStudio {
 }
 
 const SAMPLE_SOP = `企业计划与排产管理制度示例：
-1. 批发出库按箱核算，标准换算 1箱=12件；大促与旺季销量高峰保留不平滑。
+1. 批发出库按箱核算，标准换算 1箱=12盒；大促与旺季销量高峰保留不平滑。
 2. 退货单按 2 周内跨周红冲抵消净额。
 3. 季节性品类自动关联对应旺季日历与外部影响因素。
 4. 历史缺货期开启需求还原（上限 1.85 倍），输出稳健备货上下限区间。
@@ -251,7 +251,7 @@ export default function AutoSetupAndCleaningPanel() {
           className="text-input"
           rows={4}
           style={{ width: '100%', background: '#fff', fontSize: 12, lineHeight: 1.5 }}
-          placeholder="直接粘贴企业计划/排产/清洗管理制度条款，例如：1箱=12件；双11大促高峰不平滑；L2禁加班；饮料看暑期高温..."
+          placeholder="直接粘贴企业计划/排产/清洗管理制度条款，例如：1箱=12盒；双11大促高峰不平滑；L2禁加班；饮料看暑期高温..."
           value={docText}
           onChange={(e) => setDocText(e.target.value)}
         />
@@ -332,7 +332,7 @@ export default function AutoSetupAndCleaningPanel() {
             <input
               className="text-input"
               style={{ flex: 1, minWidth: 240 }}
-              placeholder="补充清洗口径（如：1箱=12件，保留大促高峰不压扁，退货按红冲抵消）"
+              placeholder="补充清洗口径（如：1箱=12盒，保留大促高峰不压扁，退货按红冲抵消）"
               value={cleanIntent}
               onChange={(e) => setCleanIntent(e.target.value)}
             />

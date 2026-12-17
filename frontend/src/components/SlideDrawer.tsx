@@ -50,6 +50,16 @@ export function SlideDrawer({
     return () => document.removeEventListener('mousedown', onDocMouseDown);
   }, [open, nonBlocking, onClose]);
 
+  useEffect(() => {
+    if (!open || !nonBlocking) return;
+    document.body.classList.add('nonblocking-drawer-open');
+    document.body.style.setProperty('--nb-drawer-w', `${width}px`);
+    return () => {
+      document.body.classList.remove('nonblocking-drawer-open');
+      document.body.style.removeProperty('--nb-drawer-w');
+    };
+  }, [open, nonBlocking, width]);
+
   if (!open) return null;
 
   const panel = (

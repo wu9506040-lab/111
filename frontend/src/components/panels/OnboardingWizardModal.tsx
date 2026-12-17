@@ -5,6 +5,12 @@ import { ModalShell } from './ModalShell';
 
 const ADMIN_ROLES = ['管理层', '计划主管'];
 
+interface OnboardingApplyResult {
+  applied_items?: string[];
+  autonomy_mode?: string;
+  run_initial_plan?: boolean;
+}
+
 export function OnboardingWizardModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { pushToast, refreshAll, canAct, roleDenyReason } = useAppContext();
   const [industry, setIndustry] = useState('食品快消（保质期+大促+CIP）');
@@ -15,7 +21,7 @@ export function OnboardingWizardModal({ open, onClose }: { open: boolean; onClos
   const [autoMode, setAutoMode] = useState('exception_auto');
   const [runNow, setRunNow] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<any>(null);
+  const [result, setResult] = useState<OnboardingApplyResult | null>(null);
 
   const allowed = canAct(ADMIN_ROLES);
   const denyTip = roleDenyReason(ADMIN_ROLES);
@@ -76,7 +82,7 @@ export function OnboardingWizardModal({ open, onClose }: { open: boolean; onClos
         onClick={async () => {
           setBusy(true);
           try {
-            const r = await apiPost<any>('/onboarding/apply-answers', {
+            const r = await apiPost<OnboardingApplyResult>('/onboarding/apply-answers', {
               industry,
               box_ratio: boxRatio,
               cip_minutes: cipMinutes,

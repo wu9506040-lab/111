@@ -242,7 +242,6 @@ def sync_connector_api(
 @router.post("/aps/urgent/feasibility-check")
 def urgent_feasibility_text_api(
     body: OrderFeasibilityTextReq,
-    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> Any:
     try:
         with db_session() as conn:
@@ -263,7 +262,6 @@ def urgent_feasibility_text_api(
 async def urgent_feasibility_file_api(
     file: UploadFile = File(...),
     hint_text: str = Form(default=""),
-    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> Any:
     try:
         content = await read_upload_bytes_limited(file)
@@ -328,7 +326,6 @@ def executive_sandbox_meta_api(factory: str = Query(default="all")) -> dict[str,
 @router.post("/cockpit/sandbox/simulate")
 def executive_sandbox_api(
     body: SandboxSimulateReq,
-    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
@@ -805,7 +802,6 @@ async def sim_parse_and_run_api(
     factory: str = Form(default="all"),
     actor: str = Form(default="计划员"),
     files: list[UploadFile] | None = File(default=None),
-    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     """接收一句话（可带附件），分流为工厂侧/插单/市场侧/混合四类事件并做只读推演。"""
     merged_text = text or ""
@@ -887,7 +883,6 @@ async def sim_parse_and_run_api(
 @router.post("/sim/recompute")
 def sim_recompute_api(
     body: SimRecomputeReq,
-    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     """人工微调推演参数或勾选 3 大策略组合拳后，即时重算 4 步白盒流水与四页业财对比。"""
     with db_session() as conn:

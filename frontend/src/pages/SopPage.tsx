@@ -339,14 +339,9 @@ export default function SopPage() {
   const [matData, setMatData] = useState<MaterialsV3Response | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [selectedAlertId, setSelectedAlertId] = useState<string>('');
-  const [transferQty, setTransferQty] = useState<number>(0);
-  const [produceQty, setProduceQty] = useState<number>(0);
-  const [promoDiscountPct, setPromoDiscountPct] = useState<number>(12);
-  const [donorFloorDays, setDonorFloorDays] = useState<number>(14);
   const [editingSsKey, setEditingSsKey] = useState<string>('');
   const [editingSsVal, setEditingSsVal] = useState<string>('');
   const [savingSs, setSavingSs] = useState<boolean>(false);
-  const [activeOptionId, setActiveOptionId] = useState<string>('');
   const [overridingMid, setOverridingMid] = useState<string>('');
   const [matOverrideTarget, setMatOverrideTarget] = useState<MaterialItemV3 | null>(null);
   const [matRelaxPct, setMatRelaxPct] = useState<number>(30);
@@ -443,17 +438,18 @@ export default function SopPage() {
   useEffect(() => {
     if (!selectedAlert) return;
     setSelectedAlertId(selectedAlert.alert_id);
-    if (isSingleWarehouse) {
-      setTransferQty(0);
-      setProduceQty(selectedAlert.severity === 'shortage' ? selectedAlert.gap_qty : 0);
-    } else {
-      setTransferQty(selectedAlert.transfer_plan.recommended_transfer_qty);
-      setProduceQty(selectedAlert.transfer_plan.recommended_produce_qty);
-    }
-    setPromoDiscountPct(selectedAlert.severity === 'expiry' ? 15 : 10);
-    setActiveOptionId(selectedAlert.recommended_options?.[0]?.option_id || '');
     setEditingSsKey('');
   }, [selectedAlert?.alert_id, isSingleWarehouse]);
+
+  // 异常详情聚焦异常识别与推演动作，安全库存与补货参数统一在下方成品库存台账中下钻维护。
+  const planTransferQty = selectedAlert && selectedAlert.severity === 'shortage' && !isSingleWarehouse
+    ? Math.max(0, Math.round(selectedAlert.transfer_plan.recommended_transfer_qty))
+    : 0;
+  const planProduceQty = selectedAlert && selectedAlert.severity === 'shortage'
+    ? Math.max(0, Math.round(selectedAlert.transfer_plan.recommended_produce_qty))
+    : 0;
+  const planPromoDiscountPct = selectedAlert?.severity === 'expiry' ? 15 : 10;
+  const DONOR_FLOOR_DAYS = 14;
 
   async function handleSaveSafetyStock(skuId: string, warehouseCode: string) {
     const qty = Number(editingSsVal);
@@ -504,17 +500,17 @@ export default function SopPage() {
     }
   }
 
-  // 实时算账逻辑（多仓调拨 + 紧急补产 / 单仓降级）
+  // 推演场景测算（按规则推荐值测算，不在异常详情暴露手工调数控件）
   const liveCalc = useMemo(() => {
     if (!selectedAlert) return null;
     const tp = selectedAlert.transfer_plan;
-    const effTransfer = isSingleWarehouse ? 0 : Math.min(transferQty, tp.max_transfer_qty);
-    const effProduce = produceQty;
+    const effTransfer = isSingleWarehouse ? 0 : planTransferQty;
+    const effProduce = planProduceQty;
     const trucks = effTransfer > 0 ? Math.ceil(effTransfer / Math.max(1, tp.cases_per_truck)) : 0;
     const freightWan = Number(((trucks * tp.freight_per_truck_yuan) / 10000).toFixed(2));
     const donorRemOh = Math.max(0, tp.from_on_hand - effTransfer);
     const donorRemDays = tp.from_daily_demand > 0 ? Number((donorRemOh / tp.from_daily_demand).toFixed(1)) : 0;
-    const donorSafe = donorRemDays >= donorFloorDays;
+    const donorSafe = donorRemDays >= DONOR_FLOOR_DAYS;
 
     if (selectedAlert.severity === 'shortage') {
       const coveredQty = Math.min(selectedAlert.gap_qty, effTransfer + effProduce);
@@ -535,10 +531,10 @@ export default function SopPage() {
       };
     }
 
-    // 临期或积压清仓算账
-    const clearQty = Math.round(selectedAlert.gap_qty * Math.min(0.95, 0.5 + promoDiscountPct * 0.025));
-    const recoveredCashWan = Number(((clearQty * selectedAlert.unit_price * (1 - promoDiscountPct / 100)) / 10000).toFixed(2));
-    const discountCostWan = Number(((clearQty * selectedAlert.unit_price * (promoDiscountPct / 100)) / 10000).toFixed(2));
+    // 临期或积压清仓算账（按推荐折让档）
+    const clearQty = Math.round(selectedAlert.gap_qty * Math.min(0.95, 0.5 + planPromoDiscountPct * 0.025));
+    const recoveredCashWan = Number(((clearQty * selectedAlert.unit_price * (1 - planPromoDiscountPct / 100)) / 10000).toFixed(2));
+    const discountCostWan = Number(((clearQty * selectedAlert.unit_price * (planPromoDiscountPct / 100)) / 10000).toFixed(2));
     const avoidWriteoffWan = Number(((clearQty * selectedAlert.unit_cost * (selectedAlert.severity === 'expiry' ? 0.85 : 0.25)) / 10000).toFixed(2));
     const netGainWan = Number((avoidWriteoffWan - discountCostWan).toFixed(2));
     return {
@@ -552,22 +548,22 @@ export default function SopPage() {
       gapCleared: clearQty >= selectedAlert.gap_qty * 0.8,
       coveredQty: clearQty,
     };
-  }, [selectedAlert, isSingleWarehouse, transferQty, produceQty, promoDiscountPct, donorFloorDays]);
+  }, [selectedAlert, isSingleWarehouse, planTransferQty, planProduceQty, planPromoDiscountPct]);
 
   const liveProjection = useMemo(() => {
     if (!selectedAlert) return [];
     const base = selectedAlert.projection_8w;
     if (selectedAlert.severity !== 'shortage') {
-      const clearBoost = promoDiscountPct * 12;
+      const clearBoost = planPromoDiscountPct * 12;
       return base.map((pt, idx) => ({
         ...pt,
         with_plan: Math.max(pt.safety_line * 0.8, Math.round(pt.no_action - (idx >= 1 ? clearBoost : 0))),
       }));
     }
     const tp = selectedAlert.transfer_plan;
-    const effTransfer = isSingleWarehouse ? 0 : transferQty;
+    const effTransfer = isSingleWarehouse ? 0 : planTransferQty;
     const deltaTransfer = effTransfer - tp.recommended_transfer_qty;
-    const deltaProduce = produceQty - tp.recommended_produce_qty;
+    const deltaProduce = planProduceQty - tp.recommended_produce_qty;
     const w1ProdShare = effTransfer === 0 ? 0.65 : 0;
     const w2ProdShare = effTransfer === 0 ? 0.35 : 1;
     return base.map((pt, idx) => ({
@@ -578,7 +574,7 @@ export default function SopPage() {
         + (idx === 0 ? deltaProduce * w1ProdShare : deltaProduce * (w1ProdShare + w2ProdShare)),
       ),
     }));
-  }, [selectedAlert, isSingleWarehouse, transferQty, produceQty, promoDiscountPct, donorFloorDays]);
+  }, [selectedAlert, isSingleWarehouse, planTransferQty, planProduceQty, planPromoDiscountPct]);
 
   const yAxisDomain = useMemo<[number, number]>(() => {
     if (!liveProjection.length) return [0, 1000];
@@ -627,8 +623,8 @@ export default function SopPage() {
       pushToast(
         'ok',
         nextEnabled
-          ? `已启用替代料「${m.alternate.alt_material_name}」，原料齐套率实时重算为 ${updated.kpis.kitting_rate_pct}%`
-          : `已撤销替代料「${m.alternate.alt_material_name}」，原料齐套率回退为 ${updated.kpis.kitting_rate_pct}%`,
+          ? `已启用替代料「${m.alternate.alt_material_name}」，释放受阻工单 ${updated.kpis.released_wo_count} 笔，原料齐套率实时重算为 ${updated.kpis.kitting_rate_pct}%`
+          : `已撤销替代料「${m.alternate.alt_material_name}」，受阻工单恢复为 ${updated.kpis.blocked_wo_count} 笔，齐套率 ${updated.kpis.kitting_rate_pct}%`,
       );
     } catch (e: unknown) {
       pushToast('err', `替代料切换失败：${e instanceof Error ? e.message : '未知错误'}`);
@@ -643,23 +639,23 @@ export default function SopPage() {
     try {
       if (simState.active && simState.result && !simState.result.needs_clarification && selectedAlert.severity === 'shortage') {
         const res = await updateSimStrategies({
-          enable_transfer: !isSingleWarehouse && transferQty > 0,
-          transfer_qty: !isSingleWarehouse ? transferQty : 0,
+          enable_transfer: !isSingleWarehouse && planTransferQty > 0,
+          transfer_qty: !isSingleWarehouse ? planTransferQty : 0,
         });
         if (res) {
-          pushToast('ok', `沙箱态已联动跨仓调拨 ${transferQty} ${selectedAlert.unit}（交付率 ${res.diff.new_otd}%，未改动正式库存）`);
+          pushToast('ok', `沙箱态已联动跨仓调拨 ${planTransferQty} ${selectedAlert.unit}（交付率 ${res.diff.new_otd}%，未改动正式库存）`);
         }
         return;
       }
       let scenarioText = '';
       if (selectedAlert.severity === 'shortage') {
-        if (!isSingleWarehouse && transferQty > 0) {
-          scenarioText = `${selectedAlert.sku_name} 从${selectedAlert.transfer_plan.from_warehouse_name}调拨 ${transferQty} ${selectedAlert.unit} 至 ${selectedAlert.warehouse_name}（${liveCalc.trucks}辆重卡，运费¥${liveCalc.freightWan}万），并紧急补产 ${produceQty} ${selectedAlert.unit}，3天后交货`;
+        if (!isSingleWarehouse && planTransferQty > 0) {
+          scenarioText = `${selectedAlert.sku_name} 从${selectedAlert.transfer_plan.from_warehouse_name}调拨 ${planTransferQty} ${selectedAlert.unit} 至 ${selectedAlert.warehouse_name}（${liveCalc.trucks}辆重卡，运费¥${liveCalc.freightWan}万），并紧急补产 ${planProduceQty} ${selectedAlert.unit}，3天后交货`;
         } else {
-          scenarioText = `${selectedAlert.sku_name} 在${selectedAlert.warehouse_name}紧急补产 ${Math.max(produceQty, 300)} ${selectedAlert.unit}，3天后交货`;
+          scenarioText = `${selectedAlert.sku_name} 在${selectedAlert.warehouse_name}紧急补产 ${Math.max(planProduceQty, 300)} ${selectedAlert.unit}，3天后交货`;
         }
       } else {
-        scenarioText = `${selectedAlert.sku_name} 在${selectedAlert.warehouse_name}启动 ${promoDiscountPct}% 折扣促销清仓，加速消化 ${liveCalc.coveredQty} ${selectedAlert.unit}`;
+        scenarioText = `${selectedAlert.sku_name} 在${selectedAlert.warehouse_name}启动 ${planPromoDiscountPct}% 折扣促销清仓，加速消化 ${liveCalc.coveredQty} ${selectedAlert.unit}`;
       }
       openGlobalSim();
       const res = await runGlobalSimEvent(scenarioText);
@@ -1110,7 +1106,7 @@ export default function SopPage() {
                   {/* 未来 8 周安全库存走势图 */}
                   <div className="v3-chart-box">
                     <div className="v3-chart-head">
-                      <strong>未来 8 周库存安全水位推演（随下方滑块实时重算）</strong>
+                      <strong>未来 8 周库存安全水位推演（红线=安全库存；绿线=按推荐处置后的水位）</strong>
                       <div className="v3-mini-legend">
                         <span><i style={{ background: '#ef4444' }} />不干预走势</span>
                         <span><i style={{ background: '#10b981' }} />采纳方案后</span>
@@ -1261,187 +1257,21 @@ export default function SopPage() {
                     </div>
                   </div>
 
-                  {/* 一键推荐处置方案对比（3 套备选，点击直接联动下方滑块与走势图） */}
-                  {selectedAlert.recommended_options && selectedAlert.recommended_options.length > 0 && (
-                    <div className="v3-opt-cards" data-recommended-options="1">
-                      <div className="v3-subsec-title">AI + 规则推荐处置方案（点击一键套用，再按需手工微调）</div>
-                      <div className="v3-opt-grid">
-                        {selectedAlert.recommended_options.map((opt) => (
-                          <button
-                            key={opt.option_id}
-                            type="button"
-                            className={`v3-opt-card ${activeOptionId === opt.option_id ? 'is-active' : ''}`}
-                            onClick={() => {
-                              setActiveOptionId(opt.option_id);
-                              if (selectedAlert.severity === 'shortage') {
-                                setTransferQty(isSingleWarehouse ? 0 : opt.transfer_qty);
-                                setProduceQty(opt.produce_qty);
-                              } else if (opt.promo_discount_pct != null) {
-                                setPromoDiscountPct(opt.promo_discount_pct);
-                              }
-                            }}
-                          >
-                            <div className="v3-opt-head">
-                              <strong>{opt.title}</strong>
-                              <span className={`pill ${opt.recommended ? 'pill-ok' : 'pill-neutral'}`}>{opt.tag}</span>
-                            </div>
-                            <small>{opt.subtitle}</small>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 实时算账滑块区（多仓调拨 vs 单仓降级） */}
-                  <div className="v3-calc-panel">
-                    {selectedAlert.severity === 'shortage' ? (
-                      <>
-                        {!isSingleWarehouse && selectedAlert.transfer_plan.max_transfer_qty > 0 && (
-                          <div className="v3-slider-row">
-                            <div className="v3-slider-head">
-                              <span>
-                                <strong>跨仓紧急调拨</strong>（{selectedAlert.transfer_plan.from_warehouse_name} → {selectedAlert.warehouse_name}）
-                              </span>
-                              <strong className="tnum">
-                                {fmtNum(transferQty, 0)} {selectedAlert.unit} / 上限 {fmtNum(selectedAlert.transfer_plan.max_transfer_qty, 0)}
-                              </strong>
-                            </div>
-                            <input
-                              type="range"
-                              min={0}
-                              max={Math.max(100, selectedAlert.transfer_plan.max_transfer_qty)}
-                              step={50}
-                              value={transferQty}
-                              onChange={(e) => setTransferQty(Number(e.target.value))}
-                            />
-                          </div>
-                        )}
-                        <div className="v3-slider-row">
-                          <div className="v3-slider-head">
-                            <span>
-                              <strong>{isSingleWarehouse ? '单仓紧急补产追单' : '工厂紧急补产追单'}</strong>（推至智能排产弹性区）
-                            </span>
-                            <strong className="tnum">
-                              {fmtNum(produceQty, 0)} {selectedAlert.unit}
-                            </strong>
-                          </div>
-                          <input
-                            type="range"
-                            min={0}
-                            max={Math.max(500, Math.round(selectedAlert.gap_qty * 1.5))}
-                            step={50}
-                            value={produceQty}
-                            onChange={(e) => setProduceQty(Number(e.target.value))}
-                          />
-                        </div>
-
-                        <div className={`v3-calc-metrics ${isSingleWarehouse ? 'is-single' : ''}`}>
-                          {!isSingleWarehouse && (
-                            <>
-                              <div className="v3-calc-box">
-                                <span>需调派重卡</span>
-                                <strong className="tnum">{liveCalc.trucks} 辆</strong>
-                                <small>17.5m半挂 ({fmtNum(selectedAlert.transfer_plan.cases_per_truck, 0)}箱/车)</small>
-                              </div>
-                              <div className="v3-calc-box">
-                                <span>干线运费预估</span>
-                                <strong className="tnum">¥{fmtNum(liveCalc.freightWan, 2)} 万</strong>
-                                <small>¥{fmtNum(selectedAlert.transfer_plan.freight_per_truck_yuan / 10000, 2)}万/车 × {liveCalc.trucks} 车</small>
-                              </div>
-                              <div className="v3-calc-box" data-explicit-cost="overtime">
-                                <span>补产加班/能耗成本</span>
-                                <strong className="tnum">¥{fmtNum(liveCalc.overtimeExtraWan, 2)} 万</strong>
-                                <small>补产 {fmtNum(produceQty, 0)} 箱 × 成本 × 6%（明账列示）</small>
-                              </div>
-                              <div className="v3-calc-box">
-                                <span>调出仓剩余安全天数</span>
-                                <strong className={`tnum ${liveCalc.donorSafe ? 'is-ok' : 'is-risk'}`}>
-                                  {liveCalc.donorRemDays} 天
-                                </strong>
-                                <small className="v3-donor-floor-row">
-                                  保底
-                                  <input
-                                    type="number"
-                                    className="v3-donor-floor-input"
-                                    min={5}
-                                    max={30}
-                                    value={donorFloorDays}
-                                    onChange={(e) => setDonorFloorDays(Math.max(5, Math.min(30, Number(e.target.value) || 14)))}
-                                  />
-                                  天 · {liveCalc.donorSafe ? '安全' : '破红线'}
-                                </small>
-                              </div>
-                            </>
-                          )}
-                          <div className="v3-calc-box">
-                            <span>预计挽回毛利</span>
-                            <strong className="tnum is-ok">¥{fmtNum(liveCalc.savedMarginWan, 2)} 万</strong>
-                            <small>覆盖 {fmtNum(liveCalc.coveredQty, 0)} {selectedAlert.unit} 缺口</small>
-                          </div>
-                          <div className="v3-calc-box is-net">
-                            <span>综合净收益</span>
-                            <strong className={`tnum ${liveCalc.netGainWan >= 0 ? 'is-ok' : 'is-risk'}`}>
-                              {liveCalc.netGainWan >= 0 ? '+' : ''}¥{fmtNum(liveCalc.netGainWan, 2)} 万
-                            </strong>
-                            <small>= 挽回毛利 ¥{fmtNum(liveCalc.savedMarginWan, 2)} − 运费 ¥{fmtNum(liveCalc.freightWan, 2)} − 补产成本 ¥{fmtNum(liveCalc.overtimeExtraWan, 2)}{liveCalc.gapCleared ? ' · 缺口已消除' : ' · 仍存少量缺口'}</small>
-                          </div>
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <div className="v3-slider-row">
-                          <div className="v3-slider-head">
-                            <span>
-                              <strong>{selectedAlert.severity === 'expiry' ? '食品临期特惠促销力度' : '积压商品渠道清仓折扣'}</strong>
-                            </span>
-                            <strong className="tnum">折让 {promoDiscountPct}%（预计加速消化 {fmtNum(liveCalc.coveredQty, 0)} {selectedAlert.unit}）</strong>
-                          </div>
-                          <input
-                            type="range"
-                            min={5}
-                            max={30}
-                            step={1}
-                            value={promoDiscountPct}
-                            onChange={(e) => setPromoDiscountPct(Number(e.target.value))}
-                          />
-                        </div>
-                        <div className="v3-calc-metrics is-single">
-                          <div className="v3-calc-box">
-                            <span>预计回笼现金</span>
-                            <strong className="tnum is-ok">¥{fmtNum(liveCalc.savedMarginWan, 2)} 万</strong>
-                            <small>按折后出厂价核算</small>
-                          </div>
-                          <div className="v3-calc-box">
-                            <span>促销折让成本</span>
-                            <strong className="tnum">¥{fmtNum(liveCalc.overtimeExtraWan, 2)} 万</strong>
-                            <small>折让率 {promoDiscountPct}%</small>
-                          </div>
-                          <div className="v3-calc-box is-net">
-                            <span>避免报废/持有净收益</span>
-                            <strong className={`tnum ${liveCalc.netGainWan >= 0 ? 'is-ok' : 'is-risk'}`}>
-                              {liveCalc.netGainWan >= 0 ? '+' : ''}¥{fmtNum(liveCalc.netGainWan, 2)} 万
-                            </strong>
-                            <small>食品效期 {selectedAlert.min_shelf_life_days}/{selectedAlert.total_shelf_life_days} 天</small>
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    <div className="v3-calc-actions">
-                      <button
-                        className="btn btn-primary"
-                        disabled={submittingSim}
-                        onClick={() => { void handleJoinGlobalSim(); }}
-                      >
-                        {submittingSim ? '正在写入推演态…' : '一键加入全站平行推演态'}
-                      </button>
-                      <button
-                        className="btn btn-sm"
-                        onClick={() => navigate('/aps')}
-                      >
-                        前往智能排产核验产能
-                      </button>
-                    </div>
+                  {/* 精简处置区：仅保留决策动作，不再堆放旧版重卡核算/调拨面板与滑块 */}
+                  <div className="v3-calc-actions" data-alert-actions="1">
+                    <span className="sub-text">
+                      异常判定口径：库存低于安全线或 DOS&lt;7 天 / 临期 &lt;1/3 保质期 / 周转 &gt;42 天。可先做全站平行推演，或进入下方成品库存台账下钻到分仓批次调整安全库存。
+                    </span>
+                    <button
+                      className="btn btn-primary"
+                      disabled={submittingSim}
+                      onClick={() => { void handleJoinGlobalSim(); }}
+                    >
+                      {submittingSim ? '正在写入推演态…' : '一键加入全站平行推演态'}
+                    </button>
+                    <button className="btn btn-sm" onClick={() => navigate('/aps')}>
+                      前往智能排产核验产能
+                    </button>
                   </div>
                 </>
               ) : (
@@ -1450,7 +1280,7 @@ export default function SopPage() {
             </div>
           </div>
 
-          {/* 底部海量 SKU 工作台：品类宏观 → 分页 SKU → 分仓×效期批次 + DRP 集单审批 */}
+          {/* 底部：全网成品库存台账 → 分页 SKU → 分仓×效期批次下钻 */}
           <InventoryWorkbench factory={factory} refreshKey={refreshTick} />
         </>
       ) : (
@@ -1476,16 +1306,16 @@ export default function SopPage() {
           </div>
 
           <div className="tbl-wrap">
-            <table className="tbl v3-compact-tbl">
+            <table className="tbl v3-mat-table">
               <colgroup>
-                <col style={{ width: '18%' }} />
-                <col style={{ width: '12%' }} />
-                <col style={{ width: '9%' }} />
-                <col style={{ width: '9%' }} />
+                <col style={{ width: '17%' }} />
                 <col style={{ width: '11%' }} />
-                <col style={{ width: '12%' }} />
-                <col style={{ width: '9%' }} />
-                <col style={{ width: '20%' }} />
+                <col style={{ width: '8%' }} />
+                <col style={{ width: '8%' }} />
+                <col style={{ width: '11%' }} />
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '14%' }} />
+                <col style={{ width: '21%' }} />
               </colgroup>
               <thead>
                 <tr>

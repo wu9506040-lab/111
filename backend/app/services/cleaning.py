@@ -97,17 +97,22 @@ def run_cleaning_pipeline(
             continue
 
         val = float(raw)
-        # KB-005 负值销量待人工确认
+        # KB-005 负值销量正规清洗闭环：退货冲减导致负值一律归零留痕，不得残留负 actual_qty 污染统计口径
         if val < 0:
             stats["negative_flagged"] += 1
-            if "KB-005" in active and r["quality_flag"] == "正常":
-                conn.execute(
-                    "UPDATE sales_history SET quality_flag='负值待确认' WHERE id=?",
-                    (rid,),
-                )
+            raw_val = max(0.0, float(r["raw_qty"] or 0.0))
+            note = str(r["anomaly_note"] or "").strip()
+            trail = f"KB-005 负值归零清洗：原始 actual_qty={val:g} 箱已归零并退出训练口径"
+            if "负值归零清洗" not in note:
+                note = (note + "；" + trail) if note else trail
+            conn.execute(
+                "UPDATE sales_history SET actual_qty=0, raw_qty=?, order_qty=CASE WHEN COALESCE(order_qty,0) < 0 THEN 0 ELSE COALESCE(order_qty,0) END, clean_adj=?, quality_flag='负值已清洗归零', anomaly_note=? WHERE id=?",
+                (raw_val, round(0.0 - raw_val, 2), note, rid),
+            )
+            if "KB-005" in active:
                 new_logs.append((
-                    batch_id, "负值标记", f"{sku_id} / {r['week_start']}", "KB-005 负值销量处理",
-                    1, str(val), str(val), "0", "待确认", ts, "退货大于销售，不参与训练",
+                    batch_id, "负值归零清洗", f"{sku_id} / {r['week_start']}", "KB-005 负值销量处理",
+                    1, str(val), "0", "0", "已清洗", ts, "退货大于销售，负值归零且不参与训练，原值留痕",
                 ))
             continue
 

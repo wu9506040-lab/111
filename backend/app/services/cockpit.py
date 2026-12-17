@@ -84,45 +84,9 @@ def get_cockpit_overview(
     )
 
 
-FILL_CLASS_ORDER: tuple[tuple[str, str], ...] = (
-    ("on_time", "准时就绪"),
-    ("late", "预计延期"),
-    ("overflow", "产能溢出·排不下"),
-    ("shortage", "缺料拦截"),
-    ("other", "其他待排"),
-)
-
-
-def _classify_aps_item(it: dict[str, Any]) -> str:
-    status = str(it.get("status") or "")
-    if status == "已排产":
-        return "on_time" if it.get("on_time") else "late"
-    if status == "缺料待排" or (it.get("kitting_status") == "缺料" and status != "已排产"):
-        return "shortage"
-    if status in ("排不下", "产能溢出"):
-        return "overflow"
-    if status == "已排产" and not it.get("on_time"):
-        return "late"
-    return "other"
-
-
 def _build_fill_breakdown(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """交付率全量工单互斥分类：子项计数与箱数之和严格等于总工单。"""
-    acc: dict[str, dict[str, float]] = {k: {"count": 0, "qty": 0.0} for k, _ in FILL_CLASS_ORDER}
-    for it in items:
-        k = _classify_aps_item(it)
-        acc[k]["count"] += 1
-        acc[k]["qty"] += float(it.get("plan_qty") or 0.0)
-    labels = dict(FILL_CLASS_ORDER)
-    return [
-        {
-            "key": k,
-            "label": labels[k],
-            "count": int(acc[k]["count"]),
-            "qty": round(float(acc[k]["qty"]), 1),
-        }
-        for k, _ in FILL_CLASS_ORDER
-    ]
+    """交付率全量工单互斥分类：直接复用 APS 唯一分类器（含单号），保证总览与排产页 100% 同源。"""
+    return aps.build_work_order_breakdown(items)
 
 
 def _ensure_resolution_table(conn: sqlite3.Connection) -> None:
@@ -1003,8 +967,12 @@ def _compute_cockpit_overview(
                 },
             }
         )
+    slow_value = 0.0
     if slow_qty > 0:
-        slow_value = slow_qty * avg_cost
+        # 与库存健康页同源：临期资金 = ∑(临期批次在库 × 该 SKU 单位成本)，不再用全司平均成本放大
+        slow_value = round(float(ih_kpis["expiry_risk"].get("near_expiry_value_wan") or 0.0) * 10000.0, 1)
+        if slow_value <= 0:
+            slow_value = round(slow_qty * avg_cost, 1)
         inv_week = future_weeks[0] if future_weeks else today_key
         alerts.append(
             {
@@ -1103,6 +1071,7 @@ def _compute_cockpit_overview(
         "inventory_on_hand_qty": round(on_hand_qty, 1),
         "inventory_transit_qty": round(transit_qty, 1),
         "inventory_slow_qty": round(slow_qty, 1),
+        "inventory_slow_value": round(slow_value, 1),
         "inventory_value": inventory_value,
         "inventory_dos_days": dos_days,
         "inventory_split": inv_split,

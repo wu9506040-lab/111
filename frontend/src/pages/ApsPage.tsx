@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiDelete, apiGet, apiPost, apiPut, fmtNum } from '../api/client';
 import {
@@ -146,7 +146,7 @@ interface ApsOverviewV3 {
   ai_recommendations: AiRecommendation[];
   bottleneck_line?: { line_code: string; line_name: string; load_pct: number; risk_jobs: number } | null;
   kpi_whitebox?: {
-    otd: { total_jobs: number; on_time: number; late: number; overflow: number; shortage: number; formula: string; late_mo_ids: string[]; overflow_mo_ids: string[]; shortage_mo_ids: string[] };
+    otd: { total_jobs: number; on_time: number; late: number; overflow: number; shortage: number; other?: number; formula: string; on_time_mo_ids?: string[]; late_mo_ids: string[]; overflow_mo_ids: string[]; shortage_mo_ids: string[]; other_mo_ids?: string[] };
     bottleneck: { line_code: string; line_name: string; load_pct: number; scheduled_hours: number; available_hours: number; risk_jobs: number; risk_mo_ids: string[]; selection_rule: string; lines: { line_code: string; line_name: string; load_pct: number; risk_jobs: number }[] };
     cost: { setup_hours: number; cip_hours: number; setup_cip_loss_yuan: number; overtime_hours: number; overtime_cost_base_yuan: number; shift_extra_cost_yuan: number; overtime_cost_total_yuan: number };
     risk: { late: number; overflow: number; shortage: number; overloaded_days: number; total_risk: number };
@@ -199,7 +199,7 @@ interface ImpactNotice {
   items: { mo_id: string; sku_name: string; line_code?: string; detail: string; became_late?: boolean }[];
 }
 
-type JobTone = 'locked' | 'normal' | 'late' | 'shortage' | 'sim';
+type JobTone = 'locked' | 'normal' | 'late' | 'overflow' | 'shortage' | 'sim';
 
 const HORIZON_DAYS = 14;
 const LANE_ROW_PAD = 6;
@@ -416,7 +416,8 @@ function getJobTone(job: ApsJob, freezeDays: number, simChanged: boolean): JobTo
   if (isJobInFreezeZone(job, freezeDays)) return 'locked';
   if (simChanged) return 'sim';
   if (job.status === '缺料待排' || job.kitting_status === '缺料') return 'shortage';
-  if (job.status === '排不下' || job.on_time === false) return 'late';
+  if (job.status === '排不下' || job.status === '产能溢出') return 'overflow';
+  if (job.on_time === false) return 'late';
   return 'normal';
 }
 
@@ -424,6 +425,7 @@ function toneLabel(tone: JobTone): string {
   if (tone === 'locked') return '冻结锁定';
   if (tone === 'sim') return '推演草稿';
   if (tone === 'shortage') return '缺料拦截';
+  if (tone === 'overflow') return '产能溢出（排不下）';
   if (tone === 'late') return '预计延期';
   return '正常排产';
 }
@@ -432,6 +434,7 @@ function tonePill(tone: JobTone): string {
   if (tone === 'locked') return 'pill pill-lock';
   if (tone === 'sim') return 'pill pill-sim';
   if (tone === 'shortage') return 'pill pill-warn';
+  if (tone === 'overflow') return 'pill pill-warn';
   if (tone === 'late') return 'pill pill-risk';
   return 'pill pill-ok';
 }
@@ -1542,9 +1545,7 @@ export default function ApsPage() {
     setPartialFirstQty(Math.max(50, Math.round((job.plan_qty * 0.7) / 50) * 50));
     setPartialBackDue(dayLabels[Math.min(dayLabels.length - 1, freezeDays + 3)]?.date || job.due_date);
     setPartialReason('');
-    if (isJobInFreezeZone(job, freezeDays)) {
-      pushToast('warn', `🔒 ${job.mo_id}（${job.sku_name}）处于前 ${freezeDays} 天硬冻结区，禁止直接改排；如需紧急插单请开启事件推演沙箱。`);
-    }
+    // 冻结区提示已在抽屉顶部固定展示，不再弹出右下角 Toast 遮挡抽屉底部信息
   }
 
   async function handleSaveLineCalendarPolicy(payload: {
@@ -2272,11 +2273,11 @@ export default function ApsPage() {
                   <i className={`v3-tl-dot is-${tlStatus}`} aria-label={`状态灯:${tlStatus}`} />
                   {tone === 'locked' && <LockIcon size={10} />}
                   {tone === 'sim' && <span className="v3-sim-badge">沙箱</span>}
-                  {(job.station_slot ?? 1) >= 2 && <span className="v3-v5-tag is-slot">工位{job.station_slot}</span>}
-                  {(job.ss_borrow_qty ?? 0) > 0 && <span className="v3-v5-tag is-ss">借库</span>}
-                  {(job.partial_deliver_qty ?? 0) > 0 && <span className="v3-v5-tag is-bo">分批</span>}
-                  {job.overproduction_expiry_risk && <span className="v3-v5-tag is-ss">防超产</span>}
-                  {job.replenish_warning && <span className="v3-repl-badge">待补采</span>}
+                  {blk.widthPct >= 7.5 && (job.station_slot ?? 1) >= 2 && <span className="v3-v5-tag is-slot">工位{job.station_slot}</span>}
+                  {blk.widthPct >= 7.5 && (job.ss_borrow_qty ?? 0) > 0 && <span className="v3-v5-tag is-ss">借库</span>}
+                  {blk.widthPct >= 7.5 && (job.partial_deliver_qty ?? 0) > 0 && <span className="v3-v5-tag is-bo">分批</span>}
+                  {blk.widthPct >= 7.5 && job.overproduction_expiry_risk && <span className="v3-v5-tag is-ss">防超产</span>}
+                  {blk.widthPct >= 7.5 && job.replenish_warning && <span className="v3-repl-badge">待补采</span>}
                   <span className="v3-job-txt">
                     {job.sku_id} {job.sku_name}
                     {job.clock_start ? ` (${fmtNum(job.plan_hours, 1)}h)` : ''}
@@ -2306,7 +2307,8 @@ export default function ApsPage() {
   const riskLate = wb?.otd.late ?? plan?.late_jobs ?? 0;
   const riskOverflow = wb?.otd.overflow ?? plan?.overflow_jobs ?? 0;
   const riskShortage = wb?.otd.shortage ?? shortageJobs.length;
-  const riskTotal = riskLate + riskOverflow + riskShortage;
+  const riskOther = wb?.otd.other ?? 0;
+  const riskTotal = riskLate + riskOverflow + riskShortage + riskOther;
   const costWb = effectiveData?.cost_breakdown ?? wb?.cost;
 
   return (
@@ -2503,13 +2505,15 @@ export default function ApsPage() {
               { label: '② 预计延期（已排但超交期）', value: `${riskLate} 笔`, tone: 'risk' },
               { label: '③ 产能溢出 / 排不下', value: `${riskOverflow} 笔`, tone: 'risk' },
               { label: '④ 缺料拦截待排', value: `${riskShortage} 笔`, tone: 'risk' },
-              { label: '子项合计核对', value: `${(wb?.otd.on_time ?? 0) + riskLate + riskOverflow + riskShortage} = ${wb?.otd.total_jobs ?? allJobs.length} 笔 ✓` },
+              ...(riskOther > 0 ? [{ label: '⑤ 其他待排', value: `${riskOther} 笔`, tone: 'warn' as const }] : []),
+              { label: '子项合计核对', value: `${(wb?.otd.on_time ?? 0) + riskLate + riskOverflow + riskShortage + riskOther} = ${wb?.otd.total_jobs ?? allJobs.length} 笔 ✓` },
             ],
             bullets: [
-              `延期单号：${(wb?.otd.late_mo_ids ?? []).join('、') || '无'}`,
-              `产能挤占单号：${(wb?.otd.overflow_mo_ids ?? []).join('、') || '无'}`,
-              `缺料拦截单号：${(wb?.otd.shortage_mo_ids ?? []).join('、') || '无'}`,
-              '与下方异常工单池、告警卡、总览页交付率使用同一组工单计数。',
+              `准时就绪单号（${wb?.otd.on_time ?? 0}）：${(wb?.otd.on_time_mo_ids ?? []).join('、') || '无'}`,
+              `预计延期单号（${riskLate}）：${(wb?.otd.late_mo_ids ?? []).join('、') || '无'}`,
+              `产能溢出单号（${riskOverflow}）：${(wb?.otd.overflow_mo_ids ?? []).join('、') || '无'}`,
+              `缺料拦截单号（${riskShortage}）：${(wb?.otd.shortage_mo_ids ?? []).join('、') || '无'}`,
+              '与下方异常工单池、告警卡、经营总览交付率共用同一分类器，计数与单号逐项同源。',
             ],
           }}
         >
@@ -2540,7 +2544,7 @@ export default function ApsPage() {
               { label: '已排工时 / 可用工时', value: `${fmtNum(bottleneckLine?.scheduled_hours ?? 0, 1)}h / ${fmtNum(bottleneckLine?.available_hours ?? 0, 1)}h` },
               { label: '承接交付风险工单', value: `${wb?.bottleneck.risk_jobs ?? 0} 笔`, tone: (wb?.bottleneck.risk_jobs ?? 0) > 0 ? 'risk' : 'ok' },
               ...(effectiveData?.line_risk_summary ?? []).map((lr) => ({
-                label: `  ${lr.line_code} ${lr.line_name}`,
+                label: `  ${lr.line_name.startsWith(lr.line_code) ? lr.line_name : `${lr.line_code} ${lr.line_name}`}`,
                 value: `负荷 ${lr.load_pct}% · 延期 ${lr.late_jobs} / 溢出 ${lr.overflow_jobs} / 缺料 ${lr.shortage_jobs}`,
                 tone: (lr.risk_jobs > 0 ? 'warn' : 'ok') as 'warn' | 'ok',
               })),
@@ -2648,9 +2652,9 @@ export default function ApsPage() {
               ))}
             </div>
             <div className="v3-gantt-cal" data-gantt-calendar="1">
-              <button type="button" className="btn btn-xs" onClick={() => shiftGanttStart(-7)} data-gantt-pan="prev">◀ 前 7 天</button>
+              <button type="button" className="btn btn-xs" onClick={() => shiftGanttStart(-7)} data-gantt-pan="prev">◀ 前7天</button>
               <input type="date" className="text-input v3-date-input" aria-label="甘特起始日" value={ganttStart || effectiveData?.start_date || ''} onChange={(e) => setGanttStart(e.target.value)} data-gantt-start-input="1" />
-              <button type="button" className="btn btn-xs" onClick={() => shiftGanttStart(7)} data-gantt-pan="next">后 7 天 ▶</button>
+              <button type="button" className="btn btn-xs" onClick={() => shiftGanttStart(7)} data-gantt-pan="next">后7天 ▶</button>
               {ganttStart && <button type="button" className="btn btn-xs btn-soft" onClick={() => setGanttStart('')}>回基准周</button>}
             </div>
             <button type="button" className="btn btn-xs btn-soft" data-expand-all-btn="1" onClick={toggleExpandAll}>
@@ -2674,13 +2678,18 @@ export default function ApsPage() {
           <span><i className="v3-lg is-locked" />冻结锁定 (D1–D{freezeDays} 禁拖拽)</span>
           <span><i className="v3-lg is-normal" />正常排产（可拖拽换日/换线）</span>
           <span><i className="v3-lg is-late" />预计延期</span>
+          <span><i className="v3-lg is-overflow" />产能溢出（排不下）</span>
           <span><i className="v3-lg is-shortage" />缺料拦截</span>
           <span><i className="v3-lg is-cip" />换线 / CIP 清洗</span>
           <span><i className="v3-lg is-maint" />检修 / 故障（点击删改）</span>
           <span className="v3-lg-pill is-overload">红格 = 当日多 SKU 耗能超上限</span>
         </div>
 
-        <div className={`v3-gantt-wrap zoom-${ganttZoom} ${draggingMoId ? 'is-dragging-active' : ''}`} data-gantt-zoom-level={ganttZoom}>
+        <div
+          className={`v3-gantt-wrap zoom-${ganttZoom} ${draggingMoId ? 'is-dragging-active' : ''}`}
+          data-gantt-zoom-level={ganttZoom}
+          style={{ '--gantt-canvas-w': ganttZoom === 'hour' ? '2380px' : ganttZoom === 'shift' ? '1500px' : '100%' } as CSSProperties}
+        >
           {/* 分区横幅：硬冻结区 vs 弹性排程区 */}
           <div className="v3-gantt-zone-row">
             <div className="v3-gantt-lane-col">产线 ▸ SKU 与负荷</div>
@@ -2705,8 +2714,16 @@ export default function ApsPage() {
                 >
                   <strong>D{idx + 1}</strong>
                   <span>{d.date.slice(5)}</span>
-                  {ganttZoom !== 'day' && (
-                    <em className="v3-zoom-sub">{ganttZoom === 'hour' ? '08 · 12 · 16 · 20 · 24' : '早班 08-16 · 中班 16-24 · 夜班停'}</em>
+                  {ganttZoom === 'shift' && (
+                    <em className="v3-zoom-sub is-shift">
+                      <span title="早班 08:00–16:00">早班</span>
+                      <span title="中班 16:00–24:00">中班</span>
+                    </em>
+                  )}
+                  {ganttZoom === 'hour' && (
+                    <em className="v3-zoom-sub is-hour">
+                      <span>08</span><span>10</span><span>12</span><span>14</span><span>16</span>
+                    </em>
                   )}
                 </div>
               ))}
@@ -2972,45 +2989,6 @@ export default function ApsPage() {
                     </div>
                   )
                 )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 甘特图下方：关键资源负荷直方图（按产线 × 日，可定位过载日） */}
-      <div className="card v3-load-hist-card" data-resource-histogram="1">
-        <div className="v3-panel-head">
-          <div>
-            <h3>关键资源负荷直方图（产线 × 日 · 已排工时 ÷ 可用工时）</h3>
-            <small>柱高 = 当日负荷率；绿色 &lt;75% / 橙色 75–89% / 红色 ≥90%（超载）；悬停可看已排/可用工时与班次</small>
-          </div>
-        </div>
-        <div className="v3-load-hist">
-          {lines.map((ln) => {
-            const cells = dailyCalMatrix[ln.line_code] ?? [];
-            return (
-              <div className="v3-load-hist-row" key={`hist-${ln.line_code}`}>
-                <div className="v3-load-hist-label">
-                  <strong>{ln.line_code}</strong>
-                  <small>{ln.line_name}</small>
-                </div>
-                <div className="v3-load-hist-bars">
-                  {dayLabels.map((dl, di) => {
-                    const c = cells[di];
-                    const pct = c ? Math.max(0, Math.min(130, Number(c.load_pct || (c.cap_hours > 0 ? (c.used_hours / c.cap_hours) * 100 : 0)))) : 0;
-                    const tone = pct >= 90 ? '#dc2626' : pct >= 75 ? '#f59e0b' : pct <= 0 ? '#cbd5e1' : '#10b981';
-                    return (
-                      <div
-                        key={`${ln.line_code}-h-${dl.date}`}
-                        className="v3-load-hist-col"
-                        title={`${ln.line_name} · ${dl.date}｜负荷 ${pct.toFixed(1)}%｜已排 ${fmtNum(c?.used_hours ?? 0, 1)}h / 可用 ${fmtNum(c?.cap_hours ?? 0, 1)}h｜班次 ${shiftShortLabel(c ?? { day_idx: di, plan_date: dl.date, shift_mode: 'standard', is_custom: false, is_off: dl.is_weekend, base_hours: dl.is_weekend ? 0 : 8, overtime_hours: 0, downtime_hours: 0, cap_hours: dl.is_weekend ? 0 : 8, used_hours: 0, used_qty: 0, sku_count: 0, load_pct: 0, is_overloaded: false })}`}
-                      >
-                        <div className={`v3-load-hist-bar ${c?.is_off ? 'is-off' : ''}`} style={{ height: `${Math.max(2, pct)}%`, background: tone }} />
-                      </div>
-                    );
-                  })}
-                </div>
               </div>
             );
           })}

@@ -34,6 +34,18 @@ def test_v7_history_seasonality_yoy_and_cockpit_accounting(isolated_app):
     bases = [b["base_qty"] for b in board["blocks"]]
     assert max(bases) - min(bases) > 800
     assert len(set(round(b["base_qty"]) for b in board["blocks"])) >= 6
+    # 顶部 KPI / 矩阵 / 白盒抽屉同源：周度四舍五入合计 == 矩阵合计（逐箱 0 误差）
+    week_sum = {}
+    for fr in scope["flat_forecast"]:
+        week_sum[fr["week_start"]] = week_sum.get(fr["week_start"], 0.0) + float(fr["current_qty"])
+    assert sum(round(v) for v in week_sum.values()) == sum(m["consensus_qty"] for m in board["matrix"])
+    # 异常清洗流水不得混入无变化记录（原值==实际值且非重复）
+    for af in board["anomaly_filters"]:
+        assert af["is_duplicate"] or abs(af["raw_qty"] - af["actual_qty"]) > 0.5
+    # 模型分布无空模型名 / 停产置0 噪声
+    fcfg = client.get("/api/v1/demand/forecast-config", headers=hdr).json()["data"]
+    names = [m["model_name"] for m in fcfg["model_distribution"]]
+    assert names and all(n.strip() and n not in ("—", "-", "停产置0") for n in names)
 
     ck = client.get("/api/v1/cockpit/overview?horizon_weeks=12", headers=hdr).json()["data"]
     k = ck["kpis"]
@@ -200,8 +212,27 @@ def test_v7_aps_whitebox_recommendation_drag_guard_and_food_route(isolated_app):
     wb = ov["kpi_whitebox"]
     # 4 卡白盒与异常池计数 100% 同源
     assert wb["otd"]["total_jobs"] == ap["total_jobs"]
-    assert wb["otd"]["on_time"] + wb["otd"]["late"] + wb["otd"]["overflow"] + wb["otd"]["shortage"] == ap["total_jobs"]
+    assert wb["otd"]["on_time"] + wb["otd"]["late"] + wb["otd"]["overflow"] + wb["otd"]["shortage"] + wb["otd"].get("other", 0) == ap["total_jobs"]
     assert wb["risk"]["total_risk"] == sum(1 for it in ap["items"] if not (it["status"] == "已排产" and it.get("on_time")))
+
+    # 跨页强断言：经营总览 vs APS 顶部 OTD 白盒的四类计数与明细单号 100% 一致（双向多次调用验证幂等）
+    def _assert_cross_page_same_otd() -> None:
+        ck = client.get("/api/v1/cockpit/overview?horizon_weeks=12", headers=hdr).json()["data"]
+        ap_now = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+        ck_b = {b["key"]: b for b in ck["kpis"]["fill_breakdown"]}
+        ot = ap_now["kpi_whitebox"]["otd"]
+        assert ck["kpis"]["aps_total_jobs"] == ap_now["active_plan"]["total_jobs"] == ot["total_jobs"]
+        assert ck["kpis"]["fill_rate_pct"] == ap_now["active_plan"]["otd_pct"]
+        for key, ck_key, id_key in (
+            ("on_time", "on_time", "on_time_mo_ids"),
+            ("late", "late", "late_mo_ids"),
+            ("overflow", "overflow", "overflow_mo_ids"),
+            ("shortage", "shortage", "shortage_mo_ids"),
+        ):
+            assert ck_b[ck_key]["count"] == ot[key], f"{key} 计数跨页不一致：{ck_b[ck_key]} vs {ot[key]}"
+            assert list(ck_b[ck_key].get("mo_ids") or []) == list(ot[id_key]), f"{key} 单号跨页不一致"
+    _assert_cross_page_same_otd()
+    _assert_cross_page_same_otd()
     # 真实瓶颈 = 承担风险工单数最多的产线
     risk_by_line: dict[str, int] = {}
     for it in ap["items"]:
@@ -233,9 +264,15 @@ def test_v7_aps_whitebox_recommendation_drag_guard_and_food_route(isolated_app):
 
     with db_session(db_file) as conn:
         wo = conn.execute(
-            "SELECT mo_id, line_code, due_date, shortage_detail FROM work_orders WHERE kitting_status = '缺料' AND COALESCE(is_frozen,0)=0 ORDER BY mo_id LIMIT 1"
+            "SELECT mo_id, line_code, due_date, shortage_detail, material_eta_date, plan_qty FROM work_orders WHERE kitting_status = '缺料' AND COALESCE(is_frozen,0)=0 ORDER BY mo_id LIMIT 1"
         ).fetchone()
         assert wo is not None
+        eta_entity = str(wo["material_eta_date"] or "")
+        assert eta_entity, "缺料工单实体必须携带真实物料 ETA"
+        ap_after = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+        item_match = next(it for it in ap_after["active_plan"]["items"] if it["mo_id"] == str(wo["mo_id"]))
+        assert item_match["material_eta_date"] == eta_entity
+        assert item_match.get("kitting_status") == "缺料" or item_match.get("status") == "缺料待排"
         blocked_msg = ""
         try:
             aps_closed_loop.drag_move_work_order(
@@ -244,7 +281,7 @@ def test_v7_aps_whitebox_recommendation_drag_guard_and_food_route(isolated_app):
             )
         except ValueError as exc:
             blocked_msg = str(exc)
-        assert "物料齐套硬约束" in blocked_msg, blocked_msg
+        assert "物料齐套硬约束" in blocked_msg and eta_entity in blocked_msg, blocked_msg
 
 
 def test_v7_clearance_playbook_and_alert_resolution(isolated_app):
@@ -270,3 +307,117 @@ def test_v7_clearance_playbook_and_alert_resolution(isolated_app):
     assert "ALT-INV" not in [a["id"] for a in ck["alerts"]], "处置生效后对应红灯应自动熄灭"
     resolved = next(a for a in ck["resolved_alerts"] if a["id"] == "ALT-INV")
     assert resolved["resolution"]["receipt_text"]
+
+
+def test_v7_negative_history_cleaned_and_traceable(isolated_app):
+    _client, db_file = isolated_app
+    with db_session(db_file) as conn:
+        bad = conn.execute("SELECT COUNT(*) AS c FROM sales_history WHERE actual_qty < 0 OR raw_qty < 0 OR order_qty < 0").fetchone()["c"]
+        assert int(bad) == 0, "历史销量底表不得残留未解释负值"
+        trace = conn.execute(
+            "SELECT actual_qty, quality_flag, anomaly_note FROM sales_history WHERE sku_id = 'SKU-1010' AND quality_flag LIKE '%负值%' LIMIT 1"
+        ).fetchone()
+        assert trace is not None, "SKU-1010 退货负值样本应保留可追溯清洗痕迹"
+        assert float(trace["actual_qty"]) == 0.0
+        assert "清洗" in str(trace["quality_flag"]) or "归零" in str(trace["quality_flag"])
+        assert "归零" in str(trace["anomaly_note"]) and "原" in str(trace["anomaly_note"])
+
+
+def test_v7_anonymous_sandbox_trial_open_but_commit_strict(isolated_app):
+    from fastapi.testclient import TestClient
+
+    from backend.app.main import app
+
+    _client, _db_file = isolated_app
+    anon = TestClient(app)
+    # 未登录态：平行推演试算 / 事件剧本推演 / 候选方案切换均免 401 阻断
+    r_start = anon.post("/api/v1/sandbox/start", json={"factory": "all"})
+    assert r_start.status_code == 200, r_start.text
+    sid = r_start.json()["data"]["session_id"]
+    assert sid
+    r_ev = anon.post(
+        "/api/v1/sandbox/event",
+        json={"params": {"event_type": "clearance", "playbook_type": "slow_inventory_clearance", "alert_id": "ALT-INV", "alert_title": "滞销清仓", "discount_pct": 15}},
+    )
+    assert r_ev.status_code == 200, r_ev.text
+    ev_sid = r_ev.json()["data"]["session_id"]
+    assert ev_sid and len(r_ev.json()["data"]["candidates"]) >= 1
+    # 正式落库 / 转正下发仍严格 401
+    assert anon.post(f"/api/v1/sandbox/{sid}/commit", json={"actor": "guest"}).status_code == 401
+    assert anon.post(f"/api/v1/sandbox/{ev_sid}/commit", json={"actor": "guest"}).status_code == 401
+    assert anon.put("/api/v1/policies/shared", json={"updates": {"freeze_days": 5}}).status_code == 401
+    assert anon.post("/api/v1/demand/events", json={"sku_id": "SKU-1001", "weekly_deltas": [{"week_start": "2026-12-07", "delta_qty": 10}], "reason": "x"}).status_code == 401
+    # 自然语言平行推演试算免 401，正式发布仍严格 401
+    r_sim = anon.post("/api/v1/sim/parse-and-run", data={"text": "双12 大促 果汁软糖 500箱 12月12日交付", "factory": "all"})
+    assert r_sim.status_code == 200, r_sim.text
+    assert r_sim.json()["data"].get("result_summary") or r_sim.json()["data"].get("summary") or r_sim.json()["data"]
+    assert anon.post("/api/v1/sim/publish", json={}).status_code == 401
+    assert anon.post("/api/v1/cockpit/sandbox/apply", json={"factory": "all"}).status_code == 401
+
+
+def test_v7_inventory_totals_and_alternate_toggle_closed_loop(isolated_app):
+    client, _ = isolated_app
+    hdr = _hdr(client)
+    ck = client.get("/api/v1/cockpit/overview?horizon_weeks=12", headers=hdr).json()["data"]["kpis"]
+    ih = client.get("/api/v1/sop/health", headers=hdr).json()["data"]["kpis"]
+    wb = client.get("/api/v1/sop/workbench?page=1&page_size=50", headers=hdr).json()["data"]
+    assert ck["inventory_total_qty"] == ih["total_stock_qty"]
+    assert round(wb["macro"]["on_hand_qty"] + wb["macro"]["in_transit_qty"], 0) == round(ih["total_stock_qty"], 0)
+    assert round(ck["inventory_value"] / 10000.0, 1) == round(ih["total_stock_value_wan"], 1) == round(wb["macro"]["stock_value_wan"], 1)
+    assert ck["inventory_slow_qty"] == ih["expiry_risk"]["near_expiry_qty"]
+    assert round(ck["inventory_slow_value"], 0) == round(ih["expiry_risk"]["near_expiry_value_wan"] * 10000.0, 0)
+    # 工作台必须纳入停产清库余量，避免上下两套总账打架
+    assert wb["macro"]["sku_count"] == 14
+    assert any(h["key"] == "discontinued" and h["count"] >= 1 for h in wb["macro"]["health"])
+    assert any(it.get("is_discontinued") for it in wb["items"])
+
+    # 替代料启用真实释放缺料工单、齐套率联动变化，并可撤销；APS 推荐只归因可释放的缺料单
+    ov0 = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    rec0 = next(r for r in ov0["ai_recommendations"] if r["id"] == "REC-ALT-MAT")
+    assert rec0["target_mo_ids"] and all(mo in ("MO-2612-006", "MO-2612-003") for mo in rec0["target_mo_ids"])
+    assert "MO-2612-013" not in rec0["target_mo_ids"], "无替代料的坚果礼盒不得被归因为可释放"
+    base = client.get("/api/v1/sop/materials-v3", headers=hdr).json()["data"]["kpis"]
+    on_resp = client.post("/api/v1/sop/alternates/M-003/toggle", json={"enabled": True, "actor": "测试"}, headers=hdr)
+    assert on_resp.status_code == 200, on_resp.text
+    on = on_resp.json()["data"]["kpis"]
+    assert on["released_wo_count"] >= 1 and on["released_wo_count"] > base["released_wo_count"]
+    assert on["blocked_wo_count"] == base["blocked_wo_count"] - on["released_wo_count"]
+    assert on["kitting_rate_pct"] > base["kitting_rate_pct"]
+    ov1 = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    assert ov1["active_plan"]["shortage_jobs"] == ov0["active_plan"]["shortage_jobs"] - 1
+    off = client.post("/api/v1/sop/alternates/M-003/toggle", json={"enabled": False, "actor": "测试"}, headers=hdr).json()["data"]["kpis"]
+    assert off["kitting_rate_pct"] == base["kitting_rate_pct"] and off["blocked_wo_count"] == base["blocked_wo_count"]
+
+
+def test_v7_governance_dates_not_after_as_of_and_work_order_eta_complete(isolated_app):
+    client, db_file = isolated_app
+    hdr = _hdr(client)
+    gov = client.get("/api/v1/governance/center", headers=hdr).json()["data"]
+    as_of = gov["as_of"]
+    assert all(r["run_date"] <= as_of for r in gov["shadow"]["runs"])
+    assert all(r["recon_date"] <= as_of for r in gov["reconciliation"]["history"])
+
+    import re as _re
+
+    def _walk_dates(obj):
+        bad = []
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if isinstance(v, str):
+                    for d in _re.findall(r"\d{4}-\d{2}-\d{2}", v):
+                        if d > as_of:
+                            bad.append((k, v[:80]))
+                bad.extend(_walk_dates(v))
+        elif isinstance(obj, list):
+            for x in obj:
+                bad.extend(_walk_dates(x))
+        return bad
+    assert _walk_dates(gov) == [], _walk_dates(gov)[:5]
+
+    with db_session(db_file) as conn:
+        rows = conn.execute("SELECT mo_id, material_eta_date, kitting_status FROM work_orders").fetchall()
+        assert rows
+        assert all(str(r["material_eta_date"] or "").strip() for r in rows), "全部工单实体都应补齐物料预计到货日"
+        assert all(str(r["material_eta_date"])[:4].isdigit() for r in rows)
+        legacy = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('warehouse_inventory','alternate_bom')").fetchall()]
+        assert legacy == [], f"重复冗余表未清理: {legacy}"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { apiGet, apiPost, apiPut, fmtNum } from '../api/client';
 import { RichHoverCard } from './RichHoverCard';
 import { SlideDrawer } from './SlideDrawer';
@@ -46,6 +46,8 @@ interface WorkbenchItem {
   wh_count: number;
   health_key: string;
   health_label: string;
+  sku_status?: string;
+  is_discontinued?: boolean;
   unit_price: number;
   unit_cost: number;
   stock_value_yuan: number;
@@ -96,65 +98,13 @@ interface SkuDetail {
   params: { reorder_mode: string; moq_qty: number; max_stock_days: number; transfer_floor_days: number; updated_by: string; updated_at: string };
 }
 
-interface DrpTransfer {
-  proposal_id: string;
-  kind: string;
-  sku_id: string;
-  sku_name: string;
-  category: string;
-  unit: string;
-  qty: number;
-  pallet_qty?: number;
-  pallets?: number;
-  moq_qty?: number;
-  moq_batches?: number;
-  from_warehouse_code?: string;
-  from_warehouse_name?: string;
-  to_warehouse_code?: string;
-  to_warehouse_name?: string;
-  warehouse_name?: string;
-  discount_pct?: number;
-  line_code?: string;
-  route_id?: string;
-  allocated_freight_yuan?: number;
-  status: string;
-}
-
-interface DrpRoute {
-  route_id: string;
-  from_warehouse_name: string;
-  to_warehouse_name: string;
-  item_count: number;
-  total_qty: number;
-  trucks: number;
-  freight_yuan: number;
-  load_utilization_pct: number;
-  item_proposal_ids: string[];
-}
-
-interface DrpPlan {
-  routes: DrpRoute[];
-  transfers: DrpTransfer[];
-  produces: DrpTransfer[];
-  promos: DrpTransfer[];
-  kpis: {
-    pending_count: number;
-    approved_count: number;
-    truck_count: number;
-    freight_yuan: number;
-    transfer_qty: number;
-    produce_qty: number;
-    promo_qty: number;
-    pallet_qty_rule: string;
-  };
-}
-
 const HEALTH_TONE: Record<string, string> = {
   shortage: 'pill-risk',
   expiry: 'pill-info',
   low: 'pill-warn',
   overstock: 'pill-info',
   healthy: 'pill-ok',
+  discontinued: 'pill-neutral',
 };
 
 export default function InventoryWorkbench({ factory, refreshKey }: { factory: string; refreshKey?: number }) {
@@ -170,10 +120,6 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
   const [detail, setDetail] = useState<SkuDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState('');
-  const [drp, setDrp] = useState<DrpPlan | null>(null);
-  const [drpPicked, setDrpPicked] = useState<Set<string>>(() => new Set());
-  const [drpBusy, setDrpBusy] = useState(false);
-  const [drpOpen, setDrpOpen] = useState(true);
 
   // 行内参数编辑
   const [paramSku, setParamSku] = useState('');
@@ -210,23 +156,23 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
     }
   }, [category, search, health, factory, page, pushToast]);
 
-  const loadDrp = useCallback(async () => {
-    try {
-      const res = await apiGet<DrpPlan>('/sop/drp/plan', { factory });
-      setDrp(res);
-    } catch {
-      setDrp(null);
-    }
-  }, [factory]);
-
-  useEffect(() => { void load(1); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [category, search, health, factory, refreshKey]);
-  useEffect(() => { void loadDrp(); }, [loadDrp, refreshKey]);
-
-  const pendingDrp = useMemo(() => {
-    if (!drp) return [] as DrpTransfer[];
-    return [...drp.transfers, ...drp.produces, ...drp.promos].filter((p) => p.status !== '已下发');
-  }, [drp]);
-
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    apiGet<WorkbenchResponse>('/sop/workbench', { category, search, health, factory, page: 1, page_size: 20 })
+      .then((res) => {
+        if (!alive) return;
+        setData(res);
+        setPage(res.pagination.page);
+      })
+      .catch((e) => {
+        if (alive) pushToast('err', `库存工作台加载失败：${(e as Error).message}`);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => { alive = false; };
+  }, [category, search, health, factory, refreshKey, pushToast]);
   async function openDetail(skuId: string) {
     setDetailOpen(true);
     setDetailLoading(true);
@@ -313,7 +259,6 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
       );
       await reloadDetail(detail.sku.sku_id);
       await load(page);
-      await loadDrp();
       refreshAll();
     } catch (e) {
       pushToast('err', `安全库存保存失败：${(e as Error).message}`);
@@ -349,40 +294,6 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
     }
   }
 
-  async function approveDrp(ids: string[]) {
-    if (!ids.length) {
-      pushToast('warn', '请先勾选要下发的 DRP 建议单');
-      return;
-    }
-    setDrpBusy(true);
-    try {
-      const res = await apiPost<{ approved: { proposal_id: string; kind: string; qty: number }[]; skipped: { proposal_id: string; reason: string }[] }>('/sop/drp/approve', {
-        proposal_ids: ids,
-        factory,
-        actor: currentUser.display_name,
-        note: 'DRP 工作台批量下发',
-      });
-      pushToast('ok', `DRP 批量下发完成：成功 ${res.approved.length} 条，跳过 ${res.skipped.length} 条${res.skipped[0] ? `（${res.skipped[0].reason}）` : ''}`);
-      setDrpPicked(new Set());
-      await load(page);
-      await loadDrp();
-      refreshAll();
-    } catch (e) {
-      pushToast('err', `DRP 下发失败：${(e as Error).message}`);
-    } finally {
-      setDrpBusy(false);
-    }
-  }
-
-  function toggleDrp(id: string) {
-    setDrpPicked((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
   const metrics = (it: WorkbenchItem): { label: string; value: string }[] => [
     { label: '在库', value: it.whitebox.on_hand || '' },
     { label: '在途', value: it.whitebox.in_transit || '' },
@@ -395,8 +306,8 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
     <div className="card v3-sop-table-card" data-inventory-workbench="1">
       <div className="v3-panel-head">
         <div>
-          <h3>全网成品库存工作台（10 万级 SKU 分层分页架构）</h3>
-          <small>顶层品类宏观概览 → 服务端分页 SKU 列表（每页 20 条按需加载）→ 点击任意 SKU 下钻「分仓 × 效期批次」；任意数字悬停可白盒溯源，行内可改补货参数与旺季安全库存。</small>
+          <h3>全网成品库存台账与分仓下钻</h3>
+          <small>按品类汇总库存与健康分布，支持按 SKU 快速查找并下钻至分仓与效期批次；点击库存数字可查看构成，行内可维护补货参数与旺季安全库存。</small>
         </div>
         <button type="button" className="btn btn-sm btn-soft" onClick={() => void bulkCategorySafety()} disabled={busy === 'bulk'} data-bulk-category-safety="1">
           {busy === 'bulk' ? '调参中…' : `整品类旺季调参${category !== 'all' ? `（${category}→32天）` : ''}`}
@@ -407,7 +318,7 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
         <div className="v3-wb-macro">
           <div className="v3-wb-macro-cards">
             <div className="v3-wb-macro-card">
-              <span>在售 SKU</span><strong className="tnum">{fmtNum(data.macro.sku_count, 0)}</strong><small>服务端实时聚合</small>
+              <span>库存 SKU</span><strong className="tnum">{fmtNum(data.macro.sku_count, 0)}</strong><small>含停产清库余量</small>
             </div>
             <div className="v3-wb-macro-card">
               <span>全网在库 / 在途</span><strong className="tnum">{fmtNum(data.macro.on_hand_qty, 0)} / {fmtNum(data.macro.in_transit_qty, 0)}</strong><small>单位：箱</small>
@@ -448,7 +359,7 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
       <div className="v3-wb-toolbar">
         <input
           className="text-input v3-queue-search"
-          placeholder="输入 SKU 编码 / 商品名称，秒级穿透检索 10 万级商品"
+          placeholder="输入 SKU 编码或商品名称快速查找"
           value={searchInput}
           onChange={(e) => setSearchInput(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { setSearch(searchInput.trim()); setPage(1); } }}
@@ -458,7 +369,7 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
         {(search || category !== 'all' || health !== 'all') && (
           <button type="button" className="btn btn-sm btn-soft" onClick={() => { setSearchInput(''); setSearch(''); setCategory('all'); setHealth('all'); setPage(1); }}>清空筛选</button>
         )}
-        <span className="sub-text">当前筛选 {data?.pagination.total ?? 0} 条 · 第 {data?.pagination.page ?? 1} / {data?.pagination.total_pages ?? 1} 页（按需分页，不全量加载）</span>
+        <span className="sub-text">当前筛选 {data?.pagination.total ?? 0} 条 · 第 {data?.pagination.page ?? 1} / {data?.pagination.total_pages ?? 1} 页</span>
       </div>
 
       <div className="tbl-wrap">
@@ -483,7 +394,7 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
               <tr key={it.sku_id} data-wb-sku={it.sku_id}>
                 <td>
                   <button type="button" className="v3-link-btn" style={{ fontWeight: 700 }} onClick={() => void openDetail(it.sku_id)}>{it.sku_name}</button>
-                  <div className="v3-cell-sub tnum">{it.sku_id} · {it.demand_class} · {it.wh_count} 仓</div>
+                  <div className="v3-cell-sub tnum">{it.sku_id} · {it.demand_class} · {it.wh_count} 仓{it.is_discontinued ? ' · 停产清库余量' : ''}</div>
                 </td>
                 <td>{it.category}</td>
                 <td>
@@ -528,76 +439,6 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
         <button type="button" className="btn btn-sm btn-soft" disabled={(data?.pagination.page ?? 1) <= 1 || loading} onClick={() => void load(page - 1)}>上一页</button>
         <span className="tnum">第 {data?.pagination.page ?? 1} / {data?.pagination.total_pages ?? 1} 页 · 每页 20 条</span>
         <button type="button" className="btn btn-sm btn-soft" disabled={!data?.pagination.has_more || loading} onClick={() => void load(page + 1)} data-wb-next-page="1">下一页</button>
-      </div>
-
-      {/* DRP 补货 / 调拨 / 清仓集单工作台 */}
-      <div className="v3-drp-card" data-drp-panel="1">
-        <div className="v3-panel-head">
-          <div>
-            <h3>DRP 补货与调拨审批工作台（整托 · MOQ · 同线多品拼车 TLB）</h3>
-            <small>{drp?.kpis.pallet_qty_rule || '调拨按整托取整；补产按 MOQ；同线路多品拼车集单'} · 支持批量勾选下发，调拨真实移库、补产真实生成 APS 工单、促销真实写入共识。</small>
-          </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <span className="pill pill-warn">待审批 {drp?.kpis.pending_count ?? 0} 条</span>
-            <button type="button" className="btn btn-sm btn-soft" onClick={() => setDrpOpen((v) => !v)}>{drpOpen ? '收起' : '展开'}</button>
-          </div>
-        </div>
-        {drpOpen && drp && (
-          <>
-            <div className="v3-drp-kpis">
-              <span>待审批 <b>{drp.kpis.pending_count}</b> 条</span>
-              <span>拼车整车 <b>{drp.kpis.truck_count}</b> 车 · 干线运费 <b>¥{fmtNum(drp.kpis.freight_yuan / 10000, 2)} 万</b></span>
-              <span>整托调拨 <b>{fmtNum(drp.kpis.transfer_qty, 0)}</b> 箱 · MOQ 补产 <b>{fmtNum(drp.kpis.produce_qty, 0)}</b> 箱 · 清仓 <b>{fmtNum(drp.kpis.promo_qty, 0)}</b> 箱</span>
-              <button type="button" className="btn btn-sm btn-primary" disabled={drpBusy || drpPicked.size === 0} onClick={() => void approveDrp([...drpPicked])} data-drp-approve="1">
-                {drpBusy ? '下发中…' : `批量下发选中（${drpPicked.size}）`}
-              </button>
-              <button type="button" className="btn btn-sm btn-soft" disabled={drpBusy || pendingDrp.length === 0} onClick={() => void approveDrp(pendingDrp.map((p) => p.proposal_id))} data-drp-approve-all="1">
-                一键下发全部待审批
-              </button>
-            </div>
-            {drp.routes.length > 0 && (
-              <div className="v3-drp-routes">
-                {drp.routes.map((r) => (
-                  <div className="v3-drp-route" key={r.route_id} data-drp-route={r.route_id}>
-                    <strong>{r.from_warehouse_name} → {r.to_warehouse_name}</strong>
-                    <small>{r.item_count} 个 SKU 拼车 · 合计 {fmtNum(r.total_qty, 0)} 箱 · {r.trucks} 辆车（装载率 {r.load_utilization_pct}%）· 运费 ¥{fmtNum(r.freight_yuan, 0)}</small>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div className="tbl-wrap">
-              <table className="tbl v3-compact-tbl">
-                <thead>
-                  <tr>
-                    <th style={{ width: 36 }}><input type="checkbox" aria-label="全选待审批" checked={pendingDrp.length > 0 && pendingDrp.every((p) => drpPicked.has(p.proposal_id))} onChange={(e) => setDrpPicked(e.target.checked ? new Set(pendingDrp.map((p) => p.proposal_id)) : new Set())} /></th>
-                    <th>建议单号</th><th>类型</th><th>SKU / 商品</th><th className="num">建议数量</th><th>取整规则</th><th>线路 / 成本</th><th>状态</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {pendingDrp.length === 0 && <tr><td colSpan={8}><div className="empty-state">当前无待审批 DRP 建议单</div></td></tr>}
-                  {pendingDrp.map((p) => (
-                    <tr key={p.proposal_id} data-drp-proposal={p.proposal_id}>
-                      <td><input type="checkbox" checked={drpPicked.has(p.proposal_id)} onChange={() => toggleDrp(p.proposal_id)} aria-label={`选择 ${p.proposal_id}`} /></td>
-                      <td className="tnum">{p.proposal_id}</td>
-                      <td><span className="pill pill-info">{p.kind === 'transfer' ? '整托调拨' : p.kind === 'produce' ? 'MOQ补产' : '促销清仓'}</span></td>
-                      <td>{p.sku_id} {p.sku_name}</td>
-                      <td className="num tnum"><strong>{fmtNum(p.qty, 0)}</strong> {p.unit}</td>
-                      <td>
-                        {p.kind === 'transfer' && `整托 ${p.pallet_qty} 箱 × ${p.pallets} 托`}
-                        {p.kind === 'produce' && `MOQ ${p.moq_qty} 箱 × ${p.moq_batches} 批`}
-                        {p.kind === 'promo' && `折让 ${p.discount_pct}% · 整托 ${p.pallet_qty} 箱`}
-                      </td>
-                      <td>
-                        {p.kind === 'transfer' ? `${p.from_warehouse_code}→${p.to_warehouse_code} · 分摊运费 ¥${fmtNum(p.allocated_freight_yuan ?? 0, 0)}（${p.route_id}）` : p.kind === 'produce' ? `产线 ${p.line_code || '—'}` : `${p.warehouse_name || ''}`}
-                      </td>
-                      <td><span className="pill pill-warn">{p.status}</span></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
       </div>
 
       {/* L3 下钻抽屉：分仓 × 效期批次 + 行内参数 + 旺季安全库存 */}

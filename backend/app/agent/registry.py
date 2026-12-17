@@ -168,6 +168,7 @@ def _build_model_portfolio(conn: sqlite3.Connection, factory: str = "all", sku_i
         LEFT JOIN skus s ON s.sku_id = m.sku_id
         WHERE (? = 'all' OR s.factory_code = ?)
           AND (? = '' OR m.sku_id = ?)
+          AND COALESCE(s.status, '在售') != '停产'
         ORDER BY m.wape_baseline ASC
         """,
         (factory or "all", factory or "all", sku_id or "", sku_id or ""),
@@ -184,7 +185,8 @@ def _build_model_portfolio(conn: sqlite3.Connection, factory: str = "all", sku_i
     }
     by_model: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
-        mn = str(r["selected_model"] or "LightGBM")
+        raw_mn = str(r["selected_model"] or "").strip()
+        mn = raw_mn if raw_mn and raw_mn not in ("—", "-", "None", "null", "停产置0") else "停产清库" if raw_mn == "停产置0" else "其他时序模型"
         by_model.setdefault(mn, []).append(dict(r))
     total_n = len(rows) or 1
     distribution = []

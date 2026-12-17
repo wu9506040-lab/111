@@ -317,11 +317,61 @@ def refresh_seasonal_baseline(conn: sqlite3.Connection) -> dict[str, Any]:
     return {"updated": updated, "version": version, "skus": report}
 
 
+def clean_negative_history(conn: sqlite3.Connection) -> int:
+    """KB-005 退货负值闭环：历史销量底表禁止残留未解释负值，负 actual_qty/raw_qty/order_qty 一律归零留痕。"""
+    rows = conn.execute(
+        """
+        SELECT id, actual_qty, raw_qty, order_qty, clean_adj, anomaly_note, channel_sellout_qty, uncensored_qty
+        FROM sales_history
+        WHERE actual_qty < 0 OR raw_qty < 0 OR order_qty < 0 OR channel_sellout_qty < 0 OR uncensored_qty < 0
+        """
+    ).fetchall()
+    fixed = 0
+    for r in rows:
+        old_act = float(r["actual_qty"] or 0.0)
+        old_raw = float(r["raw_qty"] or 0.0)
+        raw_new = max(0.0, old_raw)
+        act_new = max(0.0, old_act)
+        clean_adj_new = round(act_new - raw_new, 2) if old_raw != 0 or old_act != 0 else 0.0
+        note = str(r["anomaly_note"] or "").strip()
+        trail = f"V7.1 退货负值清洗：原始 actual_qty={old_act:g} 箱 / raw_qty={old_raw:g} 箱已归零，退出训练与曲线口径，原值留痕"
+        if "退货负值清洗" not in note:
+            note = (note + "；" + trail) if note else trail
+        unc = r["uncensored_qty"]
+        unc_new = None if (unc is None or float(unc) < 0) else float(unc)
+        conn.execute(
+            """
+            UPDATE sales_history
+            SET actual_qty = ?, raw_qty = ?, order_qty = CASE WHEN COALESCE(order_qty, 0) < 0 THEN 0 ELSE COALESCE(order_qty, 0) END,
+                clean_adj = ?, quality_flag = '负值已清洗归零', anomaly_note = ?,
+                channel_sellout_qty = CASE WHEN COALESCE(channel_sellout_qty, 0) < 0 THEN 0 ELSE COALESCE(channel_sellout_qty, 0) END, uncensored_qty = ?
+            WHERE id = ?
+            """,
+            (act_new, raw_new, clean_adj_new, note, unc_new, int(r["id"])),
+        )
+        fixed += 1
+    if fixed:
+        # 同步刷新依赖历史窗口的统计基线，避免旧负值残留影响
+        try:
+            refresh_seasonal_baseline(conn)
+        except Exception:
+            pass
+    return fixed
+
+
 def ensure_v7_foundation(conn: sqlite3.Connection) -> dict[str, Any]:
-    """幂等升级入口：确保 104 周历史 + 真季节基线，并写入一次性标记。"""
+    """幂等升级入口：确保 104 周历史 + 真季节基线 + 负值清洗闭环，并写入一次性标记。"""
+    neg_fixed = clean_negative_history(conn)
     flag = conn.execute("SELECT val FROM system_kv WHERE k = ?", (V7_FOUNDATION_FLAG,)).fetchone()
     if flag and str(flag["val"] or "").startswith("1"):
-        return {"changed": False, "history_weeks": TARGET_HISTORY_WEEKS}
+        if neg_fixed:
+            try:
+                from backend.app.db.cache import bump_write_version
+
+                bump_write_version(conn)
+            except Exception:
+                pass
+        return {"changed": bool(neg_fixed), "history_weeks": TARGET_HISTORY_WEEKS, "negative_cleaned": neg_fixed}
     hist_res = ensure_two_year_history(conn)
     base_res = refresh_seasonal_baseline(conn)
     stamp = date.today().isoformat()

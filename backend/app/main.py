@@ -109,6 +109,9 @@ def ensure_platform_ready() -> None:
                 from backend.app.services import data_foundation
 
                 data_foundation.ensure_v7_foundation(conn)
+                from backend.app.services import aps as _aps_sync
+
+                _aps_sync.sync_all_work_order_material_etas(conn)
                 tracing.ensure_demo_traces(conn)
                 recovered = job_runner.recover_stale_jobs(conn)
                 _log_json("INFO", "platform_ready", dialect=dialect, env=get_settings().platform_env, recovered_jobs=recovered)

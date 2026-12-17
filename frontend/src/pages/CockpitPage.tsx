@@ -110,7 +110,7 @@ interface CockpitV3 {
     avg_cost: number;
     avg_margin_per_unit: number;
     future8_weeks: number;
-    fill_breakdown?: { key: string; label: string; count: number; qty: number }[];
+    fill_breakdown?: { key: string; label: string; count: number; qty: number; mo_ids?: string[] }[];
     aps_fill_total_jobs?: number;
     aps_fill_late_jobs?: number;
     aps_fill_overflow_jobs?: number;
@@ -546,6 +546,9 @@ export default function CockpitPage() {
   }
 
   const fmtInvQty = (q: number) => (invSmallCases ? `${fmtNum(q, 0)} 箱` : `${fmtNum(q / 10000, 2)} 万箱`);
+  const fillMoBullets = (kpis.fill_breakdown ?? [])
+    .filter((b) => (b.mo_ids?.length ?? 0) > 0)
+    .map((b) => `${b.label}（${b.count} 笔）：${(b.mo_ids ?? []).join('、')}`);
 
   const kpiCards: {
     key: string;
@@ -596,7 +599,7 @@ export default function CockpitPage() {
         { label: '8 周产能缺口（需求−产能）', value: `${fmtNum(kpis.capacity_gap_units, 0)} 箱`, tone: kpis.capacity_gap_units > 0 ? 'warn' : 'ok' },
         { label: '14 天产线平均负荷', value: `${kpis.aps_load_pct}%（已排 ${fmtNum(kpis.aps_scheduled_hours, 0)}h / 可用 ${fmtNum(kpis.aps_available_hours, 0)}h）` },
       ],
-      hoverBullets: ['缺料拦截可在「库存健康 → 原料齐套」启用替代料解锁；故障延期可在「智能排产」调班或切备线。'],
+      hoverBullets: [...fillMoBullets, '与智能排产页顶部 OTD 白盒共用同一工单分类器，四类计数与明细单号 100% 同源。'],
       hoverRoute: '/aps',
     },
     {

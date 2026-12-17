@@ -46,6 +46,8 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("skus", "pallet_qty", "INTEGER NOT NULL DEFAULT 50"),
     # V3.1 产销全闭环：工单拖拽指定排程起始日
     ("work_orders", "pinned_start_date", "TEXT NOT NULL DEFAULT ''"),
+    # V7.1 缺料受阻工单物料预计到货日 ETA（齐套硬约束贯通工单实体与甘特图左拖拦截）
+    ("work_orders", "material_eta_date", "TEXT NOT NULL DEFAULT ''"),
     # V4.0 商用级排产与统一事件沙箱：精细班次起排小时、人工锁单、工序与半成品层级、多工位并发与沙箱候选方案
     ("work_orders", "pinned_start_hour", "REAL"),
     ("work_orders", "is_locked", "INTEGER NOT NULL DEFAULT 0"),
@@ -268,21 +270,6 @@ def _ensure_v3_phase3_schema(conn: Any) -> None:
     )
     conn.execute(
         """
-        CREATE TABLE IF NOT EXISTS warehouse_inventory (
-            warehouse_code TEXT NOT NULL,
-            sku_id TEXT NOT NULL,
-            on_hand REAL NOT NULL DEFAULT 0,
-            in_transit REAL NOT NULL DEFAULT 0,
-            safety_stock REAL NOT NULL DEFAULT 0,
-            avg_wk_demand REAL NOT NULL DEFAULT 0,
-            min_shelf_life_days INTEGER NOT NULL DEFAULT 90,
-            total_shelf_life_days INTEGER NOT NULL DEFAULT 180,
-            PRIMARY KEY (warehouse_code, sku_id)
-        )
-        """
-    )
-    conn.execute(
-        """
         CREATE TABLE IF NOT EXISTS freight_matrix (
             from_warehouse_code TEXT NOT NULL,
             to_warehouse_code TEXT NOT NULL,
@@ -291,24 +278,6 @@ def _ensure_v3_phase3_schema(conn: Any) -> None:
             lead_time_days INTEGER NOT NULL DEFAULT 2,
             unit_freight_yuan REAL NOT NULL DEFAULT 7.0,
             PRIMARY KEY (from_warehouse_code, to_warehouse_code)
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS alternate_bom (
-            material_id TEXT NOT NULL,
-            alt_material_id TEXT NOT NULL,
-            alt_material_name TEXT NOT NULL,
-            supplier TEXT NOT NULL DEFAULT '',
-            available_qty REAL NOT NULL DEFAULT 0,
-            unit TEXT NOT NULL DEFAULT 'kg',
-            conversion_ratio REAL NOT NULL DEFAULT 1.0,
-            cost_delta_pct REAL NOT NULL DEFAULT 0.0,
-            is_enabled INTEGER NOT NULL DEFAULT 0,
-            approved_by TEXT NOT NULL DEFAULT '品控部',
-            updated_at TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (material_id, alt_material_id)
         )
         """
     )
@@ -432,6 +401,12 @@ def _ensure_v3_phase3_schema(conn: Any) -> None:
             """
         )
 
+    # 清理历史上两对结构与数据完全重复的冗余表：统一保留 warehouse_sku_stock / material_alternates 单一真值源
+    try:
+        conn.execute("DROP TABLE IF EXISTS warehouse_inventory")
+        conn.execute("DROP TABLE IF EXISTS alternate_bom")
+    except Exception:
+        pass
 
 def _backfill_demo_aps_samples(conn: Any) -> None:
     """幂等补齐演示所需的多工序静置与第二张 Day 1 冻结工单，不改动库存缺口 / 排程冲突 / OTD 口径。"""

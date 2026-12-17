@@ -6767,3 +6767,182 @@ body {
 .v3-wb-safety-form h4 { margin: 0 0 6px; font-size: 12px; color: #166534; }
 .is-highlight-row { background: #fef9c3 !important; box-shadow: inset 3px 0 0 #eab308; }
 .v3-kpi-foot .v3-link-btn { margin-left: 6px; white-space: nowrap; }
+
+/* ===================== V7.2 封版：界面去冗余 / 对齐 / 防重叠 / 可读性 ===================== */
+/* 需求主图：统一用同一坐标公式绘制未来区底色、今日分界线与底部历史/未来色条，像素级对齐 */
+.v3-demand-chart { position: relative; }
+.v3-demand-chart::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 18px;
+  left: calc(60px + (100% - 80px) * var(--seam, 0.5));
+  right: 0;
+  background: rgba(239, 246, 255, 0.66);
+  border-radius: 4px;
+  z-index: 0;
+  pointer-events: none;
+}
+.v3-demand-chart .recharts-wrapper { position: relative; z-index: 1; }
+.v3-demand-seam-line {
+  position: absolute;
+  top: 0;
+  bottom: 16px;
+  left: calc(60px + (100% - 80px) * var(--seam, 0.5));
+  border-left: 1.5px dashed #f59e0b;
+  z-index: 3;
+  pointer-events: none;
+}
+.v3-demand-seam-line span {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  background: #f59e0b;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  border-radius: 999px;
+  padding: 2px 9px;
+  box-shadow: 0 2px 6px rgba(245, 158, 11, 0.25);
+}
+.v3-demand-zone-label {
+  position: absolute;
+  top: 8px;
+  right: 22px;
+  z-index: 3;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #1d4ed8;
+  pointer-events: none;
+}
+.v3-phase-strip {
+  margin: 0 20px 0 60px !important;
+  display: flex;
+  height: 22px;
+  border-radius: 5px;
+  overflow: hidden;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.v3-phase-strip .is-history,
+.v3-phase-strip .is-future {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-sizing: border-box;
+}
+.v3-matrix-wrap {
+  max-height: none !important;
+  overflow-x: auto !important;
+  overflow-y: visible !important;
+}
+
+/* 商业活动管理弹窗：固定列宽 + 自动换行，彻底消除列间文字撞车 */
+.v3-act-table { table-layout: fixed; width: 100%; }
+.v3-act-table th,
+.v3-act-table td {
+  white-space: normal !important;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+  line-height: 1.5;
+  padding: 7px 6px;
+  font-size: 11.5px;
+}
+.v3-act-table th { white-space: nowrap !important; font-size: 11px; padding: 7px 5px; }
+.v3-act-table td .pill { white-space: nowrap; }
+.v3-act-table td:last-child span { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+.v3-act-table td:last-child .btn { width: 100%; padding: 2px 4px; height: 22px; font-size: 10px; }
+
+/* 原料齐套表 & 治理中心对账表：列宽合理 + 自动换行，关键内容完整可读 */
+.v3-mat-table { table-layout: fixed; width: 100%; }
+.v3-mat-table th,
+.v3-mat-table td {
+  white-space: normal !important;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+  line-height: 1.45;
+  padding: 7px 6px;
+  font-size: 11.5px;
+}
+.v3-mat-table th { font-size: 10.5px; padding: 7px 5px; }
+.v3-mat-table .v3-mo-wrap { white-space: normal !important; line-height: 1.5; }
+.v3-mat-table .v3-alt-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; white-space: normal !important; }
+.v3-mat-table .v3-alt-info strong { display: block; white-space: normal !important; word-break: break-word; line-height: 1.4; }
+.v3-mat-table .v3-alt-info small { display: block; white-space: normal; line-height: 1.4; }
+.v3-mat-table .btn { white-space: nowrap; }
+.v3-gov-recon-table { table-layout: fixed; width: 100%; }
+.v3-gov-recon-table th,
+.v3-gov-recon-table td { padding: 7px 6px; font-size: 11.5px; vertical-align: top; }
+.v3-gov-recon-table th { white-space: normal !important; line-height: 1.35; }
+.gov-table-wrap { overflow-x: hidden; max-height: 360px; }
+.gov-cell-note { white-space: normal !important; word-break: break-word; overflow-wrap: anywhere; max-width: none !important; line-height: 1.5; }
+
+/* APS 甘特图：三档缩放统一画布宽度，表头/冻结线/轨道同源换算 */
+.v3-gantt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: nowrap; }
+.v3-gantt-head > div:first-child { min-width: 0; flex: 1; }
+.v3-gantt-tools { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex: none; }
+.v3-gantt-tools .seg-group { flex: none; }
+.v3-gantt-cal { display: inline-flex; align-items: center; gap: 3px; flex-wrap: nowrap; }
+.v3-gantt-cal .btn { white-space: nowrap; padding-left: 6px; padding-right: 6px; }
+.v3-gantt-cal .v3-date-input { width: 122px; }
+.v3-gantt-tools .v3-queue-search { width: 124px; }
+.v3-gantt-tools .sop-risk-check { white-space: nowrap; font-size: 11px; }
+.v3-gantt-wrap { overflow-x: auto; }
+.v3-gantt-wrap.zoom-shift .v3-gantt-days-grid,
+.v3-gantt-wrap.zoom-shift .v3-gantt-daily-strip,
+.v3-gantt-wrap.zoom-shift .v3-track-grid,
+.v3-gantt-wrap.zoom-hour .v3-gantt-days-grid,
+.v3-gantt-wrap.zoom-hour .v3-gantt-daily-strip,
+.v3-gantt-wrap.zoom-hour .v3-track-grid { min-width: 0 !important; }
+.v3-gantt-wrap .v3-gantt-zone-row,
+.v3-gantt-wrap .v3-gantt-days-row,
+.v3-gantt-wrap .v3-gantt-line-group {
+  width: var(--gantt-canvas-w, 100%);
+  min-width: 100%;
+  box-sizing: border-box;
+}
+.v3-zoom-sub {
+  display: flex;
+  width: 100%;
+  gap: 2px;
+  margin-top: 2px;
+  font-style: normal;
+  font-size: 8.5px;
+  line-height: 1.25;
+  color: #475569;
+  white-space: nowrap;
+  overflow: visible;
+  max-width: none;
+}
+.v3-zoom-sub.is-shift span { flex: 1; min-width: 0; text-align: center; padding: 1px 0; border-radius: 2px; background: rgba(59, 130, 246, 0.1); }
+.v3-zoom-sub.is-shift span:last-child { background: rgba(245, 158, 11, 0.16); }
+.v3-zoom-sub.is-hour { justify-content: space-between; font-size: 8.5px; color: #64748b; }
+.v3-gantt-wrap.zoom-shift .v3-track-cell:not(.is-wknd) {
+  background-image: linear-gradient(90deg, rgba(59, 130, 246, 0.07) 0 50%, rgba(245, 158, 11, 0.09) 50% 100%) !important;
+}
+.v3-gantt-wrap.zoom-hour .v3-track-cell:not(.is-wknd) {
+  background-image: linear-gradient(90deg, rgba(148, 163, 184, 0.22) 1px, transparent 1px) !important;
+  background-size: 12.5% 100% !important;
+}
+.v3-gantt-job { overflow: hidden; white-space: nowrap; }
+.v3-gantt-job > * { flex-shrink: 0; white-space: nowrap; }
+.v3-v5-tag, .v3-repl-badge, .v3-sim-badge { white-space: nowrap; flex: none; }
+.v3-gantt-job.is-overflow { background: #fff7ed; border-color: #fb923c; color: #9a3412; }
+.v3-gantt-job.is-overflow .v3-tl-dot { background: #f97316; }
+.v3-lg.is-overflow { background: #fb923c; }
+
+/* 右侧工单抽屉打开时，Toast 自动左移让位，避免遮挡底部班组/模具信息 */
+body.nonblocking-drawer-open .toast-stack {
+  right: calc(min(var(--nb-drawer-w, 440px), 94vw) + 28px);
+  bottom: 24px;
+}

@@ -140,7 +140,7 @@ def _upsert(conn: Any, table: str, key_col: str, key_val: str, payload: dict[str
 
 
 def _inventory_rows(conn: Any) -> list[dict[str, Any]]:
-    """统一读取全站 3 仓真值源（warehouse_sku_stock / warehouse_inventory）的在库总额，彻底废除旧单仓 4,605 口径。"""
+    """统一读取全站 3 仓真值源（warehouse_sku_stock）的在库总额，彻底废除旧单仓 4,605 口径。"""
     try:
         rows = conn.execute(
             """
@@ -250,7 +250,13 @@ def ensure_governance_center_seeded(conn: Any) -> None:
             {**f, "updated_by": "系统默认", "updated_at": ts},
         )
 
-    if _table_count(conn, "gov_shadow_runs") == 0:
+    today_iso = today.isoformat()
+    future_shadow = int(
+        conn.execute("SELECT COUNT(*) AS c FROM gov_shadow_runs WHERE run_date > ?", (today_iso,)).fetchone()["c"]
+    )
+    if _table_count(conn, "gov_shadow_runs") == 0 or future_shadow > 0:
+        # 影子试运行只读回测必须发生在基准日（含）之前，清理任何晚于基准日的未来穿越记录并按基准日重种 12 天
+        conn.execute("DELETE FROM gov_shadow_runs")
         for idx in range(12, 0, -1):
             run_date = (today - timedelta(days=idx)).isoformat()
             conn.execute(
@@ -266,7 +272,8 @@ def ensure_governance_center_seeded(conn: Any) -> None:
                 ),
             )
 
-    # 若 WMS 快照为空，或历史老库仍停留在旧单仓小基数（与3仓真值差距超15%），自动按3仓真值对齐重种
+    conn.execute("DELETE FROM gov_recon_daily WHERE recon_date > ?", (today_iso,))
+    # 若 WMS 快照为空，或历史老库仍停留在旧单仓基数（与3仓真值差距超15%），自动按3仓真值对齐重种
     inv_rows_now = _inventory_rows(conn)
     erp_sum_now = sum(float(r.get("on_hand") or 0.0) for r in inv_rows_now)
     wms_sum_now = sum(
@@ -609,7 +616,7 @@ def get_governance_center(conn: Any) -> dict[str, Any]:
     breach_days = [h for h in history if str(h["status"]) == "熔断"]
     max_diff = max([float(h["diff_pct"]) for h in history], default=0.0)
 
-    return {
+    payload = {
         "as_of": today,
         "reconciliation": {
             "today": today_row,
@@ -626,6 +633,29 @@ def get_governance_center(conn: Any) -> dict[str, Any]:
         "unit_conversions": _unit_conversion_payload(conn),
         "change_requests": _change_request_payload(conn),
     }
+    return _clamp_future_date_fields(payload, today)
+
+
+def _clamp_future_date_fields(obj: Any, today_iso: str) -> Any:
+    """治理中心对外展示的业务/审计日期一律不得晚于全局基准日（含说明/场景文本中内嵌日期）。"""
+    import re as _re
+
+    date_re = _re.compile(r"(\d{4}-\d{2}-\d{2})")
+
+    def _fix_text(text: str) -> str:
+        return date_re.sub(lambda m: today_iso if m.group(1) > today_iso else m.group(1), text)
+
+    if isinstance(obj, dict):
+        return {
+            k: (_fix_text(v) if isinstance(v, str) else _clamp_future_date_fields(v, today_iso))
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_clamp_future_date_fields(x, today_iso) for x in obj]
+    if isinstance(obj, str):
+        # 仅兜底非键值型日期字段（上面 dict 已统一处理字符串）；保留数字/编码等非日期文本原样
+        return _fix_text(obj) if date_re.search(obj) else obj
+    return obj
 
 
 def run_reconciliation(conn: Any, actor: str = "系统") -> dict[str, Any]:

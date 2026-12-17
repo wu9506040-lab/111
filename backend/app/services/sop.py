@@ -1352,18 +1352,6 @@ def ensure_inventory_health_seeded(conn: sqlite3.Connection) -> None:
                 cap = round(max(4000.0, used / sat) / 100.0) * 100.0
                 conn.execute("UPDATE warehouses SET capacity_cases = ? WHERE warehouse_code = ?", (cap, wcode))
 
-        # 同步规范表 warehouse_inventory
-        wi_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='warehouse_inventory'").fetchone()
-        if wi_tbl:
-            conn.execute("DELETE FROM warehouse_inventory")
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO warehouse_inventory
-                (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days)
-                SELECT warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days
-                FROM warehouse_sku_stock
-                """
-            )
         if meta_tbl:
             conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES ('v3_golden_seed_ver', ?, ?)",
@@ -1392,20 +1380,6 @@ def ensure_inventory_health_seeded(conn: sqlite3.Connection) -> None:
                     alt["approved_by"],
                     ts,
                 ),
-            )
-
-    # 同步规范表 alternate_bom（持久化替代料启用/撤销状态，重启不丢失）
-    ab_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='alternate_bom'").fetchone()
-    if ab_tbl:
-        ab_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM alternate_bom").fetchone()["c"])
-        if ab_cnt == 0:
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO alternate_bom
-                (material_id, alt_material_id, alt_material_name, supplier, available_qty, unit, conversion_ratio, cost_delta_pct, is_enabled, approved_by, updated_at)
-                SELECT material_id, alt_material_id, alt_material_name, supplier, available_qty, unit, conversion_ratio, cost_delta_pct, is_enabled, approved_by, updated_at
-                FROM material_alternates
-                """
             )
 
 
@@ -1451,6 +1425,7 @@ def get_materials_v3(
         for w in work_orders
         if str(w.get("kitting_status") or "") == "缺料"
     }
+    all_wo_ids = {str(w["mo_id"]) for w in work_orders}
     wo_detail_by_id = {str(w["mo_id"]): str(w.get("shortage_detail") or "") for w in work_orders}
 
     total_wo = max(1, len(work_orders))
@@ -1468,12 +1443,15 @@ def get_materials_v3(
         in_transit = float(m.get("in_transit") or 0.0)
         raw_gap = float(m.get("plan_week_gap") or 0.0)
         affected_all = [str(x) for x in (m.get("affected_mo") or [])]
-        # 该物料真正阻塞的缺料工单（在 real_blocked_mos 内或 shortage_detail 点名）
-        blocked_for_mat = [
-            mo for mo in real_blocked_mos
-            if mo in affected_all or (mname and mname in wo_detail_by_id.get(mo, ""))
+        # 该物料相关的受阻工单全集（按缺料明细点名，不限当前状态，确保启用替代料后释放数真实可追溯）
+        candidates_for_mat = [
+            mo for mo in all_wo_ids
+            if mo in affected_all
+            or (mname and mname in wo_detail_by_id.get(mo, ""))
+            or (mid and mid in wo_detail_by_id.get(mo, ""))
         ]
-        affected_mo = blocked_for_mat if blocked_for_mat else affected_all[:3]
+        blocked_for_mat = [mo for mo in candidates_for_mat if mo in real_blocked_mos]
+        affected_mo = blocked_for_mat if blocked_for_mat else candidates_for_mat[:3]
 
         alt = alt_by_mid.get(mid)
         alt_obj: dict[str, Any] | None = None
@@ -1484,12 +1462,15 @@ def get_materials_v3(
             is_enabled = bool(int(alt["is_enabled"] or 0))
             total_alt_avail += alt_avail
             coverable = round(alt_avail * ratio, 1)
-            can_release = len(blocked_for_mat) if (coverable >= raw_gap and (raw_gap > 0 or blocked_for_mat)) else 0
+            gap_need = max(0.0, raw_gap)
+            can_cover = coverable > 0 and (gap_need == 0 or coverable >= gap_need)
+            releasable_mos = candidates_for_mat if can_cover else []
+            can_release = len(releasable_mos)
             if is_enabled:
                 active_alt_count += 1
-                effective_gap = round(max(0.0, raw_gap - coverable), 1)
-                if effective_gap == 0 and (blocked_for_mat or raw_gap > 0):
-                    released_mos_all.update(blocked_for_mat)
+                effective_gap = round(max(0.0, raw_gap - coverable), 1) if raw_gap > 0 else 0.0
+                if can_cover and releasable_mos:
+                    released_mos_all.update(releasable_mos)
             alt_obj = {
                 "alt_material_id": str(alt["alt_material_id"]),
                 "alt_material_name": str(alt["alt_material_name"]),
@@ -1534,6 +1515,7 @@ def get_materials_v3(
             }
         )
 
+    blocked_mos_raw = set(real_blocked_mos) | set(released_mos_all)
     blocked_mos_eff = blocked_mos_raw - released_mos_all
     enriched.sort(
         key=lambda x: (
@@ -1580,28 +1562,23 @@ def toggle_material_alternate(
         "UPDATE material_alternates SET is_enabled = ?, updated_at = ? WHERE material_id = ?",
         (1 if enabled else 0, ts, material_id),
     )
-    ab_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='alternate_bom'").fetchone()
-    if ab_tbl:
-        conn.execute(
-            "UPDATE alternate_bom SET is_enabled = ?, updated_at = ? WHERE material_id = ?",
-            (1 if enabled else 0, ts, material_id),
-        )
-    # 联动更新受该原料阻塞的工单齐套状态，并清除 APS 缓存使排产页与总览 OTD 即时刷新
+    # 联动更新受该原料阻塞的工单齐套状态（仅在替代料有可用量时释放），并清除 APS 缓存使排产页与总览 OTD 即时刷新
     try:
         m_row = conn.execute("SELECT material_name FROM material_inventory WHERE material_id = ?", (material_id,)).fetchone()
         m_name = str(m_row["material_name"]) if m_row else ""
-        if m_name:
+        coverable = float(row["available_qty"] or 0.0) * max(0.1, float(row["conversion_ratio"] or 1.0))
+        if coverable > 0:
             if enabled:
                 conn.execute(
                     "UPDATE work_orders SET kitting_status = '齐套', notes = CASE WHEN notes LIKE '%替代料%' THEN notes ELSE notes || ' [已启用替代料]' END "
-                    "WHERE kitting_status = '缺料' AND shortage_detail LIKE ?",
-                    (f"%{m_name}%",),
+                    "WHERE kitting_status = '缺料' AND (shortage_detail LIKE ? OR shortage_detail LIKE ? OR shortage_detail LIKE ?)",
+                    (f"%{m_name}%", f"%{material_id}%", f"%{row['alt_material_name']}%"),
                 )
             else:
                 conn.execute(
                     "UPDATE work_orders SET kitting_status = '缺料' "
-                    "WHERE notes LIKE '%[已启用替代料]%' AND shortage_detail LIKE ?",
-                    (f"%{m_name}%",),
+                    "WHERE notes LIKE '%[已启用替代料]%' AND (shortage_detail LIKE ? OR shortage_detail LIKE ?)",
+                    (f"%{m_name}%", f"%{material_id}%"),
                 )
         conn.execute("DELETE FROM active_aps_meta")
         conn.execute("DELETE FROM active_aps_schedule")
@@ -2419,13 +2396,6 @@ def update_warehouse_safety_stock(
             "UPDATE warehouse_sku_stock SET safety_stock = ? WHERE sku_id = ? AND warehouse_code = ?",
             (new_ss, sid, wcode),
         )
-        try:
-            conn.execute(
-                "UPDATE warehouse_inventory SET safety_stock = ? WHERE sku_id = ? AND warehouse_code = ?",
-                (new_ss, sid, wcode),
-            )
-        except sqlite3.OperationalError:
-            pass
         tot_row = conn.execute(
             "SELECT SUM(safety_stock) AS tot_ss FROM warehouse_sku_stock WHERE sku_id = ?",
             (sid,),
@@ -2571,10 +2541,6 @@ def bulk_update_safety_stock(
             )
         else:
             conn.execute("UPDATE warehouse_sku_stock SET safety_stock = ? WHERE sku_id = ? AND warehouse_code = ?", (new_ss, sid, wcode))
-            try:
-                conn.execute("UPDATE warehouse_inventory SET safety_stock = ? WHERE sku_id = ? AND warehouse_code = ?", (new_ss, sid, wcode))
-            except sqlite3.OperationalError:
-                pass
         changed += 1
         if len(samples) < 8:
             samples.append({"sku_id": sid, "warehouse_code": wcode, "old": old_ss, "new": new_ss})
@@ -3019,6 +2985,7 @@ def get_inventory_workbench(
     base_cte = """
         WITH agg AS (
             SELECT s.sku_id, s.sku_name, s.category, s.main_line, COALESCE(s.unit,'箱') AS unit,
+                   COALESCE(s.status,'在售') AS sku_status,
                    COALESCE(s.demand_class,'AX') AS demand_class,
                    COALESCE(s.unit_price, 0) AS unit_price, COALESCE(s.unit_cost, 0) AS unit_cost,
                    COALESCE(s.pallet_qty, 50) AS pallet_qty,
@@ -3032,14 +2999,14 @@ def get_inventory_workbench(
                    COUNT(DISTINCT ws.warehouse_code) AS wh_count
             FROM skus s
             JOIN warehouse_sku_stock ws ON ws.sku_id = s.sku_id
-            WHERE COALESCE(s.status,'在售') != '停产'
-              AND (? = 'all' OR s.factory_code = ?)
+            WHERE (? = 'all' OR s.factory_code = ?)
               AND (? = 'all' OR ws.warehouse_code = ?)
-            GROUP BY s.sku_id, s.sku_name, s.category, s.main_line, s.unit, s.demand_class, s.unit_price, s.unit_cost, s.pallet_qty
+            GROUP BY s.sku_id, s.sku_name, s.category, s.main_line, s.unit, s.status, s.demand_class, s.unit_price, s.unit_cost, s.pallet_qty
         ),
         tagged AS (
             SELECT agg.*,
               CASE
+                WHEN sku_status = '停产' THEN 'discontinued'
                 WHEN life_ratio < 1.0/3.0 THEN 'expiry'
                 WHEN on_hand < safety_stock OR dos_days < 7.0 THEN 'shortage'
                 WHEN dos_days < 14.0 THEN 'low'
@@ -3059,7 +3026,8 @@ def get_inventory_workbench(
                SUM(CASE WHEN health_key='low' THEN 1 ELSE 0 END) AS low_cnt,
                SUM(CASE WHEN health_key='healthy' THEN 1 ELSE 0 END) AS healthy_cnt,
                SUM(CASE WHEN health_key='overstock' THEN 1 ELSE 0 END) AS overstock_cnt,
-               SUM(CASE WHEN health_key='expiry' THEN 1 ELSE 0 END) AS expiry_cnt
+               SUM(CASE WHEN health_key='expiry' THEN 1 ELSE 0 END) AS expiry_cnt,
+               SUM(CASE WHEN health_key='discontinued' THEN 1 ELSE 0 END) AS discontinued_cnt
         FROM tagged
         """,
         params,
@@ -3079,9 +3047,11 @@ def get_inventory_workbench(
             {"key": "overstock", "label": "积压超储", "count": int(macro_raw.get("overstock_cnt") or 0)},
             {"key": "expiry", "label": "临期呆滞", "count": int(macro_raw.get("expiry_cnt") or 0)},
         ],
-        "formula": "在库+在途按仓汇总；库存金额=∑((在库+在途)×单位成本)；DOS=在库÷(周均需求÷7)；健康度按 临期(<1/3效期) > 缺货(在库<安全线或DOS<7) > 偏低(<14天) > 积压(>42天) > 健康 互斥判定",
+        "formula": "在库+在途按仓汇总（含停产清库余量）；库存金额=∑((在库+在途)×单位成本)；DOS=在库÷(周均需求÷7)；健康度按 停产清库 / 临期(<1/3效期) / 缺货(在库<安全线或DOS<7) / 偏低(<14天) / 积压(>42天) / 健康 互斥判定",
     }
-    macro["health"].sort(key=lambda x: ["shortage", "low", "healthy", "overstock", "expiry"].index(x["key"]))
+    if int(macro_raw.get("discontinued_cnt") or 0) > 0:
+        macro["health"].append({"key": "discontinued", "label": "停产清库", "count": int(macro_raw.get("discontinued_cnt") or 0)})
+    macro["health"].sort(key=lambda x: ["shortage", "low", "healthy", "overstock", "expiry", "discontinued"].index(x["key"]))
     cat_rows = conn.execute(
         base_cte
         + """
@@ -3123,7 +3093,7 @@ def get_inventory_workbench(
     ps = max(1, min(100, int(page_size)))
     pg = max(1, int(page))
     offset = (pg - 1) * ps
-    order_sql = " ORDER BY CASE health_key WHEN 'shortage' THEN 0 WHEN 'expiry' THEN 1 WHEN 'low' THEN 2 WHEN 'overstock' THEN 3 ELSE 4 END, dos_days ASC, sku_id ASC"
+    order_sql = " ORDER BY CASE health_key WHEN 'shortage' THEN 0 WHEN 'expiry' THEN 1 WHEN 'low' THEN 2 WHEN 'overstock' THEN 3 WHEN 'discontinued' THEN 5 ELSE 4 END, dos_days ASC, sku_id ASC"
     list_params = list(qparams) + [ps, offset]
     rows = conn.execute(
         base_cte
@@ -3158,8 +3128,10 @@ def get_inventory_workbench(
                 "min_shelf_life_days": int(r["min_shelf_life_days"] or 0),
                 "life_ratio_pct": round(float(r["life_ratio"] or 1.0) * 100.0, 1),
                 "wh_count": int(r["wh_count"] or 0),
+                "sku_status": str(r["sku_status"] or "在售"),
+                "is_discontinued": str(r["sku_status"] or "在售") == "停产",
                 "health_key": str(r["health_key"]),
-                "health_label": {"shortage": "缺货断档", "low": "偏低预警", "healthy": "健康适中", "overstock": "积压超储", "expiry": "临期呆滞"}.get(str(r["health_key"]), "健康适中"),
+                "health_label": {"shortage": "缺货断档", "low": "偏低预警", "healthy": "健康适中", "overstock": "积压超储", "expiry": "临期呆滞", "discontinued": "停产清库"}.get(str(r["health_key"]), "健康适中"),
                 "unit_price": price,
                 "unit_cost": cost,
                 "stock_value_yuan": round((oh + it) * cost, 0),

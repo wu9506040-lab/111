@@ -567,7 +567,15 @@ export default function GovernanceCenter() {
                     </ResponsiveContainer>
                   </div>
                   <div className="tbl-wrap gov-table-wrap">
-                    <table className="tbl">
+                    <table className="tbl v3-gov-recon-table">
+                      <colgroup>
+                        <col style={{ width: '15%' }} />
+                        <col style={{ width: '13%' }} />
+                        <col style={{ width: '13%' }} />
+                        <col style={{ width: '9%' }} />
+                        <col style={{ width: '12%' }} />
+                        <col style={{ width: '38%' }} />
+                      </colgroup>
                       <thead>
                         <tr>
                           <th>对账日</th>

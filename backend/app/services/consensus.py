@@ -6,6 +6,7 @@ sales_history 实时推导；人工共识编辑与下拆结果持久化到 sop_c
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections import defaultdict
 from datetime import date, timedelta
@@ -248,6 +249,14 @@ def _side(event_type: str, reason: str) -> str:
     return "demand"
 
 
+
+_UNIT_JIAN_RE = re.compile(r"(\d[\d,.]*)\s*件")
+
+
+def _box_unit(text: Any) -> str:
+    """展示口径统一：将业务事件/清洗说明中残留的「N 件」统一换算显示为「N 箱」。"""
+    return _UNIT_JIAN_RE.sub(r"\1 箱", str(text or ""))
+
 def list_demand_events(conn: sqlite3.Connection, *, sku_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
     """需求侧事件清单：严格排除产线超载/缺料等供给侧异常。"""
     sql = "SELECT * FROM demand_events WHERE 1=1"
@@ -276,6 +285,9 @@ def list_demand_events(conn: sqlite3.Connection, *, sku_id: str | None = None, s
         item = dict(r)
         item["side"] = _side(str(item.get("event_type") or ""), str(item.get("reason") or ""))
         item["weeks"] = weeks.get(str(item["event_id"]), [])
+        item["reason"] = _box_unit(item.get("reason"))
+        if item.get("notes"):
+            item["notes"] = _box_unit(item.get("notes"))
         if item["side"] == "demand":
             out.append(item)
     return out
@@ -445,6 +457,8 @@ def get_scope(
                 "sku_id": str(r["sku_id"]),
                 "category": str(r["category"]),
                 "baseline_qty": float(r["baseline_qty"] or 0.0),
+                "factor_qty": float(r.get("factor_qty") or 0.0),
+                "event_qty": float(r.get("event_qty") or 0.0),
                 "current_qty": float(r["current_qty"] or 0.0),
                 "ci_lower": float(r["ci_lower"] or 0.0),
                 "ci_upper": float(r["ci_upper"] or 0.0),
@@ -517,6 +531,9 @@ def _activity_rows(conn: sqlite3.Connection, week_start: str, factory: str) -> l
             continue
         item["included"] = str(item.get("status")) == "已采纳"
         item["ignored"] = str(item.get("status")) in ("已驳回", "已拦截")
+        item["reason"] = _box_unit(item.get("reason"))
+        if item.get("title"):
+            item["title"] = _box_unit(item.get("title"))
         out.append(item)
     return out
 
@@ -829,7 +846,11 @@ def get_consensus_board(
         FROM sales_history h
         JOIN skus s ON s.sku_id = h.sku_id
         WHERE (? = 'all' OR s.factory_code = ?)
-          AND (h.is_duplicate = '是' OR h.quality_flag != '正常' OR ABS(h.clean_adj) > 0.1 OR h.stockout_days > 0)
+          AND (
+              h.is_duplicate = '是'
+              OR ABS(COALESCE(h.raw_qty, 0) - COALESCE(h.actual_qty, 0)) > 0.5
+              OR ABS(COALESCE(h.clean_adj, 0)) > 0.5
+          )
         ORDER BY h.week_start DESC
         LIMIT 16
         """,
@@ -846,11 +867,11 @@ def get_consensus_board(
             "stockout_days": int(r["stockout_days"] or 0),
             "is_duplicate": str(r["is_duplicate"] or "否") == "是",
             "quality_flag": str(r["quality_flag"] or "正常"),
-            "anomaly_note": str(r["anomaly_note"] or (
+            "anomaly_note": _box_unit(str(r["anomaly_note"] or (
                 "重复销售单据已过滤" if str(r["is_duplicate"]) == "是"
                 else f"缺货 {int(r['stockout_days'] or 0)} 天已还原需求" if int(r["stockout_days"] or 0) > 0
                 else "历史异常峰值已平滑过滤"
-            )),
+            ))),
         }
         for r in anom_rows
     ]
@@ -1354,7 +1375,7 @@ def simulate_promo_batch(
     # 读取 3 仓真实在库与安全库存
     wh_inv: dict[str, dict[str, float]] = defaultdict(lambda: {"on_hand": 0.0, "safety_stock": 0.0, "avg_wk": 0.0})
     for r in conn.execute(
-        "SELECT sku_id, SUM(on_hand) AS oh, SUM(safety_stock) AS ss, SUM(avg_wk_demand) AS aw FROM warehouse_inventory GROUP BY sku_id"
+        "SELECT sku_id, SUM(on_hand) AS oh, SUM(safety_stock) AS ss, SUM(avg_wk_demand) AS aw FROM warehouse_sku_stock GROUP BY sku_id"
     ).fetchall():
         wh_inv[str(r["sku_id"])] = {
             "on_hand": float(r["oh"] or 0.0),

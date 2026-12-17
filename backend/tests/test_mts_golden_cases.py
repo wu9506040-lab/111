@@ -128,12 +128,17 @@ def test_schema_migrations_finance_warehouses_freight_and_alternate_persistence(
         sku_cols = {str(r["name"]) for r in raw_conn.execute("PRAGMA table_info(skus)").fetchall()}
         assert {"unit_price", "unit_cost", "gross_margin", "pallet_qty"}.issubset(sku_cols)
 
-        for tbl in ("warehouses", "warehouse_inventory", "freight_matrix", "alternate_bom"):
+        for tbl in ("warehouses", "warehouse_sku_stock", "freight_matrix", "material_alternates"):
             cnt = int(raw_conn.execute(f"SELECT COUNT(*) AS c FROM {tbl}").fetchone()["c"])
             assert cnt > 0, f"规范表 {tbl} 为空"
 
-        alt_row = raw_conn.execute("SELECT is_enabled FROM alternate_bom WHERE material_id = 'M-003'").fetchone()
+        alt_row = raw_conn.execute("SELECT is_enabled FROM material_alternates WHERE material_id = 'M-003'").fetchone()
         assert alt_row is not None and int(alt_row["is_enabled"]) == 1
+        legacy_tables = {
+            str(r["name"])
+            for r in raw_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        assert "warehouse_inventory" not in legacy_tables and "alternate_bom" not in legacy_tables, "冗余重复表必须已清理"
     finally:
         raw_conn.close()
 
@@ -1031,7 +1036,12 @@ def test_v32_six_module_ssot_policy_cascade_rbac_sandbox_and_ai(isolated_app):
     assert anon_client.delete("/api/v1/aps/downtime/1").status_code == 401
     assert anon_client.post("/api/v1/demand/promo-simulate", json={"sku_ids": ["SKU-1002"], "lift_pct": 10}).status_code == 401
     assert anon_client.put("/api/v1/policies/shared", json={"updates": {"freeze_days": 5}}).status_code == 401
-    assert anon_client.post("/api/v1/sandbox/start", json={"factory": "all"}).status_code == 401
+    # 沙箱试算域对未登录访客开放（免 401 阻断），但正式转正 /commit 必须严格鉴权
+    anon_sb_resp = anon_client.post("/api/v1/sandbox/start", json={"factory": "all"})
+    assert anon_sb_resp.status_code == 200, anon_sb_resp.text
+    anon_sb_id = anon_sb_resp.json()["data"]["session_id"]
+    assert anon_sb_id
+    assert anon_client.post(f"/api/v1/sandbox/{anon_sb_id}/commit", json={"actor": "未登录访客"}).status_code == 401
 
     planner_hdr = {"X-Platform-Token": security.issue_session_token("U-PLAN", "planner", "需求计划员")}
     assert anon_client.delete("/api/v1/aps/work-orders/MO-2612-001", headers=planner_hdr).status_code == 403

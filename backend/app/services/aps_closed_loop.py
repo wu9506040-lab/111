@@ -750,7 +750,20 @@ def drag_move_work_order(
     if lrow is None:
         raise ValueError(f"目标产线不存在：{t_lc}")
 
-    # 物料齐套硬约束：所需原料现有库存不足、依赖在途到货时，开工日不得早于最晚到货 ETA
+    # 物料齐套硬约束：优先读取工单实体上已同步的物料 ETA（与 APS 白盒/甘特图同源），再按 BOM 余额复核
+    try:
+        keys_wo = set(wo.keys())
+        eta_entity = str(wo["material_eta_date"] or "")[:10] if "material_eta_date" in keys_wo else ""
+        kitting_wo = str(wo["kitting_status"] or "") if "kitting_status" in keys_wo else ""
+        # 仅对「缺料」硬阻断工单执行 ETA 硬钉拦截；部分齐套（缺口≤20%）仍按原规则允许弹性排产
+        if kitting_wo == "缺料" and eta_entity and sd_clean < eta_entity:
+            raise ValueError(
+                f"物料齐套硬约束拦截：工单 {mo_id} 物料最早到货 ETA 为 {eta_entity}，禁止早于到货日开工（目标 {sd_clean} 被拦截）"
+            )
+    except ValueError:
+        raise
+    except Exception:
+        pass
     try:
         need_rows = conn.execute(
             """
@@ -2471,12 +2484,27 @@ def parallel_add_sku_to_line(
 
     snap_id = _snapshot_before_aps_mutation(conn, f"同线并排添加SKU：{sid} {prod_qty:.0f}箱 → {lc} ({p_date} 工位{eff_slot})", f"{lc}@{sid}", actor)
 
-    # 若产线并发工位数不足，自动开放对应工位
-    if eff_slot > int(lrow["parallel_stations"] or 1):
-        conn.execute("UPDATE production_lines SET parallel_stations = ? WHERE line_code = ?", (eff_slot, lc))
-
     rate = resolve_sku_line_rate(conn, sid, lc)
     plan_h = round(max(1.0, prod_qty / max(rate, 1.0)), 2)
+    # 物理产能校验：按工位数折算当日可承载工时，禁止无上限并排导致单日 300%+ 超载
+    cur_stations = max(1, int(lrow["parallel_stations"] or 1))
+    next_stations = max(cur_stations, eff_slot)
+    hpd_line = float(lrow["hours_per_day"] or 8.0)
+    existing_day_h = sum(
+        float(x["plan_hours"] or 0.0) + float(x["setup_hours"] or 0.0)
+        for x in conn.execute(
+            "SELECT plan_hours, setup_hours FROM work_orders WHERE line_code = ? AND pinned_start_date = ?",
+            (lc, p_date),
+        ).fetchall()
+    )
+    day_cap_h = hpd_line * next_stations
+    if existing_day_h + plan_h > day_cap_h + 0.5:
+        raise ValueError(
+            f"{lc} 在 {p_date} 已有并排工时 {existing_day_h:.1f}h，新增后合计 {existing_day_h + plan_h:.1f}h 超出 {next_stations} 个工位当日产能 {day_cap_h:.0f}h；请改选其他日期或减少批量"
+        )
+    # 工位数确需增加时同步开放对应工位，容量台账按工位数同比例扩展
+    if next_stations > cur_stations:
+        conn.execute("UPDATE production_lines SET parallel_stations = ? WHERE line_code = ?", (next_stations, lc))
     existing_ids = [str(r["mo_id"]) for r in conn.execute("SELECT mo_id FROM work_orders").fetchall()]
     nums = [int(m.group(1)) for mid in existing_ids if (m := re.search(r"MO-2612-(\d+)", mid))]
     next_n = max(nums, default=200) + 1

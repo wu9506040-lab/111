@@ -5,12 +5,30 @@ import { ModalShell } from './ModalShell';
 
 const COMMIT_ROLES = ['管理层', '计划主管', '排程主管'];
 
+interface FeasibilityParsed {
+  sku_id?: string;
+  sku_name: string;
+  qty: number;
+  due_date: string;
+}
+
+interface FeasibilityResult {
+  verdict: string;
+  verdict_level: 'green' | 'yellow' | 'red' | string;
+  parsed: FeasibilityParsed;
+  inventory_check: { from_stock_qty: number; need_produce_qty: number };
+  bom_check: { is_kitted: boolean; shortage_count: number };
+  aps_simulation?: { affected_mos?: unknown[] };
+  reply_script: string;
+  commit_payload: Record<string, unknown>;
+}
+
 export function OrderFeasibilityModal({ open, onClose, onCommitted }: { open: boolean; onClose: () => void; onCommitted?: () => void }) {
   const { pushToast, refreshAll, canAct, roleDenyReason } = useAppContext();
   const [text, setText] = useState('山姆渠道加急采购 酥心糖礼盒 500g 800件，要求 2026-12-12 交付');
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
-  const [res, setRes] = useState<any>(null);
+  const [res, setRes] = useState<FeasibilityResult | null>(null);
 
   const canCommit = canAct(COMMIT_ROLES);
   const denyTip = roleDenyReason(COMMIT_ROLES);
@@ -19,8 +37,8 @@ export function OrderFeasibilityModal({ open, onClose, onCommitted }: { open: bo
     setBusy(true);
     try {
       const data = file
-        ? await apiUpload<any>('/aps/urgent/feasibility-file', file, { hint_text: text })
-        : await apiPost<any>('/aps/urgent/feasibility-check', { raw_text: text });
+        ? await apiUpload<FeasibilityResult>('/aps/urgent/feasibility-file', file, { hint_text: text })
+        : await apiPost<FeasibilityResult>('/aps/urgent/feasibility-check', { raw_text: text });
       setRes(data);
     } catch (e) {
       pushToast('err', e instanceof Error ? e.message : '急单可行性评估失败');

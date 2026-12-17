@@ -2362,10 +2362,10 @@ def aps_undo_action(
 # ============================================================================
 
 
+# 沙箱试算域：只读试算/临时推演对未登录访客开放；正式转正 /sandbox/{id}/commit 保持严格 RBAC
 @router.post("/sandbox/start")
 def sandbox_start(
     body: SandboxStartReq,
-    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     from backend.app.services import sandbox_engine
 
@@ -2376,7 +2376,6 @@ def sandbox_start(
 @router.post("/sandbox/event")
 def sandbox_start_event(
     body: SandboxEventReq,
-    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     """统一事件驱动快照沙箱：解析事件 → 真求解器输出 3 套可执行候选工单方案供并排对比与自由微调。"""
     from backend.app.services import sandbox_engine
@@ -2397,7 +2396,6 @@ def sandbox_start_event(
 def sandbox_select_candidate(
     session_id: str,
     body: SandboxSelectCandidateReq,
-    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> Any:
     from backend.app.services import sandbox_engine
 
@@ -2430,7 +2428,6 @@ def sandbox_get(session_id: str) -> Any:
 def sandbox_apply_op(
     session_id: str,
     body: SandboxOpReq,
-    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> Any:
     from backend.app.services import sandbox_engine
 
@@ -2452,7 +2449,6 @@ def sandbox_apply_op(
 @router.post("/sandbox/{session_id}/undo")
 def sandbox_undo(
     session_id: str,
-    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> Any:
     from backend.app.services import sandbox_engine
 
@@ -2488,7 +2484,6 @@ def sandbox_commit(
 @router.delete("/sandbox/{session_id}")
 def sandbox_discard(
     session_id: str,
-    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     from backend.app.services import sandbox_engine
 

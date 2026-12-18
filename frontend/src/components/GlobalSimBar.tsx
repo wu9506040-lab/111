@@ -797,8 +797,10 @@ export default function GlobalSimBar() {
                 <span>
                   {evaluated && !dirty
                     ? `已推演 ${enabledItems.length} 条启用因子${data?.event_meta?.evaluated_at ? ` · ${String(data.event_meta.evaluated_at).replace('T', ' ').slice(0, 16)}` : ''}`
-                    : dirty
+                    : dirty && hasResultView
                       ? '事件篮子已改动，下方为上次结果（已过期）'
+                      : dirty
+                        ? '已加入事件，点击左下角「开始综合推演」查看基线对比'
                       : hasLegacyCandidates
                         ? '旧版单事件参考预案（可切换候选或改用多因子综合推演）'
                         : '尚未综合推演'}
@@ -806,7 +808,7 @@ export default function GlobalSimBar() {
               </div>
             </div>
 
-            {dirty && basket.length > 0 && (
+            {dirty && hasResultView && basket.length > 0 && (
               <div className="v12-dirty-banner" data-basket-dirty="1">
                 事件篮子已变化，当前对比结果已过期。请点击左下角「开始综合推演」刷新结果后再落地。
               </div>

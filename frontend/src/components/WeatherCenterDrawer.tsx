@@ -545,12 +545,12 @@ export default function WeatherCenterDrawer({
                         <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
                         <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#64748b' }} interval="preserveStartEnd" />
                         <YAxis yAxisId="temp" tick={{ fontSize: 11, fill: '#64748b' }} unit="℃" />
-                        <YAxis yAxisId="rain" orientation="right" tick={{ fontSize: 11, fill: '#94a3b8' }} unit="mm" />
+                        <YAxis yAxisId="rain" orientation="right" tick={{ fontSize: 11, fill: '#94a3b8' }} unit="mm" domain={[0, (dataMax: number) => Math.max(10, Math.ceil((dataMax || 10) * 1.25))]} />
                         <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8 }} />
                         <Legend wrapperStyle={{ fontSize: 11 }} />
-                        <Bar yAxisId="rain" dataKey="降水mm" fill="#93c5fd" radius={[3, 3, 0, 0]} maxBarSize={18} />
-                        <Line yAxisId="temp" type="monotone" dataKey="最高温℃" stroke="#ea580c" strokeWidth={2} dot={{ r: 2 }} />
-                        <Line yAxisId="temp" type="monotone" dataKey="最低温℃" stroke="#2563eb" strokeWidth={2} dot={{ r: 2 }} />
+                        <Bar isAnimationActive={false} yAxisId="rain" dataKey="降水mm" fill="#93c5fd" radius={[3, 3, 0, 0]} maxBarSize={18} />
+                        <Line isAnimationActive={false} yAxisId="temp" type="monotone" dataKey="最高温℃" stroke="#ea580c" strokeWidth={2} dot={{ r: 2 }} />
+                        <Line isAnimationActive={false} yAxisId="temp" type="monotone" dataKey="最低温℃" stroke="#2563eb" strokeWidth={2} dot={{ r: 2 }} />
                       </ComposedChart>
                     </ResponsiveContainer>
                   </div>

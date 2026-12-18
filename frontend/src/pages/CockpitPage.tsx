@@ -963,7 +963,7 @@ export default function CockpitPage() {
                     shape={renderForecastZoneBg({
                       futureCount: forecastPoints.length,
                       hasBars: true,
-                      label: `未来预测与计划（未来${futureCount}周）`,
+                      label: '',
                     })}
                   />
                 )}
@@ -1014,7 +1014,7 @@ export default function CockpitPage() {
                 />
                 <Tooltip cursor={{ stroke: '#4f46e5', strokeWidth: 1, strokeDasharray: '3 3' }} content={chartTooltip} />
                 {!hiddenSeries.has('band') && (
-                  <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="url(#cockpitCiGrad)" stroke="none" activeDot={false} />
+                  <Area isAnimationActive={false} type="linear" dataKey="band" name="P10–P90" fill="url(#cockpitCiGrad)" stroke="none" activeDot={false} />
                 )}
                 {!hiddenSeries.has('actual_output') && (
                   <Bar isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#cbd5e1" stroke="#94a3b8" strokeWidth={1} barSize={18} radius={[3, 3, 0, 0]} />
@@ -1082,7 +1082,7 @@ export default function CockpitPage() {
                             return (
                               <text
                                 x={cx}
-                                y={cy - 14 - idx * 20}
+                                y={Math.max(14, cy - 14 - idx * 17)}
                                 textAnchor="middle"
                                 fill={isGap ? '#b91c1c' : '#b45309'}
                                 fontSize={10.5}

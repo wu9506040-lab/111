@@ -947,6 +947,7 @@ export default function DemandPage() {
     if (lastHistMonth && lastHistMonth.actual != null) {
       lastHistMonth.baseline = lastHistMonth.actual;
       lastHistMonth.consensus = lastHistMonth.actual;
+      lastHistMonth.band = [lastHistMonth.actual, lastHistMonth.actual];
       lastHistMonth.upliftBand = [lastHistMonth.actual, lastHistMonth.actual];
       lastHistMonth.dragBand = [lastHistMonth.actual, lastHistMonth.actual];
     }
@@ -2046,13 +2047,13 @@ export default function DemandPage() {
                 <YAxis domain={yAxisCfg.domain} ticks={yAxisCfg.ticks} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={52} />
                 <Tooltip content={chartTooltip} cursor={{ stroke: '#7c3aed', strokeDasharray: '3 3' }} />
                 {!hiddenDemandSeries.has('band') && (
-                  <Area isAnimationActive={false} type="monotone" dataKey="band" name={ciLabel} fill="url(#demandCiGrad)" stroke="none" activeDot={false} />
+                  <Area isAnimationActive={false} type="linear" dataKey="band" name={ciLabel} fill="url(#demandCiGrad)" stroke="none" activeDot={false} />
                 )}
                 {!hiddenDemandSeries.has('uplift') && (
-                  <Area isAnimationActive={false} type="monotone" dataKey="upliftBand" name="正向活动/调整增量" fill="url(#demandUpliftGrad)" stroke="none" activeDot={false} />
+                  <Area isAnimationActive={false} type="linear" dataKey="upliftBand" name="正向活动/调整增量" fill="url(#demandUpliftGrad)" stroke="none" activeDot={false} />
                 )}
                 {!hiddenDemandSeries.has('uplift') && (
-                  <Area isAnimationActive={false} type="monotone" dataKey="dragBand" name="促后透支/回落带" fill="url(#demandDragGrad)" stroke="none" activeDot={false} />
+                  <Area isAnimationActive={false} type="linear" dataKey="dragBand" name="促后透支/回落带" fill="url(#demandDragGrad)" stroke="none" activeDot={false} />
                 )}
                 {!hiddenDemandSeries.has('yoy') && (
                   <Line isAnimationActive={false} type="monotone" dataKey="yoy" name="去年同期实绩" stroke="#0d9488" strokeWidth={1.6} strokeDasharray="3 4" dot={false} activeDot={{ r: 3.5, fill: '#0d9488', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
@@ -2136,7 +2137,7 @@ export default function DemandPage() {
                 <div className={`v3-recon-card ${totalGap < 0 ? 'is-neg' : 'is-ok'}`}>
                   <span>产销缺口（实排 − 共识）</span>
                   <strong className="tnum" data-recon="gap">{totalGap > 0 ? `+${fmtNum(totalGap, 0)}` : fmtNum(totalGap, 0)} 箱</strong>
-                  <small className="sub-text">= {fmtNum(totalAps, 0)} − {fmtNum(totalCons, 0)}；人工调整合计 {fmtSignedQty(rec?.total_manual_adj_qty ?? 0)} 箱</small>
+                  <small className="sub-text">= {fmtNum(totalAps, 0)} − {fmtNum(totalCons, 0)}；人工调整合计 {fmtSignedQty(rec?.total_manual_adj_qty ?? 0)}</small>
                 </div>
                 <div className={`v3-recon-card ${fulfillPct < 90 ? 'is-neg' : 'is-ok'}`}>
                   <span>预测满足率</span>

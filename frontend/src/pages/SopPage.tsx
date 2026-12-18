@@ -1241,6 +1241,7 @@ export default function SopPage() {
                             label={{ value: `安全线 ${fmtNum(liveProjection[0]?.safety_line ?? 0, 0)}`, position: 'insideTopRight', fontSize: 10, fill: '#475569' }}
                           />
                           <Area
+                            isAnimationActive={false}
                             type="monotone"
                             dataKey="with_plan"
                             name="采纳方案后"
@@ -1251,6 +1252,7 @@ export default function SopPage() {
                             activeDot={{ r: 4, fill: '#10b981', stroke: '#fff', strokeWidth: 1.5 }}
                           />
                           <Line
+                            isAnimationActive={false}
                             type="monotone"
                             dataKey="no_action"
                             name="不干预走势"

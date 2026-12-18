@@ -1214,7 +1214,7 @@ export default function ConfigCenterPage() {
                 <tbody>
                   {boot.master.lines.map((l) => (
                     <tr key={txt(l.line_code)}>
-                      <td><strong>{txt(l.line_code)}</strong> {txt(l.line_name)}</td>
+                      <td><strong>{txt(l.line_code)}</strong> {txt(l.line_name).replace(new RegExp(`^${txt(l.line_code)}\\s*`), '')}</td>
                       <td>{txt(l.factory_code)}</td><td>{txt(l.category)}</td>
                       <td className="tnum">{txt(l.workdays_per_wk)}</td><td className="tnum">{txt(l.hours_per_day)}</td>
                       <td className="tnum">{fmtNum(num(l.net_rate), 1)}</td><td className="tnum">{fmtNum(num(l.changeover_min), 0)}</td>
@@ -1253,7 +1253,7 @@ export default function ConfigCenterPage() {
                       <td><input className="text-input" value={txt(op.op_name)} onChange={(e) => setRouteOps((rows) => rows.map((r, i) => (i === idx ? { ...r, op_name: e.target.value } : r)))} /></td>
                       <td>
                         <select className="text-input" value={txt(op.line_code)} onChange={(e) => setRouteOps((rows) => rows.map((r, i) => (i === idx ? { ...r, line_code: e.target.value } : r)))}>
-                          {boot.master.lines.filter((l) => txt(l.status) !== '停用').map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_code)} {txt(l.line_name)}</option>)}
+                          {boot.master.lines.filter((l) => txt(l.status) !== '停用').map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}
                         </select>
                       </td>
                       <td><input className="text-input tnum" style={{ width: 76 }} type="number" value={txt(op.std_rate)} onChange={(e) => setRouteOps((rows) => rows.map((r, i) => (i === idx ? { ...r, std_rate: e.target.value } : r)))} /></td>
@@ -1345,7 +1345,7 @@ export default function ConfigCenterPage() {
                 <label>产线
                   <select className="text-input" value={asymForm.line_code} onChange={(e) => setAsymForm((f) => ({ ...f, line_code: e.target.value }))}>
                     <option value="ALL">全部产线</option>
-                    {boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_code)} {txt(l.line_name)}</option>)}
+                    {boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}
                   </select>
                 </label>
                 <label>耗时(分钟)<input className="text-input tnum" style={{ width: 78 }} type="number" min={0} max={240} value={asymForm.setup_minutes} onChange={(e) => setAsymForm((f) => ({ ...f, setup_minutes: e.target.value }))} data-cc-asym-min="1" /></label>
@@ -1932,7 +1932,7 @@ export default function ConfigCenterPage() {
           <div className="cc-drawer" onClick={(e) => e.stopPropagation()} data-cc-downtime-modal="1">
             <div className="cc-drawer-head"><h3>{txt(downModal.id) ? `编辑停机 #${txt(downModal.id)}` : '新增停机维护'}</h3><button type="button" className="btn btn-xs btn-ghost" onClick={() => setDownModal(null)}>关闭</button></div>
             <div className="cc-form-grid">
-              <label>产线<select className="text-input" value={txt(downModal.line_code)} onChange={(e) => setDownModal((m) => (m ? { ...m, line_code: e.target.value } : m))}><option value="ALL">全部产线</option>{boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_code)} {txt(l.line_name)}</option>)}</select></label>
+              <label>产线<select className="text-input" value={txt(downModal.line_code)} onChange={(e) => setDownModal((m) => (m ? { ...m, line_code: e.target.value } : m))}><option value="ALL">全部产线</option>{boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}</select></label>
               <label>停机类型<input className="text-input" value={txt(downModal.down_type)} onChange={(e) => setDownModal((m) => (m ? { ...m, down_type: e.target.value } : m))} /></label>
               <label>开始日期<input className="text-input" type="date" value={txt(downModal.start_date)} onChange={(e) => setDownModal((m) => (m ? { ...m, start_date: e.target.value } : m))} /></label>
               <label>结束日期<input className="text-input" type="date" value={txt(downModal.end_date)} onChange={(e) => setDownModal((m) => (m ? { ...m, end_date: e.target.value } : m))} /></label>

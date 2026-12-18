@@ -141,7 +141,7 @@ const ROUTE_QUESTIONS: Record<string, string[]> = {
 function normalizeRoute(route: string): string {
   const [pathPart, queryPart] = route.split('?');
   const path = (pathPart || '/').replace(/\/+$/, '') || '/';
-  const valid = ['/', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'].includes(path) ? path : '/';
+  const valid = ['/', '/demand', '/sop', '/aps', '/config', '/governance'].includes(path) ? path : '/';
   return queryPart ? `${valid}?${queryPart}` : valid;
 }
 

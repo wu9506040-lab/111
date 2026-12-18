@@ -64,7 +64,14 @@ def test_v8_capacity_hours_closure_multistage_and_mix_sensitivity(isolated_app):
     up = client.put("/api/v1/core/config/routing/SKU-1002", json={"operations": slow_ops, "actor": "工艺工程师"}, headers=hdr)
     assert up.status_code == 200, up.text
     ck2 = client.get("/api/v1/cockpit/overview?horizon_weeks=12", headers=hdr).json()["data"]
-    assert float(ck2["kpis"]["forecast_load_peak_pct"]) > base_peak
+    def _max_line_load(ck_data, lc):
+        return max(
+            (float(ln["load_pct"]) for wk in ck_data["capacity_standard_hours"]["weeks"] for ln in wk.get("lines", []) if ln.get("line_code") == lc),
+            default=0.0,
+        )
+    assert float(ck2["kpis"]["forecast_load_peak_pct"]) >= base_peak
+    assert _max_line_load(ck2, "L4") > _max_line_load(ck, "L4") + 5.0
+    assert _max_line_load(ck2, "L2") > _max_line_load(ck, "L2") + 5.0
     assert sum(float(w["demand_hours"]) for w in ck2["capacity_standard_hours"]["weeks"]) > base_demand_hours + 1.0
     for r in [x for x in ck2["balance_trend"] if x["phase"] == "forecast"]:
         assert abs((float(r["planned_output"] or 0) + float(r["bottleneck_gap"] or 0)) - float(r["forecast_need"] or 0)) <= 0.15

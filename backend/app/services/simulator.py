@@ -1040,6 +1040,9 @@ def recompute(
     alt_mat_cost_yuan = 3200.0 if use_alt_mat else 0.0
     cip_delta_h = round(float(sb_k["setup_and_cip_hours"] - fm_k["setup_and_cip_hours"]), 1)
 
+    if et == "market" and float(fm_k.get("demand_total_qty") or 0.0) > 0:
+        # 市场推演统一使用与 sandbox_engine 相同的 8 周需求口径，避免 12 周旧值 vs 8 周新值错配
+        old_fc = round(float(fm_k["demand_total_qty"]), 1)
     new_fc = round(float(sb_k["demand_total_qty"]) if et == "market" else (old_fc + (norm_params["qty"] if et == "insert" else 0.0)), 1)
     new_otd = float(sb_k["otd_pct"])
     new_inv = round(max(0.0, old_inv - (norm_params["qty"] if et == "insert" else 0.0) + (transfer_qty if enable_transfer else 0.0)), 0)

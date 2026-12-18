@@ -366,8 +366,9 @@ def test_v7_inventory_totals_and_alternate_toggle_closed_loop(isolated_app):
     assert round(ck["inventory_value"] / 10000.0, 1) == round(ih["total_stock_value_wan"], 1) == round(wb["macro"]["stock_value_wan"], 1)
     assert ck["inventory_slow_qty"] == ih["expiry_risk"]["near_expiry_qty"]
     assert round(ck["inventory_slow_value"], 0) == round(ih["expiry_risk"]["near_expiry_value_wan"] * 10000.0, 0)
-    # 工作台必须纳入停产清库余量，避免上下两套总账打架
-    assert wb["macro"]["sku_count"] == 14
+    # 工作台必须纳入全量 SKU（含停产清库余量），避免上下两套总账打架
+    dm_cnt = len(client.get("/api/v1/demand/overview", headers=hdr).json()["data"]["skus"])
+    assert wb["macro"]["sku_count"] == dm_cnt and dm_cnt >= 26
     assert any(h["key"] == "discontinued" and h["count"] >= 1 for h in wb["macro"]["health"])
     assert any(it.get("is_discontinued") for it in wb["items"])
 

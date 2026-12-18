@@ -118,6 +118,9 @@ def ensure_platform_ready() -> None:
 
                 core_loop.ensure_v8_schema(conn)
                 config_center.ensure_config_center_schema(conn)
+                from backend.app.services import food_factory_seed
+
+                food_factory_seed.ensure_v11_food_factory_foundation(conn)
                 from backend.app.services import aps as _aps_sync
 
                 _aps_sync.sync_all_work_order_material_etas(conn)

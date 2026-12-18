@@ -87,7 +87,8 @@ def test_ai_heterogeneous_ingestion_daily_to_weekly_and_recipe_reuse(isolated_ap
     assert commit["inserted_rows"] + commit["updated_rows"] == 1
     assert commit["skipped_rows"] == 2
     assert commit["saved_recipe_id"].startswith("RCP-")
-    assert commit["refreshed_profiles"] == 14
+    sku_total = len(client.get("/api/v1/demand/overview").json()["data"]["skus"])
+    assert commit["refreshed_profiles"] == sku_total and sku_total >= 26
 
     # 第 3 步：再次上传同表头格式的文件，自动命中已沉淀的企业配方
     resp2 = client.post(

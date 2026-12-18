@@ -3455,12 +3455,15 @@ body {
   border-radius: 0;
   background: none;
 }
-.v3-demand .v3-legend i.is-sales { border-top: 2px solid #1e293b; }
+.v3-demand .v3-legend i.is-sales { border-top: 2.2px solid #1e293b; }
 .v3-demand .v3-legend i.is-restored { border-top: 2px dashed #94a3b8; }
+.v3-demand .v3-legend i.is-yoy { width: 16px; height: 0; background: none; border-top: 2px dotted #0d9488; }
 .v3-demand .v3-legend i.is-baseline { border-top: 2px dashed #2563eb; }
 .v3-demand .v3-legend i.is-consensus { border-top: 3px solid #6d28d9; }
+.v3-demand .v3-legend i.is-uplift { width: 14px; height: 8px; border: 1px solid rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.28); border-radius: 2px; }
 .v3-demand .v3-legend i.is-band { background: #c4b5fd; opacity: 0.7; }
-.v3-demand-chart { width: 100%; height: 330px; }
+.v3-yaxis-mode-hint { font-style: normal; color: #6366f1; font-weight: 600; }
+.v3-demand-chart { width: 100%; height: 356px; }
 .v3-activity-dot { cursor: pointer; }
 .v3-demand-chart-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 10.5px; color: var(--muted); padding: 7px 2px 0; }
 .v3-demand-chart-foot strong { color: var(--ink-2); }

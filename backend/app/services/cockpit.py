@@ -707,6 +707,8 @@ def _compute_cockpit_overview(
         plan_by_week[ws] += float(it.get("plan_qty") or 0.0)
 
     # 瓶颈结构性缺口已由标准工时引擎按周给出（不重叠/不遗漏，严格闭合）
+    from backend.app.services import seasonal_calendar as _sc_cal
+
     aps_horizon_weeks = {anchor_dt.isoformat(), (anchor_dt + timedelta(days=7)).isoformat()}
     balance_trend: list[dict[str, Any]] = []
     hist_eff_cap = round(sum(float(v.get("effective_capacity_cases") or 0.0) for v in hist_cap_weeks.values()) / max(1, len(hist_cap_weeks)), 1) if hist_cap_weeks else (round(avg_wk_cap, 1) if avg_wk_cap > 0 else None)
@@ -726,6 +728,7 @@ def _compute_cockpit_overview(
                 "actual_output": round(actual_out, 1),
                 "planned_output": None,
                 "forecast_need": None,
+                "baseline_need": None,
                 "p10": None,
                 "p90": None,
                 "effective_capacity": hrow.get("effective_capacity_cases", hist_eff_cap),
@@ -739,6 +742,8 @@ def _compute_cockpit_overview(
                 "mix_cases_per_hour": hrow.get("mix_cases_per_hour"),
                 "plan_source": "history",
                 "plan_source_label": "历史实绩",
+                "season_anchor": _sc_cal.get_week_season_anchor(ws),
+                "yoy_shift_note": _sc_cal.get_yoy_shift_note(ws),
             }
         )
     for ws in future_weeks:
@@ -761,10 +766,12 @@ def _compute_cockpit_overview(
             p_src = "aps" if ws in aps_horizon_weeks and float(plan_by_week.get(ws, 0.0)) > 0 else "rccp"
         p10 = 0.0
         p90 = 0.0
+        base_need = 0.0
         for r in weekly_fc:
             if str(r["week_start"]) == ws:
                 p10 += float(r.get("ci_lower") or 0.0)
                 p90 += float(r.get("ci_upper") or 0.0)
+                base_need += float(r.get("baseline_qty") or 0.0)
         balance_trend.append(
             {
                 "week": ws,
@@ -774,6 +781,7 @@ def _compute_cockpit_overview(
                 "actual_output": None,
                 "planned_output": planned,
                 "forecast_need": fc_qty,
+                "baseline_need": round(base_need, 1),
                 "p10": round(p10, 1),
                 "p90": round(p90, 1),
                 "effective_capacity": eff_cap,
@@ -787,6 +795,8 @@ def _compute_cockpit_overview(
                 "mix_cases_per_hour": float(snap.get("mix_cases_per_hour") or 0.0),
                 "plan_source": p_src,
                 "plan_source_label": "APS 实排" if p_src == "aps" else "粗产能规划",
+                "season_anchor": _sc_cal.get_week_season_anchor(ws),
+                "yoy_shift_note": _sc_cal.get_yoy_shift_note(ws),
             }
         )
 

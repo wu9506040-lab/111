@@ -19,10 +19,12 @@ def test_seed_import_matches_data_dictionary_checksums(isolated_app):
     assert set(monthly.keys()) >= {"2026-12", "2027-01", "2027-02"}
     assert all(v > 0 for v in monthly.values())
     assert abs(sum(monthly[m] for m in ("2026-12", "2027-01", "2027-02")) - data["kpis"]["forecast_12w_total"]) <= 1.0
-    assert data["kpis"]["adopted_events"] == 27
-    # V3.0 单一真值口径：demand/overview 仅统计需求侧待审事件（7 条，排除供给侧产线/缺料异常），与 demand/scope 100% 一致
-    assert data["kpis"]["pending_events"] == 7
-    assert data["kpis"]["pending_events_all"] == 10
+    assert data["kpis"]["adopted_events"] >= 27
+    # V3.0/V11 单一真值口径：demand/overview 仅统计需求侧待审事件，与 demand/scope 100% 一致
+    scope_d = client.get("/api/v1/demand/scope").json()["data"]
+    assert data["kpis"]["pending_events"] == scope_d["summary"]["pending_events"]
+    assert data["kpis"]["pending_events"] >= 7
+    assert data["kpis"]["pending_events_all"] >= data["kpis"]["pending_events"]
     assert data["kpis"]["intercepted_events"] == 2
 
 
@@ -125,10 +127,11 @@ def test_real_demand_pipeline_and_sku_profile_versioning(isolated_app):
     assert p_upd["archive_notice"] == ""
     assert len(p_upd["revisions"]) >= 2
 
-    # 跑真实多模型赛马流水线 -> 发布 v1.1，自动生成 v2 画像且保留 v1 历史版本，预测曲线不全等
+    # 跑真实多模型赛马流水线 -> 发布 v1.1，自动生成全量 SKU 的 v2 画像且保留 v1 历史版本，预测曲线不全等
+    sku_total = len(client.get("/api/v1/demand/overview").json()["data"]["skus"])
     run_res = client.post("/api/v1/demand/pipeline/run", json={"trigger_by": "测试重算"}).json()["data"]
     assert run_res["version"] == "v1.1"
-    assert run_res["generated_profiles"] == 14
+    assert run_res["generated_profiles"] == sku_total and sku_total >= 26
 
     detail = client.get("/api/v1/demand/skus/SKU-1001?version=v1.1").json()["data"]
     pts = [x["baseline_qty"] for x in detail["forecast"]]

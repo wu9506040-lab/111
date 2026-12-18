@@ -18,7 +18,7 @@ import numpy as np
 from scipy import stats as scipy_stats
 
 from backend.app.db.connection import append_audit, now_iso
-from backend.app.services import cleaning, profiles
+from backend.app.services import cleaning, profiles, seasonal_calendar
 
 
 # ============================================================================
@@ -47,12 +47,59 @@ def _predict_naive(y: np.ndarray, horizon: int) -> np.ndarray:
     return np.array([max(0.0, float(tail[i % season])) for i in range(horizon)], dtype=float)
 
 
-def _predict_holt_winters(y: np.ndarray, horizon: int, alpha: float = 0.45, beta: float = 0.15, phi: float = 0.85) -> np.ndarray:
-    """阻尼趋势双指数平滑（Holt-Winters 趋势版）。"""
-    if len(y) == 0:
+def _predict_holt_winters(
+    y: np.ndarray,
+    horizon: int,
+    alpha: float = 0.34,
+    beta: float = 0.08,
+    phi: float = 0.88,
+    gamma: float = 0.25,
+) -> np.ndarray:
+    """带 52 周季节项的阻尼趋势 Holt-Winters（短序列自动退化为双指数阻尼平滑）。"""
+    n = len(y)
+    if n == 0:
         return np.zeros(horizon)
-    if len(y) == 1:
+    if n == 1:
         return np.full(horizon, max(0.0, float(y[0])))
+
+    if n >= 52:
+        season_len = 52
+        # 初始化 52 周季节因子（3 周温和滤波防单周异常干扰，同时保留真实节庆波峰）
+        first_yr = np.maximum(1.0, y[:season_len].astype(float))
+        yr_mean = float(np.mean(first_yr)) or 1.0
+        raw_s = first_yr / yr_mean
+        season = np.ones(season_len, dtype=float)
+        for i in range(season_len):
+            season[i] = float(
+                np.clip(
+                    0.2 * raw_s[(i - 1) % season_len] + 0.6 * raw_s[i] + 0.2 * raw_s[(i + 1) % season_len],
+                    0.50,
+                    2.20,
+                )
+            )
+        season = season / (float(np.mean(season)) or 1.0)
+        level = yr_mean
+        if n >= 64:
+            trend = (float(np.mean(y[season_len : min(n, season_len + 12)])) - float(np.mean(y[:12]))) / season_len
+        else:
+            trend = 0.0
+        for idx in range(season_len, n):
+            s_idx = idx % season_len
+            s_prev = max(0.35, float(season[s_idx]))
+            val = max(0.0, float(y[idx]))
+            prev_level = level
+            level = alpha * (val / s_prev) + (1.0 - alpha) * (level + phi * trend)
+            trend = beta * (level - prev_level) + (1.0 - beta) * phi * trend
+            if level > 1e-6:
+                season[s_idx] = float(np.clip(gamma * (val / level) + (1.0 - gamma) * s_prev, 0.45, 2.40))
+        preds = []
+        damp_sum = 0.0
+        for h in range(1, horizon + 1):
+            damp_sum += phi ** h
+            s_val = float(season[(n + h - 1) % season_len])
+            preds.append(max(0.0, (level + damp_sum * trend) * s_val))
+        return np.asarray(preds, dtype=float)
+
     level = float(y[0])
     trend = float(y[1] - y[0]) * 0.5
     for val in y[1:]:
@@ -67,11 +114,58 @@ def _predict_holt_winters(y: np.ndarray, horizon: int, alpha: float = 0.45, beta
     return np.asarray(preds, dtype=float)
 
 
-def _predict_prophet_style(y: np.ndarray, horizon: int) -> np.ndarray:
-    """Prophet 风格：阻尼线性趋势 + 自适应周期（>=40周自动切换52周年季节双谐波，短序列用12周周期）。"""
+def _predict_prophet_style(
+    y: np.ndarray,
+    horizon: int,
+    *,
+    hist_dates: list[date] | None = None,
+    future_dates: list[date] | None = None,
+) -> np.ndarray:
+    """Prophet 风格：日历锁定 3 阶傅里叶年季节 + 农历春节/中秋/大促/月末核 + 阻尼趋势。"""
     n = len(y)
     if n < 3:
         return _predict_naive(y, horizon)
+
+    if hist_dates and future_dates and len(hist_dates) == n and len(future_dates) == horizon and n >= 24:
+        ref = hist_dates[0]
+        t_end = (hist_dates[-1] - ref).days / 365.25
+        X = seasonal_calendar.build_seasonal_design_matrix(hist_dates, ref_date=ref, harmonics=3, include_festivals=True)
+        Xf = seasonal_calendar.build_seasonal_design_matrix(
+            future_dates,
+            ref_date=ref,
+            harmonics=3,
+            include_festivals=True,
+            damped_trend_from=t_end,
+        )
+        reg = np.diag([0.0, 0.50, 0.22, 0.22, 0.35, 0.35, 0.55, 0.55, 0.35, 0.40, 0.35, 0.45, 0.45, 0.45, 0.35])
+        weights = np.ones(n, dtype=float)
+        coef = np.zeros(X.shape[1], dtype=float)
+        for _ in range(3):
+            Xw = X * weights[:, None]
+            try:
+                coef = np.linalg.solve(X.T @ Xw + reg, Xw.T @ y)
+            except np.linalg.LinAlgError:
+                coef = np.linalg.lstsq(X.T @ Xw + reg, Xw.T @ y, rcond=None)[0]
+            resid = y - X @ coef
+            mad = float(np.median(np.abs(resid - np.median(resid)))) or 1.0
+            scale = 1.4826 * mad
+            # 温和 Huber 降权（阈值 2.4σ，最低权重 0.35），杜绝把真实节庆尖峰压平
+            weights = np.where(
+                np.abs(resid) <= 2.4 * scale,
+                1.0,
+                np.maximum(0.35, (2.4 * scale) / np.maximum(np.abs(resid), 1e-6)),
+            )
+        fit = np.maximum(0.0, X @ coef)
+        raw_pred = np.maximum(0.0, Xf @ coef)
+        # 温和近期水平锚定，保留全部季节起伏比例
+        if n >= 8:
+            recent_fit = float(np.mean(fit[-4:]))
+            recent_act = float(np.mean(y[-4:]))
+            if recent_fit > 1e-6 and recent_act > 0:
+                ratio = float(np.clip(recent_act / recent_fit, 0.88, 1.18))
+                raw_pred = raw_pred * (0.65 + 0.35 * ratio)
+        return np.maximum(0.0, raw_pred)
+
     t = np.arange(n, dtype=float)
     tf = np.arange(n, n + horizon, dtype=float)
     if n >= 40:
@@ -83,16 +177,22 @@ def _predict_prophet_style(y: np.ndarray, horizon: int) -> np.ndarray:
             np.cos(2.0 * np.pi * t / period),
             np.sin(4.0 * np.pi * t / period),
             np.cos(4.0 * np.pi * t / period),
+            np.sin(6.0 * np.pi * t / period),
+            np.cos(6.0 * np.pi * t / period),
         ])
-        reg = np.diag([0.0, 0.3, 0.15, 0.15, 0.25, 0.25])
+        reg = np.diag([0.0, 0.4, 0.15, 0.15, 0.25, 0.25, 0.4, 0.4])
         coef = np.linalg.solve(X.T @ X + reg, X.T @ y)
+        t_last = (n - 1) / period
+        tf_damp = t_last + 0.55 * (tf / period - t_last)
         Xf = np.column_stack([
             np.ones(horizon),
-            tf / period,
+            tf_damp,
             np.sin(2.0 * np.pi * tf / period),
             np.cos(2.0 * np.pi * tf / period),
             np.sin(4.0 * np.pi * tf / period),
             np.cos(4.0 * np.pi * tf / period),
+            np.sin(6.0 * np.pi * tf / period),
+            np.cos(6.0 * np.pi * tf / period),
         ])
         return np.maximum(0.0, Xf @ coef)
 
@@ -115,10 +215,43 @@ def _predict_prophet_style(y: np.ndarray, horizon: int) -> np.ndarray:
 
 
 def _predict_sarima_style(y: np.ndarray, horizon: int) -> np.ndarray:
-    """SARIMA 风格：正则化 AR(2) + 均回归平滑。"""
+    """SARIMA 风格：52 周季节分解锚定 + 去季节残差 AR(2) 自回归。"""
     n = len(y)
     if n < 4:
         return _predict_holt_winters(y, horizon)
+    if n >= 56:
+        season_len = 52
+        # 按年周期位置提取季节均值轮廓
+        overall_mu = float(np.mean(y)) or 1.0
+        s_buckets: list[list[float]] = [[] for _ in range(season_len)]
+        for idx, v in enumerate(y):
+            s_buckets[idx % season_len].append(float(v))
+        raw_s = np.array([float(np.mean(b)) / overall_mu if b else 1.0 for b in s_buckets], dtype=float)
+        season = np.array(
+            [
+                float(np.clip(0.2 * raw_s[(i - 1) % season_len] + 0.6 * raw_s[i] + 0.2 * raw_s[(i + 1) % season_len], 0.45, 2.30))
+                for i in range(season_len)
+            ],
+            dtype=float,
+        )
+        season = season / (float(np.mean(season)) or 1.0)
+        deseas = np.array([float(y[i]) / max(0.35, float(season[i % season_len])) for i in range(n)], dtype=float)
+        mu = float(np.mean(deseas[-min(n, 26) :]))
+        yc = deseas - mu
+        X = np.column_stack([yc[1:-1], yc[:-2]])
+        target = yc[2:]
+        reg = np.eye(2) * 0.8
+        phi = np.linalg.solve(X.T @ X + reg, X.T @ target)
+        buf = list(yc)
+        preds = []
+        for h in range(horizon):
+            nxt = float(phi[0] * buf[-1] + phi[1] * buf[-2])
+            nxt = float(np.clip(nxt, -abs(mu) * 0.6, abs(mu) * 0.6))
+            buf.append(nxt)
+            s_val = float(season[(n + h) % season_len])
+            preds.append(max(0.0, (mu + nxt) * s_val))
+        return np.asarray(preds, dtype=float)
+
     mu = float(np.mean(y))
     yc = y - mu
     X = np.column_stack([yc[1:-1], yc[:-2]])
@@ -160,23 +293,115 @@ def _predict_croston_sba(y: np.ndarray, horizon: int, alpha: float = 0.3) -> np.
     return out
 
 
-def _predict_lgbm(y: np.ndarray, horizon: int, *, robust: bool = False) -> np.ndarray:
-    """真实 LightGBM 递归多步预测（支持标准与抗噪 L1 两种变体）。"""
+def _predict_lgbm(
+    y: np.ndarray,
+    horizon: int,
+    *,
+    robust: bool = False,
+    hist_dates: list[date] | None = None,
+    future_dates: list[date] | None = None,
+) -> np.ndarray:
+    """真实 LightGBM 递归多步预测（融合 52 周滞后 + 农历节令核 + 月末节律特征，支持标准与抗噪 L1 变体）。"""
     n = len(y)
     if n < 6:
         return _predict_holt_winters(y, horizon)
+
+    all_dates: list[date] | None = None
+    if hist_dates and future_dates and len(hist_dates) == n and len(future_dates) == horizon:
+        all_dates = list(hist_dates) + list(future_dates)
+
+    # 工业级季节残差 Boosting：长序列 + 完整日历日期时，先提取日历锁定季节骨架，再用 LightGBM 学习残差非线性修正
+    # 彻底解决树模型多步递归外推坍缩为水平线及无法响应农历漂移的问题
+    if all_dates is not None and n >= 52:
+        ref = hist_dates[0]
+        t_end = (hist_dates[-1] - ref).days / 365.25
+        X_cal = seasonal_calendar.build_seasonal_design_matrix(hist_dates, ref_date=ref, harmonics=3, include_festivals=True)
+        Xf_cal = seasonal_calendar.build_seasonal_design_matrix(
+            future_dates, ref_date=ref, harmonics=3, include_festivals=True, damped_trend_from=t_end
+        )
+        reg_cal = np.diag([0.0, 0.50, 0.22, 0.22, 0.35, 0.35, 0.55, 0.55, 0.35, 0.40, 0.35, 0.45, 0.45, 0.45, 0.35])
+        try:
+            cal_coef = np.linalg.solve(X_cal.T @ X_cal + reg_cal, X_cal.T @ y)
+        except np.linalg.LinAlgError:
+            cal_coef = np.linalg.lstsq(X_cal.T @ X_cal + reg_cal, X_cal.T @ y, rcond=None)[0]
+        skel_hist = np.maximum(1.0, X_cal @ cal_coef)
+        skel_fut = np.maximum(0.0, Xf_cal @ cal_coef)
+        resid_y = y - skel_hist
+
+        def _rfeat(series: list[float], idx: int) -> list[float]:
+            r1 = series[idx - 1]
+            r2 = series[idx - 2] if idx >= 2 else r1
+            r3 = series[idx - 3] if idx >= 3 else r2
+            rr4 = float(np.mean(series[max(0, idx - 4) : idx]))
+            r52 = series[idx - 52] if idx >= 52 else 0.0
+            dt = all_dates[idx]
+            theta = 2.0 * math.pi * ((dt + timedelta(days=3)).timetuple().tm_yday - 1) / 365.25
+            return [
+                r1, r2, r3, rr4, r52,
+                math.sin(theta), math.cos(theta),
+                seasonal_calendar.cny_prep_signal(dt),
+                seasonal_calendar.mid_autumn_prep_signal(dt),
+                seasonal_calendar.month_end_push_signal(dt),
+            ]
+
+        Xr = np.asarray([_rfeat(list(resid_y), i) for i in range(2, n)], dtype=float)
+        yr = np.asarray([float(resid_y[i]) for i in range(2, n)], dtype=float)
+        r_params: dict[str, Any] = {
+            "objective": "regression_l1" if robust else "regression",
+            "learning_rate": 0.06,
+            "num_leaves": 7,
+            "min_data_in_leaf": 4,
+            "min_data_in_bin": 1,
+            "lambda_l2": 3.0 if robust else 1.5,
+            "verbosity": -1,
+            "seed": 42 if not robust else 108,
+            "deterministic": True,
+            "num_threads": 1,
+        }
+        try:
+            rds = lgb.Dataset(Xr, label=yr)
+            rmodel = lgb.train(r_params, rds, num_boost_round=32)
+            rbuf = [float(v) for v in resid_y]
+            out_preds = []
+            for h_i in range(horizon):
+                rf = np.asarray([_rfeat(rbuf, len(rbuf))], dtype=float)
+                rp = float(rmodel.predict(rf)[0]) * (0.88 ** h_i)
+                cap_r = max(1.0, float(skel_fut[h_i])) * 0.22
+                rp = float(np.clip(rp, -cap_r, cap_r))
+                rbuf.append(rp)
+                out_preds.append(max(0.0, float(skel_fut[h_i]) + rp))
+            return np.asarray(out_preds, dtype=float)
+        except Exception:
+            return np.maximum(0.0, skel_fut)
 
     def _feat(series: list[float], idx: int) -> list[float]:
         lag1 = series[idx - 1]
         lag2 = series[idx - 2] if idx >= 2 else lag1
         lag3 = series[idx - 3] if idx >= 3 else lag2
         roll4 = float(np.mean(series[max(0, idx - 4) : idx]))
+        roll12 = float(np.mean(series[max(0, idx - 12) : idx]))
         lag52 = series[idx - 52] if idx >= 52 else roll4
+        lag51 = series[idx - 51] if idx >= 51 else lag52
+        lag53 = series[idx - 53] if idx >= 53 else lag52
         slope = lag1 - lag2
+        if all_dates and idx < len(all_dates):
+            dt = all_dates[idx]
+            theta = 2.0 * math.pi * ((dt + timedelta(days=3)).timetuple().tm_yday - 1) / 365.25
+            phase_s1, phase_c1 = math.sin(theta), math.cos(theta)
+            phase_s2, phase_c2 = math.sin(2.0 * theta), math.cos(2.0 * theta)
+            cny_p = seasonal_calendar.cny_prep_signal(dt)
+            cny_d = seasonal_calendar.cny_post_dip_signal(dt)
+            ma_p = seasonal_calendar.mid_autumn_prep_signal(dt)
+            d11 = seasonal_calendar.double11_signal(dt)
+            d12 = seasonal_calendar.double12_newyear_signal(dt)
+            me = seasonal_calendar.month_end_push_signal(dt)
+            return [lag1, lag2, lag3, roll4, roll12, lag52, lag51, lag53, slope, phase_s1, phase_c1, phase_s2, phase_c2, cny_p, cny_d, ma_p, d11, d12, me]
         period = 52.0 if n >= 40 else 12.0
-        phase_s = math.sin(2.0 * math.pi * idx / period)
-        phase_c = math.cos(2.0 * math.pi * idx / period)
-        return [lag1, lag2, lag3, roll4, lag52, slope, phase_s, phase_c]
+        phase_s1 = math.sin(2.0 * math.pi * idx / period)
+        phase_c1 = math.cos(2.0 * math.pi * idx / period)
+        phase_s2 = math.sin(4.0 * math.pi * idx / period)
+        phase_c2 = math.cos(4.0 * math.pi * idx / period)
+        return [lag1, lag2, lag3, roll4, roll12, lag52, lag51, lag53, slope, phase_s1, phase_c1, phase_s2, phase_c2]
 
     X_rows = [_feat(list(y), i) for i in range(2, n)]
     y_rows = [float(y[i]) for i in range(2, n)]
@@ -186,10 +411,10 @@ def _predict_lgbm(y: np.ndarray, horizon: int, *, robust: bool = False) -> np.nd
     params: dict[str, Any] = {
         "objective": "regression_l1" if robust else "regression",
         "learning_rate": 0.08,
-        "num_leaves": 5,
-        "min_data_in_leaf": 2,
+        "num_leaves": 10 if n >= 40 else 5,
+        "min_data_in_leaf": 3 if n >= 40 else 2,
         "min_data_in_bin": 1,
-        "lambda_l2": 2.0 if robust else 0.5,
+        "lambda_l2": 1.6 if robust else 0.4,
         "verbosity": -1,
         "seed": 42 if not robust else 108,
         "deterministic": True,
@@ -197,7 +422,7 @@ def _predict_lgbm(y: np.ndarray, horizon: int, *, robust: bool = False) -> np.nd
     }
     try:
         ds = lgb.Dataset(X_arr, label=y_arr)
-        model = lgb.train(params, ds, num_boost_round=25)
+        model = lgb.train(params, ds, num_boost_round=42 if n >= 40 else 25)
     except Exception:
         return _predict_holt_winters(y, horizon)
 
@@ -604,42 +829,76 @@ def _predict_analogous(y_short: np.ndarray, peer_curves: list[np.ndarray], horiz
     return np.asarray(preds, dtype=float)
 
 
-def _backtest_model(y: np.ndarray, model_name: str, peer_curves: list[np.ndarray]) -> tuple[float, float]:
-    """严格防未来泄漏滚动回测：用前段训练、评估末 3 周（绝不偷看未来）。"""
+def _backtest_model(
+    y: np.ndarray,
+    model_name: str,
+    peer_curves: list[np.ndarray],
+    *,
+    hist_dates: list[date] | None = None,
+) -> tuple[float, float]:
+    """严格防未来泄漏跨季滚动回测：长序列采用 2 折（近期 4 周 + 前季旺季 4 周），兼顾近期趋势与跨季泛化。"""
     n = len(y)
     if n < 5:
         return 18.0, float(np.std(y)) if n > 1 else 0.0
-    test_h = min(3, max(1, n // 4))
-    train = y[:-test_h]
-    test = y[-test_h:]
+    test_h = min(4 if n >= 24 else 3, max(1, n // 4))
 
+    def _eval_fold(end_idx: int) -> tuple[np.ndarray, np.ndarray]:
+        split_idx = end_idx - test_h
+        train = y[:split_idx]
+        test = y[split_idx:end_idx]
+        tr_dates = hist_dates[:split_idx] if (hist_dates and len(hist_dates) == n) else None
+        te_dates = hist_dates[split_idx:end_idx] if (hist_dates and len(hist_dates) == n) else None
+
+        if model_name == "LightGBM":
+            pred = _predict_lgbm(train, test_h, robust=False, hist_dates=tr_dates, future_dates=te_dates)
+        elif model_name == "XGBoost":
+            pred = _predict_lgbm(train, test_h, robust=True, hist_dates=tr_dates, future_dates=te_dates)
+        elif model_name == "Prophet":
+            pred = _predict_prophet_style(train, test_h, hist_dates=tr_dates, future_dates=te_dates)
+        elif model_name == "SARIMA":
+            pred = _predict_sarima_style(train, test_h)
+        elif model_name == "Holt-Winters":
+            pred = _predict_holt_winters(train, test_h)
+        elif model_name == "Croston":
+            pred = _predict_croston_sba(train, test_h)
+        elif model_name == "类比品":
+            pred = _predict_analogous(train, peer_curves, test_h)
+        else:
+            pred = _predict_naive(train, test_h)
+        return test, pred
+
+    folds = [n]
+    if n >= 64 and model_name not in ("Croston", "类比品"):
+        folds.append(n - 10)  # 覆盖 10 周前中秋旺季窗口，防止只看平淡月错选模型
+
+    all_t: list[float] = []
+    all_p: list[float] = []
+    for end_i in folds:
+        if end_i - test_h < 4:
+            continue
+        t_f, p_f = _eval_fold(end_i)
+        all_t.extend(t_f.tolist())
+        all_p.extend(p_f.tolist())
+    t_arr = np.asarray(all_t, dtype=float)
+    p_arr = np.asarray(all_p, dtype=float)
+    return round(_wape(t_arr, p_arr), 1), round(_mae(t_arr, p_arr), 1)
+
+
+def _forecast_with_model(
+    y: np.ndarray,
+    model_name: str,
+    horizon: int,
+    peer_curves: list[np.ndarray],
+    *,
+    hist_dates: list[date] | None = None,
+    future_dates: list[date] | None = None,
+) -> np.ndarray:
     if model_name == "LightGBM":
-        pred = _predict_lgbm(train, test_h, robust=False)
+        pred = _predict_lgbm(y, horizon, robust=False, hist_dates=hist_dates, future_dates=future_dates)
     elif model_name == "XGBoost":
-        pred = _predict_lgbm(train, test_h, robust=True)
+        pred = _predict_lgbm(y, horizon, robust=True, hist_dates=hist_dates, future_dates=future_dates)
     elif model_name == "Prophet":
-        pred = _predict_prophet_style(train, test_h)
-    elif model_name == "SARIMA":
-        pred = _predict_sarima_style(train, test_h)
-    elif model_name == "Holt-Winters":
-        pred = _predict_holt_winters(train, test_h)
-    elif model_name == "Croston":
-        pred = _predict_croston_sba(train, test_h)
-    elif model_name == "类比品":
-        pred = _predict_analogous(train, peer_curves, test_h)
-    else:
-        pred = _predict_naive(train, test_h)
-
-    return round(_wape(test, pred), 1), round(_mae(test, pred), 1)
-
-
-def _forecast_with_model(y: np.ndarray, model_name: str, horizon: int, peer_curves: list[np.ndarray]) -> np.ndarray:
-    if model_name == "LightGBM":
-        pred = _predict_lgbm(y, horizon, robust=False)
-    elif model_name == "XGBoost":
-        pred = _predict_lgbm(y, horizon, robust=True)
-    elif model_name == "Prophet":
-        pred = _predict_prophet_style(y, horizon)
+        pred = _predict_prophet_style(y, horizon, hist_dates=hist_dates, future_dates=future_dates)
     elif model_name == "SARIMA":
         pred = _predict_sarima_style(y, horizon)
     elif model_name == "Holt-Winters":
@@ -650,11 +909,11 @@ def _forecast_with_model(y: np.ndarray, model_name: str, horizon: int, peer_curv
         pred = _predict_analogous(y, peer_curves, horizon)
     else:
         pred = _predict_naive(y, horizon)
-    # 防树模型递归坍缩：多步输出近乎常数且历史存在明显季节波动时，改用季节分解形状
+    # 防树模型递归坍缩：多步输出近乎常数且历史存在明显季节波动时，改用日历锁定季节分解形状
     if model_name in ("LightGBM", "XGBoost") and len(y) >= 24:
         mean_pred = float(np.mean(pred)) if len(pred) else 0.0
-        if mean_pred > 0 and float(np.std(pred)) / mean_pred < 0.015:
-            seasonal = _predict_prophet_style(y, horizon)
+        if mean_pred > 0 and float(np.std(pred)) / mean_pred < 0.025:
+            seasonal = _predict_prophet_style(y, horizon, hist_dates=hist_dates, future_dates=future_dates)
             if float(np.std(seasonal)) > 1e-6:
                 pred = seasonal
     return pred
@@ -921,6 +1180,13 @@ def run_demand_pipeline(
         band = float(sku["confidence_band"] or 0.15)
         pts = hist_by_sku.get(sid, [])
         y = np.array([v for _, v in pts], dtype=float)
+        sku_hist_dates: list[date] | None = None
+        if pts:
+            try:
+                sku_hist_dates = [date.fromisoformat(str(w)[:10]) for w, _ in pts]
+            except ValueError:
+                sku_hist_dates = None
+        sku_future_dates: list[date] = [date.fromisoformat(str(w)[:10]) for w, _, _ in wk_axis]
         hist_wks = len(y)
         zero_share = float(np.mean(y <= 0)) if hist_wks > 0 else 1.0
         peer_curves = peers_by_cat.get(cat, [])
@@ -947,27 +1213,27 @@ def run_demand_pipeline(
                     peer_use = [c * max(0.05, scale_analog) for c in peer_curves]
                 analog_note = "同品类成熟类比品均值"
             best_model = "类比品"
-            best_wape, best_mae = _backtest_model(y, "类比品", peer_use)
-            runner_up, runner_wape = "Holt-Winters", _backtest_model(y, "Holt-Winters", peer_use)[0]
+            best_wape, best_mae = _backtest_model(y, "类比品", peer_use, hist_dates=sku_hist_dates)
+            runner_up, runner_wape = "Holt-Winters", _backtest_model(y, "Holt-Winters", peer_use, hist_dates=sku_hist_dates)[0]
             reason = f"历史仅 {hist_wks} 周（<{_cold_min_weeks}周），按 KB-012 冷启动：{analog_note}"
-            preds = _forecast_with_model(y, "类比品", horizon, peer_use)
-            eff_band = max(band, 0.28)
+            preds = _forecast_with_model(y, "类比品", horizon, peer_use, hist_dates=sku_hist_dates, future_dates=sku_future_dates)
+            eff_band = max(band, 0.22)
             model_wape_acc["类比品"].append(best_wape)
             model_mae_acc["类比品"].append(best_mae)
         elif zero_share >= 0.5:
             # KB-013 长尾间歇需求 -> Croston
             best_model = "Croston"
-            best_wape, best_mae = _backtest_model(y, "Croston", peer_curves)
-            runner_up, runner_wape = "Naive", _backtest_model(y, "Naive", peer_curves)[0]
+            best_wape, best_mae = _backtest_model(y, "Croston", peer_curves, hist_dates=sku_hist_dates)
+            runner_up, runner_wape = "Naive", _backtest_model(y, "Naive", peer_curves, hist_dates=sku_hist_dates)[0]
             reason = f"零销量周占比 {zero_share:.0%} ≥ 50%，按 KB-013 启用 Croston 间歇模型"
-            preds = _forecast_with_model(y, "Croston", horizon, peer_curves)
-            eff_band = max(band, 0.35)
+            preds = _forecast_with_model(y, "Croston", horizon, peer_curves, hist_dates=sku_hist_dates, future_dates=sku_future_dates)
+            eff_band = max(band, 0.28)
             model_wape_acc["Croston"].append(best_wape)
             model_mae_acc["Croston"].append(best_mae)
         else:
             scores: list[tuple[float, float, str]] = []
             for m in core_candidates:
-                w, ma = _backtest_model(y, m, peer_curves)
+                w, ma = _backtest_model(y, m, peer_curves, hist_dates=sku_hist_dates)
                 scores.append((w, ma, m))
                 model_wape_acc[m].append(w)
                 model_mae_acc[m].append(ma)
@@ -975,14 +1241,16 @@ def run_demand_pipeline(
             best_wape, best_mae, best_model = scores[0]
             runner_wape, _, runner_up = scores[1]
             reason = f"多模型滚动回测择优：{best_model} WAPE={best_wape}% 优于 {runner_up}({runner_wape}%)"
-            preds = _forecast_with_model(y, best_model, horizon, peer_curves)
-            eff_band = band
+            preds = _forecast_with_model(y, best_model, horizon, peer_curves, hist_dates=sku_hist_dates, future_dates=sku_future_dates)
+            eff_band = min(0.18, max(0.06, band * 0.65))
 
         # 真实计算历史回测偏差（Bias）与基于已采纳事件的 FVA（无硬编码 1.2 / -0.8 / -1.2）
         if hist_wks >= 4 and best_model != "停产置0":
             split_n = max(2, min(4, hist_wks // 3))
             hist_train, hist_val = y[:-split_n], y[-split_n:]
-            val_pred = _forecast_with_model(hist_train, best_model, split_n, peer_curves)
+            tr_d = sku_hist_dates[:-split_n] if sku_hist_dates else None
+            va_d = sku_hist_dates[-split_n:] if sku_hist_dates else None
+            val_pred = _forecast_with_model(hist_train, best_model, split_n, peer_curves, hist_dates=tr_d, future_dates=va_d)
             denom_val = float(np.sum(np.abs(hist_val)))
             bias_base = round(float(np.sum(val_pred - hist_val) / denom_val) * 100.0, 1) if denom_val > 1e-6 else 0.0
         else:
@@ -1016,11 +1284,12 @@ def run_demand_pipeline(
              runner_up, runner_wape, reason, hist_wks, bias_base, bias_ev, "", f"批次 {batch_id} 自动赛马"),
         )
 
-        # 写入新版本的 12 周统计基线（只读基线层）
+        # 写入新版本的 12 周统计基线（只读基线层；置信带随预测步长按 sqrt(1 + 0.14*h) 自然扇形展开）
         for idx, (wk_s, wk_e, m_key) in enumerate(wk_axis):
             pt = round(float(preds[idx]), 1)
-            lo = round(max(0.0, pt * (1.0 - eff_band)), 1)
-            hi = round(pt * (1.0 + eff_band), 1)
+            step_band = min(0.38, eff_band * math.sqrt(1.0 + 0.14 * idx)) if eff_band > 0 else 0.0
+            lo = round(max(0.0, pt * (1.0 - step_band)), 1)
+            hi = round(pt * (1.0 + step_band), 1)
             conn.execute(
                 """
                 INSERT INTO forecast_baseline
@@ -1619,23 +1888,36 @@ def extend_weekly_forecast_rows(
         up_ratio = max(0.08, min(0.45, (float(last_row.get("ci_upper_base") or last_base * 1.15) - last_base) / last_base))
         dn_ratio = max(0.06, min(0.35, (last_base - float(last_row.get("ci_lower_base") or last_base * 0.85)) / last_base))
 
-        # 结合 Prophet 年度谐波与历史同月季节性平滑衔接
+        # 结合日历锁定 Prophet 年度谐波/节令核与历史同月季节性平滑衔接
         y_arr = np.asarray(all_vals, dtype=float) if len(all_vals) >= 12 else np.asarray([float(x["baseline_qty"]) for x in seq], dtype=float)
-        prophet_tail = _predict_prophet_style(y_arr, len(seq) + need)[len(seq) :]
+        h_dates_ext = [date.fromisoformat(ws[:10]) for ws, _ in h_series] if len(h_series) >= 24 else None
+        ext_fut_dates = [date.fromisoformat(str(x["week_start"])[:10]) for x in seq] + [
+            last_dt + timedelta(days=7 * s) for s in range(1, need + 1)
+        ]
+        prophet_tail = _predict_prophet_style(
+            y_arr,
+            len(seq) + need,
+            hist_dates=h_dates_ext if (h_dates_ext and len(h_dates_ext) == len(y_arr)) else None,
+            future_dates=ext_fut_dates if (h_dates_ext and len(h_dates_ext) == len(y_arr)) else None,
+        )[len(seq) :]
 
         for step in range(1, need + 1):
             ws_dt = last_dt + timedelta(days=7 * step)
             we_dt = ws_dt + timedelta(days=6)
             m = ws_dt.month
             hist_m_vals = month_vals.get(m)
-            if hist_m_vals:
+            if str(last_row.get("sku_status") or "") == "停产":
+                base_q = 0.0
+            elif hist_m_vals and step - 1 < len(prophet_tail):
                 seasonal_est = float(np.mean(hist_m_vals)) * level_scale
-                p_est = float(prophet_tail[step - 1]) if step - 1 < len(prophet_tail) else seasonal_est
-                base_q = round(max(0.0, 0.72 * seasonal_est + 0.28 * p_est), 1)
+                p_est = float(prophet_tail[step - 1])
+                base_q = round(max(0.0, 0.35 * seasonal_est + 0.65 * p_est), 1)
+            elif hist_m_vals:
+                base_q = round(max(0.0, float(np.mean(hist_m_vals)) * level_scale), 1)
             else:
                 base_q = round(max(0.0, float(prophet_tail[step - 1]) if step - 1 < len(prophet_tail) else overall_mu), 1)
 
-            horizon_spread = math.sqrt(1.0 + step / 28.0)
+            horizon_spread = math.sqrt(1.0 + step / 16.0)
             ci_lo = round(max(0.0, base_q * (1.0 - dn_ratio * horizon_spread)), 1)
             ci_hi = round(base_q * (1.0 + up_ratio * horizon_spread), 1)
             extended.append({

@@ -173,15 +173,17 @@ def test_v74_pipeline_idempotency_profiles_workorders_reconciliation(isolated_ap
     client, db_file = isolated_app
     hdr = _hdr(client)
 
-    # 1) 画像生成连续两次：记录数恒定 14，不翻倍
+    # 1) 画像生成连续两次：记录数恒定等于全量 SKU 数，不翻倍
     with db_session(db_file) as conn:
-        assert _count(conn, "sku_profiles") == 14
+        sku_total = _count(conn, "skus")
+        assert sku_total >= 26
+        assert _count(conn, "sku_profiles") == sku_total
     r1 = client.post("/api/v1/profiles/generate", headers=hdr).json()["data"]
     r2 = client.post("/api/v1/profiles/generate", headers=hdr).json()["data"]
-    assert r1["generated_profiles"] == 14 and r2["generated_profiles"] == 14
+    assert r1["generated_profiles"] == sku_total and r2["generated_profiles"] == sku_total
     with db_session(db_file) as conn:
-        assert _count(conn, "sku_profiles") == 14
-        assert conn.execute("SELECT COUNT(DISTINCT sku_id) AS c FROM sku_profiles").fetchone()["c"] == 14
+        assert _count(conn, "sku_profiles") == sku_total
+        assert conn.execute("SELECT COUNT(DISTINCT sku_id) AS c FROM sku_profiles").fetchone()["c"] == sku_total
         vers = conn.execute("SELECT profile_version FROM sku_profiles WHERE sku_id='SKU-1001'").fetchall()
         assert len(vers) == 1 and int(vers[0]["profile_version"]) >= 3
 

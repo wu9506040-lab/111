@@ -6,13 +6,20 @@ import {
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { apiGet, fmtNum } from '../api/client';
-import { ChartTooltipCard, TooltipRow, niceAxisUpper } from '../components/ChartUtils';
+import { ChartTooltipCard, TooltipRow } from '../components/ChartUtils';
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
 import { InfoTip } from '../components/InfoTip';
 import { RichHoverCard, type HoverRow } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { useAppContext } from '../store/AppContext';
 import { formatMonthAxis, formatWeekAxis, formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
+
+interface SeasonAnchor {
+  tag: string;
+  short: string;
+  tone: 'peak' | 'trough';
+  reason: string;
+}
 
 interface BalancePoint {
   week: string;
@@ -22,6 +29,7 @@ interface BalancePoint {
   actual_output: number | null;
   planned_output: number | null;
   forecast_need: number | null;
+  baseline_need?: number | null;
   p10: number | null;
   p90: number | null;
   effective_capacity: number | null;
@@ -34,6 +42,8 @@ interface BalancePoint {
   bottleneck_load_pct?: number | null;
   bottleneck_line?: string;
   mix_cases_per_hour?: number | null;
+  season_anchor?: SeasonAnchor | null;
+  yoy_shift_note?: string;
 }
 
 interface AlertResolution {
@@ -189,21 +199,26 @@ interface ChartPoint extends BalancePoint {
 
 function buildUniqueTicks(maxVal: number, isInt: boolean): { domain: [number, number]; ticks: number[]; decimals: number } {
   const safeMax = Math.max(maxVal, isInt ? 10 : 0.1);
-  if (isInt) {
-    const upper = niceAxisUpper(safeMax);
-    const step = Math.max(1, Math.round(upper / 4));
-    const ticks = [0, step, step * 2, step * 3, step * 4];
-    return { domain: [0, step * 4], ticks, decimals: 0 };
-  }
-  const decimals = safeMax < 1.0 ? 2 : 1;
-  const scale = 10 ** decimals;
-  const rawStep = safeMax / 4;
+  // 紧贴数据峰值仅留 ~8% 顶部呼吸空间，用细粒度规整步长消除 40%+ 顶部大留白
+  const targetHi = safeMax * 1.08;
+  const segments = 6;
+  const rawStep = targetHi / segments;
   const mag = 10 ** Math.floor(Math.log10(Math.max(rawStep, 1e-6)));
   const norm = rawStep / mag;
-  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
-  const step = Math.max(1 / scale, Math.round(niceNorm * mag * scale) / scale);
-  const ticks = [0, step, step * 2, step * 3, step * 4].map((v) => Number(v.toFixed(decimals)));
-  return { domain: [0, ticks[4]], ticks, decimals };
+  const candidates = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+  const niceNorm = candidates.find((c) => norm <= c) ?? 10;
+  let step = niceNorm * mag;
+  if (isInt) {
+    step = Math.max(1, Math.ceil(step));
+    const count = Math.max(4, Math.min(6, Math.ceil(targetHi / step)));
+    const ticks = Array.from({ length: count + 1 }, (_, i) => i * step);
+    return { domain: [0, ticks[ticks.length - 1]], ticks, decimals: 0 };
+  }
+  const decimals = step < 0.1 ? 2 : (Math.abs(step * 10 - Math.round(step * 10)) > 1e-4 ? 2 : 1);
+  step = Number(step.toFixed(decimals));
+  const count = Math.max(4, Math.min(6, Math.ceil(targetHi / Math.max(step, 1e-6))));
+  const ticks = Array.from({ length: count + 1 }, (_, i) => Number((i * step).toFixed(decimals)));
+  return { domain: [0, ticks[ticks.length - 1]], ticks, decimals };
 }
 
 export default function CockpitPage() {
@@ -301,6 +316,7 @@ export default function CockpitPage() {
         actual_output: roundVal(p.actual_output == null ? null : p.actual_output * factor, dec),
         planned_output: roundVal(p.planned_output == null ? null : p.planned_output * factor, dec),
         forecast_need: roundVal(p.forecast_need == null ? null : p.forecast_need * factor, dec),
+        baseline_need: roundVal(p.baseline_need == null ? null : p.baseline_need * factor, dec),
         effective_capacity: roundVal(p.effective_capacity == null ? null : p.effective_capacity * factor, dec),
         design_capacity: roundVal(p.design_capacity == null ? null : p.design_capacity * factor, dec),
         gap: roundVal(p.gap == null ? null : p.gap * factor, dec),
@@ -504,11 +520,11 @@ export default function CockpitPage() {
     }
     const maxV = vals.length ? Math.max(...vals) : 1;
     const isIntAxis = !isHoursView && useRawCases;
-    if (yZero) return buildUniqueTicks(maxV * 1.12, isIntAxis);
+    if (yZero) return buildUniqueTicks(maxV, isIntAxis);
     const minV = vals.length ? Math.min(...vals) : 0;
-    const span = Math.max(maxV - minV, maxV * 0.04, 1);
-    const lo = Math.max(0, minV - span * 0.18);
-    const hi = maxV + span * 0.16;
+    const span = Math.max(maxV - minV, maxV * 0.06, 1);
+    const lo = Math.max(0, minV - span * 0.14);
+    const hi = maxV + span * 0.12;
     const dec = isHoursView ? 1 : (useRawCases ? 0 : 2);
     const ticks = [0, 1, 2, 3, 4].map((i) => Number((lo + ((hi - lo) * i) / 4).toFixed(dec)));
     return { domain: [lo, hi] as [number, number], ticks, decimals: dec };
@@ -565,7 +581,10 @@ export default function CockpitPage() {
               : []),
           ]
         : [
-            { label: '预测需求', value: metricLabel(pt.forecast_need), color: '#4f46e5', bold: true },
+            { label: '共识预测需求', value: metricLabel(pt.forecast_need), color: '#4f46e5', bold: true },
+            ...(pt.baseline_need != null
+              ? [{ label: '纯统计自然基线', value: metricLabel(pt.baseline_need), color: '#2563eb' }]
+              : []),
             ...(pt.sim_forecast_need != null
               ? [{ label: '推演对比需求', value: metricLabel(pt.sim_forecast_need), color: '#f97316', bold: true }]
               : []),
@@ -605,10 +624,16 @@ export default function CockpitPage() {
           minWidth={248}
           maxWidth={296}
           title={formatWeekTooltipTitle(pt.week, pt.phase, anchorWeek, granularity, '未来预测')}
-          badge={event ? event.label : undefined}
-          badgeTone={event ? 'risk' : 'forecast'}
+          badge={event ? event.label : pt.season_anchor?.tag}
+          badgeTone={event ? 'risk' : (pt.season_anchor?.tone === 'trough' ? 'neutral' : 'forecast')}
           rows={rows}
-          note={event ? `${event.reason}；建议：${event.recommendation}` : undefined}
+          note={
+            event
+              ? `${event.reason}；建议：${event.recommendation}`
+              : pt.season_anchor
+                ? `${pt.season_anchor.reason}${pt.yoy_shift_note ? `（${pt.yoy_shift_note}）` : ''}`
+                : undefined
+          }
           noteTone={event ? 'warn' : 'neutral'}
         />
         {event && (
@@ -923,7 +948,13 @@ export default function CockpitPage() {
           <div className="v3-yaxis-unit" data-cockpit-yaxis-unit="1">单位：{activeChartUnit}</div>
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
-              <ComposedChart data={chartDataPoints} margin={{ top: 56, right: 66, left: 12, bottom: 8 }}>
+              <ComposedChart data={chartDataPoints} margin={{ top: 42, right: 66, left: 12, bottom: 20 }}>
+                <defs>
+                  <linearGradient id="cockpitCiGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#6366f1" stopOpacity={0.22} />
+                    <stop offset="100%" stopColor="#6366f1" stopOpacity={0.04} />
+                  </linearGradient>
+                </defs>
                 {firstForecast && lastForecast && (
                   <ReferenceArea
                     x1={firstForecast.axis}
@@ -937,7 +968,40 @@ export default function CockpitPage() {
                   />
                 )}
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
-                <XAxis dataKey="axis" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} tickMargin={8} interval={0} />
+                <XAxis
+                  dataKey="axis"
+                  tickLine={false}
+                  axisLine={{ stroke: '#cbd5e1' }}
+                  tickMargin={6}
+                  interval={0}
+                  height={40}
+                  tick={(tickProps: { x?: number; y?: number; payload?: { value?: string } }) => {
+                    const tx = Number(tickProps.x ?? 0);
+                    const ty = Number(tickProps.y ?? 0);
+                    const val = String(tickProps.payload?.value ?? '');
+                    const pt = chartDataPoints.find((p) => p.axis === val);
+                    const anc = pt?.season_anchor;
+                    return (
+                      <g transform={`translate(${tx},${ty})`}>
+                        <text x={0} y={11} textAnchor="middle" fill="#64748b" fontSize={10.5}>
+                          {val}
+                        </text>
+                        {anc && (
+                          <text
+                            x={0}
+                            y={25}
+                            textAnchor="middle"
+                            fill={anc.tone === 'trough' ? '#0284c7' : '#d97706'}
+                            fontSize={9.5}
+                            fontWeight={700}
+                          >
+                            {anc.short}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  }}
+                />
                 <YAxis
                   domain={yAxisCfg.domain}
                   ticks={yAxisCfg.ticks}
@@ -950,7 +1014,7 @@ export default function CockpitPage() {
                 />
                 <Tooltip cursor={{ stroke: '#4f46e5', strokeWidth: 1, strokeDasharray: '3 3' }} content={chartTooltip} />
                 {!hiddenSeries.has('band') && (
-                  <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="#818cf8" fillOpacity={0.14} stroke="none" activeDot={false} />
+                  <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="url(#cockpitCiGrad)" stroke="none" activeDot={false} />
                 )}
                 {!hiddenSeries.has('actual_output') && (
                   <Bar isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#cbd5e1" stroke="#94a3b8" strokeWidth={1} barSize={18} radius={[3, 3, 0, 0]} />
@@ -983,7 +1047,7 @@ export default function CockpitPage() {
                       futureCount: forecastPoints.length,
                       hasBars: true,
                       badgeText: '今日（预测起点）',
-                      badgeOffsetY: -26,
+                      badgeOffsetY: -22,
                     })}
                   />
                 )}

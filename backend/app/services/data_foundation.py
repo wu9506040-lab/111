@@ -139,27 +139,24 @@ def ensure_two_year_history(conn: sqlite3.Connection) -> dict[str, int]:
     return {"inserted": inserted, "total_weeks": TARGET_HISTORY_WEEKS}
 
 
-def _fourier_design(week_dates: list[date], n_train: int | None = None) -> np.ndarray:
-    """年度 3 阶傅里叶谐波 + 节庆窗哑变量 + 线性趋势（列归一化交给岭回归）。"""
-    n = len(week_dates)
-    t = np.arange(n, dtype=float)
-    cols: list[np.ndarray] = [np.ones(n), t / 52.0]
-    for k in (1, 2, 3):
-        cols.append(np.sin(2.0 * np.pi * k * t / 52.0))
-        cols.append(np.cos(2.0 * np.pi * k * t / 52.0))
-    cny = np.array(
-        [1.0 if ((d.month == 1 and d.day >= 15) or (d.month == 2 and d.day <= 8)) else 0.0 for d in week_dates]
+def _fourier_design(week_dates: list[date], n_train: int | None = None, ref_date: date | None = None, damped_trend_from: float | None = None) -> np.ndarray:
+    """日历锁定相位 + 连续时间轴的 3 阶傅里叶 + 农历/商业节令设计矩阵。"""
+    from backend.app.services import seasonal_calendar
+
+    return seasonal_calendar.build_seasonal_design_matrix(
+        week_dates,
+        ref_date=ref_date or (week_dates[0] if week_dates else None),
+        harmonics=3,
+        include_festivals=True,
+        damped_trend_from=damped_trend_from,
     )
-    mid_autumn = np.array([1.0 if (d.month == 9 and 8 <= d.day <= 30) else 0.0 for d in week_dates])
-    cols.extend([cny, mid_autumn])
-    return np.column_stack(cols)
 
 
 def _robust_seasonal_fit(y: np.ndarray, week_dates: list[date]) -> tuple[np.ndarray, np.ndarray, float]:
-    """鲁棒岭回归：先拟合，再按残差 MAD 降权异常峰值，避免大促尖峰把季节波形拉歪。"""
-    X = _fourier_design(week_dates)
+    """鲁棒岭回归：日历锁定相位 + 温和 Huber 降权（2.4σ，最低权重 0.35），保留真实节庆波峰。"""
+    X = _fourier_design(week_dates, ref_date=week_dates[0])
     n = len(y)
-    reg = np.diag([0.0, 0.8, 0.35, 0.35, 0.8, 0.8, 1.6, 1.6, 1.2, 1.2])
+    reg = np.diag([0.0, 0.50, 0.22, 0.22, 0.35, 0.35, 0.55, 0.55, 0.35, 0.40, 0.35, 0.45, 0.45, 0.45, 0.35])
     weights = np.ones(n, dtype=float)
     coef = np.zeros(X.shape[1], dtype=float)
     for _ in range(3):
@@ -171,27 +168,30 @@ def _robust_seasonal_fit(y: np.ndarray, week_dates: list[date]) -> tuple[np.ndar
         resid = y - X @ coef
         mad = float(np.median(np.abs(resid - np.median(resid)))) or 1.0
         scale = 1.4826 * mad
-        weights = np.where(np.abs(resid) <= 1.6 * scale, 1.0, (1.6 * scale) / np.maximum(np.abs(resid), 1e-6))
+        weights = np.where(
+            np.abs(resid) <= 2.4 * scale,
+            1.0,
+            np.maximum(0.35, (2.4 * scale) / np.maximum(np.abs(resid), 1e-6)),
+        )
     resid = y - X @ coef
     sigma = float(np.sqrt(np.average(resid**2, weights=weights)))
     return coef, resid, sigma
 
 
 def _seasonal_forecast(y: np.ndarray, hist_dates: list[date], future_dates: list[date]) -> tuple[np.ndarray, float, np.ndarray]:
-    """输出未来预测、残差标准差与训练集拟合值。"""
+    """输出未来预测、残差标准差与训练集拟合值（连续时间轴无相位断崖）。"""
+    ref = hist_dates[0]
+    t_end = (hist_dates[-1] - ref).days / 365.25
     coef, _resid, sigma = _robust_seasonal_fit(y, hist_dates)
-    X = _fourier_design(future_dates)
-    # 趋势阻尼：避免线性项外推过快
-    Xd = X.copy()
-    Xd[:, 1] = Xd[:, 1] * 0.55
-    fit = np.maximum(0.0, _fourier_design(hist_dates) @ coef)
-    # 近期水平自适应：用最近 3 周实际 / 模型拟合值的温和比例修正水平漂移，同时保留季节波形
-    if len(y) >= 6:
-        recent_fit = float(np.mean(fit[-3:]))
-        recent_act = float(np.mean(y[-3:]))
+    Xd = _fourier_design(future_dates, ref_date=ref, damped_trend_from=t_end)
+    fit = np.maximum(0.0, _fourier_design(hist_dates, ref_date=ref) @ coef)
+    # 近期水平自适应：用最近 4 周实际 / 模型拟合值的温和比例修正水平漂移，同时保留季节波形
+    if len(y) >= 8:
+        recent_fit = float(np.mean(fit[-4:]))
+        recent_act = float(np.mean(y[-4:]))
         if recent_fit > 1e-6 and recent_act > 0:
-            ratio = float(np.clip(recent_act / recent_fit, 0.86, 1.22))
-            pred = np.maximum(0.0, (Xd @ coef) * (0.55 + 0.45 * ratio))
+            ratio = float(np.clip(recent_act / recent_fit, 0.88, 1.18))
+            pred = np.maximum(0.0, (Xd @ coef) * (0.65 + 0.35 * ratio))
         else:
             pred = np.maximum(0.0, Xd @ coef)
     else:
@@ -271,9 +271,10 @@ def refresh_seasonal_baseline(conn: sqlite3.Connection) -> dict[str, Any]:
         bias = float(np.sum(h_pred - actual_h) / max(1e-6, float(np.sum(np.abs(actual_h))))) * 100.0
         wape = round(min(60.0, max(0.0, wape)), 1)
         bias = round(max(-40.0, min(40.0, bias)), 1)
-        band = max(0.08, min(0.28, 1.28 * (h_sigma / max(1.0, mean_y))))
-        for r, pt in zip(axis_rows, pred):
+        band = max(0.06, min(0.16, 0.95 * (h_sigma / max(1.0, mean_y))))
+        for idx_step, (r, pt) in enumerate(zip(axis_rows, pred)):
             pt_v = round(float(pt), 1)
+            step_band = min(0.36, band * math.sqrt(1.0 + 0.14 * idx_step))
             conn.execute(
                 """
                 UPDATE forecast_baseline
@@ -282,8 +283,8 @@ def refresh_seasonal_baseline(conn: sqlite3.Connection) -> dict[str, Any]:
                 """,
                 (
                     pt_v,
-                    round(max(0.0, pt_v * (1.0 - band)), 1),
-                    round(pt_v * (1.0 + band), 1),
+                    round(max(0.0, pt_v * (1.0 - step_band)), 1),
+                    round(pt_v * (1.0 + step_band), 1),
                     int(len(y)),
                     version,
                     sid,

@@ -520,15 +520,49 @@ def get_scope(
     }
     node_index["root"] = root
 
-    return {
-        "version": overview["version"],
-        "tree": root,
-        "nodes": node_index,
-        "classes": dict(sorted(classes.items())),
-        "flat_forecast": [
+    from backend.app.services import seasonal_calendar as _sc_cal
+
+    flat_hist_all = _flat_history(conn, factory)
+    hist_lookup_yoy: dict[tuple[str, str], float] = {
+        (str(h["sku_id"]), str(h["week_start"])): float(h["actual_qty"] or 0.0)
+        for h in flat_hist_all
+    }
+    flat_hist_out = (
+        _flat_history(conn, factory, start_week=range_sd, end_week=range_ed)
+        if is_custom_range
+        else flat_hist_all
+    )
+    all_axis_weeks = sorted(
+        {str(h["week_start"]) for h in flat_hist_out}
+        | {str(w) for w in weeks}
+    )
+    season_anchors: dict[str, dict[str, Any]] = {}
+    yoy_shift_notes: dict[str, str] = {}
+    for ws in all_axis_weeks:
+        anc = _sc_cal.get_week_season_anchor(ws)
+        if anc:
+            season_anchors[ws] = anc
+        yn = _sc_cal.get_yoy_shift_note(ws)
+        if yn:
+            yoy_shift_notes[ws] = yn
+
+    flat_fc_out: list[dict[str, Any]] = []
+    for r in weekly:
+        ws = str(r["week_start"])
+        if ws not in weeks:
+            continue
+        sid = str(r["sku_id"])
+        yoy_v: float | None = None
+        try:
+            prev_ws = (date.fromisoformat(ws[:10]) - timedelta(days=364)).isoformat()
+            if (sid, prev_ws) in hist_lookup_yoy:
+                yoy_v = round(hist_lookup_yoy[(sid, prev_ws)], 1)
+        except ValueError:
+            pass
+        flat_fc_out.append(
             {
-                "week_start": str(r["week_start"]),
-                "sku_id": str(r["sku_id"]),
+                "week_start": ws,
+                "sku_id": sid,
                 "category": str(r["category"]),
                 "baseline_qty": float(r["baseline_qty"] or 0.0),
                 "factor_qty": float(r.get("factor_qty") or 0.0),
@@ -537,15 +571,19 @@ def get_scope(
                 "current_qty": float(r["current_qty"] or 0.0),
                 "ci_lower": float(r["ci_lower"] or 0.0),
                 "ci_upper": float(r["ci_upper"] or 0.0),
+                "yoy_qty": yoy_v,
             }
-            for r in weekly
-            if str(r["week_start"]) in weeks
-        ],
-        "flat_history": (
-            _flat_history(conn, factory, start_week=range_sd, end_week=range_ed)
-            if is_custom_range
-            else _flat_history(conn, factory)
-        ),
+        )
+
+    return {
+        "version": overview["version"],
+        "tree": root,
+        "nodes": node_index,
+        "classes": dict(sorted(classes.items())),
+        "flat_forecast": flat_fc_out,
+        "flat_history": flat_hist_out,
+        "season_anchors": season_anchors,
+        "yoy_shift_notes": yoy_shift_notes,
         "range_meta": {
             "active": is_custom_range,
             "is_custom": is_custom_range,
@@ -655,7 +693,7 @@ def get_consensus_board(
         return {"version": ver, "weeks": [], "matrix": [], "blocks": [], "activities": [], "formula_closed": True}
 
     by_week: dict[str, dict[str, float]] = defaultdict(
-        lambda: {"base": 0.0, "seasonal": 0.0, "activity": 0.0, "pull": 0.0}
+        lambda: {"base": 0.0, "seasonal": 0.0, "activity": 0.0, "pull": 0.0, "current": 0.0}
     )
     for row in weekly:
         ws = str(row["week_start"])
@@ -667,6 +705,8 @@ def get_consensus_board(
         evt = float(row["event_qty"] or 0.0)
         agg["activity"] += max(0.0, evt)
         agg["pull"] += max(0.0, -evt)
+        # 明细口径（/demand/scope 按 SKU 逐行返回 current_qty）的周合计，作为矩阵总共识的唯一锚点
+        agg["current"] += float(row["current_qty"] or 0.0)
 
     prev_ver = _prev_version(conn, ver)
     prev_by_week: dict[str, float] = defaultdict(float)
@@ -797,16 +837,20 @@ def get_consensus_board(
         pull = round(agg["pull"], 1)
         calc = round(base + seasonal + activity - pull, 1)
         cur = stored.get(ws)
+        # 明细逐 SKU 取整后的周合计（与 /demand/scope 的 flat_forecast 完全同源），避免「先加总再取整 vs 先取整再加总」产生 1 箱尾差
+        detail_total_i = int(round(agg["current"]))
         if cur is not None:
             # 人工共识覆盖：独立落入「人工调整」行，不再揉进季节因子，保证三层账可逐项对账
             consensus_target = int(round(float(cur["consensus_qty"] or 0.0)))
         else:
-            consensus_target = int(round(base + seasonal + activity - pull))
+            consensus_target = detail_total_i
         # 展示与公式统一取整，避免「分项四舍五入后尾差 1 箱」击穿等式闭合
         base_i = int(round(base))
         seasonal_i = int(round(seasonal))
         activity_i = int(round(activity))
         pull_i = int(round(pull))
+        # 将分项取整尾差（±1~2 箱）归入季节/因子修正行，确保 分项恒等式 与 明细周合计 同时逐箱闭合
+        seasonal_i += detail_total_i - (base_i + seasonal_i + activity_i - pull_i)
         auto_i = base_i + seasonal_i + activity_i - pull_i
         manual_i = consensus_target - auto_i if cur is not None else 0
         consensus = float(auto_i + manual_i)

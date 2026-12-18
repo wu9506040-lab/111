@@ -63,6 +63,13 @@ interface ScopeNode {
   children: ScopeNode[];
 }
 
+interface SeasonAnchor {
+  tag: string;
+  short: string;
+  tone: 'peak' | 'trough';
+  reason: string;
+}
+
 interface ScopeData {
   version: string;
   tree: ScopeNode;
@@ -78,8 +85,11 @@ interface ScopeData {
     current_qty: number;
     ci_lower: number;
     ci_upper: number;
+    yoy_qty?: number | null;
   }[];
   flat_history: { week_start: string; sku_id: string; category: string; actual_qty: number; restored_qty: number; stockout_days: number }[];
+  season_anchors?: Record<string, SeasonAnchor>;
+  yoy_shift_notes?: Record<string, string>;
   summary: {
     scope_label: string;
     forecast_8w_total: number;
@@ -361,6 +371,11 @@ interface ChartPoint {
   baseline: number | null;
   consensus: number | null;
   band: [number, number] | null;
+  upliftBand: [number, number] | null;
+  dragBand: [number, number] | null;
+  yoy: number | null;
+  seasonAnchor: SeasonAnchor | null;
+  yoyShiftNote: string;
   eventDelta: number;
   activityCount: number;
   activities: Activity[];
@@ -404,19 +419,20 @@ function windowSplit(w: RollingWindow): { histN: number; futureN: number } {
   return { histN: 4, futureN: 8 };
 }
 
-/** 生成等间距的规整刻度（1/2/2.5/5/10 步长），保证聚焦波动模式 Y 轴刻度间距完全均匀。 */
-function buildNiceTicks(minVal: number, maxVal: number, segments = 4): { domain: [number, number]; ticks: number[] } {
+/** 生成等间距的细粒度规整刻度（1/1.2/1.5/2/2.5/3/4/5/6/8/10），兼顾饱满填充与规整可读。 */
+function buildNiceTicks(minVal: number, maxVal: number, segments = 5): { domain: [number, number]; ticks: number[] } {
   const safeMin = Math.max(0, minVal);
-  const span = Math.max(maxVal - safeMin, Math.max(Math.abs(maxVal) * 0.04, 1));
+  const span = Math.max(maxVal - safeMin, Math.max(Math.abs(maxVal) * 0.05, 1));
   const rawStep = span / segments;
   const mag = 10 ** Math.floor(Math.log10(Math.max(rawStep, 1e-9)));
   const norm = rawStep / mag;
-  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+  const candidates = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+  const niceNorm = candidates.find((c) => norm <= c) ?? 10;
   const step = niceNorm * mag;
   const lo = Math.max(0, Math.floor(safeMin / step) * step);
   const hi = Math.ceil(maxVal / step) * step;
   const ticks: number[] = [];
-  const count = Math.max(2, Math.round((hi - lo) / step));
+  const count = Math.max(3, Math.min(7, Math.round((hi - lo) / step)));
   for (let i = 0; i <= count; i += 1) {
     ticks.push(Number((lo + step * i).toFixed(6)));
   }
@@ -480,7 +496,8 @@ export default function DemandPage() {
   const [selectedWeek, setSelectedWeek] = useState('');
   const [draftCell, setDraftCell] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
-  const [yZeroDemand, setYZeroDemand] = useState(true);
+  // 纯折线预测图默认开启智能聚焦纵轴（对标 Kinaxis/o9），彻底避免曲线被压成水平细带；右上角可随时一键切回从 0 起步
+  const [yZeroDemand, setYZeroDemand] = useState(false);
   const [draftPreview, setDraftPreview] = useState<ConsensusPreview | null>(null);
   const [reasonCode, setReasonCode] = useState('PROMO');
   const [reasonText, setReasonText] = useState('');
@@ -793,8 +810,10 @@ export default function DemandPage() {
       : Array.from({ length: futureN }, (_, idx) => addDaysIso(anchorWeek, 7 * idx));
 
     const histRows = scope.flat_history.filter(nodeFilter);
+    const histAllByWeek = new Map<string, number>();
     const histAgg = new Map<string, { actual: number; restored: number }>();
     histRows.forEach((r) => {
+      histAllByWeek.set(r.week_start, (histAllByWeek.get(r.week_start) || 0) + r.actual_qty);
       if (!weeksHist.includes(r.week_start)) return;
       const cur = histAgg.get(r.week_start) || { actual: 0, restored: 0 };
       cur.actual += r.actual_qty;
@@ -802,16 +821,22 @@ export default function DemandPage() {
       histAgg.set(r.week_start, cur);
     });
     const fcRows = scope.flat_forecast.filter(nodeFilter);
-    const fcAgg = new Map<string, { baseline: number; current: number; p10: number; p90: number }>();
+    const fcAgg = new Map<string, { baseline: number; current: number; p10: number; p90: number; yoy: number; hasYoy: boolean }>();
     fcRows.forEach((r) => {
       if (!weeksFc.includes(r.week_start)) return;
-      const cur = fcAgg.get(r.week_start) || { baseline: 0, current: 0, p10: 0, p90: 0 };
+      const cur = fcAgg.get(r.week_start) || { baseline: 0, current: 0, p10: 0, p90: 0, yoy: 0, hasYoy: false };
       cur.baseline += r.baseline_qty;
       cur.current += r.current_qty;
       cur.p10 += r.ci_lower;
       cur.p90 += r.ci_upper;
+      if (r.yoy_qty != null) {
+        cur.yoy += r.yoy_qty;
+        cur.hasYoy = true;
+      }
       fcAgg.set(r.week_start, cur);
     });
+    const seasonAnchors = scope.season_anchors || {};
+    const yoyShiftNotes = scope.yoy_shift_notes || {};
     const skuCategoryMap = new Map((overview?.skus ?? []).map((s) => [s.sku_id, s.category]));
     const activityMatchesNode = (act: Activity): boolean => {
       if (!selectedNode || selectedNode.level === 'root') return true;
@@ -822,6 +847,8 @@ export default function DemandPage() {
     const points: ChartPoint[] = [];
     weeksHist.forEach((ws) => {
       const a = histAgg.get(ws) || { actual: 0, restored: 0 };
+      const prevWk = addDaysIso(ws, -364);
+      const prevRaw = histAllByWeek.get(prevWk);
       points.push({
         key: ws,
         label: formatWeekAxis(ws, anchorYear),
@@ -831,13 +858,18 @@ export default function DemandPage() {
         baseline: null,
         consensus: null,
         band: null,
+        upliftBand: null,
+        dragBand: null,
+        yoy: prevRaw != null && prevRaw > 0 ? Number((prevRaw * nodeRatio * amountFactor).toFixed(1)) : null,
+        seasonAnchor: seasonAnchors[ws] ?? null,
+        yoyShiftNote: yoyShiftNotes[ws] ?? '',
         eventDelta: 0,
         activityCount: 0,
         activities: [],
       });
     });
     weeksFc.forEach((ws) => {
-      const a = fcAgg.get(ws) || { baseline: 0, current: 0, p10: 0, p90: 0 };
+      const a = fcAgg.get(ws) || { baseline: 0, current: 0, p10: 0, p90: 0, yoy: 0, hasYoy: false };
       const block = activeBoard?.blocks.find((b) => b.week_start === ws);
       const sbRow = sandbox.active && (!selectedNode || selectedNode.level === 'root')
         ? activeBoard?.matrix.find((m) => m.week_start === ws)
@@ -846,29 +878,40 @@ export default function DemandPage() {
       const scopedActs = block ? block.activities.filter(activityMatchesNode) : [];
       const incActs = scopedActs.filter((x) => x.included);
       const activityTotal = incActs.reduce((acc, x) => acc + x.delta_qty, 0);
+      const baseScaled = Number((a.baseline * nodeRatio * amountFactor).toFixed(1));
+      const consScaled = Number((effCurrent * nodeRatio * amountFactor).toFixed(1));
+      const upliftBand: [number, number] | null = consScaled >= baseScaled ? [baseScaled, consScaled] : [baseScaled, baseScaled];
+      const dragBand: [number, number] | null = consScaled < baseScaled ? [consScaled, baseScaled] : [baseScaled, baseScaled];
       points.push({
         key: ws,
         label: formatWeekAxis(ws, anchorYear),
         phase: 'forecast',
         actual: null,
         restored: null,
-        baseline: Number((a.baseline * nodeRatio * amountFactor).toFixed(1)),
-        consensus: Number((effCurrent * nodeRatio * amountFactor).toFixed(1)),
+        baseline: baseScaled,
+        consensus: consScaled,
         band: [
           Number((a.p10 * nodeRatio * amountFactor).toFixed(1)),
           Number((a.p90 * nodeRatio * amountFactor).toFixed(1)),
         ],
+        upliftBand,
+        dragBand,
+        yoy: a.hasYoy ? Number((a.yoy * nodeRatio * amountFactor).toFixed(1)) : null,
+        seasonAnchor: seasonAnchors[ws] ?? null,
+        yoyShiftNote: yoyShiftNotes[ws] ?? '',
         eventDelta: Number((activityTotal * nodeRatio * amountFactor).toFixed(1)),
         activityCount: incActs.length,
         activities: scopedActs,
       });
     });
-    // 在最后一周历史实绩点（W49 11/30）补写纯绘图衔接点，让基线、共识与 P10–P90 置信带从 W49 丝滑展开零断程（Tooltip 仍仅展示历史实绩）
+    // 在最后一周历史实绩点（W49 11/30）补写纯绘图衔接点，让基线、共识、差值带与 P10–P90 置信带丝滑展开零断程（Tooltip 仍仅展示历史实绩）
     const lastHistPoint = [...points].reverse().find((p) => p.phase === 'history');
     if (lastHistPoint && lastHistPoint.actual != null) {
       lastHistPoint.baseline = lastHistPoint.actual;
       lastHistPoint.consensus = lastHistPoint.actual;
       lastHistPoint.band = [lastHistPoint.actual, lastHistPoint.actual];
+      lastHistPoint.upliftBand = [lastHistPoint.actual, lastHistPoint.actual];
+      lastHistPoint.dragBand = [lastHistPoint.actual, lastHistPoint.actual];
     }
     if (granularity === 'week') return points;
     const groups = new Map<string, ChartPoint[]>();
@@ -876,6 +919,10 @@ export default function DemandPage() {
     const monthly = Array.from(groups.entries()).map<ChartPoint>(([mk, rows]) => {
       const sum = (pick: (p: ChartPoint) => number | null) => rows.reduce((acc, p) => acc + Number(pick(p) || 0), 0);
       const history = rows.every((p) => p.phase === 'history');
+      const mBase = history ? null : Number(sum((p) => p.baseline).toFixed(1));
+      const mCons = history ? null : Number(sum((p) => p.consensus).toFixed(1));
+      const hasYoy = rows.some((p) => p.yoy != null);
+      const mAnchor = rows.find((p) => p.seasonAnchor)?.seasonAnchor ?? null;
       return {
         ...rows[0],
         key: `${mk}-01`,
@@ -883,9 +930,14 @@ export default function DemandPage() {
         phase: history ? 'history' : 'forecast',
         actual: history ? Number(sum((p) => p.actual).toFixed(1)) : null,
         restored: history ? Number(sum((p) => p.restored).toFixed(1)) : null,
-        baseline: history ? null : Number(sum((p) => p.baseline).toFixed(1)),
-        consensus: history ? null : Number(sum((p) => p.consensus).toFixed(1)),
+        baseline: mBase,
+        consensus: mCons,
         band: history ? null : [Number(sum((p) => p.band?.[0] ?? 0).toFixed(1)), Number(sum((p) => p.band?.[1] ?? 0).toFixed(1))],
+        upliftBand: !history && mBase != null && mCons != null ? (mCons >= mBase ? [mBase, mCons] : [mBase, mBase]) : null,
+        dragBand: !history && mBase != null && mCons != null ? (mCons < mBase ? [mCons, mBase] : [mBase, mBase]) : null,
+        yoy: hasYoy ? Number(sum((p) => p.yoy).toFixed(1)) : null,
+        seasonAnchor: mAnchor,
+        yoyShiftNote: rows.find((p) => p.yoyShiftNote)?.yoyShiftNote ?? '',
         eventDelta: sum((p) => p.eventDelta),
         activityCount: rows.reduce((acc, p) => acc + p.activityCount, 0),
         activities: rows.flatMap((p) => p.activities || []),
@@ -895,6 +947,8 @@ export default function DemandPage() {
     if (lastHistMonth && lastHistMonth.actual != null) {
       lastHistMonth.baseline = lastHistMonth.actual;
       lastHistMonth.consensus = lastHistMonth.actual;
+      lastHistMonth.upliftBand = [lastHistMonth.actual, lastHistMonth.actual];
+      lastHistMonth.dragBand = [lastHistMonth.actual, lastHistMonth.actual];
     }
     return monthly;
   }, [scope, activeBoard, overview, sandbox.active, selectedNodeId, selectedNode, granularity, metric, nodeRatio, histN, futureN, anchorWeek, anchorYear]);
@@ -906,17 +960,28 @@ export default function DemandPage() {
     : 0.5;
   const yAxisCfg = useMemo(() => {
     const vals: number[] = [];
+    const showBand = !hiddenDemandSeries.has('band');
+    const showYoy = !hiddenDemandSeries.has('yoy');
     chartData.forEach((p) => {
-      [p.actual, p.restored, p.consensus, p.baseline, p.band?.[0] ?? null, p.band?.[1] ?? null].forEach((v) => {
+      const seriesVals = [
+        p.actual,
+        p.restored,
+        p.consensus,
+        p.baseline,
+        showBand ? (p.band?.[0] ?? null) : null,
+        showBand ? (p.band?.[1] ?? null) : null,
+        showYoy ? p.yoy : null,
+      ];
+      seriesVals.forEach((v) => {
         if (v != null && Number.isFinite(v)) vals.push(Number(v));
       });
     });
     const maxV = vals.length ? Math.max(...vals) : 100;
     const minV = vals.length ? Math.min(...vals) : 0;
-    if (yZeroDemand) return buildNiceTicks(0, maxV * 1.05, 4);
-    const pad = Math.max((maxV - minV) * 0.08, Math.abs(maxV) * 0.02, 1);
-    return buildNiceTicks(Math.max(0, minV - pad), maxV + pad, 4);
-  }, [chartData, yZeroDemand]);
+    if (yZeroDemand) return buildNiceTicks(0, maxV * 1.07, 5);
+    const pad = Math.max((maxV - minV) * 0.12, Math.abs(maxV) * 0.025, 1);
+    return buildNiceTicks(Math.max(0, minV - pad), maxV + pad, 5);
+  }, [chartData, yZeroDemand, hiddenDemandSeries]);
 
   const visibleSkuIds = useMemo(() => {
     if (!overview) return new Set<string>();
@@ -1498,16 +1563,44 @@ export default function DemandPage() {
     if (!pt) return null;
     const weekActs = (pt.activities || []).slice(0, 4);
     const digits = metric === 'amount' ? 1 : 0;
+    const netLift = pt.consensus != null && pt.baseline != null ? Number((pt.consensus - pt.baseline).toFixed(1)) : null;
+    const netLiftPct = netLift != null && pt.baseline && pt.baseline > 0 ? Math.round((netLift / pt.baseline) * 1000) / 10 : null;
+    const yoyBase = pt.phase === 'history' ? pt.actual : pt.consensus;
+    const yoyPct = yoyBase != null && pt.yoy != null && pt.yoy > 0
+      ? Math.round(((yoyBase - pt.yoy) / pt.yoy) * 1000) / 10
+      : null;
+    const ciWidthPct = pt.band && pt.baseline && pt.baseline > 0
+      ? Math.round(((pt.band[1] - pt.band[0]) / pt.baseline) * 100)
+      : null;
     const rows: TooltipRow[] = pt.phase === 'history'
       ? [
           { label: '实际销量', value: `${fmtNum(pt.actual, digits)} ${displayUnit}`, color: '#1e293b', bold: true },
-          { label: '缺货还原需求', value: `${fmtNum(pt.restored, digits)} ${displayUnit}`, color: '#94a3b8' },
+          ...(pt.restored != null && pt.actual != null && Math.abs(pt.restored - pt.actual) > 0.5
+            ? [{ label: '缺货还原需求', value: `${fmtNum(pt.restored, digits)} ${displayUnit}`, color: '#94a3b8' }]
+            : []),
+          ...(pt.yoy != null
+            ? [{ label: '去年同期实绩', value: `${fmtNum(pt.yoy, digits)} ${displayUnit}${yoyPct != null ? ` (同比 ${yoyPct >= 0 ? '+' : ''}${yoyPct}%)` : ''}`, color: '#0d9488' }]
+            : []),
         ]
       : [
-          { label: '共识预测', value: `${fmtNum(pt.consensus, digits)} ${displayUnit}`, color: '#6d28d9', bold: true },
-          { label: '系统统计基线', value: `${fmtNum(pt.baseline, digits)} ${displayUnit}`, color: '#2563eb' },
-          { label: `置信区间 (${ciLabel})`, value: pt.band ? `${fmtNum(pt.band[0], digits)} ~ ${fmtNum(pt.band[1], digits)} ${displayUnit}` : '—', color: '#818cf8' },
-          { label: '已纳入活动净增量', value: fmtSignedQty(pt.eventDelta, displayUnit), color: '#d97706' },
+          { label: '最终共识预测', value: `${fmtNum(pt.consensus, digits)} ${displayUnit}`, color: '#6d28d9', bold: true },
+          { label: '纯统计自然基线', value: `${fmtNum(pt.baseline, digits)} ${displayUnit}`, color: '#2563eb' },
+          ...(netLift != null
+            ? [{
+                label: netLift >= 0 ? '活动/因子/调整增量' : '促后透支/回落影响',
+                value: `${fmtSignedQty(netLift, displayUnit)}${netLiftPct != null ? ` (${netLiftPct >= 0 ? '+' : ''}${netLiftPct}%)` : ''}`,
+                color: netLift >= 0 ? '#d97706' : '#0284c7',
+                bold: true,
+              }]
+            : []),
+          ...(pt.yoy != null
+            ? [{ label: '去年同期实绩 (YoY)', value: `${fmtNum(pt.yoy, digits)} ${displayUnit}${yoyPct != null ? ` (${yoyPct >= 0 ? '+' : ''}${yoyPct}%)` : ''}`, color: '#0d9488' }]
+            : []),
+          {
+            label: `不确定性区间 (${ciLabel})`,
+            value: pt.band ? `${fmtNum(pt.band[0], digits)} ~ ${fmtNum(pt.band[1], digits)} ${displayUnit}${ciWidthPct != null ? ` (±${Math.round(ciWidthPct / 2)}%)` : ''}` : '—',
+            color: '#818cf8',
+          },
           ...weekActs.map((a) => {
             const lbl = a.title || a.reason || a.event_type || '商业活动';
             return {
@@ -1517,14 +1610,22 @@ export default function DemandPage() {
             };
           }),
         ];
+    const badgeParts: string[] = [];
+    if (pt.seasonAnchor) badgeParts.push(pt.seasonAnchor.tag);
+    if (pt.activityCount > 0) badgeParts.push(`${pt.activityCount} 个活动`);
+    const noteParts: string[] = [];
+    if (pt.seasonAnchor?.reason) noteParts.push(pt.seasonAnchor.reason);
+    if (pt.yoyShiftNote) noteParts.push(pt.yoyShiftNote);
     return (
       <ChartTooltipCard
         theme="light"
-        minWidth={286}
+        minWidth={302}
         title={formatWeekTooltipTitle(pt.key, pt.phase, anchorWeek, granularity, '未来共识')}
-        badge={pt.activityCount > 0 ? `${pt.activityCount} 个活动 · 点击看拆解` : undefined}
-        badgeTone={pt.activityCount > 0 ? 'risk' : 'forecast'}
+        badge={badgeParts.length ? badgeParts.join(' · ') : undefined}
+        badgeTone={pt.activityCount > 0 ? 'risk' : (pt.seasonAnchor?.tone === 'trough' ? 'neutral' : 'forecast')}
         rows={rows}
+        note={noteParts.length ? noteParts.join('；') : undefined}
+        noteTone={pt.seasonAnchor?.tone === 'peak' ? 'warn' : 'neutral'}
       />
     );
   };
@@ -1860,9 +1961,11 @@ export default function DemandPage() {
             {[
               { key: 'actual', cls: 'is-sales', label: '实际销量' },
               { key: 'restored', cls: 'is-restored', label: '缺货还原需求' },
+              { key: 'yoy', cls: 'is-yoy', label: '去年同期 (YoY)' },
               { key: 'baseline', cls: 'is-baseline', label: '系统统计基线' },
               { key: 'consensus', cls: 'is-consensus', label: '最终共识预测' },
-              { key: 'band', cls: 'is-band', label: ciLabel },
+              { key: 'uplift', cls: 'is-uplift', label: '活动/调整增量带' },
+              { key: 'band', cls: 'is-band', label: `${ciLabel} 不确定性带` },
             ].map((item) => {
               const off = hiddenDemandSeries.has(item.key);
               return (
@@ -1882,26 +1985,86 @@ export default function DemandPage() {
             <span><i className="is-dot" />商业活动</span>
           </div>
           <div className="v3-demand-chart" style={{ '--seam': seamFrac } as CSSProperties}>
-            <div className="v3-yaxis-unit">单位：{displayUnit}</div>
+            <div className="v3-yaxis-unit">
+              单位：{displayUnit}
+              {!yZeroDemand && <em className="v3-yaxis-mode-hint"> · 聚焦纵轴</em>}
+            </div>
             <div className="v3-demand-zone-label">未来共识预测（{activeFutureN} 周）</div>
             <div className="v3-demand-seam-line" aria-hidden="true"><span>今日（预测起点）</span></div>
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={chartData} margin={{ top: 40, right: 20, left: 8, bottom: 4 }}>
+              <ComposedChart data={chartData} margin={{ top: 40, right: 22, left: 8, bottom: 18 }}>
+                <defs>
+                  <linearGradient id="demandCiGrad" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.12} />
+                    <stop offset="100%" stopColor="#8b5cf6" stopOpacity={0.26} />
+                  </linearGradient>
+                  <linearGradient id="demandUpliftGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#f59e0b" stopOpacity={0.34} />
+                    <stop offset="100%" stopColor="#f59e0b" stopOpacity={0.09} />
+                  </linearGradient>
+                  <linearGradient id="demandDragGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#0284c7" stopOpacity={0.22} />
+                    <stop offset="100%" stopColor="#0284c7" stopOpacity={0.07} />
+                  </linearGradient>
+                </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
-                <XAxis dataKey="label" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} minTickGap={6} tickMargin={8} padding={{ left: 0, right: 0 }} />
+                <XAxis
+                  dataKey="label"
+                  tickLine={false}
+                  axisLine={{ stroke: '#cbd5e1' }}
+                  minTickGap={4}
+                  tickMargin={6}
+                  height={40}
+                  padding={{ left: 0, right: 0 }}
+                  tick={(tickProps: { x?: number; y?: number; payload?: { value?: string } }) => {
+                    const tx = Number(tickProps.x ?? 0);
+                    const ty = Number(tickProps.y ?? 0);
+                    const val = String(tickProps.payload?.value ?? '');
+                    const pt = chartData.find((p) => p.label === val);
+                    const anc = pt?.seasonAnchor;
+                    return (
+                      <g transform={`translate(${tx},${ty})`}>
+                        <text x={0} y={11} textAnchor="middle" fill="#64748b" fontSize={10.5}>
+                          {val}
+                        </text>
+                        {anc && (
+                          <text
+                            x={0}
+                            y={25}
+                            textAnchor="middle"
+                            fill={anc.tone === 'trough' ? '#0284c7' : '#d97706'}
+                            fontSize={9.5}
+                            fontWeight={700}
+                          >
+                            {anc.short}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  }}
+                />
                 <YAxis domain={yAxisCfg.domain} ticks={yAxisCfg.ticks} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={52} />
                 <Tooltip content={chartTooltip} cursor={{ stroke: '#7c3aed', strokeDasharray: '3 3' }} />
                 {!hiddenDemandSeries.has('band') && (
-                  <Area isAnimationActive={false} type="monotone" dataKey="band" name={ciLabel} fill="#c4b5fd" fillOpacity={0.28} stroke="none" activeDot={false} />
+                  <Area isAnimationActive={false} type="monotone" dataKey="band" name={ciLabel} fill="url(#demandCiGrad)" stroke="none" activeDot={false} />
+                )}
+                {!hiddenDemandSeries.has('uplift') && (
+                  <Area isAnimationActive={false} type="monotone" dataKey="upliftBand" name="正向活动/调整增量" fill="url(#demandUpliftGrad)" stroke="none" activeDot={false} />
+                )}
+                {!hiddenDemandSeries.has('uplift') && (
+                  <Area isAnimationActive={false} type="monotone" dataKey="dragBand" name="促后透支/回落带" fill="url(#demandDragGrad)" stroke="none" activeDot={false} />
+                )}
+                {!hiddenDemandSeries.has('yoy') && (
+                  <Line isAnimationActive={false} type="monotone" dataKey="yoy" name="去年同期实绩" stroke="#0d9488" strokeWidth={1.6} strokeDasharray="3 4" dot={false} activeDot={{ r: 3.5, fill: '#0d9488', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
                 )}
                 {!hiddenDemandSeries.has('actual') && (
-                  <Line isAnimationActive={false} type="monotone" dataKey="actual" name="实际销量" stroke="#1e293b" strokeWidth={2.3} dot={false} activeDot={{ r: 4, fill: '#1e293b', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                  <Line isAnimationActive={false} type="monotone" dataKey="actual" name="实际销量" stroke="#1e293b" strokeWidth={2.4} dot={false} activeDot={{ r: 4, fill: '#1e293b', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
                 )}
                 {!hiddenDemandSeries.has('restored') && (
-                  <Line isAnimationActive={false} type="monotone" dataKey="restored" name="缺货还原需求" stroke="#94a3b8" strokeWidth={1.8} strokeDasharray="6 4" dot={false} activeDot={{ r: 3.5, fill: '#94a3b8', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                  <Line isAnimationActive={false} type="monotone" dataKey="restored" name="缺货还原需求" stroke="#94a3b8" strokeWidth={1.6} strokeDasharray="6 4" dot={false} activeDot={{ r: 3.5, fill: '#94a3b8', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
                 )}
                 {!hiddenDemandSeries.has('baseline') && (
-                  <Line isAnimationActive={false} type="monotone" dataKey="baseline" name="系统统计基线" stroke="#2563eb" strokeWidth={1.7} strokeDasharray="5 4" dot={false} activeDot={{ r: 3.5, fill: '#2563eb', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                  <Line isAnimationActive={false} type="monotone" dataKey="baseline" name="系统统计基线" stroke="#2563eb" strokeWidth={2.0} strokeDasharray="5 4" dot={false} activeDot={{ r: 3.5, fill: '#2563eb', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
                 )}
                 {!hiddenDemandSeries.has('consensus') && (
                 <Line
@@ -1916,9 +2079,10 @@ export default function DemandPage() {
                     const point = props.payload as ChartPoint | undefined;
                     const cx = Number(props.cx || 0);
                     const cy = Number(props.cy || 0);
-                    if (!point || point.activityCount <= 0) return <g />;
+                    if (!point || point.activityCount <= 0) return <g key={`act-empty-${cx}-${cy}`} />;
                     return (
                       <g
+                        key={`act-dot-${point.key}`}
                         className="v3-activity-dot"
                         style={{ cursor: 'pointer' }}
                         onClick={() => {

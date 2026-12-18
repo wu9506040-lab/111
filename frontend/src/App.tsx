@@ -4,7 +4,9 @@ import { apiGet, apiPost } from './api/client';
 import { BRAND } from './brand';
 import AiSidebar from './components/AiSidebar';
 import GlobalSimBar from './components/GlobalSimBar';
+import IntelRadarDrawer, { type IntelFeedResponse, type IntelSummary } from './components/IntelRadarDrawer';
 import NotificationCenter from './components/NotificationCenter';
+import WeatherCenterDrawer from './components/WeatherCenterDrawer';
 import { ModalShell } from './components/Phase9Panels';
 import { SlideDrawer } from './components/SlideDrawer';
 import { SparklesIcon } from './components/Icons';
@@ -64,6 +66,9 @@ function ShellLayout() {
   const [recalcBusy, setRecalcBusy] = useState(false);
   const [loginName, setLoginName] = useState('admin');
   const [loginPwd, setLoginPwd] = useState('123456');
+  const [weatherOpen, setWeatherOpen] = useState(false);
+  const [intelOpen, setIntelOpen] = useState(false);
+  const [intelSummary, setIntelSummary] = useState<IntelSummary | null>(null);
   const [activeJob, setActiveJob] = useState<{ job_id: string; title: string; progress_pct: number; stage_label: string; status: string } | null>(null);
   const allowedRoutes = currentUser.allowed_routes || ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'];
   const inGovernance = pathname === '/config' || pathname === '/governance';
@@ -132,6 +137,25 @@ function ShellLayout() {
     return () => window.removeEventListener('keydown', onEscapeClose, true);
   }, []);
 
+  // 行业雷达轻量角标：仅拉取摘要计数，不在主界面堆叠新闻列表
+  useEffect(() => {
+    let alive = true;
+    const loadBadge = () => {
+      apiGet<IntelFeedResponse>('/intel/feed', { limit: 1 })
+        .then((res) => {
+          if (alive && res?.summary) setIntelSummary(res.summary);
+        })
+        .catch(() => {});
+    };
+    const first = window.setTimeout(loadBadge, 2200);
+    const timer = window.setInterval(loadBadge, 10 * 60 * 1000);
+    return () => {
+      alive = false;
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+  }, [refreshAll]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -192,9 +216,10 @@ function ShellLayout() {
                   }
                 }
               }}
-              title="统一事件推演沙箱：触发突发事件一键演算 3 套可执行工单候选方案，自由微调后一键转正下发车间"
+              title="多因子推演沙箱：把行业情报、天气信号与手输消息装入事件篮子，组合推演并对比正式基线，确认后才落地"
+              data-sandbox-entry-btn="1"
             >
-              {sandbox.active ? `事件推演沙箱中 (${sandbox.data?.ops_count ?? 0})` : '事件推演沙箱'}
+              {sandbox.active ? `多因子沙箱中 (${sandbox.data?.ops_count ?? 0})` : '多因子沙箱'}
             </button>
 
             <button
@@ -275,6 +300,33 @@ function ShellLayout() {
                 后台计算 {activeJob.progress_pct}% · {activeJob.title}
               </span>
             )}
+            <button
+              type="button"
+              className="env-entry-btn"
+              data-open-weather-btn="1"
+              onClick={() => setWeatherOpen(true)}
+              title="天气中心：查看实时天气，查询任意地点与任意时间点天气；自动天气因子已接入预测与排产"
+            >
+              <span aria-hidden="true">☀</span> 天气
+            </button>
+            <button
+              type="button"
+              className={`env-entry-btn ${intelSummary && intelSummary.attention_count > 0 ? 'has-alert' : ''}`}
+              data-open-intel-btn="1"
+              onClick={() => setIntelOpen(true)}
+              title="行业情报雷达：食品快消原料、冷链、政策与消费异动；仅供研判，不会自动改写正式计划"
+            >
+              <span aria-hidden="true">◉</span> 行业雷达
+              {intelSummary && intelSummary.attention_count > 0 && (
+                <span
+                  className={`env-badge ${intelSummary.red_count > 0 ? 'is-red' : 'is-orange'}`}
+                  data-intel-badge="1"
+                  title={`红色预警 ${intelSummary.red_count} 条 · 橙色关注 ${intelSummary.orange_count} 条`}
+                >
+                  {intelSummary.attention_count}
+                </span>
+              )}
+            </button>
             <button type="button" className="link-btn" onClick={openFreshness} title="WMS 库存 / ERP 订单 / 预测三条数据各自的鲜度">
               数据鲜度
             </button>
@@ -392,6 +444,13 @@ function ShellLayout() {
           确认登录
         </button>
       </ModalShell>
+
+      <WeatherCenterDrawer open={weatherOpen} onClose={() => setWeatherOpen(false)} />
+      <IntelRadarDrawer
+        open={intelOpen}
+        onClose={() => setIntelOpen(false)}
+        onSummary={(s) => setIntelSummary(s)}
+      />
 
       {toasts.length > 0 && (
         <div className="toast-stack">

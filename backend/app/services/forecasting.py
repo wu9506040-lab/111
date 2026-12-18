@@ -1001,7 +1001,9 @@ def screen_factors(conn: sqlite3.Connection, batch_id: str, *, actor: str = "系
         vif: float | None = vif_computed.get(fname, float(row["vif"]) if row["vif"] is not None else None)
         all_missing = total_cnt.get(fname, 0) > 0 and missing_cnt.get(fname, 0) == total_cnt.get(fname, 0)
 
-        if all_missing or (fname == "天气" and any("气象" in s for s in stopped_sources)):
+        if fname == "实时天气修正":
+            verdict, wl, reason = "入池", 1, "系统自动外部天气因子（白名单），随预测流水线自动抓取并刷新"
+        elif all_missing or (fname == "天气" and any("气象" in s for s in stopped_sources)):
             verdict, wl, reason = "剔除", 0, "数据源停用导致因子值缺失"
         elif str(row["verdict"]) == "待观察" and corr is None:
             verdict, wl, reason = "待观察", 0, str(row["verdict_reason"] or "上游延迟，观察 2 批次")
@@ -1342,8 +1344,15 @@ def run_demand_pipeline(
         (batch_id, new_version, ts),
     )
 
+    # v12：天气自动感知——抓取工厂所在城市未来窗口天气，按品类敏感度规则写入因子贡献层
+    from backend.app.services import weather as weather_service
+
+    weather_applied = weather_service.apply_weather_to_forecast(conn, version=new_version)
     prof_res = profiles.generate_profiles_for_batch(conn, batch_id, generated_by="demand-pipeline-v1")
-    steps_record.append((8, "版本发布", "成功", 25, len(sku_rows), prof_res["generated_profiles"], ""))
+    steps_record.append(
+        (8, "版本发布", "成功", 25, len(sku_rows), prof_res["generated_profiles"],
+         f"天气因子 {weather_applied.get('total_delta_qty', 0):+.0f} 箱 / {weather_applied.get('affected_sku_count', 0)} SKU")
+    )
 
     total_ms = int((time.perf_counter() - t0) * 1000)
     conn.execute(
@@ -1386,6 +1395,7 @@ def run_demand_pipeline(
         "fva": fva,
         "whitelisted_factors": fac_res["whitelisted_count"],
         "generated_profiles": prof_res["generated_profiles"],
+        "weather_applied": weather_applied,
     }
 
 

@@ -227,7 +227,7 @@ export default function SharedPolicyPanel() {
             <div className="policy-field-row">
               <div className="policy-field-meta">
                 <strong>开启模拟/沙箱自动跳转至排产页</strong>
-                <small>在经营总览/预测/库存页点「事件推演沙箱」时，自动切至 14 天甘特图方便直接拖拽</small>
+                <small>在经营总览/预测/库存页点「多因子沙箱」时，自动切至 14 天甘特图方便直接拖拽</small>
               </div>
               <div className="policy-field-ctrl">
                 <input

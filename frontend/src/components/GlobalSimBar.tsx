@@ -1,270 +1,416 @@
-import { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
-import { apiGet, fmtNum } from '../api/client';
+import { useEffect, useMemo, useState } from 'react';
+import { fmtNum } from '../api/client';
 import {
-  type SimParams,
-  type SimStrategies,
   useAppContext,
+  type BasketItem,
+  type BasketItemPatch,
+  type BasketParams,
+  type SandboxComparison,
 } from '../store/AppContext';
 
-const EVENT_LABEL: Record<string, string> = {
-  factory: '产线停机检修',
-  insert: '客户急单插单',
-  market: '市场需求变动',
-  material: '原料到货延迟',
-  mixed: '混合事件',
-  clarify: '需澄清场景',
-};
-
 const QUICK_EXAMPLES = [
-  { id: 'ex-insert', label: '急单插单 · 酥心糖礼盒 500箱', text: '客户急单 酥心糖礼盒 500箱 下周三要' },
-  { id: 'ex-factory', label: 'L4 线停机 4h', text: 'L4 礼盒线周四上午停机检修 4 小时' },
-  { id: 'ex-market', label: '大促加量 20%', text: '年货节大促加量 20%，重点备货礼盒品类' },
-  { id: 'ex-material', label: '礼盒内托延迟 3 天', text: '礼盒内托供应商通知到货延迟 3 天' },
+  '经销商反馈年货礼盒订单比预期多 30%',
+  '白砂糖采购价上涨 10%',
+  'L4 礼盒线周四上午停机检修 4 小时',
+  '礼盒内托到货延迟 3 天',
+  '竞品大促可能抢走我们 10% 的订单',
+  '下周降温到 5 度，饮料可能卖不动',
 ];
 
-interface SpeechResultEventLike {
-  results?: {
-    [index: number]: {
-      [index: number]: { transcript?: string };
-    };
+const SOURCE_TAG: Record<string, { label: string; cls: string }> = {
+  manual: { label: '手输消息', cls: 'is-manual' },
+  intel: { label: '行业情报', cls: 'is-intel' },
+  weather: { label: '天气信号', cls: 'is-weather' },
+};
+
+const FACTOR_LABEL: Record<string, string> = {
+  demand: '需求变动',
+  promo: '促销/活动',
+  weather: '天气影响',
+  cost: '成本冲击',
+  capacity: '产能/停机',
+  supply: '物料/到货',
+};
+
+interface EditDraft {
+  raw_input: string;
+  pct: string;
+  cost_shock_pct: string;
+  hours: string;
+  line_code: string;
+  delay_days: string;
+  material_id: string;
+  weeks_count: string;
+  categories: string;
+}
+
+function toDraft(it: BasketItem): EditDraft {
+  const p = it.parsed?.params || {};
+  return {
+    raw_input: it.raw_input || '',
+    pct: p.pct !== undefined ? String(p.pct) : '',
+    cost_shock_pct: p.cost_shock_pct !== undefined ? String(p.cost_shock_pct) : '',
+    hours: p.hours !== undefined ? String(p.hours) : '',
+    line_code: String(p.line_code || ''),
+    delay_days: p.delay_days !== undefined ? String(p.delay_days) : '',
+    material_id: String(p.material_id || ''),
+    weeks_count: p.weeks_count !== undefined ? String(p.weeks_count) : '',
+    categories: Array.isArray(p.categories) ? p.categories.join('/') : '',
   };
 }
 
-interface SpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: SpeechResultEventLike) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
+function paramChips(it: BasketItem): string[] {
+  const p: BasketParams = it.parsed?.params || {};
+  const ft = it.parsed?.factor_type || String(p.factor_type || 'demand');
+  const chips: string[] = [];
+  const scope = Array.isArray(p.categories) && p.categories.length
+    ? p.categories.includes('all')
+      ? '全品类'
+      : p.categories.join(' / ')
+    : '全品类';
+  if (ft === 'cost') {
+    if (p.cost_shock_pct !== undefined) chips.push(`成本 ${Number(p.cost_shock_pct) > 0 ? '+' : ''}${p.cost_shock_pct}%`);
+    chips.push(`范围：${scope}`);
+    if (p.weeks_count) chips.push(`持续 ${p.weeks_count} 周`);
+  } else if (ft === 'capacity') {
+    chips.push(`产线：${p.line_code || 'L4'}`);
+    if (p.hours !== undefined) chips.push(`停机 ${p.hours} 小时`);
+    if (p.start_date) chips.push(`开始：${p.start_date}`);
+  } else if (ft === 'supply') {
+    chips.push(`物料：${p.material_id || '—'}`);
+    if (p.delay_days !== undefined) chips.push(`延迟 ${p.delay_days} 天`);
+    chips.push(`范围：${scope}`);
+  } else {
+    if (p.pct !== undefined) chips.push(`幅度 ${Number(p.pct) > 0 ? '+' : ''}${p.pct}%`);
+    chips.push(`范围：${scope}`);
+    if (p.weeks_count) chips.push(`持续 ${p.weeks_count} 周`);
+    if (p.start_offset) chips.push(`从第 ${Number(p.start_offset) + 1} 周开始`);
+    if (p.start_date) chips.push(`开始：${p.start_date}`);
+  }
+  return chips;
 }
 
-interface SpeechRecognitionConstructor {
-  new (): SpeechRecognitionLike;
+function parseNum(v: string): number | undefined {
+  if (v === '' || v === null || v === undefined) return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
 }
 
-type SpeechWindow = Window & {
-  SpeechRecognition?: SpeechRecognitionConstructor;
-  webkitSpeechRecognition?: SpeechRecognitionConstructor;
-};
+interface MetricRow {
+  key: string;
+  label: string;
+  unit: string;
+  formalKey: string;
+  sandboxKey?: string;
+  formalVal: number;
+  sandboxVal: number;
+  delta: number;
+  deltaText: string;
+  kind: 'neutral' | 'higher_good' | 'lower_good' | 'load';
+}
+
+function buildMetrics(comp: SandboxComparison | undefined): MetricRow[] {
+  if (!comp?.formal || !comp?.sandbox) return [];
+  const f = comp.formal as unknown as Record<string, number>;
+  const s = comp.sandbox as unknown as Record<string, number>;
+  const d = comp.delta as unknown as Record<string, number>;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const demandDelta = num(d.demand_total_qty_delta ?? (num(s.demand_total_qty) - num(f.demand_total_qty)));
+  const demandPct = num(d.demand_total_pct);
+  // 产销缺口 = 正数表示尚未被排产覆盖的需求箱数（用 需求 − 已排产 计算，避免把负号差额误读为「负订单」）
+  const formalGapQty = Math.max(0, num(f.demand_total_qty) - num(f.scheduled_total_qty));
+  const sandboxGapQty = Math.max(0, num(s.demand_total_qty) - num(s.scheduled_total_qty));
+  const gapDelta = sandboxGapQty - formalGapQty;
+  const rows: MetricRow[] = [
+    {
+      key: 'demand',
+      label: '总需求',
+      unit: '箱',
+      formalKey: 'demand_total_qty',
+      formalVal: num(f.demand_total_qty),
+      sandboxVal: num(s.demand_total_qty),
+      delta: demandDelta,
+      deltaText: `${demandDelta > 0 ? '+' : ''}${fmtNum(demandDelta, 0)} 箱 (${demandPct > 0 ? '+' : ''}${fmtNum(demandPct, 2)}%)`,
+      kind: 'neutral',
+    },
+    {
+      key: 'max_load',
+      label: '最大产线负荷',
+      unit: '%',
+      formalKey: 'max_line_load_pct',
+      formalVal: num(f.max_line_load_pct),
+      sandboxVal: num(s.max_line_load_pct),
+      delta: num(d.max_line_load_pct),
+      deltaText: `${num(d.max_line_load_pct) > 0 ? '+' : ''}${fmtNum(num(d.max_line_load_pct), 1)} pt`,
+      kind: 'load',
+    },
+    {
+      key: 'avg_load',
+      label: '平均产能负荷',
+      unit: '%',
+      formalKey: 'avg_load_pct',
+      formalVal: num(f.avg_load_pct),
+      sandboxVal: num(s.avg_load_pct),
+      delta: num(d.avg_load_pct),
+      deltaText: `${num(d.avg_load_pct) > 0 ? '+' : ''}${fmtNum(num(d.avg_load_pct), 1)} pt`,
+      kind: 'load',
+    },
+    {
+      key: 'kitting',
+      label: '齐套率',
+      unit: '%',
+      formalKey: 'kitting_rate_pct',
+      formalVal: num(f.kitting_rate_pct),
+      sandboxVal: num(s.kitting_rate_pct),
+      delta: num(d.kitting_delta_pct ?? d.kitting_rate_delta),
+      deltaText: `${num(d.kitting_delta_pct ?? d.kitting_rate_delta) > 0 ? '+' : ''}${fmtNum(num(d.kitting_delta_pct ?? d.kitting_rate_delta), 1)} pt`,
+      kind: 'higher_good',
+    },
+    {
+      key: 'otd',
+      label: '订单准时率 OTD',
+      unit: '%',
+      formalKey: 'otd_pct',
+      formalVal: num(f.otd_pct),
+      sandboxVal: num(s.otd_pct),
+      delta: num(d.otd_pct),
+      deltaText: `${num(d.otd_pct) > 0 ? '+' : ''}${fmtNum(num(d.otd_pct), 1)} pt`,
+      kind: 'higher_good',
+    },
+    {
+      key: 'profit',
+      label: '净利估算',
+      unit: '万元',
+      formalKey: 'net_profit_wan',
+      formalVal: num(f.net_profit_wan),
+      sandboxVal: num(s.net_profit_wan),
+      delta: num(d.net_profit_delta_wan ?? (num(s.net_profit_wan) - num(f.net_profit_wan))),
+      deltaText: `${num(d.net_profit_delta_wan) > 0 ? '+' : ''}${fmtNum(num(d.net_profit_delta_wan), 2)} 万元`,
+      kind: 'higher_good',
+    },
+    {
+      key: 'gap',
+      label: '产销缺口',
+      unit: '箱',
+      formalKey: 'gap_cases',
+      formalVal: formalGapQty,
+      sandboxVal: sandboxGapQty,
+      delta: gapDelta,
+      deltaText: `${gapDelta > 0 ? '+' : ''}${fmtNum(gapDelta, 0)} 箱`,
+      kind: 'lower_good',
+    },
+    {
+      key: 'cost',
+      label: '额外加班成本',
+      unit: '元',
+      formalKey: 'overtime_cost_yuan',
+      formalVal: num(f.overtime_cost_yuan),
+      sandboxVal: num(s.overtime_cost_yuan),
+      delta: num(d.extra_cost_yuan),
+      deltaText: `${num(d.extra_cost_yuan) > 0 ? '+' : ''}${fmtNum(num(d.extra_cost_yuan), 0)} 元`,
+      kind: 'lower_good',
+    },
+  ];
+  return rows;
+}
+
+function deltaTone(row: MetricRow): string {
+  if (Math.abs(row.delta) < 0.0001) return 'is-flat';
+  if (row.kind === 'higher_good') return row.delta > 0 ? 'is-good' : 'is-bad';
+  if (row.kind === 'lower_good') return row.delta < 0 ? 'is-good' : 'is-bad';
+  if (row.kind === 'load') return row.delta > 0 ? 'is-warn' : 'is-relief';
+  return 'is-neutral';
+}
 
 /**
- * 全站平行推演态工作台：白盒 4 步演算流水 + 人工可编辑参数 + 3 大应对策略组合拳 + 可逐条审查的统一变更单发布。
+ * v12 多因子推演沙箱工作台：
+ * 左栏 = 事件篮子（多条天气/情报/手输消息，逐条可见原文与解析标签，可启停/编辑/删除/清空）
+ * 右栏 = 正式基线 vs 组合情景对比 + 主要变化归因 + 试算隔离的转正落地/回滚
  */
 export default function GlobalSimBar() {
-  const navigate = useNavigate();
-  const location = useLocation();
   const {
-    meta,
-    simState,
-    exitGlobalSim,
-    resetGlobalSim,
-    runGlobalSimEvent,
-    recomputeGlobalSim,
-    publishGlobalSim,
-    pushToast,
-    setSimAffected,
+    factory,
     sandbox,
-    startEventSandbox,
+    addBasketItem,
+    updateBasketItem,
+    removeBasketItem,
+    clearBasket,
+    evaluateBasket,
     selectSandboxCandidate,
-    setSandboxComposerOpen,
-    undoSandboxOp,
     commitSandbox,
     rollbackLastCommit,
     dismissCommitReceipt,
     discardSandbox,
+    pushToast,
   } = useAppContext();
 
-  const [sandboxLogOpen, setSandboxLogOpen] = useState(false);
-  const [sandboxCommitOpen, setSandboxCommitOpen] = useState(false);
-  const [sandboxNote, setSandboxNote] = useState('');
-  const [sandboxEventText, setSandboxEventText] = useState('');
-  const [sandboxCandidatesOpen, setSandboxCandidatesOpen] = useState(true);
+  const [collapsed, setCollapsed] = useState(false);
+  const [inputText, setInputText] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<EditDraft | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [commitOpen, setCommitOpen] = useState(false);
+  const [commitNote, setCommitNote] = useState('');
+  const [rollbackBusy, setRollbackBusy] = useState(false);
 
-  const [text, setText] = useState('');
-  const [files, setFiles] = useState<File[]>([]);
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [composerOpen, setComposerOpen] = useState(simState.composerOpen);
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const [nextCr, setNextCr] = useState('');
+  const data = sandbox.data;
+  const basket: BasketItem[] = data?.basket || [];
+  const enabledItems = basket.filter((it) => it.enabled !== false);
+  const dirty = Boolean(data?.basket_dirty);
+  const evaluated = Boolean(data?.basket_evaluated);
+  const candidates = data?.candidates || [];
+  const hasLegacyCandidates = candidates.length > 0 && !evaluated;
+  const hasResultView = (evaluated || hasLegacyCandidates) && Boolean(data?.comparison);
+  const opsCount = data?.ops_count ?? 0;
+  const canCommit = evaluated && !dirty && opsCount > 0 && !sandbox.running;
 
-  // 人工可编辑参数 + 3 大应对策略组合拳状态
-  const [editParams, setEditParams] = useState<SimParams | null>(null);
-  const [editStrategies, setEditStrategies] = useState<SimStrategies>({
-    enable_transfer: false,
-    transfer_qty: 400,
-    use_alternate_material: false,
-    overtime_hours: 0,
-  });
-  const [checkedChangeIds, setCheckedChangeIds] = useState<Record<string, boolean>>({});
-
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const sandboxEventInputRef = useRef<HTMLInputElement | null>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-
-  useEffect(() => {
-    if (sandbox.active && sandbox.composerOpen) {
-      window.setTimeout(() => sandboxEventInputRef.current?.focus(), 60);
-    }
-  }, [sandbox.active, sandbox.composerOpen]);
+  const metrics = useMemo(() => buildMetrics(data?.comparison), [data?.comparison]);
+  const attribution = data?.attribution || [];
+  const mainDrivers = data?.main_drivers || [];
+  const woDiff = data?.wo_diff;
+  const alerts = data?.conflict_alerts || [];
+  const evaluationSummary = data?.evaluation_summary || data?.event_meta?.evaluation_summary || '';
 
   useEffect(() => {
-    if (simState.composerOpen) {
-      setComposerOpen(true);
-      window.setTimeout(() => inputRef.current?.focus(), 40);
-    }
-  }, [simState.composerOpen]);
+    if (sandbox.active) setCollapsed(false);
+  }, [sandbox.sessionId, sandbox.active]);
 
-  // 同步后端返回的结构化参数、策略和改动清单到可编辑表单；默认保持顶部横幅紧凑收起，不遮挡底层工作台
   useEffect(() => {
-    const res = simState.result;
-    if (!res) return;
-    if (res.needs_clarification) {
-      setComposerOpen(true);
-      setDetailsOpen(false);
+    if (evaluated && !dirty) setCommitOpen(false);
+  }, [evaluated, dirty]);
+
+  const handleAdd = async () => {
+    const raw = inputText.trim();
+    if (!raw) {
+      pushToast('warn', '请输入一条事件、消息或判断，例如：经销商反馈年货礼盒订单比预期多 30%');
       return;
     }
-    if (res.parsed_params) {
-      setEditParams({ ...res.parsed_params });
+    if (basket.length >= 12) {
+      pushToast('warn', '事件篮子最多容纳 12 条信号，请先删除不需要的条目');
+      return;
     }
-    if (res.strategies) {
-      setEditStrategies({
-        enable_transfer: Boolean(res.strategies.enable_transfer),
-        transfer_qty: res.strategies.transfer_qty || 400,
-        use_alternate_material: Boolean(res.strategies.use_alternate_material),
-        overtime_hours: (res.strategies.overtime_hours === 4 || res.strategies.overtime_hours === 8
-          ? res.strategies.overtime_hours
-          : 0),
-      });
+    setAdding(true);
+    try {
+      const res = await addBasketItem({ source_type: 'manual', raw_input: raw });
+      if (res) setInputText('');
+    } finally {
+      setAdding(false);
     }
-    if (res.change_items) {
-      const nextMap: Record<string, boolean> = {};
-      res.change_items.forEach((it) => {
-        nextMap[it.id] = it.selected;
-      });
-      setCheckedChangeIds(nextMap);
-    }
-    setComposerOpen(false);
-  }, [simState.result]);
+  };
 
-  useEffect(() => {
-    if (!simState.active) return;
-    let alive = true;
-    apiGet<{ cr_no: string }>('/governance/change-requests/next')
-      .then((res) => {
-        if (alive) setNextCr(res.cr_no);
-      })
-      .catch(() => {
-        if (alive) setNextCr('');
-      });
-    return () => {
-      alive = false;
-    };
-  }, [simState.active, simState.result]);
+  const beginEdit = (it: BasketItem) => {
+    setEditingId(it.id);
+    setDraft(toDraft(it));
+  };
 
-  useEffect(() => {
-    const onPaste = (e: ClipboardEvent) => {
-      if (!simState.active) return;
-      const items = e.clipboardData?.items;
-      if (!items) return;
-      const imgs: File[] = [];
-      for (let i = 0; i < items.length; i += 1) {
-        if (items[i].type.startsWith('image/')) {
-          const f = items[i].getAsFile();
-          if (f) imgs.push(f);
-        }
+  const handleSaveEdit = async (it: BasketItem) => {
+    if (!draft) return;
+    const paramsPatch: Record<string, unknown> = {};
+    const ft = it.parsed?.factor_type || 'demand';
+    if (draft.categories.trim()) {
+      const cats = draft.categories
+        .split(/[\/,，、\s]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      if (cats.length > 0) paramsPatch.categories = cats;
+    }
+    if (draft.weeks_count !== '') {
+      const n = parseNum(draft.weeks_count);
+      if (n !== undefined) paramsPatch.weeks_count = Math.max(1, Math.round(n));
+    }
+    if (ft === 'cost') {
+      const n = parseNum(draft.cost_shock_pct);
+      if (n !== undefined) paramsPatch.cost_shock_pct = n;
+    } else if (ft === 'capacity') {
+      const n = parseNum(draft.hours);
+      if (n !== undefined) paramsPatch.hours = n;
+      if (draft.line_code.trim()) paramsPatch.line_code = draft.line_code.trim().toUpperCase();
+    } else if (ft === 'supply') {
+      const n = parseNum(draft.delay_days);
+      if (n !== undefined) paramsPatch.delay_days = Math.round(n);
+      if (draft.material_id.trim()) paramsPatch.material_id = draft.material_id.trim().toUpperCase();
+    } else {
+      const n = parseNum(draft.pct);
+      if (n !== undefined) paramsPatch.pct = n;
+    }
+    const patch: BasketItemPatch = { params_patch: paramsPatch };
+    if (it.source_type === 'manual' && draft.raw_input.trim() && draft.raw_input.trim() !== it.raw_input) {
+      patch.raw_input = draft.raw_input.trim();
+    }
+    setSavingEdit(true);
+    try {
+      const res = await updateBasketItem(it.id, patch);
+      if (res) {
+        setEditingId(null);
+        setDraft(null);
+        pushToast('ok', `已更新 ${it.id}，请重新点击「开始综合推演」刷新结果`);
       }
-      if (imgs.length) {
-        setFiles((prev) => [...prev, ...imgs]);
-        e.preventDefault();
-      }
-    };
-    window.addEventListener('paste', onPaste);
-    return () => window.removeEventListener('paste', onPaste);
-  }, [simState.active]);
-
-  const result = simState.result;
-  const hasValidResult = Boolean(result && !result.needs_clarification);
-  const hasPublishable = Boolean(hasValidResult || simState.apsDraftEdited);
-  const scenario = result?.summary || simState.events[simState.events.length - 1] || '';
-
-  const submit = async (overrideText?: string) => {
-    const payloadText = (overrideText ?? text).trim();
-    if (!payloadText && !files.length) return;
-    const res = await runGlobalSimEvent(payloadText, overrideText ? undefined : files);
-    if (!overrideText) {
-      setText('');
-      setFiles([]);
-    }
-    if (res && !res.needs_clarification) {
-      setComposerOpen(false);
-      setDetailsOpen(false);
+    } finally {
+      setSavingEdit(false);
     }
   };
 
-  const handleStrategyChange = (patch: Partial<SimStrategies>) => {
-    const next: SimStrategies = { ...editStrategies, ...patch };
-    setEditStrategies(next);
-    if (editParams) {
-      void recomputeGlobalSim(editParams, next, simState.apsOverrides);
+  const handleEvaluate = async () => {
+    setEditingId(null);
+    await evaluateBasket();
+  };
+
+  const handleConfirmCommit = async () => {
+    const ok = await commitSandbox(commitNote.trim());
+    if (ok) {
+      setCommitOpen(false);
+      setCommitNote('');
+      setCollapsed(false);
     }
   };
 
-  const toggleVoice = () => {
-    const W = window as SpeechWindow;
-    const SR = W.SpeechRecognition || W.webkitSpeechRecognition;
-    if (!SR) {
-      pushToast('warn', '当前浏览器不支持语音转文字，请直接打字或改用 Chrome / Edge');
-      return;
+  const handleRollback = async () => {
+    setRollbackBusy(true);
+    try {
+      await rollbackLastCommit();
+    } finally {
+      setRollbackBusy(false);
     }
-    if (listening) {
-      recognitionRef.current?.stop();
-      setListening(false);
-      return;
-    }
-    const rec = new SR();
-    rec.lang = 'zh-CN';
-    rec.continuous = false;
-    rec.interimResults = false;
-    rec.onresult = (ev: SpeechResultEventLike) => {
-      const said = ev.results?.[0]?.[0]?.transcript || '';
-      setText((prev) => (prev ? `${prev}${said}` : said));
-    };
-    rec.onend = () => setListening(false);
-    rec.start();
-    recognitionRef.current = rec;
-    setListening(true);
   };
 
-  if (!simState.active && !sandbox.active) {
-    if (!sandbox.lastCommitReceipt) return null;
-    const rcpt = sandbox.lastCommitReceipt;
+  // ---------- 转正回执视图 ----------
+  if (!sandbox.active && sandbox.lastCommitReceipt) {
+    const receipt = sandbox.lastCommitReceipt;
     return (
-      <div className="sim-banner v3-sandbox-banner" role="status" data-sandbox-commit-receipt="1" style={{ background: '#ecfdf5', borderColor: '#6ee7b7' }}>
+      <div
+        className="sim-banner v3-sandbox-banner v12-receipt-bar"
+        role="status"
+        data-sandbox-commit-receipt="1"
+        style={{ background: '#ecfdf5', borderColor: '#6ee7b7' }}
+      >
         <div className="sim-banner-main">
-          <span className="sim-banner-tag" style={{ background: '#059669', color: '#fff' }}>已转正下发车间</span>
-          <div className="sim-banner-scenario">
+          <span className="sim-banner-tag" style={{ background: '#059669', color: '#fff', padding: '3px 8px', borderRadius: 6 }}>
+            已转正生效
+          </span>
+          <div className="sim-banner-scenario" style={{ color: '#065f46' }}>
             <strong>
-              已生效 {rcpt.applied_ops_count} 项沙箱排产调整
-              {rcpt.change_request_id ? ` · 变更单 ${rcpt.change_request_id}` : ''}
+              多因子组合推演已落地正式计划：{receipt.applied_ops_count} 项调整生效
+              {receipt.change_request_id ? ` · 变更单 ${receipt.change_request_id}` : ''}
             </strong>
-            <span>快照 {rcpt.rollback_snapshot_id} 已留存（{rcpt.committed_at}），发现异常可随时一键回滚还原</span>
+            <span style={{ color: '#047857' }}>
+              转正时间 {receipt.committed_at}
+              {receipt.note ? ` · 备注：${receipt.note}` : ''}
+              {receipt.rollback_snapshot_id ? ` · 回滚快照 ${receipt.rollback_snapshot_id}` : ''}
+            </span>
           </div>
           <div className="sim-banner-actions">
             <button
               type="button"
-              className="btn btn-sm btn-danger"
+              className="btn"
               data-sandbox-rollback-btn="1"
-              onClick={() => void rollbackLastCommit()}
+              disabled={rollbackBusy}
+              onClick={() => void handleRollback()}
             >
-              ↩ 一键回滚至发布前快照
+              {rollbackBusy ? '回滚中…' : '一键回滚正式计划'}
             </button>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={dismissCommitReceipt}>
-              关闭提示
+            <button type="button" className="btn" onClick={dismissCommitReceipt}>
+              关闭回执
             </button>
           </div>
         </div>
@@ -272,970 +418,583 @@ export default function GlobalSimBar() {
     );
   }
 
-  // 统一事件驱动快照沙箱（单轨真引擎：突发事件 -> 3套可执行新工单方案 -> 全维精细微调 -> 逐单 Diff -> 一键转正 & 回滚）
-  if (sandbox.active) {
-    const sb = sandbox.data;
-    const cmp = sb?.comparison;
-    const opsCount = sb?.ops_count ?? 0;
-    const candidates = sb?.candidates ?? [];
-    const woDiff = sb?.wo_diff;
-    const conflictAlerts = sb?.conflict_alerts ?? [];
-    const activeCand = candidates.find((c) => c.candidate_id === sb?.active_candidate_id);
-    const fmtDelta = (val: number, suffix = '', digits = 1) =>
-      `${val > 0 ? '+' : ''}${fmtNum(val, digits)}${suffix}`;
+  if (!sandbox.active) return null;
 
-    const runEvent = async (txt?: string) => {
-      const q = (txt ?? sandboxEventText).trim();
-      if (!q) return;
-      const res = await startEventSandbox(q);
-      if (res) {
-        setSandboxEventText('');
-        setSandboxCandidatesOpen(true);
-        if ((meta?.policy_ui?.sandbox_auto_navigate_aps ?? true) && location.pathname !== '/aps') {
-          navigate('/aps');
-        }
-      }
-    };
-
-    return (
-      <div className="sim-banner v3-sandbox-banner" role="status" aria-live="polite" data-sandbox-active="1">
-        <div className="sim-banner-main">
-          <span className="sim-banner-tag">
-            <span className="sim-banner-dot" />
-            推演沙箱
+  return (
+    <div
+      className="sim-banner v3-sandbox-banner v12-sandbox"
+      role="status"
+      aria-live="polite"
+      data-sandbox-active="1"
+      style={{ padding: '8px 16px' }}
+    >
+      {/* 顶栏：状态与关键操作 */}
+      <div className="sim-banner-main v12-sb-top">
+        <span className="sim-banner-tag">
+          <span className="sim-banner-dot" />
+          多因子推演沙箱
+        </span>
+        <span className="v12-isolation-pill" title="所有组合推演均在隔离克隆库上执行，未点击「确认落地」前正式预测与排产零变化">
+          试算隔离 · 不影响正式计划
+        </span>
+        <div className="sim-banner-scenario">
+          <strong>
+            {enabledItems.length}/{basket.length} 条事件启用
+            {evaluated && !dirty ? ' · 已完成综合推演' : dirty ? ' · 有改动待重新推演' : ' · 等待综合推演'}
+          </strong>
+          <span>
+            {data?.session_id} · {factory === 'all' ? '全部工厂' : factory} · {data?.actor || '计划员'}
+            {evaluationSummary ? ` · ${evaluationSummary}` : ''}
           </span>
+        </div>
+        <div className="sim-banner-actions">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setCollapsed((v) => !v)}
+            title={collapsed ? '展开多因子推演工作台' : '收起工作台，保留顶栏状态'}
+          >
+            {collapsed ? '展开工作台' : '收起工作台'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary v12-commit-btn"
+            data-sandbox-commit-btn="1"
+            disabled={!canCommit}
+            title={
+              !evaluated
+                ? '请先点击「开始综合推演」生成结果'
+                : dirty
+                  ? '事件篮子已变化，请先重新点击「开始综合推演」'
+                  : opsCount <= 0
+                    ? '当前没有可落地的调整项'
+                    : '确认后将把组合推演的调整应用到正式预测与排产计划'
+            }
+            onClick={() => setCommitOpen(true)}
+          >
+            确认落地正式计划
+          </button>
+          <button
+            type="button"
+            className="btn"
+            data-sandbox-discard-btn="1"
+            onClick={() => void discardSandbox()}
+            title="放弃本次试算并从正式库重新加载，正式计划保持原样"
+          >
+            放弃并退出
+          </button>
+        </div>
+      </div>
 
-          <div className="sim-banner-scenario">
-            <strong
-              title={
-                sb?.event_meta?.summary
-                  ? `${sb.event_meta.summary}${activeCand ? ` · 当前：${activeCand.title}` : ''}`
-                  : `正式 vs 模拟（已试算 ${opsCount} 项）`
-              }
-            >
-              {sb?.event_meta?.summary
-                ? `${sb.event_meta.summary}${activeCand ? ` · ${activeCand.title}` : ''}`
-                : `正式 vs 模拟（已试算 ${opsCount} 项）`}
-            </strong>
-            <span>
-              隔离快照真引擎重算 · 零污染正式库
-            </span>
-          </div>
-
-          {cmp && (
-            <div className="sim-banner-kpis">
-              <span className="sim-banner-kpi" data-sb-kpi="otd">
-                交付率 <b className="tnum">{fmtNum(cmp.formal.otd_pct, 1)}%</b>
-                <span className="sim-arrow">→</span>
-                <b className="tnum sim-kpi-after">{fmtNum(cmp.sandbox.otd_pct, 1)}%</b>
-                {cmp.delta.otd_pct !== 0 && <em className="v3-sb-delta">{fmtDelta(cmp.delta.otd_pct, 'pt')}</em>}
-              </span>
-              <span className="sim-banner-kpi" data-sb-kpi="gap">
-                产销缺口 <b className="tnum">{fmtNum(cmp.formal.gap_cases, 0)}</b>
-                <span className="sim-arrow">→</span>
-                <b className="tnum sim-kpi-after">{fmtNum(cmp.sandbox.gap_cases, 0)} 箱</b>
-              </span>
-              <span className="sim-banner-kpi" data-sb-kpi="load">
-                峰值负荷 <b className="tnum">{fmtNum(cmp.formal.max_line_load_pct, 1)}%</b>
-                <span className="sim-arrow">→</span>
-                <b className="tnum sim-kpi-after">{fmtNum(cmp.sandbox.max_line_load_pct, 1)}%</b>
-              </span>
-              <span className="sim-banner-kpi" data-sb-kpi="cost">
-                额外成本 <b className="tnum sim-kpi-after">¥{fmtNum(cmp.delta.extra_cost_yuan, 0)}</b>
-              </span>
-            </div>
-          )}
-
-          <div className="sim-banner-actions">
-            <button
-              type="button"
-              className="btn btn-sm btn-soft"
-              data-sandbox-event-toggle="1"
-              onClick={() => setSandboxComposerOpen(!sandbox.composerOpen)}
-            >
-              {sandbox.composerOpen ? '收起事件' : '⚡ 突发事件'}
-            </button>
-            {candidates.length > 0 && (
+      {!collapsed && (
+        <div className="v12-sb-grid">
+          {/* ============ 左栏：事件篮子 ============ */}
+          <section className="v12-sb-panel v12-basket-panel" data-basket-panel="1">
+            <div className="v12-panel-head">
+              <div>
+                <strong>事件篮子</strong>
+                <span>
+                  共 {basket.length} 条（{enabledItems.length} 条启用）· 可叠加天气、行业情报与个人判断
+                </span>
+              </div>
               <button
                 type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => setSandboxCandidatesOpen((v) => !v)}
+                className="v12-link-danger"
+                data-basket-clear-btn="1"
+                disabled={basket.length === 0 || sandbox.running}
+                onClick={() => void clearBasket()}
               >
-                {sandboxCandidatesOpen ? `收起方案 (${candidates.length}) ▴` : `候选方案 (${candidates.length}) ▾`}
+                清空篮子
               </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              data-sandbox-diff-toggle="1"
-              onClick={() => setSandboxLogOpen((v) => !v)}
-            >
-              {sandboxLogOpen ? '收起 Diff ▴' : `Diff (${opsCount}) ▾`}
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              disabled={sandbox.running || opsCount === 0}
-              data-sandbox-undo-btn="1"
-              onClick={() => void undoSandboxOp()}
-            >
-              ↩ 撤销
-            </button>
-            {location.pathname !== '/aps' && (
-              <button type="button" className="btn btn-sm btn-soft" data-sandbox-goto-aps="1" onClick={() => navigate('/aps')}>
-                前往甘特图调产 →
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-sm btn-cr"
-              disabled={sandbox.running || opsCount === 0}
-              data-sandbox-commit-open="1"
-              onClick={() => setSandboxCommitOpen(true)}
-            >
-              转正下发车间
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              disabled={sandbox.running}
-              data-sandbox-discard-btn="1"
-              onClick={() => void discardSandbox()}
-            >
-              放弃推演
-            </button>
-          </div>
-        </div>
+            </div>
 
-        {/* 真实约束冲突与超载实时告警条（绝不虚增利润） */}
-        {conflictAlerts.length > 0 && (
-          <div
-            data-sandbox-conflicts="1"
-            style={{
-              marginTop: 8,
-              padding: '6px 12px',
-              borderRadius: 8,
-              background: '#fef2f2',
-              border: '1px solid #fecaca',
-              color: '#991b1b',
-              fontSize: 12,
-              display: 'flex',
-              flexWrap: 'wrap',
-              gap: 10,
-              alignItems: 'center',
-            }}
-          >
-            <strong>⚠ 真实有限产能冲突预警 ({conflictAlerts.length})：</strong>
-            {conflictAlerts.slice(0, 4).map((al, i) => (
-              <span key={`${al.code}-${i}`} className="pill pill-risk" style={{ fontSize: 11.5 }}>
-                {al.message}
-              </span>
-            ))}
-          </div>
-        )}
-
-        {/* 突发事件自然语言输入栏（直接驱动统一事件快照沙箱演算 3 套可执行候选方案） */}
-        {sandbox.composerOpen && (
-          <div
-            data-sandbox-event-composer="1"
-            style={{
-              marginTop: 10,
-              padding: '10px 12px',
-              borderRadius: 10,
-              background: '#ffffff',
-              border: '1px solid #fed7aa',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-            }}
-          >
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <input
-                ref={sandboxEventInputRef}
-                type="text"
-                className="text-input"
-                style={{ flex: 1 }}
-                data-sandbox-event-input="1"
-                placeholder="输入突发事件（如：客户急单 酥心糖礼盒 500箱 下周三要 / L4 礼盒线停机 4 小时 / 礼盒内托延迟 3 天）"
-                value={sandboxEventText}
-                onChange={(e) => setSandboxEventText(e.target.value)}
+            <div className="v12-basket-input">
+              <textarea
+                className="v12-basket-textarea"
+                data-basket-input="1"
+                value={inputText}
+                rows={2}
+                placeholder="输入一条消息、客户反馈或你的判断，例如：经销商反馈年货礼盒订单比预期多 30%"
+                onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') void runEvent();
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleAdd();
+                  }
                 }}
               />
               <button
                 type="button"
-                className="btn btn-sm btn-primary"
-                disabled={sandbox.running || !sandboxEventText.trim()}
-                data-sandbox-event-submit="1"
-                onClick={() => void runEvent()}
+                className="btn btn-primary v12-add-btn"
+                data-basket-add-btn="1"
+                disabled={adding || sandbox.running || !inputText.trim()}
+                onClick={() => void handleAdd()}
               >
-                {sandbox.running ? '确定性引擎演算中…' : '演算 3 套候选工单方案'}
+                {adding ? '识别中…' : '加入事件篮子'}
               </button>
             </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-              <span className="sub-text" style={{ fontSize: 11.5 }}>典型真实工厂突发场景：</span>
+            <div className="v12-example-row">
+              <span>示例：</span>
               {QUICK_EXAMPLES.map((ex) => (
                 <button
-                  key={ex.id}
+                  key={ex}
                   type="button"
-                  className="btn btn-xs btn-soft"
-                  disabled={sandbox.running}
-                  data-sandbox-quick-chip={ex.id}
-                  onClick={() => void runEvent(ex.text)}
+                  className="v12-example-chip"
+                  onClick={() => setInputText(ex)}
+                  title="点击填入输入框，可再修改后加入"
                 >
-                  {ex.label}
+                  {ex}
                 </button>
               ))}
             </div>
-          </div>
-        )}
 
-        {/* 3 套可执行新工单候选方案并排对比卡片 */}
-        {candidates.length > 0 && sandboxCandidatesOpen && (
-          <div
-            data-sandbox-candidates="1"
-            style={{
-              marginTop: 10,
-              display: 'grid',
-              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-              gap: 10,
-            }}
-          >
-            {candidates.map((cand) => {
-              const isSelected = cand.candidate_id === sb?.active_candidate_id;
-              const cCmp = cand.comparison;
-              const addedN = cand.wo_diff?.added?.length ?? 0;
-              const modN = cand.wo_diff?.modified?.length ?? 0;
-              const alertN = cand.conflict_alerts?.length ?? 0;
-              return (
-                <div
-                  key={cand.candidate_id}
-                  data-sandbox-candidate-card={cand.candidate_id}
-                  style={{
-                    background: isSelected ? '#fffbeb' : '#ffffff',
-                    border: isSelected ? '2px solid #d97706' : '1px solid #e2e8f0',
-                    borderRadius: 10,
-                    padding: '10px 12px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 6,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                    <strong style={{ fontSize: 13 }}>{cand.title}</strong>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      {cand.recommended && <span className="pill pill-brand" style={{ fontSize: 10.5 }}>推荐</span>}
-                      {isSelected && <span className="pill pill-ok" style={{ fontSize: 10.5 }}>当前微调中</span>}
-                    </div>
-                  </div>
-                  <div className="sub-text" style={{ fontSize: 11.5 }}>{cand.subtitle}</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 4, fontSize: 12 }} className="tnum">
-                    <span>交付率：<strong>{fmtNum(cCmp.sandbox.otd_pct, 1)}%</strong> ({fmtDelta(cCmp.delta.otd_pct, 'pt')})</span>
-                    <span>峰值负荷：<strong>{fmtNum(cCmp.sandbox.max_line_load_pct, 1)}%</strong></span>
-                    <span>加班成本：<strong>¥{fmtNum(cCmp.sandbox.overtime_cost_yuan, 0)}</strong></span>
-                    <span>工单变动：<strong>+{addedN}增 / {modN}改</strong></span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 4 }}>
-                    <span className={`pill ${alertN > 0 ? 'pill-risk' : 'pill-ok'}`} style={{ fontSize: 10.5 }}>
-                      {alertN > 0 ? `⚠ ${alertN} 项冲突` : '✓ 约束通过'}
-                    </span>
-                    <button
-                      type="button"
-                      className={`btn btn-xs ${isSelected ? 'btn-soft' : 'btn-primary'}`}
-                      disabled={sandbox.running || isSelected}
-                      data-select-candidate-btn={cand.candidate_id}
-                      onClick={() => void selectSandboxCandidate(cand.candidate_id)}
-                    >
-                      {isSelected ? '已选中 · 可在下方甘特图微调' : '选中此方案并微调'}
-                    </button>
+            <div className="v12-basket-list" data-basket-list="1">
+              {basket.length === 0 ? (
+                <div className="v12-basket-empty">
+                  <div className="v12-empty-title">事件篮子还是空的</div>
+                  <div>
+                    在上方输入一条消息并点击「加入事件篮子」，或打开顶栏的「天气」「行业雷达」抽屉，勾选信号一键带入。
+                    每条信号会完整显示原文与系统解析结果，你可以逐条启停、编辑和删除。
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        )}
+              ) : (
+                basket.map((it) => {
+                  const src = SOURCE_TAG[it.source_type] || { label: it.parsed?.factor_label || it.source_type, cls: 'is-manual' };
+                  const ft = it.parsed?.factor_type || 'demand';
+                  const chips = paramChips(it);
+                  const isEditing = editingId === it.id && draft;
+                  const warnings = it.parsed?.warnings || [];
+                  const disabled = sandbox.running;
+                  return (
+                    <div
+                      key={it.id}
+                      className={`v12-basket-item ${it.enabled ? '' : 'is-disabled'} ${isEditing ? 'is-editing' : ''}`}
+                      data-basket-item={it.id}
+                      data-basket-enabled={it.enabled ? '1' : '0'}
+                    >
+                      <div className="v12-item-top">
+                        <label className="v12-item-toggle" title={it.enabled ? '点击停用该条因子' : '点击启用该条因子'}>
+                          <input
+                            type="checkbox"
+                            checked={it.enabled !== false}
+                            disabled={disabled}
+                            onChange={() => void updateBasketItem(it.id, { enabled: !it.enabled })}
+                            data-basket-toggle={it.id}
+                          />
+                          <span className="v12-item-id">{it.id}</span>
+                        </label>
+                        <span className={`v12-source-tag ${src.cls}`}>{it.source_label || src.label}</span>
+                        <span className="v12-factor-label">{it.parsed?.factor_label || FACTOR_LABEL[ft] || ft}</span>
+                        {it.parsed?.confidence !== undefined && (
+                          <span className="v12-conf" title="系统对解析结果的置信度">
+                            置信度 {Math.round(Number(it.parsed.confidence) * 100)}%
+                          </span>
+                        )}
+                        <div className="v12-item-actions">
+                          {!isEditing && (
+                            <button
+                              type="button"
+                              className="v12-mini-btn"
+                              data-basket-edit-btn={it.id}
+                              disabled={disabled}
+                              onClick={() => beginEdit(it)}
+                            >
+                              编辑微调
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="v12-mini-btn is-danger"
+                            data-basket-delete-btn={it.id}
+                            disabled={disabled}
+                            onClick={() => void removeBasketItem(it.id)}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
 
-        {sandboxLogOpen && cmp && sb && (
-          <div className="sim-workbench" data-sandbox-diff-panel="1">
-            <div className="sim-steps-col">
-              <div className="sim-panel-head">
-                <strong>正式版 vs 模拟版 核心指标对比</strong>
-                <span>会话 {sb.session_id} · 创建于 {sb.created_at}</span>
-              </div>
-              <table className="sim-compare-table">
-                <thead>
-                  <tr>
-                    <th>经营与排产指标</th>
-                    <th>正式版（当前落库）</th>
-                    <th>模拟版（沙箱试算）</th>
-                    <th>变动 Diff</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td>14 天交付达成率 (OTD)</td>
-                    <td className="tnum">{fmtNum(cmp.formal.otd_pct, 1)}%</td>
-                    <td className="tnum"><strong>{fmtNum(cmp.sandbox.otd_pct, 1)}%</strong></td>
-                    <td className={`tnum ${cmp.delta.otd_pct >= 0 ? 'is-good' : 'is-bad'}`}>{fmtDelta(cmp.delta.otd_pct, ' pt')}</td>
-                  </tr>
-                  <tr>
-                    <td>预测满足率（APS 回传/共识）</td>
-                    <td className="tnum">{fmtNum(cmp.formal.fulfillment_rate_pct, 1)}%</td>
-                    <td className="tnum"><strong>{fmtNum(cmp.sandbox.fulfillment_rate_pct, 1)}%</strong></td>
-                    <td className={`tnum ${cmp.delta.fulfillment_rate_pct >= 0 ? 'is-good' : 'is-bad'}`}>{fmtDelta(cmp.delta.fulfillment_rate_pct, ' pt')}</td>
-                  </tr>
-                  <tr>
-                    <td>产销缺口箱数</td>
-                    <td className="tnum">{fmtNum(cmp.formal.gap_cases, 0)} 箱</td>
-                    <td className="tnum"><strong>{fmtNum(cmp.sandbox.gap_cases, 0)} 箱</strong></td>
-                    <td className={`tnum ${cmp.delta.gap_cases <= 0 ? 'is-good' : 'is-bad'}`}>{fmtDelta(cmp.delta.gap_cases, ' 箱', 0)}</td>
-                  </tr>
-                  <tr>
-                    <td>最高产线负荷（瓶颈线）</td>
-                    <td className="tnum">{fmtNum(cmp.formal.max_line_load_pct, 1)}% ({cmp.formal.bottleneck_line})</td>
-                    <td className="tnum"><strong>{fmtNum(cmp.sandbox.max_line_load_pct, 1)}% ({cmp.sandbox.bottleneck_line})</strong></td>
-                    <td className={`tnum ${cmp.delta.max_line_load_pct <= 0 ? 'is-good' : 'is-bad'}`}>{fmtDelta(cmp.delta.max_line_load_pct, ' pt')}</td>
-                  </tr>
-                  <tr>
-                    <td>加班与增班额外成本</td>
-                    <td className="tnum">¥{fmtNum(cmp.formal.overtime_cost_yuan, 0)}</td>
-                    <td className="tnum"><strong>¥{fmtNum(cmp.sandbox.overtime_cost_yuan, 0)}</strong></td>
-                    <td className={`tnum ${cmp.delta.extra_cost_yuan <= 0 ? 'is-good' : 'is-bad'}`}>¥{fmtDelta(cmp.delta.extra_cost_yuan, '', 0)}</td>
-                  </tr>
-                </tbody>
-              </table>
+                      <div className="v12-item-raw" data-basket-raw={it.id}>
+                        <span className="v12-raw-label">原始输入</span>
+                        {it.raw_input}
+                      </div>
+
+                      <div className="v12-item-parsed">
+                        {it.parsed?.summary && <span className="v12-parsed-summary">{it.parsed.summary}</span>}
+                        {chips.map((c) => (
+                          <span key={c} className="v12-param-chip">{c}</span>
+                        ))}
+                      </div>
+
+                      {it.parsed?.interpretation_basis && (
+                        <div className="v12-item-basis">解析依据：{it.parsed.interpretation_basis}</div>
+                      )}
+                      {warnings.length > 0 && (
+                        <div className="v12-item-warn">提示：{warnings.join('；')}</div>
+                      )}
+
+                      {isEditing && draft && (
+                        <div className="v12-edit-box" data-basket-edit-box={it.id}>
+                          {it.source_type === 'manual' && (
+                            <label className="v12-edit-field v12-edit-wide">
+                              <span>原文（修改后会重新识别）</span>
+                              <input
+                                className="text-input"
+                                data-basket-edit-raw="1"
+                                value={draft.raw_input}
+                                onChange={(e) => setDraft({ ...draft, raw_input: e.target.value })}
+                              />
+                            </label>
+                          )}
+                          <div className="v12-edit-grid">
+                            {ft === 'cost' ? (
+                              <label className="v12-edit-field">
+                                <span>成本冲击（%）</span>
+                                <input
+                                  className="text-input"
+                                  type="number"
+                                  data-basket-edit-pct="1"
+                                  value={draft.cost_shock_pct}
+                                  onChange={(e) => setDraft({ ...draft, cost_shock_pct: e.target.value })}
+                                />
+                              </label>
+                            ) : ft === 'capacity' ? (
+                              <>
+                                <label className="v12-edit-field">
+                                  <span>停机产线</span>
+                                  <input
+                                    className="text-input"
+                                    data-basket-edit-line="1"
+                                    value={draft.line_code}
+                                    onChange={(e) => setDraft({ ...draft, line_code: e.target.value })}
+                                  />
+                                </label>
+                                <label className="v12-edit-field">
+                                  <span>停机小时</span>
+                                  <input
+                                    className="text-input"
+                                    type="number"
+                                    data-basket-edit-pct="1"
+                                    value={draft.hours}
+                                    onChange={(e) => setDraft({ ...draft, hours: e.target.value })}
+                                  />
+                                </label>
+                              </>
+                            ) : ft === 'supply' ? (
+                              <>
+                                <label className="v12-edit-field">
+                                  <span>物料编码</span>
+                                  <input
+                                    className="text-input"
+                                    data-basket-edit-material="1"
+                                    value={draft.material_id}
+                                    onChange={(e) => setDraft({ ...draft, material_id: e.target.value })}
+                                  />
+                                </label>
+                                <label className="v12-edit-field">
+                                  <span>延迟天数</span>
+                                  <input
+                                    className="text-input"
+                                    type="number"
+                                    data-basket-edit-pct="1"
+                                    value={draft.delay_days}
+                                    onChange={(e) => setDraft({ ...draft, delay_days: e.target.value })}
+                                  />
+                                </label>
+                              </>
+                            ) : (
+                              <label className="v12-edit-field">
+                                <span>需求/影响幅度（%，可为负）</span>
+                                <input
+                                  className="text-input"
+                                  type="number"
+                                  data-basket-edit-pct="1"
+                                  value={draft.pct}
+                                  onChange={(e) => setDraft({ ...draft, pct: e.target.value })}
+                                />
+                              </label>
+                            )}
+                            <label className="v12-edit-field">
+                              <span>影响品类（用 / 分隔，留空=全品类）</span>
+                              <input
+                                className="text-input"
+                                data-basket-edit-categories="1"
+                                value={draft.categories}
+                                onChange={(e) => setDraft({ ...draft, categories: e.target.value })}
+                                placeholder="如 礼盒/烘焙"
+                              />
+                            </label>
+                            <label className="v12-edit-field">
+                              <span>持续周数</span>
+                              <input
+                                className="text-input"
+                                type="number"
+                                data-basket-edit-weeks="1"
+                                value={draft.weeks_count}
+                                onChange={(e) => setDraft({ ...draft, weeks_count: e.target.value })}
+                              />
+                            </label>
+                          </div>
+                          <div className="v12-edit-actions">
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              data-basket-edit-save={it.id}
+                              disabled={savingEdit}
+                              onClick={() => void handleSaveEdit(it)}
+                            >
+                              {savingEdit ? '保存中…' : '保存修改'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={savingEdit}
+                              onClick={() => {
+                                setEditingId(null);
+                                setDraft(null);
+                              }}
+                            >
+                              取消
+                            </button>
+                            <span className="v12-edit-hint">仅调整该条因子的幅度/范围/周数，不会影响正式计划</span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
             </div>
 
-            <div className="sim-controls-col">
-              <div className="sim-panel-head">
-                <strong>逐单 Diff 对比（+{woDiff?.added?.length ?? 0} 新增 / {woDiff?.modified?.length ?? 0} 改排 / {woDiff?.removed?.length ?? 0} 删除）</strong>
-                <span>操作轨迹 {opsCount} 步 · 未转正前零污染</span>
+            <div className="v12-basket-footer">
+              <button
+                type="button"
+                className="btn btn-primary v12-evaluate-btn"
+                data-basket-evaluate-btn="1"
+                disabled={sandbox.running || enabledItems.length === 0 || basket.length === 0}
+                title={
+                  basket.length === 0
+                    ? '请先添加至少一条事件或信号'
+                    : enabledItems.length === 0
+                      ? '请至少启用一条事件'
+                      : '在隔离环境里把启用的事件组合叠加，计算对需求、产能、齐套、OTD、利润的影响'
+                }
+                onClick={() => void handleEvaluate()}
+              >
+                {sandbox.running ? '正在综合推演…' : `开始综合推演（${enabledItems.length} 条启用）`}
+              </button>
+              <span className="v12-footer-hint">
+                试算在隔离环境执行；未点击右上方「确认落地正式计划」前，正式预测与排产保持不变。
+              </span>
+            </div>
+          </section>
+
+          {/* ============ 右栏：基线 vs 组合推演 ============ */}
+          <section className="v12-sb-panel v12-result-panel" data-sandbox-result-panel="1">
+            <div className="v12-panel-head">
+              <div>
+                <strong>正式基线 vs 组合推演结果</strong>
+                <span>
+                  {evaluated && !dirty
+                    ? `已推演 ${enabledItems.length} 条启用因子${data?.event_meta?.evaluated_at ? ` · ${String(data.event_meta.evaluated_at).replace('T', ' ').slice(0, 16)}` : ''}`
+                    : dirty
+                      ? '事件篮子已改动，下方为上次结果（已过期）'
+                      : hasLegacyCandidates
+                        ? '旧版单事件参考预案（可切换候选或改用多因子综合推演）'
+                        : '尚未综合推演'}
+                </span>
               </div>
-              {woDiff && (woDiff.added.length > 0 || woDiff.modified.length > 0 || woDiff.removed.length > 0) ? (
-                <div style={{ maxHeight: 165, overflowY: 'auto', marginBottom: 8 }}>
-                  <table className="tbl v3-compact-tbl">
+            </div>
+
+            {dirty && basket.length > 0 && (
+              <div className="v12-dirty-banner" data-basket-dirty="1">
+                事件篮子已变化，当前对比结果已过期。请点击左下角「开始综合推演」刷新结果后再落地。
+              </div>
+            )}
+
+            {hasLegacyCandidates && (
+              <div className="v12-legacy-box">
+                <div className="v12-sub-title">旧版单事件参考预案（3 套）</div>
+                <div className="v12-legacy-btns">
+                  {candidates.map((c) => (
+                    <button
+                      key={c.candidate_id}
+                      type="button"
+                      className={`v12-legacy-btn ${data?.active_candidate_id === c.candidate_id ? 'is-on' : ''}`}
+                      disabled={sandbox.running}
+                      onClick={() => void selectSandboxCandidate(c.candidate_id)}
+                    >
+                      <b>{c.title}</b>
+                      {c.recommended && <em>推荐</em>}
+                      <span>{c.subtitle || c.strategy_tag}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="v12-legacy-hint">
+                  你可以在左侧编辑该事件或追加更多信号，然后点击「开始综合推演」改为多因子叠加测算。
+                </div>
+              </div>
+            )}
+
+            {!hasResultView && (
+              <div className="v12-result-empty" data-sandbox-result-empty="1">
+                <div className="v12-empty-title">还没有组合推演结果</div>
+                <div>
+                  左侧事件篮子已准备就绪。点击「开始综合推演」后，这里会并排展示：
+                  <b>正式基线</b>与<b>组合情景</b>在需求、产能负荷、齐套率、OTD、净利与缺口上的差异，以及逐条因子的变化归因。
+                </div>
+              </div>
+            )}
+
+            {hasResultView && (
+              <div className="v12-result-content" data-sandbox-comparison="1">
+                {evaluationSummary && evaluated && (
+                  <div className="v12-eval-summary">{evaluationSummary}</div>
+                )}
+
+                {/* KPI 对比表 */}
+                <div className="v12-kpi-table-wrap">
+                  <table className="v12-kpi-table">
                     <thead>
                       <tr>
-                        <th>类型</th>
-                        <th>工单 / 商品</th>
-                        <th>产线</th>
-                        <th className="num">数量(箱)</th>
-                        <th>排期 / 变动明细</th>
+                        <th>核心指标</th>
+                        <th>正式基线</th>
+                        <th>组合推演</th>
+                        <th>变化（推演 - 基线）</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {woDiff.added.map((it) => (
-                        <tr key={`add-${it.mo_id}`}>
-                          <td><span className="pill pill-ok">新增</span></td>
-                          <td><strong>{it.mo_id}</strong> {it.sku_name}</td>
-                          <td>{it.line_code}</td>
-                          <td className="num tnum">{fmtNum(it.plan_qty, 0)}</td>
-                          <td className="tnum">{it.start_date || '待排'} ~ {it.due_date}</td>
-                        </tr>
-                      ))}
-                      {woDiff.modified.map((it) => (
-                        <tr key={`mod-${it.mo_id}`}>
-                          <td><span className="pill pill-warn">改排</span></td>
-                          <td><strong>{it.mo_id}</strong> {it.sku_name}</td>
-                          <td>{it.line_code}</td>
-                          <td className="num tnum">{fmtNum(it.plan_qty, 0)}</td>
-                          <td className="tnum">
-                            {Object.entries(it.changes || {})
-                              .map(([k, v]) => `${k}: ${String(v.formal)}→${String(v.sandbox)}`)
-                              .join(' · ')}
+                      {metrics.map((m) => (
+                        <tr key={m.key} data-v12-kpi={m.key}>
+                          <td className="v12-kpi-name">
+                            {m.label}
+                            <span className="v12-kpi-unit">{m.unit}</span>
                           </td>
-                        </tr>
-                      ))}
-                      {woDiff.removed.map((it) => (
-                        <tr key={`rem-${it.mo_id}`}>
-                          <td><span className="pill pill-risk">删除</span></td>
-                          <td><strong>{it.mo_id}</strong> {it.sku_name}</td>
-                          <td>{it.line_code}</td>
-                          <td className="num tnum">{fmtNum(it.plan_qty, 0)}</td>
-                          <td className="tnum">已取消释放产能</td>
+                          <td className="tnum">{fmtNum(m.formalVal, m.unit === '箱' || m.unit === '单' ? 0 : 1)}</td>
+                          <td className="tnum v12-kpi-scenario">
+                            {fmtNum(m.sandboxVal, m.unit === '箱' || m.unit === '单' ? 0 : 1)}
+                          </td>
+                          <td className={`tnum v12-kpi-delta ${deltaTone(m)}`}>{m.deltaText}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-              ) : (
-                <div className="empty-state" style={{ padding: '12px 10px' }}>
-                  <div>尚未产生工单级 Diff：可点击上方「⚡ 突发事件出3方案」，或直接前往甘特图拖拽、改量、锁单、加班。</div>
-                </div>
-              )}
-              {opsCount > 0 && (
-                <ol className="v3-sb-oplist">
-                  {sb.ops.map((op) => (
-                    <li key={op.id}>
-                      <strong>{op.id}</strong>
-                      <span>{op.label}</span>
-                      <small className="tnum">{op.at.slice(11)}</small>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </div>
-          </div>
-        )}
 
-        {sandboxCommitOpen && cmp && sb && (
-          <div className="modal-backdrop" onClick={() => setSandboxCommitOpen(false)}>
-            <div className="modal-card" style={{ maxWidth: 540 }} onClick={(e) => e.stopPropagation()}>
-              <div className="modal-head">
-                <strong>一键转正下发车间（共 {opsCount} 项沙箱调整）</strong>
-                <button type="button" className="link-btn" onClick={() => setSandboxCommitOpen(false)}>关闭</button>
-              </div>
-              <div className="modal-body">
-                <p className="sub-text" style={{ marginBottom: 10 }}>
-                  转正前系统将自动拍摄全量版本快照并签发统一变更单（CR），确认后新工单即刻生效并可导出车间派工与领料单，随时支持一键回滚：
-                </p>
-                <ol className="v3-sb-oplist" style={{ marginBottom: 10 }}>
-                  {sb.ops.map((op) => (
-                    <li key={op.id}>
-                      <strong>{op.id}</strong>
-                      <span>{op.label}</span>
-                    </li>
-                  ))}
-                </ol>
-                <div className="sim-modal-summary" style={{ marginBottom: 10 }}>
-                  OTD <b>{fmtNum(cmp.formal.otd_pct, 1)}% → {fmtNum(cmp.sandbox.otd_pct, 1)}%</b> ·
-                  产销缺口 <b>{fmtNum(cmp.formal.gap_cases, 0)} → {fmtNum(cmp.sandbox.gap_cases, 0)} 箱</b> ·
-                  额外成本 <b>¥{fmtNum(cmp.delta.extra_cost_yuan, 0)}</b>
-                </div>
-                <label className="sim-field">
-                  <span>转正与变更单说明（写入治理审计日志）</span>
-                  <input
-                    type="text"
-                    placeholder="如：酥心糖急单方案A确认转正并下发车间"
-                    value={sandboxNote}
-                    onChange={(e) => setSandboxNote(e.target.value)}
-                  />
-                </label>
-              </div>
-              <div className="modal-foot">
-                <button type="button" className="btn btn-ghost" onClick={() => setSandboxCommitOpen(false)}>继续微调</button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={sandbox.running}
-                  data-sandbox-commit-confirm="1"
-                  onClick={async () => {
-                    const ok = await commitSandbox(sandboxNote);
-                    if (ok) {
-                      setSandboxCommitOpen(false);
-                      setSandboxNote('');
-                    }
-                  }}
-                >
-                  {sandbox.running ? '正在转正落库…' : '确认转正并下发车间'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  const skus = result?.options_meta?.skus ?? [];
-  const lines = result?.options_meta?.lines ?? [];
-  const materials = result?.options_meta?.materials ?? [];
-  const selectedIds = Object.entries(checkedChangeIds)
-    .filter(([, on]) => on)
-    .map(([id]) => id);
-
-  return (
-    <div className="sim-banner" role="status" aria-live="polite">
-      <div className="sim-banner-main">
-        <span className="sim-banner-tag">
-          <span className="sim-banner-dot" />
-          全站平行推演态
-        </span>
-
-        <div className="sim-banner-scenario" title={scenario || '等待描述场景'}>
-          <strong>{scenario ? scenario.slice(0, 96) : '等待你描述或选择推演场景'}</strong>
-          <span>
-            {hasValidResult && result
-              ? `${EVENT_LABEL[result.event_type] || '事件'} · 解析器 ${result.parsed_by} · ${result.computed_at}`
-              : 'AI 出初稿，人来调优 · 未签发变更单前不污染正式生效计划'}
-          </span>
-        </div>
-
-        <div className="sim-banner-kpis">
-          {hasValidResult && result ? (
-            <>
-              <span className="sim-banner-kpi">
-                交付率 <b className="tnum">{fmtNum(result.diff.old_otd, 1)}%</b>
-                <span className="sim-arrow">→</span>
-                <b className="tnum sim-kpi-after">{fmtNum(result.diff.new_otd, 1)}%</b>
-              </span>
-              <span className="sim-banner-kpi">
-                齐套率 <b className="tnum">{fmtNum(result.diff.old_kitting_pct ?? 92.9, 1)}%</b>
-                <span className="sim-arrow">→</span>
-                <b className="tnum sim-kpi-after">{fmtNum(result.diff.new_kitting_pct ?? 92.9, 1)}%</b>
-              </span>
-              <span className="sim-banner-kpi">
-                净收益 <b className="tnum sim-kpi-after">{(result.diff.net_profit_delta_wan ?? 0) >= 0 ? '+' : ''}{fmtNum(result.diff.net_profit_delta_wan ?? 0, 2)} 万</b>
-              </span>
-            </>
-          ) : (
-            (['demand', 'inventory', 'aps'] as const).map((key) => {
-              const label = key === 'demand' ? '需求预测' : key === 'inventory' ? '库存健康' : '智能排产';
-              const on = simState.affected[key];
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={`sim-chip ${on ? 'on' : ''}`}
-                  onClick={() => setSimAffected({ ...simState.affected, [key]: !on })}
-                >
-                  {on ? '●' : '○'} {label}
-                </button>
-              );
-            })
-          )}
-        </div>
-
-        <div className="sim-banner-actions">
-          {hasValidResult && (
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => setDetailsOpen((v) => !v)}
-            >
-              {detailsOpen ? '收起依据/调参 ▴' : '查看依据/调参 ▾'}
-            </button>
-          )}
-          {hasValidResult && location.pathname !== '/aps' && (
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => {
-                setDetailsOpen(false);
-                setComposerOpen(false);
-                navigate('/aps');
-              }}
-            >
-              去甘特图调排程
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-sm btn-cr"
-            disabled={!hasPublishable || simState.running}
-            onClick={() => setConfirmOpen(true)}
-          >
-            发布覆盖正式版{nextCr ? ` (${nextCr})` : ''}
-          </button>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={exitGlobalSim}>
-            退出推演
-          </button>
-          <button type="button" className="link-btn sim-expand" onClick={() => setComposerOpen((v) => !v)}>
-            {composerOpen ? '收起输入' : '新场景'}
-          </button>
-        </div>
-      </div>
-
-      {/* 场景输入与 4 个快捷示例 */}
-      {composerOpen && (
-        <div className="sim-banner-body">
-          <div className="sim-examples-row">
-            <span className="sim-examples-label">快捷体验场景：</span>
-            {QUICK_EXAMPLES.map((ex) => (
-              <button
-                key={ex.id}
-                type="button"
-                className="sim-example-chip"
-                disabled={simState.running}
-                onClick={() => void submit(ex.text)}
-              >
-                {ex.label}
-              </button>
-            ))}
-          </div>
-
-          {result?.needs_clarification && (
-            <div className="sim-clarify-box" role="alert">
-              <strong>需要明确业务事件：</strong>
-              <span>{result.clarification_message}</span>
-            </div>
-          )}
-
-          <div
-            className="sim-input-wrap"
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              const dropped = Array.from(e.dataTransfer.files || []);
-              if (dropped.length) setFiles((prev) => [...prev, ...dropped]);
-            }}
-          >
-            <textarea
-              ref={inputRef}
-              className="sim-textarea"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                  e.preventDefault();
-                  void submit();
-                }
-              }}
-              rows={2}
-              placeholder="用一句人话描述要推演的业务事件（如：客户急单 酥心糖礼盒 500箱 下周三要 / L4 礼盒线周四停机 4 小时 / 年货大促加量 20%），Ctrl+Enter 立即推演"
-            />
-            <div className="sim-input-tools">
-              <div className="sim-tool-left">
-                <button type="button" className="btn btn-sm btn-ghost" onClick={toggleVoice}>
-                  {listening ? '正在听...' : '语音输入'}
-                </button>
-                <button type="button" className="btn btn-sm btn-ghost" onClick={() => fileRef.current?.click()}>
-                  上传附件
-                </button>
-                <input
-                  ref={fileRef}
-                  type="file"
-                  multiple
-                  accept=".csv,.txt,.md,.xlsx,.xls,.pdf,.png,.jpg,.jpeg,.webp"
-                  style={{ display: 'none' }}
-                  onChange={(e) => {
-                    const picked = Array.from(e.target.files || []);
-                    if (picked.length) setFiles((prev) => [...prev, ...picked]);
-                    e.target.value = '';
-                  }}
-                />
-                {files.map((f, idx) => (
-                  <span key={`${f.name}-${idx}`} className="sim-file-chip">
-                    {f.name}
-                    <button type="button" onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}>×</button>
-                  </span>
-                ))}
-              </div>
-              <div className="sim-tool-right">
-                {hasValidResult && (
-                  <button type="button" className="btn btn-sm btn-ghost" onClick={resetGlobalSim}>
-                    重置场景
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  disabled={simState.running || (!text.trim() && !files.length)}
-                  onClick={() => void submit()}
-                >
-                  {simState.running ? '白盒推演中...' : '开始白盒推演'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 白盒 4 步推演过程 + 人工可编辑参数 + 3 大策略组合拳 */}
-      {hasValidResult && result && detailsOpen && editParams && (
-        <div className="sim-workbench">
-          <div className="sim-steps-col">
-            <div className="sim-panel-head">
-              <strong>4 步白盒演算流水</strong>
-              <span>{result.scope_rule}</span>
-            </div>
-            <div className="sim-steps-list">
-              {(result.steps || []).map((st) => (
-                <div key={st.key} className={`sim-step-card is-${st.status}`}>
-                  <div className="sim-step-head">
-                    <span className="sim-step-num">Step {st.step_no}</span>
-                    <strong>{st.title}</strong>
-                    <span className="sim-step-summary">{st.summary}</span>
-                  </div>
-                  {st.details && st.details.length > 0 && (
-                    <ul className="sim-step-bullets">
-                      {st.details.map((d, i) => <li key={i}>{d}</li>)}
-                    </ul>
-                  )}
-                  {st.comparison && st.comparison.length > 0 && (
-                    <table className="sim-compare-table">
-                      <thead>
-                        <tr>
-                          <th>业财指标（V3.0 统一基准）</th>
-                          <th>推演前</th>
-                          <th>推演后</th>
-                          <th>差值</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {st.comparison.map((row) => (
-                          <tr key={row.metric}>
-                            <td>{row.metric}</td>
-                            <td className="tnum">{fmtNum(row.before, row.unit === '箱' ? 0 : 1)} {row.unit}</td>
-                            <td className="tnum"><strong>{fmtNum(row.after, row.unit === '箱' ? 0 : 1)} {row.unit}</strong></td>
-                            <td className={`tnum ${row.good ? 'is-good' : 'is-bad'}`}>
-                              {row.delta > 0 ? '+' : ''}{fmtNum(row.delta, row.unit === '箱' ? 0 : (row.unit === '万元' ? 2 : 1))} {row.unit}
-                            </td>
-                          </tr>
+                {/* 主要变化归因 */}
+                {(mainDrivers.length > 0 || attribution.length > 0) && (
+                  <div className="v12-attribution-block">
+                    <div className="v12-sub-title">主要变化归因</div>
+                    {mainDrivers.length > 0 && (
+                      <ol className="v12-driver-list" data-v12-drivers="1">
+                        {mainDrivers.map((d, idx) => (
+                          <li key={idx}>{d}</li>
                         ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="sim-controls-col">
-            <div className="sim-panel-head">
-              <strong>人工纠偏与应对策略组合拳</strong>
-              <span>修改任意参数或勾选策略，点击「按调整重算」实时更新</span>
-            </div>
-
-            <div className="sim-form-grid">
-              <label className="sim-field">
-                <span>事件类型</span>
-                <select
-                  value={editParams.event_type}
-                  onChange={(e) => setEditParams({ ...editParams, event_type: e.target.value as SimParams['event_type'] })}
-                >
-                  <option value="insert">客户急单插单</option>
-                  <option value="factory">产线停机检修</option>
-                  <option value="market">市场需求变动</option>
-                  <option value="material">原料到货延迟</option>
-                </select>
-              </label>
-
-              {editParams.event_type === 'factory' ? (
-                <label className="sim-field">
-                  <span>目标产线</span>
-                  <select
-                    value={editParams.line_code}
-                    onChange={(e) => {
-                      const found = lines.find((l) => l.line_code === e.target.value);
-                      setEditParams({ ...editParams, line_code: e.target.value, line_name: found?.line_name || e.target.value });
-                    }}
-                  >
-                    {lines.map((l) => (
-                      <option key={l.line_code} value={l.line_code}>
-                        {l.line_name.startsWith(l.line_code) ? l.line_name : `${l.line_code} ${l.line_name}`}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : editParams.event_type === 'material' ? (
-                <label className="sim-field">
-                  <span>目标物料</span>
-                  <select
-                    value={editParams.material_code || (materials[0]?.material_code ?? '')}
-                    onChange={(e) => {
-                      const found = materials.find((m) => m.material_code === e.target.value);
-                      setEditParams({ ...editParams, material_code: e.target.value, material_name: found?.material_name || e.target.value });
-                    }}
-                  >
-                    {materials.map((m) => <option key={m.material_code} value={m.material_code}>{m.material_code} {m.material_name}</option>)}
-                  </select>
-                </label>
-              ) : (
-                <label className="sim-field">
-                  <span>目标商品 (SKU)</span>
-                  <select
-                    value={editParams.sku_id}
-                    onChange={(e) => {
-                      const found = skus.find((s) => s.sku_id === e.target.value);
-                      setEditParams({
-                        ...editParams,
-                        sku_id: e.target.value,
-                        sku_name: found?.sku_name || '',
-                        line_code: found?.main_line || editParams.line_code,
-                      });
-                    }}
-                  >
-                    {editParams.event_type === 'market' && <option value="">全公司大盘</option>}
-                    {skus.map((s) => <option key={s.sku_id} value={s.sku_id}>{s.sku_id} {s.sku_name}</option>)}
-                  </select>
-                </label>
-              )}
-
-              {editParams.event_type === 'insert' && (
-                <label className="sim-field">
-                  <span>急单数量（箱）</span>
-                  <input
-                    type="number"
-                    min={50}
-                    max={5000}
-                    step={50}
-                    value={editParams.qty}
-                    onChange={(e) => setEditParams({ ...editParams, qty: Number(e.target.value) || 0 })}
-                  />
-                </label>
-              )}
-              {editParams.event_type === 'factory' && (
-                <label className="sim-field">
-                  <span>停机时长（小时）</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={48}
-                    step={1}
-                    value={editParams.hours}
-                    onChange={(e) => setEditParams({ ...editParams, hours: Number(e.target.value) || 0 })}
-                  />
-                </label>
-              )}
-              {editParams.event_type === 'market' && (
-                <label className="sim-field">
-                  <span>需求变动（%）</span>
-                  <input
-                    type="number"
-                    min={-60}
-                    max={80}
-                    step={5}
-                    value={editParams.pct}
-                    onChange={(e) => setEditParams({ ...editParams, pct: Number(e.target.value) || 0 })}
-                  />
-                </label>
-              )}
-              {editParams.event_type === 'material' && (
-                <label className="sim-field">
-                  <span>到货延迟（天）</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={30}
-                    step={1}
-                    value={editParams.delay_days}
-                    onChange={(e) => setEditParams({ ...editParams, delay_days: Number(e.target.value) || 1 })}
-                  />
-                </label>
-              )}
-
-              <label className="sim-field">
-                <span>目标日期</span>
-                <input
-                  type="date"
-                  value={editParams.target_date}
-                  onChange={(e) => setEditParams({ ...editParams, target_date: e.target.value })}
-                />
-              </label>
-            </div>
-
-            <div className="sim-strategy-box">
-              <div className="sim-strategy-title">应对策略组合拳（可多选联动算账）</div>
-
-              <div className="sim-strategy-row">
-                <label className="sim-check-label">
-                  <input
-                    type="checkbox"
-                    checked={editStrategies.enable_transfer}
-                    onChange={(e) => handleStrategyChange({ enable_transfer: e.target.checked })}
-                  />
-                  <span>跨仓紧急调拨（东莞总仓 → 嘉兴仓）</span>
-                </label>
-                {editStrategies.enable_transfer && (
-                  <div className="sim-transfer-ctrl">
-                    <input
-                      type="range"
-                      min={100}
-                      max={1200}
-                      step={50}
-                      value={editStrategies.transfer_qty}
-                      onChange={(e) => setEditStrategies({ ...editStrategies, transfer_qty: Number(e.target.value) })}
-                      onMouseUp={() => { if (editParams) void recomputeGlobalSim(editParams, editStrategies, simState.apsOverrides); }}
-                    />
-                    <span className="tnum">{editStrategies.transfer_qty} 箱</span>
+                      </ol>
+                    )}
+                    {attribution.length > 0 && (
+                      <div className="v12-attribution-list" data-v12-attribution="1">
+                        {attribution.map((at) => (
+                          <div key={at.item_id} className="v12-attribution-item">
+                            <div className="v12-attribution-head">
+                              <span className="v12-item-id">{at.item_id}</span>
+                              <span className={`v12-source-tag ${SOURCE_TAG[at.source_type]?.cls || 'is-manual'}`}>
+                                {at.source_label || SOURCE_TAG[at.source_type]?.label || at.source_type}
+                              </span>
+                              <b>{at.factor_label}</b>
+                            </div>
+                            {at.raw_input && <div className="v12-attribution-raw">{at.raw_input}</div>}
+                            <div className="v12-attribution-effect">{at.effect_summary}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
 
-              <div className="sim-strategy-row">
-                <label className="sim-check-label">
-                  <input
-                    type="checkbox"
-                    checked={editStrategies.use_alternate_material}
-                    onChange={(e) => handleStrategyChange({ use_alternate_material: e.target.checked })}
-                  />
-                  <span>启用已审批替代料（ALT-M003，齐套 +3.5pt / 释放 1 笔缺料单）</span>
-                </label>
-              </div>
+                {/* 工单 diff 与冲突告警 */}
+                {woDiff && (
+                  <div className="v12-diff-block">
+                    <div className="v12-sub-title">排产工单变化摘要</div>
+                    <div className="v12-diff-pills">
+                      <span className="is-added">新增工单 <b>{woDiff.added?.length ?? 0}</b></span>
+                      <span className="is-modified">调整工单 <b>{woDiff.modified?.length ?? 0}</b></span>
+                      <span className="is-removed">减少工单 <b>{woDiff.removed?.length ?? 0}</b></span>
+                      <span>当前沙箱调整项 <b>{opsCount}</b> 项</span>
+                    </div>
+                    {woDiff.modified && woDiff.modified.length > 0 && (
+                      <div className="v12-diff-samples">
+                        {woDiff.modified.slice(0, 4).map((w) => (
+                          <span key={w.mo_id}>
+                            {w.mo_id} · {w.sku_name} · {w.change_summary || `${w.line_code || ''}`}
+                          </span>
+                        ))}
+                        {woDiff.modified.length > 4 && <span>等 {woDiff.modified.length} 条调整</span>}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-              <div className="sim-strategy-row">
-                <span className="sim-ot-label">瓶颈产线弹性区加班：</span>
-                <div className="seg-group">
-                  {([0, 4, 8] as const).map((h) => (
-                    <button
-                      key={h}
-                      type="button"
-                      className={`seg-btn ${editStrategies.overtime_hours === h ? 'active' : ''}`}
-                      onClick={() => handleStrategyChange({ overtime_hours: h })}
-                    >
-                      {h === 0 ? '不加班 (0h)' : `加班 ${h}h`}
-                    </button>
-                  ))}
+                {alerts.length > 0 && (
+                  <div className="v12-alert-block" data-v12-alerts="1">
+                    <div className="v12-sub-title">风险与冲突提醒（{alerts.length} 条）</div>
+                    {alerts.slice(0, 5).map((a, idx) => (
+                      <div key={idx} className={`v12-alert-item is-${a.level || 'warn'}`}>
+                        {a.message}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="v12-result-footnote">
+                  {evaluated && !dirty
+                    ? `推演已基于 ${enabledItems.length} 条启用因子完成。确认无误后，点击右上方「确认落地正式计划」才会更新正式预测与排产，并生成可回滚快照。`
+                    : '当前展示旧版参考预案对比；切换到多因子综合推演后，将以事件篮子内启用因子为准。'}
                 </div>
               </div>
-            </div>
-
-            <div className="sim-recompute-foot">
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={simState.running}
-                onClick={() => { if (editParams) void recomputeGlobalSim(editParams, editStrategies, simState.apsOverrides); }}
-              >
-                {simState.running ? '正在重算...' : '按修改重算'}
-              </button>
-              <span className="sim-recompute-hint">
-                实时刷新 4 步白盒流水与四个工作台推演对比
-              </span>
-            </div>
-          </div>
+            )}
+          </section>
         </div>
       )}
 
-      {/* 可逐条审查/撤销的统一变更单发布弹窗 */}
-      {confirmOpen && (
-        <div className="modal-backdrop" onClick={() => setConfirmOpen(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <strong>签发并发布统一变更单{nextCr ? `（${nextCr}）` : ''}</strong>
-              <button type="button" className="link-btn" onClick={() => setConfirmOpen(false)}>关闭</button>
+      {/* 转正确认弹窗 */}
+      {commitOpen && (
+        <div className="v12-commit-mask" onClick={() => !sandbox.running && setCommitOpen(false)}>
+          <div className="v12-commit-modal" data-sandbox-commit-modal="1" onClick={(e) => e.stopPropagation()}>
+            <div className="v12-commit-title">确认把组合推演结果落地到正式计划？</div>
+            <div className="v12-commit-desc">
+              本次将应用 <b>{opsCount}</b> 项沙箱调整（{enabledItems.length} 条启用因子），并生成回滚快照。
+              落地后正式预测版本与排产工单会同步更新，你可以随时在回执条上一键回滚。
             </div>
-            <div className="modal-body">
-              <p className="sub-text" style={{ marginBottom: 10 }}>
-                请逐条审查即将生效的人机协同改动项（可取消勾选单条改动以剔除），确认后将写入版本快照与治理中心审计日志：
-              </p>
-              <div className="sim-change-list">
-                {(result?.change_items || []).map((item) => (
-                  <label key={item.id} className="sim-change-item">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(checkedChangeIds[item.id])}
-                      onChange={(e) => setCheckedChangeIds((prev) => ({ ...prev, [item.id]: e.target.checked }))}
-                    />
-                    <div>
-                      <strong>{item.title}</strong>
-                      <span>{item.detail}</span>
-                    </div>
-                  </label>
+            {mainDrivers.length > 0 && (
+              <ul className="v12-commit-drivers">
+                {mainDrivers.slice(0, 4).map((d, idx) => (
+                  <li key={idx}>{d}</li>
                 ))}
-              </div>
-              {hasValidResult && result && (
-                <div className="sim-modal-summary">
-                  交付率 <b>{result.diff.old_otd}% → {result.diff.new_otd}%</b> ·
-                  齐套率 <b>{result.diff.old_kitting_pct}% → {result.diff.new_kitting_pct}%</b> ·
-                  综合净收益 <b>{(result.diff.net_profit_delta_wan ?? 0) >= 0 ? '+' : ''}{fmtNum(result.diff.net_profit_delta_wan ?? 0, 2)} 万元</b>
-                </div>
-              )}
-            </div>
-            <div className="modal-foot">
-              <button type="button" className="btn btn-ghost" onClick={() => setConfirmOpen(false)}>返回继续调整</button>
+              </ul>
+            )}
+            <label className="v12-commit-note-label">
+              <span>落地备注（可选，会写入审计与变更记录）</span>
+              <textarea
+                className="v12-basket-textarea"
+                rows={2}
+                value={commitNote}
+                onChange={(e) => setCommitNote(e.target.value)}
+                placeholder="例如：经计划经理确认，按年货礼盒增量与白砂糖涨价情景调整备货与排产"
+              />
+            </label>
+            <div className="v12-commit-actions">
+              <button type="button" className="btn" disabled={sandbox.running} onClick={() => setCommitOpen(false)}>
+                取消
+              </button>
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={selectedIds.length === 0}
-                onClick={async () => {
-                  setConfirmOpen(false);
-                  await publishGlobalSim({ selectedChangeIds: selectedIds });
-                }}
+                data-sandbox-commit-confirm="1"
+                disabled={sandbox.running}
+                onClick={() => void handleConfirmCommit()}
               >
-                确认发布选中改动（{selectedIds.length} 项）
+                {sandbox.running ? '正在落地…' : '确认落地并下发'}
               </button>
             </div>
           </div>

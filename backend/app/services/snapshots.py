@@ -104,6 +104,10 @@ def create_snapshot(
             "sku_consensus_overrides": _dump_opt("sku_consensus_overrides"),
             "sop_consensus": _dump_opt("sop_consensus"),
             "safety_stock_borrows": _dump_opt("safety_stock_borrows"),
+            "skus_econ": [
+                {"sku_id": str(r["sku_id"]), "unit_cost": r["unit_cost"], "gross_margin": r["gross_margin"]}
+                for r in conn.execute("SELECT sku_id, unit_cost, gross_margin FROM skus").fetchall()
+            ],
         }
 
     snap_id = _next_snapshot_id(conn)
@@ -318,6 +322,11 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
             _restore_table("sop_consensus", payload.get("sop_consensus"))
         if "safety_stock_borrows" in payload:
             _restore_table("safety_stock_borrows", payload.get("safety_stock_borrows"))
+        for econ in payload.get("skus_econ") or []:
+            conn.execute(
+                "UPDATE skus SET unit_cost = ?, gross_margin = ? WHERE sku_id = ?",
+                (econ.get("unit_cost"), econ.get("gross_margin"), econ.get("sku_id")),
+            )
         conn.execute("DELETE FROM active_aps_schedule")
         conn.execute("DELETE FROM active_aps_meta")
         meta = payload.get("meta")

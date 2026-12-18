@@ -24,7 +24,7 @@ from backend.app.db import migrations
 from backend.app.db.adapter import get_dialect
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit
-from backend.app.services import aps, aps_closed_loop, consensus, governance_center, snapshots, sop
+from backend.app.services import aps, aps_closed_loop, consensus, event_basket, forecasting, governance_center, industry_intel, snapshots, sop, weather
 
 CST = ZoneInfo("Asia/Shanghai")
 SANDBOX_TTL_MINUTES = 120
@@ -218,6 +218,12 @@ def _describe_op(op_type: str, payload: dict[str, Any]) -> str:
         return f"多SKU促销：{payload.get('promo_name', '临时大促')} (+{payload.get('lift_pct', 20)}%)"
     if op_type == "demand_generate_wo":
         return f"净需求转工单（安全库存 {payload.get('safety_stock_days')}天 / 物流 {payload.get('transit_lead_days')}天）"
+    if op_type == "cost_shock_apply":
+        cats = payload.get("categories") or ["all"]
+        cat_txt = "全品类" if "all" in cats else "/".join(str(c) for c in cats)
+        return f"成本冲击：{cat_txt} 原料成本 {float(payload.get('cost_shock_pct') or 0):+.1f}%"
+    if op_type == "aps_sync_scenario_demand":
+        return f"情景需求同步至排产工单（{len(payload.get('sku_deltas') or {})} 个 SKU 需求变化）"
     return f"沙箱操作：{op_type}"
 
 
@@ -552,7 +558,130 @@ def _execute_op(conn: Any, op_type: str, payload: dict[str, Any], factory: str, 
             sku_safety_overrides=p.get("sku_safety_overrides"),
             actor=actor,
         )
+    if op_type == "cost_shock_apply":
+        return _apply_cost_shock(conn, p)
+    if op_type == "aps_sync_scenario_demand":
+        return _sync_scenario_demand_to_work_orders(conn, p, factory=factory, actor=actor)
     raise ValueError(f"不支持的沙箱操作类型：{op_type}")
+
+
+def _apply_cost_shock(conn: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    """成本冲击情景：按原料成本占 COGS 约 60% 折算 SKU 单位成本与毛利率（克隆库/转正均可用，随快照回滚）。"""
+    shock = float(payload.get("cost_shock_pct") or 0.0)
+    cats_raw = payload.get("categories") or ["all"]
+    cats = [str(c) for c in cats_raw] if isinstance(cats_raw, list) else [str(cats_raw)]
+    rows = conn.execute("SELECT sku_id, category, unit_price, unit_cost, gross_margin FROM skus WHERE COALESCE(status,'') != '停产'").fetchall()
+    updated = 0
+    before_gm: list[float] = []
+    after_gm: list[float] = []
+    for r in rows:
+        rd = dict(r)
+        if "all" not in cats and str(rd.get("category") or "") not in cats:
+            continue
+        price = float(rd.get("unit_price") or 0.0)
+        gm0 = float(rd.get("gross_margin") or 0.0)
+        cost0 = float(rd.get("unit_cost") or 0.0) or price * (1.0 - gm0)
+        if price <= 0:
+            continue
+        new_cost = max(0.0, cost0 * (1.0 + 0.6 * shock / 100.0))
+        new_gm = max(0.02, min(0.95, 1.0 - new_cost / price))
+        before_gm.append(gm0)
+        after_gm.append(new_gm)
+        conn.execute("UPDATE skus SET unit_cost = ?, gross_margin = ? WHERE sku_id = ?", (round(new_cost, 2), round(new_gm, 4), rd["sku_id"]))
+        updated += 1
+    avg_delta_pt = round((sum(after_gm) - sum(before_gm)) / max(1, len(before_gm)) * 100.0, 2) if before_gm else 0.0
+    return {"updated_skus": updated, "cost_shock_pct": shock, "avg_margin_delta_pt": avg_delta_pt}
+
+
+def _sync_scenario_demand_to_work_orders(conn: Any, payload: dict[str, Any], *, factory: str, actor: str) -> dict[str, Any]:
+    """把需求情景差值同步到排产工单池：近期增量新建弹性工单，近期减量收缩非冻结工单，随后由 APS 真实重排。"""
+    sku_deltas = payload.get("sku_deltas") or {}
+    near_weeks = set(str(w) for w in (payload.get("near_weeks") or []))
+    created: list[dict[str, Any]] = []
+    reduced: list[dict[str, Any]] = []
+    for sku_id, wk_map in sku_deltas.items():
+        if not isinstance(wk_map, dict):
+            continue
+        near_delta = sum(float(v or 0.0) for w, v in wk_map.items() if w in near_weeks or not near_weeks)
+        total_delta = sum(float(v or 0.0) for v in wk_map.values())
+        if abs(near_delta) < 15.0:
+            continue
+        sku_row = conn.execute("SELECT * FROM skus WHERE sku_id = ?", (str(sku_id),)).fetchone()
+        if sku_row is None:
+            continue
+        sku = dict(sku_row)
+        line_code = str(sku.get("main_line") or "L4").upper()
+        rate_row = conn.execute(
+            "SELECT net_rate FROM sku_line_rates WHERE sku_id = ? AND line_code = ?",
+            (str(sku_id), line_code),
+        ).fetchone()
+        if rate_row is None:
+            rate_row = conn.execute("SELECT net_rate FROM production_lines WHERE line_code = ?", (line_code,)).fetchone()
+        net_rate = max(10.0, float((dict(rate_row).get("net_rate") if rate_row is not None else 60.0) or 60.0))
+        if near_delta > 0:
+            # 到期日取近期窗口最后一周周末（避免落到过去）
+            wk_list = sorted(near_weeks) if near_weeks else []
+            if wk_list:
+                last_wk = datetime.strptime(wk_list[-1][:10], "%Y-%m-%d").date()
+                due_d = last_wk + timedelta(days=6)
+            else:
+                due_d = date.today() + timedelta(days=5)
+            due_s = due_d.isoformat()
+            qty = round(float(near_delta), 0)
+            for _ in range(5):
+                mo_id = f"MO-SB-{uuid.uuid4().hex[:6].upper()}"
+                if conn.execute("SELECT 1 FROM work_orders WHERE mo_id = ?", (mo_id,)).fetchone() is None:
+                    break
+            line_row = conn.execute("SELECT line_name FROM production_lines WHERE line_code = ?", (line_code,)).fetchone()
+            line_name = str(dict(line_row).get("line_name") if line_row is not None else line_code)
+            conn.execute(
+                """
+                INSERT INTO work_orders
+                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours, setup_hours,
+                 net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail, notes,
+                 order_level, station_slot, overlap_ratio, exec_status)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,'齐套','',?, 'FG', 1, 0.35, '未开工')
+                """,
+                (
+                    mo_id, str(sku_id), str(sku.get("sku_name") or ""), line_code, line_name,
+                    str(sku.get("factory_code") or (factory if factory != "all" else "DG")),
+                    qty, round(qty / net_rate, 2), 0.5, round(net_rate, 1), due_s, "高",
+                    f"多因子情景需求同步（近期 {near_delta:+.0f} 箱 / 全景 {total_delta:+.0f} 箱）",
+                ),
+            )
+            created.append({"mo_id": mo_id, "sku_id": sku_id, "qty": qty, "line_code": line_code, "due_date": due_s, "near_delta": round(near_delta, 0)})
+        else:
+            remaining = abs(float(near_delta))
+            flex_rows = conn.execute(
+                """
+                SELECT mo_id, plan_qty, net_rate FROM work_orders
+                WHERE sku_id = ? AND COALESCE(is_frozen,0) = 0 AND COALESCE(exec_status,'') != '已完工' AND COALESCE(plan_qty,0) > 0
+                ORDER BY due_date DESC, mo_id DESC
+                """,
+                (str(sku_id),),
+            ).fetchall()
+            for fr in flex_rows:
+                if remaining < 5.0:
+                    break
+                fd = dict(fr)
+                cur_qty = float(fd.get("plan_qty") or 0.0)
+                cut = min(cur_qty, remaining)
+                new_qty = round(cur_qty - cut, 0)
+                w_rate = max(10.0, float(fd.get("net_rate") or net_rate))
+                if new_qty < 40.0:
+                    new_qty = 0.0
+                conn.execute(
+                    "UPDATE work_orders SET plan_qty = ?, plan_hours = ?, notes = ? WHERE mo_id = ?",
+                    (new_qty, round(new_qty / w_rate, 2), f"多因子情景需求收缩（近期 {near_delta:+.0f} 箱）", fd["mo_id"]),
+                )
+                remaining -= cut
+                reduced.append({"mo_id": str(fd["mo_id"]), "sku_id": sku_id, "new_qty": new_qty, "cut": round(cut, 0)})
+    return {
+        "created_work_orders": len(created),
+        "reduced_work_orders": len(reduced),
+        "created": created[:12],
+        "reduced": reduced[:12],
+    }
 
 
 def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -752,6 +881,7 @@ def _evaluate_ops_on_clone(
     wo_diff = compute_wo_diff(formal_aps_ov, sb_aps_ov)
     extra_cost = round(sandbox_kpis["overtime_cost_yuan"] - formal_kpis["overtime_cost_yuan"], 0)
     profit_delta = round(sandbox_kpis["net_profit_wan"] - formal_kpis["net_profit_wan"], 2)
+    demand_delta = round(sandbox_kpis["demand_total_qty"] - formal_kpis["demand_total_qty"], 0)
     comparison = {
         "formal": formal_kpis,
         "sandbox": sandbox_kpis,
@@ -766,6 +896,9 @@ def _evaluate_ops_on_clone(
             "fulfillment_rate_pct": round(sandbox_kpis["fulfillment_rate_pct"] - formal_kpis["fulfillment_rate_pct"], 1),
             "late_jobs": sandbox_kpis["late_jobs"] - formal_kpis["late_jobs"],
             "net_profit_delta_wan": profit_delta,
+            "demand_total_qty_delta": demand_delta,
+            "demand_total_pct": round(demand_delta / formal_kpis["demand_total_qty"] * 100.0, 2) if float(formal_kpis.get("demand_total_qty") or 0) > 0 else 0.0,
+            "scheduled_total_qty_delta": round(sandbox_kpis["scheduled_total_qty"] - formal_kpis["scheduled_total_qty"], 0),
         },
     }
     return {
@@ -784,18 +917,49 @@ def _evaluate_session(live_conn: Any, session: dict[str, Any]) -> dict[str, Any]
     ops_list: list[dict[str, Any]] = list(session.get("ops") or [])
     ev = _evaluate_ops_on_clone(live_conn, ops_list=ops_list, factory=factory, actor=actor)
     last_res = ev["last_op_result"] or {}
+    return _compose_session_payload(session, ev, ops_list, last_res, dialect=get_dialect(live_conn))
+
+
+def _compose_session_payload(
+    session: dict[str, Any],
+    ev: dict[str, Any],
+    ops_list: list[dict[str, Any]],
+    last_res: dict[str, Any] | None = None,
+    *,
+    dialect: str = "sqlite",
+) -> dict[str, Any]:
+    factory = str(session.get("factory") or "all")
+    actor = str(session.get("actor") or "计划员")
+    meta = session.get("event_meta") or {}
+    last_res = last_res or {}
     return {
         "session_id": session["session_id"],
         "factory": factory,
         "actor": actor,
         "created_at": session["created_at"],
         "expires_at": session.get("expires_at") or "",
-        "storage_mode": f"db_persistent ({get_dialect(live_conn)})",
-        "event_meta": session.get("event_meta") or {},
+        "storage_mode": f"db_persistent ({dialect})",
+        "event_meta": meta,
+        "basket": meta.get("basket") or [],
+        "basket_dirty": bool(meta.get("basket_dirty", False)),
+        "basket_evaluated": bool(meta.get("basket_evaluated", False)),
+        "attribution": meta.get("attribution") or [],
+        "main_drivers": meta.get("main_drivers") or [],
+        "evaluation_summary": str(meta.get("evaluation_summary") or ""),
         "candidates": session.get("candidates") or [],
         "active_candidate_id": session.get("active_candidate_id") or "",
         "ops_count": len(ops_list),
-        "ops": [{"id": o["id"], "op_type": o["op_type"], "label": o["label"], "at": o["at"]} for o in ops_list],
+        "ops": [
+            {
+                "id": o.get("id"),
+                "op_type": o.get("op_type"),
+                "label": o.get("label"),
+                "at": o.get("at"),
+                "origin": o.get("origin") or "manual",
+                "source_item": o.get("source_item") or "",
+            }
+            for o in ops_list
+        ],
         "comparison": ev["comparison"],
         "wo_diff": ev["wo_diff"],
         "conflict_alerts": ev["conflict_alerts"],
@@ -809,13 +973,56 @@ def _evaluate_session(live_conn: Any, session: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def _make_op(idx: int, op_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+def _light_session_payload(session: dict[str, Any]) -> dict[str, Any]:
+    meta = session.get("event_meta") or {}
+    ops_list = list(session.get("ops") or [])
+    return {
+        "session_id": session["session_id"],
+        "factory": str(session.get("factory") or "all"),
+        "actor": str(session.get("actor") or "计划员"),
+        "created_at": session["created_at"],
+        "expires_at": session.get("expires_at") or "",
+        "event_meta": meta,
+        "basket": meta.get("basket") or [],
+        "basket_dirty": bool(meta.get("basket_dirty", False)),
+        "basket_evaluated": bool(meta.get("basket_evaluated", False)),
+        "attribution": meta.get("attribution") or [],
+        "main_drivers": meta.get("main_drivers") or [],
+        "evaluation_summary": str(meta.get("evaluation_summary") or ""),
+        "ops_count": len(ops_list),
+        "ops": [
+            {"id": o.get("id"), "op_type": o.get("op_type"), "label": o.get("label"), "at": o.get("at"),
+             "origin": o.get("origin") or "manual", "source_item": o.get("source_item") or ""}
+            for o in ops_list
+        ],
+        "lightweight": True,
+    }
+
+
+def _save_session_meta(conn: Any, session_id: str, meta: dict[str, Any]) -> None:
+    conn.execute(
+        "UPDATE sandbox_sessions SET event_meta_json = ?, updated_at = ?, expires_at = ? WHERE session_id = ?",
+        (json.dumps(meta, ensure_ascii=False), _now_str(), _expires_str(), session_id),
+    )
+
+
+def _make_op(
+    idx: int,
+    op_type: str,
+    payload: dict[str, Any],
+    *,
+    origin: str = "manual",
+    source_item: str = "",
+    label: str | None = None,
+) -> dict[str, Any]:
     return {
         "id": f"OP-{idx:02d}",
         "op_type": op_type,
         "payload": dict(payload),
-        "label": _describe_op(op_type, payload),
+        "label": label or _describe_op(op_type, payload),
         "at": _now_str(),
+        "origin": origin,
+        "source_item": source_item,
     }
 
 
@@ -1234,10 +1441,16 @@ def start_event_sandbox(
     sid = f"SB-{uuid.uuid4().hex[:8].upper()}"
     ts = _now_str()
     exp = _expires_str(ttl_minutes)
+    legacy_item = event_basket.item_from_event_params(live_conn, event_text or "结构化事件推演", event_params)
     event_meta = {
-        "event_text": event_text,
+        "event_text": event_text or legacy_item.get("raw_input") or "",
         "parsed_by": parsed_by,
         **event_params,
+        "basket": [legacy_item],
+        "basket_dirty": False,
+        "basket_evaluated": False,
+        "basket_mode": "legacy_candidates",
+        "evaluation_summary": f"单事件参考预案：{legacy_item.get('raw_input') or event_text}"[:200],
     }
     live_conn.execute(
         """
@@ -1284,20 +1497,436 @@ def select_sandbox_candidate(
     return _evaluate_session(live_conn, sess)
 
 
+# ============================================================================
+# v12 多因子事件篮子（手动输入 / 行业情报 / 天气信号统一入篮 + 组合推演）
+# ============================================================================
+
+MAX_BASKET_ITEMS = 12
+
+
+def _demand_matrix(conn: Any, factory: str, version: str, weeks: list[str]) -> dict[tuple[str, str], float]:
+    rows = forecasting.get_three_layer_weekly_rows(conn, version=version, factory=factory)
+    wk_set = set(weeks)
+    out: dict[tuple[str, str], float] = {}
+    for r in rows:
+        wk = str(r.get("week_start") or "")[:10]
+        if wk in wk_set:
+            out[(str(r.get("sku_id") or ""), wk)] = float(r.get("current_qty") or 0.0)
+    return out
+
+
+def _avg_gross_margin(conn: Any, categories: list[str]) -> float:
+    rows = conn.execute("SELECT category, gross_margin FROM skus WHERE COALESCE(status,'') != '停产'").fetchall()
+    vals = [
+        float(r["gross_margin"] or 0.0)
+        for r in rows
+        if "all" in categories or str(r["category"] or "") in categories
+    ]
+    return sum(vals) / len(vals) if vals else 0.0
+
+
+def _next_basket_item_id(items: list[dict[str, Any]]) -> str:
+    nums: list[int] = []
+    for it in items:
+        mid = str(it.get("id") or "")
+        if mid.startswith("B-"):
+            try:
+                nums.append(int(mid.split("-", 1)[1]))
+            except ValueError:
+                pass
+    return f"B-{max(nums, default=0) + 1:02d}"
+
+
+def parse_basket_preview(live_conn: Any, *, raw_input: str, factory: str = "all") -> dict[str, Any]:
+    parsed = event_basket.parse_manual_input(live_conn, raw_input, factory=factory)
+    return {"raw_input": str(raw_input or ""), "parsed": parsed, "factory": factory or "all"}
+
+
+def add_basket_item(
+    live_conn: Any,
+    *,
+    session_id: str,
+    raw_input: str = "",
+    source_type: str = "manual",
+    source_ref: dict[str, Any] | None = None,
+    preset: dict[str, Any] | None = None,
+    intel_id: str = "",
+    location: str = "",
+    start_date: str = "",
+    end_date: str = "",
+    actor: str | None = None,
+) -> dict[str, Any]:
+    """向事件篮子加入一条手动消息 / 行业情报 / 天气信号，仅更新会话，不跑求解器、不写正式库。"""
+    sess = _load_session(live_conn, session_id)
+    meta = dict(sess.get("event_meta") or {})
+    items = list(meta.get("basket") or [])
+    if len(items) >= MAX_BASKET_ITEMS:
+        raise ValueError(f"事件篮子最多容纳 {MAX_BASKET_ITEMS} 条信号，请先删除不需要的条目")
+    item = event_basket.create_item(
+        live_conn,
+        item_id=_next_basket_item_id(items),
+        raw_input=raw_input,
+        source_type=source_type,
+        source_ref=source_ref,
+        preset=preset,
+        intel_id=intel_id,
+        weather_spec={"location": location, "start_date": start_date, "end_date": end_date} if str(source_type).lower() == "weather" else None,
+        factory=str(sess.get("factory") or "all"),
+    )
+    items.append(item)
+    meta["basket"] = items
+    meta["basket_dirty"] = True
+    meta["basket_evaluated"] = False
+    meta["basket_touched_at"] = _now_str()
+    _save_session_meta(live_conn, session_id, meta)
+    if actor:
+        live_conn.execute("UPDATE sandbox_sessions SET actor = ? WHERE session_id = ?", (actor, session_id))
+    sess = _load_session(live_conn, session_id)
+    return _light_session_payload(sess)
+
+
+def import_basket_items(
+    live_conn: Any,
+    *,
+    session_id: str,
+    specs: list[dict[str, Any]],
+    actor: str | None = None,
+) -> dict[str, Any]:
+    """批量带入（多条情报/天气/手输消息一次入篮）。"""
+    sess = _load_session(live_conn, session_id)
+    meta = dict(sess.get("event_meta") or {})
+    items = list(meta.get("basket") or [])
+    if not specs:
+        raise ValueError("没有可带入的事件篮子条目")
+    if len(items) + len(specs) > MAX_BASKET_ITEMS:
+        raise ValueError(f"事件篮子最多容纳 {MAX_BASKET_ITEMS} 条信号，当前已有 {len(items)} 条")
+    created: list[str] = []
+    for spec in specs:
+        sp = dict(spec or {})
+        st = str(sp.get("source_type") or "manual").lower()
+        item = event_basket.create_item(
+            live_conn,
+            item_id=_next_basket_item_id(items),
+            raw_input=str(sp.get("raw_input") or ""),
+            source_type=st,
+            source_ref=sp.get("source_ref"),
+            preset=sp.get("preset"),
+            intel_id=str(sp.get("intel_id") or ""),
+            weather_spec={"location": sp.get("location"), "start_date": sp.get("start_date"), "end_date": sp.get("end_date")} if st == "weather" else None,
+            factory=str(sess.get("factory") or "all"),
+            enabled=bool(sp.get("enabled", True)),
+        )
+        items.append(item)
+        created.append(item["id"])
+    meta["basket"] = items
+    meta["basket_dirty"] = True
+    meta["basket_evaluated"] = False
+    meta["basket_touched_at"] = _now_str()
+    _save_session_meta(live_conn, session_id, meta)
+    if actor:
+        live_conn.execute("UPDATE sandbox_sessions SET actor = ? WHERE session_id = ?", (actor, session_id))
+    sess2 = _load_session(live_conn, session_id)
+    payload = _light_session_payload(sess2)
+    payload["added_ids"] = created
+    return payload
+
+
+def update_basket_item(
+    live_conn: Any,
+    *,
+    session_id: str,
+    item_id: str,
+    raw_input: str | None = None,
+    enabled: bool | None = None,
+    params_patch: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    sess = _load_session(live_conn, session_id)
+    meta = dict(sess.get("event_meta") or {})
+    items = list(meta.get("basket") or [])
+    idx = next((i for i, it in enumerate(items) if str(it.get("id")) == str(item_id)), -1)
+    if idx < 0:
+        raise ValueError(f"事件篮子中未找到条目：{item_id}")
+    updated = event_basket.update_item(
+        live_conn, items[idx], raw_input=raw_input, enabled=enabled, params_patch=params_patch,
+        factory=str(sess.get("factory") or "all"),
+    )
+    items[idx] = updated
+    meta["basket"] = items
+    meta["basket_dirty"] = True
+    meta["basket_evaluated"] = False
+    meta["basket_touched_at"] = _now_str()
+    _save_session_meta(live_conn, session_id, meta)
+    return _light_session_payload(_load_session(live_conn, session_id))
+
+
+def remove_basket_item(live_conn: Any, *, session_id: str, item_id: str) -> dict[str, Any]:
+    sess = _load_session(live_conn, session_id)
+    meta = dict(sess.get("event_meta") or {})
+    items = list(meta.get("basket") or [])
+    nxt = [it for it in items if str(it.get("id")) != str(item_id)]
+    if len(nxt) == len(items):
+        raise ValueError(f"事件篮子中未找到条目：{item_id}")
+    meta["basket"] = nxt
+    meta["basket_dirty"] = True
+    meta["basket_evaluated"] = False
+    meta["basket_touched_at"] = _now_str()
+    _save_session_meta(live_conn, session_id, meta)
+    return _light_session_payload(_load_session(live_conn, session_id))
+
+
+def clear_basket(live_conn: Any, *, session_id: str) -> dict[str, Any]:
+    sess = _load_session(live_conn, session_id)
+    meta = dict(sess.get("event_meta") or {})
+    meta["basket"] = []
+    meta["basket_dirty"] = False
+    meta["basket_evaluated"] = False
+    meta["attribution"] = []
+    meta["main_drivers"] = []
+    meta["evaluation_summary"] = ""
+    meta["basket_touched_at"] = _now_str()
+    _save_session_meta(live_conn, session_id, meta)
+    # 清空篮子时同步移除仅由篮子生成的操作，保留用户手工操作
+    manual_ops = [o for o in (sess.get("ops") or []) if (o.get("origin") or "manual") == "manual"]
+    _save_session_ops(live_conn, session_id, manual_ops)
+    return _light_session_payload(_load_session(live_conn, session_id))
+
+
+def _evaluate_basket_on_clone(
+    live_conn: Any,
+    *,
+    session: dict[str, Any],
+    items: list[dict[str, Any]],
+    actor: str,
+) -> dict[str, Any]:
+    factory = str(session.get("factory") or "all")
+    formal_bundle = _extract_kpis(live_conn, factory)
+    formal_kpis, formal_aps_ov, _ = formal_bundle
+    ver, future_weeks, _as_of = event_basket._week_axis(live_conn)
+    target_weeks = future_weeks[:8]
+    if not target_weeks:
+        raise ValueError("当前没有可用预测周轴，无法推演")
+    base_matrix = _demand_matrix(live_conn, factory, ver, target_weeks)
+    enabled_items = [it for it in items if it.get("enabled", True)]
+    item_plan: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    for it in enabled_items:
+        ops = event_basket.item_ops(live_conn, it, factory=factory)
+        if ops:
+            item_plan.append((it, ops))
+    if not item_plan:
+        raise ValueError("事件篮子中没有已启用且可量化的因子：请勾选条目，或编辑幅度（0% 不产生操作）后再综合推演")
+    manual_ops = [
+        o for o in (session.get("ops") or [])
+        if (o.get("origin") or "manual") == "manual"
+        and not (o.get("op_type") == "aps_regenerate" and (o.get("payload") or {}).get("_basket_generated"))
+        and o.get("op_type") != "aps_sync_scenario_demand"
+    ]
+
+    def evaluate_in_conn(conn: Any, dialect: str) -> dict[str, Any]:
+        prev_matrix = dict(base_matrix)
+        attribution: list[dict[str, Any]] = []
+        run_ops: list[dict[str, Any]] = []
+        op_seq = 1
+        has_replan_need = False
+        for it, descriptors in item_plan:
+            parsed = it.get("parsed") or {}
+            params = parsed.get("params") or {}
+            ft = str(params.get("factor_type") or parsed.get("factor_type") or "demand")
+            cats = [str(c) for c in (params.get("categories") or ["all"])]
+            gm_before = _avg_gross_margin(conn, cats) if ft == "cost" else None
+            for d in descriptors:
+                _execute_op(conn, d["op_type"], d["payload"], factory, actor)
+                op = _make_op(op_seq, d["op_type"], d["payload"], origin="basket", source_item=str(it.get("id") or ""), label=d.get("label"))
+                run_ops.append(op)
+                op_seq += 1
+            has_replan_need = True
+            after_matrix = _demand_matrix(conn, factory, ver, target_weeks)
+            direct_delta = round(sum(after_matrix.values()) - sum(prev_matrix.values()), 1)
+            if ft == "cost":
+                gm_after = _avg_gross_margin(conn, cats)
+                gm_delta = round((gm_after - (gm_before or 0.0)) * 100.0, 2)
+                shock = float(params.get("cost_shock_pct") or 0.0)
+                effect = f"受影响品类平均毛利率 {gm_delta:+.2f} 个百分点（原料成本 {shock:+.1f}% 情景）"
+                extra = {"gross_margin_delta_pt": gm_delta}
+            elif ft == "capacity":
+                line = str(params.get("line_code") or "L4")
+                hours = float(params.get("hours") or 4.0)
+                effect = f"{line} 停机 {hours:g} 小时，占用可用产能并影响工单准时率"
+                extra = {"line_code": line, "hours": hours}
+            elif ft == "supply":
+                mid = str(params.get("material_id") or "M-003")
+                days = int(params.get("delay_days") or 2)
+                effect = f"{mid} 到货延迟 {days} 天，影响相关工单齐套与在制排程"
+                extra = {"material_id": mid, "delay_days": days}
+            else:
+                pct = float(params.get("pct") or 0.0)
+                effect = f"需求直接变化 {direct_delta:+,.0f} 箱（篮子参数 {pct:+.1f}%，{'/'.join(cats) if 'all' not in cats else '全品类'}）"
+                extra = {"pct": pct}
+            attribution.append(
+                {
+                    "item_id": str(it.get("id") or ""),
+                    "source_type": str(it.get("source_type") or "manual"),
+                    "source_label": str(it.get("source_label") or ""),
+                    "raw_input": str(it.get("raw_input") or ""),
+                    "factor_type": ft,
+                    "factor_label": str(parsed.get("factor_label") or ""),
+                    "direct_demand_delta_qty": direct_delta,
+                    "effect_summary": effect,
+                    **extra,
+                }
+            )
+            prev_matrix = after_matrix
+
+        # 需求差值 → 同步近期弹性工单 → 真实 APS 重排
+        sku_deltas: dict[str, dict[str, float]] = {}
+        all_keys = set(base_matrix.keys()) | set(prev_matrix.keys())
+        for key in all_keys:
+            sku_id, wk = key
+            delta = round(float(prev_matrix.get(key, 0.0)) - float(base_matrix.get(key, 0.0)), 1)
+            if abs(delta) >= 0.5:
+                sku_deltas.setdefault(sku_id, {})[wk] = delta
+        near_weeks = target_weeks[:2]
+        if sku_deltas:
+            sync_payload = {"sku_deltas": sku_deltas, "near_weeks": near_weeks, "_basket_generated": True}
+            _execute_op(conn, "aps_sync_scenario_demand", sync_payload, factory, actor)
+            run_ops.append(
+                _make_op(
+                    op_seq, "aps_sync_scenario_demand", sync_payload, origin="basket",
+                    label=f"情景需求同步至排产工单（{len(sku_deltas)} 个 SKU 需求变化）",
+                )
+            )
+            op_seq += 1
+        if has_replan_need:
+            regen_payload = {"mode": "keep_locked", "horizon_days": 14, "_basket_generated": True}
+            _execute_op(conn, "aps_regenerate", regen_payload, factory, actor)
+            run_ops.append(_make_op(op_seq, "aps_regenerate", regen_payload, origin="basket", label="按组合情景真实重排并求值"))
+            op_seq += 1
+        for mo in manual_ops:
+            mo_payload = dict(mo.get("payload") or {})
+            _execute_op(conn, str(mo["op_type"]), mo_payload, factory, actor)
+            run_ops.append(
+                {
+                    **mo,
+                    "id": f"OP-{op_seq:02d}",
+                    "payload": mo_payload,
+                    "origin": "manual",
+                    "source_item": "",
+                }
+            )
+            op_seq += 1
+
+        sandbox_kpis, sb_aps_ov, sb_demand_bd = _extract_kpis(conn, factory)
+        wo_diff = compute_wo_diff(formal_aps_ov, sb_aps_ov)
+        extra_cost = round(sandbox_kpis["overtime_cost_yuan"] - formal_kpis["overtime_cost_yuan"], 0)
+        profit_delta = round(sandbox_kpis["net_profit_wan"] - formal_kpis["net_profit_wan"], 2)
+        demand_delta = round(sandbox_kpis["demand_total_qty"] - formal_kpis["demand_total_qty"], 0)
+        comparison = {
+            "formal": formal_kpis,
+            "sandbox": sandbox_kpis,
+            "delta": {
+                "otd_pct": round(sandbox_kpis["otd_pct"] - formal_kpis["otd_pct"], 1),
+                "gap_cases": round(sandbox_kpis["gap_cases"] - formal_kpis["gap_cases"], 0),
+                "max_line_load_pct": round(sandbox_kpis["max_line_load_pct"] - formal_kpis["max_line_load_pct"], 1),
+                "avg_load_pct": round(sandbox_kpis["avg_load_pct"] - formal_kpis["avg_load_pct"], 1),
+                "extra_cost_yuan": extra_cost,
+                "setup_and_cip_delta_h": round(sandbox_kpis["setup_and_cip_hours"] - formal_kpis["setup_and_cip_hours"], 1),
+                "kitting_delta_pct": round(sandbox_kpis["kitting_rate_pct"] - formal_kpis["kitting_rate_pct"], 1),
+                "fulfillment_rate_pct": round(sandbox_kpis["fulfillment_rate_pct"] - formal_kpis["fulfillment_rate_pct"], 1),
+                "late_jobs": sandbox_kpis["late_jobs"] - formal_kpis["late_jobs"],
+                "net_profit_delta_wan": profit_delta,
+                "demand_total_qty_delta": demand_delta,
+                "demand_total_pct": round(demand_delta / float(formal_kpis.get("demand_total_qty") or 1) * 100.0, 2),
+                "scheduled_total_qty_delta": round(sandbox_kpis["scheduled_total_qty"] - formal_kpis["scheduled_total_qty"], 0),
+                "shortage_jobs": sandbox_kpis.get("shortage_jobs", 0) - formal_kpis.get("shortage_jobs", 0),
+            },
+        }
+        ev = {
+            "comparison": comparison,
+            "wo_diff": wo_diff,
+            "conflict_alerts": wo_diff["conflict_alerts"],
+            "aps_overview": sb_aps_ov,
+            "demand_board": sb_demand_bd,
+            "last_op_result": {},
+            "dialect": dialect,
+        }
+        return {"ev": ev, "ops": run_ops, "attribution": attribution}
+
+    dialect = get_dialect(live_conn)
+    if dialect == "sqlite":
+        mem_conn = _clone_to_memory(live_conn)
+        try:
+            result = evaluate_in_conn(mem_conn, dialect)
+        finally:
+            mem_conn.close()
+    else:
+        sp_name = f"sb_basket_{uuid.uuid4().hex[:8]}"
+        live_conn.execute(f"SAVEPOINT {sp_name}")
+        try:
+            result = evaluate_in_conn(live_conn, dialect)
+        finally:
+            live_conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+            live_conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+
+    # 汇总主要变化归因（业务白话）
+    drivers: list[str] = []
+    for at in result["attribution"]:
+        if abs(float(at.get("direct_demand_delta_qty") or 0.0)) >= 1.0:
+            drivers.append(f"{at['factor_label']} → 需求 {float(at['direct_demand_delta_qty']):+,.0f} 箱")
+        elif at.get("effect_summary"):
+            drivers.append(f"{at['factor_label']} → {at['effect_summary']}")
+    labels = [str((it.get("parsed") or {}).get("factor_label") or it.get("raw_input") or "")[:40] for it, _ in item_plan]
+    summary = f"多因子组合推演（{len(item_plan)} 项启用）：" + "；".join(labels)
+    return {**result, "main_drivers": drivers[:6], "evaluation_summary": summary}
+
+
+def evaluate_basket_session(
+    live_conn: Any,
+    *,
+    session_id: str,
+    actor: str | None = None,
+) -> dict[str, Any]:
+    """对当前事件篮子中所有启用因子做隔离克隆组合推演，保存结果但不触碰正式计划。"""
+    sess = _load_session(live_conn, session_id)
+    meta = dict(sess.get("event_meta") or {})
+    items = list(meta.get("basket") or [])
+    if not items:
+        raise ValueError("事件篮子为空：请先输入消息，或从天气/行业情报抽屉勾选带入")
+    act = actor or str(sess.get("actor") or "计划员")
+    result = _evaluate_basket_on_clone(live_conn, session=sess, items=items, actor=act)
+    run_ops = result["ops"]
+    meta["basket"] = items
+    meta["basket_dirty"] = False
+    meta["basket_evaluated"] = True
+    meta["attribution"] = result["attribution"]
+    meta["main_drivers"] = result["main_drivers"]
+    meta["evaluation_summary"] = result["evaluation_summary"]
+    meta["evaluated_at"] = _now_str()
+    meta["event_text"] = result["evaluation_summary"]
+    meta["summary"] = result["evaluation_summary"]
+    _save_session_ops(live_conn, session_id, run_ops, actor=act, active_candidate_id="")
+    _save_session_meta(live_conn, session_id, meta)
+    live_conn.execute("UPDATE sandbox_sessions SET actor = ? WHERE session_id = ?", (act, session_id))
+    sess2 = _load_session(live_conn, session_id)
+    return _compose_session_payload(sess2, result["ev"], run_ops, None, dialect=get_dialect(live_conn))
+
+
 def start_sandbox(live_conn: Any, *, factory: str = "all", actor: str = "计划员", ttl_minutes: int = SANDBOX_TTL_MINUTES) -> dict[str, Any]:
     _ensure_table(live_conn)
     purge_expired_sessions(live_conn)
     sid = f"SB-{uuid.uuid4().hex[:8].upper()}"
     ts = _now_str()
     exp = _expires_str(ttl_minutes)
+    initial_meta = json.dumps(
+        {"basket": [], "basket_dirty": False, "basket_evaluated": False, "evaluation_summary": ""},
+        ensure_ascii=False,
+    )
     live_conn.execute(
         """
         INSERT INTO sandbox_sessions
         (session_id, factory, actor, ops_json, status, created_at, updated_at, expires_at,
          event_meta_json, candidates_json, active_candidate_id)
-        VALUES (?,?,?, '[]', 'active', ?,?,?, '{}', '[]', '')
+        VALUES (?,?,?, '[]', 'active', ?,?,?, ?, '[]', '')
         """,
-        (sid, factory or "all", actor or "计划员", ts, ts, exp),
+        (sid, factory or "all", actor or "计划员", ts, ts, exp, initial_meta),
     )
     sess = _load_session(live_conn, sid)
     return _evaluate_session(live_conn, sess)
@@ -1350,9 +1979,13 @@ def commit_sandbox_to_live(
     sess = _load_session(live_conn, session_id)
     ops_list = list(sess["ops"])
     factory = str(sess.get("factory") or "all")
+    meta0 = sess.get("event_meta") or {}
+    basket0 = list(meta0.get("basket") or [])
 
     if not ops_list:
         raise ValueError("沙箱内尚未产生任何调整操作，无需覆盖正式版")
+    if basket0 and meta0.get("basket_dirty"):
+        raise ValueError("事件篮子已修改但尚未重新综合推演，请先点击“开始综合推演”确认最新结果后再转正落地")
     before_kpis = _extract_kpis(live_conn, factory)[0]
 
     pre_snap = snapshots.create_snapshot(
@@ -1398,11 +2031,20 @@ def commit_sandbox_to_live(
     cr_no = ""
     try:
         ev_meta = sess.get("event_meta") or {}
-        scenario_txt = str(ev_meta.get("event_text") or ev_meta.get("note") or note or "；".join(o["label"] for o in ops_list[:3]))[:140]
+        scenario_txt = str(
+            ev_meta.get("evaluation_summary") or ev_meta.get("event_text") or ev_meta.get("note") or note
+            or "；".join(o["label"] for o in ops_list[:3])
+        )[:140]
+        basket_cnt = len(ev_meta.get("basket") or [])
+        scope_txt = (
+            f"沙箱 {session_id} 多因子组合推演（{basket_cnt} 项因子 / {len(ops_list)} 项操作）"
+            if basket_cnt > 1 or (basket_cnt == 1 and ev_meta.get("basket_evaluated"))
+            else f"沙箱 {session_id} 方案 {sess.get('active_candidate_id') or '自定义'} ({len(ops_list)} 项改动)"
+        )
         cr_res = governance_center.create_change_request(
             live_conn,
             scenario=scenario_txt,
-            scope=f"沙箱 {session_id} 方案 {sess.get('active_candidate_id') or '自定义'} ({len(ops_list)} 项改动)",
+            scope=scope_txt,
             kpi_preview={
                 "otd_pct": final_kpis["otd_pct"],
                 "max_line_load_pct": final_kpis["max_line_load_pct"],

@@ -1,5 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiDelete, apiGet, apiPost, apiPostForm } from '../api/client';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { apiDelete, apiGet, apiPost, apiPostForm, apiPut } from '../api/client';
 
 export interface LocalUser {
   user_id: string;
@@ -202,8 +202,86 @@ export interface SandboxComparison {
     late_jobs: number;
     net_profit_delta_wan?: number;
     kitting_rate_delta?: number;
+    kitting_delta_pct?: number;
     setup_hours_delta?: number;
+    setup_and_cip_delta_h?: number;
+    demand_total_qty_delta?: number;
+    demand_total_pct?: number;
+    scheduled_total_qty_delta?: number;
+    shortage_jobs?: number;
   };
+}
+
+export interface BasketParams {
+  factor_type?: string;
+  pct?: number;
+  cost_shock_pct?: number;
+  categories?: string[];
+  scope_type?: string;
+  weeks_count?: number;
+  start_offset?: number;
+  line_code?: string;
+  hours?: number;
+  start_date?: string;
+  material_id?: string;
+  material_name?: string;
+  delay_days?: number;
+  location?: string;
+  data_kind?: string;
+  sku_ids?: string[];
+  [key: string]: unknown;
+}
+
+export interface BasketParsed {
+  factor_type: string;
+  factor_label: string;
+  summary?: string;
+  params: BasketParams;
+  interpretation_basis?: string;
+  confidence?: number;
+  warnings?: string[];
+  actionable?: boolean;
+}
+
+export interface BasketItem {
+  id: string;
+  source_type: 'manual' | 'intel' | 'weather' | string;
+  source_label?: string;
+  raw_input: string;
+  source_ref?: Record<string, unknown>;
+  enabled: boolean;
+  parsed: BasketParsed;
+  created_at?: string;
+}
+
+export interface BasketAttribution {
+  item_id: string;
+  source_type: string;
+  source_label?: string;
+  raw_input?: string;
+  factor_type: string;
+  factor_label: string;
+  direct_demand_delta_qty?: number;
+  effect_summary?: string;
+  gross_margin_delta_pt?: number;
+  [key: string]: unknown;
+}
+
+export interface BasketItemInput {
+  raw_input?: string;
+  source_type?: 'manual' | 'intel' | 'weather' | string;
+  source_ref?: Record<string, unknown>;
+  preset?: Record<string, unknown>;
+  intel_id?: string;
+  location?: string;
+  start_date?: string;
+  end_date?: string;
+}
+
+export interface BasketItemPatch {
+  raw_input?: string;
+  enabled?: boolean;
+  params_patch?: Record<string, unknown>;
 }
 
 export interface SandboxOpRecord {
@@ -211,6 +289,8 @@ export interface SandboxOpRecord {
   op_type: string;
   label: string;
   at: string;
+  origin?: string;
+  source_item?: string;
 }
 
 export interface SandboxWoDiffItem {
@@ -223,18 +303,25 @@ export interface SandboxWoDiffItem {
   due_date?: string;
   status?: string;
   changes?: Record<string, { formal: unknown; sandbox: unknown }>;
+  change_summary?: string;
+  before_on_time?: boolean;
+  after_on_time?: boolean;
 }
 
 export interface SandboxWoDiff {
   added: SandboxWoDiffItem[];
   removed: SandboxWoDiffItem[];
   modified: SandboxWoDiffItem[];
+  added_count?: number;
+  removed_count?: number;
+  modified_count?: number;
   summary_text?: string;
 }
 
 export interface SandboxConflictAlert {
-  level: 'error' | 'warn';
-  code: string;
+  level: 'error' | 'warn' | 'risk' | string;
+  code?: string;
+  target?: string;
   message: string;
   mo_id?: string;
   line_code?: string;
@@ -257,6 +344,12 @@ export interface SandboxEventMeta {
   event_type?: string;
   summary?: string;
   parsed_params?: Record<string, unknown>;
+  basket_mode?: string;
+  basket_dirty?: boolean;
+  basket_evaluated?: boolean;
+  evaluated_at?: string;
+  evaluation_summary?: string;
+  [key: string]: unknown;
 }
 
 export interface SandboxPayload {
@@ -264,6 +357,8 @@ export interface SandboxPayload {
   factory: string;
   actor: string;
   created_at: string;
+  expires_at?: string;
+  storage_mode?: string;
   ops_count: number;
   ops: SandboxOpRecord[];
   comparison: SandboxComparison;
@@ -274,6 +369,14 @@ export interface SandboxPayload {
   active_candidate_id?: string;
   wo_diff?: SandboxWoDiff;
   conflict_alerts?: SandboxConflictAlert[];
+  basket?: BasketItem[];
+  basket_dirty?: boolean;
+  basket_evaluated?: boolean;
+  attribution?: BasketAttribution[];
+  main_drivers?: string[];
+  evaluation_summary?: string;
+  added_ids?: string[];
+  lightweight?: boolean;
   last_op_summary?: {
     squeezed_orders?: Record<string, unknown>[];
     pushed_orders?: Record<string, unknown>[];
@@ -388,6 +491,12 @@ interface AppContextValue {
   rollbackLastCommit: () => Promise<boolean>;
   dismissCommitReceipt: () => void;
   discardSandbox: () => Promise<void>;
+  addBasketItem: (payload: BasketItemInput) => Promise<SandboxPayload | null>;
+  importBasketItems: (items: BasketItemInput[], openWorkspace?: boolean) => Promise<SandboxPayload | null>;
+  updateBasketItem: (itemId: string, patch: BasketItemPatch) => Promise<SandboxPayload | null>;
+  removeBasketItem: (itemId: string) => Promise<SandboxPayload | null>;
+  clearBasket: () => Promise<SandboxPayload | null>;
+  evaluateBasket: () => Promise<SandboxPayload | null>;
 }
 
 const GOVERNANCE_ROUTE = '/governance';
@@ -414,6 +523,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [users, setUsers] = useState<LocalUser[]>([]);
   const [simState, setSimState] = useState<SimState>(EMPTY_SIM);
   const [sandbox, setSandbox] = useState<SandboxState>(EMPTY_SANDBOX);
+  const sandboxSidRef = useRef<string>('');
+  useEffect(() => {
+    if (sandbox.sessionId) sandboxSidRef.current = sandbox.sessionId;
+    else if (!sandbox.active) sandboxSidRef.current = '';
+  }, [sandbox.sessionId, sandbox.active]);
   const [currentUser, setCurrentUser] = useState<LocalUser>({
     user_id: 'U-ADMIN',
     username: 'admin',
@@ -563,6 +677,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         factory,
         actor: currentUser.display_name,
       });
+      sandboxSidRef.current = res.session_id;
       setSandbox((prev) => ({
         active: true,
         sessionId: res.session_id,
@@ -571,9 +686,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         data: res,
         lastCommitReceipt: prev.lastCommitReceipt,
       }));
-      pushToast('info', '已开启统一事件推演沙箱：可输入突发事件一键演算 3 套可执行候选方案，或直接在甘特图/需求页自由微调');
+      pushToast('info', '已开启多因子推演沙箱：可在事件篮子手动添加消息，或从天气/行业雷达一键带入，试算不影响正式计划');
       return res;
     } catch (err) {
+      sandboxSidRef.current = '';
       setSandbox(EMPTY_SANDBOX);
       pushToast('err', err instanceof Error ? err.message : '开启模拟推演沙箱失败');
       return null;
@@ -593,6 +709,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           factory,
           actor: currentUser.display_name,
         });
+        sandboxSidRef.current = res.session_id;
         setSandbox((prev) => ({
           active: true,
           sessionId: res.session_id,
@@ -703,6 +820,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           alert_resolution: res.alert_resolution ?? null,
         };
         setSandbox({ ...EMPTY_SANDBOX, lastCommitReceipt: receipt });
+        sandboxSidRef.current = '';
         setSimState(EMPTY_SIM);
         refreshAll();
         if (res.alert_resolution?.receipt_text) {
@@ -742,7 +860,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [sandbox.lastCommitReceipt, currentUser.display_name, refreshAll, pushToast]);
 
   const discardSandbox = useCallback(async () => {
-    const sid = sandbox.sessionId;
+    const sid = sandboxSidRef.current || sandbox.sessionId;
+    sandboxSidRef.current = '';
     setSandbox((prev) => ({ ...EMPTY_SANDBOX, lastCommitReceipt: prev.lastCommitReceipt }));
     setSimState(EMPTY_SIM);
     if (sid) {
@@ -753,8 +872,203 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
     refreshAll();
-    pushToast('info', '已放弃本次模拟推演，正式版计划已还原且毫发无损');
+    pushToast('info', '已放弃本次多因子推演，正式预测与排产计划保持原样');
   }, [sandbox.sessionId, refreshAll, pushToast]);
+
+  // ---------------- v12 多因子事件篮子 ----------------
+  const mergeLightSandbox = useCallback((light: SandboxPayload, prevData: SandboxPayload | null): SandboxPayload => {
+    if (!prevData) return light;
+    return {
+      ...prevData,
+      ...light,
+      comparison: prevData.comparison,
+      aps_overview: prevData.aps_overview,
+      demand_board: prevData.demand_board,
+      wo_diff: prevData.wo_diff,
+      conflict_alerts: prevData.conflict_alerts,
+      candidates: prevData.candidates,
+      active_candidate_id: prevData.active_candidate_id,
+      storage_mode: prevData.storage_mode,
+      lightweight: false,
+    };
+  }, []);
+
+  const ensureBasketSession = useCallback(async (): Promise<string | null> => {
+    if (sandboxSidRef.current) return sandboxSidRef.current;
+    setSimState(EMPTY_SIM);
+    setSandbox((prev) => ({ ...prev, active: true, running: true, composerOpen: true }));
+    try {
+      const res = await apiPost<SandboxPayload>('/sandbox/start', {
+        factory,
+        actor: currentUser.display_name,
+      });
+      sandboxSidRef.current = res.session_id;
+      setSandbox((prev) => ({
+        active: true,
+        sessionId: res.session_id,
+        running: false,
+        composerOpen: true,
+        data: res,
+        lastCommitReceipt: prev.lastCommitReceipt,
+      }));
+      return res.session_id;
+    } catch (err) {
+      setSandbox((prev) => ({ ...prev, active: false, running: false, data: null, sessionId: '' }));
+      pushToast('err', err instanceof Error ? err.message : '开启推演沙箱失败');
+      return null;
+    }
+  }, [factory, currentUser.display_name, pushToast]);
+
+  const applyBasketLightResponse = useCallback(
+    (res: SandboxPayload, fallbackSid: string) => {
+      setSandbox((prev) => ({
+        ...prev,
+        active: true,
+        sessionId: res.session_id || fallbackSid,
+        running: false,
+        composerOpen: true,
+        data: mergeLightSandbox(res, prev.data),
+      }));
+    },
+    [mergeLightSandbox],
+  );
+
+  const addBasketItem = useCallback(
+    async (payload: BasketItemInput): Promise<SandboxPayload | null> => {
+      const sid = await ensureBasketSession();
+      if (!sid) return null;
+      setSandbox((prev) => ({ ...prev, running: true }));
+      try {
+        const res = await apiPost<SandboxPayload>(`/sandbox/${sid}/basket/items`, {
+          ...payload,
+          source_type: payload.source_type || 'manual',
+          actor: currentUser.display_name,
+        });
+        applyBasketLightResponse(res, sid);
+        const items = res.basket || [];
+        const item = items.length ? items[items.length - 1] : null;
+        pushToast('ok', `已加入事件篮子${item?.parsed?.factor_label ? `：识别为「${item.parsed.factor_label}」` : ''}`);
+        return res;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '加入事件篮子失败');
+        return null;
+      }
+    },
+    [ensureBasketSession, applyBasketLightResponse, currentUser.display_name, pushToast],
+  );
+
+  const importBasketItems = useCallback(
+    async (items: BasketItemInput[], openWorkspace = true): Promise<SandboxPayload | null> => {
+      if (!items.length) {
+        pushToast('warn', '请先勾选要带入的信号');
+        return null;
+      }
+      const sid = await ensureBasketSession();
+      if (!sid) return null;
+      setSandbox((prev) => ({ ...prev, running: true }));
+      try {
+        const res = await apiPost<SandboxPayload>(`/sandbox/${sid}/basket/import`, {
+          items,
+          actor: currentUser.display_name,
+        });
+        applyBasketLightResponse(res, sid);
+        if (!openWorkspace) setSandbox((prev) => ({ ...prev, composerOpen: false }));
+        const addedCount = res.added_ids?.length ?? items.length;
+        pushToast('ok', `已带入 ${addedCount} 条信号到事件篮子，请核对原文与解析标签后点击「开始综合推演」`);
+        return res;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '带入事件篮子失败');
+        return null;
+      }
+    },
+    [ensureBasketSession, applyBasketLightResponse, currentUser.display_name, pushToast],
+  );
+
+  const updateBasketItem = useCallback(
+    async (itemId: string, patch: BasketItemPatch): Promise<SandboxPayload | null> => {
+      const sid = sandboxSidRef.current || sandbox.sessionId;
+      if (!sid) return null;
+      setSandbox((prev) => ({ ...prev, running: true }));
+      try {
+        const res = await apiPut<SandboxPayload>(`/sandbox/${sid}/basket/items/${itemId}`, {
+          ...patch,
+          actor: currentUser.display_name,
+        });
+        applyBasketLightResponse(res, sid);
+        return res;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '更新事件篮子失败');
+        return null;
+      }
+    },
+    [sandbox.sessionId, applyBasketLightResponse, currentUser.display_name, pushToast],
+  );
+
+  const removeBasketItem = useCallback(
+    async (itemId: string): Promise<SandboxPayload | null> => {
+      const sid = sandboxSidRef.current || sandbox.sessionId;
+      if (!sid) return null;
+      setSandbox((prev) => ({ ...prev, running: true }));
+      try {
+        const res = await apiDelete<SandboxPayload>(`/sandbox/${sid}/basket/items/${itemId}`);
+        applyBasketLightResponse(res, sid);
+        pushToast('info', `已从事件篮子移除 ${itemId}`);
+        return res;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '移除事件失败');
+        return null;
+      }
+    },
+    [sandbox.sessionId, applyBasketLightResponse, currentUser.display_name, pushToast],
+  );
+
+  const clearBasket = useCallback(async (): Promise<SandboxPayload | null> => {
+    const sid = sandboxSidRef.current || sandbox.sessionId;
+    if (!sid) return null;
+    setSandbox((prev) => ({ ...prev, running: true }));
+    try {
+      const res = await apiDelete<SandboxPayload>(`/sandbox/${sid}/basket`);
+      applyBasketLightResponse(res, sid);
+      pushToast('info', '事件篮子已清空，正式计划未受影响');
+      return res;
+    } catch (err) {
+      setSandbox((prev) => ({ ...prev, running: false }));
+      pushToast('err', err instanceof Error ? err.message : '清空事件篮子失败');
+      return null;
+    }
+  }, [sandbox.sessionId, applyBasketLightResponse, currentUser.display_name, pushToast]);
+
+  const evaluateBasket = useCallback(async (): Promise<SandboxPayload | null> => {
+    const sid = sandboxSidRef.current || sandbox.sessionId;
+    if (!sid) {
+      pushToast('warn', '请先添加至少一条事件后再开始综合推演');
+      return null;
+    }
+    setSandbox((prev) => ({ ...prev, running: true }));
+    try {
+      const res = await apiPost<SandboxPayload>(`/sandbox/${sid}/basket/evaluate`, {
+        actor: currentUser.display_name,
+      });
+      setSandbox((prev) => ({
+        ...prev,
+        active: true,
+        sessionId: res.session_id || sid,
+        running: false,
+        composerOpen: true,
+        data: res,
+      }));
+      pushToast('ok', `综合推演完成：${res.evaluation_summary || `已叠加 ${res.attribution?.length || 0} 条因子`}（试算结果，尚未影响正式计划）`);
+      return res;
+    } catch (err) {
+      setSandbox((prev) => ({ ...prev, running: false }));
+      pushToast('err', err instanceof Error ? err.message : '综合推演失败，请检查事件篮子中的因子');
+      return null;
+    }
+  }, [sandbox.sessionId, currentUser.display_name, pushToast]);
 
   // ---------------- 全局模拟经营入口（已收敛至统一事件驱动沙箱，消除双轨冲突） ----------------
   const openGlobalSim = useCallback(() => {
@@ -1026,6 +1340,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         rollbackLastCommit,
         dismissCommitReceipt,
         discardSandbox,
+        addBasketItem,
+        importBasketItems,
+        updateBasketItem,
+        removeBasketItem,
+        clearBasket,
+        evaluateBasket,
       }}
     >
       {children}

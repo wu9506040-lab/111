@@ -3400,7 +3400,19 @@ def get_aps_overview(
         dict(r)
         for r in conn.execute("SELECT * FROM material_alternates ORDER BY material_id").fetchall()
     ]
+    try:
+        from backend.app.services import weather as _weather_svc
+
+        _aps_weather_ctx = _weather_svc.get_aps_weather_analysis(
+            conn,
+            factory=factory,
+            start_date=week_start.isoformat(),
+            horizon_days=eff_horizon,
+        )
+    except Exception:
+        _aps_weather_ctx = {"available": False, "notes": [], "source_status": "unavailable"}
     return {
+        "weather_context": _aps_weather_ctx,
         "plan_week": f"{week_start.isoformat()} ~ {(week_start + timedelta(days=eff_horizon - 1)).isoformat()}",
         "start_date": week_start.isoformat(),
         "end_date": (week_start + timedelta(days=eff_horizon - 1)).isoformat(),

@@ -37,11 +37,13 @@ from backend.app.services import (
     factor_studio,
     governance_center,
     importer,
+    industry_intel,
     job_runner,
     planning_policy,
     profiles,
     sop,
     tracing,
+    weather,
 )
 
 logger = logging.getLogger("smart_mfg.platform")
@@ -124,6 +126,9 @@ def ensure_platform_ready() -> None:
                 from backend.app.services import aps as _aps_sync
 
                 _aps_sync.sync_all_work_order_material_etas(conn)
+                weather.ensure_tables(conn)
+                weather.ensure_weather_factor_pool(conn)
+                industry_intel.ensure_tables(conn)
                 tracing.ensure_demo_traces(conn)
                 recovered = job_runner.recover_stale_jobs(conn)
                 _log_json("INFO", "platform_ready", dialect=dialect, env=get_settings().platform_env, recovered_jobs=recovered)
@@ -144,16 +149,71 @@ async def _auto_plan_scheduler_loop() -> None:
             _log_json("ERROR", "scheduler_tick_error", error=str(exc))
 
 
+def _prefetch_external_caches() -> None:
+    """在不持有写事务的前提下预抓取天气/情报外部数据，避免外部网络耗时阻塞业务接口。"""
+    conn = get_connection()
+    try:
+        is_sqlite = get_dialect(conn) == "sqlite"
+        if is_sqlite:
+            # autocommit：每次缓存写入立即提交，网络请求期间不占用 SQLite 写锁
+            conn.isolation_level = None
+        try:
+            weather.ensure_tables(conn)
+            if is_sqlite:
+                weather.prefetch_business_weather_caches(conn)
+        except Exception as exc:  # noqa: BLE001
+            _log_json("WARNING", "external_weather_prefetch_error", error=str(exc))
+        try:
+            industry_intel.refresh_if_stale(conn)
+        except Exception as exc:  # noqa: BLE001
+            _log_json("WARNING", "external_intel_refresh_error", error=str(exc))
+    finally:
+        conn.close()
+
+
+def _run_external_refresh_once() -> None:
+    """同步执行外部天气/情报抓取，供后台线程调用，避免阻塞 FastAPI 事件循环。"""
+    try:
+        locked = False
+        with db_session() as conn:
+            locked = acquire_distributed_lock(conn, "external_signal_refresh", ttl_seconds=600)
+        if not locked:
+            return
+        try:
+            _prefetch_external_caches()
+        except Exception as exc:  # noqa: BLE001
+            _log_json("WARNING", "external_prefetch_error", error=str(exc))
+        with db_session() as conn:
+            weather.apply_weather_to_forecast(conn)
+    except Exception as exc:
+        _log_json("WARNING", "external_refresh_error", error=str(exc))
+
+
+async def _external_refresh_loop() -> None:
+    """v12 外部环境信号后台刷新：启动 2 秒后首次抓取天气并融合预测、刷新行业情报；此后每 30 分钟检查一次。"""
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PLATFORM_DISABLE_EXTERNAL_REFRESH") == "1":
+        return
+    first = True
+    while True:
+        await asyncio.sleep(2 if first else 1800)
+        first = False
+        await asyncio.to_thread(_run_external_refresh_once)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_platform_ready()
     task = asyncio.create_task(_auto_plan_scheduler_loop())
+    ext_task = asyncio.create_task(_external_refresh_loop())
     try:
         yield
     finally:
         task.cancel()
+        ext_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+        with contextlib.suppress(asyncio.CancelledError):
+            await ext_task
 
 
 app = FastAPI(

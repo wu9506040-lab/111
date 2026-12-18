@@ -45,10 +45,12 @@ from backend.app.services import (
     governance_center as governance_center_service,
     graph,
     importer,
+    industry_intel,
     ingestion,
     proactive,
     profiles,
     sop,
+    weather,
 )
 
 router = APIRouter(prefix="/api/v1")
@@ -1847,6 +1849,38 @@ class SandboxCommitReq(BaseModel):
     note: str = ""
 
 
+class BasketPreviewReq(BaseModel):
+    raw_input: str = ""
+    factory: str = "all"
+
+
+class BasketItemAddReq(BaseModel):
+    raw_input: str = ""
+    source_type: str = "manual"
+    source_ref: dict[str, Any] | None = None
+    preset: dict[str, Any] | None = None
+    intel_id: str = ""
+    location: str = ""
+    start_date: str = ""
+    end_date: str = ""
+    actor: str = "计划员"
+
+
+class BasketImportReq(BaseModel):
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    actor: str = "计划员"
+
+
+class BasketItemUpdateReq(BaseModel):
+    raw_input: str | None = None
+    enabled: bool | None = None
+    params_patch: dict[str, Any] | None = None
+
+
+class BasketEvaluateReq(BaseModel):
+    actor: str | None = None
+
+
 @router.post("/aps/work-orders/{mo_id}/drag-move")
 def aps_drag_move_wo(
     mo_id: str,
@@ -2411,6 +2445,105 @@ def aps_undo_action(
 
 
 # 沙箱试算域：只读试算/临时推演对未登录访客开放；正式转正 /sandbox/{id}/commit 保持严格 RBAC
+# ---------------------------------------------------------------------------
+# v12 外部环境感知：天气查询 / 业务联动 / 行业情报雷达（只读，不写正式计划）
+# ---------------------------------------------------------------------------
+
+
+@router.get("/weather/current")
+def weather_current(
+    location: str = "",
+    factory: str = "all",
+    force: bool = False,
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(weather.current_weather(conn, location=location, factory=factory, force=force))
+    except ValueError as exc:
+        return err("WEATHER_QUERY_ERROR", str(exc), 422)
+
+
+@router.get("/weather/query")
+def weather_query(
+    location: str = "",
+    start_date: str = "",
+    end_date: str = "",
+    factory: str = "all",
+    force: bool = False,
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                weather.query_weather(
+                    conn,
+                    location=location,
+                    start_date=start_date or None,
+                    end_date=end_date or None,
+                    factory=factory,
+                    force=force,
+                )
+            )
+    except ValueError as exc:
+        return err("WEATHER_QUERY_ERROR", str(exc), 422)
+
+
+@router.get("/weather/business-context")
+def weather_business_context(factory: str = "all", force: bool = False) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(weather.get_business_context(conn, factory=factory, force=force))
+    except ValueError as exc:
+        return err("WEATHER_CONTEXT_ERROR", str(exc), 422)
+
+
+@router.post("/weather/refresh")
+def weather_refresh(factory: str = "all") -> Any:
+    try:
+        with db_session() as conn:
+            ctx = weather.get_business_context(conn, factory=factory, force=True)
+            cur = weather.current_weather(conn, factory=factory, force=True)
+            return ok({"business_context": ctx, "current": cur})
+    except ValueError as exc:
+        return err("WEATHER_REFRESH_ERROR", str(exc), 422)
+
+
+@router.get("/intel/feed")
+def intel_feed(
+    force: bool = False,
+    category: str = "",
+    risk: str = "",
+    limit: int = 40,
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(industry_intel.get_feed(conn, force=force, category=category, risk=risk, limit=limit))
+    except ValueError as exc:
+        return err("INTEL_FEED_ERROR", str(exc), 422)
+
+
+@router.post("/intel/refresh")
+def intel_refresh() -> Any:
+    try:
+        with db_session() as conn:
+            industry_intel.refresh_intel(conn, force=True)
+            return ok(industry_intel.get_feed(conn, force=False))
+    except ValueError as exc:
+        return err("INTEL_REFRESH_ERROR", str(exc), 422)
+
+
+# ---------------------------------------------------------------------------
+# v12 多因子事件篮子沙箱（只写 sandbox_sessions 会话，转正仍走 commit + RBAC）
+# ---------------------------------------------------------------------------
+
+
+@router.post("/sandbox/basket/parse-preview")
+def sandbox_basket_parse_preview(body: BasketPreviewReq) -> Any:
+    from backend.app.services import sandbox_engine
+
+    with db_session() as conn:
+        return ok(sandbox_engine.parse_basket_preview(conn, raw_input=body.raw_input, factory=body.factory))
+
+
 @router.post("/sandbox/start")
 def sandbox_start(
     body: SandboxStartReq,
@@ -2438,6 +2571,102 @@ def sandbox_start_event(
                 actor=body.actor,
             )
         )
+
+
+@router.post("/sandbox/{session_id}/basket/items")
+def sandbox_basket_add_item(session_id: str, body: BasketItemAddReq) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(
+                sandbox_engine.add_basket_item(
+                    conn,
+                    session_id=session_id,
+                    raw_input=body.raw_input,
+                    source_type=body.source_type,
+                    source_ref=body.source_ref,
+                    preset=body.preset,
+                    intel_id=body.intel_id,
+                    location=body.location,
+                    start_date=body.start_date,
+                    end_date=body.end_date,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("BASKET_ADD_ERROR", str(exc), 422)
+
+
+@router.post("/sandbox/{session_id}/basket/import")
+def sandbox_basket_import(session_id: str, body: BasketImportReq) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(
+                sandbox_engine.import_basket_items(
+                    conn,
+                    session_id=session_id,
+                    specs=body.items,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("BASKET_IMPORT_ERROR", str(exc), 422)
+
+
+@router.put("/sandbox/{session_id}/basket/items/{item_id}")
+def sandbox_basket_update_item(session_id: str, item_id: str, body: BasketItemUpdateReq) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(
+                sandbox_engine.update_basket_item(
+                    conn,
+                    session_id=session_id,
+                    item_id=item_id,
+                    raw_input=body.raw_input,
+                    enabled=body.enabled,
+                    params_patch=body.params_patch,
+                )
+            )
+    except ValueError as exc:
+        return err("BASKET_UPDATE_ERROR", str(exc), 422)
+
+
+@router.delete("/sandbox/{session_id}/basket/items/{item_id}")
+def sandbox_basket_remove_item(session_id: str, item_id: str) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(sandbox_engine.remove_basket_item(conn, session_id=session_id, item_id=item_id))
+    except ValueError as exc:
+        return err("BASKET_REMOVE_ERROR", str(exc), 422)
+
+
+@router.delete("/sandbox/{session_id}/basket")
+def sandbox_basket_clear(session_id: str) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(sandbox_engine.clear_basket(conn, session_id=session_id))
+    except ValueError as exc:
+        return err("BASKET_CLEAR_ERROR", str(exc), 422)
+
+
+@router.post("/sandbox/{session_id}/basket/evaluate")
+def sandbox_basket_evaluate(session_id: str, body: BasketEvaluateReq) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(sandbox_engine.evaluate_basket_session(conn, session_id=session_id, actor=body.actor))
+    except ValueError as exc:
+        return err("BASKET_EVALUATE_ERROR", str(exc), 422)
 
 
 @router.post("/sandbox/{session_id}/select-candidate")

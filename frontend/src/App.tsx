@@ -15,7 +15,6 @@ const CockpitPage = lazy(() => import('./pages/CockpitPage'));
 const DemandPage = lazy(() => import('./pages/DemandPage'));
 const ConfigCenterPage = lazy(() => import('./pages/ConfigCenterPage'));
 const SopPage = lazy(() => import('./pages/SopPage'));
-const ExecutionPage = lazy(() => import('./pages/ExecutionPage'));
 
 interface FreshnessLine {
   key: string; label: string; status: string;
@@ -33,8 +32,7 @@ const NAV_ITEMS: NavItem[] = [
   { path: '/demand', label: '销售预测' },
   { path: '/sop', label: '库存健康' },
   { path: '/aps', label: '智能排产 (MPS/APS)' },
-  { path: '/execution', label: '车间执行' },
-  { path: '/config', label: '配置与排障' },
+  { path: '/config', label: '系统设置' },
 ];
 
 function ShellLayout() {
@@ -70,7 +68,7 @@ function ShellLayout() {
   const allowedRoutes = currentUser.allowed_routes || ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'];
   const inGovernance = pathname === '/config' || pathname === '/governance';
   const activeNav = NAV_ITEMS.find((n) => n.path === pathname);
-  const crumbTail = inGovernance ? '配置与排障中心' : activeNav?.label || '经营总览';
+  const crumbTail = inGovernance ? '系统设置' : activeNav?.label || '经营总览';
 
   /** 打开数据鲜度抽屉时实时拉取三条数据线的同步时间与记录数。 */
   const openFreshness = () => {
@@ -215,7 +213,7 @@ function ShellLayout() {
               type="button"
               className={`icon-btn ${inGovernance ? 'on' : ''}`}
               onClick={() => navigate('/config')}
-              title="配置与排障中心（基础主数据 / 计划规则 / 数据治理 / AI 排障）"
+              title="系统设置（产线与主数据 / 计划规则 / 数据与系统）"
               aria-label="系统设置与运维"
             >
               <span aria-hidden="true">⚙</span>
@@ -298,7 +296,7 @@ function ShellLayout() {
                 <Route path="/demand" element={<DemandPage />} />
                 <Route path="/sop" element={<SopPage />} />
                 <Route path="/aps" element={<ApsPage />} />
-                <Route path="/execution" element={<ExecutionPage />} />
+                <Route path="/execution" element={<Navigate to="/aps" replace />} />
                 <Route path="/config" element={<ConfigCenterPage />} />
                 <Route path="/governance" element={<ConfigCenterPage />} />
                 {/* 兼容旧入口与通知深链 */}
@@ -322,7 +320,7 @@ function ShellLayout() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {freshLoading && <div className="empty-state">正在读取数据中台同步状态…</div>}
           {!freshLoading && freshLines.length === 0 && (
-            <div className="empty-state">暂无接入记录：请先在「配置与排障 · 数据接入」上传 WMS / ERP 数据</div>
+            <div className="empty-state">暂无接入记录：请先在「系统设置 · 数据导入与对账」上传 WMS / ERP 数据</div>
           )}
           {freshLines.map((row) => (
             <div key={row.key} className="card" style={{ padding: '12px 14px' }}>

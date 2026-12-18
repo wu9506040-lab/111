@@ -1,0 +1,207 @@
+From a00e141b06b899af480267e4b4e5d91be9465fa6 Mon Sep 17 00:00:00 2001
+From: wu9506040-lab <wu9506040-lab@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 14:50:33 +0000
+Subject: [PATCH] fix(v12): fix demand/cockpit chart seams, sop curve
+ animation, config line prefix, weather headroom and basket counter
+
+---
+ frontend/src/App.tsx                            | 2 +-
+ frontend/src/components/GlobalSimBar.tsx        | 6 ++++--
+ frontend/src/components/WeatherCenterDrawer.tsx | 8 ++++----
+ frontend/src/pages/CockpitPage.tsx              | 6 +++---
+ frontend/src/pages/ConfigCenterPage.tsx         | 8 ++++----
+ frontend/src/pages/DemandPage.tsx               | 9 +++++----
+ frontend/src/pages/SopPage.tsx                  | 2 ++
+ 7 files changed, 23 insertions(+), 18 deletions(-)
+
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 9e42dcd..af9cd00 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -219,7 +219,7 @@ function ShellLayout() {
+               title="多因子推演沙箱：把行业情报、天气信号与手输消息装入事件篮子，组合推演并对比正式基线，确认后才落地"
+               data-sandbox-entry-btn="1"
+             >
+-              {sandbox.active ? `多因子沙箱中 (${sandbox.data?.ops_count ?? 0})` : '多因子沙箱'}
++              {sandbox.active ? `多因子沙箱中 (${Math.max(sandbox.data?.basket?.length ?? 0, sandbox.data?.ops_count ?? 0)})` : '多因子沙箱'}
+             </button>
+ 
+             <button
+diff --git a/frontend/src/components/GlobalSimBar.tsx b/frontend/src/components/GlobalSimBar.tsx
+index c4f2f30..3915034 100644
+--- a/frontend/src/components/GlobalSimBar.tsx
++++ b/frontend/src/components/GlobalSimBar.tsx
+@@ -797,8 +797,10 @@ export default function GlobalSimBar() {
+                 <span>
+                   {evaluated && !dirty
+                     ? `已推演 ${enabledItems.length} 条启用因子${data?.event_meta?.evaluated_at ? ` · ${String(data.event_meta.evaluated_at).replace('T', ' ').slice(0, 16)}` : ''}`
+-                    : dirty
++                    : dirty && hasResultView
+                       ? '事件篮子已改动，下方为上次结果（已过期）'
++                      : dirty
++                        ? '已加入事件，点击左下角「开始综合推演」查看基线对比'
+                       : hasLegacyCandidates
+                         ? '旧版单事件参考预案（可切换候选或改用多因子综合推演）'
+                         : '尚未综合推演'}
+@@ -806,7 +808,7 @@ export default function GlobalSimBar() {
+               </div>
+             </div>
+ 
+-            {dirty && basket.length > 0 && (
++            {dirty && hasResultView && basket.length > 0 && (
+               <div className="v12-dirty-banner" data-basket-dirty="1">
+                 事件篮子已变化，当前对比结果已过期。请点击左下角「开始综合推演」刷新结果后再落地。
+               </div>
+diff --git a/frontend/src/components/WeatherCenterDrawer.tsx b/frontend/src/components/WeatherCenterDrawer.tsx
+index 8fb2304..df4239e 100644
+--- a/frontend/src/components/WeatherCenterDrawer.tsx
++++ b/frontend/src/components/WeatherCenterDrawer.tsx
+@@ -545,12 +545,12 @@ export default function WeatherCenterDrawer({
+                         <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
+                         <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#64748b' }} interval="preserveStartEnd" />
+                         <YAxis yAxisId="temp" tick={{ fontSize: 11, fill: '#64748b' }} unit="℃" />
+-                        <YAxis yAxisId="rain" orientation="right" tick={{ fontSize: 11, fill: '#94a3b8' }} unit="mm" />
++                        <YAxis yAxisId="rain" orientation="right" tick={{ fontSize: 11, fill: '#94a3b8' }} unit="mm" domain={[0, (dataMax: number) => Math.max(10, Math.ceil((dataMax || 10) * 1.25))]} />
+                         <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8 }} />
+                         <Legend wrapperStyle={{ fontSize: 11 }} />
+-                        <Bar yAxisId="rain" dataKey="降水mm" fill="#93c5fd" radius={[3, 3, 0, 0]} maxBarSize={18} />
+-                        <Line yAxisId="temp" type="monotone" dataKey="最高温℃" stroke="#ea580c" strokeWidth={2} dot={{ r: 2 }} />
+-                        <Line yAxisId="temp" type="monotone" dataKey="最低温℃" stroke="#2563eb" strokeWidth={2} dot={{ r: 2 }} />
++                        <Bar isAnimationActive={false} yAxisId="rain" dataKey="降水mm" fill="#93c5fd" radius={[3, 3, 0, 0]} maxBarSize={18} />
++                        <Line isAnimationActive={false} yAxisId="temp" type="monotone" dataKey="最高温℃" stroke="#ea580c" strokeWidth={2} dot={{ r: 2 }} />
++                        <Line isAnimationActive={false} yAxisId="temp" type="monotone" dataKey="最低温℃" stroke="#2563eb" strokeWidth={2} dot={{ r: 2 }} />
+                       </ComposedChart>
+                     </ResponsiveContainer>
+                   </div>
+diff --git a/frontend/src/pages/CockpitPage.tsx b/frontend/src/pages/CockpitPage.tsx
+index 683be7e..6789738 100644
+--- a/frontend/src/pages/CockpitPage.tsx
++++ b/frontend/src/pages/CockpitPage.tsx
+@@ -963,7 +963,7 @@ export default function CockpitPage() {
+                     shape={renderForecastZoneBg({
+                       futureCount: forecastPoints.length,
+                       hasBars: true,
+-                      label: `未来预测与计划（未来${futureCount}周）`,
++                      label: '',
+                     })}
+                   />
+                 )}
+@@ -1014,7 +1014,7 @@ export default function CockpitPage() {
+                 />
+                 <Tooltip cursor={{ stroke: '#4f46e5', strokeWidth: 1, strokeDasharray: '3 3' }} content={chartTooltip} />
+                 {!hiddenSeries.has('band') && (
+-                  <Area isAnimationActive={false} type="monotone" dataKey="band" name="P10–P90" fill="url(#cockpitCiGrad)" stroke="none" activeDot={false} />
++                  <Area isAnimationActive={false} type="linear" dataKey="band" name="P10–P90" fill="url(#cockpitCiGrad)" stroke="none" activeDot={false} />
+                 )}
+                 {!hiddenSeries.has('actual_output') && (
+                   <Bar isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#cbd5e1" stroke="#94a3b8" strokeWidth={1} barSize={18} radius={[3, 3, 0, 0]} />
+@@ -1082,7 +1082,7 @@ export default function CockpitPage() {
+                             return (
+                               <text
+                                 x={cx}
+-                                y={cy - 14 - idx * 20}
++                                y={Math.max(14, cy - 14 - idx * 17)}
+                                 textAnchor="middle"
+                                 fill={isGap ? '#b91c1c' : '#b45309'}
+                                 fontSize={10.5}
+diff --git a/frontend/src/pages/ConfigCenterPage.tsx b/frontend/src/pages/ConfigCenterPage.tsx
+index a7549ac..11179a5 100644
+--- a/frontend/src/pages/ConfigCenterPage.tsx
++++ b/frontend/src/pages/ConfigCenterPage.tsx
+@@ -1214,7 +1214,7 @@ export default function ConfigCenterPage() {
+                 <tbody>
+                   {boot.master.lines.map((l) => (
+                     <tr key={txt(l.line_code)}>
+-                      <td><strong>{txt(l.line_code)}</strong> {txt(l.line_name)}</td>
++                      <td><strong>{txt(l.line_code)}</strong> {txt(l.line_name).replace(new RegExp(`^${txt(l.line_code)}\\s*`), '')}</td>
+                       <td>{txt(l.factory_code)}</td><td>{txt(l.category)}</td>
+                       <td className="tnum">{txt(l.workdays_per_wk)}</td><td className="tnum">{txt(l.hours_per_day)}</td>
+                       <td className="tnum">{fmtNum(num(l.net_rate), 1)}</td><td className="tnum">{fmtNum(num(l.changeover_min), 0)}</td>
+@@ -1253,7 +1253,7 @@ export default function ConfigCenterPage() {
+                       <td><input className="text-input" value={txt(op.op_name)} onChange={(e) => setRouteOps((rows) => rows.map((r, i) => (i === idx ? { ...r, op_name: e.target.value } : r)))} /></td>
+                       <td>
+                         <select className="text-input" value={txt(op.line_code)} onChange={(e) => setRouteOps((rows) => rows.map((r, i) => (i === idx ? { ...r, line_code: e.target.value } : r)))}>
+-                          {boot.master.lines.filter((l) => txt(l.status) !== '停用').map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_code)} {txt(l.line_name)}</option>)}
++                          {boot.master.lines.filter((l) => txt(l.status) !== '停用').map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}
+                         </select>
+                       </td>
+                       <td><input className="text-input tnum" style={{ width: 76 }} type="number" value={txt(op.std_rate)} onChange={(e) => setRouteOps((rows) => rows.map((r, i) => (i === idx ? { ...r, std_rate: e.target.value } : r)))} /></td>
+@@ -1345,7 +1345,7 @@ export default function ConfigCenterPage() {
+                 <label>产线
+                   <select className="text-input" value={asymForm.line_code} onChange={(e) => setAsymForm((f) => ({ ...f, line_code: e.target.value }))}>
+                     <option value="ALL">全部产线</option>
+-                    {boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_code)} {txt(l.line_name)}</option>)}
++                    {boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}
+                   </select>
+                 </label>
+                 <label>耗时(分钟)<input className="text-input tnum" style={{ width: 78 }} type="number" min={0} max={240} value={asymForm.setup_minutes} onChange={(e) => setAsymForm((f) => ({ ...f, setup_minutes: e.target.value }))} data-cc-asym-min="1" /></label>
+@@ -1932,7 +1932,7 @@ export default function ConfigCenterPage() {
+           <div className="cc-drawer" onClick={(e) => e.stopPropagation()} data-cc-downtime-modal="1">
+             <div className="cc-drawer-head"><h3>{txt(downModal.id) ? `编辑停机 #${txt(downModal.id)}` : '新增停机维护'}</h3><button type="button" className="btn btn-xs btn-ghost" onClick={() => setDownModal(null)}>关闭</button></div>
+             <div className="cc-form-grid">
+-              <label>产线<select className="text-input" value={txt(downModal.line_code)} onChange={(e) => setDownModal((m) => (m ? { ...m, line_code: e.target.value } : m))}><option value="ALL">全部产线</option>{boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_code)} {txt(l.line_name)}</option>)}</select></label>
++              <label>产线<select className="text-input" value={txt(downModal.line_code)} onChange={(e) => setDownModal((m) => (m ? { ...m, line_code: e.target.value } : m))}><option value="ALL">全部产线</option>{boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}</select></label>
+               <label>停机类型<input className="text-input" value={txt(downModal.down_type)} onChange={(e) => setDownModal((m) => (m ? { ...m, down_type: e.target.value } : m))} /></label>
+               <label>开始日期<input className="text-input" type="date" value={txt(downModal.start_date)} onChange={(e) => setDownModal((m) => (m ? { ...m, start_date: e.target.value } : m))} /></label>
+               <label>结束日期<input className="text-input" type="date" value={txt(downModal.end_date)} onChange={(e) => setDownModal((m) => (m ? { ...m, end_date: e.target.value } : m))} /></label>
+diff --git a/frontend/src/pages/DemandPage.tsx b/frontend/src/pages/DemandPage.tsx
+index 65f00f9..8dcf079 100644
+--- a/frontend/src/pages/DemandPage.tsx
++++ b/frontend/src/pages/DemandPage.tsx
+@@ -947,6 +947,7 @@ export default function DemandPage() {
+     if (lastHistMonth && lastHistMonth.actual != null) {
+       lastHistMonth.baseline = lastHistMonth.actual;
+       lastHistMonth.consensus = lastHistMonth.actual;
++      lastHistMonth.band = [lastHistMonth.actual, lastHistMonth.actual];
+       lastHistMonth.upliftBand = [lastHistMonth.actual, lastHistMonth.actual];
+       lastHistMonth.dragBand = [lastHistMonth.actual, lastHistMonth.actual];
+     }
+@@ -2046,13 +2047,13 @@ export default function DemandPage() {
+                 <YAxis domain={yAxisCfg.domain} ticks={yAxisCfg.ticks} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={52} />
+                 <Tooltip content={chartTooltip} cursor={{ stroke: '#7c3aed', strokeDasharray: '3 3' }} />
+                 {!hiddenDemandSeries.has('band') && (
+-                  <Area isAnimationActive={false} type="monotone" dataKey="band" name={ciLabel} fill="url(#demandCiGrad)" stroke="none" activeDot={false} />
++                  <Area isAnimationActive={false} type="linear" dataKey="band" name={ciLabel} fill="url(#demandCiGrad)" stroke="none" activeDot={false} />
+                 )}
+                 {!hiddenDemandSeries.has('uplift') && (
+-                  <Area isAnimationActive={false} type="monotone" dataKey="upliftBand" name="正向活动/调整增量" fill="url(#demandUpliftGrad)" stroke="none" activeDot={false} />
++                  <Area isAnimationActive={false} type="linear" dataKey="upliftBand" name="正向活动/调整增量" fill="url(#demandUpliftGrad)" stroke="none" activeDot={false} />
+                 )}
+                 {!hiddenDemandSeries.has('uplift') && (
+-                  <Area isAnimationActive={false} type="monotone" dataKey="dragBand" name="促后透支/回落带" fill="url(#demandDragGrad)" stroke="none" activeDot={false} />
++                  <Area isAnimationActive={false} type="linear" dataKey="dragBand" name="促后透支/回落带" fill="url(#demandDragGrad)" stroke="none" activeDot={false} />
+                 )}
+                 {!hiddenDemandSeries.has('yoy') && (
+                   <Line isAnimationActive={false} type="monotone" dataKey="yoy" name="去年同期实绩" stroke="#0d9488" strokeWidth={1.6} strokeDasharray="3 4" dot={false} activeDot={{ r: 3.5, fill: '#0d9488', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
+@@ -2136,7 +2137,7 @@ export default function DemandPage() {
+                 <div className={`v3-recon-card ${totalGap < 0 ? 'is-neg' : 'is-ok'}`}>
+                   <span>产销缺口（实排 − 共识）</span>
+                   <strong className="tnum" data-recon="gap">{totalGap > 0 ? `+${fmtNum(totalGap, 0)}` : fmtNum(totalGap, 0)} 箱</strong>
+-                  <small className="sub-text">= {fmtNum(totalAps, 0)} − {fmtNum(totalCons, 0)}；人工调整合计 {fmtSignedQty(rec?.total_manual_adj_qty ?? 0)} 箱</small>
++                  <small className="sub-text">= {fmtNum(totalAps, 0)} − {fmtNum(totalCons, 0)}；人工调整合计 {fmtSignedQty(rec?.total_manual_adj_qty ?? 0)}</small>
+                 </div>
+                 <div className={`v3-recon-card ${fulfillPct < 90 ? 'is-neg' : 'is-ok'}`}>
+                   <span>预测满足率</span>
+diff --git a/frontend/src/pages/SopPage.tsx b/frontend/src/pages/SopPage.tsx
+index d88f20e..d0d0024 100644
+--- a/frontend/src/pages/SopPage.tsx
++++ b/frontend/src/pages/SopPage.tsx
+@@ -1241,6 +1241,7 @@ export default function SopPage() {
+                             label={{ value: `安全线 ${fmtNum(liveProjection[0]?.safety_line ?? 0, 0)}`, position: 'insideTopRight', fontSize: 10, fill: '#475569' }}
+                           />
+                           <Area
++                            isAnimationActive={false}
+                             type="monotone"
+                             dataKey="with_plan"
+                             name="采纳方案后"
+@@ -1251,6 +1252,7 @@ export default function SopPage() {
+                             activeDot={{ r: 4, fill: '#10b981', stroke: '#fff', strokeWidth: 1.5 }}
+                           />
+                           <Line
++                            isAnimationActive={false}
+                             type="monotone"
+                             dataKey="no_action"
+                             name="不干预走势"
+-- 
+2.39.5
+

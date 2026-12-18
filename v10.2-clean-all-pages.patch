@@ -1,0 +1,2638 @@
+From d202233a70e8a80861897ddf202b135bc6b7c4d7 Mon Sep 17 00:00:00 2001
+From: wu9506040-lab <wu9506040-lab@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 02:05:13 +0000
+Subject: [PATCH 1/2] feat(v10.1): remove /execution nav, redesign Settings
+ with left-sidebar single-focus layout, and fix APS Gantt header
+
+---
+ frontend/src/App.tsx                    |   12 +-
+ frontend/src/components/AiSidebar.tsx   |    2 +-
+ frontend/src/pages/ConfigCenterPage.tsx | 1242 +++++++++++------------
+ frontend/src/styles/app.css             |  164 ++-
+ 4 files changed, 754 insertions(+), 666 deletions(-)
+
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 7e1ac68..a20fcd4 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -15,7 +15,6 @@ const CockpitPage = lazy(() => import('./pages/CockpitPage'));
+ const DemandPage = lazy(() => import('./pages/DemandPage'));
+ const ConfigCenterPage = lazy(() => import('./pages/ConfigCenterPage'));
+ const SopPage = lazy(() => import('./pages/SopPage'));
+-const ExecutionPage = lazy(() => import('./pages/ExecutionPage'));
+ 
+ interface FreshnessLine {
+   key: string; label: string; status: string;
+@@ -33,8 +32,7 @@ const NAV_ITEMS: NavItem[] = [
+   { path: '/demand', label: '销售预测' },
+   { path: '/sop', label: '库存健康' },
+   { path: '/aps', label: '智能排产 (MPS/APS)' },
+-  { path: '/execution', label: '车间执行' },
+-  { path: '/config', label: '配置与排障' },
++  { path: '/config', label: '系统设置' },
+ ];
+ 
+ function ShellLayout() {
+@@ -70,7 +68,7 @@ function ShellLayout() {
+   const allowedRoutes = currentUser.allowed_routes || ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'];
+   const inGovernance = pathname === '/config' || pathname === '/governance';
+   const activeNav = NAV_ITEMS.find((n) => n.path === pathname);
+-  const crumbTail = inGovernance ? '配置与排障中心' : activeNav?.label || '经营总览';
++  const crumbTail = inGovernance ? '系统设置' : activeNav?.label || '经营总览';
+ 
+   /** 打开数据鲜度抽屉时实时拉取三条数据线的同步时间与记录数。 */
+   const openFreshness = () => {
+@@ -215,7 +213,7 @@ function ShellLayout() {
+               type="button"
+               className={`icon-btn ${inGovernance ? 'on' : ''}`}
+               onClick={() => navigate('/config')}
+-              title="配置与排障中心（基础主数据 / 计划规则 / 数据治理 / AI 排障）"
++              title="系统设置（产线与主数据 / 计划规则 / 数据与系统）"
+               aria-label="系统设置与运维"
+             >
+               <span aria-hidden="true">⚙</span>
+@@ -298,7 +296,7 @@ function ShellLayout() {
+                 <Route path="/demand" element={<DemandPage />} />
+                 <Route path="/sop" element={<SopPage />} />
+                 <Route path="/aps" element={<ApsPage />} />
+-                <Route path="/execution" element={<ExecutionPage />} />
++                <Route path="/execution" element={<Navigate to="/aps" replace />} />
+                 <Route path="/config" element={<ConfigCenterPage />} />
+                 <Route path="/governance" element={<ConfigCenterPage />} />
+                 {/* 兼容旧入口与通知深链 */}
+@@ -322,7 +320,7 @@ function ShellLayout() {
+         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+           {freshLoading && <div className="empty-state">正在读取数据中台同步状态…</div>}
+           {!freshLoading && freshLines.length === 0 && (
+-            <div className="empty-state">暂无接入记录：请先在「配置与排障 · 数据接入」上传 WMS / ERP 数据</div>
++            <div className="empty-state">暂无接入记录：请先在「系统设置 · 数据导入与对账」上传 WMS / ERP 数据</div>
+           )}
+           {freshLines.map((row) => (
+             <div key={row.key} className="card" style={{ padding: '12px 14px' }}>
+diff --git a/frontend/src/components/AiSidebar.tsx b/frontend/src/components/AiSidebar.tsx
+index dabddc7..e9c137e 100644
+--- a/frontend/src/components/AiSidebar.tsx
++++ b/frontend/src/components/AiSidebar.tsx
+@@ -141,7 +141,7 @@ const ROUTE_QUESTIONS: Record<string, string[]> = {
+ function normalizeRoute(route: string): string {
+   const [pathPart, queryPart] = route.split('?');
+   const path = (pathPart || '/').replace(/\/+$/, '') || '/';
+-  const valid = ['/', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'].includes(path) ? path : '/';
++  const valid = ['/', '/demand', '/sop', '/aps', '/config', '/governance'].includes(path) ? path : '/';
+   return queryPart ? `${valid}?${queryPart}` : valid;
+ }
+ 
+diff --git a/frontend/src/pages/ConfigCenterPage.tsx b/frontend/src/pages/ConfigCenterPage.tsx
+index 7159e09..a7549ac 100644
+--- a/frontend/src/pages/ConfigCenterPage.tsx
++++ b/frontend/src/pages/ConfigCenterPage.tsx
+@@ -5,7 +5,14 @@ import FactorStudioPanel from '../components/FactorStudioPanel';
+ import { useAppContext } from '../store/AppContext';
+ 
+ type Dict = Record<string, unknown>;
+-type TabKey = 'master' | 'rules' | 'data' | 'ai';
++type TabKey = 'lines' | 'calendar' | 'changeover' | 'rules' | 'customer' | 'data' | 'audit' | 'ai';
++const VALID_SECTIONS: TabKey[] = ['lines', 'calendar', 'changeover', 'rules', 'customer', 'data', 'audit', 'ai'];
++function resolveSection(raw: string | null): TabKey {
++  if (!raw) return 'lines';
++  if (raw === 'master') return 'lines';
++  if (VALID_SECTIONS.includes(raw as TabKey)) return raw as TabKey;
++  return 'lines';
++}
+ 
+ interface RuleField {
+   key: string;
+@@ -257,10 +264,18 @@ function FieldInput({
+ export default function ConfigCenterPage() {
+   const { currentUser, pushToast, refreshAll } = useAppContext();
+   const [params, setParams] = useSearchParams();
+-  const initialTab = (['master', 'rules', 'data', 'ai'].includes(params.get('tab') || '')
+-    ? params.get('tab')
+-    : 'rules') as TabKey;
+-  const [tab, setTab] = useState<TabKey>(initialTab);
++  const [tab, setTab] = useState<TabKey>(() => resolveSection(params.get('tab')));
++  const [subTabs, setSubTabs] = useState<Record<string, string>>({
++    lines: 'list',
++    calendar: 'shifts',
++    changeover: 'matrix',
++    data: 'import',
++    audit: 'snapshots',
++    ai: 'llm',
++  });
++  const [showAdvRules, setShowAdvRules] = useState(false);
++  const getSub = (sec: string, def: string) => subTabs[sec] || def;
++  const setSub = (sec: string, val: string) => setSubTabs((prev) => ({ ...prev, [sec]: val }));
+   const [boot, setBoot] = useState<Bootstrap | null>(null);
+   const [loading, setLoading] = useState(true);
+   const [busy, setBusy] = useState('');
+@@ -311,7 +326,6 @@ export default function ConfigCenterPage() {
+   });
+   const [askText, setAskText] = useState('');
+   const [cdDraft, setCdDraft] = useState({ scenario: '', duration_min: '15', description: '', applicable: '' });
+-  const [quickResult, setQuickResult] = useState<{ title: string; text: string } | null>(null);
+ 
+   const load = useCallback(() => {
+     apiGet<Bootstrap>('/config-center/bootstrap')
+@@ -389,12 +403,12 @@ export default function ConfigCenterPage() {
+ 
+   useEffect(() => {
+     const t = params.get('tab');
+-    if (t && ['master', 'rules', 'data', 'ai'].includes(t)) setTab(t as TabKey);
++    if (t) setTab(resolveSection(t));
+   }, [params]);
+ 
+   const switchTab = (next: TabKey) => {
+     setTab(next);
+-    setParams(next === 'rules' ? {} : { tab: next }, { replace: true });
++    setParams(next === 'lines' ? {} : { tab: next }, { replace: true });
+   };
+ 
+   // 单位换算草稿随选择变化
+@@ -1019,114 +1033,181 @@ export default function ConfigCenterPage() {
+   };
+ 
+   if (loading || !boot) {
+-    return <div className="card">正在加载配置与排障中心…</div>;
++    return <div className="card">正在加载系统设置…</div>;
+   }
+ 
+   const skuChoices = boot.skus || [];
+-  const tabs: { key: TabKey; label: string; hint: string }[] = [
+-    { key: 'master', label: '基础主数据', hint: '单位换算 / 产线 / 班次 / 停机 / 换线矩阵 / 工艺路线 / BOM' },
+-    { key: 'rules', label: '计划与排程规则', hint: '预测 / 库存 / 效期 / 冻结 / 加班成本 / 自动化' },
+-    { key: 'data', label: '数据接入与异常治理', hint: '表格导入 / 隔离区修正 / 对账 / 变更单 / 安全快照' },
+-    { key: 'ai', label: '模型服务与 AI 排障台', hint: '大模型接入 / 连接器 / 证据链 Trace / 因子与模型' },
+-  ];
+   const qPending = boot.quarantine.pending_count;
+   const crPending = boot.change_requests.pending_count;
++  const changedCount = Object.keys(changedPatch).length;
++
++  const CORE_RULE_KEYS = new Set([
++    'demand_time_fence_days',
++    'plan_time_fence_days',
++    'default_safety_stock_days',
++    'logistics_lead_days',
++    'freeze_days',
++    'frozen_horizon_days',
++    'near_expiry_ratio',
++    'default_min_accept_pct',
++    'cip_allergen_minutes',
++    'max_overtime_hours_per_day',
++  ]);
++  const allRuleFields = (boot.rules.groups || []).flatMap((g) =>
++    g.fields.map((f) => ({ ...f, _group: g.group_key, _groupTitle: g.title }))
++  );
++  const coreRuleFields = allRuleFields.filter((f) => CORE_RULE_KEYS.has(f.key)).slice(0, 8);
++  const effectiveCoreFields = coreRuleFields.length >= 4 ? coreRuleFields : allRuleFields.slice(0, 8);
++  const coreKeySet = new Set(effectiveCoreFields.map((f) => f.key));
++  const advRuleGroups = (boot.rules.groups || [])
++    .map((g) => ({ ...g, fields: g.fields.filter((f) => !coreKeySet.has(f.key)) }))
++    .filter((g) => g.fields.length > 0);
++  const advFieldCount = advRuleGroups.reduce((acc, g) => acc + g.fields.length, 0);
++
++  const navGroups: { title: string; isAdmin?: boolean; items: { key: TabKey; label: string; badge?: number }[] }[] = [
++    {
++      title: '工厂与主数据',
++      items: [
++        { key: 'lines', label: '产线与节拍' },
++        { key: 'calendar', label: '班次与停机' },
++        { key: 'changeover', label: '换线与物料' },
++      ],
++    },
++    {
++      title: '计划规则',
++      items: [
++        { key: 'rules', label: '核心计划参数', badge: changedCount > 0 ? changedCount : undefined },
++        { key: 'customer', label: '客户效期规则' },
++      ],
++    },
++    {
++      title: '数据与系统',
++      isAdmin: true,
++      items: [
++        { key: 'data', label: '数据导入与对账', badge: qPending > 0 ? qPending : undefined },
++        { key: 'audit', label: '快照与审计', badge: crPending > 0 ? crPending : undefined },
++        { key: 'ai', label: 'AI 与排障' },
++      ],
++    },
++  ];
++
++  const sectionMeta: Record<TabKey, { title: string; desc: string }> = {
++    lines: { title: '产线与节拍', desc: '维护工厂产线启停、日工时与单品工艺路线标准节拍，保存后即时驱动排产负荷。' },
++    calendar: { title: '班次与停机', desc: '管理产线班次、加班规则与计划检修/故障停机窗口。' },
++    changeover: { title: '换线与物料', desc: '配置换线与 CIP 清洗耗时、多级 BOM、SKU 多单位换算及新品冷启动类比。' },
++    rules: { title: '核心计划参数', desc: '控制需求时界、安全库存、排程冻结期与效期红线，修改后可即时生效或提交审批。' },
++    customer: { title: '客户效期规则', desc: '按客户或渠道覆盖默认剩余保质期允收红线与专属质检放行时长。' },
++    data: { title: '数据导入与对账', desc: '上传业务表格自动校验入库、修正异常隔离行并核查 ERP/WMS 账实差异。' },
++    audit: { title: '快照与审计', desc: '管理规则安全快照回滚、审批变更单与全链路操作留痕。' },
++    ai: { title: 'AI 与排障', desc: '配置大模型接入、查看外部连接器与 AI 执行证据链。' },
++  };
++
++  const curMeta = sectionMeta[tab];
+ 
+   return (
+-    <div className="cc-page" data-cc-page="1">
+-      <div className="cc-head">
+-        <div>
+-          <h1 className="cc-title">配置与排障中心</h1>
+-          <p className="cc-sub">
+-            单一数据源 · 所有规则保存即驱动预测 / 库存 / 排程；基准日 {boot.as_of}
+-            <span className="pill pill-neutral" style={{ marginLeft: 8 }}>
+-              唯一规则源：{boot.rules.single_source}
+-            </span>
+-          </p>
+-        </div>
+-        <div className="cc-shortcuts" data-cc-shortcuts="1">
+-          <button type="button" className="cc-shortcut" onClick={() => switchTab('master')}>改单位换算</button>
+-          <button type="button" className="cc-shortcut" onClick={() => { switchTab('master'); setTimeout(() => document.getElementById('cc-lines')?.scrollIntoView({ behavior: 'smooth' }), 50); }}>改产线停机</button>
+-          <button type="button" className="cc-shortcut" onClick={() => { switchTab('rules'); setTimeout(() => document.getElementById('cc-rule-scheduling_rules')?.scrollIntoView({ behavior: 'smooth' }), 50); }}>改排程冻结期</button>
+-          <button type="button" className="cc-shortcut" onClick={() => switchTab('data')}>传表格看报错{qPending > 0 ? ` (${qPending})` : ''}</button>
+-          <button type="button" className="cc-shortcut" onClick={() => switchTab('ai')}>查 AI 怎么算的</button>
++    <div className="settings-shell" data-cc-page="1">
++      <aside className="settings-nav" aria-label="系统设置导航">
++        <div className="settings-nav-title">
++          <h1>系统设置</h1>
++          <span>基准日 {boot.as_of}</span>
+         </div>
+-      </div>
+-
+-      <div className="cc-tabs" role="tablist">
+-        {tabs.map((t) => (
+-          <button
+-            key={t.key}
+-            type="button"
+-            role="tab"
+-            aria-selected={tab === t.key}
+-            className={`cc-tab ${tab === t.key ? 'active' : ''}`}
+-            onClick={() => switchTab(t.key)}
+-            data-cc-tab={t.key}
+-          >
+-            <span className="cc-tab-label">
+-              {t.label}
+-              {t.key === 'data' && qPending + crPending > 0 && <em className="cc-badge">{qPending + crPending}</em>}
+-            </span>
+-            <span className="cc-tab-hint">{t.hint}</span>
+-          </button>
++        {navGroups.map((grp) => (
++          <div key={grp.title} className={`settings-nav-group ${grp.isAdmin ? 'is-admin' : ''}`}>
++            <div className="settings-nav-group-label">{grp.title}</div>
++            {grp.items.map((item) => (
++              <button
++                key={item.key}
++                type="button"
++                className={`settings-nav-item ${tab === item.key ? 'active' : ''}`}
++                onClick={() => switchTab(item.key)}
++                data-cc-tab={item.key}
++              >
++                <span>{item.label}</span>
++                {item.badge ? <em className="cc-badge">{item.badge}</em> : null}
++              </button>
++            ))}
++          </div>
+         ))}
+-      </div>
++      </aside>
+ 
+-      {tab === 'master' && (
+-        <div className="cc-panel" data-cc-panel="master">
+-          <section className="card cc-card" id="cc-units">
+-            <div className="cc-card-head">
+-              <div>
+-                <h3>SKU 多单位换算（按商品独立维护，覆盖瓶/盒/包/袋/捆/粒/颗/板/箱/托/kg/g/吨）</h3>
+-                <p>例如 1箱=24瓶、1板=40箱、1捆=10包、1包=50粒、1吨=1000kg；导入时按该表折算为基础单位。</p>
++      <div className="settings-main" data-cc-panel={tab}>
++        <header className="settings-header">
++          <div>
++            <h2>{curMeta.title}</h2>
++            <p>{curMeta.desc}</p>
++          </div>
++
++          {tab === 'lines' && (
++            <div className="cc-row-actions">
++              <div className="settings-subtabs">
++                <button type="button" className={`settings-subtab ${getSub('lines', 'list') === 'list' ? 'active' : ''}`} onClick={() => setSub('lines', 'list')}>产线列表 ({boot.master.lines.length})</button>
++                <button type="button" className={`settings-subtab ${getSub('lines', 'list') === 'routing' ? 'active' : ''}`} onClick={() => setSub('lines', 'routing')}>工艺路线与节拍</button>
+               </div>
+-              <label className="cc-inline-field">
+-                选择商品
+-                <select className="text-input" value={unitSku} onChange={(e) => setUnitSku(e.target.value)} data-cc-unit-sku>
+-                  {boot.units.map((u) => (
+-                    <option key={u.sku_id} value={u.sku_id}>
+-                      {u.sku_id} · {u.sku_name}（{u.category}）
+-                    </option>
+-                  ))}
+-                </select>
+-              </label>
++              {getSub('lines', 'list') === 'list' && (
++                <button type="button" className="btn btn-sm btn-primary" data-cc-add-line="1" onClick={() => setLineModal({ line_code: '', line_name: '', factory_code: boot.master.factories[0]?.factory_code || 'DG', category: '通用', workdays_per_wk: 6, hours_per_day: 8, net_rate: 95, changeover_min: 15, status: '启用', shift_text: '', notes: '' })}>+ 新增产线</button>
++              )}
+             </div>
+-            <div className="cc-inline-form">
+-              <label>
+-                基础计量单位
+-                <input className="text-input" style={{ width: 100 }} value={unitBase} onChange={(e) => setUnitBase(e.target.value)} data-cc-unit-base />
+-              </label>
+-              {unitRows.map((r, idx) => (
+-                <div key={idx} className="cc-unit-row">
+-                  <span>1</span>
+-                  <input className="text-input" style={{ width: 76 }} placeholder="单位如 瓶" value={r.unit_name} onChange={(e) => setUnitRows((rows) => rows.map((x, i) => (i === idx ? { ...x, unit_name: e.target.value } : x)))} />
+-                  <span>=</span>
+-                  <input className="text-input tnum" style={{ width: 90 }} type="number" step="0.001" value={r.factor_to_base} onChange={(e) => setUnitRows((rows) => rows.map((x, i) => (i === idx ? { ...x, factor_to_base: e.target.value } : x)))} />
+-                  <span>{unitBase}</span>
+-                  <button type="button" className="btn btn-xs btn-soft" onClick={() => setUnitRows((rows) => rows.filter((_, i) => i !== idx))}>删除</button>
+-                </div>
+-              ))}
+-              <button type="button" className="btn btn-sm btn-soft" onClick={() => setUnitRows((rows) => [...rows, { unit_name: '', factor_to_base: '1', notes: '' }])}>+ 添加辅助单位</button>
+-              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'units'} onClick={() => void saveUnits()} data-cc-save-units="1">
+-                {busy === 'units' ? '保存中…' : '保存该商品单位换算'}
+-              </button>
++          )}
++
++          {tab === 'calendar' && (
++            <div className="cc-row-actions">
++              <div className="settings-subtabs">
++                <button type="button" className={`settings-subtab ${getSub('calendar', 'shifts') === 'shifts' ? 'active' : ''}`} onClick={() => setSub('calendar', 'shifts')}>班次日历 ({boot.master.shifts.length})</button>
++                <button type="button" className={`settings-subtab ${getSub('calendar', 'shifts') === 'downtime' ? 'active' : ''}`} onClick={() => setSub('calendar', 'downtime')}>停机维护 ({boot.master.downtime.length})</button>
++              </div>
++              {getSub('calendar', 'shifts') === 'shifts' ? (
++                <button type="button" className="btn btn-sm btn-primary" onClick={() => setShiftModal({ item_type: '班次', name: '', time_span: '08:00-16:00', scope: '全部产线', overtime_ok: '是', status: '生效', notes: '' })}>+ 新增班次</button>
++              ) : (
++                <button type="button" className="btn btn-sm btn-primary" data-cc-add-downtime="1" onClick={() => setDownModal({ line_code: 'ALL', down_type: '计划检修', start_date: boot.as_of, end_date: boot.as_of, impact_h: 4, reason: '', event_category: 'PM', approver: currentUser.display_name, notes: '' })}>+ 新增停机</button>
++              )}
+             </div>
+-            <div className="cc-hint-line">
+-              已配置示例：{boot.units.slice(0, 4).map((u) => `${u.sku_id} 基础${u.base_unit}（${u.conversions.filter((c) => txt(c.unit_name) !== u.base_unit).map((c) => `1${txt(c.unit_name)}=${num(c.factor_to_base)}${u.base_unit}`).join('，') || '暂未配置辅助单位'}）`).join('；')}
++          )}
++
++          {tab === 'changeover' && (
++            <div className="settings-subtabs">
++              <button type="button" className={`settings-subtab ${getSub('changeover', 'matrix') === 'matrix' ? 'active' : ''}`} onClick={() => setSub('changeover', 'matrix')}>换线 / CIP 矩阵</button>
++              <button type="button" className={`settings-subtab ${getSub('changeover', 'matrix') === 'bom' ? 'active' : ''}`} onClick={() => setSub('changeover', 'bom')}>多级 BOM</button>
++              <button type="button" className={`settings-subtab ${getSub('changeover', 'matrix') === 'units' ? 'active' : ''}`} onClick={() => setSub('changeover', 'units')}>单位换算</button>
++              <button type="button" className={`settings-subtab ${getSub('changeover', 'matrix') === 'analog' ? 'active' : ''}`} onClick={() => setSub('changeover', 'analog')}>新品冷启动</button>
+             </div>
+-          </section>
++          )}
+ 
+-          <section className="card cc-card" id="cc-lines">
+-            <div className="cc-card-head">
+-              <div>
+-                <h3>产线主数据（可新增、编辑、启停）</h3>
+-                <p>修改日工时、周工作日或标准节拍，排程工时与产能负荷即时重算。</p>
+-              </div>
+-              <button type="button" className="btn btn-sm btn-primary" data-cc-add-line="1" onClick={() => setLineModal({ line_code: '', line_name: '', factory_code: boot.master.factories[0]?.factory_code || 'DG', category: '通用', workdays_per_wk: 6, hours_per_day: 8, net_rate: 95, changeover_min: 15, status: '启用', shift_text: '', notes: '' })}>
+-                + 新增产线
+-              </button>
++          {tab === 'rules' && (
++            <div className="cc-row-actions">
++              <button type="button" className="btn btn-sm btn-ghost" disabled={busy === 'preset'} onClick={() => void applyPreset()} data-cc-preset-btn="1">{busy === 'preset' ? '恢复中…' : '恢复默认'}</button>
++              <button type="button" className="btn btn-sm btn-soft" disabled={busy !== '' || changedCount === 0} onClick={() => void saveRules('pending')} data-cc-save-rules="pending">{busy === 'rule-cr' ? '提交中…' : '提交审批'}</button>
++              <button type="button" className="btn btn-sm btn-primary" disabled={busy !== '' || changedCount === 0} onClick={() => void saveRules('immediate')} data-cc-save-rules="immediate">{busy === 'rule-save' ? '保存中…' : changedCount > 0 ? `保存更改 (${changedCount})` : '保存更改'}</button>
++            </div>
++          )}
++
++          {tab === 'data' && (
++            <div className="settings-subtabs">
++              <button type="button" className={`settings-subtab ${getSub('data', 'import') === 'import' ? 'active' : ''}`} onClick={() => setSub('data', 'import')}>表格导入与异常{qPending > 0 ? ` (${qPending})` : ''}</button>
++              <button type="button" className={`settings-subtab ${getSub('data', 'import') === 'recon' ? 'active' : ''}`} onClick={() => setSub('data', 'recon')}>每日账实对账</button>
++              <button type="button" className={`settings-subtab ${getSub('data', 'import') === 'sources' ? 'active' : ''}`} onClick={() => setSub('data', 'sources')}>数据源台账</button>
+             </div>
++          )}
++
++          {tab === 'audit' && (
++            <div className="settings-subtabs">
++              <button type="button" className={`settings-subtab ${getSub('audit', 'snapshots') === 'snapshots' ? 'active' : ''}`} onClick={() => setSub('audit', 'snapshots')}>安全快照 ({boot.snapshots.rollbackable})</button>
++              <button type="button" className={`settings-subtab ${getSub('audit', 'snapshots') === 'changes' ? 'active' : ''}`} onClick={() => setSub('audit', 'changes')}>变更审批单{crPending > 0 ? ` (${crPending})` : ''}</button>
++              <button type="button" className={`settings-subtab ${getSub('audit', 'snapshots') === 'logs' ? 'active' : ''}`} onClick={() => setSub('audit', 'logs')}>操作审计</button>
++            </div>
++          )}
++
++          {tab === 'ai' && (
++            <div className="settings-subtabs">
++              <button type="button" className={`settings-subtab ${getSub('ai', 'llm') === 'llm' ? 'active' : ''}`} onClick={() => setSub('ai', 'llm')}>大模型与连接器</button>
++              <button type="button" className={`settings-subtab ${getSub('ai', 'llm') === 'trace' ? 'active' : ''}`} onClick={() => { setSub('ai', 'trace'); loadTraces(); }}>执行证据链</button>
++              <button type="button" className={`settings-subtab ${getSub('ai', 'llm') === 'models' ? 'active' : ''}`} onClick={() => setSub('ai', 'models')}>预测模型池</button>
++            </div>
++          )}
++        </header>
++
++        {/* ==================== 1. 产线与节拍 ==================== */}
++        {tab === 'lines' && getSub('lines', 'list') === 'list' && (
++          <section className="card cc-card" id="cc-lines">
+             <div className="tbl-wrap">
+               <table className="tbl cc-table">
+                 <thead><tr><th>产线</th><th>工厂</th><th>品类</th><th>每周工作日</th><th>日工时</th><th>标准节拍(箱/h)</th><th>换线(min)</th><th>状态</th><th>操作</th></tr></thead>
+@@ -1138,7 +1219,7 @@ export default function ConfigCenterPage() {
+                       <td className="tnum">{txt(l.workdays_per_wk)}</td><td className="tnum">{txt(l.hours_per_day)}</td>
+                       <td className="tnum">{fmtNum(num(l.net_rate), 1)}</td><td className="tnum">{fmtNum(num(l.changeover_min), 0)}</td>
+                       <td><span className={`pill ${txt(l.status) === '停用' ? 'pill-neutral' : 'pill-ok'}`}>{txt(l.status, '启用')}</span></td>
+-                      <td>
++                      <td className="cc-row-actions">
+                         <button type="button" className="btn btn-xs btn-soft" data-cc-edit-line={txt(l.line_code)} onClick={() => setLineModal({ ...l })}>编辑</button>
+                         {txt(l.status) !== '停用' && (
+                           <button type="button" className="btn btn-xs btn-ghost" disabled={busy === `line-${txt(l.line_code)}`} onClick={() => void disableLine(txt(l.line_code))}>停用</button>
+@@ -1150,94 +1231,12 @@ export default function ConfigCenterPage() {
+               </table>
+             </div>
+           </section>
++        )}
+ 
+-          <div className="cc-grid-2">
+-            <section className="card cc-card">
+-              <div className="cc-card-head">
+-                <div><h3>班次与工厂日历</h3><p>维护班次时间、适用范围与是否允许加班。</p></div>
+-                <button type="button" className="btn btn-sm btn-primary" onClick={() => setShiftModal({ item_type: '班次', name: '', time_span: '08:00-16:00', scope: '全部产线', overtime_ok: '是', status: '生效', notes: '' })}>+ 新增记录</button>
+-              </div>
+-              <div className="tbl-wrap">
+-                <table className="tbl cc-table">
+-                  <thead><tr><th>类型</th><th>名称</th><th>时间/时长</th><th>范围</th><th>可加班</th><th>状态</th><th /></tr></thead>
+-                  <tbody>
+-                    {boot.master.shifts.map((s) => (
+-                      <tr key={txt(s.id)}>
+-                        <td><span className="pill pill-neutral">{txt(s.item_type)}</span></td>
+-                        <td>{txt(s.name)}</td><td>{txt(s.time_span)}</td><td>{txt(s.scope)}</td>
+-                        <td>{txt(s.overtime_ok)}</td><td>{txt(s.status)}</td>
+-                        <td>
+-                          <button type="button" className="btn btn-xs btn-soft" onClick={() => setShiftModal({ ...s })}>编辑</button>
+-                          <button type="button" className="btn btn-xs btn-ghost" disabled={busy === `shift-${txt(s.id)}`} onClick={() => void deleteShift(num(s.id))}>删除</button>
+-                        </td>
+-                      </tr>
+-                    ))}
+-                  </tbody>
+-                </table>
+-              </div>
+-            </section>
+-
+-            <section className="card cc-card">
+-              <div className="cc-card-head">
+-                <div><h3>停机维护日历</h3><p>新增/修改计划检修、故障等停机窗口，产线可用工时自动扣减。</p></div>
+-                <button type="button" className="btn btn-sm btn-primary" data-cc-add-downtime="1" onClick={() => setDownModal({ line_code: 'ALL', down_type: '计划检修', start_date: boot.as_of, end_date: boot.as_of, impact_h: 4, reason: '', event_category: 'PM', approver: currentUser.display_name, notes: '' })}>+ 新增停机</button>
+-              </div>
+-              <div className="tbl-wrap">
+-                <table className="tbl cc-table">
+-                  <thead><tr><th>产线</th><th>类型</th><th>起止日期</th><th>影响(h)</th><th>原因</th><th /></tr></thead>
+-                  <tbody>
+-                    {boot.master.downtime.slice(0, 12).map((d) => (
+-                      <tr key={txt(d.id)}>
+-                        <td>{txt(d.line_code)}</td><td>{txt(d.down_type)}</td>
+-                        <td className="tnum">{txt(d.start_date)}{txt(d.end_date) !== txt(d.start_date) ? ` ~ ${txt(d.end_date)}` : ''}</td>
+-                        <td className="tnum">{txt(d.impact_h)}</td><td className="cc-ellipsis" title={txt(d.reason)}>{txt(d.reason)}</td>
+-                        <td>
+-                          <button type="button" className="btn btn-xs btn-soft" data-cc-edit-downtime={txt(d.id)} onClick={() => setDownModal({ ...d })}>编辑</button>
+-                          <button type="button" className="btn btn-xs btn-ghost" disabled={busy === `down-${txt(d.id)}`} onClick={() => void deleteDowntime(num(d.id))}>删除</button>
+-                        </td>
+-                      </tr>
+-                    ))}
+-                  </tbody>
+-                </table>
+-              </div>
+-            </section>
+-          </div>
+-
+-          <section className="card cc-card">
+-            <div className="cc-card-head">
+-              <div><h3>换线 / CIP 矩阵</h3><p>同品类换线、过敏原 CIP 深洗等时长直接驱动排程换线工时；修改即时生效。</p></div>
+-            </div>
+-            <div className="tbl-wrap">
+-              <table className="tbl cc-table">
+-                <thead><tr><th>换线场景</th><th>时长(min)</th><th>说明</th><th>适用</th><th /></tr></thead>
+-                <tbody>
+-                  {boot.master.changeover.map((c) => (
+-                    <tr key={txt(c.scenario)}>
+-                      <td><strong>{txt(c.scenario)}</strong></td>
+-                      <td><input className="text-input tnum" style={{ width: 86 }} type="number" value={txt(c.duration_min)} onChange={(e) => setBoot((b) => (b ? { ...b, master: { ...b.master, changeover: b.master.changeover.map((x) => (txt(x.scenario) === txt(c.scenario) ? { ...x, duration_min: e.target.value } : x)) } } : b))} /></td>
+-                      <td><input className="text-input" value={txt(c.description)} onChange={(e) => setBoot((b) => (b ? { ...b, master: { ...b.master, changeover: b.master.changeover.map((x) => (txt(x.scenario) === txt(c.scenario) ? { ...x, description: e.target.value } : x)) } } : b))} /></td>
+-                      <td><input className="text-input" value={txt(c.applicable)} onChange={(e) => setBoot((b) => (b ? { ...b, master: { ...b.master, changeover: b.master.changeover.map((x) => (txt(x.scenario) === txt(c.scenario) ? { ...x, applicable: e.target.value } : x)) } } : b))} /></td>
+-                      <td>
+-                        <button type="button" className="btn btn-xs btn-primary" disabled={busy === `co-${txt(c.scenario)}`} onClick={() => void saveChangeover(c)}>保存</button>
+-                        <button type="button" className="btn btn-xs btn-ghost" disabled={busy === `co-${txt(c.scenario)}`} onClick={() => void saveChangeover(c, true)}>删除</button>
+-                      </td>
+-                    </tr>
+-                  ))}
+-                </tbody>
+-              </table>
+-            </div>
+-            <div className="cc-inline-form">
+-              <input className="text-input" placeholder="新场景名称，如 乳品 CIP" value={cdDraft.scenario} onChange={(e) => setCdDraft((d) => ({ ...d, scenario: e.target.value }))} />
+-              <input className="text-input tnum" style={{ width: 96 }} type="number" placeholder="分钟" value={cdDraft.duration_min} onChange={(e) => setCdDraft((d) => ({ ...d, duration_min: e.target.value }))} />
+-              <input className="text-input" placeholder="说明" value={cdDraft.description} onChange={(e) => setCdDraft((d) => ({ ...d, description: e.target.value }))} />
+-              <input className="text-input" placeholder="适用范围" value={cdDraft.applicable} onChange={(e) => setCdDraft((d) => ({ ...d, applicable: e.target.value }))} />
+-              <button type="button" className="btn btn-sm btn-primary" onClick={async () => { if (!cdDraft.scenario.trim()) { pushToast('warn', '请填写换线场景名称'); return; } await saveChangeover({ ...cdDraft, duration_min: Number(cdDraft.duration_min) }); setCdDraft({ scenario: '', duration_min: '15', description: '', applicable: '' }); }}>+ 添加换线场景</button>
+-            </div>
+-          </section>
+-
++        {tab === 'lines' && getSub('lines', 'list') === 'routing' && (
+           <section className="card cc-card">
+             <div className="cc-card-head">
+-              <div><h3>产品 × 工序 × 产线：工艺路线与标准节拍</h3><p>多工序路线、静置/最大等待、主备产线、班组与模具副资源。</p></div>
++              <div><h3>单品工艺路线与标准节拍</h3><p>配置工序顺序、绑定产线、节拍与静置等待约束。</p></div>
+               <label className="cc-inline-field">选择 SKU
+                 <select className="text-input" value={routeSku} onChange={(e) => setRouteSku(e.target.value)} data-cc-route-sku>
+                   {skuChoices.filter((s) => txt(s.status) !== '半成品').map((s) => <option key={txt(s.sku_id)} value={txt(s.sku_id)}>{txt(s.sku_id)} · {txt(s.sku_name)}</option>)}
+@@ -1275,201 +1274,315 @@ export default function ConfigCenterPage() {
+               <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'routing'} onClick={() => void saveRouting()} data-cc-save-routing="1">{busy === 'routing' ? '保存中…' : '保存工艺路线'}</button>
+             </div>
+           </section>
++        )}
+ 
+-          <div className="cc-grid-2">
+-            <section className="card cc-card">
++        {/* ==================== 2. 班次与停机 ==================== */}
++        {tab === 'calendar' && getSub('calendar', 'shifts') === 'shifts' && (
++          <section className="card cc-card">
++            <div className="tbl-wrap">
++              <table className="tbl cc-table">
++                <thead><tr><th>类型</th><th>名称</th><th>时间 / 时长</th><th>适用范围</th><th>允许加班</th><th>状态</th><th /></tr></thead>
++                <tbody>
++                  {boot.master.shifts.map((s) => (
++                    <tr key={txt(s.id)}>
++                      <td><span className="pill pill-neutral">{txt(s.item_type)}</span></td>
++                      <td><strong>{txt(s.name)}</strong></td>
++                      <td className="tnum">{txt(s.time_span)}</td>
++                      <td>{txt(s.scope)}</td>
++                      <td>{txt(s.overtime_ok)}</td>
++                      <td><span className={`pill ${txt(s.status) === '生效' ? 'pill-ok' : 'pill-neutral'}`}>{txt(s.status)}</span></td>
++                      <td className="cc-row-actions">
++                        <button type="button" className="btn btn-xs btn-soft" onClick={() => setShiftModal({ ...s })}>编辑</button>
++                        <button type="button" className="btn btn-xs btn-ghost" disabled={busy === `shift-${txt(s.id)}`} onClick={() => void deleteShift(num(s.id))}>删除</button>
++                      </td>
++                    </tr>
++                  ))}
++                </tbody>
++              </table>
++            </div>
++          </section>
++        )}
++
++        {tab === 'calendar' && getSub('calendar', 'shifts') === 'downtime' && (
++          <section className="card cc-card">
++            <div className="tbl-wrap">
++              <table className="tbl cc-table">
++                <thead><tr><th>产线</th><th>类型</th><th>起止日期</th><th>影响工时(h)</th><th>原因说明</th><th /></tr></thead>
++                <tbody>
++                  {boot.master.downtime.length === 0 && (
++                    <tr><td colSpan={6} className="cc-empty">暂无停机维护记录</td></tr>
++                  )}
++                  {boot.master.downtime.map((d) => (
++                    <tr key={txt(d.id)}>
++                      <td><strong>{txt(d.line_code)}</strong></td>
++                      <td>{txt(d.down_type)}</td>
++                      <td className="tnum">{txt(d.start_date)}{txt(d.end_date) !== txt(d.start_date) ? ` ~ ${txt(d.end_date)}` : ''}</td>
++                      <td className="tnum">{txt(d.impact_h)}</td>
++                      <td className="cc-ellipsis" title={txt(d.reason)}>{txt(d.reason) || '—'}</td>
++                      <td className="cc-row-actions">
++                        <button type="button" className="btn btn-xs btn-soft" data-cc-edit-downtime={txt(d.id)} onClick={() => setDownModal({ ...d })}>编辑</button>
++                        <button type="button" className="btn btn-xs btn-ghost" disabled={busy === `down-${txt(d.id)}`} onClick={() => void deleteDowntime(num(d.id))}>删除</button>
++                      </td>
++                    </tr>
++                  ))}
++                </tbody>
++              </table>
++            </div>
++          </section>
++        )}
++
++        {/* ==================== 3. 换线与物料 ==================== */}
++        {tab === 'changeover' && getSub('changeover', 'matrix') === 'matrix' && (
++          <>
++            <section className="card cc-card" data-cc-asym-matrix="1">
+               <div className="cc-card-head">
+-                <div><h3>多级 BOM（含半成品节点）</h3><p>半成品节点可继续配置子 BOM，净需求展开与领料清单自动递归。</p></div>
+-                <label className="cc-inline-field">选择 SKU
+-                  <select className="text-input" value={bomSku} onChange={(e) => setBomSku(e.target.value)}>
+-                    {skuChoices.filter((s) => txt(s.status) !== '半成品').map((s) => <option key={txt(s.sku_id)} value={txt(s.sku_id)}>{txt(s.sku_id)} · {txt(s.sku_name)}</option>)}
++                <div><h3>非对称换线与 CIP 清洗规则</h3><p>按前后属性切换定义耗时（如深色 → 浅色 50 分钟），少换线排顺自动读取。</p></div>
++                <span className="pill pill-neutral">{(boot.master.asymmetric_changeover || []).length} 条</span>
++              </div>
++              <div className="cc-inline-form">
++                <label>前序属性<input className="text-input" style={{ width: 110 }} placeholder="如 深色/坚果" value={asymForm.from_tag} onChange={(e) => setAsymForm((f) => ({ ...f, from_tag: e.target.value }))} data-cc-asym-from="1" /></label>
++                <label>后序属性<input className="text-input" style={{ width: 110 }} placeholder="如 浅色/常规" value={asymForm.to_tag} onChange={(e) => setAsymForm((f) => ({ ...f, to_tag: e.target.value }))} data-cc-asym-to="1" /></label>
++                <label>产线
++                  <select className="text-input" value={asymForm.line_code} onChange={(e) => setAsymForm((f) => ({ ...f, line_code: e.target.value }))}>
++                    <option value="ALL">全部产线</option>
++                    {boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_code)} {txt(l.line_name)}</option>)}
+                   </select>
+                 </label>
++                <label>耗时(分钟)<input className="text-input tnum" style={{ width: 78 }} type="number" min={0} max={240} value={asymForm.setup_minutes} onChange={(e) => setAsymForm((f) => ({ ...f, setup_minutes: e.target.value }))} data-cc-asym-min="1" /></label>
++                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><input type="checkbox" checked={asymForm.cip_required} onChange={(e) => setAsymForm((f) => ({ ...f, cip_required: e.target.checked }))} /> 需 CIP</label>
++                <label>说明<input className="text-input" style={{ width: 130 }} placeholder="如 过敏原冲洗" value={asymForm.note} onChange={(e) => setAsymForm((f) => ({ ...f, note: e.target.value }))} /></label>
++                <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'asym'} onClick={() => void saveAsymmetricChangeover()} data-cc-asym-save="1">{busy === 'asym' ? '保存中…' : '保存规则'}</button>
+               </div>
+-              <div className="tbl-wrap">
++              <div className="tbl-wrap" style={{ marginTop: 8 }}>
+                 <table className="tbl cc-table">
+-                  <thead><tr><th>物料编码</th><th>名称</th><th>单位</th><th>单耗</th><th>类型</th><th>阶段</th><th /></tr></thead>
++                  <thead><tr><th>前序</th><th>后序</th><th>产线</th><th>耗时</th><th>CIP</th><th>说明</th><th /></tr></thead>
+                   <tbody>
+-                    {bomRows.map((it, idx) => (
+-                      <tr key={idx}>
+-                        <td><input className="text-input" value={txt(it.material_id)} onChange={(e) => setBomRows((rows) => rows.map((r, i) => (i === idx ? { ...r, material_id: e.target.value } : r)))} /></td>
+-                        <td><input className="text-input" value={txt(it.material_name)} onChange={(e) => setBomRows((rows) => rows.map((r, i) => (i === idx ? { ...r, material_name: e.target.value } : r)))} /></td>
+-                        <td><input className="text-input" style={{ width: 60 }} value={txt(it.unit)} onChange={(e) => setBomRows((rows) => rows.map((r, i) => (i === idx ? { ...r, unit: e.target.value } : r)))} /></td>
+-                        <td><input className="text-input tnum" style={{ width: 76 }} type="number" step="0.001" value={txt(it.usage_per_unit)} onChange={(e) => setBomRows((rows) => rows.map((r, i) => (i === idx ? { ...r, usage_per_unit: e.target.value } : r)))} /></td>
+-                        <td>
+-                          <select className="text-input" value={txt(it.child_type, '原料')} onChange={(e) => setBomRows((rows) => rows.map((r, i) => (i === idx ? { ...r, child_type: e.target.value } : r)))}>
+-                            <option value="原料">原料</option><option value="包材">包材</option><option value="半成品">半成品</option>
+-                          </select>
++                    {(boot.master.asymmetric_changeover || []).length === 0 && (
++                      <tr><td colSpan={7} className="cc-empty">暂无非对称换线规则，可在上方新增</td></tr>
++                    )}
++                    {(boot.master.asymmetric_changeover || []).map((r, i) => (
++                      <tr key={`${txt(r.id)}-${txt(r.from_tag)}-${txt(r.to_tag)}-${i}`}>
++                        <td><strong>{txt(r.from_tag)}</strong></td>
++                        <td><strong>{txt(r.to_tag)}</strong></td>
++                        <td>{txt(r.line_code, 'ALL') === 'ALL' ? '全部产线' : txt(r.line_code)}</td>
++                        <td className="tnum">{fmtNum(num(r.setup_minutes), 0)} 分钟</td>
++                        <td><span className={`pill ${num(r.cip_required) ? 'pill-warn' : 'pill-neutral'}`}>{num(r.cip_required) ? '需 CIP' : '常规'}</span></td>
++                        <td>{txt(r.note) || '—'}</td>
++                        <td className="cc-row-actions">
++                          <button type="button" className="btn btn-xs btn-soft" onClick={() => setAsymForm({ from_tag: txt(r.from_tag), to_tag: txt(r.to_tag), line_code: txt(r.line_code, 'ALL'), setup_minutes: String(num(r.setup_minutes, 30)), cip_required: Boolean(num(r.cip_required)), note: txt(r.note) })}>编辑</button>
++                          <button type="button" className="btn btn-xs btn-ghost" disabled={busy === 'asym-del'} onClick={() => void deleteAsymmetricChangeover(r)}>删除</button>
+                         </td>
+-                        <td><input className="text-input" style={{ width: 84 }} value={txt(it.stage_name)} onChange={(e) => setBomRows((rows) => rows.map((r, i) => (i === idx ? { ...r, stage_name: e.target.value } : r)))} /></td>
+-                        <td><button type="button" className="btn btn-xs btn-ghost" onClick={() => setBomRows((rows) => rows.filter((_, i) => i !== idx))}>删除</button></td>
+                       </tr>
+                     ))}
+                   </tbody>
+                 </table>
+               </div>
+-              <div className="cc-actions">
+-                <button type="button" className="btn btn-sm btn-soft" onClick={() => setBomRows((rows) => [...rows, { material_id: '', material_name: '', unit: 'kg', usage_per_unit: 0, child_type: '原料', stage_name: '' }])}>+ 添加物料/半成品</button>
+-                <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'bom'} onClick={() => void saveBom()}>{busy === 'bom' ? '保存中…' : '保存多级 BOM'}</button>
+-              </div>
+             </section>
+ 
+             <section className="card cc-card">
+-              <div className="cc-card-head"><div><h3>新品冷启动类比映射</h3><p>新品历史不足阈值时，按指定类比商品或同品类自动生成初始预测。</p></div></div>
+-              <div className="cc-inline-form">
+-                <label>新品 SKU
+-                  <select className="text-input" value={analogSku} onChange={(e) => setAnalogSku(e.target.value)}>
+-                    {skuChoices.map((s) => <option key={txt(s.sku_id)} value={txt(s.sku_id)}>{txt(s.sku_id)} · {txt(s.sku_name)}</option>)}
+-                  </select>
+-                </label>
+-                <label>类比商品
+-                  <select className="text-input" value={analogTarget} onChange={(e) => setAnalogTarget(e.target.value)}>
+-                    <option value="">同品类自动均值</option>
+-                    {skuChoices.map((s) => <option key={txt(s.sku_id)} value={txt(s.sku_id)}>{txt(s.sku_id)} · {txt(s.sku_name)}</option>)}
+-                  </select>
+-                </label>
+-                <label>缩放系数
+-                  <input className="text-input tnum" style={{ width: 80 }} type="number" step="0.05" value={analogScale} onChange={(e) => setAnalogScale(e.target.value)} />
+-                </label>
+-                <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'analog'} onClick={() => void saveAnalog()}>保存类比映射</button>
++              <div className="cc-card-head"><div><h3>通用换线场景</h3><p>未命中专属属性矩阵时的兜底换线耗时。</p></div></div>
++              <div className="tbl-wrap">
++                <table className="tbl cc-table">
++                  <thead><tr><th>场景</th><th>时长(min)</th><th>说明</th><th>适用范围</th><th /></tr></thead>
++                  <tbody>
++                    {boot.master.changeover.map((c) => (
++                      <tr key={txt(c.scenario)}>
++                        <td><strong>{txt(c.scenario)}</strong></td>
++                        <td><input className="text-input tnum" style={{ width: 82 }} type="number" value={txt(c.duration_min)} onChange={(e) => setBoot((b) => (b ? { ...b, master: { ...b.master, changeover: b.master.changeover.map((x) => (txt(x.scenario) === txt(c.scenario) ? { ...x, duration_min: e.target.value } : x)) } } : b))} /></td>
++                        <td><input className="text-input" value={txt(c.description)} onChange={(e) => setBoot((b) => (b ? { ...b, master: { ...b.master, changeover: b.master.changeover.map((x) => (txt(x.scenario) === txt(c.scenario) ? { ...x, description: e.target.value } : x)) } } : b))} /></td>
++                        <td><input className="text-input" value={txt(c.applicable)} onChange={(e) => setBoot((b) => (b ? { ...b, master: { ...b.master, changeover: b.master.changeover.map((x) => (txt(x.scenario) === txt(c.scenario) ? { ...x, applicable: e.target.value } : x)) } } : b))} /></td>
++                        <td className="cc-row-actions">
++                          <button type="button" className="btn btn-xs btn-primary" disabled={busy === `co-${txt(c.scenario)}`} onClick={() => void saveChangeover(c)}>保存</button>
++                          <button type="button" className="btn btn-xs btn-ghost" disabled={busy === `co-${txt(c.scenario)}`} onClick={() => void saveChangeover(c, true)}>删除</button>
++                        </td>
++                      </tr>
++                    ))}
++                  </tbody>
++                </table>
+               </div>
+-              <div className="cc-hint-line">
+-                当前映射：{boot.analog_map.length === 0 ? '暂无（新品默认按同品类均值）' : boot.analog_map.map((a) => `${txt(a.sku_id)} ← ${txt(a.analog_sku_id)} ×${txt(a.scale_factor)}`).join('；')}
++              <div className="cc-inline-form">
++                <input className="text-input" placeholder="新场景名称，如 乳品 CIP" value={cdDraft.scenario} onChange={(e) => setCdDraft((d) => ({ ...d, scenario: e.target.value }))} />
++                <input className="text-input tnum" style={{ width: 88 }} type="number" placeholder="分钟" value={cdDraft.duration_min} onChange={(e) => setCdDraft((d) => ({ ...d, duration_min: e.target.value }))} />
++                <input className="text-input" placeholder="说明" value={cdDraft.description} onChange={(e) => setCdDraft((d) => ({ ...d, description: e.target.value }))} />
++                <input className="text-input" placeholder="适用范围" value={cdDraft.applicable} onChange={(e) => setCdDraft((d) => ({ ...d, applicable: e.target.value }))} />
++                <button type="button" className="btn btn-sm btn-primary" onClick={async () => { if (!cdDraft.scenario.trim()) { pushToast('warn', '请填写换线场景名称'); return; } await saveChangeover({ ...cdDraft, duration_min: Number(cdDraft.duration_min) }); setCdDraft({ scenario: '', duration_min: '15', description: '', applicable: '' }); }}>+ 新增场景</button>
+               </div>
+             </section>
+-          </div>
++          </>
++        )}
+ 
+-          <section className="card cc-card" data-cc-asym-matrix="1">
++        {tab === 'changeover' && getSub('changeover', 'matrix') === 'bom' && (
++          <section className="card cc-card">
+             <div className="cc-card-head">
+-              <div>
+-                <h3>非对称换线 / CIP 清洗矩阵（sku_changeover_matrix）</h3>
+-                <p>定义前后工序/属性切换耗时（如深色→浅色 50m、坚果→常规 55m），APS 排程与少换线排顺自动读取。</p>
+-              </div>
+-              <span className="pill pill-neutral">{(boot.master.asymmetric_changeover || []).length} 条规则</span>
+-            </div>
+-            <div className="cc-inline-form">
+-              <label>前序标签
+-                <input className="text-input" style={{ width: 110 }} placeholder="如 深色/坚果" value={asymForm.from_tag} onChange={(e) => setAsymForm((f) => ({ ...f, from_tag: e.target.value }))} data-cc-asym-from="1" />
+-              </label>
+-              <label>后序标签
+-                <input className="text-input" style={{ width: 110 }} placeholder="如 浅色/常规" value={asymForm.to_tag} onChange={(e) => setAsymForm((f) => ({ ...f, to_tag: e.target.value }))} data-cc-asym-to="1" />
+-              </label>
+-              <label>适用产线
+-                <select className="text-input" value={asymForm.line_code} onChange={(e) => setAsymForm((f) => ({ ...f, line_code: e.target.value }))}>
+-                  <option value="ALL">ALL（全部产线）</option>
+-                  {boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_code)} {txt(l.line_name)}</option>)}
++              <div><h3>多级 BOM 配料单</h3><p>支持原料、包材与半成品节点，净需求展开与齐套检查自动递归。</p></div>
++              <label className="cc-inline-field">选择 SKU
++                <select className="text-input" value={bomSku} onChange={(e) => setBomSku(e.target.value)}>
++                  {skuChoices.filter((s) => txt(s.status) !== '半成品').map((s) => <option key={txt(s.sku_id)} value={txt(s.sku_id)}>{txt(s.sku_id)} · {txt(s.sku_name)}</option>)}
+                 </select>
+               </label>
+-              <label>换线耗时(分钟)
+-                <input className="text-input tnum" style={{ width: 82 }} type="number" min={0} max={240} value={asymForm.setup_minutes} onChange={(e) => setAsymForm((f) => ({ ...f, setup_minutes: e.target.value }))} data-cc-asym-min="1" />
+-              </label>
+-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+-                <input type="checkbox" checked={asymForm.cip_required} onChange={(e) => setAsymForm((f) => ({ ...f, cip_required: e.target.checked }))} />
+-                需 CIP 清洗
+-              </label>
+-              <label>工艺说明
+-                <input className="text-input" style={{ width: 140 }} placeholder="如 过敏原深度冲洗" value={asymForm.note} onChange={(e) => setAsymForm((f) => ({ ...f, note: e.target.value }))} />
+-              </label>
+-              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'asym'} onClick={() => void saveAsymmetricChangeover()} data-cc-asym-save="1">
+-                {busy === 'asym' ? '保存中…' : '新增 / 更新规则'}
+-              </button>
+             </div>
+-            <div className="tbl-wrap" style={{ marginTop: 8 }}>
++            <div className="tbl-wrap">
+               <table className="tbl cc-table">
+-                <thead><tr><th>前序标签</th><th>后序标签</th><th>产线范围</th><th>切换耗时</th><th>CIP</th><th>说明</th><th /></tr></thead>
++                <thead><tr><th>物料编码</th><th>名称</th><th>单位</th><th>单耗</th><th>类型</th><th>阶段</th><th /></tr></thead>
+                 <tbody>
+-                  {(boot.master.asymmetric_changeover || []).length === 0 && (
+-                    <tr><td colSpan={7} className="cc-empty">暂无非对称换线规则，请在上方新增（如 深色 → 浅色 50m）</td></tr>
+-                  )}
+-                  {(boot.master.asymmetric_changeover || []).map((r, i) => (
+-                    <tr key={`${txt(r.id)}-${txt(r.from_tag)}-${txt(r.to_tag)}-${i}`}>
+-                      <td><strong>{txt(r.from_tag)}</strong></td>
+-                      <td><strong>{txt(r.to_tag)}</strong></td>
+-                      <td>{txt(r.line_code, 'ALL')}</td>
+-                      <td className="tnum">{fmtNum(num(r.setup_minutes), 0)} 分钟</td>
+-                      <td><span className={`pill ${num(r.cip_required) ? 'pill-warn' : 'pill-neutral'}`}>{num(r.cip_required) ? '需 CIP' : '常规换线'}</span></td>
+-                      <td>{txt(r.note) || '—'}</td>
+-                      <td className="cc-row-actions">
+-                        <button
+-                          type="button"
+-                          className="btn btn-xs btn-soft"
+-                          onClick={() => setAsymForm({
+-                            from_tag: txt(r.from_tag),
+-                            to_tag: txt(r.to_tag),
+-                            line_code: txt(r.line_code, 'ALL'),
+-                            setup_minutes: String(num(r.setup_minutes, 30)),
+-                            cip_required: Boolean(num(r.cip_required)),
+-                            note: txt(r.note),
+-                          })}
+-                        >编辑</button>
+-                        <button type="button" className="btn btn-xs btn-ghost" disabled={busy === 'asym-del'} onClick={() => void deleteAsymmetricChangeover(r)}>删除</button>
++                  {bomRows.map((it, idx) => (
++                    <tr key={idx}>
++                      <td><input className="text-input" value={txt(it.material_id)} onChange={(e) => setBomRows((rows) => rows.map((r, i) => (i === idx ? { ...r, material_id: e.target.value } : r)))} /></td>
++                      <td><input className="text-input" value={txt(it.material_name)} onChange={(e) => setBomRows((rows) => rows.map((r, i) => (i === idx ? { ...r, material_name: e.target.value } : r)))} /></td>
++                      <td><input className="text-input" style={{ width: 60 }} value={txt(it.unit)} onChange={(e) => setBomRows((rows) => rows.map((r, i) => (i === idx ? { ...r, unit: e.target.value } : r)))} /></td>
++                      <td><input className="text-input tnum" style={{ width: 76 }} type="number" step="0.001" value={txt(it.usage_per_unit)} onChange={(e) => setBomRows((rows) => rows.map((r, i) => (i === idx ? { ...r, usage_per_unit: e.target.value } : r)))} /></td>
++                      <td>
++                        <select className="text-input" value={txt(it.child_type, '原料')} onChange={(e) => setBomRows((rows) => rows.map((r, i) => (i === idx ? { ...r, child_type: e.target.value } : r)))}>
++                          <option value="原料">原料</option><option value="包材">包材</option><option value="半成品">半成品</option>
++                        </select>
+                       </td>
++                      <td><input className="text-input" style={{ width: 84 }} value={txt(it.stage_name)} onChange={(e) => setBomRows((rows) => rows.map((r, i) => (i === idx ? { ...r, stage_name: e.target.value } : r)))} /></td>
++                      <td><button type="button" className="btn btn-xs btn-ghost" onClick={() => setBomRows((rows) => rows.filter((_, i) => i !== idx))}>删除</button></td>
+                     </tr>
+                   ))}
+                 </tbody>
+               </table>
+             </div>
++            <div className="cc-actions">
++              <button type="button" className="btn btn-sm btn-soft" onClick={() => setBomRows((rows) => [...rows, { material_id: '', material_name: '', unit: 'kg', usage_per_unit: 0, child_type: '原料', stage_name: '' }])}>+ 添加物料</button>
++              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'bom'} onClick={() => void saveBom()}>{busy === 'bom' ? '保存中…' : '保存 BOM'}</button>
++            </div>
+           </section>
++        )}
+ 
+-          <section className="card cc-card" data-cc-master-cust-rules="1">
++        {tab === 'changeover' && getSub('changeover', 'matrix') === 'units' && (
++          <section className="card cc-card" id="cc-units">
+             <div className="cc-card-head">
+-              <div>
+-                <h3>客户 / 渠道效期允收红线（customer_rules）</h3>
+-                <p>出货校验与 FEFO 批次扣减按「客户专属 &gt; 渠道 &gt; 默认」匹配，支持在线新增、编辑与删除。</p>
+-              </div>
+-              <span className="pill pill-neutral">{boot.customer_rules.length} 条规则</span>
++              <div><h3>SKU 多单位换算</h3><p>维护箱与瓶/盒/袋/板/吨等辅助单位的折算系数。</p></div>
++              <label className="cc-inline-field">选择商品
++                <select className="text-input" value={unitSku} onChange={(e) => setUnitSku(e.target.value)} data-cc-unit-sku>
++                  {boot.units.map((u) => <option key={u.sku_id} value={u.sku_id}>{u.sku_id} · {u.sku_name}（{u.category}）</option>)}
++                </select>
++              </label>
+             </div>
+             <div className="cc-inline-form">
+-              <label>客户名称
+-                <input className="text-input" style={{ width: 120 }} placeholder="如 山姆会员店" value={custRuleForm.customer_name} onChange={(e) => setCustRuleForm((f) => ({ ...f, customer_name: e.target.value }))} data-cc-cr-cust="1" />
+-              </label>
+-              <label>销售渠道
+-                <input className="text-input" style={{ width: 100 }} placeholder="如 KA/电商" value={custRuleForm.channel} onChange={(e) => setCustRuleForm((f) => ({ ...f, channel: e.target.value }))} data-cc-cr-chan="1" />
+-              </label>
+-              <label>允收红线(%)
+-                <input className="text-input tnum" style={{ width: 80 }} type="number" step="0.1" min={10} max={99} value={custRuleForm.min_accept_pct} onChange={(e) => setCustRuleForm((f) => ({ ...f, min_accept_pct: e.target.value }))} data-cc-cr-pct="1" />
+-              </label>
+-              <label>质检放行(h)
+-                <input className="text-input tnum" style={{ width: 72 }} type="number" min={0} max={168} value={custRuleForm.qa_hold_hours} onChange={(e) => setCustRuleForm((f) => ({ ...f, qa_hold_hours: e.target.value }))} />
++              <label>基础单位<input className="text-input" style={{ width: 90 }} value={unitBase} onChange={(e) => setUnitBase(e.target.value)} data-cc-unit-base /></label>
++              {unitRows.map((r, idx) => (
++                <div key={idx} className="cc-unit-row">
++                  <span>1</span>
++                  <input className="text-input" style={{ width: 72 }} placeholder="如 瓶" value={r.unit_name} onChange={(e) => setUnitRows((rows) => rows.map((x, i) => (i === idx ? { ...x, unit_name: e.target.value } : x)))} />
++                  <span>=</span>
++                  <input className="text-input tnum" style={{ width: 88 }} type="number" step="0.001" value={r.factor_to_base} onChange={(e) => setUnitRows((rows) => rows.map((x, i) => (i === idx ? { ...x, factor_to_base: e.target.value } : x)))} />
++                  <span>{unitBase}</span>
++                  <button type="button" className="btn btn-xs btn-soft" onClick={() => setUnitRows((rows) => rows.filter((_, i) => i !== idx))}>删除</button>
++                </div>
++              ))}
++              <button type="button" className="btn btn-sm btn-soft" onClick={() => setUnitRows((rows) => [...rows, { unit_name: '', factor_to_base: '1', notes: '' }])}>+ 添加单位</button>
++              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'units'} onClick={() => void saveUnits()} data-cc-save-units="1">{busy === 'units' ? '保存中…' : '保存换算'}</button>
++            </div>
++          </section>
++        )}
++
++        {tab === 'changeover' && getSub('changeover', 'matrix') === 'analog' && (
++          <section className="card cc-card">
++            <div className="cc-card-head"><div><h3>新品冷启动类比映射</h3><p>历史销量不足的新品按指定类比单品或同品类均值生成初始预测。</p></div></div>
++            <div className="cc-inline-form">
++              <label>新品 SKU
++                <select className="text-input" value={analogSku} onChange={(e) => setAnalogSku(e.target.value)}>
++                  {skuChoices.map((s) => <option key={txt(s.sku_id)} value={txt(s.sku_id)}>{txt(s.sku_id)} · {txt(s.sku_name)}</option>)}
++                </select>
+               </label>
+-              <label>优先级
+-                <input className="text-input tnum" style={{ width: 64 }} type="number" min={1} max={999} value={custRuleForm.priority} onChange={(e) => setCustRuleForm((f) => ({ ...f, priority: e.target.value }))} />
++              <label>类比商品
++                <select className="text-input" value={analogTarget} onChange={(e) => setAnalogTarget(e.target.value)}>
++                  <option value="">同品类自动均值</option>
++                  {skuChoices.map((s) => <option key={txt(s.sku_id)} value={txt(s.sku_id)}>{txt(s.sku_id)} · {txt(s.sku_name)}</option>)}
++                </select>
+               </label>
+-              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'cust-rule'} onClick={() => void saveCustomerRule()} data-cc-cr-save="1">
+-                {busy === 'cust-rule' ? '保存中…' : custRuleForm.rule_id ? '更新规则' : '新增规则'}
++              <label>缩放系数<input className="text-input tnum" style={{ width: 80 }} type="number" step="0.05" value={analogScale} onChange={(e) => setAnalogScale(e.target.value)} /></label>
++              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'analog'} onClick={() => void saveAnalog()}>保存映射</button>
++            </div>
++            <div className="cc-hint-line" style={{ marginTop: 10 }}>
++              当前映射：{boot.analog_map.length === 0 ? '暂无（默认按同品类均值）' : boot.analog_map.map((a) => `${txt(a.sku_id)} ← ${txt(a.analog_sku_id)} ×${txt(a.scale_factor)}`).join('；')}
++            </div>
++          </section>
++        )}
++
++        {/* ==================== 4. 核心计划参数 ==================== */}
++        {tab === 'rules' && (
++          <>
++            <section className="card cc-card">
++              <div className="cc-card-head">
++                <div><h3>高频核心参数</h3><p>最近更新：{boot.rules.updated_by} · {boot.rules.updated_at}</p></div>
++                <span className="pill pill-neutral">{effectiveCoreFields.length} 项</span>
++              </div>
++              <div className="cc-rule-grid">
++                {effectiveCoreFields.map((f) => (
++                  <div className="cc-rule-field" key={f.key}>
++                    <div className="cc-rule-label">
++                      <strong>{f.label}</strong>
++                      {f.help && <span>{f.help}</span>}
++                    </div>
++                    <FieldInput field={f} value={ruleDraft[f.key]} onChange={(v) => setRuleDraft((d) => ({ ...d, [f.key]: v }))} dataAttr={`${f._group}.${f.key}`} />
++                  </div>
++                ))}
++              </div>
++            </section>
++
++            {advFieldCount > 0 && (
++              <button type="button" className="settings-adv-toggle" onClick={() => setShowAdvRules((v) => !v)}>
++                <span>{showAdvRules ? '收起高级计划参数' : `展开高级计划参数（${advFieldCount} 项低频参数）`}</span>
++                <span>{showAdvRules ? '▲' : '▼'}</span>
+               </button>
++            )}
++
++            {showAdvRules && advRuleGroups.map((g) => (
++              <section className="card cc-card" key={g.group_key} id={`cc-rule-${g.group_key}`}>
++                <div className="cc-card-head">
++                  <div><h3>{g.title}</h3><p>{g.subtitle}</p></div>
++                  <span className="pill pill-neutral">{g.fields.length} 项</span>
++                </div>
++                <div className="cc-rule-grid">
++                  {g.fields.map((f) => (
++                    <div className="cc-rule-field" key={f.key}>
++                      <div className="cc-rule-label">
++                        <strong>{f.label}</strong>
++                        {f.help && <span>{f.help}</span>}
++                      </div>
++                      <FieldInput field={f} value={ruleDraft[f.key]} onChange={(v) => setRuleDraft((d) => ({ ...d, [f.key]: v }))} dataAttr={`${g.group_key}.${f.key}`} />
++                    </div>
++                  ))}
++                </div>
++              </section>
++            ))}
++          </>
++        )}
++
++        {/* ==================== 5. 客户效期规则（唯一入口） ==================== */}
++        {tab === 'customer' && (
++          <section className="card cc-card" data-cc-master-cust-rules="1">
++            <div className="cc-inline-form">
++              <label>客户名称<input className="text-input" style={{ width: 130 }} placeholder="如 山姆会员店" value={custRuleForm.customer_name} onChange={(e) => setCustRuleForm((f) => ({ ...f, customer_name: e.target.value }))} data-cc-cr-cust="1" /></label>
++              <label>销售渠道<input className="text-input" style={{ width: 100 }} placeholder="如 KA/电商" value={custRuleForm.channel} onChange={(e) => setCustRuleForm((f) => ({ ...f, channel: e.target.value }))} data-cc-cr-chan="1" /></label>
++              <label>允收红线(%)<input className="text-input tnum" style={{ width: 82 }} type="number" step="0.1" min={10} max={99} value={custRuleForm.min_accept_pct} onChange={(e) => setCustRuleForm((f) => ({ ...f, min_accept_pct: e.target.value }))} data-cc-cr-pct="1" /></label>
++              <label>质检放行(h)<input className="text-input tnum" style={{ width: 72 }} type="number" min={0} max={168} value={custRuleForm.qa_hold_hours} onChange={(e) => setCustRuleForm((f) => ({ ...f, qa_hold_hours: e.target.value }))} /></label>
++              <label>优先级<input className="text-input tnum" style={{ width: 64 }} type="number" min={1} max={999} value={custRuleForm.priority} onChange={(e) => setCustRuleForm((f) => ({ ...f, priority: e.target.value }))} /></label>
++              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'cust-rule'} onClick={() => void saveCustomerRule()} data-cc-cr-save="1">{busy === 'cust-rule' ? '保存中…' : custRuleForm.rule_id ? '更新规则' : '新增规则'}</button>
+               {custRuleForm.rule_id && (
+-                <button type="button" className="btn btn-sm btn-ghost" onClick={() => setCustRuleForm({ rule_id: '', customer_name: '', channel: '', min_accept_pct: '66.7', qa_hold_hours: '0', priority: '50' })}>取消编辑</button>
++                <button type="button" className="btn btn-sm btn-ghost" onClick={() => setCustRuleForm({ rule_id: '', customer_name: '', channel: '', min_accept_pct: '66.7', qa_hold_hours: '0', priority: '50' })}>取消</button>
+               )}
+             </div>
+-            <div className="tbl-wrap" style={{ marginTop: 8 }}>
++            <div className="tbl-wrap" style={{ marginTop: 12 }}>
+               <table className="tbl cc-table">
+-                <thead><tr><th>规则号</th><th>客户</th><th>渠道</th><th>剩余效期允收红线%</th><th>专属质检放行(h)</th><th>优先级</th><th /></tr></thead>
++                <thead><tr><th>规则号</th><th>客户</th><th>渠道</th><th>剩余效期允收红线</th><th>专属质检放行(h)</th><th>优先级</th><th /></tr></thead>
+                 <tbody>
+                   {boot.customer_rules.length === 0 && (
+-                    <tr><td colSpan={7} className="cc-empty">暂无客户专属效期规则，可在上方新增</td></tr>
++                    <tr><td colSpan={7} className="cc-empty">暂无客户专属规则，默认按全局效期红线执行</td></tr>
+                   )}
+                   {boot.customer_rules.map((r) => (
+                     <tr key={txt(r.rule_id)}>
+-                      <td>{txt(r.rule_id)}</td>
+-                      <td>{txt(r.customer_name) || '（任意）'}</td>
+-                      <td>{txt(r.channel) || '（任意）'}</td>
+-                      <td className="tnum">{fmtNum(num(r.min_accept_pct), 2)}%</td>
++                      <td className="tnum">{txt(r.rule_id)}</td>
++                      <td><strong>{txt(r.customer_name) || '任意客户'}</strong></td>
++                      <td>{txt(r.channel) || '任意渠道'}</td>
++                      <td className="tnum">{fmtNum(num(r.min_accept_pct), 1)}%</td>
+                       <td className="tnum">{txt(r.qa_hold_hours)}</td>
+                       <td className="tnum">{txt(r.priority)}</td>
+                       <td className="cc-row-actions">
+-                        <button
+-                          type="button"
+-                          className="btn btn-xs btn-soft"
+-                          onClick={() => setCustRuleForm({
+-                            rule_id: txt(r.rule_id),
+-                            customer_name: txt(r.customer_name),
+-                            channel: txt(r.channel),
+-                            min_accept_pct: String(num(r.min_accept_pct, 66.7)),
+-                            qa_hold_hours: String(num(r.qa_hold_hours, 0)),
+-                            priority: String(num(r.priority, 50)),
+-                          })}
+-                        >编辑</button>
++                        <button type="button" className="btn btn-xs btn-soft" onClick={() => setCustRuleForm({ rule_id: txt(r.rule_id), customer_name: txt(r.customer_name), channel: txt(r.channel), min_accept_pct: String(num(r.min_accept_pct, 66.7)), qa_hold_hours: String(num(r.qa_hold_hours, 0)), priority: String(num(r.priority, 50)) })}>编辑</button>
+                         <button type="button" className="btn btn-xs btn-ghost" disabled={busy === 'cust-rule-del'} onClick={() => void deleteCustomerRule(txt(r.rule_id))}>删除</button>
+                       </td>
+                     </tr>
+@@ -1478,259 +1591,136 @@ export default function ConfigCenterPage() {
+               </table>
+             </div>
+           </section>
+-        </div>
+-      )}
++        )}
+ 
+-      {tab === 'rules' && (
+-        <div className="cc-panel" data-cc-panel="rules">
+-          <section className="card cc-card cc-preset-card">
+-            <div className="cc-card-head">
+-              <div>
+-                <h3>唯一开箱预设：{txt(boot.rules.preset?.template_name, '食品制造默认规则')}</h3>
+-                <p>{txt(boot.rules.preset?.description)} 全站仅此一套预设，仅负责一键回填默认值，所有参数仍写入同一份规则存储。</p>
+-              </div>
+-              <div className="cc-actions">
+-                <button type="button" className="btn btn-sm btn-soft" disabled={busy === 'preset'} onClick={() => void applyPreset()} data-cc-preset-btn="1">{busy === 'preset' ? '回填中…' : '一键回填默认规则'}</button>
++        {/* ==================== 6. 数据导入与对账 ==================== */}
++        {tab === 'data' && getSub('data', 'import') === 'import' && (
++          <>
++            <section className="card cc-card">
++              <div className="cc-card-head">
++                <div><h3>上传业务表格</h3><p>支持 CSV / XLSX，正常行直接入库，异常行自动进入下方隔离区。</p></div>
++                <label className="btn btn-sm btn-primary cc-upload-btn">
++                  {busy === 'upload' ? '上传校验中…' : '选择文件并上传'}
++                  <input type="file" accept=".csv,.xlsx,.xlsm" data-cc-upload="1" style={{ display: 'none' }} disabled={busy === 'upload'} onChange={(e) => { const f = e.target.files?.[0] || null; e.target.value = ''; void handleUpload(f); }} />
++                </label>
+               </div>
+-            </div>
+-            <div className="cc-policy-meta">最近更新：{boot.rules.updated_by} · {boot.rules.updated_at} · 共 {Object.keys(changedPatch).length} 项未保存修改</div>
+-            <div className="cc-actions">
+-              <button type="button" className="btn btn-sm btn-primary" disabled={busy !== '' || Object.keys(changedPatch).length === 0} onClick={() => void saveRules('immediate')} data-cc-save-rules="immediate">
+-                {busy === 'rule-save' ? '保存中…' : '保存并立即生效'}
+-              </button>
+-              <button type="button" className="btn btn-sm btn-soft" disabled={busy !== '' || Object.keys(changedPatch).length === 0} onClick={() => void saveRules('pending')} data-cc-save-rules="pending">
+-                {busy === 'rule-cr' ? '提交中…' : '生成变更单（审批后生效）'}
+-              </button>
+-            </div>
+-          </section>
++              {uploadResult && (
++                <div className="cc-upload-result">
++                  <strong>{txt(uploadResult.message)}</strong>
++                  <span>批次 {txt(uploadResult.batch_id)} · 总行 {txt(uploadResult.total_rows)} · 新增 {txt(uploadResult.inserted_rows)} / 更新 {txt(uploadResult.updated_rows)} / 隔离 {txt(uploadResult.quarantined_rows)}</span>
++                </div>
++              )}
++            </section>
+ 
+-          {(boot.rules.groups || []).map((g) => (
+-            <section className="card cc-card" key={g.group_key} id={`cc-rule-${g.group_key}`}>
++            <section className="card cc-card" id="cc-quarantine">
+               <div className="cc-card-head">
+-                <div><h3>{g.title}</h3><p>{g.subtitle}</p></div>
+-                <span className="pill pill-neutral">{g.fields.length} 项</span>
++                <div><h3>异常数据隔离区</h3><p>修正后重新校验通过即写入主表。</p></div>
++                <span className="pill pill-warn">{boot.quarantine.pending_count} 条待处理</span>
+               </div>
+-              <div className="cc-rule-grid">
+-                {g.fields.map((f) => (
+-                  <div className="cc-rule-field" key={f.key}>
+-                    <div className="cc-rule-label">
+-                      <strong>{f.label}</strong>
+-                      {f.help && <span>{f.help}</span>}
+-                    </div>
+-                    <FieldInput
+-                      field={f}
+-                      value={ruleDraft[f.key]}
+-                      onChange={(v) => setRuleDraft((d) => ({ ...d, [f.key]: v }))}
+-                      dataAttr={`${g.group_key}.${f.key}`}
+-                    />
+-                  </div>
+-                ))}
++              <div className="tbl-wrap">
++                <table className="tbl cc-table">
++                  <thead><tr><th>发现时间</th><th>来源</th><th>对象</th><th>异常原因</th><th>状态</th><th>操作</th></tr></thead>
++                  <tbody>
++                    {boot.quarantine.items.length === 0 && (
++                      <tr><td colSpan={6} className="cc-empty">当前没有待处理的异常导入行</td></tr>
++                    )}
++                    {boot.quarantine.items.map((q) => (
++                      <tr key={txt(q.item_id)}>
++                        <td className="tnum">{txt(q.detected_at)}</td>
++                        <td>{txt(q.source_system)}</td>
++                        <td>{txt(q.entity)}</td>
++                        <td className="cc-issue-cell">{txt(q.issue)}</td>
++                        <td><span className={`pill ${txt(q.status) === '待处置' ? 'pill-warn' : 'pill-ok'}`}>{txt(q.status)}</span></td>
++                        <td>
++                          {txt(q.status) === '待处置' ? (
++                            <div className="cc-row-actions">
++                              <button type="button" className="btn btn-xs btn-primary" data-cc-fix={txt(q.item_id)} onClick={() => {
++                                const raw = (q.raw_fields as Dict) || {};
++                                const get = (keys: string[]) => { for (const k of keys) { if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') return String(raw[k]); } return ''; };
++                                setQuarantineFix({ item: q, fields: { sku_id: get(['SKU', 'sku_id', '商品编码', 'sku']), week_start: get(['周起始', '日期', 'date', 'week_start']), actual_qty: get(['销量', 'actual_qty', '数量', 'qty']), unit: get(['单位', 'unit']), channel: get(['渠道', 'channel']), warehouse_code: get(['仓库编码', '仓库', 'warehouse_code', 'warehouse']) } });
++                              }}>修正</button>
++                              <button type="button" className="btn btn-xs btn-ghost" onClick={() => apiPost(`/config-center/quarantine/${encodeURIComponent(txt(q.item_id))}/ignore`, { actor: currentUser.display_name }).then(() => { pushToast('ok', '已忽略'); load(); }).catch((e: Error) => pushToast('err', e.message))}>忽略</button>
++                            </div>
++                          ) : <span className="cc-muted">{txt(q.resolved_at)}</span>}
++                        </td>
++                      </tr>
++                    ))}
++                  </tbody>
++                </table>
+               </div>
+             </section>
+-          ))}
++          </>
++        )}
+ 
++        {tab === 'data' && getSub('data', 'import') === 'recon' && (
+           <section className="card cc-card">
+             <div className="cc-card-head">
+-              <div><h3>客户效期允收红线（按客户/渠道覆盖默认值）</h3><p>出货校验与 FEFO 批次扣减按「客户专属 &gt; 渠道 &gt; 默认」匹配，支持直接新增、编辑与删除。</p></div>
+-              <span className="pill pill-neutral">{boot.customer_rules.length} 条</span>
++              <div><h3>ERP / WMS 每日账实对账</h3><p>差异超过 {boot.reconciliation.threshold_pct}% 触发熔断保护。</p></div>
++              <button type="button" className="btn btn-sm btn-primary" onClick={() => apiPost('/governance/reconciliation/run').then(() => { pushToast('ok', '已完成对账'); load(); }).catch((e: Error) => pushToast('err', e.message))}>立即对账</button>
+             </div>
+-            <div className="cc-inline-form">
+-              <label>客户名称
+-                <input className="text-input" style={{ width: 120 }} placeholder="如 山姆会员店" value={custRuleForm.customer_name} onChange={(e) => setCustRuleForm((f) => ({ ...f, customer_name: e.target.value }))} />
+-              </label>
+-              <label>销售渠道
+-                <input className="text-input" style={{ width: 100 }} placeholder="如 KA/电商" value={custRuleForm.channel} onChange={(e) => setCustRuleForm((f) => ({ ...f, channel: e.target.value }))} />
+-              </label>
+-              <label>允收红线(%)
+-                <input className="text-input tnum" style={{ width: 80 }} type="number" step="0.1" min={10} max={99} value={custRuleForm.min_accept_pct} onChange={(e) => setCustRuleForm((f) => ({ ...f, min_accept_pct: e.target.value }))} />
+-              </label>
+-              <label>质检放行(h)
+-                <input className="text-input tnum" style={{ width: 72 }} type="number" min={0} max={168} value={custRuleForm.qa_hold_hours} onChange={(e) => setCustRuleForm((f) => ({ ...f, qa_hold_hours: e.target.value }))} />
+-              </label>
+-              <label>优先级
+-                <input className="text-input tnum" style={{ width: 64 }} type="number" min={1} max={999} value={custRuleForm.priority} onChange={(e) => setCustRuleForm((f) => ({ ...f, priority: e.target.value }))} />
+-              </label>
+-              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'cust-rule'} onClick={() => void saveCustomerRule()}>
+-                {busy === 'cust-rule' ? '保存中…' : custRuleForm.rule_id ? '更新规则' : '新增规则'}
+-              </button>
++            <div className="cc-kpi-row cc-kpi-row-compact" style={{ marginBottom: 12 }}>
++              <div className="cc-kpi"><span>ERP 账面</span><strong>{fmtNum(num(boot.reconciliation.today.erp_qty), 0)}</strong><small>箱</small></div>
++              <div className="cc-kpi"><span>WMS 实盘</span><strong>{fmtNum(num(boot.reconciliation.today.wms_qty), 0)}</strong><small>箱</small></div>
++              <div className="cc-kpi"><span>差异率</span><strong>{txt(boot.reconciliation.today.diff_pct)}%</strong><small>{txt(boot.reconciliation.today.status)}</small></div>
+             </div>
+-            <div className="tbl-wrap" style={{ marginTop: 8 }}>
++            <div className="tbl-wrap">
+               <table className="tbl cc-table">
+-                <thead><tr><th>规则号</th><th>客户</th><th>渠道</th><th>剩余效期允收红线%</th><th>专属质检放行(h)</th><th>优先级</th><th /></tr></thead>
++                <thead><tr><th>对账日</th><th>ERP</th><th>WMS</th><th>差异率</th><th>状态</th><th>说明</th></tr></thead>
+                 <tbody>
+-                  {boot.customer_rules.map((r) => (
+-                    <tr key={txt(r.rule_id)}>
+-                      <td>{txt(r.rule_id)}</td>
+-                      <td>{txt(r.customer_name) || '（任意）'}</td>
+-                      <td>{txt(r.channel) || '（任意）'}</td>
+-                      <td className="tnum">{fmtNum(num(r.min_accept_pct), 2)}%</td>
+-                      <td className="tnum">{txt(r.qa_hold_hours)}</td>
+-                      <td className="tnum">{txt(r.priority)}</td>
+-                      <td className="cc-row-actions">
+-                        <button type="button" className="btn btn-xs btn-soft" onClick={() => setCustRuleForm({ rule_id: txt(r.rule_id), customer_name: txt(r.customer_name), channel: txt(r.channel), min_accept_pct: String(num(r.min_accept_pct, 66.7)), qa_hold_hours: String(num(r.qa_hold_hours, 0)), priority: String(num(r.priority, 50)) })}>编辑</button>
+-                        <button type="button" className="btn btn-xs btn-ghost" disabled={busy === 'cust-rule-del'} onClick={() => void deleteCustomerRule(txt(r.rule_id))}>删除</button>
+-                      </td>
+-                    </tr>
++                  {boot.reconciliation.history.slice().reverse().map((r) => (
++                    <tr key={txt(r.recon_date)}><td className="tnum">{txt(r.recon_date)}</td><td className="tnum">{fmtNum(num(r.erp_qty), 0)}</td><td className="tnum">{fmtNum(num(r.wms_qty), 0)}</td><td className="tnum">{txt(r.diff_pct)}%</td><td><span className={`pill ${txt(r.status) === '熔断' ? 'pill-risk' : 'pill-ok'}`}>{txt(r.status)}</span></td><td className="cc-issue-cell">{txt(r.note)}</td></tr>
+                   ))}
+                 </tbody>
+               </table>
+             </div>
+           </section>
++        )}
+ 
++        {tab === 'data' && getSub('data', 'import') === 'sources' && (
+           <section className="card cc-card">
+-            <div className="cc-card-head"><div><h3>日常高频入口：一键全链路计划 / 定时调度 / 待确认口径 / 根因复盘</h3><p>从原运维深层移出，计划员可直接在此触发与回看。</p></div></div>
+-            <div className="cc-quick-inline">
+-              <button type="button" className="btn btn-sm btn-soft" disabled={busy === 'auto'} onClick={async () => {
+-                setBusy('auto');
+-                try {
+-                  const res = await apiPost<Dict>('/auto-plan/run', { factory: 'all', trigger_source: '配置与排障中心一键触发', actor: currentUser.display_name });
+-                  const msg = `全链路计划已触发：${txt(res.run_id)} ${txt(res.status)}`;
+-                  pushToast('ok', msg);
+-                  setQuickResult({ title: '全链路计划运行回执', text: pretty(res, 2000) });
+-                  refreshAll();
+-                } catch (e) {
+-                  pushToast('err', e instanceof Error ? e.message : '触发失败');
+-                } finally { setBusy(''); }
+-              }}>{busy === 'auto' ? '运行中…' : '一键运行全链路计划'}</button>
+-              <button type="button" className="btn btn-sm btn-soft" onClick={() => apiGet<Dict>('/auto-plan/schedule').then((s) => { setQuickResult({ title: '定时调度状态', text: `定时调度：${s.is_enabled ? '已开启' : '已关闭'}\n节奏：${txt(s.cadence)} · 下次运行 ${txt(s.next_run_at) || '—'}\n最近运行：${txt(s.last_run_at) || '—'}（${txt(s.last_run_id) || '—'}）` }); pushToast('info', `定时调度：${s.is_enabled ? '已开启' : '已关闭'} · 下次 ${txt(s.next_run_at) || '—'}`); }).catch((e: Error) => pushToast('err', e.message))}>查看定时调度</button>
+-              <button type="button" className="btn btn-sm btn-soft" onClick={() => apiGet<Dict>('/ops/root-cause-audit', { factory: 'all' }).then((r) => { setQuickResult({ title: '计划失真根因复盘', text: pretty(r, 3000) }); pushToast('info', '已加载计划失真根因复盘'); }).catch((e: Error) => pushToast('err', e.message))}>计划失真根因复盘</button>
+-              <button type="button" className="btn btn-sm btn-soft" onClick={() => apiGet<{ items: Dict[] }>('/clarifications', { status: '待回答' }).then((r) => { const items = r.items || []; setQuickResult({ title: `AI 待确认口径（${items.length} 条）`, text: items.length === 0 ? '当前没有待确认口径' : items.map((it) => `${txt(it.clarification_id)} · ${txt(it.domain)} · ${txt(it.owner_role)}\n问题：${txt(it.question)}\n可选：${Array.isArray(it.options) ? it.options.map((o) => txt(o)).join(' / ') : '—'}\n建议：${txt(it.recommended_option) || '—'}`).join('\n\n') }); pushToast('info', `待确认口径 ${items.length} 条`); }).catch((e: Error) => pushToast('err', e.message))}>AI 待确认口径</button>
++            <div className="tbl-wrap">
++              <table className="tbl cc-table">
++                <thead><tr><th>数据源</th><th>类型</th><th>接入方式</th><th>同步频率</th><th>状态</th></tr></thead>
++                <tbody>
++                  {boot.data_sources.map((d) => (
++                    <tr key={txt(d.source_name)}><td><strong>{txt(d.source_name)}</strong></td><td>{txt(d.source_type)}</td><td>{txt(d.mode)}</td><td>{txt(d.frequency)}</td><td><span className={`pill ${txt(d.status) === '正常' ? 'pill-ok' : 'pill-warn'}`}>{txt(d.status)}</span></td></tr>
++                  ))}
++                </tbody>
++              </table>
+             </div>
+-            {quickResult && (
+-              <div className="cc-upload-result" data-cc-quick-result="1">
+-                <strong>{quickResult.title}</strong>
+-                <pre className="cc-pre">{quickResult.text}</pre>
+-              </div>
+-            )}
+           </section>
+-        </div>
+-      )}
++        )}
+ 
+-      {tab === 'data' && (
+-        <div className="cc-panel" data-cc-panel="data">
++        {/* ==================== 7. 快照与审计 ==================== */}
++        {tab === 'audit' && getSub('audit', 'snapshots') === 'snapshots' && (
+           <section className="card cc-card">
+             <div className="cc-card-head">
+-              <div><h3>上传业务表格（异构表格 AI 智能导入 / 真实校验隔离）</h3><p>支持 CSV/XLSX，列名中英文自动映射（SKU、日期/周起始、销量/数量、单位、仓库、渠道、断货天数等）。缺仓码、异常单位、未知 SKU、重复行等自动进入下方隔离区，正常行直接入库。</p></div>
+-              <label className="btn btn-sm btn-primary cc-upload-btn">
+-                {busy === 'upload' ? '上传校验中…' : '选择文件并上传'}
+-                <input type="file" accept=".csv,.xlsx,.xlsm" data-cc-upload="1" style={{ display: 'none' }} disabled={busy === 'upload'} onChange={(e) => { const f = e.target.files?.[0] || null; e.target.value = ''; void handleUpload(f); }} />
+-              </label>
++              <div><h3>安全快照</h3><p>可随时一键回滚至历史规则与计划状态。</p></div>
++              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'snapshot'} onClick={() => void createSnapshot()}>{busy === 'snapshot' ? '创建中…' : '+ 创建快照'}</button>
+             </div>
+-            {uploadResult && (
+-              <div className="cc-upload-result">
+-                <strong>{txt(uploadResult.message)}</strong>
+-                <span>批次 {txt(uploadResult.batch_id)} · 总行 {txt(uploadResult.total_rows)} · 新增 {txt(uploadResult.inserted_rows)} / 更新 {txt(uploadResult.updated_rows)} / 隔离 {txt(uploadResult.quarantined_rows)}</span>
+-                {Boolean(uploadResult.columns_mapped) && <code>{pretty(uploadResult.columns_mapped, 600)}</code>}
+-              </div>
+-            )}
+-          </section>
+-
+-          <div className="cc-kpi-row">
+-            <div className="cc-kpi"><span>待处置异常行</span><strong>{boot.quarantine.pending_count}</strong><small>影响 {boot.quarantine.pending_rows} 行</small></div>
+-            <div className="cc-kpi"><span>已处置异常行</span><strong>{boot.quarantine.resolved_count}</strong><small>修正回写 / 忽略</small></div>
+-            <div className="cc-kpi"><span>待审批变更单</span><strong>{boot.change_requests.pending_count}</strong><small>批准后生效 / 驳回不变</small></div>
+-            <div className="cc-kpi"><span>可回滚快照</span><strong>{boot.snapshots.rollbackable}</strong><small>配置与计划一键回滚</small></div>
+-          </div>
+-
+-          <section className="card cc-card" id="cc-quarantine">
+-            <div className="cc-card-head"><div><h3>脏数据隔离区（仅来自真实上传/同步校验）</h3><p>点击「修正并回写」修订异常字段并重新校验，通过后真实写入销量主表并把状态置为已修正。</p></div><span className="pill pill-warn">{boot.quarantine.pending_count} 条待处置</span></div>
+             <div className="tbl-wrap">
+               <table className="tbl cc-table">
+-                <thead><tr><th>发现时间</th><th>来源</th><th>对象</th><th>异常原因</th><th>原始值</th><th>状态</th><th>操作</th></tr></thead>
++                <thead><tr><th>快照号</th><th>域</th><th>说明</th><th>操作人</th><th>状态</th><th>时间</th><th /></tr></thead>
+                 <tbody>
+-                  {boot.quarantine.items.length === 0 && (
+-                    <tr><td colSpan={7} className="cc-empty">暂无异常行：上传一份含缺仓码/异常单位/重复行的表格后，异常行会出现在这里</td></tr>
+-                  )}
+-                  {boot.quarantine.items.map((q) => (
+-                    <tr key={txt(q.item_id)}>
+-                      <td className="tnum">{txt(q.detected_at)}</td>
+-                      <td>{txt(q.source_system)}</td>
+-                      <td>{txt(q.entity)}</td>
+-                      <td className="cc-issue-cell">{txt(q.issue)}</td>
+-                      <td className="cc-raw-cell" title={txt(q.raw_value)}>{txt(q.raw_value).slice(0, 80)}</td>
+-                      <td><span className={`pill ${txt(q.status) === '待处置' ? 'pill-warn' : 'pill-ok'}`}>{txt(q.status)}</span></td>
+-                      <td>
+-                        {txt(q.status) === '待处置' ? (
+-                          <div className="cc-row-actions">
+-                            <button type="button" className="btn btn-xs btn-primary" data-cc-fix={txt(q.item_id)} onClick={() => {
+-                              const raw = (q.raw_fields as Dict) || {};
+-                              const get = (keys: string[]) => { for (const k of keys) { if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') return String(raw[k]); } return ''; };
+-                              setQuarantineFix({
+-                                item: q,
+-                                fields: {
+-                                  sku_id: get(['SKU', 'sku_id', '商品编码', 'sku']),
+-                                  week_start: get(['周起始', '日期', 'date', 'week_start']),
+-                                  actual_qty: get(['销量', 'actual_qty', '数量', 'qty']),
+-                                  unit: get(['单位', 'unit']),
+-                                  channel: get(['渠道', 'channel']),
+-                                  warehouse_code: get(['仓库编码', '仓库', 'warehouse_code', 'warehouse']),
+-                                },
+-                              });
+-                            }}>修正并回写</button>
+-                            <button type="button" className="btn btn-xs btn-ghost" onClick={() => apiPost(`/config-center/quarantine/${encodeURIComponent(txt(q.item_id))}/ignore`, { actor: currentUser.display_name }).then(() => { pushToast('ok', '已忽略该异常行'); load(); }).catch((e: Error) => pushToast('err', e.message))}>忽略</button>
+-                          </div>
+-                        ) : (
+-                          <span className="cc-muted">{txt(q.resolved_at)}</span>
+-                        )}
+-                      </td>
++                  {boot.snapshots.items.length === 0 && <tr><td colSpan={7} className="cc-empty">暂无安全快照</td></tr>}
++                  {boot.snapshots.items.map((sn) => (
++                    <tr key={txt(sn.snapshot_id)}>
++                      <td className="tnum"><strong>{txt(sn.snapshot_id)}</strong></td><td>{txt(sn.domain)}</td><td>{txt(sn.action_label)}</td><td>{['undefined', 'null', 'None', ''].includes(txt(sn.actor)) ? '系统' : txt(sn.actor)}</td>
++                      <td><span className={`pill ${txt(sn.status) === '可回滚' ? 'pill-ok' : 'pill-neutral'}`}>{txt(sn.status)}</span></td>
++                      <td className="tnum">{txt(sn.created_at).slice(0, 19)}</td>
++                      <td>{txt(sn.status) === '可回滚' && <button type="button" className="btn btn-xs btn-soft" disabled={busy === `snap-${txt(sn.snapshot_id)}`} onClick={() => void rollbackSnapshot(txt(sn.snapshot_id))}>一键回滚</button>}</td>
+                     </tr>
+                   ))}
+                 </tbody>
+               </table>
+             </div>
+           </section>
++        )}
+ 
+-          <div className="cc-grid-2">
+-            <section className="card cc-card">
+-              <div className="cc-card-head">
+-                <div><h3>每日账实对账（真实数据）</h3><p>{boot.reconciliation.source_note}；差异超过 {boot.reconciliation.threshold_pct}% 熔断锁死下发。</p></div>
+-                <button type="button" className="btn btn-sm btn-soft" onClick={() => apiPost('/governance/reconciliation/run').then(() => { pushToast('ok', '已按当前真实库存台账重算对账'); load(); }).catch((e: Error) => pushToast('err', e.message))}>立即对账</button>
+-              </div>
+-              <div className="cc-kpi-row cc-kpi-row-compact">
+-                <div className="cc-kpi"><span>ERP 账面</span><strong>{fmtNum(num(boot.reconciliation.today.erp_qty), 0)}</strong><small>箱（三仓台账）</small></div>
+-                <div className="cc-kpi"><span>WMS 实盘</span><strong>{fmtNum(num(boot.reconciliation.today.wms_qty), 0)}</strong><small>箱</small></div>
+-                <div className="cc-kpi"><span>差异率</span><strong>{txt(boot.reconciliation.today.diff_pct)}%</strong><small>{txt(boot.reconciliation.today.status)}</small></div>
+-              </div>
+-              <div className="tbl-wrap">
+-                <table className="tbl cc-table">
+-                  <thead><tr><th>对账日</th><th>ERP</th><th>WMS</th><th>差异率</th><th>状态</th><th>说明</th></tr></thead>
+-                  <tbody>
+-                    {boot.reconciliation.history.slice().reverse().map((r) => (
+-                      <tr key={txt(r.recon_date)}><td className="tnum">{txt(r.recon_date)}</td><td className="tnum">{fmtNum(num(r.erp_qty), 0)}</td><td className="tnum">{fmtNum(num(r.wms_qty), 0)}</td><td className="tnum">{txt(r.diff_pct)}%</td><td><span className={`pill ${txt(r.status) === '熔断' ? 'pill-risk' : 'pill-ok'}`}>{txt(r.status)}</span></td><td className="cc-issue-cell">{txt(r.note)}</td></tr>
+-                    ))}
+-                  </tbody>
+-                </table>
+-              </div>
+-            </section>
+-
+-            <section className="card cc-card">
+-              <div className="cc-card-head">
+-                <div><h3>安全快照与一键回滚</h3><p>配置变更批准前自动拍快照；支持手动创建并随时回滚至历史规则与计划状态。</p></div>
+-                <button type="button" className="btn btn-sm btn-soft" disabled={busy === 'snapshot'} onClick={() => void createSnapshot()}>{busy === 'snapshot' ? '创建中…' : '创建安全快照'}</button>
+-              </div>
+-              <div className="tbl-wrap">
+-                <table className="tbl cc-table">
+-                  <thead><tr><th>快照号</th><th>域</th><th>操作说明</th><th>操作人</th><th>状态</th><th>时间</th><th /></tr></thead>
+-                  <tbody>
+-                    {boot.snapshots.items.length === 0 && <tr><td colSpan={7} className="cc-empty">暂无快照：批准变更单或手动创建后展示</td></tr>}
+-                    {boot.snapshots.items.map((sn) => (
+-                      <tr key={txt(sn.snapshot_id)}>
+-                        <td className="tnum"><strong>{txt(sn.snapshot_id)}</strong></td><td>{txt(sn.domain)}</td><td>{txt(sn.action_label)}</td><td>{['undefined', 'null', 'None', ''].includes(txt(sn.actor)) ? '系统' : txt(sn.actor)}</td>
+-                        <td><span className={`pill ${txt(sn.status) === '可回滚' ? 'pill-ok' : 'pill-neutral'}`}>{txt(sn.status)}</span></td>
+-                        <td className="tnum">{txt(sn.created_at).slice(0, 19)}</td>
+-                        <td>{txt(sn.status) === '可回滚' && <button type="button" className="btn btn-xs btn-soft" disabled={busy === `snap-${txt(sn.snapshot_id)}`} onClick={() => void rollbackSnapshot(txt(sn.snapshot_id))}>一键回滚</button>}</td>
+-                      </tr>
+-                    ))}
+-                  </tbody>
+-                </table>
+-              </div>
+-            </section>
+-          </div>
+-
++        {tab === 'audit' && getSub('audit', 'snapshots') === 'changes' && (
+           <section className="card cc-card">
+-            <div className="cc-card-head"><div><h3>统一变更单（变更前后 Diff · 审批生效 · 驳回不变更）</h3><p>在「计划与排程规则」点击「生成变更单」后在此审批；批准时先拍配置快照，再正式写入唯一规则源。</p></div><span className="pill pill-neutral">待审批 {boot.change_requests.pending_count}</span></div>
+             <div className="cc-cr-list">
+-              {boot.change_requests.items.length === 0 && <div className="cc-empty">暂无变更单：在规则页修改参数并点击「生成变更单」即出现</div>}
++              {boot.change_requests.items.length === 0 && <div className="cc-empty">暂无变更审批单</div>}
+               {boot.change_requests.items.map((cr) => {
+                 const diffs = Array.isArray(cr.diff) ? (cr.diff as Dict[]) : [];
+                 return (
+@@ -1739,7 +1729,7 @@ export default function ConfigCenterPage() {
+                       <div>
+                         <strong className="tnum">{txt(cr.cr_no)}</strong>
+                         <span className={`pill ${txt(cr.status) === '待审批' ? 'pill-warn' : txt(cr.status) === '已批准' ? 'pill-ok' : 'pill-neutral'}`}>{txt(cr.status)}</span>
+-                        <span className="cc-cr-scenario">{txt(cr.scenario)} · {txt(cr.kind)} · {txt(cr.actor)} · {txt(cr.created_at).slice(0, 19)}</span>
++                        <span className="cc-cr-scenario">{txt(cr.scenario)} · {txt(cr.actor)} · {txt(cr.created_at).slice(0, 19)}</span>
+                       </div>
+                       {txt(cr.status) === '待审批' && (
+                         <div className="cc-row-actions">
+@@ -1752,47 +1742,19 @@ export default function ConfigCenterPage() {
+                       <table className="tbl cc-table cc-diff-table">
+                         <thead><tr><th>字段</th><th>变更前</th><th>变更后</th></tr></thead>
+                         <tbody>
+-                          {diffs.map((d, i) => (
+-                            <tr key={i}><td>{txt(d.label, txt(d.key))}</td><td className="cc-before">{txt(d.before)}</td><td className="cc-after">{txt(d.after)}</td></tr>
+-                          ))}
++                          {diffs.map((d, i) => <tr key={i}><td>{txt(d.label, txt(d.key))}</td><td className="cc-before">{txt(d.before)}</td><td className="cc-after">{txt(d.after)}</td></tr>)}
+                         </tbody>
+                       </table>
+                     )}
+-                    {txt(cr.snapshot_id) && <div className="cc-hint-line">批准前安全快照：{txt(cr.snapshot_id)}（可在上方快照表回滚）</div>}
+                   </div>
+                 );
+               })}
+             </div>
+           </section>
++        )}
+ 
++        {tab === 'audit' && getSub('audit', 'snapshots') === 'logs' && (
+           <section className="card cc-card">
+-            <div className="cc-card-head"><div><h3>数据源与接口台账（只读概览）</h3><p>保留现有数据源与导入导出配置；修改入口统一在「基础主数据」与「计划与排程规则」。</p></div></div>
+-            <div className="cc-grid-2">
+-              <div className="tbl-wrap">
+-                <table className="tbl cc-table">
+-                  <thead><tr><th>数据源</th><th>类型</th><th>方式</th><th>频率</th><th>状态</th></tr></thead>
+-                  <tbody>
+-                    {boot.data_sources.map((d) => (
+-                      <tr key={txt(d.source_name)}><td><strong>{txt(d.source_name)}</strong></td><td>{txt(d.source_type)}</td><td>{txt(d.mode)}</td><td>{txt(d.frequency)}</td><td><span className={`pill ${txt(d.status) === '正常' ? 'pill-ok' : 'pill-warn'}`}>{txt(d.status)}</span></td></tr>
+-                    ))}
+-                  </tbody>
+-                </table>
+-              </div>
+-              <div className="tbl-wrap">
+-                <table className="tbl cc-table">
+-                  <thead><tr><th>接口/导出配置</th><th>方向</th><th>格式</th><th>计划</th><th>状态</th></tr></thead>
+-                  <tbody>
+-                    {boot.io_configs.map((c) => (
+-                      <tr key={txt(c.config_name)}><td><strong>{txt(c.config_name)}</strong></td><td>{txt(c.io_type)}</td><td>{txt(c.file_format)}</td><td>{txt(c.schedule)}</td><td><span className={`pill ${txt(c.status) === '启用' ? 'pill-ok' : 'pill-neutral'}`}>{txt(c.status)}</span></td></tr>
+-                    ))}
+-                  </tbody>
+-                </table>
+-              </div>
+-            </div>
+-          </section>
+-
+-          <section className="card cc-card">
+-            <div className="cc-card-head"><div><h3>操作审计日志（最近 30 条）</h3><p>规则修改、单位换算、主数据编辑、隔离修正、变更审批与回滚全部留痕，可追溯到操作人与变更前后。</p></div></div>
+             <div className="tbl-wrap">
+               <table className="tbl cc-table">
+                 <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>变更前</th><th>变更后</th><th>状态</th></tr></thead>
+@@ -1804,74 +1766,64 @@ export default function ConfigCenterPage() {
+               </table>
+             </div>
+           </section>
+-        </div>
+-      )}
++        )}
+ 
+-      {tab === 'ai' && (
+-        <div className="cc-panel" data-cc-panel="ai">
++        {/* ==================== 8. AI 与排障 ==================== */}
++        {tab === 'ai' && getSub('ai', 'llm') === 'llm' && (
+           <div className="cc-grid-2">
+             <section className="card cc-card">
+-              <div className="cc-card-head"><div><h3>大模型服务接入与连通性测试</h3><p>支持 OpenAI 兼容协议；密钥脱敏保存，仅写入加密存储。</p></div>
+-                <span className={`pill ${llm?.has_api_key ? 'pill-ok' : 'pill-warn'}`}>{llm?.has_api_key ? '已配置密钥' : '待配置密钥'}</span>
++              <div className="cc-card-head">
++                <div><h3>大模型服务接入</h3><p>支持 OpenAI 兼容协议，密钥脱敏存储。</p></div>
++                <span className={`pill ${llm?.has_api_key ? 'pill-ok' : 'pill-warn'}`}>{llm?.has_api_key ? '已配置' : '待配置'}</span>
+               </div>
+               <div className="cc-form-grid">
+                 <label>服务预设
+                   <select className="text-input" value={llmDraft.provider_preset} onChange={(e) => setLlmDraft((d) => ({ ...d, provider_preset: e.target.value }))}>
+-                    {(llm?.presets || []).map((p, i) => {
+-                      const code = txt(p.code || p.preset, `preset${i}`);
+-                      return <option key={code} value={code}>{txt(p.name, code)}</option>;
+-                    })}
++                    {(llm?.presets || []).map((p, i) => { const code = txt(p.code || p.preset, `preset${i}`); return <option key={code} value={code}>{txt(p.name, code)}</option>; })}
+                     {(!llm?.presets || llm.presets.length === 0) && <option value="qwen">通义千问（兼容模式）</option>}
+                   </select>
+                 </label>
+-                <label>Base URL
+-                  <input className="text-input" value={llmDraft.base_url} onChange={(e) => setLlmDraft((d) => ({ ...d, base_url: e.target.value }))} />
+-                </label>
+-                <label>模型名称
+-                  <input className="text-input" value={llmDraft.model} onChange={(e) => setLlmDraft((d) => ({ ...d, model: e.target.value }))} />
+-                </label>
+-                <label>API Key（{llm?.api_key_masked || '未配置'}）
+-                  <input className="text-input" type="password" placeholder="留空表示保留现有密钥" value={llmDraft.api_key} onChange={(e) => setLlmDraft((d) => ({ ...d, api_key: e.target.value }))} />
+-                </label>
+-                <label>温度
+-                  <input className="text-input tnum" type="number" step="0.05" value={llmDraft.temperature} onChange={(e) => setLlmDraft((d) => ({ ...d, temperature: e.target.value }))} />
+-                </label>
+-                <label className="cc-check-label"><input type="checkbox" checked={llmDraft.enabled} onChange={(e) => setLlmDraft((d) => ({ ...d, enabled: e.target.checked }))} /> 启用该模型服务</label>
++                <label>Base URL<input className="text-input" value={llmDraft.base_url} onChange={(e) => setLlmDraft((d) => ({ ...d, base_url: e.target.value }))} /></label>
++                <label>模型名称<input className="text-input" value={llmDraft.model} onChange={(e) => setLlmDraft((d) => ({ ...d, model: e.target.value }))} /></label>
++                <label>API Key（{llm?.api_key_masked || '未配置'}）<input className="text-input" type="password" placeholder="留空保留现有密钥" value={llmDraft.api_key} onChange={(e) => setLlmDraft((d) => ({ ...d, api_key: e.target.value }))} /></label>
++                <label>温度<input className="text-input tnum" type="number" step="0.05" value={llmDraft.temperature} onChange={(e) => setLlmDraft((d) => ({ ...d, temperature: e.target.value }))} /></label>
++                <label className="cc-check-label"><input type="checkbox" checked={llmDraft.enabled} onChange={(e) => setLlmDraft((d) => ({ ...d, enabled: e.target.checked }))} /> 启用模型服务</label>
+               </div>
+               <div className="cc-actions">
+-                <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'llm'} onClick={() => void saveLlm()}>{busy === 'llm' ? '保存中…' : '保存模型配置'}</button>
++                <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'llm'} onClick={() => void saveLlm()}>{busy === 'llm' ? '保存中…' : '保存配置'}</button>
+                 <button type="button" className="btn btn-sm btn-soft" disabled={busy === 'llm-test'} onClick={() => void testLlm()}>{busy === 'llm-test' ? '测试中…' : '测试连通性'}</button>
+-                <span className="cc-muted">最近测试：{llm?.last_test_status || '—'} {llm?.last_test_at || ''}</span>
+               </div>
+             </section>
+ 
+             <section className="card cc-card">
+-              <div className="cc-card-head"><div><h3>外部连接器（真实状态）</h3><p>保留系统对接台账；连接器同步与安全校验走标准接口。</p></div></div>
++              <div className="cc-card-head"><div><h3>外部系统连接器</h3><p>ERP / WMS / MES 接口运行状态。</p></div></div>
+               <div className="tbl-wrap">
+                 <table className="tbl cc-table">
+-                  <thead><tr><th>名称</th><th>系统类型</th><th>方向</th><th>状态</th><th>上次同步</th></tr></thead>
++                  <thead><tr><th>名称</th><th>系统</th><th>方向</th><th>状态</th><th>上次同步</th></tr></thead>
+                   <tbody>
+                     {connectors.length === 0 && <tr><td colSpan={5} className="cc-empty">暂无外部连接器</td></tr>}
+                     {connectors.map((c) => (
+-                      <tr key={c.connector_id}><td><strong>{c.name}</strong><div className="cc-muted">{c.connector_id}</div></td><td>{c.system_type}</td><td>{c.direction}</td><td><span className={`pill ${c.last_status.includes('失败') ? 'pill-risk' : c.is_enabled ? 'pill-ok' : 'pill-neutral'}`}>{c.is_enabled ? c.last_status : '已停用'}</span></td><td className="tnum">{c.last_sync_at || '—'}</td></tr>
++                      <tr key={c.connector_id}><td><strong>{c.name}</strong></td><td>{c.system_type}</td><td>{c.direction}</td><td><span className={`pill ${c.last_status.includes('失败') ? 'pill-risk' : c.is_enabled ? 'pill-ok' : 'pill-neutral'}`}>{c.is_enabled ? c.last_status : '已停用'}</span></td><td className="tnum">{c.last_sync_at || '—'}</td></tr>
+                     ))}
+                   </tbody>
+                 </table>
+               </div>
+             </section>
+           </div>
++        )}
+ 
++        {tab === 'ai' && getSub('ai', 'llm') === 'trace' && (
+           <section className="card cc-card">
+             <div className="cc-card-head">
+-              <div><h3>AI 排障台 · 完整证据链 Trace</h3><p>查看一次 AI 问答 / 表格导入 / 智能清洗 / 排产诊断的：输入 → 工具调用与入参 → 召回的数据与规则 → 最终输出 / 错误堆栈。</p></div>
++              <div><h3>AI 执行证据链</h3><p>查看每次 AI 问答、清洗与排产诊断的输入、工具调用、成本与反馈。</p></div>
+               <div className="cc-row-actions">
+-                <button type="button" className="btn btn-sm btn-soft" disabled={busy === 'cleaning'} onClick={() => void runCleaningDiag()}>{busy === 'cleaning' ? '清洗诊断中…' : '运行智能清洗诊断'}</button>
+-                <button type="button" className="btn btn-sm btn-soft" disabled={busy === 'apsdiag'} onClick={() => void runApsDiag()}>{busy === 'apsdiag' ? '排产诊断中…' : '运行排产诊断'}</button>
++                <button type="button" className="btn btn-sm btn-soft" disabled={busy === 'cleaning'} onClick={() => void runCleaningDiag()}>{busy === 'cleaning' ? '诊断中…' : '清洗诊断'}</button>
++                <button type="button" className="btn btn-sm btn-soft" disabled={busy === 'apsdiag'} onClick={() => void runApsDiag()}>{busy === 'apsdiag' ? '诊断中…' : '排产诊断'}</button>
+               </div>
+             </div>
+             <div className="cc-trace-ask">
+-              <input className="text-input" placeholder="输入一条业务问题触发 AI 问答（例如：当前有哪些红灯异常工单？SKU-1001 库存与缺口如何？）" value={askText} onChange={(e) => setAskText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && busy !== 'ask') void askAi(); }} data-cc-ask-input="1" />
+-              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'ask'} onClick={() => void askAi()} data-cc-ask-btn="1">{busy === 'ask' ? '执行中…' : '提问并生成证据链'}</button>
++              <input className="text-input" placeholder="输入业务问题测试 AI 证据链…" value={askText} onChange={(e) => setAskText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && busy !== 'ask') void askAi(); }} data-cc-ask-input="1" />
++              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'ask'} onClick={() => void askAi()} data-cc-ask-btn="1">{busy === 'ask' ? '执行中…' : '执行测试'}</button>
+             </div>
+             <div className="cc-filter-row">
+               <label>状态
+@@ -1883,32 +1835,21 @@ export default function ConfigCenterPage() {
+                 <select className="text-input" value={traceFilter.module} onChange={(e) => setTraceFilter((f) => ({ ...f, module: e.target.value }))} data-cc-trace-module>
+                   {(() => {
+                     const seen = new Set<string>(MODULE_OPTIONS.map((m) => m.value));
+-                    const extra = Object.keys(traceModuleCounts)
+-                      .filter((k) => !seen.has(k))
+-                      .map((k) => ({ value: k, label: traceModuleLabels[k] || k }));
+-                    const opts = [...MODULE_OPTIONS, ...extra];
+-                    return opts.map((m) => {
++                    const extra = Object.keys(traceModuleCounts).filter((k) => !seen.has(k)).map((k) => ({ value: k, label: traceModuleLabels[k] || k }));
++                    return [...MODULE_OPTIONS, ...extra].map((m) => {
+                       const cnt = m.value === 'all' ? Object.values(traceModuleCounts).reduce((a, b) => a + b, 0) : traceModuleCounts[m.value];
+-                      return (
+-                        <option key={m.value} value={m.value}>
+-                          {m.label}{cnt !== undefined && cnt > 0 ? ` (${cnt})` : ''}
+-                        </option>
+-                      );
++                      return <option key={m.value} value={m.value}>{m.label}{cnt !== undefined && cnt > 0 ? ` (${cnt})` : ''}</option>;
+                     });
+                   })()}
+                 </select>
+               </label>
+-              <label>起始日期
+-                <input className="text-input" type="date" value={traceFilter.since} onChange={(e) => setTraceFilter((f) => ({ ...f, since: e.target.value }))} />
+-              </label>
+-              <button type="button" className="btn btn-sm btn-soft" onClick={() => loadTraces()}>刷新列表</button>
+-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setTraceFilter({ status: 'all', module: 'all', since: '' })}>重置筛选</button>
++              <button type="button" className="btn btn-sm btn-soft" onClick={() => loadTraces()}>刷新</button>
+             </div>
+             <div className="tbl-wrap">
+               <table className="tbl cc-table">
+-                <thead><tr><th>时间</th><th>模块</th><th>触发问题 / 任务</th><th>模型 / 模式</th><th>状态</th><th>步骤</th><th>耗时</th><th>Token / 估算成本</th><th>反馈</th><th /></tr></thead>
++                <thead><tr><th>时间</th><th>模块</th><th>任务</th><th>模型</th><th>状态</th><th>耗时</th><th>Token / 成本</th><th>反馈</th><th /></tr></thead>
+                 <tbody>
+-                  {traces.length === 0 && <tr><td colSpan={10} className="cc-empty">暂无执行记录：点击上方「提问并生成证据链」或运行一次导入/清洗/排产诊断</td></tr>}
++                  {traces.length === 0 && <tr><td colSpan={9} className="cc-empty">暂无执行记录</td></tr>}
+                   {traces.map((t) => (
+                     <tr key={t.trace_id} className="cc-trace-row" data-cc-trace-row={t.trace_id} onClick={() => void openTrace(t.trace_id)}>
+                       <td className="tnum">{t.started_at}</td>
+@@ -1916,48 +1857,35 @@ export default function ConfigCenterPage() {
+                       <td className="cc-issue-cell">{t.title}</td>
+                       <td className="cc-muted">{t.model || t.mode || '—'}</td>
+                       <td><span className={`pill ${t.status === 'error' ? 'pill-risk' : 'pill-ok'}`}>{t.status === 'error' ? '失败' : '成功'}</span></td>
+-                      <td className="tnum">{t.span_count}</td>
+                       <td className="tnum">{t.total_ms}ms</td>
+-                      <td className="tnum">
+-                        {t.tokens.in}/{t.tokens.out}
+-                        {(t.estimated_cost_yuan ?? 0) > 0 ? <span className="cc-muted"> · ¥{Number(t.estimated_cost_yuan).toFixed(4)}</span> : null}
+-                      </td>
+-                      <td>
+-                        {t.feedback ? (
+-                          <span className={`pill ${t.feedback.rating === 'up' ? 'pill-ok' : 'pill-risk'}`}>
+-                            {t.feedback.rating === 'up' ? '👍 有帮助' : '👎 有偏差'}
+-                          </span>
+-                        ) : <span className="cc-muted">—</span>}
+-                      </td>
+-                      <td><button type="button" className="btn btn-xs btn-soft" data-cc-open-trace={t.trace_id} onClick={(e) => { e.stopPropagation(); void openTrace(t.trace_id); }}>查看证据链</button></td>
++                      <td className="tnum">{t.tokens.in}/{t.tokens.out}{(t.estimated_cost_yuan ?? 0) > 0 ? <span className="cc-muted"> · ¥{Number(t.estimated_cost_yuan).toFixed(4)}</span> : null}</td>
++                      <td>{t.feedback ? <span className={`pill ${t.feedback.rating === 'up' ? 'pill-ok' : 'pill-risk'}`}>{t.feedback.rating === 'up' ? '👍 有帮助' : '👎 有偏差'}</span> : <span className="cc-muted">—</span>}</td>
++                      <td><button type="button" className="btn btn-xs btn-soft" data-cc-open-trace={t.trace_id} onClick={(e) => { e.stopPropagation(); void openTrace(t.trace_id); }}>详情</button></td>
+                     </tr>
+                   ))}
+                 </tbody>
+               </table>
+             </div>
+           </section>
++        )}
+ 
++        {tab === 'ai' && getSub('ai', 'llm') === 'models' && (
+           <section className="card cc-card">
+-            <details>
+-              <summary className="cc-details-summary">保留资产：因子工作室与预测模型池</summary>
+-              <div style={{ marginTop: 12 }}>
+-                <h4 style={{ margin: '0 0 6px', fontSize: 13 }}>预测模型候选池（{boot.models.length} 个）</h4>
+-                <div className="tbl-wrap">
+-                  <table className="tbl cc-table">
+-                    <thead><tr><th>模型</th><th>类型</th><th>回测 WAPE</th><th>状态</th><th>适用品类</th></tr></thead>
+-                    <tbody>
+-                      {boot.models.map((m, i) => (
+-                        <tr key={i}><td><strong>{txt(m.model_name || m.name || m.model_id)}</strong></td><td>{txt(m.model_type || m.family)}</td><td className="tnum">{fmtNum(num(m.backtest_wape), 2)}%</td><td>{txt(m.status || m.verdict)}</td><td>{txt(m.applicable_categories || m.category || '—')}</td></tr>
+-                      ))}
+-                    </tbody>
+-                  </table>
+-                </div>
+-                <FactorStudioPanel />
+-              </div>
+-            </details>
++            <div className="cc-card-head"><div><h3>预测模型候选池（{boot.models.length} 个）</h3></div></div>
++            <div className="tbl-wrap">
++              <table className="tbl cc-table">
++                <thead><tr><th>模型</th><th>类型</th><th>回测 WAPE</th><th>状态</th><th>适用品类</th></tr></thead>
++                <tbody>
++                  {boot.models.map((m, i) => (
++                    <tr key={i}><td><strong>{txt(m.model_name || m.name || m.model_id)}</strong></td><td>{txt(m.model_type || m.family)}</td><td className="tnum">{fmtNum(num(m.backtest_wape), 2)}%</td><td>{txt(m.status || m.verdict)}</td><td>{txt(m.applicable_categories || m.category || '—')}</td></tr>
++                  ))}
++                </tbody>
++              </table>
++            </div>
++            <div style={{ marginTop: 14 }}><FactorStudioPanel /></div>
+           </section>
+-        </div>
+-      )}
++        )}
++      </div>
+ 
+       {/* 产线编辑抽屉/弹窗（2 级交互） */}
+       {lineModal && (
+diff --git a/frontend/src/styles/app.css b/frontend/src/styles/app.css
+index b6e33be..675625f 100644
+--- a/frontend/src/styles/app.css
++++ b/frontend/src/styles/app.css
+@@ -6901,7 +6901,7 @@ body {
+ .gov-cell-note { white-space: normal !important; word-break: break-word; overflow-wrap: anywhere; max-width: none !important; line-height: 1.5; }
+ 
+ /* APS 甘特图：三档缩放统一画布宽度，表头/冻结线/轨道同源换算 */
+-.v3-gantt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: nowrap; }
++.v3-gantt-head { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+ .v3-gantt-head > div:first-child { min-width: 0; flex: 1; }
+ .v3-gantt-tools { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex: none; }
+ .v3-gantt-tools .seg-group { flex: none; }
+@@ -7245,3 +7245,165 @@ body.nonblocking-drawer-open .toast-stack {
+ .v3-wo-fold .v3-wo-edit-acts { display: flex; justify-content: flex-end; gap: 6px; padding-top: 2px; }
+ .v3-wo-fold .v3-wo-edit-acts .btn { padding: 4px 10px; font-size: 11.5px; }
+ .v3-wo-fold .v3-stage-waterfall { margin-bottom: 2px; }
++
++
++/* ==================== V10.1 Clean Left-Sidebar Settings Center ==================== */
++.settings-shell {
++  display: grid;
++  grid-template-columns: 224px minmax(0, 1fr);
++  gap: 20px;
++  align-items: start;
++  max-width: 1440px;
++  margin: 0 auto;
++  padding: 4px 0 32px;
++}
++.settings-nav {
++  position: sticky;
++  top: 16px;
++  background: #ffffff;
++  border: 1px solid #e2e8f0;
++  border-radius: 12px;
++  padding: 14px 10px;
++  display: flex;
++  flex-direction: column;
++  gap: 14px;
++}
++.settings-nav-title {
++  padding: 2px 10px 6px;
++  border-bottom: 1px solid #f1f5f9;
++}
++.settings-nav-title h1 {
++  margin: 0;
++  font-size: 16px;
++  font-weight: 700;
++  color: #0f172a;
++}
++.settings-nav-title span {
++  display: block;
++  margin-top: 2px;
++  font-size: 11px;
++  color: #64748b;
++}
++.settings-nav-group {
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++}
++.settings-nav-group.is-admin {
++  padding-top: 10px;
++  border-top: 1px solid #f1f5f9;
++}
++.settings-nav-group-label {
++  padding: 0 10px 4px;
++  font-size: 11px;
++  font-weight: 600;
++  letter-spacing: 0.03em;
++  color: #94a3b8;
++}
++.settings-nav-item {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 8px;
++  width: 100%;
++  padding: 8px 10px;
++  border: none;
++  border-radius: 8px;
++  background: transparent;
++  color: #334155;
++  font-size: 13px;
++  font-weight: 500;
++  text-align: left;
++  cursor: pointer;
++  transition: background 0.14s ease, color 0.14s ease;
++}
++.settings-nav-item:hover {
++  background: #f8fafc;
++  color: #0f172a;
++}
++.settings-nav-item.active {
++  background: #eff6ff;
++  color: #1d4ed8;
++  font-weight: 600;
++}
++.settings-main {
++  min-width: 0;
++  display: flex;
++  flex-direction: column;
++  gap: 14px;
++}
++.settings-header {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 12px;
++  flex-wrap: wrap;
++  padding: 14px 18px;
++  background: #ffffff;
++  border: 1px solid #e2e8f0;
++  border-radius: 12px;
++}
++.settings-header h2 {
++  margin: 0;
++  font-size: 16px;
++  font-weight: 700;
++  color: #0f172a;
++}
++.settings-header p {
++  margin: 3px 0 0;
++  font-size: 12px;
++  color: #64748b;
++}
++.settings-subtabs {
++  display: inline-flex;
++  align-items: center;
++  gap: 4px;
++  padding: 3px;
++  background: #f1f5f9;
++  border-radius: 9px;
++}
++.settings-subtab {
++  border: none;
++  background: transparent;
++  color: #475569;
++  font-size: 12px;
++  font-weight: 500;
++  padding: 6px 12px;
++  border-radius: 7px;
++  cursor: pointer;
++  display: inline-flex;
++  align-items: center;
++  gap: 6px;
++}
++.settings-subtab.active {
++  background: #ffffff;
++  color: #0f172a;
++  font-weight: 600;
++  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
++}
++.settings-adv-toggle {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  width: 100%;
++  padding: 11px 16px;
++  background: #f8fafc;
++  border: 1px dashed #cbd5e1;
++  border-radius: 10px;
++  color: #334155;
++  font-size: 13px;
++  font-weight: 600;
++  cursor: pointer;
++}
++.settings-adv-toggle:hover {
++  background: #f1f5f9;
++  border-color: #94a3b8;
++}
++@media (max-width: 960px) {
++  .settings-shell {
++    grid-template-columns: 1fr;
++  }
++  .settings-nav {
++    position: static;
++  }
++}
+-- 
+2.39.5
+
+
+From b4413f2cb2c4dba0f7752e0eb460a25f202d209c Mon Sep 17 00:00:00 2001
+From: wu9506040-lab <wu9506040-lab@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 02:22:10 +0000
+Subject: [PATCH 2/2] feat(v10.2): unify two-level progressive disclosure
+ drawers across Cockpit, Demand, and Inventory Health
+
+---
+ frontend/src/pages/CockpitPage.tsx |  95 ++++--
+ frontend/src/pages/DemandPage.tsx  | 444 ++++++++++++++++-------------
+ frontend/src/pages/SopPage.tsx     |  76 +++--
+ frontend/src/styles/app.css        |  15 +
+ 4 files changed, 386 insertions(+), 244 deletions(-)
+
+diff --git a/frontend/src/pages/CockpitPage.tsx b/frontend/src/pages/CockpitPage.tsx
+index 406a38f..1bdc61c 100644
+--- a/frontend/src/pages/CockpitPage.tsx
++++ b/frontend/src/pages/CockpitPage.tsx
+@@ -10,6 +10,7 @@ import { ChartTooltipCard, TooltipRow, niceAxisUpper } from '../components/Chart
+ import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
+ import { InfoTip } from '../components/InfoTip';
+ import { RichHoverCard, type HoverRow } from '../components/RichHoverCard';
++import { SlideDrawer } from '../components/SlideDrawer';
+ import { useAppContext } from '../store/AppContext';
+ import { formatMonthAxis, formatWeekAxis, formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
+ 
+@@ -218,6 +219,8 @@ export default function CockpitPage() {
+   const [category, setCategory] = useState('all');
+   const [view, setView] = useState<ChartView>('balance');
+   const [capView, setCapView] = useState<'cases' | 'hours'>('cases');
++  const [alertsDrawerOpen, setAlertsDrawerOpen] = useState(false);
++  const [insightsDrawerOpen, setInsightsDrawerOpen] = useState(false);
+   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set());
+   const [error, setError] = useState('');
+ 
+@@ -841,13 +844,33 @@ export default function CockpitPage() {
+               {data.range_summary?.active && data.range_summary.empty ? ` · ${data.range_summary.message || '所选区间无数据'}` : ''}
+             </p>
+           </div>
+-          <div className="seg-group">
++          <div className="v3-chart-head-tools">
++            <button
++              type="button"
++              className={`btn btn-xs v3-insight-trigger ${data.alerts.length > 0 ? 'is-risk' : 'is-zero'}`}
++              data-open-cockpit-alerts="1"
++              onClick={() => setAlertsDrawerOpen(true)}
++              title="查看核心经营警示、峰值/缺口事件与决策推荐"
++            >
++              ⚠ 经营警示 <b className="tnum">{data.alerts.length}</b>
++            </button>
++            <button
++              type="button"
++              className="btn btn-xs v3-insight-trigger is-ai"
++              data-open-cockpit-insights="1"
++              onClick={() => setInsightsDrawerOpen(true)}
++              title="查看缺货风险排行、临期积压预警与瓶颈产线/物料洞察"
++            >
++              ✦ 供需洞察 <b className="tnum">{(data.resource_insights.stockout_top?.length ?? 0) + (data.resource_insights.overstock_top?.length ?? 0)}</b>
++            </button>
++            <div className="seg-group">
+             <button type="button" className={`seg-btn ${yZero ? 'active' : ''}`} onClick={() => setYZero(true)} title="Y 轴从 0 起步">Y 从 0 起步</button>
+             <button type="button" className={`seg-btn ${!yZero ? 'active' : ''}`} onClick={() => setYZero(false)} title="Y 轴聚焦波动区间">聚焦波动</button>
+             <button className={`seg-btn ${view === 'balance' ? 'active' : ''}`} onClick={() => setView('balance')}>产销平衡</button>
+             <button className={`seg-btn ${view === 'inventory' ? 'active' : ''}`} onClick={() => setView('inventory')}>库存走势</button>
+             <button type="button" className={`seg-btn ${capView === 'cases' ? 'active' : ''}`} onClick={() => setCapView('cases')} data-cap-view-btn="cases" title="按当周真实产品结构折算的等效箱数">等效箱数</button>
+             <button type="button" className={`seg-btn ${capView === 'hours' ? 'active' : ''}`} onClick={() => setCapView('hours')} data-cap-view-btn="hours" title="标准工时需求/可用工时/瓶颈负荷率">标准工时</button>
++            </div>
+           </div>
+         </div>
+ 
+@@ -1104,23 +1127,27 @@ export default function CockpitPage() {
+           <span className="is-future" style={{ width: `${(1 - cockpitSeamFrac) * 100}%` }}>未来预测与计划（未来 {futureCount} 周）</span>
+         </div>
+ 
+-        <div className="v3-event-strip">
+-          {data.events.map((e) => (
+-            <button key={`${e.kind}-${e.week}-chip`} type="button" className={`v3-event-chip is-${e.kind}`} onClick={() => void handleSim(e.scenario)}>
+-              <strong>{formatWeekRange(e.week, anchorYear)} · {e.label}</strong>
+-              <span>{e.reason} · {e.recommendation}</span>
+-            </button>
+-          ))}
+-          {!data.events.length && <span className="sub-text">当前窗口未识别到显著需求峰值或产能缺口</span>}
+-        </div>
+       </section>
+ 
+-      <section className="v3-bottom-grid">
+-        <article className="card v3-alert-card">
+-          <div className="card-head">
+-            <h3 className="card-title">当前核心经营警示与决策推荐</h3>
+-            <span className="v3-count">活跃 {data.alerts.length} 项{(data.resolved_alerts ?? []).length > 0 ? ` · 已处置 ${(data.resolved_alerts ?? []).length} 项` : ''}</span>
+-          </div>
++      {/* 二层渐进式披露：经营警示与决策推荐抽屉 */}
++      <SlideDrawer
++        open={alertsDrawerOpen}
++        onClose={() => setAlertsDrawerOpen(false)}
++        title={`核心经营警示与决策推荐（${data.alerts.length} 项）`}
++        subtitle="点击任意警示可直接定位到对应业务页，或一键拉起全站平行推演"
++        width={560}
++      >
++        <div className="v3-drawer-stack">
++          {data.events.length > 0 && (
++            <div className="v3-event-strip">
++              {data.events.map((e) => (
++                <button key={`${e.kind}-${e.week}-chip`} type="button" className={`v3-event-chip is-${e.kind}`} onClick={() => { setAlertsDrawerOpen(false); void handleSim(e.scenario); }}>
++                  <strong>{formatWeekRange(e.week, anchorYear)} · {e.label}</strong>
++                  <span>{e.reason} · {e.recommendation}</span>
++                </button>
++              ))}
++            </div>
++          )}
+           <div className="v3-alert-list">
+             {data.alerts.map((a) => (
+               <div className="v3-alert-item" key={a.id}>
+@@ -1131,8 +1158,8 @@ export default function CockpitPage() {
+                     role="button"
+                     tabIndex={0}
+                     style={{ cursor: a.target_route ? 'pointer' : 'default', textDecoration: a.target_route ? 'underline dotted' : 'none' }}
+-                    onClick={() => locateAlert(a)}
+-                    onKeyDown={(e) => { if (e.key === 'Enter') locateAlert(a); }}
++                    onClick={() => { setAlertsDrawerOpen(false); locateAlert(a); }}
++                    onKeyDown={(e) => { if (e.key === 'Enter') { setAlertsDrawerOpen(false); locateAlert(a); } }}
+                     title={a.target_route ? `精准跳转 ${a.target_route} 并高亮目标记录` : undefined}
+                   >
+                     {a.title}
+@@ -1143,11 +1170,11 @@ export default function CockpitPage() {
+                   <span className="v3-impact">{a.impact_text} · 资金影响 {fmtNum(a.impact_cash / 10000, 1)} 万元</span>
+                   <span style={{ display: 'inline-flex', gap: 6 }}>
+                     {a.target_route && (
+-                      <button type="button" className="btn btn-sm btn-soft" onClick={() => locateAlert(a)}>
++                      <button type="button" className="btn btn-sm btn-soft" onClick={() => { setAlertsDrawerOpen(false); locateAlert(a); }}>
+                         定位到页面 →
+                       </button>
+                     )}
+-                    <button type="button" className="btn btn-sm btn-soft" onClick={() => void handleSim(a.scenario, { ...(a.playbook_params ?? {}), alert_title: a.title })}>
++                    <button type="button" className="btn btn-sm btn-soft" onClick={() => { setAlertsDrawerOpen(false); void handleSim(a.scenario, { ...(a.playbook_params ?? {}), alert_title: a.title }); }}>
+                       一键推演 →
+                     </button>
+                   </span>
+@@ -1163,19 +1190,29 @@ export default function CockpitPage() {
+                 <p style={{ color: '#166534' }}>量化改善回执：{a.resolution.receipt_text}</p>
+                 <div className="v3-alert-foot">
+                   <span className="v3-impact">处置人 {a.resolution.resolved_at.slice(0, 16)} · 剧本 {a.resolution.playbook_type}</span>
+-                  <button type="button" className="btn btn-sm btn-soft" onClick={() => locateAlert(a)}>查看落库结果 →</button>
++                  <button type="button" className="btn btn-sm btn-soft" onClick={() => { setAlertsDrawerOpen(false); locateAlert(a); }}>查看落库结果 →</button>
+                 </div>
+               </div>
+             ))}
+             {!data.alerts.length && !(data.resolved_alerts ?? []).length && <div className="empty-state">当前无重大经营警示</div>}
+           </div>
+-        </article>
++        </div>
++      </SlideDrawer>
+ 
+-        <article className="card v3-risk-card">
+-          <div className="card-head">
+-            <h3 className="card-title">关键资源与供需风险洞察</h3>
+-            <button className="btn btn-sm btn-soft" onClick={() => navigate('/sop?tab=product&onlyRisk=1')}>看库存齐套 →</button>
+-          </div>
++      {/* 二层渐进式披露：关键资源与供需风险洞察抽屉 */}
++      <SlideDrawer
++        open={insightsDrawerOpen}
++        onClose={() => setInsightsDrawerOpen(false)}
++        title="关键资源与供需风险洞察"
++        subtitle="聚焦缺货 Top 风险、临期积压预警与瓶颈产线/物料"
++        width={500}
++        headerExtra={
++          <button className="btn btn-xs btn-soft" onClick={() => { setInsightsDrawerOpen(false); navigate('/sop?tab=product&onlyRisk=1'); }}>
++            看库存齐套 →
++          </button>
++        }
++      >
++        <div className="v3-drawer-stack">
+           <div className="v3-risk-block">
+             <div className="v3-risk-title">缺货风险排行 Top 2</div>
+             {data.resource_insights.stockout_top.map((x, idx) => (
+@@ -1200,8 +1237,8 @@ export default function CockpitPage() {
+             <span>瓶颈产线 <strong>{data.resource_insights.bottleneck_line?.line_name || '—'}</strong> · 负荷 {data.resource_insights.bottleneck_line?.load_pct ?? '—'}%</span>
+             <span>紧缺物料 <strong>{data.resource_insights.scarce_material?.material_name || '—'}</strong> · 缺口 {fmtNum(data.resource_insights.scarce_material?.gap_qty, 0)} {data.resource_insights.scarce_material?.unit || ''}</span>
+           </div>
+-        </article>
+-      </section>
++        </div>
++      </SlideDrawer>
+ 
+       {simState.active && (
+         <div className="v3-sim-note">
+diff --git a/frontend/src/pages/DemandPage.tsx b/frontend/src/pages/DemandPage.tsx
+index dc54297..cf2c907 100644
+--- a/frontend/src/pages/DemandPage.tsx
++++ b/frontend/src/pages/DemandPage.tsx
+@@ -520,7 +520,8 @@ export default function DemandPage() {
+   const [ssDays, setSsDays] = useState<number | null>(null);
+   const [transitDays, setTransitDays] = useState<number | null>(null);
+   const [netReq, setNetReq] = useState<NetReqSummary | null>(null);
+-  const [netReqDetailOpen, setNetReqDetailOpen] = useState<boolean>(false);
++  const [netReqDrawerOpen, setNetReqDrawerOpen] = useState(false);
++  const [blocksDrawerOpen, setBlocksDrawerOpen] = useState(false);
+   const [skuSsOverrides, setSkuSsOverrides] = useState<Record<string, number>>({});
+   // 整体按比例调整 + 多 SKU 临时促销测算状态
+   const [bulkPct, setBulkPct] = useState<number>(10);
+@@ -1738,17 +1739,41 @@ export default function DemandPage() {
+               <h3 className="card-title">{isCustomDateRange ? `自定义区间需求预测曲线（${dateStart || '起'} ~ ${dateEnd || '止'}）` : `${rollingWindow} 周滚动需求预测曲线`}</h3>
+               <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 缺货还原 · 基线 · 共识 · {ciLabel} · 商业活动 · 单位：{displayUnit}</p>
+             </div>
+-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
++            <div className="v3-chart-head-tools">
+               <button
+                 type="button"
+-                className={`btn btn-sm ${fcConfigOpen ? 'btn-primary' : 'btn-soft'}`}
++                className={`btn btn-xs v3-insight-trigger ${(netReq?.pending_order_count ?? 0) > 0 ? 'is-risk' : 'is-zero'}`}
++                data-open-demand-netreq="1"
++                onClick={() => setNetReqDrawerOpen(true)}
++                title="打开净需求与交期倒推、待排产工单池及多级 BOM 半成品建议单"
++              >
++                ⚠ 净缺口与待排池 <b className="tnum">{netReq?.pending_order_count ?? 0}</b>
++              </button>
++              <button
++                type="button"
++                className="btn btn-xs v3-insight-trigger is-ai"
++                data-open-demand-ledger="1"
++                onClick={() => setLedgerOpen(true)}
++                title="打开白盒算账溯源与 Top 异常 SKU 归因"
++              >
++                ✦ AI 归因溯源
++              </button>
++              <button
++                type="button"
++                className="btn btn-xs v3-insight-trigger is-neutral"
++                data-open-demand-blocks="1"
++                onClick={() => setBlocksDrawerOpen(true)}
++                title="打开当前选中周活动与需求构成拆解（Demand Building Blocks）"
++              >
++                📊 周次构成拆解
++              </button>
++              <button
++                type="button"
++                className={`btn btn-xs ${fcConfigOpen ? 'btn-primary' : 'btn-soft'}`}
+                 data-open-forecast-config="1"
+                 onClick={() => setFcConfigOpen((v) => !v)}
+               >
+-                {fcConfigOpen ? '收起模型与配置 ▴' : '模型与算法配置 ⚙'}
+-              </button>
+-              <button className="btn btn-sm btn-soft" data-open-demand-ledger="1" onClick={() => setLedgerOpen(true)}>
+-                为什么是这个数
++                {fcConfigOpen ? '收起模型 ▴' : '模型配置 ⚙'}
+               </button>
+             </div>
+           </div>
+@@ -1926,196 +1951,6 @@ export default function DemandPage() {
+       </div>
+ 
+       <section className="card v3-consensus-card">
+-        {/* 阶段一：净需求与交期倒推可调参数条 */}
+-        <div className="v3-netreq-bar">
+-          <div className="v3-netreq-title">
+-            <strong>净需求与交期倒推</strong>
+-            <small>净生产需求 = max(0, 共识/实单 − 当前可用库存 + 安全库存) · 最晚完工日 = 客户交期 − 物流提前期</small>
+-          </div>
+-          <div className="v3-netreq-controls">
+-            <label className="v3-netreq-field">
+-              <span>安全库存水位</span>
+-              <input
+-                type="number"
+-                min={0}
+-                max={30}
+-                step={1}
+-                value={ssDays ?? netReq?.safety_stock_days ?? 7}
+-                onChange={(e) => setSsDays(Math.max(0, Math.min(30, Number(e.target.value) || 0)))}
+-              />
+-              <em>天</em>
+-            </label>
+-            <label className="v3-netreq-field">
+-              <span>物流运输提前期</span>
+-              <input
+-                type="number"
+-                min={0}
+-                max={10}
+-                step={1}
+-                value={transitDays ?? netReq?.transit_lead_days ?? 2}
+-                onChange={(e) => setTransitDays(Math.max(0, Math.min(10, Number(e.target.value) || 0)))}
+-              />
+-              <em>天</em>
+-            </label>
+-            <div className="v3-netreq-stat tnum">
+-              <span>净缺口汇总</span>
+-              <strong>{fmtNum(netReq?.total_net_qty ?? 0, 0)} 箱</strong>
+-            </div>
+-            <div className="v3-netreq-stat tnum">
+-              <span>待排产工单池</span>
+-              <strong>{netReq?.pending_order_count ?? 0} 笔</strong>
+-            </div>
+-            <button
+-              type="button"
+-              className="btn btn-sm"
+-              onClick={() => navigate('/config?tab=rules')}
+-            >
+-              计划规则
+-            </button>
+-            <button
+-              type="button"
+-              className="btn btn-sm"
+-              onClick={() => setNetReqDetailOpen((v) => !v)}
+-            >
+-              {netReqDetailOpen ? '收起净需求明细 ▴' : '净需求明细 ▾'}
+-            </button>
+-            <button
+-              type="button"
+-              className="btn btn-sm btn-primary"
+-              disabled={busy === 'publish'}
+-              onClick={() => void handlePublish()}
+-            >
+-              {busy === 'publish' ? '生成中…' : '一键生成/更新生产工单 → APS'}
+-            </button>
+-          </div>
+-        </div>
+-
+-        {/* 可展开：按 SKU 待生产净需求明细（效期剔除 + WIP/在途 + MOQ/整锅批量成型 + 正式/弹性分层） */}
+-        {netReqDetailOpen && netReq && (
+-          <div className="v3-netreq-detail-wrap">
+-            <div className="sub-text" style={{ marginBottom: 6 }}>
+-              已按三仓效期允收门槛自动剔除临期库存 <strong>{fmtNum(netReq.total_excluded_near_expiry_qty ?? 0, 0)} 箱</strong>，
+-              成型 <strong>{netReq.formal_mo_count ?? 0} 笔正式生产工单 (MO)</strong> 与 <strong>{netReq.planned_order_count ?? 0} 笔弹性计划订单</strong>（按「计划与排程规则」中 MOQ/整批倍数与工艺损耗放大）。
+-            </div>
+-            <table className="tbl v3-compact-tbl">
+-              <thead>
+-                <tr>
+-                  <th>SKU</th>
+-                  <th>主产线</th>
+-                  <th className="num">2周毛需求</th>
+-                  <th className="num">效期可用(剔临期)</th>
+-                  <th className="num">在制/在途</th>
+-                  <th className="num">安全库存(可调)</th>
+-                  <th className="num">净缺口 → 批量成型</th>
+-                  <th>分层投放 / 跨仓建议</th>
+-                  <th>BOM 齐套门禁</th>
+-                  <th>最晚完工 / APS 回写 ATP</th>
+-                </tr>
+-              </thead>
+-              <tbody>
+-                {netReq.items.slice(0, 14).map((it) => {
+-                  const effSs = skuSsOverrides[it.sku_id] ?? it.safety_stock_qty;
+-                  const wip = it.wip_and_transit_qty ?? 0;
+-                  const effNet = Math.max(0, Math.round(it.gross_qty - it.available_inv - wip + effSs));
+-                  const plannedQty = it.planned_order_qty ?? effNet;
+-                  const isFormal = (it.order_tier || '').includes('正式');
+-                  const atp = effectiveBoard.atp_feedback_by_sku?.[it.sku_id];
+-                  const kitOk = (it.kitting_status || '齐套') === '齐套';
+-                  return (
+-                    <tr key={it.sku_id}>
+-                      <td><strong>{it.sku_name}</strong> <small className="tnum">{it.sku_id}</small></td>
+-                      <td>{it.main_line}</td>
+-                      <td className="num tnum">{fmtNum(it.gross_qty, 0)}</td>
+-                      <td className="num tnum">
+-                        {fmtNum(it.available_inv, 0)}
+-                        {(it.excluded_near_expiry_qty ?? 0) > 0 && (
+-                          <small style={{ color: '#c2410c', display: 'block' }}>剔临期 {fmtNum(it.excluded_near_expiry_qty, 0)}</small>
+-                        )}
+-                      </td>
+-                      <td className="num tnum">{fmtNum(wip, 0)}</td>
+-                      <td className="num">
+-                        <input
+-                          type="number"
+-                          className="v3-cell-input tnum"
+-                          style={{ width: 74 }}
+-                          min={0}
+-                          step={50}
+-                          value={effSs}
+-                          onChange={(e) => setSkuSsOverrides((prev) => ({ ...prev, [it.sku_id]: Math.max(0, Number(e.target.value) || 0) }))}
+-                        />
+-                      </td>
+-                      <td className={`num tnum ${effNet > 0 ? 'is-gap-neg' : 'is-gap-ok'}`}>
+-                        <strong>{fmtNum(plannedQty, 0)} 箱</strong>
+-                        {plannedQty !== effNet && <small style={{ display: 'block', color: '#64748b' }}>净 {fmtNum(effNet, 0)}</small>}
+-                      </td>
+-                      <td>
+-                        <span className={`pill ${effNet <= 0 ? 'pill-ok' : isFormal ? 'pill-brand' : 'pill-neutral'}`}>
+-                          {effNet <= 0 ? '库存充足' : it.order_tier || '正式生产工单 (MO)'}
+-                        </span>
+-                        {it.drp_transfer_hint && <small style={{ display: 'block', color: '#1d4ed8' }}>{it.drp_transfer_hint}</small>}
+-                      </td>
+-                      <td>
+-                        <span className={`pill ${kitOk ? 'pill-ok' : 'pill-risk'}`} title={it.shortage_detail || '原料齐套'}>
+-                          {it.kitting_status || '齐套'}
+-                        </span>
+-                      </td>
+-                      <td className="tnum">
+-                        <strong>{(it.latest_finish_date || '').slice(5)}</strong>
+-                        {atp && (atp.latest_atp_date || atp.latest_finish_date) && (
+-                          <small
+-                            style={{
+-                              display: 'block',
+-                              color: (atp.late_mo_count ?? 0) > 0 || atp.on_time === false ? '#b91c1c' : '#047857',
+-                            }}
+-                            data-atp-sku={it.sku_id}
+-                          >
+-                            ATP {(atp.latest_atp_date || atp.latest_finish_date || '').slice(5)}
+-                          </small>
+-                        )}
+-                      </td>
+-                    </tr>
+-                  );
+-                })}
+-              </tbody>
+-            </table>
+-
+-            {(netReq.semi_finished_orders?.length ?? 0) > 0 && (
+-              <div style={{ marginTop: 12 }} data-semi-finished-pool="1">
+-                <div className="sub-text" style={{ marginBottom: 6 }}>
+-                  <strong>多级 BOM 关键半成品建议工单池（共 {netReq.semi_finished_orders?.length} 笔）</strong>
+-                  · 自动拆解前道加工/配料工序并预留质检静置缓冲
+-                </div>
+-                <table className="tbl v3-compact-tbl">
+-                  <thead>
+-                    <tr>
+-                      <th>半成品建议单</th>
+-                      <th>成品 SKU</th>
+-                      <th>前道工序</th>
+-                      <th>产线</th>
+-                      <th className="num">建议量</th>
+-                      <th className="num">质检静置缓冲</th>
+-                      <th>要求完工日</th>
+-                    </tr>
+-                  </thead>
+-                  <tbody>
+-                    {(netReq.semi_finished_orders ?? []).slice(0, 8).map((sf, idx) => (
+-                      <tr key={sf.sfg_code || sf.semi_mo_id || `sf-${idx}`}>
+-                        <td className="tnum"><strong>{sf.sfg_code || sf.semi_mo_id}</strong></td>
+-                        <td>{sf.parent_sku_id} {sf.parent_sku_name}</td>
+-                        <td><span className="pill pill-info">{sf.stage_name}</span></td>
+-                        <td>{sf.line_code || sf.main_line}</td>
+-                        <td className="num tnum"><strong>{fmtNum(sf.planned_qty ?? sf.qty ?? 0, 0)} {sf.unit || '箱'}</strong></td>
+-                        <td className="num tnum">{sf.qc_hold_hours} h</td>
+-                        <td className="tnum">{sf.due_date}</td>
+-                      </tr>
+-                    ))}
+-                  </tbody>
+-                </table>
+-              </div>
+-            )}
+-          </div>
+-        )}
+-
+         {/* 四项产销对账总览条（共识预测 / 实际排产 APS 回传 / 产销缺口 / 预测满足率）+ 批量按比例调参 */}
+         {(() => {
+           const rec = effectiveBoard.reconciliation_summary;
+@@ -2181,6 +2016,9 @@ export default function DemandPage() {
+           <div className="v3-consensus-actions">
+             <span className="v3-count" data-matrix-version={effectiveBoard.version}>当前版本 {effectiveBoard.version}</span>
+             {effectiveBoard.previous_version && <span className="v3-count" data-matrix-compare-version={effectiveBoard.previous_version}>对比基线 {effectiveBoard.previous_version}</span>}
++            <button type="button" className="btn btn-xs v3-insight-trigger is-neutral" onClick={() => setBlocksDrawerOpen(true)}>
++              📊 选中周拆解
++            </button>
+             <button className="btn btn-sm btn-soft" disabled={busy === 'split'} onClick={() => void handleSplit()}>
+               {busy === 'split' ? '拆分中…' : '确认并自动拆分至下级 SKU'}
+             </button>
+@@ -2426,7 +2264,213 @@ export default function DemandPage() {
+         })()}
+       </section>
+ 
+-      <section className="card v3-blocks-card">
++      {/* 二层渐进式披露：净需求与交期倒推 + 待排产工单池抽屉 */}
++      <SlideDrawer
++        open={netReqDrawerOpen}
++        onClose={() => setNetReqDrawerOpen(false)}
++        title={`净需求与交期倒推 · 待排产工单池（${netReq?.pending_order_count ?? 0} 笔）`}
++        subtitle="净缺口测算、可调安全库存/物流提前期、成品待排池与多级 BOM 半成品建议单"
++        width={680}
++      >
++        <div className="v3-drawer-stack">
++        {/* 阶段一：净需求与交期倒推可调参数条 */}
++        <div className="v3-netreq-bar">
++          <div className="v3-netreq-title">
++            <strong>净需求与交期倒推</strong>
++            <small>净生产需求 = max(0, 共识/实单 − 当前可用库存 + 安全库存) · 最晚完工日 = 客户交期 − 物流提前期</small>
++          </div>
++          <div className="v3-netreq-controls">
++            <label className="v3-netreq-field">
++              <span>安全库存水位</span>
++              <input
++                type="number"
++                min={0}
++                max={30}
++                step={1}
++                value={ssDays ?? netReq?.safety_stock_days ?? 7}
++                onChange={(e) => setSsDays(Math.max(0, Math.min(30, Number(e.target.value) || 0)))}
++              />
++              <em>天</em>
++            </label>
++            <label className="v3-netreq-field">
++              <span>物流运输提前期</span>
++              <input
++                type="number"
++                min={0}
++                max={10}
++                step={1}
++                value={transitDays ?? netReq?.transit_lead_days ?? 2}
++                onChange={(e) => setTransitDays(Math.max(0, Math.min(10, Number(e.target.value) || 0)))}
++              />
++              <em>天</em>
++            </label>
++            <div className="v3-netreq-stat tnum">
++              <span>净缺口汇总</span>
++              <strong>{fmtNum(netReq?.total_net_qty ?? 0, 0)} 箱</strong>
++            </div>
++            <div className="v3-netreq-stat tnum">
++              <span>待排产工单池</span>
++              <strong>{netReq?.pending_order_count ?? 0} 笔</strong>
++            </div>
++            <button
++              type="button"
++              className="btn btn-sm"
++              onClick={() => navigate('/config?tab=rules')}
++            >
++              计划规则
++            </button>
++
++            <button
++              type="button"
++              className="btn btn-sm btn-primary"
++              disabled={busy === 'publish'}
++              onClick={() => void handlePublish()}
++            >
++              {busy === 'publish' ? '生成中…' : '一键生成/更新生产工单 → APS'}
++            </button>
++          </div>
++        </div>
++
++        {/* 可展开：按 SKU 待生产净需求明细（效期剔除 + WIP/在途 + MOQ/整锅批量成型 + 正式/弹性分层） */}
++        {netReq && (
++          <div className="v3-netreq-detail-wrap">
++            <div className="sub-text" style={{ marginBottom: 6 }}>
++              已按三仓效期允收门槛自动剔除临期库存 <strong>{fmtNum(netReq.total_excluded_near_expiry_qty ?? 0, 0)} 箱</strong>，
++              成型 <strong>{netReq.formal_mo_count ?? 0} 笔正式生产工单 (MO)</strong> 与 <strong>{netReq.planned_order_count ?? 0} 笔弹性计划订单</strong>（按「计划与排程规则」中 MOQ/整批倍数与工艺损耗放大）。
++            </div>
++            <table className="tbl v3-compact-tbl">
++              <thead>
++                <tr>
++                  <th>SKU</th>
++                  <th>主产线</th>
++                  <th className="num">2周毛需求</th>
++                  <th className="num">效期可用(剔临期)</th>
++                  <th className="num">在制/在途</th>
++                  <th className="num">安全库存(可调)</th>
++                  <th className="num">净缺口 → 批量成型</th>
++                  <th>分层投放 / 跨仓建议</th>
++                  <th>BOM 齐套门禁</th>
++                  <th>最晚完工 / APS 回写 ATP</th>
++                </tr>
++              </thead>
++              <tbody>
++                {netReq.items.slice(0, 14).map((it) => {
++                  const effSs = skuSsOverrides[it.sku_id] ?? it.safety_stock_qty;
++                  const wip = it.wip_and_transit_qty ?? 0;
++                  const effNet = Math.max(0, Math.round(it.gross_qty - it.available_inv - wip + effSs));
++                  const plannedQty = it.planned_order_qty ?? effNet;
++                  const isFormal = (it.order_tier || '').includes('正式');
++                  const atp = effectiveBoard.atp_feedback_by_sku?.[it.sku_id];
++                  const kitOk = (it.kitting_status || '齐套') === '齐套';
++                  return (
++                    <tr key={it.sku_id}>
++                      <td><strong>{it.sku_name}</strong> <small className="tnum">{it.sku_id}</small></td>
++                      <td>{it.main_line}</td>
++                      <td className="num tnum">{fmtNum(it.gross_qty, 0)}</td>
++                      <td className="num tnum">
++                        {fmtNum(it.available_inv, 0)}
++                        {(it.excluded_near_expiry_qty ?? 0) > 0 && (
++                          <small style={{ color: '#c2410c', display: 'block' }}>剔临期 {fmtNum(it.excluded_near_expiry_qty, 0)}</small>
++                        )}
++                      </td>
++                      <td className="num tnum">{fmtNum(wip, 0)}</td>
++                      <td className="num">
++                        <input
++                          type="number"
++                          className="v3-cell-input tnum"
++                          style={{ width: 74 }}
++                          min={0}
++                          step={50}
++                          value={effSs}
++                          onChange={(e) => setSkuSsOverrides((prev) => ({ ...prev, [it.sku_id]: Math.max(0, Number(e.target.value) || 0) }))}
++                        />
++                      </td>
++                      <td className={`num tnum ${effNet > 0 ? 'is-gap-neg' : 'is-gap-ok'}`}>
++                        <strong>{fmtNum(plannedQty, 0)} 箱</strong>
++                        {plannedQty !== effNet && <small style={{ display: 'block', color: '#64748b' }}>净 {fmtNum(effNet, 0)}</small>}
++                      </td>
++                      <td>
++                        <span className={`pill ${effNet <= 0 ? 'pill-ok' : isFormal ? 'pill-brand' : 'pill-neutral'}`}>
++                          {effNet <= 0 ? '库存充足' : it.order_tier || '正式生产工单 (MO)'}
++                        </span>
++                        {it.drp_transfer_hint && <small style={{ display: 'block', color: '#1d4ed8' }}>{it.drp_transfer_hint}</small>}
++                      </td>
++                      <td>
++                        <span className={`pill ${kitOk ? 'pill-ok' : 'pill-risk'}`} title={it.shortage_detail || '原料齐套'}>
++                          {it.kitting_status || '齐套'}
++                        </span>
++                      </td>
++                      <td className="tnum">
++                        <strong>{(it.latest_finish_date || '').slice(5)}</strong>
++                        {atp && (atp.latest_atp_date || atp.latest_finish_date) && (
++                          <small
++                            style={{
++                              display: 'block',
++                              color: (atp.late_mo_count ?? 0) > 0 || atp.on_time === false ? '#b91c1c' : '#047857',
++                            }}
++                            data-atp-sku={it.sku_id}
++                          >
++                            ATP {(atp.latest_atp_date || atp.latest_finish_date || '').slice(5)}
++                          </small>
++                        )}
++                      </td>
++                    </tr>
++                  );
++                })}
++              </tbody>
++            </table>
++
++            {(netReq.semi_finished_orders?.length ?? 0) > 0 && (
++              <div style={{ marginTop: 12 }} data-semi-finished-pool="1">
++                <div className="sub-text" style={{ marginBottom: 6 }}>
++                  <strong>多级 BOM 关键半成品建议工单池（共 {netReq.semi_finished_orders?.length} 笔）</strong>
++                  · 自动拆解前道加工/配料工序并预留质检静置缓冲
++                </div>
++                <table className="tbl v3-compact-tbl">
++                  <thead>
++                    <tr>
++                      <th>半成品建议单</th>
++                      <th>成品 SKU</th>
++                      <th>前道工序</th>
++                      <th>产线</th>
++                      <th className="num">建议量</th>
++                      <th className="num">质检静置缓冲</th>
++                      <th>要求完工日</th>
++                    </tr>
++                  </thead>
++                  <tbody>
++                    {(netReq.semi_finished_orders ?? []).slice(0, 8).map((sf, idx) => (
++                      <tr key={sf.sfg_code || sf.semi_mo_id || `sf-${idx}`}>
++                        <td className="tnum"><strong>{sf.sfg_code || sf.semi_mo_id}</strong></td>
++                        <td>{sf.parent_sku_id} {sf.parent_sku_name}</td>
++                        <td><span className="pill pill-info">{sf.stage_name}</span></td>
++                        <td>{sf.line_code || sf.main_line}</td>
++                        <td className="num tnum"><strong>{fmtNum(sf.planned_qty ?? sf.qty ?? 0, 0)} {sf.unit || '箱'}</strong></td>
++                        <td className="num tnum">{sf.qc_hold_hours} h</td>
++                        <td className="tnum">{sf.due_date}</td>
++                      </tr>
++                    ))}
++                  </tbody>
++                </table>
++              </div>
++            )}
++          </div>
++        )}
++
++
++        </div>
++      </SlideDrawer>
++
++      {/* 二层渐进式披露：当前选中周活动与需求构成拆解抽屉 */}
++      <SlideDrawer
++        open={blocksDrawerOpen}
++        onClose={() => setBlocksDrawerOpen(false)}
++        title="当前选中周活动与需求构成拆解（Demand Building Blocks）"
++        subtitle={formulaBlock ? `${formatWeekRange(formulaBlock.week_start, anchorYear)} · 共识会口径` : '点击共识表任意周次即可切换'}
++        width={580}
++      >
++        <div className="v3-drawer-stack">
++
+         <div className="card-head">
+           <div>
+             <h3 className="card-title">当前选中周活动与需求构成拆解（Demand Building Blocks）</h3>
+@@ -2495,7 +2539,9 @@ export default function DemandPage() {
+             </div>
+           </div>
+         ) : <div className="empty-state">请选择周次</div>}
+-      </section>
++      
++        </div>
++      </SlideDrawer>
+ 
+       {simState.active && (
+         <div className="v3-sim-note">
+diff --git a/frontend/src/pages/SopPage.tsx b/frontend/src/pages/SopPage.tsx
+index c947680..d88f20e 100644
+--- a/frontend/src/pages/SopPage.tsx
++++ b/frontend/src/pages/SopPage.tsx
+@@ -6,6 +6,7 @@ import {
+ import { apiGet, apiPost, apiPut, fmtNum } from '../api/client';
+ import { ChartTooltipCard, type TooltipRow } from '../components/ChartUtils';
+ import { RichHoverCard } from '../components/RichHoverCard';
++import { SlideDrawer } from '../components/SlideDrawer';
+ import InventoryWorkbench from '../components/InventoryWorkbench';
+ import { useAppContext } from '../store/AppContext';
+ import { downloadCsv } from '../utils/csv';
+@@ -341,6 +342,8 @@ export default function SopPage() {
+   const [whFilter, setWhFilter] = useState<string>('all');
+   const [catFilter, setCatFilter] = useState<string>('all');
+   const [sevFilter, setSevFilter] = useState<SeverityFilter>('all');
++  const [channelTierDrawerOpen, setChannelTierDrawerOpen] = useState(false);
++  const [productSubView, setProductSubView] = useState<'alerts' | 'ledger'>('alerts');
+   const [search, setSearch] = useState<string>('');
+   const [matOnlyRisk, setMatOnlyRisk] = useState<boolean>(false);
+   const [horizonWeeks, setHorizonWeeks] = useState<number>(8);
+@@ -743,6 +746,17 @@ export default function SopPage() {
+               单仓模式 · 自动降级
+             </span>
+           )}
++          {view === 'product' && shelfLifeEnabled && channelAlerts.length > 0 && (
++            <button
++              type="button"
++              className="btn btn-xs v3-insight-trigger is-warn"
++              data-open-channel-shelf-drawer="1"
++              onClick={() => setChannelTierDrawerOpen(true)}
++              title="查看分渠道保质期允收分级预警（提前 30 天拦截临近商超红线批次）"
++            >
++              🎯 效期分级预警 <b className="tnum">{channelAlerts.length}</b>
++            </button>
++          )}
+         </div>
+ 
+         <div className="v3-sop-controls" style={{ flexWrap: 'wrap', gap: 6 }}>
+@@ -841,7 +855,7 @@ export default function SopPage() {
+             { label: '在途调拨库存', value: `${fmtNum(kpis?.in_transit_qty ?? 0, 0)} 箱（¥${fmtNum(kpis?.in_transit_value_wan ?? 0, 1)}万）` },
+             { label: '目标周转红线', value: `≤ ${kpis?.dos_target_days ?? 35} 天` },
+           ]}
+-          bullets={['口径与经营总览、销售预测净需求及配置与排障中心账实对账 100% 同源。']}
++          bullets={['口径与经营总览、销售预测净需求及系统设置账实对账 100% 同源。']}
+         >
+           <div className="card v3-kpi-card">
+             <div className="v3-kpi-head">
+@@ -927,7 +941,7 @@ export default function SopPage() {
+           formula={
+             shelfLifeEnabled
+               ? `高端商超 ≥ ${policyUi?.channel_shelf_life_ka_pct ?? 67}% · 电商 ≥ ${policyUi?.channel_shelf_life_ecom_pct ?? 50}% · 特通清仓红线 < ${policyUi?.channel_shelf_life_clearance_pct ?? 33}%`
+-              : '已在配置与排障中心「计划与排程规则」关闭保质期管控：按库龄天数监控周转（>42天偏慢积压预警）'
++              : '已在系统设置「计划与排程规则」关闭保质期管控：按库龄天数监控周转（>42天偏慢积压预警）'
+           }
+           rows={(kpis?.expiry_risk.aging_buckets ?? []).map((a) => ({
+             label: a.label,
+@@ -1061,20 +1075,25 @@ export default function SopPage() {
+         </div>
+       </div>
+ 
+-      {/* 分渠道效期允收提前预警条（开启效期且存在跌破高端商超/电商红线批次时自动展示） */}
+-      {view === 'product' && shelfLifeEnabled && channelAlerts.length > 0 && (
+-        <div className="card v3-channel-tier-bar" data-channel-shelf-bar="1">
+-          <div className="v3-channel-tier-head">
+-            <div>
+-              <strong>🎯 分渠道保质期允收分级预警（高端商超 ≥{policyUi?.channel_shelf_life_ka_pct ?? 67}% · 电商 ≥{policyUi?.channel_shelf_life_ecom_pct ?? 50}% · 特通 ≥{policyUi?.channel_shelf_life_clearance_pct ?? 33}%）</strong>
+-              <small>提前 30 天拦截临近商超红线批次并建议改配电商/经销消化，避免等到跌破 1/3 才折价报废</small>
+-            </div>
+-            <button type="button" className="btn btn-xs" onClick={() => navigate('/config?tab=rules')}>
+-              调整渠道允收红线 →
+-            </button>
++      {/* 二层渐进式披露：分渠道保质期允收分级预警抽屉（释放首屏 170px 高度给异常处置主工作台） */}
++      <SlideDrawer
++        open={channelTierDrawerOpen}
++        onClose={() => setChannelTierDrawerOpen(false)}
++        title={`分渠道保质期允收分级预警（${channelAlerts.length} 批）`}
++        subtitle={`高端商超 ≥${policyUi?.channel_shelf_life_ka_pct ?? 67}% · 电商 ≥${policyUi?.channel_shelf_life_ecom_pct ?? 50}% · 特通 ≥${policyUi?.channel_shelf_life_clearance_pct ?? 33}%`}
++        width={560}
++        headerExtra={
++          <button type="button" className="btn btn-xs btn-soft" onClick={() => { setChannelTierDrawerOpen(false); navigate('/config?tab=customer'); }}>
++            调整渠道允收红线 →
++          </button>
++        }
++      >
++        <div className="v3-drawer-stack">
++          <div className="banner banner-warn" style={{ margin: 0, fontSize: 12 }}>
++            提前 30 天拦截临近商超红线批次并建议改配电商/经销消化，避免等到跌破 1/3 才折价报废。
+           </div>
+           <div className="v3-channel-tier-chips">
+-            {channelAlerts.slice(0, 4).map((ca, idx) => (
++            {channelAlerts.map((ca, idx) => (
+               <div key={`${ca.sku_id}-${ca.warehouse_name}-${idx}`} className={`v3-channel-chip is-${ca.tone}`}>
+                 <div className="v3-channel-chip-top">
+                   <strong>{ca.sku_name}</strong>
+@@ -1088,11 +1107,35 @@ export default function SopPage() {
+             ))}
+           </div>
+         </div>
+-      )}
++      </SlideDrawer>
+ 
+       {/* 主工作区：成品分仓调拨 vs 原材料齐套 */}
+       {view === 'product' ? (
+         <>
++          <div className="v3-sop-subbar">
++            <div className="seg-group" role="tablist" aria-label="成品库存工作视角">
++              <button
++                type="button"
++                className={`seg-btn ${productSubView === 'alerts' ? 'active' : ''}`}
++                onClick={() => setProductSubView('alerts')}
++              >
++                异常处置工作台 ({filteredAlerts.length})
++              </button>
++              <button
++                type="button"
++                className={`seg-btn ${productSubView === 'ledger' ? 'active' : ''}`}
++                onClick={() => setProductSubView('ledger')}
++              >
++                全网成品库存台账
++              </button>
++            </div>
++            <span className="v3-sop-subbar-hint">
++              {productSubView === 'alerts'
++                ? '聚焦断货、临期与积压待办；如需逐品查看分仓批次或调整安全库存，切换至「全网成品库存台账」'
++                : '全网 SKU 分仓现货、在途、效期批次下钻与安全库存维护'}
++            </span>
++          </div>
++          {productSubView === 'alerts' ? (
+           <div className="v3-sop-main-grid">
+             {/* 左侧：异常待办队列 */}
+             <div className="card v3-sop-queue">
+@@ -1347,8 +1390,9 @@ export default function SopPage() {
+             </div>
+           </div>
+ 
+-          {/* 底部：全网成品库存台账 → 分页 SKU → 分仓×效期批次下钻 */}
++          ) : (
+           <InventoryWorkbench factory={factory} refreshKey={refreshTick} />
++          )}
+         </>
+       ) : (
+         /* 视角 2：原材料与包材齐套保供 */
+diff --git a/frontend/src/styles/app.css b/frontend/src/styles/app.css
+index 675625f..f8b3d40 100644
+--- a/frontend/src/styles/app.css
++++ b/frontend/src/styles/app.css
+@@ -7407,3 +7407,18 @@ body.nonblocking-drawer-open .toast-stack {
+     position: static;
+   }
+ }
++
++
++/* ===== V10.2 全站统一二层渐进式披露（胶囊入口 + 右侧抽屉 + 视图切换条） ===== */
++.v3-insight-trigger.is-warn { border-color: #fde68a; background: #fffbeb; color: #b45309; }
++.v3-insight-trigger.is-warn b { background: #fef3c7; color: #92400e; }
++.v3-insight-trigger.is-neutral { border-color: #e2e8f0; background: #f8fafc; color: #334155; }
++.v3-insight-trigger.is-neutral b { background: #e2e8f0; color: #0f172a; }
++.v3-insight-trigger.is-zero { border-color: #e2e8f0; background: #f8fafc; color: #94a3b8; }
++.v3-insight-trigger.is-zero b { background: #f1f5f9; color: #64748b; }
++.v3-chart-head-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
++.v3-drawer-stack { display: flex; flex-direction: column; gap: 14px; }
++.v3-drawer-stack .v3-event-strip { margin-top: 0; }
++.v3-drawer-stack .v3-channel-tier-chips { grid-template-columns: 1fr; }
++.v3-sop-subbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
++.v3-sop-subbar-hint { font-size: 12px; color: #64748b; }
+-- 
+2.39.5
+

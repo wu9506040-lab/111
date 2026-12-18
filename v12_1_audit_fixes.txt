@@ -1,0 +1,745 @@
+From 4e87ebc6912c5e88bd495ffc65f07ec63d9f372c Mon Sep 17 00:00:00 2001
+From: wu9506040-lab <wu9506040-lab@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 15:30:24 +0000
+Subject: [PATCH] fix(v12.1): Croston 12w cumulative backtest & guardrail,
+ intel sub-topic differentiation, APS toolbar slimming, exception drawer clip
+ fix, and sandbox load/badge alignment
+
+---
+ backend/app/services/food_factory_seed.py |  25 ++-
+ backend/app/services/forecasting.py       |  71 +++++--
+ backend/app/services/industry_intel.py    |  61 ++++--
+ backend/app/services/weather.py           |  12 +-
+ frontend/src/App.tsx                      |   2 +-
+ frontend/src/components/GlobalSimBar.tsx  |   4 +-
+ frontend/src/pages/ApsPage.tsx            | 236 +++++++++++++---------
+ frontend/src/pages/CockpitPage.tsx        |   1 +
+ frontend/src/pages/DemandPage.tsx         |  11 +-
+ frontend/src/styles/app.css               |  79 ++++++++
+ 10 files changed, 358 insertions(+), 144 deletions(-)
+
+diff --git a/backend/app/services/food_factory_seed.py b/backend/app/services/food_factory_seed.py
+index 717cc04..d9877fa 100644
+--- a/backend/app/services/food_factory_seed.py
++++ b/backend/app/services/food_factory_seed.py
+@@ -1142,12 +1142,25 @@ def _recompute_all_sku_baselines_in_place(conn: sqlite3.Connection) -> dict[str,
+             eff_band = 0.16
+             bias_base = 0.0
+         elif zero_share >= 0.5:
+-            best_model = "Croston"
+-            best_wape, best_mae = forecasting._backtest_model(y, "Croston", peer_curves, hist_dates=h_dates)
+-            runner_up, runner_wape = "Naive", forecasting._backtest_model(y, "Naive", peer_curves, hist_dates=h_dates)[0]
+-            reason = f"零销量周占比 {zero_share:.0%} ≥ 50%，按 KB-013 启用 Croston 间歇模型"
+-            preds = forecasting._forecast_with_model(y, "Croston", horizon, peer_curves, hist_dates=h_dates, future_dates=future_dates)
+-            eff_band = 0.24
++            c_wape, c_mae = forecasting._backtest_model(y, "Croston", peer_curves, hist_dates=h_dates)
++            if c_wape <= 45.0:
++                best_model = "Croston"
++                best_wape, best_mae = c_wape, c_mae
++                runner_up, runner_wape = "Naive", forecasting._backtest_model(y, "Naive", peer_curves, hist_dates=h_dates)[0]
++                reason = f"零销量周占比 {zero_share:.0%} ≥ 50%，按 KB-013 启用 Croston 间歇模型"
++                preds = forecasting._forecast_with_model(y, "Croston", horizon, peer_curves, hist_dates=h_dates, future_dates=future_dates)
++                eff_band = 0.24
++            else:
++                fb_scores: list[tuple[float, float, str]] = [(c_wape, c_mae, "Croston")]
++                for m in core_candidates:
++                    w, ma = forecasting._backtest_model(y, m, peer_curves, hist_dates=h_dates)
++                    fb_scores.append((w, ma, m))
++                fb_scores.sort(key=lambda x: (x[0], x[1]))
++                best_wape, best_mae, best_model = fb_scores[0]
++                runner_wape, _, runner_up = fb_scores[1]
++                reason = f"零销量周占比 {zero_share:.0%}，Croston 回测误差偏高({c_wape}%)，已自动熔断择优切换为 {best_model} (WAPE={best_wape}%)"
++                preds = forecasting._forecast_with_model(y, best_model, horizon, peer_curves, hist_dates=h_dates, future_dates=future_dates)
++                eff_band = 0.22
+             bias_base = 0.0
+         else:
+             scores: list[tuple[float, float, str]] = []
+diff --git a/backend/app/services/forecasting.py b/backend/app/services/forecasting.py
+index 472d758..860b3ac 100644
+--- a/backend/app/services/forecasting.py
++++ b/backend/app/services/forecasting.py
+@@ -840,7 +840,11 @@ def _backtest_model(
+     n = len(y)
+     if n < 5:
+         return 18.0, float(np.std(y)) if n > 1 else 0.0
+-    test_h = min(4 if n >= 24 else 3, max(1, n // 4))
++    # 间歇需求（Croston）按 12 周累计补货窗口评估，避免 4 周单周零值导致分母趋近 0、WAPE 虚高
++    if model_name == "Croston" and n >= 24:
++        test_h = min(12, max(6, n // 4))
++    else:
++        test_h = min(4 if n >= 24 else 3, max(1, n // 4))
+ 
+     def _eval_fold(end_idx: int) -> tuple[np.ndarray, np.ndarray]:
+         split_idx = end_idx - test_h
+@@ -881,6 +885,11 @@ def _backtest_model(
+         all_p.extend(p_f.tolist())
+     t_arr = np.asarray(all_t, dtype=float)
+     p_arr = np.asarray(all_p, dtype=float)
++    if model_name == "Croston" and len(t_arr) >= 6:
++        tot_t = float(np.sum(np.abs(t_arr)))
++        tot_p = float(np.sum(p_arr))
++        cum_wape = (abs(tot_t - tot_p) / tot_t * 100.0) if tot_t > 1e-6 else 0.0
++        return round(min(cum_wape, 99.9), 1), round(_mae(t_arr, p_arr), 1)
+     return round(_wape(t_arr, p_arr), 1), round(_mae(t_arr, p_arr), 1)
+ 
+ 
+@@ -1223,15 +1232,33 @@ def run_demand_pipeline(
+             model_wape_acc["类比品"].append(best_wape)
+             model_mae_acc["类比品"].append(best_mae)
+         elif zero_share >= 0.5:
+-            # KB-013 长尾间歇需求 -> Croston
+-            best_model = "Croston"
+-            best_wape, best_mae = _backtest_model(y, "Croston", peer_curves, hist_dates=sku_hist_dates)
+-            runner_up, runner_wape = "Naive", _backtest_model(y, "Naive", peer_curves, hist_dates=sku_hist_dates)[0]
+-            reason = f"零销量周占比 {zero_share:.0%} ≥ 50%，按 KB-013 启用 Croston 间歇模型"
+-            preds = _forecast_with_model(y, "Croston", horizon, peer_curves, hist_dates=sku_hist_dates, future_dates=sku_future_dates)
+-            eff_band = max(band, 0.28)
+-            model_wape_acc["Croston"].append(best_wape)
+-            model_mae_acc["Croston"].append(best_mae)
++            # KB-013 长尾间歇需求 -> Croston（带误差熔断兜底：若回测 WAPE > 45% 则与主力模型赛马择优）
++            c_wape, c_mae = _backtest_model(y, "Croston", peer_curves, hist_dates=sku_hist_dates)
++            if c_wape <= 45.0:
++                best_model = "Croston"
++                best_wape, best_mae = c_wape, c_mae
++                runner_up, runner_wape = "Naive", _backtest_model(y, "Naive", peer_curves, hist_dates=sku_hist_dates)[0]
++                reason = f"零销量周占比 {zero_share:.0%} ≥ 50%，按 KB-013 启用 Croston 间歇模型"
++                preds = _forecast_with_model(y, "Croston", horizon, peer_curves, hist_dates=sku_hist_dates, future_dates=sku_future_dates)
++                eff_band = max(band, 0.28)
++                model_wape_acc["Croston"].append(best_wape)
++                model_mae_acc["Croston"].append(best_mae)
++            else:
++                fb_scores: list[tuple[float, float, str]] = [(c_wape, c_mae, "Croston")]
++                for m in core_candidates:
++                    w, ma = _backtest_model(y, m, peer_curves, hist_dates=sku_hist_dates)
++                    fb_scores.append((w, ma, m))
++                fb_scores.sort(key=lambda x: (x[0], x[1]))
++                best_wape, best_mae, best_model = fb_scores[0]
++                runner_wape, _, runner_up = fb_scores[1]
++                reason = (
++                    f"零销量周占比 {zero_share:.0%}，Croston 回测误差偏高({c_wape}%)，"
++                    f"已自动熔断择优切换为 {best_model} (WAPE={best_wape}%)"
++                )
++                preds = _forecast_with_model(y, best_model, horizon, peer_curves, hist_dates=sku_hist_dates, future_dates=sku_future_dates)
++                eff_band = max(band, 0.24)
++                model_wape_acc[best_model].append(best_wape)
++                model_mae_acc[best_model].append(best_mae)
+         else:
+             scores: list[tuple[float, float, str]] = []
+             for m in core_candidates:
+@@ -2341,13 +2368,27 @@ def simulate_demand_with_operators(
+             runner_up, runner_wape = "Holt-Winters", _rolling_cv_backtest(y, wks, "Holt-Winters", peers, folds=cv_folds)[0]
+             reason = f"画像路由[{quadrant}]：历史 {hist_wks} 周，启用 {chosen_model}"
+         elif use_routing and quadrant == "间歇需求":
+-            chosen_model = "Croston"
+-            best_wape, best_mae, bias_val, resid_std, sigma_down_base, sigma_up_base = _rolling_cv_backtest(
++            c_wape, c_mae, c_bias, c_rstd, c_sd, c_su = _rolling_cv_backtest(
+                 y, wks, "Croston", peers, folds=cv_folds
+             )
+-            preds = _predict_croston_sba(y, horizon)
+-            runner_up, runner_wape = "Naive", _rolling_cv_backtest(y, wks, "Naive", peers, folds=cv_folds)[0]
+-            reason = f"画像路由[{quadrant}]：按 KB-013 采用 Croston-SBA"
++            if c_wape <= 45.0:
++                chosen_model = "Croston"
++                best_wape, best_mae, bias_val, resid_std, sigma_down_base, sigma_up_base = (
++                    c_wape, c_mae, c_bias, c_rstd, c_sd, c_su
++                )
++                preds = _predict_croston_sba(y, horizon)
++                runner_up, runner_wape = "Naive", _rolling_cv_backtest(y, wks, "Naive", peers, folds=cv_folds)[0]
++                reason = f"画像路由[{quadrant}]：按 KB-013 采用 Croston-SBA"
++            else:
++                fb_scored = [(c_wape, c_mae, c_bias, c_rstd, c_sd, c_su, "Croston")]
++                for m in ["Holt-Winters", "LightGBM", "XGBoost", "Prophet", "SARIMA"]:
++                    w, ma, bi, rs, sd, su = _rolling_cv_backtest(y, wks, m, peers, folds=cv_folds)
++                    fb_scored.append((w, ma, bi, rs, sd, su, m))
++                fb_scored.sort(key=lambda x: (x[0], x[1]))
++                best_wape, best_mae, bias_val, resid_std, sigma_down_base, sigma_up_base, chosen_model = fb_scored[0]
++                runner_wape, runner_up = fb_scored[1][0], fb_scored[1][6]
++                preds = _forecast_with_model(y, chosen_model, horizon, peers)
++                reason = f"画像路由[{quadrant}]：Croston 误差偏高({c_wape}%)，自动熔断择优切换为 {chosen_model} (WAPE={best_wape}%)"
+         else:
+             candidates = ["LightGBM", "XGBoost", "Prophet", "SARIMA", "Holt-Winters"]
+             if use_exog and ex_h is not None:
+diff --git a/backend/app/services/industry_intel.py b/backend/app/services/industry_intel.py
+index 600b7be..8329a4a 100644
+--- a/backend/app/services/industry_intel.py
++++ b/backend/app/services/industry_intel.py
+@@ -365,35 +365,66 @@ def _build_quant_and_preset(title: str, summary: str, info: dict[str, Any]) -> t
+         return quant, preset
+ 
+     if cat == "政策监管":
+-        pct = 3.5 if risk in ("red", "orange") else 2.0
+-        mid = round((-pct - 1.0) / 2, 1)
++        if any(k in text for k in ["抽检", "不合格", "召回", "超标", "检出", "通报", "下架", "风险预警"]):
++            pct_low, pct_high = (-4.8, -1.6) if risk in ("red", "orange") else (-3.0, -1.0)
++            pt_low, pt_high = (0.6, 1.6) if risk in ("red", "orange") else (0.3, 0.9)
++            conf = 72 if risk in ("red", "orange") else 64
++            dir_label = "食安抽检舆情 / 动销承压"
++            note = f"抽检/舆情波及同品类终端动销约 {pct_low:+.1f}% ~ {pct_high:+.1f}%，质检与退换成本拉低毛利 {pt_low}~{pt_high}pt"
++            basis = "按食品抽检通报对同类目渠道口碑与复购的短期冲击折算，建议核查自有批次质检留样"
++            horizon_w = 3
++        elif any(k in text for k in ["委托生产", "代工", "贴牌", "生产许可", "准入", "新规", "办法"]):
++            pct_low, pct_high = (-2.8, -0.8) if risk in ("red", "orange") else (-1.8, -0.5)
++            pt_low, pt_high = (0.5, 1.3) if risk in ("red", "orange") else (0.3, 0.8)
++            conf = 67 if risk in ("red", "orange") else 60
++            dir_label = "委托/合规新规 / 产供整改"
++            note = f"合规整改期渠道铺货放缓约 {pct_low:+.1f}% ~ {pct_high:+.1f}%，审核与产线合规成本压降毛利 {pt_low}~{pt_high}pt"
++            basis = "按委托生产及准入新规对代工衔接、审核周期与合规成本的中期影响折算"
++            horizon_w = 6
++        elif any(k in text for k in ["标签", "生产日期", "保质期", "标识", "包装", "配料表", "营养成分"]):
++            pct_low, pct_high = (-1.8, -0.4) if risk in ("red", "orange") else (-1.2, -0.3)
++            pt_low, pt_high = (0.3, 0.8) if risk in ("red", "orange") else (0.2, 0.5)
++            conf = 64 if risk in ("red", "orange") else 58
++            dir_label = "标识包装规范 / 包材切换"
++            note = f"标签/日期合规切换短期扰动出货约 {pct_low:+.1f}% ~ {pct_high:+.1f}%，旧包材替换压降毛利 {pt_low}~{pt_high}pt"
++            basis = "按预包装食品标签标识规范对旧版包材消化与切版节奏的实务影响折算"
++            horizon_w = 4
++        else:
++            pct_low, pct_high = (-2.4, -0.6) if risk in ("red", "orange") else (-1.5, -0.4)
++            pt_low, pt_high = (0.2, 0.7) if risk in ("red", "orange") else (0.1, 0.4)
++            conf = 59 if risk in ("red", "orange") else 54
++            dir_label = "行业监管动态 / 保守观望"
++            note = f"政策落地窗口相关品类需求波动约 {pct_low:+.1f}% ~ {pct_high:+.1f}%，合规成本微压毛利 {pt_low}~{pt_high}pt"
++            basis = "按一般行业监管政策对食品渠道备货节奏的保守压力折算，需结合原文核实适用范围"
++            horizon_w = 4
++        mid = round((pct_low + pct_high) / 2, 1)
+         quant = {
+             "direction": "demand_risk",
+-            "direction_label": "合规趋严 / 需求承压",
++            "direction_label": dir_label,
+             "metric": "受影响品类需求",
+-            "pct_low": -pct,
+-            "pct_high": -1.0,
+-            "profit_impact_pt_low": 0.4,
+-            "profit_impact_pt_high": 1.2,
+-            "profit_impact_note": f"相关品类短期需求约 {-pct:+.1f}% ~ -1.0%，毛利率承压 0.4~1.2pt",
++            "pct_low": pct_low,
++            "pct_high": pct_high,
++            "profit_impact_pt_low": pt_low,
++            "profit_impact_pt_high": pt_high,
++            "profit_impact_note": note,
+             "affected_categories": affected,
+-            "horizon_weeks": 4,
+-            "confidence": 62,
+-            "basis": "按监管/标准变化对相关食品品类渠道动销的保守压力折算，需业务人工确认是否适用",
++            "horizon_weeks": horizon_w,
++            "confidence": conf,
++            "basis": basis,
+         }
+         preset = {
+             "factor_type": "demand",
+-            "factor_label": f"合规趋严需求 {mid:+.1f}%",
+-            "summary": f"政策监管 · {'/'.join(affected)} · 需求 {mid:+.1f}% · 4 周",
++            "factor_label": f"{dir_label.split('/')[0].strip()} {mid:+.1f}%",
++            "summary": f"政策监管 · {'/'.join(affected)} · 需求 {mid:+.1f}% · {horizon_w} 周",
+             "params": {
+                 "factor_type": "demand",
+                 "scope_type": "category",
+                 "categories": affected,
+                 "pct": mid,
+-                "weeks_count": 4,
++                "weeks_count": horizon_w,
+             },
+             "interpretation_basis": quant["basis"],
+-            "confidence": 0.6,
++            "confidence": round(conf / 100.0, 2),
+             "warnings": ["政策影响因具体条款而异，请结合原文核实后再决定是否推演"],
+         }
+         return quant, preset
+diff --git a/backend/app/services/weather.py b/backend/app/services/weather.py
+index 9e1bda1..c7b5a8c 100644
+--- a/backend/app/services/weather.py
++++ b/backend/app/services/weather.py
+@@ -569,13 +569,11 @@ def _climate_reference_segment(conn: Any, loc: dict[str, Any], start: date, end:
+             "timezone": "auto",
+         }
+         url = "https://archive-api.open-meteo.com/v1/archive?" + urllib.parse.urlencode(params)
+-        for attempt in range(2):
+-            try:
+-                data = _http_json(url, timeout=max(10.0, HTTP_TIMEOUT_SEC + 6.0))
+-                return [d for d in _parse_daily(data, "climate_reference") if hs.isoformat() <= d["date"] <= he.isoformat()]
+-            except WeatherSourceError:
+-                if attempt == 0:
+-                    time.sleep(0.4)
++        try:
++            data = _http_json(url, timeout=min(4.0, max(2.5, HTTP_TIMEOUT_SEC)))
++            return [d for d in _parse_daily(data, "climate_reference") if hs.isoformat() <= d["date"] <= he.isoformat()]
++        except WeatherSourceError:
++            pass
+         return []
+ 
+     years = list(range(start.year - 5, start.year))
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index af9cd00..fd6ae52 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -219,7 +219,7 @@ function ShellLayout() {
+               title="多因子推演沙箱：把行业情报、天气信号与手输消息装入事件篮子，组合推演并对比正式基线，确认后才落地"
+               data-sandbox-entry-btn="1"
+             >
+-              {sandbox.active ? `多因子沙箱中 (${Math.max(sandbox.data?.basket?.length ?? 0, sandbox.data?.ops_count ?? 0)})` : '多因子沙箱'}
++              {sandbox.active ? `多因子沙箱中 (${(sandbox.data?.basket?.length ?? 0) > 0 ? sandbox.data?.basket?.length : (sandbox.data?.ops_count ?? 0)})` : '多因子沙箱'}
+             </button>
+ 
+             <button
+diff --git a/frontend/src/components/GlobalSimBar.tsx b/frontend/src/components/GlobalSimBar.tsx
+index 3915034..55ccc4c 100644
+--- a/frontend/src/components/GlobalSimBar.tsx
++++ b/frontend/src/components/GlobalSimBar.tsx
+@@ -135,7 +135,7 @@ function buildMetrics(comp: SandboxComparison | undefined): MetricRow[] {
+     },
+     {
+       key: 'max_load',
+-      label: '最大产线负荷',
++      label: '全厂最高产线负荷',
+       unit: '%',
+       formalKey: 'max_line_load_pct',
+       formalVal: num(f.max_line_load_pct),
+@@ -487,7 +487,7 @@ export default function GlobalSimBar() {
+       &lt;/div&gt;
+ 
+       {!collapsed && (
+-        <div className="v12-sb-grid">
++        <div className="v12-sb-grid" style={{ maxHeight: "44vh", overflowY: "auto" }}>
+           {/* ============ 左栏：事件篮子 ============ */}
+           <section className="v12-sb-panel v12-basket-panel" data-basket-panel="1">
+             <div className="v12-panel-head">
+diff --git a/frontend/src/pages/ApsPage.tsx b/frontend/src/pages/ApsPage.tsx
+index 7c6db01..3abf546 100644
+--- a/frontend/src/pages/ApsPage.tsx
++++ b/frontend/src/pages/ApsPage.tsx
+@@ -498,6 +498,7 @@ export default function ApsPage() {
+   const [selectedMoId, setSelectedMoId] = useState<string | null>(null);
+   const [woTab, setWoTab] = useState<'overview' | 'material' | 'process' | 'adjust'>('overview');
+   const [poolOpen, setPoolOpen] = useState&lt;boolean&gt;(false);
++  const [moreToolsOpen, setMoreToolsOpen] = useState&lt;boolean&gt;(false);
+   const [aiRecsOpen, setAiRecsOpen] = useState&lt;boolean&gt;(false);
+   const [editLine, setEditLine] = useState&lt;string&gt;('');
+   const [editDueDate, setEditDueDate] = useState&lt;string&gt;('');
+@@ -2407,26 +2408,6 @@ export default function ApsPage() {
+               🧪 进入沙箱调产
+             &lt;/button&gt;
+           )}
+-          {!sandbox.active && apsEditMode === 'protected_with_override' && (
+-            <button
+-              type="button"
+-              className={`btn btn-sm ${directEditMode ? 'btn-warn-outline' : ''}`}
+-              data-aps-direct-edit-toggle="1"
+-              onClick={() => {
+-                const next = !directEditMode;
+-                setDirectEditMode(next);
+-                pushToast(
+-                  next ? 'warn' : 'ok',
+-                  next
+-                    ? '已临时解锁正式版直接拖拽编辑（建议大幅调产仍优先使用「进入沙箱调产」，避免误操作）'
+-                    : '已恢复正式排产只读防误触保护',
+-                );
+-              }}
+-              title="按「计划与排程规则 → 排程人工干预保护级别」允许临时解锁直改正式版（默认关闭防误触）"
+-            >
+-              {directEditMode ? '🔒 锁回只读' : '🔓 临时直改'}
+-            </button>
+-          )}
+           <button
+             type="button"
+             className="btn btn-sm btn-soft"
+@@ -2437,95 +2418,153 @@ export default function ApsPage() {
+           >
+             🔄 按最新实况重排
+           &lt;/button&gt;
+-          {changeoverMode !== 'none' && (
+-            <button
+-              type="button"
+-              className="btn btn-sm btn-soft"
+-              data-optimize-sequence-btn="1"
+-              disabled={optimizingSeq || opBusy}
+-              onClick={() => void handleOptimizeSequence()}
+-              title="自动聚团同品类/无敏优先，压缩换线与清洗耗时释放有效产能"
+-            >
+-              {optimizingSeq ? '排顺中…' : seqBtnLabel}
+-            </button>
+-          )}
+           <button
+             type="button"
+             className="btn btn-sm"
+-            disabled={!canUndo || opBusy}
+-            title={canUndo ? `撤销：${lastUndoLabel}（快捷键 Ctrl+Z）` : '暂无可撤销操作'}
+-            data-aps-undo-btn="1"
+-            onClick={() => { void handleUndo(); }}
++            data-open-create-wo="1"
++            onClick={() => void ensureEditableAndRun('新增/急单插队', () => setCreateWoOpen(true))}
+           >
+-            ↩ 撤销
+-          </button>
+-          <button type="button" className="btn btn-sm btn-primary" data-open-exec-plan="1" onClick={() => setExecPlanOpen(true)} title="生成可直接下发车间的可执行生产计划表（产线×日期×班次×开机时刻×工序×领料清单）并导出 Excel">
+-            📋 可执行计划表
+-          </button>
+-          <button type="button" className="btn btn-sm" data-open-create-wo="1" onClick={() => void ensureEditableAndRun('新增/急单插队', () => setCreateWoOpen(true))}>
+             + 急单插队
+           </button>
+-          <button type="button" className="btn btn-sm" data-open-add-line="1" onClick={() => void ensureEditableAndRun('新增备用产线', () => setAddLineOpen(true))}>
+-            + 备线
+-          </button>
+-          <button type="button" className="btn btn-sm" data-open-create-dt="1" onClick={() => void ensureEditableAndRun('新增故障/检修', () => setCreateDtOpen(true))}>
+-            + 检修/故障
+-          </button>
+-          <button type="button" className="btn btn-sm" data-open-merge-wo="1" onClick={() => void ensureEditableAndRun('合单', () => setMergeWoOpen(true))}>
+-            合单
+-          </button>
+-          {enableSsBorrowPool && (
+-            <button
+-              type="button"
+-              className="btn btn-sm btn-soft"
+-              data-open-ss-balance="1"
+-              onClick={() => {
+-                void ensureEditableAndRun('安全库存平衡池', () => {
+-                  setSsBalanceOpen(true);
+-                  loadSsBalanceBoard();
+-                });
+-              }}
+-            >
+-              安全库存池
+-            </button>
+-          )}
+           <button
+             type="button"
+             className="btn btn-sm"
+-            data-open-shortage="1"
+-            onClick={() => {
+-              setShortageOpen(true);
+-              loadShortageBoard();
+-            }}
++            disabled={!canUndo || opBusy}
++            title={canUndo ? `撤销：${lastUndoLabel}（快捷键 Ctrl+Z）` : '暂无可撤销操作'}
++            data-aps-undo-btn="1"
++            onClick={() => { void handleUndo(); }}
+           >
+-            缺货分货
+-          </button>
+-          <button type="button" className="btn btn-sm" onClick={() => setCapDrawerOpen(true)}>
+-            日产能
+-          </button>
+-          <button type="button" className="btn btn-sm" onClick={() => navigate('/config?tab=rules')}>
+-            计划规则
++            ↩ 撤销
+           </button>
+           <button
+             type="button"
+             className="btn btn-sm btn-primary"
+-            data-open-dispatch="1"
+-            onClick={() => {
+-              setDispatchOpen(true);
+-              loadDispatchSheet(dispatchDate, dispatchLine);
+-            }}
++            data-open-exec-plan="1"
++            onClick={() => setExecPlanOpen(true)}
++            title="生成可直接下发车间的可执行生产计划表（产线×日期×班次×开机时刻×工序×领料清单）并导出 Excel"
+           >
+-            车间生产计划单
++            📋 可执行计划表
+           </button>
+-          {!sandbox.active && (
+-            <button type="button" className="btn btn-sm" disabled={syncingMes} onClick={() => { void handleSyncMes(); }}>
+-              {syncingMes ? '下发中…' : '下发MES'}
++
++          <div className="v3-aps-more-wrap">
++            <button
++              type="button"
++              className={`btn btn-sm ${moreToolsOpen ? 'btn-soft' : ''}`}
++              data-aps-more-tools="1"
++              onClick={() => setMoreToolsOpen((v) => !v)}
++              title="展开排程微调、库存产能与车间协同工具"
++            >
++              ⚙ 更多排程工具 {moreToolsOpen ? '▴' : '▾'}
+             </button>
+-          )}
++            {moreToolsOpen && (
++              <div className="v3-aps-more-menu" data-aps-more-menu="1" onMouseLeave={() => setMoreToolsOpen(false)}>
++                <div className="v3-aps-more-group">
++                  <span className="v3-aps-more-title">排程微调与异常处置</span>
++                  {changeoverMode !== 'none' && (
++                    <button
++                      type="button"
++                      className="v3-aps-more-item"
++                      data-optimize-sequence-btn="1"
++                      disabled={optimizingSeq || opBusy}
++                      onClick={() => { setMoreToolsOpen(false); void handleOptimizeSequence(); }}
++                    >
++                      {optimizingSeq ? '排顺中…' : seqBtnLabel}
++                    </button>
++                  )}
++                  {!sandbox.active && apsEditMode === 'protected_with_override' && (
++                    <button
++                      type="button"
++                      className="v3-aps-more-item"
++                      data-aps-direct-edit-toggle="1"
++                      onClick={() => {
++                        setMoreToolsOpen(false);
++                        const next = !directEditMode;
++                        setDirectEditMode(next);
++                        pushToast(
++                          next ? 'warn' : 'ok',
++                          next
++                            ? '已临时解锁正式版直接拖拽编辑（建议大幅调产仍优先使用「进入沙箱调产」，避免误操作）'
++                            : '已恢复正式排产只读防误触保护',
++                        );
++                      }}
++                    >
++                      {directEditMode ? '🔒 锁回正式版只读' : '🔓 临时解锁直改正式版'}
++                    </button>
++                  )}
++                  <button type="button" className="v3-aps-more-item" data-open-merge-wo="1" onClick={() => { setMoreToolsOpen(false); void ensureEditableAndRun('合单', () => setMergeWoOpen(true)); }}>
++                    工单合单
++                  </button>
++                  <button type="button" className="v3-aps-more-item" data-open-add-line="1" onClick={() => { setMoreToolsOpen(false); void ensureEditableAndRun('新增备用产线', () => setAddLineOpen(true)); }}>
++                    + 新增备用产线
++                  </button>
++                  <button type="button" className="v3-aps-more-item" data-open-create-dt="1" onClick={() => { setMoreToolsOpen(false); void ensureEditableAndRun('新增故障/检修', () => setCreateDtOpen(true)); }}>
++                    + 新增检修/故障
++                  </button>
++                </div>
++                <div className="v3-aps-more-group">
++                  <span className="v3-aps-more-title">库存、产能与规则</span>
++                  {enableSsBorrowPool && (
++                    <button
++                      type="button"
++                      className="v3-aps-more-item"
++                      data-open-ss-balance="1"
++                      onClick={() => {
++                        setMoreToolsOpen(false);
++                        void ensureEditableAndRun('安全库存平衡池', () => {
++                          setSsBalanceOpen(true);
++                          loadSsBalanceBoard();
++                        });
++                      }}
++                    >
++                      安全库存平衡池
++                    </button>
++                  )}
++                  <button
++                    type="button"
++                    className="v3-aps-more-item"
++                    data-open-shortage="1"
++                    onClick={() => {
++                      setMoreToolsOpen(false);
++                      setShortageOpen(true);
++                      loadShortageBoard();
++                    }}
++                  >
++                    缺货分货看板
++                  </button>
++                  <button type="button" className="v3-aps-more-item" onClick={() => { setMoreToolsOpen(false); setCapDrawerOpen(true); }}>
++                    日产能与班次明细
++                  </button>
++                  <button type="button" className="v3-aps-more-item" onClick={() => { setMoreToolsOpen(false); navigate('/config?tab=rules'); }}>
++                    排程计划规则配置
++                  </button>
++                </div>
++                <div className="v3-aps-more-group">
++                  <span className="v3-aps-more-title">车间下发与协同</span>
++                  <button
++                    type="button"
++                    className="v3-aps-more-item"
++                    data-open-dispatch="1"
++                    onClick={() => {
++                      setMoreToolsOpen(false);
++                      setDispatchOpen(true);
++                      loadDispatchSheet(dispatchDate, dispatchLine);
++                    }}
++                  >
++                    车间生产计划单
++                  </button>
++                  {!sandbox.active && (
++                    <button type="button" className="v3-aps-more-item" disabled={syncingMes} onClick={() => { setMoreToolsOpen(false); void handleSyncMes(); }}>
++                      {syncingMes ? '下发中…' : '下发至 MES 执行'}
++                    </button>
++                  )}
++                </div>
++              </div>
++            )}
++          </div>
+         </div>
+       </div>
+ 
+-      {/* 挤占/顺延影响提示横幅 */}
++            {/* 挤占/顺延影响提示横幅 */}
+       {impactNotice && (
+         <div className="banner banner-warn v3-impact-alert" data-impact-notice="1">
+           <div>
+@@ -2624,7 +2663,14 @@ export default function ApsPage() {
+             &lt;/div&gt;
+             &lt;div className=&quot;v3-kpi-val tnum&quot;&gt;{fmtNum(bottleneckLine?.load_pct ?? plan?.load_pct ?? 0, 1)}%&lt;/div&gt;
+             &lt;div className=&quot;v3-kpi-foot&quot;&gt;
+-              瓶颈：{bottleneckLine?.line_name || '—'}（已排 {fmtNum(bottleneckLine?.scheduled_hours ?? 0, 1)}h / 可用 {fmtNum(bottleneckLine?.available_hours ?? 0, 1)}h · 风险 {wb?.bottleneck.risk_jobs ?? 0} 笔）
++              瓶颈：{bottleneckLine?.line_name || '—'}（风险 {wb?.bottleneck.risk_jobs ?? 0} 笔）
++              {(() => {
++                const maxLine = lines.length ? lines.reduce((a, b) => ((b.load_pct ?? 0) > (a.load_pct ?? 0) ? b : a), lines[0]) : null;
++                if (maxLine && bottleneckLine && maxLine.line_code !== bottleneckLine.line_code) {
++                  return ` · 全厂最高：${fmtNum(maxLine.load_pct ?? 0, 1)}% (${maxLine.line_code})`;
++                }
++                return ` · 已排 ${fmtNum(bottleneckLine?.scheduled_hours ?? 0, 1)}h / ${fmtNum(bottleneckLine?.available_hours ?? 0, 1)}h`;
++              })()}
+             </div>
+           </div>
+         </RichHoverCard>
+@@ -3117,7 +3163,7 @@ export default function ApsPage() {
+         open={poolOpen}
+         title={`待排产与异常工单池（${abnormalPool.length} 笔）`}
+         subtitle="缺料拦截（KB-010）、产能溢出及交期延期风险工单，逐单查看或去齐套处理"
+-        width={640}
++        width={740}
+         onClose={() => setPoolOpen(false)}
+       >
+         <div className="card v3-aps-pool v3-drawer-card">
+@@ -3130,10 +3176,10 @@ export default function ApsPage() {
+           &lt;div className=&quot;tbl-wrap&quot;&gt;
+             &lt;table className=&quot;tbl v3-compact-tbl&quot;&gt;
+               &lt;colgroup&gt;
+-                <col style={{ width: '37%' }} />
+-                <col style={{ width: '13%' }} />
+-                <col style={{ width: '15%' }} />
+-                <col style={{ width: '15%' }} />
++                <col style={{ width: '35%' }} />
++                <col style={{ width: '11%' }} />
++                <col style={{ width: '10%' }} />
++                <col style={{ width: '24%' }} />
+                 <col style={{ width: '20%' }} />
+               </colgroup>
+               <thead>
+diff --git a/frontend/src/pages/CockpitPage.tsx b/frontend/src/pages/CockpitPage.tsx
+index 6789738..48a76c3 100644
+--- a/frontend/src/pages/CockpitPage.tsx
++++ b/frontend/src/pages/CockpitPage.tsx
+@@ -817,6 +817,7 @@ export default function CockpitPage() {
+             >
+               &lt;div className=&quot;v3-kpi-head&quot;&gt;
+                 &lt;span&gt;{c.label}&lt;/span&gt;
++                <span className="v3-kpi-hover-cue" title="悬停查看白盒公式，点击直达明细">ⓘ</span>
+               </div>
+               <div className="v3-kpi-value tnum">{c.value}</div>
+               <div className="v3-kpi-meta">{c.meta}</div>
+diff --git a/frontend/src/pages/DemandPage.tsx b/frontend/src/pages/DemandPage.tsx
+index 8dcf079..2d4f4af 100644
+--- a/frontend/src/pages/DemandPage.tsx
++++ b/frontend/src/pages/DemandPage.tsx
+@@ -1770,7 +1770,7 @@ export default function DemandPage() {
+             ],
+           }}
+         >
+-          <span>近 4 周 WAPE</span><strong>{scopeWape}%</strong>
++          <span>近 4 周误差 (WAPE)</span><strong>{scopeWape}%</strong>
+         </RichHoverCard>
+         <RichHoverCard
+           as="div"
+@@ -1882,7 +1882,12 @@ export default function DemandPage() {
+           {fcConfigOpen && fcConfig && (
+             &lt;div className=&quot;v3-fc-config-panel&quot; data-forecast-config-panel=&quot;1&quot;&gt;
+               &lt;div className=&quot;v3-fc-model-strip&quot;&gt;
+-                <span className="v3-fc-label">当前真实优选模型构成（共 {fcConfig.total_skus_modeled} 款商品独立回测择优）：</span>
++                <span className="v3-fc-label">
++                  当前真实优选模型构成（共 {fcConfig.total_skus_modeled} 款在售商品独立回测择优
++                  {(overview?.skus ?? []).filter((x) => x.status === '停产').length > 0
++                    ? `，另 ${(overview?.skus ?? []).filter((x) => x.status === '停产').length} 款停产置零`
++                    : ''}）：
++                </span>
+                 <div className="v3-fc-model-chips">
+                   {fcConfig.model_distribution.map((m) => (
+                     <RichHoverCard
+@@ -1922,7 +1927,7 @@ export default function DemandPage() {
+                 &lt;/label&gt;
+                 &lt;label className=&quot;v3-fc-ctrl is-check&quot;&gt;
+                   <input type="checkbox" checked={fcOutlier3Sigma} onChange={(e) => setFcOutlier3Sigma(e.target.checked)} />
+-                  <span>3σ 异常尖峰过滤</span>
++                  <span>异常销量尖峰过滤 (3σ)</span>
+                 </label>
+                 <label className="v3-fc-ctrl">
+                   <span>促后透支回落</span>
+diff --git a/frontend/src/styles/app.css b/frontend/src/styles/app.css
+index 3941e1e..8495908 100644
+--- a/frontend/src/styles/app.css
++++ b/frontend/src/styles/app.css
+@@ -8038,3 +8038,82 @@ body.nonblocking-drawer-open .toast-stack {
+   .v12-edit-grid { grid-template-columns: 1fr 1fr; }
+   .intel-risk-counters { grid-template-columns: repeat(2, 1fr); }
+ }
++
++
++/* ===== v12.1 Audit Polish: APS 工具收纳、异常池防裁切、KPI 悬停提示 ===== */
++.v3-aps-more-wrap {
++  position: relative;
++  display: inline-flex;
++}
++.v3-aps-more-menu {
++  position: absolute;
++  top: calc(100% + 6px);
++  right: 0;
++  z-index: 60;
++  min-width: 228px;
++  background: #ffffff;
++  border: 1px solid #cbd5e1;
++  border-radius: 10px;
++  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
++  padding: 8px;
++  display: flex;
++  flex-direction: column;
++  gap: 8px;
++}
++.v3-aps-more-group {
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++  padding-bottom: 6px;
++  border-bottom: 1px solid #f1f5f9;
++}
++.v3-aps-more-group:last-child {
++  padding-bottom: 0;
++  border-bottom: none;
++}
++.v3-aps-more-title {
++  font-size: 11px;
++  font-weight: 600;
++  color: #64748b;
++  padding: 2px 8px 4px;
++}
++.v3-aps-more-item {
++  width: 100%;
++  text-align: left;
++  background: transparent;
++  border: none;
++  border-radius: 6px;
++  padding: 6px 8px;
++  font-size: 12.5px;
++  color: #1e293b;
++  cursor: pointer;
++  transition: background 0.15s ease;
++}
++.v3-aps-more-item:hover:not(:disabled) {
++  background: #f1f5f9;
++  color: #0f172a;
++}
++.v3-aps-more-item:disabled {
++  opacity: 0.45;
++  cursor: not-allowed;
++}
++.v3-aps-pool .v3-pool-sub {
++  white-space: normal;
++  display: -webkit-box;
++  -webkit-line-clamp: 2;
++  -webkit-box-orient: vertical;
++  overflow: hidden;
++  line-height: 1.35;
++}
++.v3-aps-pool .pill {
++  white-space: nowrap;
++}
++.v3-kpi-hover-cue {
++  font-size: 12px;
++  color: #94a3b8;
++  line-height: 1;
++  transition: color 0.15s ease;
++}
++.v3-kpi-card:hover .v3-kpi-hover-cue {
++  color: #2563eb;
++}
+-- 
+2.39.5
+

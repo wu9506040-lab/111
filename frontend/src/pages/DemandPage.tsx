@@ -520,7 +520,8 @@ export default function DemandPage() {
   const [ssDays, setSsDays] = useState<number | null>(null);
   const [transitDays, setTransitDays] = useState<number | null>(null);
   const [netReq, setNetReq] = useState<NetReqSummary | null>(null);
-  const [netReqDetailOpen, setNetReqDetailOpen] = useState<boolean>(false);
+  const [netReqDrawerOpen, setNetReqDrawerOpen] = useState(false);
+  const [blocksDrawerOpen, setBlocksDrawerOpen] = useState(false);
   const [skuSsOverrides, setSkuSsOverrides] = useState<Record<string, number>>({});
   // 整体按比例调整 + 多 SKU 临时促销测算状态
   const [bulkPct, setBulkPct] = useState<number>(10);
@@ -1738,17 +1739,41 @@ export default function DemandPage() {
               <h3 className="card-title">{isCustomDateRange ? `自定义区间需求预测曲线（${dateStart || '起'} ~ ${dateEnd || '止'}）` : `${rollingWindow} 周滚动需求预测曲线`}</h3>
               <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 缺货还原 · 基线 · 共识 · {ciLabel} · 商业活动 · 单位：{displayUnit}</p>
             </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <div className="v3-chart-head-tools">
               <button
                 type="button"
-                className={`btn btn-sm ${fcConfigOpen ? 'btn-primary' : 'btn-soft'}`}
+                className={`btn btn-xs v3-insight-trigger ${(netReq?.pending_order_count ?? 0) > 0 ? 'is-risk' : 'is-zero'}`}
+                data-open-demand-netreq="1"
+                onClick={() => setNetReqDrawerOpen(true)}
+                title="打开净需求与交期倒推、待排产工单池及多级 BOM 半成品建议单"
+              >
+                ⚠ 净缺口与待排池 <b className="tnum">{netReq?.pending_order_count ?? 0}</b>
+              </button>
+              <button
+                type="button"
+                className="btn btn-xs v3-insight-trigger is-ai"
+                data-open-demand-ledger="1"
+                onClick={() => setLedgerOpen(true)}
+                title="打开白盒算账溯源与 Top 异常 SKU 归因"
+              >
+                ✦ AI 归因溯源
+              </button>
+              <button
+                type="button"
+                className="btn btn-xs v3-insight-trigger is-neutral"
+                data-open-demand-blocks="1"
+                onClick={() => setBlocksDrawerOpen(true)}
+                title="打开当前选中周活动与需求构成拆解（Demand Building Blocks）"
+              >
+                📊 周次构成拆解
+              </button>
+              <button
+                type="button"
+                className={`btn btn-xs ${fcConfigOpen ? 'btn-primary' : 'btn-soft'}`}
                 data-open-forecast-config="1"
                 onClick={() => setFcConfigOpen((v) => !v)}
               >
-                {fcConfigOpen ? '收起模型与配置 ▴' : '模型与算法配置 ⚙'}
-              </button>
-              <button className="btn btn-sm btn-soft" data-open-demand-ledger="1" onClick={() => setLedgerOpen(true)}>
-                为什么是这个数
+                {fcConfigOpen ? '收起模型 ▴' : '模型配置 ⚙'}
               </button>
             </div>
           </div>
@@ -1926,196 +1951,6 @@ export default function DemandPage() {
       </div>
 
       <section className="card v3-consensus-card">
-        {/* 阶段一：净需求与交期倒推可调参数条 */}
-        <div className="v3-netreq-bar">
-          <div className="v3-netreq-title">
-            <strong>净需求与交期倒推</strong>
-            <small>净生产需求 = max(0, 共识/实单 − 当前可用库存 + 安全库存) · 最晚完工日 = 客户交期 − 物流提前期</small>
-          </div>
-          <div className="v3-netreq-controls">
-            <label className="v3-netreq-field">
-              <span>安全库存水位</span>
-              <input
-                type="number"
-                min={0}
-                max={30}
-                step={1}
-                value={ssDays ?? netReq?.safety_stock_days ?? 7}
-                onChange={(e) => setSsDays(Math.max(0, Math.min(30, Number(e.target.value) || 0)))}
-              />
-              <em>天</em>
-            </label>
-            <label className="v3-netreq-field">
-              <span>物流运输提前期</span>
-              <input
-                type="number"
-                min={0}
-                max={10}
-                step={1}
-                value={transitDays ?? netReq?.transit_lead_days ?? 2}
-                onChange={(e) => setTransitDays(Math.max(0, Math.min(10, Number(e.target.value) || 0)))}
-              />
-              <em>天</em>
-            </label>
-            <div className="v3-netreq-stat tnum">
-              <span>净缺口汇总</span>
-              <strong>{fmtNum(netReq?.total_net_qty ?? 0, 0)} 箱</strong>
-            </div>
-            <div className="v3-netreq-stat tnum">
-              <span>待排产工单池</span>
-              <strong>{netReq?.pending_order_count ?? 0} 笔</strong>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => navigate('/config?tab=rules')}
-            >
-              计划规则
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setNetReqDetailOpen((v) => !v)}
-            >
-              {netReqDetailOpen ? '收起净需求明细 ▴' : '净需求明细 ▾'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              disabled={busy === 'publish'}
-              onClick={() => void handlePublish()}
-            >
-              {busy === 'publish' ? '生成中…' : '一键生成/更新生产工单 → APS'}
-            </button>
-          </div>
-        </div>
-
-        {/* 可展开：按 SKU 待生产净需求明细（效期剔除 + WIP/在途 + MOQ/整锅批量成型 + 正式/弹性分层） */}
-        {netReqDetailOpen && netReq && (
-          <div className="v3-netreq-detail-wrap">
-            <div className="sub-text" style={{ marginBottom: 6 }}>
-              已按三仓效期允收门槛自动剔除临期库存 <strong>{fmtNum(netReq.total_excluded_near_expiry_qty ?? 0, 0)} 箱</strong>，
-              成型 <strong>{netReq.formal_mo_count ?? 0} 笔正式生产工单 (MO)</strong> 与 <strong>{netReq.planned_order_count ?? 0} 笔弹性计划订单</strong>（按「计划与排程规则」中 MOQ/整批倍数与工艺损耗放大）。
-            </div>
-            <table className="tbl v3-compact-tbl">
-              <thead>
-                <tr>
-                  <th>SKU</th>
-                  <th>主产线</th>
-                  <th className="num">2周毛需求</th>
-                  <th className="num">效期可用(剔临期)</th>
-                  <th className="num">在制/在途</th>
-                  <th className="num">安全库存(可调)</th>
-                  <th className="num">净缺口 → 批量成型</th>
-                  <th>分层投放 / 跨仓建议</th>
-                  <th>BOM 齐套门禁</th>
-                  <th>最晚完工 / APS 回写 ATP</th>
-                </tr>
-              </thead>
-              <tbody>
-                {netReq.items.slice(0, 14).map((it) => {
-                  const effSs = skuSsOverrides[it.sku_id] ?? it.safety_stock_qty;
-                  const wip = it.wip_and_transit_qty ?? 0;
-                  const effNet = Math.max(0, Math.round(it.gross_qty - it.available_inv - wip + effSs));
-                  const plannedQty = it.planned_order_qty ?? effNet;
-                  const isFormal = (it.order_tier || '').includes('正式');
-                  const atp = effectiveBoard.atp_feedback_by_sku?.[it.sku_id];
-                  const kitOk = (it.kitting_status || '齐套') === '齐套';
-                  return (
-                    <tr key={it.sku_id}>
-                      <td><strong>{it.sku_name}</strong> <small className="tnum">{it.sku_id}</small></td>
-                      <td>{it.main_line}</td>
-                      <td className="num tnum">{fmtNum(it.gross_qty, 0)}</td>
-                      <td className="num tnum">
-                        {fmtNum(it.available_inv, 0)}
-                        {(it.excluded_near_expiry_qty ?? 0) > 0 && (
-                          <small style={{ color: '#c2410c', display: 'block' }}>剔临期 {fmtNum(it.excluded_near_expiry_qty, 0)}</small>
-                        )}
-                      </td>
-                      <td className="num tnum">{fmtNum(wip, 0)}</td>
-                      <td className="num">
-                        <input
-                          type="number"
-                          className="v3-cell-input tnum"
-                          style={{ width: 74 }}
-                          min={0}
-                          step={50}
-                          value={effSs}
-                          onChange={(e) => setSkuSsOverrides((prev) => ({ ...prev, [it.sku_id]: Math.max(0, Number(e.target.value) || 0) }))}
-                        />
-                      </td>
-                      <td className={`num tnum ${effNet > 0 ? 'is-gap-neg' : 'is-gap-ok'}`}>
-                        <strong>{fmtNum(plannedQty, 0)} 箱</strong>
-                        {plannedQty !== effNet && <small style={{ display: 'block', color: '#64748b' }}>净 {fmtNum(effNet, 0)}</small>}
-                      </td>
-                      <td>
-                        <span className={`pill ${effNet <= 0 ? 'pill-ok' : isFormal ? 'pill-brand' : 'pill-neutral'}`}>
-                          {effNet <= 0 ? '库存充足' : it.order_tier || '正式生产工单 (MO)'}
-                        </span>
-                        {it.drp_transfer_hint && <small style={{ display: 'block', color: '#1d4ed8' }}>{it.drp_transfer_hint}</small>}
-                      </td>
-                      <td>
-                        <span className={`pill ${kitOk ? 'pill-ok' : 'pill-risk'}`} title={it.shortage_detail || '原料齐套'}>
-                          {it.kitting_status || '齐套'}
-                        </span>
-                      </td>
-                      <td className="tnum">
-                        <strong>{(it.latest_finish_date || '').slice(5)}</strong>
-                        {atp && (atp.latest_atp_date || atp.latest_finish_date) && (
-                          <small
-                            style={{
-                              display: 'block',
-                              color: (atp.late_mo_count ?? 0) > 0 || atp.on_time === false ? '#b91c1c' : '#047857',
-                            }}
-                            data-atp-sku={it.sku_id}
-                          >
-                            ATP {(atp.latest_atp_date || atp.latest_finish_date || '').slice(5)}
-                          </small>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-
-            {(netReq.semi_finished_orders?.length ?? 0) > 0 && (
-              <div style={{ marginTop: 12 }} data-semi-finished-pool="1">
-                <div className="sub-text" style={{ marginBottom: 6 }}>
-                  <strong>多级 BOM 关键半成品建议工单池（共 {netReq.semi_finished_orders?.length} 笔）</strong>
-                  · 自动拆解前道加工/配料工序并预留质检静置缓冲
-                </div>
-                <table className="tbl v3-compact-tbl">
-                  <thead>
-                    <tr>
-                      <th>半成品建议单</th>
-                      <th>成品 SKU</th>
-                      <th>前道工序</th>
-                      <th>产线</th>
-                      <th className="num">建议量</th>
-                      <th className="num">质检静置缓冲</th>
-                      <th>要求完工日</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(netReq.semi_finished_orders ?? []).slice(0, 8).map((sf, idx) => (
-                      <tr key={sf.sfg_code || sf.semi_mo_id || `sf-${idx}`}>
-                        <td className="tnum"><strong>{sf.sfg_code || sf.semi_mo_id}</strong></td>
-                        <td>{sf.parent_sku_id} {sf.parent_sku_name}</td>
-                        <td><span className="pill pill-info">{sf.stage_name}</span></td>
-                        <td>{sf.line_code || sf.main_line}</td>
-                        <td className="num tnum"><strong>{fmtNum(sf.planned_qty ?? sf.qty ?? 0, 0)} {sf.unit || '箱'}</strong></td>
-                        <td className="num tnum">{sf.qc_hold_hours} h</td>
-                        <td className="tnum">{sf.due_date}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
-
         {/* 四项产销对账总览条（共识预测 / 实际排产 APS 回传 / 产销缺口 / 预测满足率）+ 批量按比例调参 */}
         {(() => {
           const rec = effectiveBoard.reconciliation_summary;
@@ -2181,6 +2016,9 @@ export default function DemandPage() {
           <div className="v3-consensus-actions">
             <span className="v3-count" data-matrix-version={effectiveBoard.version}>当前版本 {effectiveBoard.version}</span>
             {effectiveBoard.previous_version && <span className="v3-count" data-matrix-compare-version={effectiveBoard.previous_version}>对比基线 {effectiveBoard.previous_version}</span>}
+            <button type="button" className="btn btn-xs v3-insight-trigger is-neutral" onClick={() => setBlocksDrawerOpen(true)}>
+              📊 选中周拆解
+            </button>
             <button className="btn btn-sm btn-soft" disabled={busy === 'split'} onClick={() => void handleSplit()}>
               {busy === 'split' ? '拆分中…' : '确认并自动拆分至下级 SKU'}
             </button>
@@ -2426,7 +2264,213 @@ export default function DemandPage() {
         })()}
       </section>
 
-      <section className="card v3-blocks-card">
+      {/* 二层渐进式披露：净需求与交期倒推 + 待排产工单池抽屉 */}
+      <SlideDrawer
+        open={netReqDrawerOpen}
+        onClose={() => setNetReqDrawerOpen(false)}
+        title={`净需求与交期倒推 · 待排产工单池（${netReq?.pending_order_count ?? 0} 笔）`}
+        subtitle="净缺口测算、可调安全库存/物流提前期、成品待排池与多级 BOM 半成品建议单"
+        width={680}
+      >
+        <div className="v3-drawer-stack">
+        {/* 阶段一：净需求与交期倒推可调参数条 */}
+        <div className="v3-netreq-bar">
+          <div className="v3-netreq-title">
+            <strong>净需求与交期倒推</strong>
+            <small>净生产需求 = max(0, 共识/实单 − 当前可用库存 + 安全库存) · 最晚完工日 = 客户交期 − 物流提前期</small>
+          </div>
+          <div className="v3-netreq-controls">
+            <label className="v3-netreq-field">
+              <span>安全库存水位</span>
+              <input
+                type="number"
+                min={0}
+                max={30}
+                step={1}
+                value={ssDays ?? netReq?.safety_stock_days ?? 7}
+                onChange={(e) => setSsDays(Math.max(0, Math.min(30, Number(e.target.value) || 0)))}
+              />
+              <em>天</em>
+            </label>
+            <label className="v3-netreq-field">
+              <span>物流运输提前期</span>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                step={1}
+                value={transitDays ?? netReq?.transit_lead_days ?? 2}
+                onChange={(e) => setTransitDays(Math.max(0, Math.min(10, Number(e.target.value) || 0)))}
+              />
+              <em>天</em>
+            </label>
+            <div className="v3-netreq-stat tnum">
+              <span>净缺口汇总</span>
+              <strong>{fmtNum(netReq?.total_net_qty ?? 0, 0)} 箱</strong>
+            </div>
+            <div className="v3-netreq-stat tnum">
+              <span>待排产工单池</span>
+              <strong>{netReq?.pending_order_count ?? 0} 笔</strong>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => navigate('/config?tab=rules')}
+            >
+              计划规则
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={busy === 'publish'}
+              onClick={() => void handlePublish()}
+            >
+              {busy === 'publish' ? '生成中…' : '一键生成/更新生产工单 → APS'}
+            </button>
+          </div>
+        </div>
+
+        {/* 可展开：按 SKU 待生产净需求明细（效期剔除 + WIP/在途 + MOQ/整锅批量成型 + 正式/弹性分层） */}
+        {netReq && (
+          <div className="v3-netreq-detail-wrap">
+            <div className="sub-text" style={{ marginBottom: 6 }}>
+              已按三仓效期允收门槛自动剔除临期库存 <strong>{fmtNum(netReq.total_excluded_near_expiry_qty ?? 0, 0)} 箱</strong>，
+              成型 <strong>{netReq.formal_mo_count ?? 0} 笔正式生产工单 (MO)</strong> 与 <strong>{netReq.planned_order_count ?? 0} 笔弹性计划订单</strong>（按「计划与排程规则」中 MOQ/整批倍数与工艺损耗放大）。
+            </div>
+            <table className="tbl v3-compact-tbl">
+              <thead>
+                <tr>
+                  <th>SKU</th>
+                  <th>主产线</th>
+                  <th className="num">2周毛需求</th>
+                  <th className="num">效期可用(剔临期)</th>
+                  <th className="num">在制/在途</th>
+                  <th className="num">安全库存(可调)</th>
+                  <th className="num">净缺口 → 批量成型</th>
+                  <th>分层投放 / 跨仓建议</th>
+                  <th>BOM 齐套门禁</th>
+                  <th>最晚完工 / APS 回写 ATP</th>
+                </tr>
+              </thead>
+              <tbody>
+                {netReq.items.slice(0, 14).map((it) => {
+                  const effSs = skuSsOverrides[it.sku_id] ?? it.safety_stock_qty;
+                  const wip = it.wip_and_transit_qty ?? 0;
+                  const effNet = Math.max(0, Math.round(it.gross_qty - it.available_inv - wip + effSs));
+                  const plannedQty = it.planned_order_qty ?? effNet;
+                  const isFormal = (it.order_tier || '').includes('正式');
+                  const atp = effectiveBoard.atp_feedback_by_sku?.[it.sku_id];
+                  const kitOk = (it.kitting_status || '齐套') === '齐套';
+                  return (
+                    <tr key={it.sku_id}>
+                      <td><strong>{it.sku_name}</strong> <small className="tnum">{it.sku_id}</small></td>
+                      <td>{it.main_line}</td>
+                      <td className="num tnum">{fmtNum(it.gross_qty, 0)}</td>
+                      <td className="num tnum">
+                        {fmtNum(it.available_inv, 0)}
+                        {(it.excluded_near_expiry_qty ?? 0) > 0 && (
+                          <small style={{ color: '#c2410c', display: 'block' }}>剔临期 {fmtNum(it.excluded_near_expiry_qty, 0)}</small>
+                        )}
+                      </td>
+                      <td className="num tnum">{fmtNum(wip, 0)}</td>
+                      <td className="num">
+                        <input
+                          type="number"
+                          className="v3-cell-input tnum"
+                          style={{ width: 74 }}
+                          min={0}
+                          step={50}
+                          value={effSs}
+                          onChange={(e) => setSkuSsOverrides((prev) => ({ ...prev, [it.sku_id]: Math.max(0, Number(e.target.value) || 0) }))}
+                        />
+                      </td>
+                      <td className={`num tnum ${effNet > 0 ? 'is-gap-neg' : 'is-gap-ok'}`}>
+                        <strong>{fmtNum(plannedQty, 0)} 箱</strong>
+                        {plannedQty !== effNet && <small style={{ display: 'block', color: '#64748b' }}>净 {fmtNum(effNet, 0)}</small>}
+                      </td>
+                      <td>
+                        <span className={`pill ${effNet <= 0 ? 'pill-ok' : isFormal ? 'pill-brand' : 'pill-neutral'}`}>
+                          {effNet <= 0 ? '库存充足' : it.order_tier || '正式生产工单 (MO)'}
+                        </span>
+                        {it.drp_transfer_hint && <small style={{ display: 'block', color: '#1d4ed8' }}>{it.drp_transfer_hint}</small>}
+                      </td>
+                      <td>
+                        <span className={`pill ${kitOk ? 'pill-ok' : 'pill-risk'}`} title={it.shortage_detail || '原料齐套'}>
+                          {it.kitting_status || '齐套'}
+                        </span>
+                      </td>
+                      <td className="tnum">
+                        <strong>{(it.latest_finish_date || '').slice(5)}</strong>
+                        {atp && (atp.latest_atp_date || atp.latest_finish_date) && (
+                          <small
+                            style={{
+                              display: 'block',
+                              color: (atp.late_mo_count ?? 0) > 0 || atp.on_time === false ? '#b91c1c' : '#047857',
+                            }}
+                            data-atp-sku={it.sku_id}
+                          >
+                            ATP {(atp.latest_atp_date || atp.latest_finish_date || '').slice(5)}
+                          </small>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+
+            {(netReq.semi_finished_orders?.length ?? 0) > 0 && (
+              <div style={{ marginTop: 12 }} data-semi-finished-pool="1">
+                <div className="sub-text" style={{ marginBottom: 6 }}>
+                  <strong>多级 BOM 关键半成品建议工单池（共 {netReq.semi_finished_orders?.length} 笔）</strong>
+                  · 自动拆解前道加工/配料工序并预留质检静置缓冲
+                </div>
+                <table className="tbl v3-compact-tbl">
+                  <thead>
+                    <tr>
+                      <th>半成品建议单</th>
+                      <th>成品 SKU</th>
+                      <th>前道工序</th>
+                      <th>产线</th>
+                      <th className="num">建议量</th>
+                      <th className="num">质检静置缓冲</th>
+                      <th>要求完工日</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(netReq.semi_finished_orders ?? []).slice(0, 8).map((sf, idx) => (
+                      <tr key={sf.sfg_code || sf.semi_mo_id || `sf-${idx}`}>
+                        <td className="tnum"><strong>{sf.sfg_code || sf.semi_mo_id}</strong></td>
+                        <td>{sf.parent_sku_id} {sf.parent_sku_name}</td>
+                        <td><span className="pill pill-info">{sf.stage_name}</span></td>
+                        <td>{sf.line_code || sf.main_line}</td>
+                        <td className="num tnum"><strong>{fmtNum(sf.planned_qty ?? sf.qty ?? 0, 0)} {sf.unit || '箱'}</strong></td>
+                        <td className="num tnum">{sf.qc_hold_hours} h</td>
+                        <td className="tnum">{sf.due_date}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+
+        </div>
+      </SlideDrawer>
+
+      {/* 二层渐进式披露：当前选中周活动与需求构成拆解抽屉 */}
+      <SlideDrawer
+        open={blocksDrawerOpen}
+        onClose={() => setBlocksDrawerOpen(false)}
+        title="当前选中周活动与需求构成拆解（Demand Building Blocks）"
+        subtitle={formulaBlock ? `${formatWeekRange(formulaBlock.week_start, anchorYear)} · 共识会口径` : '点击共识表任意周次即可切换'}
+        width={580}
+      >
+        <div className="v3-drawer-stack">
+
         <div className="card-head">
           <div>
             <h3 className="card-title">当前选中周活动与需求构成拆解（Demand Building Blocks）</h3>
@@ -2495,7 +2539,9 @@ export default function DemandPage() {
             </div>
           </div>
         ) : <div className="empty-state">请选择周次</div>}
-      </section>
+      
+        </div>
+      </SlideDrawer>
 
       {simState.active && (
         <div className="v3-sim-note">

@@ -10,6 +10,7 @@ import { ChartTooltipCard, TooltipRow, niceAxisUpper } from '../components/Chart
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
 import { InfoTip } from '../components/InfoTip';
 import { RichHoverCard, type HoverRow } from '../components/RichHoverCard';
+import { SlideDrawer } from '../components/SlideDrawer';
 import { useAppContext } from '../store/AppContext';
 import { formatMonthAxis, formatWeekAxis, formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
@@ -218,6 +219,8 @@ export default function CockpitPage() {
   const [category, setCategory] = useState('all');
   const [view, setView] = useState<ChartView>('balance');
   const [capView, setCapView] = useState<'cases' | 'hours'>('cases');
+  const [alertsDrawerOpen, setAlertsDrawerOpen] = useState(false);
+  const [insightsDrawerOpen, setInsightsDrawerOpen] = useState(false);
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState('');
 
@@ -841,13 +844,33 @@ export default function CockpitPage() {
               {data.range_summary?.active && data.range_summary.empty ? ` · ${data.range_summary.message || '所选区间无数据'}` : ''}
             </p>
           </div>
-          <div className="seg-group">
+          <div className="v3-chart-head-tools">
+            <button
+              type="button"
+              className={`btn btn-xs v3-insight-trigger ${data.alerts.length > 0 ? 'is-risk' : 'is-zero'}`}
+              data-open-cockpit-alerts="1"
+              onClick={() => setAlertsDrawerOpen(true)}
+              title="查看核心经营警示、峰值/缺口事件与决策推荐"
+            >
+              ⚠ 经营警示 <b className="tnum">{data.alerts.length}</b>
+            </button>
+            <button
+              type="button"
+              className="btn btn-xs v3-insight-trigger is-ai"
+              data-open-cockpit-insights="1"
+              onClick={() => setInsightsDrawerOpen(true)}
+              title="查看缺货风险排行、临期积压预警与瓶颈产线/物料洞察"
+            >
+              ✦ 供需洞察 <b className="tnum">{(data.resource_insights.stockout_top?.length ?? 0) + (data.resource_insights.overstock_top?.length ?? 0)}</b>
+            </button>
+            <div className="seg-group">
             <button type="button" className={`seg-btn ${yZero ? 'active' : ''}`} onClick={() => setYZero(true)} title="Y 轴从 0 起步">Y 从 0 起步</button>
             <button type="button" className={`seg-btn ${!yZero ? 'active' : ''}`} onClick={() => setYZero(false)} title="Y 轴聚焦波动区间">聚焦波动</button>
             <button className={`seg-btn ${view === 'balance' ? 'active' : ''}`} onClick={() => setView('balance')}>产销平衡</button>
             <button className={`seg-btn ${view === 'inventory' ? 'active' : ''}`} onClick={() => setView('inventory')}>库存走势</button>
             <button type="button" className={`seg-btn ${capView === 'cases' ? 'active' : ''}`} onClick={() => setCapView('cases')} data-cap-view-btn="cases" title="按当周真实产品结构折算的等效箱数">等效箱数</button>
             <button type="button" className={`seg-btn ${capView === 'hours' ? 'active' : ''}`} onClick={() => setCapView('hours')} data-cap-view-btn="hours" title="标准工时需求/可用工时/瓶颈负荷率">标准工时</button>
+            </div>
           </div>
         </div>
 
@@ -1104,23 +1127,27 @@ export default function CockpitPage() {
           <span className="is-future" style={{ width: `${(1 - cockpitSeamFrac) * 100}%` }}>未来预测与计划（未来 {futureCount} 周）</span>
         </div>
 
-        <div className="v3-event-strip">
-          {data.events.map((e) => (
-            <button key={`${e.kind}-${e.week}-chip`} type="button" className={`v3-event-chip is-${e.kind}`} onClick={() => void handleSim(e.scenario)}>
-              <strong>{formatWeekRange(e.week, anchorYear)} · {e.label}</strong>
-              <span>{e.reason} · {e.recommendation}</span>
-            </button>
-          ))}
-          {!data.events.length && <span className="sub-text">当前窗口未识别到显著需求峰值或产能缺口</span>}
-        </div>
       </section>
 
-      <section className="v3-bottom-grid">
-        <article className="card v3-alert-card">
-          <div className="card-head">
-            <h3 className="card-title">当前核心经营警示与决策推荐</h3>
-            <span className="v3-count">活跃 {data.alerts.length} 项{(data.resolved_alerts ?? []).length > 0 ? ` · 已处置 ${(data.resolved_alerts ?? []).length} 项` : ''}</span>
-          </div>
+      {/* 二层渐进式披露：经营警示与决策推荐抽屉 */}
+      <SlideDrawer
+        open={alertsDrawerOpen}
+        onClose={() => setAlertsDrawerOpen(false)}
+        title={`核心经营警示与决策推荐（${data.alerts.length} 项）`}
+        subtitle="点击任意警示可直接定位到对应业务页，或一键拉起全站平行推演"
+        width={560}
+      >
+        <div className="v3-drawer-stack">
+          {data.events.length > 0 && (
+            <div className="v3-event-strip">
+              {data.events.map((e) => (
+                <button key={`${e.kind}-${e.week}-chip`} type="button" className={`v3-event-chip is-${e.kind}`} onClick={() => { setAlertsDrawerOpen(false); void handleSim(e.scenario); }}>
+                  <strong>{formatWeekRange(e.week, anchorYear)} · {e.label}</strong>
+                  <span>{e.reason} · {e.recommendation}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <div className="v3-alert-list">
             {data.alerts.map((a) => (
               <div className="v3-alert-item" key={a.id}>
@@ -1131,8 +1158,8 @@ export default function CockpitPage() {
                     role="button"
                     tabIndex={0}
                     style={{ cursor: a.target_route ? 'pointer' : 'default', textDecoration: a.target_route ? 'underline dotted' : 'none' }}
-                    onClick={() => locateAlert(a)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') locateAlert(a); }}
+                    onClick={() => { setAlertsDrawerOpen(false); locateAlert(a); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { setAlertsDrawerOpen(false); locateAlert(a); } }}
                     title={a.target_route ? `精准跳转 ${a.target_route} 并高亮目标记录` : undefined}
                   >
                     {a.title}
@@ -1143,11 +1170,11 @@ export default function CockpitPage() {
                   <span className="v3-impact">{a.impact_text} · 资金影响 {fmtNum(a.impact_cash / 10000, 1)} 万元</span>
                   <span style={{ display: 'inline-flex', gap: 6 }}>
                     {a.target_route && (
-                      <button type="button" className="btn btn-sm btn-soft" onClick={() => locateAlert(a)}>
+                      <button type="button" className="btn btn-sm btn-soft" onClick={() => { setAlertsDrawerOpen(false); locateAlert(a); }}>
                         定位到页面 →
                       </button>
                     )}
-                    <button type="button" className="btn btn-sm btn-soft" onClick={() => void handleSim(a.scenario, { ...(a.playbook_params ?? {}), alert_title: a.title })}>
+                    <button type="button" className="btn btn-sm btn-soft" onClick={() => { setAlertsDrawerOpen(false); void handleSim(a.scenario, { ...(a.playbook_params ?? {}), alert_title: a.title }); }}>
                       一键推演 →
                     </button>
                   </span>
@@ -1163,19 +1190,29 @@ export default function CockpitPage() {
                 <p style={{ color: '#166534' }}>量化改善回执：{a.resolution.receipt_text}</p>
                 <div className="v3-alert-foot">
                   <span className="v3-impact">处置人 {a.resolution.resolved_at.slice(0, 16)} · 剧本 {a.resolution.playbook_type}</span>
-                  <button type="button" className="btn btn-sm btn-soft" onClick={() => locateAlert(a)}>查看落库结果 →</button>
+                  <button type="button" className="btn btn-sm btn-soft" onClick={() => { setAlertsDrawerOpen(false); locateAlert(a); }}>查看落库结果 →</button>
                 </div>
               </div>
             ))}
             {!data.alerts.length && !(data.resolved_alerts ?? []).length && <div className="empty-state">当前无重大经营警示</div>}
           </div>
-        </article>
+        </div>
+      </SlideDrawer>
 
-        <article className="card v3-risk-card">
-          <div className="card-head">
-            <h3 className="card-title">关键资源与供需风险洞察</h3>
-            <button className="btn btn-sm btn-soft" onClick={() => navigate('/sop?tab=product&onlyRisk=1')}>看库存齐套 →</button>
-          </div>
+      {/* 二层渐进式披露：关键资源与供需风险洞察抽屉 */}
+      <SlideDrawer
+        open={insightsDrawerOpen}
+        onClose={() => setInsightsDrawerOpen(false)}
+        title="关键资源与供需风险洞察"
+        subtitle="聚焦缺货 Top 风险、临期积压预警与瓶颈产线/物料"
+        width={500}
+        headerExtra={
+          <button className="btn btn-xs btn-soft" onClick={() => { setInsightsDrawerOpen(false); navigate('/sop?tab=product&onlyRisk=1'); }}>
+            看库存齐套 →
+          </button>
+        }
+      >
+        <div className="v3-drawer-stack">
           <div className="v3-risk-block">
             <div className="v3-risk-title">缺货风险排行 Top 2</div>
             {data.resource_insights.stockout_top.map((x, idx) => (
@@ -1200,8 +1237,8 @@ export default function CockpitPage() {
             <span>瓶颈产线 <strong>{data.resource_insights.bottleneck_line?.line_name || '—'}</strong> · 负荷 {data.resource_insights.bottleneck_line?.load_pct ?? '—'}%</span>
             <span>紧缺物料 <strong>{data.resource_insights.scarce_material?.material_name || '—'}</strong> · 缺口 {fmtNum(data.resource_insights.scarce_material?.gap_qty, 0)} {data.resource_insights.scarce_material?.unit || ''}</span>
           </div>
-        </article>
-      </section>
+        </div>
+      </SlideDrawer>
 
       {simState.active && (
         <div className="v3-sim-note">

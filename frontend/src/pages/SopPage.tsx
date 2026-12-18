@@ -6,6 +6,7 @@ import {
 import { apiGet, apiPost, apiPut, fmtNum } from '../api/client';
 import { ChartTooltipCard, type TooltipRow } from '../components/ChartUtils';
 import { RichHoverCard } from '../components/RichHoverCard';
+import { SlideDrawer } from '../components/SlideDrawer';
 import InventoryWorkbench from '../components/InventoryWorkbench';
 import { useAppContext } from '../store/AppContext';
 import { downloadCsv } from '../utils/csv';
@@ -341,6 +342,8 @@ export default function SopPage() {
   const [whFilter, setWhFilter] = useState<string>('all');
   const [catFilter, setCatFilter] = useState<string>('all');
   const [sevFilter, setSevFilter] = useState<SeverityFilter>('all');
+  const [channelTierDrawerOpen, setChannelTierDrawerOpen] = useState(false);
+  const [productSubView, setProductSubView] = useState<'alerts' | 'ledger'>('alerts');
   const [search, setSearch] = useState<string>('');
   const [matOnlyRisk, setMatOnlyRisk] = useState<boolean>(false);
   const [horizonWeeks, setHorizonWeeks] = useState<number>(8);
@@ -743,6 +746,17 @@ export default function SopPage() {
               单仓模式 · 自动降级
             </span>
           )}
+          {view === 'product' && shelfLifeEnabled && channelAlerts.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-xs v3-insight-trigger is-warn"
+              data-open-channel-shelf-drawer="1"
+              onClick={() => setChannelTierDrawerOpen(true)}
+              title="查看分渠道保质期允收分级预警（提前 30 天拦截临近商超红线批次）"
+            >
+              🎯 效期分级预警 <b className="tnum">{channelAlerts.length}</b>
+            </button>
+          )}
         </div>
 
         <div className="v3-sop-controls" style={{ flexWrap: 'wrap', gap: 6 }}>
@@ -841,7 +855,7 @@ export default function SopPage() {
             { label: '在途调拨库存', value: `${fmtNum(kpis?.in_transit_qty ?? 0, 0)} 箱（¥${fmtNum(kpis?.in_transit_value_wan ?? 0, 1)}万）` },
             { label: '目标周转红线', value: `≤ ${kpis?.dos_target_days ?? 35} 天` },
           ]}
-          bullets={['口径与经营总览、销售预测净需求及配置与排障中心账实对账 100% 同源。']}
+          bullets={['口径与经营总览、销售预测净需求及系统设置账实对账 100% 同源。']}
         >
           <div className="card v3-kpi-card">
             <div className="v3-kpi-head">
@@ -927,7 +941,7 @@ export default function SopPage() {
           formula={
             shelfLifeEnabled
               ? `高端商超 ≥ ${policyUi?.channel_shelf_life_ka_pct ?? 67}% · 电商 ≥ ${policyUi?.channel_shelf_life_ecom_pct ?? 50}% · 特通清仓红线 < ${policyUi?.channel_shelf_life_clearance_pct ?? 33}%`
-              : '已在配置与排障中心「计划与排程规则」关闭保质期管控：按库龄天数监控周转（>42天偏慢积压预警）'
+              : '已在系统设置「计划与排程规则」关闭保质期管控：按库龄天数监控周转（>42天偏慢积压预警）'
           }
           rows={(kpis?.expiry_risk.aging_buckets ?? []).map((a) => ({
             label: a.label,
@@ -1061,20 +1075,25 @@ export default function SopPage() {
         </div>
       </div>
 
-      {/* 分渠道效期允收提前预警条（开启效期且存在跌破高端商超/电商红线批次时自动展示） */}
-      {view === 'product' && shelfLifeEnabled && channelAlerts.length > 0 && (
-        <div className="card v3-channel-tier-bar" data-channel-shelf-bar="1">
-          <div className="v3-channel-tier-head">
-            <div>
-              <strong>🎯 分渠道保质期允收分级预警（高端商超 ≥{policyUi?.channel_shelf_life_ka_pct ?? 67}% · 电商 ≥{policyUi?.channel_shelf_life_ecom_pct ?? 50}% · 特通 ≥{policyUi?.channel_shelf_life_clearance_pct ?? 33}%）</strong>
-              <small>提前 30 天拦截临近商超红线批次并建议改配电商/经销消化，避免等到跌破 1/3 才折价报废</small>
-            </div>
-            <button type="button" className="btn btn-xs" onClick={() => navigate('/config?tab=rules')}>
-              调整渠道允收红线 →
-            </button>
+      {/* 二层渐进式披露：分渠道保质期允收分级预警抽屉（释放首屏 170px 高度给异常处置主工作台） */}
+      <SlideDrawer
+        open={channelTierDrawerOpen}
+        onClose={() => setChannelTierDrawerOpen(false)}
+        title={`分渠道保质期允收分级预警（${channelAlerts.length} 批）`}
+        subtitle={`高端商超 ≥${policyUi?.channel_shelf_life_ka_pct ?? 67}% · 电商 ≥${policyUi?.channel_shelf_life_ecom_pct ?? 50}% · 特通 ≥${policyUi?.channel_shelf_life_clearance_pct ?? 33}%`}
+        width={560}
+        headerExtra={
+          <button type="button" className="btn btn-xs btn-soft" onClick={() => { setChannelTierDrawerOpen(false); navigate('/config?tab=customer'); }}>
+            调整渠道允收红线 →
+          </button>
+        }
+      >
+        <div className="v3-drawer-stack">
+          <div className="banner banner-warn" style={{ margin: 0, fontSize: 12 }}>
+            提前 30 天拦截临近商超红线批次并建议改配电商/经销消化，避免等到跌破 1/3 才折价报废。
           </div>
           <div className="v3-channel-tier-chips">
-            {channelAlerts.slice(0, 4).map((ca, idx) => (
+            {channelAlerts.map((ca, idx) => (
               <div key={`${ca.sku_id}-${ca.warehouse_name}-${idx}`} className={`v3-channel-chip is-${ca.tone}`}>
                 <div className="v3-channel-chip-top">
                   <strong>{ca.sku_name}</strong>
@@ -1088,11 +1107,35 @@ export default function SopPage() {
             ))}
           </div>
         </div>
-      )}
+      </SlideDrawer>
 
       {/* 主工作区：成品分仓调拨 vs 原材料齐套 */}
       {view === 'product' ? (
         <>
+          <div className="v3-sop-subbar">
+            <div className="seg-group" role="tablist" aria-label="成品库存工作视角">
+              <button
+                type="button"
+                className={`seg-btn ${productSubView === 'alerts' ? 'active' : ''}`}
+                onClick={() => setProductSubView('alerts')}
+              >
+                异常处置工作台 ({filteredAlerts.length})
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${productSubView === 'ledger' ? 'active' : ''}`}
+                onClick={() => setProductSubView('ledger')}
+              >
+                全网成品库存台账
+              </button>
+            </div>
+            <span className="v3-sop-subbar-hint">
+              {productSubView === 'alerts'
+                ? '聚焦断货、临期与积压待办；如需逐品查看分仓批次或调整安全库存，切换至「全网成品库存台账」'
+                : '全网 SKU 分仓现货、在途、效期批次下钻与安全库存维护'}
+            </span>
+          </div>
+          {productSubView === 'alerts' ? (
           <div className="v3-sop-main-grid">
             {/* 左侧：异常待办队列 */}
             <div className="card v3-sop-queue">
@@ -1347,8 +1390,9 @@ export default function SopPage() {
             </div>
           </div>
 
-          {/* 底部：全网成品库存台账 → 分页 SKU → 分仓×效期批次下钻 */}
+          ) : (
           <InventoryWorkbench factory={factory} refreshKey={refreshTick} />
+          )}
         </>
       ) : (
         /* 视角 2：原材料与包材齐套保供 */

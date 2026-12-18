@@ -817,6 +817,7 @@ export default function CockpitPage() {
             >
               <div className="v3-kpi-head">
                 <span>{c.label}</span>
+                <span className="v3-kpi-hover-cue" title="悬停查看白盒公式，点击直达明细">ⓘ</span>
               </div>
               <div className="v3-kpi-value tnum">{c.value}</div>
               <div className="v3-kpi-meta">{c.meta}</div>

@@ -135,7 +135,7 @@ function buildMetrics(comp: SandboxComparison | undefined): MetricRow[] {
     },
     {
       key: 'max_load',
-      label: '最大产线负荷',
+      label: '全厂最高产线负荷',
       unit: '%',
       formalKey: 'max_line_load_pct',
       formalVal: num(f.max_line_load_pct),
@@ -487,7 +487,7 @@ export default function GlobalSimBar() {
       </div>
 
       {!collapsed && (
-        <div className="v12-sb-grid">
+        <div className="v12-sb-grid" style={{ maxHeight: "44vh", overflowY: "auto" }}>
           {/* ============ 左栏：事件篮子 ============ */}
           <section className="v12-sb-panel v12-basket-panel" data-basket-panel="1">
             <div className="v12-panel-head">

@@ -498,6 +498,7 @@ export default function ApsPage() {
   const [selectedMoId, setSelectedMoId] = useState<string | null>(null);
   const [woTab, setWoTab] = useState<'overview' | 'material' | 'process' | 'adjust'>('overview');
   const [poolOpen, setPoolOpen] = useState<boolean>(false);
+  const [moreToolsOpen, setMoreToolsOpen] = useState<boolean>(false);
   const [aiRecsOpen, setAiRecsOpen] = useState<boolean>(false);
   const [editLine, setEditLine] = useState<string>('');
   const [editDueDate, setEditDueDate] = useState<string>('');
@@ -2407,26 +2408,6 @@ export default function ApsPage() {
               🧪 进入沙箱调产
             </button>
           )}
-          {!sandbox.active && apsEditMode === 'protected_with_override' && (
-            <button
-              type="button"
-              className={`btn btn-sm ${directEditMode ? 'btn-warn-outline' : ''}`}
-              data-aps-direct-edit-toggle="1"
-              onClick={() => {
-                const next = !directEditMode;
-                setDirectEditMode(next);
-                pushToast(
-                  next ? 'warn' : 'ok',
-                  next
-                    ? '已临时解锁正式版直接拖拽编辑（建议大幅调产仍优先使用「进入沙箱调产」，避免误操作）'
-                    : '已恢复正式排产只读防误触保护',
-                );
-              }}
-              title="按「计划与排程规则 → 排程人工干预保护级别」允许临时解锁直改正式版（默认关闭防误触）"
-            >
-              {directEditMode ? '🔒 锁回只读' : '🔓 临时直改'}
-            </button>
-          )}
           <button
             type="button"
             className="btn btn-sm btn-soft"
@@ -2437,18 +2418,14 @@ export default function ApsPage() {
           >
             🔄 按最新实况重排
           </button>
-          {changeoverMode !== 'none' && (
-            <button
-              type="button"
-              className="btn btn-sm btn-soft"
-              data-optimize-sequence-btn="1"
-              disabled={optimizingSeq || opBusy}
-              onClick={() => void handleOptimizeSequence()}
-              title="自动聚团同品类/无敏优先，压缩换线与清洗耗时释放有效产能"
-            >
-              {optimizingSeq ? '排顺中…' : seqBtnLabel}
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn btn-sm"
+            data-open-create-wo="1"
+            onClick={() => void ensureEditableAndRun('新增/急单插队', () => setCreateWoOpen(true))}
+          >
+            + 急单插队
+          </button>
           <button
             type="button"
             className="btn btn-sm"
@@ -2459,73 +2436,135 @@ export default function ApsPage() {
           >
             ↩ 撤销
           </button>
-          <button type="button" className="btn btn-sm btn-primary" data-open-exec-plan="1" onClick={() => setExecPlanOpen(true)} title="生成可直接下发车间的可执行生产计划表（产线×日期×班次×开机时刻×工序×领料清单）并导出 Excel">
-            📋 可执行计划表
-          </button>
-          <button type="button" className="btn btn-sm" data-open-create-wo="1" onClick={() => void ensureEditableAndRun('新增/急单插队', () => setCreateWoOpen(true))}>
-            + 急单插队
-          </button>
-          <button type="button" className="btn btn-sm" data-open-add-line="1" onClick={() => void ensureEditableAndRun('新增备用产线', () => setAddLineOpen(true))}>
-            + 备线
-          </button>
-          <button type="button" className="btn btn-sm" data-open-create-dt="1" onClick={() => void ensureEditableAndRun('新增故障/检修', () => setCreateDtOpen(true))}>
-            + 检修/故障
-          </button>
-          <button type="button" className="btn btn-sm" data-open-merge-wo="1" onClick={() => void ensureEditableAndRun('合单', () => setMergeWoOpen(true))}>
-            合单
-          </button>
-          {enableSsBorrowPool && (
-            <button
-              type="button"
-              className="btn btn-sm btn-soft"
-              data-open-ss-balance="1"
-              onClick={() => {
-                void ensureEditableAndRun('安全库存平衡池', () => {
-                  setSsBalanceOpen(true);
-                  loadSsBalanceBoard();
-                });
-              }}
-            >
-              安全库存池
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-sm"
-            data-open-shortage="1"
-            onClick={() => {
-              setShortageOpen(true);
-              loadShortageBoard();
-            }}
-          >
-            缺货分货
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => setCapDrawerOpen(true)}>
-            日产能
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => navigate('/config?tab=rules')}>
-            计划规则
-          </button>
           <button
             type="button"
             className="btn btn-sm btn-primary"
-            data-open-dispatch="1"
-            onClick={() => {
-              setDispatchOpen(true);
-              loadDispatchSheet(dispatchDate, dispatchLine);
-            }}
+            data-open-exec-plan="1"
+            onClick={() => setExecPlanOpen(true)}
+            title="生成可直接下发车间的可执行生产计划表（产线×日期×班次×开机时刻×工序×领料清单）并导出 Excel"
           >
-            车间生产计划单
+            📋 可执行计划表
           </button>
-          {!sandbox.active && (
-            <button type="button" className="btn btn-sm" disabled={syncingMes} onClick={() => { void handleSyncMes(); }}>
-              {syncingMes ? '下发中…' : '下发MES'}
+
+          <div className="v3-aps-more-wrap">
+            <button
+              type="button"
+              className={`btn btn-sm ${moreToolsOpen ? 'btn-soft' : ''}`}
+              data-aps-more-tools="1"
+              onClick={() => setMoreToolsOpen((v) => !v)}
+              title="展开排程微调、库存产能与车间协同工具"
+            >
+              ⚙ 更多排程工具 {moreToolsOpen ? '▴' : '▾'}
             </button>
-          )}
+            {moreToolsOpen && (
+              <div className="v3-aps-more-menu" data-aps-more-menu="1" onMouseLeave={() => setMoreToolsOpen(false)}>
+                <div className="v3-aps-more-group">
+                  <span className="v3-aps-more-title">排程微调与异常处置</span>
+                  {changeoverMode !== 'none' && (
+                    <button
+                      type="button"
+                      className="v3-aps-more-item"
+                      data-optimize-sequence-btn="1"
+                      disabled={optimizingSeq || opBusy}
+                      onClick={() => { setMoreToolsOpen(false); void handleOptimizeSequence(); }}
+                    >
+                      {optimizingSeq ? '排顺中…' : seqBtnLabel}
+                    </button>
+                  )}
+                  {!sandbox.active && apsEditMode === 'protected_with_override' && (
+                    <button
+                      type="button"
+                      className="v3-aps-more-item"
+                      data-aps-direct-edit-toggle="1"
+                      onClick={() => {
+                        setMoreToolsOpen(false);
+                        const next = !directEditMode;
+                        setDirectEditMode(next);
+                        pushToast(
+                          next ? 'warn' : 'ok',
+                          next
+                            ? '已临时解锁正式版直接拖拽编辑（建议大幅调产仍优先使用「进入沙箱调产」，避免误操作）'
+                            : '已恢复正式排产只读防误触保护',
+                        );
+                      }}
+                    >
+                      {directEditMode ? '🔒 锁回正式版只读' : '🔓 临时解锁直改正式版'}
+                    </button>
+                  )}
+                  <button type="button" className="v3-aps-more-item" data-open-merge-wo="1" onClick={() => { setMoreToolsOpen(false); void ensureEditableAndRun('合单', () => setMergeWoOpen(true)); }}>
+                    工单合单
+                  </button>
+                  <button type="button" className="v3-aps-more-item" data-open-add-line="1" onClick={() => { setMoreToolsOpen(false); void ensureEditableAndRun('新增备用产线', () => setAddLineOpen(true)); }}>
+                    + 新增备用产线
+                  </button>
+                  <button type="button" className="v3-aps-more-item" data-open-create-dt="1" onClick={() => { setMoreToolsOpen(false); void ensureEditableAndRun('新增故障/检修', () => setCreateDtOpen(true)); }}>
+                    + 新增检修/故障
+                  </button>
+                </div>
+                <div className="v3-aps-more-group">
+                  <span className="v3-aps-more-title">库存、产能与规则</span>
+                  {enableSsBorrowPool && (
+                    <button
+                      type="button"
+                      className="v3-aps-more-item"
+                      data-open-ss-balance="1"
+                      onClick={() => {
+                        setMoreToolsOpen(false);
+                        void ensureEditableAndRun('安全库存平衡池', () => {
+                          setSsBalanceOpen(true);
+                          loadSsBalanceBoard();
+                        });
+                      }}
+                    >
+                      安全库存平衡池
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="v3-aps-more-item"
+                    data-open-shortage="1"
+                    onClick={() => {
+                      setMoreToolsOpen(false);
+                      setShortageOpen(true);
+                      loadShortageBoard();
+                    }}
+                  >
+                    缺货分货看板
+                  </button>
+                  <button type="button" className="v3-aps-more-item" onClick={() => { setMoreToolsOpen(false); setCapDrawerOpen(true); }}>
+                    日产能与班次明细
+                  </button>
+                  <button type="button" className="v3-aps-more-item" onClick={() => { setMoreToolsOpen(false); navigate('/config?tab=rules'); }}>
+                    排程计划规则配置
+                  </button>
+                </div>
+                <div className="v3-aps-more-group">
+                  <span className="v3-aps-more-title">车间下发与协同</span>
+                  <button
+                    type="button"
+                    className="v3-aps-more-item"
+                    data-open-dispatch="1"
+                    onClick={() => {
+                      setMoreToolsOpen(false);
+                      setDispatchOpen(true);
+                      loadDispatchSheet(dispatchDate, dispatchLine);
+                    }}
+                  >
+                    车间生产计划单
+                  </button>
+                  {!sandbox.active && (
+                    <button type="button" className="v3-aps-more-item" disabled={syncingMes} onClick={() => { setMoreToolsOpen(false); void handleSyncMes(); }}>
+                      {syncingMes ? '下发中…' : '下发至 MES 执行'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* 挤占/顺延影响提示横幅 */}
+            {/* 挤占/顺延影响提示横幅 */}
       {impactNotice && (
         <div className="banner banner-warn v3-impact-alert" data-impact-notice="1">
           <div>
@@ -2624,7 +2663,14 @@ export default function ApsPage() {
             </div>
             <div className="v3-kpi-val tnum">{fmtNum(bottleneckLine?.load_pct ?? plan?.load_pct ?? 0, 1)}%</div>
             <div className="v3-kpi-foot">
-              瓶颈：{bottleneckLine?.line_name || '—'}（已排 {fmtNum(bottleneckLine?.scheduled_hours ?? 0, 1)}h / 可用 {fmtNum(bottleneckLine?.available_hours ?? 0, 1)}h · 风险 {wb?.bottleneck.risk_jobs ?? 0} 笔）
+              瓶颈：{bottleneckLine?.line_name || '—'}（风险 {wb?.bottleneck.risk_jobs ?? 0} 笔）
+              {(() => {
+                const maxLine = lines.length ? lines.reduce((a, b) => ((b.load_pct ?? 0) > (a.load_pct ?? 0) ? b : a), lines[0]) : null;
+                if (maxLine && bottleneckLine && maxLine.line_code !== bottleneckLine.line_code) {
+                  return ` · 全厂最高：${fmtNum(maxLine.load_pct ?? 0, 1)}% (${maxLine.line_code})`;
+                }
+                return ` · 已排 ${fmtNum(bottleneckLine?.scheduled_hours ?? 0, 1)}h / ${fmtNum(bottleneckLine?.available_hours ?? 0, 1)}h`;
+              })()}
             </div>
           </div>
         </RichHoverCard>
@@ -3117,7 +3163,7 @@ export default function ApsPage() {
         open={poolOpen}
         title={`待排产与异常工单池（${abnormalPool.length} 笔）`}
         subtitle="缺料拦截（KB-010）、产能溢出及交期延期风险工单，逐单查看或去齐套处理"
-        width={640}
+        width={740}
         onClose={() => setPoolOpen(false)}
       >
         <div className="card v3-aps-pool v3-drawer-card">
@@ -3130,10 +3176,10 @@ export default function ApsPage() {
           <div className="tbl-wrap">
             <table className="tbl v3-compact-tbl">
               <colgroup>
-                <col style={{ width: '37%' }} />
-                <col style={{ width: '13%' }} />
-                <col style={{ width: '15%' }} />
-                <col style={{ width: '15%' }} />
+                <col style={{ width: '35%' }} />
+                <col style={{ width: '11%' }} />
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '24%' }} />
                 <col style={{ width: '20%' }} />
               </colgroup>
               <thead>

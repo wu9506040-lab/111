@@ -1142,12 +1142,25 @@ def _recompute_all_sku_baselines_in_place(conn: sqlite3.Connection) -> dict[str,
             eff_band = 0.16
             bias_base = 0.0
         elif zero_share >= 0.5:
-            best_model = "Croston"
-            best_wape, best_mae = forecasting._backtest_model(y, "Croston", peer_curves, hist_dates=h_dates)
-            runner_up, runner_wape = "Naive", forecasting._backtest_model(y, "Naive", peer_curves, hist_dates=h_dates)[0]
-            reason = f"零销量周占比 {zero_share:.0%} ≥ 50%，按 KB-013 启用 Croston 间歇模型"
-            preds = forecasting._forecast_with_model(y, "Croston", horizon, peer_curves, hist_dates=h_dates, future_dates=future_dates)
-            eff_band = 0.24
+            c_wape, c_mae = forecasting._backtest_model(y, "Croston", peer_curves, hist_dates=h_dates)
+            if c_wape <= 45.0:
+                best_model = "Croston"
+                best_wape, best_mae = c_wape, c_mae
+                runner_up, runner_wape = "Naive", forecasting._backtest_model(y, "Naive", peer_curves, hist_dates=h_dates)[0]
+                reason = f"零销量周占比 {zero_share:.0%} ≥ 50%，按 KB-013 启用 Croston 间歇模型"
+                preds = forecasting._forecast_with_model(y, "Croston", horizon, peer_curves, hist_dates=h_dates, future_dates=future_dates)
+                eff_band = 0.24
+            else:
+                fb_scores: list[tuple[float, float, str]] = [(c_wape, c_mae, "Croston")]
+                for m in core_candidates:
+                    w, ma = forecasting._backtest_model(y, m, peer_curves, hist_dates=h_dates)
+                    fb_scores.append((w, ma, m))
+                fb_scores.sort(key=lambda x: (x[0], x[1]))
+                best_wape, best_mae, best_model = fb_scores[0]
+                runner_wape, _, runner_up = fb_scores[1]
+                reason = f"零销量周占比 {zero_share:.0%}，Croston 回测误差偏高({c_wape}%)，已自动熔断择优切换为 {best_model} (WAPE={best_wape}%)"
+                preds = forecasting._forecast_with_model(y, best_model, horizon, peer_curves, hist_dates=h_dates, future_dates=future_dates)
+                eff_band = 0.22
             bias_base = 0.0
         else:
             scores: list[tuple[float, float, str]] = []

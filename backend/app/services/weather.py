@@ -569,13 +569,11 @@ def _climate_reference_segment(conn: Any, loc: dict[str, Any], start: date, end:
             "timezone": "auto",
         }
         url = "https://archive-api.open-meteo.com/v1/archive?" + urllib.parse.urlencode(params)
-        for attempt in range(2):
-            try:
-                data = _http_json(url, timeout=max(10.0, HTTP_TIMEOUT_SEC + 6.0))
-                return [d for d in _parse_daily(data, "climate_reference") if hs.isoformat() <= d["date"] <= he.isoformat()]
-            except WeatherSourceError:
-                if attempt == 0:
-                    time.sleep(0.4)
+        try:
+            data = _http_json(url, timeout=min(4.0, max(2.5, HTTP_TIMEOUT_SEC)))
+            return [d for d in _parse_daily(data, "climate_reference") if hs.isoformat() <= d["date"] <= he.isoformat()]
+        except WeatherSourceError:
+            pass
         return []
 
     years = list(range(start.year - 5, start.year))

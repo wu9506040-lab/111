@@ -1770,7 +1770,7 @@ export default function DemandPage() {
             ],
           }}
         >
-          <span>近 4 周 WAPE</span><strong>{scopeWape}%</strong>
+          <span>近 4 周误差 (WAPE)</span><strong>{scopeWape}%</strong>
         </RichHoverCard>
         <RichHoverCard
           as="div"
@@ -1882,7 +1882,12 @@ export default function DemandPage() {
           {fcConfigOpen && fcConfig && (
             <div className="v3-fc-config-panel" data-forecast-config-panel="1">
               <div className="v3-fc-model-strip">
-                <span className="v3-fc-label">当前真实优选模型构成（共 {fcConfig.total_skus_modeled} 款商品独立回测择优）：</span>
+                <span className="v3-fc-label">
+                  当前真实优选模型构成（共 {fcConfig.total_skus_modeled} 款在售商品独立回测择优
+                  {(overview?.skus ?? []).filter((x) => x.status === '停产').length > 0
+                    ? `，另 ${(overview?.skus ?? []).filter((x) => x.status === '停产').length} 款停产置零`
+                    : ''}）：
+                </span>
                 <div className="v3-fc-model-chips">
                   {fcConfig.model_distribution.map((m) => (
                     <RichHoverCard
@@ -1922,7 +1927,7 @@ export default function DemandPage() {
                 </label>
                 <label className="v3-fc-ctrl is-check">
                   <input type="checkbox" checked={fcOutlier3Sigma} onChange={(e) => setFcOutlier3Sigma(e.target.checked)} />
-                  <span>3σ 异常尖峰过滤</span>
+                  <span>异常销量尖峰过滤 (3σ)</span>
                 </label>
                 <label className="v3-fc-ctrl">
                   <span>促后透支回落</span>

@@ -365,35 +365,66 @@ def _build_quant_and_preset(title: str, summary: str, info: dict[str, Any]) -> t
         return quant, preset
 
     if cat == "政策监管":
-        pct = 3.5 if risk in ("red", "orange") else 2.0
-        mid = round((-pct - 1.0) / 2, 1)
+        if any(k in text for k in ["抽检", "不合格", "召回", "超标", "检出", "通报", "下架", "风险预警"]):
+            pct_low, pct_high = (-4.8, -1.6) if risk in ("red", "orange") else (-3.0, -1.0)
+            pt_low, pt_high = (0.6, 1.6) if risk in ("red", "orange") else (0.3, 0.9)
+            conf = 72 if risk in ("red", "orange") else 64
+            dir_label = "食安抽检舆情 / 动销承压"
+            note = f"抽检/舆情波及同品类终端动销约 {pct_low:+.1f}% ~ {pct_high:+.1f}%，质检与退换成本拉低毛利 {pt_low}~{pt_high}pt"
+            basis = "按食品抽检通报对同类目渠道口碑与复购的短期冲击折算，建议核查自有批次质检留样"
+            horizon_w = 3
+        elif any(k in text for k in ["委托生产", "代工", "贴牌", "生产许可", "准入", "新规", "办法"]):
+            pct_low, pct_high = (-2.8, -0.8) if risk in ("red", "orange") else (-1.8, -0.5)
+            pt_low, pt_high = (0.5, 1.3) if risk in ("red", "orange") else (0.3, 0.8)
+            conf = 67 if risk in ("red", "orange") else 60
+            dir_label = "委托/合规新规 / 产供整改"
+            note = f"合规整改期渠道铺货放缓约 {pct_low:+.1f}% ~ {pct_high:+.1f}%，审核与产线合规成本压降毛利 {pt_low}~{pt_high}pt"
+            basis = "按委托生产及准入新规对代工衔接、审核周期与合规成本的中期影响折算"
+            horizon_w = 6
+        elif any(k in text for k in ["标签", "生产日期", "保质期", "标识", "包装", "配料表", "营养成分"]):
+            pct_low, pct_high = (-1.8, -0.4) if risk in ("red", "orange") else (-1.2, -0.3)
+            pt_low, pt_high = (0.3, 0.8) if risk in ("red", "orange") else (0.2, 0.5)
+            conf = 64 if risk in ("red", "orange") else 58
+            dir_label = "标识包装规范 / 包材切换"
+            note = f"标签/日期合规切换短期扰动出货约 {pct_low:+.1f}% ~ {pct_high:+.1f}%，旧包材替换压降毛利 {pt_low}~{pt_high}pt"
+            basis = "按预包装食品标签标识规范对旧版包材消化与切版节奏的实务影响折算"
+            horizon_w = 4
+        else:
+            pct_low, pct_high = (-2.4, -0.6) if risk in ("red", "orange") else (-1.5, -0.4)
+            pt_low, pt_high = (0.2, 0.7) if risk in ("red", "orange") else (0.1, 0.4)
+            conf = 59 if risk in ("red", "orange") else 54
+            dir_label = "行业监管动态 / 保守观望"
+            note = f"政策落地窗口相关品类需求波动约 {pct_low:+.1f}% ~ {pct_high:+.1f}%，合规成本微压毛利 {pt_low}~{pt_high}pt"
+            basis = "按一般行业监管政策对食品渠道备货节奏的保守压力折算，需结合原文核实适用范围"
+            horizon_w = 4
+        mid = round((pct_low + pct_high) / 2, 1)
         quant = {
             "direction": "demand_risk",
-            "direction_label": "合规趋严 / 需求承压",
+            "direction_label": dir_label,
             "metric": "受影响品类需求",
-            "pct_low": -pct,
-            "pct_high": -1.0,
-            "profit_impact_pt_low": 0.4,
-            "profit_impact_pt_high": 1.2,
-            "profit_impact_note": f"相关品类短期需求约 {-pct:+.1f}% ~ -1.0%，毛利率承压 0.4~1.2pt",
+            "pct_low": pct_low,
+            "pct_high": pct_high,
+            "profit_impact_pt_low": pt_low,
+            "profit_impact_pt_high": pt_high,
+            "profit_impact_note": note,
             "affected_categories": affected,
-            "horizon_weeks": 4,
-            "confidence": 62,
-            "basis": "按监管/标准变化对相关食品品类渠道动销的保守压力折算，需业务人工确认是否适用",
+            "horizon_weeks": horizon_w,
+            "confidence": conf,
+            "basis": basis,
         }
         preset = {
             "factor_type": "demand",
-            "factor_label": f"合规趋严需求 {mid:+.1f}%",
-            "summary": f"政策监管 · {'/'.join(affected)} · 需求 {mid:+.1f}% · 4 周",
+            "factor_label": f"{dir_label.split('/')[0].strip()} {mid:+.1f}%",
+            "summary": f"政策监管 · {'/'.join(affected)} · 需求 {mid:+.1f}% · {horizon_w} 周",
             "params": {
                 "factor_type": "demand",
                 "scope_type": "category",
                 "categories": affected,
                 "pct": mid,
-                "weeks_count": 4,
+                "weeks_count": horizon_w,
             },
             "interpretation_basis": quant["basis"],
-            "confidence": 0.6,
+            "confidence": round(conf / 100.0, 2),
             "warnings": ["政策影响因具体条款而异，请结合原文核实后再决定是否推演"],
         }
         return quant, preset

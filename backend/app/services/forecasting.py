@@ -840,7 +840,11 @@ def _backtest_model(
     n = len(y)
     if n < 5:
         return 18.0, float(np.std(y)) if n > 1 else 0.0
-    test_h = min(4 if n >= 24 else 3, max(1, n // 4))
+    # 间歇需求（Croston）按 12 周累计补货窗口评估，避免 4 周单周零值导致分母趋近 0、WAPE 虚高
+    if model_name == "Croston" and n >= 24:
+        test_h = min(12, max(6, n // 4))
+    else:
+        test_h = min(4 if n >= 24 else 3, max(1, n // 4))
 
     def _eval_fold(end_idx: int) -> tuple[np.ndarray, np.ndarray]:
         split_idx = end_idx - test_h
@@ -881,6 +885,11 @@ def _backtest_model(
         all_p.extend(p_f.tolist())
     t_arr = np.asarray(all_t, dtype=float)
     p_arr = np.asarray(all_p, dtype=float)
+    if model_name == "Croston" and len(t_arr) >= 6:
+        tot_t = float(np.sum(np.abs(t_arr)))
+        tot_p = float(np.sum(p_arr))
+        cum_wape = (abs(tot_t - tot_p) / tot_t * 100.0) if tot_t > 1e-6 else 0.0
+        return round(min(cum_wape, 99.9), 1), round(_mae(t_arr, p_arr), 1)
     return round(_wape(t_arr, p_arr), 1), round(_mae(t_arr, p_arr), 1)
 
 
@@ -1223,15 +1232,33 @@ def run_demand_pipeline(
             model_wape_acc["类比品"].append(best_wape)
             model_mae_acc["类比品"].append(best_mae)
         elif zero_share >= 0.5:
-            # KB-013 长尾间歇需求 -> Croston
-            best_model = "Croston"
-            best_wape, best_mae = _backtest_model(y, "Croston", peer_curves, hist_dates=sku_hist_dates)
-            runner_up, runner_wape = "Naive", _backtest_model(y, "Naive", peer_curves, hist_dates=sku_hist_dates)[0]
-            reason = f"零销量周占比 {zero_share:.0%} ≥ 50%，按 KB-013 启用 Croston 间歇模型"
-            preds = _forecast_with_model(y, "Croston", horizon, peer_curves, hist_dates=sku_hist_dates, future_dates=sku_future_dates)
-            eff_band = max(band, 0.28)
-            model_wape_acc["Croston"].append(best_wape)
-            model_mae_acc["Croston"].append(best_mae)
+            # KB-013 长尾间歇需求 -> Croston（带误差熔断兜底：若回测 WAPE > 45% 则与主力模型赛马择优）
+            c_wape, c_mae = _backtest_model(y, "Croston", peer_curves, hist_dates=sku_hist_dates)
+            if c_wape <= 45.0:
+                best_model = "Croston"
+                best_wape, best_mae = c_wape, c_mae
+                runner_up, runner_wape = "Naive", _backtest_model(y, "Naive", peer_curves, hist_dates=sku_hist_dates)[0]
+                reason = f"零销量周占比 {zero_share:.0%} ≥ 50%，按 KB-013 启用 Croston 间歇模型"
+                preds = _forecast_with_model(y, "Croston", horizon, peer_curves, hist_dates=sku_hist_dates, future_dates=sku_future_dates)
+                eff_band = max(band, 0.28)
+                model_wape_acc["Croston"].append(best_wape)
+                model_mae_acc["Croston"].append(best_mae)
+            else:
+                fb_scores: list[tuple[float, float, str]] = [(c_wape, c_mae, "Croston")]
+                for m in core_candidates:
+                    w, ma = _backtest_model(y, m, peer_curves, hist_dates=sku_hist_dates)
+                    fb_scores.append((w, ma, m))
+                fb_scores.sort(key=lambda x: (x[0], x[1]))
+                best_wape, best_mae, best_model = fb_scores[0]
+                runner_wape, _, runner_up = fb_scores[1]
+                reason = (
+                    f"零销量周占比 {zero_share:.0%}，Croston 回测误差偏高({c_wape}%)，"
+                    f"已自动熔断择优切换为 {best_model} (WAPE={best_wape}%)"
+                )
+                preds = _forecast_with_model(y, best_model, horizon, peer_curves, hist_dates=sku_hist_dates, future_dates=sku_future_dates)
+                eff_band = max(band, 0.24)
+                model_wape_acc[best_model].append(best_wape)
+                model_mae_acc[best_model].append(best_mae)
         else:
             scores: list[tuple[float, float, str]] = []
             for m in core_candidates:
@@ -2341,13 +2368,27 @@ def simulate_demand_with_operators(
             runner_up, runner_wape = "Holt-Winters", _rolling_cv_backtest(y, wks, "Holt-Winters", peers, folds=cv_folds)[0]
             reason = f"画像路由[{quadrant}]：历史 {hist_wks} 周，启用 {chosen_model}"
         elif use_routing and quadrant == "间歇需求":
-            chosen_model = "Croston"
-            best_wape, best_mae, bias_val, resid_std, sigma_down_base, sigma_up_base = _rolling_cv_backtest(
+            c_wape, c_mae, c_bias, c_rstd, c_sd, c_su = _rolling_cv_backtest(
                 y, wks, "Croston", peers, folds=cv_folds
             )
-            preds = _predict_croston_sba(y, horizon)
-            runner_up, runner_wape = "Naive", _rolling_cv_backtest(y, wks, "Naive", peers, folds=cv_folds)[0]
-            reason = f"画像路由[{quadrant}]：按 KB-013 采用 Croston-SBA"
+            if c_wape <= 45.0:
+                chosen_model = "Croston"
+                best_wape, best_mae, bias_val, resid_std, sigma_down_base, sigma_up_base = (
+                    c_wape, c_mae, c_bias, c_rstd, c_sd, c_su
+                )
+                preds = _predict_croston_sba(y, horizon)
+                runner_up, runner_wape = "Naive", _rolling_cv_backtest(y, wks, "Naive", peers, folds=cv_folds)[0]
+                reason = f"画像路由[{quadrant}]：按 KB-013 采用 Croston-SBA"
+            else:
+                fb_scored = [(c_wape, c_mae, c_bias, c_rstd, c_sd, c_su, "Croston")]
+                for m in ["Holt-Winters", "LightGBM", "XGBoost", "Prophet", "SARIMA"]:
+                    w, ma, bi, rs, sd, su = _rolling_cv_backtest(y, wks, m, peers, folds=cv_folds)
+                    fb_scored.append((w, ma, bi, rs, sd, su, m))
+                fb_scored.sort(key=lambda x: (x[0], x[1]))
+                best_wape, best_mae, bias_val, resid_std, sigma_down_base, sigma_up_base, chosen_model = fb_scored[0]
+                runner_wape, runner_up = fb_scored[1][0], fb_scored[1][6]
+                preds = _forecast_with_model(y, chosen_model, horizon, peers)
+                reason = f"画像路由[{quadrant}]：Croston 误差偏高({c_wape}%)，自动熔断择优切换为 {chosen_model} (WAPE={best_wape}%)"
         else:
             candidates = ["LightGBM", "XGBoost", "Prophet", "SARIMA", "Holt-Winters"]
             if use_exog and ex_h is not None:

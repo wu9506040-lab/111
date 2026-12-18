@@ -219,7 +219,7 @@ function ShellLayout() {
               title="多因子推演沙箱：把行业情报、天气信号与手输消息装入事件篮子，组合推演并对比正式基线，确认后才落地"
               data-sandbox-entry-btn="1"
             >
-              {sandbox.active ? `多因子沙箱中 (${Math.max(sandbox.data?.basket?.length ?? 0, sandbox.data?.ops_count ?? 0)})` : '多因子沙箱'}
+              {sandbox.active ? `多因子沙箱中 (${(sandbox.data?.basket?.length ?? 0) > 0 ? sandbox.data?.basket?.length : (sandbox.data?.ops_count ?? 0)})` : '多因子沙箱'}
             </button>
 
             <button

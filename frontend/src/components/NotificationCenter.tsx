@@ -125,7 +125,7 @@ export default function NotificationCenter() {
         title="异常与消息通知"
         subtitle={
           data?.rules
-            ? `当前提醒门槛：产线负荷 ≥ ${data.rules.load_warn_pct}% · 库存 < ${data.rules.inventory_min_days} 天`
+            ? `当前提醒门槛：产线负荷 ≥ ${data.rules.load_warn_pct}% · 库存 < ${data.rules.inventory_min_days} 天${data.rules.forecast_drift_pct != null ? ` · 预测漂移 ≥ ${data.rules.forecast_drift_pct}%` : ''}`
             : '低于设定门槛的常规变动由系统后台静默完成'
         }
       >
@@ -134,7 +134,7 @@ export default function NotificationCenter() {
             className="btn btn-sm"
             onClick={() => {
               setOpen(false);
-              navigate('/config');
+              navigate('/config?tab=rules');
             }}
           >
             调整提醒门槛
@@ -251,7 +251,7 @@ export default function NotificationCenter() {
             className="btn btn-sm btn-ghost"
             onClick={() => {
               setOpen(false);
-              navigate('/ops');
+              navigate('/config?tab=data');
             }}
           >
             进入完整审批记录 →

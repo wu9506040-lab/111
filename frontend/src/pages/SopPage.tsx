@@ -77,10 +77,12 @@ interface TransferPlan {
   recommended_produce_qty: number;
   cases_per_truck: number;
   freight_per_truck_yuan: number;
+  transfer_floor_days?: number;
 }
 
 interface ProjectionPoint {
   week: string;
+  week_start?: string;
   beg_no?: number;
   inflow_no?: number;
   demand?: number;
@@ -177,6 +179,12 @@ interface SopPolicyUi {
 }
 
 interface InventoryHealthResponse {
+  date_range?: {
+    start_date: string;
+    end_date: string;
+    horizon_weeks: number;
+    days: number;
+  };
   warehouses: WarehouseInfo[];
   categories: string[];
   policy_ui?: SopPolicyUi;
@@ -299,7 +307,7 @@ function ProjectionTooltip({ active, payload, label }: ChartTooltipProps) {
   ];
   return (
     <ChartTooltipCard
-      title={`未来周期 ${label || ''} · PAB 逐周滚动台账`}
+      title={`周期 ${label || ''}${pt?.week_start ? ` (${pt.week_start})` : ''} · PAB 逐周滚动台账`}
       badge={pt && pt.no_action < 0 ? '不干预将断货' : undefined}
       badgeTone="risk"
       rows={rows}
@@ -324,7 +332,7 @@ export default function SopPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
-    version, factory, refreshTick, currentUser, pushToast,
+    version, factory, refreshTick, refreshAll, currentUser, pushToast,
     simState, openGlobalSim, runGlobalSimEvent, updateSimStrategies,
   } = useAppContext();
 
@@ -335,6 +343,9 @@ export default function SopPage() {
   const [sevFilter, setSevFilter] = useState<SeverityFilter>('all');
   const [search, setSearch] = useState<string>('');
   const [matOnlyRisk, setMatOnlyRisk] = useState<boolean>(false);
+  const [horizonWeeks, setHorizonWeeks] = useState<number>(8);
+  const [startDate, setStartDate] = useState<string>('');
+  const [endDate, setEndDate] = useState<string>('');
 
   const [health, setHealth] = useState<InventoryHealthResponse | null>(null);
   const [matData, setMatData] = useState<MaterialsV3Response | null>(null);
@@ -391,6 +402,9 @@ export default function SopPage() {
         factory,
         warehouse: whFilter,
         category: catFilter,
+        horizon_weeks: horizonWeeks,
+        start_date: startDate || undefined,
+        end_date: endDate || undefined,
       }),
       apiGet<MaterialsV3Response>('/sop/materials-v3', {
         version: version || undefined,
@@ -409,7 +423,7 @@ export default function SopPage() {
         if (alive) setLoading(false);
       });
     return () => { alive = false; };
-  }, [version, factory, whFilter, catFilter, pushToast]);
+  }, [version, factory, whFilter, catFilter, horizonWeeks, startDate, endDate, pushToast]);
 
   useEffect(() => {
     return loadData();
@@ -450,7 +464,7 @@ export default function SopPage() {
     ? Math.max(0, Math.round(selectedAlert.transfer_plan.recommended_produce_qty))
     : 0;
   const planPromoDiscountPct = selectedAlert?.severity === 'expiry' ? 15 : 10;
-  const DONOR_FLOOR_DAYS = 14;
+  const donorFloorDays = selectedAlert?.transfer_plan.transfer_floor_days ?? 14;
 
   async function handleSaveSafetyStock(skuId: string, warehouseCode: string) {
     const qty = Number(editingSsVal);
@@ -470,6 +484,7 @@ export default function SopPage() {
       });
       if (res.health) setHealth(res.health);
       setEditingSsKey('');
+      refreshAll();
       pushToast('ok', `已将 ${skuId}@${warehouseCode} 安全库存从 ${fmtNum(res.old_safety_stock, 0)} 调整为 ${fmtNum(res.new_safety_stock, 0)} 箱（支持撤销）`);
     } catch (e: unknown) {
       pushToast('err', `安全库存保存失败：${e instanceof Error ? e.message : '未知错误'}`);
@@ -491,7 +506,8 @@ export default function SopPage() {
         reason: matOverrideReason || `物控人工放宽 ${matOverrideTarget.material_name} 安全垫 ${matRelaxPct}%${matEtaDate ? ` · 催料 ETA 更新为 ${matEtaDate}` : ''}`,
       });
       if (res.materials) setMatData(res.materials);
-      pushToast('ok', `已处置「${matOverrideTarget.material_name}」：安全垫放宽 ${matRelaxPct}% → 新安全线 ${fmtNum(res.new_safety_stock, 0)}${matOverrideTarget.unit}${matEtaDate ? `，催料 ETA ${res.new_eta_date || matEtaDate}` : ''}，齐套率已重算`);
+      refreshAll();
+      pushToast('ok', `已处置「${matOverrideTarget.material_name}」：安全垫放宽 ${matRelaxPct}% → 新安全线 ${fmtNum(res.new_safety_stock, 0)}${matOverrideTarget.unit}${matEtaDate ? `，催料 ETA ${res.new_eta_date || matEtaDate}` : ''}，齐套率与受阻工单已重算`);
       setMatOverrideTarget(null);
       setMatOverrideReason('');
     } catch (e: unknown) {
@@ -511,7 +527,7 @@ export default function SopPage() {
     const freightWan = Number(((trucks * tp.freight_per_truck_yuan) / 10000).toFixed(2));
     const donorRemOh = Math.max(0, tp.from_on_hand - effTransfer);
     const donorRemDays = tp.from_daily_demand > 0 ? Number((donorRemOh / tp.from_daily_demand).toFixed(1)) : 0;
-    const donorSafe = donorRemDays >= DONOR_FLOOR_DAYS;
+    const donorSafe = donorRemDays >= donorFloorDays;
 
     if (selectedAlert.severity === 'shortage') {
       const coveredQty = Math.min(selectedAlert.gap_qty, effTransfer + effProduce);
@@ -549,7 +565,7 @@ export default function SopPage() {
       gapCleared: clearQty >= selectedAlert.gap_qty * 0.8,
       coveredQty: clearQty,
     };
-  }, [selectedAlert, isSingleWarehouse, planTransferQty, planProduceQty, planPromoDiscountPct]);
+  }, [selectedAlert, isSingleWarehouse, planTransferQty, planProduceQty, planPromoDiscountPct, donorFloorDays]);
 
   const liveProjection = useMemo(() => {
     if (!selectedAlert) return [];
@@ -729,9 +745,53 @@ export default function SopPage() {
           )}
         </div>
 
-        <div className="v3-sop-controls">
+        <div className="v3-sop-controls" style={{ flexWrap: 'wrap', gap: 6 }}>
           {view === 'product' && (
             <>
+              <div className="seg-group" role="group" aria-label="推演时间跨度">
+                {[2, 4, 8, 12].map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    data-sop-horizon={w}
+                    className={`seg-btn ${!startDate && !endDate && horizonWeeks === w ? 'active' : ''}`}
+                    onClick={() => { setStartDate(''); setEndDate(''); setHorizonWeeks(w); }}
+                  >
+                    {w}周
+                  </button>
+                ))}
+              </div>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <input
+                  type="date"
+                  className="text-input"
+                  style={{ padding: '4px 6px', fontSize: 12, width: 128 }}
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  aria-label="开始日期"
+                  data-sop-start-date="1"
+                />
+                <span className="sub-text">~</span>
+                <input
+                  type="date"
+                  className="text-input"
+                  style={{ padding: '4px 6px', fontSize: 12, width: 128 }}
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  aria-label="结束日期"
+                  data-sop-end-date="1"
+                />
+                {(startDate || endDate) && (
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-soft"
+                    onClick={() => { setStartDate(''); setEndDate(''); }}
+                    title="重置为快捷跨度"
+                  >
+                    清空
+                  </button>
+                )}
+              </div>
               <div className="seg-group">
                 <button className={`seg-btn ${unit === 'qty' ? 'active' : ''}`} onClick={() => setUnit('qty')}>按箱</button>
                 <button className={`seg-btn ${unit === 'amount' ? 'active' : ''}`} onClick={() => setUnit('amount')}>按万元</button>
@@ -1108,7 +1168,12 @@ export default function SopPage() {
                   {/* 未来 8 周安全库存走势图 */}
                   <div className="v3-chart-box">
                     <div className="v3-chart-head">
-                      <strong>未来 8 周库存安全水位推演（红线=安全库存；绿线=按推荐处置后的水位）</strong>
+                      <strong>
+                        {health?.date_range
+                          ? `区间 ${health.date_range.start_date} ~ ${health.date_range.end_date}（${health.date_range.horizon_weeks} 周）库存安全水位推演`
+                          : `未来 ${horizonWeeks} 周库存安全水位推演`}
+                        （红线=安全库存；绿线=按推荐处置后的水位）
+                      </strong>
                       <div className="v3-mini-legend">
                         <span><i style={{ background: '#ef4444' }} />不干预走势</span>
                         <span><i style={{ background: '#10b981' }} />采纳方案后</span>

@@ -42,6 +42,118 @@ def unbind_trace(t_tok: Any, s_tok: Any) -> None:
     _CURRENT_SPAN_ID.reset(s_tok)
 
 
+def ensure_trace_feedback_schema(conn: Any) -> None:
+    """确保 Langfuse 级 Trace 人工标注反馈表存在。"""
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS trace_feedback (
+                trace_id TEXT PRIMARY KEY,
+                rating TEXT NOT NULL DEFAULT '',
+                comment TEXT NOT NULL DEFAULT '',
+                actor TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+    except Exception:
+        pass
+
+
+def save_trace_feedback(
+    conn: Any,
+    trace_id: str,
+    *,
+    rating: str,
+    comment: str = "",
+    actor: str = "业务员",
+) -> dict[str, Any]:
+    """保存或更新业务员对单条 Trace 的人工评价（up=有帮助 / down=有偏差）与备注。"""
+    ensure_trace_feedback_schema(conn)
+    tid = str(trace_id or "").strip()
+    if not tid:
+        raise ValueError("trace_id 不能为空")
+    norm_rating = str(rating or "").strip().lower()
+    if norm_rating in ("helpful", "good", "1", "true", "👍"):
+        norm_rating = "up"
+    elif norm_rating in ("unhelpful", "bad", "-1", "false", "👎"):
+        norm_rating = "down"
+    if norm_rating not in ("up", "down", ""):
+        raise ValueError("rating 仅支持 up / down / 空")
+    clean_comment = str(comment or "").strip()[:500]
+    clean_actor = str(actor or "业务员").strip()[:60] or "业务员"
+    ts = now_iso()
+    if not norm_rating and not clean_comment:
+        conn.execute("DELETE FROM trace_feedback WHERE trace_id = ?", (tid,))
+        return {
+            "trace_id": tid,
+            "rating": "",
+            "comment": "",
+            "actor": clean_actor,
+            "updated_at": ts,
+        }
+    conn.execute(
+        """
+        INSERT INTO trace_feedback (trace_id, rating, comment, actor, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(trace_id) DO UPDATE SET
+            rating = excluded.rating,
+            comment = excluded.comment,
+            actor = excluded.actor,
+            updated_at = excluded.updated_at
+        """,
+        (tid, norm_rating, clean_comment, clean_actor, ts),
+    )
+    return {
+        "trace_id": tid,
+        "rating": norm_rating,
+        "comment": clean_comment,
+        "actor": clean_actor,
+        "updated_at": ts,
+    }
+
+
+def get_trace_feedback(conn: Any, trace_id: str) -> dict[str, Any] | None:
+    ensure_trace_feedback_schema(conn)
+    try:
+        row = conn.execute(
+            "SELECT trace_id, rating, comment, actor, updated_at FROM trace_feedback WHERE trace_id = ?",
+            (str(trace_id or "").strip(),),
+        ).fetchone()
+        return dict(row) if row is not None else None
+    except Exception:
+        return None
+
+
+def _load_feedback_map(conn: Any) -> dict[str, dict[str, Any]]:
+    ensure_trace_feedback_schema(conn)
+    try:
+        rows = conn.execute("SELECT trace_id, rating, comment, actor, updated_at FROM trace_feedback").fetchall()
+        return {str(r["trace_id"]): dict(r) for r in rows}
+    except Exception:
+        return {}
+
+
+def _estimate_trace_cost(tokens_in: int, tokens_out: int, model: str = "") -> dict[str, float]:
+    """根据 Token 用量与模型名称估算单次调用成本（人民币元 / 美元）。"""
+    tin = max(0, int(tokens_in or 0))
+    tout = max(0, int(tokens_out or 0))
+    if tin == 0 and tout == 0:
+        return {"estimated_cost_yuan": 0.0, "estimated_cost_usd": 0.0}
+    ml = str(model or "").lower()
+    if any(k in ml for k in ("gpt-4o", "claude", "sonnet", "opus", "pro", "max")):
+        in_per_1k, out_per_1k = 0.018, 0.054
+    elif any(k in ml for k in ("mini", "flash", "deepseek", "qwen", "glm", "doubao", "moonshot")):
+        in_per_1k, out_per_1k = 0.002, 0.006
+    else:
+        in_per_1k, out_per_1k = 0.004, 0.012
+    yuan = (tin / 1000.0) * in_per_1k + (tout / 1000.0) * out_per_1k
+    return {
+        "estimated_cost_yuan": round(yuan, 6),
+        "estimated_cost_usd": round(yuan / 7.2, 6),
+    }
+
+
 def record_span(
     conn: Any,
     *,
@@ -264,7 +376,12 @@ def _pick_root(spans: list[dict[str, Any]]) -> dict[str, Any]:
     return spans[0]
 
 
-def _trace_summary(conn: Any, trace_id: str, spans: list[dict[str, Any]]) -> dict[str, Any]:
+def _trace_summary(
+    conn: Any,
+    trace_id: str,
+    spans: list[dict[str, Any]],
+    feedback_map: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     root = _pick_root(spans)
     root_attrs = root.get("attributes") or {}
     any_error = any(str(s.get("status") or "") == "error" for s in spans)
@@ -272,13 +389,25 @@ def _trace_summary(conn: Any, trace_id: str, spans: list[dict[str, Any]]) -> dic
     module = _infer_module(root, spans)
     # 兼容旧版本 root span 未带 answer 的情况：通过 plan_id 关联 agent_runs
     plan_id = str(root_attrs.get("plan_id") or "")
+    model = str(root_attrs.get("model") or "")
+    mode = str(root_attrs.get("mode") or "")
+    span_tin = 0
+    span_tout = 0
     for s in spans:
         a = s.get("attributes") or {}
-        if a.get("plan_id"):
+        if not plan_id and a.get("plan_id"):
             plan_id = str(a.get("plan_id"))
-            break
+        if not model and a.get("model"):
+            model = str(a.get("model"))
+        if not mode and a.get("mode"):
+            mode = str(a.get("mode"))
+        span_tin += int(a.get("tokens_in") or 0)
+        span_tout += int(a.get("tokens_out") or 0)
     title = str(root_attrs.get("question") or root.get("name") or trace_id)
-    tokens = {"in": int(root_attrs.get("tokens_in") or 0), "out": int(root_attrs.get("tokens_out") or 0)}
+    tokens = {
+        "in": int(root_attrs.get("tokens_in") or span_tin or 0),
+        "out": int(root_attrs.get("tokens_out") or span_tout or 0),
+    }
     total_ms = max([int(s.get("elapsed_ms") or 0) for s in spans], default=0)
     if plan_id:
         try:
@@ -289,13 +418,20 @@ def _trace_summary(conn: Any, trace_id: str, spans: list[dict[str, Any]]) -> dic
                     title = str(rd.get("question") or title)
                 tokens["in"] = int(rd.get("tokens_in") or tokens["in"] or 0)
                 tokens["out"] = int(rd.get("tokens_out") or tokens["out"] or 0)
+                if not model and rd.get("model"):
+                    model = str(rd.get("model"))
+                if not mode and rd.get("mode"):
+                    mode = str(rd.get("mode"))
                 if str(rd.get("status") or "").lower() in ("error", "failed"):
                     status = "error"
                 if not total_ms:
                     total_ms = int(rd.get("elapsed_ms") or 0)
         except Exception:
             pass
+    tokens["total"] = int(tokens["in"]) + int(tokens["out"])
+    cost = _estimate_trace_cost(tokens["in"], tokens["out"], model)
     started_at = str(root.get("started_at") or "")
+    fb = feedback_map.get(trace_id) if feedback_map is not None else get_trace_feedback(conn, trace_id)
     return {
         "trace_id": trace_id,
         "plan_id": plan_id,
@@ -306,7 +442,12 @@ def _trace_summary(conn: Any, trace_id: str, spans: list[dict[str, Any]]) -> dic
         "span_count": len(spans),
         "total_ms": total_ms,
         "started_at": started_at,
+        "model": model,
+        "mode": mode,
         "tokens": tokens,
+        "estimated_cost_yuan": cost["estimated_cost_yuan"],
+        "estimated_cost_usd": cost["estimated_cost_usd"],
+        "feedback": fb,
         "error_summary": next((str((s.get("attributes") or {}).get("error") or "") for s in spans if str(s.get("status")) == "error"), ""),
     }
 
@@ -320,18 +461,25 @@ def list_evidence_traces(
     limit: int = 50,
 ) -> dict[str, Any]:
     """按执行批次聚合 AI/导入/清洗/诊断证据链，支持按状态、模块、时间筛选。"""
+    fb_map = _load_feedback_map(conn)
     rows = conn.execute(
         "SELECT trace_id, MAX(started_at) AS last_at, COUNT(*) AS c FROM trace_spans "
         "WHERE trace_id NOT LIKE 'REQ-%' OR 1=1 GROUP BY trace_id ORDER BY last_at DESC LIMIT ?",
         (200,),
     ).fetchall()
-    items: list[dict[str, Any]] = []
+    all_summaries: list[dict[str, Any]] = []
     for r in rows:
         tid = str(r["trace_id"])
         spans = _load_spans(conn, tid)
         if not spans:
             continue
-        summary = _trace_summary(conn, tid, spans)
+        all_summaries.append(_trace_summary(conn, tid, spans, feedback_map=fb_map))
+    all_modules: dict[str, int] = {}
+    for it in all_summaries:
+        all_modules[it["module"]] = all_modules.get(it["module"], 0) + 1
+
+    items: list[dict[str, Any]] = []
+    for summary in all_summaries:
         if status and status != "all" and summary["status"] != status:
             continue
         if module and module != "all" and summary["module"] != module:
@@ -346,7 +494,14 @@ def list_evidence_traces(
     for it in items:
         modules[it["module"]] = modules.get(it["module"], 0) + 1
         statuses[it["status"]] = statuses.get(it["status"], 0) + 1
-    return {"items": items[: max(1, limit)], "total": len(items), "modules": modules, "statuses": statuses}
+    return {
+        "items": items[: max(1, limit)],
+        "total": len(items),
+        "modules": modules,
+        "all_modules": all_modules,
+        "module_labels": MODULE_LABELS,
+        "statuses": statuses,
+    }
 
 
 def get_trace_evidence(conn: Any, trace_id: str) -> dict[str, Any] | None:
@@ -358,11 +513,17 @@ def get_trace_evidence(conn: Any, trace_id: str) -> dict[str, Any] | None:
     root = _pick_root(spans)
     steps: list[dict[str, Any]] = []
     ordered = [root] + [sp for sp in spans if sp is not root]
+    denom_ms = max(
+        int(summary.get("total_ms") or 0),
+        sum(int(sp.get("elapsed_ms") or 0) for sp in ordered),
+        1,
+    )
     for idx, s in enumerate(ordered, start=1):
         attrs = s.get("attributes") or {}
         step_status = "error" if str(s.get("status") or "") == "error" else "ok"
         output_val = attrs.get("answer") or attrs.get("result_preview") or attrs.get("output") or attrs.get("summary") or ""
         data_recalled = attrs.get("data_recalled") or attrs.get("citations") or attrs.get("cites") or attrs.get("rules") or []
+        el_ms = int(s.get("elapsed_ms") or 0)
         steps.append({
             "step_index": idx,
             "span_id": s.get("span_id"),
@@ -370,7 +531,8 @@ def get_trace_evidence(conn: Any, trace_id: str) -> dict[str, Any] | None:
             "span_kind": s.get("span_kind"),
             "name": s.get("name"),
             "status": step_status,
-            "elapsed_ms": int(s.get("elapsed_ms") or 0),
+            "elapsed_ms": el_ms,
+            "duration_pct": round(min(100.0, (el_ms / denom_ms) * 100.0), 1),
             "started_at": s.get("started_at"),
             "input": attrs.get("args") if attrs.get("args") is not None else (attrs.get("input") or attrs.get("question") or attrs.get("context") or ""),
             "output": output_val,
@@ -403,8 +565,8 @@ def get_trace_evidence(conn: Any, trace_id: str) -> dict[str, Any] | None:
         **summary,
         "question": str(root_attrs.get("question") or summary["title"]),
         "context": root_attrs.get("context") or {},
-        "model": root_attrs.get("model") or "",
-        "mode": root_attrs.get("mode") or "",
+        "model": summary.get("model") or root_attrs.get("model") or "",
+        "mode": summary.get("mode") or root_attrs.get("mode") or "",
         "final_answer": final_answer,
         "steps": steps,
         "raw_spans": spans,

@@ -73,6 +73,12 @@ interface Bootstrap {
   audit_logs: Dict[];
 }
 
+interface TraceFeedback {
+  rating: 'up' | 'down';
+  comment: string;
+  actor?: string;
+  updated_at?: string;
+}
 interface TraceSummary {
   trace_id: string;
   plan_id: string;
@@ -83,7 +89,12 @@ interface TraceSummary {
   span_count: number;
   total_ms: number;
   started_at: string;
-  tokens: { in: number; out: number };
+  model?: string;
+  mode?: string;
+  tokens: { in: number; out: number; total?: number };
+  estimated_cost_yuan?: number;
+  estimated_cost_usd?: number;
+  feedback?: TraceFeedback | null;
   error_summary: string;
 }
 interface TraceEvidence extends TraceSummary {
@@ -102,6 +113,7 @@ interface TraceEvidence extends TraceSummary {
     name: string;
     status: string;
     elapsed_ms: number;
+    duration_pct?: number;
     started_at: string;
     input: unknown;
     output: unknown;
@@ -142,6 +154,7 @@ const MODULE_OPTIONS = [
   { value: 'data_import', label: '表格导入与校验' },
   { value: 'ai_cleaning', label: '智能清洗诊断' },
   { value: 'aps_diag', label: '排产诊断' },
+  { value: 'other', label: '其他执行' },
 ];
 
 function txt(v: unknown, fallback = ''): string {
@@ -272,7 +285,30 @@ export default function ConfigCenterPage() {
   const [connectors, setConnectors] = useState<ConnectorRow[]>([]);
   const [traceFilter, setTraceFilter] = useState({ status: 'all', module: 'all', since: '' });
   const [traces, setTraces] = useState<TraceSummary[]>([]);
+  const [traceModuleCounts, setTraceModuleCounts] = useState<Record<string, number>>({});
+  const [traceModuleLabels, setTraceModuleLabels] = useState<Record<string, string>>({});
   const [traceDetail, setTraceDetail] = useState<TraceEvidence | null>(null);
+  const [fbRating, setFbRating] = useState<'up' | 'down' | ''>('');
+  const [fbComment, setFbComment] = useState<string>('');
+  const [fbSaving, setFbSaving] = useState<boolean>(false);
+
+  // G-01: 非对称换线/CIP 矩阵 & 客户效期允收红线 CRUD 表单状态
+  const [asymForm, setAsymForm] = useState({
+    from_tag: '',
+    to_tag: '',
+    line_code: 'ALL',
+    setup_minutes: '45',
+    cip_required: true,
+    note: '',
+  });
+  const [custRuleForm, setCustRuleForm] = useState({
+    rule_id: '',
+    customer_name: '',
+    channel: '',
+    min_accept_pct: '66.7',
+    qa_hold_hours: '0',
+    priority: '50',
+  });
   const [askText, setAskText] = useState('');
   const [cdDraft, setCdDraft] = useState({ scenario: '', duration_min: '15', description: '', applicable: '' });
   const [quickResult, setQuickResult] = useState<{ title: string; text: string } | null>(null);
@@ -299,13 +335,25 @@ export default function ConfigCenterPage() {
   }, [pushToast]);
 
   const loadTraces = useCallback(() => {
-    apiGet<{ items: TraceSummary[] }>('/traces/evidence', {
+    apiGet<{ items: TraceSummary[]; all_modules?: Record<string, number>; module_labels?: Record<string, string> }>('/traces/evidence', {
       status: traceFilter.status === 'all' ? undefined : traceFilter.status,
       module: traceFilter.module === 'all' ? undefined : traceFilter.module,
       since: traceFilter.since || undefined,
       limit: 60,
     })
-      .then((res) => setTraces(res.items || []))
+      .then((res) => {
+        const items = (res.items || []).map((it) => {
+          if (it.feedback) return it;
+          try {
+            const raw = localStorage.getItem(`cc_trace_fb_${it.trace_id}`);
+            if (raw) return { ...it, feedback: JSON.parse(raw) as TraceFeedback };
+          } catch { /* ignore */ }
+          return it;
+        });
+        setTraces(items);
+        if (res.all_modules) setTraceModuleCounts(res.all_modules);
+        if (res.module_labels) setTraceModuleLabels(res.module_labels);
+      })
       .catch(() => setTraces([]));
   }, [traceFilter]);
 
@@ -789,9 +837,139 @@ export default function ConfigCenterPage() {
   const openTrace = async (traceId: string) => {
     try {
       const ev = await apiGet<TraceEvidence>(`/traces/${encodeURIComponent(traceId)}/evidence`);
-      setTraceDetail(ev);
+      let fb = ev.feedback ?? null;
+      if (!fb) {
+        try {
+          const raw = localStorage.getItem(`cc_trace_fb_${traceId}`);
+          if (raw) fb = JSON.parse(raw) as TraceFeedback;
+        } catch { /* ignore */ }
+      }
+      setTraceDetail({ ...ev, feedback: fb });
+      setFbRating(fb?.rating ?? '');
+      setFbComment(fb?.comment ?? '');
     } catch (e) {
       pushToast('err', e instanceof Error ? e.message : '证据链加载失败');
+    }
+  };
+
+  const saveTraceFeedback = async (rating: 'up' | 'down') => {
+    if (!traceDetail) return;
+    setFbRating(rating);
+    setFbSaving(true);
+    const payload = {
+      rating,
+      comment: fbComment.trim(),
+      actor: currentUser.display_name,
+    };
+    const localObj: TraceFeedback = { ...payload, updated_at: new Date().toISOString().slice(0, 19).replace('T', ' ') };
+    try {
+      const res = await apiPost<TraceFeedback>(`/traces/${encodeURIComponent(traceDetail.trace_id)}/feedback`, payload);
+      const saved = res?.rating ? res : localObj;
+      setTraceDetail((cur) => (cur ? { ...cur, feedback: saved } : cur));
+      setTraces((rows) => rows.map((r) => (r.trace_id === traceDetail.trace_id ? { ...r, feedback: saved } : r)));
+      pushToast('ok', rating === 'up' ? '已标注「👍 有帮助」并持久化保存' : '已标注「👎 有偏差」并持久化保存');
+    } catch {
+      try { localStorage.setItem(`cc_trace_fb_${traceDetail.trace_id}`, JSON.stringify(localObj)); } catch { /* ignore */ }
+      setTraceDetail((cur) => (cur ? { ...cur, feedback: localObj } : cur));
+      setTraces((rows) => rows.map((r) => (r.trace_id === traceDetail.trace_id ? { ...r, feedback: localObj } : r)));
+      pushToast('ok', rating === 'up' ? '已记录「👍 有帮助」反馈' : '已记录「👎 有偏差」反馈');
+    } finally {
+      setFbSaving(false);
+    }
+  };
+
+  const saveAsymmetricChangeover = async () => {
+    if (!asymForm.from_tag.trim() || !asymForm.to_tag.trim()) {
+      pushToast('err', '请填写前序标签与后序标签（如：深色 → 浅色、坚果 → 常规）');
+      return;
+    }
+    setBusy('asym');
+    try {
+      await apiPost('/config-center/changeover', {
+        kind: 'asymmetric',
+        from_tag: asymForm.from_tag.trim(),
+        to_tag: asymForm.to_tag.trim(),
+        line_code: asymForm.line_code.trim() || 'ALL',
+        setup_minutes: Number(asymForm.setup_minutes) || 30,
+        cip_required: asymForm.cip_required ? 1 : 0,
+        note: asymForm.note.trim(),
+        actor: currentUser.display_name,
+      });
+      pushToast('ok', `已保存非对称换线规则：${asymForm.from_tag.trim()} → ${asymForm.to_tag.trim()}（${asymForm.setup_minutes}m）`);
+      setAsymForm({ from_tag: '', to_tag: '', line_code: 'ALL', setup_minutes: '45', cip_required: true, note: '' });
+      load();
+      refreshAll();
+    } catch (e) {
+      pushToast('err', e instanceof Error ? e.message : '保存换线规则失败');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const deleteAsymmetricChangeover = async (row: Dict) => {
+    setBusy('asym-del');
+    try {
+      await apiPost('/config-center/changeover', {
+        kind: 'asymmetric',
+        action: 'delete',
+        id: row.id,
+        from_tag: txt(row.from_tag),
+        to_tag: txt(row.to_tag),
+        line_code: txt(row.line_code, 'ALL'),
+        actor: currentUser.display_name,
+      });
+      pushToast('ok', `已删除换线规则：${txt(row.from_tag)} → ${txt(row.to_tag)}`);
+      load();
+      refreshAll();
+    } catch (e) {
+      pushToast('err', e instanceof Error ? e.message : '删除换线规则失败');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const saveCustomerRule = async () => {
+    if (!custRuleForm.customer_name.trim() && !custRuleForm.channel.trim()) {
+      pushToast('err', '请至少填写「客户名称」或「渠道」');
+      return;
+    }
+    setBusy('cust-rule');
+    try {
+      await apiPost('/config-center/customer-rules', {
+        rule_id: custRuleForm.rule_id.trim() || undefined,
+        customer_name: custRuleForm.customer_name.trim(),
+        channel: custRuleForm.channel.trim(),
+        min_accept_pct: Number(custRuleForm.min_accept_pct) || 66.7,
+        qa_hold_hours: Number(custRuleForm.qa_hold_hours) || 0,
+        priority: Number(custRuleForm.priority) || 50,
+        actor: currentUser.display_name,
+      });
+      pushToast('ok', `已保存客户效期规则：${custRuleForm.customer_name || custRuleForm.channel}（允收 ≥ ${custRuleForm.min_accept_pct}%）`);
+      setCustRuleForm({ rule_id: '', customer_name: '', channel: '', min_accept_pct: '66.7', qa_hold_hours: '0', priority: '50' });
+      load();
+      refreshAll();
+    } catch (e) {
+      pushToast('err', e instanceof Error ? e.message : '保存客户效期规则失败');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const deleteCustomerRule = async (ruleId: string) => {
+    setBusy('cust-rule-del');
+    try {
+      await apiPost('/config-center/changeover', {
+        kind: 'customer_rule_delete',
+        rule_id: ruleId,
+        actor: currentUser.display_name,
+      });
+      pushToast('ok', `已删除客户效期规则 ${ruleId}`);
+      load();
+      refreshAll();
+    } catch (e) {
+      pushToast('err', e instanceof Error ? e.message : '删除客户效期规则失败');
+    } finally {
+      setBusy('');
     }
   };
 
@@ -1160,6 +1338,146 @@ export default function ConfigCenterPage() {
               </div>
             </section>
           </div>
+
+          <section className="card cc-card" data-cc-asym-matrix="1">
+            <div className="cc-card-head">
+              <div>
+                <h3>非对称换线 / CIP 清洗矩阵（sku_changeover_matrix）</h3>
+                <p>定义前后工序/属性切换耗时（如深色→浅色 50m、坚果→常规 55m），APS 排程与少换线排顺自动读取。</p>
+              </div>
+              <span className="pill pill-neutral">{(boot.master.asymmetric_changeover || []).length} 条规则</span>
+            </div>
+            <div className="cc-inline-form">
+              <label>前序标签
+                <input className="text-input" style={{ width: 110 }} placeholder="如 深色/坚果" value={asymForm.from_tag} onChange={(e) => setAsymForm((f) => ({ ...f, from_tag: e.target.value }))} data-cc-asym-from="1" />
+              </label>
+              <label>后序标签
+                <input className="text-input" style={{ width: 110 }} placeholder="如 浅色/常规" value={asymForm.to_tag} onChange={(e) => setAsymForm((f) => ({ ...f, to_tag: e.target.value }))} data-cc-asym-to="1" />
+              </label>
+              <label>适用产线
+                <select className="text-input" value={asymForm.line_code} onChange={(e) => setAsymForm((f) => ({ ...f, line_code: e.target.value }))}>
+                  <option value="ALL">ALL（全部产线）</option>
+                  {boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_code)} {txt(l.line_name)}</option>)}
+                </select>
+              </label>
+              <label>换线耗时(分钟)
+                <input className="text-input tnum" style={{ width: 82 }} type="number" min={0} max={240} value={asymForm.setup_minutes} onChange={(e) => setAsymForm((f) => ({ ...f, setup_minutes: e.target.value }))} data-cc-asym-min="1" />
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <input type="checkbox" checked={asymForm.cip_required} onChange={(e) => setAsymForm((f) => ({ ...f, cip_required: e.target.checked }))} />
+                需 CIP 清洗
+              </label>
+              <label>工艺说明
+                <input className="text-input" style={{ width: 140 }} placeholder="如 过敏原深度冲洗" value={asymForm.note} onChange={(e) => setAsymForm((f) => ({ ...f, note: e.target.value }))} />
+              </label>
+              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'asym'} onClick={() => void saveAsymmetricChangeover()} data-cc-asym-save="1">
+                {busy === 'asym' ? '保存中…' : '新增 / 更新规则'}
+              </button>
+            </div>
+            <div className="tbl-wrap" style={{ marginTop: 8 }}>
+              <table className="tbl cc-table">
+                <thead><tr><th>前序标签</th><th>后序标签</th><th>产线范围</th><th>切换耗时</th><th>CIP</th><th>说明</th><th /></tr></thead>
+                <tbody>
+                  {(boot.master.asymmetric_changeover || []).length === 0 && (
+                    <tr><td colSpan={7} className="cc-empty">暂无非对称换线规则，请在上方新增（如 深色 → 浅色 50m）</td></tr>
+                  )}
+                  {(boot.master.asymmetric_changeover || []).map((r, i) => (
+                    <tr key={`${txt(r.id)}-${txt(r.from_tag)}-${txt(r.to_tag)}-${i}`}>
+                      <td><strong>{txt(r.from_tag)}</strong></td>
+                      <td><strong>{txt(r.to_tag)}</strong></td>
+                      <td>{txt(r.line_code, 'ALL')}</td>
+                      <td className="tnum">{fmtNum(num(r.setup_minutes), 0)} 分钟</td>
+                      <td><span className={`pill ${num(r.cip_required) ? 'pill-warn' : 'pill-neutral'}`}>{num(r.cip_required) ? '需 CIP' : '常规换线'}</span></td>
+                      <td>{txt(r.note) || '—'}</td>
+                      <td className="cc-row-actions">
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-soft"
+                          onClick={() => setAsymForm({
+                            from_tag: txt(r.from_tag),
+                            to_tag: txt(r.to_tag),
+                            line_code: txt(r.line_code, 'ALL'),
+                            setup_minutes: String(num(r.setup_minutes, 30)),
+                            cip_required: Boolean(num(r.cip_required)),
+                            note: txt(r.note),
+                          })}
+                        >编辑</button>
+                        <button type="button" className="btn btn-xs btn-ghost" disabled={busy === 'asym-del'} onClick={() => void deleteAsymmetricChangeover(r)}>删除</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="card cc-card" data-cc-master-cust-rules="1">
+            <div className="cc-card-head">
+              <div>
+                <h3>客户 / 渠道效期允收红线（customer_rules）</h3>
+                <p>出货校验与 FEFO 批次扣减按「客户专属 &gt; 渠道 &gt; 默认」匹配，支持在线新增、编辑与删除。</p>
+              </div>
+              <span className="pill pill-neutral">{boot.customer_rules.length} 条规则</span>
+            </div>
+            <div className="cc-inline-form">
+              <label>客户名称
+                <input className="text-input" style={{ width: 120 }} placeholder="如 山姆会员店" value={custRuleForm.customer_name} onChange={(e) => setCustRuleForm((f) => ({ ...f, customer_name: e.target.value }))} data-cc-cr-cust="1" />
+              </label>
+              <label>销售渠道
+                <input className="text-input" style={{ width: 100 }} placeholder="如 KA/电商" value={custRuleForm.channel} onChange={(e) => setCustRuleForm((f) => ({ ...f, channel: e.target.value }))} data-cc-cr-chan="1" />
+              </label>
+              <label>允收红线(%)
+                <input className="text-input tnum" style={{ width: 80 }} type="number" step="0.1" min={10} max={99} value={custRuleForm.min_accept_pct} onChange={(e) => setCustRuleForm((f) => ({ ...f, min_accept_pct: e.target.value }))} data-cc-cr-pct="1" />
+              </label>
+              <label>质检放行(h)
+                <input className="text-input tnum" style={{ width: 72 }} type="number" min={0} max={168} value={custRuleForm.qa_hold_hours} onChange={(e) => setCustRuleForm((f) => ({ ...f, qa_hold_hours: e.target.value }))} />
+              </label>
+              <label>优先级
+                <input className="text-input tnum" style={{ width: 64 }} type="number" min={1} max={999} value={custRuleForm.priority} onChange={(e) => setCustRuleForm((f) => ({ ...f, priority: e.target.value }))} />
+              </label>
+              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'cust-rule'} onClick={() => void saveCustomerRule()} data-cc-cr-save="1">
+                {busy === 'cust-rule' ? '保存中…' : custRuleForm.rule_id ? '更新规则' : '新增规则'}
+              </button>
+              {custRuleForm.rule_id && (
+                <button type="button" className="btn btn-sm btn-ghost" onClick={() => setCustRuleForm({ rule_id: '', customer_name: '', channel: '', min_accept_pct: '66.7', qa_hold_hours: '0', priority: '50' })}>取消编辑</button>
+              )}
+            </div>
+            <div className="tbl-wrap" style={{ marginTop: 8 }}>
+              <table className="tbl cc-table">
+                <thead><tr><th>规则号</th><th>客户</th><th>渠道</th><th>剩余效期允收红线%</th><th>专属质检放行(h)</th><th>优先级</th><th /></tr></thead>
+                <tbody>
+                  {boot.customer_rules.length === 0 && (
+                    <tr><td colSpan={7} className="cc-empty">暂无客户专属效期规则，可在上方新增</td></tr>
+                  )}
+                  {boot.customer_rules.map((r) => (
+                    <tr key={txt(r.rule_id)}>
+                      <td>{txt(r.rule_id)}</td>
+                      <td>{txt(r.customer_name) || '（任意）'}</td>
+                      <td>{txt(r.channel) || '（任意）'}</td>
+                      <td className="tnum">{fmtNum(num(r.min_accept_pct), 2)}%</td>
+                      <td className="tnum">{txt(r.qa_hold_hours)}</td>
+                      <td className="tnum">{txt(r.priority)}</td>
+                      <td className="cc-row-actions">
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-soft"
+                          onClick={() => setCustRuleForm({
+                            rule_id: txt(r.rule_id),
+                            customer_name: txt(r.customer_name),
+                            channel: txt(r.channel),
+                            min_accept_pct: String(num(r.min_accept_pct, 66.7)),
+                            qa_hold_hours: String(num(r.qa_hold_hours, 0)),
+                            priority: String(num(r.priority, 50)),
+                          })}
+                        >编辑</button>
+                        <button type="button" className="btn btn-xs btn-ghost" disabled={busy === 'cust-rule-del'} onClick={() => void deleteCustomerRule(txt(r.rule_id))}>删除</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </div>
       )}
 
@@ -1212,18 +1530,51 @@ export default function ConfigCenterPage() {
           ))}
 
           <section className="card cc-card">
-            <div className="cc-card-head"><div><h3>客户效期允收红线（按客户/渠道覆盖默认值）</h3><p>出货校验与 FEFO 批次扣减按「客户专属 &gt; 渠道 &gt; 默认」匹配。</p></div></div>
-            <div className="tbl-wrap">
+            <div className="cc-card-head">
+              <div><h3>客户效期允收红线（按客户/渠道覆盖默认值）</h3><p>出货校验与 FEFO 批次扣减按「客户专属 &gt; 渠道 &gt; 默认」匹配，支持直接新增、编辑与删除。</p></div>
+              <span className="pill pill-neutral">{boot.customer_rules.length} 条</span>
+            </div>
+            <div className="cc-inline-form">
+              <label>客户名称
+                <input className="text-input" style={{ width: 120 }} placeholder="如 山姆会员店" value={custRuleForm.customer_name} onChange={(e) => setCustRuleForm((f) => ({ ...f, customer_name: e.target.value }))} />
+              </label>
+              <label>销售渠道
+                <input className="text-input" style={{ width: 100 }} placeholder="如 KA/电商" value={custRuleForm.channel} onChange={(e) => setCustRuleForm((f) => ({ ...f, channel: e.target.value }))} />
+              </label>
+              <label>允收红线(%)
+                <input className="text-input tnum" style={{ width: 80 }} type="number" step="0.1" min={10} max={99} value={custRuleForm.min_accept_pct} onChange={(e) => setCustRuleForm((f) => ({ ...f, min_accept_pct: e.target.value }))} />
+              </label>
+              <label>质检放行(h)
+                <input className="text-input tnum" style={{ width: 72 }} type="number" min={0} max={168} value={custRuleForm.qa_hold_hours} onChange={(e) => setCustRuleForm((f) => ({ ...f, qa_hold_hours: e.target.value }))} />
+              </label>
+              <label>优先级
+                <input className="text-input tnum" style={{ width: 64 }} type="number" min={1} max={999} value={custRuleForm.priority} onChange={(e) => setCustRuleForm((f) => ({ ...f, priority: e.target.value }))} />
+              </label>
+              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'cust-rule'} onClick={() => void saveCustomerRule()}>
+                {busy === 'cust-rule' ? '保存中…' : custRuleForm.rule_id ? '更新规则' : '新增规则'}
+              </button>
+            </div>
+            <div className="tbl-wrap" style={{ marginTop: 8 }}>
               <table className="tbl cc-table">
-                <thead><tr><th>规则号</th><th>客户</th><th>渠道</th><th>剩余效期允收红线%</th><th>专属质检放行(h)</th><th>优先级</th></tr></thead>
+                <thead><tr><th>规则号</th><th>客户</th><th>渠道</th><th>剩余效期允收红线%</th><th>专属质检放行(h)</th><th>优先级</th><th /></tr></thead>
                 <tbody>
                   {boot.customer_rules.map((r) => (
-                    <tr key={txt(r.rule_id)}><td>{txt(r.rule_id)}</td><td>{txt(r.customer_name) || '（任意）'}</td><td>{txt(r.channel) || '（任意）'}</td><td className="tnum">{fmtNum(num(r.min_accept_pct), 2)}%</td><td className="tnum">{txt(r.qa_hold_hours)}</td><td className="tnum">{txt(r.priority)}</td></tr>
+                    <tr key={txt(r.rule_id)}>
+                      <td>{txt(r.rule_id)}</td>
+                      <td>{txt(r.customer_name) || '（任意）'}</td>
+                      <td>{txt(r.channel) || '（任意）'}</td>
+                      <td className="tnum">{fmtNum(num(r.min_accept_pct), 2)}%</td>
+                      <td className="tnum">{txt(r.qa_hold_hours)}</td>
+                      <td className="tnum">{txt(r.priority)}</td>
+                      <td className="cc-row-actions">
+                        <button type="button" className="btn btn-xs btn-soft" onClick={() => setCustRuleForm({ rule_id: txt(r.rule_id), customer_name: txt(r.customer_name), channel: txt(r.channel), min_accept_pct: String(num(r.min_accept_pct, 66.7)), qa_hold_hours: String(num(r.qa_hold_hours, 0)), priority: String(num(r.priority, 50)) })}>编辑</button>
+                        <button type="button" className="btn btn-xs btn-ghost" disabled={busy === 'cust-rule-del'} onClick={() => void deleteCustomerRule(txt(r.rule_id))}>删除</button>
+                      </td>
+                    </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            <div className="cc-hint-line">规则由「计划与排程规则」统一维护；如新增客户专属规则，可通过接口 /config-center/customer-rules 提交。</div>
           </section>
 
           <section className="card cc-card">
@@ -1530,7 +1881,21 @@ export default function ConfigCenterPage() {
               </label>
               <label>模块
                 <select className="text-input" value={traceFilter.module} onChange={(e) => setTraceFilter((f) => ({ ...f, module: e.target.value }))} data-cc-trace-module>
-                  {MODULE_OPTIONS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+                  {(() => {
+                    const seen = new Set<string>(MODULE_OPTIONS.map((m) => m.value));
+                    const extra = Object.keys(traceModuleCounts)
+                      .filter((k) => !seen.has(k))
+                      .map((k) => ({ value: k, label: traceModuleLabels[k] || k }));
+                    const opts = [...MODULE_OPTIONS, ...extra];
+                    return opts.map((m) => {
+                      const cnt = m.value === 'all' ? Object.values(traceModuleCounts).reduce((a, b) => a + b, 0) : traceModuleCounts[m.value];
+                      return (
+                        <option key={m.value} value={m.value}>
+                          {m.label}{cnt !== undefined && cnt > 0 ? ` (${cnt})` : ''}
+                        </option>
+                      );
+                    });
+                  })()}
                 </select>
               </label>
               <label>起始日期
@@ -1541,18 +1906,29 @@ export default function ConfigCenterPage() {
             </div>
             <div className="tbl-wrap">
               <table className="tbl cc-table">
-                <thead><tr><th>时间</th><th>模块</th><th>触发问题 / 任务</th><th>状态</th><th>步骤</th><th>耗时</th><th>Token</th><th /></tr></thead>
+                <thead><tr><th>时间</th><th>模块</th><th>触发问题 / 任务</th><th>模型 / 模式</th><th>状态</th><th>步骤</th><th>耗时</th><th>Token / 估算成本</th><th>反馈</th><th /></tr></thead>
                 <tbody>
-                  {traces.length === 0 && <tr><td colSpan={8} className="cc-empty">暂无执行记录：点击上方「提问并生成证据链」或运行一次导入/清洗/排产诊断</td></tr>}
+                  {traces.length === 0 && <tr><td colSpan={10} className="cc-empty">暂无执行记录：点击上方「提问并生成证据链」或运行一次导入/清洗/排产诊断</td></tr>}
                   {traces.map((t) => (
                     <tr key={t.trace_id} className="cc-trace-row" data-cc-trace-row={t.trace_id} onClick={() => void openTrace(t.trace_id)}>
                       <td className="tnum">{t.started_at}</td>
                       <td><span className="pill pill-neutral">{t.module_label}</span></td>
                       <td className="cc-issue-cell">{t.title}</td>
+                      <td className="cc-muted">{t.model || t.mode || '—'}</td>
                       <td><span className={`pill ${t.status === 'error' ? 'pill-risk' : 'pill-ok'}`}>{t.status === 'error' ? '失败' : '成功'}</span></td>
                       <td className="tnum">{t.span_count}</td>
                       <td className="tnum">{t.total_ms}ms</td>
-                      <td className="tnum">{t.tokens.in}/{t.tokens.out}</td>
+                      <td className="tnum">
+                        {t.tokens.in}/{t.tokens.out}
+                        {(t.estimated_cost_yuan ?? 0) > 0 ? <span className="cc-muted"> · ¥{Number(t.estimated_cost_yuan).toFixed(4)}</span> : null}
+                      </td>
+                      <td>
+                        {t.feedback ? (
+                          <span className={`pill ${t.feedback.rating === 'up' ? 'pill-ok' : 'pill-risk'}`}>
+                            {t.feedback.rating === 'up' ? '👍 有帮助' : '👎 有偏差'}
+                          </span>
+                        ) : <span className="cc-muted">—</span>}
+                      </td>
                       <td><button type="button" className="btn btn-xs btn-soft" data-cc-open-trace={t.trace_id} onClick={(e) => { e.stopPropagation(); void openTrace(t.trace_id); }}>查看证据链</button></td>
                     </tr>
                   ))}
@@ -1669,7 +2045,9 @@ export default function ConfigCenterPage() {
             <div className="cc-drawer-head">
               <div>
                 <h3>执行证据链 · {traceDetail.trace_id}</h3>
-                <div className="cc-muted">{traceDetail.module_label} · {traceDetail.started_at} · 状态 {traceDetail.status === 'error' ? '失败' : '成功'} · 总耗时 {traceDetail.total_ms}ms · Token {traceDetail.tokens.in}↑/{traceDetail.tokens.out}↓ · 模型 {traceDetail.model || traceDetail.mode || '—'}</div>
+                <div className="cc-muted">
+                  {traceDetail.module_label} · {traceDetail.started_at} · 状态 {traceDetail.status === 'error' ? '失败' : '成功'} · 总耗时 {traceDetail.total_ms}ms · Token {traceDetail.tokens.in}↑/{traceDetail.tokens.out}↓（共 {traceDetail.tokens.total ?? (traceDetail.tokens.in + traceDetail.tokens.out)}） · 估算成本 ¥{Number(traceDetail.estimated_cost_yuan ?? 0).toFixed(4)} · 模型 {traceDetail.model || traceDetail.mode || '—'}
+                </div>
               </div>
               <button type="button" className="btn btn-xs btn-ghost" onClick={() => setTraceDetail(null)}>关闭</button>
             </div>
@@ -1685,7 +2063,19 @@ export default function ConfigCenterPage() {
                   <div className="cc-step-head">
                     <strong>#{st.step_index} [{st.span_kind}] {st.name}</strong>
                     <span className={`pill ${st.status === 'error' ? 'pill-risk' : 'pill-ok'}`}>{st.status === 'error' ? '失败' : '成功'}</span>
-                    <span className="cc-muted tnum">{st.elapsed_ms}ms · {st.started_at}</span>
+                    <span className="cc-muted tnum">
+                      {st.elapsed_ms}ms ({st.duration_pct ?? (traceDetail.total_ms > 0 ? Math.round((st.elapsed_ms / traceDetail.total_ms) * 1000) / 10 : 0)}%) · {st.started_at}
+                    </span>
+                  </div>
+                  <div style={{ height: 4, background: 'rgba(148,163,184,0.2)', borderRadius: 4, margin: '4px 0 8px', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        height: '100%',
+                        width: `${Math.min(100, Math.max(2, Number(st.duration_pct ?? (traceDetail.total_ms > 0 ? (st.elapsed_ms / traceDetail.total_ms) * 100 : 0))))}%`,
+                        background: st.status === 'error' ? '#ef4444' : '#3b82f6',
+                        borderRadius: 4,
+                      }}
+                    />
                   </div>
                   <div className="cc-step-grid">
                     <div><label>入参 / 输入</label><pre className="cc-pre">{pretty(st.input, 2600)}</pre></div>
@@ -1710,6 +2100,40 @@ export default function ConfigCenterPage() {
                 </div>
               )}
               {traceDetail.error && <div className="cc-error-box"><strong>异常摘要：</strong>{traceDetail.error}{traceDetail.error_stack && <pre className="cc-pre">{traceDetail.error_stack}</pre>}</div>}
+            </div>
+            <div className="cc-evidence-block" data-cc-trace-feedback="1">
+              <h4>4. 业务员反馈标注（持续优化 AI 决策质量）</h4>
+              <div className="cc-inline-form" style={{ alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${fbRating === 'up' ? 'btn-primary' : 'btn-soft'}`}
+                  disabled={fbSaving}
+                  onClick={() => void saveTraceFeedback('up')}
+                  data-cc-fb-up="1"
+                >
+                  👍 有帮助
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${fbRating === 'down' ? 'btn-danger' : 'btn-soft'}`}
+                  disabled={fbSaving}
+                  onClick={() => void saveTraceFeedback('down')}
+                  data-cc-fb-down="1"
+                >
+                  👎 有偏差
+                </button>
+                <input
+                  className="text-input"
+                  style={{ flex: 1, minWidth: 220 }}
+                  placeholder="补充反馈备注（如：缺料替代推荐准确 / 换线耗时估算偏低）"
+                  value={fbComment}
+                  onChange={(e) => setFbComment(e.target.value)}
+                  data-cc-fb-comment="1"
+                />
+                {traceDetail.feedback?.updated_at && (
+                  <span className="cc-muted">已标注 · {traceDetail.feedback.updated_at}</span>
+                )}
+              </div>
             </div>
           </div>
         </div>

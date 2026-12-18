@@ -41,6 +41,7 @@ interface WorkbenchItem {
   safety_stock: number;
   avg_wk_demand: number;
   dos_days: number;
+  min_wh_dos?: number;
   min_shelf_life_days: number;
   life_ratio_pct: number;
   wh_count: number;
@@ -70,10 +71,15 @@ interface WorkbenchResponse {
 
 interface SkuBatch {
   batch_id: string;
+  batch_no?: string;
+  production_date?: string;
+  expiry_date?: string;
   qty: number;
   remaining_days: number;
   shelf_life_pct: number;
   status: string;
+  near_expiry?: boolean;
+  is_real_batch?: boolean;
 }
 
 interface SkuLevel {
@@ -298,7 +304,8 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
     { label: '在库', value: it.whitebox.on_hand || '' },
     { label: '在途', value: it.whitebox.in_transit || '' },
     { label: '安全库存', value: it.whitebox.safety_stock || '' },
-    { label: 'DOS', value: it.whitebox.dos_days || '' },
+    { label: '全网 DOS', value: it.whitebox.dos_days || '' },
+    ...(it.whitebox.min_wh_dos ? [{ label: '最紧缺分仓 DOS', value: it.whitebox.min_wh_dos }] : []),
     { label: '库存金额', value: it.whitebox.stock_value_yuan || '' },
   ];
 
@@ -421,6 +428,9 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
                   <RichHoverCard as="span" content={{ title: `${it.sku_name} · DOS 白盒`, badge: `${it.dos_days} 天`, rows: metrics(it).map((m) => ({ label: m.label, value: m.value })) }}>
                     <span className={it.dos_days < 7 ? 'is-risk-txt' : it.dos_days > 42 ? 'is-warn-txt' : ''}>{fmtNum(it.dos_days, 1)} 天</span>
                   </RichHoverCard>
+                  {it.min_wh_dos !== undefined && Math.abs(it.min_wh_dos - it.dos_days) >= 0.5 && (
+                    <div className="v3-cell-sub tnum" title="最紧缺分仓周转天数">最紧仓 {fmtNum(it.min_wh_dos, 1)}天</div>
+                  )}
                 </td>
                 <td className="num tnum" title={it.whitebox.stock_value_yuan}>¥{fmtNum(it.stock_value_yuan / 10000, 1)} 万</td>
                 <td>
@@ -487,17 +497,27 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
                   {lv.safety_schedule && <span className="pill pill-warn">旺季分时段 {lv.safety_schedule.effective_from}~{lv.safety_schedule.effective_to} 生效，到期回落至 {fmtNum(lv.safety_stock_base, 0)}</span>}
                 </div>
                 <table className="tbl v3-compact-tbl">
-                  <thead><tr><th>批次</th><th className="num">数量</th><th className="num">剩余效期</th><th>效期占比</th><th>状态</th></tr></thead>
+                  <thead><tr><th>真实批号</th><th className="num">在库数量</th><th>到期日</th><th className="num">剩余效期</th><th>效期占比</th><th>QA / 效期状态</th></tr></thead>
                   <tbody>
-                    {lv.batches.map((b) => (
-                      <tr key={b.batch_id}>
-                        <td className="tnum">{b.batch_id}</td>
-                        <td className="num tnum">{fmtNum(b.qty, 0)} {detail.sku.unit}</td>
-                        <td className="num tnum">{b.remaining_days} 天</td>
-                        <td className="tnum">{b.shelf_life_pct}%</td>
-                        <td><span className={`pill ${b.status === '近效期' ? 'pill-warn' : 'pill-ok'}`}>{b.status}</span></td>
-                      </tr>
-                    ))}
+                    {lv.batches.length === 0 && (
+                      <tr><td colSpan={6}><span className="sub-text">当前仓库暂无在库成品批次</span></td></tr>
+                    )}
+                    {lv.batches.map((b) => {
+                      const statusCls = b.status === '已放行' ? 'pill-ok' : b.status === '待检' ? 'pill-warn' : (b.status === '已冻结' || b.status === '已拒收') ? 'pill-risk' : 'pill-warn';
+                      return (
+                        <tr key={b.batch_id} data-real-batch={b.batch_no || b.batch_id}>
+                          <td className="tnum">{b.batch_no || b.batch_id}</td>
+                          <td className="num tnum">{fmtNum(b.qty, 0)} {detail.sku.unit}</td>
+                          <td className="tnum">{b.expiry_date || '—'}</td>
+                          <td className="num tnum">{b.remaining_days} 天</td>
+                          <td className="tnum">{b.shelf_life_pct}%</td>
+                          <td>
+                            <span className={`pill ${statusCls}`}>{b.status}</span>
+                            {b.near_expiry && <span className="pill pill-warn" style={{ marginLeft: 4 }}>临期</span>}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

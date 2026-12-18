@@ -143,6 +143,39 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
     except Exception:
         pass
 
+    # V10 G-01: 清理测试脏停机记录（reason='测试'）
+    try:
+        conn.execute("DELETE FROM downtime_events WHERE TRIM(COALESCE(reason, '')) = '测试'")
+    except Exception:
+        pass
+
+    # V10 G-01: 若尚未配置任何辅助单位，自动为代表性 SKU 预置真实多单位换算示例
+    try:
+        aux_cnt = int(
+            conn.execute("SELECT COUNT(*) AS c FROM sku_unit_conversions WHERE is_base = 0").fetchone()["c"] or 0
+        )
+        if aux_cnt == 0:
+            ts_seed = now_iso()
+            default_units = [
+                ("SKU-1002", "箱", "盒", round(1.0 / 12.0, 6), "1箱=12盒"),
+                ("SKU-1004", "箱", "袋", round(1.0 / 24.0, 6), "1箱=24袋"),
+                ("SKU-1007", "箱", "瓶", 0.025, "1箱=40瓶"),
+                ("SKU-1001", "箱", "板", 40.0, "1板=40箱"),
+            ]
+            for sid, base_u, aux_u, factor, note in default_units:
+                if conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (sid,)).fetchone() is None:
+                    continue
+                conn.execute(
+                    "INSERT OR IGNORE INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at) VALUES (?,?,1.0,1,'基础计量单位',?)",
+                    (sid, base_u, ts_seed),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at) VALUES (?,?,?,0,?,?)",
+                    (sid, aux_u, factor, note, ts_seed),
+                )
+    except Exception:
+        pass
+
     # 同步唯一权威策略到兼容投影表（若投影缺失或不一致）
     try:
         from backend.app.services import planning_policy
@@ -547,8 +580,76 @@ def delete_downtime_row(conn: sqlite3.Connection, downtime_id: int, actor: str =
     return {"deleted_id": int(downtime_id)}
 
 
+def delete_asymmetric_changeover(
+    conn: sqlite3.Connection,
+    *,
+    item_id: int | None = None,
+    line_code: str = "",
+    from_tag: str = "",
+    to_tag: str = "",
+    actor: str = "工艺工程师",
+) -> dict[str, Any]:
+    """删除非对称换线/CIP 矩阵行（按 id 或 (line_code, from_tag, to_tag) 定位）。"""
+    row = None
+    if item_id:
+        row = conn.execute("SELECT * FROM sku_changeover_matrix WHERE id = ?", (int(item_id),)).fetchone()
+    if row is None and from_tag and to_tag:
+        lc = (line_code or "ALL").strip().upper()
+        row = conn.execute(
+            "SELECT * FROM sku_changeover_matrix WHERE line_code = ? AND from_tag = ? AND to_tag = ?",
+            (lc, from_tag.strip(), to_tag.strip()),
+        ).fetchone()
+    if row is None:
+        raise ValueError("未找到对应的非对称换线/CIP 矩阵记录")
+    conn.execute("DELETE FROM sku_changeover_matrix WHERE id = ?", (int(row["id"]),))
+    append_audit(
+        conn, actor=actor, action_type="删除非对称换线/CIP矩阵",
+        target_obj=f"{row['line_code']} {row['from_tag']}→{row['to_tag']}",
+        before_val=f"{row['duration_min']} 分钟 · CIP={bool(row['needs_cip'])}",
+        after_val="已删除", approval_status="已生效", notes="非对称换线矩阵维护",
+    )
+    _invalidate_plan(conn)
+    return {"deleted_id": int(row["id"]), "line_code": str(row["line_code"]), "from_tag": str(row["from_tag"]), "to_tag": str(row["to_tag"])}
+
+
+def delete_customer_rule(conn: sqlite3.Connection, rule_id: str, actor: str = "计划经理") -> dict[str, Any]:
+    """删除客户/渠道效期允收红线规则（默认兜底规则 CSL-DEFAULT 禁止删除）。"""
+    rid = str(rule_id or "").strip()
+    if not rid:
+        raise ValueError("rule_id 不能为空")
+    if rid == "CSL-DEFAULT":
+        raise ValueError("默认效期允收红线（CSL-DEFAULT）不可删除，仅可编辑")
+    row = conn.execute("SELECT * FROM customer_shelf_life_rules WHERE rule_id = ?", (rid,)).fetchone()
+    if row is None:
+        raise ValueError(f"未找到客户效期规则：{rid}")
+    conn.execute("DELETE FROM customer_shelf_life_rules WHERE rule_id = ?", (rid,))
+    append_audit(
+        conn, actor=actor, action_type="删除客户效期红线", target_obj=rid,
+        before_val=f"{row['customer_name'] or row['channel'] or '默认'} ≥{row['min_accept_pct']}%",
+        after_val="已删除", approval_status="已生效", notes="客户效期规则维护",
+    )
+    bump_write_version(conn)
+    return {"deleted_rule_id": rid}
+
+
 def save_changeover_matrix(conn: sqlite3.Connection, payload: dict[str, Any], actor: str = "工艺工程师") -> dict[str, Any]:
-    """新增/编辑/删除换线 CIP 矩阵行；与计划规则中的同名换线时长保持同源。"""
+    """新增/编辑/删除换线 CIP 矩阵行（同时支持常规场景矩阵与非对称 SKU 标签矩阵）；与计划规则中的同名换线时长保持同源。"""
+    kind = str(payload.get("kind") or "").strip().lower()
+    if kind == "customer_rule_delete":
+        return delete_customer_rule(conn, str(payload.get("rule_id") or ""), actor=actor)
+    if kind == "asymmetric" or payload.get("asymmetric") or (payload.get("from_tag") and payload.get("to_tag")):
+        if payload.get("delete") or str(payload.get("action") or "").strip().lower() == "delete":
+            return delete_asymmetric_changeover(
+                conn,
+                item_id=int(payload["id"]) if payload.get("id") else None,
+                line_code=str(payload.get("line_code") or "ALL"),
+                from_tag=str(payload.get("from_tag") or ""),
+                to_tag=str(payload.get("to_tag") or ""),
+                actor=actor,
+            )
+        from backend.app.services import core_loop
+
+        return core_loop.upsert_asymmetric_changeover(conn, payload, actor=actor)
     scenario = str(payload.get("scenario") or "").strip()
     if not scenario:
         raise ValueError("换线场景名称不能为空")

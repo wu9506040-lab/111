@@ -134,10 +134,22 @@ interface RegeneratePreview {
   current_overtime_cost: number;
 }
 
+interface MaterialAlternateOption {
+  material_id: string;
+  alt_material_id: string;
+  alt_material_name: string;
+  priority?: number;
+  conversion_ratio?: number;
+  note?: string;
+  alt_on_hand?: number;
+}
+
 interface ApsOverviewV3 {
   plan_week: string;
   start_date: string;
+  end_date?: string;
   horizon_days: number;
+  material_alternates?: MaterialAlternateOption[];
   freeze_days: number;
   shadow_mode: boolean;
   policy_ui?: ApsPolicyUi;
@@ -202,7 +214,8 @@ interface ImpactNotice {
 
 type JobTone = 'locked' | 'normal' | 'late' | 'overflow' | 'shortage' | 'sim';
 
-const HORIZON_DAYS = 14;
+const DEFAULT_HORIZON_DAYS = 14;
+const QUICK_HORIZONS = [7, 14, 21, 30] as const;
 const LANE_ROW_PAD = 6;
 const LANE_ITEM_H = 30;
 const LANE_ROW_GAP = 5;
@@ -535,7 +548,9 @@ export default function ApsPage() {
   const [ssBalanceLoading, setSsBalanceLoading] = useState<boolean>(false);
   const [applyingRecId, setApplyingRecId] = useState<string>('');
   const [ganttZoom, setGanttZoom] = useState<'day' | 'shift' | 'hour'>('day');
+  const [horizonDaysState, setHorizonDaysState] = useState<number>(DEFAULT_HORIZON_DAYS);
   const [ganttStart, setGanttStart] = useState<string>('');
+  const [ganttEnd, setGanttEnd] = useState<string>('');
   const [execPlanOpen, setExecPlanOpen] = useState<boolean>(false);
 
   // 车间生产计划指令单 & 仓库领料弹窗
@@ -549,11 +564,18 @@ export default function ApsPage() {
   const loadOverview = useCallback(() => {
     let alive = true;
     setLoading(true);
-    apiGet<ApsOverviewV3>('/aps/overview', { factory, horizon_days: HORIZON_DAYS, start_date: ganttStart || undefined })
+    apiGet<ApsOverviewV3>('/aps/overview', {
+      factory,
+      horizon_days: horizonDaysState,
+      start_date: ganttStart || undefined,
+      end_date: ganttEnd || undefined,
+    })
       .then((res) => {
         if (alive) {
           setData(res);
-          if (ganttStart) pushToast('ok', `已切换排程起始日 ${res.start_date}（${res.horizon_days} 天窗口）`);
+          if (ganttStart || ganttEnd) {
+            pushToast('ok', `已切换排程区间 ${res.start_date} ~ ${res.end_date || res.day_labels?.[res.day_labels.length - 1]?.date || ''}（${res.horizon_days} 天窗口）`);
+          }
         }
       })
       .catch((e: unknown) => {
@@ -563,7 +585,7 @@ export default function ApsPage() {
         if (alive) setLoading(false);
       });
     return () => { alive = false; };
-  }, [factory, ganttStart, pushToast]);
+  }, [factory, horizonDaysState, ganttStart, ganttEnd, pushToast]);
 
   useEffect(() => {
     return loadOverview();
@@ -579,7 +601,7 @@ export default function ApsPage() {
 
   const plan = effectiveData?.active_plan;
   const freezeDays = effectiveData?.freeze_days ?? 3;
-  const horizonDays = effectiveData?.horizon_days ?? HORIZON_DAYS;
+  const horizonDays = effectiveData?.horizon_days ?? horizonDaysState;
   const dayLabels = useMemo(() => (effectiveData?.day_labels ?? []).slice(0, horizonDays), [effectiveData, horizonDays]);
 
   const activeSim = simState.active && simState.result && !simState.result.needs_clarification ? simState.result : null;
@@ -1009,7 +1031,7 @@ export default function ApsPage() {
         ...payload,
         actor: currentUser.display_name,
       });
-      const ov = await apiGet<ApsOverviewV3>('/aps/overview', { factory, horizon_days: HORIZON_DAYS });
+      const ov = await apiGet<ApsOverviewV3>('/aps/overview', { factory, horizon_days: horizonDaysState });
       setData(ov);
       setAddLineOpen(false);
       refreshAll();
@@ -1417,15 +1439,27 @@ export default function ApsPage() {
   }
 
   async function handleApplyRecommendation(rec: AiRecommendation) {
-    if (sandbox.active) {
-      pushToast('info', '当前处于沙箱推演态：请先转正或退出沙箱后再一键应用到正式排程');
-      return;
-    }
     setApplyingRecId(rec.id);
     try {
+      if (sandbox.active) {
+        const ops = rec.ops ?? [];
+        if (ops.length === 0) {
+          pushToast('info', '该建议需前往库存健康或人工配置页执行');
+          return;
+        }
+        let appliedCnt = 0;
+        for (const op of ops) {
+          const okRes = await runSandboxOp(op.op_type, { ...(op.payload ?? {}), horizon_days: horizonDaysState });
+          if (okRes) appliedCnt += 1;
+        }
+        if (appliedCnt > 0) {
+          pushToast('ok', `已在沙箱试算应用「${rec.tag}」（${appliedCnt} 项操作），请在顶部对比 KPI 后点击「转正生效」`);
+        }
+        return;
+      }
       const res = await apiPost<{ improvement: { otd_before_pct: number; otd_after_pct: number; risk_before: number; risk_after: number; setup_cip_before_h: number; setup_cip_after_h: number; overtime_cost_before: number; overtime_cost_after: number }; overview: ApsOverviewV3; snapshot_id: string }>(
         '/aps/recommendations/apply',
-        { rec_id: rec.id, factory, actor: currentUser.display_name, horizon_days: HORIZON_DAYS },
+        { rec_id: rec.id, factory, actor: currentUser.display_name, horizon_days: horizonDaysState },
       );
       setData(res.overview);
       refreshAll();
@@ -1444,7 +1478,32 @@ export default function ApsPage() {
   function shiftGanttStart(deltaDays: number) {
     const base = new Date(`${ganttStart || effectiveData?.start_date || '2026-12-07'}T00:00:00`);
     base.setDate(base.getDate() + deltaDays);
-    setGanttStart(base.toISOString().slice(0, 10));
+    const nextStart = base.toISOString().slice(0, 10);
+    setGanttStart(nextStart);
+    if (ganttEnd) {
+      const endBase = new Date(`${nextStart}T00:00:00`);
+      endBase.setDate(endBase.getDate() + horizonDaysState - 1);
+      setGanttEnd(endBase.toISOString().slice(0, 10));
+    }
+  }
+
+  function applyQuickHorizon(days: number) {
+    setHorizonDaysState(days);
+    setGanttEnd('');
+  }
+
+  function handleDateRangeChange(nextStart: string, nextEnd: string) {
+    setGanttStart(nextStart);
+    setGanttEnd(nextEnd);
+    const effStart = nextStart || effectiveData?.start_date || '';
+    if (effStart && nextEnd) {
+      const d1 = new Date(`${effStart}T00:00:00`);
+      const d2 = new Date(`${nextEnd}T00:00:00`);
+      if (!Number.isNaN(d1.getTime()) && !Number.isNaN(d2.getTime()) && d2 >= d1) {
+        const span = Math.round((d2.getTime() - d1.getTime()) / 86400000) + 1;
+        setHorizonDaysState(Math.max(3, Math.min(60, span)));
+      }
+    }
   }
 
   function handleExportDispatchCsv() {
@@ -1551,6 +1610,13 @@ export default function ApsPage() {
     setPartialFirstQty(Math.max(50, Math.round((job.plan_qty * 0.7) / 50) * 50));
     setPartialBackDue(dayLabels[Math.min(dayLabels.length - 1, freezeDays + 3)]?.date || job.due_date);
     setPartialReason('');
+    const jobAlts = effectiveData?.material_alternates ?? [];
+    const jobBoms = (effectiveData?.bom_eta_map?.[job.sku_id] ?? []);
+    const shortHit = jobAlts.find((a) =>
+      jobBoms.some((b) => b.material_id === a.material_id && (b.status !== '齐套' || (job.shortage_detail || '').includes(b.material_id) || (job.shortage_detail || '').includes(b.material_name))),
+    );
+    if (shortHit) setAltMatId(shortHit.material_id);
+    else if (jobAlts[0]) setAltMatId(jobAlts[0].material_id);
     // 冻结区提示已在抽屉顶部固定展示，不再弹出右下角 Toast 遮挡抽屉底部信息
   }
 
@@ -1771,7 +1837,7 @@ export default function ApsPage() {
         actor: currentUser.display_name,
       });
       loadDispatchSheet(dispatchDate, dispatchLine);
-      const refreshed = await apiGet<ApsOverviewV3>('/aps/overview', { factory, horizon_days: HORIZON_DAYS });
+      const refreshed = await apiGet<ApsOverviewV3>('/aps/overview', { factory, horizon_days: horizonDaysState });
       setData(refreshed);
       refreshAll();
       pushToast('ok', `已一键启用 ${materialId} 替代料，缺料拦截工单已自动解锁并重排`);
@@ -1791,7 +1857,7 @@ export default function ApsPage() {
           const started = await startSandbox(false);
           if (!started) return;
         }
-        const res = await runSandboxOp('aps_regenerate', { mode: effMode, horizon_days: HORIZON_DAYS });
+        const res = await runSandboxOp('aps_regenerate', { mode: effMode, horizon_days: horizonDaysState });
         if (res) {
           setRegenModalOpen(false);
           pushToast('ok', `沙箱已按最新实况生成新排产（对比交付率 ${res.comparison.formal.otd_pct}% → ${res.comparison.sandbox.otd_pct}%，满意后一键转正）`);
@@ -1800,7 +1866,7 @@ export default function ApsPage() {
       }
       const updated = await apiPost<ApsOverviewV3>('/aps/recompute', {
         factory,
-        horizon_days: HORIZON_DAYS,
+        horizon_days: horizonDaysState,
         mode: effMode,
         actor: currentUser.display_name,
       });
@@ -1827,7 +1893,7 @@ export default function ApsPage() {
     setRegenModalOpen(true);
     setRegenLoading(true);
     try {
-      const prev = await apiGet<RegeneratePreview>('/aps/regenerate-preview', { factory, horizon_days: HORIZON_DAYS });
+      const prev = await apiGet<RegeneratePreview>('/aps/regenerate-preview', { factory, horizon_days: horizonDaysState });
       setRegenPreview(prev);
     } catch {
       setRegenPreview(null);
@@ -1844,14 +1910,14 @@ export default function ApsPage() {
       if (!canEditNow) {
         const started = await startSandbox(false);
         if (!started) return;
-        const res = await runSandboxOp('aps_optimize_sequence', { horizon_days: HORIZON_DAYS });
+        const res = await runSandboxOp('aps_optimize_sequence', { horizon_days: horizonDaysState });
         if (res) {
           pushToast('ok', `已自动切入隔离沙箱完成「一键少换线/少洗线智能排顺」，请在顶部核对换线耗时与交付率对比后决定是否转正`);
         }
         return;
       }
       if (sandbox.active) {
-        const res = await runSandboxOp('aps_optimize_sequence', { horizon_days: HORIZON_DAYS });
+        const res = await runSandboxOp('aps_optimize_sequence', { horizon_days: horizonDaysState });
         if (res) {
           pushToast('ok', `沙箱已完成「一键少换线/少洗线智能排顺」，换线/CIP 损耗已压缩`);
         }
@@ -1859,7 +1925,7 @@ export default function ApsPage() {
       }
       const updated = await apiPost<ApsOverviewV3>('/aps/optimize-sequence', {
         factory,
-        horizon_days: HORIZON_DAYS,
+        horizon_days: horizonDaysState,
         actor: currentUser.display_name,
       });
       setData(updated);
@@ -1888,7 +1954,7 @@ export default function ApsPage() {
     try {
       const res = await apiPost<MesSyncResult>('/aps/sync-mes', {
         factory,
-        horizon_days: HORIZON_DAYS,
+        horizon_days: horizonDaysState,
         actor: currentUser.display_name,
       });
       setMesNotice(res);
@@ -1940,7 +2006,7 @@ export default function ApsPage() {
         actor: currentUser.display_name,
       });
       pushToast('ok', `已调整 ${selectedJob.mo_id} 至 ${editLine} · 交期 ${editDueDate}`);
-      const refreshed = await apiGet<ApsOverviewV3>('/aps/overview', { factory, horizon_days: HORIZON_DAYS });
+      const refreshed = await apiGet<ApsOverviewV3>('/aps/overview', { factory, horizon_days: horizonDaysState });
       setData(refreshed);
       refreshAll();
     } catch (e: unknown) {
@@ -2183,6 +2249,14 @@ export default function ApsPage() {
                   value: `${job.due_date || '—'} · ${job.kitting_status}`,
                   tone: job.on_time && job.kitting_status === '齐套' ? 'ok' : 'risk',
                 },
+                ...(job.pegging
+                  ? [
+                      {
+                        label: '实单 / 预测占比',
+                        value: `实单 ${Math.round((job.pegging as { real_order_ratio_pct?: number }).real_order_ratio_pct ?? (100 - (job.pegging.forecast_ratio_pct ?? 0)))}% (${fmtNum(job.pegging.order_qty_sum, 0)}箱) · 预测 ${Math.round(job.pegging.forecast_ratio_pct ?? 0)}% (${fmtNum(job.pegging.forecast_fill_qty, 0)}箱)`,
+                      },
+                    ]
+                  : []),
                 ...(job.prev_mo_id || job.next_mo_id
                   ? [
                       {
@@ -2262,7 +2336,6 @@ export default function ApsPage() {
                       handleSelectJob(job);
                     }
                   }}
-                  title={`${job.mo_id} · ${job.sku_id} ${job.sku_name} · ${fmtNum(job.plan_qty, 0)}箱 · 工时 ${fmtNum(job.plan_hours, 1)}h · 交期 ${job.due_date}${frozen ? ' · 冻结区锁定' : ' · 可直接拖拽换日/换线'}`}
                   onClick={() => handleSelectJob(job)}
                 >
                   <i className={`v3-tl-dot is-${tlStatus}`} aria-label={`状态灯:${tlStatus}`} />
@@ -2628,7 +2701,7 @@ export default function ApsPage() {
       <div className="card v3-gantt-card">
         <div className="v3-gantt-head">
           <div>
-            <h3>14 天有限产能排程甘特图</h3>
+            <h3>{horizonDays} 天有限产能排程甘特图</h3>
             <small>产线 ▸ SKU 展开 · 拖拽换日/换线 · 日格调班次 · 异常工单池与 AI 建议在右上角一键展开</small>
           </div>
           <div className="v3-gantt-tools">
@@ -2657,11 +2730,48 @@ export default function ApsPage() {
                 </button>
               ))}
             </div>
+            <div className="seg-group" data-gantt-horizon-presets="1" title="快捷排程视界天数">
+              {QUICK_HORIZONS.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  className={`seg-btn ${horizonDays === d && !ganttEnd ? 'active' : ''}`}
+                  onClick={() => applyQuickHorizon(d)}
+                  data-horizon-btn={d}
+                >
+                  {d}天
+                </button>
+              ))}
+            </div>
             <div className="v3-gantt-cal" data-gantt-calendar="1">
               <button type="button" className="btn btn-xs" onClick={() => shiftGanttStart(-7)} data-gantt-pan="prev">◀ 前7天</button>
-              <input type="date" className="text-input v3-date-input" aria-label="甘特起始日" value={ganttStart || effectiveData?.start_date || ''} onChange={(e) => setGanttStart(e.target.value)} data-gantt-start-input="1" />
+              <input
+                type="date"
+                className="text-input v3-date-input"
+                aria-label="甘特起始日"
+                value={ganttStart || effectiveData?.start_date || ''}
+                onChange={(e) => handleDateRangeChange(e.target.value, ganttEnd)}
+                data-gantt-start-input="1"
+              />
+              <span className="sub-text" style={{ margin: '0 2px' }}>~</span>
+              <input
+                type="date"
+                className="text-input v3-date-input"
+                aria-label="甘特截止日"
+                value={ganttEnd || effectiveData?.end_date || dayLabels[dayLabels.length - 1]?.date || ''}
+                onChange={(e) => handleDateRangeChange(ganttStart || effectiveData?.start_date || '', e.target.value)}
+                data-gantt-end-input="1"
+              />
               <button type="button" className="btn btn-xs" onClick={() => shiftGanttStart(7)} data-gantt-pan="next">后7天 ▶</button>
-              {ganttStart && <button type="button" className="btn btn-xs btn-soft" onClick={() => setGanttStart('')}>回基准周</button>}
+              {(ganttStart || ganttEnd || horizonDaysState !== DEFAULT_HORIZON_DAYS) && (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-soft"
+                  onClick={() => { setGanttStart(''); setGanttEnd(''); setHorizonDaysState(DEFAULT_HORIZON_DAYS); }}
+                >
+                  回基准周
+                </button>
+              )}
             </div>
             <button type="button" className="btn btn-xs btn-soft" data-expand-all-btn="1" onClick={toggleExpandAll}>
               {expandedLines.size >= lines.length && lines.length > 0 ? '全部收起 ▴' : '展开全部产线 SKU ▾'}
@@ -3099,12 +3209,12 @@ export default function ApsPage() {
                     <button
                       type="button"
                       className="btn btn-primary btn-xs"
-                      disabled={applyingRecId === rec.id || sandbox.active || (rec.ops?.length ?? 0) === 0}
+                      disabled={applyingRecId === rec.id || (rec.ops?.length ?? 0) === 0}
                       onClick={() => { void handleApplyRecommendation(rec); }}
                       data-rec-apply={rec.id}
-                      title={sandbox.active ? '沙箱态不可直接应用，请先转正或退出沙箱' : (rec.ops?.length ?? 0) === 0 ? '该建议需前往库存健康人工处置' : '直接应用到当前排程（自动拍快照可回滚）'}
+                      title={(rec.ops?.length ?? 0) === 0 ? '该建议需前往库存健康人工处置' : sandbox.active ? '在当前沙箱中试算应用，确认 KPI 后一键转正' : '直接应用到当前排程（自动拍快照可回滚）'}
                     >
-                      {applyingRecId === rec.id ? '应用中…' : '一键应用到草稿'}
+                      {applyingRecId === rec.id ? '应用中…' : sandbox.active ? '沙箱试算应用' : '一键应用到草稿'}
                     </button>
                     <button
                       type="button"
@@ -3381,11 +3491,49 @@ export default function ApsPage() {
                       <div className="v3-int-row">
                         <span>3) 启用已审批替代料</span>
                         <div className="v3-int-ctrl">
-                          <select className="v3-select" value={altMatId} onChange={(e) => setAltMatId(e.target.value)}>
-                            <option value="M-003">M-003 → 环保可降解内托 (ALT-M003)</option>
-                            <option value="M-006">M-006 → 国产碱化可可粉 (ALT-M006)</option>
-                          </select>
-                          <button type="button" className="btn btn-xs btn-primary" disabled={intervening !== ''} onClick={() => { void handleIntervene('use_alternate'); }}>启用替代料</button>
+                          {(() => {
+                            const allAlts = effectiveData?.material_alternates ?? [];
+                            const shortMatIds = new Set(
+                              bomEntries
+                                .filter((b) => b.status !== '齐套' || (selectedJob.shortage_detail || '').includes(b.material_id) || (selectedJob.shortage_detail || '').includes(b.material_name))
+                                .map((b) => b.material_id),
+                            );
+                            const matchedAlts = allAlts.filter((a) => shortMatIds.has(a.material_id));
+                            const altOpts = matchedAlts.length > 0 ? matchedAlts : allAlts;
+                            const effectiveAltVal = altOpts.some((a) => a.material_id === altMatId) ? altMatId : (altOpts[0]?.material_id || '');
+                            return (
+                              <>
+                                <select
+                                  className="v3-select"
+                                  value={effectiveAltVal}
+                                  onChange={(e) => setAltMatId(e.target.value)}
+                                  data-alt-mat-select="1"
+                                >
+                                  {altOpts.length > 0 ? (
+                                    altOpts.map((a) => (
+                                      <option key={`${a.material_id}-${a.alt_material_id}`} value={a.material_id}>
+                                        {shortMatIds.has(a.material_id) ? '★ ' : ''}
+                                        {a.material_id} → {a.alt_material_name} ({a.alt_material_id})
+                                      </option>
+                                    ))
+                                  ) : (
+                                    <option value="">当前工单暂无已审批替代料</option>
+                                  )}
+                                </select>
+                                <button
+                                  type="button"
+                                  className="btn btn-xs btn-primary"
+                                  disabled={intervening !== '' || !effectiveAltVal}
+                                  onClick={() => {
+                                    if (effectiveAltVal !== altMatId) setAltMatId(effectiveAltVal);
+                                    void handleIntervene('use_alternate');
+                                  }}
+                                >
+                                  启用替代料
+                                </button>
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
                       <div className="v3-int-row is-override">
@@ -3562,10 +3710,24 @@ export default function ApsPage() {
                             <label>
                               <span>目标产线</span>
                               <select className="v3-select" value={editLine} onChange={(e) => setEditLine(e.target.value)}>
-                                {allLineCodes.map((lc) => {
-                                  const lName = lines.find((x) => x.line_code === lc)?.line_name || lc;
-                                  return <option key={lc} value={lc}>{lName} ({lc})</option>;
-                                })}
+                                {(() => {
+                                  const curLineObj = lines.find((x) => x.line_code === selectedJob.line_code);
+                                  const curCat = (curLineObj as { category?: string } | undefined)?.category || '';
+                                  const ratesMap = effectiveData?.sku_line_rates ?? {};
+                                  const scored = allLineCodes.map((lc) => {
+                                    const lObj = lines.find((x) => x.line_code === lc);
+                                    const rateEntry = ratesMap[`${selectedJob.sku_id}@${lc}`];
+                                    const sameCat = Boolean(curCat && (lObj as { category?: string } | undefined)?.category === curCat);
+                                    const compat = lc === selectedJob.line_code || Boolean(rateEntry) || sameCat;
+                                    return { lc, lName: lObj?.line_name || lc, compat, rate: rateEntry?.net_rate };
+                                  });
+                                  scored.sort((a, b) => Number(b.compat) - Number(a.compat) || a.lc.localeCompare(b.lc));
+                                  return scored.map((opt) => (
+                                    <option key={opt.lc} value={opt.lc}>
+                                      {opt.lName} ({opt.lc}) {opt.compat ? (opt.rate ? `· ✓ 兼容 ${fmtNum(opt.rate, 1)}箱/h` : '· ✓ 工艺兼容') : '· ⚠ 跨品类需评估'}
+                                    </option>
+                                  ));
+                                })()}
                               </select>
                             </label>
                             <label>
@@ -3596,10 +3758,24 @@ export default function ApsPage() {
                             <label>
                               <span>尾单分流产线</span>
                               <select className="v3-select" value={splitTargetLine} onChange={(e) => setSplitTargetLine(e.target.value)}>
-                                {allLineCodes.map((lc) => {
-                                  const lName = lines.find((x) => x.line_code === lc)?.line_name || lc;
-                                  return <option key={lc} value={lc}>{lName} ({lc})</option>;
-                                })}
+                                {(() => {
+                                  const curLineObj = lines.find((x) => x.line_code === selectedJob.line_code);
+                                  const curCat = (curLineObj as { category?: string } | undefined)?.category || '';
+                                  const ratesMap = effectiveData?.sku_line_rates ?? {};
+                                  const scored = allLineCodes.map((lc) => {
+                                    const lObj = lines.find((x) => x.line_code === lc);
+                                    const rateEntry = ratesMap[`${selectedJob.sku_id}@${lc}`];
+                                    const sameCat = Boolean(curCat && (lObj as { category?: string } | undefined)?.category === curCat);
+                                    const compat = lc === selectedJob.line_code || Boolean(rateEntry) || sameCat;
+                                    return { lc, lName: lObj?.line_name || lc, compat, rate: rateEntry?.net_rate };
+                                  });
+                                  scored.sort((a, b) => Number(b.compat) - Number(a.compat) || a.lc.localeCompare(b.lc));
+                                  return scored.map((opt) => (
+                                    <option key={opt.lc} value={opt.lc}>
+                                      {opt.lName} ({opt.lc}) {opt.compat ? (opt.rate ? `· ✓ 兼容 ${fmtNum(opt.rate, 1)}箱/h` : '· ✓ 工艺兼容') : '· ⚠ 跨品类需评估'}
+                                    </option>
+                                  ));
+                                })()}
                               </select>
                             </label>
                             <label>

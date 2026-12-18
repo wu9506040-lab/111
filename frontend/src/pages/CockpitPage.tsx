@@ -220,7 +220,6 @@ export default function CockpitPage() {
   const [capView, setCapView] = useState<'cases' | 'hours'>('cases');
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState('');
-  const [updatedAt] = useState(() => new Date().toLocaleString('zh-CN', { hour12: false }));
 
   const toggleSeries = (key: string) => {
     setHiddenSeries((prev) => {
@@ -377,27 +376,7 @@ export default function CockpitPage() {
     }));
   }, [data, chartFactor, useRawCases, granularity, anchorYear]);
 
-  const yAxisCfg = useMemo(() => {
-    const vals: number[] = [];
-    if (view === 'balance') {
-      points.forEach((p) => {
-        [p.actual_sales, p.actual_output, p.planned_output, p.forecast_need, p.effective_capacity, p.design_capacity, p.band?.[1] ?? null]
-          .forEach((v) => { if (v != null && Number.isFinite(v)) vals.push(v); });
-      });
-    } else {
-      inventoryPoints.forEach((p) => {
-        [p.inventory, p.safety_stock].forEach((v) => { if (v != null && Number.isFinite(v)) vals.push(v); });
-      });
-    }
-    const maxV = vals.length ? Math.max(...vals) : 1;
-    if (yZero) return buildUniqueTicks(maxV * 1.12, useRawCases);
-    const minV = vals.length ? Math.min(...vals) : 0;
-    const span = Math.max(maxV - minV, maxV * 0.04, 1);
-    const lo = Math.max(0, minV - span * 0.18);
-    const hi = maxV + span * 0.16;
-    const ticks = [0, 1, 2, 3, 4].map((i) => Number((lo + ((hi - lo) * i) / 4).toFixed(useRawCases ? 0 : 2)));
-    return { domain: [lo, hi] as [number, number], ticks, decimals: useRawCases ? 0 : 2 };
-  }, [points, inventoryPoints, view, useRawCases, yZero]);
+
 
   const forecastPoints = points.filter((p) => p.phase === 'forecast');
   const firstForecast = forecastPoints[0];
@@ -504,6 +483,34 @@ export default function CockpitPage() {
     });
   }, [displayPoints, capView]);
 
+  const isHoursView = view === 'balance' && capView === 'hours';
+  const activeChartUnit = isHoursView ? 'h' : chartUnit;
+  const activeDecimals = isHoursView ? 1 : (useRawCases ? 0 : 2);
+
+  const yAxisCfg = useMemo(() => {
+    const vals: number[] = [];
+    if (view === 'balance') {
+      chartDataPoints.forEach((p) => {
+        [p.actual_sales, p.actual_output, p.planned_output, p.forecast_need, p.effective_capacity, p.design_capacity, p.band?.[1] ?? null]
+          .forEach((v) => { if (v != null && Number.isFinite(v)) vals.push(v); });
+      });
+    } else {
+      inventoryPoints.forEach((p) => {
+        [p.inventory, p.safety_stock].forEach((v) => { if (v != null && Number.isFinite(v)) vals.push(v); });
+      });
+    }
+    const maxV = vals.length ? Math.max(...vals) : 1;
+    const isIntAxis = !isHoursView && useRawCases;
+    if (yZero) return buildUniqueTicks(maxV * 1.12, isIntAxis);
+    const minV = vals.length ? Math.min(...vals) : 0;
+    const span = Math.max(maxV - minV, maxV * 0.04, 1);
+    const lo = Math.max(0, minV - span * 0.18);
+    const hi = maxV + span * 0.16;
+    const dec = isHoursView ? 1 : (useRawCases ? 0 : 2);
+    const ticks = [0, 1, 2, 3, 4].map((i) => Number((lo + ((hi - lo) * i) / 4).toFixed(dec)));
+    return { domain: [lo, hi] as [number, number], ticks, decimals: dec };
+  }, [chartDataPoints, inventoryPoints, view, isHoursView, useRawCases, yZero]);
+
   if (error) return <div className="banner banner-err">加载经营总览失败：{error}</div>;
   if (!data) return <div className="banner banner-info">正在汇总公司经营大盘数据...</div>;
 
@@ -522,8 +529,8 @@ export default function CockpitPage() {
   const invUnitLabel = metric === 'amount' ? '万元' : (invSmallCases ? '箱' : '万箱');
   const chartHeight = 356;
 
-  const tooltipDecimals = useRawCases ? 0 : 2;
-  const metricLabel = (raw: number | null) => `${fmtNum(raw, tooltipDecimals)} ${chartUnit}`;
+  const tooltipDecimals = activeDecimals;
+  const metricLabel = (raw: number | null) => `${fmtNum(raw, tooltipDecimals)} ${activeChartUnit}`;
 
   const chartTooltip = ({ active, payload }: { active?: boolean; payload?: { payload?: ChartPoint }[] }) => {
     if (!active || !payload?.length) return null;
@@ -534,35 +541,53 @@ export default function CockpitPage() {
       pt.effective_capacity != null && pt.forecast_need != null
         ? Number((pt.effective_capacity - pt.forecast_need).toFixed(tooltipDecimals))
         : null;
-    const planTag = pt.plan_source === 'aps' ? '计划产出（APS实排）' : '计划产出（RCCP）';
+    const planTag = isHoursView
+      ? (pt.plan_source === 'aps' ? '计划排产工时（APS 实排）' : '计划排产工时（粗产能规划）')
+      : (pt.plan_source === 'aps' ? '计划产出（APS 实排）' : '计划产出（粗产能规划）');
     const rows: TooltipRow[] = pt.phase === 'forecast'
-      ? [
-          { label: '预测需求', value: metricLabel(pt.forecast_need), color: '#4f46e5', bold: true },
-          ...(pt.sim_forecast_need != null
-            ? [{ label: '推演对比需求', value: metricLabel(pt.sim_forecast_need), color: '#f97316', bold: true }]
-            : []),
-          { label: planTag, value: metricLabel(pt.planned_output), color: '#2563eb' },
-          { label: '有效产能（可用红线）', value: metricLabel(pt.effective_capacity), color: '#dc2626' },
-          { label: '设计最大产能（天花板）', value: metricLabel(pt.design_capacity), color: '#64748b' },
-          {
-            label: surplusVal != null && surplusVal < 0 ? '全厂产能缺口' : '全厂产能富余',
-            value:
-              surplusVal == null
-                ? '—'
-                : `${surplusVal > 0 ? '+' : ''}${fmtNum(surplusVal, tooltipDecimals)} ${chartUnit}`,
-            color: surplusVal != null && surplusVal < 0 ? '#dc2626' : '#059669',
-            bold: true,
-          },
-          ...((pt.bottleneck_gap ?? 0) > 0
-            ? [
-                {
-                  label: '瓶颈产线结构性缺口',
-                  value: `${fmtNum(pt.bottleneck_gap, tooltipDecimals)} ${chartUnit}`,
-                  color: '#d97706',
-                },
-              ]
-            : []),
-        ]
+      ? isHoursView
+        ? [
+            { label: '需求标准工时', value: metricLabel(pt.forecast_need), color: '#4f46e5', bold: true },
+            { label: planTag, value: metricLabel(pt.planned_output), color: '#2563eb' },
+            { label: '产线可用工时', value: metricLabel(pt.effective_capacity), color: '#dc2626' },
+            { label: '设计最大工时', value: metricLabel(pt.design_capacity), color: '#64748b' },
+            {
+              label: surplusVal != null && surplusVal < 0 ? '工时缺口' : '工时富余',
+              value: surplusVal == null ? '—' : `${surplusVal > 0 ? '+' : ''}${fmtNum(surplusVal, 1)} h`,
+              color: surplusVal != null && surplusVal < 0 ? '#dc2626' : '#059669',
+              bold: true,
+            },
+            ...(pt.bottleneck_line
+              ? [{ label: '当周瓶颈产线', value: `${pt.bottleneck_line} (${fmtNum(pt.bottleneck_load_pct ?? 0, 1)}%)`, color: '#d97706' }]
+              : []),
+          ]
+        : [
+            { label: '预测需求', value: metricLabel(pt.forecast_need), color: '#4f46e5', bold: true },
+            ...(pt.sim_forecast_need != null
+              ? [{ label: '推演对比需求', value: metricLabel(pt.sim_forecast_need), color: '#f97316', bold: true }]
+              : []),
+            { label: planTag, value: metricLabel(pt.planned_output), color: '#2563eb' },
+            { label: '有效产能（可用红线）', value: metricLabel(pt.effective_capacity), color: '#dc2626' },
+            { label: '设计最大产能（天花板）', value: metricLabel(pt.design_capacity), color: '#64748b' },
+            {
+              label: surplusVal != null && surplusVal < 0 ? '全厂产能缺口' : '全厂产能富余',
+              value:
+                surplusVal == null
+                  ? '—'
+                  : `${surplusVal > 0 ? '+' : ''}${fmtNum(surplusVal, tooltipDecimals)} ${activeChartUnit}`,
+              color: surplusVal != null && surplusVal < 0 ? '#dc2626' : '#059669',
+              bold: true,
+            },
+            ...((pt.bottleneck_gap ?? 0) > 0
+              ? [
+                  {
+                    label: `瓶颈产线结构性缺口${pt.bottleneck_line ? ` (${pt.bottleneck_line})` : ''}`,
+                    value: `${fmtNum(pt.bottleneck_gap, tooltipDecimals)} ${activeChartUnit}`,
+                    color: '#d97706',
+                  },
+                ]
+              : []),
+          ]
       : [
           { label: '历史销量', value: metricLabel(pt.actual_sales), color: '#0f172a', bold: true },
           { label: '实际产出', value: metricLabel(pt.actual_output), color: '#64748b' },
@@ -642,7 +667,7 @@ export default function CockpitPage() {
     },
     {
       key: 'fill',
-      label: '预计现货交付率（Fill Rate）',
+      label: '14天工单准时交付率 (OTD)',
       value: `${fillRate}%`,
       meta: `目标线 ${kpis.fill_target_pct}% · 差 ${Math.max(0, Number((kpis.fill_target_pct - fillRate).toFixed(1)))} pt`,
       extra: `缺料 ${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱 · 产能缺口 ${fmtNum(kpis.capacity_gap_units, 0)} 箱`,
@@ -742,7 +767,7 @@ export default function CockpitPage() {
             {data.filter_meta.categories.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         </div>
-        <span className="v3-updated tnum">数据更新 · {updatedAt}</span>
+        <span className="v3-updated tnum" data-cockpit-updated-at="1">数据基准 · {data.filter_meta.updated_at || '—'}</span>
       </section>
 
       <section className="v3-kpi-grid">
@@ -764,7 +789,6 @@ export default function CockpitPage() {
             >
               <div className="v3-kpi-head">
                 <span>{c.label}</span>
-                <InfoTip text={c.extra} />
               </div>
               <div className="v3-kpi-value tnum">{c.value}</div>
               <div className="v3-kpi-meta">{c.meta}</div>
@@ -830,16 +854,24 @@ export default function CockpitPage() {
         <div className="v3-legend" data-cockpit-legend="1">
           {view === 'balance' ? (
             <>
-              {[
-                { key: 'actual_output', cls: 'is-bar', label: '实际产出' },
-                { key: 'planned_output', cls: 'is-plan', label: '计划产出(APS/RCCP)' },
-                { key: 'actual_sales', cls: 'is-sales', label: '实际销量' },
-                { key: 'forecast_need', cls: 'is-demand', label: '未来预测需求' },
-                { key: 'band', cls: 'is-band', label: 'P10–P90' },
-                { key: 'effective_capacity', cls: 'is-cap', label: '有效产能' },
-                { key: 'design_capacity', cls: 'is-design', label: '设计最大产能' },
-                ...(showSimLine ? [{ key: 'sim_forecast_need', cls: 'is-sim-curve', label: '推演对比需求' }] : []),
-              ].map((item) => {
+              {(isHoursView
+                ? [
+                    { key: 'planned_output', cls: 'is-plan', label: '计划排产工时(h)' },
+                    { key: 'forecast_need', cls: 'is-demand', label: '需求标准工时(h)' },
+                    { key: 'effective_capacity', cls: 'is-cap', label: '产线可用工时(h)' },
+                    { key: 'design_capacity', cls: 'is-design', label: '设计最大工时(h)' },
+                  ]
+                : [
+                    { key: 'actual_output', cls: 'is-bar', label: '实际产出' },
+                    { key: 'planned_output', cls: 'is-plan', label: '计划产出(APS实排/粗产能规划)' },
+                    { key: 'actual_sales', cls: 'is-sales', label: '实际销量' },
+                    { key: 'forecast_need', cls: 'is-demand', label: '未来预测需求' },
+                    { key: 'band', cls: 'is-band', label: 'P10–P90' },
+                    { key: 'effective_capacity', cls: 'is-cap', label: '有效产能' },
+                    { key: 'design_capacity', cls: 'is-design', label: '设计最大产能' },
+                    ...(showSimLine ? [{ key: 'sim_forecast_need', cls: 'is-sim-curve', label: '推演对比需求' }] : []),
+                  ]
+              ).map((item) => {
                 const off = hiddenSeries.has(item.key);
                 return (
                   <button
@@ -865,7 +897,7 @@ export default function CockpitPage() {
         </div>
 
         <div className="v3-chart-canvas" style={{ height: chartHeight }}>
-          <div className="v3-yaxis-unit">单位：{chartUnit}</div>
+          <div className="v3-yaxis-unit" data-cockpit-yaxis-unit="1">单位：{activeChartUnit}</div>
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
               <ComposedChart data={chartDataPoints} margin={{ top: 56, right: 66, left: 12, bottom: 8 }}>
@@ -941,7 +973,7 @@ export default function CockpitPage() {
                   });
                   const nodes: JSX.Element[] = [];
                   byWeek.forEach((evs, wk) => {
-                    const point = points.find((p) => p.week === wk);
+                    const point = chartDataPoints.find((p) => p.week === wk);
                     if (!point || point.forecast_need == null) return;
                     evs.forEach((e, idx) => {
                       const isGap = e.kind === 'gap';
@@ -1021,7 +1053,7 @@ export default function CockpitPage() {
                         rows={[
                           { label: row.week === anchorWeek ? 'W50 起点在库' : '预计在库库存', value: `${fmtNum(row.inventory, tooltipDecimals)} ${chartUnit}`, color: '#2563eb', bold: true },
                           ...(row.week === anchorWeek
-                            ? [{ label: '当前在途库存', value: `${fmtNum(useRawCases ? kpis.inventory_transit_qty : kpis.inventory_transit_qty / 10000, tooltipDecimals)} ${chartUnit}`, color: '#0ea5e9' }]
+                            ? [{ label: '当前在途库存', value: `${fmtNum(kpis.inventory_transit_qty * chartFactor, tooltipDecimals)} ${chartUnit}`, color: '#0ea5e9' }]
                             : []),
                           { label: '安全库存线', value: `${fmtNum(row.safety_stock, tooltipDecimals)} ${chartUnit}`, color: '#f59e0b' },
                         ]}

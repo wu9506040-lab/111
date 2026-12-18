@@ -293,7 +293,52 @@ def list_demand_events(conn: sqlite3.Connection, *, sku_id: str | None = None, s
     return out
 
 
-def _flat_history(conn: sqlite3.Connection, factory: str) -> list[dict[str, Any]]:
+def _resolve_demand_range(
+    conn: sqlite3.Connection,
+    horizon_weeks: int,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> tuple[list[str], list[str], bool, str, str]:
+    """将可选 start_date/end_date 解析为连续周一序列，并按基准周切分为历史周与未来预测周。"""
+    anchor_dt = _anchor_monday(conn)
+    h_weeks = max(2, min(26, int(horizon_weeks)))
+    if not start_date and not end_date:
+        return [], [(anchor_dt + timedelta(days=7 * i)).isoformat() for i in range(h_weeks)], False, "", ""
+
+    def _to_mon(raw: str | None, fallback: date) -> date:
+        if not raw:
+            return fallback
+        try:
+            d = date.fromisoformat(str(raw)[:10])
+            return d - timedelta(days=d.weekday())
+        except ValueError:
+            return fallback
+
+    sd_dt = _to_mon(start_date, anchor_dt - timedelta(days=28))
+    ed_dt = _to_mon(end_date, anchor_dt + timedelta(days=7 * max(0, h_weeks - 1)))
+    if ed_dt < sd_dt:
+        sd_dt, ed_dt = ed_dt, sd_dt
+    max_end = sd_dt + timedelta(days=7 * 103)
+    if ed_dt > max_end:
+        ed_dt = max_end
+    all_wks: list[str] = []
+    cur = sd_dt
+    while cur <= ed_dt:
+        all_wks.append(cur.isoformat())
+        cur += timedelta(days=7)
+    anchor_iso = anchor_dt.isoformat()
+    hist_wks = [w for w in all_wks if w < anchor_iso]
+    fut_wks = [w for w in all_wks if w >= anchor_iso]
+    return hist_wks, fut_wks, True, sd_dt.isoformat(), ed_dt.isoformat()
+
+
+def _flat_history(
+    conn: sqlite3.Connection,
+    factory: str,
+    *,
+    start_week: str | None = None,
+    end_week: str | None = None,
+) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
         SELECT h.week_start, h.sku_id, s.category,
@@ -307,7 +352,7 @@ def _flat_history(conn: sqlite3.Connection, factory: str) -> list[dict[str, Any]
         """,
         (factory or "all", factory or "all"),
     ).fetchall()
-    return [
+    items = [
         {
             "week_start": str(r["week_start"]),
             "sku_id": str(r["sku_id"]),
@@ -318,6 +363,24 @@ def _flat_history(conn: sqlite3.Connection, factory: str) -> list[dict[str, Any]
         }
         for r in rows
     ]
+    # 与 forecasting.get_sku_detail 保持 100% 一致的断货截尾还原：按同 SKU 正常周周均还原全断货/部分断货周
+    pos_by_sku: dict[str, list[float]] = defaultdict(list)
+    for it in items:
+        if it["actual_qty"] > 0:
+            pos_by_sku[it["sku_id"]].append(it["actual_qty"])
+    mean_by_sku = {sid: (sum(vs) / len(vs)) for sid, vs in pos_by_sku.items() if vs}
+    for it in items:
+        sd = it["stockout_days"]
+        act = it["actual_qty"]
+        rest = it["restored_qty"]
+        n_mean = mean_by_sku.get(it["sku_id"], 0.0)
+        if sd > 0 and n_mean > 0 and rest <= act + 0.1:
+            it["restored_qty"] = round(act + sd * n_mean / 7.0 * 0.45, 1)
+    if start_week:
+        items = [it for it in items if it["week_start"][:10] >= start_week[:10]]
+    if end_week:
+        items = [it for it in items if it["week_start"][:10] <= end_week[:10]]
+    return items
 
 
 def get_scope(
@@ -326,6 +389,8 @@ def get_scope(
     version: str | None,
     factory: str = "all",
     horizon_weeks: int = 8,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> dict[str, Any]:
     """返回 Middle-Out 树与顶部 5 项范围摘要。"""
     overview = forecasting.get_demand_overview(conn, version=version, factory=factory)
@@ -342,12 +407,21 @@ def get_scope(
         # 未来预测周尚无到期出库实绩：FVA 诚实留空待实绩核验，绝不用「模型均值 WAPE − 朴素基线 WAPE」拼凑假增值
         fva = None
     total = float(overview["kpis"]["forecast_12w_total"])
-    h_weeks = max(4, min(16, int(horizon_weeks)))
+    h_weeks = max(2, min(26, int(horizon_weeks)))
     horizon8 = 0.0
+    anchor_dt = _anchor_monday(conn)
+    anchor_week = anchor_dt.isoformat()
+    hist_range_wks, fut_range_wks, is_custom_range, range_sd, range_ed = _resolve_demand_range(
+        conn, h_weeks, start_date=start_date, end_date=end_date
+    )
+    if is_custom_range and fut_range_wks:
+        last_fut = date.fromisoformat(fut_range_wks[-1])
+        ext_horizon = max(12, ((last_fut - anchor_dt).days // 7) + 1)
+    else:
+        ext_horizon = max(12, h_weeks)
     weekly_base = forecasting.get_three_layer_weekly_rows(conn, version=overview["version"], factory=factory)
-    weekly = forecasting.extend_weekly_forecast_rows(conn, weekly_base, horizon_weeks=max(12, h_weeks), factory=factory)
-    weeks = _future_weeks(weekly, h_weeks, conn=conn)
-    anchor_week = _anchor_monday(conn).isoformat()
+    weekly = forecasting.extend_weekly_forecast_rows(conn, weekly_base, horizon_weeks=ext_horizon, factory=factory)
+    weeks = fut_range_wks if is_custom_range else _future_weeks(weekly, h_weeks, conn=conn)
     price_map = {
         str(r["sku_id"]): float(r["unit_price"] or 0.0)
         for r in conn.execute("SELECT sku_id, unit_price FROM skus").fetchall()
@@ -467,7 +541,21 @@ def get_scope(
             for r in weekly
             if str(r["week_start"]) in weeks
         ],
-        "flat_history": _flat_history(conn, factory),
+        "flat_history": (
+            _flat_history(conn, factory, start_week=range_sd, end_week=range_ed)
+            if is_custom_range
+            else _flat_history(conn, factory)
+        ),
+        "range_meta": {
+            "active": is_custom_range,
+            "is_custom": is_custom_range,
+            "start_date": range_sd,
+            "end_date": range_ed,
+            "history_weeks": len(hist_range_wks) if is_custom_range else None,
+            "future_weeks": len(weeks),
+            "hist_weeks": list(hist_range_wks) if is_custom_range else [],
+            "forecast_weeks": list(weeks),
+        },
         "summary": {
             "scope_label": "集团大盘 · ABC-XYZ 全量",
             "forecast_8w_total": round(horizon8, 1),
@@ -545,13 +633,24 @@ def get_consensus_board(
     version: str | None = None,
     factory: str = "all",
     horizon_weeks: int = 8,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> dict[str, Any]:
     """S&OP 共识矩阵 + 选中周需求构成；严格闭合 base + seasonal + activity - pullforward。"""
     ver = forecasting._resolve_version(conn, version)
-    h_weeks = max(4, min(16, int(horizon_weeks)))
+    h_weeks = max(2, min(26, int(horizon_weeks)))
+    anchor_dt = _anchor_monday(conn)
+    hist_range_wks, fut_range_wks, is_custom_range, range_sd, range_ed = _resolve_demand_range(
+        conn, h_weeks, start_date=start_date, end_date=end_date
+    )
+    if is_custom_range and fut_range_wks:
+        last_fut = date.fromisoformat(fut_range_wks[-1])
+        ext_horizon = max(12, ((last_fut - anchor_dt).days // 7) + 1)
+    else:
+        ext_horizon = max(12, h_weeks)
     weekly_base = forecasting.get_three_layer_weekly_rows(conn, version=ver, factory=factory)
-    weekly = forecasting.extend_weekly_forecast_rows(conn, weekly_base, horizon_weeks=max(12, h_weeks), factory=factory)
-    weeks = _future_weeks(weekly, h_weeks, conn=conn)
+    weekly = forecasting.extend_weekly_forecast_rows(conn, weekly_base, horizon_weeks=ext_horizon, factory=factory)
+    weeks = fut_range_wks if is_custom_range else _future_weeks(weekly, h_weeks, conn=conn)
     if not weeks:
         return {"version": ver, "weeks": [], "matrix": [], "blocks": [], "activities": [], "formula_closed": True}
 
@@ -952,18 +1051,44 @@ def preview_consensus_cell(
     consensus_qty: float,
     sku_id: str = "ALL",
 ) -> dict[str, Any]:
-    """草稿试算：不落库，返回与基线/活动/人工调整的分项拆解、冻结与大幅越界护栏提示。"""
+    """草稿试算：不落库，返回与基线/活动/人工调整的分项拆解、冻结与大幅越界护栏提示。支持集团 ALL 与单 SKU 精准分母。"""
     ver = forecasting._resolve_version(conn, version)
-    board = get_consensus_board(conn, version=ver, horizon_weeks=12)
-    block = next((b for b in board["blocks"] if b["week_start"] == week_start), None)
-    if block is None:
-        raise ValueError(f"该版本不存在周次 {week_start}")
-    auto_qty = _auto_target_from_block(block)
-    current = float(block["consensus_qty"])
+    raw_sku = (sku_id or "ALL").strip() or "ALL"
+    if raw_sku.startswith("spu:") or raw_sku.startswith("sku:"):
+        raw_sku = raw_sku.split(":", 1)[1].strip() or "ALL"
+    board = get_consensus_board(conn, version=ver, horizon_weeks=26)
+    frozen_list = _frozen_weeks(conn, list(board.get("weeks") or []))
+    if raw_sku.upper() == "ALL":
+        block = next((b for b in board["blocks"] if b["week_start"] == week_start), None)
+        if block is None:
+            raise ValueError(f"该版本不存在周次 {week_start}")
+        auto_qty = _auto_target_from_block(block)
+        base_qty = float(block["base_qty"])
+        seasonal_qty = float(block["seasonal_qty"])
+        activity_qty = float(block["activity_qty"])
+        pull_qty = float(block["pullforward_qty"])
+        current = float(block["consensus_qty"])
+    else:
+        sku_weekly_base = forecasting.get_three_layer_weekly_rows(conn, version=ver, sku_id=raw_sku)
+        sku_weekly = forecasting.extend_weekly_forecast_rows(conn, sku_weekly_base, horizon_weeks=26)
+        row = next((r for r in sku_weekly if str(r["week_start"]) == week_start), None)
+        if row is None:
+            raise ValueError(f"SKU {raw_sku} 在版本 {ver} 中不存在周次 {week_start}")
+        base_qty = round(float(row.get("baseline_qty") or 0.0), 1)
+        seasonal_qty = round(float(row.get("factor_qty") or 0.0), 1)
+        evt = float(row.get("event_qty") or 0.0)
+        activity_qty = round(max(0.0, evt), 1)
+        pull_qty = round(max(0.0, -evt), 1)
+        auto_qty = round(max(0.0, base_qty + seasonal_qty + activity_qty - pull_qty), 1)
+        stored_sku = conn.execute(
+            "SELECT consensus_qty FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = ?",
+            (ver, week_start, raw_sku),
+        ).fetchone()
+        current = float(stored_sku["consensus_qty"]) if stored_sku is not None else auto_qty
+
     proposed = max(0.0, round(float(consensus_qty), 1))
     delta = round(proposed - current, 1)
     delta_vs_auto = (proposed - auto_qty) / max(1.0, abs(auto_qty))
-    frozen_list = _frozen_weeks(conn, list(board.get("weeks") or []))
     frozen = week_start in frozen_list
     threshold_exceeded = abs(delta_vs_auto) > 0.30
     warnings: list[str] = []
@@ -976,13 +1101,13 @@ def preview_consensus_cell(
     return {
         "version": ver,
         "week_start": week_start,
-        "sku_id": sku_id or "ALL",
+        "sku_id": raw_sku,
         "auto_qty": round(auto_qty, 1),
-        "baseline_qty": float(block["base_qty"]),
-        "seasonal_qty": float(block["seasonal_qty"]),
-        "activity_qty": float(block["activity_qty"]),
-        "pullforward_qty": float(block["pullforward_qty"]),
-        "current_consensus_qty": current,
+        "baseline_qty": base_qty,
+        "seasonal_qty": seasonal_qty,
+        "activity_qty": activity_qty,
+        "pullforward_qty": pull_qty,
+        "current_consensus_qty": round(current, 1),
         "proposed_consensus_qty": proposed,
         "manual_adj_qty": round(proposed - auto_qty, 1),
         "delta_qty": delta,
@@ -2451,26 +2576,84 @@ def update_forecast_config(
             (k, v, ts[:10]),
         )
 
-    if eff_model != "auto":
-        if sku_id:
-            conn.execute("UPDATE sku_model_selection SET selected_model = ? WHERE sku_id = ?", (eff_model, sku_id))
-            conn.execute("UPDATE forecast_baseline SET selected_model = ? WHERE sku_id = ?", (eff_model, sku_id))
-        else:
-            conn.execute("UPDATE sku_model_selection SET selected_model = ?", (eff_model,))
-            conn.execute("UPDATE forecast_baseline SET selected_model = ?", (eff_model,))
+    import numpy as np
 
-    # 按人工选择的置信度（80% / 90% / 95%）同步重算 P10–P90 备货安全区间带宽
+    ver = forecasting._resolve_version(conn, None)
+    target_skus = (
+        [sku_id]
+        if sku_id
+        else [
+            str(r["sku_id"])
+            for r in conn.execute(
+                "SELECT sku_id FROM skus WHERE status != '停产' AND (? = 'all' OR factory_code = ?)",
+                (factory or "all", factory or "all"),
+            ).fetchall()
+        ]
+    )
     band_scale = 0.08 if eff_ci == 80 else (0.18 if eff_ci == 95 else 0.12)
-    if sku_id:
-        conn.execute(
-            "UPDATE forecast_baseline SET ci_lower = ROUND(MAX(0, baseline_qty * ?), 1), ci_upper = ROUND(baseline_qty * ?, 1), ci_level = ? WHERE sku_id = ?",
-            (1.0 - band_scale, 1.0 + band_scale * 1.25, eff_ci, sku_id),
-        )
-    else:
-        conn.execute(
-            "UPDATE forecast_baseline SET ci_lower = ROUND(MAX(0, baseline_qty * ?), 1), ci_upper = ROUND(baseline_qty * ?, 1), ci_level = ?",
-            (1.0 - band_scale, 1.0 + band_scale * 1.25, eff_ci),
-        )
+    recalc_count = 0
+    for sid_t in target_skus:
+        h_rows = conn.execute(
+            """
+            SELECT week_start,
+                   SUM(CASE WHEN actual_qty IS NOT NULL AND actual_qty > 0 THEN actual_qty ELSE 0 END) AS act_q,
+                   SUM(COALESCE(uncensored_qty, actual_qty, 0)) AS rest_q,
+                   SUM(stockout_days) AS so_days
+            FROM sales_history
+            WHERE sku_id = ? AND is_duplicate = '否'
+            GROUP BY week_start
+            ORDER BY week_start
+            """,
+            (sid_t,),
+        ).fetchall()
+        if not h_rows:
+            continue
+        pos_vals = [float(r["act_q"] or 0.0) for r in h_rows if float(r["act_q"] or 0.0) > 0]
+        n_mean = sum(pos_vals) / len(pos_vals) if pos_vals else 0.0
+        series_vals: list[float] = []
+        for r in h_rows:
+            act_v = float(r["act_q"] or 0.0)
+            rest_v = max(act_v, float(r["rest_q"] or 0.0))
+            so_d = int(r["so_days"] or 0)
+            if enable_stockout_restore:
+                if so_d > 0 and n_mean > 0 and rest_v <= act_v + 0.1:
+                    v = act_v + so_d * n_mean / 7.0 * 0.45
+                else:
+                    v = rest_v
+            else:
+                v = act_v
+            series_vals.append(max(0.0, float(v)))
+        y_arr = np.array(series_vals, dtype=float)
+        if enable_outlier_3sigma and len(y_arr) >= 6:
+            mu = float(np.mean(y_arr))
+            sd_v = float(np.std(y_arr))
+            if sd_v > 0:
+                y_arr = np.clip(y_arr, max(0.0, mu - 3.0 * sd_v), mu + 3.0 * sd_v)
+        sel_row = conn.execute("SELECT selected_model FROM sku_model_selection WHERE sku_id = ?", (sid_t,)).fetchone()
+        use_model = eff_model if eff_model != "auto" else str((sel_row["selected_model"] if sel_row else "") or "LightGBM")
+        fb_rows = conn.execute(
+            "SELECT week_start FROM forecast_baseline WHERE version = ? AND sku_id = ? ORDER BY week_start",
+            (ver, sid_t),
+        ).fetchall()
+        if not fb_rows:
+            continue
+        preds = forecasting._forecast_with_model(y_arr, use_model, len(fb_rows), [])
+        for idx_p, fbr in enumerate(fb_rows):
+            ws_p = str(fbr["week_start"])
+            new_base = round(max(0.0, float(preds[idx_p])), 1)
+            new_lo = round(max(0.0, new_base * (1.0 - band_scale)), 1)
+            new_hi = round(new_base * (1.0 + band_scale * 1.25), 1)
+            conn.execute(
+                """
+                UPDATE forecast_baseline
+                SET baseline_qty = ?, selected_model = ?, ci_lower = ?, ci_upper = ?, ci_level = ?
+                WHERE version = ? AND sku_id = ? AND week_start = ?
+                """,
+                (new_base, use_model, new_lo, new_hi, eff_ci, ver, sid_t, ws_p),
+            )
+        if eff_model != "auto":
+            conn.execute("UPDATE sku_model_selection SET selected_model = ? WHERE sku_id = ?", (eff_model, sid_t))
+        recalc_count += 1
 
     bump_write_version(conn)
     append_audit(
@@ -2485,5 +2668,7 @@ def update_forecast_config(
     )
     return {
         "snapshot_id": snap_id,
+        "recalculated": True,
+        "recalculated_skus": recalc_count,
         "config": get_forecast_config(conn, factory=factory, sku_id=sku_id),
     }

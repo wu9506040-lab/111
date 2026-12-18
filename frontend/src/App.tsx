@@ -322,7 +322,7 @@ function ShellLayout() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {freshLoading && <div className="empty-state">正在读取数据中台同步状态…</div>}
           {!freshLoading && freshLines.length === 0 && (
-            <div className="empty-state">暂无接入记录：请先在「后台配置 · 数据接入」上传 WMS / ERP 数据</div>
+            <div className="empty-state">暂无接入记录：请先在「配置与排障 · 数据接入」上传 WMS / ERP 数据</div>
           )}
           {freshLines.map((row) => (
             <div key={row.key} className="card" style={{ padding: '12px 14px' }}>

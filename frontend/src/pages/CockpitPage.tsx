@@ -2,12 +2,28 @@ import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Area, Bar, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot,
+  Area, Bar, Brush, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { apiGet, fmtNum } from '../api/client';
 import { ChartTooltipCard, TooltipRow } from '../components/ChartUtils';
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
+import {
+  type AggregationMode,
+  type EffectiveGranularity,
+  type GranularityChoice,
+  formatQuarterAxis,
+  granularityLabel,
+  isPartialPeriod,
+  monthKeyOf,
+  pickVisibleHolidayIndices,
+  quarterKeyOf,
+  resolveGranularity,
+  shouldAutoHideBars,
+  shouldShowAxisTick,
+  shouldShowBrush,
+  validateDateRange,
+} from '../utils/timeSeries';
 import { InfoTip } from '../components/InfoTip';
 import { RichHoverCard, type HoverRow } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
@@ -186,7 +202,6 @@ interface CockpitV3 {
 }
 
 type Metric = 'qty' | 'amount';
-type Granularity = 'week' | 'month';
 type ChartView = 'balance' | 'inventory';
 type RollingWindow = 8 | 12 | 16;
 
@@ -195,6 +210,8 @@ interface ChartPoint extends BalancePoint {
   band: [number, number] | null;
   sim_forecast_need?: number | null;
   sim_effective_capacity?: number | null;
+  bucketWeeks?: number;
+  isPartial?: boolean;
 }
 
 function buildUniqueTicks(maxVal: number, isInt: boolean): { domain: [number, number]; ticks: number[]; decimals: number } {
@@ -226,10 +243,13 @@ export default function CockpitPage() {
   const { version, factory, setFactory, mode, refreshTick, simState, sandbox, startEventSandbox, openGlobalSim, pushToast } = useAppContext();
   const [data, setData] = useState<CockpitV3 | null>(null);
   const [metric, setMetric] = useState<Metric>('qty');
-  const [granularity, setGranularity] = useState<Granularity>('week');
+  const [granularityChoice, setGranularityChoice] = useState<GranularityChoice>('auto');
+  const [aggMode, setAggMode] = useState<AggregationMode>('weekly_avg');
   const [rollingWindow, setRollingWindow] = useState<RollingWindow>(12);
   const [dateStart, setDateStart] = useState('');
   const [dateEnd, setDateEnd] = useState('');
+  const isCustomDateRange = Boolean(dateStart || dateEnd);
+  const dateCheck = validateDateRange(dateStart, dateEnd);
   const [yZero, setYZero] = useState(true);
   const [category, setCategory] = useState('all');
   const [view, setView] = useState<ChartView>('balance');
@@ -249,6 +269,10 @@ export default function CockpitPage() {
   };
 
   useEffect(() => {
+    if (!dateCheck.valid) {
+      pushToast('err', dateCheck.error || '起止日期无效');
+      return;
+    }
     let alive = true;
     setError('');
     apiGet<CockpitV3>('/cockpit/overview', {
@@ -263,7 +287,7 @@ export default function CockpitPage() {
       .then((res) => { if (alive) setData(res); })
       .catch((e) => { if (alive) setError((e as Error).message); });
     return () => { alive = false; };
-  }, [version, factory, category, mode, rollingWindow, dateStart, dateEnd, refreshTick]);
+  }, [version, factory, category, mode, rollingWindow, dateStart, dateEnd, dateCheck.valid, refreshTick]);
 
   const anchorWeek = data?.window_meta?.anchor_week || '2026-12-07';
   const anchorYear = Number(anchorWeek.slice(0, 4)) || 2026;
@@ -300,6 +324,10 @@ export default function CockpitPage() {
   const roundVal = (v: number | null, dec: number): number | null =>
     v == null ? null : Number(v.toFixed(dec));
 
+  const rawWeekCount = data?.balance_trend?.length ?? rollingWindow;
+  const granularity: EffectiveGranularity = resolveGranularity(granularityChoice, rawWeekCount);
+  const effectiveAgg: AggregationMode = granularity === 'week' ? 'sum' : aggMode;
+
   const points = useMemo<ChartPoint[]>(() => {
     if (!data) return [];
     const raw = data.balance_trend;
@@ -332,15 +360,17 @@ export default function CockpitPage() {
     }
     const groups = new Map<string, BalancePoint[]>();
     raw.forEach((p) => {
-      const key = p.week.slice(0, 7);
+      const key = granularity === 'quarter' ? quarterKeyOf(p.week) : monthKeyOf(p.week);
       groups.set(key, [...(groups.get(key) || []), p]);
     });
-    const monthly = Array.from(groups.entries()).map<ChartPoint>(([key, rows]) => {
-      const sum = (pick: (p: BalancePoint) => number | null) =>
-        rows.reduce((acc, p) => acc + Number(pick(p) || 0), 0) * factor;
-      const sumCap = (pick: (p: BalancePoint) => number | null) => {
+    const aggregated = Array.from(groups.entries()).map<ChartPoint>(([key, rows]) => {
+      const bw = rows.length;
+      const div = effectiveAgg === 'weekly_avg' ? Math.max(1, bw) : 1;
+      const sum = (pick: (p: BalancePoint) => number | null | undefined) =>
+        (rows.reduce((acc, p) => acc + Number(pick(p) || 0), 0) * factor) / div;
+      const sumCap = (pick: (p: BalancePoint) => number | null | undefined) => {
         const vals = rows.map(pick).filter((v): v is number => v != null);
-        return vals.length ? vals.reduce((a, b) => a + b, 0) * factor : null;
+        return vals.length ? (vals.reduce((a, b) => a + b, 0) * factor) / div : null;
       };
       const allHistory = rows.every((p) => p.phase === 'history');
       const hasMixed = !allHistory && rows.some((p) => p.phase === 'history');
@@ -349,47 +379,58 @@ export default function CockpitPage() {
       const bandValue: [number, number] | null = allHistory ? null : [Number(p10.toFixed(dec)), Number(p90.toFixed(dec))];
       const effCap = sumCap((p) => p.effective_capacity);
       const desCap = sumCap((p) => p.design_capacity);
-      // 混合月（如半月历史+半月预测）同时计入月内已实现实绩与剩余预测，杜绝半月丢数
       const fcSum = hasMixed
         ? sum((p) => (p.phase === 'history' ? p.actual_sales : p.forecast_need))
         : sum((p) => p.forecast_need);
+      const baseVals = rows
+        .map((p) => (p.phase === 'history' ? p.actual_sales : p.baseline_need))
+        .filter((v): v is number => v != null);
+      const baseSum = !allHistory && baseVals.length > 0
+        ? (baseVals.reduce((a, b) => a + b, 0) * factor) / div
+        : null;
       const planSum = hasMixed
         ? sum((p) => (p.phase === 'history' ? p.actual_output : p.planned_output))
         : sum((p) => p.planned_output);
       const bnSum = sum((p) => p.bottleneck_gap ?? 0);
+      const partial = isPartialPeriod(granularity, bw);
+      const axisText = granularity === 'quarter' ? formatQuarterAxis(key) : formatMonthAxis(key);
       return {
         ...rows[0],
-        week: `${key}-01`,
+        week: granularity === 'quarter' ? key : `${key}-01`,
         label: key,
-        axis: formatMonthAxis(key),
+        axis: partial ? `${axisText}(${bw}周)` : axisText,
         phase: allHistory ? 'history' : 'forecast',
         actual_sales: allHistory ? Number(sum((p) => p.actual_sales).toFixed(dec)) : null,
         actual_output: allHistory ? Number(sum((p) => p.actual_output).toFixed(dec)) : null,
         planned_output: allHistory ? null : Number(planSum.toFixed(dec)),
         forecast_need: allHistory ? null : Number(fcSum.toFixed(dec)),
-        p10: allHistory ? null : p10,
-        p90: allHistory ? null : p90,
+        baseline_need: baseSum == null ? null : Number(baseSum.toFixed(dec)),
+        p10: allHistory ? null : Number(p10.toFixed(dec)),
+        p90: allHistory ? null : Number(p90.toFixed(dec)),
         effective_capacity: effCap == null ? null : Number(effCap.toFixed(dec)),
         design_capacity: desCap == null ? null : Number(desCap.toFixed(dec)),
         gap: allHistory ? null : Number((fcSum - (effCap || 0)).toFixed(dec)),
         bottleneck_gap: allHistory ? 0 : Number(bnSum.toFixed(dec)),
         band: bandValue,
+        season_anchor: rows.find((r) => r.season_anchor)?.season_anchor ?? null,
+        bucketWeeks: bw,
+        isPartial: partial,
       };
     });
-    const lastHistMonth = [...monthly].reverse().find((p) => p.phase === 'history');
-    if (lastHistMonth && lastHistMonth.actual_sales != null) {
-      lastHistMonth.forecast_need = lastHistMonth.actual_sales;
-      lastHistMonth.band = [lastHistMonth.actual_sales, lastHistMonth.actual_sales];
+    const lastHistBucket = [...aggregated].reverse().find((p) => p.phase === 'history');
+    if (lastHistBucket && lastHistBucket.actual_sales != null) {
+      lastHistBucket.forecast_need = lastHistBucket.actual_sales;
+      lastHistBucket.band = [lastHistBucket.actual_sales, lastHistBucket.actual_sales];
     }
-    return monthly;
-  }, [data, metric, granularity, useRawCases, anchorYear]);
+    return aggregated;
+  }, [data, metric, granularity, effectiveAgg, useRawCases, anchorYear]);
 
   const inventoryPoints = useMemo(() => {
     if (!data) return [];
     const dec = useRawCases ? 0 : 2;
     return data.inventory_trend.map((p) => ({
       ...p,
-      axis: granularity === 'month' ? formatMonthAxis(p.week) : formatWeekAxis(p.week, anchorYear),
+      axis: granularity === 'quarter' ? formatQuarterAxis(quarterKeyOf(p.week)) : granularity === 'month' ? formatMonthAxis(p.week) : formatWeekAxis(p.week, anchorYear),
       inventory: p.inventory == null ? null : Number((p.inventory * chartFactor).toFixed(dec)),
       safety_stock: p.safety_stock == null ? null : Number((p.safety_stock * chartFactor).toFixed(dec)),
     }));
@@ -624,18 +665,28 @@ export default function CockpitPage() {
           theme="light"
           minWidth={248}
           maxWidth={296}
-          title={formatWeekTooltipTitle(pt.week, pt.phase, anchorWeek, granularity, '未来预测')}
-          badge={event ? event.label : pt.season_anchor?.tag}
-          badgeTone={event ? 'risk' : (pt.season_anchor?.tone === 'trough' ? 'neutral' : 'forecast')}
+          title={
+            granularity === 'quarter'
+              ? `${pt.label} · ${pt.phase === 'history' ? '历史实绩' : '未来预测'}${effectiveAgg === 'weekly_avg' ? '（周均）' : ''}`
+              : `${formatWeekTooltipTitle(pt.week, pt.phase, anchorWeek, granularity, '未来预测')}${effectiveAgg === 'weekly_avg' ? '（周均）' : ''}`
+          }
+          badge={
+            pt.isPartial
+              ? `不完整${granularity === 'quarter' ? '季' : '月'} · 仅含 ${pt.bucketWeeks} 周`
+              : (event ? event.label : pt.season_anchor?.tag)
+          }
+          badgeTone={pt.isPartial ? 'risk' : (event ? 'risk' : (pt.season_anchor?.tone === 'trough' ? 'neutral' : 'forecast'))}
           rows={rows}
           note={
-            event
-              ? `${event.reason}；建议：${event.recommendation}`
-              : pt.season_anchor
-                ? `${pt.season_anchor.reason}${pt.yoy_shift_note ? `（${pt.yoy_shift_note}）` : ''}`
-                : undefined
+            pt.isPartial && effectiveAgg === 'sum'
+              ? `该${granularity === 'quarter' ? '季度' : '自然月'}在当前区间内仅含 ${pt.bucketWeeks} 周，总量低于完整周期属正常现象；可切换上方「周均」口径平滑对比。`
+              : event
+                ? `${event.reason}；建议：${event.recommendation}`
+                : pt.season_anchor
+                  ? `${pt.season_anchor.reason}${pt.yoy_shift_note ? `（${pt.yoy_shift_note}）` : ''}`
+                  : undefined
           }
-          noteTone={event ? 'warn' : 'neutral'}
+          noteTone={pt.isPartial || event ? 'warn' : 'neutral'}
         />
         {event && (
           <button type="button" className="v3-tooltip-sim" onClick={() => void handleSim(event.scenario, { focus_week: pt.week, event_type: event.kind === 'gap' ? 'capacity_gap' : 'demand_spike', week_start: pt.week, pct: event.delta_pct, gap_qty: event.gap, alert_title: `${pt.week} ${event.label}` })}>
@@ -699,7 +750,7 @@ export default function CockpitPage() {
       label: '14天工单准时交付率 (OTD)',
       value: `${fillRate}%`,
       meta: `目标线 ${kpis.fill_target_pct}% · 差 ${Math.max(0, Number((kpis.fill_target_pct - fillRate).toFixed(1)))} pt`,
-      extra: `缺料 ${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱 · 8周产能缺口 ${fmtNum(kpis.capacity_gap_units, 0)} 箱`,
+      extra: `缺料 ${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱 · ${futureCount}周产能缺口 ${fmtNum(kpis.capacity_gap_units, 0)} 箱`,
       simulated: Boolean(simState.active && simState.affected.aps),
       hoverFormula: `交付率 = 准时就绪工单 ÷ 全量工单 = ${kpis.aps_on_time_jobs} ÷ ${kpis.aps_total_jobs}（工单互斥分类合计必须等于总数）`,
       hoverRows: [
@@ -710,7 +761,7 @@ export default function CockpitPage() {
           tone: (b.key === 'on_time' ? 'ok' : b.key === 'shortage' || b.key === 'late' ? 'risk' : 'warn') as 'ok' | 'warn' | 'risk',
         })),
         { label: '子项工单数核对', value: `${(kpis.fill_breakdown ?? []).reduce((s, b) => s + b.count, 0)} = ${kpis.aps_total_jobs} ✓` },
-        { label: '8 周产能缺口（需求−产能）', value: `${fmtNum(kpis.capacity_gap_units, 0)} 箱`, tone: kpis.capacity_gap_units > 0 ? 'warn' : 'ok' },
+        { label: `${futureCount} 周产能缺口（需求−产能）`, value: `${fmtNum(kpis.capacity_gap_units, 0)} 箱`, tone: kpis.capacity_gap_units > 0 ? 'warn' : 'ok' },
         { label: '14 天产线平均负荷', value: `${kpis.aps_load_pct}%（已排 ${fmtNum(kpis.aps_scheduled_hours, 0)}h / 可用 ${fmtNum(kpis.aps_available_hours, 0)}h）` },
       ],
       hoverBullets: [...fillMoBullets, '与智能排产页顶部 OTD 白盒共用同一工单分类器，四类计数与明细单号 100% 同源。'],
@@ -758,20 +809,44 @@ export default function CockpitPage() {
     <div className="v3-cockpit">
       <section className="v3-filter-bar">
         <div className="v3-filter-group">
-          <span className="v3-filter-label">时间粒度</span>
-          <div className="seg-group">
-            <button className={`seg-btn ${granularity === 'week' ? 'active' : ''}`} onClick={() => setGranularity('week')}>周</button>
-            <button className={`seg-btn ${granularity === 'month' ? 'active' : ''}`} onClick={() => setGranularity('month')}>月</button>
+          <span className="v3-filter-label">粒度</span>
+          <div className="seg-group" data-granularity-group="1">
+            <button
+              type="button"
+              className={`seg-btn ${granularityChoice === 'auto' ? 'active' : ''}`}
+              onClick={() => setGranularityChoice('auto')}
+              title="根据所选时间跨度自动匹配最佳时间粒度"
+            >
+              自动{granularityChoice === 'auto' ? `(${granularityLabel(granularity)})` : ''}
+            </button>
+            <button type="button" className={`seg-btn ${granularityChoice === 'week' ? 'active' : ''}`} onClick={() => setGranularityChoice('week')}>周</button>
+            <button type="button" className={`seg-btn ${granularityChoice === 'month' ? 'active' : ''}`} onClick={() => setGranularityChoice('month')}>月</button>
+            <button type="button" className={`seg-btn ${granularityChoice === 'quarter' ? 'active' : ''}`} onClick={() => setGranularityChoice('quarter')}>季</button>
           </div>
+          {granularity !== 'week' && (
+            <div className="seg-group" data-agg-mode-group="1" title="月/季视图可切换为「周均」以消除 4 周月与 5 周月差异及残月断崖">
+              <button type="button" className={`seg-btn ${aggMode === 'sum' ? 'active' : ''}`} onClick={() => setAggMode('sum')}>总量</button>
+              <button type="button" className={`seg-btn ${aggMode === 'weekly_avg' ? 'active' : ''}`} onClick={() => setAggMode('weekly_avg')}>周均</button>
+            </div>
+          )}
           <select
             className="ctx-select v3-select v3-window-select"
             aria-label="滚动时间区间"
-            value={rollingWindow}
-            onChange={(e) => setRollingWindow(Number(e.target.value) as RollingWindow)}
+            value={isCustomDateRange ? 'custom' : String(rollingWindow)}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === 'custom') return;
+              setDateStart('');
+              setDateEnd('');
+              setRollingWindow(Number(v) as RollingWindow);
+            }}
           >
-            <option value={8}>8 周滚动（近 2 + 未来 6）</option>
-            <option value={12}>12 周滚动（近 4 + 未来 8）</option>
-            <option value={16}>16 周滚动（近 4 + 未来 12）</option>
+            <option value="8">8 周滚动（近 2 + 未来 6）</option>
+            <option value="12">12 周滚动（近 4 + 未来 8）</option>
+            <option value="16">16 周滚动（近 4 + 未来 12）</option>
+            {isCustomDateRange && (
+              <option value="custom">自定义区间（{rawWeekCount} 周）</option>
+            )}
           </select>
           <span className="v3-filter-label" style={{ marginLeft: 4 }}>日历区间</span>
           <input
@@ -796,7 +871,18 @@ export default function CockpitPage() {
             onChange={(e) => setDateEnd(e.target.value)}
           />
           {(dateStart || dateEnd) && (
-            <button type="button" className="btn btn-xs btn-soft" onClick={() => { setDateStart(''); setDateEnd(''); }}>恢复滚动区间</button>
+            <button type="button" className="btn btn-xs btn-soft" onClick={() => { setDateStart(''); setDateEnd(''); }}>恢复滚动</button>
+          )}
+          {!dateCheck.valid && (
+            <button
+              type="button"
+              className="btn btn-xs is-risk"
+              data-date-swap-btn="1"
+              onClick={() => { const s = dateStart; setDateStart(dateEnd); setDateEnd(s); }}
+              title={dateCheck.error}
+            >
+              日期反向 · 点此对调
+            </button>
           )}
         </div>
         <div className="v3-filter-group">
@@ -878,7 +964,11 @@ export default function CockpitPage() {
         <div className="card-head v3-chart-head">
           <div>
             <h3 className="card-title">
-              {category === 'all' ? '全公司' : `${category}品类`}产销平衡大盘（{rollingWindow} 周滚动趋势）
+              {category === 'all' ? '全公司' : `${category}品类`}产销平衡大盘（
+              {isCustomDateRange
+                ? `${dateStart || '起'} ~ ${dateEnd || '止'} · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}`
+                : `${rollingWindow} 周滚动趋势${granularity !== 'week' ? ` · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}` : ''}`}
+              ）
               <InfoTip text="柱=实际产出/计划 MPS 产出；深色实线=实际销量；主色虚线=未来预测需求；浅紫带=P10–P90；红色实线=有效产能；青绿点线=设计最大产能；亮橙虚线=推演对比需求。历史区纯白、未来区浅蓝。" />
             </h3>
             <p className="v3-chart-subtitle">
@@ -964,8 +1054,28 @@ export default function CockpitPage() {
           )}
         </div>
 
-        <div className="v3-chart-canvas" style={{ height: chartHeight }}>
-          <div className="v3-yaxis-unit" data-cockpit-yaxis-unit="1">单位：{activeChartUnit}</div>
+        {(() => {
+          const denseBarsHidden = view === 'balance' && shouldAutoHideBars(chartDataPoints.length);
+          const visibleHolidayIdx = pickVisibleHolidayIndices(
+            chartDataPoints.map((p) => p.season_anchor?.short),
+            chartDataPoints.length,
+          );
+          const lastHistPoint = [...chartDataPoints].reverse().find((p) => p.phase === 'history') ?? null;
+          const lastInvHistPoint = [...inventoryPoints].reverse().find((p) => p.phase === 'history') ?? null;
+          const showBalanceBrush = view === 'balance' && shouldShowBrush(chartDataPoints.length);
+          const showInvBrush = view === 'inventory' && shouldShowBrush(inventoryPoints.length);
+          const useStartAnchor = Boolean(lastHistPoint && lastForecast);
+          const useInvStartAnchor = Boolean(lastInvHistPoint && lastInvForecast);
+          const hasBarsRendered = !denseBarsHidden && (!hiddenSeries.has('actual_output') || !hiddenSeries.has('planned_output'));
+          return (
+        <>
+        {denseBarsHidden && (
+          <div className="v3-dense-hint" data-dense-bars-hint="1">
+            当前区间含 {chartDataPoints.length} 个时间点，已按高密度规范自动隐藏产出背景柱、保留清晰趋势线（悬停仍可查看产出明细，或拖动下方滑块局部放大）。
+          </div>
+        )}
+        <div className="v3-chart-canvas" style={{ height: chartHeight + (showBalanceBrush || showInvBrush ? 34 : 0) }}>
+          <div className="v3-yaxis-unit" data-cockpit-yaxis-unit="1">单位：{activeChartUnit}{effectiveAgg === 'weekly_avg' ? '/周' : ''}</div>
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
               <ComposedChart data={chartDataPoints} margin={{ top: 42, right: 66, left: 12, bottom: 20 }}>
@@ -977,12 +1087,13 @@ export default function CockpitPage() {
                 </defs>
                 {firstForecast && lastForecast && (
                   <ReferenceArea
-                    x1={firstForecast.axis}
+                    x1={useStartAnchor ? lastHistPoint!.axis : firstForecast.axis}
                     x2={lastForecast.axis}
                     ifOverflow="extendDomain"
                     shape={renderForecastZoneBg({
                       futureCount: forecastPoints.length,
-                      hasBars: true,
+                      hasBars: hasBarsRendered,
+                      anchorAtStart: useStartAnchor,
                       label: '',
                     })}
                   />
@@ -994,22 +1105,37 @@ export default function CockpitPage() {
                   axisLine={{ stroke: '#cbd5e1' }}
                   tickMargin={6}
                   interval={0}
-                  height={40}
-                  tick={(tickProps: { x?: number; y?: number; payload?: { value?: string } }) => {
+                  padding={{ left: hasBarsRendered ? 0 : 18, right: hasBarsRendered ? 0 : 14 }}
+                  height={42}
+                  tick={(tickProps: { x?: number; y?: number; index?: number; payload?: { value?: string } }) => {
                     const tx = Number(tickProps.x ?? 0);
                     const ty = Number(tickProps.y ?? 0);
                     const val = String(tickProps.payload?.value ?? '');
-                    const pt = chartDataPoints.find((p) => p.axis === val);
-                    const anc = pt?.season_anchor;
+                    const idx = typeof tickProps.index === 'number'
+                      ? tickProps.index
+                      : chartDataPoints.findIndex((p) => p.axis === val);
+                    const showTick = shouldShowAxisTick(idx, chartDataPoints.length, 12);
+                    const pt = idx >= 0 ? chartDataPoints[idx] : undefined;
+                    const anc = visibleHolidayIdx.has(idx) ? pt?.season_anchor : null;
+                    if (!showTick && !anc) return <g />;
                     return (
                       <g transform={`translate(${tx},${ty})`}>
-                        <text x={0} y={11} textAnchor="middle" fill="#64748b" fontSize={10.5}>
-                          {val}
-                        </text>
+                        {showTick && (
+                          <text
+                            x={0}
+                            y={11}
+                            textAnchor="middle"
+                            fill={pt?.isPartial ? '#94a3b8' : '#64748b'}
+                            fontSize={10.5}
+                            fontStyle={pt?.isPartial ? 'italic' : 'normal'}
+                          >
+                            {val}
+                          </text>
+                        )}
                         {anc && (
                           <text
                             x={0}
-                            y={25}
+                            y={27}
                             textAnchor="middle"
                             fill={anc.tone === 'trough' ? '#0284c7' : '#d97706'}
                             fontSize={9.5}
@@ -1036,10 +1162,10 @@ export default function CockpitPage() {
                 {!hiddenSeries.has('band') && (
                   <Area isAnimationActive={false} type="linear" dataKey="band" name="P10–P90" fill="url(#cockpitCiGrad)" stroke="none" activeDot={false} />
                 )}
-                {!hiddenSeries.has('actual_output') && (
+                {!denseBarsHidden && !hiddenSeries.has('actual_output') && (
                   <Bar isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#e2e8f0" stroke="#cbd5e1" strokeWidth={0.8} barSize={18} radius={[3, 3, 0, 0]} />
                 )}
-                {!hiddenSeries.has('planned_output') && (
+                {!denseBarsHidden && !hiddenSeries.has('planned_output') && (
                   <Bar isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#bfdbfe" stroke="#93c5fd" strokeWidth={0.8} fillOpacity={0.85} barSize={18} radius={[3, 3, 0, 0]} />
                 )}
                 {!hiddenSeries.has('actual_sales') && (
@@ -1059,14 +1185,15 @@ export default function CockpitPage() {
                 )}
                 {firstForecast && lastForecast && (
                   <ReferenceArea
-                    x1={firstForecast.axis}
+                    x1={useStartAnchor ? lastHistPoint!.axis : firstForecast.axis}
                     x2={lastForecast.axis}
                     isFront
                     ifOverflow="extendDomain"
                     shape={renderForecastSeamDivider({
                       futureCount: forecastPoints.length,
-                      hasBars: true,
-                      badgeText: '今日（预测起点）',
+                      hasBars: hasBarsRendered,
+                      anchorAtStart: useStartAnchor,
+                      badgeText: '今日',
                       badgeOffsetY: -22,
                     })}
                   />
@@ -1078,10 +1205,25 @@ export default function CockpitPage() {
                     list.push(ev);
                     byWeek.set(ev.week, list);
                   });
+                  const orderedWeeks = Array.from(byWeek.entries())
+                    .map(([wk, evs]) => ({
+                      wk,
+                      evs,
+                      ptIdx: chartDataPoints.findIndex((p) => p.week === wk),
+                      point: chartDataPoints.find((p) => p.week === wk),
+                    }))
+                    .filter((item) => item.point && item.point.forecast_need != null && item.ptIdx >= 0)
+                    .sort((a, b) => a.ptIdx - b.ptIdx);
+
                   const nodes: JSX.Element[] = [];
-                  byWeek.forEach((evs, wk) => {
-                    const point = chartDataPoints.find((p) => p.week === wk);
-                    if (!point || point.forecast_need == null) return;
+                  let prevPtIdx = -99;
+                  let prevStaggered = false;
+                  orderedWeeks.forEach(({ evs, ptIdx, point }) => {
+                    if (!point) return;
+                    const nearPrev = ptIdx - prevPtIdx <= 2;
+                    const liftExtra = nearPrev && !prevStaggered ? 20 : 0;
+                    prevStaggered = liftExtra > 0;
+                    prevPtIdx = ptIdx;
                     evs.forEach((e, idx) => {
                       const isGap = e.kind === 'gap';
                       nodes.push(
@@ -1099,10 +1241,14 @@ export default function CockpitPage() {
                           label={(props: { viewBox?: { x?: number; y?: number } }) => {
                             const cx = Number(props.viewBox?.x ?? 0);
                             const cy = Number(props.viewBox?.y ?? 0);
+                            // 若与相邻周事件接近，交替放在点上方 / 点下方（+22px），彻底避免顶部天花板挤撞
+                            const slotY = liftExtra > 0
+                              ? cy + 22 + idx * 22
+                              : Math.max(14, cy - 16 - (evs.length - 1) * 22) + idx * 22;
                             return (
                               <text
                                 x={cx}
-                                y={Math.max(14, cy - 14 - idx * 17)}
+                                y={slotY}
                                 textAnchor="middle"
                                 fill={isGap ? '#b91c1c' : '#b45309'}
                                 fontSize={10.5}
@@ -1121,23 +1267,41 @@ export default function CockpitPage() {
                   });
                   return nodes;
                 })()}
+                {showBalanceBrush && (
+                  <Brush
+                    dataKey="axis"
+                    height={22}
+                    stroke="#6366f1"
+                    fill="#f8fafc"
+                    travellerWidth={8}
+                  />
+                )}
               </ComposedChart>
             ) : (
               <ComposedChart data={inventoryPoints} margin={{ top: 44, right: 66, left: 12, bottom: 8 }}>
                 {firstInvForecast && lastInvForecast && (
                   <ReferenceArea
-                    x1={firstInvForecast.axis}
+                    x1={useInvStartAnchor ? lastInvHistPoint!.axis : firstInvForecast.axis}
                     x2={lastInvForecast.axis}
                     ifOverflow="extendDomain"
                     shape={renderForecastZoneBg({
                       futureCount: invForecastPoints.length,
                       hasBars: false,
+                      anchorAtStart: useInvStartAnchor,
                       label: `未来库存预测（未来${futureCount}周）`,
                     })}
                   />
                 )}
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
-                <XAxis dataKey="axis" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} interval={0} />
+                <XAxis
+                  dataKey="axis"
+                  tick={{ fontSize: 10.5, fill: '#64748b' }}
+                  tickLine={false}
+                  axisLine={{ stroke: '#cbd5e1' }}
+                  padding={{ left: 26, right: 16 }}
+                  minTickGap={28}
+                  interval="preserveStartEnd"
+                />
                 <YAxis
                   domain={yAxisCfg.domain}
                   ticks={yAxisCfg.ticks}
@@ -1156,7 +1320,7 @@ export default function CockpitPage() {
                     return (
                       <ChartTooltipCard
                         theme="light"
-                        title={row.week ? formatWeekTooltipTitle(row.week, row.phase === 'history' ? 'history' : 'forecast', anchorWeek, granularity, '未来预测') : `${row.axis || '—'} · 全网库存`}
+                        title={row.week ? (granularity === 'quarter' ? `${row.axis || '—'} · 全网库存` : formatWeekTooltipTitle(row.week, row.phase === 'history' ? 'history' : 'forecast', anchorWeek, granularity, '未来预测')) : `${row.axis || '—'} · 全网库存`}
                         rows={[
                           { label: row.week === anchorWeek ? 'W50 起点在库' : '预计在库库存', value: `${fmtNum(row.inventory, tooltipDecimals)} ${chartUnit}`, color: '#2563eb', bold: true },
                           ...(row.week === anchorWeek
@@ -1172,21 +1336,35 @@ export default function CockpitPage() {
                 <Line isAnimationActive={false} type="monotone" dataKey="safety_stock" name="安全库存线" stroke="#f59e0b" strokeWidth={1.8} strokeDasharray="6 4" dot={false} activeDot={false} connectNulls />
                 {firstInvForecast && lastInvForecast && (
                   <ReferenceArea
-                    x1={firstInvForecast.axis}
+                    x1={useInvStartAnchor ? lastInvHistPoint!.axis : firstInvForecast.axis}
                     x2={lastInvForecast.axis}
                     isFront
                     ifOverflow="extendDomain"
                     shape={renderForecastSeamDivider({
                       futureCount: invForecastPoints.length,
-                      badgeText: '今日（预测起点）',
+                      hasBars: false,
+                      anchorAtStart: useInvStartAnchor,
+                      badgeText: '今日',
                       badgeOffsetY: -24,
                     })}
+                  />
+                )}
+                {showInvBrush && (
+                  <Brush
+                    dataKey="axis"
+                    height={22}
+                    stroke="#2563eb"
+                    fill="#f8fafc"
+                    travellerWidth={8}
                   />
                 )}
               </ComposedChart>
             )}
           </ResponsiveContainer>
         </div>
+        </>
+          );
+        })()}
 
         <div className="v3-cap-view-strip" data-cap-view-strip="1">
           {capView === 'hours' ? (
@@ -1207,8 +1385,28 @@ export default function CockpitPage() {
         </div>
 
         <div className="v3-phase-strip is-cockpit" data-cockpit-phase-strip="1" style={{ '--seam': cockpitSeamFrac } as CSSProperties}>
-          <span className="is-history" style={{ width: `${cockpitSeamFrac * 100}%` }}>历史实绩（近 {histCount} 周）</span>
-          <span className="is-future" style={{ width: `${(1 - cockpitSeamFrac) * 100}%` }}>未来预测与计划（未来 {futureCount} 周）</span>
+          {histCount > 0 && (
+            <span
+              className="is-history"
+              style={{
+                flex: `${Math.max(0.14, cockpitSeamFrac)} 1 0%`,
+                minWidth: 108,
+              }}
+            >
+              {cockpitSeamFrac < 0.2 ? `历史（${histCount}周）` : `历史实绩（近 ${histCount} 周）`}
+            </span>
+          )}
+          {futureCount > 0 && (
+            <span
+              className="is-future"
+              style={{
+                flex: `${Math.max(0.14, 1 - cockpitSeamFrac)} 1 0%`,
+                minWidth: 112,
+              }}
+            >
+              {1 - cockpitSeamFrac < 0.22 ? `预测（${futureCount}周）` : `未来预测与计划（未来 ${futureCount} 周）`}
+            </span>
+          )}
         </div>
 
       </section>

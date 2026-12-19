@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Area, CartesianGrid, ComposedChart, Line,
+  Area, Brush, CartesianGrid, ComposedChart, Line,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
   ReferenceArea,
 } from 'recharts';
@@ -10,6 +10,20 @@ import { ChartTooltipCard, TooltipRow, fmtSignedQty, formatQtyAxis } from '../co
 import { RichHoverCard } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
+import {
+  type AggregationMode,
+  type EffectiveGranularity,
+  type GranularityChoice,
+  formatQuarterAxis,
+  granularityLabel,
+  isPartialPeriod,
+  pickVisibleHolidayIndices,
+  quarterKeyOf,
+  resolveGranularity,
+  shouldShowAxisTick,
+  shouldShowBrush,
+  validateDateRange,
+} from '../utils/timeSeries';
 import { useAppContext } from '../store/AppContext';
 import { formatMonthAxis, formatWeekAxis, formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
@@ -381,6 +395,8 @@ interface ChartPoint {
   eventDelta: number;
   activityCount: number;
   activities: Activity[];
+  bucketWeeks?: number;
+  isPartial?: boolean;
 }
 
 interface ForecastConfigData {
@@ -411,7 +427,7 @@ interface ForecastConfigData {
 }
 
 type Metric = 'qty' | 'amount';
-type Granularity = 'week' | 'month';
+// Granularity unified via utils/timeSeries
 type TreeFilter = 'all' | 'exception' | 'highbias';
 type RollingWindow = 8 | 12 | 16;
 
@@ -485,11 +501,13 @@ export default function DemandPage() {
   const [board, setBoard] = useState<Board | null>(null);
   const [detail, setDetail] = useState<SkuDetail | null>(null);
   const [metric, setMetric] = useState<Metric>('qty');
-  const [granularity, setGranularity] = useState<Granularity>('week');
+  const [granularityChoice, setGranularityChoice] = useState<GranularityChoice>('auto');
+  const [aggMode, setAggMode] = useState<AggregationMode>('weekly_avg');
   const [rollingWindow, setRollingWindow] = useState<RollingWindow>(12);
   const [dateStart, setDateStart] = useState<string>('');
   const [dateEnd, setDateEnd] = useState<string>('');
   const isCustomDateRange = Boolean(dateStart || dateEnd);
+  const dateCheck = validateDateRange(dateStart, dateEnd);
   const { histN, futureN } = windowSplit(rollingWindow);
   const [selectedNodeId, setSelectedNodeId] = useState('root');
   const [expanded, setExpanded] = useState<Set<string>>(new Set(['root']));
@@ -568,6 +586,10 @@ export default function DemandPage() {
   }, [version, factory, refreshTick, pushToast]);
 
   useEffect(() => {
+    if (!dateCheck.valid) {
+      pushToast('err', dateCheck.error || '起止日期无效');
+      return;
+    }
     let alive = true;
     apiGet<ScopeData>('/demand/scope', {
       version: version || undefined,
@@ -582,6 +604,7 @@ export default function DemandPage() {
   }, [version, factory, futureN, dateStart, dateEnd, refreshTick, pushToast]);
 
   useEffect(() => {
+    if (!dateCheck.valid) return;
     let alive = true;
     apiGet<Board>('/demand/consensus', {
       version: version || undefined,
@@ -916,20 +939,29 @@ export default function DemandPage() {
       lastHistPoint.upliftBand = [lastHistPoint.actual, lastHistPoint.actual];
       lastHistPoint.dragBand = [lastHistPoint.actual, lastHistPoint.actual];
     }
-    if (granularity === 'week') return points;
+    const effGran: EffectiveGranularity = resolveGranularity(granularityChoice, points.length);
+    const effAgg: AggregationMode = effGran === 'week' ? 'sum' : aggMode;
+    if (effGran === 'week') return points;
     const groups = new Map<string, ChartPoint[]>();
-    points.forEach((p) => groups.set(monthKey(p.key), [...(groups.get(monthKey(p.key)) || []), p]));
-    const monthly = Array.from(groups.entries()).map<ChartPoint>(([mk, rows]) => {
-      const sum = (pick: (p: ChartPoint) => number | null) => rows.reduce((acc, p) => acc + Number(pick(p) || 0), 0);
+    points.forEach((p) => {
+      const gk = effGran === 'quarter' ? quarterKeyOf(p.key) : monthKey(p.key);
+      groups.set(gk, [...(groups.get(gk) || []), p]);
+    });
+    const aggregated = Array.from(groups.entries()).map<ChartPoint>(([gk, rows]) => {
+      const bw = rows.length;
+      const div = effAgg === 'weekly_avg' ? Math.max(1, bw) : 1;
+      const sum = (pick: (p: ChartPoint) => number | null) => rows.reduce((acc, p) => acc + Number(pick(p) || 0), 0) / div;
       const history = rows.every((p) => p.phase === 'history');
       const mBase = history ? null : Number(sum((p) => p.baseline).toFixed(1));
       const mCons = history ? null : Number(sum((p) => p.consensus).toFixed(1));
       const hasYoy = rows.some((p) => p.yoy != null);
       const mAnchor = rows.find((p) => p.seasonAnchor)?.seasonAnchor ?? null;
+      const partial = isPartialPeriod(effGran, bw);
+      const baseLabel = effGran === 'quarter' ? formatQuarterAxis(gk) : formatMonthAxis(gk);
       return {
         ...rows[0],
-        key: `${mk}-01`,
-        label: formatMonthAxis(mk),
+        key: effGran === 'quarter' ? gk : `${gk}-01`,
+        label: partial ? `${baseLabel}(${bw}周)` : baseLabel,
         phase: history ? 'history' : 'forecast',
         actual: history ? Number(sum((p) => p.actual).toFixed(1)) : null,
         restored: history ? Number(sum((p) => p.restored).toFixed(1)) : null,
@@ -944,18 +976,25 @@ export default function DemandPage() {
         eventDelta: sum((p) => p.eventDelta),
         activityCount: rows.reduce((acc, p) => acc + p.activityCount, 0),
         activities: rows.flatMap((p) => p.activities || []),
+        bucketWeeks: bw,
+        isPartial: partial,
       };
     });
-    const lastHistMonth = [...monthly].reverse().find((p) => p.phase === 'history');
-    if (lastHistMonth && lastHistMonth.actual != null) {
-      lastHistMonth.baseline = lastHistMonth.actual;
-      lastHistMonth.consensus = lastHistMonth.actual;
-      lastHistMonth.band = [lastHistMonth.actual, lastHistMonth.actual];
-      lastHistMonth.upliftBand = [lastHistMonth.actual, lastHistMonth.actual];
-      lastHistMonth.dragBand = [lastHistMonth.actual, lastHistMonth.actual];
+    const lastHistBucket = [...aggregated].reverse().find((p) => p.phase === 'history');
+    if (lastHistBucket && lastHistBucket.actual != null) {
+      lastHistBucket.baseline = lastHistBucket.actual;
+      lastHistBucket.consensus = lastHistBucket.actual;
+      lastHistBucket.band = [lastHistBucket.actual, lastHistBucket.actual];
+      lastHistBucket.upliftBand = [lastHistBucket.actual, lastHistBucket.actual];
+      lastHistBucket.dragBand = [lastHistBucket.actual, lastHistBucket.actual];
     }
-    return monthly;
-  }, [scope, activeBoard, overview, sandbox.active, selectedNodeId, selectedNode, granularity, metric, nodeRatio, histN, futureN, anchorWeek, anchorYear]);
+    return aggregated;
+  }, [scope, activeBoard, overview, sandbox.active, selectedNodeId, selectedNode, granularityChoice, aggMode, metric, nodeRatio, histN, futureN, anchorWeek, anchorYear]);
+
+  const rawHistWeeks = useMemo(() => new Set((scope?.flat_history ?? []).map((r) => r.week_start)).size || histN, [scope, histN]);
+  const rawWeekSpan = rawHistWeeks + (activeBoard?.weeks?.length ?? futureN);
+  const granularity: EffectiveGranularity = resolveGranularity(granularityChoice, rawWeekSpan);
+  const effectiveAgg: AggregationMode = granularity === 'week' ? 'sum' : aggMode;
 
   const histPointCount = chartData.filter((p) => p.phase === 'history').length;
   const totalPointCount = chartData.length;
@@ -1620,16 +1659,26 @@ export default function DemandPage() {
     const noteParts: string[] = [];
     if (pt.seasonAnchor?.reason) noteParts.push(pt.seasonAnchor.reason);
     if (pt.yoyShiftNote) noteParts.push(pt.yoyShiftNote);
+    if (pt.isPartial) {
+      badgeParts.unshift(`不完整${granularity === 'quarter' ? '季' : '月'} · 仅含 ${pt.bucketWeeks} 周`);
+      if (effectiveAgg === 'sum') {
+        noteParts.unshift(`该${granularity === 'quarter' ? '季度' : '自然月'}仅包含 ${pt.bucketWeeks} 周，可切「周均」平滑对比`);
+      }
+    }
     return (
       <ChartTooltipCard
         theme="light"
         minWidth={302}
-        title={formatWeekTooltipTitle(pt.key, pt.phase, anchorWeek, granularity, '未来共识')}
+        title={
+          granularity === 'quarter'
+            ? `${pt.label} · ${pt.phase === 'history' ? '历史实绩' : '未来共识'}${effectiveAgg === 'weekly_avg' ? '（周均）' : ''}`
+            : `${formatWeekTooltipTitle(pt.key, pt.phase, anchorWeek, granularity, '未来共识')}${effectiveAgg === 'weekly_avg' ? '（周均）' : ''}`
+        }
         badge={badgeParts.length ? badgeParts.join(' · ') : undefined}
-        badgeTone={pt.activityCount > 0 ? 'risk' : (pt.seasonAnchor?.tone === 'trough' ? 'neutral' : 'forecast')}
+        badgeTone={pt.isPartial ? 'risk' : (pt.activityCount > 0 ? 'risk' : (pt.seasonAnchor?.tone === 'trough' ? 'neutral' : 'forecast'))}
         rows={rows}
         note={noteParts.length ? noteParts.join('；') : undefined}
-        noteTone={pt.seasonAnchor?.tone === 'peak' ? 'warn' : 'neutral'}
+        noteTone={pt.isPartial || pt.seasonAnchor?.tone === 'peak' ? 'warn' : 'neutral'}
       />
     );
   };
@@ -1647,16 +1696,21 @@ export default function DemandPage() {
           <select
             className="ctx-select v3-select v3-window-select"
             aria-label="滚动时间区间"
-            value={rollingWindow}
+            value={isCustomDateRange ? 'custom' : String(rollingWindow)}
             onChange={(e) => {
-              setRollingWindow(Number(e.target.value) as RollingWindow);
+              const v = e.target.value;
+              if (v === 'custom') return;
+              setRollingWindow(Number(v) as RollingWindow);
               setDateStart('');
               setDateEnd('');
             }}
           >
-            <option value={8}>8 周滚动（近 2 + 未来 6）</option>
-            <option value={12}>12 周滚动（近 4 + 未来 8）</option>
-            <option value={16}>16 周滚动（近 4 + 未来 12）</option>
+            <option value="8">8 周滚动（近 2 + 未来 6）</option>
+            <option value="12">12 周滚动（近 4 + 未来 8）</option>
+            <option value="16">16 周滚动（近 4 + 未来 12）</option>
+            {isCustomDateRange && (
+              <option value="custom">自定义区间（{rawWeekSpan} 周）</option>
+            )}
           </select>
           <div className="v3-daterange-group" data-demand-daterange="1" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <input
@@ -1694,11 +1748,36 @@ export default function DemandPage() {
                 恢复滚动
               </button>
             )}
+            {!dateCheck.valid && (
+              <button
+                type="button"
+                className="btn btn-xs is-risk"
+                data-date-swap-btn="1"
+                onClick={() => { const s = dateStart; setDateStart(dateEnd); setDateEnd(s); }}
+                title={dateCheck.error}
+              >
+                日期反向 · 点此对调
+              </button>
+            )}
           </div>
-          <div className="seg-group">
-            <button className={`seg-btn ${granularity === 'week' ? 'active' : ''}`} onClick={() => setGranularity('week')}>周</button>
-            <button className={`seg-btn ${granularity === 'month' ? 'active' : ''}`} onClick={() => setGranularity('month')}>月</button>
+          <div className="seg-group" data-granularity-group="1">
+            <button
+              type="button"
+              className={`seg-btn ${granularityChoice === 'auto' ? 'active' : ''}`}
+              onClick={() => setGranularityChoice('auto')}
+            >
+              自动{granularityChoice === 'auto' ? `(${granularityLabel(granularity)})` : ''}
+            </button>
+            <button type="button" className={`seg-btn ${granularityChoice === 'week' ? 'active' : ''}`} onClick={() => setGranularityChoice('week')}>周</button>
+            <button type="button" className={`seg-btn ${granularityChoice === 'month' ? 'active' : ''}`} onClick={() => setGranularityChoice('month')}>月</button>
+            <button type="button" className={`seg-btn ${granularityChoice === 'quarter' ? 'active' : ''}`} onClick={() => setGranularityChoice('quarter')}>季</button>
           </div>
+          {granularity !== 'week' && (
+            <div className="seg-group" data-agg-mode-group="1" title="月/季视图可切为「周均」以消除残月与 4/5 周差异">
+              <button type="button" className={`seg-btn ${aggMode === 'sum' ? 'active' : ''}`} onClick={() => setAggMode('sum')}>总量</button>
+              <button type="button" className={`seg-btn ${aggMode === 'weekly_avg' ? 'active' : ''}`} onClick={() => setAggMode('weekly_avg')}>周均</button>
+            </div>
+          )}
           <div className="seg-group">
             <button className={`seg-btn ${metric === 'amount' ? 'active' : ''}`} onClick={() => setMetric('amount')}>金额 万元</button>
             <button className={`seg-btn ${metric === 'qty' ? 'active' : ''}`} onClick={() => setMetric('qty')}>数量 箱</button>
@@ -1866,7 +1945,7 @@ export default function DemandPage() {
             >
               产销共识矩阵与对账
             </button>
-            <span className="v125-canvas-tab-hint">范围：{scopedLabel} · 未来 {futureN} 周</span>
+            <span className="v125-canvas-tab-hint">范围：{scopedLabel} · 未来 {activeFutureN} 周</span>
           </div>
 
           {demandCanvasTab === 'curve' ? (
@@ -2050,45 +2129,68 @@ export default function DemandPage() {
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
                 {(() => {
                   const futurePts = chartData.filter((pt) => pt.phase === 'forecast');
+                  const lastHist = [...chartData].reverse().find((pt) => pt.phase === 'history');
                   const firstFut = futurePts[0];
                   const lastFut = futurePts[futurePts.length - 1];
                   if (!firstFut || !lastFut) return null;
+                  const useAnchorStart = Boolean(lastHist);
                   return (
                     <ReferenceArea
-                      x1={firstFut.label}
+                      x1={useAnchorStart ? lastHist!.label : firstFut.label}
                       x2={lastFut.label}
                       ifOverflow="extendDomain"
                       shape={renderForecastZoneBg({
                         futureCount: futurePts.length,
                         hasBars: false,
+                        anchorAtStart: useAnchorStart,
                         label: `未来共识预测（${activeFutureN} 周）`,
                       })}
                     />
                   );
                 })()}
+                {(() => {
+                  const visibleHolidays = pickVisibleHolidayIndices(
+                    chartData.map((p) => p.seasonAnchor?.short),
+                    chartData.length,
+                  );
+                  return (
                 <XAxis
                   dataKey="label"
                   tickLine={false}
                   axisLine={{ stroke: '#cbd5e1' }}
-                  minTickGap={4}
+                  interval={0}
                   tickMargin={6}
-                  height={40}
-                  padding={{ left: 0, right: 0 }}
-                  tick={(tickProps: { x?: number; y?: number; payload?: { value?: string } }) => {
+                  height={42}
+                  padding={{ left: 16, right: 14 }}
+                  tick={(tickProps: { x?: number; y?: number; index?: number; payload?: { value?: string } }) => {
                     const tx = Number(tickProps.x ?? 0);
                     const ty = Number(tickProps.y ?? 0);
                     const val = String(tickProps.payload?.value ?? '');
-                    const pt = chartData.find((p) => p.label === val);
-                    const anc = pt?.seasonAnchor;
+                    const idx = typeof tickProps.index === 'number'
+                      ? tickProps.index
+                      : chartData.findIndex((p) => p.label === val);
+                    const showTick = shouldShowAxisTick(idx, chartData.length, 12);
+                    const pt = idx >= 0 ? chartData[idx] : undefined;
+                    const anc = visibleHolidays.has(idx) ? pt?.seasonAnchor : null;
+                    if (!showTick && !anc) return <g />;
                     return (
                       <g transform={`translate(${tx},${ty})`}>
-                        <text x={0} y={11} textAnchor="middle" fill="#64748b" fontSize={10.5}>
-                          {val}
-                        </text>
+                        {showTick && (
+                          <text
+                            x={0}
+                            y={11}
+                            textAnchor="middle"
+                            fill={pt?.isPartial ? '#94a3b8' : '#64748b'}
+                            fontSize={10.5}
+                            fontStyle={pt?.isPartial ? 'italic' : 'normal'}
+                          >
+                            {val}
+                          </text>
+                        )}
                         {anc && (
                           <text
                             x={0}
-                            y={25}
+                            y={27}
                             textAnchor="middle"
                             fill={anc.tone === 'trough' ? '#0284c7' : '#d97706'}
                             fontSize={9.5}
@@ -2101,6 +2203,8 @@ export default function DemandPage() {
                     );
                   }}
                 />
+                  );
+                })()}
                 <YAxis domain={yAxisCfg.domain} ticks={yAxisCfg.ticks} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={52} />
                 <Tooltip content={chartTooltip} cursor={{ stroke: '#7c3aed', strokeDasharray: '3 3' }} />
                 {!hiddenDemandSeries.has('band') && (
@@ -2160,34 +2264,51 @@ export default function DemandPage() {
                 )}
                 {(() => {
                   const futurePts = chartData.filter((pt) => pt.phase === 'forecast');
+                  const lastHist = [...chartData].reverse().find((pt) => pt.phase === 'history');
                   const firstFut = futurePts[0];
                   const lastFut = futurePts[futurePts.length - 1];
                   if (!firstFut || !lastFut) return null;
+                  const useAnchorStart = Boolean(lastHist);
                   return (
                     <ReferenceArea
-                      x1={firstFut.label}
+                      x1={useAnchorStart ? lastHist!.label : firstFut.label}
                       x2={lastFut.label}
                       isFront
                       ifOverflow="extendDomain"
                       shape={renderForecastSeamDivider({
                         futureCount: futurePts.length,
                         hasBars: false,
+                        anchorAtStart: useAnchorStart,
+                        minBadgeX: 78,
                         badgeText: '今日',
                         badgeOffsetY: -22,
                       })}
                     />
                   );
                 })()}
+                {shouldShowBrush(chartData.length) && (
+                  <Brush
+                    dataKey="label"
+                    height={22}
+                    stroke="#6d28d9"
+                    fill="#f8fafc"
+                    travellerWidth={8}
+                  />
+                )}
               </ComposedChart>
             </ResponsiveContainer>
           </div>
           <div className="v3-phase-strip" style={{ '--seam': seamFrac } as CSSProperties}>
-            <span className="is-history" style={{ width: `${seamFrac * 100}%`, flex: 'none' }}>历史实绩（近 {histN} 周）</span>
-            <span className="is-future" style={{ width: `${(1 - seamFrac) * 100}%`, flex: 'none' }}>未来预测与计划（未来 {futureN} 周）</span>
+            <span className="is-history" style={{ flex: `${Math.max(0.14, seamFrac)} 1 0%`, minWidth: 108 }}>
+              {seamFrac < 0.2 ? `历史（${rawHistWeeks}周）` : `历史实绩（近 ${rawHistWeeks} 周）`}
+            </span>
+            <span className="is-future" style={{ flex: `${Math.max(0.14, 1 - seamFrac)} 1 0%`, minWidth: 112 }}>
+              {1 - seamFrac < 0.22 ? `预测（${activeFutureN}周）` : `未来预测与计划（未来 ${activeFutureN} 周）`}
+            </span>
           </div>
           <div className="v3-demand-chart-foot">
             <span>当前范围：<strong>{scopedLabel}</strong> · {scopedRow ? `优选模型 ${scopedRow.selected_model || detail?.model_selection?.selected_model || 'LightGBM'}` : '集团组合预测'}</span>
-            <span>未来 {futureN} 周共识 <strong>{fmtNum(ledgerTotal, 0)} {displayUnit}</strong></span>
+            <span>未来 {activeFutureN} 周共识 <strong>{fmtNum(ledgerTotal, 0)} {displayUnit}</strong></span>
           </div>
           </section>
           ) : (
@@ -2820,7 +2941,7 @@ export default function DemandPage() {
               <div className="is-pull"><span>促后透支（回落）</span><strong>{ledgerPull > 0 ? `−${fmtNum(ledgerPull, 0)}` : '0'}</strong></div>
               <div className="is-total"><span>最终预测</span><strong>{fmtNum(ledgerTotal, 0)} 箱</strong></div>
             </div>
-            <div className="v3-ledger-formula">{ledgerFormulaPlain}（未来 {futureN} 周 · 与顶部 KPI、共识矩阵合计一致）</div>
+            <div className="v3-ledger-formula">{ledgerFormulaPlain}（未来 {activeFutureN} 周 · 与顶部 KPI、共识矩阵合计一致）</div>
             <div className="v3-ledger-meta">
               <span>优选模型 <strong>{scopedRow.selected_model || 'LightGBM'}</strong></span>
               <span>预测误差 <strong>{scopedRow.wape_with_events ?? scopedRow.wape_baseline ?? '—'}%</strong></span>
@@ -2853,7 +2974,7 @@ export default function DemandPage() {
               <div className="is-pull"><span>促后透支（回落）</span><strong>{ledgerPull > 0 ? `−${fmtNum(ledgerPull, 0)}` : '0'}</strong></div>
               <div className="is-total"><span>聚合最终预测</span><strong>{fmtNum(ledgerTotal, 0)}</strong></div>
             </div>
-            <div className="v3-ledger-formula">{ledgerFormulaPlain}（未来 {futureN} 周）</div>
+            <div className="v3-ledger-formula">{ledgerFormulaPlain}（未来 {activeFutureN} 周）</div>
             <div className="v3-ledger-meta">
               <span>审阅范围 <strong>{scopedLabel}</strong></span>
               <span>SKU <strong>{ledgerRows.length}</strong></span>
@@ -2900,7 +3021,7 @@ export default function DemandPage() {
                 <div className="v3-ledger-note">历史数据清洗通过，无未过滤的异常尖峰。</div>
               )}
             </div>
-            <div className="v3-ledger-note">聚合口径：先由 SPU 共识预测汇总到{selectedNode?.level === 'category' ? '品类' : '集团'}，贡献排名按未来 {futureN} 周预测总量；异常按待审活动数与预测误差降序。点击任意 SKU 可下钻查看白盒账单。</div>
+            <div className="v3-ledger-note">聚合口径：先由 SPU 共识预测汇总到{selectedNode?.level === 'category' ? '品类' : '集团'}，贡献排名按未来 {activeFutureN} 周预测总量；异常按待审活动数与预测误差降序。点击任意 SKU 可下钻查看白盒账单。</div>
           </div>
         )}
       </SlideDrawer>

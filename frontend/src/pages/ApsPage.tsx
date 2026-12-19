@@ -2193,7 +2193,7 @@ export default function ApsPage() {
         <div className="v3-track-freeze-line" style={{ left: `${freezePct}%` }} />
 
         {/* 14 天可拖拽放置网格单元 */}
-        <div className="v3-track-grid" style={{ gridTemplateColumns: `repeat(${horizonDays}, minmax(0, 1fr))` }}>
+        <div className="v3-track-grid" style={{ gridTemplateColumns: `repeat(${horizonDays}, minmax(${horizonDays > 21 ? 46 : 0}px, 1fr))` }}>
           {dayLabels.map((d, idx) => {
             const cellKey = `${lineCode}-${d.date}`;
             const isOver = dragHoverKey === cellKey;
@@ -2963,7 +2963,7 @@ export default function ApsPage() {
         </div>
 
         <div
-          className={`v3-gantt-wrap zoom-${ganttZoom} ${draggingMoId ? 'is-dragging-active' : ''}`}
+          className={`v3-gantt-wrap zoom-${ganttZoom} ${horizonDays > 21 ? 'is-wide-horizon' : ''} ${draggingMoId ? 'is-dragging-active' : ''}`}
           data-gantt-zoom-level={ganttZoom}
           style={{ '--gantt-canvas-w': ganttZoom === 'hour' ? '2380px' : ganttZoom === 'shift' ? '1500px' : '100%' } as CSSProperties}
         >
@@ -2983,7 +2983,7 @@ export default function ApsPage() {
           {/* 14 天日期表头 */}
           <div className="v3-gantt-days-row">
             <div className="v3-gantt-lane-col is-sub">东莞一厂 / 佛山二厂（{lines.length} 线）</div>
-            <div className="v3-gantt-days-grid" style={{ gridTemplateColumns: `repeat(${horizonDays}, minmax(0, 1fr))` }}>
+            <div className="v3-gantt-days-grid" style={{ gridTemplateColumns: `repeat(${horizonDays}, minmax(${horizonDays > 21 ? 46 : 0}px, 1fr))` }}>
               {dayLabels.map((d, idx) => (
                 <div
                   key={d.date}
@@ -3080,7 +3080,7 @@ export default function ApsPage() {
 
                   <div className="v3-gantt-track-col">
                     {/* 14天产线×日期容量上限与多SKU汇总负荷条（点击任意格调节班次/加班/停线） */}
-                    <div className="v3-gantt-daily-strip" style={{ gridTemplateColumns: `repeat(${horizonDays}, minmax(0, 1fr))` }}>
+                    <div className="v3-gantt-daily-strip" style={{ gridTemplateColumns: `repeat(${horizonDays}, minmax(${horizonDays > 21 ? 46 : 0}px, 1fr))` }}>
                       {dayLabels.map((dl, idx) => {
                         const cell = dayCells[idx] || {
                           day_idx: idx,

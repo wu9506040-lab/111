@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  Area, Brush, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { apiGet, apiPost, apiPut, fmtNum } from '../api/client';
+import { shouldShowBrush, validateDateRange } from '../utils/timeSeries';
 import { ChartTooltipCard, type TooltipRow } from '../components/ChartUtils';
 import { RichHoverCard } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
@@ -454,7 +455,17 @@ export default function SopPage() {
     }
   }, [searchParams]);
 
+  const sopDateCheck = validateDateRange(startDate, endDate);
+  const sopSpanDays = startDate && endDate && sopDateCheck.valid
+    ? Math.max(0, Math.round((Date.parse(endDate) - Date.parse(startDate)) / 86400000))
+    : 0;
+  const sopTruncatedHint = Boolean(startDate && endDate && sopDateCheck.valid && sopSpanDays > 182);
+
   const loadData = useCallback(() => {
+    if (!sopDateCheck.valid) {
+      pushToast('err', sopDateCheck.error || '起止日期无效');
+      return () => {};
+    }
     let alive = true;
     setLoading(true);
     Promise.all([
@@ -484,7 +495,7 @@ export default function SopPage() {
         if (alive) setLoading(false);
       });
     return () => { alive = false; };
-  }, [version, factory, whFilter, catFilter, horizonWeeks, startDate, endDate, pushToast]);
+  }, [version, factory, whFilter, catFilter, horizonWeeks, startDate, endDate, sopDateCheck.valid, pushToast]);
 
   useEffect(() => {
     return loadData();
@@ -867,6 +878,17 @@ export default function SopPage() {
                     title="重置为快捷跨度"
                   >
                     清空
+                  </button>
+                )}
+                {!sopDateCheck.valid && (
+                  <button
+                    type="button"
+                    className="btn btn-xs is-risk"
+                    data-date-swap-btn="1"
+                    onClick={() => { const s = startDate; setStartDate(endDate); setEndDate(s); }}
+                    title={sopDateCheck.error}
+                  >
+                    日期反向 · 点此对调
                   </button>
                 )}
               </div>
@@ -1298,11 +1320,23 @@ export default function SopPage() {
                         <span><i style={{ background: '#64748b' }} />安全库存红线</span>
                       </div>
                     </div>
-                    <div style={{ width: '100%', height: 175 }}>
+                    {sopTruncatedHint && (
+                      <div className="v3-dense-hint" data-sop-cap-hint="1">
+                        所选区间超过半年（约 {Math.round(sopSpanDays / 7)} 周）：库存安全水位推演自当前基准周起最长支持 26 周，已自动对齐推演上限，可拖动下方滑块聚焦局部周次。
+                      </div>
+                    )}
+                    <div style={{ width: '100%', height: shouldShowBrush(liveProjection.length) ? 208 : 178 }}>
                       <ResponsiveContainer>
                         <ComposedChart data={liveProjection} margin={{ top: 18, right: 16, left: 0, bottom: 0 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                          <XAxis dataKey="week" tick={{ fontSize: 11, fill: '#64748b' }} tickMargin={6} padding={{ left: 16, right: 16 }} />
+                          <XAxis
+                            dataKey="week"
+                            tick={{ fontSize: 11, fill: '#64748b' }}
+                            tickMargin={6}
+                            minTickGap={28}
+                            interval="preserveStartEnd"
+                            padding={{ left: 20, right: 20 }}
+                          />
                           <YAxis tick={{ fontSize: 11, fill: '#64748b' }} width={52} domain={yAxisDomain} />
                           <Tooltip content={<ProjectionTooltip />} />
                           {yAxisDomain[0] < 0 && (
@@ -1367,6 +1401,15 @@ export default function SopPage() {
                               />
                             );
                           })()}
+                          {shouldShowBrush(liveProjection.length) && (
+                            <Brush
+                              dataKey="week"
+                              height={22}
+                              stroke="#0f766e"
+                              fill="#f8fafc"
+                              travellerWidth={8}
+                            />
+                          )}
                         </ComposedChart>
                       </ResponsiveContainer>
                     </div>

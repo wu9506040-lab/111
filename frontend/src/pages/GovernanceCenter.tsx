@@ -533,7 +533,7 @@ export default function GovernanceCenter() {
                     <ResponsiveContainer>
                       <LineChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                        <XAxis dataKey="date" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={false} />
+                        <XAxis dataKey="date" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={false} minTickGap={24} interval="preserveStartEnd" />
                         <YAxis
                           tick={{ fontSize: 10.5, fill: '#64748b' }}
                           tickLine={false}

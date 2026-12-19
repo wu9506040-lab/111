@@ -8495,3 +8495,69 @@ body {
   background: #e2e8f0 !important;
   border: 1px solid #cbd5e1 !important;
 }
+
+/* === v12.5.1 全站时序图表降噪、残月提示、APS 长视界横滚与 1280 紧凑筛选栏 === */
+.v3-dense-hint {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.v3-phase-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+}
+.v3-phase-strip > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.v3-gantt-wrap.is-wide-horizon {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.v3-gantt-wrap.is-wide-horizon .v3-gantt-lane-col {
+  position: sticky;
+  left: 0;
+  z-index: 6;
+  background: #ffffff;
+  box-shadow: 2px 0 6px rgba(15, 23, 42, 0.05);
+}
+.v3-gantt-wrap.is-wide-horizon .v3-gantt-days-row .v3-gantt-lane-col,
+.v3-gantt-wrap.is-wide-horizon .v3-gantt-zone-row .v3-gantt-lane-col {
+  background: #f8fafc;
+}
+.v3-gantt-wrap.is-wide-horizon .v3-gantt-day-cell {
+  min-width: 46px;
+}
+@media (max-width: 1366px) {
+  .v3-filter-bar {
+    gap: 6px 8px;
+    padding: 8px 12px;
+  }
+  .v3-filter-bar .v3-filter-group {
+    gap: 5px;
+  }
+  .v3-filter-bar .v3-date-input {
+    width: 108px;
+    padding: 0 5px;
+    font-size: 11.5px;
+  }
+  .v3-filter-bar .v3-window-select {
+    max-width: 158px;
+    font-size: 11.5px;
+  }
+  .v3-filter-bar .seg-btn {
+    padding: 3px 7px;
+    font-size: 11.5px;
+  }
+  .v3-filter-bar .v3-updated {
+    display: none;
+  }
+}

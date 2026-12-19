@@ -391,7 +391,7 @@ export default function SopPage() {
     }
     const stamp = new Date().toISOString().slice(0, 10);
     const rows = [
-      ['SKU编码', '商品名称', '品类', '主销售渠道', '渠道效期红线', '总保质期(天)', '剩余保质期(天)', '剩余占比(%)', '有效可用(箱)', '临期拦截(箱)', '状态', '建议止损清货渠道', '预计折价回收(元)', '预计净止损收益(元)'],
+      ['SKU编码', '商品名称', '品类', '主销售渠道', '渠道效期红线', '总保质期(天)', '剩余保质期(天)', '剩余占比(%)', '有效可用(箱)', '临期拦截(箱)', '状态', '建议止损清货渠道', '清仓现金回笼(元)', '较报废少亏(元·非净利)'],
       ...items.map((r) => [
         r.sku_id, r.sku_name, r.category, r.main_channel, r.gate_desc,
         r.total_shelf_life_days, r.remaining_days, r.remaining_ratio_pct,
@@ -1484,7 +1484,7 @@ export default function SopPage() {
                   渠道拦截 {expiryBoard?.summary?.blocked_sku_count ?? 0} 个 SKU / {fmtNum(expiryBoard?.summary?.at_risk_expiry_qty ?? 0, 0)} 箱
                 </span>
                 <span className="pill pill-info tnum">
-                  折价止损预计挽回 ¥{fmtNum(expiryBoard?.summary?.clearance_recovery_wan ?? 0, 2)} 万
+                  清仓现金回笼 ¥{fmtNum(expiryBoard?.summary?.clearance_recovery_wan ?? 0, 2)} 万（非净利）
                 </span>
                 <button
                   type="button"
@@ -1508,7 +1508,7 @@ export default function SopPage() {
                     <th className="num">渠道拦截风险</th>
                     <th>状态</th>
                     <th>建议止损渠道</th>
-                    <th className="num">预计净止损</th>
+                    <th className="num" title="清仓回笼现金减去清货费用，表示较直接报废减少的现金损失（非净利润）">较报废少亏</th>
                   </tr>
                 </thead>
                 <tbody>

@@ -667,10 +667,10 @@ export default function GlobalSimBar() {
                 data-basket-input="1"
                 value={inputText}
                 rows={2}
-                placeholder="输入一条消息、客户反馈或你的判断，例如：经销商反馈年货礼盒订单比预期多 30%"
+                placeholder="输入一条消息、客户反馈或你的判断，例如：经销商反馈年货礼盒订单比预期多 30%（按 Enter 直接加入，Shift+Enter 换行）"
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     void handleAdd();
                   }
@@ -1168,7 +1168,7 @@ export default function GlobalSimBar() {
                 value={saveName}
                 onChange={(e) => setSaveName(e.target.value)}
                 placeholder="输入留痕方案名（如：加开夜班保交付）"
-                style={{ width: 220, height: 28, fontSize: 12 }}
+                style={{ width: 265, height: 28, fontSize: 12 }}
               />
               <input
                 type="text"

@@ -42,7 +42,11 @@ CANONICAL_TABLES: dict[str, dict[str, Any]] = {
     "skus": {
         "label": "SKU 主数据 (skus)",
         "required": ["sku_id", "sku_name"],
-        "optional": ["category", "main_line", "factory_code", "main_channel", "unit", "status", "demand_class", "shelf_life_days"],
+        "optional": [
+            "category", "main_line", "factory_code", "main_channel",
+            "unit", "status", "demand_class", "shelf_life_days",
+            "unit_price", "unit_cost", "gross_margin",
+        ],
         "aliases": {
             "sku_id": ["sku_id", "sku", "sku编码", "商品编码", "货号", "品号", "产品编码"],
             "sku_name": ["sku_name", "商品名称", "品名", "产品名称", "名称"],
@@ -54,6 +58,9 @@ CANONICAL_TABLES: dict[str, dict[str, Any]] = {
             "status": ["status", "状态", "商品状态", "在售状态"],
             "demand_class": ["demand_class", "ABC", "XYZ", "需求分类", "分类"],
             "shelf_life_days": ["shelf_life_days", "保质期", "保质期天"],
+            "unit_price": ["unit_price", "单价", "出厂价", "销售单价", "含税单价", "price"],
+            "unit_cost": ["unit_cost", "成本", "单位成本", "生产成本", "标准成本", "cost"],
+            "gross_margin": ["gross_margin", "毛利率", "毛利", "margin"],
         },
     },
     "finished_goods_inventory": {
@@ -177,16 +184,28 @@ def _to_monday(d: date) -> str:
     return (d - timedelta(days=d.weekday())).isoformat()
 
 
+def _parse_float_strict(
+    val: Any,
+    *,
+    allow_percent: bool = False,
+    percent_as_ratio: bool = True,
+    allow_magnitude: bool = True,
+    allow_currency: bool = True,
+) -> tuple[float | None, str | None, str | None]:
+    from backend.app.services.finance_math import parse_strict_number
+
+    return parse_strict_number(
+        val,
+        allow_percent=allow_percent,
+        percent_as_ratio=percent_as_ratio,
+        allow_magnitude=allow_magnitude,
+        allow_currency=allow_currency,
+    )
+
+
 def _parse_float(val: Any) -> float | None:
-    if val is None:
-        return None
-    if isinstance(val, (int, float)):
-        return float(val)
-    s = str(val).strip().replace(",", "")
-    if not s:
-        return None
-    m = re.match(r"^([+\-]?\d+(?:\.\d+)?)", s)
-    return float(m.group(1)) if m else None
+    num, err, _ = _parse_float_strict(val)
+    return None if err is not None else num
 
 
 def _read_tabular_bytes(filename: str, content: bytes, sheet_name: str | None = None) -> tuple[list[str], list[dict[str, Any]], list[str], str]:
@@ -607,9 +626,11 @@ def preview_heterogeneous_file(
     )
     ledger.finish_run(conn, plan_id=plan_id, status="ok", answer={"job_id": job_id, "table": plan["detected_table"]}, elapsed_ms=10)
 
+    reconciliation = _build_reconciliation_summary(conn, plan["detected_table"], plan["columns"], rows, row_stats)
     return {
         "job_id": job_id,
         "filename": filename,
+        "reconciliation_summary": reconciliation,
         "sheets": sheets,
         "sheet_name": chosen_sheet,
         "header_fingerprint": fp,
@@ -677,6 +698,8 @@ def commit_ingestion_job(
     mult = float(unit_multiplier) if unit_multiplier and unit_multiplier > 0 else 1.0
     ts = now_iso()
     batch_id = f"B{ts[:10].replace('-', '')}-{uuid.uuid4().hex[:4].upper()}"
+    # 入库前自动保存目标表快照，支持一键回滚
+    _save_pre_commit_snapshot(conn, job_id=job_id, target_table=tbl)
     inserted = 0
     updated = 0
     stripped_summary = 0
@@ -845,13 +868,58 @@ def commit_ingestion_job(
                 add_quarantine(row_no, "invalid_line", sku_v, f"未知产线编码 {line_v}", r)
                 continue
             unit_v = str(r.get(tgt_to_src.get("unit", ""), "") or "箱").strip()
-            if unit_v in ("件", "个"):
-                unit_v = "箱"
+            # 严禁静默把「个/件/瓶/袋」1:1 当成「箱」入库：若非箱且未配箱规换算系数则拦截进隔离池
+            if unit_v not in ("箱", "标准箱"):
+                has_conv = False
+                try:
+                    crow = conn.execute(
+                        "SELECT 1 FROM unit_conversions WHERE (sku_id = ? OR sku_id = '*') AND from_unit = ? LIMIT 1",
+                        (sku_v, unit_v),
+                    ).fetchone()
+                    has_conv = crow is not None
+                except Exception:
+                    has_conv = False
+                if not has_conv:
+                    add_quarantine(
+                        row_no,
+                        "invalid_unit",
+                        sku_v,
+                        f"单位「{unit_v}」缺少箱规换算系数，严禁 1:1 当作「箱」入库（请先在配置中心维护单位换算）",
+                        r,
+                    )
+                    continue
+            # 严格校验并导入单价、成本与毛利率（允许真实负毛利，绝不捏造 ¥45/36%）
+            up_val, up_err, _ = _parse_float_strict(r.get(tgt_to_src.get("unit_price", "")), allow_currency=True)
+            uc_val, uc_err, _ = _parse_float_strict(r.get(tgt_to_src.get("unit_cost", "")), allow_currency=True)
+            gm_val, gm_err, _ = _parse_float_strict(
+                r.get(tgt_to_src.get("gross_margin", "")),
+                allow_percent=True,
+                percent_as_ratio=True,
+                allow_currency=False,
+            )
+            if up_err or uc_err or gm_err:
+                add_quarantine(row_no, "invalid_finance", sku_v, up_err or uc_err or gm_err or "财务字段格式非法", r)
+                continue
+            if (up_val is not None and up_val < 0) or (uc_val is not None and uc_val < 0):
+                add_quarantine(row_no, "invalid_finance", sku_v, "单价或单位成本不能为负数", r)
+                continue
+            up_final = round(up_val, 4) if up_val is not None else 0.0
+            uc_final = round(uc_val, 4) if uc_val is not None else 0.0
+            if gm_val is not None and abs(gm_val) > 1.5:
+                gm_val = gm_val / 100.0
+            if up_final > 0 and uc_final > 0:
+                # 单价与成本俱在时，强制按 (单价 - 成本) / 单价 同步重算毛利率（保留真实负毛利）
+                gm_final = round((up_final - uc_final) / up_final, 4)
+            elif gm_val is not None:
+                gm_final = round(gm_val, 4)
+            else:
+                gm_final = 0.0
+
             existed = conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (sku_v,)).fetchone()
             conn.execute(
                 """
-                INSERT INTO skus (sku_id, sku_name, category, main_line, factory_code, main_channel, unit, status, demand_class)
-                VALUES (?,?,?,?,?,?,?,?,?)
+                INSERT INTO skus (sku_id, sku_name, category, main_line, factory_code, main_channel, unit, status, demand_class, unit_price, unit_cost, gross_margin)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(sku_id) DO UPDATE SET
                     sku_name = excluded.sku_name,
                     category = COALESCE(NULLIF(excluded.category, ''), skus.category),
@@ -859,7 +927,14 @@ def commit_ingestion_job(
                     factory_code = excluded.factory_code,
                     main_channel = COALESCE(NULLIF(excluded.main_channel, ''), skus.main_channel),
                     unit = excluded.unit,
-                    status = COALESCE(NULLIF(excluded.status, ''), skus.status)
+                    status = COALESCE(NULLIF(excluded.status, ''), skus.status),
+                    unit_price = CASE WHEN excluded.unit_price > 0 THEN excluded.unit_price ELSE skus.unit_price END,
+                    unit_cost = CASE WHEN excluded.unit_cost > 0 THEN excluded.unit_cost ELSE skus.unit_cost END,
+                    gross_margin = CASE
+                        WHEN excluded.unit_price > 0 AND excluded.unit_cost > 0 THEN excluded.gross_margin
+                        WHEN excluded.gross_margin != 0 THEN excluded.gross_margin
+                        ELSE skus.gross_margin
+                    END
                 """,
                 (
                     sku_v, name_v,
@@ -869,6 +944,7 @@ def commit_ingestion_job(
                     unit_v,
                     str(r.get(tgt_to_src.get("status", ""), "在售") or "在售").strip(),
                     str(r.get(tgt_to_src.get("demand_class", ""), "B-Y") or "B-Y").strip(),
+                    up_final, uc_final, gm_final,
                 ),
             )
             if existed:
@@ -880,26 +956,49 @@ def commit_ingestion_job(
     elif tbl == "finished_goods_inventory":
         for row_no, r in data_rows:
             sku_v = str(r.get(tgt_to_src["sku_id"], "") or "").strip().upper()
-            qty = _parse_float(r.get(tgt_to_src["on_hand_qty"]))
+            qty, q_err, _ = _parse_float_strict(r.get(tgt_to_src["on_hand_qty"]))
             if not sku_v or sku_v not in known_skus:
                 add_quarantine(row_no, "unknown_sku", sku_v, f"未知 SKU「{sku_v}」：成品库存禁止写入未登记商品", r)
                 continue
-            if qty is None or qty < 0:
-                add_quarantine(row_no, "invalid_qty", sku_v, "在库数量无效或为负", r)
+            if q_err or qty is None or qty < 0:
+                add_quarantine(row_no, "invalid_qty", sku_v, q_err or "在库数量无效或为负", r)
                 continue
             safety = _parse_float(r.get(tgt_to_src.get("safety_stock", ""))) or 0.0
             in_tr = _parse_float(r.get(tgt_to_src.get("in_transit_qty", ""))) or 0.0
+            # 按真实历史销量推导周均需求与周转状态，严禁硬编码 avg_wk_demand=1000 与 status='充足'
+            drow = conn.execute(
+                "SELECT AVG(wk_qty) AS avg_d FROM (SELECT week_start, SUM(actual_qty) AS wk_qty FROM sales_history WHERE sku_id = ? GROUP BY week_start ORDER BY week_start DESC LIMIT 8)",
+                (sku_v,),
+            ).fetchone()
+            real_avg_d = round(float(drow["avg_d"] or 0.0), 1) if drow is not None else 0.0
+            oh_final = round(qty * mult, 1)
+            it_final = round(in_tr * mult, 1)
+            sf_final = round(safety * mult, 1)
+            cov_wks = round(oh_final / real_avg_d, 2) if real_avg_d > 0 else 0.0
+            if real_avg_d <= 0:
+                inv_status = "待补销量"
+            elif sf_final > 0 and oh_final < sf_final:
+                inv_status = "偏低预警"
+            elif cov_wks < 1.5:
+                inv_status = "缺货风险"
+            else:
+                inv_status = "健康"
+            srow = conn.execute("SELECT sku_name FROM skus WHERE sku_id = ?", (sku_v,)).fetchone()
+            sname = str(srow["sku_name"]) if srow is not None else sku_v
             existed = conn.execute("SELECT 1 FROM finished_goods_inventory WHERE sku_id = ?", (sku_v,)).fetchone()
             conn.execute(
                 """
                 INSERT INTO finished_goods_inventory (sku_id, sku_name, on_hand, in_transit, safety_stock, avg_wk_demand, coverage_weeks, status)
-                VALUES (?, ?, ?, ?, ?, 1000, ?, '充足')
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(sku_id) DO UPDATE SET
                     on_hand = excluded.on_hand,
                     in_transit = excluded.in_transit,
-                    safety_stock = CASE WHEN excluded.safety_stock > 0 THEN excluded.safety_stock ELSE finished_goods_inventory.safety_stock END
+                    safety_stock = CASE WHEN excluded.safety_stock > 0 THEN excluded.safety_stock ELSE finished_goods_inventory.safety_stock END,
+                    avg_wk_demand = CASE WHEN excluded.avg_wk_demand > 0 THEN excluded.avg_wk_demand ELSE finished_goods_inventory.avg_wk_demand END,
+                    coverage_weeks = CASE WHEN excluded.avg_wk_demand > 0 THEN excluded.coverage_weeks ELSE finished_goods_inventory.coverage_weeks END,
+                    status = excluded.status
                 """,
-                (sku_v, sku_v, round(qty * mult, 1), round(in_tr * mult, 1), round(safety * mult, 1), round((qty * mult) / 1000.0, 2)),
+                (sku_v, sname, oh_final, it_final, sf_final, real_avg_d, cov_wks, inv_status),
             )
             if existed:
                 updated += 1
@@ -923,11 +1022,19 @@ def commit_ingestion_job(
                 continue
             in_tr = max(0.0, _parse_float(r.get(tgt_to_src.get("in_transit", ""))) or 0.0)
             safety = max(0.0, _parse_float(r.get(tgt_to_src.get("safety_stock", ""))) or 0.0)
-            min_sl = int(_parse_float(r.get(tgt_to_src.get("min_shelf_life_days", ""))) or 90)
-            tot_sl = int(_parse_float(r.get(tgt_to_src.get("total_shelf_life_days", ""))) or 180)
-            if tot_sl <= 0 or min_sl < 0 or min_sl > tot_sl:
+            raw_min_sl = _parse_float(r.get(tgt_to_src.get("min_shelf_life_days", "")))
+            raw_tot_sl = _parse_float(r.get(tgt_to_src.get("total_shelf_life_days", "")))
+            # 未填保质期时记为 0（未维护效期），严禁静默捏造 90/180 天长保掩盖短保风险
+            min_sl = int(raw_min_sl) if raw_min_sl is not None else 0
+            tot_sl = int(raw_tot_sl) if raw_tot_sl is not None else 0
+            if min_sl < 0 or tot_sl < 0 or (tot_sl > 0 and min_sl > tot_sl):
                 add_quarantine(row_no, "invalid_date", sku_v, "保质期天数关系非法（剩余效期须在 0~总保质期之间）", r)
                 continue
+            drow = conn.execute(
+                "SELECT AVG(wk_qty) AS avg_d FROM (SELECT week_start, SUM(actual_qty) AS wk_qty FROM sales_history WHERE sku_id = ? GROUP BY week_start ORDER BY week_start DESC LIMIT 8)",
+                (sku_v,),
+            ).fetchone()
+            real_avg_d = round(float(drow["avg_d"] or 0.0), 1) if drow is not None else 0.0
             existed = conn.execute(
                 "SELECT 1 FROM warehouse_sku_stock WHERE warehouse_code = ? AND sku_id = ?", (wh_v, sku_v)
             ).fetchone()
@@ -940,10 +1047,11 @@ def commit_ingestion_job(
                     on_hand = excluded.on_hand,
                     in_transit = excluded.in_transit,
                     safety_stock = excluded.safety_stock,
-                    min_shelf_life_days = excluded.min_shelf_life_days,
-                    total_shelf_life_days = excluded.total_shelf_life_days
+                    avg_wk_demand = CASE WHEN excluded.avg_wk_demand > 0 THEN excluded.avg_wk_demand ELSE warehouse_sku_stock.avg_wk_demand END,
+                    min_shelf_life_days = CASE WHEN excluded.min_shelf_life_days > 0 THEN excluded.min_shelf_life_days ELSE warehouse_sku_stock.min_shelf_life_days END,
+                    total_shelf_life_days = CASE WHEN excluded.total_shelf_life_days > 0 THEN excluded.total_shelf_life_days ELSE warehouse_sku_stock.total_shelf_life_days END
                 """,
-                (wh_v, sku_v, round(qty * mult, 1), round(in_tr * mult, 1), round(safety * mult, 1), round((qty * mult) / 4.0, 1), min_sl, tot_sl),
+                (wh_v, sku_v, round(qty * mult, 1), round(in_tr * mult, 1), round(safety * mult, 1), real_avg_d, min_sl, tot_sl),
             )
             if existed:
                 updated += 1
@@ -1080,7 +1188,12 @@ def commit_ingestion_job(
                     plan_qty=excluded.plan_qty, plan_hours=excluded.plan_hours,
                     due_date=excluded.due_date, priority=excluded.priority, kitting_status=excluded.kitting_status
                 """,
-                (mo_v, sku_v, sku_v, line_c, line_c, fac, round(qty * mult, 1), round((qty * mult) / 100.0, 2), due.isoformat(), prio, kit),
+                (
+                    mo_v, sku_v, sku_v, line_c, line_c, fac,
+                    round(qty * mult, 1),
+                    round((qty * mult) / _resolve_line_net_rate(conn, line_c), 2),
+                    due.isoformat(), prio, kit,
+                ),
             )
             if existed:
                 updated += 1
@@ -1323,3 +1436,208 @@ def _data_freshness_lines(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         }
     )
     return lines
+
+
+# ============================================================================
+# v12.4 入库前财务与数量对账门禁 + 自动快照一键回滚
+# ============================================================================
+
+_ROLLBACK_ALLOWED_TABLES = {
+    "sales_history",
+    "skus",
+    "finished_goods_inventory",
+    "warehouse_sku_stock",
+    "material_inventory",
+    "bom_items",
+    "work_orders",
+}
+
+
+def _resolve_line_net_rate(conn: sqlite3.Connection, line_code: str) -> float:
+    """按产线主数据真实净节拍（std_rate * eff_ratio）核算工单工时，无配置时回退 100 箱/h。"""
+    try:
+        row = conn.execute(
+            "SELECT std_rate, eff_ratio FROM production_lines WHERE line_code = ?",
+            (line_code,),
+        ).fetchone()
+        if row is not None:
+            rate = float(row["std_rate"] or 0.0) * float(row["eff_ratio"] or 1.0)
+            if rate > 0:
+                return rate
+    except Exception:
+        pass
+    return 100.0
+
+
+def _ensure_rollback_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ingestion_rollback_snapshots (
+            job_id TEXT PRIMARY KEY,
+            target_table TEXT NOT NULL,
+            row_count INTEGER NOT NULL DEFAULT 0,
+            snapshot_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            rolled_back_at TEXT DEFAULT ''
+        )
+        """
+    )
+
+
+def _save_pre_commit_snapshot(conn: sqlite3.Connection, *, job_id: str, target_table: str) -> None:
+    if target_table not in _ROLLBACK_ALLOWED_TABLES:
+        return
+    from backend.app.services.finance_math import beijing_now_str
+
+    _ensure_rollback_table(conn)
+    rows = [dict(r) for r in conn.execute(f"SELECT * FROM {target_table}").fetchall()]
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO ingestion_rollback_snapshots
+        (job_id, target_table, row_count, snapshot_json, created_at, rolled_back_at)
+        VALUES (?, ?, ?, ?, ?, '')
+        """,
+        (job_id, target_table, len(rows), json.dumps(rows, ensure_ascii=False, default=str), beijing_now_str()),
+    )
+
+
+def rollback_ingestion_job(conn: sqlite3.Connection, *, job_id: str, actor: str = "管理员") -> dict[str, Any]:
+    """将指定已提交导入任务一键回滚至入库前快照，保障错账可逆。"""
+    from backend.app.services.finance_math import beijing_now_str
+
+    _ensure_rollback_table(conn)
+    snap = conn.execute(
+        "SELECT job_id, target_table, row_count, snapshot_json, rolled_back_at FROM ingestion_rollback_snapshots WHERE job_id = ?",
+        (job_id,),
+    ).fetchone()
+    if snap is None:
+        raise ValueError(f"未找到任务 {job_id} 的入库前快照，无法回滚")
+    if str(snap["rolled_back_at"] or "").strip():
+        return {
+            "rolled_back": True,
+            "already_rolled_back": True,
+            "job_id": job_id,
+            "target_table": str(snap["target_table"]),
+            "restored_rows": int(snap["row_count"] or 0),
+        }
+
+    tbl = str(snap["target_table"])
+    if tbl not in _ROLLBACK_ALLOWED_TABLES:
+        raise ValueError(f"目标表 {tbl} 不支持自动回滚")
+
+    saved_rows: list[dict[str, Any]] = json.loads(str(snap["snapshot_json"] or "[]"))
+    conn.execute(f"DELETE FROM {tbl}")
+    if saved_rows:
+        cols = list(saved_rows[0].keys())
+        col_sql = ", ".join(cols)
+        ph_sql = ", ".join("?" for _ in cols)
+        for row in saved_rows:
+            conn.execute(
+                f"INSERT INTO {tbl} ({col_sql}) VALUES ({ph_sql})",
+                [row.get(c) for c in cols],
+            )
+    ts = beijing_now_str()
+    conn.execute(
+        "UPDATE ingestion_rollback_snapshots SET rolled_back_at = ? WHERE job_id = ?",
+        (ts, job_id),
+    )
+    conn.execute(
+        "UPDATE ingestion_jobs SET status = 'rolled_back' WHERE job_id = ?",
+        (job_id,),
+    )
+    append_audit(
+        conn,
+        actor=actor or "管理员",
+        action_type="数据导入一键回滚",
+        target_obj=f"{job_id} → {tbl}",
+        before_val=f"已提交入库 ({tbl})",
+        after_val=f"已回滚恢复 {len(saved_rows)} 行",
+        approval_status="已生效",
+        notes=f"一键回滚导入任务 {job_id}（恢复表 {tbl} 共 {len(saved_rows)} 行，时间 {ts}）",
+    )
+    return {
+        "rolled_back": True,
+        "already_rolled_back": False,
+        "job_id": job_id,
+        "target_table": tbl,
+        "restored_rows": len(saved_rows),
+        "rolled_back_at": ts,
+    }
+
+
+def _build_reconciliation_summary(
+    conn: sqlite3.Connection,
+    detected_table: str,
+    columns: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+    row_stats: dict[str, Any],
+) -> dict[str, Any]:
+    """生成入库前财务与数量对账摘要，杜绝静默丢零、缺价与亏损盲入。"""
+    tgt_to_src = {c["target_field"]: c["source_col"] for c in columns if c.get("target_field")}
+    qty_col = (
+        tgt_to_src.get("actual_qty")
+        or tgt_to_src.get("on_hand_qty")
+        or tgt_to_src.get("on_hand")
+        or tgt_to_src.get("plan_qty")
+        or ""
+    )
+    sku_col = tgt_to_src.get("sku_id", "")
+    price_col = tgt_to_src.get("unit_price", "")
+    cost_col = tgt_to_src.get("unit_cost", "")
+    unit_col = tgt_to_src.get("unit", "")
+
+    sku_price_map = {
+        str(r["sku_id"]): float(r["unit_price"] or 0.0)
+        for r in conn.execute("SELECT sku_id, unit_price FROM skus").fetchall()
+    }
+
+    total_qty = 0.0
+    total_amount = 0.0
+    missing_price_skus: set[str] = set()
+    negative_margin_skus: set[str] = set()
+    conversions: list[str] = []
+    warnings: list[str] = []
+
+    for r in rows[:2000]:
+        sid = str(r.get(sku_col, "") or "").strip().upper() if sku_col else ""
+        if qty_col:
+            q, q_err, q_note = _parse_float_strict(r.get(qty_col))
+            if q is not None and q_err is None and q >= 0:
+                total_qty += q
+                up = sku_price_map.get(sid, 0.0)
+                if up > 0:
+                    total_amount += q * up
+                elif sid:
+                    missing_price_skus.add(sid)
+            if q_note and len(conversions) < 8:
+                conversions.append(q_note)
+        if detected_table == "skus":
+            up, _, _ = _parse_float_strict(r.get(price_col)) if price_col else (None, None, None)
+            uc, _, _ = _parse_float_strict(r.get(cost_col)) if cost_col else (None, None, None)
+            if sid and (up is None or up <= 0):
+                missing_price_skus.add(sid)
+            if sid and up is not None and uc is not None and uc > up:
+                negative_margin_skus.add(sid)
+            if unit_col:
+                uv = str(r.get(unit_col, "") or "").strip()
+                if uv and uv not in ("箱", "标准箱"):
+                    warnings.append(f"存在非箱单位「{uv}」，入库时将核验箱规换算表，缺换算系数将拦截进隔离池")
+
+    if missing_price_skus:
+        warnings.append(f"{len(missing_price_skus)} 个 SKU 缺少单价，入库后将标记为「待补财务主数据」而不捏造利润")
+    if negative_margin_skus:
+        warnings.append(f"检测到 {len(negative_margin_skus)} 个成本高于售价的亏损 SKU，将原样保留负毛利预警")
+
+    return {
+        "total_rows": len(rows),
+        "valid_rows": int(row_stats.get("clean_rows", 0)),
+        "quarantine_rows": int(row_stats.get("anomaly_rows", 0)),
+        "total_qty_cases": round(total_qty, 1),
+        "total_amount_yuan": round(total_amount, 2),
+        "missing_price_skus": sorted(missing_price_skus)[:20],
+        "missing_price_count": len(missing_price_skus),
+        "negative_margin_skus": sorted(negative_margin_skus)[:20],
+        "negative_margin_count": len(negative_margin_skus),
+        "unit_conversions_applied": conversions,
+        "warnings": list(dict.fromkeys(warnings)),
+    }

@@ -1,12 +1,26 @@
-"""P1-4 食品替代 BOM / 包材切换成本核算与峰谷电价排程省电账单服务。"""
+"""P1-4 食品替代 BOM / 包材切换成本核算与峰谷电价排程省电账单服务。
+
+v12.4 加固：
+- 审批解锁幂等防重：同一 (mo_id, primary_material_id) 重复提交不再写入重复留痕与审计日志。
+- 分厂隔离：applied_approvals 严格按 work_orders.factory_code 过滤，杜绝跨厂穿透。
+- 全量已批去重：approved_pairs 不受 LIMIT 截断影响。
+- 北京时间：审批与审计时间戳统一按 UTC+8（Asia/Shanghai）记录。
+- 可配置化：支持从 alt_bom_rules / kv_store 读取企业自定义替代料与产线功率，默认种子仅作兜底。
+- 财务防呆：严禁使用 `unit_price or 45.0` 捏造单价。
+"""
 
 from __future__ import annotations
 
+import json
+import logging
 import sqlite3
-from datetime import datetime
 from typing import Any
 
-# 食品厂常见主料/包材替代组（含单位成本差与切换可行性）
+from backend.app.services.finance_math import beijing_now_str, resolve_sku_economics
+
+logger = logging.getLogger(__name__)
+
+# 默认食品厂常见主料/包材替代组（可通过 alt_bom_rules 表或配置中心扩展/覆盖）
 ALT_BOM_RULES: dict[str, dict[str, Any]] = {
     "M-003": {
         "alt_material_id": "M-003-ALT",
@@ -45,108 +59,16 @@ ALT_BOM_RULES: dict[str, dict[str, Any]] = {
     },
 }
 
-# 广东/华南工业峰谷电价（元/kWh）与产线典型功率（kW）
+# 默认工业峰谷电价（元/kWh）与产线典型功率（kW），支持通过 kv_store 配置覆盖
 TOU_TARIFF = {"valley": 0.45, "flat": 0.85, "peak": 1.35}
 LINE_POWER_KW: dict[str, float] = {
-    "L1": 85.0,   # 糖果熬煮/成型线
-    "L2": 145.0,  # 糕点隧道烘焙炉（高耗能）
-    "L3": 120.0,  # 饮料杀菌/冷灌装线（高耗能）
-    "L4": 65.0,   # 礼盒包装线
-    "L5": 110.0,  # 坚果烘烤/零食线（高耗能）
-    "L6": 90.0,   # 冲调粉剂线
+    "L1": 85.0,
+    "L2": 145.0,
+    "L3": 120.0,
+    "L4": 65.0,
+    "L5": 110.0,
+    "L6": 90.0,
 }
-
-
-def evaluate_alt_bom_options(conn: sqlite3.Connection, *, factory: str = "all") -> dict[str, Any]:
-    """扫描当前缺料拦截或低库存工单，核算启用替代 BOM/包材后的成本差与可解锁工单。"""
-    params: list[Any] = []
-    where = "WHERE 1=1"
-    if factory and factory != "all":
-        where += " AND wo.factory_code = ?"
-        params.append(factory)
-
-    shortage_wos = conn.execute(
-        f"""
-        SELECT wo.mo_id, wo.sku_id, wo.sku_name, wo.plan_qty, wo.kitting_status, wo.shortage_detail,
-               s.unit_price, s.gross_margin
-        FROM work_orders wo
-        LEFT JOIN skus s ON s.sku_id = wo.sku_id
-        {where}
-        ORDER BY wo.due_date
-        """,
-        params,
-    ).fetchall()
-
-    bom_rows = conn.execute(
-        """
-        SELECT bi.sku_id, bi.material_id, COALESCE(bi.material_name, mi.material_name) AS material_name,
-               bi.usage_per_unit, COALESCE(mi.on_hand, 0) AS on_hand
-        FROM bom_items bi
-        LEFT JOIN material_inventory mi ON mi.material_id = bi.material_id
-        """
-    ).fetchall()
-    bom_by_sku: dict[str, list[dict[str, Any]]] = {}
-    for r in bom_rows:
-        bom_by_sku.setdefault(str(r["sku_id"]), []).append(dict(r))
-
-    _ensure_alt_bom_table(conn)
-    applied_rows = conn.execute(
-        "SELECT mo_id, sku_id, sku_name, primary_material_id, primary_material_name, alt_material_id, alt_material_name, extra_cost_yuan, actor, applied_at FROM alt_bom_approvals ORDER BY applied_at DESC LIMIT 20"
-    ).fetchall()
-    approved_pairs: set[tuple[str, str]] = {
-        (str(r["mo_id"]), str(r["primary_material_id"])) for r in applied_rows
-    }
-
-    options: list[dict[str, Any]] = []
-    seen_pairs: set[tuple[str, str]] = set()
-    for wo in shortage_wos:
-        is_short = str(wo["kitting_status"] or "") in ("缺料", "缺料待排") or bool(wo["shortage_detail"])
-        sid = str(wo["sku_id"])
-        qty = float(wo["plan_qty"] or 0.0)
-        up = float(wo["unit_price"] or 45.0)
-        for b in bom_by_sku.get(sid, []):
-            mid = str(b["material_id"])
-            if mid not in ALT_BOM_RULES:
-                continue
-            need = qty * float(b["usage_per_unit"] or 1.0)
-            on_hand = float(b["on_hand"] or 0.0)
-            if not is_short and on_hand >= need * 1.15:
-                continue
-            pair = (str(wo["mo_id"]), mid)
-            if pair in seen_pairs or pair in approved_pairs:
-                continue
-            seen_pairs.add(pair)
-            rule = ALT_BOM_RULES[mid]
-            unit_delta = float(rule["unit_cost_delta_yuan"])
-            total_delta = round(qty * unit_delta, 0)
-            rev = max(1.0, qty * up)
-            margin_pt = round(total_delta / rev * 100.0, 2)
-            options.append({
-                "mo_id": str(wo["mo_id"]),
-                "sku_id": sid,
-                "sku_name": str(wo["sku_name"] or sid),
-                "plan_qty": round(qty, 0),
-                "primary_material_id": mid,
-                "primary_material_name": str(b["material_name"] or mid),
-                "alt_material_id": rule["alt_material_id"],
-                "alt_material_name": rule["alt_material_name"],
-                "unit_cost_delta_yuan": unit_delta,
-                "total_cost_delta_yuan": total_delta,
-                "margin_impact_pt": -margin_pt,
-                "unlock_status": "可立即解锁缺料停线" if is_short else "提前备选防断料",
-                "quality_note": rule["quality_note"],
-            })
-            if len(options) >= 8:
-                break
-        if len(options) >= 8:
-            break
-
-    return {
-        "unlockable_count": sum(1 for x in options if "解锁" in x["unlock_status"]),
-        "total_extra_cost_yuan": round(sum(float(x["total_cost_delta_yuan"]) for x in options), 0),
-        "options": options,
-        "applied_approvals": [dict(r) for r in applied_rows],
-    }
 
 
 def _ensure_alt_bom_table(conn: Any) -> None:
@@ -167,6 +89,178 @@ def _ensure_alt_bom_table(conn: Any) -> None:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS alt_bom_rules (
+            primary_material_id TEXT PRIMARY KEY,
+            alt_material_id TEXT NOT NULL,
+            alt_material_name TEXT NOT NULL,
+            unit_cost_delta_yuan REAL DEFAULT 0,
+            lead_time_days INTEGER DEFAULT 1,
+            quality_note TEXT DEFAULT ''
+        )
+        """
+    )
+
+
+def load_alt_bom_rules(conn: Any) -> dict[str, dict[str, Any]]:
+    """合并默认替代料规则与数据库自定义规则（企业自定义优先）。"""
+    _ensure_alt_bom_table(conn)
+    rules = {k: dict(v) for k, v in ALT_BOM_RULES.items()}
+    try:
+        rows = conn.execute(
+            "SELECT primary_material_id, alt_material_id, alt_material_name, unit_cost_delta_yuan, lead_time_days, quality_note FROM alt_bom_rules"
+        ).fetchall()
+        for r in rows:
+            rules[str(r["primary_material_id"])] = {
+                "alt_material_id": str(r["alt_material_id"]),
+                "alt_material_name": str(r["alt_material_name"]),
+                "unit_cost_delta_yuan": float(r["unit_cost_delta_yuan"] or 0.0),
+                "lead_time_days": int(r["lead_time_days"] or 1),
+                "quality_note": str(r["quality_note"] or ""),
+            }
+    except Exception as exc:
+        logger.warning("load_alt_bom_rules failed, fallback to defaults: %s", exc)
+    return rules
+
+
+def _load_tou_config(conn: Any | None = None) -> tuple[dict[str, float], dict[str, float], set[str]]:
+    tariff = dict(TOU_TARIFF)
+    power_map = dict(LINE_POWER_KW)
+    high_lines = {k for k, v in power_map.items() if v >= 105.0}
+    if conn is None:
+        return tariff, power_map, high_lines
+    try:
+        for key, target in (("tou:tariff", "tariff"), ("tou:line_power_kw", "power")):
+            row = conn.execute("SELECT value FROM kv_store WHERE key = ?", (key,)).fetchone()
+            if row and row["value"]:
+                parsed = json.loads(str(row["value"]))
+                if isinstance(parsed, dict):
+                    if target == "tariff":
+                        for tk in ("valley", "flat", "peak"):
+                            if tk in parsed:
+                                tariff[tk] = float(parsed[tk])
+                    else:
+                        for lk, kw in parsed.items():
+                            power_map[str(lk)] = float(kw)
+        high_lines = {k for k, v in power_map.items() if v >= 105.0}
+    except Exception as exc:
+        logger.warning("_load_tou_config failed, fallback to defaults: %s", exc)
+    return tariff, power_map, high_lines
+
+
+def evaluate_alt_bom_options(conn: sqlite3.Connection, *, factory: str = "all") -> dict[str, Any]:
+    """扫描当前缺料拦截或低库存工单，核算启用替代 BOM/包材后的成本差与可解锁工单。"""
+    rules = load_alt_bom_rules(conn)
+    params: list[Any] = []
+    where = "WHERE 1=1"
+    if factory and factory != "all":
+        where += " AND wo.factory_code = ?"
+        params.append(factory)
+
+    shortage_wos = conn.execute(
+        f"""
+        SELECT wo.mo_id, wo.sku_id, wo.sku_name, wo.plan_qty, wo.kitting_status, wo.shortage_detail,
+               s.unit_price, s.unit_cost, s.gross_margin
+        FROM work_orders wo
+        LEFT JOIN skus s ON s.sku_id = wo.sku_id
+        {where}
+        ORDER BY wo.due_date
+        """,
+        params,
+    ).fetchall()
+
+    bom_rows = conn.execute(
+        """
+        SELECT bi.sku_id, bi.material_id, COALESCE(bi.material_name, mi.material_name) AS material_name,
+               bi.usage_per_unit, COALESCE(mi.on_hand, 0) AS on_hand
+        FROM bom_items bi
+        LEFT JOIN material_inventory mi ON mi.material_id = bi.material_id
+        """
+    ).fetchall()
+    bom_by_sku: dict[str, list[dict[str, Any]]] = {}
+    for r in bom_rows:
+        bom_by_sku.setdefault(str(r["sku_id"]), []).append(dict(r))
+
+    # 全量加载已批 (mo_id, primary_material_id) 用于去重（不受显示条数 LIMIT 限制）
+    all_approved_rows = conn.execute(
+        "SELECT DISTINCT mo_id, primary_material_id FROM alt_bom_approvals"
+    ).fetchall()
+    approved_pairs: set[tuple[str, str]] = {
+        (str(r["mo_id"]), str(r["primary_material_id"])) for r in all_approved_rows
+    }
+
+    # 按分厂严格过滤审批留痕列表，防止跨厂穿透
+    app_params: list[Any] = []
+    app_where = "WHERE 1=1"
+    if factory and factory != "all":
+        app_where += " AND wo.factory_code = ?"
+        app_params.append(factory)
+    applied_rows = conn.execute(
+        f"""
+        SELECT a.mo_id, a.sku_id, a.sku_name, a.primary_material_id, a.primary_material_name,
+               a.alt_material_id, a.alt_material_name, a.extra_cost_yuan, a.actor, a.applied_at
+        FROM alt_bom_approvals a
+        LEFT JOIN work_orders wo ON wo.mo_id = a.mo_id
+        {app_where}
+        ORDER BY a.applied_at DESC, a.id DESC
+        LIMIT 50
+        """,
+        app_params,
+    ).fetchall()
+
+    options: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for wo in shortage_wos:
+        is_short = str(wo["kitting_status"] or "") in ("缺料", "缺料待排") or bool(wo["shortage_detail"])
+        sid = str(wo["sku_id"])
+        qty = float(wo["plan_qty"] or 0.0)
+        econ = resolve_sku_economics(wo["unit_price"], wo["unit_cost"], wo["gross_margin"])
+        up = float(econ["unit_price"])
+        for b in bom_by_sku.get(sid, []):
+            mid = str(b["material_id"])
+            if mid not in rules:
+                continue
+            need = qty * float(b["usage_per_unit"] or 1.0)
+            on_hand = float(b["on_hand"] or 0.0)
+            if not is_short and on_hand >= need * 1.15:
+                continue
+            pair = (str(wo["mo_id"]), mid)
+            if pair in seen_pairs or pair in approved_pairs:
+                continue
+            seen_pairs.add(pair)
+            rule = rules[mid]
+            unit_delta = float(rule["unit_cost_delta_yuan"])
+            total_delta = round(qty * unit_delta, 0)
+            rev = qty * up
+            margin_pt = round(total_delta / rev * 100.0, 2) if rev > 0 else 0.0
+            options.append({
+                "mo_id": str(wo["mo_id"]),
+                "sku_id": sid,
+                "sku_name": str(wo["sku_name"] or sid),
+                "plan_qty": round(qty, 0),
+                "primary_material_id": mid,
+                "primary_material_name": str(b["material_name"] or mid),
+                "alt_material_id": rule["alt_material_id"],
+                "alt_material_name": rule["alt_material_name"],
+                "unit_cost_delta_yuan": unit_delta,
+                "total_cost_delta_yuan": total_delta,
+                "margin_impact_pt": -margin_pt,
+                "price_missing": bool(econ["is_unpriced"]),
+                "unlock_status": "可立即解锁缺料停线" if is_short else "提前备选防断料",
+                "quality_note": rule["quality_note"],
+            })
+            if len(options) >= 20:
+                break
+        if len(options) >= 20:
+            break
+
+    return {
+        "unlockable_count": sum(1 for x in options if "解锁" in x["unlock_status"]),
+        "total_extra_cost_yuan": round(sum(float(x["total_cost_delta_yuan"]) for x in options), 0),
+        "options": options,
+        "applied_approvals": [dict(r) for r in applied_rows],
+    }
 
 
 def apply_alt_bom_unlock(
@@ -177,24 +271,52 @@ def apply_alt_bom_unlock(
     alt_material_id: str = "",
     actor: str = "计划员",
 ) -> dict[str, Any]:
-    """正式采纳替代料并持久化解锁缺料工单（写入 work_orders.kitting_status='齐套' 与审批留痕表）。"""
-    _ensure_alt_bom_table(conn)
+    """正式采纳替代料并持久化解锁缺料工单（幂等防重 + 北京时间落库）。"""
+    rules = load_alt_bom_rules(conn)
     wo = conn.execute(
         "SELECT mo_id, sku_id, sku_name, plan_qty, kitting_status, shortage_detail, notes FROM work_orders WHERE mo_id = ?",
         (mo_id,),
     ).fetchone()
     if wo is None:
         raise ValueError(f"工单 {mo_id} 不存在")
-    rule = ALT_BOM_RULES.get(primary_material_id)
+    rule = rules.get(primary_material_id)
     if rule is None:
         raise ValueError(f"物料 {primary_material_id} 暂无已核准的替代 BOM 规则")
+
+    # 幂等防重：已批准过的 (mo_id, primary_material_id) 直接返回既有记录，不重复落库
+    existing = conn.execute(
+        """
+        SELECT mo_id, sku_name, primary_material_id, primary_material_name,
+               alt_material_id, alt_material_name, extra_cost_yuan, actor, applied_at
+        FROM alt_bom_approvals
+        WHERE mo_id = ? AND primary_material_id = ?
+        ORDER BY id DESC LIMIT 1
+        """,
+        (mo_id, primary_material_id),
+    ).fetchone()
+    if existing is not None:
+        return {
+            "unlocked": True,
+            "already_applied": True,
+            "mo_id": str(existing["mo_id"]),
+            "sku_name": str(existing["sku_name"]),
+            "kitting_status": "齐套",
+            "primary_material_id": str(existing["primary_material_id"]),
+            "primary_material_name": str(existing["primary_material_name"]),
+            "alt_material_id": str(existing["alt_material_id"]),
+            "alt_material_name": str(existing["alt_material_name"]),
+            "extra_cost_yuan": float(existing["extra_cost_yuan"] or 0.0),
+            "actor": str(existing["actor"]),
+            "applied_at": str(existing["applied_at"]),
+        }
+
     alt_mid = alt_material_id or str(rule["alt_material_id"])
     alt_mname = str(rule["alt_material_name"])
     mrow = conn.execute("SELECT material_name FROM materials WHERE material_id = ?", (primary_material_id,)).fetchone()
     pm_name = str(mrow["material_name"]) if mrow is not None else primary_material_id
     qty = float(wo["plan_qty"] or 0.0)
     extra_cost = round(qty * float(rule["unit_cost_delta_yuan"]), 0)
-    now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_s = beijing_now_str()
     old_notes = str(wo["notes"] or "").strip()
     tag = f"[替代料解锁:{pm_name}->{alt_mname},+¥{int(extra_cost)}]"
     new_notes = f"{old_notes} {tag}".strip() if tag not in old_notes else old_notes
@@ -234,11 +356,12 @@ def apply_alt_bom_unlock(
                 now_s,
             ),
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("apply_alt_bom_unlock audit_logs write skipped: %s", exc)
 
     return {
         "unlocked": True,
+        "already_applied": False,
         "mo_id": mo_id,
         "sku_name": str(wo["sku_name"] or wo["sku_id"]),
         "kitting_status": "齐套",
@@ -252,11 +375,11 @@ def apply_alt_bom_unlock(
     }
 
 
-def compute_tou_energy_bill(aps_overview: dict[str, Any]) -> dict[str, Any]:
+def compute_tou_energy_bill(aps_overview: dict[str, Any], conn: Any | None = None) -> dict[str, Any]:
     """基于当前排程各产线工时与高耗能属性，量化峰谷电价避峰排产的省电账单。"""
+    tariff, power_map, high_energy_lines = _load_tou_config(conn)
     ap = aps_overview.get("active_plan") or {}
     items = ap.get("items") or []
-    high_energy_lines = {"L2", "L3", "L5"}
     shifted_jobs = 0
     total_kwh_high = 0.0
     saved_kwh = 0.0
@@ -267,35 +390,34 @@ def compute_tou_energy_bill(aps_overview: dict[str, Any]) -> dict[str, Any]:
             continue
         lc = str(it.get("line_code") or "")
         hrs = float(it.get("run_hours") or it.get("hours_needed") or it.get("duration_hours") or it.get("hours") or 0.0)
-        kw = LINE_POWER_KW.get(lc, 80.0)
+        kw = power_map.get(lc, 80.0)
         kwh = hrs * kw
         if lc in high_energy_lines and hrs >= 2.0:
             shifted_jobs += 1
             total_kwh_high += kwh
-            # 避峰将高耗能大单约 35% 负荷移入谷电/平段，节省峰谷电价差（1.35 -> 0.45 元/kWh）
             valley_kwh = kwh * 0.35
             saved_kwh += valley_kwh
-            saved_yuan += valley_kwh * (TOU_TARIFF["peak"] - TOU_TARIFF["valley"])
+            saved_yuan += valley_kwh * (tariff["peak"] - tariff["valley"])
     if shifted_jobs == 0:
         for ls in (ap.get("line_summary") or []):
             lc = str(ls.get("line_code") or "")
             hrs = float(ls.get("scheduled_hours") or 0.0)
             if lc in high_energy_lines and hrs > 0:
                 shifted_jobs += max(1, int(ls.get("job_count") or 1))
-                kwh = hrs * LINE_POWER_KW.get(lc, 80.0)
+                kwh = hrs * power_map.get(lc, 80.0)
                 total_kwh_high += kwh
                 valley_kwh = kwh * 0.35
                 saved_kwh += valley_kwh
-                saved_yuan += valley_kwh * (TOU_TARIFF["peak"] - TOU_TARIFF["valley"])
+                saved_yuan += valley_kwh * (tariff["peak"] - tariff["valley"])
     return {
-        "tariff_yuan_per_kwh": TOU_TARIFF,
+        "tariff_yuan_per_kwh": tariff,
         "high_energy_lines": sorted(high_energy_lines),
         "valley_shifted_jobs": shifted_jobs,
         "high_energy_total_kwh": round(total_kwh_high, 0),
         "valley_shifted_kwh": round(saved_kwh, 0),
         "estimated_weekly_saving_yuan": round(saved_yuan, 0),
         "summary_note": (
-            f"高耗能线（烘焙/杀菌/坚果烘烤）{shifted_jobs} 笔大单已优先匹配谷电窗口，"
-            f"预计避峰省电费 ¥{round(saved_yuan, 0):,.0f}/周期（谷电 ¥0.45 vs 尖峰 ¥1.35/kWh）"
+            f"高耗能线（{'/'.join(sorted(high_energy_lines)) or '无'}）{shifted_jobs} 笔大单已优先匹配谷电窗口，"
+            f"预计避峰省电费 ¥{round(saved_yuan, 0):,.0f}/周期（谷电 ¥{tariff['valley']:.2f} vs 尖峰 ¥{tariff['peak']:.2f}/kWh）"
         ),
     }

@@ -879,19 +879,10 @@ def _parse_upload_date(val: Any) -> date | None:
 
 
 def _parse_upload_number(val: Any) -> float | None:
-    if val is None:
-        return None
-    if isinstance(val, (int, float)) and not isinstance(val, bool):
-        return float(val)
-    s = str(val).strip().replace(",", "").replace("，", "")
-    if not s:
-        return None
-    if s.startswith("="):
-        return None
-    try:
-        return float(s)
-    except ValueError:
-        return None
+    from backend.app.services.finance_math import parse_strict_number
+
+    num, err, _ = parse_strict_number(val)
+    return None if err is not None else num
 
 
 def ensure_quarantine_table(conn: sqlite3.Connection) -> None:

@@ -74,6 +74,9 @@ def _extract_pct(text: str) -> float | None:
     if m:
         v = _cn_to_num(m.group(1))
         if v is not None:
+            prefix = t[max(0, m.start() - 6):m.start()]
+            if re.search(r"(跌|下降|下滑|减少|少|砍|萎缩|流失|抢走|降|减|低)", prefix) and not re.search(r"(不跌|不降|不少|降温)", prefix):
+                v = -abs(v)
             return v
     m = re.search(r"([一二两三四五六七八九十\d]+)\s*成", t)
     if m:
@@ -312,7 +315,7 @@ def split_compound_clauses(text: str) -> list[str]:
     raw = re.sub(r"\s+", " ", (text or "").strip())
     if not raw:
         return []
-    parts = [p.strip(" ，,。；;") for p in re.split(r"(?:同时|另外|但是|但|不过|而且|且|；|;)", raw) if p.strip(" ，,。；;")]
+    parts = [p.strip(" ，,。；;") for p in re.split(r"(?:同时|另外|但是|但|不过|而且|且|；|;|[，,](?=[^，,]{2,}(?:反而|却)))", raw) if p.strip(" ，,。；;")]
     return [p for p in parts if len(p) >= 4]
 
 
@@ -465,7 +468,7 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
 
     # 4) 需求 / 天气 / 促销类
     demand_kw = re.search(
-        r"(订单|急单|加单|补货|经销商|客户|渠道|大促|促销|活动|直播|年货|春节|中秋|国庆|需求|销量|卖不动|滞销|砍单|退货|下滑|减少|增加|增长|上涨|多|少|超出|超预期|断货|竞品|降价|天气|降温|寒潮|高温|下雨|暴雨|大雨|台风|冷空气|下雪|热浪|酷暑|消费者|门店|商超|团购|礼盒|旺|爆单|回暖|疲软|遇冷|难卖|抢购|缺货|到店|客流)",
+        r"(订单|急单|加单|补货|经销商|客户|渠道|大促|促销|活动|直播|年货|春节|中秋|国庆|需求|销量|卖不动|滞销|砍单|退货|下滑|减少|增加|增长|上涨|涨|跌|飙升|多|少|超出|超预期|断货|竞品|降价|天气|气温|降温|寒潮|高温|下雨|暴雨|大雨|台风|冷空气|下雪|热浪|酷暑|消费者|门店|商超|团购|礼盒|旺|爆单|回暖|疲软|遇冷|难卖|抢购|缺货|到店|客流)",
         t,
     )
     if demand_kw:
@@ -520,7 +523,7 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
         if "降温" in t and not re.search(r"(跌|下降|下滑|减少|卖不动|滞销|砍单|遇冷|疲软|难卖|少)", t):
             neg = False
         pos = bool(
-            re.search(r"(急单|加单|补货|增加|增长|上涨|多出|超出|超预期|大促|促销|活动|旺|热销|爆单|抢购|回暖|提升|加量|翻倍|上升|增多|向好|紧张)", t)
+            re.search(r"(急单|加单|补货|增加|增长|上涨|涨|多出|超出|超预期|大促|促销|活动|旺|热销|爆单|抢购|回暖|提升|加量|翻倍|上升|增多|向好|紧张)", t)
         )
         if competitor_threat:
             neg = True

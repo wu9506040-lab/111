@@ -534,7 +534,8 @@ export default function CockpitPage() {
   if (!data) return <div className="banner banner-info">正在汇总公司经营大盘数据...</div>;
 
   const { kpis } = data;
-  const grossProfit = kpis.gross_profit_8w + (sim ? (sim.diff.net_profit_delta_wan ?? 0) * 10000 : 0);
+  // 严禁将 14 天排程净利差硬加到 8 周毛利上：8 周毛利仅按需求模拟比例同口径重算
+  const grossProfit = kpis.gross_profit_8w * (simDemandOn ? simRatio : 1);
   const revenue = kpis.revenue_8w * (simDemandOn ? simRatio : 1);
   const fillRate = sim ? sim.diff.new_otd : kpis.fill_rate_pct;
   const inventoryQty = sim && sim.diff.new_inventory_qty && category === 'all' ? sim.diff.new_inventory_qty : kpis.inventory_total_qty;
@@ -698,7 +699,7 @@ export default function CockpitPage() {
       label: '14天工单准时交付率 (OTD)',
       value: `${fillRate}%`,
       meta: `目标线 ${kpis.fill_target_pct}% · 差 ${Math.max(0, Number((kpis.fill_target_pct - fillRate).toFixed(1)))} pt`,
-      extra: `缺料 ${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱 · 8周滚动缺口 ${fmtNum(kpis.capacity_gap_units, 0)} 箱（对比14天排产窗口）`,
+      extra: `缺料 ${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱 · 8周产能缺口 ${fmtNum(kpis.capacity_gap_units, 0)} 箱`,
       simulated: Boolean(simState.active && simState.affected.aps),
       hoverFormula: `交付率 = 准时就绪工单 ÷ 全量工单 = ${kpis.aps_on_time_jobs} ÷ ${kpis.aps_total_jobs}（工单互斥分类合计必须等于总数）`,
       hoverRows: [

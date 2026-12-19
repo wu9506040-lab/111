@@ -2146,7 +2146,7 @@ export default function DemandPage() {
                   <strong className="tnum" data-recon="aps">{fmtNum(totalAps, 0)} 箱</strong>
                 </div>
                 <div className={`v3-recon-card ${totalGap < 0 ? 'is-neg' : 'is-ok'}`}>
-                  <span>产销缺口（实排 − 共识）<small style={{ fontWeight: 400, color: '#64748b', marginLeft: 4 }}>含8周需求与14天排产窗口差</small></span>
+                  <span>产销缺口（实排 − 共识）<small style={{ fontWeight: 400, color: '#64748b', marginLeft: 4 }}>含产能与齐套未排差</small></span>
                   <strong className="tnum" data-recon="gap">{totalGap > 0 ? `+${fmtNum(totalGap, 0)}` : fmtNum(totalGap, 0)} 箱</strong>
                   <small className="sub-text">= {fmtNum(totalAps, 0)} − {fmtNum(totalCons, 0)}；人工调整合计 {fmtSignedQty(rec?.total_manual_adj_qty ?? 0)}</small>
                 </div>

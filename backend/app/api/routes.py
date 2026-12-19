@@ -2737,8 +2737,20 @@ def api_aps_food_economics(factory: str = "all") -> dict[str, Any]:
     with db_session() as conn:
         aps_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
         alt_res = alt_bom_svc.evaluate_alt_bom_options(conn, factory=factory)
-        tou_res = alt_bom_svc.compute_tou_energy_bill(aps_ov)
+        tou_res = alt_bom_svc.compute_tou_energy_bill(aps_ov, conn=conn)
     return ok({"alt_bom": alt_res, "tou_energy": tou_res})
+
+
+@router.post("/ingestion/jobs/{job_id}/rollback")
+def api_rollback_ingestion_job(job_id: str, actor: str = "管理员") -> dict[str, Any]:
+    from backend.app.services import ingestion as ing_svc
+
+    with db_session() as conn:
+        try:
+            res = ing_svc.rollback_ingestion_job(conn, job_id=job_id, actor=actor)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ok(res)
 
 
 @router.post("/aps/alt-bom/apply")

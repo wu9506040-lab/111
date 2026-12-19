@@ -4752,7 +4752,14 @@ export default function ApsPage() {
               {(foodEconData.alt_bom?.options?.length ?? 0) === 0 ? (
                 <div className="sub-text">当前筛选工厂下暂无需要替代料解锁的缺料工单。</div>
               ) : (
-                <table className="tbl v3-compact-tbl">
+                <table className="tbl v3-compact-tbl" style={{ width: '100%', tableLayout: 'fixed' }}>
+                  <colgroup>
+                    <col style={{ width: '19%' }} />
+                    <col style={{ width: '27%' }} />
+                    <col style={{ width: '13%' }} />
+                    <col style={{ width: '13%' }} />
+                    <col style={{ width: '28%' }} />
+                  </colgroup>
                   <thead>
                     <tr>
                       <th>工单 / SKU</th>
@@ -4773,7 +4780,7 @@ export default function ApsPage() {
                           </td>
                           <td>
                             <span>{op.primary_material_name}</span>
-                            <div className="v3-cell-sub">→ {op.alt_material_name}</div>
+                            <div className="v3-cell-sub" style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>→ {op.alt_material_name}</div>
                           </td>
                           <td className="num tnum">¥{fmtNum(op.total_cost_delta_yuan, 0)}</td>
                           <td className="num tnum">{op.margin_impact_pt >= 0 ? '+' : ''}{fmtNum(op.margin_impact_pt, 2)} pt</td>
@@ -4787,7 +4794,7 @@ export default function ApsPage() {
                             >
                               {applyingAltKey === rowKey ? '解锁中…' : '采纳替代料解锁'}
                             </button>
-                            {op.quality_note && <div className="v3-cell-sub" style={{ marginTop: 3 }}>{op.quality_note}</div>}
+                            {op.quality_note && <div className="v3-cell-sub" style={{ marginTop: 3, whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.35 }}>{op.quality_note}</div>}
                           </td>
                         </tr>
                       );

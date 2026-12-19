@@ -603,7 +603,8 @@ def _apply_cost_shock(conn: Any, payload: dict[str, Any]) -> dict[str, Any]:
         if price <= 0:
             continue
         new_cost = max(0.0, cost0 * (1.0 + 0.6 * shock / 100.0))
-        new_gm = max(0.02, min(0.95, 1.0 - new_cost / price))
+        # 严禁把亏损保底成正毛利：成本高于售价时如实保留负毛利率（亏损预警）
+        new_gm = max(-5.0, min(0.95, 1.0 - new_cost / price))
         before_gm.append(gm0)
         after_gm.append(new_gm)
         conn.execute("UPDATE skus SET unit_cost = ?, gross_margin = ? WHERE sku_id = ?", (round(new_cost, 2), round(new_gm, 4), rd["sku_id"]))
@@ -717,18 +718,30 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
         0,
     )
     setup_cip = round(float(ap.get("setup_hours") or 0.0) + float(ap.get("cip_hours") or 0.0), 1)
-    # 真实利润核算：按已准时排产工单的真实毛利减去加班成本与换线损耗
+    # 真实利润核算（全站统一 SSOT 口径）：绝不捏造 ¥45/36%，真实亏损按负数计入，延期扣营收 8% 违约金
+    from backend.app.services.finance_math import resolve_sku_economics
+
     sku_econ = {
-        str(r["sku_id"]): (float(r["unit_price"] or 45.0), float(r["gross_margin"] or 0.36))
-        for r in conn.execute("SELECT sku_id, unit_price, gross_margin FROM skus").fetchall()
+        str(r["sku_id"]): resolve_sku_economics(r["unit_price"], r["unit_cost"], r["gross_margin"])
+        for r in conn.execute("SELECT sku_id, unit_price, unit_cost, gross_margin FROM skus").fetchall()
     }
     gross_margin_yuan = 0.0
+    loss_sku_ids: set[str] = set()
+    unpriced_sku_ids: set[str] = set()
     for it in ap.get("items") or []:
         if str(it.get("status") or "") == "已排产":
-            up, gm = sku_econ.get(str(it.get("sku_id") or ""), (45.0, 0.36))
-            # 延期工单按 8% 违约/折扣折损，准时工单全额兑现
-            realize = 1.0 if it.get("on_time", True) else 0.92
-            gross_margin_yuan += float(it.get("plan_qty") or 0.0) * up * gm * realize
+            sid = str(it.get("sku_id") or "")
+            ec = sku_econ.get(sid)
+            if ec is None or ec["is_unpriced"]:
+                unpriced_sku_ids.add(sid)
+                continue
+            if ec["is_loss_making"]:
+                loss_sku_ids.add(sid)
+            q = float(it.get("plan_qty") or 0.0)
+            base_profit = q * float(ec["unit_profit"])
+            # 延期违约扣减营收 8%（始终扩大亏损或减少盈利，不会反过来“减少亏损”）
+            late_penalty = 0.0 if it.get("on_time", True) else (q * float(ec["unit_price"]) * 0.08)
+            gross_margin_yuan += (base_profit - late_penalty)
     ot_cost = float(ap.get("overtime_cost") or 0.0)
     net_profit_wan = round((gross_margin_yuan - ot_cost - setup_cip * 380.0) / 10000.0, 2)
 
@@ -754,6 +767,8 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
         "gap_cases": gap_cases,
         "fulfillment_rate_pct": float(rec.get("fulfillment_rate_pct") or 0.0),
         "net_profit_wan": net_profit_wan,
+        "loss_sku_count": len(loss_sku_ids),
+        "unpriced_sku_count": len(unpriced_sku_ids),
     }
     # P0-1 单一快照同源写入：确保 APS 概览与沙箱汇总表共享同一份最高负荷与核心 KPI
     aps_ov["sandbox_unified_kpis"] = dict(kpis)

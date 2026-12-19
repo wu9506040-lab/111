@@ -127,14 +127,20 @@ def evaluate_channel_shelf_life(
     remaining_days: int,
     on_hand_qty: float,
     unit_price: float,
-    gross_margin: float = 0.36,
+    unit_cost: float | None = None,
+    gross_margin: float | None = None,
 ) -> dict[str, object]:
+    from backend.app.services.finance_math import resolve_sku_economics
+
     total_days = max(int(SKU_TOTAL_SHELF_LIFE_DAYS.get(category, 180)), int(remaining_days), 1)
     rem_ratio = round(min(1.0, max(0.0, float(remaining_days) / float(total_days))), 3)
     min_ratio, gate_desc = resolve_channel_threshold(main_channel)
-    unit_cost = max(1.0, float(unit_price) * (1.0 - float(gross_margin)))
+    econ = resolve_sku_economics(unit_price, unit_cost, gross_margin)
+    real_price = float(econ["unit_price"])
+    real_cost = float(econ["unit_cost"])
+    price_missing = bool(econ["is_unpriced"])
 
-    # 若最短批次剩余效期跌破主渠道红线，按批次结构拆分：约 28%~55% 的老批次受拒收拦截，其余新批次仍为有效可发库存
+    # 若最短批次剩余效期跌破主渠道红线，按批次结构拆分老批次拦截量（未建独立批次台账时为模型估算）
     if rem_ratio < min_ratio and on_hand_qty > 0:
         shortfall = min_ratio - rem_ratio
         risk_share = min(0.65, max(0.22, 0.25 + shortfall * 1.1))
@@ -146,17 +152,22 @@ def evaluate_channel_shelf_life(
         else:
             clearance_ch = "转临期折扣/社区团购（65折清库）"
             discount = 0.65
-        clearance_recovery = round(at_risk_qty * unit_price * discount, 0)
-        scrap_loss = round(at_risk_qty * unit_cost, 0)
-        net_saved = round(max(0.0, clearance_recovery - at_risk_qty * unit_cost * 0.12), 0)
+        clearance_recovery = 0.0 if price_missing else round(at_risk_qty * real_price * discount, 0)
+        scrap_loss = 0.0 if price_missing else round(at_risk_qty * real_cost, 0)
+        handling_fee = 0.0 if price_missing else round(at_risk_qty * real_cost * 0.12, 0)
+        # 较直接报废挽回的现金（非净利润！）与相对成本的真实清仓盈亏（可为负）
+        net_saved = 0.0 if price_missing else round(max(0.0, clearance_recovery - handling_fee), 0)
+        net_vs_cost = 0.0 if price_missing else round(clearance_recovery - scrap_loss - handling_fee, 0)
         status = "临期拦截"
     elif rem_ratio < min_ratio + 0.12 and on_hand_qty > 0:
         at_risk_qty = round(on_hand_qty * 0.15, 0)
         effective_qty = max(0.0, round(on_hand_qty - at_risk_qty, 0))
         clearance_ch = "优先先发老批次（FEFO）"
-        clearance_recovery = round(at_risk_qty * unit_price * 0.90, 0)
-        scrap_loss = round(at_risk_qty * unit_cost, 0)
-        net_saved = round(at_risk_qty * unit_price * 0.85, 0)
+        clearance_recovery = 0.0 if price_missing else round(at_risk_qty * real_price * 0.90, 0)
+        scrap_loss = 0.0 if price_missing else round(at_risk_qty * real_cost, 0)
+        handling_fee = 0.0 if price_missing else round(at_risk_qty * real_price * 0.05, 0)
+        net_saved = 0.0 if price_missing else round(max(0.0, clearance_recovery - handling_fee), 0)
+        net_vs_cost = 0.0 if price_missing else round(clearance_recovery - scrap_loss - handling_fee, 0)
         status = "临近红线"
     else:
         at_risk_qty = 0.0
@@ -165,6 +176,7 @@ def evaluate_channel_shelf_life(
         clearance_recovery = 0.0
         scrap_loss = 0.0
         net_saved = 0.0
+        net_vs_cost = 0.0
         status = "效期健康"
 
     return {
@@ -185,6 +197,8 @@ def evaluate_channel_shelf_life(
         "clearance_recovery_yuan": clearance_recovery,
         "scrap_loss_yuan": scrap_loss,
         "net_saved_yuan": net_saved,
+        "clearance_net_vs_cost_yuan": net_vs_cost,
+        "price_missing": price_missing,
     }
 
 
@@ -197,7 +211,7 @@ def build_expiry_clearance_board(conn: object, *, factory: str = "all") -> dict[
         params.append(factory)
     rows = conn.execute(
         f"""
-        SELECT s.sku_id, s.sku_name, s.category, s.main_channel, s.unit_price, s.gross_margin,
+        SELECT s.sku_id, s.sku_name, s.category, s.main_channel, s.unit_price, s.unit_cost, s.gross_margin,
                COALESCE(SUM(fi.on_hand), 0) AS on_hand_qty,
                MIN(COALESCE(fi.min_shelf_life_days, 0)) AS min_sl
         FROM skus s
@@ -222,8 +236,9 @@ def build_expiry_clearance_board(conn: object, *, factory: str = "all") -> dict[
             main_channel=str(r["main_channel"] or "商超"),
             remaining_days=rem,
             on_hand_qty=float(r["on_hand_qty"] or 0.0),
-            unit_price=float(r["unit_price"] or 45.0),
-            gross_margin=float(r["gross_margin"] or 0.36),
+            unit_price=float(r["unit_price"] or 0.0),
+            unit_cost=float(r["unit_cost"] or 0.0),
+            gross_margin=float(r["gross_margin"]) if r["gross_margin"] is not None else None,
         )
         items.append(rec)
     items.sort(key=lambda x: (-float(x["at_risk_expiry_qty"]), float(x["remaining_ratio_pct"])))
@@ -232,6 +247,9 @@ def build_expiry_clearance_board(conn: object, *, factory: str = "all") -> dict[
     total_at_risk = sum(float(x["at_risk_expiry_qty"]) for x in items)
     total_scrap_loss = sum(float(x["scrap_loss_yuan"]) for x in items)
     total_recovery = sum(float(x["clearance_recovery_yuan"]) for x in items)
+    total_net_vs_cost = sum(float(x["clearance_net_vs_cost_yuan"]) for x in items)
+    unpriced_cnt = sum(1 for x in items if x["price_missing"] and float(x["at_risk_expiry_qty"]) > 0)
+    at_risk_all = [x for x in items if float(x["at_risk_expiry_qty"]) > 0]
     blocked_skus = [x for x in items if x["status"] == "临期拦截"]
     return {
         "summary": {
@@ -240,9 +258,14 @@ def build_expiry_clearance_board(conn: object, *, factory: str = "all") -> dict[
             "at_risk_expiry_qty": round(total_at_risk, 0),
             "effective_ratio_pct": round((total_effective / total_on_hand * 100.0) if total_on_hand > 0 else 100.0, 1),
             "blocked_sku_count": len(blocked_skus),
+            "at_risk_sku_count": len(at_risk_all),
             "potential_scrap_loss_wan": round(total_scrap_loss / 10000.0, 2),
             "clearance_recovery_wan": round(total_recovery / 10000.0, 2),
+            "clearance_net_vs_cost_wan": round(total_net_vs_cost / 10000.0, 2),
+            "unpriced_at_risk_count": unpriced_cnt,
+            "formula_note": "较报废少亏 = 清仓回笼现金 − 清货费用（现金止损口径，非净利润；相对成本盈亏单独列示）",
         },
-        "items": items[:15],
-        "at_risk_items": [x for x in items if float(x["at_risk_expiry_qty"]) > 0],
+        # 全量返回所有存在效期拦截/风险的 SKU，确保页面明细与 CSV 导出加总 100% 等于顶部汇总
+        "items": at_risk_all if at_risk_all else items,
+        "at_risk_items": at_risk_all,
     }

@@ -241,6 +241,9 @@ export interface BasketParsed {
   confidence?: number;
   warnings?: string[];
   actionable?: boolean;
+  parse_mode?: string;
+  needs_manual_confirm?: boolean;
+  compound_clauses?: string[];
 }
 
 export interface BasketItem {

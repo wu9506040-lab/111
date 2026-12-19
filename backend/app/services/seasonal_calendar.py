@@ -152,12 +152,29 @@ def summer_heat_signal(d: date) -> float:
     return float(math.cos(2.0 * math.pi * (yday - 206.0) / 365.25))
 
 
+
+
+def weather_exog_signals(d: date) -> tuple[float, float, float]:
+    """华南食品产区周度气候外生特征（训练期与预测期共用同一套特征管道，消除事后硬乘双重计算）：
+    返回 (temp_norm 归一化气温[-1,1], heat_wave_index 高温冷饮拉动[0,1], cold_snap_index 降温热饮/礼盒拉动[0,1])。
+    """
+    yday = _week_mid(d).timetuple().tm_yday
+    # 华南（东莞/佛山）气温峰值约在 7 月下旬 (yday≈205)，谷值在 1 月下旬 (yday≈22)
+    phase = 2.0 * math.pi * (yday - 205) / 365.25
+    temp_c = 22.8 + 7.2 * math.cos(phase)
+    temp_norm = max(-1.0, min(1.0, (temp_c - 22.8) / 8.0))
+    heat_idx = max(0.0, min(1.0, (temp_c - 26.5) / 5.0))
+    cold_idx = max(0.0, min(1.0, (18.5 - temp_c) / 6.0))
+    return temp_norm, heat_idx, cold_idx
+
+
 def build_seasonal_design_matrix(
     week_dates: list[date],
     ref_date: date | None = None,
     *,
     harmonics: int = 3,
     include_festivals: bool = True,
+    include_weather: bool = True,
     damped_trend_from: float | None = None,
 ) -> np.ndarray:
     """日历锁定相位 + 连续时间轴的季节分解设计矩阵（训练与预测共用 ref_date，彻底消灭相位与趋势断崖）。"""
@@ -189,6 +206,15 @@ def build_seasonal_design_matrix(
                 np.array([double12_newyear_signal(d) for d in week_dates], dtype=float),
                 np.array([promo_618_signal(d) for d in week_dates], dtype=float),
                 np.array([month_end_push_signal(d) for d in week_dates], dtype=float),
+            ]
+        )
+    if include_weather:
+        wx_triples = [weather_exog_signals(d) for d in week_dates]
+        cols.extend(
+            [
+                np.array([w[0] for w in wx_triples], dtype=float),
+                np.array([w[1] for w in wx_triples], dtype=float),
+                np.array([w[2] for w in wx_triples], dtype=float),
             ]
         )
     return np.column_stack(cols)

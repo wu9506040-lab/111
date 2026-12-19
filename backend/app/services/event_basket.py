@@ -300,6 +300,62 @@ def categories_are_all(cats: list[str]) -> bool:
     return not cats or any(str(c).strip().lower() in ("all", "全部", "全盘", "全品类") for c in cats)
 
 
+
+def split_compound_clauses(text: str) -> list[str]:
+    """检测多子句复合口语（如「礼盒砍掉20%，但饮料多卖15%」），返回拆解后的业务子句列表。"""
+    raw = re.sub(r"\s+", " ", (text or "").strip())
+    if not raw:
+        return []
+    parts = [p.strip(" ，,。；;") for p in re.split(r"(?:同时|另外|但是|但|不过|而且|且|；|;)", raw) if p.strip(" ，,。；;")]
+    return [p for p in parts if len(p) >= 4]
+
+
+def _try_llm_parse_event(conn: Any, text: str) -> dict[str, Any] | None:
+    """复杂/未识别口语的轻量 LLM 语义解析兜底；无 Key 时零延迟返回 None。"""
+    if conn is None:
+        return None
+    try:
+        from backend.app.agent.llm_client import chat_json, get_effective_llm_config
+
+        cfg = get_effective_llm_config(conn)
+        if not cfg.enabled or not cfg.api_key:
+            return None
+        sys_p = (
+            "你是食品制造厂产销计划事件解析器。把厂长/计划员的一句口语事件解析成严格 JSON："
+            '{"factor_type": "demand|supply|capacity|cost|promo", '
+            '"categories": ["礼盒"|"糖果"|"糕点"|"零食"|"冲调"|"饮料"|"all"], '
+            '"pct": 15.0, "weeks_count": 4, "delay_days": 0, "cost_shock_pct": 0.0, '
+            '"basis": "一句话解析依据", "confidence": 0.82}。'
+            '若无法判断返回 {"factor_type": "unrecognized"}。'
+        )
+        res = chat_json(sys_p, f"事件描述：{text}", conn=conn, max_tokens=220, temperature=0.1)
+        if not isinstance(res, dict) or res.get("factor_type") not in ("demand", "supply", "capacity", "cost", "promo"):
+            return None
+        ft = str(res["factor_type"])
+        raw_params: dict[str, Any] = {
+            "factor_type": ft,
+            "categories": res.get("categories") or ["all"],
+            "weeks_count": int(res.get("weeks_count") or 4),
+        }
+        if ft in ("demand", "promo"):
+            raw_params["pct"] = float(res.get("pct") or 10.0)
+        elif ft == "supply":
+            raw_params["delay_days"] = int(res.get("delay_days") or 3)
+            raw_params["cost_shock_pct"] = float(res.get("cost_shock_pct") or 0.0)
+        elif ft == "cost":
+            raw_params["cost_shock_pct"] = float(res.get("cost_shock_pct") or 5.0)
+        params = normalize_params(conn, raw_params, default_factor=ft)
+        parsed = describe_params(conn, params)
+        parsed["interpretation_basis"] = f"语义模型解析：{res.get('basis') or parsed.get('interpretation_basis', '')}"
+        parsed["params"] = params
+        parsed["confidence"] = round(max(0.55, min(0.95, float(res.get("confidence") or 0.8))), 2)
+        parsed["parse_mode"] = "llm_semantic"
+        parsed["needs_manual_confirm"] = parsed["confidence"] < 0.78
+        return parsed
+    except Exception:
+        return None
+
+
 def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[str, Any]:
     """将用户手输的一段自然语言解析为结构化影响标签（规则透明，不调用外部 LLM）。"""
     raw = str(text or "").strip()
@@ -491,13 +547,36 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
             parsed["interpretation_basis"] += "；结合节令/大促默认覆盖 4 周窗口"
         if not cats or cats == ["all"]:
             parsed["interpretation_basis"] += "；未识别具体品类，默认按全品类评估，可编辑为指定品类"
-        parsed.update({"params": params, "confidence": 0.86 if pct is not None else 0.72})
+        clauses = split_compound_clauses(t)
+        conf_val = 0.86 if pct is not None else 0.72
+        if len(clauses) >= 2:
+            llm_try = _try_llm_parse_event(conn, t)
+            if llm_try is not None:
+                llm_try["compound_clauses"] = clauses
+                return llm_try
+            parsed["warnings"].append(f"检测到复合口语（含 {len(clauses)} 段子句），建议拆成多条独立事件分别加入篮子以获得精准归因")
+            conf_val = min(conf_val, 0.68)
+        parsed.update({
+            "params": params,
+            "confidence": conf_val,
+            "parse_mode": "local_rule",
+            "needs_manual_confirm": conf_val < 0.75,
+            "compound_clauses": clauses if len(clauses) >= 2 else [],
+        })
         return parsed
 
-    # 5) 未识别
+    # 5) 未识别 -> 尝试轻量 LLM 语义兜底，无 Key 时标记需人工确认
+    llm_parsed = _try_llm_parse_event(conn, t)
+    if llm_parsed is not None:
+        return llm_parsed
     params = {"factor_type": "unrecognized"}
     parsed = describe_params(conn, params)
-    parsed.update({"params": params, "confidence": 0.2})
+    parsed.update({
+        "params": params,
+        "confidence": 0.2,
+        "parse_mode": "local_rule_fallback",
+        "needs_manual_confirm": True,
+    })
     return parsed
 
 

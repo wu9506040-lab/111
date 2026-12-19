@@ -522,7 +522,82 @@ def _build_quant_and_preset(title: str, summary: str, info: dict[str, Any]) -> t
     return quant, preset
 
 
-def _to_item(entry: dict[str, Any], *, batch_id: str, fetched_at: str, idx: int, is_fallback: bool = False) -> dict[str, Any] | None:
+
+def _extract_evidence_quote(title: str, summary: str) -> str:
+    """从原文标题/摘要提取最能支撑影响判断的关键原文依据句。"""
+    src = (summary or "").strip()
+    if src and not src.startswith("（该资讯暂无摘要"):
+        parts = [seg.strip() for seg in re.split(r"[。！？；;]", src) if len(seg.strip()) >= 8]
+        if parts:
+            q = parts[0]
+            return (q[:78] + "…") if len(q) > 80 else q
+    t = (title or "").strip()
+    return (t[:78] + "…") if len(t) > 80 else t
+
+
+def _try_llm_enrich_quant(
+    conn: Any,
+    title: str,
+    summary: str,
+    info: dict[str, Any],
+    quant: dict[str, Any],
+    preset: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """若本机/系统已配置外部 LLM Key，则做轻量语义结构化抽取；无 Key 时零延迟降级本地细化规则。"""
+    quant = dict(quant)
+    preset = dict(preset)
+    quote = _extract_evidence_quote(title, summary)
+    quant.setdefault("evidence_quote", quote)
+    quant.setdefault("extraction_mode", "local_rule_fallback")
+    if conn is None:
+        return quant, preset
+    try:
+        from backend.app.agent.llm_client import chat_json, get_effective_llm_config
+
+        cfg = get_effective_llm_config(conn)
+        if not cfg.enabled or not cfg.api_key:
+            return quant, preset
+        sys_p = (
+            "你是中国食品制造行业供应链情报分析师。请基于新闻标题与摘要输出严格 JSON："
+            '{"direction_label": "...", "pct_low": -3.0, "pct_high": -1.0, '
+            '"profit_impact_note": "...", "evidence_quote": "摘录原文关键短句", '
+            '"confidence": 68, "basis": "一句话说明归因逻辑"}。'
+            "百分比区间必须克制合理(-25~+25)，禁止编造原文没有的数字。"
+        )
+        usr_p = f"分类：{info.get('category')} | 品类：{info.get('affected_categories')}\n标题：{title}\n摘要：{summary}"
+        res = chat_json(sys_p, usr_p, conn=conn, max_tokens=260, temperature=0.1)
+        if isinstance(res, dict) and res.get("profit_impact_note"):
+            pl = max(-25.0, min(25.0, float(res.get("pct_low", quant.get("pct_low", -2.0)))))
+            ph = max(-25.0, min(25.0, float(res.get("pct_high", quant.get("pct_high", 0.0)))))
+            if pl > ph:
+                pl, ph = ph, pl
+            quant["direction_label"] = str(res.get("direction_label") or quant.get("direction_label"))[:32]
+            quant["pct_low"] = round(pl, 1)
+            quant["pct_high"] = round(ph, 1)
+            quant["profit_impact_note"] = str(res.get("profit_impact_note"))[:140]
+            quant["evidence_quote"] = str(res.get("evidence_quote") or quote)[:90]
+            quant["confidence"] = int(max(35, min(92, int(res.get("confidence", quant.get("confidence", 65))))))
+            if res.get("basis"):
+                quant["basis"] = str(res["basis"])[:140]
+            quant["extraction_mode"] = "llm_semantic"
+            mid = round((pl + ph) / 2.0, 1)
+            if isinstance(preset.get("params"), dict) and preset["params"].get("factor_type") == "demand":
+                preset["params"]["pct"] = mid
+                preset["factor_label"] = f"{quant['direction_label'].split('/')[0].strip()} {mid:+.1f}%"
+                preset["confidence"] = round(quant["confidence"] / 100.0, 2)
+    except Exception:
+        pass
+    return quant, preset
+
+
+def _char_bigrams(s: str) -> set[str]:
+    t = re.sub(r"[^\u4e00-\u9fa5a-z0-9]", "", (s or "").lower())
+    if len(t) < 2:
+        return {t} if t else set()
+    return {t[i : i + 2] for i in range(len(t) - 1)}
+
+
+def _to_item(entry: dict[str, Any], *, batch_id: str, fetched_at: str, idx: int, is_fallback: bool = False, conn: Any = None) -> dict[str, Any] | None:
     title = _strip_html(entry.get("title") or "")
     summary = _strip_html(entry.get("summary_raw") or entry.get("summary") or "")
     if len(summary) > 220:
@@ -539,6 +614,10 @@ def _to_item(entry: dict[str, Any], *, batch_id: str, fetched_at: str, idx: int,
             info["risk_level"] = str(entry["risk_level"])
             info["risk_label"] = str(entry.get("risk_label") or {"red": "红色预警", "orange": "橙色关注", "yellow": "一般关注", "low": "正向信号"}.get(info["risk_level"], "一般关注"))
     quant, preset = _build_quant_and_preset(title, summary, info)
+    quant, preset = _try_llm_enrich_quant(conn, title, summary, info, quant, preset)
+    merged_cnt = int(entry.get("merged_sources_count") or 1)
+    if merged_cnt > 1:
+        quant["merged_sources_count"] = merged_cnt
     published = str(entry.get("published_at") or entry.get("pub_date") or fetched_at)
     url = str(entry.get("source_url") or entry.get("link") or "")
     source_name = str(entry.get("source_name") or ("系统离线样例库" if is_fallback else "公开资讯"))
@@ -581,16 +660,27 @@ def _dedupe(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not norm:
             continue
         dup = False
-        for k in keys:
+        cur_bg = _char_bigrams(norm)
+        dup_idx = -1
+        for ki, k in enumerate(keys):
             if norm == k:
-                dup = True
+                dup_idx = ki
                 break
             if abs(len(norm) - len(k)) <= 8 and len(norm) >= 8 and len(k) >= 8:
                 if difflib.SequenceMatcher(None, norm[:48], k[:48]).ratio() >= 0.82:
-                    dup = True
+                    dup_idx = ki
                     break
-        if dup:
+            k_bg = _char_bigrams(k)
+            if len(cur_bg) >= 6 and len(k_bg) >= 6:
+                jacc = len(cur_bg & k_bg) / max(1, len(cur_bg | k_bg))
+                if jacc >= 0.52:
+                    dup_idx = ki
+                    break
+        if dup_idx >= 0:
+            kept[dup_idx]["merged_sources_count"] = int(kept[dup_idx].get("merged_sources_count") or 1) + 1
             continue
+        e = dict(e)
+        e.setdefault("merged_sources_count", 1)
         keys.append(norm)
         if url:
             urls.add(url)

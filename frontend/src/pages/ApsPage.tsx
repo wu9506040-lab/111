@@ -499,6 +499,45 @@ export default function ApsPage() {
   const [woTab, setWoTab] = useState<'overview' | 'material' | 'process' | 'adjust'>('overview');
   const [poolOpen, setPoolOpen] = useState<boolean>(false);
   const [moreToolsOpen, setMoreToolsOpen] = useState<boolean>(false);
+  const [foodEconOpen, setFoodEconOpen] = useState<boolean>(false);
+  const [foodEconLoading, setFoodEconLoading] = useState<boolean>(false);
+  const [foodEconData, setFoodEconData] = useState<{
+    alt_bom?: {
+      unlockable_count?: number;
+      total_extra_cost_yuan?: number;
+      options?: Array<{
+        mo_id: string;
+        sku_name: string;
+        primary_material_name: string;
+        alt_material_name: string;
+        total_cost_delta_yuan: number;
+        margin_impact_pt: number;
+        unlock_status: string;
+        quality_note?: string;
+      }>;
+    };
+    tou_energy?: {
+      tariff_yuan_per_kwh?: { valley: number; flat: number; peak: number };
+      high_energy_lines?: string[];
+      valley_shifted_jobs?: number;
+      high_energy_total_kwh?: number;
+      valley_shifted_kwh?: number;
+      estimated_weekly_saving_yuan?: number;
+      summary_note?: string;
+    };
+  } | null>(null);
+
+  const loadFoodEconomics = async () => {
+    setFoodEconLoading(true);
+    try {
+      const res = await apiGet<any>(`/aps/food-economics?factory=${encodeURIComponent(factory || 'all')}`);
+      setFoodEconData(res);
+    } catch (e) {
+      pushToast('warn', `加载峰谷电价与替代 BOM 测算失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setFoodEconLoading(false);
+    }
+  };
   const [aiRecsOpen, setAiRecsOpen] = useState<boolean>(false);
   const [editLine, setEditLine] = useState<string>('');
   const [editDueDate, setEditDueDate] = useState<string>('');
@@ -2533,6 +2572,18 @@ export default function ApsPage() {
                   </button>
                   <button type="button" className="v3-aps-more-item" onClick={() => { setMoreToolsOpen(false); setCapDrawerOpen(true); }}>
                     日产能与班次明细
+                  </button>
+                  <button
+                    type="button"
+                    className="v3-aps-more-item"
+                    data-open-food-econ="1"
+                    onClick={() => {
+                      setMoreToolsOpen(false);
+                      setFoodEconOpen(true);
+                      void loadFoodEconomics();
+                    }}
+                  >
+                    ⚡ 峰谷电价与替代BOM测算
                   </button>
                   <button type="button" className="v3-aps-more-item" onClick={() => { setMoreToolsOpen(false); navigate('/config?tab=rules'); }}>
                     排程计划规则配置
@@ -4579,6 +4630,91 @@ export default function ApsPage() {
           </div>
         </div>
       )}
+      <SlideDrawer
+        open={foodEconOpen}
+        onClose={() => setFoodEconOpen(false)}
+        title="峰谷电价节能账单与替代 BOM 测算"
+        subtitle="针对烘焙/油炸/冷链等高能耗产线做谷电排程测算，并对缺料工单评估包材/原料替代成本与毛利影响"
+        width={680}
+      >
+        {foodEconLoading && !foodEconData ? (
+          <div className="empty-state">正在测算峰谷电价与替代 BOM 成本…</div>
+        ) : !foodEconData ? (
+          <div className="empty-state">暂无测算数据，请稍后重试。</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div className="card" data-tou-energy-card="1" style={{ padding: '12px 14px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <strong>⚡ 峰谷电价排程节能账单（周度估算）</strong>
+                <span className="pill pill-ok tnum">
+                  预计周省电费 ¥{fmtNum(foodEconData.tou_energy?.estimated_weekly_saving_yuan ?? 0, 0)}
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', fontSize: 12, marginBottom: 8 }}>
+                <span className="pill pill-info tnum">
+                  谷电 ¥{foodEconData.tou_energy?.tariff_yuan_per_kwh?.valley ?? 0.45}/kWh
+                </span>
+                <span className="pill pill-neutral tnum">
+                  平电 ¥{foodEconData.tou_energy?.tariff_yuan_per_kwh?.flat ?? 0.85}/kWh
+                </span>
+                <span className="pill pill-warn tnum">
+                  峰电 ¥{foodEconData.tou_energy?.tariff_yuan_per_kwh?.peak ?? 1.35}/kWh
+                </span>
+                <span className="sub-text tnum">
+                  谷电避峰工单 {foodEconData.tou_energy?.valley_shifted_jobs ?? 0} 单 · 转移电量 {fmtNum(foodEconData.tou_energy?.valley_shifted_kwh ?? 0, 0)} kWh
+                </span>
+              </div>
+              {foodEconData.tou_energy?.summary_note && (
+                <div className="sub-text">{foodEconData.tou_energy.summary_note}</div>
+              )}
+            </div>
+
+            <div className="card" data-alt-bom-table="1" style={{ padding: '12px 14px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <strong>📦 缺料工单替代 BOM / 包材替换测算</strong>
+                <span className="sub-text tnum">
+                  可解锁 {foodEconData.alt_bom?.unlockable_count ?? 0} 单 · 预计增加成本 ¥{fmtNum(foodEconData.alt_bom?.total_extra_cost_yuan ?? 0, 0)}
+                </span>
+              </div>
+              {(foodEconData.alt_bom?.options?.length ?? 0) === 0 ? (
+                <div className="sub-text">当前筛选工厂下暂无需要替代料解锁的缺料工单。</div>
+              ) : (
+                <table className="tbl v3-compact-tbl">
+                  <thead>
+                    <tr>
+                      <th>工单 / SKU</th>
+                      <th>缺料 → 建议替代料</th>
+                      <th className="num">额外成本</th>
+                      <th className="num">毛利影响</th>
+                      <th>建议</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(foodEconData.alt_bom?.options || []).map((op, idx) => (
+                      <tr key={`${op.mo_id}-${idx}`}>
+                        <td>
+                          <strong>{op.mo_id}</strong>
+                          <div className="v3-cell-sub">{op.sku_name}</div>
+                        </td>
+                        <td>
+                          <span>{op.primary_material_name}</span>
+                          <div className="v3-cell-sub">→ {op.alt_material_name}</div>
+                        </td>
+                        <td className="num tnum">¥{fmtNum(op.total_cost_delta_yuan, 0)}</td>
+                        <td className="num tnum">{op.margin_impact_pt >= 0 ? '+' : ''}{fmtNum(op.margin_impact_pt, 2)} pt</td>
+                        <td>
+                          <span className="pill pill-info" style={{ fontSize: 11 }}>{op.unlock_status}</span>
+                          {op.quality_note && <div className="v3-cell-sub">{op.quality_note}</div>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )}
+      </SlideDrawer>
       <ExecutablePlanModal open={execPlanOpen} onClose={() => setExecPlanOpen(false)} factory={factory} />
     </div>
   );

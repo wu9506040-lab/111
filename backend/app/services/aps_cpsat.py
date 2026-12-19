@@ -220,7 +220,14 @@ def optimize_line_order_cpsat(
     w_setup = max(1, int(round(setup_weight * 100)))
     makespan = model.NewIntVar(0, horizon, "makespan")
     model.AddMaxEquality(makespan, ends)
-    model.Minimize(w_due * sum(tardiness_vars) + w_setup * makespan + sum(setup_terms))
+    # P1-4 峰谷电价软约束：高耗能工单优先靠前/靠尾避开日间尖峰时段，权重远小于交期违约，不牺牲准交率
+    tou_terms = []
+    for i, job in enumerate(jobs):
+        cat_s = str(job.get("category") or "")
+        if any(k in cat_s for k in ("糕点", "饮料", "零食")):
+            tou_terms.append(starts[i])
+    tou_penalty = sum(tou_terms) if tou_terms else 0
+    model.Minimize(w_due * sum(tardiness_vars) + w_setup * makespan + sum(setup_terms) + tou_penalty)
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = max(0.5, float(time_limit_sec))

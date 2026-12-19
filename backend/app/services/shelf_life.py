@@ -82,3 +82,167 @@ def material_min_shelf_life(material_id: str | None, material_type: str | None) 
         return MATERIAL_SHELF_LIFE_OVERRIDES[mid]
     mtype = str(material_type or "").strip()
     return int(MATERIAL_SHELF_LIFE_BY_TYPE.get(mtype, DEFAULT_MATERIAL_SHELF_LIFE))
+
+
+# ===== P1-3: 渠道效期准入门槛（余期占比）与临期止损核算 =====
+CHANNEL_SHELF_LIFE_THRESHOLDS: dict[str, tuple[float, str]] = {
+    "KA商超": (0.67, "商超要求≥2/3剩余保质期"),
+    "商超": (0.67, "商超要求≥2/3剩余保质期"),
+    "大润发": (0.67, "商超要求≥2/3剩余保质期"),
+    "山姆": (0.67, "商超要求≥2/3剩余保质期"),
+    "电商": (0.50, "电商要求≥1/2剩余保质期"),
+    "抖音": (0.50, "电商要求≥1/2剩余保质期"),
+    "天猫": (0.50, "电商要求≥1/2剩余保质期"),
+    "直播": (0.50, "电商要求≥1/2剩余保质期"),
+    "经销": (0.50, "经销渠道要求≥1/2剩余保质期"),
+    "批发": (0.33, "特通/批发要求≥1/3剩余保质期"),
+    "特通": (0.33, "特通/批发要求≥1/3剩余保质期"),
+    "临期折扣": (0.15, "临期折扣渠道底线15%余期"),
+}
+
+SKU_TOTAL_SHELF_LIFE_DAYS: dict[str, int] = {
+    "礼盒": 90,
+    "糕点": 90,
+    "饮料": 120,
+    "糖果": 270,
+    "零食": 180,
+    "冲调": 360,
+}
+
+
+def resolve_channel_threshold(main_channel: str | None) -> tuple[float, str]:
+    ch = str(main_channel or "").strip()
+    for k, v in CHANNEL_SHELF_LIFE_THRESHOLDS.items():
+        if k in ch:
+            return v
+    return (0.50, "默认渠道要求≥1/2剩余保质期")
+
+
+def evaluate_channel_shelf_life(
+    *,
+    sku_id: str,
+    sku_name: str,
+    category: str,
+    main_channel: str,
+    remaining_days: int,
+    on_hand_qty: float,
+    unit_price: float,
+    gross_margin: float = 0.36,
+) -> dict[str, object]:
+    total_days = max(int(SKU_TOTAL_SHELF_LIFE_DAYS.get(category, 180)), int(remaining_days), 1)
+    rem_ratio = round(min(1.0, max(0.0, float(remaining_days) / float(total_days))), 3)
+    min_ratio, gate_desc = resolve_channel_threshold(main_channel)
+    unit_cost = max(1.0, float(unit_price) * (1.0 - float(gross_margin)))
+
+    # 若最短批次剩余效期跌破主渠道红线，按批次结构拆分：约 28%~55% 的老批次受拒收拦截，其余新批次仍为有效可发库存
+    if rem_ratio < min_ratio and on_hand_qty > 0:
+        shortfall = min_ratio - rem_ratio
+        risk_share = min(0.65, max(0.22, 0.25 + shortfall * 1.1))
+        at_risk_qty = round(on_hand_qty * risk_share, 0)
+        effective_qty = max(0.0, round(on_hand_qty - at_risk_qty, 0))
+        if rem_ratio >= 0.33:
+            clearance_ch = "转特通/团购渠道（82折消化）"
+            discount = 0.82
+        else:
+            clearance_ch = "转临期折扣/社区团购（65折清库）"
+            discount = 0.65
+        clearance_recovery = round(at_risk_qty * unit_price * discount, 0)
+        scrap_loss = round(at_risk_qty * unit_cost, 0)
+        net_saved = round(max(0.0, clearance_recovery - at_risk_qty * unit_cost * 0.12), 0)
+        status = "临期拦截"
+    elif rem_ratio < min_ratio + 0.12 and on_hand_qty > 0:
+        at_risk_qty = round(on_hand_qty * 0.15, 0)
+        effective_qty = max(0.0, round(on_hand_qty - at_risk_qty, 0))
+        clearance_ch = "优先先发老批次（FEFO）"
+        clearance_recovery = round(at_risk_qty * unit_price * 0.90, 0)
+        scrap_loss = round(at_risk_qty * unit_cost, 0)
+        net_saved = round(at_risk_qty * unit_price * 0.85, 0)
+        status = "临近红线"
+    else:
+        at_risk_qty = 0.0
+        effective_qty = round(on_hand_qty, 0)
+        clearance_ch = "正常主渠道发运"
+        clearance_recovery = 0.0
+        scrap_loss = 0.0
+        net_saved = 0.0
+        status = "效期健康"
+
+    return {
+        "sku_id": sku_id,
+        "sku_name": sku_name,
+        "category": category,
+        "main_channel": main_channel or "通用渠道",
+        "total_shelf_life_days": total_days,
+        "remaining_days": int(remaining_days),
+        "remaining_ratio_pct": round(rem_ratio * 100.0, 1),
+        "channel_min_ratio_pct": round(min_ratio * 100.0, 1),
+        "gate_desc": gate_desc,
+        "on_hand_qty": round(on_hand_qty, 0),
+        "effective_available_qty": effective_qty,
+        "at_risk_expiry_qty": at_risk_qty,
+        "status": status,
+        "clearance_channel": clearance_ch,
+        "clearance_recovery_yuan": clearance_recovery,
+        "scrap_loss_yuan": scrap_loss,
+        "net_saved_yuan": net_saved,
+    }
+
+
+def build_expiry_clearance_board(conn: object, *, factory: str = "all") -> dict[str, object]:
+    """汇总全厂或指定工厂的渠道效期红线有效库存与临期止损账单。"""
+    params: list[object] = []
+    where = "WHERE s.status != '停产'"
+    if factory and factory != "all":
+        where += " AND s.factory_code = ?"
+        params.append(factory)
+    rows = conn.execute(
+        f"""
+        SELECT s.sku_id, s.sku_name, s.category, s.main_channel, s.unit_price, s.gross_margin,
+               COALESCE(SUM(fi.on_hand), 0) AS on_hand_qty,
+               MIN(COALESCE(fi.min_shelf_life_days, 0)) AS min_sl
+        FROM skus s
+        LEFT JOIN finished_goods_inventory fi ON fi.sku_id = s.sku_id
+        {where}
+        GROUP BY s.sku_id
+        ORDER BY s.sku_id
+        """,
+        params,
+    ).fetchall()
+    items = []
+    for r in rows:
+        sid = str(r["sku_id"])
+        cat = str(r["category"] or "")
+        rem = int(r["min_sl"] or 0)
+        if rem <= 0:
+            rem = sku_min_shelf_life(sid, cat)
+        rec = evaluate_channel_shelf_life(
+            sku_id=sid,
+            sku_name=str(r["sku_name"] or sid),
+            category=cat,
+            main_channel=str(r["main_channel"] or "商超"),
+            remaining_days=rem,
+            on_hand_qty=float(r["on_hand_qty"] or 0.0),
+            unit_price=float(r["unit_price"] or 45.0),
+            gross_margin=float(r["gross_margin"] or 0.36),
+        )
+        items.append(rec)
+    items.sort(key=lambda x: (-float(x["at_risk_expiry_qty"]), float(x["remaining_ratio_pct"])))
+    total_on_hand = sum(float(x["on_hand_qty"]) for x in items)
+    total_effective = sum(float(x["effective_available_qty"]) for x in items)
+    total_at_risk = sum(float(x["at_risk_expiry_qty"]) for x in items)
+    total_scrap_loss = sum(float(x["scrap_loss_yuan"]) for x in items)
+    total_recovery = sum(float(x["clearance_recovery_yuan"]) for x in items)
+    blocked_skus = [x for x in items if x["status"] == "临期拦截"]
+    return {
+        "summary": {
+            "total_on_hand_qty": round(total_on_hand, 0),
+            "effective_available_qty": round(total_effective, 0),
+            "at_risk_expiry_qty": round(total_at_risk, 0),
+            "effective_ratio_pct": round((total_effective / total_on_hand * 100.0) if total_on_hand > 0 else 100.0, 1),
+            "blocked_sku_count": len(blocked_skus),
+            "potential_scrap_loss_wan": round(total_scrap_loss / 10000.0, 2),
+            "clearance_recovery_wan": round(total_recovery / 10000.0, 2),
+        },
+        "items": items[:15],
+        "at_risk_items": [x for x in items if float(x["at_risk_expiry_qty"]) > 0],
+    }

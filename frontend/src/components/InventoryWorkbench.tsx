@@ -98,6 +98,39 @@ interface SkuLevel {
   batches: SkuBatch[];
 }
 
+interface ExpiryClearanceItem {
+  sku_id: string;
+  sku_name: string;
+  category: string;
+  main_channel: string;
+  total_shelf_life_days: number;
+  remaining_days: number;
+  remaining_ratio_pct: number;
+  channel_min_ratio_pct: number;
+  gate_desc: string;
+  on_hand_qty: number;
+  effective_available_qty: number;
+  at_risk_expiry_qty: number;
+  status: string;
+  clearance_channel: string;
+  clearance_recovery_yuan: number;
+  scrap_loss_yuan: number;
+  net_saved_yuan: number;
+}
+
+interface ExpiryClearanceResp {
+  summary: {
+    total_on_hand_qty?: number;
+    effective_available_qty?: number;
+    at_risk_expiry_qty?: number;
+    effective_ratio_pct?: number;
+    blocked_sku_count?: number;
+    potential_scrap_loss_wan?: number;
+    clearance_recovery_wan?: number;
+  };
+  items: ExpiryClearanceItem[];
+}
+
 interface SkuDetail {
   sku: { sku_id: string; sku_name: string; category: string; unit: string; pallet_qty: number; unit_price: number; unit_cost: number };
   levels: SkuLevel[];
@@ -118,6 +151,8 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
   const [data, setData] = useState<WorkbenchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [category, setCategory] = useState('all');
+  const [expiryBoard, setExpiryBoard] = useState<ExpiryClearanceResp | null>(null);
+  const [expiryShowAll, setExpiryShowAll] = useState(false);
   const [health, setHealth] = useState('all');
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
@@ -161,6 +196,20 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
       setLoading(false);
     }
   }, [category, search, health, factory, page, pushToast]);
+
+  useEffect(() => {
+    let active = true;
+    apiGet<ExpiryClearanceResp>(`/sop/expiry-clearance?factory=${encodeURIComponent(factory || 'all')}`)
+      .then((res) => {
+        if (active) setExpiryBoard(res);
+      })
+      .catch(() => {
+        if (active) setExpiryBoard(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [factory, refreshKey]);
 
   useEffect(() => {
     let alive = true;
@@ -450,6 +499,94 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
         <span className="tnum">第 {data?.pagination.page ?? 1} / {data?.pagination.total_pages ?? 1} 页 · 每页 20 条</span>
         <button type="button" className="btn btn-sm btn-soft" disabled={!data?.pagination.has_more || loading} onClick={() => void load(page + 1)} data-wb-next-page="1">下一页</button>
       </div>
+
+      {/* P1-3: 渠道效期红线与临期止损账本 */}
+      {expiryBoard && (
+        <div
+          className="card"
+          data-expiry-clearance-panel="1"
+          style={{ marginTop: 14, padding: '14px 16px' }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+            <div>
+              <strong style={{ fontSize: 14 }}>渠道效期红线与临期止损</strong>
+              <span className="sub-text" style={{ marginLeft: 10 }}>
+                KA 商超 ≥ 67%（2/3） · 电商 ≥ 50%（1/2） · 批发/特通 ≥ 33%（1/3）
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12 }}>
+              <span className="pill pill-ok tnum">
+                有效可用 {fmtNum(expiryBoard.summary?.effective_available_qty ?? 0, 0)} 箱
+              </span>
+              <span className="pill pill-warn tnum">
+                临期拦截 {expiryBoard.summary?.blocked_sku_count ?? 0} 个 SKU / {fmtNum(expiryBoard.summary?.at_risk_expiry_qty ?? 0, 0)} 箱
+              </span>
+              <span className="pill pill-info tnum">
+                折价止损预计挽回 ¥{fmtNum(expiryBoard.summary?.clearance_recovery_wan ?? 0, 2)} 万
+              </span>
+              {(expiryBoard.items?.length ?? 0) > 6 && (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-soft"
+                  onClick={() => setExpiryShowAll((v) => !v)}
+                >
+                  {expiryShowAll ? '仅看前 6 项' : `展开全部 (${expiryBoard.items.length})`}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="table-wrap">
+            <table className="tbl v3-compact-tbl">
+              <thead>
+                <tr>
+                  <th>SKU / 品类</th>
+                  <th>主渠道与红线</th>
+                  <th className="num">剩余效期</th>
+                  <th className="num">有效可用</th>
+                  <th className="num">临期风险</th>
+                  <th>状态</th>
+                  <th>建议止损渠道</th>
+                  <th className="num">预计净止损</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(expiryShowAll ? expiryBoard.items : (expiryBoard.items || []).slice(0, 6)).map((row) => (
+                  <tr key={row.sku_id} data-expiry-row={row.sku_id}>
+                    <td>
+                      <strong>{row.sku_name}</strong>
+                      <div className="v3-cell-sub">{row.sku_id} · {row.category}</div>
+                    </td>
+                    <td>
+                      <span>{row.main_channel}</span>
+                      <div className="v3-cell-sub">{row.gate_desc}</div>
+                    </td>
+                    <td className="num tnum">
+                      {row.remaining_days} / {row.total_shelf_life_days} 天
+                      <div className="v3-cell-sub">{fmtNum(row.remaining_ratio_pct, 1)}%</div>
+                    </td>
+                    <td className="num tnum">{fmtNum(row.effective_available_qty, 0)} 箱</td>
+                    <td className="num tnum">
+                      <span className={row.at_risk_expiry_qty > 0 ? 'is-risk-txt' : ''}>
+                        {fmtNum(row.at_risk_expiry_qty, 0)} 箱
+                      </span>
+                    </td>
+                    <td>
+                      <span className={`pill ${row.status === '可正常发货' ? 'pill-ok' : row.status === '临期折价预警' ? 'pill-warn' : 'pill-risk'}`}>
+                        {row.status}
+                      </span>
+                    </td>
+                    <td>{row.clearance_channel || '正常渠道发货'}</td>
+                    <td className="num tnum">
+                      {row.net_saved_yuan > 0 ? `¥${fmtNum(row.net_saved_yuan, 0)}` : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* L3 下钻抽屉：分仓 × 效期批次 + 行内参数 + 旺季安全库存 */}
       <SlideDrawer

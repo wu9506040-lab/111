@@ -15,6 +15,8 @@ export interface IntelQuantImpact {
   confidence?: number;
   basis?: string;
   profit_impact_note?: string;
+  evidence_quote?: string;
+  extraction_mode?: string;
   [key: string]: unknown;
 }
 
@@ -36,6 +38,7 @@ export interface IntelItem {
   tags?: string[];
   is_fallback?: boolean | number;
   risk_hits?: string[];
+  merged_sources_count?: number;
 }
 
 export interface IntelSummary {
@@ -335,6 +338,11 @@ export default function IntelRadarDrawer({
                           {it.risk_label || it.risk_level}
                         </span>
                         <span className="intel-cat-tag">{it.category || '行业动态'}</span>
+                        {(it.merged_sources_count ?? 1) > 1 && (
+                          <span className="pill pill-info" data-intel-merged="1" style={{ fontSize: 11, padding: '1px 6px' }}>
+                            合并 {it.merged_sources_count} 篇同源报道
+                          </span>
+                        )}
                         <span className="intel-meta">
                           {it.source_name || '公开资讯'} · {fmtTime(it.published_at)}
                         </span>
@@ -354,7 +362,14 @@ export default function IntelRadarDrawer({
                       <div className="intel-impact-box">
                         <div className="intel-impact-head">
                           <strong>量化影响评估：{q.direction_label || q.profit_impact_note || '待研判'}</strong>
-                          {typeof q.confidence === 'number' && <span>置信度 {q.confidence}%</span>}
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            {q.extraction_mode && (
+                              <span className="pill pill-neutral" data-intel-mode={q.extraction_mode} style={{ fontSize: 11, padding: '1px 6px' }}>
+                                {q.extraction_mode === 'llm_semantic' ? '语义抽取' : '本地规则'}
+                              </span>
+                            )}
+                            {typeof q.confidence === 'number' && <span>置信度 {q.confidence}%</span>}
+                          </span>
                         </div>
                         <div className="intel-impact-note">{q.profit_impact_note || '暂无明确量化区间，可在带入推演后手动微调幅度。'}</div>
                         <div className="intel-impact-tags">
@@ -368,6 +383,11 @@ export default function IntelRadarDrawer({
                             </span>
                           )}
                         </div>
+                        {q.evidence_quote && (
+                          <div className="intel-impact-basis" data-intel-evidence="1" style={{ color: '#334155', fontStyle: 'italic' }}>
+                            原文依据：“{q.evidence_quote}”
+                          </div>
+                        )}
                         {q.basis && <div className="intel-impact-basis">测算口径：{q.basis}</div>}
                       </div>
 

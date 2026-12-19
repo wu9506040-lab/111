@@ -67,6 +67,25 @@ def _ensure_table(conn: Any) -> None:
     migrations.ensure_v4_schema_columns(conn)
 
 
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sandbox_saved_scenarios (
+            scenario_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            tier TEXT NOT NULL DEFAULT 'saved',
+            factory TEXT NOT NULL DEFAULT 'all',
+            actor TEXT NOT NULL DEFAULT '计划员',
+            source_session_id TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            basket_json TEXT NOT NULL DEFAULT '[]',
+            kpis_json TEXT NOT NULL DEFAULT '{}',
+            delta_json TEXT NOT NULL DEFAULT '{}',
+            note TEXT DEFAULT ''
+        )
+        """
+    )
+
+
 def purge_expired_sessions(conn: Any) -> int:
     """自动回收超时或已终结的历史沙箱会话，防止表膨胀。"""
     _ensure_table(conn)
@@ -721,7 +740,10 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
         "total_jobs": int(ap.get("total_jobs") or 0),
         "avg_load_pct": float(ap.get("load_pct") or 0.0),
         "max_line_load_pct": round(max_load, 1),
+        "max_load_line_code": str(bn_line.get("line_code") or "") if bn_line else "",
         "bottleneck_line": str(bn_line.get("line_name") or "") if bn_line else "",
+        "risk_bottleneck_line": str((aps_ov.get("bottleneck_line") or {}).get("line_name") or (bn_line.get("line_name") if bn_line else "")),
+        "risk_bottleneck_load_pct": round(float((aps_ov.get("bottleneck_line") or {}).get("load_pct") or max_load), 1),
         "overloaded_days_count": int(ap.get("overloaded_days_count") or 0),
         "setup_and_cip_hours": setup_cip,
         "overtime_cost_yuan": ot_cost,
@@ -733,6 +755,8 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
         "fulfillment_rate_pct": float(rec.get("fulfillment_rate_pct") or 0.0),
         "net_profit_wan": net_profit_wan,
     }
+    # P0-1 单一快照同源写入：确保 APS 概览与沙箱汇总表共享同一份最高负荷与核心 KPI
+    aps_ov["sandbox_unified_kpis"] = dict(kpis)
     return kpis, aps_ov, demand_bd
 
 
@@ -2069,8 +2093,44 @@ def commit_sandbox_to_live(
         notes=note or "；".join(o["label"] for o in ops_list[:5]),
     )
 
+    # P1-5 三层版本隔离：转正时自动沉淀一条 published 正式发布留痕快照，支持与后续试算方案并排 PK
+    published_scenario_id = ""
+    try:
+        ev_m = sess.get("event_meta") or {}
+        pub_id = f"SCN-PUB-{uuid.uuid4().hex[:6].upper()}"
+        pub_name = f"正式发布版 · {cr_no or _now_str()[5:16]}"
+        delta_pub = {
+            "otd_pct": round(float(final_kpis.get("otd_pct") or 0) - float(before_kpis.get("otd_pct") or 0), 1),
+            "max_line_load_pct": round(float(final_kpis.get("max_line_load_pct") or 0) - float(before_kpis.get("max_line_load_pct") or 0), 1),
+            "gap_cases": round(float(final_kpis.get("gap_cases") or 0) - float(before_kpis.get("gap_cases") or 0), 0),
+            "net_profit_wan": round(float(final_kpis.get("net_profit_wan") or 0) - float(before_kpis.get("net_profit_wan") or 0), 2),
+        }
+        live_conn.execute(
+            """
+            INSERT INTO sandbox_saved_scenarios
+            (scenario_id, name, tier, factory, actor, source_session_id, created_at, basket_json, kpis_json, delta_json, note)
+            VALUES (?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                pub_id,
+                pub_name,
+                factory,
+                actor,
+                session_id,
+                _now_str(),
+                json.dumps(ev_m.get("basket") or [], ensure_ascii=False),
+                json.dumps(final_kpis, ensure_ascii=False),
+                json.dumps(delta_pub, ensure_ascii=False),
+                note or f"变更单 {cr_no} · 回滚快照 {pre_snap}",
+            ),
+        )
+        published_scenario_id = pub_id
+    except Exception:
+        published_scenario_id = ""
+
     return {
         "committed": True,
+        "published_scenario_id": published_scenario_id,
         "session_id": session_id,
         "cr_no": cr_no,
         "change_request_id": cr_no,
@@ -2091,3 +2151,181 @@ def discard_sandbox(live_conn: Any, session_id: str) -> dict[str, Any]:
     existed = int(cur.rowcount or 0) > 0
     purge_expired_sessions(live_conn)
     return {"discarded": True, "session_id": session_id, "existed": existed}
+
+
+# ===== P1-5: 沙箱三层版本管理（草稿试算 / 留痕方案 / 正式发布）与双方案并排 PK =====
+
+def save_named_scenario(
+    live_conn: Any,
+    *,
+    session_id: str,
+    name: str,
+    note: str = "",
+    actor: str = "计划员",
+) -> dict[str, Any]:
+    """将当前沙箱试算结果保存为「留痕方案（saved）」，不影响正式计划。"""
+    _ensure_table(live_conn)
+    sess = _load_session(live_conn, session_id)
+    ev_meta = sess.get("event_meta") or {}
+    basket = list(ev_meta.get("basket") or [])
+    eval_res = ev_meta.get("basket_eval_result") or {}
+    if not eval_res:
+        # 若尚未跑篮子推演，按当前会话 ops 现算一次
+        eval_res = _evaluate_session(live_conn, sess)
+    cmp_obj = eval_res.get("comparison") if isinstance(eval_res.get("comparison"), dict) else {}
+    kpis = dict(
+        cmp_obj.get("sandbox")
+        or eval_res.get("sandbox_kpis")
+        or eval_res.get("sandbox_unified_kpis")
+        or eval_res.get("kpis")
+        or {}
+    )
+    delta = dict(cmp_obj.get("delta") or eval_res.get("delta") or {})
+    scn_id = f"SCN-{uuid.uuid4().hex[:8].upper()}"
+    clean_name = (name or "").strip()[:48] or f"留痕方案 {scn_id[-4:]}"
+    created = _now_str()
+    live_conn.execute(
+        """
+        INSERT INTO sandbox_saved_scenarios
+        (scenario_id, name, tier, factory, actor, source_session_id, created_at, basket_json, kpis_json, delta_json, note)
+        VALUES (?, ?, 'saved', ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            scn_id,
+            clean_name,
+            str(sess.get("factory") or "all"),
+            actor or str(sess.get("actor") or "计划员"),
+            session_id,
+            created,
+            json.dumps(basket, ensure_ascii=False),
+            json.dumps(kpis, ensure_ascii=False),
+            json.dumps(delta, ensure_ascii=False),
+            (note or "").strip()[:200],
+        ),
+    )
+    return {
+        "scenario_id": scn_id,
+        "name": clean_name,
+        "tier": "saved",
+        "tier_label": "留痕方案",
+        "factory": str(sess.get("factory") or "all"),
+        "actor": actor or str(sess.get("actor") or "计划员"),
+        "created_at": created,
+        "basket_count": len(basket),
+        "kpis": kpis,
+        "delta": delta,
+        "note": (note or "").strip()[:200],
+    }
+
+
+def list_saved_scenarios(live_conn: Any, *, factory: str = "all", limit: int = 30) -> list[dict[str, Any]]:
+    _ensure_table(live_conn)
+    if factory and factory != "all":
+        rows = live_conn.execute(
+            "SELECT * FROM sandbox_saved_scenarios WHERE factory IN (?, 'all') ORDER BY created_at DESC LIMIT ?",
+            (factory, limit),
+        ).fetchall()
+    else:
+        rows = live_conn.execute(
+            "SELECT * FROM sandbox_saved_scenarios ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        basket = _safe_json_loads(r["basket_json"], [])
+        kpis = _safe_json_loads(r["kpis_json"], {})
+        delta = _safe_json_loads(r["delta_json"], {})
+        tier = str(r["tier"] or "saved")
+        out.append({
+            "scenario_id": str(r["scenario_id"]),
+            "name": str(r["name"]),
+            "tier": tier,
+            "tier_label": "正式发布版" if tier == "published" else "留痕方案",
+            "factory": str(r["factory"]),
+            "actor": str(r["actor"]),
+            "source_session_id": str(r["source_session_id"] or ""),
+            "created_at": str(r["created_at"]),
+            "basket_count": len(basket),
+            "basket_summary": [str(x.get("factor_label") or x.get("raw_input") or "")[:32] for x in basket[:4]],
+            "kpis": kpis,
+            "delta": delta,
+            "note": str(r["note"] or ""),
+        })
+    return out
+
+
+def delete_saved_scenario(live_conn: Any, *, scenario_id: str) -> dict[str, Any]:
+    _ensure_table(live_conn)
+    cur = live_conn.execute(
+        "DELETE FROM sandbox_saved_scenarios WHERE scenario_id = ? AND tier != 'published'",
+        (scenario_id,),
+    )
+    return {"deleted": int(cur.rowcount or 0) > 0, "scenario_id": scenario_id}
+
+
+def compare_saved_scenarios(live_conn: Any, *, scenario_a_id: str, scenario_b_id: str) -> dict[str, Any]:
+    """双方案并排 PK 对比：净利、OTD、全厂最高负荷、加班/额外成本、产销缺口，并给出胜出项。"""
+    _ensure_table(live_conn)
+    rows = {
+        str(r["scenario_id"]): dict(r)
+        for r in live_conn.execute(
+            "SELECT * FROM sandbox_saved_scenarios WHERE scenario_id IN (?, ?)",
+            (scenario_a_id, scenario_b_id),
+        ).fetchall()
+    }
+    if scenario_a_id not in rows or scenario_b_id not in rows:
+        raise ValueError("待对比的方案不存在，请刷新方案库后重试")
+    ra, rb = rows[scenario_a_id], rows[scenario_b_id]
+    ka, kb = _safe_json_loads(ra["kpis_json"], {}), _safe_json_loads(rb["kpis_json"], {})
+    metrics_spec = [
+        ("net_profit_wan", "预计净利", "万元", "higher"),
+        ("otd_pct", "14天准交率 (OTD)", "%", "higher"),
+        ("max_line_load_pct", "全厂最高产线负荷", "%", "lower_safe"),
+        ("overtime_cost_yuan", "加班与额外成本", "元", "lower"),
+        ("gap_cases", "产销缺口", "箱", "lower_abs"),
+        ("kitting_rate_pct", "齐套率", "%", "higher"),
+    ]
+    rows_cmp = []
+    wins_a = wins_b = 0
+    for key, label, unit, pref in metrics_spec:
+        va = float(ka.get(key) or 0.0)
+        vb = float(kb.get(key) or 0.0)
+        diff = round(vb - va, 2)
+        winner = "tie"
+        if abs(diff) > 1e-6:
+            if pref == "higher":
+                winner = "B" if vb > va else "A"
+            elif pref == "lower":
+                winner = "B" if vb < va else "A"
+            elif pref == "lower_abs":
+                winner = "B" if abs(vb) < abs(va) else "A"
+            elif pref == "lower_safe":
+                # 负荷以 <= 95% 且不过载为优
+                winner = "B" if vb < va else "A"
+        if winner == "A":
+            wins_a += 1
+        elif winner == "B":
+            wins_b += 1
+        rows_cmp.append({
+            "key": key,
+            "label": label,
+            "unit": unit,
+            "val_a": va,
+            "val_b": vb,
+            "diff_b_vs_a": diff,
+            "winner": winner,
+        })
+    overall = "A" if wins_a > wins_b else ("B" if wins_b > wins_a else "tie")
+    return {
+        "scenario_a": {"scenario_id": scenario_a_id, "name": str(ra["name"]), "tier": str(ra["tier"]), "created_at": str(ra["created_at"])},
+        "scenario_b": {"scenario_id": scenario_b_id, "name": str(rb["name"]), "tier": str(rb["tier"]), "created_at": str(rb["created_at"])},
+        "metrics": rows_cmp,
+        "wins_a": wins_a,
+        "wins_b": wins_b,
+        "recommended": overall,
+        "summary": (
+            f"「{ra['name']}」在 {wins_a} 项核心指标占优，「{rb['name']}」在 {wins_b} 项占优；"
+            f"净利差 {round(float(kb.get('net_profit_wan') or 0) - float(ka.get('net_profit_wan') or 0), 2):+.2f} 万元，"
+            f"OTD 差 {round(float(kb.get('otd_pct') or 0) - float(ka.get('otd_pct') or 0), 1):+.1f} pt"
+        ),
+    }

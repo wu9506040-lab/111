@@ -156,7 +156,10 @@ def _robust_seasonal_fit(y: np.ndarray, week_dates: list[date]) -> tuple[np.ndar
     """鲁棒岭回归：日历锁定相位 + 温和 Huber 降权（2.4σ，最低权重 0.35），保留真实节庆波峰。"""
     X = _fourier_design(week_dates, ref_date=week_dates[0])
     n = len(y)
-    reg = np.diag([0.0, 0.50, 0.22, 0.22, 0.35, 0.35, 0.55, 0.55, 0.35, 0.40, 0.35, 0.45, 0.45, 0.45, 0.35])
+    _base_reg = [0.0, 0.50, 0.22, 0.22, 0.35, 0.35, 0.55, 0.55, 0.35, 0.40, 0.35, 0.45, 0.45, 0.45, 0.35]
+    if X.shape[1] > len(_base_reg):
+        _base_reg = _base_reg + [0.45] * (X.shape[1] - len(_base_reg))
+    reg = np.diag(_base_reg[: X.shape[1]])
     weights = np.ones(n, dtype=float)
     coef = np.zeros(X.shape[1], dtype=float)
     for _ in range(3):

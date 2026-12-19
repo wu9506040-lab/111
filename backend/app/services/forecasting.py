@@ -137,7 +137,10 @@ def _predict_prophet_style(
             include_festivals=True,
             damped_trend_from=t_end,
         )
-        reg = np.diag([0.0, 0.50, 0.22, 0.22, 0.35, 0.35, 0.55, 0.55, 0.35, 0.40, 0.35, 0.45, 0.45, 0.45, 0.35])
+        _base_reg = [0.0, 0.50, 0.22, 0.22, 0.35, 0.35, 0.55, 0.55, 0.35, 0.40, 0.35, 0.45, 0.45, 0.45, 0.35]
+        if X.shape[1] > len(_base_reg):
+            _base_reg = _base_reg + [0.45] * (X.shape[1] - len(_base_reg))
+        reg = np.diag(_base_reg[: X.shape[1]])
         weights = np.ones(n, dtype=float)
         coef = np.zeros(X.shape[1], dtype=float)
         for _ in range(3):
@@ -319,7 +322,10 @@ def _predict_lgbm(
         Xf_cal = seasonal_calendar.build_seasonal_design_matrix(
             future_dates, ref_date=ref, harmonics=3, include_festivals=True, damped_trend_from=t_end
         )
-        reg_cal = np.diag([0.0, 0.50, 0.22, 0.22, 0.35, 0.35, 0.55, 0.55, 0.35, 0.40, 0.35, 0.45, 0.45, 0.45, 0.35])
+        _base_reg_cal = [0.0, 0.50, 0.22, 0.22, 0.35, 0.35, 0.55, 0.55, 0.35, 0.40, 0.35, 0.45, 0.45, 0.45, 0.35]
+        if X_cal.shape[1] > len(_base_reg_cal):
+            _base_reg_cal = _base_reg_cal + [0.45] * (X_cal.shape[1] - len(_base_reg_cal))
+        reg_cal = np.diag(_base_reg_cal[: X_cal.shape[1]])
         try:
             cal_coef = np.linalg.solve(X_cal.T @ X_cal + reg_cal, X_cal.T @ y)
         except np.linalg.LinAlgError:
@@ -1062,6 +1068,89 @@ def _next_version(conn: sqlite3.Connection) -> str:
     return f"v{nxt // 10}.{nxt % 10}"
 
 
+def _impute_stockout_series(
+    raw_pts: list[tuple[str, float, int]],
+) -> tuple[list[tuple[str, float]], int]:
+    """P1-2 历史缺货需求自动还原：对 stockout_days > 0 的周次按相邻非缺货周均值+按天补齐上限还原真实需求，避免模型把缺货低谷误学为低需求。"""
+    if not raw_pts:
+        return [], 0
+    non_so_vals = [q for _, q, sd in raw_pts if sd <= 0 and q > 0]
+    fallback_mean = float(np.mean(non_so_vals)) if non_so_vals else 0.0
+    imputed: list[tuple[str, float]] = []
+    imputed_cnt = 0
+    n = len(raw_pts)
+    for idx, (wk, qty, sd) in enumerate(raw_pts):
+        val = float(qty)
+        if sd > 0 and sd < 7 and val > 0:
+            # 局部相邻非缺货周参考均值（前后各 2 周）
+            neigh = [
+                raw_pts[j][1]
+                for j in range(max(0, idx - 2), min(n, idx + 3))
+                if j != idx and raw_pts[j][2] <= 0 and raw_pts[j][1] > 0
+            ]
+            local_ref = float(np.mean(neigh)) if neigh else fallback_mean
+            scaled = val * (7.0 / max(1.0, 7.0 - float(sd)))
+            # 保守还原：不超过相邻非缺货均值的 1.35 倍，且至少不低于原销量
+            restored = max(val, min(scaled, local_ref * 1.35 if local_ref > 0 else scaled))
+            if restored > val + 0.5:
+                imputed_cnt += 1
+            val = round(restored, 2)
+        elif sd >= 7:
+            neigh = [
+                raw_pts[j][1]
+                for j in range(max(0, idx - 2), min(n, idx + 3))
+                if j != idx and raw_pts[j][2] <= 0 and raw_pts[j][1] > 0
+            ]
+            local_ref = float(np.mean(neigh)) if neigh else fallback_mean
+            if local_ref > val + 0.5:
+                val = round(local_ref, 2)
+                imputed_cnt += 1
+        imputed.append((wk, val))
+    return imputed, imputed_cnt
+
+
+def _apply_promo_pull_and_hangover(
+    base_vec: np.ndarray,
+    promo_lifts: list[float],
+    *,
+    pull_ratio: float = 0.15,
+    hangover_ratio: float = 0.28,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """P1-2 促销前吸与促后透支回落（Hangover）：当某周存在显著促销拉升时，前 1 周小幅透支（观望/蓄水），后 1~2 周出现自然消化回落，确保净增量口径真实可控。"""
+    vec = np.array(base_vec, dtype=float).copy()
+    n = len(vec)
+    total_lift = 0.0
+    total_pull = 0.0
+    total_hangover = 0.0
+    affected_weeks: list[int] = []
+    for i in range(min(n, len(promo_lifts))):
+        lift = float(promo_lifts[i] or 0.0)
+        if lift <= 1.0:
+            continue
+        affected_weeks.append(i)
+        total_lift += lift
+        vec[i] += lift
+        if i - 1 >= 0:
+            pull = min(vec[i - 1] * 0.18, lift * pull_ratio)
+            vec[i - 1] = max(0.0, vec[i - 1] - pull)
+            total_pull += pull
+        if i + 1 < n:
+            h1 = min(vec[i + 1] * 0.25, lift * hangover_ratio * 0.68)
+            vec[i + 1] = max(0.0, vec[i + 1] - h1)
+            total_hangover += h1
+        if i + 2 < n:
+            h2 = min(vec[i + 2] * 0.15, lift * hangover_ratio * 0.32)
+            vec[i + 2] = max(0.0, vec[i + 2] - h2)
+            total_hangover += h2
+    return np.maximum(0.0, vec), {
+        "promo_weeks": affected_weeks,
+        "gross_lift_qty": round(total_lift, 1),
+        "pull_forward_qty": round(total_pull, 1),
+        "hangover_dip_qty": round(total_hangover, 1),
+        "net_incremental_qty": round(total_lift - total_pull - total_hangover, 1),
+    }
+
+
 def run_demand_pipeline(
     conn: sqlite3.Connection,
     *,
@@ -1107,7 +1196,7 @@ def run_demand_pipeline(
     steps_record.append((4, "特征构建", "成功", int((time.perf_counter() - s4_t) * 1000), len(fac_res["factors"]), fac_res["whitelisted_count"], ""))
 
     # 提取各 SKU 清洗后周度实绩序列（按周汇总非重复有效记录）
-    hist_by_sku: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    raw_hist_by_sku: dict[str, list[tuple[str, float, int]]] = defaultdict(list)
     agg_rows = conn.execute(
         """
         SELECT sku_id, week_start,
@@ -1123,11 +1212,17 @@ def run_demand_pipeline(
     for r in agg_rows:
         if int(r["valid_cnt"]) == 0:
             continue
-        if int(r["stockout_days"] or 0) >= 5 and float(r["qty"]) <= 0:
-            continue  # KB-002 断货零销量不参与训练
         if float(r["qty"]) < 0:
             continue  # KB-005 负值不参与训练
-        hist_by_sku[str(r["sku_id"])].append((str(r["week_start"]), float(r["qty"])))
+        raw_hist_by_sku[str(r["sku_id"])].append(
+            (str(r["week_start"]), float(r["qty"]), int(r["stockout_days"] or 0))
+        )
+    hist_by_sku: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    stockout_imputed_total = 0
+    for sid_k, raw_pts in raw_hist_by_sku.items():
+        imputed_pts, cnt_imp = _impute_stockout_series(raw_pts)
+        hist_by_sku[sid_k] = imputed_pts
+        stockout_imputed_total += cnt_imp
 
     # 预测周时间轴（动态读取当前生效版本的 12 周，绝不写死 v1.0；若为空则从 as_of_date 起算）
     active_ver_for_axis = _resolve_version(conn, None)
@@ -1374,7 +1469,10 @@ def run_demand_pipeline(
     # v12：天气自动感知——抓取工厂所在城市未来窗口天气，按品类敏感度规则写入因子贡献层
     from backend.app.services import weather as weather_service
 
-    weather_applied = weather_service.apply_weather_to_forecast(conn, version=new_version)
+    # P1-1：天气与节假日已作为真实外生特征进入 Prophet/LGBM/XGBoost 模型训练；此处仅计算白盒天气洞察，不对基线做二次事后硬乘
+    weather_applied = weather_service.compute_business_weather(conn, version=new_version)
+    weather_applied["weather_mode"] = "exog_in_model"
+    weather_applied["stockout_imputed_weeks"] = stockout_imputed_total
     prof_res = profiles.generate_profiles_for_batch(conn, batch_id, generated_by="demand-pipeline-v1")
     steps_record.append(
         (8, "版本发布", "成功", 25, len(sku_rows), prof_res["generated_profiles"],

@@ -6,7 +6,7 @@ import inspect
 import os
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi import Body, APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -2688,6 +2688,77 @@ def sandbox_select_candidate(
             )
     except ValueError as exc:
         return err("SANDBOX_CANDIDATE_ERROR", str(exc), 422)
+
+
+class SaveSandboxScenarioReq(BaseModel):
+    name: str = ""
+    note: str = ""
+    notes: str = ""
+    tier: str = "saved"
+    actor: str = ""
+
+
+@router.post("/sandbox/{session_id}/scenarios")
+def api_save_sandbox_scenario(session_id: str, body: SaveSandboxScenarioReq) -> dict[str, Any]:
+    from backend.app.services import sandbox_engine
+
+    with db_session() as conn:
+        actor = str(body.actor or "计划员")
+        data = sandbox_engine.save_named_scenario(
+            conn,
+            session_id=session_id,
+            name=str(body.name or ""),
+            note=str(body.note or body.notes or ""),
+            actor=actor,
+        )
+    return ok(data)
+
+
+@router.get("/sop/expiry-clearance")
+def api_sop_expiry_clearance(factory: str = "all") -> dict[str, Any]:
+    from backend.app.services import shelf_life as shelf_life_svc
+
+    with db_session() as conn:
+        data = shelf_life_svc.build_expiry_clearance_board(conn, factory=factory)
+    return ok(data)
+
+
+@router.get("/aps/food-economics")
+def api_aps_food_economics(factory: str = "all") -> dict[str, Any]:
+    from backend.app.services import alt_bom as alt_bom_svc
+
+    with db_session() as conn:
+        aps_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
+        alt_res = alt_bom_svc.evaluate_alt_bom_options(conn, factory=factory)
+        tou_res = alt_bom_svc.compute_tou_energy_bill(aps_ov)
+    return ok({"alt_bom": alt_res, "tou_energy": tou_res})
+
+
+@router.get("/sandbox/scenarios")
+def api_list_sandbox_scenarios(factory: str = "all", limit: int = 30) -> dict[str, Any]:
+    from backend.app.services import sandbox_engine
+
+    with db_session() as conn:
+        data = sandbox_engine.list_saved_scenarios(conn, factory=factory, limit=limit)
+    return ok({"scenarios": data, "count": len(data)})
+
+
+@router.get("/sandbox/scenarios/compare")
+def api_compare_sandbox_scenarios(a: str, b: str) -> dict[str, Any]:
+    from backend.app.services import sandbox_engine
+
+    with db_session() as conn:
+        data = sandbox_engine.compare_saved_scenarios(conn, scenario_a_id=a, scenario_b_id=b)
+    return ok(data)
+
+
+@router.delete("/sandbox/scenarios/{scenario_id}")
+def api_delete_sandbox_scenario(scenario_id: str) -> dict[str, Any]:
+    from backend.app.services import sandbox_engine
+
+    with db_session() as conn:
+        data = sandbox_engine.delete_saved_scenario(conn, scenario_id=scenario_id)
+    return ok(data)
 
 
 @router.get("/sandbox/{session_id}")

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { fmtNum } from '../api/client';
+import { apiDelete, apiGet, apiPost, fmtNum } from '../api/client';
 import {
   useAppContext,
   type BasketItem,
@@ -31,6 +31,39 @@ const FACTOR_LABEL: Record<string, string> = {
   capacity: '产能/停机',
   supply: '物料/到货',
 };
+
+interface SavedScenarioItem {
+  scenario_id: string;
+  session_id: string;
+  factory_code: string;
+  name: string;
+  tier: 'draft' | 'saved' | 'published' | string;
+  note?: string;
+  actor?: string;
+  created_at?: string;
+  kpis?: Record<string, number>;
+  basket_count?: number;
+}
+
+interface ScenarioCompareMetric {
+  key: string;
+  label: string;
+  unit: string;
+  val_a: number;
+  val_b: number;
+  diff_b_vs_a: number;
+  winner: 'a' | 'b' | 'tie' | string;
+}
+
+interface ScenarioCompareResp {
+  scenario_a: SavedScenarioItem;
+  scenario_b: SavedScenarioItem;
+  metrics: ScenarioCompareMetric[];
+  wins_a: number;
+  wins_b: number;
+  recommended: string;
+  summary: string;
+}
 
 interface EditDraft {
   raw_input: string;
@@ -254,6 +287,92 @@ export default function GlobalSimBar() {
   const [commitNote, setCommitNote] = useState('');
   const [rollbackBusy, setRollbackBusy] = useState(false);
 
+  // P1-5: 三态方案留痕与双方案 PK
+  const [pkOpen, setPkOpen] = useState(false);
+  const [savedScenarios, setSavedScenarios] = useState<SavedScenarioItem[]>([]);
+  const [pkLoading, setPkLoading] = useState(false);
+  const [saveName, setSaveName] = useState('');
+  const [saveNote, setSaveNote] = useState('');
+  const [savingScenario, setSavingScenario] = useState(false);
+  const [pkA, setPkA] = useState('');
+  const [pkB, setPkB] = useState('');
+  const [pkResult, setPkResult] = useState<ScenarioCompareResp | null>(null);
+  const [pkBusy, setPkBusy] = useState(false);
+
+  const loadSavedScenarios = async () => {
+    setPkLoading(true);
+    try {
+      const res = await apiGet<{ scenarios: SavedScenarioItem[]; count: number }>(
+        `/sandbox/scenarios?factory=${encodeURIComponent(factory || 'all')}&limit=30`,
+      );
+      const list = res.scenarios || [];
+      setSavedScenarios(list);
+      if (list.length >= 2) {
+        setPkA((prev) => prev || list[0].scenario_id);
+        setPkB((prev) => prev || list[1].scenario_id);
+      } else if (list.length === 1) {
+        setPkA((prev) => prev || list[0].scenario_id);
+      }
+    } catch (e) {
+      pushToast('warn', `加载留痕方案失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setPkLoading(false);
+    }
+  };
+
+  const handleSaveScenario = async () => {
+    const sid = sandbox.data?.session_id;
+    if (!sid) return;
+    const nm = saveName.trim() || `推演留痕 ${new Date().toLocaleTimeString('zh-CN', { hour12: false }).slice(0, 5)}`;
+    setSavingScenario(true);
+    try {
+      const saved = await apiPost<SavedScenarioItem>(`/sandbox/${encodeURIComponent(sid)}/scenarios`, {
+        name: nm,
+        note: saveNote.trim(),
+        actor: sandbox.data?.actor || '计划员',
+      });
+      pushToast('ok', `已留存方案「${saved.name}」（留痕方案，不影响正式计划）`);
+      setSaveName('');
+      setSaveNote('');
+      await loadSavedScenarios();
+    } catch (e) {
+      pushToast('err', `留存方案失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSavingScenario(false);
+    }
+  };
+
+  const handleDeleteScenario = async (scenarioId: string) => {
+    try {
+      await apiDelete(`/sandbox/scenarios/${encodeURIComponent(scenarioId)}`);
+      pushToast('ok', '已删除该留痕方案');
+      if (pkA === scenarioId) setPkA('');
+      if (pkB === scenarioId) setPkB('');
+      setPkResult(null);
+      await loadSavedScenarios();
+    } catch (e) {
+      pushToast('err', `删除失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleRunPk = async () => {
+    if (!pkA || !pkB || pkA === pkB) {
+      pushToast('warn', '请选择两个不同的方案进行 PK 对比');
+      return;
+    }
+    setPkBusy(true);
+    try {
+      const res = await apiGet<ScenarioCompareResp>(
+        `/sandbox/scenarios/compare?a=${encodeURIComponent(pkA)}&b=${encodeURIComponent(pkB)}`,
+      );
+      setPkResult(res);
+    } catch (e) {
+      pushToast('err', `双方案 PK 失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setPkBusy(false);
+    }
+  };
+
   const data = sandbox.data;
   const basket: BasketItem[] = data?.basket || [];
   const enabledItems = basket.filter((it) => it.enabled !== false);
@@ -450,6 +569,19 @@ export default function GlobalSimBar() {
         <div className="sim-banner-actions">
           <button
             type="button"
+            className={`btn ${pkOpen ? 'btn-soft' : ''}`}
+            data-sandbox-pk-btn="1"
+            onClick={() => {
+              const next = !pkOpen;
+              setPkOpen(next);
+              if (next) void loadSavedScenarios();
+            }}
+            title="留存当前推演方案，并选择两个方案进行并排 PK 对比"
+          >
+            留痕与PK{savedScenarios.length > 0 ? ` (${savedScenarios.length})` : ''}
+          </button>
+          <button
+            type="button"
             className="btn"
             onClick={() => setCollapsed((v) => !v)}
             title={collapsed ? '展开多因子推演工作台' : '收起工作台，保留顶栏状态'}
@@ -590,6 +722,11 @@ export default function GlobalSimBar() {
                             置信度 {Math.round(Number(it.parsed.confidence) * 100)}%
                           </span>
                         )}
+                        {it.parsed?.needs_manual_confirm && (
+                          <span className="pill pill-warn" data-basket-confirm-badge={it.id} style={{ fontSize: 11, padding: '1px 6px' }}>
+                            建议人工复核
+                          </span>
+                        )}
                         <div className="v12-item-actions">
                           {!isEditing && (
                             <button
@@ -628,6 +765,11 @@ export default function GlobalSimBar() {
 
                       {it.parsed?.interpretation_basis && (
                         <div className="v12-item-basis">解析依据：{it.parsed.interpretation_basis}</div>
+                      )}
+                      {(it.parsed?.compound_clauses?.length ?? 0) > 1 && (
+                        <div className="v12-item-warn" data-basket-compound={it.id}>
+                          检测到 {it.parsed.compound_clauses!.length} 个复合子句（{it.parsed.compound_clauses!.join(' / ')}），建议核对幅度与品类或拆分为多条事件
+                        </div>
                       )}
                       {warnings.length > 0 && (
                         <div className="v12-item-warn">提示：{warnings.join('；')}</div>
@@ -793,7 +935,12 @@ export default function GlobalSimBar() {
           <section className="v12-sb-panel v12-result-panel" data-sandbox-result-panel="1">
             <div className="v12-panel-head">
               <div>
-                <strong>正式基线 vs 组合推演结果</strong>
+                <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  正式基线 vs 组合推演结果
+                  <span className="pill pill-ok" data-sandbox-single-source="1" style={{ fontSize: 11, padding: '1px 6px', fontWeight: 500 }}>
+                    同源快照
+                  </span>
+                </strong>
                 <span>
                   {evaluated && !dirty
                     ? `已推演 ${enabledItems.length} 条启用因子${data?.event_meta?.evaluated_at ? ` · ${String(data.event_meta.evaluated_at).replace('T', ' ').slice(0, 16)}` : ''}`
@@ -956,6 +1103,181 @@ export default function GlobalSimBar() {
               </div>
             )}
           </section>
+        </div>
+      )}
+
+      {/* P1-5: 三态方案留痕与双方案 PK 面板 */}
+      {pkOpen && (
+        <div
+          className="v12-sb-panel"
+          data-sandbox-pk-panel="1"
+          style={{
+            marginTop: 8,
+            padding: '10px 14px',
+            background: '#ffffff',
+            border: '1px solid #cbd5e1',
+            borderRadius: 8,
+            maxHeight: '36vh',
+            overflowY: 'auto',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <strong style={{ fontSize: 13 }}>方案留痕与双方案 PK</strong>
+              <span className="pill pill-neutral" style={{ fontSize: 11 }}>草稿试算</span>
+              <span className="pill pill-info" style={{ fontSize: 11 }}>留痕方案</span>
+              <span className="pill pill-ok" style={{ fontSize: 11 }}>正式发布</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                className="text-input"
+                data-pk-save-name="1"
+                value={saveName}
+                onChange={(e) => setSaveName(e.target.value)}
+                placeholder="输入留痕方案名（如：加开夜班保交付）"
+                style={{ width: 220, height: 28, fontSize: 12 }}
+              />
+              <input
+                type="text"
+                className="text-input"
+                value={saveNote}
+                onChange={(e) => setSaveNote(e.target.value)}
+                placeholder="备注（可选）"
+                style={{ width: 150, height: 28, fontSize: 12 }}
+              />
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                data-pk-save-btn="1"
+                disabled={savingScenario || !evaluated || dirty}
+                title={!evaluated || dirty ? '请先点击「开始综合推演」后再留存方案' : '把当前推演结果存为留痕方案，供后续双方案 PK'}
+                onClick={() => void handleSaveScenario()}
+              >
+                {savingScenario ? '留存中…' : '留存当前方案'}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setPkOpen(false)}>
+                收起
+              </button>
+            </div>
+          </div>
+
+          {pkLoading ? (
+            <div className="sub-text">正在加载留痕方案…</div>
+          ) : savedScenarios.length === 0 ? (
+            <div className="sub-text">暂无留痕或已发布方案。完成一次综合推演后点击「留存当前方案」，即可保存两套方案进行并排 PK。</div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12, color: '#475569' }}>双方案 PK：</span>
+                <select className="ctx-select" data-pk-select-a="1" value={pkA} onChange={(e) => setPkA(e.target.value)} style={{ height: 28, fontSize: 12 }}>
+                  <option value="">选择方案 A</option>
+                  {savedScenarios.map((sc) => (
+                    <option key={sc.scenario_id} value={sc.scenario_id}>
+                      [{sc.tier === 'published' ? '正式发布' : '留痕'}] {sc.name}
+                    </option>
+                  ))}
+                </select>
+                <span style={{ fontSize: 12, fontWeight: 700, color: '#64748b' }}>VS</span>
+                <select className="ctx-select" data-pk-select-b="1" value={pkB} onChange={(e) => setPkB(e.target.value)} style={{ height: 28, fontSize: 12 }}>
+                  <option value="">选择方案 B</option>
+                  {savedScenarios.map((sc) => (
+                    <option key={sc.scenario_id} value={sc.scenario_id}>
+                      [{sc.tier === 'published' ? '正式发布' : '留痕'}] {sc.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  data-pk-compare-btn="1"
+                  disabled={pkBusy || !pkA || !pkB || pkA === pkB}
+                  onClick={() => void handleRunPk()}
+                >
+                  {pkBusy ? '比对中…' : '开始双方案 PK'}
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {savedScenarios.map((sc) => (
+                  <div
+                    key={sc.scenario_id}
+                    data-pk-scenario-item={sc.scenario_id}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '3px 8px',
+                      borderRadius: 6,
+                      border: '1px solid #e2e8f0',
+                      background: '#f8fafc',
+                      fontSize: 12,
+                    }}
+                  >
+                    <span className={`pill ${sc.tier === 'published' ? 'pill-ok' : 'pill-info'}`} style={{ fontSize: 10, padding: '0 5px' }}>
+                      {sc.tier === 'published' ? '正式发布' : '留痕'}
+                    </span>
+                    <strong>{sc.name}</strong>
+                    {sc.kpis?.net_profit_wan !== undefined && (
+                      <span className="tnum" style={{ color: '#64748b' }}>
+                        净利 {fmtNum(sc.kpis.net_profit_wan, 1)}万 · OTD {fmtNum(sc.kpis.otd_pct ?? 0, 1)}%
+                      </span>
+                    )}
+                    {sc.tier !== 'published' && (
+                      <button
+                        type="button"
+                        className="v12-mini-btn is-danger"
+                        onClick={() => void handleDeleteScenario(sc.scenario_id)}
+                        title="删除该留痕方案"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {pkResult && (
+                <div data-pk-result-table="1" style={{ marginTop: 4 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#0f172a', marginBottom: 6 }}>
+                    PK 结论：{pkResult.summary}（A 胜 {pkResult.wins_a} 项 · B 胜 {pkResult.wins_b} 项）
+                  </div>
+                  <table className="v12-kpi-table">
+                    <thead>
+                      <tr>
+                        <th>核心指标</th>
+                        <th>方案 A：{pkResult.scenario_a?.name}</th>
+                        <th>方案 B：{pkResult.scenario_b?.name}</th>
+                        <th>B 相对 A</th>
+                        <th>占优</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(pkResult.metrics || []).map((m) => (
+                        <tr key={m.key}>
+                          <td className="v12-kpi-name">
+                            {m.label}
+                            <span className="v12-kpi-unit">{m.unit}</span>
+                          </td>
+                          <td className="tnum">{fmtNum(m.val_a, m.unit === '箱' || m.unit === '元' ? 0 : 1)}</td>
+                          <td className="tnum">{fmtNum(m.val_b, m.unit === '箱' || m.unit === '元' ? 0 : 1)}</td>
+                          <td className="tnum">
+                            {m.diff_b_vs_a > 0 ? '+' : ''}
+                            {fmtNum(m.diff_b_vs_a, m.unit === '箱' || m.unit === '元' ? 0 : 1)} {m.unit}
+                          </td>
+                          <td>
+                            <span className={`pill ${String(m.winner).toLowerCase() === 'tie' ? 'pill-neutral' : 'pill-ok'}`} style={{ fontSize: 11 }}>
+                              {String(m.winner).toLowerCase() === 'a' ? '方案 A' : String(m.winner).toLowerCase() === 'b' ? '方案 B' : '持平'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

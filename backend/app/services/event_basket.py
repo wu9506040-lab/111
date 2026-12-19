@@ -63,7 +63,13 @@ def _extract_pct(text: str) -> float | None:
     t = text.replace("％", "%").replace(" ", "")
     m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*(?:%|个点|个百分点)", t)
     if m:
-        return float(m.group(1))
+        raw_num = m.group(1)
+        val = float(raw_num)
+        if not raw_num.startswith(("+", "-")):
+            prefix = t[max(0, m.start() - 6):m.start()]
+            if re.search(r"(跌|下降|下滑|减少|少|砍|萎缩|流失|抢走|降|减|低)", prefix) and not re.search(r"(不跌|不降|不少|降温)", prefix):
+                val = -abs(val)
+        return val
     m = re.search(r"百分之([零一二两三四五六七八九十\d]+)", t)
     if m:
         v = _cn_to_num(m.group(1))
@@ -510,7 +516,9 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
 
         neg = bool(
             re.search(r"(卖不动|滞销|下滑|减少|砍单|退货|遇冷|疲软|不行|难卖|取消|少|跌|降|淡季|下降|萎缩|抢走|流失|分流|挤压|走弱|冲击)", t)
-        ) and not bool(re.search(r"(不少|不错|不缺|降温|减少库存)", t))
+        ) and not bool(re.search(r"(不少|不错|不缺|减少库存)", t))
+        if "降温" in t and not re.search(r"(跌|下降|下滑|减少|卖不动|滞销|砍单|遇冷|疲软|难卖|少)", t):
+            neg = False
         pos = bool(
             re.search(r"(急单|加单|补货|增加|增长|上涨|多出|超出|超预期|大促|促销|活动|旺|热销|爆单|抢购|回暖|提升|加量|翻倍|上升|增多|向好|紧张)", t)
         )
@@ -521,7 +529,7 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
                 pct = -abs(float(pct))
             elif neg and not re.search(r"(增长|上涨|增加|多|提升|回暖|超预期)", t):
                 pct = -abs(float(pct))
-            elif any(k in t for k in ("卖不动", "滞销", "砍单", "退货", "下滑", "下降", "减少", "遇冷", "疲软", "难卖", "抢走", "流失", "萎缩")):
+            elif any(k in t for k in ("卖不动", "滞销", "砍单", "退货", "下滑", "下降", "减少", "遇冷", "疲软", "难卖", "抢走", "流失", "萎缩", "跌")):
                 pct = -abs(float(pct))
             else:
                 pct = abs(float(pct))

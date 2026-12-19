@@ -343,7 +343,65 @@ export default function SopPage() {
   const [catFilter, setCatFilter] = useState<string>('all');
   const [sevFilter, setSevFilter] = useState<SeverityFilter>('all');
   const [channelTierDrawerOpen, setChannelTierDrawerOpen] = useState(false);
-  const [productSubView, setProductSubView] = useState<'alerts' | 'ledger'>('alerts');
+  const [productSubView, setProductSubView] = useState<'alerts' | 'expiry' | 'ledger'>('alerts');
+  const [expiryBoard, setExpiryBoard] = useState<{
+    summary?: {
+      total_on_hand_qty?: number;
+      effective_available_qty?: number;
+      at_risk_expiry_qty?: number;
+      effective_ratio_pct?: number;
+      blocked_sku_count?: number;
+      potential_scrap_loss_wan?: number;
+      clearance_recovery_wan?: number;
+    };
+    items?: Array<{
+      sku_id: string;
+      sku_name: string;
+      category: string;
+      main_channel: string;
+      total_shelf_life_days: number;
+      remaining_days: number;
+      remaining_ratio_pct: number;
+      channel_min_ratio_pct: number;
+      gate_desc: string;
+      on_hand_qty: number;
+      effective_available_qty: number;
+      at_risk_expiry_qty: number;
+      status: string;
+      clearance_channel: string;
+      clearance_recovery_yuan: number;
+      scrap_loss_yuan: number;
+      net_saved_yuan: number;
+    }>;
+  } | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    apiGet<any>(`/sop/expiry-clearance?factory=${encodeURIComponent(factory || 'all')}`)
+      .then((res) => { if (alive) setExpiryBoard(res); })
+      .catch(() => { if (alive) setExpiryBoard(null); });
+    return () => { alive = false; };
+  }, [factory, refreshTick]);
+
+  const handleExportExpiryCsv = () => {
+    const items = expiryBoard?.items || [];
+    if (!items.length) {
+      pushToast('warn', '当前筛选条件下暂无可导出的临期清货明细');
+      return;
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    const rows = [
+      ['SKU编码', '商品名称', '品类', '主销售渠道', '渠道效期红线', '总保质期(天)', '剩余保质期(天)', '剩余占比(%)', '有效可用(箱)', '临期拦截(箱)', '状态', '建议止损清货渠道', '预计折价回收(元)', '预计净止损收益(元)'],
+      ...items.map((r) => [
+        r.sku_id, r.sku_name, r.category, r.main_channel, r.gate_desc,
+        r.total_shelf_life_days, r.remaining_days, r.remaining_ratio_pct,
+        r.effective_available_qty, r.at_risk_expiry_qty, r.status,
+        r.clearance_channel || '正常渠道发货', r.clearance_recovery_yuan, r.net_saved_yuan,
+      ]),
+    ];
+    downloadCsv(rows, `临期转特通清货清单-${stamp}.csv`);
+    pushToast('ok', `已导出 ${items.length} 条临期转特通清货清单（可直接发销售部执行）`);
+  };
   const [search, setSearch] = useState<string>('');
   const [matOnlyRisk, setMatOnlyRisk] = useState<boolean>(false);
   const [horizonWeeks, setHorizonWeeks] = useState<number>(8);
@@ -777,9 +835,12 @@ export default function SopPage() {
               </div>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 <input
-                  type="date"
+                  type={startDate ? 'date' : 'text'}
+                  placeholder="开始日期"
+                  onFocus={(e) => { e.currentTarget.type = 'date'; }}
+                  onBlur={(e) => { if (!e.currentTarget.value) e.currentTarget.type = 'text'; }}
                   className="text-input"
-                  style={{ padding: '4px 6px', fontSize: 12, width: 128 }}
+                  style={{ padding: '4px 6px', fontSize: 12, width: 112 }}
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
                   aria-label="开始日期"
@@ -787,9 +848,12 @@ export default function SopPage() {
                 />
                 <span className="sub-text">~</span>
                 <input
-                  type="date"
+                  type={endDate ? 'date' : 'text'}
+                  placeholder="结束日期"
+                  onFocus={(e) => { e.currentTarget.type = 'date'; }}
+                  onBlur={(e) => { if (!e.currentTarget.value) e.currentTarget.type = 'text'; }}
                   className="text-input"
-                  style={{ padding: '4px 6px', fontSize: 12, width: 128 }}
+                  style={{ padding: '4px 6px', fontSize: 12, width: 112 }}
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
                   aria-label="结束日期"
@@ -955,9 +1019,9 @@ export default function SopPage() {
               : '当前采用离散制造/无保质期策略，如需开启效期管控可前往「配置与排障 → 计划与排程规则 → 库存安全水位与效期红线」开启。',
           ]}
         >
-          <div className="card v3-kpi-card" data-sop-shelf-card="1" style={{ cursor: 'pointer' }} onClick={() => setSevFilter(shelfLifeEnabled ? 'expiry' : 'overstock')}>
+          <div className="card v3-kpi-card" data-sop-shelf-card="1" style={{ cursor: 'pointer' }} onClick={() => { if (shelfLifeEnabled) { setView('product'); setProductSubView('expiry'); } else { setSevFilter('overstock'); } }}>
             <div className="v3-kpi-head">
-              <span>{shelfLifeEnabled ? '食品临期 (<1/3保质期) 与库龄' : '库存库龄与呆滞资金（无保质期模式）'}</span>
+              <span>{shelfLifeEnabled ? '物理临期 (<1/3报废红线)' : '库存库龄与呆滞资金（无保质期模式）'}</span>
               <span className="pill pill-warn">
                 {shelfLifeEnabled ? `${kpis?.expiry_risk.near_expiry_count ?? 0} 批次预警` : '已关效期 · 库龄模式'}
               </span>
@@ -985,9 +1049,9 @@ export default function SopPage() {
                 </span>
               ))}
             </div>
-            <div className="v3-kpi-foot">
+            <div className="v3-kpi-foot" data-sop-expiry-bridge="1">
               {shelfLifeEnabled
-                ? `占压 ¥${fmtNum(kpis?.expiry_risk.near_expiry_value_wan ?? 0, 1)}万 · KA≥${policyUi?.channel_shelf_life_ka_pct ?? 67}% / 电商≥${policyUi?.channel_shelf_life_ecom_pct ?? 50}% / 特通≥${policyUi?.channel_shelf_life_clearance_pct ?? 33}%`
+                ? `物理 <1/3 报废线 · 另按 KA 2/3 拒收线拦截 ${fmtNum(expiryBoard?.summary?.at_risk_expiry_qty ?? 0, 0)} 箱（点此看渠道止损）`
                 : '当前企业策略关闭效期管控 · 按库龄与周转天数监控呆滞风险'}
             </div>
           </div>
@@ -1123,7 +1187,16 @@ export default function SopPage() {
               </button>
               <button
                 type="button"
+                className={`seg-btn ${productSubView === 'expiry' ? 'active' : ''}`}
+                data-sop-subtab="expiry"
+                onClick={() => setProductSubView('expiry')}
+              >
+                渠道效期红线与临期止损 ({expiryBoard?.summary?.blocked_sku_count ?? 0})
+              </button>
+              <button
+                type="button"
                 className={`seg-btn ${productSubView === 'ledger' ? 'active' : ''}`}
+                data-sop-subtab="ledger"
                 onClick={() => setProductSubView('ledger')}
               >
                 全网成品库存台账
@@ -1131,8 +1204,10 @@ export default function SopPage() {
             </div>
             <span className="v3-sop-subbar-hint">
               {productSubView === 'alerts'
-                ? '聚焦断货、临期与积压待办；如需逐品查看分仓批次或调整安全库存，切换至「全网成品库存台账」'
-                : '全网 SKU 分仓现货、在途、效期批次下钻与安全库存维护'}
+                ? '聚焦断货、临期与积压待办；点「渠道效期红线与临期止损」可按商超/电商/特通收货线算清折价挽回账并导出清货单'
+                : productSubView === 'expiry'
+                  ? '口径区分：首屏物理临期按 <1/3 报废红线统计；本表按 KA 商超 ≥2/3、电商 ≥1/2、特通 ≥1/3 收货门槛计算渠道拦截与止损收益'
+                  : '全网 SKU 分仓现货、在途、效期批次下钻与安全库存维护'}
             </span>
           </div>
           {productSubView === 'alerts' ? (
@@ -1392,6 +1467,86 @@ export default function SopPage() {
             </div>
           </div>
 
+          ) : productSubView === 'expiry' ? (
+          <div className="card" data-expiry-clearance-panel="1" style={{ padding: '14px 16px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+              <div>
+                <strong style={{ fontSize: 15 }}>渠道效期红线与临期止损账本</strong>
+                <span className="sub-text" style={{ marginLeft: 10 }}>
+                  KA 商超 ≥ 67%（2/3） · 电商 ≥ 50%（1/2） · 批发/特通 ≥ 33%（1/3）
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+                <span className="pill pill-ok tnum">
+                  有效可用 {fmtNum(expiryBoard?.summary?.effective_available_qty ?? 0, 0)} 箱
+                </span>
+                <span className="pill pill-warn tnum">
+                  渠道拦截 {expiryBoard?.summary?.blocked_sku_count ?? 0} 个 SKU / {fmtNum(expiryBoard?.summary?.at_risk_expiry_qty ?? 0, 0)} 箱
+                </span>
+                <span className="pill pill-info tnum">
+                  折价止损预计挽回 ¥{fmtNum(expiryBoard?.summary?.clearance_recovery_wan ?? 0, 2)} 万
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  data-export-expiry-csv="1"
+                  onClick={handleExportExpiryCsv}
+                >
+                  导出临期特通清货清单 (CSV)
+                </button>
+              </div>
+            </div>
+
+            <div className="table-wrap">
+              <table className="tbl v3-compact-tbl">
+                <thead>
+                  <tr>
+                    <th>SKU / 品类</th>
+                    <th>主渠道与收货红线</th>
+                    <th className="num">剩余效期</th>
+                    <th className="num">有效可用</th>
+                    <th className="num">渠道拦截风险</th>
+                    <th>状态</th>
+                    <th>建议止损渠道</th>
+                    <th className="num">预计净止损</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(expiryBoard?.items || []).map((row) => (
+                    <tr key={row.sku_id} data-expiry-row={row.sku_id}>
+                      <td>
+                        <strong>{row.sku_name}</strong>
+                        <div className="v3-cell-sub">{row.sku_id} · {row.category}</div>
+                      </td>
+                      <td>
+                        <span>{row.main_channel}</span>
+                        <div className="v3-cell-sub">{row.gate_desc}</div>
+                      </td>
+                      <td className="num tnum">
+                        {row.remaining_days} / {row.total_shelf_life_days} 天
+                        <div className="v3-cell-sub">{fmtNum(row.remaining_ratio_pct, 1)}%</div>
+                      </td>
+                      <td className="num tnum">{fmtNum(row.effective_available_qty, 0)} 箱</td>
+                      <td className="num tnum">
+                        <span className={row.at_risk_expiry_qty > 0 ? 'is-risk-txt' : ''}>
+                          {fmtNum(row.at_risk_expiry_qty, 0)} 箱
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`pill ${row.status === '可正常发货' ? 'pill-ok' : row.status === '临期折价预警' ? 'pill-warn' : 'pill-risk'}`}>
+                          {row.status}
+                        </span>
+                      </td>
+                      <td>{row.clearance_channel || '正常渠道发货'}</td>
+                      <td className="num tnum">
+                        {row.net_saved_yuan > 0 ? `¥${fmtNum(row.net_saved_yuan, 0)}` : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
           ) : (
           <InventoryWorkbench factory={factory} refreshKey={refreshTick} />
           )}

@@ -298,6 +298,24 @@ export default function GlobalSimBar() {
   const [pkB, setPkB] = useState('');
   const [pkResult, setPkResult] = useState<ScenarioCompareResp | null>(null);
   const [pkBusy, setPkBusy] = useState(false);
+  const [splittingId, setSplittingId] = useState<string | null>(null);
+
+  const handleSplitCompound = async (it: BasketItem) => {
+    const clauses = it.parsed?.compound_clauses || [];
+    if (clauses.length < 2) return;
+    setSplittingId(it.id);
+    try {
+      for (const c of clauses) {
+        await addBasketItem({ raw_input: c, source_type: 'manual' });
+      }
+      await removeBasketItem(it.id);
+      pushToast('ok', `已将复合口语拆分为 ${clauses.length} 条独立事件，可分别核对幅度后推演`);
+    } catch (e) {
+      pushToast('err', `拆分失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSplittingId(null);
+    }
+  };
 
   const loadSavedScenarios = async () => {
     setPkLoading(true);
@@ -574,11 +592,14 @@ export default function GlobalSimBar() {
             onClick={() => {
               const next = !pkOpen;
               setPkOpen(next);
-              if (next) void loadSavedScenarios();
+              if (next) {
+                setCollapsed(false);
+                void loadSavedScenarios();
+              }
             }}
-            title="留存当前推演方案，并选择两个方案进行并排 PK 对比"
+            title="切换至方案留痕与双方案并排 PK 视图（不挤压主画布高度）"
           >
-            留痕与PK{savedScenarios.length > 0 ? ` (${savedScenarios.length})` : ''}
+            {pkOpen ? '返回事件篮子' : `留痕与PK${savedScenarios.length > 0 ? ` (${savedScenarios.length})` : ''}`}
           </button>
           <button
             type="button"
@@ -618,8 +639,8 @@ export default function GlobalSimBar() {
         </div>
       </div>
 
-      {!collapsed && (
-        <div className="v12-sb-grid" style={{ maxHeight: "44vh", overflowY: "auto" }}>
+      {!collapsed && !pkOpen && (
+        <div className="v12-sb-grid" style={{ maxHeight: "36vh", overflowY: "auto" }}>
           {/* ============ 左栏：事件篮子 ============ */}
           <section className="v12-sb-panel v12-basket-panel" data-basket-panel="1">
             <div className="v12-panel-head">
@@ -767,8 +788,19 @@ export default function GlobalSimBar() {
                         <div className="v12-item-basis">解析依据：{it.parsed.interpretation_basis}</div>
                       )}
                       {(it.parsed?.compound_clauses?.length ?? 0) > 1 && (
-                        <div className="v12-item-warn" data-basket-compound={it.id}>
-                          检测到 {it.parsed.compound_clauses!.length} 个复合子句（{it.parsed.compound_clauses!.join(' / ')}），建议核对幅度与品类或拆分为多条事件
+                        <div className="v12-item-warn" data-basket-compound={it.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span>
+                            检测到 {it.parsed.compound_clauses!.length} 个复合子句（{it.parsed.compound_clauses!.join(' / ')}），建议拆分为多条独立事件精准推演
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-primary"
+                            data-basket-split-btn={it.id}
+                            disabled={splittingId === it.id || sandbox.running}
+                            onClick={() => void handleSplitCompound(it)}
+                          >
+                            {splittingId === it.id ? '拆分中…' : `⚡ 一键拆分为 ${it.parsed.compound_clauses!.length} 条独立事件`}
+                          </button>
                         </div>
                       )}
                       {warnings.length > 0 && (
@@ -1106,8 +1138,8 @@ export default function GlobalSimBar() {
         </div>
       )}
 
-      {/* P1-5: 三态方案留痕与双方案 PK 面板 */}
-      {pkOpen && (
+      {/* P1-5: 三态方案留痕与双方案 PK 面板（与事件篮子同层切换，不上下堆叠挤爆视口） */}
+      {!collapsed && pkOpen && (
         <div
           className="v12-sb-panel"
           data-sandbox-pk-panel="1"

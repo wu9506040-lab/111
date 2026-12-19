@@ -2698,6 +2698,13 @@ class SaveSandboxScenarioReq(BaseModel):
     actor: str = ""
 
 
+class ApplyAltBomReq(BaseModel):
+    mo_id: str
+    primary_material_id: str
+    alt_material_id: str = ""
+    actor: str = "计划员"
+
+
 @router.post("/sandbox/{session_id}/scenarios")
 def api_save_sandbox_scenario(session_id: str, body: SaveSandboxScenarioReq) -> dict[str, Any]:
     from backend.app.services import sandbox_engine
@@ -2732,6 +2739,24 @@ def api_aps_food_economics(factory: str = "all") -> dict[str, Any]:
         alt_res = alt_bom_svc.evaluate_alt_bom_options(conn, factory=factory)
         tou_res = alt_bom_svc.compute_tou_energy_bill(aps_ov)
     return ok({"alt_bom": alt_res, "tou_energy": tou_res})
+
+
+@router.post("/aps/alt-bom/apply")
+def api_apply_alt_bom_unlock(req: ApplyAltBomReq) -> dict[str, Any]:
+    from backend.app.services import alt_bom as alt_bom_svc
+
+    with db_session() as conn:
+        try:
+            res = alt_bom_svc.apply_alt_bom_unlock(
+                conn,
+                mo_id=req.mo_id,
+                primary_material_id=req.primary_material_id,
+                alt_material_id=req.alt_material_id,
+                actor=req.actor,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ok(res)
 
 
 @router.get("/sandbox/scenarios")

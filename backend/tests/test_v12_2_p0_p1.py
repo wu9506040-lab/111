@@ -255,3 +255,62 @@ def test_p0_1_and_p1_5_sandbox_unified_kpis_3tier_save_and_pk_compare(isolated_c
     r_del = client.delete(f"/api/v1/sandbox/scenarios/{sc_b['scenario_id']}", headers=hdr)
     assert r_del.status_code == 200
     assert r_del.json()["data"]["deleted"] is True
+
+
+def test_v12_3_negative_compound_clause_parsing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证 v12.3: 负向业务口语（跌/降）与百分比负号精准绑定，且复合句可拆解为两个方向正确的子句。"""
+    db_file = tmp_path / "t_v123_neg.db"
+    monkeypatch.setenv("SMART_MFG_DB", str(db_file))
+    init_db()
+    with db_session() as conn:
+        full = "如果下周暴雨降温，饮料可能跌20%，但礼盒大促反而会涨30%"
+        clauses = event_basket.split_compound_clauses(full)
+        assert len(clauses) == 2, f"Expected 2 clauses, got {clauses}"
+
+        p1 = event_basket.parse_manual_input(conn, clauses[0])
+        p2 = event_basket.parse_manual_input(conn, clauses[1])
+        assert p1["params"]["pct"] == -20.0, f"Expected -20.0 for clause 1, got {p1}"
+        assert "饮料" in p1["params"]["categories"]
+        assert p2["params"]["pct"] == 30.0, f"Expected +30.0 for clause 2, got {p2}"
+        assert "礼盒" in p2["params"]["categories"]
+
+
+def test_v12_3_alt_bom_unlock_persistence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证 v12.3: POST /api/v1/aps/alt-bom/apply 真实持久化更新 work_orders.kitting_status='齐套' 并写入审批留痕。"""
+    db_file = tmp_path / "t_v123_altbom.db"
+    monkeypatch.setenv("SMART_MFG_DB", str(db_file))
+    init_db()
+    client = TestClient(app)
+
+    r0 = client.get("/api/v1/aps/food-economics")
+    assert r0.status_code == 200
+    before = r0.json()["data"]["alt_bom"]
+    assert before["unlockable_count"] >= 1
+    target = before["options"][0]
+    mo_id = target["mo_id"]
+
+    r1 = client.post(
+        "/api/v1/aps/alt-bom/apply",
+        json={
+            "mo_id": mo_id,
+            "primary_material_id": target["primary_material_id"],
+            "alt_material_id": target["alt_material_id"],
+            "actor": "张厂长",
+        },
+    )
+    assert r1.status_code == 200, r1.text
+    d1 = r1.json()["data"]
+    assert d1["unlocked"] is True
+    assert d1["kitting_status"] == "齐套"
+
+    # Re-read directly from DB to verify true persistence (no fake frontend state)
+    with db_session() as conn:
+        row = conn.execute("SELECT kitting_status, shortage_detail, notes FROM work_orders WHERE mo_id = ?", (mo_id,)).fetchone()
+        assert row["kitting_status"] == "齐套"
+        assert row["shortage_detail"] == ""
+        assert "替代料解锁" in (row["notes"] or "")
+
+    r2 = client.get("/api/v1/aps/food-economics")
+    assert r2.status_code == 200
+    after = r2.json()["data"]["alt_bom"]
+    assert any(a["mo_id"] == mo_id for a in after.get("applied_approvals", []))

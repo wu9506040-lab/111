@@ -574,7 +574,7 @@ export default function DemandPage() {
       end_date: dateEnd || undefined,
     })
       .then((res) => { if (alive) setScope(res); })
-      .catch((e) => { if (alive) pushToast('err', `Middle-Out 树加载失败：${(e as Error).message}`); });
+      .catch((e) => { if (alive) pushToast('err', `商品层级树加载失败：${(e as Error).message}`); });
     return () => { alive = false; };
   }, [version, factory, futureN, dateStart, dateEnd, refreshTick, pushToast]);
 
@@ -1418,7 +1418,7 @@ export default function DemandPage() {
         week_start: selectedBlock.week_start,
         actor: currentUser?.display_name || '需求计划员',
       });
-      pushToast('ok', `已按 Middle-Out 权重下拆 ${res.children.length} 个分仓 SKU，合计 ${fmtNum(res.total, 0)} 箱并落库`);
+      pushToast('ok', `已按历史占比下拆 ${res.children.length} 个分仓 SKU，合计 ${fmtNum(res.total, 0)} 箱并落库`);
     } catch (e) {
       pushToast('err', `下拆失败：${(e as Error).message}`);
     } finally {
@@ -1549,7 +1549,7 @@ export default function DemandPage() {
           </span>
           <span className="v3-tree-meta">
             {node.demand_class && <em>{node.demand_class}</em>}
-            {node.wape != null && <em>WAPE {node.wape}%</em>}
+            {node.wape != null && <em>误差 {node.wape}%</em>}
             {node.pending_events > 0 && <i className="v3-red-dot" title={`${node.pending_events} 条待确认活动`} />}
           </span>
         </div>
@@ -1657,23 +1657,29 @@ export default function DemandPage() {
           </select>
           <div className="v3-daterange-group" data-demand-daterange="1" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <input
-              type="date"
+              type={dateStart ? 'date' : 'text'}
+              placeholder="开始日期"
+              onFocus={(e) => { e.currentTarget.type = 'date'; }}
+              onBlur={(e) => { if (!e.currentTarget.value) e.currentTarget.type = 'text'; }}
               className="text-input"
               aria-label="自定义开始日期"
               title="自定义起止区间：开始日期"
               value={dateStart}
               onChange={(e) => setDateStart(e.target.value)}
-              style={{ height: 28, fontSize: 12, padding: '0 6px', width: 124 }}
+              style={{ height: 28, fontSize: 12, padding: '0 6px', width: 112 }}
             />
             <span style={{ color: 'var(--muted)', fontSize: 12 }}>~</span>
             <input
-              type="date"
+              type={dateEnd ? 'date' : 'text'}
+              placeholder="结束日期"
+              onFocus={(e) => { e.currentTarget.type = 'date'; }}
+              onBlur={(e) => { if (!e.currentTarget.value) e.currentTarget.type = 'text'; }}
               className="text-input"
               aria-label="自定义结束日期"
               title="自定义起止区间：结束日期"
               value={dateEnd}
               onChange={(e) => setDateEnd(e.target.value)}
-              style={{ height: 28, fontSize: 12, padding: '0 6px', width: 124 }}
+              style={{ height: 28, fontSize: 12, padding: '0 6px', width: 112 }}
             />
             {isCustomDateRange && (
               <button
@@ -1770,7 +1776,7 @@ export default function DemandPage() {
             ],
           }}
         >
-          <span>近 4 周误差 (WAPE)</span><strong>{scopeWape}%</strong>
+          <span>近 4 周预测误差</span><strong>{scopeWape}%</strong>
         </RichHoverCard>
         <RichHoverCard
           as="div"
@@ -1787,7 +1793,7 @@ export default function DemandPage() {
             ],
           }}
         >
-          <span>预测偏差 Bias</span><strong className={summary.bias_4w > 2 ? 'is-warn' : summary.bias_4w < -2 ? 'is-risk' : 'is-ok'}>{summary.bias_4w > 0 ? '+' : ''}{summary.bias_4w}% · {summary.bias_state}</strong>
+          <span>报高/报低偏差</span><strong className={summary.bias_4w > 2 ? 'is-warn' : summary.bias_4w < -2 ? 'is-risk' : 'is-ok'}>{summary.bias_4w > 0 ? '+' : ''}{summary.bias_4w}% · {summary.bias_state}</strong>
         </RichHoverCard>
         <RichHoverCard
           as="div"
@@ -1802,7 +1808,7 @@ export default function DemandPage() {
             ],
           }}
         >
-          <span>人工干预增值 FVA</span><strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong>
+          <span>人工调整贡献</span><strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong>
         </RichHoverCard>
         <button type="button" className="v3-scope-item is-action" onClick={() => void openEvents()}>
           <span>待确认商业活动</span><strong>{scopePending} 条 <i>→</i></strong>
@@ -1812,7 +1818,7 @@ export default function DemandPage() {
       <div className="v3-demand-grid">
         <aside className="card v3-tree-card">
           <div className="card-head">
-            <h3 className="card-title">商品与层级筛选（Middle-Out）</h3>
+            <h3 className="card-title">商品与层级筛选</h3>
             <span className="v3-count">{visibleSkuIds.size} SKU</span>
           </div>
           <input
@@ -1830,7 +1836,7 @@ export default function DemandPage() {
             {renderNode(scope.tree, 0)}
           </div>
           <div className="v3-tree-foot">
-            <span>WAPE &gt; 15% 标红 · 红点=待确认活动</span>
+            <span>误差 &gt; 15% 标红 · 红点=待确认活动</span>
             <span>{riskCount} 个异常 SKU</span>
           </div>
         </aside>
@@ -1902,7 +1908,7 @@ export default function DemandPage() {
                       }}
                     >
                       <span className="v3-fc-model-chip tnum">
-                        <strong>{m.model_name}</strong> {m.sku_count}款 ({m.share_pct}%) · WAPE {m.avg_wape_pct}%
+                        <strong>{m.model_name}</strong> {m.sku_count}款 ({m.share_pct}%) · 误差 {m.avg_wape_pct}%
                       </span>
                     </RichHoverCard>
                   ))}
@@ -2140,7 +2146,7 @@ export default function DemandPage() {
                   <strong className="tnum" data-recon="aps">{fmtNum(totalAps, 0)} 箱</strong>
                 </div>
                 <div className={`v3-recon-card ${totalGap < 0 ? 'is-neg' : 'is-ok'}`}>
-                  <span>产销缺口（实排 − 共识）</span>
+                  <span>产销缺口（实排 − 共识）<small style={{ fontWeight: 400, color: '#64748b', marginLeft: 4 }}>含8周需求与14天排产窗口差</small></span>
                   <strong className="tnum" data-recon="gap">{totalGap > 0 ? `+${fmtNum(totalGap, 0)}` : fmtNum(totalGap, 0)} 箱</strong>
                   <small className="sub-text">= {fmtNum(totalAps, 0)} − {fmtNum(totalCons, 0)}；人工调整合计 {fmtSignedQty(rec?.total_manual_adj_qty ?? 0)}</small>
                 </div>
@@ -2736,7 +2742,7 @@ export default function DemandPage() {
         </div>
       </SlideDrawer>
 
-      <SlideDrawer open={ledgerOpen} onClose={() => setLedgerOpen(false)} title={scopedRow ? `${scopedRow.sku_name} · 为什么是这个数` : `${scopedLabel} · 为什么是这个数`} subtitle={scopedRow ? `${scopedRow.sku_id} · ${scopedRow.category} · 未来 ${futureN} 周` : `${ledgerRows.length} 个 SKU 聚合 · 未来 ${futureN} 周 · Middle-Out 汇总`} width={500}>
+      <SlideDrawer open={ledgerOpen} onClose={() => setLedgerOpen(false)} title={scopedRow ? `${scopedRow.sku_name} · 为什么是这个数` : `${scopedLabel} · 为什么是这个数`} subtitle={scopedRow ? `${scopedRow.sku_id} · ${scopedRow.category} · 未来 ${futureN} 周` : `${ledgerRows.length} 个 SKU 聚合 · 未来 ${futureN} 周 · 分层级汇总`} width={500}>
         {scopedRow ? (
           <div className="v3-ledger">
             <div className="v3-ledger-head">
@@ -2749,8 +2755,8 @@ export default function DemandPage() {
             <div className="v3-ledger-formula">{ledgerFormulaPlain}（未来 {futureN} 周 · 与顶部 KPI、共识矩阵合计一致）</div>
             <div className="v3-ledger-meta">
               <span>优选模型 <strong>{scopedRow.selected_model || 'LightGBM'}</strong></span>
-              <span>WAPE <strong>{scopedRow.wape_with_events ?? scopedRow.wape_baseline ?? '—'}%</strong></span>
-              <span>FVA <strong>{scopedRow.fva != null ? `${scopedRow.fva >= 0 ? '+' : ''}${scopedRow.fva} pt` : '待核验'}</strong></span>
+              <span>预测误差 <strong>{scopedRow.wape_with_events ?? scopedRow.wape_baseline ?? '—'}%</strong></span>
+              <span>人工贡献 <strong>{scopedRow.fva != null ? `${scopedRow.fva >= 0 ? '+' : ''}${scopedRow.fva} pt` : '待核验'}</strong></span>
             </div>
             <div className="v3-ledger-section">
               <h4>历史异常峰值过滤与缺货还原记录（白盒清洗审计）</h4>
@@ -2783,8 +2789,8 @@ export default function DemandPage() {
             <div className="v3-ledger-meta">
               <span>审阅范围 <strong>{scopedLabel}</strong></span>
               <span>SKU <strong>{ledgerRows.length}</strong></span>
-              <span>WAPE <strong>{scopeWape}%</strong></span>
-              <span>FVA <strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong></span>
+              <span>预测误差 <strong>{scopeWape}%</strong></span>
+              <span>人工贡献 <strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong></span>
             </div>
             <div className="v3-ledger-section">
               <h4>Top 3 贡献 SKU</h4>
@@ -2804,7 +2810,7 @@ export default function DemandPage() {
                 {ledgerAnomalies.length ? ledgerAnomalies.map((s) => (
                   <button type="button" className="v3-ledger-row is-warn" key={`risk-${s.sku_id}`} onClick={() => openLedgerSku(s.sku_id)}>
                     <span className="v3-ledger-sku"><strong>{s.sku_name}</strong><small>{s.risk_reason}</small></span>
-                    <span className="v3-ledger-value">{s.wape_with_events ?? s.wape_baseline ?? 0}%<em>WAPE</em></span>
+                    <span className="v3-ledger-value">{s.wape_with_events ?? s.wape_baseline ?? 0}%<em>误差</em></span>
                     <i>查看 →</i>
                   </button>
                 )) : <div className="empty-state">当前范围无高偏差异常 SKU</div>}
@@ -2826,7 +2832,7 @@ export default function DemandPage() {
                 <div className="v3-ledger-note">历史数据清洗通过，无未过滤的异常尖峰。</div>
               )}
             </div>
-            <div className="v3-ledger-note">聚合口径：先由 SPU 共识预测汇总到{selectedNode?.level === 'category' ? '品类' : '集团'}，贡献排名按未来 {futureN} 周预测总量；异常按待审活动数与 WAPE 降序。点击任意 SKU 可下钻查看白盒账单。</div>
+            <div className="v3-ledger-note">聚合口径：先由 SPU 共识预测汇总到{selectedNode?.level === 'category' ? '品类' : '集团'}，贡献排名按未来 {futureN} 周预测总量；异常按待审活动数与预测误差降序。点击任意 SKU 可下钻查看白盒账单。</div>
           </div>
         )}
       </SlideDrawer>

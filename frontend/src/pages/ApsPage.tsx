@@ -501,19 +501,33 @@ export default function ApsPage() {
   const [moreToolsOpen, setMoreToolsOpen] = useState<boolean>(false);
   const [foodEconOpen, setFoodEconOpen] = useState<boolean>(false);
   const [foodEconLoading, setFoodEconLoading] = useState<boolean>(false);
+  const [applyingAltKey, setApplyingAltKey] = useState<string | null>(null);
   const [foodEconData, setFoodEconData] = useState<{
     alt_bom?: {
       unlockable_count?: number;
       total_extra_cost_yuan?: number;
       options?: Array<{
         mo_id: string;
+        sku_id?: string;
         sku_name: string;
+        plan_qty?: number;
+        primary_material_id: string;
         primary_material_name: string;
+        alt_material_id: string;
         alt_material_name: string;
         total_cost_delta_yuan: number;
         margin_impact_pt: number;
         unlock_status: string;
         quality_note?: string;
+      }>;
+      applied_approvals?: Array<{
+        mo_id: string;
+        sku_name: string;
+        primary_material_name: string;
+        alt_material_name: string;
+        extra_cost_yuan: number;
+        actor: string;
+        applied_at: string;
       }>;
     };
     tou_energy?: {
@@ -537,6 +551,55 @@ export default function ApsPage() {
     } finally {
       setFoodEconLoading(false);
     }
+  };
+
+  const handleApplyAltBomUnlock = async (op: {
+    mo_id: string;
+    primary_material_id: string;
+    alt_material_id: string;
+    primary_material_name: string;
+    alt_material_name: string;
+  }) => {
+    const key = `${op.mo_id}-${op.primary_material_id}`;
+    setApplyingAltKey(key);
+    try {
+      await apiPost('/aps/alt-bom/apply', {
+        mo_id: op.mo_id,
+        primary_material_id: op.primary_material_id,
+        alt_material_id: op.alt_material_id,
+        actor: currentUser?.display_name || '张厂长',
+      });
+      pushToast('ok', `已批准工单 ${op.mo_id} 采纳替代料「${op.alt_material_name}」并解锁排产`);
+      await loadFoodEconomics();
+      refreshAll();
+    } catch (e) {
+      pushToast('err', `解锁失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setApplyingAltKey(null);
+    }
+  };
+
+  const handleExportAltBomCsv = () => {
+    const opts = foodEconData?.alt_bom?.options || [];
+    const applied = foodEconData?.alt_bom?.applied_approvals || [];
+    if (!opts.length && !applied.length) {
+      pushToast('warn', '当前暂无缺料替代料审批项可导出');
+      return;
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    const rows = [
+      ['状态', '工单号', '商品名称', '缺料原物料', '建议/已批替代料', '额外成本(元)', '毛利影响(pt)', '质量/审批说明'],
+      ...opts.map((o) => [
+        '待审批解锁', o.mo_id, o.sku_name, o.primary_material_name, o.alt_material_name,
+        o.total_cost_delta_yuan, o.margin_impact_pt, o.quality_note || o.unlock_status,
+      ]),
+      ...applied.map((a) => [
+        '已批准解锁', a.mo_id, a.sku_name, a.primary_material_name, a.alt_material_name,
+        a.extra_cost_yuan, 0, `${a.actor} 于 ${a.applied_at} 批准`,
+      ]),
+    ];
+    downloadCsv(rows, `采购缺料与替代料审批单-${stamp}.csv`);
+    pushToast('ok', `已导出 ${opts.length + applied.length} 条采购缺料与替代料审批单`);
   };
   const [aiRecsOpen, setAiRecsOpen] = useState<boolean>(false);
   const [editLine, setEditLine] = useState<string>('');
@@ -4670,11 +4733,21 @@ export default function ApsPage() {
             </div>
 
             <div className="card" data-alt-bom-table="1" style={{ padding: '12px 14px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <strong>📦 缺料工单替代 BOM / 包材替换测算</strong>
-                <span className="sub-text tnum">
-                  可解锁 {foodEconData.alt_bom?.unlockable_count ?? 0} 单 · 预计增加成本 ¥{fmtNum(foodEconData.alt_bom?.total_extra_cost_yuan ?? 0, 0)}
-                </span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                <div>
+                  <strong>📦 缺料工单替代 BOM / 包材替换测算</strong>
+                  <span className="sub-text tnum" style={{ marginLeft: 8 }}>
+                    可解锁 {foodEconData.alt_bom?.unlockable_count ?? 0} 单 · 预计增加成本 ¥{fmtNum(foodEconData.alt_bom?.total_extra_cost_yuan ?? 0, 0)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-soft"
+                  data-export-alt-bom-csv="1"
+                  onClick={handleExportAltBomCsv}
+                >
+                  导出采购审批单 (CSV)
+                </button>
               </div>
               {(foodEconData.alt_bom?.options?.length ?? 0) === 0 ? (
                 <div className="sub-text">当前筛选工厂下暂无需要替代料解锁的缺料工单。</div>
@@ -4686,30 +4759,54 @@ export default function ApsPage() {
                       <th>缺料 → 建议替代料</th>
                       <th className="num">额外成本</th>
                       <th className="num">毛利影响</th>
-                      <th>建议</th>
+                      <th>操作与说明</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {(foodEconData.alt_bom?.options || []).map((op, idx) => (
-                      <tr key={`${op.mo_id}-${idx}`}>
-                        <td>
-                          <strong>{op.mo_id}</strong>
-                          <div className="v3-cell-sub">{op.sku_name}</div>
-                        </td>
-                        <td>
-                          <span>{op.primary_material_name}</span>
-                          <div className="v3-cell-sub">→ {op.alt_material_name}</div>
-                        </td>
-                        <td className="num tnum">¥{fmtNum(op.total_cost_delta_yuan, 0)}</td>
-                        <td className="num tnum">{op.margin_impact_pt >= 0 ? '+' : ''}{fmtNum(op.margin_impact_pt, 2)} pt</td>
-                        <td>
-                          <span className="pill pill-info" style={{ fontSize: 11 }}>{op.unlock_status}</span>
-                          {op.quality_note && <div className="v3-cell-sub">{op.quality_note}</div>}
-                        </td>
-                      </tr>
-                    ))}
+                    {(foodEconData.alt_bom?.options || []).map((op, idx) => {
+                      const rowKey = `${op.mo_id}-${op.primary_material_id}`;
+                      return (
+                        <tr key={`${rowKey}-${idx}`}>
+                          <td>
+                            <strong>{op.mo_id}</strong>
+                            <div className="v3-cell-sub">{op.sku_name}</div>
+                          </td>
+                          <td>
+                            <span>{op.primary_material_name}</span>
+                            <div className="v3-cell-sub">→ {op.alt_material_name}</div>
+                          </td>
+                          <td className="num tnum">¥{fmtNum(op.total_cost_delta_yuan, 0)}</td>
+                          <td className="num tnum">{op.margin_impact_pt >= 0 ? '+' : ''}{fmtNum(op.margin_impact_pt, 2)} pt</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="btn btn-xs btn-primary"
+                              data-apply-alt-bom={op.mo_id}
+                              disabled={applyingAltKey === rowKey}
+                              onClick={() => void handleApplyAltBomUnlock(op)}
+                            >
+                              {applyingAltKey === rowKey ? '解锁中…' : '采纳替代料解锁'}
+                            </button>
+                            {op.quality_note && <div className="v3-cell-sub" style={{ marginTop: 3 }}>{op.quality_note}</div>}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
+              )}
+
+              {(foodEconData.alt_bom?.applied_approvals?.length ?? 0) > 0 && (
+                <div data-alt-bom-applied-list="1" style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid #e2e8f0' }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#15803d', marginBottom: 6 }}>
+                    已批准替代料解锁留痕（持久化落库）
+                  </div>
+                  {(foodEconData.alt_bom?.applied_approvals || []).map((a, idx) => (
+                    <div key={`${a.mo_id}-${idx}`} className="sub-text" style={{ marginBottom: 3 }}>
+                      ✓ <strong>{a.mo_id}</strong>（{a.sku_name}）：{a.primary_material_name} → {a.alt_material_name}（+¥{fmtNum(a.extra_cost_yuan, 0)}） · {a.actor} · {a.applied_at}
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           </div>

@@ -698,7 +698,7 @@ export default function CockpitPage() {
       label: '14天工单准时交付率 (OTD)',
       value: `${fillRate}%`,
       meta: `目标线 ${kpis.fill_target_pct}% · 差 ${Math.max(0, Number((kpis.fill_target_pct - fillRate).toFixed(1)))} pt`,
-      extra: `缺料 ${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱 · 产能缺口 ${fmtNum(kpis.capacity_gap_units, 0)} 箱`,
+      extra: `缺料 ${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱 · 8周滚动缺口 ${fmtNum(kpis.capacity_gap_units, 0)} 箱（对比14天排产窗口）`,
       simulated: Boolean(simState.active && simState.affected.aps),
       hoverFormula: `交付率 = 准时就绪工单 ÷ 全量工单 = ${kpis.aps_on_time_jobs} ÷ ${kpis.aps_total_jobs}（工单互斥分类合计必须等于总数）`,
       hoverRows: [
@@ -738,8 +738,8 @@ export default function CockpitPage() {
       key: 'wape',
       label: '预测准确度（近 4 周）',
       value: `${kpis.backtest_accuracy_pct}%`,
-      meta: `WAPE ${kpis.wape_4w}% · Bias ${kpis.bias_4w > 0 ? '+' : ''}${kpis.bias_4w}% · ${kpis.bias_state}`,
-      extra: '准确度 = 100 - WAPE；基于近 4 周滚动朴素基线回测，正 Bias 表示预测偏高',
+      meta: `近 4 周误差 ${kpis.wape_4w}% · 偏差 ${kpis.bias_4w > 0 ? '+' : ''}${kpis.bias_4w}%（${kpis.bias_state}）`,
+      extra: '基于近 4 周历史实绩对比，正值表示报高偏保守、负值表示报低易断货',
       simulated: false,
       hoverFormula: 'WAPE = ∑|历史预测 − 实际销量| ÷ ∑实际销量 × 100%；预测准确度 = 100% − WAPE',
       hoverRows: [
@@ -773,9 +773,27 @@ export default function CockpitPage() {
             <option value={16}>16 周滚动（近 4 + 未来 12）</option>
           </select>
           <span className="v3-filter-label" style={{ marginLeft: 4 }}>日历区间</span>
-          <input type="date" className="text-input v3-date-input" aria-label="开始日期" value={dateStart} onChange={(e) => setDateStart(e.target.value)} />
+          <input
+            type={dateStart ? 'date' : 'text'}
+            placeholder="开始日期"
+            onFocus={(e) => { e.currentTarget.type = 'date'; }}
+            onBlur={(e) => { if (!e.currentTarget.value) e.currentTarget.type = 'text'; }}
+            className="text-input v3-date-input"
+            aria-label="开始日期"
+            value={dateStart}
+            onChange={(e) => setDateStart(e.target.value)}
+          />
           <span className="sub-text">至</span>
-          <input type="date" className="text-input v3-date-input" aria-label="结束日期" value={dateEnd} onChange={(e) => setDateEnd(e.target.value)} />
+          <input
+            type={dateEnd ? 'date' : 'text'}
+            placeholder="结束日期"
+            onFocus={(e) => { e.currentTarget.type = 'date'; }}
+            onBlur={(e) => { if (!e.currentTarget.value) e.currentTarget.type = 'text'; }}
+            className="text-input v3-date-input"
+            aria-label="结束日期"
+            value={dateEnd}
+            onChange={(e) => setDateEnd(e.target.value)}
+          />
           {(dateStart || dateEnd) && (
             <button type="button" className="btn btn-xs btn-soft" onClick={() => { setDateStart(''); setDateEnd(''); }}>恢复滚动区间</button>
           )}

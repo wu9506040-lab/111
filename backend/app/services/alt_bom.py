@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
 from typing import Any
 
 # 食品厂常见主料/包材替代组（含单位成本差与切换可行性）
@@ -88,6 +89,14 @@ def evaluate_alt_bom_options(conn: sqlite3.Connection, *, factory: str = "all") 
     for r in bom_rows:
         bom_by_sku.setdefault(str(r["sku_id"]), []).append(dict(r))
 
+    _ensure_alt_bom_table(conn)
+    applied_rows = conn.execute(
+        "SELECT mo_id, sku_id, sku_name, primary_material_id, primary_material_name, alt_material_id, alt_material_name, extra_cost_yuan, actor, applied_at FROM alt_bom_approvals ORDER BY applied_at DESC LIMIT 20"
+    ).fetchall()
+    approved_pairs: set[tuple[str, str]] = {
+        (str(r["mo_id"]), str(r["primary_material_id"])) for r in applied_rows
+    }
+
     options: list[dict[str, Any]] = []
     seen_pairs: set[tuple[str, str]] = set()
     for wo in shortage_wos:
@@ -103,9 +112,10 @@ def evaluate_alt_bom_options(conn: sqlite3.Connection, *, factory: str = "all") 
             on_hand = float(b["on_hand"] or 0.0)
             if not is_short and on_hand >= need * 1.15:
                 continue
-            if (str(wo["mo_id"]), mid) in seen_pairs:
+            pair = (str(wo["mo_id"]), mid)
+            if pair in seen_pairs or pair in approved_pairs:
                 continue
-            seen_pairs.add((str(wo["mo_id"]), mid))
+            seen_pairs.add(pair)
             rule = ALT_BOM_RULES[mid]
             unit_delta = float(rule["unit_cost_delta_yuan"])
             total_delta = round(qty * unit_delta, 0)
@@ -135,6 +145,110 @@ def evaluate_alt_bom_options(conn: sqlite3.Connection, *, factory: str = "all") 
         "unlockable_count": sum(1 for x in options if "解锁" in x["unlock_status"]),
         "total_extra_cost_yuan": round(sum(float(x["total_cost_delta_yuan"]) for x in options), 0),
         "options": options,
+        "applied_approvals": [dict(r) for r in applied_rows],
+    }
+
+
+def _ensure_alt_bom_table(conn: Any) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS alt_bom_approvals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            mo_id TEXT NOT NULL,
+            sku_id TEXT NOT NULL,
+            sku_name TEXT NOT NULL,
+            primary_material_id TEXT NOT NULL,
+            primary_material_name TEXT NOT NULL,
+            alt_material_id TEXT NOT NULL,
+            alt_material_name TEXT NOT NULL,
+            extra_cost_yuan REAL DEFAULT 0,
+            actor TEXT DEFAULT '计划员',
+            applied_at TEXT NOT NULL
+        )
+        """
+    )
+
+
+def apply_alt_bom_unlock(
+    conn: Any,
+    *,
+    mo_id: str,
+    primary_material_id: str,
+    alt_material_id: str = "",
+    actor: str = "计划员",
+) -> dict[str, Any]:
+    """正式采纳替代料并持久化解锁缺料工单（写入 work_orders.kitting_status='齐套' 与审批留痕表）。"""
+    _ensure_alt_bom_table(conn)
+    wo = conn.execute(
+        "SELECT mo_id, sku_id, sku_name, plan_qty, kitting_status, shortage_detail, notes FROM work_orders WHERE mo_id = ?",
+        (mo_id,),
+    ).fetchone()
+    if wo is None:
+        raise ValueError(f"工单 {mo_id} 不存在")
+    rule = ALT_BOM_RULES.get(primary_material_id)
+    if rule is None:
+        raise ValueError(f"物料 {primary_material_id} 暂无已核准的替代 BOM 规则")
+    alt_mid = alt_material_id or str(rule["alt_material_id"])
+    alt_mname = str(rule["alt_material_name"])
+    mrow = conn.execute("SELECT material_name FROM materials WHERE material_id = ?", (primary_material_id,)).fetchone()
+    pm_name = str(mrow["material_name"]) if mrow is not None else primary_material_id
+    qty = float(wo["plan_qty"] or 0.0)
+    extra_cost = round(qty * float(rule["unit_cost_delta_yuan"]), 0)
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    old_notes = str(wo["notes"] or "").strip()
+    tag = f"[替代料解锁:{pm_name}->{alt_mname},+¥{int(extra_cost)}]"
+    new_notes = f"{old_notes} {tag}".strip() if tag not in old_notes else old_notes
+
+    conn.execute(
+        "UPDATE work_orders SET kitting_status = '齐套', shortage_detail = '', notes = ? WHERE mo_id = ?",
+        (new_notes, mo_id),
+    )
+    conn.execute(
+        """
+        INSERT INTO alt_bom_approvals
+        (mo_id, sku_id, sku_name, primary_material_id, primary_material_name, alt_material_id, alt_material_name, extra_cost_yuan, actor, applied_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            mo_id,
+            str(wo["sku_id"]),
+            str(wo["sku_name"] or wo["sku_id"]),
+            primary_material_id,
+            pm_name,
+            alt_mid,
+            alt_mname,
+            extra_cost,
+            actor or "计划员",
+            now_s,
+        ),
+    )
+    try:
+        conn.execute(
+            "INSERT INTO audit_logs (actor, action, target_type, target_id, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                actor or "计划员",
+                "apply_alt_bom_unlock",
+                "work_order",
+                mo_id,
+                f"采纳替代料 {pm_name} -> {alt_mname} 解锁工单 {mo_id}，额外成本 ¥{int(extra_cost)}",
+                now_s,
+            ),
+        )
+    except Exception:
+        pass
+
+    return {
+        "unlocked": True,
+        "mo_id": mo_id,
+        "sku_name": str(wo["sku_name"] or wo["sku_id"]),
+        "kitting_status": "齐套",
+        "primary_material_id": primary_material_id,
+        "primary_material_name": pm_name,
+        "alt_material_id": alt_mid,
+        "alt_material_name": alt_mname,
+        "extra_cost_yuan": extra_cost,
+        "actor": actor or "计划员",
+        "applied_at": now_s,
     }
 
 

@@ -1204,10 +1204,10 @@ export default function SopPage() {
             </div>
             <span className="v3-sop-subbar-hint">
               {productSubView === 'alerts'
-                ? '聚焦断货、临期与积压待办；点「渠道效期红线与临期止损」可按商超/电商/特通收货线算清折价挽回账并导出清货单'
+                ? '异常优先队列 · 点左侧异常在右侧实时算账与调拨'
                 : productSubView === 'expiry'
-                  ? '口径区分：首屏物理临期按 <1/3 报废红线统计；本表按 KA 商超 ≥2/3、电商 ≥1/2、特通 ≥1/3 收货门槛计算渠道拦截与止损收益'
-                  : '全网 SKU 分仓现货、在途、效期批次下钻与安全库存维护'}
+                  ? 'KA ≥ 2/3 · 电商 ≥ 1/2 · 特通 ≥ 1/3 收货红线核算'
+                  : '全网分仓现货、在途、批次与安全库存台账'}
             </span>
           </div>
           {productSubView === 'alerts' ? (

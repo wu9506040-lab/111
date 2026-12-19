@@ -515,6 +515,7 @@ export default function DemandPage() {
   const [eventsOpen, setEventsOpen] = useState(false);
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [fcConfigOpen, setFcConfigOpen] = useState(false);
+  const [demandCanvasTab, setDemandCanvasTab] = useState<'curve' | 'matrix'>('curve');
   const [hiddenDemandSeries, setHiddenDemandSeries] = useState<Set<string>>(() => new Set());
   const toggleDemandSeries = (key: string) => {
     setHiddenDemandSeries((prev) => {
@@ -1841,7 +1842,33 @@ export default function DemandPage() {
           </div>
         </aside>
 
-        <section className="card v3-forecast-card">
+        <div className="v125-demand-main">
+          <div className="v125-canvas-tabs" role="tablist" aria-label="销售预测主画布视角">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={demandCanvasTab === 'curve'}
+              className={`v125-canvas-tab ${demandCanvasTab === 'curve' ? 'active' : ''}`}
+              data-demand-tab="curve"
+              onClick={() => setDemandCanvasTab('curve')}
+            >
+              预测曲线与模型拆解
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={demandCanvasTab === 'matrix'}
+              className={`v125-canvas-tab ${demandCanvasTab === 'matrix' ? 'active' : ''}`}
+              data-demand-tab="matrix"
+              onClick={() => setDemandCanvasTab('matrix')}
+            >
+              产销共识矩阵与对账
+            </button>
+            <span className="v125-canvas-tab-hint">范围：{scopedLabel} · 未来 {futureN} 周</span>
+          </div>
+
+          {demandCanvasTab === 'curve' ? (
+          <section className="card v3-forecast-card">
           <div className="card-head">
             <div>
               <h3 className="card-title">{isCustomDateRange ? `自定义区间需求预测曲线（${dateStart || '起'} ~ ${dateEnd || '止'}）` : `${rollingWindow} 周滚动需求预测曲线`}</h3>
@@ -2123,10 +2150,9 @@ export default function DemandPage() {
             <span>当前范围：<strong>{scopedLabel}</strong> · {scopedRow ? `优选模型 ${scopedRow.selected_model || detail?.model_selection?.selected_model || 'LightGBM'}` : '集团组合预测'}</span>
             <span>未来 {futureN} 周共识 <strong>{fmtNum(ledgerTotal, 0)} {displayUnit}</strong></span>
           </div>
-        </section>
-      </div>
-
-      <section className="card v3-consensus-card">
+          </section>
+          ) : (
+          <section className="card v3-consensus-card">
         {/* 四项产销对账总览条（共识预测 / 实际排产 APS 回传 / 产销缺口 / 预测满足率）+ 批量按比例调参 */}
         {(() => {
           const rec = effectiveBoard.reconciliation_summary;
@@ -2146,7 +2172,7 @@ export default function DemandPage() {
                   <strong className="tnum" data-recon="aps">{fmtNum(totalAps, 0)} 箱</strong>
                 </div>
                 <div className={`v3-recon-card ${totalGap < 0 ? 'is-neg' : 'is-ok'}`}>
-                  <span>产销缺口（实排 − 共识）<small style={{ fontWeight: 400, color: '#64748b', marginLeft: 4 }}>含产能与齐套未排差</small></span>
+                  <span>产销缺口（实排 − 共识）<small style={{ display: 'block', fontWeight: 400, color: '#64748b', marginTop: 1 }}>含产能与齐套未排差</small></span>
                   <strong className="tnum" data-recon="gap">{totalGap > 0 ? `+${fmtNum(totalGap, 0)}` : fmtNum(totalGap, 0)} 箱</strong>
                   <small className="sub-text">= {fmtNum(totalAps, 0)} − {fmtNum(totalCons, 0)}；人工调整合计 {fmtSignedQty(rec?.total_manual_adj_qty ?? 0)}</small>
                 </div>
@@ -2438,7 +2464,10 @@ export default function DemandPage() {
             </div>
           );
         })()}
-      </section>
+          </section>
+          )}
+        </div>
+      </div>
 
       {/* 二层渐进式披露：净需求与交期倒推 + 待排产工单池抽屉 */}
       <SlideDrawer

@@ -26,16 +26,75 @@ interface FreshnessLine {
 interface NavItem {
   path: string;
   label: string;
+  shortLabel: string;
+  icon: 'cockpit' | 'demand' | 'sop' | 'aps' | 'config';
 }
 
-// V3.0 一级工作台只保留 4 个 Tab（设置与运维收进顶栏双层治理中心）
 const NAV_ITEMS: NavItem[] = [
-  { path: '/', label: '经营总览' },
-  { path: '/demand', label: '销售预测' },
-  { path: '/sop', label: '库存健康' },
-  { path: '/aps', label: '智能排产 (MPS/APS)' },
-  { path: '/config', label: '系统设置' },
+  { path: '/', label: '经营总览', shortLabel: '总览', icon: 'cockpit' },
+  { path: '/demand', label: '销售预测', shortLabel: '预测', icon: 'demand' },
+  { path: '/sop', label: '库存健康', shortLabel: '库存', icon: 'sop' },
+  { path: '/aps', label: '智能排产 (MPS/APS)', shortLabel: '排产', icon: 'aps' },
+  { path: '/config', label: '系统设置', shortLabel: '设置', icon: 'config' },
 ];
+
+function RailIcon({ name }: { name: NavItem['icon'] }) {
+  const common = {
+    width: 18,
+    height: 18,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.85,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    'aria-hidden': true as const,
+  };
+  switch (name) {
+    case 'cockpit':
+      return (
+        <svg {...common}>
+          <rect x="3" y="3" width="8" height="8" rx="2" />
+          <rect x="13" y="3" width="8" height="5" rx="2" />
+          <rect x="13" y="10" width="8" height="11" rx="2" />
+          <rect x="3" y="13" width="8" height="8" rx="2" />
+        </svg>
+      );
+    case 'demand':
+      return (
+        <svg {...common}>
+          <path d="M3 19h18" />
+          <path d="M4 15l5-5 4 3 7-8" />
+          <path d="M16 5h4v4" />
+        </svg>
+      );
+    case 'sop':
+      return (
+        <svg {...common}>
+          <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" />
+          <path d="M12 12l8-4.5" />
+          <path d="M12 12v9" />
+          <path d="M12 12L4 7.5" />
+        </svg>
+      );
+    case 'aps':
+      return (
+        <svg {...common}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M3 9h18" />
+          <path d="M7 13h6" />
+          <path d="M10 17h7" />
+        </svg>
+      );
+    case 'config':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      );
+  }
+}
 
 function ShellLayout() {
   const { pathname } = useLocation();
@@ -59,6 +118,7 @@ function ShellLayout() {
     refreshAll,
   } = useAppContext();
 
+  const [railExpanded, setRailExpanded] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [freshOpen, setFreshOpen] = useState(false);
   const [freshLines, setFreshLines] = useState<FreshnessLine[]>([]);
@@ -75,7 +135,6 @@ function ShellLayout() {
   const activeNav = NAV_ITEMS.find((n) => n.path === pathname);
   const crumbTail = inGovernance ? '系统设置' : activeNav?.label || '经营总览';
 
-  /** 打开数据鲜度抽屉时实时拉取三条数据线的同步时间与记录数。 */
   const openFreshness = () => {
     setFreshOpen(true);
     setFreshLoading(true);
@@ -85,7 +144,6 @@ function ShellLayout() {
       .finally(() => setFreshLoading(false));
   };
 
-  // 路由直跳 RBAC 守卫：防止低权角色通过手打地址栏绕过菜单隐藏
   useEffect(() => {
     if (pathname !== '/' && !allowedRoutes.includes(pathname)) {
       pushToast('warn', `当前身份「${currentUser.role}」无权访问 ${pathname}，已返回总览页`);
@@ -93,7 +151,6 @@ function ShellLayout() {
     }
   }, [pathname, allowedRoutes, currentUser.role, navigate, pushToast]);
 
-  // 轻量轮询后台异步重算任务（有 running/pending 任务才在顶栏显示进度胶囊）
   useEffect(() => {
     let alive = true;
     const poll = () => {
@@ -118,7 +175,6 @@ function ShellLayout() {
     };
   }, [pushToast]);
 
-  // 全局 Esc 关闭任意遮罩弹窗/抽屉，避免用户被弹窗挡住无法返回（任何页面一致）
   useEffect(() => {
     const onEscapeClose = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -137,7 +193,6 @@ function ShellLayout() {
     return () => window.removeEventListener('keydown', onEscapeClose, true);
   }, []);
 
-  // 行业雷达轻量角标：仅拉取摘要计数，不在主界面堆叠新闻列表
   useEffect(() => {
     let alive = true;
     const loadBadge = () => {
@@ -168,22 +223,73 @@ function ShellLayout() {
   }, [aiOpen, setAiOpen]);
 
   return (
-    <div className="app-shell">
-      <div className="top-shell">
-        <header className="hdr-tier1">
-          <div className="hdr-brand">
-            <div className="brand-mark">{BRAND.logoChar}</div>
-            <div className="brand-block">
-              <div className="brand-name">MTS 智能产销决策平台</div>
-              <div className="brand-crumb" title={`${meta?.enterprise.enterprise_name || BRAND.workspaceFallback} / ${crumbTail}`}>
-                {meta?.enterprise.enterprise_name || BRAND.workspaceFallback}
-                <span className="crumb-sep">/</span>
-                {crumbTail}
-              </div>
-            </div>
-          </div>
+    <div className="app-shell v125-shell">
+      {/* 1 级全局左侧极简导航轨（64px 默认 / 196px 展开） */}
+      <aside className={`v125-rail ${railExpanded ? 'is-expanded' : ''}`} aria-label="一级工作台导航">
+        <button
+          type="button"
+          className="v125-rail-brand"
+          onClick={() => navigate('/')}
+          title="MTS 智能产销决策平台"
+        >
+          <span className="brand-mark">{BRAND.logoChar}</span>
+          {railExpanded && <span className="v125-rail-brand-text">MTS 产销平台</span>}
+        </button>
 
-          <div className="hdr-right">
+        <nav className="v125-rail-nav" aria-label="一级工作台">
+          {NAV_ITEMS.map((item) => {
+            const allowed = allowedRoutes.includes(item.path);
+            const active = item.path === '/config' ? inGovernance : pathname === item.path;
+            return (
+              <button
+                key={item.path}
+                type="button"
+                className={`v125-rail-item ${active ? 'active' : ''}`}
+                style={allowed ? undefined : { opacity: 0.42 }}
+                title={allowed ? item.label : `当前角色「${currentUser.role}」无权访问此页面`}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => {
+                  if (!allowed) {
+                    pushToast('warn', `当前身份「${currentUser.role}」无权进入「${item.label}」，请切换对应岗位账号`);
+                    return;
+                  }
+                  navigate(item.path);
+                }}
+              >
+                <span className="v125-rail-icon"><RailIcon name={item.icon} /></span>
+                <span className="v125-rail-label">{railExpanded ? item.label : item.shortLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="v125-rail-foot">
+          <button
+            type="button"
+            className="v125-rail-toggle"
+            data-rail-toggle="1"
+            onClick={() => setRailExpanded((v) => !v)}
+            title={railExpanded ? '收起导航栏' : '展开导航栏'}
+            aria-label={railExpanded ? '收起导航栏' : '展开导航栏'}
+          >
+            <span aria-hidden="true">{railExpanded ? '⇤' : '⇥'}</span>
+            {railExpanded && <span>收起侧栏</span>}
+          </button>
+        </div>
+      </aside>
+
+      {/* 右侧主工作区：单行 48px 上下文顶栏 + 沙盘条 + 页面内容 */}
+      <div className="v125-stage">
+        <header className="v125-hdr-single" data-v125-topbar="1">
+          <div className="v125-hdr-left">
+            <div className="v125-crumb" title={`${meta?.enterprise.enterprise_name || BRAND.workspaceFallback} / ${crumbTail}`}>
+              <span className="v125-crumb-org">{meta?.enterprise.enterprise_name || BRAND.workspaceFallback}</span>
+              <span className="crumb-sep">/</span>
+              <strong className="v125-crumb-cur">{crumbTail}</strong>
+            </div>
+
+            <span className="v125-hdr-div" aria-hidden="true" />
+
             <div className="hdr-meta">
               <select className="ctx-select ctx-select-sm" value={factory} onChange={(e) => setFactory(e.target.value)} title="工厂范围">
                 <option value="all">全部工厂</option>
@@ -195,11 +301,55 @@ function ShellLayout() {
               </select>
               <span className="hdr-asof tnum" title="计划基准日">基准日 {meta?.enterprise.as_of_date || '—'}</span>
             </div>
+          </div>
+
+          <div className="v125-hdr-right">
+            {activeJob && (
+              <span className="pill pill-brand tnum" title={activeJob.stage_label}>
+                后台计算 {activeJob.progress_pct}%
+              </span>
+            )}
+
+            <button
+              type="button"
+              className="env-entry-btn"
+              data-open-weather-btn="1"
+              onClick={() => setWeatherOpen(true)}
+              title="天气中心：查看实时天气与预测因子"
+            >
+              <span aria-hidden="true">☀</span> 天气
+            </button>
+
+            <button
+              type="button"
+              className={`env-entry-btn ${intelSummary && intelSummary.attention_count > 0 ? 'has-alert' : ''}`}
+              data-open-intel-btn="1"
+              onClick={() => setIntelOpen(true)}
+              title="行业情报雷达：原料、冷链、政策与消费异动"
+            >
+              <span aria-hidden="true">◉</span> 雷达
+              {intelSummary && intelSummary.attention_count > 0 && (
+                <span
+                  className={`env-badge ${intelSummary.red_count > 0 ? 'is-red' : 'is-orange'}`}
+                  data-intel-badge="1"
+                  title={`红色预警 ${intelSummary.red_count} 条 · 橙色关注 ${intelSummary.orange_count} 条`}
+                >
+                  {intelSummary.attention_count}
+                </span>
+              )}
+            </button>
+
+            <button type="button" className="v125-hdr-link" onClick={openFreshness} title="WMS 库存 / ERP 订单 / 预测数据鲜度">
+              鲜度
+            </button>
+
+            <span className="v125-hdr-div" aria-hidden="true" />
 
             <button
               type="button"
               className={`btn btn-sim-entry ${sandbox.active ? 'is-active' : ''}`}
               data-open-sandbox-btn="1"
+              data-sandbox-entry-btn="1"
               onClick={() => {
                 const autoJump = meta?.policy_ui?.sandbox_auto_navigate_aps ?? true;
                 if (sandbox.active) {
@@ -216,10 +366,9 @@ function ShellLayout() {
                   }
                 }
               }}
-              title="多因子推演沙箱：把行业情报、天气信号与手输消息装入事件篮子，组合推演并对比正式基线，确认后才落地"
-              data-sandbox-entry-btn="1"
+              title="多因子推演沙箱：组合推演并对比正式基线，确认后才落地"
             >
-              {sandbox.active ? `多因子沙箱中 (${(sandbox.data?.basket?.length ?? 0) > 0 ? sandbox.data?.basket?.length : (sandbox.data?.ops_count ?? 0)})` : '多因子沙箱'}
+              {sandbox.active ? `沙箱中 (${(sandbox.data?.basket?.length ?? 0) > 0 ? sandbox.data?.basket?.length : (sandbox.data?.ops_count ?? 0)})` : '多因子沙箱'}
             </button>
 
             <button
@@ -229,20 +378,10 @@ function ShellLayout() {
               title="快捷键 Ctrl+K 呼出 AI 决策助手"
             >
               <SparklesIcon size={13} />
-              AI 决策助手
+              AI 助手
             </button>
 
             <NotificationCenter />
-
-            <button
-              type="button"
-              className={`icon-btn ${inGovernance ? 'on' : ''}`}
-              onClick={() => navigate('/config')}
-              title="系统设置（产线与主数据 / 计划规则 / 数据与系统）"
-              aria-label="系统设置与运维"
-            >
-              <span aria-hidden="true">⚙</span>
-            </button>
 
             {users.length > 0 ? (
               <select
@@ -265,101 +404,36 @@ function ShellLayout() {
             ) : (
               <span className="user-chip user-chip-static">{currentUser.display_name} · {currentUser.role}</span>
             )}
-          </div>
-        </header>
 
-        <div className="hdr-tier2">
-          <nav className="nav-tabs" aria-label="一级工作台">
-            {NAV_ITEMS.map((item) => {
-              const allowed = allowedRoutes.includes(item.path);
-              const active = pathname === item.path;
-              return (
-                <button
-                  key={item.path}
-                  type="button"
-                  className={`nav-tab ${active ? 'active' : ''}`}
-                  style={allowed ? undefined : { opacity: 0.45 }}
-                  title={allowed ? item.label : `当前角色「${currentUser.role}」无权访问此页面`}
-                  onClick={() => {
-                    if (!allowed) {
-                      pushToast('warn', `当前身份「${currentUser.role}」无权进入「${item.label}」，请切换对应岗位账号`);
-                      return;
-                    }
-                    navigate(item.path);
-                  }}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className="hdr-tier2-right">
-            {activeJob && (
-              <span className="pill pill-brand tnum" title={activeJob.stage_label}>
-                后台计算 {activeJob.progress_pct}% · {activeJob.title}
-              </span>
-            )}
-            <button
-              type="button"
-              className="env-entry-btn"
-              data-open-weather-btn="1"
-              onClick={() => setWeatherOpen(true)}
-              title="天气中心：查看实时天气，查询任意地点与任意时间点天气；自动天气因子已接入预测与排产"
-            >
-              <span aria-hidden="true">☀</span> 天气
-            </button>
-            <button
-              type="button"
-              className={`env-entry-btn ${intelSummary && intelSummary.attention_count > 0 ? 'has-alert' : ''}`}
-              data-open-intel-btn="1"
-              onClick={() => setIntelOpen(true)}
-              title="行业情报雷达：食品快消原料、冷链、政策与消费异动；仅供研判，不会自动改写正式计划"
-            >
-              <span aria-hidden="true">◉</span> 行业雷达
-              {intelSummary && intelSummary.attention_count > 0 && (
-                <span
-                  className={`env-badge ${intelSummary.red_count > 0 ? 'is-red' : 'is-orange'}`}
-                  data-intel-badge="1"
-                  title={`红色预警 ${intelSummary.red_count} 条 · 橙色关注 ${intelSummary.orange_count} 条`}
-                >
-                  {intelSummary.attention_count}
-                </span>
-              )}
-            </button>
-            <button type="button" className="link-btn" onClick={openFreshness} title="WMS 库存 / ERP 订单 / 预测三条数据各自的鲜度">
-              数据鲜度
-            </button>
-            <button type="button" className="link-btn" onClick={() => setLoginOpen(true)} title="账号密码登录">
+            <button type="button" className="v125-hdr-link" onClick={() => setLoginOpen(true)} title="账号密码登录">
               登录
             </button>
           </div>
+        </header>
+
+        {(sandbox.active || Boolean(sandbox.lastCommitReceipt)) && <GlobalSimBar />}
+
+        <div className="shell-body">
+          <div className="main-col">
+            <main className="page-scroll">
+              <Suspense fallback={<div className="empty-state">页面模块加载中…</div>}>
+                <Routes>
+                  <Route path="/" element={<CockpitPage />} />
+                  <Route path="/demand" element={<DemandPage />} />
+                  <Route path="/sop" element={<SopPage />} />
+                  <Route path="/aps" element={<ApsPage />} />
+                  <Route path="/execution" element={<Navigate to="/aps" replace />} />
+                  <Route path="/config" element={<ConfigCenterPage />} />
+                  <Route path="/governance" element={<ConfigCenterPage />} />
+                  <Route path="/ops" element={<Navigate to="/config?tab=data" replace />} />
+                  <Route path="*" element={<Navigate to="/" replace />} />
+                </Routes>
+              </Suspense>
+            </main>
+          </div>
+
+          <AiSidebar />
         </div>
-      </div>
-
-      {(sandbox.active || Boolean(sandbox.lastCommitReceipt)) && <GlobalSimBar />}
-
-      <div className="shell-body">
-        <div className="main-col">
-          <main className="page-scroll">
-            <Suspense fallback={<div className="empty-state">页面模块加载中…</div>}>
-              <Routes>
-                <Route path="/" element={<CockpitPage />} />
-                <Route path="/demand" element={<DemandPage />} />
-                <Route path="/sop" element={<SopPage />} />
-                <Route path="/aps" element={<ApsPage />} />
-                <Route path="/execution" element={<Navigate to="/aps" replace />} />
-                <Route path="/config" element={<ConfigCenterPage />} />
-                <Route path="/governance" element={<ConfigCenterPage />} />
-                {/* 兼容旧入口与通知深链 */}
-                <Route path="/ops" element={<Navigate to="/config?tab=data" replace />} />
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
-            </Suspense>
-          </main>
-        </div>
-
-        <AiSidebar />
       </div>
 
       <SlideDrawer

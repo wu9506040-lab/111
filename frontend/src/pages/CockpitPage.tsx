@@ -1037,16 +1037,16 @@ export default function CockpitPage() {
                   <Area isAnimationActive={false} type="linear" dataKey="band" name="P10–P90" fill="url(#cockpitCiGrad)" stroke="none" activeDot={false} />
                 )}
                 {!hiddenSeries.has('actual_output') && (
-                  <Bar isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#cbd5e1" stroke="#94a3b8" strokeWidth={1} barSize={18} radius={[3, 3, 0, 0]} />
+                  <Bar isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#e2e8f0" stroke="#cbd5e1" strokeWidth={0.8} barSize={18} radius={[3, 3, 0, 0]} />
                 )}
                 {!hiddenSeries.has('planned_output') && (
-                  <Bar isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#3b82f6" fillOpacity={0.88} barSize={18} radius={[3, 3, 0, 0]} />
+                  <Bar isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#bfdbfe" stroke="#93c5fd" strokeWidth={0.8} fillOpacity={0.85} barSize={18} radius={[3, 3, 0, 0]} />
                 )}
                 {!hiddenSeries.has('actual_sales') && (
                   <Line isAnimationActive={false} type="monotone" dataKey="actual_sales" name="实际销量" stroke="#0f172a" strokeWidth={2.5} dot={false} activeDot={{ r: 4, fill: '#0f172a', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
                 )}
                 {!hiddenSeries.has('forecast_need') && (
-                  <Line isAnimationActive={false} type="monotone" dataKey="forecast_need" name="未来预测需求" stroke="#4f46e5" strokeWidth={2.5} strokeDasharray="6 4" dot={{ r: 3, fill: '#4f46e5', stroke: '#fff', strokeWidth: 1.5 }} activeDot={{ r: 4.5, fill: '#4f46e5', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
+                  <Line isAnimationActive={false} type="monotone" dataKey="forecast_need" name="未来预测需求" stroke="#4f46e5" strokeWidth={2.4} strokeDasharray="6 4" dot={(dotProps: { cx?: number; cy?: number; payload?: { is_history?: boolean }; index?: number }) => { if (dotProps.cx == null || dotProps.cy == null) return <g key={dotProps.index} />; if (dotProps.payload?.is_history) { return <circle key={`seam-${dotProps.index}`} cx={dotProps.cx} cy={dotProps.cy} r={3.8} fill="#ffffff" stroke="#4f46e5" strokeWidth={2} />; } return <g key={dotProps.index} />; }} activeDot={{ r: 4.5, fill: '#4f46e5', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
                 )}
                 {showSimLine && !hiddenSeries.has('sim_forecast_need') && (
                   <Line isAnimationActive={false} type="monotone" dataKey="sim_forecast_need" name="推演对比需求" stroke="#f97316" strokeWidth={2.8} strokeDasharray="6 3" dot={{ r: 3.5, fill: '#f97316', stroke: '#fff', strokeWidth: 1.5 }} activeDot={{ r: 4.5, fill: '#f97316', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />

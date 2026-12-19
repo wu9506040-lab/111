@@ -3,11 +3,13 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Area, CartesianGrid, ComposedChart, Line,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
+  ReferenceArea,
 } from 'recharts';
 import { apiDelete, apiGet, apiPost, apiPut, exportDownloadUrl, fmtNum } from '../api/client';
 import { ChartTooltipCard, TooltipRow, fmtSignedQty, formatQtyAxis } from '../components/ChartUtils';
 import { RichHoverCard } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
+import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
 import { useAppContext } from '../store/AppContext';
 import { formatMonthAxis, formatWeekAxis, formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
@@ -2028,8 +2030,7 @@ export default function DemandPage() {
               单位：{displayUnit}
               {!yZeroDemand && <em className="v3-yaxis-mode-hint"> · 聚焦纵轴</em>}
             </div>
-            <div className="v3-demand-zone-label">未来共识预测（{activeFutureN} 周）</div>
-            <div className="v3-demand-seam-line" aria-hidden="true"><span>今日（预测起点）</span></div>
+
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={chartData} margin={{ top: 40, right: 22, left: 8, bottom: 18 }}>
                 <defs>
@@ -2047,6 +2048,24 @@ export default function DemandPage() {
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
+                {(() => {
+                  const futurePts = chartData.filter((pt) => pt.phase === 'forecast');
+                  const firstFut = futurePts[0];
+                  const lastFut = futurePts[futurePts.length - 1];
+                  if (!firstFut || !lastFut) return null;
+                  return (
+                    <ReferenceArea
+                      x1={firstFut.label}
+                      x2={lastFut.label}
+                      ifOverflow="extendDomain"
+                      shape={renderForecastZoneBg({
+                        futureCount: futurePts.length,
+                        hasBars: false,
+                        label: `未来共识预测（${activeFutureN} 周）`,
+                      })}
+                    />
+                  );
+                })()}
                 <XAxis
                   dataKey="label"
                   tickLine={false}
@@ -2139,6 +2158,26 @@ export default function DemandPage() {
                   }}
                 />
                 )}
+                {(() => {
+                  const futurePts = chartData.filter((pt) => pt.phase === 'forecast');
+                  const firstFut = futurePts[0];
+                  const lastFut = futurePts[futurePts.length - 1];
+                  if (!firstFut || !lastFut) return null;
+                  return (
+                    <ReferenceArea
+                      x1={firstFut.label}
+                      x2={lastFut.label}
+                      isFront
+                      ifOverflow="extendDomain"
+                      shape={renderForecastSeamDivider({
+                        futureCount: futurePts.length,
+                        hasBars: false,
+                        badgeText: '今日',
+                        badgeOffsetY: -22,
+                      })}
+                    />
+                  );
+                })()}
               </ComposedChart>
             </ResponsiveContainer>
           </div>

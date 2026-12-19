@@ -8,12 +8,24 @@ export interface SeamShapeProps {
 }
 
 /**
- * Recharts ReferenceArea 自定义背景渲染器：
- * 传入 x1=firstForecast.axis, x2=lastForecast.axis，
- * Recharts 给出的 x 为 W50 柱体中心、width 为 W50 中心到末尾预测周中心的距离。
- * 通过 step = width / max(1, futureCount - 1) 精确推算 W49|W50 柱间中缝 seamX = x - step / 2，
- * 使浅蓝预测背景严格从中缝开始、绝不劈开 W50 柱体。
+ * 计算「四点重合」的预测起点 X 坐标（对标 Power BI / SAP IBP）：
+ * 历史实线终点、未来预测虚线起点、置信带 0 宽尖端与浅蓝未来背景左沿，
+ * 四者严格重合在最后一个历史数据点（如 W49）的中心坐标上，彻底消除“半格错位”观感。
  */
+function resolveAnchorX(x: number, width: number, futureCount: number, hasBars: boolean): { anchorX: number; rectW: number } {
+  if (hasBars) {
+    // scaleBand 下 ReferenceArea(x1=W50, x2=W_end) 的 width 覆盖 futureCount 个柱槽
+    const bandW = width > 0 ? width / Math.max(1, futureCount) : 64;
+    const anchorX = x - bandW / 2;
+    return { anchorX, rectW: Math.max(0, width + bandW / 2) };
+  }
+  // scalePoint 下 x 为 W50 点中心，width 为 (futureCount - 1) * step，回退 1 个 step 即 W49 点中心
+  const steps = Math.max(1, futureCount - 1);
+  const step = width > 0 ? width / steps : 64;
+  const anchorX = x - step;
+  return { anchorX, rectW: Math.max(0, width + step) };
+}
+
 export function renderForecastZoneBg(opts: {
   futureCount: number;
   hasBars: boolean;
@@ -27,36 +39,24 @@ export function renderForecastZoneBg(opts: {
     if (!Number.isFinite(x) || !Number.isFinite(height) || height <= 0) {
       return <g />;
     }
-    let seamX: number;
-    let rectW: number;
-    if (opts.hasBars) {
-      // scaleBand 下 ReferenceArea(x1=W50, x2=W_end) 的 x 即 W49|W50 柱间中缝，width 精确覆盖至末尾预测周右沿
-      seamX = x;
-      rectW = Math.max(0, width);
-    } else {
-      // scalePoint 下 x 为 W50 点中心，width 为 (futureCount-1)*step，回退半个步长即精确中缝
-      const steps = Math.max(1, opts.futureCount - 1);
-      const step = width > 0 ? width / steps : 64;
-      seamX = x - step / 2;
-      rectW = Math.max(0, width + step / 2);
-    }
+    const { anchorX, rectW } = resolveAnchorX(x, width, opts.futureCount, opts.hasBars);
 
     return (
-      <g className="v3-forecast-seam-bg" data-seam-x={seamX.toFixed(1)}>
+      <g className="v3-forecast-seam-bg" data-seam-x={anchorX.toFixed(1)}>
         <rect
-          x={seamX}
+          x={anchorX}
           y={y}
           width={rectW}
           height={height}
-          fill="#EFF6FF"
-          fillOpacity={1}
+          fill="#F1F5FE"
+          fillOpacity={0.78}
         />
         {opts.label && rectW > 120 && (
           <text
-            x={seamX + rectW - 10}
+            x={anchorX + rectW - 10}
             y={y + 16}
             textAnchor="end"
-            fill="#2563eb"
+            fill="#64748b"
             fontSize={10.5}
             fontWeight={600}
           >
@@ -68,11 +68,6 @@ export function renderForecastZoneBg(opts: {
   };
 }
 
-/**
- * Recharts ReferenceArea 自定义前景分界线渲染器（配合 isFront）：
- * 在完全相同的柱间中缝 seamX 处绘制橙色虚线与「今日（预测起点）」胶囊，
- * 既不劈开任何柱体，也不与右侧数据点或事件标注重叠。
- */
 export function renderForecastSeamDivider(opts: {
   futureCount: number;
   hasBars?: boolean;
@@ -87,44 +82,40 @@ export function renderForecastSeamDivider(opts: {
     if (!Number.isFinite(x) || !Number.isFinite(height) || height <= 0) {
       return <g />;
     }
-    let seamX: number;
-    if (opts.hasBars) {
-      seamX = x;
-    } else {
-      const steps = Math.max(1, opts.futureCount - 1);
-      const step = width > 0 ? width / steps : 64;
-      seamX = x - step / 2;
-    }
-    const labelText = opts.badgeText || '今日（预测起点）';
-    const badgeW = labelText.length > 7 ? 112 : 92;
-    const badgeY = y + (opts.badgeOffsetY ?? -24);
+    const { anchorX } = resolveAnchorX(x, width, opts.futureCount, Boolean(opts.hasBars));
+    const rawLabel = opts.badgeText || '今日';
+    const labelText = rawLabel.includes('今日') ? '今日' : rawLabel;
+    const badgeW = Math.max(44, labelText.length * 14 + 18);
+    const badgeY = y + (opts.badgeOffsetY ?? -22);
 
     return (
-      <g pointerEvents="none" className="v3-forecast-seam-divider" data-divider-x={seamX.toFixed(1)}>
+      <g pointerEvents="none" className="v3-forecast-seam-divider" data-divider-x={anchorX.toFixed(1)}>
         <line
-          x1={seamX}
+          x1={anchorX}
           y1={y}
-          x2={seamX}
+          x2={anchorX}
           y2={y + height}
-          stroke="#f97316"
-          strokeWidth={1.8}
-          strokeDasharray="4 4"
+          stroke="#94a3b8"
+          strokeWidth={1.2}
+          strokeDasharray="3 3"
         />
         <rect
-          x={seamX - badgeW / 2}
+          x={anchorX - badgeW / 2}
           y={badgeY}
           width={badgeW}
-          height={20}
-          rx={10}
-          fill="#f97316"
+          height={19}
+          rx={9.5}
+          fill="#ffffff"
+          stroke="#cbd5e1"
+          strokeWidth={1}
         />
         <text
-          x={seamX}
-          y={badgeY + 13.5}
+          x={anchorX}
+          y={badgeY + 13}
           textAnchor="middle"
-          fill="#ffffff"
+          fill="#475569"
           fontSize={10.5}
-          fontWeight={700}
+          fontWeight={600}
         >
           {labelText}
         </text>

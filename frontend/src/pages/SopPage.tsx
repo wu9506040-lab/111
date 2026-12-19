@@ -1290,7 +1290,7 @@ export default function SopPage() {
                         {health?.date_range
                           ? `区间 ${health.date_range.start_date} ~ ${health.date_range.end_date}（${health.date_range.horizon_weeks} 周）库存安全水位推演`
                           : `未来 ${horizonWeeks} 周库存安全水位推演`}
-                        （红线=安全库存；绿线=按推荐处置后的水位）
+                        （红虚线=不干预 · 灰虚线=安全线 · 绿区=采纳方案后）
                       </strong>
                       <div className="v3-mini-legend">
                         <span><i style={{ background: '#ef4444' }} />不干预走势</span>
@@ -1300,7 +1300,7 @@ export default function SopPage() {
                     </div>
                     <div style={{ width: '100%', height: 175 }}>
                       <ResponsiveContainer>
-                        <ComposedChart data={liveProjection} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                        <ComposedChart data={liveProjection} margin={{ top: 18, right: 16, left: 0, bottom: 0 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                           <XAxis dataKey="week" tick={{ fontSize: 11, fill: '#64748b' }} tickMargin={6} padding={{ left: 16, right: 16 }} />
                           <YAxis tick={{ fontSize: 11, fill: '#64748b' }} width={52} domain={yAxisDomain} />
@@ -1344,16 +1344,25 @@ export default function SopPage() {
                               <ReferenceDot
                                 x={firstStockout.week}
                                 y={firstStockout.no_action}
-                                r={5}
+                                r={4.5}
                                 fill="#dc2626"
                                 stroke="#fff"
                                 strokeWidth={2}
-                                label={{
-                                  value: `${selectedAlert.crossing_label || firstStockout.week} 断货拐点（${selectedAlert.days_to_out ?? '—'} 天内）`,
-                                  position: 'top',
-                                  fontSize: 10,
-                                  fontWeight: 700,
-                                  fill: '#b91c1c',
+                                label={(lblProps: { viewBox?: { x?: number; y?: number } }) => {
+                                  const cx = Number(lblProps.viewBox?.x ?? 0);
+                                  const cy = Number(lblProps.viewBox?.y ?? 0);
+                                  const txt = `${selectedAlert.crossing_label || firstStockout.week} 断货拐点（${selectedAlert.days_to_out ?? '—'}天内）`;
+                                  const w = Math.max(124, txt.length * 7.2 + 16);
+                                  const bx = Math.max(8, cx - w / 2);
+                                  const by = cy - 28;
+                                  return (
+                                    <g pointerEvents="none">
+                                      <rect x={bx} y={by} width={w} height={19} rx={9.5} fill="#ffffff" stroke="#fca5a5" strokeWidth={1} />
+                                      <text x={bx + w / 2} y={by + 13} textAnchor="middle" fill="#b91c1c" fontSize={10} fontWeight={700}>
+                                        {txt}
+                                      </text>
+                                    </g>
+                                  );
                                 }}
                               />
                             );

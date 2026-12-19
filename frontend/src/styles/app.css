@@ -8481,3 +8481,17 @@ body {
   margin-top: auto;
   padding-top: 6px;
 }
+
+/* v12.5 图表统一精修：禁用旧版 CSS 伪元素背景，改由 SVG 四点重合渲染；图例同步低饱和产出柱色 */
+.v3-demand-chart::before,
+.v3-demand-chart::after {
+  display: none !important;
+}
+.v3-legend .is-planned {
+  background: #bfdbfe !important;
+  border: 1px solid #93c5fd !important;
+}
+.v3-legend .is-actual {
+  background: #e2e8f0 !important;
+  border: 1px solid #cbd5e1 !important;
+}

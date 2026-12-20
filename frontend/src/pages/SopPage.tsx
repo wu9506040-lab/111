@@ -459,7 +459,7 @@ export default function SopPage() {
   const sopSpanDays = startDate && endDate && sopDateCheck.valid
     ? Math.max(0, Math.round((Date.parse(endDate) - Date.parse(startDate)) / 86400000))
     : 0;
-  const sopTruncatedHint = Boolean(startDate && endDate && sopDateCheck.valid && sopSpanDays > 182);
+  const sopTruncatedHint = Boolean(startDate && endDate && sopDateCheck.valid && sopSpanDays > 366);
 
   const loadData = useCallback(() => {
     if (!sopDateCheck.valid) {
@@ -832,15 +832,21 @@ export default function SopPage() {
           {view === 'product' && (
             <>
               <div className="seg-group" role="group" aria-label="推演时间跨度">
-                {[2, 4, 8, 12].map((w) => (
+                {[
+                  { w: 4, label: '1个月' },
+                  { w: 8, label: '2个月' },
+                  { w: 13, label: '3个月' },
+                  { w: 26, label: '半年' },
+                  { w: 52, label: '1年' },
+                ].map((opt) => (
                   <button
-                    key={w}
+                    key={opt.w}
                     type="button"
-                    data-sop-horizon={w}
-                    className={`seg-btn ${!startDate && !endDate && horizonWeeks === w ? 'active' : ''}`}
-                    onClick={() => { setStartDate(''); setEndDate(''); setHorizonWeeks(w); }}
+                    data-sop-horizon={opt.w}
+                    className={`seg-btn ${!startDate && !endDate && horizonWeeks === opt.w ? 'active' : ''}`}
+                    onClick={() => { setStartDate(''); setEndDate(''); setHorizonWeeks(opt.w); }}
                   >
-                    {w}周
+                    {opt.label}
                   </button>
                 ))}
               </div>
@@ -1322,7 +1328,7 @@ export default function SopPage() {
                     </div>
                     {sopTruncatedHint && (
                       <div className="v3-dense-hint" data-sop-cap-hint="1">
-                        所选区间超过半年（约 {Math.round(sopSpanDays / 7)} 周）：库存安全水位推演自当前基准周起最长支持 26 周，已自动对齐推演上限，可拖动下方滑块聚焦局部周次。
+                        所选区间超过一年（约 {Math.round(sopSpanDays / 7)} 周）：库存安全水位推演自当前基准周起最长支持 52 周（1 年），已自动对齐推演上限，可拖动下方滑块聚焦局部周次。
                       </div>
                     )}
                     <div style={{ width: '100%', height: shouldShowBrush(liveProjection.length) ? 208 : 178 }}>

@@ -1793,12 +1793,12 @@ def get_inventory_health_v3(
             range_end = date.fromisoformat(str(end_date).strip()[:10])
             if range_end < range_start:
                 range_end = range_start + timedelta(days=6)
-            eff_weeks = max(1, min(26, int(math.ceil(((range_end - range_start).days + 1) / 7.0))))
+            eff_weeks = max(1, min(52, int(math.ceil(((range_end - range_start).days + 1) / 7.0))))
         except ValueError:
-            eff_weeks = max(1, min(26, int(horizon_weeks or 8)))
+            eff_weeks = max(1, min(52, int(horizon_weeks or 8)))
             range_end = range_start + timedelta(days=eff_weeks * 7 - 1)
     else:
-        eff_weeks = max(1, min(26, int(horizon_weeks or 8)))
+        eff_weeks = max(1, min(52, int(horizon_weeks or 8)))
         range_end = range_start + timedelta(days=eff_weeks * 7 - 1)
 
     wh_rows = conn.execute("SELECT * FROM warehouses WHERE is_active = 1 ORDER BY role ASC, warehouse_code ASC").fetchall()

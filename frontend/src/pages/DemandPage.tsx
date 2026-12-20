@@ -429,11 +429,20 @@ interface ForecastConfigData {
 type Metric = 'qty' | 'amount';
 // Granularity unified via utils/timeSeries
 type TreeFilter = 'all' | 'exception' | 'highbias';
-type RollingWindow = 8 | 12 | 16;
+type RollingWindow = 4 | 8 | 13 | 26 | 52;
+const DEMAND_WINDOW_LABEL: Record<RollingWindow, string> = {
+  4: '未来 1 个月',
+  8: '未来 2 个月',
+  13: '未来 3 个月',
+  26: '未来半年',
+  52: '未来一年',
+};
 
 function windowSplit(w: RollingWindow): { histN: number; futureN: number } {
-  if (w === 8) return { histN: 2, futureN: 6 };
-  if (w === 16) return { histN: 4, futureN: 12 };
+  if (w === 4) return { histN: 4, futureN: 4 };
+  if (w === 13) return { histN: 4, futureN: 13 };
+  if (w === 26) return { histN: 8, futureN: 26 };
+  if (w === 52) return { histN: 12, futureN: 52 };
   return { histN: 4, futureN: 8 };
 }
 
@@ -503,7 +512,7 @@ export default function DemandPage() {
   const [metric, setMetric] = useState<Metric>('qty');
   const [granularityChoice, setGranularityChoice] = useState<GranularityChoice>('auto');
   const [aggMode, setAggMode] = useState<AggregationMode>('weekly_avg');
-  const [rollingWindow, setRollingWindow] = useState<RollingWindow>(12);
+  const [rollingWindow, setRollingWindow] = useState<RollingWindow>(8);
   const [dateStart, setDateStart] = useState<string>('');
   const [dateEnd, setDateEnd] = useState<string>('');
   const isCustomDateRange = Boolean(dateStart || dateEnd);
@@ -991,8 +1000,10 @@ export default function DemandPage() {
     return aggregated;
   }, [scope, activeBoard, overview, sandbox.active, selectedNodeId, selectedNode, granularityChoice, aggMode, metric, nodeRatio, histN, futureN, anchorWeek, anchorYear]);
 
-  const rawHistWeeks = useMemo(() => new Set((scope?.flat_history ?? []).map((r) => r.week_start)).size || histN, [scope, histN]);
-  const rawWeekSpan = rawHistWeeks + (activeBoard?.weeks?.length ?? futureN);
+  const isRangeCustom = Boolean(scope?.range_meta?.active || scope?.range_meta?.is_custom);
+  const rawHistWeeks = isRangeCustom ? (scope?.range_meta?.hist_weeks?.length ?? histN) : histN;
+  const rawFcWeeks = isRangeCustom ? (scope?.range_meta?.forecast_weeks?.length ?? futureN) : futureN;
+  const rawWeekSpan = rawHistWeeks + rawFcWeeks;
   const granularity: EffectiveGranularity = resolveGranularity(granularityChoice, rawWeekSpan);
   const effectiveAgg: AggregationMode = granularity === 'week' ? 'sum' : aggMode;
 
@@ -1705,9 +1716,11 @@ export default function DemandPage() {
               setDateEnd('');
             }}
           >
-            <option value="8">8 周滚动（近 2 + 未来 6）</option>
-            <option value="12">12 周滚动（近 4 + 未来 8）</option>
-            <option value="16">16 周滚动（近 4 + 未来 12）</option>
+            <option value="4">未来 1 个月（近 4 + 未来 4 周）</option>
+            <option value="8">未来 2 个月（近 4 + 未来 8 周）</option>
+            <option value="13">未来 3 个月（近 4 + 未来 13 周）</option>
+            <option value="26">未来半年（近 8 + 未来 26 周）</option>
+            <option value="52">未来一年（近 12 + 未来 52 周）</option>
             {isCustomDateRange && (
               <option value="custom">自定义区间（{rawWeekSpan} 周）</option>
             )}
@@ -1952,7 +1965,7 @@ export default function DemandPage() {
           <section className="card v3-forecast-card">
           <div className="card-head">
             <div>
-              <h3 className="card-title">{isCustomDateRange ? `自定义区间需求预测曲线（${dateStart || '起'} ~ ${dateEnd || '止'}）` : `${rollingWindow} 周滚动需求预测曲线`}</h3>
+              <h3 className="card-title">{isCustomDateRange ? `自定义区间需求预测曲线（${dateStart || '起'} ~ ${dateEnd || '止'}）` : `${DEMAND_WINDOW_LABEL[rollingWindow]}需求预测曲线${granularity !== 'week' ? `（按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}）` : ''}`}</h3>
               <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 缺货还原 · 基线 · 共识 · {ciLabel} · 商业活动 · 单位：{displayUnit}</p>
             </div>
             <div className="v3-chart-head-tools">

@@ -301,7 +301,7 @@ def _resolve_demand_range(
 ) -> tuple[list[str], list[str], bool, str, str]:
     """将可选 start_date/end_date 解析为连续周一序列，并按基准周切分为历史周与未来预测周。"""
     anchor_dt = _anchor_monday(conn)
-    h_weeks = max(2, min(26, int(horizon_weeks)))
+    h_weeks = max(2, min(52, int(horizon_weeks)))
     if not start_date and not end_date:
         return [], [(anchor_dt + timedelta(days=7 * i)).isoformat() for i in range(h_weeks)], False, "", ""
 
@@ -407,7 +407,7 @@ def get_scope(
         # 未来预测周尚无到期出库实绩：FVA 诚实留空待实绩核验，绝不用「模型均值 WAPE − 朴素基线 WAPE」拼凑假增值
         fva = None
     total = float(overview["kpis"]["forecast_12w_total"])
-    h_weeks = max(2, min(26, int(horizon_weeks)))
+    h_weeks = max(2, min(52, int(horizon_weeks)))
     horizon8 = 0.0
     anchor_dt = _anchor_monday(conn)
     anchor_week = anchor_dt.isoformat()
@@ -676,7 +676,7 @@ def get_consensus_board(
 ) -> dict[str, Any]:
     """S&OP 共识矩阵 + 选中周需求构成；严格闭合 base + seasonal + activity - pullforward。"""
     ver = forecasting._resolve_version(conn, version)
-    h_weeks = max(2, min(26, int(horizon_weeks)))
+    h_weeks = max(2, min(52, int(horizon_weeks)))
     anchor_dt = _anchor_monday(conn)
     hist_range_wks, fut_range_wks, is_custom_range, range_sd, range_ed = _resolve_demand_range(
         conn, h_weeks, start_date=start_date, end_date=end_date

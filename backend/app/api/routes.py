@@ -542,7 +542,7 @@ def cockpit_overview(
     factory: str = Query(default="all"),
     category: str = Query(default="all"),
     mode: str = Query(default="adj"),
-    horizon_weeks: int = Query(default=12, ge=4, le=52),
+    horizon_weeks: int = Query(default=12, ge=4, le=64),
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
@@ -593,7 +593,7 @@ def ops_experience_route(
 def demand_scope(
     version: str | None = Query(default=None),
     factory: str = Query(default="all"),
-    horizon_weeks: int = Query(default=8, ge=2, le=26),
+    horizon_weeks: int = Query(default=8, ge=2, le=52),
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
@@ -660,7 +660,7 @@ def demand_update_forecast_config(
 def demand_consensus(
     version: str | None = Query(default=None),
     factory: str = Query(default="all"),
-    horizon_weeks: int = Query(default=8, ge=2, le=26),
+    horizon_weeks: int = Query(default=8, ge=2, le=52),
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
@@ -1202,7 +1202,7 @@ def sop_health_v3(
     warehouse: str = Query(default="all"),
     category: str = Query(default="all"),
     single_warehouse: bool = Query(default=False),
-    horizon_weeks: int = Query(default=8, ge=2, le=26),
+    horizon_weeks: int = Query(default=8, ge=2, le=52),
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),
 ) -> dict[str, Any]:

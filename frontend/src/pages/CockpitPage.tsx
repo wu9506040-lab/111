@@ -203,7 +203,14 @@ interface CockpitV3 {
 
 type Metric = 'qty' | 'amount';
 type ChartView = 'balance' | 'inventory';
-type RollingWindow = 8 | 12 | 16;
+type RollingWindow = 6 | 12 | 17 | 34 | 64;
+const COCKPIT_WINDOW_LABEL: Record<RollingWindow, string> = {
+  6: '未来 1 个月',
+  12: '未来 2 个月',
+  17: '未来 3 个月',
+  34: '未来半年',
+  64: '未来一年',
+};
 
 interface ChartPoint extends BalancePoint {
   axis: string;
@@ -291,8 +298,8 @@ export default function CockpitPage() {
 
   const anchorWeek = data?.window_meta?.anchor_week || '2026-12-07';
   const anchorYear = Number(anchorWeek.slice(0, 4)) || 2026;
-  const histCount = data?.window_meta?.history_weeks ?? (rollingWindow === 8 ? 2 : 4);
-  const futureCount = data?.window_meta?.future_weeks ?? (rollingWindow === 8 ? 6 : rollingWindow === 16 ? 12 : 8);
+  const histCount = data?.window_meta?.history_weeks ?? (rollingWindow === 6 ? 2 : rollingWindow === 34 ? 8 : rollingWindow === 64 ? 12 : 4);
+  const futureCount = data?.window_meta?.future_weeks ?? (rollingWindow === 6 ? 4 : rollingWindow === 17 ? 13 : rollingWindow === 34 ? 26 : rollingWindow === 64 ? 52 : 8);
 
   // 小品类自适应精度：数量口径下若筛选结果峰值 < 0.5 万箱（5000 箱），自动切为「箱」整数刻度
   const peakRawQty = useMemo(() => {
@@ -841,9 +848,11 @@ export default function CockpitPage() {
               setRollingWindow(Number(v) as RollingWindow);
             }}
           >
-            <option value="8">8 周滚动（近 2 + 未来 6）</option>
-            <option value="12">12 周滚动（近 4 + 未来 8）</option>
-            <option value="16">16 周滚动（近 4 + 未来 12）</option>
+            <option value="6">未来 1 个月（近 2 + 未来 4 周）</option>
+            <option value="12">未来 2 个月（近 4 + 未来 8 周）</option>
+            <option value="17">未来 3 个月（近 4 + 未来 13 周）</option>
+            <option value="34">未来半年（近 8 + 未来 26 周）</option>
+            <option value="64">未来一年（近 12 + 未来 52 周）</option>
             {isCustomDateRange && (
               <option value="custom">自定义区间（{rawWeekCount} 周）</option>
             )}
@@ -967,7 +976,7 @@ export default function CockpitPage() {
               {category === 'all' ? '全公司' : `${category}品类`}产销平衡大盘（
               {isCustomDateRange
                 ? `${dateStart || '起'} ~ ${dateEnd || '止'} · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}`
-                : `${rollingWindow} 周滚动趋势${granularity !== 'week' ? ` · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}` : ''}`}
+                : `${COCKPIT_WINDOW_LABEL[rollingWindow]}趋势${granularity !== 'week' ? ` · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}` : ''}`}
               ）
               <InfoTip text="柱=实际产出/计划 MPS 产出；深色实线=实际销量；主色虚线=未来预测需求；浅紫带=P10–P90；红色实线=有效产能；青绿点线=设计最大产能；亮橙虚线=推演对比需求。历史区纯白、未来区浅蓝。" />
             </h3>

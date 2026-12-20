@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Area, Brush, CartesianGrid, ComposedChart, Line,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
-  ReferenceArea,
+  ReferenceArea, ReferenceLine,
 } from 'recharts';
 import { apiDelete, apiGet, apiPost, apiPut, exportDownloadUrl, fmtNum } from '../api/client';
 import { ChartTooltipCard, TooltipRow, fmtSignedQty, formatQtyAxis } from '../components/ChartUtils';
@@ -14,18 +14,20 @@ import {
   type AggregationMode,
   type EffectiveGranularity,
   type GranularityChoice,
-  formatQuarterAxis,
   granularityLabel,
   isPartialPeriod,
   pickVisibleHolidayIndices,
   quarterKeyOf,
   resolveGranularity,
-  shouldShowAxisTick,
+  computeDualLayerAxisLayout,
+  extractYear,
+  formatCalendarTickLabel,
   shouldShowBrush,
   validateDateRange,
+  zeroSafe,
 } from '../utils/timeSeries';
 import { useAppContext } from '../store/AppContext';
-import { formatMonthAxis, formatWeekAxis, formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
+import { formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
 interface DemandSkuRow {
   sku_id: string;
@@ -545,6 +547,7 @@ export default function DemandPage() {
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [fcConfigOpen, setFcConfigOpen] = useState(false);
   const [demandCanvasTab, setDemandCanvasTab] = useState<'curve' | 'matrix'>('curve');
+  const [matrixAggMode, setMatrixAggMode] = useState<'auto' | 'week' | 'month'>('auto');
   const [hiddenDemandSeries, setHiddenDemandSeries] = useState<Set<string>>(() => new Set());
   const toggleDemandSeries = (key: string) => {
     setHiddenDemandSeries((prev) => {
@@ -886,7 +889,7 @@ export default function DemandPage() {
       const prevRaw = histAllByWeek.get(prevWk);
       points.push({
         key: ws,
-        label: formatWeekAxis(ws, anchorYear),
+        label: ws,
         phase: 'history',
         actual: Number((a.actual * nodeRatio * amountFactor).toFixed(1)),
         restored: Number((a.restored * nodeRatio * amountFactor).toFixed(1)),
@@ -919,7 +922,7 @@ export default function DemandPage() {
       const dragBand: [number, number] | null = consScaled < baseScaled ? [consScaled, baseScaled] : [baseScaled, baseScaled];
       points.push({
         key: ws,
-        label: formatWeekAxis(ws, anchorYear),
+        label: ws,
         phase: 'forecast',
         actual: null,
         restored: null,
@@ -966,11 +969,10 @@ export default function DemandPage() {
       const hasYoy = rows.some((p) => p.yoy != null);
       const mAnchor = rows.find((p) => p.seasonAnchor)?.seasonAnchor ?? null;
       const partial = isPartialPeriod(effGran, bw);
-      const baseLabel = effGran === 'quarter' ? formatQuarterAxis(gk) : formatMonthAxis(gk);
       return {
         ...rows[0],
         key: effGran === 'quarter' ? gk : `${gk}-01`,
-        label: partial ? `${baseLabel}(${bw}周)` : baseLabel,
+        label: gk,
         phase: history ? 'history' : 'forecast',
         actual: history ? Number(sum((p) => p.actual).toFixed(1)) : null,
         restored: history ? Number(sum((p) => p.restored).toFixed(1)) : null,
@@ -2162,60 +2164,93 @@ export default function DemandPage() {
                   );
                 })()}
                 {(() => {
+                  const demandShowBrush = shouldShowBrush(chartData.length);
                   const visibleHolidays = pickVisibleHolidayIndices(
                     chartData.map((p) => p.seasonAnchor?.short),
                     chartData.length,
                   );
+                  const demandAxisLayout = computeDualLayerAxisLayout(
+                    chartData.map((p) => p.key),
+                    11,
+                  );
                   return (
-                <XAxis
-                  dataKey="label"
-                  tickLine={false}
-                  axisLine={{ stroke: '#cbd5e1' }}
-                  interval={0}
-                  tickMargin={6}
-                  height={42}
-                  padding={{ left: 16, right: 14 }}
-                  tick={(tickProps: { x?: number; y?: number; index?: number; payload?: { value?: string } }) => {
-                    const tx = Number(tickProps.x ?? 0);
-                    const ty = Number(tickProps.y ?? 0);
-                    const val = String(tickProps.payload?.value ?? '');
-                    const idx = typeof tickProps.index === 'number'
-                      ? tickProps.index
-                      : chartData.findIndex((p) => p.label === val);
-                    const showTick = shouldShowAxisTick(idx, chartData.length, 12);
-                    const pt = idx >= 0 ? chartData[idx] : undefined;
-                    const anc = visibleHolidays.has(idx) ? pt?.seasonAnchor : null;
-                    if (!showTick && !anc) return <g />;
-                    return (
-                      <g transform={`translate(${tx},${ty})`}>
-                        {showTick && (
-                          <text
-                            x={0}
-                            y={11}
-                            textAnchor="middle"
-                            fill={pt?.isPartial ? '#94a3b8' : '#64748b'}
-                            fontSize={10.5}
-                            fontStyle={pt?.isPartial ? 'italic' : 'normal'}
-                          >
-                            {val}
-                          </text>
-                        )}
-                        {anc && (
-                          <text
-                            x={0}
-                            y={27}
-                            textAnchor="middle"
-                            fill={anc.tone === 'trough' ? '#0284c7' : '#d97706'}
-                            fontSize={9.5}
-                            fontWeight={700}
-                          >
-                            {anc.short}
-                          </text>
-                        )}
-                      </g>
-                    );
-                  }}
-                />
+                    <>
+                      {demandAxisLayout.yearBoundaryIndices.map((bi) => (
+                        <ReferenceLine
+                          key={`dem-yr-sep-${chartData[bi].label}`}
+                          x={chartData[bi].label}
+                          stroke="#cbd5e1"
+                          strokeDasharray="3 3"
+                          strokeWidth={1}
+                        />
+                      ))}
+                      <XAxis
+                        dataKey="label"
+                        tickLine={false}
+                        axisLine={{ stroke: '#cbd5e1' }}
+                        interval={0}
+                        tickMargin={4}
+                        height={demandShowBrush ? 64 : 52}
+                        padding={{ left: 16, right: 14 }}
+                        tick={(tickProps: { x?: number; y?: number; index?: number; payload?: { value?: string } }) => {
+                          const tx = Number(tickProps.x ?? 0);
+                          const ty = Number(tickProps.y ?? 0);
+                          const val = String(tickProps.payload?.value ?? '');
+                          const idx = typeof tickProps.index === 'number'
+                            ? tickProps.index
+                            : chartData.findIndex((p) => p.label === val);
+                          const showTick = demandAxisLayout.visibleTickIndices.has(idx);
+                          const yearTag = demandAxisLayout.yearAnchorByIndex.get(idx);
+                          const pt = idx >= 0 ? chartData[idx] : undefined;
+                          const anc = visibleHolidays.has(idx) ? pt?.seasonAnchor : null;
+                          if (!showTick && !yearTag && !anc) return <g />;
+                          const displayTick = pt
+                            ? formatCalendarTickLabel(pt.key, granularity, pt.isPartial ? pt.bucketWeeks : undefined)
+                            : val;
+                          return (
+                            <g transform={`translate(${tx},${ty})`}>
+                              {showTick && (
+                                <text
+                                  x={0}
+                                  y={11}
+                                  textAnchor="middle"
+                                  fill={pt?.isPartial ? '#94a3b8' : '#475569'}
+                                  fontSize={10.5}
+                                  fontWeight={yearTag ? 600 : 400}
+                                  fontStyle={pt?.isPartial ? 'italic' : 'normal'}
+                                >
+                                  {displayTick}
+                                </text>
+                              )}
+                              {yearTag && (
+                                <text
+                                  x={0}
+                                  y={25}
+                                  textAnchor="middle"
+                                  fill="#0f172a"
+                                  fontSize={10}
+                                  fontWeight={700}
+                                >
+                                  {yearTag}
+                                </text>
+                              )}
+                              {anc && (
+                                <text
+                                  x={0}
+                                  y={yearTag ? 38 : 37}
+                                  textAnchor="middle"
+                                  fill={anc.tone === 'trough' ? '#0284c7' : '#d97706'}
+                                  fontSize={9.5}
+                                  fontWeight={700}
+                                >
+                                  {anc.short}
+                                </text>
+                              )}
+                            </g>
+                          );
+                        }}
+                      />
+                    </>
                   );
                 })()}
                 <YAxis domain={yAxisCfg.domain} ticks={yAxisCfg.ticks} tick={{ fontSize: 10.5, fill: '#64748b' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={52} />
@@ -2254,7 +2289,11 @@ export default function DemandPage() {
                     const point = props.payload as ChartPoint | undefined;
                     const cx = Number(props.cx || 0);
                     const cy = Number(props.cy || 0);
+                    const idx = Number(props.index ?? 0);
                     if (!point || point.activityCount <= 0) return <g key={`act-empty-${cx}-${cy}`} />;
+                    const dense = chartData.length > 28;
+                    const r = dense ? 6.5 : 8.5;
+                    const lift = dense ? (idx % 2 === 0 ? 12 : 24) : 16;
                     return (
                       <g
                         key={`act-dot-${point.key}`}
@@ -2265,9 +2304,9 @@ export default function DemandPage() {
                           setLedgerOpen(true);
                         }}
                       >
-                        <title>{`${point.label}：${point.activityCount} 个商业活动，点击查看构成`}</title>
-                        <circle cx={cx} cy={cy - 16} r={8.5} fill="#f59e0b" stroke="#fff" strokeWidth={2} />
-                        <text x={cx} y={cy - 12.8} textAnchor="middle" fill="#fff" fontSize={9.5} fontWeight={700}>
+                        <title>{`${formatCalendarTickLabel(point.key, granularity)}：${point.activityCount} 个商业活动，点击查看构成`}</title>
+                        <circle cx={cx} cy={cy - lift} r={r} fill="#f59e0b" stroke="#fff" strokeWidth={dense ? 1.5 : 2} />
+                        <text x={cx} y={cy - lift + (dense ? 3 : 3.2)} textAnchor="middle" fill="#fff" fontSize={dense ? 8.5 : 9.5} fontWeight={700}>
                           {point.activityCount}
                         </text>
                       </g>
@@ -2302,10 +2341,11 @@ export default function DemandPage() {
                 {shouldShowBrush(chartData.length) && (
                   <Brush
                     dataKey="label"
-                    height={22}
+                    height={20}
                     stroke="#6d28d9"
                     fill="#f8fafc"
                     travellerWidth={8}
+                    tickFormatter={(v: unknown) => formatCalendarTickLabel(String(v ?? ''), granularity)}
                   />
                 )}
               </ComposedChart>
@@ -2394,16 +2434,128 @@ export default function DemandPage() {
             <button type="button" className="btn btn-xs v3-insight-trigger is-neutral" onClick={() => setBlocksDrawerOpen(true)}>
               📊 选中周拆解
             </button>
+            {effectiveBoard.matrix.length > 13 && (
+              <div className="seg-group" data-matrix-agg-toggle="1" title="长区间支持按月汇总一屏总览，切按周明细可逐格编辑">
+                <button
+                  type="button"
+                  className={`seg-btn ${(matrixAggMode === 'month' || (matrixAggMode === 'auto' && effectiveBoard.matrix.length >= 26)) ? 'active' : ''}`}
+                  onClick={() => setMatrixAggMode('month')}
+                >
+                  按月汇总
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${(matrixAggMode === 'week' || (matrixAggMode === 'auto' && effectiveBoard.matrix.length < 26)) ? 'active' : ''}`}
+                  onClick={() => setMatrixAggMode('week')}
+                >
+                  按周编辑 ({effectiveBoard.matrix.length}周)
+                </button>
+              </div>
+            )}
             <button className="btn btn-sm btn-soft" disabled={busy === 'split'} onClick={() => void handleSplit()}>
               {busy === 'split' ? '拆分中…' : '确认并自动拆分至下级 SKU'}
             </button>
           </div>
         </div>
+        {(() => {
+          const showMonthlySummary = effectiveBoard.matrix.length > 13 && (matrixAggMode === 'month' || (matrixAggMode === 'auto' && effectiveBoard.matrix.length >= 26));
+          if (showMonthlySummary) {
+            const monthGroups = new Map<string, MatrixRow[]>();
+            effectiveBoard.matrix.forEach((r) => {
+              const mk = r.week_start.slice(0, 7);
+              monthGroups.set(mk, [...(monthGroups.get(mk) || []), r]);
+            });
+            const mEntries = Array.from(monthGroups.entries()).map(([mk, rows]) => {
+              const sumField = (fn: (r: MatrixRow) => number) => rows.reduce((a, r) => a + fn(r), 0);
+              const cons = sumField((r) => r.consensus_qty);
+              const apsQ = sumField((r) => Number(r.aps_scheduled_qty ?? 0));
+              const gap = zeroSafe(Math.round(apsQ - cons));
+              const pct = cons > 0 ? Math.min(100, Number(((apsQ / cons) * 100).toFixed(1))) : 100;
+              return {
+                mk,
+                year: mk.slice(0, 4),
+                label: `${Number(mk.slice(5, 7))}月`,
+                weeks: rows.length,
+                firstWeek: rows[0].week_start,
+                yoy: rows.every((r) => r.yoy_qty == null) ? null : sumField((r) => r.yoy_qty ?? 0),
+                baseline: sumField((r) => r.baseline_qty),
+                seasonal: sumField((r) => r.seasonal_qty ?? 0),
+                activity: sumField((r) => r.activity_qty),
+                manual: sumField((r) => r.manual_adj_qty ?? 0),
+                salesTarget: sumField((r) => r.sales_target_qty),
+                cons,
+                diff: sumField((r) => r.diff_qty),
+                apsQ,
+                gap,
+                pct,
+              };
+            });
+            const yrSpans: Array<{ yr: string; span: number }> = [];
+            mEntries.forEach((m) => {
+              const last = yrSpans[yrSpans.length - 1];
+              if (last && last.yr === m.year) last.span += 1;
+              else yrSpans.push({ yr: m.year, span: 1 });
+            });
+            return (
+              <div className="tbl-wrap v3-matrix-wrap" data-matrix-monthly-summary="1">
+                <div className="v3-dense-hint" style={{ marginBottom: 8 }}>
+                  当前为未来 {effectiveBoard.matrix.length} 周「按月汇总」总览视图（一屏免横滚）；点击右上角「按周编辑」可切换逐周单元格微调。
+                </div>
+                <table className="tbl v3-matrix">
+                  <thead>
+                    <tr className="v3-matrix-year-row">
+                      <th className="v3-matrix-label" rowSpan={2}>指标 / 月份</th>
+                      {yrSpans.map((ys) => (
+                        <th key={ys.yr} colSpan={ys.span} style={{ textAlign: 'center', fontWeight: 700, color: '#0f172a', background: '#f1f5f9', borderBottom: '1px solid #cbd5e1' }}>
+                          {ys.yr}年
+                        </th>
+                      ))}
+                    </tr>
+                    <tr>
+                      {mEntries.map((m) => (
+                        <th key={m.mk} onClick={() => { setSelectedWeek(m.firstWeek); setMatrixAggMode('week'); }} title="点击切换至该月按周编辑">
+                          {m.label}<small style={{ display: 'block', fontWeight: 400, color: '#94a3b8' }}>{m.weeks}周</small>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr><td className="v3-matrix-label">去年同期实绩（YoY）</td>{mEntries.map((m) => <td key={m.mk} className="tnum">{m.yoy == null ? '—' : fmtNum(m.yoy, 0)}</td>)}</tr>
+                    <tr><td className="v3-matrix-label">系统统计基线预测</td>{mEntries.map((m) => <td key={m.mk} className="tnum">{fmtNum(m.baseline, 0)}</td>)}</tr>
+                    <tr><td className="v3-matrix-label">季节 / 因子修正</td>{mEntries.map((m) => <td key={m.mk} className={`tnum ${m.seasonal !== 0 ? 'is-up' : ''}`}>{fmtSignedQty(m.seasonal)}</td>)}</tr>
+                    <tr><td className="v3-matrix-label">已确认活动净增量</td>{mEntries.map((m) => <td key={m.mk} className={`tnum ${m.activity !== 0 ? 'is-up' : ''}`}>{fmtSignedQty(m.activity)}</td>)}</tr>
+                    <tr className="is-manual-adj"><td className="v3-matrix-label">人工调整（独立行）</td>{mEntries.map((m) => <td key={m.mk} className={`tnum ${m.manual !== 0 ? 'is-up' : ''}`}>{fmtSignedQty(m.manual)}</td>)}</tr>
+                    <tr><td className="v3-matrix-label">销售申报目标</td>{mEntries.map((m) => <td key={m.mk} className="tnum">{fmtNum(m.salesTarget, 0)}</td>)}</tr>
+                    <tr className="is-consensus"><td className="v3-matrix-label">最终共识预测（月合计）</td>{mEntries.map((m) => <td key={m.mk} className="tnum"><strong>{fmtNum(m.cons, 0)}</strong></td>)}</tr>
+                    <tr><td className="v3-matrix-label">较上周发布版变动</td>{mEntries.map((m) => <td key={m.mk} className={`tnum ${m.diff > 0 ? 'is-up' : m.diff < 0 ? 'is-down' : ''}`}>{fmtSignedQty(m.diff)}</td>)}</tr>
+                    <tr className="is-aps-feedback"><td className="v3-matrix-label">实际排产（APS 回传）</td>{mEntries.map((m) => <td key={m.mk} className="tnum"><strong>{fmtNum(m.apsQ, 0)}</strong></td>)}</tr>
+                    <tr className="is-supply-gap"><td className="v3-matrix-label">产销缺口（实际排产 − 共识）</td>{mEntries.map((m) => <td key={m.mk} className={`tnum ${m.gap < 0 ? 'is-gap-neg' : 'is-gap-ok'}`}>{m.gap > 0 ? `+${fmtNum(m.gap, 0)}` : fmtNum(m.gap, 0)}</td>)}</tr>
+                    <tr className="is-fulfill-rate"><td className="v3-matrix-label">预测满足率（实排 ÷ 共识）</td>{mEntries.map((m) => <td key={m.mk} className={`tnum ${m.pct < 85 ? 'is-gap-neg' : m.pct < 96 ? 'is-warn' : 'is-gap-ok'}`}><strong>{fmtNum(m.pct, 1)}%</strong></td>)}</tr>
+                  </tbody>
+                </table>
+              </div>
+            );
+          }
+          const weekYrSpans: Array<{ yr: string; span: number }> = [];
+          effectiveBoard.matrix.forEach((row) => {
+            const yr = extractYear(row.week_start) || '2026';
+            const last = weekYrSpans[weekYrSpans.length - 1];
+            if (last && last.yr === yr) last.span += 1;
+            else weekYrSpans.push({ yr, span: 1 });
+          });
+          return (
         <div className="tbl-wrap v3-matrix-wrap">
           <table className="tbl v3-matrix">
             <thead>
+              <tr className="v3-matrix-year-row">
+                <th className="v3-matrix-label" rowSpan={2}>指标 / 周次</th>
+                {weekYrSpans.map((ys) => (
+                  <th key={ys.yr} colSpan={ys.span} style={{ textAlign: 'center', fontWeight: 700, color: '#0f172a', background: '#f1f5f9', borderBottom: '1px solid #cbd5e1' }}>
+                    {ys.yr}年
+                  </th>
+                ))}
+              </tr>
               <tr>
-                <th className="v3-matrix-label">指标 / 周次</th>
                 {effectiveBoard.matrix.map((row) => (
                   <th key={row.week_start} className={row.week_start === selectedWeek ? 'is-selected' : ''} onClick={() => setSelectedWeek(row.week_start)}>
                     {row.week_label}
@@ -2522,7 +2674,7 @@ export default function DemandPage() {
                         <button type="button" className="v3-inline-jump" onClick={() => navigate('/sop')}>去调拨 →</button>
                       </td>
                       {effectiveBoard.matrix.map((row) => {
-                        const gap = Math.round(scopeApsByWk(row.week_start, row) - scopeDemByWk(row.week_start, row));
+                        const gap = zeroSafe(Math.round(scopeApsByWk(row.week_start, row) - scopeDemByWk(row.week_start, row)));
                         return (
                           <td
                             key={row.week_start}
@@ -2553,6 +2705,8 @@ export default function DemandPage() {
             </tbody>
           </table>
         </div>
+          );
+        })()}
         {(() => {
           const ws = activeDraftWeek();
           const pv = draftPreview && draftPreview.week_start === ws ? draftPreview : null;

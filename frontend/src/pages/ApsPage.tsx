@@ -2989,8 +2989,8 @@ export default function ApsPage() {
                   key={d.date}
                   className={`v3-gantt-day-cell ${idx < freezeDays ? 'is-frozen-day' : ''} ${d.is_weekend ? 'is-wknd' : ''}`}
                 >
-                  <strong>D{idx + 1}</strong>
-                  <span>{d.date.slice(5)}</span>
+                  <strong>D{idx + 1}{(idx === 0 || (idx > 0 && d.date.slice(0, 4) !== dayLabels[idx - 1].date.slice(0, 4))) ? <em style={{ marginLeft: 3, fontSize: 9.5, fontStyle: 'normal', color: '#1d4ed8', background: '#eff6ff', padding: '0 3px', borderRadius: 3 }}>{d.date.slice(0, 4)}</em> : null}</strong>
+                  <span>{d.date.slice(5).replace('-', '/')}</span>
                   {ganttZoom === 'shift' && (
                     <em className="v3-zoom-sub is-shift">
                       <span title="早班 08:00–16:00">早班</span>

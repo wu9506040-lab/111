@@ -4,7 +4,7 @@ import {
   Area, Brush, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { apiGet, apiPost, apiPut, fmtNum } from '../api/client';
-import { shouldShowBrush, validateDateRange } from '../utils/timeSeries';
+import { computeDualLayerAxisLayout, formatCalendarTickLabel, shouldShowBrush, validateDateRange } from '../utils/timeSeries';
 import { ChartTooltipCard, type TooltipRow } from '../components/ChartUtils';
 import { RichHoverCard } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
@@ -309,7 +309,7 @@ function ProjectionTooltip({ active, payload, label }: ChartTooltipProps) {
   ];
   return (
     <ChartTooltipCard
-      title={`周期 ${label || ''}${pt?.week_start ? ` (${pt.week_start})` : ''} · PAB 逐周滚动台账`}
+      title={`${pt?.week_start ? `${pt.week_start.slice(0, 4)}年${pt.week_start.slice(5, 7)}月${pt.week_start.slice(8, 10)}日` : (label || '')}${label ? `（${String(label).replace(/\s*\([^)]*\)/, '')}）` : ''} · PAB 逐周滚动台账`}
       badge={pt && pt.no_action < 0 ? '不干预将断货' : undefined}
       badgeTone="risk"
       rows={rows}
@@ -1331,17 +1331,63 @@ export default function SopPage() {
                         所选区间超过一年（约 {Math.round(sopSpanDays / 7)} 周）：库存安全水位推演自当前基准周起最长支持 52 周（1 年），已自动对齐推演上限，可拖动下方滑块聚焦局部周次。
                       </div>
                     )}
-                    <div style={{ width: '100%', height: shouldShowBrush(liveProjection.length) ? 208 : 178 }}>
+                    {(() => {
+                      const sopShowBrush = shouldShowBrush(liveProjection.length);
+                      const sopAxisLayout = computeDualLayerAxisLayout(
+                        liveProjection.map((pt) => pt.week_start || ''),
+                        9,
+                      );
+                      return (
+                    <div style={{ width: '100%', height: sopShowBrush ? 232 : 196 }}>
                       <ResponsiveContainer>
-                        <ComposedChart data={liveProjection} margin={{ top: 18, right: 16, left: 0, bottom: 0 }}>
+                        <ComposedChart data={liveProjection} margin={{ top: 18, right: 16, left: 0, bottom: sopShowBrush ? 10 : 6 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                          {sopAxisLayout.yearBoundaryIndices.map((bi) => (
+                            <ReferenceLine
+                              key={`sop-yr-${liveProjection[bi].week}`}
+                              x={liveProjection[bi].week}
+                              stroke="#cbd5e1"
+                              strokeDasharray="3 3"
+                              strokeWidth={1}
+                            />
+                          ))}
                           <XAxis
                             dataKey="week"
-                            tick={{ fontSize: 11, fill: '#64748b' }}
-                            tickMargin={6}
-                            minTickGap={28}
-                            interval="preserveStartEnd"
+                            tickLine={false}
+                            axisLine={{ stroke: '#cbd5e1' }}
+                            tickMargin={4}
+                            interval={0}
+                            height={sopShowBrush ? 46 : 36}
                             padding={{ left: 20, right: 20 }}
+                            tick={(tickProps: { x?: number; y?: number; index?: number; payload?: { value?: string } }) => {
+                              const tx = Number(tickProps.x ?? 0);
+                              const ty = Number(tickProps.y ?? 0);
+                              const val = String(tickProps.payload?.value ?? '');
+                              const idx = typeof tickProps.index === 'number'
+                                ? tickProps.index
+                                : liveProjection.findIndex((pt) => pt.week === val);
+                              const showTick = sopAxisLayout.visibleTickIndices.has(idx);
+                              const yearTag = sopAxisLayout.yearAnchorByIndex.get(idx);
+                              if (!showTick && !yearTag) return <g />;
+                              const pt = idx >= 0 ? liveProjection[idx] : undefined;
+                              const labelTxt = pt?.week_start
+                                ? formatCalendarTickLabel(pt.week_start, 'week')
+                                : val;
+                              return (
+                                <g transform={`translate(${tx},${ty})`}>
+                                  {showTick && (
+                                    <text x={0} y={11} textAnchor="middle" fill="#475569" fontSize={10.5} fontWeight={yearTag ? 600 : 400}>
+                                      {labelTxt}
+                                    </text>
+                                  )}
+                                  {yearTag && (
+                                    <text x={0} y={25} textAnchor="middle" fill="#0f172a" fontSize={10} fontWeight={700}>
+                                      {yearTag}
+                                    </text>
+                                  )}
+                                </g>
+                              );
+                            }}
                           />
                           <YAxis tick={{ fontSize: 11, fill: '#64748b' }} width={52} domain={yAxisDomain} />
                           <Tooltip content={<ProjectionTooltip />} />
@@ -1407,18 +1453,24 @@ export default function SopPage() {
                               />
                             );
                           })()}
-                          {shouldShowBrush(liveProjection.length) && (
+                          {sopShowBrush && (
                             <Brush
                               dataKey="week"
-                              height={22}
+                              height={20}
                               stroke="#0f766e"
                               fill="#f8fafc"
                               travellerWidth={8}
+                              tickFormatter={(v: unknown) => {
+                                const hit = liveProjection.find((pt) => pt.week === String(v ?? ''));
+                                return hit?.week_start ? formatCalendarTickLabel(hit.week_start, 'week') : String(v ?? '');
+                              }}
                             />
                           )}
                         </ComposedChart>
                       </ResponsiveContainer>
                     </div>
+                      );
+                    })()}
                   </div>
 
                   {/* 各分仓水位横向对比 */}

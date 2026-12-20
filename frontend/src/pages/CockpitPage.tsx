@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Area, Bar, Brush, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot,
+  Area, Bar, Brush, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { apiGet, fmtNum } from '../api/client';
@@ -12,7 +12,6 @@ import {
   type AggregationMode,
   type EffectiveGranularity,
   type GranularityChoice,
-  formatQuarterAxis,
   granularityLabel,
   isPartialPeriod,
   monthKeyOf,
@@ -20,7 +19,8 @@ import {
   quarterKeyOf,
   resolveGranularity,
   shouldAutoHideBars,
-  shouldShowAxisTick,
+  computeDualLayerAxisLayout,
+  formatCalendarTickLabel,
   shouldShowBrush,
   validateDateRange,
 } from '../utils/timeSeries';
@@ -28,7 +28,7 @@ import { InfoTip } from '../components/InfoTip';
 import { RichHoverCard, type HoverRow } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { useAppContext } from '../store/AppContext';
-import { formatMonthAxis, formatWeekAxis, formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
+import { formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
 interface SeasonAnchor {
   tag: string;
@@ -343,7 +343,7 @@ export default function CockpitPage() {
     if (granularity === 'week') {
       const result = raw.map<ChartPoint>((p) => ({
         ...p,
-        axis: formatWeekAxis(p.week, anchorYear),
+        axis: p.week,
         band: p.p10 != null && p.p90 != null
           ? [Number((p.p10 * factor).toFixed(dec)), Number((p.p90 * factor).toFixed(dec))]
           : null,
@@ -400,12 +400,11 @@ export default function CockpitPage() {
         : sum((p) => p.planned_output);
       const bnSum = sum((p) => p.bottleneck_gap ?? 0);
       const partial = isPartialPeriod(granularity, bw);
-      const axisText = granularity === 'quarter' ? formatQuarterAxis(key) : formatMonthAxis(key);
       return {
         ...rows[0],
         week: granularity === 'quarter' ? key : `${key}-01`,
         label: key,
-        axis: partial ? `${axisText}(${bw}周)` : axisText,
+        axis: key,
         phase: allHistory ? 'history' : 'forecast',
         actual_sales: allHistory ? Number(sum((p) => p.actual_sales).toFixed(dec)) : null,
         actual_output: allHistory ? Number(sum((p) => p.actual_output).toFixed(dec)) : null,
@@ -437,7 +436,7 @@ export default function CockpitPage() {
     const dec = useRawCases ? 0 : 2;
     return data.inventory_trend.map((p) => ({
       ...p,
-      axis: granularity === 'quarter' ? formatQuarterAxis(quarterKeyOf(p.week)) : granularity === 'month' ? formatMonthAxis(p.week) : formatWeekAxis(p.week, anchorYear),
+      axis: p.week,
       inventory: p.inventory == null ? null : Number((p.inventory * chartFactor).toFixed(dec)),
       safety_stock: p.safety_stock == null ? null : Number((p.safety_stock * chartFactor).toFixed(dec)),
     }));
@@ -757,7 +756,7 @@ export default function CockpitPage() {
       label: '14天工单准时交付率 (OTD)',
       value: `${fillRate}%`,
       meta: `目标线 ${kpis.fill_target_pct}% · 差 ${Math.max(0, Number((kpis.fill_target_pct - fillRate).toFixed(1)))} pt`,
-      extra: `缺料 ${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱 · ${futureCount}周产能缺口 ${fmtNum(kpis.capacity_gap_units, 0)} 箱`,
+      extra: `14天缺料 ${kpis.material_gap_orders} 单 / ${fmtNum(kpis.material_gap_units, 0)} 箱 · 准时 ${kpis.aps_on_time_jobs}/${kpis.aps_total_jobs} 单`,
       simulated: Boolean(simState.active && simState.affected.aps),
       hoverFormula: `交付率 = 准时就绪工单 ÷ 全量工单 = ${kpis.aps_on_time_jobs} ÷ ${kpis.aps_total_jobs}（工单互斥分类合计必须等于总数）`,
       hoverRows: [
@@ -1039,18 +1038,19 @@ export default function CockpitPage() {
                     ...(showSimLine ? [{ key: 'sim_forecast_need', cls: 'is-sim-curve', label: '推演对比需求' }] : []),
                   ]
               ).map((item) => {
-                const off = hiddenSeries.has(item.key);
+                const autoHiddenBar = view === 'balance' && shouldAutoHideBars(chartDataPoints.length) && (item.key === 'actual_output' || item.key === 'planned_output');
+                const off = hiddenSeries.has(item.key) || autoHiddenBar;
                 return (
                   <button
                     key={item.key}
                     type="button"
                     className={`v3-legend-btn ${off ? 'is-hidden' : ''}`}
                     data-legend-toggle={item.key}
-                    title={off ? `点击显示「${item.label}」` : `点击隐藏「${item.label}」`}
+                    title={autoHiddenBar ? '高密度区间已自动隐藏产出柱（悬停曲线仍可查看产出）' : off ? `点击显示「${item.label}」` : `点击隐藏「${item.label}」`}
                     onClick={() => toggleSeries(item.key)}
                   >
                     <i className={item.cls} />
-                    {item.label}
+                    {item.label}{autoHiddenBar ? '（已自动隐藏）' : ''}
                   </button>
                 );
               })}
@@ -1069,6 +1069,14 @@ export default function CockpitPage() {
             chartDataPoints.map((p) => p.season_anchor?.short),
             chartDataPoints.length,
           );
+          const balanceAxisLayout = computeDualLayerAxisLayout(
+            chartDataPoints.map((p) => p.week),
+            11,
+          );
+          const invAxisLayout = computeDualLayerAxisLayout(
+            inventoryPoints.map((p) => p.week),
+            11,
+          );
           const lastHistPoint = [...chartDataPoints].reverse().find((p) => p.phase === 'history') ?? null;
           const lastInvHistPoint = [...inventoryPoints].reverse().find((p) => p.phase === 'history') ?? null;
           const showBalanceBrush = view === 'balance' && shouldShowBrush(chartDataPoints.length);
@@ -1083,11 +1091,11 @@ export default function CockpitPage() {
             当前区间含 {chartDataPoints.length} 个时间点，已按高密度规范自动隐藏产出背景柱、保留清晰趋势线（悬停仍可查看产出明细，或拖动下方滑块局部放大）。
           </div>
         )}
-        <div className="v3-chart-canvas" style={{ height: chartHeight + (showBalanceBrush || showInvBrush ? 34 : 0) }}>
+        <div className="v3-chart-canvas" style={{ height: chartHeight + (showBalanceBrush || showInvBrush ? 54 : 18) }}>
           <div className="v3-yaxis-unit" data-cockpit-yaxis-unit="1">单位：{activeChartUnit}{effectiveAgg === 'weekly_avg' ? '/周' : ''}</div>
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
-              <ComposedChart data={chartDataPoints} margin={{ top: 42, right: 66, left: 12, bottom: 20 }}>
+              <ComposedChart data={chartDataPoints} margin={{ top: 42, right: 66, left: 12, bottom: showBalanceBrush ? 18 : 14 }}>
                 <defs>
                   <linearGradient id="cockpitCiGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#6366f1" stopOpacity={0.22} />
@@ -1108,14 +1116,23 @@ export default function CockpitPage() {
                   />
                 )}
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
+                {balanceAxisLayout.yearBoundaryIndices.map((bi) => (
+                  <ReferenceLine
+                    key={`yr-sep-${chartDataPoints[bi].axis}`}
+                    x={chartDataPoints[bi].axis}
+                    stroke="#cbd5e1"
+                    strokeDasharray="3 3"
+                    strokeWidth={1}
+                  />
+                ))}
                 <XAxis
                   dataKey="axis"
                   tickLine={false}
                   axisLine={{ stroke: '#cbd5e1' }}
-                  tickMargin={6}
+                  tickMargin={4}
                   interval={0}
                   padding={{ left: hasBarsRendered ? 0 : 18, right: hasBarsRendered ? 0 : 14 }}
-                  height={42}
+                  height={showBalanceBrush ? 64 : 52}
                   tick={(tickProps: { x?: number; y?: number; index?: number; payload?: { value?: string } }) => {
                     const tx = Number(tickProps.x ?? 0);
                     const ty = Number(tickProps.y ?? 0);
@@ -1123,10 +1140,14 @@ export default function CockpitPage() {
                     const idx = typeof tickProps.index === 'number'
                       ? tickProps.index
                       : chartDataPoints.findIndex((p) => p.axis === val);
-                    const showTick = shouldShowAxisTick(idx, chartDataPoints.length, 12);
+                    const showTick = balanceAxisLayout.visibleTickIndices.has(idx);
+                    const yearTag = balanceAxisLayout.yearAnchorByIndex.get(idx);
                     const pt = idx >= 0 ? chartDataPoints[idx] : undefined;
                     const anc = visibleHolidayIdx.has(idx) ? pt?.season_anchor : null;
-                    if (!showTick && !anc) return <g />;
+                    if (!showTick && !yearTag && !anc) return <g />;
+                    const displayTick = pt
+                      ? formatCalendarTickLabel(pt.week, granularity, pt.isPartial ? pt.bucketWeeks : undefined)
+                      : val;
                     return (
                       <g transform={`translate(${tx},${ty})`}>
                         {showTick && (
@@ -1134,17 +1155,30 @@ export default function CockpitPage() {
                             x={0}
                             y={11}
                             textAnchor="middle"
-                            fill={pt?.isPartial ? '#94a3b8' : '#64748b'}
+                            fill={pt?.isPartial ? '#94a3b8' : '#475569'}
                             fontSize={10.5}
+                            fontWeight={yearTag ? 600 : 400}
                             fontStyle={pt?.isPartial ? 'italic' : 'normal'}
                           >
-                            {val}
+                            {displayTick}
+                          </text>
+                        )}
+                        {yearTag && (
+                          <text
+                            x={0}
+                            y={25}
+                            textAnchor="middle"
+                            fill="#0f172a"
+                            fontSize={10}
+                            fontWeight={700}
+                          >
+                            {yearTag}
                           </text>
                         )}
                         {anc && (
                           <text
                             x={0}
-                            y={27}
+                            y={yearTag ? 38 : 37}
                             textAnchor="middle"
                             fill={anc.tone === 'trough' ? '#0284c7' : '#d97706'}
                             fontSize={9.5}
@@ -1279,10 +1313,11 @@ export default function CockpitPage() {
                 {showBalanceBrush && (
                   <Brush
                     dataKey="axis"
-                    height={22}
+                    height={20}
                     stroke="#6366f1"
                     fill="#f8fafc"
                     travellerWidth={8}
+                    tickFormatter={(v: unknown) => formatCalendarTickLabel(String(v ?? ''), granularity)}
                   />
                 )}
               </ComposedChart>
@@ -1302,14 +1337,48 @@ export default function CockpitPage() {
                   />
                 )}
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
+                {invAxisLayout.yearBoundaryIndices.map((bi) => (
+                  <ReferenceLine
+                    key={`inv-yr-sep-${inventoryPoints[bi].axis}`}
+                    x={inventoryPoints[bi].axis}
+                    stroke="#cbd5e1"
+                    strokeDasharray="3 3"
+                    strokeWidth={1}
+                  />
+                ))}
                 <XAxis
                   dataKey="axis"
-                  tick={{ fontSize: 10.5, fill: '#64748b' }}
                   tickLine={false}
                   axisLine={{ stroke: '#cbd5e1' }}
                   padding={{ left: 26, right: 16 }}
-                  minTickGap={28}
-                  interval="preserveStartEnd"
+                  interval={0}
+                  height={showInvBrush ? 46 : 36}
+                  tick={(tickProps: { x?: number; y?: number; index?: number; payload?: { value?: string } }) => {
+                    const tx = Number(tickProps.x ?? 0);
+                    const ty = Number(tickProps.y ?? 0);
+                    const val = String(tickProps.payload?.value ?? '');
+                    const idx = typeof tickProps.index === 'number'
+                      ? tickProps.index
+                      : inventoryPoints.findIndex((p) => p.axis === val);
+                    const showTick = invAxisLayout.visibleTickIndices.has(idx);
+                    const yearTag = invAxisLayout.yearAnchorByIndex.get(idx);
+                    if (!showTick && !yearTag) return <g />;
+                    const pt = idx >= 0 ? inventoryPoints[idx] : undefined;
+                    return (
+                      <g transform={`translate(${tx},${ty})`}>
+                        {showTick && (
+                          <text x={0} y={11} textAnchor="middle" fill="#475569" fontSize={10.5} fontWeight={yearTag ? 600 : 400}>
+                            {pt ? formatCalendarTickLabel(pt.week, granularity) : val}
+                          </text>
+                        )}
+                        {yearTag && (
+                          <text x={0} y={25} textAnchor="middle" fill="#0f172a" fontSize={10} fontWeight={700}>
+                            {yearTag}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  }}
                 />
                 <YAxis
                   domain={yAxisCfg.domain}
@@ -1376,21 +1445,34 @@ export default function CockpitPage() {
         })()}
 
         <div className="v3-cap-view-strip" data-cap-view-strip="1">
-          {capView === 'hours' ? (
-            <>
-              <span>标准工时视图 · 预测周需求工时 <strong>{fmtNum(points.filter((x) => x.phase === 'forecast').reduce((a, x) => a + Number(x.demand_hours || 0), 0), 1)} h</strong></span>
-              <span>可用工时 <strong>{fmtNum(points.filter((x) => x.phase === 'forecast').reduce((a, x) => a + Number(x.available_hours || 0), 0), 1)} h</strong></span>
-              <span>峰值瓶颈负荷 <strong>{fmtNum(Math.max(0, ...points.filter((x) => x.phase === 'forecast').map((x) => Number(x.bottleneck_load_pct || 0))), 1)}%</strong></span>
-              <span>瓶颈产线 <strong>{points.filter((x) => x.phase === 'forecast').map((x) => x.bottleneck_line || '').find((x) => x) || '—'}</strong></span>
-            </>
-          ) : (
-            <>
-              <span>等效箱数视图 · 预测周需求 <strong>{fmtNum(points.filter((x) => x.phase === 'forecast').reduce((a, x) => a + Number(x.forecast_need || 0), 0), 0)} {chartUnit}</strong></span>
-              <span>当周结构等效产能 <strong>{fmtNum(points.filter((x) => x.phase === 'forecast').reduce((a, x) => a + Number(x.effective_capacity || 0), 0), 0)} {chartUnit}</strong></span>
-              <span>瓶颈结构性缺口 <strong>{fmtNum(points.filter((x) => x.phase === 'forecast').reduce((a, x) => a + Number(x.bottleneck_gap || 0), 0), 0)} {chartUnit}</strong></span>
-              <span>计划产出 = 需求 − 缺口（逐周闭合）</span>
-            </>
-          )}
+          {(() => {
+            const fcRaw = (data?.balance_trend ?? []).filter((x) => x.phase === 'forecast');
+            const fcWeeks = fcRaw.length || futureCount;
+            const factorVal = metric === 'amount' ? (data?.kpis.avg_price ?? 0) / 10000 : (useRawCases ? 1 : 1 / 10000);
+            const totalNeed = fcRaw.reduce((a, x) => a + Number(x.forecast_need || 0), 0) * factorVal;
+            const totalCap = fcRaw.reduce((a, x) => a + Number(x.effective_capacity || 0), 0) * factorVal;
+            const totalGap = fcRaw.reduce((a, x) => a + Number(x.bottleneck_gap || 0), 0) * factorVal;
+            const totalNeedH = fcRaw.reduce((a, x) => a + Number(x.demand_hours || 0), 0);
+            const totalAvailH = fcRaw.reduce((a, x) => a + Number(x.available_hours || 0), 0);
+            const peakLoad = Math.max(0, ...fcRaw.map((x) => Number(x.bottleneck_load_pct || 0)));
+            const bnLine = fcRaw.map((x) => x.bottleneck_line || '').find((x) => x) || '—';
+            const scopeTag = `未来 ${fcWeeks} 周合计`;
+            return capView === 'hours' ? (
+              <>
+                <span>标准工时视图 · {scopeTag}需求工时 <strong>{fmtNum(totalNeedH, 1)} h</strong></span>
+                <span>{scopeTag}可用工时 <strong>{fmtNum(totalAvailH, 1)} h</strong></span>
+                <span>峰值瓶颈负荷 <strong>{fmtNum(peakLoad, 1)}%</strong></span>
+                <span>瓶颈产线 <strong>{bnLine}</strong></span>
+              </>
+            ) : (
+              <>
+                <span>等效箱数视图 · {scopeTag}需求 <strong>{fmtNum(totalNeed, 0)} {chartUnit}</strong></span>
+                <span>{scopeTag}有效产能 <strong>{fmtNum(totalCap, 0)} {chartUnit}</strong></span>
+                <span>瓶颈结构性缺口 <strong>{fmtNum(totalGap, 0)} {chartUnit}</strong></span>
+                <span>计划产出 = 需求 − 缺口（逐周闭合）</span>
+              </>
+            );
+          })()}
         </div>
 
         <div className="v3-phase-strip is-cockpit" data-cockpit-phase-strip="1" style={{ '--seam': cockpitSeamFrac } as CSSProperties}>

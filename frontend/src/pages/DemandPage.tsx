@@ -1,3 +1,4 @@
+import { isAbortError } from '../api/client';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -26,7 +27,7 @@ import {
   validateDateRange,
   zeroSafe,
 } from '../utils/timeSeries';
-import { useAppContext } from '../store/AppContext';
+import { useAppContext, useAsOfDate } from '../store/AppContext';
 import { formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
 interface DemandSkuRow {
@@ -502,6 +503,7 @@ function monthKey(iso: string): string {
 export default function DemandPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const asOfDate = useAsOfDate();
   const {
     meta, version, setVersion, factory, selectedSku, setSelectedSku, refreshTick, refreshAll,
     pushToast, currentUser, simState, openGlobalSim, sandbox, runSandboxOp,
@@ -590,11 +592,11 @@ export default function DemandPage() {
   const archived = Boolean(activeVersion && effectiveVersion && effectiveVersion !== activeVersion);
 
   useEffect(() => {
-    let alive = true;
-    apiGet<DemandOverview>('/demand/overview', { version: version || undefined, factory, mode: 'adj' })
-      .then((res) => { if (alive) setOverview(res); })
-      .catch((e) => { if (alive) pushToast('err', `需求总览加载失败：${(e as Error).message}`); });
-    return () => { alive = false; };
+    const ctrl = new AbortController();
+    apiGet<DemandOverview>('/demand/overview', { version: version || undefined, factory, mode: 'adj' }, { signal: ctrl.signal })
+      .then((res) => { if (!ctrl.signal.aborted) setOverview(res); })
+      .catch((e) => { if (!isAbortError(e) && !ctrl.signal.aborted) pushToast('err', `需求总览加载失败：${(e as Error).message}`); });
+    return () => { ctrl.abort(); };
   }, [version, factory, refreshTick, pushToast]);
 
   useEffect(() => {
@@ -602,36 +604,36 @@ export default function DemandPage() {
       pushToast('err', dateCheck.error || '起止日期无效');
       return;
     }
-    let alive = true;
+    const ctrl = new AbortController();
     apiGet<ScopeData>('/demand/scope', {
       version: version || undefined,
       factory,
       horizon_weeks: futureN,
       start_date: dateStart || undefined,
       end_date: dateEnd || undefined,
-    })
-      .then((res) => { if (alive) setScope(res); })
-      .catch((e) => { if (alive) pushToast('err', `商品层级树加载失败：${(e as Error).message}`); });
-    return () => { alive = false; };
+    }, { signal: ctrl.signal })
+      .then((res) => { if (!ctrl.signal.aborted) setScope(res); })
+      .catch((e) => { if (!isAbortError(e) && !ctrl.signal.aborted) pushToast('err', `商品层级树加载失败：${(e as Error).message}`); });
+    return () => { ctrl.abort(); };
   }, [version, factory, futureN, dateStart, dateEnd, refreshTick, pushToast]);
 
   useEffect(() => {
     if (!dateCheck.valid) return;
-    let alive = true;
+    const ctrl = new AbortController();
     apiGet<Board>('/demand/consensus', {
       version: version || undefined,
       factory,
       horizon_weeks: futureN,
       start_date: dateStart || undefined,
       end_date: dateEnd || undefined,
-    })
+    }, { signal: ctrl.signal })
       .then((res) => {
-        if (!alive) return;
+        if (ctrl.signal.aborted) return;
         setBoard(res);
         setSelectedWeek((prev) => (prev && res.weeks.includes(prev) ? prev : res.weeks[0] || ''));
       })
-      .catch((e) => { if (alive) pushToast('err', `S&OP 共识矩阵加载失败：${(e as Error).message}`); });
-    return () => { alive = false; };
+      .catch((e) => { if (!isAbortError(e) && !ctrl.signal.aborted) pushToast('err', `S&OP 共识矩阵加载失败：${(e as Error).message}`); });
+    return () => { ctrl.abort(); };
   }, [version, factory, futureN, dateStart, dateEnd, refreshTick, pushToast]);
 
   useEffect(() => {
@@ -773,7 +775,7 @@ export default function DemandPage() {
     return true;
   };
 
-  const anchorWeek = scope?.summary.anchor_week || board?.weeks[0] || '2026-12-07';
+  const anchorWeek = scope?.summary.anchor_week || board?.weeks[0] || asOfDate;
   const anchorYear = Number(anchorWeek.slice(0, 4)) || 2026;
   const customFcWeeks = (scope?.range_meta?.active || scope?.range_meta?.is_custom) && scope.range_meta.forecast_weeks?.length
     ? scope.range_meta.forecast_weeks

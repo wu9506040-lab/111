@@ -8575,3 +8575,122 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+
+/* ==================== v12.5.4 语义化层级、无障碍、图表工具与打印样式 ==================== */
+:root {
+  --z-sticky: 20;
+  --z-dropdown: 60;
+  --z-drawer: 1000;
+  --z-modal: 1100;
+  --z-fullscreen: 1300;
+  --z-toast: 1500;
+}
+
+.skip-link {
+  position: fixed;
+  top: -48px;
+  left: 12px;
+  z-index: var(--z-toast);
+  background: #1d4ed8;
+  color: #ffffff;
+  padding: 8px 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: top 0.15s ease;
+}
+.skip-link:focus {
+  top: 10px;
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+
+.offline-banner {
+  background: #fef3c7;
+  color: #92400e;
+  border-bottom: 1px solid #fcd34d;
+  padding: 6px 16px;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.chart-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+}
+
+.chart-fullscreen-mask {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-fullscreen);
+  background: rgba(15, 23, 42, 0.56);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.chart-fullscreen-panel {
+  width: min(1440px, 96vw);
+  height: min(860px, 92vh);
+  background: #ffffff;
+  border-radius: 12px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.chart-fullscreen-hdr {
+  padding: 12px 18px;
+  border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #f8fafc;
+}
+
+.chart-fullscreen-body {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 20px;
+  overflow: auto;
+}
+
+@media print {
+  .v125-rail,
+  .v125-hdr-single,
+  .ai-sidebar,
+  .toast-stack,
+  .chart-toolbar-actions,
+  .offline-banner,
+  .skip-link,
+  button.btn-sim-entry,
+  button.btn-ai-pill {
+    display: none !important;
+  }
+  .app-shell,
+  .v125-stage,
+  .shell-body,
+  .main-col,
+  .page-scroll {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+  }
+  .card,
+  .v3-kpi-card {
+    break-inside: avoid;
+    box-shadow: none !important;
+    border: 1px solid #cbd5e1 !important;
+  }
+}

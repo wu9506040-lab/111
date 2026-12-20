@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiGet, apiPost, apiPut, fmtNum } from '../api/client';
 import { RichHoverCard } from './RichHoverCard';
 import { SlideDrawer } from './SlideDrawer';
-import { useAppContext } from '../store/AppContext';
+import { useAppContext, useAsOfDate } from '../store/AppContext';
 
 interface MacroHealth {
   key: string;
@@ -115,6 +115,7 @@ const HEALTH_TONE: Record<string, string> = {
 
 export default function InventoryWorkbench({ factory, refreshKey }: { factory: string; refreshKey?: number }) {
   const { pushToast, currentUser, refreshAll } = useAppContext();
+  const asOfDate = useAsOfDate();
   const [data, setData] = useState<WorkbenchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [category, setCategory] = useState('all');
@@ -284,7 +285,7 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
         scope_type: 'category',
         scope_value: category,
         target_days: 32,
-        effective_from: ssFrom || '2026-12-07',
+        effective_from: ssFrom || asOfDate,
         effective_to: ssTo || '2027-02-28',
         reason: `整品类 ${category} 春节旺季安全库存调高至 32 天覆盖`,
         factory,
@@ -562,7 +563,7 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
                   </button>
                 </div>
               </div>
-              <div className="sub-text">旺季可设置生效起止日期（如春节 2026-12-07 ~ 2027-02-28）：期间按调高后安全线计算净需求，到期自动回落到基础安全线。</div>
+              <div className="sub-text">旺季可设置生效起止日期（例如节前备货窗口）：期间按调高后安全线计算净需求，到期自动回落到基础安全线。</div>
             </div>
           </div>
         )}

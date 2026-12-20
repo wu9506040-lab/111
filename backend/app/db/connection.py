@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +16,11 @@ SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 SCHEMA_PG_PATH = Path(__file__).resolve().parent / "schema_pg.sql"
 
 
+_CN_TZ = timezone(timedelta(hours=8))
+
+
 def now_iso() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now(_CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def get_connection(db_path: Path | str | None = None) -> Any:

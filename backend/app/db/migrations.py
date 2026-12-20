@@ -707,3 +707,21 @@ def _ensure_v32_ssot_and_kb_seeds(conn: Any) -> None:
                 kb_engine.chunk_and_index_document(conn, doc_id=doc_id, filename=fname, raw_text=content)
     except Exception:
         pass
+
+
+    # v12.5.4: 高频查询复合索引（提升大跨度聚合、排产筛选、审计回溯性能）
+    v1254_indexes = [
+        ("ix_sales_history_cat_wk", "sales_history", "category, week_start"),
+        ("ix_forecast_baseline_ver_cat_wk", "forecast_baseline", "version, category, week_start"),
+        ("ix_work_orders_fac_line_due", "work_orders", "factory_code, line_code, due_date"),
+        ("ix_active_aps_fac_line_start", "active_aps_schedule", "factory_code, line_code, start_date"),
+        ("ix_sales_orders_sku_due_status", "sales_orders", "sku_id, due_date, status"),
+        ("ix_audit_logs_time", "audit_logs", "logged_at DESC"),
+        ("ix_audit_logs_action_time", "audit_logs", "action_type, logged_at DESC"),
+    ]
+    for idx_name, tbl_name, cols in v1254_indexes:
+        try:
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {tbl_name}({cols})")
+        except Exception as exc:
+            import logging as _logging
+            _logging.getLogger(__name__).warning("skip index %s on %s: %s", idx_name, tbl_name, exc)

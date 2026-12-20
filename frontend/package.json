@@ -1,23 +1,19 @@
 {
   "name": "smart-mfg-plan-agent-ui",
   "private": true,
-  "version": "1.0.0",
+  "version": "12.5.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test": "node scripts/run-tests.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
-    "@emotion/react": "^11.11.0",
-    "@emotion/styled": "^11.11.0",
-    "@mui/material": "^5.15.0",
-    "@tanstack/react-query": "^5.32.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-router-dom": "^6.22.0",
-    "recharts": "^2.12.0",
-    "zod": "^3.23.0"
+    "recharts": "^2.12.0"
   },
   "devDependencies": {
     "@types/react": "^18.2.0",

@@ -15,12 +15,14 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.app.api.deps import ok
 from backend.app.api.routes import router as v1_router
-from backend.app.config import BRAND_NAME, get_settings
+from backend.app.config import APP_VERSION, BRAND_NAME, get_settings
 from backend.app.db.adapter import acquire_distributed_lock, bootstrap_lock, get_dialect
 from backend.app.db.connection import db_session, get_connection, init_db, is_seeded, now_iso
 from backend.app.services import (
@@ -218,7 +220,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title=f"{BRAND_NAME} API",
-    version="2.0.0",
+    version=APP_VERSION,
     description="需求预测 → 产销协同 (S&OP) → 智能排产 (APS) → 执行闭环 + 受控 AI Agent Harness",
     lifespan=lifespan,
 )
@@ -251,6 +253,8 @@ async def request_id_and_json_log_middleware(request: Request, call_next):
 
 
 _cors_origins = list(get_settings().cors_origins)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
@@ -263,14 +267,31 @@ app.include_router(v1_router)
 
 
 @app.get("/health")
-def health() -> dict[str, Any]:
+def health() -> Any:
     s = get_settings()
-    return ok({
-        "status": "ok",
+    db_engine = "postgresql" if s.database_url.startswith(("postgresql://", "postgres://")) else "sqlite"
+    db_ok = False
+    db_err = ""
+    try:
+        with db_session() as conn:
+            row = conn.execute("SELECT 1 AS ok").fetchone()
+            db_ok = bool(row is not None)
+    except Exception as exc:
+        db_ok = False
+        db_err = str(exc)
+        _log_json("ERROR", "health_db_probe_failed", error=db_err)
+    payload = {
+        "status": "ok" if db_ok else "degraded",
         "service": "smart-mfg-plan-agent",
-        "db_engine": "postgresql" if s.database_url.startswith(("postgresql://", "postgres://")) else "sqlite",
+        "version": APP_VERSION,
+        "db_engine": db_engine,
+        "db_ok": db_ok,
         "env": s.platform_env,
-    })
+    }
+    if not db_ok:
+        payload["error"] = db_err or "database unreachable"
+        return JSONResponse(status_code=503, content={"code": "SERVICE_UNAVAILABLE", "message": "数据库连接探测失败", "data": payload})
+    return ok(payload)
 
 
 # 生产/Docker 单端口部署：托管已构建的 React 前端静态资源（frontend/dist）与 SPA 路由回退

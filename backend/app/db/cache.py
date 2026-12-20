@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import copy
+import logging
 import threading
 import time
 from typing import Any, Callable, TypeVar
 
 T = TypeVar("T")
+_LOG = logging.getLogger(__name__)
 
 _LOCK = threading.RLock()
 _LOCAL_WRITE_VERSION = 1
@@ -24,8 +26,8 @@ def _read_db_write_version(conn: Any) -> int:
             row = cur.fetchone()
             if row and row["val"] is not None:
                 return int(row["val"])
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("cache write_version read failed: %s", exc)
     return _LOCAL_WRITE_VERSION
 
 
@@ -58,8 +60,8 @@ def bump_write_version(conn: Any | None = None) -> int:
             with _LOCK:
                 _LOCAL_WRITE_VERSION = next_v
             return next_v
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("cache write_version read failed: %s", exc)
     return new_ver
 
 

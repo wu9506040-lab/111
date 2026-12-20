@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Area, Bar, Brush, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { apiGet, fmtNum } from '../api/client';
+import { apiGet, fmtNum, isAbortError } from '../api/client';
 import { ChartTooltipCard, TooltipRow } from '../components/ChartUtils';
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
 import {
@@ -27,7 +27,8 @@ import {
 import { InfoTip } from '../components/InfoTip';
 import { RichHoverCard, type HoverRow } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
-import { useAppContext } from '../store/AppContext';
+import { useAppContext, useAsOfDate } from '../store/AppContext';
+import ChartToolbarActions from '../components/ChartToolbarActions';
 import { formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
 interface SeasonAnchor {
@@ -247,24 +248,68 @@ function buildUniqueTicks(maxVal: number, isInt: boolean): { domain: [number, nu
 
 export default function CockpitPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { version, factory, setFactory, mode, refreshTick, simState, sandbox, startEventSandbox, openGlobalSim, pushToast } = useAppContext();
+  const asOfDate = useAsOfDate();
+  const chartCardRef = useRef<HTMLElement | null>(null);
   const [data, setData] = useState<CockpitV3 | null>(null);
-  const [metric, setMetric] = useState<Metric>('qty');
-  const [granularityChoice, setGranularityChoice] = useState<GranularityChoice>('auto');
+  const [metric, setMetric] = useState<Metric>(() => (searchParams.get('metric') === 'amount' ? 'amount' : 'qty'));
+  const [granularityChoice, setGranularityChoice] = useState<GranularityChoice>(() => {
+    const g = searchParams.get('gran');
+    return g === 'week' || g === 'month' || g === 'quarter' ? g : 'auto';
+  });
   const [aggMode, setAggMode] = useState<AggregationMode>('weekly_avg');
-  const [rollingWindow, setRollingWindow] = useState<RollingWindow>(12);
-  const [dateStart, setDateStart] = useState('');
-  const [dateEnd, setDateEnd] = useState('');
+  const [rollingWindow, setRollingWindow] = useState<RollingWindow>(() => {
+    const w = Number(searchParams.get('win'));
+    return w === 6 || w === 12 || w === 17 || w === 34 || w === 64 ? w : 12;
+  });
+  const [dateStart, setDateStart] = useState(() => searchParams.get('from') || '');
+  const [dateEnd, setDateEnd] = useState(() => searchParams.get('to') || '');
   const isCustomDateRange = Boolean(dateStart || dateEnd);
   const dateCheck = validateDateRange(dateStart, dateEnd);
   const [yZero, setYZero] = useState(true);
-  const [category, setCategory] = useState('all');
-  const [view, setView] = useState<ChartView>('balance');
+  const [category, setCategory] = useState(() => searchParams.get('cat') || 'all');
+  const [view, setView] = useState<ChartView>(() => (searchParams.get('view') === 'inventory' ? 'inventory' : 'balance'));
   const [capView, setCapView] = useState<'cases' | 'hours'>('cases');
   const [alertsDrawerOpen, setAlertsDrawerOpen] = useState(false);
   const [insightsDrawerOpen, setInsightsDrawerOpen] = useState(false);
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState('');
+
+  const hasCustomFilters =
+    metric !== 'qty' ||
+    granularityChoice !== 'auto' ||
+    rollingWindow !== 12 ||
+    Boolean(dateStart || dateEnd) ||
+    category !== 'all' ||
+    factory !== 'all' ||
+    view !== 'balance';
+
+  const resetFilters = () => {
+    setMetric('qty');
+    setGranularityChoice('auto');
+    setRollingWindow(12);
+    setDateStart('');
+    setDateEnd('');
+    setCategory('all');
+    setFactory('all');
+    setView('balance');
+    setSearchParams({}, { replace: true });
+  };
+
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (metric !== 'qty') next.set('metric', metric);
+    if (granularityChoice !== 'auto') next.set('gran', granularityChoice);
+    if (rollingWindow !== 12) next.set('win', String(rollingWindow));
+    if (dateStart) next.set('from', dateStart);
+    if (dateEnd) next.set('to', dateEnd);
+    if (category !== 'all') next.set('cat', category);
+    if (view !== 'balance') next.set('view', view);
+    if (next.toString() !== searchParams.toString()) {
+      setSearchParams(next, { replace: true });
+    }
+  }, [metric, granularityChoice, rollingWindow, dateStart, dateEnd, category, view, searchParams, setSearchParams]);
 
   const toggleSeries = (key: string) => {
     setHiddenSeries((prev) => {
@@ -280,23 +325,30 @@ export default function CockpitPage() {
       pushToast('err', dateCheck.error || '起止日期无效');
       return;
     }
-    let alive = true;
+    const ctrl = new AbortController();
     setError('');
-    apiGet<CockpitV3>('/cockpit/overview', {
-      version: version || undefined,
-      factory,
-      category,
-      mode,
-      horizon_weeks: rollingWindow,
-      start_date: dateStart || undefined,
-      end_date: dateEnd || undefined,
-    })
-      .then((res) => { if (alive) setData(res); })
-      .catch((e) => { if (alive) setError((e as Error).message); });
-    return () => { alive = false; };
+    apiGet<CockpitV3>(
+      '/cockpit/overview',
+      {
+        version: version || undefined,
+        factory,
+        category,
+        mode,
+        horizon_weeks: rollingWindow,
+        start_date: dateStart || undefined,
+        end_date: dateEnd || undefined,
+      },
+      { signal: ctrl.signal },
+    )
+      .then((res) => { if (!ctrl.signal.aborted) setData(res); })
+      .catch((e) => {
+        if (isAbortError(e) || ctrl.signal.aborted) return;
+        setError((e as Error).message);
+      });
+    return () => { ctrl.abort(); };
   }, [version, factory, category, mode, rollingWindow, dateStart, dateEnd, dateCheck.valid, refreshTick]);
 
-  const anchorWeek = data?.window_meta?.anchor_week || '2026-12-07';
+  const anchorWeek = data?.window_meta?.anchor_week || asOfDate;
   const anchorYear = Number(anchorWeek.slice(0, 4)) || 2026;
   const histCount = data?.window_meta?.history_weeks ?? (rollingWindow === 6 ? 2 : rollingWindow === 34 ? 8 : rollingWindow === 64 ? 12 : 4);
   const futureCount = data?.window_meta?.future_weeks ?? (rollingWindow === 6 ? 4 : rollingWindow === 17 ? 13 : rollingWindow === 34 ? 26 : rollingWindow === 64 ? 52 : 8);
@@ -780,7 +832,7 @@ export default function CockpitPage() {
       meta: `DOS ${kpis.inventory_dos_days} 天 · 在库 ${fmtInvQty(kpis.inventory_on_hand_qty)} · 在途 ${fmtInvQty(kpis.inventory_transit_qty)}`,
       extra: `滞销临期 ${fmtNum(kpis.inventory_slow_qty, 0)} 箱 · 占压资金 ${fmtNum(kpis.inventory_slow_value / 10000, 1)} 万元`,
       simulated: Boolean(simState.active && simState.affected.inventory),
-      hoverFormula: '全网总库存 = 华南东莞总仓 + 华东嘉兴中转仓 + 华北天津分仓（现货 + 在途调拨）；DOS = 现货 ÷ 日均需求',
+      hoverFormula: '全网总库存 = 全网各仓现货库存 + 在途调拨库存；DOS = 现货 ÷ 日均需求',
       hoverRows: [
         { label: '三仓在库现货', value: `${fmtNum(kpis.inventory_on_hand_qty, 0)} 箱 (${kpis.inventory_split.normal_pct}%)`, bold: true },
         { label: '在途调拨库存', value: `${fmtNum(kpis.inventory_transit_qty, 0)} 箱 (${kpis.inventory_split.transit_pct}%)` },
@@ -899,14 +951,19 @@ export default function CockpitPage() {
             <button className={`seg-btn ${metric === 'qty' ? 'active' : ''}`} onClick={() => setMetric('qty')}>万箱</button>
             <button className={`seg-btn ${metric === 'amount' ? 'active' : ''}`} onClick={() => setMetric('amount')}>万元</button>
           </div>
-          <select className="ctx-select v3-select" value={factory} onChange={(e) => setFactory(e.target.value)}>
+          <select className="ctx-select v3-select" aria-label="工厂筛选" value={factory} onChange={(e) => setFactory(e.target.value)}>
             {data.filter_meta.factories.map((f) => <option key={f.factory_code} value={f.factory_code}>{f.factory_name}</option>)}
             <option value="all">全部工厂</option>
           </select>
-          <select className="ctx-select v3-select" value={category} onChange={(e) => setCategory(e.target.value)}>
+          <select className="ctx-select v3-select" aria-label="品类筛选" value={category} onChange={(e) => setCategory(e.target.value)}>
             <option value="all">全部品类</option>
             {data.filter_meta.categories.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
+          {hasCustomFilters && (
+            <button type="button" className="btn btn-xs btn-ghost" data-reset-filters="1" onClick={resetFilters} title="恢复默认筛选条件">
+              重置筛选
+            </button>
+          )}
         </div>
         <span className="v3-updated tnum" data-cockpit-updated-at="1">数据基准 · {data.filter_meta.updated_at || '—'}</span>
       </section>
@@ -968,7 +1025,7 @@ export default function CockpitPage() {
         ))}
       </section>
 
-      <section className="card v3-balance-card">
+      <section className="card v3-balance-card" ref={chartCardRef}>
         <div className="card-head v3-chart-head">
           <div>
             <h3 className="card-title">
@@ -1014,6 +1071,12 @@ export default function CockpitPage() {
             <button type="button" className={`seg-btn ${capView === 'cases' ? 'active' : ''}`} onClick={() => setCapView('cases')} data-cap-view-btn="cases" title="按当周真实产品结构折算的等效箱数">等效箱数</button>
             <button type="button" className={`seg-btn ${capView === 'hours' ? 'active' : ''}`} onClick={() => setCapView('hours')} data-cap-view-btn="hours" title="标准工时需求/可用工时/瓶颈负荷率">标准工时</button>
             </div>
+            <ChartToolbarActions
+              containerRef={chartCardRef}
+              fileName={`产销平衡大盘_${category === 'all' ? '全公司' : category}`}
+              title={`${category === 'all' ? '全公司' : `${category}品类`}产销平衡大盘`}
+              onExportResult={(ok, msg) => pushToast(ok ? 'ok' : 'err', msg)}
+            />
           </div>
         </div>
 
@@ -1057,7 +1120,7 @@ export default function CockpitPage() {
             </>
           ) : (
             <>
-              <span><i className="is-inventory" />预计在库库存（W50 起点在库 {fmtNum(kpis.inventory_on_hand_qty, 0)} 箱 · 在途 {fmtNum(kpis.inventory_transit_qty, 0)} 箱）</span>
+              <span><i className="is-inventory" />预计在库库存（当前起点在库 {fmtNum(kpis.inventory_on_hand_qty, 0)} 箱 · 在途 {fmtNum(kpis.inventory_transit_qty, 0)} 箱）</span>
               <span><i className="is-safety" />安全库存线</span>
             </>
           )}
@@ -1400,7 +1463,7 @@ export default function CockpitPage() {
                         theme="light"
                         title={row.week ? (granularity === 'quarter' ? `${row.axis || '—'} · 全网库存` : formatWeekTooltipTitle(row.week, row.phase === 'history' ? 'history' : 'forecast', anchorWeek, granularity, '未来预测')) : `${row.axis || '—'} · 全网库存`}
                         rows={[
-                          { label: row.week === anchorWeek ? 'W50 起点在库' : '预计在库库存', value: `${fmtNum(row.inventory, tooltipDecimals)} ${chartUnit}`, color: '#2563eb', bold: true },
+                          { label: row.week === anchorWeek ? '当前起点在库' : '预计在库库存', value: `${fmtNum(row.inventory, tooltipDecimals)} ${chartUnit}`, color: '#2563eb', bold: true },
                           ...(row.week === anchorWeek
                             ? [{ label: '当前在途库存', value: `${fmtNum(kpis.inventory_transit_qty * chartFactor, tooltipDecimals)} ${chartUnit}`, color: '#0ea5e9' }]
                             : []),

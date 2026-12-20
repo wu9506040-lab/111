@@ -2174,7 +2174,7 @@ def get_inventory_health_v3(
                 cur_yes = round(cur_yes + inflow_yes - w_dem_yes, 0)
                 proj_8w.append(
                     {
-                        "week": f"W+{w_idx} ({wk_dt.strftime('%m/%d')})",
+                        "week": f"{wk_dt.strftime('%y年%m/%d')}" if (wk_dt.year != range_start.year and wk_dt.month == 1 and wk_dt.day <= 7) else wk_dt.strftime("%m/%d"),
                         "week_start": wk_dt.isoformat(),
                         "week_end": (wk_dt + timedelta(days=6)).isoformat(),
                         "beg_no": beg_no,
@@ -2211,7 +2211,12 @@ def get_inventory_health_v3(
                 if first_neg_idx is None:
                     days_to_out = None
                     first_ss_idx = next((i for i, p in enumerate(proj_8w) if float(p["no_action"]) < float(p["safety_line"])), None)
-                    cross_label = f"W+{first_ss_idx + 1} 低于安全线" if first_ss_idx is not None else f"{eff_weeks} 周内不断货"
+                    if first_ss_idx is not None:
+                        _ss_ws = str(proj_8w[first_ss_idx].get("week_start") or "")
+                        _ss_tag = f"{_ss_ws[5:7]}/{_ss_ws[8:10]}周" if len(_ss_ws) >= 10 else str(proj_8w[first_ss_idx].get("week") or "")
+                        cross_label = f"{_ss_tag} 低于安全线"
+                    else:
+                        cross_label = f"{eff_weeks} 周内不断货"
                     title = f"{target_wh['warehouse_name']} 低于安全库存（{eff_weeks} 周内暂不断货）· 缺口 {int(gap_qty):,} {sinfo['unit']}"
                 else:
                     prev_balance = float(target_wh["on_hand"]) if first_neg_idx == 0 else float(proj_8w[first_neg_idx - 1]["no_action"])
@@ -2219,7 +2224,8 @@ def get_inventory_health_v3(
                     net_drain = max(0.1, float(wk_p["demand"]) - float(wk_p["inflow_no"]))
                     day_in_wk = max(0.0, min(7.0, prev_balance / (net_drain / 7.0)))
                     days_to_out = max(1, int(math.ceil(first_neg_idx * 7 + day_in_wk)))
-                    cross_label = f"W+{first_neg_idx + 1}"
+                    _neg_ws = str(wk_p.get("week_start") or "")
+                    cross_label = f"{_neg_ws[5:7]}/{_neg_ws[8:10]}周" if len(_neg_ws) >= 10 else str(wk_p.get("week") or "")
                     title = f"{target_wh['warehouse_name']} 预计 {days_to_out} 天内断货（{cross_label} 拐点）· 缺口 {int(gap_qty):,} {sinfo['unit']}"
                 trucks_calc = int(math.ceil(rec_transfer / max(1.0, cases_per_truck))) if rec_transfer > 0 else 0
                 freight_yuan = round(trucks_calc * freight_truck, 0)

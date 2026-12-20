@@ -27,6 +27,7 @@ def _load_dotenv(path: Path) -> None:
 _load_dotenv(PROJECT_ROOT / ".env")
 
 # 品牌集中配置：改这里（或同名环境变量）即可整体换名，业务代码禁止再硬编码产品名
+APP_VERSION = "12.5.4"
 BRAND_NAME = os.getenv("APP_BRAND_NAME", "产销一体智能平台")
 BRAND_SHORT_NAME = os.getenv("APP_BRAND_SHORT_NAME", "产销一体")
 BRAND_TAGLINE = os.getenv("APP_BRAND_TAGLINE", "需求预测 · 库存齐套 · 智能排产")
@@ -53,7 +54,6 @@ class Settings:
     seed_data_dir: Path
     llm: LLMSettings
     database_url: str = ""
-    redis_url: str = ""
     platform_env: str = "development"
     allow_demo_role_switch: bool = True
     max_upload_mb: int = 20
@@ -106,7 +106,6 @@ def get_settings() -> Settings:
         seed_data_dir=seed_dir,
         llm=llm,
         database_url=os.environ.get("DATABASE_URL", "").strip(),
-        redis_url=os.environ.get("REDIS_URL", "").strip(),
         platform_env=platform_env,
         allow_demo_role_switch=allow_demo_switch,
         max_upload_mb=int(os.environ.get("PLATFORM_MAX_UPLOAD_MB", "20")),

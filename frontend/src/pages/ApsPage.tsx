@@ -29,7 +29,7 @@ import {
 import { LockIcon } from '../components/Icons';
 import { RichHoverCard, type RichHoverContent } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
-import { useAppContext } from '../store/AppContext';
+import { useAppContext, useAsOfDate, useFactoryLabel } from '../store/AppContext';
 import { downloadCsv } from '../utils/csv';
 
 interface LineCapacityItem {
@@ -470,6 +470,8 @@ export default function ApsPage() {
     simState, applySimApsOverride,
     sandbox, startSandbox, startEventSandbox, runSandboxOp, undoSandboxOp,
   } = useAppContext();
+  const asOfDate = useAsOfDate();
+  const factoryLabel = useFactoryLabel();
 
   const [highlightMoId, setHighlightMoId] = useState<string>('');
   const [directEditMode, setDirectEditMode] = useState<boolean>(false);
@@ -727,7 +729,7 @@ export default function ApsPage() {
     const base = plan?.maint_blocks ?? [];
     if (!isLegacySimMode || !activeSim || !Array.isArray(activeSim.maint_blocks) || !activeSim.maint_blocks.length) return base;
     const hpd = allJobs[0]?.axis_hours_per_day || 8;
-    const startIso = effectiveData?.start_date || '2026-12-07';
+    const startIso = effectiveData?.start_date || asOfDate;
     const extra: TimelineBlock[] = activeSim.maint_blocks.map((mb) => {
       const sd = String(mb.start_date || startIso).slice(0, 10);
       const dayDiff = Math.max(0, Math.min(horizonDays - 1, Math.round((Date.parse(sd) - Date.parse(startIso)) / 86400000)));
@@ -808,7 +810,7 @@ export default function ApsPage() {
         .map((j) => ({
           mo_id: j.mo_id,
           factory_code: j.factory_code || 'DG',
-          workshop_name: `${j.factory_code === 'FS' ? '佛山二厂' : '东莞一厂'}·包装生产车间`,
+          workshop_name: `${factoryLabel(j.factory_code)}·包装生产车间`,
           line_code: j.line_code,
           line_name: j.line_name,
           start_date: j.start_date,
@@ -1579,7 +1581,7 @@ export default function ApsPage() {
   }
 
   function shiftGanttStart(deltaDays: number) {
-    const base = new Date(`${ganttStart || effectiveData?.start_date || '2026-12-07'}T00:00:00`);
+    const base = new Date(`${ganttStart || effectiveData?.start_date || asOfDate}T00:00:00`);
     base.setDate(base.getDate() + deltaDays);
     const nextStart = base.toISOString().slice(0, 10);
     setGanttStart(nextStart);
@@ -2982,7 +2984,7 @@ export default function ApsPage() {
 
           {/* 14 天日期表头 */}
           <div className="v3-gantt-days-row">
-            <div className="v3-gantt-lane-col is-sub">东莞一厂 / 佛山二厂（{lines.length} 线）</div>
+            <div className="v3-gantt-lane-col is-sub">{Array.from(new Set(lines.map((l) => factoryLabel(l.factory_code)))).join(' / ') || '全厂产线'}（{lines.length} 线）</div>
             <div className="v3-gantt-days-grid" style={{ gridTemplateColumns: `repeat(${horizonDays}, minmax(${horizonDays > 21 ? 46 : 0}px, 1fr))` }}>
               {dayLabels.map((d, idx) => (
                 <div
@@ -4662,7 +4664,7 @@ export default function ApsPage() {
                       <strong>🚀 同步最新需求与三仓库存 · 重建弹性工单并全线精排</strong>
                       <span className="pill pill-warn">全链路刷新</span>
                     </div>
-                    <small>先按最新共识预测 + 客户实单 + 效期可用现货 + 安全库存重算净需求并补齐 D{freezeDays + 1}–D14 弹性工单，再全线精排并回传供需。</small>
+                    <small>先按最新共识预测 + 客户实单 + 效期可用现货 + 安全库存重算净需求并补齐 D{freezeDays + 1}–D{horizonDays} 弹性工单，再全线精排并回传供需。</small>
                   </div>
                 </label>
               </div>

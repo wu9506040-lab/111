@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiDelete, apiGet, apiPost, apiPostForm, apiPut } from '../api/client';
 
 export interface LocalUser {
@@ -1293,67 +1293,136 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [simState.result, simState.affected, simState.apsDraftEdited, currentUser.display_name, pushToast, refreshAll],
   );
 
-  return (
-    <AppContext.Provider
-      value={{
-        meta,
-        factory,
-        setFactory,
-        mode,
-        setMode,
-        version,
-        setVersion,
-        selectedSku,
-        setSelectedSku,
-        aiOpen,
-        setAiOpen,
-        pendingPrompt,
-        askAiWith,
-        consumePendingPrompt,
-        toasts,
-        pushToast,
-        dismissToast,
-        refreshTick,
-        refreshAll,
-        users,
-        currentUser,
-        switchUser,
-        loginUser,
-        canAct,
-        roleDenyReason,
-        simState,
-        openGlobalSim,
-        exitGlobalSim,
-        resetGlobalSim,
-        runGlobalSimEvent,
-        recomputeGlobalSim,
-        applySimApsOverride,
-        updateSimStrategies,
-        setSimAffected,
-        setApsDraftEdited,
-        publishGlobalSim,
-        sandbox,
-        startSandbox,
-        startEventSandbox,
-        selectSandboxCandidate,
-        setSandboxComposerOpen,
-        runSandboxOp,
-        undoSandboxOp,
-        commitSandbox,
-        rollbackLastCommit,
-        dismissCommitReceipt,
-        discardSandbox,
-        addBasketItem,
-        importBasketItems,
-        updateBasketItem,
-        removeBasketItem,
-        clearBasket,
-        evaluateBasket,
-      }}
-    >
-      {children}
-    </AppContext.Provider>
+  const contextValue = useMemo<AppContextValue>(
+    () => ({
+      meta,
+      factory,
+      setFactory,
+      mode,
+      setMode,
+      version,
+      setVersion,
+      selectedSku,
+      setSelectedSku,
+      aiOpen,
+      setAiOpen,
+      pendingPrompt,
+      askAiWith,
+      consumePendingPrompt,
+      toasts,
+      pushToast,
+      dismissToast,
+      refreshTick,
+      refreshAll,
+      users,
+      currentUser,
+      switchUser,
+      loginUser,
+      canAct,
+      roleDenyReason,
+      simState,
+      openGlobalSim,
+      exitGlobalSim,
+      resetGlobalSim,
+      runGlobalSimEvent,
+      recomputeGlobalSim,
+      applySimApsOverride,
+      updateSimStrategies,
+      setSimAffected,
+      setApsDraftEdited,
+      publishGlobalSim,
+      sandbox,
+      startSandbox,
+      startEventSandbox,
+      selectSandboxCandidate,
+      setSandboxComposerOpen,
+      runSandboxOp,
+      undoSandboxOp,
+      commitSandbox,
+      rollbackLastCommit,
+      dismissCommitReceipt,
+      discardSandbox,
+      addBasketItem,
+      importBasketItems,
+      updateBasketItem,
+      removeBasketItem,
+      clearBasket,
+      evaluateBasket,
+    }),
+    [
+      meta,
+      factory,
+      mode,
+      version,
+      selectedSku,
+      aiOpen,
+      pendingPrompt,
+      askAiWith,
+      consumePendingPrompt,
+      toasts,
+      pushToast,
+      dismissToast,
+      refreshTick,
+      refreshAll,
+      users,
+      currentUser,
+      switchUser,
+      loginUser,
+      canAct,
+      roleDenyReason,
+      simState,
+      openGlobalSim,
+      exitGlobalSim,
+      resetGlobalSim,
+      runGlobalSimEvent,
+      recomputeGlobalSim,
+      applySimApsOverride,
+      updateSimStrategies,
+      setSimAffected,
+      setApsDraftEdited,
+      publishGlobalSim,
+      sandbox,
+      startSandbox,
+      startEventSandbox,
+      selectSandboxCandidate,
+      setSandboxComposerOpen,
+      runSandboxOp,
+      undoSandboxOp,
+      commitSandbox,
+      rollbackLastCommit,
+      dismissCommitReceipt,
+      discardSandbox,
+      addBasketItem,
+      importBasketItems,
+      updateBasketItem,
+      removeBasketItem,
+      clearBasket,
+      evaluateBasket,
+    ],
   );
+
+  return <AppContext.Provider value={contextValue}>{children}</AppContext.Provider>;
+}
+
+/** 返回当前系统计划基准日（优先来自 meta.enterprise.as_of_date，绝不硬编码历史日期）。 */
+export function useAsOfDate(): string {
+  const { meta } = useAppContext();
+  return meta?.enterprise?.as_of_date || new Date().toISOString().slice(0, 10);
+}
+
+/** 根据工厂代码动态返回主数据中的工厂中文名称（绝不硬编码二元三目）。 */
+export function useFactoryLabel(): (code: string | null | undefined) => string {
+  const { meta } = useAppContext();
+  return useMemo(() => {
+    const map = new Map<string, string>();
+    (meta?.factories || []).forEach((f) => {
+      map.set(f.factory_code, f.factory_name);
+    });
+    return (code: string | null | undefined) => {
+      if (!code || code === 'all') return '全部工厂';
+      return map.get(code) || code;
+    };
+  }, [meta?.factories]);
 }
 
 export function useAppContext(): AppContextValue {

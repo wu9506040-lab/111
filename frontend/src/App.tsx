@@ -1,8 +1,9 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { ReactNode, Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { apiGet, apiPost } from './api/client';
 import { BRAND } from './brand';
 import AiSidebar from './components/AiSidebar';
+import ErrorBoundary from './components/ErrorBoundary';
 import GlobalSimBar from './components/GlobalSimBar';
 import IntelRadarDrawer, { type IntelFeedResponse, type IntelSummary } from './components/IntelRadarDrawer';
 import NotificationCenter from './components/NotificationCenter';
@@ -96,6 +97,31 @@ function RailIcon({ name }: { name: NavItem['icon'] }) {
   }
 }
 
+function RequireRole({
+  path,
+  allowedRoutes,
+  role,
+  onDenied,
+  children,
+}: {
+  path: string;
+  allowedRoutes: string[];
+  role: string;
+  onDenied: (msg: string) => void;
+  children: ReactNode;
+}) {
+  const allowed = path === '/' || allowedRoutes.includes(path);
+  useEffect(() => {
+    if (!allowed) {
+      onDenied(`当前身份「${role}」无权访问 ${path}，已返回总览页`);
+    }
+  }, [allowed, path, role, onDenied]);
+  if (!allowed) {
+    return <Navigate to="/" replace />;
+  }
+  return <>{children}</>;
+}
+
 function ShellLayout() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
@@ -126,6 +152,8 @@ function ShellLayout() {
   const [recalcBusy, setRecalcBusy] = useState(false);
   const [loginName, setLoginName] = useState('admin');
   const [loginPwd, setLoginPwd] = useState('123456');
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [weatherOpen, setWeatherOpen] = useState(false);
   const [intelOpen, setIntelOpen] = useState(false);
   const [intelSummary, setIntelSummary] = useState<IntelSummary | null>(null);
@@ -145,16 +173,22 @@ function ShellLayout() {
   };
 
   useEffect(() => {
-    if (pathname !== '/' && !allowedRoutes.includes(pathname)) {
-      pushToast('warn', `当前身份「${currentUser.role}」无权访问 ${pathname}，已返回总览页`);
-      navigate('/', { replace: true });
-    }
-  }, [pathname, allowedRoutes, currentUser.role, navigate, pushToast]);
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
+    let timer: number | undefined;
     const poll = () => {
-      apiGet<{ items: { job_id: string; title: string; progress_pct: number; stage_label: string; status: string }[] }>('/jobs', { limit: 3 })
+      if (document.hidden || !navigator.onLine) return;
+      apiGet<{ items: { job_id: string; title: string; progress_pct: number; stage_label: string; status: string }[] }>('/jobs', { limit: 3 }, { retries: 0 })
         .then((res) => {
           if (!alive) return;
           const running = (res.items || []).find((j) => j.status === 'running' || j.status === 'pending') || null;
@@ -167,11 +201,28 @@ function ShellLayout() {
         })
         .catch(() => {});
     };
+    const startTimer = () => {
+      if (timer !== undefined) window.clearInterval(timer);
+      timer = window.setInterval(poll, 8000);
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (timer !== undefined) {
+          window.clearInterval(timer);
+          timer = undefined;
+        }
+      } else {
+        poll();
+        startTimer();
+      }
+    };
     poll();
-    const timer = window.setInterval(poll, 8000);
+    startTimer();
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [pushToast]);
 
@@ -179,14 +230,21 @@ function ShellLayout() {
     const onEscapeClose = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       const masks = Array.from(document.querySelectorAll<HTMLElement>('.modal-backdrop, .modal-mask, .cc-drawer-mask'));
-      const visible = masks.find((el) => {
-        const r = el.getBoundingClientRect();
-        const st = getComputedStyle(el);
-        return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden';
-      });
-      if (visible) {
+      const visible = masks
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          const st = getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden';
+        })
+        .sort((a, b) => {
+          const za = Number.parseInt(getComputedStyle(a).zIndex || '0', 10) || 0;
+          const zb = Number.parseInt(getComputedStyle(b).zIndex || '0', 10) || 0;
+          return zb - za;
+        });
+      const topMask = visible[0];
+      if (topMask) {
         e.preventDefault();
-        visible.click();
+        topMask.click();
       }
     };
     window.addEventListener('keydown', onEscapeClose, true);
@@ -224,16 +282,17 @@ function ShellLayout() {
 
   return (
     <div className="app-shell v125-shell">
+      <a href="#main-content" className="skip-link">跳转到主内容区</a>
       {/* 1 级全局左侧极简导航轨（64px 默认 / 196px 展开） */}
       <aside className={`v125-rail ${railExpanded ? 'is-expanded' : ''}`} aria-label="一级工作台导航">
         <button
           type="button"
           className="v125-rail-brand"
           onClick={() => navigate('/')}
-          title="MTS 智能产销决策平台"
+          title={BRAND.name}
         >
           <span className="brand-mark">{BRAND.logoChar}</span>
-          {railExpanded && <span className="v125-rail-brand-text">MTS 产销平台</span>}
+          {railExpanded && <span className="v125-rail-brand-text">{BRAND.shortName}</span>}
         </button>
 
         <nav className="v125-rail-nav" aria-label="一级工作台">
@@ -291,7 +350,7 @@ function ShellLayout() {
             <span className="v125-hdr-div" aria-hidden="true" />
 
             <div className="hdr-meta">
-              <select className="ctx-select ctx-select-sm" value={factory} onChange={(e) => setFactory(e.target.value)} title="工厂范围">
+              <select className="ctx-select ctx-select-sm" aria-label="工厂范围选择" value={factory} onChange={(e) => setFactory(e.target.value)} title="工厂范围">
                 <option value="all">全部工厂</option>
                 {(meta?.factories || []).map((f) => (
                   <option key={f.factory_code} value={f.factory_code}>
@@ -386,9 +445,12 @@ function ShellLayout() {
             {users.length > 0 ? (
               <select
                 className="user-chip"
+                aria-label="切换当前岗位身份"
                 value={currentUser.username}
                 onChange={(e) => {
-                  switchUser(e.target.value).catch(() => {});
+                  switchUser(e.target.value).catch((err) => {
+                    pushToast('err', `切换身份失败：${err instanceof Error ? err.message : '未知错误'}`);
+                  });
                 }}
                 title="切换当前角色身份（实时生效岗位权限并记录真实审计人）"
               >
@@ -411,24 +473,67 @@ function ShellLayout() {
           </div>
         </header>
 
+        {!isOnline && (
+          <div className="offline-banner" role="alert">
+            网络连接已断开，当前展示为本地缓存视图；恢复联网后将自动同步最新数据。
+          </div>
+        )}
+
         {(sandbox.active || Boolean(sandbox.lastCommitReceipt)) && <GlobalSimBar />}
 
         <div className="shell-body">
           <div className="main-col">
-            <main className="page-scroll">
-              <Suspense fallback={<div className="empty-state">页面模块加载中…</div>}>
-                <Routes>
-                  <Route path="/" element={<CockpitPage />} />
-                  <Route path="/demand" element={<DemandPage />} />
-                  <Route path="/sop" element={<SopPage />} />
-                  <Route path="/aps" element={<ApsPage />} />
-                  <Route path="/execution" element={<Navigate to="/aps" replace />} />
-                  <Route path="/config" element={<ConfigCenterPage />} />
-                  <Route path="/governance" element={<ConfigCenterPage />} />
-                  <Route path="/ops" element={<Navigate to="/config?tab=data" replace />} />
-                  <Route path="*" element={<Navigate to="/" replace />} />
-                </Routes>
-              </Suspense>
+            <main id="main-content" className="page-scroll">
+              <ErrorBoundary scope={pathname}>
+                <Suspense fallback={<div className="empty-state">页面模块加载中…</div>}>
+                  <Routes>
+                    <Route path="/" element={<CockpitPage />} />
+                    <Route
+                      path="/demand"
+                      element={
+                        <RequireRole path="/demand" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                          <DemandPage />
+                        </RequireRole>
+                      }
+                    />
+                    <Route
+                      path="/sop"
+                      element={
+                        <RequireRole path="/sop" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                          <SopPage />
+                        </RequireRole>
+                      }
+                    />
+                    <Route
+                      path="/aps"
+                      element={
+                        <RequireRole path="/aps" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                          <ApsPage />
+                        </RequireRole>
+                      }
+                    />
+                    <Route path="/execution" element={<Navigate to="/aps" replace />} />
+                    <Route
+                      path="/config"
+                      element={
+                        <RequireRole path="/config" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                          <ConfigCenterPage />
+                        </RequireRole>
+                      }
+                    />
+                    <Route
+                      path="/governance"
+                      element={
+                        <RequireRole path="/governance" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                          <ConfigCenterPage />
+                        </RequireRole>
+                      }
+                    />
+                    <Route path="/ops" element={<Navigate to="/config?tab=data" replace />} />
+                    <Route path="*" element={<Navigate to="/" replace />} />
+                  </Routes>
+                </Suspense>
+              </ErrorBoundary>
             </main>
           </div>
 
@@ -496,27 +601,49 @@ function ShellLayout() {
         <div style={{ fontSize: 12, color: 'var(--muted)' }}>
           演示账号：<code>admin</code> / <code>planner</code> / <code>scheduler</code> / <code>data_mgr</code>，默认密码 <code>123456</code>
         </div>
-        <label className="field-label">
-          用户名
-          <input className="text-input" value={loginName} onChange={(e) => setLoginName(e.target.value)} placeholder="用户名" />
-        </label>
-        <label className="field-label">
-          密码
-          <input className="text-input" type="password" value={loginPwd} onChange={(e) => setLoginPwd(e.target.value)} placeholder="密码" />
-        </label>
-        <button
-          className="btn btn-primary"
-          onClick={async () => {
+        <form
+          style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (loginBusy) return;
+            setLoginBusy(true);
             try {
               await loginUser(loginName, loginPwd);
               setLoginOpen(false);
             } catch (err) {
               pushToast('err', err instanceof Error ? err.message : '登录失败');
+            } finally {
+              setLoginBusy(false);
             }
           }}
         >
-          确认登录
-        </button>
+          <label className="field-label">
+            用户名
+            <input
+              className="text-input"
+              autoComplete="username"
+              value={loginName}
+              onChange={(e) => setLoginName(e.target.value)}
+              placeholder="用户名"
+              disabled={loginBusy}
+            />
+          </label>
+          <label className="field-label">
+            密码
+            <input
+              className="text-input"
+              type="password"
+              autoComplete="current-password"
+              value={loginPwd}
+              onChange={(e) => setLoginPwd(e.target.value)}
+              placeholder="密码"
+              disabled={loginBusy}
+            />
+          </label>
+          <button type="submit" className="btn btn-primary" disabled={loginBusy}>
+            {loginBusy ? '登录中…' : '确认登录'}
+          </button>
+        </form>
       </ModalShell>
 
       <WeatherCenterDrawer open={weatherOpen} onClose={() => setWeatherOpen(false)} />
@@ -527,11 +654,13 @@ function ShellLayout() {
       />
 
       {toasts.length > 0 && (
-        <div className="toast-stack">
+        <div className="toast-stack" role="status" aria-live="polite">
           {toasts.map((t) => (
             <div key={t.id} className={`toast-item toast-${t.kind}`}>
               <span>{t.text}</span>
               <button
+                type="button"
+                aria-label="关闭通知"
                 style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit', fontWeight: 700 }}
                 onClick={() => dismissToast(t.id)}
               >
@@ -547,10 +676,12 @@ function ShellLayout() {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <AppProvider>
-        <ShellLayout />
-      </AppProvider>
-    </BrowserRouter>
+    <ErrorBoundary scope="root">
+      <BrowserRouter>
+        <AppProvider>
+          <ShellLayout />
+        </AppProvider>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }

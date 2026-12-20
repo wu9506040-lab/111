@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "smart-mfg-plan-agent"
-version = "1.0.0"
+version = "12.5.4"
 description = "产销一体智能平台：需求预测 → 产销协同 → 智能排产 → 执行闭环"
 requires-python = ">=3.11,<4.0"
 dependencies = [
@@ -16,6 +16,8 @@ dependencies = [
   "numpy>=2.0,<3.0",
   "scipy>=1.13,<2.0",
   "lightgbm>=4.3,<5.0",
+  "ortools>=9.10,<10.0",
+  "pypdf>=4.0,<6.0",
   "openpyxl>=3.1,<4.0",
   "xlsxwriter>=3.2,<4.0",
   "httpx>=0.27,<1.0",

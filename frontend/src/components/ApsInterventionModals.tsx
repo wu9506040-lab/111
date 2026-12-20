@@ -1,3 +1,4 @@
+import { useAppContext, useAsOfDate } from '../store/AppContext';
 import { useEffect, useMemo, useState } from 'react';
 import { fmtNum } from '../api/client';
 
@@ -780,6 +781,7 @@ export function AddBackupLineModal({
     changeover_min: number;
   }) => void;
 }) {
+  const { meta } = useAppContext();
   const [lineName, setLineName] = useState('L7 备用高速包装线');
   const [factoryCode, setFactoryCode] = useState('DG');
   const [category, setCategory] = useState('通用');
@@ -814,9 +816,15 @@ export function AddBackupLineModal({
             </label>
             <label className="sim-field">
               <span>所属工厂</span>
-              <select value={factoryCode} onChange={(e) => setFactoryCode(e.target.value)}>
-                <option value="DG">东莞一厂 (DG)</option>
-                <option value="FS">佛山二厂 (FS)</option>
+              <select aria-label="所属工厂" value={factoryCode} onChange={(e) => setFactoryCode(e.target.value)}>
+                {(meta?.factories && meta.factories.length > 0
+                  ? meta.factories
+                  : [{ factory_code: 'DG', factory_name: '东莞一厂' }, { factory_code: 'FS', factory_name: '佛山二厂' }]
+                ).map((f) => (
+                  <option key={f.factory_code} value={f.factory_code}>
+                    {f.factory_name} ({f.factory_code})
+                  </option>
+                ))}
               </select>
             </label>
             <label className="sim-field">
@@ -893,7 +901,8 @@ export function CreateDowntimeModal({
     reason: string;
   }) => void;
 }) {
-  const todayDate = dayLabels[0]?.date || '2026-12-07';
+  const asOfDate = useAsOfDate();
+  const todayDate = dayLabels[0]?.date || asOfDate;
   const defaultFutureDate = dayLabels[4]?.date || todayDate;
   const [eventCat, setEventCat] = useState<'PM' | 'BD' | 'PdM'>('PM');
   const [lineCode, setLineCode] = useState(lines[0]?.line_code || 'L1');

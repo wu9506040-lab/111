@@ -1,3 +1,4 @@
+import { safeStorageGet } from '../utils/safeJson';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { apiDelete, apiGet, apiPost, apiPut, apiUpload, fmtNum } from '../api/client';
@@ -358,10 +359,8 @@ export default function ConfigCenterPage() {
       .then((res) => {
         const items = (res.items || []).map((it) => {
           if (it.feedback) return it;
-          try {
-            const raw = localStorage.getItem(`cc_trace_fb_${it.trace_id}`);
-            if (raw) return { ...it, feedback: JSON.parse(raw) as TraceFeedback };
-          } catch { /* ignore */ }
+          const cachedFb = safeStorageGet<TraceFeedback | null>(`cc_trace_fb_${it.trace_id}`, null);
+          if (cachedFb) return { ...it, feedback: cachedFb };
           return it;
         });
         setTraces(items);
@@ -853,10 +852,7 @@ export default function ConfigCenterPage() {
       const ev = await apiGet<TraceEvidence>(`/traces/${encodeURIComponent(traceId)}/evidence`);
       let fb = ev.feedback ?? null;
       if (!fb) {
-        try {
-          const raw = localStorage.getItem(`cc_trace_fb_${traceId}`);
-          if (raw) fb = JSON.parse(raw) as TraceFeedback;
-        } catch { /* ignore */ }
+        fb = safeStorageGet<TraceFeedback | null>(`cc_trace_fb_${traceId}`, null);
       }
       setTraceDetail({ ...ev, feedback: fb });
       setFbRating(fb?.rating ?? '');

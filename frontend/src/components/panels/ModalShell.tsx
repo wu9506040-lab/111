@@ -1,4 +1,4 @@
-import { ReactNode, useEffect } from 'react';
+import { ReactNode, useEffect, useRef } from 'react';
 
 interface ModalShellProps {
   open: boolean;
@@ -19,19 +19,25 @@ export function ModalShell({
   headerActions,
   children,
 }: ModalShellProps) {
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    prevFocusRef.current = document.activeElement as HTMLElement | null;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      prevFocusRef.current?.focus?.();
+    };
   }, [open, onClose]);
 
   if (!open) return null;
 
   return (
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
+    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label={title}>
       <div className="modal-panel" style={{ width }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
@@ -40,7 +46,7 @@ export function ModalShell({
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none' }}>
             {headerActions}
-            <button className="btn btn-sm btn-ghost" onClick={onClose} title="按 ESC 关闭">
+            <button type="button" className="btn btn-sm btn-ghost" onClick={onClose} title="按 ESC 关闭" aria-label={`关闭${title}`}>
               关闭
             </button>
           </div>

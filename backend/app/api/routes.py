@@ -536,6 +536,56 @@ def meta_context() -> dict[str, Any]:
 # ============================================================================
 
 
+
+def _validate_date_range(start_date: str | None, end_date: str | None) -> Any | None:
+    """严格校验起止日期格式与先后顺序，防止非法或倒挂日期静默返回 200。"""
+    from datetime import date as _date
+
+    s_dt = None
+    e_dt = None
+    if start_date is not None and str(start_date).strip() != "":
+        try:
+            s_dt = _date.fromisoformat(str(start_date).strip()[:10])
+        except ValueError:
+            return err("INVALID_DATE_FORMAT", f"开始日期格式无效：{start_date}（应为 YYYY-MM-DD）", 422)
+    if end_date is not None and str(end_date).strip() != "":
+        try:
+            e_dt = _date.fromisoformat(str(end_date).strip()[:10])
+        except ValueError:
+            return err("INVALID_DATE_FORMAT", f"结束日期格式无效：{end_date}（应为 YYYY-MM-DD）", 422)
+    if s_dt is not None and e_dt is not None and s_dt > e_dt:
+        return err("INVALID_DATE_RANGE", f"日期区间倒挂：开始日期 {s_dt.isoformat()} 晚于结束日期 {e_dt.isoformat()}", 422)
+    return None
+
+
+def _validate_factory(conn: Any, factory: str | None) -> Any | None:
+    """校验工厂编码是否存在（all/空值除外），防止不存在工厂静默返回全 0 数据。"""
+    f = (factory or "").strip()
+    if not f or f.lower() == "all":
+        return None
+    row = conn.execute(
+        "SELECT 1 FROM factories WHERE factory_code = ? OR factory_name = ? LIMIT 1",
+        (f, f),
+    ).fetchone()
+    if row is None:
+        return err("INVALID_FACTORY", f"未找到工厂编码：{f}", 422)
+    return None
+
+
+def _validate_warehouse(conn: Any, warehouse: str | None) -> Any | None:
+    """校验仓库编码是否存在（all/空值除外），防止不存在仓库被静默忽略。"""
+    w = (warehouse or "").strip()
+    if not w or w.lower() == "all":
+        return None
+    row = conn.execute(
+        "SELECT 1 FROM warehouses WHERE warehouse_code = ? OR warehouse_name = ? LIMIT 1",
+        (w, w),
+    ).fetchone()
+    if row is None:
+        return err("INVALID_WAREHOUSE", f"未找到仓库编码：{w}", 422)
+    return None
+
+
 @router.get("/cockpit/overview")
 def cockpit_overview(
     version: str | None = Query(default=None),
@@ -545,8 +595,12 @@ def cockpit_overview(
     horizon_weeks: int = Query(default=12, ge=4, le=64),
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),
-) -> dict[str, Any]:
+) -> Any:
+    if (bad := _validate_date_range(start_date, end_date)) is not None:
+        return bad
     with db_session() as conn:
+        if (bad_f := _validate_factory(conn, factory)) is not None:
+            return bad_f
         res = cockpit.get_cockpit_overview(
             conn,
             version=version,
@@ -596,8 +650,12 @@ def demand_scope(
     horizon_weeks: int = Query(default=8, ge=2, le=52),
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),
-) -> dict[str, Any]:
+) -> Any:
+    if (bad := _validate_date_range(start_date, end_date)) is not None:
+        return bad
     with db_session() as conn:
+        if (bad_f := _validate_factory(conn, factory)) is not None:
+            return bad_f
         return ok(
             consensus.get_scope(
                 conn,
@@ -663,8 +721,12 @@ def demand_consensus(
     horizon_weeks: int = Query(default=8, ge=2, le=52),
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),
-) -> dict[str, Any]:
+) -> Any:
+    if (bad := _validate_date_range(start_date, end_date)) is not None:
+        return bad
     with db_session() as conn:
+        if (bad_f := _validate_factory(conn, factory)) is not None:
+            return bad_f
         return ok(
             consensus.get_consensus_board(
                 conn,
@@ -1205,8 +1267,14 @@ def sop_health_v3(
     horizon_weeks: int = Query(default=8, ge=2, le=52),
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),
-) -> dict[str, Any]:
+) -> Any:
+    if (bad := _validate_date_range(start_date, end_date)) is not None:
+        return bad
     with db_session() as conn:
+        if (bad_f := _validate_factory(conn, factory)) is not None:
+            return bad_f
+        if (bad_w := _validate_warehouse(conn, warehouse)) is not None:
+            return bad_w
         return ok(
             _call_with_supported_kwargs(
                 sop.get_inventory_health_v3,

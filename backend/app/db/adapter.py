@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
+
 import contextlib
 import re
 import sqlite3
 import threading
 import uuid
 import zlib
+
+_logger = logging.getLogger(__name__)
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -269,8 +273,8 @@ class PgCompatConnection:
         if self.in_transaction:
             try:
                 self._conn.rollback()
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning("PgCompatConnection.close rollback failed: %s", exc)
         if self._pool is not None:
             self._pool.putconn(self._conn)
         else:
@@ -296,8 +300,8 @@ def safe_execute_optional(conn: Any, sql: str, params: tuple[Any, ...] | list[An
             try:
                 conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
                 conn.execute(f"RELEASE SAVEPOINT {sp}")
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning("safe_execute_optional rollback to savepoint %s failed: %s", sp, exc)
             return None
     try:
         return conn.execute(sql, params)
@@ -331,7 +335,8 @@ def acquire_distributed_lock(conn: Any, lock_name: str, ttl_seconds: int = 120) 
             (k, str(exp_ts), str(now_ts)),
         )
         return True
-    except Exception:
+    except Exception as exc:
+        _logger.warning("acquire_distributed_lock fallback for %s failed: %s", lock_name, exc)
         return True
 
 
@@ -346,7 +351,7 @@ def bootstrap_lock(conn: Any, lock_name: str = "platform_bootstrap") -> Iterator
         finally:
             try:
                 conn.execute("SELECT pg_advisory_unlock(?)", (lock_key,))
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning("bootstrap_lock unlock failed for %s: %s", lock_name, exc)
     else:
         yield

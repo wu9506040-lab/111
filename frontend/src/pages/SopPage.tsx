@@ -1,3 +1,4 @@
+import { isAbortError } from '../api/client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -466,7 +467,7 @@ export default function SopPage() {
       pushToast('err', sopDateCheck.error || '起止日期无效');
       return () => {};
     }
-    let alive = true;
+    const ctrl = new AbortController();
     setLoading(true);
     Promise.all([
       apiGet<InventoryHealthResponse>('/sop/health', {
@@ -477,24 +478,25 @@ export default function SopPage() {
         horizon_weeks: horizonWeeks,
         start_date: startDate || undefined,
         end_date: endDate || undefined,
-      }),
+      }, { signal: ctrl.signal }),
       apiGet<MaterialsV3Response>('/sop/materials-v3', {
         version: version || undefined,
         factory,
-      }),
+      }, { signal: ctrl.signal }),
     ])
       .then(([hRes, mRes]) => {
-        if (!alive) return;
+        if (ctrl.signal.aborted) return;
         setHealth(hRes);
         setMatData(mRes);
       })
       .catch((e: unknown) => {
-        if (alive) pushToast('err', `库存健康数据加载失败：${e instanceof Error ? e.message : '未知错误'}`);
+        if (isAbortError(e) || ctrl.signal.aborted) return;
+        pushToast('err', `库存健康数据加载失败：${e instanceof Error ? e.message : '未知错误'}`);
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (!ctrl.signal.aborted) setLoading(false);
       });
-    return () => { alive = false; };
+    return () => { ctrl.abort(); };
   }, [version, factory, whFilter, catFilter, horizonWeeks, startDate, endDate, sopDateCheck.valid, pushToast]);
 
   useEffect(() => {
@@ -918,6 +920,23 @@ export default function SopPage() {
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>
+              {(whFilter !== 'all' || catFilter !== 'all' || Boolean(startDate || endDate) || horizonWeeks !== 8) && (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  data-reset-filters="1"
+                  onClick={() => {
+                    setWhFilter('all');
+                    setCatFilter('all');
+                    setStartDate('');
+                    setEndDate('');
+                    setHorizonWeeks(8);
+                  }}
+                  title="恢复默认筛选条件"
+                >
+                  重置筛选
+                </button>
+              )}
             </>
           )}
           <button className="btn btn-sm" onClick={handleExportCsv}>导出 CSV</button>

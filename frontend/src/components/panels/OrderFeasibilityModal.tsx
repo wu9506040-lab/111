@@ -108,7 +108,29 @@ export function OrderFeasibilityModal({ open, onClose, onCommitted }: { open: bo
             </div>
             <div style={{ color: 'var(--ink-2)', lineHeight: 1.65 }}>{res.reply_script}</div>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-soft"
+              title="为当前意向单临时预占 ATP 可用库存 24 小时，防止并发多销售超卖"
+              onClick={async () => {
+                try {
+                  const peg = await apiPost<{ peg_id: string; expires_at?: string }>('/orders/soft-pegs', {
+                    sku_id: res.parsed.sku_id || String(res.commit_payload?.sku_id || 'SKU-1001'),
+                    qty: Number(res.parsed.qty || res.commit_payload?.qty || 100),
+                    customer: String(res.commit_payload?.customer || '重点客户意向单'),
+                    requested_due_date: res.parsed.due_date || '',
+                    ttl_hours: 24,
+                  });
+                  pushToast('ok', `已创建 24h ATP 临时预占（${peg.peg_id}），到期自动释放`);
+                  refreshAll();
+                } catch (e) {
+                  pushToast('err', e instanceof Error ? e.message : '临时预占失败');
+                }
+              }}
+            >
+              🔒 一键临时预占 (24h)
+            </button>
             <button
               className="btn btn-primary"
               disabled={!canCommit}

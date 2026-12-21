@@ -3113,15 +3113,61 @@ def approve_drp_proposals(
                     raise ValueError("调出仓或调入仓库存记录不存在")
                 if float(src["on_hand"] or 0.0) < qty:
                     raise ValueError(f"调出仓可用箱数 {float(src['on_hand']):,.0f} 不足，无法调拨 {qty:,.0f} 箱")
+                from backend.app.core.industry_packs import is_capability_enabled
+                use_transit = is_capability_enabled(conn, "cap_transit_drp")
                 conn.execute(
                     "UPDATE warehouse_sku_stock SET on_hand = on_hand - ? WHERE sku_id = ? AND warehouse_code = ?",
                     (qty, p["sku_id"], p["from_warehouse_code"]),
                 )
-                conn.execute(
-                    "UPDATE warehouse_sku_stock SET on_hand = on_hand + ? WHERE sku_id = ? AND warehouse_code = ?",
-                    (qty, p["sku_id"], p["to_warehouse_code"]),
-                )
-                result.update({"moved_qty": qty, "route_id": p["route_id"], "trucks_share": p.get("allocated_freight_yuan", 0)})
+                if use_transit:
+                    _ensure_drp_transit_table(conn)
+                    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(warehouse_sku_stock)").fetchall()}
+                    if "in_transit" in cols:
+                        conn.execute(
+                            "UPDATE warehouse_sku_stock SET in_transit = COALESCE(in_transit, 0) + ? WHERE sku_id = ? AND warehouse_code = ?",
+                            (qty, p["sku_id"], p["to_warehouse_code"]),
+                        )
+                    t_days = max(1, int(round(float(p.get("transit_days") or 2))))
+                    ship_d = date.fromisoformat(_as_of_day(conn))
+                    eta_d = (ship_d + timedelta(days=t_days)).isoformat()
+                    tid = f"TRN-{pid[-8:]}" if len(pid) >= 8 else f"TRN-{pid}"
+                    conn.execute(
+                        "INSERT OR REPLACE INTO drp_transit_orders "
+                        "(transit_id, proposal_id, route_id, sku_id, sku_name, from_warehouse_code, to_warehouse_code, qty, transit_days, ship_date, eta_date, status, freight_yuan, actor, created_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            tid,
+                            pid,
+                            str(p.get("route_id") or ""),
+                            str(p["sku_id"]),
+                            str(p.get("sku_name") or p["sku_id"]),
+                            str(p["from_warehouse_code"]),
+                            str(p["to_warehouse_code"]),
+                            qty,
+                            t_days,
+                            ship_d.isoformat(),
+                            eta_d,
+                            "in_transit",
+                            float(p.get("allocated_freight_yuan") or 0.0),
+                            actor,
+                            now_iso(),
+                        ),
+                    )
+                    result.update({
+                        "moved_qty": qty,
+                        "mode": "in_transit",
+                        "transit_id": tid,
+                        "transit_days": t_days,
+                        "eta_date": eta_d,
+                        "route_id": p["route_id"],
+                        "trucks_share": p.get("allocated_freight_yuan", 0),
+                    })
+                else:
+                    conn.execute(
+                        "UPDATE warehouse_sku_stock SET on_hand = on_hand + ? WHERE sku_id = ? AND warehouse_code = ?",
+                        (qty, p["sku_id"], p["to_warehouse_code"]),
+                    )
+                    result.update({"moved_qty": qty, "mode": "instant", "route_id": p["route_id"], "trucks_share": p.get("allocated_freight_yuan", 0)})
             elif kind == "produce":
                 base_day = date.fromisoformat(_as_of_day(conn))
                 due_dt = base_day + timedelta(days=4)
@@ -3185,6 +3231,114 @@ def approve_drp_proposals(
         "plan": get_drp_plan(conn, factory=factory),
         "health": get_inventory_health_v3(conn, factory=factory),
     }
+
+
+
+
+def _ensure_drp_transit_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS drp_transit_orders ("
+        "transit_id TEXT PRIMARY KEY, "
+        "proposal_id TEXT NOT NULL DEFAULT '', "
+        "route_id TEXT NOT NULL DEFAULT '', "
+        "sku_id TEXT NOT NULL, "
+        "sku_name TEXT NOT NULL DEFAULT '', "
+        "from_warehouse_code TEXT NOT NULL, "
+        "to_warehouse_code TEXT NOT NULL, "
+        "qty REAL NOT NULL DEFAULT 0, "
+        "transit_days INTEGER NOT NULL DEFAULT 2, "
+        "ship_date TEXT NOT NULL DEFAULT '', "
+        "eta_date TEXT NOT NULL DEFAULT '', "
+        "status TEXT NOT NULL DEFAULT 'in_transit', "
+        "freight_yuan REAL NOT NULL DEFAULT 0, "
+        "actor TEXT NOT NULL DEFAULT '', "
+        "created_at TEXT NOT NULL DEFAULT '', "
+        "received_at TEXT NOT NULL DEFAULT '', "
+        "received_by TEXT NOT NULL DEFAULT '')"
+    )
+
+
+def list_drp_transit_orders(conn: sqlite3.Connection, *, status: str = "all") -> dict[str, Any]:
+    """查询 DRP 在途调拨单列表与在途汇总。"""
+    _ensure_drp_transit_table(conn)
+    if status and status != "all":
+        rows = conn.execute(
+            "SELECT * FROM drp_transit_orders WHERE status = ? ORDER BY created_at DESC",
+            (status,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM drp_transit_orders ORDER BY CASE WHEN status='in_transit' THEN 0 ELSE 1 END, created_at DESC"
+        ).fetchall()
+    items = [dict(r) for r in rows]
+    in_transit_items = [x for x in items if x.get("status") == "in_transit"]
+    received_items = [x for x in items if x.get("status") == "received"]
+    return {
+        "items": items,
+        "summary": {
+            "total": len(items),
+            "in_transit_count": len(in_transit_items),
+            "in_transit_qty": round(sum(float(x.get("qty") or 0.0) for x in in_transit_items), 1),
+            "received_count": len(received_items),
+            "total_freight_yuan": round(sum(float(x.get("freight_yuan") or 0.0) for x in items), 1),
+        },
+    }
+
+
+def receive_drp_transit_order(
+    conn: sqlite3.Connection,
+    *,
+    transit_id: str,
+    actor: str = "收货仓管员",
+) -> dict[str, Any]:
+    """确认在途调拨单到货入库：扣减目的仓 in_transit，增加目的仓 on_hand。"""
+    from backend.app.db.connection import now_iso
+
+    _ensure_drp_transit_table(conn)
+    row = conn.execute(
+        "SELECT * FROM drp_transit_orders WHERE transit_id = ?",
+        (transit_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"未找到在途调拨单：{transit_id}")
+    order = dict(row)
+    if order["status"] == "received":
+        return {"ok": True, "already_received": True, "order": order}
+    qty = float(order["qty"] or 0.0)
+    sku_id = str(order["sku_id"])
+    dst_wh = str(order["to_warehouse_code"])
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(warehouse_sku_stock)").fetchall()}
+    if "in_transit" in cols:
+        conn.execute(
+            "UPDATE warehouse_sku_stock SET in_transit = MAX(0, COALESCE(in_transit, 0) - ?), on_hand = on_hand + ? "
+            "WHERE sku_id = ? AND warehouse_code = ?",
+            (qty, qty, sku_id, dst_wh),
+        )
+    else:
+        conn.execute(
+            "UPDATE warehouse_sku_stock SET on_hand = on_hand + ? WHERE sku_id = ? AND warehouse_code = ?",
+            (qty, sku_id, dst_wh),
+        )
+    ts = now_iso()
+    conn.execute(
+        "UPDATE drp_transit_orders SET status = 'received', received_at = ?, received_by = ? WHERE transit_id = ?",
+        (ts, actor, transit_id),
+    )
+    bump_write_version(conn)
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="DRP在途调拨收货",
+        target_obj=transit_id,
+        before_val=f"在途 {qty:,.0f} ({order['from_warehouse_code']}->{dst_wh})",
+        after_val=f"已入库 {dst_wh} +{qty:,.0f}",
+        approval_status="已收货",
+        notes=f"SKU {sku_id} 到货确认",
+    )
+    order["status"] = "received"
+    order["received_at"] = ts
+    order["received_by"] = actor
+    return {"ok": True, "already_received": False, "order": order}
 
 
 def _ensure_sku_inv_params(conn: sqlite3.Connection) -> None:

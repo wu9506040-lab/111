@@ -220,11 +220,10 @@ def optimize_line_order_cpsat(
     w_setup = max(1, int(round(setup_weight * 100)))
     makespan = model.NewIntVar(0, horizon, "makespan")
     model.AddMaxEquality(makespan, ends)
-    # P1-4 峰谷电价软约束：高耗能工单优先靠前/靠尾避开日间尖峰时段，权重远小于交期违约，不牺牲准交率
+    # P1-4 峰谷电价软约束（通用行业无关）：高耗能/长时工单优先避开日间尖峰，权重远小于交期违约
     tou_terms = []
     for i, job in enumerate(jobs):
-        cat_s = str(job.get("category") or "")
-        if any(k in cat_s for k in ("糕点", "饮料", "零食")):
+        if bool(job.get("high_energy")) or float(job.get("plan_hours") or 0.0) >= 6.0:
             tou_terms.append(starts[i])
     tou_penalty = sum(tou_terms) if tou_terms else 0
     model.Minimize(w_due * sum(tardiness_vars) + w_setup * makespan + sum(setup_terms) + tou_penalty)
@@ -257,6 +256,13 @@ def optimize_cross_line_precedence_cpsat(
     due_weight: float = 0.6,
     setup_weight: float = 0.25,
     time_limit_sec: float = 2.5,
+    enable_secondary_resources: bool = False,
+    crew_pool_capacity: int = 6,
+    enable_periodic_reset: bool = False,
+    reset_interval_hours: float = 24.0,
+    reset_duration_hours: float = 1.5,
+    enable_release_gate: bool = False,
+    default_qa_hold_hours: float = 24.0,
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int], dict[str, Any]]:
     """跨产线多工序联合 CP-SAT 求解器：真正将 Start(后道) >= End(前道) + 静置工时 编入数学约束。
     返回：(每条产线最优顺序, {mo_id: 跨线约束最早开工日索引}, 求解元数据)。
@@ -348,6 +354,25 @@ def optimize_cross_line_precedence_cpsat(
                     downstream_indices.add(d_i)
                     precedence_links += 1
 
+    # 3. 可插拔二级资源约束 (cap_secondary_resources): 班组人力池 + 共享模具/治具池 (OR-Tools AddCumulative)
+    secondary_constraints_applied = 0
+    if enable_secondary_resources and len(flat_jobs) >= 2:
+        crew_demands = [max(1, int(flat_jobs[i][2].get("crew_required") or 2)) for i in range(len(flat_jobs))]
+        pool_cap = max(max(crew_demands, default=2), int(crew_pool_capacity or 6))
+        model.AddCumulative(intervals, crew_demands, pool_cap)
+        secondary_constraints_applied += 1
+
+        mold_groups: dict[str, list[int]] = {}
+        for i, (_, _, j) in enumerate(flat_jobs):
+            mg = str(j.get("mold_group") or j.get("tooling_code") or "").strip()
+            if mg:
+                mold_groups.setdefault(mg, []).append(i)
+        for mg, m_idxs in mold_groups.items():
+            if len(m_idxs) >= 2:
+                mold_cap = max(1, int(flat_jobs[m_idxs[0]][2].get("mold_count") or 1))
+                model.AddCumulative([intervals[i] for i in m_idxs], [1] * len(m_idxs), mold_cap)
+                secondary_constraints_applied += 1
+
     tardiness = []
     for i in range(len(flat_jobs)):
         t_var = model.NewIntVar(0, horizon, f"xtard_{i}")
@@ -376,15 +401,41 @@ def optimize_cross_line_precedence_cpsat(
 
     ordered_out: dict[str, list[dict[str, Any]]] = {}
     earliest_day_map: dict[str, int] = {}
+    periodic_resets: list[dict[str, Any]] = []
     for lc, idxs in by_lc_indices.items():
         idxs_sorted = sorted(idxs, key=lambda i: (solver.Value(starts[i]), i))
-        ordered_out[lc] = [flat_jobs[i][2] for i in idxs_sorted]
         hpd = max(hours_per_day_map.get(lc, 8.0), 6.0)
+        cum_run_h = 0.0
+        lc_jobs_out: list[dict[str, Any]] = []
         for i in idxs_sorted:
+            job_copy = dict(flat_jobs[i][2])
+            run_h = float(job_copy.get("plan_hours") or 1.0)
+            # 4. 可插拔周期性强制重置追踪 (cap_periodic_reset): CIP/模具保养/清线
+            if enable_periodic_reset and reset_interval_hours > 0:
+                if cum_run_h + run_h > reset_interval_hours and cum_run_h > 0:
+                    periodic_resets.append({
+                        "line_code": lc,
+                        "before_mo_id": str(job_copy.get("mo_id") or ""),
+                        "cum_run_hours": round(cum_run_h, 1),
+                        "reset_duration_hours": round(reset_duration_hours, 1),
+                    })
+                    job_copy["periodic_reset_before_hours"] = round(reset_duration_hours, 1)
+                    cum_run_h = 0.0
+                cum_run_h += run_h
+            # 5. 可插拔放行门禁 (cap_release_gate): 完工 ≠ 可发运，标注 qa_hold_hours 与 shippable_date
+            if enable_release_gate:
+                qa_h = float(job_copy.get("qa_hold_hours") or default_qa_hold_hours)
+                end_h = solver.Value(ends[i]) / 10.0
+                finish_day_offset = max(0, int(end_h // hpd))
+                ship_day_offset = max(finish_day_offset, int((end_h + qa_h) // hpd))
+                job_copy["qa_hold_hours"] = round(qa_h, 1)
+                job_copy["shippable_date"] = (week_start + timedelta(days=ship_day_offset)).isoformat()
+            lc_jobs_out.append(job_copy)
             if i in downstream_indices:
-                mo_id = str(flat_jobs[i][2].get("mo_id") or "")
+                mo_id = str(job_copy.get("mo_id") or "")
                 start_h = solver.Value(starts[i]) / 10.0
                 earliest_day_map[mo_id] = max(0, int(start_h // hpd))
+        ordered_out[lc] = lc_jobs_out
 
     for lc, jlist in line_jobs.items():
         ordered_out.setdefault(lc, jlist)
@@ -392,6 +443,9 @@ def optimize_cross_line_precedence_cpsat(
     return ordered_out, earliest_day_map, {
         "solver": "ortools_cpsat_cross_line",
         "precedence_links": precedence_links,
+        "secondary_constraints_applied": secondary_constraints_applied,
+        "periodic_resets": periodic_resets,
+        "release_gate_enabled": bool(enable_release_gate),
         "status": "OPTIMAL" if status == cp_model.OPTIMAL else "FEASIBLE",
         "elapsed_ms": elapsed_ms,
         "jobs_optimized": len(flat_jobs),

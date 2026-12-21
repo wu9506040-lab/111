@@ -1,3 +1,4 @@
+import SopEnterprisePanels from '../components/SopEnterprisePanels';
 import { isAbortError } from '../api/client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -1852,6 +1853,7 @@ export default function SopPage() {
           </div>
         </div>
       )}
+      <SopEnterprisePanels />
     </div>
   );
 }

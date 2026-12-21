@@ -1,7 +1,7 @@
 {
   "name": "smart-mfg-plan-agent-ui",
   "private": true,
-  "version": "12.5.4",
+  "version": "12.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

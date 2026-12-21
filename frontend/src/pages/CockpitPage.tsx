@@ -1,3 +1,4 @@
+import AccountabilityCard from '../components/AccountabilityCard';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -1675,6 +1676,8 @@ export default function CockpitPage() {
           </div>
         </div>
       </SlideDrawer>
+
+      <AccountabilityCard />
 
       {simState.active && (
         <div className="v3-sim-note">

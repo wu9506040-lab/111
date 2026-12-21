@@ -198,11 +198,12 @@ def _normalize_title(title: str) -> str:
     return s.lower()
 
 
-def _relevance(text: str) -> float:
-    hits = sum(1 for k in CORE_KEYWORDS if k in text)
+def _relevance(text: str, extra_keywords: list[str] | None = None) -> float:
+    kws = list(extra_keywords) if extra_keywords else CORE_KEYWORDS
+    hits = sum(1 for k in kws if k in text)
     if hits == 0:
         return 0.0
-    strong_hits = sum(1 for k in FOOD_STRONG if k in text)
+    strong_hits = sum(1 for k in FOOD_STRONG if k in text) if not extra_keywords else min(hits, 2)
     score = 0.25 + min(0.45, hits * 0.08) + min(0.2, strong_hits * 0.1)
     if any(w in text for w in RISK_RED_WORDS + RISK_ORANGE_WORDS):
         score += 0.1
@@ -822,8 +823,19 @@ def refresh_intel(conn: Any, *, force: bool = False) -> dict[str, Any]:
                 errors.append(f"Google:{pair[0]}:{type(exc).__name__}")
                 return []
 
+        # v12.6: 按当前激活行业包动态加载情报订阅主题，彻底脱离单一行业写死
+        active_queries = RSS_QUERIES
+        try:
+            from backend.app.core.industry_packs import get_platform_capabilities
+            pack_cfg = get_platform_capabilities(conn)
+            pack_q = pack_cfg.get("intel_queries") or []
+            if pack_q:
+                active_queries = [(str(a), str(b)) for a, b in pack_q]
+        except Exception:
+            pass
+
         with ThreadPoolExecutor(max_workers=4) as pool:
-            results = list(pool.map(run_query, RSS_QUERIES))
+            results = list(pool.map(run_query, active_queries))
         for batch in results:
             entries.extend(batch)
         # Google 全部失败时回退 Bing News RSS
@@ -836,7 +848,7 @@ def refresh_intel(conn: Any, *, force: bool = False) -> dict[str, Any]:
                     return []
 
             with ThreadPoolExecutor(max_workers=4) as pool:
-                results = list(pool.map(run_bing, RSS_QUERIES[:4]))
+                results = list(pool.map(run_bing, active_queries[:4]))
             for batch in results:
                 entries.extend(batch)
 

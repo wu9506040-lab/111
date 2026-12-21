@@ -4949,3 +4949,215 @@ def delete_config_customer_rule(
             return ok(config_center.delete_customer_rule(conn, rule_id, actor=actor))
     except ValueError as exc:
         return err("CUSTOMER_RULE_DELETE_ERROR", str(exc), 422)
+
+
+# ======================== v12.6 可插拔行业包架构与企业闭环 API ========================
+
+@router.get("/platform/capabilities")
+def get_platform_capabilities_api() -> Any:
+    from backend.app.core import industry_packs
+
+    with db_session() as conn:
+        return ok(industry_packs.get_platform_capabilities(conn))
+
+
+@router.put("/platform/industry-pack")
+def put_platform_industry_pack_api(
+    body: dict[str, Any],
+    _user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.core import industry_packs
+
+    try:
+        pack_id = str(body.get("pack_id") or "").strip()
+        actor = str(body.get("actor") or _user.get("display_name") or "企业管理员")
+        with db_session() as conn:
+            return ok(industry_packs.switch_industry_pack(conn, pack_id=pack_id, actor=actor))
+    except ValueError as exc:
+        return err("INDUSTRY_PACK_ERROR", str(exc), 422)
+
+
+@router.put("/platform/capabilities")
+def put_platform_capabilities_api(
+    body: dict[str, Any],
+    _user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.core import industry_packs
+
+    try:
+        actor = str(body.get("actor") or _user.get("display_name") or "企业管理员")
+        with db_session() as conn:
+            return ok(
+                industry_packs.update_platform_capabilities(
+                    conn,
+                    capabilities=body.get("capabilities"),
+                    uom=body.get("uom") or body.get("uom_overrides"),
+                    custom_intel_keywords=body.get("custom_intel_keywords"),
+                    actor=actor,
+                )
+            )
+    except ValueError as exc:
+        return err("CAPABILITIES_UPDATE_ERROR", str(exc), 422)
+
+
+@router.get("/sop/drp/transit")
+def get_drp_transit_orders_api(status: str = Query(default="all")) -> Any:
+    with db_session() as conn:
+        return ok(sop.list_drp_transit_orders(conn, status=status))
+
+
+@router.post("/sop/drp/transit/{transit_id}/receive")
+def post_drp_transit_receive_api(
+    transit_id: str,
+    body: dict[str, Any] | None = None,
+    _user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    try:
+        actor = str((body or {}).get("actor") or _user.get("display_name") or "收货仓管员")
+        with db_session() as conn:
+            return ok(sop.receive_drp_transit_order(conn, transit_id=transit_id, actor=actor))
+    except ValueError as exc:
+        return err("DRP_TRANSIT_RECEIVE_ERROR", str(exc), 422)
+
+
+@router.get("/sop/lots")
+def get_sop_lots_api(
+    warehouse: str = Query(default="all"),
+    sku_id: str | None = Query(default=None),
+    qc_status: str = Query(default="all"),
+    limit: int = Query(default=80, ge=1, le=500),
+) -> Any:
+    from backend.app.services import lot_lifecycle
+
+    with db_session() as conn:
+        return ok(
+            lot_lifecycle.get_lot_lifecycle_overview(
+                conn,
+                warehouse=warehouse,
+                sku_id=sku_id,
+                qc_status=qc_status,
+                limit=limit,
+            )
+        )
+
+
+@router.post("/sop/lots/{lot_id}/release")
+def post_sop_lot_release_api(
+    lot_id: str,
+    body: dict[str, Any] | None = None,
+    _user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import lot_lifecycle
+
+    try:
+        actor = str((body or {}).get("actor") or _user.get("display_name") or "品控主管")
+        with db_session() as conn:
+            return ok(lot_lifecycle.release_qa_lot(conn, lot_id=lot_id, actor=actor))
+    except ValueError as exc:
+        return err("LOT_RELEASE_ERROR", str(exc), 422)
+
+
+@router.put("/sop/eligibility-rules")
+def put_sop_eligibility_rules_api(
+    body: dict[str, Any],
+    _user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import lot_lifecycle
+
+    try:
+        channel_name = str(body.get("channel_name") or body.get("channel_code") or "").strip()
+        min_rem_ratio = float(body.get("min_remaining_ratio", body.get("min_rem_ratio", 0.5)))
+        hold_h = float(body.get("hold_hours_default", 48.0))
+        desc = str(body.get("description") or "")
+        actor = str(body.get("actor") or _user.get("display_name") or "品控主管")
+        with db_session() as conn:
+            return ok(
+                lot_lifecycle.update_eligibility_rule(
+                    conn,
+                    channel_name=channel_name,
+                    min_remaining_ratio=min_rem_ratio,
+                    hold_hours_default=hold_h,
+                    description=desc,
+                    actor=actor,
+                )
+            )
+    except ValueError as exc:
+        return err("ELIGIBILITY_RULE_ERROR", str(exc), 422)
+
+
+@router.get("/orders/soft-pegs")
+def get_order_soft_pegs_api(
+    sku_id: str | None = Query(default=None),
+    active_only: bool = Query(default=True),
+) -> Any:
+    from backend.app.services import order_feasibility
+
+    with db_session() as conn:
+        items = order_feasibility.list_soft_pegs(conn, sku_id=sku_id, active_only=active_only)
+        return ok({"items": items, "count": len(items)})
+
+
+@router.post("/orders/soft-pegs")
+def post_order_soft_peg_api(
+    body: dict[str, Any],
+    _user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import order_feasibility
+
+    try:
+        actor = str(body.get("actor") or _user.get("display_name") or "销售计划员")
+        with db_session() as conn:
+            return ok(
+                order_feasibility.create_soft_peg(
+                    conn,
+                    sku_id=str(body.get("sku_id") or "").strip(),
+                    qty=float(body.get("qty") or 0),
+                    customer=str(body.get("customer") or body.get("customer_name") or "大客户意向单").strip(),
+                    channel=str(body.get("channel") or "").strip(),
+                    requested_due_date=str(body.get("requested_due_date") or body.get("requested_date") or "").strip(),
+                    ttl_hours=int(body.get("ttl_hours") or 24),
+                    actor=actor,
+                )
+            )
+    except ValueError as exc:
+        return err("SOFT_PEG_CREATE_ERROR", str(exc), 422)
+
+
+@router.post("/orders/soft-pegs/{peg_id}/confirm")
+def post_order_soft_peg_confirm_api(
+    peg_id: str,
+    body: dict[str, Any] | None = None,
+    _user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import order_feasibility
+
+    try:
+        actor = str((body or {}).get("actor") or _user.get("display_name") or "销售计划员")
+        with db_session() as conn:
+            return ok(order_feasibility.confirm_soft_peg(conn, peg_id=peg_id, actor=actor))
+    except ValueError as exc:
+        return err("SOFT_PEG_CONFIRM_ERROR", str(exc), 422)
+
+
+@router.post("/orders/soft-pegs/{peg_id}/release")
+def post_order_soft_peg_release_api(
+    peg_id: str,
+    body: dict[str, Any] | None = None,
+    _user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import order_feasibility
+
+    try:
+        actor = str((body or {}).get("actor") or _user.get("display_name") or "销售计划员")
+        with db_session() as conn:
+            return ok(order_feasibility.release_soft_peg(conn, peg_id=peg_id, actor=actor))
+    except ValueError as exc:
+        return err("SOFT_PEG_RELEASE_ERROR", str(exc), 422)
+
+
+@router.get("/cockpit/accountability")
+def get_cockpit_accountability_api(factory: str = Query(default="all")) -> Any:
+    from backend.app.services import accountability
+
+    with db_session() as conn:
+        return ok(accountability.get_accountability_scorecard(conn, factory=factory))

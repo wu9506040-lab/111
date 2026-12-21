@@ -42,6 +42,40 @@ export interface MetaContextData {
   llm_model: string;
 }
 
+
+export interface PlatformCapabilityCatalogItem {
+  key: string;
+  label: string;
+  category: string;
+  description: string;
+}
+
+export interface IndustryPackSummary {
+  pack_id: string;
+  name: string;
+  short_name: string;
+  description: string;
+  badge?: string;
+}
+
+export interface PlatformCapabilitiesData {
+  active_pack_id: string;
+  active_pack: IndustryPackSummary;
+  available_packs: IndustryPackSummary[];
+  capabilities: Record<string, boolean>;
+  capability_catalog: PlatformCapabilityCatalogItem[];
+  uom: {
+    base_uom: string;
+    alt_uom?: string;
+    rate_uom: string;
+    currency_symbol: string;
+    currency_unit?: string;
+  };
+  terminology: Record<string, string>;
+  ai_starter_prompts?: Record<string, string[]> | string[];
+  intel_queries?: string[];
+}
+
 export interface ToastItem {
   id: string;
   kind: 'ok' | 'err' | 'info' | 'warn';
@@ -439,6 +473,9 @@ const EMPTY_SIM: SimState = {
 
 interface AppContextValue {
   meta: MetaContextData | null;
+  platformCaps: PlatformCapabilitiesData | null;
+  switchIndustryPack: (packId: string) => Promise<PlatformCapabilitiesData | null>;
+  updatePlatformCaps: (patch: { capabilities?: Record<string, boolean>; uom?: Record<string, unknown>; custom_intel_keywords?: string[] }) => Promise<PlatformCapabilitiesData | null>;
   factory: string;
   setFactory: (f: string) => void;
   mode: 'base' | 'adj';
@@ -539,6 +576,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     allowed_routes: ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'],
   });
 
+  const [platformCaps, setPlatformCaps] = useState<PlatformCapabilitiesData | null>(null);
+
+  const loadPlatformCaps = useCallback(() => {
+    apiGet<PlatformCapabilitiesData>('/platform/capabilities')
+      .then((data) => setPlatformCaps(data))
+      .catch(() => {});
+  }, []);
+
   const loadMeta = useCallback(() => {
     apiGet<MetaContextData>('/meta/context')
       .then((data) => {
@@ -550,7 +595,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     loadMeta();
-  }, [loadMeta, refreshTick]);
+    loadPlatformCaps();
+  }, [loadMeta, loadPlatformCaps, refreshTick]);
 
   useEffect(() => {
     let alive = true;
@@ -1293,9 +1339,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [simState.result, simState.affected, simState.apsDraftEdited, currentUser.display_name, pushToast, refreshAll],
   );
 
+  const switchIndustryPack = useCallback(
+    async (packId: string): Promise<PlatformCapabilitiesData | null> => {
+      try {
+        const res = await apiPut<PlatformCapabilitiesData>('/platform/industry-pack', {
+          pack_id: packId,
+          actor: currentUser.display_name || '企业管理员',
+        });
+        setPlatformCaps(res);
+        setRefreshTick((t) => t + 1);
+        pushToast('ok', `已切换行业包：${res.active_pack?.name || packId}（基础单位：${res.uom?.base_uom || '箱'}）`);
+        return res;
+      } catch (e) {
+        pushToast('err', e instanceof Error ? e.message : '行业包切换失败');
+        return null;
+      }
+    },
+    [currentUser.display_name, pushToast],
+  );
+
+  const updatePlatformCaps = useCallback(
+    async (patch: {
+      capabilities?: Record<string, boolean>;
+      uom?: Record<string, unknown>;
+      custom_intel_keywords?: string[];
+    }): Promise<PlatformCapabilitiesData | null> => {
+      try {
+        const res = await apiPut<PlatformCapabilitiesData>('/platform/capabilities', {
+          ...patch,
+          actor: currentUser.display_name || '企业管理员',
+        });
+        setPlatformCaps(res);
+        setRefreshTick((t) => t + 1);
+        pushToast('ok', '可插拔能力配置已保存并即时生效');
+        return res;
+      } catch (e) {
+        pushToast('err', e instanceof Error ? e.message : '能力配置保存失败');
+        return null;
+      }
+    },
+    [currentUser.display_name, pushToast],
+  );
+
   const contextValue = useMemo<AppContextValue>(
     () => ({
       meta,
+      platformCaps,
+      switchIndustryPack,
+      updatePlatformCaps,
       factory,
       setFactory,
       mode,
@@ -1351,6 +1442,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       meta,
+      platformCaps,
+      switchIndustryPack,
+      updatePlatformCaps,
       factory,
       mode,
       version,
@@ -1423,6 +1517,39 @@ export function useFactoryLabel(): (code: string | null | undefined) => string {
       return map.get(code) || code;
     };
   }, [meta?.factories]);
+}
+
+
+/** 动态返回当前行业包计量单位与币种（绝不硬编码“箱”）。 */
+export function useUnitConfig() {
+  const { platformCaps, meta } = useAppContext();
+  return useMemo(
+    () => ({
+      baseUom: platformCaps?.uom?.base_uom || meta?.policy_ui?.primary_unit || '箱',
+      rateUom: platformCaps?.uom?.rate_uom || `${platformCaps?.uom?.base_uom || '箱'}/h`,
+      currencySymbol: platformCaps?.uom?.currency_symbol || '¥',
+      currencyUnit: platformCaps?.uom?.currency_unit || '万元',
+    }),
+    [platformCaps?.uom, meta?.policy_ui?.primary_unit],
+  );
+}
+
+/** 动态返回当前行业包术语映射（如“效期/批次”“换线/CIP”等）。 */
+export function useTerminology() {
+  const { platformCaps } = useAppContext();
+  const terms = platformCaps?.terminology || {};
+  return useCallback((key: string, fallback: string) => terms[key] || fallback, [terms]);
+}
+
+/** 动态查询当前启用的可插拔能力开关。 */
+export function useCapabilities() {
+  const { platformCaps } = useAppContext();
+  const caps = platformCaps?.capabilities || {};
+  const isEnabled = useCallback((capKey: string, fallback = true) => {
+    if (capKey in caps) return Boolean(caps[capKey]);
+    return fallback;
+  }, [caps]);
+  return { caps, isEnabled, activePackId: platformCaps?.active_pack_id || 'fmcg_food', platformCaps };
 }
 
 export function useAppContext(): AppContextValue {

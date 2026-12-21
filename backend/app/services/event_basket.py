@@ -116,28 +116,66 @@ def _extract_weeks_count(text: str) -> tuple[int, int, str]:
     return weeks, offset, f"窗口 {weeks} 周"
 
 
-def _extract_categories(text: str, default: list[str] | None = None) -> list[str]:
+def _extract_categories(text: str, default: list[str] | None = None, conn: Any = None) -> list[str]:
     if any(k in text for k in ("全盘", "全部品类", "全品类", "所有品类", "所有产品", "整体", "全公司", "全部SKU", "全部sku")):
         return ["all"]
     found: list[str] = []
+    # v12.6: 优先动态读取数据库主数据中的真实品类与 SKU 名称，摆脱食品行业静态词典绑定
+    if conn is not None:
+        try:
+            db_cats = [str(r[0]) for r in conn.execute("SELECT DISTINCT category FROM skus WHERE category IS NOT NULL AND category != ''").fetchall()]
+            for cat in db_cats:
+                if cat in text and cat not in found:
+                    found.append(cat)
+            if not found:
+                for row in conn.execute("SELECT sku_id, sku_name, category FROM skus").fetchall():
+                    sid, sname, scat = str(row[0] or ""), str(row[1] or ""), str(row[2] or "")
+                    if ((sid and sid in text) or (sname and len(sname) >= 2 and sname in text)) and scat and scat not in found:
+                        found.append(scat)
+        except Exception:
+            pass
     for cat, kws in CATEGORY_KEYWORDS.items():
-        if any(k in text for k in kws):
+        if any(k in text for k in kws) and cat not in found:
             found.append(cat)
     return found or list(default or ["all"])
 
 
-def _extract_material(text: str) -> tuple[str, str]:
+def _extract_material(text: str, conn: Any = None) -> tuple[str, str]:
+    # v12.6: 优先动态匹配数据库 materials 表的真实编码与名称，兼容任意企业/任意行业主数据
+    if conn is not None:
+        try:
+            rows = conn.execute("SELECT material_id, material_name FROM materials ORDER BY LENGTH(material_name) DESC").fetchall()
+            for r in rows:
+                mid, mname = str(r[0] or "").strip(), str(r[1] or "").strip()
+                if mid and mid in text:
+                    return mid, mname or mid
+                if mname and len(mname) >= 2 and mname in text:
+                    return mid, mname
+        except Exception:
+            pass
     for kw, mid in MATERIAL_KEYWORDS:
         if kw in text:
             return mid, kw
     return "", ""
 
 
-def _extract_line(text: str) -> tuple[str, bool]:
-    m = re.search(r"L\s*([1-7])", text, re.IGNORECASE)
+def _extract_line(text: str, conn: Any = None) -> tuple[str, bool]:
+    # v12.6: 优先匹配数据库 production_lines 表的真实产线编码与名称
+    if conn is not None:
+        try:
+            rows = conn.execute("SELECT line_code, line_name FROM production_lines ORDER BY LENGTH(line_code) DESC").fetchall()
+            for r in rows:
+                lc, ln = str(r[0] or "").strip(), str(r[1] or "").strip()
+                if lc and re.search(rf"\b{re.escape(lc)}\b", text, re.IGNORECASE):
+                    return lc, True
+                if ln and len(ln) >= 2 and ln in text:
+                    return lc, True
+        except Exception:
+            pass
+    m = re.search(r"L\s*(\d+)", text, re.IGNORECASE)
     if m:
         return f"L{int(m.group(1))}", True
-    m = re.search(r"([1-7])\s*号线", text)
+    m = re.search(r"(\d+)\s*号线", text)
     if m:
         return f"L{m.group(1)}", True
     return "L4", False
@@ -386,7 +424,7 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
 
     # 1) 产能停机
     if re.search(r"(停机|检修|故障|维修|停产|限电|设备坏|机器坏|坏了|抢修|宕机|停线)", t) and not re.search(r"(涨价|成本|延迟|到货)", t):
-        line, line_detected = _extract_line(raw)
+        line, line_detected = _extract_line(raw, conn=conn)
         mh = re.search(r"(\d+(?:\.\d+)?)\s*(?:小时|h|H|个钟)", raw)
         hours = float(mh.group(1)) if mh else 4.0
         _, _, as_of = _week_axis(conn)
@@ -418,7 +456,7 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
 
     # 2) 原料延迟
     if re.search(r"(延迟|到货晚|推迟|断供|缺料|缺货|供应商|没到货|晚到|迟到)", t) and not re.search(r"(涨价|提价|成本压力|降价)", t):
-        mid, kw = _extract_material(raw)
+        mid, kw = _extract_material(raw, conn=conn)
         if not mid:
             mid = "M-003"
             warnings.append("未识别具体物料，默认按凤梨馅(M-003)评估，可编辑物料")

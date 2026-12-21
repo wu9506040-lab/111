@@ -1,3 +1,4 @@
+import IndustryPackPanel from '../components/IndustryPackPanel';
 import { safeStorageGet } from '../utils/safeJson';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -1127,6 +1128,7 @@ export default function ConfigCenterPage() {
       </aside>
 
       <div className="settings-main" data-cc-panel={tab}>
+        <IndustryPackPanel />
         <header className="settings-header">
           <div>
             <h2>{curMeta.title}</h2>

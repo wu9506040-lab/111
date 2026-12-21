@@ -302,6 +302,7 @@ export default function AiSidebar() {
     simState,
     exitGlobalSim,
     startEventSandbox,
+    platformCaps,
   } = useAppContext();
 
   const [wide, setWide] = useState(false);
@@ -510,7 +511,12 @@ export default function AiSidebar() {
     }
   }, [messages, loading]);
 
-  const quickQuestions = ROUTE_QUESTIONS[pathname] || ROUTE_QUESTIONS['/'];
+  const packPrompts = platformCaps?.ai_starter_prompts;
+  const quickQuestions: string[] = Array.isArray(packPrompts) && packPrompts.length > 0
+    ? packPrompts
+    : (packPrompts && !Array.isArray(packPrompts) && packPrompts[pathname]?.length
+        ? packPrompts[pathname]
+        : (ROUTE_QUESTIONS[pathname] || ROUTE_QUESTIONS['/']));
 
   return (
     <aside className={`ai-drawer ${aiOpen ? '' : 'closed'} ${wide ? 'wide' : ''}`} data-ai-drawer="1">

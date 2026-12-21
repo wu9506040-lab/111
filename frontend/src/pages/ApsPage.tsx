@@ -1,3 +1,4 @@
+import ApsExecutionDrawer from '../components/ApsExecutionDrawer';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import ExecutablePlanModal from '../components/ExecutablePlanModal';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -657,6 +658,7 @@ export default function ApsPage() {
   const [ganttStart, setGanttStart] = useState<string>('');
   const [ganttEnd, setGanttEnd] = useState<string>('');
   const [execPlanOpen, setExecPlanOpen] = useState<boolean>(false);
+  const [execLoopOpen, setExecLoopOpen] = useState<boolean>(false);
 
   // 车间生产计划指令单 & 仓库领料弹窗
   const [dispatchOpen, setDispatchOpen] = useState<boolean>(false);
@@ -2548,6 +2550,15 @@ export default function ApsPage() {
             title="生成可直接下发车间的可执行生产计划表（产线×日期×班次×开机时刻×工序×领料清单）并导出 Excel"
           >
             📋 可执行计划表
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-soft"
+            data-open-exec-loop="1"
+            onClick={() => setExecLoopOpen(true)}
+            title="MES 实绩节拍偏差校准与增量滚动重排（嵌入式执行闭环）"
+          >
+            ⚙️ 执行闭环校准
           </button>
 
           <div className="v3-aps-more-wrap">
@@ -4822,6 +4833,7 @@ export default function ApsPage() {
         )}
       </SlideDrawer>
       <ExecutablePlanModal open={execPlanOpen} onClose={() => setExecPlanOpen(false)} factory={factory} />
+      <ApsExecutionDrawer open={execLoopOpen} onClose={() => setExecLoopOpen(false)} />
     </div>
   );
 }

@@ -1643,6 +1643,7 @@ def _solve_single_plan(
             lc: [j for j in by_line.get(lc, []) if not (eff_kitting and str(j["kitting_status"]) == "缺料" and not (use_atp_window and j.get("_atp_unlocked")))]
             for lc in sorted(lines.keys())
         }
+        _caps = (ops.get("_platform_caps") or {}) if isinstance(ops, dict) else {}
         _, cross_earliest_days, cross_meta = aps_cpsat.optimize_cross_line_precedence_cpsat(
             joint_line_jobs,
             routing_map=multi_stage_map,
@@ -1653,6 +1654,9 @@ def _solve_single_plan(
             due_weight=eff_due_w,
             setup_weight=eff_setup_w,
             time_limit_sec=cpsat_time_limit,
+            enable_secondary_resources=bool(_caps.get("cap_secondary_resources")),
+            enable_periodic_reset=bool(_caps.get("cap_periodic_reset")),
+            enable_release_gate=bool(_caps.get("cap_release_gate")),
         )
         if cross_meta.get("precedence_links", 0) > 0:
             cpsat_runs.append({"line_code": "CROSS-LINE", **cross_meta})
@@ -2092,10 +2096,12 @@ def solve_with_operators(
 
     work_orders = _annotate_atp_windows(conn, work_orders, week_start)
     ms_map = aps_cpsat.load_multi_stage_map(conn)
+    from backend.app.core.industry_packs import get_platform_capabilities
     enriched_ops = {
         **(operator_config or {}),
         "_asym_setup_map": aps_cpsat.load_asymmetric_setup_map(conn),
         "_multi_stage_map": ms_map,
+        "_platform_caps": get_platform_capabilities(conn).get("capabilities", {}),
     }
     result = _solve_single_plan(
         plan_id=plan_id,

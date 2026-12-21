@@ -193,15 +193,28 @@ def test_v7_safety_stock_links_aps_drp_and_workbench(isolated_app):
     target = drp["transfers"][0]
     with db_session(db_file) as conn:
         before_src = conn.execute("SELECT on_hand FROM warehouse_sku_stock WHERE sku_id=? AND warehouse_code=?", (target["sku_id"], target["from_warehouse_code"])).fetchone()["on_hand"]
-        before_dst = conn.execute("SELECT on_hand FROM warehouse_sku_stock WHERE sku_id=? AND warehouse_code=?", (target["sku_id"], target["to_warehouse_code"])).fetchone()["on_hand"]
+        before_dst_row = conn.execute("SELECT on_hand, in_transit FROM warehouse_sku_stock WHERE sku_id=? AND warehouse_code=?", (target["sku_id"], target["to_warehouse_code"])).fetchone()
+        before_dst = before_dst_row["on_hand"]
+        before_dst_transit = before_dst_row["in_transit"]
     approved = client.post("/api/v1/sop/drp/approve", json={"proposal_ids": [target["proposal_id"]], "note": "单测批量下发"}, headers=hdr)
     assert approved.status_code == 200, approved.text
-    assert len(approved.json()["data"]["approved"]) == 1
+    approved_list = approved.json()["data"]["approved"]
+    assert len(approved_list) == 1
     with db_session(db_file) as conn:
         after_src = conn.execute("SELECT on_hand FROM warehouse_sku_stock WHERE sku_id=? AND warehouse_code=?", (target["sku_id"], target["from_warehouse_code"])).fetchone()["on_hand"]
-        after_dst = conn.execute("SELECT on_hand FROM warehouse_sku_stock WHERE sku_id=? AND warehouse_code=?", (target["sku_id"], target["to_warehouse_code"])).fetchone()["on_hand"]
+        after_dst_row = conn.execute("SELECT on_hand, in_transit FROM warehouse_sku_stock WHERE sku_id=? AND warehouse_code=?", (target["sku_id"], target["to_warehouse_code"])).fetchone()
     assert math.isclose(after_src, before_src - target["qty"], abs_tol=0.01)
-    assert math.isclose(after_dst, before_dst + target["qty"], abs_tol=0.01)
+    app_res = approved_list[0].get("result") or {}
+    if app_res.get("mode") == "in_transit":
+        assert math.isclose(after_dst_row["in_transit"], before_dst_transit + target["qty"], abs_tol=0.01)
+        transit_id = app_res["transit_id"]
+        rec = client.post(f"/api/v1/sop/drp/transit/{transit_id}/receive", headers=hdr)
+        assert rec.status_code == 200, rec.text
+        with db_session(db_file) as conn:
+            final_dst = conn.execute("SELECT on_hand FROM warehouse_sku_stock WHERE sku_id=? AND warehouse_code=?", (target["sku_id"], target["to_warehouse_code"])).fetchone()["on_hand"]
+        assert math.isclose(final_dst, before_dst + target["qty"], abs_tol=0.01)
+    else:
+        assert math.isclose(after_dst_row["on_hand"], before_dst + target["qty"], abs_tol=0.01)
 
 
 def test_v7_aps_whitebox_recommendation_drag_guard_and_food_route(isolated_app):

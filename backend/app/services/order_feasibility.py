@@ -1,11 +1,190 @@
-"""C1: 截图 / PDF / 文本急单 10 秒接单可行性秒答（3仓效期可用库存 SSOT + 多级 BOM 与替代料齐套 + APS 插单 + 销售回复话术）。"""
+"""C1 + v12.6: 急单接单可行性秒答 + 动态 UOM + 放行门禁扣减 + ATP/CTP 临时预占防超卖（Soft-Peg）。"""
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import sqlite3
 from typing import Any
+import uuid
 
-from backend.app.services import aps, multimodal_parser, planning_policy, sop
+from backend.app.core.industry_packs import get_platform_capabilities
+from backend.app.db.connection import append_audit, now_iso
+from backend.app.services import aps, lot_lifecycle, multimodal_parser, planning_policy, sop
+
+_CN_TZ = timezone(timedelta(hours=8))
+
+
+def ensure_soft_peg_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS atp_soft_pegs (
+            peg_id TEXT PRIMARY KEY,
+            sku_id TEXT NOT NULL,
+            sku_name TEXT NOT NULL DEFAULT '',
+            customer TEXT NOT NULL DEFAULT '',
+            channel TEXT NOT NULL DEFAULT '',
+            qty REAL NOT NULL,
+            requested_due_date TEXT NOT NULL DEFAULT '',
+            promised_date TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'reserved',
+            expires_at TEXT NOT NULL,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_atp_soft_pegs_sku_st ON atp_soft_pegs(sku_id, status, expires_at)")
+
+
+def _expire_stale_pegs(conn: sqlite3.Connection) -> int:
+    ensure_soft_peg_table(conn)
+    ts = now_iso()
+    cur = conn.execute(
+        "UPDATE atp_soft_pegs SET status = 'expired' WHERE status = 'reserved' AND expires_at < ?",
+        (ts,),
+    )
+    return int(cur.rowcount or 0)
+
+
+def get_active_soft_peg_qty(conn: sqlite3.Connection, sku_id: str) -> float:
+    _expire_stale_pegs(conn)
+    row = conn.execute(
+        "SELECT COALESCE(SUM(qty), 0) AS q FROM atp_soft_pegs WHERE sku_id = ? AND status IN ('reserved', 'confirmed')",
+        (sku_id,),
+    ).fetchone()
+    return float(row["q"] or 0.0) if row else 0.0
+
+
+def list_soft_pegs(conn: sqlite3.Connection, *, sku_id: str | None = None, active_only: bool = True) -> list[dict[str, Any]]:
+    _expire_stale_pegs(conn)
+    clauses = []
+    params: list[Any] = []
+    if sku_id:
+        clauses.append("sku_id = ?")
+        params.append(sku_id)
+    if active_only:
+        clauses.append("status IN ('reserved', 'confirmed')")
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"SELECT * FROM atp_soft_pegs {where_sql} ORDER BY created_at DESC LIMIT 100",
+        params,
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def create_soft_peg(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    qty: float,
+    customer: str = "",
+    channel: str = "",
+    requested_due_date: str = "",
+    promised_date: str = "",
+    ttl_hours: float | None = None,
+    actor: str = "销售计划员",
+    note: str = "",
+) -> dict[str, Any]:
+    ensure_soft_peg_table(conn)
+    _expire_stale_pegs(conn)
+    sid = sku_id.strip().upper()
+    q = float(qty)
+    if q <= 0:
+        raise ValueError("预占数量必须大于 0")
+    sku_row = conn.execute("SELECT sku_name FROM skus WHERE sku_id = ?", (sid,)).fetchone()
+    if sku_row is None:
+        raise ValueError(f"系统中不存在商品编码 {sid}")
+
+    pack = get_platform_capabilities(conn)
+    eff_ttl = float(ttl_hours if ttl_hours is not None else pack["params"].get("soft_peg_ttl_hours", 24))
+    eff_ttl = max(1.0, min(168.0, eff_ttl))
+    now_dt = datetime.now(_CN_TZ)
+    created_at = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    expires_at = (now_dt + timedelta(hours=eff_ttl)).strftime("%Y-%m-%d %H:%M:%S")
+    peg_id = f"PEG-{uuid.uuid4().hex[:8].upper()}"
+
+    conn.execute(
+        """
+        INSERT INTO atp_soft_pegs
+        (peg_id, sku_id, sku_name, customer, channel, qty, requested_due_date, promised_date, status, expires_at, created_by, created_at, note)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?)
+        """,
+        (
+            peg_id,
+            sid,
+            str(sku_row["sku_name"]),
+            customer or "未命名客户",
+            channel,
+            round(q, 1),
+            requested_due_date,
+            promised_date or requested_due_date,
+            expires_at,
+            actor,
+            created_at,
+            note,
+        ),
+    )
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="创建ATP临时预占",
+        target_obj=f"{peg_id} ({sid})",
+        before_val="",
+        after_val=f"预占 {q:,.0f} · 有效期至 {expires_at}",
+        approval_status="已生效",
+        notes=note or f"客户 {customer} 接单评估临时锁库防超卖",
+    )
+    return {
+        "peg_id": peg_id,
+        "sku_id": sid,
+        "sku_name": str(sku_row["sku_name"]),
+        "customer": customer or "未命名客户",
+        "qty": round(q, 1),
+        "status": "reserved",
+        "expires_at": expires_at,
+        "created_at": created_at,
+    }
+
+
+def confirm_soft_peg(conn: sqlite3.Connection, *, peg_id: str, actor: str = "销售计划员") -> dict[str, Any]:
+    _expire_stale_pegs(conn)
+    row = conn.execute("SELECT * FROM atp_soft_pegs WHERE peg_id = ?", (peg_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"未找到预占记录：{peg_id}")
+    if str(row["status"]) in ("released", "expired"):
+        raise ValueError(f"预占 {peg_id} 已失效（{row['status']}），无法转正式锁定")
+    conn.execute("UPDATE atp_soft_pegs SET status = 'confirmed' WHERE peg_id = ?", (peg_id,))
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="转正式锁定ATP",
+        target_obj=f"{peg_id} ({row['sku_id']})",
+        before_val=str(row["status"]),
+        after_val="confirmed",
+        approval_status="已生效",
+        notes=f"客户 {row['customer']} 正式签单确认",
+    )
+    return {"peg_id": peg_id, "sku_id": str(row["sku_id"]), "status": "confirmed"}
+
+
+def release_soft_peg(conn: sqlite3.Connection, *, peg_id: str, actor: str = "销售计划员") -> dict[str, Any]:
+    ensure_soft_peg_table(conn)
+    row = conn.execute("SELECT * FROM atp_soft_pegs WHERE peg_id = ?", (peg_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"未找到预占记录：{peg_id}")
+    conn.execute("UPDATE atp_soft_pegs SET status = 'released' WHERE peg_id = ?", (peg_id,))
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="释放ATP临时预占",
+        target_obj=f"{peg_id} ({row['sku_id']})",
+        before_val=str(row["status"]),
+        after_val="released",
+        approval_status="已生效",
+        notes=f"手动释放预占 {float(row['qty'] or 0):,.0f} 回可用现货池",
+    )
+    return {"peg_id": peg_id, "sku_id": str(row["sku_id"]), "status": "released", "released_qty": float(row["qty"] or 0.0)}
 
 
 def evaluate_order_feasibility(
@@ -18,7 +197,7 @@ def evaluate_order_feasibility(
     qty_override: float | None = None,
     due_date_override: str | None = None,
 ) -> dict[str, Any]:
-    """一站式穿透 3 仓效期可用库存、多级 BOM/替代料齐套与 APS 急单插单模拟，10 秒输出可行性账单与销售回复话术（成品单位统一为「箱」）。"""
+    """一站式穿透全网效期/放行可用库存、临时预占（Soft-Peg）、多级 BOM/替代料齐套与 APS 急单插单模拟。"""
     extract_mode = "plain_text"
     text = (raw_text or "").strip()
     if content_bytes and filename:
@@ -40,10 +219,15 @@ def evaluate_order_feasibility(
     sku_name = str(sku_row["sku_name"])
     main_line = str(sku_row["main_line"] or "")
 
-    policy = planning_policy.get_shared_policy(conn)["policy"]
-    acc_ratio = float(policy.get("shelf_life_acceptance_ratio", 0.333))
+    pack = get_platform_capabilities(conn)
+    caps = pack["capabilities"]
+    unit = str(pack["uom"].get("base_uom") or "箱")
+    ccy = str(pack["uom"].get("currency_symbol") or "¥")
 
-    # 1. 全网 3 仓效期感知可用现货检查（剔除超商超允收期的临期库存，与库存健康工作台 100% 同源）
+    policy = planning_policy.get_shared_policy(conn)["policy"]
+    acc_ratio = float(policy.get("shelf_life_acceptance_ratio", 0.333)) if caps.get("cap_lot_lifecycle", True) else 0.0
+
+    # 1. 全网多仓效期感知 + 放行门禁 + Soft-Peg 预占扣减
     sop.ensure_inventory_health_seeded(conn)
     wh_rows = conn.execute(
         """
@@ -71,12 +255,19 @@ def evaluate_order_feasibility(
         total_in_transit += it
         total_safety += ss
         avg_wk_dem += float(wr["avg_wk_demand"] or 0.0)
-        if (rem / tot) < acc_ratio:
+        if acc_ratio > 0 and (rem / tot) < acc_ratio:
             near_expiry_excluded += oh
         else:
             usable_on_hand += oh
 
-    free_fg = round(max(0.0, usable_on_hand - total_safety), 1)
+    qa_hold_blocked = (
+        float(lot_lifecycle.get_qa_hold_qty_map(conn, sku_id=sku_id).get(sku_id, 0.0))
+        if caps.get("cap_release_gate", True)
+        else 0.0
+    )
+    active_soft_pegs_qty = get_active_soft_peg_qty(conn, sku_id) if caps.get("cap_soft_peg", True) else 0.0
+
+    free_fg = round(max(0.0, usable_on_hand - total_safety - qa_hold_blocked - active_soft_pegs_qty), 1)
     from_stock_qty = round(min(qty, free_fg), 1)
     need_produce_qty = round(max(0.0, qty - from_stock_qty), 1)
     dos_days = round(total_on_hand / max(avg_wk_dem / 7.0, 0.1), 1) if avg_wk_dem > 0 else 99.0
@@ -142,27 +333,27 @@ def evaluate_order_feasibility(
         else None
     )
 
-    # 4. 综合判定与销售回复话术（全量使用「箱」）
+    # 4. 综合判定与销售回复话术（动态单位）
     if need_produce_qty <= 0:
         verdict = "可直接接单（成品现货直发）"
         verdict_level = "green"
         reply_script = (
-            f"【{customer} 急单回复】{sku_name}（{sku_id}）{qty:,.0f} 箱可以直接接单！"
-            f"全网三仓剔除临期与安全库存后，可直发现货 {free_fg:,.0f} 箱，无需插单排产，可按 {due_date} 前正常发运。"
+            f"【{customer} 急单回复】{sku_name}（{sku_id}）{qty:,.0f} {unit}可以直接接单！"
+            f"全网各仓剔除临期、未放行及已预占库存后，可直发现货 {free_fg:,.0f} {unit}，无需插单排产，可按 {due_date} 前正常发运。"
         )
     elif shortage_items:
         verdict = "缺料预警（需协商延交、催料或启用替代料）"
         verdict_level = "red"
         top_short = "、".join(f"{x['material_name']}缺 {x['gap']}{x['unit']}" for x in shortage_items[:2])
         alt_tip = (
-            f"；其中已审批替代料可顶替部分缺口"
+            "；其中已审批替代料可顶替部分缺口"
             if any(x.get("has_alternate") for x in shortage_items)
             else ""
         )
         eta_tip = f"建议交期顺延至在途到料后（预计 {latest_eta} 后 2 天）" if latest_eta else "当前无在途采购，需采购紧急锁料"
         reply_script = (
-            f"【{customer} 急单回复】{sku_name}（{sku_id}）{qty:,.0f} 箱（现货可发 {from_stock_qty:,.0f} 箱，需新产 {need_produce_qty:,.0f} 箱）"
-            f"目前受物料制约：{top_short}{alt_tip}。{eta_tip}，请销售与客户确认是否先发 {from_stock_qty:,.0f} 箱。"
+            f"【{customer} 急单回复】{sku_name}（{sku_id}）{qty:,.0f} {unit}（现货可发 {from_stock_qty:,.0f} {unit}，需新产 {need_produce_qty:,.0f} {unit}）"
+            f"目前受物料制约：{top_short}{alt_tip}。{eta_tip}，请销售与客户确认是否先发 {from_stock_qty:,.0f} {unit}。"
         )
     else:
         best_opt = (sim.get("options") or [{}])[0] if sim else {}
@@ -175,26 +366,29 @@ def evaluate_order_feasibility(
             verdict = "有条件接单（需走加班/拆批/分流方案）"
             verdict_level = "amber"
         reply_script = (
-            f"【{customer} 急单回复】{sku_name}（{sku_id}）{qty:,.0f} 箱物料齐套，可安排 {due_date} 交付！"
-            f"（现货直供 {from_stock_qty:,.0f} 箱 + 需新产 {need_produce_qty:,.0f} 箱，主产线 {main_line}，"
+            f"【{customer} 急单回复】{sku_name}（{sku_id}）{qty:,.0f} {unit}物料齐套，可安排 {due_date} 交付！"
+            f"（现货直供 {from_stock_qty:,.0f} {unit} + 需新产 {need_produce_qty:,.0f} {unit}，主产线 {main_line}，"
             f"推荐方案：{best_opt.get('name') or best_opt.get('option_name') or 'W1拆批插入'}，"
-            f"预计新增成本 ¥{extra_cost:,.0f}，影响现有工单 {affected_cnt} 张，确认利润空间后可走模拟推演下发。）"
+            f"预计新增成本 {ccy}{extra_cost:,.0f}，影响现有工单 {affected_cnt} 张，确认利润空间后可走模拟推演下发。）"
         )
 
     return {
-        "parsed": {**parsed, "sku_id": sku_id, "sku_name": sku_name, "main_line": main_line, "qty": qty, "unit": "箱", "due_date": due_date},
+        "parsed": {**parsed, "sku_id": sku_id, "sku_name": sku_name, "main_line": main_line, "qty": qty, "unit": unit, "due_date": due_date},
         "verdict": verdict,
         "verdict_level": verdict_level,
         "inventory_check": {
             "total_on_hand": round(total_on_hand, 1),
             "in_transit": round(total_in_transit, 1),
             "near_expiry_excluded": round(near_expiry_excluded, 1),
+            "qa_hold_blocked": round(qa_hold_blocked, 1),
+            "active_soft_pegs_qty": round(active_soft_pegs_qty, 1),
             "usable_on_hand": round(usable_on_hand, 1),
             "safety_stock": round(total_safety, 1),
             "dos_days": dos_days,
             "free_finished_goods": free_fg,
             "from_stock_qty": from_stock_qty,
             "need_produce_qty": need_produce_qty,
+            "can_reserve": bool(caps.get("cap_soft_peg", True) and from_stock_qty > 0),
         },
         "bom_check": {
             "is_kitted": len(shortage_items) == 0,
@@ -211,8 +405,8 @@ def evaluate_order_feasibility(
             "selected_option": ((sim.get("options") or [{}])[0].get("name") if sim else "W1 拆批插入"),
         },
         "whitebox_evidence": [
-            f"订单识别：{customer} · {sku_id} {sku_name} × {qty:,.0f} 箱 · 要求交期 {due_date}（主产线 {main_line}）",
-            f"全网三仓库存核验：在库 {total_on_hand:,.0f} 箱（剔除临期 {near_expiry_excluded:,.0f} 箱、扣安全库存 {total_safety:,.0f} 箱）→ 现货可直发 {from_stock_qty:,.0f} 箱，需新产 {need_produce_qty:,.0f} 箱",
+            f"订单识别：{customer} · {sku_id} {sku_name} × {qty:,.0f} {unit} · 要求交期 {due_date}（主产线 {main_line}）",
+            f"全网库存核验：在库 {total_on_hand:,.0f} {unit}（剔除临期 {near_expiry_excluded:,.0f}、未放行 {qa_hold_blocked:,.0f}、已预占 {active_soft_pegs_qty:,.0f}、安全库存 {total_safety:,.0f}）→ 现货可直发 {from_stock_qty:,.0f} {unit}，需新产 {need_produce_qty:,.0f} {unit}",
             f"物料与排程结论：{verdict}（缺料项 {len(shortage_items)} 种）",
         ],
     }

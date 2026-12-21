@@ -233,6 +233,19 @@ function buildMetrics(comp: SandboxComparison | undefined): MetricRow[] {
       deltaText: `${num(d.net_profit_delta_wan) > 0 ? '+' : ''}${fmtNum(num(d.net_profit_delta_wan), 2)} 万元`,
       kind: 'higher_good',
     },
+    ...(num(s.downtime_loss_yuan) > 0 || num(f.downtime_loss_yuan) > 0
+      ? [{
+          key: 'downtime_loss',
+          label: '突发停机直接损失（空转/折旧）',
+          unit: '元',
+          formalKey: 'downtime_loss_yuan',
+          formalVal: num(f.downtime_loss_yuan),
+          sandboxVal: num(s.downtime_loss_yuan),
+          delta: num(d.downtime_loss_yuan_delta ?? (num(s.downtime_loss_yuan) - num(f.downtime_loss_yuan))),
+          deltaText: `${num(d.downtime_loss_yuan_delta) > 0 ? '+' : ''}${fmtNum(num(d.downtime_loss_yuan_delta), 0)} 元`,
+          kind: 'lower_good' as const,
+        }]
+      : []),
     {
       key: 'gap',
       label: '产销缺口',
@@ -698,7 +711,7 @@ export default function GlobalSimBar() {
       </div>
 
       {!collapsed && !pkOpen && (
-        <div className="v12-sb-grid" style={{ maxHeight: "36vh", overflowY: "auto" }}>
+        <div className="v12-sb-grid v132-sb-grid">
           {/* ============ 左栏：事件篮子 ============ */}
           <section className="v12-sb-panel v12-basket-panel" data-basket-panel="1">
             <div className="v12-panel-head">
@@ -1163,6 +1176,56 @@ export default function GlobalSimBar() {
                 {evaluationSummary && evaluated && (
                   <div className="v12-eval-summary">{evaluationSummary}</div>
                 )}
+
+                {/* v13.2 一线排产扰动真账条（停机工时/停机直接损失/挪单数/计划稳定性） */}
+                {(() => {
+                  const dObj = (data?.comparison?.delta || {}) as Record<string, number>;
+                  const bdH = Number(dObj.breakdown_hours_delta || 0);
+                  const dtLoss = Number(dObj.downtime_loss_yuan_delta || 0);
+                  const movedCnt = Number(dObj.moved_orders_count || woDiff?.modified?.length || 0);
+                  const stabPct = Number(dObj.schedule_stability_pct ?? 100);
+                  const avgShiftH = Number(dObj.avg_shift_hours ?? 0);
+                  if (bdH <= 0 && movedCnt <= 0) return null;
+                  return (
+                    <div
+                      data-v132-frontline-impact="1"
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+                        gap: 8,
+                        marginBottom: 10,
+                        padding: '8px 10px',
+                        background: '#fff7ed',
+                        border: '1px solid #fed7aa',
+                        borderRadius: 8,
+                        fontSize: 12,
+                      }}
+                    >
+                      {bdH > 0 && (
+                        <div>
+                          <div style={{ color: '#9a3412', fontSize: 11 }}>突发停机产能损失</div>
+                          <strong style={{ color: '#c2410c', fontSize: 14 }}>-{fmtNum(bdH, 1)} h</strong>
+                        </div>
+                      )}
+                      {dtLoss > 0 && (
+                        <div title={`按产线标准空转人工与设备折旧费率 ¥900/小时核算：${fmtNum(bdH, 1)}h × ¥900/h = ¥${fmtNum(dtLoss, 0)}（已同步扣减净利估算）`}>
+                          <div style={{ color: '#9a3412', fontSize: 11 }}>停机直接损失（已扣净利）</div>
+                          <strong style={{ color: '#dc2626', fontSize: 14 }}>+¥{fmtNum(dtLoss, 0)}</strong>
+                        </div>
+                      )}
+                      <div>
+                        <div style={{ color: '#9a3412', fontSize: 11 }}>波及挪单工单</div>
+                        <strong style={{ color: '#0f172a', fontSize: 14 }}>{movedCnt} 笔</strong>
+                      </div>
+                      <div>
+                        <div style={{ color: '#9a3412', fontSize: 11 }}>计划稳定性 / 均偏</div>
+                        <strong style={{ color: stabPct < 85 ? '#dc2626' : '#0f766e', fontSize: 14 }}>
+                          {fmtNum(stabPct, 1)}% · {fmtNum(avgShiftH, 1)}h
+                        </strong>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* KPI 对比表 */}
                 <div className="v12-kpi-table-wrap">

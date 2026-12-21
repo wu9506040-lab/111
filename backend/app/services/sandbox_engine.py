@@ -743,7 +743,17 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
             late_penalty = 0.0 if it.get("on_time", True) else (q * float(ec["unit_price"]) * 0.08)
             gross_margin_yuan += (base_profit - late_penalty)
     ot_cost = float(ap.get("overtime_cost") or 0.0)
-    net_profit_wan = round((gross_margin_yuan - ot_cost - setup_cip * 380.0) / 10000.0, 2)
+    # v13.2 真实核算突发停机直接损失（空转人工 + 设备折旧 + 启停损耗，按 ¥900/小时标准费率，不含计划内年度大修 PM）
+    dt_blocks = ap.get("downtime_blocks") or []
+    breakdown_hours = 0.0
+    for _db in dt_blocks:
+        _cat = str(_db.get("event_category") or "").upper()
+        _dtype = str(_db.get("down_type") or "")
+        if _cat == "BD" or any(k in _dtype for k in ("突发", "故障", "停电", "限电", "急停")):
+            breakdown_hours += float(_db.get("impact_h") or 0.0)
+    breakdown_hours = round(breakdown_hours, 1)
+    downtime_loss_yuan = round(breakdown_hours * 900.0, 0)
+    net_profit_wan = round((gross_margin_yuan - ot_cost - setup_cip * 380.0 - downtime_loss_yuan) / 10000.0, 2)
 
     kpis = {
         "otd_pct": float(ap.get("otd_pct") or 0.0),
@@ -767,6 +777,9 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
         "gap_cases": gap_cases,
         "fulfillment_rate_pct": float(rec.get("fulfillment_rate_pct") or 0.0),
         "net_profit_wan": net_profit_wan,
+        "available_hours": round(float(ap.get("available_hours") or 0.0), 1),
+        "breakdown_hours": breakdown_hours,
+        "downtime_loss_yuan": downtime_loss_yuan,
         "loss_sku_count": len(loss_sku_ids),
         "unpriced_sku_count": len(unpriced_sku_ids),
     }
@@ -874,7 +887,10 @@ def compute_wo_diff(formal_ov: dict[str, Any], sandbox_ov: dict[str, Any]) -> di
                 "message": f"新增延期风险：{m['mo_id']} ({m['sku_name']}) 由准时变为延期（{m['change_summary']}）",
             })
 
-    from backend.app.services.aps_enterprise_constraints import compute_schedule_stability
+    try:
+        from app.services.aps_enterprise_constraints import compute_schedule_stability
+    except ImportError:
+        from backend.app.services.aps_enterprise_constraints import compute_schedule_stability
     base_diff = {
         "added_count": len(added),
         "removed_count": len(removed),
@@ -1881,6 +1897,12 @@ def _evaluate_basket_on_clone(
                 "demand_total_pct": round(demand_delta / float(formal_kpis.get("demand_total_qty") or 1) * 100.0, 2),
                 "scheduled_total_qty_delta": round(sandbox_kpis["scheduled_total_qty"] - formal_kpis["scheduled_total_qty"], 0),
                 "shortage_jobs": sandbox_kpis.get("shortage_jobs", 0) - formal_kpis.get("shortage_jobs", 0),
+                "available_hours_delta": round(float(sandbox_kpis.get("available_hours") or 0.0) - float(formal_kpis.get("available_hours") or 0.0), 1),
+                "breakdown_hours_delta": round(float(sandbox_kpis.get("breakdown_hours") or 0.0) - float(formal_kpis.get("breakdown_hours") or 0.0), 1),
+                "downtime_loss_yuan_delta": round(float(sandbox_kpis.get("downtime_loss_yuan") or 0.0) - float(formal_kpis.get("downtime_loss_yuan") or 0.0), 0),
+                "moved_orders_count": int((wo_diff.get("schedule_stability") or {}).get("moved_orders") or len(wo_diff.get("modified") or [])),
+                "schedule_stability_pct": float((wo_diff.get("schedule_stability") or {}).get("schedule_stability_pct") or 100.0),
+                "avg_shift_hours": float((wo_diff.get("schedule_stability") or {}).get("avg_shift_hours") or 0.0),
             },
         }
         ev = {
@@ -2361,7 +2383,10 @@ def evaluate_mttr_scenarios(
     tiers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """v13.0 数据驱动未知修复时长（MTTR）三档情景推演：基于单机历史维修档案与备件库存动态生成 P50 / P80 / 缺件长修三档。"""
-    from backend.app.services.aps_enterprise_constraints import get_mttr_recommendation
+    try:
+        from app.services.aps_enterprise_constraints import get_mttr_recommendation
+    except ImportError:
+        from backend.app.services.aps_enterprise_constraints import get_mttr_recommendation
     mttr_profile = get_mttr_recommendation(live_conn, line_code=line_code)
     tier_specs = tiers or mttr_profile.get("tiers") or [
         {"tier": "short", "label": "短修 (4h)", "hours": 4.0},

@@ -617,7 +617,10 @@ def _check_urgent_kitting(conn: sqlite3.Connection, sku_id: str, qty: float) -> 
         for r in conn.execute("SELECT * FROM material_inventory").fetchall()
     }
     try:
-        from backend.app.services.aps_enterprise_constraints import get_quarantined_qty_map
+        try:
+            from app.services.aps_enterprise_constraints import get_quarantined_qty_map
+        except ImportError:
+            from backend.app.services.aps_enterprise_constraints import get_quarantined_qty_map
         qms_hold_map = get_quarantined_qty_map(conn)
     except Exception:
         qms_hold_map = {}
@@ -3283,9 +3286,12 @@ def get_aps_overview(
 
     _enrich_food_pegging(conn, active_plan)
     try:
-        from backend.app.services.aps_enterprise_constraints import get_enterprise_constraints_snapshot
+        try:
+            from app.services.aps_enterprise_constraints import get_enterprise_constraints_snapshot
+        except ImportError:
+            from backend.app.services.aps_enterprise_constraints import get_enterprise_constraints_snapshot
         active_plan["enterprise_constraints"] = get_enterprise_constraints_snapshot(
-            conn, active_plan=active_plan, start_date=start_date, factory=factory
+            conn, active_plan=active_plan, start_date=str(start_date or week_start), factory=factory
         )
     except Exception:
         active_plan["enterprise_constraints"] = {}

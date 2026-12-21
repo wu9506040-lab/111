@@ -153,7 +153,8 @@ function ShellLayout() {
   const [loginName, setLoginName] = useState('admin');
   const [loginPwd, setLoginPwd] = useState('123456');
   const [loginBusy, setLoginBusy] = useState(false);
-  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const isLocalHost = typeof window !== 'undefined' && ['localhost', '127.0.0.1', '127.0.0.2', '::1'].includes(window.location.hostname);
+  const [isOnline, setIsOnline] = useState(() => (isLocalHost ? true : typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [weatherOpen, setWeatherOpen] = useState(false);
   const [intelOpen, setIntelOpen] = useState(false);
   const [intelSummary, setIntelSummary] = useState<IntelSummary | null>(null);
@@ -473,7 +474,7 @@ function ShellLayout() {
           </div>
         </header>
 
-        {!isOnline && (
+        {!isOnline && !isLocalHost && (
           <div className="offline-banner" role="alert">
             网络连接已断开，当前展示为本地缓存视图；恢复联网后将自动同步最新数据。
           </div>

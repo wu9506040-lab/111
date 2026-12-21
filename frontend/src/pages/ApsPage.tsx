@@ -480,7 +480,7 @@ export default function ApsPage() {
   const factoryLabel = useFactoryLabel();
 
   const [highlightMoId, setHighlightMoId] = useState<string>('');
-  const [directEditMode, setDirectEditMode] = useState<boolean>(false);
+  const [directEditMode, setDirectEditMode] = useState<boolean>(true);
   const [regenModalOpen, setRegenModalOpen] = useState<boolean>(false);
   const [regenPreview, setRegenPreview] = useState<RegeneratePreview | null>(null);
   const [regenLoading, setRegenLoading] = useState<boolean>(false);
@@ -2146,6 +2146,14 @@ export default function ApsPage() {
   const changeoverMode = apsPolicyUi?.changeover_mode || 'allergen_cip';
   const enableSsBorrowPool = apsPolicyUi?.enable_ss_borrow_pool ?? true;
   const canEditGantt = sandbox.active || apsEditMode === 'direct_edit' || (apsEditMode === 'protected_with_override' && directEditMode);
+  const woDiffByMo = useMemo(() => {
+    const map = new Map<string, { before_start?: string; after_start?: string; before_line?: string; after_line?: string; change_summary?: string }>();
+    const mods = sandbox.data?.wo_diff?.modified || [];
+    for (const m of mods) {
+      if (m?.mo_id) map.set(String(m.mo_id), m);
+    }
+    return map;
+  }, [sandbox.data?.wo_diff]);
   const freezeBadgeText =
     freezeMode === 'order_status'
       ? '按工单状态冻结（仅锁已下达单）'
@@ -2410,7 +2418,7 @@ export default function ApsPage() {
                 <div
                   role="button"
                   tabIndex={0}
-                  draggable={canEditGantt && !frozen}
+                  draggable={!frozen}
                   data-mo-id={job.mo_id}
                   data-sku-id={job.sku_id}
                   data-line-code={job.line_code}
@@ -2456,6 +2464,44 @@ export default function ApsPage() {
                   <i className={`v3-tl-dot is-${tlStatus}`} aria-label={`状态灯:${tlStatus}`} />
                   {tone === 'locked' && <LockIcon size={10} />}
                   {tone === 'sim' && <span className="v3-sim-badge">沙箱</span>}
+                  {(() => {
+                    const diffItem = woDiffByMo.get(job.mo_id);
+                    const movedDate = diffItem && diffItem.before_start && diffItem.after_start && diffItem.before_start !== diffItem.after_start;
+                    if (movedDate) {
+                      return (
+                        <span
+                          className="v3-v5-tag"
+                          data-gantt-shifted={job.mo_id}
+                          style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b', fontWeight: 700 }}
+                          title={`故障/沙箱级联挪单：原排 ${diffItem.before_start} → 现排 ${diffItem.after_start}`}
+                        >
+                          挪 {String(diffItem.before_start).slice(5)}→{String(diffItem.after_start).slice(5)}
+                        </span>
+                      );
+                    }
+                    if (job.freeze_broken_by_downtime) {
+                      return (
+                        <span
+                          className="v3-v5-tag"
+                          data-gantt-shifted={job.mo_id}
+                          style={{ background: '#fee2e2', color: '#991b1b', border: '1px solid #f87171', fontWeight: 700 }}
+                          title="受突发故障影响穿透冻结区顺延"
+                        >
+                          故障顺延
+                        </span>
+                      );
+                    }
+                    return null;
+                  })()}
+                  {blk.widthPct >= 10 && Number((job as unknown as Record<string, unknown>).transfer_batch_saved_h || 0) > 0 && (
+                    <span
+                      className="v3-v5-tag"
+                      style={{ background: '#ecfdf5', color: '#065f46', border: '1px solid #6ee7b7' }}
+                      title={`BOM 转运批搭接节省提前期 ${Number((job as unknown as Record<string, unknown>).transfer_batch_saved_h).toFixed(1)}h`}
+                    >
+                      搭接-{Number((job as unknown as Record<string, unknown>).transfer_batch_saved_h).toFixed(1)}h
+                    </span>
+                  )}
                   {blk.widthPct >= 7.5 && (job.station_slot ?? 1) >= 2 && <span className="v3-v5-tag is-slot">工位{job.station_slot}</span>}
                   {blk.widthPct >= 7.5 && (job.ss_borrow_qty ?? 0) > 0 && <span className="v3-v5-tag is-ss">借库</span>}
                   {blk.widthPct >= 7.5 && (job.partial_deliver_qty ?? 0) > 0 && <span className="v3-v5-tag is-bo">分批</span>}
@@ -2569,7 +2615,45 @@ export default function ApsPage() {
             ⚙️ 执行闭环校准
           </button>
             <button type="button" className="btn" onClick={() => setAltBomOpen(true)}>🔄 多级BOM与替代料</button>
-            <button type="button" className="btn btn-sm" data-testid="v13-constraints-btn" onClick={() => setEnterpriseConstraintsOpen(true)} title="历史 MTTR / WIP 拆单 / 4h 防抖锁 / 模具技能工 / BOM 先序 / 冷库容积">🛡️ 硬约束与闭环</button>
+            {!sandbox.active && apsEditMode === 'protected_with_override' && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                data-testid="aps-drag-toggle-btn"
+                style={{
+                  background: directEditMode ? '#ecfdf5' : '#f8fafc',
+                  borderColor: directEditMode ? '#10b981' : '#cbd5e1',
+                  color: directEditMode ? '#065f46' : '#475569',
+                  fontWeight: 600,
+                }}
+                onClick={() => {
+                  const next = !directEditMode;
+                  setDirectEditMode(next);
+                  pushToast(next ? 'ok' : 'info', next ? '✋ 已开启弹性区（D4–D14）自由拖拽排程' : '🔒 已切换为正式版防误触只读');
+                }}
+                title="一键开启或锁定弹性区（D4–D14）甘特图工单拖拽"
+              >
+                {directEditMode ? '✋ 弹性区自由拖拽中' : '🔒 拖拽已锁定（点击解锁）'}
+              </button>
+            )}
+            <button type="button" className="btn btn-sm" data-testid="v13-constraints-btn" onClick={() => setEnterpriseConstraintsOpen(true)} title="历史 MTTR / WIP 拆单 / 4h 防抖锁 / 模具技能工 / BOM 转运批 / 冷库 / QMS 隔离 / 委外日历">
+              🛡️ 硬约束与闭环
+              {(() => {
+                const ec = (effectiveData?.active_plan as unknown as Record<string, any>)?.enterprise_constraints;
+                const qmsQty = Number(ec?.qms_and_scrap?.total_quarantined_qty || 0);
+                const subCnt = Number((ec?.subcontracting?.orders || []).length || 0);
+                const pct = ec?.maturity_score_summary?.current_v13_1_pct;
+                if (!pct) return null;
+                return (
+                  <span
+                    data-testid="v132-ec-inline-badge"
+                    style={{ marginLeft: 5, fontSize: 11, padding: '1px 6px', borderRadius: 999, background: '#e0f2fe', color: '#0369a1', fontWeight: 700 }}
+                  >
+                    {pct}%{qmsQty > 0 ? ` · QMS隔离${qmsQty}` : ''}{subCnt > 0 ? ` · 委外${subCnt}单` : ''}
+                  </span>
+                );
+              })()}
+            </button>
 
           <div className="v3-aps-more-wrap">
             <button

@@ -8694,3 +8694,54 @@ body {
     border: 1px solid #cbd5e1 !important;
   }
 }
+
+/* === v13.2.0: 沙箱按钮吸底不截断 + 甘特图流畅拖拽穿透 === */
+.v132-sb-grid {
+  max-height: 52vh !important;
+  overflow: hidden !important;
+  align-items: stretch !important;
+}
+.v132-sb-grid .v12-basket-panel,
+.v132-sb-grid .v12-result-panel {
+  display: flex !important;
+  flex-direction: column !important;
+  max-height: 52vh !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+.v132-sb-grid .v12-basket-list {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  padding-right: 4px;
+}
+.v132-sb-grid .v12-basket-footer {
+  flex: 0 0 auto !important;
+  position: sticky;
+  bottom: 0;
+  background: #ffffff;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+  z-index: 3;
+}
+.v132-sb-grid .v12-result-content {
+  display: block !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+}
+.v132-sb-grid .v12-kpi-table-wrap {
+  overflow: visible !important;
+  margin-bottom: 10px;
+}
+.v3-track-lane.is-gantt-dragging .v3-gantt-job:not(.is-dragging) {
+  pointer-events: none !important;
+  opacity: 0.78;
+}
+.v3-gantt-job[draggable="true"] {
+  cursor: grab;
+}
+.v3-gantt-job.is-dragging {
+  cursor: grabbing;
+  opacity: 0.55;
+}

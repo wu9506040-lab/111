@@ -1,0 +1,37 @@
+MTS 产销一体智能平台 · 整机演示包
+====================================
+
+一、推荐解压路径
+请解压到 E:\new（与原工程路径一致，避免 .venv 内绝对路径失效）。
+如果目标电脑无法放到 E:\new，请看第四节“虚拟环境不可用时的处理”。
+
+二、一键启动（单端口演示，最稳）
+打开命令行，执行：
+  E:\new\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+浏览器访问：
+  http://127.0.0.1:8000
+说明：后端会同时托管 API 与已构建的 frontend/dist，首次启动会自动执行增量迁移；演示数据位于 var/platform.db。
+
+三、开发热加载模式（改代码即时生效）
+终端 1：
+  E:\new\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8001 --reload --reload-dir backend
+终端 2：
+  cd E:\new\frontend
+  set VITE_API_TARGET=http://127.0.0.1:8001
+  npm run dev -- --host 127.0.0.1 --port 3001
+浏览器访问：
+  http://127.0.0.1:3001
+
+四、虚拟环境不可用时的处理
+如果换了电脑或路径后 .venv 报错，请用系统 Python 3.13 重新创建：
+  cd E:\new
+  python -m venv .venv
+  .venv\Scripts\python.exe -m pip install -e .
+前端如果 node_modules 不兼容，请执行：
+  cd E:\new\frontend
+  npm ci
+  npm run build
+
+五、演示数据
+var/platform.db 已包含 26 SKU、104 周历史与完整业务闭环数据。
+若需恢复初始演示数据，请先停止服务，再用备份覆盖 var/platform.db。

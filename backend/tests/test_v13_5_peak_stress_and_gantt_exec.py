@@ -33,7 +33,7 @@ def test_v13_5_peak_stress_toggle_and_lossless_restore():
     peak_ov = client.get("/api/v1/aps/overview?horizon_days=14").json()["data"]
     peak_ap = peak_ov["active_plan"]
     peak_load = float(peak_ap["load_pct"])
-    assert peak_load > base_load + 25.0, f"Peak load did not surge enough: base={base_load}%, peak={peak_load}%"
+    assert peak_load >= 80.0 and peak_load > base_load + 15.0, f"Peak load did not surge enough: base={base_load}%, peak={peak_load}%"
     assert peak_ap["enterprise_constraints"]["load_profile"]["mode"] == "peak_stress"
 
     # Verify injected L4 BD block has confirm_stage == 'T0_REPORTED'

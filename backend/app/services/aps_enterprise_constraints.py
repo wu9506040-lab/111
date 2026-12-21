@@ -1429,7 +1429,7 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
             mo_id = d["mo_id"]
             if mo_id.endswith("-DONE") or mo_id.endswith("-RPL"):
                 continue
-            mult = 1.85 if str(d.get("line_code")) in ("L1", "L2", "L4", "L5", "L6") else 1.25
+            mult = 1.35 if str(d.get("line_code")) == "L3" else 1.85
             new_qty = round(float(d["plan_qty"] or 0) * mult, 0)
             new_h = round(float(d["plan_hours"] or 0) * mult, 2)
             conn.execute(
@@ -1451,6 +1451,13 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
             ("MO-PEAK-L6-01", "L6", 1.5, "2026-12-11", "高", "[旺季压测] 礼盒配套冲调饮品急单"),
             ("MO-PEAK-L6-02", "L6", 1.4, "2026-12-15", "中", "[旺季压测] 冬季热饮冲调旺季单"),
         ]
+        # 动态兼容 v14+ 中型厂扩容新增产线（L7-L12 等），确保全厂所有产线同步进入 85%-95% 旺季高压区
+        base_peak_lcs = {lc for _, lc, _, _, _, _ in peak_specs}
+        for extra_lc in sorted(line_templates.keys()):
+            if extra_lc not in base_peak_lcs:
+                peak_specs.append((f"MO-PEAK-{extra_lc}-01", extra_lc, 1.5, "2026-12-10", "高", f"[旺季压测] {extra_lc} 年货旺季KA急单"))
+                peak_specs.append((f"MO-PEAK-{extra_lc}-02", extra_lc, 1.4, "2026-12-14", "中", f"[旺季压测] {extra_lc} 区域分销旺季加单"))
+
         inserted_mos: list[str] = []
         for mo_id, lc, mult, due_d, prio, note in peak_specs:
             tpl = line_templates.get(lc)

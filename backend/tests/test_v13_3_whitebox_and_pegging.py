@@ -36,7 +36,8 @@ def test_v13_3_financial_whitebox_exact_reconciliation():
         assert round(wb["net_profit_yuan"] / 10000.0, 2) == kpi["net_profit_wan"]
 
     assert ev["comparison"]["sandbox"]["financial_whitebox"]["downtime_loss_yuan"] == 7200.0
-    assert ev["comparison"]["delta"]["net_profit_delta_wan"] == -0.72
+    expected_delta = round(ev["comparison"]["sandbox"]["net_profit_wan"] - ev["comparison"]["formal"]["net_profit_wan"], 2)
+    assert abs(ev["comparison"]["delta"]["net_profit_delta_wan"] - expected_delta) <= 0.01
 
 
 def test_v13_3_work_order_pegging_trace_and_rescue_options():

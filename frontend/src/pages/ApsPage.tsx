@@ -1,5 +1,6 @@
 import AltBomModal from '../components/AltBomModal';
 import ApsExecutionDrawer from '../components/ApsExecutionDrawer';
+import ApsEnterpriseConstraintsPanel from '../components/ApsEnterpriseConstraintsPanel';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import ExecutablePlanModal from '../components/ExecutablePlanModal';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -663,6 +664,7 @@ export default function ApsPage() {
   const [ganttEnd, setGanttEnd] = useState<string>('');
   const [execPlanOpen, setExecPlanOpen] = useState<boolean>(false);
   const [execLoopOpen, setExecLoopOpen] = useState<boolean>(false);
+  const [enterpriseConstraintsOpen, setEnterpriseConstraintsOpen] = useState<boolean>(false);
   const [altBomOpen, setAltBomOpen] = useState<boolean>(false);
 
   // 车间生产计划指令单 & 仓库领料弹窗
@@ -2567,6 +2569,7 @@ export default function ApsPage() {
             ⚙️ 执行闭环校准
           </button>
             <button type="button" className="btn" onClick={() => setAltBomOpen(true)}>🔄 多级BOM与替代料</button>
+            <button type="button" className="btn btn-sm" data-testid="v13-constraints-btn" onClick={() => setEnterpriseConstraintsOpen(true)} title="历史 MTTR / WIP 拆单 / 4h 防抖锁 / 模具技能工 / BOM 先序 / 冷库容积">🛡️ 硬约束与闭环</button>
 
           <div className="v3-aps-more-wrap">
             <button
@@ -4842,6 +4845,7 @@ export default function ApsPage() {
       <ExecutablePlanModal open={execPlanOpen} onClose={() => setExecPlanOpen(false)} factory={factory} />
       <AltBomModal open={altBomOpen} onClose={() => setAltBomOpen(false)} />
       <ApsExecutionDrawer open={execLoopOpen} onClose={() => setExecLoopOpen(false)} />
+      <ApsEnterpriseConstraintsPanel open={enterpriseConstraintsOpen} onClose={() => setEnterpriseConstraintsOpen(false)} factory={factory} onMutated={() => void loadOverview()} />
     </div>
   );
 }

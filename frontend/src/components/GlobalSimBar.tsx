@@ -324,9 +324,18 @@ export default function GlobalSimBar() {
       freeze_broken_count: number;
       late_jobs_delta: number;
       otd_delta_pct: number;
+      schedule_stability_pct?: number;
+      nervousness_level?: string;
       recommended_action: string;
     }>;
     alternative_lines: Array<{ line_code: string; line_name: string; load_pct: number; spare_pct: number }>;
+    mttr_profile?: {
+      sample_count?: number;
+      p50_hours?: number;
+      p80_hours?: number;
+      spare_in_stock?: boolean;
+      out_of_stock_parts?: Array<{ part_name: string; lead_time_hours: number }>;
+    };
   }>>({});
 
   async function handleFetchMttr(it: BasketItem) {
@@ -868,13 +877,18 @@ export default function GlobalSimBar() {
                               disabled={mttrLoadingId === it.id || disabled}
                               onClick={() => void handleFetchMttr(it)}
                             >
-                              {mttrLoadingId === it.id ? '推演三档中…' : '📊 对比 4h/8h/24h 三档冲击'}
+                              {mttrLoadingId === it.id ? '推演三档中…' : '📊 数据驱动 MTTR 三档冲击'}
                             </button>
                           </div>
                           {mttrMap[it.id] && (
                             <div data-mttr-table={it.id} style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, padding: '8px 10px', fontSize: 11 }}>
-                              <div style={{ fontWeight: 700, color: '#92400e', marginBottom: 4 }}>
-                                {mttrMap[it.id].line_code}（{mttrMap[it.id].start_date}）未知 MTTR 三档重排冲击对比
+                              <div style={{ fontWeight: 700, color: '#92400e', marginBottom: 4, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                                <span>{mttrMap[it.id].line_code}（{mttrMap[it.id].start_date}）数据驱动 MTTR 三档重排冲击对比</span>
+                                {mttrMap[it.id].mttr_profile && (
+                                  <span style={{ fontWeight: 500, color: '#78350f' }}>
+                                    历史样本 {mttrMap[it.id].mttr_profile?.sample_count || 0} 次 · P50 {mttrMap[it.id].mttr_profile?.p50_hours}h / P80 {mttrMap[it.id].mttr_profile?.p80_hours}h · {mttrMap[it.id].mttr_profile?.spare_in_stock ? '备件现货' : '含缺件调拨'}
+                                  </span>
+                                )}
                               </div>
                               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
                                 <thead>
@@ -883,6 +897,7 @@ export default function GlobalSimBar() {
                                     <th style={{ padding: '2px 4px' }}>穿透冻结单</th>
                                     <th style={{ padding: '2px 4px' }}>波及挪单</th>
                                     <th style={{ padding: '2px 4px' }}>OTD 变化</th>
+                                    <th style={{ padding: '2px 4px' }}>计划稳定性</th>
                                     <th style={{ padding: '2px 4px' }}>建议处置</th>
                                   </tr>
                                 </thead>
@@ -893,6 +908,7 @@ export default function GlobalSimBar() {
                                       <td style={{ padding: '3px 4px', color: t.freeze_broken_count > 0 ? '#b45309' : '#475569' }}>{t.freeze_broken_count} 单</td>
                                       <td style={{ padding: '3px 4px', fontWeight: 600 }}>{t.moved_mo_count} 单</td>
                                       <td style={{ padding: '3px 4px', color: t.otd_delta_pct < 0 ? '#dc2626' : '#059669' }}>{t.otd_delta_pct > 0 ? `+${t.otd_delta_pct}` : t.otd_delta_pct} pt</td>
+                                      <td style={{ padding: '3px 4px', fontWeight: 600, color: (t.schedule_stability_pct ?? 100) < 85 ? '#dc2626' : '#059669' }}>{t.schedule_stability_pct ?? 100}% ({t.nervousness_level || '稳定'})</td>
                                       <td style={{ padding: '3px 4px', color: '#334155' }}>{t.recommended_action}</td>
                                     </tr>
                                   ))}

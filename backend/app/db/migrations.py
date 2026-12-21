@@ -725,3 +725,10 @@ def _ensure_v32_ssot_and_kb_seeds(conn: Any) -> None:
         except Exception as exc:
             import logging as _logging
             _logging.getLogger(__name__).warning("skip index %s on %s: %s", idx_name, tbl_name, exc)
+
+    # v13.0: 企业级硬约束与执行闭环表（历史 MTTR/备件、次要资源模具/技能、半成品先序、冷库容积、4h防抖锁、WIP报工）
+    try:
+        from backend.app.services.aps_enterprise_constraints import ensure_v13_tables
+        ensure_v13_tables(conn)
+    except Exception:
+        pass

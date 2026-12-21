@@ -5317,3 +5317,176 @@ def api_v127_connectors_outbox_replay(
             )
     except ValueError as exc:
         return err("OUTBOX_REPLAY_ERROR", str(exc), 404)
+
+
+# ==============================================================================
+# v13.0 Industrial Hard-Constraint APS & Closed-Loop Execution Endpoints
+# ==============================================================================
+
+@router.get("/aps/enterprise-constraints")
+def api_v13_enterprise_constraints(
+    factory: str = Query(default="all"),
+) -> Any:
+    from backend.app.services import aps as aps_svc
+    from backend.app.services import aps_enterprise_constraints as ec_svc
+
+    with db_session() as conn:
+        ec_svc.ensure_v13_tables(conn)
+        ov = aps_svc.get_aps_overview(conn, factory=factory)
+        active_plan = ov.get("active_plan") or {}
+        start_date = str(ov.get("start_date") or "2026-12-07")
+        snapshot = active_plan.get("enterprise_constraints") or ec_svc.get_enterprise_constraints_snapshot(
+            conn,
+            active_plan=active_plan,
+            start_date=start_date,
+            factory=factory,
+        )
+        dt_rows = conn.execute(
+            """
+            SELECT id, line_code, down_type, start_date, impact_h, reason, status,
+                   COALESCE(confirm_stage, 'T0_REPORTED') AS confirm_stage,
+                   COALESCE(fault_category, '') AS fault_category,
+                   COALESCE(spare_in_stock, 1) AS spare_in_stock,
+                   COALESCE(estimated_mttr_p50, 0) AS estimated_mttr_p50,
+                   COALESCE(estimated_mttr_p80, 0) AS estimated_mttr_p80,
+                   COALESCE(actual_hours, 0) AS actual_hours,
+                   COALESCE(last_confirmed_at, '') AS last_confirmed_at
+            FROM downtime_events
+            ORDER BY id DESC LIMIT 30
+            """
+        ).fetchall()
+        downtimes = [dict(r) for r in dt_rows]
+
+        wo_rows = conn.execute(
+            """
+            SELECT mo_id, sku_id, sku_name, line_code, plan_qty, plan_hours,
+                   COALESCE(completed_qty, 0) AS completed_qty,
+                   COALESCE(wip_status, 'PLANNED') AS wip_status,
+                   due_date
+            FROM work_orders
+            ORDER BY CASE WHEN COALESCE(completed_qty, 0) > 0 THEN 0 ELSE 1 END, due_date ASC
+            LIMIT 30
+            """
+        ).fetchall()
+        work_orders = [dict(r) for r in wo_rows]
+
+        mttr_profiles = {
+            lc: ec_svc.get_mttr_recommendation(conn, line_code=lc)
+            for lc in ("L1", "L2", "L3", "L4", "L5", "L6")
+        }
+        return ok({
+            "factory": factory,
+            "snapshot": snapshot,
+            "downtimes": downtimes,
+            "work_orders": work_orders,
+            "mttr_profiles": mttr_profiles,
+        })
+
+
+@router.get("/aps/mttr-profile/{line_code}")
+def api_v13_mttr_profile(
+    line_code: str,
+    fault_category: str | None = Query(default=None),
+) -> Any:
+    from backend.app.services import aps_enterprise_constraints as ec_svc
+
+    with db_session() as conn:
+        ec_svc.ensure_v13_tables(conn)
+        return ok(ec_svc.get_mttr_recommendation(conn, line_code=line_code.upper(), fault_category=fault_category))
+
+
+@router.post("/aps/downtimes/{downtime_id}/stage")
+def api_v13_downtime_stage(
+    downtime_id: int,
+    body: dict[str, Any] = Body(...),
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import aps_enterprise_constraints as ec_svc
+
+    try:
+        with db_session() as conn:
+            res = ec_svc.advance_downtime_stage(
+                conn,
+                downtime_id=downtime_id,
+                stage=str(body.get("stage") or body.get("target_stage") or "T1_TRIAGED"),
+                fault_category=str(body["fault_category"]) if body.get("fault_category") else None,
+                confirmed_hours=float(body["confirmed_hours"]) if body.get("confirmed_hours") is not None else (
+                    float(body["confirmed_eta_h"]) if body.get("confirmed_eta_h") is not None else None
+                ),
+                spare_in_stock=bool(body["spare_in_stock"]) if body.get("spare_in_stock") is not None else None,
+                actual_hours=float(body["actual_hours"]) if body.get("actual_hours") is not None else (
+                    float(body["actual_repair_h"]) if body.get("actual_repair_h") is not None else None
+                ),
+                mwt_hours=float(body["mwt_hours"]) if body.get("mwt_hours") is not None else None,
+                reason=str(body.get("reason") or body.get("note") or ""),
+                actor=str(user.get("display_name") or "设备班长"),
+            )
+            from backend.app.db.cache import bump_write_version; bump_write_version()
+            return ok(res)
+    except ValueError as exc:
+        return err("DOWNTIME_STAGE_ERROR", str(exc), 400)
+
+
+@router.post("/aps/work-orders/{mo_id}/wip-progress")
+def api_v13_work_order_wip(
+    mo_id: str,
+    body: dict[str, Any] = Body(...),
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import aps_enterprise_constraints as ec_svc
+
+    try:
+        with db_session() as conn:
+            res = ec_svc.update_work_order_wip(
+                conn,
+                mo_id=mo_id,
+                completed_qty=float(body.get("completed_qty") or 0.0),
+                wip_status=str(body["wip_status"]) if body.get("wip_status") else None,
+                actor=str(user.get("display_name") or "车间班长"),
+            )
+            from backend.app.db.cache import bump_write_version; bump_write_version()
+            return ok(res)
+    except ValueError as exc:
+        return err("WIP_UPDATE_ERROR", str(exc), 400)
+
+
+@router.post("/aps/work-orders/{mo_id}/split-wip")
+def api_v13_work_order_split_wip(
+    mo_id: str,
+    body: dict[str, Any] = Body(default={}),
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import aps_enterprise_constraints as ec_svc
+
+    try:
+        with db_session() as conn:
+            res = ec_svc.split_wip_work_order(
+                conn,
+                mo_id=mo_id,
+                completed_qty=float(body["completed_qty"]) if body.get("completed_qty") is not None else None,
+                actor=str(user.get("display_name") or "计划员"),
+            )
+            from backend.app.db.cache import bump_write_version; bump_write_version()
+            return ok(res)
+    except ValueError as exc:
+        return err("WIP_SPLIT_ERROR", str(exc), 400)
+
+
+@router.post("/aps/stability-lock")
+def api_v13_stability_lock(
+    body: dict[str, Any] = Body(default={}),
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import aps_enterprise_constraints as ec_svc
+
+    with db_session() as conn:
+        res = ec_svc.acquire_stability_lock(
+            conn,
+            factory=str(body.get("factory") or "all"),
+            line_code=str(body.get("line_code") or "all"),
+            hours=float(body.get("hours") or body.get("cooldown_hours") or 4.0),
+            reason=str(body.get("reason") or body.get("trigger_reason") or "APS 重排防抖冷却锁"),
+            actor=str(user.get("display_name") or "计划员"),
+        )
+        from backend.app.db.cache import bump_write_version; bump_write_version()
+        return ok(res)

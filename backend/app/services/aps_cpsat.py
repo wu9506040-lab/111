@@ -125,6 +125,7 @@ def optimize_line_order_cpsat(
     week_start: date | None = None,
     hours_per_day: float = 8.0,
     workdays_per_wk: int = 6,
+    deviation_weight: float = 0.08,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """使用 Google OR-Tools CP-SAT 对单产线非冻结工单执行数学规划寻优（含真实工作日交期与非对称换线）。
     当单线工单数 n > 16 时，采用交期分段滚动窗口 CP-SAT（每窗 <= 14 单保留完整成对换线约束），绝不丢弃换线约束。
@@ -153,6 +154,7 @@ def optimize_line_order_cpsat(
                 week_start=week_start,
                 hours_per_day=hours_per_day,
                 workdays_per_wk=workdays_per_wk,
+                deviation_weight=deviation_weight,
             )
             stitched.extend(opt_chunk)
             statuses.append(str(cmeta.get("status") or "FEASIBLE"))
@@ -216,6 +218,30 @@ def optimize_line_order_cpsat(
             if gap_ij != gap_ji:
                 setup_terms.append(gap_ij * bij + gap_ji * (1 - bij))
 
+    # v13.0 P1-2 多级 BOM 半成品先序硬起点约束 (min_start_tenths)
+    prec_bounds_applied = 0
+    for i, job in enumerate(jobs):
+        ms_t = job.get("min_start_tenths")
+        if ms_t is not None:
+            bound = max(0, min(horizon - durations[i], int(ms_t)))
+            model.Add(starts[i] >= bound)
+            prec_bounds_applied += 1
+
+    # v13.0 P0-3 Match-Up 重排稳定性偏离惩罚 (baseline_start_tenths)
+    dev_vars = []
+    w_dev = max(0, int(round(float(deviation_weight) * 100)))
+    if w_dev > 0:
+        for i, job in enumerate(jobs):
+            bs_t = job.get("baseline_start_tenths")
+            if bs_t is not None:
+                base_val = max(0, min(horizon, int(bs_t)))
+                dev_i = model.NewIntVar(0, horizon, f"dev_{i}")
+                diff_i = model.NewIntVar(-horizon, horizon, f"diff_{i}")
+                model.Add(diff_i == starts[i] - base_val)
+                model.AddAbsEquality(dev_i, diff_i)
+                dev_vars.append(dev_i)
+    dev_penalty = (w_dev * sum(dev_vars)) if dev_vars else 0
+
     w_due = max(1, int(round(due_weight * 100)))
     w_setup = max(1, int(round(setup_weight * 100)))
     makespan = model.NewIntVar(0, horizon, "makespan")
@@ -226,7 +252,7 @@ def optimize_line_order_cpsat(
         if bool(job.get("high_energy")) or float(job.get("plan_hours") or 0.0) >= 6.0:
             tou_terms.append(starts[i])
     tou_penalty = sum(tou_terms) if tou_terms else 0
-    model.Minimize(w_due * sum(tardiness_vars) + w_setup * makespan + sum(setup_terms) + tou_penalty)
+    model.Minimize(w_due * sum(tardiness_vars) + w_setup * makespan + sum(setup_terms) + dev_penalty + tou_penalty)
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = max(0.5, float(time_limit_sec))
@@ -241,6 +267,8 @@ def optimize_line_order_cpsat(
             "status": "OPTIMAL" if status == cp_model.OPTIMAL else "FEASIBLE",
             "elapsed_ms": elapsed_ms,
             "jobs_optimized": n,
+            "deviation_weight": deviation_weight,
+            "precedence_bounds_applied": prec_bounds_applied,
         }
     return jobs, {"solver": "ortools_cpsat", "status": "timeout_fallback", "elapsed_ms": elapsed_ms}
 

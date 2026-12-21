@@ -1098,7 +1098,10 @@ def _solve_single_plan(
         for stage_tag, j in execution_queue:
             cur_cat = str(j.get("category") or line_cat)
             cur_allergen = _is_allergen_job(j, cip_keywords, sku_tags) if use_cip else False
-            dur_h = float(j["plan_hours"])
+            raw_plan_qty = max(1.0, float(j.get("plan_qty") or 1.0))
+            comp_qty = max(0.0, min(raw_plan_qty, float(j.get("completed_qty") or 0.0)))
+            rem_ratio = max(0.05, (raw_plan_qty - comp_qty) / raw_plan_qty) if comp_qty < raw_plan_qty else 0.05
+            dur_h = round(float(j["plan_hours"]) * rem_ratio, 2)
             due_idx = _day_index(str(j["due_date"]), week_start, max_day=max_day)
 
             # KB-014 真正锁定原位：若冻结工单在生效排程中已有锁定时间槽，原封不动保留起止时间
@@ -1288,6 +1291,10 @@ def _solve_single_plan(
                     )
                 ),
                 "is_locked": bool(j.get("is_locked") or j.get("is_frozen")),
+                "completed_qty": round(float(j.get("completed_qty") or 0.0), 1),
+                "remaining_qty": round(max(0.0, float(j.get("plan_qty") or 0.0) - float(j.get("completed_qty") or 0.0)), 1),
+                "wip_status": str(j.get("wip_status") or ("加工中" if float(j.get("completed_qty") or 0.0) > 0 else "未开工")),
+                "wip_split_recommended": bool(float(j.get("completed_qty") or 0.0) > 0 and (str(j["mo_id"]) in freeze_broken_mos or bool(line_windows))),
                 "pinned_start_hour": j.get("pinned_start_hour"),
                 "station_slot": max(1, int(j.get("station_slot") or 1)),
                 "overlap_ratio": round(float(j.get("overlap_ratio") if j.get("overlap_ratio") is not None else 0.35), 2),
@@ -3267,6 +3274,13 @@ def get_aps_overview(
         )
 
     _enrich_food_pegging(conn, active_plan)
+    try:
+        from backend.app.services.aps_enterprise_constraints import get_enterprise_constraints_snapshot
+        active_plan["enterprise_constraints"] = get_enterprise_constraints_snapshot(
+            conn, active_plan=active_plan, start_date=start_date, factory=factory
+        )
+    except Exception:
+        active_plan["enterprise_constraints"] = {}
     v3_meta = _build_aps_v3_meta(conn, active_plan, week_start, eff_horizon)
     from backend.app.services import planning_policy as _pp_aps
     _sh_pol = _pp_aps.get_shared_policy(conn)["policy"]

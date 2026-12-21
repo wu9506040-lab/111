@@ -874,7 +874,8 @@ def compute_wo_diff(formal_ov: dict[str, Any], sandbox_ov: dict[str, Any]) -> di
                 "message": f"新增延期风险：{m['mo_id']} ({m['sku_name']}) 由准时变为延期（{m['change_summary']}）",
             })
 
-    return {
+    from backend.app.services.aps_enterprise_constraints import compute_schedule_stability
+    base_diff = {
         "added_count": len(added),
         "removed_count": len(removed),
         "modified_count": len(modified),
@@ -883,6 +884,10 @@ def compute_wo_diff(formal_ov: dict[str, Any], sandbox_ov: dict[str, Any]) -> di
         "modified": modified,
         "conflict_alerts": conflict_alerts[:12],
     }
+    base_diff["schedule_stability"] = compute_schedule_stability(
+        list(f_items.values()), list(s_items.values()), base_diff
+    )
+    return base_diff
 
 
 def _evaluate_ops_on_clone(
@@ -2355,8 +2360,10 @@ def evaluate_mttr_scenarios(
     actor: str = "计划员",
     tiers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """v12.8 未知修复时长（MTTR）三档情景推演：复用同源正式基线，分别评估 4h / 8h / 24h 停机冲击与改线建议。"""
-    tier_specs = tiers or [
+    """v13.0 数据驱动未知修复时长（MTTR）三档情景推演：基于单机历史维修档案与备件库存动态生成 P50 / P80 / 缺件长修三档。"""
+    from backend.app.services.aps_enterprise_constraints import get_mttr_recommendation
+    mttr_profile = get_mttr_recommendation(live_conn, line_code=line_code)
+    tier_specs = tiers or mttr_profile.get("tiers") or [
         {"tier": "short", "label": "短修 (4h)", "hours": 4.0},
         {"tier": "shift", "label": "停班 (8h)", "hours": 8.0},
         {"tier": "full_day", "label": "停线 (24h)", "hours": 24.0},
@@ -2432,6 +2439,8 @@ def evaluate_mttr_scenarios(
             "gap_cases_delta": float(delta.get("gap_cases") or 0.0),
             "max_line_load_delta_pct": float(delta.get("max_line_load_pct") or 0.0),
             "net_profit_delta_wan": float(delta.get("net_profit_delta_wan") or 0.0),
+            "schedule_stability_pct": float((wo_diff.get("schedule_stability") or {}).get("schedule_stability_pct") or 100.0),
+            "nervousness_level": str((wo_diff.get("schedule_stability") or {}).get("nervousness_level") or "STABLE"),
             "recommended_action": action,
         })
 
@@ -2441,4 +2450,5 @@ def evaluate_mttr_scenarios(
         "factory": factory,
         "tiers": results,
         "alternative_lines": top_alt,
+        "mttr_profile": mttr_profile,
     }

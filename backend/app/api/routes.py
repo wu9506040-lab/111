@@ -5594,3 +5594,14 @@ def api_v131_subcontract_dispatch(
             return ok(res)
     except ValueError as exc:
         return err("SUBCONTRACT_ERROR", str(exc), 400)
+
+
+@router.get("/aps/work-orders/{mo_id}/pegging-trace")
+def aps_work_order_pegging_trace(
+    mo_id: str,
+    factory: str = Query(default="all"),
+    horizon_days: int = Query(default=14, ge=3, le=60),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        data = aps.get_work_order_pegging_trace(conn, mo_id, factory=factory, horizon_days=horizon_days)
+    return ok(data)

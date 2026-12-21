@@ -8745,3 +8745,27 @@ body {
   cursor: grabbing;
   opacity: 0.55;
 }
+
+/* === v13.3.0: 甘特图原位虚影对比 === */
+.v133-ghost-bar {
+  position: absolute;
+  z-index: 1;
+  border: 1.5px dashed #f59e0b;
+  background: rgba(254, 243, 199, 0.48);
+  color: #92400e;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.v133-ghost-bar:hover {
+  background: rgba(254, 243, 199, 0.85);
+}

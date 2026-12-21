@@ -726,6 +726,11 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
         for r in conn.execute("SELECT sku_id, unit_price, unit_cost, gross_margin FROM skus").fetchall()
     }
     gross_margin_yuan = 0.0
+    revenue_yuan_total = 0.0
+    variable_cost_yuan_total = 0.0
+    pure_gross_margin_total = 0.0
+    late_penalty_yuan_total = 0.0
+    order_breakdown: list[dict[str, Any]] = []
     loss_sku_ids: set[str] = set()
     unpriced_sku_ids: set[str] = set()
     for it in ap.get("items") or []:
@@ -738,11 +743,34 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
             if ec["is_loss_making"]:
                 loss_sku_ids.add(sid)
             q = float(it.get("plan_qty") or 0.0)
+            up = float(ec["unit_price"])
+            uc = float(ec["unit_cost"])
+            rev = q * up
+            vcost = q * uc
             base_profit = q * float(ec["unit_profit"])
             # 延期违约扣减营收 8%（始终扩大亏损或减少盈利，不会反过来“减少亏损”）
-            late_penalty = 0.0 if it.get("on_time", True) else (q * float(ec["unit_price"]) * 0.08)
+            late_penalty = 0.0 if it.get("on_time", True) else (rev * 0.08)
+            revenue_yuan_total += rev
+            variable_cost_yuan_total += vcost
+            pure_gross_margin_total += base_profit
+            late_penalty_yuan_total += late_penalty
             gross_margin_yuan += (base_profit - late_penalty)
+            order_breakdown.append({
+                "mo_id": str(it.get("mo_id") or ""),
+                "sku_id": sid,
+                "sku_name": str(it.get("sku_name") or sid),
+                "line_code": str(it.get("line_code") or ""),
+                "plan_qty": round(q, 1),
+                "unit_price": round(up, 2),
+                "unit_cost": round(uc, 2),
+                "revenue_yuan": round(rev, 1),
+                "variable_cost_yuan": round(vcost, 1),
+                "gross_margin_yuan": round(base_profit, 1),
+                "late_penalty_yuan": round(late_penalty, 1),
+                "on_time": bool(it.get("on_time", True)),
+            })
     ot_cost = float(ap.get("overtime_cost") or 0.0)
+    setup_cip_loss_yuan = round(setup_cip * 380.0, 1)
     # v13.2 真实核算突发停机直接损失（空转人工 + 设备折旧 + 启停损耗，按 ¥900/小时标准费率，不含计划内年度大修 PM）
     dt_blocks = ap.get("downtime_blocks") or []
     breakdown_hours = 0.0
@@ -753,7 +781,26 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
             breakdown_hours += float(_db.get("impact_h") or 0.0)
     breakdown_hours = round(breakdown_hours, 1)
     downtime_loss_yuan = round(breakdown_hours * 900.0, 0)
-    net_profit_wan = round((gross_margin_yuan - ot_cost - setup_cip * 380.0 - downtime_loss_yuan) / 10000.0, 2)
+    net_profit_yuan = round(pure_gross_margin_total - late_penalty_yuan_total - ot_cost - setup_cip_loss_yuan - downtime_loss_yuan, 1)
+    net_profit_wan = round(net_profit_yuan / 10000.0, 2)
+    order_breakdown.sort(key=lambda x: (-x["late_penalty_yuan"], -x["gross_margin_yuan"]))
+    financial_whitebox = {
+        "horizon_label": "14 天排程净利",
+        "formula_text": "排产营收 − 物料与制造变动成本 − 换线/CIP 损耗 − 班次加班费 − 突发停机损失 − 延期违约扣款 = 14 天排程净利",
+        "revenue_yuan": round(revenue_yuan_total, 1),
+        "variable_cost_yuan": round(variable_cost_yuan_total, 1),
+        "gross_margin_yuan": round(pure_gross_margin_total, 1),
+        "setup_cip_hours": setup_cip,
+        "setup_cip_loss_yuan": setup_cip_loss_yuan,
+        "overtime_cost_yuan": round(ot_cost, 1),
+        "breakdown_hours": breakdown_hours,
+        "downtime_loss_yuan": round(downtime_loss_yuan, 1),
+        "late_penalty_yuan": round(late_penalty_yuan_total, 1),
+        "net_profit_yuan": net_profit_yuan,
+        "net_profit_wan": net_profit_wan,
+        "scheduled_order_count": len(order_breakdown),
+        "order_breakdown": order_breakdown[:15],
+    }
 
     kpis = {
         "otd_pct": float(ap.get("otd_pct") or 0.0),
@@ -782,6 +829,7 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
         "downtime_loss_yuan": downtime_loss_yuan,
         "loss_sku_count": len(loss_sku_ids),
         "unpriced_sku_count": len(unpriced_sku_ids),
+        "financial_whitebox": financial_whitebox,
     }
     # P0-1 单一快照同源写入：确保 APS 概览与沙箱汇总表共享同一份最高负荷与核心 KPI
     aps_ov["sandbox_unified_kpis"] = dict(kpis)

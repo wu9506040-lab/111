@@ -800,6 +800,31 @@ export default function ApsPage() {
     setOverrideReason('');
   }, [selectedJob, effectiveData?.traffic_meta]);
 
+  const [peggingTrace, setPeggingTrace] = useState<{
+    found?: boolean;
+    demand_pegging?: Record<string, any>;
+    constraint_causes?: Array<{ category: string; severity: string; title: string; detail: string }>;
+    rescue_options?: Array<{ option_id: string; title: string; feasible: boolean; extra_cost_yuan: number; saved_hours: number; rescues_delay: boolean; summary: string; action_params: Record<string, any> }>;
+  } | null>(null);
+  const [peggingLoading, setPeggingLoading] = useState(false);
+  const [selectedRescueId, setSelectedRescueId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedJob?.mo_id) {
+      setPeggingTrace(null);
+      setSelectedRescueId(null);
+      return;
+    }
+    let alive = true;
+    setPeggingLoading(true);
+    setSelectedRescueId(null);
+    apiGet<any>(`/aps/work-orders/${encodeURIComponent(selectedJob.mo_id)}/pegging-trace?horizon_days=${horizonDays}`)
+      .then((res) => { if (alive) setPeggingTrace(res); })
+      .catch(() => { if (alive) setPeggingTrace(null); })
+      .finally(() => { if (alive) setPeggingLoading(false); });
+    return () => { alive = false; };
+  }, [selectedJob?.mo_id, horizonDays]);
+
   useEffect(() => {
     if (!effectiveData?.line_capacities) return;
     const next: Record<string, string> = {};
@@ -2247,6 +2272,35 @@ export default function ApsPage() {
           })}
         </div>
 
+        {/* v13.3 甘特图原位虚影对比（展示被挤动工单的原排日期槽位） */}
+        {Array.from(woDiffByMo.entries()).map(([moId, diff]) => {
+          if (!diff.before_start || !diff.after_start || diff.before_start === diff.after_start) return null;
+          if (diff.before_line && diff.before_line !== lineCode) return null;
+          const bIdx = dayLabels.findIndex((d) => d.date === diff.before_start);
+          const aIdx = dayLabels.findIndex((d) => d.date === diff.after_start);
+          if (bIdx < 0) return null;
+          const shiftDays = aIdx >= 0 ? aIdx - bIdx : 1;
+          const leftPct = (bIdx / Math.max(1, horizonDays)) * 100;
+          const widthPct = Math.max(5.5, (1 / Math.max(1, horizonDays)) * 92);
+          return (
+            <div
+              key={`ghost-${moId}`}
+              className="v133-ghost-bar"
+              data-gantt-ghost={moId}
+              style={{
+                left: `${leftPct}%`,
+                width: `${widthPct}%`,
+                top: `${LANE_ROW_PAD}px`,
+                height: `${LANE_ITEM_H}px`,
+              }}
+              title={`原位虚影：${moId} 原排 ${diff.before_start}，现已顺延至 ${diff.after_start}（${shiftDays > 0 ? `+${shiftDays}` : shiftDays} 天），点击定位工单`}
+              onClick={() => setSelectedMoId(moId)}
+            >
+              <span>原位 {diff.before_start.slice(5)} ({shiftDays > 0 ? `+${shiftDays}天` : `${shiftDays}天`})</span>
+            </div>
+          );
+        })}
+
         {/* 严格非重叠布局块（检修 / 换线与CIP / 可拖拽工单条） */}
         {blocks.map((blk) => {
           const topPx = LANE_ROW_PAD + blk.subLane * LANE_ROW_STRIDE;
@@ -3569,6 +3623,92 @@ export default function ApsPage() {
                   <span>换线 / CIP {fmtNum(selectedJob.setup_hours, 2)} h</span>
                   <span>齐套 {bomOkCount}/{bomEntries.length || '—'} 项</span>
                 </div>
+              </div>
+
+              {/* v13.3 工单级白盒因果追溯（Pegging & Root Cause）+ 一键救火试算 */}
+              <div
+                data-testid="v133-pegging-trace-section"
+                style={{
+                  background: '#f8fafc',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: 10,
+                  padding: '10px 12px',
+                  marginBottom: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <strong style={{ fontSize: 13, color: '#0f172a' }}>🔍 白盒因果追溯 & 一键救火试算</strong>
+                  {peggingTrace?.demand_pegging && (
+                    <span style={{ fontSize: 11, color: '#475569' }}>
+                      渠道：{peggingTrace.demand_pegging.channel_owner} · 毛利贡献 ¥{fmtNum(peggingTrace.demand_pegging.gross_margin_yuan, 0)}
+                    </span>
+                  )}
+                </div>
+                {peggingLoading && <div style={{ fontSize: 12, color: '#64748b' }}>正在追溯排程约束因果链…</div>}
+                {!peggingLoading && peggingTrace?.found && (
+                  <>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 10 }}>
+                      {(peggingTrace.constraint_causes || []).map((c, idx) => (
+                        <div
+                          key={idx}
+                          data-pegging-cause={c.category}
+                          style={{
+                            fontSize: 12,
+                            padding: '6px 8px',
+                            borderRadius: 6,
+                            background: c.severity === 'danger' ? '#fef2f2' : c.severity === 'warn' ? '#fffbeb' : c.severity === 'ok' ? '#ecfdf5' : '#eff6ff',
+                            border: `1px solid ${c.severity === 'danger' ? '#fecaca' : c.severity === 'warn' ? '#fde68a' : c.severity === 'ok' ? '#a7f3d0' : '#bfdbfe'}`,
+                          }}
+                        >
+                          <div style={{ fontWeight: 700, color: '#0f172a' }}>
+                            [{c.category}] {c.title}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: '#475569', marginTop: 2 }}>{c.detail}</div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 6 }}>
+                      ⚡ 一键救火试算（对比额外成本与提前工时）
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                      {(peggingTrace.rescue_options || []).map((opt) => {
+                        const isPicked = selectedRescueId === opt.option_id;
+                        return (
+                          <button
+                            key={opt.option_id}
+                            type="button"
+                            data-rescue-opt={opt.option_id}
+                            disabled={!opt.feasible}
+                            onClick={() => {
+                              setSelectedRescueId(opt.option_id);
+                              pushToast('info', `已选中试算方案「${opt.title}」：预计额外成本 ¥${fmtNum(opt.extra_cost_yuan, 0)}，可提前/释放 ${opt.saved_hours}h`);
+                              if (opt.option_id === 'subcontract') {
+                                setEnterpriseConstraintsOpen(true);
+                              }
+                            }}
+                            style={{
+                              textAlign: 'left',
+                              padding: '7px 8px',
+                              borderRadius: 8,
+                              border: `1px solid ${isPicked ? '#2563eb' : opt.feasible ? '#cbd5e1' : '#e2e8f0'}`,
+                              background: isPicked ? '#eff6ff' : opt.feasible ? '#ffffff' : '#f1f5f9',
+                              cursor: opt.feasible ? 'pointer' : 'not-allowed',
+                              opacity: opt.feasible ? 1 : 0.65,
+                            }}
+                          >
+                            <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0f172a', marginBottom: 3 }}>{opt.title}</div>
+                            <div style={{ fontSize: 11, color: '#dc2626', fontWeight: 600 }}>
+                              {opt.feasible ? `+¥${fmtNum(opt.extra_cost_yuan, 0)}` : '不可用'}
+                              {opt.feasible && <span style={{ color: '#059669', marginLeft: 4 }}>省 {opt.saved_hours}h</span>}
+                            </div>
+                            <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 2, lineHeight: 1.35 }}>{opt.summary}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* 冻结 / 异常提醒压缩为紧凑条，不打断主信息 */}

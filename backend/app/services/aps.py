@@ -982,14 +982,26 @@ def _solve_single_plan(
             )
         blocked_slots.extend(line_windows)
         hard_blocks: list[tuple[int, float, int, float]] = list(line_windows)
+        def _overlaps_downtime_win(sd0: int, sh0: float, sd1: int, sh1: float) -> bool:
+            a0, a1 = sd0 * 24.0 + sh0, sd1 * 24.0 + sh1
+            for wd0, wh0, wd1, wh1 in line_windows:
+                b0, b1 = wd0 * 24.0 + wh0, wd1 * 24.0 + wh1
+                if a0 < b1 - 1e-6 and b0 < a1 - 1e-6:
+                    return True
+            return False
+
+        freeze_broken_mos: set[str] = set()
         if eff_freeze:
             for j in ordered:
                 if int(j.get("is_frozen") or 0) == 1:
                     lk = f_locks.get(str(j["mo_id"]))
                     if lk and lk.get("line_code") == line_code and int(lk["end_day"]) <= max_day:
                         slot_t = (int(lk["start_day"]), float(lk["start_hour"]), int(lk["end_day"]), float(lk["end_hour"]))
-                        blocked_slots.append(slot_t)
-                        hard_blocks.append(slot_t)
+                        if _overlaps_downtime_win(*slot_t):
+                            freeze_broken_mos.add(str(j["mo_id"]))
+                        else:
+                            blocked_slots.append(slot_t)
+                            hard_blocks.append(slot_t)
 
         init_day = 0
         init_hour = 8.0
@@ -1090,7 +1102,7 @@ def _solve_single_plan(
             due_idx = _day_index(str(j["due_date"]), week_start, max_day=max_day)
 
             # KB-014 真正锁定原位：若冻结工单在生效排程中已有锁定时间槽，原封不动保留起止时间
-            lk = f_locks.get(str(j["mo_id"])) if (stage_tag == "frozen") else None
+            lk = None if (str(j["mo_id"]) in freeze_broken_mos) else (f_locks.get(str(j["mo_id"])) if (stage_tag == "frozen") else None)
             if lk and lk.get("line_code") == line_code and int(lk["end_day"]) <= max_day:
                 s0_d, s0_h = int(lk["start_day"]), float(lk["start_hour"])
                 s1_d, s1_h = int(lk["end_day"]), float(lk["end_hour"])
@@ -1263,6 +1275,18 @@ def _solve_single_plan(
                 "due_day": due_idx,
                 "priority": str(j["priority"]),
                 "is_frozen": bool(j["is_frozen"]),
+                "freeze_broken_by_downtime": (
+                    str(j["mo_id"]) in freeze_broken_mos
+                    or (
+                        bool(j.get("is_frozen"))
+                        and not overflow
+                        and any(
+                            wd0 < max(1, int(eff_freeze or 3))
+                            and (s0_d > wd0 or (s0_d == wd0 and s0_h >= wh1 - 1e-6))
+                            for wd0, _wh0, _wd1, wh1 in line_windows
+                        )
+                    )
+                ),
                 "is_locked": bool(j.get("is_locked") or j.get("is_frozen")),
                 "pinned_start_hour": j.get("pinned_start_hour"),
                 "station_slot": max(1, int(j.get("station_slot") or 1)),

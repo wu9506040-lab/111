@@ -429,6 +429,7 @@ function isJobInFreezeZone(job: ApsJob, freezeDays: number): boolean {
 }
 
 function getJobTone(job: ApsJob, freezeDays: number, simChanged: boolean): JobTone {
+  if (job.freeze_broken_by_downtime) return 'sim';
   if (isJobInFreezeZone(job, freezeDays)) return 'locked';
   if (simChanged) return 'sim';
   if (job.status === '缺料待排' || job.kitting_status === '缺料') return 'shortage';
@@ -2342,8 +2343,8 @@ export default function ApsPage() {
             const tlStatus = job.check_status || (tone === 'late' || tone === 'shortage' ? 'red' : 'green');
             const jobHover: RichHoverContent = {
               title: `${job.mo_id} · ${job.sku_name}`,
-              badge: frozen ? '冻结锁定' : tone === 'late' ? '交期风险' : tone === 'shortage' ? '缺料拦截' : '正常排产',
-              badgeTone: frozen ? 'neutral' : tone === 'late' || tone === 'shortage' ? 'risk' : 'ok',
+              badge: job.freeze_broken_by_downtime ? '⚡故障穿透重排' : frozen ? '冻结锁定' : tone === 'late' ? '交期风险' : tone === 'shortage' ? '缺料拦截' : '正常排产',
+              badgeTone: job.freeze_broken_by_downtime ? 'warn' : frozen ? 'neutral' : tone === 'late' || tone === 'shortage' ? 'risk' : 'ok',
               subtitle: `${job.sku_id} · ${job.line_name}（工位 ${job.station_slot ?? 1} · 流水重叠 ${Math.round((job.overlap_ratio ?? 0.35) * 100)}%）`,
               rows: [
                 {
@@ -2412,6 +2413,7 @@ export default function ApsPage() {
                   data-sku-id={job.sku_id}
                   data-line-code={job.line_code}
                   data-frozen={frozen ? '1' : '0'}
+                  data-freeze-broken={job.freeze_broken_by_downtime ? '1' : '0'}
                   data-editable={canEditGantt && !frozen ? '1' : '0'}
                   className={`v3-gantt-job is-${tone} ${isNarrow ? 'is-narrow' : ''} ${isUltraNarrow ? 'is-ultra-narrow' : ''} ${!canEditGantt && !frozen ? 'is-readonly' : ''} ${rippleMoIds.has(job.mo_id) ? 'is-ripple' : ''} ${isSel ? 'is-selected' : ''} ${highlightMoId === job.mo_id ? 'v3-deep-highlight' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
                   style={{

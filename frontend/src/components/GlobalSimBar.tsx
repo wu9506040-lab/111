@@ -3,12 +3,13 @@ import { apiDelete, apiGet, apiPost, fmtNum } from '../api/client';
 import { useAppContext, type BasketItem, type BasketItemPatch, type BasketParams, type SandboxComparison, useUnitConfig } from '../store/AppContext';
 
 const QUICK_EXAMPLES = [
+  '现在礼盒线故障了',
+  '糕点线周四坏了，不知道坏多久',
+  '饮料线今天带病降速运行，效率降 30%',
+  '明天全厂限电停产 4 小时',
   '经销商反馈年货礼盒订单比预期多 30%',
   '白砂糖采购价上涨 10%',
-  'L4 礼盒线周四上午停机检修 4 小时',
   '礼盒内托到货延迟 3 天',
-  '竞品大促可能抢走我们 10% 的订单',
-  '下周降温到 5 度，饮料可能卖不动',
 ];
 
 const SOURCE_TAG: Record<string, { label: string; cls: string }> = {
@@ -24,6 +25,9 @@ const FACTOR_LABEL: Record<string, string> = {
   cost: '成本冲击',
   capacity: '产能/停机',
   supply: '物料/到货',
+  utility_outage: '公用/全厂停限',
+  warehouse_env_limit: '仓储/环境限产',
+  order_cut: '订单削减/砍单',
 };
 
 interface SavedScenarioItem {
@@ -101,7 +105,21 @@ function paramChips(it: BasketItem): string[] {
     if (p.weeks_count) chips.push(`持续 ${p.weeks_count} 周`);
   } else if (ft === 'capacity') {
     chips.push(`产线：${p.line_code || 'L4'}`);
-    if (p.hours !== undefined) chips.push(`停机 ${p.hours} 小时`);
+    if (p.down_type) chips.push(String(p.down_type));
+    if (p.degraded_speed_pct !== undefined && Number(p.degraded_speed_pct) < 100) {
+      chips.push(`降速至 ${p.degraded_speed_pct}%`);
+    }
+    if (p.hours !== undefined) chips.push(`${p.unknown_duration ? '暂按 ' : '停机 '}${p.hours} 小时`);
+    if (p.start_date) chips.push(`开始：${p.start_date}`);
+    if (p.unknown_duration) chips.push('修复时长待定 · 支持3档MTTR');
+  } else if (ft === 'utility_outage' || ft === 'warehouse_env_limit') {
+    const lines = Array.isArray(p.affected_lines) ? (p.affected_lines as string[]) : [];
+    chips.push(`波及 ${lines.length || 6} 条产线`);
+    if (p.degraded_speed_pct !== undefined && Number(p.degraded_speed_pct) < 100) {
+      chips.push(`限产至 ${p.degraded_speed_pct}%`);
+    } else if (p.hours !== undefined) {
+      chips.push(`停限 ${p.hours} 小时`);
+    }
     if (p.start_date) chips.push(`开始：${p.start_date}`);
   } else if (ft === 'supply') {
     chips.push(`物料：${p.material_id || '—'}`);
@@ -294,6 +312,42 @@ export default function GlobalSimBar() {
   const [pkResult, setPkResult] = useState<ScenarioCompareResp | null>(null);
   const [pkBusy, setPkBusy] = useState(false);
   const [splittingId, setSplittingId] = useState<string | null>(null);
+  const [mttrLoadingId, setMttrLoadingId] = useState<string | null>(null);
+  const [mttrMap, setMttrMap] = useState<Record<string, {
+    line_code: string;
+    start_date: string;
+    tiers: Array<{
+      tier: string;
+      label: string;
+      hours: number;
+      moved_mo_count: number;
+      freeze_broken_count: number;
+      late_jobs_delta: number;
+      otd_delta_pct: number;
+      recommended_action: string;
+    }>;
+    alternative_lines: Array<{ line_code: string; line_name: string; load_pct: number; spare_pct: number }>;
+  }>>({});
+
+  async function handleFetchMttr(it: BasketItem) {
+    const p = it.parsed?.params || {};
+    const lc = String(p.line_code || 'L4');
+    const sd = String(p.start_date || '2026-12-07');
+    setMttrLoadingId(it.id);
+    try {
+      const resp = await apiPost<any>('/sandbox/mttr-scenarios', {
+        line_code: lc,
+        start_date: sd,
+        factory: sandbox.data?.factory || 'all',
+        actor: '张厂长',
+      });
+      if (resp?.tiers) {
+        setMttrMap((prev) => ({ ...prev, [it.id]: resp }));
+      }
+    } finally {
+      setMttrLoadingId(null);
+    }
+  }
 
   const handleSplitCompound = async (it: BasketItem) => {
     const clauses = it.parsed?.compound_clauses || [];
@@ -781,6 +835,72 @@ export default function GlobalSimBar() {
 
                       {it.parsed?.interpretation_basis && (
                         <div className="v12-item-basis">解析依据：{it.parsed.interpretation_basis}</div>
+                      )}
+                      {ft === 'capacity' && (Boolean(it.parsed?.params?.unknown_duration) || Boolean(it.parsed?.params?.line_code)) && (
+                        <div data-mttr-bar={it.id} style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>
+                              {it.parsed?.params?.unknown_duration ? '⚡ 修复时长待定 · 一键切档：' : '⏱ 停机时长快切：'}
+                            </span>
+                            {[
+                              { label: '短修 4h', h: 4 },
+                              { label: '停班 8h', h: 8 },
+                              { label: '停线 24h', h: 24 },
+                            ].map((opt) => {
+                              const activeH = Number(it.parsed?.params?.hours || 0) === opt.h;
+                              return (
+                                <button
+                                  key={opt.h}
+                                  type="button"
+                                  className={`btn btn-xs ${activeH ? 'btn-primary' : 'btn-ghost'}`}
+                                  data-mttr-pill={`${it.id}-${opt.h}`}
+                                  disabled={disabled}
+                                  onClick={() => void updateBasketItem(it.id, { params_patch: { hours: opt.h } })}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              className="btn btn-xs btn-ghost"
+                              data-mttr-compare-btn={it.id}
+                              disabled={mttrLoadingId === it.id || disabled}
+                              onClick={() => void handleFetchMttr(it)}
+                            >
+                              {mttrLoadingId === it.id ? '推演三档中…' : '📊 对比 4h/8h/24h 三档冲击'}
+                            </button>
+                          </div>
+                          {mttrMap[it.id] && (
+                            <div data-mttr-table={it.id} style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, padding: '8px 10px', fontSize: 11 }}>
+                              <div style={{ fontWeight: 700, color: '#92400e', marginBottom: 4 }}>
+                                {mttrMap[it.id].line_code}（{mttrMap[it.id].start_date}）未知 MTTR 三档重排冲击对比
+                              </div>
+                              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
+                                <thead>
+                                  <tr style={{ color: '#78350f', borderBottom: '1px solid #fde68a', textAlign: 'left' }}>
+                                    <th style={{ padding: '2px 4px' }}>情景档位</th>
+                                    <th style={{ padding: '2px 4px' }}>穿透冻结单</th>
+                                    <th style={{ padding: '2px 4px' }}>波及挪单</th>
+                                    <th style={{ padding: '2px 4px' }}>OTD 变化</th>
+                                    <th style={{ padding: '2px 4px' }}>建议处置</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {mttrMap[it.id].tiers.map((t) => (
+                                    <tr key={t.tier} style={{ borderBottom: '1px solid #fef3c7' }}>
+                                      <td style={{ padding: '3px 4px', fontWeight: 600 }}>{t.label}</td>
+                                      <td style={{ padding: '3px 4px', color: t.freeze_broken_count > 0 ? '#b45309' : '#475569' }}>{t.freeze_broken_count} 单</td>
+                                      <td style={{ padding: '3px 4px', fontWeight: 600 }}>{t.moved_mo_count} 单</td>
+                                      <td style={{ padding: '3px 4px', color: t.otd_delta_pct < 0 ? '#dc2626' : '#059669' }}>{t.otd_delta_pct > 0 ? `+${t.otd_delta_pct}` : t.otd_delta_pct} pt</td>
+                                      <td style={{ padding: '3px 4px', color: '#334155' }}>{t.recommended_action}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
                       )}
                       {(it.parsed?.compound_clauses?.length ?? 0) > 1 && (
                         <div className="v12-item-warn" data-basket-compound={it.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>

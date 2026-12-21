@@ -30,6 +30,7 @@ export interface ApsJob {
   setup_type?: string;
   net_rate?: number;
   is_frozen: boolean;
+  freeze_broken_by_downtime?: boolean;
   locked?: boolean;
   is_locked?: boolean;
   pinned_start_hour?: number | null;

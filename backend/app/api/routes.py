@@ -2726,6 +2726,32 @@ def sandbox_basket_clear(session_id: str) -> Any:
         return err("BASKET_CLEAR_ERROR", str(exc), 422)
 
 
+class MttrScenariosReq(BaseModel):
+    line_code: str
+    start_date: str
+    factory: str = "all"
+    actor: str = "计划员"
+
+
+@router.post("/sandbox/mttr-scenarios")
+def sandbox_mttr_scenarios(body: MttrScenariosReq) -> Any:
+    from backend.app.services import sandbox_engine
+
+    try:
+        with db_session() as conn:
+            return ok(
+                sandbox_engine.evaluate_mttr_scenarios(
+                    conn,
+                    line_code=body.line_code,
+                    start_date=body.start_date,
+                    factory=body.factory,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("MTTR_SCENARIO_ERROR", str(exc), 422)
+
+
 @router.post("/sandbox/{session_id}/basket/evaluate")
 def sandbox_basket_evaluate(session_id: str, body: BasketEvaluateReq) -> Any:
     from backend.app.services import sandbox_engine

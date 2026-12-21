@@ -160,25 +160,85 @@ def _extract_material(text: str, conn: Any = None) -> tuple[str, str]:
 
 
 def _extract_line(text: str, conn: Any = None) -> tuple[str, bool]:
-    # v12.6: 优先匹配数据库 production_lines 表的真实产线编码与名称
-    if conn is not None:
-        try:
-            rows = conn.execute("SELECT line_code, line_name FROM production_lines ORDER BY LENGTH(line_code) DESC").fetchall()
-            for r in rows:
-                lc, ln = str(r[0] or "").strip(), str(r[1] or "").strip()
-                if lc and re.search(rf"\b{re.escape(lc)}\b", text, re.IGNORECASE):
-                    return lc, True
-                if ln and len(ln) >= 2 and ln in text:
-                    return lc, True
-        except Exception:
-            pass
+    """v12.8: 剥离编码前缀的多粒度产线识别（支持 L2 / L2 糕点线 / 糕点线 / 糕点 / 2号线）。"""
     m = re.search(r"L\s*(\d+)", text, re.IGNORECASE)
     if m:
         return f"L{int(m.group(1))}", True
     m = re.search(r"(\d+)\s*号线", text)
     if m:
         return f"L{m.group(1)}", True
+    if conn is not None:
+        try:
+            rows = conn.execute("SELECT line_code, line_name FROM production_lines").fetchall()
+            aliases: list[tuple[str, str]] = []
+            for r in rows:
+                lc = str(r[0] or "").strip().upper()
+                ln = str(r[1] or "").strip()
+                if not lc:
+                    continue
+                if ln and len(ln) >= 2:
+                    aliases.append((ln, lc))
+                stripped = re.sub(r"^[A-Za-z]+\s*\d+\s*[-_·]?\s*", "", ln).strip()
+                if stripped and len(stripped) >= 2:
+                    aliases.append((stripped, lc))
+                    stem = re.sub(r"(?:产线|生产线|车间|线)$", "", stripped).strip()
+                    if stem and len(stem) >= 2:
+                        aliases.append((stem, lc))
+            aliases.sort(key=lambda x: len(x[0]), reverse=True)
+            for alias, lc in aliases:
+                if alias in text:
+                    return lc, True
+        except Exception:
+            pass
     return "L4", False
+
+
+def _extract_relative_date(text: str, base_d: date) -> tuple[date, str]:
+    """v12.8: 完整中文相对时间解析（现在/今天/明天/后天/本周X/周X/下周X/M月D日）。"""
+    mdate = re.search(r"(\d{1,2})[月/\-](\d{1,2})", text)
+    if mdate:
+        try:
+            d = date(base_d.year, int(mdate.group(1)), int(mdate.group(2)))
+            return d, "指定日期"
+        except ValueError:
+            pass
+    if re.search(r"(现在|此刻|刚刚|马上|立刻|今天|今日|当前|突发|刚刚坏|刚坏)", text):
+        return base_d, "今日(D1)"
+    if re.search(r"(大后天)", text):
+        return base_d + timedelta(days=3), "大后天(D4)"
+    if re.search(r"(后天)", text):
+        return base_d + timedelta(days=2), "后天(D3)"
+    if re.search(r"(明天|明日)", text):
+        return base_d + timedelta(days=1), "明天(D2)"
+    wk_map = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+    mw_next = re.search(r"下(?:周|星期)([一二三四五六日天])", text)
+    if mw_next:
+        target_wd = wk_map[mw_next.group(1)]
+        days_to_next_mon = 7 - base_d.weekday()
+        return base_d + timedelta(days=days_to_next_mon + target_wd), f"下周{mw_next.group(1)}"
+    mw_cur = re.search(r"(?:本周|这周|周|星期)([一二三四五六日天])", text)
+    if mw_cur:
+        target_wd = wk_map[mw_cur.group(1)]
+        delta = (target_wd - base_d.weekday()) % 7
+        return base_d + timedelta(days=delta), f"本周{mw_cur.group(1)}"
+    return base_d, "默认今日(D1)"
+
+
+def _extract_duration_hours(text: str) -> tuple[float, bool]:
+    """v12.8: 解析停机/扰动时长，并精准识别未知修复时长(Unknown MTTR)。"""
+    mh = re.search(r"(\d+(?:\.\d+)?)\s*(?:小时|h|H|个钟)", text)
+    if mh:
+        return max(1.0, min(72.0, float(mh.group(1)))), False
+    if "半天" in text:
+        return 4.0, False
+    md = re.search(r"(\d+|[一二两三四五六七])\s*天", text)
+    if md:
+        v = _cn_to_num(md.group(1))
+        if v is not None and v >= 1:
+            return min(72.0, float(v) * 8.0), False
+    if re.search(r"(整天|全天|一班|整班)", text):
+        return 8.0, False
+    return 8.0, True
 
 
 def _week_axis(conn: Any) -> tuple[str, list[str], str]:
@@ -243,14 +303,41 @@ def describe_params(conn: Any, params: dict[str, Any]) -> dict[str, Any]:
     warnings: list[str] = []
     if ft == "capacity":
         line = str(params.get("line_code") or "L4")
-        hours = float(params.get("hours") or 4.0)
+        hours = float(params.get("hours") or 8.0)
         start_date = str(params.get("start_date") or "")
-        label = f"产能停机：{line} 停机 {hours:g}h"
-        summary = f"产能影响 · {line} · {hours:g} 小时" + (f" · {start_date}" if start_date else "")
-        basis = f"规则解析：识别到产线停机关键词，按 {line} 停机 {hours:g} 小时建模"
+        unk = bool(params.get("unknown_duration"))
+        dtype = str(params.get("down_type") or "突发故障")
+        sp_pct = int(params.get("degraded_speed_pct") or 100)
+        if sp_pct < 100:
+            label = f"降速/限产：{line} 负荷降至 {sp_pct}% ({hours:g}h)"
+            summary = f"降速限产 · {line} · 效率 {sp_pct}% · {start_date}"
+            basis = f"规则解析：识别到设备降速/限产信号，按 {line} 效率 {sp_pct}%（持续 {hours:g}h）重排"
+        elif unk:
+            label = f"突发停机：{line} 故障（修复时长待定，暂按 {hours:g}h 推演）"
+            summary = f"突发故障 · {line} · 暂按 {hours:g}h（支持切换 4h/8h/24h 三档）· {start_date}"
+            basis = f"规则解析：识别到 {line} 突发故障且修复时间未知，默认按停班 1 天（{hours:g}h）穿透冻结区重排，可一键切换短修/停班/多日三档"
+        else:
+            label = f"{dtype}：{line} 停机 {hours:g}h"
+            summary = f"产能影响 · {line} · {hours:g} 小时" + (f" · {start_date}" if start_date else "")
+            basis = f"规则解析：识别到 {line} {dtype}，按 {start_date} 停机 {hours:g} 小时穿透冻结区重排"
         if not params.get("_line_detected", True):
             warnings.append("未识别具体产线，默认按 L4 评估，可在编辑中调整产线与时长")
         return {"factor_type": "capacity", "factor_label": label, "summary": summary, "interpretation_basis": basis, "warnings": warnings, "actionable": True}
+    if ft in ("utility_outage", "warehouse_env_limit"):
+        hours = float(params.get("hours") or 4.0)
+        start_date = str(params.get("start_date") or "")
+        sp_pct = int(params.get("degraded_speed_pct") or (100 if ft == "utility_outage" else 75))
+        lines_aff = list(params.get("affected_lines") or [])
+        scope_lbl = f"全厂 {len(lines_aff)} 条产线" if lines_aff else "全厂产线"
+        if ft == "utility_outage":
+            label = f"公用工程/限电群停：{scope_lbl} 停 {hours:g}h"
+            summary = f"群停扰动 · {scope_lbl} · {hours:g}h · {start_date}"
+            basis = f"规则解析：识别到全厂限电/公用工程故障，对 {scope_lbl} 同步写入 {hours:g}h 停机窗口并全厂重排"
+        else:
+            label = f"爆仓/环保限产：{scope_lbl} 降负荷至 {sp_pct}%"
+            summary = f"限产扰动 · {scope_lbl} · 产能 {sp_pct}% · {start_date}"
+            basis = f"规则解析：识别到爆仓/环保限产信号，对 {scope_lbl} 统一下调日可用产能至 {sp_pct}% 并重排"
+        return {"factor_type": ft, "factor_label": label, "summary": summary, "interpretation_basis": basis, "warnings": warnings, "actionable": True}
     if ft == "supply":
         mid = str(params.get("material_id") or "M-003")
         mrow = conn.execute("SELECT material_name FROM materials WHERE material_id = ?", (mid,)).fetchone() if _table_exists(conn, "materials") else None
@@ -301,7 +388,7 @@ def normalize_params(conn: Any, params: dict[str, Any], *, default_factor: str =
     ft = str(p.get("factor_type") or default_factor).lower()
     if ft in ("weather", "promo", "demand"):
         ft = ft
-    elif ft in ("capacity", "supply", "cost"):
+    elif ft in ("capacity", "supply", "cost", "utility_outage", "warehouse_env_limit"):
         ft = ft
     else:
         ft = "demand" if str(p.get("pct") or 0) else "unrecognized"
@@ -422,40 +509,98 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
     pct = _extract_pct(raw)
     warnings: list[str] = []
 
-    # 1) 产能停机
-    if re.search(r"(停机|检修|故障|维修|停产|限电|设备坏|机器坏|坏了|抢修|宕机|停线)", t) and not re.search(r"(涨价|成本|延迟|到货)", t):
+    _, _, _as_of_s = _week_axis(conn)
+    try:
+        _base_d = datetime.strptime(_as_of_s, "%Y-%m-%d").date()
+    except ValueError:
+        _base_d = date.today()
+
+    # 1A) 公用工程/限电群停
+    if re.search(r"(全厂限电|限电|停电|空压机|锅炉|冷机|公用工程|全厂停产)", t):
+        hours, is_unk = _extract_duration_hours(raw)
+        start_d, _ = _extract_relative_date(raw, _base_d)
+        all_lines = [str(r[0]) for r in conn.execute("SELECT line_code FROM production_lines ORDER BY line_code").fetchall()] if conn is not None else ["L1", "L2", "L3", "L4"]
+        params = normalize_params(conn, {
+            "factor_type": "utility_outage", "hours": hours, "unknown_duration": is_unk,
+            "start_date": start_d.isoformat(), "affected_lines": all_lines, "degraded_speed_pct": 100,
+        })
+        parsed = describe_params(conn, params)
+        parsed.update({"params": params, "confidence": 0.90})
+        return parsed
+
+    # 1B) 爆仓限产 / 环保督察错峰降负荷
+    if re.search(r"(爆仓|库容满|环保限产|环保督察|错峰|限产)", t):
+        hours, _ = _extract_duration_hours(raw)
+        start_d, _ = _extract_relative_date(raw, _base_d)
+        drop_pct = abs(pct) if pct is not None else 25.0
+        sp_pct = int(max(20, min(95, round(100.0 - drop_pct))))
+        all_lines = [str(r[0]) for r in conn.execute("SELECT line_code FROM production_lines ORDER BY line_code").fetchall()] if conn is not None else ["L1", "L2", "L3", "L4"]
+        params = normalize_params(conn, {
+            "factor_type": "warehouse_env_limit", "hours": max(8.0, hours),
+            "start_date": start_d.isoformat(), "affected_lines": all_lines, "degraded_speed_pct": sp_pct,
+        })
+        parsed = describe_params(conn, params)
+        parsed.update({"params": params, "confidence": 0.88})
+        return parsed
+
+    # 1C) 设备带病降速运行（Derating）
+    if re.search(r"(降速|降效|效率降|效率下降|产能降|带病运行|速度降)", t):
         line, line_detected = _extract_line(raw, conn=conn)
-        mh = re.search(r"(\d+(?:\.\d+)?)\s*(?:小时|h|H|个钟)", raw)
-        hours = float(mh.group(1)) if mh else 4.0
-        _, _, as_of = _week_axis(conn)
-        try:
-            base_d = datetime.strptime(as_of, "%Y-%m-%d").date()
-        except ValueError:
-            base_d = date.today()
-        mdate = re.search(r"(\d{1,2})[月/](\d{1,2})", raw)
-        if mdate:
-            try:
-                start_d = date(base_d.year, int(mdate.group(1)), int(mdate.group(2)))
-            except ValueError:
-                start_d = base_d + timedelta(days=3)
-        elif "明天" in raw:
-            start_d = base_d + timedelta(days=1)
-        elif "后天" in raw:
-            start_d = base_d + timedelta(days=2)
+        hours, _ = _extract_duration_hours(raw)
+        start_d, _ = _extract_relative_date(raw, _base_d)
+        m_to = re.search(r"(?:降到|降至|保持在)\s*(\d{2})\s*%", raw)
+        if m_to:
+            sp_pct = int(max(20, min(95, int(m_to.group(1)))))
         else:
-            start_d = base_d + timedelta(days=3)
+            drop_pct = abs(pct) if pct is not None else 30.0
+            sp_pct = int(max(20, min(95, round(100.0 - drop_pct))))
+        params = normalize_params(conn, {
+            "factor_type": "capacity", "line_code": line, "hours": max(8.0, hours),
+            "start_date": start_d.isoformat(), "weeks_count": 1, "_line_detected": line_detected,
+            "down_type": "带病降速", "degraded_speed_pct": sp_pct, "unknown_duration": False,
+        })
+        parsed = describe_params(conn, params)
+        parsed.update({"params": params, "confidence": 0.90 if line_detected else 0.72})
+        return parsed
+
+    # 1D) 班组缺勤/减班 或 质检返工占线
+    if re.search(r"(缺人|请假|缺勤|减班|单班|招不到人|返工|重包装|抽检异常|复检)", t):
+        line, line_detected = _extract_line(raw, conn=conn)
+        hours, is_unk = _extract_duration_hours(raw)
+        start_d, _ = _extract_relative_date(raw, _base_d)
+        is_rework = bool(re.search(r"(返工|重包装|抽检异常|复检)", t))
+        dtype = "质检返工占线" if is_rework else "班组减班"
+        params = normalize_params(conn, {
+            "factor_type": "capacity", "line_code": line, "hours": hours if not is_unk else 4.0,
+            "start_date": start_d.isoformat(), "weeks_count": 1, "_line_detected": line_detected,
+            "down_type": dtype, "degraded_speed_pct": 100, "unknown_duration": False,
+        })
+        parsed = describe_params(conn, params)
+        parsed.update({"params": params, "confidence": 0.88 if line_detected else 0.70})
+        return parsed
+
+    # 1E) 突发产能停机 / 模具工装故障 / 未知 MTTR
+    if re.search(r"(停机|检修|故障|维修|停产|设备坏|机器坏|坏了|抢修|宕机|停线|模具坏|工装坏)", t) and not re.search(r"(涨价|成本|延迟|到货)", t):
+        line, line_detected = _extract_line(raw, conn=conn)
+        hours, is_unk = _extract_duration_hours(raw)
+        start_d, _ = _extract_relative_date(raw, _base_d)
+        dtype = "模具/工装故障" if re.search(r"(模具|工装)", t) else "突发故障"
         params = normalize_params(conn, {
             "factor_type": "capacity", "line_code": line, "hours": hours,
             "start_date": start_d.isoformat(), "weeks_count": 1, "_line_detected": line_detected,
+            "down_type": dtype, "degraded_speed_pct": 100, "unknown_duration": is_unk,
+            "mttr_tiers": [
+                {"label": "短修 (4h)", "hours": 4},
+                {"label": "停班 1 天 (8h)", "hours": 8},
+                {"label": "停线 3 天 (24h)", "hours": 24},
+            ] if is_unk else [],
         })
         parsed = describe_params(conn, params)
-        if not line_detected:
-            parsed["warnings"].append("未识别到具体产线，默认按 L4 评估，可编辑产线")
-        parsed.update({"params": params, "confidence": 0.88 if line_detected else 0.66})
+        parsed.update({"params": params, "confidence": 0.92 if line_detected else 0.68})
         return parsed
 
     # 2) 原料延迟
-    if re.search(r"(延迟|到货晚|推迟|断供|缺料|缺货|供应商|没到货|晚到|迟到)", t) and not re.search(r"(涨价|提价|成本压力|降价)", t):
+    if re.search(r"(延迟|到货晚|推迟|断供|缺料|缺货|供应商|没到货|晚到|迟到|抽检不合格|退货|来料异常|IQC)", t) and not re.search(r"(涨价|提价|成本压力|降价)", t):
         mid, kw = _extract_material(raw, conn=conn)
         if not mid:
             mid = "M-003"
@@ -856,22 +1001,46 @@ def item_ops(conn: Any, item: dict[str, Any], *, factory: str, note_prefix: str 
 
     if ft == "capacity":
         line = str(params.get("line_code") or "L4").upper()
-        hours = float(params.get("hours") or 4.0)
+        hours = float(params.get("hours") or 8.0)
         start_date = str(params.get("start_date") or "")
+        dtype = str(params.get("down_type") or "突发故障")
+        sp_pct = int(params.get("degraded_speed_pct") or 100)
         if not start_date:
             _, _, as_of = _week_axis(conn)
-            try:
-                start_date = (datetime.strptime(as_of, "%Y-%m-%d").date() + timedelta(days=3)).isoformat()
-            except ValueError:
-                start_date = (date.today() + timedelta(days=3)).isoformat()
+            start_date = as_of or date.today().isoformat()
         ops.append({
             "op_type": "aps_downtime_create",
             "payload": {
-                "line_code": line, "down_type": "突发故障", "start_date": start_date,
+                "line_code": line, "down_type": dtype, "start_date": start_date,
                 "impact_h": hours, "reason": note, "event_category": "SD", "source": "多因子沙箱",
+                "degraded_speed_pct": sp_pct,
             },
-            "label": f"产线停机：{line} {start_date} ({hours:g}h)", "source_item": item_id,
+            "label": f"{dtype}：{line} {start_date} ({hours:g}h)" if sp_pct == 100 else f"降速限产：{line} {start_date} ({sp_pct}%)",
+            "source_item": item_id,
         })
+        return ops
+
+    if ft in ("utility_outage", "warehouse_env_limit"):
+        hours = float(params.get("hours") or 4.0)
+        start_date = str(params.get("start_date") or "")
+        sp_pct = int(params.get("degraded_speed_pct") or (100 if ft == "utility_outage" else 75))
+        dtype = "公用工程/限电群停" if ft == "utility_outage" else "爆仓/环保限产"
+        if not start_date:
+            _, _, as_of = _week_axis(conn)
+            start_date = as_of or date.today().isoformat()
+        lines_aff = list(params.get("affected_lines") or [])
+        if not lines_aff and conn is not None:
+            lines_aff = [str(r[0]) for r in conn.execute("SELECT line_code FROM production_lines ORDER BY line_code").fetchall()]
+        for lc in (lines_aff or ["L1", "L2", "L3", "L4"]):
+            ops.append({
+                "op_type": "aps_downtime_create",
+                "payload": {
+                    "line_code": str(lc).upper(), "down_type": dtype, "start_date": start_date,
+                    "impact_h": hours, "reason": note, "event_category": "SD", "source": "多因子沙箱",
+                    "degraded_speed_pct": sp_pct,
+                },
+                "label": f"{dtype}：{lc} {start_date} ({hours:g}h)", "source_item": item_id,
+            })
         return ops
 
     if ft == "supply":

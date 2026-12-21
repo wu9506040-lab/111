@@ -2344,3 +2344,101 @@ def compare_saved_scenarios(live_conn: Any, *, scenario_a_id: str, scenario_b_id
             f"OTD 差 {round(float(kb.get('otd_pct') or 0) - float(ka.get('otd_pct') or 0), 1):+.1f} pt"
         ),
     }
+
+
+def evaluate_mttr_scenarios(
+    live_conn: Any,
+    *,
+    line_code: str,
+    start_date: str,
+    factory: str = "all",
+    actor: str = "计划员",
+    tiers: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """v12.8 未知修复时长（MTTR）三档情景推演：复用同源正式基线，分别评估 4h / 8h / 24h 停机冲击与改线建议。"""
+    tier_specs = tiers or [
+        {"tier": "short", "label": "短修 (4h)", "hours": 4.0},
+        {"tier": "shift", "label": "停班 (8h)", "hours": 8.0},
+        {"tier": "full_day", "label": "停线 (24h)", "hours": 24.0},
+    ]
+    formal_bundle = _extract_kpis(live_conn, factory)
+    formal_aps_ov = formal_bundle[1]
+
+    # 查找可用替补产线（非当前故障线中负荷较低者）
+    alt_lines: list[dict[str, Any]] = []
+    formal_plan = formal_aps_ov.get("active_plan") or {}
+    line_source = formal_plan.get("line_summary") or formal_plan.get("lines") or formal_aps_ov.get("line_capacities") or []
+    for ln in line_source:
+        lc = str(ln.get("line_code") or "")
+        if lc and lc != line_code:
+            load_pct = float(ln.get("load_pct") or ln.get("utilization_pct") or 0.0)
+            alt_lines.append({
+                "line_code": lc,
+                "line_name": str(ln.get("line_name") or lc),
+                "load_pct": round(load_pct, 1),
+                "spare_pct": round(max(0.0, 100.0 - load_pct), 1),
+            })
+    alt_lines.sort(key=lambda x: x["load_pct"])
+    top_alt = alt_lines[:3]
+
+    results: list[dict[str, Any]] = []
+    for spec in tier_specs:
+        hrs = max(1.0, min(72.0, float(spec.get("hours") or 8.0)))
+        ops_list = [{
+            "op_type": "aps_downtime_create",
+            "payload": {
+                "line_code": line_code,
+                "down_type": "突发故障",
+                "start_date": start_date,
+                "impact_h": hrs,
+                "reason": f"MTTR三档情景推演（{spec.get('label') or f'{hrs}h'}）",
+                "event_category": "emergency_breakdown",
+                "source": "mttr_scenario",
+                "degraded_speed_pct": 100,
+            },
+        }]
+        ev = _evaluate_ops_on_clone(
+            live_conn,
+            ops_list=ops_list,
+            factory=factory,
+            actor=actor,
+            formal_bundle=formal_bundle,
+        )
+        sb_ov = ev["aps_overview"]
+        wo_diff = ev["wo_diff"]
+        delta = ev["comparison"]["delta"]
+        sb_plan = sb_ov.get("active_plan") or {}
+        freeze_broken = [
+            it for it in (sb_plan.get("items") or [])
+            if it.get("freeze_broken_by_downtime")
+        ]
+        moved_count = int(wo_diff.get("modified_count") or len(wo_diff.get("modified") or []))
+        late_delta = int(delta.get("late_jobs") or 0)
+        if hrs <= 4.0 and late_delta <= 0:
+            action = "产线原地右移即可消化，无需切线"
+        elif top_alt and (hrs >= 8.0 or late_delta > 0):
+            best = top_alt[0]
+            action = f"建议将受影响急单切换至 {best['line_code']}（{best['line_name']}，当前负荷 {best['load_pct']}%）或周末加开班次"
+        else:
+            action = "建议启动周末加班/外协并提前通知高优先级客户"
+        results.append({
+            "tier": str(spec.get("tier") or f"{int(hrs)}h"),
+            "label": str(spec.get("label") or f"{int(hrs)}h"),
+            "hours": hrs,
+            "moved_mo_count": moved_count,
+            "freeze_broken_count": len(freeze_broken),
+            "late_jobs_delta": late_delta,
+            "otd_delta_pct": float(delta.get("otd_pct") or 0.0),
+            "gap_cases_delta": float(delta.get("gap_cases") or 0.0),
+            "max_line_load_delta_pct": float(delta.get("max_line_load_pct") or 0.0),
+            "net_profit_delta_wan": float(delta.get("net_profit_delta_wan") or 0.0),
+            "recommended_action": action,
+        })
+
+    return {
+        "line_code": line_code,
+        "start_date": start_date,
+        "factory": factory,
+        "tiers": results,
+        "alternative_lines": top_alt,
+    }

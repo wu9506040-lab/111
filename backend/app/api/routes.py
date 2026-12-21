@@ -5490,3 +5490,107 @@ def api_v13_stability_lock(
         )
         from backend.app.db.cache import bump_write_version; bump_write_version()
         return ok(res)
+
+
+# ==============================================================================
+# v13.1 QMS Quality Hold & Scrap Replenishment, Transfer Batch, Subcontracting
+# ==============================================================================
+
+@router.post("/aps/qms/holds")
+def api_v131_qms_holds(
+    body: dict[str, Any] = Body(...),
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import aps_enterprise_constraints as ec_svc
+
+    try:
+        with db_session() as conn:
+            res = ec_svc.create_or_update_qms_hold(
+                conn,
+                action=str(body.get("action") or "create"),
+                hold_id=str(body["hold_id"]) if body.get("hold_id") else None,
+                batch_no=str(body.get("batch_no") or ""),
+                item_code=str(body.get("item_code") or ""),
+                item_type=str(body.get("item_type") or "material"),
+                item_name=str(body.get("item_name") or ""),
+                quarantine_qty=float(body.get("quarantine_qty") or 0.0),
+                unit=str(body.get("unit") or "kg"),
+                reason=str(body.get("reason") or ""),
+                mo_id=str(body.get("mo_id") or ""),
+                actor=str(user.get("display_name") or "QMS质检员"),
+            )
+            from backend.app.db.cache import bump_write_version; bump_write_version()
+            return ok(res)
+    except ValueError as exc:
+        return err("QMS_HOLD_ERROR", str(exc), 400)
+
+
+@router.post("/aps/work-orders/{mo_id}/report-scrap")
+def api_v131_report_scrap(
+    mo_id: str,
+    body: dict[str, Any] = Body(...),
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import aps_enterprise_constraints as ec_svc
+
+    try:
+        with db_session() as conn:
+            res = ec_svc.report_work_order_scrap(
+                conn,
+                mo_id=mo_id,
+                scrap_qty=float(body.get("scrap_qty") or 0.0),
+                reason=str(body.get("reason") or "制程质检不合格报废"),
+                auto_replenish=bool(body.get("auto_replenish", True)),
+                actor=str(user.get("display_name") or "车间质检"),
+            )
+            from backend.app.db.cache import bump_write_version; bump_write_version()
+            return ok(res)
+    except ValueError as exc:
+        return err("SCRAP_REPORT_ERROR", str(exc), 400)
+
+
+@router.post("/aps/bom-precedence/{rule_id}/transfer-batch")
+def api_v131_bom_transfer_batch(
+    rule_id: int,
+    body: dict[str, Any] = Body(...),
+) -> Any:
+    from backend.app.services import aps_enterprise_constraints as ec_svc
+
+    try:
+        with db_session() as conn:
+            res = ec_svc.update_bom_transfer_batch(
+                conn,
+                rule_id=rule_id,
+                transfer_batch_ratio=float(body.get("transfer_batch_ratio") or 0.0),
+            )
+            from backend.app.db.cache import bump_write_version; bump_write_version()
+            return ok(res)
+    except ValueError as exc:
+        return err("TRANSFER_BATCH_ERROR", str(exc), 400)
+
+
+@router.post("/aps/subcontract/orders")
+def api_v131_subcontract_dispatch(
+    body: dict[str, Any] = Body(...),
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import aps_enterprise_constraints as ec_svc
+
+    try:
+        with db_session() as conn:
+            res = ec_svc.dispatch_subcontract_order(
+                conn,
+                vendor_code=str(body.get("vendor_code") or "SUB-DG-PACK"),
+                sku_id=str(body.get("sku_id") or "SKU-1002"),
+                sku_name=str(body.get("sku_name") or ""),
+                qty=float(body.get("qty") or 0.0),
+                dispatch_date=str(body.get("dispatch_date") or "2026-12-09"),
+                dispatch_hour=int(body.get("dispatch_hour") if body.get("dispatch_hour") is not None else 14),
+                source_mo_id=str(body.get("source_mo_id") or ""),
+                notes=str(body.get("notes") or ""),
+                actor=str(user.get("display_name") or "计划员"),
+            )
+            from backend.app.db.cache import bump_write_version; bump_write_version()
+            return ok(res)
+    except ValueError as exc:
+        return err("SUBCONTRACT_ERROR", str(exc), 400)

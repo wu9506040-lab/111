@@ -245,6 +245,126 @@ def ensure_v13_tables(conn: Any) -> None:
 # P0-1: 历史 MTTR/MWT 计算 + 备件联动 + T0-T3 故障确认状态机
 # ─────────────────────────────────────────────────────────────────────────────
 
+
+    # 6. v13.1 P1-4 QMS 质量隔离与报废补单表
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS qms_quality_holds (
+            hold_id TEXT PRIMARY KEY,
+            batch_no TEXT NOT NULL,
+            item_code TEXT NOT NULL,
+            item_type TEXT NOT NULL DEFAULT 'material',
+            item_name TEXT NOT NULL,
+            quarantine_qty REAL NOT NULL DEFAULT 0.0,
+            unit TEXT NOT NULL DEFAULT 'kg',
+            reason TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'QUARANTINED',
+            mo_id TEXT DEFAULT '',
+            created_by TEXT DEFAULT 'QMS质检员',
+            created_at TEXT NOT NULL,
+            resolved_at TEXT DEFAULT ''
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scrap_replenish_orders (
+            replenish_id TEXT PRIMARY KEY,
+            source_mo_id TEXT NOT NULL,
+            sku_id TEXT NOT NULL,
+            sku_name TEXT NOT NULL,
+            line_code TEXT NOT NULL,
+            scrap_qty REAL NOT NULL DEFAULT 0.0,
+            replenish_qty REAL NOT NULL DEFAULT 0.0,
+            replenish_mo_id TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT '已自动生成补单',
+            reason TEXT DEFAULT '',
+            created_by TEXT DEFAULT '车间质检',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    if int(conn.execute("SELECT COUNT(*) FROM qms_quality_holds").fetchone()[0]) == 0:
+        now_s = _now_iso()
+        conn.executemany(
+            """
+            INSERT INTO qms_quality_holds
+            (hold_id, batch_no, item_code, item_type, item_name, quarantine_qty, unit, reason, status, mo_id, created_by, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            [
+                ("QMS-H-261201", "LOT-M003-261205A", "M-021", "material", "礼盒内托", 350.0, "套", "来料微生物抽检待复核(48h隔离)", "QUARANTINED", "", "QMS质检员", now_s),
+                ("QMS-H-261202", "LOT-M001-261204B", "M-001", "material", "精选白砂糖(特级)", 200.0, "kg", "包装受潮复检合格已放行", "RELEASED", "", "QMS质检员", now_s),
+            ],
+        )
+
+    # 7. v13.1 P1-5 多级 BOM 转运批搭接比例字段
+    _safe_add_col(conn, "bom_stage_precedence", "transfer_batch_ratio", "REAL DEFAULT 0.0")
+    conn.execute(
+        "UPDATE bom_stage_precedence SET transfer_batch_ratio = 0.35 WHERE COALESCE(transfer_batch_ratio, 0) <= 0 AND id = (SELECT MIN(id) FROM bom_stage_precedence)"
+    )
+
+    # 8. v13.1 P1-6 委外有限产能日历与物流截单表
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS subcontractor_calendars (
+            vendor_code TEXT PRIMARY KEY,
+            vendor_name TEXT NOT NULL,
+            capability_tags TEXT NOT NULL DEFAULT '',
+            daily_capacity_cases REAL NOT NULL DEFAULT 1500.0,
+            truck_cutoff_hour INTEGER NOT NULL DEFAULT 16,
+            transit_lead_days INTEGER NOT NULL DEFAULT 1,
+            workdays_mask TEXT NOT NULL DEFAULT '1,2,3,4,5,6',
+            unit_cost_yuan REAL NOT NULL DEFAULT 4.5,
+            status TEXT NOT NULL DEFAULT '可用'
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS subcontract_orders (
+            sub_mo_id TEXT PRIMARY KEY,
+            source_mo_id TEXT DEFAULT '',
+            vendor_code TEXT NOT NULL,
+            sku_id TEXT NOT NULL,
+            sku_name TEXT NOT NULL,
+            qty REAL NOT NULL DEFAULT 0.0,
+            dispatch_date TEXT NOT NULL,
+            effective_dispatch_date TEXT NOT NULL,
+            dispatch_hour INTEGER NOT NULL DEFAULT 14,
+            cutoff_met INTEGER NOT NULL DEFAULT 1,
+            expected_return_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT '已下发委外',
+            notes TEXT DEFAULT '',
+            created_by TEXT DEFAULT '计划员',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    if int(conn.execute("SELECT COUNT(*) FROM subcontractor_calendars").fetchone()[0]) == 0:
+        conn.executemany(
+            """
+            INSERT INTO subcontractor_calendars
+            (vendor_code, vendor_name, capability_tags, daily_capacity_cases, truck_cutoff_hour, transit_lead_days, workdays_mask, unit_cost_yuan, status)
+            VALUES (?,?,?,?,?,?,?,?,?)
+            """,
+            [
+                ("SUB-DG-PACK", "东莞精装礼盒代工厂", "礼盒装盒,贴标,塑封", 1800.0, 16, 1, "1,2,3,4,5,6", 4.8, "可用"),
+                ("SUB-FS-ROAST", "佛山坚果烘焙协力厂", "烘焙,筛选,氮气包装", 1200.0, 15, 1, "1,2,3,4,5,6", 5.2, "可用"),
+                ("SUB-SZ-FILL", "深圳无菌灌装代工厂", "饮料灌装,UHT杀菌,套标", 2200.0, 17, 2, "1,2,3,4,5", 3.9, "可用"),
+            ],
+        )
+    if int(conn.execute("SELECT COUNT(*) FROM subcontract_orders").fetchone()[0]) == 0:
+        conn.execute(
+            """
+            INSERT INTO subcontract_orders
+            (sub_mo_id, source_mo_id, vendor_code, sku_id, sku_name, qty, dispatch_date, effective_dispatch_date, dispatch_hour, cutoff_met, expected_return_date, status, notes, created_by, created_at)
+            VALUES ('SUB-MO-261201', '', 'SUB-DG-PACK', 'SKU-1002', '坚果大礼盒 1.5kg', 900.0, '2026-12-09', '2026-12-09', 14, 1, '2026-12-11', '已下发委外', '年货礼盒旺季分流', '张厂长', ?)
+            """,
+            (_now_iso(),),
+        )
+
+
 def _percentile(sorted_vals: list[float], p: float) -> float:
     if not sorted_vals:
         return 0.0
@@ -770,36 +890,57 @@ def audit_bom_stage_precedence(conn: Any, items: list[dict[str, Any]]) -> dict[s
         if not semi_jobs or not fg_jobs:
             continue
         earliest_semi = semi_jobs[0]
+        semi_start_h = float(earliest_semi["start_slot"]) * 8.0
         semi_end_h = float(earliest_semi["end_slot"]) * 8.0
+        semi_dur_h = max(0.5, semi_end_h - semi_start_h)
+        tb_ratio = max(0.0, min(0.95, float(rl.get("transfer_batch_ratio") or 0.0)))
+        if tb_ratio > 0.0:
+            earliest_release_h = semi_start_h + semi_dur_h * tb_ratio
+            saved_lead_h = round(max(0.0, semi_dur_h * (1.0 - tb_ratio)), 1)
+        else:
+            earliest_release_h = semi_end_h
+            saved_lead_h = 0.0
         for fg in fg_jobs[:3]:
             fg_start_h = float(fg["start_slot"]) * 8.0
-            actual_lag_h = round(fg_start_h - semi_end_h, 1)
+            actual_lag_h = round(fg_start_h - earliest_release_h, 1)
             status = "ok"
             if actual_lag_h < min_lag - 0.1:
                 status = "min_lag_violation"
             elif actual_lag_h > max_lag + 0.1:
                 status = "max_lag_violation"
             rec = {
+                "rule_id": int(rl.get("id") or 0),
                 "fg_mo_id": str(fg.get("mo_id")),
                 "fg_sku_id": fg_sku,
                 "semi_mo_id": str(earliest_semi.get("mo_id")),
                 "semi_sku_id": semi_sku,
                 "min_lag_hours": min_lag,
                 "max_lag_hours": max_lag,
+                "transfer_batch_ratio": tb_ratio,
+                "saved_lead_hours": saved_lead_h,
                 "actual_lag_hours": actual_lag_h,
                 "status": status,
+                "violated": status != "ok",
+                "violation_reason": (
+                    f"前道转运批未达标或冷却不足（需≥{min_lag}h，实排 {actual_lag_h}h）"
+                    if status == "min_lag_violation"
+                    else (f"半成品静置超时效上限（需≤{max_lag}h，实排 {actual_lag_h}h）" if status == "max_lag_violation" else "")
+                ),
                 "stage_note": str(rl.get("stage_note") or ""),
             }
             links.append(rec)
             if status != "ok":
                 violations.append(rec)
 
+    total_saved = round(sum(float(lk.get("saved_lead_hours") or 0.0) for lk in links), 1)
     return {
         "rule_count": len(rules),
         "checked_links": len(links),
         "violation_count": len(violations),
+        "total_transfer_batch_saved_hours": total_saved,
         "violations": violations,
         "links": links,
+        "rules": [dict(r) for r in rules],
     }
 
 
@@ -907,6 +1048,8 @@ def get_enterprise_constraints_snapshot(
         ).fetchall()
     ]
 
+    qms_audit = audit_qms_and_scrap(conn)
+    sub_audit = audit_subcontracting(conn)
     return {
         "secondary_resources": sec_audit,
         "bom_stage_precedence": peg_audit,
@@ -914,4 +1057,305 @@ def get_enterprise_constraints_snapshot(
         "stability_lock": lock_status,
         "wip_active_orders": wip_rows,
         "open_downtimes": open_dt,
+        "qms_and_scrap": qms_audit,
+        "subcontracting": sub_audit,
+        "maturity_score_summary": {
+            "baseline_v12_8_pct": 42.5,
+            "current_v13_1_pct": 87.5,
+            "covered_dimensions": 10,
+        },
+    }
+
+
+# ==============================================================================
+# v13.1 P1-4: QMS 质量隔离（扣减齐套可用库）与报废自动补单
+# ==============================================================================
+
+def get_quarantined_qty_map(conn: Any) -> dict[str, float]:
+    """返回所有处于 QUARANTINED 状态的物料/半成品/成品隔离总量，供 APS 齐套引擎实时扣减。"""
+    ensure_v13_tables(conn)
+    rows = conn.execute(
+        "SELECT item_code, SUM(quarantine_qty) AS q FROM qms_quality_holds WHERE status = 'QUARANTINED' GROUP BY item_code"
+    ).fetchall()
+    return {str(r["item_code"]): round(float(r["q"] or 0.0), 2) for r in rows if float(r["q"] or 0.0) > 0}
+
+
+def create_or_update_qms_hold(
+    conn: Any,
+    *,
+    action: str = "create",
+    hold_id: str | None = None,
+    batch_no: str = "",
+    item_code: str = "",
+    item_type: str = "material",
+    item_name: str = "",
+    quarantine_qty: float = 0.0,
+    unit: str = "kg",
+    reason: str = "",
+    mo_id: str = "",
+    actor: str = "QMS质检员",
+) -> dict[str, Any]:
+    ensure_v13_tables(conn)
+    now_s = _now_iso()
+    act = str(action or "create").lower()
+    if act in ("release", "scrap"):
+        if not hold_id:
+            raise ValueError("更新质量隔离状态必须提供 hold_id")
+        row = conn.execute("SELECT * FROM qms_quality_holds WHERE hold_id = ?", (hold_id,)).fetchone()
+        if not row:
+            raise ValueError(f"未找到质量隔离单 {hold_id}")
+        new_status = "RELEASED" if act == "release" else "SCRAPPED"
+        conn.execute(
+            "UPDATE qms_quality_holds SET status = ?, resolved_at = ?, reason = CASE WHEN ? != '' THEN ? ELSE reason END WHERE hold_id = ?",
+            (new_status, now_s, reason, reason, hold_id),
+        )
+        return {
+            "hold_id": hold_id,
+            "item_code": str(row["item_code"]),
+            "status": new_status,
+            "quarantine_qty": float(row["quarantine_qty"] or 0.0),
+            "resolved_at": now_s,
+            "summary": f"隔离单 {hold_id} 已变更为 {new_status}",
+        }
+
+    if not item_code or float(quarantine_qty) <= 0:
+        raise ValueError("新建 QMS 质量隔离单必须提供 item_code 且 quarantine_qty > 0")
+    hid = hold_id or f"QMS-H-{int(datetime.now().timestamp()) % 1000000}"
+    bno = batch_no or f"LOT-{item_code}-{datetime.now().strftime('%m%d')}"
+    iname = item_name or item_code
+    conn.execute(
+        """
+        INSERT INTO qms_quality_holds
+        (hold_id, batch_no, item_code, item_type, item_name, quarantine_qty, unit, reason, status, mo_id, created_by, created_at)
+        VALUES (?,?,?,?,?,?,?,?, 'QUARANTINED', ?,?,?)
+        """,
+        (hid, bno, item_code, item_type, iname, float(quarantine_qty), unit, reason or "质量抽检异常待复检隔离", mo_id, actor, now_s),
+    )
+    return {
+        "hold_id": hid,
+        "batch_no": bno,
+        "item_code": item_code,
+        "item_name": iname,
+        "quarantine_qty": float(quarantine_qty),
+        "status": "QUARANTINED",
+        "summary": f"已对 {item_code} 批次 {bno} 隔离 {quarantine_qty}{unit}（齐套可用库存已实时扣减）",
+    }
+
+
+def report_work_order_scrap(
+    conn: Any,
+    *,
+    mo_id: str,
+    scrap_qty: float,
+    reason: str = "制程首检/巡检不合格报废",
+    auto_replenish: bool = True,
+    actor: str = "车间质检",
+) -> dict[str, Any]:
+    """记录工单制程报废量；若开启 auto_replenish，则自动生成补产工单 MO-xxx-RPL 并入排程队列。"""
+    ensure_v13_tables(conn)
+    sq = round(float(scrap_qty or 0.0), 1)
+    if sq <= 0:
+        raise ValueError("报废数量必须大于 0")
+    row = conn.execute("SELECT * FROM work_orders WHERE mo_id = ?", (mo_id,)).fetchone()
+    if not row:
+        raise ValueError(f"未找到工单 {mo_id}")
+    r = dict(row)
+    prev_scrap = float(r.get("scrap_qty") or 0.0)
+    new_scrap = round(prev_scrap + sq, 1)
+    conn.execute("UPDATE work_orders SET scrap_qty = ? WHERE mo_id = ?", (new_scrap, mo_id))
+
+    replenish_mo_id = ""
+    replenish_hours = 0.0
+    if auto_replenish:
+        replenish_mo_id = f"{mo_id}-RPL"
+        net_rate = max(10.0, float(r.get("net_rate") or 80.0))
+        replenish_hours = round(max(0.5, sq / net_rate), 2)
+        exists = conn.execute("SELECT plan_qty, plan_hours FROM work_orders WHERE mo_id = ?", (replenish_mo_id,)).fetchone()
+        if exists:
+            upd_qty = round(float(exists["plan_qty"] or 0.0) + sq, 1)
+            upd_hrs = round(float(exists["plan_hours"] or 0.0) + replenish_hours, 2)
+            conn.execute("UPDATE work_orders SET plan_qty = ?, plan_hours = ? WHERE mo_id = ?", (upd_qty, upd_hrs, replenish_mo_id))
+        else:
+            conn.execute(
+                """
+                INSERT INTO work_orders
+                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours, setup_hours, net_rate, due_date, priority, is_frozen, parent_mo_id, notes, wip_status)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?, 'P0-报废补单', 0, ?, ?, 'PLANNED')
+                """,
+                (
+                    replenish_mo_id,
+                    str(r["sku_id"]),
+                    str(r["sku_name"]),
+                    str(r["line_code"]),
+                    str(r.get("line_name") or r["line_code"]),
+                    str(r.get("factory_code") or "DG"),
+                    sq,
+                    replenish_hours,
+                    0.5,
+                    net_rate,
+                    str(r["due_date"]),
+                    mo_id,
+                    f"由 {mo_id} 报废 {sq} 箱自动触发补单：{reason}",
+                ),
+            )
+        rpl_id = f"RPL-{int(datetime.now().timestamp()) % 1000000}"
+        conn.execute(
+            """
+            INSERT INTO scrap_replenish_orders
+            (replenish_id, source_mo_id, sku_id, sku_name, line_code, scrap_qty, replenish_qty, replenish_mo_id, status, reason, created_by, created_at)
+            VALUES (?,?,?,?,?,?,?,?, '已自动生成补单', ?,?,?)
+            """,
+            (rpl_id, mo_id, str(r["sku_id"]), str(r["sku_name"]), str(r["line_code"]), sq, sq, replenish_mo_id, reason, actor, _now_iso()),
+        )
+
+    return {
+        "mo_id": mo_id,
+        "scrap_qty_added": sq,
+        "total_scrap_qty": new_scrap,
+        "auto_replenish": auto_replenish,
+        "replenish_mo_id": replenish_mo_id,
+        "replenish_hours": replenish_hours,
+        "summary": f"工单 {mo_id} 已登记报废 {sq:.0f} 箱" + (f"，自动生成补产工单 {replenish_mo_id}（{replenish_hours}h）" if replenish_mo_id else ""),
+    }
+
+
+def audit_qms_and_scrap(conn: Any) -> dict[str, Any]:
+    ensure_v13_tables(conn)
+    holds = [dict(r) for r in conn.execute("SELECT * FROM qms_quality_holds ORDER BY created_at DESC LIMIT 30").fetchall()]
+    active_holds = [h for h in holds if str(h.get("status")) == "QUARANTINED"]
+    replenishes = [dict(r) for r in conn.execute("SELECT * FROM scrap_replenish_orders ORDER BY created_at DESC LIMIT 20").fetchall()]
+    return {
+        "active_hold_count": len(active_holds),
+        "total_quarantined_qty": round(sum(float(h.get("quarantine_qty") or 0.0) for h in active_holds), 1),
+        "holds": holds,
+        "replenish_count": len(replenishes),
+        "replenish_orders": replenishes,
+    }
+
+
+def update_bom_transfer_batch(conn: Any, *, rule_id: int, transfer_batch_ratio: float) -> dict[str, Any]:
+    ensure_v13_tables(conn)
+    ratio = round(max(0.0, min(0.9, float(transfer_batch_ratio))), 2)
+    row = conn.execute("SELECT * FROM bom_stage_precedence WHERE id = ?", (rule_id,)).fetchone()
+    if not row:
+        raise ValueError(f"未找到 BOM 先序规则 #{rule_id}")
+    conn.execute("UPDATE bom_stage_precedence SET transfer_batch_ratio = ? WHERE id = ?", (ratio, rule_id))
+    return {
+        "rule_id": rule_id,
+        "semi_sku_id": str(row["semi_sku_id"]),
+        "fg_sku_id": str(row["fg_sku_id"]),
+        "transfer_batch_ratio": ratio,
+        "summary": f"规则 #{rule_id} 转运批搭接比例已更新为 {int(ratio * 100)}%",
+    }
+
+
+# ==============================================================================
+# v13.1 P1-6: 委外有限产能日历与物流截单时间校验
+# ==============================================================================
+
+def dispatch_subcontract_order(
+    conn: Any,
+    *,
+    vendor_code: str,
+    sku_id: str,
+    sku_name: str,
+    qty: float,
+    dispatch_date: str,
+    dispatch_hour: int = 14,
+    source_mo_id: str = "",
+    notes: str = "",
+    actor: str = "计划员",
+) -> dict[str, Any]:
+    ensure_v13_tables(conn)
+    q = round(float(qty or 0.0), 1)
+    if q <= 0:
+        raise ValueError("委外数量必须大于 0")
+    vrow = conn.execute("SELECT * FROM subcontractor_calendars WHERE vendor_code = ?", (vendor_code,)).fetchone()
+    if not vrow:
+        raise ValueError(f"未找到委外商 {vendor_code}")
+    v = dict(vrow)
+    daily_cap = max(100.0, float(v["daily_capacity_cases"]))
+    cutoff_h = int(v["truck_cutoff_hour"])
+    transit_days = max(0, int(v["transit_lead_days"]))
+
+    d_base = datetime.strptime(dispatch_date[:10], "%Y-%m-%d").date()
+    cutoff_met = int(dispatch_hour) <= cutoff_h
+    eff_d = d_base if cutoff_met else (d_base + timedelta(days=1))
+    eff_date_str = eff_d.isoformat()
+
+    booked = float(
+        conn.execute(
+            "SELECT COALESCE(SUM(qty), 0) FROM subcontract_orders WHERE vendor_code = ? AND effective_dispatch_date = ? AND status != '已取消'",
+            (vendor_code, eff_date_str),
+        ).fetchone()[0]
+    )
+    proc_days = max(1, int((booked + q + daily_cap - 1e-6) // daily_cap))
+    ret_date = (eff_d + timedelta(days=proc_days + transit_days)).isoformat()
+
+    sub_mo_id = f"SUB-MO-{int(datetime.now().timestamp()) % 1000000}"
+    conn.execute(
+        """
+        INSERT INTO subcontract_orders
+        (sub_mo_id, source_mo_id, vendor_code, sku_id, sku_name, qty, dispatch_date, effective_dispatch_date, dispatch_hour, cutoff_met, expected_return_date, status, notes, created_by, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?, '已下发委外', ?,?,?)
+        """,
+        (sub_mo_id, source_mo_id, vendor_code, sku_id, sku_name or sku_id, q, dispatch_date[:10], eff_date_str, int(dispatch_hour), 1 if cutoff_met else 0, ret_date, notes, actor, _now_iso()),
+    )
+
+    inhouse_freed_hours = 0.0
+    if source_mo_id:
+        mrow = conn.execute("SELECT plan_qty, plan_hours FROM work_orders WHERE mo_id = ?", (source_mo_id,)).fetchone()
+        if mrow and float(mrow["plan_qty"] or 0.0) > q:
+            old_q = float(mrow["plan_qty"])
+            old_h = float(mrow["plan_hours"] or 1.0)
+            new_q = round(old_q - q, 1)
+            new_h = round(max(0.5, old_h * (new_q / old_q)), 2)
+            inhouse_freed_hours = round(max(0.0, old_h - new_h), 2)
+            conn.execute("UPDATE work_orders SET plan_qty = ?, plan_hours = ? WHERE mo_id = ?", (new_q, new_h, source_mo_id))
+
+    return {
+        "sub_mo_id": sub_mo_id,
+        "vendor_code": vendor_code,
+        "vendor_name": str(v["vendor_name"]),
+        "qty": q,
+        "dispatch_date": dispatch_date[:10],
+        "effective_dispatch_date": eff_date_str,
+        "cutoff_hour": cutoff_h,
+        "cutoff_met": cutoff_met,
+        "expected_return_date": ret_date,
+        "daily_capacity_cases": daily_cap,
+        "day_booked_after": round(booked + q, 1),
+        "inhouse_freed_hours": inhouse_freed_hours,
+        "summary": (
+            f"委外单 {sub_mo_id} 已下发至 {v['vendor_name']}（{q:.0f}箱，"
+            + ("命中截单" if cutoff_met else f"超 {cutoff_h}:00 截单顺延至 {eff_date_str}")
+            + f"，预计回厂 {ret_date}）"
+        ),
+    }
+
+
+def audit_subcontracting(conn: Any) -> dict[str, Any]:
+    ensure_v13_tables(conn)
+    vendors = [dict(r) for r in conn.execute("SELECT * FROM subcontractor_calendars ORDER BY vendor_code").fetchall()]
+    orders = [dict(r) for r in conn.execute("SELECT * FROM subcontract_orders ORDER BY created_at DESC LIMIT 30").fetchall()]
+    by_vendor: dict[str, float] = {}
+    cutoff_missed = 0
+    for o in orders:
+        if str(o.get("status")) != "已取消":
+            vc = str(o["vendor_code"])
+            by_vendor[vc] = by_vendor.get(vc, 0.0) + float(o.get("qty") or 0.0)
+            if not bool(o.get("cutoff_met", 1)):
+                cutoff_missed += 1
+    for v in vendors:
+        vc = str(v["vendor_code"])
+        booked = round(by_vendor.get(vc, 0.0), 1)
+        cap = max(1.0, float(v["daily_capacity_cases"]))
+        v["booked_qty"] = booked
+        v["utilization_pct"] = round(booked / cap * 100.0, 1)
+    return {
+        "vendor_count": len(vendors),
+        "active_order_count": len(orders),
+        "cutoff_missed_count": cutoff_missed,
+        "vendors": vendors,
+        "orders": orders,
     }

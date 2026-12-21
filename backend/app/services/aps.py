@@ -616,6 +616,11 @@ def _check_urgent_kitting(conn: sqlite3.Connection, sku_id: str, qty: float) -> 
         str(r["material_id"]): dict(r)
         for r in conn.execute("SELECT * FROM material_inventory").fetchall()
     }
+    try:
+        from backend.app.services.aps_enterprise_constraints import get_quarantined_qty_map
+        qms_hold_map = get_quarantined_qty_map(conn)
+    except Exception:
+        qms_hold_map = {}
     max_ratio = 0.0
     details: list[str] = []
     for b in bom:
@@ -629,13 +634,15 @@ def _check_urgent_kitting(conn: sqlite3.Connection, sku_id: str, qty: float) -> 
             max_ratio = 1.0
             details.append(f"{mid} {b['material_name']} 缺少库存台账（缺 {need:.1f}{b['unit']}）")
             continue
-        usable_oh = max(0.0, float(m["on_hand"] or 0.0) - float(m["safety_stock"] or 0.0))
+        qms_q = float(qms_hold_map.get(mid, 0.0))
+        usable_oh = max(0.0, float(m["on_hand"] or 0.0) - float(m["safety_stock"] or 0.0) - qms_q)
         free_q = max(0.0, usable_oh + float(m["in_transit"] or 0.0) - float(m["plan_week_demand"] or 0.0))
         if need > free_q + 1e-6:
             gap = round(need - free_q, 1)
             ratio = gap / max(need, 1e-6)
             max_ratio = max(max_ratio, ratio)
-            details.append(f"{mid} {b['material_name']} 缺 {gap}{b['unit']}")
+            hold_tag = f"（含QMS质量隔离 {qms_q:.0f}{b['unit']}）" if qms_q > 0 else ""
+            details.append(f"{mid} {b['material_name']} 缺 {gap}{b['unit']}{hold_tag}")
     if max_ratio > 0.2:
         return "缺料", "；".join(details), round(max_ratio, 3)
     if max_ratio > 0:
@@ -1298,6 +1305,7 @@ def _solve_single_plan(
                 "pinned_start_hour": j.get("pinned_start_hour"),
                 "station_slot": max(1, int(j.get("station_slot") or 1)),
                 "overlap_ratio": round(float(j.get("overlap_ratio") if j.get("overlap_ratio") is not None else 0.35), 2),
+                "transfer_batch_saved_h": round(dur_h * min(0.5, float(j.get("overlap_ratio") if j.get("overlap_ratio") is not None else 0.35) * 0.45), 2),
                 "stage_segments": _build_stage_segments(cur_cat, dur_h, float(j.get("overlap_ratio") if j.get("overlap_ratio") is not None else 0.35)),
                 "ss_borrow_qty": round(float(j.get("ss_borrow_qty") or 0.0), 1),
                 "ss_replenish_date": str(j.get("ss_replenish_date") or ""),

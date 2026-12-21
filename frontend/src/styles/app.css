@@ -8769,3 +8769,77 @@ body {
 .v133-ghost-bar:hover {
   background: rgba(254, 243, 199, 0.85);
 }
+
+/* === v13.4.0: 主甘特图硬约束与委外协同泳道 === */
+.v134-swimlanes-wrap {
+  border-top: 2px solid #cbd5e1;
+  background: #f8fafc;
+}
+.v134-swimlanes-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #f1f5f9;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 12px;
+  color: #0f172a;
+}
+.v134-swimlane-row {
+  min-height: 36px !important;
+  border-bottom: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+.v134-lane-head {
+  padding: 6px 10px !important;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  font-size: 12px;
+  background: #f8fafc;
+}
+.v134-lane-head small {
+  font-size: 10.5px;
+  color: #64748b;
+}
+.v134-day-grid {
+  display: grid;
+  height: 100%;
+  min-height: 36px;
+}
+.v134-cell {
+  border: none;
+  border-right: 1px solid #eef2f7;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 2px;
+  text-align: center;
+  color: #64748b;
+  transition: background 0.15s ease;
+}
+.v134-cell:hover {
+  filter: brightness(0.96);
+}
+.v134-cell.is-ok {
+  color: #10b981;
+  background: #f0fdf4;
+}
+.v134-cell.is-empty {
+  color: #cbd5e1;
+}
+.v134-cell.is-conflict,
+.v134-cell.is-overflow {
+  background: #fee2e2;
+  color: #b91c1c;
+  font-weight: 700;
+}
+.v134-cell.is-sub {
+  background: #ccfbf1;
+  color: #0f766e;
+  font-weight: 700;
+}

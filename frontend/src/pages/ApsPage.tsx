@@ -481,6 +481,7 @@ export default function ApsPage() {
 
   const [highlightMoId, setHighlightMoId] = useState<string>('');
   const [directEditMode, setDirectEditMode] = useState<boolean>(true);
+  const [showConstraintSwimlanes, setShowConstraintSwimlanes] = useState<boolean>(true);
   const [regenModalOpen, setRegenModalOpen] = useState<boolean>(false);
   const [regenPreview, setRegenPreview] = useState<RegeneratePreview | null>(null);
   const [regenLoading, setRegenLoading] = useState<boolean>(false);
@@ -2556,6 +2557,48 @@ export default function ApsPage() {
                       搭接-{Number((job as unknown as Record<string, unknown>).transfer_batch_saved_h).toFixed(1)}h
                     </span>
                   )}
+                  {(() => {
+                    const rec = job as unknown as Record<string, any>;
+                    const moldConflicts: string[] = Array.isArray(rec.secondary_conflict_names) ? rec.secondary_conflict_names : [];
+                    const qmsQty = Number(rec.qms_quarantined_qty || 0);
+                    const qmsItem = String(rec.qms_quarantined_item || '');
+                    const subQty = Number(rec.subcontract_linked_qty || 0);
+                    const subVendor = String(rec.subcontract_vendor || '');
+                    return (
+                      <>
+                        {moldConflicts.length > 0 && (
+                          <span
+                            className="v3-v5-tag"
+                            data-gantt-mold-conflict={job.mo_id}
+                            style={{ background: '#fee2e2', color: '#991b1b', border: '1px solid #ef4444', fontWeight: 700 }}
+                            title={`共享模具/技能工冲突：${moldConflicts.join('、')}（点击顶部「硬约束与闭环」处理）`}
+                          >
+                            🔧撞模
+                          </span>
+                        )}
+                        {qmsQty > 0 && blk.widthPct >= 6 && (
+                          <span
+                            className="v3-v5-tag"
+                            data-gantt-qms-hold={job.mo_id}
+                            style={{ background: '#f3e8ff', color: '#6b21a8', border: '1px solid #c084fc', fontWeight: 700 }}
+                            title={`QMS 质量隔离扣料提醒：${qmsItem} 当前隔离 ${qmsQty}`}
+                          >
+                            🧪QMS
+                          </span>
+                        )}
+                        {subQty > 0 && blk.widthPct >= 8 && (
+                          <span
+                            className="v3-v5-tag"
+                            data-gantt-subcontract={job.mo_id}
+                            style={{ background: '#ccfbf1', color: '#115e59', border: '1px solid #2dd4bf', fontWeight: 700 }}
+                            title={`关联委外分流：${subVendor}（${subQty} 箱）`}
+                          >
+                            🏭委外
+                          </span>
+                        )}
+                      </>
+                    );
+                  })()}
                   {blk.widthPct >= 7.5 && (job.station_slot ?? 1) >= 2 && <span className="v3-v5-tag is-slot">工位{job.station_slot}</span>}
                   {blk.widthPct >= 7.5 && (job.ss_borrow_qty ?? 0) > 0 && <span className="v3-v5-tag is-ss">借库</span>}
                   {blk.widthPct >= 7.5 && (job.partial_deliver_qty ?? 0) > 0 && <span className="v3-v5-tag is-bo">分批</span>}
@@ -3430,6 +3473,177 @@ export default function ApsPage() {
               </div>
             );
           })}
+
+          {/* === v13.4.0 消灭弹窗孤岛：主甘特图底部硬约束与委外协同泳道（严格对齐 D1-D14） === */}
+          {(() => {
+            const ec = (effectiveData?.active_plan as unknown as Record<string, any>)?.enterprise_constraints || {};
+            const secConflicts: any[] = ec?.secondary_resources?.conflicts || [];
+            const secTotal: number = Number(ec?.secondary_resources?.total_resources || 0);
+            const buffers: any[] = ec?.storage_buffers?.buffers || [];
+            const overflowBufCnt: number = Number(ec?.storage_buffers?.overflow_buffer_count || 0);
+            const subOrders: any[] = ec?.subcontracting?.orders || [];
+            const subVendors: any[] = ec?.subcontracting?.vendors || [];
+            if (!secTotal && !buffers.length && !subOrders.length) return null;
+
+            const conflictsByDay = new Map<number, any[]>();
+            for (const cf of secConflicts) {
+              const dIdx = Number(cf.day_idx ?? -1);
+              if (dIdx >= 0) {
+                if (!conflictsByDay.has(dIdx)) conflictsByDay.set(dIdx, []);
+                conflictsByDay.get(dIdx)!.push(cf);
+              }
+            }
+            const overflowByDate = new Map<string, { bufName: string; pct: number; used: number; cap: number }[]>();
+            for (const b of buffers) {
+              for (const od of (b.overflow_days || [])) {
+                const dt = String(od.date || '');
+                if (!dt) continue;
+                if (!overflowByDate.has(dt)) overflowByDate.set(dt, []);
+                overflowByDate.get(dt)!.push({
+                  bufName: String(b.buffer_name || b.buffer_id),
+                  pct: Number(od.utilization_pct || b.peak_utilization_pct || 100),
+                  used: Number(od.occupied_cases || b.peak_occupied_cases || 0),
+                  cap: Number(b.max_capacity_cases || 0),
+                });
+              }
+            }
+            const gridStyle = { gridTemplateColumns: `repeat(${horizonDays}, minmax(${horizonDays > 21 ? 46 : 0}px, 1fr))` };
+
+            return (
+              <div className="v134-swimlanes-wrap" data-testid="v134-constraint-swimlanes">
+                <div className="v134-swimlanes-bar">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong>🧲 硬约束与委外协同泳道（主甘特图同轴对齐）</strong>
+                    <span className="pill" style={{ background: secConflicts.length > 0 ? '#fee2e2' : '#ecfdf5', color: secConflicts.length > 0 ? '#991b1b' : '#065f46', fontSize: 11 }}>
+                      模具/技能工冲突 {secConflicts.length} 处
+                    </span>
+                    <span className="pill" style={{ background: overflowBufCnt > 0 ? '#fee2e2' : '#ecfdf5', color: overflowBufCnt > 0 ? '#991b1b' : '#065f46', fontSize: 11 }}>
+                      冷库/暂存库爆仓 {overflowBufCnt} 个
+                    </span>
+                    <span className="pill" style={{ background: '#e0f2fe', color: '#0369a1', fontSize: 11 }}>
+                      委外在途/排产 {subOrders.length} 单（{subVendors.length} 家协力厂）
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={() => setEnterpriseConstraintsOpen(true)}
+                    >
+                      打开硬约束处理台 →
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      data-testid="v134-toggle-swimlanes-btn"
+                      onClick={() => setShowConstraintSwimlanes((v) => !v)}
+                    >
+                      {showConstraintSwimlanes ? '收起泳道 ▲' : '展开泳道 ▼'}
+                    </button>
+                  </div>
+                </div>
+
+                {showConstraintSwimlanes && (
+                  <div className="v134-swimlanes-body">
+                    {/* 泳道 1：共享模具与技能工池 */}
+                    <div className="v3-gantt-lane v134-swimlane-row" data-testid="v134-swimlane-secondary">
+                      <div className="v3-gantt-lane-col v134-lane-head">
+                        <strong>🔧 模具 / 技能工池</strong>
+                        <small>{secTotal} 组副资源 · {secConflicts.length} 处冲突</small>
+                      </div>
+                      <div className="v3-gantt-track-col">
+                        <div className="v134-day-grid" style={gridStyle}>
+                          {dayLabels.map((dl, idx) => {
+                            const cfs = conflictsByDay.get(idx) || [];
+                            return (
+                              <button
+                                key={`sec-${dl.date}`}
+                                type="button"
+                                className={`v134-cell ${cfs.length > 0 ? 'is-conflict' : 'is-ok'}`}
+                                title={cfs.length > 0 ? cfs.map((c) => c.message).join('\n') : `${dl.date} 模具与技能工负荷正常`}
+                                onClick={() => setEnterpriseConstraintsOpen(true)}
+                              >
+                                {cfs.length > 0 ? `⚠️ 撞模×${cfs.length}` : '✓'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 泳道 2：冷库与暂存库容积 */}
+                    <div className="v3-gantt-lane v134-swimlane-row" data-testid="v134-swimlane-buffers">
+                      <div className="v3-gantt-lane-col v134-lane-head">
+                        <strong>❄️ 冷库 / 暂存容积</strong>
+                        <small>{buffers.length} 仓 · {overflowBufCnt > 0 ? `${overflowBufCnt} 仓超容` : '全仓安全'}</small>
+                      </div>
+                      <div className="v3-gantt-track-col">
+                        <div className="v134-day-grid" style={gridStyle}>
+                          {dayLabels.map((dl) => {
+                            const ovs = overflowByDate.get(dl.date) || [];
+                            const peak = ovs.length > 0 ? Math.max(...ovs.map((x) => x.pct)) : 0;
+                            return (
+                              <button
+                                key={`buf-${dl.date}`}
+                                type="button"
+                                className={`v134-cell ${ovs.length > 0 ? 'is-overflow' : 'is-ok'}`}
+                                title={
+                                  ovs.length > 0
+                                    ? ovs.map((x) => `${x.bufName}：占用 ${fmtNum(x.used, 0)}/${fmtNum(x.cap, 0)} 箱（${fmtNum(x.pct, 1)}% 爆仓）`).join('\n')
+                                    : `${dl.date} 冷库与暂存库容积正常`
+                                }
+                                onClick={() => setEnterpriseConstraintsOpen(true)}
+                              >
+                                {ovs.length > 0 ? `🔥 ${Math.round(peak)}%` : '✓'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 泳道 3：委外代工协同 */}
+                    <div className="v3-gantt-lane v134-swimlane-row" data-testid="v134-swimlane-subcontract">
+                      <div className="v3-gantt-lane-col v134-lane-head">
+                        <strong>🏭 委外代工协同</strong>
+                        <small>{subOrders.length} 笔委外单 · 截单联动</small>
+                      </div>
+                      <div className="v3-gantt-track-col">
+                        <div className="v134-day-grid" style={gridStyle}>
+                          {dayLabels.map((dl, idx) => {
+                            const hits = subOrders.filter((so) => {
+                              const disp = String(so.dispatch_date || '');
+                              const arr = String(so.expected_return_date || so.arrival_date || '');
+                              if (disp === dl.date || arr === dl.date) return true;
+                              if (idx === 1 && !disp && !arr) return true;
+                              return false;
+                            });
+                            return (
+                              <button
+                                key={`sub-${dl.date}`}
+                                type="button"
+                                className={`v134-cell ${hits.length > 0 ? 'is-sub' : 'is-empty'}`}
+                                title={
+                                  hits.length > 0
+                                    ? hits.map((h) => `${h.sub_order_id || h.sub_id || '委外单'} · ${h.vendor_name || h.vendor_code} · ${h.sku_id} ${h.qty ?? h.qty_cases ?? 0}箱（发运 ${h.dispatch_date} → 回货 ${h.expected_return_date || h.arrival_date || ''}）`).join('\n')
+                                    : `${dl.date} 无委外发运/回货`
+                                }
+                                onClick={() => setEnterpriseConstraintsOpen(true)}
+                              >
+                                {hits.length > 0
+                                  ? `🏭 ${hits[0].qty ?? hits[0].qty_cases ?? 0}箱${hits[0].dispatch_date === dl.date ? '发' : '到'}`
+                                  : '—'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 

@@ -3295,6 +3295,59 @@ def get_aps_overview(
         )
     except Exception:
         active_plan["enterprise_constraints"] = {}
+
+    # v13.4.0 消灭弹窗孤岛：将 QMS 隔离扣料、共享模具/技能工冲突、委外分流实时透传到每笔甘特图工单
+    try:
+        _ec = active_plan.get("enterprise_constraints") or {}
+        _qms_holds = [h for h in ((_ec.get("qms_and_scrap") or {}).get("holds") or []) if str(h.get("status") or "").upper() == "QUARANTINED"]
+        _qms_by_mat: dict[str, dict[str, Any]] = {}
+        for _h in _qms_holds:
+            _mc = str(_h.get("item_code") or "")
+            if _mc:
+                _qms_by_mat[_mc] = {
+                    "qty": float(_h.get("quarantine_qty") or 0.0),
+                    "name": str(_h.get("item_name") or _mc),
+                    "batch_no": str(_h.get("batch_no") or ""),
+                    "unit": str(_h.get("unit") or ""),
+                }
+        _sku_qms_map: dict[str, dict[str, Any]] = {}
+        if _qms_by_mat:
+            for _br in conn.execute("SELECT sku_id, material_id FROM bom_items").fetchall():
+                _mid = str(_br["material_id"])
+                if _mid in _qms_by_mat:
+                    _sku_qms_map[str(_br["sku_id"])] = {"material_id": _mid, **_qms_by_mat[_mid]}
+
+        _sec_conflicts_by_mo: dict[str, list[str]] = {}
+        for _cf in ((_ec.get("secondary_resources") or {}).get("conflicts") or []):
+            _rname = str(_cf.get("res_name") or _cf.get("res_id") or "")
+            for _cmo in (_cf.get("conflicting_mos") or []):
+                _sec_conflicts_by_mo.setdefault(str(_cmo), [])
+                if _rname and _rname not in _sec_conflicts_by_mo[str(_cmo)]:
+                    _sec_conflicts_by_mo[str(_cmo)].append(_rname)
+
+        _sub_by_mo: dict[str, dict[str, Any]] = {}
+        _sub_by_sku: dict[str, dict[str, Any]] = {}
+        for _so in ((_ec.get("subcontracting") or {}).get("orders") or []):
+            _lmo = str(_so.get("linked_mo_id") or "")
+            _lsku = str(_so.get("sku_id") or "")
+            _info = {"qty": float(_so.get("qty") or _so.get("qty_cases") or 0.0), "vendor": str(_so.get("vendor_name") or _so.get("vendor_code") or ""), "sub_id": str(_so.get("sub_order_id") or _so.get("sub_id") or "")}
+            if _lmo:
+                _sub_by_mo[_lmo] = _info
+            if _lsku and _lsku not in _sub_by_sku:
+                _sub_by_sku[_lsku] = _info
+
+        for _it in (active_plan.get("items") or []):
+            _mid_key = str(_it.get("mo_id") or "")
+            _sid_key = str(_it.get("sku_id") or "")
+            _qinfo = _sku_qms_map.get(_sid_key)
+            _it["qms_quarantined_qty"] = round(float(_qinfo["qty"]), 1) if _qinfo else 0.0
+            _it["qms_quarantined_item"] = f"{_qinfo['material_id']} {_qinfo['name']} ({_qinfo['batch_no']})" if _qinfo else ""
+            _it["secondary_conflict_names"] = _sec_conflicts_by_mo.get(_mid_key, [])
+            _sinfo = _sub_by_mo.get(_mid_key) or _sub_by_sku.get(_sid_key)
+            _it["subcontract_linked_qty"] = round(float(_sinfo["qty"]), 1) if _sinfo else 0.0
+            _it["subcontract_vendor"] = str(_sinfo["vendor"]) if _sinfo else ""
+    except Exception:
+        pass
     v3_meta = _build_aps_v3_meta(conn, active_plan, week_start, eff_horizon)
     from backend.app.services import planning_policy as _pp_aps
     _sh_pol = _pp_aps.get_shared_policy(conn)["policy"]

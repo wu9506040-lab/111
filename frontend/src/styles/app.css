@@ -8843,3 +8843,15 @@ body {
   color: #0f766e;
   font-weight: 700;
 }
+
+/* === v13.5.0: 甘特图工单底部实时 WIP 完工进度条 === */
+.v135-wip-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: #10b981;
+  border-radius: 0 2px 2px 0;
+  pointer-events: none;
+  z-index: 2;
+}

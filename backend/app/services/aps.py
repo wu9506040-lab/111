@@ -3295,6 +3295,37 @@ def get_aps_overview(
         )
     except Exception:
         active_plan["enterprise_constraints"] = {}
+    # v13.5: 透传故障块 T0-T3 阶段字段与工单实时 WIP 进度字段到主甘特图
+    try:
+        dt_meta_map = {
+            int(r["id"]): dict(r)
+            for r in conn.execute(
+                "SELECT id, confirm_stage, fault_category, spare_in_stock, estimated_mttr_p50, estimated_mttr_p80, actual_hours, last_confirmed_at FROM downtime_events"
+            ).fetchall()
+        }
+        for _blk in list(active_plan.get("downtime_blocks") or []) + list(active_plan.get("maint_blocks") or []):
+            _dm = dt_meta_map.get(int(_blk.get("id") or -1))
+            if _dm:
+                _blk["confirm_stage"] = str(_dm.get("confirm_stage") or "T0_REPORTED")
+                _blk["fault_category"] = str(_dm.get("fault_category") or "综合故障")
+                _blk["spare_in_stock"] = int(_dm.get("spare_in_stock") or 1)
+                _blk["estimated_mttr_p50"] = float(_dm.get("estimated_mttr_p50") or 0.0)
+                _blk["estimated_mttr_p80"] = float(_dm.get("estimated_mttr_p80") or 0.0)
+                _blk["actual_hours"] = float(_dm.get("actual_hours") or 0.0)
+                _blk["last_confirmed_at"] = str(_dm.get("last_confirmed_at") or "")
+        wip_meta_map = {
+            str(r["mo_id"]): (float(r["completed_qty"] or 0.0), str(r["wip_status"] or "未开工"))
+            for r in conn.execute("SELECT mo_id, completed_qty, wip_status FROM work_orders").fetchall()
+        }
+        for _it in (active_plan.get("items") or []):
+            _mid = str(_it.get("mo_id") or "")
+            _cq, _ws = wip_meta_map.get(_mid, (0.0, "未开工"))
+            _pq = max(float(_it.get("plan_qty") or 1.0), 1.0)
+            _it["completed_qty"] = round(_cq, 1)
+            _it["wip_status"] = _ws
+            _it["wip_pct"] = round(min(100.0, max(0.0, _cq / _pq * 100.0)), 1)
+    except Exception:
+        pass
 
     # v13.4.0 消灭弹窗孤岛：将 QMS 隔离扣料、共享模具/技能工冲突、委外分流实时透传到每笔甘特图工单
     try:

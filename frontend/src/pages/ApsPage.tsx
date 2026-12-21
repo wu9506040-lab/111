@@ -481,6 +481,12 @@ export default function ApsPage() {
 
   const [highlightMoId, setHighlightMoId] = useState<string>('');
   const [directEditMode, setDirectEditMode] = useState<boolean>(true);
+  const [peakToggleBusy, setPeakToggleBusy] = useState<boolean>(false);
+  const [bdStageBusy, setBdStageBusy] = useState<boolean>(false);
+  const [bdStageEta, setBdStageEta] = useState<number>(6);
+  const [bdStageNote, setBdStageNote] = useState<string>('');
+  const [wipInputQty, setWipInputQty] = useState<number>(0);
+  const [wipBusy, setWipBusy] = useState<boolean>(false);
   const [showConstraintSwimlanes, setShowConstraintSwimlanes] = useState<boolean>(true);
   const [regenModalOpen, setRegenModalOpen] = useState<boolean>(false);
   const [regenPreview, setRegenPreview] = useState<RegeneratePreview | null>(null);
@@ -794,6 +800,7 @@ export default function ApsPage() {
     setEditLine(selectedJob.line_code);
     setEditDueDate(selectedJob.due_date);
     setSplitQty(Math.max(50, Math.round(selectedJob.plan_qty * 0.5)));
+    setWipInputQty(Number((selectedJob as unknown as Record<string, unknown>).completed_qty || 0));
     setSplitTargetLine(selectedJob.line_code);
     setSplitTargetDue(selectedJob.due_date);
     const donors = effectiveData?.traffic_meta?.[selectedJob.mo_id]?.donor_candidates ?? [];
@@ -1739,6 +1746,79 @@ export default function ApsPage() {
 
   const flexDayOptions = useMemo(() => dayLabels.slice(freezeDays), [dayLabels, freezeDays]);
 
+  async function handleTogglePeakStress(enable: boolean) {
+    setPeakToggleBusy(true);
+    try {
+      await apiPost('/aps/load-profile/toggle', { enable, actor: currentUser.display_name });
+      await loadOverview();
+      pushToast(
+        'ok',
+        enable
+          ? '🔥 已切至年货旺季满载实战模式（85%–95% 高负荷 + L4 活态故障 T0），可直接演练高压排产救火'
+          : '🟢 已 100% 无损还原至常态平稳基线',
+      );
+    } catch (e) {
+      pushToast('err', `切换负荷模式失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setPeakToggleBusy(false);
+    }
+  }
+
+  async function handleAdvanceBdStage(downtimeId: number, stage: string, etaH: number, note: string) {
+    setBdStageBusy(true);
+    try {
+      await apiPost(`/aps/downtimes/${downtimeId}/stage`, {
+        stage,
+        confirmed_hours: etaH,
+        actual_hours: stage === 'T3_RESOLVED' ? etaH : undefined,
+        note,
+      });
+      await loadOverview();
+      setEditingMaint((prev) => (prev ? ({ ...prev, confirm_stage: stage, impact_h: etaH } as typeof prev) : prev));
+      pushToast(
+        'ok',
+        stage === 'T3_RESOLVED'
+          ? '✅ 已推进至 T3 修复完工，实测维修耗时已自动回写历史 MTTR 档案'
+          : `✅ 故障进度已推进至 ${stage}（预计修复 ${etaH}h）`,
+      );
+    } catch (e) {
+      pushToast('err', `推进故障阶段失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBdStageBusy(false);
+    }
+  }
+
+  async function handleSaveDirectWip(moId: string, qty: number, planQty: number) {
+    setWipBusy(true);
+    try {
+      const clamped = Math.max(0, Math.min(planQty, qty));
+      const status = clamped >= planQty ? '已完工' : clamped > 0 ? '生产中' : '未开工';
+      await apiPost(`/aps/work-orders/${encodeURIComponent(moId)}/wip-progress`, {
+        completed_qty: clamped,
+        wip_status: status,
+      });
+      await loadOverview();
+      pushToast('ok', `⚡ 已更新 ${moId} 现场 WIP 报工：${clamped}/${planQty}（${Math.round((clamped / Math.max(1, planQty)) * 100)}%）`);
+    } catch (e) {
+      pushToast('err', `WIP 报工失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setWipBusy(false);
+    }
+  }
+
+  async function handleDirectSplitWip(moId: string) {
+    setWipBusy(true);
+    try {
+      const res = await apiPost<Record<string, unknown>>(`/aps/work-orders/${encodeURIComponent(moId)}/split-wip`, {});
+      await loadOverview();
+      pushToast('ok', `✂️ 已按 WIP 拆单续排：生成已完工结案单 ${String(res?.done_mo_id || `${moId}-DONE`)}，剩余未完工量已重排`);
+    } catch (e) {
+      pushToast('err', `按 WIP 拆单失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setWipBusy(false);
+    }
+  }
+
   function handleSelectJob(job: ApsJob) {
     setSelectedMoId(job.mo_id);
     setWoTab('overview');
@@ -2321,7 +2401,11 @@ export default function ApsPage() {
               evStatus === 'degraded'
                 ? `降速${mb.degraded_speed_pct ?? 70}%`
                 : evCat === 'BD'
-                  ? '故障'
+                  ? (() => {
+                      const stg = String((mb as unknown as Record<string, unknown>).confirm_stage || 'T0_REPORTED');
+                      const tag = stg === 'T3_RESOLVED' ? 'T3完' : stg === 'T2_PARTS_WAIT' ? 'T2件' : stg === 'T1_TRIAGED' ? 'T1诊' : 'T0报';
+                      return `故障·${tag}`;
+                    })()
                   : evCat === 'PdM'
                     ? '预警'
                     : '检修';
@@ -2372,6 +2456,8 @@ export default function ApsPage() {
                     setMaintHours(mb.impact_h || mb.hours || 4);
                     setDegradeSpeedPct(mb.degraded_speed_pct && mb.degraded_speed_pct < 100 ? mb.degraded_speed_pct : 70);
                     setExtendDeltaH(2);
+                    setBdStageEta(Number(mb.impact_h || mb.hours || 6));
+                    setBdStageNote('');
                   }}
                 >
                   {shortTxt}
@@ -2604,7 +2690,15 @@ export default function ApsPage() {
                   {blk.widthPct >= 7.5 && (job.partial_deliver_qty ?? 0) > 0 && <span className="v3-v5-tag is-bo">分批</span>}
                   {blk.widthPct >= 7.5 && job.overproduction_expiry_risk && <span className="v3-v5-tag is-ss">防超产</span>}
                   {blk.widthPct >= 7.5 && job.replenish_warning && <span className="v3-repl-badge">待补采</span>}
-                  {!isUltraNarrow && (
+                  {Number((job as unknown as Record<string, unknown>).wip_pct || 0) > 0 && (
+                    <span
+                      className="v135-wip-bar"
+                      data-gantt-wip={job.mo_id}
+                      style={{ width: `${Math.min(100, Number((job as unknown as Record<string, unknown>).wip_pct || 0))}%` }}
+                      title={`现场已完工 ${Number((job as unknown as Record<string, unknown>).completed_qty || 0)} / ${job.plan_qty} (${Number((job as unknown as Record<string, unknown>).wip_pct || 0)}%)`}
+                    />
+                  )}
+                                    {!isUltraNarrow && (
                     <span className={`v3-job-txt ${isNarrow ? 'is-compact' : ''}`}>
                       {isNarrow
                         ? job.sku_id.replace(/^SKU-/, '')
@@ -2733,6 +2827,28 @@ export default function ApsPage() {
                 {directEditMode ? '✋ 弹性区自由拖拽中' : '🔒 拖拽已锁定（点击解锁）'}
               </button>
             )}
+            {(() => {
+              const lpMode = String((effectiveData?.active_plan as unknown as Record<string, any>)?.enterprise_constraints?.load_profile?.mode || 'normal');
+              const isPeak = lpMode === 'peak_stress';
+              return (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-testid="v135-peak-toggle-btn"
+                  disabled={peakToggleBusy || sandbox.active}
+                  onClick={() => void handleTogglePeakStress(!isPeak)}
+                  style={{
+                    background: isPeak ? '#fef2f2' : '#fffbeb',
+                    borderColor: isPeak ? '#ef4444' : '#f59e0b',
+                    color: isPeak ? '#b91c1c' : '#92400e',
+                    fontWeight: 700,
+                  }}
+                  title={isPeak ? '当前处于旺季满载压测态，点击可 100% 无损还原常态基线' : '一键切至年货旺季 85%–95% 高负荷实战压测模式（可随时无损还原）'}
+                >
+                  {peakToggleBusy ? '切换中…' : isPeak ? '🔥 旺季满载中（点此还原）' : '🔥 旺季满载压测 (85–95%)'}
+                </button>
+              );
+            })()}
             <button type="button" className="btn btn-sm" data-testid="v13-constraints-btn" onClick={() => setEnterpriseConstraintsOpen(true)} title="历史 MTTR / WIP 拆单 / 4h 防抖锁 / 模具技能工 / BOM 转运批 / 冷库 / QMS 隔离 / 委外日历">
               🛡️ 硬约束与闭环
               {(() => {
@@ -3841,6 +3957,65 @@ export default function ApsPage() {
 
               {/* v13.3 工单级白盒因果追溯（Pegging & Root Cause）+ 一键救火试算 */}
               <div
+                data-testid="v135-wip-panel"
+                style={{
+                  marginBottom: 10,
+                  padding: '10px 12px',
+                  background: '#f0fdf4',
+                  border: '1px solid #86efac',
+                  borderRadius: 8,
+                  fontSize: 12,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <strong style={{ color: '#166534' }}>⚡ 现场 WIP 完工报工与故障拆单续排</strong>
+                  <span style={{ color: '#15803d', fontWeight: 700 }}>
+                    {Number((selectedJob as unknown as Record<string, unknown>).completed_qty || 0)} / {selectedJob.plan_qty}（{Number((selectedJob as unknown as Record<string, unknown>).wip_pct || 0)}%）
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    type="number"
+                    data-testid="v135-wip-qty-input"
+                    min={0}
+                    max={selectedJob.plan_qty}
+                    value={wipInputQty}
+                    onChange={(e) => setWipInputQty(Number(e.target.value) || 0)}
+                    style={{ width: 84, padding: '3px 6px', border: '1px solid #86efac', borderRadius: 4, background: '#fff' }}
+                  />
+                  {[0.25, 0.5, 0.75].map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ fontSize: 11, padding: '2px 6px' }}
+                      onClick={() => setWipInputQty(Math.round(selectedJob.plan_qty * r))}
+                    >
+                      {Math.round(r * 100)}%
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    data-testid="v135-wip-save-btn"
+                    disabled={wipBusy}
+                    onClick={() => void handleSaveDirectWip(selectedJob.mo_id, wipInputQty, selectedJob.plan_qty)}
+                  >
+                    保存报工
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="v135-wip-split-btn"
+                    disabled={wipBusy || Number((selectedJob as unknown as Record<string, unknown>).completed_qty || 0) <= 0}
+                    onClick={() => void handleDirectSplitWip(selectedJob.mo_id)}
+                    title="将已完工部分生成 -DONE 结案单，仅对剩余未完工量重新排产"
+                  >
+                    ✂️ 按 WIP 拆单续排
+                  </button>
+                </div>
+              </div>
+              <div
                 data-testid="v133-pegging-trace-section"
                 style={{
                   background: '#f8fafc',
@@ -4531,6 +4706,72 @@ export default function ApsPage() {
                   <>
                     <div className="v3-modal-hint" style={{ background: '#fef2f2', borderColor: '#fecaca' }}>
                       当前状态：<strong>{evStatus === 'degraded' ? `带病降速运行 (${editingMaint.degraded_speed_pct ?? 70}%)` : `抢修停机中（预计 ETTR ${editingMaint.impact_h ?? editingMaint.hours}h）`}</strong>。真实突发故障不可「改期到下周」，请按现场抢修进展执行以下处置：
+                      <div
+                        data-testid="v135-bd-stage-stepper"
+                        style={{
+                          marginTop: 10,
+                          padding: '10px 12px',
+                          background: '#f8fafc',
+                          border: '1px solid #cbd5e1',
+                          borderRadius: 8,
+                        }}
+                      >
+                        <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a', marginBottom: 6 }}>
+                          🛠️ 渐进确认状态机（T0 报修 → T1 初诊 → T2 备件 → T3 完工回写 MTTR）
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+                          {[
+                            { code: 'T0_REPORTED', label: 'T0 已报修' },
+                            { code: 'T1_TRIAGED', label: 'T1 现场初诊' },
+                            { code: 'T2_PARTS_WAIT', label: 'T2 备件确认' },
+                            { code: 'T3_RESOLVED', label: 'T3 修复完工' },
+                          ].map((st) => {
+                            const curStage = String((editingMaint as unknown as Record<string, unknown>).confirm_stage || 'T0_REPORTED');
+                            const active = curStage === st.code;
+                            return (
+                              <button
+                                key={st.code}
+                                type="button"
+                                className="btn btn-sm"
+                                data-testid={`v135-stage-${st.code}`}
+                                disabled={bdStageBusy}
+                                onClick={() => editingMaint.id && void handleAdvanceBdStage(Number(editingMaint.id), st.code, bdStageEta, bdStageNote)}
+                                style={{
+                                  fontSize: 11,
+                                  padding: '3px 8px',
+                                  background: active ? '#2563eb' : '#ffffff',
+                                  color: active ? '#ffffff' : '#334155',
+                                  borderColor: active ? '#2563eb' : '#cbd5e1',
+                                  fontWeight: active ? 700 : 500,
+                                }}
+                              >
+                                {st.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            预计/实际耗时(h):
+                            <input
+                              type="number"
+                              min={0.5}
+                              max={72}
+                              step={0.5}
+                              value={bdStageEta}
+                              onChange={(e) => setBdStageEta(Number(e.target.value) || 1)}
+                              style={{ width: 64, padding: '2px 6px', border: '1px solid #cbd5e1', borderRadius: 4 }}
+                            />
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="现场初诊/换件备注（可选）"
+                            value={bdStageNote}
+                            onChange={(e) => setBdStageNote(e.target.value)}
+                            style={{ flex: 1, minWidth: 140, padding: '2px 8px', border: '1px solid #cbd5e1', borderRadius: 4 }}
+                          />
+                        </div>
+                      </div>
                     </div>
                     <div className="v3-bd-action-grid">
                       <div className="v3-bd-action-card">

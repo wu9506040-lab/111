@@ -365,6 +365,21 @@ def ensure_v13_tables(conn: Any) -> None:
         )
 
 
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS aps_load_profile_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            mode TEXT NOT NULL DEFAULT 'normal',
+            activated_at TEXT DEFAULT '',
+            actor TEXT DEFAULT '',
+            baseline_snapshot_json TEXT DEFAULT '{}',
+            inserted_mo_ids_json TEXT DEFAULT '[]',
+            inserted_downtime_ids_json TEXT DEFAULT '[]'
+        )
+        """
+    )
+    conn.execute("INSERT OR IGNORE INTO aps_load_profile_state (id, mode) VALUES (1, 'normal')")
+
 def _percentile(sorted_vals: list[float], p: float) -> float:
     if not sorted_vals:
         return 0.0
@@ -1059,6 +1074,7 @@ def get_enterprise_constraints_snapshot(
         "open_downtimes": open_dt,
         "qms_and_scrap": qms_audit,
         "subcontracting": sub_audit,
+        "load_profile": get_load_profile_status(conn),
         "maturity_score_summary": {
             "baseline_v12_8_pct": 42.5,
             "current_v13_1_pct": 87.5,
@@ -1359,3 +1375,171 @@ def audit_subcontracting(conn: Any) -> dict[str, Any]:
         "vendors": vendors,
         "orders": orders,
     }
+
+
+# =============================================================================
+# v13.5.0 Phase 3: 旺季满载实战压力包 (85%-95% 高负荷一键切换 & 无损还原)
+# =============================================================================
+def get_load_profile_status(conn: Any) -> dict[str, Any]:
+    ensure_v13_tables(conn)
+    row = conn.execute("SELECT * FROM aps_load_profile_state WHERE id = 1").fetchone()
+    if not row:
+        return {"mode": "normal", "label": "常态平稳模式", "target_load_range": "35%–65%", "activated_at": "", "actor": "", "inserted_mo_count": 0, "inserted_downtime_count": 0}
+    r = dict(row)
+    mode = str(r.get("mode") or "normal")
+    ins_mos = json.loads(r.get("inserted_mo_ids_json") or "[]")
+    ins_dts = json.loads(r.get("inserted_downtime_ids_json") or "[]")
+    return {
+        "mode": mode,
+        "label": "旺季满载实战模式 (85%–95%)" if mode == "peak_stress" else "常态平稳模式",
+        "target_load_range": "85%–95%" if mode == "peak_stress" else "35%–65%",
+        "activated_at": str(r.get("activated_at") or ""),
+        "actor": str(r.get("actor") or ""),
+        "inserted_mo_count": len(ins_mos),
+        "inserted_downtime_count": len(ins_dts),
+    }
+
+
+def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员") -> dict[str, Any]:
+    """一键切换至年货旺季 85%-95% 满载实战压测态，或 100% 无损还原至常态基线。"""
+    ensure_v13_tables(conn)
+    st = dict(conn.execute("SELECT * FROM aps_load_profile_state WHERE id = 1").fetchone())
+    cur_mode = str(st.get("mode") or "normal")
+    now_str = _now_iso()
+
+    if enable:
+        if cur_mode == "peak_stress":
+            return {"changed": False, **get_load_profile_status(conn)}
+
+        existing = conn.execute(
+            "SELECT mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours, setup_hours, net_rate, due_date, priority FROM work_orders"
+        ).fetchall()
+        snap = {}
+        line_templates: dict[str, dict[str, Any]] = {}
+        for r in existing:
+            d = dict(r)
+            snap[d["mo_id"]] = {"plan_qty": float(d["plan_qty"] or 0), "plan_hours": float(d["plan_hours"] or 0)}
+            lc = str(d.get("line_code") or "")
+            if lc and lc not in line_templates:
+                line_templates[lc] = d
+
+        # 按产线加压：适度放大既有弹性工单 + 注入年货旺季紧交期急单，将全厂负荷推升至 85%-95% 实战区间
+        for r in existing:
+            d = dict(r)
+            mo_id = d["mo_id"]
+            if mo_id.endswith("-DONE") or mo_id.endswith("-RPL"):
+                continue
+            mult = 1.85 if str(d.get("line_code")) in ("L1", "L2", "L4", "L5", "L6") else 1.25
+            new_qty = round(float(d["plan_qty"] or 0) * mult, 0)
+            new_h = round(float(d["plan_hours"] or 0) * mult, 2)
+            conn.execute(
+                "UPDATE work_orders SET plan_qty = ?, plan_hours = ? WHERE mo_id = ?",
+                (new_qty, new_h, mo_id),
+            )
+
+        peak_specs = [
+            ("MO-PEAK-L4-01", "L4", 1.5, "2026-12-09", "高", "[旺季压测] 京东年货节礼盒首波急单"),
+            ("MO-PEAK-L4-02", "L4", 1.6, "2026-12-11", "高", "[旺季压测] 山姆年货礼盒备货单"),
+            ("MO-PEAK-L4-03", "L4", 1.4, "2026-12-14", "中", "[旺季压测] 区域经销商礼盒加单"),
+            ("MO-PEAK-L2-01", "L2", 1.5, "2026-12-10", "高", "[旺季压测] 商超烘焙礼盒旺季补单"),
+            ("MO-PEAK-L2-02", "L2", 1.4, "2026-12-13", "高", "[旺季压测] 抖音年货直播糕点急单"),
+            ("MO-PEAK-L1-01", "L1", 1.4, "2026-12-11", "中", "[旺季压测] 喜糖软糖年货散装加单"),
+            ("MO-PEAK-L1-02", "L1", 1.3, "2026-12-15", "中", "[旺季压测] 华北KA糖果促销单"),
+            ("MO-PEAK-L3-01", "L3", 1.2, "2026-12-12", "高", "[旺季压测] 宴席乳酸菌饮品急单"),
+            ("MO-PEAK-L5-01", "L5", 1.5, "2026-12-10", "高", "[旺季压测] 年货坚果零食组合急单"),
+            ("MO-PEAK-L5-02", "L5", 1.4, "2026-12-14", "中", "[旺季压测] 便利店渠道零食补货单"),
+            ("MO-PEAK-L6-01", "L6", 1.5, "2026-12-11", "高", "[旺季压测] 礼盒配套冲调饮品急单"),
+            ("MO-PEAK-L6-02", "L6", 1.4, "2026-12-15", "中", "[旺季压测] 冬季热饮冲调旺季单"),
+        ]
+        inserted_mos: list[str] = []
+        for mo_id, lc, mult, due_d, prio, note in peak_specs:
+            tpl = line_templates.get(lc)
+            if not tpl:
+                continue
+            net_rate = max(float(tpl.get("net_rate") or 100.0), 10.0)
+            target_h = round(10.0 * mult, 2)
+            target_qty = round(target_h * net_rate, 0)
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO work_orders (
+                    mo_id, sku_id, sku_name, line_code, line_name, factory_code,
+                    plan_qty, plan_hours, setup_hours, net_rate, due_date, priority,
+                    is_frozen, kitting_status, notes, exec_status, wip_status, completed_qty
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '齐套', ?, '未开工', '未开工', 0.0)
+                """,
+                (
+                    mo_id, tpl["sku_id"], tpl["sku_name"], lc, tpl["line_name"], tpl["factory_code"],
+                    target_qty, target_h, float(tpl.get("setup_hours") or 0.5), net_rate, due_d, prio, note,
+                ),
+            )
+            inserted_mos.append(mo_id)
+
+        cur = conn.execute(
+            """
+            INSERT INTO downtime_events (
+                line_code, down_type, start_date, end_date, impact_h, reason, is_planned,
+                approver, notes, event_category, status, degraded_speed_pct, source,
+                confirm_stage, fault_category, spare_in_stock, estimated_mttr_p50, estimated_mttr_p80, actual_hours, last_confirmed_at
+            ) VALUES (
+                'L4', '突发故障', '2026-12-10', '2026-12-10', 6.0,
+                '[旺季压测] L4 礼盒线贴标机伺服过载报警（点击甘特图故障块可直接推进 T0→T3）',
+                '否', ?, 'v13.5 旺季压测自动注入', 'BD', 'active', 100, 'IoT/MES设备报警',
+                'T0_REPORTED', '伺服/贴标机故障', 1, 5.0, 7.6, 0.0, ?
+            )
+            """,
+            (actor, now_str),
+        )
+        inserted_dts = [int(cur.lastrowid)]
+
+        try:
+            conn.execute("DELETE FROM active_aps_schedule")
+            conn.execute("DELETE FROM active_aps_meta")
+        except Exception:
+            pass
+
+        conn.execute(
+            """
+            UPDATE aps_load_profile_state
+            SET mode = 'peak_stress', activated_at = ?, actor = ?,
+                baseline_snapshot_json = ?, inserted_mo_ids_json = ?, inserted_downtime_ids_json = ?
+            WHERE id = 1
+            """,
+            (now_str, actor, json.dumps(snap, ensure_ascii=False), json.dumps(inserted_mos), json.dumps(inserted_dts)),
+        )
+        conn.commit()
+        return {"changed": True, **get_load_profile_status(conn)}
+    else:
+        if cur_mode != "peak_stress":
+            return {"changed": False, **get_load_profile_status(conn)}
+
+        snap = json.loads(st.get("baseline_snapshot_json") or "{}")
+        ins_mos = json.loads(st.get("inserted_mo_ids_json") or "[]")
+        ins_dts = json.loads(st.get("inserted_downtime_ids_json") or "[]")
+
+        for mid in ins_mos:
+            conn.execute("DELETE FROM work_orders WHERE mo_id = ? OR mo_id LIKE ?", (mid, f"{mid}-%"))
+        for dt_id in ins_dts:
+            conn.execute("DELETE FROM downtime_events WHERE id = ?", (int(dt_id),))
+        for mo_id, vals in snap.items():
+            conn.execute(
+                "UPDATE work_orders SET plan_qty = ?, plan_hours = ? WHERE mo_id = ?",
+                (float(vals.get("plan_qty") or 0), float(vals.get("plan_hours") or 0), mo_id),
+            )
+
+        try:
+            conn.execute("DELETE FROM active_aps_schedule")
+            conn.execute("DELETE FROM active_aps_meta")
+        except Exception:
+            pass
+
+        conn.execute(
+            """
+            UPDATE aps_load_profile_state
+            SET mode = 'normal', activated_at = ?, actor = ?,
+                baseline_snapshot_json = '{}', inserted_mo_ids_json = '[]', inserted_downtime_ids_json = '[]'
+            WHERE id = 1
+            """,
+            (now_str, actor),
+        )
+        conn.commit()
+        return {"changed": True, **get_load_profile_status(conn)}

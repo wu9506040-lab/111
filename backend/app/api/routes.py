@@ -5605,3 +5605,37 @@ def aps_work_order_pegging_trace(
     with db_session() as conn:
         data = aps.get_work_order_pegging_trace(conn, mo_id, factory=factory, horizon_days=horizon_days)
     return ok(data)
+
+
+# =============================================================================
+# v13.5.0 Phase 3: 旺季高负荷实战压力包 (85%-95%) 切换接口
+# =============================================================================
+class LoadProfileToggleRequest(BaseModel):
+    enable: bool = True
+    actor: str = "计划员"
+
+
+@router.get("/aps/load-profile")
+def api_get_load_profile() -> dict[str, Any]:
+    try:
+        from app.services.aps_enterprise_constraints import get_load_profile_status
+    except ImportError:
+        from backend.app.services.aps_enterprise_constraints import get_load_profile_status
+    with db_session() as conn:
+        return ok(get_load_profile_status(conn))
+
+
+@router.post("/aps/load-profile/toggle")
+def api_toggle_load_profile(req: LoadProfileToggleRequest) -> dict[str, Any]:
+    try:
+        from app.services.aps_enterprise_constraints import toggle_peak_stress_mode
+    except ImportError:
+        from backend.app.services.aps_enterprise_constraints import toggle_peak_stress_mode
+    with db_session() as conn:
+        res = toggle_peak_stress_mode(conn, enable=req.enable, actor=req.actor)
+        try:
+            from app.db.cache import bump_write_version as _bwv
+        except ImportError:
+            from backend.app.db.cache import bump_write_version as _bwv
+        _bwv()
+        return ok(res, "已切换至旺季满载实战模式 (85%-95%)" if req.enable else "已 100% 无损还原至常态基线")

@@ -2062,7 +2062,7 @@ def get_inventory_health_v3(
                 impact_rev_wan = round(gap_qty * price / 10000.0, 2)
                 impact_margin_wan = round(gap_qty * margin / 10000.0, 2)
                 title = f"{target_wh['warehouse_name']} 预计 4 天内断货 · 缺口 {int(gap_qty):,} {sinfo['unit']}"
-                subtitle = f"当前可用 {int(target_wh['on_hand']):,} {sinfo['unit']}（仅够 {target_wh['dos_days']} 天）· 影响营收 ¥{impact_rev_wan:.1f}万"
+                subtitle = f"当前可用 {int(target_wh['on_hand']):,} {sinfo['unit']}（仅够 {target_wh['dos_days']} 天）· 涉险销售金额 ¥{impact_rev_wan:.1f}万"
             elif cur_kind == "expiry":
                 gap_qty = round(target_wh["on_hand"], 0)
                 rec_transfer = 0.0
@@ -2134,7 +2134,7 @@ def get_inventory_health_v3(
                 days_to_out: int | None = max(1, int(round(target_wh["dos_days"])))
                 pallet_info = {"pallet_qty": pallet_qty, "moq_qty": moq_qty, "transfer_pallets": int(rec_transfer // pallet_qty), "produce_batches": int(rec_produce // moq_qty)}
                 title = f"{target_wh['warehouse_name']} 预计 {days_to_out} 天内断货 · 缺口 {int(gap_qty):,} {sinfo['unit']}"
-                subtitle = f"当前可用 {int(target_wh['on_hand']):,} {sinfo['unit']}（仅够 {target_wh['dos_days']} 天）· 影响营收 ¥{impact_rev_wan:.1f}万"
+                subtitle = f"当前可用 {int(target_wh['on_hand']):,} {sinfo['unit']}（仅够 {target_wh['dos_days']} 天）· 涉险销售金额 ¥{impact_rev_wan:.1f}万"
 
             if cur_kind != "shortage":
                 pallet_info = {"pallet_qty": pallet_qty, "moq_qty": moq_qty, "transfer_pallets": 0, "produce_batches": 0}

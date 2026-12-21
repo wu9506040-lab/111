@@ -312,7 +312,7 @@ function ProjectionTooltip({ active, payload, label }: ChartTooltipProps) {
       bold: true,
     },
     {
-      label: '安全库存红线',
+      label: '安全库存线',
       value: `${fmtNum(pt?.safety_line ?? 0, 0)} 箱`,
       color: '#64748b',
     },
@@ -1352,7 +1352,7 @@ export default function SopPage() {
                       <div className="v3-mini-legend">
                         <span><i style={{ background: '#ef4444' }} />不干预走势</span>
                         <span><i style={{ background: '#10b981' }} />采纳方案后</span>
-                        <span><i style={{ background: '#64748b' }} />安全库存红线</span>
+                        <span><i style={{ background: '#64748b' }} />安全库存线</span>
                       </div>
                     </div>
                     {sopTruncatedHint && (

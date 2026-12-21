@@ -182,7 +182,7 @@ export default function InventoryKittingPage() {
           <div className="v136-kpi-val tnum" style={{ color: kittingRate >= 95 ? '#15803d' : '#b45309' }}>
             {fmtNum(kittingRate, 1)}%
           </div>
-          <div className="v136-kpi-sub">已齐套 {jobs.length - shortageJobs.length} / 总计 {jobs.length} 笔工单</div>
+          <div className="v136-kpi-sub">完全齐套 {jobs.filter((j) => (j.kitting_status || '').includes('齐套') && !(j.kitting_status || '').includes('部分')).length} · 部分齐套 {jobs.filter((j) => (j.kitting_status || '').includes('部分')).length} / 共 {jobs.length} 笔</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">缺料阻塞工单</div>
@@ -203,7 +203,7 @@ export default function InventoryKittingPage() {
           <div className="v136-kpi-val tnum" style={{ color: activeQms.length > 0 ? '#b91c1c' : '#15803d' }}>
             {activeQms.length} 批
           </div>
-          <div className="v136-kpi-sub">隔离库存自动从可用齐套池扣减，放行后即刻回补</div>
+          <div className="v136-kpi-sub">在控隔离 {activeQms.length} 批 · 累计台账 {qmsLots.length} 批（放行后即刻回补）</div>
         </div>
       </section>
 
@@ -225,8 +225,8 @@ export default function InventoryKittingPage() {
                 <tr>
                   <th>工单号</th>
                   <th>商品 / 产线</th>
-                  <th className="num">计划量</th>
-                  <th>交期</th>
+                  <th className="num" style={{ whiteSpace: 'nowrap' }}>计划量</th>
+                  <th style={{ whiteSpace: 'nowrap' }}>交期</th>
                   <th>齐套状态</th>
                   <th>在途解锁 / QMS</th>
                 </tr>
@@ -241,8 +241,8 @@ export default function InventoryKittingPage() {
                         <div style={{ fontWeight: 500 }}>{j.sku_name}</div>
                         <div style={{ fontSize: 11, color: '#64748b' }}>{j.line_code} · {j.sku_id}</div>
                       </td>
-                      <td className="num tnum">{fmtNum(j.plan_qty)}</td>
-                      <td className="tnum" style={{ fontSize: 11.5 }}>{String(j.due_date || '').slice(5)}</td>
+                      <td className="num tnum" style={{ whiteSpace: 'nowrap' }}>{fmtNum(j.plan_qty)}</td>
+                      <td className="tnum" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>{String(j.due_date || '').slice(5)}</td>
                       <td>
                         <span className={`v136-status ${bad ? 'is-risk' : 'is-ok'}`}>{j.kitting_status || '齐套'}</span>
                       </td>

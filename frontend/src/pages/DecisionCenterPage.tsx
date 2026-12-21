@@ -139,6 +139,8 @@ export default function DecisionCenterPage() {
         });
       });
 
+      const sevRank = (v: DecisionRow['severity']) => (v === 'high' ? 0 : v === 'medium' ? 1 : 2);
+      next.sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || (b.salesImpactYuan - a.salesImpactYuan));
       setRows(next);
       setIntelItems(intelRes?.items || []);
     } finally {
@@ -209,8 +211,8 @@ export default function DecisionCenterPage() {
           <div className="v136-kpi-sub">点击异常可直达主甘特图推进 T0–T3 闭环</div>
         </div>
         <div className="v136-kpi-card">
-          <div className="v136-kpi-label">外部情报重点关注</div>
-          <div className="v136-kpi-val tnum">{highIntelCount} / {intelItems.length} 条</div>
+          <div className="v136-kpi-label">外部情报动态追踪</div>
+          <div className="v136-kpi-val tnum">{intelItems.length} 条{highIntelCount > 0 ? ` · 高优 ${highIntelCount}` : ''}</div>
           <div className="v136-kpi-sub">原料波动、冷链天气与渠道异动实时追踪</div>
         </div>
       </section>
@@ -300,7 +302,15 @@ export default function DecisionCenterPage() {
                     </span>
                   </div>
                   <div style={{ fontSize: 11.5, color: '#475569', lineHeight: 1.45 }}>
-                    {(item.summary || '关注原料、渠道或气候变化对产销平衡的潜在冲击。').replace(/毛利/g, '销售金额')}
+                    {(() => {
+                      const rawTitle = (item.title || '').trim();
+                      let sum = (item.summary || '').replace(/毛利/g, '销售金额').trim();
+                      if (rawTitle && sum.startsWith(rawTitle)) {
+                        sum = sum.slice(rawTitle.length).replace(/^[\s·\-—:：]+/, '').trim();
+                      }
+                      if (!sum) return `分类：${item.category || '行业情报'} · 建议结合需求预测与库存水位评估影响`;
+                      return sum.length <= 24 ? `来源：${sum} · 建议关注原料与节令需求波动` : sum;
+                    })()}
                   </div>
                 </div>
               ))}

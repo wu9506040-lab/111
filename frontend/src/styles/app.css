@@ -9484,3 +9484,25 @@ body {
 .v136-viewport-main.is-onepage .v3-cockpit .v3-kpi-card {
   padding: 9px 12px;
 }
+
+/* === v13.7 Visual & Data Forensic Polish === */
+.v3-legend-btn i.is-load-pct {
+  width: 14px;
+  height: 0;
+  border-top: 2px dashed #0d9488;
+  background: transparent !important;
+}
+[data-page-id="aps"] .v3-aps-action-bar,
+[data-page-id="aps"] .v3-toolbar-row {
+  gap: 5px !important;
+}
+[data-page-id="aps"] .v3-aps-action-bar .btn,
+[data-page-id="aps"] .v3-toolbar-row .btn {
+  padding: 4px 8px !important;
+  font-size: 11.5px !important;
+}
+[data-page-id="sop"] .v3-detail-pane,
+[data-page-id="sop"] .v3-sop-detail {
+  padding-bottom: 18px !important;
+  overflow-y: auto !important;
+}

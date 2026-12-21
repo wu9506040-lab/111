@@ -5,6 +5,7 @@ export default function IndustryPackPanel() {
   const { platformCaps, switchIndustryPack, updatePlatformCaps } = useAppContext();
   const [busyPack, setBusyPack] = useState<string>('');
   const [savingCaps, setSavingCaps] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [baseUom, setBaseUom] = useState('');
   const [rateUom, setRateUom] = useState('');
   const [currencySymbol, setCurrencySymbol] = useState('¥');
@@ -72,22 +73,30 @@ export default function IndustryPackPanel() {
         background: 'linear-gradient(180deg, rgba(240, 253, 250, 0.55) 0%, #ffffff 42%)',
       }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 14 }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#0f172a' }}>
-              可插拔行业包与平台能力矩阵 (Industry Pack)
-            </h3>
-            <span className="pill ok" style={{ fontSize: 11 }}>
-              当前激活：{platformCaps.active_pack?.name || platformCaps.active_pack_id}
-            </span>
-          </div>
-          <p className="muted" style={{ margin: '4px 0 0', fontSize: 12.5 }}>
-            1 套通用产销排程内核 + 可插拔能力开关。切换行业包将实时联动计量单位、DRP 在途调拨、批次效期门禁、二级资源约束及 AI 引导语。
-          </p>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: expanded ? 14 : 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <h3 style={{ margin: 0, fontSize: 14.5, fontWeight: 700, color: '#0f172a' }}>
+            可插拔行业包与平台能力矩阵
+          </h3>
+          <span className="pill ok" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
+            当前激活：{platformCaps.active_pack?.name || platformCaps.active_pack_id}
+          </span>
+          <span className="muted" style={{ fontSize: 12 }}>
+            已开启 {Object.values(platformCaps.capabilities || {}).filter(Boolean).length} / {(platformCaps.capability_catalog || []).length} 项企业能力开关
+          </span>
         </div>
+        <button
+          type="button"
+          className="btn btn-sm"
+          data-testid="v137-industry-pack-toggle"
+          onClick={() => setExpanded((v) => !v)}
+          style={{ whiteSpace: 'nowrap' }}
+        >
+          {expanded ? '收起矩阵 ▲' : '展开切换行业包与开关 ▾'}
+        </button>
       </div>
 
+      {expanded && (<>
       {/* 1. 三大内置行业包切换卡片 */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, marginBottom: 18 }}>
         {(platformCaps.available_packs || []).map((pack) => {
@@ -151,7 +160,7 @@ export default function IndustryPackPanel() {
                 <div style={{ flex: 1 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <span style={{ fontSize: 12.5, fontWeight: 600, color: '#0f172a' }}>{item.label}</span>
-                    <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: '#e2e8f0', color: '#475569' }}>
+                    <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: '#e2e8f0', color: '#475569', whiteSpace: 'nowrap', flexShrink: 0 }}>
                       {item.category}
                     </span>
                   </div>
@@ -222,6 +231,7 @@ export default function IndustryPackPanel() {
           {savingCaps ? '保存中…' : '保存单位配置'}
         </button>
       </div>
+          </>)}
     </section>
   );
 }

@@ -1028,7 +1028,7 @@ export default function CockpitPage() {
             </button>
           )}
         </div>
-        <span className="v3-updated tnum" data-cockpit-updated-at="1">数据基准 · {data.filter_meta.updated_at || '—'}</span>
+        <span className="v3-updated tnum" data-cockpit-updated-at="1">实绩截至 · {data.filter_meta.updated_at || '—'}</span>
       </section>
 
       <section className="v3-kpi-chain" data-testid="v135-cockpit-kpi-chain">
@@ -1188,6 +1188,7 @@ export default function CockpitPage() {
                     { key: 'forecast_need', cls: 'is-demand', label: '需求标准工时(h)' },
                     { key: 'effective_capacity', cls: 'is-cap', label: '产线可用工时(h)' },
                     { key: 'design_capacity', cls: 'is-design', label: '设计最大工时(h)' },
+                    { key: 'load_pct_line', cls: 'is-load-pct', label: '负荷率%(右轴)' },
                   ]
                 : [
                     { key: 'actual_output', cls: 'is-bar', label: '实际产出' },
@@ -1197,6 +1198,7 @@ export default function CockpitPage() {
                     { key: 'band', cls: 'is-band', label: 'P10–P90' },
                     { key: 'effective_capacity', cls: 'is-cap', label: '有效产能' },
                     { key: 'design_capacity', cls: 'is-design', label: '设计最大产能' },
+                    { key: 'load_pct_line', cls: 'is-load-pct', label: '负荷率%(右轴)' },
                     ...(showSimLine ? [{ key: 'sim_forecast_need', cls: 'is-sim-curve', label: '推演对比需求' }] : []),
                   ]
               ).map((item) => {
@@ -1697,7 +1699,7 @@ export default function CockpitPage() {
           <span className="v136-pill">{(kpis.line_load_bars || []).length} 条产线</span>
         </div>
         <div className="v136-card-scroll">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             {(kpis.line_load_bars || []).map((ln) => {
               const pct = Number(ln.load_pct || 0);
               const isOver = pct >= 90;
@@ -1715,13 +1717,13 @@ export default function CockpitPage() {
                     border: 'none',
                     borderBottom: '1px solid #f1f5f9',
                     background: 'transparent',
-                    padding: '4px 2px 9px',
+                    padding: '2px 2px 5px',
                     cursor: 'pointer',
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
                     <span style={{ fontSize: 12.5, fontWeight: 600, color: '#0f172a' }}>
-                      {ln.line_code}（{ln.line_name}{isOver ? '·瓶颈' : ''}）
+                      {ln.line_name?.startsWith(ln.line_code) ? ln.line_name : `${ln.line_code} ${ln.line_name}`}{isOver ? ' · 瓶颈' : ''}
                     </span>
                     <span className={`v136-status ${kitBad ? 'is-warn' : 'is-ok'}`}>
                       {kitBad ? `缺料风险(${kpis.shortage_work_orders})` : '● 齐套'}

@@ -1644,7 +1644,6 @@ export default function DemandPage() {
         ]
       : [
           { label: '最终共识预测', value: `${fmtNum(pt.consensus, digits)} ${displayUnit}`, color: '#6d28d9', bold: true },
-          { label: '纯统计自然基线', value: `${fmtNum(pt.baseline, digits)} ${displayUnit}`, color: '#2563eb' },
           ...(netLift != null
             ? [{
                 label: netLift >= 0 ? '活动/因子/调整增量' : '促后透支/回落影响',
@@ -1973,7 +1972,7 @@ export default function DemandPage() {
           <div className="card-head">
             <div>
               <h3 className="card-title">{isCustomDateRange ? `自定义区间需求预测曲线（${dateStart || '起'} ~ ${dateEnd || '止'}）` : `${DEMAND_WINDOW_LABEL[rollingWindow]}需求预测曲线${granularity !== 'week' ? `（按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}）` : ''}`}</h3>
-              <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 缺货还原 · 基线 · 共识 · {ciLabel} · 商业活动 · 单位：{displayUnit}</p>
+              <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 缺货还原 · 最终共识 · {ciLabel} · 商业活动 · 单位：{displayUnit}</p>
             </div>
             <div className="v3-chart-head-tools">
               <button

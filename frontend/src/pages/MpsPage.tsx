@@ -199,7 +199,7 @@ export default function MpsPage() {
           <div className="v136-kpi-val tnum" style={{ color: (bottleneck?.load_pct ?? 0) >= 85 ? '#dc2626' : '#0f172a' }}>
             {fmtNum(plan?.load_pct, 1)}% / {fmtNum(bottleneck?.load_pct, 1)}%
           </div>
-          <div className="v136-kpi-sub">最高负荷：{bottleneck ? `${bottleneck.line_code} ${bottleneck.line_name}` : '均衡'}</div>
+          <div className="v136-kpi-sub">最高负荷：{bottleneck ? (bottleneck.line_name?.startsWith(bottleneck.line_code) ? bottleneck.line_name : `${bottleneck.line_code} ${bottleneck.line_name}`) : '均衡'}</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">交付风险工单 / 涉险销售金额</div>

@@ -421,3 +421,128 @@ def compute_tou_energy_bill(aps_overview: dict[str, Any], conn: Any | None = Non
             f"预计避峰省电费 ¥{round(saved_yuan, 0):,.0f}/周期（谷电 ¥{tariff['valley']:.2f} vs 尖峰 ¥{tariff['peak']:.2f}/kWh）"
         ),
     }
+
+
+def explode_multilevel_bom(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    order_qty: float,
+) -> dict[str, Any]:
+    """v12.7 多级 BOM 展算 + 半成品库存冲减 + 替代料自动匹配（受 cap_multilevel_bom 控制）"""
+    from backend.app.core.industry_packs import is_capability_enabled
+
+    enabled = is_capability_enabled(conn, "cap_multilevel_bom")
+    qty = max(1.0, float(order_qty or 100.0))
+
+    sku_row = conn.execute("SELECT sku_id, sku_name, unit FROM skus WHERE sku_id = ?", (sku_id,)).fetchone()
+    sku_name = str(sku_row["sku_name"]) if sku_row else sku_id
+    sku_unit = str(sku_row["unit"] or "箱") if sku_row else "箱"
+
+    bom_rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT id, sku_id, material_id, material_name, unit, usage_per_unit, scrap_rate, "
+            "COALESCE(parent_code, '') AS parent_code, COALESCE(child_type, 'raw') AS child_type, "
+            "COALESCE(stage_name, '') AS stage_name FROM bom_items WHERE sku_id = ? ORDER BY id ASC",
+            (sku_id,),
+        ).fetchall()
+    ]
+    mat_inv = {
+        str(r["material_id"]): dict(r)
+        for r in conn.execute(
+            "SELECT material_id, material_name, unit, COALESCE(on_hand, 0) AS on_hand, "
+            "COALESCE(in_transit, 0) AS in_transit, COALESCE(safety_stock, 0) AS safety_stock, "
+            "COALESCE(lead_time_days, 7) AS lead_time_days FROM material_inventory"
+        ).fetchall()
+    }
+    alt_map: dict[str, list[dict[str, Any]]] = {}
+    try:
+        for r in conn.execute(
+            "SELECT material_id, alt_material_id, alt_material_name, supplier, "
+            "COALESCE(available_qty, 0) AS available_qty, unit, "
+            "COALESCE(conversion_ratio, 1.0) AS conversion_ratio, "
+            "COALESCE(cost_delta_pct, 0.0) AS cost_delta_pct "
+            "FROM material_alternates WHERE COALESCE(is_enabled, 1) = 1"
+        ).fetchall():
+            alt_map.setdefault(str(r["material_id"]), []).append(dict(r))
+    except Exception:
+        pass
+
+    semi_net_factor: dict[str, float] = {}
+    nodes: list[dict[str, Any]] = []
+    shortage_count = 0
+    alt_unlockable_count = 0
+
+    for row in bom_rows:
+        mid = str(row["material_id"])
+        usage = float(row.get("usage_per_unit") or 1.0)
+        scrap = float(row.get("scrap_rate") or 0.0)
+        parent = str(row.get("parent_code") or "").strip()
+        ctype = str(row.get("child_type") or "raw").strip().lower()
+        level = 2 if (parent and parent != sku_id) else 1
+
+        effective_parent_qty = qty * semi_net_factor.get(parent, 1.0) if (enabled and level == 2 and parent in semi_net_factor) else qty
+        gross_req = round(effective_parent_qty * usage * (1.0 + max(0.0, scrap)), 2)
+        inv = mat_inv.get(mid, {})
+        on_hand = round(float(inv.get("on_hand") or 0.0), 2)
+        in_transit = round(float(inv.get("in_transit") or 0.0), 2)
+        net_gap = round(max(0.0, gross_req - on_hand), 2)
+
+        if ctype in ("semi", "wip", "subassembly") and gross_req > 0:
+            semi_net_factor[mid] = round(net_gap / gross_req, 4)
+
+        alts = []
+        if enabled and net_gap > 0 and mid in alt_map:
+            for a in alt_map[mid]:
+                ratio = max(0.01, float(a.get("conversion_ratio") or 1.0))
+                alt_need = round(net_gap * ratio, 2)
+                alt_avail = round(float(a.get("available_qty") or 0.0), 2)
+                can_cover = alt_avail >= alt_need
+                alts.append(
+                    {
+                        "alt_material_id": str(a["alt_material_id"]),
+                        "alt_material_name": str(a["alt_material_name"]),
+                        "supplier": str(a.get("supplier") or ""),
+                        "alt_required_qty": alt_need,
+                        "alt_available_qty": alt_avail,
+                        "conversion_ratio": ratio,
+                        "cost_delta_pct": float(a.get("cost_delta_pct") or 0.0),
+                        "can_full_cover": can_cover,
+                    }
+                )
+        if net_gap > 0:
+            shortage_count += 1
+            if any(x["can_full_cover"] for x in alts):
+                alt_unlockable_count += 1
+
+        nodes.append(
+            {
+                "level": level,
+                "parent_code": parent or sku_id,
+                "child_type": ctype,
+                "stage_name": str(row.get("stage_name") or ("半成品工序" if level == 1 and ctype == "semi" else "主料/包材")),
+                "material_id": mid,
+                "material_name": str(row.get("material_name") or inv.get("material_name") or mid),
+                "unit": str(row.get("unit") or inv.get("unit") or "kg"),
+                "usage_per_unit": usage,
+                "gross_req": gross_req,
+                "on_hand": on_hand,
+                "in_transit": in_transit,
+                "net_gap": net_gap,
+                "status": "齐套" if net_gap <= 0.01 else ("可替代解锁" if any(x["can_full_cover"] for x in alts) else "缺料"),
+                "alternates": alts,
+            }
+        )
+
+    return {
+        "enabled": enabled,
+        "sku_id": sku_id,
+        "sku_name": sku_name,
+        "order_qty": qty,
+        "sku_unit": sku_unit,
+        "component_count": len(nodes),
+        "shortage_count": shortage_count,
+        "alt_unlockable_count": alt_unlockable_count,
+        "nodes": nodes,
+    }

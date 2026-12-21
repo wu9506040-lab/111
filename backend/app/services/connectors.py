@@ -468,3 +468,88 @@ def process_pending_outbox(conn: Any, *, limit: int = 10) -> dict[str, int]:
             _mark_outbox_result(conn, outbox_id=oid, ok_flag=False, http_code=502, err_msg=str(exc)[:200])
             retried += 1
     return {"processed": len(rows), "delivered": delivered, "retried": retried}
+
+
+def get_connectors_dashboard(conn: sqlite3.Connection) -> dict[str, Any]:
+    """v12.7 连接器状态、同步日志与 Outbox 队列监控面板数据。"""
+    ensure_connectors_seeded(conn)
+    base = list_connectors(conn)
+    outbox = list_outbox(conn, limit=30)
+    logs = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM connector_sync_logs ORDER BY created_at DESC LIMIT 20"
+        ).fetchall()
+    ]
+    counts = {"pending": 0, "delivered": 0, "dead_letter": 0}
+    for row in conn.execute("SELECT status, COUNT(*) AS cnt FROM connector_outbox GROUP BY status").fetchall():
+        st = str(row["status"] or "")
+        if st in counts:
+            counts[st] = int(row["cnt"] or 0)
+    return {
+        "connectors": base.get("connectors") or [],
+        "recent_logs": logs,
+        "outbox_summary": counts,
+        "outbox_items": outbox,
+    }
+
+
+def dispatch_outbox_sandbox(
+    conn: sqlite3.Connection,
+    *,
+    sandbox_mode: bool = True,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """
+    v12.7 Outbox 投递入口：
+    - sandbox_mode=True 时在本地模拟 ERP/MES 200 ACK 投递并写同步日志，便于离线/展会演示与单测闭环
+    - sandbox_mode=False 时走真实 HTTP 幂等投递与指数退避重试
+    """
+    ensure_connectors_seeded(conn)
+    if not sandbox_mode:
+        return process_pending_outbox(conn, limit=limit)
+
+    rows = conn.execute(
+        "SELECT * FROM connector_outbox WHERE status = 'pending' ORDER BY created_at ASC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    delivered = 0
+    for r in rows:
+        oid = str(r["outbox_id"])
+        cid = str(r["connector_id"])
+        _mark_outbox_result(conn, outbox_id=oid, ok_flag=True, http_code=200, err_msg="")
+        conn.execute(
+            "INSERT INTO connector_sync_logs (log_id, connector_id, direction, mode, row_count, http_status, status, payload_sample, error_msg, elapsed_ms, created_at) "
+            "VALUES (?, ?, 'push', 'sandbox_outbox', 1, 200, 'ok', ?, '', 18, ?)",
+            (f"LOG-{oid[-8:]}", cid, str(r["payload_json"] or "{}")[:240], now_iso()),
+        )
+        delivered += 1
+    return {"processed": len(rows), "delivered": delivered, "retried": 0, "mode": "sandbox"}
+
+
+def replay_outbox_item(
+    conn: sqlite3.Connection,
+    *,
+    outbox_id: str,
+    actor: str = "系统管理员",
+) -> dict[str, Any]:
+    """一键将 dead_letter 或失败的 Outbox 事件重新置为 pending 并重置重试计数。"""
+    ensure_connectors_seeded(conn)
+    row = conn.execute("SELECT * FROM connector_outbox WHERE outbox_id = ?", (outbox_id,)).fetchone()
+    if not row:
+        raise ValueError(f"未找到 Outbox 记录：{outbox_id}")
+    conn.execute(
+        "UPDATE connector_outbox SET status = 'pending', retry_count = 0, next_retry_at = '', last_error = '' WHERE outbox_id = ?",
+        (outbox_id,),
+    )
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="Outbox死信重放",
+        target_obj=outbox_id,
+        before_val=str(row["status"]),
+        after_val="pending",
+        approval_status="已入队",
+        notes=f"连接器 {row['connector_id']} 重新排队投递",
+    )
+    return {"outbox_id": outbox_id, "connector_id": str(row["connector_id"]), "status": "pending"}

@@ -63,6 +63,18 @@ CAPABILITY_CATALOG: list[dict[str, str]] = [
         "domain": "排产求解器",
         "description": "优先归集同属性工单并惩罚碎单频繁换型，平衡开机损耗与交期。",
     },
+    {
+        "key": "cap_allocation",
+        "name": "缺货保供与客户配额 (Allocation)",
+        "domain": "供需与承诺",
+        "description": "旺季或紧产能缺货时，按渠道/客户优先级与保供比例自动分配 ATP 承诺量，防止先到先得抢光大客户库存。",
+    },
+    {
+        "key": "cap_multilevel_bom",
+        "name": "多级 BOM 展算与替代料齐套",
+        "domain": "排产与齐套",
+        "description": "沿成品→半成品→原料多级展算并冲减半成品库存，主料缺口时自动匹配替代料核算成本与交期并一键解锁工单。",
+    },
 ]
 
 INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
@@ -89,6 +101,8 @@ INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
             "cap_secondary_resources": True,
             "cap_periodic_reset": True,
             "cap_campaign_lot": True,
+            "cap_allocation": True,
+            "cap_multilevel_bom": True,
         },
         "default_params": {
             "release_gate_hours": 48,
@@ -108,6 +122,11 @@ INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
             "kitting_order": "礼盒装/拆装返工",
             "intel_radar_subtitle": "原料价格、冷链物流、食品安全监管与节令消费异动",
             "equiv_unit_label": "等效箱数",
+            "shelf_life_label": "保质期",
+            "changeover_label": "CIP 清洗换型",
+            "sample_category_hint": "糖果 / 糕点 / 坚果",
+            "pack_unit_label": "整托",
+            "shortage_label": "包材/原料缺料",
         },
         "intel_queries": [
             ("原料价格", "食品饮料 原料 涨价 成本"),
@@ -163,6 +182,8 @@ INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
             "cap_secondary_resources": True,
             "cap_periodic_reset": True,
             "cap_campaign_lot": True,
+            "cap_allocation": True,
+            "cap_multilevel_bom": True,
         },
         "default_params": {
             "release_gate_hours": 12,
@@ -182,6 +203,11 @@ INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
             "kitting_order": "整机套装拼装/返工",
             "intel_radar_subtitle": "核心芯片/元器件交期、大宗铜铝价格、海运运价与合规新规",
             "equiv_unit_label": "等效件数",
+            "shelf_life_label": "库龄与质保期",
+            "changeover_label": "换模 / 贴片换线",
+            "sample_category_hint": "核心模组 / 结构件 / 整机",
+            "pack_unit_label": "标准箱/托",
+            "shortage_label": "IC/结构件缺料",
         },
         "intel_queries": [
             ("核心器件", "芯片 半导体 元器件 缺货 交期 涨价"),
@@ -235,6 +261,8 @@ INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
             "cap_secondary_resources": True,
             "cap_periodic_reset": True,
             "cap_campaign_lot": True,
+            "cap_allocation": True,
+            "cap_multilevel_bom": True,
         },
         "default_params": {
             "release_gate_hours": 24,
@@ -254,6 +282,11 @@ INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
             "kitting_order": "分装/复配返工",
             "intel_radar_subtitle": "石化原料、树脂单体价格、危化品运力与环保能耗政策",
             "equiv_unit_label": "等效吨数",
+            "shelf_life_label": "活性保质期",
+            "changeover_label": "浅到深换色/洗釜",
+            "sample_category_hint": "通用树脂 / 改性母粒 / 助剂",
+            "pack_unit_label": "整槽/整吨袋",
+            "shortage_label": "单体/助剂缺料",
         },
         "intel_queries": [
             ("石化原料", "化工 原料 树脂 原油 乙烯 涨价"),

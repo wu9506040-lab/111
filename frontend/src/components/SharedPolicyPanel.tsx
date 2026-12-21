@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiGet, apiPost, apiPut } from '../api/client';
-import { useAppContext } from '../store/AppContext';
+import { useAppContext, useUnitConfig } from '../store/AppContext';
 
 interface PolicyTemplateItem {
   code: string;
@@ -58,6 +58,7 @@ interface SharedPolicyResponse {
 }
 
 export default function SharedPolicyPanel() {
+  const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
   const { currentUser, pushToast, refreshAll, canAct, roleDenyReason } = useAppContext();
   const [data, setData] = useState<SharedPolicyResponse | null>(null);
   const [draft, setDraft] = useState<SharedPolicyResponse['policy'] | null>(null);
@@ -682,7 +683,7 @@ export default function SharedPolicyPanel() {
                   value={draft.moq_cases}
                   onChange={(e) => updateNum('moq_cases', Math.max(50, Number(e.target.value) || 200))}
                 />
-                <span className="gov-unit">箱</span>
+                <span className="gov-unit"> {_uom}</span>
               </div>
             </div>
             <div className="policy-field-row">
@@ -701,7 +702,7 @@ export default function SharedPolicyPanel() {
                   value={draft.lot_multiple_cases}
                   onChange={(e) => updateNum('lot_multiple_cases', Math.max(10, Number(e.target.value) || 50))}
                 />
-                <span className="gov-unit">箱</span>
+                <span className="gov-unit"> {_uom}</span>
               </div>
             </div>
             <div className="policy-field-row">

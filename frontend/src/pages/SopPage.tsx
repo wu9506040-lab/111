@@ -1,3 +1,4 @@
+import AllocationPanel from '../components/AllocationPanel';
 import SopEnterprisePanels from '../components/SopEnterprisePanels';
 import { isAbortError } from '../api/client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -11,7 +12,7 @@ import { ChartTooltipCard, type TooltipRow } from '../components/ChartUtils';
 import { RichHoverCard } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
 import InventoryWorkbench from '../components/InventoryWorkbench';
-import { useAppContext } from '../store/AppContext';
+import { useAppContext, useUnitConfig } from '../store/AppContext';
 import { downloadCsv } from '../utils/csv';
 
 interface WarehouseTopSku {
@@ -333,6 +334,7 @@ const SEVERITY_PILL: Record<InventoryAlert['severity'], string> = {
 };
 
 export default function SopPage() {
+  const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
@@ -560,7 +562,7 @@ export default function SopPage() {
       if (res.health) setHealth(res.health);
       setEditingSsKey('');
       refreshAll();
-      pushToast('ok', `已将 ${skuId}@${warehouseCode} 安全库存从 ${fmtNum(res.old_safety_stock, 0)} 调整为 ${fmtNum(res.new_safety_stock, 0)} 箱（支持撤销）`);
+      pushToast('ok', `已将 ${skuId}@${warehouseCode} 安全库存从 ${fmtNum(res.old_safety_stock, 0)} 调整为 ${fmtNum(res.new_safety_stock, 0)} ${_uom}（支持撤销）`);
     } catch (e: unknown) {
       pushToast('err', `安全库存保存失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
@@ -963,8 +965,8 @@ export default function SopPage() {
           badgeTone={(kpis?.dos_days ?? 0) <= (kpis?.dos_target_days ?? 35) ? 'ok' : 'warn'}
           formula="全网总库存 = 三仓在库现货 + 在途调拨；DOS = 全网在库现货 ÷ 全网日均需求"
           rows={[
-            { label: '三仓在库现货', value: `${fmtNum(kpis?.on_hand_qty ?? 0, 0)} 箱（¥${fmtNum(kpis?.on_hand_value_wan ?? 0, 1)}万）`, bold: true },
-            { label: '在途调拨库存', value: `${fmtNum(kpis?.in_transit_qty ?? 0, 0)} 箱（¥${fmtNum(kpis?.in_transit_value_wan ?? 0, 1)}万）` },
+            { label: '三仓在库现货', value: `${fmtNum(kpis?.on_hand_qty ?? 0, 0)} ${_uom}（¥${fmtNum(kpis?.on_hand_value_wan ?? 0, 1)}万）`, bold: true },
+            { label: '在途调拨库存', value: `${fmtNum(kpis?.in_transit_qty ?? 0, 0)} ${_uom}（¥${fmtNum(kpis?.in_transit_value_wan ?? 0, 1)}万）` },
             { label: '目标周转红线', value: `≤ ${kpis?.dos_target_days ?? 35} 天` },
           ]}
           bullets={['口径与经营总览、销售预测净需求及系统设置账实对账 100% 同源。']}
@@ -978,15 +980,15 @@ export default function SopPage() {
             </div>
             <div className="v3-kpi-val tnum">
               {unit === 'qty'
-                ? `${fmtNum(kpis?.total_stock_qty ?? 0, 0)} 箱`
+                ? `${fmtNum(kpis?.total_stock_qty ?? 0, 0)} ${_uom}`
                 : `¥${fmtNum(kpis?.total_stock_value_wan ?? 0, 1)} 万`}
             </div>
             <div className="v3-kpi-sub tnum">
               <span>
-                现货 {unit === 'qty' ? `${fmtNum(kpis?.on_hand_qty ?? 0, 0)} 箱` : `¥${fmtNum(kpis?.on_hand_value_wan ?? 0, 1)}万`}
+                现货 {unit === 'qty' ? `${fmtNum(kpis?.on_hand_qty ?? 0, 0)} ${_uom}` : `¥${fmtNum(kpis?.on_hand_value_wan ?? 0, 1)}万`}
               </span>
               <span>
-                在途 {unit === 'qty' ? `${fmtNum(kpis?.in_transit_qty ?? 0, 0)} 箱` : `¥${fmtNum(kpis?.in_transit_value_wan ?? 0, 1)}万`}
+                在途 {unit === 'qty' ? `${fmtNum(kpis?.in_transit_qty ?? 0, 0)} ${_uom}` : `¥${fmtNum(kpis?.in_transit_value_wan ?? 0, 1)}万`}
               </span>
             </div>
             <div className="v3-kpi-foot">目标周转 ≤ {kpis?.dos_target_days ?? 35} 天 · 东莞智造食品全网口径</div>
@@ -1063,7 +1065,7 @@ export default function SopPage() {
           }))}
           bullets={[
             shelfLifeEnabled
-              ? `当前临期库存 ${fmtNum(kpis?.expiry_risk.near_expiry_qty ?? 0, 0)} 箱，占压资金 ¥${fmtNum(kpis?.expiry_risk.near_expiry_value_wan ?? 0, 1)} 万；分渠道分级命中 ${channelAlerts.length} 批`
+              ? `当前临期库存 ${fmtNum(kpis?.expiry_risk.near_expiry_qty ?? 0, 0)} ${_uom}，占压资金 ¥${fmtNum(kpis?.expiry_risk.near_expiry_value_wan ?? 0, 1)} 万；分渠道分级命中 ${channelAlerts.length} 批`
               : '当前采用离散制造/无保质期策略，如需开启效期管控可前往「配置与排障 → 计划与排程规则 → 库存安全水位与效期红线」开启。',
           ]}
         >
@@ -1076,7 +1078,7 @@ export default function SopPage() {
             </div>
             <div className="v3-kpi-val tnum">
               {unit === 'qty'
-                ? `${fmtNum(kpis?.expiry_risk.near_expiry_qty ?? 0, 0)} 箱`
+                ? `${fmtNum(kpis?.expiry_risk.near_expiry_qty ?? 0, 0)} ${_uom}`
                 : `¥${fmtNum(kpis?.expiry_risk.near_expiry_value_wan ?? 0, 1)} 万`}
             </div>
             <div className="v3-health-bar v3-aging-bar">
@@ -1099,7 +1101,7 @@ export default function SopPage() {
             </div>
             <div className="v3-kpi-foot" data-sop-expiry-bridge="1">
               {shelfLifeEnabled
-                ? `物理 <1/3 报废线 · 另按 KA 2/3 拒收线拦截 ${fmtNum(expiryBoard?.summary?.at_risk_expiry_qty ?? 0, 0)} 箱（点此看渠道止损）`
+                ? `物理 <1/3 报废线 · 另按 KA 2/3 拒收线拦截 ${fmtNum(expiryBoard?.summary?.at_risk_expiry_qty ?? 0, 0)} ${_uom}（点此看渠道止损）`
                 : '当前企业策略关闭效期管控 · 按库龄与周转天数监控呆滞风险'}
             </div>
           </div>
@@ -1124,13 +1126,13 @@ export default function SopPage() {
                       title={`${w.warehouse_name}（${w.role}）`}
                       badge={`饱和度 ${w.saturation_pct}% · ${w.status}`}
                       badgeTone={w.saturation_pct >= 80 ? 'risk' : 'ok'}
-                      formula={`饱和度 = 已占库容(${fmtNum(w.used_cases, 0)} 箱) ÷ 设计库容(${fmtNum(w.capacity_cases, 0)} 箱) = ${w.saturation_pct}%`}
+                      formula={`饱和度 = 已占库容(${fmtNum(w.used_cases, 0)} ${_uom}) ÷ 设计库容(${fmtNum(w.capacity_cases, 0)} ${_uom}) = ${w.saturation_pct}%`}
                       rows={[
-                        { label: '已占库容', value: `${fmtNum(w.used_cases, 0)} 箱`, bold: true },
-                        { label: '剩余可用库位', value: `${fmtNum(w.free_cases ?? Math.max(0, w.capacity_cases - w.used_cases), 0)} 箱`, tone: (w.free_cases ?? 0) < 2000 ? 'risk' : 'ok' },
+                        { label: '已占库容', value: `${fmtNum(w.used_cases, 0)} ${_uom}`, bold: true },
+                        { label: '剩余可用库位', value: `${fmtNum(w.free_cases ?? Math.max(0, w.capacity_cases - w.used_cases), 0)} ${_uom}`, tone: (w.free_cases ?? 0) < 2000 ? 'risk' : 'ok' },
                         ...(w.top_skus ?? []).slice(0, 3).map((ts) => ({
                           label: `占仓 Top · ${ts.sku_name}`,
-                          value: `${fmtNum(ts.on_hand, 0)} 箱 (${ts.share_pct !== undefined && ts.share_pct !== null ? ts.share_pct : '—'}%)`,
+                          value: `${fmtNum(ts.on_hand, 0)} ${_uom} (${ts.share_pct !== undefined && ts.share_pct !== null ? ts.share_pct : '—'}%)`,
                         })),
                       ]}
                       footer="点击该仓行可按仓库筛选异常与全网库存明细"
@@ -1854,6 +1856,7 @@ export default function SopPage() {
         </div>
       )}
       <SopEnterprisePanels />
+      <AllocationPanel />
     </div>
   );
 }

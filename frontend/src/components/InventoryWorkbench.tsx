@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiGet, apiPost, apiPut, fmtNum } from '../api/client';
 import { RichHoverCard } from './RichHoverCard';
 import { SlideDrawer } from './SlideDrawer';
-import { useAppContext, useAsOfDate } from '../store/AppContext';
+import { useAppContext, useAsOfDate, useUnitConfig } from '../store/AppContext';
 
 interface MacroHealth {
   key: string;
@@ -114,6 +114,7 @@ const HEALTH_TONE: Record<string, string> = {
 };
 
 export default function InventoryWorkbench({ factory, refreshKey }: { factory: string; refreshKey?: number }) {
+  const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
   const { pushToast, currentUser, refreshAll } = useAppContext();
   const asOfDate = useAsOfDate();
   const [data, setData] = useState<WorkbenchResponse | null>(null);
@@ -457,7 +458,7 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
         open={detailOpen}
         onClose={() => setDetailOpen(false)}
         title={detail ? `${detail.sku.sku_name} · 分仓×效期批次` : 'SKU 下钻'}
-        subtitle={detail ? `${detail.sku.sku_id} · ${detail.sku.category} · 整托 ${detail.sku.pallet_qty} 箱` : ''}
+        subtitle={detail ? `${detail.sku.sku_id} · ${detail.sku.category} · 整托 ${detail.sku.pallet_qty} ${_uom}` : ''}
         width={620}
       >
         {detailLoading && <div className="empty-state">正在穿透下钻…</div>}
@@ -474,7 +475,7 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
                 </select>
               </label>
               <label className="v3-gov-field">
-                <span>MOQ（箱）</span>
+                <span>MOQ（{_uom}）</span>
                 <input type="number" className="text-input tnum" value={pMoq} onChange={(e) => setPMoq(Number(e.target.value) || 0)} data-wb-param-moq="1" />
               </label>
               <label className="v3-gov-field">
@@ -538,7 +539,7 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
                   </select>
                 </label>
                 <label className="v3-gov-field">
-                  <span>安全库存（箱）</span>
+                  <span>安全库存（{_uom}）</span>
                   <input type="number" className="text-input tnum" value={ssVal} onChange={(e) => setSsVal(e.target.value)} data-wb-ss-val="1" />
                 </label>
                 <label className="v3-gov-field">

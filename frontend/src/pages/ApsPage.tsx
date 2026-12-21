@@ -1,3 +1,4 @@
+import AltBomModal from '../components/AltBomModal';
 import ApsExecutionDrawer from '../components/ApsExecutionDrawer';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import ExecutablePlanModal from '../components/ExecutablePlanModal';
@@ -30,7 +31,7 @@ import {
 import { LockIcon } from '../components/Icons';
 import { RichHoverCard, type RichHoverContent } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
-import { useAppContext, useAsOfDate, useFactoryLabel } from '../store/AppContext';
+import { useAppContext, useAsOfDate, useFactoryLabel, useUnitConfig, useTerminology } from '../store/AppContext';
 import { downloadCsv } from '../utils/csv';
 
 interface LineCapacityItem {
@@ -464,6 +465,8 @@ function shiftShortLabel(cell: DailyCalendarCell): string {
 }
 
 export default function ApsPage() {
+  const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
+  const _t = useTerminology();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
@@ -659,6 +662,7 @@ export default function ApsPage() {
   const [ganttEnd, setGanttEnd] = useState<string>('');
   const [execPlanOpen, setExecPlanOpen] = useState<boolean>(false);
   const [execLoopOpen, setExecLoopOpen] = useState<boolean>(false);
+  const [altBomOpen, setAltBomOpen] = useState<boolean>(false);
 
   // 车间生产计划指令单 & 仓库领料弹窗
   const [dispatchOpen, setDispatchOpen] = useState<boolean>(false);
@@ -998,7 +1002,7 @@ export default function ApsPage() {
       } else {
         pushToast(
           'ok',
-          `已精细吸附 ${moId} → ${res.to_line}（${res.target_start_date} +${targetStartHour}h），按节拍 ${res.new_rate} 箱/h 重算工时 ${res.old_hours}h → ${res.new_hours}h`,
+          `已精细吸附 ${moId} → ${res.to_line}（${res.target_start_date} +${targetStartHour}h），按节拍 ${res.new_rate} ${_rateUom} 重算工时 ${res.old_hours}h → ${res.new_hours}h`,
         );
       }
       if (res.squeezed_orders?.length) {
@@ -1095,7 +1099,7 @@ export default function ApsPage() {
         const res = await runSandboxOp('aps_sku_rate', payload);
         if (res) {
           setRateModalTarget(null);
-          pushToast('ok', `沙箱态已调整 ${payload.sku_id}@${payload.line_code} 节拍为 ${payload.net_rate} 箱/h，工单条宽已实时更新`);
+          pushToast('ok', `沙箱态已调整 ${payload.sku_id}@${payload.line_code} 节拍为 ${payload.net_rate} ${_rateUom}，工单条宽已实时更新`);
         }
         return;
       }
@@ -1107,7 +1111,7 @@ export default function ApsPage() {
       setData(res.overview);
       setRateModalTarget(null);
       refreshAll();
-      pushToast('ok', `${payload.sku_id}@${payload.line_code} 节拍已调至 ${res.net_rate} 箱/h，已重算 ${res.updated_mos.length} 笔工单条宽`);
+      pushToast('ok', `${payload.sku_id}@${payload.line_code} 节拍已调至 ${res.net_rate} ${_rateUom}，已重算 ${res.updated_mos.length} 笔工单条宽`);
     } catch (e: unknown) {
       pushToast('err', `SKU 节拍调整失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
@@ -1281,7 +1285,7 @@ export default function ApsPage() {
         if (res) {
           setCreateWoOpen(false);
           const sq = (res.last_op_summary?.squeezed_orders ?? []) as { mo_id: string; sku_name: string; from_date?: string; to_date?: string; became_late?: boolean }[];
-          pushToast('ok', `沙箱态已${payload.is_urgent_insert ? '急单插队' : '新增工单'} ${payload.sku_id} (${payload.qty}箱)，受挤占 ${sq.length} 笔`);
+          pushToast('ok', `沙箱态已${payload.is_urgent_insert ? '急单插队' : '新增工单'} ${payload.sku_id} (${payload.qty} ${_uom})，受挤占 ${sq.length} 笔`);
           if (sq.length) {
             setImpactNotice({
               title: `沙箱急单插队挤占 ${sq.length} 笔现有工单`,
@@ -1305,7 +1309,7 @@ export default function ApsPage() {
       setData(res.overview);
       setCreateWoOpen(false);
       refreshAll();
-      pushToast('ok', `已${payload.is_urgent_insert ? '急单插队' : '新增工单'} ${res.mo_id}（${res.sku_name} ${payload.qty}箱），影响 ${res.squeezed_orders.length} 笔工单`);
+      pushToast('ok', `已${payload.is_urgent_insert ? '急单插队' : '新增工单'} ${res.mo_id}（${res.sku_name} ${payload.qty} ${_uom}），影响 ${res.squeezed_orders.length} 笔工单`);
       if (res.squeezed_orders.length) {
         setImpactNotice({
           title: `急单插队 ${res.mo_id} 挤占了 ${res.squeezed_orders.length} 笔现有工单`,
@@ -1328,7 +1332,7 @@ export default function ApsPage() {
   async function handleSplitWo() {
     if (!selectedJob) return;
     if (splitQty <= 0 || splitQty >= selectedJob.plan_qty) {
-      pushToast('warn', `首批数量须在 1 ~ ${Math.round(selectedJob.plan_qty - 1)} 箱之间`);
+      pushToast('warn', `首批数量须在 1 ~ ${Math.round(selectedJob.plan_qty - 1)} ${_uom}之间`);
       return;
     }
     setOpBusy(true);
@@ -1344,7 +1348,7 @@ export default function ApsPage() {
       if (sandbox.active) {
         const res = await runSandboxOp('aps_wo_split', payload);
         if (res) {
-          pushToast('ok', `沙箱态已拆单 ${selectedJob.mo_id}（首批 ${splitQty} 箱 + 尾批分流至 ${splitTargetLine}）`);
+          pushToast('ok', `沙箱态已拆单 ${selectedJob.mo_id}（首批 ${splitQty} ${_uom} + 尾批分流至 ${splitTargetLine}）`);
         }
         return;
       }
@@ -1354,7 +1358,7 @@ export default function ApsPage() {
       );
       setData(res.overview);
       refreshAll();
-      pushToast('ok', `拆单完成：${selectedJob.mo_id} (${res.qty_1}箱) + 新工单 ${res.new_mo_id} (${res.qty_2}箱 → ${splitTargetLine})`);
+      pushToast('ok', `拆单完成：${selectedJob.mo_id} (${res.qty_1} ${_uom}) + 新工单 ${res.new_mo_id} (${res.qty_2} ${_uom} → ${splitTargetLine})`);
     } catch (e: unknown) {
       pushToast('err', `拆单失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
@@ -1407,7 +1411,7 @@ export default function ApsPage() {
       setData(res.overview);
       setMergeWoOpen(false);
       refreshAll();
-      pushToast('ok', `合单完成：合并为 ${res.kept_mo_id}（合计 ${fmtNum(res.total_qty, 0)} 箱），换线损耗已减少`);
+      pushToast('ok', `合单完成：合并为 ${res.kept_mo_id}（合计 ${fmtNum(res.total_qty, 0)} ${_uom}），换线损耗已减少`);
     } catch (e: unknown) {
       pushToast('err', `合单失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
@@ -1454,7 +1458,7 @@ export default function ApsPage() {
     try {
       if (sandbox.active) {
         const res = await runSandboxOp('aps_line_capacity', { line_code: lineCode, daily_capacity_cases: val });
-        if (res) pushToast('ok', `沙箱态已更新 ${lineCode} 日产能为 ${fmtNum(val, 0)} 箱/天`);
+        if (res) pushToast('ok', `沙箱态已更新 ${lineCode} 日产能为 ${fmtNum(val, 0)} ${_uom}/天`);
         return;
       }
       const res = await apiPut<{ old_daily_capacity: number; new_daily_capacity: number; overview: ApsOverviewV3 }>(
@@ -1463,7 +1467,7 @@ export default function ApsPage() {
       );
       setData(res.overview);
       refreshAll();
-      pushToast('ok', `${lineCode} 日产能已调整：${fmtNum(res.old_daily_capacity, 0)} → ${fmtNum(res.new_daily_capacity, 0)} 箱/天，甘特图条宽与 OTD 已重算`);
+      pushToast('ok', `${lineCode} 日产能已调整：${fmtNum(res.old_daily_capacity, 0)} → ${fmtNum(res.new_daily_capacity, 0)} ${_uom}/天，甘特图条宽与 OTD 已重算`);
     } catch (e: unknown) {
       pushToast('err', `日产能更新失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
@@ -1855,7 +1859,7 @@ export default function ApsPage() {
       refreshAll();
       pushToast(
         'ok',
-        `已借用安全库存 ${fmtNum(res.total_borrowed_qty, 0)} 箱（释放 ${res.total_hours_freed}h 产线负荷），自动生成 ${res.created_replenish_mos.length} 笔淡日回补单`,
+        `已借用安全库存 ${fmtNum(res.total_borrowed_qty, 0)} ${_uom}（释放 ${res.total_hours_freed}h 产线负荷），自动生成 ${res.created_replenish_mos.length} 笔淡日回补单`,
       );
     } catch (e: unknown) {
       pushToast('err', `安全库存平衡执行失败：${e instanceof Error ? e.message : '未知错误'}`);
@@ -1878,7 +1882,7 @@ export default function ApsPage() {
       };
       if (sandbox.active) {
         const res = await runSandboxOp('aps_partial_delivery', payload);
-        if (res) pushToast('ok', `沙箱态已分批保发 ${selectedJob.mo_id}：首批 ${partialFirstQty}箱 + 尾批滚结`);
+        if (res) pushToast('ok', `沙箱态已分批保发 ${selectedJob.mo_id}：首批 ${partialFirstQty} ${_uom} + 尾批滚结`);
         return;
       }
       const res = await apiPost<{
@@ -1889,7 +1893,7 @@ export default function ApsPage() {
       }>(`/aps/work-orders/${selectedJob.mo_id}/partial-delivery`, payload);
       setData(res.overview);
       refreshAll();
-      pushToast('ok', `分批交付完成：首批先发 ${res.first_batch_qty}箱保不断货，尾批 ${res.backorder_mo_id} (${res.backorder_qty}箱) 已滚结`);
+      pushToast('ok', `分批交付完成：首批先发 ${res.first_batch_qty} ${_uom}保不断货，尾批 ${res.backorder_mo_id} (${res.backorder_qty} ${_uom}) 已滚结`);
     } catch (e: unknown) {
       pushToast('err', `分批交付失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
@@ -1915,14 +1919,14 @@ export default function ApsPage() {
       if (sandbox.active) {
         const res = await runSandboxOp('aps_wo_qty_lock', payload);
         if (res) {
-          pushToast('ok', `沙箱态已更新 ${selectedJob.mo_id}：数量 ${editQty} 箱 · ${editLocked ? '已锁单防重排' : '已解锁'}`);
+          pushToast('ok', `沙箱态已更新 ${selectedJob.mo_id}：数量 ${editQty} ${_uom} · ${editLocked ? '已锁单防重排' : '已解锁'}`);
         }
         return;
       }
       const res = await apiPut<{ overview: ApsOverviewV3 }>(`/aps/work-orders/${selectedJob.mo_id}/qty-lock`, payload);
       setData(res.overview);
       refreshAll();
-      pushToast('ok', `已更新 ${selectedJob.mo_id}：数量 ${editQty} 箱 · ${editLocked ? '已锁单' : '未锁定'}，工时与排程已重算`);
+      pushToast('ok', `已更新 ${selectedJob.mo_id}：数量 ${editQty} ${_uom} · ${editLocked ? '已锁单' : '未锁定'}，工时与排程已重算`);
     } catch (e: unknown) {
       pushToast('err', `更新工单数量/锁单失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
@@ -2046,7 +2050,7 @@ export default function ApsPage() {
       pushToast(
         'ok',
         sq
-          ? `${sq.mode_label}完成：换线/CIP ${sq.setup_before_hours}h → ${sq.setup_after_hours}h（节省 ${sq.saved_hours}h ≈ 释放 ${fmtNum(sq.est_extra_cases, 0)} 箱产能）`
+          ? `${sq.mode_label}完成：换线/CIP ${sq.setup_before_hours}h → ${sq.setup_after_hours}h（节省 ${sq.saved_hours}h ≈ 释放 ${fmtNum(sq.est_extra_cases, 0)} ${_uom}产能）`
           : '智能少换线排顺已完成',
       );
     } catch (e: unknown) {
@@ -2349,7 +2353,7 @@ export default function ApsPage() {
                 },
                 {
                   label: '生产数量与工时',
-                  value: `${fmtNum(job.plan_qty, 0)} 箱 · 净加工 ${fmtNum(job.plan_hours, 1)}h${(job.setup_hours ?? 0) > 0 ? ` + 换线/CIP ${fmtNum(job.setup_hours ?? 0, 2)}h` : ''}`,
+                  value: `${fmtNum(job.plan_qty, 0)} ${_uom} · 净加工 ${fmtNum(job.plan_hours, 1)}h${(job.setup_hours ?? 0) > 0 ? ` + 换线/CIP ${fmtNum(job.setup_hours ?? 0, 2)}h` : ''}`,
                 },
                 {
                   label: '承诺交期 / 齐套',
@@ -2360,7 +2364,7 @@ export default function ApsPage() {
                   ? [
                       {
                         label: '实单 / 预测占比',
-                        value: `实单 ${Math.round((job.pegging as { real_order_ratio_pct?: number }).real_order_ratio_pct ?? (100 - (job.pegging.forecast_ratio_pct ?? 0)))}% (${fmtNum(job.pegging.order_qty_sum, 0)}箱) · 预测 ${Math.round(job.pegging.forecast_ratio_pct ?? 0)}% (${fmtNum(job.pegging.forecast_fill_qty, 0)}箱)`,
+                        value: `实单 ${Math.round((job.pegging as { real_order_ratio_pct?: number }).real_order_ratio_pct ?? (100 - (job.pegging.forecast_ratio_pct ?? 0)))}% (${fmtNum(job.pegging.order_qty_sum, 0)} ${_uom}) · 预测 ${Math.round(job.pegging.forecast_ratio_pct ?? 0)}% (${fmtNum(job.pegging.forecast_fill_qty, 0)} ${_uom})`,
                       },
                     ]
                   : []),
@@ -2376,7 +2380,7 @@ export default function ApsPage() {
                   ? [{ label: '跨日连续生产', value: '与前日同 SKU 续产（免重洗 0h）', tone: 'ok' as const }]
                   : []),
                 ...((job.ss_borrow_qty ?? 0) > 0
-                  ? [{ label: '安全库存借用', value: `已借 ${fmtNum(job.ss_borrow_qty ?? 0, 0)} 箱（${job.ss_replenish_date} 淡日回补）`, tone: 'warn' as const }]
+                  ? [{ label: '安全库存借用', value: `已借 ${fmtNum(job.ss_borrow_qty ?? 0, 0)} ${_uom}（${job.ss_replenish_date} 淡日回补）`, tone: 'warn' as const }]
                   : []),
                 ...(job.overproduction_expiry_risk
                   ? [{ label: '防超产临期预警', value: `预计售罄 ${job.sellout_days_est} 天，建议拆小批防滞销`, tone: 'warn' as const }]
@@ -2560,6 +2564,7 @@ export default function ApsPage() {
           >
             ⚙️ 执行闭环校准
           </button>
+            <button type="button" className="btn" onClick={() => setAltBomOpen(true)}>🔄 多级BOM与替代料</button>
 
           <div className="v3-aps-more-wrap">
             <button
@@ -2970,7 +2975,7 @@ export default function ApsPage() {
           <span><i className="v3-lg is-late" />预计延期</span>
           <span><i className="v3-lg is-overflow" />产能溢出（排不下）</span>
           <span><i className="v3-lg is-shortage" />缺料拦截</span>
-          <span><i className="v3-lg is-cip" />换线 / CIP 清洗</span>
+          <span><i className="v3-lg is-cip" />换线 / {_t('changeover_label', 'CIP 清洗换型')}</span>
           <span><i className="v3-lg is-maint" />检修 / 故障（点击删改）</span>
           <span className="v3-lg-pill is-overload">红格 = 当日多 SKU 耗能超上限</span>
         </div>
@@ -3128,7 +3133,7 @@ export default function ApsPage() {
                             : `正班 ${cell.base_hours}h + 加班 ${cell.overtime_hours}h${cell.downtime_hours > 0 ? ` − 停机 ${cell.downtime_hours}h` : ''} = 上限 ${cell.cap_hours}h`,
                           timelineHeader:
                             cellSlices.length > 0
-                              ? `当日小时级排布明细（已排 ${cell.used_hours}h / 上限 ${cell.cap_hours}h · ${cell.sku_count} 个 SKU 共 ${fmtNum(cell.used_qty, 0)} 箱）`
+                              ? `当日小时级排布明细（已排 ${cell.used_hours}h / 上限 ${cell.cap_hours}h · ${cell.sku_count} 个 SKU 共 ${fmtNum(cell.used_qty, 0)} ${_uom}）`
                               : undefined,
                           timelineTotalHours: Math.max(cell.cap_hours || 8, cell.used_hours || 8),
                           timelineSegments: cellSlices.map((sl, si) => ({
@@ -3465,10 +3470,10 @@ export default function ApsPage() {
                   {selectedJob.replenish_warning && <span className="pill pill-info" title={selectedJob.replenish_warning}>安全库存补位</span>}
                 </div>
                 <div className="v3-wo-kpis">
-                  <div><span>计划量</span><strong className="tnum">{fmtNum(selectedJob.plan_qty, 0)} <small>箱</small></strong></div>
+                  <div><span>计划量</span><strong className="tnum">{fmtNum(selectedJob.plan_qty, 0)} <small> {_uom}</small></strong></div>
                   <div><span>净排程工时</span><strong className="tnum">{fmtNum(selectedJob.plan_hours, 1)} <small>h</small></strong></div>
                   <div><span>排程窗口 → 承诺交期</span><strong className="tnum">{selectedJob.start_date || '待排'} <i>→</i> {selectedJob.due_date.slice(5)}</strong></div>
-                  <div><span>本线标准节拍</span><strong className="tnum">{fmtNum(curSkuRate, 1)} <small>箱/h</small></strong></div>
+                  <div><span>本线标准节拍</span><strong className="tnum">{fmtNum(curSkuRate, 1)} <small>{_rateUom}</small></strong></div>
                 </div>
                 <div className="v3-wo-hero-foot">
                   <span>{selectedJob.line_name}</span>
@@ -3783,7 +3788,7 @@ export default function ApsPage() {
                         <div className="v3-wo-fold-body">
                           <div className="v3-wo-form">
                             <label>
-                              <span>工单计划量（箱）</span>
+                              <span>工单计划量（{_uom}）</span>
                               <input type="number" className="text-input tnum" min={50} step={50} data-wo-edit-qty="1" value={editQty} onChange={(e) => setEditQty(Number(e.target.value) || 0)} />
                             </label>
                             <label className="v3-wo-check">
@@ -3847,7 +3852,7 @@ export default function ApsPage() {
 
                       <details className="v3-wo-fold" data-wo-fold="partial">
                         <summary>
-                          <span><b>分批保发</b><small>首批 {partialFirstQty > 0 ? `${fmtNum(partialFirstQty, 0)} 箱` : '—'} · 尾批 {partialBackDue || '—'}</small></span>
+                          <span><b>分批保发</b><small>首批 {partialFirstQty > 0 ? `${fmtNum(partialFirstQty, 0)} ${_uom}` : '—'} · 尾批 {partialBackDue || '—'}</small></span>
                           <em>生成尾单</em>
                         </summary>
                         <div className="v3-wo-fold-body">
@@ -3897,7 +3902,7 @@ export default function ApsPage() {
                                   scored.sort((a, b) => Number(b.compat) - Number(a.compat) || a.lc.localeCompare(b.lc));
                                   return scored.map((opt) => (
                                     <option key={opt.lc} value={opt.lc}>
-                                      {opt.lName} ({opt.lc}) {opt.compat ? (opt.rate ? `· ✓ 兼容 ${fmtNum(opt.rate, 1)}箱/h` : '· ✓ 工艺兼容') : '· ⚠ 跨品类需评估'}
+                                      {opt.lName} ({opt.lc}) {opt.compat ? (opt.rate ? `· ✓ 兼容 ${fmtNum(opt.rate, 1)}${_rateUom}` : '· ✓ 工艺兼容') : '· ⚠ 跨品类需评估'}
                                     </option>
                                   ));
                                 })()}
@@ -3945,7 +3950,7 @@ export default function ApsPage() {
                                   scored.sort((a, b) => Number(b.compat) - Number(a.compat) || a.lc.localeCompare(b.lc));
                                   return scored.map((opt) => (
                                     <option key={opt.lc} value={opt.lc}>
-                                      {opt.lName} ({opt.lc}) {opt.compat ? (opt.rate ? `· ✓ 兼容 ${fmtNum(opt.rate, 1)}箱/h` : '· ✓ 工艺兼容') : '· ⚠ 跨品类需评估'}
+                                      {opt.lName} ({opt.lc}) {opt.compat ? (opt.rate ? `· ✓ 兼容 ${fmtNum(opt.rate, 1)}${_rateUom}` : '· ✓ 工艺兼容') : '· ⚠ 跨品类需评估'}
                                     </option>
                                   ));
                                 })()}
@@ -4458,9 +4463,9 @@ export default function ApsPage() {
                         <th>班次</th>
                         <th>工单号</th>
                         <th>SKU / 商品</th>
-                        <th className="num">当日计划(箱)</th>
+                        <th className="num">当日计划({_uom})</th>
                         <th className="num">工时(h)</th>
-                        <th className="num">节拍(箱/h)</th>
+                        <th className="num">节拍({_rateUom})</th>
                         <th>换线 / CIP</th>
                         <th>状态</th>
                       </tr>
@@ -4833,6 +4838,7 @@ export default function ApsPage() {
         )}
       </SlideDrawer>
       <ExecutablePlanModal open={execPlanOpen} onClose={() => setExecPlanOpen(false)} factory={factory} />
+      <AltBomModal open={altBomOpen} onClose={() => setAltBomOpen(false)} />
       <ApsExecutionDrawer open={execLoopOpen} onClose={() => setExecLoopOpen(false)} />
     </div>
   );

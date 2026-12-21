@@ -1,3 +1,4 @@
+import FvaAuditCard from '../components/FvaAuditCard';
 import { isAbortError } from '../api/client';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -27,7 +28,7 @@ import {
   validateDateRange,
   zeroSafe,
 } from '../utils/timeSeries';
-import { useAppContext, useAsOfDate } from '../store/AppContext';
+import { useAppContext, useAsOfDate, useUnitConfig } from '../store/AppContext';
 import { formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
 interface DemandSkuRow {
@@ -501,6 +502,7 @@ function monthKey(iso: string): string {
 }
 
 export default function DemandPage() {
+  const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const asOfDate = useAsOfDate();
@@ -1152,7 +1154,7 @@ export default function DemandPage() {
       setSelectedWeek(ws);
       setConfirmFreeze(false);
       setConfirmThreshold(false);
-      pushToast('ok', `试算完成（未落库）：人工调整 ${pv.manual_adj_qty >= 0 ? '+' : ''}${fmtNum(pv.manual_adj_qty, 0)} 箱，较系统建议 ${pv.delta_pct_vs_auto >= 0 ? '+' : ''}${pv.delta_pct_vs_auto}%`);
+      pushToast('ok', `试算完成（未落库）：人工调整 ${pv.manual_adj_qty >= 0 ? '+' : ''}${fmtNum(pv.manual_adj_qty, 0)} ${_uom}，较系统建议 ${pv.delta_pct_vs_auto >= 0 ? '+' : ''}${pv.delta_pct_vs_auto}%`);
     } catch (e) {
       pushToast('err', `草稿试算失败：${(e as Error).message}`);
     } finally {
@@ -1458,7 +1460,7 @@ export default function DemandPage() {
       setBoard(res.board);
       setPromoOpen(false);
       refreshAll();
-      pushToast('ok', `多 SKU 促销「${promoName}」已应用：增量 +${fmtNum(res.summary.incremental_qty, 0)} 箱，预计净毛利变动 ${fmtSignedQty(res.summary.net_profit_delta_yuan, '元')}`);
+      pushToast('ok', `多 SKU 促销「${promoName}」已应用：增量 +${fmtNum(res.summary.incremental_qty, 0)} ${_uom}，预计净毛利变动 ${fmtSignedQty(res.summary.net_profit_delta_yuan, '元')}`);
     } catch (e) {
       pushToast('err', `应用促销失败：${(e as Error).message}`);
     } finally {
@@ -1475,7 +1477,7 @@ export default function DemandPage() {
         week_start: selectedBlock.week_start,
         actor: currentUser?.display_name || '需求计划员',
       });
-      pushToast('ok', `已按历史占比下拆 ${res.children.length} 个分仓 SKU，合计 ${fmtNum(res.total, 0)} 箱并落库`);
+      pushToast('ok', `已按历史占比下拆 ${res.children.length} 个分仓 SKU，合计 ${fmtNum(res.total, 0)} ${_uom}并落库`);
     } catch (e) {
       pushToast('err', `下拆失败：${(e as Error).message}`);
     } finally {
@@ -1663,7 +1665,7 @@ export default function DemandPage() {
             const lbl = a.title || a.reason || a.event_type || '商业活动';
             return {
               label: `⚡ ${lbl.slice(0, 14)}${lbl.length > 14 ? '…' : ''}`,
-              value: `${a.delta_qty >= 0 ? '+' : ''}${fmtNum(a.delta_qty, 0)}箱 (${a.status})`,
+              value: `${a.delta_qty >= 0 ? '+' : ''}${fmtNum(a.delta_qty, 0)} ${_uom} (${a.status})`,
               color: a.included ? '#d97706' : '#94a3b8',
             };
           }),
@@ -1703,6 +1705,7 @@ export default function DemandPage() {
 
   return (
     <div className="v3-demand">
+      <FvaAuditCard />
       <section className="v3-demand-versionbar">
         <div className="v3-version-left">
           <span className="pill pill-brand">当前生效版本</span>
@@ -2624,7 +2627,7 @@ export default function DemandPage() {
                         title="草稿编辑不会失焦直写；请在矩阵下方填写原因码 → 试算 → 保存生效"
                       />
                       {draftCell[row.week_start] != null && <span className="v3-draft-badge">草稿</span>}
-                      {(row.manual_adj_qty ?? 0) !== 0 && draftCell[row.week_start] == null && <span className="v3-edit-badge" title={`已生效人工调整 ${fmtSignedQty(row.manual_adj_qty ?? 0)} 箱`}>已调</span>}
+                      {(row.manual_adj_qty ?? 0) !== 0 && draftCell[row.week_start] == null && <span className="v3-edit-badge" title={`已生效人工调整 ${fmtSignedQty(row.manual_adj_qty ?? 0)} ${_uom}`}>已调</span>}
                     </td>
                   );
                 })}
@@ -2769,7 +2772,7 @@ export default function DemandPage() {
                         <span>− 促后透支 <strong>{fmtNum(pv.pullforward_qty, 0)}</strong></span>
                         <span>= 系统建议 <strong>{fmtNum(pv.auto_qty, 0)}</strong></span>
                         <span className="is-manual">+ 人工调整 <strong>{fmtSignedQty(pv.manual_adj_qty)}</strong></span>
-                        <span>= 草稿共识 <strong>{fmtNum(pv.proposed_consensus_qty, 0)}</strong> 箱</span>
+                        <span>= 草稿共识 <strong>{fmtNum(pv.proposed_consensus_qty, 0)}</strong> {_uom}</span>
                         <span className={Math.abs(pv.delta_pct_vs_auto) > 30 ? 'is-warn' : ''}>较系统建议 {pv.delta_pct_vs_auto >= 0 ? '+' : ''}{pv.delta_pct_vs_auto}%</span>
                       </div>
                       {(pv.frozen || pv.threshold_exceeded) && (
@@ -3124,7 +3127,7 @@ export default function DemandPage() {
                     <div key={`${a.week_start}-${idx}`} className="v3-anom-row">
                       <span className="tnum">{a.week_start}</span>
                       <span className="pill pill-warn">{a.is_duplicate ? '重复去重' : a.stockout_days > 0 ? `缺货${a.stockout_days}天还原` : a.quality_flag}</span>
-                      <small>{a.anomaly_note}{a.is_duplicate ? '（聚合时已剔除重复记录）' : `（原 ${fmtNum(a.raw_qty, 0)} → 实 ${fmtNum(a.actual_qty, 0)} 箱）`}</small>
+                      <small>{a.anomaly_note}{a.is_duplicate ? '（聚合时已剔除重复记录）' : `（原 ${fmtNum(a.raw_qty, 0)} → 实 ${fmtNum(a.actual_qty, 0)} ${_uom}）`}</small>
                     </div>
                   ))}
                 </div>
@@ -3316,7 +3319,7 @@ export default function DemandPage() {
                           <thead>
                             <tr>
                               <th>SKU</th>
-                              <th className="num">增量(箱)</th>
+                              <th className="num">增量({_uom})</th>
                               <th className="num">毛利变动(元)</th>
                               <th className="num">DOS 变化</th>
                               <th>库存水位</th>
@@ -3484,7 +3487,7 @@ export default function DemandPage() {
                     <col style={{ width: '10%' }} />
                   </colgroup>
                   <thead>
-                    <tr><th>活动ID</th><th>类型</th><th>商品</th><th>周次范围</th><th className="num">总影响(箱)</th><th>状态</th><th>原因</th><th>操作</th></tr>
+                    <tr><th>活动ID</th><th>类型</th><th>商品</th><th>周次范围</th><th className="num">总影响({_uom})</th><th>状态</th><th>原因</th><th>操作</th></tr>
                   </thead>
                   <tbody>
                     {allActivities.length === 0 && <tr><td colSpan={8}><div className="empty-state">暂无商业活动，请在左侧/上方新建</div></td></tr>}

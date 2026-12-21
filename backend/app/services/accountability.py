@@ -204,8 +204,18 @@ def get_accountability_scorecard(conn: sqlite3.Connection, *, factory: str = "al
         },
     ]
 
+    from backend.app.services.fva_audit import get_fva_audit_report
+    fva_report = get_fva_audit_report(conn, factory=factory)
+    fva_summary = fva_report.get("summary") or {}
+    if pillars:
+        # 将 FVA 预测价值增值指标回流至销售/预测权责柱
+        pillars[0]["metrics"].append(
+            {"label": "FVA 预测价值增值", "value": f"{float(fva_summary.get('avg_fva_pp', 0.0)):+.2f} pp"}
+        )
+
     return {
         "overall_score": overall_score,
         "factory": factory,
+        "fva_summary": fva_summary,
         "pillars": pillars,
     }

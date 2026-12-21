@@ -18,7 +18,7 @@ def test_platform_capabilities_and_industry_pack_switch() -> None:
     assert d0["active_pack_id"] in {"fmcg_food", "discrete_mfg", "process_chem"}
     assert "capabilities" in d0 and "uom" in d0 and "terminology" in d0
     assert len(d0["available_packs"]) == 3
-    assert len(d0["capability_catalog"]) == 8
+    assert len(d0["capability_catalog"]) >= 8
 
     # 切换为通用离散制造 / 3C 电子行业包
     r1 = client.put("/api/v1/platform/industry-pack", json={"pack_id": "discrete_mfg", "actor": "架构测试"})

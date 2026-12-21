@@ -1,10 +1,11 @@
+import ConnectorsOutboxPanel from '../components/ConnectorsOutboxPanel';
 import IndustryPackPanel from '../components/IndustryPackPanel';
 import { safeStorageGet } from '../utils/safeJson';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { apiDelete, apiGet, apiPost, apiPut, apiUpload, fmtNum } from '../api/client';
 import FactorStudioPanel from '../components/FactorStudioPanel';
-import { useAppContext } from '../store/AppContext';
+import { useAppContext, useUnitConfig, useTerminology } from '../store/AppContext';
 
 type Dict = Record<string, unknown>;
 type TabKey = 'lines' | 'calendar' | 'changeover' | 'rules' | 'customer' | 'data' | 'audit' | 'ai';
@@ -264,6 +265,8 @@ function FieldInput({
 }
 
 export default function ConfigCenterPage() {
+  const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
+  const _t = useTerminology();
   const { currentUser, pushToast, refreshAll } = useAppContext();
   const [params, setParams] = useSearchParams();
   const [tab, setTab] = useState<TabKey>(() => resolveSection(params.get('tab')));
@@ -1129,6 +1132,7 @@ export default function ConfigCenterPage() {
 
       <div className="settings-main" data-cc-panel={tab}>
         <IndustryPackPanel />
+          {tab === 'data' && <ConnectorsOutboxPanel />}
         <header className="settings-header">
           <div>
             <h2>{curMeta.title}</h2>
@@ -1208,7 +1212,7 @@ export default function ConfigCenterPage() {
           <section className="card cc-card" id="cc-lines">
             <div className="tbl-wrap">
               <table className="tbl cc-table">
-                <thead><tr><th>产线</th><th>工厂</th><th>品类</th><th>每周工作日</th><th>日工时</th><th>标准节拍(箱/h)</th><th>换线(min)</th><th>状态</th><th>操作</th></tr></thead>
+                <thead><tr><th>产线</th><th>工厂</th><th>品类</th><th>每周工作日</th><th>日工时</th><th>标准节拍({_rateUom})</th><th>换线(min)</th><th>状态</th><th>操作</th></tr></thead>
                 <tbody>
                   {boot.master.lines.map((l) => (
                     <tr key={txt(l.line_code)}>
@@ -1243,7 +1247,7 @@ export default function ConfigCenterPage() {
             </div>
             <div className="tbl-wrap">
               <table className="tbl cc-table">
-                <thead><tr><th>工序</th><th>工序名称</th><th>产线</th><th>标准节拍(箱/h)</th><th>最小静置(h)</th><th>最大等待(h)</th><th>工位</th><th>班组</th><th>模具</th><th>辅助资源</th><th /></tr></thead>
+                <thead><tr><th>工序</th><th>工序名称</th><th>产线</th><th>标准节拍({_rateUom})</th><th>最小静置(h)</th><th>最大等待(h)</th><th>工位</th><th>班组</th><th>模具</th><th>辅助资源</th><th /></tr></thead>
                 <tbody>
                   {routeOps.map((op, idx) => (
                     <tr key={idx}>
@@ -1334,7 +1338,7 @@ export default function ConfigCenterPage() {
           <>
             <section className="card cc-card" data-cc-asym-matrix="1">
               <div className="cc-card-head">
-                <div><h3>非对称换线与 CIP 清洗规则</h3><p>按前后属性切换定义耗时（如深色 → 浅色 50 分钟），少换线排顺自动读取。</p></div>
+                <div><h3>非对称换线与 {_t('changeover_label', 'CIP 清洗换型')}规则</h3><p>按前后属性切换定义耗时（如深色 → 浅色 50 分钟），少换线排顺自动读取。</p></div>
                 <span className="pill pill-neutral">{(boot.master.asymmetric_changeover || []).length} 条</span>
               </div>
               <div className="cc-inline-form">
@@ -1657,8 +1661,8 @@ export default function ConfigCenterPage() {
               <button type="button" className="btn btn-sm btn-primary" onClick={() => apiPost('/governance/reconciliation/run').then(() => { pushToast('ok', '已完成对账'); load(); }).catch((e: Error) => pushToast('err', e.message))}>立即对账</button>
             </div>
             <div className="cc-kpi-row cc-kpi-row-compact" style={{ marginBottom: 12 }}>
-              <div className="cc-kpi"><span>ERP 账面</span><strong>{fmtNum(num(boot.reconciliation.today.erp_qty), 0)}</strong><small>箱</small></div>
-              <div className="cc-kpi"><span>WMS 实盘</span><strong>{fmtNum(num(boot.reconciliation.today.wms_qty), 0)}</strong><small>箱</small></div>
+              <div className="cc-kpi"><span>ERP 账面</span><strong>{fmtNum(num(boot.reconciliation.today.erp_qty), 0)}</strong><small> {_uom}</small></div>
+              <div className="cc-kpi"><span>WMS 实盘</span><strong>{fmtNum(num(boot.reconciliation.today.wms_qty), 0)}</strong><small> {_uom}</small></div>
               <div className="cc-kpi"><span>差异率</span><strong>{txt(boot.reconciliation.today.diff_pct)}%</strong><small>{txt(boot.reconciliation.today.status)}</small></div>
             </div>
             <div className="tbl-wrap">
@@ -1897,7 +1901,7 @@ export default function ConfigCenterPage() {
               <label>班次说明<input className="text-input" value={txt(lineModal.shift_text)} onChange={(e) => setLineModal((m) => (m ? { ...m, shift_text: e.target.value } : m))} /></label>
               <label>每周工作日<input className="text-input tnum" type="number" min={1} max={7} value={txt(lineModal.workdays_per_wk)} onChange={(e) => setLineModal((m) => (m ? { ...m, workdays_per_wk: e.target.value } : m))} /></label>
               <label>每日工时(h)<input className="text-input tnum" type="number" step="0.5" value={txt(lineModal.hours_per_day)} onChange={(e) => setLineModal((m) => (m ? { ...m, hours_per_day: e.target.value } : m))} /></label>
-              <label>标准节拍(箱/h)<input className="text-input tnum" type="number" step="0.1" value={txt(lineModal.net_rate)} onChange={(e) => setLineModal((m) => (m ? { ...m, net_rate: e.target.value } : m))} /></label>
+              <label>标准节拍({_rateUom})<input className="text-input tnum" type="number" step="0.1" value={txt(lineModal.net_rate)} onChange={(e) => setLineModal((m) => (m ? { ...m, net_rate: e.target.value } : m))} /></label>
               <label>换线时长(min)<input className="text-input tnum" type="number" value={txt(lineModal.changeover_min)} onChange={(e) => setLineModal((m) => (m ? { ...m, changeover_min: e.target.value } : m))} /></label>
               <label>状态<select className="text-input" value={txt(lineModal.status, '启用')} onChange={(e) => setLineModal((m) => (m ? { ...m, status: e.target.value } : m))}><option value="启用">启用</option><option value="停用">停用</option></select></label>
               <label>备注<input className="text-input" value={txt(lineModal.notes)} onChange={(e) => setLineModal((m) => (m ? { ...m, notes: e.target.value } : m))} /></label>

@@ -267,7 +267,21 @@ def evaluate_order_feasibility(
     )
     active_soft_pegs_qty = get_active_soft_peg_qty(conn, sku_id) if caps.get("cap_soft_peg", True) else 0.0
 
-    free_fg = round(max(0.0, usable_on_hand - total_safety - qa_hold_blocked - active_soft_pegs_qty), 1)
+    raw_free_fg = round(max(0.0, usable_on_hand - total_safety - qa_hold_blocked - active_soft_pegs_qty), 1)
+    from backend.app.services import allocation as alloc_svc
+    eff_channel = str(parsed.get("channel") or sku_row["main_channel"] or "")
+    alloc_info = alloc_svc.get_channel_allocation_cap(
+        conn,
+        sku_id=sku_id,
+        channel_name=eff_channel,
+        total_net_available=raw_free_fg,
+    )
+    if alloc_info.get("enabled") and eff_channel and qty > float(alloc_info.get("allocated_cap_qty", raw_free_fg)):
+        alloc_info["capped"] = True
+        free_fg = round(min(raw_free_fg, float(alloc_info["allocated_cap_qty"])), 1)
+    else:
+        alloc_info["capped"] = False
+        free_fg = raw_free_fg
     from_stock_qty = round(min(qty, free_fg), 1)
     need_produce_qty = round(max(0.0, qty - from_stock_qty), 1)
     dos_days = round(total_on_hand / max(avg_wk_dem / 7.0, 0.1), 1) if avg_wk_dem > 0 else 99.0
@@ -382,6 +396,7 @@ def evaluate_order_feasibility(
             "near_expiry_excluded": round(near_expiry_excluded, 1),
             "qa_hold_blocked": round(qa_hold_blocked, 1),
             "active_soft_pegs_qty": round(active_soft_pegs_qty, 1),
+            "allocation_info": alloc_info,
             "usable_on_hand": round(usable_on_hand, 1),
             "safety_stock": round(total_safety, 1),
             "dos_days": dos_days,

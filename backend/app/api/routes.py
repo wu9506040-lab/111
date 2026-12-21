@@ -5161,3 +5161,133 @@ def get_cockpit_accountability_api(factory: str = Query(default="all")) -> Any:
 
     with db_session() as conn:
         return ok(accountability.get_accountability_scorecard(conn, factory=factory))
+
+
+# ============================================================================
+# v12.7 深度企业化闭环：缺货配额 Allocation / 多级 BOM 展算 / FVA 审计 / Outbox 连接器
+# ============================================================================
+
+@router.get("/allocation/rules")
+def api_v127_allocation_rules(sku_id: str = Query(default="*")) -> dict[str, Any]:
+    from backend.app.services import allocation as alloc_svc
+    with db_session() as conn:
+        return ok(alloc_svc.list_allocation_rules(conn, sku_id=sku_id))
+
+
+@router.put("/allocation/rules")
+def api_v127_allocation_rules_put(
+    payload: dict[str, Any],
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import allocation as alloc_svc
+    try:
+        with db_session() as conn:
+            return ok(
+                alloc_svc.upsert_allocation_rules(
+                    conn,
+                    sku_id=str(payload.get("sku_id") or "*"),
+                    rules=list(payload.get("rules") or []),
+                    actor=str(user.get("display_name") or "S&OP计划员"),
+                )
+            )
+    except ValueError as exc:
+        return err("ALLOCATION_INVALID", str(exc), 422)
+
+
+@router.post("/allocation/simulate")
+def api_v127_allocation_simulate(payload: dict[str, Any]) -> dict[str, Any]:
+    from backend.app.services import allocation as alloc_svc
+    with db_session() as conn:
+        return ok(
+            alloc_svc.simulate_shortage_allocation(
+                conn,
+                sku_id=str(payload.get("sku_id") or "SKU-1001"),
+                total_available_qty=float(payload.get("total_available_qty") or 500.0),
+                channel_demands=payload.get("channel_demands"),
+            )
+        )
+
+
+@router.get("/aps/bom-explode")
+def api_v127_bom_explode(
+    sku_id: str = Query(default="SKU-1001"),
+    order_qty: float = Query(default=500.0, gt=0),
+) -> dict[str, Any]:
+    from backend.app.services import alt_bom as alt_bom_svc
+    with db_session() as conn:
+        return ok(alt_bom_svc.explode_multilevel_bom(conn, sku_id=sku_id, order_qty=order_qty))
+
+
+@router.get("/aps/alt-bom/options")
+def api_v127_alt_bom_options(factory: str = Query(default="all")) -> dict[str, Any]:
+    from backend.app.services import alt_bom as alt_bom_svc
+    with db_session() as conn:
+        return ok(alt_bom_svc.evaluate_alt_bom_options(conn, factory=factory))
+
+
+@router.post("/aps/alt-bom/unlock")
+def api_v127_alt_bom_unlock(
+    payload: dict[str, Any],
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import alt_bom as alt_bom_svc
+    try:
+        with db_session() as conn:
+            return ok(
+                alt_bom_svc.apply_alt_bom_unlock(
+                    conn,
+                    mo_id=str(payload.get("mo_id") or ""),
+                    primary_material_id=str(payload.get("primary_material_id") or ""),
+                    alt_material_id=str(payload.get("alt_material_id") or ""),
+                    actor=str(user.get("display_name") or "APS计划员"),
+                )
+            )
+    except ValueError as exc:
+        return err("ALT_BOM_UNLOCK_ERROR", str(exc), 422)
+
+
+@router.get("/demand/fva-audit")
+def api_v127_fva_audit(factory: str = Query(default="all")) -> dict[str, Any]:
+    from backend.app.services import fva_audit as fva_svc
+    with db_session() as conn:
+        return ok(fva_svc.get_fva_audit_report(conn, factory=factory))
+
+
+@router.get("/connectors/dashboard")
+def api_v127_connectors_dashboard() -> dict[str, Any]:
+    from backend.app.services import connectors as conn_svc
+    with db_session() as conn:
+        return ok(conn_svc.get_connectors_dashboard(conn))
+
+
+@router.post("/connectors/outbox/dispatch")
+def api_v127_connectors_outbox_dispatch(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    from backend.app.services import connectors as conn_svc
+    body = payload or {}
+    with db_session() as conn:
+        return ok(
+            conn_svc.dispatch_outbox_sandbox(
+                conn,
+                sandbox_mode=bool(body.get("sandbox_mode", True)),
+                limit=int(body.get("limit") or 10),
+            )
+        )
+
+
+@router.post("/connectors/outbox/{outbox_id}/replay")
+def api_v127_connectors_outbox_replay(
+    outbox_id: str,
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import connectors as conn_svc
+    try:
+        with db_session() as conn:
+            return ok(
+                conn_svc.replay_outbox_item(
+                    conn,
+                    outbox_id=outbox_id,
+                    actor=str(user.get("display_name") or "系统管理员"),
+                )
+            )
+    except ValueError as exc:
+        return err("OUTBOX_REPLAY_ERROR", str(exc), 404)

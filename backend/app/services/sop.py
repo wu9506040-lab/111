@@ -3207,6 +3207,19 @@ def approve_drp_proposals(
         except Exception as exc:
             skipped.append({"proposal_id": pid, "reason": str(exc)})
     if done:
+        try:
+            from backend.app.services import connectors as _conn_svc
+            _conn_svc.ensure_connectors_seeded(conn)
+            _first_conn = conn.execute("SELECT connector_id FROM external_connectors ORDER BY rowid ASC LIMIT 1").fetchone()
+            if _first_conn:
+                _conn_svc.enqueue_outbox(
+                    conn,
+                    connector_id=str(_first_conn["connector_id"]),
+                    idempotency_key=f"DRP-{snap_id}-{len(done)}",
+                    payload={"event": "drp_approved", "snapshot_id": snap_id, "count": len(done), "items": [d["proposal_id"] for d in done]},
+                )
+        except Exception:
+            pass
         conn.execute("DELETE FROM active_aps_meta")
         conn.execute("DELETE FROM active_aps_schedule")
         try:

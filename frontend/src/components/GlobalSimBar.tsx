@@ -1,12 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiDelete, apiGet, apiPost, fmtNum } from '../api/client';
-import {
-  useAppContext,
-  type BasketItem,
-  type BasketItemPatch,
-  type BasketParams,
-  type SandboxComparison,
-} from '../store/AppContext';
+import { useAppContext, type BasketItem, type BasketItemPatch, type BasketParams, type SandboxComparison, useUnitConfig } from '../store/AppContext';
 
 const QUICK_EXAMPLES = [
   '经销商反馈年货礼盒订单比预期多 30%',
@@ -261,6 +255,7 @@ function deltaTone(row: MetricRow): string {
  * 右栏 = 正式基线 vs 组合情景对比 + 主要变化归因 + 试算隔离的转正落地/回滚
  */
 export default function GlobalSimBar() {
+  const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
   const {
     factory,
     sandbox,

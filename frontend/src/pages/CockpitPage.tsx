@@ -275,7 +275,7 @@ export default function CockpitPage() {
   const [dateEnd, setDateEnd] = useState(() => searchParams.get('to') || '');
   const isCustomDateRange = Boolean(dateStart || dateEnd);
   const dateCheck = validateDateRange(dateStart, dateEnd);
-  const [yZero, setYZero] = useState(true);
+  const [yZero, setYZero] = useState(false);
   const [category, setCategory] = useState(() => searchParams.get('cat') || 'all');
   const [view, setView] = useState<ChartView>(() => (searchParams.get('view') === 'inventory' ? 'inventory' : 'balance'));
   const [capView, setCapView] = useState<'cases' | 'hours'>('cases');
@@ -284,6 +284,32 @@ export default function CockpitPage() {
   const [scorecardOpen, setScorecardOpen] = useState(false);
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState('');
+  const [fallbackLineBars, setFallbackLineBars] = useState<{ line_code: string; line_name: string; load_pct: number }[]>([]);
+
+  useEffect(() => {
+    if (!data) return;
+    if (data.kpis.line_load_bars && data.kpis.line_load_bars.length > 0) {
+      setFallbackLineBars([]);
+      return;
+    }
+    let alive = true;
+    apiGet<{ active_plan?: { line_summary?: { line_code: string; line_name: string; load_pct: number }[] } }>(
+      `/aps/overview?factory=${encodeURIComponent(factory)}&horizon_days=14`,
+    )
+      .then((res) => {
+        if (!alive) return;
+        const rows = (res?.active_plan?.line_summary || []).slice(0, 7).map((x) => ({
+          line_code: String(x.line_code || ''),
+          line_name: String(x.line_name || x.line_code || ''),
+          load_pct: Number(x.load_pct || 0),
+        }));
+        setFallbackLineBars(rows);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [data, factory]);
 
   const hasCustomFilters =
     metric !== 'qty' ||
@@ -640,8 +666,8 @@ export default function CockpitPage() {
     if (yZero) return buildUniqueTicks(maxV, isIntAxis);
     const minV = vals.length ? Math.min(...vals) : 0;
     const span = Math.max(maxV - minV, maxV * 0.06, 1);
-    const lo = Math.max(0, minV - span * 0.14);
-    const hi = maxV + span * 0.12;
+    const lo = Math.max(0, minV - span * 0.10);
+    const hi = maxV + span * 0.10;
     const dec = isHoursView ? 1 : (useRawCases ? 0 : 2);
     const ticks = [0, 1, 2, 3, 4].map((i) => Number((lo + ((hi - lo) * i) / 4).toFixed(dec)));
     return { domain: [lo, hi] as [number, number], ticks, decimals: dec };
@@ -1372,8 +1398,8 @@ export default function CockpitPage() {
                 <YAxis
                   yAxisId="right"
                   orientation="right"
-                  domain={[0, 120]}
-                  ticks={[0, 40, 80, 100, 120]}
+                  domain={yZero ? [0, 120] : [50, 120]}
+                  ticks={yZero ? [0, 40, 80, 100, 120] : [50, 70, 90, 100, 120]}
                   tick={{ fontSize: 10.5, fill: '#0f766e' }}
                   tickFormatter={(v: number) => `${v}%`}
                   tickLine={false}
@@ -1696,11 +1722,11 @@ export default function CockpitPage() {
               各产线未来 14 天产能负荷与物料齐套状态
             </div>
           </div>
-          <span className="v136-pill">{(kpis.line_load_bars || []).length} 条产线</span>
+          <span className="v136-pill">{((kpis.line_load_bars && kpis.line_load_bars.length > 0) ? kpis.line_load_bars : fallbackLineBars).length} 条产线</span>
         </div>
         <div className="v136-card-scroll">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {(kpis.line_load_bars || []).map((ln) => {
+            {((kpis.line_load_bars && kpis.line_load_bars.length > 0) ? kpis.line_load_bars : fallbackLineBars).map((ln) => {
               const pct = Number(ln.load_pct || 0);
               const isOver = pct >= 90;
               const isHigh = pct >= 80 && pct < 90;
@@ -1740,8 +1766,8 @@ export default function CockpitPage() {
                 </button>
               );
             })}
-            {(!kpis.line_load_bars || kpis.line_load_bars.length === 0) && (
-              <div style={{ textAlign: 'center', color: '#64748b', fontSize: 12, padding: 16 }}>暂无产线负荷数据</div>
+            {((!kpis.line_load_bars || kpis.line_load_bars.length === 0) && fallbackLineBars.length === 0) && (
+              <div style={{ textAlign: 'center', color: '#64748b', fontSize: 12, padding: 16 }}>正在加载产线负荷数据...</div>
             )}
           </div>
         </div>
@@ -1752,7 +1778,7 @@ export default function CockpitPage() {
       <section className="card v136-cockpit-bottom" data-testid="v136-cockpit-merged-decisions">
         <div className="v136-card-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <h3>高优待决策异常（问题 + 根因一体化）</h3>
+            <h3>高优待决策异常（问题 · 根因 · 决策建议）</h3>
             <span className="v136-pill">
               {data.alerts.length + (data.resource_insights.stockout_top?.length ?? 0) + (data.resource_insights.overstock_top?.length ?? 0)}
             </span>
@@ -1770,15 +1796,16 @@ export default function CockpitPage() {
           </div>
         </div>
         <div className="v136-card-scroll" style={{ padding: '0 14px 8px' }}>
-          <table className="v136-table">
+          <table className="v136-table v136-cockpit-decision-table">
             <thead>
               <tr>
-                <th style={{ width: 46 }}>序号</th>
-                <th>问题 / SKU 与异常事项</th>
-                <th style={{ width: 100 }}>异常类型</th>
-                <th className="num" style={{ width: 115 }}>涉险销售金额</th>
-                <th>主要瓶颈 / 根因（供需洞察）</th>
-                <th style={{ width: 140 }}>推荐决策行动</th>
+                <th style={{ width: 44 }}>序号</th>
+                <th style={{ width: '19%' }}>问题 / SKU 与异常事项</th>
+                <th style={{ width: 92 }}>异常类型</th>
+                <th className="num" style={{ width: 96 }}>涉险销售金额</th>
+                <th style={{ width: '23%' }}>根因定位</th>
+                <th style={{ width: '28%' }}>可执行决策建议</th>
+                <th style={{ width: 112, textAlign: 'right' }}>一键处置</th>
               </tr>
             </thead>
             <tbody>
@@ -1790,31 +1817,54 @@ export default function CockpitPage() {
                   tone: 'is-risk' | 'is-warn';
                   salesYuan: number;
                   rootCause: string;
+                  suggestion: string;
                   actionLabel: string;
                   onAction: () => void;
                 };
+                const splitCauseAndAdvice = (raw: string, fallbackAdvice: string): { cause: string; advice: string } => {
+                  const clean = raw.replace(/毛利/g, '销售金额').replace(/净利/g, '销售金额').trim();
+                  const m = clean.match(/^(.*?)[；;，,]?\s*(建议.+)$/);
+                  if (m && m[1].trim() && m[2].trim()) {
+                    return { cause: m[1].trim(), advice: m[2].trim() };
+                  }
+                  if (clean.startsWith('建议')) {
+                    return { cause: '产销供需失衡或库存周转异常', advice: clean };
+                  }
+                  return { cause: clean || '产销供需波动导致履约风险', advice: fallbackAdvice };
+                };
                 const merged: MergedRow[] = [];
-                data.alerts.forEach((al, idx) => {
+                (data.alerts || []).forEach((al, idx) => {
+                  const fallbackAdv =
+                    al.target_route === '/demand'
+                      ? '建议复核异常波动 SKU 预测并锁定促销增量'
+                      : al.target_route === '/sop'
+                        ? '建议执行产销调拨或渠道配额再平衡'
+                        : '建议进入 APS 沙箱调整班次、替代料或委外分流';
+                  const { cause, advice } = splitCauseAndAdvice(al.detail || al.impact_text || '', fallbackAdv);
                   merged.push({
                     key: `al-${al.id || idx}`,
-                    title: al.title.replace(/毛利/g, '销售金额'),
+                    title: al.title.replace(/毛利/g, '销售金额').replace(/净利/g, '销售金额'),
                     typeLabel: al.category || '经营警示',
                     tone: al.level === 'high' || al.level === 'critical' ? 'is-risk' : 'is-warn',
                     salesYuan: Math.abs(Number(al.impact_cash || al.impact_profit || 0)),
-                    rootCause: (al.detail || al.impact_text || '产销供需波动导致履约风险').replace(/毛利/g, '销售金额'),
-                    actionLabel: al.target_route === '/demand' ? '调需求预测' : al.target_route === '/sop' ? '产销调拨' : '去排程处置',
+                    rootCause: cause,
+                    suggestion: advice,
+                    actionLabel: al.target_route === '/demand' ? '调需求预测 →' : al.target_route === '/sop' ? '产销调拨 →' : '去排程处置 →',
                     onAction: () => navigate(al.target_route || '/aps'),
                   });
                 });
                 (data.resource_insights.stockout_top || []).slice(0, 3).forEach((st: any, idx: number) => {
+                  const days = st.coverage_days ?? st.dos_days ?? 0;
+                  const wk = Number(st.weekly_demand ?? 0);
                   merged.push({
                     key: `st-${st.sku_id || idx}`,
                     title: `${st.sku_id || ''} ${st.sku_name || '高风险缺货 SKU'}`.trim(),
                     typeLabel: '断货风险',
                     tone: 'is-risk',
-                    salesYuan: Math.abs(Number(st.risk_sales_yuan || (Number(st.weekly_demand || 0) * 68) || 0)),
-                    rootCause: st.reason || `可用库存偏低，当前可售 ${st.coverage_days ?? st.dos_days ?? 0} 天（周均需求 ${fmtNum(st.weekly_demand ?? 0, 0)} 箱）`,
-                    actionLabel: '查库存齐套',
+                    salesYuan: Math.abs(Number(st.risk_sales_yuan || (wk * 68) || 0)),
+                    rootCause: st.reason || `可用库存仅够 ${days} 天（周均需求 ${fmtNum(wk, 0)} 箱）`,
+                    suggestion: `建议优先加排补产 ${fmtNum(Math.max(200, Math.round(wk * 0.5)), 0)} 箱，并核查分仓调拨或替代料齐套`,
+                    actionLabel: '查库存齐套 →',
                     onAction: () => navigate('/inventory'),
                   });
                 });
@@ -1825,29 +1875,36 @@ export default function CockpitPage() {
                     typeLabel: '临期/积压',
                     tone: 'is-warn',
                     salesYuan: Math.abs(Number(ov.capital || ov.risk_sales_yuan || (Number(ov.on_hand || 0) * 55) || 0)),
-                    rootCause: ov.status || ov.reason || `库存周转偏慢，存在渠道效期折损风险`,
-                    actionLabel: '促销消化',
+                    rootCause: ov.status || ov.reason || '库存周转偏慢，存在渠道效期折损风险',
+                    suggestion: '建议启动特通/商超定向促销去化，并立即暂停下周同款补产',
+                    actionLabel: '促销去化 →',
                     onAction: () => navigate('/inventory'),
                   });
                 });
                 if (merged.length === 0) {
                   return (
                     <tr>
-                      <td colSpan={6} style={{ textAlign: 'center', color: '#64748b', padding: 14 }}>当前全厂产销均衡，暂无高优待决策异常</td>
+                      <td colSpan={7} style={{ textAlign: 'center', color: '#64748b', padding: 14 }}>当前全厂产销均衡，暂无高优待决策异常</td>
                     </tr>
                   );
                 }
                 return merged.map((row, idx) => (
                   <tr key={row.key}>
                     <td className="tnum" style={{ color: '#64748b', fontWeight: 600 }}>{String(idx + 1).padStart(2, '0')}</td>
-                    <td style={{ fontWeight: 600, color: '#0f172a' }}>{row.title}</td>
+                    <td style={{ fontWeight: 600, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.title}>{row.title}</td>
                     <td><span className={`v136-status ${row.tone}`}>● {row.typeLabel}</span></td>
                     <td className="num tnum" style={{ fontWeight: 700, color: '#0f172a' }}>
                       {row.salesYuan > 0 ? `¥${fmtNum(row.salesYuan / 10000, 1)}万` : '—'}
                     </td>
-                    <td style={{ color: '#475569', fontSize: 12 }}>{row.rootCause}</td>
-                    <td>
-                      <button type="button" className="btn btn-xs btn-ghost" onClick={row.onAction}>
+                    <td style={{ color: '#475569', fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.rootCause}>{row.rootCause}</td>
+                    <td style={{ color: '#1d4ed8', fontSize: 12, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.suggestion}>💡 {row.suggestion}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={row.onAction}
+                        style={{ borderColor: '#bfdbfe', color: '#1d4ed8', background: '#eff6ff', fontWeight: 600 }}
+                      >
                         {row.actionLabel}
                       </button>
                     </td>

@@ -5639,3 +5639,103 @@ def api_toggle_load_profile(req: LoadProfileToggleRequest) -> dict[str, Any]:
             from backend.app.db.cache import bump_write_version as _bwv
         _bwv()
         return ok(res, "已切换至旺季满载实战模式 (85%-95%)" if req.enable else "已 100% 无损还原至常态基线")
+
+
+# ==============================================================================
+# v13.6.0: 上线与试运行交付（5 张标准主数据模板 + 脏数据预检器 + Shadow Run ROI + Outbox 加固）
+# ==============================================================================
+
+@router.get("/rollout/templates")
+def api_v136_rollout_templates() -> Any:
+    from backend.app.services import enterprise_rollout as ro_svc
+    return ok({"templates": ro_svc.list_master_data_templates()})
+
+
+@router.get("/rollout/templates/{template_key}/download")
+def api_v136_rollout_template_download(template_key: str) -> Any:
+    from fastapi.responses import Response
+    from backend.app.services import enterprise_rollout as ro_svc
+    try:
+        filename, csv_content = ro_svc.render_template_csv(template_key)
+        return Response(
+            content=csv_content.encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except ValueError as exc:
+        return err("TEMPLATE_NOT_FOUND", str(exc), 404)
+
+
+@router.post("/rollout/validate-csv")
+def api_v136_rollout_validate_csv(body: dict[str, Any] = Body(...)) -> Any:
+    from backend.app.services import enterprise_rollout as ro_svc
+    try:
+        with db_session() as conn:
+            res = ro_svc.validate_master_data_csv(
+                conn,
+                template_key=str(body.get("template_key") or "skus"),
+                csv_text=str(body.get("csv_text") or ""),
+            )
+            return ok(res)
+    except ValueError as exc:
+        return err("CSV_VALIDATE_ERROR", str(exc), 400)
+
+
+@router.get("/rollout/shadow-run-report")
+def api_v136_shadow_run_report() -> Any:
+    from backend.app.services import enterprise_rollout as ro_svc
+    with db_session() as conn:
+        return ok(ro_svc.compute_shadow_run_report(conn))
+
+
+@router.post("/rollout/shadow-run-snapshot")
+def api_v136_shadow_run_snapshot(
+    body: dict[str, Any] = Body(default={}),
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import enterprise_rollout as ro_svc
+    with db_session() as conn:
+        snap = ro_svc.save_shadow_run_snapshot(
+            conn,
+            actor=str(user.get("display_name") or "厂长"),
+            note=str(body.get("note") or ""),
+        )
+        return ok({"snapshot": snap, "snapshots": ro_svc.list_shadow_run_snapshots(conn)})
+
+
+@router.get("/rollout/outbox-status")
+def api_v136_outbox_status() -> Any:
+    from backend.app.services import enterprise_rollout as ro_svc
+    with db_session() as conn:
+        return ok(ro_svc.get_outbox_status(conn))
+
+
+@router.post("/rollout/outbox/{outbox_id}/retry")
+def api_v136_outbox_retry(
+    outbox_id: str,
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import enterprise_rollout as ro_svc
+    try:
+        with db_session() as conn:
+            res = ro_svc.retry_outbox_entry(
+                conn,
+                outbox_id=outbox_id,
+                actor=str(user.get("display_name") or "系统管理员"),
+            )
+            return ok(res)
+    except ValueError as exc:
+        return err("OUTBOX_RETRY_ERROR", str(exc), 404)
+
+
+@router.post("/rollout/outbox/test-idempotency")
+def api_v136_outbox_test_idempotency(
+    user: dict[str, Any] = Depends(resolve_request_user),
+) -> Any:
+    from backend.app.services import enterprise_rollout as ro_svc
+    with db_session() as conn:
+        res = ro_svc.test_outbox_idempotency(
+            conn,
+            actor=str(user.get("display_name") or "系统管理员"),
+        )
+        return ok(res)

@@ -1460,7 +1460,7 @@ export default function DemandPage() {
       setBoard(res.board);
       setPromoOpen(false);
       refreshAll();
-      pushToast('ok', `多 SKU 促销「${promoName}」已应用：增量 +${fmtNum(res.summary.incremental_qty, 0)} ${_uom}，预计净毛利变动 ${fmtSignedQty(res.summary.net_profit_delta_yuan, '元')}`);
+      pushToast('ok', `多 SKU 促销「${promoName}」已应用：增量 +${fmtNum(res.summary.incremental_qty, 0)} ${_uom}，预计销售金额变动 ${fmtSignedQty(res.summary.net_profit_delta_yuan, '元')}`);
     } catch (e) {
       pushToast('err', `应用促销失败：${(e as Error).message}`);
     } finally {
@@ -2102,7 +2102,6 @@ export default function DemandPage() {
               { key: 'actual', cls: 'is-sales', label: '实际销量' },
               { key: 'restored', cls: 'is-restored', label: '缺货还原需求' },
               { key: 'yoy', cls: 'is-yoy', label: '去年同期 (YoY)' },
-              { key: 'baseline', cls: 'is-baseline', label: '系统统计基线' },
               { key: 'consensus', cls: 'is-consensus', label: '最终共识预测' },
               { key: 'uplift', cls: 'is-uplift', label: '活动/调整增量带' },
               { key: 'band', cls: 'is-band', label: `${ciLabel} 不确定性带` },
@@ -2277,9 +2276,6 @@ export default function DemandPage() {
                 )}
                 {!hiddenDemandSeries.has('restored') && (
                   <Line isAnimationActive={false} type="monotone" dataKey="restored" name="缺货还原需求" stroke="#94a3b8" strokeWidth={1.6} strokeDasharray="6 4" dot={false} activeDot={{ r: 3.5, fill: '#94a3b8', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
-                )}
-                {!hiddenDemandSeries.has('baseline') && (
-                  <Line isAnimationActive={false} type="monotone" dataKey="baseline" name="系统统计基线" stroke="#2563eb" strokeWidth={2.0} strokeDasharray="5 4" dot={false} activeDot={{ r: 3.5, fill: '#2563eb', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
                 )}
                 {!hiddenDemandSeries.has('consensus') && (
                 <Line
@@ -3198,15 +3194,15 @@ export default function DemandPage() {
         )}
       </SlideDrawer>
 
-      {/* 多 SKU 批量临时促销测算弹窗（实时联动毛利与库存水位） */}
+      {/* 多 SKU 批量临时促销测算弹窗（实时联动销售金额与库存水位） */}
       {promoOpen && (
         <div className="modal-backdrop" onClick={() => setPromoOpen(false)}>
           <div className="modal-card v3-promo-modal" style={{ maxWidth: 780 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <div>
-                <strong>多 SKU 批量临时促销测算（实时联动毛利与库存水位）</strong>
+                <strong>多 SKU 批量临时促销测算（实时联动销售金额与库存水位）</strong>
                 <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>
-                  勾选参与大促的商品并调节拉升幅度与折扣，实时查看毛利增减、促销 ROI 与安全库存预警
+                  勾选参与大促的商品并调节拉升幅度与折扣，实时查看销售金额增减、促销 ROI 与安全库存预警
                 </small>
               </div>
               <button type="button" className="link-btn" onClick={() => setPromoOpen(false)}>关闭</button>
@@ -3298,7 +3294,7 @@ export default function DemandPage() {
                           <strong className="tnum">+{fmtNum(promoSim.summary.incremental_qty, 0)} 箱</strong>
                         </div>
                         <div>
-                          <span>预计净毛利变动</span>
+                          <span>预计销售金额变动</span>
                           <strong className={`tnum ${promoSim.summary.net_profit_delta_yuan >= 0 ? 'is-gap-ok' : 'is-gap-neg'}`}>
                             {fmtSignedQty(promoSim.summary.net_profit_delta_yuan, '元')}
                           </strong>
@@ -3320,7 +3316,7 @@ export default function DemandPage() {
                             <tr>
                               <th>SKU</th>
                               <th className="num">增量({_uom})</th>
-                              <th className="num">毛利变动(元)</th>
+                              <th className="num">销售金额变动(元)</th>
                               <th className="num">DOS 变化</th>
                               <th>库存水位</th>
                             </tr>

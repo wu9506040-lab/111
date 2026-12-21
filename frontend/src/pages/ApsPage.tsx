@@ -603,7 +603,7 @@ export default function ApsPage() {
     }
     const stamp = new Date().toISOString().slice(0, 10);
     const rows = [
-      ['状态', '工单号', '商品名称', '缺料原物料', '建议/已批替代料', '额外成本(元)', '毛利影响(pt)', '质量/审批说明'],
+      ['状态', '工单号', '商品名称', '缺料原物料', '建议/已批替代料', '额外成本(元)', '销售金额影响(pt)', '质量/审批说明'],
       ...opts.map((o) => [
         '待审批解锁', o.mo_id, o.sku_name, o.primary_material_name, o.alt_material_name,
         o.total_cost_delta_yuan, o.margin_impact_pt, o.quality_note || o.unlock_status,
@@ -3838,7 +3838,7 @@ export default function ApsPage() {
       <SlideDrawer
         open={aiRecsOpen}
         title={`AI 智能排程调度推荐（${effectiveData?.ai_recommendations?.length ?? 0} 条）`}
-        subtitle="一键拉起平行推演对比 OTD、CIP 省时与毛利变化；建议应用自动拍快照可回滚"
+        subtitle="一键拉起平行推演对比 OTD、CIP 省时与销售金额变化；建议应用自动拍快照可回滚"
         width={560}
         onClose={() => setAiRecsOpen(false)}
       >
@@ -3846,7 +3846,7 @@ export default function ApsPage() {
           <div className="v3-panel-head">
             <div>
               <h3>AI 智能排程调度推荐</h3>
-              <small>一键拉起平行推演对比 OTD、CIP 省时与毛利变化</small>
+              <small>一键拉起平行推演对比 OTD、CIP 省时与销售金额变化</small>
             </div>
           </div>
           <div className="v3-rec-list">
@@ -4029,7 +4029,7 @@ export default function ApsPage() {
                   <strong style={{ fontSize: 13, color: '#0f172a' }}>🔍 白盒因果追溯 & 一键救火试算</strong>
                   {peggingTrace?.demand_pegging && (
                     <span style={{ fontSize: 11, color: '#475569' }}>
-                      渠道：{peggingTrace.demand_pegging.channel_owner} · 毛利贡献 ¥{fmtNum(peggingTrace.demand_pegging.gross_margin_yuan, 0)}
+                      渠道：{peggingTrace.demand_pegging.channel_owner} · 预计销售金额 ¥{fmtNum(peggingTrace.demand_pegging.revenue_yuan ?? peggingTrace.demand_pegging.gross_margin_yuan, 0)}
                     </span>
                   )}
                 </div>
@@ -4830,7 +4830,7 @@ export default function ApsPage() {
                               onChange={(e) => setDegradeSpeedPct(Math.max(40, Math.min(95, Number(e.target.value) || 70)))}
                               style={{ width: 54, margin: '0 4px', padding: '1px 4px' }}
                             />
-                            % 节拍恢复连续生产（适合高毛利急单临时顶产）
+                            % 节拍恢复连续生产（适合高销售额急单临时顶产）
                           </small>
                         </div>
                         <button
@@ -5399,7 +5399,7 @@ export default function ApsPage() {
         open={foodEconOpen}
         onClose={() => setFoodEconOpen(false)}
         title="峰谷电价节能账单与替代 BOM 测算"
-        subtitle="针对烘焙/油炸/冷链等高能耗产线做谷电排程测算，并对缺料工单评估包材/原料替代成本与毛利影响"
+        subtitle="针对烘焙/油炸/冷链等高能耗产线做谷电排程测算，并对缺料工单评估包材/原料替代成本与销售金额影响"
         width={680}
       >
         {foodEconLoading && !foodEconData ? (
@@ -5467,7 +5467,7 @@ export default function ApsPage() {
                       <th>工单 / SKU</th>
                       <th>缺料 → 建议替代料</th>
                       <th className="num">额外成本</th>
-                      <th className="num">毛利影响</th>
+                      <th className="num">销售金额影响</th>
                       <th>操作与说明</th>
                     </tr>
                   </thead>

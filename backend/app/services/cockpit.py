@@ -1187,6 +1187,19 @@ def _compute_cockpit_overview(
         "future8_weeks": len(future_weeks),
         "safety_stock_days": ss_days,
         "safety_stock_qty": safety_stock,
+        "kitting_rate_pct": round((fill_total_jobs - material_gap_orders) / fill_total_jobs * 100.0, 1) if fill_total_jobs > 0 else 100.0,
+        "bottleneck_line_code": str(bottleneck.get("line_code") or "") if bottleneck else "",
+        "bottleneck_line_name": str(bottleneck.get("line_name") or "产线均衡") if bottleneck else "产线均衡",
+        "bottleneck_load_pct": round(float(bottleneck.get("load_pct") or active_aps.get("load_pct") or 0.0), 1) if bottleneck else round(float(active_aps.get("load_pct") or 0.0), 1),
+        "aps_setup_cip_hours": round(float(active_aps.get("setup_hours") or 0.0) + float(active_aps.get("cip_hours") or 0.0), 1),
+        "line_load_bars": [
+            {
+                "line_code": str(x.get("line_code") or ""),
+                "line_name": str(x.get("line_name") or ""),
+                "load_pct": round(float(x.get("load_pct") or 0.0), 1),
+            }
+            for x in _line_summaries[:7]
+        ],
     }
 
     # 6) 100% 动态提炼 Top 风险与今日行动建议（与全站 V3 SSOT 100% 同源）

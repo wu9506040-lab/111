@@ -18,6 +18,9 @@ const CockpitPage = lazy(() => import('./pages/CockpitPage'));
 const DemandPage = lazy(() => import('./pages/DemandPage'));
 const ConfigCenterPage = lazy(() => import('./pages/ConfigCenterPage'));
 const SopPage = lazy(() => import('./pages/SopPage'));
+const MpsPage = lazy(() => import('./pages/MpsPage'));
+const InventoryKittingPage = lazy(() => import('./pages/InventoryKittingPage'));
+const DecisionCenterPage = lazy(() => import('./pages/DecisionCenterPage'));
 
 interface FreshnessLine {
   key: string; label: string; status: string;
@@ -27,75 +30,19 @@ interface FreshnessLine {
 interface NavItem {
   path: string;
   label: string;
-  shortLabel: string;
-  icon: 'cockpit' | 'demand' | 'sop' | 'aps' | 'config';
+  permPath: string;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { path: '/', label: '经营总览', shortLabel: '总览', icon: 'cockpit' },
-  { path: '/demand', label: '销售预测', shortLabel: '预测', icon: 'demand' },
-  { path: '/sop', label: '库存健康', shortLabel: '库存', icon: 'sop' },
-  { path: '/aps', label: '智能排产 (MPS/APS)', shortLabel: '排产', icon: 'aps' },
-  { path: '/config', label: '系统设置', shortLabel: '设置', icon: 'config' },
+  { path: '/', label: '经营总览', permPath: '/' },
+  { path: '/demand', label: '需求预测', permPath: '/demand' },
+  { path: '/sop', label: '产销平衡', permPath: '/sop' },
+  { path: '/mps', label: '主生产计划 (MPS)', permPath: '/aps' },
+  { path: '/aps', label: '高级排程 (APS)', permPath: '/aps' },
+  { path: '/inventory', label: '库存齐套', permPath: '/sop' },
+  { path: '/decisions', label: '异常决策中心', permPath: '/' },
 ];
 
-function RailIcon({ name }: { name: NavItem['icon'] }) {
-  const common = {
-    width: 18,
-    height: 18,
-    viewBox: '0 0 24 24',
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.85,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-    'aria-hidden': true as const,
-  };
-  switch (name) {
-    case 'cockpit':
-      return (
-        <svg {...common}>
-          <rect x="3" y="3" width="8" height="8" rx="2" />
-          <rect x="13" y="3" width="8" height="5" rx="2" />
-          <rect x="13" y="10" width="8" height="11" rx="2" />
-          <rect x="3" y="13" width="8" height="8" rx="2" />
-        </svg>
-      );
-    case 'demand':
-      return (
-        <svg {...common}>
-          <path d="M3 19h18" />
-          <path d="M4 15l5-5 4 3 7-8" />
-          <path d="M16 5h4v4" />
-        </svg>
-      );
-    case 'sop':
-      return (
-        <svg {...common}>
-          <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" />
-          <path d="M12 12l8-4.5" />
-          <path d="M12 12v9" />
-          <path d="M12 12L4 7.5" />
-        </svg>
-      );
-    case 'aps':
-      return (
-        <svg {...common}>
-          <rect x="3" y="4" width="18" height="16" rx="2" />
-          <path d="M3 9h18" />
-          <path d="M7 13h6" />
-          <path d="M10 17h7" />
-        </svg>
-      );
-    case 'config':
-      return (
-        <svg {...common}>
-          <circle cx="12" cy="12" r="3" />
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-        </svg>
-      );
-  }
-}
 
 function RequireRole({
   path,
@@ -144,7 +91,6 @@ function ShellLayout() {
     refreshAll,
   } = useAppContext();
 
-  const [railExpanded, setRailExpanded] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [freshOpen, setFreshOpen] = useState(false);
   const [freshLines, setFreshLines] = useState<FreshnessLine[]>([]);
@@ -161,8 +107,6 @@ function ShellLayout() {
   const [activeJob, setActiveJob] = useState<{ job_id: string; title: string; progress_pct: number; stage_label: string; status: string } | null>(null);
   const allowedRoutes = currentUser.allowed_routes || ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'];
   const inGovernance = pathname === '/config' || pathname === '/governance';
-  const activeNav = NAV_ITEMS.find((n) => n.path === pathname);
-  const crumbTail = inGovernance ? '系统设置' : activeNav?.label || '经营总览';
 
   const openFreshness = () => {
     setFreshOpen(true);
@@ -282,196 +226,189 @@ function ShellLayout() {
   }, [aiOpen, setAiOpen]);
 
   return (
-    <div className="app-shell v125-shell">
+    <div className="app-shell v136-top-shell">
       <a href="#main-content" className="skip-link">跳转到主内容区</a>
-      {/* 1 级全局左侧极简导航轨（64px 默认 / 196px 展开） */}
-      <aside className={`v125-rail ${railExpanded ? 'is-expanded' : ''}`} aria-label="一级工作台导航">
-        <button
-          type="button"
-          className="v125-rail-brand"
-          onClick={() => navigate('/')}
-          title={BRAND.name}
-        >
-          <span className="brand-mark">{BRAND.logoChar}</span>
-          {railExpanded && <span className="v125-rail-brand-text">{BRAND.shortName}</span>}
-        </button>
-
-        <nav className="v125-rail-nav" aria-label="一级工作台">
-          {NAV_ITEMS.map((item) => {
-            const allowed = allowedRoutes.includes(item.path);
-            const active = item.path === '/config' ? inGovernance : pathname === item.path;
-            return (
+      <div className="v136-stage">
+        <header className="v136-hdr-wrap" data-v125-topbar="1" data-v136-topbar="1">
+          <div className="v136-hdr-top">
+            <div className="v125-hdr-left">
               <button
-                key={item.path}
                 type="button"
-                className={`v125-rail-item ${active ? 'active' : ''}`}
-                style={allowed ? undefined : { opacity: 0.42 }}
-                title={allowed ? item.label : `当前角色「${currentUser.role}」无权访问此页面`}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => {
-                  if (!allowed) {
-                    pushToast('warn', `当前身份「${currentUser.role}」无权进入「${item.label}」，请切换对应岗位账号`);
-                    return;
-                  }
-                  navigate(item.path);
-                }}
+                className="v136-brand-btn"
+                onClick={() => navigate('/')}
+                title={BRAND.name}
               >
-                <span className="v125-rail-icon"><RailIcon name={item.icon} /></span>
-                <span className="v125-rail-label">{railExpanded ? item.label : item.shortLabel}</span>
+                <span className="brand-mark">{BRAND.logoChar}</span>
+                <span className="v125-crumb-org">{meta?.enterprise.enterprise_name || BRAND.workspaceFallback}</span>
               </button>
-            );
-          })}
-        </nav>
 
-        <div className="v125-rail-foot">
-          <button
-            type="button"
-            className="v125-rail-toggle"
-            data-rail-toggle="1"
-            onClick={() => setRailExpanded((v) => !v)}
-            title={railExpanded ? '收起导航栏' : '展开导航栏'}
-            aria-label={railExpanded ? '收起导航栏' : '展开导航栏'}
-          >
-            <span aria-hidden="true">{railExpanded ? '⇤' : '⇥'}</span>
-            {railExpanded && <span>收起侧栏</span>}
-          </button>
-        </div>
-      </aside>
+              <span className="v125-hdr-div" aria-hidden="true" />
 
-      {/* 右侧主工作区：单行 48px 上下文顶栏 + 沙盘条 + 页面内容 */}
-      <div className="v125-stage">
-        <header className="v125-hdr-single" data-v125-topbar="1">
-          <div className="v125-hdr-left">
-            <div className="v125-crumb" title={`${meta?.enterprise.enterprise_name || BRAND.workspaceFallback} / ${crumbTail}`}>
-              <span className="v125-crumb-org">{meta?.enterprise.enterprise_name || BRAND.workspaceFallback}</span>
-              <span className="crumb-sep">/</span>
-              <strong className="v125-crumb-cur">{crumbTail}</strong>
+              <div className="hdr-meta">
+                <select className="ctx-select ctx-select-sm" aria-label="工厂范围选择" value={factory} onChange={(e) => setFactory(e.target.value)} title="工厂范围">
+                  <option value="all">全部工厂</option>
+                  {(meta?.factories || []).map((f) => (
+                    <option key={f.factory_code} value={f.factory_code}>
+                      {f.factory_code} · {f.factory_name}
+                    </option>
+                  ))}
+                </select>
+                <span className="hdr-asof tnum" title="计划基准日">基准日 {meta?.enterprise.as_of_date || '—'}</span>
+              </div>
             </div>
 
-            <span className="v125-hdr-div" aria-hidden="true" />
-
-            <div className="hdr-meta">
-              <select className="ctx-select ctx-select-sm" aria-label="工厂范围选择" value={factory} onChange={(e) => setFactory(e.target.value)} title="工厂范围">
-                <option value="all">全部工厂</option>
-                {(meta?.factories || []).map((f) => (
-                  <option key={f.factory_code} value={f.factory_code}>
-                    {f.factory_code} · {f.factory_name}
-                  </option>
-                ))}
-              </select>
-              <span className="hdr-asof tnum" title="计划基准日">基准日 {meta?.enterprise.as_of_date || '—'}</span>
-            </div>
-          </div>
-
-          <div className="v125-hdr-right">
-            {activeJob && (
-              <span className="pill pill-brand tnum" title={activeJob.stage_label}>
-                后台计算 {activeJob.progress_pct}%
-              </span>
-            )}
-
-            <button
-              type="button"
-              className="env-entry-btn"
-              data-open-weather-btn="1"
-              onClick={() => setWeatherOpen(true)}
-              title="天气中心：查看实时天气与预测因子"
-            >
-              <span aria-hidden="true">☀</span> 天气
-            </button>
-
-            <button
-              type="button"
-              className={`env-entry-btn ${intelSummary && intelSummary.attention_count > 0 ? 'has-alert' : ''}`}
-              data-open-intel-btn="1"
-              onClick={() => setIntelOpen(true)}
-              title="行业情报雷达：原料、冷链、政策与消费异动"
-            >
-              <span aria-hidden="true">◉</span> 雷达
-              {intelSummary && intelSummary.attention_count > 0 && (
-                <span
-                  className={`env-badge ${intelSummary.red_count > 0 ? 'is-red' : 'is-orange'}`}
-                  data-intel-badge="1"
-                  title={`红色预警 ${intelSummary.red_count} 条 · 橙色关注 ${intelSummary.orange_count} 条`}
-                >
-                  {intelSummary.attention_count}
+            <div className="v125-hdr-right">
+              {activeJob && (
+                <span className="pill pill-brand tnum" title={activeJob.stage_label}>
+                  后台计算 {activeJob.progress_pct}%
                 </span>
               )}
-            </button>
 
-            <button type="button" className="v125-hdr-link" onClick={openFreshness} title="WMS 库存 / ERP 订单 / 预测数据鲜度">
-              鲜度
-            </button>
-
-            <span className="v125-hdr-div" aria-hidden="true" />
-
-            <button
-              type="button"
-              className={`btn btn-sim-entry ${sandbox.active ? 'is-active' : ''}`}
-              data-open-sandbox-btn="1"
-              data-sandbox-entry-btn="1"
-              onClick={() => {
-                const autoJump = meta?.policy_ui?.sandbox_auto_navigate_aps ?? true;
-                if (sandbox.active) {
-                  if (autoJump && pathname !== '/aps') {
-                    navigate('/aps');
-                    setSandboxComposerOpen(true);
-                  } else {
-                    setSandboxComposerOpen(!sandbox.composerOpen);
-                  }
-                } else {
-                  void startSandbox(true);
-                  if (autoJump && pathname !== '/aps') {
-                    navigate('/aps');
-                  }
-                }
-              }}
-              title="多因子推演沙箱：组合推演并对比正式基线，确认后才落地"
-            >
-              {sandbox.active ? `沙箱中 (${(sandbox.data?.basket?.length ?? 0) > 0 ? sandbox.data?.basket?.length : (sandbox.data?.ops_count ?? 0)})` : '多因子沙箱'}
-            </button>
-
-            <button
-              type="button"
-              className={`btn-ai-pill ${aiOpen ? 'on' : ''}`}
-              onClick={() => setAiOpen(!aiOpen)}
-              title="快捷键 Ctrl+K 呼出 AI 决策助手"
-            >
-              <SparklesIcon size={13} />
-              AI 助手
-            </button>
-
-            <NotificationCenter />
-
-            {users.length > 0 ? (
-              <select
-                className="user-chip"
-                aria-label="切换当前岗位身份"
-                value={currentUser.username}
-                onChange={(e) => {
-                  switchUser(e.target.value).catch((err) => {
-                    pushToast('err', `切换身份失败：${err instanceof Error ? err.message : '未知错误'}`);
-                  });
-                }}
-                title="切换当前角色身份（实时生效岗位权限并记录真实审计人）"
+              <button
+                type="button"
+                className="env-entry-btn"
+                data-open-weather-btn="1"
+                onClick={() => setWeatherOpen(true)}
+                title="天气中心：查看实时天气与预测因子"
               >
-                {users.map((u) => {
-                  const shortName = u.display_name.replace(/（.*?）/g, '').trim();
-                  return (
-                    <option key={u.username} value={u.username}>
-                      {shortName} · {u.role}
-                    </option>
-                  );
-                })}
-              </select>
-            ) : (
-              <span className="user-chip user-chip-static">{currentUser.display_name} · {currentUser.role}</span>
-            )}
+                <span aria-hidden="true">☀</span> 天气
+              </button>
 
-            <button type="button" className="v125-hdr-link" onClick={() => setLoginOpen(true)} title="账号密码登录">
-              登录
-            </button>
+              <button
+                type="button"
+                className={`env-entry-btn ${intelSummary && intelSummary.attention_count > 0 ? 'has-alert' : ''}`}
+                data-open-intel-btn="1"
+                onClick={() => setIntelOpen(true)}
+                title="行业情报雷达：原料、冷链、政策与消费异动"
+              >
+                <span aria-hidden="true">◉</span> 雷达
+                {intelSummary && intelSummary.attention_count > 0 && (
+                  <span
+                    className={`env-badge ${intelSummary.red_count > 0 ? 'is-red' : 'is-orange'}`}
+                    data-intel-badge="1"
+                    title={`红色预警 ${intelSummary.red_count} 条 · 橙色关注 ${intelSummary.orange_count} 条`}
+                  >
+                    {intelSummary.attention_count}
+                  </span>
+                )}
+              </button>
+
+              <button type="button" className="v125-hdr-link" onClick={openFreshness} title="WMS 库存 / ERP 订单 / 预测数据鲜度">
+                鲜度
+              </button>
+
+              <span className="v125-hdr-div" aria-hidden="true" />
+
+              <button
+                type="button"
+                className={`btn btn-sim-entry ${sandbox.active ? 'is-active' : ''}`}
+                data-open-sandbox-btn="1"
+                data-sandbox-entry-btn="1"
+                onClick={() => {
+                  const autoJump = meta?.policy_ui?.sandbox_auto_navigate_aps ?? true;
+                  if (sandbox.active) {
+                    if (autoJump && pathname !== '/aps') {
+                      navigate('/aps');
+                      setSandboxComposerOpen(true);
+                    } else {
+                      setSandboxComposerOpen(!sandbox.composerOpen);
+                    }
+                  } else {
+                    void startSandbox(true);
+                    if (autoJump && pathname !== '/aps') {
+                      navigate('/aps');
+                    }
+                  }
+                }}
+                title="多因子推演沙箱：组合推演并对比正式基线，确认后才落地"
+              >
+                {sandbox.active ? `沙箱中 (${(sandbox.data?.basket?.length ?? 0) > 0 ? sandbox.data?.basket?.length : (sandbox.data?.ops_count ?? 0)})` : '多因子沙箱'}
+              </button>
+
+              <button
+                type="button"
+                className={`btn-ai-pill ${aiOpen ? 'on' : ''}`}
+                onClick={() => setAiOpen(!aiOpen)}
+                title="快捷键 Ctrl+K 呼出 AI 决策助手"
+              >
+                <SparklesIcon size={13} />
+                AI 助手
+              </button>
+
+              <NotificationCenter />
+
+              {users.length > 0 ? (
+                <select
+                  className="user-chip"
+                  aria-label="切换当前岗位身份"
+                  value={currentUser.username}
+                  onChange={(e) => {
+                    switchUser(e.target.value).catch((err) => {
+                      pushToast('err', `切换身份失败：${err instanceof Error ? err.message : '未知错误'}`);
+                    });
+                  }}
+                  title="切换当前角色身份（实时生效岗位权限并记录真实审计人）"
+                >
+                  {users.map((u) => {
+                    const shortName = u.display_name.replace(/（.*?）/g, '').trim();
+                    return (
+                      <option key={u.username} value={u.username}>
+                        {shortName} · {u.role}
+                      </option>
+                    );
+                  })}
+                </select>
+              ) : (
+                <span className="user-chip user-chip-static">{currentUser.display_name} · {currentUser.role}</span>
+              )}
+
+              <button
+                type="button"
+                className={`v125-hdr-link ${inGovernance ? 'is-active' : ''}`}
+                onClick={() => {
+                  if (!allowedRoutes.includes('/config')) {
+                    pushToast('warn', `当前身份「${currentUser.role}」无权进入系统设置`);
+                    return;
+                  }
+                  navigate('/config');
+                }}
+                title="系统设置与主数据配置"
+              >
+                ⚙ 设置
+              </button>
+
+              <button type="button" className="v125-hdr-link" onClick={() => setLoginOpen(true)} title="账号密码登录">
+                登录
+              </button>
+            </div>
           </div>
+
+          <nav className="v136-nav-bar" aria-label="一级工作台" data-testid="v136-top-nav">
+            {NAV_ITEMS.map((item) => {
+              const allowed = item.permPath === '/' || allowedRoutes.includes(item.permPath);
+              const active = pathname === item.path;
+              return (
+                <button
+                  key={item.path}
+                  type="button"
+                  className={`v136-nav-tab ${active ? 'active' : ''}`}
+                  data-nav-path={item.path}
+                  style={allowed ? undefined : { opacity: 0.42 }}
+                  title={allowed ? item.label : `当前角色「${currentUser.role}」无权访问此页面`}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => {
+                    if (!allowed) {
+                      pushToast('warn', `当前身份「${currentUser.role}」无权进入「${item.label}」，请切换对应岗位账号`);
+                      return;
+                    }
+                    navigate(item.path);
+                  }}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
         </header>
 
         {!isOnline && !isLocalHost && (
@@ -484,7 +421,7 @@ function ShellLayout() {
 
         <div className="shell-body">
           <div className="main-col">
-            <main id="main-content" className="page-scroll">
+            <main id="main-content" className={`page-scroll v136-viewport-main ${inGovernance || sandbox.active ? 'is-scrollable' : 'is-onepage'}`}>
               <ErrorBoundary scope={pathname}>
                 <Suspense fallback={<div className="empty-state">页面模块加载中…</div>}>
                   <Routes>
@@ -513,6 +450,23 @@ function ShellLayout() {
                         </RequireRole>
                       }
                     />
+                    <Route
+                      path="/mps"
+                      element={
+                        <RequireRole path="/aps" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                          <MpsPage />
+                        </RequireRole>
+                      }
+                    />
+                    <Route
+                      path="/inventory"
+                      element={
+                        <RequireRole path="/sop" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                          <InventoryKittingPage />
+                        </RequireRole>
+                      }
+                    />
+                    <Route path="/decisions" element={<DecisionCenterPage />} />
                     <Route path="/execution" element={<Navigate to="/aps" replace />} />
                     <Route
                       path="/config"

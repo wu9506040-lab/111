@@ -557,7 +557,7 @@ export default function SharedPolicyPanel() {
               <div className="policy-field-row">
                 <div className="policy-field-meta">
                   <strong>分渠道保质期允收分级（高端商超 / 电商 / 特通）</strong>
-                  <small>跌破山姆/KA 红线自动提醒改配电商，提前 30 天保毛利</small>
+                  <small>跌破山姆/KA 红线自动提醒改配电商，提前 30 天保销售金额</small>
                 </div>
                 <div className="policy-field-ctrl" style={{ gap: 4 }}>
                   <input

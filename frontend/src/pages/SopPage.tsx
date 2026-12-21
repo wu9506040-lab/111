@@ -298,6 +298,13 @@ function ProjectionTooltip({ active, payload, label }: ChartTooltipProps) {
     ...(pt && pt.no_action < 0
       ? [{ label: '累计断货缺口深度', value: `缺 ${fmtNum(Math.abs(pt.no_action), 0)} 箱`, color: '#dc2626', bold: true }]
       : []),
+    ...(pt?.inflow_yes != null && pt?.inflow_no != null && Math.round(pt.inflow_yes - pt.inflow_no) !== 0
+      ? [{
+          label: pt.inflow_yes > pt.inflow_no ? '+ 方案新增调拨/补产' : '− 方案压减补给',
+          value: `${pt.inflow_yes > pt.inflow_no ? '+' : ''}${fmtNum(pt.inflow_yes - pt.inflow_no, 0)} 箱`,
+          color: '#059669',
+        }]
+      : []),
     {
       label: '采纳方案后期末',
       value: `${fmtNum(pt?.with_plan ?? 0, 0)} 箱`,
@@ -396,7 +403,7 @@ export default function SopPage() {
     }
     const stamp = new Date().toISOString().slice(0, 10);
     const rows = [
-      ['SKU编码', '商品名称', '品类', '主销售渠道', '渠道效期红线', '总保质期(天)', '剩余保质期(天)', '剩余占比(%)', '有效可用(箱)', '临期拦截(箱)', '状态', '建议止损清货渠道', '清仓现金回笼(元)', '较报废少亏(元·非净利)'],
+      ['SKU编码', '商品名称', '品类', '主销售渠道', '渠道效期红线', '总保质期(天)', '剩余保质期(天)', '剩余占比(%)', '有效可用(箱)', '临期拦截(箱)', '状态', '建议止损清货渠道', '清仓现金回笼(元)', '较报废少亏(元)'],
       ...items.map((r) => [
         r.sku_id, r.sku_name, r.category, r.main_channel, r.gate_desc,
         r.total_shelf_life_days, r.remaining_days, r.remaining_ratio_pct,
@@ -1328,8 +1335,8 @@ export default function SopPage() {
                       <div className="v3-decision-sub">{selectedAlert.title} · {selectedAlert.subtitle}</div>
                     </div>
                     <div className="v3-decision-impact tnum">
-                      <span>涉险毛利/资金</span>
-                      <strong>¥{fmtNum(selectedAlert.impact_margin_wan, 1)} 万</strong>
+                      <span>涉险销售金额</span>
+                      <strong>¥{fmtNum(selectedAlert.impact_revenue_wan, 1)} 万</strong>
                     </div>
                   </div>
 
@@ -1362,7 +1369,7 @@ export default function SopPage() {
                       return (
                     <div style={{ width: '100%', height: sopShowBrush ? 232 : 196 }}>
                       <ResponsiveContainer>
-                        <ComposedChart data={liveProjection} margin={{ top: 18, right: 16, left: 0, bottom: sopShowBrush ? 10 : 6 }}>
+                        <ComposedChart data={liveProjection} margin={{ top: 20, right: 20, left: 8, bottom: sopShowBrush ? 12 : 8 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                           {sopAxisLayout.yearBoundaryIndices.map((bi) => (
                             <ReferenceLine
@@ -1412,7 +1419,7 @@ export default function SopPage() {
                             }}
                           />
                           <YAxis tick={{ fontSize: 11, fill: '#64748b' }} width={52} domain={yAxisDomain} />
-                          <Tooltip content={<ProjectionTooltip />} />
+                          <Tooltip content={<ProjectionTooltip />} position={{ y: -28 }} allowEscapeViewBox={{ x: false, y: true }} wrapperStyle={{ zIndex: 60, pointerEvents: 'none' }} />
                           {yAxisDomain[0] < 0 && (
                             <ReferenceArea y1={yAxisDomain[0]} y2={0} fill="#fef2f2" fillOpacity={0.75} />
                           )}
@@ -1616,7 +1623,7 @@ export default function SopPage() {
                   渠道拦截 {expiryBoard?.summary?.blocked_sku_count ?? 0} 个 SKU / {fmtNum(expiryBoard?.summary?.at_risk_expiry_qty ?? 0, 0)} 箱
                 </span>
                 <span className="pill pill-info tnum">
-                  清仓现金回笼 ¥{fmtNum(expiryBoard?.summary?.clearance_recovery_wan ?? 0, 2)} 万（非净利）
+                  清仓现金回笼 ¥{fmtNum(expiryBoard?.summary?.clearance_recovery_wan ?? 0, 2)} 万（现金回笼）
                 </span>
                 <button
                   type="button"
@@ -1640,7 +1647,7 @@ export default function SopPage() {
                     <th className="num">渠道拦截风险</th>
                     <th>状态</th>
                     <th>建议止损渠道</th>
-                    <th className="num" title="清仓回笼现金减去清货费用，表示较直接报废减少的现金损失（非净利润）">较报废少亏</th>
+                    <th className="num" title="清仓回笼现金减去清货费用，表示较直接报废减少的现金损失">较报废少亏</th>
                   </tr>
                 </thead>
                 <tbody>

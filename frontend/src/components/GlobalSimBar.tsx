@@ -224,7 +224,7 @@ function buildMetrics(comp: SandboxComparison | undefined): MetricRow[] {
     },
     {
       key: 'profit',
-      label: '14 天排程净利',
+      label: '14 天预计销售金额',
       unit: '万元',
       formalKey: 'net_profit_wan',
       formalVal: num(f.net_profit_wan),
@@ -1167,7 +1167,7 @@ export default function GlobalSimBar() {
                 <div className="v12-empty-title">还没有组合推演结果</div>
                 <div>
                   左侧事件篮子已准备就绪。点击「开始综合推演」后，这里会并排展示：
-                  <b>正式基线</b>与<b>组合情景</b>在需求、产能负荷、齐套率、OTD、净利与缺口上的差异，以及逐条因子的变化归因。
+                  <b>正式基线</b>与<b>组合情景</b>在需求、产能负荷、齐套率、OTD、预计销售金额与缺口上的差异，以及逐条因子的变化归因。
                 </div>
               </div>
             )}
@@ -1209,8 +1209,8 @@ export default function GlobalSimBar() {
                         </div>
                       )}
                       {dtLoss > 0 && (
-                        <div title={`按产线标准空转人工与设备折旧费率 ¥900/小时核算：${fmtNum(bdH, 1)}h × ¥900/h = ¥${fmtNum(dtLoss, 0)}（已同步扣减净利估算）`}>
-                          <div style={{ color: '#9a3412', fontSize: 11 }}>停机直接损失（已扣净利）</div>
+                        <div title={`按产线标准空转人工与设备折旧费率 ¥900/小时核算：${fmtNum(bdH, 1)}h × ¥900/h = ¥${fmtNum(dtLoss, 0)}（同步计入停机直接成本对账）`}>
+                          <div style={{ color: '#9a3412', fontSize: 11 }}>停机直接损失（空转+折旧）</div>
                           <strong style={{ color: '#dc2626', fontSize: 14 }}>+¥{fmtNum(dtLoss, 0)}</strong>
                         </div>
                       )}
@@ -1261,7 +1261,7 @@ export default function GlobalSimBar() {
                                   cursor: 'pointer',
                                   fontWeight: 600,
                                 }}
-                                title="点击展开 14 天排程净利逐项对账瀑布公式与 SKU/工单明细"
+                                title="点击展开 14 天预计销售金额与排程成本白盒对账明细"
                               >
                                 🔍 对账明细
                               </button>
@@ -1468,7 +1468,7 @@ export default function GlobalSimBar() {
                     <strong>{sc.name}</strong>
                     {sc.kpis?.net_profit_wan !== undefined && (
                       <span className="tnum" style={{ color: '#64748b' }}>
-                        净利 {fmtNum(sc.kpis.net_profit_wan, 1)}万 · OTD {fmtNum(sc.kpis.otd_pct ?? 0, 1)}%
+                        预计销售额 {fmtNum(sc.kpis.net_profit_wan, 1)}万 · OTD {fmtNum(sc.kpis.otd_pct ?? 0, 1)}%
                       </span>
                     )}
                     {sc.tier !== 'published' && (
@@ -1530,19 +1530,19 @@ export default function GlobalSimBar() {
       )}
 
       {/* 转正确认弹窗 */}
-            {/* v13.3 财务白盒对账明细弹窗（14 天排程净利 vs 经营总览 8 周毛利口径对齐 + 逐单反查） */}
+            {/* v13.3 财务白盒对账明细弹窗（14 天排程预计销售金额与成本白盒对账 + 逐单反查） */}
       {financeWbOpen && (() => {
         const fWb = ((data?.comparison?.formal as unknown as Record<string, any>)?.financial_whitebox || null) as Record<string, any> | null;
         const sWb = ((data?.comparison?.sandbox as unknown as Record<string, any>)?.financial_whitebox || null) as Record<string, any> | null;
         const rows = [
           { label: '排产营收', f: fWb?.revenue_yuan, s: sWb?.revenue_yuan, sign: '+' },
           { label: '− 物料与制造变动成本', f: fWb?.variable_cost_yuan, s: sWb?.variable_cost_yuan, sign: '−' },
-          { label: '= 排产毛利（14 天）', f: fWb?.gross_margin_yuan, s: sWb?.gross_margin_yuan, sign: '=', bold: true },
+          { label: '= 排产预计销售金额（14 天）', f: fWb?.gross_margin_yuan, s: sWb?.gross_margin_yuan, sign: '=', bold: true },
           { label: `− 换线 / CIP 清洗损耗（${fmtNum(sWb?.setup_cip_hours ?? 0, 1)}h × ¥380/h）`, f: fWb?.setup_cip_loss_yuan, s: sWb?.setup_cip_loss_yuan, sign: '−' },
           { label: '− 班次 / 加班费', f: fWb?.overtime_cost_yuan, s: sWb?.overtime_cost_yuan, sign: '−' },
           { label: `− 突发停机直接损失（${fmtNum(sWb?.breakdown_hours ?? 0, 1)}h × ¥900/h）`, f: fWb?.downtime_loss_yuan, s: sWb?.downtime_loss_yuan, sign: '−', highlight: Number(sWb?.downtime_loss_yuan || 0) > 0 },
           { label: '− 延期违约扣款（8%）', f: fWb?.late_penalty_yuan, s: sWb?.late_penalty_yuan, sign: '−' },
-          { label: '= 14 天排程净利（元）', f: fWb?.net_profit_yuan, s: sWb?.net_profit_yuan, sign: '=', bold: true },
+          { label: '= 14 天净回款估算（元）', f: fWb?.net_profit_yuan, s: sWb?.net_profit_yuan, sign: '=', bold: true },
         ];
         const ordRows = (sWb?.order_breakdown || fWb?.order_breakdown || []) as Array<Record<string, any>>;
         return (
@@ -1574,16 +1574,16 @@ export default function GlobalSimBar() {
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                 <div>
-                  <h3 style={{ margin: 0, fontSize: 16 }}>🔍 14 天排程净利 · 财务白盒对账明细</h3>
+                  <h3 style={{ margin: 0, fontSize: 16 }}>🔍 14 天排程销售金额与成本 · 白盒对账明细</h3>
                   <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
-                    口径区分：<b>经营总览「预计总毛利」</b>为未来 8 周全部预测营收减变动成本；<b>本表「14 天排程净利」</b>为 14 天已排产工单毛利再扣除换线/CIP、加班费、突发停机损失与延期违约。
+                    口径区分：<b>经营总览「预计销售金额」</b>为未来 8 周全部预测销售金额；<b>本表「14 天白盒对账」</b>为 14 天已排产工单销售金额及换线/CIP、加班费、突发停机损失与延期违约明细。
                   </div>
                 </div>
                 <button type="button" className="btn btn-sm" onClick={() => setFinanceWbOpen(false)}>关闭</button>
               </div>
 
               <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, padding: '8px 12px', fontSize: 12, color: '#334155', marginBottom: 12 }}>
-                <b>核对公式：</b>{sWb?.formula_text || fWb?.formula_text || '排产营收 − 变动成本 − 换线/CIP − 加班费 − 突发停机损失 − 延期违约 = 14 天排程净利'}
+                <b>核对公式：</b>{sWb?.formula_text || fWb?.formula_text || '排产销售金额 − 换线/CIP − 加班费 − 突发停机损失 − 延期违约 = 14 天净回款估算'}
               </div>
 
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5, marginBottom: 14 }}>
@@ -1633,7 +1633,7 @@ export default function GlobalSimBar() {
                       <th style={{ padding: '6px 8px', textAlign: 'left' }}>产线</th>
                       <th style={{ padding: '6px 8px', textAlign: 'right' }}>排产箱数</th>
                       <th style={{ padding: '6px 8px', textAlign: 'right' }}>营收（元）</th>
-                      <th style={{ padding: '6px 8px', textAlign: 'right' }}>毛利（元）</th>
+                      <th style={{ padding: '6px 8px', textAlign: 'right' }}>预计销售金额（元）</th>
                       <th style={{ padding: '6px 8px', textAlign: 'right' }}>延期扣款</th>
                     </tr>
                   </thead>

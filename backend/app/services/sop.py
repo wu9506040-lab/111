@@ -1664,6 +1664,54 @@ def get_materials_v3(
     }
 
 
+def _refresh_work_orders_kitting(
+    conn: sqlite3.Connection,
+    mo_ids: list[str],
+    *,
+    note_tag: str = "",
+) -> dict[str, str]:
+    """按 KB-010 单一权威评估逐单重算齐套态并写回，禁止直接 SET kitting_status='齐套' 绕过 BOM/库存校验。"""
+    from backend.app.services import aps_closed_loop
+
+    status_by_mo: dict[str, str] = {}
+    for mid in dict.fromkeys(str(x) for x in mo_ids if x):
+        wr = conn.execute(
+            "SELECT mo_id, sku_id, plan_qty, due_date, notes FROM work_orders WHERE mo_id = ?",
+            (mid,),
+        ).fetchone()
+        if wr is None:
+            continue
+        kit = aps_closed_loop.evaluate_wo_kitting(
+            conn,
+            str(wr["sku_id"]),
+            float(wr["plan_qty"] or 0.0),
+            exclude_mo_id=mid,
+            due_date=str(wr["due_date"] or "")[:10],
+        )
+        notes = str(wr["notes"] or "")
+        if note_tag and note_tag not in notes:
+            notes = (notes + " " + note_tag).strip()
+        conn.execute(
+            """
+            UPDATE work_orders
+            SET kitting_status = ?, shortage_detail = ?, mat_demand_total = ?, mat_gap_total = ?,
+                max_gap_ratio = ?, notes = ?
+            WHERE mo_id = ?
+            """,
+            (
+                str(kit["kitting_status"]),
+                str(kit["shortage_detail"]),
+                round(float(kit["mat_demand_total"]), 2),
+                round(float(kit["mat_gap_total"]), 2),
+                round(float(kit["max_gap_ratio"]), 3),
+                notes,
+                mid,
+            ),
+        )
+        status_by_mo[mid] = str(kit["kitting_status"])
+    return status_by_mo
+
+
 def toggle_material_alternate(
     conn: sqlite3.Connection,
     material_id: str,
@@ -1681,24 +1729,30 @@ def toggle_material_alternate(
         "UPDATE material_alternates SET is_enabled = ?, updated_at = ? WHERE material_id = ?",
         (1 if enabled else 0, ts, material_id),
     )
-    # 联动更新受该原料阻塞的工单齐套状态（仅在替代料有可用量时释放），并清除 APS 缓存使排产页与总览 OTD 即时刷新
+    # 联动重算受该原料阻塞工单的齐套状态（权威 BOM/库存评估，绝不硬编码齐套），并清除 APS 缓存
     try:
         m_row = conn.execute("SELECT material_name FROM material_inventory WHERE material_id = ?", (material_id,)).fetchone()
         m_name = str(m_row["material_name"]) if m_row else ""
-        coverable = float(row["available_qty"] or 0.0) * max(0.1, float(row["conversion_ratio"] or 1.0))
-        if coverable > 0:
-            if enabled:
-                conn.execute(
-                    "UPDATE work_orders SET kitting_status = '齐套', notes = CASE WHEN notes LIKE '%替代料%' THEN notes ELSE notes || ' [已启用替代料]' END "
-                    "WHERE kitting_status = '缺料' AND (shortage_detail LIKE ? OR shortage_detail LIKE ? OR shortage_detail LIKE ?)",
+        if enabled:
+            affected = [
+                str(r["mo_id"])
+                for r in conn.execute(
+                    "SELECT mo_id FROM work_orders WHERE kitting_status IN ('缺料', '部分齐套') "
+                    "AND (shortage_detail LIKE ? OR shortage_detail LIKE ? OR shortage_detail LIKE ?)",
                     (f"%{m_name}%", f"%{material_id}%", f"%{row['alt_material_name']}%"),
-                )
-            else:
-                conn.execute(
-                    "UPDATE work_orders SET kitting_status = '缺料' "
-                    "WHERE notes LIKE '%[已启用替代料]%' AND (shortage_detail LIKE ? OR shortage_detail LIKE ?)",
+                ).fetchall()
+            ]
+            _refresh_work_orders_kitting(conn, affected, note_tag="[已启用替代料]")
+        else:
+            affected = [
+                str(r["mo_id"])
+                for r in conn.execute(
+                    "SELECT mo_id FROM work_orders WHERE notes LIKE '%[已启用替代料]%' "
+                    "AND (shortage_detail LIKE ? OR shortage_detail LIKE ?)",
                     (f"%{m_name}%", f"%{material_id}%"),
-                )
+                ).fetchall()
+            ]
+            _refresh_work_orders_kitting(conn, affected)
         conn.execute("DELETE FROM active_aps_meta")
         conn.execute("DELETE FROM active_aps_schedule")
         from backend.app.db.cache import bump_write_version
@@ -2559,7 +2613,7 @@ def update_warehouse_safety_stock(
         _ensure_safety_schedule(conn)
         snap_id = snapshots.create_snapshot(
             conn,
-            domain="demand",
+            domain="sop_inventory",
             action_label=f"分时段安全库存：{sid}@{wcode} {ef}~{et} ({old_ss:.0f}→{new_ss:.0f}箱)",
             target_ref=f"{sid}@{wcode}",
             actor=actor,
@@ -2573,7 +2627,7 @@ def update_warehouse_safety_stock(
     else:
         snap_id = snapshots.create_snapshot(
             conn,
-            domain="demand",
+            domain="sop_inventory",
             action_label=f"人工调整安全库存：{sid}@{wcode} ({old_ss:.0f}→{new_ss:.0f}箱)",
             target_ref=f"{sid}@{wcode}",
             actor=actor,
@@ -2704,7 +2758,7 @@ def bulk_update_safety_stock(
         raise ValueError("生效结束日不得早于开始日")
     snap_id = snapshots.create_snapshot(
         conn,
-        domain="demand",
+        domain="sop_inventory",
         action_label=f"批量安全库存调参：{scope}:{val or '全部'}（{len(targets)} 条）",
         target_ref=f"{scope}:{val}",
         actor=actor,
@@ -2819,7 +2873,7 @@ def override_material_safety_or_eta(
         """,
         (mid, orig_ss, relax_clamped, exp_eta_record, reason or "物控催料/放宽安全垫", actor, ts),
     )
-    # 真实重算该物料 effective_gap；若缺口归零则同步释放对应工单 kitting_status
+    # 真实重算该物料 effective_gap；若缺口归零则按权威齐套评估重算对应工单，如实释放或保留缺料
     pre_mat = get_materials_v3(conn, factory=factory)
     m_after = next((x for x in pre_mat.get("materials", []) if str(x["material_id"]) == mid), None)
     released_wos: list[str] = []
@@ -2831,17 +2885,18 @@ def override_material_safety_or_eta(
                 f"SELECT mo_id FROM work_orders WHERE mo_id IN ({ph}) AND kitting_status IN ('缺料', '部分齐套')",
                 aff_mos,
             ).fetchall():
-                released_wos.append(str(wr["mo_id"]))
-            conn.execute(
-                f"UPDATE work_orders SET kitting_status = '齐套', notes = CASE WHEN COALESCE(notes,'') LIKE '%[物控处置齐套]%' THEN notes ELSE COALESCE(notes,'') || ' [物控处置齐套]' END "
-                f"WHERE mo_id IN ({ph}) AND kitting_status IN ('缺料', '部分齐套')",
-                aff_mos,
-            )
-        conn.execute(
-            "UPDATE work_orders SET kitting_status = '齐套', notes = CASE WHEN COALESCE(notes,'') LIKE '%[物控处置齐套]%' THEN notes ELSE COALESCE(notes,'') || ' [物控处置齐套]' END "
-            "WHERE kitting_status IN ('缺料', '部分齐套') AND (shortage_detail LIKE ? OR shortage_detail LIKE ?)",
+                if str(wr["mo_id"]) not in aff_mos:
+                    aff_mos.append(str(wr["mo_id"]))
+        for wr in conn.execute(
+            "SELECT mo_id FROM work_orders WHERE kitting_status IN ('缺料', '部分齐套') "
+            "AND (shortage_detail LIKE ? OR shortage_detail LIKE ?)",
             (f"%{m_name}%", f"%{mid}%"),
-        )
+        ).fetchall():
+            if str(wr["mo_id"]) not in aff_mos:
+                aff_mos.append(str(wr["mo_id"]))
+        if aff_mos:
+            status_map = _refresh_work_orders_kitting(conn, aff_mos, note_tag="[物控处置齐套]")
+            released_wos = [mo for mo, st in status_map.items() if st == "齐套"]
     conn.execute("DELETE FROM active_aps_meta")
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
@@ -3734,3 +3789,212 @@ def update_sku_inventory_params(
         approval_status="已生效", notes="库存工作台行内配置",
     )
     return get_sku_workbench_detail(conn, sid)
+
+
+def auto_schedule_shortage_replenishment(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str | None = None,
+    warehouse_code: str | None = None,
+    top_n: int = 5,
+    actor: str = "计划主管",
+    factory: str = "all",
+) -> dict[str, Any]:
+    """v14.2: 从产销平衡断货池一键生成补产工单并写入 APS 自动重排。"""
+    from datetime import date, timedelta
+    from backend.app.services import aps as aps_svc
+    from backend.app.services import snapshots
+
+    fac = (factory or "all").strip().upper()
+    scope_all = fac in ("", "ALL")
+
+    before_ov = aps_svc.get_aps_overview(conn, factory="all", horizon_days=14)
+    before_load = float((before_ov.get("active_plan") or {}).get("load_pct") or 0.0)
+    before_jobs = int((before_ov.get("active_plan") or {}).get("total_jobs") or 0)
+
+    params: list[Any] = []
+    where = ["(w.on_hand + w.in_transit) < w.safety_stock"]
+    if sku_id:
+        where.append("w.sku_id = ?")
+        params.append(sku_id.strip())
+    if warehouse_code:
+        where.append("w.warehouse_code = ?")
+        params.append(warehouse_code.strip())
+    if not scope_all:
+        where.append("s.factory_code = ?")
+        params.append(fac)
+
+    rows = conn.execute(
+        f"""
+        SELECT w.sku_id, s.sku_name, s.main_line,
+               SUM(CASE WHEN w.safety_stock - (w.on_hand + w.in_transit) > 0
+                        THEN w.safety_stock - (w.on_hand + w.in_transit)
+                        ELSE 0 END + w.avg_wk_demand * 0.5) AS repl_qty,
+               COUNT(DISTINCT w.warehouse_code) AS wh_cnt
+        FROM warehouse_sku_stock w
+        JOIN skus s ON s.sku_id = w.sku_id
+        WHERE {' AND '.join(where)}
+        GROUP BY w.sku_id, s.sku_name, s.main_line
+        ORDER BY repl_qty DESC
+        LIMIT ?
+        """,
+        (*params, max(1, min(15, int(top_n)))),
+    ).fetchall()
+
+    # Fallback if specific SKU has no strict shortage in table
+    if not rows and sku_id:
+        fb = conn.execute(
+            "SELECT sku_id, sku_name, main_line, factory_code FROM skus WHERE sku_id = ?",
+            (sku_id.strip(),),
+        ).fetchone()
+        if fb and (scope_all or str(fb["factory_code"]).strip().upper() == fac):
+            rows = [{
+                "sku_id": fb["sku_id"],
+                "sku_name": fb["sku_name"],
+                "main_line": fb["main_line"],
+                "repl_qty": 800.0,
+                "wh_cnt": 1,
+            }]
+
+    line_map = {
+        str(r["line_code"]): dict(r)
+        for r in conn.execute(
+            "SELECT line_code, line_name, factory_code, net_rate FROM production_lines"
+        ).fetchall()
+        if scope_all or str(r["factory_code"]).strip().upper() == fac
+    }
+    as_of_row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
+    base_d = date.fromisoformat(str(as_of_row["as_of_date"])[:10]) if as_of_row and as_of_row["as_of_date"] else date(2026, 12, 7)
+
+    # 已有未开工 MO-REPL 工单按 SKU（及工厂）累计占用，缺口数量先扣减，避免重复 170% 补货
+    existing_rows = conn.execute(
+        "SELECT sku_id, SUM(plan_qty) AS qty FROM work_orders WHERE mo_id LIKE 'MO-REPL-%'"
+        + (" AND factory_code = ?" if not scope_all else "")
+        + " GROUP BY sku_id",
+        (fac,) if not scope_all else (),
+    ).fetchall()
+    existing_repl = {str(r["sku_id"]): float(r["qty"] or 0.0) for r in existing_rows}
+
+    # 写库前采集主线计划快照，支持一键无损回滚
+    snapshots.create_snapshot(
+        conn,
+        domain="plan_bundle",
+        action_label=f"断货一键补产：候选 {len(rows)} 单（{fac}）",
+        target_ref=f"shortage-replen:{fac}",
+        actor=actor,
+    )
+
+    created: list[dict[str, Any]] = []
+    for idx, r in enumerate(rows, 1):
+        sid = str(r["sku_id"])
+        sname = str(r["sku_name"])
+        lc = str(r["main_line"] or "L1")
+        linfo = line_map.get(lc) or next(iter(line_map.values())) if line_map else None
+        if linfo is None:
+            continue
+        lc = str(linfo["line_code"])
+        line_name = str(linfo.get("line_name") or lc)
+        line_factory = str(linfo.get("factory_code") or "DG")
+        rate = max(float(linfo.get("net_rate") or 90.0), 40.0)
+        raw_repl = float(r["repl_qty"] or 0.0)
+        net_repl = raw_repl - existing_repl.get(sid, 0.0)
+        # 已有在制 MO-REPL 工单已基本覆盖缺口（余量 5% 或 1 箱以内，含取整误差）视为已覆盖，
+        # 避免把可忽略的残差按最小 MOQ 又重复生成一张补产工单
+        if net_repl <= max(1.0, 0.05 * raw_repl):
+            continue
+        qty = round(max(300.0, min(2200.0, net_repl)), 0)
+        hours = round(max(3.0, min(14.0, qty / rate)), 1)
+        due_d = (base_d + timedelta(days=min(12, 5 + (idx % 6)))).isoformat()
+        mo_id = f"MO-REPL-{base_d.strftime('%m%d')}-{uuid.uuid4().hex[:8].upper()}-{idx:02d}"
+
+        # 权威齐套评估：按真实 BOM 展算并扣减同窗口已有占用量，如实回填齐套态/缺料明细/物料缺口
+        kitting: dict[str, Any] = {
+            "kitting_status": "缺料",
+            "shortage_detail": "",
+            "missing_materials": [],
+            "max_gap_ratio": 0.0,
+            "mat_demand_total": 0.0,
+            "mat_gap_total": 0.0,
+        }
+        try:
+            from backend.app.services import aps_closed_loop
+            _eval = getattr(aps_closed_loop, "evaluate_wo_kitting", None)
+            if callable(_eval):
+                res_k = _eval(conn, sid, qty, exclude_mo_id=None, applied_alt_rules=None, due_date=due_d)
+                if isinstance(res_k, dict):
+                    for _k in kitting:
+                        if res_k.get(_k) is not None:
+                            kitting[_k] = res_k[_k]
+            if not isinstance(kitting["missing_materials"], list):
+                kitting["missing_materials"] = []
+        except Exception:
+            # 评估函数暂不可用时保守标缺料，绝不硬写“齐套”
+            kitting["kitting_status"] = "缺料"
+
+        notes = f"断货闭环一键补产（来源：{actor}，覆盖 {int(r['wh_cnt'])} 仓缺口；缺料：{kitting['shortage_detail'] or '无'}）"
+        conn.execute(
+            """
+            INSERT INTO work_orders
+                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
+                 setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
+                 mat_demand_total, mat_gap_total, max_gap_ratio, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.5, ?, ?, '加急补产', 0, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                mo_id,
+                sid,
+                sname,
+                lc,
+                line_name,
+                line_factory,
+                qty,
+                hours,
+                rate,
+                due_d,
+                kitting["kitting_status"],
+                kitting["shortage_detail"],
+                kitting["mat_demand_total"],
+                kitting["mat_gap_total"],
+                kitting["max_gap_ratio"],
+                notes,
+            ),
+        )
+        append_audit(
+            conn,
+            actor=actor,
+            action_type="断货闭环一键补产",
+            target_obj=f"{mo_id} / {sid}",
+            before_val=f"安全库存缺口约 {net_repl:.0f} 箱（已扣减在制补产工单）",
+            after_val=f"补产工单 {qty:.0f} 箱 · 齐套态 {kitting['kitting_status']}",
+            approval_status="已生效",
+            notes=f"来源：{actor}，覆盖 {int(r['wh_cnt'])} 仓缺口；缺料明细：{kitting['shortage_detail'] or '无'}",
+        )
+        created.append({
+            "mo_id": mo_id,
+            "sku_id": sid,
+            "sku_name": sname,
+            "line_code": lc,
+            "line_name": line_name,
+            "factory_code": line_factory,
+            "plan_qty": qty,
+            "plan_hours": hours,
+            "due_date": due_d,
+            "kitting_status": kitting["kitting_status"],
+            "missing_materials": kitting["missing_materials"],
+        })
+
+    bump_write_version(conn)
+
+    conn.execute("DELETE FROM active_aps_meta")
+    conn.execute("DELETE FROM active_aps_schedule")
+    after_ov = aps_svc.get_aps_overview(conn, factory="all", horizon_days=14)
+    after_ap = after_ov.get("active_plan") or {}
+    return {
+        "created_count": len(created),
+        "created_orders": created,
+        "before_load_pct": round(before_load, 1),
+        "after_load_pct": round(float(after_ap.get("load_pct") or before_load), 1),
+        "before_total_jobs": before_jobs,
+        "after_total_jobs": int(after_ap.get("total_jobs") or before_jobs),
+        "after_otd_pct": round(float(after_ap.get("otd_pct") or 0.0), 1),
+    }

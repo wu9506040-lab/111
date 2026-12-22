@@ -30,6 +30,7 @@ import {
   type UndoStackItem,
 } from '../components/ApsInterventionModals';
 import { LockIcon } from '../components/Icons';
+import { PlanVersionBar } from '../components/PlanVersionBar';
 import { RichHoverCard, type RichHoverContent } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { useAppContext, useAsOfDate, useFactoryLabel, useUnitConfig, useTerminology } from '../store/AppContext';
@@ -738,7 +739,14 @@ export default function ApsPage() {
   }, [sandbox.active, simState.apsDraftEdited, activeSim]);
   const isLegacySimMode = Boolean(!sandbox.active && activeSim && simItems);
 
-  const lines = useMemo(() => simLineSummary ?? plan?.line_summary ?? [], [simLineSummary, plan]);
+  const lines = useMemo(() => {
+    const raw = simLineSummary ?? plan?.line_summary ?? [];
+    return [...raw].sort((a, b) => {
+      const na = parseInt(String(a.line_code || '').replace(/\D/g, ''), 10) || 999;
+      const nb = parseInt(String(b.line_code || '').replace(/\D/g, ''), 10) || 999;
+      return na !== nb ? na - nb : String(a.line_code).localeCompare(String(b.line_code));
+    });
+  }, [simLineSummary, plan]);
   const allJobs = useMemo(() => simItems ?? plan?.items ?? [], [simItems, plan]);
   const cleaningBlocks = useMemo(() => plan?.cleaning_blocks ?? [], [plan]);
   const maintBlocks = useMemo(() => {
@@ -2313,7 +2321,43 @@ export default function ApsPage() {
     trackHeight: number,
   ) {
     return (
-      <div className="v3-gantt-track" style={{ height: `${trackHeight}px` }}>
+      <div
+        className={`v3-gantt-track ${draggingMoId ? 'is-drag-active' : ''}`}
+        data-track-line={lineCode}
+        style={{ height: `${trackHeight}px` }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX = rect.width > 0 ? Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width)) : 0;
+          const dayIdx = Math.min(dayLabels.length - 1, Math.max(0, Math.floor(relX * horizonDays)));
+          const d = dayLabels[dayIdx];
+          if (!d) return;
+          const isFrz = dayIdx < freezeDays && (freezeMode === 'fixed_days' || (freezeMode === 'hybrid' && !allowFreezeGapInsert));
+          e.dataTransfer.dropEffect = isFrz ? 'none' : 'move';
+          const ckKey = `${lineCode}-${d.date}`;
+          if (dragHoverKey !== ckKey) setDragHoverKey(ckKey);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDragHoverKey(null);
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          const moId = e.dataTransfer.getData('text/plain') || draggingMoRef.current || draggingMoId;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX = rect.width > 0 ? Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width)) : 0;
+          const exactDayPos = relX * horizonDays;
+          const dayIdx = Math.min(dayLabels.length - 1, Math.max(0, Math.floor(exactDayPos)));
+          const dayFrac = exactDayPos - dayIdx;
+          const snappedSlotHour = Math.min(6, Math.max(0, Math.floor(dayFrac * 4) * 2));
+          const d = dayLabels[dayIdx];
+          draggingMoRef.current = null;
+          setDraggingMoId(null);
+          setDragHoverKey(null);
+          if (moId && d) void handleDragMove(moId, lineCode, d.date, dayIdx, snappedSlotHour);
+        }}
+      >
         <div className="v3-track-freeze-bg" style={{ width: `${freezePct}%` }} />
         <div className="v3-track-freeze-line" style={{ left: `${freezePct}%` }} />
 
@@ -2827,6 +2871,7 @@ export default function ApsPage() {
                 {directEditMode ? '✋ 弹性区自由拖拽中' : '🔒 拖拽已锁定（点击解锁）'}
               </button>
             )}
+            <PlanVersionBar domain="aps" onChanged={() => void loadOverview()} />
             {(() => {
               const lpMode = String((effectiveData?.active_plan as unknown as Record<string, any>)?.enterprise_constraints?.load_profile?.mode || 'normal');
               const isPeak = lpMode === 'peak_stress';

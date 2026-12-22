@@ -8,11 +8,16 @@ if str(ROOT / "backend") not in sys.path:
     sys.path.insert(0, str(ROOT / "backend"))
 
 from fastapi.testclient import TestClient
+from app.db import security
 from app.main import app
 
 
+def _client() -> TestClient:
+    return TestClient(app, headers={"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")})
+
+
 def test_v13_5_peak_stress_toggle_and_lossless_restore():
-    client = TestClient(app)
+    client = _client()
 
     # Ensure clean normal baseline first
     client.post("/api/v1/aps/load-profile/toggle", json={"enable": False, "actor": "pytest"})

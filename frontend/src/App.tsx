@@ -80,9 +80,9 @@ function ShellLayout() {
     setAiOpen,
     toasts,
     dismissToast,
-    users,
     currentUser,
-    switchUser,
+    isAuthenticated,
+    sessionChecked,
     loginUser,
     pushToast,
     sandbox,
@@ -129,6 +129,10 @@ function ShellLayout() {
   }, []);
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      setActiveJob(null);
+      return;
+    }
     let alive = true;
     let timer: number | undefined;
     const poll = () => {
@@ -169,7 +173,7 @@ function ShellLayout() {
       if (timer !== undefined) window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [pushToast]);
+  }, [isAuthenticated, pushToast]);
 
   useEffect(() => {
     const onEscapeClose = (e: KeyboardEvent) => {
@@ -197,6 +201,10 @@ function ShellLayout() {
   }, []);
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      setIntelSummary(null);
+      return;
+    }
     let alive = true;
     const loadBadge = () => {
       apiGet<IntelFeedResponse>('/intel/feed', { limit: 1 })
@@ -212,7 +220,7 @@ function ShellLayout() {
       window.clearTimeout(first);
       window.clearInterval(timer);
     };
-  }, [refreshAll]);
+  }, [isAuthenticated, refreshAll]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -337,30 +345,7 @@ function ShellLayout() {
 
               <NotificationCenter />
 
-              {users.length > 0 ? (
-                <select
-                  className="user-chip"
-                  aria-label="切换当前岗位身份"
-                  value={currentUser.username}
-                  onChange={(e) => {
-                    switchUser(e.target.value).catch((err) => {
-                      pushToast('err', `切换身份失败：${err instanceof Error ? err.message : '未知错误'}`);
-                    });
-                  }}
-                  title="切换当前角色身份（实时生效岗位权限并记录真实审计人）"
-                >
-                  {users.map((u) => {
-                    const shortName = u.display_name.replace(/（.*?）/g, '').trim();
-                    return (
-                      <option key={u.username} value={u.username}>
-                        {shortName} · {u.role}
-                      </option>
-                    );
-                  })}
-                </select>
-              ) : (
-                <span className="user-chip user-chip-static">{currentUser.display_name} · {currentUser.role}</span>
-              )}
+              <span className="user-chip user-chip-static">{currentUser.display_name} · {currentUser.role}</span>
 
               <button
                 type="button"
@@ -398,7 +383,8 @@ function ShellLayout() {
                   aria-current={active ? 'page' : undefined}
                   onClick={() => {
                     if (!allowed) {
-                      pushToast('warn', `当前身份「${currentUser.role}」无权进入「${item.label}」，请切换对应岗位账号`);
+                      pushToast('warn', `当前身份「${currentUser.role}」无权进入「${item.label}」，请登录对应岗位账号`);
+                      if (!isAuthenticated) setLoginOpen(true);
                       return;
                     }
                     navigate(item.path);
@@ -410,6 +396,28 @@ function ShellLayout() {
             })}
           </nav>
         </header>
+
+        {sessionChecked && !isAuthenticated && (
+          <div
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              padding: '6px 16px',
+              background: '#eff6ff',
+              borderBottom: '1px solid #bfdbfe',
+              color: '#1e40af',
+              fontSize: 12.5,
+            }}
+          >
+            <span>当前为未登录访客只读态（写操作与岗位工作台已按 RBAC 保护）。请使用岗位账号密码登录解锁完整操作。</span>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => setLoginOpen(true)}>
+              立即登录
+            </button>
+          </div>
+        )}
 
         {!isOnline && !isLocalHost && (
           <div className="offline-banner" role="alert">

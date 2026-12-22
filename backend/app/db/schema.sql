@@ -244,6 +244,7 @@ CREATE INDEX IF NOT EXISTS ix_forecast_baseline_ver ON forecast_baseline(version
 
 CREATE TABLE IF NOT EXISTS factor_contributions (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    version     TEXT NOT NULL DEFAULT '',
     week_start  TEXT NOT NULL,
     sku_id      TEXT NOT NULL,
     sku_name    TEXT NOT NULL DEFAULT '',

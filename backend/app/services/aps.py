@@ -2081,7 +2081,7 @@ def solve_with_operators(
     lines = {
         str(r["line_code"]): dict(r)
         for r in conn.execute(
-            "SELECT * FROM production_lines WHERE (? = 'all' OR factory_code = ?) ORDER BY line_code",
+            "SELECT * FROM production_lines WHERE (? = 'all' OR factory_code = ?) ORDER BY CAST(SUBSTR(line_code, 2) AS INTEGER), line_code",
             (factory or "all", factory or "all"),
         ).fetchall()
     }
@@ -2540,7 +2540,7 @@ def select_optimal_line_for_sku(
     ls_map = {str(ls["line_code"]): ls for ls in (ov.get("active_plan", {}).get("line_summary") or [])}
 
     candidates: list[dict[str, Any]] = []
-    for lr in conn.execute("SELECT * FROM production_lines WHERE status = '启用' ORDER BY line_code").fetchall():
+    for lr in conn.execute("SELECT * FROM production_lines WHERE status = '启用' ORDER BY CAST(SUBSTR(line_code, 2) AS INTEGER), line_code").fetchall():
         lc = str(lr["line_code"])
         lcat = str(lr["category"] or "")
         compatible = (lc == main_lc) or (lcat in ("通用", sku_cat)) or (sku_cat in lcat) or (lcat in sku_cat)
@@ -2931,7 +2931,7 @@ def get_aps_overview(
     lines = {
         str(r["line_code"]): dict(r)
         for r in conn.execute(
-            "SELECT * FROM production_lines WHERE (? = 'all' OR factory_code = ?) ORDER BY line_code",
+            "SELECT * FROM production_lines WHERE (? = 'all' OR factory_code = ?) ORDER BY CAST(SUBSTR(line_code, 2) AS INTEGER), line_code",
             (factory or "all", factory or "all"),
         ).fetchall()
     }
@@ -3913,7 +3913,7 @@ def create_work_order_or_new_sku(
         if not resolved_line_code:
             resolved_line_code = str(template["main_line"]) if template else ""
         if not resolved_line_code:
-            lfirst = conn.execute("SELECT line_code FROM production_lines ORDER BY line_code LIMIT 1").fetchone()
+            lfirst = conn.execute("SELECT line_code FROM production_lines ORDER BY CAST(SUBSTR(line_code, 2) AS INTEGER), line_code LIMIT 1").fetchone()
             resolved_line_code = str(lfirst["line_code"]) if lfirst else "L1"
         lrow = conn.execute("SELECT * FROM production_lines WHERE line_code = ?", (resolved_line_code,)).fetchone()
         if lrow is None:

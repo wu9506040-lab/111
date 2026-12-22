@@ -4,12 +4,13 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app.db import security
 from backend.app.main import app
 
 
 @pytest.fixture(scope="module")
 def client() -> TestClient:
-    with TestClient(app) as c:
+    with TestClient(app, headers={"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")}) as c:
         yield c
 
 

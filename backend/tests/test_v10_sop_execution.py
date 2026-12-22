@@ -7,8 +7,10 @@ from backend.app.services import core_loop, sop
 
 
 def _hdr(client):
-    admin = client.post("/api/v1/auth/switch", json={"username": "admin"}).json()["data"]
-    return {"X-Platform-Token": admin["token"]}
+    resp = client.post("/api/v1/auth/login", json={"username": "admin", "password": "123456"})
+    token = (resp.json().get("data") or {}).get("token")
+    assert token, f"管理员密码登录未返回 token: {resp.status_code} {resp.text}"
+    return {"X-Platform-Token": token}
 
 
 def test_e01_full_reported_wo_stays_until_received_and_factory_filter(isolated_app):

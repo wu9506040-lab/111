@@ -816,6 +816,7 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
     conn.execute("INSERT OR REPLACE INTO system_kv (k, val, updated_at) VALUES ('target:gross_profit_8w', '31500000', datetime('now'))")
     conn.execute("INSERT OR REPLACE INTO system_seed_flags (flag_key) VALUES (?)", (SEED_FLAG_KEY,))
     conn.commit()
+    ensure_v14_2_warehouse_and_aps_balance(conn)
     return {
         "applied": True,
         "flag": SEED_FLAG_KEY,
@@ -828,3 +829,48 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
         "sales_orders": conn.execute("SELECT COUNT(*) FROM sales_orders").fetchone()[0],
         "sales_history": conn.execute("SELECT COUNT(*) FROM sales_history").fetchone()[0],
     }
+
+
+def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> None:
+    """v14.2 幂等校准：
+    1) 避免 6 仓全红余量为 0：让华南东莞总仓(WH-DG)与武汉华中仓(WH-WH)保持合理可调拨余量，
+       同时保留华东嘉兴/成都西南/沈阳东北的真实局部缺货场景；
+    2) 将 14 天基础工单负荷从 40% 空转校准至 70%–82% 真实忙碌水位，消除大面积空白。
+    """
+    conn.execute("CREATE TABLE IF NOT EXISTS system_kv (k TEXT PRIMARY KEY, val TEXT, updated_at TEXT)")
+    done = conn.execute("SELECT 1 FROM system_kv WHERE k = 'v14_2_wh_aps_balance'").fetchone()
+    if done:
+        return
+
+    # 1. Calibrate WH-DG & WH-WH to have healthy transferable surplus on most SKUs
+    conn.execute(
+        """
+        UPDATE warehouse_sku_stock
+        SET on_hand = ROUND(MAX(on_hand, safety_stock * 1.48), 1),
+            in_transit = ROUND(MAX(in_transit, avg_wk_demand * 0.35), 1)
+        WHERE warehouse_code IN ('WH-DG', 'WH-WH')
+        """
+    )
+    # Keep WH-TJ healthy on ~65% of SKUs, while WH-JX / WH-CD / WH-SY retain realistic targeted shortages
+    conn.execute(
+        """
+        UPDATE warehouse_sku_stock
+        SET on_hand = ROUND(MAX(on_hand, safety_stock * 1.15), 1)
+        WHERE warehouse_code = 'WH-TJ' AND (CAST(REPLACE(sku_id, 'SKU-', '') AS INTEGER) % 3) != 0
+        """
+    )
+
+    # 2. Scale elastic-zone work orders moderately (1.42x) so 14-day APS average load is ~68-78% (busy & realistic)
+    conn.execute(
+        """
+        UPDATE work_orders
+        SET plan_qty = ROUND(plan_qty * 1.42, 0),
+            plan_hours = ROUND(MIN(15.0, MAX(2.5, plan_hours * 1.42)), 1)
+        WHERE is_frozen = 0 AND kitting_status = '齐套' AND mo_id NOT LIKE 'MO-REPL-%'
+        """
+    )
+    conn.execute("DELETE FROM active_aps_meta")
+    conn.execute("DELETE FROM active_aps_schedule")
+    conn.execute(
+        "INSERT OR REPLACE INTO system_kv (k, val, updated_at) VALUES ('v14_2_wh_aps_balance', '1', '2026-12-22')"
+    )

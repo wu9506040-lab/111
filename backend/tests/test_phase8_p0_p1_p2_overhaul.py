@@ -211,10 +211,13 @@ def test_security_api_key_encryption_post_facto_fva_and_role_switch(isolated_app
     assert "post_facto" in studio["fva_attribution"]
     assert studio["fva_attribution"]["post_facto"]["post_facto_accuracy_pct"] > 0
 
-    # 3. 轻量本地角色切换 API
+    # 3. 用户列表需认证 Token 读取；免密切换已下线（默认 403），密码登录仍正常
     users_res = client.get("/api/v1/auth/users").json()["data"]["users"]
     assert len(users_res) >= 4
     sw = client.post("/api/v1/auth/switch", json={"username": "scheduler"})
-    assert sw.status_code == 200
-    assert sw.json()["data"]["role"] == "排程主管"
-    assert sw.json()["data"]["token"]
+    assert sw.status_code == 403, f"免密角色切换应已下线: {sw.status_code} {sw.text}"
+    login = client.post("/api/v1/auth/login", json={"username": "scheduler", "password": "123456"})
+    assert login.status_code == 200, login.text
+    login_data = login.json()["data"]
+    assert login_data["role"] == "排程主管"
+    assert login_data["token"]

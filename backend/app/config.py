@@ -26,8 +26,18 @@ def _load_dotenv(path: Path) -> None:
 
 _load_dotenv(PROJECT_ROOT / ".env")
 
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    """解析布尔型环境变量：1/true/yes/on 为真，0/false/no/off 为假，其余回落默认值。"""
+    raw = os.environ.get(name, "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return default
+
 # 品牌集中配置：改这里（或同名环境变量）即可整体换名，业务代码禁止再硬编码产品名
-APP_VERSION = "14.1.0"
+APP_VERSION = "14.2.0"
 BRAND_NAME = os.getenv("APP_BRAND_NAME", "产销一体智能平台")
 BRAND_SHORT_NAME = os.getenv("APP_BRAND_SHORT_NAME", "产销一体")
 BRAND_TAGLINE = os.getenv("APP_BRAND_TAGLINE", "需求预测 · 库存齐套 · 智能排产")
@@ -55,9 +65,17 @@ class Settings:
     llm: LLMSettings
     database_url: str = ""
     platform_env: str = "development"
-    allow_demo_role_switch: bool = True
+    # 演示类开关：默认全部关闭，仅在显式环境变量 + 本地开发环境下放行
+    allow_demo_auth: bool = False
+    demo_quick_switch: bool = False
+    demo_mode: bool = False
     max_upload_mb: int = 20
     cors_origins: tuple[str, ...] = ("http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3001", "http://127.0.0.1:3001", "http://localhost:5173")
+
+    @property
+    def allow_demo_role_switch(self) -> bool:
+        """向后兼容只读别名：旧代码引用保留，新逻辑请使用 demo_quick_switch / demo_mode。"""
+        return self.demo_quick_switch and self.demo_mode and self.platform_env != "production"
 
 
 def get_settings() -> Settings:
@@ -89,13 +107,10 @@ def get_settings() -> Settings:
     cors_origins = tuple(x.strip() for x in cors_raw.split(",") if x.strip()) or ("*",)
 
     platform_env = os.environ.get("PLATFORM_ENV", "development").strip().lower()
-    raw_switch = os.environ.get("ALLOW_DEMO_ROLE_SWITCH", "").strip().lower()
-    if raw_switch in ("1", "true", "yes", "on"):
-        allow_demo_switch = True
-    elif raw_switch in ("0", "false", "no", "off"):
-        allow_demo_switch = False
-    else:
-        allow_demo_switch = platform_env != "production"
+    # 演示访客放行：仅显式 ALLOW_DEMO_AUTH=true 且处于本地开发环境时生效，默认关闭
+    allow_demo_auth = _env_flag("ALLOW_DEMO_AUTH", False) and platform_env == "development"
+    demo_quick_switch = _env_flag("DEMO_QUICK_SWITCH", False)
+    demo_mode = _env_flag("DEMO_MODE", False)
 
     return Settings(
         project_root=PROJECT_ROOT,
@@ -107,7 +122,9 @@ def get_settings() -> Settings:
         llm=llm,
         database_url=os.environ.get("DATABASE_URL", "").strip(),
         platform_env=platform_env,
-        allow_demo_role_switch=allow_demo_switch,
+        allow_demo_auth=allow_demo_auth,
+        demo_quick_switch=demo_quick_switch,
+        demo_mode=demo_mode,
         max_upload_mb=int(os.environ.get("PLATFORM_MAX_UPLOAD_MB", "20")),
         cors_origins=cors_origins,
     )

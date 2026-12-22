@@ -54,7 +54,7 @@ DEFAULT_CLEANING_OPERATORS: list[dict[str, Any]] = [
         "description": "按企业包装换算表（箱/提/打/盒→标准箱）自动统一计量单位；遇到未登记箱规时主动提问确认。",
         "is_enabled": 1,
         "is_locked": 0,
-        "params": {"unit_map": {"箱": 12, "提": 6, "打": 12, "件": 1, "盒": 1}},
+        "params": {"unit_map": {"提": 6, "打": 12, "件": 1, "盒": 1}},
         "kb_binding": "KB-007",
     },
     {
@@ -639,14 +639,15 @@ def run_ai_cleaning_diagnosis(
     v_no = int(mv["mv"] or 0) + 1
     ts = now_iso()
 
+    findings = profile.get("findings", {})
     total_detected_issues = max(
         1,
-        int(profile.get("exact_duplicates", 0))
-        + int(profile.get("dirty_rows", 0))
-        + int(profile.get("negative_rows", 0))
-        + int(profile.get("missing_rows", 0))
-        + int(profile.get("unit_mismatch_rows", 0))
-        + int(profile.get("stockout_weeks", 0)),
+        int(findings.get("cop_05_dedup", 0))
+        + int(findings.get("cop_01_dirty_rows", 0))
+        + int(findings.get("cop_08_return_redflush", 0))
+        + int(findings.get("cop_07_missing_policy", 0))
+        + int(findings.get("cop_03_unit_convert", 0))
+        + int(findings.get("cop_10_stockout_uncensor", 0)),
     )
     planned_fixed = sum(int(s["affected_rows"]) for s in selected_steps)
     remediation_ratio = min(1.0, planned_fixed / total_detected_issues)
@@ -817,9 +818,9 @@ def _execute_selected_cleaning_steps(
             except ValueError:
                 pass
 
-    # 3. 真实单位换算
+    # 3. 真实单位换算（“箱”为标准单位，禁止再 ×12 二次换算；仅对提/打/盒等非标准包装系数换算）
     if "cop_03_unit_convert" in step_map:
-        umap = step_map["cop_03_unit_convert"].get("unit_map") or {"箱": 12, "提": 6}
+        umap = {k: v for k, v in (step_map["cop_03_unit_convert"].get("unit_map") or {"提": 6, "打": 12}).items() if k != "箱"}
         for r in rows:
             if r["is_duplicate"] == "是" or r["raw_qty"] is None:
                 continue
@@ -827,7 +828,7 @@ def _execute_selected_cleaning_steps(
             if float(r["clean_adj"] or 0) != 0:
                 continue
             for u_name, mult in umap.items():
-                if u_name != "件" and u_name != "盒" and u_name in note and float(mult) > 1:
+                if u_name not in ("件", "盒", "箱") and u_name in note and float(mult) > 1:
                     new_v = round(float(r["raw_qty"]) * float(mult), 1)
                     adj = round(new_v - float(r["raw_qty"]), 1)
                     conn.execute(
@@ -854,9 +855,9 @@ def _execute_selected_cleaning_steps(
                 r["is_duplicate"] = "是"
                 stats["gifts_filtered"] += 1
 
-    # 5. 精确 + 模糊重复去重（真正启用 fuzzy_qty_tol_pct 容差识别近似重复单）
+    # 5. 精确 + 模糊重复去重（fuzzy_qty_tol_pct 为数量比例容差，0.01 即 1%，不再二次 ×100）
     if "cop_05_dedup" in step_map:
-        fuzzy_tol_pct = float(step_map["cop_05_dedup"].get("fuzzy_qty_tol_pct", 1.0))
+        fuzzy_tol_pct = float(step_map["cop_05_dedup"].get("fuzzy_qty_tol_pct", 0.01))
         seen_exact: set[tuple[str, str, str, float]] = set()
         seen_by_key: dict[tuple[str, str, str], list[float]] = defaultdict(list)
         for r in rows:
@@ -871,13 +872,13 @@ def _execute_selected_cleaning_steps(
                 stats["deduped"] += 1
                 logs.append((batch_id, "去重", f"{r['sku_id']}/{r['week_start']}", "KB-001 精确重复单据去重", 1, str(r["raw_qty"]), "0", "0", "已处理", ts, "自动检测精确重复行"))
             elif fuzzy_tol_pct > 0 and any(
-                abs(qty_f - prev_q) / max(abs(prev_q), 1e-6) * 100.0 <= fuzzy_tol_pct
+                abs(qty_f - prev_q) / max(abs(prev_q), 1e-6) <= fuzzy_tol_pct
                 for prev_q in seen_by_key[base_k]
             ):
                 conn.execute("UPDATE sales_history SET is_duplicate='是', quality_flag='模糊重复单据', clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
                 r["is_duplicate"] = "是"
                 stats["deduped"] += 1
-                logs.append((batch_id, "去重", f"{r['sku_id']}/{r['week_start']}", f"cop_05 模糊去重(±{fuzzy_tol_pct}%)", 1, str(r["raw_qty"]), "0", "0", "已处理", ts, "同SKU同周同渠道数量高度接近，自动识别近似重复单"))
+                logs.append((batch_id, "去重", f"{r['sku_id']}/{r['week_start']}", f"cop_05 模糊去重(±{fuzzy_tol_pct * 100:.1f}%)", 1, str(r["raw_qty"]), "0", "0", "已处理", ts, "同SKU同周同渠道数量高度接近，自动识别近似重复单"))
             else:
                 seen_exact.add(exact_k)
                 seen_by_key[base_k].append(qty_f)
@@ -891,36 +892,51 @@ def _execute_selected_cleaning_steps(
                 conn.execute("UPDATE sales_history SET quality_flag='缺失', actual_qty=NULL, clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
                 stats["missing_marked"] += 1
 
-    # 8. 退货负值与跨周红冲抵消
+    # 8. 退货负值与跨周红冲抵消（按同 sku_id + channel 的周窗匹配，不再跨渠道凑单）
     if "cop_08_return_redflush" in step_map:
         rf_mode = str(step_map["cop_08_return_redflush"].get("mode") or "flag_isolate")
         lookback = int(step_map["cop_08_return_redflush"].get("redflush_lookback_weeks", 2))
-        by_sku_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        by_key_rows: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         for r in rows:
             if r["is_duplicate"] != "是" and r["raw_qty"] is not None:
-                by_sku_rows[str(r["sku_id"])].append(r)
-        for sid, srows in by_sku_rows.items():
-            for idx, r in enumerate(srows):
+                by_key_rows[(str(r["sku_id"]), str(r["channel"]))].append(r)
+
+        def _ws_date(v: Any) -> date | None:
+            try:
+                return date.fromisoformat(str(v)[:10])
+            except ValueError:
+                return None
+
+        for (sid, ch), srows in by_key_rows.items():
+            for r in srows:
                 val = float(r["raw_qty"])
                 if val >= 0:
                     continue
-                if rf_mode == "redflush_net":
-                    # 向前 lookback 条正销量记录做净额冲销
+                r_d = _ws_date(r["week_start"])
+                if rf_mode == "redflush_net" and r_d is not None:
+                    # 仅向前 lookback 周、同渠道正销量记录做净额冲销
                     rem = abs(val)
-                    for prev in reversed(srows[max(0, idx - lookback) : idx]):
+                    window_start = r_d - timedelta(days=7 * lookback)
+                    for prev in sorted(srows, key=lambda x: str(x["week_start"]), reverse=True):
+                        if rem <= 0:
+                            break
                         pv = float(prev["actual_qty"] or 0.0)
-                        if pv > 0 and rem > 0:
-                            deduct = min(pv, rem)
-                            new_pv = round(pv - deduct, 1)
-                            conn.execute(
-                                "UPDATE sales_history SET actual_qty=?, clean_adj=clean_adj-?, quality_flag='跨周红冲净额', clean_batch_id=? WHERE id=?",
-                                (new_pv, deduct, batch_id, prev["id"]),
-                            )
-                            prev["actual_qty"] = new_pv
-                            rem -= deduct
+                        if pv <= 0:
+                            continue
+                        p_d = _ws_date(prev["week_start"])
+                        if p_d is None or not (window_start <= p_d < r_d):
+                            continue
+                        deduct = min(pv, rem)
+                        new_pv = round(pv - deduct, 1)
+                        conn.execute(
+                            "UPDATE sales_history SET actual_qty=?, clean_adj=clean_adj-?, quality_flag='跨周红冲净额', clean_batch_id=? WHERE id=?",
+                            (new_pv, deduct, batch_id, prev["id"]),
+                        )
+                        prev["actual_qty"] = new_pv
+                        rem -= deduct
                     conn.execute("UPDATE sales_history SET is_duplicate='是', quality_flag='退货已红冲', clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
                     stats["redflushed"] += 1
-                    logs.append((batch_id, "红冲抵消", f"{sid}/{r['week_start']}", "cop_08 跨周红冲", 1, str(val), "0", str(val), "已处理", ts, f"向前 {lookback} 周净额冲销"))
+                    logs.append((batch_id, "红冲抵消", f"{sid}/{ch}/{r['week_start']}", "cop_08 跨周红冲", 1, str(val), "0", str(val), "已处理", ts, f"同渠道向前 {lookback} 周净额冲销"))
                 elif r["quality_flag"] == "正常":
                     conn.execute("UPDATE sales_history SET quality_flag='负值待确认', clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
                     stats["redflushed"] += 1

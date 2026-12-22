@@ -16,6 +16,30 @@ def _next_snapshot_id(conn: sqlite3.Connection) -> str:
     return f"SNAP-{max(nums, default=0) + 1:04d}"
 
 
+def _dump_optional(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
+    """全量采集可选业务表（表不存在时返回空列表），保留全部列以支持删除后逐行 100% 还原。"""
+    from backend.app.db.adapter import safe_execute_optional
+
+    cur = safe_execute_optional(conn, f"SELECT * FROM {table}")
+    return [dict(r) for r in cur.fetchall()] if cur is not None else []
+
+
+def _restore_table_rows(conn: sqlite3.Connection, table: str, rows: list[dict[str, Any]] | None) -> None:
+    """删除当前表全部行后逐行插回快照数据；表不存在时静默跳过。保证回滚后基线/共识/库存 100% 还原。"""
+    from backend.app.db.adapter import safe_execute_optional
+
+    if rows is None:
+        return
+    if safe_execute_optional(conn, f"DELETE FROM {table}") is None:
+        return
+    for r in rows:
+        cols = list(r.keys())
+        conn.execute(
+            f"INSERT INTO {table} ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+            [r[c] for c in cols],
+        )
+
+
 def create_snapshot(
     conn: sqlite3.Connection,
     *,
@@ -38,6 +62,18 @@ def create_snapshot(
         payload = {
             "active_version": str(ent["active_version"]) if ent else "v1.0",
             "active_batch_id": str(ent["active_batch_id"]) if ent else "",
+            # 需求域全量备份：统计基线、模型择优、因子贡献、单 SKU 共识覆盖与集团共识，保证回滚后逐箱还原
+            "forecast_baseline": _dump_optional(conn, "forecast_baseline"),
+            "sku_model_selection": _dump_optional(conn, "sku_model_selection"),
+            "factor_contributions": _dump_optional(conn, "factor_contributions"),
+            "sku_consensus_overrides": _dump_optional(conn, "sku_consensus_overrides"),
+            "sop_consensus": _dump_optional(conn, "sop_consensus"),
+        }
+    elif domain == "sop_inventory":
+        # 库存/安全库存域全量备份：分仓 SKU 库存与分时段安全库存计划，回滚后精确还原
+        payload = {
+            "warehouse_sku_stock": _dump_optional(conn, "warehouse_sku_stock"),
+            "safety_stock_schedules": _dump_optional(conn, "safety_stock_schedules"),
         }
     elif domain == "aps":
         meta = conn.execute("SELECT * FROM active_aps_meta WHERE id = 1").fetchone()
@@ -191,13 +227,26 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
     elif domain == "demand":
         prev_ver = str(payload.get("active_version") or "v1.0")
         prev_bid = str(payload.get("active_batch_id") or "")
+        # 先逐行还原需求域明细（基线、模型择优、因子贡献、单 SKU 覆盖、集团共识），再切回生效版本
+        for tbl in (
+            "forecast_baseline",
+            "sku_model_selection",
+            "factor_contributions",
+            "sku_consensus_overrides",
+            "sop_consensus",
+        ):
+            _restore_table_rows(conn, tbl, payload.get(tbl))
         conn.execute("UPDATE forecast_versions SET status = '已归档' WHERE status = '已发布'")
         conn.execute("UPDATE forecast_versions SET status = '已发布' WHERE version = ?", (prev_ver,))
         conn.execute(
             "UPDATE enterprise_config SET active_version=?, active_batch_id=?, updated_at=? WHERE id = 1",
             (prev_ver, prev_bid, ts),
         )
-        detail = f"已将线上需求预测版本回滚至 {prev_ver}"
+        detail = f"已将线上需求预测版本回滚至 {prev_ver}（基线/模型/因子/共识逐行还原）"
+    elif domain == "sop_inventory":
+        _restore_table_rows(conn, "warehouse_sku_stock", payload.get("warehouse_sku_stock"))
+        _restore_table_rows(conn, "safety_stock_schedules", payload.get("safety_stock_schedules"))
+        detail = "已回滚分仓 SKU 库存与分时段安全库存计划至快照状态"
     elif domain == "aps":
         conn.execute("DELETE FROM active_aps_schedule")
         conn.execute("DELETE FROM active_aps_meta")
@@ -351,6 +400,11 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
         detail = f"已完整回滚主线计划（恢复 {len(payload.get('work_orders') or [])} 张工单、产线班制、检修、节拍与排程状态）"
     else:
         raise ValueError(f"暂不支持回滚域：{domain}")
+
+    # 回滚完成后统一刷新跨进程写版本号（conn 必传），杜绝多 Worker 只读缓存脏读
+    from backend.app.db.cache import bump_write_version
+
+    bump_write_version(conn)
 
     conn.execute(
         "UPDATE operation_snapshots SET status='已回滚', rolled_back_at=? WHERE snapshot_id=?",

@@ -38,7 +38,7 @@ def get_write_version(conn: Any | None = None) -> int:
         return _LOCAL_WRITE_VERSION
 
 
-def bump_write_version(conn: Any | None = None) -> int:
+def bump_write_version(conn: Any) -> int:
     global _LOCAL_WRITE_VERSION
     with _LOCK:
         _LOCAL_WRITE_VERSION += 1

@@ -5,10 +5,11 @@ from __future__ import annotations
 from datetime import date, timedelta
 from fastapi.testclient import TestClient
 
+from backend.app.db import security
 from backend.app.main import app
 
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")})
 
 
 def test_platform_capabilities_and_industry_pack_switch() -> None:

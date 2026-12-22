@@ -272,9 +272,12 @@ def apply_alt_bom_unlock(
     actor: str = "计划员",
 ) -> dict[str, Any]:
     """正式采纳替代料并持久化解锁缺料工单（幂等防重 + 北京时间落库）。"""
+    from backend.app.db.connection import append_audit
+    from backend.app.services import aps_closed_loop
+
     rules = load_alt_bom_rules(conn)
     wo = conn.execute(
-        "SELECT mo_id, sku_id, sku_name, plan_qty, kitting_status, shortage_detail, notes FROM work_orders WHERE mo_id = ?",
+        "SELECT mo_id, sku_id, sku_name, plan_qty, due_date, kitting_status, shortage_detail, notes FROM work_orders WHERE mo_id = ?",
         (mo_id,),
     ).fetchone()
     if wo is None:
@@ -295,12 +298,22 @@ def apply_alt_bom_unlock(
         (mo_id, primary_material_id),
     ).fetchone()
     if existing is not None:
+        cur_res = aps_closed_loop.evaluate_wo_kitting(
+            conn,
+            str(wo["sku_id"]),
+            float(wo["plan_qty"] or 0.0),
+            exclude_mo_id=mo_id,
+            due_date=str(wo["due_date"] or "")[:10],
+            applied_alt_rules={primary_material_id: str(existing["alt_material_id"])},
+        )
         return {
             "unlocked": True,
             "already_applied": True,
             "mo_id": str(existing["mo_id"]),
             "sku_name": str(existing["sku_name"]),
-            "kitting_status": "齐套",
+            "kitting_status": str(cur_res["kitting_status"]),
+            "shortage_detail": str(cur_res["shortage_detail"]),
+            "missing_materials": cur_res["missing_materials"],
             "primary_material_id": str(existing["primary_material_id"]),
             "primary_material_name": str(existing["primary_material_name"]),
             "alt_material_id": str(existing["alt_material_id"]),
@@ -314,7 +327,69 @@ def apply_alt_bom_unlock(
     alt_mname = str(rule["alt_material_name"])
     mrow = conn.execute("SELECT material_name FROM materials WHERE material_id = ?", (primary_material_id,)).fetchone()
     pm_name = str(mrow["material_name"]) if mrow is not None else primary_material_id
+    sid = str(wo["sku_id"])
     qty = float(wo["plan_qty"] or 0.0)
+    wo_due = str(wo["due_date"] or "")[:10]
+
+    # 校验替代料库存充足（优先 material_alternates 已审批替代料台账，其次物料库存台账）
+    alt_ratio = 1.0
+    alt_avail: float | None = None
+    alt_row = conn.execute(
+        """
+        SELECT material_id, alt_material_id, alt_material_name, available_qty, conversion_ratio
+        FROM material_alternates
+        WHERE material_id = ?
+        ORDER BY CASE WHEN alt_material_id = ? THEN 0 ELSE 1 END
+        LIMIT 1
+        """,
+        (primary_material_id, alt_mid),
+    ).fetchone()
+    if alt_row is not None:
+        alt_ratio = max(0.0, float(alt_row["conversion_ratio"] or 1.0)) or 1.0
+        alt_avail = max(0.0, float(alt_row["available_qty"] or 0.0)) * alt_ratio
+    else:
+        inv_alt = conn.execute(
+            "SELECT on_hand, in_transit FROM material_inventory WHERE material_id = ?", (alt_mid,)
+        ).fetchone()
+        if inv_alt is not None:
+            alt_avail = max(0.0, float(inv_alt["on_hand"] or 0.0) + float(inv_alt["in_transit"] or 0.0))
+    if alt_avail is None:
+        raise ValueError(f"替代料 {alt_mid}（{alt_mname}）缺少可用库存台账，禁止解锁缺料工单 {mo_id}")
+
+    base_res = aps_closed_loop.evaluate_wo_kitting(conn, sid, qty, exclude_mo_id=mo_id, due_date=wo_due)
+    prim_missing = next(
+        (x for x in base_res["missing_materials"] if str(x["material_id"]) == primary_material_id), None
+    )
+    if prim_missing is None:
+        if base_res["missing_materials"]:
+            raise ValueError(
+                f"同单仍存在其他缺料：{base_res['shortage_detail']}，无法仅通过替换 {primary_material_id} 解锁"
+            )
+        raise ValueError(f"工单 {mo_id} 主料 {primary_material_id} 当前并不缺料，无需替代解锁")
+    prim_gap = float(prim_missing["gap"])
+    if alt_avail + 1e-6 < prim_gap:
+        raise ValueError(
+            f"替代料 {alt_mid}（{alt_mname}）库存不足：可用 {alt_avail:.1f} < 缺口 {prim_gap:.1f}，禁止解锁工单 {mo_id}"
+        )
+    alt_spec = {
+        "alt_material_id": alt_mid,
+        "alt_material_name": alt_mname,
+        "available_qty": alt_avail,
+        "conversion_ratio": 1.0,
+    }
+    eval_res = aps_closed_loop.evaluate_wo_kitting(
+        conn,
+        sid,
+        qty,
+        exclude_mo_id=mo_id,
+        due_date=wo_due,
+        applied_alt_rules={primary_material_id: alt_spec},
+    )
+    if eval_res["kitting_status"] != "齐套":
+        raise ValueError(
+            f"替代 {primary_material_id} 后同单仍存在其他缺料：{eval_res['shortage_detail']}，无法解锁工单 {mo_id}"
+        )
+
     extra_cost = round(qty * float(rule["unit_cost_delta_yuan"]), 0)
     now_s = beijing_now_str()
     old_notes = str(wo["notes"] or "").strip()
@@ -322,9 +397,34 @@ def apply_alt_bom_unlock(
     new_notes = f"{old_notes} {tag}".strip() if tag not in old_notes else old_notes
 
     conn.execute(
-        "UPDATE work_orders SET kitting_status = '齐套', shortage_detail = '', notes = ? WHERE mo_id = ?",
-        (new_notes, mo_id),
+        """
+        UPDATE work_orders
+        SET kitting_status = ?, shortage_detail = ?, mat_demand_total = ?, mat_gap_total = ?, max_gap_ratio = ?, notes = ?
+        WHERE mo_id = ?
+        """,
+        (
+            str(eval_res["kitting_status"]),
+            str(eval_res["shortage_detail"]),
+            round(float(eval_res["mat_demand_total"]), 2),
+            round(float(eval_res["mat_gap_total"]), 2),
+            round(float(eval_res["max_gap_ratio"]), 3),
+            new_notes,
+            mo_id,
+        ),
     )
+    # 扣减替代料可用配额（按本单主料需求量与实际替代单位换算）
+    consumed_alt_units = min(alt_avail, float(prim_missing["need"]))
+    if alt_row is not None and consumed_alt_units > 0:
+        deduct = round(consumed_alt_units / max(alt_ratio, 1e-6), 2)
+        conn.execute(
+            """
+            UPDATE material_alternates
+            SET available_qty = CASE WHEN available_qty - ? > 0 THEN ROUND(available_qty - ?, 2) ELSE 0 END,
+                updated_at = ?
+            WHERE material_id = ?
+            """,
+            (deduct, deduct, now_s, primary_material_id),
+        )
     conn.execute(
         """
         INSERT INTO alt_bom_approvals
@@ -333,8 +433,8 @@ def apply_alt_bom_unlock(
         """,
         (
             mo_id,
-            str(wo["sku_id"]),
-            str(wo["sku_name"] or wo["sku_id"]),
+            sid,
+            str(wo["sku_name"] or sid),
             primary_material_id,
             pm_name,
             alt_mid,
@@ -344,27 +444,28 @@ def apply_alt_bom_unlock(
             now_s,
         ),
     )
-    try:
-        conn.execute(
-            "INSERT INTO audit_logs (actor, action, target_type, target_id, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                actor or "计划员",
-                "apply_alt_bom_unlock",
-                "work_order",
-                mo_id,
-                f"采纳替代料 {pm_name} -> {alt_mname} 解锁工单 {mo_id}，额外成本 ¥{int(extra_cost)}",
-                now_s,
-            ),
-        )
-    except Exception as exc:
-        logger.warning("apply_alt_bom_unlock audit_logs write skipped: %s", exc)
+    append_audit(
+        conn,
+        actor=actor or "计划员",
+        action_type="应用替代料解锁",
+        target_obj=mo_id,
+        before_val=f"缺料：{base_res['shortage_detail']}",
+        after_val=(
+            f"采纳替代料 {pm_name} -> {alt_mname}（消耗 {consumed_alt_units:.1f}，额外成本 ¥{int(extra_cost)}）"
+            f"，齐套校验 {eval_res['kitting_status']}"
+        ),
+        approval_status="已生效",
+        notes=f"替代料审批解锁 · 主料 {primary_material_id} 缺口 {prim_gap:.1f}",
+    )
 
     return {
         "unlocked": True,
         "already_applied": False,
         "mo_id": mo_id,
-        "sku_name": str(wo["sku_name"] or wo["sku_id"]),
-        "kitting_status": "齐套",
+        "sku_name": str(wo["sku_name"] or sid),
+        "kitting_status": str(eval_res["kitting_status"]),
+        "shortage_detail": str(eval_res["shortage_detail"]),
+        "missing_materials": eval_res["missing_materials"],
         "primary_material_id": primary_material_id,
         "primary_material_name": pm_name,
         "alt_material_id": alt_mid,

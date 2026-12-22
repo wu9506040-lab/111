@@ -4,12 +4,13 @@ from __future__ import annotations
 from datetime import date
 from fastapi.testclient import TestClient
 
+from backend.app.db import security
 from backend.app.main import app
 from backend.app.db.connection import db_session
 from backend.app.services import aps_cpsat, aps_enterprise_constraints as ec
 
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")})
 
 
 def test_p0_1_mttr_profile_and_t0_t3_lifecycle_feedback() -> None:

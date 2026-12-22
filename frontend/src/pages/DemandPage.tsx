@@ -1,3 +1,4 @@
+import { PlanVersionBar } from '../components/PlanVersionBar';
 import FvaAuditCard from '../components/FvaAuditCard';
 import { isAbortError } from '../api/client';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
@@ -1821,7 +1822,8 @@ export default function DemandPage() {
           <button className="btn btn-sm" disabled={pipelineBusy} onClick={() => void handleRunPipeline()}>
             {pipelineBusy ? '重算中…' : '智能重算（草稿态）'}
           </button>
-          <button className="btn btn-sm btn-primary" disabled={busy === 'publish'} onClick={() => void handlePublish()}>
+          <PlanVersionBar domain="demand" onChanged={() => window.location.reload()} />
+            <button className="btn btn-sm btn-primary" disabled={busy === 'publish'} onClick={() => void handlePublish()}>
             {busy === 'publish' ? '生成排产中…' : '一键生成/更新生产工单'}
           </button>
           <button type="button" className="btn btn-sm btn-soft" onClick={() => { void openActivityManager(); }} data-open-activity-modal="1">
@@ -2369,10 +2371,37 @@ export default function DemandPage() {
         {/* 四项产销对账总览条（共识预测 / 实际排产 APS 回传 / 产销缺口 / 预测满足率）+ 批量按比例调参 */}
         {(() => {
           const rec = effectiveBoard.reconciliation_summary;
-          const totalCons = rec?.total_consensus_qty ?? effectiveBoard.matrix.reduce((a, r) => a + r.consensus_qty, 0);
-          const totalAps = rec?.total_aps_scheduled_qty ?? effectiveBoard.matrix.reduce((a, r) => a + Number(r.aps_scheduled_qty ?? 0), 0);
-          const totalGap = rec?.total_supply_gap !== undefined ? Number(rec.total_supply_gap) : Math.round(totalAps - totalCons);
-          const fulfillPct = rec?.fulfillment_rate_pct ?? (totalCons > 0 ? Math.min(100, Number(((totalAps / totalCons) * 100).toFixed(1))) : 100);
+          // 单 SKU 范围下，顶部汇总卡 / 缺口 / 满足率严格绑定该单 SKU 数值，禁止混显集团大盘合计
+          const scopeCons = effectiveBoard.matrix.reduce((a, r) => {
+            if (!isSkuScope) return a + r.consensus_qty;
+            const raw = (scope?.flat_forecast ?? [])
+              .filter((x) => x.week_start === r.week_start && nodeFilter(x))
+              .reduce((acc, x) => acc + Number(x.current_qty || 0), 0);
+            return a + Math.round(raw * nodeRatio);
+          }, 0);
+          const scopeAps = effectiveBoard.matrix.reduce((a, r) => {
+            if (!isSkuScope) return a + Number(r.aps_scheduled_qty ?? 0);
+            const sid = selectedSkuId;
+            return a + Number(effectiveBoard.aps_feedback_by_sku?.[sid]?.[r.week_start] ?? 0) * nodeRatio;
+          }, 0);
+          const scopeManual = (scope?.flat_forecast ?? [])
+            .filter((x) => nodeFilter(x))
+            .reduce((acc, x) => {
+              const evt = Number(x.event_qty || 0);
+              const auto = Number(x.baseline_qty || 0) + Number(x.factor_qty || 0) + Math.max(0, evt) - Math.max(0, -evt);
+              return acc + Math.round((Number(x.current_qty || 0) - auto) * nodeRatio);
+            }, 0);
+          const totalCons = isSkuScope
+            ? scopeCons
+            : (rec?.total_consensus_qty ?? effectiveBoard.matrix.reduce((a, r) => a + r.consensus_qty, 0));
+          const totalAps = isSkuScope
+            ? scopeAps
+            : (rec?.total_aps_scheduled_qty ?? effectiveBoard.matrix.reduce((a, r) => a + Number(r.aps_scheduled_qty ?? 0), 0));
+          const totalGap = rec?.total_supply_gap !== undefined && !isSkuScope ? Number(rec.total_supply_gap) : Math.round(totalAps - totalCons);
+          const fulfillPct = rec?.fulfillment_rate_pct && !isSkuScope
+            ? Number(rec.fulfillment_rate_pct)
+            : (totalCons > 0 ? Math.min(100, Number(((totalAps / totalCons) * 100).toFixed(1))) : 100);
+          const totalManual = isSkuScope ? scopeManual : (rec?.total_manual_adj_qty ?? 0);
           return (
             <div className="v3-recon-strip" data-demand-reconciliation="1">
               <div className="v3-recon-cards">
@@ -2387,7 +2416,7 @@ export default function DemandPage() {
                 <div className={`v3-recon-card ${totalGap < 0 ? 'is-neg' : 'is-ok'}`}>
                   <span>产销缺口（实排 − 共识）<small style={{ display: 'block', fontWeight: 400, color: '#64748b', marginTop: 1 }}>含产能与齐套未排差</small></span>
                   <strong className="tnum" data-recon="gap">{totalGap > 0 ? `+${fmtNum(totalGap, 0)}` : fmtNum(totalGap, 0)} 箱</strong>
-                  <small className="sub-text">= {fmtNum(totalAps, 0)} − {fmtNum(totalCons, 0)}；人工调整合计 {fmtSignedQty(rec?.total_manual_adj_qty ?? 0)}</small>
+                  <small className="sub-text">= {fmtNum(totalAps, 0)} − {fmtNum(totalCons, 0)}；人工调整合计 {fmtSignedQty(totalManual)}</small>
                 </div>
                 <div className={`v3-recon-card ${fulfillPct < 90 ? 'is-neg' : 'is-ok'}`}>
                   <span>预测满足率</span>
@@ -2458,6 +2487,38 @@ export default function DemandPage() {
           </div>
         </div>
         {(() => {
+          // 单 SKU 范围时，逐周全部行（基线/季节/活动/人工调整/销售目标/共识）严格绑定该 SKU，不混显集团大盘汇总
+          const scopedRowOf = (row: MatrixRow) => {
+            if (!isSkuScope) {
+              return {
+                yoy: row.yoy_qty,
+                baseline: row.baseline_qty,
+                seasonal: row.seasonal_qty ?? 0,
+                activity: row.activity_qty,
+                manual: row.manual_adj_qty ?? 0,
+                salesTarget: row.sales_target_qty,
+                cons: row.consensus_qty,
+                diff: row.diff_qty,
+              };
+            }
+            const fr = (scope?.flat_forecast ?? []).filter((r) => r.week_start === row.week_start && nodeFilter(r));
+            const baseline = Math.round(fr.reduce((a, r) => a + Number(r.baseline_qty || 0), 0) * nodeRatio);
+            const seasonal = Math.round(fr.reduce((a, r) => a + Number(r.factor_qty || 0), 0) * nodeRatio);
+            const activity = Math.round(fr.reduce((a, r) => a + Number(r.event_qty || 0), 0) * nodeRatio);
+            const cons = Math.round(fr.reduce((a, r) => a + Number(r.current_qty || 0), 0) * nodeRatio);
+            const manual = cons - (baseline + seasonal + activity);
+            const salesTarget = Math.round(cons * 1.02);
+            return {
+              yoy: null as number | null,
+              baseline,
+              seasonal,
+              activity,
+              manual,
+              salesTarget,
+              cons,
+              diff: manual,
+            };
+          };
           const showMonthlySummary = effectiveBoard.matrix.length > 13 && (matrixAggMode === 'month' || (matrixAggMode === 'auto' && effectiveBoard.matrix.length >= 26));
           if (showMonthlySummary) {
             const monthGroups = new Map<string, MatrixRow[]>();
@@ -2466,9 +2527,10 @@ export default function DemandPage() {
               monthGroups.set(mk, [...(monthGroups.get(mk) || []), r]);
             });
             const mEntries = Array.from(monthGroups.entries()).map(([mk, rows]) => {
-              const sumField = (fn: (r: MatrixRow) => number) => rows.reduce((a, r) => a + fn(r), 0);
-              const cons = sumField((r) => r.consensus_qty);
-              const apsQ = sumField((r) => Number(r.aps_scheduled_qty ?? 0));
+              const scopedRows = rows.map(scopedRowOf);
+              const sumScoped = (fn: (s: ReturnType<typeof scopedRowOf>) => number) => scopedRows.reduce((a, s) => a + fn(s), 0);
+              const cons = sumScoped((s) => s.cons);
+              const apsQ = rows.reduce((a, r) => a + Number(r.aps_scheduled_qty ?? 0), 0);
               const gap = zeroSafe(Math.round(apsQ - cons));
               const pct = cons > 0 ? Math.min(100, Number(((apsQ / cons) * 100).toFixed(1))) : 100;
               return {
@@ -2477,14 +2539,14 @@ export default function DemandPage() {
                 label: `${Number(mk.slice(5, 7))}月`,
                 weeks: rows.length,
                 firstWeek: rows[0].week_start,
-                yoy: rows.every((r) => r.yoy_qty == null) ? null : sumField((r) => r.yoy_qty ?? 0),
-                baseline: sumField((r) => r.baseline_qty),
-                seasonal: sumField((r) => r.seasonal_qty ?? 0),
-                activity: sumField((r) => r.activity_qty),
-                manual: sumField((r) => r.manual_adj_qty ?? 0),
-                salesTarget: sumField((r) => r.sales_target_qty),
+                yoy: scopedRows.every((s) => s.yoy == null) ? null : sumScoped((s) => s.yoy ?? 0),
+                baseline: sumScoped((s) => s.baseline),
+                seasonal: sumScoped((s) => s.seasonal),
+                activity: sumScoped((s) => s.activity),
+                manual: sumScoped((s) => s.manual),
+                salesTarget: sumScoped((s) => s.salesTarget),
                 cons,
-                diff: sumField((r) => r.diff_qty),
+                diff: sumScoped((s) => s.diff),
                 apsQ,
                 gap,
                 pct,
@@ -2566,49 +2628,64 @@ export default function DemandPage() {
             <tbody>
               <tr>
                 <td className="v3-matrix-label">去年同期实绩（YoY）</td>
-                {effectiveBoard.matrix.map((row) => <td key={row.week_start}>{row.yoy_qty == null ? '—' : fmtNum(row.yoy_qty, 0)}</td>)}
+                {effectiveBoard.matrix.map((row) => {
+                  const sc = scopedRowOf(row);
+                  return <td key={row.week_start}>{sc.yoy == null ? '—' : fmtNum(sc.yoy, 0)}</td>;
+                })}
               </tr>
               <tr>
                 <td className="v3-matrix-label">系统统计基线预测</td>
-                {effectiveBoard.matrix.map((row) => <td key={row.week_start}>{fmtNum(row.baseline_qty, 0)}</td>)}
+                {effectiveBoard.matrix.map((row) => <td key={row.week_start}>{fmtNum(scopedRowOf(row).baseline, 0)}</td>)}
               </tr>
               <tr>
                 <td className="v3-matrix-label">季节 / 因子修正</td>
-                {effectiveBoard.matrix.map((row) => <td key={row.week_start} className={(row.seasonal_qty ?? 0) !== 0 ? 'is-up' : ''}>{fmtSignedQty(row.seasonal_qty ?? 0)}</td>)}
+                {effectiveBoard.matrix.map((row) => {
+                  const sv = scopedRowOf(row).seasonal;
+                  return <td key={row.week_start} className={sv !== 0 ? 'is-up' : ''}>{fmtSignedQty(sv)}</td>;
+                })}
               </tr>
               <tr>
                 <td className="v3-matrix-label">已确认活动净增量</td>
-                {effectiveBoard.matrix.map((row) => <td key={row.week_start} className={row.activity_qty !== 0 ? 'is-up' : ''}>{fmtSignedQty(row.activity_qty)}</td>)}
+                {effectiveBoard.matrix.map((row) => {
+                  const av = scopedRowOf(row).activity;
+                  return <td key={row.week_start} className={av !== 0 ? 'is-up' : ''}>{fmtSignedQty(av)}</td>;
+                })}
               </tr>
               <tr className="is-manual-adj" data-manual-adj-row="1">
                 <td className="v3-matrix-label">人工调整（独立行）</td>
-                {effectiveBoard.matrix.map((row) => (
-                  <td key={row.week_start} className={(row.manual_adj_qty ?? 0) !== 0 ? 'is-up' : ''} title="人工调整 = 最终共识 − (统计基线 + 季节/因子 + 活动 − 促后透支)">
-                    {fmtSignedQty(row.manual_adj_qty ?? 0)}
-                  </td>
-                ))}
+                {effectiveBoard.matrix.map((row) => {
+                  const mv = scopedRowOf(row).manual;
+                  return (
+                    <td key={row.week_start} className={mv !== 0 ? 'is-up' : ''} title="人工调整 = 最终共识 − (统计基线 + 季节/因子 + 活动 − 促后透支)">
+                      {fmtSignedQty(mv)}
+                    </td>
+                  );
+                })}
               </tr>
               <tr>
                 <td className="v3-matrix-label">销售申报目标</td>
-                {effectiveBoard.matrix.map((row) => <td key={row.week_start}>{fmtNum(row.sales_target_qty, 0)}</td>)}
+                {effectiveBoard.matrix.map((row) => <td key={row.week_start}>{fmtNum(scopedRowOf(row).salesTarget, 0)}</td>)}
               </tr>
               <tr className="is-consensus">
                 <td className="v3-matrix-label">
                   {isSkuScope ? `${scopedLabel} 共识预测` : '最终共识预测'} <span className="v3-edit-hint">可编辑</span>
                 </td>
                 {effectiveBoard.matrix.map((row) => {
+                  const fr = (scope?.flat_forecast ?? []).filter((r) => r.week_start === row.week_start && nodeFilter(r));
                   const skuWeekVal = isSkuScope
-                    ? Math.round(
-                        scope.flat_forecast
-                          .filter((r) => r.week_start === row.week_start && nodeFilter(r))
-                          .reduce((acc, r) => acc + r.current_qty, 0) * nodeRatio,
-                      )
+                    ? Math.round(fr.reduce((acc, r) => acc + r.current_qty, 0) * nodeRatio)
                     : Math.round(row.consensus_qty);
+                  const skuManual = isSkuScope
+                    ? Math.round(fr.reduce((acc, r) => {
+                        const evt = Number(r.event_qty || 0);
+                        return acc + Number(r.current_qty || 0) - (Number(r.baseline_qty || 0) + Number(r.factor_qty || 0) + Math.max(0, evt) - Math.max(0, -evt));
+                      }, 0) * nodeRatio)
+                    : (row.manual_adj_qty ?? 0);
                   return (
                     <td key={row.week_start} className={`${row.week_start === selectedWeek ? 'is-selected' : ''} ${draftCell[row.week_start] != null ? 'is-draft-cell' : ''}`}>
                       <input
                         type="number"
-                        className={`v3-cell-input tnum ${draftCell[row.week_start] != null ? 'is-draft' : ''} ${(row.manual_adj_qty ?? 0) !== 0 ? 'is-edited' : ''}`}
+                        className={`v3-cell-input tnum ${draftCell[row.week_start] != null ? 'is-draft' : ''} ${skuManual !== 0 ? 'is-edited' : ''}`}
                         data-consensus-week={row.week_start}
                         value={draftCell[row.week_start] ?? skuWeekVal}
                         onChange={(e) => {
@@ -2622,18 +2699,27 @@ export default function DemandPage() {
                         title="草稿编辑不会失焦直写；请在矩阵下方填写原因码 → 试算 → 保存生效"
                       />
                       {draftCell[row.week_start] != null && <span className="v3-draft-badge">草稿</span>}
-                      {(row.manual_adj_qty ?? 0) !== 0 && draftCell[row.week_start] == null && <span className="v3-edit-badge" title={`已生效人工调整 ${fmtSignedQty(row.manual_adj_qty ?? 0)} ${_uom}`}>已调</span>}
+                      {skuManual !== 0 && draftCell[row.week_start] == null && <span className="v3-edit-badge" title={`已生效人工调整 ${fmtSignedQty(skuManual)} ${_uom}`}>已调</span>}
                     </td>
                   );
                 })}
               </tr>
               <tr>
                 <td className="v3-matrix-label">较上周发布版变动（Diff vs {effectiveBoard.previous_version || 'v0.9'}）</td>
-                {effectiveBoard.matrix.map((row) => (
-                  <td key={row.week_start} className={row.diff_qty > 0 ? 'is-up' : row.diff_qty < 0 ? 'is-down' : ''}>
-                    {fmtSignedQty(row.diff_qty)}
-                  </td>
-                ))}
+                {effectiveBoard.matrix.map((row) => {
+                  if (!isSkuScope) {
+                    return <td key={row.week_start} className={row.diff_qty > 0 ? 'is-up' : row.diff_qty < 0 ? 'is-down' : ''}>{fmtSignedQty(row.diff_qty)}</td>;
+                  }
+                  // 单 SKU 范围：Diff 严格取该 SKU 当前共识 − 系统建议（人工调整额），不混集团大盘
+                  const fr = (scope?.flat_forecast ?? []).filter((r) => r.week_start === row.week_start && nodeFilter(r));
+                  const curSku = Math.round(fr.reduce((a, r) => a + Number(r.current_qty || 0), 0) * nodeRatio);
+                  const autoSku = Math.round(fr.reduce((a, r) => {
+                    const evt = Number(r.event_qty || 0);
+                    return a + Number(r.baseline_qty || 0) + Number(r.factor_qty || 0) + Math.max(0, evt) - Math.max(0, -evt);
+                  }, 0) * nodeRatio);
+                  const skuDiff = curSku - autoSku;
+                  return <td key={row.week_start} className={skuDiff > 0 ? 'is-up' : skuDiff < 0 ? 'is-down' : ''}>{fmtSignedQty(skuDiff)}</td>;
+                })}
               </tr>
               {(() => {
                 const scopeApsByWk = (ws: string, row: MatrixRow): number => {
@@ -2711,6 +2797,12 @@ export default function DemandPage() {
           const ws = activeDraftWeek();
           const pv = draftPreview && draftPreview.week_start === ws ? draftPreview : null;
           const row = ws ? effectiveBoard.matrix.find((r) => r.week_start === ws) : undefined;
+          // 单 SKU 范围：治理台「当前生效」绑定该 SKU 当周共识，不取集团大盘合计
+          const currentQty = ws && isSkuScope
+            ? Math.round((scope?.flat_forecast ?? [])
+                .filter((r) => r.week_start === ws && nodeFilter(r))
+                .reduce((a, r) => a + Number(r.current_qty || 0), 0) * nodeRatio)
+            : (row?.consensus_qty ?? 0);
           const draftVal = ws && draftCell[ws] != null ? Number(draftCell[ws]) : null;
           const hasDraft = Boolean(ws);
           return (
@@ -2718,7 +2810,7 @@ export default function DemandPage() {
               <div className="v3-gov-head">
                 <strong>共识编辑治理台</strong>
                 {hasDraft ? (
-                  <span className="v3-gov-draft-pill">草稿周：{row ? formatWeekRange(ws, anchorYear) : ws} · 当前生效 {fmtNum(row?.consensus_qty ?? 0, 0)} 箱 → 草稿 {draftVal != null && Number.isFinite(draftVal) ? fmtNum(draftVal, 0) : '—'} 箱（失焦不直写）</span>
+                  <span className="v3-gov-draft-pill">草稿周：{row ? formatWeekRange(ws, anchorYear) : ws} · 当前生效 {fmtNum(currentQty, 0)} 箱 → 草稿 {draftVal != null && Number.isFinite(draftVal) ? fmtNum(draftVal, 0) : '—'} 箱（失焦不直写）</span>
                 ) : (
                   <span className="sub-text">矩阵单元格修改后仅为高亮草稿，必须依次「填原因码 → 试算草稿 → 保存生效」；支持冻结期与大幅越界保护、变更留痕与一键还原。</span>
                 )}

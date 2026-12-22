@@ -9513,3 +9513,18 @@ body {
   padding-bottom: 18px !important;
   overflow-y: auto !important;
 }
+
+/* v14.2: 甘特图全轨道无缝拖拽：拖拽中穿透已有工单与换线块，明确抓手光标 */
+.v3-gantt-job[draggable="true"] {
+  cursor: grab;
+}
+.v3-gantt-job[draggable="true"]:active,
+.v3-gantt-job.is-dragging {
+  cursor: grabbing;
+  opacity: 0.65;
+}
+.v3-gantt-track.is-drag-active .v3-gantt-job-wrap:not(:has(.is-dragging)),
+.v3-gantt-track.is-drag-active .v3-gantt-cip,
+.v3-gantt-track.is-drag-active .v3-gantt-maint {
+  pointer-events: none;
+}

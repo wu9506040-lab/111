@@ -435,6 +435,37 @@ export default function SopPage() {
   const [highlightAlert, setHighlightAlert] = useState<string>('');
   const [togglingMid, setTogglingMid] = useState<string>('');
   const [submittingSim, setSubmittingSim] = useState<boolean>(false);
+  const [autoSchedBusy, setAutoSchedBusy] = useState<boolean>(false);
+  const [autoSchedBanner, setAutoSchedBanner] = useState<string | null>(null);
+
+  async function handleAutoScheduleShortage(targetSkuId?: string, targetWh?: string, topN = 5) {
+    setAutoSchedBusy(true);
+    setAutoSchedBanner(null);
+    try {
+      const res = await apiPost<{
+        created_count: number;
+        created_orders: { mo_id: string; sku_name: string; line_code: string; plan_qty: number; due_date: string }[];
+        before_load_pct: number;
+        after_load_pct: number;
+        after_otd_pct: number;
+      }>('/sop/shortage-auto-schedule', {
+        sku_id: targetSkuId || undefined,
+        warehouse_code: targetWh || undefined,
+        top_n: topN,
+        factory,
+      });
+      const mos = (res.created_orders || []).map((o) => `${o.mo_id}(${o.line_code}·${o.plan_qty}箱)`).join('、');
+      setAutoSchedBanner(
+        `✅ 已自动生成 ${res.created_count} 张补产工单并写入 APS 排程：${mos}｜全厂 14 天负荷 ${res.before_load_pct}% → ${res.after_load_pct}%（OTD ${res.after_otd_pct}%）`,
+      );
+      refreshAll();
+      void loadData();
+    } catch (e) {
+      setAutoSchedBanner(`❌ 补产排程失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setAutoSchedBusy(false);
+    }
+  }
 
   useEffect(() => {
     const tab = searchParams.get('tab');
@@ -1584,6 +1615,23 @@ export default function SopPage() {
                   </div>
 
                   {/* 精简处置区：仅保留决策动作，不再堆放旧版重卡核算/调拨面板与滑块 */}
+                  {autoSchedBanner && (
+                    <div
+                      data-testid="v142-auto-schedule-banner"
+                      style={{
+                        marginBottom: 8,
+                        padding: '8px 12px',
+                        borderRadius: 8,
+                        background: autoSchedBanner.startsWith('✅') ? '#ecfdf5' : '#fef2f2',
+                        color: autoSchedBanner.startsWith('✅') ? '#047857' : '#b91c1c',
+                        border: `1px solid ${autoSchedBanner.startsWith('✅') ? '#a7f3d0' : '#fecaca'}`,
+                        fontSize: 12,
+                        fontWeight: 600,
+                      }}
+                    >
+                      {autoSchedBanner}
+                    </div>
+                  )}
                   <div className="v3-calc-actions" data-alert-actions="1">
                     <span className="sub-text">
                       异常判定口径：库存低于安全线或 DOS&lt;7 天 / 临期 &lt;1/3 保质期 / 周转 &gt;42 天。可先做全站平行推演，或进入下方成品库存台账下钻到分仓批次调整安全库存。
@@ -1594,6 +1642,25 @@ export default function SopPage() {
                       onClick={() => { void handleJoinGlobalSim(); }}
                     >
                       {submittingSim ? '正在写入推演态…' : '一键加入全站平行推演态'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      data-testid="v142-auto-schedule-btn"
+                      disabled={autoSchedBusy}
+                      onClick={() => void handleAutoScheduleShortage(selectedAlert?.sku_id, (selectedAlert as any)?.warehouse_code, 1)}
+                    >
+                      {autoSchedBusy ? '正在自动排产…' : '⚡ 本品一键补产并自动排产'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid="v142-batch-auto-schedule-btn"
+                      disabled={autoSchedBusy}
+                      style={{ background: '#fffbeb', borderColor: '#f59e0b', color: '#92400e', fontWeight: 600 }}
+                      onClick={() => void handleAutoScheduleShortage(undefined, undefined, 5)}
+                    >
+                      ⚡ 全网Top5缺货批量补产
                     </button>
                     <button className="btn btn-sm" onClick={() => navigate('/aps')}>
                       前往智能排产核验产能

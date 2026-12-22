@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiGet, apiPost } from '../api/client';
+import { PlanVersionBar } from '../components/PlanVersionBar';
 import { useAppContext } from '../store/AppContext';
 
 interface MpsLineLoad {
@@ -89,7 +90,14 @@ export default function MpsPage() {
 
   const plan = data?.active_plan;
   const items = useMemo(() => plan?.items || [], [plan]);
-  const lines = useMemo(() => plan?.line_summary || [], [plan]);
+  const lines = useMemo(() => {
+    const raw = [...(plan?.line_summary || [])];
+    return raw.sort((a, b) => {
+      const na = parseInt(String(a.line_code || '').replace(/\D+/g, ''), 10) || 999;
+      const nb = parseInt(String(b.line_code || '').replace(/\D+/g, ''), 10) || 999;
+      return na !== nb ? na - nb : String(a.line_code).localeCompare(String(b.line_code));
+    });
+  }, [plan]);
   const isPeak = plan?.enterprise_constraints?.load_profile?.mode === 'peak_stress';
 
   const filteredItems = useMemo(() => {
@@ -127,7 +135,7 @@ export default function MpsPage() {
   async function handleReplan() {
     setReplanBusy(true);
     try {
-      await apiPost('/aps/replan', { factory, horizon_days: 14, mode: 'capacity_balanced' });
+      await apiPost('/aps/recompute', { factory, horizon_days: 14, mode: 'keep_locked' });
       pushToast('ok', '主生产计划（MPS）已按最新供需与产能重算完成');
       refreshAll();
       await loadData();
@@ -163,7 +171,8 @@ export default function MpsPage() {
           <span className="v136-toolbar-sub">冻结区 D1–D3 稳态锁单 · 弹性区 D4–D14 滚动优化</span>
         </div>
         <div className="v136-toolbar-right">
-          <button type="button" className="btn btn-sm" onClick={() => void handleReplan()} disabled={replanBusy}>
+          <PlanVersionBar domain="mps" onChanged={() => void loadData()} />
+            <button type="button" className="btn btn-sm" onClick={() => void handleReplan()} disabled={replanBusy}>
             {replanBusy ? '重算中…' : '↻ 刷新 MPS 计划'}
           </button>
           <button

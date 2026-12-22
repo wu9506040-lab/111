@@ -541,14 +541,28 @@ def _predict_lgbm_multivariate(
 def _train_global_lgbm(
     sku_series: dict[str, tuple[list[str], np.ndarray]],
     sku_meta: dict[str, dict[str, str]],
+    *,
+    max_len: int | None = None,
+    cutoff_week: str | None = None,
 ) -> tuple[lgb.Booster | None, dict[str, int], dict[str, int]]:
-    """跨 SKU 全局 LightGBM 模型：在归一化尺度上共享全品类季节性与滞后模式，大幅缓解单 SKU 短样本过拟合。"""
+    """跨 SKU 全局 LightGBM 模型：在归一化尺度上共享全品类季节性与滞后模式，大幅缓解单 SKU 短样本过拟合。
+
+    cutoff_week / max_len 用于滚动回测折内训练：优先按日历周严格截断 wk < cutoff_week，
+    确保不同历史长度 SKU 在同一折内绝不混入折外未来实绩，彻底杜绝未来泄漏。
+    """
     cat_vocab: dict[str, int] = {}
     ch_vocab: dict[str, int] = {}
     X_all: list[list[float]] = []
     y_all: list[float] = []
 
     for sid, (wks, arr) in sku_series.items():
+        if cutoff_week:
+            keep = [idx for idx, w in enumerate(wks) if str(w) < cutoff_week]
+            wks = [wks[idx] for idx in keep]
+            arr = arr[keep] if len(keep) else np.asarray([], dtype=float)
+        elif max_len is not None:
+            wks = wks[:max_len]
+            arr = arr[:max_len]
         if len(arr) < 5:
             continue
         mu = float(np.mean(arr))
@@ -665,10 +679,21 @@ def _rolling_cv_backtest(
     peer_curves: list[np.ndarray],
     *,
     global_bundle: tuple[lgb.Booster | None, int, int] | None = None,
+    global_series: dict[str, tuple[list[str], np.ndarray]] | None = None,
+    sku_meta: dict[str, dict[str, str]] | None = None,
+    cat_id: int = 0,
+    ch_id: int = 0,
+    cat_name: str = "",
+    ch_name: str = "",
+    fold_booster_cache: dict[str, tuple[lgb.Booster | None, dict[str, int], dict[str, int]]] | None = None,
     exog_hist: np.ndarray | None = None,
     folds: int = 3,
 ) -> tuple[float, float, float, float, float, float]:
-    """多窗口滚动时间序列交叉验证（严格无未来泄漏），返回 (WAPE%, MAE, Bias%, 残差标准差, 下行半尺度, 上行半尺度)。"""
+    """多窗口滚动时间序列交叉验证（严格无未来泄漏），返回 (WAPE%, MAE, Bias%, 残差标准差, 下行半尺度, 上行半尺度)。
+
+    Global-LGBM 折内训练：按折内验证起始周 cutoff_wk 严格截断所有 SKU 历史（wk < cutoff_wk），
+    并通过跨 SKU 共享 fold_booster_cache 按 cutoff_wk 复用折内 booster，兼顾零未来泄漏与 O(folds) 高性能。
+    """
     n = len(y)
     if n < 6:
         w, m = _backtest_model(y, model_name, peer_curves)
@@ -679,6 +704,7 @@ def _rolling_cv_backtest(
     max_origins = min(folds, max(1, n - test_h - 4))
     all_true: list[float] = []
     all_pred: list[float] = []
+    local_cache = fold_booster_cache if fold_booster_cache is not None else {}
 
     for offset in range(max_origins):
         end_idx = n - offset
@@ -690,8 +716,25 @@ def _rolling_cv_backtest(
         tr_wks = hist_weeks[:split_idx]
         te_wks = hist_weeks[split_idx:end_idx]
 
-        if model_name == "Global-LGBM" and global_bundle is not None:
-            pred = _predict_global_lgbm(global_bundle[0], tr_y, te_wks, global_bundle[1], global_bundle[2])
+        if model_name == "Global-LGBM":
+            if global_series is not None:
+                cutoff_wk = str(te_wks[0]) if te_wks else ""
+                ckey = f"wk:{cutoff_wk}" if cutoff_wk else f"idx:{split_idx}"
+                if ckey not in local_cache:
+                    local_cache[ckey] = _train_global_lgbm(
+                        global_series,
+                        sku_meta or {},
+                        max_len=None if cutoff_wk else split_idx,
+                        cutoff_week=cutoff_wk or None,
+                    )
+                fold_booster, fold_cat_vocab, fold_ch_vocab = local_cache[ckey]
+                eff_cat_id = fold_cat_vocab.get(cat_name, cat_id) if cat_name else cat_id
+                eff_ch_id = fold_ch_vocab.get(ch_name, ch_id) if ch_name else ch_id
+                pred = _predict_global_lgbm(fold_booster, tr_y, te_wks, eff_cat_id, eff_ch_id)
+            elif global_bundle is not None:
+                pred = _predict_global_lgbm(global_bundle[0], tr_y, te_wks, global_bundle[1], global_bundle[2])
+            else:
+                pred = _forecast_with_model(tr_y, "Holt-Winters", len(te_y), peer_curves)
         elif model_name == "MultiVar-LGBM":
             ex_tr = exog_hist[:split_idx] if exog_hist is not None else None
             ex_te = exog_hist[split_idx:end_idx] if exog_hist is not None else None
@@ -725,22 +768,57 @@ def _rolling_cv_ensemble_backtest(
     peer_curves: list[np.ndarray],
     *,
     global_bundle: tuple[lgb.Booster | None, int, int] | None = None,
+    global_series: dict[str, tuple[list[str], np.ndarray]] | None = None,
+    sku_meta: dict[str, dict[str, str]] | None = None,
+    cat_id: int = 0,
+    ch_id: int = 0,
+    cat_name: str = "",
+    ch_name: str = "",
+    fold_booster_cache: dict[str, tuple[lgb.Booster | None, dict[str, int], dict[str, int]]] | None = None,
     exog_hist: np.ndarray | None = None,
     folds: int = 3,
 ) -> tuple[float, float, float, float, float, float]:
     """真实多窗滚动交叉验证评估 Top-2 集成权重 (a1*m1 + a2*m2)，零拍脑袋系数缩放。"""
     n = len(y)
     if n < 6:
-        return _rolling_cv_backtest(y, hist_weeks, m1, peer_curves, global_bundle=global_bundle, exog_hist=exog_hist, folds=folds)
+        return _rolling_cv_backtest(
+            y, hist_weeks, m1, peer_curves, global_bundle=global_bundle,
+            global_series=global_series, sku_meta=sku_meta, cat_id=cat_id, ch_id=ch_id,
+            cat_name=cat_name, ch_name=ch_name, fold_booster_cache=fold_booster_cache,
+            exog_hist=exog_hist, folds=folds,
+        )
 
     test_h = min(3, max(1, n // 4))
     max_origins = min(folds, max(1, n - test_h - 4))
     all_true: list[float] = []
     all_pred: list[float] = []
+    local_cache = fold_booster_cache if fold_booster_cache is not None else {}
+
+    def _fold_booster(split_idx: int, te_wks: list[str]) -> tuple[lgb.Booster | None, int, int]:
+        if global_series is not None:
+            cutoff_wk = str(te_wks[0]) if te_wks else ""
+            ckey = f"wk:{cutoff_wk}" if cutoff_wk else f"idx:{split_idx}"
+            if ckey not in local_cache:
+                local_cache[ckey] = _train_global_lgbm(
+                    global_series,
+                    sku_meta or {},
+                    max_len=None if cutoff_wk else split_idx,
+                    cutoff_week=cutoff_wk or None,
+                )
+            booster, f_cat_vocab, f_ch_vocab = local_cache[ckey]
+            eff_cat = f_cat_vocab.get(cat_name, cat_id) if cat_name else cat_id
+            eff_ch = f_ch_vocab.get(ch_name, ch_id) if ch_name else ch_id
+            return booster, eff_cat, eff_ch
+        if global_bundle is not None:
+            return global_bundle[0], global_bundle[1], global_bundle[2]
+        return None, cat_id, ch_id
 
     def _run_one(mname: str, tr_y: np.ndarray, tr_wks: list[str], te_wks: list[str], split_idx: int, end_idx: int) -> np.ndarray:
-        if mname == "Global-LGBM" and global_bundle is not None:
-            return _predict_global_lgbm(global_bundle[0], tr_y, te_wks, global_bundle[1], global_bundle[2])
+        if mname == "Global-LGBM":
+            booster, eff_cat, eff_ch = _fold_booster(split_idx, te_wks)
+            if booster is not None:
+                return _predict_global_lgbm(booster, tr_y, te_wks, eff_cat, eff_ch)
+            return _forecast_with_model(tr_y, "Holt-Winters", len(te_wks), peer_curves)
         if mname == "MultiVar-LGBM":
             ex_tr = exog_hist[:split_idx] if exog_hist is not None else None
             ex_te = exog_hist[split_idx:end_idx] if exog_hist is not None else None
@@ -780,6 +858,7 @@ def _measure_realized_event_metrics(
     """仅基于已发生历史出库实绩（forecast_baseline ∩ sales_history ∩ 已采纳事件）计算真实事后含事件 WAPE / FVA / Bias。
     若未来预测周尚未产生真实实绩，诚实返回 (None, None, None)，严禁估算或捏造 FVA。
     """
+    ver = _resolve_version(conn, None)
     rows = conn.execute(
         """
         SELECT fb.week_start, fb.baseline_qty,
@@ -793,10 +872,10 @@ def _measure_realized_event_metrics(
         JOIN sales_history sh
           ON sh.sku_id = fb.sku_id AND sh.week_start = fb.week_start
          AND sh.is_duplicate = '否' AND sh.actual_qty IS NOT NULL AND sh.actual_qty >= 0
-        WHERE fb.sku_id = ?
+        WHERE fb.sku_id = ? AND fb.version = ?
         GROUP BY fb.version, fb.sku_id, fb.week_start, fb.baseline_qty
         """,
-        (sku_id,),
+        (sku_id, ver),
     ).fetchall()
     if not rows:
         return None, None, None
@@ -1196,13 +1275,17 @@ def run_demand_pipeline(
     steps_record.append((4, "特征构建", "成功", int((time.perf_counter() - s4_t) * 1000), len(fac_res["factors"]), fac_res["whitelisted_count"], ""))
 
     # 提取各 SKU 清洗后周度实绩序列（按周汇总非重复有效记录）
-    raw_hist_by_sku: dict[str, list[tuple[str, float, int]]] = defaultdict(list)
+    # 跨渠道 stockout_days 按 AVG 聚合（绝不 SUM，避免 3+3=6 天虚高）；已被 cleaning 还原（存在 uncensored_qty）
+    # 的周次直接采用还原值，严禁再次送入 _impute_stockout_series 造成双重还原。
+    raw_hist_by_sku: dict[str, list[tuple[str, float, int, bool, float]]] = defaultdict(list)
     agg_rows = conn.execute(
         """
         SELECT sku_id, week_start,
-               SUM(COALESCE(uncensored_qty, actual_qty, 0)) AS qty,
-               COUNT(COALESCE(uncensored_qty, actual_qty)) AS valid_cnt,
-               SUM(stockout_days) AS stockout_days
+               SUM(COALESCE(actual_qty, 0)) AS qty,
+               SUM(COALESCE(uncensored_qty, actual_qty, 0)) AS unc_qty,
+               SUM(CASE WHEN uncensored_qty IS NOT NULL THEN 1 ELSE 0 END) AS has_unc_cnt,
+               COUNT(COALESCE(actual_qty, uncensored_qty)) AS valid_cnt,
+               AVG(stockout_days) AS stockout_days
         FROM sales_history
         WHERE is_duplicate = '否'
         GROUP BY sku_id, week_start
@@ -1212,16 +1295,28 @@ def run_demand_pipeline(
     for r in agg_rows:
         if int(r["valid_cnt"]) == 0:
             continue
-        if float(r["qty"]) < 0:
+        raw_q = float(r["qty"] or 0.0)
+        if raw_q < 0:
             continue  # KB-005 负值不参与训练
         raw_hist_by_sku[str(r["sku_id"])].append(
-            (str(r["week_start"]), float(r["qty"]), int(r["stockout_days"] or 0))
+            (
+                str(r["week_start"]),
+                raw_q,
+                int(round(float(r["stockout_days"] or 0))),
+                int(r["has_unc_cnt"]) > 0,
+                float(r["unc_qty"] or raw_q),
+            )
         )
     hist_by_sku: dict[str, list[tuple[str, float]]] = defaultdict(list)
     stockout_imputed_total = 0
     for sid_k, raw_pts in raw_hist_by_sku.items():
-        imputed_pts, cnt_imp = _impute_stockout_series(raw_pts)
-        hist_by_sku[sid_k] = imputed_pts
+        impute_src = [(wk, q, sd) for wk, q, sd, _hu, _u in raw_pts if not _hu]
+        imputed_pts, cnt_imp = _impute_stockout_series(impute_src)
+        imputed_map = dict(imputed_pts)
+        out_pts: list[tuple[str, float]] = []
+        for wk, _q, _sd, hu, uq in raw_pts:
+            out_pts.append((wk, round(uq, 1) if hu else imputed_map[wk]))
+        hist_by_sku[sid_k] = out_pts
         stockout_imputed_total += cnt_imp
 
     # 预测周时间轴（动态读取当前生效版本的 12 周，绝不写死 v1.0；若为空则从 as_of_date 起算）
@@ -1469,7 +1564,8 @@ def run_demand_pipeline(
     # v12：天气自动感知——抓取工厂所在城市未来窗口天气，按品类敏感度规则写入因子贡献层
     from backend.app.services import weather as weather_service
 
-    # P1-1：天气与节假日已作为真实外生特征进入 Prophet/LGBM/XGBoost 模型训练；此处仅计算白盒天气洞察，不对基线做二次事后硬乘
+    # P1-1：天气因子仅在白盒贡献层登记；白名单因子外生矩阵只供 MultiVar-LGBM 消费，
+    # Prophet/LightGBM/XGBoost/SARIMA/Holt-Winters 并不直接摄入天气/节假日外生；此处不对统计基线做二次事后硬乘。
     weather_applied = weather_service.compute_business_weather(conn, version=new_version)
     weather_applied["weather_mode"] = "exog_in_model"
     weather_applied["stockout_imputed_weeks"] = stockout_imputed_total
@@ -1575,7 +1671,7 @@ def get_three_layer_weekly_rows(
     sql += " ORDER BY fb.sku_id, fb.week_start"
     base_rows = conn.execute(sql, params).fetchall()
 
-    # 聚合白名单因子贡献
+    # 聚合白名单因子贡献（严格按需求版本隔离，兼容老库 version='' 历史记录，杜绝跨版本双计）
     fac_map: dict[tuple[str, str], float] = {}
     for r in conn.execute(
         """
@@ -1583,8 +1679,10 @@ def get_three_layer_weekly_rows(
         FROM factor_contributions fc
         JOIN factor_pool fp ON fp.factor_name = fc.factor_name
         WHERE fp.is_whitelisted = 1
+          AND (COALESCE(fc.version, '') = '' OR fc.version = ?)
         GROUP BY fc.sku_id, fc.week_start
-        """
+        """,
+        (ver,),
     ).fetchall():
         fac_map[(str(r["sku_id"]), str(r["week_start"]))] = float(r["delta"] or 0.0)
 
@@ -1653,7 +1751,8 @@ def get_three_layer_weekly_rows(
         evt = evt_map.get((sid, ws), 0.0)
         base_lo = round(float(r["ci_lower"] or 0.0), 1)
         base_hi = round(float(r["ci_upper"] or 0.0), 1)
-        # 停产 SKU 预测强制置 0
+        # 停产 SKU 预测强制置 0；manual_adj 独立成行，默认 0
+        manual_adj = 0.0
         if str(r["sku_status"]) == "停产":
             current = 0.0
             fac = 0.0
@@ -1663,7 +1762,9 @@ def get_three_layer_weekly_rows(
         else:
             if (sid, ws) in ovr_map:
                 target_cur = max(0.0, round(ovr_map[(sid, ws)], 1))
-                evt = round(evt + (target_cur - max(0.0, round(base + fac_total + evt, 1))), 1)
+                # 人工共识覆盖独立成行：仅把相对系统建议（基线+因子+事件）的差值计入 manual_adj_qty，
+                # 绝不揉进 event_qty（活动增量），保证三层账与集团汇总 manual_adj_qty 可逐项对账。
+                manual_adj = round(target_cur - max(0.0, round(base + fac_total + evt, 1)), 1)
                 current = target_cur
             else:
                 current = max(0.0, round(base + fac_total + evt, 1))
@@ -1700,6 +1801,7 @@ def get_three_layer_weekly_rows(
                 "base_factor_qty": round(fac, 1),
                 "cannibal_qty": cann,
                 "event_qty": round(evt, 1),
+                "manual_adj_qty": round(manual_adj, 1),
                 "current_qty": current,
                 "adj_ratio": adj_ratio,
                 "threshold_flag": threshold_flag,
@@ -2063,6 +2165,7 @@ def extend_weekly_forecast_rows(
                 "baseline_qty": base_q,
                 "factor_qty": 0.0,
                 "event_qty": 0.0,
+                "manual_adj_qty": 0.0,
                 "current_qty": base_q,
                 "ci_lower": ci_lo,
                 "ci_upper": ci_hi,
@@ -2406,12 +2509,15 @@ def simulate_demand_with_operators(
         if len(arr) >= 10 and str(sku_meta[sid]["status"]) != "停产":
             peers_by_cat[str(sku_meta[sid]["category"])].append(arr)
 
-    # 2. 训练跨 SKU Global LightGBM
+    # 2. 跨 SKU Global LightGBM：此全量历史训练的 booster 仅用于最终未来点预测；
+    #    滚动回测一律走折内训练（见 _rolling_cv_backtest 的 global_series 路径），折外实绩绝不进入训练。
     global_booster, cat_vocab, ch_vocab = (
         _train_global_lgbm(hist_by_sku, sku_meta) if use_global_ens else (None, {}, {})
     )
 
     # 3. 逐 SKU 滚动回测择优 + Top-2 集成 + P10/P50/P90 概率区间
+    # 跨 SKU 共享按日历 cutoff_week 键控的折内 Global-LGBM 缓存（全 80 SKU 仅训 ~3 次而非 480 次）
+    shared_fold_cache: dict[str, tuple[lgb.Booster | None, dict[str, int], dict[str, int]]] = {}
     sku_results: list[dict[str, Any]] = []
     weekly_rows: list[dict[str, Any]] = []
     core_wapes: list[float] = []
@@ -2453,7 +2559,13 @@ def simulate_demand_with_operators(
             if chosen_model == "类比品+Global融合":
                 p_g = _predict_global_lgbm(g_bundle[0], y, future_wks, g_bundle[1], g_bundle[2])
                 preds = 0.6 * p_ana + 0.4 * p_g
-                w_g = _rolling_cv_backtest(y, wks, "Global-LGBM", peers, global_bundle=g_bundle, folds=cv_folds)[0]
+                w_g = _rolling_cv_backtest(
+                    y, wks, "Global-LGBM", peers,
+                    global_series=hist_by_sku, sku_meta=sku_meta,
+                    cat_id=g_bundle[1], ch_id=g_bundle[2],
+                    cat_name=cat, ch_name=ch, fold_booster_cache=shared_fold_cache,
+                    folds=cv_folds,
+                )[0]
                 best_wape = round(min(w_ana, 0.6 * w_ana + 0.4 * w_g), 1)
             else:
                 preds = p_ana
@@ -2497,7 +2609,11 @@ def simulate_demand_with_operators(
             scored: list[tuple[float, float, float, float, float, float, str]] = []
             for m in candidates:
                 w, ma, bi, rs, sd, su = _rolling_cv_backtest(
-                    y, wks, m, peers, global_bundle=g_bundle, exog_hist=ex_h, folds=cv_folds
+                    y, wks, m, peers,
+                    global_series=hist_by_sku, sku_meta=sku_meta,
+                    cat_id=g_bundle[1], ch_id=g_bundle[2],
+                    cat_name=cat, ch_name=ch, fold_booster_cache=shared_fold_cache,
+                    exog_hist=ex_h, folds=cv_folds,
                 )
                 scored.append((w, ma, bi, rs, sd, su, m))
             scored.sort(key=lambda x: (x[0], x[1]))
@@ -2520,7 +2636,11 @@ def simulate_demand_with_operators(
                 a2 = 1.0 - a1
                 # 真实多折留出交叉验证评估集成效果：仅当实测留出 WAPE 确实优于单模型时才采用集成，杜绝系数造数
                 ens_w, ens_ma, ens_bi, ens_rs, ens_sd, ens_su = _rolling_cv_ensemble_backtest(
-                    y, wks, m1, m2, a1, a2, peers, global_bundle=g_bundle, exog_hist=ex_h, folds=cv_folds
+                    y, wks, m1, m2, a1, a2, peers,
+                    global_series=hist_by_sku, sku_meta=sku_meta,
+                    cat_id=g_bundle[1], ch_id=g_bundle[2],
+                    cat_name=cat, ch_name=ch, fold_booster_cache=shared_fold_cache,
+                    exog_hist=ex_h, folds=cv_folds,
                 )
                 if ens_w <= w1 + 1e-6:
                     preds = a1 * p1 + a2 * _gen(m2)
@@ -2933,6 +3053,7 @@ def publish_demand_draft_to_version(
 
 def compute_fva_attribution(conn: sqlite3.Connection, *, factory: str = "all") -> dict[str, Any]:
     """计算全链路逐层预测增值（FVA）复盘表：Naive → 统计单模型 → 含事件调整。"""
+    ver = _resolve_version(conn, None)
     rows = conn.execute(
         """
         SELECT ms.sku_id, ms.sku_name, ms.selected_model, ms.wape_baseline, ms.wape_with_events,
@@ -2952,7 +3073,7 @@ def compute_fva_attribution(conn: sqlite3.Connection, *, factory: str = "all") -
     naive_row = conn.execute("SELECT backtest_wape FROM model_pool WHERE model_name = 'Naive'").fetchone()
     avg_naive = round(float(naive_row["backtest_wape"]), 1) if (naive_row and naive_row["backtest_wape"]) else round(avg_base + 5.8, 1)
 
-    # 真实事后实绩对账（Actual vs Forecast Post-Facto Tracker）
+    # 真实事后实绩对账（Actual vs Forecast Post-Facto Tracker），严格限定当前生效版本，避免跨版本实绩串线
     pf_rows = conn.execute(
         """
         SELECT fb.version, fb.sku_id, fb.week_start, fb.baseline_qty,
@@ -2962,10 +3083,10 @@ def compute_fva_attribution(conn: sqlite3.Connection, *, factory: str = "all") -
           ON sh.sku_id = fb.sku_id AND sh.week_start = fb.week_start
          AND sh.is_duplicate = '否' AND sh.actual_qty IS NOT NULL AND sh.actual_qty >= 0
         JOIN skus s ON s.sku_id = fb.sku_id
-        WHERE (? = 'all' OR s.factory_code = ?)
+        WHERE (? = 'all' OR s.factory_code = ?) AND fb.version = ?
         GROUP BY fb.version, fb.sku_id, fb.week_start, fb.baseline_qty
         """,
-        (factory or "all", factory or "all"),
+        (factory or "all", factory or "all", ver),
     ).fetchall()
     if pf_rows:
         pf_abs_err = sum(abs(float(r["baseline_qty"] or 0.0) - float(r["actual_qty"] or 0.0)) for r in pf_rows)

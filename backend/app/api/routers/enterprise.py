@@ -11,6 +11,8 @@ from pydantic import BaseModel
 from backend.app.api.auth_guard import (
     ROLE_ALL_OPERATORS,
     ROLE_SOP_WRITE,
+    require_authenticated,
+    require_demo_quick_switch_enabled,
     require_roles,
     resolve_request_user,
 )
@@ -135,6 +137,7 @@ class OnboardingApplyReq(BaseModel):
 def list_snapshots_api(
     domain: str = Query(default="all"),
     limit: int = Query(default=20, ge=1, le=60),
+    _user: dict[str, Any] = Depends(require_authenticated),
 ) -> dict[str, Any]:
     with db_session() as conn:
         return ok({"items": snapshots.list_snapshots(conn, domain=domain, limit=limit)})
@@ -163,7 +166,9 @@ def sop_procurement_api(
 
 
 @router.get("/auth/users")
-def auth_list_users_api() -> dict[str, Any]:
+def auth_list_users_api(
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok({"users": security.list_local_users(conn)})
 
@@ -183,9 +188,13 @@ def auth_login_api(body: LoginReq) -> Any:
 
 
 @router.post("/auth/switch")
-def auth_switch_user_api(body: RoleSwitchReq) -> Any:
-    if not get_settings().allow_demo_role_switch:
-        return err("AUTH_SWITCH_DISABLED", "生产环境已禁用免密角色切换，请使用账号密码登录", 403)
+def auth_switch_user_api(
+    body: RoleSwitchReq,
+    _guard: None = Depends(require_demo_quick_switch_enabled),
+) -> Any:
+    settings = get_settings()
+    if not (settings.demo_quick_switch and settings.demo_mode and settings.platform_env != "production"):
+        return err("AUTH_SWITCH_DISABLED", "免密角色切换已关闭，请使用账号密码登录", 403)
     try:
         with db_session() as conn:
             return ok(security.switch_local_user(conn, username=body.username))
@@ -196,7 +205,9 @@ def auth_switch_user_api(body: RoleSwitchReq) -> Any:
 # --- B3: 外部 ERP / MES 双向连接器 ---
 
 @router.get("/connectors")
-def list_connectors_api() -> dict[str, Any]:
+def list_connectors_api(
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(connectors.list_connectors(conn))
 
@@ -245,6 +256,7 @@ def sync_connector_api(
 @router.post("/aps/urgent/feasibility-check")
 def urgent_feasibility_text_api(
     body: OrderFeasibilityTextReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> Any:
     try:
         with db_session() as conn:
@@ -265,6 +277,7 @@ def urgent_feasibility_text_api(
 async def urgent_feasibility_file_api(
     file: UploadFile = File(...),
     hint_text: str = Form(default=""),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> Any:
     try:
         content = await read_upload_bytes_limited(file)
@@ -329,6 +342,7 @@ def executive_sandbox_meta_api(factory: str = Query(default="all")) -> dict[str,
 @router.post("/cockpit/sandbox/simulate")
 def executive_sandbox_api(
     body: SandboxSimulateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
@@ -511,19 +525,28 @@ def onboarding_state_api() -> dict[str, Any]:
 
 
 @router.get("/connectors/outbox")
-def list_connectors_outbox_api(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
+def list_connectors_outbox_api(
+    limit: int = Query(default=30, ge=1, le=200),
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok({"items": connectors.list_outbox(conn, limit=limit)})
 
 
 @router.get("/jobs")
-def list_async_jobs_api(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+def list_async_jobs_api(
+    limit: int = Query(default=20, ge=1, le=100),
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok({"items": job_runner.list_jobs(conn, limit=limit)})
 
 
 @router.get("/jobs/{job_id}")
-def get_async_job_api(job_id: str) -> Any:
+def get_async_job_api(
+    job_id: str,
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> Any:
     with db_session() as conn:
         job = job_runner.get_job(conn, job_id)
         if job is None:
@@ -601,14 +624,18 @@ class MdmUpsertReq(BaseModel):
 
 
 @router.get("/kb/conflicts")
-def kb_conflicts_api() -> dict[str, Any]:
+def kb_conflicts_api(
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> dict[str, Any]:
     with db_session() as conn:
         items = kb_engine.detect_rule_conflicts(conn)
         return ok({"conflict_count": len(items), "conflicts": items})
 
 
 @router.get("/data-hub/overview")
-def data_hub_overview_api() -> dict[str, Any]:
+def data_hub_overview_api(
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(data_hub.get_data_hub_overview(conn))
 
@@ -636,6 +663,7 @@ def hybrid_search_api(
     q: str = Query(..., min_length=1),
     domains: str = Query(default=""),
     top_k: int = Query(default=8, ge=1, le=20),
+    _user: dict[str, Any] = Depends(require_authenticated),
 ) -> dict[str, Any]:
     dom_list = [d.strip() for d in domains.split(",") if d.strip()] or None
     with db_session() as conn:
@@ -643,7 +671,10 @@ def hybrid_search_api(
 
 
 @router.get("/traces")
-def list_traces_api(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+def list_traces_api(
+    limit: int = Query(default=20, ge=1, le=100),
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok({"items": tracing.list_recent_traces(conn, limit=limit)})
 
@@ -654,13 +685,17 @@ def list_evidence_traces_api(
     module: str | None = Query(default=None),
     since: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    _user: dict[str, Any] = Depends(require_authenticated),
 ) -> dict[str, Any]:
     with db_session() as conn:
         return ok(tracing.list_evidence_traces(conn, status=status, module=module, since=since, limit=limit))
 
 
 @router.get("/traces/{trace_id}/evidence")
-def get_trace_evidence_api(trace_id: str) -> Any:
+def get_trace_evidence_api(
+    trace_id: str,
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> Any:
     with db_session() as conn:
         ev = tracing.get_trace_evidence(conn, trace_id)
         if ev is None:
@@ -669,7 +704,10 @@ def get_trace_evidence_api(trace_id: str) -> Any:
 
 
 @router.get("/traces/{trace_id}")
-def get_trace_waterfall_api(trace_id: str) -> Any:
+def get_trace_waterfall_api(
+    trace_id: str,
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> Any:
     with db_session() as conn:
         wf = tracing.get_trace_waterfall(conn, trace_id)
         if wf is None:
@@ -698,7 +736,9 @@ class ExternalKBTestSearchReq(BaseModel):
 
 
 @router.get("/external-kb/sources")
-def list_external_kb_sources_api() -> dict[str, Any]:
+def list_external_kb_sources_api(
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(enterprise_kb_bridge.list_external_kb_sources(conn))
 
@@ -755,7 +795,7 @@ def sync_distill_external_kb_api(
 def test_search_external_kb_api(
     source_id: str,
     body: ExternalKBTestSearchReq,
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
@@ -825,6 +865,7 @@ async def sim_parse_and_run_api(
     factory: str = Form(default="all"),
     actor: str = Form(default="计划员"),
     files: list[UploadFile] | None = File(default=None),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     """接收一句话（可带附件），分流为工厂侧/插单/市场侧/混合四类事件并做只读推演。"""
     merged_text = text or ""
@@ -906,6 +947,7 @@ async def sim_parse_and_run_api(
 @router.post("/sim/recompute")
 def sim_recompute_api(
     body: SimRecomputeReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     """人工微调推演参数或勾选 3 大策略组合拳后，即时重算 4 步白盒流水与四页业财对比。"""
     with db_session() as conn:

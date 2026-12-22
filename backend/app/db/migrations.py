@@ -67,6 +67,8 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("downtime_events", "status", "TEXT NOT NULL DEFAULT 'active'"),
     ("downtime_events", "degraded_speed_pct", "INTEGER NOT NULL DEFAULT 100"),
     ("downtime_events", "source", "TEXT NOT NULL DEFAULT 'CMMS/设备维保计划'"),
+    # v14.2 WP-04：因子贡献按需求版本隔离，天气/白盒因子写入必须带 version
+    ("factor_contributions", "version", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 INDEX_STATEMENTS: list[str] = [

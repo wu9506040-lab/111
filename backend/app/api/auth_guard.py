@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any, Callable
 
 from fastapi import Header, HTTPException
@@ -36,7 +35,9 @@ def resolve_request_user(
 ) -> dict[str, Any]:
     """解析请求头中的签名会话令牌（兼容 X-Platform-Token 与 Authorization: Bearer）。
 
-    安全铁律：未携带令牌绝不静默提权为管理员，一律返回未认证访客身份（authenticated=False）。
+    安全铁律：未携带令牌绝不静默提权为管理员。默认配置下一律 401；仅当显式开启
+    演示访客开关（allow_demo_auth）且处于本地开发环境时，才返回未认证访客身份
+    （authenticated=False）。无效/过期令牌继续 401。
     """
     raw_token = ""
     if authorization and authorization.lower().startswith("bearer "):
@@ -45,16 +46,17 @@ def resolve_request_user(
         raw_token = (x_platform_token or "").strip()
 
     if not raw_token:
-        if (os.environ.get("PLATFORM_ENV") or get_settings().platform_env).strip().lower() == "production":
-            raise HTTPException(status_code=401, detail="生产环境必须携带有效的 X-Platform-Token 登录凭证")
-        return {
-            "user_id": "GUEST",
-            "username": "guest",
-            "display_name": "未登录访客",
-            "role": "访客",
-            "allowed_routes": ["/"],
-            "authenticated": False,
-        }
+        settings = get_settings()
+        if settings.allow_demo_auth and settings.platform_env == "development":
+            return {
+                "user_id": "GUEST",
+                "username": "guest",
+                "display_name": "未登录访客",
+                "role": "访客",
+                "allowed_routes": ["/"],
+                "authenticated": False,
+            }
+        raise HTTPException(status_code=401, detail="未登录或缺少有效的 X-Platform-Token 登录凭证")
     verified = security.verify_session_token(raw_token)
     if not verified:
         raise HTTPException(status_code=401, detail="会话令牌无效或已过期，请重新登录或切换角色")
@@ -64,6 +66,25 @@ def resolve_request_user(
         "allowed_routes": ROLE_ALLOWED_ROUTES.get(role, ["/"]),
         "authenticated": True,
     }
+
+
+def require_authenticated(
+    x_platform_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """强制已登录依赖：未认证（含演示访客）一律 401，认证通过则返回用户身份。"""
+    user = resolve_request_user(x_platform_token=x_platform_token, authorization=authorization)
+    if not user.get("authenticated"):
+        raise HTTPException(status_code=401, detail="未登录或缺少有效的 X-Platform-Token 登录凭证")
+    return user
+
+
+def require_demo_quick_switch_enabled() -> None:
+    """免密角色切换开关守卫：仅 demo_quick_switch + demo_mode 同时开启且非生产环境放行，否则 403。"""
+    settings = get_settings()
+    if settings.demo_quick_switch and settings.demo_mode and settings.platform_env != "production":
+        return
+    raise HTTPException(status_code=403, detail="免密角色切换已关闭，请使用账号密码登录")
 
 
 def require_roles(*allowed_roles: str) -> Callable[..., dict[str, Any]]:

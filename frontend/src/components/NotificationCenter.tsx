@@ -33,16 +33,20 @@ interface NotificationPayload {
 /** 顶栏轻量级「消息通知铃铛 + 异常抽屉」：超门槛异常安静收口在此，点击直达主线对应位置。 */
 export default function NotificationCenter() {
   const navigate = useNavigate();
-  const { factory, refreshTick, pushToast } = useAppContext();
+  const { factory, refreshTick, pushToast, isAuthenticated } = useAppContext();
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<NotificationPayload | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
+    if (!isAuthenticated) {
+      setData(null);
+      return;
+    }
     apiGet<NotificationPayload>('/notifications', { factory })
       .then(setData)
       .catch(() => {});
-  }, [factory]);
+  }, [factory, isAuthenticated]);
 
   useEffect(() => {
     load();

@@ -10,8 +10,8 @@ from backend.app.services import planning_clocks
 
 
 def _admin_headers(client) -> dict[str, str]:
-    resp = client.post("/api/v1/auth/switch", json={"username": "admin"})
-    assert resp.status_code == 200
+    resp = client.post("/api/v1/auth/login", json={"username": "admin", "password": "123456"})
+    assert resp.status_code == 200, resp.text
     tok = resp.json()["data"]["token"]
     return {"X-Platform-Token": tok}
 
@@ -544,8 +544,9 @@ def test_v3_closed_loop_net_req_aps_3way_interventions_dispatch_feedback(isolate
     red_jobs = [j for j in items_now if j.get("check_status") == "red" or j.get("kitting_status") == "缺料"]
     flex_jobs = [j for j in items_now if not j.get("is_frozen") and j.get("kitting_status") == "齐套"]
     assert len(flex_jobs) >= 2
-    target_a = red_jobs[0]["mo_id"] if red_jobs else flex_jobs[0]["mo_id"]
-    donor_id = flex_jobs[-1]["mo_id"]
+    # WP-02：借料强校验缺料单与借出单存在交集物料；锁定共用 M-012 的 MO-2612-006 / MO-2612-005 组合
+    target_a = next((j["mo_id"] for j in red_jobs if j["mo_id"] == "MO-2612-006"), red_jobs[0]["mo_id"] if red_jobs else flex_jobs[0]["mo_id"])
+    donor_id = next((j["mo_id"] for j in flex_jobs if j["mo_id"] == "MO-2612-005"), flex_jobs[-1]["mo_id"])
 
     # 3a 挪用远期公用料 → 远期单挂待补采提醒
     r_b = client.post(
@@ -739,11 +740,13 @@ def test_v31_three_link_factory_closed_loop_interventions_and_sandbox(isolated_a
     assert app_promo.json()["data"]["board"]["matrix"][0]["consensus_qty"] > bd0["matrix"][0]["consensus_qty"]
 
     # 单 SKU 编辑 + 整体比例调参
+    # WP-05 护栏：wk0 属冻结保护周且 950 偏离系统建议超 ±30%，显式带二次确认（冻结确认 + 越界依据确认）
     r_sku_ed = client.put(
         "/api/v1/demand/consensus",
         json={
             "version": bd0["version"], "week_start": wk0, "consensus_qty": 950, "sku_id": "SKU-1001",
             "reason_code": "PROMO", "reason_text": "单测单SKU共识调整（原因码必填）",
+            "confirm_freeze": True, "confirm_threshold": True,
         },
         headers=hdr,
     )
@@ -1043,12 +1046,10 @@ def test_v32_six_module_ssot_policy_cascade_rbac_sandbox_and_ai(isolated_app):
     assert anon_client.delete("/api/v1/aps/downtime/1").status_code == 401
     assert anon_client.post("/api/v1/demand/promo-simulate", json={"sku_ids": ["SKU-1002"], "lift_pct": 10}).status_code == 401
     assert anon_client.put("/api/v1/policies/shared", json={"updates": {"freeze_days": 5}}).status_code == 401
-    # 沙箱试算域对未登录访客开放（免 401 阻断），但正式转正 /commit 必须严格鉴权
-    anon_sb_resp = anon_client.post("/api/v1/sandbox/start", json={"factory": "all"})
-    assert anon_sb_resp.status_code == 200, anon_sb_resp.text
-    anon_sb_id = anon_sb_resp.json()["data"]["session_id"]
-    assert anon_sb_id
-    assert anon_client.post(f"/api/v1/sandbox/{anon_sb_id}/commit", json={"actor": "未登录访客"}).status_code == 401
+    # WP-01 新安全口径：沙箱试算、事件剧本等写接口对未登录访客一律 401，正式转正 /commit 同样严格鉴权
+    assert anon_client.post("/api/v1/sandbox/start", json={"factory": "all"}).status_code == 401
+    assert anon_client.post("/api/v1/sandbox/event", json={}).status_code == 401
+    assert anon_client.post("/api/v1/sandbox/anon-session/commit", json={"actor": "未登录访客"}).status_code == 401
 
     planner_hdr = {"X-Platform-Token": security.issue_session_token("U-PLAN", "planner", "需求计划员")}
     assert anon_client.delete("/api/v1/aps/work-orders/MO-2612-001", headers=planner_hdr).status_code == 403

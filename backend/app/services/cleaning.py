@@ -64,7 +64,8 @@ def run_cleaning_pipeline(
 ) -> dict[str, Any]:
     """按知识库生效规则扫描 sales_history，执行去重、断货标记、3σ平滑、缺失/负值/单位检查并写清洗日志。"""
     active = _active_rules(conn)
-    rows = conn.execute("SELECT * FROM sales_history ORDER BY week_start, sku_id, channel, id").fetchall()
+    # 转 dict：标重去重后可同步更新内存 r["is_duplicate"]，避免重复行污染 3σ 平滑样本
+    rows = [dict(r) for r in conn.execute("SELECT * FROM sales_history ORDER BY week_start, sku_id, channel, id").fetchall()]
     ts = now_iso()
 
     stats = {
@@ -90,6 +91,7 @@ def run_cleaning_pipeline(
                         "UPDATE sales_history SET is_duplicate='是', quality_flag='重复单据' WHERE id=?",
                         (r["id"],),
                     )
+                    r["is_duplicate"] = "是"
                     new_logs.append((
                         batch_id, "去重", f"{r['sku_id']} / {r['week_start']}", "KB-001 重复单据去重",
                         1, str(r["raw_qty"]), "0", "0", "已处理", ts, "自动检测重复行",
@@ -134,23 +136,24 @@ def run_cleaning_pipeline(
             continue
 
         val = float(raw)
-        # KB-005 负值销量正规清洗闭环：退货冲减导致负值一律归零留痕，不得残留负 actual_qty 污染统计口径
+        # KB-005 负值销量清洗：仅在 KB-005 生效时归零 actual_qty；raw_qty 必须保留原始负值留痕，绝不覆写为 0
         if val < 0:
             stats["negative_flagged"] += 1
-            raw_val = max(0.0, float(r["raw_qty"] or 0.0))
+            # KB-005 停用：负值行原样隔离，不得改写 actual_qty / raw_qty
+            if "KB-005" not in active:
+                continue
             note = str(r["anomaly_note"] or "").strip()
-            trail = f"KB-005 负值归零清洗：原始 actual_qty={val:g} 箱已归零并退出训练口径"
+            trail = f"KB-005 负值归零清洗：原始 actual_qty={val:g} 箱已归零并退出训练口径（raw_qty 保留原始负值留痕）"
             if "负值归零清洗" not in note:
                 note = (note + "；" + trail) if note else trail
             conn.execute(
-                "UPDATE sales_history SET actual_qty=0, raw_qty=?, order_qty=CASE WHEN COALESCE(order_qty,0) < 0 THEN 0 ELSE COALESCE(order_qty,0) END, clean_adj=?, quality_flag='负值已清洗归零', anomaly_note=? WHERE id=?",
-                (raw_val, round(0.0 - raw_val, 2), note, rid),
+                "UPDATE sales_history SET actual_qty=0, order_qty=CASE WHEN COALESCE(order_qty,0) < 0 THEN 0 ELSE COALESCE(order_qty,0) END, clean_adj=?, quality_flag='负值已清洗归零', anomaly_note=? WHERE id=?",
+                (round(0.0 - val, 2), note, rid),
             )
-            if "KB-005" in active:
-                new_logs.append((
-                    batch_id, "负值归零清洗", f"{sku_id} / {r['week_start']}", "KB-005 负值销量处理",
-                    1, str(val), "0", "0", "已清洗", ts, "退货大于销售，负值归零且不参与训练，原值留痕",
-                ))
+            new_logs.append((
+                batch_id, "负值归零清洗", f"{sku_id} / {r['week_start']}", "KB-005 负值销量处理",
+                1, str(val), "0", "0", "已清洗", ts, "退货大于销售，负值归零且不参与训练，原值留痕",
+            ))
             continue
 
         # KB-002 断货零销量标记

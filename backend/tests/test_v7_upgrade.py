@@ -8,8 +8,9 @@ from backend.app.db.connection import db_session
 
 
 def _hdr(client):
-    admin = client.post("/api/v1/auth/switch", json={"username": "admin"}).json()["data"]
-    return {"X-Platform-Token": admin["token"]}
+    resp = client.post("/api/v1/auth/login", json={"username": "admin", "password": "123456"})
+    assert resp.status_code == 200, resp.text
+    return {"X-Platform-Token": resp.json()["data"]["token"]}
 
 
 def test_v7_history_seasonality_yoy_and_cockpit_accounting(isolated_app):
@@ -336,36 +337,54 @@ def test_v7_negative_history_cleaned_and_traceable(isolated_app):
         assert "归零" in str(trace["anomaly_note"]) and "原" in str(trace["anomaly_note"])
 
 
-def test_v7_anonymous_sandbox_trial_open_but_commit_strict(isolated_app):
+def test_v7_anonymous_writes_rejected_and_authenticated_trial_allowed(isolated_app):
     from fastapi.testclient import TestClient
 
+    from backend.app.db import security
     from backend.app.main import app
 
     _client, _db_file = isolated_app
     anon = TestClient(app)
-    # 未登录态：平行推演试算 / 事件剧本推演 / 候选方案切换均免 401 阻断
-    r_start = anon.post("/api/v1/sandbox/start", json={"factory": "all"})
+
+    # WP-01 新安全口径：未登录态下平行推演试算 / 事件剧本推演 / 自然语言推演一律 401
+    assert anon.post("/api/v1/sandbox/start", json={"factory": "all"}).status_code == 401
+    assert anon.post(
+        "/api/v1/sandbox/event",
+        json={"params": {"event_type": "clearance", "playbook_type": "slow_inventory_clearance", "alert_id": "ALT-INV", "alert_title": "滞销清仓", "discount_pct": 15}},
+    ).status_code == 401
+    assert anon.post("/api/v1/sim/parse-and-run", data={"text": "双12 大促 果汁软糖 500箱 12月12日交付", "factory": "all"}).status_code == 401
+
+    # 正式落库 / 转正下发 / 全局策略 / 需求事件 / 方案发布 / 驾驶舱套用均严格 401
+    assert anon.post("/api/v1/sandbox/anon-session/commit", json={"actor": "guest"}).status_code == 401
+    assert anon.put("/api/v1/policies/shared", json={"updates": {"freeze_days": 5}}).status_code == 401
+    assert anon.post("/api/v1/demand/events", json={"sku_id": "SKU-1001", "weekly_deltas": [{"week_start": "2026-12-07", "delta_qty": 10}], "reason": "x"}).status_code == 401
+    assert anon.post("/api/v1/sim/publish", json={}).status_code == 401
+    assert anon.post("/api/v1/cockpit/sandbox/apply", json={"factory": "all"}).status_code == 401
+
+    # 认证后沙箱试算链路可正常使用（正向断言，证明鉴权不阻断合法业务）
+    admin_tok = security.issue_session_token("U-ADMIN", "admin", "管理层")
+    admin_hdr = {"X-Platform-Token": admin_tok}
+    r_start = anon.post("/api/v1/sandbox/start", json={"factory": "all"}, headers=admin_hdr)
     assert r_start.status_code == 200, r_start.text
     sid = r_start.json()["data"]["session_id"]
     assert sid
+
     r_ev = anon.post(
         "/api/v1/sandbox/event",
         json={"params": {"event_type": "clearance", "playbook_type": "slow_inventory_clearance", "alert_id": "ALT-INV", "alert_title": "滞销清仓", "discount_pct": 15}},
+        headers=admin_hdr,
     )
     assert r_ev.status_code == 200, r_ev.text
-    ev_sid = r_ev.json()["data"]["session_id"]
-    assert ev_sid and len(r_ev.json()["data"]["candidates"]) >= 1
-    # 正式落库 / 转正下发仍严格 401
-    assert anon.post(f"/api/v1/sandbox/{sid}/commit", json={"actor": "guest"}).status_code == 401
-    assert anon.post(f"/api/v1/sandbox/{ev_sid}/commit", json={"actor": "guest"}).status_code == 401
-    assert anon.put("/api/v1/policies/shared", json={"updates": {"freeze_days": 5}}).status_code == 401
-    assert anon.post("/api/v1/demand/events", json={"sku_id": "SKU-1001", "weekly_deltas": [{"week_start": "2026-12-07", "delta_qty": 10}], "reason": "x"}).status_code == 401
-    # 自然语言平行推演试算免 401，正式发布仍严格 401
-    r_sim = anon.post("/api/v1/sim/parse-and-run", data={"text": "双12 大促 果汁软糖 500箱 12月12日交付", "factory": "all"})
+    ev_data = r_ev.json()["data"]
+    assert ev_data["session_id"] and len(ev_data["candidates"]) >= 1
+
+    r_sim = anon.post(
+        "/api/v1/sim/parse-and-run",
+        data={"text": "双12 大促 果汁软糖 500箱 12月12日交付", "factory": "all"},
+        headers=admin_hdr,
+    )
     assert r_sim.status_code == 200, r_sim.text
     assert r_sim.json()["data"].get("result_summary") or r_sim.json()["data"].get("summary") or r_sim.json()["data"]
-    assert anon.post("/api/v1/sim/publish", json={}).status_code == 401
-    assert anon.post("/api/v1/cockpit/sandbox/apply", json={"factory": "all"}).status_code == 401
 
 
 def test_v7_inventory_totals_and_alternate_toggle_closed_loop(isolated_app):

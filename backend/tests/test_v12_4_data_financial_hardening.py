@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from backend.app.db import security
 from backend.app.db.connection import db_session, init_db
 from backend.app.main import app
 from backend.app.services import alt_bom, event_basket, finance_math, ingestion, sandbox_engine, shelf_life
@@ -20,7 +21,7 @@ def _boot_db(tmp_path: Path, monkeypatch) -> TestClient:
     if hasattr(conn_mod, "DB_PATH"):
         monkeypatch.setattr(conn_mod, "DB_PATH", db_file)
     init_db()
-    return TestClient(app)
+    return TestClient(app, headers={"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")})
 
 
 def test_v12_4_strict_number_parsing_no_truncation_or_zero_loss() -> None:

@@ -3,11 +3,16 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from backend.app.db import security
 from backend.app.main import app
 
 
+def _client() -> TestClient:
+    return TestClient(app, headers={"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")})
+
+
 def test_v136_templates_and_dirty_csv_validator() -> None:
-    with TestClient(app) as client:
+    with _client() as client:
         r = client.get("/api/v1/rollout/templates")
         assert r.status_code == 200
         tpls = r.json()["data"]["templates"]
@@ -49,7 +54,7 @@ def test_v136_templates_and_dirty_csv_validator() -> None:
 
 
 def test_v136_shadow_run_roi_and_snapshot() -> None:
-    with TestClient(app) as client:
+    with _client() as client:
         r = client.get("/api/v1/rollout/shadow-run-report")
         assert r.status_code == 200
         d = r.json()["data"]
@@ -71,7 +76,7 @@ def test_v136_shadow_run_roi_and_snapshot() -> None:
 
 
 def test_v136_outbox_retry_and_idempotency() -> None:
-    with TestClient(app) as client:
+    with _client() as client:
         st = client.get("/api/v1/rollout/outbox-status")
         assert st.status_code == 200
         d = st.json()["data"]

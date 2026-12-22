@@ -1164,8 +1164,8 @@ def compute_business_weather(
     if weeks:
         marks = ",".join("?" for _ in weeks)
         conn.execute(
-            f"DELETE FROM factor_contributions WHERE factor_name = ? AND week_start IN ({marks})",
-            (WEATHER_FACTOR_NAME, *weeks),
+            f"DELETE FROM factor_contributions WHERE factor_name = ? AND (COALESCE(version, '') = '' OR version = ?) AND week_start IN ({marks})",
+            (WEATHER_FACTOR_NAME, ver, *weeks),
         )
 
     skus = [dict(r) for r in conn.execute("SELECT sku_id, sku_name, category, factory_code FROM skus WHERE status != '停产'").fetchall()]
@@ -1224,11 +1224,11 @@ def compute_business_weather(
                 conn.execute(
                     """
                     INSERT INTO factor_contributions
-                    (week_start, sku_id, sku_name, factor_name, factor_type, delta_qty, direction, notes)
-                    VALUES (?,?,?,?,?,?,?,?)
+                    (version, week_start, sku_id, sku_name, factor_name, factor_type, delta_qty, direction, notes)
+                    VALUES (?,?,?,?,?,?,?,?,?)
                     """,
                     (
-                        wk, sid, str(sku.get("sku_name") or ""), WEATHER_FACTOR_NAME, WEATHER_FACTOR_TYPE,
+                        ver, wk, sid, str(sku.get("sku_name") or ""), WEATHER_FACTOR_NAME, WEATHER_FACTOR_TYPE,
                         delta, "正向" if delta > 0 else "负向",
                         f"系统自动天气因子｜{q.get('location', {}).get('display_name') or q.get('location', {}).get('name') or fac_code}｜{note}（数据：{feat['data_kind']}，{feat['source_status']}）",
                     ),
@@ -1402,7 +1402,7 @@ def get_business_context(conn: Any, *, factory: str = "all", force: bool = False
     params: list[Any] = [ver]
     fac_clause = ""
     if factory and str(factory).lower() != "all":
-        fac_clause = " AND factory_code = ?"
+        fac_clause = " AND a.factory_code = ?"
         params.append(str(factory).upper())
     adj_rows = conn.execute(
         f"""
@@ -1464,9 +1464,14 @@ def get_business_context(conn: Any, *, factory: str = "all", force: bool = False
     if adj_rows:
         wk_set = sorted({str(r["week_start"]) for r in adj_rows})
         placeholders = ",".join("?" for _ in wk_set)
+        base_params: list[Any] = [ver, *wk_set]
+        base_fac_clause = ""
+        if factory and str(factory).lower() != "all":
+            base_fac_clause = " AND s.factory_code = ?"
+            base_params.append(str(factory).upper())
         base_q = conn.execute(
-            f"SELECT COALESCE(SUM(baseline_qty),0) AS q FROM forecast_baseline WHERE version = ? AND week_start IN ({placeholders})",
-            (ver, *wk_set),
+            f"SELECT COALESCE(SUM(b.baseline_qty),0) AS q FROM forecast_baseline b JOIN skus s ON s.sku_id = b.sku_id WHERE b.version = ? AND b.week_start IN ({placeholders}){base_fac_clause}",
+            base_params,
         ).fetchone()
         total_base = float(base_q["q"] or 0.0) if base_q else 0.0
 

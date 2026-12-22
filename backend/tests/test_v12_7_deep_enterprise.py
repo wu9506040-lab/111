@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from backend.app.db import security
 from backend.app.main import app
 
 
 def _client() -> TestClient:
-    return TestClient(app)
+    return TestClient(app, headers={"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")})
 
 
 def test_v127_ten_capabilities_and_full_terminology():

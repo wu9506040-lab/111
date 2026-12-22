@@ -494,9 +494,9 @@ interface AppContextValue {
   dismissToast: (id: string) => void;
   refreshTick: number;
   refreshAll: () => void;
-  users: LocalUser[];
   currentUser: LocalUser;
-  switchUser: (username: string) => Promise<void>;
+  isAuthenticated: boolean;
+  sessionChecked: boolean;
   loginUser: (username: string, password: string) => Promise<void>;
   canAct: (allowedRoles: string[]) => boolean;
   roleDenyReason: (allowedRoles: string[]) => string;
@@ -560,7 +560,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
-  const [users, setUsers] = useState<LocalUser[]>([]);
   const [simState, setSimState] = useState<SimState>(EMPTY_SIM);
   const [sandbox, setSandbox] = useState<SandboxState>(EMPTY_SANDBOX);
   const sandboxSidRef = useRef<string>('');
@@ -569,20 +568,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     else if (!sandbox.active) sandboxSidRef.current = '';
   }, [sandbox.sessionId, sandbox.active]);
   const [currentUser, setCurrentUser] = useState<LocalUser>({
-    user_id: 'U-ADMIN',
-    username: 'admin',
-    display_name: '张厂长',
-    role: '管理层',
-    allowed_routes: ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'],
+    user_id: 'GUEST',
+    username: 'guest',
+    display_name: '未登录访客',
+    role: '访客',
+    allowed_routes: ['/'],
   });
+  const [sessionChecked, setSessionChecked] = useState(false);
+  const isAuthenticated = currentUser.user_id !== 'GUEST';
 
   const [platformCaps, setPlatformCaps] = useState<PlatformCapabilitiesData | null>(null);
 
   const loadPlatformCaps = useCallback(() => {
+    if (!isAuthenticated) return;
     apiGet<PlatformCapabilitiesData>('/platform/capabilities')
       .then((data) => setPlatformCaps(data))
       .catch(() => {});
-  }, []);
+  }, [isAuthenticated]);
 
   const loadMeta = useCallback(() => {
     apiGet<MetaContextData>('/meta/context')
@@ -602,53 +604,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let alive = true;
     const ensureSignedSession = async () => {
       try {
+        const hasTok = typeof window !== 'undefined' && Boolean(window.localStorage.getItem('platform_auth_token'));
+        if (!hasTok) return;
         const me = await apiGet<LocalUser & { authenticated?: boolean }>('/auth/me');
         if (!alive) return;
         if (me && me.authenticated) {
           setCurrentUser(withGovernanceRoute(me));
-          return;
         }
-        const switched = await apiPost<LocalUser & { token: string }>('/auth/switch', { username: 'admin' });
-        if (!alive) return;
-        if (switched.token) window.localStorage.setItem('platform_auth_token', switched.token);
-        setCurrentUser(withGovernanceRoute({
-          user_id: switched.user_id,
-          username: switched.username,
-          display_name: switched.display_name,
-          role: switched.role,
-          allowed_routes: switched.allowed_routes,
-        }));
+        // 未登录 / 401 / 异常：保持默认访客只读降级态，不自动登录、不调用免密切换。
       } catch {
         // 保持只读降级态
+      } finally {
+        if (alive) setSessionChecked(true);
       }
     };
     void ensureSignedSession();
-    apiGet<{ users: LocalUser[] }>('/auth/users')
-      .then((res) => {
-        if (!alive || !res.users?.length) return;
-        const normalized = res.users.map(withGovernanceRoute);
-        setUsers(normalized);
-      })
-      .catch(() => {});
     return () => {
       alive = false;
     };
-  }, []);
-
-  const switchUser = useCallback(async (username: string) => {
-    const res = await apiPost<LocalUser & { token: string }>('/auth/switch', { username });
-    if (res.token) window.localStorage.setItem('platform_auth_token', res.token);
-    setCurrentUser(withGovernanceRoute({
-      user_id: res.user_id,
-      username: res.username,
-      display_name: res.display_name,
-      role: res.role,
-      allowed_routes: res.allowed_routes,
-    }));
-    setToasts((prev) => [
-      ...prev.slice(-3),
-      { id: `u-${Date.now()}`, kind: 'info', text: `已切换身份：${res.display_name}（${res.role} · RBAC 权限已生效）` },
-    ]);
   }, []);
 
   const loginUser = useCallback(async (username: string, password: string) => {
@@ -661,6 +634,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       role: res.role,
       allowed_routes: res.allowed_routes,
     }));
+    setRefreshTick((t) => t + 1);
     setToasts((prev) => [
       ...prev.slice(-3),
       { id: `l-${Date.now()}`, kind: 'ok', text: `登录成功：${res.display_name}（${res.role}）` },
@@ -1405,9 +1379,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       dismissToast,
       refreshTick,
       refreshAll,
-      users,
       currentUser,
-      switchUser,
+      isAuthenticated,
+      sessionChecked,
       loginUser,
       canAct,
       roleDenyReason,
@@ -1458,9 +1432,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       dismissToast,
       refreshTick,
       refreshAll,
-      users,
       currentUser,
-      switchUser,
+      isAuthenticated,
+      sessionChecked,
       loginUser,
       canAct,
       roleDenyReason,

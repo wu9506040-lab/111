@@ -158,6 +158,9 @@ interface CockpitV3 {
     aps_fill_overflow_jobs?: number;
     aps_fill_shortage_jobs?: number;
     aps_fill_other_jobs?: number;
+    aps_14d_on_time_revenue?: number;
+    aps_14d_total_revenue?: number;
+    low_inventory_sku_wh_pairs?: number;
   };
   balance_trend: BalancePoint[];
   capacity_standard_hours?: {
@@ -278,7 +281,7 @@ export default function CockpitPage() {
   const [yZero, setYZero] = useState(false);
   const [category, setCategory] = useState(() => searchParams.get('cat') || 'all');
   const [view, setView] = useState<ChartView>(() => (searchParams.get('view') === 'inventory' ? 'inventory' : 'balance'));
-  const [capView, setCapView] = useState<'cases' | 'hours'>('cases');
+  const capView = 'cases' as 'cases' | 'hours';
   const [alertsDrawerOpen, setAlertsDrawerOpen] = useState(false);
   const [insightsDrawerOpen, setInsightsDrawerOpen] = useState(false);
   const [scorecardOpen, setScorecardOpen] = useState(false);
@@ -802,8 +805,12 @@ export default function CockpitPage() {
   }
 
   const fillMoBullets = (kpis.fill_breakdown ?? [])
-    .filter((b) => (b.mo_ids?.length ?? 0) > 0)
-    .map((b) => `${b.label}（${b.count} 笔）：${(b.mo_ids ?? []).join('、')}`);
+    .filter((b) => b.key !== 'on_time' && (b.mo_ids?.length ?? 0) > 0)
+    .map((b) => {
+      const ids = b.mo_ids ?? [];
+      const shown = ids.slice(0, 5).join('、');
+      return `${b.label}（${b.count} 笔）：${shown}${ids.length > 5 ? ` 等 ${ids.length} 笔` : ''}`;
+    });
 
   const kittingRate =
     typeof kpis.kitting_rate_pct === 'number'
@@ -819,7 +826,7 @@ export default function CockpitPage() {
       ? Number(((kpis.capacity_gap_units / kpis.forecast_12w_total) * 100).toFixed(1))
       : 0;
   const delayedOrdersCount = Math.max(0, kpis.aps_total_jobs - kpis.aps_on_time_jobs);
-  const onTimeRevenueWan = (revenue * (fillRate / 100)) / 10000;
+  const onTimeRevenueWan = typeof kpis.aps_14d_on_time_revenue === 'number' && kpis.aps_14d_on_time_revenue > 0 ? kpis.aps_14d_on_time_revenue / 10000 : (revenue * 0.25 * (fillRate / 100)) / 10000;
   const sparkPointsRaw: number[] = (chartDataPoints ?? [])
     .filter((pt) => pt.phase === 'forecast' && typeof pt.forecast_need === 'number')
     .slice(0, 8)
@@ -839,7 +846,7 @@ export default function CockpitPage() {
 
   const lineBars =
     (kpis.line_load_bars && kpis.line_load_bars.length > 0
-      ? kpis.line_load_bars
+      ? [...kpis.line_load_bars].sort((a, b) => b.load_pct - a.load_pct)
       : [
           { line_code: 'L1', line_name: 'L1', load_pct: Math.max(35, bnLoadPct - 24) },
           { line_code: 'L2', line_name: 'L2', load_pct: Math.max(40, bnLoadPct - 18) },
@@ -885,28 +892,27 @@ export default function CockpitPage() {
         { label: '滚动预测转化金额', value: `¥${fmtNum(kpis.revenue_forecast / 10000, 1)} 万` },
         { label: '近 4 周预测准确度 / WAPE', value: `${kpis.backtest_accuracy_pct}% / ${kpis.wape_4w}%（偏差 ${kpis.bias_4w > 0 ? '+' : ''}${kpis.bias_4w}%）` },
       ],
-      hoverBullets: ['全站统一采用销售金额口径；前往「销售预测」调整促销或单品预测将实时重算预计销售金额。'],
+      hoverBullets: ['点击进入「需求预测」调整单品促销或季节权重后，预计销售金额与达成率将实时重算。'],
       hoverRoute: '/demand',
     },
     {
       key: 'inventory',
-      label: '库存端 · 库存健康与齐套率',
+      label: '库存端 · 齐套率与库存健康',
       value: `${kittingRate}%`,
-      pillText: kittingRate >= 92 ? '正常' : kittingRate >= 80 ? '预警' : '缺料',
-      pillTone: kittingRate >= 92 ? 'ok' : kittingRate >= 80 ? 'warn' : 'risk',
-      subLine: `DOS ${kpis.inventory_dos_days}天 · 临期风险 ¥${fmtNum(kpis.inventory_slow_value / 10000, 1)}万 · 呆滞率 ${kpis.inventory_split.slow_pct}%`,
-      footTag: '供应与齐套',
+      pillText: kittingRate < 85 ? '缺料' : kpis.low_inventory_skus > 15 ? '齐套稳·局部缺货' : '健康',
+      pillTone: kittingRate < 85 ? 'risk' : kpis.low_inventory_skus > 15 ? 'warn' : 'ok',
+      subLine: `DOS ${kpis.inventory_dos_days}天 · 缺货单品 ${kpis.low_inventory_skus}款 · 临期 ¥${fmtNum(kpis.inventory_slow_value / 10000, 1)}万`,
+      footTag: '原料齐套 & 成品水位',
       simulated: Boolean(simState.active && simState.affected.inventory),
-      hoverFormula: `齐套率 = (全量工单 − 缺料工单) ÷ 全量工单 = (${kpis.aps_total_jobs} − ${kpis.material_gap_orders}) ÷ ${kpis.aps_total_jobs}`,
+      hoverFormula: `原料工单齐套率 = (${kpis.aps_total_jobs} − ${kpis.material_gap_orders}) ÷ ${kpis.aps_total_jobs} = ${kittingRate}%（与成品分仓水位分别核算）`,
       hoverRows: [
-        { label: '全网在库现货', value: `${fmtNum(kpis.inventory_on_hand_qty, 0)} ${_uom} (${kpis.inventory_split.normal_pct}%)`, bold: true },
-        { label: '在途调拨库存', value: `${fmtNum(kpis.inventory_transit_qty, 0)} ${_uom} (${kpis.inventory_split.transit_pct}%)` },
-        { label: '临期 <1/3 保质期', value: `${fmtNum(kpis.inventory_slow_qty, 0)} ${_uom} (${kpis.inventory_split.slow_pct}%)`, tone: kpis.inventory_slow_qty > 0 ? 'warn' : 'ok' },
-        { label: '临期风险货值', value: `¥${fmtNum(kpis.inventory_slow_value / 10000, 1)} 万`, tone: kpis.inventory_slow_qty > 0 ? 'warn' : 'ok' },
-        { label: '低库存预警单品 / 缺料工单', value: `${kpis.low_inventory_skus} 款 / ${kpis.material_gap_orders} 单` },
-        { label: '全网库存总货值', value: `¥${fmtNum(inventoryValue / 10000, 1)} 万` },
+        { label: '原料缺料阻塞工单', value: `${kpis.material_gap_orders} 单（${fmtNum(kpis.material_gap_units, 0)} ${_uom}）`, tone: kpis.material_gap_orders > 0 ? 'warn' : 'ok' },
+        { label: '成品低库存/缺货单品', value: `${kpis.low_inventory_skus} 款（${kpis.low_inventory_sku_wh_pairs ?? kpis.low_inventory_skus} 个仓项）`, bold: true, tone: kpis.low_inventory_skus > 15 ? 'warn' : 'ok' },
+        { label: '全网在库现货 / 在途', value: `${fmtNum(kpis.inventory_on_hand_qty, 0)} / ${fmtNum(kpis.inventory_transit_qty, 0)} ${_uom}` },
+        { label: '临期风险 (<1/3 效期)', value: `${fmtNum(kpis.inventory_slow_qty, 0)} ${_uom}（¥${fmtNum(kpis.inventory_slow_value / 10000, 1)} 万）`, tone: kpis.inventory_slow_qty > 0 ? 'warn' : 'ok' },
+        { label: '全网成品库存货值', value: `¥${fmtNum(inventoryValue / 10000, 1)} 万` },
       ],
-      hoverBullets: ['全网库存与「库存健康」「销售预测净需求」「排产物料齐套」保持 100% 账实同源。'],
+      hoverBullets: ['点击进入「产销平衡」可查看 6 仓余量调拨或一键生成缺货补产工单自动排产。'],
       hoverRoute: '/sop',
     },
     {
@@ -915,15 +921,15 @@ export default function CockpitPage() {
       value: `${bnLoadPct}%`,
       pillText: bnLoadPct > 100 ? '超载' : bnLoadPct >= 80 ? '紧平衡' : '均衡',
       pillTone: bnLoadPct > 100 ? 'risk' : bnLoadPct >= 80 ? 'warn' : 'ok',
-      subLine: `瓶颈 ${bnLineName} · 产能缺口 ${capGapPct}% · 换产损耗 ${setupCipH}h`,
-      footTag: '产能负荷',
+      subLine: `瓶颈 ${bnLineName} · 14天均载 ${kpis.aps_load_pct}% · 换产 ${setupCipH}h`,
+      footTag: '14天排程负荷',
       simulated: Boolean(simState.active && simState.affected.aps),
-      hoverFormula: `瓶颈产线有效负荷 = 瓶颈产线已排工时 ÷ 可用有效工时（全厂均值 ${kpis.aps_load_pct}%）`,
+      hoverFormula: `14 天最高负荷产线 = ${bnLineName} 已排工时 ÷ 可用有效工时（与右侧红绿灯同源）`,
       hoverRows: [
-        { label: '当前瓶颈产线', value: `${bnLineName}（${bnLoadPct}%）`, bold: true, tone: bnLoadPct >= 85 ? 'warn' : 'ok' },
+        { label: '14 天最高负荷产线', value: `${bnLineName}（${bnLoadPct}%）`, bold: true, tone: bnLoadPct >= 85 ? 'warn' : 'ok' },
         { label: '14 天全厂平均负荷', value: `${kpis.aps_load_pct}%（已排 ${fmtNum(kpis.aps_scheduled_hours, 0)}h / 可用 ${fmtNum(kpis.aps_available_hours, 0)}h）` },
-        { label: `${futureCount} 周产能缺口`, value: `${fmtNum(kpis.capacity_gap_units, 0)} ${_uom}（${capGapPct}%）`, tone: kpis.capacity_gap_units > 0 ? 'warn' : 'ok' },
         { label: '换线与 CIP 清洗损耗', value: `${setupCipH} h` },
+        { label: `远期 ${futureCount} 周单线高峰缺口`, value: `${fmtNum(kpis.capacity_gap_units, 0)} ${_uom}（${capGapPct}%）`, tone: kpis.capacity_gap_units > 0 ? 'warn' : 'ok' },
       ],
       hoverBullets: ['点击直达「智能排产」主甘特图查看各产线负荷、撞模泳道与加班/转产救火方案。'],
       hoverRoute: '/aps',
@@ -945,10 +951,9 @@ export default function CockpitPage() {
           value: `${b.count} 单 / ${fmtNum(b.qty, 0)} ${_uom}`,
           tone: (b.key === 'on_time' ? 'ok' : b.key === 'shortage' || b.key === 'late' ? 'risk' : 'warn') as 'ok' | 'warn' | 'risk',
         })),
-        { label: '预计准时履约销售金额', value: `¥${fmtNum(onTimeRevenueWan, 1)} 万`, bold: true },
-        { label: '子项工单数核对', value: `${(kpis.fill_breakdown ?? []).reduce((s, b) => s + b.count, 0)} = ${kpis.aps_total_jobs} ✓` },
+        { label: '14 天准时工单销售金额', value: `¥${fmtNum(onTimeRevenueWan, 1)} 万`, bold: true },
       ],
-      hoverBullets: [...fillMoBullets, '与智能排产页顶部 OTD 白盒共用同一工单分类器，四类计数与明细单号 100% 同源。'],
+      hoverBullets: fillMoBullets.length > 0 ? fillMoBullets : ['当前 14 天排程无延期或缺料异常工单。'],
       hoverRoute: '/aps',
     },
   ];
@@ -1190,8 +1195,7 @@ export default function CockpitPage() {
             <button type="button" className={`seg-btn ${!yZero ? 'active' : ''}`} onClick={() => setYZero(false)} title="Y 轴聚焦波动区间">聚焦波动</button>
             <button className={`seg-btn ${view === 'balance' ? 'active' : ''}`} onClick={() => setView('balance')}>产销平衡</button>
             <button className={`seg-btn ${view === 'inventory' ? 'active' : ''}`} onClick={() => setView('inventory')}>库存走势</button>
-            <button type="button" className={`seg-btn ${capView === 'cases' ? 'active' : ''}`} onClick={() => setCapView('cases')} data-cap-view-btn="cases" title="按当周真实产品结构折算的等效箱数">等效箱数</button>
-            <button type="button" className={`seg-btn ${capView === 'hours' ? 'active' : ''}`} onClick={() => setCapView('hours')} data-cap-view-btn="hours" title="标准工时需求/可用工时/瓶颈负荷率">标准工时</button>
+
             </div>
             <ChartToolbarActions
               containerRef={chartCardRef}
@@ -1219,7 +1223,6 @@ export default function CockpitPage() {
                     { key: 'forecast_need', cls: 'is-demand', label: '未来预测需求' },
                     { key: 'band', cls: 'is-band', label: 'P10–P90' },
                     { key: 'effective_capacity', cls: 'is-cap', label: '有效产能' },
-                    { key: 'design_capacity', cls: 'is-design', label: '设计最大产能' },
                     ...(showSimLine ? [{ key: 'sim_forecast_need', cls: 'is-sim-curve', label: '推演对比需求' }] : []),
                   ]
               ).map((item) => {
@@ -1411,9 +1414,7 @@ export default function CockpitPage() {
                 {!hiddenSeries.has('effective_capacity') && (
                   <Line yAxisId="left" isAnimationActive={false} type="monotone" dataKey="effective_capacity" name="有效产能" stroke="#dc2626" strokeWidth={2.5} dot={false} activeDot={{ r: 4, fill: '#dc2626', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
                 )}
-                {!hiddenSeries.has('design_capacity') && (
-                  <Line yAxisId="left" isAnimationActive={false} type="monotone" dataKey="design_capacity" name="设计最大产能" stroke="#64748b" strokeWidth={1.8} strokeDasharray="4 4" dot={false} activeDot={{ r: 3.5, fill: '#64748b', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
-                )}
+
                 {firstForecast && lastForecast && (
                   <ReferenceArea
                     yAxisId="left"
@@ -1432,7 +1433,9 @@ export default function CockpitPage() {
                 )}
                 {(() => {
                   const byWeek = new Map<string, NonNullable<CockpitV3['events']>>();
+                  const gapWeeks = new Set(data.events.filter((e) => e.kind === 'gap').map((e) => e.week));
                   data.events.forEach((ev) => {
+                    if (ev.kind === 'peak' && (ev.label.includes('+0%') || gapWeeks.has(ev.week))) return;
                     const list = byWeek.get(ev.week) ?? [];
                     list.push(ev);
                     byWeek.set(ev.week, list);
@@ -1656,7 +1659,7 @@ export default function CockpitPage() {
               </>
             ) : (
               <>
-                <span>等效箱数视图 · {scopeTag}需求 <strong>{fmtNum(totalNeed, 0)} {chartUnit}</strong></span>
+                <span>产销箱数视图 · {scopeTag}需求 <strong>{fmtNum(totalNeed, 0)} {chartUnit}</strong></span>
                 <span>{scopeTag}有效产能 <strong>{fmtNum(totalCap, 0)} {chartUnit}</strong></span>
                 <span>瓶颈结构性缺口 <strong>{fmtNum(totalGap, 0)} {chartUnit}</strong></span>
                 <span>计划产出 = 需求 − 缺口（逐周闭合）</span>

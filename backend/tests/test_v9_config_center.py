@@ -6,8 +6,10 @@ from backend.app.db.connection import db_session
 
 
 def _hdr(client) -> dict[str, str]:
-    admin = client.post("/api/v1/auth/switch", json={"username": "admin"}).json()["data"]
-    return {"X-Platform-Token": admin["token"]}
+    resp = client.post("/api/v1/auth/login", json={"username": "admin", "password": "123456"})
+    token = (resp.json().get("data") or {}).get("token")
+    assert token, f"管理员密码登录未返回 token: {resp.status_code} {resp.text}"
+    return {"X-Platform-Token": token}
 
 
 def _count(db_file, sql: str, params: tuple = ()) -> int:

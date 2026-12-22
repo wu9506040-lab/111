@@ -654,18 +654,32 @@ def _sync_scenario_demand_to_work_orders(conn: Any, payload: dict[str, Any], *, 
                     break
             line_row = conn.execute("SELECT line_name FROM production_lines WHERE line_code = ?", (line_code,)).fetchone()
             line_name = str(dict(line_row).get("line_name") if line_row is not None else line_code)
+            kit_status, kit_detail, kit_dem, kit_gap, kit_ratio = "缺料", "", 0.0, 0.0, 0.0
+            try:
+                from backend.app.services import aps_closed_loop as _acl
+
+                kres = _acl.evaluate_wo_kitting(conn, str(sku_id), qty, due_date=due_s)
+                kit_status = str(kres.get("kitting_status") or "缺料")
+                kit_detail = str(kres.get("shortage_detail") or "")
+                kit_dem = float(kres.get("mat_demand_total") or 0.0)
+                kit_gap = float(kres.get("mat_gap_total") or 0.0)
+                kit_ratio = float(kres.get("max_gap_ratio") or 0.0)
+            except Exception:
+                kit_status = "缺料"
             conn.execute(
                 """
                 INSERT INTO work_orders
                 (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours, setup_hours,
-                 net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail, notes,
+                 net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
+                 mat_demand_total, mat_gap_total, max_gap_ratio, notes,
                  order_level, station_slot, overlap_ratio, exec_status)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,'齐套','',?, 'FG', 1, 0.35, '未开工')
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?, 'FG', 1, 0.35, '未开工')
                 """,
                 (
                     mo_id, str(sku_id), str(sku.get("sku_name") or ""), line_code, line_name,
                     str(sku.get("factory_code") or (factory if factory != "all" else "DG")),
                     qty, round(qty / net_rate, 2), 0.5, round(net_rate, 1), due_s, "高",
+                    kit_status, kit_detail, kit_dem, kit_gap, kit_ratio,
                     f"多因子情景需求同步（近期 {near_delta:+.0f} 箱 / 全景 {total_delta:+.0f} 箱）",
                 ),
             )

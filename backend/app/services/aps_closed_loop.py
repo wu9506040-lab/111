@@ -446,6 +446,276 @@ def update_downtime_window(
     return {"downtime_id": int(downtime_id), "start_date": new_sd, "impact_h": new_h, "overview": ov}
 
 
+_WO_PRIO_RANK: dict[str, int] = {"急": 0, "高": 1, "中": 2, "低": 3}
+
+
+def _resolve_alt_supply(
+    conn: sqlite3.Connection,
+    applied_alt_rules: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """解析可用于替代主料的已审批替代料库存（已启用 material_alternates + 显式替换规则）。"""
+    supply: dict[str, dict[str, Any]] = {}
+    try:
+        alt_rows = conn.execute(
+            "SELECT material_id, alt_material_id, alt_material_name, available_qty, conversion_ratio, is_enabled FROM material_alternates"
+        ).fetchall()
+    except Exception:
+        alt_rows = []
+    for r in alt_rows:
+        if int(r["is_enabled"] or 0) != 1:
+            continue
+        ratio = max(0.0, float(r["conversion_ratio"] or 1.0))
+        supply[str(r["material_id"])] = {
+            "alt_material_id": str(r["alt_material_id"]),
+            "alt_material_name": str(r["alt_material_name"] or r["alt_material_id"]),
+            "available_qty": max(0.0, float(r["available_qty"] or 0.0) * ratio),
+        }
+    if applied_alt_rules:
+        inv_map = {
+            str(r["material_id"]): dict(r)
+            for r in conn.execute("SELECT material_id, on_hand, in_transit FROM material_inventory").fetchall()
+        }
+        for raw_mid, spec in applied_alt_rules.items():
+            mid = str(raw_mid)
+            if spec is None:
+                continue
+            if isinstance(spec, str):
+                alt_id = spec.strip()
+                alt_name = alt_id
+                avail: float | None = None
+                for r in alt_rows:
+                    if str(r["material_id"]) == mid and str(r["alt_material_id"]) == alt_id:
+                        avail = float(r["available_qty"] or 0.0) * float(r["conversion_ratio"] or 1.0)
+                        alt_name = str(r["alt_material_name"] or alt_id)
+                        break
+                if avail is None:
+                    for r in alt_rows:
+                        if str(r["material_id"]) == mid:
+                            avail = float(r["available_qty"] or 0.0) * float(r["conversion_ratio"] or 1.0)
+                            alt_name = str(r["alt_material_name"] or alt_id)
+                            break
+                if avail is None:
+                    q = inv_map.get(alt_id)
+                    avail = (float(q["on_hand"] or 0.0) + float(q["in_transit"] or 0.0)) if q else 0.0
+                supply[mid] = {"alt_material_id": alt_id, "alt_material_name": alt_name, "available_qty": max(0.0, float(avail))}
+            elif isinstance(spec, dict):
+                alt_id = str(spec.get("alt_material_id") or "")
+                alt_name = str(spec.get("alt_material_name") or alt_id or mid)
+                raw_avail = spec.get("available_qty")
+                if raw_avail is None:
+                    q = inv_map.get(alt_id)
+                    raw_avail = (float(q["on_hand"] or 0.0) + float(q["in_transit"] or 0.0)) if q else 0.0
+                ratio = max(0.0, float(spec.get("conversion_ratio") or 1.0))
+                supply[mid] = {
+                    "alt_material_id": alt_id,
+                    "alt_material_name": alt_name,
+                    "available_qty": max(0.0, float(raw_avail) * ratio),
+                }
+    return supply
+
+
+def evaluate_wo_kitting(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    qty: float,
+    *,
+    exclude_mo_id: str | None = None,
+    applied_alt_rules: dict[str, Any] | None = None,
+    due_date: str | None = None,
+    extra_borrow_in: dict[str, float] | None = None,
+    extra_borrow_out: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """KB-010 单一权威齐套评估：真实多级 BOM 展开 + 同窗口既有工单累计占用 + 在途 ETA 门控。
+
+    规则（与既有齐套口径一致）：
+    1. 按多级 BOM（含损耗率）展开本工单的全部物料需求；
+    2. 交期不晚于本单的既有未完工工单优先占用现货与在途（交期顺序占用，缺料工单不重复占用）；
+    3. 本单可用量 = 剩余现货 + ETA ≤ 本单交期的剩余在途（+ 借入 - 借出）+ 已审批替代料可用量；
+    4. 任一物料仍存在缺口即判 `缺料` 并返回逐项 `missing_materials`，绝不硬编码 `齐套`。
+    """
+    from backend.app.services import sop
+
+    qty_f = round(float(qty or 0.0), 2)
+    due_s = str(due_date or "").strip()[:10]
+    if not due_s and exclude_mo_id:
+        row_d = conn.execute("SELECT due_date FROM work_orders WHERE mo_id = ?", (exclude_mo_id,)).fetchone()
+        if row_d is not None and row_d["due_date"]:
+            due_s = str(row_d["due_date"])[:10]
+
+    empty_result = {
+        "sku_id": sku_id,
+        "qty": qty_f,
+        "due_date": due_s,
+        "kitting_status": "齐套",
+        "missing_materials": [],
+        "shortage_detail": "",
+        "max_gap_ratio": 0.0,
+        "mat_demand_total": 0.0,
+        "mat_gap_total": 0.0,
+    }
+    if qty_f <= 0:
+        return empty_result
+
+    bom_graph = sop._load_bom_graph(conn)
+    leaves = sop._explode_bom_recursive(bom_graph, sku_id, qty_f)
+    if not leaves:
+        return empty_result
+
+    needs: dict[str, dict[str, Any]] = {}
+    for leaf in leaves:
+        mid = str(leaf["material_id"])
+        rec = needs.setdefault(
+            mid,
+            {
+                "material_id": mid,
+                "material_name": str(leaf.get("material_name") or mid),
+                "unit": str(leaf.get("unit") or ""),
+                "need": 0.0,
+            },
+        )
+        rec["need"] += float(leaf.get("req_qty") or 0.0)
+
+    inv_map = {
+        str(r["material_id"]): dict(r)
+        for r in conn.execute(
+            "SELECT material_id, material_name, on_hand, in_transit, eta_date, unit FROM material_inventory"
+        ).fetchall()
+    }
+    oh_rem: dict[str, float] = {mid: max(0.0, float(m.get("on_hand") or 0.0)) for mid, m in inv_map.items()}
+    tr_rem: dict[str, float] = {mid: max(0.0, float(m.get("in_transit") or 0.0)) for mid, m in inv_map.items()}
+
+    # 同窗口既有工单按交期顺序优先占用物料（现货优先，其次在途；排除本工单自身）
+    try:
+        wo_rows = conn.execute(
+            """
+            SELECT mo_id, sku_id, plan_qty, due_date, priority, kitting_status, exec_status
+            FROM work_orders
+            """
+        ).fetchall()
+    except Exception:
+        wo_rows = conn.execute(
+            "SELECT mo_id, sku_id, plan_qty, due_date, priority, kitting_status FROM work_orders"
+        ).fetchall()
+    prior_wos: list[dict[str, Any]] = []
+    for r in wo_rows:
+        rd = dict(r)
+        mid_mo = str(rd.get("mo_id") or "")
+        if exclude_mo_id and mid_mo == exclude_mo_id:
+            continue
+        kst = str(rd.get("kitting_status") or "")
+        exst = str(rd.get("exec_status") or "")
+        if kst in ("已取消", "已完工") or exst in ("已取消", "已完工", "已完成"):
+            continue
+        mo_due = str(rd.get("due_date") or "")[:10]
+        if due_s and mo_due and mo_due > due_s:
+            continue
+        prior_wos.append(rd)
+    prior_wos.sort(
+        key=lambda x: (
+            str(x.get("due_date") or ""),
+            _WO_PRIO_RANK.get(str(x.get("priority") or "中"), 2),
+            str(x.get("mo_id") or ""),
+        )
+    )
+    for pwo in prior_wos:
+        p_qty = float(pwo.get("plan_qty") or 0.0)
+        if p_qty <= 0:
+            continue
+        for leaf in sop._explode_bom_recursive(bom_graph, str(pwo.get("sku_id") or ""), p_qty):
+            mid = str(leaf["material_id"])
+            req = float(leaf.get("req_qty") or 0.0)
+            if req <= 0:
+                continue
+            take_oh = min(oh_rem.get(mid, 0.0), req)
+            oh_rem[mid] = max(0.0, oh_rem.get(mid, 0.0) - take_oh)
+            left = req - take_oh
+            if left > 1e-9:
+                take_tr = min(tr_rem.get(mid, 0.0), left)
+                tr_rem[mid] = max(0.0, tr_rem.get(mid, 0.0) - take_tr)
+
+    alt_supply = _resolve_alt_supply(conn, applied_alt_rules)
+    borrow_in = {str(k): float(v) for k, v in (extra_borrow_in or {}).items()}
+    borrow_out = {str(k): float(v) for k, v in (extra_borrow_out or {}).items()}
+
+    missing: list[dict[str, Any]] = []
+    demand_total = 0.0
+    gap_total = 0.0
+    max_ratio = 0.0
+    for mid in sorted(needs):
+        meta = needs[mid]
+        req = float(meta["need"])
+        demand_total += req
+        m = inv_map.get(mid)
+        if m is None:
+            avail = 0.0
+        else:
+            avail = oh_rem.get(mid, 0.0)
+            eta_s = str(m.get("eta_date") or "").strip()[:10]
+            if eta_s and due_s and eta_s <= due_s:
+                avail += tr_rem.get(mid, 0.0)
+        avail += borrow_in.get(mid, 0.0)
+        avail -= borrow_out.get(mid, 0.0)
+        avail = max(0.0, avail)
+        if avail + 1e-6 >= req:
+            continue
+        gap = req - avail
+        alt = alt_supply.get(mid)
+        if alt:
+            alt_left = max(0.0, float(alt.get("available_qty") or 0.0) - borrow_out.get(f"ALT::{mid}", 0.0))
+            if alt_left > 0:
+                gap = max(0.0, gap - alt_left)
+                avail = min(req, avail + min(req - avail, alt_left))
+        if gap <= 1e-6:
+            continue
+        ratio = gap / max(req, 1e-6)
+        max_ratio = max(max_ratio, ratio)
+        gap_total += gap
+        missing.append(
+            {
+                "material_id": mid,
+                "material_name": str(meta["material_name"] or (m or {}).get("material_name") or mid),
+                "unit": str(meta.get("unit") or (m or {}).get("unit") or ""),
+                "need": round(req, 2),
+                "available": round(avail, 2),
+                "gap": round(gap, 2),
+            }
+        )
+
+    shortage_detail = "；".join(
+        f"{x['material_name']}({x['material_id']}) 缺 {x['gap']:.1f}{x['unit']}" for x in missing
+    )
+    return {
+        "sku_id": sku_id,
+        "qty": qty_f,
+        "due_date": due_s,
+        "kitting_status": "缺料" if missing else "齐套",
+        "missing_materials": missing,
+        "shortage_detail": shortage_detail,
+        "max_gap_ratio": round(max_ratio, 3),
+        "mat_demand_total": round(demand_total, 2),
+        "mat_gap_total": round(gap_total, 2),
+    }
+
+
+def sync_work_order_kitting(conn: sqlite3.Connection, mo_id: str, result: dict[str, Any]) -> None:
+    """把权威齐套评估结果如实写回工单（供所有建单/改单/干预动作统一调用）。"""
+    conn.execute(
+        """
+        UPDATE work_orders
+        SET kitting_status = ?, shortage_detail = ?, mat_demand_total = ?, mat_gap_total = ?, max_gap_ratio = ?
+        WHERE mo_id = ?
+        """,
+        (
+            str(result.get("kitting_status") or "缺料"),
+            str(result.get("shortage_detail") or ""),
+            round(float(result.get("mat_demand_total") or 0.0), 2),
+            round(float(result.get("mat_gap_total") or 0.0), 2),
+            round(float(result.get("max_gap_ratio") or 0.0), 3),
+            mo_id,
+        ),
+    )
+
+
 def apply_wo_intervention(
     conn: sqlite3.Connection,
     *,
@@ -487,17 +757,27 @@ def apply_wo_intervention(
             "UPDATE material_inventory SET eta_date = ?, status = '齐套充足', plan_week_gap = 0 WHERE material_id = ?",
             (eta, target_mid),
         )
-        conn.execute(
-            "UPDATE work_orders SET kitting_status = '齐套', shortage_detail = '' WHERE mo_id = ?",
-            (mo_id,),
+        exp_res = evaluate_wo_kitting(
+            conn,
+            str(wo["sku_id"]),
+            float(wo["plan_qty"] or 0.0),
+            exclude_mo_id=mo_id,
+            due_date=str(wo["due_date"] or "")[:10],
         )
+        sync_work_order_kitting(conn, mo_id, exp_res)
         conn.execute(
             """
             INSERT INTO aps_wo_interventions (mo_id, check_status, expedite_note, updated_by, updated_at)
-            VALUES (?, 'green', ?, ?, ?)
-            ON CONFLICT(mo_id) DO UPDATE SET check_status='green', expedite_note=excluded.expedite_note, updated_by=excluded.updated_by, updated_at=excluded.updated_at
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(mo_id) DO UPDATE SET check_status=excluded.check_status, expedite_note=excluded.expedite_note, updated_by=excluded.updated_by, updated_at=excluded.updated_at
             """,
-            (mo_id, f"采购加急：{target_mid} ETA 提前至 {eta}", actor, ts),
+            (
+                mo_id,
+                "green" if exp_res["kitting_status"] == "齐套" else "red",
+                f"采购加急：{target_mid} ETA 提前至 {eta}",
+                actor,
+                ts,
+            ),
         )
         receipt = f"PO-EXP-{mo_id.replace('MO-', '')}"
         append_audit(
@@ -506,41 +786,114 @@ def apply_wo_intervention(
             action_type="人工干预·催采购提前",
             target_obj=f"{mo_id} / {target_mid}",
             before_val=f"缺料拦截 ({wo['shortage_detail'] or '缺料'})",
-            after_val=f"采购加急单 {receipt} · ETA 调整至 {eta} · 校验转绿",
+            after_val=f"采购加急单 {receipt} · ETA 调整至 {eta} · 齐套校验 {exp_res['kitting_status']}"
+            + (f"（{exp_res['shortage_detail']}）" if exp_res["shortage_detail"] else ""),
             approval_status="已生效",
             notes=reason or "催采购提前到货解锁齐套",
         )
 
     elif act == "borrow_shared_material":
+        from backend.app.services import sop as sop_svc
+
+        bom_graph = sop_svc._load_bom_graph(conn)
+        tgt_sku = str(wo["sku_id"])
+        tgt_qty = float(wo["plan_qty"] or 0.0)
+        tgt_due = str(wo["due_date"] or "")[:10]
+        pre_res = evaluate_wo_kitting(conn, tgt_sku, tgt_qty, exclude_mo_id=mo_id, due_date=tgt_due)
+        missing_map: dict[str, float] = {
+            str(x["material_id"]): float(x["gap"]) for x in pre_res["missing_materials"]
+        }
+        if not missing_map:
+            raise ValueError(f"工单 {mo_id} 当前已齐套，无需借调物料")
+
+        def _wo_material_needs(w_sku: str, w_qty: float) -> dict[str, float]:
+            out: dict[str, float] = {}
+            for leaf in sop_svc._explode_bom_recursive(bom_graph, w_sku, w_qty):
+                mid_l = str(leaf["material_id"])
+                out[mid_l] = out.get(mid_l, 0.0) + float(leaf.get("req_qty") or 0.0)
+            return out
+
+        tgt_need = _wo_material_needs(tgt_sku, tgt_qty)
         donor = donor_mo_id.strip()
         if not donor:
-            d_row = conn.execute(
-                "SELECT mo_id FROM work_orders WHERE mo_id != ? AND is_frozen = 0 AND kitting_status = '齐套' ORDER BY due_date DESC LIMIT 1",
+            cand_rows = conn.execute(
+                "SELECT mo_id, sku_id, plan_qty, kitting_status FROM work_orders WHERE mo_id != ? AND is_frozen = 0 ORDER BY due_date DESC",
                 (mo_id,),
-            ).fetchone()
-            if d_row is None:
-                raise ValueError("未找到可借调的远期齐套工单")
-            donor = str(d_row["mo_id"])
-        conn.execute(
-            "UPDATE work_orders SET kitting_status = '齐套', shortage_detail = '' WHERE mo_id = ?",
-            (mo_id,),
+            ).fetchall()
+            picked = ""
+            for c in cand_rows:
+                if str(c["kitting_status"] or "") != "齐套":
+                    continue
+                if set(_wo_material_needs(str(c["sku_id"]), float(c["plan_qty"] or 0.0))).intersection(tgt_need):
+                    picked = str(c["mo_id"])
+                    break
+            if not picked:
+                for c in cand_rows:
+                    if set(_wo_material_needs(str(c["sku_id"]), float(c["plan_qty"] or 0.0))).intersection(tgt_need):
+                        picked = str(c["mo_id"])
+                        break
+            if not picked:
+                raise ValueError("未找到与本单存在共同物料的远期可借调工单")
+            donor = picked
+        if donor == mo_id:
+            raise ValueError("借出工单不能与缺料工单相同")
+        d_wo = conn.execute("SELECT * FROM work_orders WHERE mo_id = ?", (donor,)).fetchone()
+        if d_wo is None:
+            raise ValueError(f"借出工单不存在：{donor}")
+        if int(d_wo["is_frozen"] or 0) == 1:
+            raise ValueError(f"借出工单 {donor} 处于冻结锁定区，禁止借调物料")
+        donor_sku = str(d_wo["sku_id"])
+        donor_qty = float(d_wo["plan_qty"] or 0.0)
+        donor_due = str(d_wo["due_date"] or "")[:10]
+        donor_need = _wo_material_needs(donor_sku, donor_qty)
+        shared = [mid_b for mid_b in tgt_need if mid_b in donor_need]
+        if not shared:
+            raise ValueError(
+                f"借出工单 {donor}（{donor_sku}）与缺料单 {mo_id}（{tgt_sku}）无共同物料，禁止借料"
+            )
+        borrow_qty: dict[str, float] = {}
+        for mid_b in shared:
+            base_claim = float(missing_map[mid_b]) if float(missing_map.get(mid_b, 0.0)) > 0 else float(tgt_need[mid_b])
+            bq = min(base_claim, float(donor_need[mid_b]))
+            if bq > 1e-6:
+                borrow_qty[mid_b] = round(bq, 2)
+        if not borrow_qty:
+            raise ValueError(f"借出工单 {donor} 无可用物料配额可借给 {mo_id}")
+
+        tgt_res = evaluate_wo_kitting(
+            conn, tgt_sku, tgt_qty, exclude_mo_id=mo_id, due_date=tgt_due, extra_borrow_in=borrow_qty
         )
+        sync_work_order_kitting(conn, mo_id, tgt_res)
+        don_res = evaluate_wo_kitting(
+            conn, donor_sku, donor_qty, exclude_mo_id=donor, due_date=donor_due, extra_borrow_out=borrow_qty
+        )
+        sync_work_order_kitting(conn, donor, don_res)
+        borrow_desc = "、".join(f"{k}×{v:g}" for k, v in borrow_qty.items())
+
         conn.execute(
             """
             INSERT INTO aps_wo_interventions (mo_id, check_status, expedite_note, updated_by, updated_at)
-            VALUES (?, 'green', ?, ?, ?)
-            ON CONFLICT(mo_id) DO UPDATE SET check_status='green', expedite_note=excluded.expedite_note, updated_by=excluded.updated_by, updated_at=excluded.updated_at
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(mo_id) DO UPDATE SET check_status=excluded.check_status, expedite_note=excluded.expedite_note, updated_by=excluded.updated_by, updated_at=excluded.updated_at
             """,
-            (mo_id, f"已向远期单 {donor} 借调公用原料", actor, ts),
+            (
+                mo_id,
+                "green" if tgt_res["kitting_status"] == "齐套" else "red",
+                f"已向远期单 {donor} 借调公用原料 {borrow_desc}",
+                actor,
+                ts,
+            ),
         )
-        warn_txt = f"待补采提醒：公用料已借调给 {mo_id}"
+        warn_txt = f"待补采提醒：公用料 {borrow_desc} 已借调给 {mo_id}（本单校验 {don_res['kitting_status']}）"
+        if don_res["shortage_detail"]:
+            warn_txt += f"；缺料：{don_res['shortage_detail']}"
         conn.execute(
             """
             INSERT INTO aps_wo_interventions (mo_id, check_status, replenish_warning, updated_by, updated_at)
-            VALUES (?, 'green', ?, ?, ?)
-            ON CONFLICT(mo_id) DO UPDATE SET replenish_warning=excluded.replenish_warning, updated_by=excluded.updated_by, updated_at=excluded.updated_at
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(mo_id) DO UPDATE SET check_status=excluded.check_status, replenish_warning=excluded.replenish_warning, updated_by=excluded.updated_by, updated_at=excluded.updated_at
             """,
-            (donor, warn_txt, actor, ts),
+            (donor, "green" if don_res["kitting_status"] == "齐套" else "red", warn_txt, actor, ts),
         )
         receipt = f"BORROW-{mo_id}-FROM-{donor}"
         append_audit(
@@ -549,28 +902,55 @@ def apply_wo_intervention(
             action_type="人工干预·挪用远期公用料",
             target_obj=f"{mo_id} ← {donor}",
             before_val="当前工单缺料红灯",
-            after_val=f"{mo_id} 校验转绿；{donor} 挂载「待补采提醒」",
+            after_val=(
+                f"{mo_id} 校验 {tgt_res['kitting_status']}"
+                + (f"（仍缺：{tgt_res['shortage_detail']}）" if tgt_res["shortage_detail"] else "")
+                + f"；{donor} 校验 {don_res['kitting_status']}（借出 {borrow_desc}），挂载「待补采提醒」"
+            ),
             approval_status="已生效",
             notes=reason or warn_txt,
         )
 
     elif act == "use_alternate":
-        target_mid = material_id.strip() or "M-003"
+        target_mid = material_id.strip()
+        if not target_mid:
+            pre_alt = evaluate_wo_kitting(
+                conn,
+                str(wo["sku_id"]),
+                float(wo["plan_qty"] or 0.0),
+                exclude_mo_id=mo_id,
+                due_date=str(wo["due_date"] or "")[:10],
+            )
+            if pre_alt["missing_materials"]:
+                target_mid = str(pre_alt["missing_materials"][0]["material_id"])
+        if not target_mid:
+            target_mid = "M-003"
+        alt_enabled = True
         try:
             sop.toggle_material_alternate(conn, target_mid, enabled=True, actor=actor)
         except ValueError:
-            pass
-        conn.execute(
-            "UPDATE work_orders SET kitting_status = '齐套', shortage_detail = '' WHERE mo_id = ?",
-            (mo_id,),
+            alt_enabled = False
+        alt_res = evaluate_wo_kitting(
+            conn,
+            str(wo["sku_id"]),
+            float(wo["plan_qty"] or 0.0),
+            exclude_mo_id=mo_id,
+            due_date=str(wo["due_date"] or "")[:10],
         )
+        sync_work_order_kitting(conn, mo_id, alt_res)
         conn.execute(
             """
             INSERT INTO aps_wo_interventions (mo_id, check_status, expedite_note, updated_by, updated_at)
-            VALUES (?, 'green', ?, ?, ?)
-            ON CONFLICT(mo_id) DO UPDATE SET check_status='green', expedite_note=excluded.expedite_note, updated_by=excluded.updated_by, updated_at=excluded.updated_at
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(mo_id) DO UPDATE SET check_status=excluded.check_status, expedite_note=excluded.expedite_note, updated_by=excluded.updated_by, updated_at=excluded.updated_at
             """,
-            (mo_id, f"已启用审批替代料（主料 {target_mid}）", actor, ts),
+            (
+                mo_id,
+                "green" if alt_res["kitting_status"] == "齐套" else "red",
+                f"已启用审批替代料（主料 {target_mid}{'' if alt_enabled else '，未找到已审批替代料台账'}）",
+                actor,
+                ts,
+            ),
         )
         receipt = f"ALT-{target_mid}-{mo_id}"
         append_audit(
@@ -579,7 +959,10 @@ def apply_wo_intervention(
             action_type="人工干预·启用替代料",
             target_obj=f"{mo_id} / {target_mid}",
             before_val="缺料拦截",
-            after_val=f"启用已审批替代料解除缺料 · {mo_id} 转绿",
+            after_val=(
+                f"启用已审批替代料后齐套校验 {alt_res['kitting_status']}"
+                + (f"（仍缺：{alt_res['shortage_detail']}）" if alt_res["shortage_detail"] else "")
+            ),
             approval_status="已生效",
             notes=reason or "APS 抽屉一键启用替代料",
         )
@@ -594,21 +977,29 @@ def apply_wo_intervention(
             first_h = round(max(2.0, cur_hours * ratio), 1)
             rem_h = round(max(2.0, cur_hours - first_h), 1)
             conn.execute(
-                "UPDATE work_orders SET plan_qty = ?, plan_hours = ?, kitting_status = '齐套', shortage_detail = '' WHERE mo_id = ?",
+                "UPDATE work_orders SET plan_qty = ?, plan_hours = ? WHERE mo_id = ?",
                 (round(split_qty, 0), first_h, mo_id),
             )
+            wo_due = str(wo["due_date"] or "")[:10]
+            first_res = evaluate_wo_kitting(
+                conn, str(wo["sku_id"]), round(split_qty, 0), exclude_mo_id=mo_id, due_date=wo_due
+            )
+            sync_work_order_kitting(conn, mo_id, first_res)
             rem_mo = f"{mo_id}-B"
             try:
-                rem_due = (date.fromisoformat(str(wo["due_date"])[:10]) + timedelta(days=4)).isoformat()
+                rem_due = (date.fromisoformat(wo_due) + timedelta(days=4)).isoformat()
             except ValueError:
-                rem_due = str(wo["due_date"])
+                rem_due = wo_due
+            rem_res = evaluate_wo_kitting(
+                conn, str(wo["sku_id"]), rem_qty, exclude_mo_id=rem_mo, due_date=rem_due
+            )
             conn.execute(
                 """
                 INSERT OR REPLACE INTO work_orders
                 (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
                  setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
                  mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 0, '缺料', ?, 0, 0, 0, '', ?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 0, ?, ?, ?, ?, ?, '', ?)
                 """,
                 (
                     rem_mo,
@@ -623,16 +1014,67 @@ def apply_wo_intervention(
                     float(wo["net_rate"] or 60.0),
                     rem_due,
                     str(wo["priority"] or "中"),
-                    f"拆单剩余待料批次（源单 {mo_id}）",
-                    f"由 {mo_id} 拆分出的待料尾单",
+                    str(rem_res["kitting_status"]),
+                    str(rem_res["shortage_detail"]),
+                    round(float(rem_res["mat_demand_total"]), 2),
+                    round(float(rem_res["mat_gap_total"]), 2),
+                    round(float(rem_res["max_gap_ratio"]), 3),
+                    f"拆单剩余批次（源单 {mo_id}）",
+                    f"由 {mo_id} 拆分出的尾单（齐套校验 {rem_res['kitting_status']}）",
                 ),
             )
-            details.append(f"拆单：先行齐套 {split_qty:,.0f} 箱 + 尾单 {rem_mo} ({rem_qty:,.0f} 箱)")
+            details.append(
+                f"拆单：批1 {split_qty:,.0f} 箱（校验 {first_res['kitting_status']}） + 尾单 {rem_mo} ({rem_qty:,.0f} 箱，校验 {rem_res['kitting_status']})"
+            )
         if overtime_hours in (4, 8):
             lc = str(wo["line_code"])
+            # 仅写入当日临时加班日历，严禁污染 production_lines.weekly_hours 主数据
+            sched_row = conn.execute(
+                "SELECT start_date FROM active_aps_schedule WHERE mo_id = ? LIMIT 1", (mo_id,)
+            ).fetchone()
+            ot_date = ""
+            if sched_row is not None and sched_row["start_date"]:
+                ot_date = str(sched_row["start_date"])[:10]
+            if not ot_date and str(wo["pinned_start_date"] or "").strip():
+                ot_date = str(wo["pinned_start_date"])[:10]
+            if not ot_date and str(wo["due_date"] or "").strip():
+                ot_date = str(wo["due_date"])[:10]
+            if not ot_date:
+                cfg_row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
+                ot_date = str(cfg_row["as_of_date"])[:10] if cfg_row and cfg_row["as_of_date"] else date.today().isoformat()
+            try:
+                ot_d_obj = date.fromisoformat(ot_date)
+            except ValueError:
+                ot_d_obj = date.today()
+                ot_date = ot_d_obj.isoformat()
+            lrow = conn.execute("SELECT hours_per_day FROM production_lines WHERE line_code = ?", (lc,)).fetchone()
+            base_default = 0.0 if ot_d_obj.weekday() == 6 else float((lrow["hours_per_day"] if lrow else 8.0) or 8.0)
+            cal_row = conn.execute(
+                "SELECT shift_mode, base_hours, overtime_hours, is_off, overtime_cost_rate, notes FROM line_daily_calendar WHERE line_code = ? AND plan_date = ?",
+                (lc, ot_date),
+            ).fetchone()
+            if cal_row is not None:
+                new_base = 0.0 if int(cal_row["is_off"] or 0) == 1 and float(cal_row["base_hours"] or 0.0) <= 0 else float(cal_row["base_hours"] or 0.0)
+                new_ot = float(cal_row["overtime_hours"] or 0.0) + float(overtime_hours)
+                new_mode = str(cal_row["shift_mode"] or "standard")
+                new_rate = float(cal_row["overtime_cost_rate"] or 1240.0)
+                new_notes = (str(cal_row["notes"] or "") + f"；工单 {mo_id} 临时加班 +{overtime_hours}h").strip("；")
+            else:
+                new_base = base_default
+                new_ot = float(overtime_hours)
+                new_mode = "weekend_open" if ot_d_obj.weekday() == 6 else "standard"
+                new_rate = 1240.0
+                new_notes = f"工单 {mo_id} 临时加班 +{overtime_hours}h"
             conn.execute(
-                "UPDATE production_lines SET weekly_hours = weekly_hours + ? WHERE line_code = ?",
-                (float(overtime_hours), lc),
+                """
+                INSERT INTO line_daily_calendar (line_code, plan_date, shift_mode, base_hours, overtime_hours, is_off, overtime_cost_rate, notes, updated_at)
+                VALUES (?,?,?,?,?,0,?,?,?)
+                ON CONFLICT(line_code, plan_date) DO UPDATE SET
+                    shift_mode=excluded.shift_mode, base_hours=excluded.base_hours,
+                    overtime_hours=excluded.overtime_hours, is_off=0,
+                    overtime_cost_rate=excluded.overtime_cost_rate, notes=excluded.notes, updated_at=excluded.updated_at
+                """,
+                (lc, ot_date, new_mode, round(new_base, 2), round(new_ot, 2), new_rate, new_notes, ts),
             )
             conn.execute(
                 """
@@ -640,9 +1082,9 @@ def apply_wo_intervention(
                 VALUES (?, 'green', ?, ?, ?, ?)
                 ON CONFLICT(mo_id) DO UPDATE SET check_status='green', overtime_hours=excluded.overtime_hours, expedite_note=excluded.expedite_note, updated_by=excluded.updated_by, updated_at=excluded.updated_at
                 """,
-                (mo_id, float(overtime_hours), f"周末弹性区加班 +{overtime_hours}h", actor, ts),
+                (mo_id, float(overtime_hours), f"当日临时加班 +{overtime_hours}h（{lc} @ {ot_date}）", actor, ts),
             )
-            details.append(f"周末加班 +{overtime_hours}h")
+            details.append(f"当日临时加班 +{overtime_hours}h（{lc} @ {ot_date}，仅写日日历，不改主数据周工时）")
         if not details:
             raise ValueError("请指定合理的拆单数量或加班小时数（4h / 8h）")
         receipt = f"SPLIT-OT-{mo_id}"
@@ -659,10 +1101,14 @@ def apply_wo_intervention(
 
     elif act == "yellow_override":
         note = reason.strip() or "计划主管确认风险后特批带警告放行"
-        conn.execute(
-            "UPDATE work_orders SET kitting_status = '齐套', shortage_detail = '' WHERE mo_id = ?",
-            (mo_id,),
+        y_res = evaluate_wo_kitting(
+            conn,
+            str(wo["sku_id"]),
+            float(wo["plan_qty"] or 0.0),
+            exclude_mo_id=mo_id,
+            due_date=str(wo["due_date"] or "")[:10],
         )
+        sync_work_order_kitting(conn, mo_id, y_res)
         conn.execute(
             """
             INSERT INTO aps_wo_interventions (mo_id, check_status, override_reason, updated_by, updated_at)
@@ -678,7 +1124,10 @@ def apply_wo_intervention(
             action_type="人工干预·黄色警告兜底放行",
             target_obj=mo_id,
             before_val="红灯阻断",
-            after_val=f"带黄色警告放行（原因：{note}）",
+            after_val=(
+                f"带黄色警告放行（原因：{note}）；齐套校验如实保持 {y_res['kitting_status']}"
+                + (f"（{y_res['shortage_detail']}）" if y_res["shortage_detail"] else "")
+            ),
             approval_status="特批放行",
             notes=note,
         )
@@ -811,12 +1260,16 @@ def drag_move_work_order(
 
     rates = get_sku_line_rates(conn)
     sid = str(wo["sku_id"])
-    rate_info = rates.get(f"{sid}@{t_lc}")
-    new_rate = float(rate_info["net_rate"]) if rate_info else float(lrow["net_rate"] or 60.0)
+    old_lc = str(wo["line_code"])
     old_hours = float(wo["plan_hours"] or 4.0)
     plan_qty = float(wo["plan_qty"] or 0.0)
-    new_hours = round(max(1.5, plan_qty / max(new_rate, 1.0)), 1)
-    old_lc = str(wo["line_code"])
+    if t_lc == old_lc:
+        new_rate = float(wo["net_rate"] or lrow["net_rate"] or 60.0)
+        new_hours = round(old_hours, 1)
+    else:
+        rate_info = rates.get(f"{sid}@{t_lc}")
+        new_rate = float(rate_info["net_rate"]) if rate_info else float(lrow["net_rate"] or 60.0)
+        new_hours = round(max(1.5, plan_qty / max(new_rate, 1.0)), 1)
     new_due = (target_due_date.strip()[:10] if (target_due_date and target_due_date.strip()) else str(wo["due_date"]))
     snapped_h = round(max(0.0, min(16.0, float(target_start_hour))), 1) if target_start_hour is not None else None
 
@@ -1580,7 +2033,7 @@ def create_work_order_managed(
         actor=actor,
     )
     new_mo_id = str(created["mo_id"])
-    # 按 SKU×产线独立节拍修正工时，并在急单插队时默认齐套（允许立即入排展示挤占影响）
+    # 按 SKU×产线独立节拍修正工时；齐套状态一律交由权威评估如实给出（急单插队缺料也绝不硬标齐套）
     rates = get_sku_line_rates(conn)
     rinfo = rates.get(f"{created['sku_id']}@{created['line_code']}")
     if rinfo:
@@ -1589,8 +2042,20 @@ def create_work_order_managed(
         conn.execute("UPDATE work_orders SET net_rate = ?, plan_hours = ? WHERE mo_id = ?", (r_val, new_h, new_mo_id))
     if pinned_start_date.strip():
         conn.execute("UPDATE work_orders SET pinned_start_date = ? WHERE mo_id = ?", (pinned_start_date.strip()[:10], new_mo_id))
-    if is_urgent_insert:
-        conn.execute("UPDATE work_orders SET kitting_status = '齐套', shortage_detail = '' WHERE mo_id = ?", (new_mo_id,))
+    due_s = due_date.strip()[:10] if due_date else str(created.get("due_date") or "")[:10]
+    kit_res = evaluate_wo_kitting(conn, str(created["sku_id"]), float(qty), exclude_mo_id=new_mo_id, due_date=due_s)
+    sync_work_order_kitting(conn, new_mo_id, kit_res)
+    if kit_res["kitting_status"] != "齐套":
+        miss_ids = ",".join(str(x["material_id"]) for x in kit_res["missing_materials"])
+        queue_note = f"催料/替代料队列：缺 {kit_res['shortage_detail']}（缺料物料 {miss_ids}）"
+        conn.execute(
+            """
+            INSERT INTO aps_wo_interventions (mo_id, check_status, replenish_warning, updated_by, updated_at)
+            VALUES (?, 'red', ?, ?, ?)
+            ON CONFLICT(mo_id) DO UPDATE SET replenish_warning=excluded.replenish_warning, updated_by=excluded.updated_by, updated_at=excluded.updated_at
+            """,
+            (new_mo_id, queue_note, actor, now_iso()),
+        )
 
     conn.execute("DELETE FROM active_aps_meta")
     conn.execute("DELETE FROM active_aps_schedule")
@@ -1618,6 +2083,9 @@ def create_work_order_managed(
     return {
         **created,
         "is_urgent_insert": is_urgent_insert,
+        "kitting_status": kit_res["kitting_status"],
+        "shortage_detail": kit_res["shortage_detail"],
+        "missing_materials": kit_res["missing_materials"],
         "squeezed_orders": squeezed,
         "overview": after_ov,
     }
@@ -1710,13 +2178,17 @@ def split_work_order(
 
     snap_id = _snapshot_before_aps_mutation(conn, f"拆单：{mo_id} → {q1:.0f}+{q2:.0f}箱", mo_id, actor)
     conn.execute("UPDATE work_orders SET plan_qty = ?, plan_hours = ? WHERE mo_id = ?", (q1, h1, mo_id))
+    due1 = str(wo["due_date"] or "")[:10]
+    kit1 = evaluate_wo_kitting(conn, sid, q1, exclude_mo_id=mo_id, due_date=due1)
+    sync_work_order_kitting(conn, mo_id, kit1)
+    kit2 = evaluate_wo_kitting(conn, sid, q2, exclude_mo_id=new_mo_id, due_date=due2[:10])
     conn.execute(
         """
         INSERT INTO work_orders
         (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
          setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
          mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes, pinned_start_date)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 0, '齐套', '', 0, 0, 0, '', ?, '')
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 0, ?, ?, ?, ?, ?, '', ?, '')
         """,
         (
             new_mo_id,
@@ -1731,7 +2203,12 @@ def split_work_order(
             r2,
             due2,
             str(wo["priority"] or "中"),
-            f"由 {mo_id} 拆分出批次（{q2:,.0f}箱）",
+            str(kit2["kitting_status"]),
+            str(kit2["shortage_detail"]),
+            round(float(kit2["mat_demand_total"]), 2),
+            round(float(kit2["mat_gap_total"]), 2),
+            round(float(kit2["max_gap_ratio"]), 3),
+            f"由 {mo_id} 拆分出批次（{q2:,.0f}箱，齐套校验 {kit2['kitting_status']}）",
         ),
     )
     conn.execute("DELETE FROM active_aps_meta")
@@ -1745,11 +2222,20 @@ def split_work_order(
         action_type="工单拆单",
         target_obj=f"{mo_id} → {mo_id} + {new_mo_id}",
         before_val=f"{cur_qty:,.0f} 箱 ({lc1})",
-        after_val=f"批1 {q1:,.0f} 箱({lc1}, {h1}h) + 批2 {q2:,.0f} 箱({lc2}, {h2}h, 交期 {due2})",
+        after_val=f"批1 {q1:,.0f} 箱({lc1}, {h1}h, 齐套 {kit1['kitting_status']}) + 批2 {q2:,.0f} 箱({lc2}, {h2}h, 交期 {due2}, 齐套 {kit2['kitting_status']})",
         approval_status="已生效",
         notes=f"快照 {snap_id}",
     )
-    return {"mo_id": mo_id, "new_mo_id": new_mo_id, "qty_1": q1, "qty_2": q2, "snapshot_id": snap_id, "overview": ov}
+    return {
+        "mo_id": mo_id,
+        "new_mo_id": new_mo_id,
+        "qty_1": q1,
+        "qty_2": q2,
+        "kitting_status_1": kit1["kitting_status"],
+        "kitting_status_2": kit2["kitting_status"],
+        "snapshot_id": snap_id,
+        "overview": ov,
+    }
 
 
 def merge_work_orders(
@@ -2532,12 +3018,12 @@ def parallel_add_sku_to_line(
     new_mo_id = f"MO-2612-{next_n:03d}"
 
     eff_repl_date = str(replenish_date or "")[:10] or (d_obj + timedelta(days=4)).isoformat()
-    raw_kit_st, raw_kit_det, _ = aps._check_urgent_kitting(conn, sid, prod_qty)
-    # 人工显式并排入排：允许立即落入甘特图指定工位展示并发效果；若齐套偏紧则在备注中保留缺料提醒
-    kit_st = "齐套"
-    kit_det = raw_kit_det if raw_kit_st == "缺料" else ""
+    # KB-010 单一权威齐套评估：人工显式并排入排仍如实落库 kitting_status / 缺料明细，绝不硬编码齐套
+    kit_res = evaluate_wo_kitting(conn, sid, prod_qty, exclude_mo_id=new_mo_id, due_date=eff_due)
+    kit_st = str(kit_res["kitting_status"])
+    kit_det = str(kit_res["shortage_detail"])
     base_note = note or f"同线工位{eff_slot}并排添加（重叠{int(eff_ov*100)}%）"
-    eff_note = f"{base_note}（物料提醒：{raw_kit_det}）" if raw_kit_st == "缺料" and raw_kit_det else base_note
+    eff_note = f"{base_note}（物料提醒：{kit_det}）" if kit_st != "齐套" and kit_det else base_note
 
     conn.execute(
         """
@@ -2547,12 +3033,16 @@ def parallel_add_sku_to_line(
          mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes,
          pinned_start_date, station_slot, overlap_ratio,
          ss_borrow_qty, ss_replenish_date, manual_override_note)
-        VALUES (?,?,?,?,?,?,?,?, 0.25,?,?,?,0, ?,?, 0,0,0,'',?, ?,?,?, ?,?,?)
+        VALUES (?,?,?,?,?,?,?,?, 0.25,?,?,?,0, ?,?, ?,?,?, '',?, ?,?,?, ?,?,?)
         """,
         (
             new_mo_id, sid, str(srow["sku_name"]), lc, str(lrow["line_name"]), str(lrow["factory_code"]), prod_qty, plan_h,
             rate, eff_due, "高",
-            kit_st, kit_det, eff_note,
+            kit_st, kit_det,
+            round(float(kit_res["mat_demand_total"]), 2),
+            round(float(kit_res["mat_gap_total"]), 2),
+            round(float(kit_res["max_gap_ratio"]), 3),
+            eff_note,
             p_date, eff_slot, eff_ov,
             borrow, eff_repl_date if borrow > 0 else "",
             eff_note,
@@ -2563,6 +3053,7 @@ def parallel_add_sku_to_line(
     if borrow > 0:
         replenish_mo_id = f"MO-REPL-{next_n:03d}"
         repl_h = round(max(0.8, borrow / max(rate, 1.0)), 2)
+        repl_kit = evaluate_wo_kitting(conn, sid, borrow, exclude_mo_id=replenish_mo_id, due_date=eff_repl_date)
         conn.execute(
             """
             INSERT INTO work_orders
@@ -2570,11 +3061,16 @@ def parallel_add_sku_to_line(
              setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
              mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes,
              pinned_start_date, station_slot, overlap_ratio, manual_override_note)
-            VALUES (?,?,?,?,?,?,?,?, 0.25,?,?,?,0, '齐套','', 0,0,0,'',?, ?,1,?, ?)
+            VALUES (?,?,?,?,?,?,?,?, 0.25,?,?,?,0, ?,?, ?,?,?, '',?, ?,1,?, ?)
             """,
             (
                 replenish_mo_id, sid, str(srow["sku_name"]), lc, str(lrow["line_name"]), str(lrow["factory_code"]), borrow, repl_h,
-                rate, eff_repl_date, "中", f"自动回补 {new_mo_id} 借用的安全库存 {borrow:.0f} 箱",
+                rate, eff_repl_date, "中",
+                str(repl_kit["kitting_status"]), str(repl_kit["shortage_detail"]),
+                round(float(repl_kit["mat_demand_total"]), 2),
+                round(float(repl_kit["mat_gap_total"]), 2),
+                round(float(repl_kit["max_gap_ratio"]), 3),
+                f"自动回补 {new_mo_id} 借用的安全库存 {borrow:.0f} 箱",
                 eff_repl_date, eff_ov, f"自动回补 {new_mo_id} 借用的安全库存 {borrow:.0f} 箱",
             ),
         )
@@ -2825,10 +3321,11 @@ def apply_safety_stock_balance(
             (new_qty, new_h, borrow_q, repl_date, reason, mid),
         )
 
-        # 自动生成淡日安全库存回补工单
+        # 自动生成淡日安全库存回补工单（按权威齐套评估如实落库，绝不硬编码齐套）
         repl_mo = f"MO-REPL-{next_n:03d}"
         next_n += 1
         repl_h = round(max(0.5, borrow_q / max(rate, 1.0)), 2)
+        repl_kit = evaluate_wo_kitting(conn, sid, borrow_q, exclude_mo_id=repl_mo, due_date=repl_date)
         conn.execute(
             """
             INSERT INTO work_orders
@@ -2836,11 +3333,16 @@ def apply_safety_stock_balance(
              setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
              mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes,
              pinned_start_date, manual_override_note)
-            VALUES (?,?,?,?,?,?,?,?, 0.25,?,?,?,0, '齐套','', 0,0,0,'',?, ?,?)
+            VALUES (?,?,?,?,?,?,?,?, 0.25,?,?,?,0, ?,?, ?,?,?, '',?, ?,?)
             """,
             (
                 repl_mo, sid, str(wrow["sku_name"]), lc, str(wrow["line_name"]), str(wrow["factory_code"]), borrow_q, repl_h,
-                rate, repl_date, "中", f"自动回补 {mid} 借用的安全库存 {borrow_q:.0f} 箱（{reason}）",
+                rate, repl_date, "中",
+                str(repl_kit["kitting_status"]), str(repl_kit["shortage_detail"]),
+                round(float(repl_kit["mat_demand_total"]), 2),
+                round(float(repl_kit["mat_gap_total"]), 2),
+                round(float(repl_kit["max_gap_ratio"]), 3),
+                f"自动回补 {mid} 借用的安全库存 {borrow_q:.0f} 箱（{reason}）",
                 repl_date, f"自动回补 {mid} 借用的安全库存 {borrow_q:.0f} 箱（{reason}）",
             ),
         )
@@ -2933,15 +3435,26 @@ def apply_partial_delivery(
         idx += 1
 
     note_txt = reason or f"人工确认首批先发 {first_q:.0f} 箱保不断货，尾批 {back_q:.0f} 箱滚结至 {bo_due}"
+    due_orig = str(row["due_date"] or "")[:10]
+    first_kit = evaluate_wo_kitting(conn, sid, first_q, exclude_mo_id=mo_id, due_date=due_orig)
     conn.execute(
         """
         UPDATE work_orders
         SET plan_qty = ?, plan_hours = ?, partial_deliver_qty = ?, backorder_qty = ?,
-            kitting_status = '齐套', shortage_detail = '', manual_override_note = ?
+            kitting_status = ?, shortage_detail = ?, mat_demand_total = ?, mat_gap_total = ?, max_gap_ratio = ?,
+            manual_override_note = ?
         WHERE mo_id = ?
         """,
-        (first_q, h1, first_q, back_q, note_txt, mo_id),
+        (
+            first_q, h1, first_q, back_q,
+            str(first_kit["kitting_status"]), str(first_kit["shortage_detail"]),
+            round(float(first_kit["mat_demand_total"]), 2),
+            round(float(first_kit["mat_gap_total"]), 2),
+            round(float(first_kit["max_gap_ratio"]), 3),
+            note_txt, mo_id,
+        ),
     )
+    bo_kit = evaluate_wo_kitting(conn, sid, back_q, exclude_mo_id=bo_mo_id, due_date=bo_due)
     conn.execute(
         """
         INSERT INTO work_orders
@@ -2949,11 +3462,16 @@ def apply_partial_delivery(
          setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
          mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes,
          pinned_start_date, parent_mo_id, manual_override_note)
-        VALUES (?,?,?,?,?,?,?,?, 0.25,?,?,?,0, '齐套','', 0,0,0,'',?, ?,?,?)
+        VALUES (?,?,?,?,?,?,?,?, 0.25,?,?,?,0, ?,?, ?,?,?, '',?, ?,?,?)
         """,
         (
             bo_mo_id, sid, str(row["sku_name"]), lc, str(row["line_name"]), str(row["factory_code"]), back_q, h2,
-            rate, bo_due, "高", f"来自 {mo_id} 的尾批补发欠单（{back_q:.0f} 箱）",
+            rate, bo_due, "高",
+            str(bo_kit["kitting_status"]), str(bo_kit["shortage_detail"]),
+            round(float(bo_kit["mat_demand_total"]), 2),
+            round(float(bo_kit["mat_gap_total"]), 2),
+            round(float(bo_kit["max_gap_ratio"]), 3),
+            f"来自 {mo_id} 的尾批补发欠单（{back_q:.0f} 箱）",
             bo_due, mo_id, f"来自 {mo_id} 的尾批补发欠单（{back_q:.0f} 箱）",
         ),
     )

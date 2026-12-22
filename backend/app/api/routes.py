@@ -6,7 +6,7 @@ import inspect
 import os
 from typing import Any
 
-from fastapi import Body, APIRouter, Depends, File, Query, UploadFile
+from fastapi import Body, APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -20,6 +20,7 @@ from backend.app.api.auth_guard import (
     ROLE_DEMAND_WRITE,
     ROLE_EXEC_WRITE,
     ROLE_SOP_WRITE,
+    require_authenticated,
     require_roles,
     resolve_request_user,
 )
@@ -54,6 +55,21 @@ from backend.app.services import (
 )
 
 router = APIRouter(prefix="/api/v1")
+
+
+def _ensure_plan_version_writable(conn: Any, domain: str) -> None:
+    """冻结计划版本写入口拦截：目标域当前生效版本为 frozen 时抛 PlanVersionLockedError（路由层映射 422/423）。
+    注：mps 与 aps 共享 work_orders 表，写 aps/mps 时同步检查两域冻结态，防止冻结 MPS 后仍从 APS 改单。
+    """
+    from backend.app.services import plan_versions as pv_svc
+
+    pv_svc.ensure_plan_versions_table(conn)
+    dom = (domain or "").lower().strip()
+    if dom in ("aps", "mps"):
+        pv_svc.ensure_version_writable(conn, domain="aps")
+        pv_svc.ensure_version_writable(conn, domain="mps")
+    else:
+        pv_svc.ensure_version_writable(conn, domain=dom)
 
 
 def _call_with_supported_kwargs(fn: Any, *args: Any, **kwargs: Any) -> Any:
@@ -696,6 +712,7 @@ def demand_update_forecast_config(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "demand")
             return ok(
                 consensus.update_forecast_config(
                     conn,
@@ -746,6 +763,8 @@ def demand_consensus_update(
 ) -> Any:
     try:
         with db_session() as conn:
+            if not body.dry_run:
+                _ensure_plan_version_writable(conn, "demand")
             return ok(
                 consensus.upsert_consensus(
                     conn,
@@ -767,7 +786,10 @@ def demand_consensus_update(
 
 
 @router.post("/demand/consensus/preview")
-def demand_consensus_preview(body: ConsensusPreviewReq) -> Any:
+def demand_consensus_preview(
+    body: ConsensusPreviewReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
     """草稿试算（不落库）：返回人工调整拆解与冻结/越界护栏提示。"""
     try:
         with db_session() as conn:
@@ -800,6 +822,7 @@ def demand_consensus_revert(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "demand")
             return ok(consensus.revert_consensus_change(conn, log_id=body.log_id, actor=body.actor))
     except ValueError as exc:
         return err("CONSENSUS_REVERT_ERROR", str(exc), 422)
@@ -812,6 +835,7 @@ def demand_bulk_adjust(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "demand")
             return ok(
                 consensus.bulk_adjust_demand(
                     conn,
@@ -861,6 +885,7 @@ def demand_promo_apply(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "demand")
             return ok(
                 consensus.apply_promo_batch(
                     conn,
@@ -887,6 +912,7 @@ def demand_consensus_split(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "demand")
             return ok(
                 consensus.split_consensus(
                     conn,
@@ -906,6 +932,8 @@ def demand_consensus_publish(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "demand")
+            _ensure_plan_version_writable(conn, "mps")
             return ok(
                 consensus.publish_to_mps(
                     conn,
@@ -1049,6 +1077,7 @@ def demand_event_submit(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "demand")
             return ok(
                 events.submit_event(
                     conn,
@@ -1087,6 +1116,7 @@ def demand_event_update(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "demand")
             return ok(
                 events.update_event(
                     conn,
@@ -1111,6 +1141,7 @@ def demand_event_cancel(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "demand")
             return ok(events.cancel_event(conn, event_id=event_id, actor=actor, reason=reason))
     except ValueError as exc:
         return err("EVENT_CANCEL_ERROR", str(exc), 422)
@@ -1124,6 +1155,7 @@ def demand_event_decision(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "demand")
             return ok(
                 events.decide_event(
                     conn,
@@ -1595,33 +1627,41 @@ def aps_regenerate_preview(
 def aps_recompute_v3(
     body: ApsActionReq,
     _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
-) -> dict[str, Any]:
-    with db_session() as conn:
-        return ok(
-            aps.recompute_aps_v3(
-                conn,
-                factory=body.factory,
-                horizon_days=body.horizon_days,
-                mode=body.mode,
-                actor=body.actor,
+) -> Any:
+    try:
+        with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
+            return ok(
+                aps.recompute_aps_v3(
+                    conn,
+                    factory=body.factory,
+                    horizon_days=body.horizon_days,
+                    mode=body.mode,
+                    actor=body.actor,
+                )
             )
-        )
+    except ValueError as exc:
+        return err("APS_RECOMPUTE_ERROR", str(exc), 422)
 
 
 @router.post("/aps/optimize-sequence")
 def aps_optimize_sequence_v3(
     body: ApsActionReq,
     _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
-) -> dict[str, Any]:
-    with db_session() as conn:
-        return ok(
-            aps.optimize_changeover_sequence(
-                conn,
-                factory=body.factory,
-                horizon_days=body.horizon_days,
-                actor=body.actor,
+) -> Any:
+    try:
+        with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
+            return ok(
+                aps.optimize_changeover_sequence(
+                    conn,
+                    factory=body.factory,
+                    horizon_days=body.horizon_days,
+                    actor=body.actor,
+                )
             )
-        )
+    except ValueError as exc:
+        return err("APS_OPTIMIZE_ERROR", str(exc), 422)
 
 
 @router.post("/aps/sync-mes")
@@ -1725,6 +1765,7 @@ def aps_intervene_work_order(
 
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 aps_closed_loop.apply_wo_intervention(
                     conn,
@@ -1959,6 +2000,7 @@ def aps_drag_move_wo(
 
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 aps_closed_loop.drag_move_work_order(
                     conn,
@@ -1985,6 +2027,7 @@ def aps_update_wo_qty_lock(
 
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 aps_closed_loop.update_work_order_qty_or_lock(
                     conn,
@@ -2109,6 +2152,7 @@ def aps_update_wo_overlap(
 
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 aps_closed_loop.update_wo_overlap_and_station(
                     conn,
@@ -2163,6 +2207,7 @@ def aps_partial_delivery(
 
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 aps_closed_loop.apply_partial_delivery(
                     conn,
@@ -2358,6 +2403,7 @@ def aps_create_managed_wo(
 
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 aps_closed_loop.create_work_order_managed(
                     conn,
@@ -2388,6 +2434,7 @@ def aps_cancel_wo(
 
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 aps_closed_loop.cancel_work_order(
                     conn,
@@ -2411,6 +2458,7 @@ def aps_split_wo(
 
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 aps_closed_loop.split_work_order(
                     conn,
@@ -2435,6 +2483,7 @@ def aps_merge_wos(
 
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 aps_closed_loop.merge_work_orders(
                     conn,
@@ -2565,7 +2614,10 @@ def weather_business_context(factory: str = "all", force: bool = False) -> Any:
 
 
 @router.post("/weather/refresh")
-def weather_refresh(factory: str = "all") -> Any:
+def weather_refresh(
+    factory: str = "all",
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
     try:
         with db_session() as conn:
             ctx = weather.get_business_context(conn, factory=factory, force=True)
@@ -2590,7 +2642,7 @@ def intel_feed(
 
 
 @router.post("/intel/refresh")
-def intel_refresh() -> Any:
+def intel_refresh(_user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS))) -> Any:
     try:
         with db_session() as conn:
             industry_intel.refresh_intel(conn, force=True)
@@ -2605,7 +2657,10 @@ def intel_refresh() -> Any:
 
 
 @router.post("/sandbox/basket/parse-preview")
-def sandbox_basket_parse_preview(body: BasketPreviewReq) -> Any:
+def sandbox_basket_parse_preview(
+    body: BasketPreviewReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
     from backend.app.services import sandbox_engine
 
     with db_session() as conn:
@@ -2615,6 +2670,7 @@ def sandbox_basket_parse_preview(body: BasketPreviewReq) -> Any:
 @router.post("/sandbox/start")
 def sandbox_start(
     body: SandboxStartReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     from backend.app.services import sandbox_engine
 
@@ -2625,6 +2681,7 @@ def sandbox_start(
 @router.post("/sandbox/event")
 def sandbox_start_event(
     body: SandboxEventReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     """统一事件驱动快照沙箱：解析事件 → 真求解器输出 3 套可执行候选工单方案供并排对比与自由微调。"""
     from backend.app.services import sandbox_engine
@@ -2642,7 +2699,11 @@ def sandbox_start_event(
 
 
 @router.post("/sandbox/{session_id}/basket/items")
-def sandbox_basket_add_item(session_id: str, body: BasketItemAddReq) -> Any:
+def sandbox_basket_add_item(
+    session_id: str,
+    body: BasketItemAddReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
     from backend.app.services import sandbox_engine
 
     try:
@@ -2667,7 +2728,11 @@ def sandbox_basket_add_item(session_id: str, body: BasketItemAddReq) -> Any:
 
 
 @router.post("/sandbox/{session_id}/basket/import")
-def sandbox_basket_import(session_id: str, body: BasketImportReq) -> Any:
+def sandbox_basket_import(
+    session_id: str,
+    body: BasketImportReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
     from backend.app.services import sandbox_engine
 
     try:
@@ -2685,7 +2750,12 @@ def sandbox_basket_import(session_id: str, body: BasketImportReq) -> Any:
 
 
 @router.put("/sandbox/{session_id}/basket/items/{item_id}")
-def sandbox_basket_update_item(session_id: str, item_id: str, body: BasketItemUpdateReq) -> Any:
+def sandbox_basket_update_item(
+    session_id: str,
+    item_id: str,
+    body: BasketItemUpdateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
     from backend.app.services import sandbox_engine
 
     try:
@@ -2705,7 +2775,11 @@ def sandbox_basket_update_item(session_id: str, item_id: str, body: BasketItemUp
 
 
 @router.delete("/sandbox/{session_id}/basket/items/{item_id}")
-def sandbox_basket_remove_item(session_id: str, item_id: str) -> Any:
+def sandbox_basket_remove_item(
+    session_id: str,
+    item_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
     from backend.app.services import sandbox_engine
 
     try:
@@ -2716,7 +2790,10 @@ def sandbox_basket_remove_item(session_id: str, item_id: str) -> Any:
 
 
 @router.delete("/sandbox/{session_id}/basket")
-def sandbox_basket_clear(session_id: str) -> Any:
+def sandbox_basket_clear(
+    session_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
     from backend.app.services import sandbox_engine
 
     try:
@@ -2734,7 +2811,10 @@ class MttrScenariosReq(BaseModel):
 
 
 @router.post("/sandbox/mttr-scenarios")
-def sandbox_mttr_scenarios(body: MttrScenariosReq) -> Any:
+def sandbox_mttr_scenarios(
+    body: MttrScenariosReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
     from backend.app.services import sandbox_engine
 
     try:
@@ -2753,7 +2833,11 @@ def sandbox_mttr_scenarios(body: MttrScenariosReq) -> Any:
 
 
 @router.post("/sandbox/{session_id}/basket/evaluate")
-def sandbox_basket_evaluate(session_id: str, body: BasketEvaluateReq) -> Any:
+def sandbox_basket_evaluate(
+    session_id: str,
+    body: BasketEvaluateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
     from backend.app.services import sandbox_engine
 
     try:
@@ -2767,6 +2851,7 @@ def sandbox_basket_evaluate(session_id: str, body: BasketEvaluateReq) -> Any:
 def sandbox_select_candidate(
     session_id: str,
     body: SandboxSelectCandidateReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> Any:
     from backend.app.services import sandbox_engine
 
@@ -2800,7 +2885,11 @@ class ApplyAltBomReq(BaseModel):
 
 
 @router.post("/sandbox/{session_id}/scenarios")
-def api_save_sandbox_scenario(session_id: str, body: SaveSandboxScenarioReq) -> dict[str, Any]:
+def api_save_sandbox_scenario(
+    session_id: str,
+    body: SaveSandboxScenarioReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> dict[str, Any]:
     from backend.app.services import sandbox_engine
 
     with db_session() as conn:
@@ -2836,23 +2925,31 @@ def api_aps_food_economics(factory: str = "all") -> dict[str, Any]:
 
 
 @router.post("/ingestion/jobs/{job_id}/rollback")
-def api_rollback_ingestion_job(job_id: str, actor: str = "管理员") -> dict[str, Any]:
+def api_rollback_ingestion_job(
+    job_id: str,
+    actor: str = "管理员",
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> dict[str, Any]:
     from backend.app.services import ingestion as ing_svc
 
     with db_session() as conn:
         try:
             res = ing_svc.rollback_ingestion_job(conn, job_id=job_id, actor=actor)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     return ok(res)
 
 
 @router.post("/aps/alt-bom/apply")
-def api_apply_alt_bom_unlock(req: ApplyAltBomReq) -> dict[str, Any]:
+def api_apply_alt_bom_unlock(
+    req: ApplyAltBomReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> dict[str, Any]:
     from backend.app.services import alt_bom as alt_bom_svc
 
     with db_session() as conn:
         try:
+            _ensure_plan_version_writable(conn, "aps")
             res = alt_bom_svc.apply_alt_bom_unlock(
                 conn,
                 mo_id=req.mo_id,
@@ -2884,7 +2981,10 @@ def api_compare_sandbox_scenarios(a: str, b: str) -> dict[str, Any]:
 
 
 @router.delete("/sandbox/scenarios/{scenario_id}")
-def api_delete_sandbox_scenario(scenario_id: str) -> dict[str, Any]:
+def api_delete_sandbox_scenario(
+    scenario_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> dict[str, Any]:
     from backend.app.services import sandbox_engine
 
     with db_session() as conn:
@@ -2907,6 +3007,7 @@ def sandbox_get(session_id: str) -> Any:
 def sandbox_apply_op(
     session_id: str,
     body: SandboxOpReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> Any:
     from backend.app.services import sandbox_engine
 
@@ -2928,6 +3029,7 @@ def sandbox_apply_op(
 @router.post("/sandbox/{session_id}/undo")
 def sandbox_undo(
     session_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> Any:
     from backend.app.services import sandbox_engine
 
@@ -2963,6 +3065,7 @@ def sandbox_commit(
 @router.delete("/sandbox/{session_id}")
 def sandbox_discard(
     session_id: str,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     from backend.app.services import sandbox_engine
 
@@ -3060,6 +3163,7 @@ def aps_create_work_order(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 aps.create_work_order_or_new_sku(
                     conn,
@@ -3086,6 +3190,7 @@ def aps_batch_move_work_orders(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 aps.batch_move_work_orders(
                     conn,
@@ -3120,6 +3225,7 @@ def aps_move_work_order(
 ) -> Any:
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 aps.move_work_order(
                     conn,
@@ -3600,7 +3706,10 @@ def governance_replay_unit_conversion(
 
 
 @router.get("/governance/change-requests")
-def governance_change_requests(limit: int = Query(default=8, ge=1, le=50)) -> dict[str, Any]:
+def governance_change_requests(
+    limit: int = Query(default=8, ge=1, le=50),
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(governance_center_service.get_change_requests(conn, limit=limit))
 
@@ -3827,7 +3936,7 @@ def ops_export_report(
 @router.post("/agent/chat")
 def agent_chat(
     body: AgentChatReq,
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
     # 强制使用签名 Token 解析出的真实角色覆写前端 context，杜绝角色伪造绕过 Harness 工具隔离
     safe_ctx = dict(body.context or {})
@@ -3842,7 +3951,7 @@ def agent_chat(
 @router.post("/agent/chat/stream")
 def agent_chat_stream(
     body: AgentChatReq,
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> StreamingResponse:
     """SSE 流式 AI 助手对话接口：实时返回中文业务查数进度、逐段文本与最终结构化溯源卡片。"""
     safe_ctx = dict(body.context or {})
@@ -4663,21 +4772,6 @@ def config_center_get_units(sku_id: str) -> dict[str, Any]:
         return ok(items[0])
 
 
-@router.get("/config-center/units")
-def config_center_list_units() -> dict[str, Any]:
-    with db_session() as conn:
-        return ok({"items": config_center.list_sku_units(conn)})
-
-
-@router.get("/config-center/units/{sku_id}")
-def config_center_get_units(sku_id: str) -> dict[str, Any]:
-    with db_session() as conn:
-        items = config_center.list_sku_units(conn, sku_id=sku_id)
-        if not items:
-            return err("CONFIG_UNIT_NOT_FOUND", f"未找到 SKU：{sku_id}", 404)
-        return ok(items[0])
-
-
 @router.put("/config-center/units/{sku_id}")
 def config_center_save_units(
     sku_id: str,
@@ -4852,29 +4946,11 @@ def governance_reject_change_request(cr_no: str, body: ConfigDecisionReq | None 
         return err("CHANGE_REJECT_ERROR", str(exc), 422)
 
 
-@router.post("/governance/change-requests/{cr_no}/approve")
-def governance_approve_change_request(cr_no: str, body: ConfigDecisionReq | None = None, _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员"))) -> Any:
-    try:
-        actor = (body.actor if body else "企业管理员") or "企业管理员"
-        with db_session() as conn:
-            return ok(config_center.approve_change_request(conn, cr_no, actor=actor))
-    except ValueError as exc:
-        return err("CHANGE_APPROVE_ERROR", str(exc), 422)
-
-
-@router.post("/governance/change-requests/{cr_no}/reject")
-def governance_reject_change_request(cr_no: str, body: ConfigDecisionReq | None = None, _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员"))) -> Any:
-    try:
-        actor = (body.actor if body else "企业管理员") or "企业管理员"
-        reason = (body.reason if body else "") or ""
-        with db_session() as conn:
-            return ok(config_center.reject_change_request(conn, cr_no, actor=actor, reason=reason))
-    except ValueError as exc:
-        return err("CHANGE_REJECT_ERROR", str(exc), 422)
-
-
 @router.get("/config-center/change-requests")
-def config_center_change_requests(limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
+def config_center_change_requests(
+    limit: int = Query(default=30, ge=1, le=100),
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> dict[str, Any]:
     with db_session() as conn:
         return ok(config_center.list_change_requests(conn, limit=limit))
 
@@ -4945,7 +5021,7 @@ def config_center_create_snapshot(
 def post_trace_feedback(
     trace_id: str,
     body: dict[str, Any],
-    _user: dict[str, Any] = Depends(resolve_request_user),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> Any:
     try:
         from backend.app.services import tracing as tracing_svc
@@ -4990,7 +5066,7 @@ def get_platform_capabilities_api() -> Any:
 @router.put("/platform/industry-pack")
 def put_platform_industry_pack_api(
     body: dict[str, Any],
-    _user: dict[str, Any] = Depends(resolve_request_user),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ADMIN)),
 ) -> Any:
     from backend.app.core import industry_packs
 
@@ -5006,7 +5082,7 @@ def put_platform_industry_pack_api(
 @router.put("/platform/capabilities")
 def put_platform_capabilities_api(
     body: dict[str, Any],
-    _user: dict[str, Any] = Depends(resolve_request_user),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ADMIN)),
 ) -> Any:
     from backend.app.core import industry_packs
 
@@ -5036,7 +5112,7 @@ def get_drp_transit_orders_api(status: str = Query(default="all")) -> Any:
 def post_drp_transit_receive_api(
     transit_id: str,
     body: dict[str, Any] | None = None,
-    _user: dict[str, Any] = Depends(resolve_request_user),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> Any:
     try:
         actor = str((body or {}).get("actor") or _user.get("display_name") or "收货仓管员")
@@ -5071,7 +5147,7 @@ def get_sop_lots_api(
 def post_sop_lot_release_api(
     lot_id: str,
     body: dict[str, Any] | None = None,
-    _user: dict[str, Any] = Depends(resolve_request_user),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> Any:
     from backend.app.services import lot_lifecycle
 
@@ -5086,7 +5162,7 @@ def post_sop_lot_release_api(
 @router.put("/sop/eligibility-rules")
 def put_sop_eligibility_rules_api(
     body: dict[str, Any],
-    _user: dict[str, Any] = Depends(resolve_request_user),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> Any:
     from backend.app.services import lot_lifecycle
 
@@ -5126,7 +5202,7 @@ def get_order_soft_pegs_api(
 @router.post("/orders/soft-pegs")
 def post_order_soft_peg_api(
     body: dict[str, Any],
-    _user: dict[str, Any] = Depends(resolve_request_user),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> Any:
     from backend.app.services import order_feasibility
 
@@ -5153,7 +5229,7 @@ def post_order_soft_peg_api(
 def post_order_soft_peg_confirm_api(
     peg_id: str,
     body: dict[str, Any] | None = None,
-    _user: dict[str, Any] = Depends(resolve_request_user),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> Any:
     from backend.app.services import order_feasibility
 
@@ -5169,7 +5245,7 @@ def post_order_soft_peg_confirm_api(
 def post_order_soft_peg_release_api(
     peg_id: str,
     body: dict[str, Any] | None = None,
-    _user: dict[str, Any] = Depends(resolve_request_user),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> Any:
     from backend.app.services import order_feasibility
 
@@ -5203,7 +5279,7 @@ def api_v127_allocation_rules(sku_id: str = Query(default="*")) -> dict[str, Any
 @router.put("/allocation/rules")
 def api_v127_allocation_rules_put(
     payload: dict[str, Any],
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> Any:
     from backend.app.services import allocation as alloc_svc
     try:
@@ -5221,7 +5297,10 @@ def api_v127_allocation_rules_put(
 
 
 @router.post("/allocation/simulate")
-def api_v127_allocation_simulate(payload: dict[str, Any]) -> dict[str, Any]:
+def api_v127_allocation_simulate(
+    payload: dict[str, Any],
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> dict[str, Any]:
     from backend.app.services import allocation as alloc_svc
     with db_session() as conn:
         return ok(
@@ -5254,11 +5333,12 @@ def api_v127_alt_bom_options(factory: str = Query(default="all")) -> dict[str, A
 @router.post("/aps/alt-bom/unlock")
 def api_v127_alt_bom_unlock(
     payload: dict[str, Any],
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
 ) -> Any:
     from backend.app.services import alt_bom as alt_bom_svc
     try:
         with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
             return ok(
                 alt_bom_svc.apply_alt_bom_unlock(
                     conn,
@@ -5280,14 +5360,19 @@ def api_v127_fva_audit(factory: str = Query(default="all")) -> dict[str, Any]:
 
 
 @router.get("/connectors/dashboard")
-def api_v127_connectors_dashboard() -> dict[str, Any]:
+def api_v127_connectors_dashboard(
+    _user: dict[str, Any] = Depends(require_authenticated),
+) -> dict[str, Any]:
     from backend.app.services import connectors as conn_svc
     with db_session() as conn:
         return ok(conn_svc.get_connectors_dashboard(conn))
 
 
 @router.post("/connectors/outbox/dispatch")
-def api_v127_connectors_outbox_dispatch(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+def api_v127_connectors_outbox_dispatch(
+    payload: dict[str, Any] | None = None,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> dict[str, Any]:
     from backend.app.services import connectors as conn_svc
     body = payload or {}
     with db_session() as conn:
@@ -5303,7 +5388,7 @@ def api_v127_connectors_outbox_dispatch(payload: dict[str, Any] | None = None) -
 @router.post("/connectors/outbox/{outbox_id}/replay")
 def api_v127_connectors_outbox_replay(
     outbox_id: str,
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
 ) -> Any:
     from backend.app.services import connectors as conn_svc
     try:
@@ -5399,7 +5484,7 @@ def api_v13_mttr_profile(
 def api_v13_downtime_stage(
     downtime_id: int,
     body: dict[str, Any] = Body(...),
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
 ) -> Any:
     from backend.app.services import aps_enterprise_constraints as ec_svc
 
@@ -5421,7 +5506,7 @@ def api_v13_downtime_stage(
                 reason=str(body.get("reason") or body.get("note") or ""),
                 actor=str(user.get("display_name") or "设备班长"),
             )
-            from backend.app.db.cache import bump_write_version; bump_write_version()
+            from backend.app.db.cache import bump_write_version; bump_write_version(conn)
             return ok(res)
     except ValueError as exc:
         return err("DOWNTIME_STAGE_ERROR", str(exc), 400)
@@ -5431,7 +5516,7 @@ def api_v13_downtime_stage(
 def api_v13_work_order_wip(
     mo_id: str,
     body: dict[str, Any] = Body(...),
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
 ) -> Any:
     from backend.app.services import aps_enterprise_constraints as ec_svc
 
@@ -5444,7 +5529,7 @@ def api_v13_work_order_wip(
                 wip_status=str(body["wip_status"]) if body.get("wip_status") else None,
                 actor=str(user.get("display_name") or "车间班长"),
             )
-            from backend.app.db.cache import bump_write_version; bump_write_version()
+            from backend.app.db.cache import bump_write_version; bump_write_version(conn)
             return ok(res)
     except ValueError as exc:
         return err("WIP_UPDATE_ERROR", str(exc), 400)
@@ -5454,7 +5539,7 @@ def api_v13_work_order_wip(
 def api_v13_work_order_split_wip(
     mo_id: str,
     body: dict[str, Any] = Body(default={}),
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
 ) -> Any:
     from backend.app.services import aps_enterprise_constraints as ec_svc
 
@@ -5466,7 +5551,7 @@ def api_v13_work_order_split_wip(
                 completed_qty=float(body["completed_qty"]) if body.get("completed_qty") is not None else None,
                 actor=str(user.get("display_name") or "计划员"),
             )
-            from backend.app.db.cache import bump_write_version; bump_write_version()
+            from backend.app.db.cache import bump_write_version; bump_write_version(conn)
             return ok(res)
     except ValueError as exc:
         return err("WIP_SPLIT_ERROR", str(exc), 400)
@@ -5475,7 +5560,7 @@ def api_v13_work_order_split_wip(
 @router.post("/aps/stability-lock")
 def api_v13_stability_lock(
     body: dict[str, Any] = Body(default={}),
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
 ) -> Any:
     from backend.app.services import aps_enterprise_constraints as ec_svc
 
@@ -5488,7 +5573,7 @@ def api_v13_stability_lock(
             reason=str(body.get("reason") or body.get("trigger_reason") or "APS 重排防抖冷却锁"),
             actor=str(user.get("display_name") or "计划员"),
         )
-        from backend.app.db.cache import bump_write_version; bump_write_version()
+        from backend.app.db.cache import bump_write_version; bump_write_version(conn)
         return ok(res)
 
 
@@ -5499,7 +5584,7 @@ def api_v13_stability_lock(
 @router.post("/aps/qms/holds")
 def api_v131_qms_holds(
     body: dict[str, Any] = Body(...),
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
 ) -> Any:
     from backend.app.services import aps_enterprise_constraints as ec_svc
 
@@ -5519,7 +5604,7 @@ def api_v131_qms_holds(
                 mo_id=str(body.get("mo_id") or ""),
                 actor=str(user.get("display_name") or "QMS质检员"),
             )
-            from backend.app.db.cache import bump_write_version; bump_write_version()
+            from backend.app.db.cache import bump_write_version; bump_write_version(conn)
             return ok(res)
     except ValueError as exc:
         return err("QMS_HOLD_ERROR", str(exc), 400)
@@ -5529,7 +5614,7 @@ def api_v131_qms_holds(
 def api_v131_report_scrap(
     mo_id: str,
     body: dict[str, Any] = Body(...),
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
 ) -> Any:
     from backend.app.services import aps_enterprise_constraints as ec_svc
 
@@ -5543,7 +5628,7 @@ def api_v131_report_scrap(
                 auto_replenish=bool(body.get("auto_replenish", True)),
                 actor=str(user.get("display_name") or "车间质检"),
             )
-            from backend.app.db.cache import bump_write_version; bump_write_version()
+            from backend.app.db.cache import bump_write_version; bump_write_version(conn)
             return ok(res)
     except ValueError as exc:
         return err("SCRAP_REPORT_ERROR", str(exc), 400)
@@ -5553,6 +5638,7 @@ def api_v131_report_scrap(
 def api_v131_bom_transfer_batch(
     rule_id: int,
     body: dict[str, Any] = Body(...),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
 ) -> Any:
     from backend.app.services import aps_enterprise_constraints as ec_svc
 
@@ -5563,7 +5649,7 @@ def api_v131_bom_transfer_batch(
                 rule_id=rule_id,
                 transfer_batch_ratio=float(body.get("transfer_batch_ratio") or 0.0),
             )
-            from backend.app.db.cache import bump_write_version; bump_write_version()
+            from backend.app.db.cache import bump_write_version; bump_write_version(conn)
             return ok(res)
     except ValueError as exc:
         return err("TRANSFER_BATCH_ERROR", str(exc), 400)
@@ -5572,7 +5658,7 @@ def api_v131_bom_transfer_batch(
 @router.post("/aps/subcontract/orders")
 def api_v131_subcontract_dispatch(
     body: dict[str, Any] = Body(...),
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
 ) -> Any:
     from backend.app.services import aps_enterprise_constraints as ec_svc
 
@@ -5590,7 +5676,7 @@ def api_v131_subcontract_dispatch(
                 notes=str(body.get("notes") or ""),
                 actor=str(user.get("display_name") or "计划员"),
             )
-            from backend.app.db.cache import bump_write_version; bump_write_version()
+            from backend.app.db.cache import bump_write_version; bump_write_version(conn)
             return ok(res)
     except ValueError as exc:
         return err("SUBCONTRACT_ERROR", str(exc), 400)
@@ -5626,7 +5712,10 @@ def api_get_load_profile() -> dict[str, Any]:
 
 
 @router.post("/aps/load-profile/toggle")
-def api_toggle_load_profile(req: LoadProfileToggleRequest) -> dict[str, Any]:
+def api_toggle_load_profile(
+    req: LoadProfileToggleRequest,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> dict[str, Any]:
     try:
         from app.services.aps_enterprise_constraints import toggle_peak_stress_mode
     except ImportError:
@@ -5667,7 +5756,10 @@ def api_v136_rollout_template_download(template_key: str) -> Any:
 
 
 @router.post("/rollout/validate-csv")
-def api_v136_rollout_validate_csv(body: dict[str, Any] = Body(...)) -> Any:
+def api_v136_rollout_validate_csv(
+    body: dict[str, Any] = Body(...),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
     from backend.app.services import enterprise_rollout as ro_svc
     try:
         with db_session() as conn:
@@ -5691,7 +5783,7 @@ def api_v136_shadow_run_report() -> Any:
 @router.post("/rollout/shadow-run-snapshot")
 def api_v136_shadow_run_snapshot(
     body: dict[str, Any] = Body(default={}),
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
 ) -> Any:
     from backend.app.services import enterprise_rollout as ro_svc
     with db_session() as conn:
@@ -5713,7 +5805,7 @@ def api_v136_outbox_status() -> Any:
 @router.post("/rollout/outbox/{outbox_id}/retry")
 def api_v136_outbox_retry(
     outbox_id: str,
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
 ) -> Any:
     from backend.app.services import enterprise_rollout as ro_svc
     try:
@@ -5730,7 +5822,7 @@ def api_v136_outbox_retry(
 
 @router.post("/rollout/outbox/test-idempotency")
 def api_v136_outbox_test_idempotency(
-    user: dict[str, Any] = Depends(resolve_request_user),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
 ) -> Any:
     from backend.app.services import enterprise_rollout as ro_svc
     with db_session() as conn:
@@ -5739,3 +5831,100 @@ def api_v136_outbox_test_idempotency(
             actor=str(user.get("display_name") or "系统管理员"),
         )
         return ok(res)
+
+
+# =============================================================================
+# v14.2.0: 断货一键补产自动排产闭环 + 全站统一计划版本管理（demand/mps/aps）
+# =============================================================================
+
+@router.post("/sop/shortage-auto-schedule")
+def api_v142_sop_shortage_auto_schedule(
+    body: dict[str, Any] = Body(default_factory=dict),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    from backend.app.services import sop as sop_svc
+    from backend.app.db.cache import bump_write_version
+
+    try:
+        with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
+            res = sop_svc.auto_schedule_shortage_replenishment(
+                conn,
+                sku_id=str(body["sku_id"]) if body.get("sku_id") else None,
+                warehouse_code=str(body["warehouse_code"]) if body.get("warehouse_code") else None,
+                top_n=int(body.get("top_n") or 5),
+                actor=str(user.get("display_name") or "计划主管"),
+                factory=str(body.get("factory") or "all"),
+            )
+            bump_write_version(conn)
+            return ok(res)
+    except ValueError as exc:
+        return err("SHORTAGE_AUTO_SCHEDULE_ERROR", str(exc), 400)
+
+
+@router.get("/versions")
+def api_v142_list_versions(domain: str = Query(default="aps")) -> Any:
+    from backend.app.services import plan_versions as pv_svc
+
+    try:
+        with db_session() as conn:
+            return ok({"domain": domain, "versions": pv_svc.list_versions(conn, domain=domain)})
+    except ValueError as exc:
+        return err("VERSION_LIST_ERROR", str(exc), 400)
+
+
+@router.post("/versions/publish")
+def api_v142_publish_version(
+    body: dict[str, Any] = Body(default_factory=dict),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    from backend.app.services import plan_versions as pv_svc
+
+    try:
+        with db_session() as conn:
+            ver = pv_svc.publish_version(
+                conn,
+                domain=str(body.get("domain") or "aps"),
+                version_tag=str(body["version_tag"]) if body.get("version_tag") else None,
+                freeze=bool(body.get("freeze", False)),
+                notes=str(body.get("notes") or ""),
+                actor=str(user.get("display_name") or "计划主管"),
+            )
+            return ok({"version": ver, "versions": pv_svc.list_versions(conn, domain=str(body.get("domain") or "aps"))})
+    except ValueError as exc:
+        return err("VERSION_PUBLISH_ERROR", str(exc), 400)
+
+
+@router.get("/versions/diff")
+def api_v142_diff_versions(
+    base_id: str = Query(...),
+    target_id: str = Query(...),
+) -> Any:
+    from backend.app.services import plan_versions as pv_svc
+
+    try:
+        with db_session() as conn:
+            return ok(pv_svc.diff_versions(conn, base_id=base_id, target_id=target_id))
+    except ValueError as exc:
+        return err("VERSION_DIFF_ERROR", str(exc), 400)
+
+
+@router.post("/versions/{version_id}/rollback")
+def api_v142_rollback_version(
+    version_id: str,
+    user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    from backend.app.services import plan_versions as pv_svc
+    from backend.app.db.cache import bump_write_version
+
+    try:
+        with db_session() as conn:
+            res = pv_svc.rollback_version(
+                conn,
+                version_id=version_id,
+                actor=str(user.get("display_name") or "计划主管"),
+            )
+            bump_write_version(conn)
+            return ok({**res, "versions": pv_svc.list_versions(conn, domain=res["domain"])})
+    except ValueError as exc:
+        return err("VERSION_ROLLBACK_ERROR", str(exc), 400)

@@ -8,11 +8,16 @@ if str(ROOT / "backend") not in sys.path:
     sys.path.insert(0, str(ROOT / "backend"))
 
 from fastapi.testclient import TestClient
+from app.db import security
 from app.main import app
 
 
+def _client() -> TestClient:
+    return TestClient(app, headers={"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")})
+
+
 def test_v13_3_financial_whitebox_exact_reconciliation():
-    client = TestClient(app)
+    client = _client()
     s = client.post("/api/v1/sandbox/start", json={"factory": "", "owner": "cfo"}).json()["data"]
     sid = s["session_id"]
     client.post(f"/api/v1/sandbox/{sid}/basket/items", json={"raw_input": "现在礼盒线故障了，不知道要修多久"})
@@ -41,7 +46,7 @@ def test_v13_3_financial_whitebox_exact_reconciliation():
 
 
 def test_v13_3_work_order_pegging_trace_and_rescue_options():
-    client = TestClient(app)
+    client = _client()
     r = client.get("/api/v1/aps/work-orders/MO-2612-012/pegging-trace?horizon_days=14")
     assert r.status_code == 200
     data = r.json()["data"]

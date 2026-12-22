@@ -16,28 +16,82 @@ from backend.app.services import aps_orchestrator, executive_sandbox, sop
 client = TestClient(app)
 
 
+_WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+# 唯一公开写接口：账号密码登录本身不要求登录态。
+_PUBLIC_WRITE_PATH = "/api/v1/auth/login"
+# 免密角色切换接口单独挂演示开关守卫，而不是 require_roles。
+_DEMO_SWITCH_PATH = "/api/v1/auth/switch"
+_SKIP_PREFIXES = ("/health", "/assets", "/docs", "/redoc", "/openapi.json", "/{")
+
+
+def _iter_router_nodes(obj):
+    """递归展开懒加载 _IncludedRouter 与普通 APIRouter，产出原始路由节点。"""
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            yield from _iter_router_nodes(item)
+        return
+    original = getattr(obj, "original_router", None)
+    if original is not None:
+        yield from _iter_router_nodes(original.routes)
+        return
+    for attr in ("routes", "router"):
+        nested = getattr(obj, attr, None)
+        if nested is not None:
+            yield from _iter_router_nodes(nested)
+            return
+    # 终端节点（APIRoute / Route / Mount 等）直接产出
+    yield obj
+
+
+def _normalize_path(path: str) -> str:
+    if any(path.startswith(prefix) for prefix in _SKIP_PREFIXES):
+        return path
+    if not path.startswith("/api/v1"):
+        return f"/api/v1{path}"
+    return path
+
+
 def test_every_write_endpoint_declares_auth_guard():
-    """P0.1: 遍历全量 FastAPI 写接口，除显式认证白名单外，100% 必须声明 RBAC/身份依赖。"""
-    public_write_whitelist = {"/api/v1/auth/login", "/api/v1/auth/switch"}
+    """P0.1: 递归遍历全量 FastAPI 写接口，除登录白名单外 100% 必须声明 RBAC 守卫。"""
     unprotected: list[str] = []
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
+    collected: list[APIRoute] = []
+    for node in _iter_router_nodes(app.routes):
+        if isinstance(node, APIRoute):
+            collected.append(node)
+
+    assert len(collected) >= 300, f"递归收集到的 APIRoute 数量异常偏少: {len(collected)}"
+
+    for route in collected:
+        write_methods = (route.methods or set()) & _WRITE_METHODS
+        if not write_methods:
             continue
-        write_methods = (route.methods or set()) & {"POST", "PUT", "PATCH", "DELETE"}
-        if not write_methods or route.path in public_write_whitelist:
+        normalized = _normalize_path(route.path)
+        if any(normalized.startswith(prefix) for prefix in _SKIP_PREFIXES):
             continue
+
         dep_names = {
             getattr(d.call, "__name__", "")
             for d in route.dependant.dependencies
             if d.call is not None
         }
-        if not (dep_names & {"_checker", "resolve_request_user"}):
-            unprotected.append(f"{sorted(write_methods)} {route.path}")
+        if normalized == _PUBLIC_WRITE_PATH:
+            continue
+        if normalized == _DEMO_SWITCH_PATH:
+            if "require_demo_quick_switch_enabled" not in dep_names:
+                unprotected.append(f"{sorted(write_methods)} {normalized} 缺少 require_demo_quick_switch_enabled")
+            continue
+        if "_checker" not in dep_names:
+            unprotected.append(f"{sorted(write_methods)} {normalized} 缺少 require_roles(_checker)")
+
     assert unprotected == [], f"发现未受权限守卫保护的写接口: {unprotected}"
 
 
-def test_rbac_blocks_cross_role_write_and_gates_demo_switch():
-    """P0.1: 验证跨岗位越权拦截（403）及生产环境禁用 /auth/switch。"""
+def test_rbac_blocks_cross_role_write_and_gates_demo_switch(monkeypatch):
+    """P0.1: 验证跨岗位越权拦截（403）；默认配置下 /auth/switch 即被演示开关关闭拦截 403。"""
+    # 清除演示/环境类开关，保证用例落在默认配置口径；monkeypatch 测试结束后自动还原。
+    for env_key in ("ALLOW_DEMO_AUTH", "DEMO_QUICK_SWITCH", "DEMO_MODE", "PLATFORM_ENV"):
+        monkeypatch.delenv(env_key, raising=False)
+
     planner_tok = security.issue_session_token("U-PLAN", "planner", "需求计划员")
     # 需求计划员不能直接移动排产工单或修改工厂全局自治策略
     r_aps = client.post(
@@ -54,10 +108,14 @@ def test_rbac_blocks_cross_role_write_and_gates_demo_switch():
     )
     assert r_auto.status_code == 403
 
-    # 生产环境默认关闭免密角色切换
+    # 默认配置下免密角色切换即被拦截 403（不依赖生产环境才关闭）
+    r_sw = client.post("/api/v1/auth/switch", json={"username": "admin"})
+    assert r_sw.status_code == 403
+
+    # 生产环境下同样保持关闭 403
     with patch.dict(os.environ, {"PLATFORM_ENV": "production"}, clear=False):
-        r_sw = client.post("/api/v1/auth/switch", json={"username": "admin"})
-        assert r_sw.status_code == 403
+        r_sw_prod = client.post("/api/v1/auth/switch", json={"username": "admin"})
+        assert r_sw_prod.status_code == 403
 
 
 def test_p0_hardcoding_and_dirty_data_sanitized():

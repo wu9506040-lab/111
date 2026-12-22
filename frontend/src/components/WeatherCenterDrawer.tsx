@@ -181,6 +181,16 @@ function localYmd(offsetDays = 0): string {
 
 const QUICK_LOCATIONS = ['东莞', '佛山', '广州', '深圳', '上海', '北京', '香港'];
 
+const FACTORY_DEFAULT_CITY: Record<string, string> = {
+  DG: '东莞',
+  FS: '佛山',
+  SZ: '苏州',
+};
+
+function resolveFactoryCity(factory: string): string {
+  return FACTORY_DEFAULT_CITY[String(factory || '').trim().toUpperCase()] || '东莞';
+}
+
 export default function WeatherCenterDrawer({
   open,
   onClose,
@@ -189,8 +199,9 @@ export default function WeatherCenterDrawer({
   onClose: () => void;
 }) {
   const { factory, meta, importBasketItems, pushToast } = useAppContext();
-  const [locationInput, setLocationInput] = useState('东莞');
-  const [queryLocation, setQueryLocation] = useState('东莞');
+  const factoryCity = resolveFactoryCity(factory);
+  const [locationInput, setLocationInput] = useState(factoryCity);
+  const [queryLocation, setQueryLocation] = useState(factoryCity);
   const [startDate, setStartDate] = useState(() => localYmd(0));
   const [endDate, setEndDate] = useState(() => localYmd(6));
 
@@ -287,12 +298,17 @@ export default function WeatherCenterDrawer({
   );
 
   useEffect(() => {
+    setLocationInput(factoryCity);
+    setQueryLocation(factoryCity);
+  }, [factoryCity]);
+
+  useEffect(() => {
     if (!open) return;
-    void loadCurrent(locationInput || '东莞');
+    void loadCurrent(factoryCity);
     void loadContext();
-    void runQuery(queryLocation || '东莞', startDate, endDate);
+    void runQuery(factoryCity, startDate, endDate);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, factory]);
+  }, [open, factory, factoryCity]);
 
   const handleRefreshWeather = async () => {
     setRefreshing(true);
@@ -300,13 +316,13 @@ export default function WeatherCenterDrawer({
       await apiPost('/weather/refresh', { factory });
       pushToast('ok', '已刷新天气数据并重新核验预测/排产天气修正');
       await Promise.all([
-        loadCurrent(locationInput || '东莞', true),
+        loadCurrent(locationInput || factoryCity, true),
         loadContext(true),
-        runQuery(queryLocation || locationInput || '东莞', startDate, endDate, true),
+        runQuery(queryLocation || locationInput || factoryCity, startDate, endDate, true),
       ]);
     } catch (err) {
       pushToast('warn', `实时刷新未完成，已保留本地缓存并继续降级：${err instanceof Error ? err.message : '外部源暂不可用'}`);
-      await loadCurrent(locationInput || '东莞');
+      await loadCurrent(locationInput || factoryCity);
     } finally {
       setRefreshing(false);
     }
@@ -329,7 +345,7 @@ export default function WeatherCenterDrawer({
   };
 
   const handleImportWeather = async () => {
-    const loc = queryResult?.location?.name || queryLocation || locationInput || '东莞';
+    const loc = queryResult?.location?.name || queryLocation || locationInput || factoryCity;
     const start = queryResult?.start_date || startDate;
     const end = queryResult?.end_date || endDate;
     setImporting(true);
@@ -395,13 +411,13 @@ export default function WeatherCenterDrawer({
               onChange={(e) => setLocationInput(e.target.value)}
               placeholder="输入地点，如 东莞 / 哈尔滨 / 香港"
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void loadCurrent(locationInput.trim() || '东莞');
+                if (e.key === 'Enter') void loadCurrent(locationInput.trim() || factoryCity);
               }}
             />
             <button
               type="button"
               className="btn"
-              onClick={() => void loadCurrent(locationInput.trim() || '东莞')}
+              onClick={() => void loadCurrent(locationInput.trim() || factoryCity)}
               disabled={currentLoading}
             >
               {currentLoading ? '查询中…' : '查实时'}

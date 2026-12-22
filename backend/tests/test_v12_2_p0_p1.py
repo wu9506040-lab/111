@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app.db import security
 from backend.app.db.connection import db_session, init_db
 from backend.app.main import app
 from backend.app.services import (
@@ -42,14 +43,16 @@ def isolated_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_file = tmp_path / "v122_p0_p1.db"
     monkeypatch.setenv("SMART_MFG_DB_PATH", str(db_file))
     init_db(db_file)
-    with TestClient(app) as client:
+    admin_token = security.issue_session_token("U-ADMIN", "admin", "管理层")
+    with TestClient(app, headers={"X-Platform-Token": admin_token}) as client:
         yield client, db_file
 
 
 def _hdr(client: TestClient) -> dict[str, str]:
-    r = client.post("/api/v1/auth/switch", json={"username": "admin"})
-    token = (r.json().get("data") or {}).get("token") or ""
-    return {"Authorization": f"Bearer {token}", "X-User": "admin"} if token else {"X-User": "admin"}
+    r = client.post("/api/v1/auth/login", json={"username": "admin", "password": "123456"})
+    token = (r.json().get("data") or {}).get("token")
+    assert token, f"管理员密码登录未返回 token: {r.status_code} {r.text}"
+    return {"X-Platform-Token": token}
 
 
 def test_p0_4_aps_modular_exports_compatible():
@@ -281,8 +284,9 @@ def test_v12_3_alt_bom_unlock_persistence(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setenv("SMART_MFG_DB", str(db_file))
     init_db()
     client = TestClient(app)
+    admin_hdr = {"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")}
 
-    r0 = client.get("/api/v1/aps/food-economics")
+    r0 = client.get("/api/v1/aps/food-economics", headers=admin_hdr)
     assert r0.status_code == 200
     before = r0.json()["data"]["alt_bom"]
     assert before["unlockable_count"] >= 1
@@ -297,6 +301,7 @@ def test_v12_3_alt_bom_unlock_persistence(tmp_path: Path, monkeypatch: pytest.Mo
             "alt_material_id": target["alt_material_id"],
             "actor": "张厂长",
         },
+        headers=admin_hdr,
     )
     assert r1.status_code == 200, r1.text
     d1 = r1.json()["data"]
@@ -310,7 +315,7 @@ def test_v12_3_alt_bom_unlock_persistence(tmp_path: Path, monkeypatch: pytest.Mo
         assert row["shortage_detail"] == ""
         assert "替代料解锁" in (row["notes"] or "")
 
-    r2 = client.get("/api/v1/aps/food-economics")
+    r2 = client.get("/api/v1/aps/food-economics", headers=admin_hdr)
     assert r2.status_code == 200
     after = r2.json()["data"]["alt_bom"]
     assert any(a["mo_id"] == mo_id for a in after.get("applied_approvals", []))

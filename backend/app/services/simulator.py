@@ -1385,26 +1385,46 @@ def publish(
                     fcode = str(lrow["factory_code"]) if lrow else "DG"
                     lname_db = str(lrow["line_name"]) if lrow else str(it.get("line_name") or "L4 礼盒线")
                     net_rate = float(lrow["net_rate"]) if lrow and lrow["net_rate"] else 110.0
+                    sim_sid = str(it.get("sku_id") or "SKU-1002")
+                    sim_qty = float(it.get("plan_qty") or 500.0)
+                    sim_due = str(it.get("due_date") or ts[:10])
+                    kit_status, kit_detail, kit_dem, kit_gap, kit_ratio = "缺料", "", 0.0, 0.0, 0.0
+                    try:
+                        from backend.app.services import aps_closed_loop as _acl
+
+                        kres = _acl.evaluate_wo_kitting(conn, sim_sid, sim_qty, exclude_mo_id=str(it["mo_id"]), due_date=sim_due)
+                        kit_status = str(kres.get("kitting_status") or "缺料")
+                        kit_detail = str(kres.get("shortage_detail") or "")
+                        kit_dem = float(kres.get("mat_demand_total") or 0.0)
+                        kit_gap = float(kres.get("mat_gap_total") or 0.0)
+                        kit_ratio = float(kres.get("max_gap_ratio") or 0.0)
+                    except Exception:
+                        kit_status = "缺料"
                     conn.execute(
                         """
                         INSERT OR REPLACE INTO work_orders
                         (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
                          setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
                          mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
-                        VALUES (?,?,?,?,?,?,?,?,?,?,?, '急', 0, '齐套', '', 0, 0, 0, '', ?)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?, '急', 0, ?, ?, ?, ?, ?, '', ?)
                         """,
                         (
                             str(it["mo_id"]),
-                            str(it.get("sku_id") or "SKU-1002"),
+                            sim_sid,
                             str(it.get("sku_name") or ""),
                             str(it.get("line_code") or "L4"),
                             lname_db,
                             fcode,
-                            float(it.get("plan_qty") or 500.0),
+                            sim_qty,
                             float(it.get("plan_hours") or 5.0),
                             float(it.get("setup_hours") or 0.5),
                             net_rate,
-                            str(it.get("due_date") or ts[:10]),
+                            sim_due,
+                            kit_status,
+                            kit_detail,
+                            kit_dem,
+                            kit_gap,
+                            kit_ratio,
                             f"平行推演发布落库（{aps_version_name or 'APS-SIM'}）",
                         ),
                     )

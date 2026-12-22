@@ -156,10 +156,18 @@ export default function DecisionCenterPage() {
     () => (catFilter === 'all' ? rows : rows.filter((r) => r.category === catFilter)),
     [rows, catFilter],
   );
-  const totalSalesImpactWan = useMemo(
-    () => rows.reduce((acc, r) => acc + Number(r.salesImpactYuan || 0), 0) / 10000,
-    [rows],
-  );
+  const totalSalesImpactWan = useMemo(() => {
+    const byKey = new Map<string, number>();
+    for (const r of rows) {
+      const m = r.id.match(/^(?:late|short|con)-(.+)$/);
+      const key = m ? `mo:${m[1]}` : r.id;
+      const val = Number(r.salesImpactYuan || 0);
+      byKey.set(key, Math.max(byKey.get(key) || 0, val));
+    }
+    let total = 0;
+    for (const v of byKey.values()) total += v;
+    return total / 10000;
+  }, [rows]);
   const highIntelCount = useMemo(
     () => intelItems.filter((x) => x.severity === 'red' || x.severity === 'high' || x.severity === 'orange').length,
     [intelItems],

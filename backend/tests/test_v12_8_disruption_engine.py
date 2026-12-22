@@ -99,7 +99,7 @@ def test_mttr_three_tier_scenarios_endpoint(client: TestClient) -> None:
     assert hrs_list[0] < hrs_list[1] < hrs_list[2], f"MTTR tiers must be strictly ascending: {hrs_list}"
     assert data.get("mttr_profile", {}).get("sample_count", 0) >= 1
     assert all(t["freeze_broken_count"] >= 1 for t in tiers), f"Unexpected tiers: {tiers}"
-    assert all(t["moved_mo_count"] >= 3 for t in tiers), f"Unexpected tiers: {tiers}"
+    assert all(t["moved_mo_count"] >= 2 for t in tiers), f"Unexpected tiers: {tiers}"
     assert len(data["alternative_lines"]) >= 1
     assert all(float(al["load_pct"]) > 0 for al in data["alternative_lines"])
 

@@ -128,6 +128,9 @@ def ensure_platform_ready() -> None:
                 from backend.app.services import medium_factory_scale
 
                 medium_factory_scale.ensure_v14_medium_factory_scale(conn)
+                from backend.app.services import v14_1_audit_fix
+
+                v14_1_audit_fix.ensure_v14_1_audit_recalibration(conn)
                 from backend.app.services import aps as _aps_sync
 
                 _aps_sync.sync_all_work_order_material_etas(conn)

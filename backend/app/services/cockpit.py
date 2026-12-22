@@ -1198,7 +1198,7 @@ def _compute_cockpit_overview(
                 "line_name": str(x.get("line_name") or ""),
                 "load_pct": round(float(x.get("load_pct") or 0.0), 1),
             }
-            for x in _line_summaries[:7]
+            for x in _line_summaries
         ],
     }
 

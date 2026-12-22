@@ -1429,7 +1429,7 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
             mo_id = d["mo_id"]
             if mo_id.endswith("-DONE") or mo_id.endswith("-RPL"):
                 continue
-            mult = 1.35 if str(d.get("line_code")) == "L3" else 1.85
+            mult = 2.10 if str(d.get("line_code")) == "L3" else 2.65
             new_qty = round(float(d["plan_qty"] or 0) * mult, 0)
             new_h = round(float(d["plan_hours"] or 0) * mult, 2)
             conn.execute(
@@ -1464,7 +1464,7 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
             if not tpl:
                 continue
             net_rate = max(float(tpl.get("net_rate") or 100.0), 10.0)
-            target_h = round(10.0 * mult, 2)
+            target_h = round(18.5 * mult, 2)
             target_qty = round(target_h * net_rate, 0)
             conn.execute(
                 """

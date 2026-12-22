@@ -718,9 +718,6 @@ export default function CockpitPage() {
           ]
         : [
             { label: '共识预测需求', value: metricLabel(pt.forecast_need), color: '#4f46e5', bold: true },
-            ...(pt.baseline_need != null
-              ? [{ label: '纯统计自然基线', value: metricLabel(pt.baseline_need), color: '#2563eb' }]
-              : []),
             ...(pt.sim_forecast_need != null
               ? [{ label: '推演对比需求', value: metricLabel(pt.sim_forecast_need), color: '#f97316', bold: true }]
               : []),
@@ -1214,7 +1211,6 @@ export default function CockpitPage() {
                     { key: 'forecast_need', cls: 'is-demand', label: '需求标准工时(h)' },
                     { key: 'effective_capacity', cls: 'is-cap', label: '产线可用工时(h)' },
                     { key: 'design_capacity', cls: 'is-design', label: '设计最大工时(h)' },
-                    { key: 'load_pct_line', cls: 'is-load-pct', label: '负荷率%(右轴)' },
                   ]
                 : [
                     { key: 'actual_output', cls: 'is-bar', label: '实际产出' },
@@ -1224,7 +1220,6 @@ export default function CockpitPage() {
                     { key: 'band', cls: 'is-band', label: 'P10–P90' },
                     { key: 'effective_capacity', cls: 'is-cap', label: '有效产能' },
                     { key: 'design_capacity', cls: 'is-design', label: '设计最大产能' },
-                    { key: 'load_pct_line', cls: 'is-load-pct', label: '负荷率%(右轴)' },
                     ...(showSimLine ? [{ key: 'sim_forecast_need', cls: 'is-sim-curve', label: '推演对比需求' }] : []),
                   ]
               ).map((item) => {
@@ -1283,7 +1278,6 @@ export default function CockpitPage() {
         )}
         <div className="v3-chart-canvas" style={{ height: chartHeight + (showBalanceBrush || showInvBrush ? 54 : 18) }}>
           <div className="v3-yaxis-unit" data-cockpit-yaxis-unit="1">左轴：{activeChartUnit}{effectiveAgg === 'weekly_avg' ? '/周' : ''}</div>
-          {view === 'balance' && <div className="v3-yaxis-unit" data-cockpit-yaxis-right-unit="1" style={{ left: 'auto', right: 8, color: '#0f766e' }}>右轴：负荷率 %</div>}
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
               <ComposedChart data={chartDataPoints} margin={{ top: 38, right: 16, left: 6, bottom: showBalanceBrush ? 18 : 10 }}>
@@ -1395,19 +1389,7 @@ export default function CockpitPage() {
                   axisLine={{ stroke: '#e2e8f0' }}
                   width={54}
                 />
-                <YAxis
-                  yAxisId="right"
-                  orientation="right"
-                  domain={yZero ? [0, 120] : [50, 120]}
-                  ticks={yZero ? [0, 40, 80, 100, 120] : [50, 70, 90, 100, 120]}
-                  tick={{ fontSize: 10.5, fill: '#0f766e' }}
-                  tickFormatter={(v: number) => `${v}%`}
-                  tickLine={false}
-                  axisLine={{ stroke: '#cbd5e1' }}
-                  width={44}
-                />
-                <Tooltip cursor={{ stroke: '#4f46e5', strokeWidth: 1, strokeDasharray: '3 3' }} content={chartTooltip} />
-                <ReferenceLine yAxisId="right" y={100} stroke="#f59e0b" strokeDasharray="3 3" strokeOpacity={0.55} />
+                <Tooltip position={{ y: 2 }} wrapperStyle={{ zIndex: 60, pointerEvents: 'none' }} allowEscapeViewBox={{ x: false, y: true }} cursor={{ stroke: '#4f46e5', strokeWidth: 1, strokeDasharray: '3 3' }} content={chartTooltip} />
                 {!hiddenSeries.has('band') && (
                   <Area yAxisId="left" isAnimationActive={false} type="linear" dataKey="band" name="P10–P90" fill="url(#cockpitCiGrad)" stroke="none" activeDot={false} />
                 )}
@@ -1431,9 +1413,6 @@ export default function CockpitPage() {
                 )}
                 {!hiddenSeries.has('design_capacity') && (
                   <Line yAxisId="left" isAnimationActive={false} type="monotone" dataKey="design_capacity" name="设计最大产能" stroke="#64748b" strokeWidth={1.8} strokeDasharray="4 4" dot={false} activeDot={{ r: 3.5, fill: '#64748b', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
-                )}
-                {!hiddenSeries.has('load_pct_line') && (
-                  <Line yAxisId="right" isAnimationActive={false} type="monotone" dataKey="load_pct_line" name="产能负荷率%(右轴)" stroke="#0d9488" strokeWidth={1.8} strokeDasharray="3 2" dot={{ r: 2.5, fill: '#0d9488' }} activeDot={{ r: 4, fill: '#0d9488', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
                 )}
                 {firstForecast && lastForecast && (
                   <ReferenceArea
@@ -1719,7 +1698,7 @@ export default function CockpitPage() {
           <div>
             <h3>产线负荷与齐套红绿灯</h3>
             <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>
-              各产线未来 14 天产能负荷与物料齐套状态
+              未来 14 天 APS 排程负荷（年货高峰见左图）
             </div>
           </div>
           <span className="v136-pill">{((kpis.line_load_bars && kpis.line_load_bars.length > 0) ? kpis.line_load_bars : fallbackLineBars).length} 条产线</span>

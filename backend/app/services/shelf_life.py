@@ -8,8 +8,14 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date
 from typing import Any
+
+from backend.app.db.adapter import table_exists
+from backend.app.db.connection import now_iso
+
+_LOG = logging.getLogger(__name__)
 
 SKU_SHELF_LIFE_BY_CATEGORY: dict[str, int] = {
     "礼盒": 30,
@@ -141,14 +147,17 @@ def ensure_channel_shelf_life_rules_table(conn: Any) -> None:
     )
     cnt = int(conn.execute("SELECT COUNT(*) FROM channel_shelf_life_rules").fetchone()[0] or 0)
     if cnt == 0:
-        conn.executemany(
-            """
-            INSERT OR IGNORE INTO channel_shelf_life_rules
-            (rule_id, channel_name, min_remaining_ratio, min_accept_pct, description, updated_at)
-            VALUES (?,?,?,?,?,datetime('now'))
-            """,
-            DEFAULT_CHANNEL_SHELF_LIFE_RULES,
-        )
+        ts = now_iso()
+        for rule_id, ch_name, min_ratio, min_pct, desc in DEFAULT_CHANNEL_SHELF_LIFE_RULES:
+            conn.execute(
+                """
+                INSERT INTO channel_shelf_life_rules
+                (rule_id, channel_name, min_remaining_ratio, min_accept_pct, description, updated_at)
+                VALUES (?,?,?,?,?,?)
+                ON CONFLICT(rule_id) DO NOTHING
+                """,
+                (rule_id, ch_name, min_ratio, min_pct, desc, ts),
+            )
 
 
 def resolve_channel_threshold(main_channel: str | None) -> tuple[float, str]:
@@ -199,7 +208,7 @@ def list_finished_goods_lots_ssot(
     released_only: bool = False,
 ) -> list[dict[str, Any]]:
     """以 inventory_lots 为唯一成品批次真值源，返回带 finished_goods_batches 向后兼容字段的批次清单。"""
-    has_lots = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_lots'").fetchone()
+    has_lots = table_exists(conn, "inventory_lots")
     if not has_lots:
         return []
     clauses = ["l.qty > 0"]
@@ -348,8 +357,8 @@ def build_expiry_clearance_board(conn: object, *, factory: str = "all") -> dict[
         ec = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
         if ec and ec["as_of_date"]:
             as_of_dt = date.fromisoformat(str(ec["as_of_date"])[:10])
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("build_expiry_clearance_board as_of_date fallback: %s", exc)
 
     lots_by_sku: dict[str, list[dict[str, Any]]] = {}
     for lot in list_finished_goods_lots_ssot(conn, released_only=True):

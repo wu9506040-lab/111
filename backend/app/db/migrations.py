@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from typing import Any
+
+_LOG = logging.getLogger(__name__)
 
 MIGRATIONS: list[tuple[str, str, str]] = [
     # (table_name, column_name, column_def)
@@ -69,6 +72,9 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("downtime_events", "source", "TEXT NOT NULL DEFAULT 'CMMS/设备维保计划'"),
     # v14.2 WP-04：因子贡献按需求版本隔离，天气/白盒因子写入必须带 version
     ("factor_contributions", "version", "TEXT NOT NULL DEFAULT ''"),
+    # v14.2 WP-15：统一 system_seed_flags 语义列（applied_at 为标准列，保留 done_at 兼容旧代码）
+    ("system_seed_flags", "applied_at", "TEXT NOT NULL DEFAULT ''"),
+    ("system_seed_flags", "done_at", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 INDEX_STATEMENTS: list[str] = [
@@ -80,16 +86,9 @@ INDEX_STATEMENTS: list[str] = [
 
 
 def _table_columns(conn: Any, table_name: str) -> set[str]:
-    from backend.app.db.adapter import get_dialect
+    from backend.app.db.adapter import table_columns
 
-    if get_dialect(conn) == "postgresql":
-        rows = conn.execute(
-            "SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ?",
-            (table_name,),
-        ).fetchall()
-    else:
-        rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
-    return {str(r["name"]) for r in rows}
+    return set(table_columns(conn, table_name))
 
 
 def ensure_v4_schema_columns(conn: Any) -> None:
@@ -125,8 +124,8 @@ def ensure_v4_schema_columns(conn: Any) -> None:
             cols = _table_columns(conn, tbl)
             if cols and col not in cols:
                 conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_def}")
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("ensure_v4_schema_columns add %s.%s skipped: %s", tbl, col, exc)
     try:
         conn.execute(
             """
@@ -151,8 +150,8 @@ def ensure_v4_schema_columns(conn: Any) -> None:
             )
             """
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("ensure_v4_schema_columns create safety_stock_borrows skipped: %s", exc)
 
 
 def run_migrations(conn: sqlite3.Connection) -> list[str]:
@@ -246,8 +245,8 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
 
         planning_policy.ensure_planning_policy_seeded(conn)
         consensus.ensure_commercial_seed(conn)
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("run_migrations seed planning_policy/consensus skipped: %s", exc)
 
     if get_dialect(conn) == "sqlite":
         conn.execute("PRAGMA user_version = 6")
@@ -378,9 +377,10 @@ def _ensure_v3_phase3_schema(conn: Any) -> None:
         for r in routes:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO freight_matrix
+                INSERT INTO freight_matrix
                 (from_warehouse_code, to_warehouse_code, freight_per_truck, cases_per_truck, lead_time_days, unit_freight_yuan)
                 VALUES (?,?,?,?,?,?)
+                ON CONFLICT(from_warehouse_code, to_warehouse_code) DO NOTHING
                 """,
                 r,
             )
@@ -407,8 +407,8 @@ def _ensure_v3_phase3_schema(conn: Any) -> None:
     try:
         conn.execute("DROP TABLE IF EXISTS warehouse_inventory")
         conn.execute("DROP TABLE IF EXISTS alternate_bom")
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("drop legacy redundant tables skipped: %s", exc)
 
 def _backfill_demo_aps_samples(conn: Any) -> None:
     """幂等补齐演示所需的多工序静置与第二张 Day 1 冻结工单，不改动库存缺口 / 排程冲突 / OTD 口径。"""
@@ -587,8 +587,8 @@ def _sanitize_legacy_dirty_records(conn: Any) -> None:
             conn.execute(
                 "UPDATE knowledge_rules SET status = '已合并', notes = '与 KB-025 清洗隔离规则同义，系统已自动去重合并' WHERE rule_id = 'KB-026'"
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("_sanitize_legacy_dirty_records knowledge_rules skipped: %s", exc)
 
     # 2. 清洗 review_todos 中的工程黑话、重复前缀与产线代号
     try:
@@ -613,23 +613,42 @@ def _sanitize_legacy_dirty_records(conn: Any) -> None:
                     "UPDATE review_todos SET title = ?, ai_advice = ? WHERE todo_id = ?",
                     (t1, a1, tid),
                 )
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("_sanitize_legacy_dirty_records review_todos skipped: %s", exc)
 
 
 def _ensure_v32_ssot_and_kb_seeds(conn: Any) -> None:
     """V3.2 统一成品单位为「箱」、播种差异化 SKU×产线工艺节拍，并补齐企业真实业务知识库切片。"""
-    # 1. 全站成品计量单位统一为「箱」
+    from backend.app.db.connection import now_iso
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS system_seed_flags (
+            flag_key TEXT PRIMARY KEY,
+            applied_at TEXT NOT NULL DEFAULT '',
+            done_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+    # 1. 全站成品计量单位统一为「箱」（一次性幂等迁移，绝不覆写后续用户编辑的 skus.unit）
     try:
-        conn.execute("UPDATE skus SET unit = '箱' WHERE unit IS NULL OR unit != '箱'")
-        conn.execute("UPDATE aps_constraints SET unit = '元/箱' WHERE unit = '元/件'")
-        conn.execute("UPDATE review_todos SET title = REPLACE(title, ' 件', ' 箱'), ai_advice = REPLACE(ai_advice, ' 件', ' 箱')")
-    except Exception:
-        pass
+        unit_done = conn.execute(
+            "SELECT 1 FROM system_seed_flags WHERE flag_key = 'v32_unit_normalized_v1'"
+        ).fetchone()
+        if not unit_done:
+            conn.execute("UPDATE skus SET unit = '箱' WHERE unit IS NULL OR unit != '箱'")
+            conn.execute("UPDATE aps_constraints SET unit = '元/箱' WHERE unit = '元/件'")
+            conn.execute("UPDATE review_todos SET title = REPLACE(title, ' 件', ' 箱'), ai_advice = REPLACE(ai_advice, ' 件', ' 箱')")
+            conn.execute(
+                "INSERT INTO system_seed_flags (flag_key, applied_at) VALUES ('v32_unit_normalized_v1', ?) ON CONFLICT(flag_key) DO NOTHING",
+                (now_iso(),),
+            )
+    except Exception as exc:
+        _LOG.warning("_ensure_v32_ssot_and_kb_seeds unit normalize skipped: %s", exc)
 
     # 2. 幂等播种同产线不同 SKU 的真实工艺节拍差异（仅当该表为空或首次初始化标记未写入时执行）
     try:
-        conn.execute("CREATE TABLE IF NOT EXISTS system_seed_flags (flag_key TEXT PRIMARY KEY, done_at TEXT NOT NULL DEFAULT '')")
         seeded_rates = conn.execute("SELECT 1 FROM system_seed_flags WHERE flag_key = 'v32_sku_rates_seeded'").fetchone()
         if not seeded_rates:
             lines = {
@@ -662,14 +681,18 @@ def _ensure_v32_ssot_and_kb_seeds(conn: Any) -> None:
                 rate = round(lines[ml] * eff, 2)
                 conn.execute(
                     """
-                    INSERT OR IGNORE INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
+                    INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
                     VALUES (?,?,?,?,1,'')
+                    ON CONFLICT(sku_id, line_code) DO NOTHING
                     """,
                     (sid, ml, rate, eff),
                 )
-            conn.execute("INSERT OR IGNORE INTO system_seed_flags (flag_key, done_at) VALUES ('v32_sku_rates_seeded', 'v3.2')")
-    except Exception:
-        pass
+            conn.execute(
+                "INSERT INTO system_seed_flags (flag_key, applied_at) VALUES ('v32_sku_rates_seeded', ?) ON CONFLICT(flag_key) DO NOTHING",
+                (now_iso(),),
+            )
+    except Exception as exc:
+        _LOG.warning("_ensure_v32_ssot_and_kb_seeds sku_line_rates skipped: %s", exc)
 
     # 3. 补齐企业真实业务知识库切片（避免全新库 kb_chunks 为 0 行）
     try:
@@ -707,8 +730,8 @@ def _ensure_v32_ssot_and_kb_seeds(conn: Any) -> None:
             ]
             for doc_id, fname, content in seed_docs:
                 kb_engine.chunk_and_index_document(conn, doc_id=doc_id, filename=fname, raw_text=content)
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("_ensure_v32_ssot_and_kb_seeds kb_chunks skipped: %s", exc)
 
 
     # v12.5.4: 高频查询复合索引（提升大跨度聚合、排产筛选、审计回溯性能）
@@ -725,12 +748,11 @@ def _ensure_v32_ssot_and_kb_seeds(conn: Any) -> None:
         try:
             conn.execute(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {tbl_name}({cols})")
         except Exception as exc:
-            import logging as _logging
-            _logging.getLogger(__name__).warning("skip index %s on %s: %s", idx_name, tbl_name, exc)
+            _LOG.warning("skip index %s on %s: %s", idx_name, tbl_name, exc)
 
     # v13.0: 企业级硬约束与执行闭环表（历史 MTTR/备件、次要资源模具/技能、半成品先序、冷库容积、4h防抖锁、WIP报工）
     try:
         from backend.app.services.aps_enterprise_constraints import ensure_v13_tables
         ensure_v13_tables(conn)
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("ensure_v13_tables skipped: %s", exc)

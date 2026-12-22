@@ -10,6 +10,7 @@ import sqlite3
 from typing import Any
 
 from backend.app.core.industry_packs import is_capability_enabled
+from backend.app.db.adapter import table_columns, table_exists
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import shelf_life
@@ -27,9 +28,9 @@ _CLOSED_OR_CANCELLED_ORDER_STATUSES = (
 
 def _get_committed_channel_orders(conn: sqlite3.Connection, sku_id: str, channel_name: str) -> float:
     """WP-13: 统计同 SKU 同渠道已承诺但未取消/未发完的在手销售订单数量，防止配额重复超卖。"""
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sales_orders'").fetchone():
+    if not table_exists(conn, "sales_orders"):
         return 0.0
-    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(sales_orders)").fetchall()}
+    cols = set(table_columns(conn, "sales_orders"))
     shipped_expr = "COALESCE(shipped_qty, 0)" if "shipped_qty" in cols else "0.0"
     rows = conn.execute(
         f"""
@@ -78,7 +79,7 @@ def ensure_allocation_rules_seeded(conn: sqlite3.Connection) -> None:
         return
     channels = [
         str(r["channel_name"])
-        for r in conn.execute("SELECT channel_name FROM channels ORDER BY rowid ASC").fetchall()
+        for r in conn.execute("SELECT channel_name FROM channels ORDER BY channel_name ASC").fetchall()
         if r["channel_name"]
     ]
     if not channels:
@@ -98,8 +99,10 @@ def ensure_allocation_rules_seeded(conn: sqlite3.Connection) -> None:
     ts = now_iso()
     for idx, (ch, pct) in enumerate(zip(channels, shares), start=1):
         conn.execute(
-            "INSERT OR REPLACE INTO shortage_allocations (sku_id, channel_name, priority_rank, share_pct, updated_at) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO shortage_allocations (sku_id, channel_name, priority_rank, share_pct, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(sku_id, channel_name) DO UPDATE SET "
+            "priority_rank=excluded.priority_rank, share_pct=excluded.share_pct, updated_at=excluded.updated_at",
             ("*", ch, idx, pct, ts),
         )
 
@@ -130,7 +133,7 @@ def list_allocation_rules(conn: sqlite3.Connection, *, sku_id: str | None = None
 
     all_channels = [
         str(r["channel_name"])
-        for r in conn.execute("SELECT channel_name FROM channels ORDER BY rowid ASC").fetchall()
+        for r in conn.execute("SELECT channel_name FROM channels ORDER BY channel_name ASC").fetchall()
         if r["channel_name"]
     ]
     sku_overrides = [

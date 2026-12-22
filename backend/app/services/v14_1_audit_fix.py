@@ -9,10 +9,15 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import sqlite3
 from typing import Any
 
+from backend.app.db.adapter import column_exists, table_exists
+from backend.app.db.connection import now_iso
+
+_LOG = logging.getLogger(__name__)
 SEED_FLAG_KEY = "v14_2_audit_recalibration_v4"
 WP13_SEED_FLAG_KEY = "v14_2_wp13_master_data_v1"
 
@@ -203,15 +208,14 @@ def ensure_wp13_master_data_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(sku_line_rates)").fetchall()}
-    if "is_enabled" not in cols:
+    if not column_exists(conn, "sku_line_rates", "is_enabled"):
         conn.execute("ALTER TABLE sku_line_rates ADD COLUMN is_enabled INTEGER NOT NULL DEFAULT 1")
     try:
         from backend.app.services import shelf_life
 
         shelf_life.ensure_channel_shelf_life_rules_table(conn)
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("ensure_wp13_master_data_schema channel_shelf_life_rules skipped: %s", exc)
 
 
 def _sku_eff_spread(index: int, total: int, sku_id: str) -> float:
@@ -239,7 +243,7 @@ def ensure_v14_2_wp13_master_data(conn: sqlite3.Connection) -> bool:
         """
         CREATE TABLE IF NOT EXISTS system_seed_flags (
             flag_key TEXT PRIMARY KEY,
-            done_at TEXT NOT NULL DEFAULT ''
+            applied_at TEXT NOT NULL DEFAULT ''
         )
         """
     )
@@ -312,9 +316,7 @@ def ensure_v14_2_wp13_master_data(conn: sqlite3.Connection) -> bool:
             ml = compat_list[0][0] if compat_list else (next(iter(existing_lines.keys()), "L1"))
         skus_by_main_line.setdefault(ml, []).append(sr)
 
-    has_routing = bool(
-        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='routing_operations'").fetchone()
-    )
+    has_routing = table_exists(conn, "routing_operations")
     used_rates_by_line: dict[str, set[float]] = {}
 
     for ml, group in skus_by_main_line.items():
@@ -341,7 +343,7 @@ def ensure_v14_2_wp13_master_data(conn: sqlite3.Connection) -> bool:
             conn.execute(
                 """
                 INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, is_enabled, updated_at)
-                VALUES (?,?,?,?,1,?,datetime('now'))
+                VALUES (?,?,?,?,1,?,?)
                 ON CONFLICT(sku_id, line_code) DO UPDATE SET
                     net_rate=excluded.net_rate,
                     eff_factor=excluded.eff_factor,
@@ -349,7 +351,7 @@ def ensure_v14_2_wp13_master_data(conn: sqlite3.Connection) -> bool:
                     is_enabled=excluded.is_enabled,
                     updated_at=excluded.updated_at
                 """,
-                (sid, ml, net_r, actual_eff, is_enabled),
+                (sid, ml, net_r, actual_eff, is_enabled, now_iso()),
             )
             if has_routing:
                 std_r = round(net_r / max(line_eff_ratio, 0.5), 1)
@@ -376,7 +378,7 @@ def ensure_v14_2_wp13_master_data(conn: sqlite3.Connection) -> bool:
                 conn.execute(
                     """
                     INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, is_enabled, updated_at)
-                    VALUES (?,?,?,?,0,?,datetime('now'))
+                    VALUES (?,?,?,?,0,?,?)
                     ON CONFLICT(sku_id, line_code) DO UPDATE SET
                         net_rate=excluded.net_rate,
                         eff_factor=excluded.eff_factor,
@@ -384,7 +386,7 @@ def ensure_v14_2_wp13_master_data(conn: sqlite3.Connection) -> bool:
                         is_enabled=excluded.is_enabled,
                         updated_at=excluded.updated_at
                     """,
-                    (sid, alt_lc, alt_net, alt_eff, is_enabled),
+                    (sid, alt_lc, alt_net, alt_eff, is_enabled, now_iso()),
                 )
                 alt_added += 1
 
@@ -456,34 +458,36 @@ def ensure_v14_2_wp13_master_data(conn: sqlite3.Connection) -> bool:
     )
 
     # 4. 统一 inventory_lots 状态枚举与 material_alternates 替代料单一真值源
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_lots'").fetchone():
+    if table_exists(conn, "inventory_lots"):
         conn.execute("UPDATE inventory_lots SET qc_status = 'released' WHERE qc_status IN ('放行', '已放行')")
         conn.execute("UPDATE inventory_lots SET qc_status = 'qc_hold' WHERE qc_status IN ('待检', '待放行')")
 
-    if (
-        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='alt_bom_rules'").fetchone()
-        and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='material_alternates'").fetchone()
-    ):
+    if table_exists(conn, "alt_bom_rules") and table_exists(conn, "material_alternates"):
         for ar in conn.execute(
             "SELECT primary_material_id, alt_material_id, alt_material_name, unit_cost_delta_yuan FROM alt_bom_rules"
         ).fetchall():
             conn.execute(
                 """
-                INSERT OR IGNORE INTO material_alternates
+                INSERT INTO material_alternates
                 (material_id, alt_material_id, alt_material_name, supplier, available_qty, unit, conversion_ratio, cost_delta_pct, is_enabled, approved_by, updated_at)
-                VALUES (?,?,?,'合并自alt_bom_rules',5000.0,'kg',1.0,?,0,'WP-13统一迁移',datetime('now'))
+                VALUES (?,?,?,'合并自alt_bom_rules',5000.0,'kg',1.0,?,0,'WP-13统一迁移',?)
+                ON CONFLICT(material_id) DO NOTHING
                 """,
                 (
                     str(ar["primary_material_id"]),
                     str(ar["alt_material_id"]),
                     str(ar["alt_material_name"]),
                     float(ar["unit_cost_delta_yuan"] or 0.0),
+                    now_iso(),
                 ),
             )
 
     conn.execute(
-        "INSERT OR REPLACE INTO system_seed_flags (flag_key, done_at) VALUES (?, datetime('now'))",
-        (WP13_SEED_FLAG_KEY,),
+        """
+        INSERT INTO system_seed_flags (flag_key, applied_at) VALUES (?, ?)
+        ON CONFLICT(flag_key) DO UPDATE SET applied_at = excluded.applied_at
+        """,
+        (WP13_SEED_FLAG_KEY, now_iso()),
     )
     return True
 
@@ -670,8 +674,11 @@ def ensure_v14_1_audit_recalibration(conn: sqlite3.Connection) -> bool:
         )
 
     conn.execute(
-        "INSERT INTO system_seed_flags (flag_key, done_at) VALUES (?, datetime('now'))",
-        (SEED_FLAG_KEY,),
+        """
+        INSERT INTO system_seed_flags (flag_key, applied_at) VALUES (?, ?)
+        ON CONFLICT(flag_key) DO UPDATE SET applied_at = excluded.applied_at
+        """,
+        (SEED_FLAG_KEY, now_iso()),
     )
     ensure_v14_2_wp13_master_data(conn)
     return True

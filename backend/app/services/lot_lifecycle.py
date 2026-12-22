@@ -10,13 +10,17 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+import logging
 import sqlite3
 from typing import Any
 import uuid
 
 from backend.app.core.industry_packs import get_platform_capabilities
+from backend.app.db.adapter import table_exists
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
+
+_LOG = logging.getLogger(__name__)
 
 
 def _is_hold_status(qc_status: Any) -> bool:
@@ -33,9 +37,7 @@ def sync_finished_goods_batches_from_lots(
     lot_id: str | None = None,
 ) -> int:
     """以 inventory_lots 为唯一成品批次真值源，单向同步到兼容表 finished_goods_batches，消除双表割裂。"""
-    has_batches = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='finished_goods_batches'"
-    ).fetchone()
+    has_batches = table_exists(conn, "finished_goods_batches")
     if not has_batches:
         return 0
 
@@ -139,14 +141,16 @@ def ensure_lot_tables(conn: sqlite3.Connection) -> None:
             ("ELIG-EC", "线上电商", 0.333, 24.0, "要求剩余生命周期 >= 1/3（支持快周转消化）", ts),
             ("ELIG-GEN", "通用工业/直供", 0.000, 12.0, "无强制效期门槛，放行即可发运", ts),
         ]
-        conn.executemany(
-            """
-            INSERT OR IGNORE INTO channel_eligibility_rules
-            (rule_id, channel_name, min_remaining_ratio, hold_hours_default, description, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            defaults,
-        )
+        for d_row in defaults:
+            conn.execute(
+                """
+                INSERT INTO channel_eligibility_rules
+                (rule_id, channel_name, min_remaining_ratio, hold_hours_default, description, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(rule_id) DO NOTHING
+                """,
+                d_row,
+            )
 
 
 def _as_of_date(conn: sqlite3.Connection) -> date:
@@ -154,8 +158,8 @@ def _as_of_date(conn: sqlite3.Connection) -> date:
         row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
         if row and row["as_of_date"]:
             return date.fromisoformat(str(row["as_of_date"])[:10])
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("_as_of_date fallback to today: %s", exc)
     return date.today()
 
 
@@ -167,8 +171,7 @@ def ensure_lots_seeded(conn: sqlite3.Connection) -> None:
         return
 
     # 确保 warehouse_sku_stock 已存在
-    has_ws = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='warehouse_sku_stock'").fetchone()
-    if not has_ws:
+    if not table_exists(conn, "warehouse_sku_stock"):
         return
 
     as_of = _as_of_date(conn)
@@ -303,7 +306,7 @@ def get_lot_lifecycle_overview(
         for r in conn.execute("SELECT sku_id, sku_name, category, shelf_life_days FROM skus").fetchall()
     }
     wh_map = {}
-    if conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='warehouses'").fetchone():
+    if table_exists(conn, "warehouses"):
         wh_map = {
             str(r["warehouse_code"]): str(r["warehouse_name"])
             for r in conn.execute("SELECT warehouse_code, warehouse_name FROM warehouses").fetchall()
@@ -444,7 +447,7 @@ def release_qa_lot(conn: sqlite3.Connection, *, lot_id: str, actor: str = "质�
 
     # WP-13: QA 放行实时同步成品可用库存（warehouse_sku_stock + finished_goods_inventory）与兼容批次表
     new_wh_oh = qty
-    has_ws = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='warehouse_sku_stock'").fetchone()
+    has_ws = table_exists(conn, "warehouse_sku_stock")
     if has_ws and qty > 0:
         ws_row = conn.execute(
             "SELECT on_hand FROM warehouse_sku_stock WHERE warehouse_code = ? AND sku_id = ?",
@@ -473,7 +476,7 @@ def release_qa_lot(conn: sqlite3.Connection, *, lot_id: str, actor: str = "质�
             )
 
     new_fg_oh = new_wh_oh
-    has_fg = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finished_goods_inventory'").fetchone()
+    has_fg = table_exists(conn, "finished_goods_inventory")
     if has_fg and qty > 0:
         if has_ws:
             agg = conn.execute(

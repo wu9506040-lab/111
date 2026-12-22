@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import sqlite3
 import uuid
@@ -9,11 +10,14 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
+from backend.app.db.adapter import table_exists
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import aps
 from backend.app.services import forecasting
 from backend.app.services import planning_clocks
+
+_LOG = logging.getLogger(__name__)
 
 
 def _build_inventory_products(conn: sqlite3.Connection, factory: str | None = None) -> list[dict[str, Any]]:
@@ -1270,7 +1274,7 @@ def ensure_inventory_health_seeded(conn: sqlite3.Connection) -> None:
 
     # 幂等版本控制：确保全网 3 仓 5 色健康度与仓容饱和度始终符合 V3.0 年货旺季黄金主线口径
     seed_ver_tag = "20261215-v3-golden"
-    meta_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
+    meta_tbl = table_exists(conn, "meta")
     cur_ver = ""
     if meta_tbl:
         m_row = conn.execute("SELECT value FROM meta WHERE key = 'v3_golden_seed_ver'").fetchone()
@@ -1368,9 +1372,16 @@ def ensure_inventory_health_seeded(conn: sqlite3.Connection) -> None:
                 wh_used_totals[wh_code] = wh_used_totals.get(wh_code, 0.0) + oh_val
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO warehouse_sku_stock
+                    INSERT INTO warehouse_sku_stock
                     (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days)
                     VALUES (?,?,?,?,?,?,?,?)
+                    ON CONFLICT(warehouse_code, sku_id) DO UPDATE SET
+                        on_hand=excluded.on_hand,
+                        in_transit=excluded.in_transit,
+                        safety_stock=excluded.safety_stock,
+                        avg_wk_demand=excluded.avg_wk_demand,
+                        min_shelf_life_days=excluded.min_shelf_life_days,
+                        total_shelf_life_days=excluded.total_shelf_life_days
                     """,
                     (wh_code, sid, oh_val, it_val, ss_val, wk_d, rem_life, total_life),
                 )
@@ -1385,7 +1396,10 @@ def ensure_inventory_health_seeded(conn: sqlite3.Connection) -> None:
 
         if meta_tbl:
             conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES ('v3_golden_seed_ver', ?, ?)",
+                """
+                INSERT INTO meta (key, value, updated_at) VALUES ('v3_golden_seed_ver', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                """,
                 (seed_ver_tag, now_iso()),
             )
 
@@ -1774,8 +1788,8 @@ def toggle_material_alternate(
         conn.execute("DELETE FROM active_aps_schedule")
         from backend.app.db.cache import bump_write_version
         bump_write_version(conn)
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("toggle_material_alternate cache/kitting refresh failed: %s", exc)
     append_audit(
         conn,
         actor=actor,
@@ -1913,7 +1927,7 @@ def get_inventory_health_v3(
         wo_by_sku[str(wor["sku_id"])].append(dict(wor))
     # 预加载在途调拨/PO 单据（若存在未收货记录，按真实 ETA 落周）
     drp_transit_by_key: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='drp_transit_orders'").fetchone():
+    if table_exists(conn, "drp_transit_orders"):
         for tr in conn.execute(
             """
             SELECT sku_id, to_warehouse_code, qty, eta_date
@@ -1925,13 +1939,13 @@ def get_inventory_health_v3(
             drp_transit_by_key[(str(tr["sku_id"]), str(tr["to_warehouse_code"]))].append(dict(tr))
     # 预加载单 SKU 共识人工覆盖（override_qty）与 sop_consensus 单 SKU 共识（consensus_qty），消除循环内 N+1 查询
     sku_ov_by_key: dict[tuple[str, str], float] = {}
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sop_consensus'").fetchone():
+    if table_exists(conn, "sop_consensus"):
         for cr in conn.execute(
             "SELECT sku_id, week_start, consensus_qty FROM sop_consensus WHERE version = ? AND sku_id != 'ALL' AND consensus_qty IS NOT NULL",
             (eff_fc_ver,),
         ).fetchall():
             sku_ov_by_key[(str(cr["sku_id"]), str(cr["week_start"])[:10])] = float(cr["consensus_qty"])
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sku_consensus_overrides'").fetchone():
+    if table_exists(conn, "sku_consensus_overrides"):
         for ovr in conn.execute(
             "SELECT sku_id, week_start, override_qty FROM sku_consensus_overrides WHERE version = ? AND override_qty IS NOT NULL",
             (eff_fc_ver,),
@@ -2372,7 +2386,7 @@ def get_inventory_health_v3(
             freight_truck = float(wh_by_code[target_wh["warehouse_code"]]["freight_per_truck"] or 10500.0)
             cases_per_truck = float(wh_by_code[target_wh["warehouse_code"]]["cases_per_truck"] or 1500.0)
             if donor:
-                fm_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='freight_matrix'").fetchone()
+                fm_tbl = table_exists(conn, "freight_matrix")
                 if fm_tbl:
                     fm_row = conn.execute(
                         "SELECT freight_per_truck, cases_per_truck FROM freight_matrix WHERE from_warehouse_code = ? AND to_warehouse_code = ?",
@@ -2802,8 +2816,8 @@ def update_warehouse_safety_stock(
             conn.execute("DELETE FROM active_aps_meta")
             conn.execute("DELETE FROM active_aps_schedule")
             aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("update_safety_stock aps refresh failed: %s", exc)
 
     bump_write_version(conn)
     append_audit(
@@ -3313,9 +3327,15 @@ def approve_drp_proposals(
                     eta_d = (ship_d + timedelta(days=t_days)).isoformat()
                     tid = f"TRN-{pid[-8:]}" if len(pid) >= 8 else f"TRN-{pid}"
                     conn.execute(
-                        "INSERT OR REPLACE INTO drp_transit_orders "
+                        "INSERT INTO drp_transit_orders "
                         "(transit_id, proposal_id, route_id, sku_id, sku_name, from_warehouse_code, to_warehouse_code, qty, transit_days, ship_date, eta_date, status, freight_yuan, actor, created_at) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                        "ON CONFLICT(transit_id) DO UPDATE SET "
+                        "proposal_id=excluded.proposal_id, route_id=excluded.route_id, sku_id=excluded.sku_id, "
+                        "sku_name=excluded.sku_name, from_warehouse_code=excluded.from_warehouse_code, "
+                        "to_warehouse_code=excluded.to_warehouse_code, qty=excluded.qty, transit_days=excluded.transit_days, "
+                        "ship_date=excluded.ship_date, eta_date=excluded.eta_date, status=excluded.status, "
+                        "freight_yuan=excluded.freight_yuan, actor=excluded.actor, created_at=excluded.created_at",
                         (
                             tid,
                             pid,
@@ -3391,7 +3411,7 @@ def approve_drp_proposals(
         try:
             from backend.app.services import connectors as _conn_svc
             _conn_svc.ensure_connectors_seeded(conn)
-            _first_conn = conn.execute("SELECT connector_id FROM external_connectors ORDER BY rowid ASC LIMIT 1").fetchone()
+            _first_conn = conn.execute("SELECT connector_id FROM external_connectors ORDER BY connector_id ASC LIMIT 1").fetchone()
             if _first_conn:
                 _conn_svc.enqueue_outbox(
                     conn,
@@ -3399,14 +3419,14 @@ def approve_drp_proposals(
                     idempotency_key=f"DRP-{snap_id}-{len(done)}",
                     payload={"event": "drp_approved", "snapshot_id": snap_id, "count": len(done), "items": [d["proposal_id"] for d in done]},
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("approve_drp_proposals enqueue_outbox failed: %s", exc)
         conn.execute("DELETE FROM active_aps_meta")
         conn.execute("DELETE FROM active_aps_schedule")
         try:
             aps.recompute_aps_v3(conn, factory=factory, horizon_days=14, actor=actor, mode="keep_locked", take_snapshot=False)
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("approve_drp_proposals recompute_aps_v3 failed: %s", exc)
     bump_write_version(conn)
     append_audit(
         conn,

@@ -11,6 +11,7 @@ import difflib
 import hashlib
 import html
 import json
+import logging
 import re
 import threading
 import urllib.parse
@@ -21,6 +22,8 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 from zoneinfo import ZoneInfo
+
+_LOG = logging.getLogger(__name__)
 
 CST = ZoneInfo("Asia/Shanghai")
 HTTP_TIMEOUT_SEC = 6.0
@@ -176,8 +179,8 @@ def _parse_pub_date(raw: str) -> str:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(CST).strftime("%Y-%m-%d %H:%M:%S")
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("_parse_pub_date rfc2822 parse failed for %r: %s", txt, exc)
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%Y/%m/%d %H:%M"):
         try:
             return datetime.strptime(txt[:19], fmt).strftime("%Y-%m-%d %H:%M:%S")
@@ -692,8 +695,8 @@ def _try_llm_enrich_quant(
                 preset["params"]["pct"] = mid
                 preset["factor_label"] = f"{quant['direction_label'].split('/')[0].strip()} {mid:+.1f}%"
                 preset["confidence"] = round(quant["confidence"] / 100.0, 2)
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("llm semantic intel extraction skipped: %s", exc)
     return quant, preset
 
 
@@ -1037,11 +1040,18 @@ def _seed_fallback_batch(conn: Any, *, pack_id: str = "fmcg_food", pack_label: s
 def _insert_item(conn: Any, item: dict[str, Any]) -> None:
     conn.execute(
         """
-        INSERT OR REPLACE INTO industry_intel_items
+        INSERT INTO industry_intel_items
         (item_id, title, summary, source_name, source_url, published_at, fetched_at, category,
          risk_level, risk_label, relevance_score, quant_impact_json, sandbox_preset_json, tags_json,
          dedupe_key, is_fallback, batch_id)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(item_id) DO UPDATE SET
+            title=excluded.title, summary=excluded.summary, source_name=excluded.source_name,
+            source_url=excluded.source_url, published_at=excluded.published_at, fetched_at=excluded.fetched_at,
+            category=excluded.category, risk_level=excluded.risk_level, risk_label=excluded.risk_label,
+            relevance_score=excluded.relevance_score, quant_impact_json=excluded.quant_impact_json,
+            sandbox_preset_json=excluded.sandbox_preset_json, tags_json=excluded.tags_json,
+            dedupe_key=excluded.dedupe_key, is_fallback=excluded.is_fallback, batch_id=excluded.batch_id
         """,
         (
             item["item_id"], item["title"], item["summary"], item["source_name"], item["source_url"],
@@ -1167,9 +1177,14 @@ def refresh_intel(conn: Any, *, force: bool = False) -> dict[str, Any]:
         expires = _fmt_dt(_now_cst() + timedelta(minutes=TTL_MINUTES))
         conn.execute(
             """
-            INSERT OR REPLACE INTO industry_intel_batches
+            INSERT INTO industry_intel_batches
             (batch_id, fetched_at, expires_at, source_status, source_note, item_count, red_count, orange_count, pack_id)
             VALUES (?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(batch_id) DO UPDATE SET
+                fetched_at=excluded.fetched_at, expires_at=excluded.expires_at,
+                source_status=excluded.source_status, source_note=excluded.source_note,
+                item_count=excluded.item_count, red_count=excluded.red_count,
+                orange_count=excluded.orange_count, pack_id=excluded.pack_id
             """,
             (
                 batch_id,

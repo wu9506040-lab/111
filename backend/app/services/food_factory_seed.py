@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import random
 import sqlite3
@@ -22,8 +23,11 @@ from typing import Any
 
 import numpy as np
 
+from backend.app.db.adapter import table_exists
 from backend.app.db.connection import now_iso
 from backend.app.services import seasonal_calendar
+
+_LOG = logging.getLogger(__name__)
 
 
 V11_SEED_FLAG = "v11_food_factory_26sku_v2"
@@ -708,13 +712,17 @@ def _seed_new_skus_full_chain(conn: sqlite3.Connection, hist_dates: list[date], 
             try:
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO sku_analog_map (sku_id, analog_sku_id, scale_factor, updated_at)
+                    INSERT INTO sku_analog_map (sku_id, analog_sku_id, scale_factor, updated_at)
                     VALUES (?,?,?,?)
+                    ON CONFLICT(sku_id) DO UPDATE SET
+                        analog_sku_id=excluded.analog_sku_id,
+                        scale_factor=excluded.scale_factor,
+                        updated_at=excluded.updated_at
                     """,
                     (sid, spec["analog_sku_id"], float(spec.get("analog_scale", 0.35)), ts),
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.warning("food_factory_seed sku_analog_map upsert failed for %s: %s", sid, exc)
 
         # BOM 配方
         existing_bom = int(conn.execute("SELECT COUNT(*) FROM bom_items WHERE sku_id = ?", (sid,)).fetchone()[0])
@@ -732,8 +740,13 @@ def _seed_new_skus_full_chain(conn: sqlite3.Connection, hist_dates: list[date], 
         # SKU 产线标准节拍
         conn.execute(
             """
-            INSERT OR REPLACE INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
+            INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
             VALUES (?,?,?,1.0,1,?)
+            ON CONFLICT(sku_id, line_code) DO UPDATE SET
+                net_rate=excluded.net_rate,
+                eff_factor=excluded.eff_factor,
+                is_primary=excluded.is_primary,
+                updated_at=excluded.updated_at
             """,
             (sid, spec["main_line"], float(spec["line_rate"]), ts),
         )
@@ -970,9 +983,16 @@ def _seed_new_skus_full_chain(conn: sqlite3.Connection, hist_dates: list[date], 
             rem_life = max(14, int(total_life * life_ratio))
             conn.execute(
                 """
-                INSERT OR REPLACE INTO warehouse_sku_stock
+                INSERT INTO warehouse_sku_stock
                 (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days)
                 VALUES (?,?,?,?,?,?,?,?)
+                ON CONFLICT(warehouse_code, sku_id) DO UPDATE SET
+                    on_hand=excluded.on_hand,
+                    in_transit=excluded.in_transit,
+                    safety_stock=excluded.safety_stock,
+                    avg_wk_demand=excluded.avg_wk_demand,
+                    min_shelf_life_days=excluded.min_shelf_life_days,
+                    total_shelf_life_days=excluded.total_shelf_life_days
                 """,
                 (wh_code, sid, oh_val, it_val, ss_val, wk_d, rem_life, total_life),
             )
@@ -1002,8 +1022,8 @@ def _seed_new_skus_full_chain(conn: sqlite3.Connection, hist_dates: list[date], 
                             ts, ts, ts, ts,
                         ),
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _LOG.warning("food_factory_seed finished_goods_batches seed skipped for %s/%s: %s", sid, wh_code, exc)
 
     # 重校准 3 仓容量上限，保持合理饱和度（东莞 ~76%、嘉兴 ~66%、天津 ~89%）
     target_sat = {"WH-DG": 0.76, "WH-JX": 0.66, "WH-TJ": 0.89}
@@ -1089,7 +1109,7 @@ def _recompute_all_sku_baselines_in_place(conn: sqlite3.Connection) -> dict[str,
     analog_rows = {
         str(r["sku_id"]): dict(r)
         for r in conn.execute("SELECT * FROM sku_analog_map").fetchall()
-    } if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sku_analog_map'").fetchone() else {}
+    } if table_exists(conn, "sku_analog_map") else {}
 
     core_candidates = ("Prophet", "Holt-Winters", "SARIMA", "LightGBM", "XGBoost")
     updated = 0
@@ -1289,6 +1309,6 @@ def ensure_v11_food_factory_foundation(conn: sqlite3.Connection) -> dict[str, An
         from backend.app.db.cache import bump_write_version
 
         bump_write_version(conn)
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("ensure_v11_food_factory_foundation bump_write_version failed: %s", exc)
     return {"changed": True, "history_rebuilt": r_hist, "expansion": r_new, "baseline": r_base}

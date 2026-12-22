@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
@@ -44,6 +45,7 @@ from backend.app.services import (
 )
 
 router = APIRouter()
+_LOG = logging.getLogger(__name__)
 
 
 class SnapshotRollbackReq(BaseModel):
@@ -893,8 +895,8 @@ async def sim_parse_and_run_api(
             if lower.endswith((".csv", ".txt", ".md")):
                 try:
                     merged_text += "\n" + blob.decode("utf-8", errors="ignore")[:3000]
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _LOG.warning("enterprise upload decode failed for %s: %s", name, exc)
                 continue
             if lower.endswith((".xlsx", ".xlsm", ".xls")):
                 try:
@@ -914,8 +916,8 @@ async def sim_parse_and_run_api(
                                 sheet_lines.append(" | ".join(vals))
                     try:
                         wb.close()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        _LOG.warning("enterprise upload workbook close failed for %s: %s", name, exc)
                     if sheet_lines:
                         merged_text += f"\n[表格《{name}》节选]\n" + "\n".join(sheet_lines)
                     else:

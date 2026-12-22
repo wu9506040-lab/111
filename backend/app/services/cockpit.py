@@ -1,17 +1,21 @@
 """管理层驾驶舱聚合服务：100% 由实时中台数据推导，零演示硬编码。"""
 
 from __future__ import annotations
-import re
-
 import json
+import logging
+import re
 import sqlite3
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
+from backend.app.db.adapter import list_tables
 from backend.app.db.cache import cached_read
+from backend.app.db.connection import now_iso
 from backend.app.services import aps, execution, forecasting, sop
 from backend.app.services import consensus as consensus_service
+
+_LOG = logging.getLogger(__name__)
 
 
 def _monday(raw: str) -> str:
@@ -244,8 +248,8 @@ def record_alert_resolution(
             before_val=json.dumps(b, ensure_ascii=False)[:180], after_val=json.dumps(a, ensure_ascii=False)[:180],
             approval_status="已处置", notes=receipt,
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("resolve_cockpit_alert append_audit failed: %s", exc)
     return {
         "alert_id": alert_id,
         "playbook_type": playbook_type,
@@ -333,7 +337,7 @@ def _compute_cockpit_overview(
     # 3) 未来有效产能与设计产能按周聚合（先保证物理产能层级不变量：设计最大产能 ≥ 有效产能）
     try:
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS system_seed_flags (flag_key TEXT PRIMARY KEY, done_at TEXT NOT NULL DEFAULT '')"
+            "CREATE TABLE IF NOT EXISTS system_seed_flags (flag_key TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT '')"
         )
         if not conn.execute("SELECT 1 FROM system_seed_flags WHERE flag_key = 'cap_physics_v62_fixed'").fetchone():
             # 清理历史演示遗留的异常离谱节拍（eff_factor > 2.2，例如 L2 520箱/h 超过铭牌 4.5 倍导致有效产能倒挂）
@@ -369,13 +373,24 @@ def _compute_cockpit_overview(
                     )
             # 全表维持物理产能不变量：设计最大产能（铭牌+双三班扩能天花板）严格 >= 有效产能 × 1.15
             conn.execute(
-                "UPDATE line_weekly_calendar SET theoretical_cap = MAX(COALESCE(theoretical_cap, 0), ROUND(COALESCE(effective_cap, 0) * 1.15, 1))"
+                """
+                UPDATE line_weekly_calendar
+                SET theoretical_cap = CASE
+                    WHEN COALESCE(theoretical_cap, 0) >= ROUND(COALESCE(effective_cap, 0) * 1.15, 1)
+                    THEN COALESCE(theoretical_cap, 0)
+                    ELSE ROUND(COALESCE(effective_cap, 0) * 1.15, 1)
+                END
+                """
             )
             conn.execute(
-                "INSERT OR REPLACE INTO system_seed_flags (flag_key, done_at) VALUES ('cap_physics_v62_fixed', '2026-12-16')"
+                """
+                INSERT INTO system_seed_flags (flag_key, applied_at) VALUES ('cap_physics_v62_fixed', ?)
+                ON CONFLICT(flag_key) DO UPDATE SET applied_at = excluded.applied_at
+                """,
+                (now_iso(),),
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("_compute_cockpit_overview cap_physics_v62_fixed skipped: %s", exc)
 
     # ---- V8 标准工时产能引擎：按 SKU 完整工艺路线逐工序归集到对应产线（前道/后道跨线同时计入）----
     from backend.app.services import capacity as capacity_engine
@@ -739,10 +754,7 @@ def _compute_cockpit_overview(
     )
 
     # 额外真实执行/入库表：mes_production_reports / finished_goods_batches / stock_ledger / inventory_lots / work_orders(completed_qty)
-    existing_tbls = {
-        str(r["name"])
-        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-    }
+    existing_tbls = set(list_tables(conn))
     hist_mes_output: dict[str, float] = defaultdict(float)
     if "mes_production_reports" in existing_tbls:
         for r in conn.execute(

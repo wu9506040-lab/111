@@ -8,6 +8,7 @@ from typing import Any
 import uuid
 
 from backend.app.core.industry_packs import get_platform_capabilities
+from backend.app.db.adapter import column_exists, table_columns, table_exists
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import aps, lot_lifecycle, multimodal_parser, planning_policy, shelf_life, sop
@@ -36,8 +37,7 @@ def ensure_soft_peg_table(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(atp_soft_pegs)").fetchall()}
-    if "warehouse_code" not in cols:
+    if not column_exists(conn, "atp_soft_pegs", "warehouse_code"):
         conn.execute("ALTER TABLE atp_soft_pegs ADD COLUMN warehouse_code TEXT NOT NULL DEFAULT ''")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_atp_soft_pegs_sku_st ON atp_soft_pegs(sku_id, status, expires_at)")
 
@@ -76,7 +76,7 @@ def get_active_soft_peg_qty(conn: sqlite3.Connection, sku_id: str, warehouse_cod
 def _current_on_hand_for_peg(conn: sqlite3.Connection, sku_id: str, warehouse_code: str = "") -> float:
     """在事务内读取 SKU（或指定仓库）当前现货库存，用于原子防超卖校验。"""
     wh = (warehouse_code or "").strip().upper()
-    has_ws = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='warehouse_sku_stock'").fetchone())
+    has_ws = table_exists(conn, "warehouse_sku_stock")
     if has_ws:
         if wh:
             ws_cnt = int(
@@ -106,11 +106,11 @@ def _current_on_hand_for_peg(conn: sqlite3.Connection, sku_id: str, warehouse_co
                     (sku_id,),
                 ).fetchone()
                 return float(row["oh"] or 0.0) if row else 0.0
-    if not wh and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finished_goods_inventory'").fetchone():
+    if not wh and table_exists(conn, "finished_goods_inventory"):
         fg = conn.execute("SELECT COALESCE(SUM(on_hand), 0) AS oh FROM finished_goods_inventory WHERE sku_id = ?", (sku_id,)).fetchone()
         if fg is not None:
             return float(fg["oh"] or 0.0)
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_lots'").fetchone():
+    if table_exists(conn, "inventory_lots"):
         if wh:
             lr = conn.execute(
                 "SELECT COALESCE(SUM(qty), 0) AS oh FROM inventory_lots WHERE sku_id = ? AND warehouse_code = ? AND qc_status IN ('released', '放行', '已放行')",
@@ -333,7 +333,7 @@ def evaluate_order_feasibility(
     ).fetchall()
 
     lots_by_wh: dict[str, list[dict[str, Any]]] = {}
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_lots'").fetchone():
+    if table_exists(conn, "inventory_lots"):
         for lr in conn.execute(
             "SELECT * FROM inventory_lots WHERE sku_id = ? AND qty > 0 ORDER BY expire_date ASC",
             (sku_id,),
@@ -450,8 +450,8 @@ def evaluate_order_feasibility(
         for r in conn.execute("SELECT * FROM material_alternates").fetchall()
     }
     wo_allocated_mat: dict[str, float] = {}
-    if need_produce_qty > 0 and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_orders'").fetchone():
-        wo_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(work_orders)").fetchall()}
+    if need_produce_qty > 0 and table_exists(conn, "work_orders"):
+        wo_cols = set(table_columns(conn, "work_orders"))
         comp_expr = "COALESCE(completed_qty, 0)" if "completed_qty" in wo_cols else "0.0"
         exec_filter = (
             "AND COALESCE(exec_status, '未开工') NOT IN ('已完工', '已关闭', '已取消', '已完成')"

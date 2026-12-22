@@ -3,6 +3,10 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import { BRAND } from './brand';
 import './styles/app.css';
+import './styles/intel-sandbox.css';
+import './styles/aps-gantt.css';
+import './styles/modals.css';
+import './styles/termtip.css';
 
 document.title = `${BRAND.name} · ${BRAND.tagline}`;
 

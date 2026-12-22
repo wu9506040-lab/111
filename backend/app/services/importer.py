@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import math
 import re
 import sqlite3
@@ -17,9 +18,32 @@ from typing import Any
 import openpyxl
 
 from backend.app.config import get_settings
+from backend.app.db.adapter import list_tables
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services.shelf_life import material_min_shelf_life, sku_min_shelf_life
+
+_LOG = logging.getLogger(__name__)
+
+
+def _upsert(
+    conn: sqlite3.Connection,
+    table: str,
+    cols: tuple[str, ...],
+    conflict_cols: tuple[str, ...],
+    values: tuple[Any, ...],
+) -> None:
+    """标准跨方言 Upsert（SQLite 3.24+ & PostgreSQL 15+ 通用 ON CONFLICT DO UPDATE）。"""
+    placeholders = ",".join("?" for _ in cols)
+    col_list = ", ".join(cols)
+    conflict_list = ", ".join(conflict_cols)
+    update_cols = [c for c in cols if c not in conflict_cols]
+    if update_cols:
+        set_clause = ", ".join(f"{c}=excluded.{c}" for c in update_cols)
+        sql = f"INSERT INTO {table} ({col_list}) VALUES ({placeholders}) ON CONFLICT({conflict_list}) DO UPDATE SET {set_clause}"
+    else:
+        sql = f"INSERT INTO {table} ({col_list}) VALUES ({placeholders}) ON CONFLICT({conflict_list}) DO NOTHING"
+    conn.execute(sql, values)
 
 
 def _str(val: Any, default: str = "") -> str:
@@ -142,10 +166,7 @@ def _clear_domain_tables(conn: sqlite3.Connection) -> None:
         "connector_outbox", "connector_sync_logs", "ingestion_jobs",
         "system_seed_flags",
     ]
-    existing_tables = {
-        str(r[0])
-        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-    }
+    existing_tables = set(list_tables(conn))
     # 严禁清空 audit_logs 与 local_users，保留全部不可篡改审计追踪链与认证账号
     for tbl in tables:
         if tbl in existing_tables:
@@ -177,8 +198,11 @@ def import_seed_workbooks(
     try:
         rows = _read_sheet_dicts(wb1, "工厂")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO factories VALUES (?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "factories",
+                ("factory_code", "factory_name", "location", "lines_text", "planner", "timezone", "status"),
+                ("factory_code",),
                 (_str(r.get("工厂编码")), _str(r.get("工厂名称")), _str(r.get("所在地")),
                  _str(r.get("产线")), _str(r.get("计划负责人")), _str(r.get("时区"), "Asia/Shanghai"),
                  _str(r.get("状态"), "启用")),
@@ -191,13 +215,12 @@ def import_seed_workbooks(
             h_day = _float(r.get("每日工时"), 8.0)
             std_rate = _float(r.get("标准产出率"), 100.0)
             eff_ratio = _float(r.get("有效产出率"), 0.95)
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO production_lines
-                (line_code, line_name, factory_code, category, shift_text, workdays_per_wk, hours_per_day,
-                 weekly_hours, std_rate, eff_ratio, net_rate, changeover_min, status, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
+            _upsert(
+                conn,
+                "production_lines",
+                ("line_code", "line_name", "factory_code", "category", "shift_text", "workdays_per_wk", "hours_per_day",
+                 "weekly_hours", "std_rate", "eff_ratio", "net_rate", "changeover_min", "status", "notes"),
+                ("line_code",),
                 (_str(r.get("产线")), _str(r.get("产线名称")), _str(r.get("工厂")),
                  _str(r.get("品类")), _str(r.get("班次")), wk_days, h_day,
                  round(wk_days * h_day, 2), std_rate, eff_ratio,
@@ -208,14 +231,13 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb1, "SKU主数据")
         for r in rows:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO skus
-                (sku_id, sku_name, brand, category, main_channel, second_channel, main_channel_share,
-                 main_line, factory_code, unit, shelf_life_days, launch_date, demand_class, owner,
-                 status, seasonality_amp, confidence_band, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
+            _upsert(
+                conn,
+                "skus",
+                ("sku_id", "sku_name", "brand", "category", "main_channel", "second_channel", "main_channel_share",
+                 "main_line", "factory_code", "unit", "shelf_life_days", "launch_date", "demand_class", "owner",
+                 "status", "seasonality_amp", "confidence_band", "notes"),
+                ("sku_id",),
                 (_str(r.get("SKU")), _str(r.get("商品名称")), _str(r.get("品牌")),
                  _str(r.get("品类")), _str(r.get("主渠道")), _str(r.get("第二渠道")),
                  _float(r.get("主渠道占比"), 1.0), _str(r.get("主产线")), _str(r.get("工厂")),
@@ -227,8 +249,11 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb1, "渠道")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO channels VALUES (?,?,?,?,?)",
+            _upsert(
+                conn,
+                "channels",
+                ("channel_name", "description", "order_trait", "data_source", "owner"),
+                ("channel_name",),
                 (_str(r.get("渠道")), _str(r.get("渠道说明")), _str(r.get("订单特征")),
                  _str(r.get("数据来源")), _str(r.get("负责人"))),
             )
@@ -236,8 +261,11 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb1, "物料主数据")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO materials VALUES (?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "materials",
+                ("material_id", "material_name", "unit", "supplier", "lead_time_days", "safety_stock", "moq", "notes"),
+                ("material_id",),
                 (_str(r.get("物料")), _str(r.get("物料描述")), _str(r.get("单位"), "kg"),
                  _str(r.get("供应商")), _int(r.get("提前期天"), 7), _float(r.get("安全库存"), 0.0),
                  _float(r.get("最小起订量"), 0.0), _str(r.get("备注"))),
@@ -246,8 +274,11 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb1, "BOM")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO bom_items (sku_id, sku_name, material_id, material_name, unit, usage_per_unit, notes) VALUES (?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "bom_items",
+                ("sku_id", "sku_name", "material_id", "material_name", "unit", "usage_per_unit", "notes"),
+                ("sku_id", "material_id"),
                 (_str(r.get("SKU")), _str(r.get("商品名称")), _str(r.get("物料")),
                  _str(r.get("物料描述")), _str(r.get("单位")), _float(r.get("单耗"), 0.0),
                  _str(r.get("备注"))),
@@ -256,8 +287,11 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb1, "换线矩阵")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO changeover_matrix VALUES (?,?,?,?)",
+            _upsert(
+                conn,
+                "changeover_matrix",
+                ("scenario", "duration_min", "description", "applicable"),
+                ("scenario",),
                 (_str(r.get("换线场景")), _float(r.get("时长分钟"), 15.0),
                  _str(r.get("说明")), _str(r.get("适用"))),
             )
@@ -336,10 +370,12 @@ def import_seed_workbooks(
         event_rows = _read_sheet_dicts(wb2, "人工事件")
         for r in event_rows:
             eid = _str(r.get("事件ID"))
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO demand_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
+            _upsert(
+                conn,
+                "demand_events",
+                ("event_id", "event_type", "sku_id", "sku_name", "start_week", "end_week", "total_impact",
+                 "owner", "reason", "created_at", "source", "status", "review_todo_id", "ai_advice_id", "notes"),
+                ("event_id",),
                 (eid, _str(r.get("事件类型")), _str(r.get("SKU")), _str(r.get("商品名称")),
                  _str(r.get("影响周起")), _str(r.get("影响周止")),
                  round(impact_sum_by_event.get(eid, 0.0), 2),
@@ -360,13 +396,12 @@ def import_seed_workbooks(
             ws_str = _str(r.get("周起始"))
             sku_id = _str(r.get("SKU"))
             m_key = month_map.get((sku_id, ws_str)) or _month_of(ws_str)
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO forecast_baseline
-                (version, week_start, week_end, month_key, sku_id, sku_name, category, main_channel,
-                 baseline_qty, ci_lower, ci_upper, ci_level, selected_model, history_weeks, backtest_wape, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
+            _upsert(
+                conn,
+                "forecast_baseline",
+                ("version", "week_start", "week_end", "month_key", "sku_id", "sku_name", "category", "main_channel",
+                 "baseline_qty", "ci_lower", "ci_upper", "ci_level", "selected_model", "history_weeks", "backtest_wape", "notes"),
+                ("version", "sku_id", "week_start"),
                 ("v1.0", ws_str, _str(r.get("周结束")), m_key, sku_id, _str(r.get("商品名称")),
                  _str(r.get("品类")), _str(r.get("主渠道")), _float(r.get("统计基线"), 0.0),
                  _float(r.get("置信下限"), 0.0), _float(r.get("置信上限"), 0.0),
@@ -396,8 +431,12 @@ def import_seed_workbooks(
             bw = _maybe_float(r.get("基线WAPE"))
             aw = _maybe_float(r.get("调整后WAPE"))
             fva = round(bw - aw, 2) if (bw is not None and aw is not None) else None
-            conn.execute(
-                "INSERT OR REPLACE INTO forecast_versions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "forecast_versions",
+                ("version", "batch_id", "published_at", "trigger_by", "scope_text", "event_count",
+                 "baseline_wape", "adjusted_wape", "fva", "status", "notes"),
+                ("version",),
                 (_str(r.get("版本")), _str(r.get("批次")), _str(r.get("发布时间")),
                  _str(r.get("触发原因")), _str(r.get("覆盖范围")), _int(r.get("人工事件数"), 0),
                  bw, aw, fva, _str(r.get("状态"), "已发布"), _str(r.get("备注"))),
@@ -413,8 +452,12 @@ def import_seed_workbooks(
     try:
         rows = _read_sheet_dicts(wb3, "因子池")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO factor_pool VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "factor_pool",
+                ("factor_name", "factor_type", "is_whitelisted", "correlation", "vif", "verdict",
+                 "verdict_reason", "verdict_date", "owner", "affected_models", "notes"),
+                ("factor_name",),
                 (_str(r.get("因子")), _str(r.get("因子类型")),
                  1 if _str(r.get("是否白名单")) == "是" else 0,
                  _maybe_float(r.get("相关性")), _maybe_float(r.get("VIF")),
@@ -440,8 +483,11 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb3, "模型池")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO model_pool VALUES (?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "model_pool",
+                ("model_name", "model_type", "scenario", "backtest_wape", "backtest_mae", "train_time", "status", "notes"),
+                ("model_name",),
                 (_str(r.get("模型")), _str(r.get("类型")), _str(r.get("适用场景")),
                  _maybe_float(r.get("回测WAPE")), _maybe_float(r.get("回测MAE")),
                  _str(r.get("训练时长")), _str(r.get("状态")), _str(r.get("备注"))),
@@ -453,8 +499,13 @@ def import_seed_workbooks(
             wb_val = _maybe_float(r.get("回测WAPE基线"))
             we_val = _maybe_float(r.get("回测WAPE含事件"))
             fva = round(wb_val - we_val, 1) if (wb_val is not None and we_val is not None) else None
-            conn.execute(
-                "INSERT OR REPLACE INTO sku_model_selection VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "sku_model_selection",
+                ("sku_id", "sku_name", "selected_model", "wape_baseline", "wape_with_events", "fva", "mae",
+                 "runner_up_model", "runner_up_wape", "selection_reason", "history_weeks",
+                 "bias_baseline", "bias_with_events", "degrade_note", "notes"),
+                ("sku_id",),
                 (_str(r.get("SKU")), _str(r.get("商品名称")), _str(r.get("选中模型")),
                  wb_val, we_val, fva, _maybe_float(r.get("回测MAE")),
                  _str(r.get("备选模型")), _maybe_float(r.get("备选WAPE")),
@@ -501,15 +552,14 @@ def import_seed_workbooks(
             eff_cap = round(avail_h * net_rate, 2)
             ws_str = _str(r.get("周起始"))
             m_key = _str(r.get("月度归属")) or _month_of(ws_str)
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO line_weekly_calendar
-                (factory_code, line_code, line_name, week_start, week_end, shift_text,
-                 hours_per_day, base_workdays, holiday_off_days, actual_workdays,
-                 planned_downtime_h, unplanned_down_h, available_hours, std_rate, eff_ratio,
-                 net_rate, theoretical_cap, effective_cap, month_key, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
+            _upsert(
+                conn,
+                "line_weekly_calendar",
+                ("factory_code", "line_code", "line_name", "week_start", "week_end", "shift_text",
+                 "hours_per_day", "base_workdays", "holiday_off_days", "actual_workdays",
+                 "planned_downtime_h", "unplanned_down_h", "available_hours", "std_rate", "eff_ratio",
+                 "net_rate", "theoretical_cap", "effective_cap", "month_key", "notes"),
+                ("line_code", "week_start"),
                 (_str(r.get("工厂")), _str(r.get("产线")), _str(r.get("产线名称")),
                  ws_str, _str(r.get("周结束")), _str(r.get("班次")), h_day, base_wd, hol_off,
                  act_wd, plan_down, unplan_down, round(avail_h, 2), std_rate, eff_ratio,
@@ -543,15 +593,14 @@ def import_seed_workbooks(
             jan_gap = max(0.0, round(jan_dem - on_hand - in_transit, 2))
             mid = _str(r.get("物料"))
             mtype = _str(r.get("物料类型"), "原料")
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO material_inventory
-                (material_id, material_name, material_type, unit, on_hand, safety_stock,
-                 in_transit, eta_date, lead_time_days, supplier, plan_week_demand,
-                 plan_week_gap, status, jan_gross_demand, jan_net_gap, time_risk, notes,
-                 min_shelf_life_days)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
+            _upsert(
+                conn,
+                "material_inventory",
+                ("material_id", "material_name", "material_type", "unit", "on_hand", "safety_stock",
+                 "in_transit", "eta_date", "lead_time_days", "supplier", "plan_week_demand",
+                 "plan_week_gap", "status", "jan_gross_demand", "jan_net_gap", "time_risk", "notes",
+                 "min_shelf_life_days"),
+                ("material_id",),
                 (mid, _str(r.get("物料名称")), mtype,
                  _str(r.get("单位"), "kg"), on_hand, safety, in_transit, _str(r.get("在途到货日")),
                  _int(r.get("供应周期"), 7), _str(r.get("供应商")), pw_dem, pw_gap, status,
@@ -567,10 +616,12 @@ def import_seed_workbooks(
             cov_wk = round(oh / avg_wk, 2) if avg_wk > 0 else 0.0
             status = "无需求" if avg_wk <= 0 else ("不足1周" if cov_wk < 1 else ("1-2周" if cov_wk < 2 else "充足"))
             sid = _str(r.get("SKU"))
-            conn.execute(
-                "INSERT OR REPLACE INTO finished_goods_inventory"
-                " (sku_id, sku_name, on_hand, in_transit, safety_stock, avg_wk_demand, coverage_weeks, status, notes, min_shelf_life_days)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "finished_goods_inventory",
+                ("sku_id", "sku_name", "on_hand", "in_transit", "safety_stock", "avg_wk_demand",
+                 "coverage_weeks", "status", "notes", "min_shelf_life_days"),
+                ("sku_id",),
                 (sid, _str(r.get("商品名称")), oh, _float(r.get("在途数量"), 0.0),
                  _float(r.get("安全库存"), 0.0), avg_wk, cov_wk, status, _str(r.get("备注")),
                  sku_min_shelf_life(sid, None)),
@@ -586,8 +637,12 @@ def import_seed_workbooks(
     try:
         rows = _read_sheet_dicts(wb5, "销售订单")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO sales_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "sales_orders",
+                ("order_id", "customer", "channel", "sku_id", "sku_name", "qty", "unit", "order_date",
+                 "due_date", "priority", "order_type", "status", "linked_mo", "notes"),
+                ("order_id",),
                 (_str(r.get("订单号")), _str(r.get("客户")), _str(r.get("渠道")),
                  _str(r.get("SKU")), _str(r.get("商品名称")), _float(r.get("数量"), 0.0),
                  _str(r.get("单位"), "箱"), _str(r.get("下单日")), _str(r.get("交期")),
@@ -603,14 +658,13 @@ def import_seed_workbooks(
             nr = _float(r.get("净产出率"), 95.0)
             raw_qty = _maybe_float(r.get("计划数量"))
             plan_qty = raw_qty if raw_qty is not None else round((ph - sh) * nr / 10.0) * 10.0
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO work_orders
-                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
-                 setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
-                 mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
+            _upsert(
+                conn,
+                "work_orders",
+                ("mo_id", "sku_id", "sku_name", "line_code", "line_name", "factory_code", "plan_qty", "plan_hours",
+                 "setup_hours", "net_rate", "due_date", "priority", "is_frozen", "kitting_status", "shortage_detail",
+                 "mat_demand_total", "mat_gap_total", "max_gap_ratio", "freeze_note", "notes"),
+                ("mo_id",),
                 (_str(r.get("工单号")), _str(r.get("SKU")), _str(r.get("商品名称")),
                  _str(r.get("产线")), _str(r.get("产线名称")), _str(r.get("工厂")),
                  max(0.0, plan_qty), ph, sh, nr, _str(r.get("交期")), _str(r.get("优先级"), "中"),
@@ -628,8 +682,13 @@ def import_seed_workbooks(
             pq = _float(r.get("计划数量"), 0.0)
             aq = _float(r.get("实际数量"), 0.0)
             ot_flag = _str(r.get("排程准时"), "是")
-            conn.execute(
-                "INSERT OR REPLACE INTO work_order_reports VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "work_order_reports",
+                ("mo_id", "sku_id", "sku_name", "line_code", "line_name", "week_start", "week_end",
+                 "plan_hours", "actual_hours", "dev_hours", "plan_qty", "actual_qty", "achieve_rate",
+                 "dev_cause", "on_time_flag", "on_time_label", "notes"),
+                ("mo_id",),
                 (_str(r.get("工单号")), _str(r.get("SKU")), _str(r.get("商品名称")),
                  _str(r.get("产线")), _str(r.get("产线名称")), _str(r.get("周起始")),
                  _str(r.get("周结束")), ph, ah, round(ph - ah, 2), pq, aq,
@@ -640,8 +699,12 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb5, "插单记录")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO urgent_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "urgent_orders",
+                ("insert_id", "order_id", "sku_id", "sku_name", "qty", "inserted_at", "orig_due_date",
+                 "new_due_date", "affected_mos", "impact_summary", "action_plan", "status", "notes"),
+                ("insert_id",),
                 (_str(r.get("插单号")), _str(r.get("关联订单")), _str(r.get("SKU")),
                  _str(r.get("商品名称")), _float(r.get("数量"), 0.0), _str(r.get("插入时间")),
                  _str(r.get("原交期")), _str(r.get("新交期")), _str(r.get("影响工单")),
@@ -654,8 +717,12 @@ def import_seed_workbooks(
         total_lost = sum(_float(r.get("损失工时"), 0.0) for r in rows)
         for r in rows:
             lost = _float(r.get("损失工时"), 0.0)
-            conn.execute(
-                "INSERT OR REPLACE INTO deviation_causes VALUES (?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "deviation_causes",
+                ("cause_code", "category", "description", "occurrences", "lost_hours", "share",
+                 "improvement", "owner_dept", "linked_mos"),
+                ("cause_code",),
                 (_str(r.get("原因代码")), _str(r.get("原因类别")), _str(r.get("原因描述")),
                  _int(r.get("发生次数"), 0), lost,
                  round(lost / total_lost, 4) if total_lost > 0 else 0.0,
@@ -679,8 +746,12 @@ def import_seed_workbooks(
             cap = _float(r.get("产能"), 0.0)
             gap = round(cap - dem, 1)
             gap_rate = round(gap / dem, 4) if dem > 0 else 0.0
-            conn.execute(
-                "INSERT OR REPLACE INTO sop_scenarios VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "sop_scenarios",
+                ("scenario_name", "description", "demand_qty", "capacity_qty", "gap_qty", "gap_rate",
+                 "key_change", "conclusion", "extra_cost", "est_otd", "is_selected"),
+                ("scenario_name",),
                 (name, _str(r.get("场景说明")), dem, cap, gap, gap_rate,
                  _str(r.get("关键变化")), _str(r.get("结论")),
                  cost_map.get(name, 0.0), otd_map.get(name, 90.0),
@@ -696,15 +767,21 @@ def import_seed_workbooks(
             ("ADV-04", "提前 4 周锁定酥心糖基料与凤梨馅安全库存", "1 月礼盒与糕点高峰前锁料，避免缺料导致工单进入待排队列", "齐套率 +10%", "库存占用可控"),
         ]
         for aid, title, detail, gain, cost in advices:
-            conn.execute(
-                "INSERT OR REPLACE INTO sop_advices VALUES (?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "sop_advices",
+                ("advice_id", "title", "detail", "gain_text", "cost_text", "status", "adopted_at"),
+                ("advice_id",),
                 (aid, title, detail, gain, cost, "待采纳", ""),
             )
 
         rows = _read_sheet_dicts(wb6, "约束与权重")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO aps_constraints VALUES (?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "aps_constraints",
+                ("item_name", "item_type", "value_num", "unit", "description", "is_editable", "is_enabled", "impact_note"),
+                ("item_name",),
                 (_str(r.get("项目")), _str(r.get("类型")), _float(r.get("取值"), 0.0),
                  _str(r.get("单位")), _str(r.get("说明")),
                  1 if _str(r.get("是否可调"), "是") == "是" else 0,
@@ -714,8 +791,12 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb6, "what-if备选")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO whatif_options VALUES (?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "whatif_options",
+                ("option_name", "insert_id", "description", "due_impact", "cost_impact",
+                 "material_impact", "recommendation", "conclusion"),
+                ("option_name",),
                 (_str(r.get("备选")), _str(r.get("关联插单")), _str(r.get("方案说明")),
                  _str(r.get("交期影响")), _float(r.get("成本影响"), 0.0),
                  _str(r.get("缺料影响")), _str(r.get("推荐度")), _str(r.get("结论"))),
@@ -731,8 +812,12 @@ def import_seed_workbooks(
     try:
         rows = _read_sheet_dicts(wb7, "审核待办")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO review_todos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "review_todos",
+                ("todo_id", "todo_type", "title", "linked_obj", "priority", "submitter", "submitted_at",
+                 "ai_advice", "status", "handler", "handled_at", "conclusion", "feedback_rule"),
+                ("todo_id",),
                 (_str(r.get("待办号")), _str(r.get("类型")), _str(r.get("标题")),
                  _str(r.get("关联对象")), _str(r.get("优先级"), "中"), _str(r.get("提交人")),
                  _str(r.get("提交时间")), _str(r.get("AI 建议")), _str(r.get("状态"), "待审核"),
@@ -758,8 +843,12 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb7, "批次记录")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO pipeline_batches VALUES (?,?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "pipeline_batches",
+                ("batch_id", "batch_type", "started_at", "ended_at", "duration", "status",
+                 "input_desc", "output_desc", "anomaly_cnt", "notes"),
+                ("batch_id",),
                 (_str(r.get("批次")), _str(r.get("类型")), _str(r.get("开始时间")),
                  _str(r.get("结束时间")), _str(r.get("耗时")), _str(r.get("状态"), "成功"),
                  _str(r.get("输入")), _str(r.get("输出")), _int(r.get("异常数"), 0), _str(r.get("备注"))),
@@ -803,6 +892,8 @@ def import_seed_workbooks(
         rows = _read_sheet_dicts(wb7, "审计日志")
         existing_audits = int(conn.execute("SELECT COUNT(*) AS c FROM audit_logs").fetchone()["c"])
         if existing_audits == 0:
+            from backend.app.services.data_foundation import normalize_unit_text
+
             for r in rows:
                 conn.execute(
                     """
@@ -811,16 +902,20 @@ def import_seed_workbooks(
                     VALUES (?,?,?,?,?,?,?,?)
                     """,
                     (_str(r.get("时间")), _str(r.get("操作人")), _str(r.get("操作类型")),
-                     _str(r.get("对象")), _str(r.get("变更前")), _str(r.get("变更后")),
-                     _str(r.get("审批状态"), "已生效"), _str(r.get("备注"))),
+                     _str(r.get("对象")), normalize_unit_text(_str(r.get("变更前"))),
+                     normalize_unit_text(_str(r.get("变更后"))),
+                     _str(r.get("审批状态"), "已生效"), normalize_unit_text(_str(r.get("备注")))),
                 )
         counts["audit_logs"] = len(rows)
 
         rows = _read_sheet_dicts(wb7, "数据源")
         for r in rows:
             st = _str(r.get("状态"), "正常")
-            conn.execute(
-                "INSERT OR REPLACE INTO data_sources VALUES (?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "data_sources",
+                ("source_name", "source_type", "mode", "frequency", "last_sync", "status", "owner", "is_enabled", "notes"),
+                ("source_name",),
                 (_str(r.get("数据源")), _str(r.get("类型")), _str(r.get("接入方式")),
                  _str(r.get("更新频率")), _str(r.get("最近同步")), st,
                  _str(r.get("负责人")), 0 if st in ("停用", "待接入") else 1, _str(r.get("备注"))),
@@ -829,8 +924,11 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb7, "导入导出配置")
         for r in rows:
-            conn.execute(
-                "INSERT OR REPLACE INTO io_configs VALUES (?,?,?,?,?,?,?,?,?)",
+            _upsert(
+                conn,
+                "io_configs",
+                ("config_name", "io_type", "mode", "file_format", "scope_text", "schedule", "target", "status", "notes"),
+                ("config_name",),
                 (_str(r.get("配置项")), _str(r.get("类型")), _str(r.get("方式")),
                  _str(r.get("格式")), _str(r.get("范围")), _str(r.get("频率或时间")),
                  _str(r.get("目标")), _str(r.get("状态"), "启用"), _str(r.get("备注"))),
@@ -840,20 +938,22 @@ def import_seed_workbooks(
         wb7.close()
 
     # 初始化企业全局配置
-    conn.execute(
-        """
-        INSERT OR REPLACE INTO enterprise_config
-        (id, enterprise_name, industry_tpl, planning_mode, planning_cycle, timezone,
-         as_of_date, active_batch_id, active_version, active_sop_scene, active_aps_plan, updated_at)
-        VALUES (1, '东莞智造食品有限公司', '食品饮料', 'MTS 为主 + 礼盒 MTO', '周滚动 + 月度 S&OP',
-                'Asia/Shanghai', '2026-12-07', 'B20261207-03', 'v1.0', 'S1 加班扩能', '方案C', ?)
-        """,
-        (now_iso(),),
+    _upsert(
+        conn,
+        "enterprise_config",
+        ("id", "enterprise_name", "industry_tpl", "planning_mode", "planning_cycle", "timezone",
+         "as_of_date", "active_batch_id", "active_version", "active_sop_scene", "active_aps_plan", "updated_at"),
+        ("id",),
+        (1, "东莞智造食品有限公司", "食品饮料", "MTS 为主 + 礼盒 MTO", "周滚动 + 月度 S&OP",
+         "Asia/Shanghai", "2026-12-07", "B20261207-03", "v1.0", "S1 加班扩能", "方案C", now_iso()),
     )
 
-    conn.execute(
-        "INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES ('seed_imported_at', ?, ?)",
-        (now_iso(), now_iso()),
+    _upsert(
+        conn,
+        "meta",
+        ("key", "value", "updated_at"),
+        ("key",),
+        ("seed_imported_at", now_iso(), now_iso()),
     )
     bump_write_version(conn)
     return {"status": "ok", "seed_dir": str(base_dir), "counts": counts}
@@ -1339,8 +1439,8 @@ def import_uploaded_sales_file(
                 "citations": [{"route": "table:gov_quarantine", "label": "脏数据隔离区"}],
             },
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("import_sales_file record_span failed: %s", exc)
     if affected_ids:
         bump_write_version(conn)
     return {

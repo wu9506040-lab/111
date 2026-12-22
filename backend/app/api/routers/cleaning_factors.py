@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
@@ -13,6 +14,7 @@ from backend.app.db.connection import db_session
 from backend.app.services import cleaning_orchestrator, factor_studio
 
 router = APIRouter()
+_LOG = logging.getLogger(__name__)
 
 
 class CleaningOpUpdateReq(BaseModel):
@@ -117,8 +119,8 @@ def cleaning_diagnose_api(
                     "rules": [{"rule_id": "CLEAN-12", "label": "12 步清洗诊断规则", "detail": "仅对体检命中步骤执行并保留影子差异"}],
                 },
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("cleaning_diagnose record_span failed: %s", exc)
         return ok(res)
 
 

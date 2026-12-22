@@ -10,12 +10,168 @@ interface Props {
 
 type TabKey = 'mttr' | 'wip' | 'stability' | 'secondary' | 'bom' | 'buffers' | 'qms' | 'subcontract';
 
+interface MttrOutOfStockPart {
+  part_name: string;
+  lead_time_hours: number;
+}
+
+interface MttrProfile {
+  sample_count?: number;
+  p50_hours?: number;
+  p80_hours?: number;
+  avg_mwt_hours?: number;
+  spare_in_stock?: boolean;
+  out_of_stock_parts?: MttrOutOfStockPart[];
+  recommended_default_hours?: number;
+}
+
+interface DowntimeRecord {
+  id: number;
+  line_code: string;
+  start_date: string;
+  down_type: string;
+  confirm_stage: string;
+  impact_h: number;
+  reason?: string;
+}
+
+interface EnterpriseWorkOrder {
+  mo_id: string;
+  line_code: string;
+  sku_name: string;
+  plan_qty?: number;
+  completed_qty?: number;
+  wip_status?: string;
+}
+
+interface StabilityLockItem {
+  factory_code: string;
+  line_code: string;
+  locked_until: string;
+  reason?: string;
+  actor?: string;
+}
+
+interface SecondaryResourceItem {
+  resource_id: string;
+  resource_name: string;
+  resource_type: string;
+  capacity: number;
+  unit: string;
+  peak_demand?: number;
+  is_conflict?: boolean;
+}
+
+interface BomPrecedenceRule {
+  id: number;
+  semi_sku_id: string;
+  fg_sku_id: string;
+  min_lag_hours: number;
+  max_lag_hours: number;
+  transfer_batch_ratio?: number;
+}
+
+interface StorageBufferItem {
+  buffer_id: string;
+  buffer_name: string;
+  categories?: string[];
+  peak_utilization_pct?: number;
+  peak_occupied_cases?: number;
+  max_capacity_cases?: number;
+  peak_day?: string;
+  is_overflow?: boolean;
+}
+
+interface QmsHoldItem {
+  hold_id: string;
+  batch_no: string;
+  item_code: string;
+  item_name: string;
+  quarantine_qty: number;
+  unit: string;
+  status: string;
+  reason?: string;
+}
+
+interface ReplenishOrderItem {
+  replenish_mo_id: string;
+  replenish_qty: number;
+}
+
+interface SubcontractVendorItem {
+  vendor_code: string;
+  vendor_name: string;
+  capability_tags?: string;
+  daily_capacity_cases: number;
+  truck_cutoff_hour: number;
+  transit_lead_days: number;
+  booked_qty?: number;
+  utilization_pct?: number;
+}
+
+interface SubcontractOrderItem {
+  sub_mo_id: string;
+  vendor_code: string;
+  sku_name: string;
+  qty: number;
+  effective_dispatch_date: string;
+  cutoff_met?: boolean;
+  expected_return_date: string;
+}
+
+interface EnterpriseConstraintsResponse {
+  downtimes?: DowntimeRecord[];
+  work_orders?: EnterpriseWorkOrder[];
+  mttr_profiles?: Record<string, MttrProfile>;
+  snapshot?: {
+    secondary_resources?: {
+      total_resources?: number;
+      conflict_count?: number;
+      resources?: SecondaryResourceItem[];
+    };
+    bom_stage_precedence?: {
+      rule_count?: number;
+      total_transfer_batch_saved_hours?: number;
+      rules?: BomPrecedenceRule[];
+    };
+    storage_buffers?: {
+      total_buffers?: number;
+      overflow_buffer_count?: number;
+      buffers?: StorageBufferItem[];
+    };
+    stability_lock?: {
+      active?: boolean;
+      recommended_cooldown_hours?: number;
+      active_locks?: StabilityLockItem[];
+    };
+    qms_and_scrap?: {
+      active_hold_count?: number;
+      holds?: QmsHoldItem[];
+      replenish_orders?: ReplenishOrderItem[];
+    };
+    subcontracting?: {
+      vendor_count?: number;
+      cutoff_missed_count?: number;
+      vendors?: SubcontractVendorItem[];
+      orders?: SubcontractOrderItem[];
+    };
+    maturity_score_summary?: {
+      baseline_v12_8_pct?: number;
+      current_v13_1_pct?: number;
+    };
+  };
+}
+
+function getErrMsg(err: unknown): string {
+  return err instanceof Error ? err.message : '未知错误';
+}
+
 export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, onMutated }: Props) {
   const [tab, setTab] = useState<TabKey>('mttr');
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [msg, setMsg] = useState<string>('');
-  const [data, setData] = useState<any>(null);
+  const [data, setData] = useState<EnterpriseConstraintsResponse | null>(null);
   const [wipInputs, setWipInputs] = useState<Record<string, string>>({});
   const [scrapMo, setScrapMo] = useState<string>('');
   const [scrapQty, setScrapQty] = useState<string>('80');
@@ -26,13 +182,13 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const resp = await apiGet<any>(`/aps/enterprise-constraints?factory=${encodeURIComponent(factory || 'all')}`);
+      const resp = await apiGet<EnterpriseConstraintsResponse>(`/aps/enterprise-constraints?factory=${encodeURIComponent(factory || 'all')}`);
       setData(resp);
       if (!scrapMo && Array.isArray(resp?.work_orders) && resp.work_orders.length > 0) {
         setScrapMo(String(resp.work_orders[0].mo_id || ''));
       }
-    } catch (e: any) {
-      setMsg(`加载失败：${e?.message || '未知错误'}`);
+    } catch (e: unknown) {
+      setMsg(`加载失败：${getErrMsg(e)}`);
     } finally {
       setLoading(false);
     }
@@ -48,9 +204,9 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
   if (!open) return null;
 
   const snap = data?.snapshot || {};
-  const downtimes: any[] = data?.downtimes || [];
-  const workOrders: any[] = data?.work_orders || [];
-  const mttrProfiles: Record<string, any> = data?.mttr_profiles || {};
+  const downtimes: DowntimeRecord[] = data?.downtimes || [];
+  const workOrders: EnterpriseWorkOrder[] = data?.work_orders || [];
+  const mttrProfiles: Record<string, MttrProfile> = data?.mttr_profiles || {};
   const secRes = snap.secondary_resources || {};
   const bomPrec = snap.bom_stage_precedence || {};
   const buffers = snap.storage_buffers || {};
@@ -59,16 +215,16 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
   const subcontract = snap.subcontracting || {};
   const maturity = snap.maturity_score_summary || { baseline_v12_8_pct: 42.5, current_v13_1_pct: 87.5 };
 
-  const handleStageAdvance = async (dtId: number, stage: string, extra: Record<string, any> = {}) => {
+  const handleStageAdvance = async (dtId: number, stage: string, extra: Record<string, unknown> = {}) => {
     setBusyKey(`dt-${dtId}-${stage}`);
     setMsg('');
     try {
-      const res = await apiPost<any>(`/aps/downtimes/${dtId}/stage`, { stage, ...extra });
+      const res = await apiPost<{ confirm_stage?: string; mttr_feedback_recorded?: boolean }>(`/aps/downtimes/${dtId}/stage`, { stage, ...extra });
       setMsg(`停机 #${dtId} 已推进至 ${res.confirm_stage}${res.mttr_feedback_recorded ? '（已自动反哺单机 MTTR 档案）' : ''}`);
       await load();
       onMutated?.();
-    } catch (e: any) {
-      setMsg(`推进失败：${e?.message || '未知错误'}`);
+    } catch (e: unknown) {
+      setMsg(`推进失败：${getErrMsg(e)}`);
     } finally {
       setBusyKey(null);
     }
@@ -83,15 +239,15 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
     setBusyKey(`wip-${moId}`);
     setMsg('');
     try {
-      await apiPost<any>(`/aps/work-orders/${encodeURIComponent(moId)}/wip-progress`, {
+      await apiPost<Record<string, unknown>>(`/aps/work-orders/${encodeURIComponent(moId)}/wip-progress`, {
         completed_qty: val,
         wip_status: val >= planQty ? 'COMPLETED' : val > 0 ? 'IN_PROGRESS' : 'PLANNED',
       });
       setMsg(`工单 ${moId} WIP 报工已更新为 ${val} 箱`);
       await load();
       onMutated?.();
-    } catch (e: any) {
-      setMsg(`报工失败：${e?.message || '未知错误'}`);
+    } catch (e: unknown) {
+      setMsg(`报工失败：${getErrMsg(e)}`);
     } finally {
       setBusyKey(null);
     }
@@ -101,12 +257,12 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
     setBusyKey(`split-${moId}`);
     setMsg('');
     try {
-      const res = await apiPost<any>(`/aps/work-orders/${encodeURIComponent(moId)}/split-wip`, {});
+      const res = await apiPost<{ summary?: string }>(`/aps/work-orders/${encodeURIComponent(moId)}/split-wip`, {});
       setMsg(res.summary || `工单 ${moId} 拆单续做完成`);
       await load();
       onMutated?.();
-    } catch (e: any) {
-      setMsg(`拆单失败：${e?.message || '未知错误'}`);
+    } catch (e: unknown) {
+      setMsg(`拆单失败：${getErrMsg(e)}`);
     } finally {
       setBusyKey(null);
     }
@@ -116,7 +272,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
     setBusyKey('lock');
     setMsg('');
     try {
-      const res = await apiPost<any>('/aps/stability-lock', {
+      const res = await apiPost<{ locked_until?: string }>('/aps/stability-lock', {
         factory: factory || 'all',
         hours: 4.0,
         reason: '计划员手动启动 4 小时防抖冷却锁',
@@ -124,8 +280,8 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
       setMsg(`防抖冷却锁已生效，锁定至 ${res.locked_until}`);
       await load();
       onMutated?.();
-    } catch (e: any) {
-      setMsg(`加锁失败：${e?.message || '未知错误'}`);
+    } catch (e: unknown) {
+      setMsg(`加锁失败：${getErrMsg(e)}`);
     } finally {
       setBusyKey(null);
     }
@@ -135,14 +291,14 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
     setBusyKey(`tb-${ruleId}-${ratio}`);
     setMsg('');
     try {
-      const res = await apiPost<any>(`/aps/bom-precedence/${ruleId}/transfer-batch`, {
+      const res = await apiPost<{ summary?: string }>(`/aps/bom-precedence/${ruleId}/transfer-batch`, {
         transfer_batch_ratio: ratio,
       });
       setMsg(res.summary || `转运批搭接比例已更新`);
       await load();
       onMutated?.();
-    } catch (e: any) {
-      setMsg(`更新失败：${e?.message || '未知错误'}`);
+    } catch (e: unknown) {
+      setMsg(`更新失败：${getErrMsg(e)}`);
     } finally {
       setBusyKey(null);
     }
@@ -152,12 +308,12 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
     setBusyKey(`qms-${holdId}-${action}`);
     setMsg('');
     try {
-      const res = await apiPost<any>('/aps/qms/holds', { action, hold_id: holdId });
+      const res = await apiPost<{ summary?: string }>('/aps/qms/holds', { action, hold_id: holdId });
       setMsg(res.summary || `隔离单 ${holdId} 状态已更新`);
       await load();
       onMutated?.();
-    } catch (e: any) {
-      setMsg(`操作失败：${e?.message || '未知错误'}`);
+    } catch (e: unknown) {
+      setMsg(`操作失败：${getErrMsg(e)}`);
     } finally {
       setBusyKey(null);
     }
@@ -172,7 +328,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
     setBusyKey('scrap-report');
     setMsg('');
     try {
-      const res = await apiPost<any>(`/aps/work-orders/${encodeURIComponent(scrapMo)}/report-scrap`, {
+      const res = await apiPost<{ summary?: string }>(`/aps/work-orders/${encodeURIComponent(scrapMo)}/report-scrap`, {
         scrap_qty: qty,
         reason: '制程巡检不良报废并触发自动补单',
         auto_replenish: true,
@@ -180,8 +336,8 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
       setMsg(res.summary || `已登记报废并生成补单`);
       await load();
       onMutated?.();
-    } catch (e: any) {
-      setMsg(`报废登记失败：${e?.message || '未知错误'}`);
+    } catch (e: unknown) {
+      setMsg(`报废登记失败：${getErrMsg(e)}`);
     } finally {
       setBusyKey(null);
     }
@@ -197,7 +353,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
     setBusyKey('sub-dispatch');
     setMsg('');
     try {
-      const res = await apiPost<any>('/aps/subcontract/orders', {
+      const res = await apiPost<{ summary?: string }>('/aps/subcontract/orders', {
         vendor_code: subVendor,
         sku_id: 'SKU-1002',
         sku_name: '坚果大礼盒 1.5kg',
@@ -209,8 +365,8 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
       setMsg(res.summary || '委外单已下发');
       await load();
       onMutated?.();
-    } catch (e: any) {
-      setMsg(`委外下发失败：${e?.message || '未知错误'}`);
+    } catch (e: unknown) {
+      setMsg(`委外下发失败：${getErrMsg(e)}`);
     } finally {
       setBusyKey(null);
     }
@@ -339,7 +495,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
                             <span style={{ color: '#059669', fontWeight: 600 }}>现货充足</span>
                           ) : (
                             <span style={{ color: '#dc2626', fontWeight: 600 }}>
-                              缺件：{(p.out_of_stock_parts || []).map((x: any) => `${x.part_name}(+${x.lead_time_hours}h)`).join('、')}
+                              缺件：{(p.out_of_stock_parts || []).map((x) => `${x.part_name}(+${x.lead_time_hours}h)`).join('、')}
                             </span>
                           )}
                         </td>
@@ -486,7 +642,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
                     </tr>
                   </thead>
                   <tbody>
-                    {(stabLock.active_locks || []).map((lk: any, idx: number) => (
+                    {(stabLock.active_locks || []).map((lk, idx: number) => (
                       <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
                         <td style={{ padding: '6px 8px', fontWeight: 600 }}>{lk.factory_code} / {lk.line_code}</td>
                         <td style={{ padding: '6px 8px', color: '#b45309', fontWeight: 600 }}>{lk.locked_until}</td>
@@ -515,7 +671,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
                   </tr>
                 </thead>
                 <tbody>
-                  {(secRes.resources || []).map((r: any) => (
+                  {(secRes.resources || []).map((r) => (
                     <tr key={r.resource_id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                       <td style={{ padding: '6px 8px', fontWeight: 600 }}>{r.resource_id}</td>
                       <td style={{ padding: '6px 8px' }}>{r.resource_name}</td>
@@ -546,7 +702,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
                   </tr>
                 </thead>
                 <tbody>
-                  {(bomPrec.rules || []).map((rl: any) => {
+                  {(bomPrec.rules || []).map((rl) => {
                     const cur = Number(rl.transfer_batch_ratio || 0);
                     return (
                       <tr key={rl.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
@@ -583,7 +739,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
                 冷库与成品暂存区 14 天滚动容积上限校验（暂存区 {buffers.total_buffers || 0} 个 · 爆仓风险 {buffers.overflow_buffer_count || 0} 个）
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {(buffers.buffers || []).map((b: any) => {
+                {(buffers.buffers || []).map((b) => {
                   const util = Number(b.peak_utilization_pct || 0);
                   return (
                     <div key={b.buffer_id} style={{ padding: 12, borderRadius: 8, border: `1px solid ${b.is_overflow ? '#fca5a5' : '#e2e8f0'}`, background: b.is_overflow ? '#fef2f2' : '#f8fafc' }}>
@@ -621,7 +777,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
                     </tr>
                   </thead>
                   <tbody>
-                    {(qmsScrap.holds || []).map((h: any) => (
+                    {(qmsScrap.holds || []).map((h) => (
                       <tr key={h.hold_id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                         <td style={{ padding: '6px 8px', fontWeight: 600 }}>{h.hold_id} · {h.batch_no}</td>
                         <td style={{ padding: '6px 8px' }}>{h.item_code} {h.item_name}</td>
@@ -664,7 +820,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
                 </div>
                 {(qmsScrap.replenish_orders || []).length > 0 && (
                   <div style={{ marginTop: 10, fontSize: 12, color: '#334155' }}>
-                    已触发补单记录：{(qmsScrap.replenish_orders || []).map((r: any) => `${r.replenish_mo_id} (${r.replenish_qty}箱)`).join('、')}
+                    已触发补单记录：{(qmsScrap.replenish_orders || []).map((r) => `${r.replenish_mo_id} (${r.replenish_qty}箱)`).join('、')}
                   </div>
                 )}
               </div>
@@ -686,7 +842,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
                     </tr>
                   </thead>
                   <tbody>
-                    {(subcontract.vendors || []).map((v: any) => (
+                    {(subcontract.vendors || []).map((v) => (
                       <tr key={v.vendor_code} style={{ borderBottom: '1px solid #f1f5f9' }}>
                         <td style={{ padding: '6px 8px', fontWeight: 700 }}>{v.vendor_name} ({v.vendor_code})</td>
                         <td style={{ padding: '6px 8px' }}>{v.capability_tags}</td>
@@ -707,7 +863,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
                 </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                   <select value={subVendor} onChange={(e) => setSubVendor(e.target.value)} style={{ padding: '4px 8px', fontSize: 12, borderRadius: 6, border: '1px solid #cbd5e1' }}>
-                    {(subcontract.vendors || []).map((v: any) => (
+                    {(subcontract.vendors || []).map((v) => (
                       <option key={v.vendor_code} value={v.vendor_code}>{v.vendor_name} (截单 {v.truck_cutoff_hour}:00)</option>
                     ))}
                   </select>
@@ -731,7 +887,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
                       </tr>
                     </thead>
                     <tbody>
-                      {(subcontract.orders || []).map((o: any) => (
+                      {(subcontract.orders || []).map((o) => (
                         <tr key={o.sub_mo_id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                           <td style={{ padding: '4px 6px', fontWeight: 600 }}>{o.sub_mo_id}</td>
                           <td style={{ padding: '4px 6px' }}>{o.vendor_code} · {o.sku_name}</td>

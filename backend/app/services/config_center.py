@@ -12,13 +12,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
+from backend.app.db.adapter import table_columns, table_exists
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
+
+_LOG = logging.getLogger(__name__)
 
 
 # ============================================================================
@@ -27,8 +31,9 @@ from backend.app.db.connection import append_audit, now_iso
 
 def _cols(conn: sqlite3.Connection, table: str) -> set[str]:
     try:
-        return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-    except Exception:
+        return set(table_columns(conn, table))
+    except Exception as exc:
+        _LOG.warning("_cols(%s) failed: %s", table, exc)
         return set()
 
 
@@ -36,26 +41,27 @@ def _add_col(conn: sqlite3.Connection, table: str, col: str, ddl: str) -> None:
     try:
         if col not in _cols(conn, table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("_add_col(%s.%s) skipped: %s", table, col, exc)
 
 
 def _flag_done(conn: sqlite3.Connection, key: str) -> bool:
     try:
         row = conn.execute("SELECT 1 FROM system_seed_flags WHERE flag_key = ?", (key,)).fetchone()
         return row is not None
-    except Exception:
+    except Exception as exc:
+        _LOG.warning("_flag_done(%s) failed: %s", key, exc)
         return False
 
 
 def _mark_done(conn: sqlite3.Connection, key: str) -> None:
     try:
         conn.execute(
-            "INSERT OR IGNORE INTO system_seed_flags (flag_key, done_at) VALUES (?, ?)",
+            "INSERT INTO system_seed_flags (flag_key, applied_at) VALUES (?, ?) ON CONFLICT(flag_key) DO NOTHING",
             (key, now_iso()),
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("_mark_done(%s) failed: %s", key, exc)
 
 
 def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
@@ -102,8 +108,8 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
                 "INSERT INTO changeover_matrix (scenario, duration_min, description, applicable) VALUES (?,?,?,?)",
                 ("过敏原 CIP 深洗", 45.0, "坚果/乳制品/过敏原交叉换产深度清洗（CIP）", "涉及过敏原或跨大类换产"),
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("ensure_config_center_schema changeover_matrix seed skipped: %s", exc)
 
     # 清理历史演示假数据（只执行一次）
     if not _flag_done(conn, "v9_config_center_cleanup"):
@@ -114,11 +120,8 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
             conn.execute("DELETE FROM gov_unit_conversions")
             conn.execute("DELETE FROM gov_quarantine WHERE source_system IN ('WMS','ERP')")
             conn.execute("DELETE FROM gov_wms_stock WHERE source = 'WMS 每日3仓汇总回传'")
-            # 历史审计文案去工程黑话（保留审计记录本身）
-            conn.execute("UPDATE audit_logs SET action_type = '更新计划与排程规则' WHERE action_type LIKE '%L1/L2%' OR action_type LIKE '%L0/L1%'")
-            conn.execute("UPDATE audit_logs SET notes = '预测、库存、净需求、工单投放与 APS 排程规则即时联动生效' WHERE notes LIKE '%L1%' OR notes LIKE '%L0%'")
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("ensure_config_center_schema v9_config_center_cleanup skipped: %s", exc)
         _mark_done(conn, "v9_config_center_cleanup")
 
     # 历史沙箱签发的旧变更单没有可执行 Diff，统一归档留痕，避免在审批列表里出现「批准但无变化」
@@ -132,22 +135,23 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
                 WHERE status='待审批' AND (diff_json IS NULL OR TRIM(diff_json) IN ('', '[]'))
                 """
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("ensure_config_center_schema v9_legacy_cr_archive skipped: %s", exc)
         _mark_done(conn, "v9_legacy_cr_archive")
 
-    # 清理历史前端传参异常写入的 actor='undefined'
-    try:
-        conn.execute("UPDATE operation_snapshots SET actor='系统' WHERE LOWER(COALESCE(actor,'')) IN ('undefined','null','none','')")
-        conn.execute("UPDATE audit_logs SET actor='系统' WHERE LOWER(COALESCE(actor,'')) IN ('undefined','null','none','')")
-    except Exception:
-        pass
+    # 清理历史前端传参异常写入的 operation_snapshots.actor='undefined'（严禁修改不可变 audit_logs）
+    if not _flag_done(conn, "v9_snapshot_actor_cleanup"):
+        try:
+            conn.execute("UPDATE operation_snapshots SET actor='系统' WHERE LOWER(COALESCE(actor,'')) IN ('undefined','null','none','')")
+        except Exception as exc:
+            _LOG.warning("ensure_config_center_schema snapshot actor cleanup skipped: %s", exc)
+        _mark_done(conn, "v9_snapshot_actor_cleanup")
 
     # V10 G-01: 清理测试脏停机记录（reason='测试'）
     try:
         conn.execute("DELETE FROM downtime_events WHERE TRIM(COALESCE(reason, '')) = '测试'")
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("ensure_config_center_schema clean test downtime skipped: %s", exc)
 
     # V10 G-01: 若尚未配置任何辅助单位，自动为代表性 SKU 预置真实多单位换算示例
     try:
@@ -166,23 +170,23 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
                 if conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (sid,)).fetchone() is None:
                     continue
                 conn.execute(
-                    "INSERT OR IGNORE INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at) VALUES (?,?,1.0,1,'基础计量单位',?)",
+                    "INSERT INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at) VALUES (?,?,1.0,1,'基础计量单位',?) ON CONFLICT(sku_id, unit_name) DO NOTHING",
                     (sid, base_u, ts_seed),
                 )
                 conn.execute(
-                    "INSERT OR IGNORE INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at) VALUES (?,?,?,0,?,?)",
+                    "INSERT INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at) VALUES (?,?,?,0,?,?) ON CONFLICT(sku_id, unit_name) DO NOTHING",
                     (sid, aux_u, factor, note, ts_seed),
                 )
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("ensure_config_center_schema default_units seed skipped: %s", exc)
 
     # WP-13: 幂等建表 processes / process_line_compat / sku_line_rates.is_enabled
     try:
         from backend.app.services import v14_1_audit_fix
 
         v14_1_audit_fix.ensure_wp13_master_data_schema(conn)
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("ensure_config_center_schema wp13 schema skipped: %s", exc)
 
     # 同步唯一权威策略到兼容投影表（若投影缺失或不一致）
     try:
@@ -190,8 +194,8 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
 
         pol = planning_policy.get_shared_policy(conn)["policy"]
         planning_policy._sync_downstream_tables(conn, pol, "系统同步")
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("ensure_config_center_schema sync planning_policy skipped: %s", exc)
 
 
 # ============================================================================
@@ -889,7 +893,7 @@ def upsert_sku_line_rate(
         """,
         (sid, lc, rate_val, eff_val, primary_int, enabled_int, ts),
     )
-    if primary_int == 1 and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='routing_operations'").fetchone():
+    if primary_int == 1 and table_exists(conn, "routing_operations"):
         std_r = round(rate_val / max(0.5, float(line_row["eff_ratio"] or 0.95)), 1)
         conn.execute(
             "UPDATE routing_operations SET std_rate = ? WHERE sku_id = ? AND line_code = ?",
@@ -944,8 +948,8 @@ def _real_inventory_on_hand(conn: sqlite3.Connection) -> tuple[float, list[dict[
         ]
         if rows:
             return round(sum(float(r["on_hand"] or 0.0) for r in rows), 1), rows
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("_real_inventory_on_hand warehouse_sku_stock fallback: %s", exc)
     rows = [
         dict(r)
         for r in conn.execute(
@@ -988,8 +992,8 @@ def compute_reconciliation(conn: sqlite3.Connection, recon_date: str | None = No
         pending_quarantine = int(
             conn.execute("SELECT COUNT(*) AS c FROM gov_quarantine WHERE status = '待处置'").fetchone()["c"] or 0
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("compute_reconciliation pending_quarantine query failed: %s", exc)
     frozen = int(conn.execute("SELECT COUNT(*) AS c FROM work_orders WHERE is_frozen = 1").fetchone()["c"] or 0)
     status = "熔断" if tripped else "正常"
     note = (
@@ -1018,8 +1022,8 @@ def _as_of(conn: sqlite3.Connection) -> date:
         row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
         if row and row["as_of_date"]:
             return date.fromisoformat(str(row["as_of_date"])[:10])
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("_as_of fallback to today: %s", exc)
     return date.today()
 
 
@@ -1027,8 +1031,10 @@ def save_reconciliation(conn: sqlite3.Connection, actor: str = "系统") -> dict
     snap = compute_reconciliation(conn)
     cols = ["recon_date", "erp_qty", "wms_qty", "diff_qty", "diff_pct", "sku_rows", "quarantined_rows", "breaker_threshold", "status", "frozen_orders", "note", "updated_at"]
     vals = [snap.get(c) for c in cols]
+    update_clause = ", ".join(f"{c} = excluded.{c}" for c in cols if c != "recon_date")
     conn.execute(
-        f"INSERT OR REPLACE INTO gov_recon_daily ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+        f"INSERT INTO gov_recon_daily ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)}) "
+        f"ON CONFLICT(recon_date) DO UPDATE SET {update_clause}",
         tuple(vals),
     )
     append_audit(
@@ -1075,8 +1081,8 @@ def _parse_quarantine_item(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             try:
                 raw = json.loads(txt)
                 break
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.warning("_parse_quarantine_item json parse failed: %s", exc)
     d["raw_fields"] = raw if isinstance(raw, dict) else {}
     d["case_kind"] = _case_kind(str(d.get("issue") or ""))
     d["fixable"] = bool(d["raw_fields"])

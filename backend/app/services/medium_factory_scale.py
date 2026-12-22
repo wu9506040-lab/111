@@ -19,12 +19,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import random
 import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
+from backend.app.db.adapter import table_exists
+from backend.app.db.connection import now_iso
+
+_LOG = logging.getLogger(__name__)
 SEED_FLAG_KEY = "v14_medium_factory_scale_v1"
 BALANCE_SEED_FLAG_KEY = "v14_2_wh_aps_balance_v1"
 AS_OF_DATE = date(2026, 12, 7)
@@ -273,7 +278,7 @@ def _ensure_seed_flags_table(conn: sqlite3.Connection) -> None:
         """
         CREATE TABLE IF NOT EXISTS system_seed_flags (
             flag_key TEXT PRIMARY KEY,
-            done_at TEXT NOT NULL DEFAULT ''
+            applied_at TEXT NOT NULL DEFAULT ''
         )
         """
     )
@@ -289,17 +294,13 @@ def _has_seed_flag(conn: sqlite3.Connection, flag_key: str) -> bool:
 
 def _set_seed_flag(conn: sqlite3.Connection, flag_key: str) -> None:
     _ensure_seed_flags_table(conn)
-    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(system_seed_flags)").fetchall()}
-    if "done_at" in cols:
-        conn.execute(
-            "INSERT OR REPLACE INTO system_seed_flags (flag_key, done_at) VALUES (?, datetime('now'))",
-            (flag_key,),
-        )
-    else:
-        conn.execute(
-            "INSERT OR REPLACE INTO system_seed_flags (flag_key) VALUES (?)",
-            (flag_key,),
-        )
+    conn.execute(
+        """
+        INSERT INTO system_seed_flags (flag_key, applied_at) VALUES (?, ?)
+        ON CONFLICT(flag_key) DO UPDATE SET applied_at = excluded.applied_at
+        """,
+        (flag_key, now_iso()),
+    )
 
 
 def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -417,7 +418,7 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
         for r in conn.execute("SELECT line_code, line_name, net_rate FROM production_lines").fetchall()
     }
 
-    has_inv_lots = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_lots'").fetchone())
+    has_inv_lots = table_exists(conn, "inventory_lots")
     intermittent_map: dict[str, float] = {}
     base_wk_map: dict[str, float] = {}
     for row in NEW_SKUS:
@@ -445,10 +446,11 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
         sid_hash = int(hashlib.md5(sid.encode("utf-8")).hexdigest()[:4], 16)
         conn.execute(
             """
-            INSERT OR IGNORE INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
-            VALUES (?,?,?,?,1,datetime('now'))
+            INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
+            VALUES (?,?,?,?,1,?)
+            ON CONFLICT(sku_id, line_code) DO NOTHING
             """,
-            (sid, line_c, round(l_net * (0.92 + (sid_hash % 15) * 0.01), 1), 0.95),
+            (sid, line_c, round(l_net * (0.92 + (sid_hash % 15) * 0.01), 1), 0.95, now_iso()),
         )
         sel_model = "Croston-SBA" if inter_p >= 0.30 else ("LightGBM" if dcls.startswith("A") else "XGBoost")
         wape_b = round(14.5 + (hash(sid) % 90) * 0.1, 1)
@@ -531,11 +533,12 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
                 lot_no = f"LOT-{sid[-4:]}-{wh_code[-2:]}"
                 conn.execute(
                     """
-                    INSERT OR IGNORE INTO inventory_lots
+                    INSERT INTO inventory_lots
                     (lot_id, sku_id, warehouse_code, lot_no, mfg_date, expire_date, qty, qc_status, release_available_at, source_mo, updated_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now'))
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(lot_id) DO NOTHING
                     """,
-                    (f"L-{sid}-{wh_code}", sid, wh_code, lot_no, mfg_d.isoformat(), exp_d.isoformat(), w_oh, "released", mfg_d.isoformat(), "", ),
+                    (f"L-{sid}-{wh_code}", sid, wh_code, lot_no, mfg_d.isoformat(), exp_d.isoformat(), w_oh, "released", mfg_d.isoformat(), "", now_iso()),
                 )
 
     # 给既有 26 个 SKU 补齐 3 个新增分仓的 sku_warehouse_split / warehouse_sku_stock
@@ -736,17 +739,23 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
             tags.append("低库存预警")
         conn.execute(
             """
-            INSERT OR REPLACE INTO sku_profiles
+            INSERT INTO sku_profiles
             (profile_id, sku_id, profile_version, batch_id, facts_json, ai_summary, manual_notes,
              risk_explanation, tags_json, review_status, human_verified, generated_by, generated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?, 'v14-scale-engine', datetime('now'))
+            VALUES (?,?,?,?,?,?,?,?,?,?,?, 'v14-scale-engine', ?)
+            ON CONFLICT(profile_id, profile_version) DO UPDATE SET
+                sku_id=excluded.sku_id, batch_id=excluded.batch_id, facts_json=excluded.facts_json,
+                ai_summary=excluded.ai_summary, manual_notes=excluded.manual_notes,
+                risk_explanation=excluded.risk_explanation, tags_json=excluded.tags_json,
+                review_status=excluded.review_status, human_verified=excluded.human_verified,
+                generated_by=excluded.generated_by, generated_at=excluded.generated_at
             """,
             (
                 f"PROF-{sid}", sid, 1, "B20261207-V14", json.dumps(facts, ensure_ascii=False),
                 f"{sname}（{cat} / 主渠道{ch}）：周均实绩 {round(mean_v)} 箱（波动率 CV={cv_v}），未来 12 周预测 {round(fc_12w_totals.get(sid, 0))} 箱，优选 {sel_m}。",
                 "",
                 "成品库存覆盖不足 1 周，叠加年货节起量存在断货风险" if cov_w < 1.0 else "库存水位可控，关注年货波峰备货节奏",
-                json.dumps(tags, ensure_ascii=False), "unseen", 0,
+                json.dumps(tags, ensure_ascii=False), "unseen", 0, now_iso(),
             ),
         )
 
@@ -846,8 +855,15 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
         )
 
     # 同步中型厂 8 周营收目标基线，避免沿用旧 26 SKU 小厂目标导致达成率失真
-    conn.execute("INSERT OR REPLACE INTO system_kv (k, val, updated_at) VALUES ('target:revenue_8w', '88000000', datetime('now'))")
-    conn.execute("INSERT OR REPLACE INTO system_kv (k, val, updated_at) VALUES ('target:gross_profit_8w', '31500000', datetime('now'))")
+    ts_now = now_iso()
+    conn.execute(
+        "INSERT INTO system_kv (k, val, updated_at) VALUES ('target:revenue_8w', '88000000', ?) ON CONFLICT(k) DO UPDATE SET val=excluded.val, updated_at=excluded.updated_at",
+        (ts_now,),
+    )
+    conn.execute(
+        "INSERT INTO system_kv (k, val, updated_at) VALUES ('target:gross_profit_8w', '31500000', ?) ON CONFLICT(k) DO UPDATE SET val=excluded.val, updated_at=excluded.updated_at",
+        (ts_now,),
+    )
     _set_seed_flag(conn, SEED_FLAG_KEY)
     conn.commit()
     bal_applied = ensure_v14_2_warehouse_and_aps_balance(conn)
@@ -886,8 +902,13 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
     conn.execute(
         """
         UPDATE warehouse_sku_stock
-        SET on_hand = ROUND(MAX(on_hand, MAX(safety_stock * 1.65, avg_wk_demand * 2.32)), 0),
-            in_transit = ROUND(MAX(in_transit, avg_wk_demand * 0.35), 0)
+        SET on_hand = ROUND(
+                CASE
+                    WHEN on_hand >= (CASE WHEN safety_stock * 1.65 >= avg_wk_demand * 2.32 THEN safety_stock * 1.65 ELSE avg_wk_demand * 2.32 END)
+                    THEN on_hand
+                    ELSE (CASE WHEN safety_stock * 1.65 >= avg_wk_demand * 2.32 THEN safety_stock * 1.65 ELSE avg_wk_demand * 2.32 END)
+                END, 0),
+            in_transit = ROUND(CASE WHEN in_transit >= avg_wk_demand * 0.35 THEN in_transit ELSE avg_wk_demand * 0.35 END, 0)
         WHERE warehouse_code = 'WH-DG'
           AND sku_id NOT IN ('SKU-1027', 'SKU-1032')
         """
@@ -895,7 +916,7 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
     conn.execute(
         """
         UPDATE warehouse_sku_stock
-        SET on_hand = ROUND(MIN(on_hand, safety_stock * 0.45), 0)
+        SET on_hand = ROUND(CASE WHEN on_hand <= safety_stock * 0.45 THEN on_hand ELSE safety_stock * 0.45 END, 0)
         WHERE warehouse_code = 'WH-DG'
           AND sku_id IN ('SKU-1027', 'SKU-1032')
         """
@@ -903,23 +924,38 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
     conn.execute(
         """
         UPDATE warehouse_sku_stock
-        SET on_hand = ROUND(MAX(on_hand, MAX(safety_stock * 1.58, avg_wk_demand * 2.24)), 0),
-            in_transit = ROUND(MAX(in_transit, avg_wk_demand * 0.30), 0)
+        SET on_hand = ROUND(
+                CASE
+                    WHEN on_hand >= (CASE WHEN safety_stock * 1.58 >= avg_wk_demand * 2.24 THEN safety_stock * 1.58 ELSE avg_wk_demand * 2.24 END)
+                    THEN on_hand
+                    ELSE (CASE WHEN safety_stock * 1.58 >= avg_wk_demand * 2.24 THEN safety_stock * 1.58 ELSE avg_wk_demand * 2.24 END)
+                END, 0),
+            in_transit = ROUND(CASE WHEN in_transit >= avg_wk_demand * 0.30 THEN in_transit ELSE avg_wk_demand * 0.30 END, 0)
         WHERE warehouse_code = 'WH-WH'
         """
     )
     conn.execute(
         """
         UPDATE warehouse_sku_stock
-        SET on_hand = ROUND(MAX(on_hand, MAX(safety_stock * 1.54, avg_wk_demand * 2.18)), 0),
-            in_transit = ROUND(MAX(in_transit, avg_wk_demand * 0.25), 0)
+        SET on_hand = ROUND(
+                CASE
+                    WHEN on_hand >= (CASE WHEN safety_stock * 1.54 >= avg_wk_demand * 2.18 THEN safety_stock * 1.54 ELSE avg_wk_demand * 2.18 END)
+                    THEN on_hand
+                    ELSE (CASE WHEN safety_stock * 1.54 >= avg_wk_demand * 2.18 THEN safety_stock * 1.54 ELSE avg_wk_demand * 2.18 END)
+                END, 0),
+            in_transit = ROUND(CASE WHEN in_transit >= avg_wk_demand * 0.25 THEN in_transit ELSE avg_wk_demand * 0.25 END, 0)
         WHERE warehouse_code = 'WH-TJ'
         """
     )
     conn.execute(
         """
         UPDATE warehouse_sku_stock
-        SET on_hand = ROUND(MAX(on_hand, MAX(safety_stock * 1.50, avg_wk_demand * 2.14)), 0)
+        SET on_hand = ROUND(
+                CASE
+                    WHEN on_hand >= (CASE WHEN safety_stock * 1.50 >= avg_wk_demand * 2.14 THEN safety_stock * 1.50 ELSE avg_wk_demand * 2.14 END)
+                    THEN on_hand
+                    ELSE (CASE WHEN safety_stock * 1.50 >= avg_wk_demand * 2.14 THEN safety_stock * 1.50 ELSE avg_wk_demand * 2.14 END)
+                END, 0)
         WHERE warehouse_code = 'WH-CD' AND (CAST(REPLACE(sku_id, 'SKU-', '') AS INTEGER) % 2) = 1
         """
     )
@@ -998,8 +1034,8 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
         ).fetchone()
         if ot_row and ot_row[0] is not None:
             ot_cap = max(0.0, float(ot_row[0]))
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("ensure_v14_2_warehouse_and_aps_balance read ot_cap failed: %s", exc)
     full_shift_impact_h = max(16.0, round(max_hpd + ot_cap, 1))
     conn.execute(
         """
@@ -1033,16 +1069,26 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
             """
             UPDATE work_orders
             SET plan_qty = ROUND(plan_qty * ?, 0),
-                plan_hours = ROUND(MIN(20.0, MAX(2.5, plan_hours * ?)), 1)
+                plan_hours = ROUND(
+                    CASE
+                        WHEN (CASE WHEN plan_hours * ? >= 2.5 THEN plan_hours * ? ELSE 2.5 END) <= 20.0
+                        THEN (CASE WHEN plan_hours * ? >= 2.5 THEN plan_hours * ? ELSE 2.5 END)
+                        ELSE 20.0
+                    END, 1)
             WHERE line_code = ? AND is_frozen = 0 AND kitting_status = '齐套' AND mo_id NOT LIKE 'MO-REPL-%'
             """,
-            (mult, mult, lc),
+            (mult, mult, mult, mult, mult, lc),
         )
     conn.execute(
         """
         UPDATE work_orders
         SET plan_qty = ROUND(plan_qty * 1.42, 0),
-            plan_hours = ROUND(MIN(18.0, MAX(2.5, plan_hours * 1.42)), 1)
+            plan_hours = ROUND(
+                CASE
+                    WHEN (CASE WHEN plan_hours * 1.42 >= 2.5 THEN plan_hours * 1.42 ELSE 2.5 END) <= 18.0
+                    THEN (CASE WHEN plan_hours * 1.42 >= 2.5 THEN plan_hours * 1.42 ELSE 2.5 END)
+                    ELSE 18.0
+                END, 1)
         WHERE line_code NOT IN ('L1','L2','L3','L4','L5','L6','L7','L8','L9','L10','L11','L12')
           AND is_frozen = 0 AND kitting_status = '齐套' AND mo_id NOT LIKE 'MO-REPL-%'
         """
@@ -1053,7 +1099,7 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
     conn.execute(
         """
         UPDATE material_inventory
-        SET on_hand = ROUND(MAX(on_hand, 16560.0), 1)
+        SET on_hand = ROUND(CASE WHEN on_hand >= 16560.0 THEN on_hand ELSE 16560.0 END, 1)
         WHERE material_id = 'M-011'
         """
     )
@@ -1062,7 +1108,11 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
     conn.execute("DELETE FROM active_aps_schedule")
     _set_seed_flag(conn, BALANCE_SEED_FLAG_KEY)
     conn.execute(
-        "INSERT OR REPLACE INTO system_kv (k, val, updated_at) VALUES ('v14_2_wh_aps_balance', '1', datetime('now'))"
+        """
+        INSERT INTO system_kv (k, val, updated_at) VALUES ('v14_2_wh_aps_balance', '1', ?)
+        ON CONFLICT(k) DO UPDATE SET val=excluded.val, updated_at=excluded.updated_at
+        """,
+        (now_iso(),),
     )
     conn.commit()
     return True

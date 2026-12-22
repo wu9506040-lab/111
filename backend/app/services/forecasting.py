@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import sqlite3
 import time
@@ -17,8 +18,11 @@ import lightgbm as lgb
 import numpy as np
 from scipy import stats as scipy_stats
 
+from backend.app.db.adapter import table_exists
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import cleaning, profiles, seasonal_calendar
+
+_LOG = logging.getLogger(__name__)
 
 
 # ============================================================================
@@ -1245,8 +1249,8 @@ def run_demand_pipeline(
     for _r in conn.execute("SELECT batch_id FROM pipeline_batches WHERE batch_id LIKE ?", (b_prefix + "%",)).fetchall():
         try:
             b_suffixes.append(int(str(_r[0]).rsplit("-", 1)[-1]))
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("parse batch_id suffix failed for %s: %s", _r[0], exc)
     b_seq = max(b_suffixes, default=0) + 1
     batch_id = f"{b_prefix}{b_seq:02d}"
     while conn.execute("SELECT 1 FROM pipeline_batches WHERE batch_id = ?", (batch_id,)).fetchone():
@@ -1363,7 +1367,7 @@ def run_demand_pipeline(
     _cold_analog_src = str(_cold_pol.get("cold_start_analog_source") or "same_category").strip()
     _analog_map_rows = {
         str(r["sku_id"]): dict(r) for r in conn.execute("SELECT * FROM sku_analog_map").fetchall()
-    } if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sku_analog_map'").fetchone() else {}
+    } if table_exists(conn, "sku_analog_map") else {}
 
     # Step 5 & 6: 模型池训练与按 SKU 滚动回测择优
     s5_t = time.perf_counter()
@@ -2933,8 +2937,8 @@ def publish_demand_draft_to_version(
     for _r in conn.execute("SELECT batch_id FROM pipeline_batches WHERE batch_id LIKE ?", (b_prefix + "%",)).fetchall():
         try:
             b_suffixes.append(int(str(_r[0]).rsplit("-", 1)[-1]))
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("parse batch_id suffix failed for %s: %s", _r[0], exc)
     b_seq = max(b_suffixes, default=0) + 1
     batch_id = f"{b_prefix}{b_seq:02d}"
     while conn.execute("SELECT 1 FROM pipeline_batches WHERE batch_id = ?", (batch_id,)).fetchone():

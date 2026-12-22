@@ -166,8 +166,8 @@ function buildMetrics(comp: SandboxComparison | undefined): MetricRow[] {
   const formalGapQty = Math.max(0, num(f.demand_total_qty) - num(f.scheduled_total_qty));
   const sandboxGapQty = Math.max(0, num(s.demand_total_qty) - num(s.scheduled_total_qty));
   const gapDelta = sandboxGapQty - formalGapQty;
-  const formalWb = (comp.formal as unknown as Record<string, any>)?.financial_whitebox as Record<string, number> | undefined;
-  const sandboxWb = (comp.sandbox as unknown as Record<string, any>)?.financial_whitebox as Record<string, number> | undefined;
+  const formalWb = (comp.formal as unknown as { financial_whitebox?: Record<string, number> })?.financial_whitebox;
+  const sandboxWb = (comp.sandbox as unknown as { financial_whitebox?: Record<string, number> })?.financial_whitebox;
   const formalRevWan = num(f.sales_revenue_wan) || num(formalWb?.sales_revenue_wan) || (num(formalWb?.sales_revenue_yuan ?? formalWb?.revenue_yuan) / 10000);
   const sandboxRevWan = num(s.sales_revenue_wan) || num(sandboxWb?.sales_revenue_wan) || (num(sandboxWb?.sales_revenue_yuan ?? sandboxWb?.revenue_yuan) / 10000);
   const revDeltaWan = d.sales_revenue_delta_wan !== undefined ? num(d.sales_revenue_delta_wan) : (sandboxRevWan - formalRevWan);
@@ -375,7 +375,7 @@ export default function GlobalSimBar() {
     const sd = String(p.start_date || '2026-12-07');
     setMttrLoadingId(it.id);
     try {
-      const resp = await apiPost<any>('/sandbox/mttr-scenarios', {
+      const resp = await apiPost<(typeof mttrMap)[string]>('/sandbox/mttr-scenarios', {
         line_code: lc,
         start_date: sd,
         factory: sandbox.data?.factory || 'all',
@@ -1203,7 +1203,7 @@ export default function GlobalSimBar() {
                   const movedCnt = Number(dObj.moved_orders_count || woDiff?.modified?.length || 0);
                   const stabPct = Number(dObj.schedule_stability_pct ?? 100);
                   const avgShiftH = Number(dObj.avg_shift_hours ?? 0);
-                  const sWbRef = ((data?.comparison?.sandbox as unknown as Record<string, any>)?.financial_whitebox || null) as Record<string, any> | null;
+                  const sWbRef = ((data?.comparison?.sandbox as unknown as { financial_whitebox?: Record<string, unknown> })?.financial_whitebox || null);
                   const bdRate = Number(sWbRef?.breakdown_rate_per_hour ?? 900);
                   if (bdH <= 0 && movedCnt <= 0) return null;
                   return (
@@ -1555,8 +1555,19 @@ export default function GlobalSimBar() {
       {/* 转正确认弹窗 */}
             {/* v13.3 财务白盒对账明细弹窗（14 天排产营收、变动成本与预计贡献毛利白盒对账 + 逐单反查） */}
       {financeWbOpen && (() => {
-        const fWb = ((data?.comparison?.formal as unknown as Record<string, any>)?.financial_whitebox || null) as Record<string, any> | null;
-        const sWb = ((data?.comparison?.sandbox as unknown as Record<string, any>)?.financial_whitebox || null) as Record<string, any> | null;
+        interface WhiteboxOrderRow {
+          mo_id?: string;
+          sku_id?: string;
+          sku_name?: string;
+          line_code?: string;
+          plan_qty?: number;
+          revenue_yuan?: number;
+          gross_margin_yuan?: number;
+          late_penalty_yuan?: number;
+        }
+        type FinancialWhitebox = Record<string, number | undefined> & { order_breakdown?: WhiteboxOrderRow[] };
+        const fWb = ((data?.comparison?.formal as unknown as { financial_whitebox?: FinancialWhitebox })?.financial_whitebox || null);
+        const sWb = ((data?.comparison?.sandbox as unknown as { financial_whitebox?: FinancialWhitebox })?.financial_whitebox || null);
         const setupRate = Number(sWb?.setup_cip_rate_per_hour ?? fWb?.setup_cip_rate_per_hour ?? 380);
         const bdRate = Number(sWb?.breakdown_rate_per_hour ?? fWb?.breakdown_rate_per_hour ?? 900);
         const rows = [
@@ -1569,7 +1580,7 @@ export default function GlobalSimBar() {
           { label: '− 延期违约扣款（8%）', f: fWb?.late_penalty_yuan, s: sWb?.late_penalty_yuan, sign: '−' },
           { label: '= 14 天排程净贡献（元）', f: fWb?.net_profit_yuan, s: sWb?.net_profit_yuan, sign: '=', bold: true },
         ];
-        const ordRows = (sWb?.order_breakdown || fWb?.order_breakdown || []) as Array<Record<string, any>>;
+        const ordRows = sWb?.order_breakdown || fWb?.order_breakdown || [];
         return (
           <div
             data-testid="v133-finance-whitebox-modal"

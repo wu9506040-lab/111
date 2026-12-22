@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import sqlite3
@@ -19,6 +20,8 @@ from zoneinfo import ZoneInfo
 from backend.app.agent import agno_harness, llm_client
 from backend.app.db.connection import append_audit
 from backend.app.services import aps, cockpit, sop
+
+_LOG = logging.getLogger(__name__)
 
 CST = ZoneInfo("Asia/Shanghai")
 
@@ -1420,11 +1423,21 @@ def publish(
                         kit_status = "缺料"
                     conn.execute(
                         """
-                        INSERT OR REPLACE INTO work_orders
+                        INSERT INTO work_orders
                         (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
                          setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
                          mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
                         VALUES (?,?,?,?,?,?,?,?,?,?,?, '急', 0, ?, ?, ?, ?, ?, '', ?)
+                        ON CONFLICT(mo_id) DO UPDATE SET
+                            sku_id=excluded.sku_id, sku_name=excluded.sku_name, line_code=excluded.line_code,
+                            line_name=excluded.line_name, factory_code=excluded.factory_code,
+                            plan_qty=excluded.plan_qty, plan_hours=excluded.plan_hours,
+                            setup_hours=excluded.setup_hours, net_rate=excluded.net_rate,
+                            due_date=excluded.due_date, priority=excluded.priority,
+                            is_frozen=excluded.is_frozen, kitting_status=excluded.kitting_status,
+                            shortage_detail=excluded.shortage_detail, mat_demand_total=excluded.mat_demand_total,
+                            mat_gap_total=excluded.mat_gap_total, max_gap_ratio=excluded.max_gap_ratio,
+                            freeze_note=excluded.freeze_note, notes=excluded.notes
                         """,
                         (
                             str(it["mo_id"]),
@@ -1453,8 +1466,8 @@ def publish(
     if strat.get("use_alternate_material") and (not selected_ids or "chg-alt-mat" in selected_ids):
         try:
             sop.toggle_material_alternate(conn, "M-003", enabled=True, actor=actor)
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("simulator publish toggle_material_alternate skipped: %s", exc)
         written.append("替代料启用(ALT-M003)")
     if int(strat.get("overtime_hours") or 0) > 0 and (not selected_ids or "chg-overtime" in selected_ids):
         written.append(f"弹性区加班(+{int(strat['overtime_hours'])}h)")

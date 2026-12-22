@@ -6,6 +6,7 @@ sales_history 实时推导；人工共识编辑与下拆结果持久化到 sop_c
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from collections import defaultdict
@@ -13,6 +14,8 @@ from datetime import date, timedelta
 from typing import Any
 
 from backend.app.services import forecasting
+
+_LOG = logging.getLogger(__name__)
 
 def _anchor_monday(conn: sqlite3.Connection) -> date:
     """读取企业基准日（as_of_date，默认 2026-12-07 周一）作为滚动预测起点，避免系统时钟偏移导致跳周。"""
@@ -886,8 +889,8 @@ def get_consensus_board(
             aps_sched_by_wk[ws_r] += sched_q
             aps_sched_by_sku_wk[sid][ws_r] += sched_q
             aps_sched_by_cat_wk[cat][ws_r] += sched_q
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("consensus aps_sched aggregation failed: %s", exc)
 
     matrix: list[dict[str, Any]] = []
     blocks: list[dict[str, Any]] = []
@@ -1471,7 +1474,7 @@ def list_consensus_history(conn: sqlite3.Connection, *, version: str | None = No
     _ensure_consensus_edit_log(conn)
     ver = forecasting._resolve_version(conn, version)
     rows = conn.execute(
-        "SELECT * FROM consensus_edit_log WHERE version = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        "SELECT * FROM consensus_edit_log WHERE version = ? ORDER BY created_at DESC, log_id DESC LIMIT ?",
         (ver, max(1, min(200, int(limit)))),
     ).fetchall()
     items = []
@@ -2369,16 +2372,16 @@ def compute_net_requirements(
         aps_cpsat.ensure_routing_and_matrix_seeded(conn)
         for rr in conn.execute("SELECT * FROM routing_operations WHERE op_seq = 1").fetchall():
             routing_stage1[str(rr["sku_id"])] = dict(rr)
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("load routing_operations op_seq=1 failed: %s", exc)
 
     semi_finished_orders: list[dict[str, Any]] = []
     routing_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
     try:
         for rr in conn.execute("SELECT * FROM routing_operations ORDER BY sku_id, op_seq").fetchall():
             routing_by_sku[str(rr["sku_id"])].append(dict(rr))
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("load routing_operations by sku failed: %s", exc)
     for it in items:
         pq = float(it["planned_order_qty"] or 0.0)
         sid = it["sku_id"]
@@ -2595,10 +2598,17 @@ def generate_work_orders_from_demand(
         pool_id = f"POOL-{item['sku_id']}-{item['source_week'].replace('-', '')}"
         conn.execute(
             """
-            INSERT OR REPLACE INTO pending_work_orders
+            INSERT INTO pending_work_orders
             (pool_id, sku_id, sku_name, line_code, factory_code, source_week, gross_qty, available_inv,
              safety_stock_qty, net_qty, customer_due_date, latest_finish_date, status, created_by, created_at)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?, '待排产', ?, ?)
+            ON CONFLICT(pool_id) DO UPDATE SET
+                sku_id=excluded.sku_id, sku_name=excluded.sku_name, line_code=excluded.line_code,
+                factory_code=excluded.factory_code, source_week=excluded.source_week,
+                gross_qty=excluded.gross_qty, available_inv=excluded.available_inv,
+                safety_stock_qty=excluded.safety_stock_qty, net_qty=excluded.net_qty,
+                customer_due_date=excluded.customer_due_date, latest_finish_date=excluded.latest_finish_date,
+                status=excluded.status, created_by=excluded.created_by, created_at=excluded.created_at
             """,
             (
                 pool_id,
@@ -2657,11 +2667,21 @@ def generate_work_orders_from_demand(
             )
             conn.execute(
                 """
-                INSERT OR REPLACE INTO work_orders
+                INSERT INTO work_orders
                 (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
                  setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
                  mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes, pinned_start_date)
                 VALUES (?,?,?,?,?,?,?,?, 0.25, ?, ?, '中', 0, ?, ?, ?, ?, ?, '', ?, '')
+                ON CONFLICT(mo_id) DO UPDATE SET
+                    sku_id=excluded.sku_id, sku_name=excluded.sku_name, line_code=excluded.line_code,
+                    line_name=excluded.line_name, factory_code=excluded.factory_code,
+                    plan_qty=excluded.plan_qty, plan_hours=excluded.plan_hours, setup_hours=excluded.setup_hours,
+                    net_rate=excluded.net_rate, due_date=excluded.due_date, priority=excluded.priority,
+                    is_frozen=excluded.is_frozen, kitting_status=excluded.kitting_status,
+                    shortage_detail=excluded.shortage_detail, mat_demand_total=excluded.mat_demand_total,
+                    mat_gap_total=excluded.mat_gap_total, max_gap_ratio=excluded.max_gap_ratio,
+                    freeze_note=excluded.freeze_note, notes=excluded.notes,
+                    pinned_start_date=excluded.pinned_start_date
                 """,
                 (
                     mo_id,
@@ -2704,12 +2724,24 @@ def generate_work_orders_from_demand(
                     sdue = str(item["latest_finish_date"])
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO work_orders
+                    INSERT INTO work_orders
                     (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
                      setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
                      mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes, parent_mo_id, stage_label,
                      order_level, material_eta_date, pinned_start_date)
                     VALUES (?,?,?,?,?,?,?,?, 0.5, ?, ?, '高', 0, ?, '', 0, 0, 0, '', ?, ?, ?, 1, '', '')
+                    ON CONFLICT(mo_id) DO UPDATE SET
+                        sku_id=excluded.sku_id, sku_name=excluded.sku_name, line_code=excluded.line_code,
+                        line_name=excluded.line_name, factory_code=excluded.factory_code,
+                        plan_qty=excluded.plan_qty, plan_hours=excluded.plan_hours, setup_hours=excluded.setup_hours,
+                        net_rate=excluded.net_rate, due_date=excluded.due_date, priority=excluded.priority,
+                        is_frozen=excluded.is_frozen, kitting_status=excluded.kitting_status,
+                        shortage_detail=excluded.shortage_detail, mat_demand_total=excluded.mat_demand_total,
+                        mat_gap_total=excluded.mat_gap_total, max_gap_ratio=excluded.max_gap_ratio,
+                        freeze_note=excluded.freeze_note, notes=excluded.notes,
+                        parent_mo_id=excluded.parent_mo_id, stage_label=excluded.stage_label,
+                        order_level=excluded.order_level, material_eta_date=excluded.material_eta_date,
+                        pinned_start_date=excluded.pinned_start_date
                     """,
                     (
                         sm_mo, smid, f"{semi.get('semi_name') or smid}（半成品）",

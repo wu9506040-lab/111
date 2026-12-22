@@ -250,10 +250,17 @@ def _cache_put(
     now = _now_cst()
     conn.execute(
         """
-        INSERT OR REPLACE INTO weather_cache
+        INSERT INTO weather_cache
         (cache_key, location_name, latitude, longitude, timezone, start_date, end_date,
          data_kind, source_status, payload_json, fetched_at, expires_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            location_name=excluded.location_name, latitude=excluded.latitude,
+            longitude=excluded.longitude, timezone=excluded.timezone,
+            start_date=excluded.start_date, end_date=excluded.end_date,
+            data_kind=excluded.data_kind, source_status=excluded.source_status,
+            payload_json=excluded.payload_json, fetched_at=excluded.fetched_at,
+            expires_at=excluded.expires_at
         """,
         (
             key,
@@ -1209,10 +1216,18 @@ def compute_business_weather(
                 delta = 0.0
             conn.execute(
                 """
-                INSERT OR REPLACE INTO weather_demand_adjustments
+                INSERT INTO weather_demand_adjustments
                 (version, sku_id, week_start, factory_code, location, week_avg_temp, week_max_temp, week_min_temp,
                  precip_mm, rain_days, category, uplift_pct, delta_qty, rule_note, data_kind, source_status, computed_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(version, sku_id, week_start) DO UPDATE SET
+                    factory_code=excluded.factory_code, location=excluded.location,
+                    week_avg_temp=excluded.week_avg_temp, week_max_temp=excluded.week_max_temp,
+                    week_min_temp=excluded.week_min_temp, precip_mm=excluded.precip_mm,
+                    rain_days=excluded.rain_days, category=excluded.category,
+                    uplift_pct=excluded.uplift_pct, delta_qty=excluded.delta_qty,
+                    rule_note=excluded.rule_note, data_kind=excluded.data_kind,
+                    source_status=excluded.source_status, computed_at=excluded.computed_at
                 """,
                 (
                     ver, sid, wk, fac_code, str((q.get("location") or {}).get("name") or ""),

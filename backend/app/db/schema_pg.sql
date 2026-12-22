@@ -363,6 +363,7 @@ CREATE TABLE IF NOT EXISTS material_inventory (
     jan_gross_demand  REAL NOT NULL DEFAULT 0.0,
     jan_net_gap       REAL NOT NULL DEFAULT 0.0,
     time_risk         TEXT NOT NULL DEFAULT '',
+    min_shelf_life_days INTEGER NOT NULL DEFAULT 90,
     notes             TEXT NOT NULL DEFAULT ''
 );
 
@@ -374,6 +375,7 @@ CREATE TABLE IF NOT EXISTS finished_goods_inventory (
     safety_stock   REAL NOT NULL DEFAULT 0.0,
     avg_wk_demand  REAL NOT NULL DEFAULT 0.0,
     coverage_weeks REAL NOT NULL DEFAULT 0.0,
+    min_shelf_life_days INTEGER NOT NULL DEFAULT 90,
     status         TEXT NOT NULL DEFAULT '充足',
     notes          TEXT NOT NULL DEFAULT ''
 );
@@ -1014,6 +1016,9 @@ CREATE TABLE IF NOT EXISTS operation_snapshots (
     payload_json   TEXT NOT NULL DEFAULT '{}',
     status         TEXT NOT NULL DEFAULT '可回滚',
     actor          TEXT NOT NULL DEFAULT '系统',
+    version_name   TEXT NOT NULL DEFAULT '',
+    module_type    TEXT NOT NULL DEFAULT 'aps',
+    note           TEXT NOT NULL DEFAULT '',
     created_at     TEXT NOT NULL DEFAULT '',
     rolled_back_at TEXT NOT NULL DEFAULT ''
 );
@@ -1300,3 +1305,791 @@ CREATE TABLE IF NOT EXISTS gov_change_requests (
 CREATE INDEX IF NOT EXISTS idx_gov_recon_date ON gov_recon_daily(recon_date);
 CREATE INDEX IF NOT EXISTS idx_gov_quarantine_status ON gov_quarantine(status, detected_at);
 CREATE INDEX IF NOT EXISTS idx_gov_cr_created ON gov_change_requests(created_at);
+
+-- ============================================================================
+-- 17. WP-15 统一化业务与运行期扩展表（PostgreSQL 15+ 100% 表级对齐）
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS system_seed_flags (
+    flag_key   TEXT PRIMARY KEY,
+    applied_at TEXT NOT NULL DEFAULT '',
+    done_at    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS alert_rules (
+    id                       INTEGER PRIMARY KEY,
+    load_warn_pct            REAL NOT NULL DEFAULT 95.0,
+    inventory_min_days       REAL NOT NULL DEFAULT 7.0,
+    forecast_drift_pct       REAL NOT NULL DEFAULT 15.0,
+    notify_material_shortage INTEGER NOT NULL DEFAULT 1,
+    notify_data_anomaly      INTEGER NOT NULL DEFAULT 1,
+    updated_at               TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS notification_states (
+    notif_key  TEXT PRIMARY KEY,
+    status     TEXT NOT NULL DEFAULT 'unread',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS warehouses (
+    warehouse_code    TEXT PRIMARY KEY,
+    warehouse_name    TEXT NOT NULL,
+    role              TEXT NOT NULL DEFAULT 'RDC',
+    region            TEXT NOT NULL DEFAULT '',
+    capacity_cases    REAL NOT NULL DEFAULT 10000,
+    freight_per_truck REAL NOT NULL DEFAULT 10000,
+    cases_per_truck   REAL NOT NULL DEFAULT 1500,
+    is_active         INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS freight_matrix (
+    from_warehouse_code TEXT NOT NULL,
+    to_warehouse_code   TEXT NOT NULL,
+    freight_per_truck   REAL NOT NULL DEFAULT 10500,
+    cases_per_truck     REAL NOT NULL DEFAULT 1500,
+    lead_time_days      INTEGER NOT NULL DEFAULT 2,
+    unit_freight_yuan   REAL NOT NULL DEFAULT 7.0,
+    PRIMARY KEY (from_warehouse_code, to_warehouse_code)
+);
+
+CREATE TABLE IF NOT EXISTS warehouse_sku_stock (
+    warehouse_code        TEXT NOT NULL,
+    sku_id                TEXT NOT NULL,
+    on_hand               REAL NOT NULL DEFAULT 0,
+    in_transit            REAL NOT NULL DEFAULT 0,
+    safety_stock          REAL NOT NULL DEFAULT 0,
+    avg_wk_demand         REAL NOT NULL DEFAULT 0,
+    min_shelf_life_days   INTEGER NOT NULL DEFAULT 90,
+    total_shelf_life_days INTEGER NOT NULL DEFAULT 180,
+    PRIMARY KEY (warehouse_code, sku_id)
+);
+CREATE INDEX IF NOT EXISTS idx_wh_sku_stock_sku ON warehouse_sku_stock(sku_id);
+
+CREATE TABLE IF NOT EXISTS processes (
+    process_code TEXT PRIMARY KEY,
+    process_name TEXT NOT NULL,
+    category     TEXT NOT NULL,
+    default_rate REAL NOT NULL DEFAULT 100.0,
+    notes        TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS process_line_compat (
+    process_code TEXT NOT NULL,
+    line_code    TEXT NOT NULL,
+    priority     INTEGER NOT NULL DEFAULT 1,
+    eff_factor   REAL NOT NULL DEFAULT 1.0,
+    is_enabled   INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (process_code, line_code)
+);
+CREATE INDEX IF NOT EXISTS idx_process_line_compat_line ON process_line_compat(line_code);
+
+CREATE TABLE IF NOT EXISTS sku_line_rates (
+    sku_id     TEXT NOT NULL,
+    line_code  TEXT NOT NULL,
+    net_rate   REAL NOT NULL DEFAULT 60.0,
+    eff_factor REAL NOT NULL DEFAULT 1.0,
+    is_primary INTEGER NOT NULL DEFAULT 0,
+    is_enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (sku_id, line_code)
+);
+CREATE INDEX IF NOT EXISTS idx_sku_line_rates_line ON sku_line_rates(line_code);
+
+CREATE TABLE IF NOT EXISTS line_daily_calendar (
+    line_code          TEXT NOT NULL,
+    plan_date          TEXT NOT NULL,
+    shift_mode         TEXT NOT NULL DEFAULT 'standard',
+    base_hours         REAL NOT NULL DEFAULT 8.0,
+    overtime_hours     REAL NOT NULL DEFAULT 0.0,
+    is_off             INTEGER NOT NULL DEFAULT 0,
+    overtime_cost_rate REAL NOT NULL DEFAULT 1240.0,
+    notes              TEXT NOT NULL DEFAULT '',
+    updated_at         TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (line_code, plan_date)
+);
+
+CREATE TABLE IF NOT EXISTS shortage_allocations (
+    sku_id        TEXT NOT NULL,
+    channel_name  TEXT NOT NULL,
+    priority_rank INTEGER NOT NULL DEFAULT 1,
+    share_pct     REAL NOT NULL DEFAULT 25.0,
+    updated_at    TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (sku_id, channel_name)
+);
+
+CREATE TABLE IF NOT EXISTS sku_consensus_overrides (
+    version      TEXT NOT NULL,
+    week_start   TEXT NOT NULL,
+    sku_id       TEXT NOT NULL,
+    override_qty REAL NOT NULL DEFAULT 0.0,
+    note         TEXT NOT NULL DEFAULT '',
+    updated_by   TEXT NOT NULL DEFAULT '',
+    updated_at   TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (version, week_start, sku_id)
+);
+
+CREATE TABLE IF NOT EXISTS planning_policies (
+    id            INTEGER PRIMARY KEY,
+    template_code TEXT NOT NULL DEFAULT 'fmcg_standard',
+    policy_json   TEXT NOT NULL DEFAULT '{}',
+    updated_by    TEXT NOT NULL DEFAULT '系统默认',
+    updated_at    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS sandbox_sessions (
+    session_id          TEXT PRIMARY KEY,
+    factory             TEXT NOT NULL DEFAULT 'all',
+    actor               TEXT NOT NULL DEFAULT '计划员',
+    ops_json            TEXT NOT NULL DEFAULT '[]',
+    status              TEXT NOT NULL DEFAULT 'active',
+    created_at          TEXT NOT NULL DEFAULT '',
+    updated_at          TEXT NOT NULL DEFAULT '',
+    expires_at          TEXT NOT NULL DEFAULT '',
+    event_meta_json     TEXT NOT NULL DEFAULT '{}',
+    candidates_json     TEXT NOT NULL DEFAULT '[]',
+    active_candidate_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS sandbox_saved_scenarios (
+    scenario_id       TEXT PRIMARY KEY,
+    name              TEXT NOT NULL,
+    tier              TEXT NOT NULL DEFAULT 'saved',
+    factory           TEXT NOT NULL DEFAULT 'all',
+    actor             TEXT NOT NULL DEFAULT '计划员',
+    source_session_id TEXT DEFAULT '',
+    created_at        TEXT NOT NULL,
+    basket_json       TEXT NOT NULL DEFAULT '[]',
+    kpis_json         TEXT NOT NULL DEFAULT '{}',
+    delta_json        TEXT NOT NULL DEFAULT '{}',
+    note              TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS safety_stock_borrows (
+    borrow_id          TEXT PRIMARY KEY,
+    mo_id              TEXT NOT NULL,
+    sku_id             TEXT NOT NULL,
+    sku_name           TEXT NOT NULL DEFAULT '',
+    line_code          TEXT NOT NULL DEFAULT '',
+    plan_date          TEXT NOT NULL DEFAULT '',
+    demand_qty         REAL NOT NULL DEFAULT 0.0,
+    scheduled_prod_qty REAL NOT NULL DEFAULT 0.0,
+    borrowed_ss_qty    REAL NOT NULL DEFAULT 0.0,
+    remaining_ss_qty   REAL NOT NULL DEFAULT 0.0,
+    remaining_dos_days REAL NOT NULL DEFAULT 0.0,
+    replenish_date     TEXT NOT NULL DEFAULT '',
+    replenish_mo_id    TEXT NOT NULL DEFAULT '',
+    actor              TEXT NOT NULL DEFAULT '排程员',
+    reason             TEXT NOT NULL DEFAULT '',
+    status             TEXT NOT NULL DEFAULT '已生效',
+    created_at         TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS safety_stock_schedules (
+    id               SERIAL PRIMARY KEY,
+    sku_id           TEXT NOT NULL,
+    warehouse_code   TEXT NOT NULL,
+    safety_stock_qty REAL NOT NULL,
+    effective_from   TEXT NOT NULL,
+    effective_to     TEXT NOT NULL,
+    reason           TEXT NOT NULL DEFAULT '',
+    actor            TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_ss_sched_sku_wh ON safety_stock_schedules(sku_id, warehouse_code);
+
+CREATE TABLE IF NOT EXISTS material_alternates (
+    material_id       TEXT PRIMARY KEY,
+    alt_material_id   TEXT NOT NULL,
+    alt_material_name TEXT NOT NULL,
+    supplier          TEXT NOT NULL DEFAULT '',
+    available_qty     REAL NOT NULL DEFAULT 0,
+    unit              TEXT NOT NULL DEFAULT 'kg',
+    conversion_ratio  REAL NOT NULL DEFAULT 1.0,
+    cost_delta_pct    REAL NOT NULL DEFAULT 0.0,
+    is_enabled        INTEGER NOT NULL DEFAULT 0,
+    approved_by       TEXT NOT NULL DEFAULT '品控部',
+    updated_at        TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS material_safety_overrides (
+    material_id        TEXT PRIMARY KEY,
+    orig_safety_stock  REAL NOT NULL DEFAULT 0.0,
+    relax_pct          REAL NOT NULL DEFAULT 0.0,
+    expedited_eta_date TEXT NOT NULL DEFAULT '',
+    reason             TEXT NOT NULL DEFAULT '',
+    actor              TEXT NOT NULL DEFAULT '',
+    updated_at         TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS alt_bom_rules (
+    primary_material_id  TEXT PRIMARY KEY,
+    alt_material_id      TEXT NOT NULL,
+    alt_material_name    TEXT NOT NULL,
+    unit_cost_delta_yuan REAL DEFAULT 0,
+    lead_time_days       INTEGER DEFAULT 1,
+    quality_note         TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS alt_bom_approvals (
+    id                    SERIAL PRIMARY KEY,
+    mo_id                 TEXT NOT NULL,
+    sku_id                TEXT NOT NULL,
+    sku_name              TEXT NOT NULL,
+    primary_material_id   TEXT NOT NULL,
+    primary_material_name TEXT NOT NULL,
+    alt_material_id       TEXT NOT NULL,
+    alt_material_name     TEXT NOT NULL,
+    extra_cost_yuan       REAL DEFAULT 0,
+    actor                 TEXT DEFAULT '计划员',
+    applied_at            TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS inventory_lots (
+    lot_id               TEXT PRIMARY KEY,
+    sku_id               TEXT NOT NULL,
+    warehouse_code       TEXT NOT NULL,
+    lot_no               TEXT NOT NULL,
+    mfg_date             TEXT NOT NULL,
+    expire_date          TEXT NOT NULL,
+    qty                  REAL NOT NULL DEFAULT 0,
+    qc_status            TEXT NOT NULL DEFAULT 'released',
+    release_available_at TEXT NOT NULL DEFAULT '',
+    source_mo            TEXT NOT NULL DEFAULT '',
+    updated_at           TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_inventory_lots_sku_wh ON inventory_lots(sku_id, warehouse_code);
+
+CREATE TABLE IF NOT EXISTS channel_eligibility_rules (
+    rule_id             TEXT PRIMARY KEY,
+    channel_name        TEXT NOT NULL UNIQUE,
+    min_remaining_ratio REAL NOT NULL DEFAULT 0.333,
+    hold_hours_default  REAL NOT NULL DEFAULT 48.0,
+    description         TEXT NOT NULL DEFAULT '',
+    updated_at          TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS channel_shelf_life_rules (
+    rule_id             TEXT PRIMARY KEY,
+    channel_name        TEXT NOT NULL UNIQUE,
+    min_remaining_ratio REAL NOT NULL DEFAULT 0.5,
+    min_accept_pct      REAL NOT NULL DEFAULT 50.0,
+    description         TEXT NOT NULL DEFAULT '',
+    updated_at          TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS customer_shelf_life_rules (
+    rule_id        TEXT PRIMARY KEY,
+    customer_name  TEXT NOT NULL DEFAULT '',
+    channel        TEXT NOT NULL DEFAULT '',
+    min_accept_pct REAL NOT NULL DEFAULT 33.33,
+    qa_hold_hours  REAL NOT NULL DEFAULT 0.0,
+    priority       INTEGER NOT NULL DEFAULT 10,
+    notes          TEXT NOT NULL DEFAULT '',
+    updated_at     TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS finished_goods_batches (
+    batch_no              TEXT PRIMARY KEY,
+    sku_id                TEXT NOT NULL,
+    sku_name              TEXT NOT NULL,
+    mo_id                 TEXT NOT NULL DEFAULT '',
+    line_code             TEXT NOT NULL DEFAULT '',
+    warehouse_code        TEXT NOT NULL DEFAULT 'WH-DG',
+    production_date       TEXT NOT NULL,
+    expiry_date           TEXT NOT NULL,
+    total_shelf_life_days INTEGER NOT NULL DEFAULT 180,
+    qty                   REAL NOT NULL DEFAULT 0.0,
+    remaining_qty         REAL NOT NULL DEFAULT 0.0,
+    status                TEXT NOT NULL DEFAULT '待检',
+    qa_release_at         TEXT NOT NULL DEFAULT '',
+    qa_checked_at         TEXT NOT NULL DEFAULT '',
+    created_at            TEXT NOT NULL DEFAULT '',
+    updated_at            TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS atp_soft_pegs (
+    peg_id             TEXT PRIMARY KEY,
+    sku_id             TEXT NOT NULL,
+    sku_name           TEXT NOT NULL DEFAULT '',
+    customer           TEXT NOT NULL DEFAULT '',
+    channel            TEXT NOT NULL DEFAULT '',
+    warehouse_code     TEXT NOT NULL DEFAULT '',
+    qty                REAL NOT NULL,
+    requested_due_date TEXT NOT NULL DEFAULT '',
+    promised_date      TEXT NOT NULL DEFAULT '',
+    status             TEXT NOT NULL DEFAULT 'reserved',
+    expires_at         TEXT NOT NULL,
+    created_by         TEXT NOT NULL DEFAULT '',
+    created_at         TEXT NOT NULL,
+    note               TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_atp_soft_pegs_sku_status ON atp_soft_pegs(sku_id, status);
+
+CREATE TABLE IF NOT EXISTS plan_versions (
+    version_id            TEXT PRIMARY KEY,
+    domain                TEXT NOT NULL,
+    version_tag           TEXT NOT NULL,
+    status                TEXT NOT NULL DEFAULT 'published',
+    is_active             INTEGER NOT NULL DEFAULT 0,
+    created_by            TEXT NOT NULL DEFAULT '计划主管',
+    created_at            TEXT NOT NULL,
+    notes                 TEXT NOT NULL DEFAULT '',
+    kpi_summary_json      TEXT NOT NULL DEFAULT '{}',
+    snapshot_payload_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_plan_versions_domain_active ON plan_versions(domain, is_active);
+
+CREATE TABLE IF NOT EXISTS sop_consensus (
+    version            TEXT NOT NULL,
+    week_start         TEXT NOT NULL,
+    sku_id             TEXT NOT NULL DEFAULT 'ALL',
+    baseline_qty       REAL NOT NULL DEFAULT 0,
+    seasonal_qty       REAL NOT NULL DEFAULT 0,
+    activity_qty       REAL NOT NULL DEFAULT 0,
+    pullforward_qty    REAL NOT NULL DEFAULT 0,
+    sales_target_qty   REAL NOT NULL DEFAULT 0,
+    consensus_qty      REAL NOT NULL DEFAULT 0,
+    manual_adj_qty     REAL NOT NULL DEFAULT 0,
+    prev_consensus_qty REAL NOT NULL DEFAULT 0,
+    updated_by         TEXT NOT NULL DEFAULT '',
+    updated_at         TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (version, week_start, sku_id)
+);
+
+CREATE TABLE IF NOT EXISTS sop_consensus_split (
+    version    TEXT NOT NULL,
+    week_start TEXT NOT NULL,
+    parent_sku TEXT NOT NULL,
+    child_key  TEXT NOT NULL,
+    weight     REAL NOT NULL DEFAULT 0,
+    qty        REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (version, week_start, child_key)
+);
+
+CREATE TABLE IF NOT EXISTS sku_warehouse_split (
+    sku_id         TEXT NOT NULL,
+    warehouse_code TEXT NOT NULL,
+    warehouse_name TEXT NOT NULL,
+    share          REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (sku_id, warehouse_code)
+);
+
+CREATE TABLE IF NOT EXISTS sop_publish_log (
+    receipt_no   TEXT PRIMARY KEY,
+    version      TEXT NOT NULL,
+    weeks        TEXT NOT NULL,
+    total_qty    REAL NOT NULL DEFAULT 0,
+    actor        TEXT NOT NULL DEFAULT '',
+    published_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS consensus_edit_log (
+    log_id      TEXT PRIMARY KEY,
+    version     TEXT NOT NULL DEFAULT '',
+    week_start  TEXT NOT NULL DEFAULT '',
+    sku_id      TEXT NOT NULL DEFAULT 'ALL',
+    before_mode TEXT NOT NULL DEFAULT 'auto',
+    before_qty  REAL,
+    auto_qty    REAL NOT NULL DEFAULT 0.0,
+    after_qty   REAL NOT NULL DEFAULT 0.0,
+    reason_code TEXT NOT NULL DEFAULT '',
+    reason_text TEXT NOT NULL DEFAULT '',
+    actor       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT '',
+    reverted    INTEGER NOT NULL DEFAULT 0,
+    reverted_at TEXT NOT NULL DEFAULT '',
+    revert_of   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS pending_work_orders (
+    pool_id            TEXT PRIMARY KEY,
+    sku_id             TEXT NOT NULL,
+    sku_name           TEXT NOT NULL,
+    line_code          TEXT NOT NULL,
+    factory_code       TEXT NOT NULL,
+    source_week        TEXT NOT NULL,
+    gross_qty          REAL NOT NULL,
+    available_inv      REAL NOT NULL,
+    safety_stock_qty   REAL NOT NULL,
+    net_qty            REAL NOT NULL,
+    customer_due_date  TEXT NOT NULL,
+    latest_finish_date TEXT NOT NULL,
+    status             TEXT NOT NULL DEFAULT '待排产',
+    created_by         TEXT NOT NULL DEFAULT '',
+    created_at         TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_pending_wo_sku_status ON pending_work_orders(sku_id, status);
+
+CREATE TABLE IF NOT EXISTS drp_approvals (
+    proposal_id   TEXT PRIMARY KEY,
+    proposal_kind TEXT NOT NULL DEFAULT '',
+    route_id      TEXT NOT NULL DEFAULT '',
+    sku_id        TEXT NOT NULL DEFAULT '',
+    qty           REAL NOT NULL DEFAULT 0.0,
+    payload_json  TEXT NOT NULL DEFAULT '{}',
+    result_json   TEXT NOT NULL DEFAULT '{}',
+    actor         TEXT NOT NULL DEFAULT '',
+    approved_at   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS drp_transit_orders (
+    transit_id          TEXT PRIMARY KEY,
+    proposal_id         TEXT NOT NULL DEFAULT '',
+    route_id            TEXT NOT NULL DEFAULT '',
+    sku_id              TEXT NOT NULL,
+    sku_name            TEXT NOT NULL DEFAULT '',
+    from_warehouse_code TEXT NOT NULL,
+    to_warehouse_code   TEXT NOT NULL,
+    qty                 REAL NOT NULL DEFAULT 0,
+    transit_days        INTEGER NOT NULL DEFAULT 2,
+    ship_date           TEXT NOT NULL DEFAULT '',
+    eta_date            TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL DEFAULT 'in_transit',
+    freight_yuan        REAL NOT NULL DEFAULT 0,
+    actor               TEXT NOT NULL DEFAULT '',
+    created_at          TEXT NOT NULL DEFAULT '',
+    received_at         TEXT NOT NULL DEFAULT '',
+    received_by         TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS sku_inventory_params (
+    sku_id              TEXT PRIMARY KEY,
+    reorder_mode        TEXT NOT NULL DEFAULT 'min_max',
+    moq_qty             REAL NOT NULL DEFAULT 100.0,
+    max_stock_days      REAL NOT NULL DEFAULT 35.0,
+    transfer_floor_days REAL NOT NULL DEFAULT 14.0,
+    updated_by          TEXT NOT NULL DEFAULT '',
+    updated_at          TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS sku_analog_map (
+    sku_id        TEXT PRIMARY KEY,
+    analog_sku_id TEXT NOT NULL DEFAULT '',
+    scale_factor  REAL NOT NULL DEFAULT 1.0,
+    updated_at    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS sku_unit_conversions (
+    id             SERIAL PRIMARY KEY,
+    sku_id         TEXT NOT NULL,
+    unit_name      TEXT NOT NULL,
+    factor_to_base REAL NOT NULL DEFAULT 1.0,
+    is_base        INTEGER NOT NULL DEFAULT 0,
+    notes          TEXT NOT NULL DEFAULT '',
+    updated_at     TEXT NOT NULL DEFAULT '',
+    UNIQUE(sku_id, unit_name)
+);
+
+CREATE TABLE IF NOT EXISTS cockpit_alert_resolutions (
+    alert_id      TEXT PRIMARY KEY,
+    playbook_type TEXT NOT NULL DEFAULT '',
+    title         TEXT NOT NULL DEFAULT '',
+    actor         TEXT NOT NULL DEFAULT '',
+    resolved_at   TEXT NOT NULL DEFAULT '',
+    before_json   TEXT NOT NULL DEFAULT '{}',
+    after_json    TEXT NOT NULL DEFAULT '{}',
+    receipt_text  TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS industry_intel_batches (
+    batch_id      TEXT PRIMARY KEY,
+    fetched_at    TEXT NOT NULL DEFAULT '',
+    expires_at    TEXT NOT NULL DEFAULT '',
+    source_status TEXT NOT NULL DEFAULT 'live',
+    source_note   TEXT NOT NULL DEFAULT '',
+    item_count    INTEGER DEFAULT 0,
+    red_count     INTEGER DEFAULT 0,
+    orange_count  INTEGER DEFAULT 0,
+    pack_id       TEXT NOT NULL DEFAULT 'fmcg_food'
+);
+
+CREATE TABLE IF NOT EXISTS industry_intel_items (
+    item_id             TEXT PRIMARY KEY,
+    title               TEXT NOT NULL,
+    summary             TEXT NOT NULL DEFAULT '',
+    source_name         TEXT NOT NULL DEFAULT '',
+    source_url          TEXT NOT NULL DEFAULT '',
+    published_at        TEXT NOT NULL DEFAULT '',
+    fetched_at          TEXT NOT NULL DEFAULT '',
+    category            TEXT NOT NULL DEFAULT '',
+    risk_level          TEXT NOT NULL DEFAULT 'yellow',
+    risk_label          TEXT NOT NULL DEFAULT '一般关注',
+    relevance_score     REAL DEFAULT 0.0,
+    quant_impact_json   TEXT NOT NULL DEFAULT '{}',
+    sandbox_preset_json TEXT NOT NULL DEFAULT '{}',
+    tags_json           TEXT NOT NULL DEFAULT '[]',
+    dedupe_key          TEXT NOT NULL DEFAULT '',
+    is_fallback         INTEGER NOT NULL DEFAULT 0,
+    batch_id            TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_intel_items_batch_risk ON industry_intel_items(batch_id, risk_level);
+
+CREATE TABLE IF NOT EXISTS weather_cache (
+    cache_key     TEXT PRIMARY KEY,
+    location_name TEXT NOT NULL DEFAULT '',
+    latitude      REAL,
+    longitude     REAL,
+    timezone      TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+    start_date    TEXT NOT NULL DEFAULT '',
+    end_date      TEXT NOT NULL DEFAULT '',
+    data_kind     TEXT NOT NULL DEFAULT '',
+    source_status TEXT NOT NULL DEFAULT 'live',
+    payload_json  TEXT NOT NULL DEFAULT '{}',
+    fetched_at    TEXT NOT NULL DEFAULT '',
+    expires_at    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS weather_demand_adjustments (
+    version       TEXT NOT NULL DEFAULT '',
+    sku_id        TEXT NOT NULL DEFAULT '',
+    week_start    TEXT NOT NULL DEFAULT '',
+    factory_code  TEXT NOT NULL DEFAULT '',
+    location      TEXT NOT NULL DEFAULT '',
+    week_avg_temp REAL,
+    week_max_temp REAL,
+    week_min_temp REAL,
+    precip_mm     REAL,
+    rain_days     INTEGER DEFAULT 0,
+    category      TEXT NOT NULL DEFAULT '',
+    uplift_pct    REAL DEFAULT 0.0,
+    delta_qty     REAL DEFAULT 0.0,
+    rule_note     TEXT NOT NULL DEFAULT '',
+    data_kind     TEXT NOT NULL DEFAULT '',
+    source_status TEXT NOT NULL DEFAULT '',
+    computed_at   TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (version, sku_id, week_start)
+);
+
+CREATE TABLE IF NOT EXISTS sales_shipments (
+    shipment_id    TEXT PRIMARY KEY,
+    order_id       TEXT NOT NULL DEFAULT '',
+    customer       TEXT NOT NULL DEFAULT '',
+    channel        TEXT NOT NULL DEFAULT '',
+    sku_id         TEXT NOT NULL,
+    sku_name       TEXT NOT NULL DEFAULT '',
+    batch_no       TEXT NOT NULL DEFAULT '',
+    qty            REAL NOT NULL DEFAULT 0.0,
+    warehouse_code TEXT NOT NULL DEFAULT '',
+    ship_date      TEXT NOT NULL DEFAULT '',
+    actor          TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS mes_production_reports (
+    report_id    TEXT PRIMARY KEY,
+    mo_id        TEXT NOT NULL,
+    report_date  TEXT NOT NULL DEFAULT '',
+    good_qty     REAL NOT NULL DEFAULT 0.0,
+    scrap_qty    REAL NOT NULL DEFAULT 0.0,
+    actual_hours REAL NOT NULL DEFAULT 0.0,
+    operator     TEXT NOT NULL DEFAULT '',
+    notes        TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS stock_ledger (
+    ledger_id      TEXT PRIMARY KEY,
+    move_type      TEXT NOT NULL DEFAULT '',
+    ref_id         TEXT NOT NULL DEFAULT '',
+    sku_id         TEXT NOT NULL DEFAULT '',
+    material_id    TEXT NOT NULL DEFAULT '',
+    batch_no       TEXT NOT NULL DEFAULT '',
+    warehouse_code TEXT NOT NULL DEFAULT '',
+    qty            REAL NOT NULL DEFAULT 0.0,
+    occurred_at    TEXT NOT NULL DEFAULT '',
+    notes          TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_stock_ledger_sku_time ON stock_ledger(sku_id, occurred_at);
+
+CREATE TABLE IF NOT EXISTS ingestion_rollback_snapshots (
+    job_id         TEXT PRIMARY KEY,
+    target_table   TEXT NOT NULL,
+    row_count      INTEGER NOT NULL DEFAULT 0,
+    snapshot_json  TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    rolled_back_at TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS shadow_run_snapshots (
+    id                    SERIAL PRIMARY KEY,
+    snapshot_code         TEXT NOT NULL,
+    actor                 TEXT NOT NULL,
+    note                  TEXT NOT NULL DEFAULT '',
+    excel_otd_pct         REAL NOT NULL,
+    aps_otd_pct           REAL NOT NULL,
+    otd_gain_pct          REAL NOT NULL,
+    excel_changeover_h    REAL NOT NULL,
+    aps_changeover_h      REAL NOT NULL,
+    changeover_saved_h    REAL NOT NULL,
+    excel_risk_sales_yuan REAL NOT NULL,
+    aps_risk_sales_yuan   REAL NOT NULL,
+    protected_sales_yuan  REAL NOT NULL,
+    annualized_roi_yuan   REAL NOT NULL,
+    created_at            TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trace_feedback (
+    trace_id   TEXT PRIMARY KEY,
+    rating     TEXT NOT NULL DEFAULT '',
+    comment    TEXT NOT NULL DEFAULT '',
+    actor      TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS aps_wo_interventions (
+    mo_id             TEXT PRIMARY KEY,
+    check_status      TEXT NOT NULL DEFAULT '',
+    override_reason   TEXT NOT NULL DEFAULT '',
+    replenish_warning TEXT NOT NULL DEFAULT '',
+    overtime_hours    REAL NOT NULL DEFAULT 0,
+    expedite_note     TEXT NOT NULL DEFAULT '',
+    updated_by        TEXT NOT NULL DEFAULT '',
+    updated_at        TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS aps_load_profile_state (
+    id                         INTEGER PRIMARY KEY CHECK (id = 1),
+    mode                       TEXT NOT NULL DEFAULT 'normal',
+    activated_at               TEXT DEFAULT '',
+    actor                      TEXT DEFAULT '',
+    baseline_snapshot_json     TEXT DEFAULT '{}',
+    inserted_mo_ids_json       TEXT DEFAULT '[]',
+    inserted_downtime_ids_json TEXT DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS aps_stability_locks (
+    id           SERIAL PRIMARY KEY,
+    factory_code TEXT NOT NULL DEFAULT 'all',
+    line_code    TEXT NOT NULL DEFAULT 'all',
+    locked_until TEXT NOT NULL,
+    reason       TEXT NOT NULL DEFAULT '',
+    actor        TEXT NOT NULL DEFAULT '计划员',
+    created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bom_stage_precedence (
+    id            SERIAL PRIMARY KEY,
+    fg_sku_id     TEXT NOT NULL,
+    semi_sku_id   TEXT NOT NULL,
+    min_lag_hours REAL NOT NULL DEFAULT 2.0,
+    max_lag_hours REAL NOT NULL DEFAULT 24.0,
+    stage_note    TEXT NOT NULL DEFAULT '',
+    UNIQUE(fg_sku_id, semi_sku_id)
+);
+
+CREATE TABLE IF NOT EXISTS equipment_mttr_history (
+    id                   SERIAL PRIMARY KEY,
+    line_code            TEXT NOT NULL,
+    fault_category       TEXT NOT NULL,
+    fault_code           TEXT NOT NULL DEFAULT '',
+    fault_desc           TEXT NOT NULL DEFAULT '',
+    mwt_hours            REAL NOT NULL DEFAULT 0.5,
+    repair_hours         REAL NOT NULL DEFAULT 2.5,
+    total_downtime_hours REAL NOT NULL DEFAULT 3.0,
+    spare_part_used      TEXT NOT NULL DEFAULT '',
+    spare_in_stock       INTEGER NOT NULL DEFAULT 1,
+    occurred_at          TEXT NOT NULL DEFAULT '',
+    resolved_at          TEXT NOT NULL DEFAULT '',
+    actor                TEXT NOT NULL DEFAULT '维修班组'
+);
+
+CREATE TABLE IF NOT EXISTS equipment_spare_parts (
+    part_id         TEXT PRIMARY KEY,
+    part_name       TEXT NOT NULL,
+    line_code       TEXT NOT NULL,
+    fault_category  TEXT NOT NULL,
+    on_hand_qty     INTEGER NOT NULL DEFAULT 2,
+    lead_time_hours REAL NOT NULL DEFAULT 16.0
+);
+
+CREATE TABLE IF NOT EXISTS secondary_resources (
+    res_id          TEXT PRIMARY KEY,
+    res_name        TEXT NOT NULL,
+    res_type        TEXT NOT NULL,
+    total_units     INTEGER NOT NULL DEFAULT 1,
+    factory_code    TEXT NOT NULL DEFAULT 'DG',
+    line_codes_json TEXT NOT NULL DEFAULT '[]',
+    notes           TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS sku_secondary_requirements (
+    id             SERIAL PRIMARY KEY,
+    sku_id         TEXT NOT NULL,
+    res_id         TEXT NOT NULL,
+    units_required INTEGER NOT NULL DEFAULT 1,
+    phase          TEXT NOT NULL DEFAULT 'all',
+    UNIQUE(sku_id, res_id)
+);
+
+CREATE TABLE IF NOT EXISTS storage_buffers (
+    buffer_id          TEXT PRIMARY KEY,
+    buffer_name        TEXT NOT NULL,
+    factory_code       TEXT NOT NULL DEFAULT 'DG',
+    categories_json    TEXT NOT NULL DEFAULT '[]',
+    max_capacity_cases REAL NOT NULL DEFAULT 10000.0,
+    current_used_cases REAL NOT NULL DEFAULT 4200.0,
+    max_hold_hours     REAL NOT NULL DEFAULT 72.0
+);
+
+CREATE TABLE IF NOT EXISTS qms_quality_holds (
+    hold_id        TEXT PRIMARY KEY,
+    batch_no       TEXT NOT NULL,
+    item_code      TEXT NOT NULL,
+    item_type      TEXT NOT NULL DEFAULT 'material',
+    item_name      TEXT NOT NULL,
+    quarantine_qty REAL NOT NULL DEFAULT 0.0,
+    unit           TEXT NOT NULL DEFAULT 'kg',
+    reason         TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'QUARANTINED',
+    mo_id          TEXT DEFAULT '',
+    created_by     TEXT DEFAULT 'QMS质检员',
+    created_at     TEXT NOT NULL,
+    resolved_at    TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS scrap_replenish_orders (
+    replenish_id    TEXT PRIMARY KEY,
+    source_mo_id    TEXT NOT NULL,
+    sku_id          TEXT NOT NULL,
+    sku_name        TEXT NOT NULL,
+    line_code       TEXT NOT NULL,
+    scrap_qty       REAL NOT NULL DEFAULT 0.0,
+    replenish_qty   REAL NOT NULL DEFAULT 0.0,
+    replenish_mo_id TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT '已自动生成补单',
+    reason          TEXT DEFAULT '',
+    created_by      TEXT DEFAULT '车间质检',
+    created_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subcontractor_calendars (
+    vendor_code          TEXT PRIMARY KEY,
+    vendor_name          TEXT NOT NULL,
+    capability_tags      TEXT NOT NULL DEFAULT '',
+    daily_capacity_cases REAL NOT NULL DEFAULT 1500.0,
+    truck_cutoff_hour    INTEGER NOT NULL DEFAULT 16,
+    transit_lead_days    INTEGER NOT NULL DEFAULT 1,
+    workdays_mask        TEXT NOT NULL DEFAULT '1,2,3,4,5,6',
+    unit_cost_yuan       REAL NOT NULL DEFAULT 4.5,
+    status               TEXT NOT NULL DEFAULT '可用'
+);
+
+CREATE TABLE IF NOT EXISTS subcontract_orders (
+    sub_mo_id               TEXT PRIMARY KEY,
+    source_mo_id            TEXT DEFAULT '',
+    vendor_code             TEXT NOT NULL,
+    sku_id                  TEXT NOT NULL,
+    sku_name                TEXT NOT NULL,
+    qty                     REAL NOT NULL DEFAULT 0.0,
+    dispatch_date           TEXT NOT NULL,
+    effective_dispatch_date TEXT NOT NULL,
+    dispatch_hour           INTEGER NOT NULL DEFAULT 14,
+    cutoff_met              INTEGER NOT NULL DEFAULT 1,
+    expected_return_date    TEXT NOT NULL,
+    status                  TEXT NOT NULL DEFAULT '已下发委外',
+    notes                   TEXT DEFAULT '',
+    created_by              TEXT DEFAULT '计划员',
+    created_at              TEXT NOT NULL
+);

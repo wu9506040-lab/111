@@ -1,0 +1,84 @@
+﻿/* Extracted from app.css: Shared <TermTip /> Glossary Tooltip */
+/* 3.6 Shared <TermTip /> glossary tooltip */
+.term-tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border-bottom: 1px dotted #64748b;
+  cursor: help;
+  outline: none;
+  vertical-align: baseline;
+}
+.term-tip:focus-visible {
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.35);
+}
+.term-tip-q {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #475569;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  flex: none;
+}
+.term-tip:hover .term-tip-q,
+.term-tip:focus .term-tip-q {
+  background: #2563eb;
+  color: #ffffff;
+}
+.term-tip-popover {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%) translateY(4px);
+  width: 260px;
+  max-width: 78vw;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #f8fafc;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.28);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
+  z-index: 2600;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.term-tip:hover .term-tip-popover,
+.term-tip:focus .term-tip-popover,
+.term-tip:focus-within .term-tip-popover {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+.term-tip-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #93c5fd;
+}
+.term-tip-plain {
+  color: #e2e8f0;
+}
+.term-tip-formula {
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.25);
+  font-size: 10.5px;
+  color: #cbd5e1;
+}
+

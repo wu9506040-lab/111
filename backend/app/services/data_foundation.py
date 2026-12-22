@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import random
 import re
@@ -21,8 +22,12 @@ from typing import Any
 
 import numpy as np
 
+from backend.app.db.adapter import list_tables, table_columns
+from backend.app.db.connection import now_iso
 
+_LOG = logging.getLogger(__name__)
 V7_FOUNDATION_FLAG = "v7_foundation_104w_done"
+V74_INTEGRITY_FLAG = "v74_integrity_clean_v1"
 TARGET_HISTORY_WEEKS = 104
 
 
@@ -359,8 +364,8 @@ def clean_negative_history(conn: sqlite3.Connection) -> int:
         # 同步刷新依赖历史窗口的统计基线，避免旧负值残留影响
         try:
             refresh_seasonal_baseline(conn)
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("clean_negative_history refresh_seasonal_baseline failed: %s", exc)
     return fixed
 
 
@@ -374,8 +379,8 @@ def ensure_v7_foundation(conn: sqlite3.Connection) -> dict[str, Any]:
                 from backend.app.db.cache import bump_write_version
 
                 bump_write_version(conn)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.warning("ensure_v7_foundation bump_write_version failed: %s", exc)
         return {"changed": bool(neg_fixed), "history_weeks": TARGET_HISTORY_WEEKS, "negative_cleaned": neg_fixed}
     hist_res = ensure_two_year_history(conn)
     base_res = refresh_seasonal_baseline(conn)
@@ -388,8 +393,8 @@ def ensure_v7_foundation(conn: sqlite3.Connection) -> dict[str, Any]:
         from backend.app.db.cache import bump_write_version
 
         bump_write_version(conn)
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("ensure_v7_foundation bump_write_version failed: %s", exc)
     return {"changed": True, "history": hist_res, "baseline": base_res}
 
 
@@ -416,7 +421,7 @@ def _cleanup_dirty_factories(conn: sqlite3.Connection) -> dict[str, int]:
         valid = ["DG", "FS"]
         for fc, fn in (("DG", "东莞一厂"), ("FS", "佛山二厂")):
             conn.execute(
-                "INSERT OR IGNORE INTO factories (factory_code, factory_name, location, lines_text, planner, timezone, status) VALUES (?,?,?,?,?,'Asia/Shanghai','启用')",
+                "INSERT INTO factories (factory_code, factory_name, location, lines_text, planner, timezone, status) VALUES (?,?,?,?,?,'Asia/Shanghai','启用') ON CONFLICT(factory_code) DO NOTHING",
                 (fc, fn, "广东", "", "计划部"),
             )
     valid_set = set(valid)
@@ -455,14 +460,14 @@ def _cleanup_dirty_factories(conn: sqlite3.Connection) -> dict[str, int]:
 
     # 产线周历：按 line_code 继承真实工厂
     bad_cals = conn.execute(
-        f"SELECT rowid AS rid, line_code FROM line_weekly_calendar WHERE COALESCE(TRIM(factory_code), '') = '' OR factory_code NOT IN ({','.join(['?'] * len(valid))})",
+        f"SELECT id, line_code FROM line_weekly_calendar WHERE COALESCE(TRIM(factory_code), '') = '' OR factory_code NOT IN ({','.join(['?'] * len(valid))})",
         valid,
     ).fetchall()
     for r in bad_cals:
         fac = line_fac.get(str(r["line_code"] or ""), "")
         if fac not in valid_set:
             fac = default_fac
-        conn.execute("UPDATE line_weekly_calendar SET factory_code = ? WHERE rowid = ?", (fac, r["rid"]))
+        conn.execute("UPDATE line_weekly_calendar SET factory_code = ? WHERE id = ?", (fac, r["id"]))
     if bad_cals:
         fixed["line_weekly_calendar"] = len(bad_cals)
 
@@ -480,11 +485,11 @@ def _cleanup_dirty_factories(conn: sqlite3.Connection) -> dict[str, int]:
         fixed["skus"] = len(bad_skus)
 
     # 其余含 factory_code 列的业务表统一兜底到有效工厂（过滤参数表 factory='all' 保持不动）
-    tables = [str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+    tables = list_tables(conn)
     for t in tables:
-        if t in ("production_lines", "work_orders", "line_weekly_calendar", "skus", "factories"):
+        if t in ("production_lines", "work_orders", "line_weekly_calendar", "skus", "factories", "audit_logs"):
             continue
-        cols = [str(r[1]) for r in conn.execute(f"PRAGMA table_info({t})").fetchall()]
+        cols = table_columns(conn, t)
         if "factory_code" not in cols:
             continue
         try:
@@ -499,100 +504,133 @@ def _cleanup_dirty_factories(conn: sqlite3.Connection) -> dict[str, int]:
                 )
                 if cur2.rowcount:
                     fixed[t] = fixed.get(t, 0) + int(cur2.rowcount)
-        except Exception:
+        except Exception as exc:
+            _LOG.warning("_cleanup_dirty_factories table %s skipped: %s", t, exc)
             continue
     return fixed
 
 
 def ensure_v74_integrity(conn: sqlite3.Connection) -> dict[str, Any]:
-    """V7.4 数据完整性幂等收口：工厂外键闭合 / 底表单位清零 / 缺货还原落库 / 画像去重。"""
+    """V7.4 数据完整性幂等收口：工厂外键闭合 / 一次性底表单位净化 / 缺货还原落库 / 画像去重。
+
+    WP-15 不可变守卫：
+    - 严禁修改或删除 audit_logs（审计日志绝对不可篡改）；
+    - 一次性脏数据/单位清洗由 system_seed_flags('v74_integrity_clean_v1') 门控，
+      重启不覆写用户已编辑的 skus.unit，保证连续重启 0 意外变更。
+    """
     from backend.app.services import cleaning, profiles
 
     result: dict[str, Any] = {}
     result["factory_fixed"] = _cleanup_dirty_factories(conn)
 
-    # SKU / 订单 / 指标目录统一「箱」计量口径（清零裸「件/盒」单位字段）
-    cur_u = conn.execute("UPDATE skus SET unit = '箱' WHERE COALESCE(unit, '') != '箱'")
-    result["sku_unit_fixed"] = cur_u.rowcount or 0
-    cur_so_u = conn.execute("UPDATE sales_orders SET unit = '箱' WHERE TRIM(COALESCE(unit, '')) IN ('件', '盒')")
-    result["order_unit_fixed"] = cur_so_u.rowcount or 0
-    conn.execute("UPDATE metric_catalog SET unit = '箱' WHERE TRIM(COALESCE(unit, '')) = '件'")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS system_seed_flags (
+            flag_key TEXT PRIMARY KEY,
+            applied_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    already_cleaned = conn.execute(
+        "SELECT 1 FROM system_seed_flags WHERE flag_key = ?",
+        (V74_INTEGRITY_FLAG,),
+    ).fetchone()
 
-    # 底表文本单位净化（数量「N 件」→「N 箱」；箱规公式 1箱=12件 → 1箱=12盒）
-    unit_targets: dict[str, tuple[str, ...]] = {
-        "sales_history": ("anomaly_note",),
-        "sales_orders": ("notes",),
-        "bom_items": ("notes",),
-        "demand_events": ("reason", "notes"),
-        "event_weekly_impacts": ("notes",),
-        "urgent_orders": ("impact_summary",),
-        "sop_scenarios": ("description", "conclusion", "key_change"),
-        "sop_advices": ("title", "detail", "gain_text"),
-        "whatif_options": ("description",),
-        "review_todos": ("title", "ai_advice", "conclusion"),
-        "knowledge_rules": ("title", "description", "action"),
-        "cleaning_logs": ("notes", "rule_name", "target_obj"),
-        "cleaning_playbooks": ("description", "name"),
-        "cleaning_operators": ("description", "name"),
-        "sku_profiles": ("ai_summary", "risk_explanation"),
-        "sku_profile_revisions": ("new_value", "reason"),
-        "ai_clarifications": ("context_detail", "question"),
-        "changeover_matrix": ("description",),
-        "audit_logs": ("notes", "before_val", "after_val"),
-        "gov_unit_conversions": ("raw_value", "note"),
-    }
-    all_tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    unit_fixed = 0
-    for tbl, cols in unit_targets.items():
-        if tbl not in all_tables:
-            continue
-        existing_cols = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
-        key_col = "rowid"
-        for col in cols:
-            if col not in existing_cols:
+    if not already_cleaned:
+        # SKU / 订单 / 指标目录统一「箱」计量口径（仅首次启动一次性清洗，绝不覆写后续人工编辑）
+        cur_u = conn.execute("UPDATE skus SET unit = '箱' WHERE COALESCE(unit, '') != '箱'")
+        result["sku_unit_fixed"] = cur_u.rowcount or 0
+        cur_so_u = conn.execute("UPDATE sales_orders SET unit = '箱' WHERE TRIM(COALESCE(unit, '')) IN ('件', '盒')")
+        result["order_unit_fixed"] = cur_so_u.rowcount or 0
+        conn.execute("UPDATE metric_catalog SET unit = '箱' WHERE TRIM(COALESCE(unit, '')) = '件'")
+
+        # 底表文本单位净化（数量「N 件」→「N 箱」；箱规公式 1箱=12件 → 1箱=12盒）
+        # 严格排除 audit_logs（不可变审计链）
+        unit_targets: dict[str, tuple[str, ...]] = {
+            "sales_history": ("anomaly_note",),
+            "sales_orders": ("notes",),
+            "bom_items": ("notes",),
+            "demand_events": ("reason", "notes"),
+            "event_weekly_impacts": ("notes",),
+            "urgent_orders": ("impact_summary",),
+            "sop_scenarios": ("description", "conclusion", "key_change"),
+            "sop_advices": ("title", "detail", "gain_text"),
+            "whatif_options": ("description",),
+            "review_todos": ("title", "ai_advice", "conclusion"),
+            "knowledge_rules": ("title", "description", "action"),
+            "cleaning_logs": ("notes", "rule_name", "target_obj"),
+            "cleaning_playbooks": ("description", "name"),
+            "cleaning_operators": ("description", "name"),
+            "sku_profiles": ("ai_summary", "risk_explanation"),
+            "sku_profile_revisions": ("new_value", "reason"),
+            "ai_clarifications": ("context_detail", "question"),
+            "changeover_matrix": ("description",),
+            "gov_unit_conversions": ("raw_value", "note"),
+        }
+        all_tables = set(list_tables(conn))
+        unit_fixed = 0
+        for tbl, cols in unit_targets.items():
+            if tbl not in all_tables or tbl == "audit_logs":
                 continue
-            rows = conn.execute(f"SELECT {key_col} AS rid, {col} AS v FROM {tbl} WHERE {col} LIKE '%件%'").fetchall()
-            for r in rows:
-                old_v = str(r["v"] or "")
-                new_v = normalize_unit_text(old_v)
-                if new_v != old_v:
-                    conn.execute(f"UPDATE {tbl} SET {col} = ? WHERE {key_col} = ?", (new_v, r["rid"]))
-                    unit_fixed += 1
-    # 全库扫尾：其余任何表文本列中的「数字+件」统一规范为「箱」，确保底表级彻底清零
-    for tbl in sorted(all_tables):
-        if tbl.startswith("sqlite_") or tbl in ("gov_unit_conversions",):
-            continue
-        try:
-            col_info = conn.execute(f"PRAGMA table_info({tbl})").fetchall()
-            text_cols = [str(r[1]) for r in col_info if str(r[2] or "").upper() in ("TEXT", "", "VARCHAR", "CLOB", "NVARCHAR")]
-            for col in text_cols:
-                try:
-                    hit_rows = conn.execute(
-                        f"SELECT rowid AS rid, {col} AS v FROM {tbl} WHERE CAST({col} AS TEXT) LIKE '%件%'"
-                    ).fetchall()
-                except Exception:
+            existing_cols = set(table_columns(conn, tbl))
+            for col in cols:
+                if col not in existing_cols:
                     continue
-                for r in hit_rows:
+                rows = conn.execute(
+                    f"SELECT DISTINCT {col} AS v FROM {tbl} WHERE {col} LIKE '%件%'"
+                ).fetchall()
+                for r in rows:
                     old_v = str(r["v"] or "")
                     new_v = normalize_unit_text(old_v)
                     if new_v != old_v:
-                        try:
-                            conn.execute(f"UPDATE {tbl} SET {col} = ? WHERE rowid = ?", (new_v, r["rid"]))
-                            unit_fixed += 1
-                        except Exception:
-                            pass
-        except Exception:
-            continue
-    # 治理中心单位换算留痕中 件→盒 语义同步，避免出现「24,000 箱 from 件」自相矛盾
-    if "gov_unit_conversions" in all_tables:
-        conn.execute(
-            "UPDATE gov_unit_conversions SET from_unit = '盒', note = REPLACE(note, '20 件/箱', '20 盒/箱') WHERE from_unit = '件'"
-        )
-    result["unit_text_fixed"] = unit_fixed
+                        cur_upd = conn.execute(f"UPDATE {tbl} SET {col} = ? WHERE {col} = ?", (new_v, old_v))
+                        unit_fixed += int(cur_upd.rowcount or 0)
 
-    # 缺货还原需求值全表回写（非空可追溯）
+        # 全库扫尾：其余非审计业务表文本列中的「数字+件」统一规范为「箱」
+        for tbl in sorted(all_tables):
+            if tbl.startswith("sqlite_") or tbl in ("gov_unit_conversions", "audit_logs"):
+                continue
+            try:
+                cols = table_columns(conn, tbl)
+                for col in cols:
+                    try:
+                        hit_rows = conn.execute(
+                            f"SELECT DISTINCT {col} AS v FROM {tbl} WHERE CAST({col} AS TEXT) LIKE '%件%'"
+                        ).fetchall()
+                    except Exception as exc:
+                        _LOG.warning("ensure_v74_integrity scan %s.%s skipped: %s", tbl, col, exc)
+                        continue
+                    for r in hit_rows:
+                        old_v = str(r["v"] or "")
+                        new_v = normalize_unit_text(old_v)
+                        if new_v != old_v:
+                            try:
+                                cur_upd = conn.execute(f"UPDATE {tbl} SET {col} = ? WHERE {col} = ?", (new_v, old_v))
+                                unit_fixed += int(cur_upd.rowcount or 0)
+                            except Exception as exc:
+                                _LOG.warning("ensure_v74_integrity update %s.%s skipped: %s", tbl, col, exc)
+            except Exception as exc:
+                _LOG.warning("ensure_v74_integrity inspect %s skipped: %s", tbl, exc)
+                continue
+
+        # 治理中心单位换算留痕中 件→盒 语义同步，避免出现「24,000 箱 from 件」自相矛盾
+        if "gov_unit_conversions" in all_tables:
+            conn.execute(
+                "UPDATE gov_unit_conversions SET from_unit = '盒', note = REPLACE(note, '20 件/箱', '20 盒/箱') WHERE from_unit = '件'"
+            )
+        result["unit_text_fixed"] = unit_fixed
+        conn.execute(
+            "INSERT INTO system_seed_flags (flag_key, applied_at) VALUES (?, ?) ON CONFLICT(flag_key) DO NOTHING",
+            (V74_INTEGRITY_FLAG, now_iso()),
+        )
+    else:
+        result["sku_unit_fixed"] = 0
+        result["order_unit_fixed"] = 0
+        result["unit_text_fixed"] = 0
+
+    # 缺货还原需求值全表回写（非空可追溯，幂等）
     result["uncensored_written"] = cleaning.backfill_uncensored_qty(conn)
 
-    # SKU 画像去重（每 SKU 仅保留最高版本一条）
+    # SKU 画像去重（每 SKU 仅保留最高版本一条，幂等）
     result["profiles_removed"] = profiles.dedupe_profiles(conn)
     return result

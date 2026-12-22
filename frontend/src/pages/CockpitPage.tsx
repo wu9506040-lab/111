@@ -1978,7 +1978,7 @@ export default function CockpitPage() {
                     onAction: () => navigate(al.target_route || '/aps'),
                   });
                 });
-                (data.resource_insights.stockout_top || []).slice(0, 3).forEach((st: any, idx: number) => {
+                (data.resource_insights.stockout_top || []).slice(0, 3).forEach((st: { sku_id?: string; sku_name?: string; coverage_days?: number; dos_days?: number; weekly_demand?: number; risk_sales_yuan?: number; reason?: string }, idx: number) => {
                   const days = st.coverage_days ?? st.dos_days ?? 0;
                   const wk = Number(st.weekly_demand ?? 0);
                   merged.push({
@@ -1993,7 +1993,7 @@ export default function CockpitPage() {
                     onAction: () => navigate('/inventory'),
                   });
                 });
-                (data.resource_insights.overstock_top || []).slice(0, 2).forEach((ov: any, idx: number) => {
+                (data.resource_insights.overstock_top || []).slice(0, 2).forEach((ov: { sku_id?: string; sku_name?: string; capital?: number; risk_sales_yuan?: number; on_hand?: number; status?: string; reason?: string }, idx: number) => {
                   merged.push({
                     key: `ov-${ov.sku_id || idx}`,
                     title: `${ov.sku_id || ''} ${ov.sku_name || '积压/临期 SKU'}`.trim(),

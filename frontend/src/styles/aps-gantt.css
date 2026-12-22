@@ -1,0 +1,236 @@
+﻿/* Extracted from app.css: APS Gantt Drag, Ghost Overlay, Swimlanes & WIP Progress */
+/* === v13.2.0: 沙箱按钮吸底不截断 + 甘特图流畅拖拽穿透 === */
+.v132-sb-grid {
+  max-height: 52vh !important;
+  overflow: hidden !important;
+  align-items: stretch !important;
+}
+.v132-sb-grid .v12-basket-panel,
+.v132-sb-grid .v12-result-panel {
+  display: flex !important;
+  flex-direction: column !important;
+  max-height: 52vh !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+.v132-sb-grid .v12-basket-list {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  padding-right: 4px;
+}
+.v132-sb-grid .v12-basket-footer {
+  flex: 0 0 auto !important;
+  position: sticky;
+  bottom: 0;
+  background: #ffffff;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+  z-index: 3;
+}
+.v132-sb-grid .v12-result-content {
+  display: block !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+}
+.v132-sb-grid .v12-kpi-table-wrap {
+  overflow: visible !important;
+  margin-bottom: 10px;
+}
+.v3-track-lane.is-gantt-dragging .v3-gantt-job:not(.is-dragging) {
+  pointer-events: none !important;
+  opacity: 0.78;
+}
+.v3-gantt-job[draggable="true"] {
+  cursor: grab;
+}
+.v3-gantt-job.is-dragging {
+  cursor: grabbing;
+  opacity: 0.55;
+}
+
+/* === v13.3.0: 甘特图原位虚影对比 === */
+.v133-ghost-bar {
+  position: absolute;
+  z-index: 1;
+  border: 1.5px dashed #f59e0b;
+  background: rgba(254, 243, 199, 0.48);
+  color: #92400e;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.v133-ghost-bar:hover {
+  background: rgba(254, 243, 199, 0.85);
+}
+
+/* === v13.4.0: 主甘特图硬约束与委外协同泳道 === */
+.v134-swimlanes-wrap {
+  border-top: 2px solid #cbd5e1;
+  background: #f8fafc;
+}
+.v134-swimlanes-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #f1f5f9;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 12px;
+  color: #0f172a;
+}
+.v134-swimlane-row {
+  min-height: 36px !important;
+  border-bottom: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+.v134-lane-head {
+  padding: 6px 10px !important;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  font-size: 12px;
+  background: #f8fafc;
+}
+.v134-lane-head small {
+  font-size: 10.5px;
+  color: #64748b;
+}
+.v134-day-grid {
+  display: grid;
+  height: 100%;
+  min-height: 36px;
+}
+.v134-cell {
+  border: none;
+  border-right: 1px solid #eef2f7;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 2px;
+  text-align: center;
+  color: #64748b;
+  transition: background 0.15s ease;
+}
+.v134-cell:hover {
+  filter: brightness(0.96);
+}
+.v134-cell.is-ok {
+  color: #10b981;
+  background: #f0fdf4;
+}
+.v134-cell.is-empty {
+  color: #cbd5e1;
+}
+.v134-cell.is-conflict,
+.v134-cell.is-overflow {
+  background: #fee2e2;
+  color: #b91c1c;
+  font-weight: 700;
+}
+.v134-cell.is-sub {
+  background: #ccfbf1;
+  color: #0f766e;
+  font-weight: 700;
+}
+
+/* === v13.5.0: 甘特图工单底部实时 WIP 完工进度条 === */
+.v135-wip-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: #10b981;
+  border-radius: 0 2px 2px 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+
+
+/* v14.2: 甘特图全轨道无缝拖拽：拖拽中穿透已有工单与换线块，明确抓手光标 */
+.v3-gantt-job[draggable="true"] {
+  cursor: grab;
+}
+.v3-gantt-job[draggable="true"]:active,
+.v3-gantt-job.is-dragging {
+  cursor: grabbing;
+  opacity: 0.65;
+}
+.v3-gantt-track.is-drag-active .v3-gantt-job-wrap:not(:has(.is-dragging)),
+.v3-gantt-track.is-drag-active .v3-gantt-cip,
+.v3-gantt-track.is-drag-active .v3-gantt-maint {
+  pointer-events: none;
+}
+
+
+/* 3.4 /aps Gantt badge positioning, ghost/fault lane separation, narrow ellipsis, sticky header, whitebox modal */
+.v3-gantt-job {
+  position: relative;
+  z-index: 2;
+  overflow: hidden;
+}
+.v3-gantt-job:has([data-gantt-mold-conflict]) {
+  padding-right: 46px;
+}
+.v3-gantt-job [data-gantt-mold-conflict] {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  z-index: 4;
+  margin-left: 0;
+  line-height: 1.3;
+  box-shadow: 0 1px 3px rgba(153, 27, 27, 0.2);
+}
+.v133-ghost-bar {
+  z-index: 1 !important;
+  transform: translateY(-2px);
+  opacity: 0.72;
+}
+.v3-gantt-maint {
+  z-index: 3;
+}
+.v3-gantt-job.is-narrow,
+.v3-gantt-job.is-ultra-narrow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.v3-gantt-job.is-narrow > span,
+.v3-gantt-job.is-ultra-narrow > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.v3-exec-plan-table thead th {
+  position: sticky;
+  top: 0;
+  background: #f8fafc !important;
+  z-index: 5;
+  box-shadow: 0 1px 0 #cbd5e1;
+}
+[data-testid="v133-finance-whitebox-modal"] {
+  z-index: 9999 !important;
+  align-items: flex-start !important;
+  padding-top: 64px !important;
+  overflow-y: auto;
+}
+[data-testid="v133-finance-whitebox-modal"] > div {
+  margin-top: 0;
+  max-height: calc(100vh - 96px) !important;
+}
+

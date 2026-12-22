@@ -33,479 +33,37 @@ import {
 import { useAppContext, useAsOfDate, useUnitConfig } from '../store/AppContext';
 import { formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
-interface DemandSkuRow {
-  sku_id: string;
-  sku_name: string;
-  category: string;
-  main_line: string;
-  unit: string;
-  status: string;
-  demand_class: string;
-  selected_model: string;
-  hist_12w: number;
-  baseline_12w: number;
-  factor_12w: number;
-  event_12w: number;
-  current_12w: number;
-  wape_baseline: number | null;
-  wape_with_events: number | null;
-  fva: number | null;
-  pending_events: number;
-  adopted_events: number;
-  risk_level: string;
-  risk_reason: string;
-}
-
-interface DemandOverview {
-  version: string;
-  kpis: {
-    baseline_wape: number;
-    adjusted_wape: number | null;
-    fva: number | null;
-    fva_negative_skus: number;
-    forecast_12w_total: number;
-    event_impact_total: number;
-    adopted_events: number;
-    pending_events: number;
-    intercepted_events: number;
-  };
-  skus: DemandSkuRow[];
-}
-
-interface ScopeNode {
-  id: string;
-  label: string;
-  sub_label?: string;
-  level: string;
-  wape: number | null;
-  demand_class: string;
-  qty: number;
-  unit_price: number;
-  pending_events: number;
-  children: ScopeNode[];
-}
-
-interface SeasonAnchor {
-  tag: string;
-  short: string;
-  tone: 'peak' | 'trough';
-  reason: string;
-}
-
-interface ScopeData {
-  version: string;
-  tree: ScopeNode;
-  nodes: Record<string, ScopeNode>;
-  classes: Record<string, number>;
-  flat_forecast: {
-    week_start: string;
-    sku_id: string;
-    category: string;
-    baseline_qty: number;
-    factor_qty?: number;
-    event_qty?: number;
-    current_qty: number;
-    ci_lower: number;
-    ci_upper: number;
-    yoy_qty?: number | null;
-  }[];
-  flat_history: { week_start: string; sku_id: string; category: string; actual_qty: number; restored_qty: number; stockout_days: number }[];
-  season_anchors?: Record<string, SeasonAnchor>;
-  yoy_shift_notes?: Record<string, string>;
-  summary: {
-    scope_label: string;
-    forecast_8w_total: number;
-    avg_price: number;
-    wape_4w: number;
-    bias_4w: number;
-    bias_state: string;
-    fva: number | null;
-    pending_events: number;
-    sku_count: number;
-    anchor_week?: string;
-    horizon_weeks?: number;
-  };
-  range_meta?: {
-    start_date: string | null;
-    end_date: string | null;
-    active?: boolean;
-    is_custom?: boolean;
-    hist_weeks: string[];
-    forecast_weeks: string[];
-  };
-}
-
-interface Activity {
-  event_id: string;
-  event_type: string;
-  title?: string;
-  sku_id: string;
-  sku_name: string;
-  start_week: string;
-  end_week: string;
-  total_impact: number;
-  status: string;
-  owner: string;
-  reason: string;
-  source: string;
-  week_delta: number;
-  delta_qty: number;
-  included: boolean;
-  ignored: boolean;
-  weeks?: { week_start: string; week_end?: string; delta_qty: number }[];
-}
-
-interface ConsensusPreview {
-  version: string;
-  week_start: string;
-  auto_qty: number;
-  baseline_qty: number;
-  seasonal_qty: number;
-  activity_qty: number;
-  pullforward_qty: number;
-  current_consensus_qty: number;
-  proposed_consensus_qty: number;
-  manual_adj_qty: number;
-  delta_qty: number;
-  delta_pct_vs_auto: number;
-  frozen: boolean;
-  freeze_weeks: string[];
-  threshold_exceeded: boolean;
-  warnings: string[];
-}
-
-interface ConsensusLog {
-  log_id: string;
-  week_start: string;
-  sku_id: string;
-  before_mode: string;
-  before_qty: number | null;
-  auto_qty: number;
-  after_qty: number;
-  reason_code: string;
-  reason_text: string;
-  actor: string;
-  created_at: string;
-  reverted: boolean;
-}
-
-interface Block {
-  week_start: string;
-  week_label: string;
-  base_qty: number;
-  seasonal_qty: number;
-  activity_qty: number;
-  manual_adj_qty?: number;
-  pullforward_qty: number;
-  consensus_qty: number;
-  formula: string;
-  formula_closed: boolean;
-  activities: Activity[];
-}
-
-interface MatrixRow {
-  week_start: string;
-  week_label: string;
-  yoy_qty: number | null;
-  baseline_qty: number;
-  seasonal_qty?: number;
-  activity_qty: number;
-  manual_adj_qty?: number;
-  pullforward_qty?: number;
-  sales_target_qty: number;
-  consensus_qty: number;
-  aps_scheduled_qty?: number;
-  supply_demand_gap?: number;
-  fulfillment_rate_pct?: number;
-  diff_qty: number;
-  edited: boolean;
-  closed: boolean;
-}
-
-interface AnomalyFilterEntry {
-  week_start: string;
-  sku_id?: string;
-  sku_name?: string;
-  channel?: string;
-  raw_qty: number;
-  actual_qty: number;
-  clean_adj: number;
-  stockout_days: number;
-  is_duplicate: boolean;
-  quality_flag: string;
-  anomaly_note: string;
-}
-
-interface PromoSimResult {
-  version: string;
-  weeks: string[];
-  lift_pct: number;
-  extra_qty_per_sku: number;
-  discount_rate: number;
-  promo_cost_yuan: number;
-  summary: {
-    sku_count: number;
-    base_qty: number;
-    incremental_qty: number;
-    after_qty: number;
-    incremental_sales_revenue_yuan?: number;
-    revenue_delta_yuan: number;
-    gross_profit_delta_yuan: number;
-    net_profit_delta_yuan: number;
-    promo_roi: number;
-    safety_stock_breach_count: number;
-  };
-  sku_impacts: {
-    sku_id: string;
-    sku_name: string;
-    category: string;
-    main_line: string;
-    unit_price?: number;
-    base_qty: number;
-    delta_qty: number;
-    after_qty: number;
-    on_hand: number;
-    safety_stock: number;
-    projected_on_hand_after: number;
-    dos_before: number;
-    dos_after: number;
-    breaches_safety_stock: boolean;
-    sales_revenue_delta_yuan?: number;
-    revenue_delta_yuan?: number;
-    gp_delta_yuan: number;
-  }[];
-}
-
-interface Board {
-  version: string;
-  previous_version: string;
-  weeks: string[];
-  matrix: MatrixRow[];
-  blocks: Block[];
-  activities: Activity[];
-  formula_closed: boolean;
-  locked: boolean;
-  reconciliation_summary?: {
-    total_consensus_qty: number;
-    total_baseline_qty?: number;
-    total_seasonal_qty?: number;
-    total_activity_qty?: number;
-    total_manual_adj_qty?: number;
-    total_aps_scheduled_qty: number;
-    total_supply_gap: number;
-    capacity_gap_units?: number;
-    fulfillment_rate_pct: number;
-  };
-  compare_version?: string;
-  anomaly_filters?: AnomalyFilterEntry[];
-  aps_feedback_by_sku?: Record<string, Record<string, number>>;
-  aps_feedback_by_cat?: Record<string, Record<string, number>>;
-  atp_feedback_by_sku?: Record<string, {
-    sku_id?: string;
-    sku_name?: string;
-    latest_atp_date?: string;
-    latest_finish_date?: string;
-    earliest_due_date?: string;
-    scheduled_mo_count?: number;
-    late_mo_count?: number;
-    blocked_mo_count?: number;
-    atp_status?: string;
-    on_time?: boolean;
-  }>;
-}
-
-interface SemiFinishedOrder {
-  sfg_code?: string;
-  semi_mo_id?: string;
-  parent_sku_id: string;
-  parent_sku_name: string;
-  stage_name: string;
-  planned_qty?: number;
-  qty?: number;
-  unit?: string;
-  qc_hold_hours: number;
-  due_date: string;
-  line_code?: string;
-  main_line?: string;
-  kitting_status?: string;
-}
-
-interface NetReqItem {
-  sku_id: string;
-  sku_name: string;
-  category: string;
-  main_line: string;
-  source_week: string;
-  gross_qty: number;
-  available_inv: number;
-  excluded_near_expiry_qty?: number;
-  wip_and_transit_qty?: number;
-  safety_stock_qty: number;
-  net_qty: number;
-  planned_order_qty?: number;
-  order_tier?: string;
-  drp_transfer_hint?: string;
-  kitting_status?: string;
-  shortage_detail?: string;
-  customer_due_date: string;
-  latest_finish_date: string;
-}
-
-interface NetReqSummary {
-  version: string;
-  safety_stock_days: number;
-  transit_lead_days: number;
-  total_net_qty: number;
-  total_planned_order_qty?: number;
-  total_excluded_near_expiry_qty?: number;
-  formal_mo_count?: number;
-  planned_order_count?: number;
-  pending_order_count: number;
-  items: NetReqItem[];
-  pending_pool: NetReqItem[];
-  semi_finished_orders?: SemiFinishedOrder[];
-}
-
-interface SkuDetail {
-  sku: { sku_id: string; sku_name: string; category: string; main_line: string; unit: string; status: string; demand_class?: string };
-  history: { week_start: string; actual_qty: number | null; restored_qty: number | null; stockout_days: number }[];
-  forecast: {
-    week_start: string;
-    baseline_qty: number;
-    factor_qty: number;
-    event_qty: number;
-    current_qty: number;
-    ci_lower: number;
-    ci_upper: number;
-  }[];
-  model_selection: {
-    selected_model: string;
-    wape_baseline: number | null;
-    wape_with_events: number | null;
-    fva: number | null;
-    selection_reason?: string;
-  } | null;
-  anomaly_filter_log?: AnomalyFilterEntry[];
-}
-
-interface ChartPoint {
-  key: string;
-  label: string;
-  phase: 'history' | 'forecast';
-  actual: number | null;
-  restored: number | null;
-  baseline: number | null;
-  consensus: number | null;
-  band: [number, number] | null;
-  upliftBand: [number, number] | null;
-  dragBand: [number, number] | null;
-  yoy: number | null;
-  seasonAnchor: SeasonAnchor | null;
-  yoyShiftNote: string;
-  eventDelta: number;
-  activityCount: number;
-  activities: Activity[];
-  bucketWeeks?: number;
-  isPartial?: boolean;
-}
-
-interface ForecastConfigData {
-  total_skus_modeled: number;
-  model_distribution: {
-    model_name: string;
-    sku_count: number;
-    share_pct: number;
-    avg_wape_pct: number;
-    description: string;
-    sample_skus: string[];
-  }[];
-  selection_method: string;
-  active_factors: string[];
-  preprocessing: {
-    stockout_restore: boolean;
-    outlier_3sigma: boolean;
-    pullforward_ratio: number;
-    ci_level: number;
-    forced_model: string;
-  };
-  available_models: { value: string; label: string }[];
-  cleaning_stats: {
-    stockout_restored_records: number;
-    duplicate_filtered_records: number;
-    outlier_smoothed_records: number;
-  };
-}
-
-type Metric = 'qty' | 'amount';
-// Granularity unified via utils/timeSeries
-type TreeFilter = 'all' | 'exception' | 'highbias';
-type RollingWindow = 4 | 8 | 13 | 26 | 52;
-const DEMAND_WINDOW_LABEL: Record<RollingWindow, string> = {
-  4: '未来 1 个月',
-  8: '未来 2 个月',
-  13: '未来 3 个月',
-  26: '未来半年',
-  52: '未来一年',
-};
-
-function windowSplit(w: RollingWindow): { histN: number; futureN: number } {
-  if (w === 4) return { histN: 4, futureN: 4 };
-  if (w === 13) return { histN: 4, futureN: 13 };
-  if (w === 26) return { histN: 8, futureN: 26 };
-  if (w === 52) return { histN: 12, futureN: 52 };
-  return { histN: 4, futureN: 8 };
-}
-
-/** 生成等间距的细粒度规整刻度（1/1.2/1.5/2/2.5/3/4/5/6/8/10），兼顾饱满填充与规整可读。 */
-function buildNiceTicks(minVal: number, maxVal: number, segments = 5): { domain: [number, number]; ticks: number[] } {
-  const safeMin = Math.max(0, minVal);
-  const span = Math.max(maxVal - safeMin, Math.max(Math.abs(maxVal) * 0.05, 1));
-  const rawStep = span / segments;
-  const mag = 10 ** Math.floor(Math.log10(Math.max(rawStep, 1e-9)));
-  const norm = rawStep / mag;
-  const candidates = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
-  const niceNorm = candidates.find((c) => norm <= c) ?? 10;
-  const step = niceNorm * mag;
-  const lo = Math.max(0, Math.floor(safeMin / step) * step);
-  const hi = Math.ceil(maxVal / step) * step;
-  const ticks: number[] = [];
-  const count = Math.max(3, Math.min(7, Math.round((hi - lo) / step)));
-  for (let i = 0; i <= count; i += 1) {
-    ticks.push(Number((lo + step * i).toFixed(6)));
-  }
-  return { domain: [ticks[0], ticks[ticks.length - 1]], ticks };
-}
-
-function addDaysIso(iso: string, days: number): string {
-  const parts = iso.slice(0, 10).split('-').map(Number);
-  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
-  return dt.toISOString().slice(0, 10);
-}
-
-function activityId(a: Activity): string {
-  return `${a.event_id}-${a.start_week}`;
-}
-
-function skuOfNode(id: string): string {
-  const parts = id.split(':');
-  return parts[0] === 'wh' || parts[0] === 'spu' || parts[0] === 'sku' ? parts[1] || '' : '';
-}
-
-function ciBandLabel(level: number): string {
-  if (level === 80) return 'P10–P90';
-  if (level === 90) return 'P5–P95';
-  if (level === 95) return 'P2–P98';
-  const lo = Math.max(1, Math.round((100 - level) / 2));
-  return `P${lo}–P${100 - lo}`;
-}
-
-function weekLabel(iso: string): string {
-  return iso ? iso.slice(5).replace('-', '/') : '—';
-}
-
-function monthKey(iso: string): string {
-  return iso.slice(0, 7);
-}
+import {
+  DEMAND_WINDOW_LABEL,
+  activityId,
+  addDaysIso,
+  buildNiceTicks,
+  ciBandLabel,
+  monthKey,
+  skuOfNode,
+  weekLabel,
+  windowSplit,
+} from '../components/demand/demandHelpers';
+import type {
+  Activity,
+  Board,
+  ChartPoint,
+  ConsensusLog,
+  ConsensusPreview,
+  DemandOverview,
+  ForecastConfigData,
+  MatrixRow,
+  Metric,
+  NetReqSummary,
+  PromoSimResult,
+  RollingWindow,
+  ScopeData,
+  ScopeNode,
+  SkuDetail,
+  TreeFilter,
+} from '../components/demand/demandTypes';
+import { DemandHistoryModal } from '../components/demand/DemandHistoryModal';
+import { DemandActivityModal } from '../components/demand/DemandActivityModal';
 
 export default function DemandPage() {
   const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
@@ -3466,159 +3024,34 @@ export default function DemandPage() {
       )}
 
       {/* 共识变更历史与一键还原 */}
-      {historyOpen && (
-        <div className="modal-backdrop" onClick={() => setHistoryOpen(false)}>
-          <div className="modal-card" style={{ maxWidth: 880 }} onClick={(e) => e.stopPropagation()} data-modal="consensus-history">
-            <div className="modal-head">
-              <div>
-                <strong>共识变更历史 · {effectiveBoard.version}</strong>
-                <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>每次保存均记录原因码、原因说明、改前/改后与操作人；支持一键还原到调整前状态</small>
-              </div>
-              <button type="button" className="link-btn" onClick={() => setHistoryOpen(false)}>关闭</button>
-            </div>
-            <div className="modal-body">
-              {historyLoading && <div className="empty-state">加载中…</div>}
-              {!historyLoading && editLogs.length === 0 && <div className="empty-state">暂无人工共识调整记录</div>}
-              {!historyLoading && editLogs.length > 0 && (
-                <div className="tbl-wrap">
-                  <table className="tbl v3-compact-tbl">
-                    <thead>
-                      <tr><th>时间</th><th>周次 / SKU</th><th className="num">改前</th><th className="num">改后</th><th>原因码 / 说明</th><th>操作人</th><th>操作</th></tr>
-                    </thead>
-                    <tbody>
-                      {editLogs.map((log) => (
-                        <tr key={log.log_id} data-log-id={log.log_id}>
-                          <td className="tnum">{log.created_at?.replace('T', ' ').slice(0, 16)}</td>
-                          <td>{log.week_start}{log.sku_id !== 'ALL' ? ` · ${log.sku_id}` : ' · 集团'}</td>
-                          <td className="tnum">{log.before_qty != null ? fmtNum(log.before_qty, 0) : '系统建议'}</td>
-                          <td className="tnum"><strong>{fmtNum(log.after_qty, 0)}</strong></td>
-                          <td><span className="pill pill-info">{log.reason_code}</span> {log.reason_text}</td>
-                          <td>{log.actor}</td>
-                          <td>
-                            {log.reverted ? (
-                              <span className="pill pill-ok">已还原</span>
-                            ) : (
-                              <button type="button" className="btn btn-sm btn-soft" disabled={busy === `revert-${log.log_id}`} onClick={() => void handleRevertLog(log.log_id)} data-revert-log={log.log_id}>
-                                {busy === `revert-${log.log_id}` ? '还原中…' : '一键还原'}
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <DemandHistoryModal
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        version={effectiveBoard.version}
+        loading={historyLoading}
+        editLogs={editLogs}
+        busy={busy}
+        onRevertLog={(logId) => void handleRevertLog(logId)}
+      />
 
       {/* 商业活动与事件全生命周期管理 */}
-      {activityOpen && (
-        <div className="modal-backdrop" onClick={() => setActivityOpen(false)}>
-          <div className="modal-card" style={{ maxWidth: 980 }} onClick={(e) => e.stopPropagation()} data-modal="activity-manager">
-            <div className="modal-head">
-              <div>
-                <strong>商业活动与事件管理（全生命周期）</strong>
-                <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>支持自由新建/编辑任意跨周活动（促销、节庆备货、渠道铺货、新品上市等），原因必填，保存后自动重算共识预测</small>
-              </div>
-              <button type="button" className="link-btn" onClick={() => setActivityOpen(false)}>关闭</button>
-            </div>
-            <div className="modal-body">
-              <div className="v3-act-form" data-activity-form="1">
-                <div className="v3-gov-form">
-                  <label className="v3-gov-field">
-                    <span>活动类型</span>
-                    <select className="ctx-select" value={actForm.event_type} onChange={(e) => setActForm((f) => ({ ...f, event_type: e.target.value }))} data-act-type="1">
-                      {['促销', '节庆备货', '渠道铺货', '新品上市', '团购大单', '其他'].map((t) => <option key={t} value={t}>{t}</option>)}
-                    </select>
-                  </label>
-                  <label className="v3-gov-field">
-                    <span>商品 SKU</span>
-                    <select className="ctx-select" value={actForm.sku_id} onChange={(e) => setActForm((f) => ({ ...f, sku_id: e.target.value }))} data-act-sku="1" disabled={Boolean(actEditing)}>
-                      <option value="">请选择 SKU</option>
-                      {(overview?.skus ?? []).filter((x) => x.status !== '停产').map((x) => <option key={x.sku_id} value={x.sku_id}>{x.sku_id} · {x.sku_name}</option>)}
-                    </select>
-                  </label>
-                  <label className="v3-gov-field">
-                    <span>开始周</span>
-                    <select className="ctx-select" value={actForm.start_week} onChange={(e) => setActForm((f) => ({ ...f, start_week: e.target.value, end_week: f.end_week && f.end_week >= e.target.value ? f.end_week : e.target.value }))} data-act-start="1">
-                      {effectiveBoard.weeks.map((w) => <option key={w} value={w}>{w}（{weekLabel(w)}）</option>)}
-                    </select>
-                  </label>
-                  <label className="v3-gov-field">
-                    <span>结束周</span>
-                    <select className="ctx-select" value={actForm.end_week} onChange={(e) => setActForm((f) => ({ ...f, end_week: e.target.value }))} data-act-end="1">
-                      {effectiveBoard.weeks.filter((w) => w >= actForm.start_week).map((w) => <option key={w} value={w}>{w}（{weekLabel(w)}）</option>)}
-                    </select>
-                  </label>
-                  <label className="v3-gov-field">
-                    <span>周影响幅度（%，可负）</span>
-                    <input type="number" className="text-input tnum" step={1} min={-80} max={200} value={actForm.pct} onChange={(e) => setActForm((f) => ({ ...f, pct: Number(e.target.value) || 0 }))} data-act-pct="1" />
-                  </label>
-                  <label className="v3-gov-field is-grow">
-                    <span>活动原因（必填）</span>
-                    <input type="text" className="text-input" placeholder="例：春节年货节礼盒团购提前铺货" value={actForm.reason} onChange={(e) => setActForm((f) => ({ ...f, reason: e.target.value }))} data-act-reason="1" />
-                  </label>
-                  <label className="v3-gov-check">
-                    <input type="checkbox" checked={actForm.auto_adopt} onChange={(e) => setActForm((f) => ({ ...f, auto_adopt: e.target.checked }))} />
-                    <span>保存后直接纳入预测（超 ±50% 阈值自动转待审核）</span>
-                  </label>
-                  <div className="v3-gov-actions">
-                    <button type="button" className="btn btn-sm btn-primary" disabled={actBusy} onClick={() => void submitActivityForm()} data-act-submit="1">
-                      {actBusy ? '保存中…' : actEditing ? '保存修改' : '新建活动并纳入预测'}
-                    </button>
-                    {actEditing && (
-                      <button type="button" className="btn btn-sm" onClick={() => { setActEditing(null); setActForm((f) => ({ ...f, reason: '', pct: 10 })); }}>取消编辑</button>
-                    )}
-                  </div>
-                </div>
-                <div className="sub-text">周影响量按「(统计基线 + 季节 + 活动 − 透支) × 幅度%」逐周生成；跨多周活动将逐周写入 event_weekly_impacts 并自动重算共识预测。</div>
-              </div>
-              <div className="tbl-wrap" style={{ marginTop: 12 }}>
-                <table className="tbl v3-act-table">
-                  <colgroup>
-                    <col style={{ width: '8%' }} />
-                    <col style={{ width: '9%' }} />
-                    <col style={{ width: '17%' }} />
-                    <col style={{ width: '17%' }} />
-                    <col style={{ width: '9%' }} />
-                    <col style={{ width: '9%' }} />
-                    <col style={{ width: '21%' }} />
-                    <col style={{ width: '10%' }} />
-                  </colgroup>
-                  <thead>
-                    <tr><th>活动ID</th><th>类型</th><th>商品</th><th>周次范围</th><th className="num">总影响({_uom})</th><th>状态</th><th>原因</th><th>操作</th></tr>
-                  </thead>
-                  <tbody>
-                    {allActivities.length === 0 && <tr><td colSpan={8}><div className="empty-state">暂无商业活动，请在左侧/上方新建</div></td></tr>}
-                    {allActivities.slice(0, 40).map((a) => (
-                      <tr key={a.event_id}>
-                        <td>{a.event_id}</td>
-                        <td>{a.event_type}</td>
-                        <td>{a.sku_id} {a.sku_name}</td>
-                        <td className="tnum">{a.start_week} ~ {a.end_week}</td>
-                        <td className="tnum">{fmtSignedQty(a.total_impact)}</td>
-                        <td><span className={`pill ${a.status === '已采纳' ? 'pill-ok' : a.status === '待审核' ? 'pill-warn' : 'pill-neutral'}`}>{a.status}</span></td>
-                        <td>{a.reason}</td>
-                        <td>
-                          {a.status !== '已取消' && a.status !== '已驳回' && a.status !== '已拦截' && (
-                            <span style={{ display: 'inline-flex', gap: 4 }}>
-                              <button type="button" className="btn btn-xs btn-soft" onClick={() => editActivity(a)} data-act-edit={a.event_id}>编辑</button>
-                              <button type="button" className="btn btn-xs" disabled={actBusy} onClick={() => void cancelActivity(a)} data-act-cancel={a.event_id}>取消</button>
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <DemandActivityModal
+        open={activityOpen}
+        onClose={() => setActivityOpen(false)}
+        actForm={actForm}
+        setActForm={setActForm}
+        actEditing={actEditing}
+        setActEditing={setActEditing}
+        actBusy={actBusy}
+        skus={overview?.skus ?? []}
+        weeks={effectiveBoard.weeks}
+        allActivities={allActivities}
+        uom={_uom}
+        fmtSignedQty={fmtSignedQty}
+        onSubmit={() => void submitActivityForm()}
+        onEditActivity={editActivity}
+        onCancelActivity={(a) => void cancelActivity(a)}
+      />
     </div>
   );
 }

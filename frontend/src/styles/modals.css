@@ -1,0 +1,111 @@
+﻿/* Extracted from app.css: Unified Modal Shell & Domain Modals */
+/* ==================== Unified Modal Shell & Refined Controls ==================== */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.5);
+  backdrop-filter: blur(2px);
+  z-index: 1250;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  animation: modalFadeIn 150ms ease-out;
+}
+
+@keyframes modalFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.modal-panel,
+.modal-card {
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 14px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.24);
+  width: 100%;
+  max-width: 96vw;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: modalPopIn 160ms ease-out;
+}
+
+@keyframes modalPopIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.modal-header,
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 20px 13px;
+  border-bottom: 1px solid var(--line-soft, #f1f5f9);
+  background: var(--surface, #ffffff);
+}
+
+.modal-body {
+  padding: 16px 20px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--surface, #ffffff);
+}
+
+.modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line-soft, #f1f5f9);
+  background: #f8fafc;
+}
+
+
+/* 3.2 /demand Change History modal table spacing */
+[data-modal="consensus-history"] .v3-compact-tbl {
+  border-spacing: 0;
+  width: 100%;
+}
+[data-modal="consensus-history"] .v3-compact-tbl th,
+[data-modal="consensus-history"] .v3-compact-tbl td {
+  padding: 8px 12px;
+  vertical-align: top;
+}
+[data-modal="consensus-history"] .v3-compact-tbl th:nth-child(5),
+[data-modal="consensus-history"] .v3-compact-tbl td:nth-child(5) {
+  min-width: 210px;
+  max-width: 320px;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+
+/* 3.5 /aps Dispatch Sheet wider SKU name column (no collision with qty) */
+.v3-dispatch-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.v3-dispatch-table[data-daily-plan-table="1"] th:nth-child(5),
+.v3-dispatch-table[data-daily-plan-table="1"] td:nth-child(5) {
+  min-width: 200px;
+  max-width: 300px;
+  white-space: normal;
+  word-break: break-word;
+}
+.v3-dispatch-table th.num,
+.v3-dispatch-table td.num {
+  min-width: 96px;
+  padding-left: 14px;
+  white-space: nowrap;
+}
+

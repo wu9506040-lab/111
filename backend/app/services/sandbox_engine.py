@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import uuid
 from datetime import date, datetime, timedelta
@@ -23,6 +24,8 @@ from zoneinfo import ZoneInfo
 from backend.app.db import migrations
 from backend.app.db.adapter import get_dialect
 from backend.app.db.cache import bump_write_version
+
+_LOG = logging.getLogger(__name__)
 from backend.app.db.connection import append_audit
 from backend.app.services import aps, aps_closed_loop, consensus, event_basket, forecasting, governance_center, industry_intel, snapshots, sop, weather
 
@@ -2207,8 +2210,8 @@ def commit_sandbox_to_live(
             note=note or f"回滚快照 {pre_snap}",
         )
         cr_no = str(cr_res.get("cr_no") or "")
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("sandbox commit create_change_request skipped: %s", exc)
 
     append_audit(
         live_conn,

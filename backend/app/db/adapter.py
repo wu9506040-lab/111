@@ -30,6 +30,62 @@ def get_dialect(conn: Any) -> str:
     return getattr(conn, "dialect", "sqlite")
 
 
+def list_tables(conn: Any) -> list[str]:
+    """跨方言列出当前库所有业务表名（PostgreSQL 查 information_schema.tables，SQLite 查 sqlite_master）。"""
+    if get_dialect(conn) == "postgresql":
+        rows = conn.execute(
+            "SELECT table_name AS name FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name"
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+    return [str(r["name"] if isinstance(r, dict) or hasattr(r, "keys") else r[0]) for r in rows]
+
+
+def table_exists(conn: Any, table_name: str) -> bool:
+    """跨方言判断指定表是否存在（PostgreSQL 查 information_schema.tables，SQLite 查 sqlite_master）。"""
+    tbl = (table_name or "").strip()
+    if not tbl:
+        return False
+    if get_dialect(conn) == "postgresql":
+        row = conn.execute(
+            "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ?",
+            (tbl.lower(),),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?",
+            (tbl,),
+        ).fetchone()
+    return row is not None
+
+
+def table_columns(conn: Any, table_name: str) -> list[str]:
+    """跨方言列出指定表的全部列名。"""
+    tbl = (table_name or "").strip()
+    if not tbl or not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", tbl):
+        return []
+    if get_dialect(conn) == "postgresql":
+        rows = conn.execute(
+            "SELECT column_name AS name FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = ? ORDER BY ordinal_position",
+            (tbl.lower(),),
+        ).fetchall()
+    else:
+        rows = conn.execute(f"PRAGMA table_info({tbl})").fetchall()
+    return [str(r["name"] if isinstance(r, dict) or hasattr(r, "keys") else r[1]) for r in rows]
+
+
+def column_exists(conn: Any, table_name: str, col_name: str) -> bool:
+    """跨方言判断指定表是否包含指定列。"""
+    target = (col_name or "").strip().lower()
+    if not target:
+        return False
+    return any(c.lower() == target for c in table_columns(conn, table_name))
+
+
 def _load_schema_table_meta() -> dict[str, dict[str, Any]]:
     """从 schema.sql 解析每张表的有序字段与冲突主键/唯一键，用于将 INSERT OR REPLACE 精准转译为 PG ON CONFLICT DO UPDATE。"""
     global _SCHEMA_META_CACHE
@@ -191,6 +247,7 @@ def translate_sql_for_pg(sql: str) -> str:
     # DDL 类型兼容
     s = re.sub(r"(?i)\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b", "SERIAL PRIMARY KEY", s)
     s = re.sub(r"(?i)\bAUTOINCREMENT\b", "", s)
+    s = re.sub(r"(?i)\bdatetime\s*\(\s*'now'\s*\)", "CURRENT_TIMESTAMP", s)
 
     return _replace_qmarks_outside_quotes(s)
 

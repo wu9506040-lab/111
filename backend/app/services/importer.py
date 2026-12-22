@@ -17,6 +17,7 @@ from typing import Any
 import openpyxl
 
 from backend.app.config import get_settings
+from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services.shelf_life import material_min_shelf_life, sku_min_shelf_life
 
@@ -100,7 +101,9 @@ def _read_sheet_dicts(wb: openpyxl.Workbook, sheet_name: str) -> list[dict[str, 
 
 
 def _clear_domain_tables(conn: sqlite3.Connection) -> None:
+    """清空 v1–v14 全部业务域表并刷新写版本号（严禁清空不可变 audit_logs 与 local_users）。"""
     tables = [
+        # v1–v6 核心基础与计划表
         "factories", "production_lines", "skus", "channels", "materials", "bom_items",
         "changeover_matrix", "shifts_calendar", "sales_history", "factor_pool",
         "factor_values", "factor_logs", "model_pool", "sku_model_selection",
@@ -111,10 +114,43 @@ def _clear_domain_tables(conn: sqlite3.Connection) -> None:
         "sop_advices", "aps_constraints", "whatif_options", "review_todos",
         "knowledge_rules", "data_sources", "io_configs", "cleaning_logs",
         "pipeline_batches", "pipeline_steps",
+        # v7–v14 扩展主数据、多仓、批次、工艺节拍、配额、排程、治理与版本表
+        "warehouses", "freight_matrix", "warehouse_sku_stock", "sku_warehouse_split",
+        "processes", "process_line_compat", "sku_line_rates", "routing_operations",
+        "sku_changeover_matrix", "sku_unit_conversions", "sku_analog_map",
+        "sku_inventory_params", "sku_profiles", "sku_profile_revisions",
+        "sku_consensus_overrides", "sop_consensus", "sop_consensus_split", "sop_publish_log",
+        "safety_stock_schedules", "safety_stock_borrows", "material_safety_overrides",
+        "material_alternates", "alt_bom_rules", "alt_bom_approvals",
+        "inventory_lots", "finished_goods_batches", "sales_shipments",
+        "mes_production_reports", "stock_ledger", "qms_quality_holds",
+        "channel_shelf_life_rules", "customer_shelf_life_rules", "channel_eligibility_rules",
+        "shortage_allocations", "atp_soft_pegs", "drp_transit_orders",
+        "active_aps_meta", "active_aps_schedule", "aps_wo_interventions",
+        "line_daily_calendar", "aps_stability_locks", "aps_load_profile_state",
+        "aps_draft_runs", "demand_draft_runs", "cleaning_draft_runs",
+        "secondary_resources", "sku_secondary_requirements", "bom_stage_precedence",
+        "storage_buffers", "equipment_mttr_history", "equipment_spare_parts",
+        "scrap_replenish_orders", "subcontract_orders", "subcontractor_calendars",
+        "pending_work_orders", "procurement_requisitions",
+        "plan_versions", "operation_snapshots", "sandbox_sessions", "sandbox_saved_scenarios",
+        "gov_quarantine", "gov_change_requests", "gov_recon_daily", "gov_wms_stock",
+        "gov_shadow_runs", "gov_policies", "gov_flags", "gov_unit_conversions",
+        "cockpit_alert_resolutions", "notification_states",
+        "weather_cache", "weather_demand_adjustments",
+        "industry_intel_batches", "industry_intel_items",
+        "connector_outbox", "connector_sync_logs", "ingestion_jobs",
+        "system_seed_flags",
     ]
-    # 严禁清空 audit_logs，保留全部不可篡改审计追踪链
+    existing_tables = {
+        str(r[0])
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    # 严禁清空 audit_logs 与 local_users，保留全部不可篡改审计追踪链与认证账号
     for tbl in tables:
-        conn.execute(f"DELETE FROM {tbl}")
+        if tbl in existing_tables:
+            conn.execute(f"DELETE FROM {tbl}")
+    bump_write_version(conn)
 
 
 def import_seed_workbooks(
@@ -819,6 +855,7 @@ def import_seed_workbooks(
         "INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES ('seed_imported_at', ?, ?)",
         (now_iso(), now_iso()),
     )
+    bump_write_version(conn)
     return {"status": "ok", "seed_dir": str(base_dir), "counts": counts}
 
 
@@ -1116,33 +1153,36 @@ def import_uploaded_sales_file(
         if qty < 0:
             quarantine(idx, "negative_qty", sku_id, week_raw, f"销量为负值 {qty:g} 箱：退货冲减须走红冲/清洗流程（KB-003）", r)
             continue
-        if qty > 100000.0:
-            quarantine(idx, "extreme_spike", sku_id, week_raw, f"极端尖峰：销量 {qty:,.0f} 箱超过单周合理上限 100,000 箱（KB-004）", r)
-            continue
-        stats = spike_stats.get(sku_id)
-        if stats is not None:
-            mean, std = stats
-            upper = mean + 3.0 * std
-            # 同时要求超过历史均值 2.5 倍才判极端尖峰，避免把正常旺季促销误杀为脏数据
-            if qty > upper and qty > mean * 2.5:
-                quarantine(
-                    idx, "extreme_spike", sku_id, week_raw,
-                    f"极端尖峰：销量 {qty:,.0f} 箱超过历史均值+3σ 上限 {upper:,.0f} 箱（KB-004）", r,
-                )
-                continue
-        # 单位换算校验：出现单位列时按 SKU 多单位换算折算为基础单位，未配置的异常单位进入隔离
+
+        # WP-13: 必须先执行单位换算 to_base_qty()，再在统一基础单位（箱）口径下做上下限与 3σ 异常尖峰检测！
         unit_raw = cell(r, "unit")
         unit_txt = str(unit_raw or "").strip()
         base_qty = qty
         if unit_txt:
             try:
                 from backend.app.services import config_center as _cc_units
+
                 base_qty = _cc_units.to_base_qty(conn, sku_id, qty, unit_txt)
             except ValueError as exc:
                 quarantine(idx, "invalid_unit", sku_id, week_raw, f"单位无法换算：{exc}", r)
                 continue
-            if base_qty < 0 or base_qty > 100000.0:
-                quarantine(idx, "invalid_unit", sku_id, week_raw, f"单位换算后数量 {base_qty:,.0f} 超出合理范围", r)
+            if base_qty < 0:
+                quarantine(idx, "negative_qty", sku_id, week_raw, f"单位换算后销量为负值 {base_qty:g} 箱", r)
+                continue
+
+        if base_qty > 100000.0:
+            quarantine(idx, "extreme_spike", sku_id, week_raw, f"极端尖峰：换算后销量 {base_qty:,.0f} 箱超过单周合理上限 100,000 箱（KB-004）", r)
+            continue
+        stats = spike_stats.get(sku_id)
+        if stats is not None:
+            mean, std = stats
+            upper = mean + 3.0 * std
+            # 同时要求超过历史均值 2.5 倍才判极端尖峰，避免把正常旺季促销误杀为脏数据
+            if base_qty > upper and base_qty > mean * 2.5:
+                quarantine(
+                    idx, "extreme_spike", sku_id, week_raw,
+                    f"极端尖峰：换算后销量 {base_qty:,.0f} 箱超过历史均值+3σ 上限 {upper:,.0f} 箱（KB-004）", r,
+                )
                 continue
         # 仓库校验：出现仓库列时缺仓码/未知仓码必须隔离，避免无归属库存入账
         wh_col = col_map.get("warehouse_code")
@@ -1170,9 +1210,15 @@ def import_uploaded_sales_file(
         category = str(cell(r, "category") or "").strip() or sku_lookup[sku_id][1]
         stock_raw = _parse_upload_number(cell(r, "stockout_days"))
         stockout_days = max(0, min(7, int(stock_raw))) if stock_raw is not None else 0
-        order_qty = _parse_upload_number(cell(r, "order_qty"))
-        if order_qty is None or order_qty < 0:
-            order_qty = qty
+        order_qty_raw = _parse_upload_number(cell(r, "order_qty"))
+        if order_qty_raw is None or order_qty_raw < 0:
+            order_qty = base_qty
+        elif unit_txt:
+            from backend.app.services import config_center as _cc_units
+
+            order_qty = _cc_units.to_base_qty(conn, sku_id, order_qty_raw, unit_txt)
+        else:
+            order_qty = order_qty_raw
         wk_end_raw = cell(r, "week_end")
         wk_end_dt = _parse_upload_date(wk_end_raw)
         wk_end = (wk_end_dt or (date.fromisoformat(wk) + timedelta(days=6))).isoformat()
@@ -1186,7 +1232,7 @@ def import_uploaded_sales_file(
                 "week_end": wk_end,
                 "channel": channel,
                 "qty": round(base_qty, 4),
-                "order_qty": round(order_qty, 2),
+                "order_qty": round(order_qty, 4),
                 "stockout_days": stockout_days,
                 "note": str(cell(r, "anomaly_note") or "").strip(),
             }
@@ -1295,6 +1341,8 @@ def import_uploaded_sales_file(
         )
     except Exception:
         pass
+    if affected_ids:
+        bump_write_version(conn)
     return {
         "filename": filename,
         "batch_id": batch_id,

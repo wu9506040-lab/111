@@ -12,6 +12,47 @@ from typing import Any
 from backend.app.core.industry_packs import is_capability_enabled
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
+from backend.app.services import shelf_life
+
+_CLOSED_OR_CANCELLED_ORDER_STATUSES = (
+    "已取消",
+    "取消",
+    "cancelled",
+    "canceled",
+    "已发货",
+    "已完成",
+    "已关闭",
+)
+
+
+def _get_committed_channel_orders(conn: sqlite3.Connection, sku_id: str, channel_name: str) -> float:
+    """WP-13: 统计同 SKU 同渠道已承诺但未取消/未发完的在手销售订单数量，防止配额重复超卖。"""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sales_orders'").fetchone():
+        return 0.0
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(sales_orders)").fetchall()}
+    shipped_expr = "COALESCE(shipped_qty, 0)" if "shipped_qty" in cols else "0.0"
+    rows = conn.execute(
+        f"""
+        SELECT channel, qty, {shipped_expr} AS shipped_qty, status
+        FROM sales_orders
+        WHERE sku_id = ?
+        """,
+        (sku_id.strip().upper(),),
+    ).fetchall()
+    ch_norm = (channel_name or "").strip().lower()
+    total = 0.0
+    for r in rows:
+        st = str(r["status"] or "").strip().lower()
+        if st in _CLOSED_OR_CANCELLED_ORDER_STATUSES:
+            continue
+        rch = str(r["channel"] or "").strip().lower()
+        if ch_norm and rch and not (rch == ch_norm or ch_norm in rch or rch in ch_norm):
+            continue
+        if ch_norm and not rch:
+            continue
+        rem = max(0.0, float(r["qty"] or 0.0) - float(r["shipped_qty"] or 0.0))
+        total += rem
+    return round(total, 1)
 
 
 def _ensure_table(conn: sqlite3.Connection) -> None:
@@ -167,11 +208,13 @@ def simulate_shortage_allocation(
     sku_id: str,
     total_available_qty: float,
     channel_demands: dict[str, float] | None = None,
+    deduct_committed: bool = False,
 ) -> dict[str, Any]:
     """
     缺货分货试算：
-    1) 先按保供比例给各渠道分配受保护配额 min(demand, available * share_pct / 100)
+    1) 先按保供比例给各渠道分配受保护配额 min(demand, available * share_pct / 100 - committed)
     2) 若高占比渠道需求不足产生富余，将剩余可用量按 priority_rank 从高到低二次调剂
+    3) 统一读取 channel_shelf_life_rules 附带各渠道效期准入门槛
     """
     rule_data = list_allocation_rules(conn, sku_id=sku_id)
     rules = rule_data["rules"]
@@ -184,7 +227,13 @@ def simulate_shortage_allocation(
             demands[str(k)] = max(0.0, float(v or 0.0))
     else:
         rows = conn.execute(
-            "SELECT channel, SUM(qty) AS q FROM sales_orders WHERE sku_id = ? GROUP BY channel",
+            """
+            SELECT channel, SUM(qty) AS q
+            FROM sales_orders
+            WHERE sku_id = ?
+              AND COALESCE(status, '') NOT IN ('已取消', '取消', 'cancelled', 'canceled')
+            GROUP BY channel
+            """,
             (sku_id,),
         ).fetchall()
         for r in rows:
@@ -196,13 +245,18 @@ def simulate_shortage_allocation(
             for r in rules:
                 demands[str(r["channel_name"])] = round(sim_total * float(r["share_pct"]) / 100.0, 0)
 
+    committed_by_ch = {
+        str(r["channel_name"]): _get_committed_channel_orders(conn, sku_id, str(r["channel_name"]))
+        for r in rules
+    }
     alloc_map: dict[str, float] = {str(r["channel_name"]): 0.0 for r in rules}
     remaining = avail
 
-    # 第一轮：按受保护配额上限分配
+    # 第一轮：按受保护配额上限分配（deduct_committed=True 时扣除同渠道已承诺未取消订单）
     for r in rules:
         ch = str(r["channel_name"])
-        cap = avail * float(r["share_pct"]) / 100.0
+        gross_cap = avail * float(r["share_pct"]) / 100.0
+        cap = max(0.0, gross_cap - (committed_by_ch.get(ch, 0.0) if deduct_committed else 0.0))
         dem = demands.get(ch, 0.0)
         give = min(dem, cap, remaining)
         alloc_map[ch] = round(give, 1)
@@ -227,8 +281,11 @@ def simulate_shortage_allocation(
         dem = round(demands.get(ch, 0.0), 1)
         got = round(alloc_map.get(ch, 0.0), 1)
         unmet = round(max(0.0, dem - got), 1)
-        protected_cap = round(avail * float(r["share_pct"]) / 100.0, 1)
+        gross_cap = round(avail * float(r["share_pct"]) / 100.0, 1)
+        committed_q = committed_by_ch.get(ch, 0.0)
+        protected_cap = round(max(0.0, gross_cap - (committed_q if deduct_committed else 0.0)), 1)
         fill_pct = round(got * 100.0 / dem, 1) if dem > 0 else 100.0
+        min_sl_ratio, sl_desc = shelf_life.resolve_channel_threshold_from_db(conn, ch)
         total_demand += dem
         total_allocated += got
         items.append(
@@ -237,6 +294,10 @@ def simulate_shortage_allocation(
                 "priority_rank": int(r["priority_rank"]),
                 "share_pct": float(r["share_pct"]),
                 "protected_cap_qty": protected_cap,
+                "committed_channel_qty": committed_q,
+                "min_shelf_life_ratio": min_sl_ratio,
+                "min_shelf_life_pct": round(min_sl_ratio * 100.0, 1),
+                "shelf_life_rule_desc": sl_desc,
                 "demand_qty": dem,
                 "allocated_qty": got,
                 "unmet_qty": unmet,
@@ -264,13 +325,21 @@ def get_channel_allocation_cap(
     channel_name: str,
     total_net_available: float,
 ) -> dict[str, Any]:
-    """供 order_feasibility.py 调用：计算指定 SKU 在指定渠道下的配额承诺上限。"""
+    """供 order_feasibility.py 调用：计算指定 SKU 在指定渠道下的净配额承诺上限（扣除同渠道已承诺未取消订单，并统一读取 channel_shelf_life_rules）。"""
     enabled = is_capability_enabled(conn, "cap_allocation")
+    min_sl_ratio, sl_desc = shelf_life.resolve_channel_threshold_from_db(conn, channel_name)
+    committed_qty = _get_committed_channel_orders(conn, sku_id, channel_name)
     if not enabled:
+        net_cap = round(max(0.0, float(total_net_available) - committed_qty), 1)
         return {
             "enabled": False,
             "channel": channel_name,
-            "allocated_cap_qty": round(max(0.0, float(total_net_available)), 1),
+            "gross_cap_qty": round(max(0.0, float(total_net_available)), 1),
+            "committed_channel_qty": committed_qty,
+            "allocated_cap_qty": net_cap,
+            "min_shelf_life_ratio": min_sl_ratio,
+            "min_shelf_life_pct": round(min_sl_ratio * 100.0, 1),
+            "shelf_life_rule_desc": sl_desc,
             "capped": False,
         }
     rule_data = list_allocation_rules(conn, sku_id=sku_id)
@@ -285,18 +354,28 @@ def get_channel_allocation_cap(
     if not matched and rules:
         matched = rules[-1]
 
+    eff_ch = str(matched["channel_name"]) if matched else channel_name
+    min_sl_ratio, sl_desc = shelf_life.resolve_channel_threshold_from_db(conn, eff_ch or channel_name)
+    committed_qty = _get_committed_channel_orders(conn, sku_id, eff_ch or channel_name)
     share_pct = float(matched["share_pct"]) if matched else 100.0
     rank = int(matched["priority_rank"]) if matched else 99
-    cap_qty = round(max(0.0, float(total_net_available)) * share_pct / 100.0, 1)
+    gross_cap_qty = round(max(0.0, float(total_net_available)) * share_pct / 100.0, 1)
+    cap_qty = round(max(0.0, gross_cap_qty - committed_qty), 1)
     return {
         "enabled": True,
-        "channel": str(matched["channel_name"]) if matched else channel_name,
+        "channel": eff_ch,
         "priority_rank": rank,
         "share_pct": share_pct,
+        "gross_cap_qty": gross_cap_qty,
+        "committed_channel_qty": committed_qty,
         "allocated_cap_qty": cap_qty,
         "total_net_available": round(max(0.0, float(total_net_available)), 1),
+        "min_shelf_life_ratio": min_sl_ratio,
+        "min_shelf_life_pct": round(min_sl_ratio * 100.0, 1),
+        "shelf_life_rule_desc": sl_desc,
         "borrow_suggestion": (
-            f"当前渠道（P{rank}，配额 {share_pct:.0f}%）受保护配额上限为 {cap_qty:,.0f}；"
+            f"当前渠道（P{rank}，配额 {share_pct:.0f}%，总配额 {gross_cap_qty:,.0f} − 同渠道已承诺 {committed_qty:,.0f}）"
+            f"剩余可承诺配额上限为 {cap_qty:,.0f}（效期红线 ≥{round(min_sl_ratio * 100, 1)}%）；"
             f"如需超配额接单，可发起跨渠道配额借调审批。"
         ),
     }

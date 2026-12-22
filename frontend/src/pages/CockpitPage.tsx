@@ -46,7 +46,14 @@ interface BalancePoint {
   phase: 'history' | 'forecast';
   actual_sales: number | null;
   actual_output: number | null;
+  actual_output_source?: string;
   planned_output: number | null;
+  aps_scheduled_output?: number | null;
+  prebuild_in_qty?: number | null;
+  prebuild_use_qty?: number | null;
+  prebuild_buffer_qty?: number | null;
+  effective_supply_qty?: number | null;
+  net_gap_after_prebuild?: number | null;
   forecast_need: number | null;
   baseline_need?: number | null;
   p10: number | null;
@@ -169,7 +176,21 @@ interface CockpitV3 {
     formula: string;
     weeks: { week: string; demand_qty: number; demand_hours: number; available_hours: number; effective_capacity_cases: number; design_capacity_cases: number; planned_output_cases: number; bottleneck_gap_cases: number; load_pct: number; bottleneck_line: string; mix_cases_per_hour: number }[];
   };
-  inventory_trend: { week: string; label: string; phase: string; inventory: number | null; safety_stock: number | null }[];
+  inventory_trend: {
+    week: string;
+    label: string;
+    phase: string;
+    inventory: number | null;
+    safety_stock: number | null;
+    network_dos_days?: number | null;
+    bottleneck_wh_dos_days?: number | null;
+    bottleneck_wh_code?: string;
+    bottleneck_wh_name?: string;
+    target_dos_days?: number | null;
+    prebuild_in_qty?: number | null;
+    prebuild_use_qty?: number | null;
+    prebuild_buffer_qty?: number | null;
+  }[];
   events: {
     kind: string;
     week: string;
@@ -444,6 +465,10 @@ export default function CockpitPage() {
         actual_sales: roundVal(p.actual_sales == null ? null : p.actual_sales * factor, dec),
         actual_output: roundVal(p.actual_output == null ? null : p.actual_output * factor, dec),
         planned_output: roundVal(p.planned_output == null ? null : p.planned_output * factor, dec),
+        aps_scheduled_output: roundVal(p.aps_scheduled_output == null ? null : p.aps_scheduled_output * factor, dec),
+        prebuild_in_qty: roundVal(p.prebuild_in_qty == null ? null : p.prebuild_in_qty * factor, dec),
+        prebuild_use_qty: roundVal(p.prebuild_use_qty == null ? null : p.prebuild_use_qty * factor, dec),
+        prebuild_buffer_qty: roundVal(p.prebuild_buffer_qty == null ? null : p.prebuild_buffer_qty * factor, dec),
         forecast_need: roundVal(p.forecast_need == null ? null : p.forecast_need * factor, dec),
         baseline_need: roundVal(p.baseline_need == null ? null : p.baseline_need * factor, dec),
         effective_capacity: roundVal(p.effective_capacity == null ? null : p.effective_capacity * factor, dec),
@@ -492,6 +517,8 @@ export default function CockpitPage() {
       const planSum = hasMixed
         ? sum((p) => (p.phase === 'history' ? p.actual_output : p.planned_output))
         : sum((p) => p.planned_output);
+      const pbInSum = sum((p) => p.prebuild_in_qty ?? 0);
+      const pbUseSum = sum((p) => p.prebuild_use_qty ?? 0);
       const bnSum = sum((p) => p.bottleneck_gap ?? 0);
       const partial = isPartialPeriod(granularity, bw);
       return {
@@ -503,6 +530,9 @@ export default function CockpitPage() {
         actual_sales: allHistory ? Number(sum((p) => p.actual_sales).toFixed(dec)) : null,
         actual_output: allHistory ? Number(sum((p) => p.actual_output).toFixed(dec)) : null,
         planned_output: allHistory ? null : Number(planSum.toFixed(dec)),
+        aps_scheduled_output: null,
+        prebuild_in_qty: allHistory ? 0 : Number(pbInSum.toFixed(dec)),
+        prebuild_use_qty: allHistory ? 0 : Number(pbUseSum.toFixed(dec)),
         forecast_need: allHistory ? null : Number(fcSum.toFixed(dec)),
         baseline_need: baseSum == null ? null : Number(baseSum.toFixed(dec)),
         p10: allHistory ? null : Number(p10.toFixed(dec)),
@@ -533,8 +563,32 @@ export default function CockpitPage() {
       axis: p.week,
       inventory: p.inventory == null ? null : Number((p.inventory * chartFactor).toFixed(dec)),
       safety_stock: p.safety_stock == null ? null : Number((p.safety_stock * chartFactor).toFixed(dec)),
+      prebuild_in_qty: p.prebuild_in_qty == null ? null : Number((p.prebuild_in_qty * chartFactor).toFixed(dec)),
+      prebuild_use_qty: p.prebuild_use_qty == null ? null : Number((p.prebuild_use_qty * chartFactor).toFixed(dec)),
+      prebuild_buffer_qty: p.prebuild_buffer_qty == null ? null : Number((p.prebuild_buffer_qty * chartFactor).toFixed(dec)),
+      network_dos_days: p.network_dos_days ?? null,
+      bottleneck_wh_dos_days: p.bottleneck_wh_dos_days ?? null,
+      target_dos_days: p.target_dos_days ?? null,
     }));
   }, [data, chartFactor, useRawCases, granularity, anchorYear]);
+
+  const dosYAxisCfg = useMemo(() => {
+    const vals: number[] = [];
+    inventoryPoints.forEach((p) => {
+      [p.network_dos_days, p.bottleneck_wh_dos_days, p.target_dos_days].forEach((v) => {
+        if (v != null && Number.isFinite(v)) vals.push(v);
+      });
+    });
+    const maxDos = vals.length ? Math.max(...vals) : 14;
+    const rawStep = Math.max(2, Math.ceil((maxDos * 1.15) / 4 / 2) * 2);
+    const ticks = [0, 1, 2, 3, 4].map((i) => i * rawStep);
+    return { domain: [0, ticks[ticks.length - 1]] as [number, number], ticks };
+  }, [inventoryPoints]);
+
+  const bottleneckWhShortName = useMemo(() => {
+    const raw = data?.inventory_trend?.find((p) => p.bottleneck_wh_name)?.bottleneck_wh_name || '';
+    return raw ? raw.replace(/华南|华东|华北|中转仓|分仓/g, '').trim() || raw : '';
+  }, [data]);
 
 
 
@@ -729,6 +783,15 @@ export default function CockpitPage() {
               ? [{ label: '推演对比需求', value: metricLabel(pt.sim_forecast_need), color: '#f97316', bold: true }]
               : []),
             { label: planTag, value: metricLabel(pt.planned_output), color: '#2563eb' },
+            ...(pt.aps_scheduled_output != null
+              ? [{ label: 'APS 14天实排产出', value: metricLabel(pt.aps_scheduled_output), color: '#0284c7' }]
+              : []),
+            ...((pt.prebuild_in_qty ?? 0) > 0
+              ? [{ label: '跨周提前备库产出（Pre-build）', value: `+${metricLabel(pt.prebuild_in_qty ?? 0)}`, color: '#0d9488', bold: true }]
+              : []),
+            ...((pt.prebuild_use_qty ?? 0) > 0
+              ? [{ label: '旺季动用前期备库', value: `+${metricLabel(pt.prebuild_use_qty ?? 0)}`, color: '#059669', bold: true }]
+              : []),
             { label: '有效产能（可用红线）', value: metricLabel(pt.effective_capacity), color: '#dc2626' },
             { label: '设计最大产能（天花板）', value: metricLabel(pt.design_capacity), color: '#64748b' },
             {
@@ -1267,8 +1330,16 @@ export default function CockpitPage() {
             </>
           ) : (
             <>
-              <span><i className="is-inventory" />预计在库库存（当前起点在库 {fmtNum(kpis.inventory_on_hand_qty, 0)} {_uom} · 在途 {fmtNum(kpis.inventory_transit_qty, 0)} {_uom}）</span>
+              <span><i className="is-inventory" />预计在库（起点 {fmtNum(kpis.inventory_on_hand_qty, 0)} {_uom} · 在途 {fmtNum(kpis.inventory_transit_qty, 0)}）</span>
               <span><i className="is-safety" />安全库存线</span>
+              <span>
+                <i style={{ display: 'inline-block', width: 12, height: 2.5, background: '#059669', borderRadius: 2, marginRight: 5, verticalAlign: 'middle' }} />
+                全网 <TermTip term="DOS" label="DOS" />（天）
+              </span>
+              <span>
+                <i style={{ display: 'inline-block', width: 12, height: 0, borderTop: '2px dashed #e11d48', marginRight: 5, verticalAlign: 'middle' }} />
+                瓶颈仓 <TermTip term="DOS" label="DOS" />（天{bottleneckWhShortName ? `·${bottleneckWhShortName}` : ''}）
+              </span>
             </>
           )}
         </div>
@@ -1303,6 +1374,11 @@ export default function CockpitPage() {
         )}
         <div className="v3-chart-canvas" style={{ height: chartHeight + (showBalanceBrush || showInvBrush ? 54 : 18) }}>
           <div className="v3-yaxis-unit" data-cockpit-yaxis-unit="1">左轴：{activeChartUnit}{effectiveAgg === 'weekly_avg' ? '/周' : ''}</div>
+          {view === 'inventory' && (
+            <div className="v3-yaxis-unit" data-cockpit-dos-axis-unit="1" style={{ left: 'auto', right: 12, color: '#0f766e' }}>
+              右轴：DOS（天）
+            </div>
+          )}
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
               <ComposedChart data={chartDataPoints} margin={{ top: 38, right: 16, left: 6, bottom: showBalanceBrush ? 18 : 10 }}>
@@ -1537,9 +1613,10 @@ export default function CockpitPage() {
                 )}
               </ComposedChart>
             ) : (
-              <ComposedChart data={inventoryPoints} margin={{ top: 44, right: 66, left: 12, bottom: 8 }}>
+              <ComposedChart data={inventoryPoints} margin={{ top: 44, right: 16, left: 12, bottom: 8 }}>
                 {firstInvForecast && lastInvForecast && (
                   <ReferenceArea
+                    yAxisId="left"
                     x1={useInvStartAnchor ? lastInvHistPoint!.axis : firstInvForecast.axis}
                     x2={lastInvForecast.axis}
                     ifOverflow="extendDomain"
@@ -1554,6 +1631,7 @@ export default function CockpitPage() {
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf2f7" />
                 {invAxisLayout.yearBoundaryIndices.map((bi) => (
                   <ReferenceLine
+                    yAxisId="left"
                     key={`inv-yr-sep-${inventoryPoints[bi].axis}`}
                     x={inventoryPoints[bi].axis}
                     stroke="#cbd5e1"
@@ -1596,6 +1674,7 @@ export default function CockpitPage() {
                   }}
                 />
                 <YAxis
+                  yAxisId="left"
                   domain={yAxisCfg.domain}
                   ticks={yAxisCfg.ticks}
                   allowDecimals={!useRawCases}
@@ -1605,30 +1684,72 @@ export default function CockpitPage() {
                   axisLine={false}
                   width={54}
                 />
+                <YAxis
+                  yAxisId="right"
+                  orientation="right"
+                  domain={dosYAxisCfg.domain}
+                  ticks={dosYAxisCfg.ticks}
+                  tick={{ fontSize: 10.5, fill: '#0f766e' }}
+                  tickFormatter={(v: number) => `${v}天`}
+                  tickLine={false}
+                  axisLine={{ stroke: '#e2e8f0' }}
+                  width={44}
+                />
                 <Tooltip
                   content={({ active, payload }) => {
                     if (!active || !payload?.length) return null;
-                    const row = payload[0]?.payload as { week?: string; phase?: string; axis?: string; inventory?: number | null; safety_stock?: number | null } | undefined;
+                    const row = payload[0]?.payload as {
+                      week?: string;
+                      phase?: string;
+                      axis?: string;
+                      inventory?: number | null;
+                      safety_stock?: number | null;
+                      network_dos_days?: number | null;
+                      bottleneck_wh_dos_days?: number | null;
+                      bottleneck_wh_name?: string;
+                      target_dos_days?: number | null;
+                      prebuild_in_qty?: number | null;
+                      prebuild_use_qty?: number | null;
+                    } | undefined;
                     if (!row) return null;
                     return (
                       <ChartTooltipCard
                         theme="light"
-                        title={row.week ? (granularity === 'quarter' ? `${row.axis || '—'} · 全网库存` : formatWeekTooltipTitle(row.week, row.phase === 'history' ? 'history' : 'forecast', anchorWeek, granularity, '未来预测')) : `${row.axis || '—'} · 全网库存`}
+                        minWidth={240}
+                        title={row.week ? (granularity === 'quarter' ? `${row.axis || '—'} · 全网库存与 DOS` : formatWeekTooltipTitle(row.week, row.phase === 'history' ? 'history' : 'forecast', anchorWeek, granularity, '未来预测')) : `${row.axis || '—'} · 全网库存与 DOS`}
                         rows={[
                           { label: row.week === anchorWeek ? '当前起点在库' : '预计在库库存', value: `${fmtNum(row.inventory, tooltipDecimals)} ${chartUnit}`, color: '#2563eb', bold: true },
                           ...(row.week === anchorWeek
                             ? [{ label: '当前在途库存', value: `${fmtNum(kpis.inventory_transit_qty * chartFactor, tooltipDecimals)} ${chartUnit}`, color: '#0ea5e9' }]
                             : []),
                           { label: '安全库存线', value: `${fmtNum(row.safety_stock, tooltipDecimals)} ${chartUnit}`, color: '#f59e0b' },
+                          ...(row.network_dos_days != null
+                            ? [{ label: '全网周转天数 (DOS)', value: `${fmtNum(row.network_dos_days, 1)} 天`, color: '#059669', bold: true }]
+                            : []),
+                          ...(row.bottleneck_wh_dos_days != null
+                            ? [{ label: `瓶颈仓 DOS${row.bottleneck_wh_name ? ` (${row.bottleneck_wh_name})` : ''}`, value: `${fmtNum(row.bottleneck_wh_dos_days, 1)} 天`, color: '#e11d48', bold: true }]
+                            : []),
+                          ...(row.target_dos_days != null
+                            ? [{ label: '目标安全覆盖天数', value: `${fmtNum(row.target_dos_days, 1)} 天`, color: '#64748b' }]
+                            : []),
+                          ...((row.prebuild_in_qty ?? 0) > 0
+                            ? [{ label: '跨周提前备库入库', value: `+${fmtNum(row.prebuild_in_qty, tooltipDecimals)} ${chartUnit}`, color: '#0d9488', bold: true }]
+                            : []),
+                          ...((row.prebuild_use_qty ?? 0) > 0
+                            ? [{ label: '旺季动用前期备库', value: `${fmtNum(row.prebuild_use_qty, tooltipDecimals)} ${chartUnit}`, color: '#0284c7' }]
+                            : []),
                         ]}
                       />
                     );
                   }}
                 />
-                <Area isAnimationActive={false} type="monotone" dataKey="inventory" name="预计库存" stroke="#2563eb" strokeWidth={2.4} fill="#dbeafe" fillOpacity={0.7} activeDot={{ r: 4, fill: '#2563eb', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
-                <Line isAnimationActive={false} type="monotone" dataKey="safety_stock" name="安全库存线" stroke="#f59e0b" strokeWidth={1.8} strokeDasharray="6 4" dot={false} activeDot={false} connectNulls />
+                <Area yAxisId="left" isAnimationActive={false} type="monotone" dataKey="inventory" name="预计库存" stroke="#2563eb" strokeWidth={2.4} fill="#dbeafe" fillOpacity={0.7} activeDot={{ r: 4, fill: '#2563eb', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
+                <Line yAxisId="left" isAnimationActive={false} type="monotone" dataKey="safety_stock" name="安全库存线" stroke="#f59e0b" strokeWidth={1.8} strokeDasharray="6 4" dot={false} activeDot={false} connectNulls />
+                <Line yAxisId="right" isAnimationActive={false} type="monotone" dataKey="network_dos_days" name="全网 DOS (天)" stroke="#059669" strokeWidth={2.0} dot={false} activeDot={{ r: 3.5, fill: '#059669', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
+                <Line yAxisId="right" isAnimationActive={false} type="monotone" dataKey="bottleneck_wh_dos_days" name="瓶颈仓 DOS (天)" stroke="#e11d48" strokeWidth={1.8} strokeDasharray="4 3" dot={false} activeDot={{ r: 3.5, fill: '#e11d48', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
                 {firstInvForecast && lastInvForecast && (
                   <ReferenceArea
+                    yAxisId="left"
                     x1={useInvStartAnchor ? lastInvHistPoint!.axis : firstInvForecast.axis}
                     x2={lastInvForecast.axis}
                     isFront

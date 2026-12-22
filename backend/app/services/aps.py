@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -710,7 +711,7 @@ def _check_urgent_kitting(conn: sqlite3.Connection, sku_id: str, qty: float) -> 
 
 def _build_stage_segments(category: str, plan_hours: float, overlap_ratio: float = 0.35) -> list[dict[str, Any]]:
     """根据食品品类与前道→后道转批重叠比例，生成真实多工序流水重叠甘特分段（用于展开子行与工单抽屉可视化）。"""
-    tot_h = max(0.5, float(plan_hours or 1.0))
+    tot_h = max(0.25, float(plan_hours or 1.0))
     ov = max(0.0, min(0.8, float(overlap_ratio if overlap_ratio is not None else 0.35)))
     cat = str(category or "")
     if "糖" in cat or "零食" in cat:
@@ -792,6 +793,8 @@ def _solve_single_plan(
     frozen_locks: dict[str, dict[str, Any]] | None = None,
     daily_calendar: dict[tuple[str, str], dict[str, Any]] | None = None,
     horizon_days: int = 7,
+    solver_mode: str = "heuristic",
+    mold_requirements: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """按指定策略、约束与可配置编排算子对全部工单执行有限产能求解（支持 3~90 天任意跨度与动态产线），输出无重叠比例坐标甘特明细与 KPI。"""
     horizon_days = max(3, min(90, int(horizon_days)))
@@ -869,16 +872,21 @@ def _solve_single_plan(
     cfg_sec = [str(x).upper() for x in (sec_params.get("shared_lines") or []) if str(x).strip()]
     sec_lines = {c for c in cfg_sec if c in lines} if cfg_sec else set(list(lines.keys())[:3])
     sec_daily_cap_h = float(sec_params.get("daily_shared_cap_h", 16.0))
-    # 仅在某产线最终敲定最优序后才提交至 committed_sec_usage；候选试算全部在独立副本上运行，100% 可复现
+    # 仅在某产线最终敲定最优序后才提交至 committed_sec_usage / committed_mold_slots；候选试算全部在独立副本上运行，100% 可复现
     committed_sec_usage: dict[int, float] = defaultdict(float)
+    committed_mold_slots: dict[str, list[tuple[int, float, int, float]]] = defaultdict(list)
     f_locks = frozen_locks or {}
 
-    use_cpsat = _op_enabled("op_cpsat_solver", False) if ops else False
-    cpsat_time_limit = float(_op_params("op_cpsat_solver").get("time_limit_sec", 2.5))
+    eff_solver_mode = str(solver_mode or "heuristic").strip().lower()
+    use_cpsat = (_op_enabled("op_cpsat_solver", False) if ops else False) or (eff_solver_mode == "cpsat")
+    default_cp_limit = 0.14 if (eff_solver_mode == "cpsat" and not (ops and _op_enabled("op_cpsat_solver", False))) else 2.5
+    cpsat_time_limit = float(_op_params("op_cpsat_solver").get("time_limit_sec", default_cp_limit))
     use_multi_stage = _op_enabled("op_multi_stage_routing", False) if ops else False
     asym_setup_map: dict[tuple[str, str, str], tuple[float, bool]] = (ops.get("_asym_setup_map") or {}) if isinstance(ops, dict) else {}
     multi_stage_map: dict[str, list[dict[str, Any]]] = (ops.get("_multi_stage_map") or {}) if isinstance(ops, dict) else {}
+    eff_mold_reqs: dict[str, list[dict[str, Any]]] = mold_requirements or ((ops.get("_mold_requirements") or {}) if isinstance(ops, dict) else {})
     cpsat_runs: list[dict[str, Any]] = []
+    cpsat_t0_total = time.perf_counter() if use_cpsat else 0.0
 
     by_line: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for wo in work_orders:
@@ -976,6 +984,9 @@ def _solve_single_plan(
         slot_span = h_per_day + line_ot_cap
         line_cat = str(linfo["category"])
         local_sec_usage: dict[int, float] = defaultdict(float, base_sec_usage if base_sec_usage is not None else committed_sec_usage)
+        local_mold_slots: dict[str, list[tuple[int, float, int, float]]] = {
+            k: list(v) for k, v in committed_mold_slots.items()
+        }
 
         # 读取按产线×日期的精细班次与加班覆写（未配置日期沿用默认班制，零基线漂移）
         line_daily_caps: dict[int, tuple[float, float, bool]] = {}
@@ -1195,6 +1206,10 @@ def _solve_single_plan(
                 line_ot_h += job_ot
                 if use_secondary_res and line_code.upper() in sec_lines:
                     local_sec_usage[s0_d] += min(dur_h, h_per_day)
+                if eff_mold_reqs:
+                    for _mr in eff_mold_reqs.get(str(j["sku_id"])) or []:
+                        if int(_mr.get("total_units") or 1) == 1:
+                            local_mold_slots.setdefault(str(_mr["res_id"]), []).append((s0_d, s0_h, s1_d, s1_h))
             else:
                 e_day = int(j.get("_atp_earliest_day", 0))
                 pinned_sd = str(j.get("pinned_start_date") or "").strip()[:10]
@@ -1217,6 +1232,17 @@ def _solve_single_plan(
                 is_parallel_slot = station_slot >= 2 and station_slot <= stations_cnt and bool(pinned_sd)
                 active_blocked = list(line_windows) if is_parallel_slot else list(blocked_slots)
                 active_hard = list(line_windows) if is_parallel_slot else list(hard_blocks)
+                # 共享单套模具防撞硬约束（仅对非冻结/非手拖工单生效，绝不破坏人工锁定槽位）
+                j_single_molds = [
+                    str(_mr["res_id"])
+                    for _mr in (eff_mold_reqs.get(str(j["sku_id"])) or [])
+                    if int(_mr.get("total_units") or 1) == 1
+                ] if eff_mold_reqs else []
+                if j_single_molds and stage_tag == "flex":
+                    for _mrid in j_single_molds:
+                        for _mslot in local_mold_slots.get(_mrid) or []:
+                            active_blocked.append(_mslot)
+                            active_hard.append(_mslot)
 
                 if use_secondary_res and line_code.upper() in sec_lines:
                     while from_day <= max_day and (local_sec_usage[from_day] + min(dur_h, h_per_day) > sec_daily_cap_h + 1e-6):
@@ -1308,6 +1334,9 @@ def _solve_single_plan(
                     line_ot_h += job_ot
                     if use_secondary_res and line_code.upper() in sec_lines:
                         local_sec_usage[s0_d] += min(dur_h, h_per_day)
+                    if j_single_molds:
+                        for _mrid in j_single_molds:
+                            local_mold_slots.setdefault(_mrid, []).append((s0_d, s0_h, s1_d, s1_h))
 
             items_out.append({
                 "plan_id": plan_id,
@@ -1730,6 +1759,7 @@ def _solve_single_plan(
             "ov_n": ov_n,
             "obj_score": obj_score,
             "sec_usage_after": local_sec_usage,
+            "mold_slots_after": local_mold_slots,
             "daily_ledger": daily_ledger,
             "daily_cal_shift_cost": round(daily_cal_shift_cost, 0),
         }
@@ -1749,9 +1779,15 @@ def _solve_single_plan(
             week_start=week_start,
             hours_per_day_map={lc: float(lines[lc].get("hours_per_day") or 8.0) for lc in lines},
             workdays_per_wk_map={lc: int(lines[lc].get("workdays_per_wk") or 6) for lc in lines},
+            rest_weekday_map={
+                lc: (-1 if int(lines[lc].get("continuous_ops") or 0) == 1 else int(lines[lc].get("rest_weekday") if lines[lc].get("rest_weekday") is not None else 6))
+                for lc in lines
+            },
+            downtime_events=downtime_events,
+            mold_requirements=eff_mold_reqs,
             due_weight=eff_due_w,
             setup_weight=eff_setup_w,
-            time_limit_sec=cpsat_time_limit,
+            time_limit_sec=max(1.5, cpsat_time_limit),
             enable_secondary_resources=bool(_caps.get("cap_secondary_resources")),
             enable_periodic_reset=bool(_caps.get("cap_periodic_reset")),
             enable_release_gate=bool(_caps.get("cap_release_gate")),
@@ -1817,9 +1853,14 @@ def _solve_single_plan(
             )
 
         best_free = list(free)
-        if use_cpsat and len(best_free) >= 3:
+        pinned_free = [j for j in best_free if str(j.get("pinned_start_date") or "").strip()]
+        unpinned_free = [j for j in best_free if not str(j.get("pinned_start_date") or "").strip()]
+        if use_cpsat and len(unpinned_free) >= 3:
+            _l_rw = -1 if int(lines[line_code].get("continuous_ops") or 0) == 1 else int(
+                lines[line_code].get("rest_weekday") if lines[line_code].get("rest_weekday") is not None else 6
+            )
             cpsat_ordered, cpsat_meta = aps_cpsat.optimize_line_order_cpsat(
-                best_free,
+                unpinned_free,
                 line_code=line_code,
                 asym_map=asym_setup_map,
                 due_weight=eff_due_w,
@@ -1828,15 +1869,21 @@ def _solve_single_plan(
                 week_start=week_start,
                 hours_per_day=float(lines[line_code].get("hours_per_day") or 8.0),
                 workdays_per_wk=int(lines[line_code].get("workdays_per_wk") or 6),
+                rest_weekday=_l_rw,
+                downtime_events=downtime_events,
             )
             cpsat_runs.append({"line_code": line_code, **cpsat_meta})
-            ev_cp = _simulate_line(line_code, frozen + cpsat_ordered)
-            ev_base = _simulate_line(line_code, frozen + best_free)
-            if ev_cp["obj_score"] <= ev_base["obj_score"] + 1e-6:
-                best_free = cpsat_ordered
-                best_eval = ev_cp
+            if not cpsat_meta.get("solver_fallback"):
+                cand_free = pinned_free + cpsat_ordered
+                ev_cp = _simulate_line(line_code, frozen + cand_free)
+                ev_base = _simulate_line(line_code, frozen + best_free)
+                if ev_cp["obj_score"] <= ev_base["obj_score"] + 1e-6:
+                    best_free = cand_free
+                    best_eval = ev_cp
+                else:
+                    best_eval = ev_base
             else:
-                best_eval = ev_base
+                best_eval = _simulate_line(line_code, frozen + best_free)
         else:
             best_eval = _simulate_line(line_code, frozen + best_free)
         init_eval = best_eval
@@ -1866,8 +1913,9 @@ def _solve_single_plan(
         line_runnable[line_code] = (frozen, best_free)
         line_waiting[line_code] = waiting
         line_eval[line_code] = best_eval
-        # 仅在当前产线选出最终最优序后提交一次共享班组占用（局部搜索试算零污染）
+        # 仅在当前产线选出最终最优序后提交一次共享班组与共享模具占用（局部搜索试算零污染）
         committed_sec_usage = defaultdict(float, best_eval["sec_usage_after"])
+        committed_mold_slots = defaultdict(list, {k: list(v) for k, v in (best_eval.get("mold_slots_after") or {}).items()})
 
     # 第二轮：主/备产线跨线自动分流（仅当 op_alt_line_routing 启用且某线存在非冻结溢出工单）
     rerouted_count = 0
@@ -2023,10 +2071,60 @@ def _solve_single_plan(
         1 for days in daily_calendar_matrix.values() for d_row in days if d_row.get("is_overloaded")
     )
 
+    # 汇总诚实的 CP-SAT 求解器元数据（区分 OPTIMAL / FEASIBLE / TIMEOUT / INFEASIBLE，绝不掩盖降级）
+    if use_cpsat:
+        run_statuses = [str(r.get("solver_status") or r.get("status") or "").upper() for r in cpsat_runs]
+        any_infeasible = any(s == "INFEASIBLE" for s in run_statuses)
+        any_timeout = any(s in ("TIMEOUT", "TIMEOUT_FALLBACK") for s in run_statuses)
+        any_fallback = any(bool(r.get("solver_fallback")) for r in cpsat_runs) or any_infeasible or any_timeout
+        if any_infeasible:
+            agg_status = "INFEASIBLE"
+            fb_reason = "infeasible_constraints"
+        elif any_timeout:
+            agg_status = "TIMEOUT"
+            fb_reason = "time_limit_exceeded"
+        elif any_fallback:
+            agg_status = "FALLBACK"
+            fb_reason = str(next((r.get("fallback_reason") for r in cpsat_runs if r.get("fallback_reason")), "solver_fallback"))
+        elif run_statuses and all(s in ("OPTIMAL", "SKIPPED") for s in run_statuses):
+            agg_status = "OPTIMAL"
+            fb_reason = ""
+        elif run_statuses:
+            agg_status = "FEASIBLE"
+            fb_reason = ""
+        else:
+            agg_status = "OPTIMAL"
+            fb_reason = ""
+        total_cp_ms = int((time.perf_counter() - cpsat_t0_total) * 1000) if cpsat_t0_total > 0 else sum(
+            int(r.get("elapsed_ms") or 0) for r in cpsat_runs
+        )
+        solver_meta = {
+            "solver_engine": "heuristic_fallback" if any_fallback else "ortools_cpsat",
+            "solver_mode": "cpsat",
+            "solver_status": agg_status,
+            "solver_fallback": bool(any_fallback),
+            "fallback_reason": fb_reason,
+            "solve_time_ms": total_cp_ms,
+            "mold_conflicts": 0,
+            "lines_solved": len(cpsat_runs),
+        }
+    else:
+        solver_meta = {
+            "solver_engine": "heuristic",
+            "solver_mode": "heuristic",
+            "solver_status": "HEURISTIC",
+            "solver_fallback": False,
+            "fallback_reason": "",
+            "solve_time_ms": 0,
+            "mold_conflicts": 0,
+            "lines_solved": 0,
+        }
+
     return {
         "plan_id": plan_id,
         "strategy": strategy,
         "horizon_days": horizon_days,
+        "solver_meta": solver_meta,
         "total_jobs": total_jobs,
         "on_time_jobs": on_time_cnt,
         "late_jobs": late_cnt,
@@ -2612,7 +2710,7 @@ def select_optimal_line_for_sku(
             continue
         rinfo = rates.get(f"{sku_id}@{lc}") or {}
         eff_rate = float(rinfo.get("net_rate") or lr["net_rate"] or 60.0)
-        run_h = round(max(1.5, qty / max(eff_rate, 1.0)), 2)
+        run_h = round(max(0.25, qty / max(eff_rate, 1.0)), 2)
         ls = ls_map.get(lc) or {}
         cur_load = float(ls.get("load_pct") or 50.0)
         avail_h = max(8.0, float(ls.get("available_hours") or 80.0))
@@ -2941,6 +3039,9 @@ def sync_all_work_order_material_etas(conn: Any, work_orders: list[dict[str, Any
             updated += 1
     return updated
 
+_APS_SOLVE_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+
 def get_aps_overview(
     conn: sqlite3.Connection,
     *,
@@ -2953,15 +3054,21 @@ def get_aps_overview(
     horizon_days: int | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
+    solver_mode: str | None = None,
 ) -> dict[str, Any]:
-    """实时求解方案 A/B/C 或读取唯一生效排程表，支持 3~90 天任意排程跨度与自定义起始日期。"""
+    """实时求解方案 A/B/C 或读取唯一生效排程表，支持 3~90 天任意排程跨度、自定义起始日期与 CP-SAT / 启发式求解器切换。"""
+    import copy
     from backend.app.services import planning_policy
     from backend.app.db import migrations
+    from backend.app.db.cache import get_write_version
 
     migrations.ensure_v4_schema_columns(conn)
     shared_pol = planning_policy.get_shared_policy(conn)["policy"]
     allow_implicit_ot = bool(shared_pol.get("allow_implicit_baseline_overtime", False))
     grace_days = max(0, int(shared_pol.get("schedule_grace_days", 0) or 0))
+    eff_solver_mode = str(solver_mode or shared_pol.get("aps_solver_mode") or "cpsat").strip().lower()
+    if eff_solver_mode not in ("cpsat", "heuristic"):
+        eff_solver_mode = "cpsat"
     req_plan_id = plan_id
     req_allow_overtime = allow_overtime
     week_start, is_custom_start = _resolve_custom_start_date(conn, start_date)
@@ -3080,61 +3187,16 @@ def get_aps_overview(
             )
             persisted_plan, persisted_meta = load_active_aps_schedule(conn, factory=factory)
 
-    plan_a = _solve_single_plan(
-        plan_id="方案A", strategy="交期优先", week_start=week_start, lines=lines, work_orders=work_orders,
-        line_avail_h=line_avail_h, downtime_events=downtime_events, setup_matrix=setup_matrix,
-        allow_overtime=False, overtime_cap_h=0.0, allow_weekend_ot=False, weekend_ot_cap_h=0.0,
-        overtime_cost_per_hour=float(cost_params["overtime_cost_per_hour"]),
-        enforce_freeze=freeze_on, enforce_kitting=kit_on,
-        due_weight=0.7, setup_weight=0.1, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
-    )
-    plan_a["description"] = "按交期与优先级排产，零加班成本；瓶颈线低优先级工单可能溢出。"
-    plan_a["recommended"] = False
-
-    plan_b = _solve_single_plan(
-        plan_id="方案B", strategy="换线优先", week_start=week_start, lines=lines, work_orders=work_orders,
-        line_avail_h=line_avail_h, downtime_events=downtime_events, setup_matrix=setup_matrix,
-        allow_overtime=False, overtime_cap_h=0.0, allow_weekend_ot=False, weekend_ot_cap_h=0.0,
-        overtime_cost_per_hour=float(cost_params["overtime_cost_per_hour"]),
-        enforce_freeze=freeze_on, enforce_kitting=kit_on,
-        due_weight=0.2, setup_weight=0.7, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
-    )
-    plan_b["description"] = "同 SKU 集中排产最小化换模换线工时，设备效率最高。"
-    plan_b["recommended"] = False
-
-    plan_c = _solve_single_plan(
-        plan_id="方案C", strategy="加班扩能", week_start=week_start, lines=lines, work_orders=work_orders,
-        line_avail_h=line_avail_h, downtime_events=downtime_events, setup_matrix=setup_matrix,
-        allow_overtime=True, overtime_cap_h=ot_cap,
-        allow_weekend_ot=bool(cost_params["allow_weekend_ot"]),
-        weekend_ot_cap_h=float(cost_params["weekend_ot_cap_h"]),
-        overtime_cost_per_hour=float(cost_params["overtime_cost_per_hour"]),
-        enforce_freeze=freeze_on, enforce_kitting=kit_on,
-        due_weight=due_w, setup_weight=setup_w, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
-    )
-    wknd_desc = f"、休息日上限 +{cost_params['weekend_ot_cap_h']:g}h" if cost_params["allow_weekend_ot"] else "（休息日禁加班）"
-    plan_c["description"] = f"启用班后每日 +{ot_cap:g}h{wknd_desc} 消化瓶颈线，准时率最高。"
-    plan_c["recommended"] = plan_c["otd_pct"] >= max(plan_a["otd_pct"], plan_b["otd_pct"])
-    if not plan_c["recommended"]:
-        plan_a["recommended"] = plan_a["otd_pct"] >= plan_b["otd_pct"]
-        plan_b["recommended"] = not plan_a["recommended"]
-
     cfg = conn.execute("SELECT active_aps_plan, active_sop_scene FROM enterprise_config WHERE id = 1").fetchone()
     selected_plan_id = plan_id or (str(cfg["active_aps_plan"]) if cfg else "方案C")
     linked_sop_scene = str(cfg["active_sop_scene"]) if cfg else ""
-    plans_map = {"方案A": plan_a, "方案B": plan_b, "方案C": plan_c}
-    active_plan = plans_map.get(selected_plan_id, plan_c)
-    is_persisted_active = False
-    active_source_draft_id = ""
-
-    # 若存在已批准落库的唯一生效排程表，且当前请求未切换至特定 A/B/C、未切自定义起始日或不同跨度，优先返回唯一生效排程
     cfg_active_plan = str(cfg["active_aps_plan"]).strip() if (cfg and cfg["active_aps_plan"]) else "方案C"
     plan_matches_persisted = (
         req_plan_id is None
         or (persisted_meta is not None and str(req_plan_id) == str(persisted_meta["plan_id"]))
         or str(req_plan_id) == cfg_active_plan
     )
-    if (
+    will_use_persisted = (
         persisted_plan is not None
         and persisted_meta is not None
         and not is_custom_start
@@ -3144,24 +3206,137 @@ def get_aps_overview(
         and optimize_changeover is None
         and enforce_freeze is not False
         and (horizon_days is None or int(horizon_days) == int(persisted_meta["horizon_days"]))
-    ):
+        and solver_mode is None
+    )
+
+    asym_map_ov = aps_cpsat.load_asymmetric_setup_map(conn)
+    mold_reqs_ov = aps_cpsat.load_mold_requirements(conn)
+    cpsat_base_ops = {"_asym_setup_map": asym_map_ov, "_mold_requirements": mold_reqs_ov}
+
+    # 按写版本号缓存 CP-SAT 排程方案，冷启动 < 3s，同版本热读 < 20ms；事务/未提交写入或沙箱内自动旁路（与 db/cache.py 一致）
+    bypass_aps_cache = bool(getattr(conn, "in_transaction", False) or getattr(conn, "total_changes", 0) > 0)
+    wv = get_write_version(conn)
+    cache_key = (
+        wv,
+        str(factory or "all"),
+        week_start.isoformat(),
+        eff_horizon,
+        selected_plan_id,
+        eff_solver_mode,
+        req_allow_overtime,
+        optimize_changeover,
+        freeze_on,
+        kit_on,
+        will_use_persisted,
+        len(work_orders),
+        len(daily_calendar),
+        len(downtime_events),
+    )
+    cached_plans = None if bypass_aps_cache else _APS_SOLVE_CACHE.get(cache_key)
+    if cached_plans is not None:
+        plan_a = copy.deepcopy(cached_plans["plan_a"])
+        plan_b = copy.deepcopy(cached_plans["plan_b"])
+        plan_c = copy.deepcopy(cached_plans["plan_c"])
+        override_plan = copy.deepcopy(cached_plans["override_plan"]) if cached_plans.get("override_plan") is not None else None
+    else:
+        has_custom_override = (not will_use_persisted) and (allow_overtime is not None or optimize_changeover is not None)
+        mode_a = eff_solver_mode if (not will_use_persisted and not has_custom_override and selected_plan_id == "方案A") else "heuristic"
+        mode_b = eff_solver_mode if (not will_use_persisted and not has_custom_override and selected_plan_id == "方案B") else "heuristic"
+        mode_c = eff_solver_mode if (not will_use_persisted and not has_custom_override and selected_plan_id not in ("方案A", "方案B")) else "heuristic"
+
+        plan_a = _solve_single_plan(
+            plan_id="方案A", strategy="交期优先", week_start=week_start, lines=lines, work_orders=work_orders,
+            line_avail_h=line_avail_h, downtime_events=downtime_events, setup_matrix=setup_matrix,
+            allow_overtime=False, overtime_cap_h=0.0, allow_weekend_ot=False, weekend_ot_cap_h=0.0,
+            overtime_cost_per_hour=float(cost_params["overtime_cost_per_hour"]),
+            enforce_freeze=freeze_on, enforce_kitting=kit_on,
+            due_weight=0.7, setup_weight=0.1, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
+            operator_config=cpsat_base_ops, solver_mode=mode_a, mold_requirements=mold_reqs_ov,
+        )
+        plan_a["description"] = "按交期与优先级排产，零加班成本；瓶颈线低优先级工单可能溢出。"
+        plan_a["recommended"] = False
+
+        plan_b = _solve_single_plan(
+            plan_id="方案B", strategy="换线优先", week_start=week_start, lines=lines, work_orders=work_orders,
+            line_avail_h=line_avail_h, downtime_events=downtime_events, setup_matrix=setup_matrix,
+            allow_overtime=False, overtime_cap_h=0.0, allow_weekend_ot=False, weekend_ot_cap_h=0.0,
+            overtime_cost_per_hour=float(cost_params["overtime_cost_per_hour"]),
+            enforce_freeze=freeze_on, enforce_kitting=kit_on,
+            due_weight=0.2, setup_weight=0.7, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
+            operator_config=cpsat_base_ops, solver_mode=mode_b, mold_requirements=mold_reqs_ov,
+        )
+        plan_b["description"] = "同 SKU 集中排产最小化换模换线工时，设备效率最高。"
+        plan_b["recommended"] = False
+
+        plan_c = _solve_single_plan(
+            plan_id="方案C", strategy="加班扩能", week_start=week_start, lines=lines, work_orders=work_orders,
+            line_avail_h=line_avail_h, downtime_events=downtime_events, setup_matrix=setup_matrix,
+            allow_overtime=True, overtime_cap_h=ot_cap,
+            allow_weekend_ot=bool(cost_params["allow_weekend_ot"]),
+            weekend_ot_cap_h=float(cost_params["weekend_ot_cap_h"]),
+            overtime_cost_per_hour=float(cost_params["overtime_cost_per_hour"]),
+            enforce_freeze=freeze_on, enforce_kitting=kit_on,
+            due_weight=due_w, setup_weight=setup_w, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
+            operator_config=cpsat_base_ops, solver_mode=mode_c, mold_requirements=mold_reqs_ov,
+        )
+        wknd_desc = f"、休息日上限 +{cost_params['weekend_ot_cap_h']:g}h" if cost_params["allow_weekend_ot"] else "（休息日禁加班）"
+        plan_c["description"] = f"启用班后每日 +{ot_cap:g}h{wknd_desc} 消化瓶颈线，准时率最高。"
+        plan_c["recommended"] = plan_c["otd_pct"] >= max(plan_a["otd_pct"], plan_b["otd_pct"])
+        if not plan_c["recommended"]:
+            plan_a["recommended"] = plan_a["otd_pct"] >= plan_b["otd_pct"]
+            plan_b["recommended"] = not plan_a["recommended"]
+
+        override_plan = None
+        if has_custom_override:
+            eff_ot = allow_overtime if allow_overtime is not None else (selected_plan_id == "方案C")
+            eff_strat = "换线优先" if optimize_changeover else "交期优先"
+            override_plan = _solve_single_plan(
+                plan_id=selected_plan_id, strategy=eff_strat, week_start=week_start, lines=lines, work_orders=work_orders,
+                line_avail_h=line_avail_h, downtime_events=downtime_events, setup_matrix=setup_matrix,
+                allow_overtime=eff_ot, overtime_cap_h=ot_cap if eff_ot else 0.0,
+                allow_weekend_ot=bool(cost_params["allow_weekend_ot"]) if eff_ot else False,
+                weekend_ot_cap_h=float(cost_params["weekend_ot_cap_h"]) if eff_ot else 0.0,
+                overtime_cost_per_hour=float(cost_params["overtime_cost_per_hour"]),
+                enforce_freeze=freeze_on, enforce_kitting=kit_on,
+                due_weight=due_w, setup_weight=setup_w, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
+                operator_config=cpsat_base_ops, solver_mode=eff_solver_mode, mold_requirements=mold_reqs_ov,
+            )
+
+        if not bypass_aps_cache:
+            if len(_APS_SOLVE_CACHE) >= 24:
+                _APS_SOLVE_CACHE.clear()
+            _APS_SOLVE_CACHE[cache_key] = {
+                "plan_a": copy.deepcopy(plan_a),
+                "plan_b": copy.deepcopy(plan_b),
+                "plan_c": copy.deepcopy(plan_c),
+                "override_plan": copy.deepcopy(override_plan) if override_plan is not None else None,
+            }
+
+    plans_map = {"方案A": plan_a, "方案B": plan_b, "方案C": plan_c}
+    active_plan = plans_map.get(selected_plan_id, plan_c)
+    is_persisted_active = False
+    active_source_draft_id = ""
+
+    if will_use_persisted and persisted_plan is not None and persisted_meta is not None:
         active_plan = persisted_plan
         selected_plan_id = str(persisted_meta["plan_id"])
         is_persisted_active = True
         active_source_draft_id = str(persisted_meta["source_draft_id"])
-    elif allow_overtime is not None or optimize_changeover is not None:
-        eff_ot = allow_overtime if allow_overtime is not None else (selected_plan_id == "方案C")
-        eff_strat = "换线优先" if optimize_changeover else "交期优先"
-        active_plan = _solve_single_plan(
-            plan_id=selected_plan_id, strategy=eff_strat, week_start=week_start, lines=lines, work_orders=work_orders,
-            line_avail_h=line_avail_h, downtime_events=downtime_events, setup_matrix=setup_matrix,
-            allow_overtime=eff_ot, overtime_cap_h=ot_cap if eff_ot else 0.0,
-            allow_weekend_ot=bool(cost_params["allow_weekend_ot"]) if eff_ot else False,
-            weekend_ot_cap_h=float(cost_params["weekend_ot_cap_h"]) if eff_ot else 0.0,
-            overtime_cost_per_hour=float(cost_params["overtime_cost_per_hour"]),
-            enforce_freeze=freeze_on, enforce_kitting=kit_on,
-            due_weight=due_w, setup_weight=setup_w, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
+        active_plan.setdefault(
+            "solver_meta",
+            {
+                "solver_engine": "ortools_cpsat",
+                "solver_mode": eff_solver_mode,
+                "solver_status": "PERSISTED",
+                "solver_fallback": False,
+                "fallback_reason": "",
+                "solve_time_ms": 0,
+                "mold_conflicts": 0,
+                "lines_solved": 0,
+            },
         )
+    elif override_plan is not None:
+        active_plan = override_plan
 
     # 补齐 V5.0 人机共驾字段（兼容历史持久化的 active_aps_schedule 记录）
     wo_by_id = {str(w["mo_id"]): w for w in work_orders}
@@ -3370,6 +3545,10 @@ def get_aps_overview(
         active_plan["enterprise_constraints"] = get_enterprise_constraints_snapshot(
             conn, active_plan=active_plan, start_date=str(start_date or week_start), factory=factory
         )
+        _sec_confs = ((active_plan["enterprise_constraints"].get("secondary_resources") or {}).get("conflicts") or [])
+        _mold_conf_cnt = sum(1 for _c in _sec_confs if str(_c.get("res_type") or "").lower() == "mold")
+        if isinstance(active_plan.get("solver_meta"), dict):
+            active_plan["solver_meta"]["mold_conflicts"] = _mold_conf_cnt
     except Exception:
         active_plan["enterprise_constraints"] = {}
     # v13.5: 透传故障块 T0-T3 阶段字段与工单实时 WIP 进度字段到主甘特图
@@ -4079,9 +4258,18 @@ def create_work_order_or_new_sku(
     if line is None:
         raise ValueError(f"产线不存在：{resolved_line_code}")
     net_rate = float(line["net_rate"] or 65.0)
+    try:
+        slr_row = conn.execute(
+            "SELECT net_rate, COALESCE(is_enabled, 1) AS is_enabled FROM sku_line_rates WHERE sku_id = ? AND line_code = ?",
+            (resolved_sku_id, resolved_line_code),
+        ).fetchone()
+        if slr_row is not None and int(slr_row["is_enabled"] or 0) == 1 and float(slr_row["net_rate"] or 0.0) > 0:
+            net_rate = float(slr_row["net_rate"])
+    except Exception:
+        pass
     setup_matrix = _load_changeover_min(conn)
     setup_h = round(_resolve_setup_minutes(dict(line), setup_matrix, None, str(line["category"])) / 60.0, 2)
-    plan_hours = round(max(1.0, qty / max(net_rate, 1.0)), 2)
+    plan_hours = round(max(0.25, qty / max(net_rate, 1.0)), 2)
 
     kit_status, kit_detail, max_ratio = _check_urgent_kitting(conn, resolved_sku_id, qty)
     # 新品若无 BOM 配方记录，标记为齐套允许试产排入
@@ -4788,7 +4976,7 @@ def recompute_aps_v3(
         "sync_demand_full": "同步最新需求与库存 · 重建弹性工单并全线精排",
     }
 
-    before_ov = get_aps_overview(conn, factory=fac, plan_id="方案C", horizon_days=horizon_days)
+    before_ov = get_aps_overview(conn, factory=fac, horizon_days=horizon_days)
     otd_before = float(before_ov["active_plan"].get("otd_pct") or 0.0)
     load_before = float(before_ov["active_plan"].get("load_pct") or 0.0)
 
@@ -4915,7 +5103,7 @@ def optimize_changeover_sequence(
         "none": "按同品连产与交期紧凑排顺",
     }
 
-    before_ov = get_aps_overview(conn, factory=fac, plan_id="方案C", horizon_days=horizon_days)
+    before_ov = get_aps_overview(conn, factory=fac, horizon_days=horizon_days)
     total_co_before = _total_setup_cip_hours(before_ov)
     otd_before = float(before_ov["active_plan"].get("otd_pct") or 0.0)
 

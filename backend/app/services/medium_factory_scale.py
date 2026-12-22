@@ -136,14 +136,8 @@ NEW_SKUS: list[tuple[Any, ...]] = [
     ("SKU-1080", "低GI荞麦脆片 240g", "轻食", "电商", "商超", "L10", "SZ", 240, "C-Z", 52.0, 165.0, 0.45),
 ]
 
-# 47 种新增原料与包材（M-029 .. M-075），制造真实的跨 SKU 共享争抢
+# 47 种新增原料与包材（M-035 .. M-081，彻底避开 food_factory_seed.py 已占用的 M-022..M-032，制造真实的跨 SKU 共享争抢）
 NEW_MATERIALS: list[tuple[Any, ...]] = [
-    ("M-029", "越南带皮腰果仁", "原料", "kg", "广西坚果供应链", 12, 3200.0, 1000.0, 2600.0, 1800.0, "2026-12-13"),
-    ("M-030", "新疆阿克苏开心果仁", "原料", "kg", "新疆果业直供", 14, 2800.0, 1000.0, 1450.0, 2200.0, "2026-12-15"),
-    ("M-031", "美国加州巴旦木仁", "原料", "kg", "宁波进口坚果商", 15, 2500.0, 800.0, 3100.0, 0.0, ""),
-    ("M-032", "澳洲夏威夷果仁", "原料", "kg", "深圳跨境农产", 14, 1800.0, 600.0, 1200.0, 1500.0, "2026-12-14"),
-    ("M-033", "云南薄壳核桃仁", "原料", "kg", "大理核桃基地", 10, 2000.0, 800.0, 2400.0, 0.0, ""),
-    ("M-034", "冻干咖啡萃取粉", "原料", "kg", "云南咖农精加工", 10, 900.0, 300.0, 620.0, 800.0, "2026-12-12"),
     ("M-035", "椰浆粉(高脂)", "原料", "kg", "海南椰岛原料", 8, 1200.0, 500.0, 1550.0, 0.0, ""),
     ("M-036", "赤藓糖醇代糖", "原料", "kg", "山东生物发酵厂", 7, 4000.0, 1500.0, 4800.0, 0.0, ""),
     ("M-037", "安溪乌龙茶浓缩液", "原料", "kg", "福建茶业萃取", 7, 2200.0, 800.0, 1850.0, 1600.0, "2026-12-11"),
@@ -185,17 +179,23 @@ NEW_MATERIALS: list[tuple[Any, ...]] = [
     ("M-073", "羽衣甘蓝冻干粉", "原料", "kg", "山东蔬果冻干", 10, 500.0, 200.0, 620.0, 0.0, ""),
     ("M-074", "鸡胸肉松半成品", "半成品", "kg", "福建肉品加工", 7, 1100.0, 400.0, 1300.0, 0.0, ""),
     ("M-075", "冷链保温泡沫箱", "包材", "个", "苏州冷链包装", 5, 6000.0, 2000.0, 7400.0, 0.0, ""),
+    ("M-076", "越南带皮腰果仁", "原料", "kg", "广西坚果供应链", 12, 3200.0, 1000.0, 2600.0, 1800.0, "2026-12-13"),
+    ("M-077", "新疆阿克苏开心果仁", "原料", "kg", "新疆果业直供", 14, 2800.0, 1000.0, 1450.0, 2200.0, "2026-12-15"),
+    ("M-078", "美国加州巴旦木仁", "原料", "kg", "宁波进口坚果商", 15, 2500.0, 800.0, 3100.0, 0.0, ""),
+    ("M-079", "澳洲夏威夷果仁", "原料", "kg", "深圳跨境农产", 14, 1800.0, 600.0, 1200.0, 1500.0, "2026-12-14"),
+    ("M-080", "云南薄壳核桃仁", "原料", "kg", "大理核桃基地", 10, 2000.0, 800.0, 2400.0, 0.0, ""),
+    ("M-081", "冻干咖啡萃取粉", "原料", "kg", "云南咖农精加工", 10, 900.0, 300.0, 620.0, 800.0, "2026-12-12"),
 ]
 
-# 品类 -> 核心共享物料映射（制造真实齐套争抢）
+# 品类 -> 核心共享物料映射（制造真实齐套争抢；WP-13 已彻底避开 M-029..M-032 碰撞料号）
 CATEGORY_BOM_MAP: dict[str, list[tuple[str, float]]] = {
     "礼盒": [("M-052", 1.0), ("M-053", 0.5), ("M-057", 2.0), ("M-059", 0.25), ("M-060", 2.0)],
-    "坚果": [("M-029", 0.22), ("M-030", 0.16), ("M-031", 0.20), ("M-056", 2.0), ("M-060", 2.0)],
+    "坚果": [("M-076", 0.22), ("M-077", 0.16), ("M-078", 0.20), ("M-056", 2.0), ("M-060", 2.0)],
     "饮料": [("M-054", 12.0), ("M-055", 12.0), ("M-036", 0.18), ("M-037", 0.25), ("M-061", 0.04)],
     "糕点": [("M-068", 0.35), ("M-041", 0.12), ("M-040", 0.10), ("M-057", 2.0), ("M-059", 0.20)],
     "零食": [("M-047", 0.28), ("M-046", 0.18), ("M-064", 0.08), ("M-058", 0.06), ("M-059", 0.20)],
     "糖果": [("M-036", 0.24), ("M-062", 0.15), ("M-056", 2.0), ("M-059", 0.20)],
-    "冲调": [("M-034", 0.14), ("M-035", 0.20), ("M-050", 0.18), ("M-056", 2.0), ("M-059", 0.20)],
+    "冲调": [("M-081", 0.14), ("M-035", 0.20), ("M-050", 0.18), ("M-056", 2.0), ("M-059", 0.20)],
     "轻食": [("M-044", 0.30), ("M-045", 0.14), ("M-049", 0.08), ("M-068", 0.22), ("M-056", 2.0)],
 }
 
@@ -411,6 +411,7 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
         str(r[0]): (str(r[1]), str(r[2]))
         for r in conn.execute("SELECT material_id, material_name, unit FROM materials").fetchall()
     }
+    mat_type_map = {str(m[0]): str(m[2]) for m in NEW_MATERIALS}
     line_rate_map = {
         str(r[0]): (str(r[1]), float(r[2]))
         for r in conn.execute("SELECT line_code, line_name, net_rate FROM production_lines").fetchall()
@@ -441,12 +442,13 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
             ),
         )
         l_net = line_rate_map.get(line_c, (line_c, 110.0))[1]
+        sid_hash = int(hashlib.md5(sid.encode("utf-8")).hexdigest()[:4], 16)
         conn.execute(
             """
             INSERT OR IGNORE INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
             VALUES (?,?,?,?,1,datetime('now'))
             """,
-            (sid, line_c, round(l_net * (0.92 + (hash(sid) % 15) * 0.01), 1), 0.95),
+            (sid, line_c, round(l_net * (0.92 + (sid_hash % 15) * 0.01), 1), 0.95),
         )
         sel_model = "Croston-SBA" if inter_p >= 0.30 else ("LightGBM" if dcls.startswith("A") else "XGBoost")
         wape_b = round(14.5 + (hash(sid) % 90) * 0.1, 1)
@@ -470,13 +472,14 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
         for mid, usage in CATEGORY_BOM_MAP.get(cat, CATEGORY_BOM_MAP["零食"]):
             if mid in mat_name_map:
                 mname, munit = mat_name_map[mid]
+                mtype = mat_type_map.get(mid, "原料")
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO bom_items
                     (sku_id, sku_name, material_id, material_name, unit, usage_per_unit, scrap_rate, notes, parent_code, child_type, stage_name)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?)
                     """,
-                    (sid, sname, mid, mname, munit, usage, 0.015, "v14中型厂标准BOM", "", "包材" if mid >= "M-052" else "原料", "主线装配"),
+                    (sid, sname, mid, mname, munit, usage, 0.015, "v14中型厂标准BOM", "", mtype, "主线装配"),
                 )
 
         # 库存冷热极化：A类部分紧缺(0.45~0.9周)，B类均衡(1.4~2.8周)，C类部分偏高(3.2~5.5周)
@@ -532,7 +535,7 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
                     (lot_id, sku_id, warehouse_code, lot_no, mfg_date, expire_date, qty, qc_status, release_available_at, source_mo, updated_at)
                     VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now'))
                     """,
-                    (f"L-{sid}-{wh_code}", sid, wh_code, lot_no, mfg_d.isoformat(), exp_d.isoformat(), w_oh, "放行", mfg_d.isoformat(), "", ),
+                    (f"L-{sid}-{wh_code}", sid, wh_code, lot_no, mfg_d.isoformat(), exp_d.isoformat(), w_oh, "released", mfg_d.isoformat(), "", ),
                 )
 
     # 给既有 26 个 SKU 补齐 3 个新增分仓的 sku_warehouse_split / warehouse_sku_stock

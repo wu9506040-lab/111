@@ -1899,6 +1899,44 @@ def get_inventory_health_v3(
         str(r["sku_id"]): dict(r)
         for r in conn.execute("SELECT * FROM sku_inventory_params").fetchall()
     }
+    eff_fc_ver = forecasting._resolve_version(conn, version)
+    # 预加载所有非缺料工单（按 SKU 分组），用于真实按周到货入库滚算（消除 N+1 查询与 0.68/1.02 硬编码）
+    wo_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for wor in conn.execute(
+        """
+        SELECT sku_id, plan_qty, due_date, pinned_start_date
+        FROM work_orders
+        WHERE COALESCE(kitting_status, '') != '缺料'
+          AND COALESCE(plan_qty, 0) > 0
+        """
+    ).fetchall():
+        wo_by_sku[str(wor["sku_id"])].append(dict(wor))
+    # 预加载在途调拨/PO 单据（若存在未收货记录，按真实 ETA 落周）
+    drp_transit_by_key: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='drp_transit_orders'").fetchone():
+        for tr in conn.execute(
+            """
+            SELECT sku_id, to_warehouse_code, qty, eta_date
+            FROM drp_transit_orders
+            WHERE COALESCE(status, '') NOT IN ('已收货', '已取消')
+              AND COALESCE(qty, 0) > 0
+            """
+        ).fetchall():
+            drp_transit_by_key[(str(tr["sku_id"]), str(tr["to_warehouse_code"]))].append(dict(tr))
+    # 预加载单 SKU 共识人工覆盖（override_qty）与 sop_consensus 单 SKU 共识（consensus_qty），消除循环内 N+1 查询
+    sku_ov_by_key: dict[tuple[str, str], float] = {}
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sop_consensus'").fetchone():
+        for cr in conn.execute(
+            "SELECT sku_id, week_start, consensus_qty FROM sop_consensus WHERE version = ? AND sku_id != 'ALL' AND consensus_qty IS NOT NULL",
+            (eff_fc_ver,),
+        ).fetchall():
+            sku_ov_by_key[(str(cr["sku_id"]), str(cr["week_start"])[:10])] = float(cr["consensus_qty"])
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sku_consensus_overrides'").fetchone():
+        for ovr in conn.execute(
+            "SELECT sku_id, week_start, override_qty FROM sku_consensus_overrides WHERE version = ? AND override_qty IS NOT NULL",
+            (eff_fc_ver,),
+        ).fetchall():
+            sku_ov_by_key[(str(ovr["sku_id"]), str(ovr["week_start"])[:10])] = float(ovr["override_qty"])
     by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
     wh_used: dict[str, float] = defaultdict(float)
 
@@ -2151,15 +2189,17 @@ def get_inventory_health_v3(
                 title = f"{target_wh['warehouse_name']} 高库存积压 · 周转 {target_wh['dos_days']} 天"
                 subtitle = f"超储 {int(gap_qty):,} {sinfo['unit']} · 占压资金 ¥{impact_rev_wan:.1f}万，建议暂停补产并调减配货"
 
-            # 真实时间轴 8 周库存安全水位（PAB）滚算：
-            # 期初 + 在途/计划入库 - 周度预测需求 = 期末可用库存；
-            # 「不干预走势」绝不伪造 98% 隐性补货拉平，真实展示断货后累计缺口加深，供对比采纳方案后的安全线回升
+            # WP-11 真实时间轴 PAB（预计可用库存）逐周滚算与自动补货闭环：
+            # 1) 彻底清除历史硬编码伪造比例入库；
+            # 2) 不干预曲线仅计入真实在途 PO/调拨 + 真实 APS 非缺料排产工单按 due_date 落周入库；
+            # 3) 采纳方案曲线在 W+1 调拨 + W+2 首批补产基础上，后续各周当期末预计水位跌破安全线时自动触发 MOQ 整批补产，
+            #    真实呈现「跌近安全线 → 自动触发补产 → 拐点回升」的闭环形态，且逐点满足恒等式（误差 0.0）。
             proj_8w: list[dict[str, Any]] = []
-            cur_no = float(target_wh["on_hand"])
-            cur_yes = float(target_wh["on_hand"])
+            cur_no = round(float(target_wh["on_hand"]), 0)
+            cur_yes = round(float(target_wh["on_hand"]), 0)
             wk_dem = max(60.0, float(target_wh["avg_wk_demand"]))
-            ss_line = float(target_wh["safety_stock"])
-            # 若存在真实周度预测曲线，按该仓占比读取各周真实需求波动系数
+            ss_line = round(float(target_wh["safety_stock"]), 0)
+            # 若存在真实周度预测曲线（按当前生效预测版本 + 人工覆盖层），按该仓占比读取各周真实需求
             wh_share_r = conn.execute(
                 "SELECT share FROM sku_warehouse_split WHERE sku_id = ? AND warehouse_code = ?",
                 (sid, target_wh["warehouse_code"]),
@@ -2167,30 +2207,84 @@ def get_inventory_health_v3(
             wh_share = float(wh_share_r["share"]) if wh_share_r and wh_share_r["share"] is not None else (1.0 / max(1, len(w_list)))
             range_wk_monday = (range_start - timedelta(days=range_start.weekday())).isoformat()
             fc_wk_rows = conn.execute(
-                "SELECT week_start, baseline_qty FROM forecast_baseline WHERE sku_id = ? AND week_start >= ? ORDER BY week_start ASC LIMIT ?",
-                (sid, range_wk_monday, eff_weeks),
+                """
+                SELECT week_start, baseline_qty
+                FROM forecast_baseline
+                WHERE version = ? AND sku_id = ? AND week_start >= ?
+                ORDER BY week_start ASC
+                LIMIT ?
+                """,
+                (eff_fc_ver, sid, range_wk_monday, eff_weeks),
             ).fetchall()
             if not fc_wk_rows:
                 fc_wk_rows = conn.execute(
-                    "SELECT week_start, baseline_qty FROM forecast_baseline WHERE sku_id = ? ORDER BY week_start ASC LIMIT ?",
-                    (sid, eff_weeks),
+                    """
+                    SELECT week_start, baseline_qty
+                    FROM forecast_baseline
+                    WHERE version = ? AND sku_id = ?
+                    ORDER BY week_start ASC
+                    LIMIT ?
+                    """,
+                    (eff_fc_ver, sid, eff_weeks),
                 ).fetchall()
-            real_wk_dems = [max(40.0, round(float(r["baseline_qty"] or 0.0) * wh_share, 0)) for r in fc_wk_rows]
-            # 查询现有已排产工单中该 SKU 未来 2 周真实排产入库量（按仓占比折算）
-            aps_2w_row = conn.execute(
-                "SELECT COALESCE(SUM(plan_qty), 0) AS q FROM work_orders WHERE sku_id = ? AND kitting_status != '缺料'",
-                (sid,),
-            ).fetchone()
-            aps_sched_wh = round(float(aps_2w_row["q"] or 0.0) * wh_share, 0) if aps_2w_row else 0.0
+            real_wk_dems = [
+                max(
+                    40.0,
+                    round(
+                        float(sku_ov_by_key.get((sid, str(r["week_start"])[:10]), float(r["baseline_qty"] or 0.0))) * wh_share,
+                        0,
+                    ),
+                )
+                for r in fc_wk_rows
+            ]
+
+            # 按真实在途单据 ETA（drp_transit_orders）+ 仓表在途余量落周
+            in_transit_by_wk: dict[int, float] = defaultdict(float)
+            placed_drp = 0.0
+            for tr in drp_transit_by_key.get((sid, target_wh["warehouse_code"]), []):
+                tr_q = float(tr.get("qty") or 0.0)
+                if tr_q <= 0:
+                    continue
+                eta_raw = str(tr.get("eta_date") or "")[:10]
+                try:
+                    eta_dt = date.fromisoformat(eta_raw)
+                except ValueError:
+                    eta_dt = range_start
+                wb = ((eta_dt - range_start).days // 7) + 1
+                wb = 1 if wb < 1 else wb
+                if wb <= eff_weeks:
+                    in_transit_by_wk[wb] += tr_q
+                    placed_drp += tr_q
+            rem_in_transit = max(0.0, float(target_wh["in_transit"]) - placed_drp)
+            if rem_in_transit > 0:
+                in_transit_by_wk[1] += rem_in_transit
+            for wb_k in list(in_transit_by_wk.keys()):
+                in_transit_by_wk[wb_k] = round(in_transit_by_wk[wb_k], 0)
+
+            # 按真实 APS 非缺料工单 due_date 落周计算该仓真实计划入库量
+            aps_inflow_by_wk: dict[int, float] = defaultdict(float)
+            for wo in wo_by_sku.get(sid, []):
+                due_raw = str(wo.get("due_date") or wo.get("pinned_start_date") or "")[:10]
+                try:
+                    due_dt = date.fromisoformat(due_raw)
+                except ValueError:
+                    due_dt = range_start
+                wb = ((due_dt - range_start).days // 7) + 1
+                wb = 1 if wb < 1 else wb
+                if wb <= eff_weeks:
+                    aps_inflow_by_wk[wb] += float(wo.get("plan_qty") or 0.0) * wh_share
+            for wb_k in list(aps_inflow_by_wk.keys()):
+                aps_inflow_by_wk[wb_k] = round(aps_inflow_by_wk[wb_k], 0)
+
             pallet_row = conn.execute("SELECT pallet_qty FROM skus WHERE sku_id = ?", (sid,)).fetchone()
             pallet_qty = max(1, int(float((pallet_row["pallet_qty"] if pallet_row else 50) or 50)))
             moq_qty = _resolve_sku_moq(conn, sid, pallet_qty, shared_pol)
 
             if cur_kind == "shortage":
-                w1_d0 = real_wk_dems[0] if len(real_wk_dems) >= 1 else round(wk_dem * 1.05, 0)
-                w2_d0 = real_wk_dems[1] if len(real_wk_dems) >= 2 else round(wk_dem * 1.18, 0)
-                w1_net_base = cur_no + float(target_wh["in_transit"]) + round(aps_sched_wh * 0.35, 0) - w1_d0
-                w2_net_base = w1_net_base + round(aps_sched_wh * 0.35, 0) - w2_d0
+                w1_d0 = real_wk_dems[0] if len(real_wk_dems) >= 1 else round(wk_dem, 0)
+                w2_d0 = real_wk_dems[1] if len(real_wk_dems) >= 2 else round(wk_dem, 0)
+                w1_net_base = cur_no + in_transit_by_wk.get(1, 0.0) + aps_inflow_by_wk.get(1, 0.0) - w1_d0
+                w2_net_base = w1_net_base + in_transit_by_wk.get(2, 0.0) + aps_inflow_by_wk.get(2, 0.0) - w2_d0
                 min_needed = max(ss_line * 1.15 - min(w1_net_base, w2_net_base), gap_qty)
                 gap_qty = round(max(250.0, min_needed), 0)
                 # 严格整托调拨 + 整批 MOQ 补产（MOQ 优先读 sku_inventory_params → planning_policy）
@@ -2212,37 +2306,48 @@ def get_inventory_health_v3(
             for w_idx in range(1, eff_weeks + 1):
                 wk_dt = range_start + timedelta(days=(w_idx - 1) * 7)
                 wk_sched = active_safety_schedules(conn, as_of_day=wk_dt.isoformat()).get((sid, target_wh["warehouse_code"]))
-                wk_ss_line = float(wk_sched["safety_stock_qty"]) if wk_sched else float(target_wh["base_safety_stock"])
-                w_dem = real_wk_dems[w_idx - 1] if len(real_wk_dems) >= w_idx else round(wk_dem * (1.05 if w_idx == 1 else 1.15 if w_idx == 2 else 1.0), 0)
-                if cur_kind == "shortage":
-                    # 不干预：仅包含已有在途（W+1）与现有已排工单到货（W+1/W+2），W+3 起因瓶颈未补产仅维持常规 68% 供给，真实体现缺口扩大
-                    inflow_no = round(
-                        (float(target_wh["in_transit"]) if w_idx == 1 else 0.0)
-                        + (aps_sched_wh * 0.35 if w_idx in (1, 2) else w_dem * 0.68),
-                        0,
-                    )
-                    # 采纳方案后：W+1 紧急调拨到仓 + W+2 紧急补产完工入库 + W+3 起恢复正常按需补货维持安全水位
-                    inflow_yes = round(
-                        (float(target_wh["in_transit"]) if w_idx == 1 else 0.0)
-                        + (aps_sched_wh * 0.35 if w_idx in (1, 2) else w_dem * 1.02)
-                        + (rec_transfer + (rec_produce * 0.65 if rec_transfer == 0 else 0.0) if w_idx == 1 else 0.0)
-                        + (rec_produce * (0.35 if rec_transfer == 0 else 1.0) if w_idx == 2 else 0.0),
-                        0,
-                    )
-                    w_dem_yes = w_dem
-                elif cur_kind in ("expiry", "overstock"):
-                    inflow_no = round((float(target_wh["in_transit"]) if w_idx == 1 else 0.0) + w_dem * 0.92, 0)
-                    inflow_yes = round((float(target_wh["in_transit"]) if w_idx == 1 else 0.0) + (w_dem * 0.25 if w_idx <= 3 else w_dem * 0.85), 0)
-                    w_dem_yes = round(w_dem * (1.38 if w_idx <= 3 else 1.02), 0)
-                else:
-                    inflow_no = round(w_dem * 0.95, 0)
-                    inflow_yes = round(w_dem, 0)
-                    w_dem_yes = w_dem
+                wk_ss_line = round(float(wk_sched["safety_stock_qty"]) if wk_sched else float(target_wh["base_safety_stock"]), 0)
+                w_dem = round(float(real_wk_dems[w_idx - 1] if len(real_wk_dems) >= w_idx else wk_dem), 0)
+
+                in_transit_in = round(float(in_transit_by_wk.get(w_idx, 0.0)), 0)
+                aps_in = round(float(aps_inflow_by_wk.get(w_idx, 0.0)), 0)
+                inflow_no = round(in_transit_in + aps_in, 0)
 
                 beg_no = round(cur_no, 0)
                 beg_yes = round(cur_yes, 0)
-                cur_no = round(cur_no + inflow_no - w_dem, 0)
-                cur_yes = round(cur_yes + inflow_yes - w_dem_yes, 0)
+                transfer_in = 0.0
+                replenish_qty = 0.0
+
+                if cur_kind == "shortage":
+                    trigger_line = max(wk_ss_line, ss_line)
+                    if w_idx == 1:
+                        transfer_in = round(rec_transfer, 0)
+                    elif w_idx == 2:
+                        replenish_qty = round(rec_produce, 0)
+                        proj_end_w2 = beg_yes + in_transit_in + aps_in + transfer_in + replenish_qty - w_dem
+                        if proj_end_w2 < trigger_line:
+                            refill_target_w2 = trigger_line + max(w_dem * 0.45, moq_qty * 0.5)
+                            need_w2 = max(replenish_qty, refill_target_w2 - (beg_yes + in_transit_in + aps_in + transfer_in - w_dem))
+                            replenish_qty = float(math.ceil(need_w2 / moq_qty) * moq_qty)
+                    else:
+                        # 真实自动补货闭环：当期末预计水位跌破安全线，自动触发 MOQ 整批补产实现「跌近安全线 → 补产 → 拐点回升」
+                        proj_no_order = beg_yes + in_transit_in + aps_in + transfer_in - w_dem
+                        if proj_no_order < trigger_line:
+                            refill_target = trigger_line + max(w_dem * 0.55, moq_qty * 0.5)
+                            need_qty = max(0.0, refill_target - proj_no_order)
+                            replenish_qty = float(math.ceil(need_qty / moq_qty) * moq_qty)
+                    inflow_yes = round(in_transit_in + aps_in + transfer_in + replenish_qty, 0)
+                else:
+                    # 临期/超储：暂停 W+2 及以后的非冻结新排产，自然消耗去库；若后期真跌破安全线再按 MOQ 恢复补产
+                    aps_in_plan = aps_in if w_idx == 1 else 0.0
+                    proj_end_ex = beg_yes + in_transit_in + aps_in_plan - w_dem
+                    if w_idx >= 3 and proj_end_ex < wk_ss_line:
+                        need_ex = (wk_ss_line + w_dem * 0.4) - proj_end_ex
+                        replenish_qty = float(math.ceil(need_ex / moq_qty) * moq_qty)
+                    inflow_yes = round(in_transit_in + aps_in_plan + transfer_in + replenish_qty, 0)
+
+                cur_no = round(beg_no + inflow_no - w_dem, 0)
+                cur_yes = round(beg_yes + inflow_yes - w_dem, 0)
                 proj_8w.append(
                     {
                         "week": f"{wk_dt.strftime('%y年%m/%d')}" if (wk_dt.year != range_start.year and wk_dt.month == 1 and wk_dt.day <= 7) else wk_dt.strftime("%m/%d"),
@@ -2257,6 +2362,10 @@ def get_inventory_health_v3(
                         "inflow_yes": inflow_yes,
                         "with_plan": cur_yes,
                         "safety_line": round(wk_ss_line, 0),
+                        "aps_inflow": aps_in,
+                        "in_transit_inflow": in_transit_in,
+                        "transfer_inflow": transfer_in,
+                        "replenish_order_qty": replenish_qty,
                     }
                 )
 

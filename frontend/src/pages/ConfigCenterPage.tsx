@@ -63,6 +63,10 @@ interface Bootstrap {
     conversions: Dict[];
   }[];
   routes: { sku_id: string; operations: Dict[] }[];
+  processes?: Dict[];
+  process_line_compat?: Dict[];
+  line_rates?: Dict[];
+  line_rates_summary?: Dict;
   boms: { sku_id: string; items: Dict[] }[];
   analog_map: Dict[];
   customer_rules: Dict[];
@@ -305,6 +309,11 @@ export default function ConfigCenterPage() {
   const [downModal, setDownModal] = useState<Dict | null>(null);
   const [routeSku, setRouteSku] = useState('');
   const [routeOps, setRouteOps] = useState<Dict[]>([]);
+  const [matrixLineFilter, setMatrixLineFilter] = useState('ALL');
+  const [matrixSkuQuery, setMatrixSkuQuery] = useState('');
+  const [matrixRoleFilter, setMatrixRoleFilter] = useState<'all' | 'primary' | 'alt'>('all');
+  const [matrixDrafts, setMatrixDrafts] = useState<Record<string, { net_rate: string; is_enabled: boolean }>>({});
+  const [matrixAddForm, setMatrixAddForm] = useState({ sku_id: '', line_code: 'L1', net_rate: '120', is_primary: false, is_enabled: true });
   const [bomSku, setBomSku] = useState('');
   const [bomRows, setBomRows] = useState<Dict[]>([]);
   const [analogSku, setAnalogSku] = useState('');
@@ -465,6 +474,88 @@ export default function ConfigCenterPage() {
     () => [...(boot?.master.lines || [])].sort((a, b) => compareLineCode(a.line_code, b.line_code)),
     [boot],
   );
+  const filteredLineRates = useMemo(() => {
+    const q = matrixSkuQuery.trim().toLowerCase();
+    return [...(boot?.line_rates || [])]
+      .filter((r) => {
+        if (matrixLineFilter !== 'ALL' && txt(r.line_code) !== matrixLineFilter) return false;
+        if (matrixRoleFilter === 'primary' && !num(r.is_primary)) return false;
+        if (matrixRoleFilter === 'alt' && Boolean(num(r.is_primary))) return false;
+        if (q) {
+          const hay = `${txt(r.sku_id)} ${txt(r.sku_name)} ${txt(r.category)} ${txt(r.line_code)}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort(
+        (a, b) =>
+          compareLineCode(a.line_code, b.line_code) ||
+          num(b.is_primary) - num(a.is_primary) ||
+          txt(a.sku_id).localeCompare(txt(b.sku_id)),
+      );
+  }, [boot, matrixLineFilter, matrixSkuQuery, matrixRoleFilter]);
+
+  const saveSkuLineRateRow = async (row: Dict) => {
+    const key = `${txt(row.line_code)}@${txt(row.sku_id)}`;
+    const draft = matrixDrafts[key];
+    const nextRate = Number(draft ? draft.net_rate : row.net_rate);
+    const nextEnabled = draft ? draft.is_enabled : Boolean(num(row.is_enabled, 1));
+    if (!Number.isFinite(nextRate) || nextRate <= 0) {
+      pushToast('err', '请输入有效的正数节拍');
+      return;
+    }
+    setBusy(`rate-${key}`);
+    try {
+      await apiPut('/config-center/sku-line-rates', {
+        sku_id: txt(row.sku_id),
+        line_code: txt(row.line_code),
+        net_rate: nextRate,
+        is_primary: Boolean(num(row.is_primary)),
+        is_enabled: nextEnabled,
+        actor: currentUser.display_name,
+      });
+      pushToast('ok', `已更新 ${txt(row.line_code)} × ${txt(row.sku_id)} 节拍为 ${nextRate} ${_rateUom}（${nextEnabled ? '启用' : '停用'}）`);
+      setMatrixDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+      load();
+      refreshAll();
+    } catch (e) {
+      pushToast('err', e instanceof Error ? e.message : '工艺节拍保存失败');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const addSkuLineRateRow = async () => {
+    const sid = matrixAddForm.sku_id || txt(boot?.skus?.[0]?.sku_id);
+    const lc = matrixAddForm.line_code || txt(sortedLines[0]?.line_code, 'L1');
+    const rate = Number(matrixAddForm.net_rate);
+    if (!sid || !lc || !Number.isFinite(rate) || rate <= 0) {
+      pushToast('err', '请选择 SKU、产线并填写有效节拍');
+      return;
+    }
+    setBusy('rate-add');
+    try {
+      await apiPut('/config-center/sku-line-rates', {
+        sku_id: sid,
+        line_code: lc,
+        net_rate: rate,
+        is_primary: matrixAddForm.is_primary,
+        is_enabled: matrixAddForm.is_enabled,
+        actor: currentUser.display_name,
+      });
+      pushToast('ok', `已添加/更新 ${lc} × ${sid} 工艺节拍 ${rate} ${_rateUom}`);
+      load();
+      refreshAll();
+    } catch (e) {
+      pushToast('err', e instanceof Error ? e.message : '新增工艺节拍失败');
+    } finally {
+      setBusy('');
+    }
+  };
   const sortedAsymmetric = useMemo(
     () =>
       [...(boot?.master.asymmetric_changeover || [])].sort(
@@ -1173,6 +1264,7 @@ export default function ConfigCenterPage() {
             <div className="cc-row-actions">
               <div className="settings-subtabs">
                 <button type="button" className={`settings-subtab ${getSub('lines', 'list') === 'list' ? 'active' : ''}`} onClick={() => setSub('lines', 'list')}>产线列表 ({boot.master.lines.length})</button>
+                <button type="button" className={`settings-subtab ${getSub('lines', 'list') === 'matrix' ? 'active' : ''}`} onClick={() => setSub('lines', 'matrix')} data-cc-subtab="sku-line-matrix">(产线 × SKU) 工艺节拍矩阵 ({(boot.line_rates || []).length})</button>
                 <button type="button" className={`settings-subtab ${getSub('lines', 'list') === 'routing' ? 'active' : ''}`} onClick={() => setSub('lines', 'routing')}>工艺路线与节拍</button>
               </div>
               {getSub('lines', 'list') === 'list' && (
@@ -1259,6 +1351,192 @@ export default function ConfigCenterPage() {
                       </td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {tab === 'lines' && getSub('lines', 'list') === 'matrix' && (
+          <section className="card cc-card" id="cc-sku-line-matrix" data-cc-sku-line-matrix="1">
+            <div className="cc-card-head">
+              <div>
+                <h3>(产线 × SKU) 工艺节拍矩阵</h3>
+                <p>基于「工艺 → 兼容产线 → 单品独立节拍」正向建模；支持按产线/SKU 筛选、独立调整主线与兼容替代线节拍及启用开关。</p>
+              </div>
+              <div className="cc-row-actions">
+                <select className="text-input" value={matrixLineFilter} onChange={(e) => setMatrixLineFilter(e.target.value)} data-cc-matrix-line-filter>
+                  <option value="ALL">全部产线 ({sortedLines.length})</option>
+                  {sortedLines.map((l) => (
+                    <option key={txt(l.line_code)} value={txt(l.line_code)}>
+                      {txt(l.line_code)} {txt(l.line_name).replace(new RegExp(`^${txt(l.line_code)}\\s*`), '')}
+                    </option>
+                  ))}
+                </select>
+                <select className="text-input" value={matrixRoleFilter} onChange={(e) => setMatrixRoleFilter(e.target.value as 'all' | 'primary' | 'alt')}>
+                  <option value="all">主线 + 替代线</option>
+                  <option value="primary">仅主产线</option>
+                  <option value="alt">仅兼容替代线</option>
+                </select>
+                <input
+                  className="text-input"
+                  style={{ width: 180 }}
+                  placeholder="搜索 SKU / 品类…"
+                  value={matrixSkuQuery}
+                  onChange={(e) => setMatrixSkuQuery(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {(boot.processes || []).length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+                {(boot.processes || []).map((p) => {
+                  const pcode = txt(p.process_code);
+                  const compatLines = (boot.process_line_compat || [])
+                    .filter((c) => txt(c.process_code) === pcode)
+                    .map((c) => `${txt(c.line_code)}(${Math.round(num(c.eff_factor, 1) * 100)}%)`)
+                    .join(' / ');
+                  return (
+                    <span key={pcode} className="pill pill-neutral" title={txt(p.notes)}>
+                      <strong>{txt(p.process_name)}</strong>：{compatLines || '—'}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="cc-row-actions" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+              <select
+                className="text-input"
+                value={matrixAddForm.line_code}
+                onChange={(e) => setMatrixAddForm((f) => ({ ...f, line_code: e.target.value }))}
+              >
+                {sortedLines.map((l) => (
+                  <option key={txt(l.line_code)} value={txt(l.line_code)}>
+                    {txt(l.line_code)} {txt(l.line_name).replace(new RegExp(`^${txt(l.line_code)}\\s*`), '')}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="text-input"
+                value={matrixAddForm.sku_id || txt(skuChoices[0]?.sku_id)}
+                onChange={(e) => setMatrixAddForm((f) => ({ ...f, sku_id: e.target.value }))}
+              >
+                {skuChoices.map((s) => (
+                  <option key={txt(s.sku_id)} value={txt(s.sku_id)}>
+                    {txt(s.sku_id)} · {txt(s.sku_name)}
+                  </option>
+                ))}
+              </select>
+              <input
+                className="text-input tnum"
+                style={{ width: 96 }}
+                type="number"
+                step="0.5"
+                min="1"
+                value={matrixAddForm.net_rate}
+                onChange={(e) => setMatrixAddForm((f) => ({ ...f, net_rate: e.target.value }))}
+                placeholder={`节拍(${_rateUom})`}
+              />
+              <label className="cc-switch-row">
+                <input
+                  type="checkbox"
+                  checked={matrixAddForm.is_primary}
+                  onChange={(e) => setMatrixAddForm((f) => ({ ...f, is_primary: e.target.checked }))}
+                />
+                <span>主产线</span>
+              </label>
+              <button type="button" className="btn btn-xs btn-primary" disabled={busy === 'rate-add'} onClick={() => void addSkuLineRateRow()}>
+                {busy === 'rate-add' ? '保存中…' : '+ 维护兼容节拍'}
+              </button>
+            </div>
+
+            <div className="tbl-wrap" style={{ maxHeight: 460, overflowY: 'auto', overflowX: 'auto' }}>
+              <table className="tbl cc-table" style={{ width: '100%', tableLayout: 'fixed', fontSize: 12.5 }}>
+                <colgroup>
+                  <col style={{ width: '12%' }} />
+                  <col style={{ width: '27%' }} />
+                  <col style={{ width: '7%' }} />
+                  <col style={{ width: '11%' }} />
+                  <col style={{ width: '13%' }} />
+                  <col style={{ width: '9%' }} />
+                  <col style={{ width: '11%' }} />
+                  <col style={{ width: '10%' }} />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>产线</th>
+                    <th>SKU</th>
+                    <th>品类</th>
+                    <th>角色</th>
+                    <th>独立节拍({_rateUom})</th>
+                    <th>效率</th>
+                    <th>启用开关</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredLineRates.map((r) => {
+                    const key = `${txt(r.line_code)}@${txt(r.sku_id)}`;
+                    const draft = matrixDrafts[key];
+                    const curRate = draft ? draft.net_rate : txt(r.net_rate);
+                    const curEnabled = draft ? draft.is_enabled : Boolean(num(r.is_enabled, 1));
+                    const isDirty = Boolean(draft);
+                    return (
+                      <tr key={key}>
+                        <td style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}><strong>{txt(r.line_code)}</strong> {txt(r.line_name).replace(new RegExp(`^${txt(r.line_code)}\\s*`), '')}</td>
+                        <td style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`${txt(r.sku_id)} ${txt(r.sku_name)}`}><strong>{txt(r.sku_id)}</strong> {txt(r.sku_name)}</td>
+                        <td>{txt(r.category)}</td>
+                        <td>
+                          <span className={`pill ${num(r.is_primary) ? 'pill-ok' : 'pill-neutral'}`}>
+                            {num(r.is_primary) ? '主产线' : '替代线'}
+                          </span>
+                        </td>
+                        <td>
+                          <input
+                            className="text-input tnum"
+                            style={{ width: 72, padding: '4px 6px' }}
+                            type="number"
+                            step="0.5"
+                            min="1"
+                            value={curRate}
+                            onChange={(e) =>
+                              setMatrixDrafts((prev) => ({
+                                ...prev,
+                                [key]: { net_rate: e.target.value, is_enabled: curEnabled },
+                              }))
+                            }
+                          />
+                        </td>
+                        <td className="tnum">{fmtNum(num(r.eff_factor, 1) * 100, 1)}%</td>
+                        <td>
+                          <label className="cc-switch-row">
+                            <input
+                              type="checkbox"
+                              checked={curEnabled}
+                              onChange={(e) =>
+                                setMatrixDrafts((prev) => ({
+                                  ...prev,
+                                  [key]: { net_rate: curRate, is_enabled: e.target.checked },
+                                }))
+                              }
+                            />
+                            <span>{curEnabled ? '启用' : '停用'}</span>
+                          </label>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className={`btn btn-xs ${isDirty ? 'btn-primary' : 'btn-soft'}`}
+                            disabled={busy === `rate-${key}`}
+                            onClick={() => void saveSkuLineRateRow(r)}
+                          >
+                            {busy === `rate-${key}` ? '保存中…' : '保存'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

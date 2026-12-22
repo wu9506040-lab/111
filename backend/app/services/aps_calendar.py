@@ -70,14 +70,17 @@ def _normalize_wo_rates_and_hours(
     from backend.app.db.adapter import safe_execute_optional
 
     sku_line_rate_map: dict[tuple[str, str], tuple[float, float, str]] = {}
-    sl_cur = safe_execute_optional(conn, "SELECT sku_id, line_code, net_rate, eff_factor, updated_at FROM sku_line_rates")
+    sl_cur = safe_execute_optional(conn, "SELECT * FROM sku_line_rates")
     if sl_cur is not None:
         for r in sl_cur.fetchall():
-            sid = str(r["sku_id"] or "")
-            lc = str(r["line_code"] or "")
-            nr = float(r["net_rate"] or 0.0)
-            ef = float(r["eff_factor"] or 1.0)
-            upd = str(r["updated_at"] or "").strip()
+            rd = dict(r)
+            if "is_enabled" in rd and int(rd.get("is_enabled") if rd.get("is_enabled") is not None else 1) == 0:
+                continue
+            sid = str(rd.get("sku_id") or "")
+            lc = str(rd.get("line_code") or "")
+            nr = float(rd.get("net_rate") or 0.0)
+            ef = float(rd.get("eff_factor") or 1.0)
+            upd = str(rd.get("updated_at") or "").strip()
             if sid and lc and nr > 0:
                 sku_line_rate_map[(sid, lc)] = (nr, ef, upd)
 
@@ -127,6 +130,6 @@ def _normalize_wo_rates_and_hours(
         if eff_rate > 0:
             w["net_rate"] = round(eff_rate, 2)
             if qty > 0:
-                w["plan_hours"] = round(max(0.5, qty / eff_rate), 2)
+                w["plan_hours"] = round(max(0.25, qty / eff_rate), 2)
 
 

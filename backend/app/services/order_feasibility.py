@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import sqlite3
 from typing import Any
 import uuid
 
 from backend.app.core.industry_packs import get_platform_capabilities
+from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
-from backend.app.services import aps, lot_lifecycle, multimodal_parser, planning_policy, sop
+from backend.app.services import aps, lot_lifecycle, multimodal_parser, planning_policy, shelf_life, sop
 
 _CN_TZ = timezone(timedelta(hours=8))
 
@@ -23,6 +24,7 @@ def ensure_soft_peg_table(conn: sqlite3.Connection) -> None:
             sku_name TEXT NOT NULL DEFAULT '',
             customer TEXT NOT NULL DEFAULT '',
             channel TEXT NOT NULL DEFAULT '',
+            warehouse_code TEXT NOT NULL DEFAULT '',
             qty REAL NOT NULL,
             requested_due_date TEXT NOT NULL DEFAULT '',
             promised_date TEXT NOT NULL DEFAULT '',
@@ -34,6 +36,9 @@ def ensure_soft_peg_table(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(atp_soft_pegs)").fetchall()}
+    if "warehouse_code" not in cols:
+        conn.execute("ALTER TABLE atp_soft_pegs ADD COLUMN warehouse_code TEXT NOT NULL DEFAULT ''")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_atp_soft_pegs_sku_st ON atp_soft_pegs(sku_id, status, expires_at)")
 
 
@@ -47,13 +52,77 @@ def _expire_stale_pegs(conn: sqlite3.Connection) -> int:
     return int(cur.rowcount or 0)
 
 
-def get_active_soft_peg_qty(conn: sqlite3.Connection, sku_id: str) -> float:
+def get_active_soft_peg_qty(conn: sqlite3.Connection, sku_id: str, warehouse_code: str = "") -> float:
     _expire_stale_pegs(conn)
-    row = conn.execute(
-        "SELECT COALESCE(SUM(qty), 0) AS q FROM atp_soft_pegs WHERE sku_id = ? AND status IN ('reserved', 'confirmed')",
-        (sku_id,),
-    ).fetchone()
+    wh = (warehouse_code or "").strip().upper()
+    if wh:
+        row = conn.execute(
+            """
+            SELECT COALESCE(SUM(qty), 0) AS q
+            FROM atp_soft_pegs
+            WHERE sku_id = ? AND status IN ('reserved', 'confirmed')
+              AND (warehouse_code = ? OR COALESCE(warehouse_code, '') = '')
+            """,
+            (sku_id, wh),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(qty), 0) AS q FROM atp_soft_pegs WHERE sku_id = ? AND status IN ('reserved', 'confirmed')",
+            (sku_id,),
+        ).fetchone()
     return float(row["q"] or 0.0) if row else 0.0
+
+
+def _current_on_hand_for_peg(conn: sqlite3.Connection, sku_id: str, warehouse_code: str = "") -> float:
+    """在事务内读取 SKU（或指定仓库）当前现货库存，用于原子防超卖校验。"""
+    wh = (warehouse_code or "").strip().upper()
+    has_ws = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='warehouse_sku_stock'").fetchone())
+    if has_ws:
+        if wh:
+            ws_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM warehouse_sku_stock WHERE sku_id = ? AND warehouse_code = ?",
+                    (sku_id, wh),
+                ).fetchone()[0]
+                or 0
+            )
+            if ws_cnt > 0:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(on_hand), 0) AS oh FROM warehouse_sku_stock WHERE sku_id = ? AND warehouse_code = ?",
+                    (sku_id, wh),
+                ).fetchone()
+                return float(row["oh"] or 0.0) if row else 0.0
+        else:
+            ws_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM warehouse_sku_stock WHERE sku_id = ?",
+                    (sku_id,),
+                ).fetchone()[0]
+                or 0
+            )
+            if ws_cnt > 0:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(on_hand), 0) AS oh FROM warehouse_sku_stock WHERE sku_id = ?",
+                    (sku_id,),
+                ).fetchone()
+                return float(row["oh"] or 0.0) if row else 0.0
+    if not wh and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finished_goods_inventory'").fetchone():
+        fg = conn.execute("SELECT COALESCE(SUM(on_hand), 0) AS oh FROM finished_goods_inventory WHERE sku_id = ?", (sku_id,)).fetchone()
+        if fg is not None:
+            return float(fg["oh"] or 0.0)
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_lots'").fetchone():
+        if wh:
+            lr = conn.execute(
+                "SELECT COALESCE(SUM(qty), 0) AS oh FROM inventory_lots WHERE sku_id = ? AND warehouse_code = ? AND qc_status IN ('released', '放行', '已放行')",
+                (sku_id, wh),
+            ).fetchone()
+        else:
+            lr = conn.execute(
+                "SELECT COALESCE(SUM(qty), 0) AS oh FROM inventory_lots WHERE sku_id = ? AND qc_status IN ('released', '放行', '已放行')",
+                (sku_id,),
+            ).fetchone()
+        return float(lr["oh"] or 0.0) if lr else 0.0
+    return 0.0
 
 
 def list_soft_pegs(conn: sqlite3.Connection, *, sku_id: str | None = None, active_only: bool = True) -> list[dict[str, Any]]:
@@ -80,6 +149,7 @@ def create_soft_peg(
     qty: float,
     customer: str = "",
     channel: str = "",
+    warehouse_code: str = "",
     requested_due_date: str = "",
     promised_date: str = "",
     ttl_hours: float | None = None,
@@ -89,12 +159,24 @@ def create_soft_peg(
     ensure_soft_peg_table(conn)
     _expire_stale_pegs(conn)
     sid = sku_id.strip().upper()
+    wh = (warehouse_code or "").strip().upper()
     q = float(qty)
     if q <= 0:
         raise ValueError("预占数量必须大于 0")
     sku_row = conn.execute("SELECT sku_name FROM skus WHERE sku_id = ?", (sid,)).fetchone()
     if sku_row is None:
         raise ValueError(f"系统中不存在商品编码 {sid}")
+
+    # WP-13: 事务内原子防超卖校验 available = on_hand - SUM(active soft_pegs)
+    on_hand = _current_on_hand_for_peg(conn, sid, wh)
+    already_pegged = get_active_soft_peg_qty(conn, sid, wh)
+    available = round(max(0.0, on_hand - already_pegged), 4)
+    if q > available + 1e-6:
+        scope_label = f"{sid} @ {wh}" if wh else sid
+        raise ValueError(
+            f"ATP 超卖拦截：{scope_label} 当前可预占现货仅剩 {available:,.1f} 箱"
+            f"（在库 {on_hand:,.1f} 箱 − 已有有效预占 {already_pegged:,.1f} 箱），无法再预占 {q:,.1f} 箱"
+        )
 
     pack = get_platform_capabilities(conn)
     eff_ttl = float(ttl_hours if ttl_hours is not None else pack["params"].get("soft_peg_ttl_hours", 24))
@@ -107,8 +189,8 @@ def create_soft_peg(
     conn.execute(
         """
         INSERT INTO atp_soft_pegs
-        (peg_id, sku_id, sku_name, customer, channel, qty, requested_due_date, promised_date, status, expires_at, created_by, created_at, note)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?)
+        (peg_id, sku_id, sku_name, customer, channel, warehouse_code, qty, requested_due_date, promised_date, status, expires_at, created_by, created_at, note)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?)
         """,
         (
             peg_id,
@@ -116,6 +198,7 @@ def create_soft_peg(
             str(sku_row["sku_name"]),
             customer or "未命名客户",
             channel,
+            wh,
             round(q, 1),
             requested_due_date,
             promised_date or requested_due_date,
@@ -130,17 +213,20 @@ def create_soft_peg(
         actor=actor,
         action_type="创建ATP临时预占",
         target_obj=f"{peg_id} ({sid})",
-        before_val="",
-        after_val=f"预占 {q:,.0f} · 有效期至 {expires_at}",
+        before_val=f"剩余可预占 {available:,.1f}",
+        after_val=f"预占 {q:,.0f} · 剩余 {max(0.0, available - q):,.1f} · 有效期至 {expires_at}",
         approval_status="已生效",
         notes=note or f"客户 {customer} 接单评估临时锁库防超卖",
     )
+    bump_write_version(conn)
     return {
         "peg_id": peg_id,
         "sku_id": sid,
         "sku_name": str(sku_row["sku_name"]),
         "customer": customer or "未命名客户",
+        "warehouse_code": wh,
         "qty": round(q, 1),
+        "remaining_available": round(max(0.0, available - q), 1),
         "status": "reserved",
         "expires_at": expires_at,
         "created_at": created_at,
@@ -225,10 +311,17 @@ def evaluate_order_feasibility(
     ccy = str(pack["uom"].get("currency_symbol") or "¥")
 
     policy = planning_policy.get_shared_policy(conn)["policy"]
-    acc_ratio = float(policy.get("shelf_life_acceptance_ratio", 0.333)) if caps.get("cap_lot_lifecycle", True) else 0.0
+    eff_channel = str(parsed.get("channel") or sku_row["main_channel"] or "")
+    if caps.get("cap_lot_lifecycle", True):
+        ch_ratio, _ch_desc = shelf_life.resolve_channel_threshold_from_db(conn, eff_channel)
+        acc_ratio = float(ch_ratio if ch_ratio > 0 else policy.get("shelf_life_acceptance_ratio", 0.333))
+    else:
+        acc_ratio = 0.0
 
-    # 1. 全网多仓效期感知 + 放行门禁 + Soft-Peg 预占扣减
+    # 1. 全网多仓效期感知（按批号逐批扣减，不因单批临期作废整仓）+ 放行门禁 + Soft-Peg 预占扣减
     sop.ensure_inventory_health_seeded(conn)
+    as_of_dt = lot_lifecycle._as_of_date(conn)
+    sku_total_life = max(30, int(sku_row["shelf_life_days"] or 180))
     wh_rows = conn.execute(
         """
         SELECT warehouse_code, on_hand, in_transit, safety_stock, avg_wk_demand,
@@ -239,37 +332,97 @@ def evaluate_order_feasibility(
         (sku_id,),
     ).fetchall()
 
+    lots_by_wh: dict[str, list[dict[str, Any]]] = {}
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_lots'").fetchone():
+        for lr in conn.execute(
+            "SELECT * FROM inventory_lots WHERE sku_id = ? AND qty > 0 ORDER BY expire_date ASC",
+            (sku_id,),
+        ).fetchall():
+            lots_by_wh.setdefault(str(lr["warehouse_code"]), []).append(dict(lr))
+
     total_on_hand = 0.0
     usable_on_hand = 0.0
     near_expiry_excluded = 0.0
+    qa_hold_blocked = 0.0
     total_safety = 0.0
     total_in_transit = 0.0
     avg_wk_dem = 0.0
+    seen_whs: set[str] = set()
+
     for wr in wh_rows:
+        wcode = str(wr["warehouse_code"])
+        seen_whs.add(wcode)
         oh = float(wr["on_hand"] or 0.0)
         it = float(wr["in_transit"] or 0.0)
         ss = float(wr["safety_stock"] or 0.0)
         rem = int(wr["min_shelf_life_days"] or 90)
-        tot = max(30, int(wr["total_shelf_life_days"] or 180))
-        total_on_hand += oh
+        tot = max(30, int(wr["total_shelf_life_days"] or sku_total_life))
         total_in_transit += it
         total_safety += ss
         avg_wk_dem += float(wr["avg_wk_demand"] or 0.0)
-        if acc_ratio > 0 and (rem / tot) < acc_ratio:
-            near_expiry_excluded += oh
-        else:
-            usable_on_hand += oh
 
-    qa_hold_blocked = (
-        float(lot_lifecycle.get_qa_hold_qty_map(conn, sku_id=sku_id).get(sku_id, 0.0))
-        if caps.get("cap_release_gate", True)
-        else 0.0
-    )
+        wh_lots = lots_by_wh.get(wcode)
+        if wh_lots:
+            lot_sum = 0.0
+            for lt in wh_lots:
+                l_qty = float(lt.get("qty") or 0.0)
+                if l_qty <= 0:
+                    continue
+                lot_sum += l_qty
+                if caps.get("cap_release_gate", True) and lot_lifecycle._is_hold_status(lt.get("qc_status")):
+                    qa_hold_blocked += l_qty
+                    continue
+                try:
+                    exp_dt = date.fromisoformat(str(lt.get("expire_date") or "")[:10])
+                    l_rem = (exp_dt - as_of_dt).days
+                except ValueError:
+                    l_rem = tot
+                if l_rem <= 0 or (acc_ratio > 0 and (l_rem / float(tot)) < acc_ratio):
+                    near_expiry_excluded += l_qty
+                else:
+                    usable_on_hand += l_qty
+            # 若 warehouse_sku_stock 账面在库高于已登记批次合计（存在未拆批常规现货），按仓常规效期计入可用库存避免误丢现货
+            untracked_oh = max(0.0, oh - lot_sum)
+            if untracked_oh > 0:
+                if acc_ratio > 0 and (rem / float(tot)) < acc_ratio:
+                    near_expiry_excluded += untracked_oh
+                else:
+                    usable_on_hand += untracked_oh
+            total_on_hand += max(oh, lot_sum)
+        else:
+            total_on_hand += oh
+            if acc_ratio > 0 and (rem / float(tot)) < acc_ratio:
+                near_expiry_excluded += oh
+            else:
+                usable_on_hand += oh
+
+    # 补充仅有 inventory_lots 记录但尚未建 warehouse_sku_stock 行的仓
+    for wcode, wh_lots in lots_by_wh.items():
+        if wcode in seen_whs:
+            continue
+        for lt in wh_lots:
+            l_qty = float(lt.get("qty") or 0.0)
+            if l_qty <= 0:
+                continue
+            total_on_hand += l_qty
+            if caps.get("cap_release_gate", True) and lot_lifecycle._is_hold_status(lt.get("qc_status")):
+                qa_hold_blocked += l_qty
+                continue
+            try:
+                exp_dt = date.fromisoformat(str(lt.get("expire_date") or "")[:10])
+                l_rem = (exp_dt - as_of_dt).days
+            except ValueError:
+                l_rem = sku_total_life
+            if l_rem <= 0 or (acc_ratio > 0 and (l_rem / float(sku_total_life)) < acc_ratio):
+                near_expiry_excluded += l_qty
+            else:
+                usable_on_hand += l_qty
+
     active_soft_pegs_qty = get_active_soft_peg_qty(conn, sku_id) if caps.get("cap_soft_peg", True) else 0.0
 
-    raw_free_fg = round(max(0.0, usable_on_hand - total_safety - qa_hold_blocked - active_soft_pegs_qty), 1)
+    # usable_on_hand 已在逐批核验中剔除临期与待检（qa_hold），不再重复扣减 qa_hold_blocked
+    raw_free_fg = round(max(0.0, usable_on_hand - total_safety - active_soft_pegs_qty), 1)
     from backend.app.services import allocation as alloc_svc
-    eff_channel = str(parsed.get("channel") or sku_row["main_channel"] or "")
     alloc_info = alloc_svc.get_channel_allocation_cap(
         conn,
         sku_id=sku_id,
@@ -286,7 +439,7 @@ def evaluate_order_feasibility(
     need_produce_qty = round(max(0.0, qty - from_stock_qty), 1)
     dos_days = round(total_on_hand / max(avg_wk_dem / 7.0, 0.1), 1) if avg_wk_dem > 0 else 99.0
 
-    # 2. 多级 BOM + 已审批替代料齐套检查（针对需新生产数量）
+    # 2. 多级 BOM + 已审批替代料齐套检查（WP-13: 原料 ATP 扣减安全库存 + 已有在制/未完工工单占用）
     bom_graph = sop._load_bom_graph(conn)
     inv_map = {
         str(r["material_id"]): dict(r)
@@ -296,6 +449,26 @@ def evaluate_order_feasibility(
         str(r["material_id"]): dict(r)
         for r in conn.execute("SELECT * FROM material_alternates").fetchall()
     }
+    wo_allocated_mat: dict[str, float] = {}
+    if need_produce_qty > 0 and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_orders'").fetchone():
+        wo_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(work_orders)").fetchall()}
+        comp_expr = "COALESCE(completed_qty, 0)" if "completed_qty" in wo_cols else "0.0"
+        exec_filter = (
+            "AND COALESCE(exec_status, '未开工') NOT IN ('已完工', '已关闭', '已取消', '已完成')"
+            if "exec_status" in wo_cols
+            else ""
+        )
+        open_wos = conn.execute(
+            f"SELECT sku_id, plan_qty, {comp_expr} AS comp_qty FROM work_orders WHERE plan_qty > 0 {exec_filter}"
+        ).fetchall()
+        for wo in open_wos:
+            rem_wo_qty = max(0.0, float(wo["plan_qty"] or 0.0) - float(wo["comp_qty"] or 0.0))
+            if rem_wo_qty <= 0:
+                continue
+            for wo_leaf in sop._explode_bom_recursive(bom_graph, str(wo["sku_id"]), rem_wo_qty):
+                wmid = str(wo_leaf["material_id"])
+                wo_allocated_mat[wmid] = wo_allocated_mat.get(wmid, 0.0) + float(wo_leaf["req_qty"] or 0.0)
+
     shortage_items: list[dict[str, Any]] = []
     alternate_options: list[dict[str, Any]] = []
     latest_eta = ""
@@ -306,10 +479,13 @@ def evaluate_order_feasibility(
             st = inv_map.get(mid)
             if not st:
                 continue
-            avail = float(st["on_hand"] or 0.0)
+            gross_supply = float(st["on_hand"] or 0.0)
             eta = str(st["eta_date"] or "")
             if eta and eta <= due_date:
-                avail += float(st["in_transit"] or 0.0)
+                gross_supply += float(st["in_transit"] or 0.0)
+            mat_safety = float(st.get("safety_stock") or 0.0)
+            mat_wo_alloc = round(float(wo_allocated_mat.get(mid, 0.0)), 2)
+            avail = max(0.0, gross_supply - mat_safety - mat_wo_alloc)
             if avail + 1e-6 < req:
                 gap = round(req - avail, 1)
                 alt = alt_map.get(mid)
@@ -331,6 +507,9 @@ def evaluate_order_feasibility(
                     "material_name": st["material_name"],
                     "required": req,
                     "available": round(avail, 1),
+                    "gross_supply": round(gross_supply, 1),
+                    "safety_stock": round(mat_safety, 1),
+                    "wo_allocated": round(mat_wo_alloc, 1),
                     "gap": gap,
                     "unit": st["unit"],
                     "eta_date": eta or "无在途",

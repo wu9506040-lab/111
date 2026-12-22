@@ -49,11 +49,18 @@ def ensure_intervention_table(conn: sqlite3.Connection) -> None:
             net_rate REAL NOT NULL DEFAULT 60.0,
             eff_factor REAL NOT NULL DEFAULT 1.0,
             is_primary INTEGER NOT NULL DEFAULT 0,
+            is_enabled INTEGER NOT NULL DEFAULT 1,
             updated_at TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (sku_id, line_code)
         )
         """
     )
+    try:
+        slr_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(sku_line_rates)").fetchall()}
+        if "is_enabled" not in slr_cols:
+            conn.execute("ALTER TABLE sku_line_rates ADD COLUMN is_enabled INTEGER NOT NULL DEFAULT 1")
+    except Exception:
+        pass
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS line_daily_calendar (
@@ -104,37 +111,105 @@ def _snapshot_before_aps_mutation(conn: sqlite3.Connection, action_label: str, t
     )
 
 
+def _is_category_compatible(sku_cat: str, line_cat: str) -> bool:
+    """判断 SKU 品类与产线品类是否工艺兼容（严禁跨不兼容品类配对，如饮料线配坚果）。"""
+    sc = str(sku_cat or "").strip()
+    lc = str(line_cat or "").strip()
+    if lc in ("通用", "备用"):
+        return True
+    if not sc or not lc:
+        return False
+    return sc == lc or (sc in lc) or (lc in sc)
+
+
 def get_sku_line_rates(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
-    """读取全部 SKU × 产线独立工艺节拍（未单独覆写时回退产线标准节拍，备线默认 0.88x 换线效率系数）。"""
+    """读取全部 SKU × 工艺兼容产线独立节拍（严禁生成全量 0.88x 假笛卡尔积）：
+    1. 优先读取 sku_line_rates 实表记录（严格尊重 is_enabled = 1）；
+    2. 若存在 process_line_compat / processes 工艺兼容表，仅对工艺兼容产线补齐备线节拍；
+    3. 否则仅对主产线及同品类/通用产线补齐回退节拍，绝不把饮料线与坚果/糕点等不兼容工艺拼在一起。
+    """
+    from backend.app.db.adapter import safe_execute_optional
+
     ensure_intervention_table(conn)
     lines = {
         str(r["line_code"]): {
             "line_name": str(r["line_name"]),
+            "category": str(r["category"] or ""),
             "net_rate": float(r["net_rate"] or 60.0),
             "hours_per_day": float(r["hours_per_day"] or 8.0),
         }
-        for r in conn.execute("SELECT line_code, line_name, net_rate, hours_per_day FROM production_lines").fetchall()
+        for r in conn.execute("SELECT line_code, line_name, category, net_rate, hours_per_day FROM production_lines").fetchall()
     }
     skus = [
         dict(r)
-        for r in conn.execute("SELECT sku_id, sku_name, main_line, category FROM skus WHERE status != '停产' ORDER BY sku_id").fetchall()
+        for r in conn.execute("SELECT * FROM skus WHERE status != '停产' ORDER BY sku_id").fetchall()
     ]
     stored: dict[tuple[str, str], dict[str, Any]] = {}
     for r in conn.execute("SELECT * FROM sku_line_rates").fetchall():
-        stored[(str(r["sku_id"]), str(r["line_code"]))] = dict(r)
+        rd = dict(r)
+        stored[(str(rd["sku_id"]), str(rd["line_code"]))] = rd
+
+    # 可选读取 WP-13 process_line_compat + processes 工艺兼容映射
+    compat_by_process: dict[str, set[str]] = defaultdict(set)
+    compat_by_category: dict[str, set[str]] = defaultdict(set)
+    proc_cur = safe_execute_optional(
+        conn,
+        """
+        SELECT plc.process_code, plc.line_code, COALESCE(plc.is_enabled, 1) AS is_enabled,
+               COALESCE(p.category, '') AS category
+        FROM process_line_compat plc
+        LEFT JOIN processes p ON p.process_code = plc.process_code
+        """,
+    )
+    if proc_cur is not None:
+        for r in proc_cur.fetchall():
+            rd = dict(r)
+            if int(rd.get("is_enabled") if rd.get("is_enabled") is not None else 1) == 0:
+                continue
+            pcode = str(rd.get("process_code") or "").strip()
+            lcode = str(rd.get("line_code") or "").strip()
+            pcat = str(rd.get("category") or "").strip()
+            if pcode and lcode:
+                compat_by_process[pcode].add(lcode)
+            if pcat and lcode:
+                compat_by_category[pcat].add(lcode)
 
     rates_map: dict[str, dict[str, Any]] = {}
     for s in skus:
         sid = str(s["sku_id"])
-        ml = str(s["main_line"] or "")
-        for lc, linfo in lines.items():
+        ml = str(s.get("main_line") or "")
+        sku_cat = str(s.get("category") or "")
+        sku_proc = str(s.get("process_code") or "").strip()
+
+        # 确定该 SKU 真正工艺兼容的产线集合
+        allowed_lines: set[str] = set()
+        if ml and ml in lines:
+            allowed_lines.add(ml)
+        if sku_proc and sku_proc in compat_by_process:
+            allowed_lines.update(lc for lc in compat_by_process[sku_proc] if lc in lines)
+        elif sku_cat and sku_cat in compat_by_category:
+            allowed_lines.update(lc for lc in compat_by_category[sku_cat] if lc in lines)
+        else:
+            for lc, linfo in lines.items():
+                if _is_category_compatible(sku_cat, linfo["category"]):
+                    allowed_lines.add(lc)
+        # 显式存在于 sku_line_rates 且启用的记录始终纳入
+        for (st_sid, st_lc), rec in stored.items():
+            if st_sid == sid and st_lc in lines:
+                if int(rec.get("is_enabled") if rec.get("is_enabled") is not None else 1) != 0:
+                    allowed_lines.add(st_lc)
+
+        for lc in sorted(allowed_lines):
+            linfo = lines[lc]
             rec = stored.get((sid, lc))
-            is_primary = lc == ml
+            if rec is not None and int(rec.get("is_enabled") if rec.get("is_enabled") is not None else 1) == 0:
+                continue
+            is_primary = (lc == ml) or bool(rec and int(rec.get("is_primary") or 0) == 1)
             if rec:
                 net_rate = round(float(rec["net_rate"] or linfo["net_rate"]), 2)
                 eff_factor = round(float(rec["eff_factor"] or 1.0), 3)
             else:
-                eff_factor = 1.0 if is_primary else 0.88
+                eff_factor = 1.0 if is_primary else 0.90
                 net_rate = round(linfo["net_rate"] * eff_factor, 2)
             rates_map[f"{sid}@{lc}"] = {
                 "sku_id": sid,
@@ -144,6 +219,7 @@ def get_sku_line_rates(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
                 "net_rate": net_rate,
                 "eff_factor": eff_factor,
                 "is_primary": is_primary,
+                "is_enabled": True,
                 "daily_capacity_cases": round(net_rate * linfo["hours_per_day"], 0),
                 "is_custom": rec is not None,
             }
@@ -376,7 +452,7 @@ def update_line_capacity(
     wo_rows = conn.execute("SELECT mo_id, plan_qty FROM work_orders WHERE line_code = ?", (lc,)).fetchall()
     for w in wo_rows:
         qty = float(w["plan_qty"] or 0.0)
-        new_hours = round(max(2.0, qty / max(new_rate, 1.0)), 1)
+        new_hours = round(max(0.25, qty / max(new_rate, 1.0)), 2)
         conn.execute(
             "UPDATE work_orders SET plan_hours = ?, net_rate = ? WHERE mo_id = ?",
             (new_hours, new_rate, str(w["mo_id"])),
@@ -984,8 +1060,8 @@ def apply_wo_intervention(
         if split_qty > 0 and split_qty < cur_qty:
             rem_qty = round(cur_qty - split_qty, 0)
             ratio = split_qty / max(cur_qty, 1.0)
-            first_h = round(max(2.0, cur_hours * ratio), 1)
-            rem_h = round(max(2.0, cur_hours - first_h), 1)
+            first_h = round(max(0.25, cur_hours * ratio), 2)
+            rem_h = round(max(0.25, cur_hours - first_h), 2)
             conn.execute(
                 "UPDATE work_orders SET plan_qty = ?, plan_hours = ? WHERE mo_id = ?",
                 (round(split_qty, 0), first_h, mo_id),
@@ -1353,7 +1429,7 @@ def drag_move_work_order(
         new_hours = round(old_hours, 1)
     else:
         new_rate = round(float(rate_info["net_rate"]) if rate_info else float(lrow["net_rate"] or 60.0), 1)
-        new_hours = round(max(1.5, plan_qty / max(new_rate, 1.0)), 1)
+        new_hours = round(max(0.25, plan_qty / max(new_rate, 1.0)), 2)
     new_due = (target_due_date.strip()[:10] if (target_due_date and target_due_date.strip()) else str(wo["due_date"]))
     snapped_h = round(max(0.0, min(16.0, float(target_start_hour))), 1) if target_start_hour is not None else None
 
@@ -1461,7 +1537,7 @@ def update_work_order_qty_or_lock(
     rates = get_sku_line_rates(conn)
     rinfo = rates.get(f"{wo['sku_id']}@{wo['line_code']}")
     rate_val = float(rinfo["net_rate"]) if rinfo else float(wo["net_rate"] or 60.0)
-    new_hours = round(max(1.5, eff_qty / max(rate_val, 1.0)), 1)
+    new_hours = round(max(0.25, eff_qty / max(rate_val, 1.0)), 2)
 
     conn.execute(
         "UPDATE work_orders SET plan_qty = ?, plan_hours = ?, net_rate = ?, is_locked = ? WHERE mo_id = ?",
@@ -1498,10 +1574,11 @@ def update_sku_line_rate(
     line_code: str,
     net_rate: float | None = None,
     eff_factor: float | None = None,
+    is_enabled: bool | None = None,
     factory: str = "all",
     actor: str = "排程员",
 ) -> dict[str, Any]:
-    """调整 SKU × 产线生产节拍/效率系数：实时重算该产线下该 SKU 全部工单工时（调大条变窄，调小条变宽）。"""
+    """调整 SKU × 产线生产节拍/效率系数及启用开关：实时重算该产线下该 SKU 全部工单工时（调大条变窄，调小条变宽）。"""
     from backend.app.services import aps
 
     ensure_intervention_table(conn)
@@ -1514,6 +1591,10 @@ def update_sku_line_rate(
     if srow is None:
         raise ValueError(f"未找到 SKU {sid}")
 
+    existing_slr = conn.execute(
+        "SELECT net_rate, eff_factor, is_enabled FROM sku_line_rates WHERE sku_id = ? AND line_code = ?",
+        (sid, lc),
+    ).fetchone()
     line_base_rate = float(lrow["net_rate"] or 60.0)
     if net_rate is not None and float(net_rate) > 0:
         new_rate = round(max(5.0, min(1000.0, float(net_rate))), 2)
@@ -1521,26 +1602,35 @@ def update_sku_line_rate(
     elif eff_factor is not None and float(eff_factor) > 0:
         new_eff = round(max(0.3, min(2.5, float(eff_factor))), 3)
         new_rate = round(max(5.0, line_base_rate * new_eff), 2)
+    elif is_enabled is not None:
+        new_rate = round(float(existing_slr["net_rate"]) if existing_slr else line_base_rate, 2)
+        new_eff = round(float(existing_slr["eff_factor"]) if existing_slr else 1.0, 3)
     else:
         raise ValueError("请指定有效的节拍（箱/h）或效率系数")
+
+    eff_enabled = (
+        (1 if is_enabled else 0)
+        if is_enabled is not None
+        else (int(existing_slr["is_enabled"]) if (existing_slr is not None and existing_slr["is_enabled"] is not None) else 1)
+    )
 
     snap_id = _snapshot_before_aps_mutation(conn, f"调整SKU工艺节拍：{sid}@{lc} → {new_rate}箱/h", f"{sid}@{lc}", actor)
     ts = now_iso()
     conn.execute(
         """
-        INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
-        VALUES (?,?,?,?,?,?)
+        INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, is_enabled, updated_at)
+        VALUES (?,?,?,?,?,?,?)
         ON CONFLICT(sku_id, line_code) DO UPDATE SET
-            net_rate=excluded.net_rate, eff_factor=excluded.eff_factor, updated_at=excluded.updated_at
+            net_rate=excluded.net_rate, eff_factor=excluded.eff_factor, is_enabled=excluded.is_enabled, updated_at=excluded.updated_at
         """,
-        (sid, lc, new_rate, new_eff, 1 if str(srow["main_line"]) == lc else 0, ts),
+        (sid, lc, new_rate, new_eff, 1 if str(srow["main_line"]) == lc else 0, eff_enabled, ts),
     )
 
     wo_rows = conn.execute("SELECT mo_id, plan_qty, plan_hours FROM work_orders WHERE sku_id = ? AND line_code = ?", (sid, lc)).fetchall()
     updated_mos: list[str] = []
     for w in wo_rows:
         qty = float(w["plan_qty"] or 0.0)
-        new_h = round(max(1.5, qty / max(new_rate, 1.0)), 1)
+        new_h = round(max(0.25, qty / max(new_rate, 1.0)), 2)
         conn.execute("UPDATE work_orders SET plan_hours = ?, net_rate = ? WHERE mo_id = ?", (new_h, new_rate, str(w["mo_id"])))
         updated_mos.append(str(w["mo_id"]))
 
@@ -2122,8 +2212,10 @@ def create_work_order_managed(
     rinfo = rates.get(f"{created['sku_id']}@{created['line_code']}")
     if rinfo:
         r_val = float(rinfo["net_rate"])
-        new_h = round(max(1.5, float(qty) / max(r_val, 1.0)), 1)
+        new_h = round(max(0.25, float(qty) / max(r_val, 1.0)), 2)
         conn.execute("UPDATE work_orders SET net_rate = ?, plan_hours = ? WHERE mo_id = ?", (r_val, new_h, new_mo_id))
+        created["net_rate"] = r_val
+        created["plan_hours"] = new_h
     if pinned_start_date.strip():
         conn.execute("UPDATE work_orders SET pinned_start_date = ? WHERE mo_id = ?", (pinned_start_date.strip()[:10], new_mo_id))
     due_s = due_date.strip()[:10] if due_date else str(created.get("due_date") or "")[:10]
@@ -2249,8 +2341,8 @@ def split_work_order(
     sid = str(wo["sku_id"])
     r1 = float((rates.get(f"{sid}@{lc1}") or {}).get("net_rate") or wo["net_rate"] or 60.0)
     r2 = float((rates.get(f"{sid}@{lc2}") or {}).get("net_rate") or l2["net_rate"] or 60.0)
-    h1 = round(max(1.5, q1 / max(r1, 1.0)), 1)
-    h2 = round(max(1.5, q2 / max(r2, 1.0)), 1)
+    h1 = round(max(0.25, q1 / max(r1, 1.0)), 2)
+    h2 = round(max(0.25, q2 / max(r2, 1.0)), 2)
 
     due2 = target_due_date.strip()[:10] if target_due_date.strip() else str(wo["due_date"])
     suffix = "B"
@@ -2373,7 +2465,7 @@ def merge_work_orders(
     drop_mos = [str(r["mo_id"]) for r in rows[1:]]
     tot_qty = round(sum(float(r["plan_qty"] or 0.0) for r in rows), 0)
     rate = float(primary.get("net_rate") or 60.0)
-    new_h = round(max(1.5, tot_qty / max(rate, 1.0)), 1)
+    new_h = round(max(0.25, tot_qty / max(rate, 1.0)), 2)
     eff_due = target_due_date.strip()[:10] if target_due_date.strip() else str(primary["due_date"])
 
     snap_id = _snapshot_before_aps_mutation(conn, f"合单：{','.join(clean_ids[:3])} → {keep_mo}", keep_mo, actor)
@@ -3482,7 +3574,7 @@ def apply_safety_stock_balance(
         lc = str(wrow["line_code"])
         rate = resolve_sku_line_rate(conn, sid, lc)
         old_h = float(wrow["plan_hours"] or 1.0)
-        new_h = round(max(0.5, new_qty / max(rate, 1.0)), 2)
+        new_h = round(max(0.25, new_qty / max(rate, 1.0)), 2)
         repl_date = str(adj.get("replenish_date") or "").strip()[:10] or "2026-12-18"
         reason = str(adj.get("reason") or "人工确认动用安全库存削峰填谷，淡日自动回补").strip()
 
@@ -3499,7 +3591,7 @@ def apply_safety_stock_balance(
         # 自动生成淡日安全库存回补工单（按权威齐套评估如实落库，绝不硬编码齐套）
         repl_mo = f"MO-REPL-{next_n:03d}"
         next_n += 1
-        repl_h = round(max(0.5, borrow_q / max(rate, 1.0)), 2)
+        repl_h = round(max(0.25, borrow_q / max(rate, 1.0)), 2)
         repl_kit = evaluate_wo_kitting(conn, sid, borrow_q, exclude_mo_id=repl_mo, due_date=repl_date)
         conn.execute(
             """
@@ -3600,8 +3692,8 @@ def apply_partial_delivery(
     sid = str(row["sku_id"])
     lc = str(row["line_code"])
     rate = resolve_sku_line_rate(conn, sid, lc)
-    h1 = round(max(0.5, first_q / max(rate, 1.0)), 2)
-    h2 = round(max(0.5, back_q / max(rate, 1.0)), 2)
+    h1 = round(max(0.25, first_q / max(rate, 1.0)), 2)
+    h2 = round(max(0.25, back_q / max(rate, 1.0)), 2)
 
     bo_mo_id = f"{mo_id}-BO"
     idx = 2

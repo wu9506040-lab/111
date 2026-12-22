@@ -8,6 +8,9 @@
 
 from __future__ import annotations
 
+from datetime import date
+from typing import Any
+
 SKU_SHELF_LIFE_BY_CATEGORY: dict[str, int] = {
     "礼盒": 30,
     "糕点": 45,
@@ -110,12 +113,145 @@ SKU_TOTAL_SHELF_LIFE_DAYS: dict[str, int] = {
 }
 
 
+DEFAULT_CHANNEL_SHELF_LIFE_RULES: tuple[tuple[str, str, float, float, str], ...] = (
+    ("CSL-CH-KA", "KA商超", 0.67, 67.0, "KA商超要求≥2/3剩余保质期"),
+    ("CSL-CH-SM", "商超", 0.67, 67.0, "商超要求≥2/3剩余保质期"),
+    ("CSL-CH-EC", "电商", 0.50, 50.0, "电商要求≥1/2剩余保质期"),
+    ("CSL-CH-DL", "经销商", 0.50, 50.0, "经销渠道要求≥1/2剩余保质期"),
+    ("CSL-CH-CVS", "便利店", 0.50, 50.0, "便利店要求≥1/2剩余保质期"),
+    ("CSL-CH-GP", "团购", 0.33, 33.0, "团购渠道要求≥1/3剩余保质期"),
+    ("CSL-CH-TT", "特通", 0.33, 33.0, "特通/批发要求≥1/3剩余保质期"),
+    ("CSL-CH-DEF", "默认", 0.33, 33.0, "默认渠道要求≥1/3剩余保质期"),
+)
+
+
+def ensure_channel_shelf_life_rules_table(conn: Any) -> None:
+    """WP-13 统一渠道效期红线真值表 channel_shelf_life_rules（幂等建表与初始化）。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS channel_shelf_life_rules (
+            rule_id TEXT PRIMARY KEY,
+            channel_name TEXT NOT NULL UNIQUE,
+            min_remaining_ratio REAL NOT NULL DEFAULT 0.5,
+            min_accept_pct REAL NOT NULL DEFAULT 50.0,
+            description TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    cnt = int(conn.execute("SELECT COUNT(*) FROM channel_shelf_life_rules").fetchone()[0] or 0)
+    if cnt == 0:
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO channel_shelf_life_rules
+            (rule_id, channel_name, min_remaining_ratio, min_accept_pct, description, updated_at)
+            VALUES (?,?,?,?,?,datetime('now'))
+            """,
+            DEFAULT_CHANNEL_SHELF_LIFE_RULES,
+        )
+
+
 def resolve_channel_threshold(main_channel: str | None) -> tuple[float, str]:
     ch = str(main_channel or "").strip()
     for k, v in CHANNEL_SHELF_LIFE_THRESHOLDS.items():
         if k in ch:
             return v
     return (0.50, "默认渠道要求≥1/2剩余保质期")
+
+
+def resolve_channel_threshold_from_db(conn: Any, channel_name: str | None) -> tuple[float, str]:
+    """统一从 channel_shelf_life_rules 读取渠道剩余效期门槛（精确匹配 > 包含匹配 > 默认行 > 内存兜底）。"""
+    ensure_channel_shelf_life_rules_table(conn)
+    ch = str(channel_name or "").strip()
+    ch_low = ch.lower()
+    rows = conn.execute(
+        "SELECT channel_name, min_remaining_ratio, min_accept_pct, description FROM channel_shelf_life_rules ORDER BY LENGTH(channel_name) DESC"
+    ).fetchall()
+    # 1. 精确匹配
+    for r in rows:
+        rn = str(r["channel_name"] or "").strip()
+        if ch and rn.lower() == ch_low:
+            ratio = float(r["min_remaining_ratio"] or (float(r["min_accept_pct"] or 50.0) / 100.0))
+            return (round(max(0.0, min(1.0, ratio)), 4), str(r["description"] or f"{rn} 效期红线"))
+    # 2. 包含匹配（排除兜底“默认”）
+    if ch:
+        for r in rows:
+            rn = str(r["channel_name"] or "").strip()
+            if rn == "默认":
+                continue
+            rnl = rn.lower()
+            if rnl in ch_low or ch_low in rnl:
+                ratio = float(r["min_remaining_ratio"] or (float(r["min_accept_pct"] or 50.0) / 100.0))
+                return (round(max(0.0, min(1.0, ratio)), 4), str(r["description"] or f"{rn} 效期红线"))
+    # 3. 数据库默认行
+    for r in rows:
+        if str(r["channel_name"] or "").strip() == "默认":
+            ratio = float(r["min_remaining_ratio"] or (float(r["min_accept_pct"] or 33.3) / 100.0))
+            return (round(max(0.0, min(1.0, ratio)), 4), str(r["description"] or "默认渠道效期红线"))
+    return resolve_channel_threshold(ch)
+
+
+def list_finished_goods_lots_ssot(
+    conn: Any,
+    *,
+    sku_id: str | None = None,
+    warehouse_code: str | None = None,
+    released_only: bool = False,
+) -> list[dict[str, Any]]:
+    """以 inventory_lots 为唯一成品批次真值源，返回带 finished_goods_batches 向后兼容字段的批次清单。"""
+    has_lots = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_lots'").fetchone()
+    if not has_lots:
+        return []
+    clauses = ["l.qty > 0"]
+    params: list[Any] = []
+    if sku_id:
+        clauses.append("l.sku_id = ?")
+        params.append(sku_id.strip().upper())
+    if warehouse_code:
+        clauses.append("l.warehouse_code = ?")
+        params.append(warehouse_code.strip().upper())
+    if released_only:
+        clauses.append("l.qc_status IN ('released', '放行', '已放行')")
+    where_sql = " AND ".join(clauses)
+    rows = conn.execute(
+        f"""
+        SELECT l.*, COALESCE(s.sku_name, l.sku_id) AS sku_name,
+               COALESCE(s.shelf_life_days, 180) AS total_shelf_life_days
+        FROM inventory_lots l
+        LEFT JOIN skus s ON s.sku_id = l.sku_id
+        WHERE {where_sql}
+        ORDER BY l.expire_date ASC, l.mfg_date ASC, l.lot_id ASC
+        """,
+        params,
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        qst_raw = str(r["qc_status"] or "released").strip().lower()
+        is_hold = qst_raw in ("qc_hold", "待检", "待放行", "hold")
+        qty = float(r["qty"] or 0.0)
+        out.append(
+            {
+                "lot_id": str(r["lot_id"]),
+                "lot_no": str(r["lot_no"]),
+                "batch_no": str(r["lot_no"] or r["lot_id"]),
+                "sku_id": str(r["sku_id"]),
+                "sku_name": str(r["sku_name"]),
+                "warehouse_code": str(r["warehouse_code"]),
+                "mfg_date": str(r["mfg_date"]),
+                "production_date": str(r["mfg_date"]),
+                "expire_date": str(r["expire_date"]),
+                "expiry_date": str(r["expire_date"]),
+                "total_shelf_life_days": max(1, int(r["total_shelf_life_days"] or 180)),
+                "qty": qty,
+                "remaining_qty": qty,
+                "qc_status": "qc_hold" if is_hold else "released",
+                "status": "待检" if is_hold else "已放行",
+                "source_mo": str(r["source_mo"] or ""),
+                "mo_id": str(r["source_mo"] or ""),
+                "release_available_at": str(r["release_available_at"] or ""),
+            }
+        )
+    return out
 
 
 def evaluate_channel_shelf_life(
@@ -203,7 +339,22 @@ def evaluate_channel_shelf_life(
 
 
 def build_expiry_clearance_board(conn: object, *, factory: str = "all") -> dict[str, object]:
-    """汇总全厂或指定工厂的渠道效期红线有效库存与临期止损账单。"""
+    """汇总全厂或指定工厂的渠道效期红线有效库存与临期止损账单（以 inventory_lots 为成品批次单一真值源逐批核算）。"""
+    from backend.app.services.finance_math import resolve_sku_economics
+
+    ensure_channel_shelf_life_rules_table(conn)
+    as_of_dt = date.today()
+    try:
+        ec = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
+        if ec and ec["as_of_date"]:
+            as_of_dt = date.fromisoformat(str(ec["as_of_date"])[:10])
+    except Exception:
+        pass
+
+    lots_by_sku: dict[str, list[dict[str, Any]]] = {}
+    for lot in list_finished_goods_lots_ssot(conn, released_only=True):
+        lots_by_sku.setdefault(str(lot["sku_id"]), []).append(lot)
+
     params: list[object] = []
     where = "WHERE s.status != '停产'"
     if factory and factory != "all":
@@ -211,7 +362,8 @@ def build_expiry_clearance_board(conn: object, *, factory: str = "all") -> dict[
         params.append(factory)
     rows = conn.execute(
         f"""
-        SELECT s.sku_id, s.sku_name, s.category, s.main_channel, s.unit_price, s.unit_cost, s.gross_margin,
+        SELECT s.sku_id, s.sku_name, s.category, s.main_channel, s.shelf_life_days,
+               s.unit_price, s.unit_cost, s.gross_margin,
                COALESCE(SUM(fi.on_hand), 0) AS on_hand_qty,
                MIN(COALESCE(fi.min_shelf_life_days, 0)) AS min_sl
         FROM skus s
@@ -226,20 +378,97 @@ def build_expiry_clearance_board(conn: object, *, factory: str = "all") -> dict[
     for r in rows:
         sid = str(r["sku_id"])
         cat = str(r["category"] or "")
-        rem = int(r["min_sl"] or 0)
-        if rem <= 0:
-            rem = sku_min_shelf_life(sid, cat)
-        rec = evaluate_channel_shelf_life(
-            sku_id=sid,
-            sku_name=str(r["sku_name"] or sid),
-            category=cat,
-            main_channel=str(r["main_channel"] or "商超"),
-            remaining_days=rem,
-            on_hand_qty=float(r["on_hand_qty"] or 0.0),
-            unit_price=float(r["unit_price"] or 0.0),
-            unit_cost=float(r["unit_cost"] or 0.0),
-            gross_margin=float(r["gross_margin"]) if r["gross_margin"] is not None else None,
-        )
+        main_ch = str(r["main_channel"] or "商超")
+        min_ratio, gate_desc = resolve_channel_threshold_from_db(conn, main_ch)
+        sku_lots = lots_by_sku.get(sid)
+        if sku_lots:
+            total_days = max(int(r["shelf_life_days"] or SKU_TOTAL_SHELF_LIFE_DAYS.get(cat, 180)), 1)
+            lot_total_oh = 0.0
+            effective_qty = 0.0
+            at_risk_qty = 0.0
+            min_rem_days = total_days
+            for lt in sku_lots:
+                l_qty = float(lt["qty"] or 0.0)
+                if l_qty <= 0:
+                    continue
+                lot_total_oh += l_qty
+                try:
+                    exp_d = date.fromisoformat(str(lt["expire_date"])[:10])
+                    l_rem = (exp_d - as_of_dt).days
+                except ValueError:
+                    l_rem = total_days
+                min_rem_days = min(min_rem_days, l_rem)
+                l_ratio = max(0.0, min(1.0, l_rem / float(total_days)))
+                if l_rem <= 0 or l_ratio < min_ratio:
+                    at_risk_qty += l_qty
+                else:
+                    effective_qty += l_qty
+            rem_ratio = round(max(0.0, min(1.0, min_rem_days / float(total_days))), 3)
+            econ = resolve_sku_economics(
+                float(r["unit_price"] or 0.0),
+                float(r["unit_cost"] or 0.0),
+                float(r["gross_margin"]) if r["gross_margin"] is not None else None,
+            )
+            real_price = float(econ["unit_price"])
+            real_cost = float(econ["unit_cost"])
+            price_missing = bool(econ["is_unpriced"])
+            if at_risk_qty > 0:
+                if rem_ratio >= 0.33:
+                    clearance_ch = "转特通/团购渠道（82折消化）"
+                    discount = 0.82
+                else:
+                    clearance_ch = "转临期折扣/社区团购（65折清库）"
+                    discount = 0.65
+                clearance_recovery = 0.0 if price_missing else round(at_risk_qty * real_price * discount, 0)
+                scrap_loss = 0.0 if price_missing else round(at_risk_qty * real_cost, 0)
+                handling_fee = 0.0 if price_missing else round(at_risk_qty * real_cost * 0.12, 0)
+                net_saved = 0.0 if price_missing else round(max(0.0, clearance_recovery - handling_fee), 0)
+                net_vs_cost = 0.0 if price_missing else round(clearance_recovery - scrap_loss - handling_fee, 0)
+                status = "临期拦截"
+            else:
+                clearance_ch = "正常主渠道发运"
+                clearance_recovery = 0.0
+                scrap_loss = 0.0
+                net_saved = 0.0
+                net_vs_cost = 0.0
+                status = "效期健康"
+            rec: dict[str, object] = {
+                "sku_id": sid,
+                "sku_name": str(r["sku_name"] or sid),
+                "category": cat,
+                "main_channel": main_ch or "通用渠道",
+                "total_shelf_life_days": total_days,
+                "remaining_days": int(min_rem_days),
+                "remaining_ratio_pct": round(rem_ratio * 100.0, 1),
+                "channel_min_ratio_pct": round(min_ratio * 100.0, 1),
+                "gate_desc": gate_desc,
+                "on_hand_qty": round(lot_total_oh, 0),
+                "effective_available_qty": round(effective_qty, 0),
+                "at_risk_expiry_qty": round(at_risk_qty, 0),
+                "status": status,
+                "clearance_channel": clearance_ch,
+                "clearance_recovery_yuan": clearance_recovery,
+                "scrap_loss_yuan": scrap_loss,
+                "net_saved_yuan": net_saved,
+                "clearance_net_vs_cost_yuan": net_vs_cost,
+                "price_missing": price_missing,
+                "lot_source": "inventory_lots",
+            }
+        else:
+            rem = int(r["min_sl"] or 0)
+            if rem <= 0:
+                rem = sku_min_shelf_life(sid, cat)
+            rec = evaluate_channel_shelf_life(
+                sku_id=sid,
+                sku_name=str(r["sku_name"] or sid),
+                category=cat,
+                main_channel=main_ch,
+                remaining_days=rem,
+                on_hand_qty=float(r["on_hand_qty"] or 0.0),
+                unit_price=float(r["unit_price"] or 0.0),
+                unit_cost=float(r["unit_cost"] or 0.0),
+                gross_margin=float(r["gross_margin"]) if r["gross_margin"] is not None else None,
+            )
         items.append(rec)
     items.sort(key=lambda x: (-float(x["at_risk_expiry_qty"]), float(x["remaining_ratio_pct"])))
     total_on_hand = sum(float(x["on_hand_qty"]) for x in items)

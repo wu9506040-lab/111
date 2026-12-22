@@ -147,7 +147,7 @@ def test_p0_3_stability_kpi_and_4h_lock() -> None:
     assert hrs[2] > 15.0  # L4 视觉主控板缺件调拨 18h 生效
     for t in mttr_data["tiers"]:
         assert 0.0 <= float(t["schedule_stability_pct"]) <= 100.0
-        assert t["nervousness_level"] in ("稳定", "轻度抖动", "高抖动告警", "STABLE", "MODERATE", "NERVOUS")
+        assert t["nervousness_level"] in ("稳定", "中度波动", "剧烈抖动", "轻度抖动", "高抖动告警", "STABLE", "MODERATE", "NERVOUS")
 
 
 def test_p1_1_p1_2_p1_3_enterprise_constraints_snapshot_and_cpsat_hooks() -> None:

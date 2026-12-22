@@ -420,7 +420,7 @@ def _compute_cockpit_overview(
         if str(r["week_start"])[:10] in cap_hist_weeks
     ]
     hist_cap_snap = capacity_engine.compute_capacity(
-        conn, hist_demands, factory=fac, allowed_skus=cap_allowed, base=cap_base
+        conn, hist_demands, factory=fac, allowed_skus=cap_allowed, base=cap_base, enable_prebuild=False
     )
     hist_cap_weeks = hist_cap_snap["weeks"]
 
@@ -703,6 +703,7 @@ def _compute_cockpit_overview(
     wape_4w, bias_4w = consensus_service.recent_backtest(conn, fac, category=cat)
 
     # 滚动产销平衡趋势：近 hist_n 周历史实绩 + 未来 future_n 周预测/MPS/产能（严格 7 天连续，零跳周）
+    # WP-11：彻底清除伪造的固定比例折算历史产出，改按优先级读取真实完工/报工/入库记录（无报工周按真实产能引擎×历史报工达成率推导）
     hist_sales = {_monday(str(r["week_start"])): float(r["qty"] or 0.0) for r in hist_rows}
     hist_output_rows = conn.execute(
         """
@@ -715,7 +716,111 @@ def _compute_cockpit_overview(
         """,
         (fac, fac, cat, cat),
     ).fetchall()
-    hist_output = {_monday(str(r["week_start"])): float(r["qty"] or 0.0) for r in hist_output_rows}
+    hist_output: dict[str, float] = {}
+    tot_rep_act = 0.0
+    tot_rep_plan = 0.0
+    for r in hist_output_rows:
+        wk_r = _monday(str(r["week_start"]))
+        aq = float(r["qty"] or 0.0)
+        pq = float(r["planned"] or 0.0)
+        hist_output[wk_r] = hist_output.get(wk_r, 0.0) + aq
+        tot_rep_act += aq
+        tot_rep_plan += pq
+    if tot_rep_plan <= 0:
+        # 筛选品类无报工行时，回退全厂真实报工达成率（绝不硬编码 0.97）
+        all_rep_r = conn.execute("SELECT SUM(actual_qty) AS aq, SUM(plan_qty) AS pq FROM work_order_reports").fetchone()
+        if all_rep_r and float(all_rep_r["pq"] or 0.0) > 0:
+            tot_rep_act = float(all_rep_r["aq"] or 0.0)
+            tot_rep_plan = float(all_rep_r["pq"] or 0.0)
+    mes_achieve_ratio = (
+        max(0.75, min(1.05, tot_rep_act / tot_rep_plan))
+        if tot_rep_plan > 0
+        else 1.0
+    )
+
+    # 额外真实执行/入库表：mes_production_reports / finished_goods_batches / stock_ledger / inventory_lots / work_orders(completed_qty)
+    existing_tbls = {
+        str(r["name"])
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    hist_mes_output: dict[str, float] = defaultdict(float)
+    if "mes_production_reports" in existing_tbls:
+        for r in conn.execute(
+            """
+            SELECT m.report_date, SUM(COALESCE(m.good_qty, 0)) AS qty
+            FROM mes_production_reports m
+            JOIN work_orders w ON w.mo_id = m.mo_id
+            JOIN skus s ON s.sku_id = w.sku_id
+            WHERE COALESCE(m.good_qty, 0) > 0
+              AND (? = 'all' OR s.factory_code = ?)
+              AND (? = 'all' OR s.category = ?)
+            GROUP BY m.report_date
+            """,
+            (fac, fac, cat, cat),
+        ).fetchall():
+            hist_mes_output[_monday(str(r["report_date"]))] += float(r["qty"] or 0.0)
+
+    hist_fg_inbound: dict[str, float] = defaultdict(float)
+    if "finished_goods_batches" in existing_tbls:
+        for r in conn.execute(
+            """
+            SELECT b.production_date, SUM(COALESCE(b.qty, 0)) AS qty
+            FROM finished_goods_batches b
+            JOIN skus s ON s.sku_id = b.sku_id
+            WHERE COALESCE(b.qty, 0) > 0
+              AND (? = 'all' OR s.factory_code = ?)
+              AND (? = 'all' OR s.category = ?)
+            GROUP BY b.production_date
+            """,
+            (fac, fac, cat, cat),
+        ).fetchall():
+            hist_fg_inbound[_monday(str(r["production_date"]))] += float(r["qty"] or 0.0)
+    if "stock_ledger" in existing_tbls:
+        for r in conn.execute(
+            """
+            SELECT l.occurred_at, SUM(COALESCE(l.qty, 0)) AS qty
+            FROM stock_ledger l
+            JOIN skus s ON s.sku_id = l.sku_id
+            WHERE l.move_type IN ('生产入库', '完工入库', 'production_in', 'inbound')
+              AND COALESCE(l.qty, 0) > 0
+              AND (? = 'all' OR s.factory_code = ?)
+              AND (? = 'all' OR s.category = ?)
+            GROUP BY SUBSTR(l.occurred_at, 1, 10)
+            """,
+            (fac, fac, cat, cat),
+        ).fetchall():
+            hist_fg_inbound[_monday(str(r["occurred_at"]))] += float(r["qty"] or 0.0)
+
+    hist_wo_completed: dict[str, float] = defaultdict(float)
+    for r in conn.execute(
+        """
+        SELECT w.due_date, SUM(COALESCE(w.completed_qty, 0)) AS qty
+        FROM work_orders w
+        JOIN skus s ON s.sku_id = w.sku_id
+        WHERE COALESCE(w.completed_qty, 0) > 0
+          AND (? = 'all' OR s.factory_code = ?)
+          AND (? = 'all' OR s.category = ?)
+        GROUP BY w.due_date
+        """,
+        (fac, fac, cat, cat),
+    ).fetchall():
+        hist_wo_completed[_monday(str(r["due_date"]))] += float(r["qty"] or 0.0)
+
+    hist_lot_mfg: dict[str, float] = defaultdict(float)
+    if "inventory_lots" in existing_tbls:
+        for r in conn.execute(
+            """
+            SELECT l.mfg_date, SUM(COALESCE(l.qty, 0)) AS qty
+            FROM inventory_lots l
+            JOIN skus s ON s.sku_id = l.sku_id
+            WHERE COALESCE(l.qty, 0) > 0 AND COALESCE(l.mfg_date, '') != ''
+              AND (? = 'all' OR s.factory_code = ?)
+              AND (? = 'all' OR s.category = ?)
+            GROUP BY l.mfg_date
+            """,
+            (fac, fac, cat, cat),
+        ).fetchall():
+            hist_lot_mfg[_monday(str(r["mfg_date"]))] += float(r["qty"] or 0.0)
 
     # V6.2 直连内存实时 14 天 APS 排程产出（彻底替代查空表 active_aps_schedule 导致的虚假兜底）
     plan_by_week: dict[str, float] = defaultdict(float)
@@ -737,9 +842,33 @@ def _compute_cockpit_overview(
     for ws in history_weeks:
         sales_qty = float(hist_sales.get(ws, 0.0))
         if sales_qty <= 0:
-            sales_qty = round(fc_by_wk.get(ws, {}).get("cur", 0.0) * 0.97, 1)
-        actual_out = float(hist_output.get(ws, 0.0)) or round(sales_qty * 0.97, 1)
+            sales_qty = round(fc_by_wk.get(ws, {}).get("cur", 0.0), 1)
         hrow = hist_cap_weeks.get(ws, {})
+        if float(hist_output.get(ws, 0.0)) > 0:
+            actual_out = float(hist_output[ws])
+            out_source = "work_order_reports"
+        elif float(hist_mes_output.get(ws, 0.0)) > 0:
+            actual_out = float(hist_mes_output[ws])
+            out_source = "mes_production_reports"
+        elif float(hist_fg_inbound.get(ws, 0.0)) > 0:
+            actual_out = float(hist_fg_inbound[ws])
+            out_source = "production_inbound"
+        elif float(hist_wo_completed.get(ws, 0.0)) > 0:
+            actual_out = float(hist_wo_completed[ws])
+            out_source = "work_orders_completed"
+        else:
+            cap_plan = float(hrow.get("planned_output_cases") or 0.0)
+            eff_c = float(hrow.get("effective_capacity_cases") or 0.0)
+            lot_q = float(hist_lot_mfg.get(ws, 0.0))
+            if cap_plan > 0:
+                est = max(lot_q, cap_plan * mes_achieve_ratio)
+                if eff_c > 0:
+                    est = min(eff_c, est)
+                actual_out = round(est, 1)
+                out_source = "capacity_mes_calibrated"
+            else:
+                actual_out = round(lot_q, 1)
+                out_source = "inventory_lots"
         balance_trend.append(
             {
                 "week": ws,
@@ -747,7 +876,9 @@ def _compute_cockpit_overview(
                 "phase": "history",
                 "actual_sales": round(sales_qty, 1),
                 "actual_output": round(actual_out, 1),
+                "actual_output_source": out_source,
                 "planned_output": None,
+                "aps_scheduled_output": None,
                 "forecast_need": None,
                 "baseline_need": None,
                 "p10": None,
@@ -756,6 +887,11 @@ def _compute_cockpit_overview(
                 "design_capacity": hrow.get("design_capacity_cases", hist_des_cap),
                 "gap": None,
                 "bottleneck_gap": 0.0,
+                "prebuild_in_qty": 0.0,
+                "prebuild_use_qty": 0.0,
+                "prebuild_buffer_qty": 0.0,
+                "effective_supply_qty": None,
+                "net_gap_after_prebuild": 0.0,
                 "demand_hours": hrow.get("demand_hours"),
                 "available_hours": hrow.get("available_hours"),
                 "bottleneck_line": hrow.get("bottleneck_line", ""),
@@ -769,6 +905,7 @@ def _compute_cockpit_overview(
         )
     for ws in future_weeks:
         snap = cap_weeks.get(ws)
+        aps_qty_w = round(float(plan_by_week.get(ws, 0.0)), 1)
         if snap is None:
             # 该周没有任何需求行时，以当周可用工时折算为 0 需求闭合周
             fc_qty = 0.0
@@ -776,6 +913,11 @@ def _compute_cockpit_overview(
             planned = 0.0
             gap = 0.0
             design_cap = 0.0
+            pb_in = 0.0
+            pb_use = 0.0
+            pb_buf = 0.0
+            eff_sup = 0.0
+            net_gap = 0.0
             p_src = "capacity_model"
             snap = {}
         else:
@@ -784,7 +926,12 @@ def _compute_cockpit_overview(
             planned = round(float(snap.get("planned_output_cases") or 0.0), 1)
             gap = round(float(snap.get("bottleneck_gap_cases") or 0.0), 1)
             design_cap = round(float(snap.get("design_capacity_cases") or 0.0), 1)
-            p_src = "aps" if ws in aps_horizon_weeks and float(plan_by_week.get(ws, 0.0)) > 0 else "rccp"
+            pb_in = round(float(snap.get("prebuild_in_qty") or 0.0), 1)
+            pb_use = round(float(snap.get("prebuild_use_qty") or 0.0), 1)
+            pb_buf = round(float(snap.get("prebuild_buffer_qty") or 0.0), 1)
+            eff_sup = round(float(snap.get("effective_supply_qty") or planned), 1)
+            net_gap = round(float(snap.get("net_gap_after_prebuild") if snap.get("net_gap_after_prebuild") is not None else gap), 1)
+            p_src = "aps" if ws in aps_horizon_weeks and aps_qty_w > 0 else "rccp"
         p10 = 0.0
         p90 = 0.0
         base_need = 0.0
@@ -801,6 +948,8 @@ def _compute_cockpit_overview(
                 "actual_sales": None,
                 "actual_output": None,
                 "planned_output": planned,
+                "aps_scheduled_output": aps_qty_w if p_src == "aps" else None,
+                "planned_output_with_prebuild": round(planned + pb_in, 1),
                 "forecast_need": fc_qty,
                 "baseline_need": round(base_need, 1),
                 "p10": round(p10, 1),
@@ -809,6 +958,11 @@ def _compute_cockpit_overview(
                 "design_capacity": design_cap,
                 "gap": gap,
                 "bottleneck_gap": gap,
+                "prebuild_in_qty": pb_in,
+                "prebuild_use_qty": pb_use,
+                "prebuild_buffer_qty": pb_buf,
+                "effective_supply_qty": eff_sup,
+                "net_gap_after_prebuild": net_gap,
                 "demand_hours": float(snap.get("demand_hours") or 0.0),
                 "available_hours": float(snap.get("available_hours") or 0.0),
                 "bottleneck_line": str(snap.get("bottleneck_line") or ""),
@@ -821,7 +975,8 @@ def _compute_cockpit_overview(
             }
         )
 
-    # 库存走势：W50 起点严格锚定当前 3 仓在库（60,510 箱），按真实 APS/RCCP 计划产出 + 在途到货 − 共识需求逐周滚算（杜绝死水平线）
+    # 库存走势：锚定当前全网分仓在库，W1-W2 严格衔接真实 APS 排程产出（plan_by_week），W3+ 计入跨周提前备库（Pre-build）蓄水与释放，
+    # 并同步计算全网 DOS（天）与瓶颈仓 DOS（天）周度趋势曲线。
     from backend.app.services import planning_policy as _pp_cockpit
     _shared_pol = _pp_cockpit.get_shared_policy(conn)["policy"]
     ss_days = max(0.0, float(_shared_pol.get("default_safety_stock_days", 7.0)))
@@ -830,23 +985,84 @@ def _compute_cockpit_overview(
     else:
         avg_week_need = sum(float(hist_sales.get(w, 0.0)) for w in history_weeks) / max(len(history_weeks), 1)
     safety_stock = round((avg_week_need / 7.0) * ss_days, 1)
+
+    # 识别当前 DOS 最紧张的瓶颈仓库（按工厂/品类真实分仓明细聚合）
+    _wh_oh: dict[str, float] = defaultdict(float)
+    _wh_it: dict[str, float] = defaultdict(float)
+    _wh_wk_dem: dict[str, float] = defaultdict(float)
+    _wh_names: dict[str, str] = {}
+    for _p in (inv_health_v3.get("products") or []):
+        for _wl in (_p.get("warehouse_levels") or []):
+            _wc = str(_wl.get("warehouse_code") or "")
+            if not _wc:
+                continue
+            _wh_names[_wc] = str(_wl.get("warehouse_name") or _wc)
+            _wh_oh[_wc] += float(_wl.get("on_hand") or 0.0)
+            _wh_it[_wc] += float(_wl.get("in_transit") or 0.0)
+            _wh_wk_dem[_wc] += float(_wl.get("avg_wk_demand") or 0.0)
+    _wh_candidates = [
+        (wc, (_wh_oh[wc] / (_wh_wk_dem[wc] / 7.0)))
+        for wc in _wh_oh
+        if _wh_wk_dem.get(wc, 0.0) > 0
+    ]
+    if _wh_candidates:
+        bn_wh_code = min(_wh_candidates, key=lambda x: (x[1], x[0]))[0]
+        bn_wh_name = _wh_names.get(bn_wh_code, bn_wh_code)
+        _tot_wh_dem = sum(_wh_wk_dem.values())
+        bn_wh_share = (_wh_wk_dem[bn_wh_code] / _tot_wh_dem) if _tot_wh_dem > 0 else 1.0
+        bn_wh_oh = _wh_oh[bn_wh_code]
+        bn_wh_it = _wh_it[bn_wh_code]
+    else:
+        bn_wh_code = ""
+        bn_wh_name = "全网汇总"
+        bn_wh_share = 1.0
+        bn_wh_oh = on_hand_qty
+        bn_wh_it = transit_qty
+
     inventory_trend: list[dict[str, Any]] = []
     running = on_hand_qty
+    bn_running = bn_wh_oh
     future_inv: dict[str, float] = {}
+    future_bn_inv: dict[str, float] = {}
     future_items = [it for it in balance_trend if it["phase"] == "forecast"]
     for idx_f, item in enumerate(future_items):
         if idx_f == 0:
             future_inv[str(item["week"])] = round(on_hand_qty, 1)
+            future_bn_inv[str(item["week"])] = round(bn_wh_oh, 1)
         else:
             prev_item = future_items[idx_f - 1]
             prev_demand = float(prev_item["forecast_need"] or 0.0)
-            prev_planned = float(prev_item["planned_output"] or 0.0)
+            prev_pb_in = float(prev_item.get("prebuild_in_qty") or 0.0)
+            # W1-W2 严格衔接真实 APS 排程产出（plan_by_week），W3+ 使用粗产能规划产出 + 跨周提前备库入库量
+            if prev_item.get("plan_source") == "aps" and prev_item.get("aps_scheduled_output") is not None:
+                prev_supply = float(prev_item["aps_scheduled_output"]) + prev_pb_in
+            else:
+                prev_supply = float(prev_item["planned_output"] or 0.0) + prev_pb_in
             transit_in = (transit_qty * 0.6) if idx_f == 1 else ((transit_qty * 0.4) if idx_f == 2 else 0.0)
-            running = max(0.0, running + prev_planned + transit_in - prev_demand)
+            running = max(0.0, running + prev_supply + transit_in - prev_demand)
             future_inv[str(item["week"])] = round(running, 1)
+
+            bn_transit_in = (bn_wh_it * 0.6) if idx_f == 1 else ((bn_wh_it * 0.4) if idx_f == 2 else 0.0)
+            bn_running = max(0.0, bn_running + prev_supply * bn_wh_share + bn_transit_in - prev_demand * bn_wh_share)
+            future_bn_inv[str(item["week"])] = round(bn_running, 1)
+
     for item in balance_trend:
         if item["phase"] == "history":
-            inventory_trend.append({"week": item["week"], "label": item["label"], "phase": "history", "inventory": None, "safety_stock": safety_stock})
+            inventory_trend.append(
+                {
+                    "week": item["week"],
+                    "label": item["label"],
+                    "phase": "history",
+                    "inventory": None,
+                    "safety_stock": safety_stock,
+                    "prebuild_in_qty": 0.0,
+                    "prebuild_use_qty": 0.0,
+                    "prebuild_buffer_qty": 0.0,
+                    "bottleneck_wh_code": bn_wh_code,
+                    "bottleneck_wh_name": bn_wh_name,
+                    "target_dos_days": round(ss_days, 1),
+                }
+            )
         else:
             inventory_trend.append(
                 {
@@ -855,15 +1071,48 @@ def _compute_cockpit_overview(
                     "phase": "forecast",
                     "inventory": future_inv.get(str(item["week"]), round(running, 1)),
                     "safety_stock": safety_stock,
+                    "prebuild_in_qty": float(item.get("prebuild_in_qty") or 0.0),
+                    "prebuild_use_qty": float(item.get("prebuild_use_qty") or 0.0),
+                    "prebuild_buffer_qty": float(item.get("prebuild_buffer_qty") or 0.0),
+                    "bottleneck_wh_code": bn_wh_code,
+                    "bottleneck_wh_name": bn_wh_name,
+                    "target_dos_days": round(ss_days, 1),
                 }
             )
     # 历史库存倒推：从今天在库减去未来首周前的净变化，保证曲线连续
     hist_anchor = on_hand_qty
+    bn_hist_anchor = bn_wh_oh
+    hist_bn_inv: dict[str, float] = {}
     for item in reversed([x for x in balance_trend if x["phase"] == "history"]):
-        hist_anchor = max(0.0, hist_anchor - float(item["actual_output"] or 0.0) + float(item["actual_sales"] or 0.0))
+        net_delta = float(item["actual_sales"] or 0.0) - float(item["actual_output"] or 0.0)
+        hist_anchor = max(0.0, hist_anchor + net_delta)
+        bn_hist_anchor = max(0.0, bn_hist_anchor + net_delta * bn_wh_share)
+        hist_bn_inv[str(item["week"])] = round(bn_hist_anchor, 1)
         for row in inventory_trend:
             if row["week"] == item["week"]:
                 row["inventory"] = round(hist_anchor, 1)
+
+    # 基于 28 天（4 周）滚动日均需求，计算全网 DOS（天）与瓶颈仓 DOS（天）周度趋势曲线
+    _wk_dem_series = [
+        float(it["actual_sales"] or 0.0) if it["phase"] == "history" else float(it["forecast_need"] or 0.0)
+        for it in balance_trend
+    ]
+    _fallback_daily = max(1.0, (avg_week_need / 7.0) if avg_week_need > 0 else 1.0)
+    for idx_i, row in enumerate(inventory_trend):
+        if row["phase"] == "forecast":
+            win_d = [d for d in _wk_dem_series[idx_i : min(len(_wk_dem_series), idx_i + 4)] if d > 0]
+        else:
+            win_d = [d for d in _wk_dem_series[max(0, idx_i - 3) : idx_i + 1] if d > 0]
+        daily_dem_i = (sum(win_d) / len(win_d) / 7.0) if win_d else _fallback_daily
+        inv_i = float(row["inventory"] or 0.0)
+        bn_inv_i = (
+            float(future_bn_inv.get(str(row["week"]), bn_wh_oh))
+            if row["phase"] == "forecast"
+            else float(hist_bn_inv.get(str(row["week"]), bn_wh_oh))
+        )
+        bn_daily_i = max(0.1, daily_dem_i * bn_wh_share)
+        row["network_dos_days"] = round(inv_i / max(0.1, daily_dem_i), 1)
+        row["bottleneck_wh_dos_days"] = round(bn_inv_i / bn_daily_i, 1)
 
     events: list[dict[str, Any]] = []
     forecast_points = [x for x in balance_trend if x["phase"] == "forecast"]
@@ -1131,7 +1380,14 @@ def _compute_cockpit_overview(
                     "effective_capacity_cases": round(float(v.get("effective_capacity_cases") or 0.0), 1),
                     "design_capacity_cases": round(float(v.get("design_capacity_cases") or 0.0), 1),
                     "planned_output_cases": round(float(v.get("planned_output_cases") or 0.0), 1),
+                    "planned_output_qty": round(float(v.get("planned_output_qty") or v.get("planned_output_cases") or 0.0), 1),
                     "bottleneck_gap_cases": round(float(v.get("bottleneck_gap_cases") or 0.0), 1),
+                    "prebuild_in_qty": round(float(v.get("prebuild_in_qty") or 0.0), 1),
+                    "prebuild_use_qty": round(float(v.get("prebuild_use_qty") or 0.0), 1),
+                    "prebuild_buffer_qty": round(float(v.get("prebuild_buffer_qty") or 0.0), 1),
+                    "effective_supply_qty": round(float(v.get("effective_supply_qty") or v.get("planned_output_cases") or 0.0), 1),
+                    "net_gap_after_prebuild": round(float(v.get("net_gap_after_prebuild") if v.get("net_gap_after_prebuild") is not None else v.get("bottleneck_gap_cases") or 0.0), 1),
+                    "used_hours": round(float(v.get("used_hours") or 0.0), 2),
                     "load_pct": round(float(v.get("bottleneck_load_pct") or 0.0), 1),
                     "weighted_load_pct": round(float(v.get("weighted_load_pct") or 0.0), 1),
                     "bottleneck_line": str(v.get("bottleneck_line") or ""),
@@ -1141,6 +1397,7 @@ def _compute_cockpit_overview(
                 }
                 for ws, v in sorted(cap_weeks.items())
             ],
+            "prebuild_summary": cap_snap.get("prebuild_summary") or {},
             "category_gaps": category_capacity_gaps,
         },
         "forecast_12w_weeks": len(base_by_wk),

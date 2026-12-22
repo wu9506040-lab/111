@@ -59,8 +59,17 @@ ALT_BOM_RULES: dict[str, dict[str, Any]] = {
     },
 }
 
-# 默认工业峰谷电价（元/kWh）与产线典型功率（kW），支持通过 kv_store 配置覆盖
+# 默认工业峰谷电价（元/kWh）、24h 峰平谷时段表与产线典型功率（kW），支持通过 kv_store 配置覆盖
 TOU_TARIFF = {"valley": 0.45, "flat": 0.85, "peak": 1.35}
+TOU_SCHEDULE: tuple[tuple[float, float, str], ...] = (
+    (0.0, 8.0, "valley"),
+    (8.0, 10.0, "flat"),
+    (10.0, 12.0, "peak"),
+    (12.0, 18.0, "flat"),
+    (18.0, 21.0, "peak"),
+    (21.0, 22.0, "flat"),
+    (22.0, 24.0, "valley"),
+)
 LINE_POWER_KW: dict[str, float] = {
     "L1": 85.0,
     "L2": 145.0,
@@ -68,6 +77,12 @@ LINE_POWER_KW: dict[str, float] = {
     "L4": 65.0,
     "L5": 110.0,
     "L6": 90.0,
+    "L7": 135.0,
+    "L8": 150.0,
+    "L9": 75.0,
+    "L10": 95.0,
+    "L11": 115.0,
+    "L12": 130.0,
 }
 
 
@@ -476,50 +491,205 @@ def apply_alt_bom_unlock(
     }
 
 
+def _split_interval_tou_hours(
+    start_hour: float,
+    duration_hours: float,
+    schedule: tuple[tuple[float, float, str], ...] = TOU_SCHEDULE,
+) -> dict[str, float]:
+    """将单段排程区间 [start_hour, start_hour + duration_hours) 严格按峰/平/谷 24h 时段表逐段切割。"""
+    out = {"valley": 0.0, "flat": 0.0, "peak": 0.0}
+    rem = max(0.0, float(duration_hours))
+    cur = float(start_hour)
+    while rem > 1e-9:
+        hod = cur % 24.0
+        matched = False
+        for seg_s, seg_e, tier in schedule:
+            if seg_s - 1e-9 <= hod < seg_e - 1e-9:
+                take = min(rem, seg_e - hod)
+                out[tier] = out.get(tier, 0.0) + take
+                cur += take
+                rem -= take
+                matched = True
+                break
+        if not matched:
+            take = min(rem, 0.1)
+            out["flat"] += take
+            cur += take
+            rem -= take
+    return out
+
+
 def compute_tou_energy_bill(aps_overview: dict[str, Any], conn: Any | None = None) -> dict[str, Any]:
-    """基于当前排程各产线工时与高耗能属性，量化峰谷电价避峰排产的省电账单。"""
+    """按每张已排程工单的真实起止时刻（start_hour / end_hour / daily slices）对照峰/平/谷分时电价表精确核算电费。"""
+    from datetime import date as _date
+
     tariff, power_map, high_energy_lines = _load_tou_config(conn)
+    schedule = TOU_SCHEDULE
     ap = aps_overview.get("active_plan") or {}
     items = ap.get("items") or []
-    shifted_jobs = 0
+    daily_matrix = ap.get("daily_calendar_matrix") or aps_overview.get("daily_calendar_matrix") or {}
+
+    # 建立 mo_id -> 逐日真实加工切片列表 [(start_hour, hours)]
+    slices_by_mo: dict[str, list[tuple[float, float]]] = {}
+    for _lc, day_rows in (daily_matrix.items() if isinstance(daily_matrix, dict) else []):
+        for drow in day_rows or []:
+            for sl in drow.get("slices") or []:
+                if str(sl.get("kind") or "run") != "run":
+                    continue
+                mid = str(sl.get("mo_id") or "")
+                sh = float(sl.get("start_hour") or 0.0)
+                hrs_sl = float(sl.get("hours") or max(0.0, float(sl.get("end_hour") or 0.0) - sh))
+                if mid and hrs_sl > 1e-6:
+                    slices_by_mo.setdefault(mid, []).append((sh, hrs_sl))
+
+    total_valley_kwh = 0.0
+    total_flat_kwh = 0.0
+    total_peak_kwh = 0.0
     total_kwh_high = 0.0
-    saved_kwh = 0.0
-    saved_yuan = 0.0
+    shifted_jobs = 0
+    job_breakdown: list[dict[str, Any]] = []
+
     for it in items:
         st = str(it.get("status") or it.get("schedule_status") or "")
-        if st in ("产能溢出", "缺料待排", "已取消", "unscheduled"):
+        if st in ("产能溢出", "排不下", "缺料待排", "已取消", "unscheduled"):
             continue
         lc = str(it.get("line_code") or "")
-        hrs = float(it.get("run_hours") or it.get("hours_needed") or it.get("duration_hours") or it.get("hours") or 0.0)
-        kw = power_map.get(lc, 80.0)
-        kwh = hrs * kw
-        if lc in high_energy_lines and hrs >= 2.0:
+        mid = str(it.get("mo_id") or "")
+        kw = float(it.get("power_kw") or power_map.get(lc, 80.0))
+
+        raw_sh = it.get("start_hour")
+        raw_eh = it.get("end_hour")
+        plan_h = float(
+            it.get("plan_hours")
+            or it.get("run_hours")
+            or it.get("hours_needed")
+            or it.get("duration_hours")
+            or it.get("hours")
+            or 0.0
+        )
+        sd_s = str(it.get("start_date") or "")[:10]
+        ed_s = str(it.get("end_date") or "")[:10]
+
+        segments: list[tuple[float, float]] = []
+        if mid and mid in slices_by_mo:
+            segments = slices_by_mo[mid]
+        elif raw_sh is not None:
+            sh = float(raw_sh)
+            eh = float(raw_eh) if raw_eh is not None else (sh + plan_h)
+            if not sd_s or not ed_s or sd_s == ed_s:
+                dur = plan_h if plan_h > 1e-6 else max(0.0, eh - sh)
+                if dur > 1e-6:
+                    segments = [(sh, dur)]
+            else:
+                # 多日工单：优先 day_usage_map，否则按首日/中段/末日切分且总时长严格等于 plan_h
+                usage_map = it.get("day_usage_map") or {}
+                if isinstance(usage_map, dict) and usage_map:
+                    for idx_d, (_d_k, h_v) in enumerate(sorted(usage_map.items())):
+                        h_f = float(h_v or 0.0)
+                        if h_f > 1e-6:
+                            segments.append((sh if idx_d == 0 else 8.0, h_f))
+                else:
+                    try:
+                        n_days = max(1, (_date.fromisoformat(ed_s) - _date.fromisoformat(sd_s)).days + 1)
+                    except ValueError:
+                        n_days = 1
+                    rem_h = plan_h if plan_h > 1e-6 else max(0.0, eh - sh)
+                    if n_days == 1:
+                        segments = [(sh, rem_h)]
+                    else:
+                        first_day_cap = max(0.0, min(rem_h, max(16.0 - sh, 8.0)))
+                        segments.append((sh, first_day_cap))
+                        rem_h -= first_day_cap
+                        mid_days = max(0, n_days - 2)
+                        for _ in range(mid_days):
+                            if rem_h <= 1e-6:
+                                break
+                            take = min(rem_h, max(8.0, rem_h / max(1, mid_days + 1)))
+                            segments.append((8.0, take))
+                            rem_h -= take
+                        if rem_h > 1e-6:
+                            last_sh = max(0.0, eh - rem_h) if raw_eh is not None else 8.0
+                            segments.append((last_sh, rem_h))
+        elif plan_h > 1e-6:
+            # 兜底：仅有工时无起止时刻时默认自 08:00 起算
+            segments = [(8.0, plan_h)]
+
+        if not segments:
+            continue
+
+        job_v_h = 0.0
+        job_f_h = 0.0
+        job_p_h = 0.0
+        for seg_sh, seg_dur in segments:
+            split = _split_interval_tou_hours(seg_sh, seg_dur, schedule=schedule)
+            job_v_h += split["valley"]
+            job_f_h += split["flat"]
+            job_p_h += split["peak"]
+
+        job_v_kwh = job_v_h * kw
+        job_f_kwh = job_f_h * kw
+        job_p_kwh = job_p_h * kw
+        job_tot_kwh = job_v_kwh + job_f_kwh + job_p_kwh
+        job_cost = (
+            job_v_kwh * tariff["valley"]
+            + job_f_kwh * tariff["flat"]
+            + job_p_kwh * tariff["peak"]
+        )
+
+        total_valley_kwh += job_v_kwh
+        total_flat_kwh += job_f_kwh
+        total_peak_kwh += job_p_kwh
+        if lc in high_energy_lines:
+            total_kwh_high += job_tot_kwh
+        if job_v_kwh > 1e-6 or (job_f_kwh > 1e-6 and job_p_kwh <= 1e-6):
             shifted_jobs += 1
-            total_kwh_high += kwh
-            valley_kwh = kwh * 0.35
-            saved_kwh += valley_kwh
-            saved_yuan += valley_kwh * (tariff["peak"] - tariff["valley"])
-    if shifted_jobs == 0:
-        for ls in (ap.get("line_summary") or []):
-            lc = str(ls.get("line_code") or "")
-            hrs = float(ls.get("scheduled_hours") or 0.0)
-            if lc in high_energy_lines and hrs > 0:
-                shifted_jobs += max(1, int(ls.get("job_count") or 1))
-                kwh = hrs * power_map.get(lc, 80.0)
-                total_kwh_high += kwh
-                valley_kwh = kwh * 0.35
-                saved_kwh += valley_kwh
-                saved_yuan += valley_kwh * (tariff["peak"] - tariff["valley"])
+
+        if len(job_breakdown) < 200:
+            job_breakdown.append({
+                "mo_id": mid,
+                "line_code": lc,
+                "power_kw": kw,
+                "valley_hours": round(job_v_h, 2),
+                "flat_hours": round(job_f_h, 2),
+                "peak_hours": round(job_p_h, 2),
+                "valley_kwh": round(job_v_kwh, 2),
+                "flat_kwh": round(job_f_kwh, 2),
+                "peak_kwh": round(job_p_kwh, 2),
+                "cost_yuan": round(job_cost, 2),
+            })
+
+    total_kwh = total_valley_kwh + total_flat_kwh + total_peak_kwh
+    valley_cost = total_valley_kwh * tariff["valley"]
+    flat_cost = total_flat_kwh * tariff["flat"]
+    peak_cost = total_peak_kwh * tariff["peak"]
+    actual_total_cost = valley_cost + flat_cost + peak_cost
+    all_peak_cost = total_kwh * tariff["peak"]
+    saved_vs_peak_yuan = max(0.0, all_peak_cost - actual_total_cost)
+
     return {
         "tariff_yuan_per_kwh": tariff,
+        "tou_schedule": [
+            {"start_hour": s, "end_hour": e, "tier": t, "rate": float(tariff[t])}
+            for s, e, t in schedule
+        ],
         "high_energy_lines": sorted(high_energy_lines),
+        "total_kwh": round(total_kwh, 2),
+        "valley_kwh": round(total_valley_kwh, 2),
+        "flat_kwh": round(total_flat_kwh, 2),
+        "peak_kwh": round(total_peak_kwh, 2),
+        "valley_cost_yuan": round(valley_cost, 2),
+        "flat_cost_yuan": round(flat_cost, 2),
+        "peak_cost_yuan": round(peak_cost, 2),
+        "total_energy_cost_yuan": round(actual_total_cost, 2),
+        "all_peak_baseline_cost_yuan": round(all_peak_cost, 2),
         "valley_shifted_jobs": shifted_jobs,
-        "high_energy_total_kwh": round(total_kwh_high, 0),
-        "valley_shifted_kwh": round(saved_kwh, 0),
-        "estimated_weekly_saving_yuan": round(saved_yuan, 0),
+        "high_energy_total_kwh": round(total_kwh_high, 2),
+        "valley_shifted_kwh": round(total_valley_kwh, 2),
+        "estimated_weekly_saving_yuan": round(saved_vs_peak_yuan, 2),
+        "job_breakdown": job_breakdown,
         "summary_note": (
-            f"高耗能线（{'/'.join(sorted(high_energy_lines)) or '无'}）{shifted_jobs} 笔大单已优先匹配谷电窗口，"
-            f"预计避峰省电费 ¥{round(saved_yuan, 0):,.0f}/周期（谷电 ¥{tariff['valley']:.2f} vs 尖峰 ¥{tariff['peak']:.2f}/kWh）"
+            f"按真实排程起止时刻分段核算：总耗电 {total_kwh:,.1f} kWh（谷段 {total_valley_kwh:,.1f} / 平段 {total_flat_kwh:,.1f} / 峰段 {total_peak_kwh:,.1f} kWh），"
+            f"实际电费 ¥{actual_total_cost:,.2f}，较全峰电基线节省 ¥{saved_vs_peak_yuan:,.2f}"
         ),
     }
 

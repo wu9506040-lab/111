@@ -176,6 +176,14 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
     except Exception:
         pass
 
+    # WP-13: 幂等建表 processes / process_line_compat / sku_line_rates.is_enabled
+    try:
+        from backend.app.services import v14_1_audit_fix
+
+        v14_1_audit_fix.ensure_wp13_master_data_schema(conn)
+    except Exception:
+        pass
+
     # 同步唯一权威策略到兼容投影表（若投影缺失或不一致）
     try:
         from backend.app.services import planning_policy
@@ -727,6 +735,194 @@ def _invalidate_plan(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM active_aps_meta")
     conn.execute("DELETE FROM active_aps_schedule")
     bump_write_version(conn)
+
+
+def get_sku_line_rate_matrix(
+    conn: sqlite3.Connection,
+    *,
+    line_code: str | None = None,
+    sku_id: str | None = None,
+) -> dict[str, Any]:
+    """WP-13: 读取 (工艺 → 产线 → SKU) 工艺节拍矩阵，产线严格按 L1..L12 自然排序。"""
+    ensure_config_center_schema(conn)
+    processes = [
+        dict(r)
+        for r in conn.execute("SELECT * FROM processes ORDER BY process_code").fetchall()
+    ]
+    compat = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT c.process_code, p.process_name, p.category, c.line_code,
+                   COALESCE(l.line_name, c.line_code) AS line_name,
+                   c.priority, c.eff_factor, c.is_enabled
+            FROM process_line_compat c
+            LEFT JOIN processes p ON p.process_code = c.process_code
+            LEFT JOIN production_lines l ON l.line_code = c.line_code
+            """
+        ).fetchall()
+    ]
+    compat.sort(
+        key=lambda r: (
+            str(r.get("process_code") or ""),
+            int(r.get("priority") or 99),
+            _natural_line_key(r.get("line_code")),
+        )
+    )
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if line_code and line_code.strip().lower() != "all":
+        clauses.append("r.line_code = ?")
+        params.append(line_code.strip().upper())
+    if sku_id and sku_id.strip().lower() != "all":
+        clauses.append("r.sku_id = ?")
+        params.append(sku_id.strip().upper())
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    rows = [
+        dict(r)
+        for r in conn.execute(
+            f"""
+            SELECT r.sku_id, COALESCE(s.sku_name, r.sku_id) AS sku_name,
+                   COALESCE(s.category, '') AS category, COALESCE(s.main_line, '') AS main_line,
+                   r.line_code, COALESCE(l.line_name, r.line_code) AS line_name,
+                   COALESCE(l.factory_code, '') AS factory_code,
+                   COALESCE(l.net_rate, 100.0) AS line_std_net_rate,
+                   r.net_rate, r.eff_factor, r.is_primary,
+                   COALESCE(r.is_enabled, 1) AS is_enabled, r.updated_at
+            FROM sku_line_rates r
+            LEFT JOIN skus s ON s.sku_id = r.sku_id
+            LEFT JOIN production_lines l ON l.line_code = r.line_code
+            {where_sql}
+            """,
+            params,
+        ).fetchall()
+    ]
+    rows.sort(
+        key=lambda r: (
+            _natural_line_key(r.get("line_code")),
+            -int(r.get("is_primary") or 0),
+            str(r.get("sku_id") or ""),
+        )
+    )
+    distinct_by_line: dict[str, set[float]] = {}
+    for item in rows:
+        distinct_by_line.setdefault(str(item["line_code"]), set()).add(float(item["net_rate"] or 0.0))
+
+    return {
+        "processes": processes,
+        "process_line_compat": compat,
+        "sku_line_rates": rows,
+        "summary": {
+            "total_pairs": len(rows),
+            "enabled_pairs": sum(1 for x in rows if int(x.get("is_enabled") or 0) == 1),
+            "covered_skus": len({str(x["sku_id"]) for x in rows}),
+            "covered_lines": len({str(x["line_code"]) for x in rows}),
+            "distinct_rates_by_line": {
+                lc: len(vals)
+                for lc, vals in sorted(distinct_by_line.items(), key=lambda kv: _natural_line_key(kv[0]))
+            },
+        },
+    }
+
+
+def upsert_sku_line_rate(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    line_code: str,
+    net_rate: float,
+    eff_factor: float | None = None,
+    is_primary: bool | None = None,
+    is_enabled: bool = True,
+    actor: str = "工艺工程师",
+) -> dict[str, Any]:
+    """WP-13: 维护单个 (产线 × SKU) 工艺节拍、效率系数、主/备线标记与启用开关。"""
+    ensure_config_center_schema(conn)
+    sid = str(sku_id or "").strip().upper()
+    lc = str(line_code or "").strip().upper()
+    if not sid or not lc:
+        raise ValueError("sku_id 与 line_code 不能为空")
+    sku_row = conn.execute("SELECT sku_id, sku_name, main_line FROM skus WHERE sku_id = ?", (sid,)).fetchone()
+    if sku_row is None:
+        raise ValueError(f"未找到 SKU：{sid}")
+    line_row = conn.execute("SELECT line_code, line_name, net_rate, eff_ratio FROM production_lines WHERE line_code = ?", (lc,)).fetchone()
+    if line_row is None:
+        raise ValueError(f"未找到产线：{lc}")
+    try:
+        rate_val = round(float(net_rate), 2)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("节拍 net_rate 必须为有效数值") from exc
+    if not (1.0 <= rate_val <= 100000.0):
+        raise ValueError("独立节拍须在 1~100000 箱/h 之间")
+
+    line_base = max(1.0, float(line_row["net_rate"] or 100.0))
+    eff_val = round(float(eff_factor), 3) if eff_factor is not None else round(rate_val / line_base, 3)
+    if not (0.1 <= eff_val <= 5.0):
+        raise ValueError("效率系数 eff_factor 须在 0.1~5.0 之间")
+
+    existing = conn.execute(
+        "SELECT net_rate, eff_factor, is_primary, COALESCE(is_enabled, 1) AS is_enabled FROM sku_line_rates WHERE sku_id = ? AND line_code = ?",
+        (sid, lc),
+    ).fetchone()
+    if is_primary is None:
+        primary_int = int(existing["is_primary"]) if existing is not None else (1 if str(sku_row["main_line"] or "") == lc else 0)
+    else:
+        primary_int = 1 if bool(is_primary) else 0
+    enabled_int = 1 if bool(is_enabled) else 0
+    ts = now_iso()
+
+    if primary_int == 1:
+        conn.execute("UPDATE sku_line_rates SET is_primary = 0 WHERE sku_id = ? AND line_code != ?", (sid, lc))
+
+    conn.execute(
+        """
+        INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, is_enabled, updated_at)
+        VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT(sku_id, line_code) DO UPDATE SET
+            net_rate=excluded.net_rate,
+            eff_factor=excluded.eff_factor,
+            is_primary=excluded.is_primary,
+            is_enabled=excluded.is_enabled,
+            updated_at=excluded.updated_at
+        """,
+        (sid, lc, rate_val, eff_val, primary_int, enabled_int, ts),
+    )
+    if primary_int == 1 and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='routing_operations'").fetchone():
+        std_r = round(rate_val / max(0.5, float(line_row["eff_ratio"] or 0.95)), 1)
+        conn.execute(
+            "UPDATE routing_operations SET std_rate = ? WHERE sku_id = ? AND line_code = ?",
+            (std_r, sid, lc),
+        )
+
+    before_txt = (
+        f"{existing['net_rate']}箱/h · 启用={bool(existing['is_enabled'])}"
+        if existing is not None
+        else "未配置"
+    )
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="维护SKU产线工艺节拍",
+        target_obj=f"{lc} × {sid} ({sku_row['sku_name']})",
+        before_val=before_txt,
+        after_val=f"{rate_val}箱/h · 系数={eff_val} · {'主线' if primary_int else '替代线'} · {'启用' if enabled_int else '停用'}",
+        approval_status="已生效",
+        notes="WP-13 (产线×SKU) 节拍矩阵更新，排程与产能核算即时生效",
+    )
+    _invalidate_plan(conn)
+    return {
+        "sku_id": sid,
+        "sku_name": str(sku_row["sku_name"]),
+        "line_code": lc,
+        "line_name": str(line_row["line_name"]),
+        "net_rate": rate_val,
+        "eff_factor": eff_val,
+        "is_primary": primary_int,
+        "is_enabled": enabled_int,
+        "updated_at": ts,
+    }
 
 
 # ============================================================================
@@ -1443,6 +1639,7 @@ def get_config_center_bootstrap(conn: sqlite3.Connection) -> dict[str, Any]:
         ]
     except Exception:
         audit_logs = []
+    rate_matrix = get_sku_line_rate_matrix(conn)
     return {
         "as_of": as_of,
         "enterprise": dict(ent) if ent else {},
@@ -1458,14 +1655,10 @@ def get_config_center_bootstrap(conn: sqlite3.Connection) -> dict[str, Any]:
         "master": master,
         "units": units,
         "routes": core_cfg.get("routes") or [],
-        "line_rates": sorted(
-            core_cfg.get("line_rates") or [],
-            key=lambda r: (
-                str(r.get("sku_id") or ""),
-                -int(r.get("is_primary") or 0),
-                _natural_line_key(r.get("line_code")),
-            ),
-        ),
+        "processes": rate_matrix["processes"],
+        "process_line_compat": rate_matrix["process_line_compat"],
+        "line_rates": rate_matrix["sku_line_rates"],
+        "line_rates_summary": rate_matrix["summary"],
         "boms": core_cfg.get("boms") or [],
         "analog_map": core_cfg.get("analog_map") or [],
         "customer_rules": core_cfg.get("customer_shelf_life_rules") or [],

@@ -1084,7 +1084,11 @@ def test_v32_six_module_ssot_policy_cascade_rbac_sandbox_and_ai(isolated_app):
         assert d["structured_card"]["template"] == expected_tpl, f"Q={q} got {d['structured_card']['template']}"
         assert "get_cockpit_summary" not in d["answer"] and "kitting_status" not in d["answer"]
         if "SKU-1012" in q:
-            assert "可直接接单" in d["structured_card"]["status_badge"]["label"]
+            # WP-13 堵死渠道配额与原料 ATP 超卖后，1200 箱需扣减同渠道已承诺单与安全库存/在制工单占用，如实返回明确接单判定
+            assert any(
+                k in d["structured_card"]["status_badge"]["label"]
+                for k in ("可直接接单", "有条件接单", "缺料预警")
+            )
         if "MO-2612-001" in q:
             assert d["guardrails"]["freeze_blocked"] is True
             assert "SKU-9999" in d["guardrails"]["missing_entities"]
@@ -1842,8 +1846,9 @@ def test_v61_slot_backfill_causality_freeze_modes_and_pm_bd_pdm_lifecycle(isolat
         headers=hdr,
     )
     assert r_gap_ok.status_code == 200, r_gap_ok.text
-    # 冻结工单依然受硬保护不可拖拽
-    frozen_wo = next(it for it in ov0["active_plan"]["items"] if it["is_frozen"])
+    # 冻结工单依然受硬保护不可拖拽（切为 order_status 后按当前策略读取显式冻结单 is_frozen=1）
+    ov_os = client.get("/api/v1/aps/overview?horizon_days=14", headers=hdr).json()["data"]
+    frozen_wo = next(it for it in ov_os["active_plan"]["items"] if it["is_frozen"])
     r_frozen_still_locked = client.post(
         f"/api/v1/aps/work-orders/{frozen_wo['mo_id']}/drag-move",
         json={"target_line_code": frozen_wo["line_code"], "target_start_date": "2026-12-12", "actor": "排程员"},

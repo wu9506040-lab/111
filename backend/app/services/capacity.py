@@ -15,12 +15,61 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections import defaultdict
+from datetime import date
 from typing import Any
 
 
 def _natural_line_key(val: Any) -> tuple[int, str]:
     s = str(val or "").strip()
     return (int(re.sub(r"\D", "", s) or 9999), s)
+
+
+def _parse_iso_date(raw: str) -> date | None:
+    s = str(raw or "").strip()[:10]
+    if len(s) != 10:
+        return None
+    try:
+        return date.fromisoformat(s)
+    except ValueError:
+        return None
+
+
+def _load_prebuild_policy(conn: sqlite3.Connection) -> tuple[int, bool]:
+    """从统一共享策略读取旺季提前备货窗口（周）与效期管控开关。"""
+    try:
+        from backend.app.services import planning_policy
+
+        pol = planning_policy.get_shared_policy(conn)["policy"]
+        pb_weeks = max(0, int(pol.get("peak_prebuild_weeks", 2)))
+        shelf_ctrl = bool(pol.get("enable_shelf_life_control", True))
+        return pb_weeks, shelf_ctrl
+    except Exception:
+        return 2, True
+
+
+def _warehouse_free_headroom(conn: sqlite3.Connection) -> float:
+    """计算全网启用成品仓剩余可用库容（箱）；无仓数据时返回 inf 不误拦截。"""
+    try:
+        cap_row = conn.execute(
+            "SELECT COALESCE(SUM(capacity_cases), 0) AS cap, COUNT(*) AS cnt FROM warehouses WHERE COALESCE(is_active, 1) = 1"
+        ).fetchone()
+        if not cap_row or int(cap_row["cnt"] or 0) <= 0:
+            return float("inf")
+        total_cap = float(cap_row["cap"] or 0.0)
+        if total_cap <= 0:
+            return float("inf")
+        used_row = conn.execute(
+            """
+            SELECT COALESCE(SUM(ws.on_hand), 0) AS oh
+            FROM warehouse_sku_stock ws
+            JOIN warehouses w ON w.warehouse_code = ws.warehouse_code
+            WHERE COALESCE(w.is_active, 1) = 1
+            """
+        ).fetchone()
+        used = float(used_row["oh"] or 0.0) if used_row else 0.0
+        return max(0.0, total_cap - used)
+    except Exception:
+        return float("inf")
 
 
 def load_capacity_base(conn: sqlite3.Connection, *, factory: str | None = None) -> dict[str, Any]:
@@ -133,8 +182,11 @@ def compute_capacity(
     allowed_skus: set[str] | None = None,
     base: dict[str, Any] | None = None,
     availability_override: dict[tuple[str, str], tuple[float, float]] | None = None,
+    prebuild_weeks: int | None = None,
+    enable_prebuild: bool | None = None,
+    warehouse_headroom_cases: float | None = None,
 ) -> dict[str, Any]:
-    """按 SKU 完整工艺路线折算标准工时并按产线独立计算有限产能后再求和。
+    """按 SKU 完整工艺路线折算标准工时并按产线独立计算有限产能后再求和，并支持跨周真实提前备库（Pre-build）。
 
     demands 每行须含 sku_id, week_start, qty（箱）。
     availability_override: {(period_key, line_code): (available_hours, design_hours)}，用于月度/自定义周期聚合。
@@ -145,6 +197,14 @@ def compute_capacity(
     skus = b["skus"]
     routes = b["routes"]
     fac = b["factory"]
+
+    pol_pb_weeks, enable_shelf_life_ctrl = _load_prebuild_policy(conn)
+    if enable_prebuild is False or availability_override is not None:
+        eff_pb_weeks = 0
+    elif prebuild_weeks is not None:
+        eff_pb_weeks = max(0, int(prebuild_weeks))
+    else:
+        eff_pb_weeks = pol_pb_weeks
 
     by_week_sku: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     weeks: set[str] = set()
@@ -183,13 +243,18 @@ def compute_capacity(
         design = _line_design_hours(avail, eff)
         return round(max(0.0, avail), 2), round(max(design, avail), 2)
 
+    sorted_weeks = sorted(weeks)
     week_out: dict[str, dict[str, Any]] = {}
+    avail_h_map: dict[str, dict[str, float]] = defaultdict(dict)
+    design_h_map: dict[str, dict[str, float]] = defaultdict(dict)
+    spare_h_map: dict[str, dict[str, float]] = defaultdict(dict)
+    base_req_h_map: dict[str, dict[str, float]] = defaultdict(dict)
     agg_demand_qty = 0.0
     agg_demand_hours = 0.0
     agg_factory_avail_hours = 0.0
     agg_weeks = 0
 
-    for ws in sorted(weeks):
+    for ws in sorted_weeks:
         sku_qty = by_week_sku.get(ws, {})
         total_qty = round(sum(sku_qty.values()), 1)
         req_hours_by_line: dict[str, float] = defaultdict(float)
@@ -231,9 +296,13 @@ def compute_capacity(
         )
         for lc in candidate_lines:
             av, ds = _line_hours(lc, ws)
+            avail_h_map[ws][lc] = av
+            design_h_map[ws][lc] = ds
             if lc in lines:
                 factory_avail_sum += av
             req_h = req_hours_by_line.get(lc, 0.0)
+            base_req_h_map[ws][lc] = req_h
+            spare_h_map[ws][lc] = max(0.0, av - req_h)
             if req_h <= 0:
                 continue
             available_sum += av
@@ -246,13 +315,20 @@ def compute_capacity(
             l_eq_cases = round(l_qty * ratio, 1)
             l_planned_cases = round(min(l_qty, l_eq_cases), 1)
             l_gap_cases = round(max(0.0, l_qty - l_planned_cases), 1)
+            used_h = round(min(av, req_h), 2)
             line_rows.append(
                 {
                     "line_code": lc,
                     "line_name": str((lines.get(lc) or all_lines.get(lc) or {}).get("line_name") or lc),
                     "required_hours": round(req_h, 2),
+                    "used_hours": used_h,
+                    "prebuild_hours": 0.0,
+                    "prebuild_cases": 0.0,
+                    "total_hours_with_prebuild": round(req_h, 2),
+                    "spare_hours": round(max(0.0, av - req_h), 2),
                     "available_hours": round(av, 2),
                     "design_hours": round(ds, 2),
+                    "load_pct_before_prebuild": load_pct,
                     "load_pct": load_pct,
                     "equivalent_cases": l_eq_cases,
                     "planned_cases": l_planned_cases,
@@ -296,6 +372,10 @@ def compute_capacity(
                 "effective_capacity_cases": round(s_eq, 2),
                 "planned_output_cases": round(s_plan, 2),
                 "bottleneck_gap_cases": round(s_gap, 2),
+                "prebuild_in_qty": 0.0,
+                "prebuild_use_qty": 0.0,
+                "effective_supply_qty": round(s_plan, 2),
+                "net_gap_after_prebuild": round(s_gap, 2),
             }
 
         if not line_rows or worst_ratio is None:
@@ -314,23 +394,34 @@ def compute_capacity(
             gap_cases = round(max(0.0, total_qty - planned_cases), 1)
 
         weighted_load = round((total_hours / available_sum) * 100.0, 1) if available_sum > 0 else 0.0
+        base_used_hours = round(sum(float(lr["used_hours"]) for lr in line_rows), 2)
         week_out[ws] = {
             "week": ws,
             "demand_qty": total_qty,
             "demand_hours": total_hours,
+            "used_hours": base_used_hours,
             "available_hours": round(available_sum, 2),
             "factory_available_hours": round(factory_avail_sum, 2),
             "effective_capacity_cases": eq_cap_cases,
             "design_capacity_cases": design_cases,
             "planned_output_cases": planned_cases,
+            "planned_output_qty": planned_cases,
             "bottleneck_gap_cases": gap_cases,
             "bottleneck_ratio": round(bottleneck_ratio, 4),
             "bottleneck_line": worst_line,
             "bottleneck_line_name": str((lines.get(worst_line) or all_lines.get(worst_line) or {}).get("line_name") or worst_line),
             "bottleneck_load_pct": round(worst_load, 1),
+            "load_pct_before_prebuild": round(worst_load, 1),
             "load_pct": round(worst_load, 1),
             "weighted_load_pct": weighted_load,
             "mix_cases_per_hour": mix_rate,
+            "prebuild_in_qty": 0.0,
+            "prebuild_in_hours": 0.0,
+            "prebuild_use_qty": 0.0,
+            "prebuild_buffer_qty": 0.0,
+            "effective_supply_qty": planned_cases,
+            "net_gap_after_prebuild": gap_cases,
+            "prebuild_details": [],
             "lines": line_rows,
             "sku_demand": {k: round(v, 1) for k, v in sku_qty.items()},
             "sku_cap_detail": sku_cap_detail,
@@ -340,8 +431,234 @@ def compute_capacity(
         agg_factory_avail_hours += available_sum
         agg_weeks += 1
 
+    # WP-11 真实跨周提前备库（Pre-build）：
+    # 当未来峰值周 W+k 需求超出有效产能时，向前追溯 W+k-1 .. W+k-peak_prebuild_weeks 的兼容产线空闲工时，
+    # 在严守成品仓容余量与 SKU 效期红线（提前期 <= 1/3 保质期）的前提下，将可行备库量真实前移至前期空闲周。
+    wh_headroom = (
+        max(0.0, float(warehouse_headroom_cases))
+        if warehouse_headroom_cases is not None
+        else _warehouse_free_headroom(conn)
+    )
+    week_dates = [_parse_iso_date(ws) for ws in sorted_weeks]
+    can_prebuild = eff_pb_weeks > 0 and len(sorted_weeks) >= 2 and all(d is not None for d in week_dates)
+    all_prebuild_details: list[dict[str, Any]] = []
+    buffer_held: list[float] = [0.0 for _ in sorted_weeks]
+
+    if can_prebuild:
+        prebuild_in_qty: dict[str, float] = defaultdict(float)
+        prebuild_in_hours: dict[str, float] = defaultdict(float)
+        prebuild_use_qty: dict[str, float] = defaultdict(float)
+        prebuild_in_line_hours: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        prebuild_in_line_cases: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        prebuild_in_sku: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        prebuild_use_sku: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        week_prebuild_details: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+        for k in range(1, len(sorted_weeks)):
+            ws_k = sorted_weeks[k]
+            dt_k = week_dates[k]
+            assert dt_k is not None
+            sku_detail_k = week_out[ws_k]["sku_cap_detail"]
+            gap_skus = [
+                (sid, float(det.get("bottleneck_gap_cases") or 0.0))
+                for sid, det in sku_detail_k.items()
+                if float(det.get("bottleneck_gap_cases") or 0.0) > 1e-4
+            ]
+            # 优先缓解缺口最大的 SKU（确定性排序）
+            gap_skus.sort(key=lambda item: (-item[1], item[0]))
+
+            for sid, raw_gap in gap_skus:
+                rem_gap = raw_gap
+                sku_ops = [
+                    op for op in (routes.get(sid) or [])
+                    if str(op.get("line_code") or "") in lines or str(op.get("line_code") or "") in all_lines
+                ]
+                if not sku_ops:
+                    continue
+                shelf_life_days = float((skus.get(sid) or {}).get("shelf_life_days") or 180.0)
+                if shelf_life_days <= 0:
+                    shelf_life_days = 180.0
+                # 效期硬约束：提前备库前置天数不得超过保质期的 1/3（保障旺季出货仍剩 >= 2/3 效期）
+                max_lead_days = (shelf_life_days / 3.0) if enable_shelf_life_ctrl else float("inf")
+
+                # 按产线汇总该 SKU 每箱所需标准工时（兼容同产线多道工序，如前道+后道共用 L2）
+                hrs_per_case_by_line: dict[str, float] = defaultdict(float)
+                for op in sku_ops:
+                    lc = str(op.get("line_code") or "")
+                    rate = max(1.0, float(op.get("_rate") or 60.0))
+                    hrs_per_case_by_line[lc] += 1.0 / rate
+
+                for j in range(k - 1, max(-1, k - eff_pb_weeks - 1), -1):
+                    if rem_gap <= 1e-4:
+                        break
+                    ws_j = sorted_weeks[j]
+                    dt_j = week_dates[j]
+                    assert dt_j is not None
+                    lead_days = (dt_k - dt_j).days
+                    if lead_days <= 0 or lead_days > eff_pb_weeks * 7:
+                        continue
+                    if lead_days > max_lead_days + 1e-6:
+                        continue
+
+                    # 兼容产线（SKU 完整工艺路线所有工序）在前期周 ws_j 的剩余空闲产能上限
+                    max_q_lines = float("inf")
+                    for lc, h_per_case in hrs_per_case_by_line.items():
+                        if h_per_case <= 0:
+                            continue
+                        if lc not in spare_h_map[ws_j]:
+                            av_j, ds_j = _line_hours(lc, ws_j)
+                            avail_h_map[ws_j][lc] = av_j
+                            design_h_map[ws_j][lc] = ds_j
+                            base_req_h_map[ws_j][lc] = 0.0
+                            spare_h_map[ws_j][lc] = av_j
+                        max_q_lines = min(max_q_lines, max(0.0, spare_h_map[ws_j][lc]) / h_per_case)
+
+                    if max_q_lines <= 1e-4:
+                        continue
+
+                    # 成品仓容硬约束：备库在 j .. k-1 各周均占用仓库余量，取最小剩余仓容
+                    if wh_headroom < float("inf"):
+                        max_q_wh = min(max(0.0, wh_headroom - buffer_held[m]) for m in range(j, k))
+                    else:
+                        max_q_wh = float("inf")
+
+                    alloc_q = min(rem_gap, max_q_lines, max_q_wh)
+                    if alloc_q <= 1e-4:
+                        continue
+
+                    alloc_hrs = 0.0
+                    used_lines: list[str] = []
+                    for lc, h_per_case in hrs_per_case_by_line.items():
+                        h = alloc_q * h_per_case
+                        spare_h_map[ws_j][lc] = max(0.0, spare_h_map[ws_j][lc] - h)
+                        prebuild_in_line_hours[ws_j][lc] += h
+                        prebuild_in_line_cases[ws_j][lc] += alloc_q
+                        alloc_hrs += h
+                        if lc not in used_lines:
+                            used_lines.append(lc)
+
+                    prebuild_in_qty[ws_j] += alloc_q
+                    prebuild_in_hours[ws_j] += alloc_hrs
+                    prebuild_use_qty[ws_k] += alloc_q
+                    prebuild_in_sku[ws_j][sid] += alloc_q
+                    prebuild_use_sku[ws_k][sid] += alloc_q
+                    for m in range(j, k):
+                        buffer_held[m] += alloc_q
+                    rem_gap -= alloc_q
+
+                    rec = {
+                        "sku_id": sid,
+                        "from_week": ws_j,
+                        "to_week": ws_k,
+                        "qty": round(alloc_q, 1),
+                        "hours": round(alloc_hrs, 2),
+                        "lines": used_lines,
+                        "lead_weeks": k - j,
+                        "lead_days": lead_days,
+                        "shelf_life_days": int(round(shelf_life_days)),
+                    }
+                    all_prebuild_details.append(rec)
+                    week_prebuild_details[ws_j].append(rec)
+                    week_prebuild_details[ws_k].append(rec)
+
+        # 将真实 Pre-build 工时与数量回写各周及产线明细（保持 planned_output_cases + bottleneck_gap_cases == demand_qty 闭合）
+        for idx, ws in enumerate(sorted_weeks):
+            w = week_out[ws]
+            pb_in = round(prebuild_in_qty.get(ws, 0.0), 1)
+            pb_in_h = round(prebuild_in_hours.get(ws, 0.0), 2)
+            pb_use = round(prebuild_use_qty.get(ws, 0.0), 1)
+            pb_buf = round(buffer_held[idx], 1)
+
+            line_map = {str(lr["line_code"]): lr for lr in w["lines"]}
+            extra_avail_h = 0.0
+            for lc, pb_h in prebuild_in_line_hours.get(ws, {}).items():
+                if pb_h <= 1e-6:
+                    continue
+                pb_q = prebuild_in_line_cases[ws].get(lc, 0.0)
+                if lc not in line_map:
+                    av_l = avail_h_map[ws].get(lc, 0.0)
+                    ds_l = design_h_map[ws].get(lc, av_l)
+                    extra_avail_h += av_l
+                    line_map[lc] = {
+                        "line_code": lc,
+                        "line_name": str((lines.get(lc) or all_lines.get(lc) or {}).get("line_name") or lc),
+                        "required_hours": 0.0,
+                        "used_hours": 0.0,
+                        "prebuild_hours": 0.0,
+                        "prebuild_cases": 0.0,
+                        "total_hours_with_prebuild": 0.0,
+                        "spare_hours": round(av_l, 2),
+                        "available_hours": round(av_l, 2),
+                        "design_hours": round(ds_l, 2),
+                        "load_pct_before_prebuild": 0.0,
+                        "load_pct": 0.0,
+                        "equivalent_cases": 0.0,
+                        "planned_cases": 0.0,
+                        "gap_cases": 0.0,
+                        "mix_qty": 0.0,
+                        "op_count": 0,
+                    }
+                lr = line_map[lc]
+                av_l = float(lr["available_hours"])
+                base_req_h = float(lr["required_hours"])
+                total_h = base_req_h + pb_h
+                used_h = min(av_l, base_req_h) + pb_h if av_l > 0 else total_h
+                if av_l > 0:
+                    used_h = min(av_l, used_h)
+                lr["prebuild_hours"] = round(pb_h, 2)
+                lr["prebuild_cases"] = round(pb_q, 1)
+                lr["used_hours"] = round(used_h, 2)
+                lr["total_hours_with_prebuild"] = round(total_h, 2)
+                lr["spare_hours"] = round(max(0.0, av_l - total_h), 2)
+                if av_l > 0:
+                    lr["load_pct"] = round((total_h / av_l) * 100.0, 1)
+
+            w["lines"] = sorted(line_map.values(), key=lambda lr: _natural_line_key(lr["line_code"]))
+            if extra_avail_h > 0:
+                w["available_hours"] = round(float(w["available_hours"]) + extra_avail_h, 2)
+                agg_factory_avail_hours += extra_avail_h
+
+            # 同步更新周度已用工时、总产出（含提前备库）、综合负荷与有效供给
+            w["used_hours"] = round(sum(float(lr["used_hours"]) for lr in w["lines"]), 2)
+            if w["lines"]:
+                peak_lr = max(w["lines"], key=lambda lr: (float(lr["load_pct"]), -_natural_line_key(lr["line_code"])[0]))
+                w["load_pct"] = round(float(peak_lr["load_pct"]), 1)
+                w["bottleneck_load_pct"] = round(float(peak_lr["load_pct"]), 1)
+                if not w["bottleneck_line"]:
+                    w["bottleneck_line"] = str(peak_lr["line_code"])
+                    w["bottleneck_line_name"] = str(peak_lr["line_name"])
+            if float(w["available_hours"]) > 0:
+                w["weighted_load_pct"] = round(
+                    ((float(w["demand_hours"]) + pb_in_h) / float(w["available_hours"])) * 100.0, 1
+                )
+
+            base_plan = float(w["planned_output_cases"])
+            eff_supply = round(min(float(w["demand_qty"]), base_plan + pb_use), 1)
+            net_gap = round(max(0.0, float(w["demand_qty"]) - eff_supply), 1)
+            w["prebuild_in_qty"] = pb_in
+            w["prebuild_in_hours"] = pb_in_h
+            w["prebuild_use_qty"] = pb_use
+            w["prebuild_buffer_qty"] = pb_buf
+            w["planned_output_qty"] = round(base_plan + pb_in, 1)
+            w["effective_supply_qty"] = eff_supply
+            w["net_gap_after_prebuild"] = net_gap
+            w["prebuild_details"] = week_prebuild_details.get(ws, [])
+
+            for sid, det in w["sku_cap_detail"].items():
+                s_pb_in = round(prebuild_in_sku[ws].get(sid, 0.0), 2)
+                s_pb_use = round(prebuild_use_sku[ws].get(sid, 0.0), 2)
+                s_eff_sup = round(min(float(det["demand_qty"]), float(det["planned_output_cases"]) + s_pb_use), 2)
+                det["prebuild_in_qty"] = s_pb_in
+                det["prebuild_use_qty"] = s_pb_use
+                det["effective_supply_qty"] = s_eff_sup
+                det["net_gap_after_prebuild"] = round(max(0.0, float(det["demand_qty"]) - s_eff_sup), 2)
+
     agg_hours = sum(v["demand_hours"] for v in week_out.values())
     agg_weighted = round((agg_hours / agg_factory_avail_hours) * 100.0, 1) if agg_factory_avail_hours > 0 else 0.0
+    total_pb_qty = round(sum(float(v.get("prebuild_in_qty") or 0.0) for v in week_out.values()), 1)
+    total_pb_hrs = round(sum(float(v.get("prebuild_in_hours") or 0.0) for v in week_out.values()), 2)
+    raw_total_gap = round(sum(float(v.get("bottleneck_gap_cases") or 0.0) for v in week_out.values()), 1)
+    net_total_gap = round(sum(float(v.get("net_gap_after_prebuild") or 0.0) for v in week_out.values()), 1)
     return {
         "weeks": week_out,
         "aggregate": {
@@ -349,6 +666,22 @@ def compute_capacity(
             "demand_qty": round(agg_demand_qty, 1),
             "demand_hours": round(agg_demand_hours, 2),
             "weighted_load_pct": agg_weighted,
+            "prebuild_total_qty": total_pb_qty,
+            "prebuild_total_hours": total_pb_hrs,
+            "raw_bottleneck_gap_qty": raw_total_gap,
+            "net_gap_after_prebuild": net_total_gap,
+        },
+        "prebuild_summary": {
+            "enabled": can_prebuild,
+            "prebuild_weeks": eff_pb_weeks,
+            "shelf_life_control_enabled": enable_shelf_life_ctrl,
+            "warehouse_headroom_cases": None if wh_headroom == float("inf") else round(wh_headroom, 1),
+            "total_prebuild_qty": total_pb_qty,
+            "total_prebuild_hours": total_pb_hrs,
+            "peak_buffer_qty": round(max(buffer_held) if buffer_held else 0.0, 1),
+            "raw_total_gap": raw_total_gap,
+            "net_gap_after_prebuild": net_total_gap,
+            "details": all_prebuild_details,
         },
         "base": b,
     }
@@ -391,6 +724,8 @@ def category_capacity_gaps(
         cat_dem_hours = 0.0
         cat_eff_cap = 0.0
         cat_gap = 0.0
+        cat_pb_use = 0.0
+        cat_net_gap = 0.0
         cat_peak_load = 0.0
         cat_bn_line = ""
         for ws, wrow in full_weeks.items():
@@ -402,6 +737,8 @@ def category_capacity_gaps(
                 cat_dem_qty += q
                 cat_eff_cap += float(detail.get("effective_capacity_cases") or 0.0)
                 cat_gap += float(detail.get("bottleneck_gap_cases") or 0.0)
+                cat_pb_use += float(detail.get("prebuild_use_qty") or 0.0)
+                cat_net_gap += float(detail.get("net_gap_after_prebuild") if detail.get("net_gap_after_prebuild") is not None else detail.get("bottleneck_gap_cases") or 0.0)
                 for op in routes.get(sid, []):
                     lc = str(op.get("line_code") or "")
                     rate = float(op.get("_rate") or 60.0)
@@ -417,9 +754,12 @@ def category_capacity_gaps(
                 "demand_hours": round(cat_dem_hours, 1),
                 "effective_capacity_cases": round(cat_eff_cap, 1),
                 "bottleneck_gap_cases": round(cat_gap, 1),
+                "prebuild_use_cases": round(cat_pb_use, 1),
+                "net_gap_after_prebuild": round(cat_net_gap, 1),
                 "peak_load_pct": round(cat_peak_load, 1),
                 "bottleneck_line": cat_bn_line,
             }
         )
     total_gap = round(sum(float(v.get("bottleneck_gap_cases") or 0.0) for v in full_weeks.values()), 1)
-    return {"categories": rows, "capacity_gap_units": total_gap}
+    total_net_gap = round(sum(float(v.get("net_gap_after_prebuild") or 0.0) for v in full_weeks.values()), 1)
+    return {"categories": rows, "capacity_gap_units": total_gap, "net_gap_after_prebuild": total_net_gap}

@@ -4729,6 +4729,55 @@ class ConfigSnapshotReq(BaseModel):
     actor: str = "企业管理员"
 
 
+class ConfigSkuLineRateReq(BaseModel):
+    sku_id: str
+    line_code: str
+    net_rate: float
+    eff_factor: float | None = None
+    is_primary: bool | None = None
+    is_enabled: bool = True
+    actor: str = "工艺工程师"
+
+
+@router.get("/config-center/processes")
+def config_center_processes() -> dict[str, Any]:
+    with db_session() as conn:
+        mat = config_center.get_sku_line_rate_matrix(conn)
+        return ok({"processes": mat["processes"], "process_line_compat": mat["process_line_compat"]})
+
+
+@router.get("/config-center/sku-line-rates")
+def config_center_list_sku_line_rates(
+    line_code: str | None = Query(default=None),
+    sku_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        return ok(config_center.get_sku_line_rate_matrix(conn, line_code=line_code, sku_id=sku_id))
+
+
+@router.put("/config-center/sku-line-rates")
+def config_center_upsert_sku_line_rate(
+    body: ConfigSkuLineRateReq,
+    _user: dict[str, Any] = Depends(require_roles("管理层", "排程主管", "数据管理员")),
+) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(
+                config_center.upsert_sku_line_rate(
+                    conn,
+                    sku_id=body.sku_id,
+                    line_code=body.line_code,
+                    net_rate=body.net_rate,
+                    eff_factor=body.eff_factor,
+                    is_primary=body.is_primary,
+                    is_enabled=body.is_enabled,
+                    actor=body.actor or str(_user.get("display_name") or "工艺工程师"),
+                )
+            )
+    except ValueError as exc:
+        return err("CONFIG_SKU_LINE_RATE_ERROR", str(exc), 422)
+
+
 @router.get("/config-center/bootstrap")
 def config_center_bootstrap() -> dict[str, Any]:
     with db_session() as conn:
@@ -5249,6 +5298,7 @@ def post_order_soft_peg_api(
                     qty=float(body.get("qty") or 0),
                     customer=str(body.get("customer") or body.get("customer_name") or "大客户意向单").strip(),
                     channel=str(body.get("channel") or "").strip(),
+                    warehouse_code=str(body.get("warehouse_code") or "").strip().upper(),
                     requested_due_date=str(body.get("requested_due_date") or body.get("requested_date") or "").strip(),
                     ttl_hours=int(body.get("ttl_hours") or 24),
                     actor=actor,

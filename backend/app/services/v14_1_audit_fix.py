@@ -8,10 +8,76 @@
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import sqlite3
+from typing import Any
 
 SEED_FLAG_KEY = "v14_2_audit_recalibration_v4"
+WP13_SEED_FLAG_KEY = "v14_2_wp13_master_data_v1"
+
+# WP-13: 工艺模板主数据（Process → Line → SKU 多对多正向建模）
+DEFAULT_PROCESSES: list[tuple[str, str, str, float, str]] = [
+    ("PROC-CANDY", "糖果熬煮浇注", "糖果", 160.0, "熬糖、浇注成型、冷却脱模与单粒枕包"),
+    ("PROC-PASTRY", "糕点烘焙成型", "糕点", 185.0, "和面、包馅成型、隧道炉烘焙与充氮封口"),
+    ("PROC-BEV", "饮品灌装杀菌", "饮料", 140.0, "调配杀菌、吹瓶灌装、旋盖套标与装箱"),
+    ("PROC-GIFT", "礼盒精装组配", "礼盒", 150.0, "多品分拣装托、精品礼盒封装与外箱贴标"),
+    ("PROC-SNACK", "休闲膨化封装", "零食", 145.0, "调味烘烤/膨化、充氮自立袋包装与封箱"),
+    ("PROC-POWDER", "冲调研磨灌装", "冲调", 120.0, "谷物微粉研磨、防潮计量灌装与封罐"),
+    ("PROC-NUT", "坚果烘烤罐装", "坚果", 220.0, "分级色选、低温烘烤、脱氧罐装与喷码"),
+    ("PROC-LIGHT", "轻食谷物成型", "轻食", 125.0, "谷物压缩成型、低温烘焙与小批柔性包装"),
+]
+
+# 工艺 ↔ 兼容产线多对多映射（仅配置真实工艺兼容的主线与替代线，杜绝无意义全量笛卡尔积）
+DEFAULT_PROCESS_LINE_COMPAT: list[tuple[str, str, int, float, int]] = [
+    # (process_code, line_code, priority, eff_factor, is_enabled)
+    ("PROC-CANDY", "L1", 1, 1.00, 1),
+    ("PROC-CANDY", "L4", 2, 0.82, 1),
+    ("PROC-PASTRY", "L2", 1, 1.00, 1),
+    ("PROC-PASTRY", "L7", 1, 0.96, 1),
+    ("PROC-PASTRY", "L5", 2, 0.84, 1),
+    ("PROC-BEV", "L3", 1, 1.00, 1),
+    ("PROC-BEV", "L12", 1, 1.05, 1),
+    ("PROC-GIFT", "L4", 1, 1.00, 1),
+    ("PROC-GIFT", "L9", 1, 1.06, 1),
+    ("PROC-GIFT", "L2", 2, 0.80, 1),
+    ("PROC-SNACK", "L5", 1, 1.00, 1),
+    ("PROC-SNACK", "L11", 1, 1.05, 1),
+    ("PROC-SNACK", "L10", 2, 0.85, 1),
+    ("PROC-POWDER", "L6", 1, 1.00, 1),
+    ("PROC-POWDER", "L10", 2, 0.86, 1),
+    ("PROC-NUT", "L8", 1, 1.00, 1),
+    ("PROC-NUT", "L5", 2, 0.82, 1),
+    ("PROC-NUT", "L9", 3, 0.80, 1),
+    ("PROC-LIGHT", "L10", 1, 1.00, 1),
+    ("PROC-LIGHT", "L7", 2, 0.85, 1),
+    ("PROC-LIGHT", "L11", 3, 0.88, 1),
+]
+
+CATEGORY_TO_PROCESS: dict[str, str] = {
+    "糖果": "PROC-CANDY",
+    "糕点": "PROC-PASTRY",
+    "饮料": "PROC-BEV",
+    "礼盒": "PROC-GIFT",
+    "零食": "PROC-SNACK",
+    "冲调": "PROC-POWDER",
+    "坚果": "PROC-NUT",
+    "轻食": "PROC-LIGHT",
+}
+
+# WP-13: 重编号后的坚果/咖啡原料主数据（彻底消除与 food_factory_seed.py M-029..M-032 的编码碰撞）
+WP13_RENUMBERED_MATERIALS: list[tuple[Any, ...]] = [
+    ("M-076", "越南带皮腰果仁", "原料", "kg", "广西坚果供应链", 12, 3200.0, 1000.0, 2600.0, 1800.0, "2026-12-13"),
+    ("M-077", "新疆阿克苏开心果仁", "原料", "kg", "新疆果业直供", 14, 2800.0, 1000.0, 1450.0, 2200.0, "2026-12-15"),
+    ("M-078", "美国加州巴旦木仁", "原料", "kg", "宁波进口坚果商", 15, 2500.0, 800.0, 3100.0, 0.0, ""),
+    ("M-079", "澳洲夏威夷果仁", "原料", "kg", "深圳跨境农产", 14, 1800.0, 600.0, 1200.0, 1500.0, "2026-12-14"),
+    ("M-080", "云南薄壳核桃仁", "原料", "kg", "大理核桃基地", 10, 2000.0, 800.0, 2400.0, 0.0, ""),
+    ("M-081", "冻干咖啡萃取粉", "原料", "kg", "云南咖农精加工", 10, 900.0, 300.0, 620.0, 800.0, "2026-12-12"),
+]
+
+# 明确需要避开的碰撞料号（原 food_factory_seed.py 占用 M-029..M-032；饮料 PET 瓶 M-013/M-031/M-054）
+_NUT_COLLIDING_MATS = ("M-029", "M-030", "M-031", "M-032", "M-013", "M-054")
+_GIFT_FORBIDDEN_MATS = ("M-031", "M-013", "M-054", "M-055", "M-026", "M-027")
 
 # 近 8 周历史真实销量目标（含双11高峰、节后回落、双12前预热）
 TARGET_HISTORY_WEEK_TOTALS: dict[str, float] = {
@@ -98,14 +164,338 @@ def _seasonal_hist_target(week_start: str) -> float:
     return round(base * wave, 0)
 
 
+def ensure_wp13_master_data_schema(conn: sqlite3.Connection) -> None:
+    """WP-13 幂等建表/加列：processes、process_line_compat、sku_line_rates.is_enabled、channel_shelf_life_rules。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS processes (
+            process_code TEXT PRIMARY KEY,
+            process_name TEXT NOT NULL,
+            category TEXT NOT NULL,
+            default_rate REAL NOT NULL DEFAULT 100.0,
+            notes TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS process_line_compat (
+            process_code TEXT NOT NULL,
+            line_code TEXT NOT NULL,
+            priority INTEGER NOT NULL DEFAULT 1,
+            eff_factor REAL NOT NULL DEFAULT 1.0,
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (process_code, line_code)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sku_line_rates (
+            sku_id TEXT NOT NULL,
+            line_code TEXT NOT NULL,
+            net_rate REAL NOT NULL DEFAULT 60.0,
+            eff_factor REAL NOT NULL DEFAULT 1.0,
+            is_primary INTEGER NOT NULL DEFAULT 0,
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (sku_id, line_code)
+        )
+        """
+    )
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(sku_line_rates)").fetchall()}
+    if "is_enabled" not in cols:
+        conn.execute("ALTER TABLE sku_line_rates ADD COLUMN is_enabled INTEGER NOT NULL DEFAULT 1")
+    try:
+        from backend.app.services import shelf_life
+
+        shelf_life.ensure_channel_shelf_life_rules_table(conn)
+    except Exception:
+        pass
+
+
+def _sku_eff_spread(index: int, total: int, sku_id: str) -> float:
+    """为同一产线下的多个 SKU 生成围绕 1.0 对称分布的差异化工艺效率系数 [0.85, 1.15]。"""
+    if total <= 1:
+        h = int(hashlib.md5(sku_id.encode("utf-8")).hexdigest()[:4], 16)
+        return round(0.94 + (h % 13) * 0.01, 3)
+    # 按 SKU 位置对称分布在 0.86 .. 1.14，保持产线平均节拍接近 1.0 且每个单品节拍严格互异
+    span = 0.28
+    val = 0.86 + span * (index / max(1, total - 1))
+    # 微调 0.003~0.007 避免相邻 SKU 四舍五入后撞车
+    jitter = ((int(hashlib.md5(sku_id.encode("utf-8")).hexdigest()[:4], 16) % 5) - 2) * 0.003
+    return round(max(0.82, min(1.18, val + jitter)), 3)
+
+
+def ensure_v14_2_wp13_master_data(conn: sqlite3.Connection) -> bool:
+    """WP-13 独立幂等迁移（flag: `v14_2_wp13_master_data_v1`），同时兼容全新库与存量库：
+    1. 建立 processes + process_line_compat 正向主数据模型，废除全线抹平与 0.88x 假笛卡尔积；
+    2. 为全部 80/80 SKU × 12 条产线（L1..L12）写入真实差异化主/兼容替代线节拍（确保每线 COUNT(DISTINCT net_rate) > 1）；
+    3. 清洗 medium_factory_scale.py 与 food_factory_seed.py 的 M-029..M-032 物料编码碰撞（坚果/礼盒 0 关联 PET 瓶或碰撞料）；
+    4. 统一 inventory_lots 状态口径（released/qc_hold）与 material_alternates 替代料单一真值源。
+    """
+    ensure_wp13_master_data_schema(conn)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS system_seed_flags (
+            flag_key TEXT PRIMARY KEY,
+            done_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    row = conn.execute(
+        "SELECT 1 FROM system_seed_flags WHERE flag_key = ?",
+        (WP13_SEED_FLAG_KEY,),
+    ).fetchone()
+    if row is not None:
+        return False
+
+    # 1. 播种工艺模板与工艺↔产线兼容关系
+    for p in DEFAULT_PROCESSES:
+        conn.execute(
+            """
+            INSERT INTO processes (process_code, process_name, category, default_rate, notes)
+            VALUES (?,?,?,?,?)
+            ON CONFLICT(process_code) DO UPDATE SET
+                process_name=excluded.process_name,
+                category=excluded.category,
+                default_rate=excluded.default_rate,
+                notes=excluded.notes
+            """,
+            p,
+        )
+
+    existing_lines = {
+        str(r["line_code"]): {
+            "line_name": str(r["line_name"] or r["line_code"]),
+            "category": str(r["category"] or ""),
+            "net_rate": max(10.0, float(r["net_rate"] or 100.0)),
+            "eff_ratio": max(0.5, float(r["eff_ratio"] or 0.95)),
+        }
+        for r in conn.execute(
+            "SELECT line_code, line_name, category, net_rate, eff_ratio FROM production_lines"
+        ).fetchall()
+    }
+    for proc_code, lc, prio, eff_f, enabled in DEFAULT_PROCESS_LINE_COMPAT:
+        if lc in existing_lines:
+            conn.execute(
+                """
+                INSERT INTO process_line_compat (process_code, line_code, priority, eff_factor, is_enabled)
+                VALUES (?,?,?,?,?)
+                ON CONFLICT(process_code, line_code) DO UPDATE SET
+                    priority=excluded.priority,
+                    eff_factor=excluded.eff_factor,
+                    is_enabled=excluded.is_enabled
+                """,
+                (proc_code, lc, prio, eff_f, enabled),
+            )
+
+    # 2. 为全部 SKU（80/80）生成真实差异化主产线节拍 + 基于 process_line_compat 的兼容替代线节拍
+    sku_rows = conn.execute(
+        "SELECT sku_id, sku_name, category, main_line, status FROM skus ORDER BY sku_id"
+    ).fetchall()
+    compat_by_proc: dict[str, list[tuple[str, int, float, int]]] = {}
+    for cr in conn.execute(
+        "SELECT process_code, line_code, priority, eff_factor, is_enabled FROM process_line_compat ORDER BY process_code, priority ASC, line_code ASC"
+    ).fetchall():
+        compat_by_proc.setdefault(str(cr["process_code"]), []).append(
+            (str(cr["line_code"]), int(cr["priority"] or 1), float(cr["eff_factor"] or 1.0), int(cr["is_enabled"] or 1))
+        )
+
+    skus_by_main_line: dict[str, list[sqlite3.Row]] = {}
+    for sr in sku_rows:
+        ml = str(sr["main_line"] or "").strip()
+        if not ml or ml not in existing_lines:
+            # 按品类兜底到兼容主线
+            pc = CATEGORY_TO_PROCESS.get(str(sr["category"] or ""), "PROC-SNACK")
+            compat_list = compat_by_proc.get(pc) or []
+            ml = compat_list[0][0] if compat_list else (next(iter(existing_lines.keys()), "L1"))
+        skus_by_main_line.setdefault(ml, []).append(sr)
+
+    has_routing = bool(
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='routing_operations'").fetchone()
+    )
+    used_rates_by_line: dict[str, set[float]] = {}
+
+    for ml, group in skus_by_main_line.items():
+        linfo = existing_lines.get(ml)
+        if not linfo:
+            continue
+        base_net = float(linfo["net_rate"])
+        line_eff_ratio = float(linfo["eff_ratio"])
+        used_rates = used_rates_by_line.setdefault(ml, set())
+        n_group = len(group)
+        for idx, sr in enumerate(group):
+            sid = str(sr["sku_id"])
+            cat = str(sr["category"] or "")
+            eff_f = _sku_eff_spread(idx, n_group, sid)
+            net_r = round(max(10.0, base_net * eff_f), 1)
+            # 保证同产线内不同 SKU 节拍不因四舍五入撞值
+            step = 0.5
+            while net_r in used_rates:
+                net_r = round(net_r + step, 1)
+                step = -step if step > 0 else (-step + 0.5)
+            used_rates.add(net_r)
+            actual_eff = round(net_r / max(base_net, 1.0), 3)
+            is_enabled = 0 if str(sr["status"] or "") == "停产" else 1
+            conn.execute(
+                """
+                INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, is_enabled, updated_at)
+                VALUES (?,?,?,?,1,?,datetime('now'))
+                ON CONFLICT(sku_id, line_code) DO UPDATE SET
+                    net_rate=excluded.net_rate,
+                    eff_factor=excluded.eff_factor,
+                    is_primary=1,
+                    is_enabled=excluded.is_enabled,
+                    updated_at=excluded.updated_at
+                """,
+                (sid, ml, net_r, actual_eff, is_enabled),
+            )
+            if has_routing:
+                std_r = round(net_r / max(line_eff_ratio, 0.5), 1)
+                conn.execute(
+                    "UPDATE routing_operations SET std_rate = ? WHERE sku_id = ? AND line_code = ?",
+                    (std_r, sid, ml),
+                )
+
+            # 为该 SKU 写入基于 process_line_compat 的兼容替代线（最多 2 条合法工艺兼容替代线）
+            proc_code = CATEGORY_TO_PROCESS.get(cat, "")
+            alt_added = 0
+            for alt_lc, _prio, compat_eff, compat_en in compat_by_proc.get(proc_code, []):
+                if alt_lc == ml or alt_lc not in existing_lines or not compat_en:
+                    continue
+                if alt_added >= 2:
+                    break
+                alt_base = float(existing_lines[alt_lc]["net_rate"])
+                alt_eff = round(max(0.65, min(1.12, actual_eff * compat_eff)), 3)
+                alt_net = round(max(10.0, alt_base * alt_eff), 1)
+                alt_used = used_rates_by_line.setdefault(alt_lc, set())
+                while alt_net in alt_used:
+                    alt_net = round(alt_net + 0.4, 1)
+                alt_used.add(alt_net)
+                conn.execute(
+                    """
+                    INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, is_enabled, updated_at)
+                    VALUES (?,?,?,?,0,?,datetime('now'))
+                    ON CONFLICT(sku_id, line_code) DO UPDATE SET
+                        net_rate=excluded.net_rate,
+                        eff_factor=excluded.eff_factor,
+                        is_primary=0,
+                        is_enabled=excluded.is_enabled,
+                        updated_at=excluded.updated_at
+                    """,
+                    (sid, alt_lc, alt_net, alt_eff, is_enabled),
+                )
+                alt_added += 1
+
+    # 3. 解决物料编码碰撞（补齐 M-076..M-081 坚果/咖啡原料并清洗坚果/礼盒 BOM 错误碰撞关联）
+    for mid, mname, mtype, unit, sup, lt, ss, moq, on_hand, in_transit, eta in WP13_RENUMBERED_MATERIALS:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO materials
+            (material_id, material_name, unit, supplier, lead_time_days, safety_stock, moq, notes)
+            VALUES (?,?,?,?,?,?,?,?)
+            """,
+            (mid, mname, unit, sup, lt, ss, moq, f"v14.2 WP-13 重编号{mtype}（避开 M-029..M-032 碰撞）"),
+        )
+        status = "缺口预警" if (on_hand < ss * 0.85) else ("在途补齐" if in_transit > 0 else "充足")
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO material_inventory
+            (material_id, material_name, material_type, unit, on_hand, safety_stock, in_transit,
+             eta_date, lead_time_days, supplier, plan_week_demand, plan_week_gap, status,
+             jan_gross_demand, jan_net_gap, time_risk, min_shelf_life_days, notes, moq)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,0,?,?,0,?,180,'',?)
+            """,
+            (
+                mid, mname, mtype, unit, on_hand, ss, in_transit, eta, lt, sup,
+                round(ss * 0.65, 1), status, round(ss * 2.4, 1),
+                "在途ETA可控" if eta else "正常", moq,
+            ),
+        )
+
+    # 清洗全部坚果品类 SKU 的碰撞 BOM 行（删除误关联的 M-029..M-032 / PET 瓶，并补回真实坚果仁 M-076..M-078）
+    nut_skus = conn.execute("SELECT sku_id, sku_name FROM skus WHERE category = '坚果'").fetchall()
+    nut_core_bom = [
+        ("M-076", "越南带皮腰果仁", "kg", 0.22),
+        ("M-077", "新疆阿克苏开心果仁", "kg", 0.16),
+        ("M-078", "美国加州巴旦木仁", "kg", 0.20),
+    ]
+    placeholders_nut = ",".join("?" for _ in _NUT_COLLIDING_MATS)
+    for nr in nut_skus:
+        sid = str(nr["sku_id"])
+        sname = str(nr["sku_name"] or sid)
+        conn.execute(
+            f"DELETE FROM bom_items WHERE sku_id = ? AND material_id IN ({placeholders_nut})",
+            (sid, *_NUT_COLLIDING_MATS),
+        )
+        for mid, mname, unit, usage in nut_core_bom:
+            exists = conn.execute(
+                "SELECT 1 FROM bom_items WHERE sku_id = ? AND material_id = ?",
+                (sid, mid),
+            ).fetchone()
+            if exists is None:
+                conn.execute(
+                    """
+                    INSERT INTO bom_items
+                    (sku_id, sku_name, material_id, material_name, unit, usage_per_unit, scrap_rate, notes, parent_code, child_type, stage_name)
+                    VALUES (?,?,?,?,?,?,0.015,'v14.2 WP-13 坚果标准BOM（已消除编码碰撞）','','原料','主线装配')
+                    """,
+                    (sid, sname, mid, mname, unit, usage),
+                )
+
+    # 清洗礼盒品类 SKU 中任何误关联 PET 瓶或饮料原液的异常 BOM 行
+    placeholders_gift = ",".join("?" for _ in _GIFT_FORBIDDEN_MATS)
+    conn.execute(
+        f"""
+        DELETE FROM bom_items
+        WHERE sku_id IN (SELECT sku_id FROM skus WHERE category = '礼盒')
+          AND material_id IN ({placeholders_gift})
+        """,
+        _GIFT_FORBIDDEN_MATS,
+    )
+
+    # 4. 统一 inventory_lots 状态枚举与 material_alternates 替代料单一真值源
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_lots'").fetchone():
+        conn.execute("UPDATE inventory_lots SET qc_status = 'released' WHERE qc_status IN ('放行', '已放行')")
+        conn.execute("UPDATE inventory_lots SET qc_status = 'qc_hold' WHERE qc_status IN ('待检', '待放行')")
+
+    if (
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='alt_bom_rules'").fetchone()
+        and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='material_alternates'").fetchone()
+    ):
+        for ar in conn.execute(
+            "SELECT primary_material_id, alt_material_id, alt_material_name, unit_cost_delta_yuan FROM alt_bom_rules"
+        ).fetchall():
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO material_alternates
+                (material_id, alt_material_id, alt_material_name, supplier, available_qty, unit, conversion_ratio, cost_delta_pct, is_enabled, approved_by, updated_at)
+                VALUES (?,?,?,'合并自alt_bom_rules',5000.0,'kg',1.0,?,0,'WP-13统一迁移',datetime('now'))
+                """,
+                (
+                    str(ar["primary_material_id"]),
+                    str(ar["alt_material_id"]),
+                    str(ar["alt_material_name"]),
+                    float(ar["unit_cost_delta_yuan"] or 0.0),
+                ),
+            )
+
+    conn.execute(
+        "INSERT OR REPLACE INTO system_seed_flags (flag_key, done_at) VALUES (?, datetime('now'))",
+        (WP13_SEED_FLAG_KEY,),
+    )
+    return True
+
+
 def ensure_v14_1_audit_recalibration(conn: sqlite3.Connection) -> bool:
-    """幂等执行 v14.2.0 绝对口径数据校准（含双12波峰与长历史对齐）。"""
+    """幂等执行 v14.2.0 绝对口径数据校准（含双12波峰、长历史对齐及 WP-13 主数据重构）。"""
     row = conn.execute(
         "SELECT 1 FROM system_seed_flags WHERE flag_key = ?",
         (SEED_FLAG_KEY,),
     ).fetchone()
     if row is not None:
-        return False
+        return ensure_v14_2_wp13_master_data(conn)
 
     # Step 1: 校准未来 12 周预测基线（修复双12最低点倒挂，同步缩放 ci_lower/ci_upper）
     for ws, target_total in TARGET_FUTURE_WEEK_TOTALS.items():
@@ -173,14 +563,8 @@ def ensure_v14_1_audit_recalibration(conn: sqlite3.Connection) -> bool:
             "UPDATE production_lines SET std_rate = ?, net_rate = ? WHERE line_code = ?",
             (new_std, new_net, lc),
         )
-        conn.execute(
-            "UPDATE sku_line_rates SET net_rate = ? WHERE line_code = ?",
-            (new_net, lc),
-        )
-        conn.execute(
-            "UPDATE routing_operations SET std_rate = ? WHERE line_code = ?",
-            (new_std, lc),
-        )
+        # WP-13: 废除按产线统一抹平 sku_line_rates 与 routing_operations 的错误逻辑；
+        # 单品差异化节拍由 ensure_v14_2_wp13_master_data() 按 Process → Line → SKU 正向建模维护。
 
         existing_cnt = int(
             conn.execute("SELECT COUNT(*) FROM line_weekly_calendar WHERE line_code = ?", (lc,)).fetchone()[0]
@@ -289,4 +673,5 @@ def ensure_v14_1_audit_recalibration(conn: sqlite3.Connection) -> bool:
         "INSERT INTO system_seed_flags (flag_key, done_at) VALUES (?, datetime('now'))",
         (SEED_FLAG_KEY,),
     )
+    ensure_v14_2_wp13_master_data(conn)
     return True

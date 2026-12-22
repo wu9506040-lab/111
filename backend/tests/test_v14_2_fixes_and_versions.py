@@ -32,27 +32,40 @@ def test_v142_cockpit_metrics_and_natural_line_order() -> None:
     rev_8w = float(k["revenue_8w"])
     assert 0 < rev_14d < rev_8w * 0.45, f"14d revenue {rev_14d} looks inflated vs 8w {rev_8w}"
 
-    # F-07: line_loads natural numeric order L1, L2, ..., L12 & bottleneck matches max load
+    # F-07 / WP-06 SSOT: line_loads natural numeric order L1..L12 & bottleneck matches APS Card 2 (risk_jobs DESC, load_pct DESC)
     lls = data["line_loads"]
     nums = [int(re.sub(r"\D", "", str(x["line_code"])) or 999) for x in lls]
     assert nums == sorted(nums), f"line_loads not in natural numeric order: {[x['line_code'] for x in lls]}"
-    max_ll = max(lls, key=lambda x: float(x["load_pct"]))
-    assert k["bottleneck_line_code"] == max_ll["line_code"]
+    aps_bn = c.get("/api/v1/aps/overview?horizon_days=14").json()["data"]["bottleneck_line"]
+    assert aps_bn is not None
+    assert k["bottleneck_line_code"] == aps_bn["line_code"]
+    assert float(k["bottleneck_load_pct"]) == round(float(aps_bn["load_pct"]), 1)
 
 
 def test_v142_same_line_drag_preserves_hours() -> None:
     from backend.app.db.connection import db_session
-    from backend.app.services import aps_closed_loop
+    from backend.app.services import aps, aps_closed_loop
 
     with db_session() as conn:
-        row = conn.execute(
-            "SELECT mo_id, line_code, plan_hours FROM work_orders WHERE is_frozen = 0 AND kitting_status = '齐套' LIMIT 1"
-        ).fetchone()
-        assert row is not None
+        ov = aps.get_aps_overview(conn, factory="all", horizon_days=14)
+        freeze_days = int(ov.get("freeze_days") or 3)
+        draggable = next(
+            (
+                it
+                for it in (ov["active_plan"].get("items") or [])
+                if it.get("status") == "已排产"
+                and not it.get("is_frozen")
+                and not it.get("is_locked")
+                and int(it.get("start_day") or 0) >= freeze_days
+                and it.get("kitting_status") == "齐套"
+            ),
+            None,
+        )
+        assert draggable is not None, "应存在前 3 天冻结区外可拖拽的齐套工单"
         d = aps_closed_loop.drag_move_work_order(
             conn,
-            mo_id=str(row["mo_id"]),
-            target_line_code=str(row["line_code"]),
+            mo_id=str(draggable["mo_id"]),
+            target_line_code=str(draggable["line_code"]),
             target_start_date="2026-12-16",
             target_start_hour=2.0,
         )

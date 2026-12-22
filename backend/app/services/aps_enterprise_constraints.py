@@ -669,7 +669,7 @@ def split_wip_work_order(
         new_row["plan_hours"] = comp_hours
         new_row["completed_qty"] = comp
         new_row["wip_status"] = "已拆单结案"
-        new_row["status"] = "已完工"
+        new_row["exec_status"] = "已完工"
         new_row["is_frozen"] = 1
         new_row["parent_mo_id"] = mo_id
         use_cols = [c for c in cols_info if c in new_row]
@@ -679,9 +679,16 @@ def split_wip_work_order(
             [new_row[c] for c in use_cols],
         )
 
+    try:
+        conn.execute("DELETE FROM active_aps_schedule")
+        conn.execute("DELETE FROM active_aps_meta")
+    except Exception:
+        pass
+
     return {
         "original_mo_id": mo_id,
         "closed_done_mo_id": done_mo_id,
+        "done_mo_id": done_mo_id,
         "completed_qty": comp,
         "completed_hours": comp_hours,
         "remaining_qty": rem_qty,
@@ -1412,13 +1419,29 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
             return {"changed": False, **get_load_profile_status(conn)}
 
         existing = conn.execute(
-            "SELECT mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours, setup_hours, net_rate, due_date, priority FROM work_orders"
+            """
+            SELECT mo_id, sku_id, sku_name, line_code, line_name, factory_code,
+                   plan_qty, plan_hours, setup_hours, net_rate, due_date, priority,
+                   completed_qty, wip_status, exec_status, is_frozen, parent_mo_id,
+                   pinned_start_date, pinned_start_hour
+            FROM work_orders
+            """
         ).fetchall()
         snap = {}
         line_templates: dict[str, dict[str, Any]] = {}
         for r in existing:
             d = dict(r)
-            snap[d["mo_id"]] = {"plan_qty": float(d["plan_qty"] or 0), "plan_hours": float(d["plan_hours"] or 0)}
+            snap[d["mo_id"]] = {
+                "plan_qty": float(d["plan_qty"] or 0),
+                "plan_hours": float(d["plan_hours"] or 0),
+                "completed_qty": float(d.get("completed_qty") or 0.0),
+                "wip_status": str(d.get("wip_status") or "未开工"),
+                "exec_status": str(d.get("exec_status") or "未开工"),
+                "is_frozen": int(d.get("is_frozen") or 0),
+                "parent_mo_id": str(d.get("parent_mo_id") or ""),
+                "pinned_start_date": str(d.get("pinned_start_date") or ""),
+                "pinned_start_hour": d.get("pinned_start_hour"),
+            }
             lc = str(d.get("line_code") or "")
             if lc and lc not in line_templates:
                 line_templates[lc] = d
@@ -1525,12 +1548,59 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
 
         for mid in ins_mos:
             conn.execute("DELETE FROM work_orders WHERE mo_id = ? OR mo_id LIKE ?", (mid, f"{mid}-%"))
+            try:
+                conn.execute("DELETE FROM aps_wo_interventions WHERE mo_id = ? OR mo_id LIKE ?", (mid, f"{mid}-%"))
+            except Exception:
+                pass
+        # 彻底清理压测期间产生的全部衍生拆单（含对原单或压测单执行 WIP 拆单产生的 *-DONE / *-RPL 等子单）
+        snap_ids = set(snap.keys())
+        cur_mos = [dict(r) for r in conn.execute("SELECT mo_id, parent_mo_id FROM work_orders").fetchall()]
+        for row_m in cur_mos:
+            cmid = str(row_m["mo_id"])
+            if cmid in snap_ids:
+                continue
+            pmid = str(row_m.get("parent_mo_id") or "")
+            if (
+                cmid.endswith("-DONE")
+                or cmid.endswith("-RPL")
+                or cmid.startswith("MO-PEAK-")
+                or (pmid and pmid in snap_ids)
+                or any(cmid.startswith(f"{sid}-DONE") for sid in snap_ids)
+            ):
+                conn.execute("DELETE FROM work_orders WHERE mo_id = ?", (cmid,))
+                try:
+                    conn.execute("DELETE FROM aps_wo_interventions WHERE mo_id = ?", (cmid,))
+                except Exception:
+                    pass
         for dt_id in ins_dts:
             conn.execute("DELETE FROM downtime_events WHERE id = ?", (int(dt_id),))
         for mo_id, vals in snap.items():
             conn.execute(
-                "UPDATE work_orders SET plan_qty = ?, plan_hours = ? WHERE mo_id = ?",
-                (float(vals.get("plan_qty") or 0), float(vals.get("plan_hours") or 0), mo_id),
+                """
+                UPDATE work_orders
+                SET plan_qty = ?,
+                    plan_hours = ?,
+                    completed_qty = ?,
+                    wip_status = ?,
+                    exec_status = ?,
+                    is_frozen = ?,
+                    parent_mo_id = ?,
+                    pinned_start_date = ?,
+                    pinned_start_hour = ?
+                WHERE mo_id = ?
+                """,
+                (
+                    float(vals.get("plan_qty") or 0),
+                    float(vals.get("plan_hours") or 0),
+                    float(vals.get("completed_qty") or 0.0),
+                    str(vals.get("wip_status") or "未开工"),
+                    str(vals.get("exec_status") or "未开工"),
+                    int(vals.get("is_frozen") or 0),
+                    str(vals.get("parent_mo_id") or ""),
+                    str(vals.get("pinned_start_date") or ""),
+                    vals.get("pinned_start_hour"),
+                    mo_id,
+                ),
             )
 
         try:

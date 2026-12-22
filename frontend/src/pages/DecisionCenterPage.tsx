@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiGet } from '../api/client';
-import { useAppContext } from '../store/AppContext';
+import { TermTip } from '../components/TermTip';
+import { useAppContext, useUnitConfig } from '../store/AppContext';
 
 interface DecisionRow {
   id: string;
+  moId?: string;
   category: 'delivery' | 'shortage' | 'breakdown' | 'constraint' | 'alert';
   severity: 'high' | 'medium';
   title: string;
@@ -16,8 +18,11 @@ interface DecisionRow {
 
 interface IntelItem {
   id?: string | number;
+  item_id?: string;
   title?: string;
   summary?: string;
+  risk_level?: string;
+  risk_label?: string;
   severity?: string;
   category?: string;
   published_at?: string;
@@ -31,9 +36,11 @@ function fmtNum(v: number | null | undefined, digits = 0): string {
 
 export default function DecisionCenterPage() {
   const navigate = useNavigate();
-  const { factory, refreshTick, startSandbox } = useAppContext();
+  const { baseUom: _uom } = useUnitConfig();
+  const { factory, refreshTick, startSandbox, platformCaps } = useAppContext();
   const [rows, setRows] = useState<DecisionRow[]>([]);
   const [intelItems, setIntelItems] = useState<IntelItem[]>([]);
+  const [radarTitle, setRadarTitle] = useState('');
   const [bdCount, setBdCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [catFilter, setCatFilter] = useState<'all' | DecisionRow['category']>('all');
@@ -41,9 +48,24 @@ export default function DecisionCenterPage() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [cockpitRes, apsRes, intelRes] = await Promise.all([
-        apiGet<{ alerts?: Array<{ id?: string; title?: string; detail?: string; summary?: string; severity?: string; action_path?: string }> }>('/cockpit/overview', { factory }),
+      const [cockpitRes, apsRes, intelRes, policyRes] = await Promise.all([
         apiGet<{
+          kpis?: { avg_price?: number };
+          alerts?: Array<{
+            id?: string;
+            title?: string;
+            detail?: string;
+            summary?: string;
+            level?: string;
+            severity?: string;
+            target_route?: string;
+            target_query?: string;
+            action_path?: string;
+            impact_cash?: number;
+          }>;
+        }>('/cockpit/overview', { factory }),
+        apiGet<{
+          line_capacities?: Array<{ line_code: string; net_rate?: number }>;
           active_plan?: {
             items?: Array<{
               mo_id: string;
@@ -59,82 +81,104 @@ export default function DecisionCenterPage() {
               secondary_conflict_names?: string[];
               qms_quarantined_qty?: number;
             }>;
-            maint_blocks?: Array<{ id?: number; line_code: string; event_category?: string; down_type?: string; label?: string; impact_h?: number; confirm_stage?: string }>;
+            maint_blocks?: Array<{
+              id?: number;
+              line_code: string;
+              event_category?: string;
+              down_type?: string;
+              label?: string;
+              impact_h?: number;
+              downtime_loss_yuan?: number;
+              confirm_stage?: string;
+            }>;
           };
         }>('/aps/overview', { factory, horizon_days: 14 }),
-        apiGet<{ items?: IntelItem[] }>('/intel/feed', { limit: 8 }).catch(() => ({ items: [] })),
+        apiGet<{ items?: IntelItem[]; radar_title?: string; summary?: { radar_title?: string } }>('/intel/feed', { limit: 8 }).catch(() => ({ items: [] as IntelItem[], radar_title: '', summary: {} as { radar_title?: string } })),
+        apiGet<{ policy?: { breakdown_downtime_cost_per_hour?: number; overtime_cost_per_hour?: number; changeover_downtime_cost_per_hour?: number } }>('/policies/shared').catch(
+          () => ({ policy: {} }) as { policy?: { breakdown_downtime_cost_per_hour?: number; overtime_cost_per_hour?: number; changeover_downtime_cost_per_hour?: number } },
+        ),
       ]);
 
       const next: DecisionRow[] = [];
       const apsItems = apsRes?.active_plan?.items || [];
       const maints = apsRes?.active_plan?.maint_blocks || [];
+      const avgPrice = Number(cockpitRes?.kpis?.avg_price || 0);
+      const policy = policyRes?.policy || {};
+      const policyDowntimeRate = Number(policy.breakdown_downtime_cost_per_hour ?? policy.overtime_cost_per_hour ?? policy.changeover_downtime_cost_per_hour ?? 0);
+      const lineRateMap = new Map<string, number>();
+      (apsRes?.line_capacities || []).forEach((lc) => {
+        if (lc.line_code && Number(lc.net_rate || 0) > 0) lineRateMap.set(lc.line_code, Number(lc.net_rate));
+      });
       const activeBds = maints.filter((m) => m.event_category === 'BD' || String(m.down_type || '').includes('故障'));
       setBdCount(activeBds.length);
 
       activeBds.forEach((bd, idx) => {
+        const impactH = Number(bd.impact_h ?? 0);
+        const lineRate = lineRateMap.get(bd.line_code) || 0;
+        const impactYuan = Number(bd.downtime_loss_yuan || 0)
+          || (lineRate > 0 && avgPrice > 0 ? Math.round(impactH * lineRate * avgPrice) : Math.round(impactH * policyDowntimeRate));
         next.push({
           id: `bd-${bd.id ?? idx}`,
           category: 'breakdown',
           severity: 'high',
           title: `${bd.line_code} 产线突发故障（${bd.confirm_stage || 'T0_REPORTED'}）`,
-          detail: `${bd.label || '突发停机'} · 预计影响 ${bd.impact_h ?? 4}h`,
-          salesImpactYuan: Number(bd.impact_h || 4) * 6800,
+          detail: `${bd.label || '突发停机'} · 预计影响 ${impactH}h`,
+          salesImpactYuan: impactYuan,
           targetPath: '/aps',
           actionLabel: '推进 T0–T3',
         });
       });
 
+      const seenMo = new Set<string>();
       apsItems.forEach((it) => {
-        const rev = Number(it.revenue_yuan || 0) || Number(it.plan_qty || 0) * Number(it.unit_price || 68);
-        if (it.on_time === false || it.status.includes('延') || it.status.includes('溢') || it.status.includes('排不下')) {
-          next.push({
-            id: `del-${it.mo_id}`,
-            category: 'delivery',
-            severity: 'high',
-            title: `${it.mo_id} · ${it.sku_name}（${it.status === '排不下' ? '产能溢出' : '交期延期'}）`,
-            detail: `${it.line_code} · 计划 ${fmtNum(it.plan_qty)} 箱 · 承诺交期 ${String(it.due_date || '').slice(5)}`,
-            salesImpactYuan: rev,
-            targetPath: '/aps',
-            actionLabel: '甘特图救火',
-          });
-        }
-        if (String(it.kitting_status || '').includes('缺')) {
-          next.push({
-            id: `kit-${it.mo_id}`,
-            category: 'shortage',
-            severity: 'high',
-            title: `${it.mo_id} 缺料阻塞`,
-            detail: `${it.sku_name} · ${it.kitting_status}`,
-            salesImpactYuan: rev,
-            targetPath: '/inventory',
-            actionLabel: '查齐套解锁',
-          });
-        }
-        if ((it.secondary_conflict_names && it.secondary_conflict_names.length > 0) || Number(it.qms_quarantined_qty || 0) > 0) {
-          next.push({
-            id: `con-${it.mo_id}`,
-            category: 'constraint',
-            severity: 'medium',
-            title: `${it.mo_id} 硬约束冲突`,
-            detail: it.secondary_conflict_names?.length
-              ? `共享模具/技师撞模：${it.secondary_conflict_names.join('、')}`
-              : `QMS 质量隔离 ${fmtNum(it.qms_quarantined_qty)} 箱`,
-            salesImpactYuan: rev * 0.4,
-            targetPath: '/aps',
-            actionLabel: '查硬约束',
-          });
-        }
+        if (!it.mo_id || seenMo.has(it.mo_id)) return;
+        const rev = Number(it.revenue_yuan || 0) || Math.round(Number(it.plan_qty || 0) * Number(it.unit_price || avgPrice));
+        const isDelayed = it.on_time === false || it.status.includes('延') || it.status.includes('溢') || it.status.includes('排不下');
+        const isShortage = String(it.kitting_status || '').includes('缺');
+        const isConstraint = Boolean((it.secondary_conflict_names && it.secondary_conflict_names.length > 0) || Number(it.qms_quarantined_qty || 0) > 0);
+        if (!isDelayed && !isShortage && !isConstraint) return;
+        seenMo.add(it.mo_id);
+
+        const tags: string[] = [];
+        if (isShortage) tags.push('缺料阻塞');
+        if (isDelayed) tags.push(it.status === '排不下' ? '产能溢出' : '交期延期');
+        if (isConstraint) tags.push('硬约束冲突');
+
+        const details: string[] = [
+          `${it.line_code} · 计划 ${fmtNum(it.plan_qty)} ${_uom} · 承诺交期 ${String(it.due_date || '').slice(5)}`,
+        ];
+        if (isShortage) details.push(`齐套状态：${it.kitting_status}`);
+        if (it.secondary_conflict_names?.length) details.push(`共享模具/技师撞模：${it.secondary_conflict_names.join('、')}`);
+        else if (Number(it.qms_quarantined_qty || 0) > 0) details.push(`QMS 质量隔离 ${fmtNum(it.qms_quarantined_qty)} ${_uom}`);
+
+        const primaryCat: DecisionRow['category'] = isShortage ? 'shortage' : isDelayed ? 'delivery' : 'constraint';
+        const prefix = primaryCat === 'shortage' ? 'kit' : primaryCat === 'delivery' ? 'del' : 'con';
+        next.push({
+          id: `${prefix}-${it.mo_id}`,
+          moId: it.mo_id,
+          category: primaryCat,
+          severity: isShortage || isDelayed ? 'high' : 'medium',
+          title: `${it.mo_id} · ${it.sku_name}（${tags.join(' / ')}）`,
+          detail: details.join(' · '),
+          salesImpactYuan: primaryCat === 'constraint' ? Math.round(rev * 0.4) : rev,
+          targetPath: primaryCat === 'shortage' ? '/inventory' : '/aps',
+          actionLabel: primaryCat === 'shortage' ? '查齐套解锁' : primaryCat === 'delivery' ? '甘特图救火' : '查硬约束',
+        });
       });
 
       (cockpitRes?.alerts || []).forEach((al, idx) => {
+        const rawLv = String(al.level || al.severity || '').toLowerCase();
+        const isHigh = rawLv === '高' || rawLv === 'high' || rawLv === 'critical' || rawLv === 'red';
+        const baseRoute = al.target_route || al.action_path || '/sop';
+        const targetPath = al.target_query ? `${baseRoute}?${al.target_query}` : baseRoute;
         next.push({
           id: `al-${al.id ?? idx}`,
           category: 'alert',
-          severity: al.severity === 'high' || al.severity === 'critical' ? 'high' : 'medium',
+          severity: isHigh ? 'high' : 'medium',
           title: al.title || '经营预警',
-          detail: (al.detail || al.summary || '').replace(/毛利/g, '销售金额'),
+          detail: (al.detail || al.summary || '').trim(),
           salesImpactYuan: 0,
-          targetPath: al.action_path || '/sop',
+          targetPath,
           actionLabel: '定位核查',
         });
       });
@@ -143,10 +187,11 @@ export default function DecisionCenterPage() {
       next.sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || (b.salesImpactYuan - a.salesImpactYuan));
       setRows(next);
       setIntelItems(intelRes?.items || []);
+      setRadarTitle(intelRes?.radar_title || intelRes?.summary?.radar_title || '');
     } finally {
       setLoading(false);
     }
-  }, [factory]);
+  }, [factory, _uom]);
 
   useEffect(() => {
     void loadAll();
@@ -159,8 +204,8 @@ export default function DecisionCenterPage() {
   const totalSalesImpactWan = useMemo(() => {
     const byKey = new Map<string, number>();
     for (const r of rows) {
-      const m = r.id.match(/^(?:late|short|con)-(.+)$/);
-      const key = m ? `mo:${m[1]}` : r.id;
+      const m = r.id.match(/^(?:del|kit|con|late|short)-(.+)$/);
+      const key = r.moId ? `mo:${r.moId}` : (m ? `mo:${m[1]}` : r.id);
       const val = Number(r.salesImpactYuan || 0);
       byKey.set(key, Math.max(byKey.get(key) || 0, val));
     }
@@ -169,7 +214,10 @@ export default function DecisionCenterPage() {
     return total / 10000;
   }, [rows]);
   const highIntelCount = useMemo(
-    () => intelItems.filter((x) => x.severity === 'red' || x.severity === 'high' || x.severity === 'orange').length,
+    () => intelItems.filter((x) => {
+      const lv = String(x.risk_level || x.severity || '').toLowerCase();
+      return lv === 'red' || lv === 'high' || lv === 'orange';
+    }).length,
     [intelItems],
   );
 
@@ -204,7 +252,7 @@ export default function DecisionCenterPage() {
           <div className="v136-kpi-val tnum" style={{ color: rows.length > 0 ? '#dc2626' : '#15803d' }}>
             {rows.length} 条
           </div>
-          <div className="v136-kpi-sub">覆盖交期延期、缺料、故障、撞模与经营预警</div>
+          <div className="v136-kpi-sub">覆盖交期延期 (<TermTip term="OTIF" label="OTIF" />)、缺料、<TermTip term="QMS" label="QMS" /> 隔离、故障与经营预警</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">涉险预计销售金额</div>
@@ -216,7 +264,7 @@ export default function DecisionCenterPage() {
           <div className="v136-kpi-val tnum" style={{ color: bdCount > 0 ? '#dc2626' : '#15803d' }}>
             {bdCount} 起
           </div>
-          <div className="v136-kpi-sub">点击异常可直达主甘特图推进 T0–T3 闭环</div>
+          <div className="v136-kpi-sub">点击异常可直达主甘特图推进 T0–T3 闭环并回写 <TermTip term="MTTR" label="MTTR" /></div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">外部情报动态追踪</div>
@@ -288,14 +336,17 @@ export default function DecisionCenterPage() {
 
         <div className="v136-card">
           <div className="v136-card-head">
-            <h3>行业情报雷达与外部风险摘要</h3>
+            <h3>{radarTitle || platformCaps?.radar_title || '行业情报雷达'} · 外部风险摘要</h3>
             <span className="v136-pill">{intelItems.length} 条</span>
           </div>
           <div className="v136-card-scroll">
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {intelItems.map((item, idx) => (
+              {intelItems.map((item, idx) => {
+                const lv = String(item.risk_level || item.severity || '').toLowerCase();
+                const isRed = lv === 'red' || lv === 'high';
+                return (
                 <div
-                  key={String(item.id ?? idx)}
+                  key={String(item.item_id ?? item.id ?? idx)}
                   style={{
                     padding: '9px 11px',
                     borderRadius: 8,
@@ -305,14 +356,14 @@ export default function DecisionCenterPage() {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
                     <strong style={{ fontSize: 12.5, color: '#0f172a' }}>{item.title || '行业情报更新'}</strong>
-                    <span className={`v136-status ${item.severity === 'red' || item.severity === 'high' ? 'is-risk' : 'is-warn'}`}>
-                      {item.category || '情报'}
+                    <span className={`v136-status ${isRed ? 'is-risk' : 'is-warn'}`}>
+                      {item.risk_label || item.category || '情报'}
                     </span>
                   </div>
                   <div style={{ fontSize: 11.5, color: '#475569', lineHeight: 1.45 }}>
                     {(() => {
                       const rawTitle = (item.title || '').trim();
-                      let sum = (item.summary || '').replace(/毛利/g, '销售金额').trim();
+                      let sum = (item.summary || '').trim();
                       if (rawTitle && sum.startsWith(rawTitle)) {
                         sum = sum.slice(rawTitle.length).replace(/^[\s·\-—:：]+/, '').trim();
                       }
@@ -321,7 +372,8 @@ export default function DecisionCenterPage() {
                     })()}
                   </div>
                 </div>
-              ))}
+                );
+              })}
               {intelItems.length === 0 && (
                 <div style={{ textAlign: 'center', color: '#64748b', padding: 20, fontSize: 12.5 }}>暂无最新外部情报条目</div>
               )}

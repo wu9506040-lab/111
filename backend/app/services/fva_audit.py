@@ -28,11 +28,11 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
                 COALESCE(s.category, '') AS category,
                 COALESCE(s.main_channel, '') AS main_channel,
                 COALESCE(m.selected_model, '') AS selected_model,
-                COALESCE(m.wape_baseline, 0.0) AS wape_baseline,
-                COALESCE(m.wape_with_events, 0.0) AS wape_with_events,
-                COALESCE(m.fva, 0.0) AS fva_raw,
-                COALESCE(m.bias_baseline, 0.0) AS bias_baseline,
-                COALESCE(m.bias_with_events, 0.0) AS bias_with_events
+                m.wape_baseline AS wape_baseline,
+                m.wape_with_events AS wape_with_events,
+                m.fva AS fva_raw,
+                m.bias_baseline AS bias_baseline,
+                m.bias_with_events AS bias_with_events
             FROM sku_model_selection m
             LEFT JOIN skus s ON s.sku_id = m.sku_id
             {sku_filter}
@@ -56,17 +56,18 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
     bias_vals: list[float] = []
 
     for r in rows:
-        wb = float(r["wape_baseline"] or 0.0)
-        we = float(r["wape_with_events"] or 0.0)
-        # 兼容小数(0.12)与百分数(12.0)两种存储尺度
-        scale = 100.0 if max(abs(wb), abs(we)) <= 1.5 else 1.0
-        fva_pp = round((wb - we) * scale, 2)
-        if fva_pp == 0.0 and float(r["fva_raw"] or 0.0) != 0.0:
-            raw_fva = float(r["fva_raw"])
-            fva_pp = round(raw_fva * (100.0 if abs(raw_fva) <= 1.5 else 1.0), 2)
+        wb_raw = r["wape_baseline"]
+        we_raw = r["wape_with_events"]
+        # 严格由已实测 wape_baseline - wape_with_events 计算真实 FVA（百分点 pp），绝不把 NULL 当 0% 也不做错误 100 倍放大
+        if wb_raw is not None and we_raw is not None:
+            wb = float(wb_raw)
+            we = float(we_raw)
+            fva_pp = round(wb - we, 2)
+        else:
+            fva_pp = 0.0
 
-        bias_raw = float(r["bias_with_events"] or r["bias_baseline"] or 0.0)
-        bias_pct = round(bias_raw * (100.0 if abs(bias_raw) <= 1.5 else 1.0), 2)
+        bias_raw = r["bias_with_events"] if r["bias_with_events"] is not None else r["bias_baseline"]
+        bias_pct = round(float(bias_raw or 0.0), 2)
         fva_vals.append(fva_pp)
         bias_vals.append(bias_pct)
 
@@ -93,12 +94,16 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
         )
 
     avg_fva_pp = round(sum(fva_vals) / len(fva_vals), 2) if fva_vals else 0.0
-    avg_bias_pct = round(sum(bias_vals) / len(bias_vals), 2) if bias_vals else 0.0
+    # 与 /demand 指标卡及经营总览统一采用同一套真实回测 Bias（SUM(pred - actual) / SUM(|actual|) * 100%）
+    from backend.app.services import consensus as _consensus_svc
+
+    _, unified_bias = _consensus_svc.recent_backtest(conn, factory=factory)
+    avg_bias_pct = round(float(unified_bias), 1)
     pos_cnt = sum(1 for x in sku_items if x["fva_pp"] >= 0.5)
     neg_cnt = sum(1 for x in sku_items if x["fva_pp"] <= -0.5)
     neutral_cnt = len(sku_items) - pos_cnt - neg_cnt
 
-    # 版本趋势（仅返回版本名、事件数与 FVA 改善幅度，不返回基线预测值）
+    # 版本趋势（仅返回版本名、事件数与 FVA 改善幅度，单位已为百分点 pp，绝不再乘 100）
     version_trend: list[dict[str, Any]] = []
     try:
         vrows = conn.execute(
@@ -107,7 +112,7 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
         ).fetchall()
         for vr in reversed(vrows):
             vf = float(vr["fva"] or 0.0)
-            vf_pp = round(vf * (100.0 if abs(vf) <= 1.5 else 1.0), 2)
+            vf_pp = round(vf, 2)
             version_trend.append(
                 {
                     "version": str(vr["version"]),
@@ -157,5 +162,6 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
         },
         "negative_fva_skus": negative_top,
         "positive_fva_skus": positive_top,
+        "sku_items": sku_items,
         "version_trend": version_trend,
     }

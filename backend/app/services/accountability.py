@@ -12,7 +12,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from backend.app.services import execution
+from backend.app.services import aps, execution
 
 
 def get_accountability_scorecard(conn: sqlite3.Connection, *, factory: str = "all") -> dict[str, Any]:
@@ -22,20 +22,23 @@ def get_accountability_scorecard(conn: sqlite3.Connection, *, factory: str = "al
         fac_filter = " AND factory_code = ?"
         fac_params = (factory,)
 
-    # 1. 销售与需求协同（Demand / Sales）
-    fva_row = conn.execute(
-        """
-        SELECT
-            COUNT(*) AS sku_cnt,
-            COALESCE(AVG(fva), 0) AS avg_fva,
-            COALESCE(AVG(wape_with_events), 0) AS avg_wape,
-            SUM(CASE WHEN fva < 0 THEN 1 ELSE 0 END) AS neg_fva_cnt
-        FROM sku_model_selection
-        """
+    # 1. 销售与需求协同（Demand / Sales）—— FVA 与偏差严格同源 fva_audit
+    from backend.app.services.fva_audit import get_fva_audit_report
+
+    fva_report = get_fva_audit_report(conn, factory=factory)
+    fva_summary = fva_report.get("summary") or {}
+    wape_row = conn.execute(
+        f"""
+        SELECT COALESCE(AVG(COALESCE(m.wape_with_events, m.wape_baseline)), 0) AS avg_wape
+        FROM sku_model_selection m
+        LEFT JOIN skus s ON s.sku_id = m.sku_id
+        WHERE 1=1 {fac_filter.replace('factory_code', 's.factory_code')}
+        """,
+        fac_params,
     ).fetchone()
-    avg_fva = round(float(fva_row["avg_fva"] or 0.0), 2) if fva_row else 0.0
-    avg_wape = round(float(fva_row["avg_wape"] or 0.0), 1) if fva_row else 0.0
-    neg_fva_cnt = int(fva_row["neg_fva_cnt"] or 0) if fva_row else 0
+    avg_fva = round(float(fva_summary.get("avg_fva_pp") or 0.0), 2)
+    avg_wape = round(float(wape_row["avg_wape"] or 0.0), 1) if wape_row else 0.0
+    neg_fva_cnt = int(fva_summary.get("value_destroying_count") or 0)
 
     urgent_cnt = int(conn.execute("SELECT COUNT(*) FROM urgent_orders").fetchone()[0])
     manual_edits = int(
@@ -45,27 +48,28 @@ def get_accountability_scorecard(conn: sqlite3.Connection, *, factory: str = "al
     sales_score = max(40, min(100, round(92 - max(0.0, avg_wape - 8.0) * 1.5 - neg_fva_cnt * 2.0 - urgent_cnt * 1.5, 1)))
     sales_status = "ok" if sales_score >= 80 else ("warn" if sales_score >= 65 else "risk")
 
-    # 2. 计划与排产稳定性（Planning / APS）
-    aps_row = conn.execute(
-        f"""
-        SELECT
-            COUNT(*) AS total_mos,
-            SUM(CASE WHEN on_time = 1 THEN 1 ELSE 0 END) AS on_time_mos,
-            SUM(CASE WHEN is_frozen = 1 THEN 1 ELSE 0 END) AS frozen_mos,
-            COALESCE(SUM(plan_hours), 0) AS total_plan_h,
-            COALESCE(SUM(setup_hours), 0) AS total_setup_h
-        FROM active_aps_schedule
-        WHERE 1=1 {fac_filter}
-        """,
-        fac_params,
-    ).fetchone()
-    total_mos = int(aps_row["total_mos"] or 0) if aps_row else 0
-    on_time_mos = int(aps_row["on_time_mos"] or 0) if aps_row else 0
-    frozen_mos = int(aps_row["frozen_mos"] or 0) if aps_row else 0
-    total_plan_h = float(aps_row["total_plan_h"] or 0.0) if aps_row else 0.0
-    total_setup_h = float(aps_row["total_setup_h"] or 0.0) if aps_row else 0.0
+    # 2. 计划与排产稳定性（Planning / APS）—— 直接读取实时 14 天 APS 排程真值，杜绝查空表 active_aps_schedule 造假
+    aps_ov = aps.get_aps_overview(conn, factory=factory or "all", horizon_days=14)
+    active_plan = aps_ov.get("active_plan") or {}
+    aps_items = list(active_plan.get("items") or [])
+    total_mos = int(active_plan.get("total_jobs") or len(aps_items))
+    on_time_mos = int(
+        active_plan.get("on_time_jobs")
+        if active_plan.get("on_time_jobs") is not None
+        else sum(1 for it in aps_items if aps.classify_work_order_bucket(it) == "on_time")
+    )
+    frozen_mos = sum(1 for it in aps_items if bool(it.get("is_frozen") or it.get("locked")))
+    total_plan_h = float(
+        active_plan.get("scheduled_hours")
+        if active_plan.get("scheduled_hours") is not None
+        else sum(float(it.get("plan_hours") or 0.0) for it in aps_items if str(it.get("status") or "") == "已排产")
+    )
+    total_setup_h = float(active_plan.get("setup_hours") or 0.0) + float(active_plan.get("cip_hours") or 0.0)
 
-    aps_otd = round((on_time_mos / total_mos) * 100.0, 1) if total_mos > 0 else 100.0
+    if active_plan.get("otd_pct") is not None:
+        aps_otd = round(float(active_plan["otd_pct"]), 1)
+    else:
+        aps_otd = round((on_time_mos / total_mos) * 100.0, 1) if total_mos > 0 else 0.0
     setup_ratio = round((total_setup_h / max(1.0, total_plan_h + total_setup_h)) * 100.0, 1)
     replan_snaps = int(
         conn.execute("SELECT COUNT(*) FROM operation_snapshots WHERE domain IN ('aps', 'plan_bundle')").fetchone()[0]
@@ -107,13 +111,32 @@ def get_accountability_scorecard(conn: sqlite3.Connection, *, factory: str = "al
     ).fetchone()
     avg_ach = float(rep_row["avg_ach"] or 0.95) if rep_row else 0.95
     avg_ach_pct = round(avg_ach * 100.0 if avg_ach <= 1.5 else avg_ach, 1)
-    unplanned_h = round(
-        float(
-            conn.execute("SELECT COALESCE(SUM(impact_h), 0) FROM downtime_events WHERE is_planned = 0").fetchone()[0]
-            or 0.0
-        ),
-        1,
-    )
+    if factory and factory != "all":
+        unplanned_h = round(
+            float(
+                conn.execute(
+                    """
+                    SELECT COALESCE(SUM(impact_h), 0)
+                    FROM downtime_events
+                    WHERE is_planned IN (0, '0', '否')
+                      AND (line_code = 'ALL' OR line_code IN (SELECT line_code FROM production_lines WHERE factory_code = ?))
+                    """,
+                    (factory,),
+                ).fetchone()[0]
+                or 0.0
+            ),
+            1,
+        )
+    else:
+        unplanned_h = round(
+            float(
+                conn.execute(
+                    "SELECT COALESCE(SUM(impact_h), 0) FROM downtime_events WHERE is_planned IN (0, '0', '否')"
+                ).fetchone()[0]
+                or 0.0
+            ),
+            1,
+        )
     calib_items = execution.compute_mes_rate_calibrations(conn)
     drift_lines = sum(1 for c in calib_items if abs(float(c.get("drift_pct") or 0.0)) >= 3.0)
 
@@ -204,9 +227,6 @@ def get_accountability_scorecard(conn: sqlite3.Connection, *, factory: str = "al
         },
     ]
 
-    from backend.app.services.fva_audit import get_fva_audit_report
-    fva_report = get_fva_audit_report(conn, factory=factory)
-    fva_summary = fva_report.get("summary") or {}
     if pillars:
         # 将 FVA 预测价值增值指标回流至销售/预测权责柱
         pillars[0]["metrics"].append(
@@ -216,6 +236,8 @@ def get_accountability_scorecard(conn: sqlite3.Connection, *, factory: str = "al
     return {
         "overall_score": overall_score,
         "factory": factory,
+        "aps_otd_pct": aps_otd,
+        "unplanned_downtime_hours": unplanned_h,
         "fva_summary": fva_summary,
         "pillars": pillars,
     }

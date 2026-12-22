@@ -187,9 +187,13 @@ def test_aps_diagnostics_zero_rule_leakage_and_honest_compilation():
 
 def test_aps_manual_move_snapshot_rollback_and_real_rule_learning():
     """验证老师傅调单自动拍快照可无损撤销，且顺手沉淀规矩真写入求解器算子并可启停。"""
+    ov_items = client.get("/api/v1/aps/overview?horizon_days=14").json()["data"]["active_plan"]["items"]
+    flex_item = next((it for it in ov_items if not it.get("is_frozen") and it.get("status") == "已排产"), None)
+    assert flex_item is not None
     with db_session() as conn:
         wo = conn.execute(
-            "SELECT mo_id, sku_id, sku_name, line_code, due_date, priority FROM work_orders WHERE is_frozen = 0 LIMIT 1"
+            "SELECT mo_id, sku_id, sku_name, line_code, due_date, priority FROM work_orders WHERE mo_id = ?",
+            (str(flex_item["mo_id"]),),
         ).fetchone()
         assert wo is not None
         alt = conn.execute(

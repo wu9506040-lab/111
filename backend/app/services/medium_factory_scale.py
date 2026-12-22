@@ -26,6 +26,7 @@ from datetime import date, timedelta
 from typing import Any
 
 SEED_FLAG_KEY = "v14_medium_factory_scale_v1"
+BALANCE_SEED_FLAG_KEY = "v14_2_wh_aps_balance_v1"
 AS_OF_DATE = date(2026, 12, 7)
 
 # 8 大品类 × 季节性波形参数（月度/周度特征）
@@ -267,22 +268,52 @@ def _deterministic_rng(key: str) -> random.Random:
     return random.Random(seed)
 
 
-def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
-    """幂等执行 v14.0.0 中型厂规模扩容与全量 80 SKU 高波动波形重构。"""
+def _ensure_seed_flags_table(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS system_seed_flags (
             flag_key TEXT PRIMARY KEY,
-            applied_at TEXT NOT NULL DEFAULT (datetime('now')),
-            notes TEXT DEFAULT ''
+            done_at TEXT NOT NULL DEFAULT ''
         )
         """
     )
-    flag_row = conn.execute(
-        "SELECT 1 FROM system_seed_flags WHERE flag_key = ?", (SEED_FLAG_KEY,)
+
+
+def _has_seed_flag(conn: sqlite3.Connection, flag_key: str) -> bool:
+    _ensure_seed_flags_table(conn)
+    row = conn.execute(
+        "SELECT 1 FROM system_seed_flags WHERE flag_key = ?", (flag_key,)
     ).fetchone()
-    if flag_row:
-        return {"applied": False, "already_seeded": True, "flag": SEED_FLAG_KEY}
+    return row is not None
+
+
+def _set_seed_flag(conn: sqlite3.Connection, flag_key: str) -> None:
+    _ensure_seed_flags_table(conn)
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(system_seed_flags)").fetchall()}
+    if "done_at" in cols:
+        conn.execute(
+            "INSERT OR REPLACE INTO system_seed_flags (flag_key, done_at) VALUES (?, datetime('now'))",
+            (flag_key,),
+        )
+    else:
+        conn.execute(
+            "INSERT OR REPLACE INTO system_seed_flags (flag_key) VALUES (?)",
+            (flag_key,),
+        )
+
+
+def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
+    """幂等执行 v14.0.0 中型厂规模扩容与全量 80 SKU 高波动波形重构，并独立激活 v14.2 6仓/APS均衡校准。"""
+    _ensure_seed_flags_table(conn)
+    if _has_seed_flag(conn, SEED_FLAG_KEY):
+        bal_applied = ensure_v14_2_warehouse_and_aps_balance(conn)
+        return {
+            "applied": False,
+            "already_seeded": True,
+            "flag": SEED_FLAG_KEY,
+            "balance_flag": BALANCE_SEED_FLAG_KEY,
+            "balance_applied": bal_applied,
+        }
 
     # 1. 扩容工厂（2 -> 3）与产线（7 -> 12）
     for f in NEW_FACTORIES:
@@ -708,11 +739,11 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
             VALUES (?,?,?,?,?,?,?,?,?,?,?, 'v14-scale-engine', datetime('now'))
             """,
             (
-                f"PROF-{sid}", sid, 2, "B20261207-V14", json.dumps(facts, ensure_ascii=False),
+                f"PROF-{sid}", sid, 1, "B20261207-V14", json.dumps(facts, ensure_ascii=False),
                 f"{sname}（{cat} / 主渠道{ch}）：周均实绩 {round(mean_v)} 箱（波动率 CV={cv_v}），未来 12 周预测 {round(fc_12w_totals.get(sid, 0))} 箱，优选 {sel_m}。",
                 "",
                 "成品库存覆盖不足 1 周，叠加年货节起量存在断货风险" if cov_w < 1.0 else "库存水位可控，关注年货波峰备货节奏",
-                json.dumps(tags, ensure_ascii=False), "reviewed", 1,
+                json.dumps(tags, ensure_ascii=False), "unseen", 0,
             ),
         )
 
@@ -799,9 +830,9 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
 
     # 8. 为新增 3 条关键产线补充班次与 2 个新增模具/技能工池（增强多厂硬约束真实感）
     for sh in [
-        ("班次", "L8坚果双班", "L8", "08:00-20:00", "是", "生效", "佛山二厂年货坚果旺季双班"),
-        ("班次", "L9华东礼盒连班", "L9", "07:30-21:30", "是", "生效", "苏州三厂华东礼盒主力双班"),
-        ("班次", "L12无菌冷灌双班", "L12", "07:30-21:30", "是", "生效", "苏州三厂无菌茶饮冷灌双班"),
+        ("班次", "L8坚果双班", "L8", "16:00-20:00", "是", "生效", "佛山二厂年货坚果旺季延长中班（叠加早班合计12h/日）"),
+        ("班次", "L9华东礼盒连班", "L9", "16:00-22:00", "是", "生效", "苏州三厂华东礼盒主力中班（叠加早班合计14h/日）"),
+        ("班次", "L12无菌冷灌双班", "L12", "16:00-22:00", "是", "生效", "苏州三厂无菌茶饮冷灌中班（叠加早班合计14h/日）"),
     ]:
         conn.execute(
             """
@@ -814,12 +845,14 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
     # 同步中型厂 8 周营收目标基线，避免沿用旧 26 SKU 小厂目标导致达成率失真
     conn.execute("INSERT OR REPLACE INTO system_kv (k, val, updated_at) VALUES ('target:revenue_8w', '88000000', datetime('now'))")
     conn.execute("INSERT OR REPLACE INTO system_kv (k, val, updated_at) VALUES ('target:gross_profit_8w', '31500000', datetime('now'))")
-    conn.execute("INSERT OR REPLACE INTO system_seed_flags (flag_key) VALUES (?)", (SEED_FLAG_KEY,))
+    _set_seed_flag(conn, SEED_FLAG_KEY)
     conn.commit()
-    ensure_v14_2_warehouse_and_aps_balance(conn)
+    bal_applied = ensure_v14_2_warehouse_and_aps_balance(conn)
     return {
         "applied": True,
         "flag": SEED_FLAG_KEY,
+        "balance_flag": BALANCE_SEED_FLAG_KEY,
+        "balance_applied": bal_applied,
         "factories": conn.execute("SELECT COUNT(*) FROM factories").fetchone()[0],
         "lines": conn.execute("SELECT COUNT(*) FROM production_lines").fetchone()[0],
         "warehouses": conn.execute("SELECT COUNT(*) FROM warehouses").fetchone()[0],
@@ -831,46 +864,202 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
-def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> None:
-    """v14.2 幂等校准：
-    1) 避免 6 仓全红余量为 0：让华南东莞总仓(WH-DG)与武汉华中仓(WH-WH)保持合理可调拨余量，
-       同时保留华东嘉兴/成都西南/沈阳东北的真实局部缺货场景；
-    2) 将 14 天基础工单负荷从 40% 空转校准至 70%–82% 真实忙碌水位，消除大面积空白。
+def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
+    """v14.2 独立幂等校准（flag: `v14_2_wh_aps_balance_v1`）：
+    1) 避免 6 仓全红余量为 0：让华南东莞总仓(WH-DG)、武汉华中仓(WH-WH)、华北天津分仓(WH-TJ)及部分成都西南仓(WH-CD)
+       保持健康安全水位与正可调拨余量（满足 max_transferable > 0 且库容健康），同时保留华东嘉兴/沈阳东北真实缺货场景；
+    2) 修复 L8/L9/L12 班次重叠导致日可用工时虚高，将 14 天全厂平均负荷校准至 68%–85% 真实忙碌水位且周五(2026-12-18)不空转；
+    3) 升级全厂年度大修（downtime_events id=1）文案为 12 条产线，并按产线最大日班次上限+加班窗动态设定 impact_h，
+       100% 覆盖 L2/L9/L12 等 14h–16h 双班产线全天班次。
     """
+    if _has_seed_flag(conn, BALANCE_SEED_FLAG_KEY):
+        return False
+
     conn.execute("CREATE TABLE IF NOT EXISTS system_kv (k TEXT PRIMARY KEY, val TEXT, updated_at TEXT)")
-    done = conn.execute("SELECT 1 FROM system_kv WHERE k = 'v14_2_wh_aps_balance'").fetchone()
-    if done:
-        return
 
-    # 1. Calibrate WH-DG & WH-WH to have healthy transferable surplus on most SKUs
+    # 1. Calibrate 6-warehouse transferable surplus (must exceed max(ss*1.05, avg_wk_demand*2.0) for positive surplus)
+    # 保留 2 款爆品在总仓 WH-DG 的真实紧缺态（WH-WH / WH-TJ 仍可调拨支援），确保单仓模式 (single_warehouse=true) 仍有真实断货预警
+    # 全仓箱数统一取整（ROUND(..., 0)），彻底根除跨品类加总与全厂合计之间的 1 箱舍入尾差
     conn.execute(
         """
         UPDATE warehouse_sku_stock
-        SET on_hand = ROUND(MAX(on_hand, safety_stock * 1.48), 1),
-            in_transit = ROUND(MAX(in_transit, avg_wk_demand * 0.35), 1)
-        WHERE warehouse_code IN ('WH-DG', 'WH-WH')
+        SET on_hand = ROUND(MAX(on_hand, MAX(safety_stock * 1.65, avg_wk_demand * 2.32)), 0),
+            in_transit = ROUND(MAX(in_transit, avg_wk_demand * 0.35), 0)
+        WHERE warehouse_code = 'WH-DG'
+          AND sku_id NOT IN ('SKU-1027', 'SKU-1032')
         """
     )
-    # Keep WH-TJ healthy on ~65% of SKUs, while WH-JX / WH-CD / WH-SY retain realistic targeted shortages
     conn.execute(
         """
         UPDATE warehouse_sku_stock
-        SET on_hand = ROUND(MAX(on_hand, safety_stock * 1.15), 1)
-        WHERE warehouse_code = 'WH-TJ' AND (CAST(REPLACE(sku_id, 'SKU-', '') AS INTEGER) % 3) != 0
+        SET on_hand = ROUND(MIN(on_hand, safety_stock * 0.45), 0)
+        WHERE warehouse_code = 'WH-DG'
+          AND sku_id IN ('SKU-1027', 'SKU-1032')
+        """
+    )
+    conn.execute(
+        """
+        UPDATE warehouse_sku_stock
+        SET on_hand = ROUND(MAX(on_hand, MAX(safety_stock * 1.58, avg_wk_demand * 2.24)), 0),
+            in_transit = ROUND(MAX(in_transit, avg_wk_demand * 0.30), 0)
+        WHERE warehouse_code = 'WH-WH'
+        """
+    )
+    conn.execute(
+        """
+        UPDATE warehouse_sku_stock
+        SET on_hand = ROUND(MAX(on_hand, MAX(safety_stock * 1.54, avg_wk_demand * 2.18)), 0),
+            in_transit = ROUND(MAX(in_transit, avg_wk_demand * 0.25), 0)
+        WHERE warehouse_code = 'WH-TJ'
+        """
+    )
+    conn.execute(
+        """
+        UPDATE warehouse_sku_stock
+        SET on_hand = ROUND(MAX(on_hand, MAX(safety_stock * 1.50, avg_wk_demand * 2.14)), 0)
+        WHERE warehouse_code = 'WH-CD' AND (CAST(REPLACE(sku_id, 'SKU-', '') AS INTEGER) % 2) = 1
+        """
+    )
+    conn.execute("UPDATE warehouse_sku_stock SET on_hand = ROUND(on_hand, 0), in_transit = ROUND(in_transit, 0)")
+    # Ensure healthy warehouse remaining capacity (saturation < 80% on at least 4–5 of 6 warehouses)
+    wh_target_sat = {
+        "WH-DG": 0.72,
+        "WH-WH": 0.68,
+        "WH-TJ": 0.74,
+        "WH-CD": 0.65,
+        "WH-SY": 0.56,
+    }
+    for wh_code, sat_target in wh_target_sat.items():
+        used_row = conn.execute(
+            "SELECT COALESCE(SUM(on_hand), 0.0) FROM warehouse_sku_stock WHERE warehouse_code = ?",
+            (wh_code,),
+        ).fetchone()
+        cap_row = conn.execute(
+            "SELECT COALESCE(capacity_cases, 10000.0) FROM warehouses WHERE warehouse_code = ?",
+            (wh_code,),
+        ).fetchone()
+        if used_row and cap_row:
+            used_qty = float(used_row[0] or 0.0)
+            cur_cap = float(cap_row[0] or 10000.0)
+            desired_cap = round((used_qty / sat_target) / 1000.0) * 1000.0
+            if desired_cap > cur_cap:
+                conn.execute(
+                    "UPDATE warehouses SET capacity_cases = ? WHERE warehouse_code = ?",
+                    (desired_cap, wh_code),
+                )
+
+    # 2. Fix incremental double-shift spans in shifts_calendar (avoid double-counting with 早班 08:00-16:00)
+    conn.execute(
+        """
+        UPDATE shifts_calendar
+        SET time_span = '16:00-20:00',
+            notes = '佛山二厂年货坚果旺季延长中班（叠加早班合计12h/日）'
+        WHERE name = 'L8坚果双班' AND scope = 'L8'
+        """
+    )
+    conn.execute(
+        """
+        UPDATE shifts_calendar
+        SET time_span = '16:00-22:00',
+            notes = '苏州三厂华东礼盒主力中班（叠加早班合计14h/日）'
+        WHERE name = 'L9华东礼盒连班' AND scope = 'L9'
+        """
+    )
+    conn.execute(
+        """
+        UPDATE shifts_calendar
+        SET time_span = '16:00-22:00',
+            notes = '苏州三厂无菌茶饮冷灌中班（叠加早班合计14h/日）'
+        WHERE name = 'L12无菌冷灌双班' AND scope = 'L12'
+        """
+    )
+    conn.execute(
+        """
+        UPDATE shifts_calendar
+        SET scope = '全部产线',
+            time_span = '全天停机',
+            notes = '全厂 12 条产线年度大修，不可加班'
+        WHERE id = 5 AND name LIKE '2026-12-19%'
         """
     )
 
-    # 2. Scale elastic-zone work orders moderately (1.42x) so 14-day APS average load is ~68-78% (busy & realistic)
+    # 3. Update downtime_events id=1: 12-line overhaul copy & dynamic full-shift impact_h covering double-shift lines
+    max_hpd_row = conn.execute(
+        "SELECT COALESCE(MAX(hours_per_day), 14.0) FROM production_lines WHERE COALESCE(status, '启用') != '停用'"
+    ).fetchone()
+    max_hpd = float(max_hpd_row[0] or 14.0) if max_hpd_row else 14.0
+    ot_cap = 2.0
+    try:
+        ot_row = conn.execute(
+            "SELECT value_num FROM aps_constraints WHERE item_name = '加班工时上限' AND COALESCE(is_enabled, 1) = 1"
+        ).fetchone()
+        if ot_row and ot_row[0] is not None:
+            ot_cap = max(0.0, float(ot_row[0]))
+    except Exception:
+        pass
+    full_shift_impact_h = max(16.0, round(max_hpd + ot_cap, 1))
+    conn.execute(
+        """
+        UPDATE downtime_events
+        SET impact_h = ?,
+            reason = '全厂 12 条产线年度大修，全线各停 1 天（覆盖单双班全班次）',
+            notes = '已在 12 月产能中扣减，100% 覆盖 L2/L9/L12 等 14h–16h 双班产线全天班次'
+        WHERE id = 1
+        """,
+        (full_shift_impact_h,),
+    )
+
+    # 4. Calibrate elastic work orders per line so 14-day APS average load lands in 68%-85% (~73%-76%)
+    #    with authentic bottleneck differentiation and non-empty Friday (2026-12-18)
+    line_scale_map = {
+        "L1": 1.38,
+        "L2": 1.35,
+        "L3": 1.05,
+        "L4": 2.35,
+        "L5": 1.12,
+        "L6": 2.60,
+        "L7": 1.62,
+        "L8": 1.95,
+        "L9": 1.48,
+        "L10": 1.55,
+        "L11": 1.52,
+        "L12": 1.08,
+    }
+    for lc, mult in line_scale_map.items():
+        conn.execute(
+            """
+            UPDATE work_orders
+            SET plan_qty = ROUND(plan_qty * ?, 0),
+                plan_hours = ROUND(MIN(20.0, MAX(2.5, plan_hours * ?)), 1)
+            WHERE line_code = ? AND is_frozen = 0 AND kitting_status = '齐套' AND mo_id NOT LIKE 'MO-REPL-%'
+            """,
+            (mult, mult, lc),
+        )
     conn.execute(
         """
         UPDATE work_orders
         SET plan_qty = ROUND(plan_qty * 1.42, 0),
-            plan_hours = ROUND(MIN(15.0, MAX(2.5, plan_hours * 1.42)), 1)
-        WHERE is_frozen = 0 AND kitting_status = '齐套' AND mo_id NOT LIKE 'MO-REPL-%'
+            plan_hours = ROUND(MIN(18.0, MAX(2.5, plan_hours * 1.42)), 1)
+        WHERE line_code NOT IN ('L1','L2','L3','L4','L5','L6','L7','L8','L9','L10','L11','L12')
+          AND is_frozen = 0 AND kitting_status = '齐套' AND mo_id NOT LIKE 'MO-REPL-%'
         """
     )
+    # 5. Proportionally calibrate shared packaging bag M-011 on_hand after L1/L2 work_orders scaling (1.38x)
+    #    so originally non-short packaging (12,000 vs 9,430) does not falsely block MO-2612-003 after M-004 is expedited,
+    #    while staying below safety_stock (20,000) to preserve its low-safety-stock status.
+    conn.execute(
+        """
+        UPDATE material_inventory
+        SET on_hand = ROUND(MAX(on_hand, 16560.0), 1)
+        WHERE material_id = 'M-011'
+        """
+    )
+
     conn.execute("DELETE FROM active_aps_meta")
     conn.execute("DELETE FROM active_aps_schedule")
+    _set_seed_flag(conn, BALANCE_SEED_FLAG_KEY)
     conn.execute(
-        "INSERT OR REPLACE INTO system_kv (k, val, updated_at) VALUES ('v14_2_wh_aps_balance', '1', '2026-12-22')"
+        "INSERT OR REPLACE INTO system_kv (k, val, updated_at) VALUES ('v14_2_wh_aps_balance', '1', datetime('now'))"
     )
+    conn.commit()
+    return True

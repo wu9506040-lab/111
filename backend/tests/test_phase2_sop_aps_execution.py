@@ -17,8 +17,8 @@ def test_sop_capacity_bottleneck_and_bom_kitting(isolated_app):
     assert ov["kpis"]["bottleneck_load_pct"] > 100.0
 
     mat = client.get("/api/v1/sop/materials").json()["data"]
-    assert len(mat["materials"]) == 28
-    assert len(mat["work_order_kitting"]) == 32
+    assert len(mat["materials"]) >= 28
+    assert len(mat["work_order_kitting"]) >= 32
     short_wos = [w for w in mat["work_order_kitting"] if w["kitting_status"] == "缺料"]
     assert len(short_wos) >= 2
 

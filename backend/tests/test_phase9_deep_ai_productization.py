@@ -8,7 +8,19 @@ import zipfile
 
 def test_a1_cleaning_supersession_and_rollback(isolated_app):
     """A1: 清洗第 11 步新旧 SKU 换码历史继承真落库，且快照一键回滚可 100% 撤销。"""
-    client, _ = isolated_app
+    client, db_file = isolated_app
+    # v14 种子中所有 SKU 均有 104 周历史；本用例的前提是「新码仅 3 周短历史」，显式裁剪 SKU-1014 以还原该场景
+    import sqlite3 as _sq
+
+    _c = _sq.connect(str(db_file))
+    _cut = _c.execute(
+        "SELECT week_start FROM sales_history WHERE sku_id = 'SKU-1014' ORDER BY week_start DESC LIMIT 1 OFFSET 2"
+    ).fetchone()[0]
+    _c.execute("DELETE FROM sales_history WHERE sku_id = 'SKU-1014' AND week_start < ?", (_cut,))
+    _c.commit()
+    _c.close()
+    from backend.app.db import cache as _cache
+    _cache.bump_write_version(None)
     # 为 cop_11 配置旧码 SKU-1002 -> 新码 SKU-1014（仅3周短历史）继承映射并启用
     r = client.put(
         "/api/v1/cleaning/operators/cop_11_sku_supersession",

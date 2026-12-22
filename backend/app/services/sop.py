@@ -1733,25 +1733,42 @@ def toggle_material_alternate(
     try:
         m_row = conn.execute("SELECT material_name FROM material_inventory WHERE material_id = ?", (material_id,)).fetchone()
         m_name = str(m_row["material_name"]) if m_row else ""
+        alt_tag = f"[已启用替代料:{material_id}]"
         if enabled:
             affected = [
                 str(r["mo_id"])
                 for r in conn.execute(
-                    "SELECT mo_id FROM work_orders WHERE kitting_status IN ('缺料', '部分齐套') "
-                    "AND (shortage_detail LIKE ? OR shortage_detail LIKE ? OR shortage_detail LIKE ?)",
-                    (f"%{m_name}%", f"%{material_id}%", f"%{row['alt_material_name']}%"),
+                    """
+                    SELECT w.mo_id FROM work_orders w
+                    WHERE w.kitting_status IN ('缺料', '部分齐套')
+                      AND (
+                        w.shortage_detail LIKE ? OR w.shortage_detail LIKE ? OR w.shortage_detail LIKE ?
+                        OR EXISTS (SELECT 1 FROM bom_items b WHERE b.sku_id = w.sku_id AND b.material_id = ?)
+                      )
+                    """,
+                    (f"%{m_name}%", f"%{material_id}%", f"%{row['alt_material_name']}%", material_id),
                 ).fetchall()
             ]
-            _refresh_work_orders_kitting(conn, affected, note_tag="[已启用替代料]")
+            _refresh_work_orders_kitting(conn, affected, note_tag=f"[已启用替代料] {alt_tag}")
         else:
             affected = [
                 str(r["mo_id"])
                 for r in conn.execute(
-                    "SELECT mo_id FROM work_orders WHERE notes LIKE '%[已启用替代料]%' "
-                    "AND (shortage_detail LIKE ? OR shortage_detail LIKE ?)",
-                    (f"%{m_name}%", f"%{material_id}%"),
+                    """
+                    SELECT w.mo_id FROM work_orders w
+                    WHERE (w.notes LIKE ? OR w.notes LIKE '%[已启用替代料]%')
+                      AND (
+                        w.shortage_detail LIKE ? OR w.shortage_detail LIKE ?
+                        OR EXISTS (SELECT 1 FROM bom_items b WHERE b.sku_id = w.sku_id AND b.material_id = ?)
+                      )
+                    """,
+                    (f"%{alt_tag}%", f"%{m_name}%", f"%{material_id}%", material_id),
                 ).fetchall()
             ]
+            for mid in affected:
+                cur_n = str((conn.execute("SELECT notes FROM work_orders WHERE mo_id = ?", (mid,)).fetchone() or {"notes": ""})["notes"] or "")
+                cleaned = cur_n.replace(alt_tag, "").replace("[已启用替代料]", "").strip()
+                conn.execute("UPDATE work_orders SET notes = ? WHERE mo_id = ?", (cleaned, mid))
             _refresh_work_orders_kitting(conn, affected)
         conn.execute("DELETE FROM active_aps_meta")
         conn.execute("DELETE FROM active_aps_schedule")
@@ -2520,7 +2537,7 @@ def get_inventory_health_v3(
         },
         "channel_shelf_life_alerts": channel_shelf_life_alerts[:8],
         "kpis": {
-            "total_stock_qty": round(total_oh_qty + total_it_qty, 0),
+            "total_stock_qty": round(total_oh_qty, 0) + round(total_it_qty, 0),
             "on_hand_qty": round(total_oh_qty, 0),
             "in_transit_qty": round(total_it_qty, 0),
             "total_stock_value_yuan": round(total_oh_val + total_it_val, 1),

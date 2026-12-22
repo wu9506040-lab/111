@@ -625,7 +625,7 @@ def _compute_cockpit_overview(
     horizon_scale = future_n / 8.0
     target_profit = max(1.0, base_target_profit * cat_share_ratio * horizon_scale)
     target_revenue = max(1.0, base_target_revenue * cat_share_ratio * horizon_scale)
-    target_achieve_pct = round(gross_profit_8w / target_profit * 100.0, 1) if target_profit > 0 else 0.0
+    target_achieve_pct = round(revenue_8w / target_revenue * 100.0, 1) if target_revenue > 0 else 0.0
 
     # 交付率：严格按 14 天排程全量工单互斥分类（准时就绪 / 预计延期 / 产能排不下 / 缺料拦截 / 其他），
     # 子项工单数与箱数相加 100% 等于总工单，杜绝漏算缺料与产能溢出造成的账实不符。
@@ -683,11 +683,17 @@ def _compute_cockpit_overview(
     avg_cov_days = dos_days
     low_inv_sku_wh_pairs = int(shortage_bucket["count"]) if shortage_bucket is not None else 0
     _shortage_sku_ids = {
-        str(x.get("sku_id") or "")
-        for x in (inv_health_v3.get("items") or [])
-        if str(x.get("health_key") or x.get("status") or "") in ("shortage", "缺货断档", "断货风险")
+        str(a.get("sku_id") or "")
+        for a in (inv_health_v3.get("alerts") or [])
+        if str(a.get("severity") or "") == "shortage" and a.get("sku_id")
     }
-    low_inv_skus = len(_shortage_sku_ids) if _shortage_sku_ids else min(low_inv_sku_wh_pairs, len(conn.execute("SELECT sku_id FROM skus").fetchall()))
+    if not _shortage_sku_ids and low_inv_sku_wh_pairs > 0:
+        _shortage_sku_ids = {
+            str(p.get("sku_id") or "")
+            for p in (inv_health_v3.get("products") or [])
+            if str(p.get("status") or "") in ("缺货断档", "分仓缺货", "断货风险") and p.get("sku_id")
+        }
+    low_inv_skus = len(_shortage_sku_ids)
     inv_split = {
         "normal_pct": round(normal_on_hand / total_inv_qty * 100.0, 1) if total_inv_qty > 0 else 0.0,
         "transit_pct": round(transit_qty / total_inv_qty * 100.0, 1) if total_inv_qty > 0 else 0.0,
@@ -939,9 +945,21 @@ def _compute_cockpit_overview(
             }
             for p in fallback_over
         ]
-    # v14.2: 瓶颈产线严格取 14 天排程负荷最高产线，与右侧产线负荷红绿灯 100% 同源一致
-    _line_summaries = active_aps.get("line_summary") or []
-    bottleneck = max(_line_summaries, key=lambda x: float(x.get("load_pct") or 0.0), default=None)
+    # v14.2 SSOT: 瓶颈产线与 /aps Card 2 及 AGENT.md V7 #5 保持 100% 一致（风险工单数优先、负荷率次之）
+    _line_summaries = [dict(x) for x in (active_aps.get("line_summary") or [])]
+    _risk_by_line: dict[str, int] = defaultdict(int)
+    for _it in (active_aps.get("items") or []):
+        if aps.classify_work_order_bucket(_it) != "on_time":
+            _lc_r = str(_it.get("line_code") or "")
+            if _lc_r:
+                _risk_by_line[_lc_r] += 1
+    for _ls in _line_summaries:
+        _ls["risk_jobs"] = int(_risk_by_line.get(str(_ls.get("line_code") or ""), 0))
+    bottleneck = max(
+        _line_summaries,
+        key=lambda x: (int(x.get("risk_jobs") or 0), float(x.get("load_pct") or 0.0)),
+        default=None,
+    )
     scarce_material = sorted(
         [m for m in (mat_v3.get("materials") or []) if str(m.get("status")) == "缺料"],
         key=lambda m: float(m.get("effective_gap") or m.get("raw_gap") or 0.0),
@@ -955,6 +973,10 @@ def _compute_cockpit_overview(
                 "coverage_days": float(x.get("dos_days") or 0.0),
                 "gap_days": round(max(0.0, 7.0 - float(x.get("dos_days") or 0.0)), 1),
                 "weekly_demand": float(x.get("avg_wk_demand") or 0.0),
+                "risk_sales_yuan": round(
+                    float(x.get("avg_wk_demand") or 0.0) * float(sku_econ.get(str(x["sku_id"]), (avg_price, avg_cost))[0]),
+                    1,
+                ),
             }
             for x in stockout_top_3wh
         ],
@@ -964,6 +986,7 @@ def _compute_cockpit_overview(
                 "line_code": bottleneck["line_code"],
                 "line_name": bottleneck["line_name"],
                 "load_pct": bottleneck["load_pct"],
+                "risk_jobs": int(bottleneck.get("risk_jobs") or 0),
                 "scheduled_hours": bottleneck["scheduled_hours"],
                 "available_hours": bottleneck["available_hours"],
             }
@@ -999,7 +1022,7 @@ def _compute_cockpit_overview(
                 "detail": f"单线结构性瓶颈缺口合计 {gap_units:,.0f} 箱（全厂总有效产能 {gap_event['effective_capacity']:,.0f} vs 总预测需求 {gap_event['forecast_need']:,.0f} 箱）；建议瓶颈产线 {gap_bn_line or '弹性区'} 加班/外协保交付",
                 "impact_profit": round(gap_units * avg_margin, 1),
                 "impact_cash": round(gap_units * avg_price, 1),
-                "impact_text": f"毛利 {_compact_money(gap_units * avg_margin)}",
+                "impact_text": f"涉险销售金额 {_compact_money(gap_units * avg_price)}",
                 "scenario": gap_event["scenario"],
                 "playbook_type": "capacity_gap",
                 "focus_week": focus_wk,
@@ -1029,7 +1052,7 @@ def _compute_cockpit_overview(
                 "detail": f"{shortage_mats} 种原料低于安全线（首要紧缺 {scarce_name or '关键原料'}），建议催料到货/启用替代料/放宽安全垫",
                 "impact_profit": round(affected_qty * avg_margin, 1),
                 "impact_cash": round(affected_qty * avg_price, 1),
-                "impact_text": f"毛利 {_compact_money(affected_qty * avg_margin)}",
+                "impact_text": f"涉险销售金额 {_compact_money(affected_qty * avg_price)}",
                 "scenario": f"关键原料到货延迟 1 周，影响 {material_gap_orders} 张工单交付",
                 "playbook_type": "material_shortage",
                 "focus_week": future_weeks[0] if future_weeks else "",
@@ -1209,6 +1232,7 @@ def _compute_cockpit_overview(
         "bottleneck_line_code": str(bottleneck.get("line_code") or "") if bottleneck else "",
         "bottleneck_line_name": str(bottleneck.get("line_name") or "产线均衡") if bottleneck else "产线均衡",
         "bottleneck_load_pct": round(float(bottleneck.get("load_pct") or active_aps.get("load_pct") or 0.0), 1) if bottleneck else round(float(active_aps.get("load_pct") or 0.0), 1),
+        "bottleneck_risk_jobs": int(bottleneck.get("risk_jobs") or 0) if bottleneck else 0,
         "aps_setup_cip_hours": round(float(active_aps.get("setup_hours") or 0.0) + float(active_aps.get("cip_hours") or 0.0), 1),
         "line_load_bars": [
             {

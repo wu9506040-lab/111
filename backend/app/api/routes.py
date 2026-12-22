@@ -1990,6 +1990,39 @@ class BasketEvaluateReq(BaseModel):
     actor: str | None = None
 
 
+class UnfreezeWoReq(BaseModel):
+    reason: str
+    factory: str = "all"
+    horizon_days: int = Field(default=14, ge=3, le=60)
+    actor: str = ""
+
+
+@router.post("/aps/orders/{mo_id}/unfreeze")
+def aps_unfreeze_wo(
+    mo_id: str,
+    body: UnfreezeWoReq,
+    user: dict[str, Any] = Depends(require_roles("管理层", "排程主管")),
+) -> Any:
+    from backend.app.services import aps_closed_loop
+
+    try:
+        with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
+            eff_actor = (body.actor or "").strip() or str(user.get("display_name") or "排程主管")
+            return ok(
+                aps_closed_loop.unfreeze_work_order(
+                    conn,
+                    mo_id=mo_id,
+                    reason=body.reason,
+                    factory=body.factory,
+                    horizon_days=body.horizon_days,
+                    actor=eff_actor,
+                )
+            )
+    except ValueError as exc:
+        return err("WO_UNFREEZE_REJECTED", str(exc), 422)
+
+
 @router.post("/aps/work-orders/{mo_id}/drag-move")
 def aps_drag_move_wo(
     mo_id: str,
@@ -5726,7 +5759,7 @@ def api_toggle_load_profile(
             from app.db.cache import bump_write_version as _bwv
         except ImportError:
             from backend.app.db.cache import bump_write_version as _bwv
-        _bwv()
+        _bwv(conn)
         return ok(res, "已切换至旺季满载实战模式 (85%-95%)" if req.enable else "已 100% 无损还原至常态基线")
 
 

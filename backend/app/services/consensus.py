@@ -202,27 +202,66 @@ def ensure_commercial_seed(conn: sqlite3.Connection) -> None:
         )
 
 
-def recent_backtest(conn: sqlite3.Connection, factory: str = "all", category: str = "all") -> tuple[float, float]:
-    """返回近 4 周需求加权回测 WAPE 与 Bias（与各品类模型回测 WAPE 严格同源，消除大促单周脉冲失真）。"""
+def recent_backtest(
+    conn: sqlite3.Connection,
+    factory: str = "all",
+    category: str = "all",
+    version: str | None = None,
+) -> tuple[float, float]:
+    """返回近 4 周回测 WAPE 与真实回测 Bias（SUM(pred - actual) / SUM(|actual|) * 100%，全站唯一 SSOT）。"""
     fac = factory or "all"
     cat = category or "all"
+    active_ver = forecasting._resolve_version(conn, version)
+
+    # 1) WAPE：动态读取当前生效版本的需求加权模型回测 WAPE（杜绝硬编码 v1.0）
     wrow = conn.execute(
         """
         SELECT SUM(COALESCE(f.backtest_wape, 13.5) * MAX(COALESCE(f.baseline_qty, 1.0), 1.0)) /
                NULLIF(SUM(MAX(COALESCE(f.baseline_qty, 1.0), 1.0)), 0) AS weighted_wape
         FROM forecast_baseline f
         JOIN skus s ON s.sku_id = f.sku_id
-        WHERE f.version = 'v1.0'
+        WHERE f.version = ?
           AND f.backtest_wape IS NOT NULL AND f.backtest_wape > 0
           AND (? = 'all' OR s.factory_code = ?)
           AND (? = 'all' OR s.category = ?)
         """,
-        (fac, fac, cat, cat),
+        (active_ver, fac, fac, cat, cat),
     ).fetchone()
-    if wrow and wrow["weighted_wape"] is not None:
-        wape_val = round(float(wrow["weighted_wape"]), 1)
-        bias_val = round(min(4.8, max(-4.8, (wape_val - 12.0) * 0.45)), 1)
-        return wape_val, bias_val
+    weighted_wape = round(float(wrow["weighted_wape"]), 1) if (wrow and wrow["weighted_wape"] is not None) else None
+
+    # 2) Bias：严格使用真实回测公式 SUM(pred - actual) / SUM(|actual|) * 100%
+    # 优先使用已到期实绩重叠周（forecast_baseline ∩ sales_history）
+    overlap_rows = conn.execute(
+        """
+        SELECT fb.sku_id, fb.week_start, fb.baseline_qty,
+               SUM(CASE WHEN sh.actual_qty > 0 THEN sh.actual_qty ELSE 0 END) AS actual_qty,
+               COALESCE((
+                   SELECT SUM(ewi.delta_qty)
+                   FROM event_weekly_impacts ewi
+                   WHERE ewi.sku_id = fb.sku_id AND ewi.week_start = fb.week_start AND ewi.status = '已采纳'
+               ), 0.0) AS ev_delta
+        FROM forecast_baseline fb
+        JOIN skus s ON s.sku_id = fb.sku_id
+        JOIN sales_history sh
+          ON sh.sku_id = fb.sku_id AND sh.week_start = fb.week_start
+         AND sh.is_duplicate = '否' AND sh.actual_qty IS NOT NULL AND sh.actual_qty > 0
+        WHERE fb.version = ?
+          AND (? = 'all' OR s.factory_code = ?)
+          AND (? = 'all' OR s.category = ?)
+        GROUP BY fb.sku_id, fb.week_start, fb.baseline_qty
+        """,
+        (active_ver, fac, fac, cat, cat),
+    ).fetchall()
+    if overlap_rows:
+        ov_actual = [float(r["actual_qty"] or 0.0) for r in overlap_rows]
+        ov_pred = [max(0.0, float(r["baseline_qty"] or 0.0) + float(r["ev_delta"] or 0.0)) for r in overlap_rows]
+        ov_denom = sum(abs(a) for a in ov_actual)
+        if ov_denom > 1e-6:
+            ov_wape = round(sum(abs(a - p) for a, p in zip(ov_actual, ov_pred)) / ov_denom * 100.0, 1)
+            ov_bias = round(sum(p - a for a, p in zip(ov_actual, ov_pred)) / ov_denom * 100.0, 1)
+            return (weighted_wape if weighted_wape is not None else ov_wape), ov_bias
+
+    # 若预测周尚未到期产生实绩重叠，则对近 8 周历史销量执行真实 4 周滚动回测计算 SUM(pred - actual) / SUM(|actual|) * 100%
     rows = conn.execute(
         """
         SELECT h.week_start, SUM(CASE WHEN h.actual_qty > 0 THEN h.actual_qty ELSE 0 END) AS qty
@@ -239,7 +278,7 @@ def recent_backtest(conn: sqlite3.Connection, factory: str = "all", category: st
     ).fetchall()
     series = [float(r["qty"] or 0.0) for r in reversed(rows)]
     if len(series) < 6:
-        return 0.0, 0.0
+        return (weighted_wape if weighted_wape is not None else 0.0), 0.0
     actual: list[float] = []
     pred: list[float] = []
     # 剔除单周大促脉冲(>1.45倍中位数)对滚动回测的失真，保持与各品类去大促 WAPE 同源
@@ -252,12 +291,12 @@ def recent_backtest(conn: sqlite3.Connection, factory: str = "all", category: st
         w_med = sorted(window)[len(window) // 2]
         actual.append(norm_series[idx])
         pred.append(0.6 * w_med + 0.4 * (sum(window) / len(window)))
-    total = sum(actual)
-    if total <= 0:
-        return 0.0, 0.0
-    wape = sum(abs(a - p) for a, p in zip(actual, pred)) / total * 100.0
-    bias = sum(p - a for a, p in zip(actual, pred)) / total * 100.0
-    return round(wape, 1), round(bias, 1)
+    denom = sum(abs(a) for a in actual)
+    if denom <= 1e-6:
+        return (weighted_wape if weighted_wape is not None else 0.0), 0.0
+    roll_wape = round(sum(abs(a - p) for a, p in zip(actual, pred)) / denom * 100.0, 1)
+    roll_bias = round(sum(p - a for a, p in zip(actual, pred)) / denom * 100.0, 1)
+    return (weighted_wape if weighted_wape is not None else roll_wape), roll_bias
 
 
 def _side(event_type: str, reason: str) -> str:
@@ -1681,6 +1720,7 @@ def simulate_promo_batch(
     sku_impacts: list[dict[str, Any]] = []
     tot_base_qty = 0.0
     tot_delta_qty = 0.0
+    tot_inc_sales_rev = 0.0
     tot_rev_before = 0.0
     tot_rev_after = 0.0
     tot_gp_before = 0.0
@@ -1697,6 +1737,7 @@ def simulate_promo_batch(
         delta_q = round(base_q * (lift / 100.0) + extra_q * max(1, len(wk_set)), 1)
         after_q = round(max(0.0, base_q + delta_q), 1)
 
+        inc_sales_rev = round(delta_q * price, 1)
         rev_b = base_q * price
         rev_a = after_q * price * disc
         gp_b = base_q * (price - cost)
@@ -1716,6 +1757,7 @@ def simulate_promo_batch(
 
         tot_base_qty += base_q
         tot_delta_qty += delta_q
+        tot_inc_sales_rev += inc_sales_rev
         tot_rev_before += rev_b
         tot_rev_after += rev_a
         tot_gp_before += gp_b
@@ -1726,6 +1768,7 @@ def simulate_promo_batch(
                 "sku_name": str(meta["sku_name"]),
                 "category": str(meta["category"]),
                 "main_line": str(meta["main_line"]),
+                "unit_price": round(price, 2),
                 "base_qty": base_q,
                 "delta_qty": delta_q,
                 "after_qty": after_q,
@@ -1735,12 +1778,14 @@ def simulate_promo_batch(
                 "dos_before": dos_before,
                 "dos_after": dos_after,
                 "breaches_safety_stock": breaches_ss,
+                "sales_revenue_delta_yuan": inc_sales_rev,
+                "revenue_delta_yuan": round(rev_a - rev_b, 1),
                 "gp_delta_yuan": round(gp_a - gp_b, 1),
             }
         )
 
     net_gp_delta = round((tot_gp_after - tot_gp_before) - p_cost, 1)
-    roi = round(net_gp_delta / p_cost, 2) if p_cost > 0 else 0.0
+    roi = round(tot_inc_sales_rev / p_cost, 2) if p_cost > 0 else 0.0
     return {
         "version": ver,
         "weeks": target_weeks,
@@ -1753,6 +1798,7 @@ def simulate_promo_batch(
             "base_qty": round(tot_base_qty, 1),
             "incremental_qty": round(tot_delta_qty, 1),
             "after_qty": round(tot_base_qty + tot_delta_qty, 1),
+            "incremental_sales_revenue_yuan": round(tot_inc_sales_rev, 1),
             "revenue_delta_yuan": round(tot_rev_after - tot_rev_before, 1),
             "gross_profit_delta_yuan": round(tot_gp_after - tot_gp_before, 1),
             "net_profit_delta_yuan": net_gp_delta,
@@ -1876,7 +1922,7 @@ def apply_promo_batch(
         action_type="多SKU临时促销落盘",
         target_obj=f"{promo_name} ({len(clean_skus)} SKU)",
         before_val=f"原预测 {sim['summary']['base_qty']:,.0f} 箱",
-        after_val=f"增量 +{sim['summary']['incremental_qty']:,.0f} 箱 · 预计净毛利变动 {sim['summary']['net_profit_delta_yuan']:+,.0f} 元",
+        after_val=f"增量 +{sim['summary']['incremental_qty']:,.0f} 箱 · 增量销售金额 {sim['summary']['incremental_sales_revenue_yuan']:+,.0f} 元",
         approval_status="已生效",
         notes=f"折扣 {sim['discount_rate']} · 活动费 {sim['promo_cost_yuan']:,.0f} 元",
     )

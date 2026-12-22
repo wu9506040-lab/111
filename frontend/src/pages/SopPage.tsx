@@ -11,6 +11,7 @@ import { computeDualLayerAxisLayout, formatCalendarTickLabel, shouldShowBrush, v
 import { ChartTooltipCard, type TooltipRow } from '../components/ChartUtils';
 import { RichHoverCard } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
+import { TermTip } from '../components/TermTip';
 import InventoryWorkbench from '../components/InventoryWorkbench';
 import { useAppContext, useUnitConfig } from '../store/AppContext';
 import { downloadCsv } from '../utils/csv';
@@ -280,40 +281,41 @@ interface ChartTooltipProps {
   active?: boolean;
   payload?: { name?: string; value?: number; color?: string; payload?: ProjectionPoint }[];
   label?: string;
+  unitLabel?: string;
 }
 
-function ProjectionTooltip({ active, payload, label }: ChartTooltipProps) {
+function ProjectionTooltip({ active, payload, label, unitLabel = '箱' }: ChartTooltipProps) {
   if (!active || !payload || !payload.length) return null;
   const pt = payload[0]?.payload;
   const rows: TooltipRow[] = [
-    ...(pt?.beg_no != null ? [{ label: '期初可用(不干预)', value: `${fmtNum(pt.beg_no, 0)} 箱`, color: '#64748b' }] : []),
-    ...(pt?.inflow_no != null ? [{ label: '+ 当周到货/已排产', value: `+${fmtNum(pt.inflow_no, 0)} 箱`, color: '#2563eb' }] : []),
-    ...(pt?.demand != null ? [{ label: '− 当周预测消耗', value: `−${fmtNum(pt.demand, 0)} 箱`, color: '#7c3aed' }] : []),
+    ...(pt?.beg_no != null ? [{ label: '期初可用(不干预)', value: `${fmtNum(pt.beg_no, 0)} ${unitLabel}`, color: '#64748b' }] : []),
+    ...(pt?.inflow_no != null ? [{ label: '+ 当周到货/已排产', value: `+${fmtNum(pt.inflow_no, 0)} ${unitLabel}`, color: '#2563eb' }] : []),
+    ...(pt?.demand != null ? [{ label: '− 当周预测消耗', value: `−${fmtNum(pt.demand, 0)} ${unitLabel}`, color: '#7c3aed' }] : []),
     {
       label: '不干预期末结余',
-      value: `${fmtNum(pt?.no_action ?? 0, 0)} 箱`,
+      value: `${fmtNum(pt?.no_action ?? 0, 0)} ${unitLabel}`,
       color: (pt?.no_action ?? 0) < 0 ? '#dc2626' : '#ef4444',
       bold: true,
     },
     ...(pt && pt.no_action < 0
-      ? [{ label: '累计断货缺口深度', value: `缺 ${fmtNum(Math.abs(pt.no_action), 0)} 箱`, color: '#dc2626', bold: true }]
+      ? [{ label: '累计断货缺口深度', value: `缺 ${fmtNum(Math.abs(pt.no_action), 0)} ${unitLabel}`, color: '#dc2626', bold: true }]
       : []),
     ...(pt?.inflow_yes != null && pt?.inflow_no != null && Math.round(pt.inflow_yes - pt.inflow_no) !== 0
       ? [{
           label: pt.inflow_yes > pt.inflow_no ? '+ 方案新增调拨/补产' : '− 方案压减补给',
-          value: `${pt.inflow_yes > pt.inflow_no ? '+' : ''}${fmtNum(pt.inflow_yes - pt.inflow_no, 0)} 箱`,
+          value: `${pt.inflow_yes > pt.inflow_no ? '+' : ''}${fmtNum(pt.inflow_yes - pt.inflow_no, 0)} ${unitLabel}`,
           color: '#059669',
         }]
       : []),
     {
       label: '采纳方案后期末',
-      value: `${fmtNum(pt?.with_plan ?? 0, 0)} 箱`,
+      value: `${fmtNum(pt?.with_plan ?? 0, 0)} ${unitLabel}`,
       color: '#059669',
       bold: true,
     },
     {
       label: '安全库存线',
-      value: `${fmtNum(pt?.safety_line ?? 0, 0)} 箱`,
+      value: `${fmtNum(pt?.safety_line ?? 0, 0)} ${unitLabel}`,
       color: '#64748b',
     },
   ];
@@ -346,8 +348,9 @@ export default function SopPage() {
   const [searchParams] = useSearchParams();
   const {
     version, factory, refreshTick, refreshAll, currentUser, pushToast,
-    simState, openGlobalSim, runGlobalSimEvent, updateSimStrategies,
+    simState, openGlobalSim, runGlobalSimEvent, updateSimStrategies, platformCaps,
   } = useAppContext();
+  const activePackLabel = platformCaps?.active_pack?.name || '食品饮料快消';
 
   const [view, setView] = useState<ViewTab>('product');
   const [unit, setUnit] = useState<MetricUnit>('qty');
@@ -403,7 +406,7 @@ export default function SopPage() {
     }
     const stamp = new Date().toISOString().slice(0, 10);
     const rows = [
-      ['SKU编码', '商品名称', '品类', '主销售渠道', '渠道效期红线', '总保质期(天)', '剩余保质期(天)', '剩余占比(%)', '有效可用(箱)', '临期拦截(箱)', '状态', '建议止损清货渠道', '清仓现金回笼(元)', '较报废少亏(元)'],
+      ['SKU编码', '商品名称', '品类', '主销售渠道', '渠道效期红线', '总保质期(天)', '剩余保质期(天)', '剩余占比(%)', `有效可用(${_uom})`, `临期拦截(${_uom})`, '状态', '建议止损清货渠道', '清仓现金回笼(元)', '较报废少亏(元)'],
       ...items.map((r) => [
         r.sku_id, r.sku_name, r.category, r.main_channel, r.gate_desc,
         r.total_shelf_life_days, r.remaining_days, r.remaining_ratio_pct,
@@ -454,7 +457,7 @@ export default function SopPage() {
         top_n: topN,
         factory,
       });
-      const mos = (res.created_orders || []).map((o) => `${o.mo_id}(${o.line_code}·${o.plan_qty}箱)`).join('、');
+      const mos = (res.created_orders || []).map((o) => `${o.mo_id}(${o.line_code}·${o.plan_qty}${_uom})`).join('、');
       setAutoSchedBanner(
         `✅ 已自动生成 ${res.created_count} 张补产工单并写入 APS 排程：${mos}｜全厂 14 天负荷 ${res.before_load_pct}% → ${res.after_load_pct}%（OTD ${res.after_otd_pct}%）`,
       );
@@ -584,7 +587,7 @@ export default function SopPage() {
   async function handleSaveSafetyStock(skuId: string, warehouseCode: string) {
     const qty = Number(editingSsVal);
     if (!Number.isFinite(qty) || qty < 0) {
-      pushToast('err', '请输入大于等于 0 的有效安全库存箱数');
+      pushToast('err', `请输入大于等于 0 的有效安全库存（${_uom}）`);
       return;
     }
     setSavingSs(true);
@@ -941,8 +944,15 @@ export default function SopPage() {
                   </button>
                 )}
               </div>
+              <span
+                className="pill pill-neutral"
+                data-sop-unit-template="1"
+                title={`当前行业配置包「${activePackLabel}」计量模板为「${_uom}」，可在系统配置切换行业包联动变更单位模板`}
+              >
+                单位模板：{_uom}（{activePackLabel}）
+              </span>
               <div className="seg-group">
-                <button className={`seg-btn ${unit === 'qty' ? 'active' : ''}`} onClick={() => setUnit('qty')}>按箱</button>
+                <button className={`seg-btn ${unit === 'qty' ? 'active' : ''}`} onClick={() => setUnit('qty')}>按{_uom}</button>
                 <button className={`seg-btn ${unit === 'amount' ? 'active' : ''}`} onClick={() => setUnit('amount')}>按万元</button>
               </div>
               {!isSingleWarehouse && (
@@ -1011,7 +1021,7 @@ export default function SopPage() {
         >
           <div className="card v3-kpi-card">
             <div className="v3-kpi-head">
-              <span>全网总库存与周转 (DOS)</span>
+              <span>全网总库存与周转 (<TermTip term="DOS" label="DOS" />)</span>
               <span className={`pill ${(kpis?.dos_days ?? 0) <= (kpis?.dos_target_days ?? 35) ? 'pill-ok' : 'pill-warn'}`}>
                 DOS {fmtNum(kpis?.dos_days ?? 0, 1)} 天
               </span>
@@ -1252,7 +1262,7 @@ export default function SopPage() {
                   <span className={`pill pill-${ca.tone === 'risk' ? 'risk' : ca.tone === 'warn' ? 'warn' : 'info'}`}>{ca.tier_label}</span>
                 </div>
                 <div className="v3-channel-chip-sub tnum">
-                  {ca.warehouse_name} · {fmtNum(ca.on_hand, 0)}箱 · 剩 {ca.remain_days}/{ca.total_days}天 ({ca.ratio_pct}%)
+                  {ca.warehouse_name} · {fmtNum(ca.on_hand, 0)}{_uom} · 剩 {ca.remain_days}/{ca.total_days}天 ({ca.ratio_pct}%)
                 </div>
                 <small>{ca.recommended_action}</small>
               </div>
@@ -1450,7 +1460,7 @@ export default function SopPage() {
                             }}
                           />
                           <YAxis tick={{ fontSize: 11, fill: '#64748b' }} width={52} domain={yAxisDomain} />
-                          <Tooltip content={<ProjectionTooltip />} position={{ y: -28 }} allowEscapeViewBox={{ x: false, y: true }} wrapperStyle={{ zIndex: 60, pointerEvents: 'none' }} />
+                          <Tooltip content={<ProjectionTooltip unitLabel={_uom} />} position={{ y: -28 }} allowEscapeViewBox={{ x: false, y: true }} wrapperStyle={{ zIndex: 60, pointerEvents: 'none' }} />
                           {yAxisDomain[0] < 0 && (
                             <ReferenceArea y1={yAxisDomain[0]} y2={0} fill="#fef2f2" fillOpacity={0.75} />
                           )}
@@ -1634,7 +1644,7 @@ export default function SopPage() {
                   )}
                   <div className="v3-calc-actions" data-alert-actions="1">
                     <span className="sub-text">
-                      异常判定口径：库存低于安全线或 DOS&lt;7 天 / 临期 &lt;1/3 保质期 / 周转 &gt;42 天。可先做全站平行推演，或进入下方成品库存台账下钻到分仓批次调整安全库存。
+                      异常判定口径：库存低于安全线或 <TermTip term="DOS" label="DOS" />&lt;7 天 / 临期 &lt;1/3 保质期 / 周转 &gt;42 天；补产联动 <TermTip term="MOQ" label="MOQ" />、<TermTip term="WIP" label="WIP" /> 与 <TermTip term="RCCP" label="RCCP" /> 负荷校核，保障 <TermTip term="ATP" label="ATP" /> 与 <TermTip term="OTIF" label="OTIF" /> 交付。
                     </span>
                     <button
                       className="btn btn-primary"
@@ -1684,10 +1694,10 @@ export default function SopPage() {
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
                 <span className="pill pill-ok tnum">
-                  有效可用 {fmtNum(expiryBoard?.summary?.effective_available_qty ?? 0, 0)} 箱
+                  有效可用 {fmtNum(expiryBoard?.summary?.effective_available_qty ?? 0, 0)} {_uom}
                 </span>
                 <span className="pill pill-warn tnum">
-                  渠道拦截 {expiryBoard?.summary?.blocked_sku_count ?? 0} 个 SKU / {fmtNum(expiryBoard?.summary?.at_risk_expiry_qty ?? 0, 0)} 箱
+                  渠道拦截 {expiryBoard?.summary?.blocked_sku_count ?? 0} 个 SKU / {fmtNum(expiryBoard?.summary?.at_risk_expiry_qty ?? 0, 0)} {_uom}
                 </span>
                 <span className="pill pill-info tnum">
                   清仓现金回笼 ¥{fmtNum(expiryBoard?.summary?.clearance_recovery_wan ?? 0, 2)} 万（现金回笼）
@@ -1732,10 +1742,10 @@ export default function SopPage() {
                         {row.remaining_days} / {row.total_shelf_life_days} 天
                         <div className="v3-cell-sub">{fmtNum(row.remaining_ratio_pct, 1)}%</div>
                       </td>
-                      <td className="num tnum">{fmtNum(row.effective_available_qty, 0)} 箱</td>
+                      <td className="num tnum">{fmtNum(row.effective_available_qty, 0)} {_uom}</td>
                       <td className="num tnum">
                         <span className={row.at_risk_expiry_qty > 0 ? 'is-risk-txt' : ''}>
-                          {fmtNum(row.at_risk_expiry_qty, 0)} 箱
+                          {fmtNum(row.at_risk_expiry_qty, 0)} {_uom}
                         </span>
                       </td>
                       <td>
@@ -1762,7 +1772,7 @@ export default function SopPage() {
         <div className="card v3-sop-mat-card">
           <div className="v3-panel-head">
             <div>
-              <h3>原材料与包材 BOM 齐套明细（未来 14 天排产需求）</h3>
+              <h3>原材料与包材 BOM 齐套明细（未来 14 天排产需求 · 联动 <TermTip term="QMS" label="QMS" /> / <TermTip term="ATP" label="ATP" />）</h3>
               <small>支持在途 PO ETA 跟踪，以及已审批替代料一键启用/撤销（实时重算齐套率与释放工单数）</small>
             </div>
             <div className="v3-mat-toolbar">

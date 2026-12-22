@@ -33,6 +33,7 @@ import { LockIcon } from '../components/Icons';
 import { PlanVersionBar } from '../components/PlanVersionBar';
 import { RichHoverCard, type RichHoverContent } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
+import { TermTip } from '../components/TermTip';
 import { useAppContext, useAsOfDate, useFactoryLabel, useUnitConfig, useTerminology } from '../store/AppContext';
 import { downloadCsv } from '../utils/csv';
 
@@ -424,9 +425,40 @@ function layoutLaneItems(
   return { blocks, subLaneCount, trackHeight };
 }
 
-function isJobInFreezeZone(job: ApsJob, freezeDays: number): boolean {
+function compareLineCode(a?: string, b?: string): number {
+  const sa = String(a || '').trim().toUpperCase();
+  const sb = String(b || '').trim().toUpperCase();
+  const ma = sa.match(/^([A-Z]*)(\d+)(.*)$/);
+  const mb = sb.match(/^([A-Z]*)(\d+)(.*)$/);
+  if (ma && mb) {
+    if (ma[1] !== mb[1]) return ma[1].localeCompare(mb[1]);
+    const na = parseInt(ma[2], 10);
+    const nb = parseInt(mb[2], 10);
+    if (na !== nb) return na - nb;
+    return ma[3].localeCompare(mb[3]);
+  }
+  return sa.localeCompare(sb);
+}
+
+function formatLineDisplay(lineCode?: string, lineName?: string): string {
+  const lc = String(lineCode || '').trim();
+  let ln = String(lineName || '').trim();
+  if (!ln) return lc;
+  if (lc) {
+    const escaped = lc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    ln = ln.replace(new RegExp(`^(?:${escaped}\\s+)+`, 'i'), `${lc} `);
+    if (ln.toUpperCase().startsWith(lc.toUpperCase())) return ln;
+    return `${lc} ${ln}`;
+  }
+  return ln;
+}
+
+function isJobInFreezeZone(job: ApsJob, freezeDays: number, freezeMode = 'hybrid'): boolean {
+  const supUnfrozen = Boolean((job as unknown as Record<string, unknown>).supervisor_unfrozen);
+  if (supUnfrozen && !job.is_frozen) return false;
   if (job.is_frozen || job.locked) return true;
-  if (job.start_day !== null && job.start_day < freezeDays) return true;
+  if (freezeMode === 'order_status') return false;
+  if (freezeDays > 0 && job.start_day !== null && job.start_day < freezeDays) return true;
   return false;
 }
 
@@ -531,8 +563,8 @@ export default function ApsPage() {
         primary_material_name: string;
         alt_material_id: string;
         alt_material_name: string;
+        unit_cost_delta_yuan?: number;
         total_cost_delta_yuan: number;
-        margin_impact_pt: number;
         unlock_status: string;
         quality_note?: string;
       }>;
@@ -604,10 +636,10 @@ export default function ApsPage() {
     }
     const stamp = new Date().toISOString().slice(0, 10);
     const rows = [
-      ['状态', '工单号', '商品名称', '缺料原物料', '建议/已批替代料', '额外成本(元)', '销售金额影响(pt)', '质量/审批说明'],
+      ['状态', '工单号', '商品名称', '缺料原物料', '建议/已批替代料', '额外成本(元)', `单${_uom}增量成本(元)`, '质量/审批说明'],
       ...opts.map((o) => [
         '待审批解锁', o.mo_id, o.sku_name, o.primary_material_name, o.alt_material_name,
-        o.total_cost_delta_yuan, o.margin_impact_pt, o.quality_note || o.unlock_status,
+        o.total_cost_delta_yuan, o.unit_cost_delta_yuan ?? 0, o.quality_note || o.unlock_status,
       ]),
       ...applied.map((a) => [
         '已批准解锁', a.mo_id, a.sku_name, a.primary_material_name, a.alt_material_name,
@@ -741,11 +773,7 @@ export default function ApsPage() {
 
   const lines = useMemo(() => {
     const raw = simLineSummary ?? plan?.line_summary ?? [];
-    return [...raw].sort((a, b) => {
-      const na = parseInt(String(a.line_code || '').replace(/\D/g, ''), 10) || 999;
-      const nb = parseInt(String(b.line_code || '').replace(/\D/g, ''), 10) || 999;
-      return na !== nb ? na - nb : String(a.line_code).localeCompare(String(b.line_code));
-    });
+    return [...raw].sort((a, b) => compareLineCode(a.line_code, b.line_code));
   }, [simLineSummary, plan]);
   const allJobs = useMemo(() => simItems ?? plan?.items ?? [], [simItems, plan]);
   const cleaningBlocks = useMemo(() => plan?.cleaning_blocks ?? [], [plan]);
@@ -820,10 +848,15 @@ export default function ApsPage() {
     found?: boolean;
     demand_pegging?: Record<string, any>;
     constraint_causes?: Array<{ category: string; severity: string; title: string; detail: string }>;
-    rescue_options?: Array<{ option_id: string; title: string; feasible: boolean; extra_cost_yuan: number; saved_hours: number; rescues_delay: boolean; summary: string; action_params: Record<string, any> }>;
+    rescue_options?: Array<{ option_id: string; title: string; feasible: boolean; hidden_for_shortage?: boolean; extra_cost_yuan: number; saved_hours: number; rescues_delay: boolean; summary: string; action_params: Record<string, any> }>;
   } | null>(null);
   const [peggingLoading, setPeggingLoading] = useState(false);
   const [selectedRescueId, setSelectedRescueId] = useState<string | null>(null);
+  const [rescueBusyId, setRescueBusyId] = useState<string | null>(null);
+  const [unfreezeOpen, setUnfreezeOpen] = useState(false);
+  const [unfreezeReason, setUnfreezeReason] = useState('');
+  const [unfreezeBusy, setUnfreezeBusy] = useState(false);
+  const dragInFlightRef = useRef(false);
 
   useEffect(() => {
     if (!selectedJob?.mo_id) {
@@ -852,31 +885,43 @@ export default function ApsPage() {
 
   const loadDispatchSheet = useCallback((dateVal: string, lineVal = dispatchLine) => {
     if (sandbox.active && effectiveData) {
-      // 在模拟沙箱态下直接按当前沙箱排程即时生成车间按日计划指令单
+      // 在模拟沙箱态下直接按当前沙箱排程即时生成车间按日计划指令单与累加扣减领料单
+      const curFreezeMode = effectiveData?.policy_ui?.freeze_mode || meta?.policy_ui?.freeze_mode || 'hybrid';
+      const facMap: Record<string, string> = { DG: '东莞一厂', FS: '佛山二厂', SZ: '苏州三厂' };
+      const resolveFacName = (fc?: string) => facMap[String(fc || '').toUpperCase()] || factoryLabel(fc);
       const schedJobs = allJobs.filter((j) => j.status === '已排产');
       const rows: DailyPlanRow[] = [];
-      const dispRows = schedJobs
+      const scopedJobs = schedJobs
         .filter((j) => (lineVal === 'all' || j.line_code === lineVal) && (dateVal === 'all' || j.start_date === dateVal))
-        .map((j) => ({
-          mo_id: j.mo_id,
-          factory_code: j.factory_code || 'DG',
-          workshop_name: `${factoryLabel(j.factory_code)}·包装生产车间`,
-          line_code: j.line_code,
-          line_name: j.line_name,
-          start_date: j.start_date,
-          due_date: j.due_date,
-          sku_id: j.sku_id,
-          sku_name: j.sku_name,
-          plan_qty: Math.round(j.plan_qty),
-          plan_hours: j.plan_hours,
-          is_frozen: j.is_frozen,
-          check_status: j.check_status || 'green',
-        }));
+        .sort((a, b) => {
+          const dCmp = String(a.start_date || '').localeCompare(String(b.start_date || ''));
+          if (dCmp !== 0) return dCmp;
+          const lCmp = compareLineCode(a.line_code, b.line_code);
+          if (lCmp !== 0) return lCmp;
+          return String(a.mo_id || '').localeCompare(String(b.mo_id || ''));
+        });
+      const dispRows = scopedJobs.map((j) => ({
+        mo_id: j.mo_id,
+        factory_code: j.factory_code || 'DG',
+        workshop_name: `${resolveFacName(j.factory_code)}·包装生产车间`,
+        line_code: j.line_code,
+        line_name: formatLineDisplay(j.line_code, j.line_name),
+        start_date: j.start_date,
+        due_date: j.due_date,
+        sku_id: j.sku_id,
+        sku_name: j.sku_name,
+        plan_qty: Math.round(j.plan_qty),
+        plan_hours: j.plan_hours,
+        is_frozen: isJobInFreezeZone(j, freezeDays, curFreezeMode),
+        check_status: j.check_status || 'green',
+      }));
       schedJobs.forEach((j) => {
         if (lineVal !== 'all' && j.line_code !== lineVal) return;
         const sd = j.start_day ?? 0;
         const ed = j.end_day ?? sd;
         const span = Math.max(1, ed - sd + 1);
+        const moFrozen = isJobInFreezeZone(j, freezeDays, curFreezeMode);
+        const lineDisp = formatLineDisplay(j.line_code, j.line_name);
         for (let d = sd; d <= Math.min(horizonDays - 1, ed); d += 1) {
           const pDate = dayLabels[d]?.date || j.start_date;
           if (dateVal !== 'all' && pDate !== dateVal) continue;
@@ -884,9 +929,9 @@ export default function ApsPage() {
           rows.push({
             plan_date: pDate,
             day_label: `D${d + 1}`,
-            workshop_name: `${j.factory_code === 'FS' ? '佛山二厂' : '东莞一厂'}·生产车间`,
+            workshop_name: `${resolveFacName(j.factory_code)}·生产车间`,
             line_code: j.line_code,
-            line_name: j.line_name,
+            line_name: lineDisp,
             shift_label: cal?.shift_mode || 'standard',
             day_cap_hours: cal?.cap_hours ?? 8,
             day_load_pct: cal?.load_pct ?? 0,
@@ -898,27 +943,89 @@ export default function ApsPage() {
             net_rate: skuLineRates[`${j.sku_id}@${j.line_code}`]?.net_rate ?? j.net_rate ?? 60,
             setup_note: d === sd && j.setup_hours > 0 ? `${j.setup_type || '换线'} ${j.setup_hours}h` : '连产免换线',
             due_date: j.due_date,
-            is_frozen: j.is_frozen,
+            is_frozen: moFrozen,
             check_status: j.check_status || 'green',
           });
         }
       });
+      rows.sort((a, b) => {
+        const dCmp = a.plan_date.localeCompare(b.plan_date);
+        if (dCmp !== 0) return dCmp;
+        const lCmp = compareLineCode(a.line_code, b.line_code);
+        if (lCmp !== 0) return lCmp;
+        return a.mo_id.localeCompare(b.mo_id);
+      });
+
+      // 沙箱模式同样按 (start_date, 自然产线序, mo_id) 累加扣减在库余额生成真实领料单
+      const remainingOh: Record<string, number> = {};
+      const sbPickingRows: DispatchSheetData['picking_rows'] = [];
+      const seenMats = new Set<string>();
+      scopedJobs.forEach((j) => {
+        const lineDisp = formatLineDisplay(j.line_code, j.line_name);
+        const bomList = (j.bom_losses && j.bom_losses.length > 0)
+          ? j.bom_losses.map((b) => ({
+              material_id: b.material_id,
+              material_name: b.material_name,
+              unit: b.unit || 'kg',
+              required_qty: Number((b.need_with_loss ?? b.standard_need ?? j.plan_qty * (b.usage_per_unit || 0.5)).toFixed(1)),
+              on_hand: Number((b.on_hand ?? 0).toFixed(1)),
+              stage_name: b.unit === 'kg' || b.unit === 'L' ? '前道配料' : '后道包装',
+            }))
+          : (effectiveData.bom_eta_map?.[j.mo_id] || []).map((be) => ({
+              material_id: be.material_id,
+              material_name: be.material_name,
+              unit: be.unit || '套',
+              required_qty: Number(Math.max(1, Math.round(j.plan_qty)).toFixed(1)),
+              on_hand: be.status === '齐套' ? Number(Math.max(1, Math.round(j.plan_qty * 1.2)).toFixed(1)) : 0,
+              stage_name: '主辅料齐套',
+            }));
+        bomList.forEach((b) => {
+          seenMats.add(b.material_id);
+          if (!(b.material_id in remainingOh)) {
+            remainingOh[b.material_id] = Math.max(0, b.on_hand);
+          }
+          const remBefore = remainingOh[b.material_id];
+          let status = '库存充足';
+          if (remBefore + 1e-6 >= b.required_qty) {
+            remainingOh[b.material_id] = Number(Math.max(0, remBefore - b.required_qty).toFixed(1));
+          } else {
+            const gap = Number(Math.max(0, b.required_qty - remBefore).toFixed(1));
+            remainingOh[b.material_id] = 0;
+            status = `缺料(缺口 ${gap}${b.unit})`;
+          }
+          sbPickingRows.push({
+            mo_id: j.mo_id,
+            line_name: lineDisp,
+            start_date: j.start_date,
+            stage_name: b.stage_name,
+            sku_id: j.sku_id,
+            sku_name: j.sku_name,
+            material_id: b.material_id,
+            material_name: b.material_name,
+            required_qty: b.required_qty,
+            unit: b.unit,
+            on_hand: b.on_hand,
+            status,
+          });
+        });
+      });
+
       setDispatchData({
         factory,
         target_date: dateVal,
         line_code: lineVal,
         available_dates: dayLabels.map((d) => d.date),
-        available_lines: lines.map((l) => ({ line_code: l.line_code, line_name: l.line_name })),
+        available_lines: lines.map((l) => ({ line_code: l.line_code, line_name: formatLineDisplay(l.line_code, l.line_name) })),
         summary: {
           total_orders: dispRows.length,
           total_daily_rows: rows.length,
           total_qty: Math.round(dispRows.reduce((a, b) => a + b.plan_qty, 0)),
           total_hours: Number(dispRows.reduce((a, b) => a + b.plan_hours, 0).toFixed(1)),
-          total_materials: 0,
+          total_materials: seenMats.size,
         },
         daily_plan_rows: rows,
         dispatch_rows: dispRows,
-        picking_rows: [],
+        picking_rows: sbPickingRows,
       });
       return;
     }
@@ -992,13 +1099,14 @@ export default function ApsPage() {
     dayIdx: number,
     targetStartHour = 0,
   ) {
+    if (dragInFlightRef.current) return;
     const job = allJobs.find((j) => j.mo_id === moId);
     if (!job) return;
-    if (isJobInFreezeZone(job, freezeDays) || job.is_locked) {
+    const curFreezeMode = effectiveData?.policy_ui?.freeze_mode || meta?.policy_ui?.freeze_mode || 'hybrid';
+    if (isJobInFreezeZone(job, freezeDays, curFreezeMode) || job.is_locked) {
       pushToast('warn', `🔒 ${moId} 处于硬冻结区或已手工锁单，禁止拖拽`);
       return;
     }
-    const curFreezeMode = effectiveData?.policy_ui?.freeze_mode || meta?.policy_ui?.freeze_mode || 'hybrid';
     const allowGapInsert = effectiveData?.policy_ui?.allow_freeze_gap_insert ?? meta?.policy_ui?.allow_freeze_gap_insert ?? false;
     const blockFreezeDrop =
       dayIdx < freezeDays &&
@@ -1007,6 +1115,7 @@ export default function ApsPage() {
       pushToast('warn', `🔒 目标日期 ${targetDate}（D${dayIdx + 1}）位于前 ${freezeDays} 天硬冻结区，禁止拖入（可在「配置与排障中心 → 计划与排程规则 → 排程冻结、工艺衔接与选线」开启“允许冻结期空闲产能槽插单”或切为“按工单状态冻结”）`);
       return;
     }
+    dragInFlightRef.current = true;
     setOpBusy(true);
     try {
       const payload = {
@@ -1020,9 +1129,14 @@ export default function ApsPage() {
       if (sandbox.active) {
         const sbRes = await runSandboxOp('aps_drag_move', payload);
         if (sbRes) {
+          const realRate = skuLineRates[`${job.sku_id}@${targetLineCode}`]?.net_rate ?? job.net_rate ?? 60;
+          const oldH = Number((job.plan_hours ?? 0).toFixed(1));
+          const newH = targetLineCode === job.line_code
+            ? oldH
+            : Number(Math.max(1.5, job.plan_qty / Math.max(realRate, 1)).toFixed(1));
           pushToast(
             'ok',
-            `沙箱态已精细吸附 ${moId} → ${targetLineCode}（${targetDate} +${targetStartHour}h），已真实重排并刷新全量指标`,
+            `沙箱态已精细吸附 ${moId} → ${targetLineCode}（${targetDate} +${targetStartHour}h），按节拍 ${realRate} ${_rateUom} 重算工时 ${oldH}h → ${newH}h`,
           );
         }
         return;
@@ -1064,7 +1178,123 @@ export default function ApsPage() {
     } catch (e: unknown) {
       pushToast('warn', `拖拽调产被拦截：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
+      dragInFlightRef.current = false;
       setOpBusy(false);
+    }
+  }
+
+  async function handleSupervisorUnfreeze(moId: string) {
+    const reasonClean = unfreezeReason.trim();
+    if (!reasonClean) {
+      pushToast('warn', '请填写主管临时解冻授权原因');
+      return;
+    }
+    setUnfreezeBusy(true);
+    try {
+      const res = await apiPost<{
+        mo_id: string;
+        unfrozen: boolean;
+        reason: string;
+        overview: ApsOverviewV3;
+      }>(`/aps/orders/${encodeURIComponent(moId)}/unfreeze`, {
+        reason: reasonClean,
+        factory,
+        horizon_days: horizonDaysState,
+        actor: currentUser.display_name,
+      });
+      if (res.overview) setData(res.overview);
+      setUnfreezeOpen(false);
+      setUnfreezeReason('');
+      refreshAll();
+      pushToast('ok', `🔓 主管已授权临时解冻 ${moId}，现在可直接拖拽改排（已写入治理审计）`);
+    } catch (e: unknown) {
+      pushToast('err', `临时解冻失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setUnfreezeBusy(false);
+    }
+  }
+
+  async function handleExecuteRescueOption(opt: {
+    option_id: string;
+    title: string;
+    feasible: boolean;
+    extra_cost_yuan: number;
+    saved_hours: number;
+    action_params: Record<string, any>;
+  }) {
+    if (!selectedJob || !opt.feasible) return;
+    setSelectedRescueId(opt.option_id);
+    setRescueBusyId(opt.option_id);
+    try {
+      const ap = opt.action_params || {};
+      const fallbackDate = flexDayOptions[0]?.date || selectedJob.start_date || effectiveData?.start_date || asOfDate;
+      if (opt.option_id === 'double_shift') {
+        const targetLine = String(ap.line_code || selectedJob.line_code);
+        const planDate = String(ap.plan_date || ap.date || fallbackDate).slice(0, 10);
+        const calPayload = {
+          line_code: targetLine,
+          plan_date: planDate,
+          shift_mode: String(ap.shift_mode || 'double_shift'),
+          base_hours: Number(ap.base_hours || 16),
+          overtime_hours: Number(ap.overtime_hours || 0),
+          is_off: false,
+          notes: `一键救火：${selectedJob.mo_id} 本线开双班抢产`,
+          factory,
+          actor: currentUser.display_name,
+        };
+        if (sandbox.active) {
+          await runSandboxOp('aps_daily_calendar', calPayload);
+        } else {
+          const res = await apiPut<{ delta_hours: number; overview: ApsOverviewV3 }>(
+            `/aps/lines/${encodeURIComponent(targetLine)}/daily-calendar`,
+            calPayload,
+          );
+          if (res.overview) setData(res.overview);
+        }
+        pushToast('ok', `⚡ 已执行「${opt.title}」：${targetLine} ${planDate} 开启双班，排程与负荷已实时刷新`);
+      } else if (opt.option_id === 'alt_line') {
+        const targetLine = String(ap.target_line_code || ap.target_line || '');
+        if (!targetLine) throw new Error('缺少目标替代产线编码');
+        const rawDate = String(ap.target_start_date || ap.date || fallbackDate).slice(0, 10);
+        const rawIdx = dayLabels.findIndex((d) => d.date === rawDate);
+        const safeDate = rawIdx >= 0 && rawIdx < freezeDays && flexDayOptions[0]?.date ? flexDayOptions[0].date : rawDate;
+        const movePayload = {
+          mo_id: selectedJob.mo_id,
+          target_line_code: targetLine,
+          target_start_date: safeDate,
+          factory,
+          actor: currentUser.display_name,
+        };
+        if (sandbox.active) {
+          await runSandboxOp('aps_drag_move', movePayload);
+        } else {
+          const res = await apiPost<{ overview: ApsOverviewV3 }>(
+            `/aps/work-orders/${encodeURIComponent(selectedJob.mo_id)}/drag-move`,
+            movePayload,
+          );
+          if (res.overview) setData(res.overview);
+        }
+        pushToast('ok', `⚡ 已执行「${opt.title}」：${selectedJob.mo_id} 已切换至 ${targetLine}（${safeDate}）`);
+      } else if (opt.option_id === 'subcontract') {
+        const subRes = await apiPost<{ sub_mo_id?: string; vendor_name?: string }>('/aps/subcontract/orders', {
+          vendor_code: String(ap.vendor_code || 'SUB-DG-PACK'),
+          sku_id: String(ap.sku_id || selectedJob.sku_id),
+          sku_name: String(ap.sku_name || selectedJob.sku_name),
+          qty: Number(ap.qty || Math.max(1, Math.round(selectedJob.plan_qty * 0.5))),
+          dispatch_date: String(ap.dispatch_date || fallbackDate).slice(0, 10),
+          source_mo_id: String(ap.source_mo_id || selectedJob.mo_id),
+          notes: `一键救火：${selectedJob.mo_id} 拆单委外分流`,
+        });
+        await loadOverview();
+        pushToast('ok', `⚡ 已下发委外救火单 ${subRes?.sub_mo_id || ''}（${opt.title}），厂内负荷已释放`);
+      }
+      refreshAll();
+      const freshTrace = await apiGet<any>(`/aps/work-orders/${encodeURIComponent(selectedJob.mo_id)}/pegging-trace?horizon_days=${horizonDays}`);
+      setPeggingTrace(freshTrace);
+    } catch (e: unknown) {
+      pushToast('err', `执行救火方案失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setRescueBusyId(null);
     }
   }
 
@@ -1495,7 +1725,7 @@ export default function ApsPage() {
   async function handleSaveLineCapacity(lineCode: string) {
     const val = Number(capDraft[lineCode]);
     if (!Number.isFinite(val) || val <= 0) {
-      pushToast('warn', '请输入有效的日产能箱数');
+      pushToast('warn', `请输入有效的日产能${_uom}数`);
       return;
     }
     setSavingCapLine(lineCode);
@@ -1666,7 +1896,7 @@ export default function ApsPage() {
     const stamp = new Date().toISOString().slice(0, 10);
     if (dispatchTab === 'daily') {
       const rows: (string | number)[][] = [
-        ['计划日期', '日序', '车间', '产线编码', '产线名称', '当日班次', '工单号', 'SKU编码', '商品名称', '当日计划产量(箱)', '当日工时(h)', '节拍(箱/h)', '换线/CIP说明', '承诺交期', '冻结状态'],
+        ['计划日期', '日序', '车间', '产线编码', '产线名称', '当日班次', '工单号', 'SKU编码', '商品名称', `当日计划产量(${_uom})`, '当日工时(h)', `节拍(${_rateUom})`, '换线/CIP说明', '承诺交期', '冻结状态'],
         ...(dispatchData.daily_plan_rows ?? []).map((r) => [
           r.plan_date, r.day_label, r.workshop_name, r.line_code, r.line_name, r.shift_label,
           r.mo_id, r.sku_id, r.sku_name, r.daily_qty, r.daily_hours, r.net_rate, r.setup_note, r.due_date,
@@ -1676,7 +1906,7 @@ export default function ApsPage() {
       downloadCsv(rows, `车间按日生产计划指令单-${dispatchDate}-${stamp}.csv`);
     } else if (dispatchTab === 'dispatch') {
       const rows: (string | number)[][] = [
-        ['车间', '产线', '排产日期', '承诺交期', '工单号', 'SKU编码', '商品名称', '计划量(箱)', '工时(h)', '校验状态'],
+        ['车间', '产线', '排产日期', '承诺交期', '工单号', 'SKU编码', '商品名称', `计划量(${_uom})`, '工时(h)', '校验状态'],
         ...dispatchData.dispatch_rows.map((r) => [
           r.workshop_name, r.line_name, r.start_date, r.due_date, r.mo_id, r.sku_id, r.sku_name, r.plan_qty, r.plan_hours, r.check_status,
         ]),
@@ -1914,7 +2144,7 @@ export default function ApsPage() {
       refreshAll();
       pushToast(
         'ok',
-        `已同线并排添加 ${res.mo_id}${res.ss_borrow_qty > 0 ? `（借安全库存 ${res.ss_borrow_qty}箱，自动生成回补单 ${res.replenish_mo_id}）` : ''}`,
+        `已同线并排添加 ${res.mo_id}${res.ss_borrow_qty > 0 ? `（借安全库存 ${res.ss_borrow_qty}${_uom}，自动生成回补单 ${res.replenish_mo_id}）` : ''}`,
       );
     } catch (e: unknown) {
       pushToast('err', `同线并排添加 SKU 失败：${e instanceof Error ? e.message : '未知错误'}`);
@@ -2021,7 +2251,7 @@ export default function ApsPage() {
   async function handleSaveQtyLock() {
     if (!selectedJob) return;
     if (!Number.isFinite(editQty) || editQty <= 0) {
-      pushToast('warn', '计划数量须大于 0 箱');
+      pushToast('warn', `计划数量须大于 0 ${_uom}`);
       return;
     }
     setOpBusy(true);
@@ -2375,6 +2605,7 @@ export default function ApsPage() {
                 className={`v3-track-cell ${d.is_weekend ? 'is-wknd' : ''} ${isFrz ? 'is-frz' : ''} ${isOver ? (isFrz ? 'is-drag-forbidden' : 'is-drag-over') : ''}`}
                 onDragOver={(e) => {
                   e.preventDefault();
+                  e.stopPropagation();
                   e.dataTransfer.dropEffect = isFrz ? 'none' : 'move';
                   if (dragHoverKey !== cellKey) setDragHoverKey(cellKey);
                 }}
@@ -2383,6 +2614,7 @@ export default function ApsPage() {
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
+                  e.stopPropagation();
                   const moId = e.dataTransfer.getData('text/plain') || draggingMoRef.current || draggingMoId;
                   const rect = e.currentTarget.getBoundingClientRect();
                   const ratio = rect.width > 0 ? Math.max(0, Math.min(0.99, (e.clientX - rect.left) / rect.width)) : 0;
@@ -2721,7 +2953,7 @@ export default function ApsPage() {
                             className="v3-v5-tag"
                             data-gantt-subcontract={job.mo_id}
                             style={{ background: '#ccfbf1', color: '#115e59', border: '1px solid #2dd4bf', fontWeight: 700 }}
-                            title={`关联委外分流：${subVendor}（${subQty} 箱）`}
+                            title={`关联委外分流：${subVendor}（${subQty} ${_uom}）`}
                           >
                             🏭委外
                           </span>
@@ -3124,11 +3356,13 @@ export default function ApsPage() {
               { label: '真实瓶颈产线', value: `${bottleneckLine?.line_name || '—'}（负荷 ${fmtNum(bottleneckLine?.load_pct ?? 0, 1)}%）`, bold: true },
               { label: '已排工时 / 可用工时', value: `${fmtNum(bottleneckLine?.scheduled_hours ?? 0, 1)}h / ${fmtNum(bottleneckLine?.available_hours ?? 0, 1)}h` },
               { label: '承接交付风险工单', value: `${wb?.bottleneck.risk_jobs ?? 0} 笔`, tone: (wb?.bottleneck.risk_jobs ?? 0) > 0 ? 'risk' : 'ok' },
-              ...(effectiveData?.line_risk_summary ?? []).map((lr) => ({
-                label: `  ${lr.line_name.startsWith(lr.line_code) ? lr.line_name : `${lr.line_code} ${lr.line_name}`}`,
-                value: `负荷 ${lr.load_pct}% · 延期 ${lr.late_jobs} / 溢出 ${lr.overflow_jobs} / 缺料 ${lr.shortage_jobs}`,
-                tone: (lr.risk_jobs > 0 ? 'warn' : 'ok') as 'warn' | 'ok',
-              })),
+              ...[...(effectiveData?.line_risk_summary ?? [])]
+                .sort((a, b) => compareLineCode(a.line_code, b.line_code))
+                .map((lr) => ({
+                  label: `  ${formatLineDisplay(lr.line_code, lr.line_name)}`,
+                  value: `负荷 ${lr.load_pct}% · 延期 ${lr.late_jobs} / 溢出 ${lr.overflow_jobs} / 缺料 ${lr.shortage_jobs}`,
+                  tone: (lr.risk_jobs > 0 ? 'warn' : 'ok') as 'warn' | 'ok',
+                })),
             ],
             bullets: [`瓶颈线风险工单：${(wb?.bottleneck.risk_mo_ids ?? []).join('、') || '无'}`, 'AI 调度推荐的第一条建议与该瓶颈线严格一致。'],
           }}
@@ -3176,7 +3410,7 @@ export default function ApsPage() {
         >
           <div className="card v3-kpi-card" data-aps-kpi="cost">
             <div className="v3-kpi-head">
-              <span>换线/CIP 与加班成本</span>
+              <span>换线/<TermTip term="CIP" label="CIP" /> 与加班成本</span>
               <span className="pill pill-info">有限产能约束</span>
             </div>
             <div className="v3-kpi-val tnum">{fmtNum(totalSetupAndCip, 1)} h</div>
@@ -3322,8 +3556,9 @@ export default function ApsPage() {
           <span><i className="v3-lg is-late" />预计延期</span>
           <span><i className="v3-lg is-overflow" />产能溢出（排不下）</span>
           <span><i className="v3-lg is-shortage" />缺料拦截</span>
-          <span><i className="v3-lg is-cip" />换线 / {_t('changeover_label', 'CIP 清洗换型')}</span>
-          <span><i className="v3-lg is-maint" />检修 / 故障（点击删改）</span>
+          <span><i className="v3-lg is-cip" />换线 / <TermTip term="CIP" label={_t('changeover_label', 'CIP 清洗换型')} /></span>
+          <span><i className="v3-lg is-maint" />检修 / 故障（<TermTip term="MTTR" label="MTTR" /> · 点击删改）</span>
+          <span><TermTip term="QMS" label="QMS" /> 隔离 / <TermTip term="WIP" label="WIP" /> 报工</span>
           <span className="v3-lg-pill is-overload">红格 = 当日多 SKU 耗能超上限</span>
         </div>
 
@@ -3557,7 +3792,7 @@ export default function ApsPage() {
                                 type="button"
                                 className="btn btn-xs v3-rate-chip-btn"
                                 data-rate-btn={`${line.line_code}-${sr.sku_id}`}
-                                title="调整该 SKU 在此产线的独立工艺节拍（箱/h）"
+                                title={`调整该 SKU 在此产线的独立工艺节拍（${_rateUom}）`}
                                 onClick={() =>
                                   setRateModalTarget({
                                     skuId: sr.sku_id,
@@ -3568,11 +3803,11 @@ export default function ApsPage() {
                                   })
                                 }
                               >
-                                {fmtNum(sr.net_rate, 0)}箱/h ⚙
+                                {fmtNum(sr.net_rate, 0)}{_rateUom} ⚙
                               </button>
                             </div>
                             <small className="tnum">
-                              {sr.sku_id} · {sr.job_count}单 · {fmtNum(sr.total_qty, 0)}箱 · {fmtNum(sr.total_hours, 1)}h
+                              {sr.sku_id} · {sr.job_count}单 · {fmtNum(sr.total_qty, 0)}{_uom} · {fmtNum(sr.total_hours, 1)}h
                             </small>
                           </div>
                           <div className="v3-gantt-track-col">
@@ -3750,7 +3985,7 @@ export default function ApsPage() {
                                 className={`v134-cell ${ovs.length > 0 ? 'is-overflow' : 'is-ok'}`}
                                 title={
                                   ovs.length > 0
-                                    ? ovs.map((x) => `${x.bufName}：占用 ${fmtNum(x.used, 0)}/${fmtNum(x.cap, 0)} 箱（${fmtNum(x.pct, 1)}% 爆仓）`).join('\n')
+                                    ? ovs.map((x) => `${x.bufName}：占用 ${fmtNum(x.used, 0)}/${fmtNum(x.cap, 0)} ${_uom}（${fmtNum(x.pct, 1)}% 爆仓）`).join('\n')
                                     : `${dl.date} 冷库与暂存库容积正常`
                                 }
                                 onClick={() => setEnterpriseConstraintsOpen(true)}
@@ -3786,13 +4021,13 @@ export default function ApsPage() {
                                 className={`v134-cell ${hits.length > 0 ? 'is-sub' : 'is-empty'}`}
                                 title={
                                   hits.length > 0
-                                    ? hits.map((h) => `${h.sub_order_id || h.sub_id || '委外单'} · ${h.vendor_name || h.vendor_code} · ${h.sku_id} ${h.qty ?? h.qty_cases ?? 0}箱（发运 ${h.dispatch_date} → 回货 ${h.expected_return_date || h.arrival_date || ''}）`).join('\n')
+                                    ? hits.map((h) => `${h.sub_order_id || h.sub_id || '委外单'} · ${h.vendor_name || h.vendor_code} · ${h.sku_id} ${h.qty ?? h.qty_cases ?? 0}${_uom}（发运 ${h.dispatch_date} → 回货 ${h.expected_return_date || h.arrival_date || ''}）`).join('\n')
                                     : `${dl.date} 无委外发运/回货`
                                 }
                                 onClick={() => setEnterpriseConstraintsOpen(true)}
                               >
                                 {hits.length > 0
-                                  ? `🏭 ${hits[0].qty ?? hits[0].qty_cases ?? 0}箱${hits[0].dispatch_date === dl.date ? '发' : '到'}`
+                                  ? `🏭 ${hits[0].qty ?? hits[0].qty_cases ?? 0}${_uom}${hits[0].dispatch_date === dl.date ? '发' : '到'}`
                                   : '—'}
                               </button>
                             );
@@ -3855,7 +4090,7 @@ export default function ApsPage() {
                           {j.mo_id} · {j.line_name} · {j.shortage_detail || j.reason || '需人工评估'}
                         </div>
                       </td>
-                      <td className="num tnum">{fmtNum(j.plan_qty, 0)} 箱</td>
+                      <td className="num tnum">{fmtNum(j.plan_qty, 0)} {_uom}</td>
                       <td className="tnum">{j.due_date.slice(5)}</td>
                       <td><span className={tonePill(tone)}>{toneLabel(tone)}</span></td>
                       <td>
@@ -3995,7 +4230,7 @@ export default function ApsPage() {
                 </div>
                 <div className="v3-wo-hero-foot">
                   <span>{selectedJob.line_name}</span>
-                  <span>换线 / CIP {fmtNum(selectedJob.setup_hours, 2)} h</span>
+                  <span>换线 / <TermTip term="CIP" label="CIP" /> {fmtNum(selectedJob.setup_hours, 2)} h</span>
                   <span>齐套 {bomOkCount}/{bomEntries.length || '—'} 项</span>
                 </div>
               </div>
@@ -4013,7 +4248,7 @@ export default function ApsPage() {
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <strong style={{ color: '#166534' }}>⚡ 现场 WIP 完工报工与故障拆单续排</strong>
+                  <strong style={{ color: '#166534' }}>⚡ 现场 <TermTip term="WIP" label="WIP" /> 完工报工与故障拆单续排</strong>
                   <span style={{ color: '#15803d', fontWeight: 700 }}>
                     {Number((selectedJob as unknown as Record<string, unknown>).completed_qty || 0)} / {selectedJob.plan_qty}（{Number((selectedJob as unknown as Record<string, unknown>).wip_pct || 0)}%）
                   </span>
@@ -4071,10 +4306,10 @@ export default function ApsPage() {
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <strong style={{ fontSize: 13, color: '#0f172a' }}>🔍 白盒因果追溯 & 一键救火试算</strong>
+                  <strong style={{ fontSize: 13, color: '#0f172a' }}>🔍 白盒因果追溯 (<TermTip term="Pegging" label="Pegging" />) & 一键救火试算</strong>
                   {peggingTrace?.demand_pegging && (
                     <span style={{ fontSize: 11, color: '#475569' }}>
-                      渠道：{peggingTrace.demand_pegging.channel_owner} · 预计销售金额 ¥{fmtNum(peggingTrace.demand_pegging.revenue_yuan ?? peggingTrace.demand_pegging.gross_margin_yuan, 0)}
+                      渠道：{peggingTrace.demand_pegging.channel_owner} · 预计销售金额 ¥{fmtNum(peggingTrace.demand_pegging.revenue_yuan ?? 0, 0)}
                     </span>
                   )}
                 </div>
@@ -4103,43 +4338,46 @@ export default function ApsPage() {
                     </div>
 
                     <div style={{ fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 6 }}>
-                      ⚡ 一键救火试算（对比额外成本与提前工时）
+                      ⚡ 一键救火执行（对比额外成本与提前工时，点击直接执行）
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
-                      {(peggingTrace.rescue_options || []).map((opt) => {
-                        const isPicked = selectedRescueId === opt.option_id;
-                        return (
-                          <button
-                            key={opt.option_id}
-                            type="button"
-                            data-rescue-opt={opt.option_id}
-                            disabled={!opt.feasible}
-                            onClick={() => {
-                              setSelectedRescueId(opt.option_id);
-                              pushToast('info', `已选中试算方案「${opt.title}」：预计额外成本 ¥${fmtNum(opt.extra_cost_yuan, 0)}，可提前/释放 ${opt.saved_hours}h`);
-                              if (opt.option_id === 'subcontract') {
-                                setEnterpriseConstraintsOpen(true);
-                              }
-                            }}
-                            style={{
-                              textAlign: 'left',
-                              padding: '7px 8px',
-                              borderRadius: 8,
-                              border: `1px solid ${isPicked ? '#2563eb' : opt.feasible ? '#cbd5e1' : '#e2e8f0'}`,
-                              background: isPicked ? '#eff6ff' : opt.feasible ? '#ffffff' : '#f1f5f9',
-                              cursor: opt.feasible ? 'pointer' : 'not-allowed',
-                              opacity: opt.feasible ? 1 : 0.65,
-                            }}
-                          >
-                            <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0f172a', marginBottom: 3 }}>{opt.title}</div>
-                            <div style={{ fontSize: 11, color: '#dc2626', fontWeight: 600 }}>
-                              {opt.feasible ? `+¥${fmtNum(opt.extra_cost_yuan, 0)}` : '不可用'}
-                              {opt.feasible && <span style={{ color: '#059669', marginLeft: 4 }}>省 {opt.saved_hours}h</span>}
-                            </div>
-                            <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 2, lineHeight: 1.35 }}>{opt.summary}</div>
-                          </button>
-                        );
-                      })}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 6 }}>
+                      {(peggingTrace.rescue_options || [])
+                        .filter((opt) => {
+                          const isShortage = selectedJob.status === '缺料待排' || selectedJob.kitting_status === '缺料';
+                          if (opt.option_id === 'double_shift' && (opt.hidden_for_shortage || isShortage)) return false;
+                          return true;
+                        })
+                        .map((opt) => {
+                          const isPicked = selectedRescueId === opt.option_id;
+                          const isBusy = rescueBusyId === opt.option_id;
+                          return (
+                            <button
+                              key={opt.option_id}
+                              type="button"
+                              data-rescue-opt={opt.option_id}
+                              disabled={!opt.feasible || rescueBusyId !== null}
+                              onClick={() => void handleExecuteRescueOption(opt)}
+                              style={{
+                                textAlign: 'left',
+                                padding: '7px 8px',
+                                borderRadius: 8,
+                                border: `1px solid ${isPicked ? '#2563eb' : opt.feasible ? '#cbd5e1' : '#e2e8f0'}`,
+                                background: isPicked ? '#eff6ff' : opt.feasible ? '#ffffff' : '#f1f5f9',
+                                cursor: opt.feasible && !rescueBusyId ? 'pointer' : 'not-allowed',
+                                opacity: opt.feasible ? 1 : 0.65,
+                              }}
+                            >
+                              <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0f172a', marginBottom: 3 }}>
+                                {isBusy ? '执行中…' : opt.title}
+                              </div>
+                              <div style={{ fontSize: 11, color: '#dc2626', fontWeight: 600 }}>
+                                {opt.feasible ? `+¥${fmtNum(opt.extra_cost_yuan, 0)}` : '不可用'}
+                                {opt.feasible && <span style={{ color: '#059669', marginLeft: 4 }}>省 {opt.saved_hours}h</span>}
+                              </div>
+                              <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 2, lineHeight: 1.35 }}>{opt.summary}</div>
+                            </button>
+                          );
+                        })}
                     </div>
                   </>
                 )}
@@ -4148,9 +4386,55 @@ export default function ApsPage() {
               {/* 冻结 / 异常提醒压缩为紧凑条，不打断主信息 */}
               <div className="v3-wo-alerts">
                 {frozen && (
-                  <div className="v3-wo-alert is-warn">
-                    <strong>冻结区保护</strong>
-                    <span>该工单已进入前 {freezeDays} 天冻结区，禁止拖拽、拆单或取消。</span>
+                  <div className="v3-wo-alert is-warn" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, width: '100%' }}>
+                      <div>
+                        <strong>冻结区保护</strong>{' '}
+                        <span>该工单已进入前 {freezeDays} 天冻结区，禁止拖拽、拆单或取消。</span>
+                      </div>
+                      {(currentUser.role === '管理层' || currentUser.role === '排程主管') && !unfreezeOpen && (
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-primary"
+                          data-unfreeze-btn="1"
+                          onClick={() => {
+                            setUnfreezeOpen(true);
+                            setUnfreezeReason('');
+                          }}
+                        >
+                          🔓 主管授权临时解冻
+                        </button>
+                      )}
+                    </div>
+                    {unfreezeOpen && (currentUser.role === '管理层' || currentUser.role === '排程主管') && (
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', width: '100%' }}>
+                        <input
+                          type="text"
+                          className="text-input"
+                          data-unfreeze-reason="1"
+                          placeholder="请输入临时解冻授权原因（如：VIP 急单插队调整）"
+                          value={unfreezeReason}
+                          onChange={(e) => setUnfreezeReason(e.target.value)}
+                          style={{ flex: 1, fontSize: 12 }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-primary"
+                          data-unfreeze-confirm="1"
+                          disabled={unfreezeBusy}
+                          onClick={() => void handleSupervisorUnfreeze(selectedJob.mo_id)}
+                        >
+                          {unfreezeBusy ? '解冻中…' : '确认解冻'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-soft"
+                          onClick={() => setUnfreezeOpen(false)}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
                 {tlIssues.length > 0 && (
@@ -4194,16 +4478,16 @@ export default function ApsPage() {
                 <div className="v3-wo-tabpane" data-wo-pane="overview">
                   <div className="v3-wo-cards">
                     <div className="v3-wo-card" data-wo-pegging="1">
-                      <div className="v3-wo-card-head"><h4>订单覆盖与需求来源</h4>{pegging && <span className="pill pill-neutral">{pegging.demand_source}</span>}</div>
+                      <div className="v3-wo-card-head"><h4>订单覆盖与需求来源 (<TermTip term="Pegging" label="Pegging" />)</h4>{pegging && <span className="pill pill-neutral">{pegging.demand_source}</span>}</div>
                       {pegging ? (
                         <>
                           <div className="v3-wo-cover">
                             <div>
-                              <strong className="tnum">{fmtNum(pegging.order_qty_sum, 0)} 箱</strong>
+                              <strong className="tnum">{fmtNum(pegging.order_qty_sum, 0)} {_uom}</strong>
                               <span>实单覆盖</span>
                             </div>
                             <div>
-                              <strong className="tnum">{fmtNum(pegging.forecast_fill_qty, 0)} 箱</strong>
+                              <strong className="tnum">{fmtNum(pegging.forecast_fill_qty, 0)} {_uom}</strong>
                               <span>预测补位（{pegging.forecast_ratio_pct}%）</span>
                             </div>
                             <div className="v3-wo-cover-bar"><i style={{ width: `${Math.max(4, Math.min(100, 100 - Number(pegging.forecast_ratio_pct || 0)))}%` }} /></div>
@@ -4219,7 +4503,7 @@ export default function ApsPage() {
                                   <tr key={o.order_id}>
                                     <td className="tnum">{o.order_id}</td>
                                     <td>{o.customer} · {o.channel}</td>
-                                    <td className="num tnum">{fmtNum(o.qty, 0)} 箱</td>
+                                    <td className="num tnum">{fmtNum(o.qty, 0)} {_uom}</td>
                                     <td className="tnum">{o.due_date.slice(5)}</td>
                                   </tr>
                                 ))}
@@ -4228,7 +4512,7 @@ export default function ApsPage() {
                           ) : <div className="sub-text">无关联客户订单，按预测补位生产</div>}
                           <div className="sub-text" style={{ marginTop: 4 }}>下游：{pegging.downstream}</div>
                         </>
-                      ) : <div className="sub-text">该工单暂无 Pegging 数据</div>}
+                      ) : <div className="sub-text">该工单暂无 <TermTip term="Pegging" label="Pegging" /> 数据</div>}
                     </div>
 
                     <div className="v3-wo-card">
@@ -4427,7 +4711,7 @@ export default function ApsPage() {
                         className="btn btn-sm btn-soft"
                         onClick={() => setRateModalTarget({ skuId: selectedJob.sku_id, skuName: selectedJob.sku_name, lineCode: selectedJob.line_code, lineName: selectedJob.line_name, currentRate: curSkuRate })}
                       >
-                        ⚙ 调整本 SKU × 产线节拍（当前 {fmtNum(curSkuRate, 1)} 箱/h）
+                        ⚙ 调整本 SKU × 产线节拍（当前 {fmtNum(curSkuRate, 1)} {_rateUom}）
                       </button>
                     </div>
                   </div>
@@ -4445,7 +4729,7 @@ export default function ApsPage() {
                     <>
                       <details className="v3-wo-fold" data-wo-fold="qty">
                         <summary>
-                          <span><b>计划量与锁单</b><small>当前 {fmtNum(selectedJob.plan_qty, 0)} 箱 · {editLocked ? '已锁单' : '未锁单'}</small></span>
+                          <span><b>计划量与锁单</b><small>当前 {fmtNum(selectedJob.plan_qty, 0)} {_uom} · {editLocked ? '已锁单' : '未锁单'}</small></span>
                           <em>改量 / 锁定</em>
                         </summary>
                         <div className="v3-wo-fold-body">
@@ -4521,7 +4805,7 @@ export default function ApsPage() {
                         <div className="v3-wo-fold-body">
                           <div className="v3-wo-form">
                             <label>
-                              <span>首批保发箱数（余量转尾批欠单）</span>
+                              <span>首批保发{_uom}数（余量转尾批欠单）</span>
                               <input type="number" className="text-input tnum" min={50} max={Math.max(50, selectedJob.plan_qty - 50)} step={50} data-partial-first-qty="1" value={partialFirstQty} onChange={(e) => setPartialFirstQty(Number(e.target.value) || 0)} />
                             </label>
                             <label>
@@ -4593,7 +4877,7 @@ export default function ApsPage() {
                         <div className="v3-wo-fold-body">
                           <div className="v3-wo-form">
                             <label>
-                              <span>首批量（箱，剩余自动拆为尾单）</span>
+                              <span>首批量（{_uom}，剩余自动拆为尾单）</span>
                               <input type="number" className="text-input tnum" min={50} max={Math.max(50, selectedJob.plan_qty - 50)} step={50} value={splitQty} data-split-qty-input="1" onChange={(e) => setSplitQty(Number(e.target.value) || 0)} />
                             </label>
                             <label>
@@ -4646,7 +4930,7 @@ export default function ApsPage() {
       <SlideDrawer
         open={capDrawerOpen}
         title="产线日产能基准设置"
-        subtitle="调整各产线标准日产能（箱/天）后，实时重算工单耗时与甘特图条宽"
+        subtitle={`调整各产线标准日产能（${_uom}/天）后，实时重算工单耗时与甘特图条宽`}
         width={480}
         onClose={() => setCapDrawerOpen(false)}
       >
@@ -4655,7 +4939,7 @@ export default function ApsPage() {
             <div key={lc.line_code} className="v3-cap-row" data-cap-line={lc.line_code}>
               <div>
                 <strong>{lc.line_name}</strong>
-                <small className="tnum">当前节拍 {fmtNum(lc.net_rate, 1)} 箱/h · {lc.hours_per_day}h/天 · {lc.workdays_per_wk}天/周</small>
+                <small className="tnum">当前节拍 {fmtNum(lc.net_rate, 1)} {_rateUom} · {lc.hours_per_day}h/天 · {lc.workdays_per_wk}天/周</small>
               </div>
               <div className="v3-cap-ctrl">
                 <input
@@ -4667,7 +4951,7 @@ export default function ApsPage() {
                   value={capDraft[lc.line_code] ?? String(Math.round(lc.daily_capacity_cases))}
                   onChange={(e) => setCapDraft((prev) => ({ ...prev, [lc.line_code]: e.target.value }))}
                 />
-                <span>箱/天</span>
+                <span>{_uom}/天</span>
                 <button
                   type="button"
                   className="btn btn-xs btn-primary"
@@ -4762,7 +5046,7 @@ export default function ApsPage() {
                         }}
                       >
                         <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a', marginBottom: 6 }}>
-                          🛠️ 渐进确认状态机（T0 报修 → T1 初诊 → T2 备件 → T3 完工回写 MTTR）
+                          🛠️ 渐进确认状态机（T0 报修 → T1 初诊 → T2 备件 → T3 完工回写 <TermTip term="MTTR" label="MTTR" />）
                         </div>
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
                           {[
@@ -5195,7 +5479,7 @@ export default function ApsPage() {
                         <th className="num">当日计划({_uom})</th>
                         <th className="num">工时(h)</th>
                         <th className="num">节拍({_rateUom})</th>
-                        <th>换线 / CIP</th>
+                        <th>换线 / <TermTip term="CIP" label="CIP" /></th>
                         <th>状态</th>
                       </tr>
                     </thead>
@@ -5244,7 +5528,7 @@ export default function ApsPage() {
                           <td className="tnum">{r.start_date}</td>
                           <td className="tnum">{r.mo_id}</td>
                           <td><strong>{r.sku_id}</strong> {r.sku_name}</td>
-                          <td className="num tnum">{fmtNum(r.plan_qty, 0)} 箱</td>
+                          <td className="num tnum">{fmtNum(r.plan_qty, 0)} {_uom}</td>
                           <td className="num tnum">{fmtNum(r.plan_hours, 1)} h</td>
                           <td><span className={`v3-tl-pill is-${r.check_status}`}>{r.check_status === 'green' ? '绿灯' : r.check_status === 'yellow_override' ? '黄灯特批' : '红灯'}</span></td>
                         </tr>
@@ -5373,7 +5657,7 @@ export default function ApsPage() {
                     <div className="v3-regen-stat"><span>人工锁单/手拖</span><strong className="tnum">{regenPreview.pinned_manual_count} 单</strong></div>
                     <div className="v3-regen-stat"><span>故障/检修事件</span><strong className="tnum">{regenPreview.active_downtime_count} 项</strong></div>
                     <div className="v3-regen-stat"><span>缺料拦截</span><strong className="tnum is-risk-txt">{regenPreview.shortage_wo_count} 单</strong></div>
-                    <div className="v3-regen-stat"><span>最新待产净需求</span><strong className="tnum">{fmtNum(regenPreview.pending_net_demand_cases, 0)} 箱</strong></div>
+                    <div className="v3-regen-stat"><span>最新待产净需求</span><strong className="tnum">{fmtNum(regenPreview.pending_net_demand_cases, 0)} {_uom}</strong></div>
                     <div className="v3-regen-stat"><span>当前选线策略</span><strong>{regenPreview.line_selection_label}</strong></div>
                   </>
                 ) : null}
@@ -5512,7 +5796,7 @@ export default function ApsPage() {
                       <th>工单 / SKU</th>
                       <th>缺料 → 建议替代料</th>
                       <th className="num">额外成本</th>
-                      <th className="num">销售金额影响</th>
+                      <th className="num">单{_uom}增量成本</th>
                       <th>操作与说明</th>
                     </tr>
                   </thead>
@@ -5530,7 +5814,7 @@ export default function ApsPage() {
                             <div className="v3-cell-sub" style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>→ {op.alt_material_name}</div>
                           </td>
                           <td className="num tnum">¥{fmtNum(op.total_cost_delta_yuan, 0)}</td>
-                          <td className="num tnum">{op.margin_impact_pt >= 0 ? '+' : ''}{fmtNum(op.margin_impact_pt, 2)} pt</td>
+                          <td className="num tnum">¥{fmtNum(op.unit_cost_delta_yuan ?? 0, 2)}/{_uom}</td>
                           <td>
                             <button
                               type="button"

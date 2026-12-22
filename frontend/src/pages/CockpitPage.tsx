@@ -1,6 +1,6 @@
 import AccountabilityCard from '../components/AccountabilityCard';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Area, Bar, Brush, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine,
@@ -28,6 +28,7 @@ import {
 import { InfoTip } from '../components/InfoTip';
 import { RichHoverCard, type HoverRow } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
+import { TermTip } from '../components/TermTip';
 import { useAppContext, useAsOfDate, useUnitConfig } from '../store/AppContext';
 import ChartToolbarActions from '../components/ChartToolbarActions';
 import { formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
@@ -214,12 +215,15 @@ interface CockpitV3 {
 
 type Metric = 'qty' | 'amount';
 type ChartView = 'balance' | 'inventory';
-type RollingWindow = 6 | 12 | 17 | 34 | 64;
+type RollingWindow = 6 | 8 | 12 | 17 | 24 | 34 | 52 | 64;
 const COCKPIT_WINDOW_LABEL: Record<RollingWindow, string> = {
   6: '未来 1 个月',
-  12: '未来 2 个月',
+  8: '未来 8 周',
+  12: '未来 12 周',
   17: '未来 3 个月',
+  24: '未来 24 周',
   34: '未来半年',
+  52: '未来 52 周',
   64: '未来一年',
 };
 
@@ -272,7 +276,7 @@ export default function CockpitPage() {
   const [aggMode, setAggMode] = useState<AggregationMode>('weekly_avg');
   const [rollingWindow, setRollingWindow] = useState<RollingWindow>(() => {
     const w = Number(searchParams.get('win'));
-    return w === 6 || w === 12 || w === 17 || w === 34 || w === 64 ? w : 12;
+    return w === 6 || w === 8 || w === 12 || w === 17 || w === 24 || w === 34 || w === 52 || w === 64 ? w : 12;
   });
   const [dateStart, setDateStart] = useState(() => searchParams.get('from') || '');
   const [dateEnd, setDateEnd] = useState(() => searchParams.get('to') || '');
@@ -388,8 +392,8 @@ export default function CockpitPage() {
 
   const anchorWeek = data?.window_meta?.anchor_week || asOfDate;
   const anchorYear = Number(anchorWeek.slice(0, 4)) || 2026;
-  const histCount = data?.window_meta?.history_weeks ?? (rollingWindow === 6 ? 2 : rollingWindow === 34 ? 8 : rollingWindow === 64 ? 12 : 4);
-  const futureCount = data?.window_meta?.future_weeks ?? (rollingWindow === 6 ? 4 : rollingWindow === 17 ? 13 : rollingWindow === 34 ? 26 : rollingWindow === 64 ? 52 : 8);
+  const histCount = data?.window_meta?.history_weeks ?? (rollingWindow <= 8 ? 2 : rollingWindow >= 56 ? 12 : rollingWindow >= 30 ? 8 : 4);
+  const futureCount = data?.window_meta?.future_weeks ?? (rollingWindow === 6 ? 4 : rollingWindow === 8 ? 6 : rollingWindow === 17 ? 13 : rollingWindow === 24 ? 20 : rollingWindow === 34 ? 26 : rollingWindow === 52 ? 44 : rollingWindow === 64 ? 52 : 8);
 
   // 小品类自适应精度：数量口径下若筛选结果峰值 < 0.5 万箱（5000 箱），自动切为「箱」整数刻度
   const peakRawQty = useMemo(() => {
@@ -409,7 +413,7 @@ export default function CockpitPage() {
   }, [data, view]);
 
   const useRawCases = metric === 'qty' && peakRawQty > 0 && peakRawQty < 5000;
-  const chartUnit = metric === 'amount' ? '万元' : (useRawCases ? '箱' : '万箱');
+  const chartUnit = metric === 'amount' ? '万元' : (useRawCases ? _uom : `万${_uom}`);
   const chartFactor = useMemo(() => {
     if (!data) return 1 / 10000;
     if (metric === 'amount') {
@@ -864,10 +868,11 @@ export default function CockpitPage() {
   const kpiCards: {
     key: 'sales' | 'inventory' | 'production' | 'delivery';
     label: string;
+    labelNode?: ReactNode;
     value: string;
     pillText: string;
     pillTone: 'ok' | 'warn' | 'risk';
-    subLine: string;
+    subLine: ReactNode;
     footTag: string;
     simulated: boolean;
     hoverFormula: string;
@@ -881,7 +886,11 @@ export default function CockpitPage() {
       value: `¥${fmtNum(revenue / 10000, 1)}万`,
       pillText: `达成 ${kpis.target_achieve_pct}%`,
       pillTone: kpis.target_achieve_pct >= 95 ? 'ok' : kpis.target_achieve_pct >= 85 ? 'warn' : 'risk',
-      subLine: `实单已锁 ¥${fmtNum(kpis.revenue_locked / 10000, 1)}万 · 准确率 ${kpis.backtest_accuracy_pct}% · WAPE ${kpis.wape_4w}%`,
+      subLine: (
+        <>
+          实单已锁 ¥{fmtNum(kpis.revenue_locked / 10000, 1)}万 · 准确率 {kpis.backtest_accuracy_pct}% · <TermTip term="WAPE" label="WAPE" /> {kpis.wape_4w}%
+        </>
+      ),
       footTag: `需求预测 (未来${futureCount}周)`,
       simulated: simDemandOn,
       hoverFormula: `预计销售金额 = ∑(未来 ${futureCount} 周各 SKU 共识需求 × 出厂销售单价)`,
@@ -901,7 +910,11 @@ export default function CockpitPage() {
       value: `${kittingRate}%`,
       pillText: kittingRate < 85 ? '缺料' : kpis.low_inventory_skus > 15 ? '齐套稳·局部缺货' : '健康',
       pillTone: kittingRate < 85 ? 'risk' : kpis.low_inventory_skus > 15 ? 'warn' : 'ok',
-      subLine: `DOS ${kpis.inventory_dos_days}天 · 缺货单品 ${kpis.low_inventory_skus}款 · 临期 ¥${fmtNum(kpis.inventory_slow_value / 10000, 1)}万`,
+      subLine: (
+        <>
+          <TermTip term="DOS" label="DOS" /> {kpis.inventory_dos_days}天 · 缺货单品 {kpis.low_inventory_skus}款 · 临期 ¥{fmtNum(kpis.inventory_slow_value / 10000, 1)}万
+        </>
+      ),
       footTag: '原料齐套 & 成品水位',
       simulated: Boolean(simState.active && simState.affected.inventory),
       hoverFormula: `原料工单齐套率 = (${kpis.aps_total_jobs} − ${kpis.material_gap_orders}) ÷ ${kpis.aps_total_jobs} = ${kittingRate}%（与成品分仓水位分别核算）`,
@@ -921,12 +934,16 @@ export default function CockpitPage() {
       value: `${bnLoadPct}%`,
       pillText: bnLoadPct > 100 ? '超载' : bnLoadPct >= 80 ? '紧平衡' : '均衡',
       pillTone: bnLoadPct > 100 ? 'risk' : bnLoadPct >= 80 ? 'warn' : 'ok',
-      subLine: `瓶颈 ${bnLineName} · 14天均载 ${kpis.aps_load_pct}% · 换产 ${setupCipH}h`,
+      subLine: (
+        <>
+          瓶颈 {bnLineName} · 14天均载 {kpis.aps_load_pct}% · 换线/<TermTip term="CIP" label="CIP" /> {setupCipH}h
+        </>
+      ),
       footTag: '14天排程负荷',
       simulated: Boolean(simState.active && simState.affected.aps),
-      hoverFormula: `14 天最高负荷产线 = ${bnLineName} 已排工时 ÷ 可用有效工时（与右侧红绿灯同源）`,
+      hoverFormula: `14 天瓶颈产线（风险工单优先、负荷率次之）= ${bnLineName} 已排工时 ÷ 可用有效工时（与智能排产 Card 2 100% 同源）`,
       hoverRows: [
-        { label: '14 天最高负荷产线', value: `${bnLineName}（${bnLoadPct}%）`, bold: true, tone: bnLoadPct >= 85 ? 'warn' : 'ok' },
+        { label: '14 天核心瓶颈产线', value: `${bnLineName}（${bnLoadPct}%）`, bold: true, tone: bnLoadPct >= 85 ? 'warn' : 'ok' },
         { label: '14 天全厂平均负荷', value: `${kpis.aps_load_pct}%（已排 ${fmtNum(kpis.aps_scheduled_hours, 0)}h / 可用 ${fmtNum(kpis.aps_available_hours, 0)}h）` },
         { label: '换线与 CIP 清洗损耗', value: `${setupCipH} h` },
         { label: `远期 ${futureCount} 周单线高峰缺口`, value: `${fmtNum(kpis.capacity_gap_units, 0)} ${_uom}（${capGapPct}%）`, tone: kpis.capacity_gap_units > 0 ? 'warn' : 'ok' },
@@ -937,6 +954,11 @@ export default function CockpitPage() {
     {
       key: 'delivery',
       label: '交付端 · 14天准时交付率 OTIF',
+      labelNode: (
+        <>
+          交付端 · 14天准时交付率 <TermTip term="OTIF" label="OTIF" />
+        </>
+      ),
       value: `${fillRate}%`,
       pillText: fillRate >= kpis.fill_target_pct ? '达标' : '待提升',
       pillTone: fillRate >= kpis.fill_target_pct ? 'ok' : fillRate >= kpis.fill_target_pct - 6 ? 'warn' : 'risk',
@@ -1078,7 +1100,7 @@ export default function CockpitPage() {
                   onClick={() => navigate(c.hoverRoute)}
                 >
                   <div className="v3-kpi-top">
-                    <span className="v3-kpi-title">{c.label}</span>
+                    <span className="v3-kpi-title">{c.labelNode ?? c.label}</span>
                     {c.simulated && <span className="v3-sim-pill-inline">推演中</span>}
                   </div>
                   <div className="v3-kpi-main-row">
@@ -1177,12 +1199,12 @@ export default function CockpitPage() {
               {category === 'all' ? '全公司' : `${category}品类`}产销平衡大盘（
               {isCustomDateRange
                 ? `${dateStart || '起'} ~ ${dateEnd || '止'} · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}`
-                : `${COCKPIT_WINDOW_LABEL[rollingWindow]}趋势${granularity !== 'week' ? ` · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}` : ''}`}
+                : `${COCKPIT_WINDOW_LABEL[rollingWindow] ?? `未来 ${rollingWindow} 周`}趋势${granularity !== 'week' ? ` · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}` : ''}`}
               ）
               <InfoTip text="柱=实际产出/计划 MPS 产出；深色实线=实际销量；主色虚线=未来预测需求；浅紫带=P10–P90；红色实线=有效产能；青绿点线=设计最大产能；亮橙虚线=推演对比需求。历史区纯白、未来区浅蓝。" />
             </h3>
             <p className="v3-chart-subtitle">
-              实际产出 / 计划 MPS / 实际销量 / 未来需求 / 置信带 / 有效产能 / 设计产能 · 单位：{capView === 'hours' ? '标准工时 (h)' : chartUnit}{capView === 'cases' && useRawCases ? '（小品类自动切换为箱）' : ''}
+              实际产出 / 计划 MPS / 实际销量 / 未来需求 / 置信带 / 有效产能 / 设计产能 · 单位：{capView === 'hours' ? '标准工时 (h)' : chartUnit}{capView === 'cases' && useRawCases ? `（小品类自动切换为${_uom}）` : ''}
               {data.range_summary?.active && !data.range_summary.empty
                 ? ` · 日历区间 ${data.range_summary.start} ~ ${data.range_summary.end}（${data.range_summary.total_weeks} 周；历史 ${data.range_summary.history_weeks} 周 + 未来 ${data.range_summary.future_weeks} 周；需求合计 ${fmtNum(data.range_summary.forecast_need_total ?? 0, 0)} ${_uom}、实销 ${fmtNum(data.range_summary.actual_sales_total ?? 0, 0)} ${_uom}、产销缺口 ${fmtNum(data.range_summary.supply_gap_total ?? 0, 0)} ${_uom}）`
                 : ''}
@@ -1245,7 +1267,7 @@ export default function CockpitPage() {
             </>
           ) : (
             <>
-              <span><i className="is-inventory" />预计在库库存（当前起点在库 {fmtNum(kpis.inventory_on_hand_qty, 0)} 箱 · 在途 {fmtNum(kpis.inventory_transit_qty, 0)} 箱）</span>
+              <span><i className="is-inventory" />预计在库库存（当前起点在库 {fmtNum(kpis.inventory_on_hand_qty, 0)} {_uom} · 在途 {fmtNum(kpis.inventory_transit_qty, 0)} {_uom}）</span>
               <span><i className="is-safety" />安全库存线</span>
             </>
           )}
@@ -1659,7 +1681,7 @@ export default function CockpitPage() {
               </>
             ) : (
               <>
-                <span>产销箱数视图 · {scopeTag}需求 <strong>{fmtNum(totalNeed, 0)} {chartUnit}</strong></span>
+                <span>产销{_uom}数视图 · {scopeTag}需求 <strong>{fmtNum(totalNeed, 0)} {chartUnit}</strong></span>
                 <span>{scopeTag}有效产能 <strong>{fmtNum(totalCap, 0)} {chartUnit}</strong></span>
                 <span>瓶颈结构性缺口 <strong>{fmtNum(totalGap, 0)} {chartUnit}</strong></span>
                 <span>计划产出 = 需求 − 缺口（逐周闭合）</span>
@@ -1804,7 +1826,7 @@ export default function CockpitPage() {
                   onAction: () => void;
                 };
                 const splitCauseAndAdvice = (raw: string, fallbackAdvice: string): { cause: string; advice: string } => {
-                  const clean = raw.replace(/毛利/g, '销售金额').replace(/净利/g, '销售金额').trim();
+                  const clean = raw.trim();
                   const m = clean.match(/^(.*?)[；;，,]?\s*(建议.+)$/);
                   if (m && m[1].trim() && m[2].trim()) {
                     return { cause: m[1].trim(), advice: m[2].trim() };
@@ -1825,10 +1847,10 @@ export default function CockpitPage() {
                   const { cause, advice } = splitCauseAndAdvice(al.detail || al.impact_text || '', fallbackAdv);
                   merged.push({
                     key: `al-${al.id || idx}`,
-                    title: al.title.replace(/毛利/g, '销售金额').replace(/净利/g, '销售金额'),
+                    title: al.title,
                     typeLabel: al.category || '经营警示',
-                    tone: al.level === 'high' || al.level === 'critical' ? 'is-risk' : 'is-warn',
-                    salesYuan: Math.abs(Number(al.impact_cash || al.impact_profit || 0)),
+                    tone: al.level === '高' || al.level === 'high' || al.level === 'critical' ? 'is-risk' : 'is-warn',
+                    salesYuan: Math.abs(Number(al.impact_cash || 0)),
                     rootCause: cause,
                     suggestion: advice,
                     actionLabel: al.target_route === '/demand' ? '调需求预测 →' : al.target_route === '/sop' ? '产销调拨 →' : '去排程处置 →',
@@ -1843,9 +1865,9 @@ export default function CockpitPage() {
                     title: `${st.sku_id || ''} ${st.sku_name || '高风险缺货 SKU'}`.trim(),
                     typeLabel: '断货风险',
                     tone: 'is-risk',
-                    salesYuan: Math.abs(Number(st.risk_sales_yuan || (wk * 68) || 0)),
-                    rootCause: st.reason || `可用库存仅够 ${days} 天（周均需求 ${fmtNum(wk, 0)} 箱）`,
-                    suggestion: `建议优先加排补产 ${fmtNum(Math.max(200, Math.round(wk * 0.5)), 0)} 箱，并核查分仓调拨或替代料齐套`,
+                    salesYuan: Math.abs(Number(st.risk_sales_yuan ?? (wk * Number(kpis.avg_price || 0)))),
+                    rootCause: st.reason || `可用库存仅够 ${days} 天（周均需求 ${fmtNum(wk, 0)} ${_uom}）`,
+                    suggestion: `建议优先加排补产 ${fmtNum(Math.max(200, Math.round(wk * 0.5)), 0)} ${_uom}，并核查分仓调拨或替代料齐套`,
                     actionLabel: '查库存齐套 →',
                     onAction: () => navigate('/inventory'),
                   });
@@ -1856,7 +1878,7 @@ export default function CockpitPage() {
                     title: `${ov.sku_id || ''} ${ov.sku_name || '积压/临期 SKU'}`.trim(),
                     typeLabel: '临期/积压',
                     tone: 'is-warn',
-                    salesYuan: Math.abs(Number(ov.capital || ov.risk_sales_yuan || (Number(ov.on_hand || 0) * 55) || 0)),
+                    salesYuan: Math.abs(Number(ov.capital || ov.risk_sales_yuan || (Number(ov.on_hand || 0) * Number(kpis.avg_cost || 0)) || 0)),
                     rootCause: ov.status || ov.reason || '库存周转偏慢，存在渠道效期折损风险',
                     suggestion: '建议启动特通/商超定向促销去化，并立即暂停下周同款补产',
                     actionLabel: '促销去化 →',
@@ -1987,7 +2009,7 @@ export default function CockpitPage() {
             {data.resource_insights.stockout_top.map((x, idx) => (
               <div className="v3-risk-row" key={x.sku_id}>
                 <span className="v3-rank">{idx + 1}</span>
-                <div><strong>{x.sku_name}</strong><small>{x.sku_id} · 周均需求 {fmtNum(x.weekly_demand, 0)} 箱</small></div>
+                <div><strong>{x.sku_name}</strong><small>{x.sku_id} · 周均需求 {fmtNum(x.weekly_demand, 0)} {_uom}</small></div>
                 <span className="v3-risk-num is-risk">覆盖 {x.coverage_days} 天</span>
               </div>
             ))}
@@ -1998,7 +2020,7 @@ export default function CockpitPage() {
               <div className="v3-risk-row" key={`${x.sku_id}-${idx}`}>
                 <span className="v3-rank">{idx + 1}</span>
                 <div><strong>{x.sku_name}</strong><small>{x.sku_id} · {x.status}</small></div>
-                <span className="v3-risk-num is-warn">在库 {fmtNum(x.on_hand, 0)} 箱</span>
+                <span className="v3-risk-num is-warn">在库 {fmtNum(x.on_hand, 0)} {_uom}</span>
               </div>
             ))}
           </div>

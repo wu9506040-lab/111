@@ -228,7 +228,7 @@ def _build_model_portfolio(conn: sqlite3.Connection, factory: str = "all", sku_i
                 "selected_model": str(r["selected_model"]),
                 "backtest_wape": round(float(r["backtest_wape"] or 0.0), 1),
             }
-            for r in rows[:14]
+            for r in rows[:80]
         ],
     }
 
@@ -585,6 +585,12 @@ def _tool_inventory_health_v3(conn: sqlite3.Connection, args: dict[str, Any]) ->
             wh_filter = "WH-DG"
         elif any(k in wh_raw for k in ("嘉兴", "华东")):
             wh_filter = "WH-JX"
+        elif any(k in wh_raw for k in ("成都", "西南")):
+            wh_filter = "WH-CD"
+        elif any(k in wh_raw for k in ("武汉", "华中")):
+            wh_filter = "WH-WH"
+        elif any(k in wh_raw for k in ("沈阳", "东北")):
+            wh_filter = "WH-SY"
         else:
             wh_filter = "all"
     h = sop.get_inventory_health_v3(conn, factory=args.get("factory") or "all", warehouse=wh_filter if wh_filter != "all" else "all")
@@ -717,7 +723,7 @@ def _tool_platform_knowledge(conn: sqlite3.Connection, args: dict[str, Any]) -> 
             },
             {
                 "name": "3. 库存健康 (/sop)",
-                "role": "产销承上启下层：含「成品库存与分仓调拨」（3 仓水位对比、跨仓调拨+紧急补产实时算账滑块，支持单仓 N=1 自动降级）与「原材料齐套与保供」（缺料预警、在途 PO ETA、已审批替代料一键启用/撤销）；输出补产建议与齐套状态给排产。",
+                "role": "产销承上启下层：含「成品库存与分仓调拨」（全网 6 仓水位对比、跨仓调拨+紧急补产实时算账，支持单仓 N=1 自动降级）与「原材料齐套与保供」（缺料预警、在途 PO ETA、已审批替代料一键启用/撤销）；输出补产建议与齐套状态给排产。",
             },
             {
                 "name": "4. 智能排产 MPS/APS (/aps)",
@@ -748,7 +754,7 @@ def _tool_platform_knowledge(conn: sqlite3.Connection, args: dict[str, Any]) -> 
         },
         "库存5色健康度与食品临期": {
             "definition": "按覆盖天数与效期将库存划分为 5 色：健康适中、偏低预警、缺货断档、积压超储、临期呆滞；食品饮料行业剩余保质期 < 1/3 即触发临期预警。",
-            "single_warehouse_degradation": "多仓表 warehouses[] 默认 3 仓（华南东莞总仓/华东嘉兴中转仓/华北天津分仓）；当企业仅 1 仓（N=1）时前端自动隐藏跨仓调拨滑块与干线运费，平滑降级为单仓安全库存 + 紧急补产/促销清仓建议。",
+            "single_warehouse_degradation": "多仓表 warehouses[] 当前按中型制造工厂规模默认覆盖 6 仓（华南东莞总仓/华东嘉兴中转仓/华北天津分仓/成都西南仓/武汉华中仓/沈阳东北仓）；当企业仅 1 仓（N=1）时前端自动隐藏跨仓调拨与干线运费，平滑降级为单仓安全库存 + 紧急补产/促销清仓建议。",
         },
         "三速时钟与风控护栏": {
             "slow_clock": "慢时钟（策略层）：安全库存 ±15% 死区防抖，死区内微小波动不触发补产重排报警。",
@@ -765,11 +771,16 @@ def _tool_platform_knowledge(conn: sqlite3.Connection, args: dict[str, Any]) -> 
     else:
         matched_glossary = glossary
 
+    wh_list = [
+        f"{r['warehouse_name']} ({r['warehouse_code']})"
+        for r in conn.execute("SELECT warehouse_code, warehouse_name FROM warehouses ORDER BY warehouse_code").fetchall()
+    ] or ["华南东莞总仓 (WH-DG)", "华东嘉兴中转仓 (WH-JX)", "华北天津分仓 (WH-TJ)", "成都西南仓 (WH-CD)", "武汉华中仓 (WH-WH)", "沈阳东北仓 (WH-SY)"]
+
     return {
         "architecture": architecture,
         "glossary": matched_glossary or glossary,
         "sku_line_mapping": sku_lines,
-        "warehouses": ["华南东莞总仓 (WH-DG)", "华东嘉兴中转仓 (WH-JX)", "华北天津分仓 (WH-TJ)"],
+        "warehouses": wh_list,
     }
 
 
@@ -1659,7 +1670,7 @@ TOOLS: dict[str, AgentTool] = {
         ),
         AgentTool(
             name="query_inventory_health",
-            description="V3.0 全网库存健康与多仓调拨实时算账查询：返回3仓（华南东莞总仓/华东嘉兴中转仓/华北天津分仓）饱和度、总库存与DOS、5色健康度、临期(<1/3效期)及跨仓调拨车次/运费/净收益",
+            description="全网库存健康与多仓调拨实时算账查询：返回全网 6 仓饱和度、总库存与 DOS、5 色健康度、临期(<1/3效期)及跨仓调拨车次/运费实时算账",
             parameters={
                 "type": "object",
                 "properties": {
@@ -1762,8 +1773,11 @@ TOOL_META: dict[str, tuple[str, str, tuple[str, ...]]] = {
 _ROUTE_DOMAIN_MAP = {
     "/": {"core", "cockpit", "sop", "aps", "demand", "ops"},
     "/demand": {"core", "demand", "sop"},
+    "/mps": {"core", "sop", "aps", "demand"},
+    "/inventory": {"core", "sop", "demand", "aps"},
     "/sop": {"core", "sop", "demand", "aps"},
     "/aps": {"core", "aps", "sop"},
+    "/decisions": {"core", "ops", "aps", "sop", "demand"},
     "/governance": {"core", "ops", "config", "sop", "aps"},
     "/execution": {"core", "execution", "aps", "ops"},
     "/ops": {"core", "ops", "execution"},

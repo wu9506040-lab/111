@@ -84,6 +84,18 @@ def test_stage2_aps_cross_line_routing_atp_unlock_and_mes_calibration(isolated_a
             "UPDATE material_inventory SET in_transit = 50000, eta_date = '2026-12-09' WHERE material_id = ?",
             (mid,),
         )
+    # v14.1 将 L4 日班次校准为 12h（周产能 72h）；为触发 L4 禁加班跨线自动分流，显式注入两笔首周单使 L4 超出 72h 且尾单可完整切入备线
+    for _mid, _qty, _hrs in (("MO-P6-L4-OVF1", 3054.0, 22.0), ("MO-P6-L4-OVF2", 2221.0, 16.0)):
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO work_orders
+            (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
+             setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail, notes)
+            VALUES (?, 'SKU-1002', '酥心糖礼盒 500g', 'L4', 'L4 礼盒线', 'DG',
+                    ?, ?, 0.5, 138.8, '2026-12-13', '高', 0, '齐套', '', 'Phase6 跨线分流验证工单')
+            """,
+            (_mid, _qty, _hrs),
+        )
     conn.commit()
     conn.close()
 

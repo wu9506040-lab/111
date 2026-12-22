@@ -21,6 +21,12 @@ def ensure_intervention_table(conn: sqlite3.Connection) -> None:
     from backend.app.db import migrations
 
     migrations.ensure_v4_schema_columns(conn)
+    try:
+        wo_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(work_orders)").fetchall()}
+        if "supervisor_unfrozen" not in wo_cols:
+            conn.execute("ALTER TABLE work_orders ADD COLUMN supervisor_unfrozen INTEGER NOT NULL DEFAULT 0")
+    except Exception:
+        pass
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS aps_wo_interventions (
@@ -294,6 +300,8 @@ def enrich_aps_items_with_traffic_light(
 
 
 def get_line_capacities(conn: sqlite3.Connection, factory: str = "all") -> list[dict[str, Any]]:
+    from backend.app.services import aps
+
     rows = conn.execute(
         """
         SELECT line_code, line_name, factory_code, category, hours_per_day, workdays_per_wk, net_rate
@@ -305,12 +313,13 @@ def get_line_capacities(conn: sqlite3.Connection, factory: str = "all") -> list[
     ).fetchall()
     out: list[dict[str, Any]] = []
     for r in rows:
+        lc = str(r["line_code"])
         hpd = float(r["hours_per_day"] or 8.0)
         rate = float(r["net_rate"] or 60.0)
         out.append(
             {
-                "line_code": str(r["line_code"]),
-                "line_name": str(r["line_name"]),
+                "line_code": lc,
+                "line_name": aps._format_line_display(lc, str(r["line_name"])),
                 "factory_code": str(r["factory_code"]),
                 "category": str(r["category"]),
                 "hours_per_day": hpd,
@@ -319,6 +328,7 @@ def get_line_capacities(conn: sqlite3.Connection, factory: str = "all") -> list[
                 "daily_capacity_cases": round(rate * hpd, 0),
             }
         )
+    out.sort(key=lambda x: aps._line_sort_key(x["line_code"]))
     return out
 
 
@@ -999,7 +1009,7 @@ def apply_wo_intervention(
                 (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
                  setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
                  mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 0, ?, ?, ?, ?, ?, '', ?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 0, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rem_mo,
@@ -1146,6 +1156,65 @@ def apply_wo_intervention(
     }
 
 
+def unfreeze_work_order(
+    conn: sqlite3.Connection,
+    *,
+    mo_id: str,
+    reason: str,
+    factory: str = "all",
+    horizon_days: int = 14,
+    actor: str = "排程主管",
+) -> dict[str, Any]:
+    """主管授权单笔工单临时解冻：允许该工单解除前 N 天冻结区限制并支持拖拽改排，完整落库并记审计。"""
+    from backend.app.services import aps
+
+    ensure_intervention_table(conn)
+    reason_clean = str(reason or "").strip()
+    if not reason_clean:
+        raise ValueError("临时解冻必须填写非空授权原因")
+
+    wo = conn.execute("SELECT * FROM work_orders WHERE mo_id = ?", (mo_id,)).fetchone()
+    if wo is None:
+        raise ValueError(f"未找到工单：{mo_id}")
+
+    snap_id = _snapshot_before_aps_mutation(conn, f"主管授权临时解冻：{mo_id}", mo_id, actor)
+    note_txt = f"主管授权临时解冻（{actor}）：{reason_clean}"
+    conn.execute(
+        """
+        UPDATE work_orders
+        SET is_frozen = 0,
+            supervisor_unfrozen = 1,
+            freeze_note = ?
+        WHERE mo_id = ?
+        """,
+        (note_txt, mo_id),
+    )
+    conn.execute("DELETE FROM active_aps_meta")
+    conn.execute("DELETE FROM active_aps_schedule")
+    bump_write_version(conn)
+
+    ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=horizon_days)
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="主管授权临时解冻",
+        target_obj=f"{mo_id} ({wo['sku_name']})",
+        before_val=f"冻结保护（is_frozen={int(wo['is_frozen'] or 0)}）",
+        after_val=f"已授权临时解冻（supervisor_unfrozen=1，可拖拽改排）· 快照 {snap_id}",
+        approval_status="已授权",
+        notes=reason_clean,
+    )
+    return {
+        "mo_id": mo_id,
+        "unfrozen": True,
+        "supervisor_unfrozen": True,
+        "reason": reason_clean,
+        "actor": actor,
+        "snapshot_id": snap_id,
+        "overview": ov,
+    }
+
+
 def drag_move_work_order(
     conn: sqlite3.Connection,
     *,
@@ -1165,11 +1234,6 @@ def drag_move_work_order(
     if wo is None:
         raise ValueError(f"未找到工单：{mo_id}")
 
-    if int(wo["is_frozen"] or 0) == 1:
-        raise ValueError(f"工单 {mo_id}（{wo['sku_name']}）处于前 3 天硬冻结区，禁止直接拖拽改排")
-    if int(wo["is_locked"] or 0) == 1:
-        raise ValueError(f"工单 {mo_id}（{wo['sku_name']}）已被排产员人工锁单，请先解锁后再移动")
-
     week_start = aps._resolve_plan_week_start(conn)
     from backend.app.services import planning_policy as _pp_drag
 
@@ -1177,7 +1241,28 @@ def drag_move_work_order(
     freeze_mode = str(spol.get("freeze_mode") or "hybrid")
     allow_gap_insert = bool(spol.get("allow_freeze_gap_insert", False))
     pol = conn.execute("SELECT value_num FROM gov_policies WHERE policy_key = 'aps_freeze_days'").fetchone()
-    freeze_days = max(0, min(7, int(float(pol["value_num"])))) if (pol and pol["value_num"] is not None) else int(spol.get("freeze_days", 3))
+    default_fd = int(spol["freeze_days"]) if spol.get("freeze_days") is not None else 3
+    freeze_days = max(0, min(7, int(float(pol["value_num"])))) if (pol and pol["value_num"] is not None) else max(0, default_fd)
+
+    if int(wo["is_locked"] or 0) == 1:
+        raise ValueError(f"工单 {mo_id}（{wo['sku_name']}）已被排产员人工锁单，请先解锁后再移动")
+
+    before_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
+    before_items = before_ov.get("active_plan", {}).get("items") or []
+    cur_item = next((it for it in before_items if str(it.get("mo_id")) == mo_id), None)
+    cur_start_day = cur_item.get("start_day") if cur_item else None
+    wo_keys = set(wo.keys())
+    sup_unfrozen = int(wo["supervisor_unfrozen"] or 0) if "supervisor_unfrozen" in wo_keys else 0
+    if aps.is_mo_frozen(
+        cur_start_day,
+        freeze_days,
+        wo["is_frozen"],
+        supervisor_unfrozen=sup_unfrozen,
+        freeze_mode=freeze_mode,
+    ):
+        raise ValueError(
+            f"工单 {mo_id}（{wo['sku_name']}）处于前 {freeze_days} 天硬冻结区，禁止直接拖拽改排（需主管授权临时解冻）"
+        )
 
     sd_clean = target_start_date.strip()[:10]
     try:
@@ -1252,23 +1337,22 @@ def drag_move_work_order(
     except Exception:
         pass
 
-    before_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
     before_by_mo = {
         str(it["mo_id"]): (str(it.get("start_date") or ""), str(it.get("end_date") or ""), bool(it.get("on_time", True)))
-        for it in (before_ov.get("active_plan", {}).get("items") or [])
+        for it in before_items
     }
 
     rates = get_sku_line_rates(conn)
     sid = str(wo["sku_id"])
     old_lc = str(wo["line_code"])
-    old_hours = float(wo["plan_hours"] or 4.0)
+    old_hours = round(float(cur_item.get("plan_hours") if cur_item else (wo["plan_hours"] or 4.0)), 1)
     plan_qty = float(wo["plan_qty"] or 0.0)
+    rate_info = rates.get(f"{sid}@{t_lc}")
     if t_lc == old_lc:
-        new_rate = float(wo["net_rate"] or lrow["net_rate"] or 60.0)
+        new_rate = round(float(rate_info["net_rate"]) if rate_info else float(wo["net_rate"] or lrow["net_rate"] or 60.0), 1)
         new_hours = round(old_hours, 1)
     else:
-        rate_info = rates.get(f"{sid}@{t_lc}")
-        new_rate = float(rate_info["net_rate"]) if rate_info else float(lrow["net_rate"] or 60.0)
+        new_rate = round(float(rate_info["net_rate"]) if rate_info else float(lrow["net_rate"] or 60.0), 1)
         new_hours = round(max(1.5, plan_qty / max(new_rate, 1.0)), 1)
     new_due = (target_due_date.strip()[:10] if (target_due_date and target_due_date.strip()) else str(wo["due_date"]))
     snapped_h = round(max(0.0, min(16.0, float(target_start_hour))), 1) if target_start_hour is not None else None
@@ -2453,7 +2537,8 @@ def get_dispatch_sheet(
     from backend.app.services import aps
 
     ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
-    freeze_days = int(ov.get("freeze_days") or 3)
+    freeze_days = int(ov["freeze_days"]) if ov.get("freeze_days") is not None else 3
+    freeze_mode = str((ov.get("policy_ui") or {}).get("freeze_mode") or "hybrid")
     items = [it for it in (ov.get("active_plan", {}).get("items") or []) if str(it.get("status") or "") == "已排产"]
     abnormal_items = [
         {
@@ -2548,6 +2633,14 @@ def get_dispatch_sheet(
                 day_entries.append((d_i, p_date, (tot_h + setup_h) / max(1, len(valid_span))))
 
         sum_h_entries = sum(x[2] for x in day_entries) or 1.0
+        mo_is_frozen = aps.is_mo_frozen(
+            sd_idx,
+            freeze_days,
+            it.get("is_frozen"),
+            supervisor_unfrozen=it.get("supervisor_unfrozen"),
+            freeze_mode=freeze_mode,
+        )
+        line_display = aps._format_line_display(lc_it, it.get("line_name") or lc_it)
         for pos, (d_idx, p_date, raw_day_h) in enumerate(day_entries):
             if td != "all" and p_date != td:
                 continue
@@ -2557,14 +2650,13 @@ def get_dispatch_sheet(
             # 当日工时严格不超过当日班次上限，且产量按精确工时占比拆分
             eff_day_h = round(min(raw_day_h, cap_h) if cap_h > 0 else raw_day_h, 1)
             eff_day_q = round(tot_q * (raw_day_h / sum_h_entries), 0)
-            is_day_frozen = d_idx < freeze_days
             daily_plan_rows.append(
                 {
                     "plan_date": p_date,
                     "day_label": f"D{d_idx + 1}",
                     "workshop_name": f"{fname}·生产车间",
                     "line_code": lc_it,
-                    "line_name": str(it.get("line_name") or lc_it),
+                    "line_name": line_display,
                     "shift_label": shift_label_map.get(smode, smode),
                     "day_cap_hours": cap_h,
                     "day_load_pct": float(cinfo.get("load_pct") or 0.0),
@@ -2576,24 +2668,37 @@ def get_dispatch_sheet(
                     "net_rate": round(rate_val, 1),
                     "setup_note": (str(it.get("setup_type") or "换线") + f" {setup_h:g}h") if (pos == 0 and setup_h > 0) else "连产免换线",
                     "due_date": str(it.get("due_date") or ""),
-                    "is_frozen": is_day_frozen,
-                    "freeze_status_label": f"冻结执行 (D1–D{freeze_days})" if is_day_frozen else "弹性计划",
+                    "is_frozen": mo_is_frozen,
+                    "freeze_status_label": (f"冻结执行 (D1–D{freeze_days})" if freeze_days > 0 else "冻结执行") if mo_is_frozen else "弹性计划",
                     "check_status": str(it.get("check_status") or "green"),
                     "on_time": bool(it.get("on_time", True)),
                     "root_cause_type": str(it.get("root_cause_type") or "正常"),
                     "root_cause_detail": str(it.get("root_cause_detail") or ""),
                 }
             )
-    daily_plan_rows.sort(key=lambda x: (x["plan_date"], x["line_code"], x["sku_id"], x["mo_id"]))
+    daily_plan_rows.sort(key=lambda x: (x["plan_date"], aps._line_sort_key(x["line_code"]), x["sku_id"], x["mo_id"]))
 
     available_dates = sorted({str(it.get("start_date") or "")[:10] for it in items if it.get("start_date")} | {r["plan_date"] for r in daily_plan_rows})
-    available_lines = sorted({(str(it.get("line_code") or ""), str(it.get("line_name") or "")) for it in items})
+    available_lines = sorted(
+        {
+            (str(it.get("line_code") or ""), aps._format_line_display(it.get("line_code"), it.get("line_name")))
+            for it in items
+        },
+        key=lambda x: aps._line_sort_key(x[0]),
+    )
     scoped = [
         it for it in items
         if (td == "all" or str(it.get("start_date") or "")[:10] == td)
         and (lc_filter == "all" or str(it.get("line_code") or "") == lc_filter)
     ]
-    scoped.sort(key=lambda x: (str(x.get("factory_code") or ""), str(x.get("line_code") or ""), str(x.get("start_date") or ""), str(x.get("sku_id") or "")))
+    scoped.sort(
+        key=lambda x: (
+            str(x.get("factory_code") or ""),
+            aps._line_sort_key(x.get("line_code") or ""),
+            str(x.get("start_date") or ""),
+            str(x.get("sku_id") or ""),
+        )
+    )
 
     dispatch_rows: list[dict[str, Any]] = []
     picking_rows: list[dict[str, Any]] = []
@@ -2604,23 +2709,59 @@ def get_dispatch_sheet(
         fname = fac_names.get(fcode, fcode)
         qty = float(it.get("plan_qty") or 0.0)
         sid = str(it.get("sku_id") or "")
+        lc_it = str(it.get("line_code") or "")
+        line_display = aps._format_line_display(lc_it, it.get("line_name") or lc_it)
+        mo_is_frozen = aps.is_mo_frozen(
+            it.get("start_day"),
+            freeze_days,
+            it.get("is_frozen"),
+            supervisor_unfrozen=it.get("supervisor_unfrozen"),
+            freeze_mode=freeze_mode,
+        )
         dispatch_rows.append(
             {
                 "mo_id": str(it["mo_id"]),
                 "factory_code": fcode,
                 "workshop_name": f"{fname}·包装生产车间",
-                "line_code": str(it.get("line_code") or ""),
-                "line_name": str(it.get("line_name") or ""),
+                "line_code": lc_it,
+                "line_name": line_display,
                 "start_date": str(it.get("start_date") or ""),
                 "due_date": str(it.get("due_date") or ""),
                 "sku_id": sid,
                 "sku_name": str(it.get("sku_name") or ""),
                 "plan_qty": round(qty, 0),
                 "plan_hours": float(it.get("plan_hours") or 0.0),
-                "is_frozen": bool(it.get("is_frozen") or it.get("locked")),
+                "is_frozen": mo_is_frozen,
                 "check_status": str(it.get("check_status") or "green"),
             }
         )
+
+    # 严格按 (start_date, 自然产线序, mo_id) 顺序累加扣减在库余额，杜绝同一物料超卖虚标「库存充足」
+    remaining_on_hand: dict[str, float] = {
+        mid: round(max(0.0, float(minfo.get("on_hand") or 0.0)), 4)
+        for mid, minfo in mat_inv.items()
+    }
+    remaining_alt_on_hand: dict[str, float] = {}
+    for _mid_k, _alt_rec in alt_by_mat.items():
+        if int(_alt_rec.get("is_enabled") or 0) == 1:
+            _amid = str(_alt_rec.get("alt_material_id") or "")
+            if _amid and _amid not in remaining_alt_on_hand:
+                _a_oh = float((mat_inv.get(_amid) or {}).get("on_hand") or _alt_rec.get("alt_on_hand") or 0.0)
+                remaining_alt_on_hand[_amid] = round(max(0.0, _a_oh), 4)
+
+    picking_scoped = sorted(
+        scoped,
+        key=lambda x: (
+            str(x.get("start_date") or ""),
+            aps._line_sort_key(x.get("line_code") or ""),
+            str(x.get("mo_id") or ""),
+        ),
+    )
+    for it in picking_scoped:
+        qty = float(it.get("plan_qty") or 0.0)
+        sid = str(it.get("sku_id") or "")
+        lc_it = str(it.get("line_code") or "")
+        line_display = aps._format_line_display(lc_it, it.get("line_name") or lc_it)
         boms = bom_by_sku.get(sid) or [
             {"material_id": "M-001", "material_name": "食品级主辅原料包", "unit": "kg", "usage_per_unit": 0.45, "scrap_rate": 0.02}
         ]
@@ -2629,11 +2770,41 @@ def get_dispatch_sheet(
             req_qty = round(qty * float(b["usage_per_unit"] or 0.5) * (1.0 + float(b.get("scrap_rate") or 0.0)), 1)
             minfo = mat_inv.get(mid) or {}
             unit = str(b.get("unit") or minfo.get("unit") or "kg")
-            oh = float(minfo.get("on_hand") or 0.0)
+            orig_oh = round(float(minfo.get("on_hand") or 0.0), 1)
+            rem_before = round(float(remaining_on_hand.get(mid, 0.0)), 4)
+
+            shortage_gap = 0.0
+            if rem_before + 1e-6 >= req_qty:
+                remaining_on_hand[mid] = round(max(0.0, rem_before - req_qty), 4)
+                row_status = "库存充足"
+            else:
+                primary_gap = round(max(0.0, req_qty - rem_before), 1)
+                alt = alt_by_mat.get(mid)
+                if alt and int(alt.get("is_enabled") or 0) == 1:
+                    alt_mid = str(alt.get("alt_material_id") or "")
+                    conv = max(1e-6, float(alt.get("conversion_ratio") or 1.0))
+                    alt_rem = round(float(remaining_alt_on_hand.get(alt_mid, 0.0)), 4)
+                    alt_equiv = alt_rem / conv
+                    if alt_equiv + 1e-6 >= primary_gap:
+                        remaining_on_hand[mid] = 0.0
+                        remaining_alt_on_hand[alt_mid] = round(max(0.0, alt_rem - primary_gap * conv), 4)
+                        row_status = f"替代料补足({alt.get('alt_material_name') or alt_mid})"
+                        shortage_gap = 0.0
+                    else:
+                        remaining_on_hand[mid] = 0.0
+                        remaining_alt_on_hand[alt_mid] = 0.0
+                        shortage_gap = round(max(0.0, primary_gap - alt_equiv), 1)
+                        row_status = f"缺料(缺口 {shortage_gap:g}{unit})"
+                else:
+                    remaining_on_hand[mid] = 0.0
+                    shortage_gap = primary_gap
+                    row_status = f"缺料(缺口 {shortage_gap:g}{unit})"
+
             picking_rows.append(
                 {
                     "mo_id": str(it["mo_id"]),
-                    "line_name": str(it.get("line_name") or ""),
+                    "line_code": lc_it,
+                    "line_name": line_display,
                     "start_date": str(it.get("start_date") or ""),
                     "stage_name": str(b.get("stage_name") or ("前道配料" if unit in ("kg", "L") else "后道包装")),
                     "sku_id": sid,
@@ -2642,8 +2813,11 @@ def get_dispatch_sheet(
                     "material_name": str(b["material_name"]),
                     "required_qty": req_qty,
                     "unit": unit,
-                    "on_hand": round(oh, 1),
-                    "status": "库存充足" if oh >= req_qty else "需催料/核对在途",
+                    "on_hand": orig_oh,
+                    "remaining_before": round(rem_before, 1),
+                    "remaining_after": round(float(remaining_on_hand.get(mid, 0.0)), 1),
+                    "shortage_gap": shortage_gap,
+                    "status": row_status,
                 }
             )
             agg = picking_agg.get(mid)
@@ -2653,7 +2827,7 @@ def get_dispatch_sheet(
                     "material_name": str(b["material_name"]),
                     "total_required_qty": req_qty,
                     "unit": unit,
-                    "on_hand": round(oh, 1),
+                    "on_hand": orig_oh,
                     "mo_count": 1,
                 }
             else:
@@ -2965,8 +3139,9 @@ def parallel_add_sku_to_line(
     from backend.app.services import planning_policy
 
     week_start = aps._resolve_plan_week_start(conn)
-    freeze_days = max(1, int(planning_policy.get_shared_policy(conn)["policy"].get("freeze_days", 3) or 3))
-    if (d_obj - week_start).days < freeze_days:
+    _pp_pol = planning_policy.get_shared_policy(conn)["policy"]
+    freeze_days = max(0, int(_pp_pol["freeze_days"]) if _pp_pol.get("freeze_days") is not None else 3)
+    if freeze_days > 0 and (d_obj - week_start).days < freeze_days:
         raise ValueError(f"目标日期 {p_date} 位于前 {freeze_days} 天硬冻结区，禁止直接加单")
 
     eff_due = str(due_date or "")[:10] or (d_obj + timedelta(days=1)).isoformat()

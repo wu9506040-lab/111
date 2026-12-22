@@ -322,14 +322,35 @@ def unit_summary_text(conn: sqlite3.Connection, sku_id: str) -> str:
 # 2. 基础主数据：产线 / 班次日历 / 停机 / 换线矩阵
 # ============================================================================
 
+def _natural_line_key(val: Any) -> tuple[int, str]:
+    s = str(val or "").strip()
+    return (int(re.sub(r"\D", "", s) or 9999), s)
+
+
 def get_master_data(conn: sqlite3.Connection) -> dict[str, Any]:
     ensure_config_center_schema(conn)
     factories = [dict(r) for r in conn.execute("SELECT * FROM factories ORDER BY factory_code").fetchall()]
     lines = [dict(r) for r in conn.execute("SELECT * FROM production_lines ORDER BY line_code").fetchall()]
+    lines.sort(key=lambda r: _natural_line_key(r.get("line_code")))
     shifts = [dict(r) for r in conn.execute("SELECT * FROM shifts_calendar ORDER BY id").fetchall()]
+    shifts.sort(
+        key=lambda r: (
+            0 if str(r.get("item_type") or "") == "班次" else 1,
+            0 if "全部" in str(r.get("scope") or "") else 1,
+            _natural_line_key(r.get("scope")),
+            int(r.get("id") or 0),
+        )
+    )
     downtime = [dict(r) for r in conn.execute("SELECT * FROM downtime_events ORDER BY start_date DESC, id DESC").fetchall()]
     changeover = [dict(r) for r in conn.execute("SELECT * FROM changeover_matrix ORDER BY duration_min").fetchall()]
     asymmetric = [dict(r) for r in conn.execute("SELECT * FROM sku_changeover_matrix ORDER BY line_code, from_tag, to_tag").fetchall()]
+    asymmetric.sort(
+        key=lambda r: (
+            _natural_line_key(r.get("line_code")),
+            str(r.get("from_tag") or ""),
+            str(r.get("to_tag") or ""),
+        )
+    )
     return {
         "factories": factories,
         "lines": lines,
@@ -1437,14 +1458,28 @@ def get_config_center_bootstrap(conn: sqlite3.Connection) -> dict[str, Any]:
         "master": master,
         "units": units,
         "routes": core_cfg.get("routes") or [],
-        "line_rates": core_cfg.get("line_rates") or [],
+        "line_rates": sorted(
+            core_cfg.get("line_rates") or [],
+            key=lambda r: (
+                str(r.get("sku_id") or ""),
+                -int(r.get("is_primary") or 0),
+                _natural_line_key(r.get("line_code")),
+            ),
+        ),
         "boms": core_cfg.get("boms") or [],
         "analog_map": core_cfg.get("analog_map") or [],
         "customer_rules": core_cfg.get("customer_shelf_life_rules") or [],
         "skus": core_cfg.get("skus") or [],
         "materials": core_cfg.get("materials") or [],
         "warehouses": core_cfg.get("warehouses") or [],
-        "asymmetric_changeover": core_cfg.get("asymmetric_changeover") or [],
+        "asymmetric_changeover": sorted(
+            core_cfg.get("asymmetric_changeover") or [],
+            key=lambda r: (
+                _natural_line_key(r.get("line_code")),
+                str(r.get("from_tag") or ""),
+                str(r.get("to_tag") or ""),
+            ),
+        ),
         "quarantine": quarantine,
         "change_requests": crs,
         "snapshots": {

@@ -9,9 +9,10 @@ import {
   ReferenceArea, ReferenceLine,
 } from 'recharts';
 import { apiDelete, apiGet, apiPost, apiPut, exportDownloadUrl, fmtNum } from '../api/client';
-import { ChartTooltipCard, TooltipRow, fmtSignedQty, formatQtyAxis } from '../components/ChartUtils';
+import { ChartTooltipCard, TooltipRow, fmtSignedQty as fmtSignedQtyBase, formatQtyAxis } from '../components/ChartUtils';
 import { RichHoverCard } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
+import { TermTip } from '../components/TermTip';
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
 import {
   type AggregationMode,
@@ -247,6 +248,7 @@ interface PromoSimResult {
     base_qty: number;
     incremental_qty: number;
     after_qty: number;
+    incremental_sales_revenue_yuan?: number;
     revenue_delta_yuan: number;
     gross_profit_delta_yuan: number;
     net_profit_delta_yuan: number;
@@ -258,6 +260,7 @@ interface PromoSimResult {
     sku_name: string;
     category: string;
     main_line: string;
+    unit_price?: number;
     base_qty: number;
     delta_qty: number;
     after_qty: number;
@@ -267,6 +270,8 @@ interface PromoSimResult {
     dos_before: number;
     dos_after: number;
     breaches_safety_stock: boolean;
+    sales_revenue_delta_yuan?: number;
+    revenue_delta_yuan?: number;
     gp_delta_yuan: number;
   }[];
 }
@@ -504,6 +509,7 @@ function monthKey(iso: string): string {
 
 export default function DemandPage() {
   const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
+  const fmtSignedQty = (v: number, unit = _uom) => fmtSignedQtyBase(v, unit);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const asOfDate = useAsOfDate();
@@ -759,7 +765,7 @@ export default function DemandPage() {
   const isSkuScope = selectedNode?.level === 'spu' || selectedNode?.level === 'warehouse';
   const scopedRow = isSkuScope ? selectedRow : null;
   const scopedLabel = selectedNode?.level === 'root' ? '集团大盘' : (selectedNode?.label || '集团大盘');
-  const scopedUnit = '箱';
+  const scopedUnit = _uom;
   const selectedBlock = activeBoard?.blocks.find((b) => b.week_start === selectedWeek) || activeBoard?.blocks[0] || null;
 
   const nodeRatio = useMemo(() => {
@@ -1398,7 +1404,7 @@ export default function DemandPage() {
       });
       setBoard(res.board);
       refreshAll();
-      pushToast('ok', `已对 ${scopedLabel}（${res.affected_sku_count} 个 SKU）按 ${bulkPct > 0 ? '+' : ''}${bulkPct}% 调整，净变动 ${fmtSignedQty(res.delta_qty, '箱')}`);
+      pushToast('ok', `已对 ${scopedLabel}（${res.affected_sku_count} 个 SKU）按 ${bulkPct > 0 ? '+' : ''}${bulkPct}% 调整，净变动 ${fmtSignedQty(res.delta_qty, _uom)}`);
     } catch (e) {
       pushToast('err', `批量按比例调整失败：${(e as Error).message}`);
     } finally {
@@ -1461,7 +1467,8 @@ export default function DemandPage() {
       setBoard(res.board);
       setPromoOpen(false);
       refreshAll();
-      pushToast('ok', `多 SKU 促销「${promoName}」已应用：增量 +${fmtNum(res.summary.incremental_qty, 0)} ${_uom}，预计销售金额变动 ${fmtSignedQty(res.summary.net_profit_delta_yuan, '元')}`);
+      const incRevYuan = res.summary.incremental_sales_revenue_yuan ?? res.summary.revenue_delta_yuan;
+      pushToast('ok', `多 SKU 促销「${promoName}」已应用：增量 +${fmtNum(res.summary.incremental_qty, 0)} ${_uom}，增量销售金额 ${fmtSignedQty(incRevYuan, '元')}`);
     } catch (e) {
       pushToast('err', `应用促销失败：${(e as Error).message}`);
     } finally {
@@ -1800,7 +1807,7 @@ export default function DemandPage() {
           )}
           <div className="seg-group">
             <button className={`seg-btn ${metric === 'amount' ? 'active' : ''}`} onClick={() => setMetric('amount')}>金额 万元</button>
-            <button className={`seg-btn ${metric === 'qty' ? 'active' : ''}`} onClick={() => setMetric('qty')}>数量 箱</button>
+            <button className={`seg-btn ${metric === 'qty' ? 'active' : ''}`} onClick={() => setMetric('qty')}>数量 {_uom}</button>
           </div>
           <div className="seg-group" data-yaxis-mode="1">
             <button type="button" className={`seg-btn ${yZeroDemand ? 'active' : ''}`} onClick={() => setYZeroDemand(true)} title="主图 Y 轴从 0 起步">Y 从 0 起步</button>
@@ -1863,7 +1870,7 @@ export default function DemandPage() {
             footer: '点击下方「模型与算法配置 ⚙」可人工切换模型或调整清洗开关',
           }}
         >
-          <span>{isCustomDateRange ? `区间内 ${activeFutureN} 周预测总额` : `未来 ${activeFutureN} 周预测总额`}</span><strong>{fmtNum(metric === 'amount' ? total8AmountWan : total8, metric === 'amount' ? 1 : 0)} {metric === 'amount' ? '万元' : '箱'}</strong>
+          <span>{isCustomDateRange ? `区间内 ${activeFutureN} 周预测总额` : `未来 ${activeFutureN} 周预测总额`}</span><strong>{fmtNum(metric === 'amount' ? total8AmountWan : total8, metric === 'amount' ? 1 : 0)} {metric === 'amount' ? '万元' : _uom}</strong>
         </RichHoverCard>
         <RichHoverCard
           as="div"
@@ -1879,7 +1886,7 @@ export default function DemandPage() {
             ],
           }}
         >
-          <span>近 4 周预测误差</span><strong>{scopeWape}%</strong>
+          <span>近 4 周预测误差 (<TermTip term="WAPE" label="WAPE" />)</span><strong>{scopeWape}%</strong>
         </RichHoverCard>
         <RichHoverCard
           as="div"
@@ -1911,7 +1918,7 @@ export default function DemandPage() {
             ],
           }}
         >
-          <span>人工调整贡献</span><strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong>
+          <span>人工调整贡献 (<TermTip term="FVA" label="FVA" />)</span><strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong>
         </RichHoverCard>
         <button type="button" className="v3-scope-item is-action" onClick={() => void openEvents()}>
           <span>待确认商业活动</span><strong>{scopePending} 条 <i>→</i></strong>
@@ -2407,15 +2414,15 @@ export default function DemandPage() {
               <div className="v3-recon-cards">
                 <div className="v3-recon-card">
                   <span>共识预测（未来 {effectiveBoard.matrix.length} 周）</span>
-                  <strong className="tnum" data-recon="consensus">{fmtNum(totalCons, 0)} 箱</strong>
+                  <strong className="tnum" data-recon="consensus">{fmtNum(totalCons, 0)} {_uom}</strong>
                 </div>
                 <div className="v3-recon-card">
                   <span>实际排产（APS 实时回传）</span>
-                  <strong className="tnum" data-recon="aps">{fmtNum(totalAps, 0)} 箱</strong>
+                  <strong className="tnum" data-recon="aps">{fmtNum(totalAps, 0)} {_uom}</strong>
                 </div>
                 <div className={`v3-recon-card ${totalGap < 0 ? 'is-neg' : 'is-ok'}`}>
                   <span>产销缺口（实排 − 共识）<small style={{ display: 'block', fontWeight: 400, color: '#64748b', marginTop: 1 }}>含产能与齐套未排差</small></span>
-                  <strong className="tnum" data-recon="gap">{totalGap > 0 ? `+${fmtNum(totalGap, 0)}` : fmtNum(totalGap, 0)} 箱</strong>
+                  <strong className="tnum" data-recon="gap">{totalGap > 0 ? `+${fmtNum(totalGap, 0)}` : fmtNum(totalGap, 0)} {_uom}</strong>
                   <small className="sub-text">= {fmtNum(totalAps, 0)} − {fmtNum(totalCons, 0)}；人工调整合计 {fmtSignedQty(totalManual)}</small>
                 </div>
                 <div className={`v3-recon-card ${fulfillPct < 90 ? 'is-neg' : 'is-ok'}`}>
@@ -2699,7 +2706,7 @@ export default function DemandPage() {
                         title="草稿编辑不会失焦直写；请在矩阵下方填写原因码 → 试算 → 保存生效"
                       />
                       {draftCell[row.week_start] != null && <span className="v3-draft-badge">草稿</span>}
-                      {skuManual !== 0 && draftCell[row.week_start] == null && <span className="v3-edit-badge" title={`已生效人工调整 ${fmtSignedQty(skuManual)} ${_uom}`}>已调</span>}
+                      {skuManual !== 0 && draftCell[row.week_start] == null && <span className="v3-edit-badge" title={`已生效人工调整 ${fmtSignedQty(skuManual)}`}>已调</span>}
                     </td>
                   );
                 })}
@@ -2810,7 +2817,7 @@ export default function DemandPage() {
               <div className="v3-gov-head">
                 <strong>共识编辑治理台</strong>
                 {hasDraft ? (
-                  <span className="v3-gov-draft-pill">草稿周：{row ? formatWeekRange(ws, anchorYear) : ws} · 当前生效 {fmtNum(currentQty, 0)} 箱 → 草稿 {draftVal != null && Number.isFinite(draftVal) ? fmtNum(draftVal, 0) : '—'} 箱（失焦不直写）</span>
+                  <span className="v3-gov-draft-pill">草稿周：{row ? formatWeekRange(ws, anchorYear) : ws} · 当前生效 {fmtNum(currentQty, 0)} {_uom} → 草稿 {draftVal != null && Number.isFinite(draftVal) ? fmtNum(draftVal, 0) : '—'} {_uom}（失焦不直写）</span>
                 ) : (
                   <span className="sub-text">矩阵单元格修改后仅为高亮草稿，必须依次「填原因码 → 试算草稿 → 保存生效」；支持冻结期与大幅越界保护、变更留痕与一键还原。</span>
                 )}
@@ -2930,7 +2937,7 @@ export default function DemandPage() {
             </label>
             <div className="v3-netreq-stat tnum">
               <span>净缺口汇总</span>
-              <strong>{fmtNum(netReq?.total_net_qty ?? 0, 0)} 箱</strong>
+              <strong>{fmtNum(netReq?.total_net_qty ?? 0, 0)} {_uom}</strong>
             </div>
             <div className="v3-netreq-stat tnum">
               <span>待排产工单池</span>
@@ -2959,8 +2966,8 @@ export default function DemandPage() {
         {netReq && (
           <div className="v3-netreq-detail-wrap">
             <div className="sub-text" style={{ marginBottom: 6 }}>
-              已按三仓效期允收门槛自动剔除临期库存 <strong>{fmtNum(netReq.total_excluded_near_expiry_qty ?? 0, 0)} 箱</strong>，
-              成型 <strong>{netReq.formal_mo_count ?? 0} 笔正式生产工单 (MO)</strong> 与 <strong>{netReq.planned_order_count ?? 0} 笔弹性计划订单</strong>（按「计划与排程规则」中 MOQ/整批倍数与工艺损耗放大）。
+              已按三仓效期允收门槛自动剔除临期库存 <strong>{fmtNum(netReq.total_excluded_near_expiry_qty ?? 0, 0)} {_uom}</strong>，
+              成型 <strong>{netReq.formal_mo_count ?? 0} 笔正式生产工单 (MO)</strong> 与 <strong>{netReq.planned_order_count ?? 0} 笔弹性计划订单</strong>（按「计划与排程规则」中 <TermTip term="MOQ" label="MOQ" />/整批倍数与工艺损耗放大）。
             </div>
             <table className="tbl v3-compact-tbl">
               <thead>
@@ -2969,12 +2976,12 @@ export default function DemandPage() {
                   <th>主产线</th>
                   <th className="num">2周毛需求</th>
                   <th className="num">效期可用(剔临期)</th>
-                  <th className="num">在制/在途</th>
+                  <th className="num">在制(<TermTip term="WIP" label="WIP" />)/在途</th>
                   <th className="num">安全库存(可调)</th>
                   <th className="num">净缺口 → 批量成型</th>
                   <th>分层投放 / 跨仓建议</th>
                   <th>BOM 齐套门禁</th>
-                  <th>最晚完工 / APS 回写 ATP</th>
+                  <th>最晚完工 / APS 回写 <TermTip term="ATP" label="ATP" /></th>
                 </tr>
               </thead>
               <tbody>
@@ -3010,7 +3017,7 @@ export default function DemandPage() {
                         />
                       </td>
                       <td className={`num tnum ${effNet > 0 ? 'is-gap-neg' : 'is-gap-ok'}`}>
-                        <strong>{fmtNum(plannedQty, 0)} 箱</strong>
+                        <strong>{fmtNum(plannedQty, 0)} {_uom}</strong>
                         {plannedQty !== effNet && <small style={{ display: 'block', color: '#64748b' }}>净 {fmtNum(effNet, 0)}</small>}
                       </td>
                       <td>
@@ -3069,7 +3076,7 @@ export default function DemandPage() {
                         <td>{sf.parent_sku_id} {sf.parent_sku_name}</td>
                         <td><span className="pill pill-info">{sf.stage_name}</span></td>
                         <td>{sf.line_code || sf.main_line}</td>
-                        <td className="num tnum"><strong>{fmtNum(sf.planned_qty ?? sf.qty ?? 0, 0)} {sf.unit || '箱'}</strong></td>
+                        <td className="num tnum"><strong>{fmtNum(sf.planned_qty ?? sf.qty ?? 0, 0)} {sf.unit || _uom}</strong></td>
                         <td className="num tnum">{sf.qc_hold_hours} h</td>
                         <td className="tnum">{sf.due_date}</td>
                       </tr>
@@ -3198,13 +3205,13 @@ export default function DemandPage() {
               <div><span>季节与因子贡献</span><strong>{fmtSignedQty(ledgerFactor)}</strong></div>
               <div><span>已采纳商业活动</span><strong>{fmtSignedQty(ledgerEvent)}</strong></div>
               <div className="is-pull"><span>促后透支（回落）</span><strong>{ledgerPull > 0 ? `−${fmtNum(ledgerPull, 0)}` : '0'}</strong></div>
-              <div className="is-total"><span>最终预测</span><strong>{fmtNum(ledgerTotal, 0)} 箱</strong></div>
+              <div className="is-total"><span>最终预测</span><strong>{fmtNum(ledgerTotal, 0)} {_uom}</strong></div>
             </div>
             <div className="v3-ledger-formula">{ledgerFormulaPlain}（未来 {activeFutureN} 周 · 与顶部 KPI、共识矩阵合计一致）</div>
             <div className="v3-ledger-meta">
               <span>优选模型 <strong>{scopedRow.selected_model || 'LightGBM'}</strong></span>
-              <span>预测误差 <strong>{scopedRow.wape_with_events ?? scopedRow.wape_baseline ?? '—'}%</strong></span>
-              <span>人工贡献 <strong>{scopedRow.fva != null ? `${scopedRow.fva >= 0 ? '+' : ''}${scopedRow.fva} pt` : '待核验'}</strong></span>
+              <span>预测误差 (<TermTip term="WAPE" label="WAPE" />) <strong>{scopedRow.wape_with_events ?? scopedRow.wape_baseline ?? '—'}%</strong></span>
+              <span>人工贡献 (<TermTip term="FVA" label="FVA" />) <strong>{scopedRow.fva != null ? `${scopedRow.fva >= 0 ? '+' : ''}${scopedRow.fva} pt` : '待核验'}</strong></span>
             </div>
             <div className="v3-ledger-section">
               <h4>历史异常峰值过滤与缺货还原记录（白盒清洗审计）</h4>
@@ -3237,8 +3244,8 @@ export default function DemandPage() {
             <div className="v3-ledger-meta">
               <span>审阅范围 <strong>{scopedLabel}</strong></span>
               <span>SKU <strong>{ledgerRows.length}</strong></span>
-              <span>预测误差 <strong>{scopeWape}%</strong></span>
-              <span>人工贡献 <strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong></span>
+              <span>预测误差 (<TermTip term="WAPE" label="WAPE" />) <strong>{scopeWape}%</strong></span>
+              <span>人工贡献 (<TermTip term="FVA" label="FVA" />) <strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong></span>
             </div>
             <div className="v3-ledger-section">
               <h4>Top 3 贡献 SKU</h4>
@@ -3272,7 +3279,7 @@ export default function DemandPage() {
                     <div key={`${a.week_start}-${a.sku_id}-${idx}`} className="v3-anom-row">
                       <span className="tnum">{a.week_start}</span>
                       <strong>{a.sku_name || a.sku_id}</strong>
-                      <small>{a.anomaly_note}（原 {fmtNum(a.raw_qty, 0)} → {fmtNum(a.actual_qty, 0)} 箱）</small>
+                      <small>{a.anomaly_note}（原 {fmtNum(a.raw_qty, 0)} → {fmtNum(a.actual_qty, 0)} {_uom}）</small>
                     </div>
                   ))}
                 </div>
@@ -3382,13 +3389,18 @@ export default function DemandPage() {
                       <div className="v3-promo-kpis">
                         <div>
                           <span>预计增量销量</span>
-                          <strong className="tnum">+{fmtNum(promoSim.summary.incremental_qty, 0)} 箱</strong>
+                          <strong className="tnum">+{fmtNum(promoSim.summary.incremental_qty, 0)} {_uom}</strong>
                         </div>
                         <div>
-                          <span>预计销售金额变动</span>
-                          <strong className={`tnum ${promoSim.summary.net_profit_delta_yuan >= 0 ? 'is-gap-ok' : 'is-gap-neg'}`}>
-                            {fmtSignedQty(promoSim.summary.net_profit_delta_yuan, '元')}
-                          </strong>
+                          <span>预计增量销售金额</span>
+                          {(() => {
+                            const incRev = promoSim.summary.incremental_sales_revenue_yuan ?? promoSim.summary.revenue_delta_yuan;
+                            return (
+                              <strong className={`tnum ${incRev >= 0 ? 'is-gap-ok' : 'is-gap-neg'}`}>
+                                {fmtSignedQty(incRev, '元')}
+                              </strong>
+                            );
+                          })()}
                         </div>
                         <div>
                           <span>促销 ROI</span>
@@ -3407,17 +3419,19 @@ export default function DemandPage() {
                             <tr>
                               <th>SKU</th>
                               <th className="num">增量({_uom})</th>
-                              <th className="num">销售金额变动(元)</th>
-                              <th className="num">DOS 变化</th>
+                              <th className="num">增量销售金额(元)</th>
+                              <th className="num"><TermTip term="DOS" label="DOS" /> 变化</th>
                               <th>库存水位</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {promoSim.sku_impacts.map((imp) => (
+                            {promoSim.sku_impacts.map((imp) => {
+                              const skuIncRev = imp.sales_revenue_delta_yuan ?? (imp.unit_price ? Math.round(imp.delta_qty * imp.unit_price) : imp.revenue_delta_yuan ?? 0);
+                              return (
                               <tr key={imp.sku_id}>
                                 <td><strong>{imp.sku_name}</strong></td>
                                 <td className="num tnum">+{fmtNum(imp.delta_qty, 0)}</td>
-                                <td className="num tnum">{fmtSignedQty(imp.gp_delta_yuan)}</td>
+                                <td className="num tnum">{fmtSignedQty(skuIncRev, '元')}</td>
                                 <td className="num tnum">{imp.dos_before}d → {imp.dos_after}d</td>
                                 <td>
                                   <span className={`pill ${imp.breaches_safety_stock ? 'pill-risk' : 'pill-ok'}`}>
@@ -3425,7 +3439,8 @@ export default function DemandPage() {
                                   </span>
                                 </td>
                               </tr>
-                            ))}
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>

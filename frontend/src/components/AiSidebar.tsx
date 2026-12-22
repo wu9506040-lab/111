@@ -12,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { apiPost, fmtNum } from '../api/client';
+import { apiPost, apiPut, fmtNum } from '../api/client';
 import { BRAND } from '../brand';
 import { formatQtyAxis } from './ChartUtils';
 import { useAppContext } from '../store/AppContext';
@@ -33,10 +33,59 @@ interface ChartSpec {
   data: Record<string, string | number>[];
 }
 
+interface ActionDraftPreview {
+  label?: string;
+  forecast_qty?: number;
+  delta_qty?: number;
+  delta_pct?: number;
+  unit?: string;
+  week?: string;
+  on_hand_qty?: number;
+  safety_stock_qty?: number;
+  est_hours_delta?: number;
+  main_line?: string;
+}
+
 interface ActionDraft {
-  kind: string;
+  kind?: string;
+  action_type?: string;
   title: string;
+  summary?: string;
   rationale: string;
+  sku_id?: string;
+  sku_name?: string;
+  delta_pct?: number;
+  week_label?: string;
+  before_preview?: ActionDraftPreview;
+  after_preview?: ActionDraftPreview;
+  sandbox_payload?: {
+    event_text?: string;
+    factor_type?: string;
+    sku_ids?: string[];
+    pct?: number;
+    weeks_count?: number;
+    [key: string]: unknown;
+  };
+  apply_payload?: {
+    method?: 'POST' | 'PUT' | string;
+    endpoint: string;
+    body?: Record<string, unknown>;
+  };
+  method?: string;
+  endpoint?: string;
+  payload?: Record<string, unknown>;
+  button_label?: string;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
 }
 
 interface StructuredMetric {
@@ -105,18 +154,42 @@ interface ChatItem {
   meta?: Omit<AgentResponse, 'answer'>;
 }
 
+const ROUTE_LABELS: Record<string, string> = {
+  '/': '经营总览',
+  '/demand': '需求计划',
+  '/mps': '主计划 MPS',
+  '/inventory': '库存与齐套',
+  '/sop': '库存健康',
+  '/aps': '智能排产 APS',
+  '/decisions': '待拍板决策',
+  '/config': '系统配置',
+  '/governance': '治理与对账',
+};
+
 const ROUTE_QUESTIONS: Record<string, string[]> = {
   '/': [
-    '集团大盘 27w01 预测的依据是什么？采用了哪些模型？',
+    '将 SKU-1001 下周预测上调 20% 并模拟影响',
     'SKU-1001 的库存有多少？订单量是多少？有缺口吗？',
     '当前有哪些红灯异常工单？真正原因和解法是什么？',
-    '华东急单需要 SKU-1012 1200 箱，后天交货，能不能接？',
+    '查看 L10、L11、L12 产线当前负荷与在排工单情况',
   ],
   '/demand': [
+    '将 SKU-1001 下周预测上调 20% 并模拟影响',
     '集团大盘 27w01 预测的依据是什么？采用了哪些模型？',
-    'SKU-1001 的库存有多少？订单量是多少？有缺口吗？',
-    '未来 8 周产销供需缺口多少箱？哪一周缺口最大？',
+    '未来 8 周产销供需缺口多少？哪一周缺口最大？',
     '当前哪些 SKU 存在净需求缺口需要下发补产工单？',
+  ],
+  '/mps': [
+    '未来 8 周各产线（含 L10–L12）产能负荷与净缺口分布如何？',
+    '将 SKU-1001 下周预测上调 20% 并模拟影响',
+    '当前哪些 SKU 存在净需求缺口建议下发 MPS 补产工单？',
+    '如何通过单线加班或启用备线消化峰值产能缺口？',
+  ],
+  '/inventory': [
+    '全网六仓当前缺货高风险 SKU 与临期预警批次有哪些？',
+    '哪些工单因缺料被拦截？启用已审批替代料能解锁几单？',
+    'SKU-1001 的库存有多少？订单量是多少？有缺口吗？',
+    '当前库容偏满的仓库是哪些？怎么跨仓调拨降库？',
   ],
   '/sop': [
     'SKU-1001 的库存有多少？订单量是多少？有缺口吗？',
@@ -126,9 +199,15 @@ const ROUTE_QUESTIONS: Record<string, string[]> = {
   ],
   '/aps': [
     '当前有哪些红灯异常工单？真正原因和解法是什么？',
-    '山姆渠道急单需要酥心糖礼盒 800 箱，能不能接单？',
+    '查看 L10、L11、L12 产线当前负荷与在排工单情况',
     '帮我做排产前主数据与物料齐套排雷，有哪些漏配风险？',
-    '未来 8 周产销缺口怎么通过单线连轴加班或启用备线消化？',
+    '华东急单需要 SKU-1012 1200 箱，后天交货，能不能接？',
+  ],
+  '/decisions': [
+    '今日待拍板异常中，优先处理哪几项能最快提升 OTIF？',
+    '当前有哪些红灯异常工单？真正原因和解法是什么？',
+    '哪些缺料工单可立即启用替代料解锁排产？',
+    '将 SKU-1001 下周预测上调 20% 并模拟影响',
   ],
   '/governance': [
     'ERP 与 WMS 今日账实对账差异率多少？触发熔断了吗？',
@@ -141,7 +220,7 @@ const ROUTE_QUESTIONS: Record<string, string[]> = {
 function normalizeRoute(route: string): string {
   const [pathPart, queryPart] = route.split('?');
   const path = (pathPart || '/').replace(/\/+$/, '') || '/';
-  const valid = ['/', '/demand', '/sop', '/aps', '/config', '/governance'].includes(path) ? path : '/';
+  const valid = ['/', '/demand', '/mps', '/inventory', '/sop', '/aps', '/decisions', '/config', '/governance'].includes(path) ? path : '/';
   return queryPart ? `${valid}?${queryPart}` : valid;
 }
 
@@ -303,6 +382,9 @@ export default function AiSidebar() {
     exitGlobalSim,
     startEventSandbox,
     platformCaps,
+    currentUser,
+    refreshAll,
+    pushToast,
   } = useAppContext();
 
   const [wide, setWide] = useState(false);
@@ -310,15 +392,23 @@ export default function AiSidebar() {
   const [loading, setLoading] = useState(false);
   const [quickExpanded, setQuickExpanded] = useState(false);
   const [simulatingId, setSimulatingId] = useState<string | null>(null);
+  const [applyingDraftId, setApplyingDraftId] = useState<string | null>(null);
+  const [appliedDraftIds, setAppliedDraftIds] = useState<Record<string, boolean>>({});
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const speechSupported = typeof window !== 'undefined' && Boolean(
+    (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).SpeechRecognition ||
+    (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).webkitSpeechRecognition,
+  );
   const [messages, setMessages] = useState<ChatItem[]>([
     {
       id: 'welcome',
       role: 'bot',
       text:
         `### ${BRAND.name} · 智能产销决策助手\n` +
-        '- 实时直连经营总览、三仓库存效期、14 天智能排产与物料齐套台账，全站数字 100% 同口径。\n' +
+        '- 实时直连经营总览、全网六仓库存效期、12 条产线（L1–L12）智能排产与物料齐套台账，全站数字 100% 同口径。\n' +
         '- 每条结论均提供**可点击跳转的来源徽章**与**默认折叠的白盒算式依据**，并严守前 3 天冻结区安全红线。\n' +
-        '- 所有排产或插单建议均支持一键带入**模拟推演**，确认差值后再落库。',
+        '- 支持自然语言预测调数与模拟推演（如「将 SKU-1001 下周预测上调 20% 并模拟影响」），生成改前/改后确认卡，支持**一键入沙箱推演**或**确认执行生效**。',
     },
   ]);
 
@@ -482,15 +572,102 @@ export default function AiSidebar() {
     }
   };
 
-  const sendToSim = async (messageId: string, prompt: string) => {
+  const sendToSim = async (messageId: string, prompt: string, params?: Record<string, unknown>) => {
     const text = prompt.trim();
     if (!text || simulatingId) return;
     setSimulatingId(messageId);
     setAiOpen(false);
     if (simState.active) exitGlobalSim();
-    await startEventSandbox(text);
+    await startEventSandbox(text, params);
     setSimulatingId(null);
   };
+
+  const handleApplyDraft = async (messageId: string, draft: ActionDraft) => {
+    if (applyingDraftId || appliedDraftIds[messageId]) return;
+    const endpoint = draft.apply_payload?.endpoint || draft.endpoint;
+    const method = (draft.apply_payload?.method || draft.method || 'POST').toUpperCase();
+    const rawBody = draft.apply_payload?.body || draft.payload || {};
+    if (!endpoint) {
+      pushToast('warn', '该行动草案未包含可执行落库接口，请使用沙箱推演');
+      return;
+    }
+    setApplyingDraftId(messageId);
+    try {
+      const payload = {
+        ...rawBody,
+        actor: (rawBody.actor as string) || currentUser?.display_name || 'AI 助手确认执行',
+      };
+      if (method === 'PUT') {
+        await apiPut(endpoint, payload);
+      } else {
+        await apiPost(endpoint, payload);
+      }
+      setAppliedDraftIds((prev) => ({ ...prev, [messageId]: true }));
+      refreshAll();
+      pushToast('ok', `已执行生效：${draft.title}`);
+    } catch (e) {
+      pushToast('err', `执行失败：${e instanceof Error ? e.message : '请检查权限或参数后重试'}`);
+    } finally {
+      setApplyingDraftId(null);
+    }
+  };
+
+  const toggleVoiceInput = () => {
+    if (!speechSupported) return;
+    if (listening && recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      setListening(false);
+      return;
+    }
+    const WinSpeech = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const Ctor = WinSpeech.SpeechRecognition || WinSpeech.webkitSpeechRecognition;
+    if (!Ctor) return;
+    try {
+      const rec = new Ctor();
+      rec.lang = 'zh-CN';
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.onresult = (ev) => {
+        let transcript = '';
+        for (let idx = 0; idx < ev.results.length; idx += 1) {
+          transcript += ev.results[idx]?.[0]?.transcript || '';
+        }
+        if (transcript.trim()) {
+          setInput(transcript.trim());
+        }
+      };
+      rec.onerror = () => {
+        setListening(false);
+      };
+      rec.onend = () => {
+        setListening(false);
+      };
+      recognitionRef.current = rec;
+      setListening(true);
+      rec.start();
+    } catch {
+      setListening(false);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
 
   const handleJumpBadge = (badge: StructuredSourceBadge) => {
     const dest = normalizeRoute(`${badge.route}${badge.query || ''}`);
@@ -542,10 +719,13 @@ export default function AiSidebar() {
       </div>
 
       <div className="ai-ctx-bar">
+        <span className="pill pill-brand">{ROUTE_LABELS[normalizeRoute(pathname).split('?')[0]] || '经营总览'}</span>
         <span className="pill pill-neutral">版本 {version || 'v1.0'}</span>
-        <span className="pill pill-brand">{mode === 'base' ? '统计基线' : '当前调整'}</span>
+        <span className="pill pill-neutral">{mode === 'base' ? '统计基线' : '当前调整'}</span>
         <span className="pill pill-neutral">工厂 {factory === 'all' ? '全部' : factory}</span>
-        {pathname === '/demand' && <span className="pill pill-violet">{selectedSku}</span>}
+        {(pathname === '/demand' || pathname === '/mps' || pathname === '/inventory') && selectedSku && (
+          <span className="pill pill-violet">{selectedSku}</span>
+        )}
       </div>
 
       <div className="ai-body" ref={bodyRef}>
@@ -618,6 +798,88 @@ export default function AiSidebar() {
 
               {/* 正文分析 */}
               {m.text && <div className="ai-answer-body">{renderFormattedAnswer(m.text)}</div>}
+
+              {/* WP-10a 交互式行动确认卡片（改前/改后预览 + 一键入沙箱推演 + 确认执行生效） */}
+              {m.meta?.action_draft && (
+                <div className="ai-draft-card" data-ai-action-draft="1">
+                  <div className="ai-draft-head">
+                    <span className="pill pill-brand">待确认行动草案</span>
+                    <strong>{m.meta.action_draft.title}</strong>
+                  </div>
+                  {m.meta.action_draft.summary && (
+                    <div className="ai-draft-summary">{m.meta.action_draft.summary}</div>
+                  )}
+                  {(m.meta.action_draft.before_preview || m.meta.action_draft.after_preview) && (
+                    <div className="ai-draft-preview-grid">
+                      <div className="ai-draft-col is-before">
+                        <span className="ai-draft-col-label">
+                          {m.meta.action_draft.before_preview?.label || '调整前（基线）'}
+                        </span>
+                        <strong className="tnum">
+                          {fmtNum(m.meta.action_draft.before_preview?.forecast_qty ?? 0, 0)}{' '}
+                          {m.meta.action_draft.before_preview?.unit || '箱'}
+                        </strong>
+                        {m.meta.action_draft.before_preview?.main_line && (
+                          <small>
+                            主产线 {m.meta.action_draft.before_preview.main_line} · 现货{' '}
+                            {fmtNum(m.meta.action_draft.before_preview.on_hand_qty ?? 0, 0)}
+                          </small>
+                        )}
+                      </div>
+                      <div className="ai-draft-arrow" aria-hidden="true">→</div>
+                      <div className="ai-draft-col is-after">
+                        <span className="ai-draft-col-label">
+                          {m.meta.action_draft.after_preview?.label || '调整后（预览）'}
+                        </span>
+                        <strong className="tnum">
+                          {fmtNum(m.meta.action_draft.after_preview?.forecast_qty ?? 0, 0)}{' '}
+                          {m.meta.action_draft.after_preview?.unit || '箱'}
+                        </strong>
+                        <small className="tnum">
+                          {(m.meta.action_draft.after_preview?.delta_qty ?? 0) >= 0 ? '+' : ''}
+                          {fmtNum(m.meta.action_draft.after_preview?.delta_qty ?? 0, 0)}{' '}
+                          {m.meta.action_draft.after_preview?.unit || '箱'}
+                          {m.meta.action_draft.after_preview?.est_hours_delta !== undefined &&
+                            ` · 产线 ${m.meta.action_draft.after_preview.est_hours_delta >= 0 ? '+' : ''}${m.meta.action_draft.after_preview.est_hours_delta}h`}
+                        </small>
+                      </div>
+                    </div>
+                  )}
+                  {m.meta.action_draft.rationale && (
+                    <div className="ai-draft-rationale">{m.meta.action_draft.rationale}</div>
+                  )}
+                  <div className="ai-draft-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-soft"
+                      data-ai-draft-sandbox="1"
+                      disabled={simulatingId === m.id}
+                      onClick={() => {
+                        const d = m.meta!.action_draft!;
+                        const evText = d.sandbox_payload?.event_text || d.summary || d.title;
+                        void sendToSim(m.id, evText, d.sandbox_payload as Record<string, unknown> | undefined);
+                      }}
+                    >
+                      {simulatingId === m.id ? '推演中…' : '一键入沙箱推演'}
+                    </button>
+                    {(m.meta.action_draft.apply_payload?.endpoint || m.meta.action_draft.endpoint) && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        data-ai-draft-apply="1"
+                        disabled={applyingDraftId === m.id || Boolean(appliedDraftIds[m.id])}
+                        onClick={() => void handleApplyDraft(m.id, m.meta!.action_draft!)}
+                      >
+                        {appliedDraftIds[m.id]
+                          ? '✓ 已确认执行生效'
+                          : applyingDraftId === m.id
+                            ? '执行中…'
+                            : '确认执行生效'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* 内联 Recharts 迷你图表 */}
               {m.meta?.chart_spec && <InlineChart spec={m.meta.chart_spec} />}
@@ -765,13 +1027,28 @@ export default function AiSidebar() {
         <input
           className="text-input"
           style={{ flex: 1 }}
-          placeholder="问全网库存、任意 SKU 急单、红灯工单根因或 8 周供需..."
+          placeholder="问全网库存、L10-L12 产线、预测调数（如「将 SKU-1001 下周预测上调 20% 并模拟影响」）..."
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') void sendQuestion(input);
           }}
         />
+        <button
+          type="button"
+          className={`btn btn-sm ai-voice-btn ${listening ? 'is-listening' : ''}`}
+          data-ai-voice-btn="1"
+          disabled={!speechSupported || loading}
+          onClick={toggleVoiceInput}
+          title={
+            speechSupported
+              ? (listening ? '点击停止语音输入' : '点击使用中文语音输入（Web Speech API）')
+              : '当前浏览器不支持 Web Speech 语音输入'
+          }
+          aria-label="语音输入"
+        >
+          {listening ? '⏹' : '🎙'}
+        </button>
         <button className="btn btn-primary" disabled={loading || !input.trim()} onClick={() => void sendQuestion(input)}>
           {loading ? '核查中…' : '发送'}
         </button>

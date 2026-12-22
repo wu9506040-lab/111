@@ -86,6 +86,7 @@ INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
         "calendar_profile": "cn_fmcg_retail",
         "default_uom": {
             "base_uom": "箱",
+            "base_unit": "箱",
             "scale_uom": "万箱",
             "scale_divisor": 10000,
             "currency_symbol": "¥",
@@ -157,6 +158,18 @@ INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
                 "当前红灯异常工单的真正根因和可执行解法是什么？",
                 "哪些产线实际节拍偏离标准节拍，建议立即校准并滚动重排？",
             ],
+            "/mps": [
+                "未来 8 周各主产线（含 L10–L12）产能负荷与净缺口分布如何？",
+                "将 SKU-1001 下周预测上调 20% 并模拟影响",
+            ],
+            "/inventory": [
+                "全网六仓当前缺货高风险 SKU 与临期预警批次有哪些？",
+                "哪些缺料工单可一键启用替代料解锁排产？",
+            ],
+            "/decisions": [
+                "今日待拍板异常决策清单中，优先处理哪几项能最快拉升 OTIF？",
+                "汇总本周期跨部门偏差归因与高优先级整改动作",
+            ],
         },
     },
     "discrete_mfg": {
@@ -167,6 +180,7 @@ INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
         "calendar_profile": "cn_industrial_b2b",
         "default_uom": {
             "base_uom": "件",
+            "base_unit": "件",
             "scale_uom": "万件",
             "scale_divisor": 10000,
             "currency_symbol": "¥",
@@ -236,6 +250,18 @@ INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
                 "当前有哪些工单受治具/人力副资源或物料 ETA 约束延期？",
                 "哪些产线实际节拍与标准节拍偏差超过 5%，建议校准重排？",
             ],
+            "/mps": [
+                "未来 8 周总装与 SMT 产线负荷缺口集中在哪些周次？",
+                "将 SKU-1001 下周预测上调 20% 并模拟影响",
+            ],
+            "/inventory": [
+                "哪些核心元器件存在齐套缺口？替代料可释放多少张工单？",
+                "当前各分仓库龄超期与安全库存预警明细是什么？",
+            ],
+            "/decisions": [
+                "今日待拍板异常中，哪些缺料或治具冲突影响大客户交付？",
+                "汇总本周期供应、排产与制造执行偏差归因",
+            ],
         },
     },
     "process_chem": {
@@ -246,6 +272,7 @@ INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
         "calendar_profile": "cn_industrial_b2b",
         "default_uom": {
             "base_uom": "吨",
+            "base_unit": "吨",
             "scale_uom": "千吨",
             "scale_divisor": 1000,
             "currency_symbol": "¥",
@@ -314,6 +341,18 @@ INDUSTRY_PACKS: dict[str, dict[str, Any]] = {
                 "如何合并同色系/同配方连续炉次，减少洗釜换型损失？",
                 "哪些产线实际收率与节拍偏离标准，建议立即校准重排？",
             ],
+            "/mps": [
+                "未来 8 周主装置负荷与各牌号需求缺口是多少吨？",
+                "将 SKU-1001 下周预测上调 20% 并模拟影响",
+            ],
+            "/inventory": [
+                "当前储罐/分仓安全库存水位与待化验放行批次分布如何？",
+                "哪些单体/助剂缺口阻塞了近两周连续炉次排产？",
+            ],
+            "/decisions": [
+                "今日待拍板异常中，非计划检修和缺料各自影响多少产出？",
+                "汇总本周期洗釜换型损耗与跨部门偏差归因",
+            ],
         },
     },
 }
@@ -380,9 +419,12 @@ def get_platform_capabilities(conn: sqlite3.Connection) -> dict[str, Any]:
 
     uom = dict(pack["default_uom"])
     if isinstance(uom_overrides, dict):
-        for k in ("base_uom", "scale_uom", "scale_divisor", "rate_uom", "currency_symbol", "currency_scale_label", "currency_unit", "truck_uom_label"):
+        for k in ("base_uom", "base_unit", "scale_uom", "scale_divisor", "rate_uom", "currency_symbol", "currency_scale_label", "currency_unit", "truck_uom_label"):
             if k in uom_overrides and uom_overrides[k] not in (None, ""):
                 uom[k] = uom_overrides[k]
+    if "base_unit" in uom and uom["base_unit"] and "base_uom" not in (uom_overrides or {}):
+        uom["base_uom"] = uom["base_unit"]
+    uom["base_unit"] = uom.get("base_uom", "箱")
     uom.setdefault("rate_uom", f"{uom.get('base_uom', '箱')}/h")
     uom.setdefault("currency_unit", uom.get("currency_scale_label", "万元"))
 
@@ -406,10 +448,14 @@ def get_platform_capabilities(conn: sqlite3.Connection) -> dict[str, Any]:
             "label": pack["label"],
             "short_label": pack["short_label"],
             "description": pack["description"],
+            "base_unit": uom["base_unit"],
         },
         "pack_label": pack["label"],
         "pack_short_label": pack["short_label"],
         "pack_description": pack["description"],
+        "base_unit": uom["base_unit"],
+        "radar_title": f"行业情报雷达 · {pack['label']}",
+        "radar_subtitle": pack["terminology"].get("intel_radar_subtitle", ""),
         "calendar_profile": pack["calendar_profile"],
         "capabilities": capabilities,
         "capability_catalog": catalog_enriched,

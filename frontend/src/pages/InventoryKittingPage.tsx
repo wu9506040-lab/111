@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiGet } from '../api/client';
-import { useAppContext } from '../store/AppContext';
+import { TermTip } from '../components/TermTip';
+import { useAppContext, useUnitConfig } from '../store/AppContext';
 
 interface KittingJob {
   mo_id: string;
@@ -64,16 +65,25 @@ function fmtNum(v: number | null | undefined, digits = 0): string {
   return n.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
+function lineNaturalOrder(code: string | null | undefined): number {
+  const m = String(code || '').match(/\d+/);
+  return m ? Number(m[0]) : 999;
+}
+
+const STOCK_PAGE_SIZE = 20;
+
 export default function InventoryKittingPage() {
   const navigate = useNavigate();
+  const { baseUom: _uom } = useUnitConfig();
   const { factory, refreshTick } = useAppContext();
   const [jobs, setJobs] = useState<KittingJob[]>([]);
   const [expiryRows, setExpiryRows] = useState<ExpiryRow[]>([]);
   const [expirySummary, setExpirySummary] = useState<{ at_risk_qty?: number; clearance_recovery_wan?: number }>({});
   const [qmsLots, setQmsLots] = useState<QmsLot[]>([]);
   const [invRows, setInvRows] = useState<InventoryRow[]>([]);
+  const [stockPage, setStockPage] = useState(1);
   const [loading, setLoading] = useState(true);
-  const [kitFilter, setKitFilter] = useState<'all' | 'shortage' | 'ok'>('all');
+  const [kitFilter, setKitFilter] = useState<'all' | 'shortage' | 'partial' | 'ok'>('all');
   const [rightTab, setRightTab] = useState<'expiry' | 'qms' | 'stock'>('expiry');
 
   const loadAll = useCallback(async () => {
@@ -95,37 +105,78 @@ export default function InventoryKittingPage() {
           rows?: ExpiryRow[];
         }>('/sop/expiry-clearance', { factory }).catch(() => ({})),
         apiGet<{
-          products?: Array<{ sku_id: string; sku_name: string; category?: string; stock_qty?: number; in_transit?: number; safety_stock?: number; forecast_qty?: number }>;
-        }>('/sop/overview', { factory }).catch(() => ({})),
+          products?: Array<{
+            sku_id: string;
+            sku_name: string;
+            category?: string;
+            on_hand?: number;
+            stock_qty?: number;
+            in_transit?: number;
+            safety_stock?: number;
+            avg_wk_demand?: number;
+            forecast_qty?: number;
+            dos_days?: number;
+            status?: string;
+          }>;
+        }>('/sop/health', { factory }).catch(() =>
+          apiGet<{
+            products?: Array<{
+              sku_id: string;
+              sku_name: string;
+              category?: string;
+              stock_qty?: number;
+              in_transit?: number;
+              safety_stock?: number;
+              forecast_qty?: number;
+            }>;
+          }>('/sop/overview', { factory }).catch(() => ({})),
+        ),
       ]);
       setJobs(apsRes?.active_plan?.items || []);
       const exp = expRes as { summary?: { near_expiry_total_qty?: number; at_risk_expiry_qty?: number; clearance_recovery_wan?: number }; items?: ExpiryRow[]; rows?: ExpiryRow[] };
       const eItems = exp?.items || exp?.rows || [];
       setExpiryRows(eItems);
       setExpirySummary({
-        at_risk_qty: exp?.summary?.at_risk_expiry_qty ?? exp?.summary?.near_expiry_total_qty ?? eItems.reduce((s, r) => s + Number(r.at_risk_expiry_qty ?? r.at_risk_expiry_qty ?? r.near_expiry_qty ?? 0), 0),
+        at_risk_qty: exp?.summary?.at_risk_expiry_qty ?? exp?.summary?.near_expiry_total_qty ?? eItems.reduce((s, r) => s + Number(r.at_risk_expiry_qty ?? r.near_expiry_qty ?? 0), 0),
         clearance_recovery_wan: exp?.summary?.clearance_recovery_wan ?? eItems.reduce((s, r) => s + Number(r.clearance_recovery_yuan || 0), 0) / 10000,
       });
       const ec = apsRes?.active_plan?.enterprise_constraints;
       setQmsLots(ec?.qms_and_scrap?.holds || ec?.qms_quarantine?.items || ec?.qms_quarantine?.lots || []);
-      const h = healthRes as { products?: Array<{ sku_id: string; sku_name: string; category?: string; stock_qty?: number; in_transit?: number; safety_stock?: number; forecast_qty?: number }> };
+      const h = healthRes as {
+        products?: Array<{
+          sku_id: string;
+          sku_name: string;
+          category?: string;
+          on_hand?: number;
+          stock_qty?: number;
+          in_transit?: number;
+          safety_stock?: number;
+          avg_wk_demand?: number;
+          forecast_qty?: number;
+          dos_days?: number;
+          status?: string;
+        }>;
+      };
       const mappedStock: InventoryRow[] = (h?.products || []).map((pr) => {
-        const stock = Number(pr.stock_qty || 0);
-        const safety = Number(pr.safety_stock || 0);
-        const fc = Number(pr.forecast_qty || 0);
-        const dos = fc > 0 ? Number(((stock / fc) * 30).toFixed(1)) : 0;
+        const stock = Number(pr.on_hand ?? pr.stock_qty ?? 0);
+        const safety = Number(pr.safety_stock ?? 0);
+        const fc4w = Number(pr.forecast_qty ?? (pr.avg_wk_demand ? pr.avg_wk_demand * 4 : 0));
+        // 严格读取后端 SSOT dos_days（与 /sop 0.0 天对齐），兜底按 4 周 / 28 天计算
+        const dos = typeof pr.dos_days === 'number' && Number.isFinite(pr.dos_days)
+          ? Number(pr.dos_days.toFixed(1))
+          : (fc4w > 0 ? Number((stock / (fc4w / 28)).toFixed(1)) : 0);
         return {
           sku_id: pr.sku_id,
           sku_name: pr.sku_name,
           warehouse: '全网合计',
           on_hand: stock,
-          on_hand_qty: stock,
           safety_stock: safety,
           dos_days: dos,
-          status: stock < safety ? '低于安全线' : '健康',
+          status: pr.status || (stock < safety ? '低于安全线' : '健康'),
         };
       });
-      setInvRows(mappedStock.slice(0, 60));
+      setInvRows(mappedStock);
+      setStockPage(1);
     } finally {
       setLoading(false);
     }
@@ -139,16 +190,42 @@ export default function InventoryKittingPage() {
     () => jobs.filter((j) => String(j.kitting_status || '').includes('缺') || Boolean(j.shortage_material)),
     [jobs],
   );
+  const partialJobs = useMemo(
+    () => jobs.filter((j) => !String(j.kitting_status || '').includes('缺') && !Boolean(j.shortage_material) && String(j.kitting_status || '').includes('部分')),
+    [jobs],
+  );
+  const fullKittedJobs = useMemo(
+    () => jobs.filter((j) => !String(j.kitting_status || '').includes('缺') && !Boolean(j.shortage_material) && !String(j.kitting_status || '').includes('部分')),
+    [jobs],
+  );
   const kittingRate = useMemo(() => {
     if (!jobs.length) return 100;
-    return ((jobs.length - shortageJobs.length) / jobs.length) * 100;
-  }, [jobs, shortageJobs]);
+    // 严格按完全齐套计齐套率，「部分齐套」单独统计，绝不计作 100% 齐套
+    return (fullKittedJobs.length / jobs.length) * 100;
+  }, [jobs, fullKittedJobs]);
 
   const filteredJobs = useMemo(() => {
-    if (kitFilter === 'shortage') return shortageJobs;
-    if (kitFilter === 'ok') return jobs.filter((j) => !String(j.kitting_status || '').includes('缺'));
-    return jobs;
-  }, [jobs, shortageJobs, kitFilter]);
+    const base = kitFilter === 'shortage'
+      ? shortageJobs
+      : kitFilter === 'partial'
+        ? partialJobs
+        : kitFilter === 'ok'
+          ? fullKittedJobs
+          : jobs;
+    return [...base].sort((a, b) => {
+      const la = lineNaturalOrder(a.line_code);
+      const lb = lineNaturalOrder(b.line_code);
+      if (la !== lb) return la - lb;
+      return String(a.due_date || '').localeCompare(String(b.due_date || '')) || String(a.mo_id || '').localeCompare(String(b.mo_id || ''));
+    });
+  }, [jobs, shortageJobs, partialJobs, fullKittedJobs, kitFilter]);
+
+  const totalStockPages = Math.max(1, Math.ceil(invRows.length / STOCK_PAGE_SIZE));
+  const pagedInvRows = useMemo(() => {
+    const safePage = Math.min(Math.max(1, stockPage), totalStockPages);
+    const start = (safePage - 1) * STOCK_PAGE_SIZE;
+    return invRows.slice(start, start + STOCK_PAGE_SIZE);
+  }, [invRows, stockPage, totalStockPages]);
 
   const activeQms = useMemo(
     () => qmsLots.filter((l) => String(l.status || '').toUpperCase().includes('QUARANTIN') || String(l.status || '').includes('隔离')),
@@ -163,7 +240,7 @@ export default function InventoryKittingPage() {
     <div className="v136-page" data-page-id="inventory">
       <div className="v136-toolbar">
         <div className="v136-toolbar-left">
-          <span className="v136-page-badge">库存齐套 · 物料 ATP + 效期红线 + QMS 隔离</span>
+          <span className="v136-page-badge">库存齐套 · 物料 <TermTip term="ATP" label="ATP" /> + 效期红线 + <TermTip term="QMS" label="QMS" /> 隔离</span>
           <span className="v136-toolbar-sub">一屏核查工单齐套率、临期涉险销售金额与质检放行状态</span>
         </div>
         <div className="v136-toolbar-right">
@@ -182,24 +259,24 @@ export default function InventoryKittingPage() {
           <div className="v136-kpi-val tnum" style={{ color: kittingRate >= 95 ? '#15803d' : '#b45309' }}>
             {fmtNum(kittingRate, 1)}%
           </div>
-          <div className="v136-kpi-sub">完全齐套 {jobs.filter((j) => (j.kitting_status || '').includes('齐套') && !(j.kitting_status || '').includes('部分')).length} · 部分齐套 {jobs.filter((j) => (j.kitting_status || '').includes('部分')).length} / 共 {jobs.length} 笔</div>
+          <div className="v136-kpi-sub">完全齐套 {fullKittedJobs.length} · 部分齐套 {partialJobs.length} · 缺料 {shortageJobs.length} / 共 {jobs.length} 笔</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">缺料阻塞工单</div>
           <div className="v136-kpi-val tnum" style={{ color: shortageJobs.length > 0 ? '#dc2626' : '#15803d' }}>
             {shortageJobs.length} 笔
           </div>
-          <div className="v136-kpi-sub">支持在途 ATP 时间窗自动解锁与替代料评估</div>
+          <div className="v136-kpi-sub">支持在途 <TermTip term="ATP" label="ATP" /> 时间窗自动解锁与替代料评估</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">临期效期预警 / 清仓回笼</div>
           <div className="v136-kpi-val tnum" style={{ color: Number(expirySummary.at_risk_qty || 0) > 0 ? '#b45309' : '#15803d' }}>
-            {fmtNum(expirySummary.at_risk_qty ?? 0)} 箱 · ¥{fmtNum(expirySummary.clearance_recovery_wan ?? 0, 1)} 万
+            {fmtNum(expirySummary.at_risk_qty ?? 0)} {_uom} · ¥{fmtNum(expirySummary.clearance_recovery_wan ?? 0, 1)} 万
           </div>
           <div className="v136-kpi-sub">按涉险销售金额与清仓回笼现金双口径核算</div>
         </div>
         <div className="v136-kpi-card">
-          <div className="v136-kpi-label">QMS 质量隔离批次</div>
+          <div className="v136-kpi-label"><TermTip term="QMS" label="QMS" /> 质量隔离批次</div>
           <div className="v136-kpi-val tnum" style={{ color: activeQms.length > 0 ? '#b91c1c' : '#15803d' }}>
             {activeQms.length} 批
           </div>
@@ -212,9 +289,9 @@ export default function InventoryKittingPage() {
           <div className="v136-card-head">
             <h3>工单物料齐套监控（{filteredJobs.length} 笔）</h3>
             <div className="seg-group">
-              {(['all', 'shortage', 'ok'] as const).map((k) => (
+              {(['all', 'shortage', 'partial', 'ok'] as const).map((k) => (
                 <button key={k} type="button" className={`seg-btn ${kitFilter === k ? 'active' : ''}`} onClick={() => setKitFilter(k)}>
-                  {k === 'all' ? '全部' : k === 'shortage' ? `缺料(${shortageJobs.length})` : '已齐套'}
+                  {k === 'all' ? '全部' : k === 'shortage' ? `缺料(${shortageJobs.length})` : k === 'partial' ? `部分齐套(${partialJobs.length})` : `完全齐套(${fullKittedJobs.length})`}
                 </button>
               ))}
             </div>
@@ -228,12 +305,13 @@ export default function InventoryKittingPage() {
                   <th className="num" style={{ whiteSpace: 'nowrap' }}>计划量</th>
                   <th style={{ whiteSpace: 'nowrap' }}>交期</th>
                   <th>齐套状态</th>
-                  <th>在途解锁 / QMS</th>
+                  <th>在途解锁 (<TermTip term="ATP" label="ATP" />) / <TermTip term="QMS" label="QMS" /></th>
                 </tr>
               </thead>
               <tbody>
                 {filteredJobs.map((j) => {
-                  const bad = String(j.kitting_status || '').includes('缺') || Number(j.qms_quarantined_qty || 0) > 0;
+                  const isShort = String(j.kitting_status || '').includes('缺') || Boolean(j.shortage_material) || Number(j.qms_quarantined_qty || 0) > 0;
+                  const isPartial = !isShort && String(j.kitting_status || '').includes('部分');
                   return (
                     <tr key={j.mo_id}>
                       <td className="tnum" style={{ fontWeight: 600 }}>{j.mo_id}</td>
@@ -244,7 +322,7 @@ export default function InventoryKittingPage() {
                       <td className="num tnum" style={{ whiteSpace: 'nowrap' }}>{fmtNum(j.plan_qty)}</td>
                       <td className="tnum" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>{String(j.due_date || '').slice(5)}</td>
                       <td>
-                        <span className={`v136-status ${bad ? 'is-risk' : 'is-ok'}`}>{j.kitting_status || '齐套'}</span>
+                        <span className={`v136-status ${isShort ? 'is-risk' : isPartial ? 'is-warn' : 'is-ok'}`}>{j.kitting_status || '齐套'}</span>
                       </td>
                       <td style={{ fontSize: 11.5, color: '#475569' }}>
                         {j.qms_quarantined_qty ? `QMS 隔离 ${fmtNum(j.qms_quarantined_qty)} (${j.qms_quarantined_item || ''})` : j.atp_unlock_date ? `ATP ${j.atp_unlock_date}` : '正常可用'}
@@ -259,7 +337,7 @@ export default function InventoryKittingPage() {
 
         <div className="v136-card">
           <div className="v136-card-head">
-            <h3>效期红线 / QMS 隔离 / 成品水位</h3>
+            <h3>效期红线 / <TermTip term="QMS" label="QMS" /> 隔离 / 成品水位</h3>
             <div className="seg-group">
               <button type="button" className={`seg-btn ${rightTab === 'expiry' ? 'active' : ''}`} onClick={() => setRightTab('expiry')}>
                 临期效期 ({expiryRows.length})
@@ -279,7 +357,7 @@ export default function InventoryKittingPage() {
                   <tr>
                     <th>商品 / 渠道</th>
                     <th className="num">剩余效期</th>
-                    <th className="num">临期量(箱)</th>
+                    <th className="num">临期量({_uom})</th>
                     <th className="num">清仓回笼</th>
                     <th>状态</th>
                   </tr>
@@ -335,34 +413,49 @@ export default function InventoryKittingPage() {
             )}
 
             {rightTab === 'stock' && (
-              <table className="v136-table">
-                <thead>
-                  <tr>
-                    <th>商品 / 仓库</th>
-                    <th className="num">现有库存</th>
-                    <th className="num">安全库存</th>
-                    <th className="num">可售天数</th>
-                    <th>健康状态</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {invRows.map((r, idx) => (
-                    <tr key={`${r.sku_id}-${r.warehouse || idx}`}>
-                      <td>
-                        <div style={{ fontWeight: 500 }}>{r.sku_name}</div>
-                        <div style={{ fontSize: 11, color: '#64748b' }}>{r.sku_id} · {r.warehouse || '全网'}</div>
-                      </td>
-                      <td className="num tnum">{fmtNum(r.on_hand)}</td>
-                      <td className="num tnum">{fmtNum(r.safety_stock)}</td>
-                      <td className="num tnum">{fmtNum(r.dos_days, 1)} 天</td>
-                      <td><span className={`v136-status ${String(r.status || '').includes('缺') || String(r.status || '').includes('低') ? 'is-risk' : 'is-ok'}`}>{r.status || '健康'}</span></td>
+              <>
+                <table className="v136-table">
+                  <thead>
+                    <tr>
+                      <th>商品 / 仓库</th>
+                      <th className="num">现有库存</th>
+                      <th className="num">安全库存</th>
+                      <th className="num">可售天数 (<TermTip term="DOS" label="DOS" />)</th>
+                      <th>健康状态</th>
                     </tr>
-                  ))}
-                  {invRows.length === 0 && (
-                    <tr><td colSpan={5} style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>暂无成品库存水位数据</td></tr>
-                  )}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {pagedInvRows.map((r, idx) => (
+                      <tr key={`${r.sku_id}-${r.warehouse || idx}`}>
+                        <td>
+                          <div style={{ fontWeight: 500 }}>{r.sku_name}</div>
+                          <div style={{ fontSize: 11, color: '#64748b' }}>{r.sku_id} · {r.warehouse || '全网'}</div>
+                        </td>
+                        <td className="num tnum">{fmtNum(r.on_hand)}</td>
+                        <td className="num tnum">{fmtNum(r.safety_stock)}</td>
+                        <td className="num tnum">{fmtNum(r.dos_days, 1)} 天</td>
+                        <td><span className={`v136-status ${String(r.status || '').includes('缺') || String(r.status || '').includes('低') ? 'is-risk' : String(r.status || '').includes('临期') || String(r.status || '').includes('积压') ? 'is-warn' : 'is-ok'}`}>{r.status || '健康'}</span></td>
+                      </tr>
+                    ))}
+                    {invRows.length === 0 && (
+                      <tr><td colSpan={5} style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>暂无成品库存水位数据</td></tr>
+                    )}
+                  </tbody>
+                </table>
+                {invRows.length > STOCK_PAGE_SIZE && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 10px', borderTop: '1px solid #e2e8f0', fontSize: 12, color: '#475569' }}>
+                    <span className="tnum">第 {stockPage} / {totalStockPages} 页 · 全量共 {invRows.length} 款 SKU</span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button type="button" className="btn btn-xs" disabled={stockPage <= 1} onClick={() => setStockPage((p) => Math.max(1, p - 1))}>
+                        上一页
+                      </button>
+                      <button type="button" className="btn btn-xs" disabled={stockPage >= totalStockPages} onClick={() => setStockPage((p) => Math.min(totalStockPages, p + 1))}>
+                        下一页
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>

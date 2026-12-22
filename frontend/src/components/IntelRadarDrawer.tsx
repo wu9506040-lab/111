@@ -62,12 +62,20 @@ export interface IntelSummary {
   }[];
   categories?: string[];
   readonly?: boolean;
+  pack_id?: string;
+  pack_label?: string;
+  radar_title?: string;
+  radar_subtitle?: string;
   isolation_note?: string;
 }
 
 export interface IntelFeedResponse {
   items: IntelItem[];
   summary: IntelSummary;
+  active_pack_id?: string;
+  pack_label?: string;
+  radar_title?: string;
+  radar_subtitle?: string;
   batch_id?: string;
   generated_at?: string;
   refreshed?: unknown;
@@ -105,7 +113,7 @@ export default function IntelRadarDrawer({
   onClose: () => void;
   onSummary?: (summary: IntelSummary) => void;
 }) {
-  const { importBasketItems, pushToast } = useAppContext();
+  const { importBasketItems, pushToast, platformCaps } = useAppContext();
   const [feed, setFeed] = useState<IntelFeedResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -140,7 +148,7 @@ export default function IntelRadarDrawer({
     if (!open) return;
     void loadFeed(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, platformCaps?.active_pack_id]);
 
   const items = feed?.items || [];
   const summary = feed?.summary;
@@ -191,13 +199,24 @@ export default function IntelRadarDrawer({
 
   const sourceStatus = summary?.source_status || 'offline_fallback';
   const isLive = Boolean(summary?.is_live);
+  const packLabel = feed?.pack_label || summary?.pack_label || platformCaps?.active_pack?.name || '当前行业';
+  const radarTitle =
+    feed?.radar_title ||
+    summary?.radar_title ||
+    platformCaps?.radar_title ||
+    (platformCaps?.active_pack?.name ? `行业情报雷达 · ${platformCaps.active_pack.name}` : '行业情报雷达');
+  const radarSubtitle =
+    feed?.radar_subtitle ||
+    summary?.radar_subtitle ||
+    platformCaps?.radar_subtitle ||
+    '自动搜集行业原料价格、物流供应、政策监管与需求异动；仅供研判，不自动改写正式预测与排产';
 
   return (
     <SlideDrawer
       open={open}
       onClose={onClose}
-      title="行业情报雷达 · 食品快消"
-      subtitle="自动搜集原料价格、冷链物流、政策监管、节令消费与竞品动态；仅供研判，不自动改写正式预测与排产"
+      title={radarTitle}
+      subtitle={radarSubtitle}
       width={640}
       headerExtra={
         <button
@@ -224,7 +243,7 @@ export default function IntelRadarDrawer({
           </div>
         )}
 
-        {loading && !feed && <div className="wx-empty">正在搜集食品快消行业最新资讯并做相关性与风险研判…</div>}
+        {loading && !feed && <div className="wx-empty">正在搜集{packLabel}最新资讯并做相关性与风险研判…</div>}
 
         {summary && (
           <>

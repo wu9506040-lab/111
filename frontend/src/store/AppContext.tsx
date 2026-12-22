@@ -62,10 +62,14 @@ export interface PlatformCapabilitiesData {
   active_pack_id: string;
   active_pack: IndustryPackSummary;
   available_packs: IndustryPackSummary[];
+  base_unit?: string;
+  radar_title?: string;
+  radar_subtitle?: string;
   capabilities: Record<string, boolean>;
   capability_catalog: PlatformCapabilityCatalogItem[];
   uom: {
     base_uom: string;
+    base_unit?: string;
     alt_uom?: string;
     rate_uom: string;
     currency_symbol: string;
@@ -1497,15 +1501,20 @@ export function useFactoryLabel(): (code: string | null | undefined) => string {
 /** 动态返回当前行业包计量单位与币种（绝不硬编码“箱”）。 */
 export function useUnitConfig() {
   const { platformCaps, meta } = useAppContext();
-  return useMemo(
-    () => ({
-      baseUom: platformCaps?.uom?.base_uom || meta?.policy_ui?.primary_unit || '箱',
-      rateUom: platformCaps?.uom?.rate_uom || `${platformCaps?.uom?.base_uom || '箱'}/h`,
+  return useMemo(() => {
+    const baseUom =
+      platformCaps?.uom?.base_uom ||
+      platformCaps?.uom?.base_unit ||
+      platformCaps?.base_unit ||
+      meta?.policy_ui?.primary_unit ||
+      '箱';
+    return {
+      baseUom,
+      rateUom: platformCaps?.uom?.rate_uom || `${baseUom}/h`,
       currencySymbol: platformCaps?.uom?.currency_symbol || '¥',
       currencyUnit: platformCaps?.uom?.currency_unit || '万元',
-    }),
-    [platformCaps?.uom, meta?.policy_ui?.primary_unit],
-  );
+    };
+  }, [platformCaps?.uom, platformCaps?.base_unit, meta?.policy_ui?.primary_unit]);
 }
 
 /** 动态返回当前行业包术语映射（如“效期/批次”“换线/CIP”等）。 */

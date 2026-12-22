@@ -234,8 +234,9 @@ def test_v74_factory_fk_units_and_uncensored_clean(isolated_app):
     dg_ov = client.get("/api/v1/aps/overview?factory=DG&horizon_days=14", headers=hdr).json()["data"]
     fs_ov = client.get("/api/v1/aps/overview?factory=FS&horizon_days=14", headers=hdr).json()["data"]
     n_all = len(all_ov["active_plan"]["items"])
-    n_sum = len(dg_ov["active_plan"]["items"]) + len(fs_ov["active_plan"]["items"])
-    assert n_all == n_sum and n_all > 0, f"分厂筛选漏单: all={n_all} dg+fs={n_sum}"
+    sz_ov = client.get("/api/v1/aps/overview?factory=SZ&horizon_days=14", headers=hdr).json()["data"]
+    n_sum = len(dg_ov["active_plan"]["items"]) + len(fs_ov["active_plan"]["items"]) + len(sz_ov["active_plan"]["items"])
+    assert n_all == n_sum and n_all > 0, f"分厂筛选漏单: all={n_all} dg+fs+sz={n_sum}"
 
     # 全库底表无「数字+件」残留，活动 E17 与 BOM 备注均为「箱」
     with db_session(db_file) as conn:

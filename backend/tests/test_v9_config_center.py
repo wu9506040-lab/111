@@ -353,7 +353,9 @@ def test_v9_tooltip_metrics_cost_rate_and_legacy_change_request_guard(isolated_a
     assert float(k["inventory_slow_value"]) < float(k["inventory_value"])
     # 库存健康五色占比分母必须等于 SKU×仓组合数，所有分仓 Top SKU 占比均已计算
     total_slots = int(sop["kpis"]["health_total_slots"])
-    assert total_slots == sum(int(b["count"]) for b in sop["kpis"]["health_buckets"]) == 78
+    expected_slots = len(sop["products"]) * len(sop["warehouses"])
+    assert total_slots == sum(int(b["count"]) for b in sop["kpis"]["health_buckets"]) == expected_slots
+    assert total_slots >= 78
     assert abs(sum(float(b["pct"]) for b in sop["kpis"]["health_buckets"]) - 100.0) <= 0.2
     for w in sop["warehouses"]:
         for ts in w.get("top_skus") or []:

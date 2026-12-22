@@ -60,37 +60,58 @@ def _record_cb_failure(reason: str) -> None:
         _cb_open_until = time.monotonic() + _CB_COOLDOWN_SEC
 
 
+def is_llm_endpoint_reachable(base_url: str, *, timeout: float = 1.0) -> tuple[bool, str]:
+    """快速 TCP 连通性预检（≤1s），防止上游 LLM 不可达时阻塞 25s+。"""
+    url = (base_url or "").strip()
+    if not url:
+        return False, "empty_base_url"
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").strip()
+    if not host:
+        return False, "invalid_host"
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True, ""
+    except OSError as exc:
+        return False, f"tcp_unreachable:{type(exc).__name__}"
+
+
 def _post_with_retry(
     endpoint: str,
     *,
     headers: dict[str, str],
     payload: dict[str, Any],
     timeout: float,
-    max_retries: int = 2,
+    max_retries: int = 1,
 ) -> tuple[dict[str, Any] | None, str]:
-    """带指数退避重试与熔断保护的统一 OpenAI 兼容请求发送器。"""
+    """带指数退避重试与熔断保护的统一 OpenAI 兼容请求发送器（连接失败快速降级）。"""
     if time.monotonic() < _cb_open_until:
         return None, f"circuit_breaker_open ({_cb_last_error})"
 
     last_err = ""
     for attempt in range(max_retries + 1):
         try:
-            with httpx.Client(timeout=httpx.Timeout(timeout, connect=5.0)) as client:
+            with httpx.Client(timeout=httpx.Timeout(timeout, connect=1.5)) as client:
                 resp = client.post(endpoint, headers=headers, json=payload)
             if resp.status_code == 200:
                 _record_cb_success()
                 return resp.json(), ""
             if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_retries:
                 last_err = f"HTTP_{resp.status_code}"
-                time.sleep(0.35 * (2 ** attempt))
+                time.sleep(0.25 * (2 ** attempt))
                 continue
             last_err = f"HTTP_{resp.status_code}: {resp.text[:120]}"
+            _record_cb_failure(last_err)
+            return None, last_err
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            last_err = f"{type(exc).__name__}"
             _record_cb_failure(last_err)
             return None, last_err
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             last_err = f"{type(exc).__name__}"
             if attempt < max_retries:
-                time.sleep(0.35 * (2 ** attempt))
+                time.sleep(0.25 * (2 ** attempt))
                 continue
             _record_cb_failure(last_err)
             return None, last_err

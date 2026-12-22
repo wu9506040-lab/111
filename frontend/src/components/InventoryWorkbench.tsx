@@ -236,7 +236,7 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
     if (!detail) return;
     const qty = Number(ssVal);
     if (!Number.isFinite(qty) || qty < 0) {
-      pushToast('warn', '请输入有效的安全库存箱数');
+      pushToast('warn', `请输入有效的安全库存${_uom}数`);
       return;
     }
     setBusy('ss');
@@ -330,7 +330,7 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
               <span>库存 SKU</span><strong className="tnum">{fmtNum(data.macro.sku_count, 0)}</strong><small>含停产清库余量</small>
             </div>
             <div className="v3-wb-macro-card">
-              <span>全网在库 / 在途</span><strong className="tnum">{fmtNum(data.macro.on_hand_qty, 0)} / {fmtNum(data.macro.in_transit_qty, 0)}</strong><small>单位：箱</small>
+              <span>全网在库 / 在途</span><strong className="tnum">{fmtNum(data.macro.on_hand_qty, 0)} / {fmtNum(data.macro.in_transit_qty, 0)}</strong><small>单位：{_uom}</small>
             </div>
             <div className="v3-wb-macro-card">
               <span>安全库存合计</span><strong className="tnum">{fmtNum(data.macro.safety_stock_qty, 0)}</strong><small>支持旺季分时段</small>
@@ -358,7 +358,7 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
             {data.categories.map((c) => (
               <button key={c.category} type="button" className={`v3-wb-cat-card ${category === c.category ? 'active' : ''}`} onClick={() => { setCategory(category === c.category ? 'all' : c.category); setPage(1); }} data-wb-category={c.category}>
                 <strong>{c.category}</strong>
-                <small>{c.sku_count} SKU · 在库 {fmtNum(c.on_hand, 0)} 箱 · 风险 {c.risk_count} 项</small>
+                <small>{c.sku_count} SKU · 在库 {fmtNum(c.on_hand, 0)} {_uom} · 风险 {c.risk_count} 项</small>
               </button>
             ))}
           </div>

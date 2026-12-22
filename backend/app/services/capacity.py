@@ -12,25 +12,33 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections import defaultdict
 from typing import Any
 
 
+def _natural_line_key(val: Any) -> tuple[int, str]:
+    s = str(val or "").strip()
+    return (int(re.sub(r"\D", "", s) or 9999), s)
+
+
 def load_capacity_base(conn: sqlite3.Connection, *, factory: str | None = None) -> dict[str, Any]:
     """读取产线/周历/SKU 主数据与 SKU×产线节拍，按需合成完整工艺路线（不写库）。"""
     fac = factory or "all"
-    lines = {
-        str(r["line_code"]): dict(r)
-        for r in conn.execute(
-            "SELECT * FROM production_lines WHERE COALESCE(status, '启用') != '停用' AND (? = 'all' OR factory_code = ?) ORDER BY line_code",
+    scoped_rows = sorted(
+        conn.execute(
+            "SELECT * FROM production_lines WHERE COALESCE(status, '启用') != '停用' AND (? = 'all' OR factory_code = ?)",
             (fac, fac),
-        ).fetchall()
-    }
-    all_lines = {
-        str(r["line_code"]): dict(r)
-        for r in conn.execute("SELECT * FROM production_lines WHERE COALESCE(status, '启用') != '停用' ORDER BY line_code").fetchall()
-    }
+        ).fetchall(),
+        key=lambda r: _natural_line_key(r["line_code"]),
+    )
+    lines = {str(r["line_code"]): dict(r) for r in scoped_rows}
+    all_rows = sorted(
+        conn.execute("SELECT * FROM production_lines WHERE COALESCE(status, '启用') != '停用'").fetchall(),
+        key=lambda r: _natural_line_key(r["line_code"]),
+    )
+    all_lines = {str(r["line_code"]): dict(r) for r in all_rows}
     skus = {
         str(r["sku_id"]): dict(r)
         for r in conn.execute(
@@ -217,7 +225,10 @@ def compute_capacity(
         available_sum = 0.0
         factory_avail_sum = 0.0
 
-        candidate_lines = sorted(set(lines.keys()) | set(req_hours_by_line.keys()))
+        candidate_lines = sorted(
+            set(lines.keys()) | set(req_hours_by_line.keys()),
+            key=_natural_line_key,
+        )
         for lc in candidate_lines:
             av, ds = _line_hours(lc, ws)
             if lc in lines:

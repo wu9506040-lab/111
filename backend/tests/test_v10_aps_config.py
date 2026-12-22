@@ -16,7 +16,7 @@ def test_a01_rate_hours_unity_and_executable_plan_consistency(isolated_app) -> N
     conn.execute(
         """
         INSERT OR REPLACE INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
-        VALUES ('SKU-1004', 'L1', 110.66, 1.12, 1, '')
+        VALUES ('SKU-1004', 'L1', 110.66, 1.12, 1, '2026-12-07T08:00:00')
         """
     )
     conn.commit()
@@ -178,6 +178,8 @@ def test_g01_shifts_calendar_impact_unit_seed_dirty_cleanup_and_crud(isolated_ap
     after_ov = aps.get_aps_overview(conn, factory="all", horizon_days=14)
     l1_after = next(x for x in after_ov["active_plan"]["line_summary"] if x["line_code"] == "L1")["available_hours"]
     assert l1_after > l1_before + 20.0, f"shifts_calendar 未生效: before={l1_before}, after={l1_after}"
+    conn.commit()
+    conn.close()
 
     # 3) 非对称换线矩阵 CRUD（新增 → 查询 → 删除）
     r_add = client.post(
@@ -231,7 +233,6 @@ def test_g01_shifts_calendar_impact_unit_seed_dirty_cleanup_and_crud(isolated_ap
     assert r_cr_del.status_code == 200
     boot5 = client.get("/api/v1/config-center/bootstrap").json()["data"]
     assert not any(r["rule_id"] == rule_id for r in boot5["customer_rules"])
-    conn.close()
 
 
 def test_g02_langfuse_trace_modules_cost_duration_pct_and_feedback(isolated_app) -> None:

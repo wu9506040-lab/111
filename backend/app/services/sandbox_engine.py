@@ -783,9 +783,16 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
                 "late_penalty_yuan": round(late_penalty, 1),
                 "on_time": bool(it.get("on_time", True)),
             })
+    from backend.app.services import planning_policy as _pp_sb
+
+    _sb_pol = _pp_sb.get_shared_policy(conn)["policy"]
+    setup_cip_rate = float(_sb_pol.get("changeover_downtime_cost_per_hour", 380.0) or 380.0)
+    breakdown_rate = float(_sb_pol.get("breakdown_downtime_cost_per_hour", 900.0) or 900.0)
+    ot_rate = float(_sb_pol.get("overtime_cost_per_hour", 1240.0) or 1240.0)
+
     ot_cost = float(ap.get("overtime_cost") or 0.0)
-    setup_cip_loss_yuan = round(setup_cip * 380.0, 1)
-    # v13.2 真实核算突发停机直接损失（空转人工 + 设备折旧 + 启停损耗，按 ¥900/小时标准费率，不含计划内年度大修 PM）
+    setup_cip_loss_yuan = round(setup_cip * setup_cip_rate, 1)
+    # v13.2 真实核算突发停机直接损失（空转人工 + 设备折旧 + 启停损耗，按策略中心费率核算，不含计划内年度大修 PM）
     dt_blocks = ap.get("downtime_blocks") or []
     breakdown_hours = 0.0
     for _db in dt_blocks:
@@ -794,20 +801,27 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
         if _cat == "BD" or any(k in _dtype for k in ("突发", "故障", "停电", "限电", "急停")):
             breakdown_hours += float(_db.get("impact_h") or 0.0)
     breakdown_hours = round(breakdown_hours, 1)
-    downtime_loss_yuan = round(breakdown_hours * 900.0, 0)
+    downtime_loss_yuan = round(breakdown_hours * breakdown_rate, 0)
+    sales_revenue_yuan = round(revenue_yuan_total, 1)
+    sales_revenue_wan = round(sales_revenue_yuan / 10000.0, 2)
     net_profit_yuan = round(pure_gross_margin_total - late_penalty_yuan_total - ot_cost - setup_cip_loss_yuan - downtime_loss_yuan, 1)
     net_profit_wan = round(net_profit_yuan / 10000.0, 2)
     order_breakdown.sort(key=lambda x: (-x["late_penalty_yuan"], -x["gross_margin_yuan"]))
     financial_whitebox = {
         "horizon_label": "14 天排程净利",
-        "formula_text": "排产营收 − 物料与制造变动成本 − 换线/CIP 损耗 − 班次加班费 − 突发停机损失 − 延期违约扣款 = 14 天排程净利",
-        "revenue_yuan": round(revenue_yuan_total, 1),
+        "formula_text": "排产营收 − 物料与制造变动成本 = 预计贡献毛利；预计贡献毛利 − 换线/CIP 损耗 − 班次加班费 − 突发停机损失 − 延期违约扣款 = 14 天排程净贡献",
+        "sales_revenue_yuan": sales_revenue_yuan,
+        "sales_revenue_wan": sales_revenue_wan,
+        "revenue_yuan": sales_revenue_yuan,
         "variable_cost_yuan": round(variable_cost_yuan_total, 1),
         "gross_margin_yuan": round(pure_gross_margin_total, 1),
         "setup_cip_hours": setup_cip,
+        "setup_cip_rate_per_hour": setup_cip_rate,
         "setup_cip_loss_yuan": setup_cip_loss_yuan,
+        "overtime_rate_per_hour": ot_rate,
         "overtime_cost_yuan": round(ot_cost, 1),
         "breakdown_hours": breakdown_hours,
+        "breakdown_rate_per_hour": breakdown_rate,
         "downtime_loss_yuan": round(downtime_loss_yuan, 1),
         "late_penalty_yuan": round(late_penalty_yuan_total, 1),
         "net_profit_yuan": net_profit_yuan,
@@ -837,6 +851,8 @@ def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, An
         "scheduled_total_qty": float(rec.get("total_aps_scheduled_qty") or 0.0),
         "gap_cases": gap_cases,
         "fulfillment_rate_pct": float(rec.get("fulfillment_rate_pct") or 0.0),
+        "sales_revenue_yuan": sales_revenue_yuan,
+        "sales_revenue_wan": sales_revenue_wan,
         "net_profit_wan": net_profit_wan,
         "available_hours": round(float(ap.get("available_hours") or 0.0), 1),
         "breakdown_hours": breakdown_hours,
@@ -1003,6 +1019,8 @@ def _evaluate_ops_on_clone(
     wo_diff = compute_wo_diff(formal_aps_ov, sb_aps_ov)
     extra_cost = round(sandbox_kpis["overtime_cost_yuan"] - formal_kpis["overtime_cost_yuan"], 0)
     profit_delta = round(sandbox_kpis["net_profit_wan"] - formal_kpis["net_profit_wan"], 2)
+    rev_delta_yuan = round(float(sandbox_kpis.get("sales_revenue_yuan") or 0.0) - float(formal_kpis.get("sales_revenue_yuan") or 0.0), 1)
+    rev_delta_wan = round(float(sandbox_kpis.get("sales_revenue_wan") or 0.0) - float(formal_kpis.get("sales_revenue_wan") or 0.0), 2)
     demand_delta = round(sandbox_kpis["demand_total_qty"] - formal_kpis["demand_total_qty"], 0)
     comparison = {
         "formal": formal_kpis,
@@ -1017,6 +1035,8 @@ def _evaluate_ops_on_clone(
             "kitting_delta_pct": round(sandbox_kpis["kitting_rate_pct"] - formal_kpis["kitting_rate_pct"], 1),
             "fulfillment_rate_pct": round(sandbox_kpis["fulfillment_rate_pct"] - formal_kpis["fulfillment_rate_pct"], 1),
             "late_jobs": sandbox_kpis["late_jobs"] - formal_kpis["late_jobs"],
+            "sales_revenue_delta_yuan": rev_delta_yuan,
+            "sales_revenue_delta_wan": rev_delta_wan,
             "net_profit_delta_wan": profit_delta,
             "demand_total_qty_delta": demand_delta,
             "demand_total_pct": round(demand_delta / formal_kpis["demand_total_qty"] * 100.0, 2) if float(formal_kpis.get("demand_total_qty") or 0) > 0 else 0.0,
@@ -1940,6 +1960,8 @@ def _evaluate_basket_on_clone(
         wo_diff = compute_wo_diff(formal_aps_ov, sb_aps_ov)
         extra_cost = round(sandbox_kpis["overtime_cost_yuan"] - formal_kpis["overtime_cost_yuan"], 0)
         profit_delta = round(sandbox_kpis["net_profit_wan"] - formal_kpis["net_profit_wan"], 2)
+        rev_delta_yuan = round(float(sandbox_kpis.get("sales_revenue_yuan") or 0.0) - float(formal_kpis.get("sales_revenue_yuan") or 0.0), 1)
+        rev_delta_wan = round(float(sandbox_kpis.get("sales_revenue_wan") or 0.0) - float(formal_kpis.get("sales_revenue_wan") or 0.0), 2)
         demand_delta = round(sandbox_kpis["demand_total_qty"] - formal_kpis["demand_total_qty"], 0)
         comparison = {
             "formal": formal_kpis,
@@ -1954,6 +1976,8 @@ def _evaluate_basket_on_clone(
                 "kitting_delta_pct": round(sandbox_kpis["kitting_rate_pct"] - formal_kpis["kitting_rate_pct"], 1),
                 "fulfillment_rate_pct": round(sandbox_kpis["fulfillment_rate_pct"] - formal_kpis["fulfillment_rate_pct"], 1),
                 "late_jobs": sandbox_kpis["late_jobs"] - formal_kpis["late_jobs"],
+                "sales_revenue_delta_yuan": rev_delta_yuan,
+                "sales_revenue_delta_wan": rev_delta_wan,
                 "net_profit_delta_wan": profit_delta,
                 "demand_total_qty_delta": demand_delta,
                 "demand_total_pct": round(demand_delta / float(formal_kpis.get("demand_total_qty") or 1) * 100.0, 2),
@@ -2382,7 +2406,8 @@ def compare_saved_scenarios(live_conn: Any, *, scenario_a_id: str, scenario_b_id
     ra, rb = rows[scenario_a_id], rows[scenario_b_id]
     ka, kb = _safe_json_loads(ra["kpis_json"], {}), _safe_json_loads(rb["kpis_json"], {})
     metrics_spec = [
-        ("net_profit_wan", "预计净利", "万元", "higher"),
+        ("sales_revenue_wan", "14天排产预计销售金额", "万元", "higher"),
+        ("net_profit_wan", "14天排程预计净贡献", "万元", "higher"),
         ("otd_pct", "14天准交率 (OTD)", "%", "higher"),
         ("max_line_load_pct", "全厂最高产线负荷", "%", "lower_safe"),
         ("overtime_cost_yuan", "加班与额外成本", "元", "lower"),

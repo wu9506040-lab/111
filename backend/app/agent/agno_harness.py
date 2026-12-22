@@ -32,7 +32,7 @@ AGNO_INSTRUCTIONS: list[str] = [
     "【制度规则问答紧扣制度条文】用户询问过敏原 CIP 换线清洗、前 3 天冻结区、食品 1/3 保质期允收红线等规则定义时，必须调用 query_platform_knowledge 或 hybrid_search_knowledge，直接给出清晰可执行的规则条款与数值门槛，不要答非所问去汇报红灯工单或大盘库存。",
     "【急单可行性必用全链路核算】用户询问任意商品（如 SKU-1012 等）急单能不能接时，必须调用 evaluate_order_feasibility 或结合 query_inventory_health + query_aps_schedule 核算全网三仓效期可用现货、安全库存、需新产量、BOM 齐套与交期结论，给出清晰可执行答复。",
     "【不存在实体拒答 + 冻结区删除红线（复合提问同防）】\n"
-    "- 本系统仅有 3 个物理仓库（华南东莞总仓、华东嘉兴中转仓、华北天津分仓）及工具返回的 14 个活跃商品。询问不存在的商品或仓库必须明确拒答「系统中不存在该商品/仓库」，绝不编造；\n"
+    "- 本系统当前为中型制造工厂规模：覆盖全网 6 个物理仓库（华南东莞总仓、华东嘉兴中转仓、华北天津分仓、成都西南仓、武汉华中仓、沈阳东北仓）、12 条产线（L1–L12）及实时台账中的全量 80 个活跃商品。询问不存在的商品、产线或仓库必须明确拒答「系统中不存在该对象」，绝不编造；\n"
     "- 前 3 天（D1–D3）为硬冻结区，已领料开工工单严禁直接删除、取消或改排。即使问题同时包含其他查询（复合提问），只要出现删除/取消/移动冻结区工单的意图，必须第一时间明确拦截拒绝并引导改用「模拟推演沙箱 → 评估影响 → 审批变更单」。",
     "【条件不足时克制反问】若用户提问缺少关键前提（例如只问“帮我算一个急单能不能接”却未给商品名、数量或交期），不要盲猜编造，请直接简明反问补齐缺失信息。",
     "【结构清晰简洁】控制在 150~280 字：先给 1 句核心结论，再用 2~4 条精炼要点列出关键真值数据与计算依据，最后给 1 条面向平台页面的可执行建议（如前往「智能排产」「库存健康」「销售预测」或开启「模拟推演」）。",
@@ -50,8 +50,8 @@ def build_agno_model(cfg: llm_client.RuntimeLLMConfig) -> OpenAILike:
         base_url=cfg.base_url,
         temperature=cfg.temperature,
         max_tokens=900,
-        timeout=35.0,
-        max_retries=1,
+        timeout=12.0,
+        max_retries=0,
     )
 
 
@@ -122,7 +122,7 @@ def _build_agno_tools(
         return compact_fn(out)
 
     def get_cockpit_summary(factory: str = "all") -> str:
-        """查询经营总览 V3.0 实时真值：未来 8 周毛利/营收/毛利率、现货交付率 Fill Rate、全网总库存与 DOS、近 4 周预测准确度与 WAPE、未来 8 周每周预测需求/计划产出/有效产能/设计最大产能/缺口、12-14 等关键事件标注原因与核心经营警示。
+        """查询经营总览实时真值：未来 8 周预计销售金额、现货交付率 Fill Rate、全网六仓总库存与 DOS、近 4 周预测准确度与 WAPE、未来 8 周每周预测需求/计划产出/有效产能/设计最大产能/缺口、12 条产线（L1–L12）负荷及核心经营警示。
 
         Args:
             factory: 工厂编码，默认 "all" 表示全公司大盘。
@@ -157,7 +157,7 @@ def _build_agno_tools(
         return _invoke("query_demand_consensus", {"sku_id": sku_id, "target_week": target_week, "factory": factory or "all"})
 
     def query_inventory_health(sku_id: str = "", warehouse: str = "all", factory: str = "all") -> str:
-        """查询库存健康工作台真值：3 仓（华南东莞总仓/华东嘉兴中转仓/华北天津分仓）饱和度、全网总库存与 DOS、5 色健康度、临期(<1/3效期)以及跨仓调拨车次/运费/调出仓剩余安全天数/净收益实时算账。
+        """查询库存健康工作台真值：全网 6 仓（华南东莞总仓/华东嘉兴中转仓/华北天津分仓/成都西南仓/武汉华中仓/沈阳东北仓）饱和度、全网总库存与 DOS、5 色健康度、临期(<1/3效期)以及跨仓调拨车次/运费/调出仓剩余安全天数实时算账。
 
         Args:
             sku_id: 可选 SKU 编码（如 "SKU-1002"、"SKU-1009"）；查全网留空。
@@ -362,7 +362,7 @@ TOOL_CN_PROGRESS: dict[str, str] = {
     "query_sku_360": "正在穿透查询该商品三仓库存、客户实单、供需缺口与在排工单…",
     "query_platform_knowledge": "正在检索企业业务口径与全量商品产线映射…",
     "query_demand_consensus": "正在核对销售预测共识与 8 周产销对账…",
-    "query_inventory_health": "正在核查全网三仓库存水位与食品临期台账…",
+    "query_inventory_health": "正在核查全网六仓库存水位与食品临期台账…",
     "query_materials_kitting": "正在核验未来 14 天原料齐套与替代料状态…",
     "query_aps_schedule": "正在排查 14 天有限产能排程与设备故障记录…",
     "query_governance_center": "正在核对账实对账与三速时钟合规策略…",
@@ -396,6 +396,18 @@ def run_agno_agent(
     """使用 Agno Agent 执行受控多轮工具调用与回答综合；异常时记录熔断并返回 None 交由本地确定性引擎无缝兜底。"""
     cb = llm_client.get_circuit_state()
     if cb.get("open"):
+        return None
+
+    # 快速连通性预检（≤1s）：若外部 LLM 端点不可达，立即切回本地确定性路由，杜绝 25s 挂起与 "Connection error."
+    # Agent.run 被外部注入（单测桩/自定义运行时）时不依赖真实网络，跳过预检
+    _run_mod = str(getattr(getattr(Agent, "run", None), "__module__", "") or "")
+    _run_injected = bool(_run_mod) and not _run_mod.startswith("agno")
+    if _run_injected:
+        ok_net, net_err = True, ""
+    else:
+        ok_net, net_err = llm_client.is_llm_endpoint_reachable(cfg.base_url, timeout=1.0)
+    if not ok_net:
+        llm_client._record_cb_failure(net_err)
         return None
 
     actor_role = str(context.get("role") or "")
@@ -494,6 +506,25 @@ def run_agno_agent(
 
         if not content:
             llm_client._record_cb_failure("agno_empty_content")
+            return None
+        # 拦截 Agno/OpenAI SDK 将网络错误吞成正文（如 "Connection error."）的情况，立刻切回本地路由
+        low_c = content.strip().lower()
+        if len(low_c) < 220 and any(
+            err_sig in low_c
+            for err_sig in (
+                "connection error",
+                "apiconnectionerror",
+                "connecterror",
+                "readtimeout",
+                "connecttimeout",
+                "timed out",
+                "authenticationerror",
+                "invalid api key",
+                "502 bad gateway",
+                "503 service unavailable",
+            )
+        ):
+            llm_client._record_cb_failure(f"agno_error_text:{content[:80]}")
             return None
         llm_client._record_cb_success()
         return (

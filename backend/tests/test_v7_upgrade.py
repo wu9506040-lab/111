@@ -392,7 +392,7 @@ def test_v7_inventory_totals_and_alternate_toggle_closed_loop(isolated_app):
     hdr = _hdr(client)
     ck = client.get("/api/v1/cockpit/overview?horizon_weeks=12", headers=hdr).json()["data"]["kpis"]
     ih = client.get("/api/v1/sop/health", headers=hdr).json()["data"]["kpis"]
-    wb = client.get("/api/v1/sop/workbench?page=1&page_size=50", headers=hdr).json()["data"]
+    wb = client.get("/api/v1/sop/workbench?page=1&page_size=100", headers=hdr).json()["data"]
     assert ck["inventory_total_qty"] == ih["total_stock_qty"]
     assert round(wb["macro"]["on_hand_qty"] + wb["macro"]["in_transit_qty"], 0) == round(ih["total_stock_qty"], 0)
     assert round(ck["inventory_value"] / 10000.0, 1) == round(ih["total_stock_value_wan"], 1) == round(wb["macro"]["stock_value_wan"], 1)

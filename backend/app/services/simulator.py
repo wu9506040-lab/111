@@ -418,7 +418,11 @@ def _v3_baseline(conn: sqlite3.Connection, factory: str) -> dict[str, Any]:
     tb_meta = aps_ov.get("bottleneck_line") or {}
     bottleneck = next((x for x in lines if str(x.get("line_code")) == str(tb_meta.get("line_code"))), None) if tb_meta else None
     if bottleneck is None:
-        bottleneck = max(lines, key=lambda x: float(x.get("load_pct") or 0.0)) if lines else {"line_code": "L1", "line_name": "L1 糖果线", "load_pct": 72.3}
+        bottleneck = (
+            max(lines, key=lambda x: (int(x.get("risk_jobs") or 0), float(x.get("load_pct") or 0.0)))
+            if lines
+            else {"line_code": "L1", "line_name": "L1 糖果线", "load_pct": 72.3}
+        )
 
     try:
         from backend.app.services import forecasting
@@ -433,12 +437,16 @@ def _v3_baseline(conn: sqlite3.Connection, factory: str) -> dict[str, Any]:
         "gross_profit_8w": float(ck_k.get("gross_profit_8w") or 4312000.0),
         "inventory_total_qty": float(ck_k.get("inventory_total_qty") or inv["kpis"]["total_stock_qty"]),
         "inventory_dos_days": float(ck_k.get("inventory_dos_days") or inv["kpis"]["dos_days"]),
-        "kitting_rate_pct": float(mat["kpis"].get("kitting_rate_pct") or 92.9),
-        "blocked_orders": int(mat["kpis"].get("blocked_orders") or mat["kpis"].get("blocked_orders_count") or 2),
-        "total_work_orders": int(ap.get("total_jobs") or 28),
-        "late_jobs": int(ap.get("late_jobs") or 2),
-        "setup_hours": float(ap.get("setup_hours") or 5.7),
-        "cip_hours": float(ap.get("cip_hours") or 3.0),
+        "kitting_rate_pct": float(mat["kpis"]["kitting_rate_pct"]) if mat["kpis"].get("kitting_rate_pct") is not None else 92.9,
+        "blocked_orders": int(
+            mat["kpis"]["blocked_orders"]
+            if mat["kpis"].get("blocked_orders") is not None
+            else (mat["kpis"]["blocked_orders_count"] if mat["kpis"].get("blocked_orders_count") is not None else 0)
+        ),
+        "total_work_orders": int(ap["total_jobs"]) if ap.get("total_jobs") is not None else 0,
+        "late_jobs": int(ap["late_jobs"]) if ap.get("late_jobs") is not None else 0,
+        "setup_hours": float(ap["setup_hours"]) if ap.get("setup_hours") is not None else 0.0,
+        "cip_hours": float(ap["cip_hours"]) if ap.get("cip_hours") is not None else 0.0,
         "bottleneck_line": bottleneck,
         "line_summary": lines,
         "forecast_12w": forecast_12w,
@@ -1051,6 +1059,11 @@ def recompute(
     new_late = int(sb_k["late_jobs"])
     sb_line_info = next((x for x in sandbox_line_summary if x["line_code"] == line_code), None)
     new_line_load = float(sb_line_info["load_pct"]) if sb_line_info else float(sb_k["max_line_load_pct"])
+    old_sales_rev_yuan = round(float(fm_k.get("sales_revenue_yuan") or 0.0), 1)
+    new_sales_rev_yuan = round(float(sb_k.get("sales_revenue_yuan") or 0.0), 1)
+    old_sales_rev_wan = round(old_sales_rev_yuan / 10000.0, 2)
+    new_sales_rev_wan = round(new_sales_rev_yuan / 10000.0, 2)
+    sales_revenue_delta_wan = round(new_sales_rev_wan - old_sales_rev_wan, 2)
     net_profit_delta_wan = round(float(ev["comparison"]["delta"]["net_profit_delta_wan"]) + transfer_margin_wan - alt_mat_cost_yuan / 10000.0, 2)
 
     # --- 4) 4 步白盒演算流水 ---
@@ -1140,7 +1153,8 @@ def recompute(
                 {"metric": "14 天原料齐套率", "unit": "%", "before": old_kit, "after": new_kit, "delta": round(new_kit - old_kit, 1), "good": new_kit >= old_kit},
                 {"metric": "12 周预测需求", "unit": "箱", "before": old_fc, "after": new_fc, "delta": round(new_fc - old_fc, 1), "good": True},
                 {"metric": f"{line_code} 产线负荷", "unit": "%", "before": old_line_load, "after": new_line_load, "delta": round(new_line_load - old_line_load, 1), "good": new_line_load <= 90.0},
-                {"metric": "综合净收益变动", "unit": "万元", "before": 0.0, "after": net_profit_delta_wan, "delta": net_profit_delta_wan, "good": net_profit_delta_wan >= 0},
+                {"metric": "14 天排产预计销售金额", "unit": "万元", "before": old_sales_rev_wan, "after": new_sales_rev_wan, "delta": sales_revenue_delta_wan, "good": sales_revenue_delta_wan >= 0},
+                {"metric": "综合净贡献变动", "unit": "万元", "before": 0.0, "after": net_profit_delta_wan, "delta": net_profit_delta_wan, "good": net_profit_delta_wan >= 0},
             ],
         },
     ]
@@ -1278,6 +1292,10 @@ def recompute(
             "new_inventory_qty": new_inv,
             "old_kitting_pct": old_kit,
             "new_kitting_pct": new_kit,
+            "sales_revenue_yuan": new_sales_rev_yuan,
+            "old_sales_revenue_wan": old_sales_rev_wan,
+            "new_sales_revenue_wan": new_sales_rev_wan,
+            "sales_revenue_delta_wan": sales_revenue_delta_wan,
             "net_profit_delta_wan": net_profit_delta_wan,
             "line_code": line_code,
             "old_line_load": old_line_load,

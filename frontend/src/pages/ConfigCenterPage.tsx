@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { apiDelete, apiGet, apiPost, apiPut, apiUpload, fmtNum } from '../api/client';
 import FactorStudioPanel from '../components/FactorStudioPanel';
+import { TermTip } from '../components/TermTip';
 import { useAppContext, useUnitConfig, useTerminology } from '../store/AppContext';
 
 type Dict = Record<string, unknown>;
@@ -172,6 +173,16 @@ function txt(v: unknown, fallback = ''): string {
   if (v === null || v === undefined) return fallback;
   return String(v);
 }
+function compareLineCode(a: unknown, b: unknown): number {
+  const sa = txt(a).trim();
+  const sb = txt(b).trim();
+  const da = sa.replace(/\D/g, '');
+  const db = sb.replace(/\D/g, '');
+  const na = da ? Number(da) : 9999;
+  const nb = db ? Number(db) : 9999;
+  if (na !== nb) return na - nb;
+  return sa.localeCompare(sb);
+}
 function num(v: unknown, fallback = 0): number {
   const x = Number(v);
   return Number.isFinite(x) ? x : fallback;
@@ -287,7 +298,7 @@ export default function ConfigCenterPage() {
   const [busy, setBusy] = useState('');
   const [ruleDraft, setRuleDraft] = useState<Record<string, string | boolean>>({});
   const [unitSku, setUnitSku] = useState('');
-  const [unitBase, setUnitBase] = useState('箱');
+  const [unitBase, setUnitBase] = useState(_uom);
   const [unitRows, setUnitRows] = useState<{ unit_name: string; factor_to_base: string; notes: string }[]>([]);
   const [lineModal, setLineModal] = useState<Dict | null>(null);
   const [shiftModal, setShiftModal] = useState<Dict | null>(null);
@@ -419,17 +430,17 @@ export default function ConfigCenterPage() {
   useEffect(() => {
     if (!boot || !unitSku) return;
     const u = boot.units.find((x) => x.sku_id === unitSku);
-    setUnitBase(u?.base_unit || '箱');
+    setUnitBase(u?.base_unit || _uom);
     setUnitRows(
       (u?.conversions || [])
-        .filter((c) => txt(c.unit_name) !== (u?.base_unit || '箱'))
+        .filter((c) => txt(c.unit_name) !== (u?.base_unit || _uom))
         .map((c) => ({
           unit_name: txt(c.unit_name),
           factor_to_base: txt(c.factor_to_base),
           notes: txt(c.notes),
         })),
     );
-  }, [boot, unitSku]);
+  }, [boot, unitSku, _uom]);
 
   useEffect(() => {
     if (!boot) return;
@@ -449,6 +460,21 @@ export default function ConfigCenterPage() {
     setAnalogTarget(txt(a?.analog_sku_id));
     setAnalogScale(txt(a?.scale_factor, '1'));
   }, [boot, analogSku]);
+
+  const sortedLines = useMemo(
+    () => [...(boot?.master.lines || [])].sort((a, b) => compareLineCode(a.line_code, b.line_code)),
+    [boot],
+  );
+  const sortedAsymmetric = useMemo(
+    () =>
+      [...(boot?.master.asymmetric_changeover || [])].sort(
+        (a, b) =>
+          compareLineCode(a.line_code, b.line_code) ||
+          txt(a.from_tag).localeCompare(txt(b.from_tag)) ||
+          txt(a.to_tag).localeCompare(txt(b.to_tag)),
+      ),
+    [boot],
+  );
 
   const changedPatch = useMemo(() => {
     if (!boot) return {};
@@ -1218,7 +1244,7 @@ export default function ConfigCenterPage() {
               <table className="tbl cc-table">
                 <thead><tr><th>产线</th><th>工厂</th><th>品类</th><th>每周工作日</th><th>日工时</th><th>标准节拍({_rateUom})</th><th>换线(min)</th><th>状态</th><th>操作</th></tr></thead>
                 <tbody>
-                  {boot.master.lines.map((l) => (
+                  {sortedLines.map((l) => (
                     <tr key={txt(l.line_code)}>
                       <td><strong>{txt(l.line_code)}</strong> {txt(l.line_name).replace(new RegExp(`^${txt(l.line_code)}\\s*`), '')}</td>
                       <td>{txt(l.factory_code)}</td><td>{txt(l.category)}</td>
@@ -1259,7 +1285,7 @@ export default function ConfigCenterPage() {
                       <td><input className="text-input" value={txt(op.op_name)} onChange={(e) => setRouteOps((rows) => rows.map((r, i) => (i === idx ? { ...r, op_name: e.target.value } : r)))} /></td>
                       <td>
                         <select className="text-input" value={txt(op.line_code)} onChange={(e) => setRouteOps((rows) => rows.map((r, i) => (i === idx ? { ...r, line_code: e.target.value } : r)))}>
-                          {boot.master.lines.filter((l) => txt(l.status) !== '停用').map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}
+                          {sortedLines.filter((l) => txt(l.status) !== '停用').map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}
                         </select>
                       </td>
                       <td><input className="text-input tnum" style={{ width: 76 }} type="number" value={txt(op.std_rate)} onChange={(e) => setRouteOps((rows) => rows.map((r, i) => (i === idx ? { ...r, std_rate: e.target.value } : r)))} /></td>
@@ -1276,7 +1302,7 @@ export default function ConfigCenterPage() {
               </table>
             </div>
             <div className="cc-actions">
-              <button type="button" className="btn btn-sm btn-soft" onClick={() => setRouteOps((rows) => [...rows, { op_seq: rows.length + 1, op_name: `工序${rows.length + 1}`, line_code: boot.master.lines[0]?.line_code || 'L1', std_rate: 80, wait_after_hours: 0, max_wait_hours: 0, station_count: 1, crew_count: 4, mold_count: 1, aux_resource: '' }])}>+ 添加工序</button>
+              <button type="button" className="btn btn-sm btn-soft" onClick={() => setRouteOps((rows) => [...rows, { op_seq: rows.length + 1, op_name: `工序${rows.length + 1}`, line_code: sortedLines[0]?.line_code || 'L1', std_rate: 80, wait_after_hours: 0, max_wait_hours: 0, station_count: 1, crew_count: 4, mold_count: 1, aux_resource: '' }])}>+ 添加工序</button>
               <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'routing'} onClick={() => void saveRouting()} data-cc-save-routing="1">{busy === 'routing' ? '保存中…' : '保存工艺路线'}</button>
             </div>
           </section>
@@ -1342,7 +1368,7 @@ export default function ConfigCenterPage() {
           <>
             <section className="card cc-card" data-cc-asym-matrix="1">
               <div className="cc-card-head">
-                <div><h3>非对称换线与 {_t('changeover_label', 'CIP 清洗换型')}规则</h3><p>按前后属性切换定义耗时（如深色 → 浅色 50 分钟），少换线排顺自动读取。</p></div>
+                <div><h3>非对称换线与 <TermTip term="CIP" label={_t('changeover_label', 'CIP 清洗换型')} />规则</h3><p>按前后属性切换定义耗时（如深色 → 浅色 50 分钟），少换线排顺自动读取。</p></div>
                 <span className="pill pill-neutral">{(boot.master.asymmetric_changeover || []).length} 条</span>
               </div>
               <div className="cc-inline-form">
@@ -1351,22 +1377,22 @@ export default function ConfigCenterPage() {
                 <label>产线
                   <select className="text-input" value={asymForm.line_code} onChange={(e) => setAsymForm((f) => ({ ...f, line_code: e.target.value }))}>
                     <option value="ALL">全部产线</option>
-                    {boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}
+                    {sortedLines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}
                   </select>
                 </label>
                 <label>耗时(分钟)<input className="text-input tnum" style={{ width: 78 }} type="number" min={0} max={240} value={asymForm.setup_minutes} onChange={(e) => setAsymForm((f) => ({ ...f, setup_minutes: e.target.value }))} data-cc-asym-min="1" /></label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><input type="checkbox" checked={asymForm.cip_required} onChange={(e) => setAsymForm((f) => ({ ...f, cip_required: e.target.checked }))} /> 需 CIP</label>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><input type="checkbox" checked={asymForm.cip_required} onChange={(e) => setAsymForm((f) => ({ ...f, cip_required: e.target.checked }))} /> 需 <TermTip term="CIP" label="CIP" /></label>
                 <label>说明<input className="text-input" style={{ width: 130 }} placeholder="如 过敏原冲洗" value={asymForm.note} onChange={(e) => setAsymForm((f) => ({ ...f, note: e.target.value }))} /></label>
                 <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'asym'} onClick={() => void saveAsymmetricChangeover()} data-cc-asym-save="1">{busy === 'asym' ? '保存中…' : '保存规则'}</button>
               </div>
               <div className="tbl-wrap" style={{ marginTop: 8 }}>
                 <table className="tbl cc-table">
-                  <thead><tr><th>前序</th><th>后序</th><th>产线</th><th>耗时</th><th>CIP</th><th>说明</th><th /></tr></thead>
+                  <thead><tr><th>前序</th><th>后序</th><th>产线</th><th>耗时</th><th><TermTip term="CIP" label="CIP" /></th><th>说明</th><th /></tr></thead>
                   <tbody>
-                    {(boot.master.asymmetric_changeover || []).length === 0 && (
+                    {sortedAsymmetric.length === 0 && (
                       <tr><td colSpan={7} className="cc-empty">暂无非对称换线规则，可在上方新增</td></tr>
                     )}
-                    {(boot.master.asymmetric_changeover || []).map((r, i) => (
+                    {sortedAsymmetric.map((r, i) => (
                       <tr key={`${txt(r.id)}-${txt(r.from_tag)}-${txt(r.to_tag)}-${i}`}>
                         <td><strong>{txt(r.from_tag)}</strong></td>
                         <td><strong>{txt(r.to_tag)}</strong></td>
@@ -1459,7 +1485,7 @@ export default function ConfigCenterPage() {
         {tab === 'changeover' && getSub('changeover', 'matrix') === 'units' && (
           <section className="card cc-card" id="cc-units">
             <div className="cc-card-head">
-              <div><h3>SKU 多单位换算</h3><p>维护箱与瓶/盒/袋/板/吨等辅助单位的折算系数。</p></div>
+              <div><h3>SKU 多单位换算</h3><p>维护基础单位（{_uom}）与辅助单位的折算系数。</p></div>
               <label className="cc-inline-field">选择商品
                 <select className="text-input" value={unitSku} onChange={(e) => setUnitSku(e.target.value)} data-cc-unit-sku>
                   {boot.units.map((u) => <option key={u.sku_id} value={u.sku_id}>{u.sku_id} · {u.sku_name}（{u.category}）</option>)}
@@ -1513,7 +1539,7 @@ export default function ConfigCenterPage() {
           <>
             <section className="card cc-card">
               <div className="cc-card-head">
-                <div><h3>高频核心参数</h3><p>最近更新：{boot.rules.updated_by} · {boot.rules.updated_at}</p></div>
+                <div><h3>高频核心参数</h3><p>最近更新：{boot.rules.updated_by} · {boot.rules.updated_at}（含安全库存、<TermTip term="MOQ" label="MOQ" /> 最小起产批量与冻结期规则）</p></div>
                 <span className="pill pill-neutral">{effectiveCoreFields.length} 项</span>
               </div>
               <div className="cc-rule-grid">
@@ -1880,7 +1906,7 @@ export default function ConfigCenterPage() {
             <div className="cc-card-head"><div><h3>预测模型候选池（{boot.models.length} 个）</h3></div></div>
             <div className="tbl-wrap">
               <table className="tbl cc-table">
-                <thead><tr><th>模型</th><th>类型</th><th>回测 WAPE</th><th>状态</th><th>适用品类</th></tr></thead>
+                <thead><tr><th>模型</th><th>类型</th><th>回测 <TermTip term="WAPE" label="WAPE" /></th><th>状态</th><th>适用品类</th></tr></thead>
                 <tbody>
                   {boot.models.map((m, i) => (
                     <tr key={i}><td><strong>{txt(m.model_name || m.name || m.model_id)}</strong></td><td>{txt(m.model_type || m.family)}</td><td className="tnum">{fmtNum(num(m.backtest_wape), 2)}%</td><td>{txt(m.status || m.verdict)}</td><td>{txt(m.applicable_categories || m.category || '—')}</td></tr>
@@ -1938,7 +1964,7 @@ export default function ConfigCenterPage() {
           <div className="cc-drawer" onClick={(e) => e.stopPropagation()} data-cc-downtime-modal="1">
             <div className="cc-drawer-head"><h3>{txt(downModal.id) ? `编辑停机 #${txt(downModal.id)}` : '新增停机维护'}</h3><button type="button" className="btn btn-xs btn-ghost" onClick={() => setDownModal(null)}>关闭</button></div>
             <div className="cc-form-grid">
-              <label>产线<select className="text-input" value={txt(downModal.line_code)} onChange={(e) => setDownModal((m) => (m ? { ...m, line_code: e.target.value } : m))}><option value="ALL">全部产线</option>{boot.master.lines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}</select></label>
+              <label>产线<select className="text-input" value={txt(downModal.line_code)} onChange={(e) => setDownModal((m) => (m ? { ...m, line_code: e.target.value } : m))}><option value="ALL">全部产线</option>{sortedLines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}</select></label>
               <label>停机类型<input className="text-input" value={txt(downModal.down_type)} onChange={(e) => setDownModal((m) => (m ? { ...m, down_type: e.target.value } : m))} /></label>
               <label>开始日期<input className="text-input" type="date" value={txt(downModal.start_date)} onChange={(e) => setDownModal((m) => (m ? { ...m, start_date: e.target.value } : m))} /></label>
               <label>结束日期<input className="text-input" type="date" value={txt(downModal.end_date)} onChange={(e) => setDownModal((m) => (m ? { ...m, end_date: e.target.value } : m))} /></label>

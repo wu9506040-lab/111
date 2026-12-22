@@ -89,6 +89,7 @@ function ShellLayout() {
     startSandbox,
     setSandboxComposerOpen,
     refreshAll,
+    platformCaps,
   } = useAppContext();
 
   const [loginOpen, setLoginOpen] = useState(false);
@@ -220,7 +221,7 @@ function ShellLayout() {
       window.clearTimeout(first);
       window.clearInterval(timer);
     };
-  }, [isAuthenticated, refreshAll]);
+  }, [isAuthenticated, refreshAll, platformCaps?.active_pack_id]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -287,7 +288,11 @@ function ShellLayout() {
                 className={`env-entry-btn ${intelSummary && intelSummary.attention_count > 0 ? 'has-alert' : ''}`}
                 data-open-intel-btn="1"
                 onClick={() => setIntelOpen(true)}
-                title="行业情报雷达：原料、冷链、政策与消费异动"
+                title={
+                  intelSummary?.radar_title || platformCaps?.radar_title
+                    ? `${intelSummary?.radar_title || platformCaps?.radar_title}：${intelSummary?.radar_subtitle || platformCaps?.radar_subtitle || '原料、供应、政策与市场异动'}`
+                    : '行业情报雷达：原料、供应、政策与市场异动'
+                }
               >
                 <span aria-hidden="true">◉</span> 雷达
                 {intelSummary && intelSummary.attention_count > 0 && (

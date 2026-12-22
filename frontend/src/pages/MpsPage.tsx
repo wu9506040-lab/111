@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiGet, apiPost } from '../api/client';
 import { PlanVersionBar } from '../components/PlanVersionBar';
-import { useAppContext } from '../store/AppContext';
+import { TermTip } from '../components/TermTip';
+import { useAppContext, useUnitConfig } from '../store/AppContext';
 
 interface MpsLineLoad {
   line_code: string;
@@ -61,6 +62,7 @@ function fmtNum(v: number | null | undefined, digits = 0): string {
 
 export default function MpsPage() {
   const navigate = useNavigate();
+  const { baseUom: _uom } = useUnitConfig();
   const { factory, refreshTick, pushToast, refreshAll } = useAppContext();
   const [data, setData] = useState<MpsOverviewRes | null>(null);
   const [loading, setLoading] = useState(true);
@@ -192,8 +194,8 @@ export default function MpsPage() {
 
       <section className="v136-kpi-grid-4">
         <div className="v136-kpi-card">
-          <div className="v136-kpi-label">14 天计划总工单 / 总箱数</div>
-          <div className="v136-kpi-val tnum">{fmtNum(plan?.total_jobs)} 单 · {fmtNum(totalQty)} 箱</div>
+          <div className="v136-kpi-label">14 天计划总工单 / 总{_uom}数</div>
+          <div className="v136-kpi-val tnum">{fmtNum(plan?.total_jobs)} 单 · {fmtNum(totalQty)} {_uom}</div>
           <div className="v136-kpi-sub">覆盖 {lines.length} 条主产线可执行计划</div>
         </div>
         <div className="v136-kpi-card">
@@ -222,7 +224,7 @@ export default function MpsPage() {
       <section className="v136-split-grid" style={{ gridTemplateColumns: '34% 1fr' }}>
         <div className="v136-card">
           <div className="v136-card-head">
-            <h3>粗能力产能负荷校验 (RCCP)</h3>
+            <h3>粗能力产能负荷校验 (<TermTip term="RCCP" label="RCCP" />)</h3>
             <span className="v136-pill">{lines.length} 条产线</span>
           </div>
           <div className="v136-card-scroll">
@@ -290,9 +292,9 @@ export default function MpsPage() {
                   <th>工单号</th>
                   <th>商品 / SKU</th>
                   <th>产线</th>
-                  <th className="num">计划量(箱)</th>
+                  <th className="num">计划量({_uom})</th>
                   <th>排程窗 → 交期</th>
-                  <th>齐套 / WIP</th>
+                  <th>齐套 / <TermTip term="WIP" label="WIP" /></th>
                   <th>状态</th>
                   <th>操作</th>
                 </tr>

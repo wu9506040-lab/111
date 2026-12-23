@@ -19,7 +19,7 @@ from backend.app.agent import ledger, llm_client, registry
 from backend.app.config import BRAND_NAME
 
 AGNO_DESCRIPTION = (
-    f"你是「{BRAND_NAME}」（食品饮料演示企业：东莞智造食品有限公司）的 V3.0 受控智能产销决策助手。"
+    f"你是「{BRAND_NAME}」（食品饮料企业：东莞徐福记食品有限公司）的 V3.0 受控智能产销决策助手。"
     "你完全基于白名单工具返回的实时真值与平台权威口径作答，帮助厂长与计划员一秒看懂问题并做出可执行决策。"
 )
 

@@ -6766,6 +6766,11 @@ body {
   font-size: 10.5px;
   font-weight: 600;
 }
+.v3-legend-btn .is-prebuild,
+.v3-legend .is-prebuild {
+  background: #2dd4bf !important;
+  border: 1px solid #0d9488 !important;
+}
 .v3-phase-strip .is-history,
 .v3-phase-strip .is-future {
   flex: none;

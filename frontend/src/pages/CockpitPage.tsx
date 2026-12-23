@@ -689,7 +689,7 @@ export default function CockpitPage() {
     const vals: number[] = [];
     if (view === 'balance') {
       chartDataPoints.forEach((p) => {
-        [p.actual_sales, p.actual_output, p.planned_output, p.forecast_need, p.effective_capacity, p.design_capacity, p.band?.[1] ?? null]
+        [p.actual_sales, p.actual_output, p.planned_output, (p.planned_output ?? 0) + (p.prebuild_in_qty ?? 0), p.forecast_need, p.effective_capacity, p.design_capacity, p.band?.[1] ?? null]
           .forEach((v) => { if (v != null && Number.isFinite(v)) vals.push(v); });
       });
     } else {
@@ -1258,7 +1258,7 @@ export default function CockpitPage() {
         <div className="card-head v3-chart-head">
           <div>
             <h3 className="card-title">
-              {factory === 'all' ? (category === 'all' ? '全公司' : `${category}品类`) : `${({ DG: '东莞一厂', FS: '佛山二厂', SZ: '苏州三厂' } as Record<string, string>)[factory] || factory}${category === 'all' ? '' : ` · ${category}品类`}`}产销平衡大盘（
+              {factory === 'all' ? (category === 'all' ? '全公司' : `${category}品类`) : `${({ DG: '徐福记东莞一厂', FS: '徐福记佛山二厂', SZ: '徐福记苏州三厂' } as Record<string, string>)[factory] || factory}${category === 'all' ? '' : ` · ${category}品类`}`}产销平衡大盘（
               {isCustomDateRange
                 ? `${dateStart || '起'} ~ ${dateEnd || '止'} · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}`
                 : `${COCKPIT_WINDOW_LABEL[rollingWindow] ?? `未来 ${rollingWindow} 周`}趋势${granularity !== 'week' ? ` · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}` : ''}`}
@@ -1299,7 +1299,8 @@ export default function CockpitPage() {
                   ]
                 : [
                     { key: 'actual_output', cls: 'is-bar', label: '实际产出' },
-                    { key: 'planned_output', cls: 'is-plan', label: '计划产出(APS实排/粗产能规划)' },
+                    { key: 'planned_output', cls: 'is-plan', label: '计划产出(当周)' },
+                    { key: 'prebuild_in_qty', cls: 'is-prebuild', label: '提前备库(Pre-build)' },
                     { key: 'actual_sales', cls: 'is-sales', label: '实际销量' },
                     { key: 'forecast_need', cls: 'is-demand', label: '未来预测需求' },
                     { key: 'band', cls: 'is-band', label: 'P10–P90' },
@@ -1307,7 +1308,7 @@ export default function CockpitPage() {
                     ...(showSimLine ? [{ key: 'sim_forecast_need', cls: 'is-sim-curve', label: '推演对比需求' }] : []),
                   ]
               ).map((item) => {
-                const autoHiddenBar = view === 'balance' && shouldAutoHideBars(chartDataPoints.length) && (item.key === 'actual_output' || item.key === 'planned_output');
+                const autoHiddenBar = view === 'balance' && shouldAutoHideBars(chartDataPoints.length) && (item.key === 'actual_output' || item.key === 'planned_output' || item.key === 'prebuild_in_qty');
                 const off = hiddenSeries.has(item.key) || autoHiddenBar;
                 return (
                   <button
@@ -1494,7 +1495,10 @@ export default function CockpitPage() {
                   <Bar yAxisId="left" stackId="output" isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#e2e8f0" stroke="#cbd5e1" strokeWidth={0.8} barSize={20} radius={[3, 3, 0, 0]} />
                 )}
                 {!denseBarsHidden && !hiddenSeries.has('planned_output') && (
-                  <Bar yAxisId="left" stackId="output" isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#bfdbfe" stroke="#93c5fd" strokeWidth={0.8} fillOpacity={0.85} barSize={20} radius={[3, 3, 0, 0]} />
+                  <Bar yAxisId="left" stackId="output" isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#bfdbfe" stroke="#93c5fd" strokeWidth={0.8} fillOpacity={0.85} barSize={20} radius={[0, 0, 0, 0]} />
+                )}
+                {!denseBarsHidden && !hiddenSeries.has('prebuild_in_qty') && (
+                  <Bar yAxisId="left" stackId="output" isAnimationActive={false} dataKey="prebuild_in_qty" name="跨周提前备库(Pre-build)" fill="#2dd4bf" stroke="#0d9488" strokeWidth={0.8} fillOpacity={0.92} barSize={20} radius={[3, 3, 0, 0]} />
                 )}
                 {!hiddenSeries.has('actual_sales') && (
                   <Line yAxisId="left" isAnimationActive={false} type="monotone" dataKey="actual_sales" name="实际销量" stroke="#0f172a" strokeWidth={2.5} dot={false} activeDot={{ r: 4, fill: '#0f172a', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />

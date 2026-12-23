@@ -59,6 +59,20 @@ interface InventoryRow {
   status: string;
 }
 
+interface MaterialRiskRow {
+  material_id: string;
+  material_name: string;
+  material_type?: string;
+  unit?: string;
+  on_hand?: number;
+  in_transit?: number;
+  safety_stock?: number;
+  shortage_qty?: number;
+  eta_date?: string;
+  supplier?: string;
+  status: string;
+}
+
 function fmtNum(v: number | null | undefined, digits = 0): string {
   const n = Number(v ?? 0);
   if (!Number.isFinite(n)) return '0';
@@ -81,15 +95,16 @@ export default function InventoryKittingPage() {
   const [expirySummary, setExpirySummary] = useState<{ at_risk_qty?: number; clearance_recovery_wan?: number }>({});
   const [qmsLots, setQmsLots] = useState<QmsLot[]>([]);
   const [invRows, setInvRows] = useState<InventoryRow[]>([]);
+  const [matRows, setMatRows] = useState<MaterialRiskRow[]>([]);
   const [stockPage, setStockPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [kitFilter, setKitFilter] = useState<'all' | 'shortage' | 'partial' | 'ok'>('all');
-  const [rightTab, setRightTab] = useState<'expiry' | 'qms' | 'stock'>('expiry');
+  const [rightTab, setRightTab] = useState<'materials' | 'expiry' | 'qms' | 'stock'>('materials');
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [apsRes, expRes, healthRes] = await Promise.all([
+      const [apsRes, expRes, healthRes, matRes] = await Promise.all([
         apiGet<{
           active_plan?: {
             items?: KittingJob[];
@@ -131,7 +146,9 @@ export default function InventoryKittingPage() {
             }>;
           }>('/sop/overview', { factory }).catch(() => ({})),
         ),
+        apiGet<{ materials?: MaterialRiskRow[] }>('/sop/materials-v3', { factory }).catch(() => ({ materials: [] })),
       ]);
+      setMatRows(matRes?.materials || []);
       setJobs(apsRes?.active_plan?.items || []);
       const exp = expRes as { summary?: { near_expiry_total_qty?: number; at_risk_expiry_qty?: number; clearance_recovery_wan?: number }; items?: ExpiryRow[]; rows?: ExpiryRow[] };
       const eItems = exp?.items || exp?.rows || [];
@@ -231,6 +248,18 @@ export default function InventoryKittingPage() {
     () => qmsLots.filter((l) => String(l.status || '').toUpperCase().includes('QUARANTIN') || String(l.status || '').includes('隔离')),
     [qmsLots],
   );
+  const shortageMaterials = useMemo(
+    () => matRows.filter((m) => m.status === '缺料'),
+    [matRows],
+  );
+  const lowSafetyMaterials = useMemo(
+    () => matRows.filter((m) => m.status === '低于安全库存'),
+    [matRows],
+  );
+  const riskMaterials = useMemo(
+    () => [...shortageMaterials, ...lowSafetyMaterials],
+    [shortageMaterials, lowSafetyMaterials],
+  );
 
   if (loading && jobs.length === 0) {
     return <div className="banner banner-info">正在汇总工单齐套、成品库存与 QMS 质检隔离数据...</div>;
@@ -262,11 +291,11 @@ export default function InventoryKittingPage() {
           <div className="v136-kpi-sub">完全齐套 {fullKittedJobs.length} · 部分齐套 {partialJobs.length} · 缺料 {shortageJobs.length} / 共 {jobs.length} 笔</div>
         </div>
         <div className="v136-kpi-card">
-          <div className="v136-kpi-label">缺料阻塞工单</div>
-          <div className="v136-kpi-val tnum" style={{ color: shortageJobs.length > 0 ? '#dc2626' : '#15803d' }}>
-            {shortageJobs.length} 笔
+          <div className="v136-kpi-label">缺料工单 / 风险原料（与产销页同源）</div>
+          <div className="v136-kpi-val tnum" style={{ color: shortageJobs.length > 0 || shortageMaterials.length > 0 ? '#dc2626' : '#15803d' }}>
+            {shortageJobs.length} 笔工单 · {shortageMaterials.length} 种缺料
           </div>
-          <div className="v136-kpi-sub">支持在途 <TermTip term="ATP" label="ATP" /> 时间窗自动解锁与替代料评估</div>
+          <div className="v136-kpi-sub">原料缺料 {shortageMaterials.length} 种 · 低于安全库存 {lowSafetyMaterials.length} 种（共 {matRows.length} 种原料）</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">临期效期预警 / 清仓回笼</div>
@@ -337,8 +366,11 @@ export default function InventoryKittingPage() {
 
         <div className="v136-card">
           <div className="v136-card-head">
-            <h3>效期红线 / <TermTip term="QMS" label="QMS" /> 隔离 / 成品水位</h3>
+            <h3>原料缺料 / 效期红线 / <TermTip term="QMS" label="QMS" /> / 成品水位</h3>
             <div className="seg-group">
+              <button type="button" className={`seg-btn ${rightTab === 'materials' ? 'active' : ''}`} onClick={() => setRightTab('materials')}>
+                原料缺料 ({riskMaterials.length})
+              </button>
               <button type="button" className={`seg-btn ${rightTab === 'expiry' ? 'active' : ''}`} onClick={() => setRightTab('expiry')}>
                 临期效期 ({expiryRows.length})
               </button>
@@ -351,6 +383,48 @@ export default function InventoryKittingPage() {
             </div>
           </div>
           <div className="v136-card-scroll">
+            {rightTab === 'materials' && (
+              <table className="v136-table">
+                <thead>
+                  <tr>
+                    <th>原料 / 供应商</th>
+                    <th className="num">在库 / 在途</th>
+                    <th className="num">安全库存</th>
+                    <th>状态</th>
+                    <th>到货 ETA / 处置</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {riskMaterials.map((m) => (
+                    <tr key={m.material_id}>
+                      <td>
+                        <div style={{ fontWeight: 500 }}>{m.material_name}</div>
+                        <div style={{ fontSize: 11, color: '#64748b' }}>{m.material_id} · {m.supplier || m.material_type || '原料'}</div>
+                      </td>
+                      <td className="num tnum">
+                        {fmtNum(m.on_hand ?? 0)} / {fmtNum(m.in_transit ?? 0)} {m.unit || ''}
+                      </td>
+                      <td className="num tnum">{fmtNum(m.safety_stock ?? 0)} {m.unit || ''}</td>
+                      <td>
+                        <span className={`v136-status ${m.status === '缺料' ? 'is-risk' : 'is-warn'}`}>{m.status}</span>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-soft"
+                          onClick={() => navigate(`/sop?tab=material&material=${encodeURIComponent(m.material_id)}`)}
+                        >
+                          {m.eta_date ? `ETA ${m.eta_date.slice(5)} · ` : ''}替代/催料 →
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {riskMaterials.length === 0 && (
+                    <tr><td colSpan={5} style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>当前全部 {matRows.length} 种原料齐套充足</td></tr>
+                  )}
+                </tbody>
+              </table>
+            )}
             {rightTab === 'expiry' && (
               <table className="v136-table">
                 <thead>

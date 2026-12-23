@@ -951,6 +951,29 @@ def ensure_v14_3_12h_shift_standard(conn: sqlite3.Connection) -> bool:
     return True
 
 
+XUFUJI_BRAND_SEED_FLAG_KEY = "v14_4_xufuji_branding"
+
+
+def ensure_v14_4_xufuji_branding(conn: sqlite3.Connection) -> bool:
+    """将演示企业与三座工厂名称统一迁移为徐福记（幂等）。"""
+    if _has_seed_flag(conn, XUFUJI_BRAND_SEED_FLAG_KEY):
+        return False
+    conn.execute(
+        "UPDATE enterprise_config SET enterprise_name = '东莞徐福记食品有限公司' WHERE id = 1"
+    )
+    for fc, fn in (
+        ("DG", "徐福记东莞一厂"),
+        ("FS", "徐福记佛山二厂"),
+        ("SZ", "徐福记苏州三厂"),
+    ):
+        conn.execute(
+            "UPDATE factories SET factory_name = ? WHERE factory_code = ?",
+            (fn, fc),
+        )
+    _set_seed_flag(conn, XUFUJI_BRAND_SEED_FLAG_KEY)
+    return True
+
+
 def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
     """v14.2 独立幂等校准（flag: `v14_2_wh_aps_balance_v1`）：
     1) 避免 6 仓全红余量为 0：让华南东莞总仓(WH-DG)、武汉华中仓(WH-WH)、华北天津分仓(WH-TJ)及部分成都西南仓(WH-CD)
@@ -960,6 +983,7 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
        100% 覆盖 L2/L9/L12 等 14h–16h 双班产线全天班次。
     """
     ensure_v14_3_12h_shift_standard(conn)
+    ensure_v14_4_xufuji_branding(conn)
     if _has_seed_flag(conn, BALANCE_SEED_FLAG_KEY):
         return False
 

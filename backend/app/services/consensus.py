@@ -573,7 +573,7 @@ def get_scope(
     root = {
         "id": "root",
         "label": "集团大盘",
-        "sub_label": "东莞智造食品有限公司",
+        "sub_label": "东莞徐福记食品有限公司",
         "level": "root",
         "wape": wape,
         "demand_class": "ABC-XYZ 全量",

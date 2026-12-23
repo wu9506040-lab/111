@@ -241,21 +241,48 @@ def _tool_demand_consensus_v3(conn: sqlite3.Connection, args: dict[str, Any]) ->
     ck_ov = cockpit.get_cockpit_overview(conn, factory=fac)
     model_portfolio = _build_model_portfolio(conn, factory=fac, sku_id=sku_id)
 
-    weekly_cap_demand = [
-        {
-            "week_start": str(m["week_start"]),
-            "week_code": _iso_week_code(str(m["week_start"])),
-            "week_label": str(m.get("week_label") or m["week_start"]),
-            "demand_qty": round(float(m.get("consensus_qty") or 0.0), 1),
-            "effective_cap": round(float(m.get("aps_scheduled_qty") or 0.0), 1),
-            "gap_qty": round(max(0.0, float(m.get("consensus_qty") or 0.0) - float(m.get("aps_scheduled_qty") or 0.0)), 1),
-        }
-        for m in board["matrix"][:8]
-    ]
+    ck_cap_by_ws = {
+        str(p.get("week") or "")[:10]: p
+        for p in (ck_ov.get("balance_trend") or [])
+        if p.get("phase") == "forecast"
+    }
+    weekly_cap_demand = []
+    for m in board["matrix"][:8]:
+        ws_k = str(m["week_start"])[:10]
+        ck_pt = ck_cap_by_ws.get(ws_k) or {}
+        dem_v = round(float(m.get("consensus_qty") or ck_pt.get("forecast_need") or 0.0), 1)
+        eff_cap_v = round(float(ck_pt.get("effective_capacity") or m.get("effective_capacity") or m.get("aps_scheduled_qty") or 0.0), 1)
+        sched_v = round(float(m.get("aps_scheduled_qty") or ck_pt.get("planned_output") or 0.0), 1)
+        gap_v = round(
+            float(
+                ck_pt.get("net_gap_after_prebuild")
+                if ck_pt.get("net_gap_after_prebuild") is not None
+                else max(0.0, dem_v - eff_cap_v)
+            ),
+            1,
+        )
+        pb_in_v = round(float(ck_pt.get("prebuild_in_qty") or 0.0), 1)
+        plan_base_v = round(float(ck_pt.get("planned_output") or sched_v or 0.0), 1)
+        weekly_cap_demand.append(
+            {
+                "week_start": str(m["week_start"]),
+                "week_code": _iso_week_code(str(m["week_start"])),
+                "week_label": str(m.get("week_label") or m["week_start"]),
+                "demand_qty": dem_v,
+                "effective_cap": eff_cap_v,
+                "scheduled_qty": sched_v,
+                "planned_with_prebuild_qty": round(plan_base_v + pb_in_v, 1),
+                "prebuild_in_qty": pb_in_v,
+                "prebuild_use_qty": round(float(ck_pt.get("prebuild_use_qty") or 0.0), 1),
+                "gap_qty": gap_v,
+            }
+        )
     rec_summary = dict(board.get("reconciliation_summary") or {})
     rec_summary["consensus_total_qty"] = rec_summary.get("total_consensus_qty", 0.0)
     rec_summary["scheduled_total_qty"] = rec_summary.get("total_aps_scheduled_qty", 0.0)
-    rec_summary["capacity_gap_units"] = round(float(ck_ov["kpis"]["capacity_gap_units"]), 1)
+    rec_summary["raw_gap_before_prebuild"] = round(float(ck_ov["kpis"]["capacity_gap_units"]), 1)
+    rec_summary["prebuild_total_qty"] = round(sum(float(w["prebuild_in_qty"]) for w in weekly_cap_demand), 1)
+    rec_summary["capacity_gap_units"] = round(sum(float(w["gap_qty"]) for w in weekly_cap_demand), 1)
 
     all_blocks = [
         {

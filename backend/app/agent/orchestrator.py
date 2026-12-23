@@ -810,18 +810,20 @@ def _derive_visuals(tool_name: str, result: dict[str, Any]) -> dict[str, Any]:
             rows = result["weekly_capacity_and_demand"][:8]
             visuals["chart_spec"] = {
                 "type": "bar",
-                "title": "未来 8 周共识预测 vs 有效产能（箱）",
+                "title": "未来 8 周预测需求 vs 计划产出（含提前备库）",
                 "xKey": "week",
                 "unit": "箱",
                 "series": [
-                    {"key": "demand", "name": "共识预测", "color": "#2563eb"},
-                    {"key": "capacity", "name": "有效产能", "color": "#059669"},
+                    {"key": "demand", "name": "预测需求", "color": "#2563eb"},
+                    {"key": "plan", "name": "计划产出(含备库)", "color": "#10b981"},
+                    {"key": "gap", "name": "备库后净缺口", "color": "#ef4444"},
                 ],
                 "data": [
                     {
                         "week": str(r.get("week_label") or r.get("week_start") or "")[-5:],
                         "demand": round(float(r.get("demand_qty") or r.get("consensus_qty") or 0), 0),
-                        "capacity": round(float(r.get("effective_cap") or r.get("capacity_qty") or 0), 0),
+                        "plan": round(float(r.get("planned_with_prebuild_qty") or r.get("scheduled_qty") or 0), 0),
+                        "gap": round(float(r.get("gap_qty") or 0), 0),
                     }
                     for r in rows
                 ],
@@ -2133,14 +2135,17 @@ def _local_tool_agent(
             ]
         else:
             peak_wk = max(weeks, key=lambda x: float(x.get("gap_qty") or 0), default=None)
-            title = f"未来 8 周产销供需对账（产销缺口 {float(rec.get('capacity_gap_units', 0)):,.1f} 箱）"
+            pb_tot = float(rec.get("prebuild_total_qty") or 0.0)
+            raw_gap = float(rec.get("raw_gap_before_prebuild") or rec.get("capacity_gap_units") or 0.0)
+            net_gap = float(rec.get("capacity_gap_units") or 0.0)
+            title = f"未来 8 周产销供需对账（提前备库 {pb_tot:,.0f} 箱后，净缺口 {net_gap:,.1f} 箱）"
             bullets = [
-                f"**8 周供需总览**：未来 8 周共识预测 **{float(rec.get('consensus_total_qty', 0)):,.0f} 箱**，APS 排产回传 **{float(rec.get('scheduled_total_qty', 0)):,.0f} 箱**，产销产能缺口 **{float(rec.get('capacity_gap_units', 0)):,.1f} 箱**，预测满足率 **{rec.get('fulfillment_rate_pct', 0)}%**。",
+                f"**8 周供需总览**：未来 8 周共识预测 **{float(rec.get('consensus_total_qty', 0)):,.0f} 箱**，前期空闲产能自动**提前备库 {pb_tot:,.0f} 箱**，净产能缺口由 {raw_gap:,.1f} 箱压降至 **{net_gap:,.1f} 箱**，预测满足率 **{rec.get('fulfillment_rate_pct', 0)}%**。",
                 f"**重点单品（{sku_id}）**：可前往销售预测工作台查看基准销量、季节/促销因子与效期净需求批量成型明细。",
             ]
             if peak_wk and float(peak_wk.get("gap_qty") or 0) > 0:
                 bullets.append(
-                    f"**核心缺口周次**：{peak_wk.get('week_code') or peak_wk.get('week_label') or peak_wk.get('week_start')} 需求 {float(peak_wk.get('demand_qty') or 0):,.0f} 箱 vs 产能 {float(peak_wk.get('effective_cap') or 0):,.0f} 箱，单周缺口 **{float(peak_wk.get('gap_qty') or 0):,.0f} 箱**。"
+                    f"**核心缺口周次**：{peak_wk.get('week_code') or peak_wk.get('week_label') or peak_wk.get('week_start')} 需求 {float(peak_wk.get('demand_qty') or 0):,.0f} 箱 vs 有效产能 {float(peak_wk.get('effective_cap') or 0):,.0f} 箱（动用前期备库 {float(peak_wk.get('prebuild_use_qty') or 0):,.0f} 箱），备库后单周净缺口 **{float(peak_wk.get('gap_qty') or 0):,.0f} 箱**。"
                 )
 
     # 场景 G：物料齐套与替代料

@@ -86,7 +86,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "dynamic_safety_stock_enabled": False,
     "safety_stock_service_level_pct": 95.0,
     "safety_stock_lead_time_cv_pct": 20.0,
-    "peak_prebuild_weeks": 2,
+    "peak_prebuild_weeks": 6,
     "peak_prebuild_uplift_pct": 15.0,
     "fg_qa_hold_hours": 4.0,
     "raw_qa_hold_hours": 2.0,

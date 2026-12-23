@@ -952,6 +952,30 @@ def ensure_v14_3_12h_shift_standard(conn: sqlite3.Connection) -> bool:
 
 
 XUFUJI_BRAND_SEED_FLAG_KEY = "v14_4_xufuji_branding"
+PREBUILD_6W_SEED_FLAG_KEY = "v14_5_prebuild_6w"
+
+
+def ensure_v14_5_prebuild_6w(conn: sqlite3.Connection) -> bool:
+    """将默认旺季提前备库窗口从 2 周放宽至 6 周（符合年货节提前 4–6 周备货规律，仍严守效期 <=1/3 与仓容红线）。"""
+    if _has_seed_flag(conn, PREBUILD_6W_SEED_FLAG_KEY):
+        return False
+    try:
+        rows = conn.execute("SELECT id, policy_json FROM planning_policies").fetchall()
+        for r in rows:
+            try:
+                p = json.loads(r["policy_json"] or "{}")
+            except Exception:
+                continue
+            if int(p.get("peak_prebuild_weeks", 2)) <= 2:
+                p["peak_prebuild_weeks"] = 6
+                conn.execute(
+                    "UPDATE planning_policies SET policy_json = ? WHERE id = ?",
+                    (json.dumps(p, ensure_ascii=False), r["id"]),
+                )
+    except Exception as exc:
+        _LOG.debug("ensure_v14_5_prebuild_6w skipped: %s", exc)
+    _set_seed_flag(conn, PREBUILD_6W_SEED_FLAG_KEY)
+    return True
 
 
 def ensure_v14_4_xufuji_branding(conn: sqlite3.Connection) -> bool:
@@ -984,6 +1008,7 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
     """
     ensure_v14_3_12h_shift_standard(conn)
     ensure_v14_4_xufuji_branding(conn)
+    ensure_v14_5_prebuild_6w(conn)
     if _has_seed_flag(conn, BALANCE_SEED_FLAG_KEY):
         return False
 

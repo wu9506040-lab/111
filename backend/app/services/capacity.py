@@ -40,7 +40,7 @@ def _load_prebuild_policy(conn: sqlite3.Connection) -> tuple[int, bool]:
         from backend.app.services import planning_policy
 
         pol = planning_policy.get_shared_policy(conn)["policy"]
-        pb_weeks = max(0, int(pol.get("peak_prebuild_weeks", 2)))
+        pb_weeks = max(0, int(pol.get("peak_prebuild_weeks", 6)))
         shelf_ctrl = bool(pol.get("enable_shelf_life_control", True))
         return pb_weeks, shelf_ctrl
     except Exception:

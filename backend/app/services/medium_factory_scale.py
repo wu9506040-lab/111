@@ -951,7 +951,7 @@ def ensure_v14_3_12h_shift_standard(conn: sqlite3.Connection) -> bool:
     return True
 
 
-XUFUJI_BRAND_SEED_FLAG_KEY = "v14_4_xufuji_branding"
+DINGFENG_BRAND_SEED_FLAG_KEY = "v14_6_dingfeng_branding"
 PREBUILD_6W_SEED_FLAG_KEY = "v14_5_prebuild_6w"
 
 
@@ -978,23 +978,23 @@ def ensure_v14_5_prebuild_6w(conn: sqlite3.Connection) -> bool:
     return True
 
 
-def ensure_v14_4_xufuji_branding(conn: sqlite3.Connection) -> bool:
-    """将演示企业与三座工厂名称统一迁移为徐福记（幂等）。"""
-    if _has_seed_flag(conn, XUFUJI_BRAND_SEED_FLAG_KEY):
+def ensure_v14_6_dingfeng_branding(conn: sqlite3.Connection) -> bool:
+    """将演示企业与三座工厂名称统一迁移为鼎峰食品（幂等）。"""
+    if _has_seed_flag(conn, DINGFENG_BRAND_SEED_FLAG_KEY):
         return False
     conn.execute(
-        "UPDATE enterprise_config SET enterprise_name = '东莞徐福记食品有限公司' WHERE id = 1"
+        "UPDATE enterprise_config SET enterprise_name = '东莞鼎峰食品有限公司' WHERE id = 1"
     )
     for fc, fn in (
-        ("DG", "徐福记东莞一厂"),
-        ("FS", "徐福记佛山二厂"),
-        ("SZ", "徐福记苏州三厂"),
+        ("DG", "鼎峰东莞一厂"),
+        ("FS", "鼎峰佛山二厂"),
+        ("SZ", "鼎峰苏州三厂"),
     ):
         conn.execute(
             "UPDATE factories SET factory_name = ? WHERE factory_code = ?",
             (fn, fc),
         )
-    _set_seed_flag(conn, XUFUJI_BRAND_SEED_FLAG_KEY)
+    _set_seed_flag(conn, DINGFENG_BRAND_SEED_FLAG_KEY)
     return True
 
 
@@ -1007,7 +1007,7 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
        100% 覆盖 L2/L9/L12 等 14h–16h 双班产线全天班次。
     """
     ensure_v14_3_12h_shift_standard(conn)
-    ensure_v14_4_xufuji_branding(conn)
+    ensure_v14_6_dingfeng_branding(conn)
     ensure_v14_5_prebuild_6w(conn)
     if _has_seed_flag(conn, BALANCE_SEED_FLAG_KEY):
         return False

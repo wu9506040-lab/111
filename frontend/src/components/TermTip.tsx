@@ -1,3 +1,6 @@
+import { useCallback, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+
 export interface TermGlossaryEntry {
   term: string;
   zhName: string;
@@ -91,6 +94,33 @@ export function TermTip({ term, label, className = '' }: TermTipProps) {
     TERM_GLOSSARY[key.toUpperCase()] ||
     Object.values(TERM_GLOSSARY).find((e) => e.term.toLowerCase() === key.toLowerCase());
 
+  const triggerRef = useRef<HTMLSpanElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number; placeBelow: boolean }>({
+    left: 0,
+    top: 0,
+    placeBelow: false,
+  });
+
+  const handleOpen = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const popW = 264;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const centerLeft = rect.left + rect.width / 2 - popW / 2;
+    const clampedLeft = Math.max(12, Math.min(vw - popW - 12, centerLeft));
+    const placeBelow = rect.top < 140;
+    setPos({
+      left: Math.round(clampedLeft),
+      top: Math.round(placeBelow ? rect.bottom + 8 : rect.top - 8),
+      placeBelow,
+    });
+    setOpen(true);
+  }, []);
+
+  const handleClose = useCallback(() => setOpen(false), []);
+
   const display = label ?? key;
   if (!entry) {
     return <span className={className}>{display}</span>;
@@ -98,21 +128,36 @@ export function TermTip({ term, label, className = '' }: TermTipProps) {
 
   return (
     <span
+      ref={triggerRef}
       className={`term-tip ${className}`.trim()}
       tabIndex={0}
       role="note"
       aria-label={`${entry.term}（${entry.zhName}）：${entry.plain}`}
       data-term-tip={entry.term}
+      onMouseEnter={handleOpen}
+      onMouseLeave={handleClose}
+      onFocus={handleOpen}
+      onBlur={handleClose}
     >
       <span className="term-tip-label">{display}</span>
       <span className="term-tip-q" aria-hidden="true">?</span>
-      <span className="term-tip-popover" role="tooltip">
-        <strong className="term-tip-title">
-          {entry.term} · {entry.zhName}
-        </strong>
-        <span className="term-tip-plain">{entry.plain}</span>
-        {entry.formula && <span className="term-tip-formula">口径：{entry.formula}</span>}
-      </span>
+      {open && typeof document !== 'undefined' && createPortal(
+        <span
+          className={`term-tip-popover is-portal ${pos.placeBelow ? 'is-below' : 'is-above'}`}
+          role="tooltip"
+          style={{
+            left: `${pos.left}px`,
+            top: `${pos.top}px`,
+          }}
+        >
+          <strong className="term-tip-title">
+            {entry.term} · {entry.zhName}
+          </strong>
+          <span className="term-tip-plain">{entry.plain}</span>
+          {entry.formula && <span className="term-tip-formula">口径：{entry.formula}</span>}
+        </span>,
+        document.body,
+      )}
     </span>
   );
 }

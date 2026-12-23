@@ -820,7 +820,7 @@ export function AddBackupLineModal({
               <select aria-label="所属工厂" value={factoryCode} onChange={(e) => setFactoryCode(e.target.value)}>
                 {(meta?.factories && meta.factories.length > 0
                   ? meta.factories
-                  : [{ factory_code: 'DG', factory_name: '徐福记东莞一厂' }, { factory_code: 'FS', factory_name: '徐福记佛山二厂' }]
+                  : [{ factory_code: 'DG', factory_name: '鼎峰东莞一厂' }, { factory_code: 'FS', factory_name: '鼎峰佛山二厂' }]
                 ).map((f) => (
                   <option key={f.factory_code} value={f.factory_code}>
                     {f.factory_name} ({f.factory_code})

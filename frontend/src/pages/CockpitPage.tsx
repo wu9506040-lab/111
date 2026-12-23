@@ -239,12 +239,12 @@ type ChartView = 'balance' | 'inventory';
 type RollingWindow = 6 | 8 | 12 | 17 | 24 | 34 | 52 | 64;
 const COCKPIT_WINDOW_LABEL: Record<RollingWindow, string> = {
   6: '未来 1 个月',
-  8: '未来 8 周',
-  12: '未来 12 周',
-  17: '未来 3 个月',
-  24: '未来 24 周',
-  34: '未来半年',
-  52: '未来 52 周',
+  8: '未来 2 个月',
+  12: '未来 3 个月',
+  17: '未来 4 个月',
+  24: '未来 6 个月',
+  34: '未来 8 个月',
+  52: '未来 12 个月',
   64: '未来一年',
 };
 
@@ -760,7 +760,7 @@ export default function CockpitPage() {
               ? [{ label: 'APS 14天实排产出', value: metricLabel(pt.aps_scheduled_output), color: '#0284c7' }]
               : []),
             ...((pt.prebuild_in_qty ?? 0) > 0
-              ? [{ label: '跨周提前备库产出（Pre-build）', value: `+${metricLabel(pt.prebuild_in_qty ?? 0)}`, color: '#0d9488', bold: true }]
+              ? [{ label: '跨周提前备库产出', value: `+${metricLabel(pt.prebuild_in_qty ?? 0)}`, color: '#0d9488', bold: true }]
               : []),
             ...((pt.prebuild_use_qty ?? 0) > 0
               ? [{ label: '旺季动用前期备库', value: `+${metricLabel(pt.prebuild_use_qty ?? 0)}`, color: '#059669', bold: true }]
@@ -924,7 +924,7 @@ export default function CockpitPage() {
       pillTone: kpis.target_achieve_pct >= 95 ? 'ok' : kpis.target_achieve_pct >= 85 ? 'warn' : 'risk',
       subLine: (
         <>
-          实单已锁 ¥{fmtNum(kpis.revenue_locked / 10000, 1)}万 · 准确率 {kpis.backtest_accuracy_pct}% · <TermTip term="WAPE" label="WAPE" /> {kpis.wape_4w}%
+          实单已锁 ¥{fmtNum(kpis.revenue_locked / 10000, 1)}万 · 准确率 {kpis.backtest_accuracy_pct}% · <TermTip term="WAPE" label="误差率" /> {kpis.wape_4w}%
         </>
       ),
       footTag: `需求预测 (未来${futureCount}周)`,
@@ -935,7 +935,7 @@ export default function CockpitPage() {
         { label: '目标达成进度', value: `${kpis.target_achieve_pct}%（目标 ¥${fmtNum(kpis.target_revenue_8w / 10000, 1)} 万）`, tone: kpis.target_achieve_pct >= 95 ? 'ok' : 'warn' },
         { label: '已锁客户实单金额', value: `¥${fmtNum(kpis.revenue_locked / 10000, 1)} 万 (${kpis.locked_pct}%)` },
         { label: '滚动预测转化金额', value: `¥${fmtNum(kpis.revenue_forecast / 10000, 1)} 万` },
-        { label: '近 4 周预测准确度 / WAPE', value: `${kpis.backtest_accuracy_pct}% / ${kpis.wape_4w}%（偏差 ${kpis.bias_4w > 0 ? '+' : ''}${kpis.bias_4w}%）` },
+        { label: '近 4 周预测准确率 / 误差率', value: `${kpis.backtest_accuracy_pct}% / ${kpis.wape_4w}%（偏差 ${kpis.bias_4w > 0 ? '+' : ''}${kpis.bias_4w}%）` },
       ],
       hoverBullets: ['点击进入「需求预测」调整单品促销或季节权重后，预计销售金额与达成率将实时重算。'],
       hoverRoute: '/demand',
@@ -948,7 +948,7 @@ export default function CockpitPage() {
       pillTone: kittingRate < 85 ? 'risk' : kpis.low_inventory_skus > 15 ? 'warn' : 'ok',
       subLine: (
         <>
-          <TermTip term="DOS" label="DOS" /> {kpis.inventory_dos_days}天 · 缺货单品 {kpis.low_inventory_skus}款 · 临期 ¥{fmtNum(kpis.inventory_slow_value / 10000, 1)}万
+          <TermTip term="DOS" label="可售天数" /> {kpis.inventory_dos_days}天 · 缺货单品 {kpis.low_inventory_skus}款 · 临期 ¥{fmtNum(kpis.inventory_slow_value / 10000, 1)}万
         </>
       ),
       footTag: '原料齐套 & 成品水位',
@@ -972,7 +972,7 @@ export default function CockpitPage() {
       pillTone: bnLoadPct > 100 ? 'risk' : bnLoadPct >= 80 ? 'warn' : 'ok',
       subLine: (
         <>
-          瓶颈 {bnLineName} · 14天均载 {kpis.aps_load_pct}% · 换线/<TermTip term="CIP" label="CIP" /> {setupCipH}h
+          瓶颈 {bnLineName} · 14天均载 {kpis.aps_load_pct}% · 换线/<TermTip term="CIP" label="清洗" /> {setupCipH}h
         </>
       ),
       footTag: '14天排程负荷',
@@ -981,7 +981,7 @@ export default function CockpitPage() {
       hoverRows: [
         { label: '14 天核心瓶颈产线', value: `${bnLineName}（${bnLoadPct}%）`, bold: true, tone: bnLoadPct >= 85 ? 'warn' : 'ok' },
         { label: '14 天全厂平均负荷', value: `${kpis.aps_load_pct}%（已排 ${fmtNum(kpis.aps_scheduled_hours, 0)}h / 可用 ${fmtNum(kpis.aps_available_hours, 0)}h）` },
-        { label: '换线与 CIP 清洗损耗', value: `${setupCipH} h` },
+        { label: '换线与清洗损耗', value: `${setupCipH} h` },
         { label: `远期 ${futureCount} 周单线高峰缺口`, value: `${fmtNum(kpis.capacity_gap_units, 0)} ${_uom}（${capGapPct}%）`, tone: kpis.capacity_gap_units > 0 ? 'warn' : 'ok' },
       ],
       hoverBullets: ['点击直达「智能排产」主甘特图查看各产线负荷、撞模泳道与加班/转产救火方案。'],
@@ -989,10 +989,10 @@ export default function CockpitPage() {
     },
     {
       key: 'delivery',
-      label: '交付端 · 14天准时交付率 OTIF',
+      label: '交付端 · 14天准时交付率',
       labelNode: (
         <>
-          交付端 · 14天准时交付率 <TermTip term="OTIF" label="OTIF" />
+          交付端 · 14天<TermTip term="OTIF" label="准时交付率" />
         </>
       ),
       value: `${fillRate}%`,
@@ -1052,10 +1052,10 @@ export default function CockpitPage() {
               setRollingWindow(Number(v) as RollingWindow);
             }}
           >
-            <option value="8">未来 8 周</option>
-            <option value="12">未来 12 周</option>
-            <option value="24">未来 24 周</option>
-            <option value="52">未来 52 周</option>
+            <option value="8">未来 2 个月</option>
+            <option value="12">未来 3 个月</option>
+            <option value="24">未来 6 个月</option>
+            <option value="52">未来 12 个月</option>
             {isCustomDateRange && <option value="custom">自定义区间</option>}
           </select>
           <input
@@ -1258,7 +1258,7 @@ export default function CockpitPage() {
         <div className="card-head v3-chart-head">
           <div>
             <h3 className="card-title">
-              {factory === 'all' ? (category === 'all' ? '全公司' : `${category}品类`) : `${({ DG: '徐福记东莞一厂', FS: '徐福记佛山二厂', SZ: '徐福记苏州三厂' } as Record<string, string>)[factory] || factory}${category === 'all' ? '' : ` · ${category}品类`}`}产销平衡大盘（
+              {factory === 'all' ? (category === 'all' ? '全公司' : `${category}品类`) : `${({ DG: '鼎峰东莞一厂', FS: '鼎峰佛山二厂', SZ: '鼎峰苏州三厂' } as Record<string, string>)[factory] || factory}${category === 'all' ? '' : ` · ${category}品类`}`}产销平衡大盘（
               {isCustomDateRange
                 ? `${dateStart || '起'} ~ ${dateEnd || '止'} · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}`
                 : `${COCKPIT_WINDOW_LABEL[rollingWindow] ?? `未来 ${rollingWindow} 周`}趋势${granularity !== 'week' ? ` · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}` : ''}`}
@@ -1300,7 +1300,7 @@ export default function CockpitPage() {
                 : [
                     { key: 'actual_output', cls: 'is-bar', label: '实际产出' },
                     { key: 'planned_output', cls: 'is-plan', label: '计划产出(当周)' },
-                    { key: 'prebuild_in_qty', cls: 'is-prebuild', label: '提前备库(Pre-build)' },
+                    { key: 'prebuild_in_qty', cls: 'is-prebuild', label: '提前备库' },
                     { key: 'actual_sales', cls: 'is-sales', label: '实际销量' },
                     { key: 'forecast_need', cls: 'is-demand', label: '未来预测需求' },
                     { key: 'band', cls: 'is-band', label: 'P10–P90' },
@@ -1331,11 +1331,11 @@ export default function CockpitPage() {
               <span><i className="is-safety" />安全库存线</span>
               <span>
                 <i style={{ display: 'inline-block', width: 12, height: 2.5, background: '#059669', borderRadius: 2, marginRight: 5, verticalAlign: 'middle' }} />
-                全网 <TermTip term="DOS" label="DOS" />（天）
+                全网<TermTip term="DOS" label="可售天数" />（天）
               </span>
               <span>
                 <i style={{ display: 'inline-block', width: 12, height: 0, borderTop: '2px dashed #e11d48', marginRight: 5, verticalAlign: 'middle' }} />
-                瓶颈仓 <TermTip term="DOS" label="DOS" />（天{bottleneckWhShortName ? `·${bottleneckWhShortName}` : ''}）
+                最紧缺仓<TermTip term="DOS" label="可售天数" />（{bottleneckWhShortName ? `${bottleneckWhShortName}·` : ''}天）
               </span>
             </>
           )}
@@ -1373,7 +1373,7 @@ export default function CockpitPage() {
           <div className="v3-yaxis-unit" data-cockpit-yaxis-unit="1">左轴：{activeChartUnit}{effectiveAgg === 'weekly_avg' ? '/周' : ''}</div>
           {view === 'inventory' && (
             <div className="v3-yaxis-unit" data-cockpit-dos-axis-unit="1" style={{ left: 'auto', right: 12, color: '#0f766e' }}>
-              右轴：DOS（天）
+              右轴：可售天数（天）
             </div>
           )}
           <ResponsiveContainer width="100%" height="100%">
@@ -1495,10 +1495,10 @@ export default function CockpitPage() {
                   <Bar yAxisId="left" stackId="output" isAnimationActive={false} dataKey="actual_output" name="实际产出" fill="#e2e8f0" stroke="#cbd5e1" strokeWidth={0.8} barSize={20} radius={[3, 3, 0, 0]} />
                 )}
                 {!denseBarsHidden && !hiddenSeries.has('planned_output') && (
-                  <Bar yAxisId="left" stackId="output" isAnimationActive={false} dataKey="planned_output" name="计划 MPS 产出" fill="#bfdbfe" stroke="#93c5fd" strokeWidth={0.8} fillOpacity={0.85} barSize={20} radius={[0, 0, 0, 0]} />
+                  <Bar yAxisId="left" stackId="output" isAnimationActive={false} dataKey="planned_output" name="计划产出" fill="#bfdbfe" stroke="#93c5fd" strokeWidth={0.8} fillOpacity={0.85} barSize={20} radius={[0, 0, 0, 0]} />
                 )}
                 {!denseBarsHidden && !hiddenSeries.has('prebuild_in_qty') && (
-                  <Bar yAxisId="left" stackId="output" isAnimationActive={false} dataKey="prebuild_in_qty" name="跨周提前备库(Pre-build)" fill="#2dd4bf" stroke="#0d9488" strokeWidth={0.8} fillOpacity={0.92} barSize={20} radius={[3, 3, 0, 0]} />
+                  <Bar yAxisId="left" stackId="output" isAnimationActive={false} dataKey="prebuild_in_qty" name="跨周提前备库" fill="#2dd4bf" stroke="#0d9488" strokeWidth={0.8} fillOpacity={0.92} barSize={20} radius={[3, 3, 0, 0]} />
                 )}
                 {!hiddenSeries.has('actual_sales') && (
                   <Line yAxisId="left" isAnimationActive={false} type="monotone" dataKey="actual_sales" name="实际销量" stroke="#0f172a" strokeWidth={2.5} dot={false} activeDot={{ r: 4, fill: '#0f172a', stroke: '#fff', strokeWidth: 1.5 }} connectNulls={false} />
@@ -1716,7 +1716,7 @@ export default function CockpitPage() {
                       <ChartTooltipCard
                         theme="light"
                         minWidth={240}
-                        title={row.week ? (granularity === 'quarter' ? `${row.axis || '—'} · 全网库存与 DOS` : formatWeekTooltipTitle(row.week, row.phase === 'history' ? 'history' : 'forecast', anchorWeek, granularity, '未来预测')) : `${row.axis || '—'} · 全网库存与 DOS`}
+                        title={row.week ? (granularity === 'quarter' ? `${row.axis || '—'} · 全网库存与可售天数` : formatWeekTooltipTitle(row.week, row.phase === 'history' ? 'history' : 'forecast', anchorWeek, granularity, '未来预测')) : `${row.axis || '—'} · 全网库存与可售天数`}
                         rows={[
                           { label: row.week === anchorWeek ? '当前起点在库' : '预计在库库存', value: `${fmtNum(row.inventory, tooltipDecimals)} ${chartUnit}`, color: '#2563eb', bold: true },
                           ...(row.week === anchorWeek
@@ -1724,10 +1724,10 @@ export default function CockpitPage() {
                             : []),
                           { label: '安全库存线', value: `${fmtNum(row.safety_stock, tooltipDecimals)} ${chartUnit}`, color: '#f59e0b' },
                           ...(row.network_dos_days != null
-                            ? [{ label: '全网周转天数 (DOS)', value: `${fmtNum(row.network_dos_days, 1)} 天`, color: '#059669', bold: true }]
+                            ? [{ label: '全网可售天数', value: `${fmtNum(row.network_dos_days, 1)} 天`, color: '#059669', bold: true }]
                             : []),
                           ...(row.bottleneck_wh_dos_days != null
-                            ? [{ label: `瓶颈仓 DOS${row.bottleneck_wh_name ? ` (${row.bottleneck_wh_name})` : ''}`, value: `${fmtNum(row.bottleneck_wh_dos_days, 1)} 天`, color: '#e11d48', bold: true }]
+                            ? [{ label: `最紧缺仓可售天数${row.bottleneck_wh_name ? ` (${row.bottleneck_wh_name})` : ''}`, value: `${fmtNum(row.bottleneck_wh_dos_days, 1)} 天`, color: '#e11d48', bold: true }]
                             : []),
                           ...(row.target_dos_days != null
                             ? [{ label: '目标安全覆盖天数', value: `${fmtNum(row.target_dos_days, 1)} 天`, color: '#64748b' }]

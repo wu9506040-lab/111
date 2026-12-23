@@ -710,7 +710,7 @@ def _tool_platform_knowledge(conn: sqlite3.Connection, args: dict[str, Any]) -> 
         ).fetchall()
     ]
     architecture = {
-        "platform": "MTS 智能产销决策平台 V3.0（食品饮料行业企业：东莞徐福记食品有限公司）",
+        "platform": "MTS 智能产销决策平台 V3.0（食品饮料行业企业：东莞鼎峰食品有限公司）",
         "structure": "4 大核心工作台 + 1 个全站平行推演态 + 1 个配置与排障中心（扁平四页签）（4+1+1）",
         "workbenches": [
             {

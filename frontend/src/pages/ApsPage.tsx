@@ -443,7 +443,7 @@ export default function ApsPage() {
     if (sandbox.active && effectiveData) {
       // 在模拟沙箱态下直接按当前沙箱排程即时生成车间按日计划指令单与累加扣减领料单
       const curFreezeMode = effectiveData?.policy_ui?.freeze_mode || meta?.policy_ui?.freeze_mode || 'hybrid';
-      const facMap: Record<string, string> = { DG: '徐福记东莞一厂', FS: '徐福记佛山二厂', SZ: '徐福记苏州三厂' };
+      const facMap: Record<string, string> = { DG: '鼎峰东莞一厂', FS: '鼎峰佛山二厂', SZ: '鼎峰苏州三厂' };
       const resolveFacName = (fc?: string) => facMap[String(fc || '').toUpperCase()] || factoryLabel(fc);
       const schedJobs = allJobs.filter((j) => j.status === '已排产');
       const rows: DailyPlanRow[] = [];

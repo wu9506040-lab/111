@@ -2419,7 +2419,11 @@ export default function ApsPage() {
                     e.dataTransfer.setData('text/plain', job.mo_id);
                     e.dataTransfer.effectAllowed = 'move';
                     draggingMoRef.current = job.mo_id;
-                    setDraggingMoId(job.mo_id);
+                    requestAnimationFrame(() => {
+                      if (draggingMoRef.current === job.mo_id) {
+                        setDraggingMoId(job.mo_id);
+                      }
+                    });
                   }}
                   onDragEnd={() => {
                     draggingMoRef.current = null;
@@ -2638,6 +2642,44 @@ export default function ApsPage() {
             ⚙️ 执行闭环校准
           </button>
             <button type="button" className="btn" onClick={() => setAltBomOpen(true)}>🔄 多级BOM与替代料</button>
+            <button
+              type="button"
+              className="btn btn-sm btn-soft"
+              data-testid="aps-consolidate-batches-btn"
+              disabled={opBusy || sandbox.active}
+              onClick={async () => {
+                setOpBusy(true);
+                try {
+                  const res = await apiPost<{
+                    merged_groups: number;
+                    removed_orders: number;
+                    topped_up_orders: number;
+                    added_prebuild_qty: number;
+                    saved_changeover_hours: number;
+                    overview: ApsOverviewV3;
+                  }>('/aps/consolidate-batches', {
+                    factory,
+                    merge_window_days: 7,
+                    min_batch_qty: 800,
+                    top_up_small: true,
+                    actor: currentUser.display_name,
+                  });
+                  setData(res.overview);
+                  refreshAll();
+                  pushToast(
+                    'ok',
+                    `🔗 已完成合批与同工艺连排：合并 ${res.merged_groups} 组（减碎单 ${res.removed_orders} 笔，省换线约 ${res.saved_changeover_hours}h），小单提前备库上浮 ${res.topped_up_orders} 笔（+${fmtNum(res.added_prebuild_qty, 0)} ${_uom}）`,
+                  );
+                } catch (e: unknown) {
+                  pushToast('err', `合批失败：${e instanceof Error ? e.message : '未知错误'}`);
+                } finally {
+                  setOpBusy(false);
+                }
+              }}
+              title="将同产线同 SKU 的 7 天内零碎小单合并为经济批量、小单提前多做备库，并按同工艺同风味族连续排产减少换线"
+            >
+              🔗 小单合批/同工艺联排
+            </button>
             {!sandbox.active && apsEditMode === 'protected_with_override' && (
               <button
                 type="button"
@@ -3022,13 +3064,13 @@ export default function ApsPage() {
                   <span>{d.date.slice(5).replace('-', '/')}</span>
                   {ganttZoom === 'shift' && (
                     <em className="v3-zoom-sub is-shift">
-                      <span title="早班 08:00–16:00">早班</span>
-                      <span title="中班 16:00–24:00">中班</span>
+                      <span title="上午班 08:00–14:00">上午</span>
+                      <span title="下午班 14:00–20:00">下午</span>
                     </em>
                   )}
                   {ganttZoom === 'hour' && (
                     <em className="v3-zoom-sub is-hour">
-                      <span>08</span><span>10</span><span>12</span><span>14</span><span>16</span>
+                      <span>08</span><span>10</span><span>12</span><span>14</span><span>16</span><span>18</span><span>20</span>
                     </em>
                   )}
                 </div>
@@ -3041,7 +3083,7 @@ export default function ApsPage() {
             const lineJobs = visibleJobs.filter(
               (j) => j.line_code === line.line_code && j.axis_start_hour !== null && j.status !== '缺料待排' && j.status !== '排不下',
             );
-            const hpd = lineJobs[0]?.axis_hours_per_day || 8;
+            const hpd = lineJobs[0]?.axis_hours_per_day || 12;
             const totalAxisH = horizonDays * hpd;
             const lineCips = cleaningBlocks.filter((b) => b.line_code === line.line_code);
             const lineMaints = maintBlocks.filter((b) => b.line_code === line.line_code);
@@ -3908,7 +3950,7 @@ export default function ApsPage() {
                       </div>
                       <div className="v3-wo-meta-list">
                         <div><span>主机设备</span><strong>{selectedJob.equipment || '—'}</strong></div>
-                        <div><span>班次</span><strong>{selectedJob.shift_plan || '早班 08:00–16:00'}</strong></div>
+                        <div><span>班次</span><strong>{selectedJob.shift_plan || '标准班 08:00–20:00（12h）'}</strong></div>
                         <div><span>冷却静置 / QA Hold</span><strong className="tnum">{fmtNum(selectedJob.cooling_hold_hours ?? 0, 1)}h / {fmtNum(selectedJob.qa_hold_hours ?? 0, 1)}h</strong></div>
                         <div><span>班组 / 模具</span><strong className="tnum">{selectedJob.staff_count ?? '—'} 人 · {selectedJob.mold_count ?? '—'} 套</strong></div>
                       </div>
@@ -4081,7 +4123,7 @@ export default function ApsPage() {
                       <div><span>班组人数（早/中班）</span><strong className="tnum">{selectedJob.staff_count ?? '—'} <small>人</small></strong></div>
                       <div><span>模具 / 工装套数</span><strong className="tnum">{selectedJob.mold_count ?? '—'} <small>套</small></strong></div>
                     </div>
-                    <div className="v3-route-constraint-line">主机设备：{selectedJob.equipment || '—'} · 班次：{selectedJob.shift_plan || '早班 08:00–16:00'} · 工艺来源：{selectedJob.route_source || '食品通用工艺模板'}</div>
+                    <div className="v3-route-constraint-line">主机设备：{selectedJob.equipment || '—'} · 班次：{selectedJob.shift_plan || '标准班 08:00–20:00（12h）'} · 工艺来源：{selectedJob.route_source || '食品通用工艺模板'}</div>
                     <div className="v3-wo-card-acts">
                       <button
                         type="button"

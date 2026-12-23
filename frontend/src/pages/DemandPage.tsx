@@ -96,8 +96,6 @@ export default function DemandPage() {
   const [selectedWeek, setSelectedWeek] = useState('');
   const [draftCell, setDraftCell] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
-  // 纯折线预测图默认开启智能聚焦纵轴（对标 Kinaxis/o9），彻底避免曲线被压成水平细带；右上角可随时一键切回从 0 起步
-  const [yZeroDemand, setYZeroDemand] = useState(false);
   const [draftPreview, setDraftPreview] = useState<ConsensusPreview | null>(null);
   const [reasonCode, setReasonCode] = useState('PROMO');
   const [reasonText, setReasonText] = useState('');
@@ -603,10 +601,9 @@ export default function DemandPage() {
     });
     const maxV = vals.length ? Math.max(...vals) : 100;
     const minV = vals.length ? Math.min(...vals) : 0;
-    if (yZeroDemand) return buildNiceTicks(0, maxV * 1.07, 5);
     const pad = Math.max((maxV - minV) * 0.12, Math.abs(maxV) * 0.025, 1);
     return buildNiceTicks(Math.max(0, minV - pad), maxV + pad, 5);
-  }, [chartData, yZeroDemand, hiddenDemandSeries]);
+  }, [chartData, hiddenDemandSeries]);
 
   const visibleSkuIds = useMemo(() => {
     if (!overview) return new Set<string>();
@@ -1367,10 +1364,6 @@ export default function DemandPage() {
             <button className={`seg-btn ${metric === 'amount' ? 'active' : ''}`} onClick={() => setMetric('amount')}>金额 万元</button>
             <button className={`seg-btn ${metric === 'qty' ? 'active' : ''}`} onClick={() => setMetric('qty')}>数量 {_uom}</button>
           </div>
-          <div className="seg-group" data-yaxis-mode="1">
-            <button type="button" className={`seg-btn ${yZeroDemand ? 'active' : ''}`} onClick={() => setYZeroDemand(true)} title="主图 Y 轴从 0 起步">Y 从 0 起步</button>
-            <button type="button" className={`seg-btn ${!yZeroDemand ? 'active' : ''}`} onClick={() => setYZeroDemand(false)} title="Y 轴聚焦波动区间，清晰呈现季节波形">聚焦波动</button>
-          </div>
         </div>
         <div className="v3-demand-actions">
           <span className="v3-updated tnum">上次发布 {stamp ? stamp.replace('T', ' ').slice(5, 16) : '—'}</span>
@@ -1692,7 +1685,6 @@ export default function DemandPage() {
           <div className="v3-demand-chart" style={{ '--seam': seamFrac } as CSSProperties}>
             <div className="v3-yaxis-unit">
               单位：{displayUnit}
-              {!yZeroDemand && <em className="v3-yaxis-mode-hint"> · 聚焦纵轴</em>}
             </div>
 
             <ResponsiveContainer width="100%" height="100%">

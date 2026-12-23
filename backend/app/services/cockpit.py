@@ -632,14 +632,28 @@ def _compute_cockpit_overview(
 
     base_target_profit = _kv_float(conn, "target:gross_profit_8w", max(gross_profit_8w * 0.96, 1.0))
     base_target_revenue = _kv_float(conn, "target:revenue_8w", max(revenue_8w * 0.96, 1.0))
+    fac_share_ratio = 1.0
+    if fac != "all":
+        all_fac_rev_row = conn.execute(
+            """
+            SELECT COALESCE(SUM(fb.baseline_qty * s.unit_price), 0.0) AS all_rev,
+                   COALESCE(SUM(CASE WHEN s.factory_code = ? THEN fb.baseline_qty * s.unit_price ELSE 0.0 END), 0.0) AS fac_rev
+            FROM forecast_baseline fb
+            JOIN skus s ON s.sku_id = fb.sku_id
+            WHERE fb.version = ? AND fb.week_start >= ? AND fb.week_start <= ?
+            """,
+            (fac, str(demand_ov.get("version") or version or "v1"), window_start_key, window_end_key),
+        ).fetchone()
+        if all_fac_rev_row and float(all_fac_rev_row["all_rev"] or 0.0) > 0:
+            fac_share_ratio = max(0.05, float(all_fac_rev_row["fac_rev"] or 0.0) / float(all_fac_rev_row["all_rev"]))
     cat_share_ratio = (
         (sum(r["qty"] for r in category_mix if r["category"] == cat) / full_12w_total)
         if (cat != "all" and full_12w_total > 0)
         else 1.0
     )
     horizon_scale = future_n / 8.0
-    target_profit = max(1.0, base_target_profit * cat_share_ratio * horizon_scale)
-    target_revenue = max(1.0, base_target_revenue * cat_share_ratio * horizon_scale)
+    target_profit = max(1.0, base_target_profit * fac_share_ratio * cat_share_ratio * horizon_scale)
+    target_revenue = max(1.0, base_target_revenue * fac_share_ratio * cat_share_ratio * horizon_scale)
     target_achieve_pct = round(revenue_8w / target_revenue * 100.0, 1) if target_revenue > 0 else 0.0
 
     # 交付率：严格按 14 天排程全量工单互斥分类（准时就绪 / 预计延期 / 产能排不下 / 缺料拦截 / 其他），

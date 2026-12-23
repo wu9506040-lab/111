@@ -5246,7 +5246,7 @@ body {
 .v3-gantt-job[draggable="true"] { cursor: grab; user-select: none; }
 .v3-gantt-job[draggable="true"]:active { cursor: grabbing; }
 .v3-gantt-job.is-dragging { opacity: 0.45; }
-.v3-gantt-wrap.is-dragging-active .v3-gantt-job,
+.v3-gantt-wrap.is-dragging-active .v3-gantt-job:not(.is-dragging),
 .v3-gantt-wrap.is-dragging-active .v3-gantt-cip,
 .v3-gantt-wrap.is-dragging-active .v3-gantt-maint {
   pointer-events: none;
@@ -6755,9 +6755,12 @@ body {
   pointer-events: none;
 }
 .v3-phase-strip {
-  margin: 0 20px 0 60px !important;
+  margin: 4px 20px 0 60px !important;
   display: flex;
-  height: 22px;
+  flex: 0 0 24px;
+  min-height: 24px;
+  height: 24px;
+  line-height: 22px;
   border-radius: 5px;
   overflow: hidden;
   font-size: 10.5px;

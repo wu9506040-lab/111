@@ -257,30 +257,6 @@ interface ChartPoint extends BalancePoint {
   isPartial?: boolean;
 }
 
-function buildUniqueTicks(maxVal: number, isInt: boolean): { domain: [number, number]; ticks: number[]; decimals: number } {
-  const safeMax = Math.max(maxVal, isInt ? 10 : 0.1);
-  // 紧贴数据峰值仅留 ~8% 顶部呼吸空间，用细粒度规整步长消除 40%+ 顶部大留白
-  const targetHi = safeMax * 1.08;
-  const segments = 6;
-  const rawStep = targetHi / segments;
-  const mag = 10 ** Math.floor(Math.log10(Math.max(rawStep, 1e-6)));
-  const norm = rawStep / mag;
-  const candidates = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
-  const niceNorm = candidates.find((c) => norm <= c) ?? 10;
-  let step = niceNorm * mag;
-  if (isInt) {
-    step = Math.max(1, Math.ceil(step));
-    const count = Math.max(4, Math.min(6, Math.ceil(targetHi / step)));
-    const ticks = Array.from({ length: count + 1 }, (_, i) => i * step);
-    return { domain: [0, ticks[ticks.length - 1]], ticks, decimals: 0 };
-  }
-  const decimals = step < 0.1 ? 2 : (Math.abs(step * 10 - Math.round(step * 10)) > 1e-4 ? 2 : 1);
-  step = Number(step.toFixed(decimals));
-  const count = Math.max(4, Math.min(6, Math.ceil(targetHi / Math.max(step, 1e-6))));
-  const ticks = Array.from({ length: count + 1 }, (_, i) => Number((i * step).toFixed(decimals)));
-  return { domain: [0, ticks[ticks.length - 1]], ticks, decimals };
-}
-
 export default function CockpitPage() {
   const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
   const navigate = useNavigate();
@@ -303,7 +279,6 @@ export default function CockpitPage() {
   const [dateEnd, setDateEnd] = useState(() => searchParams.get('to') || '');
   const isCustomDateRange = Boolean(dateStart || dateEnd);
   const dateCheck = validateDateRange(dateStart, dateEnd);
-  const [yZero, setYZero] = useState(false);
   const [category, setCategory] = useState(() => searchParams.get('cat') || 'all');
   const [view, setView] = useState<ChartView>(() => (searchParams.get('view') === 'inventory' ? 'inventory' : 'balance'));
   const capView = 'cases' as 'cases' | 'hours';
@@ -723,8 +698,6 @@ export default function CockpitPage() {
       });
     }
     const maxV = vals.length ? Math.max(...vals) : 1;
-    const isIntAxis = !isHoursView && useRawCases;
-    if (yZero) return buildUniqueTicks(maxV, isIntAxis);
     const minV = vals.length ? Math.min(...vals) : 0;
     const span = Math.max(maxV - minV, maxV * 0.06, 1);
     const lo = Math.max(0, minV - span * 0.10);
@@ -732,7 +705,7 @@ export default function CockpitPage() {
     const dec = isHoursView ? 1 : (useRawCases ? 0 : 2);
     const ticks = [0, 1, 2, 3, 4].map((i) => Number((lo + ((hi - lo) * i) / 4).toFixed(dec)));
     return { domain: [lo, hi] as [number, number], ticks, decimals: dec };
-  }, [chartDataPoints, inventoryPoints, view, isHoursView, useRawCases, yZero]);
+  }, [chartDataPoints, inventoryPoints, view, isHoursView, useRawCases]);
 
   if (error) return <div className="banner banner-err">加载经营总览失败：{error}</div>;
   if (!data) return <div className="banner banner-info">正在汇总公司经营大盘数据...</div>;
@@ -1173,71 +1146,97 @@ export default function CockpitPage() {
                     </div>
                     <div className="v3-kpi-viz" aria-hidden="true">
                       {c.key === 'sales' && (
-                        <svg width="62" height="28" viewBox="0 0 76 32" fill="none">
+                        <svg width="74" height="34" viewBox="0 0 76 34" fill="none">
                           <defs>
                             <linearGradient id="kpiSparkGrad" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.22" />
-                              <stop offset="100%" stopColor="#3b82f6" stopOpacity="0" />
+                              <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.24" />
+                              <stop offset="100%" stopColor="#3b82f6" stopOpacity="0.02" />
                             </linearGradient>
                           </defs>
+                          <line x1="4" y1="30" x2="72" y2="30" stroke="#e2e8f0" strokeWidth="1" />
+                          <line x1="4" y1="16" x2="72" y2="16" stroke="#f1f5f9" strokeWidth="1" strokeDasharray="2 2" />
                           <path d={sparkAreaPath} fill="url(#kpiSparkGrad)" />
-                          <path d={sparkLinePath} stroke="#3b82f6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-                          <circle cx={sparkLast.x} cy={sparkLast.y} r="3" fill="#2563eb" />
+                          <path d={sparkLinePath} stroke="#2563eb" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                          <circle cx={sparkLast.x} cy={sparkLast.y} r="3" fill="#ffffff" stroke="#2563eb" strokeWidth="2" />
                         </svg>
                       )}
-                      {c.key === 'inventory' && (
-                        <div className="v3-kpi-hbar">
-                          <span
-                            className={`is-${c.pillTone}`}
-                            style={{ width: `${Math.max(8, Math.min(100, kittingRate))}%` }}
-                          />
-                        </div>
-                      )}
-                      {c.key === 'production' && (
-                        <svg width="62" height="28" viewBox="0 0 76 32" fill="none">
-                          {lineBars.slice(0, 6).map((lb, bi) => {
-                            const h = Math.max(5, Math.min(28, (lb.load_pct / 110) * 28));
-                            const maxBar = Math.max(...lineBars.slice(0, 6).map((x) => x.load_pct), 1);
-                            const isMax = lb.load_pct >= maxBar - 0.5;
-                            const barColor =
-                              lb.load_pct > 100
-                                ? '#ef4444'
-                                : lb.load_pct >= 85
-                                  ? '#f59e0b'
-                                  : isMax
-                                    ? '#10b981'
-                                    : '#cbd5e1';
-                            return (
-                              <rect
-                                key={lb.line_code || bi}
-                                x={4 + bi * 12}
-                                y={Number((30 - h).toFixed(1))}
-                                width="7.5"
-                                height={Number(h.toFixed(1))}
-                                rx="2"
-                                fill={barColor}
-                              />
-                            );
-                          })}
-                        </svg>
-                      )}
-                      {c.key === 'delivery' && (
-                        <svg width="64" height="34" viewBox="0 0 64 34" fill="none">
-                          <path
-                            d="M 10 28 A 22 22 0 0 1 54 28"
-                            stroke="#e2e8f0"
-                            strokeWidth="6"
-                            strokeLinecap="round"
-                          />
-                          <path
-                            d="M 10 28 A 22 22 0 0 1 54 28"
-                            stroke={gaugeColor}
-                            strokeWidth="6"
-                            strokeLinecap="round"
-                            strokeDasharray={`${gaugeDash} ${gaugeArcLen}`}
-                          />
-                        </svg>
-                      )}
+                      {c.key === 'inventory' && (() => {
+                        const pct = Math.max(0, Math.min(100, Number(kittingRate) || 0));
+                        const fillW = Number(((pct / 100) * 68).toFixed(1));
+                        const barColor = c.pillTone === 'ok' ? '#10b981' : c.pillTone === 'warn' ? '#f59e0b' : '#ef4444';
+                        const targetX = Number((4 + 0.95 * 68).toFixed(1));
+                        return (
+                          <svg width="76" height="34" viewBox="0 0 76 34" fill="none">
+                            <text x="4" y="10" fontSize="8.5" fontWeight="600" fill="#64748b">齐套</text>
+                            <text x="72" y="10" fontSize="9" fontWeight="700" fill={barColor} textAnchor="end">{pct.toFixed(0)}%</text>
+                            <rect x="4" y="15" width="68" height="8" rx="4" fill="#e2e8f0" />
+                            <rect x="4" y="15" width={Math.max(4, fillW)} height="8" rx="4" fill={barColor} />
+                            <line x1={targetX} y1="13" x2={targetX} y2="25" stroke="#475569" strokeWidth="1.2" strokeDasharray="1.5 1.5" />
+                            <text x="4" y="32" fontSize="7.5" fill="#94a3b8">0%</text>
+                            <text x="72" y="32" fontSize="7.5" fill="#94a3b8" textAnchor="end">目标95%</text>
+                          </svg>
+                        );
+                      })()}
+                      {c.key === 'production' && (() => {
+                        const top6 = lineBars.slice(0, 6);
+                        const maxLoad = Math.max(105, ...top6.map((x) => x.load_pct));
+                        const warnY = Number((29 - (85 / maxLoad) * 24).toFixed(1));
+                        return (
+                          <svg width="76" height="34" viewBox="0 0 76 34" fill="none">
+                            <line x1="3" y1="29" x2="73" y2="29" stroke="#cbd5e1" strokeWidth="1" />
+                            <line x1="3" y1={warnY} x2="73" y2={warnY} stroke="#f59e0b" strokeWidth="0.9" strokeDasharray="2 2" opacity="0.7" />
+                            {top6.map((lb, bi) => {
+                              const h = Math.max(4, Math.min(25, (lb.load_pct / maxLoad) * 24));
+                              const barColor =
+                                lb.load_pct > 100
+                                  ? '#ef4444'
+                                  : lb.load_pct >= 85
+                                    ? '#f59e0b'
+                                    : '#3b82f6';
+                              return (
+                                <rect
+                                  key={lb.line_code || bi}
+                                  x={5 + bi * 11.5}
+                                  y={Number((29 - h).toFixed(1))}
+                                  width="7.5"
+                                  height={Number(h.toFixed(1))}
+                                  rx="1.5"
+                                  fill={barColor}
+                                  opacity={bi === 0 ? 1 : 0.78}
+                                />
+                              );
+                            })}
+                          </svg>
+                        );
+                      })()}
+                      {c.key === 'delivery' && (() => {
+                        const targetAngle = Math.PI * (1 - Math.max(0, Math.min(1, (kpis.fill_target_pct || 95) / 100)));
+                        const tx1 = Number((34 + 17 * Math.cos(targetAngle)).toFixed(1));
+                        const ty1 = Number((30 - 17 * Math.sin(targetAngle)).toFixed(1));
+                        const tx2 = Number((34 + 25 * Math.cos(targetAngle)).toFixed(1));
+                        const ty2 = Number((30 - 25 * Math.sin(targetAngle)).toFixed(1));
+                        return (
+                          <svg width="68" height="38" viewBox="0 0 68 38" fill="none">
+                            <path
+                              d="M 12 30 A 22 22 0 0 1 56 30"
+                              stroke="#e2e8f0"
+                              strokeWidth="5.5"
+                              strokeLinecap="round"
+                            />
+                            <path
+                              d="M 12 30 A 22 22 0 0 1 56 30"
+                              stroke={gaugeColor}
+                              strokeWidth="5.5"
+                              strokeLinecap="round"
+                              strokeDasharray={`${gaugeDash} ${gaugeArcLen}`}
+                            />
+                            <line x1={tx1} y1={ty1} x2={tx2} y2={ty2} stroke="#475569" strokeWidth="1.5" strokeLinecap="round" />
+                            <text x="34" y="29" fontSize="10" fontWeight="700" fill="#0f172a" textAnchor="middle">
+                              {fillRate.toFixed(0)}%
+                            </text>
+                          </svg>
+                        );
+                      })()}
                     </div>
                   </div>
                   <div className="v3-kpi-subline">{c.subLine}</div>
@@ -1259,7 +1258,7 @@ export default function CockpitPage() {
         <div className="card-head v3-chart-head">
           <div>
             <h3 className="card-title">
-              {category === 'all' ? '全公司' : `${category}品类`}产销平衡大盘（
+              {factory === 'all' ? (category === 'all' ? '全公司' : `${category}品类`) : `${({ DG: '东莞一厂', FS: '佛山二厂', SZ: '苏州三厂' } as Record<string, string>)[factory] || factory}${category === 'all' ? '' : ` · ${category}品类`}`}产销平衡大盘（
               {isCustomDateRange
                 ? `${dateStart || '起'} ~ ${dateEnd || '止'} · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}`
                 : `${COCKPIT_WINDOW_LABEL[rollingWindow] ?? `未来 ${rollingWindow} 周`}趋势${granularity !== 'week' ? ` · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}` : ''}`}
@@ -1276,11 +1275,8 @@ export default function CockpitPage() {
           </div>
           <div className="v3-chart-head-tools">
             <div className="seg-group">
-            <button type="button" className={`seg-btn ${yZero ? 'active' : ''}`} onClick={() => setYZero(true)} title="Y 轴从 0 起步">Y 从 0 起步</button>
-            <button type="button" className={`seg-btn ${!yZero ? 'active' : ''}`} onClick={() => setYZero(false)} title="Y 轴聚焦波动区间">聚焦波动</button>
             <button className={`seg-btn ${view === 'balance' ? 'active' : ''}`} onClick={() => setView('balance')}>产销平衡</button>
             <button className={`seg-btn ${view === 'inventory' ? 'active' : ''}`} onClick={() => setView('inventory')}>库存走势</button>
-
             </div>
             <ChartToolbarActions
               containerRef={chartCardRef}

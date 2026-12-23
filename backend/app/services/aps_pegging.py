@@ -184,7 +184,7 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
         equip_by_cat = {"糕点": "隧道烤炉 + 枕式包装机 + 金检机", "糖果": "熬糖锅 + 浇注成型线 + 金检机", "礼盒": "自动装盒机 + 封箱线 + 金检机", "饮料": "UHT 杀菌机 + 无菌灌装机 + 金检机", "冲调": "混合制粒机 + 粉剂包装机 + 金检机", "零食": "烘烤线 + 内袋封装机 + 金检机"}
         it["equipment"] = equip_by_cat.get(cat, "通用食品加工线 + 金检机")
         hold_label = str((it.get("route_operations") or [{}])[0].get("op_name") or "冷却/质检静置") if False else "冷却/质检静置"
-        it["shift_plan"] = "早班 08:00–16:00" + (" + 中班 16:00–24:00（加班/双班）" if plan_h > 8.0 else "（单班）") + " · 夜班不排产"
+        it["shift_plan"] = "标准班 08:00–20:00（12h）" + (" + 加班延伸" if plan_h > 12.0 else "") + " · 夜间不排产"
 
         # 3) BOM 标准损耗率与就地缺料处置所需缺口
         losses: list[dict[str, Any]] = []

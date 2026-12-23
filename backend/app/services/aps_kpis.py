@@ -232,7 +232,7 @@ def _build_aps_v3_meta(
                 {"label": "瓶颈产线负荷", "before": f"{bn_load:.1f}%", "after": f"{max(0.0, round(bn_load * 0.86, 1)):.1f}%（+{add_hours:.0f}h 可用工时）"},
             ],
             "ops": [
-                {"op_type": "aps_daily_calendar", "payload": {"line_code": bn_code, "plan_date": ot_day, "shift_mode": "overtime_4h", "base_hours": 8, "overtime_hours": 4, "is_off": False, "notes": "AI 推荐：真实瓶颈线加班追产"}},
+                {"op_type": "aps_daily_calendar", "payload": {"line_code": bn_code, "plan_date": ot_day, "shift_mode": "overtime_2h", "base_hours": 12, "overtime_hours": 2, "is_off": False, "notes": "AI 推荐：真实瓶颈线延长 2h 加班追产"}},
                 {"op_type": "aps_optimize_sequence", "payload": {"horizon_days": 14}},
             ],
             "scenario_prompt": f"{bn_name} 弹性区加班 {add_hours:.0f}h，优先消化 {bn_code} 延期/排不下风险工单",

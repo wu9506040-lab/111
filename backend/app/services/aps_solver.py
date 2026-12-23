@@ -96,7 +96,7 @@ def _parse_shift_hours(time_span: str, notes: str = "") -> float:
     m2 = _re.search(r"(\d+(?:\.\d+)?)\s*(?:h|小时)", f"{txt} {notes}", flags=_re.IGNORECASE)
     if m2:
         return round(float(m2.group(1)), 2)
-    return 8.0
+    return 12.0
 
 
 def _parse_exception_dates(name: str) -> list[date]:
@@ -148,7 +148,7 @@ def _apply_shifts_calendar_to_daily(
         matched_shifts = [r for r in shift_rows if _scope_matches_line(str(r.get("scope") or ""), lc)]
         if not matched_shifts:
             continue
-        default_hpd = float(linfo.get("hours_per_day") or 8.0)
+        default_hpd = float(linfo.get("hours_per_day") or 12.0)
         wk_days_cnt = int(linfo.get("workdays_per_wk") or 6)
         continuous_ops = int(linfo.get("continuous_ops") or 0) == 1
         rest_wd_raw = linfo.get("rest_weekday")
@@ -171,8 +171,8 @@ def _apply_shifts_calendar_to_daily(
             active_base_h += _parse_shift_hours(str(sr.get("time_span") or ""), nt)
         active_base_h = round(min(24.0, max(0.0, active_base_h)), 2)
 
-        # 全厂默认单班 8h 基线不压缩多班/连续运行产线（如 L3 16h），仅当显式配置该线班次或全厂班次已偏离默认 8h 时生效
-        if not has_line_specific and abs(active_base_h - 8.0) <= 0.05 and default_hpd > 8.0:
+        # 全厂默认 12h（08:00-20:00）基线不压缩更高工时产线，仅当显式配置该线班次或全厂班次偏离默认时生效
+        if not has_line_specific and abs(active_base_h - 12.0) <= 0.05 and default_hpd > 12.0:
             continue
 
         if abs(active_base_h - default_hpd) > 0.05:

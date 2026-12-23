@@ -883,6 +883,74 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+SHIFT_12H_SEED_FLAG_KEY = "v14_3_12h_shift_0800_2000"
+
+
+def ensure_v14_3_12h_shift_standard(conn: sqlite3.Connection) -> bool:
+    """全厂统一 12 小时工作制（早上 08:00 至晚上 20:00）幂等迁移。"""
+    if _has_seed_flag(conn, SHIFT_12H_SEED_FLAG_KEY):
+        return False
+    conn.execute(
+        """
+        UPDATE production_lines
+        SET hours_per_day = 12.0
+        WHERE COALESCE(status, '启用') != '停用'
+        """
+    )
+    conn.execute(
+        """
+        UPDATE shifts_calendar
+        SET name = '标准长白班 (12h)',
+            time_span = '08:00-20:00',
+            scope = '全部产线',
+            status = '生效',
+            notes = '全厂统一 12 小时工作制（早上 08:00 至晚上 20:00）'
+        WHERE item_type = '班次' AND (id = 1 OR name LIKE '早班%' OR name LIKE '标准长白班%')
+        """
+    )
+    conn.execute(
+        """
+        UPDATE shifts_calendar
+        SET status = '未启用',
+            notes = '已并入 08:00-20:00 长白班；仅在加班方案中启用'
+        WHERE item_type = '班次' AND (name LIKE '中班%' OR name IN ('L8坚果双班', 'L9华东礼盒连班', 'L12无菌冷灌双班'))
+        """
+    )
+    conn.execute(
+        """
+        UPDATE shifts_calendar
+        SET time_span = '20:00-08:00',
+            status = '未启用',
+            notes = '夜间 20:00-08:00 默认不排产（仅在加班方案中启用）'
+        WHERE item_type = '班次' AND name LIKE '夜班%'
+        """
+    )
+    conn.execute(
+        """
+        UPDATE shifts_calendar
+        SET time_span = '12h'
+        WHERE item_type = '日历例外' AND time_span = '8h'
+        """
+    )
+    try:
+        conn.execute(
+            """
+            UPDATE line_weekly_calendar
+            SET available_hours = ROUND(
+                12.0 * COALESCE((SELECT workdays_per_wk FROM production_lines pl WHERE pl.line_code = line_weekly_calendar.line_code), 6),
+                1
+            )
+            WHERE available_hours > 0
+            """
+        )
+    except Exception as exc:
+        _LOG.debug("line_weekly_calendar 12h sync skipped: %s", exc)
+    conn.execute("DELETE FROM active_aps_meta")
+    conn.execute("DELETE FROM active_aps_schedule")
+    _set_seed_flag(conn, SHIFT_12H_SEED_FLAG_KEY)
+    return True
+
+
 def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
     """v14.2 独立幂等校准（flag: `v14_2_wh_aps_balance_v1`）：
     1) 避免 6 仓全红余量为 0：让华南东莞总仓(WH-DG)、武汉华中仓(WH-WH)、华北天津分仓(WH-TJ)及部分成都西南仓(WH-CD)
@@ -891,6 +959,7 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
     3) 升级全厂年度大修（downtime_events id=1）文案为 12 条产线，并按产线最大日班次上限+加班窗动态设定 impact_h，
        100% 覆盖 L2/L9/L12 等 14h–16h 双班产线全天班次。
     """
+    ensure_v14_3_12h_shift_standard(conn)
     if _has_seed_flag(conn, BALANCE_SEED_FLAG_KEY):
         return False
 
@@ -987,29 +1056,47 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
                     (desired_cap, wh_code),
                 )
 
-    # 2. Fix incremental double-shift spans in shifts_calendar (avoid double-counting with 早班 08:00-16:00)
+    # 2. 统一全厂排产工作制为 12 小时/天（早上 08:00 至晚上 20:00）
     conn.execute(
         """
-        UPDATE shifts_calendar
-        SET time_span = '16:00-20:00',
-            notes = '佛山二厂年货坚果旺季延长中班（叠加早班合计12h/日）'
-        WHERE name = 'L8坚果双班' AND scope = 'L8'
+        UPDATE production_lines
+        SET hours_per_day = 12.0
+        WHERE COALESCE(status, '启用') != '停用'
         """
     )
     conn.execute(
         """
         UPDATE shifts_calendar
-        SET time_span = '16:00-22:00',
-            notes = '苏州三厂华东礼盒主力中班（叠加早班合计14h/日）'
-        WHERE name = 'L9华东礼盒连班' AND scope = 'L9'
+        SET name = '标准长白班 (12h)',
+            time_span = '08:00-20:00',
+            scope = '全部产线',
+            status = '生效',
+            notes = '全厂统一 12 小时工作制（早上 08:00 至晚上 20:00）'
+        WHERE item_type = '班次' AND (id = 1 OR name LIKE '早班%' OR name LIKE '标准长白班%')
         """
     )
     conn.execute(
         """
         UPDATE shifts_calendar
-        SET time_span = '16:00-22:00',
-            notes = '苏州三厂无菌茶饮冷灌中班（叠加早班合计14h/日）'
-        WHERE name = 'L12无菌冷灌双班' AND scope = 'L12'
+        SET status = '未启用',
+            notes = '已并入 08:00-20:00 长白班；仅在加班方案中启用'
+        WHERE item_type = '班次' AND (name LIKE '中班%' OR name IN ('L8坚果双班', 'L9华东礼盒连班', 'L12无菌冷灌双班'))
+        """
+    )
+    conn.execute(
+        """
+        UPDATE shifts_calendar
+        SET time_span = '20:00-08:00',
+            status = '未启用',
+            notes = '夜间 20:00-08:00 默认不排产（仅在加班方案中启用）'
+        WHERE item_type = '班次' AND name LIKE '夜班%'
+        """
+    )
+    conn.execute(
+        """
+        UPDATE shifts_calendar
+        SET time_span = '12h'
+        WHERE item_type = '日历例外' AND time_span = '8h'
         """
     )
     conn.execute(
@@ -1021,6 +1108,20 @@ def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
         WHERE id = 5 AND name LIKE '2026-12-19%'
         """
     )
+    # 同步 line_weekly_calendar 周可用工时（12h/天 × 每周工作日）
+    try:
+        conn.execute(
+            """
+            UPDATE line_weekly_calendar
+            SET available_hours = ROUND(
+                12.0 * COALESCE((SELECT workdays_per_wk FROM production_lines pl WHERE pl.line_code = line_weekly_calendar.line_code), 6),
+                1
+            )
+            WHERE available_hours > 0 AND available_hours < 72.0
+            """
+        )
+    except Exception as exc:
+        _LOG.debug("line_weekly_calendar 12h sync skipped: %s", exc)
 
     # 3. Update downtime_events id=1: 12-line overhaul copy & dynamic full-shift impact_h covering double-shift lines
     max_hpd_row = conn.execute(

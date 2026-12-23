@@ -531,3 +531,33 @@ def aps_move_work_order(
             )
     except ValueError as exc:
         return err("WORK_ORDER_MOVE_REJECTED", str(exc), 422)
+
+
+class ConsolidateBatchesReq(BaseModel):
+    factory: str = "all"
+    merge_window_days: int = Field(default=7, ge=1, le=21)
+    min_batch_qty: float = Field(default=800.0, ge=0.0, le=50000.0)
+    top_up_small: bool = True
+    actor: str = "计划员"
+
+
+@router.post("/aps/consolidate-batches")
+def aps_consolidate_batches(
+    body: ConsolidateBatchesReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    try:
+        with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
+            return ok(
+                aps.consolidate_small_batches(
+                    conn,
+                    factory=body.factory,
+                    merge_window_days=body.merge_window_days,
+                    min_batch_qty=body.min_batch_qty,
+                    top_up_small=body.top_up_small,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("CONSOLIDATE_BATCHES_ERROR", str(exc), 422)

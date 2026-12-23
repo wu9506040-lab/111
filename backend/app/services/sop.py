@@ -2317,6 +2317,15 @@ def get_inventory_health_v3(
 
             if cur_kind != "shortage":
                 pallet_info = {"pallet_qty": pallet_qty, "moq_qty": moq_qty, "transfer_pallets": 0, "produce_batches": 0}
+            rem_dem_sum = sum(
+                round(float(real_wk_dems[k - 1] if len(real_wk_dems) >= k else wk_dem), 0)
+                for k in range(2, eff_weeks + 1)
+            )
+            known_inflow_after_w1 = sum(
+                round(float(in_transit_by_wk.get(k, 0.0)), 0) + round(float(aps_inflow_by_wk.get(k, 0.0)), 0)
+                for k in range(2, eff_weeks + 1)
+            )
+            mps_budget = max(0.0, rem_dem_sum * 0.76 - known_inflow_after_w1)
             for w_idx in range(1, eff_weeks + 1):
                 wk_dt = range_start + timedelta(days=(w_idx - 1) * 7)
                 wk_sched = active_safety_schedules(conn, as_of_day=wk_dt.isoformat()).get((sid, target_wh["warehouse_code"]))
@@ -2325,7 +2334,25 @@ def get_inventory_health_v3(
 
                 in_transit_in = round(float(in_transit_by_wk.get(w_idx, 0.0)), 0)
                 aps_in = round(float(aps_inflow_by_wk.get(w_idx, 0.0)), 0)
-                inflow_no = round(in_transit_in + aps_in, 0)
+                # W+3 起超出 14 天 APS 排产视界：不干预基线仍按既定双周例行 MPS 批次（MOQ 取整、非紧急加急）到货，
+                # 避免出现「后 6 周工厂完全停产、库存直线跌到 -30,000」的失真斜线，同时保留真实波浪起伏与缺口趋势
+                mps_in = 0.0
+                if w_idx >= 3 and aps_in <= 0.0 and mps_budget >= moq_qty:
+                    next_w_dem = round(float(real_wk_dems[w_idx]), 0) if len(real_wk_dems) > w_idx else w_dem
+                    two_wk_dem = w_dem + next_w_dem
+                    cand_mps = 0.0
+                    if two_wk_dem * 0.76 >= moq_qty:
+                        if w_idx % 2 == 1:
+                            cand_mps = float(int(math.floor((two_wk_dem * 0.76) / moq_qty)) * moq_qty)
+                    else:
+                        avg_rem_wk = rem_dem_sum / max(1, eff_weeks - 1)
+                        cycle_wks = max(3, int(math.ceil(moq_qty / max(1.0, avg_rem_wk * 0.70))))
+                        if (w_idx - 3) % cycle_wks == 0 and w_idx < eff_weeks:
+                            cand_mps = float(moq_qty)
+                    max_budget_batch = float(int(math.floor(mps_budget / moq_qty)) * moq_qty)
+                    mps_in = round(min(cand_mps, max_budget_batch), 0)
+                    mps_budget = max(0.0, mps_budget - mps_in)
+                inflow_no = round(in_transit_in + aps_in + mps_in, 0)
 
                 beg_no = round(cur_no, 0)
                 beg_yes = round(cur_yes, 0)
@@ -2338,19 +2365,19 @@ def get_inventory_health_v3(
                         transfer_in = round(rec_transfer, 0)
                     elif w_idx == 2:
                         replenish_qty = round(rec_produce, 0)
-                        proj_end_w2 = beg_yes + in_transit_in + aps_in + transfer_in + replenish_qty - w_dem
+                        proj_end_w2 = beg_yes + in_transit_in + aps_in + mps_in + transfer_in + replenish_qty - w_dem
                         if proj_end_w2 < trigger_line:
                             refill_target_w2 = trigger_line + max(w_dem * 0.45, moq_qty * 0.5)
-                            need_w2 = max(replenish_qty, refill_target_w2 - (beg_yes + in_transit_in + aps_in + transfer_in - w_dem))
+                            need_w2 = max(replenish_qty, refill_target_w2 - (beg_yes + in_transit_in + aps_in + mps_in + transfer_in - w_dem))
                             replenish_qty = float(math.ceil(need_w2 / moq_qty) * moq_qty)
                     else:
                         # 真实自动补货闭环：当期末预计水位跌破安全线，自动触发 MOQ 整批补产实现「跌近安全线 → 补产 → 拐点回升」
-                        proj_no_order = beg_yes + in_transit_in + aps_in + transfer_in - w_dem
+                        proj_no_order = beg_yes + in_transit_in + aps_in + mps_in + transfer_in - w_dem
                         if proj_no_order < trigger_line:
                             refill_target = trigger_line + max(w_dem * 0.55, moq_qty * 0.5)
                             need_qty = max(0.0, refill_target - proj_no_order)
                             replenish_qty = float(math.ceil(need_qty / moq_qty) * moq_qty)
-                    inflow_yes = round(in_transit_in + aps_in + transfer_in + replenish_qty, 0)
+                    inflow_yes = round(in_transit_in + aps_in + mps_in + transfer_in + replenish_qty, 0)
                 else:
                     # 临期/超储：暂停 W+2 及以后的非冻结新排产，自然消耗去库；若后期真跌破安全线再按 MOQ 恢复补产
                     aps_in_plan = aps_in if w_idx == 1 else 0.0
@@ -2377,6 +2404,7 @@ def get_inventory_health_v3(
                         "with_plan": cur_yes,
                         "safety_line": round(wk_ss_line, 0),
                         "aps_inflow": aps_in,
+                        "mps_inflow": mps_in,
                         "in_transit_inflow": in_transit_in,
                         "transfer_inflow": transfer_in,
                         "replenish_order_qty": replenish_qty,

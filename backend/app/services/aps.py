@@ -265,7 +265,7 @@ def _solve_single_plan(
         target_lcs = list(lines.keys()) if raw_lc == "ALL" else ([raw_lc] if raw_lc in lines else [raw_lc])
         for lc in target_lcs:
             linfo = lines.get(lc)
-            h_per_day = float(linfo["hours_per_day"]) if linfo else 8.0
+            h_per_day = float(linfo["hours_per_day"]) if linfo else 12.0
             line_ot_ok = eff_allow_ot and (lc.upper() not in banned_ot_lines)
             span = h_per_day + (eff_ot_cap if line_ot_ok else 0.0)
             imp = float(dt_ev["impact_h"] or h_per_day)
@@ -519,6 +519,11 @@ def _solve_single_plan(
             if need_cip:
                 setup_min = max(setup_min, cip_duration_min if use_cip else 90.0)
                 return round(setup_min / 60.0, 2), "CIP深度清洗"
+            # 同工艺同风味族多 SKU 连续排产：免深度清洗，仅需轻换包装膜/贴标（15 min）
+            p_tag = aps_cpsat.classify_sku_tag(p_name or "", p_cat or "")
+            c_tag = aps_cpsat.classify_sku_tag(str(job_obj["sku_name"]), cur_cat_v)
+            if p_cat and p_cat == cur_cat_v and p_tag == c_tag:
+                return round(min(setup_min, 15.0) / 60.0, 2), "同工艺轻换型"
             return round(setup_min / 60.0, 2), "常规换线"
 
         line_sched_h = 0.0
@@ -1133,7 +1138,7 @@ def _solve_single_plan(
             routing_map=multi_stage_map,
             asym_map=asym_setup_map,
             week_start=week_start,
-            hours_per_day_map={lc: float(lines[lc].get("hours_per_day") or 8.0) for lc in lines},
+            hours_per_day_map={lc: float(lines[lc].get("hours_per_day") or 12.0) for lc in lines},
             workdays_per_wk_map={lc: int(lines[lc].get("workdays_per_wk") or 6) for lc in lines},
             rest_weekday_map={
                 lc: (-1 if int(lines[lc].get("continuous_ops") or 0) == 1 else int(lines[lc].get("rest_weekday") if lines[lc].get("rest_weekday") is not None else 6))
@@ -1185,23 +1190,41 @@ def _solve_single_plan(
             # V6.1：两阶段引擎已在 Stage 1 独立锚定 pinned 工单，此处严格按真实承诺交期排序，避免手动拖拽扰乱灵活工单优先级
             return str(j["due_date"])
 
+        def _process_family_key(j: dict[str, Any]) -> tuple[str, str]:
+            c_cat = str(j.get("category") or "其他")
+            c_tag = aps_cpsat.classify_sku_tag(str(j.get("sku_name") or ""), c_cat)
+            return (c_cat, c_tag)
+
+        def _due_bucket(j: dict[str, Any]) -> int:
+            try:
+                d_off = (date.fromisoformat(str(j["due_date"])[:10]) - week_start).days
+                return max(0, d_off // 2)
+            except ValueError:
+                return 99
+
         if use_cluster or strategy == "换线优先" or (strategy == "自定义权重" and eff_setup_w > eff_due_w) or (ops and eff_setup_w > eff_due_w):
             free.sort(
                 key=lambda j: (
                     _allergen_bucket(j),
                     int(j.get("_atp_earliest_day", 0)),
                     _boost_rank(j),
+                    _process_family_key(j),
                     str(j["sku_id"]),
                     _eff_sort_date(j),
                     PRIO_RANK.get(str(j["priority"]), 2),
                 )
             )
         else:
+            # 默认交期优先策略：在同 2 天交期窗口内自动按「同工艺 + 同风味族 → 同 SKU」聚簇连排，
+            # 既不延误交期，又能把相同工艺的多个 SKU 紧挨着连续生产，大幅压减换线与 CIP 损耗
             free.sort(
                 key=lambda j: (
                     _allergen_bucket(j),
                     int(j.get("_atp_earliest_day", 0)),
                     _boost_rank(j),
+                    _due_bucket(j),
+                    _process_family_key(j),
+                    str(j["sku_id"]),
                     _eff_sort_date(j),
                     PRIO_RANK.get(str(j["priority"]), 2),
                     str(j["mo_id"]),
@@ -1223,7 +1246,7 @@ def _solve_single_plan(
                 setup_weight=eff_setup_w,
                 time_limit_sec=cpsat_time_limit,
                 week_start=week_start,
-                hours_per_day=float(lines[line_code].get("hours_per_day") or 8.0),
+                hours_per_day=float(lines[line_code].get("hours_per_day") or 12.0),
                 workdays_per_wk=int(lines[line_code].get("workdays_per_wk") or 6),
                 rest_weekday=_l_rw,
                 downtime_events=downtime_events,
@@ -4460,6 +4483,133 @@ def apply_aps_recommendation(
 
 
 
+
+
+def consolidate_small_batches(
+    conn: Any,
+    *,
+    factory: str = "all",
+    merge_window_days: int = 7,
+    min_batch_qty: float = 800.0,
+    top_up_small: bool = True,
+    actor: str = "计划员",
+) -> dict[str, Any]:
+    """小单合批 + 提前备库上浮：
+    1) 将同一产线、同一 SKU 在 merge_window_days 天内的多笔非冻结/非锁单工单合并为 1 笔经济大单（取最早交期），减少碎单换线；
+    2) 对仍低于经济批量（min_batch_qty，且不低于 SKU MOQ）的小单提前多做至经济批量进入备库。
+    """
+    from backend.app.services import snapshots as snap_svc
+
+    snap = snap_svc.create_snapshot(
+        conn,
+        domain="aps",
+        action_type="小单合批与提前备库",
+        actor=actor,
+        summary=f"合批窗口 {merge_window_days} 天 · 经济批量阈值 {int(min_batch_qty)}",
+    )
+    rows = conn.execute(
+        """
+        SELECT w.mo_id, w.sku_id, w.line_code, w.plan_qty, w.due_date, w.is_frozen,
+               COALESCE(w.is_locked, 0) AS is_locked, COALESCE(w.kitting_status, '齐套') AS kitting_status,
+               s.factory_code, COALESCE(s.pallet_qty, 50) AS pallet_qty
+        FROM work_orders w
+        JOIN skus s ON s.sku_id = w.sku_id
+        WHERE COALESCE(w.is_frozen, 0) = 0 AND COALESCE(w.is_locked, 0) = 0
+          AND (? = 'all' OR s.factory_code = ?)
+        ORDER BY w.line_code, w.sku_id, w.due_date ASC, w.mo_id ASC
+        """,
+        (factory, factory),
+    ).fetchall()
+
+    # 1) 同产线同 SKU 邻近工单合批
+    by_key: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        by_key[(str(r["line_code"]), str(r["sku_id"]))].append(dict(r))
+
+    merged_groups = 0
+    removed_orders = 0
+    for (_lc, _sid), group in by_key.items():
+        if len(group) < 2:
+            continue
+        i = 0
+        while i < len(group):
+            anchor = group[i]
+            try:
+                anchor_dt = date.fromisoformat(str(anchor["due_date"])[:10])
+            except ValueError:
+                i += 1
+                continue
+            absorbed: list[dict[str, Any]] = []
+            j = i + 1
+            while j < len(group):
+                cand = group[j]
+                try:
+                    cand_dt = date.fromisoformat(str(cand["due_date"])[:10])
+                except ValueError:
+                    j += 1
+                    continue
+                if abs((cand_dt - anchor_dt).days) <= merge_window_days:
+                    absorbed.append(cand)
+                    j += 1
+                else:
+                    break
+            if absorbed:
+                total_qty = round(float(anchor["plan_qty"]) + sum(float(x["plan_qty"]) for x in absorbed), 0)
+                conn.execute(
+                    "UPDATE work_orders SET plan_qty = ? WHERE mo_id = ?",
+                    (total_qty, str(anchor["mo_id"])),
+                )
+                for x in absorbed:
+                    conn.execute("DELETE FROM work_orders WHERE mo_id = ?", (str(x["mo_id"]),))
+                    removed_orders += 1
+                anchor["plan_qty"] = total_qty
+                merged_groups += 1
+            i = j
+
+    # 2) 过小碎单提前多做至经济批量（按整托向上取整）
+    topped_up_orders = 0
+    added_prebuild_qty = 0.0
+    if top_up_small and min_batch_qty > 0:
+        small_rows = conn.execute(
+            """
+            SELECT w.mo_id, w.plan_qty, COALESCE(s.pallet_qty, 50) AS pallet_qty
+            FROM work_orders w
+            JOIN skus s ON s.sku_id = w.sku_id
+            WHERE COALESCE(w.is_frozen, 0) = 0 AND COALESCE(w.is_locked, 0) = 0
+              AND w.plan_qty < ?
+              AND (? = 'all' OR s.factory_code = ?)
+            """,
+            (min_batch_qty, factory, factory),
+        ).fetchall()
+        for sr in small_rows:
+            cur_q = float(sr["plan_qty"] or 0.0)
+            pal = max(1.0, float(sr["pallet_qty"] or 50.0))
+            target_q = float(math.ceil(min_batch_qty / pal) * pal)
+            if target_q > cur_q:
+                conn.execute("UPDATE work_orders SET plan_qty = ? WHERE mo_id = ?", (target_q, str(sr["mo_id"])))
+                topped_up_orders += 1
+                added_prebuild_qty += target_q - cur_q
+
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="小单合批与提前备库",
+        target_obj=f"工厂={factory}",
+        before_val=f"合批前弹性工单 {len(rows)} 笔",
+        after_val=f"合并 {merged_groups} 组（减少 {removed_orders} 笔碎单）、提前备库上浮 {topped_up_orders} 笔（+{int(added_prebuild_qty):,}）",
+        approval_status="已生效",
+        notes=f"快照 {snap['snapshot_id']} · 同工艺连排已同步激活",
+    )
+    ov = get_aps_overview(conn, factory=factory)
+    return {
+        "snapshot_id": snap["snapshot_id"],
+        "merged_groups": merged_groups,
+        "removed_orders": removed_orders,
+        "topped_up_orders": topped_up_orders,
+        "added_prebuild_qty": round(added_prebuild_qty, 0),
+        "saved_changeover_hours": round(removed_orders * 0.5, 1),
+        "overview": ov,
+    }
 
 
 def get_work_order_pegging_trace(

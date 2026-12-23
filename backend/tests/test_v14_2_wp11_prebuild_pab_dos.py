@@ -218,7 +218,7 @@ def test_wp11_sop_real_pab_identity_and_auto_replenish_closed_loop(isolated_app)
                 assert pt["with_plan"] == round(pt["beg_yes"] + pt["inflow_yes"] - pt["demand"], 0), (
                     f"{al['alert_id']} W{idx+1} with_plan 恒等式不闭合: {pt}"
                 )
-                assert pt["inflow_no"] == round(pt["aps_inflow"] + pt["in_transit_inflow"], 0), (
+                assert pt["inflow_no"] == round(pt["aps_inflow"] + pt.get("mps_inflow", 0.0) + pt["in_transit_inflow"], 0), (
                     f"{al['alert_id']} W{idx+1} inflow_no 明细不闭合: {pt}"
                 )
                 if idx > 0:
@@ -227,7 +227,7 @@ def test_wp11_sop_real_pab_identity_and_auto_replenish_closed_loop(isolated_app)
 
                 if al["severity"] == "shortage":
                     assert pt["inflow_yes"] == round(
-                        pt["aps_inflow"] + pt["in_transit_inflow"] + pt["transfer_inflow"] + pt["replenish_order_qty"],
+                        pt["aps_inflow"] + pt.get("mps_inflow", 0.0) + pt["in_transit_inflow"] + pt["transfer_inflow"] + pt["replenish_order_qty"],
                         0,
                     ), f"{al['alert_id']} W{idx+1} inflow_yes 明细不闭合: {pt}"
                     if pt["replenish_order_qty"] > 0:
@@ -236,7 +236,7 @@ def test_wp11_sop_real_pab_identity_and_auto_replenish_closed_loop(isolated_app)
                         )
                     # W+3..W+8：只要不补单会跌破安全线，就必然自动触发 MOQ 补产并回升至安全线之上
                     if idx >= 2:
-                        proj_without_repl = pt["beg_yes"] + pt["aps_inflow"] + pt["in_transit_inflow"] + pt["transfer_inflow"] - pt["demand"]
+                        proj_without_repl = pt["beg_yes"] + pt["aps_inflow"] + pt.get("mps_inflow", 0.0) + pt["in_transit_inflow"] + pt["transfer_inflow"] - pt["demand"]
                         if proj_without_repl < pt["safety_line"]:
                             assert pt["replenish_order_qty"] > 0, (
                                 f"{al['alert_id']} W{idx+1} 预计跌破安全线 ({proj_without_repl} < {pt['safety_line']}) 却未触发补产"

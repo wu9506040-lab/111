@@ -180,8 +180,8 @@
 
 /* 3.4 /aps Gantt badge positioning, ghost/fault lane separation, narrow ellipsis, sticky header, whitebox modal */
 .v3-gantt-job {
-  position: relative;
-  z-index: 2;
+  position: absolute;
+  z-index: 4;
   overflow: hidden;
 }
 .v3-gantt-job:has([data-gantt-mold-conflict]) {

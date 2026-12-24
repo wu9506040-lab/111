@@ -1431,7 +1431,7 @@ def drag_move_work_order(
         new_rate = round(float(rate_info["net_rate"]) if rate_info else float(lrow["net_rate"] or 60.0), 1)
         new_hours = round(max(0.25, plan_qty / max(new_rate, 1.0)), 2)
     new_due = (target_due_date.strip()[:10] if (target_due_date and target_due_date.strip()) else str(wo["due_date"]))
-    snapped_h = round(max(0.0, min(16.0, float(target_start_hour))), 1) if target_start_hour is not None else None
+    snapped_h = round(max(0.0, min(16.0, float(target_start_hour))), 2) if target_start_hour is not None else None
 
     snap_id = _snapshot_before_aps_mutation(conn, f"拖拽调产：{mo_id} → {t_lc} ({sd_clean})", mo_id, actor)
 
@@ -1489,7 +1489,7 @@ def drag_move_work_order(
         action_type="甘特图拖拽调产",
         target_obj=f"{mo_id} ({wo['sku_name']})",
         before_val=f"{old_lc} · {old_hours}h",
-        after_val=f"{t_lc} · 起始 {sd_clean}{f' +{snapped_h:g}h' if snapped_h is not None else ''} · 节拍 {new_rate:.1f}箱/h → {new_hours}h（快照 {snap_id}）",
+        after_val=f"{t_lc} · 起始 {sd_clean}{f' {int(8 + snapped_h):02d}:{int(round((snapped_h % 1) * 60)):02d} (+{snapped_h:g}h)' if snapped_h is not None else ''} · 节拍 {new_rate:.1f}箱/h → {new_hours}h（快照 {snap_id}）",
         approval_status="已生效",
         notes=f"受影响顺延工单 {len(squeezed)} 笔" + (f"；{'；'.join(conflict_warnings)}" if conflict_warnings else ""),
     )

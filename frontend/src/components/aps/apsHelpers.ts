@@ -2,12 +2,12 @@ import type { ApsJob, DailyCalendarCell, TimelineBlock } from '../ApsInterventio
 import type { JobTone, LaneLayoutResult, PlacedBlock } from './apsTypes';
 
 export const DEFAULT_HORIZON_DAYS = 14;
-export const QUICK_HORIZONS = [7, 14, 21, 30] as const;
+export const QUICK_HORIZONS = [3, 7, 14, 21, 30] as const;
 export const LANE_ROW_PAD = 6;
 export const LANE_ITEM_H = 30;
 export const LANE_ROW_GAP = 5;
 export const LANE_ROW_STRIDE = LANE_ITEM_H + LANE_ROW_GAP;
-export const LANE_GAP_PCT = 0.35;
+export const LANE_GAP_PCT = 0.15;
 export const CIP_INNER_GAP_PCT = 0.22;
 export const MAX_NUDGE_PCT = 1.6;
 
@@ -262,4 +262,12 @@ export function shiftShortLabel(cell: DailyCalendarCell): string {
   if (cell.shift_mode === 'triple_shift') return '三班';
   if (cell.overtime_hours > 0 && cell.is_custom) return `+${cell.overtime_hours}h`;
   return `${Math.round(cell.used_hours)}/${Math.round(cell.cap_hours)}h`;
+}
+
+export function formatShiftClock(offsetHours: number, shiftStartHour = 8): string {
+  const safeOffset = Math.max(0, Number.isFinite(offsetHours) ? offsetHours : 0);
+  const totalMin = Math.round((shiftStartHour + safeOffset) * 60);
+  const hh = Math.floor(totalMin / 60) % 24;
+  const mm = totalMin % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }

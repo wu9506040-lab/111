@@ -39,6 +39,7 @@ import {
   QUICK_HORIZONS,
   compareLineCode,
   formatLineDisplay,
+  formatShiftClock,
   getJobTone,
   isJobInFreezeZone,
   layoutLaneItems,
@@ -102,7 +103,21 @@ export default function ApsPage() {
   const [expandedLines, setExpandedLines] = useState<Set<string>>(() => new Set());
   const [draggingMoId, setDraggingMoId] = useState<string | null>(null);
   const draggingMoRef = useRef<string | null>(null);
-  const [dragHoverKey, setDragHoverKey] = useState<string | null>(null);
+  const dragGrabOffsetPxRef = useRef<number>(0);
+  const dragJobDurationHRef = useRef<number>(4);
+  const [dragSnapStep, setDragSnapStep] = useState<'free' | '30m' | '1h' | 'snap_prev'>('free');
+  const [dragPreview, setDragPreview] = useState<{
+    lineCode: string;
+    leftPct: number;
+    widthPct: number;
+    date: string;
+    dayIdx: number;
+    startHour: number;
+    clockStart: string;
+    clockEnd: string;
+    gapHours: number | null;
+    isForbidden: boolean;
+  } | null>(null);
 
   const [selectedMoId, setSelectedMoId] = useState<string | null>(null);
   const [woTab, setWoTab] = useState<'overview' | 'material' | 'process' | 'adjust'>('overview');
@@ -259,7 +274,7 @@ export default function ApsPage() {
   const [ssBalanceBoard, setSsBalanceBoard] = useState<SafetyStockBalanceBoard | null>(null);
   const [ssBalanceLoading, setSsBalanceLoading] = useState<boolean>(false);
   const [applyingRecId, setApplyingRecId] = useState<string>('');
-  const [ganttZoom, setGanttZoom] = useState<'day' | 'shift' | 'hour'>('day');
+  const [ganttZoom, setGanttZoom] = useState<'day' | 'shift' | 'hour'>('shift');
   const [horizonDaysState, setHorizonDaysState] = useState<number>(DEFAULT_HORIZON_DAYS);
   const [ganttStart, setGanttStart] = useState<string>('');
   const [ganttEnd, setGanttEnd] = useState<string>('');
@@ -692,7 +707,7 @@ export default function ApsPage() {
             : Number(Math.max(1.5, job.plan_qty / Math.max(realRate, 1)).toFixed(1));
           pushToast(
             'ok',
-            `沙箱态已精细吸附 ${moId} → ${targetLineCode}（${targetDate} +${targetStartHour}h），按节拍 ${realRate} ${_rateUom} 重算工时 ${oldH}h → ${newH}h`,
+            `沙箱态已精确排入 ${moId} → ${targetLineCode}（${targetDate} ${formatShiftClock(targetStartHour)}），按节拍 ${realRate} ${_rateUom} 重算工时 ${oldH}h → ${newH}h`,
           );
         }
         return;
@@ -712,11 +727,11 @@ export default function ApsPage() {
       setData(res.overview);
       refreshAll();
       if (res.conflict_warnings?.length) {
-        pushToast('warn', `⚠ 已移至 ${res.to_line}（${res.target_start_date} +${targetStartHour}h），存在约束预警：${res.conflict_warnings[0]}`);
+        pushToast('warn', `⚠ 已移至 ${res.to_line}（${res.target_start_date} ${formatShiftClock(targetStartHour)}），存在约束预警：${res.conflict_warnings[0]}`);
       } else {
         pushToast(
           'ok',
-          `已精细吸附 ${moId} → ${res.to_line}（${res.target_start_date} +${targetStartHour}h），按节拍 ${res.new_rate} ${_rateUom} 重算工时 ${res.old_hours}h → ${res.new_hours}h`,
+          `已精确排入 ${moId} → ${res.to_line}（${res.target_start_date} ${formatShiftClock(targetStartHour)}），按节拍 ${res.new_rate} ${_rateUom} 重算工时 ${res.old_hours}h → ${res.new_hours}h`,
         );
       }
       if (res.squeezed_orders?.length) {
@@ -2101,11 +2116,77 @@ export default function ApsPage() {
   const freezePct = (freezeDays / horizonDays) * 100;
   const overloadedDays = plan?.overloaded_days_count ?? 0;
 
+  function computeContinuousDrop(
+    clientX: number,
+    rect: DOMRect,
+    lineCode: string,
+    hpd: number,
+    totalAxisH: number,
+    trackJobs: ApsJob[],
+    activeMoId: string | null,
+  ) {
+    const safeHpd = Math.max(8, hpd || 12);
+    const safeTotalH = Math.max(safeHpd, totalAxisH || horizonDays * safeHpd);
+    const rawLeftPx = clientX - rect.left - dragGrabOffsetPxRef.current;
+    const relX = rect.width > 0 ? Math.max(0, Math.min(0.999, rawLeftPx / rect.width)) : 0;
+    let axisHour = relX * safeTotalH;
+
+    const otherEnds = trackJobs
+      .filter((j) => j.mo_id !== activeMoId && j.axis_end_hour !== null && j.axis_end_hour !== undefined)
+      .map((j) => Number(j.axis_end_hour))
+      .sort((a, b) => a - b);
+
+    if (dragSnapStep === 'snap_prev') {
+      const prevEnd = [...otherEnds].reverse().find((eh) => eh <= axisHour + 0.5);
+      if (prevEnd !== undefined) {
+        axisHour = prevEnd;
+      } else {
+        const dIdx0 = Math.min(dayLabels.length - 1, Math.max(0, Math.floor(axisHour / safeHpd)));
+        axisHour = dIdx0 * safeHpd;
+      }
+    }
+
+    const dayIdx = Math.min(dayLabels.length - 1, Math.max(0, Math.floor(axisHour / safeHpd)));
+    const rawHourInDay = Math.max(0, axisHour - dayIdx * safeHpd);
+    const stepH = dragSnapStep === '1h' ? 1.0 : dragSnapStep === '30m' ? 0.5 : 0.25;
+    const snappedHour = Math.min(
+      Math.max(0, safeHpd - 0.25),
+      Math.max(0, Math.round(rawHourInDay / stepH) * stepH),
+    );
+    const snappedAxisH = dayIdx * safeHpd + snappedHour;
+    const prevEndBefore = [...otherEnds].reverse().find((eh) => eh <= snappedAxisH + 0.01);
+    const gapHours =
+      prevEndBefore !== undefined && snappedAxisH - prevEndBefore >= 0.05 && snappedAxisH - prevEndBefore <= safeHpd
+        ? Number((snappedAxisH - prevEndBefore).toFixed(2))
+        : null;
+    const d = dayLabels[dayIdx];
+    const isForbidden = dayIdx < freezeDays && (freezeMode === 'fixed_days' || (freezeMode === 'hybrid' && !allowFreezeGapInsert));
+    const durH = Math.max(1, dragJobDurationHRef.current || 4);
+    const leftPct = Math.max(0, Math.min(99, (snappedAxisH / safeTotalH) * 100));
+    const widthPct = Math.max(2.2, Math.min(100 - leftPct, (durH / safeTotalH) * 100));
+    return {
+      lineCode,
+      leftPct,
+      widthPct,
+      date: d?.date || '',
+      dayIdx,
+      startHour: Number(snappedHour.toFixed(2)),
+      clockStart: formatShiftClock(snappedHour),
+      clockEnd: formatShiftClock(Math.min(safeHpd, snappedHour + durH)),
+      gapHours,
+      isForbidden,
+    };
+  }
+
   function renderTrackBlocks(
     blocks: PlacedBlock[],
     lineCode: string,
     trackHeight: number,
+    hpd = 12,
+    totalAxisH = horizonDays * 12,
+    trackJobs: ApsJob[] = [],
   ) {
+    const activePreview = dragPreview && dragPreview.lineCode === lineCode ? dragPreview : null;
     return (
       <div
         className={`v3-gantt-track ${draggingMoId ? 'is-drag-active' : ''}`}
@@ -2114,76 +2195,73 @@ export default function ApsPage() {
         onDragOver={(e) => {
           e.preventDefault();
           const rect = e.currentTarget.getBoundingClientRect();
-          const relX = rect.width > 0 ? Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width)) : 0;
-          const dayIdx = Math.min(dayLabels.length - 1, Math.max(0, Math.floor(relX * horizonDays)));
-          const d = dayLabels[dayIdx];
-          if (!d) return;
-          const isFrz = dayIdx < freezeDays && (freezeMode === 'fixed_days' || (freezeMode === 'hybrid' && !allowFreezeGapInsert));
-          e.dataTransfer.dropEffect = isFrz ? 'none' : 'move';
-          const ckKey = `${lineCode}-${d.date}`;
-          if (dragHoverKey !== ckKey) setDragHoverKey(ckKey);
+          const moId = draggingMoRef.current || draggingMoId;
+          const prev = computeContinuousDrop(e.clientX, rect, lineCode, hpd, totalAxisH, trackJobs, moId);
+          if (!prev.date) return;
+          e.dataTransfer.dropEffect = prev.isForbidden ? 'none' : 'move';
+          setDragPreview((cur) =>
+            cur &&
+            cur.lineCode === prev.lineCode &&
+            cur.date === prev.date &&
+            cur.startHour === prev.startHour
+              ? cur
+              : prev,
+          );
         }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-            setDragHoverKey(null);
+            setDragPreview((cur) => (cur?.lineCode === lineCode ? null : cur));
           }
         }}
         onDrop={(e) => {
           e.preventDefault();
           const moId = e.dataTransfer.getData('text/plain') || draggingMoRef.current || draggingMoId;
           const rect = e.currentTarget.getBoundingClientRect();
-          const relX = rect.width > 0 ? Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width)) : 0;
-          const exactDayPos = relX * horizonDays;
-          const dayIdx = Math.min(dayLabels.length - 1, Math.max(0, Math.floor(exactDayPos)));
-          const dayFrac = exactDayPos - dayIdx;
-          const snappedSlotHour = Math.min(6, Math.max(0, Math.floor(dayFrac * 4) * 2));
-          const d = dayLabels[dayIdx];
+          const drop = computeContinuousDrop(e.clientX, rect, lineCode, hpd, totalAxisH, trackJobs, moId);
           draggingMoRef.current = null;
+          dragGrabOffsetPxRef.current = 0;
           setDraggingMoId(null);
-          setDragHoverKey(null);
-          if (moId && d) void handleDragMove(moId, lineCode, d.date, dayIdx, snappedSlotHour);
+          setDragPreview(null);
+          if (moId && drop.date) void handleDragMove(moId, lineCode, drop.date, drop.dayIdx, drop.startHour);
         }}
       >
         <div className="v3-track-freeze-bg" style={{ width: `${freezePct}%` }} />
         <div className="v3-track-freeze-line" style={{ left: `${freezePct}%` }} />
 
-        {/* 14 天可拖拽放置网格单元 */}
+        {/* 连续时间轴背景刻度（按天分隔 + 周日休斜纹，不再按整天格子硬截断） */}
         <div className="v3-track-grid" style={{ gridTemplateColumns: `repeat(${horizonDays}, minmax(${horizonDays > 21 ? 46 : 0}px, 1fr))` }}>
           {dayLabels.map((d, idx) => {
-            const cellKey = `${lineCode}-${d.date}`;
-            const isOver = dragHoverKey === cellKey;
             const isFrz = idx < freezeDays && (freezeMode === 'fixed_days' || (freezeMode === 'hybrid' && !allowFreezeGapInsert));
             return (
               <div
                 key={d.date}
                 data-drop-line={lineCode}
                 data-drop-date={d.date}
-                className={`v3-track-cell ${d.is_weekend ? 'is-wknd' : ''} ${isFrz ? 'is-frz' : ''} ${isOver ? (isFrz ? 'is-drag-forbidden' : 'is-drag-over') : ''}`}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  e.dataTransfer.dropEffect = isFrz ? 'none' : 'move';
-                  if (dragHoverKey !== cellKey) setDragHoverKey(cellKey);
-                }}
-                onDragLeave={() => {
-                  if (dragHoverKey === cellKey) setDragHoverKey(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const moId = e.dataTransfer.getData('text/plain') || draggingMoRef.current || draggingMoId;
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const ratio = rect.width > 0 ? Math.max(0, Math.min(0.99, (e.clientX - rect.left) / rect.width)) : 0;
-                  const snappedSlotHour = Math.min(6, Math.max(0, Math.floor(ratio * 4) * 2));
-                  draggingMoRef.current = null;
-                  setDraggingMoId(null);
-                  setDragHoverKey(null);
-                  if (moId) void handleDragMove(moId, lineCode, d.date, idx, snappedSlotHour);
-                }}
+                className={`v3-track-cell ${d.is_weekend ? 'is-wknd' : ''} ${isFrz ? 'is-frz' : ''}`}
               />
             );
           })}
         </div>
+
+        {/* v14.9 连续时间轴实时落点虚影与空档提示 */}
+        {activePreview && (
+          <div
+            className={`v149-drop-preview ${activePreview.isForbidden ? 'is-forbidden' : ''}`}
+            data-gantt-drop-preview="1"
+            style={{
+              left: `${activePreview.leftPct}%`,
+              width: `${activePreview.widthPct}%`,
+            }}
+          >
+            <span className="v149-drop-badge tnum">
+              {activePreview.isForbidden
+                ? `🔒 冻结区禁落 (${activePreview.date.slice(5)})`
+                : `${activePreview.date.slice(5)} ${activePreview.clockStart}→${activePreview.clockEnd}${
+                    activePreview.gapHours !== null ? ` · 距前单空档 +${activePreview.gapHours}h` : ''
+                  }`}
+            </span>
+          </div>
+        )}
 
         {/* v13.3 甘特图原位虚影对比（展示被挤动工单的原排日期槽位） */}
         {Array.from(woDiffByMo.entries()).map(([moId, diff]) => {
@@ -2416,6 +2494,9 @@ export default function ApsPage() {
                       pushToast('info', '🔒 正式排产已开启防误触保护：请点击顶栏「进入沙箱调产」自由拖拽（改乱可一键放弃）');
                       return;
                     }
+                    const barRect = e.currentTarget.getBoundingClientRect();
+                    dragGrabOffsetPxRef.current = Math.max(0, Math.min(barRect.width, e.clientX - barRect.left));
+                    dragJobDurationHRef.current = Math.max(0.5, job.duration_hours || job.plan_hours || 4);
                     e.dataTransfer.setData('text/plain', job.mo_id);
                     e.dataTransfer.effectAllowed = 'move';
                     draggingMoRef.current = job.mo_id;
@@ -2427,8 +2508,9 @@ export default function ApsPage() {
                   }}
                   onDragEnd={() => {
                     draggingMoRef.current = null;
+                    dragGrabOffsetPxRef.current = 0;
                     setDraggingMoId(null);
-                    setDragHoverKey(null);
+                    setDragPreview(null);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -2929,94 +3011,123 @@ export default function ApsPage() {
 
       {/* 14 天双层可展开车间甘特图（产线 ▸ 多 SKU） */}
       <div className="card v3-gantt-card">
-        <div className="v3-gantt-head">
-          <div>
-            <h3>{horizonDays} 天有限产能排程甘特图</h3>
-            <small>产线 ▸ SKU 展开 · 拖拽换日/换线 · 日格调班次 · 异常工单池与 AI 建议在右上角一键展开</small>
+        <div className="v3-gantt-head v149-gantt-head">
+          <div className="v149-gantt-head-top">
+            <div>
+              <h3>{horizonDays} 天连续时间轴排程甘特图</h3>
+              <small>每条产线为连续时间轨道 · 支持自由落点保留工序间休息/缓冲空档（08:00–20:00）· 拖拽时实时显示时刻与前单间距</small>
+            </div>
+            <div className="v149-gantt-head-right">
+              <button
+                type="button"
+                className="btn btn-xs v3-insight-trigger is-risk"
+                data-open-pool="1"
+                onClick={() => setPoolOpen(true)}
+                title="打开待排产与异常工单池：缺料拦截、产能溢出与交期风险逐单处理"
+              >
+                ⚠ 异常池 <b className="tnum">{abnormalPool.length}</b>
+              </button>
+              <button
+                type="button"
+                className="btn btn-xs v3-insight-trigger is-ai"
+                data-open-ai-recs="1"
+                onClick={() => setAiRecsOpen(true)}
+                title="打开 AI 智能排程调度推荐：瓶颈加班、换线/CIP 聚团与替代料解锁"
+              >
+                ✦ AI 建议 <b className="tnum">{(effectiveData?.ai_recommendations ?? []).length}</b>
+              </button>
+              <label className="sop-risk-check">
+                <input type="checkbox" checked={onlyAbnormal} onChange={(e) => setOnlyAbnormal(e.target.checked)} />
+                仅看异常
+              </label>
+              <input
+                className="text-input v3-queue-search"
+                placeholder="搜工单号 / SKU / 产线"
+                title="搜工单号 / SKU / 产线"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
           </div>
-          <div className="v3-gantt-tools">
-            <button
-              type="button"
-              className="btn btn-xs v3-insight-trigger is-risk"
-              data-open-pool="1"
-              onClick={() => setPoolOpen(true)}
-              title="打开待排产与异常工单池：缺料拦截、产能溢出与交期风险逐单处理"
-            >
-              ⚠ 异常池 <b className="tnum">{abnormalPool.length}</b>
-            </button>
-            <button
-              type="button"
-              className="btn btn-xs v3-insight-trigger is-ai"
-              data-open-ai-recs="1"
-              onClick={() => setAiRecsOpen(true)}
-              title="打开 AI 智能排程调度推荐：瓶颈加班、换线/CIP 聚团与替代料解锁"
-            >
-              ✦ AI 建议 <b className="tnum">{(effectiveData?.ai_recommendations ?? []).length}</b>
-            </button>
-            <div className="seg-group" data-gantt-zoom="1" title="甘特图时间缩放：天 / 班次（早中晚）/ 小时">
-              {(['day', 'shift', 'hour'] as const).map((z) => (
-                <button key={z} type="button" className={`seg-btn ${ganttZoom === z ? 'active' : ''}`} onClick={() => setGanttZoom(z)} data-gantt-zoom-btn={z}>
-                  {z === 'day' ? '天' : z === 'shift' ? '班次' : '小时'}
-                </button>
-              ))}
+          <div className="v149-gantt-head-controls">
+            <div className="v149-gantt-head-left">
+              <span className="v149-snap-label">缩放</span>
+              <div className="seg-group" data-gantt-zoom="1" title="甘特图时间缩放：天 / 班次（2小时刻度）/ 小时（1小时刻度）">
+                {(['day', 'shift', 'hour'] as const).map((z) => (
+                  <button key={z} type="button" className={`seg-btn ${ganttZoom === z ? 'active' : ''}`} onClick={() => setGanttZoom(z)} data-gantt-zoom-btn={z}>
+                    {z === 'day' ? '天' : z === 'shift' ? '班次' : '小时'}
+                  </button>
+                ))}
+              </div>
+              <span className="v149-snap-label">视界</span>
+              <div className="seg-group" data-gantt-horizon-presets="1" title="快捷排程视界天数">
+                {QUICK_HORIZONS.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`seg-btn ${horizonDays === d && !ganttEnd ? 'active' : ''}`}
+                    onClick={() => applyQuickHorizon(d)}
+                    data-horizon-btn={d}
+                  >
+                    {d}天
+                  </button>
+                ))}
+              </div>
+              <span className="v149-snap-label">拖拽落点</span>
+              <div className="seg-group" data-gantt-snap-mode="1" title="控制拖拽放手时的对齐方式：自由15分可精确保留工序间1小时休息间隔；紧贴前单则自动衔接上一工单末尾">
+                {([
+                  ['free', '自由15分'],
+                  ['30m', '30分'],
+                  ['1h', '1小时'],
+                  ['snap_prev', '紧贴前单'],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`seg-btn ${dragSnapStep === key ? 'active' : ''}`}
+                    onClick={() => setDragSnapStep(key)}
+                    data-snap-btn={key}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="seg-group" data-gantt-horizon-presets="1" title="快捷排程视界天数">
-              {QUICK_HORIZONS.map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  className={`seg-btn ${horizonDays === d && !ganttEnd ? 'active' : ''}`}
-                  onClick={() => applyQuickHorizon(d)}
-                  data-horizon-btn={d}
-                >
-                  {d}天
-                </button>
-              ))}
+            <div className="v149-gantt-head-right">
+              <div className="v3-gantt-cal" data-gantt-calendar="1">
+                <button type="button" className="btn btn-xs" onClick={() => shiftGanttStart(-7)} data-gantt-pan="prev">◀ 前7天</button>
+                <input
+                  type="date"
+                  className="text-input v3-date-input"
+                  aria-label="甘特起始日"
+                  value={ganttStart || effectiveData?.start_date || ''}
+                  onChange={(e) => handleDateRangeChange(e.target.value, ganttEnd)}
+                  data-gantt-start-input="1"
+                />
+                <span className="sub-text" style={{ margin: '0 2px' }}>~</span>
+                <input
+                  type="date"
+                  className="text-input v3-date-input"
+                  aria-label="甘特截止日"
+                  value={ganttEnd || effectiveData?.end_date || dayLabels[dayLabels.length - 1]?.date || ''}
+                  onChange={(e) => handleDateRangeChange(ganttStart || effectiveData?.start_date || '', e.target.value)}
+                  data-gantt-end-input="1"
+                />
+                <button type="button" className="btn btn-xs" onClick={() => shiftGanttStart(7)} data-gantt-pan="next">后7天 ▶</button>
+                {(ganttStart || ganttEnd || horizonDaysState !== DEFAULT_HORIZON_DAYS) && (
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-soft"
+                    onClick={() => { setGanttStart(''); setGanttEnd(''); setHorizonDaysState(DEFAULT_HORIZON_DAYS); }}
+                  >
+                    回基准周
+                  </button>
+                )}
+              </div>
+              <button type="button" className="btn btn-xs btn-soft" data-expand-all-btn="1" onClick={toggleExpandAll}>
+                {expandedLines.size >= lines.length && lines.length > 0 ? '全部收起 ▴' : '展开全部 SKU ▾'}
+              </button>
             </div>
-            <div className="v3-gantt-cal" data-gantt-calendar="1">
-              <button type="button" className="btn btn-xs" onClick={() => shiftGanttStart(-7)} data-gantt-pan="prev">◀ 前7天</button>
-              <input
-                type="date"
-                className="text-input v3-date-input"
-                aria-label="甘特起始日"
-                value={ganttStart || effectiveData?.start_date || ''}
-                onChange={(e) => handleDateRangeChange(e.target.value, ganttEnd)}
-                data-gantt-start-input="1"
-              />
-              <span className="sub-text" style={{ margin: '0 2px' }}>~</span>
-              <input
-                type="date"
-                className="text-input v3-date-input"
-                aria-label="甘特截止日"
-                value={ganttEnd || effectiveData?.end_date || dayLabels[dayLabels.length - 1]?.date || ''}
-                onChange={(e) => handleDateRangeChange(ganttStart || effectiveData?.start_date || '', e.target.value)}
-                data-gantt-end-input="1"
-              />
-              <button type="button" className="btn btn-xs" onClick={() => shiftGanttStart(7)} data-gantt-pan="next">后7天 ▶</button>
-              {(ganttStart || ganttEnd || horizonDaysState !== DEFAULT_HORIZON_DAYS) && (
-                <button
-                  type="button"
-                  className="btn btn-xs btn-soft"
-                  onClick={() => { setGanttStart(''); setGanttEnd(''); setHorizonDaysState(DEFAULT_HORIZON_DAYS); }}
-                >
-                  回基准周
-                </button>
-              )}
-            </div>
-            <button type="button" className="btn btn-xs btn-soft" data-expand-all-btn="1" onClick={toggleExpandAll}>
-              {expandedLines.size >= lines.length && lines.length > 0 ? '全部收起 ▴' : '展开全部产线 SKU ▾'}
-            </button>
-            <label className="sop-risk-check">
-              <input type="checkbox" checked={onlyAbnormal} onChange={(e) => setOnlyAbnormal(e.target.checked)} />
-              仅看异常
-            </label>
-            <input
-              className="text-input v3-queue-search"
-              placeholder="搜工单号 / SKU / 产线"
-              title="搜工单号 / SKU / 产线"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
           </div>
         </div>
 
@@ -3036,18 +3147,22 @@ export default function ApsPage() {
         <div
           className={`v3-gantt-wrap zoom-${ganttZoom} ${horizonDays > 21 ? 'is-wide-horizon' : ''} ${draggingMoId ? 'is-dragging-active' : ''}`}
           data-gantt-zoom-level={ganttZoom}
-          style={{ '--gantt-canvas-w': ganttZoom === 'hour' ? '2380px' : ganttZoom === 'shift' ? '1500px' : '100%' } as CSSProperties}
+          style={{ '--gantt-canvas-w': ganttZoom === 'hour' ? `${Math.max(1200, horizonDays * 210)}px` : ganttZoom === 'shift' ? `${Math.max(1080, horizonDays * 130)}px` : '100%' } as CSSProperties}
         >
           {/* 分区横幅：硬冻结区 vs 弹性排程区 */}
           <div className="v3-gantt-zone-row">
             <div className="v3-gantt-lane-col">产线 ▸ SKU 与负荷</div>
             <div className="v3-gantt-zone-track">
-              <div className="v3-zone-frozen" style={{ width: `${freezePct}%` }}>
-                <LockIcon size={11} /> 硬冻结区 (D1–D{freezeDays} · 防误触锁定)
-              </div>
-              <div className="v3-zone-flex" style={{ width: `${100 - freezePct}%` }}>
-                弹性排程区 (D{freezeDays + 1}–D{horizonDays} · 拖拽换日/跨产线 · 点击日负荷格调加班/双班)
-              </div>
+              {freezePct > 0 && (
+                <div className="v3-zone-frozen" style={{ width: `${Math.min(100, freezePct)}%` }}>
+                  <LockIcon size={11} /> 硬冻结区 (D1–D{Math.min(freezeDays, horizonDays)} · 防误触锁定)
+                </div>
+              )}
+              {freezePct < 100 && (
+                <div className="v3-zone-flex" style={{ width: `${Math.max(0, 100 - freezePct)}%` }}>
+                  弹性排程区 (D{freezeDays + 1}–D{horizonDays} · 拖拽换日/跨产线 · 点击日负荷格调加班/双班)
+                </div>
+              )}
             </div>
           </div>
 
@@ -3237,7 +3352,7 @@ export default function ApsPage() {
                       })}
                     </div>
 
-                    {renderTrackBlocks(layout.blocks, line.line_code, layout.trackHeight)}
+                    {renderTrackBlocks(layout.blocks, line.line_code, layout.trackHeight, hpd, totalAxisH, lineJobs)}
                   </div>
                 </div>
 
@@ -3282,7 +3397,7 @@ export default function ApsPage() {
                             </small>
                           </div>
                           <div className="v3-gantt-track-col">
-                            {renderTrackBlocks(skuLayout.blocks, line.line_code, skuLayout.trackHeight)}
+                            {renderTrackBlocks(skuLayout.blocks, line.line_code, skuLayout.trackHeight, hpd, totalAxisH, lineJobs)}
                             {skuJobs.length > 0 && (
                               <div className="v3-sku-continuity-bar" data-sku-continuity="1">
                                 {skuJobs.slice(0, 3).map((sj) => {
@@ -3332,7 +3447,7 @@ export default function ApsPage() {
                         <small>└ 该产线当前暂无工单，可将其他产线工单直接拖拽至此分流</small>
                       </div>
                       <div className="v3-gantt-track-col">
-                        {renderTrackBlocks([], line.line_code, 38)}
+                        {renderTrackBlocks([], line.line_code, 38, hpd, totalAxisH, lineJobs)}
                       </div>
                     </div>
                   )

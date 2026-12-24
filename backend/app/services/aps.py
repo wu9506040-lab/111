@@ -580,7 +580,7 @@ def _solve_single_plan(
                     p_idx = _day_index(pinned_sd, week_start, max_day=max_day)
                     e_day = max(e_day, p_idx)
                     from_day = e_day
-                    from_hour = 8.0 + max(0.0, min(h_per_day - 0.5, pinned_sh)) if pinned_sh is not None else 8.0
+                    from_hour = 8.0 + max(0.0, min(h_per_day - 0.25, pinned_sh)) if pinned_sh is not None else 8.0
                 else:
                     if stage_tag == "flex" and horizon_days >= 14 and due_idx >= 8 and int(j.get("is_frozen") or 0) == 0:
                         e_day = max(e_day, min(max_day - 1, due_idx - 3))

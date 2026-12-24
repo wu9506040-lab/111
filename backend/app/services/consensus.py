@@ -2977,7 +2977,7 @@ def update_forecast_config(
             ws_p = str(fbr["week_start"])
             new_base = round(max(0.0, float(preds[idx_p])), 1)
             new_lo = round(max(0.0, new_base * (1.0 - band_scale)), 1)
-            new_hi = round(new_base * (1.0 + band_scale * 1.25), 1)
+            new_hi = round(new_base * (1.0 + band_scale), 1)
             conn.execute(
                 """
                 UPDATE forecast_baseline

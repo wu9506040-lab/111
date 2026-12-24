@@ -426,14 +426,29 @@ export default function DemandPage() {
       histAgg.set(r.week_start, cur);
     });
     const fcRows = scope.flat_forecast.filter(nodeFilter);
-    const fcAgg = new Map<string, { baseline: number; current: number; p10: number; p90: number; yoy: number; hasYoy: boolean }>();
+    const fcAgg = new Map<string, {
+      baseline: number;
+      current: number;
+      sumHalf: number;
+      sumHalfSq: number;
+      skuCount: number;
+      yoy: number;
+      hasYoy: boolean;
+    }>();
     fcRows.forEach((r) => {
       if (!weeksFc.includes(r.week_start)) return;
-      const cur = fcAgg.get(r.week_start) || { baseline: 0, current: 0, p10: 0, p90: 0, yoy: 0, hasYoy: false };
+      const cur = fcAgg.get(r.week_start) || {
+        baseline: 0, current: 0, sumHalf: 0, sumHalfSq: 0, skuCount: 0, yoy: 0, hasYoy: false,
+      };
       cur.baseline += r.baseline_qty;
       cur.current += r.current_qty;
-      cur.p10 += r.ci_lower;
-      cur.p90 += r.ci_upper;
+      const center = r.current_qty > 0 ? r.current_qty : r.baseline_qty;
+      const loHalf = Math.max(0, center - r.ci_lower);
+      const hiHalf = Math.max(0, r.ci_upper - center);
+      const symHalf = (loHalf + hiHalf) / 2;
+      cur.sumHalf += symHalf;
+      cur.sumHalfSq += symHalf * symHalf;
+      cur.skuCount += 1;
       if (r.yoy_qty != null) {
         cur.yoy += r.yoy_qty;
         cur.hasYoy = true;
@@ -474,7 +489,9 @@ export default function DemandPage() {
       });
     });
     weeksFc.forEach((ws) => {
-      const a = fcAgg.get(ws) || { baseline: 0, current: 0, p10: 0, p90: 0, yoy: 0, hasYoy: false };
+      const a = fcAgg.get(ws) || {
+        baseline: 0, current: 0, sumHalf: 0, sumHalfSq: 0, skuCount: 0, yoy: 0, hasYoy: false,
+      };
       const block = activeBoard?.blocks.find((b) => b.week_start === ws);
       const sbRow = sandbox.active && (!selectedNode || selectedNode.level === 'root')
         ? activeBoard?.matrix.find((m) => m.week_start === ws)
@@ -487,6 +504,15 @@ export default function DemandPage() {
       const consScaled = Number((effCurrent * nodeRatio * amountFactor).toFixed(1));
       const upliftBand: [number, number] | null = consScaled >= baseScaled ? [baseScaled, consScaled] : [baseScaled, baseScaled];
       const dragBand: [number, number] | null = consScaled < baseScaled ? [consScaled, baseScaled] : [baseScaled, baseScaled];
+      // 组合风险对冲合成（rho=0.20）：单品保持原宽幅；多 SKU 汇总按弱相关方差合成并限制在合理波动带内，避免 80 品简单相加失真
+      const rho = 0.2;
+      const rawPortfolioHalf = a.skuCount <= 1
+        ? a.sumHalf
+        : Math.sqrt((1 - rho) * a.sumHalfSq + rho * a.sumHalf * a.sumHalf);
+      const maxRelCap = a.skuCount <= 1 ? 0.35 : 0.16;
+      const effHalf = Math.min(rawPortfolioHalf, Math.max(0, effCurrent) * maxRelCap);
+      const bandLow = Math.max(0, (effCurrent - effHalf) * nodeRatio * amountFactor);
+      const bandHigh = Math.max(0, (effCurrent + effHalf) * nodeRatio * amountFactor);
       points.push({
         key: ws,
         label: ws,
@@ -496,8 +522,8 @@ export default function DemandPage() {
         baseline: baseScaled,
         consensus: consScaled,
         band: [
-          Number((a.p10 * nodeRatio * amountFactor).toFixed(1)),
-          Number((a.p90 * nodeRatio * amountFactor).toFixed(1)),
+          Number(bandLow.toFixed(1)),
+          Number(bandHigh.toFixed(1)),
         ],
         upliftBand,
         dragBand,
@@ -1269,7 +1295,30 @@ export default function DemandPage() {
     <div className="v3-demand">
       <FvaAuditCard
         onInspectSku={(sid) => {
-          setSelectedSku(sid);
+          const normalized = sid.replace(/^(?:spu|sku):/i, '');
+          setSelectedSku(normalized);
+          const targetId = scope?.nodes[`spu:${normalized}`]
+            ? `spu:${normalized}`
+            : scope?.nodes[`sku:${normalized}`]
+              ? `sku:${normalized}`
+              : `spu:${normalized}`;
+          setSelectedNodeId(targetId);
+          const matchedRow = overview?.skus.find((s) => s.sku_id === normalized);
+          setExpanded((prev) => {
+            const next = new Set(prev);
+            next.add('root');
+            if (matchedRow?.category) next.add(`cat:${matchedRow.category}`);
+            return next;
+          });
+          setDemandCanvasTab('matrix');
+          pushToast('ok', `已切换至「${matchedRow ? `${matchedRow.sku_id} ${matchedRow.sku_name}` : normalized}」单品共识表`);
+          window.setTimeout(() => {
+            const el =
+              document.querySelector('[data-consensus-matrix-card="1"]') ||
+              document.querySelector('[data-consensus-gov="1"]') ||
+              document.querySelector('[data-demand-tab="matrix"]');
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 80);
         }}
       />
       <section className="v3-demand-versionbar">
@@ -2013,7 +2062,7 @@ export default function DemandPage() {
           );
         })()}
 
-        <div className="card-head">
+        <div className="card-head" data-consensus-matrix-card="1">
           <div>
             <h3 className="card-title">产销共识调整矩阵（S&amp;OP 需求协同表 · {isSkuScope ? `单 SKU 编辑：${scopedLabel}` : '集团共识编辑'}）</h3>
             <p className="v3-chart-subtitle">点击任意周次切换下方需求构成拆解 · 底部三行实时并列对账「实际排产 / 产销缺口 / 预测满足率」</p>

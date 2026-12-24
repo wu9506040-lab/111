@@ -29,6 +29,7 @@ interface FvaAuditData {
   };
   negative_fva_skus: FvaSkuRow[];
   positive_fva_skus: FvaSkuRow[];
+  sku_items?: FvaSkuRow[];
 }
 
 interface FvaAuditCardProps {
@@ -39,6 +40,8 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
   const { factory, refreshTick, refreshAll, pushToast, currentUser } = useAppContext();
   const [data, setData] = useState<FvaAuditData | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [showAllNeg, setShowAllNeg] = useState(false);
+  const [showAllPos, setShowAllPos] = useState(false);
   const [adoptingSku, setAdoptingSku] = useState<string>('');
 
   useEffect(() => {
@@ -66,15 +69,24 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
   function handleJumpToConsensus(skuId: string) {
     if (onInspectSku) {
       onInspectSku(skuId);
+      return;
     }
-    const el = document.querySelector('[data-consensus-gov="1"]');
+    const el = document.querySelector('[data-consensus-matrix-card="1"]') || document.querySelector('[data-consensus-gov="1"]');
     if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }
 
   if (!data?.summary) return null;
   const s = data.summary;
+  const allNegSkus = (data.sku_items || [])
+    .filter((x) => x.fva_pp < 0)
+    .sort((a, b) => a.fva_pp - b.fva_pp);
+  const allPosSkus = (data.sku_items || [])
+    .filter((x) => x.fva_pp > 0)
+    .sort((a, b) => b.fva_pp - a.fva_pp);
+  const negRows = showAllNeg && allNegSkus.length > 0 ? allNegSkus : data.negative_fva_skus;
+  const posRows = showAllPos && allPosSkus.length > 0 ? allPosSkus : data.positive_fva_skus;
 
   return (
     <section
@@ -143,11 +155,25 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
               <span style={{ fontSize: 12.5, fontWeight: 700, color: '#991b1b' }}>
                 🔴 负向噪音 Top SKU（AI 更准 · 人工调整后误差反而扩大）
               </span>
-              <span style={{ fontSize: 11, color: '#b91c1c' }}>历史证明 AI 更准 → 建议未来周改用 AI（不改历史）</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 11, color: '#b91c1c' }}>历史证明 AI 更准 → 建议未来周改用 AI</span>
+                {allNegSkus.length > data.negative_fva_skus.length && (
+                  <button
+                    type="button"
+                    className="btn-link-xs"
+                    data-fva-toggle-all-neg="1"
+                    onClick={() => setShowAllNeg((v) => !v)}
+                    style={{ color: '#991b1b', fontWeight: 700 }}
+                  >
+                    {showAllNeg ? '收起 Top 5' : `展开全部 ${allNegSkus.length} 个`}
+                  </button>
+                )}
+              </div>
             </div>
-            {data.negative_fva_skus.length === 0 ? (
+            {negRows.length === 0 ? (
               <div className="muted" style={{ fontSize: 12 }}>暂无负向干预 SKU，所有调整均带来正向改善。</div>
             ) : (
+              <div style={{ maxHeight: showAllNeg ? 300 : undefined, overflowY: showAllNeg ? 'auto' : undefined }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5 }}>
                 <thead>
                   <tr style={{ color: '#7f1d1d', borderBottom: '1px solid #fecaca', textAlign: 'left' }}>
@@ -159,7 +185,7 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.negative_fva_skus.map((it) => (
+                  {negRows.map((it) => (
                     <tr key={it.sku_id} style={{ borderBottom: '1px dashed rgba(252,165,165,0.5)' }}>
                       <td style={{ padding: '5px 4px', fontWeight: 600, color: '#0f172a' }}>
                         {it.sku_id} · {it.sku_name}
@@ -188,6 +214,7 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
                         <button
                           type="button"
                           className="btn-link-xs"
+                          data-fva-jump-sku={it.sku_id}
                           onClick={() => handleJumpToConsensus(it.sku_id)}
                         >
                           去共识表
@@ -197,6 +224,7 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
           </div>
 
@@ -205,11 +233,25 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
               <span style={{ fontSize: 12.5, fontWeight: 700, color: '#115e59' }}>
                 🟢 正向增值 Top SKU（人工/事件更准 · 有效降低误差）
               </span>
-              <span style={{ fontSize: 11, color: '#0f766e' }}>历史证明人工更准 → 未来继续采纳共识</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 11, color: '#0f766e' }}>历史证明人工更准 → 未来继续采纳共识</span>
+                {allPosSkus.length > data.positive_fva_skus.length && (
+                  <button
+                    type="button"
+                    className="btn-link-xs"
+                    data-fva-toggle-all-pos="1"
+                    onClick={() => setShowAllPos((v) => !v)}
+                    style={{ color: '#0f766e', fontWeight: 700 }}
+                  >
+                    {showAllPos ? '收起 Top 5' : `展开全部 ${allPosSkus.length} 个`}
+                  </button>
+                )}
+              </div>
             </div>
-            {data.positive_fva_skus.length === 0 ? (
+            {posRows.length === 0 ? (
               <div className="muted" style={{ fontSize: 12 }}>暂无显著正向增值记录。</div>
             ) : (
+              <div style={{ maxHeight: showAllPos ? 300 : undefined, overflowY: showAllPos ? 'auto' : undefined }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5 }}>
                 <thead>
                   <tr style={{ color: '#115e59', borderBottom: '1px solid #99f6e4', textAlign: 'left' }}>
@@ -221,7 +263,7 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.positive_fva_skus.map((it) => (
+                  {posRows.map((it) => (
                     <tr key={it.sku_id} style={{ borderBottom: '1px dashed rgba(153,246,228,0.6)' }}>
                       <td style={{ padding: '5px 4px', fontWeight: 600, color: '#0f172a' }}>
                         {it.sku_id} · {it.sku_name}
@@ -240,6 +282,7 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
                         <button
                           type="button"
                           className="btn-link-xs"
+                          data-fva-jump-sku={it.sku_id}
                           onClick={() => handleJumpToConsensus(it.sku_id)}
                         >
                           去共识表
@@ -249,6 +292,7 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
           </div>
         </div>

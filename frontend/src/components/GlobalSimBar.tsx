@@ -219,7 +219,7 @@ function buildMetrics(comp: SandboxComparison | undefined): MetricRow[] {
     },
     {
       key: 'otd',
-      label: '订单准时率 OTD',
+      label: '订单准时交付率',
       unit: '%',
       formalKey: 'otd_pct',
       formalVal: num(f.otd_pct),
@@ -322,6 +322,15 @@ export default function GlobalSimBar() {
 
   const [collapsed, setCollapsed] = useState(false);
   const [inputText, setInputText] = useState('');
+  const [inputMode, setInputMode] = useState<'cards' | 'text'>('cards');
+  const [cardDemandCat, setCardDemandCat] = useState<string>('全品类');
+  const [cardDemandPct, setCardDemandPct] = useState<number>(20);
+  const [cardDemandWeeks, setCardDemandWeeks] = useState<number>(4);
+  const [cardCapLine, setCardCapLine] = useState<string>('L1');
+  const [cardCapType, setCardCapType] = useState<'down' | 'overtime'>('down');
+  const [cardCapHours, setCardCapHours] = useState<number>(6);
+  const [cardSupplyDays, setCardSupplyDays] = useState<number>(5);
+  const [cardCostPct, setCardCostPct] = useState<number>(10);
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<EditDraft | null>(null);
@@ -522,6 +531,44 @@ export default function GlobalSimBar() {
       if (res) setInputText('');
     } finally {
       setAdding(false);
+    }
+  };
+
+  const handleAddStructured = async (rawSentence: string) => {
+    if (basket.length >= 12) {
+      pushToast('warn', '事件篮子最多容纳 12 条信号，请先删除不需要的条目');
+      return;
+    }
+    setAdding(true);
+    try {
+      const res = await addBasketItem({ source_type: 'manual', raw_input: rawSentence });
+      if (res) pushToast('ok', `已通过结构化参数卡加入：${rawSentence}`);
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const handleQuickSaveFromResult = async () => {
+    const sid = sandbox.sessionId;
+    if (!sid || !evaluated || dirty) {
+      pushToast('warn', '请先点击「开始综合推演」后再留存对比方案');
+      return;
+    }
+    const now = new Date();
+    const autoName = `方案 ${savedScenarios.length + 1} (${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')})`;
+    setSavingScenario(true);
+    try {
+      const saved = await apiPost<SavedScenarioItem>(`/sandbox/${encodeURIComponent(sid)}/scenarios`, {
+        name: autoName,
+        note: evaluationSummary || `综合推演 ${enabledItems.length} 条因子`,
+        actor: '排程主管',
+      });
+      pushToast('ok', `已保存「${saved.name}」，可调整参数后再存一套进行多方案 PK`);
+      await loadSavedScenarios();
+    } catch (e) {
+      pushToast('err', `留存方案失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSavingScenario(false);
     }
   };
 
@@ -750,45 +797,215 @@ export default function GlobalSimBar() {
               </button>
             </div>
 
-            <div className="v12-basket-input">
-              <textarea
-                className="v12-basket-textarea"
-                data-basket-input="1"
-                value={inputText}
-                rows={2}
-                placeholder="输入一条消息、客户反馈或你的判断，例如：经销商反馈年货礼盒订单比预期多 30%（按 Enter 直接加入，Shift+Enter 换行）"
-                onChange={(e) => setInputText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void handleAdd();
-                  }
-                }}
-              />
+            <div className="v1410-mode-tabs" data-sandbox-input-tabs="1">
               <button
                 type="button"
-                className="btn btn-primary v12-add-btn"
-                data-basket-add-btn="1"
-                disabled={adding || sandbox.running || !inputText.trim()}
-                onClick={() => void handleAdd()}
+                className={`v1410-mode-tab ${inputMode === 'cards' ? 'is-active' : ''}`}
+                data-sandbox-tab="cards"
+                onClick={() => setInputMode('cards')}
               >
-                {adding ? '识别中…' : '加入事件篮子'}
+                🎛 结构化参数卡（推荐）
+              </button>
+              <button
+                type="button"
+                className={`v1410-mode-tab ${inputMode === 'text' ? 'is-active' : ''}`}
+                data-sandbox-tab="text"
+                onClick={() => setInputMode('text')}
+              >
+                💬 自然语言输入
               </button>
             </div>
-            <div className="v12-example-row">
-              <span>示例：</span>
-              {QUICK_EXAMPLES.map((ex) => (
-                <button
-                  key={ex}
-                  type="button"
-                  className="v12-example-chip"
-                  onClick={() => setInputText(ex)}
-                  title="点击填入输入框，可再修改后加入"
-                >
-                  {ex}
-                </button>
-              ))}
-            </div>
+
+            {inputMode === 'cards' ? (
+              <div className="v1410-param-grid" data-sandbox-param-cards="1">
+                <div className="v1410-param-card">
+                  <div className="v1410-card-title">
+                    <strong>📈 需求增减</strong>
+                    <span className="tnum">{cardDemandPct > 0 ? `+${cardDemandPct}%` : `${cardDemandPct}%`}</span>
+                  </div>
+                  <div className="v1410-card-row">
+                    <select className="ctx-select" value={cardDemandCat} onChange={(e) => setCardDemandCat(e.target.value)} aria-label="需求品类">
+                      {['全品类', '糖果', '糕点', '饮品', '年货礼盒'].map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                    <select className="ctx-select" value={cardDemandWeeks} onChange={(e) => setCardDemandWeeks(Number(e.target.value))} aria-label="持续周数">
+                      {[2, 4, 8].map((w) => <option key={w} value={w}>未来{w}周</option>)}
+                    </select>
+                  </div>
+                  <div className="v1410-card-row">
+                    <input
+                      type="range"
+                      min={-30}
+                      max={50}
+                      step={5}
+                      value={cardDemandPct}
+                      onChange={(e) => setCardDemandPct(Number(e.target.value))}
+                      style={{ flex: 1 }}
+                      aria-label="需求波动幅度"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-primary"
+                      data-card-add="demand"
+                      disabled={adding || sandbox.running || cardDemandPct === 0}
+                      onClick={() =>
+                        void handleAddStructured(
+                          `${cardDemandCat}未来${cardDemandWeeks}周需求${cardDemandPct > 0 ? `上调 ${cardDemandPct}%` : `下调 ${Math.abs(cardDemandPct)}%`}`,
+                        )
+                      }
+                    >
+                      + 加入
+                    </button>
+                  </div>
+                </div>
+
+                <div className="v1410-param-card">
+                  <div className="v1410-card-title">
+                    <strong>⚙ 产线停机 / 加班</strong>
+                    <span className="tnum">{cardCapType === 'down' ? `停机 ${cardCapHours}h` : `加班 +${cardCapHours}h`}</span>
+                  </div>
+                  <div className="v1410-card-row">
+                    <select className="ctx-select" value={cardCapLine} onChange={(e) => setCardCapLine(e.target.value)} aria-label="产线选择">
+                      {['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'L11', 'L12'].map((lc) => (
+                        <option key={lc} value={lc}>{lc} 产线</option>
+                      ))}
+                    </select>
+                    <select className="ctx-select" value={cardCapType} onChange={(e) => setCardCapType(e.target.value as 'down' | 'overtime')} aria-label="产能动作">
+                      <option value="down">突发停机</option>
+                      <option value="overtime">加开班次</option>
+                    </select>
+                  </div>
+                  <div className="v1410-card-row">
+                    {[4, 6, 8, 12].map((h) => (
+                      <button
+                        key={h}
+                        type="button"
+                        className={`v12-example-chip ${cardCapHours === h ? 'is-picked' : ''}`}
+                        onClick={() => setCardCapHours(h)}
+                      >
+                        {h}h
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-primary"
+                      data-card-add="capacity"
+                      disabled={adding || sandbox.running}
+                      onClick={() =>
+                        void handleAddStructured(
+                          cardCapType === 'down'
+                            ? `${cardCapLine}产线突发设备故障停机${cardCapHours}小时`
+                            : `${cardCapLine}产线加开班次增加产能${cardCapHours}小时`,
+                        )
+                      }
+                    >
+                      + 加入
+                    </button>
+                  </div>
+                </div>
+
+                <div className="v1410-param-card">
+                  <div className="v1410-card-title">
+                    <strong>🚚 原料延期</strong>
+                    <span className="tnum">+{cardSupplyDays} 天</span>
+                  </div>
+                  <div className="v1410-card-row">
+                    {[2, 5, 7, 10].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        className={`v12-example-chip ${cardSupplyDays === d ? 'is-picked' : ''}`}
+                        onClick={() => setCardSupplyDays(d)}
+                      >
+                        +{d}天
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-primary"
+                      data-card-add="supply"
+                      disabled={adding || sandbox.running}
+                      onClick={() => void handleAddStructured(`关键原料包材到货延期${cardSupplyDays}天`)}
+                    >
+                      + 加入
+                    </button>
+                  </div>
+                </div>
+
+                <div className="v1410-param-card">
+                  <div className="v1410-card-title">
+                    <strong>💰 采购成本波动</strong>
+                    <span className="tnum">{cardCostPct > 0 ? `+${cardCostPct}%` : `${cardCostPct}%`}</span>
+                  </div>
+                  <div className="v1410-card-row">
+                    {[-10, 5, 10, 20].map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        className={`v12-example-chip ${cardCostPct === pct ? 'is-picked' : ''}`}
+                        onClick={() => setCardCostPct(pct)}
+                      >
+                        {pct > 0 ? `+${pct}%` : `${pct}%`}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-primary"
+                      data-card-add="cost"
+                      disabled={adding || sandbox.running}
+                      onClick={() =>
+                        void handleAddStructured(
+                          `原料采购成本${cardCostPct > 0 ? `上涨 ${cardCostPct}%` : `下降 ${Math.abs(cardCostPct)}%`}`,
+                        )
+                      }
+                    >
+                      + 加入
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="v12-basket-input">
+                  <textarea
+                    className="v12-basket-textarea"
+                    data-basket-input="1"
+                    value={inputText}
+                    rows={2}
+                    placeholder="输入一条消息、客户反馈或你的判断，例如：经销商反馈年货礼盒订单比预期多 30%（按 Enter 直接加入，Shift+Enter 换行）"
+                    onChange={(e) => setInputText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void handleAdd();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary v12-add-btn"
+                    data-basket-add-btn="1"
+                    disabled={adding || sandbox.running || !inputText.trim()}
+                    onClick={() => void handleAdd()}
+                  >
+                    {adding ? '识别中…' : '加入事件篮子'}
+                  </button>
+                </div>
+                <div className="v12-example-row">
+                  <span>示例：</span>
+                  {QUICK_EXAMPLES.map((ex) => (
+                    <button
+                      key={ex}
+                      type="button"
+                      className="v12-example-chip"
+                      onClick={() => setInputText(ex)}
+                      title="点击填入输入框，可再修改后加入"
+                    >
+                      {ex}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
 
             <div className="v12-basket-list" data-basket-list="1">
               {basket.length === 0 ? (
@@ -1147,6 +1364,30 @@ export default function GlobalSimBar() {
                         : '尚未综合推演'}
                 </span>
               </div>
+              {evaluated && !dirty && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-soft"
+                    data-quick-save-scenario="1"
+                    disabled={savingScenario}
+                    onClick={() => void handleQuickSaveFromResult()}
+                    title="一键把本次推演结果存为对比方案，随后可改参数再存第二套做横向 PK"
+                  >
+                    {savingScenario ? '保存中…' : '💾 存为对比方案'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-xs"
+                    onClick={() => {
+                      setPkOpen(true);
+                      void loadSavedScenarios();
+                    }}
+                  >
+                    多方案 PK ({savedScenarios.length})
+                  </button>
+                </div>
+              )}
             </div>
 
             {dirty && hasResultView && basket.length > 0 && (
@@ -1184,7 +1425,7 @@ export default function GlobalSimBar() {
                 <div className="v12-empty-title">还没有组合推演结果</div>
                 <div>
                   左侧事件篮子已准备就绪。点击「开始综合推演」后，这里会并排展示：
-                  <b>正式基线</b>与<b>组合情景</b>在需求、产能负荷、齐套率、OTD、预计销售金额与缺口上的差异，以及逐条因子的变化归因。
+                  <b>正式基线</b>与<b>组合情景</b>在需求、产能负荷、齐套率、准时交付率、预计销售金额与缺口上的差异，以及逐条因子的变化归因。
                 </div>
               </div>
             )}
@@ -1487,11 +1728,11 @@ export default function GlobalSimBar() {
                     <strong>{sc.name}</strong>
                     {sc.kpis?.sales_revenue_wan !== undefined ? (
                       <span className="tnum" style={{ color: '#64748b' }}>
-                        预计销售金额 {fmtNum(sc.kpis.sales_revenue_wan, 1)}万 · OTD {fmtNum(sc.kpis.otd_pct ?? 0, 1)}%
+                        预计销售金额 {fmtNum(sc.kpis.sales_revenue_wan, 1)}万 · 准时交付率 {fmtNum(sc.kpis.otd_pct ?? 0, 1)}%
                       </span>
                     ) : sc.kpis?.net_profit_wan !== undefined ? (
                       <span className="tnum" style={{ color: '#64748b' }}>
-                        排程净贡献 {fmtNum(sc.kpis.net_profit_wan, 1)}万 · OTD {fmtNum(sc.kpis.otd_pct ?? 0, 1)}%
+                        排程净贡献 {fmtNum(sc.kpis.net_profit_wan, 1)}万 · 准时交付率 {fmtNum(sc.kpis.otd_pct ?? 0, 1)}%
                       </span>
                     ) : null}
                     {sc.tier !== 'published' && (
@@ -1507,6 +1748,58 @@ export default function GlobalSimBar() {
                   </div>
                 ))}
               </div>
+
+              {savedScenarios.length >= 2 && (() => {
+                const revVals = savedScenarios.map((sc) => Number(sc.kpis?.sales_revenue_wan ?? sc.kpis?.net_profit_wan ?? 0));
+                const otdVals = savedScenarios.map((sc) => Number(sc.kpis?.otd_pct ?? 0));
+                const gapVals = savedScenarios.map((sc) => Number(sc.kpis?.gap_cases ?? 0));
+                const bestRev = Math.max(...revVals);
+                const bestOtd = Math.max(...otdVals);
+                const bestGap = Math.min(...gapVals);
+                return (
+                  <div className="v1410-multi-pk-wrap" data-multi-pk-matrix="1">
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a', marginBottom: 4 }}>
+                      多方案全景横向对比（共 {savedScenarios.length} 套 · 绿底为该行最优）
+                    </div>
+                    <table className="v12-kpi-table">
+                      <thead>
+                        <tr>
+                          <th>对比指标</th>
+                          {savedScenarios.slice(0, 5).map((sc) => (
+                            <th key={`mh-${sc.scenario_id}`}>{sc.name}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td className="v12-kpi-name">预计销售金额 <span className="v12-kpi-unit">万元</span></td>
+                          {savedScenarios.slice(0, 5).map((sc, idx) => (
+                            <td key={`mr-${sc.scenario_id}`} className={`tnum ${revVals[idx] === bestRev && bestRev > 0 ? 'v1410-best-cell' : ''}`}>
+                              ¥{fmtNum(revVals[idx], 1)}万
+                            </td>
+                          ))}
+                        </tr>
+                        <tr>
+                          <td className="v12-kpi-name">准时交付率 <span className="v12-kpi-unit">%</span></td>
+                          {savedScenarios.slice(0, 5).map((sc, idx) => (
+                            <td key={`mo-${sc.scenario_id}`} className={`tnum ${otdVals[idx] === bestOtd && bestOtd > 0 ? 'v1410-best-cell' : ''}`}>
+                              {fmtNum(otdVals[idx], 1)}%
+                            </td>
+                          ))}
+                        </tr>
+                        <tr>
+                          <td className="v12-kpi-name">产能缺口 <span className="v12-kpi-unit">箱</span></td>
+                          {savedScenarios.slice(0, 5).map((sc, idx) => (
+                            <td key={`mg-${sc.scenario_id}`} className={`tnum ${gapVals[idx] === bestGap ? 'v1410-best-cell' : ''}`}>
+                              {fmtNum(gapVals[idx], 0)}
+                            </td>
+                          ))}
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
 
               {pkResult && (
                 <div data-pk-result-table="1" style={{ marginTop: 4 }}>

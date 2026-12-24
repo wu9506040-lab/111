@@ -357,7 +357,7 @@ export default function InventoryKittingPage() {
                         <span className={`v136-status ${isShort ? 'is-risk' : isPartial ? 'is-warn' : 'is-ok'}`}>{j.kitting_status || '齐套'}</span>
                       </td>
                       <td style={{ fontSize: 11.5, color: '#475569' }}>
-                        {j.qms_quarantined_qty ? `QMS 隔离 ${fmtNum(j.qms_quarantined_qty)} (${j.qms_quarantined_item || ''})` : j.atp_unlock_date ? `ATP ${j.atp_unlock_date}` : '正常可用'}
+                        {j.qms_quarantined_qty ? `质检隔离 ${fmtNum(j.qms_quarantined_qty)} (${j.qms_quarantined_item || ''})` : j.atp_unlock_date ? `ATP ${j.atp_unlock_date}` : '正常可用'}
                       </td>
                     </tr>
                   );

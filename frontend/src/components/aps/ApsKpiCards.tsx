@@ -51,7 +51,7 @@ export const ApsKpiCards = React.memo(function ApsKpiCards({
         as="div"
         className="v3-kpi-card-wrap"
         content={{
-          title: '14 天 OTD 达成率 · 白盒溯源',
+          title: '14 天准时交付率 · 白盒溯源',
           badge: `${fmtNum(plan?.otd_pct ?? 0, 1)}%`,
           badgeTone: (plan?.otd_pct ?? 0) >= 90 ? 'ok' : 'risk',
           formula: wb?.otd.formula || 'OTD = 准时就绪工单数 ÷ 全量工单数（各互斥分类之和 = 全量）',
@@ -75,7 +75,7 @@ export const ApsKpiCards = React.memo(function ApsKpiCards({
       >
         <div className="card v3-kpi-card" data-aps-kpi="otd">
           <div className="v3-kpi-head">
-            <span>14 天 OTD 达成率{sandboxActive ? '（沙箱）' : ''}</span>
+            <span>14 天准时交付率{sandboxActive ? '（沙箱）' : ''}</span>
             <span className={`pill ${riskTotal === 0 ? 'pill-ok' : 'pill-warn'}`}>
               {riskTotal} 笔交付风险
             </span>
@@ -170,7 +170,7 @@ export const ApsKpiCards = React.memo(function ApsKpiCards({
           title: '缺料 / 超载 / 交付风险 · 白盒溯源',
           badge: `${riskTotal} 笔风险`,
           badgeTone: riskTotal > 0 ? 'risk' : 'ok',
-          formula: '交付风险合计 = 预计延期 + 产能溢出排不下 + 缺料拦截待排（与 OTD 卡片、异常池完全同源）',
+          formula: '交付风险合计 = 预计延期 + 产能溢出排不下 + 缺料拦截待排（与准时交付率卡片、异常池完全同源）',
           rows: [
             { label: '交付风险合计', value: `${riskTotal} 笔`, bold: true },
             { label: '① 预计延期', value: `${riskLate} 笔`, tone: riskLate > 0 ? 'risk' : 'ok' },

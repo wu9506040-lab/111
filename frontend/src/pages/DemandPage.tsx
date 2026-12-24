@@ -1427,12 +1427,12 @@ export default function DemandPage() {
           as="div"
           className="v3-scope-item"
           content={{
-            title: '近 4 周滚动回测误差 (WAPE)',
+            title: '近 4 周预测误差率',
             badge: `准确度 ${fmtNum(Math.max(0, 100 - scopeWape), 1)}%`,
             badgeTone: scopeWape <= 8 ? 'ok' : 'warn',
             formula: 'WAPE = ∑|实际销量 − 预测销量| ÷ ∑实际销量 × 100%',
             rows: [
-              { label: '当前范围 WAPE', value: `${scopeWape}%`, tone: scopeWape <= 8 ? 'ok' : 'warn' },
+              { label: '当前范围误差率', value: `${scopeWape}%`, tone: scopeWape <= 8 ? 'ok' : 'warn' },
               { label: '模型择优口径', value: '严格按时间截断留出回测，未到期未来周不计入' },
             ],
           }}
@@ -1588,7 +1588,7 @@ export default function DemandPage() {
                       as="span"
                       content={{
                         title: `${m.model_name}（覆盖 ${m.sku_count} 款 · ${m.share_pct}%）`,
-                        badge: `均误差 WAPE ${m.avg_wape_pct}%`,
+                        badge: `平均误差率 ${m.avg_wape_pct}%`,
                         badgeTone: 'ok',
                         subtitle: m.description,
                         bullets: [`代表商品：${m.sample_skus.join('、')}`],

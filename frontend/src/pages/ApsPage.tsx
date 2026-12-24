@@ -1422,7 +1422,7 @@ export default function ApsPage() {
       const im = res.improvement;
       pushToast(
         'ok',
-        `已应用「${rec.tag}」：OTD ${im.otd_before_pct}% → ${im.otd_after_pct}%，交付风险 ${im.risk_before} → ${im.risk_after} 笔，换线/CIP ${im.setup_cip_before_h}h → ${im.setup_cip_after_h}h（快照 ${res.snapshot_id} 可回滚）`,
+        `已应用「${rec.tag}」：准时交付率 ${im.otd_before_pct}% → ${im.otd_after_pct}%，交付风险 ${im.risk_before} → ${im.risk_after} 笔，换线/CIP ${im.setup_cip_before_h}h → ${im.setup_cip_after_h}h（快照 ${res.snapshot_id} 可回滚）`,
       );
     } catch (e) {
       pushToast('err', `应用推荐失败：${(e as Error).message}`);
@@ -1906,8 +1906,8 @@ export default function ApsPage() {
       pushToast(
         'ok',
         rs
-          ? `已按最新实况重排（${rs.mode_label}）：OTD ${rs.otd_before}% → ${rs.otd_after}%${rs.cleared_manual_pins > 0 ? `，清理手拖 ${rs.cleared_manual_pins} 单` : ''}（支持一键撤销）`
-          : `14 天最优排程重算完成：OTD ${updated.active_plan.otd_pct}%`,
+          ? `已按最新实况重排（${rs.mode_label}）：准时交付率 ${rs.otd_before}% → ${rs.otd_after}%${rs.cleared_manual_pins > 0 ? `，清理手拖 ${rs.cleared_manual_pins} 单` : ''}（支持一键撤销）`
+          : `14 天最优排程重算完成：准时交付率 ${updated.active_plan.otd_pct}%`,
       );
     } catch (e: unknown) {
       pushToast('err', `按最新实况重新生成失败：${e instanceof Error ? e.message : '未知错误'}`);
@@ -3731,7 +3731,7 @@ export default function ApsPage() {
       <SlideDrawer
         open={aiRecsOpen}
         title={`AI 智能排程调度推荐（${effectiveData?.ai_recommendations?.length ?? 0} 条）`}
-        subtitle="一键拉起平行推演对比 OTD、CIP 省时与销售金额变化；建议应用自动拍快照可回滚"
+        subtitle="一键拉起平行推演对比准时交付率、清洗换型省时与预计销售金额变化；建议应用自动拍快照可回滚"
         width={560}
         onClose={() => setAiRecsOpen(false)}
       >
@@ -3739,7 +3739,7 @@ export default function ApsPage() {
           <div className="v3-panel-head">
             <div>
               <h3>AI 智能排程调度推荐</h3>
-              <small>一键拉起平行推演对比 OTD、CIP 省时与销售金额变化</small>
+              <small>一键拉起平行推演对比准时交付率、清洗换型省时与预计销售金额变化</small>
             </div>
           </div>
           <div className="v3-rec-list">

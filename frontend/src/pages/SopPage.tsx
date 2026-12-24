@@ -113,7 +113,7 @@ export default function SopPage() {
       });
       const mos = (res.created_orders || []).map((o) => `${o.mo_id}(${o.line_code}·${o.plan_qty}${_uom})`).join('、');
       setAutoSchedBanner(
-        `✅ 已自动生成 ${res.created_count} 张补产工单并写入 APS 排程：${mos}｜全厂 14 天负荷 ${res.before_load_pct}% → ${res.after_load_pct}%（OTD ${res.after_otd_pct}%）`,
+        `✅ 已自动生成 ${res.created_count} 张补产工单并写入 APS 排程：${mos}｜全厂 14 天负荷 ${res.before_load_pct}% → ${res.after_load_pct}%（准时交付率 ${res.after_otd_pct}%）`,
       );
       refreshAll();
       void loadData();
@@ -460,7 +460,7 @@ export default function SopPage() {
     const stamp = new Date().toISOString().slice(0, 10);
     if (view === 'product') {
       const rows: (string | number)[][] = [
-        ['SKU编码', '商品名称', '品类', '现有库存', '在途库存', '安全库存', '周转天数(DOS)', '最短保质期(天)', '总保质期(天)', '库存金额(万元)', '健康状态'],
+        ['SKU编码', '商品名称', '品类', '现有库存', '在途库存', '安全库存', '可售天数', '最短保质期(天)', '总保质期(天)', '库存金额(万元)', '健康状态'],
         ...(health?.products ?? []).map((p) => [
           p.sku_id, p.sku_name, p.category, p.on_hand, p.in_transit, p.safety_stock,
           p.dos_days, p.min_shelf_life_days, p.total_shelf_life_days, p.stock_value_wan, p.status,

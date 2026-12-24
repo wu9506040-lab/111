@@ -419,7 +419,7 @@ export function useSandboxSlice({
 
   const evaluateBasket = useCallback(async (): Promise<SandboxPayload | null> => {
     const sid = sandboxSidRef.current || sandbox.sessionId;
-    const rawBasket = (sandbox.data?.event_meta as { basket?: Array<{ enabled?: boolean }> } | undefined)?.basket;
+    const rawBasket = sandbox.data?.basket ?? (sandbox.data?.event_meta as { basket?: Array<{ enabled?: boolean }> } | undefined)?.basket;
     const enabledCount = Array.isArray(rawBasket) ? rawBasket.filter((it) => it.enabled !== false).length : 0;
     if (!sid || enabledCount === 0) {
       pushToast('warn', '请先添加并启用至少一条事件后再开始综合推演');
@@ -445,7 +445,7 @@ export function useSandboxSlice({
       pushToast('err', err instanceof Error ? err.message : '综合推演失败，请检查事件篮子中的因子');
       return null;
     }
-  }, [sandbox.sessionId, actorName, pushToast]);
+  }, [sandbox.sessionId, sandbox.data, actorName, pushToast]);
 
   return {
     sandbox,

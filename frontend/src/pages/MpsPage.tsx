@@ -199,7 +199,7 @@ export default function MpsPage() {
           <div className="v136-kpi-sub">覆盖 {lines.length} 条主产线可执行计划</div>
         </div>
         <div className="v136-kpi-card">
-          <div className="v136-kpi-label">14 天承诺交期 OTD 达成率</div>
+          <div className="v136-kpi-label">14 天承诺交期准时率</div>
           <div className="v136-kpi-val tnum" style={{ color: (plan?.otd_pct ?? 0) >= 92 ? '#15803d' : '#b45309' }}>
             {fmtNum(plan?.otd_pct, 1)}%
           </div>

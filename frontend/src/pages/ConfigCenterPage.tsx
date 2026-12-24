@@ -1,6 +1,7 @@
 import ConnectorsOutboxPanel from '../components/ConnectorsOutboxPanel';
 import IndustryPackPanel from '../components/IndustryPackPanel';
 import EnterpriseRolloutPanel from '../components/EnterpriseRolloutPanel';
+import FeatureRegistryPanel from '../components/FeatureRegistryPanel';
 import { safeStorageGet } from '../utils/safeJson';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -10,8 +11,8 @@ import { TermTip } from '../components/TermTip';
 import { useAppContext, useUnitConfig, useTerminology } from '../store/AppContext';
 
 type Dict = Record<string, unknown>;
-type TabKey = 'lines' | 'calendar' | 'changeover' | 'rules' | 'customer' | 'data' | 'rollout' | 'audit' | 'ai';
-const VALID_SECTIONS: TabKey[] = ['lines', 'calendar', 'changeover', 'rules', 'customer', 'data', 'rollout', 'audit', 'ai'];
+type TabKey = 'lines' | 'calendar' | 'changeover' | 'rules' | 'features' | 'customer' | 'data' | 'rollout' | 'audit' | 'ai';
+const VALID_SECTIONS: TabKey[] = ['lines', 'calendar', 'changeover', 'rules', 'features', 'customer', 'data', 'rollout', 'audit', 'ai'];
 function resolveSection(raw: string | null): TabKey {
   if (!raw) return 'lines';
   if (raw === 'master') return 'lines';
@@ -1195,6 +1196,7 @@ export default function ConfigCenterPage() {
       title: '计划规则',
       items: [
         { key: 'rules', label: '核心计划参数', badge: changedCount > 0 ? changedCount : undefined },
+        { key: 'features', label: '特征与约束开关' },
         { key: 'customer', label: '客户效期规则' },
       ],
     },
@@ -1215,6 +1217,7 @@ export default function ConfigCenterPage() {
     calendar: { title: '班次与停机', desc: '管理产线班次、加班规则与计划检修/故障停机窗口。' },
     changeover: { title: '换线与物料', desc: '配置换线与 CIP 清洗耗时、多级 BOM、SKU 多单位换算及新品冷启动类比。' },
     rules: { title: '核心计划参数', desc: '控制需求时界、安全库存、排程冻结期与效期红线，修改后可即时生效或提交审批。' },
+    features: { title: '特征与约束开关', desc: '将模具并发、冷库容积、技师池与各类商业事件抽离为可插拔特征，支持按行业模板一键开关并实时驱动排产与预测引擎。' },
     customer: { title: '客户效期规则', desc: '按客户或渠道覆盖默认剩余保质期允收红线与专属质检放行时长。' },
     data: { title: '数据导入与对账', desc: '上传业务表格自动校验入库、修正异常隔离行并核查 ERP/WMS 账实差异。' },
     rollout: { title: '上线与试运行交付 (v13.6)', desc: '5 张标准主数据模板与脏数据预检器、Shadow Run 试运行 ROI 对账战报及 ERP/MES Outbox 死信重试与幂等防重。' },
@@ -1260,7 +1263,8 @@ export default function ConfigCenterPage() {
             <p>{curMeta.desc}</p>
           </div>
 
-          {tab === 'lines' && (
+          {tab === 'features' && <FeatureRegistryPanel />}
+        {tab === 'lines' && (
             <div className="cc-row-actions">
               <div className="settings-subtabs">
                 <button type="button" className={`settings-subtab ${getSub('lines', 'list') === 'list' ? 'active' : ''}`} onClick={() => setSub('lines', 'list')}>产线列表 ({boot.master.lines.length})</button>

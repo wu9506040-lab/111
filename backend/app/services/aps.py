@@ -2588,8 +2588,18 @@ def get_aps_overview(
         and solver_mode is None
     )
 
+    from backend.app.services import feature_registry as _feat_reg
+    _feat_flags = _feat_reg.get_active_feature_flags(conn)
+    _mold_feat = _feat_flags.get("aps_mold_tooling") or {}
+    _kit_feat = _feat_flags.get("aps_material_kitting") or {}
+    _freeze_feat = _feat_flags.get("aps_wip_shelf_life") or {}
+    if _kit_feat.get("effective_mode") == "off":
+        kit_on = False
+    if _freeze_feat.get("effective_mode") == "off":
+        freeze_on = False
+    _mold_active = bool(_mold_feat.get("enabled")) and str(_mold_feat.get("effective_mode")) in ("hard", "soft")
     asym_map_ov = aps_cpsat.load_asymmetric_setup_map(conn)
-    mold_reqs_ov = aps_cpsat.load_mold_requirements(conn)
+    mold_reqs_ov = aps_cpsat.load_mold_requirements(conn) if _mold_active else {}
     cpsat_base_ops = {"_asym_setup_map": asym_map_ov, "_mold_requirements": mold_reqs_ov}
 
     # 按写版本号缓存 CP-SAT 排程方案，冷启动 < 3s，同版本热读 < 20ms；事务/未提交写入或沙箱内自动旁路（与 db/cache.py 一致）
@@ -2930,6 +2940,11 @@ def get_aps_overview(
             active_plan["solver_meta"]["mold_conflicts"] = _mold_conf_cnt
     except Exception:
         active_plan["enterprise_constraints"] = {}
+    try:
+        from backend.app.services import feature_registry as _feat_reg2
+        active_plan["active_features"] = _feat_reg2.list_domain_feature_pills(conn, "aps_constraint")
+    except Exception:
+        active_plan["active_features"] = []
     # v13.5: 透传故障块 T0-T3 阶段字段与工单实时 WIP 进度字段到主甘特图
     try:
         dt_meta_map = {

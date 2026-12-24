@@ -267,3 +267,69 @@ def core_config_analog(sku_id: str, body: dict[str, Any], _user: Any = Depends(r
 def core_trace_material(material_id: str) -> dict[str, Any]:
     with db_session() as conn:
         return ok(core_loop.trace_material_impact(conn, material_id))
+
+
+class FeatureUpdateReq(BaseModel):
+    feature_key: str
+    enabled: bool | None = None
+    mode: str | None = None
+    params: dict[str, Any] | None = None
+    actor: str = "计划员"
+
+
+class FeaturePresetReq(BaseModel):
+    preset_key: str
+    actor: str = "管理员"
+
+
+@router.get("/features/registry")
+def api_get_feature_registry() -> dict[str, Any]:
+    from backend.app.services import feature_registry
+
+    with db_session() as conn:
+        return ok(feature_registry.get_feature_registry(conn))
+
+
+@router.post("/features/update")
+def api_update_feature(
+    body: FeatureUpdateReq,
+    user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
+    from backend.app.services import feature_registry
+
+    try:
+        with db_session() as conn:
+            actor = str(user.get("display_name") or user.get("username") or body.actor or "计划员")
+            return ok(
+                feature_registry.update_feature(
+                    conn,
+                    feature_key=body.feature_key,
+                    enabled=body.enabled,
+                    mode=body.mode,
+                    params=body.params,
+                    actor=actor,
+                )
+            )
+    except ValueError as exc:
+        return err("FEATURE_UPDATE_ERROR", str(exc), 422)
+
+
+@router.post("/features/apply-preset")
+def api_apply_feature_preset(
+    body: FeaturePresetReq,
+    user: dict[str, Any] = Depends(require_roles(*ROLE_DATA_WRITE)),
+) -> Any:
+    from backend.app.services import feature_registry
+
+    try:
+        with db_session() as conn:
+            actor = str(user.get("display_name") or user.get("username") or body.actor or "管理员")
+            return ok(
+                feature_registry.apply_feature_preset(
+                    conn,
+                    preset_key=body.preset_key,
+                    actor=actor,
+                )
+            )
+    except ValueError as exc:
+        return err("FEATURE_PRESET_ERROR", str(exc), 422)

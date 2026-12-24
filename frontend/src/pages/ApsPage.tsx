@@ -57,6 +57,7 @@ import type {
   RegeneratePreview,
 } from '../components/aps/apsTypes';
 import { ApsKpiCards } from '../components/aps/ApsKpiCards';
+import ActiveFeaturesStrip from '../components/ActiveFeaturesStrip';
 import { ApsPeggingDrawer } from '../components/aps/ApsPeggingDrawer';
 import { ApsEquipmentDowntimeModal } from '../components/aps/ApsEquipmentDowntimeModal';
 import { ApsDispatchModal } from '../components/aps/ApsDispatchModal';
@@ -2967,6 +2968,8 @@ export default function ApsPage() {
 
       {/* 顶部 4 项核心指标（紧凑单行指标带，悬停支持白盒溯源，专注模式下自动隐藏） */}
       {!ganttFocusMode && (
+      <>
+      <ActiveFeaturesStrip domain="aps_constraint" onUpdated={() => void loadOverview()} />
       <ApsKpiCards
         plan={plan}
         wb={wb}
@@ -2986,6 +2989,7 @@ export default function ApsPage() {
         sandboxActive={sandbox.active}
         onNavigateMaterial={() => navigate('/sop?tab=material')}
       />
+      </>
       )}
 
       {/* 14 天双层可展开车间甘特图（产线 ▸ 多 SKU） */}

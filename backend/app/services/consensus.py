@@ -720,7 +720,10 @@ def _activity_rows(conn: sqlite3.Connection, week_start: str, factory: str) -> l
         # 负向需求事件（如节后回落）进入「促后透支」项，不混入商业活动净增量清单
         if item["delta_qty"] < 0:
             continue
-        item["included"] = str(item.get("status")) == "已采纳"
+        from backend.app.services import feature_registry as _feat_reg_c
+        _evt_active = _feat_reg_c.is_event_type_active(conn, str(item.get("event_type") or ""))
+        item["feature_muted"] = not _evt_active
+        item["included"] = (str(item.get("status")) == "已采纳") and _evt_active
         item["ignored"] = str(item.get("status")) in ("已驳回", "已拦截")
         item["reason"] = _box_unit(item.get("reason"))
         if item.get("title"):
@@ -1099,6 +1102,7 @@ def get_consensus_board(
         "matrix": matrix,
         "blocks": blocks,
         "activities": next((b["activities"] for b in blocks), []),
+        "active_demand_features": __import__("backend.app.services.feature_registry", fromlist=["list_domain_feature_pills"]).list_domain_feature_pills(conn, "demand_feature"),
         "formula_closed": all_closed,
         "reconciliation_summary": {
             "total_consensus_qty": tot_cons,

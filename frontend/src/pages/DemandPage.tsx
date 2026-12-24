@@ -1522,7 +1522,7 @@ export default function DemandPage() {
             ],
           }}
         >
-          <span>人工调整贡献 (<TermTip term="FVA" label="FVA" />)</span><strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong>
+          <span>事件与共识贡献 (<TermTip term="FVA" label="FVA" />)</span><strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong>
         </RichHoverCard>
         <button type="button" className="v3-scope-item is-action" onClick={() => void openEvents()}>
           <span>待确认商业活动</span><strong>{scopePending} 条 <i>→</i></strong>
@@ -2020,7 +2020,7 @@ export default function DemandPage() {
                   <strong className="tnum" data-recon="consensus">{fmtNum(totalCons, 0)} {_uom}</strong>
                 </div>
                 <div className="v3-recon-card">
-                  <span>实际排产（APS 实时回传）</span>
+                  <span>可排产出（前2周APS实排 / 3–8周产能估算）</span>
                   <strong className="tnum" data-recon="aps">{fmtNum(totalAps, 0)} {_uom}</strong>
                 </div>
                 <div className={`v3-recon-card ${totalGap < 0 ? 'is-neg' : 'is-ok'}`}>

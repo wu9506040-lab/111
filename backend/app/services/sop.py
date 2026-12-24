@@ -1532,11 +1532,11 @@ def get_materials_v3(
     ov_rows = conn.execute("SELECT * FROM material_safety_overrides").fetchall()
     ov_by_mid = {str(r["material_id"]): dict(r) for r in ov_rows}
 
-    # 统一三页齐套口径：缺料拦截工单数严格对齐 work_orders.kitting_status = '缺料'（与 APS KB-010 / 经营总览同源）
+    # v14.19 SSOT: 统一全站齐套率按「100% 完全齐套」计算，部分齐套与缺料均不计入完全齐套（与库存页/总览 100% 同源）
     real_blocked_mos = {
         str(w["mo_id"])
         for w in work_orders
-        if str(w.get("kitting_status") or "") == "缺料"
+        if str(w.get("kitting_status") or "") in ("缺料", "部分齐套")
     }
     all_wo_ids = {str(w["mo_id"]) for w in work_orders}
     wo_detail_by_id = {str(w["mo_id"]): str(w.get("shortage_detail") or "") for w in work_orders}

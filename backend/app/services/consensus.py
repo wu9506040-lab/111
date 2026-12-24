@@ -776,10 +776,18 @@ def get_consensus_board(
 
     prev_ver = _prev_version(conn, ver)
     prev_by_week: dict[str, float] = defaultdict(float)
+    prev_skus_by_wk: dict[str, set[str]] = defaultdict(set)
+    cur_overlap_by_wk: dict[str, float] = defaultdict(float)
     if prev_ver:
         for row in forecasting.get_three_layer_weekly_rows(conn, version=prev_ver, factory=factory):
-            if str(row["week_start"]) in weeks:
-                prev_by_week[str(row["week_start"])] += float(row["current_qty"] or 0.0)
+            r_ws = str(row["week_start"])
+            if r_ws in weeks:
+                prev_by_week[r_ws] += float(row["current_qty"] or 0.0)
+                prev_skus_by_wk[r_ws].add(str(row["sku_id"]))
+        for row in weekly:
+            r_ws = str(row["week_start"])
+            if r_ws in weeks and str(row["sku_id"]) in prev_skus_by_wk.get(r_ws, set()):
+                cur_overlap_by_wk[r_ws] += float(row["current_qty"] or 0.0)
 
     stored: dict[str, dict[str, Any]] = {}
     for r in conn.execute("SELECT * FROM sop_consensus WHERE version = ? AND sku_id = 'ALL'", (ver,)).fetchall():
@@ -807,6 +815,7 @@ def get_consensus_board(
     aps_sched_by_sku_wk: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     aps_sched_by_cat_wk: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     atp_feedback_by_sku: dict[str, dict[str, Any]] = {}
+    aps_covered_wks: set[str] = set()
     try:
         from backend.app.services import aps as aps_svc
 
@@ -816,7 +825,6 @@ def get_consensus_board(
             str(r["sku_id"]): str(r["category"] or "其他")
             for r in conn.execute("SELECT sku_id, category FROM skus").fetchall()
         }
-        aps_covered_wks: set[str] = set()
         for it in aps_items:
             sid = str(it.get("sku_id") or "")
             ed = str(it.get("end_date") or it.get("start_date") or "")[:10]
@@ -942,7 +950,9 @@ def get_consensus_board(
         # 中时钟实单冲减：GR_t = max(F_t, O_t)
         gross_req = round(max(consensus, order_target), 1)
         prev = round(prev_by_week.get(ws, 0.0), 1)
-        diff = round(consensus - prev, 1) if prev > 0 else 0.0
+        # v14.19 SSOT: Diff 严格按两版共同 SKU 交集对比，避免把新增 SKU 数量误算为上周改数变动
+        cur_cmp = round(cur_overlap_by_wk.get(ws, consensus), 1) if prev_skus_by_wk.get(ws) else consensus
+        diff = round(cur_cmp - prev, 1) if prev > 0 else 0.0
         yoy_qty = yoy_map.get(ws)  # 真实上年同周实绩（104 周历史可覆盖）；缺失时诚实留空，绝不硬乘系数
         aps_sched = round(aps_sched_by_wk.get(ws, 0.0), 1)
         supply_gap = round(aps_sched - consensus, 1)
@@ -963,6 +973,7 @@ def get_consensus_board(
                 "actual_order_qty": round(order_target, 1),
                 "gross_requirement_qty": gross_req,
                 "aps_scheduled_qty": aps_sched,
+                "aps_is_estimated": ws not in aps_covered_wks,
                 "supply_demand_gap": supply_gap,
                 "fulfillment_rate_pct": fulfill_pct,
                 "diff_qty": diff,

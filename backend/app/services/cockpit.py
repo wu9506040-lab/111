@@ -1552,7 +1552,19 @@ def _compute_cockpit_overview(
         "future8_weeks": len(future_weeks),
         "safety_stock_days": ss_days,
         "safety_stock_qty": safety_stock,
-        "kitting_rate_pct": round((fill_total_jobs - material_gap_orders) / fill_total_jobs * 100.0, 1) if fill_total_jobs > 0 else 100.0,
+        "kitting_rate_pct": round(
+            max(
+                0.0,
+                (
+                    fill_total_jobs
+                    - material_gap_orders
+                    - sum(1 for _it in scoped_aps_items if str(_it.get("kitting_status") or "") == "部分齐套")
+                )
+                / fill_total_jobs
+                * 100.0,
+            ),
+            1,
+        ) if fill_total_jobs > 0 else 100.0,
         "bottleneck_line_code": str(bottleneck.get("line_code") or "") if bottleneck else "",
         "bottleneck_line_name": str(bottleneck.get("line_name") or "产线均衡") if bottleneck else "产线均衡",
         "bottleneck_load_pct": round(float(bottleneck.get("load_pct") or active_aps.get("load_pct") or 0.0), 1) if bottleneck else round(float(active_aps.get("load_pct") or 0.0), 1),

@@ -75,21 +75,24 @@ def _capture_domain_snapshot(conn: sqlite3.Connection, domain: str) -> tuple[dic
         ver = forecasting._resolve_version(conn, None)
         three_rows = forecasting.get_three_layer_weekly_rows(conn, version=ver)
         three_rows = sorted(three_rows, key=lambda r: (str(r["sku_id"]), str(r["week_start"])))
-        total_qty = round(sum(float(r.get("current_qty") or 0.0) for r in three_rows), 1)
+        # v14.19 SSOT: 严格取前 8 周计算 future_8w_qty，绝不把 12 周总量冒充为 8 周需求
+        wks_8 = set(sorted({str(r["week_start"]) for r in three_rows})[:8])
+        rows_8w = [r for r in three_rows if str(r["week_start"]) in wks_8]
+        total_8w_qty = round(sum(float(r.get("current_qty") or 0.0) for r in rows_8w), 1)
         sku_cnt = len({str(r["sku_id"]) for r in three_rows})
         price_map = {
             str(r["sku_id"]): float(r["unit_price"] or 80.0)
             for r in conn.execute("SELECT sku_id, unit_price FROM skus").fetchall()
         }
-        total_rev = round(
-            sum(float(r.get("current_qty") or 0.0) * price_map.get(str(r["sku_id"]), 80.0) for r in three_rows),
+        total_8w_rev = round(
+            sum(float(r.get("current_qty") or 0.0) * price_map.get(str(r["sku_id"]), 80.0) for r in rows_8w),
             0,
         )
         kpi = {
-            "future_8w_qty": total_qty,
-            "future_8w_revenue_wan": round(total_rev / 10000.0, 1),
+            "future_8w_qty": total_8w_qty,
+            "future_8w_revenue_wan": round(total_8w_rev / 10000.0, 1),
             "sku_count": sku_cnt,
-            "record_count": len(three_rows),
+            "record_count": len(rows_8w),
         }
 
         def _dump_opt(tbl: str) -> list[dict[str, Any]]:

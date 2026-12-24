@@ -173,8 +173,8 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
             "total_manual_overrides": sum(override_counts.values()),
             "fva_score": fva_score,
             "headline": (
-                f"人工事件与共识干预平均带来 {avg_fva_pp:+.2f} pp 精度改善"
-                f"（{pos_cnt} 个 SKU 正向增值 / {neg_cnt} 个 SKU 产生负向噪音）"
+                f"商业事件与共识策略平均带来 {avg_fva_pp:+.2f} pp 精度改善"
+                f"（手改覆盖 {sum(override_counts.values())} 次 · {pos_cnt} 个 SKU 正向增值 / {neg_cnt} 个 SKU 产生负向噪音）"
             ),
         },
         "negative_fva_skus": negative_top,

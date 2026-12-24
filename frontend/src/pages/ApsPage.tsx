@@ -82,7 +82,7 @@ export default function ApsPage() {
   const [bdStageNote, setBdStageNote] = useState<string>('');
   const [wipInputQty, setWipInputQty] = useState<number>(0);
   const [wipBusy, setWipBusy] = useState<boolean>(false);
-  const [showConstraintSwimlanes, setShowConstraintSwimlanes] = useState<boolean>(true);
+  const [ganttFocusMode, setGanttFocusMode] = useState<boolean>(false);
   const [regenModalOpen, setRegenModalOpen] = useState<boolean>(false);
   const [regenPreview, setRegenPreview] = useState<RegeneratePreview | null>(null);
   const [regenLoading, setRegenLoading] = useState<boolean>(false);
@@ -2563,23 +2563,12 @@ export default function ApsPage() {
                   )}
                   {(() => {
                     const rec = job as unknown as Record<string, unknown>;
-                    const moldConflicts: string[] = Array.isArray(rec.secondary_conflict_names) ? rec.secondary_conflict_names : [];
                     const qmsQty = Number(rec.qms_quarantined_qty || 0);
                     const qmsItem = String(rec.qms_quarantined_item || '');
                     const subQty = Number(rec.subcontract_linked_qty || 0);
                     const subVendor = String(rec.subcontract_vendor || '');
                     return (
                       <>
-                        {moldConflicts.length > 0 && (
-                          <span
-                            className="v3-v5-tag"
-                            data-gantt-mold-conflict={job.mo_id}
-                            style={{ background: '#fee2e2', color: '#991b1b', border: '1px solid #ef4444', fontWeight: 700 }}
-                            title={`共享模具/技能工冲突：${moldConflicts.join('、')}（点击顶部「硬约束与闭环」处理）`}
-                          >
-                            🔧撞模
-                          </span>
-                        )}
                         {qmsQty > 0 && blk.widthPct >= 6 && (
                           <span
                             className="v3-v5-tag"
@@ -2642,54 +2631,57 @@ export default function ApsPage() {
   const costWb = effectiveData?.cost_breakdown ?? wb?.cost;
 
   return (
-    <div className="v3-aps">
-      {/* 顶部版本与全维度干预工具栏 */}
-      <div className="v3-aps-topbar">
-        <div className="v3-aps-meta">
+    <div className={`v3-aps ${ganttFocusMode ? 'is-gantt-focus' : ''}`}>
+      {/* 顶部单行紧凑命令栏（专注甘特图模式下自动隐藏） */}
+      {!ganttFocusMode && (
+      <div className="v3-aps-topbar v1417-aps-topbar">
+        <div className="v3-aps-meta v1417-aps-meta">
           <span
             className={`v3-version-pill ${sandbox.active ? 'is-sandbox' : canEditGantt ? 'is-direct' : 'is-protected'}`}
             data-aps-edit-badge={sandbox.active ? 'sandbox' : canEditGantt ? 'direct' : 'protected'}
+            title={
+              sandbox.active
+                ? '沙箱调产中（可拖拽 · 改乱一键放弃）'
+                : canEditGantt
+                  ? '正式版直改模式（每次改动留撤销快照）'
+                  : '正式排产（防误触只读 · 点沙箱自由调）'
+            }
           >
-            {sandbox.active
-              ? '🧪 沙箱调产中（可拖拽 · 改乱一键放弃）'
-              : canEditGantt
-                ? '🔓 正式版直改模式（每次改动留撤销快照）'
-                : '🔒 正式排产（防误触只读 · 点沙箱自由调）'}
+            {sandbox.active ? '🧪 沙箱调产中' : canEditGantt ? '🔓 正式直改' : '🔒 正式只读'}
           </span>
           <span className="v3-freeze-pill" data-aps-freeze-pill="1">
-            <LockIcon size={12} /> {freezeBadgeText}
+            <LockIcon size={11} /> {freezeBadgeText}
           </span>
-          <span className="v3-window-chip">{effectiveData?.plan_week || '14天滚动窗口'}</span>
           {overloadedDays > 0 && (
-            <span className="pill pill-risk tnum">⚠ {overloadedDays} 产线日超载</span>
+            <span className="pill pill-risk tnum">⚠ {overloadedDays}日超载</span>
           )}
         </div>
 
-        <div className="v3-aps-actions">
+        <div className="v3-aps-actions v1417-aps-actions">
           {!sandbox.active && (
             <button
               type="button"
-              className="btn btn-sm btn-sim-entry"
+              className="btn btn-xs btn-sim-entry"
               data-aps-enter-sandbox="1"
               onClick={() => void startSandbox(false)}
               title="克隆当前正式排程到隔离沙箱：自由拖拽/拆合单/加班对比，改乱一键放弃，满意后转正"
             >
-              🧪 进入沙箱调产
+              🧪 沙箱调产
             </button>
           )}
           <button
             type="button"
-            className="btn btn-sm btn-soft"
+            className="btn btn-xs btn-soft"
             data-open-regenerate-modal="1"
             disabled={recomputing || opBusy}
             onClick={() => void openRegenerateModal()}
-            title="按当前最新需求、库存、班次、故障与节拍重新生成排产（支持保锁单/清空手拖/全量同步 3 档模式 + 沙箱对比）"
+            title="按当前最新需求、库存、班次、故障与节拍重新生成排产"
           >
-            🔄 按最新实况重排
+            🔄 重排
           </button>
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-xs"
             data-open-create-wo="1"
             onClick={() => void ensureEditableAndRun('新增/急单插队', () => setCreateWoOpen(true))}
           >
@@ -2697,7 +2689,7 @@ export default function ApsPage() {
           </button>
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-xs"
             disabled={!canUndo || opBusy}
             title={canUndo ? `撤销：${lastUndoLabel}（快捷键 Ctrl+Z）` : '暂无可撤销操作'}
             data-aps-undo-btn="1"
@@ -2707,142 +2699,106 @@ export default function ApsPage() {
           </button>
           <button
             type="button"
-            className="btn btn-sm btn-primary"
+            className="btn btn-xs btn-primary"
             data-open-exec-plan="1"
             onClick={() => setExecPlanOpen(true)}
-            title="生成可直接下发车间的可执行生产计划表（产线×日期×班次×开机时刻×工序×领料清单）并导出 Excel"
+            title="生成可直接下发车间的可执行生产计划表并导出 Excel"
           >
             📋 可执行计划表
           </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-soft"
-            data-open-exec-loop="1"
-            onClick={() => setExecLoopOpen(true)}
-            title="MES 实绩节拍偏差校准与增量滚动重排（嵌入式执行闭环）"
-          >
-            ⚙️ 执行闭环校准
-          </button>
-            <button type="button" className="btn" onClick={() => setAltBomOpen(true)}>🔄 多级BOM与替代料</button>
-            <button
-              type="button"
-              className="btn btn-sm btn-soft"
-              data-testid="aps-consolidate-batches-btn"
-              disabled={opBusy || sandbox.active}
-              onClick={async () => {
-                setOpBusy(true);
-                try {
-                  const res = await apiPost<{
-                    merged_groups: number;
-                    removed_orders: number;
-                    topped_up_orders: number;
-                    added_prebuild_qty: number;
-                    saved_changeover_hours: number;
-                    overview: ApsOverviewV3;
-                  }>('/aps/consolidate-batches', {
-                    factory,
-                    merge_window_days: 7,
-                    min_batch_qty: 800,
-                    top_up_small: true,
-                    actor: currentUser.display_name,
-                  });
-                  setData(res.overview);
-                  refreshAll();
-                  pushToast(
-                    'ok',
-                    `🔗 已完成合批与同工艺连排：合并 ${res.merged_groups} 组（减碎单 ${res.removed_orders} 笔，省换线约 ${res.saved_changeover_hours}h），小单提前备库上浮 ${res.topped_up_orders} 笔（+${fmtNum(res.added_prebuild_qty, 0)} ${_uom}）`,
-                  );
-                } catch (e: unknown) {
-                  pushToast('err', `合批失败：${e instanceof Error ? e.message : '未知错误'}`);
-                } finally {
-                  setOpBusy(false);
-                }
-              }}
-              title="将同产线同 SKU 的 7 天内零碎小单合并为经济批量、小单提前多做备库，并按同工艺同风味族连续排产减少换线"
-            >
-              🔗 小单合批/同工艺联排
-            </button>
-            {!sandbox.active && apsEditMode === 'protected_with_override' && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                data-testid="aps-drag-toggle-btn"
-                style={{
-                  background: directEditMode ? '#ecfdf5' : '#f8fafc',
-                  borderColor: directEditMode ? '#10b981' : '#cbd5e1',
-                  color: directEditMode ? '#065f46' : '#475569',
-                  fontWeight: 600,
-                }}
-                onClick={() => {
-                  const next = !directEditMode;
-                  setDirectEditMode(next);
-                  pushToast(next ? 'ok' : 'info', next ? '✋ 已开启弹性区（D4–D14）自由拖拽排程' : '🔒 已切换为正式版防误触只读');
-                }}
-                title="一键开启或锁定弹性区（D4–D14）甘特图工单拖拽"
-              >
-                {directEditMode ? '✋ 弹性区自由拖拽中' : '🔒 拖拽已锁定（点击解锁）'}
-              </button>
-            )}
-            <PlanVersionBar domain="aps" onChanged={() => void loadOverview()} />
-            {(() => {
-              const lpMode = String((effectiveData?.active_plan as unknown as { enterprise_constraints?: { load_profile?: { mode?: string } } })?.enterprise_constraints?.load_profile?.mode || 'normal');
-              const isPeak = lpMode === 'peak_stress';
-              return (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  data-testid="v135-peak-toggle-btn"
-                  disabled={peakToggleBusy || sandbox.active}
-                  onClick={() => void handleTogglePeakStress(!isPeak)}
-                  style={{
-                    background: isPeak ? '#fef2f2' : '#fffbeb',
-                    borderColor: isPeak ? '#ef4444' : '#f59e0b',
-                    color: isPeak ? '#b91c1c' : '#92400e',
-                    fontWeight: 700,
-                  }}
-                  title={isPeak ? '当前处于旺季满载压测态，点击可 100% 无损还原常态基线' : '一键切至年货旺季 85%–95% 高负荷实战压测模式（可随时无损还原）'}
-                >
-                  {peakToggleBusy ? '切换中…' : isPeak ? '🔥 旺季满载中（点此还原）' : '🔥 旺季满载压测 (85–95%)'}
-                </button>
-              );
-            })()}
-            <button type="button" className="btn btn-sm" data-testid="v13-constraints-btn" onClick={() => setEnterpriseConstraintsOpen(true)} title="历史 MTTR / WIP 拆单 / 4h 防抖锁 / 模具技能工 / BOM 转运批 / 冷库 / QMS 隔离 / 委外日历">
-              🛡️ 硬约束与闭环
-              {(() => {
-                const ec = (effectiveData?.active_plan as unknown as {
-                  enterprise_constraints?: {
-                    qms_and_scrap?: { total_quarantined_qty?: number };
-                    subcontracting?: { orders?: unknown[] };
-                    maturity_score_summary?: { current_v13_1_pct?: number };
-                  };
-                })?.enterprise_constraints;
-                const qmsQty = Number(ec?.qms_and_scrap?.total_quarantined_qty || 0);
-                const subCnt = Number((ec?.subcontracting?.orders || []).length || 0);
-                const pct = ec?.maturity_score_summary?.current_v13_1_pct;
-                if (!pct) return null;
-                return (
-                  <span
-                    data-testid="v132-ec-inline-badge"
-                    style={{ marginLeft: 5, fontSize: 11, padding: '1px 6px', borderRadius: 999, background: '#e0f2fe', color: '#0369a1', fontWeight: 700 }}
-                  >
-                    {pct}%{qmsQty > 0 ? ` · QMS隔离${qmsQty}` : ''}{subCnt > 0 ? ` · 委外${subCnt}单` : ''}
-                  </span>
-                );
-              })()}
-            </button>
+          <PlanVersionBar domain="aps" onChanged={() => void loadOverview()} />
 
           <div className="v3-aps-more-wrap">
             <button
               type="button"
-              className={`btn btn-sm ${moreToolsOpen ? 'btn-soft' : ''}`}
+              className={`btn btn-xs ${moreToolsOpen ? 'btn-soft' : ''}`}
               data-aps-more-tools="1"
               onClick={() => setMoreToolsOpen((v) => !v)}
-              title="展开排程微调、库存产能与车间协同工具"
+              title="展开合批、BOM替代料、执行闭环、旺季压测、硬约束等高级工具"
             >
-              ⚙ 更多排程工具 {moreToolsOpen ? '▴' : '▾'}
+              ⚙ 更多工具 {moreToolsOpen ? '▴' : '▾'}
             </button>
             {moreToolsOpen && (
               <div className="v3-aps-more-menu" data-aps-more-menu="1" onMouseLeave={() => setMoreToolsOpen(false)}>
+                <div className="v3-aps-more-group">
+                  <span className="v3-aps-more-title">常用高级排程</span>
+                  <button
+                    type="button"
+                    className="v3-aps-more-item"
+                    data-open-exec-loop="1"
+                    onClick={() => { setMoreToolsOpen(false); setExecLoopOpen(true); }}
+                  >
+                    ⚙️ 执行闭环校准（MES 节拍偏差）
+                  </button>
+                  <button
+                    type="button"
+                    className="v3-aps-more-item"
+                    onClick={() => { setMoreToolsOpen(false); setAltBomOpen(true); }}
+                  >
+                    🔄 多级 BOM 与替代料
+                  </button>
+                  <button
+                    type="button"
+                    className="v3-aps-more-item"
+                    data-testid="aps-consolidate-batches-btn"
+                    disabled={opBusy || sandbox.active}
+                    onClick={async () => {
+                      setMoreToolsOpen(false);
+                      setOpBusy(true);
+                      try {
+                        const res = await apiPost<{
+                          merged_groups: number;
+                          removed_orders: number;
+                          topped_up_orders: number;
+                          added_prebuild_qty: number;
+                          saved_changeover_hours: number;
+                          overview: ApsOverviewV3;
+                        }>('/aps/consolidate-batches', {
+                          factory,
+                          merge_window_days: 7,
+                          min_batch_qty: 800,
+                          top_up_small: true,
+                          actor: currentUser.display_name,
+                        });
+                        setData(res.overview);
+                        refreshAll();
+                        pushToast(
+                          'ok',
+                          `🔗 已完成合批与同工艺连排：合并 ${res.merged_groups} 组（减碎单 ${res.removed_orders} 笔，省换线约 ${res.saved_changeover_hours}h），小单提前备库上浮 ${res.topped_up_orders} 笔（+${fmtNum(res.added_prebuild_qty, 0)} ${_uom}）`,
+                        );
+                      } catch (e: unknown) {
+                        pushToast('err', `合批失败：${e instanceof Error ? e.message : '未知错误'}`);
+                      } finally {
+                        setOpBusy(false);
+                      }
+                    }}
+                  >
+                    🔗 小单合批 / 同工艺联排
+                  </button>
+                  {(() => {
+                    const lpMode = String((effectiveData?.active_plan as unknown as { enterprise_constraints?: { load_profile?: { mode?: string } } })?.enterprise_constraints?.load_profile?.mode || 'normal');
+                    const isPeak = lpMode === 'peak_stress';
+                    return (
+                      <button
+                        type="button"
+                        className="v3-aps-more-item"
+                        data-testid="v135-peak-toggle-btn"
+                        disabled={peakToggleBusy || sandbox.active}
+                        onClick={() => { setMoreToolsOpen(false); void handleTogglePeakStress(!isPeak); }}
+                      >
+                        {peakToggleBusy ? '切换中…' : isPeak ? '🔥 退出旺季满载压测（还原基线）' : '🔥 旺季满载压测 (85–95%)'}
+                      </button>
+                    );
+                  })()}
+                  <button
+                    type="button"
+                    className="v3-aps-more-item"
+                    data-testid="v13-constraints-btn"
+                    onClick={() => { setMoreToolsOpen(false); setEnterpriseConstraintsOpen(true); }}
+                  >
+                    🛡️ 高级硬约束与闭环（副资源 / 暂存 / 委外）
+                  </button>
+                </div>
                 <div className="v3-aps-more-group">
                   <span className="v3-aps-more-title">排程微调与异常处置</span>
                   {changeoverMode !== 'none' && (
@@ -2960,6 +2916,7 @@ export default function ApsPage() {
           </div>
         </div>
       </div>
+      )}
 
             {/* 挤占/顺延影响提示横幅 */}
       {impactNotice && (
@@ -2988,7 +2945,8 @@ export default function ApsPage() {
         </div>
       )}
 
-      {/* 顶部 4 项核心指标（全部支持悬停白盒溯源，与异常池 / 明细 100% 同源） */}
+      {/* 顶部 4 项核心指标（紧凑单行指标带，悬停支持白盒溯源，专注模式下自动隐藏） */}
+      {!ganttFocusMode && (
       <ApsKpiCards
         plan={plan}
         wb={wb}
@@ -3008,14 +2966,28 @@ export default function ApsPage() {
         sandboxActive={sandbox.active}
         onNavigateMaterial={() => navigate('/sop?tab=material')}
       />
+      )}
 
       {/* 14 天双层可展开车间甘特图（产线 ▸ 多 SKU） */}
       <div className="card v3-gantt-card">
         <div className="v3-gantt-head v149-gantt-head">
-          <div className="v149-gantt-head-top">
-            <div>
-              <h3>{horizonDays} 天连续时间轴排程甘特图</h3>
-              <small>每条产线为连续时间轨道 · 支持自由落点保留工序间休息/缓冲空档（08:00–20:00）· 拖拽时实时显示时刻与前单间距</small>
+          <div className="v149-gantt-head-top v1417-gantt-head-top">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <h3
+                style={{ margin: 0, fontSize: 14 }}
+                title="每条产线为连续时间轨道 · 支持自由落点保留工序间休息/缓冲空档（08:00–20:00）· 拖拽时实时显示时刻与前单间距"
+              >
+                {horizonDays} 天排程甘特图
+              </h3>
+              <button
+                type="button"
+                className={`btn btn-xs ${ganttFocusMode ? 'btn-primary' : 'btn-soft'}`}
+                data-aps-focus-toggle="1"
+                onClick={() => setGanttFocusMode((v) => !v)}
+                title={ganttFocusMode ? '恢复顶部工具栏与 KPI 指标带' : '隐藏顶部工具栏与指标带，最大化甘特图可视高度'}
+              >
+                {ganttFocusMode ? '✕ 退出专注' : '⛶ 专注甘特图'}
+              </button>
             </div>
             <div className="v149-gantt-head-right">
               <button
@@ -3456,203 +3428,6 @@ export default function ApsPage() {
             );
           })}
 
-          {/* === v13.4.0 消灭弹窗孤岛：主甘特图底部硬约束与委外协同泳道（严格对齐 D1-D14） === */}
-          {(() => {
-            interface SwimlaneSecConflict { day_idx?: number; message?: string; }
-            interface SwimlaneBuffer {
-              buffer_id?: string;
-              buffer_name?: string;
-              peak_utilization_pct?: number;
-              peak_occupied_cases?: number;
-              max_capacity_cases?: number;
-              overflow_days?: Array<{ date?: string; utilization_pct?: number; occupied_cases?: number }>;
-            }
-            interface SwimlaneSubOrder {
-              sub_order_id?: string;
-              sub_id?: string;
-              vendor_name?: string;
-              vendor_code?: string;
-              sku_id?: string;
-              qty?: number;
-              qty_cases?: number;
-              dispatch_date?: string;
-              expected_return_date?: string;
-              arrival_date?: string;
-            }
-            const ec = (effectiveData?.active_plan as unknown as {
-              enterprise_constraints?: {
-                secondary_resources?: { conflicts?: SwimlaneSecConflict[]; total_resources?: number };
-                storage_buffers?: { buffers?: SwimlaneBuffer[]; overflow_buffer_count?: number };
-                subcontracting?: { orders?: SwimlaneSubOrder[]; vendors?: unknown[] };
-              };
-            })?.enterprise_constraints || {};
-            const secConflicts: SwimlaneSecConflict[] = ec?.secondary_resources?.conflicts || [];
-            const secTotal: number = Number(ec?.secondary_resources?.total_resources || 0);
-            const buffers: SwimlaneBuffer[] = ec?.storage_buffers?.buffers || [];
-            const overflowBufCnt: number = Number(ec?.storage_buffers?.overflow_buffer_count || 0);
-            const subOrders: SwimlaneSubOrder[] = ec?.subcontracting?.orders || [];
-            const subVendors: unknown[] = ec?.subcontracting?.vendors || [];
-            if (!secTotal && !buffers.length && !subOrders.length) return null;
-
-            const conflictsByDay = new Map<number, SwimlaneSecConflict[]>();
-            for (const cf of secConflicts) {
-              const dIdx = Number(cf.day_idx ?? -1);
-              if (dIdx >= 0) {
-                if (!conflictsByDay.has(dIdx)) conflictsByDay.set(dIdx, []);
-                conflictsByDay.get(dIdx)!.push(cf);
-              }
-            }
-            const overflowByDate = new Map<string, { bufName: string; pct: number; used: number; cap: number }[]>();
-            for (const b of buffers) {
-              for (const od of (b.overflow_days || [])) {
-                const dt = String(od.date || '');
-                if (!dt) continue;
-                if (!overflowByDate.has(dt)) overflowByDate.set(dt, []);
-                overflowByDate.get(dt)!.push({
-                  bufName: String(b.buffer_name || b.buffer_id),
-                  pct: Number(od.utilization_pct || b.peak_utilization_pct || 100),
-                  used: Number(od.occupied_cases || b.peak_occupied_cases || 0),
-                  cap: Number(b.max_capacity_cases || 0),
-                });
-              }
-            }
-            const gridStyle = { gridTemplateColumns: `repeat(${horizonDays}, minmax(${horizonDays > 21 ? 46 : 0}px, 1fr))` };
-
-            return (
-              <div className="v134-swimlanes-wrap" data-testid="v134-constraint-swimlanes">
-                <div className="v134-swimlanes-bar">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <strong>🧲 硬约束与委外协同泳道（主甘特图同轴对齐）</strong>
-                    <span className="pill" style={{ background: secConflicts.length > 0 ? '#fee2e2' : '#ecfdf5', color: secConflicts.length > 0 ? '#991b1b' : '#065f46', fontSize: 11 }}>
-                      模具/技能工冲突 {secConflicts.length} 处
-                    </span>
-                    <span className="pill" style={{ background: overflowBufCnt > 0 ? '#fee2e2' : '#ecfdf5', color: overflowBufCnt > 0 ? '#991b1b' : '#065f46', fontSize: 11 }}>
-                      冷库/暂存库爆仓 {overflowBufCnt} 个
-                    </span>
-                    <span className="pill" style={{ background: '#e0f2fe', color: '#0369a1', fontSize: 11 }}>
-                      委外在途/排产 {subOrders.length} 单（{subVendors.length} 家协力厂）
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <button
-                      type="button"
-                      className="btn btn-xs"
-                      onClick={() => setEnterpriseConstraintsOpen(true)}
-                    >
-                      打开硬约束处理台 →
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-xs"
-                      data-testid="v134-toggle-swimlanes-btn"
-                      onClick={() => setShowConstraintSwimlanes((v) => !v)}
-                    >
-                      {showConstraintSwimlanes ? '收起泳道 ▲' : '展开泳道 ▼'}
-                    </button>
-                  </div>
-                </div>
-
-                {showConstraintSwimlanes && (
-                  <div className="v134-swimlanes-body">
-                    {/* 泳道 1：共享模具与技能工池 */}
-                    <div className="v3-gantt-lane v134-swimlane-row" data-testid="v134-swimlane-secondary">
-                      <div className="v3-gantt-lane-col v134-lane-head">
-                        <strong>🔧 模具 / 技能工池</strong>
-                        <small>{secTotal} 组副资源 · {secConflicts.length} 处冲突</small>
-                      </div>
-                      <div className="v3-gantt-track-col">
-                        <div className="v134-day-grid" style={gridStyle}>
-                          {dayLabels.map((dl, idx) => {
-                            const cfs = conflictsByDay.get(idx) || [];
-                            return (
-                              <button
-                                key={`sec-${dl.date}`}
-                                type="button"
-                                className={`v134-cell ${cfs.length > 0 ? 'is-conflict' : 'is-ok'}`}
-                                title={cfs.length > 0 ? cfs.map((c) => c.message).join('\n') : `${dl.date} 模具与技能工负荷正常`}
-                                onClick={() => setEnterpriseConstraintsOpen(true)}
-                              >
-                                {cfs.length > 0 ? `⚠️ 撞模×${cfs.length}` : '✓'}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 泳道 2：冷库与暂存库容积 */}
-                    <div className="v3-gantt-lane v134-swimlane-row" data-testid="v134-swimlane-buffers">
-                      <div className="v3-gantt-lane-col v134-lane-head">
-                        <strong>❄️ 冷库 / 暂存容积</strong>
-                        <small>{buffers.length} 仓 · {overflowBufCnt > 0 ? `${overflowBufCnt} 仓超容` : '全仓安全'}</small>
-                      </div>
-                      <div className="v3-gantt-track-col">
-                        <div className="v134-day-grid" style={gridStyle}>
-                          {dayLabels.map((dl) => {
-                            const ovs = overflowByDate.get(dl.date) || [];
-                            const peak = ovs.length > 0 ? Math.max(...ovs.map((x) => x.pct)) : 0;
-                            return (
-                              <button
-                                key={`buf-${dl.date}`}
-                                type="button"
-                                className={`v134-cell ${ovs.length > 0 ? 'is-overflow' : 'is-ok'}`}
-                                title={
-                                  ovs.length > 0
-                                    ? ovs.map((x) => `${x.bufName}：占用 ${fmtNum(x.used, 0)}/${fmtNum(x.cap, 0)} ${_uom}（${fmtNum(x.pct, 1)}% 爆仓）`).join('\n')
-                                    : `${dl.date} 冷库与暂存库容积正常`
-                                }
-                                onClick={() => setEnterpriseConstraintsOpen(true)}
-                              >
-                                {ovs.length > 0 ? `🔥 ${Math.round(peak)}%` : '✓'}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 泳道 3：委外代工协同 */}
-                    <div className="v3-gantt-lane v134-swimlane-row" data-testid="v134-swimlane-subcontract">
-                      <div className="v3-gantt-lane-col v134-lane-head">
-                        <strong>🏭 委外代工协同</strong>
-                        <small>{subOrders.length} 笔委外单 · 截单联动</small>
-                      </div>
-                      <div className="v3-gantt-track-col">
-                        <div className="v134-day-grid" style={gridStyle}>
-                          {dayLabels.map((dl, idx) => {
-                            const hits = subOrders.filter((so) => {
-                              const disp = String(so.dispatch_date || '');
-                              const arr = String(so.expected_return_date || so.arrival_date || '');
-                              if (disp === dl.date || arr === dl.date) return true;
-                              if (idx === 1 && !disp && !arr) return true;
-                              return false;
-                            });
-                            return (
-                              <button
-                                key={`sub-${dl.date}`}
-                                type="button"
-                                className={`v134-cell ${hits.length > 0 ? 'is-sub' : 'is-empty'}`}
-                                title={
-                                  hits.length > 0
-                                    ? hits.map((h) => `${h.sub_order_id || h.sub_id || '委外单'} · ${h.vendor_name || h.vendor_code} · ${h.sku_id} ${h.qty ?? h.qty_cases ?? 0}${_uom}（发运 ${h.dispatch_date} → 回货 ${h.expected_return_date || h.arrival_date || ''}）`).join('\n')
-                                    : `${dl.date} 无委外发运/回货`
-                                }
-                                onClick={() => setEnterpriseConstraintsOpen(true)}
-                              >
-                                {hits.length > 0
-                                  ? `🏭 ${hits[0].qty ?? hits[0].qty_cases ?? 0}${_uom}${hits[0].dispatch_date === dl.date ? '发' : '到'}`
-                                  : '—'}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
         </div>
       </div>
 

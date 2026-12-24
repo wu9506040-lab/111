@@ -46,7 +46,7 @@ export const ApsKpiCards = React.memo(function ApsKpiCards({
   onNavigateMaterial,
 }: ApsKpiCardsProps) {
   return (
-    <div className="v3-aps-kpis" data-aps-kpi-row="1">
+    <div className="v3-aps-kpis v1417-aps-kpi-ribbon" data-aps-kpi-row="1">
       <RichHoverCard
         as="div"
         className="v3-kpi-card-wrap"
@@ -73,7 +73,7 @@ export const ApsKpiCards = React.memo(function ApsKpiCards({
           ],
         }}
       >
-        <div className="card v3-kpi-card" data-aps-kpi="otd">
+        <div className="card v3-kpi-card v1417-kpi-cell" data-aps-kpi="otd">
           <div className="v3-kpi-head">
             <span>14 天准时交付率{sandboxActive ? '（沙箱）' : ''}</span>
             <span className={`pill ${riskTotal === 0 ? 'pill-ok' : 'pill-warn'}`}>
@@ -110,7 +110,7 @@ export const ApsKpiCards = React.memo(function ApsKpiCards({
           bullets: [`瓶颈线风险工单：${(wb?.bottleneck.risk_mo_ids ?? []).join('、') || '无'}`, 'AI 调度推荐的第一条建议与该瓶颈线严格一致。'],
         }}
       >
-        <div className="card v3-kpi-card" data-aps-kpi="bottleneck">
+        <div className="card v3-kpi-card v1417-kpi-cell" data-aps-kpi="bottleneck">
           <div className="v3-kpi-head">
             <span>真实瓶颈产线负荷</span>
             <span className={`pill ${(bottleneckLine?.load_pct ?? 0) >= 90 ? 'pill-risk' : (wb?.bottleneck.risk_jobs ?? 0) > 0 ? 'pill-warn' : 'pill-ok'}`}>
@@ -151,7 +151,7 @@ export const ApsKpiCards = React.memo(function ApsKpiCards({
           bullets: ['换线 / CIP 时间为前置独立物理块，已计入瓶颈线负荷。'],
         }}
       >
-        <div className="card v3-kpi-card" data-aps-kpi="cost">
+        <div className="card v3-kpi-card v1417-kpi-cell" data-aps-kpi="cost">
           <div className="v3-kpi-head">
             <span>换线/<TermTip term="CIP" label="CIP" /> 与加班成本</span>
             <span className="pill pill-info">有限产能约束</span>
@@ -181,7 +181,7 @@ export const ApsKpiCards = React.memo(function ApsKpiCards({
           bullets: [`缺料工单：${(wb?.otd.shortage_mo_ids ?? shortageJobs.map((j) => j.mo_id)).join('、') || '无'}`, '点击下方异常工单池可逐单查看缺料干预（催料/借料/替代料/拆单）。'],
         }}
       >
-        <div className="card v3-kpi-card" data-aps-kpi="risk">
+        <div className="card v3-kpi-card v1417-kpi-cell" data-aps-kpi="risk">
           <div className="v3-kpi-head">
             <span>缺料 / 超载 / 交付风险</span>
             <span className={`pill ${riskTotal > 0 || overloadedDays > 0 ? 'pill-risk' : 'pill-ok'}`}>

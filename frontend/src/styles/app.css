@@ -9145,3 +9145,95 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+
+/* === v14.17 APS Gantt Maximize & Compact Topbar/KPI Ribbon === */
+.v3-aps {
+  gap: 8px !important;
+}
+.v3-aps.is-gantt-focus {
+  gap: 0 !important;
+}
+.v1417-aps-topbar {
+  padding: 6px 10px !important;
+  gap: 8px !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+}
+.v1417-aps-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.v1417-aps-meta .v3-version-pill,
+.v1417-aps-meta .v3-freeze-pill {
+  padding: 2px 8px;
+  font-size: 11.5px;
+}
+.v1417-aps-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px !important;
+  flex-wrap: nowrap !important;
+}
+.v1417-aps-kpi-ribbon {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 8px !important;
+  margin: 0 !important;
+}
+.v1417-aps-kpi-ribbon .v1417-kpi-cell {
+  padding: 6px 10px !important;
+  min-height: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+}
+.v1417-aps-kpi-ribbon .v3-kpi-head {
+  margin-bottom: 0 !important;
+  font-size: 11.5px !important;
+}
+.v1417-aps-kpi-ribbon .v3-kpi-val {
+  font-size: 18px !important;
+  line-height: 1.15 !important;
+  margin: 0 !important;
+}
+.v1417-aps-kpi-ribbon .v3-kpi-foot {
+  font-size: 11px !important;
+  line-height: 1.25 !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.v3-aps .v3-gantt-card {
+  padding: 8px 10px !important;
+}
+.v1417-gantt-head-top {
+  margin-bottom: 4px !important;
+  align-items: center !important;
+}
+.v3-aps .v149-gantt-head {
+  gap: 4px !important;
+  margin-bottom: 4px !important;
+}
+.v3-aps .v3-gantt-legend {
+  padding: 3px 6px !important;
+  margin-bottom: 4px !important;
+  font-size: 11px !important;
+  gap: 10px !important;
+}
+
+.v1417-gantt-head-top .v149-gantt-head-right {
+  flex-wrap: nowrap !important;
+  gap: 6px !important;
+}
+.v1417-gantt-head-top .v3-queue-search {
+  width: 165px !important;
+  min-width: 140px !important;
+  height: 26px !important;
+  padding: 2px 8px !important;
+  font-size: 12px !important;
+}

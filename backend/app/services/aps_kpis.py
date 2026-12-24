@@ -136,7 +136,7 @@ def _build_aps_v3_meta(
     if lines_summary:
         bottleneck = max(
             lines_summary,
-            key=lambda x: (int(x.get("risk_jobs") or 0), float(x.get("load_pct") or 0.0)),
+            key=lambda x: (float(x.get("load_pct") or 0.0), int(x.get("risk_jobs") or 0)),
         )
     else:
         bottleneck = None
@@ -318,7 +318,7 @@ def _build_aps_v3_meta(
             "available_hours": round(float(bottleneck.get("available_hours") or 0.0), 2) if bottleneck else 0.0,
             "risk_jobs": len(bn_risks),
             "risk_mo_ids": [str(x.get("mo_id")) for x in bn_risks],
-            "selection_rule": "按「风险工单数优先、负荷率次之」选择真实瓶颈产线",
+            "selection_rule": "按「14天有效负荷率最高优先、风险工单数次之」选择真实瓶颈产线（与经营总览、MPS 100% 同源）",
             "lines": [
                 {
                     "line_code": str(x.get("line_code")),

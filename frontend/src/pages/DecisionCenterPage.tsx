@@ -62,6 +62,9 @@ export default function DecisionCenterPage() {
             target_query?: string;
             action_path?: string;
             impact_cash?: number;
+            impact_yuan?: number;
+            risk_sales_yuan?: number;
+            impact_wan?: number;
           }>;
         }>('/cockpit/overview', { factory }),
         apiGet<{
@@ -177,7 +180,7 @@ export default function DecisionCenterPage() {
           severity: isHigh ? 'high' : 'medium',
           title: al.title || '经营预警',
           detail: (al.detail || al.summary || '').trim(),
-          salesImpactYuan: 0,
+          salesImpactYuan: Number(al.risk_sales_yuan ?? al.impact_yuan ?? al.impact_cash ?? (al.impact_wan ? Number(al.impact_wan) * 10000 : 0)) || 0,
           targetPath,
           actionLabel: '定位核查',
         });

@@ -1,6 +1,6 @@
 import { ReactNode, Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { apiGet, apiPost } from './api/client';
+import { apiGet, apiPost, subscribeNetActivity } from './api/client';
 import { BRAND } from './brand';
 import AiSidebar from './components/AiSidebar';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -48,21 +48,31 @@ function RequireRole({
   path,
   allowedRoutes,
   role,
+  sessionChecked,
   onDenied,
   children,
 }: {
   path: string;
   allowedRoutes: string[];
   role: string;
+  sessionChecked: boolean;
   onDenied: (msg: string) => void;
   children: ReactNode;
 }) {
+  const ready = path === '/' || sessionChecked;
   const allowed = path === '/' || allowedRoutes.includes(path);
   useEffect(() => {
-    if (!allowed) {
+    if (ready && !allowed) {
       onDenied(`当前身份「${role}」无权访问 ${path}，已返回总览页`);
     }
-  }, [allowed, path, role, onDenied]);
+  }, [ready, allowed, path, role, onDenied]);
+  if (!ready) {
+    return (
+      <div style={{ padding: '48px 24px', textAlign: 'center', color: '#64748b', fontSize: 13 }}>
+        正在校验岗位会话权限…
+      </div>
+    );
+  }
   if (!allowed) {
     return <Navigate to="/" replace />;
   }
@@ -105,6 +115,8 @@ function ShellLayout() {
   const [weatherOpen, setWeatherOpen] = useState(false);
   const [intelOpen, setIntelOpen] = useState(false);
   const [intelSummary, setIntelSummary] = useState<IntelSummary | null>(null);
+  const [netBusy, setNetBusy] = useState(false);
+  useEffect(() => subscribeNetActivity((n) => setNetBusy(n > 0)), []);
   const [activeJob, setActiveJob] = useState<{ job_id: string; title: string; progress_pct: number; stage_label: string; status: string } | null>(null);
   const allowedRoutes = currentUser.allowed_routes || ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'];
   const inGovernance = pathname === '/config' || pathname === '/governance';
@@ -236,6 +248,21 @@ function ShellLayout() {
 
   return (
     <div className="app-shell v136-top-shell">
+      {netBusy && (
+        <div
+          aria-label="页面数据加载中"
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 3,
+            zIndex: 9999,
+            background: 'linear-gradient(90deg, #2563eb 0%, #38bdf8 50%, #2563eb 100%)',
+            pointerEvents: 'none',
+          }}
+        />
+      )}
       <a href="#main-content" className="skip-link">跳转到主内容区</a>
       <div className="v136-stage">
         <header className="v136-hdr-wrap" data-v125-topbar="1" data-v136-topbar="1">
@@ -442,7 +469,7 @@ function ShellLayout() {
                     <Route
                       path="/demand"
                       element={
-                        <RequireRole path="/demand" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                        <RequireRole path="/demand" allowedRoutes={allowedRoutes} role={currentUser.role} sessionChecked={sessionChecked} onDenied={(m) => pushToast('warn', m)}>
                           <DemandPage />
                         </RequireRole>
                       }
@@ -450,7 +477,7 @@ function ShellLayout() {
                     <Route
                       path="/sop"
                       element={
-                        <RequireRole path="/sop" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                        <RequireRole path="/sop" allowedRoutes={allowedRoutes} role={currentUser.role} sessionChecked={sessionChecked} onDenied={(m) => pushToast('warn', m)}>
                           <SopPage />
                         </RequireRole>
                       }
@@ -458,7 +485,7 @@ function ShellLayout() {
                     <Route
                       path="/aps"
                       element={
-                        <RequireRole path="/aps" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                        <RequireRole path="/aps" allowedRoutes={allowedRoutes} role={currentUser.role} sessionChecked={sessionChecked} onDenied={(m) => pushToast('warn', m)}>
                           <ApsPage />
                         </RequireRole>
                       }
@@ -466,7 +493,7 @@ function ShellLayout() {
                     <Route
                       path="/mps"
                       element={
-                        <RequireRole path="/aps" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                        <RequireRole path="/aps" allowedRoutes={allowedRoutes} role={currentUser.role} sessionChecked={sessionChecked} onDenied={(m) => pushToast('warn', m)}>
                           <MpsPage />
                         </RequireRole>
                       }
@@ -474,7 +501,7 @@ function ShellLayout() {
                     <Route
                       path="/inventory"
                       element={
-                        <RequireRole path="/sop" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                        <RequireRole path="/sop" allowedRoutes={allowedRoutes} role={currentUser.role} sessionChecked={sessionChecked} onDenied={(m) => pushToast('warn', m)}>
                           <InventoryKittingPage />
                         </RequireRole>
                       }
@@ -484,7 +511,7 @@ function ShellLayout() {
                     <Route
                       path="/config"
                       element={
-                        <RequireRole path="/config" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                        <RequireRole path="/config" allowedRoutes={allowedRoutes} role={currentUser.role} sessionChecked={sessionChecked} onDenied={(m) => pushToast('warn', m)}>
                           <ConfigCenterPage />
                         </RequireRole>
                       }
@@ -492,7 +519,7 @@ function ShellLayout() {
                     <Route
                       path="/governance"
                       element={
-                        <RequireRole path="/governance" allowedRoutes={allowedRoutes} role={currentUser.role} onDenied={(m) => pushToast('warn', m)}>
+                        <RequireRole path="/governance" allowedRoutes={allowedRoutes} role={currentUser.role} sessionChecked={sessionChecked} onDenied={(m) => pushToast('warn', m)}>
                           <ConfigCenterPage />
                         </RequireRole>
                       }

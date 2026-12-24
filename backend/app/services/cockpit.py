@@ -1232,6 +1232,11 @@ def _compute_cockpit_overview(
         _ls["risk_jobs"] = int(_risk_by_line.get(str(_ls.get("line_code") or ""), 0))
     bottleneck = max(
         _line_summaries,
+        key=lambda x: (float(x.get("load_pct") or 0.0), int(x.get("risk_jobs") or 0)),
+        default=None,
+    )
+    _top_risk_line = max(
+        [x for x in _line_summaries if int(x.get("risk_jobs") or 0) > 0],
         key=lambda x: (int(x.get("risk_jobs") or 0), float(x.get("load_pct") or 0.0)),
         default=None,
     )
@@ -1264,6 +1269,16 @@ def _compute_cockpit_overview(
                 "risk_jobs": int(bottleneck.get("risk_jobs") or 0),
                 "scheduled_hours": bottleneck["scheduled_hours"],
                 "available_hours": bottleneck["available_hours"],
+                "top_risk_line": (
+                    {
+                        "line_code": _top_risk_line["line_code"],
+                        "line_name": _top_risk_line["line_name"],
+                        "risk_jobs": int(_top_risk_line.get("risk_jobs") or 0),
+                        "load_pct": float(_top_risk_line.get("load_pct") or 0.0),
+                    }
+                    if _top_risk_line
+                    else None
+                ),
             }
             if bottleneck
             else None

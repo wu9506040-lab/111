@@ -6,7 +6,7 @@ import {
   Area, Bar, Brush, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { apiGet, fmtNum, isAbortError } from '../api/client';
+import { apiGet, fmtNum, isAbortError, prefetchGet } from '../api/client';
 import { ChartTooltipCard, TooltipRow } from '../components/ChartUtils';
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
 import {
@@ -240,7 +240,7 @@ type RollingWindow = 6 | 8 | 12 | 17 | 24 | 34 | 52 | 64;
 const COCKPIT_WINDOW_LABEL: Record<RollingWindow, string> = {
   6: '未来 1 个月',
   8: '未来 2 个月',
-  12: '未来 3 个月',
+  12: '近3个月（4周实绩+8周计划）',
   17: '未来 4 个月',
   24: '未来 6 个月',
   34: '未来 8 个月',
@@ -265,6 +265,7 @@ export default function CockpitPage() {
   const asOfDate = useAsOfDate();
   const chartCardRef = useRef<HTMLElement | null>(null);
   const [data, setData] = useState<CockpitV3 | null>(null);
+  const [isFetching, setIsFetching] = useState(false);
   const [metric, setMetric] = useState<Metric>(() => (searchParams.get('metric') === 'amount' ? 'amount' : 'qty'));
   const [granularityChoice, setGranularityChoice] = useState<GranularityChoice>(() => {
     const g = searchParams.get('gran');
@@ -365,6 +366,7 @@ export default function CockpitPage() {
     }
     const ctrl = new AbortController();
     setError('');
+    setIsFetching(true);
     apiGet<CockpitV3>(
       '/cockpit/overview',
       {
@@ -378,9 +380,27 @@ export default function CockpitPage() {
       },
       { signal: ctrl.signal },
     )
-      .then((res) => { if (!ctrl.signal.aborted) setData(res); })
+      .then((res) => {
+        if (ctrl.signal.aborted) return;
+        setData(res);
+        setIsFetching(false);
+        if (factory === 'all' && category === 'all' && !dateStart && !dateEnd) {
+          window.setTimeout(() => {
+            ['DG', 'FS', 'SZ'].forEach((fc) => {
+              prefetchGet('/cockpit/overview', {
+                version: version || undefined,
+                factory: fc,
+                category: 'all',
+                mode,
+                horizon_weeks: rollingWindow,
+              });
+            });
+          }, 300);
+        }
+      })
       .catch((e) => {
         if (isAbortError(e) || ctrl.signal.aborted) return;
+        setIsFetching(false);
         setError((e as Error).message);
       });
     return () => { ctrl.abort(); };
@@ -1053,7 +1073,7 @@ export default function CockpitPage() {
             }}
           >
             <option value="8">未来 2 个月</option>
-            <option value="12">未来 3 个月</option>
+            <option value="12">近3个月（4周实绩+8周计划）</option>
             <option value="24">未来 6 个月</option>
             <option value="52">未来 12 个月</option>
             {isCustomDateRange && <option value="custom">自定义区间</option>}
@@ -1100,10 +1120,7 @@ export default function CockpitPage() {
             <button className={`seg-btn ${metric === 'qty' ? 'active' : ''}`} onClick={() => setMetric('qty')}>万{_uom}</button>
             <button className={`seg-btn ${metric === 'amount' ? 'active' : ''}`} onClick={() => setMetric('amount')}>万元</button>
           </div>
-          <select className="ctx-select v3-select" aria-label="工厂筛选" value={factory} onChange={(e) => setFactory(e.target.value)}>
-            {data.filter_meta.factories.map((f) => <option key={f.factory_code} value={f.factory_code}>{f.factory_name}</option>)}
-            <option value="all">全部工厂</option>
-          </select>
+
           <select className="ctx-select v3-select" aria-label="品类筛选" value={category} onChange={(e) => setCategory(e.target.value)}>
             <option value="all">全部品类</option>
             {data.filter_meta.categories.map((c) => <option key={c} value={c}>{c}</option>)}
@@ -1254,11 +1271,30 @@ export default function CockpitPage() {
       </section>
 
       <div className="v136-cockpit-mid">
-      <section className="card v3-balance-card" ref={chartCardRef}>
+      <section className="card v3-balance-card" ref={chartCardRef} style={{ position: 'relative' }}>
+        {isFetching && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 20,
+              background: 'rgba(255,255,255,0.68)',
+              backdropFilter: 'blur(1px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: 'inherit',
+            }}
+          >
+            <div style={{ padding: '8px 16px', borderRadius: 999, background: '#0f172a', color: '#fff', fontSize: 12.5, fontWeight: 600, boxShadow: '0 6px 20px rgba(15,23,42,0.18)' }}>
+              正在更新 {({ all: '全公司', DG: '鼎峰东莞一厂', FS: '鼎峰佛山二厂', SZ: '鼎峰苏州三厂' } as Record<string, string>)[factory] || factory} 产销图表…
+            </div>
+          </div>
+        )}
         <div className="card-head v3-chart-head">
           <div>
             <h3 className="card-title">
-              {factory === 'all' ? (category === 'all' ? '全公司' : `${category}品类`) : `${({ DG: '鼎峰东莞一厂', FS: '鼎峰佛山二厂', SZ: '鼎峰苏州三厂' } as Record<string, string>)[factory] || factory}${category === 'all' ? '' : ` · ${category}品类`}`}产销平衡大盘（
+              {(data.factory || 'all') === 'all' ? ((data.category || 'all') === 'all' ? '全公司' : `${data.category}品类`) : `${({ DG: '鼎峰东莞一厂', FS: '鼎峰佛山二厂', SZ: '鼎峰苏州三厂' } as Record<string, string>)[data.factory || 'all'] || data.factory}${(data.category || 'all') === 'all' ? '' : ` · ${data.category}品类`}`}产销平衡大盘（
               {isCustomDateRange
                 ? `${dateStart || '起'} ~ ${dateEnd || '止'} · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}`
                 : `${COCKPIT_WINDOW_LABEL[rollingWindow] ?? `未来 ${rollingWindow} 周`}趋势${granularity !== 'week' ? ` · 按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}` : ''}`}
@@ -1804,7 +1840,7 @@ export default function CockpitPage() {
               <>
                 <span>产销{_uom}数视图 · {scopeTag}需求 <strong>{fmtNum(totalNeed, 0)} {chartUnit}</strong></span>
                 <span>{scopeTag}有效产能 <strong>{fmtNum(totalCap, 0)} {chartUnit}</strong></span>
-                <span>瓶颈结构性缺口 <strong>{fmtNum(totalGap, 0)} {chartUnit}</strong></span>
+                <span>瓶颈结构性缺口 <strong>{fmtNum(totalGap, totalGap > 0 && totalGap < 1 ? 2 : 0)} {chartUnit}</strong></span>
                 <span>计划产出 = 需求 − 缺口（逐周闭合）</span>
               </>
             );

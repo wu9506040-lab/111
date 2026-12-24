@@ -114,15 +114,23 @@ def cockpit_overview(
     with db_session() as conn:
         if (bad_f := _validate_factory(conn, factory)) is not None:
             return bad_f
-        res = cockpit.get_cockpit_overview(
+        from backend.app.db.cache import cached_read
+
+        res = cached_read(
             conn,
-            version=version,
-            factory=factory,
-            category=category,
-            mode=mode,
-            horizon_weeks=horizon_weeks,
-            start_date=start_date,
-            end_date=end_date,
+            "cockpit_overview",
+            (version or "", factory, category, mode, horizon_weeks, start_date or "", end_date or ""),
+            lambda: cockpit.get_cockpit_overview(
+                conn,
+                version=version,
+                factory=factory,
+                category=category,
+                mode=mode,
+                horizon_weeks=horizon_weeks,
+                start_date=start_date,
+                end_date=end_date,
+            ),
+            ttl_sec=300.0,
         )
         return ok(cockpit.clip_cockpit_range(res, start_date, end_date))
 

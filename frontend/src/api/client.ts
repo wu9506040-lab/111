@@ -10,11 +10,46 @@ export interface ApiRequestOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   retries?: number;
+  noCache?: boolean;
+  silent?: boolean;
 }
 
 const BASE = '/api/v1';
 const DEFAULT_GET_TIMEOUT_MS = 30_000;
 const DEFAULT_MUTATION_TIMEOUT_MS = 60_000;
+
+interface GetCacheEntry {
+  expiresAt: number;
+  data: unknown;
+}
+const _GET_CACHE = new Map<string, GetCacheEntry>();
+const _GET_INFLIGHT = new Map<string, Promise<unknown>>();
+const _GET_CACHE_TTL_MS = 120_000;
+const _GET_CACHE_MAX = 120;
+let _activeRequests = 0;
+const _netListeners = new Set<(activeCount: number) => void>();
+
+function _emitNet(delta: number): void {
+  _activeRequests = Math.max(0, _activeRequests + delta);
+  _netListeners.forEach((fn) => fn(_activeRequests));
+}
+
+export function subscribeNetActivity(fn: (activeCount: number) => void): () => void {
+  _netListeners.add(fn);
+  fn(_activeRequests);
+  return () => { _netListeners.delete(fn); };
+}
+
+export function clearGetCache(prefix?: string): void {
+  if (!prefix) {
+    _GET_CACHE.clear();
+    return;
+  }
+  for (const k of Array.from(_GET_CACHE.keys())) {
+    if (k.includes(prefix)) _GET_CACHE.delete(k);
+  }
+}
+
 
 export function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -114,35 +149,78 @@ export async function apiGet<T>(
       if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
     });
   }
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_GET_TIMEOUT_MS;
-  const maxRetries = options?.retries ?? 1;
-  let attempt = 0;
-
-  while (true) {
-    try {
-      const resp = await fetchWithTimeout(
-        url.toString(),
-        { headers: authHeaders() },
-        timeoutMs,
-        options?.signal,
-      );
-      if (isRetryableStatus(resp.status) && attempt < maxRetries) {
-        attempt += 1;
-        await new Promise((r) => window.setTimeout(r, 350 * attempt));
-        continue;
-      }
-      return await parseResponse<T>(resp);
-    } catch (err) {
-      if (isAbortError(err) || options?.signal?.aborted) throw err;
-      const isNetworkErr = err instanceof TypeError;
-      if (isNetworkErr && attempt < maxRetries) {
-        attempt += 1;
-        await new Promise((r) => window.setTimeout(r, 350 * attempt));
-        continue;
-      }
-      throw err;
+  const cacheKey = url.toString();
+  const useCache = !options?.noCache && !path.startsWith('/jobs') && !path.startsWith('/auth');
+  if (useCache) {
+    const hit = _GET_CACHE.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit.data as T;
+    }
+    const inflight = _GET_INFLIGHT.get(cacheKey);
+    if (inflight && !options?.signal) {
+      return inflight as Promise<T>;
     }
   }
+
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_GET_TIMEOUT_MS;
+  const maxRetries = options?.retries ?? 1;
+  const silent = Boolean(options?.silent);
+  if (!silent) _emitNet(1);
+
+  const runFetch = async (): Promise<T> => {
+    let attempt = 0;
+    try {
+      while (true) {
+        try {
+          const resp = await fetchWithTimeout(
+            cacheKey,
+            { headers: authHeaders() },
+            timeoutMs,
+            options?.signal,
+          );
+          if (isRetryableStatus(resp.status) && attempt < maxRetries) {
+            attempt += 1;
+            await new Promise((r) => window.setTimeout(r, 350 * attempt));
+            continue;
+          }
+          const data = await parseResponse<T>(resp);
+          if (useCache) {
+            if (_GET_CACHE.size >= _GET_CACHE_MAX) {
+              const firstKey = _GET_CACHE.keys().next().value;
+              if (firstKey !== undefined) _GET_CACHE.delete(firstKey);
+            }
+            _GET_CACHE.set(cacheKey, { expiresAt: Date.now() + _GET_CACHE_TTL_MS, data });
+          }
+          return data;
+        } catch (err) {
+          if (isAbortError(err) || options?.signal?.aborted) throw err;
+          const isNetworkErr = err instanceof TypeError;
+          if (isNetworkErr && attempt < maxRetries) {
+            attempt += 1;
+            await new Promise((r) => window.setTimeout(r, 350 * attempt));
+            continue;
+          }
+          throw err;
+        }
+      }
+    } finally {
+      _GET_INFLIGHT.delete(cacheKey);
+      if (!silent) _emitNet(-1);
+    }
+  };
+
+  const promise = runFetch();
+  if (useCache && !options?.signal) {
+    _GET_INFLIGHT.set(cacheKey, promise);
+  }
+  return promise;
+}
+
+export function prefetchGet(
+  path: string,
+  params?: Record<string, string | number | boolean | undefined>,
+): void {
+  void apiGet<unknown>(path, params, { silent: true, retries: 0 }).catch(() => {});
 }
 
 export async function apiPost<T>(path: string, body?: unknown, options?: ApiRequestOptions): Promise<T> {
@@ -156,7 +234,9 @@ export async function apiPost<T>(path: string, body?: unknown, options?: ApiRequ
     options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
     options?.signal,
   );
-  return parseResponse<T>(resp);
+  const out = await parseResponse<T>(resp);
+  clearGetCache();
+  return out;
 }
 
 export async function apiPut<T>(path: string, body: unknown, options?: ApiRequestOptions): Promise<T> {
@@ -170,7 +250,9 @@ export async function apiPut<T>(path: string, body: unknown, options?: ApiReques
     options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
     options?.signal,
   );
-  return parseResponse<T>(resp);
+  const out = await parseResponse<T>(resp);
+  clearGetCache();
+  return out;
 }
 
 export async function apiPatch<T>(path: string, body: unknown, options?: ApiRequestOptions): Promise<T> {
@@ -184,7 +266,9 @@ export async function apiPatch<T>(path: string, body: unknown, options?: ApiRequ
     options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
     options?.signal,
   );
-  return parseResponse<T>(resp);
+  const out = await parseResponse<T>(resp);
+  clearGetCache();
+  return out;
 }
 
 export async function apiDelete<T>(path: string, options?: ApiRequestOptions): Promise<T> {
@@ -194,7 +278,9 @@ export async function apiDelete<T>(path: string, options?: ApiRequestOptions): P
     options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
     options?.signal,
   );
-  return parseResponse<T>(resp);
+  const out = await parseResponse<T>(resp);
+  clearGetCache();
+  return out;
 }
 
 /** 多模态提交：一句话 + 可选附件（.xlsx/.csv/.pdf/图片），走 multipart。 */
@@ -213,7 +299,9 @@ export async function apiPostForm<T>(
     options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
     options?.signal,
   );
-  return parseResponse<T>(resp);
+  const out = await parseResponse<T>(resp);
+  clearGetCache();
+  return out;
 }
 
 export async function apiUpload<T>(
@@ -233,7 +321,9 @@ export async function apiUpload<T>(
     options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
     options?.signal,
   );
-  return parseResponse<T>(resp);
+  const out = await parseResponse<T>(resp);
+  clearGetCache();
+  return out;
 }
 
 export function fmtNum(val: number | null | undefined, digits = 0): string {

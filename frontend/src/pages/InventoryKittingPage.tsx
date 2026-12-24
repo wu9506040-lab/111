@@ -68,6 +68,9 @@ interface MaterialRiskRow {
   in_transit?: number;
   safety_stock?: number;
   shortage_qty?: number;
+  required_qty?: number;
+  raw_gap?: number;
+  effective_gap?: number;
   eta_date?: string;
   supplier?: string;
   status: string;
@@ -302,7 +305,7 @@ export default function InventoryKittingPage() {
           <div className="v136-kpi-val tnum" style={{ color: Number(expirySummary.at_risk_qty || 0) > 0 ? '#b45309' : '#15803d' }}>
             {fmtNum(expirySummary.at_risk_qty ?? 0)} {_uom} · ¥{fmtNum(expirySummary.clearance_recovery_wan ?? 0, 1)} 万
           </div>
-          <div className="v136-kpi-sub">按涉险销售金额与清仓回笼现金双口径核算</div>
+          <div className="v136-kpi-sub">按 KA 2/3 拒收线核算（与总览/产销页 1/3 物理临期互补）</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label"><TermTip term="QMS" label="QMS" /> 质量隔离批次</div>
@@ -390,6 +393,7 @@ export default function InventoryKittingPage() {
                     <th>原料 / 供应商</th>
                     <th className="num">在库 / 在途</th>
                     <th className="num">安全库存</th>
+                    <th className="num">14天净缺口</th>
                     <th>状态</th>
                     <th>到货 ETA / 处置</th>
                   </tr>
@@ -405,6 +409,9 @@ export default function InventoryKittingPage() {
                         {fmtNum(m.on_hand ?? 0)} / {fmtNum(m.in_transit ?? 0)} {m.unit || ''}
                       </td>
                       <td className="num tnum">{fmtNum(m.safety_stock ?? 0)} {m.unit || ''}</td>
+                      <td className="num tnum" style={{ color: Number(m.effective_gap ?? m.raw_gap ?? m.shortage_qty ?? 0) > 0 ? '#dc2626' : '#64748b', fontWeight: 600 }}>
+                        {Number(m.effective_gap ?? m.raw_gap ?? m.shortage_qty ?? 0) > 0 ? `-${fmtNum(m.effective_gap ?? m.raw_gap ?? m.shortage_qty ?? 0)} ${m.unit || ''}` : '—'}
+                      </td>
                       <td>
                         <span className={`v136-status ${m.status === '缺料' ? 'is-risk' : 'is-warn'}`}>{m.status}</span>
                       </td>
@@ -420,7 +427,7 @@ export default function InventoryKittingPage() {
                     </tr>
                   ))}
                   {riskMaterials.length === 0 && (
-                    <tr><td colSpan={5} style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>当前全部 {matRows.length} 种原料齐套充足</td></tr>
+                    <tr><td colSpan={6} style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>当前全部 {matRows.length} 种原料齐套充足</td></tr>
                   )}
                 </tbody>
               </table>

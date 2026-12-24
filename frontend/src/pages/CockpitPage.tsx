@@ -1938,11 +1938,26 @@ export default function CockpitPage() {
       {/* 底部通栏：合并「经营警示（问题）」+「供需洞察（根因）」为统一高优待决策异常表 */}
       <section className="card v136-cockpit-bottom" data-testid="v136-cockpit-merged-decisions">
         <div className="v136-card-head">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <h3>高优待决策异常（问题 · 根因 · 决策建议）</h3>
             <span className="v136-pill">
               {data.alerts.length + (data.resource_insights.stockout_top?.length ?? 0) + (data.resource_insights.overstock_top?.length ?? 0)}
             </span>
+            {(() => {
+              const fcPts = (data.balance_trend || []).filter((pt) => pt.phase === 'forecast');
+              const resolved = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.prebuild_use_qty || 0), 0));
+              const rawGap = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.gap || 0), 0));
+              const netGap = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.net_gap_after_prebuild ?? pt.gap ?? 0), 0));
+              if (resolved <= 0) return null;
+              return (
+                <span
+                  className="v1412-auto-resolved-pill"
+                  title="系统已在弹性区内自动利用前期空闲产线提前备库消化该部分高峰缺口；下表仅展示突破仓容/保质期等硬约束、需人工拍板的剩余事项"
+                >
+                  ✓ 系统已自动提前备库化解 {fmtNum(resolved)} 箱{netGap > 0 ? `（原缺口 ${fmtNum(rawGap)} → 净缺口 ${fmtNum(netGap)} 箱）` : '（产能缺口已全部化解）'}
+                </span>
+              );
+            })()}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" className="btn btn-xs" onClick={() => setScorecardOpen(true)}>

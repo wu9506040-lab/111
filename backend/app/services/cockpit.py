@@ -1143,14 +1143,21 @@ def _compute_cockpit_overview(
     events: list[dict[str, Any]] = []
     forecast_points = [x for x in balance_trend if x["phase"] == "forecast"]
     if forecast_points:
+        def _pt_net_gap(pt: dict[str, Any]) -> float:
+            ng = pt.get("net_gap_after_prebuild")
+            return float(ng if ng is not None else (pt.get("gap") or 0.0))
+
         peak = max(forecast_points, key=lambda x: float(x["forecast_need"] or 0.0))
-        gap_point = max(forecast_points, key=lambda x: float(x["gap"] or 0.0))
+        gap_point = max(forecast_points, key=_pt_net_gap)
         for kind, point in (("peak", peak), ("gap", gap_point)):
-            if kind == "gap" and float(point["gap"] or 0.0) <= 0:
+            net_gap_val = round(_pt_net_gap(point), 1)
+            raw_gap_val = round(float(point["gap"] or 0.0), 1)
+            pb_use_val = round(float(point.get("prebuild_use_qty") or 0.0), 1)
+            if kind == "gap" and net_gap_val <= 0:
                 continue
             demand = float(point["forecast_need"] or 0.0)
             cap = float(point["effective_capacity"] or 0.0)
-            gap_val = round(float(point["gap"] or 0.0), 1)
+            gap_val = net_gap_val
             bn_lc = str(point.get("bottleneck_line") or "")
             gap_pct = round((gap_val / demand) * 100.0, 1) if demand > 0 else 0.0
             peak_over_pct = round(((demand - cap) / cap) * 100.0, 1) if (cap > 0 and demand > cap) else 0.0
@@ -1160,10 +1167,14 @@ def _compute_cockpit_overview(
                 recommendation = "提前锁定有效产能，必要时启用外协或周末加班"
                 scenario = f"{point['label']} 所在周需求峰值为 {demand:,.0f} 箱，建议提前锁定 {bn_lc or '瓶颈产线'} 有效产能"
             else:
-                label = f"产能缺口 {gap_pct:.1f}%"
-                reason = f"瓶颈产线 {bn_lc or '主线'} 负荷超限形成结构性缺口"
+                label = f"净缺口 {gap_pct:.1f}%"
+                reason = (
+                    f"原始缺口 {raw_gap_val:,.0f} 箱，提前备库已化解 {pb_use_val:,.0f} 箱，仍余净缺口 {gap_val:,.0f} 箱"
+                    if pb_use_val > 0
+                    else f"瓶颈产线 {bn_lc or '主线'} 负荷超限形成结构性缺口"
+                )
                 recommendation = f"对 {bn_lc or '瓶颈产线'} 安排周末加班或跨线分流保交付"
-                scenario = f"{point['label']} 所在周 {bn_lc or '瓶颈产线'} 存在 {gap_val:,.0f} 箱产能缺口（占需求 {gap_pct:.1f}%），建议加班或跨线分流"
+                scenario = f"{point['label']} 所在周 {bn_lc or '瓶颈产线'} 提前备库后仍有 {gap_val:,.0f} 箱净缺口（占需求 {gap_pct:.1f}%），建议加班或跨线分流"
             events.append(
                 {
                     "kind": kind,
@@ -1174,6 +1185,8 @@ def _compute_cockpit_overview(
                     "effective_capacity": cap,
                     "planned_output": float(point["planned_output"] or 0.0),
                     "gap": gap_val,
+                    "raw_gap": raw_gap_val,
+                    "prebuild_use_qty": pb_use_val,
                     "delta_pct": gap_pct if kind == "gap" else peak_over_pct,
                     "reason": reason,
                     "recommendation": recommendation,
@@ -1301,15 +1314,22 @@ def _compute_cockpit_overview(
     bottleneck_line_code = str(bottleneck["line_code"]) if bottleneck else ""
     if gap_event:
         gap_units = abs(float(gap_event["gap"]))
+        raw_gap_units = abs(float(gap_event.get("raw_gap") or gap_units))
+        pb_resolved_units = max(0.0, float(gap_event.get("prebuild_use_qty") or 0.0))
         focus_wk = str(gap_event["week"])
         gap_bn_line = str(gap_event.get("bottleneck_line") or bottleneck_line_code or "")
+        cap_detail = (
+            f"原缺口 {raw_gap_units:,.0f} 箱，系统已自动提前备库化解 {pb_resolved_units:,.0f} 箱，仍余净缺口 {gap_units:,.0f} 箱；建议瓶颈产线 {gap_bn_line or '弹性区'} 加班/外协保交付"
+            if pb_resolved_units > 0.5
+            else f"单线结构性瓶颈净缺口 {gap_units:,.0f} 箱（全厂总有效产能 {gap_event['effective_capacity']:,.0f} vs 总预测需求 {gap_event['forecast_need']:,.0f} 箱）；建议瓶颈产线 {gap_bn_line or '弹性区'} 加班/外协保交付"
+        )
         alerts.append(
             {
                 "id": "ALT-CAP",
                 "category": "产能缺口",
                 "level": "高",
-                "title": f"{focus_wk[5:]} 当周产能缺口 {gap_units:,.0f} 箱",
-                "detail": f"单线结构性瓶颈缺口合计 {gap_units:,.0f} 箱（全厂总有效产能 {gap_event['effective_capacity']:,.0f} vs 总预测需求 {gap_event['forecast_need']:,.0f} 箱）；建议瓶颈产线 {gap_bn_line or '弹性区'} 加班/外协保交付",
+                "title": f"{focus_wk[5:]} 备库后净缺口 {gap_units:,.0f} 箱",
+                "detail": cap_detail,
                 "impact_profit": round(gap_units * avg_margin, 1),
                 "impact_cash": round(gap_units * avg_price, 1),
                 "impact_text": f"涉险销售金额 {_compact_money(gap_units * avg_price)}",

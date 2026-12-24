@@ -1227,6 +1227,21 @@ def _decode_item(row: Any) -> dict[str, Any]:
     return d
 
 
+_ENSURED_INTEL_TABLES = False
+
+
+def _ensure_tables_once(conn: Any) -> None:
+    global _ENSURED_INTEL_TABLES
+    if _ENSURED_INTEL_TABLES:
+        return
+    try:
+        ensure_tables(conn)
+        _ENSURED_INTEL_TABLES = True
+    except Exception:
+        # Never crash read path if another writer holds SQLite lock
+        pass
+
+
 def get_feed(
     conn: Any,
     *,
@@ -1235,8 +1250,8 @@ def get_feed(
     risk: str = "",
     limit: int = MAX_ITEMS,
 ) -> dict[str, Any]:
-    """获取当前激活行业包的情报列表与摘要；仅在过期/切换行业包/强制时刷新，绝不跨行业回退食品新闻。"""
-    ensure_tables(conn)
+    """获取当前激活行业包的情报列表与摘要；非强制 GET 优先直读库内缓存，不阻塞外部 RSS 网络请求。"""
+    _ensure_tables_once(conn)
     pack_meta = _get_active_pack_meta(conn)
     pack_id = pack_meta["pack_id"]
     pack_label = pack_meta["pack_label"]
@@ -1251,9 +1266,11 @@ def get_feed(
             """,
             (pack_id,),
         ).fetchone()
-        need_refresh = force or latest is None or str(latest["expires_at"]) < _fmt_dt()
-        if need_refresh:
-            refreshed = refresh_intel(conn, force=force)
+        if force:
+            refreshed = refresh_intel(conn, force=True)
+        elif latest is None:
+            # 首次无数据时直接秒级播种本地兜底批次，避免 GET 阻塞在外部网络超时或锁库
+            _seed_fallback_batch(conn, pack_id=pack_id, pack_label=pack_label)
     except Exception as exc:  # noqa: BLE001
         refreshed = {"error": str(exc)}
     latest = conn.execute(

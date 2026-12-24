@@ -672,7 +672,7 @@ function ShellLayout() {
 export default function App() {
   return (
     <ErrorBoundary scope="root">
-      <BrowserRouter>
+      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <AppProvider>
           <ShellLayout />
         </AppProvider>

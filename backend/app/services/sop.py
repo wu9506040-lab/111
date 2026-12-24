@@ -3982,9 +3982,22 @@ def auto_schedule_shortage_replenishment(
     fac = (factory or "all").strip().upper()
     scope_all = fac in ("", "ALL")
 
-    before_ov = aps_svc.get_aps_overview(conn, factory="all", horizon_days=14)
-    before_load = float((before_ov.get("active_plan") or {}).get("load_pct") or 0.0)
-    before_jobs = int((before_ov.get("active_plan") or {}).get("total_jobs") or 0)
+    # 优先直读 active_aps_meta 避免写前重复全量排程计算（0.9s -> 1ms）
+    before_load = 0.0
+    before_jobs = 0
+    try:
+        meta_row = conn.execute(
+            "SELECT load_pct, total_jobs FROM active_aps_meta ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    except Exception:
+        meta_row = None
+    if meta_row is not None:
+        before_load = float(meta_row["load_pct"] or 0.0)
+        before_jobs = int(meta_row["total_jobs"] or 0)
+    else:
+        before_ov = aps_svc.get_aps_overview(conn, factory="all", horizon_days=14)
+        before_load = float((before_ov.get("active_plan") or {}).get("load_pct") or 0.0)
+        before_jobs = int((before_ov.get("active_plan") or {}).get("total_jobs") or 0)
 
     params: list[Any] = []
     where = ["(w.on_hand + w.in_transit) < w.safety_stock"]
@@ -4157,11 +4170,13 @@ def auto_schedule_shortage_replenishment(
             "missing_materials": kitting["missing_materials"],
         })
 
-    bump_write_version(conn)
-
     conn.execute("DELETE FROM active_aps_meta")
     conn.execute("DELETE FROM active_aps_schedule")
+    conn.commit()
+    bump_write_version(conn)
+
     after_ov = aps_svc.get_aps_overview(conn, factory="all", horizon_days=14)
+    conn.commit()
     after_ap = after_ov.get("active_plan") or {}
     return {
         "created_count": len(created),

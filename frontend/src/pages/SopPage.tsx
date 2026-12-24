@@ -678,25 +678,78 @@ export default function SopPage() {
         </div>
       )}
 
-      {/* 顶部 4 张 KPI 卡（全部内置白盒计算公式悬浮窗） */}
-      <SopWarehouseCards
-        kpis={kpis}
-        matKpis={matKpis}
-        warehouses={warehouses}
-        healthTotal={healthTotal}
-        unit={unit}
-        uom={_uom}
-        view={view}
-        whFilter={whFilter}
-        setWhFilter={setWhFilter}
-        setSevFilter={setSevFilter}
-        setView={setView}
-        setProductSubView={setProductSubView}
-        shelfLifeEnabled={shelfLifeEnabled}
-        policyUi={policyUi}
-        channelAlerts={channelAlerts}
-        expiryBoard={expiryBoard}
-      />
+      {/* 顶部 KPI：异常处置工作台采用单行紧凑条确保一屏完整展示；其余视图展示完整分仓卡片 */}
+      {view === 'product' && productSubView === 'alerts' ? (
+        <div className="v1414-sop-kpi-ribbon" data-sop-kpi-ribbon="1">
+          <div className="v1414-kpi-pill">
+            <span className="muted">全网总库存</span>
+            <strong className="tnum">
+              {unit === 'qty'
+                ? `${fmtNum(kpis?.total_stock_qty ?? 0, 0)} ${_uom}`
+                : `¥${fmtNum(kpis?.total_stock_value_wan ?? 0, 1)} 万`}
+            </strong>
+            <span className={`pill ${(kpis?.dos_days ?? 0) <= (kpis?.dos_target_days ?? 35) ? 'pill-ok' : 'pill-warn'}`}>
+              周转 {fmtNum(kpis?.dos_days ?? 0, 1)} 天
+            </span>
+          </div>
+          <div className="v1414-kpi-pill">
+            <span className="muted">健康度</span>
+            <div className="v1414-mini-health-bar" role="img" aria-label="健康度分布">
+              {(kpis?.health_buckets ?? []).map((b) => (
+                <span
+                  key={b.key}
+                  style={{ width: `${Math.max(b.pct, b.count > 0 ? 5 : 0)}%`, background: b.color }}
+                  title={`${b.label}：${b.count} 项 (${b.pct}%)`}
+                />
+              ))}
+            </div>
+            {(kpis?.health_buckets ?? []).filter((b) => b.key === 'shortage' || b.key === 'expiry' || b.key === 'overstock').map((b) => (
+              <button
+                key={b.key}
+                type="button"
+                className="v1414-mini-filter"
+                onClick={() => setSevFilter(b.key as SeverityFilter)}
+              >
+                <i style={{ background: b.color }} />
+                {b.label.replace(/（.*）/, '')} <b className="tnum">{b.count}</b>
+              </button>
+            ))}
+          </div>
+          {expiryBoard?.summary && (
+            <button
+              type="button"
+              className="v1414-kpi-pill is-clickable"
+              onClick={() => setProductSubView('expiry')}
+              title="点击切换至渠道效期红线与临期止损账本"
+            >
+              <span className="muted">商超效期拦截</span>
+              <strong className="tnum" style={{ color: '#b45309' }}>
+                {fmtNum(expiryBoard.summary.at_risk_expiry_qty, 0)} {_uom}
+              </strong>
+              <span className="muted">({expiryBoard.summary.blocked_sku_count}品 →)</span>
+            </button>
+          )}
+        </div>
+      ) : (
+        <SopWarehouseCards
+          kpis={kpis}
+          matKpis={matKpis}
+          warehouses={warehouses}
+          healthTotal={healthTotal}
+          unit={unit}
+          uom={_uom}
+          view={view}
+          whFilter={whFilter}
+          setWhFilter={setWhFilter}
+          setSevFilter={setSevFilter}
+          setView={setView}
+          setProductSubView={setProductSubView}
+          shelfLifeEnabled={shelfLifeEnabled}
+          policyUi={policyUi}
+          channelAlerts={channelAlerts}
+          expiryBoard={expiryBoard}
+        />
+      )}
 
       {/* 二层渐进式披露：分渠道保质期允收分级预警抽屉（释放首屏 170px 高度给异常处置主工作台） */}
       <SopChannelTierDrawer
@@ -973,14 +1026,85 @@ export default function SopPage() {
                         <span><i style={{ background: '#64748b' }} />安全库存线</span>
                       </div>
                     </div>
-                    <div className="v1413-preview-strip" data-sop-plan-explainer="1">
-                      <span className="v1413-preview-badge">当前未执行 · 仅效果预览</span>
-                      <span>
-                        {selectedAlert.severity === 'shortage'
-                          ? `绿线方案 = 跨仓调拨 ${fmtNum(isSingleWarehouse ? 0 : planTransferQty)} ${_uom} + 紧急补产 ${fmtNum(planProduceQty)} ${_uom}（后续触线自动按最小起订量补产）；红虚线波峰为双周例行到货，点下方「本品一键补产并自动排产」才正式生效。`
-                          : `绿线方案 = 折让 ${planPromoDiscountPct}% 加速去库 + 暂停非冻结新排产；点下方按钮执行后生效。`}
-                      </span>
-                    </div>
+                    {(() => {
+                      const minNoAct = liveProjection.length ? Math.min(...liveProjection.map((pt) => pt.no_action)) : 0;
+                      const minWithP = liveProjection.length ? Math.min(...liveProjection.map((pt) => pt.with_plan)) : 0;
+                      const tp = selectedAlert.transfer_plan;
+                      return (
+                        <div className="v1414-plan-card" data-sop-plan-explainer="1">
+                          <div className="v1414-plan-col is-risk">
+                            <div className="v1414-plan-col-head">
+                              <span className="v1414-dot is-red" />
+                              <strong>① 不干预后果（红虚线）</strong>
+                            </div>
+                            <div className="v1414-plan-col-body tnum">
+                              {selectedAlert.severity === 'shortage' ? (
+                                <>
+                                  <div><b>{selectedAlert.crossing_label || '近期'}断货</b>（{selectedAlert.days_to_out ?? '—'}天内）· 缺口 <b>{fmtNum(selectedAlert.gap_qty)} {_uom}</b></div>
+                                  <div className="muted">最低水位跌至 <b style={{ color: '#dc2626' }}>{fmtNum(minNoAct)} {_uom}</b>（红线波峰为双周例行到货）</div>
+                                </>
+                              ) : (
+                                <>
+                                  <div>临期/积压 <b>{fmtNum(selectedAlert.gap_qty)} {_uom}</b> · 涉险 <b>¥{fmtNum(selectedAlert.impact_revenue_wan, 1)} 万</b></div>
+                                  <div className="muted">若不促销去库，库存将持续压库或触碰商超效期红线</div>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="v1414-plan-col is-action">
+                            <div className="v1414-plan-col-head">
+                              <span className="v1414-dot is-green" />
+                              <strong>② 推荐执行动作（绿实线）</strong>
+                              <span className="v1413-preview-badge">未执行 · 预览</span>
+                            </div>
+                            <div className="v1414-plan-col-body tnum">
+                              {selectedAlert.severity === 'shortage' ? (
+                                <>
+                                  <div>
+                                    {!isSingleWarehouse && planTransferQty > 0
+                                      ? <>1) 跨仓调拨：<b>{tp.from_warehouse_name}</b> → 调 <b>{fmtNum(planTransferQty)} {_uom}</b>（{liveCalc.trucks}车，运费¥{fmtNum(liveCalc.freightWan, 2)}万）</>
+                                      : <>1) 跨仓调拨：本品无需跨仓调拨</>}
+                                  </div>
+                                  <div>2) 紧急补产：产线加排 <b>{fmtNum(planProduceQty)} {_uom}</b> 入库（后续触线按 MOQ 续补）</div>
+                                </>
+                              ) : (
+                                <>
+                                  <div>1) 定向折让 <b>{planPromoDiscountPct}%</b> 加速去库 <b>{fmtNum(liveCalc.coveredQty)} {_uom}</b></div>
+                                  <div>2) 暂停非冻结新排产，优先消耗临期/高龄批次</div>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="v1414-plan-col is-gain">
+                            <div className="v1414-plan-col-head">
+                              <strong>③ 采纳后收益与水位</strong>
+                            </div>
+                            <div className="v1414-plan-col-body tnum">
+                              {selectedAlert.severity === 'shortage' ? (
+                                <>
+                                  <div>
+                                    挽回毛利 <b style={{ color: '#047857' }}>¥{fmtNum(liveCalc.savedMarginWan, 2)}万</b> · 净收益{' '}
+                                    <b style={{ color: liveCalc.netGainWan >= 0 ? '#047857' : '#dc2626' }}>
+                                      {liveCalc.netGainWan >= 0 ? '+' : ''}¥{fmtNum(liveCalc.netGainWan, 2)}万
+                                    </b>
+                                  </div>
+                                  <div className="muted">
+                                    最低水位 <b>{fmtNum(minNoAct)}</b> → <b style={{ color: '#047857' }}>{minWithP >= 0 ? '+' : ''}{fmtNum(minWithP)} {_uom}</b>（稳在安全线上）
+                                  </div>
+                                </>
+                              ) : (
+                                <>
+                                  <div>现金回笼 <b style={{ color: '#047857' }}>¥{fmtNum(liveCalc.savedMarginWan, 2)}万</b> · 较报废少亏 <b>¥{fmtNum(liveCalc.netGainWan, 2)}万</b></div>
+                                  <div className="muted">执行后库存水位平滑回落至安全带</div>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
                     {sopTruncatedHint && (
                       <div className="v3-dense-hint" data-sop-cap-hint="1">
                         所选区间超过一年（约 {Math.round(sopSpanDays / 7)} 周）：库存安全水位推演自当前基准周起最长支持 52 周（1 年），已自动对齐推演上限，可拖动下方滑块聚焦局部周次。
@@ -993,7 +1117,7 @@ export default function SopPage() {
                         9,
                       );
                       return (
-                    <div style={{ width: '100%', height: sopShowBrush ? 232 : 196 }}>
+                    <div style={{ width: '100%', height: sopShowBrush ? 196 : 160 }}>
                       <ResponsiveContainer>
                         <ComposedChart data={liveProjection} margin={{ top: 20, right: 20, left: 8, bottom: sopShowBrush ? 12 : 8 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
@@ -1227,17 +1351,7 @@ export default function SopPage() {
                       {autoSchedBanner}
                     </div>
                   )}
-                  <div className="v3-calc-actions" data-alert-actions="1">
-                    <span className="sub-text">
-                      异常判定口径：库存低于安全线或<TermTip term="DOS" label="可售天数" />&lt;7 天 / 临期 &lt;1/3 保质期 / 周转 &gt;42 天；补产联动<TermTip term="MOQ" label="最小起订量" />、<TermTip term="WIP" label="在制品" />与<TermTip term="RCCP" label="产能负荷" />校核，保障<TermTip term="ATP" label="承诺交期" />与<TermTip term="OTIF" label="准时交付" />。
-                    </span>
-                    <button
-                      className="btn btn-primary"
-                      disabled={submittingSim}
-                      onClick={() => { void handleJoinGlobalSim(); }}
-                    >
-                      {submittingSim ? '正在写入推演态…' : '一键加入全站平行推演态'}
-                    </button>
+                  <div className="v3-calc-actions v1414-compact-actions" data-alert-actions="1">
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
@@ -1245,7 +1359,15 @@ export default function SopPage() {
                       disabled={autoSchedBusy}
                       onClick={() => void handleAutoScheduleShortage(selectedAlert?.sku_id, (selectedAlert as (InventoryAlert & { warehouse_code?: string }) | undefined)?.warehouse_code, 1)}
                     >
-                      {autoSchedBusy ? '正在自动排产…' : '⚡ 本品一键补产并自动排产'}
+                      {autoSchedBusy ? '正在自动排产…' : '⚡ 立即采纳并自动排产'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={submittingSim}
+                      onClick={() => { void handleJoinGlobalSim(); }}
+                    >
+                      {submittingSim ? '正在写入推演态…' : '加入全站推演态试算'}
                     </button>
                     <button
                       type="button"
@@ -1255,11 +1377,14 @@ export default function SopPage() {
                       style={{ background: '#fffbeb', borderColor: '#f59e0b', color: '#92400e', fontWeight: 600 }}
                       onClick={() => void handleAutoScheduleShortage(undefined, undefined, 5)}
                     >
-                      ⚡ 全网Top5缺货批量补产
+                      ⚡ 全网Top5批量补产
                     </button>
-                    <button className="btn btn-sm" onClick={() => navigate('/aps')}>
-                      前往智能排产核验产能
+                    <button type="button" className="btn btn-sm" onClick={() => navigate('/aps')}>
+                      去排程核验产能 →
                     </button>
+                    <span className="sub-text v1414-action-note">
+                      口径：<TermTip term="DOS" label="可售天数" />&lt;7天/临期&lt;1/3；补产联动<TermTip term="MOQ" label="最小起订量" />与<TermTip term="RCCP" label="产能负荷" />
+                    </span>
                   </div>
                 </>
               ) : (

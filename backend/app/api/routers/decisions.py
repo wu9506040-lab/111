@@ -152,6 +152,15 @@ def intel_feed(
             return ok(res)
     except ValueError as exc:
         return err("INTEL_FEED_ERROR", str(exc), 422)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("intel_feed degraded fallback: %s", exc)
+        return ok({
+            "items": [],
+            "counts": {"red": 0, "orange": 0, "yellow": 0},
+            "source_status": "degraded",
+            "source_note": "行业情报缓存繁忙，已自动降级",
+        })
 
 
 @router.post("/intel/refresh")

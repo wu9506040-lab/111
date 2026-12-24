@@ -423,7 +423,10 @@ def api_v142_sop_shortage_auto_schedule(
                 actor=str(user.get("display_name") or "计划主管"),
                 factory=str(body.get("factory") or "all"),
             )
-            bump_write_version(conn)
             return ok(res)
     except ValueError as exc:
         return err("SHORTAGE_AUTO_SCHEDULE_ERROR", str(exc), 400)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).exception("shortage_auto_schedule failed")
+        return err("SHORTAGE_AUTO_SCHEDULE_ERROR", f"排产重算异常：{exc}", 500)

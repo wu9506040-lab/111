@@ -135,7 +135,7 @@ interface CockpitV3 {
     bottleneck_line_name?: string;
     bottleneck_load_pct?: number;
     aps_setup_cip_hours?: number;
-    line_load_bars?: { line_code: string; line_name: string; load_pct: number }[];
+    line_load_bars?: { line_code: string; line_name: string; load_pct: number; shortage_jobs?: number; risk_jobs?: number }[];
     revenue_locked: number;
     revenue_forecast: number;
     locked_pct: number;
@@ -1893,12 +1893,13 @@ export default function CockpitPage() {
               const isHigh = pct >= 80 && pct < 90;
               const barColor = isOver ? '#ef4444' : isHigh ? '#f59e0b' : pct >= 70 ? '#2563eb' : '#10b981';
               const statusTxt = isOver ? '超负荷' : isHigh ? '高负荷' : pct >= 70 ? '正常' : '充裕';
-              const kitBad = kpis.shortage_work_orders > 0 && isOver;
+              const lineShortage = Number('shortage_jobs' in ln ? (ln.shortage_jobs || 0) : 0);
+              const kitBad = lineShortage > 0;
               return (
                 <button
                   key={ln.line_code}
                   type="button"
-                  onClick={() => navigate('/aps')}
+                  onClick={() => navigate(`/aps?focus=capacity&line=${encodeURIComponent(ln.line_code)}`)}
                   style={{
                     textAlign: 'left',
                     border: 'none',
@@ -1912,8 +1913,8 @@ export default function CockpitPage() {
                     <span style={{ fontSize: 12.5, fontWeight: 600, color: '#0f172a' }}>
                       {ln.line_name?.startsWith(ln.line_code) ? ln.line_name : `${ln.line_code} ${ln.line_name}`}{isOver ? ' · 瓶颈' : ''}
                     </span>
-                    <span className={`v136-status ${kitBad ? 'is-warn' : 'is-ok'}`}>
-                      {kitBad ? `缺料风险(${kpis.shortage_work_orders})` : '● 齐套'}
+                    <span className={`v136-status ${kitBad ? 'is-risk' : 'is-ok'}`}>
+                      {kitBad ? `缺料风险(${lineShortage})` : '● 齐套'}
                     </span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>

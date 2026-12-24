@@ -860,7 +860,7 @@ export default function SopPage() {
                             {pbIn > 0 ? `+${fmtNum(pbIn)} 入` : ''}{pbIn > 0 && pbUse > 0 ? ' / ' : ''}{pbUse > 0 ? `${fmtNum(pbUse)} 用` : (pbIn === 0 ? '—' : '')}
                           </td>
                           <td className="num tnum" style={{ fontWeight: 700, color: netGap > 0 ? '#dc2626' : '#047857' }}>
-                            {netGap > 0 ? `-${fmtNum(netGap)}` : '0'}
+                            {netGap > 0 ? fmtNum(netGap) : '0'}
                           </td>
                           <td className="num tnum">
                             {invPt ? `${fmtNum(Math.round(invPt.inventory))} (${invPt.network_dos_days ?? '—'}天)` : '—'}

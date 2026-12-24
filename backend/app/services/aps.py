@@ -4498,14 +4498,15 @@ def consolidate_small_batches(
     1) 将同一产线、同一 SKU 在 merge_window_days 天内的多笔非冻结/非锁单工单合并为 1 笔经济大单（取最早交期），减少碎单换线；
     2) 对仍低于经济批量（min_batch_qty，且不低于 SKU MOQ）的小单提前多做至经济批量进入备库。
     """
+    import math
     from backend.app.services import snapshots as snap_svc
 
     snap = snap_svc.create_snapshot(
         conn,
         domain="aps",
-        action_type="小单合批与提前备库",
+        action_label="小单合批与提前备库",
+        target_ref=f"factory={factory},window={merge_window_days}d,min_batch={int(min_batch_qty)}",
         actor=actor,
-        summary=f"合批窗口 {merge_window_days} 天 · 经济批量阈值 {int(min_batch_qty)}",
     )
     rows = conn.execute(
         """
@@ -4598,11 +4599,11 @@ def consolidate_small_batches(
         before_val=f"合批前弹性工单 {len(rows)} 笔",
         after_val=f"合并 {merged_groups} 组（减少 {removed_orders} 笔碎单）、提前备库上浮 {topped_up_orders} 笔（+{int(added_prebuild_qty):,}）",
         approval_status="已生效",
-        notes=f"快照 {snap['snapshot_id']} · 同工艺连排已同步激活",
+        notes=f"快照 {snap} · 同工艺连排已同步激活",
     )
     ov = get_aps_overview(conn, factory=factory)
     return {
-        "snapshot_id": snap["snapshot_id"],
+        "snapshot_id": snap,
         "merged_groups": merged_groups,
         "removed_orders": removed_orders,
         "topped_up_orders": topped_up_orders,

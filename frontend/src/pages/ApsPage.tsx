@@ -1511,11 +1511,31 @@ export default function ApsPage() {
     pushToast('ok', '已开始下载车间生产计划指令单 Excel (.xlsx)');
   }
 
+  const routeFocusHandled = useRef<string>('');
   useEffect(() => {
     const hi = searchParams.get('highlight');
     const skuParam = searchParams.get('sku');
+    const focusParam = searchParams.get('focus');
+    const weekParam = searchParams.get('week');
+    const lineParam = searchParams.get('line');
     if (skuParam) {
       setSearch(skuParam);
+    } else if (lineParam) {
+      setSearch(lineParam);
+    }
+    if (lineParam) {
+      setExpandedLines((prev) => new Set([...prev, lineParam]));
+    }
+    if (weekParam && /^\d{4}-\d{2}-\d{2}$/.test(weekParam)) {
+      setGanttStart(weekParam);
+    }
+    const focusKey = `${focusParam || ''}|${weekParam || ''}|${lineParam || ''}`;
+    if ((focusParam === 'capacity' || lineParam || weekParam) && routeFocusHandled.current !== focusKey) {
+      routeFocusHandled.current = focusKey;
+      const parts: string[] = [];
+      if (lineParam) parts.push(`产线 ${lineParam}`);
+      if (weekParam) parts.push(`起始周 ${weekParam}`);
+      pushToast('info', `已定位至${parts.length ? parts.join(' · ') : '产能缺口处置'}：可点击日负荷格调班/加班，或进沙箱测算外协`);
     }
     if (hi && allJobs.length > 0) {
       const target = allJobs.find((j) => j.mo_id.toUpperCase() === hi.toUpperCase());
@@ -1525,7 +1545,7 @@ export default function ApsPage() {
         setExpandedLines((prev) => new Set([...prev, target.line_code]));
       }
     }
-  }, [searchParams, allJobs]);
+  }, [searchParams, allJobs, pushToast]);
 
   const bottleneckLine = useMemo(() => {
     if (!lines.length) return null;

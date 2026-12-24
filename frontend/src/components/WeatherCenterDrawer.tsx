@@ -311,6 +311,9 @@ export default function WeatherCenterDrawer({
   }, [open, factory, factoryCity]);
 
   const handleRefreshWeather = async () => {
+    if (!window.confirm('确认刷新实时天气并将天气修正写入未来周预测？（将记录审计日志，未确认前仅只读预览）')) {
+      return;
+    }
     setRefreshing(true);
     try {
       await apiPost('/weather/refresh', { factory });
@@ -388,7 +391,7 @@ export default function WeatherCenterDrawer({
       open={open}
       onClose={onClose}
       title="天气中心 · 实时与业务联动"
-      subtitle="任意地点 × 任意时间点查询；自动天气因子已进入需求预测与排产分析，外部源异常自动降级不阻塞业务"
+      subtitle="任意地点 × 任意时间点只读查询；未手动确认应用前不会自动改动全站预测数据"
       width={640}
     >
       <div className="wx-drawer" data-weather-drawer="1">

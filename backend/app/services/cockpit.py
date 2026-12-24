@@ -1236,13 +1236,19 @@ def _compute_cockpit_overview(
     # v14.2 SSOT: 瓶颈产线与 /aps Card 2 及 AGENT.md V7 #5 保持 100% 一致（风险工单数优先、负荷率次之）
     _line_summaries = [dict(x) for x in (active_aps.get("line_summary") or [])]
     _risk_by_line: dict[str, int] = defaultdict(int)
+    _shortage_by_line: dict[str, int] = defaultdict(int)
     for _it in (active_aps.get("items") or []):
-        if aps.classify_work_order_bucket(_it) != "on_time":
+        _bkt = aps.classify_work_order_bucket(_it)
+        if _bkt != "on_time":
             _lc_r = str(_it.get("line_code") or "")
             if _lc_r:
                 _risk_by_line[_lc_r] += 1
+                if _bkt == "shortage":
+                    _shortage_by_line[_lc_r] += 1
     for _ls in _line_summaries:
-        _ls["risk_jobs"] = int(_risk_by_line.get(str(_ls.get("line_code") or ""), 0))
+        _lc_s = str(_ls.get("line_code") or "")
+        _ls["risk_jobs"] = int(_risk_by_line.get(_lc_s, 0))
+        _ls["shortage_jobs"] = int(_shortage_by_line.get(_lc_s, 0))
     bottleneck = max(
         _line_summaries,
         key=lambda x: (float(x.get("load_pct") or 0.0), int(x.get("risk_jobs") or 0)),
@@ -1557,6 +1563,8 @@ def _compute_cockpit_overview(
                 "line_code": str(x.get("line_code") or ""),
                 "line_name": str(x.get("line_name") or ""),
                 "load_pct": round(float(x.get("load_pct") or 0.0), 1),
+                "shortage_jobs": int(x.get("shortage_jobs") or 0),
+                "risk_jobs": int(x.get("risk_jobs") or 0),
             }
             for x in sorted(_line_summaries, key=lambda ls: (int(re.sub(r"\D", "", str(ls.get("line_code") or "")) or 999), str(ls.get("line_code") or "")))
         ],

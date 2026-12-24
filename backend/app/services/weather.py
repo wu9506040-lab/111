@@ -1338,9 +1338,21 @@ def get_business_context(conn: Any, *, factory: str = "all", force: bool = False
         (ver,),
     ).fetchone()
     adj_count = int(adj_count_row["c"]) if adj_count_row else 0
-    if force or adj_count == 0 or meta_row is None or meta_expired:
-        compute_business_weather(conn, version=ver, force=force)
+    # v14.18 P0: GET /weather/business-context 严格只读，绝不在打开抽屉时静默写入 weather_demand_adjustments
+    if force:
+        compute_business_weather(conn, version=ver, force=True)
         meta_row, _ = _cache_get(conn, f"biz_meta:{ver}")
+        try:
+            from backend.app.db.connection import append_audit
+            append_audit(
+                conn,
+                "weather_apply",
+                "weather_demand_adjustments",
+                ver,
+                f"人工确认刷新并应用天气需求修正（version={ver}, factory={factory}）",
+            )
+        except Exception:
+            pass
     meta = dict((meta_row or {}).get("payload") or {})
     active_weeks = list(meta.get("weeks") or weeks)
 

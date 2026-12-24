@@ -394,8 +394,13 @@ function ShellLayout() {
                 ⚙ 设置
               </button>
 
-              <button type="button" className="v125-hdr-link" onClick={() => setLoginOpen(true)} title="账号密码登录">
-                登录
+              <button
+                type="button"
+                className="v125-hdr-link"
+                onClick={() => setLoginOpen(true)}
+                title={isAuthenticated ? `已登录（${currentUser.display_name} · ${currentUser.role}），点击切换账号或登出` : '账号密码登录'}
+              >
+                {isAuthenticated ? '切换账号' : '登录'}
               </button>
             </div>
           </div>
@@ -422,7 +427,7 @@ function ShellLayout() {
                     navigate(item.path);
                   }}
                 >
-                  {item.label}
+                  {allowed ? item.label : `🔒 ${item.label}`}
                 </button>
               );
             })}

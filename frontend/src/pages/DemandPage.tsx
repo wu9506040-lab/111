@@ -1267,7 +1267,11 @@ export default function DemandPage() {
 
   return (
     <div className="v3-demand">
-      <FvaAuditCard />
+      <FvaAuditCard
+        onInspectSku={(sid) => {
+          setSelectedSku(sid);
+        }}
+      />
       <section className="v3-demand-versionbar">
         <div className="v3-version-left">
           <span className="pill pill-brand">当前生效版本</span>
@@ -2369,7 +2373,7 @@ export default function DemandPage() {
                 {hasDraft ? (
                   <span className="v3-gov-draft-pill">草稿周：{row ? formatWeekRange(ws, anchorYear) : ws} · 当前生效 {fmtNum(currentQty, 0)} {_uom} → 草稿 {draftVal != null && Number.isFinite(draftVal) ? fmtNum(draftVal, 0) : '—'} {_uom}（失焦不直写）</span>
                 ) : (
-                  <span className="sub-text">矩阵单元格修改后仅为高亮草稿，必须依次「填原因码 → 试算草稿 → 保存生效」；支持冻结期与大幅越界保护、变更留痕与一键还原。</span>
+                  <span className="sub-text">在此手工修正预测（必须填原因码 → 试算草稿 → 保存生效）；保存后自动传导至「产销平衡 /sop」重算库存水位与补产缺口（不强改已冻结车间工单；突发急单请走顶部「多因子沙箱」）。</span>
                 )}
               </div>
               {hasDraft && (

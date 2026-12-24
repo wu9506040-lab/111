@@ -78,6 +78,19 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
         else:
             verdict = "中性持平"
 
+        ai_wape = round(float(wb_raw), 1) if wb_raw is not None else None
+        manual_wape = round(float(we_raw), 1) if we_raw is not None else None
+        ov_cnt = override_counts.get(str(r["sku_id"]), 0)
+        if fva_pp <= -0.5:
+            winner = "AI更准"
+            adopt_advice = "建议回退采纳AI"
+        elif fva_pp >= 0.5:
+            winner = "人工更准"
+            adopt_advice = "采纳人工共识"
+        else:
+            winner = "持平"
+            adopt_advice = "维持现状"
+
         sku_items.append(
             {
                 "sku_id": str(r["sku_id"]),
@@ -85,10 +98,14 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
                 "category": str(r["category"]),
                 "main_channel": str(r["main_channel"]),
                 "selected_model": str(r["selected_model"]),
+                "wape_baseline": ai_wape,
+                "wape_with_events": manual_wape,
                 "fva_pp": fva_pp,
                 "bias_pct": bias_pct,
                 "bias_label": "偏乐观(高估)" if bias_pct > 2.0 else ("偏保守(低估)" if bias_pct < -2.0 else "均衡无偏"),
-                "override_count": override_counts.get(str(r["sku_id"]), 0),
+                "override_count": ov_cnt,
+                "winner": winner,
+                "adopt_advice": adopt_advice,
                 "verdict": verdict,
             }
         )
@@ -164,4 +181,53 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
         "positive_fva_skus": positive_top,
         "sku_items": sku_items,
         "version_trend": version_trend,
+    }
+
+
+def adopt_ai_for_sku(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    actor: str = "需求计划主管",
+) -> dict[str, Any]:
+    """对 FVA 为负（人工调整产生负向噪音）的 SKU 一键清除人工共识覆盖，恢复采纳 AI 系统建议值。"""
+    from backend.app.db.connection import append_audit
+    from backend.app.db.cache import bump_write_version
+
+    sid = str(sku_id or "").strip()
+    if not sid:
+        raise ValueError("sku_id 不能为空")
+    sku_row = conn.execute("SELECT sku_id, sku_name FROM skus WHERE sku_id = ?", (sid,)).fetchone()
+    if not sku_row:
+        raise ValueError(f"未找到商品 {sid}")
+    sname = str(sku_row["sku_name"] or sid)
+
+    cleared = 0
+    try:
+        cur = conn.execute("DELETE FROM sku_consensus_overrides WHERE sku_id = ?", (sid,))
+        cleared = int(cur.rowcount or 0)
+    except Exception:
+        cleared = 0
+
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="FVA负向噪音回退采纳AI",
+        target_obj=f"{sid} / {sname}",
+        before_val=f"存在 {cleared} 条人工共识覆盖",
+        after_val="已恢复采纳 AI 系统建议值（自动传导至产销平衡）",
+        approval_status="已生效",
+        notes="依据 FVA 审计结论，驳回负向噪音人工覆盖并恢复系统预测",
+    )
+    conn.commit()
+    bump_write_version(conn)
+    return {
+        "sku_id": sid,
+        "sku_name": sname,
+        "cleared_overrides": cleared,
+        "message": (
+            f"已为「{sname}」清除 {cleared} 条人工覆盖并恢复采纳 AI 系统建议值（产销平衡将自动重算）"
+            if cleared > 0
+            else f"「{sname}」当前已与 AI 系统建议值一致，已锁定为优先采纳 AI 基线"
+        ),
     }

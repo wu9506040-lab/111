@@ -266,3 +266,23 @@ def api_v127_fva_audit(factory: str = Query(default="all")) -> dict[str, Any]:
     from backend.app.services import fva_audit as fva_svc
     with db_session() as conn:
         return ok(fva_svc.get_fva_audit_report(conn, factory=factory))
+
+
+class FvaAdoptAiReq(BaseModel):
+    sku_id: str
+    actor: str = "需求计划主管"
+
+
+@router.post("/demand/fva-adopt-ai")
+def api_v1415_fva_adopt_ai(
+    body: FvaAdoptAiReq,
+    user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> dict[str, Any]:
+    from backend.app.services import fva_audit as fva_svc
+
+    try:
+        actor = str(user.get("display_name") or body.actor or "需求计划主管")
+        with db_session() as conn:
+            return ok(fva_svc.adopt_ai_for_sku(conn, sku_id=body.sku_id, actor=actor))
+    except ValueError as exc:
+        return err("FVA_ADOPT_AI_ERROR", str(exc), 422)

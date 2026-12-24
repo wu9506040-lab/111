@@ -1,5 +1,4 @@
 import AllocationPanel from '../components/AllocationPanel';
-import SopEnterprisePanels from '../components/SopEnterprisePanels';
 import { isAbortError } from '../api/client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -20,6 +19,7 @@ import type {
   MaterialsV3Response,
   MetricUnit,
   SeverityFilter,
+  SopBalanceOverview,
   ViewTab,
 } from '../components/sop/sopTypes';
 import { ProjectionTooltip, SEVERITY_LABEL, SEVERITY_PILL } from '../components/sop/sopHelpers';
@@ -35,13 +35,14 @@ export default function SopPage() {
   } = useAppContext();
   const activePackLabel = platformCaps?.active_pack?.name || '食品饮料快消';
 
-  const [view, setView] = useState<ViewTab>('product');
+  const [view, setView] = useState<ViewTab>('balance');
   const [unit, setUnit] = useState<MetricUnit>('qty');
   const [whFilter, setWhFilter] = useState<string>('all');
   const [catFilter, setCatFilter] = useState<string>('all');
   const [sevFilter, setSevFilter] = useState<SeverityFilter>('all');
   const [channelTierDrawerOpen, setChannelTierDrawerOpen] = useState(false);
-  const [productSubView, setProductSubView] = useState<'alerts' | 'expiry' | 'ledger'>('alerts');
+  const [productSubView, setProductSubView] = useState<'alerts' | 'expiry' | 'ledger' | 'allocation'>('alerts');
+  const [balanceData, setBalanceData] = useState<SopBalanceOverview | null>(null);
   const [expiryBoard, setExpiryBoard] = useState<ExpiryBoardData | null>(null);
 
   useEffect(() => {
@@ -181,11 +182,19 @@ export default function SopPage() {
         version: version || undefined,
         factory,
       }, { signal: ctrl.signal }),
+      apiGet<SopBalanceOverview>('/cockpit/overview', {
+        version: version || 'v1.0',
+        factory: factory || 'all',
+        category: catFilter || 'all',
+        mode: 'adj',
+        horizon_weeks: Math.max(8, Math.min(52, horizonWeeks + 4)),
+      }, { signal: ctrl.signal }).catch(() => null),
     ])
-      .then(([hRes, mRes]) => {
+      .then(([hRes, mRes, bRes]) => {
         if (ctrl.signal.aborted) return;
         setHealth(hRes);
         setMatData(mRes);
+        if (bRes) setBalanceData(bRes);
       })
       .catch((e: unknown) => {
         if (isAbortError(e) || ctrl.signal.aborted) return;
@@ -495,7 +504,18 @@ export default function SopPage() {
       <div className="v3-sop-topbar">
         <div className="v3-sop-tabs">
           <button
+            className={`v3-sop-tab ${view === 'balance' ? 'is-active' : ''}`}
+            data-sop-tab="balance"
+            onClick={() => { setView('balance'); setSearch(''); }}
+          >
+            产销平衡总表
+            <span className="v3-tab-badge">
+              {(balanceData?.balance_trend || []).filter((pt) => pt.phase === 'forecast').length || 8}周
+            </span>
+          </button>
+          <button
             className={`v3-sop-tab ${view === 'product' ? 'is-active' : ''}`}
+            data-sop-tab="product"
             onClick={() => { setView('product'); setSearch(''); }}
           >
             成品库存与分仓调拨
@@ -689,7 +709,138 @@ export default function SopPage() {
       />
 
       {/* 主工作区：成品分仓调拨 vs 原材料齐套 */}
-      {view === 'product' ? (
+      {view === 'balance' ? (() => {
+        const fcRows = (balanceData?.balance_trend || []).filter((pt) => pt.phase === 'forecast');
+        const invByWk = new Map((balanceData?.inventory_trend || []).map((x) => [x.week, x]));
+        const totalDemand = Math.round(fcRows.reduce((a, r) => a + Number(r.forecast_need || 0), 0));
+        const totalCap = Math.round(fcRows.reduce((a, r) => a + Number(r.effective_capacity || 0), 0));
+        const totalPrebuildUse = Math.round(fcRows.reduce((a, r) => a + Number(r.prebuild_use_qty || 0), 0));
+        const totalRawGap = Math.round(fcRows.reduce((a, r) => a + Number(r.gap || 0), 0));
+        const totalNetGap = Math.round(fcRows.reduce((a, r) => a + Number(r.net_gap_after_prebuild ?? r.gap ?? 0), 0));
+        return (
+          <div className="v1413-balance-wrap" data-sop-balance-panel="1">
+            <div className="v3-sop-kpis">
+              <div className="card v3-kpi-card">
+                <div className="v3-kpi-label">未来 {fcRows.length} 周预测总需求</div>
+                <div className="v3-kpi-val tnum">{fmtNum(totalDemand)} {_uom}</div>
+                <div className="v3-kpi-sub">与经营总览、需求预测 100% 同源</div>
+              </div>
+              <div className="card v3-kpi-card">
+                <div className="v3-kpi-label">区间有效总产能</div>
+                <div className="v3-kpi-val tnum">{fmtNum(totalCap)} {_uom}</div>
+                <div className="v3-kpi-sub">按 12h/天工作制与产线稼动率核算</div>
+              </div>
+              <div className="card v3-kpi-card">
+                <div className="v3-kpi-label">提前备库自动化解</div>
+                <div className="v3-kpi-val tnum" style={{ color: '#047857' }}>+{fmtNum(totalPrebuildUse)} {_uom}</div>
+                <div className="v3-kpi-sub">原单线缺口 {fmtNum(totalRawGap)} {_uom} · 弹性区自动削峰</div>
+              </div>
+              <div className="card v3-kpi-card">
+                <div className="v3-kpi-label">备库后净缺口（需人工拍板）</div>
+                <div className="v3-kpi-val tnum" style={{ color: totalNetGap > 0 ? '#dc2626' : '#047857' }}>
+                  {fmtNum(totalNetGap)} {_uom}
+                </div>
+                <div className="v3-kpi-sub">
+                  {totalNetGap > 0 ? '突破仓容/保质期红线，建议瓶颈产线加班或外协' : '全部周次产销平衡，无需额外加班'}
+                </div>
+              </div>
+            </div>
+
+            <div className="card" style={{ padding: 16 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: '#0f172a' }}>
+                    周度产-销-存平衡总表（需求 · 产能 · 提前备库 · 期末库存 · 净缺口）
+                  </h3>
+                  <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                    与经营总览大盘同源计算；点击「成品库存与分仓调拨」可下钻单品分仓水位，点击「库存齐套」可核查工单齐套与质检放行。
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="btn btn-xs" onClick={() => setView('product')}>
+                    去分仓补货与调拨 →
+                  </button>
+                  <button type="button" className="btn btn-xs btn-soft" onClick={() => navigate('/inventory')}>
+                    去库存齐套与质检放行 →
+                  </button>
+                </div>
+              </div>
+              <div style={{ overflowX: 'auto' }}>
+                <table className="v136-table">
+                  <thead>
+                    <tr>
+                      <th>周次</th>
+                      <th className="num">预测需求 ({_uom})</th>
+                      <th className="num">有效产能 ({_uom})</th>
+                      <th className="num">计划产出含备库 ({_uom})</th>
+                      <th className="num">提前备库入 / 用</th>
+                      <th className="num">备库后净缺口 ({_uom})</th>
+                      <th className="num">期末预计库存</th>
+                      <th>平衡状态</th>
+                      <th style={{ textAlign: 'right' }}>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fcRows.map((pt) => {
+                      const pbIn = Math.round(Number(pt.prebuild_in_qty || 0));
+                      const pbUse = Math.round(Number(pt.prebuild_use_qty || 0));
+                      const netGap = Math.round(Number(pt.net_gap_after_prebuild ?? pt.gap ?? 0));
+                      const rawGap = Math.round(Number(pt.gap || 0));
+                      const invPt = invByWk.get(pt.week);
+                      const statusLabel = netGap > 0
+                        ? '净缺口需处置'
+                        : rawGap > 0 && pbUse > 0
+                          ? '提前备库已化解'
+                          : pbIn > 0
+                            ? '提前备库蓄水'
+                            : '产销平衡';
+                      const statusCls = netGap > 0 ? 'is-risk' : rawGap > 0 ? 'is-ok' : pbIn > 0 ? 'is-warn' : 'is-ok';
+                      return (
+                        <tr key={pt.week}>
+                          <td className="tnum" style={{ fontWeight: 600 }}>{pt.week}</td>
+                          <td className="num tnum">{fmtNum(Math.round(pt.forecast_need))}</td>
+                          <td className="num tnum">{fmtNum(Math.round(pt.effective_capacity))}</td>
+                          <td className="num tnum" style={{ fontWeight: 600 }}>
+                            {fmtNum(Math.round(pt.planned_output_with_prebuild ?? pt.planned_output))}
+                          </td>
+                          <td className="num tnum" style={{ color: '#047857' }}>
+                            {pbIn > 0 ? `+${fmtNum(pbIn)} 入` : ''}{pbIn > 0 && pbUse > 0 ? ' / ' : ''}{pbUse > 0 ? `${fmtNum(pbUse)} 用` : (pbIn === 0 ? '—' : '')}
+                          </td>
+                          <td className="num tnum" style={{ fontWeight: 700, color: netGap > 0 ? '#dc2626' : '#047857' }}>
+                            {netGap > 0 ? `-${fmtNum(netGap)}` : '0'}
+                          </td>
+                          <td className="num tnum">
+                            {invPt ? `${fmtNum(Math.round(invPt.inventory))} (${invPt.network_dos_days ?? '—'}天)` : '—'}
+                          </td>
+                          <td>
+                            <span className={`v136-status ${statusCls}`}>{statusLabel}</span>
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {netGap > 0 ? (
+                              <button
+                                type="button"
+                                className="btn btn-xs btn-primary"
+                                onClick={() => navigate(`/aps?focus=capacity&week=${pt.week}&line=${pt.bottleneck_line || ''}`)}
+                              >
+                                去排程加班/外协 →
+                              </button>
+                            ) : (
+                              <span className="muted" style={{ fontSize: 12 }}>无需干预</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {fcRows.length === 0 && (
+                      <tr><td colSpan={9} style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>正在加载产销平衡总表…</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        );
+      })() : view === 'product' ? (
         <>
           <div className="v3-sop-subbar">
             <div className="seg-group" role="tablist" aria-label="成品库存工作视角">
@@ -716,13 +867,23 @@ export default function SopPage() {
               >
                 全网成品库存台账
               </button>
+              <button
+                type="button"
+                className={`seg-btn ${productSubView === 'allocation' ? 'active' : ''}`}
+                data-sop-subtab="allocation"
+                onClick={() => setProductSubView('allocation')}
+              >
+                缺货保供与渠道配额
+              </button>
             </div>
             <span className="v3-sop-subbar-hint">
               {productSubView === 'alerts'
                 ? '异常优先队列 · 点左侧异常在右侧实时算账与调拨'
                 : productSubView === 'expiry'
                   ? 'KA ≥ 2/3 · 电商 ≥ 1/2 · 特通 ≥ 1/3 收货红线核算'
-                  : '全网分仓现货、在途、批次与安全库存台账'}
+                  : productSubView === 'allocation'
+                    ? '紧产能/现货紧张时按渠道优先级与保供比例分配可承诺库存'
+                    : '全网分仓现货、在途、批次与安全库存台账'}
             </span>
           </div>
           {productSubView === 'alerts' ? (
@@ -805,13 +966,20 @@ export default function SopPage() {
                         {health?.date_range
                           ? `区间 ${health.date_range.start_date} ~ ${health.date_range.end_date}（${health.date_range.horizon_weeks} 周）库存安全水位推演`
                           : `未来 ${horizonWeeks} 周库存安全水位推演`}
-                        （红虚线=不干预 · 灰虚线=安全线 · 绿区=采纳方案后）
                       </strong>
                       <div className="v3-mini-legend">
                         <span><i style={{ background: '#ef4444' }} />不干预走势</span>
                         <span><i style={{ background: '#10b981' }} />采纳方案后</span>
                         <span><i style={{ background: '#64748b' }} />安全库存线</span>
                       </div>
+                    </div>
+                    <div className="v1413-preview-strip" data-sop-plan-explainer="1">
+                      <span className="v1413-preview-badge">当前未执行 · 仅效果预览</span>
+                      <span>
+                        {selectedAlert.severity === 'shortage'
+                          ? `绿线方案 = 跨仓调拨 ${fmtNum(isSingleWarehouse ? 0 : planTransferQty)} ${_uom} + 紧急补产 ${fmtNum(planProduceQty)} ${_uom}（后续触线自动按最小起订量补产）；红虚线波峰为双周例行到货，点下方「本品一键补产并自动排产」才正式生效。`
+                          : `绿线方案 = 折让 ${planPromoDiscountPct}% 加速去库 + 暂停非冻结新排产；点下方按钮执行后生效。`}
+                      </span>
                     </div>
                     {sopTruncatedHint && (
                       <div className="v3-dense-hint" data-sop-cap-hint="1">
@@ -1180,6 +1348,10 @@ export default function SopPage() {
               </table>
             </div>
           </div>
+          ) : productSubView === 'allocation' ? (
+            <div data-sop-allocation-panel="1">
+              <AllocationPanel />
+            </div>
           ) : (
           <InventoryWorkbench factory={factory} refreshKey={refreshTick} />
           )}
@@ -1356,8 +1528,6 @@ export default function SopPage() {
           </div>
         </div>
       )}
-      <SopEnterprisePanels />
-      <AllocationPanel />
     </div>
   );
 }

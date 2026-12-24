@@ -286,6 +286,32 @@ export interface ExpiryBoardData {
   }>;
 }
 
-export type ViewTab = 'product' | 'material';
+export type ViewTab = 'balance' | 'product' | 'material';
+
+export interface SopBalancePoint {
+  week: string;
+  label: string;
+  phase: 'history' | 'forecast';
+  forecast_need: number;
+  effective_capacity: number;
+  planned_output: number;
+  planned_output_with_prebuild?: number;
+  prebuild_in_qty?: number;
+  prebuild_use_qty?: number;
+  gap: number;
+  net_gap_after_prebuild?: number;
+  bottleneck_line?: string;
+}
+
+export interface SopInvTrendPoint {
+  week: string;
+  inventory: number;
+  network_dos_days?: number;
+}
+
+export interface SopBalanceOverview {
+  balance_trend: SopBalancePoint[];
+  inventory_trend?: SopInvTrendPoint[];
+}
 export type MetricUnit = 'qty' | 'amount';
 export type SeverityFilter = 'all' | 'shortage' | 'expiry' | 'overstock';

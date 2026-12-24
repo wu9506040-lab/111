@@ -55,22 +55,24 @@ interface LotsResponse {
   lots: LotItem[];
   eligibility_rules: EligibilityRule[];
   summary: {
-    total_lots: number;
-    total_qty: number;
-    qc_hold_lots: number;
-    qc_hold_qty: number;
-    near_expiry_lots: number;
-    near_expiry_qty: number;
+    total_lots?: number;
+    total_qty?: number;
+    qc_hold_lots?: number;
+    qc_hold_qty?: number;
+    qa_hold_lots?: number;
+    qa_hold_qty?: number;
+    near_expiry_lots?: number;
+    near_expiry_qty?: number;
   };
 }
 
-export default function SopEnterprisePanels() {
+export default function SopEnterprisePanels({ mode = 'all' }: { mode?: 'all' | 'lots' | 'transit' }) {
   const { refreshTick, refreshAll, pushToast, currentUser } = useAppContext();
   const { isEnabled } = useCapabilities();
   const { baseUom, currencySymbol } = useUnitConfig();
 
-  const showTransit = isEnabled('cap_transit_drp', true);
-  const showLots = isEnabled('cap_lot_lifecycle', true) || isEnabled('cap_release_gate', true);
+  const showTransit = (mode === 'all' || mode === 'transit') && isEnabled('cap_transit_drp', true);
+  const showLots = (mode === 'all' || mode === 'lots') && (isEnabled('cap_lot_lifecycle', true) || isEnabled('cap_release_gate', true));
 
   const [transit, setTransit] = useState<TransitResponse | null>(null);
   const [lots, setLots] = useState<LotsResponse | null>(null);
@@ -227,16 +229,20 @@ export default function SopEnterprisePanels() {
         <section className="card" style={{ padding: 18 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
             <div>
-              <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: '#0f172a' }}>
-                批次效期与放行门禁台账 (Lot Lifecycle &amp; QA Release Gate)
+              <h3 style={{ margin: 0, fontSize: 14.5, fontWeight: 700, color: '#0f172a' }}>
+                批次效期与质检放行门禁
               </h3>
               <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-                待检冻结批次不计入可承诺库存 (ATP)，品控放行后实时解锁；支持分渠道设置允收剩余效期门槛
+                待检冻结批次不计入可承诺库存，品控一键放行后实时解锁；支持分渠道设置允收剩余效期门槛
               </div>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <span className="pill warn">待放行冻结 {lots.summary.qc_hold_lots} 批 ({fmtNum(lots.summary.qc_hold_qty)} {baseUom})</span>
-              <span className="pill risk">临期预警 {lots.summary.near_expiry_lots} 批</span>
+              <span className="pill warn">
+                待放行冻结 {lots.summary.qa_hold_lots ?? lots.summary.qc_hold_lots ?? 0} 批 ({fmtNum(lots.summary.qa_hold_qty ?? lots.summary.qc_hold_qty ?? 0)} {baseUom})
+              </span>
+              <span className="pill risk">
+                临期预警 {fmtNum(lots.summary.near_expiry_qty ?? lots.summary.near_expiry_lots ?? 0)} {lots.summary.near_expiry_qty != null ? baseUom : '批'}
+              </span>
               <button
                 type="button"
                 className={`btn ${lotFilter === 'qc_hold' ? 'primary' : 'ghost'}`}

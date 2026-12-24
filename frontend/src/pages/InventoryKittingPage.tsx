@@ -1,3 +1,4 @@
+import SopEnterprisePanels from '../components/SopEnterprisePanels';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiGet } from '../api/client';
@@ -102,7 +103,7 @@ export default function InventoryKittingPage() {
   const [stockPage, setStockPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [kitFilter, setKitFilter] = useState<'all' | 'shortage' | 'partial' | 'ok'>('all');
-  const [rightTab, setRightTab] = useState<'materials' | 'expiry' | 'qms' | 'stock'>('materials');
+  const [rightTab, setRightTab] = useState<'materials' | 'expiry' | 'qms' | 'lots' | 'stock'>('materials');
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -272,7 +273,7 @@ export default function InventoryKittingPage() {
     <div className="v136-page" data-page-id="inventory">
       <div className="v136-toolbar">
         <div className="v136-toolbar-left">
-          <span className="v136-page-badge">库存齐套 · 物料 <TermTip term="ATP" label="ATP" /> + 效期红线 + <TermTip term="QMS" label="QMS" /> 隔离</span>
+          <span className="v136-page-badge">库存齐套 · 物料<TermTip term="ATP" label="可承诺库存" /> + 效期红线 + <TermTip term="QMS" label="质检放行" /></span>
           <span className="v136-toolbar-sub">一屏核查工单齐套率、临期涉险销售金额与质检放行状态</span>
         </div>
         <div className="v136-toolbar-right">
@@ -369,7 +370,7 @@ export default function InventoryKittingPage() {
 
         <div className="v136-card">
           <div className="v136-card-head">
-            <h3>原料缺料 / 效期红线 / <TermTip term="QMS" label="QMS" /> / 成品水位</h3>
+            <h3>原料缺料 / 效期红线 / 质检放行 / 成品水位</h3>
             <div className="seg-group">
               <button type="button" className={`seg-btn ${rightTab === 'materials' ? 'active' : ''}`} onClick={() => setRightTab('materials')}>
                 原料缺料 ({riskMaterials.length})
@@ -378,7 +379,10 @@ export default function InventoryKittingPage() {
                 临期效期 ({expiryRows.length})
               </button>
               <button type="button" className={`seg-btn ${rightTab === 'qms' ? 'active' : ''}`} onClick={() => setRightTab('qms')}>
-                QMS 隔离 ({qmsLots.length})
+                质检隔离 ({qmsLots.length})
+              </button>
+              <button type="button" className={`seg-btn ${rightTab === 'lots' ? 'active' : ''}`} data-inv-tab="lots" onClick={() => setRightTab('lots')}>
+                批次放行门禁
               </button>
               <button type="button" className={`seg-btn ${rightTab === 'stock' ? 'active' : ''}`} onClick={() => setRightTab('stock')}>
                 成品水位 ({invRows.length})
@@ -491,6 +495,12 @@ export default function InventoryKittingPage() {
                   )}
                 </tbody>
               </table>
+            )}
+
+            {rightTab === 'lots' && (
+              <div style={{ padding: 6 }} data-inv-lots-panel="1">
+                <SopEnterprisePanels mode="lots" />
+              </div>
             )}
 
             {rightTab === 'stock' && (

@@ -1059,16 +1059,35 @@ export default function SopPage() {
                               <span className="v1413-preview-badge">未执行 · 预览</span>
                             </div>
                             <div className="v1414-plan-col-body tnum">
-                              {selectedAlert.severity === 'shortage' ? (
-                                <>
-                                  <div>
-                                    {!isSingleWarehouse && planTransferQty > 0
-                                      ? <>1) 跨仓调拨：<b>{tp.from_warehouse_name}</b> → 调 <b>{fmtNum(planTransferQty)} {_uom}</b>（{liveCalc.trucks}车，运费¥{fmtNum(liveCalc.freightWan, 2)}万）</>
-                                      : <>1) 跨仓调拨：本品无需跨仓调拨</>}
-                                  </div>
-                                  <div>2) 紧急补产：产线加排 <b>{fmtNum(planProduceQty)} {_uom}</b> 入库（后续触线按 MOQ 续补）</div>
-                                </>
-                              ) : (
+                              {selectedAlert.severity === 'shortage' ? (() => {
+                                const w2Pt = liveProjection[1];
+                                const w2Week = w2Pt?.week ? `${w2Pt.week}周` : '下周';
+                                const w2Qty = Math.round(Number(w2Pt?.replenish_order_qty || planProduceQty));
+                                const followBatches = liveProjection
+                                  .slice(2)
+                                  .filter((pt) => Number(pt.replenish_order_qty || 0) > 0)
+                                  .slice(0, 3)
+                                  .map((pt) => `${pt.week}周 +${fmtNum(Number(pt.replenish_order_qty), 0)}`);
+                                const lineTag = selectedAlert.main_line ? `${selectedAlert.main_line}产线` : '主产线';
+                                const truckUtil = liveCalc.trucks > 0
+                                  ? Math.round((planTransferQty / Math.max(1, liveCalc.trucks * tp.cases_per_truck)) * 100)
+                                  : 0;
+                                return (
+                                  <>
+                                    <div>
+                                      {!isSingleWarehouse && planTransferQty > 0
+                                        ? <>1) 跨仓急救：本周从 <b>{tp.from_warehouse_name}</b> 调 <b>{fmtNum(planTransferQty)} {_uom}</b>（{liveCalc.trucks}车·满载{truckUtil}%·运费¥{fmtNum(liveCalc.freightWan, 2)}万）</>
+                                        : <>1) <b>不跨仓调拨</b>（{tp.transfer_skip_reason || '零干线运费，直接本厂补产更划算'}）</>}
+                                    </div>
+                                    <div>
+                                      2) <b>单次紧急加排</b>：{lineTag} <b>{w2Week}</b>前加排 <b>{fmtNum(w2Qty)} {_uom}</b> 入库
+                                      {followBatches.length > 0
+                                        ? <span className="muted">；后续按周触发（非按月）：{followBatches.join('、')}</span>
+                                        : <span className="muted">；未来 8 周无需再次追加</span>}
+                                    </div>
+                                  </>
+                                );
+                              })() : (
                                 <>
                                   <div>1) 定向折让 <b>{planPromoDiscountPct}%</b> 加速去库 <b>{fmtNum(liveCalc.coveredQty)} {_uom}</b></div>
                                   <div>2) 暂停非冻结新排产，优先消耗临期/高龄批次</div>

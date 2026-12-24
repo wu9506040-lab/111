@@ -66,6 +66,7 @@ export interface TransferPlan {
   cases_per_truck: number;
   freight_per_truck_yuan: number;
   transfer_floor_days?: number;
+  transfer_skip_reason?: string;
 }
 
 export interface ProjectionPoint {
@@ -80,6 +81,8 @@ export interface ProjectionPoint {
   inflow_yes?: number;
   with_plan: number;
   safety_line: number;
+  replenish_order_qty?: number;
+  transfer_inflow?: number;
 }
 
 export interface RecommendedOption {
@@ -100,6 +103,7 @@ export interface InventoryAlert {
   category: string;
   demand_class: string;
   unit: string;
+  main_line?: string;
   severity: 'shortage' | 'expiry' | 'overstock';
   warehouse_code: string;
   warehouse_name: string;

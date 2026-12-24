@@ -2290,9 +2290,27 @@ def get_inventory_health_v3(
             for wb_k in list(aps_inflow_by_wk.keys()):
                 aps_inflow_by_wk[wb_k] = round(aps_inflow_by_wk[wb_k], 0)
 
-            pallet_row = conn.execute("SELECT pallet_qty FROM skus WHERE sku_id = ?", (sid,)).fetchone()
+            pallet_row = conn.execute("SELECT pallet_qty, main_line FROM skus WHERE sku_id = ?", (sid,)).fetchone()
             pallet_qty = max(1, int(float((pallet_row["pallet_qty"] if pallet_row else 50) or 50)))
+            sku_main_line = str((pallet_row["main_line"] if pallet_row else "") or "L1")
             moq_qty = _resolve_sku_moq(conn, sid, pallet_qty, shared_pol)
+
+            # 先查干线整车运费与载重，用于跨仓经济性门禁（杜绝“发 1 辆大车调 50 箱花 1.05 万运费”的亏本推荐）
+            freight_truck = float(wh_by_code[target_wh["warehouse_code"]]["freight_per_truck"] or 10500.0)
+            cases_per_truck = float(wh_by_code[target_wh["warehouse_code"]]["cases_per_truck"] or 1500.0)
+            if donor:
+                fm_tbl = table_exists(conn, "freight_matrix")
+                if fm_tbl:
+                    fm_row = conn.execute(
+                        "SELECT freight_per_truck, cases_per_truck FROM freight_matrix WHERE from_warehouse_code = ? AND to_warehouse_code = ?",
+                        (donor["warehouse_code"], target_wh["warehouse_code"]),
+                    ).fetchone()
+                    if fm_row:
+                        freight_truck = float(fm_row["freight_per_truck"] or freight_truck)
+                        cases_per_truck = float(fm_row["cases_per_truck"] or cases_per_truck)
+            if freight_truck <= 0:
+                freight_truck = 10500.0
+            transfer_skip_reason = ""
 
             if cur_kind == "shortage":
                 w1_d0 = real_wk_dems[0] if len(real_wk_dems) >= 1 else round(wk_dem, 0)
@@ -2301,9 +2319,26 @@ def get_inventory_health_v3(
                 w2_net_base = w1_net_base + in_transit_by_wk.get(2, 0.0) + aps_inflow_by_wk.get(2, 0.0) - w2_d0
                 min_needed = max(ss_line * 1.15 - min(w1_net_base, w2_net_base), gap_qty)
                 gap_qty = round(max(250.0, min_needed), 0)
-                # 严格整托调拨 + 整批 MOQ 补产（MOQ 优先读 sku_inventory_params → planning_policy）
+                # 经济调拨门禁（SAP IBP / Blue Yonder DRP 原则）：
+                # 1) 最小经济起调量 >= max(4 托, 15% 整车满载率，如 225 箱)；
+                # 2) 调拨挽回毛利必须高于干线运费 1.2 倍（绝不推荐亏本发空车）
                 raw_transfer = min(gap_qty * 0.62, donor["max_transferable"]) if donor else 0.0
-                rec_transfer = float(math.floor(raw_transfer / pallet_qty) * pallet_qty) if raw_transfer >= pallet_qty else 0.0
+                cand_transfer = float(math.floor(raw_transfer / pallet_qty) * pallet_qty) if raw_transfer >= pallet_qty else 0.0
+                min_econ_qty = max(float(pallet_qty * 4), round(cases_per_truck * 0.15, 0))
+                cand_trucks = int(math.ceil(cand_transfer / max(1.0, cases_per_truck))) if cand_transfer > 0 else 0
+                cand_freight = cand_trucks * freight_truck
+                cand_margin = cand_transfer * margin
+                if cand_transfer <= 0:
+                    rec_transfer = 0.0
+                    transfer_skip_reason = "其余分仓无富余库存"
+                elif cand_transfer < min_econ_qty:
+                    rec_transfer = 0.0
+                    transfer_skip_reason = f"外仓可调余量仅 {int(donor['max_transferable'])} {sinfo['unit']}（不足经济起调量 {int(min_econ_qty)} {sinfo['unit']}，发整车运费 ¥{freight_truck/10000:.2f}万不划算）"
+                elif cand_margin < cand_freight * 1.2:
+                    rec_transfer = 0.0
+                    transfer_skip_reason = f"跨仓运费 ¥{cand_freight/10000:.2f}万高于调拨毛利 ¥{cand_margin/10000:.2f}万，不划算"
+                else:
+                    rec_transfer = cand_transfer
                 raw_produce = max(0.0, gap_qty - rec_transfer)
                 rec_produce = float(math.ceil(raw_produce / moq_qty) * moq_qty) if raw_produce > 0 else 0.0
                 if raw_produce <= 0 and rec_transfer >= gap_qty:
@@ -2411,20 +2446,7 @@ def get_inventory_health_v3(
                     }
                 )
 
-            freight_truck = float(wh_by_code[target_wh["warehouse_code"]]["freight_per_truck"] or 10500.0)
-            cases_per_truck = float(wh_by_code[target_wh["warehouse_code"]]["cases_per_truck"] or 1500.0)
-            if donor:
-                fm_tbl = table_exists(conn, "freight_matrix")
-                if fm_tbl:
-                    fm_row = conn.execute(
-                        "SELECT freight_per_truck, cases_per_truck FROM freight_matrix WHERE from_warehouse_code = ? AND to_warehouse_code = ?",
-                        (donor["warehouse_code"], target_wh["warehouse_code"]),
-                    ).fetchone()
-                    if fm_row:
-                        freight_truck = float(fm_row["freight_per_truck"] or freight_truck)
-                        cases_per_truck = float(fm_row["cases_per_truck"] or cases_per_truck)
-            if freight_truck <= 0:
-                freight_truck = 10500.0
+
 
             # 断货天数与所选区间曲线拐点严格同源：不穿 0 时绝不写「预计 N 天内断货」矛盾文案
             cross_label = ""
@@ -2482,6 +2504,7 @@ def get_inventory_health_v3(
                     "category": str(sinfo["category"]),
                     "demand_class": str(sinfo["demand_class"]),
                     "unit": str(sinfo["unit"]),
+                    "main_line": sku_main_line,
                     "severity": cur_kind,
                     "warehouse_code": target_wh["warehouse_code"],
                     "warehouse_name": target_wh["warehouse_name"],
@@ -2512,6 +2535,7 @@ def get_inventory_health_v3(
                         "cases_per_truck": cases_per_truck,
                         "freight_per_truck_yuan": freight_truck,
                         "transfer_floor_days": _resolve_sku_transfer_floor_days(conn, sid),
+                        "transfer_skip_reason": transfer_skip_reason,
                     },
                     "projection_8w": proj_8w,
                     "recommended_options": (

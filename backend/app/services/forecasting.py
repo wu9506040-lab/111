@@ -944,7 +944,7 @@ def _backtest_model(
 
         if model_name == "LightGBM":
             pred = _predict_lgbm(train, test_h, robust=False, hist_dates=tr_dates, future_dates=te_dates)
-        elif model_name == "XGBoost":
+        elif model_name in ("LightGBM-Robust", "XGBoost"):
             pred = _predict_lgbm(train, test_h, robust=True, hist_dates=tr_dates, future_dates=te_dates)
         elif model_name == "Prophet":
             pred = _predict_prophet_style(train, test_h, hist_dates=tr_dates, future_dates=te_dates)
@@ -993,7 +993,7 @@ def _forecast_with_model(
 ) -> np.ndarray:
     if model_name == "LightGBM":
         pred = _predict_lgbm(y, horizon, robust=False, hist_dates=hist_dates, future_dates=future_dates)
-    elif model_name == "XGBoost":
+    elif model_name in ("LightGBM-Robust", "XGBoost"):
         pred = _predict_lgbm(y, horizon, robust=True, hist_dates=hist_dates, future_dates=future_dates)
     elif model_name == "Prophet":
         pred = _predict_prophet_style(y, horizon, hist_dates=hist_dates, future_dates=future_dates)
@@ -1008,7 +1008,7 @@ def _forecast_with_model(
     else:
         pred = _predict_naive(y, horizon)
     # 防树模型递归坍缩：多步输出近乎常数且历史存在明显季节波动时，改用日历锁定季节分解形状
-    if model_name in ("LightGBM", "XGBoost") and len(y) >= 24:
+    if model_name in ("LightGBM", "LightGBM-Robust", "XGBoost") and len(y) >= 24:
         mean_pred = float(np.mean(pred)) if len(pred) else 0.0
         if mean_pred > 0 and float(np.std(pred)) / mean_pred < 0.025:
             seasonal = _predict_prophet_style(y, horizon, hist_dates=hist_dates, future_dates=future_dates)
@@ -1371,7 +1371,7 @@ def run_demand_pipeline(
 
     # Step 5 & 6: 模型池训练与按 SKU 滚动回测择优
     s5_t = time.perf_counter()
-    core_candidates = ("LightGBM", "XGBoost", "Prophet", "SARIMA", "Holt-Winters")
+    core_candidates = ("LightGBM", "LightGBM-Robust", "Prophet", "SARIMA", "Holt-Winters")
     model_wape_acc: dict[str, list[float]] = defaultdict(list)
     model_mae_acc: dict[str, list[float]] = defaultdict(list)
     core_wapes: list[float] = []
@@ -2595,7 +2595,7 @@ def simulate_demand_with_operators(
                 reason = f"画像路由[{quadrant}]：按 KB-013 采用 Croston-SBA"
             else:
                 fb_scored = [(c_wape, c_mae, c_bias, c_rstd, c_sd, c_su, "Croston")]
-                for m in ["Holt-Winters", "LightGBM", "XGBoost", "Prophet", "SARIMA"]:
+                for m in ["Holt-Winters", "LightGBM", "LightGBM-Robust", "Prophet", "SARIMA"]:
                     w, ma, bi, rs, sd, su = _rolling_cv_backtest(y, wks, m, peers, folds=cv_folds)
                     fb_scored.append((w, ma, bi, rs, sd, su, m))
                 fb_scored.sort(key=lambda x: (x[0], x[1]))
@@ -2604,7 +2604,7 @@ def simulate_demand_with_operators(
                 preds = _forecast_with_model(y, chosen_model, horizon, peers)
                 reason = f"画像路由[{quadrant}]：Croston 误差偏高({c_wape}%)，自动熔断择优切换为 {chosen_model} (WAPE={best_wape}%)"
         else:
-            candidates = ["LightGBM", "XGBoost", "Prophet", "SARIMA", "Holt-Winters"]
+            candidates = ["LightGBM", "LightGBM-Robust", "Prophet", "SARIMA", "Holt-Winters"]
             if use_exog and ex_h is not None:
                 candidates.append("MultiVar-LGBM")
             if use_global_ens and global_booster is not None:

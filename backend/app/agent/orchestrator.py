@@ -1260,12 +1260,12 @@ def _build_structured_card(
                     {"label": "14天在排工单", "value": f"{float(sup_s.get('scheduled_14d_wo_cases', 0)):,.0f}", "unit": "箱", "sub": f"{sup_s.get('active_work_order_count', 0)} 单 · 主产线 {s360.get('main_line', '-')}", "tone": "brand"},
                 ],
                 "table": {
-                    "title": f"{sid} {sname} 三仓库存与安全线明细",
+                    "title": f"{sid} {sname} 全网分仓库存与安全线明细（{len(wh_rows)} 仓）",
                     "columns": ["仓库", "在库现货", "在途调拨", "安全库存线", "可售天数"],
                     "rows": wh_rows,
                 } if wh_rows else None,
                 "source_badges": [
-                    {"label": f"在库存健康定位 {sid}", "route": "/sop", "query": f"?sku={sid}", "highlight_id": sid, "summary": f"三仓现货 {float(inv_s.get('on_hand_cases', 0)):,.0f} 箱，安全库存 {float(inv_s.get('safety_stock_cases', 0)):,.0f} 箱"},
+                    {"label": f"在库存健康定位 {sid}", "route": "/sop", "query": f"?sku={sid}", "highlight_id": sid, "summary": f"全网现货 {float(inv_s.get('on_hand_cases', 0)):,.0f} 箱，安全库存 {float(inv_s.get('safety_stock_cases', 0)):,.0f} 箱"},
                     {"label": f"在销售预测查看 {sid}", "route": "/demand", "query": f"?sku={sid}", "highlight_id": sid, "summary": f"优选模型 {fm_s.get('selected_model', 'LightGBM')}（WAPE {fm_s.get('backtest_wape_pct', 4.8)}%），未来 8 周共识 {float(dem_s.get('consensus_8w_cases', 0)):,.0f} 箱"},
                     {"label": f"在智能排产定位 {sid}", "route": "/aps", "query": f"?sku={sid}", "highlight_id": sid, "summary": f"主产线 {s360.get('main_line')}，当前在排 {sup_s.get('active_work_order_count', 0)} 笔工单"},
                 ],
@@ -1277,7 +1277,7 @@ def _build_structured_card(
                     }
                 ],
                 "action_buttons": [
-                    {"label": f"前往库存健康查看 {sid} 三仓明细", "kind": "navigate", "route": f"/sop?sku={sid}"},
+                    {"label": f"前往库存健康查看 {sid} 分仓明细", "kind": "navigate", "route": f"/sop?sku={sid}"},
                     {"label": f"前往智能排产查看 {sid} 工单", "kind": "navigate", "route": f"/aps?sku={sid}"},
                 ],
                 "clarify_options": [],
@@ -2004,8 +2004,25 @@ def _local_tool_agent(
             title = "急单核算未找到对应商品"
             bullets = [str(res.get("error") or "未检索到该商品，请核对商品编码或名称。")]
 
-    # 场景 C1：指定单品 360° 全链路核查（库存多少、订单量多少、有无缺口、在排工单 — 优先于全局库存/APS，彻底防答非所问）
-    elif resolved["explicit_sku"] and not any(k in q for k in ("能不能接", "能否接单", "接单可行性", "急单", "加急", "插单", "依据", "什么模型", "怎么算")):
+    # 场景 C0：基准日/冻结期/账本口径说明（诚实直答，不甩无关 SKU 卡片）
+    elif any(k in q for k in ("基准日", "为什么还是", "12月7", "12-07")):
+        as_of_row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
+        as_of_s = str(as_of_row["as_of_date"])[:10] if (as_of_row and as_of_row["as_of_date"]) else "2026-12-07"
+        title = f"计划基准日说明（当前锚定 {as_of_s}）"
+        bullets = [
+            f"**当前计划基准日**：系统企业配置锚定在 **{as_of_s}**，所有滚动周次、D1–D3 冻结区与 8 周产销平衡窗均以该基准日为 T=0 计算。",
+            "**为什么未自动跳到系统当天**：计划基准日按“ERP/WMS 快照导入批次 + 滚动计划发布节奏”推进，避免在未导入新实绩前直接跨周导致历史周实绩空白。",
+            "**如何推进**：前往「配置中心 → 数据导入与对账」导入最新实绩并发布新计划周期，即可将基准日向前滚动。",
+        ]
+
+    # 场景 C1：指定单品 360° 全链路核查（排除物料/在途/缺料/口径对比类问题，防止被商品名局部词误劫持）
+    elif resolved["explicit_sku"] and not any(
+        k in q
+        for k in (
+            "能不能接", "能否接单", "接单可行性", "急单", "加急", "插单", "依据", "什么模型", "怎么算",
+            "缺料", "齐套", "在途", "内托", "原料", "包材", "口径", "什么关系", "为什么",
+        )
+    ):
         res = call("query_sku_360", {"sku_id": sku_id, "factory": fac})
         if "error" not in res:
             inv_s = res.get("inventory") or {}
@@ -2019,9 +2036,13 @@ def _local_tool_agent(
             )
             title = f"{res['sku_id']} {res['sku_name']} 供需与库存全景核查"
             bullets = [
-                f"**库存情况**：全网总库存 **{float(inv_s.get('total_stock_cases', 0)):,.0f} 箱**（三仓现货 **{float(inv_s.get('on_hand_cases', 0)):,.0f} 箱** + 在途 **{float(inv_s.get('in_transit_cases', 0)):,.0f} 箱**，全网安全库存线 {float(inv_s.get('safety_stock_cases', 0)):,.0f} 箱，平均可售 **{inv_s.get('dos_days', 0)} 天**）。分仓明细：{wh_txt}。",
+                f"**库存情况**：全网总库存 **{float(inv_s.get('total_stock_cases', 0)):,.0f} 箱**（全网现货 **{float(inv_s.get('on_hand_cases', 0)):,.0f} 箱** + 在途 **{float(inv_s.get('in_transit_cases', 0)):,.0f} 箱**，全网安全库存线 {float(inv_s.get('safety_stock_cases', 0)):,.0f} 箱，平均可售 **{inv_s.get('dos_days', 0)} 天**）。分仓明细：{wh_txt}。",
                 f"**订单与需求量**：已确认在途客户实单 **{dem_s.get('confirmed_order_count', 0)} 笔共 {float(dem_s.get('confirmed_order_qty_cases', 0)):,.0f} 箱**；近 2 周冲减毛需求 **{float(dem_s.get('gross_2w_demand_cases', 0)):,.0f} 箱**，未来 4 周共识需求 **{float(dem_s.get('consensus_4w_cases', 0)):,.0f} 箱**（未来 8 周 {float(dem_s.get('consensus_8w_cases', 0)):,.0f} 箱，优选模型 {fm_s.get('selected_model', 'LightGBM')}）。",
-                f"**缺口判定**：**{sup_s.get('gap_verdict', '无缺口')}**（近 2 周净缺口 {float(sup_s.get('net_2w_gap_cases', 0)):,.0f} 箱，未来 4 周综合缺口 {float(sup_s.get('gap_4w_cases', 0)):,.0f} 箱）。",
+                (
+                    f"**缺口判定**：**{sup_s.get('gap_verdict', '无缺口')}**。"
+                    if "近 2 周" in str(sup_s.get("gap_verdict") or "")
+                    else f"**缺口判定**：**{sup_s.get('gap_verdict', '无缺口')}**（近 2 周净缺口 {float(sup_s.get('net_2w_gap_cases', 0)):,.0f} 箱，未来 4 周综合缺口 {float(sup_s.get('gap_4w_cases', 0)):,.0f} 箱）。"
+                ),
                 f"**生产排程**：当前 14 天排程池共有 **{sup_s.get('active_work_order_count', 0)} 笔工单**（合计 **{float(sup_s.get('scheduled_14d_wo_cases', 0)):,.0f} 箱**，主产线 {res.get('main_line')}）。",
             ]
         else:
@@ -2194,7 +2215,7 @@ def _local_tool_agent(
         cap_gap = float(k.get("capacity_gap_units_8w") or k.get("capacity_gap_units") or 0)
         rev_wan = float(k.get("revenue_8w_wan") or k.get("gross_profit_8w_wan") or 0)
         blk_wo = int(k.get("material_gap_orders") if k.get("material_gap_orders") is not None else (k.get("blocked_work_orders") or 0))
-        title = f"{BRAND_SHORT_NAME}实时经营态势总览"
+        title = f"{BRAND_SHORT_NAME}实时经营态势总览（规则查数模式）"
         bullets = [
             f"**经营与交付**：未来 8 周预计销售金额 **¥{rev_wan:,.1f} 万**，未来 14 天准时交付率 **{otd_p}%**，缺料拦截 **{blk_wo} 单**。",
             f"**库存与供需**：全网总库存 **{tot_stk:,.0f} 箱**（全网六仓在库现货 **{oh_stk:,.0f} 箱**，平均可售 **{dos_d} 天**），未来 8 周产销缺口 **{cap_gap:,.1f} 箱**。",

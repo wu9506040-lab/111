@@ -702,7 +702,7 @@ export default function AiSidebar() {
         <div style={{ minWidth: 0 }}>
           <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--ink)' }}>决策助手 · {BRAND.shortName}</div>
           <div style={{ fontSize: 11, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {meta?.llm_configured ? `智能大模型引擎 · ${meta.llm_model}` : `${BRAND.shortName} · 实时台账推理引擎`}
+            {meta?.llm_configured ? `智能大模型引擎 · ${meta.llm_model}` : '规则查数模式（未配置大模型 · 仅查 SSOT 台账）'}
           </div>
         </div>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>

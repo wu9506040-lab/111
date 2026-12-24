@@ -202,9 +202,15 @@ def adopt_ai_for_sku(
         raise ValueError(f"未找到商品 {sid}")
     sname = str(sku_row["sku_name"] or sid)
 
+    as_of_row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
+    as_of_day = str(as_of_row["as_of_date"])[:10] if as_of_row and as_of_row["as_of_date"] else "2026-12-07"
+
     cleared = 0
     try:
-        cur = conn.execute("DELETE FROM sku_consensus_overrides WHERE sku_id = ?", (sid,))
+        cur = conn.execute(
+            "DELETE FROM sku_consensus_overrides WHERE sku_id = ? AND week_start >= ?",
+            (sid, as_of_day),
+        )
         cleared = int(cur.rowcount or 0)
     except Exception:
         cleared = 0
@@ -212,22 +218,23 @@ def adopt_ai_for_sku(
     append_audit(
         conn,
         actor=actor,
-        action_type="FVA负向噪音回退采纳AI",
+        action_type="FVA历史复盘切换未来用AI",
         target_obj=f"{sid} / {sname}",
-        before_val=f"存在 {cleared} 条人工共识覆盖",
-        after_val="已恢复采纳 AI 系统建议值（自动传导至产销平衡）",
+        before_val=f"未来周（≥{as_of_day}）存在 {cleared} 条人工共识覆盖",
+        after_val=f"未来周（≥{as_of_day}）切换为采用 AI 系统预测（历史实绩与复盘记录保持不变）",
         approval_status="已生效",
-        notes="依据 FVA 审计结论，驳回负向噪音人工覆盖并恢复系统预测",
+        notes="依据历史 FVA 负向噪音复盘结论，对未来周清除人工覆盖、改用 AI 预测",
     )
     conn.commit()
     bump_write_version(conn)
     return {
         "sku_id": sid,
         "sku_name": sname,
+        "as_of_date": as_of_day,
         "cleared_overrides": cleared,
         "message": (
-            f"已为「{sname}」清除 {cleared} 条人工覆盖并恢复采纳 AI 系统建议值（产销平衡将自动重算）"
+            f"已将「{sname}」未来周（≥{as_of_day}）切换为采用 AI 预测（清除未来 {cleared} 条人工覆盖，历史数据不变）"
             if cleared > 0
-            else f"「{sname}」当前已与 AI 系统建议值一致，已锁定为优先采纳 AI 基线"
+            else f"「{sname}」未来周（≥{as_of_day}）当前已采用 AI 预测，历史复盘数据保持不变"
         ),
     }

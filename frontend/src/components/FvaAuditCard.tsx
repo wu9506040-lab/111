@@ -91,7 +91,7 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <h3 style={{ margin: 0, fontSize: 14.5, fontWeight: 700, color: '#0f172a' }}>
-              FVA 预测采纳仲裁（AI 预测 vs 人工调整）
+              FVA 历史复盘与未来采纳策略（AI 预测 vs 人工调整）
             </h3>
             <span className={`pill ${s.avg_fva_pp >= 0 ? 'ok' : 'warn'}`} style={{ fontSize: 11 }}>
               综合分 {fmtNum(s.fva_score, 1)} · 净改善 {s.avg_fva_pp >= 0 ? '+' : ''}{fmtNum(s.avg_fva_pp, 2)} pp
@@ -118,7 +118,7 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
               ② <b>突发事件</b>（急单/停产）→ 去顶部「多因子沙箱」模拟
             </span>
             <span style={{ padding: '1px 8px', borderRadius: 999, background: '#f8fafc', border: '1px solid #cbd5e1' }}>
-              ③ <b>人工手工改数</b>（下方共识治理台）→ 实绩后对比 AI 误差，负向噪音一键回退 AI
+              ③ <b>人工手工改数</b>（下方共识治理台）→ 历史出实绩后算 FVA，帮倒忙的商品可一键切为「未来改用 AI」（不改历史）
             </span>
           </div>
         </div>
@@ -143,7 +143,7 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
               <span style={{ fontSize: 12.5, fontWeight: 700, color: '#991b1b' }}>
                 🔴 负向噪音 Top SKU（AI 更准 · 人工调整后误差反而扩大）
               </span>
-              <span style={{ fontSize: 11, color: '#b91c1c' }}>建议：驳回人工偏离，回退采纳 AI</span>
+              <span style={{ fontSize: 11, color: '#b91c1c' }}>历史证明 AI 更准 → 建议未来周改用 AI（不改历史）</span>
             </div>
             {data.negative_fva_skus.length === 0 ? (
               <div className="muted" style={{ fontSize: 12 }}>暂无负向干预 SKU，所有调整均带来正向改善。</div>
@@ -155,7 +155,7 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
                     <th style={{ padding: '3px 4px', textAlign: 'right' }}>AI 误差</th>
                     <th style={{ padding: '3px 4px', textAlign: 'right' }}>人工调后</th>
                     <th style={{ padding: '3px 4px', textAlign: 'right' }}>FVA</th>
-                    <th style={{ padding: '3px 4px', textAlign: 'right' }}>采纳仲裁</th>
+                    <th style={{ padding: '3px 4px', textAlign: 'right' }}>未来周策略</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -179,10 +179,11 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
                           className="btn btn-xs"
                           data-fva-adopt-ai={it.sku_id}
                           disabled={adoptingSku === it.sku_id}
+                          title="仅清除该商品未来周的人工覆盖，让下周及以后采用 AI 预测（绝不修改历史数据）"
                           style={{ background: '#ffffff', borderColor: '#fca5a5', color: '#b91c1c', marginRight: 4 }}
                           onClick={() => void handleAdoptAi(it)}
                         >
-                          {adoptingSku === it.sku_id ? '处理中…' : '回退采纳 AI'}
+                          {adoptingSku === it.sku_id ? '处理中…' : '未来改用 AI'}
                         </button>
                         <button
                           type="button"
@@ -204,7 +205,7 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
               <span style={{ fontSize: 12.5, fontWeight: 700, color: '#115e59' }}>
                 🟢 正向增值 Top SKU（人工/事件更准 · 有效降低误差）
               </span>
-              <span style={{ fontSize: 11, color: '#0f766e' }}>建议：继续信任并采纳人工共识</span>
+              <span style={{ fontSize: 11, color: '#0f766e' }}>历史证明人工更准 → 未来继续采纳共识</span>
             </div>
             {data.positive_fva_skus.length === 0 ? (
               <div className="muted" style={{ fontSize: 12 }}>暂无显著正向增值记录。</div>

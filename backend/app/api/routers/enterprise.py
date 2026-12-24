@@ -472,8 +472,17 @@ def list_notifications_api(
     factory: str = Query(default="all"),
     include_dismissed: bool = Query(default=False),
 ) -> dict[str, Any]:
+    from backend.app.db.cache import cached_read
+
     with db_session() as conn:
-        return ok(notifications.list_notifications(conn, factory=factory, include_dismissed=include_dismissed))
+        res = cached_read(
+            conn,
+            "notifications",
+            (factory, bool(include_dismissed)),
+            lambda: notifications.list_notifications(conn, factory=factory, include_dismissed=include_dismissed),
+            ttl_sec=30.0,
+        )
+        return ok(res)
 
 
 @router.post("/notifications/state")
@@ -481,16 +490,18 @@ def update_notification_state_api(
     body: NotificationStateReq,
     _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
 ) -> dict[str, Any]:
+    from backend.app.db.cache import bump_write_version
+
     with db_session() as conn:
-        return ok(
-            notifications.mark_notification(
-                conn,
-                notif_key=body.notif_key,
-                status=body.status,
-                mark_all=body.mark_all,
-                factory=body.factory,
-            )
+        res = notifications.mark_notification(
+            conn,
+            notif_key=body.notif_key,
+            status=body.status,
+            mark_all=body.mark_all,
+            factory=body.factory,
         )
+        bump_write_version(conn)
+        return ok(res)
 
 
 @router.get("/config/alert-rules")

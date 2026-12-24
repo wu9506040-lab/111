@@ -1061,7 +1061,7 @@ export default function SopPage() {
                   )}
                   <div className="v3-calc-actions" data-alert-actions="1">
                     <span className="sub-text">
-                      异常判定口径：库存低于安全线或 <TermTip term="DOS" label="DOS" />&lt;7 天 / 临期 &lt;1/3 保质期 / 周转 &gt;42 天；补产联动 <TermTip term="MOQ" label="MOQ" />、<TermTip term="WIP" label="WIP" /> 与 <TermTip term="RCCP" label="RCCP" /> 负荷校核，保障 <TermTip term="ATP" label="ATP" /> 与 <TermTip term="OTIF" label="OTIF" /> 交付。
+                      异常判定口径：库存低于安全线或<TermTip term="DOS" label="可售天数" />&lt;7 天 / 临期 &lt;1/3 保质期 / 周转 &gt;42 天；补产联动<TermTip term="MOQ" label="最小起订量" />、<TermTip term="WIP" label="在制品" />与<TermTip term="RCCP" label="产能负荷" />校核，保障<TermTip term="ATP" label="承诺交期" />与<TermTip term="OTIF" label="准时交付" />。
                     </span>
                     <button
                       className="btn btn-primary"

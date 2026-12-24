@@ -152,7 +152,7 @@ export default function DecisionCenterPage() {
         ];
         if (isShortage) details.push(`齐套状态：${it.kitting_status}`);
         if (it.secondary_conflict_names?.length) details.push(`共享模具/技师撞模：${it.secondary_conflict_names.join('、')}`);
-        else if (Number(it.qms_quarantined_qty || 0) > 0) details.push(`QMS 质量隔离 ${fmtNum(it.qms_quarantined_qty)} ${_uom}`);
+        else if (Number(it.qms_quarantined_qty || 0) > 0) details.push(`质检隔离 ${fmtNum(it.qms_quarantined_qty)} ${_uom}`);
 
         const primaryCat: DecisionRow['category'] = isShortage ? 'shortage' : isDelayed ? 'delivery' : 'constraint';
         const prefix = primaryCat === 'shortage' ? 'kit' : primaryCat === 'delivery' ? 'del' : 'con';
@@ -255,7 +255,7 @@ export default function DecisionCenterPage() {
           <div className="v136-kpi-val tnum" style={{ color: rows.length > 0 ? '#dc2626' : '#15803d' }}>
             {rows.length} 条
           </div>
-          <div className="v136-kpi-sub">覆盖交期延期 (<TermTip term="OTIF" label="OTIF" />)、缺料、<TermTip term="QMS" label="QMS" /> 隔离、故障与经营预警</div>
+          <div className="v136-kpi-sub">覆盖<TermTip term="OTIF" label="交期延期" />、缺料、<TermTip term="QMS" label="质检隔离" />、故障与经营预警</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">涉险预计销售金额</div>
@@ -263,11 +263,11 @@ export default function DecisionCenterPage() {
           <div className="v136-kpi-sub">按涉险工单与停机影响对应销售金额估算</div>
         </div>
         <div className="v136-kpi-card">
-          <div className="v136-kpi-label">活态设备突发故障 (BD)</div>
+          <div className="v136-kpi-label">设备突发故障</div>
           <div className="v136-kpi-val tnum" style={{ color: bdCount > 0 ? '#dc2626' : '#15803d' }}>
             {bdCount} 起
           </div>
-          <div className="v136-kpi-sub">点击异常可直达主甘特图推进 T0–T3 闭环并回写 <TermTip term="MTTR" label="MTTR" /></div>
+          <div className="v136-kpi-sub">点击异常可直达甘特图推进故障闭环并统计<TermTip term="MTTR" label="平均修复时长" /></div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">外部情报动态追踪</div>
@@ -319,8 +319,16 @@ export default function DecisionCenterPage() {
                       <div style={{ fontWeight: 600, color: '#0f172a' }}>{r.title}</div>
                       <div style={{ fontSize: 11.5, color: '#64748b' }}>{r.detail}</div>
                     </td>
-                    <td className="num tnum" style={{ fontWeight: 600 }}>
-                      {r.salesImpactYuan > 0 ? `¥${fmtNum(r.salesImpactYuan)}` : '—'}
+                    <td
+                      className="num tnum"
+                      style={{ fontWeight: 600 }}
+                      title={r.salesImpactYuan > 0 ? `精确金额：¥${fmtNum(r.salesImpactYuan)}` : undefined}
+                    >
+                      {r.salesImpactYuan >= 10000
+                        ? `¥${(r.salesImpactYuan / 10000).toFixed(1)}万`
+                        : r.salesImpactYuan > 0
+                          ? `¥${fmtNum(r.salesImpactYuan)}`
+                          : '—'}
                     </td>
                     <td>
                       <button type="button" className="btn btn-xs btn-ghost" onClick={() => navigate(r.targetPath)}>

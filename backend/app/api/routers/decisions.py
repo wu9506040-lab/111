@@ -136,18 +136,32 @@ def intel_feed(
     risk: str = "",
     limit: int = 40,
 ) -> Any:
+    from backend.app.db.cache import cached_read
+
     try:
         with db_session() as conn:
-            return ok(industry_intel.get_feed(conn, force=force, category=category, risk=risk, limit=limit))
+            if force:
+                return ok(industry_intel.get_feed(conn, force=True, category=category, risk=risk, limit=limit))
+            res = cached_read(
+                conn,
+                "intel_feed",
+                (category, risk, int(limit)),
+                lambda: industry_intel.get_feed(conn, force=False, category=category, risk=risk, limit=limit),
+                ttl_sec=60.0,
+            )
+            return ok(res)
     except ValueError as exc:
         return err("INTEL_FEED_ERROR", str(exc), 422)
 
 
 @router.post("/intel/refresh")
 def intel_refresh(_user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS))) -> Any:
+    from backend.app.db.cache import bump_write_version
+
     try:
         with db_session() as conn:
             industry_intel.refresh_intel(conn, force=True)
+            bump_write_version(conn)
             return ok(industry_intel.get_feed(conn, force=False))
     except ValueError as exc:
         return err("INTEL_REFRESH_ERROR", str(exc), 422)

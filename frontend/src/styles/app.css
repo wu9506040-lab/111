@@ -8914,3 +8914,31 @@ body {
   border-color: #ef4444;
   color: #b91c1c;
 }
+
+/* === v14.11 Deep QA Polish: KPI card container-query anti-overlap & SOP bottom clearance === */
+.v3-kpi-flow-card {
+  container-type: inline-size;
+}
+.v3-kpi-main-row {
+  overflow: hidden;
+}
+@container (max-width: 295px) {
+  .v3-kpi-big {
+    font-size: 20px;
+  }
+  .v3-kpi-pill {
+    font-size: 10.5px;
+    padding: 2px 6px;
+  }
+}
+@container (max-width: 272px) {
+  .v3-kpi-viz {
+    display: none;
+  }
+}
+.v3-sop-decision {
+  padding-bottom: 8px;
+}
+.v3-sop-decision .v3-calc-actions {
+  margin-top: 16px;
+}

@@ -992,7 +992,7 @@ export default function CockpitPage() {
       pillTone: bnLoadPct > 100 ? 'risk' : bnLoadPct >= 80 ? 'warn' : 'ok',
       subLine: (
         <>
-          瓶颈 {bnLineName} · 14天均载 {kpis.aps_load_pct}% · 换线/<TermTip term="CIP" label="清洗" /> {setupCipH}h
+          瓶颈 {bnLineName} · 均载 {kpis.aps_load_pct}% · <TermTip term="CIP" label="换线清洗" /> {setupCipH}h
         </>
       ),
       footTag: '14天排程负荷',

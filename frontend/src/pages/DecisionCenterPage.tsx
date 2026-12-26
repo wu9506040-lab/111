@@ -169,7 +169,7 @@ export default function DecisionCenterPage() {
         const tags: string[] = [];
         if (isShortage) tags.push(kitStr.includes('部分') ? '部分齐套' : '缺料阻塞');
         if (isDelayed) tags.push(it.status === '排不下' ? '产能溢出' : '交期延期');
-        if (isQms) tags.push('QMS 隔离');
+        if (isQms) tags.push('质检隔离');
         else if (it.secondary_conflict_names?.length) tags.push('硬约束冲突');
 
         const details: string[] = [

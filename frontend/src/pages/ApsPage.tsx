@@ -2218,6 +2218,24 @@ export default function ApsPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [canUndo, opBusy]);
 
+  useEffect(() => {
+    let active = true;
+    apiGet<{
+      green: { today_count: number; headline: string };
+      yellow: { pending_count: number };
+      red: { alert_count: number };
+    }>('/autonomy/zone-summary', { factory })
+      .then((res) => {
+        if (active) setAutonomyZones(res);
+      })
+      .catch(() => {
+        if (active) setAutonomyZones(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [factory, refreshTick]);
+
   if (loading && !effectiveData) {
     return <div className="empty-state"><div>正在求解 14 天有限产能双层车间甘特图…</div></div>;
   }
@@ -2799,24 +2817,6 @@ export default function ApsPage() {
       </div>
     );
   }
-
-  useEffect(() => {
-    let active = true;
-    apiGet<{
-      green: { today_count: number; headline: string };
-      yellow: { pending_count: number };
-      red: { alert_count: number };
-    }>('/autonomy/zone-summary', { factory })
-      .then((res) => {
-        if (active) setAutonomyZones(res);
-      })
-      .catch(() => {
-        if (active) setAutonomyZones(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [factory, refreshTick]);
 
   async function handleApplySmartBatching() {
     setSmartBatchBusy(true);

@@ -28,6 +28,7 @@ async function loginApi(request: APIRequestContext): Promise<string> {
 async function authenticatePage(page: Page, request: APIRequestContext): Promise<string> {
   const token = await loginApi(request);
   await page.addInitScript((tok: string) => {
+    window.localStorage.setItem('platform_auth_token', tok);
     window.localStorage.setItem('platform_session_token', tok);
     window.localStorage.setItem('smart_mfg_token', tok);
   }, token);

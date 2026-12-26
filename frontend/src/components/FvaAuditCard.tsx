@@ -103,7 +103,7 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <h3 style={{ margin: 0, fontSize: 14.5, fontWeight: 700, color: '#0f172a' }}>
-              FVA 历史复盘与未来采纳策略（AI 预测 vs 人工调整）
+              调优增益历史复盘与未来采纳策略（AI 预测 vs 人工调整）
             </h3>
             <span className={`pill ${s.avg_fva_pp >= 0 ? 'ok' : 'warn'}`} style={{ fontSize: 11 }}>
               综合分 {fmtNum(s.fva_score, 1)} · 净改善 {s.avg_fva_pp >= 0 ? '+' : ''}{fmtNum(s.avg_fva_pp, 2)} pp

@@ -485,7 +485,7 @@ export default function InventoryKittingPage() {
             查看产销平衡
           </button>
           <button type="button" className="btn btn-sm btn-primary" onClick={() => navigate('/aps')}>
-            去排程处理缺料/QMS →
+            去排程处理缺料/质检 →
           </button>
         </div>
       </div>
@@ -514,13 +514,13 @@ export default function InventoryKittingPage() {
           <TraceNumber traceRef="kitting:all:main">
             <span className={`pill ${truthSummary.true_shortage_count > 0 ? 'pill-warn' : 'pill-ok'}`}>真缺料 {truthSummary.true_shortage_count} 项</span>
           </TraceNumber>
-          <span className={`pill ${truthSummary.qms_blocked_mo_count > 0 ? 'pill-err' : 'pill-ok'}`}>QMS 隔离拦截 {truthSummary.qms_blocked_mo_count} 单</span>
+          <span className={`pill ${truthSummary.qms_blocked_mo_count > 0 ? 'pill-err' : 'pill-ok'}`}>质检隔离拦截 {truthSummary.qms_blocked_mo_count} 单</span>
           <span className={`pill ${truthSummary.scheduled_kitted_eta_conflict_count === 0 ? 'pill-ok' : 'pill-err'}`}>
             ETA 冲突 {truthSummary.scheduled_kitted_eta_conflict_count} 单
           </span>
           {truthSummary.fefo_enabled && <span className="pill pill-info">原料先到期先领已启用</span>}
           <button type="button" className="btn btn-sm" style={{ marginLeft: 'auto', fontSize: 11.5 }} onClick={() => void openFefoPreview()}>
-            查看 FEFO 批次
+            查看批次明细
           </button>
           <button type="button" className="btn btn-sm btn-primary" style={{ fontSize: 11.5 }} disabled={scanBusy} onClick={() => void handleScanNearExpiry()}>
             {scanBusy ? '扫描中…' : '扫描临期处置分支'}
@@ -579,7 +579,7 @@ export default function InventoryKittingPage() {
                       : k === 'partial'
                         ? `部分(${partialJobs.length})`
                         : k === 'qms'
-                          ? `QMS隔离(${qmsJobs.length})`
+                          ? `质检隔离(${qmsJobs.length})`
                           : `齐套(${fullKittedJobs.length})`}
                 </button>
               ))}
@@ -677,12 +677,12 @@ export default function InventoryKittingPage() {
               <table className="v136-table">
                 <thead>
                   <tr>
-                    <th>原料 / 供应商</th>
-                    <th className="num">在库 / 在途</th>
-                    <th className="num">安全库存</th>
-                    <th className="num">真实净缺口</th>
-                    <th>真相状态</th>
-                    <th>先到期先出 / 处置</th>
+                    <th style={{ whiteSpace: 'nowrap' }}>原料 / 供应商</th>
+                    <th className="num" style={{ whiteSpace: 'nowrap' }}>在库 / 在途</th>
+                    <th className="num" style={{ whiteSpace: 'nowrap' }}>安全库存</th>
+                    <th className="num" style={{ whiteSpace: 'nowrap' }}>真实净缺口</th>
+                    <th style={{ whiteSpace: 'nowrap' }}>真相状态</th>
+                    <th style={{ whiteSpace: 'nowrap' }}>先到期先出 / 处置</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -716,7 +716,7 @@ export default function InventoryKittingPage() {
                           )}
                           {qmsQty > 0 && (
                             <div style={{ fontSize: 10.5, color: '#7c3aed', fontWeight: 600, marginTop: 2 }}>
-                              QMS 隔离 {fmtNum(qmsQty)} {m.unit || ''}
+                              质检隔离 {fmtNum(qmsQty)} {m.unit || ''}
                             </div>
                           )}
                         </td>

@@ -389,7 +389,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
     { key: 'secondary', label: '模具/技能工池', badge: secRes.conflict_count ?? 0 },
     { key: 'bom', label: 'BOM 先序与转运批', badge: `${bomPrec.total_transfer_batch_saved_hours ?? 0}h` },
     { key: 'buffers', label: '冷库/暂存上限', badge: buffers.overflow_buffer_count ?? 0 },
-    { key: 'qms', label: 'QMS 隔离与报废补单', badge: qmsScrap.active_hold_count ?? 0 },
+    { key: 'qms', label: '质检隔离与报废补单', badge: qmsScrap.active_hold_count ?? 0 },
     { key: 'subcontract', label: '委外日历与截单', badge: subcontract.vendor_count ?? 0 },
   ];
 

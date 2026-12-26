@@ -1463,13 +1463,13 @@ def _compute_cockpit_overview(
     _ts_true_short = int(truth_summary.get("true_shortage_count") or 0)
     _ts_in_transit = int(truth_summary.get("in_transit_covered_count") or 0)
     _ts_qms_cnt = int(truth_summary.get("qms_blocked_mo_count") or 0)
-    if material_gap_orders > 0 or _ts_true_short > 0 or _ts_qms_cnt > 0:
+    if material_gap_orders > 0 or _ts_qms_cnt > 0:
         affected_qty = material_gap_units
         if truth_summary:
-            mat_title = f"{material_gap_orders} 张工单待解（真缺料 {_ts_true_short} 项 · QMS 隔离 {_ts_qms_cnt} 单）"
+            mat_title = f"{material_gap_orders} 张工单待解（真缺料 {_ts_true_short} 项 · 质检隔离 {_ts_qms_cnt} 单）"
             mat_detail = (
                 f"在途已覆盖消除 {_ts_in_transit} 项假缺料；当前真缺料 {_ts_true_short} 项"
-                f"（首要 {scarce_name or '关键料'}）、QMS 质量隔离拦截 {_ts_qms_cnt} 单；"
+                f"（首要 {scarce_name or '关键料'}）、质检隔离拦截 {_ts_qms_cnt} 单；"
                 f"建议催检放行隔离批次或启用替代料"
             )
         else:

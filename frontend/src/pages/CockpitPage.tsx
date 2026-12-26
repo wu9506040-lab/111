@@ -317,6 +317,31 @@ export default function CockpitPage() {
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState('');
   const [fallbackLineBars, setFallbackLineBars] = useState<{ line_code: string; line_name: string; load_pct: number }[]>([]);
+  const [visibleKpis, setVisibleKpis] = useState<string[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('cockpit_visible_kpis_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed.map(String);
+      }
+    } catch {
+      // ignore storage read error
+    }
+    return ['sales', 'inventory', 'production', 'delivery'];
+  });
+  const [kpiPickerOpen, setKpiPickerOpen] = useState(false);
+  const toggleKpiKey = (k: string) => {
+    setVisibleKpis((prev) => {
+      const exists = prev.includes(k);
+      const next = exists ? (prev.length > 1 ? prev.filter((x) => x !== k) : prev) : [...prev, k];
+      try {
+        window.localStorage.setItem('cockpit_visible_kpis_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage write error
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!data) return;
@@ -985,32 +1010,6 @@ export default function CockpitPage() {
   const gaugeDash = Number((gaugeArcLen * otifRatio).toFixed(1));
   const gaugeColor = fillRate >= kpis.fill_target_pct ? '#10b981' : fillRate >= kpis.fill_target_pct - 6 ? '#f59e0b' : '#ef4444';
 
-  const [visibleKpis, setVisibleKpis] = useState<string[]>(() => {
-    try {
-      const saved = window.localStorage.getItem('cockpit_visible_kpis_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed.map(String);
-      }
-    } catch {
-      // ignore storage read error
-    }
-    return ['sales', 'inventory', 'production', 'delivery'];
-  });
-  const [kpiPickerOpen, setKpiPickerOpen] = useState(false);
-  const toggleKpiKey = (k: string) => {
-    setVisibleKpis((prev) => {
-      const exists = prev.includes(k);
-      const next = exists ? (prev.length > 1 ? prev.filter((x) => x !== k) : prev) : [...prev, k];
-      try {
-        window.localStorage.setItem('cockpit_visible_kpis_v1', JSON.stringify(next));
-      } catch {
-        // ignore storage write error
-      }
-      return next;
-    });
-  };
-
   const kpiCards: {
     key: 'sales' | 'inventory' | 'production' | 'delivery' | 'prebuild' | 'forecast_quality';
     label: string;
@@ -1121,7 +1120,7 @@ export default function CockpitPage() {
       value: `${fillRate}%`,
       pillText: fillRate >= kpis.fill_target_pct ? '达标' : '待提升',
       pillTone: fillRate >= kpis.fill_target_pct ? 'ok' : fillRate >= kpis.fill_target_pct - 6 ? 'warn' : 'risk',
-      subLine: `履约金额 ¥${fmtNum(onTimeRevenueWan, 1)}万 · 准时 ${kpis.aps_on_time_jobs}/${kpis.aps_total_jobs}单 · 延迟预警 ${delayedOrdersCount}单`,
+      subLine: `履约金额 ¥${fmtNum(onTimeRevenueWan, 1)}万 · 准时 ${kpis.aps_on_time_jobs}/${kpis.aps_total_jobs}单 · 未准时 ${Math.max(0, (kpis.aps_total_jobs || 0) - (kpis.aps_on_time_jobs || 0))}单${delayedOrdersCount > 0 ? `（延期${delayedOrdersCount}）` : ''}`,
       footTag: '履约与交付',
       simulated: Boolean(simState.active && simState.affected.aps),
       hoverFormula: `OTIF = 准时就绪工单 ÷ 全量工单 = ${kpis.aps_on_time_jobs} ÷ ${kpis.aps_total_jobs}（目标 ≥ ${kpis.fill_target_pct}%）`,

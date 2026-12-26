@@ -464,7 +464,7 @@ export default function AutonomyBranchPanel() {
               <span className="pill pill-err tnum">{zoneSummary.red.alert_count} 项</span>
             </div>
             <div style={{ fontSize: 11.5, color: '#b91c1c', marginTop: 4 }}>
-              突发故障 {zoneSummary.red.bd_downtime_count} · QMS 隔离 {zoneSummary.red.qms_hold_count} · DDMRP 红区缺口 {zoneSummary.red.red_ddmrp_sku_count} SKU
+              突发故障 {zoneSummary.red.bd_downtime_count} · 质检隔离 {zoneSummary.red.qms_hold_count} · 安全库存红区缺口 {zoneSummary.red.red_ddmrp_sku_count} 款
             </div>
           </div>
         </div>

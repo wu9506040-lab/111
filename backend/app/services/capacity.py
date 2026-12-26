@@ -47,6 +47,20 @@ def _load_prebuild_policy(conn: sqlite3.Connection) -> tuple[int, bool]:
         return 2, True
 
 
+def _load_alt_line_policy(conn: sqlite3.Connection) -> tuple[bool, bool]:
+    """从统一共享策略读取同工艺跨线负载均衡与跨厂分流开关。"""
+    try:
+        from backend.app.services import planning_policy
+
+        pol = planning_policy.get_shared_policy(conn)["policy"]
+        return (
+            bool(pol.get("enable_alt_line_balancing", True)),
+            bool(pol.get("allow_cross_factory_balancing", False)),
+        )
+    except Exception:
+        return True, False
+
+
 def _warehouse_free_headroom(conn: sqlite3.Connection) -> float:
     """计算全网启用成品仓剩余可用库容（箱）；无仓数据时返回 inf 不误拦截。"""
     try:
@@ -95,9 +109,17 @@ def load_capacity_base(conn: sqlite3.Connection, *, factory: str | None = None) 
             (fac, fac),
         ).fetchall()
     }
+    from backend.app.services import rate_resolver
+
+    rate_ctx = rate_resolver.load_effective_rates(conn, factory="all", include_disabled=False)
     rates: dict[tuple[str, str], dict[str, Any]] = {}
     for r in conn.execute("SELECT * FROM sku_line_rates").fetchall():
-        rates[(str(r["sku_id"]), str(r["line_code"]))] = dict(r)
+        rd = dict(r)
+        sid_k, lc_k = str(rd["sku_id"]), str(rd["line_code"])
+        entry = (rate_ctx.get("by_pair") or {}).get((sid_k, lc_k))
+        if entry is not None:
+            rd["net_rate"] = entry["effective_rate"]
+        rates[(sid_k, lc_k)] = rd
 
     routes: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in conn.execute("SELECT * FROM routing_operations ORDER BY sku_id, op_seq").fetchall():
@@ -115,13 +137,12 @@ def load_capacity_base(conn: sqlite3.Connection, *, factory: str | None = None) 
         lc = primary[0] if primary else str(sku.get("main_line") or (next(iter(lines.keys())) if lines else "L1"))
         if lc not in all_lines:
             lc = next(iter(lines.keys())) if lines else lc
-        rate = 0.0
-        if primary:
-            rate = float(primary[1].get("net_rate") or 0.0)
-        if rate <= 0 and (sid, lc) in rates:
-            rate = float(rates[(sid, lc)].get("net_rate") or 0.0)
-        if rate <= 0:
-            rate = float((all_lines.get(lc) or {}).get("net_rate") or 60.0)
+        rate = rate_resolver.resolve_rate(
+            rate_ctx,
+            sid,
+            lc,
+            fallback_line_rate=float((all_lines.get(lc) or {}).get("net_rate") or 60.0),
+        )
         routes[sid] = [
             {
                 "sku_id": sid,
@@ -138,20 +159,37 @@ def load_capacity_base(conn: sqlite3.Connection, *, factory: str | None = None) 
                 "is_primary": 1,
             }
         ]
-    # 为每条路线补齐有效 rate
+    # 为每条路线补齐三层联动有效 rate
     for sid, ops in routes.items():
         for op in ops:
             lc = str(op.get("line_code") or "")
-            rec = rates.get((sid, lc))
-            rate = float(op.get("std_rate") or 0.0)
-            if rate <= 0 and rec:
-                rate = float(rec.get("net_rate") or 0.0)
-            if rate <= 0:
-                rate = float((all_lines.get(lc) or {}).get("net_rate") or 60.0)
+            pair_entry = (rate_ctx.get("by_pair") or {}).get((sid, lc))
+            if str(op.get("op_name") or "") == "主工序（默认）" and pair_entry is not None:
+                rate = float(pair_entry["effective_rate"])
+            else:
+                rate = float(op.get("std_rate") or 0.0)
+                if rate <= 0 and pair_entry is not None:
+                    rate = float(pair_entry["effective_rate"])
+                if rate <= 0:
+                    rate = rate_resolver.resolve_rate(
+                        rate_ctx,
+                        sid,
+                        lc,
+                        fallback_line_rate=float((all_lines.get(lc) or {}).get("net_rate") or 60.0),
+                    )
             op["_rate"] = max(1.0, rate)
             op["line_code"] = lc
 
-    return {"lines": lines, "all_lines": all_lines, "skus": skus, "routes": routes, "rates": rates, "factory": fac}
+    return {
+        "lines": lines,
+        "all_lines": all_lines,
+        "skus": skus,
+        "routes": routes,
+        "rates": rates,
+        "alt_lines_by_sku": rate_ctx.get("by_sku") or {},
+        "rate_ctx": rate_ctx,
+        "factory": fac,
+    }
 
 
 def _calendar_map(conn: sqlite3.Connection, weeks: set[str]) -> dict[tuple[str, str], dict[str, Any]]:
@@ -185,8 +223,10 @@ def compute_capacity(
     prebuild_weeks: int | None = None,
     enable_prebuild: bool | None = None,
     warehouse_headroom_cases: float | None = None,
+    enable_alt_line_balancing: bool | None = None,
+    allow_cross_factory_balancing: bool | None = None,
 ) -> dict[str, Any]:
-    """按 SKU 完整工艺路线折算标准工时并按产线独立计算有限产能后再求和，并支持跨周真实提前备库（Pre-build）。
+    """按 SKU 完整工艺路线折算标准工时并按产线独立计算有限产能后再求和，支持跨周真实提前备库与同工艺跨线负载均衡。
 
     demands 每行须含 sku_id, week_start, qty（箱）。
     availability_override: {(period_key, line_code): (available_hours, design_hours)}，用于月度/自定义周期聚合。
@@ -196,9 +236,13 @@ def compute_capacity(
     all_lines = b["all_lines"]
     skus = b["skus"]
     routes = b["routes"]
+    alt_lines_by_sku = b.get("alt_lines_by_sku") or {}
     fac = b["factory"]
 
     pol_pb_weeks, enable_shelf_life_ctrl = _load_prebuild_policy(conn)
+    pol_alt_en, pol_cross_fac = _load_alt_line_policy(conn)
+    eff_alt_enabled = pol_alt_en if enable_alt_line_balancing is None else bool(enable_alt_line_balancing)
+    eff_cross_fac = pol_cross_fac if allow_cross_factory_balancing is None else bool(allow_cross_factory_balancing)
     if enable_prebuild is False or availability_override is not None:
         eff_pb_weeks = 0
     elif prebuild_weeks is not None:
@@ -422,6 +466,11 @@ def compute_capacity(
             "effective_supply_qty": planned_cases,
             "net_gap_after_prebuild": gap_cases,
             "prebuild_details": [],
+            "alt_line_resolved_qty": 0.0,
+            "alt_line_hours": 0.0,
+            "alt_line_details": [],
+            "net_gap_after_balance": gap_cases,
+            "effective_supply_after_balance": planned_cases,
             "lines": line_rows,
             "sku_demand": {k: round(v, 1) for k, v in sku_qty.items()},
             "sku_cap_detail": sku_cap_detail,
@@ -653,12 +702,202 @@ def compute_capacity(
                 det["effective_supply_qty"] = s_eff_sup
                 det["net_gap_after_prebuild"] = round(max(0.0, float(det["demand_qty"]) - s_eff_sup), 2)
 
+    # Pillar 1 Waterfall Layer 2：同工艺兼容产线负载均衡（Alternative Routing Load Balancing）
+    # 严守 WP-11 不变量：保留 bottleneck_gap_cases 与 net_gap_after_prebuild 原语义，新增 alt_line_resolved_qty 与 net_gap_after_balance。
+    all_alt_transfers: list[dict[str, Any]] = []
+    if eff_alt_enabled and alt_lines_by_sku:
+        for ws in sorted_weeks:
+            w = week_out[ws]
+            sku_detail_w = w["sku_cap_detail"]
+            gap_skus_w = [
+                (sid, float(det.get("net_gap_after_prebuild") if det.get("net_gap_after_prebuild") is not None else det.get("bottleneck_gap_cases") or 0.0))
+                for sid, det in sku_detail_w.items()
+            ]
+            gap_skus_w = [(sid, g) for sid, g in gap_skus_w if g > 1e-4]
+            gap_skus_w.sort(key=lambda item: (-item[1], item[0]))
+
+            week_transfers: list[dict[str, Any]] = []
+            line_map = {str(lr["line_code"]): lr for lr in w["lines"]}
+            alt_in_hours_by_line: dict[str, float] = defaultdict(float)
+            alt_in_cases_by_line: dict[str, float] = defaultdict(float)
+            week_alt_qty = 0.0
+            week_alt_hrs = 0.0
+
+            for sid, rem_gap in gap_skus_w:
+                sku_info = skus.get(sid) or {}
+                sku_fac = str(sku_info.get("factory_code") or "")
+                ops = routes.get(sid) or []
+                primary_lc = str(ops[0].get("line_code") or "") if ops else str(sku_info.get("main_line") or "")
+                # 仅对单工序（默认主线）且存在兼容备线的 SKU 进行同工艺跨线分流
+                if len(ops) > 1:
+                    sku_detail_w[sid]["alt_line_resolved_qty"] = 0.0
+                    sku_detail_w[sid]["net_gap_after_balance"] = round(rem_gap, 2)
+                    continue
+                candidates = [
+                    c for c in (alt_lines_by_sku.get(sid) or [])
+                    if str(c.get("line_code") or "") != primary_lc
+                    and str(c.get("line_code") or "") in lines
+                    and (eff_cross_fac or not sku_fac or str(c.get("factory_code") or "") == sku_fac)
+                ]
+                candidates.sort(
+                    key=lambda c: (
+                        0 if (sku_fac and str(c.get("factory_code") or "") == sku_fac) else 1,
+                        int(c.get("priority") or 99),
+                        -float(c.get("effective_rate") or 0.0),
+                        str(c.get("line_code") or ""),
+                    )
+                )
+                sku_alt_q = 0.0
+                for cand in candidates:
+                    if rem_gap <= 1e-4:
+                        break
+                    alt_lc = str(cand.get("line_code") or "")
+                    if alt_lc not in spare_h_map[ws]:
+                        av_a, ds_a = _line_hours(alt_lc, ws)
+                        avail_h_map[ws][alt_lc] = av_a
+                        design_h_map[ws][alt_lc] = ds_a
+                        base_req_h_map[ws][alt_lc] = 0.0
+                        spare_h_map[ws][alt_lc] = av_a
+                    spare_h = max(0.0, float(spare_h_map[ws].get(alt_lc, 0.0)))
+                    if spare_h <= 1e-4:
+                        continue
+                    alt_rate = max(1.0, float(cand.get("effective_rate") or 60.0))
+                    xfer_q = min(rem_gap, spare_h * alt_rate)
+                    if xfer_q <= 1e-4:
+                        continue
+                    xfer_h = xfer_q / alt_rate
+                    spare_h_map[ws][alt_lc] = max(0.0, spare_h - xfer_h)
+                    alt_in_hours_by_line[alt_lc] += xfer_h
+                    alt_in_cases_by_line[alt_lc] += xfer_q
+                    rem_gap -= xfer_q
+                    sku_alt_q += xfer_q
+                    week_alt_qty += xfer_q
+                    week_alt_hrs += xfer_h
+                    xfer_rec = {
+                        "week": ws,
+                        "sku_id": sid,
+                        "from_line": primary_lc,
+                        "to_line": alt_lc,
+                        "to_line_name": str(cand.get("line_name") or (lines.get(alt_lc) or {}).get("line_name") or alt_lc),
+                        "process_code": str(cand.get("process_code") or ""),
+                        "qty": round(xfer_q, 1),
+                        "hours": round(xfer_h, 2),
+                        "target_rate": round(alt_rate, 2),
+                        "same_factory": bool(sku_fac and str(cand.get("factory_code") or "") == sku_fac),
+                    }
+                    week_transfers.append(xfer_rec)
+                    all_alt_transfers.append(xfer_rec)
+
+                sku_detail_w[sid]["alt_line_resolved_qty"] = round(sku_alt_q, 2)
+                sku_detail_w[sid]["net_gap_after_balance"] = round(max(0.0, rem_gap), 2)
+
+            for sid, det in sku_detail_w.items():
+                if "alt_line_resolved_qty" not in det:
+                    det["alt_line_resolved_qty"] = 0.0
+                    det["net_gap_after_balance"] = round(
+                        float(det.get("net_gap_after_prebuild") if det.get("net_gap_after_prebuild") is not None else det.get("bottleneck_gap_cases") or 0.0),
+                        2,
+                    )
+
+            for lc, x_h in alt_in_hours_by_line.items():
+                if x_h <= 1e-6:
+                    continue
+                x_q = alt_in_cases_by_line[lc]
+                if lc not in line_map:
+                    av_l = avail_h_map[ws].get(lc, 0.0)
+                    ds_l = design_h_map[ws].get(lc, av_l)
+                    line_map[lc] = {
+                        "line_code": lc,
+                        "line_name": str((lines.get(lc) or all_lines.get(lc) or {}).get("line_name") or lc),
+                        "required_hours": 0.0,
+                        "used_hours": 0.0,
+                        "prebuild_hours": 0.0,
+                        "prebuild_cases": 0.0,
+                        "total_hours_with_prebuild": 0.0,
+                        "spare_hours": round(av_l, 2),
+                        "available_hours": round(av_l, 2),
+                        "design_hours": round(ds_l, 2),
+                        "load_pct_before_prebuild": 0.0,
+                        "load_pct": 0.0,
+                        "equivalent_cases": 0.0,
+                        "planned_cases": 0.0,
+                        "gap_cases": 0.0,
+                        "mix_qty": 0.0,
+                        "op_count": 0,
+                    }
+                lr = line_map[lc]
+                av_l = float(lr["available_hours"] or 0.0)
+                new_used = min(av_l, float(lr["used_hours"] or 0.0) + x_h) if av_l > 0 else float(lr["used_hours"] or 0.0) + x_h
+                lr["alt_in_hours"] = round(x_h, 2)
+                lr["alt_in_cases"] = round(x_q, 1)
+                lr["used_hours"] = round(new_used, 2)
+                lr["spare_hours"] = round(max(0.0, float(spare_h_map[ws].get(lc, 0.0))), 2)
+                lr["load_pct_after_balance"] = round((new_used / av_l) * 100.0, 1) if av_l > 0 else 0.0
+
+            w["lines"] = sorted(line_map.values(), key=lambda lr: _natural_line_key(lr["line_code"]))
+            w["alt_line_resolved_qty"] = round(week_alt_qty, 1)
+            w["alt_line_hours"] = round(week_alt_hrs, 2)
+            w["alt_line_details"] = week_transfers
+            base_net_gap = float(w.get("net_gap_after_prebuild") if w.get("net_gap_after_prebuild") is not None else w.get("bottleneck_gap_cases") or 0.0)
+            w["net_gap_after_balance"] = round(max(0.0, base_net_gap - week_alt_qty), 1)
+            w["effective_supply_after_balance"] = round(
+                min(float(w["demand_qty"]), float(w.get("effective_supply_qty") or w["planned_output_cases"]) + week_alt_qty),
+                1,
+            )
+    else:
+        for w in week_out.values():
+            w["alt_line_resolved_qty"] = 0.0
+            w["alt_line_hours"] = 0.0
+            w["alt_line_details"] = []
+            w["net_gap_after_balance"] = round(
+                float(w.get("net_gap_after_prebuild") if w.get("net_gap_after_prebuild") is not None else w.get("bottleneck_gap_cases") or 0.0),
+                1,
+            )
+            w["effective_supply_after_balance"] = round(float(w.get("effective_supply_qty") or w["planned_output_cases"]), 1)
+
     agg_hours = sum(v["demand_hours"] for v in week_out.values())
     agg_weighted = round((agg_hours / agg_factory_avail_hours) * 100.0, 1) if agg_factory_avail_hours > 0 else 0.0
     total_pb_qty = round(sum(float(v.get("prebuild_in_qty") or 0.0) for v in week_out.values()), 1)
     total_pb_hrs = round(sum(float(v.get("prebuild_in_hours") or 0.0) for v in week_out.values()), 2)
     raw_total_gap = round(sum(float(v.get("bottleneck_gap_cases") or 0.0) for v in week_out.values()), 1)
     net_total_gap = round(sum(float(v.get("net_gap_after_prebuild") or 0.0) for v in week_out.values()), 1)
+    total_alt_qty = round(sum(float(v.get("alt_line_resolved_qty") or 0.0) for v in week_out.values()), 1)
+    total_alt_hrs = round(sum(float(v.get("alt_line_hours") or 0.0) for v in week_out.values()), 2)
+    net_bal_gap = round(sum(float(v.get("net_gap_after_balance") or 0.0) for v in week_out.values()), 1)
+
+    grouped_pairs: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for rec in all_alt_transfers:
+        gk = (str(rec["from_line"]), str(rec["to_line"]), str(rec["process_code"]))
+        if gk not in grouped_pairs:
+            grouped_pairs[gk] = {
+                "from_line": gk[0],
+                "to_line": gk[1],
+                "to_line_name": str(rec["to_line_name"]),
+                "process_code": gk[2],
+                "same_factory": bool(rec["same_factory"]),
+                "total_qty": 0.0,
+                "total_hours": 0.0,
+                "skus": set(),
+            }
+        grouped_pairs[gk]["total_qty"] += float(rec["qty"])
+        grouped_pairs[gk]["total_hours"] += float(rec["hours"])
+        grouped_pairs[gk]["skus"].add(str(rec["sku_id"]))
+    top_transfers = sorted(
+        [
+            {
+                "from_line": v["from_line"],
+                "to_line": v["to_line"],
+                "to_line_name": v["to_line_name"],
+                "process_code": v["process_code"],
+                "same_factory": v["same_factory"],
+                "total_qty": round(v["total_qty"], 1),
+                "total_hours": round(v["total_hours"], 2),
+                "sku_count": len(v["skus"]),
+            }
+            for v in grouped_pairs.values()
+        ],
+        key=lambda x: -x["total_qty"],
+    )
     return {
         "weeks": week_out,
         "aggregate": {
@@ -670,6 +909,9 @@ def compute_capacity(
             "prebuild_total_hours": total_pb_hrs,
             "raw_bottleneck_gap_qty": raw_total_gap,
             "net_gap_after_prebuild": net_total_gap,
+            "alt_line_resolved_qty": total_alt_qty,
+            "alt_line_total_hours": total_alt_hrs,
+            "net_gap_after_balance": net_bal_gap,
         },
         "prebuild_summary": {
             "enabled": can_prebuild,
@@ -682,6 +924,16 @@ def compute_capacity(
             "raw_total_gap": raw_total_gap,
             "net_gap_after_prebuild": net_total_gap,
             "details": all_prebuild_details,
+        },
+        "balance_summary": {
+            "enabled": eff_alt_enabled,
+            "allow_cross_factory": eff_cross_fac,
+            "total_raw_gap": raw_total_gap,
+            "total_prebuild_resolved": round(max(0.0, raw_total_gap - net_total_gap), 1),
+            "total_alt_line_resolved": total_alt_qty,
+            "total_alt_line_hours": total_alt_hrs,
+            "net_gap_after_balance": net_bal_gap,
+            "top_transfers": top_transfers,
         },
         "base": b,
     }

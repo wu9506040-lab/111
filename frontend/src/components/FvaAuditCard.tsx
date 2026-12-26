@@ -19,6 +19,11 @@ interface FvaSkuRow {
 interface FvaAuditData {
   summary: {
     total_skus: number;
+    measured_sku_count?: number;
+    avg_wape_baseline?: number;
+    avg_wape_with_events?: number;
+    adopted_event_count?: number;
+    total_manual_overrides?: number;
     avg_fva_pp: number;
     avg_bias_pct: number;
     bias_direction: string;
@@ -32,6 +37,38 @@ interface FvaAuditData {
   sku_items?: FvaSkuRow[];
 }
 
+interface BiasDriverRow {
+  category?: string;
+  channel?: string;
+  before_qty: number;
+  adjust_qty: number;
+  capital_delta_yuan: number;
+}
+
+interface BiasCorrectionPreview {
+  factory: string;
+  version: string;
+  horizon_weeks: number;
+  bias_4w_pct: number;
+  threshold_pct: number;
+  damping_ratio: number;
+  triggered: boolean;
+  recommended_adjustment_pct: number;
+  before_8w_total: number;
+  after_8w_total: number;
+  excess_cases_8w: number;
+  freed_capital_yuan: number;
+  category_drivers: BiasDriverRow[];
+  channel_drivers: BiasDriverRow[];
+  active_correction?: {
+    correction_id: string;
+    adjustment_pct: number;
+    freed_capital_yuan: number;
+    excess_cases_8w: number;
+    applied_at: string;
+  } | null;
+}
+
 interface FvaAuditCardProps {
   onInspectSku?: (skuId: string) => void;
 }
@@ -39,16 +76,58 @@ interface FvaAuditCardProps {
 export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
   const { factory, refreshTick, refreshAll, pushToast, currentUser } = useAppContext();
   const [data, setData] = useState<FvaAuditData | null>(null);
+  const [biasPreview, setBiasPreview] = useState<BiasCorrectionPreview | null>(null);
+  const [biasBusy, setBiasBusy] = useState<boolean>(false);
+  const [showBiasDrivers, setShowBiasDrivers] = useState<boolean>(false);
   const [expanded, setExpanded] = useState(false);
   const [showAllNeg, setShowAllNeg] = useState(false);
   const [showAllPos, setShowAllPos] = useState(false);
   const [adoptingSku, setAdoptingSku] = useState<string>('');
 
   useEffect(() => {
-    apiGet<FvaAuditData>(`/demand/fva-audit?factory=${encodeURIComponent(factory || 'all')}`)
+    const fq = encodeURIComponent(factory || 'all');
+    apiGet<FvaAuditData>(`/demand/fva-audit?factory=${fq}`)
       .then((res) => setData(res || null))
       .catch(() => setData(null));
+    apiGet<BiasCorrectionPreview>(`/demand/bias-correction/preview?factory=${fq}`)
+      .then((res) => setBiasPreview(res || null))
+      .catch(() => setBiasPreview(null));
   }, [factory, refreshTick]);
+
+  async function handleApplyBiasCorrection() {
+    setBiasBusy(true);
+    try {
+      const res = await apiPost<{ correction_id: string; adjustment_pct: number; freed_capital_yuan: number }>(
+        '/demand/bias-correction/apply',
+        { factory: factory || 'all', actor: currentUser?.display_name || '需求计划主管' },
+      );
+      pushToast(
+        'ok',
+        `已执行偏差阻尼纠偏 ${res.adjustment_pct > 0 ? '+' : ''}${res.adjustment_pct}%（释资 ¥${fmtNum(res.freed_capital_yuan / 10000, 1)} 万，支持一键撤销）`,
+      );
+      refreshAll();
+    } catch (e: unknown) {
+      pushToast('err', `执行偏差纠偏失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setBiasBusy(false);
+    }
+  }
+
+  async function handleRevertBiasCorrection() {
+    setBiasBusy(true);
+    try {
+      const res = await apiPost<{ restored_rows: number }>(
+        '/demand/bias-correction/revert',
+        { factory: factory || 'all', actor: currentUser?.display_name || '需求计划主管' },
+      );
+      pushToast('ok', `已一键撤销偏差纠偏，精确还原 ${res.restored_rows} 条单品周度预测`);
+      refreshAll();
+    } catch (e: unknown) {
+      pushToast('err', `撤销偏差纠偏失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setBiasBusy(false);
+    }
+  }
 
   async function handleAdoptAi(row: FvaSkuRow) {
     setAdoptingSku(row.sku_id);
@@ -123,6 +202,107 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
           {expanded ? '收起对比明细' : '查看 AI vs 人工对比明细'}
         </button>
       </div>
+
+      {biasPreview && (biasPreview.triggered || biasPreview.active_correction) && (
+        <div
+          data-bias-correction-bar="1"
+          style={{
+            marginTop: 8,
+            padding: '8px 12px',
+            borderRadius: 8,
+            border: biasPreview.active_correction ? '1px solid #a7f3d0' : '1px solid #fde68a',
+            background: biasPreview.active_correction ? '#ecfdf5' : '#fffbeb',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+            fontSize: 12,
+          }}
+        >
+          <div style={{ color: biasPreview.active_correction ? '#065f46' : '#92400e', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {biasPreview.active_correction ? (
+              <>
+                <span className="pill ok" style={{ fontSize: 11 }}>已执行偏差纠偏</span>
+                <span>
+                  调幅 <b>{biasPreview.active_correction.adjustment_pct > 0 ? '+' : ''}{biasPreview.active_correction.adjustment_pct}%</b>
+                  {' '}· 未来 8 周少备 <b>{fmtNum(Math.abs(biasPreview.active_correction.excess_cases_8w), 0)}</b> 箱
+                  {' '}· 释资 <b>¥{fmtNum(Math.abs(biasPreview.active_correction.freed_capital_yuan) / 10000, 1)} 万</b>
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="pill warn" style={{ fontSize: 11 }}>
+                  慢性偏差 {biasPreview.bias_4w_pct > 0 ? '+' : ''}{biasPreview.bias_4w_pct}%
+                </span>
+                <span>
+                  {biasPreview.bias_4w_pct > 0 ? '持续乐观高估' : '持续保守低估'} → 预计未来 {biasPreview.horizon_weeks} 周
+                  {biasPreview.bias_4w_pct > 0 ? '多备' : '少备'} <b>{fmtNum(Math.abs(biasPreview.excess_cases_8w), 0)}</b> 箱
+                  （影响资金 <b>¥{fmtNum(Math.abs(biasPreview.freed_capital_yuan) / 10000, 1)} 万</b>）
+                  {biasPreview.category_drivers.slice(0, 2).length > 0 && (
+                    <span className="muted" style={{ marginLeft: 6 }}>
+                      主因：{biasPreview.category_drivers.slice(0, 2).map((d) => d.category).join('、')}
+                    </span>
+                  )}
+                </span>
+              </>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-xs"
+              data-bias-drivers-toggle="1"
+              onClick={() => setShowBiasDrivers((v) => !v)}
+            >
+              {showBiasDrivers ? '收起归因' : '查看归因'}
+            </button>
+            {biasPreview.active_correction ? (
+              <button
+                type="button"
+                className="btn btn-xs"
+                data-bias-revert-btn="1"
+                disabled={biasBusy}
+                onClick={() => void handleRevertBiasCorrection()}
+              >
+                {biasBusy ? '撤销中…' : '一键撤销纠偏'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-xs btn-primary"
+                data-bias-apply-btn="1"
+                disabled={biasBusy}
+                onClick={() => void handleApplyBiasCorrection()}
+              >
+                {biasBusy ? '纠偏中…' : `一键阻尼纠偏 (${biasPreview.recommended_adjustment_pct > 0 ? '+' : ''}${biasPreview.recommended_adjustment_pct}%)`}
+              </button>
+            )}
+          </div>
+          {showBiasDrivers && (
+            <div style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10, marginTop: 4, paddingTop: 8, borderTop: '1px dashed rgba(146,64,14,0.22)' }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 11.5, marginBottom: 4, color: '#334155' }}>品类影响 Top 4</div>
+                {biasPreview.category_drivers.slice(0, 4).map((d, i) => (
+                  <div key={d.category || i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, padding: '2px 0' }}>
+                    <span>{d.category}</span>
+                    <span className="tnum">{d.adjust_qty > 0 ? '+' : ''}{fmtNum(d.adjust_qty, 0)} 箱 · ¥{fmtNum(Math.abs(d.capital_delta_yuan) / 10000, 1)}万</span>
+                  </div>
+                ))}
+              </div>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 11.5, marginBottom: 4, color: '#334155' }}>渠道影响 Top 4</div>
+                {biasPreview.channel_drivers.slice(0, 4).map((d, i) => (
+                  <div key={d.channel || i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, padding: '2px 0' }}>
+                    <span>{d.channel}</span>
+                    <span className="tnum">{d.adjust_qty > 0 ? '+' : ''}{fmtNum(d.adjust_qty, 0)} 箱 · ¥{fmtNum(Math.abs(d.capital_delta_yuan) / 10000, 1)}万</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {expanded && (
         <>

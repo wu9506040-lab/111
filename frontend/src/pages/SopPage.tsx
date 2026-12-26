@@ -569,20 +569,23 @@ export default function SopPage() {
       const fcRows = (balanceData?.balance_trend || []).filter((pt) => pt.phase === 'forecast');
       const invByWk = new Map((balanceData?.inventory_trend || []).map((x) => [x.week, x]));
       const rows: (string | number)[][] = [
-        ['周次', `预测需求(${_uom})`, `有效产能(${_uom})`, `计划产出含备库(${_uom})`, `提前备库入(${_uom})`, `提前备库用(${_uom})`, `备库后净缺口(${_uom})`, `期末预计库存(${_uom})`, '全网可售天数', '平衡状态'],
+        ['周次', `预测需求(${_uom})`, `有效产能(${_uom})`, `计划产出含备库(${_uom})`, `提前备库入(${_uom})`, `提前备库用(${_uom})`, `同工艺跨线分流(${_uom})`, `均衡后净缺口(${_uom})`, `期末预计库存(${_uom})`, '全网可售天数', '平衡状态'],
         ...fcRows.map((pt) => {
           const pbIn = Math.round(Number(pt.prebuild_in_qty || 0));
           const pbUse = Math.round(Number(pt.prebuild_use_qty || 0));
-          const netGap = Math.round(Number(pt.net_gap_after_prebuild ?? pt.gap ?? 0));
+          const altQty = Math.round(Number(pt.alt_line_resolved_qty || 0));
+          const netGap = Math.round(Number(pt.net_gap_after_balance ?? pt.net_gap_after_prebuild ?? pt.gap ?? 0));
           const rawGap = Math.round(Number(pt.gap || 0));
           const invPt = invByWk.get(pt.week);
           const statusLabel = netGap > 0
             ? '净缺口需处置'
-            : rawGap > 0 && pbUse > 0
-              ? '提前备库已化解'
-              : pbIn > 0
-                ? '提前备库蓄水'
-                : '产销平衡';
+            : altQty > 0
+              ? '跨线均衡化解'
+              : rawGap > 0 && pbUse > 0
+                ? '提前备库已化解'
+                : pbIn > 0
+                  ? '提前备库蓄水'
+                  : '产销平衡';
           return [
             pt.week,
             Math.round(pt.forecast_need),
@@ -590,6 +593,7 @@ export default function SopPage() {
             Math.round(pt.planned_output_with_prebuild ?? pt.planned_output),
             pbIn,
             pbUse,
+            altQty,
             Math.max(0, netGap),
             invPt ? Math.round(invPt.inventory) : '',
             invPt?.network_dos_days ?? '',
@@ -968,8 +972,11 @@ export default function SopPage() {
         const totalDemand = Math.round(fcRows.reduce((a, r) => a + Number(r.forecast_need || 0), 0));
         const totalCap = Math.round(fcRows.reduce((a, r) => a + Number(r.effective_capacity || 0), 0));
         const totalPrebuildUse = Math.round(fcRows.reduce((a, r) => a + Number(r.prebuild_use_qty || 0), 0));
+        const totalAltResolved = Math.round(fcRows.reduce((a, r) => a + Number(r.alt_line_resolved_qty || 0), 0));
         const totalRawGap = Math.round(fcRows.reduce((a, r) => a + Number(r.gap || 0), 0));
-        const totalNetGap = Math.round(fcRows.reduce((a, r) => a + Number(r.net_gap_after_prebuild ?? r.gap ?? 0), 0));
+        const totalNetGap = Math.round(fcRows.reduce((a, r) => a + Number(r.net_gap_after_balance ?? r.net_gap_after_prebuild ?? r.gap ?? 0), 0));
+        const totalMitigated = totalPrebuildUse + totalAltResolved;
+        const topTransfers = balanceData?.balance_waterfall?.top_transfers || [];
         return (
           <div className="v1413-balance-wrap" data-sop-balance-panel="1">
             <div className="v3-sop-kpis">
@@ -989,22 +996,25 @@ export default function SopPage() {
                     {fmtNum(totalCap)} {_uom}
                   </TraceNumber>
                 </div>
-                <div className="v3-kpi-sub">按 12h/天工作制与产线稼动率核算</div>
+                <div className="v3-kpi-sub">按 12h/天工作制与三层工艺节拍核算</div>
               </div>
               <div className="card v3-kpi-card">
-                <div className="v3-kpi-label">提前备库自动化解</div>
-                <div className="v3-kpi-val tnum" style={{ color: '#047857' }}>+{fmtNum(totalPrebuildUse)} {_uom}</div>
-                <div className="v3-kpi-sub">原单线缺口 {fmtNum(totalRawGap)} {_uom} · 弹性区自动削峰</div>
+                <div className="v3-kpi-label">备库 + 跨线自动化解</div>
+                <div className="v3-kpi-val tnum" style={{ color: '#047857' }}>+{fmtNum(totalMitigated)} {_uom}</div>
+                <div className="v3-kpi-sub">
+                  原缺口 {fmtNum(totalRawGap)} · 备库 +{fmtNum(totalPrebuildUse)} · 跨线 +{fmtNum(totalAltResolved)}
+                  {topTransfers.length > 0 ? `（${topTransfers.slice(0, 2).map((t) => `${t.from_line}→${t.to_line}`).join('/')}）` : ''}
+                </div>
               </div>
               <div className="card v3-kpi-card">
-                <div className="v3-kpi-label">备库后净缺口（需人工拍板）</div>
+                <div className="v3-kpi-label">均衡后净缺口（需人工拍板）</div>
                 <div className="v3-kpi-val tnum" style={{ color: totalNetGap > 0 ? '#dc2626' : '#047857' }}>
-                  <TraceNumber traceRef="net_gap:all:main" title="点击查看 6 周提前备库后净缺口计算链">
+                  <TraceNumber traceRef="net_gap:all:main" title="点击查看备库与跨线分流后真实净缺口计算链">
                     {fmtNum(totalNetGap)} {_uom}
                   </TraceNumber>
                 </div>
                 <div className="v3-kpi-sub">
-                  {totalNetGap > 0 ? '突破仓容/保质期红线，建议瓶颈产线加班或外协' : '全部周次产销平衡，无需额外加班'}
+                  {totalNetGap > 0 ? '已吃满兼容线与弹性备库，建议瓶颈加班/外协' : '全部周次产销平衡，无需额外加班'}
                 </div>
               </div>
             </div>
@@ -1047,7 +1057,8 @@ export default function SopPage() {
                       <th className="num">有效产能 ({_uom})</th>
                       <th className="num">计划产出含备库 ({_uom})</th>
                       <th className="num">提前备库入 / 用</th>
-                      <th className="num">备库后净缺口 ({_uom})</th>
+                      <th className="num">同工艺跨线分流</th>
+                      <th className="num">均衡后净缺口 ({_uom})</th>
                       <th className="num">期末预计库存</th>
                       <th>平衡状态</th>
                       <th style={{ textAlign: 'right' }}>操作</th>
@@ -1057,16 +1068,20 @@ export default function SopPage() {
                     {fcRows.map((pt) => {
                       const pbIn = Math.round(Number(pt.prebuild_in_qty || 0));
                       const pbUse = Math.round(Number(pt.prebuild_use_qty || 0));
-                      const netGap = Math.round(Number(pt.net_gap_after_prebuild ?? pt.gap ?? 0));
+                      const altQty = Math.round(Number(pt.alt_line_resolved_qty || 0));
+                      const altRoutes = Array.from(new Set((pt.alt_line_transfers || []).map((t) => `${t.from_line}→${t.to_line}`))).slice(0, 2);
+                      const netGap = Math.round(Number(pt.net_gap_after_balance ?? pt.net_gap_after_prebuild ?? pt.gap ?? 0));
                       const rawGap = Math.round(Number(pt.gap || 0));
                       const invPt = invByWk.get(pt.week);
                       const statusLabel = netGap > 0
                         ? '净缺口需处置'
-                        : rawGap > 0 && pbUse > 0
-                          ? '提前备库已化解'
-                          : pbIn > 0
-                            ? '提前备库蓄水'
-                            : '产销平衡';
+                        : altQty > 0
+                          ? '跨线均衡化解'
+                          : rawGap > 0 && pbUse > 0
+                            ? '提前备库已化解'
+                            : pbIn > 0
+                              ? '提前备库蓄水'
+                              : '产销平衡';
                       const statusCls = netGap > 0 ? 'is-risk' : rawGap > 0 ? 'is-ok' : pbIn > 0 ? 'is-warn' : 'is-ok';
                       return (
                         <tr key={pt.week}>
@@ -1078,6 +1093,18 @@ export default function SopPage() {
                           </td>
                           <td className="num tnum" style={{ color: '#047857' }}>
                             {pbIn > 0 ? `+${fmtNum(pbIn)} 入` : ''}{pbIn > 0 && pbUse > 0 ? ' / ' : ''}{pbUse > 0 ? `${fmtNum(pbUse)} 用` : (pbIn === 0 ? '—' : '')}
+                          </td>
+                          <td className="num tnum" style={{ color: '#0369a1', whiteSpace: 'nowrap' }}>
+                            {altQty > 0 ? (
+                              <span>
+                                +{fmtNum(altQty)}
+                                {altRoutes.length > 0 && (
+                                  <span className="pill" style={{ marginLeft: 4, fontSize: 10, padding: '1px 5px', background: '#e0f2fe', color: '#075985' }}>
+                                    {altRoutes.join('/')}
+                                  </span>
+                                )}
+                              </span>
+                            ) : '—'}
                           </td>
                           <td className="num tnum" style={{ fontWeight: 700, color: netGap > 0 ? '#dc2626' : '#047857' }}>
                             {netGap > 0 ? fmtNum(netGap) : '0'}

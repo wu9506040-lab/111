@@ -796,6 +796,10 @@ def get_sku_line_rates(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
             if pcat and lcode:
                 compat_by_category[pcat].add(lcode)
 
+    from backend.app.services import rate_resolver
+
+    rates_ctx = rate_resolver.load_effective_rates(conn, factory="all", include_disabled=True)
+    pair_ctx = rates_ctx["by_pair"]
     rates_map: dict[str, dict[str, Any]] = {}
     for s in skus:
         sid = str(s["sku_id"])
@@ -825,7 +829,11 @@ def get_sku_line_rates(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
             if rec is not None and int(rec.get("is_enabled") if rec.get("is_enabled") is not None else 1) == 0:
                 continue
             is_primary = (lc == ml) or bool(rec and int(rec.get("is_primary") or 0) == 1)
-            if rec:
+            p_entry = pair_ctx.get((sid, lc))
+            if p_entry is not None:
+                net_rate = round(float(p_entry["effective_rate"]), 2)
+                eff_factor = round(float(p_entry["eff_factor"]), 3)
+            elif rec:
                 net_rate = round(float(rec["net_rate"] or linfo["net_rate"]), 2)
                 eff_factor = round(float(rec["eff_factor"] or 1.0), 3)
             else:

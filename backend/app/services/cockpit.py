@@ -42,6 +42,82 @@ def _compact_money(val: float) -> str:
     return f"{val:,.0f} 元"
 
 
+def _classify_region_from_location(location: str) -> str:
+    """从工厂地理描述（如 '广东省佛山市'、'江苏省苏州市'）推断所属大区（数据驱动，不写死厂名）。"""
+    loc = str(location or "").strip()
+    if not loc:
+        return ""
+    rules = (
+        ("华南", ("广东", "广西", "海南", "深圳", "广州", "东莞", "佛山", "珠海", "惠州", "中山", "南宁", "海口")),
+        ("华东", ("江苏", "浙江", "上海", "安徽", "福建", "江西", "苏州", "无锡", "杭州", "宁波", "嘉兴", "南京", "合肥", "厦门", "福州")),
+        ("华北", ("北京", "天津", "河北", "山西", "内蒙古", "山东", "石家庄", "太原", "济南", "青岛")),
+        ("东北", ("辽宁", "吉林", "黑龙江", "沈阳", "大连", "长春", "哈尔滨")),
+        ("西南", ("四川", "重庆", "云南", "贵州", "西藏", "成都", "昆明", "贵阳")),
+        ("华中", ("湖北", "湖南", "河南", "武汉", "长沙", "郑州")),
+        ("西北", ("陕西", "甘肃", "青海", "宁夏", "新疆", "西安", "兰州", "乌鲁木齐")),
+    )
+    for region, tokens in rules:
+        if any(tok in loc for tok in tokens):
+            return region
+    return ""
+
+
+def _resolve_factory_warehouses(conn: sqlite3.Connection, factory: str) -> list[dict[str, Any]]:
+    """解析指定工厂的供货拓扑分仓列表（优先读取 system_kv 覆盖，否则按工厂所在大区匹配活跃仓）。"""
+    all_whs = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT warehouse_code, warehouse_name, COALESCE(region, '') AS region, COALESCE(role, '') AS role "
+            "FROM warehouses WHERE COALESCE(is_active, 1) = 1 ORDER BY warehouse_code"
+        ).fetchall()
+    ]
+    fac = str(factory or "all").strip()
+    if fac == "all" or not all_whs:
+        return all_whs
+
+    # 1) 优先支持企业显式配置 factory_warehouse_topology（system_kv JSON: {"FS": ["WH-DG", ...]}）
+    try:
+        kv_row = conn.execute("SELECT val FROM system_kv WHERE k = 'factory_warehouse_topology'").fetchone()
+        if kv_row and kv_row["val"]:
+            topo = json.loads(str(kv_row["val"]))
+            if isinstance(topo, dict) and isinstance(topo.get(fac), list):
+                allowed = {str(x).strip().upper() for x in topo[fac] if str(x).strip()}
+                matched_kv = [w for w in all_whs if str(w["warehouse_code"]).upper() in allowed]
+                if matched_kv:
+                    return matched_kv
+    except Exception as exc:
+        _LOG.debug("factory_warehouse_topology kv read skipped: %s", exc)
+
+    # 2) 按工厂所在地匹配同大区仓 + 同编码仓（WH-{factory_code}）
+    fac_row = conn.execute(
+        "SELECT factory_code, COALESCE(location, '') AS location FROM factories WHERE factory_code = ?",
+        (fac,),
+    ).fetchone()
+    fac_region = _classify_region_from_location(str(fac_row["location"]) if fac_row else "")
+    matched = [
+        w for w in all_whs
+        if (fac_region and str(w.get("region") or "").strip() == fac_region)
+        or str(w["warehouse_code"]).upper() == f"WH-{fac.upper()}"
+    ]
+    if matched:
+        return matched
+
+    # 3) 兜底：若为全新/自定义企业无大区匹配，仅返回实际持有该厂 SKU 库存的活跃仓
+    held = {
+        str(r["warehouse_code"])
+        for r in conn.execute(
+            """
+            SELECT DISTINCT ws.warehouse_code
+            FROM warehouse_sku_stock ws
+            JOIN skus s ON s.sku_id = ws.sku_id
+            WHERE s.factory_code = ? AND COALESCE(ws.on_hand, 0) > 0
+            """,
+            (fac,),
+        ).fetchall()
+    }
+    return [w for w in all_whs if str(w["warehouse_code"]) in held] or all_whs
+
+
 def _anchor_monday(conn: sqlite3.Connection) -> date:
     """读取企业基准日（as_of_date，默认 2026-12-07 周一）作为滚动时间轴预测起点，避免跳周。"""
     row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
@@ -958,6 +1034,9 @@ def _compute_cockpit_overview(
             pb_buf = 0.0
             eff_sup = 0.0
             net_gap = 0.0
+            alt_res = 0.0
+            net_bal_gap = 0.0
+            alt_details = []
             p_src = "capacity_model"
             snap = {}
         else:
@@ -971,6 +1050,9 @@ def _compute_cockpit_overview(
             pb_buf = round(float(snap.get("prebuild_buffer_qty") or 0.0), 1)
             eff_sup = round(float(snap.get("effective_supply_qty") or planned), 1)
             net_gap = round(float(snap.get("net_gap_after_prebuild") if snap.get("net_gap_after_prebuild") is not None else gap), 1)
+            alt_res = round(float(snap.get("alt_line_resolved_qty") or 0.0), 1)
+            net_bal_gap = round(float(snap.get("net_gap_after_balance") if snap.get("net_gap_after_balance") is not None else net_gap), 1)
+            alt_details = snap.get("alt_line_details") or []
             p_src = "aps" if ws in aps_horizon_weeks and aps_qty_w > 0 else "rccp"
         p10 = 0.0
         p90 = 0.0
@@ -1003,6 +1085,9 @@ def _compute_cockpit_overview(
                 "prebuild_buffer_qty": pb_buf,
                 "effective_supply_qty": eff_sup,
                 "net_gap_after_prebuild": net_gap,
+                "alt_line_resolved_qty": alt_res,
+                "net_gap_after_balance": net_bal_gap,
+                "alt_line_transfers": alt_details[:8],
                 "demand_hours": float(snap.get("demand_hours") or 0.0),
                 "available_hours": float(snap.get("available_hours") or 0.0),
                 "bottleneck_line": str(snap.get("bottleneck_line") or ""),
@@ -1028,7 +1113,9 @@ def _compute_cockpit_overview(
         avg_week_need = sum(float(hist_sales.get(w, 0.0)) for w in history_weeks) / max(len(history_weeks), 1)
     safety_stock = round((avg_week_need / 7.0) * ss_days, 1)
 
-    # 识别当前 DOS 最紧张的瓶颈仓库（按工厂/品类真实分仓明细聚合）
+    # 识别当前 DOS 最紧张的瓶颈仓库（严格按工厂→区域仓供货拓扑过滤，杜绝佛山/苏州厂误报沈阳东北仓）
+    scoped_warehouses = _resolve_factory_warehouses(conn, fac)
+    scoped_wh_codes = {str(w["warehouse_code"]) for w in scoped_warehouses}
     _wh_oh: dict[str, float] = defaultdict(float)
     _wh_it: dict[str, float] = defaultdict(float)
     _wh_wk_dem: dict[str, float] = defaultdict(float)
@@ -1037,6 +1124,8 @@ def _compute_cockpit_overview(
         for _wl in (_p.get("warehouse_levels") or []):
             _wc = str(_wl.get("warehouse_code") or "")
             if not _wc:
+                continue
+            if fac != "all" and scoped_wh_codes and _wc not in scoped_wh_codes:
                 continue
             _wh_names[_wc] = str(_wl.get("warehouse_name") or _wc)
             _wh_oh[_wc] += float(_wl.get("on_hand") or 0.0)
@@ -1055,8 +1144,8 @@ def _compute_cockpit_overview(
         bn_wh_oh = _wh_oh[bn_wh_code]
         bn_wh_it = _wh_it[bn_wh_code]
     else:
-        bn_wh_code = ""
-        bn_wh_name = "全网汇总"
+        bn_wh_code = str(scoped_warehouses[0]["warehouse_code"]) if (fac != "all" and scoped_warehouses) else ""
+        bn_wh_name = str(scoped_warehouses[0]["warehouse_name"]) if (fac != "all" and scoped_warehouses) else "全网汇总"
         bn_wh_share = 1.0
         bn_wh_oh = on_hand_qty
         bn_wh_it = transit_qty
@@ -1206,6 +1295,9 @@ def _compute_cockpit_overview(
     forecast_points = [x for x in balance_trend if x["phase"] == "forecast"]
     if forecast_points:
         def _pt_net_gap(pt: dict[str, Any]) -> float:
+            nb = pt.get("net_gap_after_balance")
+            if nb is not None:
+                return float(nb)
             ng = pt.get("net_gap_after_prebuild")
             return float(ng if ng is not None else (pt.get("gap") or 0.0))
 
@@ -1215,6 +1307,7 @@ def _compute_cockpit_overview(
             net_gap_val = round(_pt_net_gap(point), 1)
             raw_gap_val = round(float(point["gap"] or 0.0), 1)
             pb_use_val = round(float(point.get("prebuild_use_qty") or 0.0), 1)
+            alt_res_val = round(float(point.get("alt_line_resolved_qty") or 0.0), 1)
             if kind == "gap" and net_gap_val <= 0:
                 continue
             demand = float(point["forecast_need"] or 0.0)
@@ -1230,13 +1323,18 @@ def _compute_cockpit_overview(
                 scenario = f"{point['label']} 所在周需求峰值为 {demand:,.0f} 箱，建议提前锁定 {bn_lc or '瓶颈产线'} 有效产能"
             else:
                 label = f"净缺口 {gap_pct:.1f}%"
+                parts: list[str] = []
+                if pb_use_val > 0:
+                    parts.append(f"提前备库化解 {pb_use_val:,.0f} 箱")
+                if alt_res_val > 0:
+                    parts.append(f"同工艺跨线分流化解 {alt_res_val:,.0f} 箱")
                 reason = (
-                    f"原始缺口 {raw_gap_val:,.0f} 箱，提前备库已化解 {pb_use_val:,.0f} 箱，仍余净缺口 {gap_val:,.0f} 箱"
-                    if pb_use_val > 0
+                    f"原始缺口 {raw_gap_val:,.0f} 箱，{'、'.join(parts)}，仍余净缺口 {gap_val:,.0f} 箱"
+                    if parts
                     else f"瓶颈产线 {bn_lc or '主线'} 负荷超限形成结构性缺口"
                 )
-                recommendation = f"对 {bn_lc or '瓶颈产线'} 安排周末加班或跨线分流保交付"
-                scenario = f"{point['label']} 所在周 {bn_lc or '瓶颈产线'} 提前备库后仍有 {gap_val:,.0f} 箱净缺口（占需求 {gap_pct:.1f}%），建议加班或跨线分流"
+                recommendation = f"对 {bn_lc or '瓶颈产线'} 安排周末加班或外协保交付"
+                scenario = f"{point['label']} 所在周 {bn_lc or '瓶颈产线'} 经备库与跨线均衡后仍有 {gap_val:,.0f} 箱净缺口（占需求 {gap_pct:.1f}%），建议加班或外协"
             events.append(
                 {
                     "kind": kind,
@@ -1249,6 +1347,7 @@ def _compute_cockpit_overview(
                     "gap": gap_val,
                     "raw_gap": raw_gap_val,
                     "prebuild_use_qty": pb_use_val,
+                    "alt_line_resolved_qty": alt_res_val,
                     "delta_pct": gap_pct if kind == "gap" else peak_over_pct,
                     "reason": reason,
                     "recommendation": recommendation,
@@ -1416,19 +1515,30 @@ def _compute_cockpit_overview(
         gap_units = abs(float(gap_event["gap"]))
         raw_gap_units = abs(float(gap_event.get("raw_gap") or gap_units))
         pb_resolved_units = max(0.0, float(gap_event.get("prebuild_use_qty") or 0.0))
+        alt_resolved_units = max(0.0, float(gap_event.get("alt_line_resolved_qty") or 0.0))
         focus_wk = str(gap_event["week"])
         gap_bn_line = str(gap_event.get("bottleneck_line") or bottleneck_line_code or "")
+        mit_parts: list[str] = []
+        if pb_resolved_units > 0.5:
+            mit_parts.append(f"提前备库化解 {pb_resolved_units:,.0f} 箱")
+        if alt_resolved_units > 0.5:
+            mit_parts.append(f"同工艺跨线分流化解 {alt_resolved_units:,.0f} 箱")
         cap_detail = (
-            f"原缺口 {raw_gap_units:,.0f} 箱，系统已自动提前备库化解 {pb_resolved_units:,.0f} 箱，仍余净缺口 {gap_units:,.0f} 箱；建议瓶颈产线 {gap_bn_line or '弹性区'} 加班/外协保交付"
-            if pb_resolved_units > 0.5
+            f"原缺口 {raw_gap_units:,.0f} 箱，系统已自动{'、'.join(mit_parts)}，仍余净缺口 {gap_units:,.0f} 箱；建议瓶颈产线 {gap_bn_line or '弹性区'} 加班/外协保交付"
+            if mit_parts
             else f"单线结构性瓶颈净缺口 {gap_units:,.0f} 箱（全厂总有效产能 {gap_event['effective_capacity']:,.0f} vs 总预测需求 {gap_event['forecast_need']:,.0f} 箱）；建议瓶颈产线 {gap_bn_line or '弹性区'} 加班/外协保交付"
+        )
+        cap_title = (
+            f"{focus_wk[5:]} 均衡后净缺口 {gap_units:,.0f} 箱"
+            if alt_resolved_units > 0.5
+            else f"{focus_wk[5:]} 备库后净缺口 {gap_units:,.0f} 箱"
         )
         alerts.append(
             {
                 "id": "ALT-CAP",
                 "category": "产能缺口",
                 "level": "高",
-                "title": f"{focus_wk[5:]} 备库后净缺口 {gap_units:,.0f} 箱",
+                "title": cap_title,
                 "detail": cap_detail,
                 "impact_profit": round(gap_units * avg_margin, 1),
                 "impact_cash": round(gap_units * avg_price, 1),
@@ -1582,6 +1692,7 @@ def _compute_cockpit_overview(
                 for ws, v in sorted(cap_weeks.items())
             ],
             "prebuild_summary": cap_snap.get("prebuild_summary") or {},
+            "balance_summary": cap_snap.get("balance_summary") or {},
             "category_gaps": category_capacity_gaps,
         },
         "forecast_12w_weeks": len(base_by_wk),
@@ -1670,6 +1781,23 @@ def _compute_cockpit_overview(
             sum(float(p.get("prebuild_use_qty") or 0.0) for p in balance_trend if p.get("phase") == "forecast"),
             1,
         ),
+        "alt_line_resolved_units": round(
+            sum(float(p.get("alt_line_resolved_qty") or 0.0) for p in balance_trend if p.get("phase") == "forecast"),
+            1,
+        ),
+        "net_gap_after_balance": round(
+            sum(
+                float(
+                    p.get("net_gap_after_balance")
+                    if p.get("net_gap_after_balance") is not None
+                    else (p.get("net_gap_after_prebuild") if p.get("net_gap_after_prebuild") is not None else (p.get("gap") or 0.0))
+                )
+                for p in balance_trend
+                if p.get("phase") == "forecast"
+            ),
+            1,
+        ),
+        "balance_waterfall": cap_snap.get("balance_summary") or {},
         "kitting_truth_summary": truth_summary,
         "inventory_total_qty": round(total_inv_qty, 1),
         "inventory_on_hand_qty": round(on_hand_qty, 1),
@@ -1887,6 +2015,8 @@ def _compute_cockpit_overview(
         },
         "balance_trend": balance_trend,
         "inventory_trend": inventory_trend,
+        "scoped_warehouses": scoped_warehouses,
+        "balance_waterfall": cap_snap.get("balance_summary") or {},
         "events": events,
         "alerts": alerts,
         "resolved_alerts": resolved_alerts,

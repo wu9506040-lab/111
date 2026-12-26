@@ -126,7 +126,7 @@ def test_cockpit_page1_remediation_truth_and_trace_alignment():
         # ALT-MAT 使用真值齐套口径
         alt_mat = next((a for a in ov["alerts"] if a["id"] == "ALT-MAT"), None)
         if alt_mat:
-            assert "真缺料" in alt_mat["title"] and "QMS" in alt_mat["title"]
+            assert "真缺料" in alt_mat["title"] and ("QMS" in alt_mat["title"] or "质检隔离" in alt_mat["title"])
             assert alt_mat["target_route"] == "/inventory"
 
         # ALT-INV 携带 sub_items 避免前端重复计行

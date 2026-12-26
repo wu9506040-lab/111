@@ -2508,12 +2508,15 @@ def _build_rolling_planned_orders(
 
     rate_map: dict[tuple[str, str], float] = {}
     try:
-        for rr in conn.execute("SELECT sku_id, line_code, net_rate, eff_factor FROM sku_line_rates WHERE COALESCE(is_enabled, 1) = 1").fetchall():
-            nr = float(rr["net_rate"] or 0.0) * float(rr["eff_factor"] or 1.0)
+        from backend.app.services import rate_resolver
+
+        _rctx = rate_resolver.load_effective_rates(conn, factory="all")
+        for (sid_k, lc_k), entry in (_rctx.get("by_pair") or {}).items():
+            nr = float(entry.get("effective_rate") or 0.0)
             if nr > 0:
-                rate_map[(str(rr["sku_id"]), str(rr["line_code"]))] = nr
+                rate_map[(sid_k, lc_k)] = nr
     except Exception as exc:
-        _LOG.warning("_build_rolling_planned_orders sku_line_rates read failed: %s", exc)
+        _LOG.warning("_build_rolling_planned_orders rate_resolver read failed: %s", exc)
 
     fc_rows = conn.execute(
         """
@@ -4396,11 +4399,13 @@ def recompute_aps_v3(
         )
         cleared_pins = int(cur.rowcount or 0)
 
-    # 同步最新的 SKU×产线净节拍到非冻结工单（确保产线提速或配置调整立即体现在工单时长上）
-    rate_rows = conn.execute("SELECT sku_id, line_code, net_rate, eff_factor FROM sku_line_rates").fetchall()
+    # 同步最新的三层联动 SKU×产线净节拍到非冻结工单（确保产线/工艺提速或成熟度调整立即体现在工单时长上）
+    from backend.app.services import rate_resolver
+
+    _rctx_sync = rate_resolver.load_effective_rates(conn, factory="all")
     rate_map = {
-        (str(r["sku_id"]), str(r["line_code"])): max(10.0, float(r["net_rate"] or 90.0))
-        for r in rate_rows
+        (sid_k, lc_k): max(10.0, float(entry.get("effective_rate") or 90.0))
+        for (sid_k, lc_k), entry in (_rctx_sync.get("by_pair") or {}).items()
     }
     wo_rows = conn.execute(
         "SELECT mo_id, sku_id, line_code, plan_qty FROM work_orders WHERE is_frozen = 0 AND (? = 'all' OR factory_code = ?)",

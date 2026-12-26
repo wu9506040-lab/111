@@ -53,22 +53,26 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
 
     sku_items: list[dict[str, Any]] = []
     fva_vals: list[float] = []
+    measured_wb_vals: list[float] = []
+    measured_we_vals: list[float] = []
     bias_vals: list[float] = []
 
     for r in rows:
         wb_raw = r["wape_baseline"]
         we_raw = r["wape_with_events"]
-        # 严格由已实测 wape_baseline - wape_with_events 计算真实 FVA（百分点 pp），绝不把 NULL 当 0% 也不做错误 100 倍放大
+        # 严格仅在同时具备基线与含事件实测 WAPE 的 SKU 上统计 FVA，杜绝将 NULL 补 0 拉偏均值
         if wb_raw is not None and we_raw is not None:
             wb = float(wb_raw)
             we = float(we_raw)
             fva_pp = round(wb - we, 2)
+            measured_wb_vals.append(wb)
+            measured_we_vals.append(we)
+            fva_vals.append(fva_pp)
         else:
             fva_pp = 0.0
 
         bias_raw = r["bias_with_events"] if r["bias_with_events"] is not None else r["bias_baseline"]
         bias_pct = round(float(bias_raw or 0.0), 2)
-        fva_vals.append(fva_pp)
         bias_vals.append(bias_pct)
 
         if fva_pp >= 0.5:
@@ -110,7 +114,25 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
             }
         )
 
-    avg_fva_pp = round(sum(fva_vals) / len(fva_vals), 2) if fva_vals else 0.0
+    avg_wape_baseline = round(sum(measured_wb_vals) / len(measured_wb_vals), 1) if measured_wb_vals else 0.0
+    avg_wape_with_events = round(sum(measured_we_vals) / len(measured_we_vals), 1) if measured_we_vals else 0.0
+    avg_fva_pp = round(avg_wape_baseline - avg_wape_with_events, 2) if measured_wb_vals else 0.0
+    measured_sku_count = len(measured_wb_vals)
+
+    # 统计已采纳的商业事件数（与 /demand/overview 同源）
+    adopted_event_count = 0
+    try:
+        if factory and factory != "all":
+            ev_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM demand_events WHERE status = '已采纳' AND (sku_id = 'ALL' OR sku_id IN (SELECT sku_id FROM skus WHERE factory_code = ?))",
+                (factory,),
+            ).fetchone()
+        else:
+            ev_row = conn.execute("SELECT COUNT(*) AS cnt FROM demand_events WHERE status = '已采纳'").fetchone()
+        adopted_event_count = int(ev_row["cnt"] or 0) if ev_row else 0
+    except Exception:
+        adopted_event_count = 0
+
     # 与 /demand 指标卡及经营总览统一采用同一套真实回测 Bias（SUM(pred - actual) / SUM(|actual|) * 100%）
     from backend.app.services import consensus as _consensus_svc
 
@@ -160,22 +182,36 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
     else:
         bias_direction = f"预测偏差均衡（{avg_bias_pct:+.1f}%）"
 
+    if measured_sku_count > 0:
+        verb = "降至" if avg_fva_pp >= 0 else "升至"
+        headline = (
+            f"已采纳 {adopted_event_count} 条商业事件 + {sum(override_counts.values())} 次单品手改，"
+            f"实测 {measured_sku_count} 款 SKU 模型误差由 {avg_wape_baseline:.1f}% {verb} {avg_wape_with_events:.1f}%"
+            f"（净改善 {avg_fva_pp:+.2f} pp · {pos_cnt} 款正向 / {neg_cnt} 款负向）"
+        )
+    else:
+        headline = (
+            f"已采纳 {adopted_event_count} 条商业事件 + {sum(override_counts.values())} 次单品手改"
+            f"（暂无可回测重叠实绩，持续累计中）"
+        )
+
     return {
         "factory": factory,
         "summary": {
             "total_skus": len(sku_items),
+            "measured_sku_count": measured_sku_count,
+            "avg_wape_baseline": avg_wape_baseline,
+            "avg_wape_with_events": avg_wape_with_events,
             "avg_fva_pp": avg_fva_pp,
             "avg_bias_pct": avg_bias_pct,
             "bias_direction": bias_direction,
             "value_adding_count": pos_cnt,
             "value_destroying_count": neg_cnt,
             "neutral_count": neutral_cnt,
+            "adopted_event_count": adopted_event_count,
             "total_manual_overrides": sum(override_counts.values()),
             "fva_score": fva_score,
-            "headline": (
-                f"商业事件与共识策略平均带来 {avg_fva_pp:+.2f} pp 精度改善"
-                f"（手改覆盖 {sum(override_counts.values())} 次 · {pos_cnt} 个 SKU 正向增值 / {neg_cnt} 个 SKU 产生负向噪音）"
-            ),
+            "headline": headline,
         },
         "negative_fva_skus": negative_top,
         "positive_fva_skus": positive_top,
@@ -238,6 +274,307 @@ def adopt_ai_for_sku(
             else f"「{sname}」未来周（≥{as_of_day}）当前已采用 AI 预测，历史复盘数据保持不变"
         ),
     }
+
+
+def _load_bias_policy(conn: sqlite3.Connection) -> tuple[float, float]:
+    try:
+        from backend.app.services import planning_policy
+
+        pol = planning_policy.get_shared_policy(conn)["policy"]
+        return (
+            max(1.0, float(pol.get("bias_trigger_threshold_pct", 5.0))),
+            max(0.1, min(1.0, float(pol.get("bias_damping_ratio", 0.5)))),
+        )
+    except Exception:
+        return 5.0, 0.5
+
+
+def get_bias_correction_preview(
+    conn: sqlite3.Connection,
+    *,
+    factory: str = "all",
+    damping_ratio: float | None = None,
+) -> dict[str, Any]:
+    """诊断持续性乐观/保守预测偏差，测算未来 8 周阻尼纠偏的箱数与库存资金释放。"""
+    import json
+    from collections import defaultdict
+    from backend.app.services import consensus as _consensus_svc, forecasting as _fc_svc
+
+    fac = (factory or "all").strip() or "all"
+    threshold_pct, pol_damping = _load_bias_policy(conn)
+    eff_damping = pol_damping if damping_ratio is None else max(0.1, min(1.0, float(damping_ratio)))
+    _, bias_4w = _consensus_svc.recent_backtest(conn, factory=fac)
+    bias_4w = round(float(bias_4w), 1)
+    triggered = abs(bias_4w) >= threshold_pct
+    corr_pct = round(-bias_4w * eff_damping, 2) if triggered else 0.0
+    factor = max(0.5, min(1.5, 1.0 + corr_pct / 100.0))
+
+    ver = _fc_svc._resolve_version(conn, None)
+    weekly_rows = _fc_svc.get_three_layer_weekly_rows(conn, version=ver, factory=fac)
+    all_ws = sorted({str(r["week_start"])[:10] for r in weekly_rows})[:8]
+    w8 = set(all_ws)
+
+    sku_meta = {
+        str(r["sku_id"]): {
+            "sku_name": str(r["sku_name"] or r["sku_id"]),
+            "category": str(r["category"] or "其他"),
+            "main_channel": str(r["main_channel"] or "默认渠道"),
+            "unit_cost": float(r["unit_cost"] or 45.0),
+        }
+        for r in conn.execute(
+            "SELECT sku_id, sku_name, category, main_channel, COALESCE(unit_cost, 45.0) AS unit_cost "
+            "FROM skus WHERE (? = 'all' OR factory_code = ?)",
+            (fac, fac),
+        ).fetchall()
+    }
+
+    before_total = 0.0
+    after_total = 0.0
+    excess_cases = 0.0
+    freed_capital = 0.0
+    by_cat: dict[str, dict[str, float]] = defaultdict(lambda: {"before": 0.0, "delta": 0.0, "capital": 0.0})
+    by_channel: dict[str, dict[str, float]] = defaultdict(lambda: {"before": 0.0, "delta": 0.0, "capital": 0.0})
+    for r in weekly_rows:
+        ws = str(r["week_start"])[:10]
+        if ws not in w8:
+            continue
+        sid = str(r["sku_id"])
+        qty = max(0.0, float(r.get("current_qty") or 0.0))
+        new_qty = round(qty * factor, 1) if triggered else qty
+        delta = qty - new_qty
+        meta = sku_meta.get(sid) or {"category": "其他", "main_channel": "默认渠道", "unit_cost": 45.0}
+        cap_delta = delta * float(meta["unit_cost"])
+        before_total += qty
+        after_total += new_qty
+        excess_cases += delta
+        freed_capital += cap_delta
+        by_cat[meta["category"]]["before"] += qty
+        by_cat[meta["category"]]["delta"] += delta
+        by_cat[meta["category"]]["capital"] += cap_delta
+        by_channel[meta["main_channel"]]["before"] += qty
+        by_channel[meta["main_channel"]]["delta"] += delta
+        by_channel[meta["main_channel"]]["capital"] += cap_delta
+
+    active_state = None
+    try:
+        kv = conn.execute("SELECT val FROM system_kv WHERE k = ?", (f"bias_correction_active:{fac}",)).fetchone()
+        if kv and kv["val"]:
+            active_state = json.loads(str(kv["val"]))
+    except Exception:
+        active_state = None
+
+    return {
+        "factory": fac,
+        "version": ver,
+        "horizon_weeks": len(all_ws),
+        "weeks": all_ws,
+        "bias_4w_pct": bias_4w,
+        "threshold_pct": threshold_pct,
+        "damping_ratio": eff_damping,
+        "triggered": triggered,
+        "recommended_adjustment_pct": corr_pct,
+        "before_8w_total": round(before_total, 1),
+        "after_8w_total": round(after_total, 1),
+        "excess_cases_8w": round(excess_cases, 1),
+        "freed_capital_yuan": round(freed_capital, 0),
+        "category_drivers": sorted(
+            [
+                {
+                    "category": k,
+                    "before_qty": round(v["before"], 1),
+                    "adjust_qty": round(-v["delta"], 1),
+                    "capital_delta_yuan": round(v["capital"], 0),
+                }
+                for k, v in by_cat.items()
+            ],
+            key=lambda x: -abs(x["capital_delta_yuan"]),
+        ),
+        "channel_drivers": sorted(
+            [
+                {
+                    "channel": k,
+                    "before_qty": round(v["before"], 1),
+                    "adjust_qty": round(-v["delta"], 1),
+                    "capital_delta_yuan": round(v["capital"], 0),
+                }
+                for k, v in by_channel.items()
+            ],
+            key=lambda x: -abs(x["capital_delta_yuan"]),
+        ),
+        "active_correction": active_state,
+    }
+
+
+def apply_bias_correction(
+    conn: sqlite3.Connection,
+    *,
+    factory: str = "all",
+    damping_ratio: float | None = None,
+    actor: str = "需求计划主管",
+) -> dict[str, Any]:
+    """对未来 8 周共识预测执行可回滚的系统性偏差阻尼纠偏。"""
+    import json
+    import uuid
+    from backend.app.db.cache import bump_write_version
+    from backend.app.db.connection import append_audit, now_iso
+    from backend.app.services import forecasting as _fc_svc
+
+    preview = get_bias_correction_preview(conn, factory=factory, damping_ratio=damping_ratio)
+    fac = preview["factory"]
+    if not preview["triggered"]:
+        raise ValueError(f"当前偏差 {preview['bias_4w_pct']:+.1f}% 未达到触发阈值 ±{preview['threshold_pct']:.1f}%，无需纠偏")
+    ver = preview["version"]
+    w8 = set(preview["weeks"])
+    factor = max(0.5, min(1.5, 1.0 + float(preview["recommended_adjustment_pct"]) / 100.0))
+    weekly_rows = _fc_svc.get_three_layer_weekly_rows(conn, version=ver, factory=fac)
+
+    # 先备份既有 override，保证撤销 100% 精确还原
+    kv_key = f"bias_correction_active:{fac}"
+    prev_kv = conn.execute("SELECT val FROM system_kv WHERE k = ?", (kv_key,)).fetchone()
+    if prev_kv and prev_kv["val"]:
+        revert_bias_correction(conn, factory=fac, actor=actor)
+        weekly_rows = _fc_svc.get_three_layer_weekly_rows(conn, version=ver, factory=fac)
+
+    backup_rows: list[dict[str, Any]] = []
+    ts = now_iso()
+    corr_id = f"BIAS-{uuid.uuid4().hex[:8].upper()}"
+    written = 0
+    for r in weekly_rows:
+        ws = str(r["week_start"])[:10]
+        if ws not in w8:
+            continue
+        sid = str(r["sku_id"])
+        cur_q = max(0.0, float(r.get("current_qty") or 0.0))
+        new_q = round(cur_q * factor, 1)
+        ex = conn.execute(
+            "SELECT override_qty, note, updated_by, updated_at FROM sku_consensus_overrides WHERE version = ? AND week_start = ? AND sku_id = ?",
+            (ver, ws, sid),
+        ).fetchone()
+        backup_rows.append(
+            {
+                "version": ver,
+                "week_start": ws,
+                "sku_id": sid,
+                "existed": ex is not None,
+                "prev": dict(ex) if ex is not None else None,
+            }
+        )
+        conn.execute(
+            """
+            INSERT INTO sku_consensus_overrides (version, week_start, sku_id, override_qty, note, updated_by, updated_at)
+            VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(version, week_start, sku_id) DO UPDATE SET
+                override_qty=excluded.override_qty,
+                note=excluded.note,
+                updated_by=excluded.updated_by,
+                updated_at=excluded.updated_at
+            """,
+            (
+                ver,
+                ws,
+                sid,
+                new_q,
+                f"系统性偏差自动纠偏 {preview['recommended_adjustment_pct']:+.2f}% ({corr_id})",
+                actor,
+                ts,
+            ),
+        )
+        written += 1
+
+    meta = {
+        "correction_id": corr_id,
+        "factory": fac,
+        "version": ver,
+        "applied_at": ts,
+        "actor": actor,
+        "bias_4w_pct": preview["bias_4w_pct"],
+        "adjustment_pct": preview["recommended_adjustment_pct"],
+        "damping_ratio": preview["damping_ratio"],
+        "before_8w_total": preview["before_8w_total"],
+        "after_8w_total": preview["after_8w_total"],
+        "excess_cases_8w": preview["excess_cases_8w"],
+        "freed_capital_yuan": preview["freed_capital_yuan"],
+        "rows_written": written,
+    }
+    conn.execute(
+        "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at",
+        (kv_key, json.dumps(meta, ensure_ascii=False), ts),
+    )
+    conn.execute(
+        "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at",
+        (f"bias_correction_backup:{fac}", json.dumps(backup_rows, ensure_ascii=False), ts),
+    )
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="需求预测偏差自动纠偏",
+        target_obj=f"{corr_id} · {fac}",
+        before_val=f"8周总预测 {preview['before_8w_total']:,.0f} 箱 (偏差 {preview['bias_4w_pct']:+.1f}%)",
+        after_val=f"8周总预测 {preview['after_8w_total']:,.0f} 箱 (调幅 {preview['recommended_adjustment_pct']:+.2f}%，释资 ¥{preview['freed_capital_yuan']:,.0f})",
+        approval_status="已生效",
+        notes=f"写入 {written} 条单品周度覆盖，支持一键精确回滚",
+    )
+    bump_write_version(conn)
+    return {**meta, "backup_count": len(backup_rows)}
+
+
+def revert_bias_correction(
+    conn: sqlite3.Connection,
+    *,
+    factory: str = "all",
+    actor: str = "需求计划主管",
+) -> dict[str, Any]:
+    """一键精确撤销最近一次系统性偏差自动纠偏。"""
+    import json
+    from backend.app.db.cache import bump_write_version
+    from backend.app.db.connection import append_audit
+
+    fac = (factory or "all").strip() or "all"
+    kv_key = f"bias_correction_active:{fac}"
+    bk_key = f"bias_correction_backup:{fac}"
+    bk_row = conn.execute("SELECT val FROM system_kv WHERE k = ?", (bk_key,)).fetchone()
+    meta_row = conn.execute("SELECT val FROM system_kv WHERE k = ?", (kv_key,)).fetchone()
+    if not bk_row or not bk_row["val"]:
+        raise ValueError("当前没有可撤销的系统性偏差纠偏记录")
+    backup_rows = json.loads(str(bk_row["val"]))
+    meta = json.loads(str(meta_row["val"])) if (meta_row and meta_row["val"]) else {}
+
+    restored = 0
+    for item in backup_rows:
+        ver, ws, sid = str(item["version"]), str(item["week_start"]), str(item["sku_id"])
+        if item.get("existed") and item.get("prev"):
+            prev = item["prev"]
+            conn.execute(
+                """
+                INSERT INTO sku_consensus_overrides (version, week_start, sku_id, override_qty, note, updated_by, updated_at)
+                VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(version, week_start, sku_id) DO UPDATE SET
+                    override_qty=excluded.override_qty,
+                    note=excluded.note,
+                    updated_by=excluded.updated_by,
+                    updated_at=excluded.updated_at
+                """,
+                (ver, ws, sid, prev["override_qty"], prev["note"], prev["updated_by"], prev["updated_at"]),
+            )
+        else:
+            conn.execute(
+                "DELETE FROM sku_consensus_overrides WHERE version = ? AND week_start = ? AND sku_id = ?",
+                (ver, ws, sid),
+            )
+        restored += 1
+
+    conn.execute("DELETE FROM system_kv WHERE k IN (?, ?)", (kv_key, bk_key))
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="撤销需求预测偏差纠偏",
+        target_obj=str(meta.get("correction_id") or fac),
+        before_val=f"调幅 {meta.get('adjustment_pct', 0):+.2f}%",
+        after_val=f"精确还原 {restored} 条单品周度预测",
+        approval_status="已撤销",
+    )
+    bump_write_version(conn)
+    return {"reverted": True, "correction_id": meta.get("correction_id"), "restored_rows": restored}
 
 
 from backend.app.core import hooks as _hooks

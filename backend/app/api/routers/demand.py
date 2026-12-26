@@ -468,3 +468,54 @@ def demand_pipeline_run(
         result["version_name"] = f"FC-{now_cst.strftime('%Y%m%d')}-{ver}-即时预测"
         result["computed_at"] = stamp
         return ok(result)
+
+
+class BiasCorrectionReq(BaseModel):
+    factory: str = "all"
+    damping_ratio: float | None = Field(default=None, ge=0.1, le=1.0)
+    actor: str = "需求计划主管"
+
+
+@router.get("/demand/bias-correction/preview", dependencies=[Depends(require_authenticated_in_production)])
+def demand_bias_correction_preview(
+    factory: str = Query(default="all"),
+    damping_ratio: float | None = Query(default=None, ge=0.1, le=1.0),
+) -> Any:
+    """预览持续性高估/低估预测偏差阻尼纠偏影响（物理只读）。"""
+    from backend.app.services import fva_audit
+
+    with db_read_session() as conn:
+        if (bad_f := _validate_factory(conn, factory)) is not None:
+            return bad_f
+        return ok(fva_audit.get_bias_correction_preview(conn, factory=factory, damping_ratio=damping_ratio))
+
+
+@router.post("/demand/bias-correction/apply")
+def demand_bias_correction_apply(
+    body: BiasCorrectionReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    """执行可回滚的系统性偏差阻尼纠偏（未来 8 周）。"""
+    from backend.app.services import fva_audit
+
+    try:
+        with db_session() as conn:
+            _ensure_plan_version_writable(conn, "demand")
+            return ok(fva_audit.apply_bias_correction(conn, factory=body.factory, damping_ratio=body.damping_ratio, actor=body.actor))
+    except ValueError as exc:
+        return err("BIAS_CORRECTION_ERROR", str(exc), 422)
+
+
+@router.post("/demand/bias-correction/revert")
+def demand_bias_correction_revert(
+    body: BiasCorrectionReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_DEMAND_WRITE)),
+) -> Any:
+    """一键精确撤销最近一次系统性偏差自动纠偏。"""
+    from backend.app.services import fva_audit
+
+    try:
+        with db_session() as conn:
+            return ok(fva_audit.revert_bias_correction(conn, factory=body.factory, actor=body.actor))
+    except ValueError as exc:
+        return err("BIAS_CORRECTION_REVERT_ERROR", str(exc), 422)

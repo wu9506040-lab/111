@@ -2009,12 +2009,16 @@ def get_demand_overview(
     wape_4w, bias_4w = recent_backtest(conn, fac_key)
     pending_events_total = pending_events_all
 
+    model_baseline_wape: float = avg_wape_base
     try:
         _fva_hook = hooks.get_hook("fva.get_audit_report")
         _fva_sum = ((_fva_hook(conn, factory=fac_key) if _fva_hook else {}) or {}).get("summary") or {}
         if _fva_sum:
             avg_fva = round(float(_fva_sum.get("avg_fva_pp") or 0.0), 2)
             fva_neg_cnt = int(_fva_sum.get("value_destroying_count") or 0)
+            if _fva_sum.get("measured_sku_count"):
+                model_baseline_wape = round(float(_fva_sum.get("avg_wape_baseline") or avg_wape_base), 1)
+                avg_wape_ev = round(float(_fva_sum.get("avg_wape_with_events") or (avg_wape_ev or 0.0)), 1)
     except Exception as _exc:
         import logging as _logging
 
@@ -2040,6 +2044,7 @@ def get_demand_overview(
             "bias_4w": bias_4w,
             "accuracy_pct": round(max(0.0, 100.0 - wape_4w), 1),
             "sku_model_avg_wape": avg_wape_base,
+            "model_baseline_wape": model_baseline_wape,
             "adjusted_wape": avg_wape_ev,
             "fva": avg_fva,
             "fva_negative_skus": fva_neg_cnt,

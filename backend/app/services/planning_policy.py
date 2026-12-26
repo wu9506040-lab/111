@@ -145,6 +145,12 @@ DEFAULT_POLICY: dict[str, Any] = {
     "min_split_qty_cases": 200,
     "enable_green_buffer_absorption": True,
     "enable_cross_line_campaign": True,
+    # --- Pillar 1 单一真值底座：同工艺跨线负载均衡与系统性偏差自动纠偏 ---
+    "enable_alt_line_balancing": True,
+    "allow_cross_factory_balancing": False,
+    "enable_bias_auto_correction": False,
+    "bias_trigger_threshold_pct": 5.0,
+    "bias_damping_ratio": 0.5,
 }
 
 # 全站唯一行业默认预设：仅作为「一键帮填默认规则值」的快捷助手，所有字段仍写入同一份 planning_policies 单一权威存储

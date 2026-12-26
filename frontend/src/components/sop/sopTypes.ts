@@ -318,6 +318,15 @@ export interface ExpiryBoardData {
 
 export type ViewTab = 'balance' | 'product' | 'material';
 
+export interface SopBalanceTransfer {
+  from_line: string;
+  to_line: string;
+  to_line_name: string;
+  process_code: string;
+  qty: number;
+  hours: number;
+}
+
 export interface SopBalancePoint {
   week: string;
   label: string;
@@ -328,6 +337,9 @@ export interface SopBalancePoint {
   planned_output_with_prebuild?: number;
   prebuild_in_qty?: number;
   prebuild_use_qty?: number;
+  alt_line_resolved_qty?: number | null;
+  net_gap_after_balance?: number | null;
+  alt_line_transfers?: SopBalanceTransfer[];
   gap: number;
   net_gap_after_prebuild?: number;
   bottleneck_line?: string;
@@ -339,9 +351,29 @@ export interface SopInvTrendPoint {
   network_dos_days?: number;
 }
 
+export interface SopBalanceWaterfall {
+  enabled: boolean;
+  allow_cross_factory?: boolean;
+  total_raw_gap: number;
+  total_prebuild_resolved: number;
+  total_alt_line_resolved: number;
+  net_gap_after_balance: number;
+  top_transfers: Array<{
+    from_line: string;
+    to_line: string;
+    to_line_name: string;
+    process_code: string;
+    same_factory: boolean;
+    total_qty: number;
+    total_hours: number;
+    sku_count: number;
+  }>;
+}
+
 export interface SopBalanceOverview {
   balance_trend: SopBalancePoint[];
   inventory_trend?: SopInvTrendPoint[];
+  balance_waterfall?: SopBalanceWaterfall;
 }
 export type MetricUnit = 'qty' | 'amount';
 export type SeverityFilter = 'all' | 'shortage' | 'expiry' | 'overstock';

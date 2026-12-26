@@ -820,13 +820,14 @@ def get_sku_line_rate_matrix(
             params,
         ).fetchall()
     ]
+    from backend.app.services import rate_resolver
+
     for item in rows:
-        item["formula_rate"] = round(
-            float(item.get("process_base_rate") or 100.0)
-            * float(item.get("process_eff_factor") or 1.0)
-            * float(item.get("eff_factor") or 1.0)
-            * float(item.get("sku_maturity_factor") or 1.0),
-            2,
+        item["formula_rate"] = rate_resolver.calc_three_tier_rate(
+            float(item.get("process_base_rate") or 100.0),
+            float(item.get("process_eff_factor") or 1.0),
+            float(item.get("eff_factor") or 1.0),
+            float(item.get("sku_maturity_factor") or 1.0),
         )
     rows.sort(
         key=lambda r: (
@@ -904,6 +905,8 @@ def update_process_efficiency(
         (pcode,),
     ).fetchall()
 
+    from backend.app.services import rate_resolver
+
     updated_cnt = 0
     old_sum = 0.0
     new_sum = 0.0
@@ -915,7 +918,7 @@ def update_process_efficiency(
             continue
         leff = max(0.1, float(r["eff_factor"] or 1.0))
         mat_f = max(0.25, float(r["sku_maturity_factor"] or 1.0))
-        calc_net = round(new_base * new_peff * leff * mat_f, 2)
+        calc_net = rate_resolver.calc_three_tier_rate(new_base, new_peff, leff, mat_f)
         new_sum += calc_net
         conn.execute(
             "UPDATE sku_line_rates SET net_rate = ?, updated_at = ? WHERE sku_id = ? AND line_code = ?",

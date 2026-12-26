@@ -56,6 +56,9 @@ interface BalancePoint {
   prebuild_buffer_qty?: number | null;
   effective_supply_qty?: number | null;
   net_gap_after_prebuild?: number | null;
+  alt_line_resolved_qty?: number | null;
+  net_gap_after_balance?: number | null;
+  alt_line_transfers?: Array<{ from_line: string; to_line: string; to_line_name: string; qty: number; hours: number; process_code: string }>;
   forecast_need: number | null;
   baseline_need?: number | null;
   p10: number | null;
@@ -149,6 +152,26 @@ interface CockpitV3 {
     capacity_gap_units: number;
     net_gap_after_prebuild?: number;
     prebuild_resolved_units?: number;
+    alt_line_resolved_units?: number;
+    net_gap_after_balance?: number;
+    balance_waterfall?: {
+      enabled: boolean;
+      allow_cross_factory?: boolean;
+      total_raw_gap: number;
+      total_prebuild_resolved: number;
+      total_alt_line_resolved: number;
+      net_gap_after_balance: number;
+      top_transfers: Array<{
+        from_line: string;
+        to_line: string;
+        to_line_name: string;
+        process_code: string;
+        same_factory: boolean;
+        total_qty: number;
+        total_hours: number;
+        sku_count: number;
+      }>;
+    };
     kitting_reconciliation?: {
       gross_shortage_materials?: number;
       in_transit_covered_materials?: number;
@@ -192,6 +215,25 @@ interface CockpitV3 {
     low_inventory_sku_wh_pairs?: number;
   };
   balance_trend: BalancePoint[];
+  balance_waterfall?: {
+    enabled: boolean;
+    allow_cross_factory?: boolean;
+    total_raw_gap: number;
+    total_prebuild_resolved: number;
+    total_alt_line_resolved: number;
+    net_gap_after_balance: number;
+    top_transfers: Array<{
+      from_line: string;
+      to_line: string;
+      to_line_name: string;
+      process_code: string;
+      same_factory: boolean;
+      total_qty: number;
+      total_hours: number;
+      sku_count: number;
+    }>;
+  };
+  scoped_warehouses?: Array<{ warehouse_code: string; warehouse_name: string; region: string; role: string }>;
   capacity_standard_hours?: {
     model: string;
     formula: string;
@@ -1095,15 +1137,21 @@ export default function CockpitPage() {
         { label: '14 天全厂平均负荷', value: `${kpis.aps_load_pct}%（已排 ${fmtNum(kpis.aps_scheduled_hours, 0)}h / 可用 ${fmtNum(kpis.aps_available_hours, 0)}h）` },
         { label: '换线与清洗损耗', value: `${setupCipH} h` },
         {
-          label: `远期 ${futureCount} 周备库后净缺口`,
+          label: `远期 ${futureCount} 周均衡后净缺口`,
           value: (() => {
-            const netGapVal = typeof kpis.net_gap_after_prebuild === 'number' ? kpis.net_gap_after_prebuild : kpis.capacity_gap_units;
+            const netGapVal = typeof kpis.net_gap_after_balance === 'number'
+              ? kpis.net_gap_after_balance
+              : (typeof kpis.net_gap_after_prebuild === 'number' ? kpis.net_gap_after_prebuild : kpis.capacity_gap_units);
             const pbVal = typeof kpis.prebuild_resolved_units === 'number' ? kpis.prebuild_resolved_units : 0;
-            return pbVal > 0
-              ? `${fmtNum(netGapVal, 0)} ${_uom}（原缺口 ${fmtNum(kpis.capacity_gap_units, 0)} − 提前备库 ${fmtNum(pbVal, 0)}）`
+            const altVal = typeof kpis.alt_line_resolved_units === 'number' ? kpis.alt_line_resolved_units : 0;
+            const mit: string[] = [];
+            if (pbVal > 0) mit.push(`备库 ${fmtNum(pbVal, 0)}`);
+            if (altVal > 0) mit.push(`跨线 ${fmtNum(altVal, 0)}`);
+            return mit.length > 0
+              ? `${fmtNum(netGapVal, 0)} ${_uom}（原 ${fmtNum(kpis.capacity_gap_units, 0)} − ${mit.join(' − ')}）`
               : `${fmtNum(netGapVal, 0)} ${_uom}（${capGapPct}%）`;
           })(),
-          tone: (typeof kpis.net_gap_after_prebuild === 'number' ? kpis.net_gap_after_prebuild : kpis.capacity_gap_units) > 0 ? 'warn' : 'ok',
+          tone: (typeof kpis.net_gap_after_balance === 'number' ? kpis.net_gap_after_balance : (typeof kpis.net_gap_after_prebuild === 'number' ? kpis.net_gap_after_prebuild : kpis.capacity_gap_units)) > 0 ? 'warn' : 'ok',
         },
       ],
       hoverBullets: ['点击直达「智能排产」主甘特图查看各产线负荷、撞模泳道与加班/转产救火方案。'],
@@ -1138,18 +1186,19 @@ export default function CockpitPage() {
     },
     {
       key: 'prebuild',
-      label: '缓冲端 · 旺季提前备库化解',
-      value: `${fmtNum(kpis.prebuild_resolved_units ?? 0, 0)} ${_uom}`,
-      pillText: (kpis.net_gap_after_prebuild ?? kpis.capacity_gap_units) <= 0 ? '全化解' : '仍余净缺口',
-      pillTone: (kpis.net_gap_after_prebuild ?? kpis.capacity_gap_units) <= 0 ? 'ok' : 'warn',
-      subLine: `备库前原缺口 ${fmtNum(kpis.capacity_gap_units, 0)} ${_uom} · 备库后净缺口 ${fmtNum(kpis.net_gap_after_prebuild ?? kpis.capacity_gap_units, 0)} ${_uom}`,
-      footTag: '淡季蓄水 · 削峰填谷',
+      label: '缓冲端 · 备库与跨线化解',
+      value: `${fmtNum((kpis.prebuild_resolved_units ?? 0) + (kpis.alt_line_resolved_units ?? 0), 0)} ${_uom}`,
+      pillText: (kpis.net_gap_after_balance ?? kpis.net_gap_after_prebuild ?? kpis.capacity_gap_units) <= 0 ? '全化解' : '仍余净缺口',
+      pillTone: (kpis.net_gap_after_balance ?? kpis.net_gap_after_prebuild ?? kpis.capacity_gap_units) <= 0 ? 'ok' : 'warn',
+      subLine: `原缺口 ${fmtNum(kpis.capacity_gap_units, 0)} · 备库 ${fmtNum(kpis.prebuild_resolved_units ?? 0, 0)} · 跨线 ${fmtNum(kpis.alt_line_resolved_units ?? 0, 0)} ${_uom}`,
+      footTag: '跨线均衡 · 削峰填谷',
       simulated: Boolean(simState.active && simState.affected.aps),
-      hoverFormula: '净缺口 = 原始产能缺口 − 提前备库已化解量',
+      hoverFormula: '净缺口 = 原始单线缺口 − 提前备库化解 − 同工艺跨线分流',
       hoverRows: [
         { label: '提前备库化解量', value: `${fmtNum(kpis.prebuild_resolved_units ?? 0, 0)} ${_uom}`, bold: true, tone: 'ok' },
+        { label: '同工艺跨线分流', value: `${fmtNum(kpis.alt_line_resolved_units ?? 0, 0)} ${_uom}`, bold: true, tone: 'ok' },
         { label: '备库前原始缺口', value: `${fmtNum(kpis.capacity_gap_units, 0)} ${_uom}` },
-        { label: '备库后净缺口', value: `${fmtNum(kpis.net_gap_after_prebuild ?? kpis.capacity_gap_units, 0)} ${_uom}`, tone: (kpis.net_gap_after_prebuild ?? kpis.capacity_gap_units) > 0 ? 'warn' : 'ok' },
+        { label: '均衡后净缺口', value: `${fmtNum(kpis.net_gap_after_balance ?? kpis.net_gap_after_prebuild ?? kpis.capacity_gap_units, 0)} ${_uom}`, tone: (kpis.net_gap_after_balance ?? kpis.net_gap_after_prebuild ?? kpis.capacity_gap_units) > 0 ? 'warn' : 'ok' },
       ],
       hoverBullets: ['旺季产能不足时，系统自动在前方空闲周提前多做一部分，用库存缓冲替代临时加班。'],
       hoverRoute: '/sop',
@@ -1454,7 +1503,7 @@ export default function CockpitPage() {
                       })()}
                       {c.key === 'prebuild' && (() => {
                         const rawGap = Math.max(0, Number(kpis.capacity_gap_units || 0));
-                        const resolved = Math.max(0, Number(kpis.prebuild_resolved_units || 0));
+                        const resolved = Math.max(0, Number(kpis.prebuild_resolved_units || 0) + Number(kpis.alt_line_resolved_units || 0));
                         const ratio = rawGap > 0 ? Math.min(100, (resolved / rawGap) * 100) : 100;
                         const fillW = Number(((ratio / 100) * 68).toFixed(1));
                         const barColor = ratio >= 95 ? '#10b981' : ratio >= 50 ? '#0d9488' : '#f59e0b';
@@ -2090,7 +2139,9 @@ export default function CockpitPage() {
             const totalCap = fcRaw.reduce((a, x) => a + Number(x.effective_capacity || 0), 0) * factorVal;
             const totalRawGap = fcRaw.reduce((a, x) => a + Number(x.bottleneck_gap || 0), 0) * factorVal;
             const totalPrebuild = fcRaw.reduce((a, x) => a + Number(x.prebuild_use_qty || 0), 0) * factorVal;
-            const totalNetGap = fcRaw.reduce((a, x) => a + Number(x.net_gap_after_prebuild ?? x.bottleneck_gap ?? 0), 0) * factorVal;
+            const totalAltRes = fcRaw.reduce((a, x) => a + Number(x.alt_line_resolved_qty || 0), 0) * factorVal;
+            const totalNetGap = fcRaw.reduce((a, x) => a + Number(x.net_gap_after_balance ?? x.net_gap_after_prebuild ?? x.bottleneck_gap ?? 0), 0) * factorVal;
+            const topRoutes = (data?.balance_waterfall?.top_transfers || []).slice(0, 2).map((t) => `${t.from_line}→${t.to_line}`).join('/');
             const totalNeedH = fcRaw.reduce((a, x) => a + Number(x.demand_hours || 0), 0);
             const totalAvailH = fcRaw.reduce((a, x) => a + Number(x.available_hours || 0), 0);
             const peakLoad = Math.max(0, ...fcRaw.map((x) => Number(x.bottleneck_load_pct || 0)));
@@ -2108,14 +2159,16 @@ export default function CockpitPage() {
                 <span>产销{_uom}数视图 · {scopeTag}需求 <strong>{fmtNum(totalNeed, 0)} {chartUnit}</strong></span>
                 <span>{scopeTag}有效产能 <strong>{fmtNum(totalCap, 0)} {chartUnit}</strong></span>
                 <span>
-                  备库后净缺口 <strong>{fmtNum(totalNetGap, totalNetGap > 0 && totalNetGap < 1 ? 2 : 0)} {chartUnit}</strong>
-                  {totalPrebuild > 0 && (
+                  {totalAltRes > 0 ? '均衡后净缺口' : '备库后净缺口'} <strong>{fmtNum(totalNetGap, totalNetGap > 0 && totalNetGap < 1 ? 2 : 0)} {chartUnit}</strong>
+                  {(totalPrebuild > 0 || totalAltRes > 0) && (
                     <span style={{ color: '#047857', marginLeft: 4 }}>
-                      （原 {fmtNum(totalRawGap, totalRawGap > 0 && totalRawGap < 1 ? 2 : 0)} − 提前备库化解 {fmtNum(totalPrebuild, totalPrebuild > 0 && totalPrebuild < 1 ? 2 : 0)}）
+                      （原 {fmtNum(totalRawGap, totalRawGap > 0 && totalRawGap < 1 ? 2 : 0)}
+                      {totalPrebuild > 0 ? ` − 备库 ${fmtNum(totalPrebuild, totalPrebuild > 0 && totalPrebuild < 1 ? 2 : 0)}` : ''}
+                      {totalAltRes > 0 ? ` − 跨线 ${fmtNum(totalAltRes, totalAltRes > 0 && totalAltRes < 1 ? 2 : 0)}${topRoutes ? ` ${topRoutes}` : ''}` : ''}）
                     </span>
                   )}
                 </span>
-                <span>计划产出 + 备库 + 净缺口 = 需求</span>
+                <span>计划产出 + 备库 + 跨线 + 净缺口 = 需求</span>
               </>
             );
           })()}
@@ -2364,9 +2417,11 @@ export default function CockpitPage() {
         };
 
         const fcPts = (data.balance_trend || []).filter((pt) => pt.phase === 'forecast');
-        const resolved = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.prebuild_use_qty || 0), 0));
+        const resolvedPb = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.prebuild_use_qty || 0), 0));
+        const resolvedAlt = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.alt_line_resolved_qty || 0), 0));
+        const resolved = resolvedPb + resolvedAlt;
         const rawGap = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.gap || 0), 0));
-        const netGap = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.net_gap_after_prebuild ?? pt.gap ?? 0), 0));
+        const netGap = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.net_gap_after_balance ?? pt.net_gap_after_prebuild ?? pt.gap ?? 0), 0));
         const topCapRow = mergedRows.find((r) => r.alertId === 'ALT-CAP') || mergedRows[0] || null;
 
         return (
@@ -2378,9 +2433,9 @@ export default function CockpitPage() {
                 {resolved > 0 && (
                   <span
                     className="v1412-auto-resolved-pill"
-                    title="系统已在弹性区内自动利用前期空闲产线提前备库消化该部分高峰缺口；下表仅展示突破仓容/保质期等硬约束、需人工拍板的剩余事项"
+                    title="系统已在弹性区内自动通过提前备库与同工艺跨线分流消化该部分高峰缺口；下表仅展示仍需人工拍板的剩余瓶颈事项"
                   >
-                    ✓ 系统已自动提前备库化解 {fmtNum(resolved)} 箱{netGap > 0 ? `（原缺口 ${fmtNum(rawGap)} → 净缺口 ${fmtNum(netGap)} 箱）` : '（产能缺口已全部化解）'}
+                    ✓ 系统已自动化解 {fmtNum(resolved)} 箱（备库 {fmtNum(resolvedPb)}{resolvedAlt > 0 ? ` + 跨线 ${fmtNum(resolvedAlt)}` : ''}）{netGap > 0 ? ` · 原 ${fmtNum(rawGap)} → 净缺口 ${fmtNum(netGap)} 箱` : ' · 缺口已全化解'}
                   </span>
                 )}
               </div>

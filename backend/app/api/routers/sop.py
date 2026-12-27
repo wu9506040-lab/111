@@ -9,11 +9,12 @@ from pydantic import BaseModel, Field
 
 from backend.app.api.auth_guard import (
     ROLE_SOP_WRITE,
+    require_authenticated_in_production,
     require_roles,
 )
 from backend.app.api.deps import err, ok
 from backend.app.api.routers._common import _ensure_plan_version_writable, _call_with_supported_kwargs, _validate_date_range, _validate_factory, _validate_warehouse
-from backend.app.db.connection import db_session
+from backend.app.db.connection import db_read_session, db_session
 from backend.app.services import sop
 
 router = APIRouter()
@@ -551,3 +552,40 @@ def api_v142_sop_shortage_auto_schedule(
         import logging
         logging.getLogger(__name__).exception("shortage_auto_schedule failed")
         return err("SHORTAGE_AUTO_SCHEDULE_ERROR", f"排产重算异常：{exc}", 500)
+
+
+@router.get("/sop/drp/consolidated-trucks")
+def get_drp_consolidated_trucks_api(
+    factory: str = Query(default="all"),
+    truck_capacity: float | None = Query(default=None, gt=0),
+    _user: dict[str, Any] = Depends(require_authenticated_in_production),
+) -> Any:
+    """跨仓整车拼载与「运费 vs 本地加班费」经济性裁决（纯只读）。"""
+    from backend.app.services import drp_consolidation
+
+    with db_read_session() as conn:
+        return ok(drp_consolidation.get_consolidated_drp_trucks(conn, factory=factory, truck_capacity=truck_capacity))
+
+
+@router.post("/sop/drp/dispatch-truck")
+def post_drp_dispatch_truck_api(
+    body: dict[str, Any] = Body(...),
+    user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    """一键整车发运：真实扣减调出仓现货并增加调入仓在途。"""
+    from backend.app.services import drp_consolidation
+
+    try:
+        with db_session() as conn:
+            return ok(
+                drp_consolidation.dispatch_consolidated_truck(
+                    conn,
+                    from_warehouse=str(body.get("from_warehouse") or ""),
+                    to_warehouse=str(body.get("to_warehouse") or ""),
+                    items=list(body.get("items") or []),
+                    transit_days=int(body.get("transit_days") or 2),
+                    actor=str(body.get("actor") or user.get("display_name") or "库存计划员"),
+                )
+            )
+    except ValueError as exc:
+        return err("DRP_TRUCK_DISPATCH_ERROR", str(exc), 422)

@@ -47,6 +47,35 @@ function fmtNum(v: number | null | undefined, digits = 0): string {
   return n.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
+interface AtRiskOrder {
+  order_id: string;
+  customer: string;
+  channel: string;
+  priority_rank: number;
+  sku_id: string;
+  sku_name: string;
+  qty: number;
+  order_value_yuan: number;
+  due_date: string;
+  projected_ready_date: string;
+  delay_days: number;
+  risk_reason: string;
+  linked_mo: string;
+  line_code: string;
+  status: string;
+}
+
+interface OrderPeggingPayload {
+  summary: {
+    total_open_orders: number;
+    at_risk_count: number;
+    on_track_count: number;
+    at_risk_sales_yuan: number;
+    protected_ka_sales_yuan: number;
+  };
+  at_risk_orders: AtRiskOrder[];
+}
+
 export default function DecisionCenterPage() {
   const navigate = useNavigate();
   const { baseUom: _uom } = useUnitConfig();
@@ -65,6 +94,8 @@ export default function DecisionCenterPage() {
   const [search, setSearch] = useState('');
   const [scorecardOpen, setScorecardOpen] = useState(false);
   const [shadowPkOpen, setShadowPkOpen] = useState(false);
+  const [leftTab, setLeftTab] = useState<'tasks' | 'orders'>('tasks');
+  const [pegging, setPegging] = useState<OrderPeggingPayload | null>(null);
   const [sandboxBusy, setSandboxBusy] = useState(false);
   const [branchBusyId, setBranchBusyId] = useState('');
   const [activeBranch, setActiveBranch] = useState<PlanBranchDiffRecord | null>(null);
@@ -263,6 +294,9 @@ export default function DecisionCenterPage() {
         setAutoResolvedCases(Math.round(Number(k?.prebuild_resolved_units || 0) + Number(k?.alt_line_resolved_units || 0)));
       })
       .catch(() => setAutoResolvedCases(0));
+    apiGet<OrderPeggingPayload>('/orders/at-risk-pegging', { factory: factory || 'all' })
+      .then((res) => setPegging(res))
+      .catch(() => setPegging(null));
   }, [loadAll, refreshTick, factory]);
 
   const catCounts = useMemo(() => {
@@ -478,19 +512,32 @@ export default function DecisionCenterPage() {
       <section className="v136-split-grid" style={{ gridTemplateColumns: '62% 1fr' }}>
         <div className="v136-card">
           <div className="v136-card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <h3>
-              异常处置任务清单（{filtered.length} 条）
-              {zoneFilter !== 'all' && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div className="seg-group">
+                <button type="button" className={`seg-btn ${leftTab === 'tasks' ? 'active' : ''}`} onClick={() => setLeftTab('tasks')}>
+                  异常处置任务 ({filtered.length})
+                </button>
+                <button
+                  type="button"
+                  data-testid="decision-order-pegging-tab"
+                  className={`seg-btn ${leftTab === 'orders' ? 'active' : ''}`}
+                  onClick={() => setLeftTab('orders')}
+                >
+                  🎯 客户订单违约雷达 ({pegging?.summary.at_risk_count ?? 0})
+                </button>
+              </div>
+              {zoneFilter !== 'all' && leftTab === 'tasks' && (
                 <button
                   type="button"
                   className="pill pill-info"
-                  style={{ marginLeft: 8, cursor: 'pointer', border: 'none', fontSize: 11 }}
+                  style={{ cursor: 'pointer', border: 'none', fontSize: 11 }}
                   onClick={() => setZoneFilter('all')}
                 >
                   {zoneFilter === 'red' ? '红区高优筛选' : '黄区关注筛选'} ×
                 </button>
               )}
-            </h3>
+            </div>
+            {leftTab === 'tasks' && (
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <div className="seg-group">
                 {(
@@ -521,7 +568,73 @@ export default function DecisionCenterPage() {
                 </button>
               )}
             </div>
+            )}
           </div>
+          {leftTab === 'orders' ? (
+            <div className="v136-card-scroll" style={{ padding: '6px 10px' }} data-testid="order-pegging-panel">
+              {pegging && (
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', padding: '7px 10px', marginBottom: 8, background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 6, fontSize: 12, color: '#991b1b' }}>
+                  <span>在手未闭环 <strong>{pegging.summary.total_open_orders}</strong> 单</span>
+                  <span>·</span>
+                  <span>违约风险 <strong>{pegging.summary.at_risk_count}</strong> 单</span>
+                  <span>·</span>
+                  <span>涉险客户销售额 <strong>¥{fmtNum(pegging.summary.at_risk_sales_yuan / 10000, 1)} 万</strong></span>
+                  {pegging.summary.protected_ka_sales_yuan > 0 && (
+                    <>
+                      <span>·</span>
+                      <span style={{ color: '#065f46' }}>Fair-Share 可保住 KA <strong>¥{fmtNum(pegging.summary.protected_ka_sales_yuan / 10000, 1)} 万</strong></span>
+                    </>
+                  )}
+                </div>
+              )}
+              <table className="v136-table">
+                <thead>
+                  <tr>
+                    <th>客户 / 订单号</th>
+                    <th>SKU / 数量</th>
+                    <th className="num">订单金额</th>
+                    <th>承诺交期 → 预计</th>
+                    <th>违约根因</th>
+                    <th style={{ textAlign: 'right' }}>处置</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(pegging?.at_risk_orders || []).map((od) => (
+                    <tr key={od.order_id}>
+                      <td>
+                        <div style={{ fontWeight: 600, color: '#0f172a' }}>{od.customer} <span className="pill" style={{ fontSize: 10, padding: '0 4px' }}>{od.channel}</span></div>
+                        <div className="muted tnum" style={{ fontSize: 11 }}>{od.order_id}{od.linked_mo ? ` · ${od.linked_mo}` : ''}</div>
+                      </td>
+                      <td>
+                        <div style={{ fontSize: 12 }}>{od.sku_name}</div>
+                        <div className="muted tnum" style={{ fontSize: 11 }}>{fmtNum(od.qty, 0)} {_uom}</div>
+                      </td>
+                      <td className="num tnum" style={{ fontWeight: 700, color: '#b91c1c' }}>¥{fmtNum(od.order_value_yuan / 10000, 1)} 万</td>
+                      <td className="tnum" style={{ fontSize: 11.5 }}>
+                        <div>{od.due_date.slice(5)} → <strong>{od.projected_ready_date.slice(5)}</strong></div>
+                        <span className="pill pill-err" style={{ fontSize: 10, padding: '0 5px' }}>晚 {od.delay_days} 天</span>
+                      </td>
+                      <td>
+                        <span className="v136-status is-warn">{od.risk_reason}</span>
+                      </td>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-ghost"
+                          onClick={() => navigate(od.linked_mo ? `/aps?mo=${encodeURIComponent(od.linked_mo)}` : '/aps')}
+                        >
+                          救火排产 →
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {(!pegging || pegging.at_risk_orders.length === 0) && (
+                    <tr><td colSpan={6} style={{ textAlign: 'center', color: '#059669', padding: 20 }}>当前在手客户订单全部准时受控</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          ) : (
           <div className="v136-card-scroll">
             <table className="v136-table">
               <thead>
@@ -589,6 +702,7 @@ export default function DecisionCenterPage() {
               </tbody>
             </table>
           </div>
+          )}
         </div>
 
         <div className="v136-card">

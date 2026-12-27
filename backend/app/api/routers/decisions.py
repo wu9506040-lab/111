@@ -12,6 +12,7 @@ from backend.app.api.auth_guard import (
     ROLE_ALL_OPERATORS,
     ROLE_DATA_WRITE,
     ROLE_SOP_WRITE,
+    require_authenticated_in_production,
     require_roles,
 )
 from backend.app.api.deps import UploadTooLargeError, err, ok, read_upload_bytes_limited
@@ -521,3 +522,15 @@ def get_calc_trace_api(
             )
     except ValueError as exc:
         return err("TRACE_NODE_ERROR", str(exc), 422)
+
+
+@router.get("/orders/at-risk-pegging")
+def get_orders_at_risk_pegging(
+    factory: str = Query(default="all"),
+    _user: dict[str, Any] = Depends(require_authenticated_in_production),
+) -> Any:
+    """客户订单级 Pegging 追溯与违约风险雷达（纯只读，兼容 PRAGMA query_only=ON）。"""
+    from backend.app.services import order_pegging
+
+    with db_read_session() as conn:
+        return ok(order_pegging.get_at_risk_order_pegging(conn, factory=factory))

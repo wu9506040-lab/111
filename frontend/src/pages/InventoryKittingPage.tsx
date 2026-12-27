@@ -141,6 +141,10 @@ interface MrpItemRow {
   min_ending_pab: number;
   net_shortage: number;
   suggested_order_qty: number;
+  first_wave_qty?: number;
+  first_wave_amount_yuan?: number;
+  planned_orders?: Array<{ week: string; release_date: string; qty: number; est_amount_yuan: number; trigger: string }>;
+  shortage_severity?: string;
   est_amount_yuan: number;
   need_by_date: string;
   order_release_date: string;
@@ -158,9 +162,12 @@ interface MrpPayload {
   summary: {
     total_materials: number;
     need_order_count: number;
+    hard_stockout_count?: number;
+    safety_warn_count?: number;
     overdue_count: number;
     this_week_count: number;
     future_count: number;
+    first_wave_spend_yuan?: number;
     total_est_spend_yuan: number;
     released_po_count: number;
   };
@@ -266,11 +273,12 @@ export default function InventoryKittingPage() {
 
   async function handleReleaseMrpPo(row: MrpItemRow) {
     setMrpBusyId(row.material_id);
+    const waveQty = (row.first_wave_qty && row.first_wave_qty > 0) ? row.first_wave_qty : row.suggested_order_qty;
     try {
       await apiPost('/mrp/requisitions/release', {
         items: [{
           material_id: row.material_id,
-          order_qty: row.suggested_order_qty,
+          order_qty: waveQty,
           need_by_date: row.need_by_date,
           order_release_date: row.order_release_date,
           unit_cost: row.unit_cost,
@@ -278,7 +286,7 @@ export default function InventoryKittingPage() {
         }],
         actor: currentUser?.display_name || '物控计划员',
       });
-      pushToast('ok', `已下发采购单：${row.material_name} ${fmtNum(row.suggested_order_qty, 0)} ${row.unit}，已回写在途库存`);
+      pushToast('ok', `已下发首波采购单：${row.material_name} ${fmtNum(waveQty, 0)} ${row.unit}，已回写在途库存`);
       refreshAll();
     } catch (e: unknown) {
       pushToast('err', `下发采购单失败：${e instanceof Error ? e.message : '未知错误'}`);
@@ -998,19 +1006,19 @@ export default function InventoryKittingPage() {
                   <>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, marginBottom: 10 }}>
                       <div style={{ padding: '8px 10px', borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca', fontSize: 12 }}>
-                        <div className="muted" style={{ fontSize: 11 }}>今日必下</div>
-                        <div className="tnum" style={{ fontWeight: 700, fontSize: 16, color: '#dc2626' }}>{mrpData.summary.overdue_count} 项</div>
+                        <div className="muted" style={{ fontSize: 11 }}>停线急单（硬断料）</div>
+                        <div className="tnum" style={{ fontWeight: 700, fontSize: 16, color: '#dc2626' }}>{mrpData.summary.hard_stockout_count ?? mrpData.summary.overdue_count} 项</div>
                       </div>
                       <div style={{ padding: '8px 10px', borderRadius: 8, background: '#fffbeb', border: '1px solid #fde68a', fontSize: 12 }}>
-                        <div className="muted" style={{ fontSize: 11 }}>本周下单</div>
-                        <div className="tnum" style={{ fontWeight: 700, fontSize: 16, color: '#b45309' }}>{mrpData.summary.this_week_count} 项</div>
+                        <div className="muted" style={{ fontSize: 11 }}>今日补采（安全水位）</div>
+                        <div className="tnum" style={{ fontWeight: 700, fontSize: 16, color: '#b45309' }}>{mrpData.summary.safety_warn_count ?? 0} 项 · 本周 {mrpData.summary.this_week_count}</div>
                       </div>
-                      <div style={{ padding: '8px 10px', borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: 12 }}>
-                        <div className="muted" style={{ fontSize: 11 }}>覆盖工单 / 预排</div>
-                        <div className="tnum" style={{ fontWeight: 700, fontSize: 15 }}>{mrpData.mo_count} MO + {mrpData.planned_order_count} PL</div>
+                      <div style={{ padding: '8px 10px', borderRadius: 8, background: '#ecfdf5', border: '1px solid #a7f3d0', fontSize: 12 }}>
+                        <div className="muted" style={{ fontSize: 11 }}>首波需现金（分波降压）</div>
+                        <div className="tnum" style={{ fontWeight: 700, fontSize: 16, color: '#059669' }}>¥{fmtNum((mrpData.summary.first_wave_spend_yuan ?? mrpData.summary.total_est_spend_yuan) / 10000, 1)} 万</div>
                       </div>
                       <div style={{ padding: '8px 10px', borderRadius: 8, background: '#eff6ff', border: '1px solid #bfdbfe', fontSize: 12 }}>
-                        <div className="muted" style={{ fontSize: 11 }}>建议采购金额</div>
+                        <div className="muted" style={{ fontSize: 11 }}>30天累计（{mrpData.mo_count} MO+{mrpData.planned_order_count} PL）</div>
                         <div className="tnum" style={{ fontWeight: 700, fontSize: 16, color: '#1d4ed8' }}>¥{fmtNum(mrpData.summary.total_est_spend_yuan / 10000, 1)} 万</div>
                       </div>
                     </div>
@@ -1019,7 +1027,7 @@ export default function InventoryKittingPage() {
                         <tr>
                           <th style={{ whiteSpace: 'nowrap' }}>原料 / 供应商</th>
                           <th className="num" style={{ whiteSpace: 'nowrap' }}>4周毛需 (含损耗{mrpData.scrap_pct}%)</th>
-                          <th className="num" style={{ whiteSpace: 'nowrap' }}>净缺口 / 建议下单</th>
+                          <th className="num" style={{ whiteSpace: 'nowrap' }}>首波请购 / 30天累计</th>
                           <th style={{ whiteSpace: 'nowrap' }}>最晚下单日</th>
                           <th style={{ whiteSpace: 'nowrap' }}>紧迫度</th>
                           <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>操作</th>
@@ -1030,16 +1038,16 @@ export default function InventoryKittingPage() {
                           <tr key={r.material_id}>
                             <td>
                               <div style={{ fontWeight: 600, fontSize: 12 }}>{r.material_name}</div>
-                              <div className="muted" style={{ fontSize: 11 }}>{r.material_id} · {r.supplier} · LT {r.lead_time_days}d · MOQ {fmtNum(r.moq, 0)}</div>
+                              <div className="muted" style={{ fontSize: 11 }}>{r.material_id} · {r.supplier} · LT {r.lead_time_days}d · MOQ {fmtNum(r.moq, 0)} · {r.planned_orders?.length ?? 1}波</div>
                             </td>
                             <td className="num tnum">{fmtNum(r.total_gross_req, 0)} {r.unit}</td>
                             <td className="num tnum">
-                              <div style={{ color: '#dc2626', fontWeight: 600 }}>缺 {fmtNum(r.net_shortage, 0)}</div>
-                              <div style={{ fontSize: 11, color: '#1d4ed8' }}>下 {fmtNum(r.suggested_order_qty, 0)} {r.unit}</div>
+                              <div style={{ color: '#059669', fontWeight: 700 }}>首波 {fmtNum(r.first_wave_qty ?? r.suggested_order_qty, 0)} {r.unit}</div>
+                              <div style={{ fontSize: 11, color: '#64748b' }}>累计 {fmtNum(r.suggested_order_qty, 0)} {r.unit}</div>
                             </td>
                             <td className="tnum" style={{ fontSize: 12 }}>{r.order_release_date || '—'}</td>
                             <td>
-                              <span className={`pill ${r.urgency === '今日必下' ? 'pill-err' : r.urgency === '本周下单' ? 'pill-warn' : 'pill-info'}`} style={{ fontSize: 10.5 }}>
+                              <span className={`pill ${r.urgency === '停线急单' || r.urgency === '今日必下' ? 'pill-err' : r.urgency === '今日补采' || r.urgency === '本周下单' ? 'pill-warn' : 'pill-info'}`} style={{ fontSize: 10.5 }}>
                                 {r.urgency}
                               </span>
                             </td>
@@ -1050,7 +1058,7 @@ export default function InventoryKittingPage() {
                                 disabled={mrpBusyId === r.material_id}
                                 onClick={() => void handleReleaseMrpPo(r)}
                               >
-                                {mrpBusyId === r.material_id ? '下发中…' : '下发PO'}
+                                {mrpBusyId === r.material_id ? '下发中…' : '下发首波PO'}
                               </button>
                             </td>
                           </tr>

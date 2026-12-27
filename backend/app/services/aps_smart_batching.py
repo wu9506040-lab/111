@@ -43,8 +43,12 @@ def evaluate_smart_batching(
     lines: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """只读评估当前可执行的绿区余量吸收、动态拆批与跨线同工艺拼单建议（零副作用、零 DDL）。"""
+    from backend.app.core import industry_packs
     from backend.app.services import safety_stock_engine
 
+    caps = industry_packs.get_platform_capabilities(conn)
+    uom = str((caps.get("uom") or {}).get("base_uom") or "箱")
+    is_food_pack = str(caps.get("active_pack_id") or "fmcg_food") == "fmcg_food"
     pol = _load_policy(conn)
     en_split = bool(pol.get("enable_dynamic_lot_split", True))
     en_absorb = bool(pol.get("enable_green_buffer_absorption", True))
@@ -143,7 +147,7 @@ def evaluate_smart_batching(
                     "absorbed_qty": remainder,
                     "ddmrp_zone": zone,
                     "min_split_guard": round(min_split, 1),
-                    "reason": f"余量 {remainder:g} 箱低于最小拆批量 {min_split:g} 箱且库存位于 DDMRP 绿区，自动吸收免开微单",
+                    "reason": f"余量 {remainder:g} {uom}低于最小拆批量 {min_split:g} {uom}且库存位于 DDMRP 绿区，自动吸收免开微单",
                 }
             )
         elif en_split and remainder >= min_split:
@@ -158,7 +162,7 @@ def evaluate_smart_batching(
                     "split_qty": remainder,
                     "min_split_guard": round(min_split, 1),
                     "merge_into_next_campaign": False,
-                    "reason": f"超出单日产线上限 {daily_cap:g} 箱，自动截断当日做满并拆分 {remainder:g} 箱子工单",
+                    "reason": f"超出单日产线上限 {daily_cap:g} {uom}，自动截断当日做满并拆分 {remainder:g} {uom}子工单",
                 }
             )
         elif en_split:
@@ -173,7 +177,7 @@ def evaluate_smart_batching(
                     "split_qty": remainder,
                     "min_split_guard": round(min_split, 1),
                     "merge_into_next_campaign": True,
-                    "reason": f"余量 {remainder:g} 箱低于最小拆批量且逼近黄/红区，建议并入下一笔同工艺合批而非单开微单",
+                    "reason": f"余量 {remainder:g} {uom}低于最小拆批量且逼近黄/红区，建议并入下一笔同工艺合批而非单开微单",
                 }
             )
 
@@ -201,7 +205,7 @@ def evaluate_smart_batching(
             if d_off > max(horizon_days, 14):
                 continue
             bucket_idx = max(0, d_off // 2)
-            allg = 1 if _has_allergen(str(wo.get("sku_name") or ""), cat) else 0
+            allg = (1 if _has_allergen(str(wo.get("sku_name") or ""), cat) else 0) if is_food_pack else 0
             buckets[(pcode, bucket_idx, allg)].append(wo)
 
         camp_idx = 0
@@ -260,7 +264,7 @@ def evaluate_smart_batching(
                         "line_daily_cap": round(t_daily_cap, 1),
                         "saved_setup_hours": round(saved_setup_h, 2),
                         "net_gain_hours": net_gain,
-                        "summary": f"同工艺「{pname}」跨线合批至 {target_lc}（合量 {combined_qty:,.0f} / 日上限 {t_daily_cap:,.0f} 箱，省换线 {saved_setup_h:.2f}h）",
+                        "summary": f"同工艺「{pname}」跨线合批至 {target_lc}（合量 {combined_qty:,.0f} / 日上限 {t_daily_cap:,.0f} {uom}，省换型 {saved_setup_h:.2f}h）",
                     }
                 )
 

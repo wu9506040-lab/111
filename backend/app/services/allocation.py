@@ -73,6 +73,12 @@ def _ensure_table(conn: sqlite3.Connection) -> None:
 
 def ensure_allocation_rules_seeded(conn: sqlite3.Connection) -> None:
     """若 shortage_allocations 为空，根据现有 channels 表动态预置一套通用全局默认配额（总和 100%）。"""
+    try:
+        qrow = conn.execute("PRAGMA query_only").fetchone()
+        if qrow is not None and int(qrow[0] or 0) == 1:
+            return
+    except Exception:
+        pass
     _ensure_table(conn)
     cnt = conn.execute("SELECT COUNT(*) FROM shortage_allocations").fetchone()[0]
     if cnt > 0:

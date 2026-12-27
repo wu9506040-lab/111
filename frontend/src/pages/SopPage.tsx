@@ -25,6 +25,7 @@ import type {
   ViewTab,
 } from '../components/sop/sopTypes';
 import { ProjectionTooltip, SEVERITY_LABEL, SEVERITY_PILL } from '../components/sop/sopHelpers';
+import DrpTruckConsolidationCard from '../components/sop/DrpTruckConsolidationCard';
 import { SopChannelTierDrawer, SopWarehouseCards } from '../components/sop/SopWarehouseCards';
 
 export default function SopPage() {
@@ -890,6 +891,10 @@ export default function SopPage() {
           expiryBoard={expiryBoard}
         />
       ))}
+
+      {view === 'product' && (
+        <DrpTruckConsolidationCard factory={factory} refreshTick={refreshTick} />
+      )}
 
       {view === 'material' && (
         <div className="v3-sop-kpis" data-sop-material-kpis="1">

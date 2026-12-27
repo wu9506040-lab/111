@@ -626,26 +626,101 @@ def update_work_order_wip(
     wip_status: str | None = None,
     actor: str = "MES报工",
 ) -> dict[str, Any]:
+    from datetime import date as _date
+
+    from backend.app.core.industry_packs import is_capability_enabled
+    from backend.app.db.cache import bump_write_version
+    from backend.app.db.connection import get_as_of_date
+
     ensure_v13_tables(conn)
     row = conn.execute("SELECT * FROM work_orders WHERE mo_id = ?", (mo_id,)).fetchone()
     if not row:
         raise ValueError(f"未找到生产工单 {mo_id}")
     r = dict(row)
     plan_qty = max(1.0, float(r.get("plan_qty") or 1.0))
+    old_comp = max(0.0, float(r.get("completed_qty") or 0.0))
     comp = max(0.0, min(plan_qty, float(completed_qty)))
+    delta_good = round(max(0.0, comp - old_comp), 1)
     rem = round(max(0.0, plan_qty - comp), 1)
+    net_rate = max(1.0, float(r.get("net_rate") or 100.0))
+    rem_hours = round(rem / net_rate, 2) if rem > 0 else 0.0
     st = wip_status or ("已完工" if rem <= 1e-6 else ("加工中" if comp > 0 else "未开工"))
+    exec_st = "已完工" if rem <= 1e-6 else ("生产中" if comp > 0 else str(r.get("exec_status") or "未开工"))
+
     conn.execute(
-        "UPDATE work_orders SET completed_qty = ?, wip_status = ? WHERE mo_id = ?",
-        (comp, st, mo_id),
+        "UPDATE work_orders SET completed_qty = ?, wip_status = ?, exec_status = ? WHERE mo_id = ?",
+        (comp, st, exec_st, mo_id),
     )
+
+    created_lot_id = ""
+    lot_qc_status = ""
+    if delta_good > 0:
+        sid = str(r.get("sku_id") or "")
+        fac = str(r.get("factory_code") or "")
+        as_of_raw = str(get_as_of_date(conn) or "")[:10]
+        try:
+            mfg_dt = _date.fromisoformat(as_of_raw)
+        except Exception:
+            mfg_dt = _date.today()
+        sl_days = 365
+        sku_row = conn.execute("SELECT shelf_life_days FROM skus WHERE sku_id = ?", (sid,)).fetchone()
+        if sku_row and sku_row["shelf_life_days"] is not None and int(sku_row["shelf_life_days"] or 0) > 0:
+            sl_days = int(sku_row["shelf_life_days"])
+        exp_dt = mfg_dt + timedelta(days=sl_days)
+        wh_row = conn.execute(
+            "SELECT warehouse_code FROM warehouse_sku_stock WHERE sku_id = ? ORDER BY on_hand DESC LIMIT 1",
+            (sid,),
+        ).fetchone()
+        wh_code = str(wh_row["warehouse_code"]) if wh_row else (f"WH-{fac}" if fac else "WH-MAIN")
+        gate_on = bool(is_capability_enabled(conn, "cap_release_gate"))
+        lot_qc_status = "qc_hold" if gate_on else "released"
+        try:
+            seq = int(conn.execute("SELECT COUNT(*) FROM inventory_lots WHERE lot_id LIKE ?", (f"LOT-WIP-{mo_id}-%",)).fetchone()[0] or 0) + 1
+            created_lot_id = f"LOT-WIP-{mo_id}-{seq:02d}"
+            lot_cols = {c[1] for c in conn.execute("PRAGMA table_info(inventory_lots)").fetchall()}
+            if "lot_id" in lot_cols and "qty" in lot_cols and "qc_status" in lot_cols:
+                vals_map: dict[str, Any] = {
+                    "lot_id": created_lot_id,
+                    "lot_no": created_lot_id,
+                    "sku_id": sid,
+                    "warehouse_code": wh_code,
+                    "mfg_date": mfg_dt.isoformat(),
+                    "expire_date": exp_dt.isoformat(),
+                    "qty": delta_good,
+                    "qc_status": lot_qc_status,
+                    "source_mo": mo_id,
+                    "notes": f"MES 报工入库（{actor}）",
+                    "created_at": _now_iso(),
+                }
+                ins_cols = [k for k in vals_map if k in lot_cols]
+                placeholders = ",".join("?" for _ in ins_cols)
+                conn.execute(
+                    f"INSERT INTO inventory_lots ({','.join(ins_cols)}) VALUES ({placeholders})",
+                    tuple(vals_map[k] for k in ins_cols),
+                )
+        except Exception:
+            created_lot_id = ""
+
+    # 清除 APS 排程缓存以便甘特图立即反映缩减后的剩余工时
+    try:
+        conn.execute("DELETE FROM active_aps_meta")
+        conn.execute("DELETE FROM active_aps_schedule")
+    except Exception:
+        pass
+    bump_write_version(conn)
+
     return {
         "mo_id": mo_id,
         "plan_qty": plan_qty,
         "completed_qty": comp,
+        "delta_good_qty": delta_good,
         "remaining_qty": rem,
+        "remaining_hours": rem_hours,
         "wip_status": st,
+        "exec_status": exec_st,
         "progress_pct": round(comp / plan_qty * 100.0, 1),
+        "created_lot_id": created_lot_id,
+        "lot_qc_status": lot_qc_status,
         "actor": actor,
     }
 

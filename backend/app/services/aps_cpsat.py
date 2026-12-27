@@ -81,8 +81,17 @@ def ensure_routing_and_matrix_seeded(conn: sqlite3.Connection, *, force_demo_see
             )
 
 
-def classify_sku_tag(sku_name: str, category: str = "") -> str:
+def classify_sku_tag(sku_name: str, category: str = "", pack_id: str = "fmcg_food") -> str:
     txt = f"{sku_name} {category}"
+    pid = str(pack_id or "fmcg_food").strip().lower()
+    if pid == "discrete_mfg":
+        if any(k in txt for k in ("异形", "定制", "总成", "模组", "复杂", "精密")):
+            return "异形件"
+        return "标准件"
+    if pid == "process_chem":
+        if any(k in txt for k in ("深色", "黑", "红", "蓝", "色母", "高粘")):
+            return "深色"
+        return "浅色"
     if any(k in txt for k in ("坚果", "花生", "杏仁", "核桃")):
         return "坚果"
     if any(k in txt for k in ("乳", "奶", "酸奶")):
@@ -106,15 +115,17 @@ def lookup_asymmetric_setup_min(
     prev_sku_name: str,
     cur_sku_name: str,
     default_min: float,
+    pack_id: str = "fmcg_food",
 ) -> tuple[float, bool, str]:
-    ftag = classify_sku_tag(prev_sku_name)
-    ttag = classify_sku_tag(cur_sku_name)
+    ftag = classify_sku_tag(prev_sku_name, "", pack_id=pack_id)
+    ttag = classify_sku_tag(cur_sku_name, "", pack_id=pack_id)
     if ftag == ttag:
         return default_min, False, ""
     hit = asym_map.get((line_code, ftag, ttag)) or asym_map.get(("ALL", ftag, ttag))
     if hit:
         dur, cip = hit
-        note = f"非对称换线({ftag}→{ttag} {dur:.0f}m{' +CIP' if cip else ''})"
+        clean_tag = " +CIP" if (cip and pack_id == "fmcg_food") else (" +洗釜" if (cip and pack_id == "process_chem") else (" +调机" if cip else ""))
+        note = f"非对称换型({ftag}→{ttag} {dur:.0f}m{clean_tag})"
         return dur, cip, note
     return default_min, False, ""
 

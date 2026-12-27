@@ -199,6 +199,24 @@ def compute_time_phased_mrp(
     except sqlite3.OperationalError as exc:
         _LOG.warning("mrp_engine material_inventory read skipped: %s", exc)
 
+    # 识别当前 APS 已存在缺料拦截的物料（用于区分真·停线急单 vs 未来安全水位补采）
+    aps_blocked_mats: set[str] = set()
+    try:
+        for br in conn.execute(
+            """
+            SELECT DISTINCT b.material_id
+            FROM work_orders w
+            JOIN bom_items b ON b.sku_id = w.sku_id
+            WHERE (? = 'all' OR w.factory_code = ?)
+              AND COALESCE(w.kitting_status, '齐套') IN ('缺料', '部分齐套')
+              AND COALESCE(w.exec_status, '未开工') NOT IN ('已完工', '已关闭', '已取消', '已完成')
+            """,
+            (fac, fac),
+        ).fetchall():
+            aps_blocked_mats.add(str(br["material_id"]))
+    except sqlite3.OperationalError as exc:
+        _LOG.debug("mrp_engine aps blocked check skipped: %s", exc)
+
     items: list[dict[str, Any]] = []
     for m in mat_rows:
         mid = str(m["material_id"])
@@ -213,55 +231,104 @@ def compute_time_phased_mrp(
         unit_cost = _estimate_material_unit_cost(mat_type, unit)
 
         receipt_bucket = _bucket_for_date(eta_date) if (in_transit > 0 and eta_date) else (week_buckets[0]["key"] if in_transit > 0 else "")
-        beg = on_hand
+        raw_beg = on_hand
+        roll_beg = on_hand
         min_pab = on_hand
-        first_shortage_wk = ""
+        first_stockout_wk = ""
+        first_safety_wk = ""
         weekly_series: list[dict[str, Any]] = []
+        planned_orders: list[dict[str, Any]] = []
         total_gross = 0.0
         for wb in week_buckets:
             wk_k = wb["key"]
             g_req = round(float(gross_by_mat_wk[mid].get(wk_k, 0.0)), 1)
             total_gross += g_req
             rcpt = round(in_transit, 1) if wk_k == receipt_bucket else 0.0
-            end_pab = round(beg + rcpt - g_req, 1)
-            if end_pab < safety and not first_shortage_wk:
-                first_shortage_wk = wk_k
-            if end_pab < min_pab:
-                min_pab = end_pab
+            # 1) 原始未补单轨迹：用于准确判断硬断料周 vs 跌破安全库存周
+            raw_end = round(raw_beg + rcpt - g_req, 1)
+            if raw_end < 0 and not first_stockout_wk:
+                first_stockout_wk = wk_k
+            if raw_end < safety and not first_safety_wk:
+                first_safety_wk = wk_k
+            if raw_end < min_pab:
+                min_pab = raw_end
+            raw_beg = raw_end
+
+            # 2) 分波滚动请购轨迹：每周按需补足到安全线（按 MOQ 圆整），杜绝把 30 天用量全塞第 1 天
+            roll_end = round(roll_beg + rcpt - g_req, 1)
+            lot_qty = 0.0
+            if roll_end < safety:
+                deficit = safety - roll_end
+                lot_qty = float(math.ceil(deficit / moq) * moq)
+                rel_dt = date.fromisoformat(wk_k) - timedelta(days=lead_days + qa_hold_days)
+                planned_orders.append(
+                    {
+                        "week": wk_k,
+                        "label": wb["label"],
+                        "release_date": rel_dt.isoformat(),
+                        "qty": round(lot_qty, 1),
+                        "est_amount_yuan": round(lot_qty * unit_cost, 0),
+                        "trigger": "hard_stockout" if roll_end < 0 else "safety_breach",
+                    }
+                )
+                roll_end = round(roll_end + lot_qty, 1)
+            roll_beg = roll_end
+
             weekly_series.append(
                 {
                     "week": wk_k,
                     "label": wb["label"],
                     "gross_req": g_req,
                     "in_transit_receipt": rcpt,
-                    "ending_pab": end_pab,
-                    "below_safety": end_pab < safety,
+                    "ending_pab": raw_end,
+                    "planned_receipt": round(lot_qty, 1),
+                    "rolling_pab": roll_end,
+                    "below_safety": raw_end < safety,
+                    "below_zero": raw_end < 0,
                 }
             )
-            beg = end_pab
 
-        # 若整期完全无需求且无缺口，仍保留关键风险料或跳过无关空料
+        # 若整期完全无需求且无缺口，跳过无关空料
         net_shortage = round(max(0.0, safety - min_pab), 1)
         if total_gross <= 0 and net_shortage <= 0:
             continue
-        suggested_qty = float(math.ceil(net_shortage / moq) * moq) if net_shortage > 0 else 0.0
-        if first_shortage_wk:
-            need_dt = date.fromisoformat(first_shortage_wk)
+        suggested_qty = round(sum(float(po["qty"]) for po in planned_orders), 1) if planned_orders else 0.0
+        first_wave_qty = float(planned_orders[0]["qty"]) if planned_orders else 0.0
+        first_wave_amt = float(planned_orders[0]["est_amount_yuan"]) if planned_orders else 0.0
+        aps_blocked_now = mid in aps_blocked_mats and (raw_beg < safety or on_hand < safety or bool(first_stockout_wk))
+
+        hard_overdue = False
+        if first_stockout_wk:
+            so_rel_dt = date.fromisoformat(first_stockout_wk) - timedelta(days=lead_days + qa_hold_days)
+            hard_overdue = (so_rel_dt - as_of_dt).days <= 0
+
+        if first_safety_wk:
+            need_dt = date.fromisoformat(first_safety_wk)
             release_dt = need_dt - timedelta(days=lead_days + qa_hold_days)
             days_to_release = (release_dt - as_of_dt).days
             need_by_str = need_dt.isoformat()
             release_str = release_dt.isoformat()
-            if days_to_release <= 0:
-                urgency = "今日必下"
+            if aps_blocked_now or (hard_overdue and first_stockout_wk == week_buckets[0]["key"]):
+                urgency = "停线急单"
+                shortage_severity = "hard_stockout"
+            elif hard_overdue:
+                urgency = "停线急单"
+                shortage_severity = "hard_stockout"
+            elif days_to_release <= 0:
+                urgency = "今日补采"
+                shortage_severity = "safety_breach"
             elif days_to_release <= 7:
                 urgency = "本周下单"
+                shortage_severity = "safety_breach"
             else:
                 urgency = "未来排期"
+                shortage_severity = "safety_breach"
         else:
             need_by_str = ""
             release_str = ""
             days_to_release = 999
             urgency = "充足"
+            shortage_severity = "ok"
 
         est_amount = round(suggested_qty * unit_cost, 0)
         impacted_sorted = sorted(orders_by_mat[mid], key=lambda x: (x["week"], -x["req_qty"]))[:6]
@@ -284,17 +351,23 @@ def compute_time_phased_mrp(
                 "min_ending_pab": round(min_pab, 1),
                 "net_shortage": net_shortage,
                 "suggested_order_qty": suggested_qty,
+                "first_wave_qty": first_wave_qty,
+                "first_wave_amount_yuan": first_wave_amt,
+                "planned_orders": planned_orders,
+                "hard_stockout_week": first_stockout_wk,
+                "aps_blocked_now": aps_blocked_now,
+                "shortage_severity": shortage_severity,
                 "est_amount_yuan": est_amount,
                 "need_by_date": need_by_str,
                 "order_release_date": release_str,
-                "days_to_release": days_to_release if first_shortage_wk else None,
+                "days_to_release": days_to_release if first_safety_wk else None,
                 "urgency": urgency,
                 "impacted_orders": impacted_sorted,
                 "weekly": weekly_series,
             }
         )
 
-    urg_rank = {"今日必下": 0, "本周下单": 1, "未来排期": 2, "充足": 3}
+    urg_rank = {"停线急单": 0, "今日补采": 1, "本周下单": 2, "未来排期": 3, "充足": 4}
     items.sort(key=lambda x: (urg_rank.get(x["urgency"], 9), -float(x["net_shortage"]), x["material_id"]))
 
     released_pos: list[dict[str, Any]] = []
@@ -307,6 +380,8 @@ def compute_time_phased_mrp(
         _LOG.debug("mrp_engine mrp_purchase_orders not yet present: %s", exc)
 
     need_items = [x for x in items if x["suggested_order_qty"] > 0]
+    hard_items = [x for x in need_items if x["urgency"] == "停线急单"]
+    warn_items = [x for x in need_items if x["urgency"] == "今日补采"]
     return {
         "as_of_date": as_of_dt.isoformat(),
         "horizon_days": eff_horizon,
@@ -318,9 +393,12 @@ def compute_time_phased_mrp(
         "summary": {
             "total_materials": len(items),
             "need_order_count": len(need_items),
-            "overdue_count": sum(1 for x in need_items if x["urgency"] == "今日必下"),
+            "hard_stockout_count": len(hard_items),
+            "safety_warn_count": len(warn_items),
+            "overdue_count": len(hard_items),
             "this_week_count": sum(1 for x in need_items if x["urgency"] == "本周下单"),
             "future_count": sum(1 for x in need_items if x["urgency"] == "未来排期"),
+            "first_wave_spend_yuan": round(sum(float(x["first_wave_amount_yuan"]) for x in need_items), 0),
             "total_est_spend_yuan": round(sum(float(x["est_amount_yuan"]) for x in need_items), 0),
             "released_po_count": sum(1 for p in released_pos if str(p.get("status")) == "已下达"),
         },

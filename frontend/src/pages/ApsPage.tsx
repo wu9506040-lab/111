@@ -76,8 +76,10 @@ export default function ApsPage() {
   const {
     meta, factory, refreshTick, refreshAll, currentUser, pushToast,
     simState, applySimApsOverride,
-    sandbox, startSandbox, startEventSandbox, runSandboxOp, undoSandboxOp,
+    sandbox, startSandbox, startEventSandbox, runSandboxOp, undoSandboxOp, platformCaps,
   } = useAppContext();
+  const isFoodPack = (platformCaps?.active_pack_id || 'fmcg_food') === 'fmcg_food';
+  const changeoverShort = _t('changeover_short_label', '换线/CIP');
   const asOfDate = useAsOfDate();
   const factoryLabel = useFactoryLabel();
 
@@ -1752,12 +1754,13 @@ export default function ApsPage() {
     try {
       const clamped = Math.max(0, Math.min(planQty, qty));
       const status = clamped >= planQty ? '已完工' : clamped > 0 ? '生产中' : '未开工';
-      await apiPost(`/aps/work-orders/${encodeURIComponent(moId)}/wip-progress`, {
+      const res = await apiPost<{ created_lot_id?: string; lot_qc_status?: string; remaining_hours?: number }>(`/aps/work-orders/${encodeURIComponent(moId)}/wip-progress`, {
         completed_qty: clamped,
         wip_status: status,
       });
       await loadOverview();
-      pushToast('ok', `⚡ 已更新 ${moId} 现场 WIP 报工：${clamped}/${planQty}（${Math.round((clamped / Math.max(1, planQty)) * 100)}%）`);
+      const lotMsg = res?.created_lot_id ? ` · 自动入待放行批 ${res.created_lot_id}（剩 ${res.remaining_hours ?? 0}h）` : '';
+      pushToast('ok', `⚡ 已更新 ${moId} 现场 WIP 报工：${clamped}/${planQty}（${Math.round((clamped / Math.max(1, planQty)) * 100)}%）${lotMsg}`);
     } catch (e) {
       pushToast('err', `WIP 报工失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -2456,7 +2459,7 @@ export default function ApsPage() {
             }}
             title={activePreview.elasticCip.label}
           >
-            {activePreview.elasticCip.kind === 'cip' ? 'CIP' : '换'}
+            {activePreview.elasticCip.kind === 'cip' ? (isFoodPack ? 'CIP' : '换模') : '换'}
           </div>
         )}
         {activePreview && (
@@ -2607,7 +2610,7 @@ export default function ApsPage() {
                 }}
                 title={`${cb.label}（${cb.hours}h）· ${cb.rule || '换线工艺'} · 前置工单 ${cb.mo_id || ''}`}
               >
-                {isCip ? 'CIP' : '换'}
+                {isCip ? (isFoodPack ? 'CIP' : '换模') : '换'}
               </div>
             );
           }
@@ -4182,7 +4185,7 @@ export default function ApsPage() {
                 </div>
                 <div className="v3-wo-hero-foot">
                   <span>{selectedJob.line_name}</span>
-                  <span>换线 / <TermTip term="CIP" label="CIP" /> {fmtNum(selectedJob.setup_hours, 2)} h</span>
+                  <span>{isFoodPack ? <>换线 / <TermTip term="CIP" label="CIP" /></> : changeoverShort} {fmtNum(selectedJob.setup_hours, 2)} h</span>
                   <span>齐套 {bomOkCount}/{bomEntries.length || '—'} 项</span>
                   <TraceNumber traceRef={`wo_schedule:${selectedJob.mo_id}:main`}>
                     <span>🔍 公式链</span>

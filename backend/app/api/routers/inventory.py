@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from backend.app.api.auth_guard import (
     ROLE_EXEC_WRITE,
     ROLE_SOP_WRITE,
+    require_authenticated_in_production,
     require_roles,
 )
 from backend.app.api.deps import UploadTooLargeError, err, ok, read_upload_bytes_limited
@@ -536,3 +537,16 @@ def api_inventory_fefo_allocation(
 
     with db_read_session() as conn:
         return ok(fg_fefo.get_fefo_channel_allocation(conn, factory=factory, sku_id=sku_id, limit=limit))
+
+
+@router.get("/mrp/dual-sourcing")
+def api_mrp_dual_sourcing(
+    factory: str = Query(default="all"),
+    horizon_days: int = Query(default=30, ge=28, le=90),
+    _user: dict[str, Any] = Depends(require_authenticated_in_production),
+) -> dict[str, Any]:
+    """供应商周产能上限、阶梯报价（Price-Break）与双源分单 MRP 优化（物理只读）。"""
+    from backend.app.services import supplier_sourcing
+
+    with db_read_session() as conn:
+        return ok(supplier_sourcing.optimize_dual_sourcing_mrp(conn, factory=factory, horizon_days=horizon_days))

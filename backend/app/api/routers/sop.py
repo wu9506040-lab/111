@@ -589,3 +589,22 @@ def post_drp_dispatch_truck_api(
             )
     except ValueError as exc:
         return err("DRP_TRUCK_DISPATCH_ERROR", str(exc), 422)
+
+
+@router.get("/sop/network/cost-to-serve")
+def get_network_cost_to_serve_api(
+    weeks: int = Query(default=8, ge=4, le=26),
+    allow_mold_transfer: bool = Query(default=True),
+    _user: dict[str, Any] = Depends(require_authenticated_in_production),
+) -> Any:
+    """跨工厂总成本最小化（生产效率差 + 干线运费 + 瓶颈加班 + 模具转移）只读优化。"""
+    from backend.app.services import network_cost_optimizer
+
+    with db_read_session() as conn:
+        return ok(
+            network_cost_optimizer.optimize_multi_plant_network(
+                conn,
+                weeks=weeks,
+                allow_mold_transfer=allow_mold_transfer,
+            )
+        )

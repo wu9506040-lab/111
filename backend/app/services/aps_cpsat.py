@@ -870,13 +870,34 @@ def optimize_line_order_cpsat(
 # 跨产线多工序 + 共享模具 + 真实工作日历联合 CP-SAT 求解器
 # ─────────────────────────────────────────────────────────────────────────────
 
+def load_bom_stage_precedence(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """加载 bom_stage_precedence 多级半成品→成品先序与转移批搭接规则（纯只读）。"""
+    from backend.app.db.adapter import safe_execute_optional
+
+    cur = safe_execute_optional(
+        conn,
+        """
+        SELECT fg_sku_id, semi_sku_id,
+               COALESCE(min_lag_hours, 0.0) AS min_lag_hours,
+               COALESCE(max_lag_hours, 0.0) AS max_lag_hours,
+               COALESCE(transfer_batch_ratio, 0.0) AS transfer_batch_ratio
+        FROM bom_stage_precedence
+        ORDER BY id ASC
+        """,
+    )
+    if cur is None:
+        return []
+    return [dict(r) for r in cur.fetchall()]
+
+
 def _resolve_precedence_pairs(
     flat_jobs: list[tuple[str, int, dict[str, Any]]],
     by_lc_indices: dict[str, list[int]],
     routing_map: dict[str, list[dict[str, Any]]],
-) -> list[tuple[int, int, int, int]]:
-    """Fix 2: 严格按显式 predecessor_mo_id / 同 parent_mo_id / 同 batch_id 配对跨线工序依赖，彻底废除跨周全量笛卡尔积。
-    返回列表元素为 (up_idx, dn_idx, wait_tenths, max_wait_tenths)。
+    bom_stage_rules: list[dict[str, Any]] | None = None,
+) -> list[tuple[int, int, int, int, float]]:
+    """Fix 2 + Wave 6C: 严格按显式 predecessor_mo_id / 同 parent_mo_id / 同 batch_id / bom_stage_precedence 配对跨线工序依赖。
+    返回列表元素为 (up_idx, dn_idx, wait_tenths, max_wait_tenths, transfer_batch_ratio)。
     """
     mo_to_idx: dict[str, int] = {}
     for g_idx, (_, _, j) in enumerate(flat_jobs):
@@ -884,21 +905,28 @@ def _resolve_precedence_pairs(
         if mid:
             mo_to_idx[mid] = g_idx
 
-    pairs: list[tuple[int, int, int, int]] = []
+    pairs: list[tuple[int, int, int, int, float]] = []
     seen_edges: set[tuple[int, int]] = set()
     paired_up: set[tuple[str, int]] = set()
     paired_dn: set[tuple[str, int]] = set()
 
-    def _add_pair(u_i: int, d_i: int, wait_h: float, max_wait_h: float = 0.0, tag: str = "") -> None:
+    def _add_pair(
+        u_i: int,
+        d_i: int,
+        wait_h: float,
+        max_wait_h: float = 0.0,
+        tag: str = "",
+        transfer_ratio: float = 0.0,
+    ) -> None:
         if u_i == d_i:
             return
-        if (u_i, d_i) in seen_edges:
+        if (u_i, d_i) in seen_edges or (d_i, u_i) in seen_edges:
             return
-        # 避免构造直接反向环 (d_i -> u_i) 若非显式要求
         seen_edges.add((u_i, d_i))
         w_t = max(0, int(round(float(wait_h or 0.0) * 10.0)))
         mw_t = int(round(float(max_wait_h or 0.0) * 10.0)) if float(max_wait_h or 0.0) > 0 else 0
-        pairs.append((u_i, d_i, w_t, mw_t))
+        tr = max(0.0, min(0.9, float(transfer_ratio or 0.0)))
+        pairs.append((u_i, d_i, w_t, mw_t, tr))
         if tag:
             paired_up.add((tag, u_i))
             paired_dn.add((tag, d_i))
@@ -1019,6 +1047,34 @@ def _resolve_precedence_pairs(
                             used_d.add(d_i)
                             break
 
+    # 3) Wave 6C: BOM 多级半成品→成品先序与转移批搭接 (bom_stage_precedence)
+    if bom_stage_rules:
+        by_sku_indices: dict[str, list[int]] = {}
+        for g_idx, (_, _, j) in enumerate(flat_jobs):
+            sid = str(j.get("sku_id") or "").strip()
+            if sid:
+                by_sku_indices.setdefault(sid, []).append(g_idx)
+        for rule in bom_stage_rules:
+            semi_sid = str(rule.get("semi_sku_id") or "").strip()
+            fg_sid = str(rule.get("fg_sku_id") or "").strip()
+            if not semi_sid or not fg_sid or semi_sid == fg_sid:
+                continue
+            up_cands = sorted(
+                by_sku_indices.get(semi_sid) or [],
+                key=lambda i: (str(flat_jobs[i][2].get("due_date") or "2099-12-31"), i),
+            )
+            dn_cands = sorted(
+                by_sku_indices.get(fg_sid) or [],
+                key=lambda i: (str(flat_jobs[i][2].get("due_date") or "2099-12-31"), i),
+            )
+            if not up_cands or not dn_cands:
+                continue
+            min_lag = float(rule.get("min_lag_hours") or 0.0)
+            max_lag = float(rule.get("max_lag_hours") or 0.0)
+            tr_ratio = float(rule.get("transfer_batch_ratio") or 0.0)
+            for u_i, d_i in zip(up_cands, dn_cands):
+                _add_pair(u_i, d_i, min_lag, max_lag, tag=f"bom:{semi_sid}->{fg_sid}", transfer_ratio=tr_ratio)
+
     return pairs
 
 
@@ -1047,6 +1103,8 @@ def optimize_cross_line_precedence_cpsat(
     tou_tariff: dict[str, float] | None = None,
     day_start_hour_map: dict[str, float] | None = None,
     campaign_lot_enabled: bool = True,
+    conn: sqlite3.Connection | None = None,
+    bom_stage_rules: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int], dict[str, Any]]:
     """跨产线多工序联合 CP-SAT 求解器：
     1. Circuit 相邻换线变量（精准计算非对称换线/CIP，无 O(n²) 重复计费）；
@@ -1118,10 +1176,12 @@ def optimize_cross_line_precedence_cpsat(
             mold_groups.setdefault(rid, []).append((i, max(1, int(req.get("units_required") or 1))))
             mold_caps[rid] = max(1, int(req.get("total_units") or mold_caps.get(rid, 1)))
 
-    # 严格解析跨线前后工序依赖对
-    precedence_pairs = _resolve_precedence_pairs(flat_jobs, by_lc_indices, routing_map)
+    # 严格解析跨线前后工序与 BOM 转移批搭接依赖对
+    eff_bom_rules = bom_stage_rules if bom_stage_rules is not None else (load_bom_stage_precedence(conn) if conn is not None else [])
+    precedence_pairs = _resolve_precedence_pairs(flat_jobs, by_lc_indices, routing_map, bom_stage_rules=eff_bom_rules)
     precedence_links = len(precedence_pairs)
-    downstream_indices: set[int] = {d_i for _, d_i, _, _ in precedence_pairs}
+    transfer_batch_overlaps = sum(1 for _, _, _, _, tr in precedence_pairs if 0.0 < tr < 1.0)
+    downstream_indices: set[int] = {d_i for _, d_i, _, _, _ in precedence_pairs}
 
     # 计算每条产线的合理上界与真实工作日历（跳过周日与大修日）
     max_line_work = max(
@@ -1246,7 +1306,7 @@ def optimize_cross_line_precedence_cpsat(
 
     # 为参与跨线工序或共享模具的工单建立真实日历壁钟时间区间（O(1) 线性工作日分解 + 小型工作日->日历日映射表，0 超大查找表！）
     cross_aligned_indices: set[int] = set()
-    for u_i, d_i, _, _ in precedence_pairs:
+    for u_i, d_i, _, _, _ in precedence_pairs:
         if flat_jobs[u_i][0] != flat_jobs[d_i][0]:
             cross_aligned_indices.add(u_i)
             cross_aligned_indices.add(d_i)
@@ -1303,9 +1363,21 @@ def optimize_cross_line_precedence_cpsat(
             wall_end_vars[idx] = we_v
             wall_intervals[idx] = model.NewIntervalVar(ws_v, wd_v, we_v, f"wiv_{idx}")
 
-    # 2. Fix 2: 跨产线前后工序硬约束（真实壁钟对齐）
-    for u_i, d_i, wait_t, max_wait_t in precedence_pairs:
-        if u_i in wall_end_vars and d_i in wall_start_vars:
+    # 2. Fix 2 + Wave 6C: 跨产线前后工序与 BOM 转移批搭接硬约束（真实壁钟对齐）
+    for u_i, d_i, wait_t, max_wait_t, tr_ratio in precedence_pairs:
+        if 0.0 < tr_ratio < 1.0:
+            overlap_t = max(1, int(math.ceil(durations[u_i] * tr_ratio)))
+            if u_i in wall_end_vars and d_i in wall_start_vars:
+                model.Add(wall_start_vars[d_i] >= wall_start_vars[u_i] + overlap_t + wait_t)
+                model.Add(wall_end_vars[d_i] >= wall_end_vars[u_i] + wait_t)
+                if max_wait_t > 0:
+                    model.Add(wall_start_vars[d_i] <= wall_end_vars[u_i] + max_wait_t)
+            else:
+                model.Add(starts[d_i] >= starts[u_i] + overlap_t + wait_t)
+                model.Add(ends[d_i] >= ends[u_i] + wait_t)
+                if max_wait_t > 0:
+                    model.Add(starts[d_i] <= ends[u_i] + max_wait_t)
+        elif u_i in wall_end_vars and d_i in wall_start_vars:
             model.Add(wall_start_vars[d_i] >= wall_end_vars[u_i] + wait_t)
             if max_wait_t > 0:
                 model.Add(wall_start_vars[d_i] <= wall_end_vars[u_i] + max_wait_t)
@@ -1506,7 +1578,7 @@ def optimize_cross_line_precedence_cpsat(
     for lc, jlist in line_jobs.items():
         ordered_out.setdefault(lc, jlist)
 
-    # 扫描线实证核查共享模具冲突数（应当恒为 0）
+    # 扫描线实证核查共享模具冲突数（应当恒为 0）与先序/转移批违规数（应当恒为 0）
     mold_conflicts = 0
     for mg, m_items in mold_groups.items():
         if len(m_items) < 2:
@@ -1524,9 +1596,27 @@ def optimize_cross_line_precedence_cpsat(
             if cur_used > cap:
                 mold_conflicts += 1
 
+    precedence_violations = 0
+    for u_i, d_i, wait_t, _max_w, tr_ratio in precedence_pairs:
+        if u_i in wall_end_vars and d_i in wall_start_vars:
+            us, ue = int(solver.Value(wall_start_vars[u_i])), int(solver.Value(wall_end_vars[u_i]))
+            ds, de = int(solver.Value(wall_start_vars[d_i])), int(solver.Value(wall_end_vars[d_i]))
+        else:
+            us, ue = int(solver.Value(starts[u_i])), int(solver.Value(ends[u_i]))
+            ds, de = int(solver.Value(starts[d_i])), int(solver.Value(ends[d_i]))
+        if 0.0 < tr_ratio < 1.0:
+            overlap_t = max(1, int(math.ceil(durations[u_i] * tr_ratio)))
+            if ds < us + overlap_t + wait_t or de < ue + wait_t:
+                precedence_violations += 1
+        elif ds < ue + wait_t:
+            precedence_violations += 1
+
     return ordered_out, earliest_day_map, {
         "solver": "ortools_cpsat_cross_line",
         "precedence_links": precedence_links,
+        "bom_stage_rules_loaded": len(eff_bom_rules),
+        "transfer_batch_overlaps": transfer_batch_overlaps,
+        "precedence_violations": precedence_violations,
         "secondary_constraints_applied": secondary_constraints_applied,
         "mold_constraints_applied": mold_constraints_applied,
         "mold_conflicts": mold_conflicts,

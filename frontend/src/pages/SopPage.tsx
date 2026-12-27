@@ -26,6 +26,7 @@ import type {
 } from '../components/sop/sopTypes';
 import { ProjectionTooltip, SEVERITY_LABEL, SEVERITY_PILL } from '../components/sop/sopHelpers';
 import DrpTruckConsolidationCard from '../components/sop/DrpTruckConsolidationCard';
+import NetworkCostOptimizerModal from '../components/sop/NetworkCostOptimizerModal';
 import { SopChannelTierDrawer, SopWarehouseCards } from '../components/sop/SopWarehouseCards';
 
 export default function SopPage() {
@@ -44,6 +45,7 @@ export default function SopPage() {
   const [catFilter, setCatFilter] = useState<string>('all');
   const [sevFilter, setSevFilter] = useState<SeverityFilter>('all');
   const [channelTierDrawerOpen, setChannelTierDrawerOpen] = useState(false);
+  const [ctsModalOpen, setCtsModalOpen] = useState(false);
   const [productSubView, setProductSubView] = useState<'alerts' | 'expiry' | 'ledger' | 'allocation'>('alerts');
   const [balanceData, setBalanceData] = useState<SopBalanceOverview | null>(null);
   const [expiryBoard, setExpiryBoard] = useState<ExpiryBoardData | null>(null);
@@ -676,6 +678,15 @@ export default function SopPage() {
               单仓模式 · 自动降级
             </span>
           )}
+          <button
+            type="button"
+            className="btn btn-xs btn-soft"
+            data-open-network-cts="1"
+            onClick={() => setCtsModalOpen(true)}
+            title="跨工厂总成本最小化：联合优化生产效率差、干线运费、瓶颈加班与模具转移"
+          >
+            🌐 跨厂总成本优化 (CTS)
+          </button>
           {view === 'product' && shelfLifeEnabled && channelAlerts.length > 0 && (
             <button
               type="button"
@@ -2061,6 +2072,7 @@ export default function SopPage() {
           refreshAll();
         }}
       />
+      <NetworkCostOptimizerModal open={ctsModalOpen} onClose={() => setCtsModalOpen(false)} />
     </div>
   );
 }

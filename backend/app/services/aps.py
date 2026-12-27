@@ -1153,6 +1153,7 @@ def _solve_single_plan(
             enable_secondary_resources=bool(_caps.get("cap_secondary_resources")),
             enable_periodic_reset=bool(_caps.get("cap_periodic_reset")),
             enable_release_gate=bool(_caps.get("cap_release_gate")),
+            conn=conn,
         )
         if cross_meta.get("precedence_links", 0) > 0:
             cpsat_runs.append({"line_code": "CROSS-LINE", **cross_meta})

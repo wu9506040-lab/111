@@ -185,6 +185,49 @@ interface MrpPayload {
   }>;
 }
 
+interface DualSourceAlloc {
+  supplier: string;
+  role: string;
+  qty: number;
+  unit_cost: number;
+  tier_label: string;
+  spend_yuan: number;
+  cap_util_pct: number;
+  lead_time_days: number;
+}
+
+interface DualSourceItem {
+  material_id: string;
+  material_name: string;
+  unit: string;
+  first_wave_qty: number;
+  primary_weekly_cap: number;
+  dual_sourced: boolean;
+  price_break_applied: boolean;
+  tier_label: string;
+  price_break_saving_yuan: number;
+  dual_source_premium_yuan: number;
+  base_spend_yuan: number;
+  optimized_spend_yuan: number;
+  allocations: DualSourceAlloc[];
+}
+
+interface DualSourcingPayload {
+  is_blank: boolean;
+  summary: {
+    evaluated_materials: number;
+    dual_sourced_count: number;
+    price_break_count: number;
+    base_wave_spend_yuan: number;
+    optimized_wave_spend_yuan: number;
+    net_procurement_saving_yuan: number;
+    price_break_savings_yuan: number;
+    dual_source_premium_yuan: number;
+    capacity_overflow_mitigated_qty: number;
+  };
+  items: DualSourceItem[];
+}
+
 interface FefoTier {
   tier_code: string;
   tier_name: string;
@@ -258,6 +301,8 @@ export default function InventoryKittingPage() {
     return 'materials';
   });
   const [mrpData, setMrpData] = useState<MrpPayload | null>(null);
+  const [mrpSubView, setMrpSubView] = useState<'waves' | 'dual'>('waves');
+  const [dualData, setDualData] = useState<DualSourcingPayload | null>(null);
   const [mrpBusyId, setMrpBusyId] = useState<string>('');
   const [fefoAlloc, setFefoAlloc] = useState<FefoAllocationPayload | null>(null);
 
@@ -266,6 +311,9 @@ export default function InventoryKittingPage() {
     apiGet<MrpPayload>(`/mrp/time-phased?factory=${fq}&horizon_days=30`)
       .then((res) => setMrpData(res || null))
       .catch(() => setMrpData(null));
+    apiGet<DualSourcingPayload>(`/mrp/dual-sourcing?factory=${fq}&horizon_days=30`)
+      .then((res) => setDualData(res || null))
+      .catch(() => setDualData(null));
     apiGet<FefoAllocationPayload>(`/inventory/fefo-allocation?factory=${fq}&limit=80`)
       .then((res) => setFefoAlloc(res || null))
       .catch(() => setFefoAlloc(null));
@@ -1002,7 +1050,73 @@ export default function InventoryKittingPage() {
 
             {rightTab === 'mrp' && (
               <div style={{ padding: 6 }} data-inv-mrp-panel="1">
-                {mrpData && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
+                  <div className="seg-group">
+                    <button type="button" className={`seg-btn ${mrpSubView === 'waves' ? 'active' : ''}`} onClick={() => setMrpSubView('waves')}>
+                      分波请购清单
+                    </button>
+                    <button type="button" data-inv-mrp-dual-btn="1" className={`seg-btn ${mrpSubView === 'dual' ? 'active' : ''}`} onClick={() => setMrpSubView('dual')}>
+                      🔀 双源分单与阶梯报价 ({dualData?.summary.dual_sourced_count ?? 0})
+                    </button>
+                  </div>
+                </div>
+                {mrpSubView === 'dual' && dualData ? (
+                  <div data-inv-dual-panel="1">
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, marginBottom: 10 }}>
+                      <div style={{ padding: '8px 10px', borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca', fontSize: 12 }}>
+                        <div className="muted" style={{ fontSize: 11 }}>触发双源分单</div>
+                        <div className="tnum" style={{ fontWeight: 700, fontSize: 16, color: '#dc2626' }}>{dualData.summary.dual_sourced_count} 项</div>
+                      </div>
+                      <div style={{ padding: '8px 10px', borderRadius: 8, background: '#eff6ff', border: '1px solid #bfdbfe', fontSize: 12 }}>
+                        <div className="muted" style={{ fontSize: 11 }}>命中阶梯折扣</div>
+                        <div className="tnum" style={{ fontWeight: 700, fontSize: 16, color: '#1d4ed8' }}>{dualData.summary.price_break_count} 项</div>
+                      </div>
+                      <div style={{ padding: '8px 10px', borderRadius: 8, background: '#ecfdf5', border: '1px solid #a7f3d0', fontSize: 12 }}>
+                        <div className="muted" style={{ fontSize: 11 }}>阶梯采购净省</div>
+                        <div className="tnum" style={{ fontWeight: 700, fontSize: 16, color: '#059669' }}>¥{fmtNum(dualData.summary.net_procurement_saving_yuan / 10000, 2)} 万</div>
+                      </div>
+                      <div style={{ padding: '8px 10px', borderRadius: 8, background: '#fffbeb', border: '1px solid #fde68a', fontSize: 12 }}>
+                        <div className="muted" style={{ fontSize: 11 }}>防断供分流总量</div>
+                        <div className="tnum" style={{ fontWeight: 700, fontSize: 15, color: '#b45309' }}>{fmtNum(dualData.summary.capacity_overflow_mitigated_qty, 0)}</div>
+                      </div>
+                    </div>
+                    <table className="v136-table" style={{ fontSize: 11.5 }}>
+                      <thead>
+                        <tr>
+                          <th>物料 / 首波需求</th>
+                          <th>主供 / 二供分单配比</th>
+                          <th>阶梯档位</th>
+                          <th className="num">阶梯降本</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {dualData.items.slice(0, 25).map((ds) => (
+                          <tr key={ds.material_id}>
+                            <td>
+                              <div style={{ fontWeight: 600 }}>{ds.material_name}</div>
+                              <div className="muted">{ds.material_id} · 需 {fmtNum(ds.first_wave_qty, 0)} / 上限 {fmtNum(ds.primary_weekly_cap, 0)} {ds.unit}</div>
+                            </td>
+                            <td>
+                              {ds.allocations.map((al, idx) => (
+                                <div key={`${al.role}-${idx}`} style={{ marginBottom: 2 }}>
+                                  <span className={`pill ${al.role === '主供' ? 'pill-info' : 'pill-warn'}`} style={{ fontSize: 10, padding: '0 4px', marginRight: 4 }}>{al.role}</span>
+                                  <span className="tnum">{fmtNum(al.qty, 0)} {ds.unit}</span>
+                                  <span className="muted" style={{ marginLeft: 4 }}>({al.cap_util_pct}% · {al.lead_time_days}d)</span>
+                                </div>
+                              ))}
+                            </td>
+                            <td>
+                              <span className={`pill ${ds.price_break_applied ? 'pill-ok' : 'pill-neutral'}`} style={{ fontSize: 10 }}>{ds.tier_label}</span>
+                            </td>
+                            <td className="num tnum" style={{ fontWeight: 700, color: ds.price_break_saving_yuan > 0 ? '#059669' : '#64748b' }}>
+                              {ds.price_break_saving_yuan > 0 ? `−¥${fmtNum(ds.price_break_saving_yuan, 0)}` : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : mrpData && (
                   <>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, marginBottom: 10 }}>
                       <div style={{ padding: '8px 10px', borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca', fontSize: 12 }}>

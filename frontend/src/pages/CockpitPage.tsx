@@ -867,7 +867,7 @@ export default function CockpitPage() {
   const inventoryValue = sim && sim.diff.new_inventory_qty && kpis.inventory_total_qty > 0 && category === 'all'
     ? kpis.inventory_value * (sim.diff.new_inventory_qty / kpis.inventory_total_qty)
     : kpis.inventory_value;
-  const chartHeight = 215;
+  const chartHeight = 290;
 
   const tooltipDecimals = activeDecimals;
   const metricLabel = (raw: number | null) => `${fmtNum(raw, tooltipDecimals)} ${activeChartUnit}`;
@@ -1686,8 +1686,9 @@ export default function CockpitPage() {
           );
           const lastHistPoint = [...chartDataPoints].reverse().find((p) => p.phase === 'history') ?? null;
           const lastInvHistPoint = [...inventoryPoints].reverse().find((p) => p.phase === 'history') ?? null;
-          const showBalanceBrush = view === 'balance' && shouldShowBrush(chartDataPoints.length);
-          const showInvBrush = view === 'inventory' && shouldShowBrush(inventoryPoints.length);
+          const showBalanceBrush = false;
+          const showInvBrush = false;
+          void shouldShowBrush;
           const useStartAnchor = Boolean(lastHistPoint && lastForecast);
           const useInvStartAnchor = Boolean(lastInvHistPoint && lastInvForecast);
           const hasBarsRendered = !denseBarsHidden && (!hiddenSeries.has('actual_output') || !hiddenSeries.has('planned_output'));
@@ -1707,7 +1708,7 @@ export default function CockpitPage() {
           )}
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
-              <ComposedChart data={chartDataPoints} margin={{ top: 38, right: 16, left: 6, bottom: showBalanceBrush ? 18 : 10 }}>
+              <ComposedChart data={chartDataPoints} margin={{ top: 24, right: 16, left: 6, bottom: 8 }}>
                 <defs>
                   <linearGradient id="cockpitCiGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#6366f1" stopOpacity={0.22} />
@@ -1746,7 +1747,7 @@ export default function CockpitPage() {
                   tickMargin={4}
                   interval={0}
                   padding={{ left: hasBarsRendered ? 0 : 18, right: hasBarsRendered ? 0 : 14 }}
-                  height={showBalanceBrush ? 64 : 52}
+                  height={42}
                   tick={(tickProps: { x?: number; y?: number; index?: number; payload?: { value?: string } }) => {
                     const tx = Number(tickProps.x ?? 0);
                     const ty = Number(tickProps.y ?? 0);
@@ -1942,7 +1943,7 @@ export default function CockpitPage() {
                 )}
               </ComposedChart>
             ) : (
-              <ComposedChart data={inventoryPoints} margin={{ top: 44, right: 16, left: 12, bottom: 8 }}>
+              <ComposedChart data={inventoryPoints} margin={{ top: 26, right: 16, left: 12, bottom: 8 }}>
                 {firstInvForecast && lastInvForecast && (
                   <ReferenceArea
                     yAxisId="left"
@@ -1974,7 +1975,7 @@ export default function CockpitPage() {
                   axisLine={{ stroke: '#cbd5e1' }}
                   padding={{ left: 26, right: 16 }}
                   interval={0}
-                  height={showInvBrush ? 46 : 36}
+                  height={38}
                   tick={(tickProps: { x?: number; y?: number; index?: number; payload?: { value?: string } }) => {
                     const tx = Number(tickProps.x ?? 0);
                     const ty = Number(tickProps.y ?? 0);

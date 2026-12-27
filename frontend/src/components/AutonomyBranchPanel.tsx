@@ -151,7 +151,24 @@ function formatCountdown(isoTarget: string, nowMs: number): string {
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
-export default function AutonomyBranchPanel() {
+interface LiveDecisionSummary {
+  totalCount: number;
+  highCount: number;
+  mediumCount: number;
+  autoResolvedCases: number;
+}
+
+interface AutonomyBranchPanelProps {
+  liveDecisionSummary?: LiveDecisionSummary;
+  activeZoneFilter?: 'all' | 'red' | 'yellow';
+  onSelectZone?: (zone: 'all' | 'red' | 'yellow') => void;
+}
+
+export default function AutonomyBranchPanel({
+  liveDecisionSummary,
+  activeZoneFilter = 'all',
+  onSelectZone,
+}: AutonomyBranchPanelProps = {}) {
   const { currentUser, factory, pushToast, refreshAll, refreshTick } = useAppContext();
   const [branches, setBranches] = useState<PlanBranchItem[]>([]);
   const [recentBranches, setRecentBranches] = useState<PlanBranchItem[]>([]);
@@ -424,9 +441,21 @@ export default function AutonomyBranchPanel() {
           <div style={{ padding: '10px 12px', borderRadius: 8, background: '#ecfdf5', border: '1px solid #a7f3d0' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
               <strong style={{ fontSize: 12.5, color: '#065f46' }}>🟢 绿区 · 全自动静默执行</strong>
-              <span className="pill pill-ok tnum">{zoneSummary.green.today_count} 笔</span>
+              <span className="pill pill-ok tnum">
+                {zoneSummary.green.today_count > 0
+                  ? `${zoneSummary.green.today_count} 笔`
+                  : (liveDecisionSummary?.autoResolvedCases || 0) > 0
+                    ? `化解 ${(liveDecisionSummary?.autoResolvedCases || 0).toLocaleString('zh-CN')} 箱`
+                    : '0 笔'}
+              </span>
             </div>
-            <div style={{ fontSize: 11.5, color: '#047857', marginTop: 4 }}>{zoneSummary.green.headline}</div>
+            <div style={{ fontSize: 11.5, color: '#047857', marginTop: 4 }}>
+              {zoneSummary.green.today_count > 0
+                ? zoneSummary.green.headline
+                : (liveDecisionSummary?.autoResolvedCases || 0) > 0
+                  ? `系统已通过提前备库与同工艺跨线分流自动化解 ${(liveDecisionSummary?.autoResolvedCases || 0).toLocaleString('zh-CN')} 箱峰值缺口（零加班成本）。`
+                  : zoneSummary.green.headline}
+            </div>
             <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
@@ -448,25 +477,53 @@ export default function AutonomyBranchPanel() {
             </div>
           </div>
 
-          <div style={{ padding: '10px 12px', borderRadius: 8, background: '#fffbeb', border: '1px solid #fde68a' }}>
+          <button
+            type="button"
+            data-zone-card="yellow"
+            onClick={() => onSelectZone?.(activeZoneFilter === 'yellow' ? 'all' : 'yellow')}
+            style={{
+              textAlign: 'left',
+              cursor: onSelectZone ? 'pointer' : 'default',
+              padding: '10px 12px',
+              borderRadius: 8,
+              background: activeZoneFilter === 'yellow' ? '#fef3c7' : '#fffbeb',
+              border: activeZoneFilter === 'yellow' ? '2px solid #d97706' : '1px solid #fde68a',
+            }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
               <strong style={{ fontSize: 12.5, color: '#92400e' }}>🟡 黄区 · 沙箱算账待拍板</strong>
-              <span className="pill pill-warn tnum">{zoneSummary.yellow.pending_count} 个分支</span>
+              <span className="pill pill-warn tnum">
+                {zoneSummary.yellow.pending_count} 分支{(liveDecisionSummary?.mediumCount || 0) > 0 ? ` · ${liveDecisionSummary?.mediumCount} 关注` : ''}
+              </span>
             </div>
             <div style={{ fontSize: 11.5, color: '#b45309', marginTop: 4 }}>
-              越界护栏/需加班或动冻结区，已算清成本影响待人工批复（低风险可自动合并 {zoneSummary.yellow.auto_merge_eligible_count} 个）。
+              越界护栏/需加班或动冻结区，已算清成本待批复{onSelectZone ? '（点击筛选关注事项）' : ''}。
             </div>
-          </div>
+          </button>
 
-          <div style={{ padding: '10px 12px', borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca' }}>
+          <button
+            type="button"
+            data-zone-card="red"
+            onClick={() => onSelectZone?.(activeZoneFilter === 'red' ? 'all' : 'red')}
+            style={{
+              textAlign: 'left',
+              cursor: onSelectZone ? 'pointer' : 'default',
+              padding: '10px 12px',
+              borderRadius: 8,
+              background: activeZoneFilter === 'red' ? '#fee2e2' : '#fef2f2',
+              border: activeZoneFilter === 'red' ? '2px solid #dc2626' : '1px solid #fecaca',
+            }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
               <strong style={{ fontSize: 12.5, color: '#991b1b' }}>🔴 红区 · 突发事故强预警</strong>
-              <span className="pill pill-err tnum">{zoneSummary.red.alert_count} 项</span>
+              <span className="pill pill-err tnum">
+                {Math.max(zoneSummary.red.alert_count, liveDecisionSummary?.highCount ?? 0)} 项
+              </span>
             </div>
             <div style={{ fontSize: 11.5, color: '#b91c1c', marginTop: 4 }}>
-              突发故障 {zoneSummary.red.bd_downtime_count} · 质检隔离 {zoneSummary.red.qms_hold_count} · 安全库存红区缺口 {zoneSummary.red.red_ddmrp_sku_count} 款
+              突发故障 {zoneSummary.red.bd_downtime_count} · 质检隔离 {zoneSummary.red.qms_hold_count} · 高优待解 {liveDecisionSummary?.highCount ?? zoneSummary.red.alert_count} 项{onSelectZone ? '（点击筛选高优）' : ''}
             </div>
-          </div>
+          </button>
         </div>
       )}
       {greenDigestOpen && zoneSummary && (
@@ -630,23 +687,32 @@ export default function AutonomyBranchPanel() {
             <div className="sub-text">暂无已执行分支回执。</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              {trust.recent_outcomes.slice(0, 3).map((oc) => (
-                <div key={oc.outcome_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 11.5, flexWrap: 'wrap' }}>
-                  <span>{oc.branch_id || oc.outcome_id} · {OUTCOME_ACTION_LABEL[oc.action] || oc.action}</span>
-                  <div style={{ display: 'flex', gap: 4 }}>
-                    {(['符合预期', '有偏差', '需纠偏'] as const).map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        className={`btn btn-xs ${oc.rating === r ? 'btn-primary' : ''}`}
-                        onClick={() => void handleRate(oc.outcome_id, r)}
-                      >
-                        {r}
-                      </button>
-                    ))}
+              {(() => {
+                const seen = new Set<string>();
+                const deduped = trust.recent_outcomes.filter((oc) => {
+                  const key = `${oc.branch_id || oc.outcome_id}:${oc.action}`;
+                  if (seen.has(key)) return false;
+                  seen.add(key);
+                  return true;
+                });
+                return deduped.slice(0, 3).map((oc) => (
+                  <div key={oc.outcome_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 11.5, flexWrap: 'wrap' }}>
+                    <span>{oc.branch_id || oc.outcome_id} · {OUTCOME_ACTION_LABEL[oc.action] || oc.action}</span>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      {(['符合预期', '有偏差', '需纠偏'] as const).map((r) => (
+                        <button
+                          key={r}
+                          type="button"
+                          className={`btn btn-xs ${oc.rating === r ? 'btn-primary' : ''}`}
+                          onClick={() => void handleRate(oc.outcome_id, r)}
+                        >
+                          {r}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
+                ));
+              })()}
             </div>
           )}
         </div>

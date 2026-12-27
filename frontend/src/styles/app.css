@@ -9265,3 +9265,81 @@ body {
   padding: 2px 8px !important;
   font-size: 12px !important;
 }
+
+/* Pillar 3: APS 紧凑 42px KPI 缎带 + 按工艺族分组头 + 拖拽兼容高亮 */
+.v153-aps-compact-ribbon {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, #f8fafc 0%, #ffffff 60%, #f0f9ff 100%);
+  border: 1px solid #e2e8f0;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.v153-aps-compact-ribbon .v153-cr-metrics {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.v153-aps-compact-ribbon .v153-cr-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+  color: #475569;
+}
+.v153-aps-compact-ribbon .v153-cr-item strong {
+  font-size: 13.5px;
+  color: #0f172a;
+}
+.v153-aps-compact-ribbon .v153-cr-item strong.is-risk { color: #dc2626; }
+.v153-aps-compact-ribbon .v153-cr-item strong.is-ok { color: #047857; }
+.v153-aps-compact-ribbon .v153-cr-item strong.is-warn { color: #b45309; }
+
+.v153-gantt-proc-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  background: #eef2ff;
+  border-top: 1px solid #c7d2fe;
+  border-bottom: 1px solid #c7d2fe;
+  color: #3730a3;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.v3-gantt-lane.is-drag-compatible {
+  background: #ecfeff !important;
+  outline: 1.5px dashed #0891b2;
+  outline-offset: -2px;
+}
+.v3-gantt-lane.is-drag-incompatible {
+  opacity: 0.38;
+  transition: opacity 0.12s ease;
+}
+.v153-compat-badge {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #0e7490;
+  background: #cffafe;
+  border: 1px solid #67e8f9;
+}
+.v153-drag-preview-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #0c4a6e;
+  background: #e0f2fe;
+  border: 1px solid #7dd3fc;
+  white-space: nowrap;
+}

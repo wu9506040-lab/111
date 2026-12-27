@@ -1476,28 +1476,39 @@ def get_autonomy_zone_summary(
         yellow_items = [dict(r) for r in yellow_rows]
     yellow_auto_ok = sum(1 for y in yellow_items if str(y.get("risk_level") or "") == "low")
 
-    # 红区：突发故障(BD) / QMS隔离 / DDMRP红区告急 SKU
+    # 红区：突发故障(BD) / 质检隔离(qms_quality_holds) / 安全库存红区告急 SKU
+    import logging as _auto_log
+
+    _alog = _auto_log.getLogger(__name__)
     bd_cnt = 0
     qms_cnt = 0
     red_items: list[dict[str, Any]] = []
     try:
         bd_rows = conn.execute(
-            "SELECT id, line_code, reason, hours FROM downtime_events WHERE COALESCE(event_category, 'PM') = 'BD' AND COALESCE(status, 'active') = 'active' LIMIT 10"
+            "SELECT id, line_code, reason, COALESCE(impact_h, 0) AS impact_h "
+            "FROM downtime_events "
+            "WHERE COALESCE(event_category, 'PM') = 'BD' AND COALESCE(status, 'active') = 'active' LIMIT 10"
         ).fetchall()
         bd_cnt = len(bd_rows)
         for r in bd_rows:
-            red_items.append({"kind": "bd_downtime", "label": f"产线 {r['line_code']} 突发故障", "detail": f"{r['reason'] or '待排查'}（影响 {r['hours']}h）"})
-    except Exception:
-        pass
+            red_items.append({"kind": "bd_downtime", "label": f"产线 {r['line_code']} 突发故障", "detail": f"{r['reason'] or '待排查'}（影响 {float(r['impact_h'] or 0):g}h）"})
+    except Exception as exc:
+        _alog.warning("get_autonomy_zone_summary downtime_events query failed: %s", exc)
     try:
         qms_rows = conn.execute(
-            "SELECT hold_id, item_code, reason, qty FROM qms_holds WHERE status = 'active' LIMIT 10"
+            "SELECT hold_id, item_code, COALESCE(item_name, item_code) AS item_name, reason, "
+            "COALESCE(quarantine_qty, 0) AS quarantine_qty, COALESCE(unit, '') AS unit "
+            "FROM qms_quality_holds WHERE UPPER(COALESCE(status, '')) = 'QUARANTINED' LIMIT 10"
         ).fetchall()
         qms_cnt = len(qms_rows)
         for r in qms_rows:
-            red_items.append({"kind": "qms_hold", "label": f"QMS 质量隔离 {r['item_code']}", "detail": f"{r['reason'] or '待检'}（{r['qty']} 箱/件）"})
-    except Exception:
-        pass
+            red_items.append({
+                "kind": "qms_hold",
+                "label": f"质检隔离 {r['item_name']} ({r['item_code']})",
+                "detail": f"{r['reason'] or '待复检'}（{float(r['quarantine_qty'] or 0):g} {r['unit']}）",
+            })
+    except Exception as exc:
+        _alog.warning("get_autonomy_zone_summary qms_quality_holds query failed: %s", exc)
     ddmrp_bands = safety_stock_engine.get_sku_ddmrp_bands(conn, factory=fac, auto_seed=False)
     red_skus = [b for b in ddmrp_bands.values() if b["zone"] == "red"]
     for b in red_skus[:6]:

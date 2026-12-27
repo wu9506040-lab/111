@@ -56,6 +56,8 @@ export default function DecisionCenterPage() {
   const [bdCount, setBdCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [catFilter, setCatFilter] = useState<'all' | DecisionRow['category']>('all');
+  const [zoneFilter, setZoneFilter] = useState<'all' | 'red' | 'yellow'>('all');
+  const [autoResolvedCases, setAutoResolvedCases] = useState<number>(0);
   const [search, setSearch] = useState('');
   const [scorecardOpen, setScorecardOpen] = useState(false);
   const [sandboxBusy, setSandboxBusy] = useState(false);
@@ -250,7 +252,13 @@ export default function DecisionCenterPage() {
 
   useEffect(() => {
     void loadAll();
-  }, [loadAll, refreshTick]);
+    apiGet<{ kpis?: { prebuild_resolved_units?: number; alt_line_resolved_units?: number } }>(`/cockpit/overview?factory=${encodeURIComponent(factory || 'all')}&horizon_weeks=12`)
+      .then((res) => {
+        const k = res?.kpis;
+        setAutoResolvedCases(Math.round(Number(k?.prebuild_resolved_units || 0) + Number(k?.alt_line_resolved_units || 0)));
+      })
+      .catch(() => setAutoResolvedCases(0));
+  }, [loadAll, refreshTick, factory]);
 
   const catCounts = useMemo(() => {
     const counts: Record<'all' | DecisionRow['category'], number> = {
@@ -267,14 +275,32 @@ export default function DecisionCenterPage() {
     return counts;
   }, [rows]);
 
+  const liveDecisionSummary = useMemo(() => ({
+    totalCount: rows.length,
+    highCount: rows.filter((r) => r.severity === 'high').length,
+    mediumCount: rows.filter((r) => r.severity !== 'high').length,
+    autoResolvedCases,
+  }), [rows, autoResolvedCases]);
+
   const filtered = useMemo(() => {
     const kw = search.trim().toLowerCase();
     return rows.filter((r) => {
+      if (zoneFilter === 'red' && r.severity !== 'high') return false;
+      if (zoneFilter === 'yellow' && r.severity === 'high') return false;
       if (catFilter !== 'all' && r.category !== catFilter) return false;
       if (!kw) return true;
       return `${r.title} ${r.detail} ${r.moId || ''} ${r.skuId || ''} ${r.lineCode || ''}`.toLowerCase().includes(kw);
     });
-  }, [rows, catFilter, search]);
+  }, [rows, catFilter, zoneFilter, search]);
+
+  const getOwnerSla = (r: DecisionRow): { owner: string; sla: string; cls: string } => {
+    if (r.category === 'breakdown') return { owner: '设备/生产主管', sla: 'SLA 2h 响应', cls: 'pill-err' };
+    if (r.category === 'shortage' || r.alertId === 'ALT-MAT' || r.title.includes('缺料') || r.title.includes('质检隔离')) {
+      return { owner: '物控/质检主管', sla: 'SLA 4h 闭环', cls: r.severity === 'high' ? 'pill-err' : 'pill-warn' };
+    }
+    if (r.category === 'delivery') return { owner: 'PMC 排程主管', sla: 'SLA 8h 闭环', cls: 'pill-warn' };
+    return { owner: 'S&OP 计划经理', sla: 'SLA 24h 拍板', cls: 'pill-info' };
+  };
 
   const { totalSalesImpactWan, totalCapitalImpactWan } = useMemo(() => {
     const hasPerMoShortage = rows.some((r) => r.category === 'shortage');
@@ -398,7 +424,11 @@ export default function DecisionCenterPage() {
         </div>
       </div>
 
-      <AutonomyBranchPanel />
+      <AutonomyBranchPanel
+        liveDecisionSummary={liveDecisionSummary}
+        activeZoneFilter={zoneFilter}
+        onSelectZone={setZoneFilter}
+      />
 
       <section className="v136-kpi-grid-4">
         <div className="v136-kpi-card">
@@ -440,7 +470,19 @@ export default function DecisionCenterPage() {
       <section className="v136-split-grid" style={{ gridTemplateColumns: '62% 1fr' }}>
         <div className="v136-card">
           <div className="v136-card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <h3>异常处置任务清单（{filtered.length} 条）</h3>
+            <h3>
+              异常处置任务清单（{filtered.length} 条）
+              {zoneFilter !== 'all' && (
+                <button
+                  type="button"
+                  className="pill pill-info"
+                  style={{ marginLeft: 8, cursor: 'pointer', border: 'none', fontSize: 11 }}
+                  onClick={() => setZoneFilter('all')}
+                >
+                  {zoneFilter === 'red' ? '红区高优筛选' : '黄区关注筛选'} ×
+                </button>
+              )}
+            </h3>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <div className="seg-group">
                 {(
@@ -478,12 +520,15 @@ export default function DecisionCenterPage() {
                 <tr>
                   <th>级别</th>
                   <th>异常事项与影响说明</th>
+                  <th>责任岗位 / SLA</th>
                   <th className="num">金额口径 / 数值</th>
                   <th style={{ textAlign: 'right' }}>处置动作</th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((r) => (
+                {filtered.map((r) => {
+                  const os = getOwnerSla(r);
+                  return (
                   <tr key={r.id}>
                     <td>
                       <span className={`v136-status ${r.severity === 'high' ? 'is-risk' : 'is-warn'}`}>
@@ -493,6 +538,10 @@ export default function DecisionCenterPage() {
                     <td>
                       <div style={{ fontWeight: 600, color: '#0f172a' }}>{r.title}</div>
                       <div style={{ fontSize: 11.5, color: '#64748b' }}>{r.detail}</div>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <div style={{ fontSize: 11.5, fontWeight: 600, color: '#334155' }}>{os.owner}</div>
+                      <span className={`pill ${os.cls}`} style={{ fontSize: 10, padding: '1px 5px', marginTop: 2 }}>{os.sla}</span>
                     </td>
                     <td
                       className="num tnum"
@@ -524,9 +573,10 @@ export default function DecisionCenterPage() {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {filtered.length === 0 && (
-                  <tr><td colSpan={4} style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>当前分类无待处置异常</td></tr>
+                  <tr><td colSpan={5} style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>当前分类无待处置异常</td></tr>
                 )}
               </tbody>
             </table>

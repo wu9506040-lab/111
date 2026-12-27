@@ -96,6 +96,8 @@ export default function ApsPage() {
   const [wipInputQty, setWipInputQty] = useState<number>(0);
   const [wipBusy, setWipBusy] = useState<boolean>(false);
   const [ganttFocusMode, setGanttFocusMode] = useState<boolean>(false);
+  const [summaryExpanded, setSummaryExpanded] = useState<boolean>(false);
+  const [groupByProcess, setGroupByProcess] = useState<boolean>(false);
   const [regenModalOpen, setRegenModalOpen] = useState<boolean>(false);
   const [regenPreview, setRegenPreview] = useState<RegeneratePreview | null>(null);
   const [regenLoading, setRegenLoading] = useState<boolean>(false);
@@ -380,6 +382,42 @@ export default function ApsPage() {
     [lines, lineFocusFilter],
   );
   const allJobs = useMemo(() => simItems ?? plan?.items ?? [], [simItems, plan]);
+  const draggedJobObj = useMemo(
+    () => (draggingMoId ? allJobs.find((j) => j.mo_id === draggingMoId) ?? null : null),
+    [draggingMoId, allJobs],
+  );
+  const dragCompatRates = useMemo(() => {
+    const m = new Map<string, number>();
+    if (!draggedJobObj) return m;
+    const rawRates = effectiveData?.sku_line_rates ?? {};
+    const prefix = `${draggedJobObj.sku_id}@`;
+    Object.entries(rawRates).forEach(([k, v]) => {
+      if (k.startsWith(prefix) && v && Number(v.net_rate || 0) > 0) {
+        m.set(String(v.line_code), Number(v.net_rate));
+      }
+    });
+    return m;
+  }, [draggedJobObj, effectiveData]);
+  const linesOrderedForGantt = useMemo(() => {
+    if (!groupByProcess) return displayedLines;
+    const famOrder = ['糕点', '烘焙', '礼盒', '饮料', '糖果', '零食', '坚果', '冲调', '轻食'];
+    const famOf = (cat: string) => {
+      const c = String(cat || '综合');
+      const idx = famOrder.findIndex((f) => c.includes(f));
+      return idx >= 0 ? famOrder[idx] : c;
+    };
+    return [...displayedLines].sort((a, b) => {
+      const fa = famOf(a.category || a.line_name);
+      const fb = famOf(b.category || b.line_name);
+      if (fa !== fb) {
+        const ia = famOrder.indexOf(fa);
+        const ib = famOrder.indexOf(fb);
+        if (ia >= 0 && ib >= 0) return ia - ib;
+        return fa.localeCompare(fb, 'zh-CN');
+      }
+      return compareLineCode(a.line_code, b.line_code);
+    });
+  }, [displayedLines, groupByProcess]);
   const shiftHoursPerDay = Number(effectiveData?.effective_constraints?.shift?.hours_per_day || allJobs[0]?.axis_hours_per_day || 12);
   const cleaningBlocks = useMemo(() => plan?.cleaning_blocks ?? [], [plan]);
   const maintBlocks = useMemo(() => {
@@ -3239,9 +3277,73 @@ export default function ApsPage() {
         </div>
       )}
 
-      {/* 顶部 4 项核心指标（紧凑单行指标带，悬停支持白盒溯源，专注模式下自动隐藏） */}
-      {!ganttFocusMode && (
+      {/* 顶部核心指标：默认折叠为 42px 紧凑缎带（把 ≥70% 屏高还给甘特图，可一键展开完整 4 卡） */}
+      {!ganttFocusMode && !summaryExpanded && (
+        <div className="v153-aps-compact-ribbon" data-aps-compact-ribbon="1">
+          <div className="v153-cr-metrics">
+            <span className="v153-cr-item">
+              <span>{horizonDays}天准时率</span>
+              <strong className={`tnum ${Number(plan?.otd_pct ?? 0) >= 95 ? 'is-ok' : Number(plan?.otd_pct ?? 0) >= 88 ? 'is-warn' : 'is-risk'}`}>
+                {fmtNum(plan?.otd_pct ?? 0, 1)}%
+              </strong>
+            </span>
+            <span className="v153-cr-item">
+              <span>瓶颈线</span>
+              <strong className={`tnum ${Number(bottleneckLine?.load_pct ?? 0) >= 90 ? 'is-risk' : ''}`}>
+                {bottleneckLine?.line_code || '—'} {fmtNum(bottleneckLine?.load_pct ?? 0, 1)}%
+              </strong>
+            </span>
+            <span className="v153-cr-item">
+              <span>换线/清洗</span>
+              <strong className="tnum">{fmtNum(totalSetupAndCip, 1)}h</strong>
+            </span>
+            <span className="v153-cr-item">
+              <span>交付风险</span>
+              <strong className={`tnum ${riskTotal > 0 ? 'is-warn' : 'is-ok'}`}>{riskTotal} 笔</strong>
+            </span>
+            {effectiveData?.smart_batching_summary?.counts && effectiveData.smart_batching_summary.counts.saved_setup_hours > 0 && (
+              <span className="pill pill-ok tnum" style={{ fontSize: 11 }}>
+                智能合批可省 {fmtNum(effectiveData.smart_batching_summary.counts.saved_setup_hours, 1)}h
+              </span>
+            )}
+            {autonomyZones && (
+              <button
+                type="button"
+                className="btn btn-xs btn-soft"
+                style={{ fontSize: 11 }}
+                onClick={() => navigate('/decisions')}
+              >
+                自治：🟢{autonomyZones.green.today_count} 🟡{autonomyZones.yellow.pending_count} 🔴{autonomyZones.red.alert_count}
+              </button>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            {effectiveData?.smart_batching_summary?.counts && (effectiveData.smart_batching_summary.counts.absorbed_count > 0 || effectiveData.smart_batching_summary.counts.split_count > 0 || effectiveData.smart_batching_summary.counts.campaign_count > 0) && (
+              <button
+                type="button"
+                className="btn btn-xs btn-primary"
+                disabled={smartBatchBusy}
+                onClick={() => void ensureEditableAndRun('智能拆批与同工艺拼单', () => void handleApplySmartBatching())}
+              >
+                {smartBatchBusy ? '执行中…' : '⚡ 智能合批'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-xs btn-soft"
+              data-aps-expand-summary="1"
+              onClick={() => setSummaryExpanded(true)}
+            >
+              展开 KPI 与约束详情 ▾
+            </button>
+          </div>
+        </div>
+      )}
+      {!ganttFocusMode && summaryExpanded && (
       <>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}>
+        <button type="button" className="btn btn-xs" onClick={() => setSummaryExpanded(false)}>收起指标带 ▲</button>
+      </div>
       <ActiveFeaturesStrip domain="aps_constraint" onUpdated={() => void loadOverview()} />
       {(() => {
         const sb = effectiveData?.smart_batching_summary;
@@ -3337,6 +3439,27 @@ export default function ApsPage() {
               >
                 {horizonDays} 天排程甘特图
               </h3>
+              <button
+                type="button"
+                className={`btn btn-xs ${groupByProcess ? 'btn-primary' : 'btn-soft'}`}
+                data-aps-group-process="1"
+                onClick={() => setGroupByProcess((v) => !v)}
+                title="按工艺族分组展示，使 L2/L7、L4/L9 等兼容姐妹线紧挨在一起，跨线拖拽更直观"
+              >
+                {groupByProcess ? '⊞ 已按工艺族分组' : '☰ 按工艺族分组'}
+              </button>
+              {draggingMoId && liveRipple && draggedJobObj && liveRipple.lineCode !== draggedJobObj.line_code && (() => {
+                const origR = Number(draggedJobObj.net_rate || 100);
+                const newR = dragCompatRates.get(liveRipple.lineCode) || origR;
+                const origH = Number(draggedJobObj.plan_hours || 0);
+                const newH = newR > 0 ? Number((Number(draggedJobObj.plan_qty || 0) / newR).toFixed(1)) : origH;
+                const dh = Number((newH - origH).toFixed(1));
+                return (
+                  <span className="v153-drag-preview-pill" data-aps-drag-preview="1">
+                    跨线预览：{draggedJobObj.line_code} ({origH.toFixed(1)}h) → {liveRipple.lineCode} ({newH.toFixed(1)}h · {dh >= 0 ? '+' : ''}{dh}h)
+                  </span>
+                );
+              })()}
               <button
                 type="button"
                 className={`btn btn-xs ${ganttFocusMode ? 'btn-primary' : 'btn-soft'}`}
@@ -3581,7 +3704,7 @@ export default function ApsPage() {
           </div>
 
           {/* 各产线双层泳道（父行：产线汇总 + 日产能条；子行：展开后的独立 SKU 行） */}
-          {displayedLines.map((line) => {
+          {linesOrderedForGantt.map((line, lineIdx) => {
             const lineJobs = visibleJobs.filter(
               (j) => j.line_code === line.line_code && j.axis_start_hour !== null && j.status !== '缺料待排' && j.status !== '排不下',
             );
@@ -3594,10 +3717,21 @@ export default function ApsPage() {
             const skuRows = skuRowsByLine[line.line_code] ?? [];
             const dayCells = dailyCalMatrix[line.line_code] ?? [];
             const lineHasOverload = dayCells.some((c) => c.is_overloaded);
+            const curFam = groupByProcess ? String(line.category || '综合工艺') : '';
+            const prevFam = (groupByProcess && lineIdx > 0) ? String(linesOrderedForGantt[lineIdx - 1].category || '综合工艺') : '';
+            const showProcHeader = groupByProcess && (lineIdx === 0 || curFam !== prevFam);
+            const compatRate = dragCompatRates.get(line.line_code);
+            const isDragOther = Boolean(draggedJobObj && line.line_code !== draggedJobObj.line_code);
+            const dragLaneCls = isDragOther ? (compatRate ? 'is-drag-compatible' : 'is-drag-incompatible') : '';
 
             return (
               <div key={line.line_code} className="v3-gantt-line-group" data-line-group={line.line_code}>
-                <div className={`v3-gantt-lane ${lineHasOverload ? 'is-line-overloaded' : ''}`} data-line={line.line_code}>
+                {showProcHeader && (
+                  <div className="v153-gantt-proc-header" data-proc-group-header={curFam}>
+                    <span>⊞ 工艺族：{curFam}</span>
+                  </div>
+                )}
+                <div className={`v3-gantt-lane ${lineHasOverload ? 'is-line-overloaded' : ''} ${dragLaneCls}`} data-line={line.line_code}>
                   <div className="v3-gantt-lane-col is-line">
                     <div className="v3-lane-name">
                       <button
@@ -3612,6 +3746,11 @@ export default function ApsPage() {
                       <strong className="v3-line-title" title={line.line_name}>{line.line_name}</strong>
                       <span className={`tnum ${line.load_pct >= 90 || lineHasOverload ? 'is-risk-txt' : ''}`}>{line.load_pct}%</span>
                     </div>
+                    {isDragOther && compatRate && draggedJobObj && (
+                      <span className="v153-compat-badge">
+                        ✓ 可转 · {compatRate.toFixed(0)}{_uom}/h ({(Number(draggedJobObj.plan_qty || 0) / compatRate).toFixed(1)}h)
+                      </span>
+                    )}
                     <div className="v3-wh-sat-track">
                       <div
                         className="v3-wh-sat-fill"

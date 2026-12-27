@@ -1100,7 +1100,17 @@ def get_trust_summary(conn: sqlite3.Connection) -> dict[str, Any]:
         and sample_count >= min_samples
         and adoption_rate >= threshold
     )
-    recent_outcomes = [dict(r) for r in conn.execute("SELECT * FROM decision_outcomes ORDER BY created_at DESC LIMIT 12").fetchall()]
+    raw_outcomes = [dict(r) for r in conn.execute("SELECT * FROM decision_outcomes ORDER BY created_at DESC LIMIT 36").fetchall()]
+    recent_outcomes: list[dict[str, Any]] = []
+    seen_outcome_keys: set[tuple[str, str]] = set()
+    for oc in raw_outcomes:
+        ok_key = (str(oc.get("branch_id") or oc.get("outcome_id") or ""), str(oc.get("action") or ""))
+        if ok_key in seen_outcome_keys:
+            continue
+        seen_outcome_keys.add(ok_key)
+        recent_outcomes.append(oc)
+        if len(recent_outcomes) >= 12:
+            break
     return {
         "autonomy_mode": str(pol.get("autonomy_mode") or "branch_confirm"),
         "trust_window_days": win_days,

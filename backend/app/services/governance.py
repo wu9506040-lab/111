@@ -36,6 +36,12 @@ def get_ops_overview(conn: sqlite3.Connection) -> dict[str, Any]:
     cleaning_logs = [dict(r) for r in conn.execute("SELECT * FROM cleaning_logs ORDER BY logged_at DESC, id DESC LIMIT 50").fetchall()]
     factor_logs = [dict(r) for r in conn.execute("SELECT * FROM factor_logs ORDER BY logged_at DESC, id DESC LIMIT 50").fetchall()]
     models = [dict(r) for r in conn.execute("SELECT * FROM model_pool ORDER BY COALESCE(backtest_wape, 999)").fetchall()]
+    try:
+        from backend.app.services import forecasting as _fc_svc
+
+        models = _fc_svc.overlay_model_pool_live(conn, models)
+    except Exception:
+        pass
     rules = [dict(r) for r in conn.execute("SELECT * FROM knowledge_rules ORDER BY rule_id").fetchall()]
     audits = [dict(r) for r in conn.execute("SELECT * FROM audit_logs ORDER BY logged_at DESC, id DESC LIMIT 60").fetchall()]
 
@@ -176,7 +182,9 @@ def get_enterprise_config_bundle(conn: sqlite3.Connection) -> dict[str, Any]:
         "changeover_matrix": [dict(r) for r in conn.execute("SELECT * FROM changeover_matrix ORDER BY duration_min").fetchall()],
         "constraints": [dict(r) for r in conn.execute("SELECT * FROM aps_constraints ORDER BY item_type, item_name").fetchall()],
         "factors": [dict(r) for r in conn.execute("SELECT * FROM factor_pool ORDER BY is_whitelisted DESC, factor_name").fetchall()],
-        "models": [dict(r) for r in conn.execute("SELECT * FROM model_pool ORDER BY COALESCE(backtest_wape, 999)").fetchall()],
+        "models": __import__("backend.app.services.forecasting", fromlist=["overlay_model_pool_live"]).overlay_model_pool_live(
+            conn, [dict(r) for r in conn.execute("SELECT * FROM model_pool ORDER BY COALESCE(backtest_wape, 999)").fetchall()]
+        ),
         "data_sources": [dict(r) for r in conn.execute("SELECT * FROM data_sources ORDER BY source_name").fetchall()],
         "io_configs": [dict(r) for r in conn.execute("SELECT * FROM io_configs ORDER BY io_type, config_name").fetchall()],
         "knowledge_rules": [dict(r) for r in conn.execute("SELECT * FROM knowledge_rules ORDER BY rule_id").fetchall()],

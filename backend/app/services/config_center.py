@@ -1829,6 +1829,9 @@ def get_config_center_bootstrap(conn: sqlite3.Connection) -> dict[str, Any]:
     models = []
     try:
         models = [dict(r) for r in conn.execute("SELECT * FROM model_pool ORDER BY COALESCE(backtest_wape, 999)").fetchall()]
+        from backend.app.services import forecasting as _fc_svc
+
+        models = _fc_svc.overlay_model_pool_live(conn, models)
     except Exception:
         models = []
     audit_logs = []

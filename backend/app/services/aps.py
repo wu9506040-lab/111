@@ -152,6 +152,7 @@ def _solve_single_plan(
     horizon_days: int = 7,
     solver_mode: str = "heuristic",
     mold_requirements: dict[str, list[dict[str, Any]]] | None = None,
+    conn: Any = None,
 ) -> dict[str, Any]:
     """按指定策略、约束与可配置编排算子对全部工单执行有限产能求解（支持 3~90 天任意跨度与动态产线），输出无重叠比例坐标甘特明细与 KPI。"""
     horizon_days = max(3, min(90, int(horizon_days)))
@@ -717,6 +718,7 @@ def _solve_single_plan(
                 "is_allergen": cur_allergen,
                 "profile_boosted": _boost_rank(j) == 0,
                 "rerouted_from": str(j.get("_rerouted_from") or ""),
+                "reroute_reason": str(j.get("_reroute_reason") or ""),
                 "atp_unlocked": bool(j.get("_atp_unlocked", False)),
                 "material_eta_date": str(j.get("_material_eta_date") or ""),
                 "rolled_to_next_week": (not overflow and s0_d >= 7),
@@ -768,6 +770,27 @@ def _solve_single_plan(
                 "overtime_hours": job_ot,
                 "on_time": on_time,
                 "status": status,
+                "delay_reason": (
+                    "排程窗产能饱和且暂无兼容空闲产线"
+                    if overflow
+                    else (
+                        f"物料未齐套（{str(j.get('shortage_detail') or '缺料拦截')}）"
+                        if str(j["kitting_status"]) == "缺料"
+                        else (
+                            (
+                                f"手工固定开工日（{str(j.get('pinned_start_date'))[:10]}）过晚，预计 {end_date_str} 完工（晚于交期 {str(j['due_date'])}）"
+                                if str(j.get("pinned_start_date") or "").strip()
+                                else (
+                                    f"冻结单占用前段工时，预计 {end_date_str} 完工（晚于交期 {str(j['due_date'])}）"
+                                    if any(bool(x.get("is_frozen")) for x in items_out)
+                                    else f"产线负荷紧张，预计 {end_date_str} 完工（晚于交期 {str(j['due_date'])}）"
+                                )
+                            )
+                            if not on_time
+                            else ""
+                        )
+                    )
+                ),
                 "conflict_reasons": (
                     (["缺料拦截"] if str(j["kitting_status"]) == "缺料" else [])
                     + (["超载排不下"] if overflow else [])
@@ -1298,45 +1321,162 @@ def _solve_single_plan(
         committed_sec_usage = defaultdict(float, best_eval["sec_usage_after"])
         committed_mold_slots = defaultdict(list, {k: list(v) for k, v in (best_eval.get("mold_slots_after") or {}).items()})
 
-    # 第二轮：主/备产线跨线自动分流（仅当 op_alt_line_routing 启用且某线存在非冻结溢出工单）
+    # 第二轮：主/备产线跨线自动救火（启用 op_alt_line_routing 时，自动把非冻结已齐套的溢出/延期工单分流至兼容空闲产线）
     rerouted_count = 0
     if use_alt_routing:
+        _rescue_rates_ctx: dict[str, Any] = {}
+        try:
+            from backend.app.services import rate_resolver as _rr_rescue
+
+            _rescue_rates_ctx = _rr_rescue.load_effective_rates(conn, factory="all") if conn is not None else {}
+        except (sqlite3.OperationalError, ValueError, TypeError) as exc:
+            _LOG.warning("round2 rescue rate_resolver load failed: %s", exc)
+            _rescue_rates_ctx = {}
+        _rescue_by_sku = _rescue_rates_ctx.get("by_sku") or {}
+        _rescue_by_pair = _rescue_rates_ctx.get("by_pair") or {}
+
         for orig_lc in sorted(lines.keys(), key=_line_sort_key):
             ev = line_eval[orig_lc]
-            if ev["ov_n"] == 0:
+            if ev["ov_n"] == 0 and ev["late_n"] == 0:
                 continue
-            ov_mos = {x["mo_id"] for x in ev["items"] if x["status"] == "排不下" and not x["is_frozen"]}
-            if not ov_mos:
+            risk_map: dict[str, dict[str, Any]] = {}
+            for x in ev["items"]:
+                if x.get("is_frozen") or str(x.get("kitting_status") or "") == "缺料":
+                    continue
+                if x["status"] == "排不下" or (x["status"] == "已排产" and not x["on_time"]):
+                    risk_map[str(x["mo_id"])] = x
+            if not risk_map:
                 continue
+            orig_load_pct = round(((ev["line_sched_h"] + ev["line_setup_h"]) / max(ev["eff_avail"], 1e-6)) * 100.0, 1)
             frozen_o, free_o = line_runnable[orig_lc]
-            cand_targets = [t for t in (alt_routing_map.get(orig_lc) or []) if t in lines and t != orig_lc]
-            if not cand_targets:
-                cand_targets = [t for t in sorted(lines.keys(), key=_line_sort_key) if t != orig_lc]
-
             remaining_free: list[dict[str, Any]] = []
             moved_any = False
+
             for job in free_o:
-                if str(job["mo_id"]) not in ov_mos:
+                mo_key = str(job["mo_id"])
+                r_item = risk_map.get(mo_key)
+                if r_item is None:
                     remaining_free.append(job)
                     continue
+                is_overflow_job = str(r_item.get("status")) == "排不下"
+                orig_end_day = int(r_item["end_day"]) if r_item.get("end_day") is not None else 999
+                orig_factory = str(lines[orig_lc].get("factory_code") or "")
+                sid_j = str(job["sku_id"])
+
+                # 兼容产线优先级：同厂主兼容线 → 同厂备选兼容线 → 跨厂同工艺兼容线 → alt_routing_map
+                cand_entries: list[tuple[str, float]] = []
+                seen_lc: set[str] = {orig_lc}
+                sku_compat = [e for e in (_rescue_by_sku.get(sid_j) or []) if str(e.get("line_code")) in lines and str(e.get("line_code")) != orig_lc]
+                sku_compat.sort(key=lambda e: (0 if str(e.get("factory_code")) == orig_factory else 1, 0 if e.get("is_primary") else 1, int(e.get("priority") or 99), -float(e.get("effective_rate") or 0.0)))
+                for e in sku_compat:
+                    tlc_e = str(e["line_code"])
+                    if tlc_e not in seen_lc:
+                        seen_lc.add(tlc_e)
+                        cand_entries.append((tlc_e, float(e.get("effective_rate") or 0.0)))
+                for tlc_f in (alt_routing_map.get(orig_lc) or []):
+                    if tlc_f in lines and tlc_f not in seen_lc:
+                        seen_lc.add(tlc_f)
+                        pair_e = _rescue_by_pair.get((sid_j, tlc_f))
+                        r_val = float(pair_e["effective_rate"]) if pair_e and float(pair_e.get("effective_rate") or 0) > 0 else float(lines[tlc_f].get("net_rate") or 60.0) * alt_eff_ratio
+                        cand_entries.append((tlc_f, max(1.0, r_val)))
+
                 best_target: str | None = None
                 best_target_eval: dict[str, Any] | None = None
                 best_target_job: dict[str, Any] | None = None
-                for tlc in cand_targets:
+                best_target_free: list[dict[str, Any]] | None = None
+                best_rank: tuple[Any, ...] | None = None
+
+                for tlc, eff_rate in cand_entries:
                     trial_job = dict(job)
                     trial_job["line_code"] = tlc
-                    trial_job["plan_hours"] = round(float(job["plan_hours"]) / alt_eff_ratio, 2)
+                    if eff_rate > 0 and float(job.get("plan_qty") or 0.0) > 0:
+                        trial_job["plan_hours"] = round(float(job["plan_qty"]) / eff_rate, 2)
+                        trial_job["net_rate"] = round(eff_rate, 2)
+                    else:
+                        trial_job["plan_hours"] = round(float(job["plan_hours"]) / alt_eff_ratio, 2)
                     trial_job["_rerouted_from"] = orig_lc
+                    orig_reason_tag = "排不下" if is_overflow_job else f"负荷{orig_load_pct:.0f}%延期"
+                    trial_job["_reroute_reason"] = f"自动跨线救火：{orig_lc}({orig_reason_tag})→{tlc}（兼容节拍 {eff_rate:.0f}/h）"
+
                     f_t, fr_t = line_runnable[tlc]
-                    trial_ev = _simulate_line(tlc, f_t + fr_t + [trial_job])
-                    if trial_ev["ov_n"] <= line_eval[tlc]["ov_n"]:
-                        if best_target_eval is None or trial_ev["obj_score"] < best_target_eval["obj_score"]:
-                            best_target = tlc
-                            best_target_eval = trial_ev
-                            best_target_job = trial_job
+                    cur_t_ev = line_eval[tlc]
+                    # 仅当目标线按交期顺序插入时才能最大化利用空闲时段，避免被无故排到最后导致溢出
+                    trial_free = sorted(
+                        list(fr_t) + [trial_job],
+                        key=lambda z: (str(z.get("due_date") or "2099-12-31"), str(z.get("mo_id") or "")),
+                    )
+                    trial_ev = _simulate_line(tlc, f_t + trial_free)
+                    moved_item = next((x for x in trial_ev["items"] if str(x["mo_id"]) == mo_key), None)
+                    # 溢出救火若按交期排在尾部仍排不下，再尝试插到自由队列最前以充分利用前段空档
+                    if is_overflow_job and (moved_item is None or moved_item["status"] == "排不下"):
+                        trial_free_front = [trial_job] + list(fr_t)
+                        trial_ev_front = _simulate_line(tlc, f_t + trial_free_front)
+                        moved_front = next((x for x in trial_ev_front["items"] if str(x["mo_id"]) == mo_key), None)
+                        if (
+                            moved_front is not None
+                            and moved_front["status"] != "排不下"
+                            and trial_ev_front["ov_n"] <= cur_t_ev["ov_n"]
+                            and trial_ev_front["late_n"] <= cur_t_ev["late_n"]
+                        ):
+                            trial_ev = trial_ev_front
+                            moved_item = moved_front
+                            trial_free = trial_free_front
+                    # 若非冻结单自身固定开工日过晚导致物理上无法准时完工，允许在救火试算中放宽该冲突固定日
+                    if (
+                        (moved_item is None or moved_item["status"] == "排不下" or (not is_overflow_job and not moved_item["on_time"]))
+                        and str(trial_job.get("pinned_start_date") or "").strip()
+                        and not bool(trial_job.get("is_frozen"))
+                    ):
+                        old_pin = str(trial_job.get("pinned_start_date"))[:10]
+                        trial_job_relax = dict(trial_job)
+                        trial_job_relax["pinned_start_date"] = ""
+                        trial_job_relax["_reroute_reason"] = f"自动跨线救火：{orig_lc}({orig_reason_tag}，原固定日 {old_pin} 过晚已放宽)→{tlc}（兼容节拍 {eff_rate:.0f}/h）"
+                        trial_free_relax = sorted(
+                            list(fr_t) + [trial_job_relax],
+                            key=lambda z: (str(z.get("due_date") or "2099-12-31"), str(z.get("mo_id") or "")),
+                        )
+                        trial_ev_relax = _simulate_line(tlc, f_t + trial_free_relax)
+                        moved_relax = next((x for x in trial_ev_relax["items"] if str(x["mo_id"]) == mo_key), None)
+                        if moved_relax is not None and moved_relax["status"] != "排不下" and (is_overflow_job or moved_relax["on_time"]):
+                            trial_job = trial_job_relax
+                            trial_ev = trial_ev_relax
+                            moved_item = moved_relax
+                            trial_free = trial_free_relax
+                    if moved_item is None or moved_item["status"] == "排不下":
+                        continue
+                    if trial_ev["ov_n"] > cur_t_ev["ov_n"]:
+                        continue
+                    if is_overflow_job:
+                        if trial_ev["late_n"] > cur_t_ev["late_n"] + 1:
+                            continue
+                        rank_k = (0 if moved_item["on_time"] else 1, 0 if str(lines[tlc].get("factory_code")) == orig_factory else 1, trial_ev["late_n"], trial_ev["obj_score"])
+                    else:
+                        new_end_day = int(moved_item["end_day"]) if moved_item.get("end_day") is not None else 999
+                        if not moved_item["on_time"] and new_end_day >= orig_end_day:
+                            continue
+                        if trial_ev["late_n"] > cur_t_ev["late_n"] and not moved_item["on_time"]:
+                            continue
+                        if (trial_ev["late_n"] - cur_t_ev["late_n"]) >= 1:
+                            continue
+                        rank_k = (0 if moved_item["on_time"] else 1, 0 if str(lines[tlc].get("factory_code")) == orig_factory else 1, new_end_day, trial_ev["obj_score"])
+                    if best_rank is None or rank_k < best_rank:
+                        best_rank = rank_k
+                        best_target = tlc
+                        best_target_eval = trial_ev
+                        best_target_job = trial_job
+                        best_target_free = trial_free
+
                 if best_target and best_target_eval and best_target_job:
                     f_t, fr_t = line_runnable[best_target]
-                    line_runnable[best_target] = (f_t, fr_t + [best_target_job])
+                    line_runnable[best_target] = (
+                        f_t,
+                        list(best_target_free)
+                        if best_target_free is not None
+                        else sorted(
+                            list(fr_t) + [best_target_job],
+                            key=lambda z: (str(z.get("due_date") or "2099-12-31"), str(z.get("mo_id") or "")),
+                        ),
+                    )
                     line_eval[best_target] = best_target_eval
                     rerouted_count += 1
                     moved_any = True
@@ -1383,6 +1523,8 @@ def _solve_single_plan(
                 "is_allergen": _is_allergen_job(j, cip_keywords, sku_tags) if use_cip else False,
                 "profile_boosted": False,
                 "rerouted_from": "",
+                "reroute_reason": "",
+                "delay_reason": f"物料未齐套（{str(j.get('shortage_detail') or '缺料拦截')}）",
                 "atp_unlocked": False,
                 "material_eta_date": str(j.get("_material_eta_date") or j.get("material_eta_date") or ""),
                 "material_usable_date": str(j.get("material_usable_date") or ""),
@@ -3038,7 +3180,22 @@ def _get_aps_overview_uncached(
     _mold_active = bool(_mold_feat.get("enabled")) and str(_mold_feat.get("effective_mode")) in ("hard", "soft")
     asym_map_ov = aps_cpsat.load_asymmetric_setup_map(conn)
     mold_reqs_ov = aps_cpsat.load_mold_requirements(conn) if _mold_active else {}
-    cpsat_base_ops = {"_asym_setup_map": asym_map_ov, "_mold_requirements": mold_reqs_ov}
+    cpsat_base_ops: dict[str, Any] = {"_asym_setup_map": asym_map_ov, "_mold_requirements": mold_reqs_ov}
+    try:
+        import json as _json_alt
+
+        _alt_row = conn.execute(
+            "SELECT is_enabled, params_json FROM aps_orchestration_operators WHERE op_id = 'op_alt_line_routing'"
+        ).fetchone()
+        if _alt_row is not None:
+            _alt_params_ov = _json_alt.loads(str(_alt_row["params_json"] or "{}"))
+            cpsat_base_ops["op_alt_line_routing"] = {
+                "is_enabled": bool(int(_alt_row["is_enabled"] or 0) == 1),
+                "enabled": bool(int(_alt_row["is_enabled"] or 0) == 1),
+                "params": _alt_params_ov if isinstance(_alt_params_ov, dict) else {},
+            }
+    except (sqlite3.OperationalError, ValueError, TypeError) as exc:
+        _LOG.warning("load op_alt_line_routing operator skipped: %s", exc)
 
     # 按写版本号缓存 CP-SAT 排程方案，冷启动 < 3s，同版本热读 < 20ms；事务/未提交写入或沙箱内自动旁路（与 db/cache.py 一致）
     bypass_aps_cache = bool(getattr(conn, "in_transaction", False) or getattr(conn, "total_changes", 0) > 0)
@@ -3092,7 +3249,7 @@ def _get_aps_overview_uncached(
             enforce_freeze=freeze_on, enforce_kitting=kit_on,
             due_weight=eff_due_w, setup_weight=eff_setup_w, frozen_locks=frozen_locks,
             daily_calendar=daily_calendar, horizon_days=eff_horizon,
-            operator_config=cpsat_base_ops, solver_mode=fast_mode, mold_requirements=mold_reqs_ov,
+            operator_config=cpsat_base_ops, solver_mode=fast_mode, mold_requirements=mold_reqs_ov, conn=conn,
         )
         solo_plan.setdefault("description", "单方案快速视图（跳过辅助比选方案求解）")
         solo_plan.setdefault("recommended", True)
@@ -3122,7 +3279,7 @@ def _get_aps_overview_uncached(
             overtime_cost_per_hour=float(cost_params["overtime_cost_per_hour"]),
             enforce_freeze=freeze_on, enforce_kitting=kit_on,
             due_weight=0.7, setup_weight=0.1, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
-            operator_config=cpsat_base_ops, solver_mode=mode_a, mold_requirements=mold_reqs_ov,
+            operator_config=cpsat_base_ops, solver_mode=mode_a, mold_requirements=mold_reqs_ov, conn=conn,
         )
         plan_a["description"] = "按交期与优先级排产，零加班成本；瓶颈线低优先级工单可能溢出。"
         plan_a["recommended"] = False
@@ -3134,7 +3291,7 @@ def _get_aps_overview_uncached(
             overtime_cost_per_hour=float(cost_params["overtime_cost_per_hour"]),
             enforce_freeze=freeze_on, enforce_kitting=kit_on,
             due_weight=0.2, setup_weight=0.7, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
-            operator_config=cpsat_base_ops, solver_mode=mode_b, mold_requirements=mold_reqs_ov,
+            operator_config=cpsat_base_ops, solver_mode=mode_b, mold_requirements=mold_reqs_ov, conn=conn,
         )
         plan_b["description"] = "同 SKU 集中排产最小化换模换线工时，设备效率最高。"
         plan_b["recommended"] = False
@@ -3148,7 +3305,7 @@ def _get_aps_overview_uncached(
             overtime_cost_per_hour=float(cost_params["overtime_cost_per_hour"]),
             enforce_freeze=freeze_on, enforce_kitting=kit_on,
             due_weight=due_w, setup_weight=setup_w, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
-            operator_config=cpsat_base_ops, solver_mode=mode_c, mold_requirements=mold_reqs_ov,
+            operator_config=cpsat_base_ops, solver_mode=mode_c, mold_requirements=mold_reqs_ov, conn=conn,
         )
         wknd_desc = f"、休息日上限 +{cost_params['weekend_ot_cap_h']:g}h" if cost_params["allow_weekend_ot"] else "（休息日禁加班）"
         plan_c["description"] = f"启用班后每日 +{ot_cap:g}h{wknd_desc} 消化瓶颈线，准时率最高。"
@@ -3170,7 +3327,7 @@ def _get_aps_overview_uncached(
                 overtime_cost_per_hour=float(cost_params["overtime_cost_per_hour"]),
                 enforce_freeze=freeze_on, enforce_kitting=kit_on,
                 due_weight=due_w, setup_weight=setup_w, frozen_locks=frozen_locks, daily_calendar=daily_calendar, horizon_days=eff_horizon,
-                operator_config=cpsat_base_ops, solver_mode=eff_solver_mode, mold_requirements=mold_reqs_ov,
+                operator_config=cpsat_base_ops, solver_mode=eff_solver_mode, mold_requirements=mold_reqs_ov, conn=conn,
             )
 
         if not bypass_aps_cache:

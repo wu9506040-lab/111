@@ -79,7 +79,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "standard_changeover_minutes": 15,
     # --- V8 核心主闭环企业可配置项（预测规则 / 库存策略 / 质检放行） ---
     "order_consume_window_days": 7,
-    "promo_cannibalization_pct": 0.0,
+    "promo_cannibalization_pct": 12.0,
     "cold_start_enabled": True,
     "cold_start_analog_source": "same_category",
     "cold_start_min_weeks": 8,

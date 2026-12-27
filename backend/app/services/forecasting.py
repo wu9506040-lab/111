@@ -1492,14 +1492,8 @@ def run_demand_pipeline(
                  "80%", best_model, hist_wks, best_wape, f"批次 {batch_id} 真实回测生成"),
             )
 
-    # 更新模型池平均回测表现
-    for m_name, wlist in model_wape_acc.items():
-        avg_w = round(float(np.mean(wlist)), 1)
-        avg_m = round(float(np.mean(model_mae_acc[m_name])), 1)
-        conn.execute(
-            "UPDATE model_pool SET backtest_wape = ?, backtest_mae = ? WHERE model_name = ?",
-            (avg_w, avg_m, m_name),
-        )
+    # 更新模型池平均回测表现、胜出 SKU 计数与真实状态（单一真值）
+    sync_model_pool_from_selections(conn)
 
     train_ms = int((time.perf_counter() - s5_t) * 1000)
     steps_record.append((5, "模型训练", "成功", train_ms, len(sku_rows), len(sku_rows) * len(core_candidates), ""))
@@ -1629,6 +1623,112 @@ def get_three_layer_weekly_rows(
     )
 
 
+def _compute_model_pool_stats(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """从 sku_model_selection 聚合活跃 SKU 的真实胜出计数与平均回测指标（纯只读）。"""
+    rows = conn.execute(
+        """
+        SELECT m.selected_model,
+               COUNT(*) AS win_count,
+               AVG(CASE WHEN m.wape_baseline IS NOT NULL AND m.wape_baseline > 0 THEN m.wape_baseline END) AS avg_wape,
+               AVG(CASE WHEN m.mae IS NOT NULL AND m.mae > 0 THEN m.mae END) AS avg_mae
+        FROM sku_model_selection m
+        JOIN skus s ON s.sku_id = m.sku_id
+        WHERE COALESCE(s.status, '在售') != '停产'
+          AND COALESCE(m.selected_model, '') != ''
+        GROUP BY m.selected_model
+        ORDER BY win_count DESC, avg_wape ASC
+        """
+    ).fetchall()
+    total_wins = sum(int(r["win_count"] or 0) for r in rows)
+    stats: dict[str, dict[str, Any]] = {}
+    for rank, r in enumerate(rows):
+        mname = str(r["selected_model"])
+        wc = int(r["win_count"] or 0)
+        stats[mname] = {
+            "win_count": wc,
+            "win_share_pct": round(wc / total_wins * 100.0, 1) if total_wins > 0 else 0.0,
+            "avg_wape": round(float(r["avg_wape"]), 1) if r["avg_wape"] is not None else None,
+            "avg_mae": round(float(r["avg_mae"]), 1) if r["avg_mae"] is not None else None,
+            "is_top_winner": rank == 0 and wc > 0,
+        }
+    return stats
+
+
+def overlay_model_pool_live(conn: sqlite3.Connection, models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """纯只读叠加真实赛马结果到 model_pool 返回列表，PRAGMA query_only=ON 100% 安全。"""
+    if not models:
+        return models
+    try:
+        stats = _compute_model_pool_stats(conn)
+    except Exception:
+        return models
+    if not stats:
+        return models
+    out: list[dict[str, Any]] = []
+    for row in models:
+        d = dict(row)
+        mname = str(d.get("model_name") or "")
+        st = stats.get(mname)
+        if st:
+            d["win_count"] = st["win_count"]
+            d["win_share_pct"] = st["win_share_pct"]
+            if st["avg_wape"] is not None:
+                d["backtest_wape"] = st["avg_wape"]
+            if st["avg_mae"] is not None:
+                d["backtest_mae"] = st["avg_mae"]
+            d["status"] = "选中" if st["is_top_winner"] else "候选"
+            d["notes"] = f"当前胜出 {st['win_count']} 个 SKU（占比 {st['win_share_pct']:.1f}%）"
+        else:
+            d["win_count"] = 0
+            d["win_share_pct"] = 0.0
+            if str(d.get("status") or "") in ("选中", "超时降级"):
+                d["status"] = "备选"
+                d["notes"] = "本批暂无胜出 SKU"
+        out.append(d)
+    out.sort(key=lambda x: (-int(x.get("win_count") or 0), float(x.get("backtest_wape") or 999.0)))
+    return out
+
+
+def sync_model_pool_from_selections(conn: sqlite3.Connection) -> dict[str, Any]:
+    """将 sku_model_selection 的真实胜出结果同步回写至 model_pool（空库安全、幂等）。"""
+    from backend.app.db.cache import is_readonly_conn
+
+    if is_readonly_conn(conn):
+        return {"synced": False, "reason": "readonly"}
+    try:
+        stats = _compute_model_pool_stats(conn)
+    except Exception:
+        return {"synced": False, "reason": "no_table"}
+    if not stats:
+        return {"synced": False, "reason": "empty"}
+    pool_names = {str(r["model_name"]) for r in conn.execute("SELECT model_name FROM model_pool").fetchall()}
+    for mname, st in stats.items():
+        status = "选中" if st["is_top_winner"] else "候选"
+        note = f"当前胜出 {st['win_count']} 个 SKU（占比 {st['win_share_pct']:.1f}%）"
+        if mname in pool_names:
+            conn.execute(
+                """
+                UPDATE model_pool
+                SET status = ?,
+                    backtest_wape = COALESCE(?, backtest_wape),
+                    backtest_mae = COALESCE(?, backtest_mae),
+                    notes = ?
+                WHERE model_name = ?
+                """,
+                (status, st["avg_wape"], st["avg_mae"], note, mname),
+            )
+    for mname in pool_names:
+        if mname not in stats:
+            row = conn.execute("SELECT status FROM model_pool WHERE model_name = ?", (mname,)).fetchone()
+            cur_st = str(row["status"] or "") if row else ""
+            if cur_st in ("选中", "超时降级"):
+                conn.execute(
+                    "UPDATE model_pool SET status = '备选', notes = '本批暂无胜出 SKU' WHERE model_name = ?",
+                    (mname,),
+                )
+    return {"synced": True, "models": len(stats)}
+
+
 def _get_three_layer_weekly_rows_uncached(
     conn: sqlite3.Connection,
     *,
@@ -1697,42 +1797,115 @@ def _get_three_layer_weekly_rows_uncached(
         for r in ovr_cur.fetchall():
             ovr_map[(str(r["sku_id"]), str(r["week_start"]))] = float(r["override_qty"] or 0.0)
 
-    # 跨 SKU 促销蚕食（企业配置 promo_cannibalization_pct）：被促 SKU 的正向活动增量按比例虹吸同品类兄弟 SKU
+    # 跨 SKU 促销蚕食（按基线销量权重分配给同品类同渠道未促销兄弟 SKU，单品封顶 -15%）
+    # + 促后囤货回落（上周大促 >=20% 基线且本周无促销时，本周轻微回落 -6% 促量、封顶 -10% 基线）
     cannibal_map: dict[tuple[str, str], float] = defaultdict(float)
+    pantry_dip_map: dict[tuple[str, str], float] = defaultdict(float)
     try:
         from backend.app.services import planning_policy
 
         _pol_fc = planning_policy.get_shared_policy(conn)["policy"]
         _cann_pct = max(0.0, min(80.0, float(_pol_fc.get("promo_cannibalization_pct") or 0.0)))
     except Exception:
-        _cann_pct = 0.0
+        _cann_pct = 12.0
+
+    base_lookup: dict[tuple[str, str], float] = {
+        (str(r["sku_id"]), str(r["week_start"])): max(0.0, float(r["baseline_qty"] or 0.0))
+        for r in base_rows
+    }
+    sku_weeks_map: dict[str, list[str]] = defaultdict(list)
+    cat_by_sku_fc: dict[str, str] = {}
+    ch_by_sku_fc: dict[str, str] = {}
+    status_by_sku_fc: dict[str, str] = {}
+    for r in base_rows:
+        sid_r = str(r["sku_id"])
+        ws_r = str(r["week_start"])
+        sku_weeks_map[sid_r].append(ws_r)
+        cat_by_sku_fc[sid_r] = str(r["category"] or "")
+        ch_by_sku_fc[sid_r] = str(r["main_channel"] or "")
+        status_by_sku_fc[sid_r] = str(r["sku_status"] or "")
+
     if _cann_pct > 0 and evt_map:
-        cat_by_sku_fc = {str(r["sku_id"]): str(r["category"] or "") for r in base_rows}
-        status_by_sku_fc = {str(r["sku_id"]): str(r["sku_status"] or "") for r in base_rows}
+        active_by_cat_ch: dict[tuple[str, str], list[str]] = defaultdict(list)
         active_by_cat_fc: dict[str, list[str]] = defaultdict(list)
         for sid_k, cat_k in cat_by_sku_fc.items():
             if status_by_sku_fc.get(sid_k) == "停产":
                 continue
+            active_by_cat_ch[(cat_k, ch_by_sku_fc.get(sid_k, ""))].append(sid_k)
             active_by_cat_fc[cat_k].append(sid_k)
         for (sid_p, ws_p), evt_v in evt_map.items():
             if evt_v <= 0 or status_by_sku_fc.get(sid_p) == "停产":
                 continue
             cat_p = cat_by_sku_fc.get(sid_p, "")
-            sibs = [x for x in sorted(set(active_by_cat_fc.get(cat_p, []))) if x != sid_p]
+            ch_p = ch_by_sku_fc.get(sid_p, "")
+            # 优先同品类+同渠道兄弟 SKU；排除自身及本周也在做正促销的 SKU
+            sibs = [
+                x for x in sorted(set(active_by_cat_ch.get((cat_p, ch_p), [])))
+                if x != sid_p and evt_map.get((x, ws_p), 0.0) <= 0
+            ]
+            if not sibs:
+                sibs = [
+                    x for x in sorted(set(active_by_cat_fc.get(cat_p, [])))
+                    if x != sid_p and evt_map.get((x, ws_p), 0.0) <= 0
+                ]
             if not sibs:
                 continue
+            weights = [max(0.0, base_lookup.get((s_id, ws_p), 0.0)) for s_id in sibs]
+            w_sum = sum(weights)
+            if w_sum <= 1e-6:
+                weights = [1.0 for _ in sibs]
+                w_sum = float(len(sibs))
             total_c = float(evt_v) * _cann_pct / 100.0
-            share_c = round(total_c / len(sibs), 2)
-            for sib in sibs:
+            for sib, w_val in zip(sibs, weights):
+                sib_base = base_lookup.get((sib, ws_p), 0.0)
+                if sib_base <= 0:
+                    continue
+                share_c = total_c * (w_val / w_sum)
                 cannibal_map[(sib, ws_p)] = round(cannibal_map.get((sib, ws_p), 0.0) - share_c, 2)
+        # 单个兄弟 SKU 总蚕食封顶 -15% 基线，避免叠加把常规品压成负需求
+        for key, val in list(cannibal_map.items()):
+            sib_base = base_lookup.get(key, 0.0)
+            cap_neg = -round(sib_base * 0.15, 1)
+            cannibal_map[key] = max(cap_neg, round(val, 1)) if sib_base > 0 else 0.0
+
+    # 促后囤货回落（Pantry-loading Dip）：大促次周无促销时，计入轻微提前消费回吐
+    if evt_map:
+        for sid_d, ws_list in sku_weeks_map.items():
+            if status_by_sku_fc.get(sid_d) == "停产":
+                continue
+            ws_sorted = sorted(set(ws_list))
+            for idx_w in range(len(ws_sorted) - 1):
+                w_cur = ws_sorted[idx_w]
+                w_nxt = ws_sorted[idx_w + 1]
+                ev_cur = float(evt_map.get((sid_d, w_cur), 0.0))
+                b_cur = float(base_lookup.get((sid_d, w_cur), 0.0))
+                ev_nxt = float(evt_map.get((sid_d, w_nxt), 0.0))
+                b_nxt = float(base_lookup.get((sid_d, w_nxt), 0.0))
+                if b_cur > 0 and b_nxt > 0 and ev_cur >= 0.20 * b_cur and ev_nxt <= 0:
+                    raw_dip = -round(ev_cur * 0.06, 1)
+                    cap_dip = -round(b_nxt * 0.10, 1)
+                    pantry_dip_map[(sid_d, w_nxt)] = max(cap_dip, raw_dip)
 
     out: list[dict[str, Any]] = []
     for r in base_rows:
         sid = str(r["sku_id"])
         ws = str(r["week_start"])
         base = float(r["baseline_qty"] or 0.0)
-        fac = fac_map.get((sid, ws), 0.0)
-        cann = round(cannibal_map.get((sid, ws), 0.0), 1)
+        raw_fac = fac_map.get((sid, ws), 0.0)
+        # 边际因子叠加护栏（±35% 基线），防止季节 + 节日 + 天气重复放大
+        factor_capped = False
+        if base > 0:
+            cap_abs = round(base * 0.35, 1)
+            if abs(raw_fac) > cap_abs:
+                fac = cap_abs if raw_fac > 0 else -cap_abs
+                factor_capped = True
+            else:
+                fac = raw_fac
+        else:
+            fac = raw_fac
+        cann_pure = round(cannibal_map.get((sid, ws), 0.0), 1)
+        p_dip = round(pantry_dip_map.get((sid, ws), 0.0), 1)
+        cann = round(cann_pure + p_dip, 1)
         fac_total = round(fac + cann, 1) if str(r["sku_status"]) != "停产" else 0.0
         evt = evt_map.get((sid, ws), 0.0)
         base_lo = round(float(r["ci_lower"] or 0.0), 1)
@@ -1785,7 +1958,9 @@ def _get_three_layer_weekly_rows_uncached(
                 "baseline_qty": round(base, 1),
                 "factor_qty": fac_total,
                 "base_factor_qty": round(fac, 1),
+                "factor_capped": factor_capped,
                 "cannibal_qty": cann,
+                "pantry_dip_qty": p_dip,
                 "event_qty": round(evt, 1),
                 "manual_adj_qty": round(manual_adj, 1),
                 "current_qty": current,

@@ -48,6 +48,7 @@ CITY_COORDS: dict[str, tuple[str, float, float]] = {
     "武汉": ("武汉市", 30.5928, 114.3055),
     "长沙": ("长沙市", 28.2282, 112.9388),
     "杭州": ("杭州市", 30.2741, 120.1551),
+    "嘉兴": ("嘉兴市", 30.7461, 120.7555),
     "南京": ("南京市", 32.0603, 118.7969),
     "苏州": ("苏州市", 31.2989, 120.5853),
     "郑州": ("郑州市", 34.7466, 113.6253),
@@ -107,6 +108,16 @@ WMO_LABELS: dict[int, str] = {
     96: "雷阵雨伴冰雹",
     99: "强雷暴伴冰雹",
 }
+
+REGION_DEFAULT_CITY: dict[str, str] = {
+    "华南": "东莞市",
+    "华东": "上海市",
+    "华北": "天津市",
+    "西南": "成都市",
+    "华中": "武汉市",
+    "东北": "沈阳市",
+}
+
 
 CATEGORY_LABELS = {
     "饮料": "饮料",
@@ -1194,20 +1205,65 @@ def compute_business_weather(
         return {"version": ver, "as_of_date": as_of, "weeks": [], "sku_count": 0, "total_delta_qty": 0.0, "source_status": "unavailable"}
 
     factories = _factory_rows(conn, "all")
-    # SQLite 连接不能跨线程写缓存；此处按工厂顺序抓取，每个工厂按 28 天分片查询（query_weather 单次最多 31 天），
-    # 历史/实时预报/远期气候参考三段自动路由，并优先命中缓存。
     range_start = datetime.strptime(weeks[0], "%Y-%m-%d").date()
     range_end = datetime.strptime(weeks[-1], "%Y-%m-%d").date() + timedelta(days=6)
     factory_weather: dict[str, dict[str, Any]] = {}
+    city_weather_cache: dict[str, dict[str, Any]] = {}
+
+    def _get_city_weather(city_loc: str) -> dict[str, Any]:
+        ck = str(city_loc or "东莞市").strip()
+        if ck not in city_weather_cache:
+            city_weather_cache[ck] = _query_weather_chunked(
+                conn,
+                location=ck,
+                start_date=range_start,
+                end_date=range_end,
+                force=force,
+            )
+        return city_weather_cache[ck]
+
     for fac in factories:
         loc_raw = str(fac.get("location") or fac.get("factory_name") or "东莞市")
-        factory_weather[str(fac["factory_code"])] = _query_weather_chunked(
-            conn,
-            location=loc_raw,
-            start_date=range_start,
-            end_date=range_end,
-            force=force,
-        )
+        factory_weather[str(fac["factory_code"])] = _get_city_weather(loc_raw)
+
+    # 读取消费地分仓需求权重（warehouse_sku_stock.avg_wk_demand × warehouses.region）
+    # 无分仓数据时自动回退至工厂所在城市天气，兼容空库与最小单厂账套
+    sku_region_shares: dict[str, list[tuple[str, str, float]]] = {}
+    try:
+        wh_rows = conn.execute(
+            """
+            SELECT ws.sku_id, COALESCE(w.region, '') AS region, COALESCE(w.warehouse_name, '') AS wh_name,
+                   SUM(COALESCE(ws.avg_wk_demand, 0.0)) AS dem
+            FROM warehouse_sku_stock ws
+            JOIN warehouses w ON w.warehouse_code = ws.warehouse_code
+            WHERE COALESCE(w.is_active, 1) = 1 AND COALESCE(ws.avg_wk_demand, 0.0) > 0
+            GROUP BY ws.sku_id, w.region, w.warehouse_name
+            ORDER BY ws.sku_id, dem DESC
+            """
+        ).fetchall()
+        raw_shares: dict[str, list[tuple[str, str, float]]] = {}
+        for wr in wh_rows:
+            reg = str(wr["region"] or "").strip()
+            city = REGION_DEFAULT_CITY.get(reg)
+            if not city:
+                wn = str(wr["wh_name"] or "")
+                for k_city, (disp_city, _lat, _lon) in CITY_COORDS.items():
+                    if k_city in wn:
+                        city = disp_city
+                        break
+            if not city:
+                continue
+            raw_shares.setdefault(str(wr["sku_id"]), []).append((city, reg or city, float(wr["dem"] or 0.0)))
+        for sid_s, items_s in raw_shares.items():
+            tot_d = sum(x[2] for x in items_s)
+            if tot_d > 1e-6:
+                sku_region_shares[sid_s] = [(c, reg, d / tot_d) for c, reg, d in items_s]
+    except Exception:
+        sku_region_shares = {}
+
+    for items_s in sku_region_shares.values():
+        for city_s, _reg_s, _w_s in items_s:
+            _get_city_weather(city_s)
 
     computed_at = _fmt_dt()
     # 先清理当前版本旧调整与对应因子贡献（仅清理本次涉及周）
@@ -1233,27 +1289,79 @@ def compute_business_weather(
     neg_delta = 0.0
     sku_touched: set[str] = set()
     source_statuses: set[str] = set()
+    city_day_maps: dict[str, dict[str, dict[str, Any]]] = {
+        ck: {str(d["date"]): d for d in list(qv.get("days") or [])}
+        for ck, qv in city_weather_cache.items()
+    }
 
     for sku in skus:
         sid = str(sku["sku_id"])
         fac_code = str(sku.get("factory_code") or "DG")
         cat = str(sku.get("category") or "")
         q = factory_weather.get(fac_code) or {}
-        days = list(q.get("days") or [])
         src_status = str((q.get("source") or {}).get("status") or "offline")
         source_statuses.add(src_status)
-        day_map = {str(d["date"]): d for d in days}
+        fac_loc = str((q.get("location") or {}).get("name") or "")
+        day_map = {str(d["date"]): d for d in list(q.get("days") or [])}
+        reg_shares = sku_region_shares.get(sid) or []
+
         for wk in weeks:
             wk_date = datetime.strptime(wk, "%Y-%m-%d").date()
             week_days = [day_map[(wk_date + timedelta(days=i)).isoformat()] for i in range(7) if (wk_date + timedelta(days=i)).isoformat() in day_map]
-            if not week_days:
+            if not week_days and not reg_shares:
                 continue
-            feat = _week_features(week_days)
-            # 离线季节估算不写入正式预测修正（仅保留 0 台账并明确标记）
-            if feat["data_kind"] in ("fallback_climate", "unavailable", "mixed_fallback"):
-                uplift, note = 0.0, "天气源离线或部分缺失，本期不写入正式天气修正（保持基线）"
+            feat = _week_features(week_days) if week_days else {"avg_temp": 0.0, "max_temp": 0.0, "min_temp": 0.0, "precip_mm": 0.0, "rain_days": 0, "data_kind": "unavailable", "source_status": "offline"}
+
+            if reg_shares:
+                weighted_uplift = 0.0
+                valid_weight = 0.0
+                breakdown_parts: list[str] = []
+                w_avg_t = 0.0
+                w_max_t = 0.0
+                w_min_t = 0.0
+                w_precip = 0.0
+                w_rain = 0.0
+                for city_s, reg_s, share_w in reg_shares:
+                    c_dm = city_day_maps.get(city_s) or {}
+                    c_days = [c_dm[(wk_date + timedelta(days=i)).isoformat()] for i in range(7) if (wk_date + timedelta(days=i)).isoformat() in c_dm]
+                    if not c_days:
+                        continue
+                    c_feat = _week_features(c_days)
+                    if c_feat["data_kind"] in ("fallback_climate", "unavailable", "mixed_fallback"):
+                        continue
+                    c_up, _c_note = _compute_uplift(cat, tmax=c_feat["max_temp"], tmin=c_feat["min_temp"], precip_mm=c_feat["precip_mm"], rain_days=int(c_feat["rain_days"]))
+                    weighted_uplift += c_up * share_w
+                    valid_weight += share_w
+                    w_avg_t += float(c_feat["avg_temp"]) * share_w
+                    w_max_t += float(c_feat["max_temp"]) * share_w
+                    w_min_t += float(c_feat["min_temp"]) * share_w
+                    w_precip += float(c_feat["precip_mm"]) * share_w
+                    w_rain += float(c_feat["rain_days"]) * share_w
+                    if len(breakdown_parts) < 4:
+                        breakdown_parts.append(f"{reg_s}{c_up:+.1f}%({share_w * 100:.0f}%)")
+                if valid_weight > 0.05:
+                    uplift = round(weighted_uplift / valid_weight, 2)
+                    note = f"消费地加权({len(reg_shares)}仓)：" + "、".join(breakdown_parts)
+                    feat = {
+                        **feat,
+                        "avg_temp": round(w_avg_t / valid_weight, 1),
+                        "max_temp": round(w_max_t / valid_weight, 1),
+                        "min_temp": round(w_min_t / valid_weight, 1),
+                        "precip_mm": round(w_precip / valid_weight, 1),
+                        "rain_days": int(round(w_rain / valid_weight)),
+                        "data_kind": "forecast" if feat["data_kind"] in ("unavailable", "fallback_climate", "mixed_fallback") else feat["data_kind"],
+                    }
+                    loc_label = f"消费地{len(reg_shares)}仓加权"
+                else:
+                    uplift, note = 0.0, "消费地天气源离线或部分缺失，本期不写入正式天气修正（保持基线）"
+                    loc_label = fac_loc
             else:
-                uplift, note = _compute_uplift(cat, tmax=feat["max_temp"], tmin=feat["min_temp"], precip_mm=feat["precip_mm"], rain_days=int(feat["rain_days"]))
+                loc_label = fac_loc
+                if feat["data_kind"] in ("fallback_climate", "unavailable", "mixed_fallback"):
+                    uplift, note = 0.0, "天气源离线或部分缺失，本期不写入正式天气修正（保持基线）"
+                else:
+                    uplift, note = _compute_uplift(cat, tmax=feat["max_temp"], tmin=feat["min_temp"], precip_mm=feat["precip_mm"], rain_days=int(feat["rain_days"]))
+
             base_qty = baseline_map.get((sid, wk), 0.0)
             delta = round(base_qty * uplift / 100.0, 1)
             if uplift == 0.0:
@@ -1274,7 +1382,7 @@ def compute_business_weather(
                     source_status=excluded.source_status, computed_at=excluded.computed_at
                 """,
                 (
-                    ver, sid, wk, fac_code, str((q.get("location") or {}).get("name") or ""),
+                    ver, sid, wk, fac_code, loc_label,
                     feat["avg_temp"], feat["max_temp"], feat["min_temp"], feat["precip_mm"], int(feat["rain_days"]),
                     cat, uplift, delta, note, feat["data_kind"], feat["source_status"], computed_at,
                 ),
@@ -1289,7 +1397,7 @@ def compute_business_weather(
                     (
                         ver, wk, sid, str(sku.get("sku_name") or ""), WEATHER_FACTOR_NAME, WEATHER_FACTOR_TYPE,
                         delta, "正向" if delta > 0 else "负向",
-                        f"系统自动天气因子｜{q.get('location', {}).get('display_name') or q.get('location', {}).get('name') or fac_code}｜{note}（数据：{feat['data_kind']}，{feat['source_status']}）",
+                        f"系统自动天气因子｜{loc_label}｜{note}（数据：{feat['data_kind']}，{feat['source_status']}）",
                     ),
                 )
                 sku_touched.add(sid)

@@ -813,7 +813,7 @@ def optimize_line_order_cpsat(
     if n >= 13 and eff_limit < 0.35:
         eff_limit = 0.35
     # 使用 max_deterministic_time=0.02 确保在任意 CPU 负载下 100% 先于墙钟触发，
-    # 实现比特级确定性复现（0.00h 漂移）且 12 线总耗时 ~2.5~3.5s（稳过 5s 门禁）
+    # 实现比特级确定性复现（0.00h 漂移）且 12 线稳定 FEASIBLE/OPTIMAL 零降级
     solver.parameters.max_deterministic_time = 0.02
     solver.parameters.max_time_in_seconds = max(2.0, float(time_limit_sec))
     solver.parameters.num_search_workers = 1

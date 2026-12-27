@@ -280,6 +280,7 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
     ensure_v15_stage1_schema(conn)
     ensure_v15_stage3_schema(conn)
     ensure_v15_2_industrial_schema(conn)
+    repair_forecast_truth_tables(conn)
 
     if get_dialect(conn) == "sqlite":
         conn.execute("PRAGMA user_version = 6")
@@ -544,6 +545,195 @@ def ensure_v15_2_industrial_schema(conn: Any) -> None:
     except Exception as exc:
         _LOG.warning("ensure_v15_2 create autonomy_green_digest skipped: %s", exc)
     _V15_2_ENSURED_DBS.add(db_key)
+
+
+def repair_forecast_truth_tables(conn: Any) -> None:
+    """Pillar 7 幂等数据真值修复（空库与只读连接 100% 安全）：
+    1) 修复 sku_model_selection 历史矛盾 FVA（无实绩重叠置 NULL，有重叠严格满足 fva = wape_baseline - wape_with_events）；
+    2) 同步 model_pool 胜出计数、真实平均回测误差与选中状态；
+    3) 清理 factor_pool 冲突的旧天气行，并将供应侧「产能约束」从需求因子白名单排除；
+    4) 一次性升级默认 promo_cannibalization_pct=12.0 与 op_alt_line_routing=1（后续尊重人工修改）。
+    """
+    from backend.app.db.cache import is_readonly_conn
+
+    if is_readonly_conn(conn):
+        return
+    try:
+        # 1) sku_model_selection FVA 算术一致化（纯 SQL 实现，避免 L1→L3 反向导入）
+        if _table_columns(conn, "sku_model_selection"):
+            mismatches = conn.execute(
+                """
+                SELECT sku_id, wape_baseline, wape_with_events, fva
+                FROM sku_model_selection
+                WHERE wape_with_events IS NOT NULL
+                  AND ABS(COALESCE(fva, 0.0) - (COALESCE(wape_baseline, 0.0) - wape_with_events)) > 0.15
+                """
+            ).fetchall()
+            if mismatches:
+                ent_row = (
+                    conn.execute("SELECT active_version FROM enterprise_config WHERE id = 1").fetchone()
+                    if _table_columns(conn, "enterprise_config")
+                    else None
+                )
+                active_ver = str(ent_row["active_version"] or "") if ent_row else ""
+                has_ev_tables = _table_columns(conn, "forecast_baseline") and _table_columns(conn, "sales_history") and _table_columns(conn, "event_weekly_impacts")
+                for row in mismatches:
+                    sid = str(row["sku_id"])
+                    ov_rows = (
+                        conn.execute(
+                            """
+                            SELECT fb.baseline_qty,
+                                   SUM(sh.actual_qty) AS actual_qty,
+                                   COALESCE((
+                                       SELECT SUM(ewi.delta_qty)
+                                       FROM event_weekly_impacts ewi
+                                       WHERE ewi.sku_id = fb.sku_id AND ewi.week_start = fb.week_start AND ewi.status = '已采纳'
+                                   ), 0.0) AS ev_delta
+                            FROM forecast_baseline fb
+                            JOIN sales_history sh
+                              ON sh.sku_id = fb.sku_id AND sh.week_start = fb.week_start
+                             AND sh.is_duplicate = '否' AND sh.actual_qty IS NOT NULL AND sh.actual_qty >= 0
+                            WHERE fb.sku_id = ? AND fb.version = ?
+                            GROUP BY fb.version, fb.sku_id, fb.week_start, fb.baseline_qty
+                            """,
+                            (sid, active_ver),
+                        ).fetchall()
+                        if (has_ev_tables and active_ver)
+                        else []
+                    )
+                    has_ev_ov = any(abs(float(r["ev_delta"] or 0.0)) > 1e-6 for r in ov_rows)
+                    if not ov_rows or not has_ev_ov:
+                        conn.execute(
+                            "UPDATE sku_model_selection SET wape_with_events = NULL, fva = NULL, bias_with_events = NULL WHERE sku_id = ?",
+                            (sid,),
+                        )
+                    else:
+                        act_sum = sum(abs(float(r["actual_qty"] or 0.0)) for r in ov_rows)
+                        if act_sum < 1e-6:
+                            conn.execute(
+                                "UPDATE sku_model_selection SET wape_with_events = NULL, fva = NULL, bias_with_events = NULL WHERE sku_id = ?",
+                                (sid,),
+                            )
+                        else:
+                            ev_err = sum(abs(max(0.0, float(r["baseline_qty"] or 0.0) + float(r["ev_delta"] or 0.0)) - float(r["actual_qty"] or 0.0)) for r in ov_rows)
+                            ev_bias = sum(max(0.0, float(r["baseline_qty"] or 0.0) + float(r["ev_delta"] or 0.0)) - float(r["actual_qty"] or 0.0) for r in ov_rows)
+                            w_ev = round(ev_err / act_sum * 100.0, 1)
+                            b_ev = round(ev_bias / act_sum * 100.0, 1)
+                            w_base = float(row["wape_baseline"] or 0.0)
+                            conn.execute(
+                                "UPDATE sku_model_selection SET wape_with_events = ?, fva = ?, bias_with_events = ? WHERE sku_id = ?",
+                                (w_ev, round(w_base - w_ev, 1), b_ev, sid),
+                            )
+
+        # 2) model_pool 同步真实胜出 SKU 构成（纯 SQL 实现，避免 L1→L3 反向导入）
+        if _table_columns(conn, "model_pool") and _table_columns(conn, "sku_model_selection") and _table_columns(conn, "skus"):
+            win_rows = conn.execute(
+                """
+                SELECT m.selected_model,
+                       COUNT(*) AS win_count,
+                       AVG(CASE WHEN m.wape_baseline IS NOT NULL AND m.wape_baseline > 0 THEN m.wape_baseline END) AS avg_wape,
+                       AVG(CASE WHEN m.mae IS NOT NULL AND m.mae > 0 THEN m.mae END) AS avg_mae
+                FROM sku_model_selection m
+                JOIN skus s ON s.sku_id = m.sku_id
+                WHERE COALESCE(s.status, '在售') != '停产'
+                  AND COALESCE(m.selected_model, '') != ''
+                GROUP BY m.selected_model
+                ORDER BY win_count DESC, avg_wape ASC
+                """
+            ).fetchall()
+            tot_w = sum(int(r["win_count"] or 0) for r in win_rows)
+            if tot_w > 0:
+                pool_names = {str(r["model_name"]) for r in conn.execute("SELECT model_name FROM model_pool").fetchall()}
+                winners_seen: set[str] = set()
+                for rank, wr in enumerate(win_rows):
+                    mname = str(wr["selected_model"])
+                    wc = int(wr["win_count"] or 0)
+                    pct = round(wc / tot_w * 100.0, 1)
+                    st = "选中" if rank == 0 else "候选"
+                    note = f"当前胜出 {wc} 个 SKU（占比 {pct:.1f}%）"
+                    winners_seen.add(mname)
+                    if mname in pool_names:
+                        conn.execute(
+                            """
+                            UPDATE model_pool
+                            SET status = ?,
+                                backtest_wape = COALESCE(?, backtest_wape),
+                                backtest_mae = COALESCE(?, backtest_mae),
+                                notes = ?
+                            WHERE model_name = ?
+                            """,
+                            (
+                                st,
+                                round(float(wr["avg_wape"]), 1) if wr["avg_wape"] is not None else None,
+                                round(float(wr["avg_mae"]), 1) if wr["avg_mae"] is not None else None,
+                                note,
+                                mname,
+                            ),
+                        )
+                for mname in pool_names - winners_seen:
+                    cur_r = conn.execute("SELECT status FROM model_pool WHERE model_name = ?", (mname,)).fetchone()
+                    if cur_r and str(cur_r["status"] or "") in ("选中", "超时降级"):
+                        conn.execute(
+                            "UPDATE model_pool SET status = '备选', notes = '本批暂无胜出 SKU' WHERE model_name = ?",
+                            (mname,),
+                        )
+
+        # 3) factor_pool 冲突清理与供应侧约束隔离
+        if _table_columns(conn, "factor_pool"):
+            has_live_wx = conn.execute(
+                "SELECT 1 FROM factor_pool WHERE factor_name = '实时天气修正' AND is_whitelisted = 1"
+            ).fetchone()
+            if has_live_wx:
+                conn.execute("DELETE FROM factor_pool WHERE factor_name = '天气' AND is_whitelisted = 0")
+            cap_row = conn.execute(
+                "SELECT is_whitelisted FROM factor_pool WHERE factor_name = '产能约束'"
+            ).fetchone()
+            if cap_row and int(cap_row["is_whitelisted"] or 0) == 1:
+                conn.execute(
+                    """
+                    UPDATE factor_pool
+                    SET is_whitelisted = 0, verdict = '排除(供应约束)',
+                        notes = '产能属于供应侧约束，严禁混入无约束需求预测因子池'
+                    WHERE factor_name = '产能约束'
+                    """
+                )
+            if _table_columns(conn, "factor_contributions"):
+                conn.execute("DELETE FROM factor_contributions WHERE factor_name = '产能约束'")
+
+        # 4) 一次性策略默认升级（后续尊重用户人工调整，绝不覆写）
+        if _table_columns(conn, "system_kv"):
+            import json as _json
+
+            if not conn.execute("SELECT 1 FROM system_kv WHERE k = 'meta:pillar7_policy_v1'").fetchone():
+                pp_cols = _table_columns(conn, "planning_policies")
+                if "policy_json" in pp_cols:
+                    cur_pol = conn.execute(
+                        "SELECT policy_json FROM planning_policies WHERE id = 1"
+                    ).fetchone()
+                    if cur_pol and cur_pol["policy_json"]:
+                        try:
+                            p_obj = _json.loads(str(cur_pol["policy_json"]))
+                            if isinstance(p_obj, dict) and abs(float(p_obj.get("promo_cannibalization_pct") or 0.0)) < 1e-6:
+                                p_obj["promo_cannibalization_pct"] = 12.0
+                                conn.execute(
+                                    "UPDATE planning_policies SET policy_json = ? WHERE id = 1",
+                                    (_json.dumps(p_obj, ensure_ascii=False),),
+                                )
+                        except Exception:
+                            pass
+                conn.execute(
+                    "INSERT INTO system_kv (k, val) VALUES ('meta:pillar7_policy_v1', '1') ON CONFLICT(k) DO NOTHING"
+                )
+            if not conn.execute("SELECT 1 FROM system_kv WHERE k = 'meta:pillar7_aps_alt_v1'").fetchone():
+                if _table_columns(conn, "aps_orchestration_operators"):
+                    conn.execute(
+                        "UPDATE aps_orchestration_operators SET is_enabled = 1 WHERE op_id = 'op_alt_line_routing'"
+                    )
+                conn.execute(
+                    "INSERT INTO system_kv (k, val) VALUES ('meta:pillar7_aps_alt_v1', '1') ON CONFLICT(k) DO NOTHING"
+                )
+    except Exception as exc:
+        _LOG.warning("repair_forecast_truth_tables skipped: %s", exc)
 
 
 def _ensure_v3_phase3_schema(conn: Any) -> None:

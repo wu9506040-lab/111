@@ -121,6 +121,24 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
     lines = {str(r["line_code"]): dict(r) for r in conn.execute("SELECT * FROM production_lines").fetchall()}
 
     route_templates = _load_active_route_templates(conn)
+    from backend.app.core import industry_packs as _ind_packs
+    from backend.app.services import rate_resolver as _rate_res
+
+    _active_pack = _ind_packs.get_active_pack(conn)
+    _pack_id = str(_active_pack.get("pack_id") or "fmcg_food")
+    _pack_label = str(_active_pack.get("label") or _active_pack.get("pack_name") or "标准制造")
+    _is_food_pack = _pack_id == "fmcg_food"
+    try:
+        _rates_ctx = _rate_res.load_effective_rates(conn, factory="all")
+    except Exception:
+        _rates_ctx = None
+    _proc_eff_map: dict[str, float] = {}
+    try:
+        for _pr in conn.execute("SELECT process_code, COALESCE(process_eff_factor, 1.0) AS pf FROM processes").fetchall():
+            _proc_eff_map[str(_pr["process_code"])] = max(0.1, float(_pr["pf"] if _pr["pf"] is not None else 1.0))
+    except sqlite3.OperationalError:
+        _proc_eff_map = {}
+
     for it in items:
         sid = str(it.get("sku_id") or "")
         cat = str(it.get("category") or skus.get(sid, {}).get("category") or "通用")
@@ -140,7 +158,19 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
         cursor_h = 0.0
         if db_ops:
             for idx, op in enumerate(db_ops, start=1):
-                op_rate = max(1.0, float(op.get("std_rate") or 60.0))
+                raw_op_rate = max(1.0, float(op.get("std_rate") or 60.0))
+                op_lc = str(op.get("line_code") or it.get("line_code") or "")
+                op_pc = str(op.get("process_code") or "")
+                rate_entry = ((_rates_ctx or {}).get("by_pair") or {}).get((sid, op_lc))
+                if rate_entry is not None and not rate_entry.get("manual_rate_override"):
+                    _pe = float(rate_entry.get("process_eff_factor") or 1.0)
+                    _le = float(rate_entry.get("eff_factor") or 1.0)
+                    _sm = float(rate_entry.get("sku_maturity_factor") or 1.0)
+                    op_rate = max(1.0, raw_op_rate * _pe * _le * _sm)
+                elif op_pc and op_pc in _proc_eff_map:
+                    op_rate = max(1.0, raw_op_rate * _proc_eff_map[op_pc])
+                else:
+                    op_rate = raw_op_rate
                 dur = round(qty / op_rate, 2) if qty > 0 else round(plan_h, 2)
                 wait_h = round(float(op.get("wait_after_hours") or 0.0), 2)
                 max_wait = round(float(op.get("max_wait_hours") or 0.0), 2)
@@ -150,6 +180,7 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
                         "op_name": str(op.get("op_name") or f"工序{idx}"),
                         "line_code": str(op.get("line_code") or ""),
                         "std_rate": round(op_rate, 2),
+                        "base_std_rate": round(raw_op_rate, 2),
                         "duration_hours": dur,
                         "wait_after_hours": wait_h,
                         "max_wait_hours": max_wait,
@@ -181,7 +212,7 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
                 cursor_h += dur + wait_h
         db_route_names = [str(r["op_name"]) for r in db_ops]
         it["route_operations"] = route_ops
-        it["route_source"] = " / ".join(db_route_names) if db_route_names else "食品通用工艺模板"
+        it["route_source"] = " / ".join(db_route_names) if db_route_names else f"{_pack_label}标准工艺路线模板"
         it["cooling_hold_hours"] = sum(x["wait_after_hours"] for x in route_ops if "冷却" in x["op_name"])
         it["qa_hold_hours"] = sum(x["wait_after_hours"] for x in route_ops if "QA" in x["op_name"] or "静置" in x["op_name"])
         it["hard_wait_hours"] = round(it["cooling_hold_hours"] + it["qa_hold_hours"], 2)
@@ -195,8 +226,11 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
         db_molds = max([int(x.get("mold_count") or 0) for x in route_ops] + [0])
         it["staff_count"] = db_staff if db_staff > 0 else int(max(4, round(net_rate / 28.0) + 3 * stations))
         it["mold_count"] = db_molds if db_molds > 0 else int(max(1, round(qty / 900.0) + (1 if cat in ("糕点", "糖果", "礼盒") else 0)))
-        equip_by_cat = {"糕点": "隧道烤炉 + 枕式包装机 + 金检机", "糖果": "熬糖锅 + 浇注成型线 + 金检机", "礼盒": "自动装盒机 + 封箱线 + 金检机", "饮料": "UHT 杀菌机 + 无菌灌装机 + 金检机", "冲调": "混合制粒机 + 粉剂包装机 + 金检机", "零食": "烘烤线 + 内袋封装机 + 金检机"}
-        it["equipment"] = equip_by_cat.get(cat, "通用食品加工线 + 金检机")
+        if _is_food_pack:
+            equip_by_cat = {"糕点": "隧道烤炉 + 枕式包装机 + 金检机", "糖果": "熬糖锅 + 浇注成型线 + 金检机", "礼盒": "自动装盒机 + 封箱线 + 金检机", "饮料": "UHT 杀菌机 + 无菌灌装机 + 金检机", "冲调": "混合制粒机 + 粉剂包装机 + 金检机", "零食": "烘烤线 + 内袋封装机 + 金检机"}
+            it["equipment"] = equip_by_cat.get(cat, "通用加工线 + 在线质检设备")
+        else:
+            it["equipment"] = f"{str(line.get('line_name') or line.get('line_code') or '标准产线')}主设备"
         hold_label = str((it.get("route_operations") or [{}])[0].get("op_name") or "冷却/质检静置") if False else "冷却/质检静置"
         it["shift_plan"] = "标准班 08:00–20:00（12h）" + (" + 加班延伸" if plan_h > 12.0 else "") + " · 夜间不排产"
 

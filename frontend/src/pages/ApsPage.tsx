@@ -3304,6 +3304,25 @@ export default function ApsPage() {
               <span>交付风险</span>
               <strong className={`tnum ${riskTotal > 0 ? 'is-warn' : 'is-ok'}`}>{riskTotal} 笔</strong>
             </span>
+            {(() => {
+              const sMeta = (plan as unknown as Record<string, unknown> | undefined)?.solver_meta as { solver_status?: string; solve_time_ms?: number } | undefined;
+              const reroutedCnt = Number((plan as unknown as Record<string, unknown> | undefined)?.rerouted_jobs ?? 0);
+              return (
+                <>
+                  {reroutedCnt > 0 && (
+                    <span className="pill pill-info tnum" style={{ fontSize: 11 }} data-aps-rerouted-pill="1">
+                      ↪ 跨线救火 {reroutedCnt} 单
+                    </span>
+                  )}
+                  {sMeta?.solve_time_ms != null && sMeta.solve_time_ms > 0 && (
+                    <span className="v153-cr-item" title={`求解引擎状态：${sMeta.solver_status || 'OPTIMAL'}`}>
+                      <span>求解</span>
+                      <strong className="tnum">{fmtNum(sMeta.solve_time_ms, 0)}ms</strong>
+                    </span>
+                  )}
+                </>
+              );
+            })()}
             {effectiveData?.smart_batching_summary?.counts && effectiveData.smart_batching_summary.counts.saved_setup_hours > 0 && (
               <span className="pill pill-ok tnum" style={{ fontSize: 11 }}>
                 智能合批可省 {fmtNum(effectiveData.smart_batching_summary.counts.saved_setup_hours, 1)}h
@@ -4164,6 +4183,23 @@ export default function ApsPage() {
                     {tlStatus === 'green' ? '● 绿灯通过' : tlStatus === 'yellow_override' ? '● 黄灯特批放行' : '● 红灯预警'}
                   </span>
                   {frozen && <span className="pill pill-warn">🔒 D1–D{freezeDays} 冻结锁定</span>}
+                  {(() => {
+                    const jExt = selectedJob as unknown as { rerouted_from?: string; reroute_reason?: string; delay_reason?: string };
+                    return (
+                      <>
+                        {jExt.rerouted_from && (
+                          <span className="pill pill-info" title={jExt.reroute_reason || `由 ${jExt.rerouted_from} 自动跨线分流`}>
+                            ↪ 自动跨线 {jExt.rerouted_from}→{selectedJob.line_code}
+                          </span>
+                        )}
+                        {jExt.delay_reason && (!selectedJob.on_time || selectedJob.status === '排不下') && (
+                          <span className="pill pill-risk" title={jExt.delay_reason}>
+                            {jExt.delay_reason}
+                          </span>
+                        )}
+                      </>
+                    );
+                  })()}
                   {selectedJob.kitting_status === '缺料' && <span className="pill pill-risk">缺料拦截</span>}
                   {selectedJob.kitting_status === '部分齐套' && <span className="pill pill-warn">部分齐套</span>}
                   {(() => {

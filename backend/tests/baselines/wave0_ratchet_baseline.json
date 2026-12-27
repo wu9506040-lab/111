@@ -1,0 +1,213 @@
+{
+  "multi_writer_counts": {
+    "active_aps_meta": 12,
+    "active_aps_schedule": 12,
+    "aps_constraints": 2,
+    "aps_orchestration_operators": 3,
+    "aps_wo_interventions": 2,
+    "audit_logs": 2,
+    "auto_plan_schedule": 2,
+    "autonomy_policy": 2,
+    "bom_items": 4,
+    "changeover_matrix": 3,
+    "cleaning_logs": 3,
+    "connector_outbox": 3,
+    "customer_shelf_life_rules": 2,
+    "downtime_events": 7,
+    "drp_transit_orders": 2,
+    "enterprise_config": 6,
+    "event_weekly_impacts": 2,
+    "external_connectors": 2,
+    "factor_contributions": 3,
+    "factor_definitions": 2,
+    "factor_logs": 2,
+    "factor_pool": 5,
+    "factor_values": 2,
+    "finished_goods_batches": 2,
+    "finished_goods_inventory": 5,
+    "forecast_baseline": 6,
+    "forecast_versions": 3,
+    "gov_change_requests": 2,
+    "gov_quarantine": 2,
+    "inventory_lots": 2,
+    "kb_chunks": 2,
+    "knowledge_rules": 9,
+    "line_weekly_calendar": 7,
+    "material_alternates": 2,
+    "material_inventory": 6,
+    "materials": 3,
+    "operation_snapshots": 3,
+    "pipeline_batches": 2,
+    "pipeline_steps": 2,
+    "plan_branches": 2,
+    "plan_versions": 2,
+    "production_lines": 7,
+    "review_todos": 2,
+    "routing_operations": 3,
+    "safety_stock_schedules": 2,
+    "sales_history": 8,
+    "shifts_calendar": 2,
+    "shortage_allocations": 2,
+    "sku_changeover_matrix": 3,
+    "sku_consensus_overrides": 2,
+    "sku_line_rates": 4,
+    "sku_model_selection": 2,
+    "sku_unit_conversions": 2,
+    "skus": 7,
+    "system_kv": 5,
+    "system_seed_flags": 5,
+    "trace_spans": 2,
+    "warehouse_sku_stock": 6,
+    "warehouses": 2,
+    "work_order_reports": 2,
+    "work_orders": 15
+  },
+  "hardcoded_constants": {
+    "sku_100x": {
+      "aps.py": 8,
+      "aps_cpsat.py": 10,
+      "aps_enterprise_constraints.py": 13,
+      "calc_trace.py": 3,
+      "config_center.py": 4,
+      "data_hub.py": 5,
+      "enterprise_rollout.py": 17,
+      "event_intent_parser.py": 17,
+      "graph.py": 1,
+      "ingestion.py": 1,
+      "multimodal_parser.py": 2,
+      "retrieval.py": 1,
+      "sandbox_engine.py": 2,
+      "simulator.py": 3,
+      "sop.py": 11
+    },
+    "company_name": {
+      "importer.py": 1
+    },
+    "food_categories": {
+      "aps.py": 1,
+      "aps_enterprise_constraints.py": 6,
+      "aps_pegging.py": 9,
+      "aps_solver.py": 5,
+      "consensus.py": 5,
+      "enterprise_rollout.py": 2,
+      "event_basket.py": 26,
+      "event_intent_parser.py": 4,
+      "factor_studio.py": 8,
+      "feature_registry.py": 7,
+      "seasonal_calendar.py": 5,
+      "shelf_life.py": 6,
+      "sop.py": 2,
+      "weather.py": 19
+    },
+    "factory_codes": {
+      "aps.py": 10,
+      "aps_closed_loop.py": 2,
+      "aps_enterprise_constraints.py": 10,
+      "cockpit.py": 1,
+      "consensus.py": 2,
+      "ingestion.py": 3,
+      "network_cost_optimizer.py": 1,
+      "sandbox_engine.py": 4,
+      "simulator.py": 1,
+      "sop.py": 1,
+      "weather.py": 1
+    },
+    "line_codes": {
+      "alt_bom.py": 12,
+      "aps.py": 18,
+      "aps_cpsat.py": 8,
+      "aps_enterprise_constraints.py": 54,
+      "aps_kpis.py": 1,
+      "aps_orchestrator.py": 13,
+      "aps_pegging.py": 1,
+      "aps_solver.py": 1,
+      "calc_trace.py": 1,
+      "capacity.py": 1,
+      "cockpit.py": 1,
+      "consensus.py": 1,
+      "data_hub.py": 1,
+      "enterprise_kb_bridge.py": 21,
+      "enterprise_rollout.py": 7,
+      "event_basket.py": 17,
+      "event_intent_parser.py": 5,
+      "execution.py": 1,
+      "ingestion.py": 4,
+      "inventory_truth.py": 2,
+      "sandbox_engine.py": 4,
+      "simulator.py": 6,
+      "sop.py": 2
+    },
+    "base_date_literal": {
+      "calc_trace.py": 1,
+      "cockpit.py": 1,
+      "consensus.py": 1,
+      "fva_audit.py": 1,
+      "importer.py": 1,
+      "inventory_truth.py": 1,
+      "plan_versions.py": 1
+    }
+  },
+  "determinism_and_silent_except": {
+    "aps.py": {
+      "wall_clock_calls": 3,
+      "random_calls": 0,
+      "silent_excepts": 0
+    },
+    "aps_cpsat.py": {
+      "wall_clock_calls": 0,
+      "random_calls": 0,
+      "silent_excepts": 1
+    },
+    "aps_solver.py": {
+      "wall_clock_calls": 0,
+      "random_calls": 0,
+      "silent_excepts": 0
+    },
+    "consensus.py": {
+      "wall_clock_calls": 14,
+      "random_calls": 0,
+      "silent_excepts": 0
+    },
+    "forecasting.py": {
+      "wall_clock_calls": 4,
+      "random_calls": 0,
+      "silent_excepts": 1
+    },
+    "sop.py": {
+      "wall_clock_calls": 3,
+      "random_calls": 0,
+      "silent_excepts": 0
+    },
+    "mrp_engine.py": {
+      "wall_clock_calls": 1,
+      "random_calls": 0,
+      "silent_excepts": 0
+    },
+    "inventory_truth.py": {
+      "wall_clock_calls": 0,
+      "random_calls": 0,
+      "silent_excepts": 2
+    },
+    "lot_lifecycle.py": {
+      "wall_clock_calls": 1,
+      "random_calls": 0,
+      "silent_excepts": 0
+    },
+    "safety_stock_engine.py": {
+      "wall_clock_calls": 1,
+      "random_calls": 0,
+      "silent_excepts": 2
+    },
+    "cockpit.py": {
+      "wall_clock_calls": 1,
+      "random_calls": 0,
+      "silent_excepts": 0
+    },
+    "ingestion.py": {
+      "wall_clock_calls": 0,
+      "random_calls": 0,
+      "silent_excepts": 1
+    }
+  },
+  "base_commit": "16e3ae082b1ea83f587405476e584c02783814de"
+}

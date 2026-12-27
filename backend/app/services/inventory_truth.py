@@ -339,14 +339,15 @@ def allocate_material_fefo(
         if rem <= 1e-6:
             break
         take = min(rem, float(lot["qty"]))
-        if take <= 0:
+        take_rounded = round(take, 1)
+        if take <= 0 or take_rounded <= 0:
             continue
         allocations.append({
             "lot_id": lot["lot_id"],
             "batch_no": lot["batch_no"],
             "expire_date": lot["expire_date"],
             "remaining_days": lot["remaining_days"],
-            "allocated_qty": round(take, 1),
+            "allocated_qty": take_rounded,
         })
         rem -= take
     allocated_total = round(sum(a["allocated_qty"] for a in allocations), 1)

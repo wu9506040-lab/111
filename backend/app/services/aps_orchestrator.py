@@ -119,7 +119,7 @@ DEFAULT_OPERATORS: list[dict[str, Any]] = [
         "name": "在途物料 ETA 动态齐套时间窗（ATP）",
         "stage": "前置硬闸",
         "description": "对在途采购本周内可到料补齐的缺料工单，自动按预计到货日解锁排程（真无在途的仍由 KB-010 严拦）。",
-        "is_enabled": 0,
+        "is_enabled": 1,
         "is_locked": 0,
         "seq_order": 15,
         "params": {"allow_in_week_eta": True},

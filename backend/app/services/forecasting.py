@@ -1757,20 +1757,50 @@ def _get_three_layer_weekly_rows_uncached(
     sql += " ORDER BY fb.sku_id, fb.week_start"
     base_rows = conn.execute(sql, params).fetchall()
 
-    # 聚合白名单因子贡献（严格按需求版本隔离，兼容老库 version='' 历史记录，杜绝跨版本双计）
-    fac_map: dict[tuple[str, str], float] = {}
+    # 读取特征开关（确保关闭 evt_weather_signal / evt_competitor_price 后即时真正生效，零表象切换）
+    weather_signal_on = True
+    competitor_signal_on = True
+    try:
+        from backend.app.services import feature_registry as _fr_fc
+
+        _ff = _fr_fc.get_active_feature_flags(conn)
+        _wx_f = _ff.get("evt_weather_signal")
+        if _wx_f is not None:
+            weather_signal_on = bool(_wx_f.get("enabled")) and str(_wx_f.get("effective_mode") or "") != "off"
+        _cp_f = _ff.get("evt_competitor_price")
+        if _cp_f is not None:
+            competitor_signal_on = bool(_cp_f.get("enabled")) and str(_cp_f.get("effective_mode") or "") != "off"
+    except Exception:
+        pass
+
+    # 聚合白名单因子贡献，拆分为「正交因子」与「营销/促销因子」以便与已采纳商业事件自动去重（严防双计）
+    _PROMO_FACTOR_NAMES = {"促销", "平台活动", "直播投放"}
+    ortho_fac_map: dict[tuple[str, str], float] = defaultdict(float)
+    promo_fac_map: dict[tuple[str, str], float] = defaultdict(float)
     for r in conn.execute(
         """
-        SELECT fc.sku_id, fc.week_start, SUM(fc.delta_qty) AS delta
+        SELECT fc.sku_id, fc.week_start, fc.factor_name, COALESCE(fc.factor_type, fp.factor_type, '') AS ftype,
+               SUM(fc.delta_qty) AS delta
         FROM factor_contributions fc
         JOIN factor_pool fp ON fp.factor_name = fc.factor_name
         WHERE fp.is_whitelisted = 1
           AND (COALESCE(fc.version, '') = '' OR fc.version = ?)
-        GROUP BY fc.sku_id, fc.week_start
+        GROUP BY fc.sku_id, fc.week_start, fc.factor_name, ftype
         """,
         (ver,),
     ).fetchall():
-        fac_map[(str(r["sku_id"]), str(r["week_start"]))] = float(r["delta"] or 0.0)
+        fname = str(r["factor_name"] or "")
+        ftype = str(r["ftype"] or "")
+        if not weather_signal_on and fname == "实时天气修正":
+            continue
+        if not competitor_signal_on and fname == "竞品活动":
+            continue
+        key_f = (str(r["sku_id"]), str(r["week_start"]))
+        d_val = float(r["delta"] or 0.0)
+        if fname in _PROMO_FACTOR_NAMES or ftype == "营销":
+            promo_fac_map[key_f] += d_val
+        else:
+            ortho_fac_map[key_f] += d_val
 
     # 聚合已采纳人工事件影响（待审核与已拦截严格排除，规则 KB-009）
     evt_map: dict[tuple[str, str], float] = {}
@@ -1783,6 +1813,19 @@ def _get_three_layer_weekly_rows_uncached(
         """
     ).fetchall():
         evt_map[(str(r["sku_id"]), str(r["week_start"]))] = float(r["delta"] or 0.0)
+
+    fac_map: dict[tuple[str, str], float] = {}
+    promo_dedup_map: dict[tuple[str, str], float] = {}
+    for key_f in set(ortho_fac_map.keys()) | set(promo_fac_map.keys()):
+        ortho_v = ortho_fac_map.get(key_f, 0.0)
+        promo_v = promo_fac_map.get(key_f, 0.0)
+        if evt_map.get(key_f, 0.0) > 0 and promo_v > 0:
+            # 当周已存在已采纳正向商业活动事件：剔除重叠的营销因子贡献，杜绝活动+因子双计放大
+            fac_map[key_f] = ortho_v
+            promo_dedup_map[key_f] = round(promo_v, 1)
+        else:
+            fac_map[key_f] = ortho_v + promo_v
+            promo_dedup_map[key_f] = 0.0
 
     # 读取单 SKU / 批量 / 临时促销人工共识覆盖（若存在，保证全站四页单源真值同步）
     from backend.app.db.adapter import safe_execute_optional
@@ -1959,6 +2002,7 @@ def _get_three_layer_weekly_rows_uncached(
                 "factor_qty": fac_total,
                 "base_factor_qty": round(fac, 1),
                 "factor_capped": factor_capped,
+                "promo_dedup_qty": round(promo_dedup_map.get((sid, ws), 0.0), 1),
                 "cannibal_qty": cann,
                 "pantry_dip_qty": p_dip,
                 "event_qty": round(evt, 1),

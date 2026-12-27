@@ -2307,10 +2307,10 @@ export default function DemandPage() {
                 {effectiveBoard.matrix.map((row) => <td key={row.week_start}>{fmtNum(scopedRowOf(row).baseline, 0)}</td>)}
               </tr>
               <tr>
-                <td className="v3-matrix-label" title="含白名单天气/季节因子、同类促销蚕食与促后回落（边际叠加 ±35% 护栏）">季节 / 因子修正</td>
+                <td className="v3-matrix-label" title="含白名单天气/季节因子、同类促销蚕食与促后回落（已自动剔除与已采纳活动重叠的促销因子防重算，边际叠加 ±35% 护栏）">季节 / 因子修正</td>
                 {effectiveBoard.matrix.map((row) => {
                   const sv = scopedRowOf(row).seasonal;
-                  return <td key={row.week_start} className={sv !== 0 ? 'is-up' : ''} title="含天气加权、同类促销蚕食与促后囤货回落（±35% 护栏）">{fmtSignedQty(sv)}</td>;
+                  return <td key={row.week_start} className={sv !== 0 ? 'is-up' : ''} title="已自动去重重叠促销因子，含加权天气、同类蚕食与促后囤货回落（±35% 护栏）">{fmtSignedQty(sv)}</td>;
                 })}
               </tr>
               <tr>

@@ -792,7 +792,7 @@ def _solve_single_plan(
                     )
                 ),
                 "conflict_reasons": (
-                    (["缺料拦截"] if str(j["kitting_status"]) == "缺料" else [])
+                    (["缺料拦截"] if (str(j["kitting_status"]) == "缺料" and not bool(j.get("_atp_unlocked", False))) else [])
                     + (["超载排不下"] if overflow else [])
                     + (["交期延期风险"] if (not overflow and not on_time) else [])
                 ),
@@ -1684,8 +1684,13 @@ def _annotate_atp_windows(
     conn: sqlite3.Connection,
     work_orders: list[dict[str, Any]],
     week_start: date,
+    *,
+    horizon_days: int = 14,
 ) -> list[dict[str, Any]]:
-    """动态 ATP/CTP 物料到货时间窗计算：在途物料可于本周内到货补齐缺口时，解锁工单自 ETA 日起排程。"""
+    """动态 ATP/CTP 物料到货时间窗计算：
+    仅当在途物料能补足缺口、计入质检放行后的 usable_date <= 排程窗末尾 且 <= 工单交期 due_date 时，
+    自动解锁工单自该到料日起排程；无在途或到货晚于交期的真缺料单仍由 KB-010 严拦。
+    """
     inv_map = {
         str(r["material_id"]): dict(r)
         for r in conn.execute("SELECT * FROM material_inventory").fetchall()
@@ -1694,7 +1699,8 @@ def _annotate_atp_windows(
     for b in conn.execute("SELECT sku_id, material_id, usage_per_unit FROM bom_items").fetchall():
         bom_by_sku[str(b["sku_id"])].append(dict(b))
 
-    week_end = week_start + timedelta(days=5)
+    eff_days = max(6, int(horizon_days) - 1)
+    week_end = week_start + timedelta(days=eff_days)
     out: list[dict[str, Any]] = []
     for wo in work_orders:
         w = dict(wo)
@@ -1711,7 +1717,7 @@ def _annotate_atp_windows(
                 in_transit = float(m["in_transit"] or 0.0)
                 if on_hand >= need * 0.8:
                     continue
-                # 需依赖在途物料：必须在途量能补足缺口且预计到货日在本周内
+                # 需依赖在途物料：必须在途量能补足缺口且预计到货日在排程窗内
                 eta_raw = str(m.get("eta_date") or "").strip()
                 if in_transit <= 0 or (on_hand + in_transit) < need * 0.8 or not eta_raw:
                     can_unlock = False
@@ -1726,10 +1732,45 @@ def _annotate_atp_windows(
                     break
                 if latest_eta is None or eta_d > latest_eta:
                     latest_eta = eta_d
+            # 累计齐套场景：单单 on_hand 充足、但因前序高优工单占用导致本单被标为缺料且已有真实在途到货日（material_eta_date）时，
+            # 仅当 BOM 中确有在途 PO 物料且到货日 <= 排程窗末尾与交期，才按该到货日解锁排程
+            if can_unlock and latest_eta is None:
+                po_eta_raw = str(w.get("material_usable_date") or w.get("material_eta_date") or "").strip()
+                has_real_po = any(
+                    float((inv_map.get(str(b["material_id"])) or {}).get("in_transit") or 0.0) > 0.0
+                    and str((inv_map.get(str(b["material_id"])) or {}).get("eta_date") or "").strip() != ""
+                    for b in bom
+                )
+                if po_eta_raw and has_real_po:
+                    try:
+                        po_d = date.fromisoformat(po_eta_raw[:10])
+                        if po_d <= week_end:
+                            latest_eta = po_d
+                    except ValueError:
+                        latest_eta = None
             if can_unlock and latest_eta is not None:
-                w["_atp_unlocked"] = True
-                w["_atp_earliest_day"] = max(0, min(5, (latest_eta - week_start).days))
-                w["_material_eta_date"] = latest_eta.isoformat()
+                unlock_d = latest_eta
+                usable_raw = str(w.get("material_usable_date") or "").strip()
+                if usable_raw:
+                    try:
+                        usable_d = date.fromisoformat(usable_raw[:10])
+                        if usable_d > unlock_d:
+                            unlock_d = usable_d
+                    except ValueError as exc:
+                        _LOG.debug("ignore invalid material_usable_date %s: %s", usable_raw, exc)
+                due_ok = True
+                due_raw = str(w.get("due_date") or "").strip()
+                if due_raw:
+                    try:
+                        due_d = date.fromisoformat(due_raw[:10])
+                        if unlock_d > due_d:
+                            due_ok = False
+                    except ValueError as exc:
+                        _LOG.debug("ignore invalid due_date %s: %s", due_raw, exc)
+                if due_ok and unlock_d <= week_end:
+                    w["_atp_unlocked"] = True
+                    w["_atp_earliest_day"] = max(0, min(eff_days, (unlock_d - week_start).days))
+                    w["_material_eta_date"] = unlock_d.isoformat()
         out.append(w)
     return out
 
@@ -1821,7 +1862,7 @@ def solve_with_operators(
     for r in conn.execute("SELECT sku_id, ai_summary, manual_notes, tags_json FROM sku_profiles").fetchall():
         sku_tags[str(r["sku_id"])] = f"{r['ai_summary'] or ''} {r['manual_notes'] or ''} {r['tags_json'] or ''}"
 
-    work_orders = _annotate_atp_windows(conn, work_orders, week_start)
+    work_orders = _annotate_atp_windows(conn, work_orders, week_start, horizon_days=horizon_days)
     ms_map = aps_cpsat.load_multi_stage_map(conn)
     from backend.app.core.industry_packs import get_platform_capabilities
     enriched_ops = {
@@ -2109,6 +2150,8 @@ def _enrich_plan_timeline(
             reason = "本周期产能不足，未排入下期"
         elif it.get("is_frozen"):
             reason = "冻结期内已锁定，保持原位不动"
+        elif it.get("atp_unlocked"):
+            reason = f"在途物料预计 {it.get('material_eta_date') or ''} 到货齐套，已自动解锁自该日起排程"
         elif str(it.get("kitting_status") or "") == "缺料":
             reason = "物料未齐套，转入等待队列"
         elif it.get("rerouted_from"):
@@ -3194,8 +3237,21 @@ def _get_aps_overview_uncached(
                 "enabled": bool(int(_alt_row["is_enabled"] or 0) == 1),
                 "params": _alt_params_ov if isinstance(_alt_params_ov, dict) else {},
             }
+        _atp_row = conn.execute(
+            "SELECT is_enabled, params_json FROM aps_orchestration_operators WHERE op_id = 'op_dynamic_atp_window'"
+        ).fetchone()
+        if _atp_row is not None:
+            _atp_on = bool(int(_atp_row["is_enabled"] or 0) == 1)
+            _atp_params_ov = _json_alt.loads(str(_atp_row["params_json"] or "{}"))
+            cpsat_base_ops["op_dynamic_atp_window"] = {
+                "is_enabled": _atp_on,
+                "enabled": _atp_on,
+                "params": _atp_params_ov if isinstance(_atp_params_ov, dict) else {},
+            }
+            if _atp_on:
+                work_orders = _annotate_atp_windows(conn, work_orders, week_start, horizon_days=eff_horizon)
     except (sqlite3.OperationalError, ValueError, TypeError) as exc:
-        _LOG.warning("load op_alt_line_routing operator skipped: %s", exc)
+        _LOG.warning("load op_alt_line_routing/op_dynamic_atp_window skipped: %s", exc)
 
     # 按写版本号缓存 CP-SAT 排程方案，冷启动 < 3s，同版本热读 < 20ms；事务/未提交写入或沙箱内自动旁路（与 db/cache.py 一致）
     bypass_aps_cache = bool(getattr(conn, "in_transaction", False) or getattr(conn, "total_changes", 0) > 0)

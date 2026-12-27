@@ -1645,16 +1645,27 @@ export default function ApsPage() {
     [allJobs],
   );
 
-  const abnormalPool = useMemo(
+  const blockingRiskPool = useMemo(
     () => allJobs.filter(
       (j) => j.status === '缺料待排'
         || j.status === '排不下'
-        || j.kitting_status === '缺料'
-        || j.kitting_status === '部分齐套'
-        || isJobQmsHeld(j)
         || j.on_time === false,
     ),
     [allJobs],
+  );
+  const watchPool = useMemo(
+    () => {
+      const blockingIds = new Set(blockingRiskPool.map((x) => x.mo_id));
+      return allJobs.filter(
+        (j) => !blockingIds.has(j.mo_id)
+          && (j.kitting_status === '部分齐套' || isJobQmsHeld(j)),
+      );
+    },
+    [allJobs, blockingRiskPool],
+  );
+  const abnormalPool = useMemo(
+    () => [...blockingRiskPool, ...watchPool],
+    [blockingRiskPool, watchPool],
   );
 
   const totalSetupAndCip = useMemo(() => {
@@ -3307,11 +3318,17 @@ export default function ApsPage() {
             {(() => {
               const sMeta = (plan as unknown as Record<string, unknown> | undefined)?.solver_meta as { solver_status?: string; solve_time_ms?: number } | undefined;
               const reroutedCnt = Number((plan as unknown as Record<string, unknown> | undefined)?.rerouted_jobs ?? 0);
+              const atpUnlockedCnt = Number((plan as unknown as Record<string, unknown> | undefined)?.atp_unlocked_jobs ?? 0);
               return (
                 <>
                   {reroutedCnt > 0 && (
                     <span className="pill pill-info tnum" style={{ fontSize: 11 }} data-aps-rerouted-pill="1">
                       ↪ 跨线救火 {reroutedCnt} 单
+                    </span>
+                  )}
+                  {atpUnlockedCnt > 0 && (
+                    <span className="pill pill-ok tnum" style={{ fontSize: 11 }} data-aps-atp-unlocked-pill="1" title="在途物料 ETA 早于或等于交期的工单已自动按到料日解锁排程">
+                      📦 在途解锁 {atpUnlockedCnt} 单
                     </span>
                   )}
                   {sMeta?.solve_time_ms != null && sMeta.solve_time_ms > 0 && (
@@ -3530,9 +3547,10 @@ export default function ApsPage() {
                 className="btn btn-xs v3-insight-trigger is-risk"
                 data-open-pool="1"
                 onClick={() => setPoolOpen(true)}
-                title="打开待排产与异常工单池：缺料拦截、产能溢出与交期风险逐单处理"
+                title="打开待排产与异常工单池：阻塞风险（与顶部交付风险同源）及部分齐套/QMS 关注单"
               >
-                ⚠ 异常池 <b className="tnum">{abnormalPool.length}</b>
+                ⚠ 异常池 <b className="tnum">{blockingRiskPool.length}</b>
+                {watchPool.length > 0 && <span style={{ opacity: 0.78, fontWeight: 500, marginLeft: 4 }}>· 关注 {watchPool.length}</span>}
               </button>
               <button
                 type="button"
@@ -4010,16 +4028,16 @@ export default function ApsPage() {
       {/* 异常工单池与 AI 建议改用右侧抽屉：主画布只聚焦甘特图，页面不再向下堆叠 */}
       <SlideDrawer
         open={poolOpen}
-        title={`待排产与异常工单池（${abnormalPool.length} 笔）`}
-        subtitle="缺料拦截（KB-010）、产能溢出及交期延期风险工单，逐单查看或去齐套处理"
+        title={`异常工单池（阻塞 ${blockingRiskPool.length} 笔${watchPool.length > 0 ? ` · 关注 ${watchPool.length} 笔` : ''}）`}
+        subtitle="阻塞风险与顶部「交付风险」严格同源（缺料拦截 / 排不下 / 预计延期）；关注项为已准时排产但需盯防的部分齐套或 QMS 单"
         width={740}
         onClose={() => setPoolOpen(false)}
       >
         <div className="card v3-aps-pool v3-drawer-card">
           <div className="v3-panel-head">
             <div>
-              <h3>待排产与异常工单池（{abnormalPool.length} 笔）</h3>
-              <small>包含缺料拦截（KB-010）、产能溢出及交期延期风险工单</small>
+              <h3>阻塞风险 {blockingRiskPool.length} 笔{watchPool.length > 0 ? ` · 盯防关注 ${watchPool.length} 笔` : ''}</h3>
+              <small>缺料拦截（KB-010）、产能溢出及交期延期风险严格与顶部「交付风险」一一对应</small>
             </div>
           </div>
           <div className="tbl-wrap">
@@ -4184,12 +4202,17 @@ export default function ApsPage() {
                   </span>
                   {frozen && <span className="pill pill-warn">🔒 D1–D{freezeDays} 冻结锁定</span>}
                   {(() => {
-                    const jExt = selectedJob as unknown as { rerouted_from?: string; reroute_reason?: string; delay_reason?: string };
+                    const jExt = selectedJob as unknown as { rerouted_from?: string; reroute_reason?: string; delay_reason?: string; atp_unlocked?: boolean; material_eta_date?: string };
                     return (
                       <>
                         {jExt.rerouted_from && (
                           <span className="pill pill-info" title={jExt.reroute_reason || `由 ${jExt.rerouted_from} 自动跨线分流`}>
                             ↪ 自动跨线 {jExt.rerouted_from}→{selectedJob.line_code}
+                          </span>
+                        )}
+                        {jExt.atp_unlocked && (
+                          <span className="pill pill-ok" title={`在途采购预计 ${jExt.material_eta_date || ''} 到货齐套，已自动解锁排程`}>
+                            📦 在途齐套解锁{jExt.material_eta_date ? ` (${jExt.material_eta_date})` : ''}
                           </span>
                         )}
                         {jExt.delay_reason && (!selectedJob.on_time || selectedJob.status === '排不下') && (

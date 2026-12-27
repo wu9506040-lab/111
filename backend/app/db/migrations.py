@@ -732,6 +732,87 @@ def repair_forecast_truth_tables(conn: Any) -> None:
                 conn.execute(
                     "INSERT INTO system_kv (k, val) VALUES ('meta:pillar7_aps_alt_v1', '1') ON CONFLICT(k) DO NOTHING"
                 )
+            # Pillar 8.1: 清除历史上没有真实出库实绩重叠却硬编码的虚假 FVA（如 54 条固定 +3.60 pp）
+            if not conn.execute("SELECT 1 FROM system_kv WHERE k = 'meta:pillar8_fva_truth_v1'").fetchone():
+                if _table_columns(conn, "sku_model_selection"):
+                    sel_rows8 = conn.execute(
+                        "SELECT sku_id, wape_baseline, wape_with_events FROM sku_model_selection WHERE wape_with_events IS NOT NULL"
+                    ).fetchall()
+                    tot_sel8 = conn.execute("SELECT COUNT(*) FROM sku_model_selection").fetchone()[0]
+                    if tot_sel8 > 0:
+                        ent_r8 = (
+                            conn.execute("SELECT active_version FROM enterprise_config WHERE id = 1").fetchone()
+                            if _table_columns(conn, "enterprise_config")
+                            else None
+                        )
+                        ver8 = str(ent_r8["active_version"] or "") if ent_r8 else ""
+                        has_ev_t8 = (
+                            _table_columns(conn, "forecast_baseline")
+                            and _table_columns(conn, "sales_history")
+                            and _table_columns(conn, "event_weekly_impacts")
+                        )
+                        for sr8 in sel_rows8:
+                            sid8 = str(sr8["sku_id"])
+                            ov8 = (
+                                conn.execute(
+                                    """
+                                    SELECT fb.baseline_qty,
+                                           SUM(sh.actual_qty) AS actual_qty,
+                                           COALESCE((
+                                               SELECT SUM(ewi.delta_qty)
+                                               FROM event_weekly_impacts ewi
+                                               WHERE ewi.sku_id = fb.sku_id AND ewi.week_start = fb.week_start AND ewi.status = '已采纳'
+                                           ), 0.0) AS ev_delta
+                                    FROM forecast_baseline fb
+                                    JOIN sales_history sh
+                                      ON sh.sku_id = fb.sku_id AND sh.week_start = fb.week_start
+                                     AND sh.is_duplicate = '否' AND sh.actual_qty IS NOT NULL AND sh.actual_qty >= 0
+                                    WHERE fb.sku_id = ? AND fb.version = ?
+                                    GROUP BY fb.version, fb.sku_id, fb.week_start, fb.baseline_qty
+                                    """,
+                                    (sid8, ver8),
+                                ).fetchall()
+                                if (has_ev_t8 and ver8)
+                                else []
+                            )
+                            if not ov8 or not any(abs(float(x["ev_delta"] or 0.0)) > 1e-6 for x in ov8):
+                                conn.execute(
+                                    "UPDATE sku_model_selection SET wape_with_events = NULL, fva = NULL, bias_with_events = NULL WHERE sku_id = ?",
+                                    (sid8,),
+                                )
+                        conn.execute(
+                            "INSERT INTO system_kv (k, val) VALUES ('meta:pillar8_fva_truth_v1', '1') ON CONFLICT(k) DO NOTHING"
+                        )
+            # Pillar 8.2: 若 factor_pool 实时天气修正已入白名单，一次性对齐 planning_feature_registry 开关
+            if not conn.execute("SELECT 1 FROM system_kv WHERE k = 'meta:pillar8_wx_flag_v1'").fetchone():
+                if _table_columns(conn, "planning_feature_registry") and _table_columns(conn, "factor_pool"):
+                    has_wx_wl = conn.execute(
+                        "SELECT 1 FROM factor_pool WHERE factor_name = '实时天气修正' AND is_whitelisted = 1"
+                    ).fetchone()
+                    if has_wx_wl:
+                        conn.execute(
+                            """
+                            INSERT INTO planning_feature_registry (feature_key, enabled, mode, params_json, updated_by, updated_at)
+                            VALUES ('evt_weather_signal', 1, 'active', '{}', 'pillar8', '')
+                            ON CONFLICT(feature_key) DO UPDATE SET enabled = 1, mode = 'active'
+                            """
+                        )
+                        conn.execute(
+                            "INSERT INTO system_kv (k, val) VALUES ('meta:pillar8_wx_flag_v1', '1') ON CONFLICT(k) DO NOTHING"
+                        )
+            # Pillar 8.3: 一次性默认开启在途物料 ETA 动态齐套时间窗（严格校验 eta <= due_date，后续尊重人工关闭）
+            if not conn.execute("SELECT 1 FROM system_kv WHERE k = 'meta:pillar8_atp_v1'").fetchone():
+                if _table_columns(conn, "aps_orchestration_operators"):
+                    has_atp_op = conn.execute(
+                        "SELECT 1 FROM aps_orchestration_operators WHERE op_id = 'op_dynamic_atp_window'"
+                    ).fetchone()
+                    if has_atp_op:
+                        conn.execute(
+                            "UPDATE aps_orchestration_operators SET is_enabled = 1 WHERE op_id = 'op_dynamic_atp_window'"
+                        )
+                        conn.execute(
+                            "INSERT INTO system_kv (k, val) VALUES ('meta:pillar8_atp_v1', '1') ON CONFLICT(k) DO NOTHING"
+                        )
     except Exception as exc:
         _LOG.warning("repair_forecast_truth_tables skipped: %s", exc)
 

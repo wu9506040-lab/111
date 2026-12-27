@@ -4,6 +4,7 @@ import type { ApsJob, LineLoad } from '../ApsInterventionModals';
 import { RichHoverCard } from '../RichHoverCard';
 import { TermTip } from '../TermTip';
 import TraceNumber from '../TraceNumber';
+import { useAppContext, useTerminology } from '../../store/AppContext';
 import { compareLineCode, formatLineDisplay } from './apsHelpers';
 import type { ApsOverviewV3, ApsPlan } from './apsTypes';
 
@@ -50,6 +51,11 @@ export const ApsKpiCards = React.memo(function ApsKpiCards({
   onNavigateMaterial,
   onNavigateQms,
 }: ApsKpiCardsProps) {
+  const { platformCaps } = useAppContext();
+  const _t = useTerminology();
+  const isFoodPack = (platformCaps?.active_pack_id || 'fmcg_food') === 'fmcg_food';
+  const changeoverShort = _t('changeover_short_label', '换线/CIP');
+  const changeoverClean = _t('changeover_clean', '过敏原/口味换产清洗');
   return (
     <div className="v3-aps-kpis v1417-aps-kpi-ribbon" data-aps-kpi-row="1">
       <RichHoverCard
@@ -148,30 +154,30 @@ export const ApsKpiCards = React.memo(function ApsKpiCards({
         as="div"
         className="v3-kpi-card-wrap"
         content={{
-          title: '换线 / CIP 与加班成本 · 白盒溯源',
-          badge: `${fmtNum(totalSetupAndCip, 1)}h 换线+CIP`,
+          title: `${changeoverShort} 与加班成本 · 白盒溯源`,
+          badge: `${fmtNum(totalSetupAndCip, 1)}h ${changeoverShort}`,
           badgeTone: 'neutral',
-          formula: `额外成本 = 换线/CIP 停机损失（小时 × ¥${fmtNum(costWb?.changeover_cost_rate_yuan ?? 380, 0)}/h，取自计划规则）+ 班后加班费 + 弹性区双班/加班班次附加费`,
+          formula: `额外成本 = ${changeoverShort} 停机损失（小时 × ¥${fmtNum(costWb?.changeover_cost_rate_yuan ?? 380, 0)}/h，取自计划规则）+ 班后加班费 + 弹性区双班/加班班次附加费`,
           rows: [
             { label: '换线耗时', value: `${fmtNum(costWb?.setup_hours ?? plan?.setup_hours ?? 0, 2)} h`, bold: true },
-            { label: '过敏原/深浅色 CIP 清洗耗时', value: `${fmtNum(costWb?.cip_hours ?? plan?.cip_hours ?? 0, 2)} h` },
-            { label: '换线/CIP 停机损失', value: `¥${fmtNum(costWb?.setup_cip_loss_yuan ?? 0, 0)}` },
+            { label: `${changeoverClean}耗时`, value: `${fmtNum(costWb?.cip_hours ?? plan?.cip_hours ?? 0, 2)} h` },
+            { label: `${changeoverShort} 停机损失`, value: `¥${fmtNum(costWb?.setup_cip_loss_yuan ?? 0, 0)}` },
             { label: '加班工时', value: `${fmtNum(costWb?.overtime_hours ?? 0, 1)} h` },
             { label: '加班费（不含班次附加）', value: `¥${fmtNum(costWb?.overtime_cost_base_yuan ?? 0, 0)}` },
             { label: '班次/双班附加成本', value: `¥${fmtNum(costWb?.shift_extra_cost_yuan ?? 0, 0)}` },
             { label: '加班与班次成本合计', value: `¥${fmtNum(costWb?.overtime_cost_total_yuan ?? plan?.overtime_cost ?? 0, 0)}`, tone: 'warn' },
           ],
-          bullets: ['换线 / CIP 时间为前置独立物理块，已计入瓶颈线负荷。'],
+          bullets: [`${changeoverShort} 时间为前置独立物理块，已计入瓶颈线负荷。`],
         }}
       >
         <div className="card v3-kpi-card v1417-kpi-cell" data-aps-kpi="cost">
           <div className="v3-kpi-head">
-            <span>换线/<TermTip term="CIP" label="CIP" /> 与加班成本</span>
+            <span>{isFoodPack ? <>换线/<TermTip term="CIP" label="CIP" /> 与加班成本</> : `${changeoverShort} 与加班成本`}</span>
             <span className="pill pill-info">有限产能约束</span>
           </div>
           <div className="v3-kpi-val tnum">{fmtNum(totalSetupAndCip, 1)} h</div>
           <div className="v3-kpi-foot">
-            换线 {fmtNum(costWb?.setup_hours ?? plan?.setup_hours ?? 0, 1)}h + CIP {fmtNum(costWb?.cip_hours ?? plan?.cip_hours ?? 0, 1)}h · 班次/加班成本 ¥{fmtNum(costWb?.overtime_cost_total_yuan ?? plan?.overtime_cost ?? 0, 0)}
+            换线 {fmtNum(costWb?.setup_hours ?? plan?.setup_hours ?? 0, 1)}h + {isFoodPack ? 'CIP' : '换型'} {fmtNum(costWb?.cip_hours ?? plan?.cip_hours ?? 0, 1)}h · 班次/加班成本 ¥{fmtNum(costWb?.overtime_cost_total_yuan ?? plan?.overtime_cost ?? 0, 0)}
           </div>
         </div>
       </RichHoverCard>

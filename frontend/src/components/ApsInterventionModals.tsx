@@ -833,7 +833,7 @@ export function AddBackupLineModal({
               <span>适用工艺品类</span>
               <select value={category} onChange={(e) => setCategory(e.target.value)}>
                 <option value="通用">全品类通用备线</option>
-                <option value="糖果">糖果专用备线</option>
+                <option value="专用备线">主力品类专用备线</option>
                 <option value="通用">通用备线</option>
                 <option value="专项">专项工艺备线</option>
                 <option value="果冻">果冻专用备线</option>
@@ -1021,7 +1021,7 @@ export function CreateDowntimeModal({
                   <>
                     <option value="计划检修">计划设备检修</option>
                     <option value="模具保养">模具深度保养</option>
-                    <option value="CIP大保养">周期性 CIP 大保养</option>
+                    <option value="CIP大保养">周期性深层大保养</option>
                   </>
                 )}
                 {eventCat === 'BD' && (
@@ -1304,9 +1304,9 @@ export function MergeWoModal({
       <div className="modal-card" style={{ maxWidth: 540 }} onClick={(e) => e.stopPropagation()} data-modal="merge-wo">
         <div className="modal-head">
           <div>
-            <strong>同 SKU 工单合单（减少换线与 CIP 清洗损耗）</strong>
+            <strong>同 SKU 工单合单（减少换型与重置清洗损耗）</strong>
             <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>
-              勾选 2 笔及以上相同 SKU 的弹性区工单合并生产，避免过敏原重复清洗
+              勾选 2 笔及以上相同 SKU 的弹性区工单合并生产，避免重复换型清洗
             </small>
           </div>
           <button type="button" className="link-btn" onClick={onClose}>关闭</button>

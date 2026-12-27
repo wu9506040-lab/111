@@ -56,7 +56,12 @@
     "changeover_label": "换模 / 贴片换线",
     "sample_category_hint": "核心模组 / 结构件 / 整机",
     "pack_unit_label": "标准箱/托",
-    "shortage_label": "IC/结构件缺料"
+    "shortage_label": "IC/结构件缺料",
+    "changeover_short_label": "换模/换型",
+    "slow_stock_label": "呆滞/库龄积压",
+    "buffer_storage_label": "成品/WIP 暂存区",
+    "sample_event_hint": "例：华东大客户紧急追加总成交付订单，上调未来两周共识",
+    "intel_short_sub": "核心器件交期、大宗铜铝价格与供应链异动实时追踪"
   },
   "category_shelf_life_days": {},
   "material_shelf_life_days": {},

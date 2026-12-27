@@ -158,7 +158,7 @@ function ShellLayout() {
     setFreshLoading(true);
     apiGet<{ lines: FreshnessLine[] }>('/ingestion/state')
       .then((res) => setFreshLines(res.lines || []))
-      .catch((e) => pushToast('err', `数据鲜度加载失败：${(e as Error).message}`))
+      .catch((e) => pushToast('err', `数据同步状态加载失败：${(e as Error).message}`))
       .finally(() => setFreshLoading(false));
   };
 
@@ -365,8 +365,8 @@ function ShellLayout() {
                 )}
               </button>
 
-              <button type="button" className="v125-hdr-link" onClick={openFreshness} title="WMS 库存 / ERP 订单 / 预测数据鲜度">
-                鲜度
+              <button type="button" className="v125-hdr-link" onClick={openFreshness} title="WMS 库存 / ERP 订单 / 预测数据同步状态">
+                数据同步
               </button>
 
               <span className="v125-hdr-div" aria-hidden="true" />
@@ -620,7 +620,7 @@ function ShellLayout() {
       <SlideDrawer
         open={freshOpen}
         onClose={() => setFreshOpen(false)}
-        title="数据鲜度"
+        title="数据同步状态"
         subtitle="三条数据线各自多久更新一次、谁负责、能不能立刻重算"
         width={520}
       >

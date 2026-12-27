@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiGet, fmtNum } from '../api/client';
+import { useTerminology, useUnitConfig } from '../store/AppContext';
 
 interface PickingItem {
   material_id: string;
@@ -56,6 +57,9 @@ interface Props {
 }
 
 export default function ExecutablePlanModal({ open, onClose, factory }: Props) {
+  const { baseUom, rateUom } = useUnitConfig();
+  const _t = useTerminology();
+  const changeoverShort = _t('changeover_short_label', '换线/CIP');
   const [data, setData] = useState<ExecutablePlan | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -84,7 +88,7 @@ export default function ExecutablePlanModal({ open, onClose, factory }: Props) {
           <div>
             <h3>可执行生产计划表（产线 × 日期 × 班次，可直接下发车间）</h3>
             <small>
-              {data ? `${data.start_date} 起 ${data.horizon_days} 天 · 计划 ${data.plan_id || ''} · ${data.totals.mo_count} 张工单 / ${data.totals.row_count} 个产线日班次段 · 合计 ${fmtNum(data.totals.plan_qty, 0)} 箱 / ${fmtNum(data.totals.plan_hours, 1)}h` : '加载中…'}
+              {data ? `${data.start_date} 起 ${data.horizon_days} 天 · 计划 ${data.plan_id || ''} · ${data.totals.mo_count} 张工单 / ${data.totals.row_count} 个产线日班次段 · 合计 ${fmtNum(data.totals.plan_qty, 0)} ${baseUom} / ${fmtNum(data.totals.plan_hours, 1)}h` : '加载中…'}
             </small>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -94,23 +98,23 @@ export default function ExecutablePlanModal({ open, onClose, factory }: Props) {
           </div>
         </div>
         <div className="modal-body" style={{ overflow: 'auto', maxHeight: 'calc(92vh - 92px)' }}>
-          {loading && <div className="empty-state">正在按最新工艺节拍、换线/CIP 与领料清单编制可执行计划表…</div>}
+          {loading && <div className="empty-state">正在按最新工艺节拍、{changeoverShort} 与领料清单编制可执行计划表…</div>}
           {error && <div className="empty-state">⚠ {error}</div>}
           {!loading && data && (
             <>
               <div className="v3-exec-plan-strip">
                 <span>计划区间 <strong>{data.start_date} ~ {data.rows.length ? data.rows[data.rows.length - 1].plan_date : data.start_date}</strong></span>
                 <span>班次段 <strong>{data.totals.row_count}</strong></span>
-                <span>计划产量 <strong>{fmtNum(data.totals.plan_qty, 0)} 箱</strong></span>
+                <span>计划产量 <strong>{fmtNum(data.totals.plan_qty, 0)} {baseUom}</strong></span>
                 <span>占用工时 <strong>{fmtNum(data.totals.plan_hours, 1)} h</strong></span>
-                <span>换线/CIP <strong>{fmtNum(data.totals.setup_hours, 1)} h</strong></span>
+                <span>{changeoverShort} <strong>{fmtNum(data.totals.setup_hours, 1)} h</strong></span>
                 <span>生成时间 <strong>{data.generated_at.slice(0, 16)}</strong></span>
               </div>
               <table className="v3-exec-plan-table" data-exec-plan-table="1">
                 <thead>
                   <tr>
                     <th>产线</th><th>日期</th><th>班次</th><th>开机-收工</th><th>工单号</th><th>SKU / 品名</th><th>工序</th>
-                    <th>节拍(箱/h)</th><th>计划产量(箱)</th><th>换线/CIP窗口</th><th>交期</th><th>领料齐套</th><th>注意事项</th>
+                    <th>节拍({rateUom})</th><th>计划产量({baseUom})</th><th>{changeoverShort}窗口</th><th>交期</th><th>领料齐套</th><th>注意事项</th>
                   </tr>
                 </thead>
                 <tbody>

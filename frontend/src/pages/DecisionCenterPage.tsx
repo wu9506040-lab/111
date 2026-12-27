@@ -4,10 +4,11 @@ import { apiGet, apiPost } from '../api/client';
 import AccountabilityCard from '../components/AccountabilityCard';
 import AutonomyBranchPanel from '../components/AutonomyBranchPanel';
 import PlanBranchDiffModal, { type PlanBranchDiffRecord } from '../components/PlanBranchDiffModal';
+import RollingShadowPkModal from '../components/RollingShadowPkModal';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { TermTip } from '../components/TermTip';
 import TraceNumber from '../components/TraceNumber';
-import { useAppContext, useUnitConfig } from '../store/AppContext';
+import { useAppContext, useTerminology, useUnitConfig } from '../store/AppContext';
 import { downloadCsv } from '../utils/csv';
 
 interface DecisionRow {
@@ -49,7 +50,10 @@ function fmtNum(v: number | null | undefined, digits = 0): string {
 export default function DecisionCenterPage() {
   const navigate = useNavigate();
   const { baseUom: _uom } = useUnitConfig();
+  const _t = useTerminology();
   const { factory, refreshTick, refreshAll, startSandbox, platformCaps, currentUser, pushToast } = useAppContext();
+  const slowStockLabel = _t('slow_stock_label', '临期/积压');
+  const intelShortSub = _t('intel_short_sub', '原料波动、冷链天气与渠道异动实时追踪');
   const [rows, setRows] = useState<DecisionRow[]>([]);
   const [intelItems, setIntelItems] = useState<IntelItem[]>([]);
   const [radarTitle, setRadarTitle] = useState('');
@@ -60,6 +64,7 @@ export default function DecisionCenterPage() {
   const [autoResolvedCases, setAutoResolvedCases] = useState<number>(0);
   const [search, setSearch] = useState('');
   const [scorecardOpen, setScorecardOpen] = useState(false);
+  const [shadowPkOpen, setShadowPkOpen] = useState(false);
   const [sandboxBusy, setSandboxBusy] = useState(false);
   const [branchBusyId, setBranchBusyId] = useState('');
   const [activeBranch, setActiveBranch] = useState<PlanBranchDiffRecord | null>(null);
@@ -407,6 +412,9 @@ export default function DecisionCenterPage() {
           <span className="v136-toolbar-sub">按涉险销售金额与紧急度排序，支持当场生成处置分支或直达排程救火</span>
         </div>
         <div className="v136-toolbar-right">
+          <button type="button" className="btn btn-sm" onClick={() => setShadowPkOpen(true)}>
+            🧪 8周滚动仿真 · 影子PK
+          </button>
           <button type="button" className="btn btn-sm" onClick={() => setScorecardOpen(true)}>
             跨部门归因记分卡
           </button>
@@ -449,7 +457,7 @@ export default function DecisionCenterPage() {
           </div>
           <div className="v136-kpi-sub">
             {totalCapitalImpactWan > 0
-              ? `另含临期/积压资金占用 ¥${fmtNum(totalCapitalImpactWan, 1)} 万（不与涉险销售混算）`
+              ? `另含${slowStockLabel}资金占用 ¥${fmtNum(totalCapitalImpactWan, 1)} 万（不与涉险销售混算）`
               : '按涉险工单与停机影响对应销售金额去重核算'}
           </div>
         </div>
@@ -463,7 +471,7 @@ export default function DecisionCenterPage() {
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">外部情报动态追踪</div>
           <div className="v136-kpi-val tnum">{intelItems.length} 条{highIntelCount > 0 ? ` · 高优 ${highIntelCount}` : ''}</div>
-          <div className="v136-kpi-sub">原料波动、冷链天气与渠道异动实时追踪</div>
+          <div className="v136-kpi-sub">{intelShortSub}</div>
         </div>
       </section>
 
@@ -652,6 +660,8 @@ export default function DecisionCenterPage() {
       >
         <AccountabilityCard />
       </SlideDrawer>
+
+      <RollingShadowPkModal open={shadowPkOpen} onClose={() => setShadowPkOpen(false)} />
     </div>
   );
 }

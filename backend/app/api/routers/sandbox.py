@@ -9,10 +9,11 @@ from pydantic import BaseModel, Field
 
 from backend.app.api.auth_guard import (
     ROLE_ALL_OPERATORS,
+    require_authenticated_in_production,
     require_roles,
 )
 from backend.app.api.deps import err, ok
-from backend.app.db.connection import db_session
+from backend.app.db.connection import db_read_session, db_session
 
 router = APIRouter()
 
@@ -426,3 +427,34 @@ def sandbox_discard(
 
     with db_session() as conn:
         return ok(sandbox_engine.discard_sandbox(conn, session_id))
+
+
+@router.get("/simulation/rolling-pk")
+def simulation_rolling_pk(
+    factory: str = "all",
+    weeks: int = 8,
+    seed: int = 42,
+    demand_noise_pct: float = 15.0,
+    scrap_rate_pct: float = 2.0,
+    breakdown_prob: float = 0.12,
+    late_material_prob: float = 0.10,
+    urgent_order_prob: float = 0.25,
+    _user: dict[str, Any] = Depends(require_authenticated_in_production),
+) -> dict[str, Any]:
+    """8 周滚动时域虚拟工厂与影子模式 PK 仿真（只读内存运行，兼容 PRAGMA query_only=ON）。"""
+    from backend.app.services import rolling_simulator
+
+    with db_read_session() as conn:
+        return ok(
+            rolling_simulator.run_rolling_horizon_pk(
+                conn,
+                factory=factory,
+                weeks=weeks,
+                seed=seed,
+                demand_noise_pct=demand_noise_pct,
+                scrap_rate_pct=scrap_rate_pct,
+                breakdown_prob=breakdown_prob,
+                late_material_prob=late_material_prob,
+                urgent_order_prob=urgent_order_prob,
+            )
+        )

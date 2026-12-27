@@ -56,7 +56,12 @@
     "changeover_label": "CIP 清洗换型",
     "sample_category_hint": "糖果 / 糕点 / 坚果",
     "pack_unit_label": "整托",
-    "shortage_label": "包材/原料缺料"
+    "shortage_label": "包材/原料缺料",
+    "changeover_short_label": "换线/CIP",
+    "slow_stock_label": "临期/积压",
+    "buffer_storage_label": "冷库/暂存区",
+    "sample_event_hint": "例：华东区双旦礼盒团购订单提前锁定，上调未来两周共识",
+    "intel_short_sub": "原料波动、冷链天气与渠道异动实时追踪"
   },
   "category_shelf_life_days": {
     "礼盒": 30,

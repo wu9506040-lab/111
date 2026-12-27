@@ -219,7 +219,8 @@ export default function InventoryKittingPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { baseUom: _uom } = useUnitConfig();
-  const { factory, refreshTick, refreshAll, pushToast, currentUser } = useAppContext();
+  const { factory, refreshTick, refreshAll, pushToast, currentUser, platformCaps } = useAppContext();
+  const hasShelfLife = Boolean(platformCaps?.capabilities?.cap_lot_lifecycle ?? true);
   const [jobs, setJobs] = useState<KittingJob[]>([]);
   const [expiryRows, setExpiryRows] = useState<ExpiryRow[]>([]);
   const [expirySummary, setExpirySummary] = useState<{ at_risk_qty?: number; clearance_recovery_wan?: number }>({});
@@ -600,8 +601,8 @@ export default function InventoryKittingPage() {
     <div className="v136-page" data-page-id="inventory">
       <div className="v136-toolbar">
         <div className="v136-toolbar-left">
-          <span className="v136-page-badge">库存齐套 · 物料<TermTip term="ATP" label="可承诺库存" /> + 效期红线 + <TermTip term="QMS" label="质检放行" /></span>
-          <span className="v136-toolbar-sub">一屏核查工单齐套率、临期涉险销售金额与质检放行状态</span>
+          <span className="v136-page-badge">库存齐套 · 物料<TermTip term="ATP" label="可承诺库存" /> + {hasShelfLife ? '效期红线' : '库龄管控'} + <TermTip term="QMS" label="质检放行" /></span>
+          <span className="v136-toolbar-sub">一屏核查工单齐套率、{hasShelfLife ? '临期' : '呆滞'}涉险销售金额与质检放行状态</span>
         </div>
         <div className="v136-toolbar-right">
           <input
@@ -656,12 +657,12 @@ export default function InventoryKittingPage() {
           <span className={`pill ${truthSummary.scheduled_kitted_eta_conflict_count === 0 ? 'pill-ok' : 'pill-err'}`}>
             ETA 冲突 {truthSummary.scheduled_kitted_eta_conflict_count} 单
           </span>
-          {truthSummary.fefo_enabled && <span className="pill pill-info">原料先到期先领已启用</span>}
+          {truthSummary.fefo_enabled && hasShelfLife && <span className="pill pill-info">原料先到期先领已启用</span>}
           <button type="button" className="btn btn-sm" style={{ marginLeft: 'auto', fontSize: 11.5 }} onClick={() => void openFefoPreview()}>
             查看批次明细
           </button>
           <button type="button" className="btn btn-sm btn-primary" style={{ fontSize: 11.5 }} disabled={scanBusy} onClick={() => void handleScanNearExpiry()}>
-            {scanBusy ? '扫描中…' : '扫描临期处置分支'}
+            {scanBusy ? '扫描中…' : (hasShelfLife ? '扫描临期处置分支' : '扫描呆滞处置分支')}
           </button>
         </div>
       )}
@@ -688,11 +689,11 @@ export default function InventoryKittingPage() {
           </div>
         </div>
         <div className="v136-kpi-card">
-          <div className="v136-kpi-label">临期效期预警 / 清仓回笼</div>
+          <div className="v136-kpi-label">{hasShelfLife ? '临期效期预警 / 清仓回笼' : '库龄呆滞预警 / 折价回笼'}</div>
           <div className="v136-kpi-val tnum" style={{ color: Number(expirySummary.at_risk_qty || 0) > 0 ? '#b45309' : '#15803d' }}>
             {fmtNum(expirySummary.at_risk_qty ?? 0)} {_uom} · ¥{fmtNum(expirySummary.clearance_recovery_wan ?? 0, 1)} 万
           </div>
-          <div className="v136-kpi-sub">按 KA 2/3 拒收线核算（与总览/产销页 1/3 物理临期互补）</div>
+          <div className="v136-kpi-sub">{hasShelfLife ? '按 KA 2/3 拒收线核算（与总览/产销页 1/3 物理临期互补）' : '按客户出货库龄准入线核算呆滞风险'}</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label"><TermTip term="QMS" label="质检放行" /> 隔离批次</div>
@@ -792,14 +793,14 @@ export default function InventoryKittingPage() {
         <div className="v136-card">
           <div className="v136-card-head" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
             <h3 style={{ margin: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              原料缺料 / 效期红线 / 质检放行 / 时序 MRP / FEFO 分货
+              原料缺料 / {hasShelfLife ? '效期红线' : '库龄管控'} / 质检放行 / 时序 MRP{fefoAlloc?.enabled !== false ? ' / FEFO 分货' : ''}
             </h3>
             <div className="seg-group" style={{ flexWrap: 'wrap', gap: 4 }}>
               <button type="button" className={`seg-btn ${rightTab === 'materials' ? 'active' : ''}`} onClick={() => setRightTab('materials')}>
                 风险原料 ({riskMaterials.length})
               </button>
               <button type="button" className={`seg-btn ${rightTab === 'expiry' ? 'active' : ''}`} onClick={() => setRightTab('expiry')}>
-                临期 ({filteredExpiryRows.length})
+                {hasShelfLife ? '临期' : '呆滞'} ({filteredExpiryRows.length})
               </button>
               <button type="button" className={`seg-btn ${rightTab === 'qms' ? 'active' : ''}`} onClick={() => setRightTab('qms')}>
                 质检 ({qmsLots.length})

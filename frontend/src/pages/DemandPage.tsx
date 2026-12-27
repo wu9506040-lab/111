@@ -33,7 +33,7 @@ import {
   validateDateRange,
   zeroSafe,
 } from '../utils/timeSeries';
-import { useAppContext, useAsOfDate, useUnitConfig } from '../store/AppContext';
+import { useAppContext, useAsOfDate, useTerminology, useUnitConfig } from '../store/AppContext';
 import { formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
 import {
@@ -70,13 +70,14 @@ import { DemandActivityModal } from '../components/demand/DemandActivityModal';
 
 export default function DemandPage() {
   const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
+  const _t = useTerminology();
   const fmtSignedQty = (v: number, unit = _uom) => fmtSignedQtyBase(v, unit);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const asOfDate = useAsOfDate();
   const {
     meta, version, setVersion, factory, selectedSku, setSelectedSku, refreshTick, refreshAll,
-    pushToast, currentUser, simState, openGlobalSim, sandbox, runSandboxOp,
+    pushToast, currentUser, simState, openGlobalSim, sandbox, runSandboxOp, platformCaps,
   } = useAppContext();
 
   const [overview, setOverview] = useState<DemandOverview | null>(null);
@@ -2502,7 +2503,7 @@ export default function DemandPage() {
                       <input
                         type="text"
                         className="text-input"
-                        placeholder="例：华东区双旦礼盒团购订单提前锁定，上调未来两周共识"
+                        placeholder={_t('sample_event_hint', '例：华东区双旦礼盒团购订单提前锁定，上调未来两周共识')}
                         value={reasonText}
                         onChange={(e) => setReasonText(e.target.value)}
                         data-gov-reason-text="1"
@@ -2631,7 +2632,11 @@ export default function DemandPage() {
           <div className="v3-netreq-detail-wrap">
             <div className="sub-text" style={{ marginBottom: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span>
-                已剔除临期库存 <strong>{fmtNum(netReq.total_excluded_near_expiry_qty ?? 0, 0)} {_uom}</strong>，
+                {(platformCaps?.capabilities?.cap_lot_lifecycle ?? true) ? (
+                  <>已剔除临期库存 <strong>{fmtNum(netReq.total_excluded_near_expiry_qty ?? 0, 0)} {_uom}</strong>，</>
+                ) : (
+                  <>已核算可用现货与在途库存，</>
+                )}
                 成型 <strong>{netReq.formal_mo_count ?? 0} 笔正式工单 (MO)</strong> 与 <strong>{netReq.planned_order_count ?? 0} 笔弹性计划单</strong>（接通 WP-04 安全线与 WP-05 QMS 隔离）。
               </span>
               <div className="seg-group">

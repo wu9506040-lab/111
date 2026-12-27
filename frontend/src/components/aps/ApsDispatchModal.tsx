@@ -1,6 +1,7 @@
 import React from 'react';
 import { fmtNum } from '../../api/client';
 import type { DispatchSheetData, LineLoad } from '../ApsInterventionModals';
+import { useAppContext, useTerminology } from '../../store/AppContext';
 import { TermTip } from '../TermTip';
 
 interface ApsDispatchModalProps {
@@ -46,6 +47,10 @@ export const ApsDispatchModal = React.memo(function ApsDispatchModal({
   onLocateAbnormal,
   onEnableAlt,
 }: ApsDispatchModalProps) {
+  const { platformCaps } = useAppContext();
+  const _t = useTerminology();
+  const isFoodPack = (platformCaps?.active_pack_id || 'fmcg_food') === 'fmcg_food';
+  const changeoverShort = _t('changeover_short_label', '换线/CIP');
   if (!open) return null;
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -160,7 +165,7 @@ export const ApsDispatchModal = React.memo(function ApsDispatchModal({
                     <th className="num">当日计划({uom})</th>
                     <th className="num">工时(h)</th>
                     <th className="num">节拍({rateUom})</th>
-                    <th>换线 / <TermTip term="CIP" label="CIP" /></th>
+                    <th>{isFoodPack ? <>换线 / <TermTip term="CIP" label="CIP" /></> : changeoverShort}</th>
                     <th>状态</th>
                   </tr>
                 </thead>

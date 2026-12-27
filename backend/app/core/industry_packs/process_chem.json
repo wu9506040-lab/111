@@ -56,7 +56,12 @@
     "changeover_label": "浅到深换色/洗釜",
     "sample_category_hint": "通用树脂 / 改性母粒 / 助剂",
     "pack_unit_label": "整槽/整吨袋",
-    "shortage_label": "单体/助剂缺料"
+    "shortage_label": "单体/助剂缺料",
+    "changeover_short_label": "洗釜/换色",
+    "slow_stock_label": "活性临期/积压",
+    "buffer_storage_label": "储罐/危化暂存区",
+    "sample_event_hint": "例：华东化工园区旺季备料订单提前锁定，上调未来两周共识",
+    "intel_short_sub": "石化原料行情、危化物流与环保限产动态实时追踪"
   },
   "category_shelf_life_days": {
     "树脂": 180,

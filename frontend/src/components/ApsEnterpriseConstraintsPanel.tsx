@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiGet, apiPost } from '../api/client';
+import { useTerminology } from '../store/AppContext';
 
 interface Props {
   open: boolean;
@@ -382,13 +383,15 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
     }
   };
 
+  const _t = useTerminology();
+  const bufferLabel = _t('buffer_storage_label', '冷库/暂存区');
   const tabs: Array<{ key: TabKey; label: string; badge?: string | number }> = [
     { key: 'mttr', label: 'T0-T3 故障与 MTTR', badge: downtimes.length },
     { key: 'wip', label: 'WIP 报工与拆单', badge: workOrders.filter((w) => Number(w.completed_qty || 0) > 0).length },
     { key: 'stability', label: '重排防抖锁 (4h)', badge: stabLock.active ? '锁定中' : '空闲' },
     { key: 'secondary', label: '模具/技能工池', badge: secRes.conflict_count ?? 0 },
     { key: 'bom', label: 'BOM 先序与转运批', badge: `${bomPrec.total_transfer_batch_saved_hours ?? 0}h` },
-    { key: 'buffers', label: '冷库/暂存上限', badge: buffers.overflow_buffer_count ?? 0 },
+    { key: 'buffers', label: `${bufferLabel}上限`, badge: buffers.overflow_buffer_count ?? 0 },
     { key: 'qms', label: '质检隔离与报废补单', badge: qmsScrap.active_hold_count ?? 0 },
     { key: 'subcontract', label: '委外日历与截单', badge: subcontract.vendor_count ?? 0 },
   ];
@@ -427,7 +430,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
               </span>
             </div>
             <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
-              全覆盖：历史 MTTR 分位、WIP 拆单、Match-Up 防抖锁、模具/技能工、BOM 转运批搭接、冷库容积、QMS 隔离补单与委外截单日历
+              全覆盖：历史 MTTR 分位、WIP 拆单、Match-Up 防抖锁、模具/技能工、BOM 转运批搭接、{bufferLabel}容积、质检隔离补单与委外截单日历
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>

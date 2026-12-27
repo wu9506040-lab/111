@@ -48,7 +48,7 @@ const IMPACT_LABELS: ReadonlyArray<{ key: keyof PlanBranchImpact; label: string 
   { key: 'demand', label: '需求影响' },
   { key: 'service', label: '交付 / 齐套' },
   { key: 'inventory', label: '库存水位' },
-  { key: 'waste', label: '临期 / 报废' },
+  { key: 'waste', label: '临期 / 呆滞报废' },
   { key: 'cost', label: '成本 / 加班' },
   { key: 'schedule', label: '排产 / 负荷' },
 ];

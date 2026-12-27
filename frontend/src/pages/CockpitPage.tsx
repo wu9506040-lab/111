@@ -1,6 +1,7 @@
 import AccountabilityCard from '../components/AccountabilityCard';
 import TraceNumber from '../components/TraceNumber';
 import PlanBranchDiffModal, { type PlanBranchDiffRecord } from '../components/PlanBranchDiffModal';
+import RollingShadowPkModal from '../components/RollingShadowPkModal';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -31,7 +32,7 @@ import { InfoTip } from '../components/InfoTip';
 import { RichHoverCard, type HoverRow } from '../components/RichHoverCard';
 import { SlideDrawer } from '../components/SlideDrawer';
 import { TermTip } from '../components/TermTip';
-import { useAppContext, useAsOfDate, useFactoryLabel, useUnitConfig } from '../store/AppContext';
+import { useAppContext, useAsOfDate, useFactoryLabel, useTerminology, useUnitConfig } from '../store/AppContext';
 import ChartToolbarActions from '../components/ChartToolbarActions';
 import { formatWeekTooltipTitle } from '../utils/weekFormat';
 
@@ -327,6 +328,13 @@ interface ChartPoint extends BalancePoint {
 
 export default function CockpitPage() {
   const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
+  const _t = useTerminology();
+  const { platformCaps: _caps } = useAppContext();
+  const isFoodPack = (_caps?.active_pack_id || 'fmcg_food') === 'fmcg_food';
+  const hasShelfLife = Boolean(_caps?.capabilities?.cap_lot_lifecycle ?? true);
+  const changeoverShort = _t('changeover_short_label', '换线/CIP');
+  const slowStockLabel = _t('slow_stock_label', '临期/积压');
+  const [shadowPkOpen, setShadowPkOpen] = useState(false);
   const factoryLabel = useFactoryLabel();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -1099,7 +1107,7 @@ export default function CockpitPage() {
       pillTone: kittingRate < 85 ? 'risk' : kpis.low_inventory_skus > 15 ? 'warn' : 'ok',
       subLine: (
         <>
-          <TermTip term="DOS" label="可售天数" /> {kpis.inventory_dos_days}天 · 缺货单品 {kpis.low_inventory_skus}款 · 临期 ¥{fmtNum(kpis.inventory_slow_value / 10000, 1)}万
+          <TermTip term="DOS" label="可售天数" /> {kpis.inventory_dos_days}天 · 缺货单品 {kpis.low_inventory_skus}款 · {hasShelfLife ? '临期' : '呆滞'} ¥{fmtNum(kpis.inventory_slow_value / 10000, 1)}万
         </>
       ),
       footTag: '原料齐套 & 成品水位',
@@ -1109,7 +1117,7 @@ export default function CockpitPage() {
         { label: '原料缺料阻塞工单', value: `${kpis.material_gap_orders} 单（${fmtNum(kpis.material_gap_units, 0)} ${_uom}）`, tone: kpis.material_gap_orders > 0 ? 'warn' : 'ok' },
         { label: '成品低库存/缺货单品', value: `${kpis.low_inventory_skus} 款（${kpis.low_inventory_sku_wh_pairs ?? kpis.low_inventory_skus} 个仓项）`, bold: true, tone: kpis.low_inventory_skus > 15 ? 'warn' : 'ok' },
         { label: '全网在库现货 / 在途', value: `${fmtNum(kpis.inventory_on_hand_qty, 0)} / ${fmtNum(kpis.inventory_transit_qty, 0)} ${_uom}` },
-        { label: '临期风险 (<1/3 效期)', value: `${fmtNum(kpis.inventory_slow_qty, 0)} ${_uom}（¥${fmtNum(kpis.inventory_slow_value / 10000, 1)} 万）`, tone: kpis.inventory_slow_qty > 0 ? 'warn' : 'ok' },
+        { label: hasShelfLife ? '临期风险 (<1/3 效期)' : '呆滞积压风险', value: `${fmtNum(kpis.inventory_slow_qty, 0)} ${_uom}（¥${fmtNum(kpis.inventory_slow_value / 10000, 1)} 万）`, tone: kpis.inventory_slow_qty > 0 ? 'warn' : 'ok' },
         ...(kpis.kitting_reconciliation?.one_line_summary
           ? [{ label: '跨页统一对账口径', value: kpis.kitting_reconciliation.one_line_summary, tone: 'warn' as const }]
           : []),
@@ -1126,7 +1134,7 @@ export default function CockpitPage() {
       pillTone: bnLoadPct > 100 ? 'risk' : bnLoadPct >= 80 ? 'warn' : 'ok',
       subLine: (
         <>
-          瓶颈 {bnLineName} · 均载 {kpis.aps_load_pct}% · <TermTip term="CIP" label="换线清洗" /> {setupCipH}h
+          瓶颈 {bnLineName} · 均载 {kpis.aps_load_pct}% · {isFoodPack ? <TermTip term="CIP" label="换线清洗" /> : <span>{changeoverShort}</span>} {setupCipH}h
         </>
       ),
       footTag: '14天排程负荷',
@@ -1322,6 +1330,14 @@ export default function CockpitPage() {
             <option value="all">全部品类</option>
             {data.filter_meta.categories.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
+          <button
+            type="button"
+            className="btn btn-xs btn-soft"
+            onClick={() => setShadowPkOpen(true)}
+            title="运行 8 周滚动时域虚拟工厂影子模式 PK 仿真"
+          >
+            🧪 8周影子PK
+          </button>
           <div style={{ position: 'relative' }}>
             <button
               type="button"
@@ -2331,7 +2347,7 @@ export default function CockpitPage() {
             amountYuan: Math.abs(Number(al.impact_cash || 0)),
             rootCause: cause,
             suggestion: advice,
-            actionLabel: al.target_route === '/demand' ? '调预测 →' : al.target_route === '/inventory' ? (isInv ? '查临期 →' : '查齐套 →') : '定位排产 →',
+            actionLabel: al.target_route === '/demand' ? '调预测 →' : al.target_route === '/inventory' ? (isInv ? (hasShelfLife ? '查临期 →' : '查积压 →') : '查齐套 →') : '定位排产 →',
             branchKind: al.id === 'ALT-INV' ? 'near_expiry_scan' : al.id === 'ALT-CAP' ? 'peak_stress_preview' : 'safety_stock_change',
             branchPayload: { ...(al.playbook_params || {}), alert_id: al.id, title: al.title, factory },
             subItems: isInv ? (al.sub_items || data.resource_insights.overstock_top || []).slice(0, 3) : undefined,
@@ -2371,14 +2387,14 @@ export default function CockpitPage() {
           (data.resource_insights.overstock_top || []).slice(0, 2).forEach((ov, idx) => {
             mergedRows.push({
               key: `ov-${ov.sku_id || idx}`,
-              title: `${ov.sku_id || ''} ${ov.sku_name || '积压/临期 SKU'}`.trim(),
-              typeLabel: '临期/积压',
+              title: `${ov.sku_id || ''} ${ov.sku_name || (hasShelfLife ? '积压/临期 SKU' : '呆滞积压 SKU')}`.trim(),
+              typeLabel: slowStockLabel,
               tone: 'is-warn',
               amountKind: '资金占用',
               amountYuan: Math.abs(Number(ov.capital || (Number(ov.on_hand || 0) * Number(kpis.avg_cost || 0)) || 0)),
-              rootCause: ov.status || '库存周转偏慢，存在渠道效期折损风险',
-              suggestion: '建议启动特通/商超定向促销去化，并立即暂停下周同款补产',
-              actionLabel: '查临期 →',
+              rootCause: ov.status || (hasShelfLife ? '库存周转偏慢，存在渠道效期折损风险' : '库存周转偏慢，存在库龄积压资金占用风险'),
+              suggestion: hasShelfLife ? '建议启动特通/商超定向促销去化，并立即暂停下周同款补产' : '建议启动定向折价去化，并立即暂停下周同款补产',
+              actionLabel: hasShelfLife ? '查临期 →' : '查积压 →',
               branchKind: 'near_expiry_scan',
               branchPayload: { sku_id: ov.sku_id, factory },
               onAction: () => navigate(`/inventory?tab=expiry&sku=${encodeURIComponent(ov.sku_id || '')}`),
@@ -2535,7 +2551,7 @@ export default function CockpitPage() {
                               <div style={{ color: '#1d4ed8', marginTop: 4 }}><strong>执行建议：</strong>{row.suggestion}</div>
                               {row.subItems && row.subItems.length > 0 && (
                                 <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px dashed #cbd5e1' }}>
-                                  <div style={{ fontWeight: 600, marginBottom: 4, color: '#475569' }}>包含的重点临期 / 积压明细（已去重归并，不再重复计行）：</div>
+                                  <div style={{ fontWeight: 600, marginBottom: 4, color: '#475569' }}>包含的重点{slowStockLabel}明细（已去重归并，不再重复计行）：</div>
                                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                                     {row.subItems.map((si) => (
                                       <span key={si.sku_id} className="pill pill-warn" style={{ fontSize: 11 }}>
@@ -2578,6 +2594,8 @@ export default function CockpitPage() {
       >
         <AccountabilityCard />
       </SlideDrawer>
+
+      <RollingShadowPkModal open={shadowPkOpen} onClose={() => setShadowPkOpen(false)} />
 
       {simState.active && (
         <div className="v3-sim-note">

@@ -120,7 +120,7 @@ const IMPACT_KEY_LABEL: Record<string, string> = {
   demand: '需求影响',
   service: '交付与齐套',
   inventory: '库存水位',
-  waste: '临期与报废',
+  waste: '临期/呆滞与报废',
   cost: '成本与加班',
   schedule: '排产与负荷',
 };

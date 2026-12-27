@@ -139,7 +139,7 @@ function isRiskJob(it: MpsJob): boolean {
 export default function MpsPage() {
   const navigate = useNavigate();
   const { baseUom: _uom } = useUnitConfig();
-  const { factory, refreshTick, pushToast, refreshAll, currentUser } = useAppContext();
+  const { factory, refreshTick, pushToast, refreshAll, currentUser, platformCaps } = useAppContext();
   const [data, setData] = useState<MpsOverviewRes | null>(null);
   const [preview, setPreview] = useState<MpsPreviewRes | null>(null);
   const [loading, setLoading] = useState(true);
@@ -685,7 +685,7 @@ export default function MpsPage() {
                             <span className={`v136-status ${isShort ? 'is-risk' : 'is-ok'}`}>{it.kitting_status}</span>
                             {it.fefo_capped && (
                               <div className="pill pill-warn" style={{ fontSize: 10, marginTop: 3, display: 'inline-block' }}>
-                                保质期封顶 ({it.shelf_life_days}天)
+                                {(platformCaps?.capabilities?.cap_lot_lifecycle ?? true) ? `保质期封顶 (${it.shelf_life_days}天)` : `库龄上限 (${it.shelf_life_days}天)`}
                               </div>
                             )}
                           </td>

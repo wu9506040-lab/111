@@ -595,3 +595,32 @@ def aps_consolidate_batches(
             )
     except ValueError as exc:
         return err("CONSOLIDATE_BATCHES_ERROR", str(exc), 422)
+
+
+class FirmPlannedOrdersReq(BaseModel):
+    mo_ids: list[str] | None = None
+    factory: str = "all"
+    horizon_days: int = Field(default=30, ge=14, le=90)
+    actor: str = "排程主管"
+
+
+@router.post("/aps/planned-orders/firm")
+def aps_firm_planned_orders(
+    body: FirmPlannedOrdersReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_APS_WRITE)),
+) -> Any:
+    """一键将月度滚动预排单（PL-*）下发转为正式工单（MO-*），天然幂等。"""
+    try:
+        with db_session() as conn:
+            _ensure_plan_version_writable(conn, "aps")
+            return ok(
+                aps.firm_rolling_planned_orders(
+                    conn,
+                    mo_ids=body.mo_ids,
+                    factory=body.factory,
+                    horizon_days=body.horizon_days,
+                    actor=body.actor,
+                )
+            )
+    except ValueError as exc:
+        return err("FIRM_PLANNED_ERROR", str(exc), 422)

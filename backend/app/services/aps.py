@@ -2484,7 +2484,7 @@ def _build_rolling_planned_orders(
     existing_wos: list[dict[str, Any]],
     lines: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """当排程窗口 > 14 天时，纯只读从共识/基线预测按周生成滚动预排计划单（PL-*），避免第 3~4 周全厂空转。"""
+    """当排程窗口 > 14 天时，从共识/基线预测按周生成滚动预排计划单（PL-*），支持同工艺跨线分流与真实 BOM 备料校验。"""
     if eff_horizon <= 14 or not lines:
         return []
     horizon_end_iso = (week_start + timedelta(days=eff_horizon - 1)).isoformat()
@@ -2507,10 +2507,12 @@ def _build_rolling_planned_orders(
         return []
 
     rate_map: dict[tuple[str, str], float] = {}
+    alt_by_sku: dict[str, list[dict[str, Any]]] = {}
     try:
         from backend.app.services import rate_resolver
 
         _rctx = rate_resolver.load_effective_rates(conn, factory="all")
+        alt_by_sku = _rctx.get("by_sku") or {}
         for (sid_k, lc_k), entry in (_rctx.get("by_pair") or {}).items():
             nr = float(entry.get("effective_rate") or 0.0)
             if nr > 0:
@@ -2547,6 +2549,65 @@ def _build_rolling_planned_orders(
     except Exception as exc:
         _LOG.warning("_build_rolling_planned_orders overrides read failed: %s", exc)
 
+    # 加载只读 BOM 与原料可用池（先扣在制/未完工正式工单，再顺序校验滚动 PL-* 是否需提前锁料）
+    bom_by_sku: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    mat_pool: dict[str, dict[str, Any]] = {}
+    try:
+        for br in conn.execute("SELECT sku_id, material_id, usage_per_unit FROM bom_items WHERE usage_per_unit > 0").fetchall():
+            bom_by_sku[str(br["sku_id"])].append((str(br["material_id"]), float(br["usage_per_unit"] or 0.0)))
+        for mr in conn.execute(
+            "SELECT material_id, material_name, unit, on_hand, in_transit, eta_date, safety_stock, lead_time_days FROM material_inventory"
+        ).fetchall():
+            mat_pool[str(mr["material_id"])] = {
+                "name": str(mr["material_name"] or mr["material_id"]),
+                "unit": str(mr["unit"] or "kg"),
+                "avail": max(0.0, float(mr["on_hand"] or 0.0) - float(mr["safety_stock"] or 0.0)),
+                "in_transit": float(mr["in_transit"] or 0.0),
+                "eta_date": str(mr["eta_date"] or "")[:10],
+                "lead_time_days": int(mr["lead_time_days"] or 7),
+                "transit_applied": False,
+            }
+        for w in existing_wos:
+            wq = float(w.get("plan_qty") or w.get("qty") or 0.0)
+            if wq <= 0:
+                continue
+            for mid, usage in bom_by_sku.get(str(w.get("sku_id") or ""), []):
+                if mid in mat_pool:
+                    mat_pool[mid]["avail"] -= wq * usage
+    except Exception as exc:
+        _LOG.warning("_build_rolling_planned_orders BOM pool read skipped: %s", exc)
+
+    # 每 (周, 产线) 剩余可用工时预算（按 90% 安全负荷控制，消灭 22 笔虚假排不下）
+    wk_line_budget: dict[tuple[str, str], float] = {}
+
+    horizon_end_dt = date.fromisoformat(horizon_end_iso)
+
+    def _get_rem_h(wk_iso: str, lcode: str) -> float:
+        key = (wk_iso, lcode)
+        if key not in wk_line_budget:
+            li = lines.get(lcode) or {}
+            wk_dt = date.fromisoformat(wk_iso)
+            win_end = min(wk_dt + timedelta(days=6), horizon_end_dt)
+            rest_wd = int(li.get("rest_weekday") if li.get("rest_weekday") is not None else 6)
+            cont_ops = int(li.get("continuous_ops") or 0) == 1
+            open_days = 0
+            cur_d = wk_dt
+            while cur_d <= win_end:
+                if cont_ops or cur_d.weekday() != rest_wd:
+                    open_days += 1
+                cur_d += timedelta(days=1)
+            # 严格按视界内真实剩余工作日数计算预算（避免 30 天末周只有 2 天却按 6 天塞满导致虚假排不下）
+            cap_h = max(0.0, float(open_days) * float(li.get("hours_per_day") or 12.0) * 0.85)
+            used_h = 0.0
+            for ew in existing_wos:
+                if str(ew.get("line_code") or "") != lcode:
+                    continue
+                ed = str(ew.get("due_date") or "")[:10]
+                if ed and wk_iso <= ed <= (wk_dt + timedelta(days=6)).isoformat():
+                    used_h += float(ew.get("plan_hours") or 4.0)
+            wk_line_budget[key] = max(0.0, cap_h - used_h)
+        return wk_line_budget[key]
+
     by_wk_line: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for r in fc_rows:
         lc = str(r["main_line"] or "")
@@ -2572,40 +2633,207 @@ def _build_rolling_planned_orders(
         cands.sort(key=lambda x: x["qty"], reverse=True)
         wk_date = date.fromisoformat(wk)
         due_d = min(date.fromisoformat(horizon_end_iso), wk_date + timedelta(days=4)).isoformat()
-        line_info = lines[lc]
-        line_name = str(line_info.get("line_name") or lc)
         wk_compact = wk.replace("-", "")[2:]
         for idx, c in enumerate(cands[:3], start=1):
-            base_rate = rate_map.get((c["sku_id"], lc)) or float(line_info.get("net_rate") or 80.0)
-            net_rate = max(10.0, float(base_rate))
-            qty = round(float(c["qty"]), 0)
-            plan_hours = round(max(1.0, min(28.0, qty / net_rate)), 2)
-            eff_qty = round(plan_hours * net_rate, 0)
+            sid = c["sku_id"]
+            sku_fac = c["factory_code"]
+            primary_rate = max(10.0, float(rate_map.get((sid, lc)) or lines[lc].get("net_rate") or 80.0))
+            raw_qty = round(float(c["qty"]), 0)
+            desired_h = max(1.0, min(18.0, raw_qty / primary_rate))
+
+            target_lc = lc
+            target_rate = primary_rate
+            alt_from = ""
+            rem_primary = _get_rem_h(wk, lc)
+            if rem_primary + 0.5 < desired_h:
+                # 尝试同厂同工艺兼容备线分流
+                for cand_l in alt_by_sku.get(sid, []):
+                    cand_lc = str(cand_l.get("line_code") or "")
+                    if cand_lc == lc or cand_lc not in lines:
+                        continue
+                    if sku_fac and str(cand_l.get("factory_code") or "") != sku_fac:
+                        continue
+                    cand_rate = max(10.0, float(cand_l.get("effective_rate") or primary_rate))
+                    cand_need_h = max(1.0, min(18.0, raw_qty / cand_rate))
+                    if _get_rem_h(wk, cand_lc) >= cand_need_h:
+                        target_lc = cand_lc
+                        target_rate = cand_rate
+                        desired_h = cand_need_h
+                        alt_from = lc
+                        break
+
+            avail_target = _get_rem_h(wk, target_lc)
+            if avail_target < 1.0:
+                continue
+            plan_hours = round(min(desired_h, avail_target), 2)
+            eff_qty = round(plan_hours * target_rate, 0)
+            wk_line_budget[(wk, target_lc)] = max(0.0, avail_target - plan_hours - 0.5)
+
+            # 只读 BOM 滚动备料检查（避免第 3~4 周假装全部齐套）
+            shortage_notes: list[str] = []
+            for mid, usage in bom_by_sku.get(sid, []):
+                mp = mat_pool.get(mid)
+                if not mp:
+                    continue
+                if not mp["transit_applied"] and mp["in_transit"] > 0 and mp["eta_date"] and mp["eta_date"] <= due_d:
+                    mp["avail"] += mp["in_transit"]
+                    mp["transit_applied"] = True
+                need_m = eff_qty * usage
+                if mp["avail"] < need_m:
+                    gap_m = round(need_m - max(0.0, mp["avail"]), 0)
+                    shortage_notes.append(f"{mp['name']}缺 {gap_m:,.0f}{mp['unit']}(LT {mp['lead_time_days']}d)")
+                    mp["avail"] = 0.0
+                else:
+                    mp["avail"] -= need_m
+
+            kitting_st = "部分齐套" if shortage_notes else "齐套"
+            short_detail = f"滚动预排待锁料：{'；'.join(shortage_notes[:2])}" if shortage_notes else ""
+            note_txt = (
+                f"月度预测滚动预排单（已由 {alt_from} 同工艺分流至 {target_lc}）"
+                if alt_from
+                else "月度预测滚动预排单（未下发车间）"
+            )
             planned_out.append(
                 {
                     "mo_id": f"PL-{wk_compact}-{lc}-{idx:02d}",
-                    "sku_id": c["sku_id"],
+                    "sku_id": sid,
                     "sku_name": c["sku_name"],
                     "category": c["category"],
-                    "line_code": lc,
-                    "line_name": line_name,
+                    "line_code": target_lc,
+                    "line_name": str(lines[target_lc].get("line_name") or target_lc),
                     "factory_code": c["factory_code"],
                     "plan_qty": eff_qty,
                     "plan_hours": plan_hours,
                     "setup_hours": 0.5,
-                    "net_rate": round(net_rate, 2),
+                    "net_rate": round(target_rate, 2),
                     "due_date": due_d,
                     "pinned_start_date": wk,
                     "priority": "中",
                     "is_frozen": 0,
-                    "kitting_status": "齐套",
-                    "shortage_detail": "",
+                    "kitting_status": kitting_st,
+                    "shortage_detail": short_detail,
                     "exec_status": "未开工",
                     "order_type": "planned_forecast",
-                    "notes": "月度预测滚动预排单（未下发车间）",
+                    "alt_line_from": alt_from,
+                    "notes": note_txt,
                 }
             )
     return planned_out
+
+
+def firm_rolling_planned_orders(
+    conn: sqlite3.Connection,
+    *,
+    mo_ids: list[str] | None = None,
+    factory: str = "all",
+    horizon_days: int = 30,
+    actor: str = "排程主管",
+) -> dict[str, Any]:
+    """一键确认将月度滚动预排计划单（PL-*）下发转为正式工单（MO-*），天然幂等。"""
+    fac = (factory or "all").strip() or "all"
+    week_start = _resolve_plan_week_start(conn)
+    lines = {
+        str(r["line_code"]): dict(r)
+        for r in conn.execute(
+            "SELECT * FROM production_lines WHERE COALESCE(status, '启用') != '停用' AND (? = 'all' OR factory_code = ?)",
+            (fac, fac),
+        ).fetchall()
+    }
+    existing_wos = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT mo_id, sku_id, line_code, plan_qty, plan_hours, due_date FROM work_orders WHERE (? = 'all' OR factory_code = ?)",
+            (fac, fac),
+        ).fetchall()
+    ]
+    candidates = _build_rolling_planned_orders(
+        conn,
+        factory=fac,
+        week_start=week_start,
+        eff_horizon=max(21, int(horizon_days or 30)),
+        existing_wos=existing_wos,
+        lines=lines,
+    )
+    if mo_ids:
+        wanted = {str(x).strip().upper() for x in mo_ids if str(x).strip()}
+        candidates = [c for c in candidates if str(c["mo_id"]).upper() in wanted]
+
+    firmed_ids: list[str] = []
+    skipped_existing = 0
+    total_qty = 0.0
+    if mo_ids:
+        cand_ids = {str(c["mo_id"]).upper() for c in candidates}
+        for raw_id in mo_ids:
+            uid = str(raw_id or "").strip().upper()
+            if not uid or uid in cand_ids:
+                continue
+            firm_check = f"MO-{uid[3:]}" if uid.startswith("PL-") else f"MO-{uid}"
+            if conn.execute("SELECT 1 FROM work_orders WHERE mo_id = ?", (firm_check,)).fetchone() is not None:
+                skipped_existing += 1
+    for c in candidates:
+        pl_id = str(c["mo_id"])
+        firm_id = f"MO-{pl_id[3:]}" if pl_id.startswith("PL-") else f"MO-{pl_id}"
+        exists_row = conn.execute("SELECT 1 FROM work_orders WHERE mo_id = ?", (firm_id,)).fetchone()
+        if exists_row is not None:
+            skipped_existing += 1
+            continue
+        cur = conn.execute(
+            """
+            INSERT INTO work_orders (
+                mo_id, sku_id, sku_name, line_code, line_name, factory_code,
+                plan_qty, plan_hours, setup_hours, net_rate, due_date, priority,
+                is_frozen, kitting_status, shortage_detail, exec_status,
+                pinned_start_date, notes
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,'未开工',?,?)
+            ON CONFLICT(mo_id) DO NOTHING
+            """,
+            (
+                firm_id,
+                str(c["sku_id"]),
+                str(c["sku_name"]),
+                str(c["line_code"]),
+                str(c["line_name"]),
+                str(c["factory_code"]),
+                float(c["plan_qty"]),
+                float(c["plan_hours"]),
+                float(c["setup_hours"]),
+                float(c["net_rate"]),
+                str(c["due_date"]),
+                str(c.get("priority") or "中"),
+                str(c.get("kitting_status") or "齐套"),
+                str(c.get("shortage_detail") or ""),
+                str(c.get("pinned_start_date") or ""),
+                f"由滚动预排 {pl_id} 确认下发转正式工单",
+            ),
+        )
+        if int(cur.rowcount or 0) > 0:
+            firmed_ids.append(firm_id)
+            total_qty += float(c["plan_qty"])
+        else:
+            skipped_existing += 1
+
+    if firmed_ids:
+        from backend.app.db.cache import bump_write_version
+
+        conn.execute("DELETE FROM active_aps_meta")
+        conn.execute("DELETE FROM active_aps_schedule")
+        append_audit(
+            conn,
+            actor=actor,
+            action_type="预排单转正式工单",
+            target_obj=f"{len(firmed_ids)} 笔 ({','.join(firmed_ids[:3])})",
+            before_val="滚动预排计划单 PL-*",
+            after_val=f"已下发 {len(firmed_ids)} 笔正式工单（合计 {total_qty:,.0f} 箱）",
+            approval_status="已下发",
+        )
+        bump_write_version(conn)
+
+    return {
+        "firmed_count": len(firmed_ids),
+        "skipped_existing": skipped_existing,
+        "firmed_mo_ids": firmed_ids,
+        "total_firmed_qty": round(total_qty, 0),
+    }
 
 
 def _get_aps_overview_uncached(

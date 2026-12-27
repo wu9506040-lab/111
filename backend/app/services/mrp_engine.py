@@ -1,0 +1,459 @@
+"""时序 MRP（Time-Phased MRP）引擎与采购请购单（PR/PO）回写闭环。
+
+核心物理逻辑：
+1. 需求端同时展开「已下达正式工单（MO-*）」+「月度滚动预排计划单（PL-*）」，并按工艺损耗率（process_scrap_pct）毛需求放大；
+2. 供给端按周桶（W1..W4/W5）精确扣减期初在库与对应到料周在途（ETA）；
+3. 当某周预计结余 PAB 跌破安全库存时，倒推最晚下单截止日 = 需料日 − (采购提前期 + 质检入库天数)，
+   按供应商最小起订量（MOQ）向上圆整，输出受影响工单清单与预估采购金额；
+4. 下发采购单后真实写入 mrp_purchase_orders 并闭环回写 material_inventory.in_transit / eta_date；
+   支持一键撤销并精确回滚在途库存。
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import sqlite3
+import uuid
+from collections import defaultdict
+from datetime import date, timedelta
+from typing import Any
+
+from backend.app.db.cache import bump_write_version
+from backend.app.db.connection import append_audit, get_as_of_date, now_iso
+from backend.app.services import aps, planning_policy, sop
+
+_LOG = logging.getLogger(__name__)
+
+
+def _estimate_material_unit_cost(material_type: str, unit: str) -> float:
+    mt = str(material_type or "")
+    u = str(unit or "").lower()
+    if "包材" in mt or "套" in u or "个" in u:
+        return 1.8 if "套" in u else 0.9
+    if "馅" in mt or "坚果" in mt:
+        return 26.0
+    if "糖" in mt or "粉" in mt:
+        return 9.5
+    return 12.0
+
+
+def _ensure_po_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS mrp_purchase_orders (
+            po_id              TEXT PRIMARY KEY,
+            material_id        TEXT NOT NULL,
+            material_name      TEXT NOT NULL DEFAULT '',
+            supplier           TEXT NOT NULL DEFAULT '',
+            order_qty          REAL NOT NULL DEFAULT 0.0,
+            unit               TEXT NOT NULL DEFAULT 'kg',
+            unit_cost          REAL NOT NULL DEFAULT 0.0,
+            est_amount         REAL NOT NULL DEFAULT 0.0,
+            need_by_date       TEXT NOT NULL DEFAULT '',
+            order_release_date TEXT NOT NULL DEFAULT '',
+            eta_date           TEXT NOT NULL DEFAULT '',
+            status             TEXT NOT NULL DEFAULT '已下达',
+            impacted_mos       TEXT NOT NULL DEFAULT '',
+            actor              TEXT NOT NULL DEFAULT '',
+            created_at         TEXT NOT NULL DEFAULT '',
+            updated_at         TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+
+def compute_time_phased_mrp(
+    conn: sqlite3.Connection,
+    *,
+    factory: str = "all",
+    horizon_days: int = 30,
+) -> dict[str, Any]:
+    """纯只读计算未来 4~5 周时序 MRP 净需求、MOQ 建议下单量与最晚下单日。"""
+    fac = (factory or "all").strip() or "all"
+    eff_horizon = max(28, min(90, int(horizon_days or 30)))
+    as_of_raw = get_as_of_date(conn)
+    try:
+        as_of_dt = date.fromisoformat(str(as_of_raw)[:10])
+    except ValueError:
+        as_of_dt = aps._resolve_plan_week_start(conn)
+    week_start = aps._resolve_plan_week_start(conn)
+
+    pol = planning_policy.get_shared_policy(conn)["policy"]
+    scrap_pct = max(0.0, min(30.0, float(pol.get("process_scrap_pct", 2.0) or 0.0)))
+    qa_hold_h = max(0.0, float(pol.get("raw_qa_hold_hours", 2.0) or 0.0))
+    qa_hold_days = int(math.ceil(qa_hold_h / 24.0)) if qa_hold_h > 0 else 0
+    yield_divisor = max(0.5, 1.0 - scrap_pct / 100.0)
+
+    # 构建周桶（W1..Wn）
+    n_weeks = max(4, int(math.ceil(eff_horizon / 7.0)))
+    week_buckets: list[dict[str, str]] = []
+    for i in range(n_weeks):
+        ws = week_start + timedelta(days=i * 7)
+        we = ws + timedelta(days=6)
+        week_buckets.append(
+            {
+                "key": ws.isoformat(),
+                "label": f"W{i + 1} ({ws.strftime('%m/%d')})",
+                "start": ws.isoformat(),
+                "end": we.isoformat(),
+            }
+        )
+
+    def _bucket_for_date(d_str: str) -> str:
+        ds = str(d_str or "")[:10]
+        if not ds:
+            return week_buckets[0]["key"]
+        for wb in week_buckets:
+            if ds <= wb["end"]:
+                return wb["key"]
+        return week_buckets[-1]["key"]
+
+    # 读取未完工 MO-* 与滚动 PL-*
+    open_mos: list[dict[str, Any]] = []
+    try:
+        rows = conn.execute(
+            """
+            SELECT mo_id, sku_id, sku_name, line_code, factory_code, plan_qty,
+                   COALESCE(completed_qty, 0) AS completed_qty, due_date,
+                   COALESCE(exec_status, '未开工') AS exec_status
+            FROM work_orders
+            WHERE plan_qty > 0
+              AND (? = 'all' OR factory_code = ?)
+              AND COALESCE(exec_status, '未开工') NOT IN ('已完工', '已关闭', '已取消', '已完成')
+            """,
+            (fac, fac),
+        ).fetchall()
+        for r in rows:
+            rem = max(0.0, float(r["plan_qty"] or 0.0) - float(r["completed_qty"] or 0.0))
+            if rem <= 0:
+                continue
+            open_mos.append(
+                {
+                    "mo_id": str(r["mo_id"]),
+                    "sku_id": str(r["sku_id"]),
+                    "qty": rem,
+                    "due_date": str(r["due_date"] or week_start.isoformat())[:10],
+                    "order_type": "firm_mo",
+                }
+            )
+    except sqlite3.OperationalError as exc:
+        _LOG.warning("mrp_engine work_orders read skipped: %s", exc)
+
+    lines_map: dict[str, dict[str, Any]] = {}
+    try:
+        for lr in conn.execute(
+            "SELECT * FROM production_lines WHERE COALESCE(status, '启用') != '停用' AND (? = 'all' OR factory_code = ?)",
+            (fac, fac),
+        ).fetchall():
+            lines_map[str(lr["line_code"])] = dict(lr)
+    except sqlite3.OperationalError as exc:
+        _LOG.warning("mrp_engine production_lines read skipped: %s", exc)
+
+    pl_orders = aps._build_rolling_planned_orders(
+        conn,
+        factory=fac,
+        week_start=week_start,
+        eff_horizon=eff_horizon,
+        existing_wos=open_mos,
+        lines=lines_map,
+    )
+    all_orders: list[dict[str, Any]] = list(open_mos)
+    for p in pl_orders:
+        all_orders.append(
+            {
+                "mo_id": str(p["mo_id"]),
+                "sku_id": str(p["sku_id"]),
+                "qty": float(p["plan_qty"] or 0.0),
+                "due_date": str(p.get("pinned_start_date") or p.get("due_date") or week_start.isoformat())[:10],
+                "order_type": "planned_forecast",
+            }
+        )
+
+    # BOM 递归展开 -> 周桶毛需求 + 受影响工单追踪
+    bom_graph = sop._load_bom_graph(conn)
+    gross_by_mat_wk: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    orders_by_mat: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for ord_item in all_orders:
+        bk = _bucket_for_date(ord_item["due_date"])
+        leaves = sop._explode_bom_recursive(bom_graph, ord_item["sku_id"], ord_item["qty"])
+        for lf in leaves:
+            mid = str(lf["material_id"])
+            req = round(float(lf["req_qty"] or 0.0) / yield_divisor, 2)
+            if req <= 0:
+                continue
+            gross_by_mat_wk[mid][bk] += req
+            orders_by_mat[mid].append(
+                {
+                    "mo_id": ord_item["mo_id"],
+                    "sku_id": ord_item["sku_id"],
+                    "week": bk,
+                    "req_qty": round(req, 1),
+                    "order_type": ord_item["order_type"],
+                }
+            )
+
+    mat_rows: list[dict[str, Any]] = []
+    try:
+        mat_rows = [dict(r) for r in conn.execute("SELECT * FROM material_inventory ORDER BY material_id").fetchall()]
+    except sqlite3.OperationalError as exc:
+        _LOG.warning("mrp_engine material_inventory read skipped: %s", exc)
+
+    items: list[dict[str, Any]] = []
+    for m in mat_rows:
+        mid = str(m["material_id"])
+        on_hand = float(m.get("on_hand") or 0.0)
+        in_transit = float(m.get("in_transit") or 0.0)
+        eta_date = str(m.get("eta_date") or "")[:10]
+        safety = float(m.get("safety_stock") or 0.0)
+        moq = max(1.0, float(m.get("moq") or 100.0))
+        lead_days = max(1, int(m.get("lead_time_days") or 7))
+        mat_type = str(m.get("material_type") or "")
+        unit = str(m.get("unit") or "kg")
+        unit_cost = _estimate_material_unit_cost(mat_type, unit)
+
+        receipt_bucket = _bucket_for_date(eta_date) if (in_transit > 0 and eta_date) else (week_buckets[0]["key"] if in_transit > 0 else "")
+        beg = on_hand
+        min_pab = on_hand
+        first_shortage_wk = ""
+        weekly_series: list[dict[str, Any]] = []
+        total_gross = 0.0
+        for wb in week_buckets:
+            wk_k = wb["key"]
+            g_req = round(float(gross_by_mat_wk[mid].get(wk_k, 0.0)), 1)
+            total_gross += g_req
+            rcpt = round(in_transit, 1) if wk_k == receipt_bucket else 0.0
+            end_pab = round(beg + rcpt - g_req, 1)
+            if end_pab < safety and not first_shortage_wk:
+                first_shortage_wk = wk_k
+            if end_pab < min_pab:
+                min_pab = end_pab
+            weekly_series.append(
+                {
+                    "week": wk_k,
+                    "label": wb["label"],
+                    "gross_req": g_req,
+                    "in_transit_receipt": rcpt,
+                    "ending_pab": end_pab,
+                    "below_safety": end_pab < safety,
+                }
+            )
+            beg = end_pab
+
+        # 若整期完全无需求且无缺口，仍保留关键风险料或跳过无关空料
+        net_shortage = round(max(0.0, safety - min_pab), 1)
+        if total_gross <= 0 and net_shortage <= 0:
+            continue
+        suggested_qty = float(math.ceil(net_shortage / moq) * moq) if net_shortage > 0 else 0.0
+        if first_shortage_wk:
+            need_dt = date.fromisoformat(first_shortage_wk)
+            release_dt = need_dt - timedelta(days=lead_days + qa_hold_days)
+            days_to_release = (release_dt - as_of_dt).days
+            need_by_str = need_dt.isoformat()
+            release_str = release_dt.isoformat()
+            if days_to_release <= 0:
+                urgency = "今日必下"
+            elif days_to_release <= 7:
+                urgency = "本周下单"
+            else:
+                urgency = "未来排期"
+        else:
+            need_by_str = ""
+            release_str = ""
+            days_to_release = 999
+            urgency = "充足"
+
+        est_amount = round(suggested_qty * unit_cost, 0)
+        impacted_sorted = sorted(orders_by_mat[mid], key=lambda x: (x["week"], -x["req_qty"]))[:6]
+        items.append(
+            {
+                "material_id": mid,
+                "material_name": str(m.get("material_name") or mid),
+                "material_type": mat_type,
+                "supplier": str(m.get("supplier") or ""),
+                "unit": unit,
+                "unit_cost": unit_cost,
+                "on_hand": round(on_hand, 1),
+                "in_transit": round(in_transit, 1),
+                "eta_date": eta_date,
+                "safety_stock": round(safety, 1),
+                "moq": moq,
+                "lead_time_days": lead_days,
+                "qa_hold_days": qa_hold_days,
+                "total_gross_req": round(total_gross, 1),
+                "min_ending_pab": round(min_pab, 1),
+                "net_shortage": net_shortage,
+                "suggested_order_qty": suggested_qty,
+                "est_amount_yuan": est_amount,
+                "need_by_date": need_by_str,
+                "order_release_date": release_str,
+                "days_to_release": days_to_release if first_shortage_wk else None,
+                "urgency": urgency,
+                "impacted_orders": impacted_sorted,
+                "weekly": weekly_series,
+            }
+        )
+
+    urg_rank = {"今日必下": 0, "本周下单": 1, "未来排期": 2, "充足": 3}
+    items.sort(key=lambda x: (urg_rank.get(x["urgency"], 9), -float(x["net_shortage"]), x["material_id"]))
+
+    released_pos: list[dict[str, Any]] = []
+    try:
+        released_pos = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM mrp_purchase_orders ORDER BY created_at DESC LIMIT 50").fetchall()
+        ]
+    except sqlite3.OperationalError as exc:
+        _LOG.debug("mrp_engine mrp_purchase_orders not yet present: %s", exc)
+
+    need_items = [x for x in items if x["suggested_order_qty"] > 0]
+    return {
+        "as_of_date": as_of_dt.isoformat(),
+        "horizon_days": eff_horizon,
+        "scrap_pct": scrap_pct,
+        "qa_hold_days": qa_hold_days,
+        "mo_count": len(open_mos),
+        "planned_order_count": len(pl_orders),
+        "weeks": week_buckets,
+        "summary": {
+            "total_materials": len(items),
+            "need_order_count": len(need_items),
+            "overdue_count": sum(1 for x in need_items if x["urgency"] == "今日必下"),
+            "this_week_count": sum(1 for x in need_items if x["urgency"] == "本周下单"),
+            "future_count": sum(1 for x in need_items if x["urgency"] == "未来排期"),
+            "total_est_spend_yuan": round(sum(float(x["est_amount_yuan"]) for x in need_items), 0),
+            "released_po_count": sum(1 for p in released_pos if str(p.get("status")) == "已下达"),
+        },
+        "items": items,
+        "released_pos": released_pos,
+    }
+
+
+def release_mrp_purchase_orders(
+    conn: sqlite3.Connection,
+    *,
+    items: list[dict[str, Any]],
+    actor: str = "物控计划员",
+) -> dict[str, Any]:
+    """一键下发采购请购单并闭环回写 material_inventory.in_transit / eta_date。"""
+    if not items:
+        raise ValueError("请选择至少一项待采购原料")
+    _ensure_po_table(conn)
+    ts = now_iso()
+    as_of_raw = get_as_of_date(conn)
+    try:
+        as_of_dt = date.fromisoformat(str(as_of_raw)[:10])
+    except ValueError:
+        as_of_dt = date.today()
+
+    created: list[dict[str, Any]] = []
+    for raw in items:
+        mid = str(raw.get("material_id") or "").strip().upper()
+        qty = float(raw.get("order_qty") or raw.get("suggested_order_qty") or 0.0)
+        if not mid or qty <= 0:
+            raise ValueError(f"无效采购项：material_id={mid!r}, qty={qty}")
+        mrow = conn.execute("SELECT * FROM material_inventory WHERE material_id = ?", (mid,)).fetchone()
+        if mrow is None:
+            raise ValueError(f"原料主数据不存在：{mid}")
+        md = dict(mrow)
+        lead_days = max(1, int(md.get("lead_time_days") or 7))
+        eta_str = str(raw.get("eta_date") or (as_of_dt + timedelta(days=lead_days)).isoformat())[:10]
+        need_str = str(raw.get("need_by_date") or eta_str)[:10]
+        rel_str = str(raw.get("order_release_date") or as_of_dt.isoformat())[:10]
+        unit_cost = float(raw.get("unit_cost") or _estimate_material_unit_cost(str(md.get("material_type") or ""), str(md.get("unit") or "kg")))
+        est_amt = round(qty * unit_cost, 0)
+        po_id = f"PO-{as_of_dt.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+        impacted = str(raw.get("impacted_mos") or "")
+
+        conn.execute(
+            """
+            INSERT INTO mrp_purchase_orders
+            (po_id, material_id, material_name, supplier, order_qty, unit, unit_cost, est_amount,
+             need_by_date, order_release_date, eta_date, status, impacted_mos, actor, created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,'已下达',?,?,?,?)
+            """,
+            (
+                po_id,
+                mid,
+                str(md.get("material_name") or mid),
+                str(md.get("supplier") or ""),
+                round(qty, 1),
+                str(md.get("unit") or "kg"),
+                unit_cost,
+                est_amt,
+                need_str,
+                rel_str,
+                eta_str,
+                impacted,
+                actor,
+                ts,
+                ts,
+            ),
+        )
+        conn.execute(
+            """
+            UPDATE material_inventory
+            SET in_transit = COALESCE(in_transit, 0) + ?,
+                eta_date = CASE WHEN COALESCE(eta_date, '') = '' OR eta_date > ? THEN ? ELSE eta_date END
+            WHERE material_id = ?
+            """,
+            (round(qty, 1), eta_str, eta_str, mid),
+        )
+        created.append(
+            {
+                "po_id": po_id,
+                "material_id": mid,
+                "material_name": str(md.get("material_name") or mid),
+                "order_qty": round(qty, 1),
+                "unit": str(md.get("unit") or "kg"),
+                "eta_date": eta_str,
+                "est_amount": est_amt,
+                "status": "已下达",
+            }
+        )
+
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="MRP采购单下发回写",
+        target_obj=f"{len(created)} 张 PO ({','.join(c['po_id'] for c in created[:3])})",
+        before_val="待下发请购",
+        after_val=f"已下达并回写在途（合计估算 ¥{sum(c['est_amount'] for c in created):,.0f}）",
+        approval_status="已下达",
+    )
+    bump_write_version(conn)
+    return {"created_count": len(created), "created_pos": created}
+
+
+def cancel_mrp_purchase_order(
+    conn: sqlite3.Connection,
+    *,
+    po_id: str,
+    actor: str = "物控计划员",
+) -> dict[str, Any]:
+    """撤销已下达 MRP 采购单并精确回滚 material_inventory.in_transit。"""
+    _ensure_po_table(conn)
+    row = conn.execute("SELECT * FROM mrp_purchase_orders WHERE po_id = ?", (po_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"未找到采购单：{po_id}")
+    if str(row["status"]) != "已下达":
+        raise ValueError(f"采购单 {po_id} 当前状态为「{row['status']}」，无法重复撤销")
+    qty = float(row["order_qty"] or 0.0)
+    mid = str(row["material_id"])
+    ts = now_iso()
+    conn.execute("UPDATE mrp_purchase_orders SET status = '已撤销', updated_at = ? WHERE po_id = ?", (ts, po_id))
+    conn.execute(
+        "UPDATE material_inventory SET in_transit = MAX(0, COALESCE(in_transit, 0) - ?) WHERE material_id = ?",
+        (qty, mid),
+    )
+    append_audit(
+        conn,
+        actor=actor,
+        action_type="撤销MRP采购单",
+        target_obj=f"{po_id} ({mid})",
+        before_val=f"已下达 {qty:,.1f}",
+        after_val="已撤销并回滚在途",
+        approval_status="已撤销",
+    )
+    bump_write_version(conn)
+    return {"po_id": po_id, "material_id": mid, "reverted_qty": qty, "status": "已撤销"}

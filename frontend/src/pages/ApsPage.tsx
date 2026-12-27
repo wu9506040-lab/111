@@ -66,6 +66,7 @@ import ActiveFeaturesStrip from '../components/ActiveFeaturesStrip';
 import { ApsPeggingDrawer } from '../components/aps/ApsPeggingDrawer';
 import { ApsEquipmentDowntimeModal } from '../components/aps/ApsEquipmentDowntimeModal';
 import { ApsDispatchModal } from '../components/aps/ApsDispatchModal';
+import CtpEvaluatorModal from '../components/aps/CtpEvaluatorModal';
 
 export default function ApsPage() {
   const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
@@ -103,6 +104,8 @@ export default function ApsPage() {
   const [rippleMoIds, setRippleMoIds] = useState<Set<string>>(() => new Set());
   const [smartBatchBusy, setSmartBatchBusy] = useState<boolean>(false);
   const [smartBatchOpen, setSmartBatchOpen] = useState<boolean>(false);
+  const [ctpOpen, setCtpOpen] = useState<boolean>(false);
+  const [firmPlannedBusy, setFirmPlannedBusy] = useState<boolean>(false);
   const [autonomyZones, setAutonomyZones] = useState<{
     green: { today_count: number; headline: string };
     yellow: { pending_count: number };
@@ -2971,6 +2974,15 @@ export default function ApsPage() {
           </button>
           <button
             type="button"
+            className="btn btn-xs btn-soft"
+            data-aps-ctp-btn="1"
+            onClick={() => setCtpOpen(true)}
+            title="一键穿透现货/原料/产线槽位与净增毛利，秒答急单能否接"
+          >
+            ⚡ 急单 CTP 秒答
+          </button>
+          <button
+            type="button"
             className="btn btn-xs"
             disabled={!canUndo || opBusy}
             title={canUndo ? `撤销：${lastUndoLabel}（快捷键 Ctrl+Z）` : '暂无可撤销操作'}
@@ -3334,6 +3346,38 @@ export default function ApsPage() {
               >
                 {ganttFocusMode ? '✕ 退出专注' : '⛶ 专注甘特图'}
               </button>
+              {(() => {
+                const plannedIds = allJobs
+                  .filter((j) => j.order_type === 'planned_forecast' || String(j.mo_id).startsWith('PL-'))
+                  .map((j) => String(j.mo_id));
+                if (plannedIds.length === 0) return null;
+                return (
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-primary"
+                    data-aps-firm-planned="1"
+                    disabled={firmPlannedBusy || opBusy}
+                    onClick={async () => {
+                      setFirmPlannedBusy(true);
+                      try {
+                        const res = await apiPost<{ firmed_count: number; skipped_existing: number; total_firmed_qty: number }>(
+                          '/aps/planned-orders/firm',
+                          { mo_ids: plannedIds, factory: factory || 'all', horizon_days: horizonDays, actor: currentUser?.display_name || '排程主管' },
+                        );
+                        pushToast('ok', `已将 ${res.firmed_count} 笔预排单下发为正式工单（合计 ${fmtNum(res.total_firmed_qty, 0)} ${_uom}${res.skipped_existing > 0 ? `，跳过已存在 ${res.skipped_existing} 笔` : ''}）`);
+                        refreshAll();
+                      } catch (e: unknown) {
+                        pushToast('err', `下发预排转工单失败：${e instanceof Error ? e.message : '未知错误'}`);
+                      } finally {
+                        setFirmPlannedBusy(false);
+                      }
+                    }}
+                    title="将当前视图内的月度预测滚动预排单（PL-*）一键确认下发为正式工单（MO-*）"
+                  >
+                    {firmPlannedBusy ? '下发中…' : `✓ 下发预排转工单 (${plannedIds.length})`}
+                  </button>
+                );
+              })()}
             </div>
             <div className="v149-gantt-head-right">
               <button
@@ -4773,6 +4817,14 @@ export default function ApsPage() {
         busy={opBusy}
         onClose={() => setCreateDtOpen(false)}
         onSubmit={(p) => { void handleCreateDowntime(p); }}
+      />
+
+      {/* 急单 CTP 穿透评估弹窗 */}
+      <CtpEvaluatorModal
+        open={ctpOpen}
+        onClose={() => setCtpOpen(false)}
+        skus={effectiveData?.available_skus ?? []}
+        onCommitted={() => refreshAll()}
       />
 
       {/* 新增工单 / 急单插队弹窗 */}

@@ -803,6 +803,28 @@ def _ensure_v32_schema_and_indexes(conn: Any) -> None:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS mrp_purchase_orders (
+            po_id              TEXT PRIMARY KEY,
+            material_id        TEXT NOT NULL,
+            material_name      TEXT NOT NULL DEFAULT '',
+            supplier           TEXT NOT NULL DEFAULT '',
+            order_qty          REAL NOT NULL DEFAULT 0.0,
+            unit               TEXT NOT NULL DEFAULT 'kg',
+            unit_cost          REAL NOT NULL DEFAULT 0.0,
+            est_amount         REAL NOT NULL DEFAULT 0.0,
+            need_by_date       TEXT NOT NULL DEFAULT '',
+            order_release_date TEXT NOT NULL DEFAULT '',
+            eta_date           TEXT NOT NULL DEFAULT '',
+            status             TEXT NOT NULL DEFAULT '已下达',
+            impacted_mos       TEXT NOT NULL DEFAULT '',
+            actor              TEXT NOT NULL DEFAULT '',
+            created_at         TEXT NOT NULL DEFAULT '',
+            updated_at         TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
 
     v1254_indexes = [
         ("ix_sales_history_cat_wk", "sales_history", "category, week_start"),

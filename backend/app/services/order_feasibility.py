@@ -526,7 +526,97 @@ def evaluate_order_feasibility(
         else None
     )
 
-    # 4. 综合判定与销售回复话术（动态单位）
+    # 4. 综合判定、财务净增毛利测算与兼容产线槽位穿透（CTP）
+    unit_price = float(sku_row["unit_price"] or 0.0) if "unit_price" in sku_row.keys() else 0.0
+    unit_cost = float(sku_row["unit_cost"] or 0.0) if "unit_cost" in sku_row.keys() else 0.0
+    if unit_price <= 0:
+        unit_price = 60.0
+    if unit_cost <= 0:
+        unit_cost = round(unit_price * 0.72, 2)
+    delay_cost_per_case = float(policy.get("delay_cost_per_case", 7.5) or 7.5)
+    order_revenue = round(qty * unit_price, 1)
+    base_gross_profit = round(qty * max(0.0, unit_price - unit_cost), 1)
+    best_opt = (sim.get("options") or [{}])[0] if sim else {}
+    extra_prod_cost = float(best_opt.get("cost_impact") or 0.0) if need_produce_qty > 0 else 0.0
+    raw_affected = (sim.get("affected_mos") or []) if sim else []
+    displaced_orders: list[dict[str, Any]] = []
+    for am in raw_affected:
+        if isinstance(am, dict):
+            displaced_orders.append(
+                {
+                    "mo_id": str(am.get("mo_id") or ""),
+                    "sku_name": str(am.get("sku_name") or ""),
+                    "orig_due_date": str(am.get("orig_due_date") or am.get("due_date") or ""),
+                    "delay_days": int(am.get("delay_days") or 1),
+                    "plan_qty": round(float(am.get("plan_qty") or am.get("qty") or 0.0), 0),
+                }
+            )
+    displaced_penalty = round(
+        sum(float(d["plan_qty"]) * delay_cost_per_case * max(1, int(d["delay_days"])) * 0.25 for d in displaced_orders),
+        1,
+    )
+    net_incremental_profit = round(base_gross_profit - extra_prod_cost - displaced_penalty, 1)
+
+    compatible_lines: list[dict[str, Any]] = []
+    try:
+        from backend.app.services import rate_resolver
+
+        rctx = rate_resolver.load_effective_rates(conn, factory="all")
+        for cl in (rctx.get("by_sku") or {}).get(sku_id, []):
+            eff_r = max(1.0, float(cl.get("effective_rate") or 60.0))
+            compatible_lines.append(
+                {
+                    "line_code": str(cl["line_code"]),
+                    "line_name": str(cl["line_name"]),
+                    "factory_code": str(cl["factory_code"]),
+                    "is_primary": bool(cl["is_primary"]),
+                    "effective_rate": round(eff_r, 1),
+                    "est_hours": round(need_produce_qty / eff_r, 1) if need_produce_qty > 0 else 0.0,
+                }
+            )
+    except Exception:
+        compatible_lines = []
+
+    if need_produce_qty <= 0:
+        earliest_promise_date = due_date
+        rec_code = "accept"
+        rec_text = f"建议直发接单：预计净增毛利 {ccy}{net_incremental_profit:,.0f}（0 加班换线成本，0 挤占工单）"
+    elif shortage_items:
+        if latest_eta:
+            try:
+                earliest_promise_date = (date.fromisoformat(latest_eta[:10]) + timedelta(days=2)).isoformat()
+            except ValueError:
+                earliest_promise_date = due_date
+            rec_text = f"建议协商顺延至 {earliest_promise_date}（缺料约束；现货可先发 {from_stock_qty:,.0f} {unit}）"
+        else:
+            earliest_promise_date = due_date
+            rec_text = f"缺料拦截：无在途采购覆盖，须采购紧急锁料（现货可先发 {from_stock_qty:,.0f} {unit}）"
+        rec_code = "negotiate_delay"
+    elif net_incremental_profit >= 0:
+        earliest_promise_date = str(best_opt.get("promised_date") or due_date)
+        rec_code = "accept" if extra_prod_cost <= 2000 else "accept_with_surcharge"
+        rec_text = (
+            f"建议接单：预计净增毛利 {ccy}{net_incremental_profit:,.0f}"
+            f"（毛利 {ccy}{base_gross_profit:,.0f} − 加班换线 {ccy}{extra_prod_cost:,.0f} − 挤占罚金 {ccy}{displaced_penalty:,.0f}）"
+        )
+    else:
+        earliest_promise_date = str(best_opt.get("promised_date") or due_date)
+        rec_code = "negotiate_delay"
+        rec_text = f"警惕亏损急单：预计净利 {ccy}{net_incremental_profit:,.0f}，建议加价或延后至常规班次"
+
+    financial_verdict = {
+        "unit_price": round(unit_price, 2),
+        "unit_cost": round(unit_cost, 2),
+        "order_revenue": order_revenue,
+        "base_gross_profit": base_gross_profit,
+        "extra_prod_cost": round(extra_prod_cost, 1),
+        "displaced_penalty": displaced_penalty,
+        "net_incremental_profit": net_incremental_profit,
+        "earliest_promise_date": earliest_promise_date,
+        "recommendation_code": rec_code,
+        "recommendation_text": rec_text,
+    }
+
     if need_produce_qty <= 0:
         verdict = "可直接接单（成品现货直发）"
         verdict_level = "green"
@@ -549,10 +639,8 @@ def evaluate_order_feasibility(
             f"目前受物料制约：{top_short}{alt_tip}。{eta_tip}，请销售与客户确认是否先发 {from_stock_qty:,.0f} {unit}。"
         )
     else:
-        best_opt = (sim.get("options") or [{}])[0] if sim else {}
-        extra_cost = float(best_opt.get("cost_impact") or 0.0)
-        affected_cnt = len(sim.get("affected_mos") or []) if sim else 0
-        if extra_cost <= 2000 and affected_cnt == 0:
+        affected_cnt = len(displaced_orders)
+        if extra_cost_check := extra_prod_cost <= 2000 and affected_cnt == 0:
             verdict = "可直接接单（物料齐套且产线余量充足）"
             verdict_level = "green"
         else:
@@ -562,13 +650,16 @@ def evaluate_order_feasibility(
             f"【{customer} 急单回复】{sku_name}（{sku_id}）{qty:,.0f} {unit}物料齐套，可安排 {due_date} 交付！"
             f"（现货直供 {from_stock_qty:,.0f} {unit} + 需新产 {need_produce_qty:,.0f} {unit}，主产线 {main_line}，"
             f"推荐方案：{best_opt.get('name') or best_opt.get('option_name') or 'W1拆批插入'}，"
-            f"预计新增成本 {ccy}{extra_cost:,.0f}，影响现有工单 {affected_cnt} 张，确认利润空间后可走模拟推演下发。）"
+            f"预计新增成本 {ccy}{extra_prod_cost:,.0f}，影响现有工单 {affected_cnt} 张，确认利润空间后可走模拟推演下发。）"
         )
 
     return {
         "parsed": {**parsed, "sku_id": sku_id, "sku_name": sku_name, "main_line": main_line, "qty": qty, "unit": unit, "due_date": due_date},
         "verdict": verdict,
         "verdict_level": verdict_level,
+        "financial_verdict": financial_verdict,
+        "compatible_lines": compatible_lines,
+        "displaced_orders": displaced_orders,
         "inventory_check": {
             "total_on_hand": round(total_on_hand, 1),
             "in_transit": round(total_in_transit, 1),

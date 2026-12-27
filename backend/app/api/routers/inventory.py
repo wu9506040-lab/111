@@ -468,3 +468,71 @@ def api_inventory_truth_near_expiry_scan(
                 actor=str(p.get("actor") or _user.get("display_name") or "临期闭环引擎"),
             )
         )
+
+
+class MrpReleaseReq(BaseModel):
+    items: list[dict[str, Any]]
+    actor: str = "物控计划员"
+
+
+@router.get("/mrp/time-phased")
+def api_mrp_time_phased(
+    factory: str = Query(default="all"),
+    horizon_days: int = Query(default=30, ge=14, le=90),
+) -> dict[str, Any]:
+    """时序 MRP 逐周原料净需求、MOQ 建议下单量与最晚下单日（物理只读）。"""
+    from backend.app.services import mrp_engine
+
+    with db_read_session() as conn:
+        return ok(mrp_engine.compute_time_phased_mrp(conn, factory=factory, horizon_days=horizon_days))
+
+
+@router.post("/mrp/requisitions/release")
+def api_mrp_release_pos(
+    body: MrpReleaseReq,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    """一键下发采购单并闭环回写在途库存与 ETA。"""
+    from backend.app.services import mrp_engine
+
+    try:
+        with db_session() as conn:
+            return ok(mrp_engine.release_mrp_purchase_orders(conn, items=body.items, actor=body.actor))
+    except ValueError as exc:
+        return err("MRP_RELEASE_ERROR", str(exc), 422)
+
+
+@router.post("/mrp/requisitions/{po_id}/cancel")
+def api_mrp_cancel_po(
+    po_id: str,
+    payload: dict[str, Any] | None = None,
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
+) -> Any:
+    """撤销已下发采购单并精确回滚在途库存。"""
+    from backend.app.services import mrp_engine
+
+    p = payload or {}
+    try:
+        with db_session() as conn:
+            return ok(
+                mrp_engine.cancel_mrp_purchase_order(
+                    conn,
+                    po_id=po_id,
+                    actor=str(p.get("actor") or _user.get("display_name") or "物控计划员"),
+                )
+            )
+    except ValueError as exc:
+        return err("MRP_CANCEL_ERROR", str(exc), 422)
+
+
+@router.get("/inventory/fefo-allocation")
+def api_inventory_fefo_allocation(
+    factory: str = Query(default="all"),
+    sku_id: str | None = Query(default=None),
+    limit: int = Query(default=120, ge=10, le=500),
+) -> dict[str, Any]:
+    """成品批次 FEFO（先到期先出）× 渠道效期分层分货建议（物理只读）。"""
+    from backend.app.services import fg_fefo
+
+    with db_read_session() as conn:
+        return ok(fg_fefo.get_fefo_channel_allocation(conn, factory=factory, sku_id=sku_id, limit=limit))

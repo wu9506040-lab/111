@@ -126,6 +126,93 @@ function isJobQms(j: KittingJob): boolean {
   return Number(j.qms_quarantined_qty || 0) > 0;
 }
 
+interface MrpItemRow {
+  material_id: string;
+  material_name: string;
+  supplier: string;
+  unit: string;
+  unit_cost: number;
+  on_hand: number;
+  in_transit: number;
+  safety_stock: number;
+  moq: number;
+  lead_time_days: number;
+  total_gross_req: number;
+  min_ending_pab: number;
+  net_shortage: number;
+  suggested_order_qty: number;
+  est_amount_yuan: number;
+  need_by_date: string;
+  order_release_date: string;
+  urgency: string;
+  impacted_orders: Array<{ mo_id: string; week: string; req_qty: number }>;
+}
+
+interface MrpPayload {
+  as_of_date: string;
+  horizon_days: number;
+  scrap_pct: number;
+  qa_hold_days: number;
+  mo_count: number;
+  planned_order_count: number;
+  summary: {
+    total_materials: number;
+    need_order_count: number;
+    overdue_count: number;
+    this_week_count: number;
+    future_count: number;
+    total_est_spend_yuan: number;
+    released_po_count: number;
+  };
+  items: MrpItemRow[];
+  released_pos: Array<{
+    po_id: string;
+    material_id: string;
+    material_name: string;
+    supplier: string;
+    order_qty: number;
+    unit: string;
+    est_amount: number;
+    eta_date: string;
+    status: string;
+  }>;
+}
+
+interface FefoTier {
+  tier_code: string;
+  tier_name: string;
+  lot_count: number;
+  qty: number;
+  value_yuan: number;
+  color: string;
+}
+
+interface FefoAllocationPayload {
+  enabled: boolean;
+  as_of_date?: string;
+  summary: {
+    total_lots: number;
+    total_qty: number;
+    fefo_urgent_lots: number;
+    avoided_scrap_yuan: number;
+  };
+  tiers: FefoTier[];
+  lots: Array<{
+    lot_id: string;
+    lot_no: string;
+    sku_id: string;
+    sku_name: string;
+    warehouse_name: string;
+    expire_date: string;
+    remaining_days: number;
+    remaining_pct: number;
+    qty: number;
+    tier_code: string;
+    tier_name: string;
+    dispatch_advice: string;
+  }>;
+}
+
 const STOCK_PAGE_SIZE = 20;
 
 export default function InventoryKittingPage() {
@@ -157,15 +244,66 @@ export default function InventoryKittingPage() {
   const [loading, setLoading] = useState(true);
   const [skuSearch, setSkuSearch] = useState(() => searchParams.get('sku') || '');
   const [kitFilter, setKitFilter] = useState<'all' | 'shortage' | 'partial' | 'qms' | 'ok'>('all');
-  const [rightTab, setRightTab] = useState<'materials' | 'expiry' | 'qms' | 'lots' | 'stock'>(() => {
+  const [rightTab, setRightTab] = useState<'materials' | 'expiry' | 'qms' | 'lots' | 'stock' | 'mrp' | 'fefo'>(() => {
     const t = searchParams.get('tab');
-    if (t === 'materials' || t === 'expiry' || t === 'qms' || t === 'lots' || t === 'stock') return t;
+    if (t === 'materials' || t === 'expiry' || t === 'qms' || t === 'lots' || t === 'stock' || t === 'mrp' || t === 'fefo') return t;
     return 'materials';
   });
+  const [mrpData, setMrpData] = useState<MrpPayload | null>(null);
+  const [mrpBusyId, setMrpBusyId] = useState<string>('');
+  const [fefoAlloc, setFefoAlloc] = useState<FefoAllocationPayload | null>(null);
+
+  useEffect(() => {
+    const fq = encodeURIComponent(factory || 'all');
+    apiGet<MrpPayload>(`/mrp/time-phased?factory=${fq}&horizon_days=30`)
+      .then((res) => setMrpData(res || null))
+      .catch(() => setMrpData(null));
+    apiGet<FefoAllocationPayload>(`/inventory/fefo-allocation?factory=${fq}&limit=80`)
+      .then((res) => setFefoAlloc(res || null))
+      .catch(() => setFefoAlloc(null));
+  }, [factory, refreshTick]);
+
+  async function handleReleaseMrpPo(row: MrpItemRow) {
+    setMrpBusyId(row.material_id);
+    try {
+      await apiPost('/mrp/requisitions/release', {
+        items: [{
+          material_id: row.material_id,
+          order_qty: row.suggested_order_qty,
+          need_by_date: row.need_by_date,
+          order_release_date: row.order_release_date,
+          unit_cost: row.unit_cost,
+          impacted_mos: row.impacted_orders.map((o) => o.mo_id).join(','),
+        }],
+        actor: currentUser?.display_name || '物控计划员',
+      });
+      pushToast('ok', `已下发采购单：${row.material_name} ${fmtNum(row.suggested_order_qty, 0)} ${row.unit}，已回写在途库存`);
+      refreshAll();
+    } catch (e: unknown) {
+      pushToast('err', `下发采购单失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setMrpBusyId('');
+    }
+  }
+
+  async function handleCancelMrpPo(poId: string) {
+    setMrpBusyId(poId);
+    try {
+      await apiPost(`/mrp/requisitions/${encodeURIComponent(poId)}/cancel`, {
+        actor: currentUser?.display_name || '物控计划员',
+      });
+      pushToast('ok', `已撤销采购单 ${poId} 并精确回滚在途库存`);
+      refreshAll();
+    } catch (e: unknown) {
+      pushToast('err', `撤销失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setMrpBusyId('');
+    }
+  }
 
   useEffect(() => {
     const t = searchParams.get('tab');
-    if (t === 'materials' || t === 'expiry' || t === 'qms' || t === 'lots' || t === 'stock') {
+    if (t === 'materials' || t === 'expiry' || t === 'qms' || t === 'lots' || t === 'stock' || t === 'mrp' || t === 'fefo') {
       setRightTab(t);
     }
     const skuParam = searchParams.get('sku');
@@ -585,7 +723,7 @@ export default function InventoryKittingPage() {
               ))}
             </div>
           </div>
-          <div className="v136-card-scroll">
+          <div className="v136-card-scroll" style={{ overflowX: 'auto' }}>
             <table className="v136-table">
               <thead>
                 <tr>
@@ -652,27 +790,37 @@ export default function InventoryKittingPage() {
         </div>
 
         <div className="v136-card">
-          <div className="v136-card-head">
-            <h3>原料缺料 / 效期红线 / 质检放行 / 成品水位</h3>
-            <div className="seg-group">
+          <div className="v136-card-head" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+            <h3 style={{ margin: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              原料缺料 / 效期红线 / 质检放行 / 时序 MRP / FEFO 分货
+            </h3>
+            <div className="seg-group" style={{ flexWrap: 'wrap', gap: 4 }}>
               <button type="button" className={`seg-btn ${rightTab === 'materials' ? 'active' : ''}`} onClick={() => setRightTab('materials')}>
                 风险原料 ({riskMaterials.length})
               </button>
               <button type="button" className={`seg-btn ${rightTab === 'expiry' ? 'active' : ''}`} onClick={() => setRightTab('expiry')}>
-                临期效期 ({filteredExpiryRows.length})
+                临期 ({filteredExpiryRows.length})
               </button>
               <button type="button" className={`seg-btn ${rightTab === 'qms' ? 'active' : ''}`} onClick={() => setRightTab('qms')}>
-                质检隔离 ({qmsLots.length})
+                质检 ({qmsLots.length})
               </button>
               <button type="button" className={`seg-btn ${rightTab === 'lots' ? 'active' : ''}`} data-inv-tab="lots" onClick={() => setRightTab('lots')}>
-                批次放行门禁
+                放行门禁
               </button>
               <button type="button" className={`seg-btn ${rightTab === 'stock' ? 'active' : ''}`} onClick={() => setRightTab('stock')}>
-                成品水位 ({filteredInvRows.length})
+                成品 ({filteredInvRows.length})
               </button>
+              <button type="button" className={`seg-btn ${rightTab === 'mrp' ? 'active' : ''}`} data-inv-tab="mrp" onClick={() => setRightTab('mrp')}>
+                时序MRP ({mrpData?.summary.need_order_count ?? 0})
+              </button>
+              {fefoAlloc?.enabled !== false && (
+                <button type="button" className={`seg-btn ${rightTab === 'fefo' ? 'active' : ''}`} data-inv-tab="fefo" onClick={() => setRightTab('fefo')}>
+                  FEFO分货 ({fefoAlloc?.summary.total_lots ?? 0})
+                </button>
+              )}
             </div>
           </div>
-          <div className="v136-card-scroll">
+          <div className="v136-card-scroll" style={{ overflowX: 'auto' }}>
             {rightTab === 'materials' && (
               <table className="v136-table">
                 <thead>
@@ -840,6 +988,157 @@ export default function InventoryKittingPage() {
             {rightTab === 'lots' && (
               <div style={{ padding: 6 }} data-inv-lots-panel="1">
                 <SopEnterprisePanels mode="lots" />
+              </div>
+            )}
+
+            {rightTab === 'mrp' && (
+              <div style={{ padding: 6 }} data-inv-mrp-panel="1">
+                {mrpData && (
+                  <>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, marginBottom: 10 }}>
+                      <div style={{ padding: '8px 10px', borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca', fontSize: 12 }}>
+                        <div className="muted" style={{ fontSize: 11 }}>今日必下</div>
+                        <div className="tnum" style={{ fontWeight: 700, fontSize: 16, color: '#dc2626' }}>{mrpData.summary.overdue_count} 项</div>
+                      </div>
+                      <div style={{ padding: '8px 10px', borderRadius: 8, background: '#fffbeb', border: '1px solid #fde68a', fontSize: 12 }}>
+                        <div className="muted" style={{ fontSize: 11 }}>本周下单</div>
+                        <div className="tnum" style={{ fontWeight: 700, fontSize: 16, color: '#b45309' }}>{mrpData.summary.this_week_count} 项</div>
+                      </div>
+                      <div style={{ padding: '8px 10px', borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: 12 }}>
+                        <div className="muted" style={{ fontSize: 11 }}>覆盖工单 / 预排</div>
+                        <div className="tnum" style={{ fontWeight: 700, fontSize: 15 }}>{mrpData.mo_count} MO + {mrpData.planned_order_count} PL</div>
+                      </div>
+                      <div style={{ padding: '8px 10px', borderRadius: 8, background: '#eff6ff', border: '1px solid #bfdbfe', fontSize: 12 }}>
+                        <div className="muted" style={{ fontSize: 11 }}>建议采购金额</div>
+                        <div className="tnum" style={{ fontWeight: 700, fontSize: 16, color: '#1d4ed8' }}>¥{fmtNum(mrpData.summary.total_est_spend_yuan / 10000, 1)} 万</div>
+                      </div>
+                    </div>
+                    <table className="v136-table">
+                      <thead>
+                        <tr>
+                          <th style={{ whiteSpace: 'nowrap' }}>原料 / 供应商</th>
+                          <th className="num" style={{ whiteSpace: 'nowrap' }}>4周毛需 (含损耗{mrpData.scrap_pct}%)</th>
+                          <th className="num" style={{ whiteSpace: 'nowrap' }}>净缺口 / 建议下单</th>
+                          <th style={{ whiteSpace: 'nowrap' }}>最晚下单日</th>
+                          <th style={{ whiteSpace: 'nowrap' }}>紧迫度</th>
+                          <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {mrpData.items.filter((x) => x.suggested_order_qty > 0).slice(0, 25).map((r) => (
+                          <tr key={r.material_id}>
+                            <td>
+                              <div style={{ fontWeight: 600, fontSize: 12 }}>{r.material_name}</div>
+                              <div className="muted" style={{ fontSize: 11 }}>{r.material_id} · {r.supplier} · LT {r.lead_time_days}d · MOQ {fmtNum(r.moq, 0)}</div>
+                            </td>
+                            <td className="num tnum">{fmtNum(r.total_gross_req, 0)} {r.unit}</td>
+                            <td className="num tnum">
+                              <div style={{ color: '#dc2626', fontWeight: 600 }}>缺 {fmtNum(r.net_shortage, 0)}</div>
+                              <div style={{ fontSize: 11, color: '#1d4ed8' }}>下 {fmtNum(r.suggested_order_qty, 0)} {r.unit}</div>
+                            </td>
+                            <td className="tnum" style={{ fontSize: 12 }}>{r.order_release_date || '—'}</td>
+                            <td>
+                              <span className={`pill ${r.urgency === '今日必下' ? 'pill-err' : r.urgency === '本周下单' ? 'pill-warn' : 'pill-info'}`} style={{ fontSize: 10.5 }}>
+                                {r.urgency}
+                              </span>
+                            </td>
+                            <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                              <button
+                                type="button"
+                                className="btn btn-xs btn-primary"
+                                disabled={mrpBusyId === r.material_id}
+                                onClick={() => void handleReleaseMrpPo(r)}
+                              >
+                                {mrpBusyId === r.material_id ? '下发中…' : '下发PO'}
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {mrpData.released_pos.length > 0 && (
+                      <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px dashed #cbd5e1' }}>
+                        <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 4 }}>已下发采购单（{mrpData.released_pos.length}）</div>
+                        {mrpData.released_pos.slice(0, 6).map((po) => (
+                          <div key={po.po_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, padding: '3px 0' }}>
+                            <span><b>{po.po_id}</b> · {po.material_name} × {fmtNum(po.order_qty, 0)} {po.unit} · ETA {po.eta_date}</span>
+                            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                              <span className={`pill ${po.status === '已下达' ? 'pill-ok' : ''}`} style={{ fontSize: 10 }}>{po.status}</span>
+                              {po.status === '已下达' && (
+                                <button type="button" className="btn btn-xs" disabled={mrpBusyId === po.po_id} onClick={() => void handleCancelMrpPo(po.po_id)}>撤销</button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {rightTab === 'fefo' && (
+              <div style={{ padding: 6 }} data-inv-fefo-panel="1">
+                {fefoAlloc && fefoAlloc.enabled && (
+                  <>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, marginBottom: 10 }}>
+                      {fefoAlloc.tiers.map((t) => (
+                        <div
+                          key={t.tier_code}
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            border: '1px solid #e2e8f0',
+                            background: t.color === 'ok' ? '#ecfdf5' : t.color === 'info' ? '#eff6ff' : t.color === 'warn' ? '#fffbeb' : '#fef2f2',
+                            fontSize: 12,
+                          }}
+                        >
+                          <div style={{ fontSize: 11, color: '#334155', fontWeight: 600 }}>{t.tier_name}</div>
+                          <div className="tnum" style={{ fontWeight: 700, fontSize: 15, marginTop: 2 }}>{fmtNum(t.qty, 0)} {_uom}</div>
+                          <div className="muted" style={{ fontSize: 10.5 }}>{t.lot_count} 批 · ¥{fmtNum(t.value_yuan / 10000, 1)} 万</div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="muted" style={{ fontSize: 11.5, marginBottom: 6 }}>
+                      严格按到期日先后（FEFO）排列 · 未来 15 天即将跌出商超允收线：<b>{fefoAlloc.summary.fefo_urgent_lots}</b> 批 · 分层分货可挽回潜在报损 <b>¥{fmtNum(fefoAlloc.summary.avoided_scrap_yuan / 10000, 1)} 万</b>
+                    </div>
+                    <table className="v136-table">
+                      <thead>
+                        <tr>
+                          <th style={{ whiteSpace: 'nowrap' }}>批号 / 商品</th>
+                          <th style={{ whiteSpace: 'nowrap' }}>仓库</th>
+                          <th className="num" style={{ whiteSpace: 'nowrap' }}>剩余效期</th>
+                          <th className="num" style={{ whiteSpace: 'nowrap' }}>批量</th>
+                          <th style={{ whiteSpace: 'nowrap' }}>渠道分层 / 发货建议</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {fefoAlloc.lots.slice(0, 30).map((lt) => (
+                          <tr key={lt.lot_id}>
+                            <td>
+                              <div style={{ fontWeight: 600, fontSize: 12 }}>{lt.sku_name}</div>
+                              <div className="muted" style={{ fontSize: 11 }}>{lt.lot_no} · 到期 {lt.expire_date}</div>
+                            </td>
+                            <td style={{ fontSize: 12 }}>{lt.warehouse_name}</td>
+                            <td className="num tnum">
+                              <span style={{ fontWeight: 600, color: lt.remaining_pct < 50 ? '#dc2626' : lt.remaining_pct < 67 ? '#b45309' : '#047857' }}>
+                                {lt.remaining_pct}%
+                              </span>
+                              <div className="muted" style={{ fontSize: 10.5 }}>{lt.remaining_days} 天</div>
+                            </td>
+                            <td className="num tnum">{fmtNum(lt.qty, 0)} {_uom}</td>
+                            <td>
+                              <span className={`pill ${lt.tier_code === 'KA' ? 'pill-ok' : lt.tier_code === 'ECOM' ? 'pill-info' : lt.tier_code === 'CLEARANCE' ? 'pill-warn' : 'pill-err'}`} style={{ fontSize: 10.5 }}>
+                                {lt.tier_code === 'KA' ? 'KA商超' : lt.tier_code === 'ECOM' ? '电商优先' : lt.tier_code === 'CLEARANCE' ? '折扣清仓' : '红线拦截'}
+                              </span>
+                              <div className="muted" style={{ fontSize: 10.5, marginTop: 2 }}>{lt.dispatch_advice}</div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                )}
               </div>
             )}
 

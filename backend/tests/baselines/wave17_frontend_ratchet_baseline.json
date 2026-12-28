@@ -1,5 +1,5 @@
 {
-  "wave": "Wave 39 - ApsPage Gantt Swimlanes Extraction (ApsGanttSwimlanes.tsx)",
+  "wave": "Wave 40 - GlobalSimBar PK Panel Extraction (GlobalSimScenarioPkPanel.tsx)",
   "max_ts_any_hits": 0,
   "max_unmatched_api_endpoints": 0,
   "new_page_max_lines": 1200,
@@ -22,7 +22,7 @@
     "AutonomyBranchPanel.tsx": 942,
     "ChartUtils.tsx": 759,
     "EnterpriseRolloutPanel.tsx": 594,
-    "GlobalSimBar.tsx": 1584,
+    "GlobalSimBar.tsx": 1379,
     "InventoryWorkbench.tsx": 601,
     "OneScreenConfigHub.tsx": 787,
     "WeatherCenterDrawer.tsx": 800

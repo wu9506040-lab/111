@@ -1,12 +1,12 @@
 {
-  "wave": "Wave 35 - 103 Silent Exception Fixes (+2 stdlib logger lines on 10 services)",
+  "wave": "Wave 41 - consensus.py Promo Batch Extraction (consensus_promo_batch.py)",
   "new_service_max_lines": 1800,
   "service_line_ceilings": {
     "sop.py": 1899,
     "aps.py": 1754,
     "aps_closed_loop.py": 1660,
     "forecasting.py": 1541,
-    "consensus.py": 1979,
+    "consensus.py": 1817,
     "sandbox_engine.py": 1765,
     "core_loop.py": 1350,
     "cockpit.py": 1780,

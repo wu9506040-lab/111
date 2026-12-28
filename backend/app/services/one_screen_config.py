@@ -677,34 +677,30 @@ def save_one_screen_card(
         for fk, en in feat_patch.items():
             feature_registry.update_feature(conn, feature_key=fk, enabled=en, actor=actor)
     if sched_patch:
+        from backend.app.db.repositories import platform_ops_repo as _ops_repo
         autonomy_and_docs.ensure_autonomy_and_schedule_seeded(conn)
-        sets = []
-        vals: list[Any] = []
-        for sk, sv in sched_patch.items():
-            sets.append(f"{sk} = ?")
-            vals.append(1 if isinstance(sv, bool) and sv else (0 if isinstance(sv, bool) else sv))
+        s_fields: dict[str, Any] = {
+            sk: (1 if isinstance(sv, bool) and sv else (0 if isinstance(sv, bool) else sv))
+            for sk, sv in sched_patch.items()
+        }
         if "cadence" in sched_patch or "run_time" in sched_patch:
             cur_s = conn.execute("SELECT cadence, run_weekday, run_time, interval_hours FROM auto_plan_schedule WHERE id = 1").fetchone()
             eff_cad = str(sched_patch.get("cadence") or (cur_s["cadence"] if cur_s else "daily"))
             eff_wd = int(sched_patch.get("run_weekday") if sched_patch.get("run_weekday") is not None else (cur_s["run_weekday"] if cur_s else 0))
             eff_rt = str(sched_patch.get("run_time") or (cur_s["run_time"] if cur_s else "06:30"))
             eff_ih = int(sched_patch.get("interval_hours") or (cur_s["interval_hours"] if cur_s else 24))
-            nxt_run = autonomy_and_docs._compute_next_run(eff_cad, eff_wd, eff_rt, eff_ih)
-            sets.append("next_run_at = ?")
-            vals.append(nxt_run)
-        if sets:
-            vals.append(now_iso())
-            conn.execute(f"UPDATE auto_plan_schedule SET {', '.join(sets)}, updated_at = ? WHERE id = 1", tuple(vals))
+            s_fields["next_run_at"] = autonomy_and_docs._compute_next_run(eff_cad, eff_wd, eff_rt, eff_ih)
+        if s_fields:
+            _ops_repo.update_auto_plan_schedule_fields(conn, s_fields, updated_at=now_iso())
     if auto_patch:
+        from backend.app.db.repositories import platform_ops_repo as _ops_repo
         autonomy_and_docs.ensure_autonomy_and_schedule_seeded(conn)
-        sets = []
-        vals = []
-        for ak, av in auto_patch.items():
-            sets.append(f"{ak} = ?")
-            vals.append(1 if isinstance(av, bool) and av else (0 if isinstance(av, bool) else av))
-        if sets:
-            vals.append(now_iso())
-            conn.execute(f"UPDATE autonomy_policy SET {', '.join(sets)}, updated_at = ? WHERE id = 1", tuple(vals))
+        a_fields: dict[str, Any] = {
+            ak: (1 if isinstance(av, bool) and av else (0 if isinstance(av, bool) else av))
+            for ak, av in auto_patch.items()
+        }
+        if a_fields:
+            _ops_repo.update_autonomy_policy_fields(conn, a_fields, updated_at=now_iso())
 
     bump_write_version(conn)
     append_audit(

@@ -212,17 +212,20 @@ def create_change_request(
             conn, kind=kind, patch=patch, payload=payload,
             scenario=scenario, scope=scope, actor=actor, note=note, kpi_preview=kpi_preview,
         )
+        from backend.app.db.repositories import platform_ops_repo as _ops_repo
         if cr_no and cr_no != res.get("cr_no"):
-            conn.execute("UPDATE gov_change_requests SET cr_no = ? WHERE cr_no = ?", (cr_no, res["cr_no"]))
+            _ops_repo.rename_change_request_no(conn, str(res["cr_no"]), cr_no)
             res["cr_no"] = cr_no
         return res
+    from backend.app.db.repositories import platform_ops_repo as _ops_repo
     no = cr_no or config_center._next_cr_no(conn)
     if conn.execute("SELECT 1 FROM gov_change_requests WHERE cr_no = ?", (no,)).fetchone():
         raise ValueError(f"变更单 {no} 已存在")
-    conn.execute(
-        "INSERT INTO gov_change_requests (cr_no, created_at, scenario, scope, kpi_preview_json, status, actor, note) "
-        "VALUES (?,?,?,?,?,?,?,?)",
-        (no, now_iso(), scenario, scope, json.dumps(kpi_preview, ensure_ascii=False), "待审批", actor, note),
+    _ops_repo.insert_change_request_simple(
+        conn,
+        cr_no=no, created_at=now_iso(), scenario=scenario, scope=scope,
+        kpi_preview_json=json.dumps(kpi_preview, ensure_ascii=False),
+        status="待审批", actor=actor, note=note,
     )
     append_audit(
         conn, actor=actor, action_type="生成统一变更单", target_obj=no,

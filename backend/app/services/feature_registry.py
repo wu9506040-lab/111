@@ -604,18 +604,14 @@ def update_feature(
         ),
     )
     try:
-        conn.execute(
-            """
-            INSERT INTO audit_logs (actor, action, target, detail, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                actor or "计划员",
-                "feature_registry_update",
-                feature_key,
-                f"{meta['name']} -> enabled={new_enabled}, mode={new_mode}",
-                now_str,
-            ),
+        from backend.app.db.repositories import platform_ops_repo as _ops_repo
+        _ops_repo.insert_audit_log_simple(
+            conn,
+            actor=actor or "计划员",
+            action="feature_registry_update",
+            target=feature_key,
+            detail=f"{meta['name']} -> enabled={new_enabled}, mode={new_mode}",
+            created_at=now_str,
         )
     except Exception:
         pass
@@ -757,18 +753,14 @@ def apply_feature_preset(
             (1 if en else 0, md, actor or "管理员", now_str, fk),
         )
     try:
-        conn.execute(
-            """
-            INSERT INTO audit_logs (actor, action, target, detail, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                actor or "管理员",
-                "feature_preset_apply",
-                preset_key,
-                f"套用行业特征模板：{preset['name']}",
-                now_str,
-            ),
+        from backend.app.db.repositories import platform_ops_repo as _ops_repo
+        _ops_repo.insert_audit_log_simple(
+            conn,
+            actor=actor or "管理员",
+            action="feature_preset_apply",
+            target=preset_key,
+            detail=f"套用行业特征模板：{preset['name']}",
+            created_at=now_str,
         )
     except Exception:
         pass

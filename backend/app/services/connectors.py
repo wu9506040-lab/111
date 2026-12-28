@@ -242,36 +242,22 @@ def upsert_connector(
     enc_auth = security.encrypt_secret(auth_header) if auth_header.strip() else ""
 
     if connector_id and conn.execute("SELECT 1 FROM external_connectors WHERE connector_id = ?", (connector_id,)).fetchone():
-        if enc_auth:
-            conn.execute(
-                """
-                UPDATE external_connectors
-                SET name=?, system_type=?, direction=?, endpoint_url=?, auth_header_enc=?, target_table=?, schedule_cron=?, is_enabled=?
-                WHERE connector_id=?
-                """,
-                (clean_name, system_type, direction, clean_url, enc_auth, target_table, schedule_cron, 1 if is_enabled else 0, connector_id),
-            )
-        else:
-            conn.execute(
-                """
-                UPDATE external_connectors
-                SET name=?, system_type=?, direction=?, endpoint_url=?, target_table=?, schedule_cron=?, is_enabled=?
-                WHERE connector_id=?
-                """,
-                (clean_name, system_type, direction, clean_url, target_table, schedule_cron, 1 if is_enabled else 0, connector_id),
-            )
+        platform_ops_repo.update_external_connector(
+            conn, connector_id,
+            name=clean_name, system_type=system_type, direction=direction, endpoint_url=clean_url,
+            target_table=target_table, schedule_cron=schedule_cron, is_enabled=1 if is_enabled else 0,
+            auth_header_enc=enc_auth if enc_auth else None,
+        )
         cid = connector_id
     else:
         rows = conn.execute("SELECT connector_id FROM external_connectors").fetchall()
         nums = [int(m.group(1)) for r in rows if (m := re.search(r"CONN-CUST-(\d+)", str(r["connector_id"])))]
         cid = f"CONN-CUST-{max(nums, default=0) + 1:03d}"
-        conn.execute(
-            """
-            INSERT INTO external_connectors
-            (connector_id, name, system_type, direction, endpoint_url, auth_header_enc, target_table, schedule_cron, is_enabled, last_sync_at, last_status, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,'','就绪',?)
-            """,
-            (cid, clean_name, system_type, direction, clean_url, enc_auth, target_table, schedule_cron, 1 if is_enabled else 0, ts),
+        platform_ops_repo.insert_external_connector(
+            conn,
+            connector_id=cid, name=clean_name, system_type=system_type, direction=direction,
+            endpoint_url=clean_url, auth_header_enc=enc_auth, target_table=target_table,
+            schedule_cron=schedule_cron, is_enabled=1 if is_enabled else 0, created_at=ts,
         )
     append_audit(
         conn, actor=actor, action_type="配置外部系统连接器", target_obj=f"{cid} ({clean_name})",
@@ -384,9 +370,8 @@ def sync_connector(
             json.dumps(envelope, ensure_ascii=False)[:600], err_msg, elapsed_ms, ts,
         ),
     )
-    conn.execute(
-        "UPDATE external_connectors SET last_sync_at=?, last_status=? WHERE connector_id=?",
-        (ts, status_label, connector_id),
+    platform_ops_repo.update_external_connector_sync_status(
+        conn, connector_id, last_sync_at=ts, last_status=status_label
     )
     append_audit(
         conn, actor=actor, action_type="外部连接器同步", target_obj=f"{connector_id} ({log_id})",

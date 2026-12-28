@@ -39,13 +39,12 @@ def ensure_connectors_seeded(conn: sqlite3.Connection) -> None:
     ts = now_iso()
     for c in DEFAULT_CONNECTORS:
         if not conn.execute("SELECT 1 FROM external_connectors WHERE connector_id = ?", (c["connector_id"],)).fetchone():
-            conn.execute(
-                """
-                INSERT INTO external_connectors
-                (connector_id, name, system_type, direction, endpoint_url, auth_header_enc, target_table, schedule_cron, is_enabled, last_sync_at, last_status, created_at)
-                VALUES (?,?,?,?,?,'',?,?,?,'','就绪',?)
-                """,
-                (c["connector_id"], c["name"], c["system_type"], c["direction"], c["endpoint_url"], c["target_table"], c["schedule_cron"], c["is_enabled"], ts),
+            platform_ops_repo.insert_external_connector(
+                conn,
+                connector_id=c["connector_id"], name=c["name"], system_type=c["system_type"],
+                direction=c["direction"], endpoint_url=c["endpoint_url"], auth_header_enc="",
+                target_table=c["target_table"], schedule_cron=c["schedule_cron"],
+                is_enabled=c["is_enabled"], created_at=ts,
             )
 
 

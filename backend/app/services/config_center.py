@@ -126,11 +126,11 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
     # 清理历史演示假数据（只执行一次）
     if not _flag_done(conn, "v9_config_center_cleanup"):
         try:
-            conn.execute("DELETE FROM trace_spans WHERE span_id LIKE 'SPN-DEMO-%'")
+            platform_ops_repo.delete_demo_trace_spans(conn)
             conn.execute("DELETE FROM gov_shadow_runs")
             conn.execute("DELETE FROM gov_recon_daily")
             conn.execute("DELETE FROM gov_unit_conversions")
-            conn.execute("DELETE FROM gov_quarantine WHERE source_system IN ('WMS','ERP')")
+            platform_ops_repo.delete_quarantine_by_sources(conn, ("WMS", "ERP"))
             conn.execute("DELETE FROM gov_wms_stock WHERE source = 'WMS 每日3仓汇总回传'")
         except Exception as exc:
             _LOG.warning("ensure_config_center_schema v9_config_center_cleanup skipped: %s", exc)
@@ -139,14 +139,7 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
     # 历史沙箱签发的旧变更单没有可执行 Diff，统一归档留痕，避免在审批列表里出现「批准但无变化」
     if not _flag_done(conn, "v9_legacy_cr_archive"):
         try:
-            conn.execute(
-                """
-                UPDATE gov_change_requests
-                SET status='已归档',
-                    note=CASE WHEN COALESCE(note,'') LIKE '%历史记录%' THEN note ELSE COALESCE(note,'') || '（历史记录：无逐字段 Diff，仅留痕，不参与审批）' END
-                WHERE status='待审批' AND (diff_json IS NULL OR TRIM(diff_json) IN ('', '[]'))
-                """
-            )
+            platform_ops_repo.archive_legacy_change_requests(conn)
         except Exception as exc:
             _LOG.warning("ensure_config_center_schema v9_legacy_cr_archive skipped: %s", exc)
         _mark_done(conn, "v9_legacy_cr_archive")
@@ -1530,9 +1523,10 @@ def fix_quarantine_item(
             notes="修正内容未写库，隔离行保持待处置",
         )
         raise
-    conn.execute(
-        "UPDATE gov_quarantine SET status='已修正', resolved_at=?, fixed_json=?, resolved_by=? WHERE item_id=?",
-        (now_iso(), json.dumps({"raw": raw, "applied": applied}, ensure_ascii=False), actor, item_id),
+    platform_ops_repo.resolve_quarantine_item(
+        conn, item_id,
+        status="已修正", resolved_at=now_iso(), resolved_by=actor,
+        fixed_json=json.dumps({"raw": raw, "applied": applied}, ensure_ascii=False),
     )
     append_audit(
         conn, actor=actor, action_type="隔离区修正回写", target_obj=item_id,
@@ -1562,9 +1556,8 @@ def ignore_quarantine_item(conn: sqlite3.Connection, item_id: str, actor: str = 
     if row is None:
         raise ValueError(f"未找到隔离条目 {item_id}")
     next_status = "已忽略" if str(row["status"]) == "待处置" else str(row["status"])
-    conn.execute(
-        "UPDATE gov_quarantine SET status=?, resolved_at=?, resolved_by=? WHERE item_id=?",
-        (next_status, now_iso(), actor, item_id),
+    platform_ops_repo.resolve_quarantine_item(
+        conn, item_id, status=next_status, resolved_at=now_iso(), resolved_by=actor
     )
     append_audit(conn, actor=actor, action_type="隔离区忽略异常", target_obj=item_id, before_val=str(row["status"]), after_val=next_status, approval_status="已生效", notes=str(row["issue"])[:200])
     return {"item_id": item_id, "status": next_status, "message": f"{item_id} 已忽略（不写入主表）"}
@@ -1679,19 +1672,15 @@ def create_config_change_request(
     else:
         raise ValueError(f"不支持的变更单类型：{kind}")
     cr_no = _next_cr_no(conn)
-    conn.execute(
-        """
-        INSERT INTO gov_change_requests
-        (cr_no, created_at, scenario, scope, kpi_preview_json, status, actor, note,
-         kind, before_json, after_json, diff_json, payload_json, decided_by, decided_at, snapshot_id)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'','','')
-        """,
-        (
-            cr_no, now_iso(), scenario, scope, json.dumps(kpi_preview or {}, ensure_ascii=False),
-            "待审批", actor, note, kind,
-            json.dumps(before, ensure_ascii=False), json.dumps(after, ensure_ascii=False),
-            json.dumps(diff, ensure_ascii=False), json.dumps(patch if kind == "policy" else payload or {}, ensure_ascii=False),
-        ),
+    platform_ops_repo.insert_change_request_full(
+        conn,
+        cr_no=cr_no, created_at=now_iso(), scenario=scenario, scope=scope,
+        kpi_preview_json=json.dumps(kpi_preview or {}, ensure_ascii=False),
+        status="待审批", actor=actor, note=note, kind=kind,
+        before_json=json.dumps(before, ensure_ascii=False),
+        after_json=json.dumps(after, ensure_ascii=False),
+        diff_json=json.dumps(diff, ensure_ascii=False),
+        payload_json=json.dumps(patch if kind == "policy" else payload or {}, ensure_ascii=False),
     )
     append_audit(
         conn, actor=actor, action_type="提交统一变更单", target_obj=cr_no,
@@ -1785,9 +1774,8 @@ def approve_change_request(conn: sqlite3.Connection, cr_no: str, actor: str = "�
         snap_id = str(res.get("snapshot_id") or "")
         applied_note = f"已执行排程变更（工单 {p.get('mo_id')}）"
     ts = now_iso()
-    conn.execute(
-        "UPDATE gov_change_requests SET status='已批准', decided_by=?, decided_at=?, snapshot_id=? WHERE cr_no=?",
-        (actor, ts, snap_id, cr_no),
+    platform_ops_repo.decide_change_request(
+        conn, cr_no, status="已批准", decided_by=actor, decided_at=ts, snapshot_id=snap_id
     )
     append_audit(
         conn, actor=actor, action_type="批准统一变更单", target_obj=cr_no,
@@ -1806,9 +1794,8 @@ def reject_change_request(conn: sqlite3.Connection, cr_no: str, actor: str = "�
         raise ValueError(f"未找到变更单 {cr_no}")
     if str(row["status"]) != "待审批":
         raise ValueError(f"变更单 {cr_no} 当前状态为「{row['status']}」，不可重复审批")
-    conn.execute(
-        "UPDATE gov_change_requests SET status='已驳回', decided_by=?, decided_at=? WHERE cr_no=?",
-        (actor, now_iso(), cr_no),
+    platform_ops_repo.decide_change_request(
+        conn, cr_no, status="已驳回", decided_by=actor, decided_at=now_iso()
     )
     append_audit(
         conn, actor=actor, action_type="驳回统一变更单", target_obj=cr_no,

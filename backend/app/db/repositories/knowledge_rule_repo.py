@@ -105,3 +105,38 @@ def upsert_rule(
             str(notes),
         ),
     )
+
+
+# ── 2. kb_chunks (Wave 12) ───────────────────────────────────────────────────
+
+
+def delete_kb_chunks_by_doc(conn: sqlite3.Connection, doc_id: str) -> int:
+    cur = conn.execute("DELETE FROM kb_chunks WHERE doc_id = ?", (str(doc_id),))
+    return int(cur.rowcount or 0)
+
+
+def insert_kb_chunk(
+    conn: sqlite3.Connection,
+    *,
+    chunk_id: str,
+    doc_id: str,
+    filename: str,
+    section_title: str,
+    page_no: int,
+    chunk_index: int,
+    content: str,
+    keywords: str,
+    embedding_json: str,
+    created_at: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO kb_chunks
+        (chunk_id, doc_id, filename, section_title, page_no, chunk_index, content, keywords, embedding_json, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            str(chunk_id), str(doc_id), str(filename), str(section_title), int(page_no),
+            int(chunk_index), str(content), str(keywords), str(embedding_json), str(created_at),
+        ),
+    )

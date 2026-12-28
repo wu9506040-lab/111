@@ -430,7 +430,8 @@ def sync_and_distill_external_kb(
             doc_id = str(d.get("doc_id") or "")
             title = str(d.get("title") or doc_id)
             if verdict["action"] == "invalidate":
-                conn.execute("DELETE FROM kb_chunks WHERE doc_id = ?", (doc_id,))
+                from backend.app.db.repositories import knowledge_rule_repo as _kb_repo
+                _kb_repo.delete_kb_chunks_by_doc(conn, doc_id)
                 invalidated_docs.append(f"{doc_id} ({title})")
                 continue
             if not verdict["pass"]:

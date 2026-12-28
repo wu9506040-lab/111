@@ -903,16 +903,15 @@ def import_seed_workbooks(
             from backend.app.services.data_foundation import normalize_unit_text
 
             for r in rows:
-                conn.execute(
-                    """
-                    INSERT INTO audit_logs
-                    (logged_at, actor, action_type, target_obj, before_val, after_val, approval_status, notes)
-                    VALUES (?,?,?,?,?,?,?,?)
-                    """,
-                    (_str(r.get("时间")), _str(r.get("操作人")), _str(r.get("操作类型")),
-                     _str(r.get("对象")), normalize_unit_text(_str(r.get("变更前"))),
-                     normalize_unit_text(_str(r.get("变更后"))),
-                     _str(r.get("审批状态"), "已生效"), normalize_unit_text(_str(r.get("备注")))),
+                from backend.app.db.repositories import platform_ops_repo as _ops_repo
+                _ops_repo.insert_audit_log_imported(
+                    conn,
+                    logged_at=_str(r.get("时间")), actor=_str(r.get("操作人")),
+                    action_type=_str(r.get("操作类型")), target_obj=_str(r.get("对象")),
+                    before_val=normalize_unit_text(_str(r.get("变更前"))),
+                    after_val=normalize_unit_text(_str(r.get("变更后"))),
+                    approval_status=_str(r.get("审批状态"), "已生效"),
+                    notes=normalize_unit_text(_str(r.get("备注"))),
                 )
         counts["audit_logs"] = len(rows)
 
@@ -1072,52 +1071,14 @@ def record_quarantine_row(
     ts = now_iso()
     cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(gov_quarantine)").fetchall()}
     has_ext = "raw_json" in cols
-    exists = conn.execute("SELECT 1 FROM gov_quarantine WHERE item_id = ?", (item_id,)).fetchone()
-    if exists:
-        if has_ext:
-            conn.execute(
-                """
-                UPDATE gov_quarantine
-                SET detected_at = ?, source_system = ?, entity = ?, issue = ?, raw_value = ?,
-                    expected_value = ?, affected_rows = ?, owner = ?, note = ?, raw_json = ?,
-                    target_table = ?, batch_ref = ?, status = '待处置', resolved_at = '', fixed_json = ''
-                WHERE item_id = ?
-                """,
-                (ts, source_system, entity, issue, raw_value[:4000], expected_value[:300], affected_rows, owner, note[:500],
-                 raw_json[:8000], target_table, batch_ref, item_id),
-            )
-        else:
-            conn.execute(
-                """
-                UPDATE gov_quarantine
-                SET detected_at = ?, source_system = ?, entity = ?, issue = ?, raw_value = ?,
-                    expected_value = ?, affected_rows = ?, owner = ?, note = ?
-                WHERE item_id = ?
-                """,
-                (ts, source_system, entity, issue, raw_value[:500], expected_value[:300], affected_rows, owner, note[:500], item_id),
-            )
-    else:
-        if has_ext:
-            conn.execute(
-                """
-                INSERT INTO gov_quarantine
-                (item_id, detected_at, source_system, entity, issue, raw_value, expected_value,
-                 affected_rows, status, owner, note, resolved_at, raw_json, target_table, batch_ref)
-                VALUES (?,?,?,?,?,?,?,?, '待处置', ?, ?, '', ?, ?, ?)
-                """,
-                (item_id, ts, source_system, entity, issue, raw_value[:4000], expected_value[:300], affected_rows, owner, note[:500],
-                 raw_json[:8000], target_table, batch_ref),
-            )
-        else:
-            conn.execute(
-                """
-                INSERT INTO gov_quarantine
-                (item_id, detected_at, source_system, entity, issue, raw_value, expected_value,
-                 affected_rows, status, owner, note, resolved_at)
-                VALUES (?,?,?,?,?,?,?,?, '待处置', ?, ?, '')
-                """,
-                (item_id, ts, source_system, entity, issue, raw_value[:500], expected_value[:300], affected_rows, owner, note[:500]),
-            )
+    from backend.app.db.repositories import platform_ops_repo as _ops_repo
+    _ops_repo.upsert_quarantine_item(
+        conn,
+        item_id=item_id, detected_at=ts, source_system=source_system, entity=entity,
+        issue=issue, raw_value=raw_value, expected_value=expected_value,
+        affected_rows=affected_rows, owner=owner, note=note,
+        has_ext=has_ext, raw_json=raw_json, target_table=target_table, batch_ref=batch_ref,
+    )
     return item_id
 
 

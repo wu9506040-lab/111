@@ -105,13 +105,12 @@ def chunk_and_index_document(
         cid = f"CHK-{uuid.uuid4().hex[:10].upper()}"
         kws = " ".join(re.findall(r"[\u4e00-\u9fff]{2,6}|[A-Za-z0-9_-]{2,16}", clean)[:24])
         vec = compute_local_embedding(f"{cur_section} {clean}")
-        conn.execute(
-            """
-            INSERT INTO kb_chunks
-            (chunk_id, doc_id, filename, section_title, page_no, chunk_index, content, keywords, embedding_json, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?)
-            """,
-            (cid, doc_id, filename, cur_section[:60], page_no, idx, clean, kws, json.dumps(vec), ts),
+        from backend.app.db.repositories import knowledge_rule_repo as _kb_repo
+        _kb_repo.insert_kb_chunk(
+            conn,
+            chunk_id=cid, doc_id=doc_id, filename=filename, section_title=cur_section[:60],
+            page_no=page_no, chunk_index=idx, content=clean, keywords=kws,
+            embedding_json=json.dumps(vec), created_at=ts,
         )
         chunks.append({
             "chunk_id": cid,
@@ -125,7 +124,8 @@ def chunk_and_index_document(
         idx += 1
 
     # 幂等覆盖同 doc_id 旧切片
-    conn.execute("DELETE FROM kb_chunks WHERE doc_id = ?", (doc_id,))
+    from backend.app.db.repositories import knowledge_rule_repo as _kb_repo
+    _kb_repo.delete_kb_chunks_by_doc(conn, doc_id)
 
     for p in paragraphs:
         first_line = p.splitlines()[0].strip()

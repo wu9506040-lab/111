@@ -170,23 +170,13 @@ def record_span(
     pid = parent_span_id if parent_span_id is not None else _CURRENT_SPAN_ID.get()
     sid = span_id or f"SPN-{uuid.uuid4().hex[:10].upper()}"
     try:
-        conn.execute(
-            """
-            INSERT INTO trace_spans
-            (span_id, trace_id, parent_span_id, span_kind, name, status, started_at, elapsed_ms, attributes_json)
-            VALUES (?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                sid,
-                tid,
-                pid or "",
-                span_kind,
-                name[:120],
-                status,
-                now_iso(),
-                int(max(0, elapsed_ms)),
-                json.dumps(attributes or {}, ensure_ascii=False, default=str)[:20000],
-            ),
+        from backend.app.db.repositories import platform_ops_repo as _ops_repo
+        _ops_repo.insert_trace_span(
+            conn,
+            span_id=sid, trace_id=tid, parent_span_id=pid or "", span_kind=span_kind,
+            name=name[:120], status=status, started_at=now_iso(),
+            elapsed_ms=int(max(0, elapsed_ms)),
+            attributes_json=json.dumps(attributes or {}, ensure_ascii=False, default=str)[:20000],
         )
     except Exception:
         pass
@@ -313,9 +303,9 @@ MODULE_LABELS: dict[str, str] = {
 
 def purge_demo_traces(conn: Any) -> int:
     """清理历史演示 Trace（V9 起不生成任何虚构调用链，只保留真实执行证据）。"""
-    cur = conn.execute("DELETE FROM trace_spans WHERE span_id LIKE 'SPN-DEMO-%'")
+    from backend.app.db.repositories import platform_ops_repo as _ops_repo
     try:
-        return int(cur.rowcount or 0)
+        return _ops_repo.delete_demo_trace_spans(conn)
     except Exception:
         return 0
 

@@ -428,3 +428,516 @@ def set_plan_version_active(conn: sqlite3.Connection, version_id: str, is_active
         (int(is_active), str(version_id)),
     )
     return int(cur.rowcount or 0)
+
+
+# ── 7. audit_logs (Wave 12) ──────────────────────────────────────────────────
+
+
+def insert_audit_log_simple(
+    conn: sqlite3.Connection,
+    *,
+    actor: str,
+    action: str,
+    target: str,
+    detail: str,
+    created_at: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO audit_logs (actor, action, target, detail, created_at) VALUES (?, ?, ?, ?, ?)",
+        (str(actor), str(action), str(target), str(detail), str(created_at)),
+    )
+
+
+def insert_audit_log_imported(
+    conn: sqlite3.Connection,
+    *,
+    logged_at: str,
+    actor: str,
+    action_type: str,
+    target_obj: str,
+    before_val: str,
+    after_val: str,
+    approval_status: str,
+    notes: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO audit_logs
+        (logged_at, actor, action_type, target_obj, before_val, after_val, approval_status, notes)
+        VALUES (?,?,?,?,?,?,?,?)
+        """,
+        (
+            str(logged_at), str(actor), str(action_type), str(target_obj),
+            str(before_val), str(after_val), str(approval_status), str(notes),
+        ),
+    )
+
+
+# ── 8. auto_plan_schedule & autonomy_policy (Wave 12) ────────────────────────
+
+
+def seed_default_autonomy_policy(conn: sqlite3.Connection, *, updated_at: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO autonomy_policy
+        (id, autonomy_mode, auto_clean_low_risk, max_demand_total_delta_pct, max_aps_ot_cost_increase, auto_adopt_clean_factors,
+         auto_merge_delay_minutes, auto_merge_clock_mode, auto_merge_work_start, auto_merge_work_end, auto_merge_risk_ceiling,
+         revert_window_hours, max_auto_merges_per_day, trust_window_days, trust_min_samples, trust_adoption_threshold, updated_at)
+        VALUES (1, 'branch_confirm', 1, 12.0, 5000.0, 1, 120, 'work_hours_only', '08:30', '18:00', 'low_only', 48, 3, 14, 10, 0.90, ?)
+        """,
+        (str(updated_at),),
+    )
+
+
+def update_autonomy_policy_fields(
+    conn: sqlite3.Connection,
+    fields: Mapping[str, Any],
+    *,
+    updated_at: str,
+) -> int:
+    allowed = {str(r[1]) for r in conn.execute("PRAGMA table_info(autonomy_policy)").fetchall()} - {"id"}
+    clean_cols = [str(k) for k in fields.keys()]
+    invalid = [c for c in clean_cols if c not in allowed]
+    if invalid:
+        raise ValueError(f"autonomy_policy 非法更新列：{invalid}")
+    if not clean_cols:
+        return 0
+    set_sql = ", ".join(f"{c} = ?" for c in clean_cols)
+    vals = [fields[c] for c in clean_cols] + [str(updated_at)]
+    cur = conn.execute(f"UPDATE autonomy_policy SET {set_sql}, updated_at = ? WHERE id = 1", tuple(vals))
+    return int(cur.rowcount or 0)
+
+
+def seed_default_auto_plan_schedule(
+    conn: sqlite3.Connection,
+    *,
+    next_run_at: str,
+    updated_at: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO auto_plan_schedule
+        (id, is_enabled, cadence, run_weekday, run_time, run_times_json, run_weekdays_json, timezone,
+         interval_hours, factory, notify_mode, notify_time, quiet_hours_start, quiet_hours_end,
+         notify_channels_json, remind_before_auto_merge_minutes, escalate_after_minutes, escalate_target_role,
+         last_run_at, next_run_at, last_run_id, updated_at)
+        VALUES (1, 1, 'daily', 0, '06:30', '["06:30"]', '[1,2,3,4,5]', 'Asia/Shanghai',
+                24, 'all', 'scheduled_window', '08:30', '22:00', '08:00',
+                '["in_app"]', 30, 180, '管理层', '', ?, '', ?)
+        """,
+        (str(next_run_at), str(updated_at)),
+    )
+
+
+def enable_schedule_v15_1_upgrade(
+    conn: sqlite3.Connection,
+    *,
+    next_run_at: str,
+    updated_at: str,
+) -> int:
+    cur = conn.execute(
+        "UPDATE auto_plan_schedule SET is_enabled = 1, cadence = CASE WHEN cadence = 'weekly' THEN 'daily' ELSE cadence END, "
+        "next_run_at = CASE WHEN next_run_at = '' THEN ? ELSE next_run_at END, updated_at = ? WHERE id = 1",
+        (str(next_run_at), str(updated_at)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def update_auto_plan_schedule_fields(
+    conn: sqlite3.Connection,
+    fields: Mapping[str, Any],
+    *,
+    updated_at: str,
+) -> int:
+    allowed = {str(r[1]) for r in conn.execute("PRAGMA table_info(auto_plan_schedule)").fetchall()} - {"id"}
+    clean_cols = [str(k) for k in fields.keys()]
+    invalid = [c for c in clean_cols if c not in allowed]
+    if invalid:
+        raise ValueError(f"auto_plan_schedule 非法更新列：{invalid}")
+    if not clean_cols:
+        return 0
+    set_sql = ", ".join(f"{c} = ?" for c in clean_cols)
+    vals = [fields[c] for c in clean_cols] + [str(updated_at)]
+    cur = conn.execute(f"UPDATE auto_plan_schedule SET {set_sql}, updated_at = ? WHERE id = 1", tuple(vals))
+    return int(cur.rowcount or 0)
+
+
+def acquire_auto_plan_schedule_lock(
+    conn: sqlite3.Connection,
+    *,
+    token: str,
+    lease_until: str,
+    now_str: str,
+) -> int:
+    cur = conn.execute(
+        """
+        UPDATE auto_plan_schedule
+        SET lock_token = ?, locked_until = ?
+        WHERE id = 1 AND is_enabled = 1 AND (locked_until = '' OR locked_until < ?)
+        """,
+        (str(token), str(lease_until), str(now_str)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def release_auto_plan_schedule_lock(conn: sqlite3.Connection, *, token: str) -> int:
+    cur = conn.execute(
+        "UPDATE auto_plan_schedule SET lock_token = '', locked_until = '' WHERE id = 1 AND lock_token = ?",
+        (str(token),),
+    )
+    return int(cur.rowcount or 0)
+
+
+# ── 9. external_connectors (Wave 12) ─────────────────────────────────────────
+
+
+def insert_external_connector(
+    conn: sqlite3.Connection,
+    *,
+    connector_id: str,
+    name: str,
+    system_type: str,
+    direction: str,
+    endpoint_url: str,
+    auth_header_enc: str,
+    target_table: str,
+    schedule_cron: str,
+    is_enabled: int,
+    created_at: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO external_connectors
+        (connector_id, name, system_type, direction, endpoint_url, auth_header_enc, target_table, schedule_cron, is_enabled, last_sync_at, last_status, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,'','就绪',?)
+        """,
+        (
+            str(connector_id), str(name), str(system_type), str(direction), str(endpoint_url),
+            str(auth_header_enc), str(target_table), str(schedule_cron), int(is_enabled), str(created_at),
+        ),
+    )
+
+
+def update_external_connector(
+    conn: sqlite3.Connection,
+    connector_id: str,
+    *,
+    name: str,
+    system_type: str,
+    direction: str,
+    endpoint_url: str,
+    target_table: str,
+    schedule_cron: str,
+    is_enabled: int,
+    auth_header_enc: str | None = None,
+) -> int:
+    if auth_header_enc is not None:
+        cur = conn.execute(
+            """
+            UPDATE external_connectors
+            SET name=?, system_type=?, direction=?, endpoint_url=?, auth_header_enc=?, target_table=?, schedule_cron=?, is_enabled=?
+            WHERE connector_id=?
+            """,
+            (
+                str(name), str(system_type), str(direction), str(endpoint_url),
+                str(auth_header_enc), str(target_table), str(schedule_cron), int(is_enabled), str(connector_id),
+            ),
+        )
+    else:
+        cur = conn.execute(
+            """
+            UPDATE external_connectors
+            SET name=?, system_type=?, direction=?, endpoint_url=?, target_table=?, schedule_cron=?, is_enabled=?
+            WHERE connector_id=?
+            """,
+            (
+                str(name), str(system_type), str(direction), str(endpoint_url),
+                str(target_table), str(schedule_cron), int(is_enabled), str(connector_id),
+            ),
+        )
+    return int(cur.rowcount or 0)
+
+
+def update_external_connector_sync_status(
+    conn: sqlite3.Connection,
+    connector_id: str,
+    *,
+    last_sync_at: str,
+    last_status: str,
+) -> int:
+    cur = conn.execute(
+        "UPDATE external_connectors SET last_sync_at=?, last_status=? WHERE connector_id=?",
+        (str(last_sync_at), str(last_status), str(connector_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+# ── 10. gov_change_requests (Wave 12) ────────────────────────────────────────
+
+
+def archive_legacy_change_requests(conn: sqlite3.Connection) -> int:
+    cur = conn.execute(
+        """
+        UPDATE gov_change_requests
+        SET status='已归档',
+            note=CASE WHEN COALESCE(note,'') LIKE '%历史记录%' THEN note ELSE COALESCE(note,'') || '（历史记录：无逐字段 Diff，仅留痕，不参与审批）' END
+        WHERE status='待审批' AND (diff_json IS NULL OR TRIM(diff_json) IN ('', '[]'))
+        """
+    )
+    return int(cur.rowcount or 0)
+
+
+def insert_change_request_full(
+    conn: sqlite3.Connection,
+    *,
+    cr_no: str,
+    created_at: str,
+    scenario: str,
+    scope: str,
+    kpi_preview_json: str,
+    status: str,
+    actor: str,
+    note: str,
+    kind: str,
+    before_json: str,
+    after_json: str,
+    diff_json: str,
+    payload_json: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO gov_change_requests
+        (cr_no, created_at, scenario, scope, kpi_preview_json, status, actor, note,
+         kind, before_json, after_json, diff_json, payload_json, decided_by, decided_at, snapshot_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'','','')
+        """,
+        (
+            str(cr_no), str(created_at), str(scenario), str(scope), str(kpi_preview_json),
+            str(status), str(actor), str(note), str(kind),
+            str(before_json), str(after_json), str(diff_json), str(payload_json),
+        ),
+    )
+
+
+def insert_change_request_simple(
+    conn: sqlite3.Connection,
+    *,
+    cr_no: str,
+    created_at: str,
+    scenario: str,
+    scope: str,
+    kpi_preview_json: str,
+    status: str,
+    actor: str,
+    note: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO gov_change_requests (cr_no, created_at, scenario, scope, kpi_preview_json, status, actor, note) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (str(cr_no), str(created_at), str(scenario), str(scope), str(kpi_preview_json), str(status), str(actor), str(note)),
+    )
+
+
+def decide_change_request(
+    conn: sqlite3.Connection,
+    cr_no: str,
+    *,
+    status: str,
+    decided_by: str,
+    decided_at: str,
+    snapshot_id: str | None = None,
+) -> int:
+    if snapshot_id is not None:
+        cur = conn.execute(
+            "UPDATE gov_change_requests SET status=?, decided_by=?, decided_at=?, snapshot_id=? WHERE cr_no=?",
+            (str(status), str(decided_by), str(decided_at), str(snapshot_id), str(cr_no)),
+        )
+    else:
+        cur = conn.execute(
+            "UPDATE gov_change_requests SET status=?, decided_by=?, decided_at=? WHERE cr_no=?",
+            (str(status), str(decided_by), str(decided_at), str(cr_no)),
+        )
+    return int(cur.rowcount or 0)
+
+
+def rename_change_request_no(conn: sqlite3.Connection, old_cr_no: str, new_cr_no: str) -> int:
+    cur = conn.execute(
+        "UPDATE gov_change_requests SET cr_no = ? WHERE cr_no = ?",
+        (str(new_cr_no), str(old_cr_no)),
+    )
+    return int(cur.rowcount or 0)
+
+
+# ── 11. gov_quarantine (Wave 12) ─────────────────────────────────────────────
+
+
+def delete_quarantine_by_sources(conn: sqlite3.Connection, sources: tuple[str, ...]) -> int:
+    if not sources:
+        return 0
+    ph = ", ".join("?" for _ in sources)
+    cur = conn.execute(f"DELETE FROM gov_quarantine WHERE source_system IN ({ph})", sources)
+    return int(cur.rowcount or 0)
+
+
+def resolve_quarantine_item(
+    conn: sqlite3.Connection,
+    item_id: str,
+    *,
+    status: str,
+    resolved_at: str,
+    resolved_by: str,
+    fixed_json: str | None = None,
+) -> int:
+    if fixed_json is not None:
+        cur = conn.execute(
+            "UPDATE gov_quarantine SET status=?, resolved_at=?, fixed_json=?, resolved_by=? WHERE item_id=?",
+            (str(status), str(resolved_at), str(fixed_json), str(resolved_by), str(item_id)),
+        )
+    else:
+        cur = conn.execute(
+            "UPDATE gov_quarantine SET status=?, resolved_at=?, resolved_by=? WHERE item_id=?",
+            (str(status), str(resolved_at), str(resolved_by), str(item_id)),
+        )
+    return int(cur.rowcount or 0)
+
+
+def upsert_quarantine_item(
+    conn: sqlite3.Connection,
+    *,
+    item_id: str,
+    detected_at: str,
+    source_system: str,
+    entity: str,
+    issue: str,
+    raw_value: str,
+    expected_value: str,
+    affected_rows: int,
+    owner: str,
+    note: str,
+    has_ext: bool,
+    raw_json: str = "",
+    target_table: str = "",
+    batch_ref: str = "",
+) -> str:
+    exists = conn.execute("SELECT 1 FROM gov_quarantine WHERE item_id = ?", (str(item_id),)).fetchone()
+    if exists:
+        if has_ext:
+            conn.execute(
+                """
+                UPDATE gov_quarantine
+                SET detected_at = ?, source_system = ?, entity = ?, issue = ?, raw_value = ?,
+                    expected_value = ?, affected_rows = ?, owner = ?, note = ?, raw_json = ?,
+                    target_table = ?, batch_ref = ?, status = '待处置', resolved_at = '', fixed_json = ''
+                WHERE item_id = ?
+                """,
+                (
+                    str(detected_at), str(source_system), str(entity), str(issue), str(raw_value)[:4000],
+                    str(expected_value)[:300], int(affected_rows), str(owner), str(note)[:500],
+                    str(raw_json)[:8000], str(target_table), str(batch_ref), str(item_id),
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE gov_quarantine
+                SET detected_at = ?, source_system = ?, entity = ?, issue = ?, raw_value = ?,
+                    expected_value = ?, affected_rows = ?, owner = ?, note = ?
+                WHERE item_id = ?
+                """,
+                (
+                    str(detected_at), str(source_system), str(entity), str(issue), str(raw_value)[:500],
+                    str(expected_value)[:300], int(affected_rows), str(owner), str(note)[:500], str(item_id),
+                ),
+            )
+        return "updated"
+    if has_ext:
+        conn.execute(
+            """
+            INSERT INTO gov_quarantine
+            (item_id, detected_at, source_system, entity, issue, raw_value, expected_value,
+             affected_rows, status, owner, note, resolved_at, raw_json, target_table, batch_ref)
+            VALUES (?,?,?,?,?,?,?,?, '待处置', ?, ?, '', ?, ?, ?)
+            """,
+            (
+                str(item_id), str(detected_at), str(source_system), str(entity), str(issue),
+                str(raw_value)[:4000], str(expected_value)[:300], int(affected_rows), str(owner),
+                str(note)[:500], str(raw_json)[:8000], str(target_table), str(batch_ref),
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO gov_quarantine
+            (item_id, detected_at, source_system, entity, issue, raw_value, expected_value,
+             affected_rows, status, owner, note, resolved_at)
+            VALUES (?,?,?,?,?,?,?,?, '待处置', ?, ?, '')
+            """,
+            (
+                str(item_id), str(detected_at), str(source_system), str(entity), str(issue),
+                str(raw_value)[:500], str(expected_value)[:300], int(affected_rows), str(owner), str(note)[:500],
+            ),
+        )
+    return "inserted"
+
+
+# ── 12. review_todos (Wave 12) ───────────────────────────────────────────────
+
+
+def insert_review_todo(
+    conn: sqlite3.Connection,
+    row_values: tuple[Any, ...],
+) -> None:
+    conn.execute(
+        "INSERT INTO review_todos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        row_values,
+    )
+
+
+def update_review_todo_status(
+    conn: sqlite3.Connection,
+    todo_id: str,
+    *,
+    status: str,
+    handler: str,
+    handled_at: str,
+    conclusion: str,
+) -> int:
+    cur = conn.execute(
+        "UPDATE review_todos SET status = ?, handler = ?, handled_at = ?, conclusion = ? WHERE todo_id = ?",
+        (str(status), str(handler), str(handled_at), str(conclusion), str(todo_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+# ── 13. trace_spans (Wave 12) ────────────────────────────────────────────────
+
+
+def insert_trace_span(
+    conn: sqlite3.Connection,
+    *,
+    span_id: str,
+    trace_id: str,
+    parent_span_id: str,
+    span_kind: str,
+    name: str,
+    status: str,
+    started_at: str,
+    elapsed_ms: int,
+    attributes_json: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO trace_spans
+        (span_id, trace_id, parent_span_id, span_kind, name, status, started_at, elapsed_ms, attributes_json)
+        VALUES (?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            str(span_id), str(trace_id), str(parent_span_id), str(span_kind),
+            str(name), str(status), str(started_at), int(elapsed_ms), str(attributes_json),
+        ),
+    )
+
+
+def delete_demo_trace_spans(conn: sqlite3.Connection) -> int:
+    cur = conn.execute("DELETE FROM trace_spans WHERE span_id LIKE 'SPN-DEMO-%'")
+    return int(cur.rowcount or 0)

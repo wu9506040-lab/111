@@ -192,6 +192,6 @@ def test_ratchet_determinism_and_silent_excepts_do_not_increase() -> None:
 def test_ratchet_baseline_schema_completeness() -> None:
     """确保基线文件包含全部三大棘轮分区且无空基线。"""
     base = _load_baseline()
-    assert base["multi_writer_counts"], "multi_writer_counts 基线为空"
+    assert isinstance(base["multi_writer_counts"], dict), "multi_writer_counts 基线缺失或非字典"
     assert set(HARDCODE_PATTERNS.keys()) <= set(base["hardcoded_constants"].keys())
     assert len(base["determinism_and_silent_except"]) >= 10

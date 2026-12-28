@@ -97,13 +97,9 @@ def act_on_review_todo(
     ts = now_iso()
     final_conclusion = conclusion.strip() or f"人工{new_status}：{row['title']}"
 
-    conn.execute(
-        """
-        UPDATE review_todos
-        SET status = ?, handler = ?, handled_at = ?, conclusion = ?
-        WHERE todo_id = ?
-        """,
-        (new_status, actor, ts, final_conclusion, todo_id),
+    from backend.app.db.repositories import platform_ops_repo as _ops_repo
+    _ops_repo.update_review_todo_status(
+        conn, todo_id, status=new_status, handler=actor, handled_at=ts, conclusion=final_conclusion
     )
 
     # 若关联的是需求事件（如 E04 / E10 / E34），同步更新对应事件状态

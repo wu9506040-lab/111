@@ -51,31 +51,12 @@ def ensure_autonomy_and_schedule_seeded(conn: sqlite3.Connection) -> None:
     ensure_v15_stage1_schema(conn)
     ts = now_iso()
     if not conn.execute("SELECT 1 FROM autonomy_policy WHERE id = 1").fetchone():
-        conn.execute(
-            """
-            INSERT INTO autonomy_policy
-            (id, autonomy_mode, auto_clean_low_risk, max_demand_total_delta_pct, max_aps_ot_cost_increase, auto_adopt_clean_factors,
-             auto_merge_delay_minutes, auto_merge_clock_mode, auto_merge_work_start, auto_merge_work_end, auto_merge_risk_ceiling,
-             revert_window_hours, max_auto_merges_per_day, trust_window_days, trust_min_samples, trust_adoption_threshold, updated_at)
-            VALUES (1, 'branch_confirm', 1, 12.0, 5000.0, 1, 120, 'work_hours_only', '08:30', '18:00', 'low_only', 48, 3, 14, 10, 0.90, ?)
-            """,
-            (ts,),
-        )
+        from backend.app.db.repositories import platform_ops_repo as _ops_repo
+        _ops_repo.seed_default_autonomy_policy(conn, updated_at=ts)
     if not conn.execute("SELECT 1 FROM auto_plan_schedule WHERE id = 1").fetchone():
         nxt = _compute_next_run("daily", 0, "06:30", 24)
-        conn.execute(
-            """
-            INSERT INTO auto_plan_schedule
-            (id, is_enabled, cadence, run_weekday, run_time, run_times_json, run_weekdays_json, timezone,
-             interval_hours, factory, notify_mode, notify_time, quiet_hours_start, quiet_hours_end,
-             notify_channels_json, remind_before_auto_merge_minutes, escalate_after_minutes, escalate_target_role,
-             last_run_at, next_run_at, last_run_id, updated_at)
-            VALUES (1, 1, 'daily', 0, '06:30', '["06:30"]', '[1,2,3,4,5]', 'Asia/Shanghai',
-                    24, 'all', 'scheduled_window', '08:30', '22:00', '08:00',
-                    '["in_app"]', 30, 180, '管理层', '', ?, '', ?)
-            """,
-            (nxt, ts),
-        )
+        from backend.app.db.repositories import platform_ops_repo as _ops_repo
+        _ops_repo.seed_default_auto_plan_schedule(conn, next_run_at=nxt, updated_at=ts)
     else:
         # 仅在首次升级 v15.1 时为存量库幂等上电，绝不覆盖后续用户主动关闭的配置
         try:
@@ -84,10 +65,8 @@ def ensure_autonomy_and_schedule_seeded(conn: sqlite3.Connection) -> None:
             ).fetchone()
             if not flag:
                 nxt = _compute_next_run("daily", 0, "06:30", 24)
-                conn.execute(
-                    "UPDATE auto_plan_schedule SET is_enabled = 1, cadence = CASE WHEN cadence = 'weekly' THEN 'daily' ELSE cadence END, next_run_at = CASE WHEN next_run_at = '' THEN ? ELSE next_run_at END, updated_at = ? WHERE id = 1",
-                    (nxt, ts),
-                )
+                from backend.app.db.repositories import platform_ops_repo as _ops_repo
+                _ops_repo.enable_schedule_v15_1_upgrade(conn, next_run_at=nxt, updated_at=ts)
                 from backend.app.db.repositories import enterprise_config_repo
                 enterprise_config_repo.mark_seed_flag(conn, "v15_1_autonomy_enabled", applied_at=ts, done_at=ts)
         except Exception:
@@ -174,22 +153,20 @@ def update_autonomy_policy(
     t_min = int(cur.get("trust_min_samples", 10)) if trust_min_samples is None else max(1, min(200, int(trust_min_samples)))
     t_thr = float(cur.get("trust_adoption_threshold", 0.90)) if trust_adoption_threshold is None else max(0.5, min(1.0, float(trust_adoption_threshold)))
 
-    conn.execute(
-        """
-        UPDATE autonomy_policy
-        SET autonomy_mode=?, auto_clean_low_risk=?, max_demand_total_delta_pct=?,
-            max_aps_ot_cost_increase=?, auto_adopt_clean_factors=?,
-            auto_merge_delay_minutes=?, auto_merge_clock_mode=?, auto_merge_work_start=?,
-            auto_merge_work_end=?, auto_merge_risk_ceiling=?, revert_window_hours=?,
-            max_auto_merges_per_day=?, trust_window_days=?, trust_min_samples=?,
-            trust_adoption_threshold=?, updated_at=?
-        WHERE id = 1
-        """,
-        (
-            mode, 1 if new_clean else 0, new_dem, new_aps, 1 if new_fac else 0,
-            delay_m, clock_m, w_start, w_end, risk_ceil, rev_h,
-            max_auto, t_win, t_min, t_thr, now_iso(),
-        ),
+    from backend.app.db.repositories import platform_ops_repo as _ops_repo
+    _ops_repo.update_autonomy_policy_fields(
+        conn,
+        {
+            "autonomy_mode": mode, "auto_clean_low_risk": 1 if new_clean else 0,
+            "max_demand_total_delta_pct": new_dem, "max_aps_ot_cost_increase": new_aps,
+            "auto_adopt_clean_factors": 1 if new_fac else 0, "auto_merge_delay_minutes": delay_m,
+            "auto_merge_clock_mode": clock_m, "auto_merge_work_start": w_start,
+            "auto_merge_work_end": w_end, "auto_merge_risk_ceiling": risk_ceil,
+            "revert_window_hours": rev_h, "max_auto_merges_per_day": max_auto,
+            "trust_window_days": t_win, "trust_min_samples": t_min,
+            "trust_adoption_threshold": t_thr,
+        },
+        updated_at=now_iso(),
     )
     recalced = plan_branch.recalculate_pending_branch_timers(conn)
     bump_write_version(conn)
@@ -948,23 +925,18 @@ def update_auto_plan_schedule(
     esc_role = escalate_target_role if (escalate_target_role and escalate_target_role in ROLE_OPTIONS) else str(cur.get("escalate_target_role") or "管理层")
 
     nxt = _compute_next_run(cad, wd, rt, ih)
-    conn.execute(
-        """
-        UPDATE auto_plan_schedule
-        SET is_enabled=?, cadence=?, run_weekday=?, run_time=?, run_times_json=?,
-            run_weekdays_json=?, timezone=?, interval_hours=?, factory=?,
-            notify_mode=?, notify_time=?, quiet_hours_start=?, quiet_hours_end=?,
-            notify_channels_json=?, remind_before_auto_merge_minutes=?, escalate_after_minutes=?,
-            escalate_target_role=?, next_run_at=?, updated_at=?
-        WHERE id = 1
-        """,
-        (
-            1 if en else 0, cad, wd, rt, rt_json,
-            rwd_json, tz, ih, fac,
-            n_mode, n_time, q_start, q_end,
-            n_ch_json, rem_m, esc_m,
-            esc_role, nxt, now_iso(),
-        ),
+    from backend.app.db.repositories import platform_ops_repo as _ops_repo
+    _ops_repo.update_auto_plan_schedule_fields(
+        conn,
+        {
+            "is_enabled": 1 if en else 0, "cadence": cad, "run_weekday": wd, "run_time": rt,
+            "run_times_json": rt_json, "run_weekdays_json": rwd_json, "timezone": tz,
+            "interval_hours": ih, "factory": fac, "notify_mode": n_mode, "notify_time": n_time,
+            "quiet_hours_start": q_start, "quiet_hours_end": q_end,
+            "notify_channels_json": n_ch_json, "remind_before_auto_merge_minutes": rem_m,
+            "escalate_after_minutes": esc_m, "escalate_target_role": esc_role, "next_run_at": nxt,
+        },
+        updated_at=now_iso(),
     )
     recalced = plan_branch.recalculate_pending_branch_timers(conn)
     bump_write_version(conn)
@@ -1280,9 +1252,9 @@ def run_full_chain_auto_plan(
     sched = conn.execute("SELECT * FROM auto_plan_schedule WHERE id = 1").fetchone()
     if sched:
         nxt = _compute_next_run(str(sched["cadence"]), int(sched["run_weekday"]), str(sched["run_time"]), int(sched["interval_hours"]))
-        conn.execute(
-            "UPDATE auto_plan_schedule SET last_run_at=?, next_run_at=?, last_run_id=?, updated_at=? WHERE id=1",
-            (ts, nxt, run_id, ts),
+        from backend.app.db.repositories import platform_ops_repo as _ops_repo
+        _ops_repo.update_auto_plan_schedule_fields(
+            conn, {"last_run_at": ts, "next_run_at": nxt, "last_run_id": run_id}, updated_at=ts
         )
 
     append_audit(
@@ -1325,15 +1297,8 @@ def check_and_run_due_schedule(conn: sqlite3.Connection) -> dict[str, Any] | Non
     # 原子抢占 5 分钟数据库租约锁
     token = f"LOCK-{uuid.uuid4().hex[:10]}"
     lease_until = (datetime.now() + timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
-    cur = conn.execute(
-        """
-        UPDATE auto_plan_schedule
-        SET lock_token = ?, locked_until = ?
-        WHERE id = 1 AND is_enabled = 1 AND (locked_until = '' OR locked_until < ?)
-        """,
-        (token, lease_until, now_str),
-    )
-    if cur.rowcount == 0:
+    from backend.app.db.repositories import platform_ops_repo as _ops_repo
+    if _ops_repo.acquire_auto_plan_schedule_lock(conn, token=token, lease_until=lease_until, now_str=now_str) == 0:
         return None
     try:
         return run_full_chain_auto_plan(
@@ -1343,10 +1308,7 @@ def check_and_run_due_schedule(conn: sqlite3.Connection) -> dict[str, Any] | Non
             actor="定时调度器",
         )
     finally:
-        conn.execute(
-            "UPDATE auto_plan_schedule SET lock_token = '', locked_until = '' WHERE id = 1 AND lock_token = ?",
-            (token,),
-        )
+        _ops_repo.release_auto_plan_schedule_lock(conn, token=token)
 
 
 # ============================================================================

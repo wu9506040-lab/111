@@ -265,10 +265,9 @@ def submit_event(
                 event_id=event_id, week_start=wk_s, week_end=wk_e, sku_id=sku_id,
                 delta_qty=float(w.get("delta_qty", 0.0)), status=status, event_type=event_type, notes="未填原因已拦截",
             )
-        conn.execute(
-            """
-            INSERT INTO review_todos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
+        from backend.app.db.repositories import platform_ops_repo as _ops_repo
+        _ops_repo.insert_review_todo(
+            conn,
             (
                 todo_id, "事件拦截", f"{sku_id} 事件 {event_id} 未填原因被拦截", event_id,
                 "中", owner, ts, "AI 建议：按 KB-008 拦截，要求补填业务原因后重新提交",
@@ -312,10 +311,9 @@ def submit_event(
             if has_over_threshold
             else f"AI 建议：原因「{clean_reason}」清晰且在 ±50% 阈值内（合计 {total_impact:+.0f} 箱），建议采纳"
         )
-        conn.execute(
-            """
-            INSERT INTO review_todos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
+        from backend.app.db.repositories import platform_ops_repo as _ops_repo
+        _ops_repo.insert_review_todo(
+            conn,
             (
                 todo_id, "需求事件", f"{sku_id} {event_type}事件待确认（{event_id}）", event_id,
                 prio, owner, ts, advice, "待审核", "", "", "", "确认后沉淀事件经验模板",
@@ -392,9 +390,10 @@ def decide_event(
     )
     demand_forecast_repo.update_event_weekly_impacts_status(conn, event_id, target_status)
     if row["review_todo_id"]:
-        conn.execute(
-            "UPDATE review_todos SET status = ?, handler = ?, handled_at = ?, conclusion = ? WHERE todo_id = ?",
-            (target_status, actor, now_iso(), notes or f"事件已{target_status}", row["review_todo_id"]),
+        from backend.app.db.repositories import platform_ops_repo as _ops_repo
+        _ops_repo.update_review_todo_status(
+            conn, str(row["review_todo_id"]),
+            status=target_status, handler=actor, handled_at=now_iso(), conclusion=notes or f"事件已{target_status}",
         )
 
     _sync_active_version_event_count(conn)

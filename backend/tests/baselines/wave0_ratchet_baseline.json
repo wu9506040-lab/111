@@ -1,15 +1,5 @@
 {
-  "multi_writer_counts": {
-    "audit_logs": 2,
-    "auto_plan_schedule": 2,
-    "autonomy_policy": 2,
-    "external_connectors": 2,
-    "gov_change_requests": 2,
-    "gov_quarantine": 2,
-    "kb_chunks": 2,
-    "review_todos": 2,
-    "trace_spans": 2
-  },
+  "multi_writer_counts": {},
   "hardcoded_constants": {
     "sku_100x": {
       "aps.py": 8,
@@ -142,5 +132,5 @@
       "silent_excepts": 0
     }
   },
-  "base_commit": "47d929a78ca214ab2c275cd355f2355a595dcf4b"
+  "base_commit": "5fcc2a8ea8e9c4f4f3b5f8281ef0a22f638d18e8"
 }

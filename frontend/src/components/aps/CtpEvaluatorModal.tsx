@@ -123,7 +123,7 @@ export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted }: 
     if (!result || result.inventory_check.from_stock_qty <= 0) return;
     setReserving(true);
     try {
-      await apiPost('/atp/soft-pegs', {
+      await apiPost('/orders/soft-pegs', {
         sku_id: result.parsed.sku_id,
         qty: result.inventory_check.from_stock_qty,
         customer: result.parsed.customer || '急单客户',

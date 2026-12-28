@@ -1,0 +1,17 @@
+{
+  "wave": "Wave 17 - Frontend Engineering Ratchet & API Contract Guard",
+  "max_ts_any_hits": 0,
+  "max_unmatched_api_endpoints": 0,
+  "new_page_max_lines": 1200,
+  "page_line_ceilings": {
+    "ApsPage.tsx": 4971,
+    "DemandPage.tsx": 3207,
+    "CockpitPage.tsx": 2608,
+    "ConfigCenterPage.tsx": 2526,
+    "SopPage.tsx": 2061,
+    "InventoryKittingPage.tsx": 1396,
+    "MpsPage.tsx": 821,
+    "DecisionCenterPage.tsx": 781,
+    "OnboardingWizardPage.tsx": 416
+  }
+}

@@ -54,6 +54,7 @@ import {
 import type {
   AiRecommendation,
   ApsOverviewV3,
+  FoodEconData,
   ImpactNotice,
   LiveRippleResult,
   MesSyncResult,
@@ -61,7 +62,10 @@ import type {
   PlacedBlock,
   RegeneratePreview,
 } from '../components/aps/apsTypes';
+import { ApsExceptionAiDrawer } from '../components/aps/ApsExceptionAiDrawer';
+import { ApsFoodEconDrawer } from '../components/aps/ApsFoodEconDrawer';
 import { ApsKpiCards } from '../components/aps/ApsKpiCards';
+import { ApsRegenerateModal } from '../components/aps/ApsRegenerateModal';
 import ActiveFeaturesStrip from '../components/ActiveFeaturesStrip';
 import { ApsPeggingDrawer } from '../components/aps/ApsPeggingDrawer';
 import { ApsEquipmentDowntimeModal } from '../components/aps/ApsEquipmentDowntimeModal';
@@ -154,44 +158,7 @@ export default function ApsPage() {
   const [foodEconOpen, setFoodEconOpen] = useState<boolean>(false);
   const [foodEconLoading, setFoodEconLoading] = useState<boolean>(false);
   const [applyingAltKey, setApplyingAltKey] = useState<string | null>(null);
-  const [foodEconData, setFoodEconData] = useState<{
-    alt_bom?: {
-      unlockable_count?: number;
-      total_extra_cost_yuan?: number;
-      options?: Array<{
-        mo_id: string;
-        sku_id?: string;
-        sku_name: string;
-        plan_qty?: number;
-        primary_material_id: string;
-        primary_material_name: string;
-        alt_material_id: string;
-        alt_material_name: string;
-        unit_cost_delta_yuan?: number;
-        total_cost_delta_yuan: number;
-        unlock_status: string;
-        quality_note?: string;
-      }>;
-      applied_approvals?: Array<{
-        mo_id: string;
-        sku_name: string;
-        primary_material_name: string;
-        alt_material_name: string;
-        extra_cost_yuan: number;
-        actor: string;
-        applied_at: string;
-      }>;
-    };
-    tou_energy?: {
-      tariff_yuan_per_kwh?: { valley: number; flat: number; peak: number };
-      high_energy_lines?: string[];
-      valley_shifted_jobs?: number;
-      high_energy_total_kwh?: number;
-      valley_shifted_kwh?: number;
-      estimated_weekly_saving_yuan?: number;
-      summary_note?: string;
-    };
-  } | null>(null);
+  const [foodEconData, setFoodEconData] = useState<FoodEconData | null>(null);
 
   const loadFoodEconomics = async () => {
     setFoodEconLoading(true);
@@ -2024,9 +1991,8 @@ export default function ApsPage() {
         if (res) pushToast('ok', `沙箱态已启用 ${materialId} 替代料并重新校验齐套`);
         return;
       }
-      await apiPost('/sop/materials-v3/alternate-toggle', {
-        material_id: materialId,
-        enable: true,
+      await apiPost(`/sop/alternates/${encodeURIComponent(materialId)}/toggle`, {
+        enabled: true,
         actor: currentUser.display_name,
       });
       loadDispatchSheet(dispatchDate, dispatchLine);
@@ -4025,142 +3991,26 @@ export default function ApsPage() {
         </div>
       </div>
 
-      {/* 异常工单池与 AI 建议改用右侧抽屉：主画布只聚焦甘特图，页面不再向下堆叠 */}
-      <SlideDrawer
-        open={poolOpen}
-        title={`异常工单池（阻塞 ${blockingRiskPool.length} 笔${watchPool.length > 0 ? ` · 关注 ${watchPool.length} 笔` : ''}）`}
-        subtitle="阻塞风险与顶部「交付风险」严格同源（缺料拦截 / 排不下 / 预计延期）；关注项为已准时排产但需盯防的部分齐套或 QMS 单"
-        width={740}
-        onClose={() => setPoolOpen(false)}
-      >
-        <div className="card v3-aps-pool v3-drawer-card">
-          <div className="v3-panel-head">
-            <div>
-              <h3>阻塞风险 {blockingRiskPool.length} 笔{watchPool.length > 0 ? ` · 盯防关注 ${watchPool.length} 笔` : ''}</h3>
-              <small>缺料拦截（KB-010）、产能溢出及交期延期风险严格与顶部「交付风险」一一对应</small>
-            </div>
-          </div>
-          <div className="tbl-wrap">
-            <table className="tbl v3-compact-tbl">
-              <colgroup>
-                <col style={{ width: '35%' }} />
-                <col style={{ width: '11%' }} />
-                <col style={{ width: '10%' }} />
-                <col style={{ width: '24%' }} />
-                <col style={{ width: '20%' }} />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>工单号 / 商品 / 产线</th>
-                  <th className="num">计划量</th>
-                  <th>交期</th>
-                  <th>状态</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {abnormalPool.map((j) => {
-                  const tone = getJobTone(j, freezeDays, simChangedIds.has(j.mo_id));
-                  return (
-                    <tr key={j.mo_id}>
-                      <td className="v3-pool-main-cell">
-                        <strong>{j.sku_name}</strong>
-                        <div
-                          className="v3-cell-sub v3-pool-sub tnum"
-                          title={`${j.mo_id} · ${j.line_name} · ${j.shortage_detail || j.reason || '需人工评估'}`}
-                        >
-                          {j.mo_id} · {j.line_name} · {j.shortage_detail || j.reason || '需人工评估'}
-                        </div>
-                      </td>
-                      <td className="num tnum">{fmtNum(j.plan_qty, 0)} {_uom}</td>
-                      <td className="tnum">{j.due_date.slice(5)}</td>
-                      <td><span className={tonePill(tone)}>{toneLabel(tone)}</span></td>
-                      <td>
-                        <div className="v3-inline-acts">
-                          <button className="btn btn-xs" data-drawer-keep-open="1" onClick={() => { setPoolOpen(false); handleSelectJob(j); }}>详情</button>
-                          {(j.kitting_status === '缺料' || j.status === '缺料待排') && (
-                            <button className="btn btn-xs" onClick={() => { setPoolOpen(false); navigate('/sop?tab=material'); }}>去齐套</button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {!abnormalPool.length && (
-                  <tr>
-                    <td colSpan={5} className="v3-empty-inline">当前 14 天排程无异常阻塞工单</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </SlideDrawer>
-
-      <SlideDrawer
-        open={aiRecsOpen}
-        title={`AI 智能排程调度推荐（${effectiveData?.ai_recommendations?.length ?? 0} 条）`}
-        subtitle="一键拉起平行推演对比准时交付率、清洗换型省时与预计销售金额变化；建议应用自动拍快照可回滚"
-        width={560}
-        onClose={() => setAiRecsOpen(false)}
-      >
-        <div className="card v3-aps-ai v3-drawer-card">
-          <div className="v3-panel-head">
-            <div>
-              <h3>AI 智能排程调度推荐</h3>
-              <small>一键拉起平行推演对比准时交付率、清洗换型省时与预计销售金额变化</small>
-            </div>
-          </div>
-          <div className="v3-rec-list">
-            {(effectiveData?.ai_recommendations ?? []).map((rec) => (
-              <div key={rec.id} className="v3-rec-card" data-rec-id={rec.id} data-rec-line={rec.line_code || ''}>
-                <div className="v3-rec-top">
-                  <span className={`pill ${rec.level === 'risk' ? 'pill-risk' : rec.level === 'warn' ? 'pill-warn' : 'pill-info'}`}>
-                    {rec.tag}
-                  </span>
-                  <div className="v3-inline-acts">
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-xs"
-                      disabled={applyingRecId === rec.id || (rec.ops?.length ?? 0) === 0}
-                      onClick={() => { void handleApplyRecommendation(rec); }}
-                      data-rec-apply={rec.id}
-                      title={(rec.ops?.length ?? 0) === 0 ? '该建议需前往库存健康人工处置' : sandbox.active ? '在当前沙箱中试算应用，确认 KPI 后一键转正' : '直接应用到当前排程（自动拍快照可回滚）'}
-                    >
-                      {applyingRecId === rec.id ? '应用中…' : sandbox.active ? '沙箱试算应用' : '一键应用到草稿'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-soft btn-xs"
-                      disabled={runningRecId === rec.id}
-                      onClick={() => { void handleTriggerSim(rec.scenario_prompt, rec.id); }}
-                    >
-                      {runningRecId === rec.id ? '推演中…' : '拉起推演'}
-                    </button>
-                  </div>
-                </div>
-                <strong className="v3-rec-title">{rec.title}</strong>
-                <p className="v3-rec-impact">{rec.impact}</p>
-                {(rec.before_after?.length ?? 0) > 0 && (
-                  <div className="v3-rec-compare" data-rec-compare={rec.id}>
-                    {rec.before_after?.map((b, i) => (
-                      <div key={i} className="v3-rec-compare-row">
-                        <span>{b.label}</span>
-                        <em className="tnum">{b.before}</em>
-                        <i>→</i>
-                        <strong className="tnum">{b.after}</strong>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {(rec.target_mo_ids?.length ?? 0) > 0 && (
-                  <div className="v3-rec-mos">覆盖工单：{rec.target_mo_ids?.join('、')}</div>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      </SlideDrawer>
+      <ApsExceptionAiDrawer
+        poolOpen={poolOpen}
+        onClosePool={() => setPoolOpen(false)}
+        blockingRiskPool={blockingRiskPool}
+        watchPool={watchPool}
+        abnormalPool={abnormalPool}
+        freezeDays={freezeDays}
+        simChangedIds={simChangedIds}
+        uom={_uom}
+        onSelectJob={(job) => handleSelectJob(job)}
+        onGoToMaterialSop={() => navigate('/sop?tab=material')}
+        aiRecsOpen={aiRecsOpen}
+        onCloseAiRecs={() => setAiRecsOpen(false)}
+        aiRecommendations={effectiveData?.ai_recommendations ?? []}
+        applyingRecId={applyingRecId}
+        runningRecId={runningRecId}
+        sandboxActive={sandbox.active}
+        onApplyRecommendation={(rec) => { void handleApplyRecommendation(rec); }}
+        onTriggerSim={(prompt, recId) => { void handleTriggerSim(prompt, recId); }}
+      />
 
       {/* 右侧工单详情与干预抽屉：参考成熟 APS 的「摘要头 + 页签分区 + 渐进展开」结构 */}
       <SlideDrawer
@@ -5088,220 +4938,30 @@ export default function ApsPage() {
         onEnableAlt={(materialId) => void handleEnableAltFromDispatch(materialId)}
       />
 
-      {/* 「按当前最新实况重新生成排产」智能 3 档重排弹窗 */}
-      {regenModalOpen && (
-        <div className="modal-mask" onClick={() => setRegenModalOpen(false)}>
-          <div className="modal-card v3-regen-modal" data-regenerate-modal="1" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <div>
-                <h3>🔄 按当前最新实况重新生成 14 天排产</h3>
-                <small>同步最新需求、三仓库存、设备故障、班次加班与节拍配置；改乱了无需狂点撤销，一键清爽重算</small>
-              </div>
-              <button type="button" className="btn btn-xs" onClick={() => setRegenModalOpen(false)}>关闭</button>
-            </div>
-            <div className="modal-body">
-              <div className="v3-regen-stats">
-                {regenLoading ? (
-                  <div className="sub-text">正在汇总最新工厂实况快照…</div>
-                ) : regenPreview ? (
-                  <>
-                    <div className="v3-regen-stat"><span>冻结区保护</span><strong className="tnum">{regenPreview.frozen_count} 单</strong></div>
-                    <div className="v3-regen-stat"><span>人工锁单/手拖</span><strong className="tnum">{regenPreview.pinned_manual_count} 单</strong></div>
-                    <div className="v3-regen-stat"><span>故障/检修事件</span><strong className="tnum">{regenPreview.active_downtime_count} 项</strong></div>
-                    <div className="v3-regen-stat"><span>缺料拦截</span><strong className="tnum is-risk-txt">{regenPreview.shortage_wo_count} 单</strong></div>
-                    <div className="v3-regen-stat"><span>最新待产净需求</span><strong className="tnum">{fmtNum(regenPreview.pending_net_demand_cases, 0)} {_uom}</strong></div>
-                    <div className="v3-regen-stat"><span>当前选线策略</span><strong>{regenPreview.line_selection_label}</strong></div>
-                  </>
-                ) : null}
-              </div>
-
-              <div className="v3-regen-opt-list">
-                <label className={`v3-regen-opt ${regenMode === 'keep_locked' ? 'is-active' : ''}`} data-regen-mode="keep_locked">
-                  <input type="radio" name="regenMode" checked={regenMode === 'keep_locked'} onChange={() => setRegenMode('keep_locked')} />
-                  <div>
-                    <div className="v3-regen-opt-head">
-                      <strong>🛡️ 保留冻结区与人工锁单 · 按最新实况局部重排</strong>
-                      <span className="pill pill-ok">推荐默认</span>
-                    </div>
-                    <small>不动前 {freezeDays} 天冻结区与手工勾选「锁单」的工单，同步最新 SKU 节拍、班次日历、故障与齐套后重排其余弹性单。</small>
-                  </div>
-                </label>
-
-                <label className={`v3-regen-opt ${regenMode === 'clear_manual' ? 'is-active' : ''}`} data-regen-mode="clear_manual">
-                  <input type="radio" name="regenMode" checked={regenMode === 'clear_manual'} onChange={() => setRegenMode('clear_manual')} />
-                  <div>
-                    <div className="v3-regen-opt-head">
-                      <strong>🧹 清空全部人工拖拽 · 恢复系统最优初稿</strong>
-                      <span className="pill pill-brand">告别狂点撤销</span>
-                    </div>
-                    <small>保留前 {freezeDays} 天冻结区，一键清除所有非冻结区手拖锚点与并排改动，用当前有效产能与节拍从头算出干净最优排程。</small>
-                  </div>
-                </label>
-
-                <label className={`v3-regen-opt ${regenMode === 'sync_demand_full' ? 'is-active' : ''}`} data-regen-mode="sync_demand_full">
-                  <input type="radio" name="regenMode" checked={regenMode === 'sync_demand_full'} onChange={() => setRegenMode('sync_demand_full')} />
-                  <div>
-                    <div className="v3-regen-opt-head">
-                      <strong>🚀 同步最新需求与三仓库存 · 重建弹性工单并全线精排</strong>
-                      <span className="pill pill-warn">全链路刷新</span>
-                    </div>
-                    <small>先按最新共识预测 + 客户实单 + 效期可用现货 + 安全库存重算净需求并补齐 D{freezeDays + 1}–D{horizonDays} 弹性工单，再全线精排并回传供需。</small>
-                  </div>
-                </label>
-              </div>
-            </div>
-            <div className="modal-foot" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <span className="sub-text">所有重排均自动留存快照，随时支持一键回滚或 Ctrl+Z 撤销</span>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  data-regen-sandbox-btn="1"
-                  disabled={recomputing}
-                  onClick={() => void handleRecompute(regenMode, true)}
-                >
-                  {recomputing ? '沙箱生成中…' : '🧪 在沙箱生成并对比（推荐）'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-soft"
-                  data-regen-direct-btn="1"
-                  disabled={recomputing}
-                  onClick={() => void handleRecompute(regenMode, false)}
-                >
-                  {recomputing ? '生成中…' : sandbox.active ? '应用到当前沙箱' : '⚡ 直接重排并生效'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-      <SlideDrawer
+      <ApsRegenerateModal
+        open={regenModalOpen}
+        onClose={() => setRegenModalOpen(false)}
+        regenLoading={regenLoading}
+        regenPreview={regenPreview}
+        regenMode={regenMode}
+        onChangeMode={setRegenMode}
+        freezeDays={freezeDays}
+        horizonDays={horizonDays}
+        uom={_uom}
+        recomputing={recomputing}
+        sandboxActive={sandbox.active}
+        onRecompute={(mode, runInSandbox) => { void handleRecompute(mode, runInSandbox); }}
+      />
+      <ApsFoodEconDrawer
         open={foodEconOpen}
         onClose={() => setFoodEconOpen(false)}
-        title="峰谷电价节能账单与替代 BOM 测算"
-        subtitle="针对烘焙/油炸/冷链等高能耗产线做谷电排程测算，并对缺料工单评估包材/原料替代成本与销售金额影响"
-        width={680}
-      >
-        {foodEconLoading && !foodEconData ? (
-          <div className="empty-state">正在测算峰谷电价与替代 BOM 成本…</div>
-        ) : !foodEconData ? (
-          <div className="empty-state">暂无测算数据，请稍后重试。</div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div className="card" data-tou-energy-card="1" style={{ padding: '12px 14px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <strong>⚡ 峰谷电价排程节能账单（周度估算）</strong>
-                <span className="pill pill-ok tnum">
-                  预计周省电费 ¥{fmtNum(foodEconData.tou_energy?.estimated_weekly_saving_yuan ?? 0, 0)}
-                </span>
-              </div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', fontSize: 12, marginBottom: 8 }}>
-                <span className="pill pill-info tnum">
-                  谷电 ¥{foodEconData.tou_energy?.tariff_yuan_per_kwh?.valley ?? 0.45}/kWh
-                </span>
-                <span className="pill pill-neutral tnum">
-                  平电 ¥{foodEconData.tou_energy?.tariff_yuan_per_kwh?.flat ?? 0.85}/kWh
-                </span>
-                <span className="pill pill-warn tnum">
-                  峰电 ¥{foodEconData.tou_energy?.tariff_yuan_per_kwh?.peak ?? 1.35}/kWh
-                </span>
-                <span className="sub-text tnum">
-                  谷电避峰工单 {foodEconData.tou_energy?.valley_shifted_jobs ?? 0} 单 · 转移电量 {fmtNum(foodEconData.tou_energy?.valley_shifted_kwh ?? 0, 0)} kWh
-                </span>
-              </div>
-              {foodEconData.tou_energy?.summary_note && (
-                <div className="sub-text">{foodEconData.tou_energy.summary_note}</div>
-              )}
-            </div>
-
-            <div className="card" data-alt-bom-table="1" style={{ padding: '12px 14px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
-                <div>
-                  <strong>📦 缺料工单替代 BOM / 包材替换测算</strong>
-                  <span className="sub-text tnum" style={{ marginLeft: 8 }}>
-                    可解锁 {foodEconData.alt_bom?.unlockable_count ?? 0} 单 · 预计增加成本 ¥{fmtNum(foodEconData.alt_bom?.total_extra_cost_yuan ?? 0, 0)}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-soft"
-                  data-export-alt-bom-csv="1"
-                  onClick={handleExportAltBomCsv}
-                >
-                  导出采购审批单 (CSV)
-                </button>
-              </div>
-              {(foodEconData.alt_bom?.options?.length ?? 0) === 0 ? (
-                <div className="sub-text">当前筛选工厂下暂无需要替代料解锁的缺料工单。</div>
-              ) : (
-                <table className="tbl v3-compact-tbl" style={{ width: '100%', tableLayout: 'fixed' }}>
-                  <colgroup>
-                    <col style={{ width: '19%' }} />
-                    <col style={{ width: '27%' }} />
-                    <col style={{ width: '13%' }} />
-                    <col style={{ width: '13%' }} />
-                    <col style={{ width: '28%' }} />
-                  </colgroup>
-                  <thead>
-                    <tr>
-                      <th>工单 / SKU</th>
-                      <th>缺料 → 建议替代料</th>
-                      <th className="num">额外成本</th>
-                      <th className="num">单{_uom}增量成本</th>
-                      <th>操作与说明</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(foodEconData.alt_bom?.options || []).map((op, idx) => {
-                      const rowKey = `${op.mo_id}-${op.primary_material_id}`;
-                      return (
-                        <tr key={`${rowKey}-${idx}`}>
-                          <td>
-                            <strong>{op.mo_id}</strong>
-                            <div className="v3-cell-sub">{op.sku_name}</div>
-                          </td>
-                          <td>
-                            <span>{op.primary_material_name}</span>
-                            <div className="v3-cell-sub" style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>→ {op.alt_material_name}</div>
-                          </td>
-                          <td className="num tnum">¥{fmtNum(op.total_cost_delta_yuan, 0)}</td>
-                          <td className="num tnum">¥{fmtNum(op.unit_cost_delta_yuan ?? 0, 2)}/{_uom}</td>
-                          <td>
-                            <button
-                              type="button"
-                              className="btn btn-xs btn-primary"
-                              data-apply-alt-bom={op.mo_id}
-                              disabled={applyingAltKey === rowKey}
-                              onClick={() => void handleApplyAltBomUnlock(op)}
-                            >
-                              {applyingAltKey === rowKey ? '解锁中…' : '采纳替代料解锁'}
-                            </button>
-                            {op.quality_note && <div className="v3-cell-sub" style={{ marginTop: 3, whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.35 }}>{op.quality_note}</div>}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-
-              {(foodEconData.alt_bom?.applied_approvals?.length ?? 0) > 0 && (
-                <div data-alt-bom-applied-list="1" style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid #e2e8f0' }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: '#15803d', marginBottom: 6 }}>
-                    已批准替代料解锁留痕（持久化落库）
-                  </div>
-                  {(foodEconData.alt_bom?.applied_approvals || []).map((a, idx) => (
-                    <div key={`${a.mo_id}-${idx}`} className="sub-text" style={{ marginBottom: 3 }}>
-                      ✓ <strong>{a.mo_id}</strong>（{a.sku_name}）：{a.primary_material_name} → {a.alt_material_name}（+¥{fmtNum(a.extra_cost_yuan, 0)}） · {a.actor} · {a.applied_at}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </SlideDrawer>
+        loading={foodEconLoading}
+        data={foodEconData}
+        uom={_uom}
+        applyingAltKey={applyingAltKey}
+        onExportCsv={handleExportAltBomCsv}
+        onApplyAltBomUnlock={(op) => { void handleApplyAltBomUnlock(op); }}
+      />
       <ExecutablePlanModal open={execPlanOpen} onClose={() => setExecPlanOpen(false)} factory={factory} />
       <AltBomModal open={altBomOpen} onClose={() => setAltBomOpen(false)} />
       <ApsExecutionDrawer open={execLoopOpen} onClose={() => setExecLoopOpen(false)} />

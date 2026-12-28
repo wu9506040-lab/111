@@ -612,7 +612,7 @@ export default function AiSidebar() {
       let snapId = String(applyResp?.snapshot_id || '');
       if (!snapId) {
         try {
-          const snaps = await apiGet<{ items?: { snapshot_id?: string }[] }>('/snapshots?limit=1');
+          const snaps = await apiGet<{ items?: { snapshot_id?: string }[] }>('/ops/snapshots?limit=1');
           snapId = String(snaps?.items?.[0]?.snapshot_id || '');
         } catch {
           snapId = '';
@@ -636,7 +636,7 @@ export default function AiSidebar() {
     if (!snapId || undoingDraftId) return;
     setUndoingDraftId(messageId);
     try {
-      await apiPost(`/snapshots/${encodeURIComponent(snapId)}/rollback`, {
+      await apiPost(`/ops/snapshots/${encodeURIComponent(snapId)}/rollback`, {
         actor: currentUser?.display_name || 'AI 助手一键撤销',
       });
       setAppliedDraftIds((prev) => {

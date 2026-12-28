@@ -333,3 +333,46 @@ export interface SmartBatchingSummary {
     saved_setup_hours: number;
   };
 }
+
+export interface AltBomUnlockOption {
+  mo_id: string;
+  sku_id?: string;
+  sku_name: string;
+  plan_qty?: number;
+  primary_material_id: string;
+  primary_material_name: string;
+  alt_material_id: string;
+  alt_material_name: string;
+  unit_cost_delta_yuan?: number;
+  total_cost_delta_yuan: number;
+  unlock_status: string;
+  quality_note?: string;
+}
+
+export interface AltBomAppliedApproval {
+  mo_id: string;
+  sku_name: string;
+  primary_material_name: string;
+  alt_material_name: string;
+  extra_cost_yuan: number;
+  actor: string;
+  applied_at: string;
+}
+
+export interface FoodEconData {
+  alt_bom?: {
+    unlockable_count?: number;
+    total_extra_cost_yuan?: number;
+    options?: AltBomUnlockOption[];
+    applied_approvals?: AltBomAppliedApproval[];
+  };
+  tou_energy?: {
+    tariff_yuan_per_kwh?: { valley: number; flat: number; peak: number };
+    high_energy_lines?: string[];
+    valley_shifted_jobs?: number;
+    high_energy_total_kwh?: number;
+    valley_shifted_kwh?: number;
+    estimated_weekly_saving_yuan?: number;
+    summary_note?: string;
+  };
+}

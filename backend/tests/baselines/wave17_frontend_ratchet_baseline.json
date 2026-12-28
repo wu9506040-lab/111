@@ -1,10 +1,10 @@
 {
-  "wave": "Wave 40 - GlobalSimBar PK Panel Extraction (GlobalSimScenarioPkPanel.tsx)",
+  "wave": "Wave 43 - ApsPage Gantt Track Blocks Extraction (ApsGanttTrackBlocks.tsx)",
   "max_ts_any_hits": 0,
   "max_unmatched_api_endpoints": 0,
   "new_page_max_lines": 1200,
   "page_line_ceilings": {
-    "ApsPage.tsx": 3474,
+    "ApsPage.tsx": 3071,
     "DemandPage.tsx": 1985,
     "CockpitPage.tsx": 1843,
     "ConfigCenterPage.tsx": 1950,

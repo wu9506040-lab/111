@@ -414,3 +414,48 @@ def delete_downtime_event(conn: sqlite3.Connection, downtime_id: int) -> int:
 def delete_test_downtime_events(conn: sqlite3.Connection) -> int:
     cur = conn.execute("DELETE FROM downtime_events WHERE TRIM(COALESCE(reason, '')) = '测试'")
     return int(cur.rowcount or 0)
+
+
+# ── 4. shifts_calendar (Wave 10) ─────────────────────────────────────────────
+
+
+def insert_shift_item(
+    conn: sqlite3.Connection,
+    *,
+    item_type: str,
+    name: str,
+    time_span: str,
+    scope: str,
+    overtime_ok: str,
+    status: str,
+    notes: str,
+) -> int:
+    cur = conn.execute(
+        "INSERT INTO shifts_calendar (item_type, name, time_span, scope, overtime_ok, status, notes) VALUES (?,?,?,?,?,?,?)",
+        (str(item_type), str(name), str(time_span), str(scope), str(overtime_ok), str(status), str(notes)),
+    )
+    return int(cur.lastrowid or 0)
+
+
+def update_shift_item(
+    conn: sqlite3.Connection,
+    item_id: int,
+    *,
+    item_type: str,
+    name: str,
+    time_span: str,
+    scope: str,
+    overtime_ok: str,
+    status: str,
+    notes: str,
+) -> int:
+    cur = conn.execute(
+        "UPDATE shifts_calendar SET item_type=?, name=?, time_span=?, scope=?, overtime_ok=?, status=?, notes=? WHERE id=?",
+        (str(item_type), str(name), str(time_span), str(scope), str(overtime_ok), str(status), str(notes), int(item_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def delete_shift_item(conn: sqlite3.Connection, item_id: int) -> int:
+    cur = conn.execute("DELETE FROM shifts_calendar WHERE id = ?", (int(item_id),))
+    return int(cur.rowcount or 0)

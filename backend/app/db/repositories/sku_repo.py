@@ -232,3 +232,74 @@ def update_sku_fields(
 
 def delete_sku(conn: sqlite3.Connection, sku_id: str) -> None:
     conn.execute("DELETE FROM skus WHERE sku_id = ?", (str(sku_id),))
+
+
+# ── 2. sku_unit_conversions (Wave 10) ────────────────────────────────────────
+
+
+def insert_unit_conversion_ignore(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    unit_name: str,
+    factor_to_base: float,
+    is_base: int,
+    notes: str,
+    updated_at: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at) "
+        "VALUES (?,?,?,?,?,?) ON CONFLICT(sku_id, unit_name) DO NOTHING",
+        (str(sku_id), str(unit_name), float(factor_to_base), int(is_base), str(notes), str(updated_at)),
+    )
+
+
+def upsert_unit_conversion(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    unit_name: str,
+    factor_to_base: float,
+    is_base: int,
+    notes: str,
+    updated_at: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(sku_id, unit_name) DO UPDATE SET
+            factor_to_base = excluded.factor_to_base,
+            is_base = excluded.is_base,
+            notes = excluded.notes,
+            updated_at = excluded.updated_at
+        """,
+        (str(sku_id), str(unit_name), float(factor_to_base), int(is_base), str(notes), str(updated_at)),
+    )
+
+
+def replace_unit_conversions_for_sku(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    rows: list[Mapping[str, Any]],
+    *,
+    updated_at: str,
+) -> int:
+    sid = str(sku_id)
+    conn.execute("DELETE FROM sku_unit_conversions WHERE sku_id = ?", (sid,))
+    count = 0
+    for row in rows:
+        conn.execute(
+            "INSERT INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at) VALUES (?,?,?,?,?,?)",
+            (sid, str(row["unit_name"]), float(row["factor_to_base"]), int(row["is_base"]), str(row["notes"]), str(updated_at)),
+        )
+        count += 1
+    return count
+
+
+def delete_unit_conversion(conn: sqlite3.Connection, sku_id: str, unit_name: str) -> int:
+    cur = conn.execute(
+        "DELETE FROM sku_unit_conversions WHERE sku_id = ? AND unit_name = ?",
+        (str(sku_id), str(unit_name)),
+    )
+    return int(cur.rowcount or 0)

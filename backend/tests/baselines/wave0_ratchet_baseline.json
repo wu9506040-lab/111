@@ -3,31 +3,22 @@
     "audit_logs": 2,
     "auto_plan_schedule": 2,
     "autonomy_policy": 2,
-    "customer_shelf_life_rules": 2,
-    "drp_transit_orders": 2,
     "event_weekly_impacts": 2,
     "external_connectors": 2,
     "factor_definitions": 2,
     "factor_logs": 2,
     "factor_values": 2,
-    "finished_goods_batches": 2,
     "gov_change_requests": 2,
     "gov_quarantine": 2,
-    "inventory_lots": 2,
     "kb_chunks": 2,
-    "material_alternates": 2,
     "pipeline_batches": 2,
     "pipeline_steps": 2,
     "plan_branches": 2,
     "plan_versions": 2,
     "review_todos": 2,
-    "safety_stock_schedules": 2,
-    "shifts_calendar": 2,
     "sku_consensus_overrides": 2,
     "sku_model_selection": 2,
-    "sku_unit_conversions": 2,
-    "trace_spans": 2,
-    "warehouses": 2
+    "trace_spans": 2
   },
   "hardcoded_constants": {
     "sku_100x": {
@@ -161,5 +152,5 @@
       "silent_excepts": 0
     }
   },
-  "base_commit": "c893d6b489275c1ef12ed6a51943ce9d71f96dd3"
+  "base_commit": "17e7544b5e1ba06214b91c43c86e13ca8723945d"
 }

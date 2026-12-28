@@ -671,27 +671,21 @@ def update_work_order_wip(
         try:
             seq = int(conn.execute("SELECT COUNT(*) FROM inventory_lots WHERE lot_id LIKE ?", (f"LOT-WIP-{mo_id}-%",)).fetchone()[0] or 0) + 1
             created_lot_id = f"LOT-WIP-{mo_id}-{seq:02d}"
-            lot_cols = {c[1] for c in conn.execute("PRAGMA table_info(inventory_lots)").fetchall()}
-            if "lot_id" in lot_cols and "qty" in lot_cols and "qc_status" in lot_cols:
-                vals_map: dict[str, Any] = {
-                    "lot_id": created_lot_id,
-                    "lot_no": created_lot_id,
-                    "sku_id": sid,
-                    "warehouse_code": wh_code,
-                    "mfg_date": mfg_dt.isoformat(),
-                    "expire_date": exp_dt.isoformat(),
-                    "qty": delta_good,
-                    "qc_status": lot_qc_status,
-                    "source_mo": mo_id,
-                    "notes": f"MES 报工入库（{actor}）",
-                    "created_at": _now_iso(),
-                }
-                ins_cols = [k for k in vals_map if k in lot_cols]
-                placeholders = ",".join("?" for _ in ins_cols)
-                conn.execute(
-                    f"INSERT INTO inventory_lots ({','.join(ins_cols)}) VALUES ({placeholders})",
-                    tuple(vals_map[k] for k in ins_cols),
-                )
+            from backend.app.db.repositories import inventory_repo
+            vals_map: dict[str, Any] = {
+                "lot_id": created_lot_id,
+                "lot_no": created_lot_id,
+                "sku_id": sid,
+                "warehouse_code": wh_code,
+                "mfg_date": mfg_dt.isoformat(),
+                "expire_date": exp_dt.isoformat(),
+                "qty": delta_good,
+                "qc_status": lot_qc_status,
+                "source_mo": mo_id,
+                "notes": f"MES 报工入库（{actor}）",
+                "created_at": _now_iso(),
+            }
+            inventory_repo.insert_inventory_lot_filtered(conn, vals_map)
         except Exception:
             created_lot_id = ""
 

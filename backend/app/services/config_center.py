@@ -181,13 +181,11 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
             for sid, base_u, aux_u, factor, note in default_units:
                 if conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (sid,)).fetchone() is None:
                     continue
-                conn.execute(
-                    "INSERT INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at) VALUES (?,?,1.0,1,'基础计量单位',?) ON CONFLICT(sku_id, unit_name) DO NOTHING",
-                    (sid, base_u, ts_seed),
+                sku_repo.insert_unit_conversion_ignore(
+                    conn, sku_id=sid, unit_name=base_u, factor_to_base=1.0, is_base=1, notes="基础计量单位", updated_at=ts_seed
                 )
-                conn.execute(
-                    "INSERT INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at) VALUES (?,?,?,0,?,?) ON CONFLICT(sku_id, unit_name) DO NOTHING",
-                    (sid, aux_u, factor, note, ts_seed),
+                sku_repo.insert_unit_conversion_ignore(
+                    conn, sku_id=sid, unit_name=aux_u, factor_to_base=factor, is_base=0, notes=note, updated_at=ts_seed
                 )
     except Exception as exc:
         _LOG.warning("ensure_config_center_schema default_units seed skipped: %s", exc)
@@ -296,12 +294,7 @@ def upsert_sku_units(
         }
     old_rows = [dict(r) for r in conn.execute("SELECT unit_name, factor_to_base, is_base FROM sku_unit_conversions WHERE sku_id = ? ORDER BY id", (sid,)).fetchall()]
     ts = now_iso()
-    conn.execute("DELETE FROM sku_unit_conversions WHERE sku_id = ?", (sid,))
-    for row in clean.values():
-        conn.execute(
-            "INSERT INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at) VALUES (?,?,?,?,?,?)",
-            (sid, row["unit_name"], row["factor_to_base"], row["is_base"], row["notes"], ts),
-        )
+    sku_repo.replace_unit_conversions_for_sku(conn, sid, list(clean.values()), updated_at=ts)
     sku_repo.update_sku_unit(conn, sid, base)
     append_audit(
         conn,
@@ -520,17 +513,18 @@ def save_shift_item(conn: sqlite3.Connection, payload: dict[str, Any], actor: st
         row = conn.execute("SELECT * FROM shifts_calendar WHERE id = ?", (int(item_id),)).fetchone()
         if row is None:
             raise ValueError(f"未找到班次/日历记录 #{item_id}")
-        conn.execute(
-            "UPDATE shifts_calendar SET item_type=?, name=?, time_span=?, scope=?, overtime_ok=?, status=?, notes=? WHERE id=?",
-            (item_type, name, time_span, scope, overtime_ok, status, notes, int(item_id)),
+        capacity_repo.update_shift_item(
+            conn, int(item_id),
+            item_type=item_type, name=name, time_span=time_span, scope=scope,
+            overtime_ok=overtime_ok, status=status, notes=notes,
         )
         action, before = "编辑班次日历", f"{row['name']} / {row['time_span']} / {row['status']}"
     else:
-        cur = conn.execute(
-            "INSERT INTO shifts_calendar (item_type, name, time_span, scope, overtime_ok, status, notes) VALUES (?,?,?,?,?,?,?)",
-            (item_type, name, time_span, scope, overtime_ok, status, notes),
+        item_id = capacity_repo.insert_shift_item(
+            conn,
+            item_type=item_type, name=name, time_span=time_span, scope=scope,
+            overtime_ok=overtime_ok, status=status, notes=notes,
         )
-        item_id = cur.lastrowid
         action, before = "新增班次日历", "—"
     append_audit(conn, actor=actor, action_type=action, target_obj=f"{item_type}·{name}", before_val=before, after_val=f"{time_span} / {scope} / 加班={overtime_ok} / {status}", approval_status="已生效", notes="班次日历主数据已更新")
     _invalidate_plan(conn)
@@ -541,7 +535,7 @@ def delete_shift_item(conn: sqlite3.Connection, item_id: int, actor: str = "排�
     row = conn.execute("SELECT * FROM shifts_calendar WHERE id = ?", (int(item_id),)).fetchone()
     if row is None:
         raise ValueError(f"未找到班次/日历记录 #{item_id}")
-    conn.execute("DELETE FROM shifts_calendar WHERE id = ?", (int(item_id),))
+    capacity_repo.delete_shift_item(conn, int(item_id))
     append_audit(conn, actor=actor, action_type="删除班次日历", target_obj=f"{row['item_type']}·{row['name']}", before_val=f"{row['time_span']}", after_val="已删除", approval_status="已生效", notes="班次日历主数据删除")
     _invalidate_plan(conn)
     return {"deleted_id": int(item_id)}
@@ -678,7 +672,8 @@ def delete_customer_rule(conn: sqlite3.Connection, rule_id: str, actor: str = "�
     row = conn.execute("SELECT * FROM customer_shelf_life_rules WHERE rule_id = ?", (rid,)).fetchone()
     if row is None:
         raise ValueError(f"未找到客户效期规则：{rid}")
-    conn.execute("DELETE FROM customer_shelf_life_rules WHERE rule_id = ?", (rid,))
+    from backend.app.db.repositories import inventory_repo
+    inventory_repo.delete_customer_shelf_life_rule(conn, rid)
     append_audit(
         conn, actor=actor, action_type="删除客户效期红线", target_obj=rid,
         before_val=f"{row['customer_name'] or row['channel'] or '默认'} ≥{row['min_accept_pct']}%",

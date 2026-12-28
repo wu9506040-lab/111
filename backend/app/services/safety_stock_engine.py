@@ -282,14 +282,7 @@ def calculate_ss_point(
 def expire_manual_overrides(conn: sqlite3.Connection, *, as_of: str | None = None) -> int:
     ensure_v15_stage3_schema(conn)
     as_of_str = _as_of_date(conn, as_of).isoformat()
-    cur = conn.execute(
-        """
-        DELETE FROM safety_stock_schedules
-        WHERE source = 'manual' AND expires_at != '' AND expires_at < ?
-        """,
-        (as_of_str,),
-    )
-    return int(cur.rowcount or 0)
+    return inventory_repo.delete_expired_manual_ss_schedules(conn, as_of_str)
 
 
 def _classify_abc(sku_demands: dict[str, float]) -> dict[str, str]:
@@ -474,23 +467,7 @@ def recompute_all(
         return {"via_branch": True, "main_untouched": True, "branch_id": br["branch_id"], "branch": br, "summary": summary}
 
     # 正式写入：仅替换 source='model' 的旧行，保留未过期的 source='manual' 覆写
-    if fac == "all":
-        conn.execute("DELETE FROM safety_stock_schedules WHERE source = 'model'")
-    else:
-        conn.execute(
-            "DELETE FROM safety_stock_schedules WHERE source = 'model' AND sku_id IN (SELECT sku_id FROM skus WHERE factory_code = ?)",
-            (fac,),
-        )
-    if computed_rows:
-        conn.executemany(
-            """
-            INSERT INTO safety_stock_schedules
-            (sku_id, warehouse_code, safety_stock_qty, red_min_qty, yellow_reorder_qty, green_max_qty,
-             effective_from, effective_to, source, calc_json, expires_at, reason, actor, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            computed_rows,
-        )
+    inventory_repo.replace_model_ss_schedules(conn, factory=fac, rows=computed_rows)
     for new_q, wh, sid in current_wk_updates:
         inventory_repo.set_warehouse_safety_stock(conn, wh, sid, new_q)
     bump_write_version(conn)
@@ -531,22 +508,21 @@ def set_manual_override(
     green_q = round(qty + max(qty * 0.35, moq_val * 0.5), 1)
     ts = now_iso()
 
-    conn.execute(
-        "DELETE FROM safety_stock_schedules WHERE sku_id = ? AND warehouse_code = ? AND source = 'manual'",
-        (sku_id, warehouse_code),
-    )
-    conn.execute(
-        """
-        INSERT INTO safety_stock_schedules
-        (sku_id, warehouse_code, safety_stock_qty, red_min_qty, yellow_reorder_qty, green_max_qty,
-         effective_from, effective_to, source, calc_json, expires_at, reason, actor, created_at)
-        VALUES (?,?,?,?,?,?,?,?, 'manual', ?, ?, ?, ?, ?)
-        """,
-        (
-            sku_id, warehouse_code, qty, red_q, qty, green_q, ef, et,
-            json.dumps({"manual_override": True, "final_ss": qty, "red_min_qty": red_q, "yellow_reorder_qty": qty, "green_max_qty": green_q, "expires_at": expires_at}, ensure_ascii=False),
-            expires_at, reason, actor, ts,
-        ),
+    inventory_repo.replace_manual_ss_schedule(
+        conn,
+        sku_id=sku_id,
+        warehouse_code=warehouse_code,
+        safety_stock_qty=qty,
+        red_min_qty=red_q,
+        yellow_reorder_qty=qty,
+        green_max_qty=green_q,
+        effective_from=ef,
+        effective_to=et,
+        calc_json=json.dumps({"manual_override": True, "final_ss": qty, "red_min_qty": red_q, "yellow_reorder_qty": qty, "green_max_qty": green_q, "expires_at": expires_at}, ensure_ascii=False),
+        expires_at=expires_at,
+        reason=reason,
+        actor=actor,
+        created_at=ts,
     )
     inventory_repo.set_warehouse_safety_stock(conn, warehouse_code, sku_id, qty)
     bump_write_version(conn)

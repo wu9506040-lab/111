@@ -562,3 +562,69 @@ def upsert_sku_changeover(
 
 def delete_sku_changeover_by_id(conn: sqlite3.Connection, row_id: int) -> None:
     conn.execute("DELETE FROM sku_changeover_matrix WHERE id = ?", (int(row_id),))
+
+
+# ── 7. material_alternates (Wave 10) ─────────────────────────────────────────
+
+
+def insert_material_alternate_ignore(
+    conn: sqlite3.Connection,
+    *,
+    material_id: str,
+    alt_material_id: str,
+    alt_material_name: str,
+    supplier: str,
+    available_qty: float,
+    unit: str,
+    conversion_ratio: float,
+    cost_delta_pct: float,
+    approved_by: str,
+    updated_at: str,
+    is_enabled: int = 0,
+) -> None:
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO material_alternates
+        (material_id, alt_material_id, alt_material_name, supplier, available_qty, unit, conversion_ratio, cost_delta_pct, is_enabled, approved_by, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            str(material_id), str(alt_material_id), str(alt_material_name), str(supplier),
+            float(available_qty), str(unit), float(conversion_ratio), float(cost_delta_pct),
+            int(is_enabled), str(approved_by), str(updated_at),
+        ),
+    )
+
+
+def set_material_alternate_enabled(
+    conn: sqlite3.Connection,
+    material_id: str,
+    *,
+    enabled: bool,
+    updated_at: str,
+) -> int:
+    cur = conn.execute(
+        "UPDATE material_alternates SET is_enabled = ?, updated_at = ? WHERE material_id = ?",
+        (1 if enabled else 0, str(updated_at), str(material_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def deduct_material_alternate_qty(
+    conn: sqlite3.Connection,
+    material_id: str,
+    deduct_qty: float,
+    *,
+    updated_at: str,
+) -> int:
+    d = float(deduct_qty)
+    cur = conn.execute(
+        """
+        UPDATE material_alternates
+        SET available_qty = CASE WHEN available_qty - ? > 0 THEN ROUND(available_qty - ?, 2) ELSE 0 END,
+            updated_at = ?
+        WHERE material_id = ?
+        """,
+        (d, d, str(updated_at), str(material_id)),
+    )
+    return int(cur.rowcount or 0)

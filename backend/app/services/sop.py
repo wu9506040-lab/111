@@ -1237,21 +1237,16 @@ def ensure_inventory_health_seeded(conn: sqlite3.Connection, *, force_demo_seed:
     wh_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM warehouses").fetchone()["c"])
     if wh_cnt == 0:
         for wh in _DEFAULT_WAREHOUSES:
-            conn.execute(
-                """
-                INSERT INTO warehouses
-                (warehouse_code, warehouse_name, role, region, capacity_cases, freight_per_truck, cases_per_truck, is_active)
-                VALUES (?,?,?,?,?,?,?,1)
-                """,
-                (
-                    wh["warehouse_code"],
-                    wh["warehouse_name"],
-                    wh["role"],
-                    wh["region"],
-                    wh["capacity_cases"],
-                    wh["freight_per_truck"],
-                    wh["cases_per_truck"],
-                ),
+            inventory_repo.insert_warehouse(
+                conn,
+                warehouse_code=wh["warehouse_code"],
+                warehouse_name=wh["warehouse_name"],
+                role=wh["role"],
+                region=wh["region"],
+                capacity_cases=wh["capacity_cases"],
+                freight_per_truck=wh["freight_per_truck"],
+                cases_per_truck=wh["cases_per_truck"],
+                is_active=1,
             )
 
     # 幂等版本控制：确保全网 3 仓 5 色健康度与仓容饱和度始终符合 V3.0 年货旺季黄金主线口径
@@ -1370,7 +1365,7 @@ def ensure_inventory_health_seeded(conn: sqlite3.Connection, *, force_demo_seed:
             used = wh_used_totals.get(wcode, 0.0)
             if used > 0:
                 cap = round(max(4000.0, used / sat) / 100.0) * 100.0
-                conn.execute("UPDATE warehouses SET capacity_cases = ? WHERE warehouse_code = ?", (cap, wcode))
+                inventory_repo.update_warehouse_capacity(conn, wcode, cap)
 
         if meta_tbl:
             conn.execute(
@@ -1385,24 +1380,20 @@ def ensure_inventory_health_seeded(conn: sqlite3.Connection, *, force_demo_seed:
     if alt_cnt == 0:
         ts = now_iso()
         for alt in _DEFAULT_ALTERNATES:
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO material_alternates
-                (material_id, alt_material_id, alt_material_name, supplier, available_qty, unit, conversion_ratio, cost_delta_pct, is_enabled, approved_by, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,0,?,?)
-                """,
-                (
-                    alt["material_id"],
-                    alt["alt_material_id"],
-                    alt["alt_material_name"],
-                    alt["supplier"],
-                    alt["available_qty"],
-                    alt["unit"],
-                    alt["conversion_ratio"],
-                    alt["cost_delta_pct"],
-                    alt["approved_by"],
-                    ts,
-                ),
+            from backend.app.db.repositories import mfg_engineering_repo
+            mfg_engineering_repo.insert_material_alternate_ignore(
+                conn,
+                material_id=alt["material_id"],
+                alt_material_id=alt["alt_material_id"],
+                alt_material_name=alt["alt_material_name"],
+                supplier=alt["supplier"],
+                available_qty=alt["available_qty"],
+                unit=alt["unit"],
+                conversion_ratio=alt["conversion_ratio"],
+                cost_delta_pct=alt["cost_delta_pct"],
+                approved_by=alt["approved_by"],
+                updated_at=ts,
+                is_enabled=0,
             )
 
 
@@ -1837,10 +1828,8 @@ def toggle_material_alternate(
     if row is None:
         raise ValueError(f"物料 {material_id} 暂无已审批替代料方案")
     ts = now_iso()
-    conn.execute(
-        "UPDATE material_alternates SET is_enabled = ?, updated_at = ? WHERE material_id = ?",
-        (1 if enabled else 0, ts, material_id),
-    )
+    from backend.app.db.repositories import mfg_engineering_repo
+    mfg_engineering_repo.set_material_alternate_enabled(conn, material_id, enabled=enabled, updated_at=ts)
     # 联动重算受该原料阻塞工单的齐套状态（权威 BOM/库存评估，绝不硬编码齐套），并清除 APS 缓存
     try:
         m_row = conn.execute("SELECT material_name FROM material_inventory WHERE material_id = ?", (material_id,)).fetchone()
@@ -2999,9 +2988,16 @@ def update_warehouse_safety_stock(
             target_ref=f"{sid}@{wcode}",
             actor=actor,
         )
-        conn.execute(
-            "INSERT INTO safety_stock_schedules (sku_id, warehouse_code, safety_stock_qty, effective_from, effective_to, reason, actor, created_at) VALUES (?,?,?,?,?,?,?,?)",
-            (sid, wcode, new_ss, ef, et, reason or "旺季分时段安全库存", actor, now_iso()),
+        inventory_repo.insert_ss_schedule_simple(
+            conn,
+            sku_id=sid,
+            warehouse_code=wcode,
+            safety_stock_qty=new_ss,
+            effective_from=ef,
+            effective_to=et,
+            reason=reason or "旺季分时段安全库存",
+            actor=actor,
+            created_at=now_iso(),
         )
         schedule_info = {"effective_from": ef, "effective_to": et, "safety_stock_qty": new_ss}
         action_desc = f"分时段安全线 {new_ss:,.0f} 箱（{ef} ~ {et}，到期自动回落至 {old_ss_base:,.0f}）"
@@ -3156,9 +3152,16 @@ def bulk_update_safety_stock(
         if abs(new_ss - old_ss) < 0.5:
             continue
         if use_schedule:
-            conn.execute(
-                "INSERT INTO safety_stock_schedules (sku_id, warehouse_code, safety_stock_qty, effective_from, effective_to, reason, actor, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                (sid, wcode, new_ss, ef, et, reason or "批量旺季安全库存", actor, now_iso()),
+            inventory_repo.insert_ss_schedule_simple(
+                conn,
+                sku_id=sid,
+                warehouse_code=wcode,
+                safety_stock_qty=new_ss,
+                effective_from=ef,
+                effective_to=et,
+                reason=reason or "批量旺季安全库存",
+                actor=actor,
+                created_at=now_iso(),
             )
         else:
             inventory_repo.set_warehouse_safety_stock(conn, wcode, sid, new_ss)
@@ -3588,33 +3591,25 @@ def approve_drp_proposals(
                     ship_d = date.fromisoformat(_as_of_day(conn))
                     eta_d = (ship_d + timedelta(days=t_days)).isoformat()
                     tid = f"TRN-{pid[-8:]}" if len(pid) >= 8 else f"TRN-{pid}"
-                    conn.execute(
-                        "INSERT INTO drp_transit_orders "
-                        "(transit_id, proposal_id, route_id, sku_id, sku_name, from_warehouse_code, to_warehouse_code, qty, transit_days, ship_date, eta_date, status, freight_yuan, actor, created_at) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-                        "ON CONFLICT(transit_id) DO UPDATE SET "
-                        "proposal_id=excluded.proposal_id, route_id=excluded.route_id, sku_id=excluded.sku_id, "
-                        "sku_name=excluded.sku_name, from_warehouse_code=excluded.from_warehouse_code, "
-                        "to_warehouse_code=excluded.to_warehouse_code, qty=excluded.qty, transit_days=excluded.transit_days, "
-                        "ship_date=excluded.ship_date, eta_date=excluded.eta_date, status=excluded.status, "
-                        "freight_yuan=excluded.freight_yuan, actor=excluded.actor, created_at=excluded.created_at",
-                        (
-                            tid,
-                            pid,
-                            str(p.get("route_id") or ""),
-                            str(p["sku_id"]),
-                            str(p.get("sku_name") or p["sku_id"]),
-                            str(p["from_warehouse_code"]),
-                            str(p["to_warehouse_code"]),
-                            qty,
-                            t_days,
-                            ship_d.isoformat(),
-                            eta_d,
-                            "in_transit",
-                            float(p.get("allocated_freight_yuan") or 0.0),
-                            actor,
-                            now_iso(),
-                        ),
+                    inventory_repo.upsert_drp_transit_order(
+                        conn,
+                        {
+                            "transit_id": tid,
+                            "proposal_id": pid,
+                            "route_id": str(p.get("route_id") or ""),
+                            "sku_id": str(p["sku_id"]),
+                            "sku_name": str(p.get("sku_name") or p["sku_id"]),
+                            "from_warehouse_code": str(p["from_warehouse_code"]),
+                            "to_warehouse_code": str(p["to_warehouse_code"]),
+                            "qty": qty,
+                            "transit_days": t_days,
+                            "ship_date": ship_d.isoformat(),
+                            "eta_date": eta_d,
+                            "status": "in_transit",
+                            "freight_yuan": float(p.get("allocated_freight_yuan") or 0.0),
+                            "actor": actor,
+                            "created_at": now_iso(),
+                        },
                     )
                     result.update({
                         "moved_qty": qty,
@@ -3788,10 +3783,7 @@ def receive_drp_transit_order(
         conn, dst_wh, sku_id, qty, has_in_transit_col=("in_transit" in cols)
     )
     ts = now_iso()
-    conn.execute(
-        "UPDATE drp_transit_orders SET status = 'received', received_at = ?, received_by = ? WHERE transit_id = ?",
-        (ts, actor, transit_id),
-    )
+    inventory_repo.mark_drp_transit_received(conn, transit_id, received_at=ts, received_by=actor)
     bump_write_version(conn)
     append_audit(
         conn,

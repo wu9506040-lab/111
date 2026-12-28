@@ -62,37 +62,26 @@ def sync_finished_goods_batches_from_lots(
         qty = float(r["qty"] or 0.0)
         qst = str(r["qc_status"] or "released")
         status_cn = "待检" if _is_hold_status(qst) else ("已耗尽" if qty <= 0.01 else "已放行")
-        conn.execute(
-            """
-            INSERT INTO finished_goods_batches
-            (batch_no, sku_id, sku_name, mo_id, line_code, warehouse_code, production_date, expiry_date,
-             total_shelf_life_days, qty, remaining_qty, status, qa_release_at, qa_checked_at, created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(batch_no) DO UPDATE SET
-                remaining_qty=excluded.remaining_qty,
-                status=excluded.status,
-                qa_release_at=excluded.qa_release_at,
-                qa_checked_at=excluded.qa_checked_at,
-                updated_at=excluded.updated_at
-            """,
-            (
-                b_no,
-                str(r["sku_id"]),
-                str(r["sku_name"]),
-                str(r["source_mo"] or ""),
-                str(r["main_line"] or ""),
-                str(r["warehouse_code"]),
-                str(r["mfg_date"]),
-                str(r["expire_date"]),
-                max(1, int(r["shelf_life_days"] or 180)),
-                qty,
-                qty,
-                status_cn,
-                str(r["release_available_at"] or ts[:10]),
-                ts if status_cn == "已放行" else "",
-                ts,
-                ts,
-            ),
+        inventory_repo.upsert_fg_batch(
+            conn,
+            {
+                "batch_no": b_no,
+                "sku_id": str(r["sku_id"]),
+                "sku_name": str(r["sku_name"]),
+                "mo_id": str(r["source_mo"] or ""),
+                "line_code": str(r["main_line"] or ""),
+                "warehouse_code": str(r["warehouse_code"]),
+                "production_date": str(r["mfg_date"]),
+                "expiry_date": str(r["expire_date"]),
+                "total_shelf_life_days": max(1, int(r["shelf_life_days"] or 180)),
+                "qty": qty,
+                "remaining_qty": qty,
+                "status": status_cn,
+                "qa_release_at": str(r["release_available_at"] or ts[:10]),
+                "qa_checked_at": ts if status_cn == "已放行" else "",
+                "created_at": ts,
+                "updated_at": ts,
+            },
         )
         synced += 1
     return synced
@@ -267,14 +256,7 @@ def ensure_lots_seeded(conn: sqlite3.Connection) -> None:
             ))
 
     if inserts:
-        conn.executemany(
-            """
-            INSERT OR IGNORE INTO inventory_lots
-            (lot_id, sku_id, warehouse_code, lot_no, mfg_date, expire_date, qty, qc_status, release_available_at, source_mo, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            inserts,
-        )
+        inventory_repo.insert_inventory_lots_ignore(conn, inserts)
 
 
 def get_lot_lifecycle_overview(
@@ -428,10 +410,7 @@ def release_qa_lot(conn: sqlite3.Connection, *, lot_id: str, actor: str = "质�
     qty = float(row["qty"] or 0.0)
     as_of = _as_of_date(conn)
 
-    conn.execute(
-        "UPDATE inventory_lots SET qc_status = 'released', release_available_at = ?, updated_at = ? WHERE lot_id = ?",
-        (ts[:10], ts, lot_id),
-    )
+    inventory_repo.release_inventory_lot(conn, lot_id, release_available_at=ts[:10], updated_at=ts)
 
     # WP-13: QA 放行实时同步成品可用库存（warehouse_sku_stock + finished_goods_inventory）与兼容批次表
     new_wh_oh = qty

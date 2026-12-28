@@ -421,3 +421,393 @@ def set_fg_safety_stock(conn: sqlite3.Connection, sku_id: str, safety_stock: flo
         (float(safety_stock), str(sku_id)),
     )
     return int(cur.rowcount or 0)
+
+
+# ── 4. inventory_lots (Wave 10) ──────────────────────────────────────────────
+
+
+def insert_inventory_lot_filtered(conn: sqlite3.Connection, row: Mapping[str, Any]) -> bool:
+    """按表实际列交集插入 inventory_lots（兼容渐进迁移列）。"""
+    lot_cols = _table_columns(conn, "inventory_lots")
+    if not {"lot_id", "qty", "qc_status"}.issubset(lot_cols):
+        return False
+    ins_cols = [k for k in row.keys() if k in lot_cols]
+    if not ins_cols:
+        return False
+    ph = ", ".join("?" for _ in ins_cols)
+    conn.execute(
+        f"INSERT INTO inventory_lots ({', '.join(ins_cols)}) VALUES ({ph})",
+        tuple(row[k] for k in ins_cols),
+    )
+    return True
+
+
+def insert_inventory_lots_ignore(
+    conn: sqlite3.Connection,
+    rows: list[tuple[Any, ...]],
+) -> int:
+    if not rows:
+        return 0
+    conn.executemany(
+        """
+        INSERT OR IGNORE INTO inventory_lots
+        (lot_id, sku_id, warehouse_code, lot_no, mfg_date, expire_date, qty, qc_status, release_available_at, source_mo, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        rows,
+    )
+    return len(rows)
+
+
+def release_inventory_lot(
+    conn: sqlite3.Connection,
+    lot_id: str,
+    *,
+    release_available_at: str,
+    updated_at: str,
+) -> int:
+    cur = conn.execute(
+        "UPDATE inventory_lots SET qc_status = 'released', release_available_at = ?, updated_at = ? WHERE lot_id = ?",
+        (str(release_available_at), str(updated_at), str(lot_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+# ── 5. finished_goods_batches (Wave 10) ──────────────────────────────────────
+
+
+def insert_fg_batch(
+    conn: sqlite3.Connection,
+    row: Mapping[str, Any],
+    *,
+    ignore_conflict: bool = False,
+) -> None:
+    cols = (
+        "batch_no", "sku_id", "sku_name", "mo_id", "line_code", "warehouse_code",
+        "production_date", "expiry_date", "total_shelf_life_days", "qty", "remaining_qty",
+        "status", "qa_release_at", "qa_checked_at", "created_at", "updated_at",
+    )
+    ph = ", ".join("?" for _ in cols)
+    suffix = " ON CONFLICT DO NOTHING" if ignore_conflict else ""
+    conn.execute(
+        f"INSERT INTO finished_goods_batches ({', '.join(cols)}) VALUES ({ph}){suffix}",
+        tuple(row[c] for c in cols),
+    )
+
+
+def upsert_fg_batch(conn: sqlite3.Connection, row: Mapping[str, Any]) -> None:
+    cols = (
+        "batch_no", "sku_id", "sku_name", "mo_id", "line_code", "warehouse_code",
+        "production_date", "expiry_date", "total_shelf_life_days", "qty", "remaining_qty",
+        "status", "qa_release_at", "qa_checked_at", "created_at", "updated_at",
+    )
+    ph = ", ".join("?" for _ in cols)
+    conn.execute(
+        f"""
+        INSERT INTO finished_goods_batches ({', '.join(cols)})
+        VALUES ({ph})
+        ON CONFLICT(batch_no) DO UPDATE SET
+            remaining_qty=excluded.remaining_qty,
+            status=excluded.status,
+            qa_release_at=excluded.qa_release_at,
+            qa_checked_at=excluded.qa_checked_at,
+            updated_at=excluded.updated_at
+        """,
+        tuple(row[c] for c in cols),
+    )
+
+
+def update_fg_batch_qa(
+    conn: sqlite3.Connection,
+    batch_no: str,
+    *,
+    status: str,
+    remaining_qty: float,
+    qa_checked_at: str,
+    updated_at: str,
+) -> int:
+    cur = conn.execute(
+        "UPDATE finished_goods_batches SET status = ?, remaining_qty = ?, qa_checked_at = ?, updated_at = ? WHERE batch_no = ?",
+        (str(status), float(remaining_qty), str(qa_checked_at), str(updated_at), str(batch_no)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def update_fg_batch_remaining(
+    conn: sqlite3.Connection,
+    batch_no: str,
+    *,
+    remaining_qty: float,
+    status: str,
+    updated_at: str,
+) -> int:
+    cur = conn.execute(
+        "UPDATE finished_goods_batches SET remaining_qty = ?, status = ?, updated_at = ? WHERE batch_no = ?",
+        (float(remaining_qty), str(status), str(updated_at), str(batch_no)),
+    )
+    return int(cur.rowcount or 0)
+
+
+# ── 6. drp_transit_orders (Wave 10) ──────────────────────────────────────────
+
+
+def insert_drp_transit_order(conn: sqlite3.Connection, row: Mapping[str, Any]) -> None:
+    cols = (
+        "transit_id", "proposal_id", "route_id", "sku_id", "sku_name",
+        "from_warehouse_code", "to_warehouse_code", "qty", "transit_days",
+        "ship_date", "eta_date", "status", "freight_yuan", "actor", "created_at",
+    )
+    ph = ", ".join("?" for _ in cols)
+    conn.execute(
+        f"INSERT INTO drp_transit_orders ({', '.join(cols)}) VALUES ({ph})",
+        tuple(row[c] for c in cols),
+    )
+
+
+def upsert_drp_transit_order(conn: sqlite3.Connection, row: Mapping[str, Any]) -> None:
+    cols = (
+        "transit_id", "proposal_id", "route_id", "sku_id", "sku_name",
+        "from_warehouse_code", "to_warehouse_code", "qty", "transit_days",
+        "ship_date", "eta_date", "status", "freight_yuan", "actor", "created_at",
+    )
+    ph = ", ".join("?" for _ in cols)
+    upd = ", ".join(f"{c}=excluded.{c}" for c in cols if c != "transit_id")
+    conn.execute(
+        f"INSERT INTO drp_transit_orders ({', '.join(cols)}) VALUES ({ph}) ON CONFLICT(transit_id) DO UPDATE SET {upd}",
+        tuple(row[c] for c in cols),
+    )
+
+
+def mark_drp_transit_received(
+    conn: sqlite3.Connection,
+    transit_id: str,
+    *,
+    received_at: str,
+    received_by: str,
+) -> int:
+    cur = conn.execute(
+        "UPDATE drp_transit_orders SET status = 'received', received_at = ?, received_by = ? WHERE transit_id = ?",
+        (str(received_at), str(received_by), str(transit_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+# ── 7. safety_stock_schedules (Wave 10) ──────────────────────────────────────
+
+
+def delete_expired_manual_ss_schedules(conn: sqlite3.Connection, as_of_str: str) -> int:
+    cur = conn.execute(
+        "DELETE FROM safety_stock_schedules WHERE source = 'manual' AND expires_at != '' AND expires_at < ?",
+        (str(as_of_str),),
+    )
+    return int(cur.rowcount or 0)
+
+
+def replace_model_ss_schedules(
+    conn: sqlite3.Connection,
+    *,
+    factory: str,
+    rows: list[tuple[Any, ...]],
+) -> int:
+    fac = str(factory or "all")
+    if fac == "all":
+        conn.execute("DELETE FROM safety_stock_schedules WHERE source = 'model'")
+    else:
+        conn.execute(
+            "DELETE FROM safety_stock_schedules WHERE source = 'model' AND sku_id IN (SELECT sku_id FROM skus WHERE factory_code = ?)",
+            (fac,),
+        )
+    if rows:
+        conn.executemany(
+            """
+            INSERT INTO safety_stock_schedules
+            (sku_id, warehouse_code, safety_stock_qty, red_min_qty, yellow_reorder_qty, green_max_qty,
+             effective_from, effective_to, source, calc_json, expires_at, reason, actor, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            rows,
+        )
+    return len(rows)
+
+
+def replace_manual_ss_schedule(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    warehouse_code: str,
+    safety_stock_qty: float,
+    red_min_qty: float,
+    yellow_reorder_qty: float,
+    green_max_qty: float,
+    effective_from: str,
+    effective_to: str,
+    calc_json: str,
+    expires_at: str,
+    reason: str,
+    actor: str,
+    created_at: str,
+) -> None:
+    conn.execute(
+        "DELETE FROM safety_stock_schedules WHERE sku_id = ? AND warehouse_code = ? AND source = 'manual'",
+        (str(sku_id), str(warehouse_code)),
+    )
+    conn.execute(
+        """
+        INSERT INTO safety_stock_schedules
+        (sku_id, warehouse_code, safety_stock_qty, red_min_qty, yellow_reorder_qty, green_max_qty,
+         effective_from, effective_to, source, calc_json, expires_at, reason, actor, created_at)
+        VALUES (?,?,?,?,?,?,?,?, 'manual', ?, ?, ?, ?, ?)
+        """,
+        (
+            str(sku_id), str(warehouse_code), float(safety_stock_qty), float(red_min_qty),
+            float(yellow_reorder_qty), float(green_max_qty), str(effective_from), str(effective_to),
+            str(calc_json), str(expires_at), str(reason), str(actor), str(created_at),
+        ),
+    )
+
+
+def insert_ss_schedule_simple(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    warehouse_code: str,
+    safety_stock_qty: float,
+    effective_from: str,
+    effective_to: str,
+    reason: str,
+    actor: str,
+    created_at: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO safety_stock_schedules (sku_id, warehouse_code, safety_stock_qty, effective_from, effective_to, reason, actor, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        (
+            str(sku_id), str(warehouse_code), float(safety_stock_qty),
+            str(effective_from), str(effective_to), str(reason), str(actor), str(created_at),
+        ),
+    )
+
+
+# ── 8. warehouses (Wave 10) ──────────────────────────────────────────────────
+
+
+def upsert_warehouse(
+    conn: sqlite3.Connection,
+    *,
+    warehouse_code: str,
+    warehouse_name: str,
+    role: str,
+    region: str,
+    capacity_cases: float,
+    freight_per_truck: float,
+    cases_per_truck: float,
+    is_active: int = 1,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO warehouses (warehouse_code, warehouse_name, role, region, capacity_cases, freight_per_truck, cases_per_truck, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(warehouse_code) DO UPDATE SET
+            warehouse_name = excluded.warehouse_name,
+            role = excluded.role,
+            region = excluded.region,
+            capacity_cases = excluded.capacity_cases,
+            freight_per_truck = excluded.freight_per_truck,
+            cases_per_truck = excluded.cases_per_truck,
+            is_active = excluded.is_active
+        """,
+        (
+            str(warehouse_code), str(warehouse_name), str(role), str(region),
+            float(capacity_cases), float(freight_per_truck), float(cases_per_truck), int(is_active),
+        ),
+    )
+
+
+def insert_warehouse(
+    conn: sqlite3.Connection,
+    *,
+    warehouse_code: str,
+    warehouse_name: str,
+    role: str,
+    region: str,
+    capacity_cases: float,
+    freight_per_truck: float,
+    cases_per_truck: float,
+    is_active: int = 1,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO warehouses
+        (warehouse_code, warehouse_name, role, region, capacity_cases, freight_per_truck, cases_per_truck, is_active)
+        VALUES (?,?,?,?,?,?,?,?)
+        """,
+        (
+            str(warehouse_code), str(warehouse_name), str(role), str(region),
+            float(capacity_cases), float(freight_per_truck), float(cases_per_truck), int(is_active),
+        ),
+    )
+
+
+def update_warehouse_capacity(conn: sqlite3.Connection, warehouse_code: str, capacity_cases: float) -> int:
+    cur = conn.execute(
+        "UPDATE warehouses SET capacity_cases = ? WHERE warehouse_code = ?",
+        (float(capacity_cases), str(warehouse_code)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def delete_warehouse(conn: sqlite3.Connection, warehouse_code: str) -> int:
+    cur = conn.execute("DELETE FROM warehouses WHERE warehouse_code = ?", (str(warehouse_code),))
+    return int(cur.rowcount or 0)
+
+
+# ── 9. customer_shelf_life_rules (Wave 10) ───────────────────────────────────
+
+
+def insert_customer_shelf_life_rule_ignore(
+    conn: sqlite3.Connection,
+    *,
+    rule_id: str,
+    customer_name: str,
+    channel: str,
+    min_accept_pct: float,
+    qa_hold_hours: float,
+    priority: int,
+    notes: str,
+    updated_at: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO customer_shelf_life_rules (rule_id, customer_name, channel, min_accept_pct, qa_hold_hours, priority, notes, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+        (str(rule_id), str(customer_name), str(channel), float(min_accept_pct), float(qa_hold_hours), int(priority), str(notes), str(updated_at)),
+    )
+
+
+def upsert_customer_shelf_life_rule(
+    conn: sqlite3.Connection,
+    *,
+    rule_id: str,
+    customer_name: str,
+    channel: str,
+    min_accept_pct: float,
+    qa_hold_hours: float,
+    priority: int,
+    notes: str,
+    updated_at: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO customer_shelf_life_rules
+        (rule_id, customer_name, channel, min_accept_pct, qa_hold_hours, priority, notes, updated_at)
+        VALUES (?,?,?,?,?,?,?,?)
+        ON CONFLICT(rule_id) DO UPDATE SET
+            customer_name=excluded.customer_name, channel=excluded.channel,
+            min_accept_pct=excluded.min_accept_pct, qa_hold_hours=excluded.qa_hold_hours,
+            priority=excluded.priority, notes=excluded.notes, updated_at=excluded.updated_at
+        """,
+        (str(rule_id), str(customer_name), str(channel), float(min_accept_pct), float(qa_hold_hours), int(priority), str(notes), str(updated_at)),
+    )
+
+
+def delete_customer_shelf_life_rule(conn: sqlite3.Connection, rule_id: str) -> int:
+    cur = conn.execute("DELETE FROM customer_shelf_life_rules WHERE rule_id = ?", (str(rule_id),))
+    return int(cur.rowcount or 0)

@@ -291,14 +291,25 @@ def dispatch_consolidated_truck(
         s_name = str(srow_nm["sku_name"]) if srow_nm and srow_nm["sku_name"] else sid
         tid = f"{truck_batch}-{len(dispatched) + 1:02d}"
         share_freight = round(_default_freight_per_truck(fw, tw, 3200.0) / max(1, len(items)), 0)
-        conn.execute(
-            """
-            INSERT INTO drp_transit_orders
-            (transit_id, proposal_id, route_id, sku_id, sku_name, from_warehouse_code, to_warehouse_code,
-             qty, transit_days, ship_date, eta_date, status, freight_yuan, actor, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,'in_transit',?,?,?)
-            """,
-            (tid, truck_batch, f"{fw}->{tw}", sid, s_name, fw, tw, qty, t_days, ship_dt.isoformat(), eta_str, share_freight, actor, ts),
+        inventory_repo.insert_drp_transit_order(
+            conn,
+            {
+                "transit_id": tid,
+                "proposal_id": truck_batch,
+                "route_id": f"{fw}->{tw}",
+                "sku_id": sid,
+                "sku_name": s_name,
+                "from_warehouse_code": fw,
+                "to_warehouse_code": tw,
+                "qty": qty,
+                "transit_days": t_days,
+                "ship_date": ship_dt.isoformat(),
+                "eta_date": eta_str,
+                "status": "in_transit",
+                "freight_yuan": share_freight,
+                "actor": actor,
+                "created_at": ts,
+            },
         )
         dispatched.append({"transit_id": tid, "sku_id": sid, "qty": qty, "eta_date": eta_str})
 

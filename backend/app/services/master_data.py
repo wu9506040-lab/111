@@ -104,29 +104,17 @@ def upsert_warehouse(conn: sqlite3.Connection, data: dict[str, Any], *, actor: s
     if cap <= 0:
         raise ValueError("capacity_cases 必须大于 0")
     existed = conn.execute("SELECT 1 FROM warehouses WHERE warehouse_code = ?", (wc,)).fetchone()
-    conn.execute(
-        """
-        INSERT INTO warehouses (warehouse_code, warehouse_name, role, region, capacity_cases, freight_per_truck, cases_per_truck, is_active)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(warehouse_code) DO UPDATE SET
-            warehouse_name = excluded.warehouse_name,
-            role = excluded.role,
-            region = excluded.region,
-            capacity_cases = excluded.capacity_cases,
-            freight_per_truck = excluded.freight_per_truck,
-            cases_per_truck = excluded.cases_per_truck,
-            is_active = excluded.is_active
-        """,
-        (
-            wc,
-            wn,
-            str(data.get("role") or "RDC").strip(),
-            str(data.get("region") or "").strip(),
-            cap,
-            float(data.get("freight_per_truck") if data.get("freight_per_truck") is not None else 10000.0),
-            float(data.get("cases_per_truck") if data.get("cases_per_truck") is not None else 1500.0),
-            int(1 if data.get("is_active", True) else 0),
-        ),
+    from backend.app.db.repositories import inventory_repo
+    inventory_repo.upsert_warehouse(
+        conn,
+        warehouse_code=wc,
+        warehouse_name=wn,
+        role=str(data.get("role") or "RDC").strip(),
+        region=str(data.get("region") or "").strip(),
+        capacity_cases=cap,
+        freight_per_truck=float(data.get("freight_per_truck") if data.get("freight_per_truck") is not None else 10000.0),
+        cases_per_truck=float(data.get("cases_per_truck") if data.get("cases_per_truck") is not None else 1500.0),
+        is_active=int(1 if data.get("is_active", True) else 0),
     )
     bump_write_version(conn)
     append_audit(
@@ -140,7 +128,8 @@ def delete_warehouse(conn: sqlite3.Connection, warehouse_code: str, *, actor: st
     wc = str(warehouse_code or "").strip()
     if not conn.execute("SELECT 1 FROM warehouses WHERE warehouse_code = ?", (wc,)).fetchone():
         raise ValueError(f"仓库 {wc} 不存在")
-    conn.execute("DELETE FROM warehouses WHERE warehouse_code = ?", (wc,))
+    from backend.app.db.repositories import inventory_repo
+    inventory_repo.delete_warehouse(conn, wc)
     bump_write_version(conn)
     append_audit(conn, actor=actor, action_type="删除仓库", target_obj=wc, before_val=wc, after_val="已删除", approval_status="已生效", notes="WP-D5 主数据 CRUD")
     return {"deleted": True, "warehouse_code": wc}
@@ -436,17 +425,14 @@ def upsert_unit_conversion(conn: sqlite3.Connection, data: dict[str, Any], *, ac
     factor = float(data.get("factor_to_base") if data.get("factor_to_base") is not None else 1.0)
     if factor <= 0:
         raise ValueError("factor_to_base 必须大于 0")
-    conn.execute(
-        """
-        INSERT INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(sku_id, unit_name) DO UPDATE SET
-            factor_to_base = excluded.factor_to_base,
-            is_base = excluded.is_base,
-            notes = excluded.notes,
-            updated_at = excluded.updated_at
-        """,
-        (sid, uname, factor, int(1 if data.get("is_base") else 0), str(data.get("notes") or "").strip(), now_iso()),
+    sku_repo.upsert_unit_conversion(
+        conn,
+        sku_id=sid,
+        unit_name=uname,
+        factor_to_base=factor,
+        is_base=int(1 if data.get("is_base") else 0),
+        notes=str(data.get("notes") or "").strip(),
+        updated_at=now_iso(),
     )
     bump_write_version(conn)
     append_audit(
@@ -457,7 +443,7 @@ def upsert_unit_conversion(conn: sqlite3.Connection, data: dict[str, Any], *, ac
 
 
 def delete_unit_conversion(conn: sqlite3.Connection, sku_id: str, unit_name: str, *, actor: str = "数据管理员") -> dict[str, Any]:
-    conn.execute("DELETE FROM sku_unit_conversions WHERE sku_id = ? AND unit_name = ?", (sku_id, unit_name))
+    sku_repo.delete_unit_conversion(conn, sku_id, unit_name)
     bump_write_version(conn)
     append_audit(conn, actor=actor, action_type="删除单位换算", target_obj=f"{sku_id}:{unit_name}", before_val="", after_val="已删除", approval_status="已生效", notes="WP-D5 单位换算")
     return {"deleted": True, "sku_id": sku_id, "unit_name": unit_name}

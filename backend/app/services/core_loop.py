@@ -230,9 +230,16 @@ def _seed_customer_rules(conn: sqlite3.Connection) -> None:
         ("CSL-ECOM", "", "电商", 50.0, 0.0, 20, "电商渠道默认剩余保质期须 ≥ 50%"),
         ("CSL-DEFAULT", "", "", 33.33, 0.0, 1, "兜底客户允收红线（可在配置中心按客户/渠道覆盖）"),
     ):
-        conn.execute(
-            "INSERT INTO customer_shelf_life_rules (rule_id, customer_name, channel, min_accept_pct, qa_hold_hours, priority, notes, updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-            (rid, customer, channel, pct, qa, prio, notes, ts),
+        inventory_repo.insert_customer_shelf_life_rule_ignore(
+            conn,
+            rule_id=rid,
+            customer_name=customer,
+            channel=channel,
+            min_accept_pct=pct,
+            qa_hold_hours=qa,
+            priority=prio,
+            notes=notes,
+            updated_at=ts,
         )
 
 
@@ -395,17 +402,16 @@ def upsert_customer_rule(conn: sqlite3.Connection, payload: dict[str, Any], acto
     if rid != "CSL-DEFAULT" and not customer and not channel:
         raise ValueError("客户专属规则须至少填写客户名称或渠道")
     prio = int(payload.get("priority") or (50 if customer else (30 if channel else 1)))
-    conn.execute(
-        """
-        INSERT INTO customer_shelf_life_rules
-        (rule_id, customer_name, channel, min_accept_pct, qa_hold_hours, priority, notes, updated_at)
-        VALUES (?,?,?,?,?,?,?,?)
-        ON CONFLICT(rule_id) DO UPDATE SET
-            customer_name=excluded.customer_name, channel=excluded.channel,
-            min_accept_pct=excluded.min_accept_pct, qa_hold_hours=excluded.qa_hold_hours,
-            priority=excluded.priority, notes=excluded.notes, updated_at=excluded.updated_at
-        """,
-        (rid, customer, channel, round(pct, 2), round(qa, 2), prio, str(payload.get("notes") or ""), now_iso()),
+    inventory_repo.upsert_customer_shelf_life_rule(
+        conn,
+        rule_id=rid,
+        customer_name=customer,
+        channel=channel,
+        min_accept_pct=round(pct, 2),
+        qa_hold_hours=round(qa, 2),
+        priority=prio,
+        notes=str(payload.get("notes") or ""),
+        updated_at=now_iso(),
     )
     append_audit(
         conn, actor=actor, action_type="配置客户效期红线", target_obj=rid,
@@ -1391,14 +1397,26 @@ def receipt_finished_goods(
     qa_hold_h = float(pol.get("fg_qa_hold_hours") or 0.0)
     qa_at = (datetime.fromisoformat(pdate_s + "T08:00:00") + timedelta(hours=qa_hold_h)).strftime("%Y-%m-%d %H:%M") if qa_hold_h > 0 else ts[:16]
     status = "待检"
-    conn.execute(
-        """
-        INSERT INTO finished_goods_batches
-        (batch_no, sku_id, sku_name, mo_id, line_code, warehouse_code, production_date, expiry_date,
-         total_shelf_life_days, qty, remaining_qty, status, qa_release_at, qa_checked_at, created_at, updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """,
-        (batch_no, sid, sku_name, mid, str(wo["line_code"] or ""), wh, pdate_s, exp_date, shelf_days, round(q, 2), round(q, 2), status, qa_at, "", ts, ts),
+    inventory_repo.insert_fg_batch(
+        conn,
+        {
+            "batch_no": batch_no,
+            "sku_id": sid,
+            "sku_name": sku_name,
+            "mo_id": mid,
+            "line_code": str(wo["line_code"] or ""),
+            "warehouse_code": wh,
+            "production_date": pdate_s,
+            "expiry_date": exp_date,
+            "total_shelf_life_days": shelf_days,
+            "qty": round(q, 2),
+            "remaining_qty": round(q, 2),
+            "status": status,
+            "qa_release_at": qa_at,
+            "qa_checked_at": "",
+            "created_at": ts,
+            "updated_at": ts,
+        },
     )
     # 成品在库增加（待检批次计入在库但净需求可用量中单列扣除，放行后才可用于销售出货）
     ws_row = conn.execute("SELECT * FROM warehouse_sku_stock WHERE warehouse_code = ? AND sku_id = ?", (wh, sid)).fetchone()
@@ -1516,9 +1534,8 @@ def release_finished_batch(
                     (lid, "质检拒收冲减", str(r["mo_id"] or r["batch_no"]), str(r["sku_id"]), "", str(r["batch_no"]), str(r["warehouse_code"]), round(-rem, 2), ts, f"质检拒收/报废冲减（原状态：{old}）"),
                 )
             new_rem = 0.0
-        conn.execute(
-            "UPDATE finished_goods_batches SET status = ?, remaining_qty = ?, qa_checked_at = ?, updated_at = ? WHERE batch_no = ?",
-            (target, new_rem, ts, ts, str(r["batch_no"])),
+        inventory_repo.update_fg_batch_qa(
+            conn, str(r["batch_no"]), status=target, remaining_qty=new_rem, qa_checked_at=ts, updated_at=ts
         )
         out.append({"batch_no": str(r["batch_no"]), "old_status": old, "new_status": target, "remaining_qty": new_rem, "deducted_qty": round(rem, 2) if target == "已拒收" and old in ("待检", "已放行", "已冻结") else 0.0})
     append_audit(
@@ -1673,18 +1690,27 @@ def ensure_initial_finished_batches(conn: sqlite3.Connection) -> int:
         exp_date = (anchor + timedelta(days=rem_life)).isoformat()
         prod_date = (anchor + timedelta(days=rem_life - tot_life)).isoformat()
         batch_no = f"INIT-{sid}-{wh}-{anchor.strftime('%Y%m%d')}"
-        conn.execute(
-            """
-            INSERT INTO finished_goods_batches
-            (batch_no, sku_id, sku_name, mo_id, line_code, warehouse_code, production_date, expiry_date,
-             total_shelf_life_days, qty, remaining_qty, status, qa_release_at, qa_checked_at, created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT DO NOTHING
-            """,
-            (
-                batch_no, sid, str(r["sku_name"]), "INIT-STOCK", str(r["main_line"] or ""), wh,
-                prod_date, exp_date, tot_life, oh, oh, "已放行", ts[:16], ts, ts, ts,
-            ),
+        inventory_repo.insert_fg_batch(
+            conn,
+            {
+                "batch_no": batch_no,
+                "sku_id": sid,
+                "sku_name": str(r["sku_name"]),
+                "mo_id": "INIT-STOCK",
+                "line_code": str(r["main_line"] or ""),
+                "warehouse_code": wh,
+                "production_date": prod_date,
+                "expiry_date": exp_date,
+                "total_shelf_life_days": tot_life,
+                "qty": oh,
+                "remaining_qty": oh,
+                "status": "已放行",
+                "qa_release_at": ts[:16],
+                "qa_checked_at": ts,
+                "created_at": ts,
+                "updated_at": ts,
+            },
+            ignore_conflict=True,
         )
         created += 1
     return created
@@ -1801,9 +1827,8 @@ def ship_sales_order(
             continue
         new_rem = round(float(b["remaining_qty"] or 0.0) - take, 2)
         new_status = "已耗尽" if new_rem <= 0.01 else "已放行"
-        conn.execute(
-            "UPDATE finished_goods_batches SET remaining_qty = ?, status = ?, updated_at = ? WHERE batch_no = ?",
-            (new_rem, new_status, ts, b["batch_no"]),
+        inventory_repo.update_fg_batch_remaining(
+            conn, str(b["batch_no"]), remaining_qty=new_rem, status=new_status, updated_at=ts
         )
         wh = str(b["warehouse_code"] or "")
         inventory_repo.subtract_warehouse_on_hand(conn, wh, sid, round(take, 2), clamp_zero=True)

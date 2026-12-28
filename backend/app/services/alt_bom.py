@@ -428,15 +428,8 @@ def apply_alt_bom_unlock(
     consumed_alt_units = min(alt_avail, float(prim_missing["need"]))
     if alt_row is not None and consumed_alt_units > 0:
         deduct = round(consumed_alt_units / max(alt_ratio, 1e-6), 2)
-        conn.execute(
-            """
-            UPDATE material_alternates
-            SET available_qty = CASE WHEN available_qty - ? > 0 THEN ROUND(available_qty - ?, 2) ELSE 0 END,
-                updated_at = ?
-            WHERE material_id = ?
-            """,
-            (deduct, deduct, now_s, primary_material_id),
-        )
+        from backend.app.db.repositories import mfg_engineering_repo
+        mfg_engineering_repo.deduct_material_alternate_qty(conn, primary_material_id, deduct, updated_at=now_s)
     conn.execute(
         """
         INSERT INTO alt_bom_approvals

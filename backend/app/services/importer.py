@@ -309,11 +309,15 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb1, "班次与日历")
         for r in rows:
-            conn.execute(
-                "INSERT INTO shifts_calendar (item_type, name, time_span, scope, overtime_ok, status, notes) VALUES (?,?,?,?,?,?,?)",
-                (_str(r.get("类型")), _str(r.get("名称")), _str(r.get("时间或时长")),
-                 _str(r.get("涉及范围")), _str(r.get("是否可加班"), "否"),
-                 _str(r.get("状态"), "生效"), _str(r.get("备注"))),
+            capacity_repo.insert_shift_item(
+                conn,
+                item_type=_str(r.get("类型")),
+                name=_str(r.get("名称")),
+                time_span=_str(r.get("时间或时长")),
+                scope=_str(r.get("涉及范围")),
+                overtime_ok=_str(r.get("是否可加班"), "否"),
+                status=_str(r.get("状态"), "生效"),
+                notes=_str(r.get("备注")),
             )
         counts["shifts_calendar"] = len(rows)
     finally:

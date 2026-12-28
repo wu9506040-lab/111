@@ -579,34 +579,31 @@ export default function ApsPage() {
         const lineDisp = formatLineDisplay(j.line_code, j.line_name);
         const bomList = (j.bom_losses && j.bom_losses.length > 0)
           ? j.bom_losses.map((b) => ({
-              material_id: b.material_id,
-              material_name: b.material_name,
-              unit: b.unit || 'kg',
-              required_qty: Number((b.need_with_loss ?? b.standard_need ?? j.plan_qty * (b.usage_per_unit || 0.5)).toFixed(1)),
+              material_id: b.material_id, material_name: b.material_name, unit: b.unit || 'kg',
+              required_qty: Number((b.need_with_loss ?? b.standard_need ?? 0).toFixed(1)),
               on_hand: Number((b.on_hand ?? 0).toFixed(1)),
               stage_name: b.unit === 'kg' || b.unit === 'L' ? '前道配料' : '后道包装',
+              has_exact_qty: true, raw_status: '',
             }))
           : (effectiveData.bom_eta_map?.[j.mo_id] || []).map((be) => ({
-              material_id: be.material_id,
-              material_name: be.material_name,
-              unit: be.unit || '套',
-              required_qty: Number(Math.max(1, Math.round(j.plan_qty)).toFixed(1)),
-              on_hand: be.status === '齐套' ? Number(Math.max(1, Math.round(j.plan_qty * 1.2)).toFixed(1)) : 0,
-              stage_name: '主辅料齐套',
+              material_id: be.material_id, material_name: be.material_name, unit: be.unit || '套',
+              required_qty: 0, on_hand: 0, stage_name: '主辅料齐套',
+              has_exact_qty: false, raw_status: be.status || '待核查',
             }));
         bomList.forEach((b) => {
           seenMats.add(b.material_id);
-          if (!(b.material_id in remainingOh)) {
-            remainingOh[b.material_id] = Math.max(0, b.on_hand);
-          }
-          const remBefore = remainingOh[b.material_id];
-          let status = '库存充足';
-          if (remBefore + 1e-6 >= b.required_qty) {
-            remainingOh[b.material_id] = Number(Math.max(0, remBefore - b.required_qty).toFixed(1));
-          } else {
-            const gap = Number(Math.max(0, b.required_qty - remBefore).toFixed(1));
-            remainingOh[b.material_id] = 0;
-            status = `缺料(缺口 ${gap}${b.unit})`;
+          let status = b.raw_status || '待核查';
+          if (b.has_exact_qty) {
+            if (!(b.material_id in remainingOh)) remainingOh[b.material_id] = Math.max(0, b.on_hand);
+            const remBefore = remainingOh[b.material_id];
+            if (remBefore + 1e-6 >= b.required_qty) {
+              remainingOh[b.material_id] = Number(Math.max(0, remBefore - b.required_qty).toFixed(1));
+              status = '库存充足';
+            } else {
+              const gap = Number(Math.max(0, b.required_qty - remBefore).toFixed(1));
+              remainingOh[b.material_id] = 0;
+              status = `缺料(缺口 ${gap}${b.unit})`;
+            }
           }
           sbPickingRows.push({
             mo_id: j.mo_id,

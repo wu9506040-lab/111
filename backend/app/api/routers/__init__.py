@@ -10,6 +10,7 @@ from backend.app.api.routers.cleaning_factors import router as cleaning_factors_
 from backend.app.api.routers.cockpit import router as cockpit_router
 from backend.app.api.routers.config_center import router as config_center_router
 from backend.app.api.routers.config_core import router as config_core_router
+from backend.app.api.routers.connectors_jobs import router as connectors_jobs_router
 from backend.app.api.routers.decisions import router as decisions_router
 from backend.app.api.routers.demand import router as demand_router
 from backend.app.api.routers.demand_events import router as demand_events_router
@@ -19,6 +20,7 @@ from backend.app.api.routers.inventory import router as inventory_router
 from backend.app.api.routers.master_data import router as master_data_router
 from backend.app.api.routers.profiles_ingestion import router as profiles_ingestion_router
 from backend.app.api.routers.sandbox import router as sandbox_router
+from backend.app.api.routers.simulation import router as simulation_router
 from backend.app.api.routers.sop import router as sop_router
 
 ALL_DOMAIN_ROUTERS = (
@@ -42,6 +44,8 @@ ALL_DOMAIN_ROUTERS = (
     config_core_router,
     cleaning_factors_router,
     enterprise_router,
+    connectors_jobs_router,
+    simulation_router,
 )
 
 __all__ = [
@@ -56,6 +60,7 @@ __all__ = [
     "cockpit_router",
     "config_center_router",
     "config_core_router",
+    "connectors_jobs_router",
     "decisions_router",
     "demand_events_router",
     "demand_router",
@@ -65,5 +70,6 @@ __all__ = [
     "master_data_router",
     "profiles_ingestion_router",
     "sandbox_router",
+    "simulation_router",
     "sop_router",
 ]

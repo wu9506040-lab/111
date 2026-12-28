@@ -1,12 +1,12 @@
 {
-  "wave": "Wave 26 - Split forecasting.py (-1020 lines into forecasting_models.py) & aps_closed_loop.py (-487 lines into aps_dispatch_sheet.py)",
+  "wave": "Wave 27 - Split consensus.py (-1015 lines into demand_mrp_engine.py) & aps_closed_loop.py (-324 lines into aps_downtime.py)",
   "new_service_max_lines": 1800,
   "service_line_ceilings": {
     "sop.py": 3249,
     "aps.py": 3714,
-    "aps_closed_loop.py": 3219,
+    "aps_closed_loop.py": 2895,
     "forecasting.py": 2464,
-    "consensus.py": 2994,
+    "consensus.py": 1979,
     "sandbox_engine.py": 2593,
     "core_loop.py": 2137,
     "cockpit.py": 2083,
@@ -28,6 +28,8 @@
     "capacity.py": 1017,
     "sop_drp_workbench.py": 1207,
     "forecasting_models.py": 1077,
-    "aps_dispatch_sheet.py": 510
+    "demand_mrp_engine.py": 1062,
+    "aps_dispatch_sheet.py": 510,
+    "aps_downtime.py": 382
   }
 }

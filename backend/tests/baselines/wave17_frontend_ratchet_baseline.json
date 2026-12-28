@@ -1,5 +1,5 @@
 {
-  "wave": "Wave 21 - SopPage (-480+ lines) & CockpitPage (<2000) Split + Ratchet Tightening",
+  "wave": "Wave 22 - Giant Component Split (ApsInterventionModals & GlobalSimBar) + Component Ratchet",
   "max_ts_any_hits": 0,
   "max_unmatched_api_endpoints": 0,
   "new_page_max_lines": 1200,
@@ -13,5 +13,18 @@
     "MpsPage.tsx": 821,
     "DecisionCenterPage.tsx": 781,
     "OnboardingWizardPage.tsx": 416
+  },
+  "new_component_max_lines": 900,
+  "component_line_ceilings": {
+    "AiSidebar.tsx": 1132,
+    "ApsEnterpriseConstraintsPanel.tsx": 915,
+    "ApsInterventionModals.tsx": 14,
+    "AutonomyBranchPanel.tsx": 942,
+    "ChartUtils.tsx": 759,
+    "EnterpriseRolloutPanel.tsx": 594,
+    "GlobalSimBar.tsx": 1584,
+    "InventoryWorkbench.tsx": 601,
+    "OneScreenConfigHub.tsx": 787,
+    "WeatherCenterDrawer.tsx": 800
   }
 }

@@ -22,6 +22,7 @@ from app.api.routers import ALL_DOMAIN_ROUTERS
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_SRC = REPO_ROOT / "frontend" / "src"
 FRONTEND_PAGES = FRONTEND_SRC / "pages"
+FRONTEND_COMPONENTS = FRONTEND_SRC / "components"
 BASELINE_PATH = Path(__file__).resolve().parent / "baselines" / "wave17_frontend_ratchet_baseline.json"
 
 # Matches `: any`, `as any`, `<any>` (word boundary after `any` so `anything` is excluded)
@@ -197,4 +198,21 @@ def test_wave17_frontend_page_line_count_ratchet():
 
     assert not violations, (
         "Frontend page monolith ratchet regression:\n" + "\n".join(violations)
+    )
+
+
+def test_wave17_frontend_component_line_count_ratchet():
+    baseline = _load_baseline()
+    ceilings: dict[str, int] = baseline.get("component_line_ceilings", {})
+    new_comp_cap = int(baseline.get("new_component_max_lines", 900))
+
+    violations: list[str] = []
+    for comp_file in sorted(FRONTEND_COMPONENTS.glob("*.tsx")):
+        line_count = len(comp_file.read_text(encoding="utf-8").splitlines())
+        cap = ceilings.get(comp_file.name, new_comp_cap)
+        if line_count > cap:
+            violations.append(f"{comp_file.name}: {line_count} lines > ceiling {cap}")
+
+    assert not violations, (
+        "Frontend component monolith ratchet regression:\n" + "\n".join(violations)
     )

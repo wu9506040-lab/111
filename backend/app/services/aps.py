@@ -2066,9 +2066,10 @@ def _load_sku_allowed_lines(conn: sqlite3.Connection, lines_by_code: dict[str, d
         routing_map = {}
 
     out: dict[str, list[str]] = {}
+    from backend.app.services.food_factory_seed import DEFAULT_CORE_LINE_CODES as _core_lines
     extra_backup_lines = [
         code for code, info in lines_by_code.items()
-        if str(info.get("category") or "") in ("通用", "备用") or str(code) not in ("L1", "L2", "L3", "L4", "L5", "L6")
+        if str(info.get("category") or "") in ("通用", "备用") or str(code) not in _core_lines
     ]
     for sku_id, ml in main_line.items():
         allowed: list[str] = []
@@ -2303,7 +2304,9 @@ def select_optimal_line_for_sku(
             "score": score,
         })
     candidates.sort(key=lambda x: x["score"])
-    best = candidates[0] if candidates else {"line_code": main_lc or "L1", "line_name": main_lc or "L1", "net_rate": 60.0, "est_hours": round(qty / 60.0, 2)}
+    from backend.app.db.repositories import master_repo as _mr
+    _fb_lc = main_lc or _mr.get_default_line_code(conn)
+    best = candidates[0] if candidates else {"line_code": _fb_lc, "line_name": _fb_lc, "net_rate": 60.0, "est_hours": round(qty / 60.0, 2)}
     return {
         "sku_id": sku_id,
         "strategy": strat,
@@ -4222,8 +4225,8 @@ def create_production_line(
 
     fac = factory_code.strip()
     if not fac:
-        frow = conn.execute("SELECT factory_code FROM factories ORDER BY factory_code LIMIT 1").fetchone()
-        fac = str(frow["factory_code"]) if frow else "DG"
+        from backend.app.db.repositories import master_repo as _mr
+        fac = _mr.get_default_factory_code(conn)
 
     rows = conn.execute("SELECT line_code FROM production_lines").fetchall()
     nums = [int(m.group(1)) for r in rows if (m := re.search(r"L(\d+)", str(r["line_code"]), re.I))]
@@ -4359,8 +4362,9 @@ def create_work_order_or_new_sku(
         if not resolved_line_code:
             resolved_line_code = str(template["main_line"]) if template else ""
         if not resolved_line_code:
+            from backend.app.db.repositories import master_repo as _mr
             lfirst = conn.execute("SELECT line_code FROM production_lines ORDER BY CAST(SUBSTR(line_code, 2) AS INTEGER), line_code LIMIT 1").fetchone()
-            resolved_line_code = str(lfirst["line_code"]) if lfirst else "L1"
+            resolved_line_code = str(lfirst["line_code"]) if lfirst else _mr.get_default_line_code(conn)
         lrow = conn.execute("SELECT * FROM production_lines WHERE line_code = ?", (resolved_line_code,)).fetchone()
         if lrow is None:
             raise ValueError(f"指定产线不存在：{resolved_line_code}")
@@ -4644,16 +4648,8 @@ def ensure_aps_v3_seeded(conn: sqlite3.Connection, *, force_demo_seed: bool = Fa
         ).fetchone()["c"]
     )
     if w2_cnt < 8:
-        w2_seeds = [
-            ("MO-2612-W201", "SKU-1004", "果汁软糖 200g", "L1", "L1 糖果线", "DG", 1480.0, 15.0, 0.5, 98.8, (week_start + timedelta(days=10)).isoformat(), "高", 0, "齐套", "", "第二周弹性滚动补库"),
-            ("MO-2612-W207", "SKU-1012", "喜糖散装 5kg", "L1", "L1 糖果线", "DG", 1620.0, 16.4, 0.5, 98.8, (week_start + timedelta(days=13)).isoformat(), "中", 0, "齐套", "", "年货节糖果备货"),
-            ("MO-2612-W202", "SKU-1001", "沙琪玛 480g", "L2", "L2 糕点线", "DG", 2250.0, 19.7, 0.75, 114.0, (week_start + timedelta(days=10)).isoformat(), "急", 0, "齐套", "", "双旦礼盒大促第二批备货"),
-            ("MO-2612-W208", "SKU-1006", "巧克力派 6枚", "L2", "L2 糕点线", "DG", 1580.0, 13.9, 1.5, 114.0, (week_start + timedelta(days=13)).isoformat(), "高", 0, "齐套", "", "可可过敏原产线含 CIP 清洗"),
-            ("MO-2612-W203", "SKU-1007", "乳酸菌饮品 330ml", "L3", "L3 饮料线", "DG", 1560.0, 19.8, 1.5, 78.96, (week_start + timedelta(days=11)).isoformat(), "高", 0, "齐套", "", "跨口味生产含无菌 CIP 深度清洗"),
-            ("MO-2612-W204", "SKU-1002", "酥心糖礼盒 500g", "L4", "L4 礼盒线", "DG", 1280.0, 19.8, 1.0, 64.6, (week_start + timedelta(days=12)).isoformat(), "急", 0, "齐套", "", "春节礼盒第二批预备货"),
-            ("MO-2612-W205", "SKU-1005", "花生酥 250g", "L5", "L5 零食线", "FS", 980.0, 16.4, 1.5, 59.85, (week_start + timedelta(days=11)).isoformat(), "中", 0, "齐套", "", "华东分仓坚果补货含 CIP 清洗"),
-            ("MO-2612-W206", "SKU-1008", "坚果藕粉 500g", "L6", "L6 冲调线", "FS", 310.0, 18.0, 1.5, 12.48, (week_start + timedelta(days=13)).isoformat(), "中", 0, "齐套", "", "冬季冲调常备补库"),
-        ]
+        from backend.app.services.food_factory_seed import build_aps_w2_seed_orders
+        w2_seeds = build_aps_w2_seed_orders(week_start)
         _w2_cols = (
             "mo_id", "sku_id", "sku_name", "line_code", "line_name", "factory_code", "plan_qty", "plan_hours",
             "setup_hours", "net_rate", "due_date", "priority", "is_frozen", "kitting_status", "shortage_detail", "notes",
@@ -4674,19 +4670,10 @@ def ensure_aps_v3_seeded(conn: sqlite3.Connection, *, force_demo_seed: bool = Fa
 
         cols = set(table_columns(conn, "downtime_events"))
         if {"event_id", "line_code", "line_name", "factory_code", "down_type", "start_date", "end_date", "impact_h", "reason"}.issubset(cols):
+            from backend.app.services.food_factory_seed import build_aps_default_downtime_event
             capacity_repo.insert_downtime_event(
                 conn,
-                {
-                    "event_id": "DT-PM-V301",
-                    "line_code": "L2",
-                    "line_name": "L2 糕点线",
-                    "factory_code": "DG",
-                    "down_type": "计划保养",
-                    "start_date": pm_date,
-                    "end_date": pm_date,
-                    "impact_h": 4.0,
-                    "reason": "烘焙炉温校准与 CIP 预防性保养",
-                },
+                build_aps_default_downtime_event(pm_date),
                 ignore_conflict=True,
             )
     from backend.app.db.repositories import enterprise_config_repo

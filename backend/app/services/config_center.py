@@ -165,12 +165,7 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
         )
         if aux_cnt == 0:
             ts_seed = now_iso()
-            default_units = [
-                ("SKU-1002", "箱", "盒", round(1.0 / 12.0, 6), "1箱=12盒"),
-                ("SKU-1004", "箱", "袋", round(1.0 / 24.0, 6), "1箱=24袋"),
-                ("SKU-1007", "箱", "瓶", 0.025, "1箱=40瓶"),
-                ("SKU-1001", "箱", "板", 40.0, "1板=40箱"),
-            ]
+            from backend.app.services.food_factory_seed import DEFAULT_SKU_UNIT_CONVERSIONS as default_units
             for sid, base_u, aux_u, factor, note in default_units:
                 if conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (sid,)).fetchone() is None:
                     continue

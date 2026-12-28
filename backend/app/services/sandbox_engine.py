@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from backend.app.db.repositories import inventory_repo
+from backend.app.db.repositories import master_repo, inventory_repo
 from backend.app.db.repositories import sku_repo
 import uuid
 from datetime import date, datetime, timedelta
@@ -384,7 +384,7 @@ def _execute_op(conn: Any, op_type: str, payload: dict[str, Any], factory: str, 
         return aps.create_production_line(
             conn,
             line_name=str(p["line_name"]),
-            factory_code=str(p.get("factory_code") or "DG"),
+            factory_code=str(p.get("factory_code") or master_repo.get_default_factory_code(conn)),
             category=str(p.get("category") or "通用"),
             hours_per_day=float(p.get("hours_per_day") or 8.0),
             workdays_per_wk=int(p.get("workdays_per_wk") or 6),
@@ -633,7 +633,7 @@ def _sync_scenario_demand_to_work_orders(conn: Any, payload: dict[str, Any], *, 
         if sku_row is None:
             continue
         sku = dict(sku_row)
-        line_code = str(sku.get("main_line") or "L4").upper()
+        line_code = str(sku.get("main_line") or master_repo.get_default_line_code(conn)).upper()
         rate_row = conn.execute(
             "SELECT net_rate FROM sku_line_rates WHERE sku_id = ? AND line_code = ?",
             (str(sku_id), line_code),
@@ -678,7 +678,7 @@ def _sync_scenario_demand_to_work_orders(conn: Any, payload: dict[str, Any], *, 
                     "sku_name": str(sku.get("sku_name") or ""),
                     "line_code": line_code,
                     "line_name": line_name,
-                    "factory_code": str(sku.get("factory_code") or (factory if factory != "all" else "DG")),
+                    "factory_code": str(sku.get("factory_code") or master_repo.get_default_factory_code(conn, preferred=factory)),
                     "plan_qty": qty,
                     "plan_hours": round(qty / net_rate, 2),
                     "setup_hours": 0.5,
@@ -1197,8 +1197,8 @@ def _build_event_candidate_blueprints(
 ) -> list[dict[str, Any]]:
     """根据事件类型构造 3 套真正可执行、差异鲜明的工单候选方案蓝图（均交由确定性求解器演算验证）。"""
     et = str(event_params.get("event_type") or "insert")
-    sku_id = str(event_params.get("sku_id") or "SKU-1002").upper()
-    line_code = str(event_params.get("line_code") or "L4").upper()
+    sku_id = str(event_params.get("sku_id") or master_repo.get_default_sku_id(live_conn)).upper()
+    line_code = str(event_params.get("line_code") or master_repo.get_default_line_code(live_conn)).upper()
     qty = max(100.0, float(event_params.get("qty") or 500.0))
     pct = float(event_params.get("pct") or 20.0)
     hours = max(2.0, float(event_params.get("hours") or 4.0))
@@ -1226,7 +1226,7 @@ def _build_event_candidate_blueprints(
                 LIMIT 1
                 """
             ).fetchone()
-            target_sid = str(top_row["sku_id"]) if top_row else "SKU-1002"
+            target_sid = str(top_row["sku_id"]) if top_row else master_repo.get_default_sku_id(live_conn)
         wk_rows = live_conn.execute(
             """
             SELECT DISTINCT week_start FROM forecast_baseline
@@ -1294,7 +1294,8 @@ def _build_event_candidate_blueprints(
         bn_code = str(event_params.get("line_code") or "").strip()
         if not bn_code:
             lines = formal_aps_ov.get("active_plan", {}).get("line_summary") or []
-            bn_code = str(max(lines, key=lambda x: float(x.get("load_pct") or 0.0)).get("line_code")) if lines else "L2"
+            from backend.app.services.food_factory_seed import DEFAULT_BOTTLENECK_FALLBACK_LINE as _bn_fb
+            bn_code = str(max(lines, key=lambda x: float(x.get("load_pct") or 0.0)).get("line_code")) if lines else _bn_fb
         ot_dates = flex_dates[:2]
         return [
             {
@@ -1406,7 +1407,7 @@ def _build_event_candidate_blueprints(
                 "description": "启用备用通用高速包装线承接后续波峰工单，确保多日负荷受控不穿模。",
                 "ops": [
                     _make_op(1, "aps_downtime_create", {"line_code": line_code, "down_type": "突发故障", "start_date": dt_date, "impact_h": hours, "reason": f"事件沙箱：{line_code} 停机 {hours}h"}),
-                    _make_op(2, "aps_create_line", {"line_name": "L7 应急备用线", "factory_code": "DG", "category": "通用", "hours_per_day": 8, "workdays_per_wk": 6, "net_rate": 95, "changeover_min": 15}),
+                    _make_op(2, "aps_create_line", {"line_name": "应急备用线", "factory_code": master_repo.get_default_factory_code(live_conn), "category": "通用", "hours_per_day": 8, "workdays_per_wk": 6, "net_rate": 95, "changeover_min": 15}),
                 ],
             },
         ]
@@ -1466,7 +1467,7 @@ def _build_event_candidate_blueprints(
             "description": "启用备用通用线与已审批替代料共同承接大促增量，避免单一瓶颈产线持续超载。",
             "ops": [
                 _make_op(1, "demand_bulk_adjust", {"scope_type": "all", "pct": pct}),
-                _make_op(2, "aps_create_line", {"line_name": "L7 大促备用高速线", "factory_code": "DG", "category": "通用", "hours_per_day": 8, "workdays_per_wk": 6, "net_rate": 100, "changeover_min": 15}),
+                _make_op(2, "aps_create_line", {"line_name": "大促备用高速线", "factory_code": master_repo.get_default_factory_code(live_conn), "category": "通用", "hours_per_day": 8, "workdays_per_wk": 6, "net_rate": 100, "changeover_min": 15}),
                 _make_op(3, "sop_toggle_alternate", {"material_id": "M-003", "enabled": True}),
             ],
         },
@@ -1911,7 +1912,7 @@ def _evaluate_basket_on_clone(
                 effect = f"受影响品类平均毛利率 {gm_delta:+.2f} 个百分点（原料成本 {shock:+.1f}% 情景）"
                 extra = {"gross_margin_delta_pt": gm_delta}
             elif ft == "capacity":
-                line = str(params.get("line_code") or "L4")
+                line = str(params.get("line_code") or master_repo.get_default_line_code(conn))
                 hours = float(params.get("hours") or 4.0)
                 effect = f"{line} 停机 {hours:g} 小时，占用可用产能并影响工单准时率"
                 extra = {"line_code": line, "hours": hours}

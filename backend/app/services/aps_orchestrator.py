@@ -17,6 +17,11 @@ from backend.app.db.repositories import knowledge_rule_repo
 from backend.app.db.repositories import platform_ops_repo
 from typing import Any
 
+from backend.app.services.food_factory_seed import (
+    DEFAULT_ORCHESTRATOR_ROUTING_MAP,
+    DEFAULT_ORCHESTRATOR_SHARED_LINES,
+)
+
 from backend.app.core import llm_client
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import aps as aps_service
@@ -135,7 +140,7 @@ DEFAULT_OPERATORS: list[dict[str, Any]] = [
         "is_enabled": 1,
         "is_locked": 0,
         "seq_order": 65,
-        "params": {"efficiency_factor": 0.88, "routing_map": {"L4": ["L2", "L1"], "L2": ["L5", "L1"], "L3": ["L6"], "L5": ["L2"]}},
+        "params": {"efficiency_factor": 0.88, "routing_map": DEFAULT_ORCHESTRATOR_ROUTING_MAP},
         "kb_binding": "跨线路由",
     },
     {
@@ -157,7 +162,7 @@ DEFAULT_OPERATORS: list[dict[str, Any]] = [
         "is_enabled": 0,
         "is_locked": 0,
         "seq_order": 75,
-        "params": {"shared_lines": ["L1", "L2", "L4"], "daily_shared_cap_h": 18.0},
+        "params": {"shared_lines": DEFAULT_ORCHESTRATOR_SHARED_LINES, "daily_shared_cap_h": 18.0},
         "kb_binding": "二次资源",
     },
     {

@@ -364,7 +364,8 @@ def query_flexible_metrics(
     m = metric.strip().lower()
 
     if m == "sku_forecast_series":
-        target_sku = (sku_id or "SKU-1002").upper()
+        from backend.app.db.repositories import master_repo as _mr
+        target_sku = (sku_id or _mr.get_default_sku_id(conn)).upper()
         sku = conn.execute("SELECT sku_id, sku_name, unit, category, main_line FROM skus WHERE sku_id = ?", (target_sku,)).fetchone()
         if sku is None:
             raise ValueError(f"未找到 SKU：{target_sku}")

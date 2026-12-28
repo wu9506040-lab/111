@@ -180,7 +180,8 @@ def _extract_line(text: str, conn: Any = None) -> tuple[str, bool]:
                     return lc, True
         except Exception:
             pass
-    return "L4", False
+    from backend.app.db.repositories import master_repo as _mr
+    return _mr.get_default_line_code(conn), False
 
 
 def _extract_relative_date(text: str, base_d: date) -> tuple[date, str]:
@@ -292,7 +293,8 @@ def describe_params(conn: Any, params: dict[str, Any]) -> dict[str, Any]:
     start_offset = int(params.get("start_offset") or 0)
     warnings: list[str] = []
     if ft == "capacity":
-        line = str(params.get("line_code") or "L4")
+        from backend.app.db.repositories import master_repo as _mr
+        line = str(params.get("line_code") or _mr.get_default_line_code(conn))
         hours = float(params.get("hours") or 8.0)
         start_date = str(params.get("start_date") or "")
         unk = bool(params.get("unknown_duration"))
@@ -413,7 +415,8 @@ def normalize_params(conn: Any, params: dict[str, Any], *, default_factor: str =
     elif ft == "cost":
         p["cost_shock_pct"] = round(max(-30.0, min(50.0, float(p.get("cost_shock_pct") or 0.0))), 2)
     elif ft == "capacity":
-        p["line_code"] = str(p.get("line_code") or "L4").upper()
+        from backend.app.db.repositories import master_repo as _mr
+        p["line_code"] = str(p.get("line_code") or _mr.get_default_line_code(conn)).upper()
         p["hours"] = round(max(1.0, min(24.0, float(p.get("hours") or 4.0))), 1)
     elif ft == "supply":
         p["material_id"] = str(p.get("material_id") or "M-003").upper()
@@ -510,7 +513,8 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
     if re.search(r"(全厂限电|限电|停电|空压机|锅炉|冷机|公用工程|全厂停产)", t):
         hours, is_unk = _extract_duration_hours(raw)
         start_d, _ = _extract_relative_date(raw, _base_d)
-        all_lines = [str(r[0]) for r in conn.execute("SELECT line_code FROM production_lines ORDER BY line_code").fetchall()] if conn is not None else ["L1", "L2", "L3", "L4"]
+        from backend.app.services.food_factory_seed import DEFAULT_FALLBACK_LINE_LIST as _fb_lines
+        all_lines = [str(r[0]) for r in conn.execute("SELECT line_code FROM production_lines ORDER BY line_code").fetchall()] if conn is not None else list(_fb_lines)
         params = normalize_params(conn, {
             "factor_type": "utility_outage", "hours": hours, "unknown_duration": is_unk,
             "start_date": start_d.isoformat(), "affected_lines": all_lines, "degraded_speed_pct": 100,
@@ -525,7 +529,8 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
         start_d, _ = _extract_relative_date(raw, _base_d)
         drop_pct = abs(pct) if pct is not None else 25.0
         sp_pct = int(max(20, min(95, round(100.0 - drop_pct))))
-        all_lines = [str(r[0]) for r in conn.execute("SELECT line_code FROM production_lines ORDER BY line_code").fetchall()] if conn is not None else ["L1", "L2", "L3", "L4"]
+        from backend.app.services.food_factory_seed import DEFAULT_FALLBACK_LINE_LIST as _fb_lines
+        all_lines = [str(r[0]) for r in conn.execute("SELECT line_code FROM production_lines ORDER BY line_code").fetchall()] if conn is not None else list(_fb_lines)
         params = normalize_params(conn, {
             "factor_type": "warehouse_env_limit", "hours": max(8.0, hours),
             "start_date": start_d.isoformat(), "affected_lines": all_lines, "degraded_speed_pct": sp_pct,
@@ -822,7 +827,8 @@ def item_from_event_params(conn: Any, event_text: str, event_params: dict[str, A
             p["scope_type"] = "sku"
         warnings.append("由单事件入口自动折算为需求百分比（原事件包含具体 SKU 急单/插单）")
     elif et in ("downtime",):
-        p = {"factor_type": "capacity", "line_code": str(ep.get("line_code") or "L4").upper(), "hours": float(ep.get("hours") or 4.0), "start_date": str(ep.get("start_date") or "")}
+        from backend.app.db.repositories import master_repo as _mr
+        p = {"factor_type": "capacity", "line_code": str(ep.get("line_code") or _mr.get_default_line_code(conn)).upper(), "hours": float(ep.get("hours") or 4.0), "start_date": str(ep.get("start_date") or "")}
     elif et in ("material", "material_delay"):
         p = {"factor_type": "supply", "material_id": str(ep.get("material_code") or ep.get("material_id") or "M-003").upper(), "delay_days": int(ep.get("delay_days") or 2), "weeks_count": 1}
     elif et in ("promo", "market"):
@@ -991,7 +997,8 @@ def item_ops(conn: Any, item: dict[str, Any], *, factory: str, note_prefix: str 
         return ops
 
     if ft == "capacity":
-        line = str(params.get("line_code") or "L4").upper()
+        from backend.app.db.repositories import master_repo as _mr
+        line = str(params.get("line_code") or _mr.get_default_line_code(conn)).upper()
         hours = float(params.get("hours") or 8.0)
         start_date = str(params.get("start_date") or "")
         dtype = str(params.get("down_type") or "突发故障")
@@ -1022,7 +1029,8 @@ def item_ops(conn: Any, item: dict[str, Any], *, factory: str, note_prefix: str 
         lines_aff = list(params.get("affected_lines") or [])
         if not lines_aff and conn is not None:
             lines_aff = [str(r[0]) for r in conn.execute("SELECT line_code FROM production_lines ORDER BY line_code").fetchall()]
-        for lc in (lines_aff or ["L1", "L2", "L3", "L4"]):
+        from backend.app.services.food_factory_seed import DEFAULT_FALLBACK_LINE_LIST as _fb_lines
+        for lc in (lines_aff or _fb_lines):
             ops.append({
                 "op_type": "aps_downtime_create",
                 "payload": {

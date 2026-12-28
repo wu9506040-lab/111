@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 from backend.app.core import llm_client
 from backend.app.db.connection import append_audit
-from backend.app.db.repositories import platform_ops_repo
+from backend.app.db.repositories import master_repo, platform_ops_repo
 from backend.app.services import aps, cockpit, sop
 
 _LOG = logging.getLogger(__name__)
@@ -105,7 +105,7 @@ def _parse_intent_agno(conn: sqlite3.Connection, text: str) -> tuple[dict[str, A
             "event_type": et,
             "sku_id": sku_id,
             "sku_name": sku_name,
-            "line_code": line_code or "L4",
+            "line_code": line_code or master_repo.get_default_line_code(conn),
             "line_name": line_name or "L4 礼盒线",
             "material_code": mat_code,
             "material_name": mat_name,
@@ -137,7 +137,7 @@ def _v3_baseline(conn: sqlite3.Connection, factory: str) -> dict[str, Any]:
         bottleneck = (
             max(lines, key=lambda x: (int(x.get("risk_jobs") or 0), float(x.get("load_pct") or 0.0)))
             if lines
-            else {"line_code": "L1", "line_name": "L1 糖果线", "load_pct": 72.3}
+            else {"line_code": master_repo.get_default_line_code(conn), "line_name": "默认主产线", "load_pct": 72.3}
         )
 
     try:
@@ -257,7 +257,7 @@ def recompute(
         if r:
             sku_name = str(r["sku_name"])
             if not line_code:
-                line_code = str(r["main_line"] or "L4")
+                line_code = str(r["main_line"] or master_repo.get_default_line_code(conn))
             unit_price = float(r["unit_price"] or 45.0)
             gross_margin = float(r["gross_margin"] or 0.36)
         else:
@@ -266,7 +266,7 @@ def recompute(
         unit_price, gross_margin = 45.0, 0.36
 
     if not line_code:
-        line_code = "L4"
+        line_code = master_repo.get_default_line_code(conn)
     lrow = conn.execute("SELECT line_name FROM production_lines WHERE line_code = ?", (line_code,)).fetchone()
     if lrow:
         line_name = str(lrow["line_name"])
@@ -354,7 +354,7 @@ def recompute(
             len(sim_ops) + 1,
             "aps_wo_create",
             {
-                "sku_id": sku_id or "SKU-1002",
+                "sku_id": sku_id or master_repo.get_default_sku_id(conn),
                 "line_code": line_code,
                 "qty": eff_qty,
                 "due_date": eff_target_date,
@@ -662,7 +662,7 @@ def recompute(
         else None
     )
     inventory_draft = {
-        "sku_id": sku_id or "SKU-1002",
+        "sku_id": sku_id or master_repo.get_default_sku_id(conn),
         "stock_delta": round(new_inv - old_inv, 0),
         "transfer_qty": transfer_qty,
         "use_alternate_material": use_alt_mat,
@@ -842,14 +842,15 @@ def publish(
         if not selected_ids or "chg-primary" in selected_ids:
             for it in aps_draft.get("items") or []:
                 if it.get("is_sandbox_new"):
+                    _def_lc = master_repo.get_default_line_code(conn)
                     lrow = conn.execute(
                         "SELECT factory_code, line_name, net_rate FROM production_lines WHERE line_code = ?",
-                        (str(it.get("line_code") or "L4"),),
+                        (str(it.get("line_code") or _def_lc),),
                     ).fetchone()
-                    fcode = str(lrow["factory_code"]) if lrow else "DG"
-                    lname_db = str(lrow["line_name"]) if lrow else str(it.get("line_name") or "L4 礼盒线")
+                    fcode = str(lrow["factory_code"]) if lrow else master_repo.get_default_factory_code(conn)
+                    lname_db = str(lrow["line_name"]) if lrow else str(it.get("line_name") or _def_lc)
                     net_rate = float(lrow["net_rate"]) if lrow and lrow["net_rate"] else 110.0
-                    sim_sid = str(it.get("sku_id") or "SKU-1002")
+                    sim_sid = str(it.get("sku_id") or master_repo.get_default_sku_id(conn))
                     sim_qty = float(it.get("plan_qty") or 500.0)
                     sim_due = str(it.get("due_date") or ts[:10])
                     kit_status, kit_detail, kit_dem, kit_gap, kit_ratio = "缺料", "", 0.0, 0.0, 0.0
@@ -871,7 +872,7 @@ def publish(
                             "mo_id": str(it["mo_id"]),
                             "sku_id": sim_sid,
                             "sku_name": str(it.get("sku_name") or ""),
-                            "line_code": str(it.get("line_code") or "L4"),
+                            "line_code": str(it.get("line_code") or master_repo.get_default_line_code(conn)),
                             "line_name": lname_db,
                             "factory_code": fcode,
                             "plan_qty": sim_qty,

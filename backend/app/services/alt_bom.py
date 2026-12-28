@@ -70,20 +70,7 @@ TOU_SCHEDULE: tuple[tuple[float, float, str], ...] = (
     (21.0, 22.0, "flat"),
     (22.0, 24.0, "valley"),
 )
-LINE_POWER_KW: dict[str, float] = {
-    "L1": 85.0,
-    "L2": 145.0,
-    "L3": 120.0,
-    "L4": 65.0,
-    "L5": 110.0,
-    "L6": 90.0,
-    "L7": 135.0,
-    "L8": 150.0,
-    "L9": 75.0,
-    "L10": 95.0,
-    "L11": 115.0,
-    "L12": 130.0,
-}
+from backend.app.services.food_factory_seed import DEFAULT_LINE_POWER_KW as LINE_POWER_KW  # noqa: F401
 
 
 def _ensure_alt_bom_table(conn: Any) -> None:

@@ -1,33 +1,15 @@
 {
   "multi_writer_counts": {},
   "hardcoded_constants": {
-    "sku_100x": {
-      "aps.py": 8,
-      "aps_cpsat.py": 10,
-      "aps_enterprise_constraints.py": 13,
-      "config_center.py": 4,
-      "data_hub.py": 5,
-      "enterprise_rollout.py": 17,
-      "event_intent_parser.py": 17,
-      "graph.py": 1,
-      "ingestion.py": 1,
-      "multimodal_parser.py": 2,
-      "sandbox_engine.py": 2,
-      "simulator.py": 3,
-      "sop.py": 11
-    },
-    "company_name": {
-      "importer.py": 1
-    },
+    "sku_100x": {},
+    "company_name": {},
     "food_categories": {
       "aps.py": 1,
-      "aps_enterprise_constraints.py": 6,
       "aps_pegging.py": 9,
       "aps_solver.py": 5,
       "consensus.py": 5,
-      "enterprise_rollout.py": 2,
       "event_basket.py": 26,
-      "event_intent_parser.py": 4,
+      "event_intent_parser.py": 1,
       "factor_studio.py": 8,
       "feature_registry.py": 7,
       "seasonal_calendar.py": 5,
@@ -35,40 +17,11 @@
       "sop.py": 2,
       "weather.py": 19
     },
-    "factory_codes": {
-      "aps.py": 10,
-      "aps_closed_loop.py": 2,
-      "aps_enterprise_constraints.py": 10,
-      "consensus.py": 2,
-      "ingestion.py": 3,
-      "network_cost_optimizer.py": 1,
-      "sandbox_engine.py": 4,
-      "simulator.py": 1,
-      "sop.py": 1,
-      "weather.py": 1
-    },
+    "factory_codes": {},
     "line_codes": {
-      "alt_bom.py": 12,
-      "aps.py": 18,
-      "aps_cpsat.py": 8,
-      "aps_enterprise_constraints.py": 54,
-      "aps_orchestrator.py": 13,
-      "aps_pegging.py": 1,
-      "aps_solver.py": 1,
-      "consensus.py": 1,
-      "data_hub.py": 1,
-      "enterprise_kb_bridge.py": 21,
-      "enterprise_rollout.py": 7,
-      "event_basket.py": 17,
-      "event_intent_parser.py": 5,
-      "ingestion.py": 4,
-      "sandbox_engine.py": 4,
-      "simulator.py": 6,
-      "sop.py": 2
+      "enterprise_kb_bridge.py": 21
     },
-    "base_date_literal": {
-      "importer.py": 1
-    }
+    "base_date_literal": {}
   },
   "determinism_and_silent_except": {
     "aps.py": {
@@ -132,5 +85,5 @@
       "silent_excepts": 0
     }
   },
-  "base_commit": "5fcc2a8ea8e9c4f4f3b5f8281ef0a22f638d18e8"
+  "base_commit": "1c47a044d5d649aabfb171b303acbabefca7c4ec"
 }

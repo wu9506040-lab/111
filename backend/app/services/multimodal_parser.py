@@ -185,8 +185,10 @@ def parse_urgent_order_payload(
             if score > best_score:
                 best_score = score
                 matched_sku = s
+    from backend.app.db.repositories import master_repo as _mr
+    _default_sid = _mr.get_default_sku_id(conn)
     if matched_sku is None and skus:
-        matched_sku = next((s for s in skus if s["sku_id"] == "SKU-1002"), skus[0])
+        matched_sku = next((s for s in skus if s["sku_id"] == _default_sid), skus[0])
 
     # 2. 提取数量（全站成品计量单位统一为「箱」，严禁误乘 12）
     qty = 800.0
@@ -235,7 +237,7 @@ def parse_urgent_order_payload(
     conf = 0.92 if (m_sku and m_qty and (m_iso or m_cn)) else (0.80 if (m_qty or m_sku) else 0.65)
     return {
         "customer": customer,
-        "sku_id": matched_sku["sku_id"] if matched_sku else "SKU-1002",
+        "sku_id": matched_sku["sku_id"] if matched_sku else _default_sid,
         "sku_name": matched_sku["sku_name"] if matched_sku else "",
         "qty": round(qty, 1),
         "due_date": due_date,

@@ -944,15 +944,17 @@ def import_seed_workbooks(
     finally:
         wb7.close()
 
-    # 初始化企业全局配置
+    # 初始化企业全局配置（从账套默认配置读取，消除运行时硬编码企业名与基准日）
+    from backend.app.services.food_factory_seed import DEFAULT_ENTERPRISE_PROFILE as _ep
     _upsert(
         conn,
         "enterprise_config",
         ("id", "enterprise_name", "industry_tpl", "planning_mode", "planning_cycle", "timezone",
          "as_of_date", "active_batch_id", "active_version", "active_sop_scene", "active_aps_plan", "updated_at"),
         ("id",),
-        (1, "东莞鼎峰食品有限公司", "食品饮料", "MTS 为主 + 礼盒 MTO", "周滚动 + 月度 S&OP",
-         "Asia/Shanghai", "2026-12-07", "B20261207-03", "v1.0", "S1 加班扩能", "方案C", now_iso()),
+        (1, _ep["enterprise_name"], _ep["industry_tpl"], _ep["planning_mode"], _ep["planning_cycle"],
+         _ep["timezone"], _ep["as_of_date"], _ep["active_batch_id"], _ep["active_version"],
+         _ep["active_sop_scene"], _ep["active_aps_plan"], now_iso()),
     )
 
     _upsert(

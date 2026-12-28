@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import sqlite3
-from backend.app.db.repositories import inventory_repo
+from backend.app.db.repositories import master_repo, inventory_repo
 import uuid
 from collections import defaultdict
 from datetime import date, timedelta
@@ -1271,72 +1271,15 @@ def ensure_inventory_health_seeded(conn: sqlite3.Connection, *, force_demo_seed:
             """
         ).fetchall()
 
-        # 明星演示主线（SKU-1002 酥心糖礼盒、SKU-1009 坚果礼盒）+ 标杆工厂 5 色健康度结构：
-        # 健康适中 ~57% / 偏低预警 ~17% / 缺货断档 ~9.5% / 积压超储 ~9.5% / 临期呆滞 ~7%
+        # 标杆工厂 5 色健康度演示结构（从账套种子模块读取，消除运行时 SKU 硬编码）
+        from backend.app.services.food_factory_seed import get_demo_warehouse_plan_specs
         wh_used_totals = {"WH-DG": 0.0, "WH-JX": 0.0, "WH-TJ": 0.0}
         for idx, r in enumerate(fg_rows):
             sid = str(r["sku_id"])
             base_it = float(r["in_transit"] or 0.0)
             base_wk = max(160.0, float(r["avg_wk_demand"] or 0.0))
             total_life = max(90, int(r["shelf_life_days"] or 180))
-
-            # (warehouse_code, demand_share, target_dos_days, life_ratio, extra_transit)
-            if sid in ("SKU-1002", "SKU-1009"):
-                # 明星主线：嘉兴仓急缺（~4.2天），东莞总仓健康富余（~25天）可跨仓调拨
-                plan_specs = [
-                    ("WH-DG", 0.44, 25.0, 0.76, 180.0),
-                    ("WH-JX", 0.36, 4.2, 0.72, 120.0),
-                    ("WH-TJ", 0.20, 20.0, 0.70, 60.0),
-                ]
-            elif sid == "SKU-1003":
-                # 区域缺货（嘉兴仓）+ 华北偏低预警
-                plan_specs = [
-                    ("WH-DG", 0.44, 22.0, 0.74, 120.0),
-                    ("WH-JX", 0.36, 4.6, 0.68, 90.0),
-                    ("WH-TJ", 0.20, 10.8, 0.70, 40.0),
-                ]
-            elif sid == "SKU-1004":
-                # 总仓缺货（单仓降级模式下亦可见断货补产演示）+ 嘉兴健康
-                plan_specs = [
-                    ("WH-DG", 0.44, 4.4, 0.72, 90.0),
-                    ("WH-JX", 0.36, 22.5, 0.74, 110.0),
-                    ("WH-TJ", 0.20, 10.5, 0.70, 40.0),
-                ]
-            elif sid == "SKU-1005":
-                # 食品临期预警（<1/3 保质期）
-                plan_specs = [
-                    ("WH-DG", 0.42, 18.0, 0.24, 0.0),
-                    ("WH-JX", 0.35, 16.5, 0.27, 0.0),
-                    ("WH-TJ", 0.23, 19.5, 0.64, 30.0),
-                ]
-            elif sid == "SKU-1006":
-                # 东莞临期 1 批 + 天津偏低
-                plan_specs = [
-                    ("WH-DG", 0.44, 17.0, 0.28, 0.0),
-                    ("WH-JX", 0.34, 21.0, 0.74, 60.0),
-                    ("WH-TJ", 0.22, 11.2, 0.72, 40.0),
-                ]
-            elif sid in ("SKU-1007", "SKU-1008"):
-                # 局部积压超储（>42天周转）
-                plan_specs = [
-                    ("WH-DG", 0.44, 46.0, 0.56, 80.0),
-                    ("WH-JX", 0.34, 21.5 if sid == "SKU-1007" else 11.0, 0.66, 50.0),
-                    ("WH-TJ", 0.22, 48.0, 0.50, 30.0),
-                ]
-            elif idx % 2 == 0:
-                # 其余品项：嘉兴偏低预警，其余健康
-                plan_specs = [
-                    ("WH-DG", 0.45, 22.0, 0.78, 120.0),
-                    ("WH-JX", 0.33, 11.5, 0.75, 80.0),
-                    ("WH-TJ", 0.22, 23.0, 0.72, 50.0),
-                ]
-            else:
-                # 全仓健康适中
-                plan_specs = [
-                    ("WH-DG", 0.45, 23.0, 0.80, 110.0),
-                    ("WH-JX", 0.33, 21.0, 0.76, 70.0),
-                    ("WH-TJ", 0.22, 24.0, 0.74, 40.0),
-                ]
+            plan_specs = get_demo_warehouse_plan_specs(sid, idx)
 
             for wh_code, dem_share, target_dos, life_ratio, extra_it in plan_specs:
                 wk_d = round(base_wk * dem_share, 1)
@@ -2470,7 +2413,7 @@ def _get_inventory_health_v3_uncached(
 
             pallet_row = conn.execute("SELECT pallet_qty, main_line FROM skus WHERE sku_id = ?", (sid,)).fetchone()
             pallet_qty = max(1, int(float((pallet_row["pallet_qty"] if pallet_row else 50) or 50)))
-            sku_main_line = str((pallet_row["main_line"] if pallet_row else "") or "L1")
+            sku_main_line = str((pallet_row["main_line"] if pallet_row else "") or master_repo.get_default_line_code(conn))
             moq_qty = _resolve_sku_moq(conn, sid, pallet_qty, shared_pol)
 
             # 先查干线整车运费与载重，用于跨仓经济性门禁（杜绝“发 1 辆大车调 50 箱花 1.05 万运费”的亏本推荐）
@@ -4302,13 +4245,13 @@ def auto_schedule_shortage_replenishment(
     for idx, r in enumerate(rows, 1):
         sid = str(r["sku_id"])
         sname = str(r["sku_name"])
-        lc = str(r["main_line"] or "L1")
+        lc = str(r["main_line"] or master_repo.get_default_line_code(conn))
         linfo = line_map.get(lc) or next(iter(line_map.values())) if line_map else None
         if linfo is None:
             continue
         lc = str(linfo["line_code"])
         line_name = str(linfo.get("line_name") or lc)
-        line_factory = str(linfo.get("factory_code") or "DG")
+        line_factory = str(linfo.get("factory_code") or master_repo.get_default_factory_code(conn))
         rate = max(float(linfo.get("net_rate") or 90.0), 40.0)
         raw_repl = float(r["repl_qty"] or 0.0)
         net_repl = raw_repl - existing_repl.get(sid, 0.0)

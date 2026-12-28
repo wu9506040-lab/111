@@ -295,7 +295,7 @@ def _heuristic_match(headers: list[str], rows: list[dict[str, Any]]) -> dict[str
                 if conf >= 0.95:
                     break
 
-            # 基于样本值做兜底推断（如列值形如 SKU-1002 或 2026-12-01）
+            # 基于样本值做兜底推断（如列值形如 SKU 编码或 ISO 日期）
             if not matched_target and rows:
                 samples = [str(r.get(h, "") or "").strip() for r in rows[:10] if r.get(h) not in (None, "")]
                 if samples:
@@ -721,7 +721,9 @@ def commit_ingestion_job(
         str(r["line_code"]): str(r["factory_code"])
         for r in conn.execute("SELECT line_code, factory_code FROM production_lines").fetchall()
     }
-    default_factory = "DG" if "DG" in valid_factories else (sorted(valid_factories)[0] if valid_factories else "DG")
+    from backend.app.db.repositories import master_repo as _mr
+    _fallback_fac = _mr.get_default_factory_code(conn)
+    default_factory = _fallback_fac if _fallback_fac in valid_factories else (sorted(valid_factories)[0] if valid_factories else _fallback_fac)
     spike_stats = importer_svc._sku_spike_stats(conn) if tbl == "sales_history" else {}
 
     data_rows: list[tuple[int, dict[str, Any]]] = []
@@ -879,7 +881,9 @@ def commit_ingestion_job(
                 continue
             line_v = str(r.get(tgt_to_src.get("main_line", ""), "") or "").strip()
             if not line_v:
-                line_v = "L1" if "L1" in valid_lines else (sorted(valid_lines)[0] if valid_lines else "L1")
+                from backend.app.db.repositories import master_repo as _mr
+                _fb_l = _mr.get_default_line_code(conn)
+                line_v = _fb_l if _fb_l in valid_lines else (sorted(valid_lines)[0] if valid_lines else _fb_l)
             if valid_lines and line_v not in valid_lines:
                 add_quarantine(row_no, "invalid_line", sku_v, f"未知产线编码 {line_v}", r)
                 continue
@@ -1175,7 +1179,8 @@ def commit_ingestion_job(
             if qty is None or qty <= 0 or due is None:
                 add_quarantine(row_no, "invalid_qty", sku_v, "计划数量必须为正数且交期日期合法", r)
                 continue
-            line_c = str(r.get(tgt_to_src.get("line_code", ""), "") or "L1").strip()
+            from backend.app.db.repositories import master_repo as _mr
+            line_c = str(r.get(tgt_to_src.get("line_code", ""), "") or _mr.get_default_line_code(conn)).strip()
             if valid_lines and line_c not in valid_lines:
                 add_quarantine(row_no, "invalid_line", sku_v, f"未知产线编码 {line_c}", r)
                 continue

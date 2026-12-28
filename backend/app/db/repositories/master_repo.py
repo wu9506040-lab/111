@@ -66,3 +66,86 @@ def list_production_lines(conn: Any, *, factory: str = "all") -> list[dict[str, 
         (factory or "all", factory or "all"),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+
+# L1 空库兜底默认（仅当目标主数据表无任何记录时启用，严禁 L1 向上反向导入 L3 services）
+_EMPTY_DB_FALLBACK_FACTORY = "DG"
+_EMPTY_DB_FALLBACK_SKU_ID = "SKU-1002"
+_EMPTY_DB_FALLBACK_SKU_NAME = "酥心糖礼盒 500g"
+_EMPTY_DB_FALLBACK_LINE = "L4"
+
+
+def get_default_factory_code(conn: Any | None = None, *, preferred: str = "") -> str:
+    """动态解析默认工厂编码：优先采用有效入参 -> 数据库工厂主数据 -> 产线主数据 -> 空库兜底。"""
+    pref = str(preferred or "").strip()
+    if pref and pref.lower() != "all":
+        return pref
+    if conn is not None:
+        try:
+            row = conn.execute("SELECT factory_code FROM factories ORDER BY factory_code LIMIT 1").fetchone()
+            if row and row["factory_code"]:
+                return str(row["factory_code"])
+        except Exception:
+            pass
+        try:
+            row = conn.execute(
+                "SELECT factory_code FROM production_lines WHERE factory_code IS NOT NULL AND factory_code != '' ORDER BY factory_code LIMIT 1"
+            ).fetchone()
+            if row and row["factory_code"]:
+                return str(row["factory_code"])
+        except Exception:
+            pass
+    return _EMPTY_DB_FALLBACK_FACTORY
+
+
+def get_default_sku_id(conn: Any | None = None) -> str:
+    """动态解析默认焦点 SKU：优先从主数据表读取，仅空库时回退默认编码。"""
+    if conn is not None:
+        try:
+            row = conn.execute("SELECT sku_id FROM skus WHERE sku_id = ?", (_EMPTY_DB_FALLBACK_SKU_ID,)).fetchone()
+            if row and row["sku_id"]:
+                return str(row["sku_id"])
+            row = conn.execute("SELECT sku_id FROM skus WHERE status != '停产' ORDER BY sku_id LIMIT 1").fetchone()
+            if row and row["sku_id"]:
+                return str(row["sku_id"])
+        except Exception:
+            pass
+    return _EMPTY_DB_FALLBACK_SKU_ID
+
+
+def get_default_sku_info(conn: Any | None = None) -> tuple[str, str, str]:
+    """返回 (sku_id, sku_name, main_line) 默认三元组，DB-first 零向上跨层依赖。"""
+    if conn is not None:
+        try:
+            row = conn.execute(
+                "SELECT sku_id, sku_name, main_line FROM skus WHERE sku_id = ?", (_EMPTY_DB_FALLBACK_SKU_ID,)
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT sku_id, sku_name, main_line FROM skus WHERE status != '停产' ORDER BY sku_id LIMIT 1"
+                ).fetchone()
+            if row:
+                return (
+                    str(row["sku_id"]),
+                    str(row["sku_name"] or row["sku_id"]),
+                    str(row["main_line"] or _EMPTY_DB_FALLBACK_LINE),
+                )
+        except Exception:
+            pass
+    return _EMPTY_DB_FALLBACK_SKU_ID, _EMPTY_DB_FALLBACK_SKU_NAME, _EMPTY_DB_FALLBACK_LINE
+
+
+def get_default_line_code(conn: Any | None = None, *, factory: str = "all") -> str:
+    """动态解析默认产线编码，DB-first。"""
+    if conn is not None:
+        try:
+            row = conn.execute(
+                "SELECT line_code FROM production_lines WHERE (? = 'all' OR factory_code = ?) ORDER BY line_code LIMIT 1",
+                (factory or "all", factory or "all"),
+            ).fetchone()
+            if row and row["line_code"]:
+                return str(row["line_code"])
+        except Exception:
+            pass
+    return _EMPTY_DB_FALLBACK_LINE

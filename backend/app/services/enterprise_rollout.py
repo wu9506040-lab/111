@@ -5,7 +5,8 @@ import csv
 import io
 import json
 import sqlite3
-from backend.app.db.repositories import platform_ops_repo
+from backend.app.db.repositories import master_repo, platform_ops_repo
+from backend.app.services.food_factory_seed import ENTERPRISE_ROLLOUT_SAMPLES
 from datetime import datetime
 from typing import Any
 
@@ -17,16 +18,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "desc": "定义 SKU 编码、品类、标准售价（销售金额口径）、保质期天数、主产线与单小时净节拍。",
         "required_cols": ["sku_id", "sku_name", "category", "unit_price", "shelf_life_days", "main_line", "net_rate"],
         "headers": ["sku_id", "sku_name", "category", "unit", "unit_price", "shelf_life_days", "main_line", "net_rate"],
-        "sample_rows": [
-            ["SKU-1001", "沙琪玛经典装 500g", "糕点", "箱", "68.0", "180", "L2", "135.0"],
-            ["SKU-1004", "果汁软糖 200g", "糖果", "箱", "54.0", "365", "L1", "110.7"],
-        ],
-        "dirty_sample_csv": (
-            "sku_id,sku_name,category,unit,unit_price,shelf_life_days,main_line,net_rate\n"
-            "SKU-1001,沙琪玛经典装 500g,糕点,箱,68.0,180,L2,135.0\n"
-            "SKU-1001,重复编码沙琪玛,糕点,箱,68.0,180,L2,135.0\n"
-            "SKU-9901,异常负保质期软糖,糖果,箱,-12.0,0,L99,0\n"
-        ),
+        **ENTERPRISE_ROLLOUT_SAMPLES["skus"],
     },
     "bom": {
         "key": "bom",
@@ -35,16 +27,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "desc": "维护成品/半成品父子物料配比、损耗率与已审批替代料编码，支撑齐套与转运批搭接。",
         "required_cols": ["sku_id", "material_id", "material_name", "qty_per_unit"],
         "headers": ["sku_id", "material_id", "material_name", "qty_per_unit", "scrap_rate_pct", "alt_material_id", "bom_level"],
-        "sample_rows": [
-            ["SKU-1001", "M-001", "高筋面粉 25kg", "0.45", "1.5", "M-001-ALT", "1"],
-            ["SKU-1004", "M-003", "浓缩果汁原浆", "0.28", "2.0", "M-003-ALT", "1"],
-        ],
-        "dirty_sample_csv": (
-            "sku_id,material_id,material_name,qty_per_unit,scrap_rate_pct,alt_material_id,bom_level\n"
-            "SKU-1001,M-001,高筋面粉 25kg,0.45,1.5,M-001-ALT,1\n"
-            "SKU-NOT-EXIST,M-002,孤儿成品引用,0.30,1.0,,1\n"
-            "SKU-1004,SKU-1004,自引用死循环物料,-0.5,2.0,,1\n"
-        ),
+        **ENTERPRISE_ROLLOUT_SAMPLES["bom"],
     },
     "lines_calendars": {
         "key": "lines_calendars",
@@ -53,15 +36,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "desc": "配置产线每日额定工时、双班/加班上限、共享模具池与委外协同日历。",
         "required_cols": ["line_code", "line_name", "hours_per_day", "max_ot_hours", "mold_pool"],
         "headers": ["line_code", "line_name", "factory", "hours_per_day", "max_ot_hours", "mold_pool", "subcontract_vendor"],
-        "sample_rows": [
-            ["L1", "L1 糖果线", "东莞一厂", "8.0", "4.0", "MOLD-CANDY-A", ""],
-            ["L4", "L4 礼盒线", "东莞一厂", "12.0", "4.0", "MOLD-GIFT-01", "华南协力包装厂"],
-        ],
-        "dirty_sample_csv": (
-            "line_code,line_name,factory,hours_per_day,max_ot_hours,mold_pool,subcontract_vendor\n"
-            "L1,L1 糖果线,东莞一厂,8.0,4.0,MOLD-CANDY-A,\n"
-            "L1,重复产线L1,东莞一厂,28.0,-2.0,MOLD-CANDY-A,\n"
-        ),
+        **ENTERPRISE_ROLLOUT_SAMPLES["lines_calendars"],
     },
     "inventory_batches": {
         "key": "inventory_batches",
@@ -70,15 +45,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "desc": "按仓库与批次区分可用现货、在途 ETA 释放日与 QMS 质检隔离数量，避免虚高齐套。",
         "required_cols": ["warehouse_code", "sku_id", "batch_no", "on_hand_qty", "qms_hold_qty", "eta_date"],
         "headers": ["warehouse_code", "sku_id", "batch_no", "on_hand_qty", "in_transit_qty", "qms_hold_qty", "eta_date", "expiry_date"],
-        "sample_rows": [
-            ["WH-DG", "SKU-1001", "B20261201-01", "1800", "400", "0", "2026-12-09", "2027-05-30"],
-            ["WH-JX", "SKU-1004", "B20261202-04", "620", "0", "120", "2026-12-10", "2027-11-30"],
-        ],
-        "dirty_sample_csv": (
-            "warehouse_code,sku_id,batch_no,on_hand_qty,in_transit_qty,qms_hold_qty,eta_date,expiry_date\n"
-            "WH-DG,SKU-1001,B20261201-01,1800,400,0,2026-12-09,2027-05-30\n"
-            "WH-JX,SKU-1004,B20261202-04,-50,0,120,2026/99/99,2026-01-01\n"
-        ),
+        **ENTERPRISE_ROLLOUT_SAMPLES["inventory_batches"],
     },
     "orders_workorders": {
         "key": "orders_workorders",
@@ -87,15 +54,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "desc": "导入客户承诺交期订单与车间在制 WIP 工单，直接驱动 MPS/APS 排产与拆单续排。",
         "required_cols": ["mo_id", "sku_id", "line_code", "plan_qty", "start_date", "due_date"],
         "headers": ["mo_id", "sku_id", "line_code", "plan_qty", "completed_qty", "start_date", "due_date", "priority"],
-        "sample_rows": [
-            ["MO-2612-801", "SKU-1001", "L2", "1200", "300", "2026-12-08", "2026-12-11", "高"],
-            ["MO-2612-802", "SKU-1004", "L1", "950", "0", "2026-12-09", "2026-12-13", "中"],
-        ],
-        "dirty_sample_csv": (
-            "mo_id,sku_id,line_code,plan_qty,completed_qty,start_date,due_date,priority\n"
-            "MO-2612-801,SKU-1001,L2,1200,300,2026-12-08,2026-12-11,高\n"
-            "MO-2612-802,SKU-1004,L88,-200,500,2026-12-15,2026-12-10,高\n"
-        ),
+        **ENTERPRISE_ROLLOUT_SAMPLES["orders_workorders"],
     },
 }
 
@@ -167,7 +126,7 @@ def ensure_v13_6_tables(conn: sqlite3.Connection) -> None:
             outbox_id="OBX-2612-002",
             connector_id="MES-WORKSHOP-01",
             idempotency_key="idem-mes-dispatch-261207-02",
-            payload_json=json.dumps({"event": "mes.dispatch.push", "line_code": "L4", "freeze_days": 3}, ensure_ascii=False),
+            payload_json=json.dumps({"event": "mes.dispatch.push", "line_code": master_repo.get_default_line_code(conn), "freeze_days": 3}, ensure_ascii=False),
             status="dead_letter",
             retry_count=3,
             max_retries=3,

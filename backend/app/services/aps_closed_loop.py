@@ -2593,7 +2593,8 @@ def _get_dispatch_sheet_uncached(
         tot_h = float(it.get("plan_hours") or 0.0)
         setup_h = float(it.get("setup_hours") or 0.0)
         sid = str(it.get("sku_id") or "")
-        fcode = str(it.get("factory_code") or "DG")
+        from backend.app.db.repositories import master_repo as _mr
+        fcode = str(it.get("factory_code") or _mr.get_default_factory_code(conn))
         fname = fac_names.get(fcode, fcode)
         rate_val = float((sku_rates.get(f"{sid}@{lc_it}") or {}).get("net_rate") or it.get("net_rate") or 60.0)
         cal_days = {int(c["day_idx"]): c for c in (daily_cal.get(lc_it) or [])}
@@ -2688,7 +2689,8 @@ def _get_dispatch_sheet_uncached(
     picking_agg: dict[str, dict[str, Any]] = {}
 
     for it in scoped:
-        fcode = str(it.get("factory_code") or "DG")
+        from backend.app.db.repositories import master_repo as _mr
+        fcode = str(it.get("factory_code") or _mr.get_default_factory_code(conn))
         fname = fac_names.get(fcode, fcode)
         qty = float(it.get("plan_qty") or 0.0)
         sid = str(it.get("sku_id") or "")

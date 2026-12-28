@@ -1270,7 +1270,8 @@ def compute_business_weather(
 
     for sku in skus:
         sid = str(sku["sku_id"])
-        fac_code = str(sku.get("factory_code") or "DG")
+        from backend.app.db.repositories import master_repo as _mr
+        fac_code = str(sku.get("factory_code") or _mr.get_default_factory_code(conn))
         cat = str(sku.get("category") or "")
         q = factory_weather.get(fac_code) or {}
         src_status = str((q.get("source") or {}).get("status") or "offline")

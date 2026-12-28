@@ -13,16 +13,7 @@ from typing import Any
 
 _LOG = logging.getLogger(__name__)
 
-DEFAULT_ROUTING_OPS: list[tuple[str, int, str, str, float, float, str]] = [
-    ("SKU-1002", 1, "前道坚果焙烤配料", "L2", 120.0, 1.0, "前道烘焙后需冷却静置1h"),
-    ("SKU-1002", 2, "后道礼盒装盒封箱", "L4", 95.0, 0.0, "依赖前道完工后开工"),
-    ("SKU-1005", 1, "前道什锦内袋封装", "L1", 130.0, 0.5, "前道内袋封装静置0.5h"),
-    ("SKU-1005", 2, "后道礼盒组合装盒", "L4", 95.0, 0.0, "依赖前道完工后开工"),
-    ("SKU-1001", 1, "前道烘焙拌糖", "L2", 120.0, 2.0, "沙琪玛烘焙拌糖后静置冷却2h再切块"),
-    ("SKU-1001", 2, "后道切块包装", "L2", 110.0, 0.0, "静置冷却完成后切块包装"),
-    ("SKU-1007", 1, "前道发酵配料", "L3", 115.0, 4.0, "乳酸菌发酵配料后质检静置4h"),
-    ("SKU-1007", 2, "后道灌装封口", "L3", 120.0, 0.0, "质检放行后灌装封口"),
-]
+from backend.app.services.food_factory_seed import DEFAULT_ROUTING_OPS  # noqa: F401
 
 DEFAULT_ASYM_CHANGEOVERS: list[tuple[str, str, str, float, int, str]] = [
     ("ALL", "常规", "坚果", 15.0, 0, "常规切坚果仅做常规清线"),
@@ -964,7 +955,7 @@ def _resolve_precedence_pairs(
             if not up_jobs or not dn_jobs:
                 continue
 
-            # 同产线两道工序（如 SKU-1001 L2->L2, SKU-1007 L3->L3）：
+            # 同产线前后两道工序：
             # 只有明确按 stage / parent_mo_id 拆分出独立前后工单时才配对，绝不自环或误连普通整单！
             if up_lc == dn_lc:
                 by_parent: dict[str, list[int]] = {}

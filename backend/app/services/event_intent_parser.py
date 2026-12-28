@@ -54,13 +54,8 @@ def _resolve_sku(conn: sqlite3.Connection, text: str) -> tuple[str, str, str]:
         core = re.sub(r"[\s\d].*$", "", name)
         if len(core) >= 2 and core in (text or ""):
             return str(r["sku_id"]), name, str(r["main_line"] or "")
-    # 常见简称兜底匹配
-    alias_pairs = (
-        ("喜糖", "SKU-1012"), ("酥心糖礼盒", "SKU-1002"), ("酥心糖", "SKU-1002"), ("坚果礼盒", "SKU-1009"),
-        ("沙琪玛", "SKU-1001"), ("凤梨酥", "SKU-1003"), ("软糖", "SKU-1004"), ("乳酸菌", "SKU-1005"),
-        ("雪梨", "SKU-1006"), ("巧克力派", "SKU-1007"), ("牛肉干", "SKU-1008"), ("花生酥", "SKU-1010"),
-        ("芝麻糊", "SKU-1011"), ("曲奇", "SKU-1013"), ("芒果干", "SKU-1014"),
-    )
+    # 常见简称兜底匹配（由账套种子表提供）
+    from backend.app.services.food_factory_seed import DEFAULT_SKU_ALIAS_PAIRS as alias_pairs
     for alias, sid in alias_pairs:
         if alias in (text or ""):
             row = conn.execute("SELECT sku_id, sku_name, main_line FROM skus WHERE sku_id = ?", (sid,)).fetchone()
@@ -229,12 +224,14 @@ def _parse_intent_rules(conn: sqlite3.Connection, text: str) -> dict[str, Any] |
             first_m = conn.execute("SELECT material_id, material_name FROM materials ORDER BY material_id LIMIT 1").fetchone()
             mat_code = str(first_m["material_id"]) if first_m else "M-003"
             mat_name = str(first_m["material_name"]) if first_m else "礼盒内托"
+        from backend.app.db.repositories import master_repo as _mr
+        _def_sid, _def_sname, _def_line = _mr.get_default_sku_info(conn)
         return {
             "event_type": "material",
-            "sku_id": sku_id or "SKU-1002",
-            "sku_name": sku_name or "酥心糖礼盒 500g",
-            "line_code": line_code or "L4",
-            "line_name": line_name or "L4 礼盒线",
+            "sku_id": sku_id or _def_sid,
+            "sku_name": sku_name or _def_sname,
+            "line_code": line_code or _def_line,
+            "line_name": line_name or f"{line_code or _def_line} 产线",
             "material_code": mat_code,
             "material_name": mat_name,
             "qty": 0.0,
@@ -248,7 +245,10 @@ def _parse_intent_rules(conn: sqlite3.Connection, text: str) -> dict[str, Any] |
     # 2) 产线停机/检修
     if hit_fac or (line_code and hours > 0):
         if not line_code:
-            line_code, line_name = "L4", "L4 礼盒线"
+            from backend.app.db.repositories import master_repo as _mr
+            line_code = _mr.get_default_line_code(conn)
+            lrow0 = conn.execute("SELECT line_name FROM production_lines WHERE line_code = ?", (line_code,)).fetchone()
+            line_name = str(lrow0["line_name"]) if lrow0 else line_code
         return {
             "event_type": "factory",
             "sku_id": sku_id or "",
@@ -268,7 +268,8 @@ def _parse_intent_rules(conn: sqlite3.Connection, text: str) -> dict[str, Any] |
     # 3) 急单/插单
     if hit_ins or (sku_id and qty > 0):
         if not sku_id:
-            sku_id, sku_name, sku_line = "SKU-1002", "酥心糖礼盒 500g", "L4"
+            from backend.app.db.repositories import master_repo as _mr
+            sku_id, sku_name, sku_line = _mr.get_default_sku_info(conn)
         if not line_code and sku_line:
             line_code = sku_line
             lrow = conn.execute("SELECT line_name FROM production_lines WHERE line_code = ?", (line_code,)).fetchone()
@@ -277,7 +278,7 @@ def _parse_intent_rules(conn: sqlite3.Connection, text: str) -> dict[str, Any] |
             "event_type": "insert",
             "sku_id": sku_id,
             "sku_name": sku_name or sku_id,
-            "line_code": line_code or "L4",
+            "line_code": line_code or master_repo.get_default_line_code(conn),
             "line_name": line_name or "L4 礼盒线",
             "material_code": "",
             "material_name": "",
@@ -304,7 +305,7 @@ def _parse_intent_rules(conn: sqlite3.Connection, text: str) -> dict[str, Any] |
             "event_type": "market",
             "sku_id": sku_id,
             "sku_name": sku_name,
-            "line_code": line_code or sku_line or "L4",
+            "line_code": line_code or sku_line or master_repo.get_default_line_code(conn),
             "line_name": line_name or "L4 礼盒线",
             "material_code": "",
             "material_name": "",

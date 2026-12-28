@@ -419,7 +419,8 @@ def _normalize_legacy_downtime_seeds(conn: sqlite3.Connection, week_start: date)
         lc = str(ev.get("line_code") or "").upper()
         dtype = str(ev.get("down_type") or "")
         if "故障" in dtype and sd > anchor_iso:
-            if lc == "L3" and sd <= (week_start + timedelta(days=13)).isoformat():
+            from backend.app.services.food_factory_seed import DEFAULT_PDM_MONITORED_LINE as _pdm_lc
+            if lc == _pdm_lc and sd <= (week_start + timedelta(days=13)).isoformat():
                 capacity_repo.update_downtime_fields(
                     conn,
                     ev_id,

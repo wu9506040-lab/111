@@ -346,7 +346,8 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
     for it in items:
         peg = it.get("pegging") or {}
         lc = str(it.get("line_code") or "")
-        if lc in ("L4",):
+        from backend.app.services.food_factory_seed import DEFAULT_PEGGING_ASSEMBLY_LINES as _asm_lines
+        if lc in _asm_lines:
             for other in items:
                 if other is it or str(other.get("line_code")) == lc:
                     continue

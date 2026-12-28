@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from backend.app.db.connection import now_iso
-from backend.app.db.repositories import demand_forecast_repo, sku_repo
+from backend.app.db.repositories import master_repo, demand_forecast_repo, sku_repo
 from backend.app.services import forecasting
 
 _LOG = logging.getLogger(__name__)
@@ -2286,8 +2286,8 @@ def compute_net_requirements(
                 "sku_id": sid,
                 "sku_name": str(s["sku_name"]),
                 "category": str(s["category"]),
-                "main_line": str(s["main_line"] or "L4"),
-                "factory_code": str(s["factory_code"] or "DG"),
+                "main_line": str(s["main_line"] or master_repo.get_default_line_code(conn)),
+                "factory_code": str(s["factory_code"] or master_repo.get_default_factory_code(conn)),
                 "unit": "箱",
                 "source_week": source_wk,
                 "gross_qty": gross_2w,
@@ -2704,7 +2704,7 @@ def generate_work_orders_from_demand(
                         "sku_name": f"{semi.get('semi_name') or smid}（半成品）",
                         "line_code": sline,
                         "line_name": str(slinfo.get("line_name")),
-                        "factory_code": str(item.get("factory_code") or slinfo.get("factory_code") or "DG"),
+                        "factory_code": str(item.get("factory_code") or slinfo.get("factory_code") or master_repo.get_default_factory_code(conn)),
                         "plan_qty": sqty,
                         "plan_hours": s_hours,
                         "setup_hours": 0.5,

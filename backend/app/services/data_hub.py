@@ -7,16 +7,7 @@ from typing import Any
 
 from backend.app.db.connection import now_iso
 
-DEFAULT_MDM_MAPPINGS: list[tuple[str, str, str, str, str]] = [
-    ("sku", "SKU-1001", "金蝶ERP", "KD-TG-001", "经典奶糖标准装"),
-    ("sku", "SKU-1002", "金蝶ERP", "KD-LH-002", "高端年货坚果礼盒"),
-    ("sku", "SKU-1002", "抖音OMS", "DY-6901002", "过年坚果大红礼盒装"),
-    ("sku", "SKU-1002", "车间MES", "MES-JGLH-02", "L4坚果礼盒成品"),
-    ("sku", "SKU-1005", "金蝶ERP", "KD-LH-005", "什锦年货组合礼盒"),
-    ("material", "M-001", "金蝶ERP", "MAT-HT-001", "进口核桃仁原料"),
-    ("material", "M-003", "金蝶ERP", "MAT-LH-BOX", "烫金礼盒彩箱"),
-    ("line", "L4", "车间MES", "LINE-PACK-04", "华东礼盒自动化包装4线"),
-]
+from backend.app.services.food_factory_seed import DEFAULT_MDM_MAPPINGS  # noqa: F401
 
 DEFAULT_METRIC_CATALOG: list[tuple[str, str, str, str, str, str, str]] = [
     ("M_WAPE", "历史回测误差率 (WAPE)", "需求预测", "SUM(|实际销量 - 回测预测|) / SUM(|实际销量|) × 100%", "%", "sales_history,sku_model_selection", "需求计划员"),

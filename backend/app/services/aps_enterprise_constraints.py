@@ -9,7 +9,7 @@
 6. P1-3: 冷库/暂存容积硬上限（Finite Storage Buffer）占用与溢出审计
 """
 from __future__ import annotations
-from backend.app.db.repositories import capacity_repo, work_order_repo
+from backend.app.db.repositories import master_repo, capacity_repo, work_order_repo
 
 import json
 import math
@@ -95,7 +95,7 @@ def ensure_v13_tables(conn: Any, *, seed_demo: bool | None = None) -> None:
             res_name TEXT NOT NULL,
             res_type TEXT NOT NULL,
             total_units INTEGER NOT NULL DEFAULT 1,
-            factory_code TEXT NOT NULL DEFAULT 'DG',
+            factory_code TEXT NOT NULL DEFAULT '',
             line_codes_json TEXT NOT NULL DEFAULT '[]',
             notes TEXT NOT NULL DEFAULT ''
         )
@@ -131,7 +131,7 @@ def ensure_v13_tables(conn: Any, *, seed_demo: bool | None = None) -> None:
         CREATE TABLE IF NOT EXISTS storage_buffers (
             buffer_id TEXT PRIMARY KEY,
             buffer_name TEXT NOT NULL,
-            factory_code TEXT NOT NULL DEFAULT 'DG',
+            factory_code TEXT NOT NULL DEFAULT '',
             categories_json TEXT NOT NULL DEFAULT '[]',
             max_capacity_cases REAL NOT NULL DEFAULT 10000.0,
             current_used_cases REAL NOT NULL DEFAULT 4200.0,
@@ -169,25 +169,7 @@ def ensure_v13_tables(conn: Any, *, seed_demo: bool | None = None) -> None:
     # 1. Seed equipment_mttr_history (demo only)
     mttr_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM equipment_mttr_history").fetchone()["c"])
     if should_seed_demo and mttr_cnt == 0:
-        seed_mttr = [
-            ("L1", "机械故障", "F-L1-M01", "熬糖锅搅拌轴承卡滞", 0.5, 3.0, 3.5, "SP-BRG-01", 1, "2026-11-03 09:10", "2026-11-03 12:40"),
-            ("L1", "传感器故障", "F-L1-S02", "光电计数探头漂移", 0.3, 1.2, 1.5, "SP-SEN-01", 1, "2026-11-12 14:00", "2026-11-12 15:30"),
-            ("L1", "模具异常", "F-L1-D01", "浇注模口堵塞清理", 0.5, 2.5, 3.0, "SP-NOZ-01", 1, "2026-11-21 10:20", "2026-11-21 13:20"),
-            ("L2", "机械故障", "F-L2-M01", "隧道炉网带跑偏张紧", 0.8, 4.2, 5.0, "SP-BLT-02", 1, "2026-11-05 08:30", "2026-11-05 13:30"),
-            ("L2", "电气故障", "F-L2-E01", "温控变频器过流报障", 1.0, 5.5, 6.5, "SP-INV-02", 1, "2026-11-14 11:00", "2026-11-14 17:30"),
-            ("L2", "模具异常", "F-L2-D02", "成型压模顶针断裂", 1.5, 6.5, 8.0, "SP-PIN-02", 0, "2026-11-26 09:00", "2026-11-26 17:00"),
-            ("L3", "CIP泵故障", "F-L3-C01", "CIP回流泵机械密封渗漏", 0.6, 3.4, 4.0, "SP-SEAL-03", 1, "2026-11-08 07:45", "2026-11-08 11:45"),
-            ("L3", "电气故障", "F-L3-E02", "灌装伺服驱动器报错", 0.8, 4.2, 5.0, "SP-SRV-03", 1, "2026-11-19 13:15", "2026-11-19 18:15"),
-            ("L3", "传感器故障", "F-L3-S01", "液位雷达失灵校准", 0.4, 1.6, 2.0, "SP-LVL-03", 1, "2026-11-29 10:00", "2026-11-29 12:00"),
-            ("L4", "机械故障", "F-L4-M01", "礼盒折页吸盘气缸漏气", 0.5, 2.5, 3.0, "SP-CYL-04", 1, "2026-11-02 08:20", "2026-11-02 11:20"),
-            ("L4", "模具异常", "F-L4-D01", "礼盒精密成型模定位销磨损", 1.0, 5.0, 6.0, "SP-MLD-04", 1, "2026-11-11 09:30", "2026-11-11 15:30"),
-            ("L4", "电气故障", "F-L4-E01", "贴标视觉检测主控板故障", 2.0, 8.0, 10.0, "SP-CAM-04", 0, "2026-11-23 08:00", "2026-11-23 18:00"),
-            ("L4", "机械故障", "F-L4-M02", "封箱皮带断裂更换", 0.5, 3.5, 4.0, "SP-BLT-04", 1, "2026-12-01 13:00", "2026-12-01 17:00"),
-            ("L5", "机械故障", "F-L5-M01", "多头秤料斗弹簧疲劳", 0.5, 2.0, 2.5, "SP-SPR-05", 1, "2026-11-10 10:00", "2026-11-10 12:30"),
-            ("L5", "电气故障", "F-L5-E01", "立式包装机热封温控失常", 0.8, 3.7, 4.5, "SP-HTR-05", 1, "2026-11-25 14:10", "2026-11-25 18:40"),
-            ("L6", "机械故障", "F-L6-M01", "螺杆计量给料卡死", 0.6, 2.9, 3.5, "SP-SCR-06", 1, "2026-11-15 09:00", "2026-11-15 12:30"),
-            ("L6", "传感器故障", "F-L6-S01", "金属检测机误报标定", 0.4, 1.6, 2.0, "SP-MET-06", 1, "2026-11-28 15:00", "2026-11-28 17:00"),
-        ]
+        from backend.app.services.food_factory_seed import DEFAULT_EQUIPMENT_FAULTS_SEED as seed_mttr
         conn.executemany(
             """
             INSERT INTO equipment_mttr_history
@@ -200,18 +182,7 @@ def ensure_v13_tables(conn: Any, *, seed_demo: bool | None = None) -> None:
     # 2. Seed equipment_spare_parts (demo only)
     sp_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM equipment_spare_parts").fetchone()["c"])
     if should_seed_demo and sp_cnt == 0:
-        seed_sp = [
-            ("SP-CYL-04", "礼盒线吸盘气缸总成", "L4", "机械故障", 3, 12.0),
-            ("SP-MLD-04", "礼盒精密定位销组件", "L4", "模具异常", 2, 16.0),
-            ("SP-CAM-04", "贴标视觉检测主控板", "L4", "电气故障", 0, 18.0),
-            ("SP-BLT-02", "糕点隧道炉耐高温网带", "L2", "机械故障", 2, 14.0),
-            ("SP-PIN-02", "糕点成型压模顶针套件", "L2", "模具异常", 0, 16.0),
-            ("SP-SEAL-03", "CIP泵机械密封件", "L3", "CIP泵故障", 4, 8.0),
-            ("SP-SRV-03", "灌装伺服驱动模块", "L3", "电气故障", 1, 20.0),
-            ("SP-BRG-01", "熬糖搅拌耐温轴承", "L1", "机械故障", 3, 12.0),
-            ("SP-HTR-05", "立式包装热封加热棒", "L5", "电气故障", 5, 6.0),
-            ("SP-SCR-06", "螺杆计量耐磨衬套", "L6", "机械故障", 2, 12.0),
-        ]
+        from backend.app.services.food_factory_seed import DEFAULT_SPARE_PARTS_SEED as seed_sp
         conn.executemany(
             "INSERT INTO equipment_spare_parts (part_id, part_name, line_code, fault_category, on_hand_qty, lead_time_hours) VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING",
             seed_sp,
@@ -219,28 +190,15 @@ def ensure_v13_tables(conn: Any, *, seed_demo: bool | None = None) -> None:
 
     # 3. Seed secondary_resources & sku_secondary_requirements (demo only)
     sr_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM secondary_resources").fetchone()["c"])
+    from backend.app.services import food_factory_seed as _ff_seed
     if should_seed_demo and sr_cnt == 0:
         conn.executemany(
             "INSERT INTO secondary_resources (res_id, res_name, res_type, total_units, factory_code, line_codes_json, notes) VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-            [
-                ("MOLD-GIFT-01", "礼盒精密成型模 #1", "mold", 1, "DG", '["L4","L2"]', "礼盒与精品糕点共用唯一精密模具，严禁同时间槽冲突"),
-                ("MOLD-PASTRY-01", "酥心/蛋卷成型压模 #1", "mold", 1, "DG", '["L2","L1"]', "高精密压模，单套有限资源"),
-                ("SKILL-SENIOR-SETTER", "高级调机与换模技师池", "skill", 2, "DG", '["L1","L2","L3","L4","L5","L6"]', "全厂持证高级调机师共 2 名，同时最多支持 2 条线并行作业"),
-                ("SKILL-CIP-CERT", "CIP 过敏原深洗认证技师", "skill", 1, "DG", '["L2","L3","L5"]', "唯一持证过敏原 CIP 验证员，严禁并行深洗冲突"),
-            ],
+            _ff_seed.DEFAULT_SECONDARY_RESOURCES,
         )
         conn.executemany(
             "INSERT INTO sku_secondary_requirements (sku_id, res_id, units_required, phase) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
-            [
-                ("SKU-1002", "MOLD-GIFT-01", 1, "all"),
-                ("SKU-1018", "MOLD-GIFT-01", 1, "all"),
-                ("SKU-1009", "MOLD-GIFT-01", 1, "all"),
-                ("SKU-1004", "MOLD-PASTRY-01", 1, "all"),
-                ("SKU-1007", "SKILL-CIP-CERT", 1, "setup"),
-                ("SKU-1002", "SKILL-SENIOR-SETTER", 1, "all"),
-                ("SKU-1007", "SKILL-SENIOR-SETTER", 1, "all"),
-                ("SKU-1005", "SKILL-SENIOR-SETTER", 1, "all"),
-            ],
+            _ff_seed.DEFAULT_SKU_SECONDARY_REQS,
         )
 
     # 4. Seed bom_stage_precedence (半成品 -> 成品先序硬约束 + Min/Max 工艺间隔, demo only)
@@ -248,10 +206,7 @@ def ensure_v13_tables(conn: Any, *, seed_demo: bool | None = None) -> None:
     if should_seed_demo and bp_cnt == 0:
         conn.executemany(
             "INSERT INTO bom_stage_precedence (fg_sku_id, semi_sku_id, min_lag_hours, max_lag_hours, stage_note) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING",
-            [
-                ("SKU-1002", "SKU-1004", 2.0, 48.0, "酥心糖礼盒需前道糖果内芯冷却定型 >=2h 且 <=48h 内装盒"),
-                ("SKU-1018", "SKU-1005", 2.0, 36.0, "综合年货大礼包需前道零食内袋抽检放行 >=2h 且 <=36h 内组装"),
-            ],
+            _ff_seed.DEFAULT_BOM_STAGE_PRECEDENCE,
         )
 
     # 5. Seed storage_buffers (冷库与暂存区容积上限, demo only)
@@ -259,11 +214,7 @@ def ensure_v13_tables(conn: Any, *, seed_demo: bool | None = None) -> None:
     if should_seed_demo and sb_cnt == 0:
         conn.executemany(
             "INSERT INTO storage_buffers (buffer_id, buffer_name, factory_code, categories_json, max_capacity_cases, current_used_cases, max_hold_hours) VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-            [
-                ("BUF-COLD-DG", "东莞恒温冷库（饮料/乳品）", "DG", '["饮料","乳品"]', 9500.0, 4600.0, 72.0),
-                ("BUF-WIP-PACK", "礼盒与糕点待装暂存区", "DG", '["礼盒","糕点"]', 7500.0, 3200.0, 48.0),
-                ("BUF-FS-COOL", "佛山零食与糖果成品仓", "FS", '["糖果","零食","冲调"]', 11000.0, 4100.0, 96.0),
-            ],
+            _ff_seed.DEFAULT_STORAGE_BUFFERS,
         )
 
 
@@ -381,13 +332,14 @@ def ensure_v13_tables(conn: Any, *, seed_demo: bool | None = None) -> None:
             ],
         )
     if should_seed_demo and int(conn.execute("SELECT COUNT(*) FROM subcontract_orders").fetchone()[0]) == 0:
+        from backend.app.services.food_factory_seed import DEFAULT_SUBCONTRACT_ORDER_SEED
         conn.execute(
             """
             INSERT INTO subcontract_orders
             (sub_mo_id, source_mo_id, vendor_code, sku_id, sku_name, qty, dispatch_date, effective_dispatch_date, dispatch_hour, cutoff_met, expected_return_date, status, notes, created_by, created_at)
-            VALUES ('SUB-MO-261201', '', 'SUB-DG-PACK', 'SKU-1002', '坚果大礼盒 1.5kg', 900.0, '2026-12-09', '2026-12-09', 14, 1, '2026-12-11', '已下发委外', '年货礼盒旺季分流', '张厂长', ?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
-            (_now_iso(),),
+            (*DEFAULT_SUBCONTRACT_ORDER_SEED, _now_iso()),
         )
 
 
@@ -1297,7 +1249,7 @@ def report_work_order_scrap(
                     "sku_name": str(r["sku_name"]),
                     "line_code": str(r["line_code"]),
                     "line_name": str(r.get("line_name") or r["line_code"]),
-                    "factory_code": str(r.get("factory_code") or "DG"),
+                    "factory_code": str(r.get("factory_code") or master_repo.get_default_factory_code(conn)),
                     "plan_qty": sq,
                     "plan_hours": replenish_hours,
                     "setup_hours": 0.5,
@@ -1541,25 +1493,14 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
             mo_id = d["mo_id"]
             if mo_id.endswith("-DONE") or mo_id.endswith("-RPL"):
                 continue
-            mult = 2.10 if str(d.get("line_code")) == "L3" else 2.65
+            from backend.app.services.food_factory_seed import DEFAULT_PDM_MONITORED_LINE as _pdm_lc
+            mult = 2.10 if str(d.get("line_code")) == _pdm_lc else 2.65
             new_qty = round(float(d["plan_qty"] or 0) * mult, 0)
             new_h = round(float(d["plan_hours"] or 0) * mult, 2)
             work_order_repo.update_work_order_fields(conn, mo_id, {"plan_qty": new_qty, "plan_hours": new_h})
 
-        peak_specs = [
-            ("MO-PEAK-L4-01", "L4", 1.5, "2026-12-09", "高", "[旺季压测] 京东年货节礼盒首波急单"),
-            ("MO-PEAK-L4-02", "L4", 1.6, "2026-12-11", "高", "[旺季压测] 山姆年货礼盒备货单"),
-            ("MO-PEAK-L4-03", "L4", 1.4, "2026-12-14", "中", "[旺季压测] 区域经销商礼盒加单"),
-            ("MO-PEAK-L2-01", "L2", 1.5, "2026-12-10", "高", "[旺季压测] 商超烘焙礼盒旺季补单"),
-            ("MO-PEAK-L2-02", "L2", 1.4, "2026-12-13", "高", "[旺季压测] 抖音年货直播糕点急单"),
-            ("MO-PEAK-L1-01", "L1", 1.4, "2026-12-11", "中", "[旺季压测] 喜糖软糖年货散装加单"),
-            ("MO-PEAK-L1-02", "L1", 1.3, "2026-12-15", "中", "[旺季压测] 华北KA糖果促销单"),
-            ("MO-PEAK-L3-01", "L3", 1.2, "2026-12-12", "高", "[旺季压测] 宴席乳酸菌饮品急单"),
-            ("MO-PEAK-L5-01", "L5", 1.5, "2026-12-10", "高", "[旺季压测] 年货坚果零食组合急单"),
-            ("MO-PEAK-L5-02", "L5", 1.4, "2026-12-14", "中", "[旺季压测] 便利店渠道零食补货单"),
-            ("MO-PEAK-L6-01", "L6", 1.5, "2026-12-11", "高", "[旺季压测] 礼盒配套冲调饮品急单"),
-            ("MO-PEAK-L6-02", "L6", 1.4, "2026-12-15", "中", "[旺季压测] 冬季热饮冲调旺季单"),
-        ]
+        from backend.app.services.food_factory_seed import DEFAULT_PEAK_PRESSURE_ORDERS_SEED
+        peak_specs = list(DEFAULT_PEAK_PRESSURE_ORDERS_SEED)
         # 动态兼容 v14+ 中型厂扩容新增产线（L7-L12 等），确保全厂所有产线同步进入 85%-95% 旺季高压区
         base_peak_lcs = {lc for _, lc, _, _, _, _ in peak_specs}
         for extra_lc in sorted(line_templates.keys()):
@@ -1603,7 +1544,7 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
         new_dt_id = capacity_repo.insert_downtime_event(
             conn,
             {
-                "line_code": "L4",
+                "line_code": master_repo.get_default_line_code(conn),
                 "down_type": "突发故障",
                 "start_date": "2026-12-10",
                 "end_date": "2026-12-10",

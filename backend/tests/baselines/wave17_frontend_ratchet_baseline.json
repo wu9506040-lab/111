@@ -1,5 +1,5 @@
 {
-  "wave": "Wave 44-47 - Batch Modular Split (sop_schemas, config_center_schemas, sop_inventory_seed, apsPointerDrag)",
+  "wave": "Wave 51-53 - All Backend Services <1800 & AiSidebarPrimitives Extraction",
   "max_ts_any_hits": 0,
   "max_unmatched_api_endpoints": 0,
   "new_page_max_lines": 1200,
@@ -16,7 +16,7 @@
   },
   "new_component_max_lines": 900,
   "component_line_ceilings": {
-    "AiSidebar.tsx": 1132,
+    "AiSidebar.tsx": 783,
     "ApsEnterpriseConstraintsPanel.tsx": 915,
     "ApsInterventionModals.tsx": 14,
     "AutonomyBranchPanel.tsx": 942,

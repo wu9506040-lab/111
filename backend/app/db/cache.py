@@ -60,8 +60,8 @@ def get_conn_db_key(conn: Any) -> str:
                 with _LOCK:
                     _CONN_DB_KEYS[cid] = key
                 return key
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in db/cache.py:63: %s", _exc)
     return os.environ.get("PLATFORM_DB_PATH") or os.environ.get("SMART_MFG_DB_PATH") or f"conn:{cid}"
 
 

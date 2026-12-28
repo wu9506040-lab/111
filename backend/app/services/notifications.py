@@ -8,6 +8,8 @@ from typing import Any
 
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import aps, consensus, execution, forecasting, sop
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 def _ensure_tables(conn: sqlite3.Connection) -> None:
@@ -243,8 +245,8 @@ def list_notifications(
                 "route": f"/demand?sku={top_sku['sku_id']}" if top_sku else "/demand",
                 "action_label": "去预测核查",
             })
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/notifications.py:246: %s", _exc)
 
     # 6. 待确认业务/数据异常（路由统一指向合法入口 /demand /aps 或 /config?tab=data）
     if rules["notify_data_anomaly"]:

@@ -15,6 +15,8 @@ from typing import Any
 import openpyxl
 
 from backend.app.core import llm_client
+import logging
+_LOG = logging.getLogger(__name__)
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 
@@ -43,9 +45,9 @@ def extract_text_from_file(
             joined = "\n".join(pages_text).strip()
             if joined:
                 return {"text": joined, "mode": "pdf_text", "pages": len(reader.pages)}
-        except ImportError:
+        except ImportError as _exc:
             # 兜底：尝试从简单 PDF 字节流中提取可见文本
-            pass
+            _LOG.debug("ignored non-fatal error in services/multimodal_parser.py:46: %s", _exc)
         except Exception as exc:
             if not hint_text:
                 raise ValueError(f"解析 PDF 失败：{exc}") from exc

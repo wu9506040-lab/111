@@ -27,6 +27,8 @@ from backend.app.services import (
     proactive,
     sop,
 )
+import logging
+_LOG = logging.getLogger(__name__)
 
 ROLE_OPTIONS = ("数据管理员", "需求计划员", "排程主管", "管理层")
 
@@ -69,8 +71,8 @@ def ensure_autonomy_and_schedule_seeded(conn: sqlite3.Connection) -> None:
                 _ops_repo.enable_schedule_v15_1_upgrade(conn, next_run_at=nxt, updated_at=ts)
                 from backend.app.db.repositories import enterprise_config_repo
                 enterprise_config_repo.mark_seed_flag(conn, "v15_1_autonomy_enabled", applied_at=ts, done_at=ts)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in services/autonomy_and_docs.py:72: %s", _exc)
 
     default_rules = [
         ("demand_publish", 10.0, 3000.0, 150000.0, 20000.0, "需求计划员"),

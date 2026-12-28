@@ -1306,8 +1306,8 @@ def extend_weekly_forecast_rows(
             all_vals.append(q)
             try:
                 month_vals[int(ws[5:7])].append(q)
-            except ValueError:
-                pass
+            except ValueError as _exc:
+                _LOG.debug("ignored non-fatal error in services/forecasting.py:1309: %s", _exc)
         overall_mu = float(np.mean(all_vals)) if all_vals else float(np.mean([float(x["baseline_qty"]) for x in seq]))
         # 用已发布前 12 周与历史同期的比值作为最新经营水平锚点（温和阻尼避免暴冲）
         pub_mu = float(np.mean([float(x["baseline_qty"]) for x in seq]))

@@ -16,6 +16,8 @@ from typing import Any
 from backend.app.services.food_factory_seed import FOOD_FEATURE_APPLIES_TO
 
 from backend.app.db.cache import bump_write_version
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 DEFAULT_FEATURES: list[dict[str, Any]] = [
@@ -298,8 +300,8 @@ def ensure_feature_registry_table(conn: sqlite3.Connection) -> None:
         qrow = conn.execute("PRAGMA query_only").fetchone()
         if qrow is not None and int(qrow[0] or 0) == 1:
             return
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/feature_registry.py:301: %s", _exc)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS planning_feature_registry (
@@ -615,8 +617,8 @@ def update_feature(
             detail=f"{meta['name']} -> enabled={new_enabled}, mode={new_mode}",
             created_at=now_str,
         )
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/feature_registry.py:618: %s", _exc)
     bump_write_version(conn)
     conn.commit()
     return get_feature_registry(conn)
@@ -673,8 +675,8 @@ def get_effective_constraints(conn: sqlite3.Connection, factory: str = "all") ->
                 params,
             ).fetchall()
         ]
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/feature_registry.py:676: %s", _exc)
 
     return {
         "factory": factory or "all",
@@ -764,8 +766,8 @@ def apply_feature_preset(
             detail=f"套用行业特征模板：{preset['name']}",
             created_at=now_str,
         )
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/feature_registry.py:767: %s", _exc)
     bump_write_version(conn)
     conn.commit()
     return get_feature_registry(conn)
@@ -822,8 +824,8 @@ def get_effective_constraints(conn: sqlite3.Connection, factory: str = "all") ->
                 params,
             ).fetchall()
         ]
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/feature_registry.py:825: %s", _exc)
 
     return {
         "factory": factory or "all",

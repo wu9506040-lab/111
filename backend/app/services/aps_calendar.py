@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from datetime import date, timedelta
 from typing import Any
+import logging
+_LOG = logging.getLogger(__name__)
 
 WEEKDAY_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
@@ -15,15 +17,15 @@ def _resolve_plan_week_start(conn: sqlite3.Connection) -> date:
         try:
             d = date.fromisoformat(str(ent["as_of_date"])[:10])
             return d - timedelta(days=d.weekday())
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            _LOG.debug("ignored non-fatal error in services/aps_calendar.py:18: %s", _exc)
     cal = conn.execute("SELECT MIN(week_start) AS ws FROM line_weekly_calendar").fetchone()
     if cal and cal["ws"]:
         try:
             d = date.fromisoformat(str(cal["ws"])[:10])
             return d - timedelta(days=d.weekday())
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            _LOG.debug("ignored non-fatal error in services/aps_calendar.py:25: %s", _exc)
     today = date.today()
     return today - timedelta(days=today.weekday())
 
@@ -55,8 +57,8 @@ def _resolve_effective_horizon(
             end_dt = date.fromisoformat(str(end_date).strip()[:10])
             span = (end_dt - week_start).days + 1
             return max(3, min(60, int(span)))
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            _LOG.debug("ignored non-fatal error in services/aps_calendar.py:58: %s", _exc)
     raw = horizon_days if horizon_days is not None else fallback_horizon
     return max(3, min(90, int(raw)))
 

@@ -24,6 +24,8 @@ import numpy as np
 from backend.app.core import llm_client
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import snapshots
+import logging
+_LOG = logging.getLogger(__name__)
 
 DEFAULT_CLEANING_OPERATORS: list[dict[str, Any]] = [
     {
@@ -415,8 +417,8 @@ def profile_sales_data(conn: sqlite3.Connection) -> dict[str, Any]:
                     span_wks = max(1, (d1 - d0).days // 7 + 1)
                     if span_wks > len(sw):
                         missing_calendar_gaps += span_wks - len(sw)
-                except ValueError:
-                    pass
+                except ValueError as _exc:
+                    _LOG.debug("ignored non-fatal error in services/cleaning_orchestrator.py:418: %s", _exc)
 
     # 跨表硬校验（BOM单耗<=0、负库存）
     bad_bom = int(conn.execute("SELECT COUNT(*) c FROM bom_items WHERE usage_per_unit <= 0").fetchone()["c"])
@@ -815,8 +817,8 @@ def _execute_selected_cleaning_steps(
                     r["week_end"] = sun_s
                     stats["dates_aligned"] += 1
                     logs.append((batch_id, "周次对齐", f"{r['sku_id']}/{ws_raw}", "cop_02 标准周一对齐", 1, ws_raw, mon_s, "0", "已处理", ts, "非标准日期自动对齐周一"))
-            except ValueError:
-                pass
+            except ValueError as _exc:
+                _LOG.debug("ignored non-fatal error in services/cleaning_orchestrator.py:818: %s", _exc)
 
     # 3. 真实单位换算（“箱”为标准单位，禁止再 ×12 二次换算；仅对提/打/盒等非标准包装系数换算）
     if "cop_03_unit_convert" in step_map:

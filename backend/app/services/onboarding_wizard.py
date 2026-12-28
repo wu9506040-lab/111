@@ -17,6 +17,8 @@ from backend.app.services import (
     factor_studio,
     ingestion,
 )
+import logging
+_LOG = logging.getLogger(__name__)
 
 _PROGRESS_KV_KEY = "onboarding_wizard_progress"
 
@@ -40,8 +42,8 @@ def _load_progress(conn: sqlite3.Connection) -> dict[str, Any]:
             parsed = json.loads(str(row["val"]))
             if isinstance(parsed, dict):
                 return parsed
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/onboarding_wizard.py:43: %s", _exc)
     return {"current_step": 1, "completed_steps": [], "answers": {}}
 
 
@@ -241,8 +243,8 @@ def apply_onboarding_answers(
     try:
         industry_packs.switch_industry_pack(conn, pack_id, actor=actor)
         applied_items.append(f"行业包已切换为：{pack_id}")
-    except ValueError:
-        pass
+    except ValueError as _exc:
+        _LOG.debug("ignored non-fatal error in services/onboarding_wizard.py:244: %s", _exc)
 
     if base_uom.strip():
         industry_packs.update_platform_uom(conn, {"base_uom": base_uom.strip(), "base_unit": base_uom.strip()}, actor=actor)

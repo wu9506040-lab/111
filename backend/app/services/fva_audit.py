@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import sqlite3
 from typing import Any
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> dict[str, Any]:
@@ -48,8 +50,8 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
             "SELECT sku_id, COUNT(*) AS cnt FROM sku_consensus_overrides GROUP BY sku_id"
         ).fetchall():
             override_counts[str(r["sku_id"])] = int(r["cnt"] or 0)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/fva_audit.py:51: %s", _exc)
 
     sku_items: list[dict[str, Any]] = []
     fva_vals: list[float] = []
@@ -131,8 +133,8 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
         n_row = conn.execute("SELECT backtest_wape FROM model_pool WHERE model_name = 'Naive'").fetchone()
         if n_row and n_row["backtest_wape"] is not None and float(n_row["backtest_wape"]) > 0:
             naive_wape = round(float(n_row["backtest_wape"]), 1)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/fva_audit.py:134: %s", _exc)
     model_vs_naive_gain_pp = round(naive_wape - avg_ai_wape, 1) if avg_ai_wape > 0 else 0.0
     event_fva_realized = measured_sku_count > 0
 
@@ -178,8 +180,8 @@ def get_fva_audit_report(conn: sqlite3.Connection, *, factory: str = "all") -> d
                     "status": str(vr["status"] or ""),
                 }
             )
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/fva_audit.py:181: %s", _exc)
 
     # FVA 综合分（0-100，用于回流 accountability 记分卡）
     # 基准 78 分，正向 FVA 加分，负向噪音 SKU 占比过高与显著高估偏差扣分

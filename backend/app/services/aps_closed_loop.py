@@ -18,6 +18,8 @@ from typing import Any
 
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 def ensure_intervention_table(conn: sqlite3.Connection) -> None:
@@ -29,8 +31,8 @@ def ensure_intervention_table(conn: sqlite3.Connection) -> None:
 
         if not column_exists(conn, "work_orders", "supervisor_unfrozen"):
             conn.execute("ALTER TABLE work_orders ADD COLUMN supervisor_unfrozen INTEGER NOT NULL DEFAULT 0")
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/aps_closed_loop.py:32: %s", _exc)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS aps_wo_interventions (
@@ -64,8 +66,8 @@ def ensure_intervention_table(conn: sqlite3.Connection) -> None:
 
         if not column_exists(conn, "sku_line_rates", "is_enabled"):
             conn.execute("ALTER TABLE sku_line_rates ADD COLUMN is_enabled INTEGER NOT NULL DEFAULT 1")
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/aps_closed_loop.py:67: %s", _exc)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS line_daily_calendar (

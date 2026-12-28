@@ -15,6 +15,8 @@ import json
 import math
 from datetime import datetime, timedelta
 from typing import Any
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 def _now_iso() -> str:
@@ -27,8 +29,8 @@ def _safe_add_col(conn: Any, table: str, col: str, col_def: str) -> None:
 
         if not column_exists(conn, table, col):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/aps_enterprise_constraints.py:30: %s", _exc)
 
 
 _V13_ENSURED_DBS: set[str] = set()
@@ -49,8 +51,8 @@ def ensure_v13_tables(conn: Any, *, seed_demo: bool | None = None) -> None:
         qrow = conn.execute("PRAGMA query_only").fetchone()
         if qrow is not None and int(qrow[0] or 0) == 1:
             return
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/aps_enterprise_constraints.py:52: %s", _exc)
     from backend.app.config import get_settings
 
     should_seed_demo = (get_settings().bootstrap_mode != "blank") if seed_demo is None else bool(seed_demo)
@@ -645,8 +647,8 @@ def update_work_order_wip(
     try:
         from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
         invalidate_active_schedule(conn, reason="aps_enterprise_constraints.py")
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/aps_enterprise_constraints.py:648: %s", _exc)
     bump_write_version(conn)
 
     return {
@@ -724,8 +726,8 @@ def split_wip_work_order(
     try:
         from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
         invalidate_active_schedule(conn, reason="aps_enterprise_constraints.py")
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/aps_enterprise_constraints.py:727: %s", _exc)
 
     return {
         "original_mo_id": mo_id,
@@ -1571,8 +1573,8 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
         try:
             from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
             invalidate_active_schedule(conn, reason="aps_enterprise_constraints.py")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in services/aps_enterprise_constraints.py:1574: %s", _exc)
 
         conn.execute(
             """
@@ -1597,8 +1599,8 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
             work_order_repo.delete_work_order_tree(conn, mid)
             try:
                 work_order_repo.delete_wo_intervention_tree(conn, mid)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _LOG.debug("ignored non-fatal error in services/aps_enterprise_constraints.py:1600: %s", _exc)
         # 彻底清理压测期间产生的全部衍生拆单（含对原单或压测单执行 WIP 拆单产生的 *-DONE / *-RPL 等子单）
         snap_ids = set(snap.keys())
         cur_mos = [dict(r) for r in conn.execute("SELECT mo_id, parent_mo_id FROM work_orders").fetchall()]
@@ -1617,8 +1619,8 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
                 work_order_repo.delete_work_order(conn, cmid)
                 try:
                     work_order_repo.delete_wo_intervention(conn, cmid)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _LOG.debug("ignored non-fatal error in services/aps_enterprise_constraints.py:1620: %s", _exc)
         for dt_id in ins_dts:
             capacity_repo.delete_downtime_event(conn, int(dt_id))
         for mo_id, vals in snap.items():
@@ -1641,8 +1643,8 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
         try:
             from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
             invalidate_active_schedule(conn, reason="aps_enterprise_constraints.py")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in services/aps_enterprise_constraints.py:1644: %s", _exc)
 
         conn.execute(
             """

@@ -20,6 +20,8 @@ from backend.app.db.repositories import (
     mfg_engineering_repo,
     work_order_repo,
 )
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 def unfreeze_work_order(
@@ -165,8 +167,8 @@ def drag_move_work_order(
             )
     except ValueError:
         raise
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/aps_wo_mutations.py:168: %s", _exc)
     try:
         need_rows = conn.execute(
             """
@@ -198,8 +200,8 @@ def drag_move_work_order(
             )
     except ValueError:
         raise
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/aps_wo_mutations.py:201: %s", _exc)
 
     before_by_mo = {
         str(it["mo_id"]): (str(it.get("start_date") or ""), str(it.get("end_date") or ""), bool(it.get("on_time", True)))

@@ -14,6 +14,8 @@ from typing import Any
 
 from backend.app.config import get_settings
 from backend.app.db.connection import append_audit
+import logging
+_LOG = logging.getLogger(__name__)
 
 ENC_PREFIX = "enc:v1:"
 
@@ -83,7 +85,8 @@ def decrypt_secret(stored: str) -> str:
         ks = _keystream(master, nonce, len(ct))
         pt = bytes(a ^ b for a, b in zip(ct, ks))
         return pt.decode("utf-8")
-    except Exception:
+    except Exception as _exc:
+        _LOG.debug("fallback after error in db/security.py:86: %s", _exc)
         return ""
 
 
@@ -118,7 +121,8 @@ def verify_session_token(token: str) -> dict[str, str] | None:
                 return None
             return {"user_id": uid, "username": uname, "role": role}
         return None
-    except Exception:
+    except Exception as _exc:
+        _LOG.debug("fallback after error in db/security.py:124: %s", _exc)
         return None
 
 
@@ -168,7 +172,8 @@ def _user_has_must_change_col(conn: sqlite3.Connection) -> bool:
         from backend.app.db.adapter import column_exists
 
         return column_exists(conn, "local_users", "must_change_password")
-    except Exception:
+    except Exception as _exc:
+        _LOG.debug("fallback after error in db/security.py:174: %s", _exc)
         return False
 
 

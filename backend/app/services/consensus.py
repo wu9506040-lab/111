@@ -26,8 +26,8 @@ def _anchor_monday(conn: sqlite3.Connection) -> date:
         try:
             d = date.fromisoformat(str(row["as_of_date"])[:10])
             return d - timedelta(days=d.weekday())
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            _LOG.debug("ignored non-fatal error in services/consensus.py:29: %s", _exc)
     from backend.app.db.connection import get_as_of_date_obj
 
     today = get_as_of_date_obj(conn)
@@ -517,8 +517,8 @@ def get_scope(
             prev_ws = (date.fromisoformat(ws[:10]) - timedelta(days=364)).isoformat()
             if (sid, prev_ws) in hist_lookup_yoy:
                 yoy_v = round(hist_lookup_yoy[(sid, prev_ws)], 1)
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            _LOG.debug("ignored non-fatal error in services/consensus.py:520: %s", _exc)
         flat_fc_out.append(
             {
                 "week_start": ws,

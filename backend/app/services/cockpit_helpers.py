@@ -122,8 +122,8 @@ def _anchor_monday(conn: sqlite3.Connection) -> date:
         try:
             d = date.fromisoformat(str(row["as_of_date"])[:10])
             return d - timedelta(days=d.weekday())
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            _LOG.debug("ignored non-fatal error in services/cockpit_helpers.py:125: %s", _exc)
     from backend.app.db.connection import get_as_of_date_obj
 
     today = get_as_of_date_obj(conn)

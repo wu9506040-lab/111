@@ -25,6 +25,8 @@ from backend.app.services.connector_outbox import (
     ensure_connectors_seeded,
     list_outbox,
 )
+import logging
+_LOG = logging.getLogger(__name__)
 
 _BLOCKED_HOSTNAMES = {
     "localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback",
@@ -61,8 +63,8 @@ def _ip_in_allowed_cidrs(ip: ipaddress._BaseAddress, conn: sqlite3.Connection | 
                     raw_list.extend(str(x).strip() for x in json.loads(s) if str(x).strip())
                 else:
                     raw_list.extend(x.strip() for x in s.split(",") if x.strip())
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in services/connectors.py:64: %s", _exc)
     for raw in raw_list:
         try:
             net = ipaddress.ip_network(raw, strict=False)

@@ -14,6 +14,8 @@ from typing import Any
 
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.db.migrations import ensure_v15_2_industrial_schema, ensure_v15_stage1_schema
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 class BranchConflictError(ValueError):
@@ -111,14 +113,14 @@ def get_current_main_version_id(conn: sqlite3.Connection) -> str:
         ).fetchone()
         if row and row["version_id"]:
             return str(row["version_id"])
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/plan_branch_store.py:114: %s", _exc)
     try:
         ent = conn.execute("SELECT active_version FROM enterprise_config WHERE id = 1").fetchone()
         if ent and ent["active_version"]:
             return str(ent["active_version"])
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/plan_branch_store.py:120: %s", _exc)
     return "v1.0"
 
 

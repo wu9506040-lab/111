@@ -18,6 +18,8 @@ from typing import Any
 
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 def _ensure_factory_exists(conn: sqlite3.Connection, factory_code: str) -> str:
@@ -333,8 +335,8 @@ def upsert_material(conn: sqlite3.Connection, data: dict[str, Any], *, actor: st
             from backend.app.services import aps
 
             aps.sync_all_work_order_material_etas(conn)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/master_data.py:336: %s", _exc)
     bump_write_version(conn)
     append_audit(
         conn, actor=actor, action_type="修改物料" if existed else "新增物料",

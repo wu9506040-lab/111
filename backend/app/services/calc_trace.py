@@ -26,6 +26,8 @@ from backend.app.services import (
     metrics_registry,
     safety_stock_engine,
 )
+import logging
+_LOG = logging.getLogger(__name__)
 
 SUPPORTED_NODE_TYPES: tuple[str, ...] = (
     "revenue_8w",
@@ -66,8 +68,8 @@ def _active_forecast_version(conn: sqlite3.Connection) -> str:
         row = conn.execute("SELECT version FROM forecast_baseline ORDER BY version DESC LIMIT 1").fetchone()
         if row and row["version"]:
             return str(row["version"])
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/calc_trace.py:69: %s", _exc)
     return "v1.0"
 
 
@@ -126,8 +128,8 @@ def _build_demand_week(conn: sqlite3.Connection, node_id: str, version_id: str, 
         ).fetchone()
         if orow and orow["delta_qty"] is not None:
             manual_qty = float(orow["delta_qty"])
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/calc_trace.py:129: %s", _exc)
 
     consensus_qty = round(max(0.0, base_qty + ev_qty + manual_qty), 2)
     recon_adj = round(consensus_qty - (base_qty + ev_qty + manual_qty), 2)
@@ -583,8 +585,8 @@ def _build_wo_schedule(conn: sqlite3.Connection, node_id: str, version_id: str, 
     try:
         risks = inventory_truth.evaluate_aps_shelf_life_risks(conn, factory=factory)
         shelf_risk = any(str(r.get("mo_id")) == mo_id for r in (risks.get("risk_orders") or []))
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/calc_trace.py:586: %s", _exc)
 
     constraints = [
         {"name": "产能负荷（单日正班）", "limit": round(shift_h, 1), "used": plan_h, "unit": "h", "binding": plan_h >= shift_h * 0.85},

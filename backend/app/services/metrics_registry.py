@@ -14,6 +14,8 @@ from typing import Any
 
 from backend.app.db.cache import cached_read
 from backend.app.db.connection import now_iso
+import logging
+_LOG = logging.getLogger(__name__)
 
 CORE_METRIC_CODES: tuple[str, ...] = (
     "demand_8w",
@@ -42,14 +44,14 @@ def resolve_active_version_id(conn: Any, explicit_version_id: str | None = None)
         ).fetchone()
         if row and row["version_id"]:
             return str(row["version_id"])
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/metrics_registry.py:45: %s", _exc)
     try:
         ent = conn.execute("SELECT active_version FROM enterprise_config WHERE id = 1").fetchone()
         if ent and ent["active_version"]:
             return str(ent["active_version"])
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/metrics_registry.py:51: %s", _exc)
     return "v1.0"
 
 

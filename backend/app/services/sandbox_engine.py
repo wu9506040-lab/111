@@ -868,8 +868,8 @@ def _next_basket_item_id(items: list[dict[str, Any]]) -> str:
         if mid.startswith("B-"):
             try:
                 nums.append(int(mid.split("-", 1)[1]))
-            except ValueError:
-                pass
+            except ValueError as _exc:
+                _LOG.debug("ignored non-fatal error in services/sandbox_engine.py:871: %s", _exc)
     return f"B-{max(nums, default=0) + 1:02d}"
 
 

@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from backend.app.db.connection import append_audit, now_iso
+import logging
+_LOG = logging.getLogger(__name__)
 
 _PACK_DIR = Path(__file__).resolve().parent
 
@@ -38,7 +40,8 @@ def _load_builtin_packs() -> dict[str, dict[str, Any]]:
             data = json.loads(fp.read_text(encoding="utf-8"))
             if isinstance(data, dict) and data.get("pack_id"):
                 packs[str(data["pack_id"])] = data
-        except Exception:
+        except Exception as _exc:
+            _LOG.debug("fallback after error in core/industry_packs/__init__.py:41: %s", _exc)
             continue
     return packs
 
@@ -58,7 +61,8 @@ def _kv_get(conn: sqlite3.Connection, key: str, default: Any = None) -> Any:
         if not row or not row["val"]:
             return default
         return json.loads(str(row["val"]))
-    except Exception:
+    except Exception as _exc:
+        _LOG.debug("fallback after error in core/industry_packs/__init__.py:61: %s", _exc)
         return default
 
 
@@ -262,8 +266,8 @@ def switch_industry_pack(
             "UPDATE enterprise_config SET industry_tpl = ?, updated_at = ? WHERE id = 1",
             (pack["label"], now_iso()),
         )
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in core/industry_packs/__init__.py:265: %s", _exc)
     append_audit(
         conn, actor=actor, action_type="切换行业配置包", target_obj=pack_id,
         before_val=prev_id, after_val=f"{pack_id} ({pack['label']})",

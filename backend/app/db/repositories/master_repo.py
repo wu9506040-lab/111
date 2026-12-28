@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from typing import Any
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 def get_enterprise_config(conn: Any) -> dict[str, Any]:
@@ -86,16 +88,16 @@ def get_default_factory_code(conn: Any | None = None, *, preferred: str = "") ->
             row = conn.execute("SELECT factory_code FROM factories ORDER BY factory_code LIMIT 1").fetchone()
             if row and row["factory_code"]:
                 return str(row["factory_code"])
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in db/repositories/master_repo.py:89: %s", _exc)
         try:
             row = conn.execute(
                 "SELECT factory_code FROM production_lines WHERE factory_code IS NOT NULL AND factory_code != '' ORDER BY factory_code LIMIT 1"
             ).fetchone()
             if row and row["factory_code"]:
                 return str(row["factory_code"])
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in db/repositories/master_repo.py:97: %s", _exc)
     return _EMPTY_DB_FALLBACK_FACTORY
 
 
@@ -109,8 +111,8 @@ def get_default_sku_id(conn: Any | None = None) -> str:
             row = conn.execute("SELECT sku_id FROM skus WHERE status != '停产' ORDER BY sku_id LIMIT 1").fetchone()
             if row and row["sku_id"]:
                 return str(row["sku_id"])
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in db/repositories/master_repo.py:112: %s", _exc)
     return _EMPTY_DB_FALLBACK_SKU_ID
 
 
@@ -131,8 +133,8 @@ def get_default_sku_info(conn: Any | None = None) -> tuple[str, str, str]:
                     str(row["sku_name"] or row["sku_id"]),
                     str(row["main_line"] or _EMPTY_DB_FALLBACK_LINE),
                 )
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in db/repositories/master_repo.py:134: %s", _exc)
     return _EMPTY_DB_FALLBACK_SKU_ID, _EMPTY_DB_FALLBACK_SKU_NAME, _EMPTY_DB_FALLBACK_LINE
 
 
@@ -146,6 +148,6 @@ def get_default_line_code(conn: Any | None = None, *, factory: str = "all") -> s
             ).fetchone()
             if row and row["line_code"]:
                 return str(row["line_code"])
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in db/repositories/master_repo.py:149: %s", _exc)
     return _EMPTY_DB_FALLBACK_LINE

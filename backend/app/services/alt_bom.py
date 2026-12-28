@@ -714,8 +714,8 @@ def explode_multilevel_bom(
             "FROM material_alternates WHERE COALESCE(is_enabled, 1) = 1"
         ).fetchall():
             alt_map.setdefault(str(r["material_id"]), []).append(dict(r))
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("ignored non-fatal error in services/alt_bom.py:717: %s", _exc)
 
     semi_net_factor: dict[str, float] = {}
     nodes: list[dict[str, Any]] = []

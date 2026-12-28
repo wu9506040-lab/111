@@ -122,8 +122,8 @@ def get_at_risk_order_pegging(
             "SELECT channel_name, priority_rank FROM shortage_allocations WHERE sku_id = '*' ORDER BY priority_rank ASC"
         ).fetchall():
             ch_rank[str(r["channel_name"])] = int(r["priority_rank"] or 99)
-    except sqlite3.OperationalError:
-        pass
+    except sqlite3.OperationalError as _exc:
+        _LOG.debug("ignored non-fatal error in services/order_pegging.py:125: %s", _exc)
 
     def _channel_priority(ch: str) -> int:
         c = (ch or "").strip()

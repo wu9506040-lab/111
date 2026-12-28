@@ -18,6 +18,8 @@ from typing import Any
 from backend.app.services import industry_intel, weather
 
 from backend.app.core import industry_packs as _ip_eb
+import logging
+_LOG = logging.getLogger(__name__)
 
 _FOOD_EB_PACK = _ip_eb.INDUSTRY_PACKS.get("fmcg_food") or {}
 CATEGORY_KEYWORDS: dict[str, list[str]] = dict(_FOOD_EB_PACK.get("event_category_keywords") or {})
@@ -37,8 +39,8 @@ def _cn_to_num(raw: str) -> float | None:
         return None
     try:
         return float(s)
-    except ValueError:
-        pass
+    except ValueError as _exc:
+        _LOG.debug("ignored non-fatal error in services/event_basket.py:40: %s", _exc)
     if s in CN_NUM:
         return float(CN_NUM[s])
     if "十" in s:
@@ -122,8 +124,8 @@ def _extract_categories(text: str, default: list[str] | None = None, conn: Any =
                     sid, sname, scat = str(row[0] or ""), str(row[1] or ""), str(row[2] or "")
                     if ((sid and sid in text) or (sname and len(sname) >= 2 and sname in text)) and scat and scat not in found:
                         found.append(scat)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in services/event_basket.py:125: %s", _exc)
     for cat, kws in CATEGORY_KEYWORDS.items():
         if any(k in text for k in kws) and cat not in found:
             found.append(cat)
@@ -141,8 +143,8 @@ def _extract_material(text: str, conn: Any = None) -> tuple[str, str]:
                     return mid, mname or mid
                 if mname and len(mname) >= 2 and mname in text:
                     return mid, mname
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in services/event_basket.py:144: %s", _exc)
     for kw, mid in MATERIAL_KEYWORDS:
         if kw in text:
             return mid, kw
@@ -178,8 +180,8 @@ def _extract_line(text: str, conn: Any = None) -> tuple[str, bool]:
             for alias, lc in aliases:
                 if alias in text:
                     return lc, True
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in services/event_basket.py:181: %s", _exc)
     from backend.app.db.repositories import master_repo as _mr
     return _mr.get_default_line_code(conn), False
 
@@ -191,8 +193,8 @@ def _extract_relative_date(text: str, base_d: date) -> tuple[date, str]:
         try:
             d = date(base_d.year, int(mdate.group(1)), int(mdate.group(2)))
             return d, "指定日期"
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            _LOG.debug("ignored non-fatal error in services/event_basket.py:194: %s", _exc)
     if re.search(r"(现在|此刻|刚刚|马上|立刻|今天|今日|当前|突发|刚刚坏|刚坏)", text):
         return base_d, "今日(D1)"
     if re.search(r"(大后天)", text):

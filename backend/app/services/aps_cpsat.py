@@ -401,8 +401,8 @@ def _real_deadline_tenths(
             else:
                 working_days = sum(1 for offset in range(cal_days + 1) if (offset % 7) < wk_cnt)
             return max(10, int(round(max(1, working_days) * max(hours_per_day, 6.0) * 10)))
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            _LOG.debug("ignored non-fatal error in services/aps_cpsat.py:404: %s", _exc)
     return 120
 
 

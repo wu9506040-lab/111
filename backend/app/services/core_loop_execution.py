@@ -22,6 +22,8 @@ from backend.app.db.repositories import (
     inventory_repo,
     mfg_engineering_repo,
 )
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 def _next_id(conn: sqlite3.Connection, table: str, col: str, prefix: str) -> str:
@@ -155,8 +157,8 @@ def report_work_order(
                 "on_time_flag", "on_time_label", "notes",
             ),
         )
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/core_loop_execution.py:158: %s", _exc)
     # 清除排程缓存以便下一次 APS 立即承接剩余量
     from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
     invalidate_active_schedule(conn, reason="core_loop.py")

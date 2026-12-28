@@ -130,8 +130,8 @@ def ensure_v4_schema_columns(conn: Any) -> None:
         qrow = conn.execute("PRAGMA query_only").fetchone()
         if qrow is not None and int(qrow[0] or 0) == 1:
             return
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in db/migrations.py:133: %s", _exc)
     v4_cols = [
         ("work_orders", "pinned_start_date", "TEXT NOT NULL DEFAULT ''"),
         ("work_orders", "pinned_start_hour", "REAL"),
@@ -719,8 +719,8 @@ def repair_forecast_truth_tables(conn: Any) -> None:
                                     "UPDATE planning_policies SET policy_json = ? WHERE id = 1",
                                     (_json.dumps(p_obj, ensure_ascii=False),),
                                 )
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            _LOG.debug("ignored non-fatal error in db/migrations.py:722: %s", _exc)
                 conn.execute(
                     "INSERT INTO system_kv (k, val) VALUES ('meta:pillar7_policy_v1', '1') ON CONFLICT(k) DO NOTHING"
                 )

@@ -43,6 +43,8 @@ from backend.app.services.plan_branch_store import (
     pause_branch_auto_merge,
     recalculate_pending_branch_timers,
 )
+import logging
+_LOG = logging.getLogger(__name__)
 
 # 单飞互斥锁：串行化 SQLite WAL 下并发 merge_branch 的乐观锁检查与原子写库
 _MERGE_LOCK = threading.Lock()
@@ -146,8 +148,8 @@ def _load_rule_for_kind(conn: sqlite3.Connection, kind: str) -> dict[str, Any]:
         row = conn.execute("SELECT * FROM autonomy_rules WHERE decision_type = ?", (dt,)).fetchone()
         if row:
             return dict(row)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/plan_branch.py:149: %s", _exc)
     return {
         "decision_type": dt,
         "max_demand_delta_pct": 10.0,
@@ -803,8 +805,8 @@ def _merge_branch_locked(
             demand_forecast_repo.publish_factor_to_pool(conn, fname, ts[:10])
             try:
                 demand_forecast_repo.enable_factor_definition_by_name(conn, fname, updated_at=ts)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _LOG.debug("ignored non-fatal error in services/plan_branch.py:806: %s", _exc)
             bump_write_version(conn)
             apply_notes.append(f"因子「{fname}」已入池并启用")
         else:
@@ -1037,8 +1039,8 @@ def revert_branch(
             platform_ops_repo.set_plan_version_active(conn, merged_vid, 0)
             if base_vid:
                 platform_ops_repo.set_plan_version_active(conn, base_vid, 1)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in services/plan_branch.py:1040: %s", _exc)
     bump_write_version(conn)
     _record_outcome(
         conn,

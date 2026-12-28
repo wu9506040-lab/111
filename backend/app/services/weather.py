@@ -22,6 +22,8 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 from backend.app.db.repositories import demand_forecast_repo
+import logging
+_LOG = logging.getLogger(__name__)
 
 CST = ZoneInfo("Asia/Shanghai")
 WEATHER_FACTOR_NAME = "实时天气修正"
@@ -600,8 +602,8 @@ def _climate_reference_segment(conn: Any, loc: dict[str, Any], start: date, end:
         try:
             data = _http_json(url, timeout=min(4.0, max(2.5, HTTP_TIMEOUT_SEC)))
             return [d for d in _parse_daily(data, "climate_reference") if hs.isoformat() <= d["date"] <= he.isoformat()]
-        except WeatherSourceError:
-            pass
+        except WeatherSourceError as _exc:
+            _LOG.debug("ignored non-fatal error in services/weather.py:603: %s", _exc)
         return []
 
     years = list(range(start.year - 5, start.year))

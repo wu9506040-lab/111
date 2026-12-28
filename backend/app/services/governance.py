@@ -11,6 +11,8 @@ from typing import Any
 from backend.app.core import llm_client
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import events
+import logging
+_LOG = logging.getLogger(__name__)
 
 def _single_template_view() -> dict[str, dict[str, Any]]:
     from backend.app.services import planning_policy
@@ -42,8 +44,8 @@ def get_ops_overview(conn: sqlite3.Connection) -> dict[str, Any]:
         from backend.app.services import forecasting as _fc_svc
 
         models = _fc_svc.overlay_model_pool_live(conn, models)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/governance.py:45: %s", _exc)
     rules = [dict(r) for r in conn.execute("SELECT * FROM knowledge_rules ORDER BY rule_id").fetchall()]
     audits = [dict(r) for r in conn.execute("SELECT * FROM audit_logs ORDER BY logged_at DESC, id DESC LIMIT 60").fetchall()]
 
@@ -111,8 +113,8 @@ def act_on_review_todo(
             try:
                 events.decide_event(conn, event_id=eid, decision=new_status, actor=actor, notes=final_conclusion)
                 updated_events.append(eid)
-            except ValueError:
-                pass
+            except ValueError as _exc:
+                _LOG.debug("ignored non-fatal error in services/governance.py:114: %s", _exc)
 
     # 结论回流规则知识库（已配 LLM 时自动提炼泛化规则，未配则回退标准模板）
     kb_rule_id = ""

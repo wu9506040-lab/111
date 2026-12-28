@@ -46,8 +46,8 @@ def _as_of_date(conn: sqlite3.Connection, as_of: str | None = None) -> date:
     if as_of:
         try:
             return date.fromisoformat(str(as_of)[:10])
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            _LOG.debug("ignored non-fatal error in services/safety_stock_engine.py:49: %s", _exc)
     from backend.app.db.connection import get_as_of_date_obj
 
     return get_as_of_date_obj(conn)

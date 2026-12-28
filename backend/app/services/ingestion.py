@@ -1754,8 +1754,8 @@ def ingest_canonical_enterprise_pack(
         if pack_id:
             try:
                 industry_packs.switch_industry_pack(conn, pack_id, actor=actor)
-            except ValueError:
-                pass
+            except ValueError as _exc:
+                _LOG.debug("ignored non-fatal error in services/ingestion.py:1757: %s", _exc)
         if base_uom:
             industry_packs.update_platform_uom(conn, {"base_uom": base_uom, "base_unit": base_uom}, actor=actor)
 

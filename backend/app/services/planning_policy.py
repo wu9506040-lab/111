@@ -25,6 +25,8 @@ from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.db.repositories import mfg_engineering_repo
 from backend.app.db.repositories import platform_ops_repo
+import logging
+_LOG = logging.getLogger(__name__)
 
 DEFAULT_POLICY: dict[str, Any] = {
     "template_code": "fmcg_standard",
@@ -433,12 +435,12 @@ def _sync_downstream_tables(conn: sqlite3.Connection, policy: dict[str, Any], ac
             params = json.loads(str(op_row["params_json"] or "{}"))
             params["cip_duration_min"] = int(policy.get("allergen_cip_minutes", 45))
             platform_ops_repo.update_operator(conn, "op_allergen_cip", params_json=json.dumps(params, ensure_ascii=False))
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/planning_policy.py:436: %s", _exc)
     try:
         conn.execute("UPDATE sku_routings SET qc_hold_hours = ? WHERE stage_no = 1", (float(policy.get("qc_hold_hours_default", 1.5)),))
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/planning_policy.py:440: %s", _exc)
     from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
     invalidate_active_schedule(conn, reason="planning_policy.py")
     bump_write_version(conn)
@@ -460,8 +462,8 @@ def get_shared_policy(conn: sqlite3.Connection) -> dict[str, Any]:
                 stored = json.loads(str(row["policy_json"]))
                 if isinstance(stored, dict):
                     merged.update(stored)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _LOG.debug("ignored non-fatal error in services/planning_policy.py:463: %s", _exc)
         merged["demand_fence_days"] = merged["demand_time_fence_days"]
         merged["planning_fence_days"] = merged["planning_time_fence_days"]
         merged["consumption_window_days"] = merged["planning_time_fence_days"]

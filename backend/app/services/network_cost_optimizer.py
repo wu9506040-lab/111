@@ -83,8 +83,8 @@ def optimize_multi_plant_network(
     pol = {}
     try:
         pol = (planning_policy.get_shared_policy(conn) or {}).get("policy") or {}
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/network_cost_optimizer.py:86: %s", _exc)
     ot_cost_per_h = max(200.0, float(pol.get("overtime_cost_per_hour") or 1240.0))
 
     # 1) 读取工厂与产线产能
@@ -188,8 +188,8 @@ def optimize_multi_plant_network(
                 fac_rates[fc].append(max(10.0, float(lr["net_rate"] or 100.0)))
                 if lr["category"]:
                     fac_categories[fc].add(str(lr["category"]))
-    except sqlite3.OperationalError:
-        pass
+    except sqlite3.OperationalError as _exc:
+        _LOG.debug("ignored non-fatal error in services/network_cost_optimizer.py:191: %s", _exc)
 
     for fc in fac_codes:
         if fac_cap_h[fc] <= 0.0:
@@ -237,8 +237,8 @@ def optimize_multi_plant_network(
         for r in fc_rows:
             if str(r.get("week_start") or "") in wk_keep:
                 fc_sku_dem[str(r.get("sku_id") or "")] += max(0.0, float(r.get("current_qty") or r.get("baseline_qty") or 0.0))
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/network_cost_optimizer.py:240: %s", _exc)
 
     wh_dem_shares: dict[str, dict[str, float]] = defaultdict(dict)
     avg_wk_sku: dict[str, float] = defaultdict(float)
@@ -249,8 +249,8 @@ def optimize_multi_plant_network(
             if wc in wh_map:
                 wh_dem_shares[sid][wc] = max(0.0, float(r["wd"] or 0.0))
                 avg_wk_sku[sid] += max(0.0, float(r["wd"] or 0.0))
-    except sqlite3.OperationalError:
-        pass
+    except sqlite3.OperationalError as _exc:
+        _LOG.debug("ignored non-fatal error in services/network_cost_optimizer.py:252: %s", _exc)
 
     # 构建 (SKU, 目标分仓) 需求切片
     slices: list[dict[str, Any]] = []

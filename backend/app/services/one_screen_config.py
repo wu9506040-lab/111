@@ -23,6 +23,8 @@ from backend.app.services import (
     planning_policy,
     safety_stock_engine,
 )
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 def _read_schedule_and_autonomy(conn: sqlite3.Connection) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -93,8 +95,8 @@ def get_one_screen_config(conn: sqlite3.Connection) -> dict[str, Any]:
     rule_cnt = 0
     try:
         rule_cnt = int(conn.execute("SELECT COUNT(*) FROM autonomy_rules").fetchone()[0] or 0)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/one_screen_config.py:96: %s", _exc)
 
     eff_c = feature_registry.get_effective_constraints(conn)
 

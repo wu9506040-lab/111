@@ -41,8 +41,8 @@ def get_consolidated_drp_trucks(
     pol = {}
     try:
         pol = (planning_policy.get_shared_policy(conn) or {}).get("policy") or {}
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/drp_consolidation.py:44: %s", _exc)
     cap_qty = float(truck_capacity or pol.get("truck_capacity_cases") or 1200.0)
     cap_qty = max(100.0, cap_qty)
     ot_cost_per_h = max(200.0, float(pol.get("overtime_cost_per_hour") or 1240.0))
@@ -53,8 +53,8 @@ def get_consolidated_drp_trucks(
         r = conn.execute("SELECT AVG(COALESCE(net_rate, 180.0)) AS r FROM production_lines WHERE COALESCE(status, '启用') != '停用'").fetchone()
         if r and r["r"] and float(r["r"]) > 10.0:
             avg_line_rate = float(r["r"])
-    except sqlite3.OperationalError:
-        pass
+    except sqlite3.OperationalError as _exc:
+        _LOG.debug("ignored non-fatal error in services/drp_consolidation.py:56: %s", _exc)
 
     # 优先读取 sop.get_drp_plan 真实调拨建议
     proposals: list[dict[str, Any]] = []

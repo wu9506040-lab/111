@@ -11,6 +11,8 @@ from typing import Any
 
 from backend.app.config import get_settings
 from backend.app.db.adapter import get_dialect, is_pg_dsn, now_iso, open_pg_connection
+import logging
+_LOG = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 SCHEMA_PG_PATH = Path(__file__).resolve().parent / "schema_pg.sql"
@@ -81,8 +83,8 @@ def get_read_connection(db_path: Path | str | None = None) -> Any:
     if get_dialect(conn) == "postgresql":
         try:
             conn.execute("SET TRANSACTION READ ONLY")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in db/connection.py:84: %s", _exc)
     else:
         conn.execute("PRAGMA query_only=ON")
     return conn
@@ -126,8 +128,8 @@ def get_as_of_date(conn: Any, fallback: str | None = None) -> str:
             row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
             if row and str(row["as_of_date"] or "").strip():
                 return str(row["as_of_date"])[:10]
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in db/connection.py:129: %s", _exc)
         return ""
 
     found = cached_fast(conn, "as_of_date", (), _load)

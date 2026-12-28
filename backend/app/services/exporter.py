@@ -13,6 +13,8 @@ from openpyxl.styles import Alignment, Font, PatternFill
 
 from backend.app.config import BRAND_NAME, get_settings
 from backend.app.services import aps, execution, forecasting, sop
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 def _natural_line_key(val: Any) -> tuple[int, str]:
@@ -27,8 +29,8 @@ def _get_base_unit(conn: sqlite3.Connection) -> str:
         uom = (get_platform_capabilities(conn).get("uom") or {}).get("base_uom")
         if uom and str(uom).strip():
             return str(uom).strip()
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/exporter.py:30: %s", _exc)
     return "箱"
 
 
@@ -63,8 +65,8 @@ def _resolve_focus_month_label(
         ).fetchone()
         if row and row[0]:
             return str(row[0]).strip()
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/exporter.py:66: %s", _exc)
     return "峰值月"
 
 

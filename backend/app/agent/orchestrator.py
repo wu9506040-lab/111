@@ -22,6 +22,8 @@ from backend.app.core import ledger, llm_client
 from backend.app.config import BRAND_NAME, BRAND_SHORT_NAME
 from backend.app.db.connection import db_session
 from backend.app.services import tracing
+import logging
+_LOG = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
     f"你是「{BRAND_NAME}」（中型制造工厂规模：80 个在售商品、6 个物理仓库、12 条产线 L1–L12）的智能产销决策助手。"
@@ -563,8 +565,8 @@ def _build_demand_adjust_action_draft(
         ).fetchall():
             if ovr["consensus_qty"] is not None:
                 ov_map[str(ovr["week_start"])] = float(ovr["consensus_qty"])
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in agent/orchestrator.py:566: %s", _exc)
 
     all_weeks = [str(r["week_start"]) for r in fb_rows] or ["2026-12-14", "2026-12-21"]
     wk_qty_map = {
@@ -768,8 +770,8 @@ def _run_tool_logged(
                         "fields": keys,
                         "record_count": int(res.get("record_count") or res.get("row_count") or len(res.get("items") or res.get("rows") or [])) if isinstance(res.get("items") or res.get("rows"), list) else int(res.get("record_count") or res.get("row_count") or 0),
                     }
-            except Exception:
-                pass
+            except Exception as _exc:
+                _LOG.debug("ignored non-fatal error in agent/orchestrator.py:771: %s", _exc)
             if is_err:
                 sp["attrs"]["error"] = str(res.get("error") or "tool_error")[:300]
             summary = result_json[:1000]
@@ -2474,8 +2476,8 @@ def ask_agent(
         _pol_ai = _pp_ai.get_shared_policy(conn).get("policy") or {}
         if bool(_pol_ai.get("role_mask_financial_for_scheduler")) and str(ctx.get("role") or "") == "排程主管":
             answer_text = re.sub(r"¥[\d,\.]+\s*万?", "[金额已脱敏]", answer_text)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in agent/orchestrator.py:2477: %s", _exc)
 
     payload = {
         "plan_id": plan_id,

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 from typing import Any
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 def safe_json(raw: Any, default: Any) -> Any:
@@ -15,7 +17,8 @@ def safe_json(raw: Any, default: Any) -> Any:
         return default
     try:
         return json.loads(str(raw))
-    except Exception:
+    except Exception as _exc:
+        _LOG.debug("fallback after error in core/utils.py:18: %s", _exc)
         return default
 
 
@@ -30,8 +33,8 @@ def load_policy_dict(conn: sqlite3.Connection) -> dict[str, Any]:
                 parsed = json.loads(str(row["policy_json"]))
                 if isinstance(parsed, dict):
                     return parsed
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in core/utils.py:33: %s", _exc)
         return {}
 
     return dict(cached_fast(conn, "raw_policy_dict", (), _load))

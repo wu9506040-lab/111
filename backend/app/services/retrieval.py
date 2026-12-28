@@ -18,6 +18,8 @@ from typing import Any
 
 from backend.app.core.embeddings import _SYNONYM_GROUPS, _SYNONYM_LOOKUP, _cosine, _tokenize, compute_local_embedding
 from backend.app.services import data_hub
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 def _bm25_scores(query_tokens: list[str], docs_tokens: list[list[str]], *, k1: float = 1.5, b: float = 0.75) -> list[float]:
@@ -99,8 +101,8 @@ def hybrid_search(
                     "vec": vec,
                     "meta": {"doc_id": d["doc_id"], "page_no": d["page_no"]},
                 })
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in services/retrieval.py:102: %s", _exc)
 
     if "sku_profile" in allowed:
         rows = conn.execute(

@@ -13,6 +13,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from backend.app.db.connection import now_iso
+import logging
+_LOG = logging.getLogger(__name__)
 
 _CURRENT_TRACE_ID: ContextVar[str] = ContextVar("smart_mfg_trace_id", default="")
 _CURRENT_SPAN_ID: ContextVar[str] = ContextVar("smart_mfg_span_id", default="")
@@ -56,8 +58,8 @@ def ensure_trace_feedback_schema(conn: Any) -> None:
             )
             """
         )
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/tracing.py:59: %s", _exc)
 
 
 def save_trace_feedback(
@@ -178,8 +180,8 @@ def record_span(
             elapsed_ms=int(max(0, elapsed_ms)),
             attributes_json=json.dumps(attributes or {}, ensure_ascii=False, default=str)[:20000],
         )
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/tracing.py:181: %s", _exc)
     return sid
 
 
@@ -416,8 +418,8 @@ def _trace_summary(
                     status = "error"
                 if not total_ms:
                     total_ms = int(rd.get("elapsed_ms") or 0)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in services/tracing.py:419: %s", _exc)
     tokens["total"] = int(tokens["in"]) + int(tokens["out"])
     cost = _estimate_trace_cost(tokens["in"], tokens["out"], model)
     started_at = str(root.get("started_at") or "")
@@ -548,8 +550,8 @@ def get_trace_evidence(conn: Any, trace_id: str) -> dict[str, Any] | None:
                 final_answer = str(ans.get("answer") or "")
                 if not summary["title"]:
                     summary["title"] = str(ans.get("question") or "")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _LOG.debug("ignored non-fatal error in services/tracing.py:551: %s", _exc)
     error_step = next((st for st in steps if st["status"] == "error"), None)
     return {
         **summary,

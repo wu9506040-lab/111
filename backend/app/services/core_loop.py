@@ -22,6 +22,8 @@ from typing import Any
 
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
+import logging
+_LOG = logging.getLogger(__name__)
 
 
 # ============================================================================
@@ -186,8 +188,8 @@ def _ensure_default_routes(conn: sqlite3.Connection) -> int:
         from backend.app.services import aps_cpsat
 
         aps_cpsat.ensure_routing_and_matrix_seeded(conn)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal error in services/core_loop.py:189: %s", _exc)
     existing = {str(r[0]) for r in conn.execute("SELECT DISTINCT sku_id FROM routing_operations").fetchall()}
     lines = {
         str(r["line_code"]): dict(r)

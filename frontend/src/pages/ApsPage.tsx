@@ -41,8 +41,6 @@ import {
   getJobTone,
   isJobInFreezeZone,
   isJobQmsHeld,
-  layoutLaneItems,
-  shiftShortLabel,
 } from '../components/aps/apsHelpers';
 import type {
   AiRecommendation,
@@ -60,6 +58,7 @@ import { ApsCompactKpiRibbon } from '../components/aps/ApsCompactKpiRibbon';
 import { ApsExceptionAiDrawer } from '../components/aps/ApsExceptionAiDrawer';
 import { ApsFoodEconDrawer } from '../components/aps/ApsFoodEconDrawer';
 import { ApsGanttShell } from '../components/aps/ApsGanttShell';
+import { ApsGanttSwimlanes } from '../components/aps/ApsGanttSwimlanes';
 import { ApsHeaderToolbar } from '../components/aps/ApsHeaderToolbar';
 import { ApsKpiCards } from '../components/aps/ApsKpiCards';
 import { ApsRegenerateModal } from '../components/aps/ApsRegenerateModal';
@@ -3131,283 +3130,29 @@ export default function ApsPage() {
         factoryLabel={factoryLabel}
       >
           {/* 各产线双层泳道（父行：产线汇总 + 日产能条；子行：展开后的独立 SKU 行） */}
-          {linesOrderedForGantt.map((line, lineIdx) => {
-            const lineJobs = visibleJobs.filter(
-              (j) => j.line_code === line.line_code && j.axis_start_hour !== null && j.status !== '缺料待排' && j.status !== '排不下',
-            );
-            const hpd = lineJobs[0]?.axis_hours_per_day || 12;
-            const totalAxisH = horizonDays * hpd;
-            const lineCips = cleaningBlocks.filter((b) => b.line_code === line.line_code);
-            const lineMaints = maintBlocks.filter((b) => b.line_code === line.line_code);
-            const layout = layoutLaneItems(lineJobs, lineCips, lineMaints, totalAxisH, 46);
-            const isExpanded = expandedLines.has(line.line_code);
-            const skuRows = skuRowsByLine[line.line_code] ?? [];
-            const dayCells = dailyCalMatrix[line.line_code] ?? [];
-            const lineHasOverload = dayCells.some((c) => c.is_overloaded);
-            const curFam = groupByProcess ? String(line.category || '综合工艺') : '';
-            const prevFam = (groupByProcess && lineIdx > 0) ? String(linesOrderedForGantt[lineIdx - 1].category || '综合工艺') : '';
-            const showProcHeader = groupByProcess && (lineIdx === 0 || curFam !== prevFam);
-            const compatRate = dragCompatRates.get(line.line_code);
-            const isDragOther = Boolean(draggedJobObj && line.line_code !== draggedJobObj.line_code);
-            const dragLaneCls = isDragOther ? (compatRate ? 'is-drag-compatible' : 'is-drag-incompatible') : '';
-
-            return (
-              <div key={line.line_code} className="v3-gantt-line-group" data-line-group={line.line_code}>
-                {showProcHeader && (
-                  <div className="v153-gantt-proc-header" data-proc-group-header={curFam}>
-                    <span>⊞ 工艺族：{curFam}</span>
-                  </div>
-                )}
-                <div className={`v3-gantt-lane ${lineHasOverload ? 'is-line-overloaded' : ''} ${dragLaneCls}`} data-line={line.line_code}>
-                  <div className="v3-gantt-lane-col is-line">
-                    <div className="v3-lane-name">
-                      <button
-                        type="button"
-                        className="v3-line-expand-btn"
-                        data-expand-line={line.line_code}
-                        title={isExpanded ? '收起 SKU 子行' : `展开查看 ${skuRows.length} 个独立 SKU 子行`}
-                        onClick={() => toggleExpandLine(line.line_code)}
-                      >
-                        {isExpanded ? '▾' : '▸'}
-                      </button>
-                      <strong className="v3-line-title" title={line.line_name}>{line.line_name}</strong>
-                      <span className={`tnum ${line.load_pct >= 90 || lineHasOverload ? 'is-risk-txt' : ''}`}>{line.load_pct}%</span>
-                    </div>
-                    {isDragOther && compatRate && draggedJobObj && (
-                      <span className="v153-compat-badge">
-                        ✓ 可转 · {compatRate.toFixed(0)}{_uom}/h ({(Number(draggedJobObj.plan_qty || 0) / compatRate).toFixed(1)}h)
-                      </span>
-                    )}
-                    <div className="v3-wh-sat-track">
-                      <div
-                        className="v3-wh-sat-fill"
-                        style={{
-                          width: `${Math.min(100, line.load_pct)}%`,
-                          background: line.load_pct >= 90 || lineHasOverload ? '#ef4444' : line.load_pct >= 75 ? '#f59e0b' : '#10b981',
-                        }}
-                      />
-                    </div>
-                    <div className="v3-lane-sub-stack">
-                      <small className="tnum v3-lane-stat-line">
-                        {line.job_count}单 · {skuRows.length} SKU · {fmtNum(line.scheduled_hours, 0)}/{fmtNum(line.available_hours, 0)}h
-                      </small>
-                      <div className="v3-lane-pill-row">
-                        <button
-                          type="button"
-                          className="v3-mini-line-pill"
-                          data-line-cal-pill={line.line_code}
-                          title="点击设置本产线独立班制（人休机不停 / 单线错峰轮休）"
-                          onClick={() => {
-                            const sampleCell = dayCells[freezeDays] || dayCells[0];
-                            if (sampleCell) setShiftModalTarget({ lineCode: line.line_code, lineName: line.line_name, cell: sampleCell });
-                          }}
-                        >
-                          {line.continuous_ops || line.rest_weekday === -1 ? '7天连轴' : line.rest_weekday === 2 ? '周三休' : line.rest_weekday === 1 ? '周二休' : '周日休'}
-                        </button>
-                        <button
-                          type="button"
-                          className="v3-mini-line-pill is-add"
-                          data-parallel-add-line={line.line_code}
-                          title={`向 ${line.line_name} 同日并排添加多 SKU 与多工序并发`}
-                          onClick={() => void ensureEditableAndRun(`${line.line_name} 同线并排SKU`, () => setParallelAddLine({ lineCode: line.line_code, lineName: line.line_name }))}
-                        >
-                          +并排SKU
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="v3-gantt-track-col">
-                    {/* 14天产线×日期容量上限与多SKU汇总负荷条（点击任意格调节班次/加班/停线） */}
-                    <div className="v3-gantt-daily-strip" style={{ gridTemplateColumns: `repeat(${horizonDays}, minmax(${horizonDays > 21 ? 46 : 0}px, 1fr))` }}>
-                      {dayLabels.map((dl, idx) => {
-                        const cell = dayCells[idx] || {
-                          day_idx: idx,
-                          plan_date: dl.date,
-                          shift_mode: dl.is_weekend ? 'weekend_off' : 'standard',
-                          is_custom: false,
-                          is_off: dl.is_weekend,
-                          base_hours: dl.is_weekend ? 0 : 8,
-                          overtime_hours: 0,
-                          downtime_hours: 0,
-                          cap_hours: dl.is_weekend ? 0 : 8,
-                          used_hours: 0,
-                          used_qty: 0,
-                          sku_count: 0,
-                          load_pct: 0,
-                          is_overloaded: false,
-                        };
-                        const slicePalette = ['#2563eb', '#0d9488', '#7c3aed', '#0284c7', '#059669'];
-                        const cellSlices = cell.slices ?? [];
-                        const dayHover: RichHoverContent = {
-                          title: `${line.line_name} · ${dl.date}（D${idx + 1}）`,
-                          badge: cell.is_overloaded
-                            ? `超载 ${cell.load_pct}%`
-                            : cell.is_off
-                              ? cell.shift_mode === 'shutdown'
-                                ? '已停线'
-                                : '默认轮休'
-                              : `负荷 ${cell.load_pct}%`,
-                          badgeTone: cell.is_overloaded ? 'risk' : cell.is_off ? 'neutral' : cell.load_pct >= 85 ? 'warn' : 'ok',
-                          subtitle: cell.is_off
-                            ? '当日未排班（点击此格可单日开班/加班或调整单线连轴周期）'
-                            : `正班 ${cell.base_hours}h + 加班 ${cell.overtime_hours}h${cell.downtime_hours > 0 ? ` − 停机 ${cell.downtime_hours}h` : ''} = 上限 ${cell.cap_hours}h`,
-                          timelineHeader:
-                            cellSlices.length > 0
-                              ? `当日小时级排布明细（已排 ${cell.used_hours}h / 上限 ${cell.cap_hours}h · ${cell.sku_count} 个 SKU 共 ${fmtNum(cell.used_qty, 0)} ${_uom}）`
-                              : undefined,
-                          timelineTotalHours: Math.max(cell.cap_hours || 8, cell.used_hours || 8),
-                          timelineSegments: cellSlices.map((sl, si) => ({
-                            label:
-                              sl.kind === 'run'
-                                ? `${sl.sku_id} ${sl.sku_name}${sl.station_slot >= 2 ? ` [工位${sl.station_slot}]` : ''}`
-                                : `${sl.sku_name}${sl.setup_type ? ` (${sl.setup_type})` : ''}`,
-                            startClock: sl.start_clock,
-                            endClock: sl.end_clock,
-                            hours: sl.hours,
-                            qty: sl.qty,
-                            color:
-                              sl.kind === 'downtime'
-                                ? '#ef4444'
-                                : sl.kind === 'cip'
-                                  ? '#f59e0b'
-                                  : sl.kind === 'setup'
-                                    ? '#94a3b8'
-                                    : slicePalette[si % slicePalette.length],
-                          })),
-                          rows:
-                            cellSlices.length === 0
-                              ? [
-                                  { label: '当日可用产能上限', value: `${cell.cap_hours} h` },
-                                  { label: '已排占用工时', value: `${cell.used_hours} h（空闲可承接插单/回补）`, tone: 'ok' },
-                                ]
-                              : [
-                                  {
-                                    label: '剩余可用工时',
-                                    value: `${fmtNum(Math.max(0, cell.cap_hours - cell.used_hours), 1)} h`,
-                                    tone: cell.is_overloaded ? 'risk' : 'ok',
-                                  },
-                                ],
-                          footer: '点击此格可调节当日班次（单班/双班/三班/加班/停线）或单线人休机不停',
-                        };
-                        return (
-                          <RichHoverCard key={dl.date} content={dayHover} width={370} as="div" className="v3-daily-cell-wrap">
-                            <button
-                              type="button"
-                              data-day-cell={`${line.line_code}-${dl.date}`}
-                              className={`v3-gantt-daily-cell tnum ${cell.is_overloaded ? 'is-overloaded' : ''} ${cell.is_off ? 'is-off' : ''} ${cell.is_custom ? 'is-custom' : ''}`}
-                              onClick={() => void ensureEditableAndRun(`${line.line_name} ${dl.date} 班次加班`, () => setShiftModalTarget({ lineCode: line.line_code, lineName: line.line_name, cell }))}
-                            >
-                              {shiftShortLabel(cell)}
-                            </button>
-                          </RichHoverCard>
-                        );
-                      })}
-                    </div>
-
-                    {renderTrackBlocks(layout.blocks, line.line_code, layout.trackHeight, hpd, totalAxisH, lineJobs, lineMaints)}
-                  </div>
-                </div>
-
-                {/* 展开后的独立 SKU 子行（Y 轴第二层） */}
-                {isExpanded && (
-                  skuRows.length > 0 ? (
-                    skuRows.map((sr) => {
-                      const skuJobs = lineJobs.filter((j) => j.sku_id === sr.sku_id);
-                      const skuMoSet = new Set(skuJobs.map((j) => j.mo_id));
-                      const skuCips = lineCips.filter((cb) => cb.mo_id && skuMoSet.has(cb.mo_id));
-                      const skuLayout = layoutLaneItems(skuJobs, skuCips, [], totalAxisH, 42);
-                      return (
-                        <div
-                          key={`${line.line_code}-${sr.sku_id}`}
-                          className="v3-gantt-lane v3-gantt-sku-row"
-                          data-sku-row={`${line.line_code}-${sr.sku_id}`}
-                        >
-                          <div className="v3-gantt-lane-col is-sku-child">
-                            <div className="v3-sku-child-head">
-                              <span className="v3-sku-branch">└</span>
-                              <strong title={`${sr.sku_id} ${sr.sku_name}`}>{sr.sku_name}</strong>
-                              <button
-                                type="button"
-                                className="btn btn-xs v3-rate-chip-btn"
-                                data-rate-btn={`${line.line_code}-${sr.sku_id}`}
-                                title={`调整该 SKU 在此产线的独立工艺节拍（${_rateUom}）`}
-                                onClick={() =>
-                                  setRateModalTarget({
-                                    skuId: sr.sku_id,
-                                    skuName: sr.sku_name,
-                                    lineCode: line.line_code,
-                                    lineName: line.line_name,
-                                    currentRate: sr.net_rate,
-                                  })
-                                }
-                              >
-                                {fmtNum(sr.net_rate, 0)}{_rateUom} ⚙
-                              </button>
-                            </div>
-                            <small className="tnum">
-                              {sr.sku_id} · {sr.job_count}单 · {fmtNum(sr.total_qty, 0)}{_uom} · {fmtNum(sr.total_hours, 1)}h
-                            </small>
-                          </div>
-                          <div className="v3-gantt-track-col">
-                            {renderTrackBlocks(skuLayout.blocks, line.line_code, skuLayout.trackHeight, hpd, totalAxisH, lineJobs, lineMaints)}
-                            {skuJobs.length > 0 && (
-                              <div className="v3-sku-continuity-bar" data-sku-continuity="1">
-                                {skuJobs.slice(0, 3).map((sj) => {
-                                  const contTail =
-                                    (sj.station_slot ?? 1) >= 2
-                                      ? `∥ 工位${sj.station_slot}并排`
-                                      : sj.prev_mo_id
-                                        ? `↳ 接 ${sj.prev_mo_id}${sj.setup_hours && sj.setup_hours > 0 ? ` (+${fmtNum(sj.setup_hours, 1)}h洗)` : ' (免洗)'}`
-                                        : '本线首单';
-                                  const fullTitle = `${sj.mo_id} ${sj.start_date?.slice(5)} ${sj.clock_start || '08:00'}→${sj.clock_end || '—'} (${fmtNum(sj.plan_hours, 1)}h) · ${contTail}`;
-                                  return (
-                                    <span key={`cont-${sj.mo_id}`} className="v3-cont-chip tnum" title={fullTitle}>
-                                      <strong>{sj.mo_id}</strong> {sj.start_date?.slice(5)} {sj.clock_start || '08:00'}→{sj.clock_end || '—'} ({fmtNum(sj.plan_hours, 1)}h) · {contTail}
-                                    </span>
-                                  );
-                                })}
-                              </div>
-                            )}
-                            {skuJobs[0]?.stage_segments && skuJobs[0].stage_segments.length > 0 && (
-                              <div className="v3-stage-overlap-strip" data-stage-segments="1" title="前道加工 → 冷却/质检静置 → 灌装/包装 多工序流水重叠进度（点击工单可人工微调重叠比例）">
-                                <span className="v3-stage-label">多工序重叠 {Math.round((skuJobs[0].overlap_ratio ?? 0.35) * 100)}%</span>
-                                <div className="v3-stage-bars" aria-hidden="true">
-                                  {skuJobs[0].stage_segments.map((seg) => (
-                                    <div
-                                      key={`${skuJobs[0].mo_id}-st-${seg.step_no}`}
-                                      className={`v3-stage-bar is-${seg.tone}`}
-                                      style={{ left: `${seg.start_pct}%`, width: `${Math.min(100 - seg.start_pct, seg.width_pct)}%` }}
-                                    />
-                                  ))}
-                                </div>
-                                <div className="v3-stage-legend">
-                                  {skuJobs[0].stage_segments.map((seg) => (
-                                    <span key={`leg-${skuJobs[0].mo_id}-${seg.step_no}`} className={`v3-stage-pill is-${seg.tone} tnum`}>
-                                      <i />{seg.step_no}.{seg.stage_name} {seg.hours}h
-                                    </span>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })
-                  ) : (
-                    <div className="v3-gantt-lane v3-gantt-sku-row is-empty-sku">
-                      <div className="v3-gantt-lane-col is-sku-child">
-                        <small>└ 该产线当前暂无工单，可将其他产线工单直接拖拽至此分流</small>
-                      </div>
-                      <div className="v3-gantt-track-col">
-                        {renderTrackBlocks([], line.line_code, 38, hpd, totalAxisH, lineJobs, lineMaints)}
-                      </div>
-                    </div>
-                  )
-                )}
-              </div>
-            );
-          })}
+          <ApsGanttSwimlanes
+            linesOrderedForGantt={linesOrderedForGantt}
+            visibleJobs={visibleJobs}
+            horizonDays={horizonDays}
+            freezeDays={freezeDays}
+            cleaningBlocks={cleaningBlocks}
+            maintBlocks={maintBlocks}
+            expandedLines={expandedLines}
+            skuRowsByLine={skuRowsByLine}
+            dailyCalMatrix={dailyCalMatrix}
+            groupByProcess={groupByProcess}
+            dragCompatRates={dragCompatRates}
+            draggedJobObj={draggedJobObj}
+            dayLabels={dayLabels}
+            uom={_uom}
+            rateUom={_rateUom}
+            toggleExpandLine={toggleExpandLine}
+            setShiftModalTarget={setShiftModalTarget}
+            setParallelAddLine={setParallelAddLine}
+            setRateModalTarget={setRateModalTarget}
+            ensureEditableAndRun={ensureEditableAndRun}
+            renderTrackBlocks={renderTrackBlocks}
+          />
 
       </ApsGanttShell>
 

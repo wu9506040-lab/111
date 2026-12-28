@@ -1,9 +1,9 @@
 {
-  "wave": "Wave 27 - Split consensus.py (-1015 lines into demand_mrp_engine.py) & aps_closed_loop.py (-324 lines into aps_downtime.py)",
+  "wave": "Wave 28 - Extract sop_materials_kitting (sop.py -892) & aps_timeline_and_eta (aps.py -471)",
   "new_service_max_lines": 1800,
   "service_line_ceilings": {
-    "sop.py": 3249,
-    "aps.py": 3714,
+    "sop.py": 2357,
+    "aps.py": 3243,
     "aps_closed_loop.py": 2895,
     "forecasting.py": 2464,
     "consensus.py": 1979,
@@ -30,6 +30,8 @@
     "forecasting_models.py": 1077,
     "demand_mrp_engine.py": 1062,
     "aps_dispatch_sheet.py": 510,
-    "aps_downtime.py": 382
+    "aps_downtime.py": 382,
+    "sop_materials_kitting.py": 924,
+    "aps_timeline_and_eta.py": 511
   }
 }

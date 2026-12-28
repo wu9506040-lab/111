@@ -1,7 +1,29 @@
-# MTS 智能产销决策平台 V3.0 / V4.0 / V5.0 — 研发交接日志（HANDOFF）
+# MTS 智能产销决策平台 — 研发交接日志（HANDOFF）
 
-> 唯一开发分支：`feat/refactor-4page-prototype`  
-> 演示企业：`东莞智造食品有限公司`（食品饮料行业）
+> 唯一主干分支：`main`（`https://github.com/wu9506040-lab/111.git`）  
+> 演示企业：`东莞鼎峰食品有限公司`（食品快消行业，3 工厂 `DG / FS / SZ`，12 条产线 `L1–L12`，统一 `12h/天` 班制 `08:00–20:00`，`peak_prebuild_weeks = 6`）
+
+---
+
+## 2026-12-28 · Wave 0–27 全栈工程治理、模块解耦与自动化架构棘轮闭环（`66b9962` → `c78333f`）
+
+- **完成阶段**：在 V7–V15 业务主闭环基础上，沿主干 `main` 连续完成 **27 个工程治理波次（Wave 0–27）**，建立覆盖后端分层、单写者数据访问、常量配置化、确定性内核、前端契约与体积、后端 API RBAC 安全与服务模块解耦的全栈自动化棘轮体系。
+- **核心里程碑清单**：
+  1. **Wave 0–16（`66b9962`）：后端四层架构与三项技术债清零**：
+     - 收敛 11 个单写者领域仓储（`backend/app/db/repositories/`），全库多写者表从 59 降至 **`0`**；
+     - 清零全部 `company_name` / `base_date_literal` / `factory_codes` / `sku_100x` / `food_categories` 与产线硬编码（`wave0_ratchet_baseline.json`，仅保留知识库权威分级 `L1~L4`）；
+     - 12 个核心计划服务实现 `0` 墙钟调用、`0` `random` 调用、`0` 静默 `except`；四层单向依赖守卫（`L0 core → L1 db.repositories → L2/L3 services → api`）零反向导入、零循环依赖。
+  2. **Wave 17–22（`0f26563` → `fa725b8`）：前端零 404 契约与大页面/大组件系统性拆分**：
+     - 修复 `CtpEvaluatorModal`、`AiSidebar`、`ApsPage` 等 4 处前端失效 API 契约，引入 `test_wave17_frontend_engineering_ratchet.py` + `wave17_frontend_ratchet_baseline.json`（`0` `: any`/`as any`/`<any>`、`0` 未匹配 API 契约、新建页面 `≤ 1,200` 行、新建组件 `≤ 900` 行）；
+     - 完成 6 个核心页面/巨石组件瘦身：`ApsPage.tsx`（5,311 → 4,197）、`DemandPage.tsx`（3,207 → 2,709）、`CockpitPage.tsx`（2,608 → 2,024）、`ConfigCenterPage.tsx`（2,526 → 1,950）、`SopPage.tsx`（2,061 → 1,649）、`ApsInterventionModals.tsx`（2,069 → 14 行 barrel）、`GlobalSimBar.tsx`（2,035 → 1,584）。
+  3. **Wave 23（`2ea745a`）：后端 API 安全守卫与 22 域路由模块化**：
+     - 拆分 `enterprise.py`（1,190 → 488）为 `enterprise.py` + `connectors_jobs.py`（415）+ `simulation.py`（332）；
+     - 新增 `test_wave23_backend_api_security_and_router_ratchet.py`：全量写接口 100% 强制 `Depends(require_roles(...))`、0 重复路由、22 个领域路由全部 `≤ 650` 行。
+  4. **Wave 24–27（`7eeefa3` → `c78333f`）：后端核心服务纯计算抽离与体积棘轮**：
+     - 新增 `test_wave24_backend_service_size_ratchet.py` + `wave24_backend_service_ratchet_baseline.json`（新建服务 `≤ 1,800` 行）；
+     - 陆续抽离 6 个纯计算/领域子模块：`aps_solver_kernel.py`（1,721）、`sop_drp_workbench.py`（1,207）、`forecasting_models.py`（1,077）、`demand_mrp_engine.py`（1,062）、`aps_dispatch_sheet.py`（510）、`aps_downtime.py`（382）；
+     - 存量巨石服务同步瘦身：`aps.py`（5,398 → 3,714）、`sop.py`（4,359 → 3,249）、`aps_closed_loop.py`（3,219 → 2,895）、`forecasting.py`（→ 2,464）、`consensus.py`（2,994 → 1,979）。
+- **验证结果**：后端全量回归 **269 passed, 0 failed**（54 个测试文件，含全部 6 组架构/安全/体积棘轮守卫）；前端 `npm run build` 0 报错、`0` `any`、`0` 未匹配 API 契约。
 
 ---
 

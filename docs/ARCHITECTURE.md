@@ -1,86 +1,114 @@
-# 技术架构设计 · MTS 智能产销决策平台（V5.0）
+# 技术架构设计 · MTS 智能产销决策平台（Wave 27 架构基线）
 
 ## 1. 总体架构
 
-采用 **前后端分离 + 双引擎统一数据中台（SQLite WAL / PostgreSQL 16）+ L1/L2 分层共享策略中心 + 确定性有限产能排产/沙箱求解引擎 + 受控流式 AI Agent Harness** 架构。面向单厂私有化部署开箱即用，同时兼容多进程容器化 PostgreSQL 16 生产环境。
+采用 **前后端分离 + 严格四层后端分层（`L0 core → L1 db.repositories → L2/L3 services → api/routers`）+ 双引擎统一数据中台（SQLite WAL / PostgreSQL 16）+ L0/L1/L2 分层共享策略中心 + 确定性有限产能排产/沙箱求解引擎 + 受控流式 AI Agent Harness** 架构。面向单厂私有化部署开箱即用，同时兼容多进程容器化 PostgreSQL 16 生产环境（演示企业：**东莞鼎峰食品有限公司**，3 工厂 `DG / FS / SZ`、12 产线 `L1–L12`、统一 `12h/天` 班制 `08:00–20:00`、`peak_prebuild_weeks = 6`）。
 
 ```mermaid
 flowchart TB
-  UI["React 18 + TypeScript + Vite + Recharts\n4 页计划主线(总览/预测/库存/排产) + 双层治理与 L1/L2 策略中心 + 统一事件推演沙箱条 + 流式 AI 决策助手"]
-  API["FastAPI REST & SSE API (/api/v1/*)\n全量写/删/沙箱接口严格 RBAC (401/403) | 上传魔数守卫 | 异步任务队列 | X-Trace-ID 链路日志"]
-  AGENT["可信赖 AI Agent Harness 层\nAgno/OpenAILike 流式编排 + 全量无损工具台账 + 离线 local_fallback 对齐 + 数值/冻结红线验真门 + 溯源徽章"]
-  ENG["确定性计算与排程内核\nL1/L2 共享策略联动 | 三段时界与实单冲销 | 效期感知净算与多级防环 BOM | 14 天多工序/多工位 APS & OR-Tools CP-SAT\nV5 人机共驾(单线连轴/并排SKU/多工序重叠/安全库存蓄水池/分批保发) | 统一事件快照沙箱(3方案真求解) | 4 表真 Excel 导出"]
+  UI["React 18 + TypeScript + Vite + Recharts\n9 个页面 + 80 个模块化组件 | 0 any / 0 未匹配 API 契约 | 多因子事件篮子沙箱 + 流式 AI 助手"]
+  API["FastAPI REST & SSE API (/api/v1/*)\n22 个领域路由模块 (全部 ≤650 行) | 100% 写接口 RBAC (401/403) | 0 重复路由 | X-Trace-ID 链路日志"]
+  AGENT["受控 AI Agent Harness 层 (backend/app/agent/)\n流式编排 + 白名单无损工具台账 + 离线 local_fallback 对齐 + 数值/冻结红线验真门 + 溯源徽章"]
+  ENG["L2/L3 确定性计算与排程内核 (backend/app/services/, 97 模块)\n纯计算核拆解: aps_solver_kernel / sop_drp_workbench / forecasting_models / demand_mrp_engine / aps_dispatch_sheet / aps_downtime\nL0/L1/L2 共享策略 | 三段时界与实单冲销 | 效期感知净算与多级防环 BOM | 14 天多工序 APS & CP-SAT | 隔离快照沙箱"]
+  REPO["L1 单写者仓储层 (backend/app/db/repositories/, 11 仓储)\n0 多写者表 | 统一事务边界与 SQL 方言隔离"]
+  CORE["L0 核心基础设施层 (backend/app/core/, 5 模块)\nhooks / ledger / llm_client / embeddings / utils"]
   DB[("双引擎数据中台（SQLite WAL / PostgreSQL 16）\nSSOT 库存与需求 | planning_policies | work_orders & safety_stock_borrows | sandbox_sessions | operation_snapshots | audit_logs")]
 
   UI -->|HTTP JSON / SSE / XLSX| API
   API --> AGENT
   API --> ENG
   AGENT -->|白名单只读/试算/预览工具| ENG
-  ENG <--> DB
-  AGENT --> DB
+  ENG --> REPO
+  ENG --> CORE
+  REPO --> CORE
+  REPO <--> DB
+  AGENT --> REPO
 ```
 
 ---
 
-## 2. 单一真相源（SSOT）与增量迁移底座
+## 2. 严格四层架构与自动化工程棘轮守卫（Wave 0–27）
 
-通过 `backend/app/db/adapter.py` 屏蔽 SQLite WAL 与 PostgreSQL 16 方言差异，由 `backend/app/db/migrations.py` 中的 `run_migrations` 与运行期幂等守卫 `ensure_v4_schema_columns(conn)` 保障老库无缝平滑升级（杜绝缺列 500）：
+为防止长期演进中的架构腐化、巨石膨胀与前后端契约漂移，仓库在 `backend/tests/` 与 `backend/tests/baselines/` 固化了 **5 组自动化架构与工程棘轮守卫**（CI / 本地 `pytest` 自动强制校验）：
 
-1. **L1/L2 共享策略中心 (`planning_policies` / `services/planning_policy.py`)**：
-   - **L1 通用制造内核**：三段时界（`demand_time_fence_days` / `planning_time_fence_days` 双向映射 `consumption_window_days`）、车间硬冻结期（`freeze_days`）、订货批量与投放窗（`moq_cases` / `lot_multiple_cases` / `process_scrap_pct` / `wo_release_fence_days`）、多线选线策略（`fastest_delivery` / `lowest_changeover` / `lowest_cost` / `load_balance`）、多工位并发与显式加班口径（`allow_implicit_baseline_overtime` 默认关闭，严守基线正班 `¥0` 加班费）；
-   - **L2 食品快消行业配置包**：商超剩余保质期允收红线（`shelf_life_acceptance_ratio = 0.333`）、`FEFO` 效期先出、`DRP` 跨仓优先、多工序质检冷却静置缓冲（`qc_hold_hours_default`）与过敏原 CIP 深度清洗矩阵（`allergen_cip_minutes`）；
-   - 修改任意策略自动级联同步 `gov_policies` / `aps_constraints` / `changeover_matrix` / `sku_routings` / `system_kv` 并清空排程缓存，全链路实时联动。
+1. **四层单向依赖 DAG 守卫（`test_v14_2_wp14_architecture_guard.py`）**：
+   - 强制层级顺序：`L0 core` → `L1 db.repositories` → `L2/L3 services` → `api/routers`；
+   - 严禁任何向上反向导入（如 `repositories` 导入 `services` 或 `core` 导入 `db`），严禁任何 `A <-> B` 循环依赖。
+2. **Wave 0 / Wave 16 后端纯净度三棘轮（`wave0_ratchet_baseline.json`）**：
+   - **单写者表归属**：全库 `0` 张多写者表（已从 59 张收敛至 11 个领域仓储单点写入）；
+   - **业务常量零硬编码**：`company_name`、`base_date_literal`、`factory_codes`、`sku_100x`、`food_categories` 全部 `0` 命中（`line_codes` 仅允许 `enterprise_kb_bridge.py` 中 21 处知识库权威分级 `L1~L4`，生产产线编码硬编码为 `0`）；
+   - **确定性与异常显式化**：12 个核心计划服务（`aps.py`、`aps_cpsat.py`、`aps_solver.py`、`consensus.py`、`forecasting.py`、`sop.py`、`mrp_engine.py`、`inventory_truth.py`、`lot_lifecycle.py`、`safety_stock_engine.py`、`cockpit.py`、`ingestion.py`）保持 `0` 墙钟调用、`0` `random` 调用、`0` 静默 `except`。
+3. **Wave 17–22 前端工程与契约棘轮（`wave17_frontend_ratchet_baseline.json`）**：
+   - `frontend/src` 严格 `0` 处 `: any` / `as any` / `<any>`，`0` 处未匹配后端路由的前端 API 调用；
+   - 新建页面上限 `≤ 1,200` 行，新建组件上限 `≤ 900` 行；存量核心页面与组件行数只降不升（当前天花板：`ApsPage.tsx` 4,197、`DemandPage.tsx` 2,709、`CockpitPage.tsx` 2,024、`ConfigCenterPage.tsx` 1,950、`SopPage.tsx` 1,649、`ApsInterventionModals.tsx` 14 行 barrel、`GlobalSimBar.tsx` 1,584）。
+4. **Wave 23 后端 API 安全与路由体积棘轮（`test_wave23_backend_api_security_and_router_ratchet.py`）**：
+   - 22 个按域拆分的路由模块（`backend/app/api/routers/*.py`）全部 `≤ 650` 行；
+   - 100% 写接口强制挂载 `Depends(require_roles(...))`（未认证 `401`、越权 `403`），全局 `0` 重复路径注册。
+5. **Wave 24–27 后端服务体积棘轮（`wave24_backend_service_ratchet_baseline.json`）**：
+   - 新建服务模块上限 `≤ 1,800` 行，存量巨石只降不升；
+   - 已抽离 6 个独立纯计算/领域子模块：`aps_solver_kernel.py`（1,721 行）、`sop_drp_workbench.py`（1,207 行）、`forecasting_models.py`（1,077 行）、`demand_mrp_engine.py`（1,062 行）、`aps_dispatch_sheet.py`（510 行）、`aps_downtime.py`（382 行）。
+
+---
+
+## 3. 单一真相源（SSOT）与增量迁移底座
+
+通过 `backend/app/db/adapter.py` 屏蔽 SQLite WAL 与 PostgreSQL 16 方言差异，由 `backend/app/db/migrations.py` 中的 `run_migrations` 与运行期幂等守卫保障老库平滑升级（杜绝缺列 500）：
+
+1. **L0/L1/L2 共享策略中心 (`planning_policies` / `services/planning_policy.py`)**：
+   - **L0 企业工作流与交互治理**：`aps_edit_mode`（只读保护/沙箱为主/敏捷直改）、`sandbox_auto_navigate_aps`、`enable_ss_borrow_pool`、`warehouse_mode`、`primary_unit`；
+   - **L1 通用制造内核**：三段时界（`demand_time_fence_days` / `planning_time_fence_days` 双向映射 `consumption_window_days`）、可配置车间冻结策略（`freeze_mode` / `freeze_days` / `allow_freeze_gap_insert`）、订货批量与投放窗（`moq_cases` / `lot_multiple_cases` / `process_scrap_pct` / `wo_release_fence_days`）、多线选线策略、多工位并发与显式加班口径（`allow_implicit_baseline_overtime` 默认关闭）；
+   - **L2 可插拔行业特性包**：效期控制开关（`enable_shelf_life_control`）、分渠道允收红线（KA/电商/特通）、`FEFO` 效期先出、`DRP` 跨仓优先、多工序质检静置缓冲（`qc_hold_hours_default`）与换产/CIP 清洗模式（`changeover_mode` / `allergen_cip_minutes`）；内置 5 套跨行业开箱模板，修改任意策略自动级联同步镜像表并清空排程缓存。
 2. **SSOT 库存与供需域**：
-   - 全站 6 大模块（经营总览、销售预测、库存健康、14 天智能排产、通知中心、治理中心）及安全库存平衡池统一以 `finished_goods_inventory` / `warehouse_inventory` / `work_orders` / `active_aps_schedule` 为唯一真相源，成品单位 100% 统一为 **「箱」**。
-3. **V4/V5 排产与人机共驾扩展列及台账**：
-   - `production_lines`：`parallel_stations`、`aux_resource_code`、`continuous_ops`（单线人休机不停 7 天连轴）、`rest_weekday`（`-1` 连轴或 `0..6` 单线错峰轮休日）；
-   - `work_orders`：`pinned_start_date`、`pinned_start_hour`（精细班次小时槽）、`is_locked`、`parent_mo_id`、`stage_label`、`order_level`（`FG`/`SFG`）、`station_slot`（同线并发工位）、`overlap_ratio`（前道→后道流水重叠比例）、`ss_borrow_qty`、`ss_replenish_date`、`partial_deliver_qty`、`backorder_qty`、`manual_override_note`；
-   - `safety_stock_borrows`：安全库存蓄水池借用与淡日回补工单（`MO-REPL-...`）全周期台账，并完整纳入 `operation_snapshots` 的 `plan_bundle` 快照，支持全量一键 Undo；
-   - `sandbox_sessions`：数据库持久化统一事件快照沙箱表（含 `event_meta_json`、`candidates_json`、`active_candidate_id` 与 TTL 回收），支持多进程与 SQLite/PG 部署。
+   - 全站所有计划与监控模块统一以 `finished_goods_inventory` / `warehouse_inventory` / `work_orders` / `active_aps_schedule` 为唯一真相源，成品单位 100% 统一为 **「箱」**，PAB 守恒误差为 `0.0`，`/inventory` 与 `/api/v1/sop/materials-v3` 1:1 对齐。
+3. **排产、人机共驾与沙箱扩展台账**：
+   - `production_lines`：`parallel_stations`、`aux_resource_code`、`continuous_ops`、`rest_weekday`；
+   - `work_orders`：`pinned_start_date`、`pinned_start_hour`、`is_locked`、`parent_mo_id`、`stage_label`、`order_level`（`FG`/`SFG`）、`station_slot`、`overlap_ratio`、`ss_borrow_qty`、`ss_replenish_date`、`partial_deliver_qty`、`backorder_qty`、`material_eta_date`、`manual_override_note`；
+   - `downtime_events`：严格三态设备事件（`PM` 计划检修 / `BD` 今日突发故障 / `PdM` 预测预警）与降速运行比例 `degraded_speed_pct`；
+   - `safety_stock_borrows`、`sandbox_sessions`、`operation_snapshots`、`audit_logs` 完整纳入快照与审计闭环。
 
 ---
 
-## 3. 核心计算与闭环引擎设计
+## 4. 核心计算与闭环引擎设计
 
-### 3.1 需求共识、效期感知净需求与 BOM 半成品成型 (`services/consensus.py`, `services/forecasting.py`, `services/planning_clocks.py`)
-- **三层预测与三段时界冲销**：`当前共识 = 统计基线（只读）+ 白名单因子贡献 + 已采纳人工事件`，结合实单冲销 $GR_t = \max(F_t, O_t)$ 与 15% 慢时钟安全库存死区防抖；
-- **效期感知逐期净算与多级 BOM 展开**：自动剔除超商超允收期的临期批次，扣减在库现货、在途与 WIP，经 MOQ/整锅倍数/工艺损耗放大后，产出 **成品建议工单 + 关键半成品建议工单池（`semi_finished_orders`）**，并实时承接 APS 回写的 **`atp_feedback_by_sku`**（预计完工期）。
+### 4.1 需求共识、预测模型与效期感知净需求 (`services/consensus.py`, `services/demand_mrp_engine.py`, `services/forecasting.py`, `services/forecasting_models.py`, `services/planning_clocks.py`)
+- **三层预测与三段时界冲销**：`当前共识 = 统计基线（只读）+ 季节/因子修正 + 已确认活动 + 人工调整 − 促后透支`，结合实单冲销 $GR_t = \max(F_t, O_t)$ 与 15% 慢时钟安全库存死区防抖；`forecasting_models.py` 封装多模型回测与时间序列核心算法；
+- **效期感知逐期净算与多级 BOM 展开（`demand_mrp_engine.py`）**：自动剔除超渠道允收期的临期批次，扣减在库现货、在途与 WIP，经 MOQ/整锅倍数/工艺损耗放大后，产出 **成品建议工单 + 关键半成品建议工单池（`semi_finished_orders`）**，并承接 APS 回写的 `atp_feedback_by_sku`。
 
-### 3.2 多工序有限产能 APS 与 V5.0 人机共驾 (`services/aps.py`, `services/aps_closed_loop.py`, `services/aps_cpsat.py`)
-- **精细有限产能排程**：支持前道加工 → 质检/冷却静置缓冲 → 灌装/包装多工序串联（`_build_stage_segments` 动态计算三段重叠占比）、单品×产线独立节拍矩阵（修改节拍自动级联重算 `line_weekly_calendar.effective_cap` 与甘特条宽）、D1–D3 硬冻结锁位、KB-010 缺料硬门禁、非对称过敏原 CIP 清洗与 OR-Tools CP-SAT 联合求解；
-- **单线独立班制与同线并发**：`_simulate_line` 按产线级 `continuous_ops` / `rest_weekday` 生成每条线独立工作日历，支持同线 `station_slot >= 2` 多 SKU 同日并排且统一累加至当日产线容量上限台账（超载精准告警）；
-- **4 表车间执行闭环 + 4 Sheet 真 Excel**：输出 ① 按日×产线×SKU 生产计划指令单、② 工单派工汇总、③ 按工序仓库领料清单（含 `stage_name`）、④ 缺料催料与替代料确认单，支持弹窗内一键启用替代料解锁工单及 `.xlsx` 导出。
+### 4.2 库存健康、DRP 工作台与齐套引擎 (`services/sop.py`, `services/sop_drp_workbench.py`, `services/inventory_truth.py`, `services/mrp_engine.py`)
+- **8 周真实 PAB 滚算与分渠道效期分级**：按真实周预测、排产产出与在途到货逐周滚算库存轨迹与首次断货拐点，严格保持 PAB 守恒误差 `0.0`；
+- **DRP 跨仓调拨与多级防环 BOM 齐套（`sop_drp_workbench.py`）**：支持整托/MOQ 补产、同线路多品拼车（TLB）、已审批替代料切换及放宽安全垫解锁，与 `/api/v1/sop/materials-v3` 唯一口径对齐。
 
-### 3.3 统一事件驱动快照沙箱 (`services/sandbox_engine.py`, `services/simulator.py`)
-- **全站唯一沙箱轨道**：彻底消除旧版双轨推演与写死常量假 KPI；克隆前主动提交 SQLite 挂起事务防止同连接 `backup()` 自锁；
-- **3 套可执行新工单方案 + 全维微调**：突发事件（急单插单、产线停机、原料延迟、大促加量）在隔离快照上真实求解 A/B/C 三套候选方案及逐单 `wo_diff` 与 `conflict_alerts`；支持在沙箱内执行包括 V5 全部动作（单线连轴、并排加 SKU、微调重叠、安全库存借用、分批保发）在内的全维度微调，多步撤销，满意后一键转正生成 `CR-...` 变更单与整包回滚快照。
+### 4.3 多工序有限产能 APS 与人机共驾 (`services/aps.py`, `services/aps_solver_kernel.py`, `services/aps_closed_loop.py`, `services/aps_dispatch_sheet.py`, `services/aps_downtime.py`, `services/aps_cpsat.py`)
+- **纯计算求解核（`aps_solver_kernel.py`）**：两阶段槽位日历 + 空档自动回填、前道→质检静置→包装三段流水重叠、单品×产线独立节拍矩阵、可配置冻结策略、KB-010 缺料硬门禁、早于原料 ETA 拖拽硬拦截、非对称过敏原 CIP 清洗与 OR-Tools CP-SAT 联合求解；
+- **三态设备生命周期（`aps_downtime.py`）**：支持 `PM` 改期/取消、`BD` 提前修好/延长 ETTR/带病降速、`PdM` 转 PM 或降速扛急单；
+- **4 表车间执行闭环 + 4 Sheet 真 Excel（`aps_dispatch_sheet.py`）**：输出生产计划指令单、工单派工汇总、按工序仓库领料清单、缺料催料与替代料确认单，支持 `.xlsx` 导出。
 
----
-
-## 4. 受控流式 AI Agent Harness (`backend/app/agent/`)
-
-- **架构分工**：确定性引擎负责 100% 数值算账与排产，AI 专注业务诊断、脏数据排雷（`audit_preschedule_data`）、手工拖拽隐性规律挖掘（`detect_implicit_scheduling_rules`）与沙箱 3 方案预览（`preview_event_sandbox_candidates`）；
-- **SSE 流式 + 结构化模板 + 点击溯源**：`POST /api/v1/agent/chat/stream` 实时推送中文查数进度 → 逐段回答 → 场景化结构卡片（结论摘要、指标条、对比表、内联 Recharts 迷你图、可点击跳转高亮源记录的来源徽章、默认折叠的纯中文白盒算式）；
-- **离线 `local_fallback` 全口径对齐**：无 API Key 或模型超时降级时，完整读取核心工具顶层与嵌套汇总字段，红灯诊断、库存效期、大盘汇总均与页面真值 100% 一致，零 `0% / 0 单` 失真。
+### 4.4 统一事件快照沙箱与多因子事件篮子 (`services/sandbox_engine.py`, `services/simulator.py`, `services/external_signals.py`)
+- **全站唯一隔离沙箱轨道**：克隆库执行真实确定性预测与 APS 求解，支持外部行业情报 + 天气信号 + 手输事件组合推演，输出「正式基线 vs 组合推演」对比、逐条因子归因、`wo_diff` 与 `conflict_alerts`；支持多步撤销，转正后生成 `CR-...` 变更单与整包回滚快照。
 
 ---
 
-## 5. 核心 REST & SSE API 清单（`/api/v1` 前缀）
+## 5. 受控流式 AI Agent Harness (`backend/app/agent/`)
 
-- **鉴权与上下文**：`POST /api/v1/auth/login`、`POST /api/v1/auth/switch`、`GET /api/v1/auth/me`、`GET /api/v1/meta/context`
-- **统一计划策略中心（L1/L2）**：`GET|PUT /api/v1/policies/shared`、`POST /api/v1/policies/apply-template`
-- **经营总览与销售预测**：`GET /api/v1/cockpit/overview`、`GET /api/v1/demand/overview`、`GET /api/v1/demand/consensus`、`POST /api/v1/demand/mps/generate-wo`
-- **库存健康与 BOM 齐套**：`GET /api/v1/sop/inventory-health`、`GET /api/v1/sop/materials-kitting`、`POST /api/v1/sop/materials/alternate`
-- **智能排产（APS）与 V5 人机共驾**：
-  - `GET /api/v1/aps/overview?horizon_days=14`、`POST /api/v1/aps/undo`
-  - `PUT /api/v1/aps/work-orders/{mo_id}/drag-move`（支持 `target_start_hour`）、`PUT /api/v1/aps/work-orders/{mo_id}/qty-lock`、`POST /api/v1/aps/work-orders/{mo_id}/split`、`POST /api/v1/aps/work-orders/merge`、`DELETE /api/v1/aps/work-orders/{mo_id}`
-  - `PUT /api/v1/aps/sku-rates`、`PUT /api/v1/aps/daily-calendar`、`PUT /api/v1/aps/daily-calendar/batch`、`POST /api/v1/aps/lines/backup`
-  - **V5 单线连轴/并排/重叠/借库/分批**：
-    - `PUT /api/v1/aps/lines/{line_code}/calendar-policy`
-    - `POST /api/v1/aps/lines/{line_code}/parallel-add`
-    - `PUT /api/v1/aps/work-orders/{mo_id}/overlap`
-    - `GET /api/v1/aps/safety-stock-balance`、`POST /api/v1/aps/safety-stock-balance/apply`
-    - `POST /api/v1/aps/work-orders/{mo_id}/partial-delivery`
-  - **4 表车间计划单与导出**：`GET /api/v1/aps/dispatch-sheet`、`GET /api/v1/aps/dispatch-sheet/export`
-- **统一事件快照沙箱**：`POST /api/v1/sandbox/start`、`POST /api/v1/sandbox/event`、`POST /api/v1/sandbox/{id}/select-candidate`、`POST /api/v1/sandbox/{id}/op`、`POST /api/v1/sandbox/{id}/undo`、`POST /api/v1/sandbox/{id}/commit`、`DELETE /api/v1/sandbox/{id}`
-- **AI 助手与治理运维**：`POST /api/v1/agent/chat`、`POST /api/v1/agent/chat/stream`、`GET /api/v1/governance/center`、`POST /api/v1/ops/snapshots/{id}/rollback`
+- **架构分工**：确定性引擎负责 100% 数值算账与排产，AI 专注业务诊断、脏数据排雷（`audit_preschedule_data`）、手工拖拽隐性规律挖掘（`detect_implicit_scheduling_rules`）、单品 360 溯源（`query_sku_360`）与沙箱方案预览；
+- **SSE 流式 + 结构化模板 + 点击溯源**：`POST /api/v1/agent/chat/stream` 实时推送中文查数进度 → 逐段回答 → 结构化卡片与点击直达的来源徽章；
+- **离线 `local_fallback` 全口径对齐**：无 API Key 或模型超时降级时，完整读取确定性工具真实字段，与页面真值 100% 一致，严格拦截写操作与冻结区篡改。
+
+---
+
+## 6. 模块化 REST & SSE API 清单（`/api/v1` 前缀）
+
+后端 API 按业务域拆分为 **22 个独立路由模块**（位于 `backend/app/api/routers/`，全部 `≤ 650` 行，共享依赖在 `_common.py`）：`agent`、`aps_calendar`、`aps_constraints`、`aps_core`、`aps_ops`、`autonomy`、`cleaning_factors`、`cockpit`、`config_center`、`config_core`、`connectors_jobs`、`decisions`、`demand`、`demand_events`、`enterprise`、`governance`、`inventory`、`master_data`、`profiles_ingestion`、`sandbox`、`simulation`、`sop`。
+
+核心代表接口：
+- **鉴权与上下文（`enterprise` / `config_core`）**：`POST /api/v1/auth/login`、`POST /api/v1/auth/switch`、`GET /api/v1/auth/me`、`GET /api/v1/meta/context`
+- **统一计划策略中心（`config_core` / `config_center`）**：`GET|PUT /api/v1/policies/shared`、`POST /api/v1/policies/apply-template`
+- **经营总览与销售预测（`cockpit` / `demand` / `demand_events`）**：`GET /api/v1/cockpit/overview`、`GET /api/v1/demand/overview`、`GET /api/v1/demand/consensus`、`POST /api/v1/demand/mps/generate-wo`
+- **库存健康与 BOM 齐套（`sop` / `inventory`）**：`GET /api/v1/sop/inventory-health`、`GET /api/v1/sop/materials-v3`、`POST /api/v1/sop/alternates/{material_id}/toggle`、`PUT /api/v1/sop/safety-stock`
+- **智能排产 APS 与人机共驾（`aps_core` / `aps_ops` / `aps_calendar` / `aps_constraints`）**：
+  - `GET /api/v1/aps/overview?horizon_days=14`、`POST /api/v1/aps/recompute`、`POST /api/v1/aps/optimize-sequence`、`POST /api/v1/aps/undo`
+  - `PUT /api/v1/aps/work-orders/{mo_id}/drag-move`、`PUT /api/v1/aps/work-orders/{mo_id}/qty-lock`、`POST /api/v1/aps/work-orders/{mo_id}/split`、`POST /api/v1/aps/work-orders/merge`、`DELETE /api/v1/aps/work-orders/{mo_id}`
+  - `PUT /api/v1/aps/lines/{line_code}/calendar-policy`、`POST /api/v1/aps/lines/{line_code}/parallel-add`、`PUT /api/v1/aps/work-orders/{mo_id}/overlap`、`GET|POST /api/v1/aps/safety-stock-balance(/apply)`、`POST /api/v1/aps/work-orders/{mo_id}/partial-delivery`、`POST /api/v1/aps/downtime/{id}/lifecycle`
+  - `GET /api/v1/aps/dispatch-sheet`、`GET /api/v1/aps/dispatch-sheet/export`
+- **统一事件快照沙箱与推演（`sandbox` / `simulation`）**：`POST /api/v1/sandbox/start`、`POST /api/v1/sandbox/event`、`POST /api/v1/sandbox/{id}/select-candidate`、`POST /api/v1/sandbox/{id}/op`、`POST /api/v1/sandbox/{id}/undo`、`POST /api/v1/sandbox/{id}/commit`、`DELETE /api/v1/sandbox/{id}`
+- **AI 助手、治理与连接器（`agent` / `governance` / `connectors_jobs`）**：`POST /api/v1/agent/chat`、`POST /api/v1/agent/chat/stream`、`GET /api/v1/governance/center`、`POST /api/v1/ops/snapshots/{id}/rollback`

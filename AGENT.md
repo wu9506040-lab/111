@@ -6,7 +6,7 @@
 
 ## 一、产品定位与核心闭环
 
-**产销一体智能平台**面向制造企业，打通四大业务闭环：
+**产销一体智能平台**面向制造企业（当前演示企业：**东莞鼎峰食品有限公司**，3 工厂 `DG / FS / SZ`、12 条产线 `L1–L12`、统一 `12h/天` 班制 `08:00–20:00`、`peak_prebuild_weeks = 6`），打通四大业务闭环：
 `数据中台接入与清洗 → 需求预测（事件驱动）→ S&OP 产销协同（产能/BOM/齐套）→ APS 智能排产与插单 → 工单执行与偏差回流`
 
 全局配备**受控 AI 智能体**与**规则知识库 / SKU 画像档案库**，实现“AI 自动计算与编排、人工审核决策、结论沉淀复用”。
@@ -18,10 +18,10 @@
 1. **三层需求结构不可破坏**：
    - `当前预测 = 统计基线（只读） + 因子贡献（白名单因子） + 已采纳人工事件`。
    - 人工**不直接覆写统计基线**，只提交带必填原因的业务事件；原因为空必须拦截；仅 `状态=已采纳` 的事件计入当前预测；单周调整幅度超过 `±50%` 必须标示超阈值待人工确认。
-2. **时间与单位口径绝对一致**：
-   - 周度预测与历史销量必须在同一时间粒度（周合计，周一至周日）和同一单位（换算后标准件/盒）上对齐，严禁日销量与周合计混画；按月聚合必须按自然日历天折算，防止 5 个周一月份造成视觉虚高。
-   - 严禁未来数据泄漏：回测与训练严格按 `as_of`（知识截止时间）截断，未来实绩仅作评估标签。
-   - 准确率只谈历史滚动回测指标（WAPE / MAE / FVA），未到期未来周如实标示待实绩核验，绝不造假。
+2. **时间与单位口径绝对一致（SSOT 红线）**：
+   - 周度预测与历史销量必须在同一时间粒度（周合计，周一至周日）和同一单位（换算后标准箱）上对齐，严禁日销量与周合计混画；按月聚合必须按自然日历天折算，防止 5 个周一月份造成视觉虚高。
+   - 严禁未来数据泄漏：回测与训练严格按 `as_of`（知识截止时间）截断，未来实绩仅作评估标签；准确率只谈历史滚动回测指标（WAPE / MAE / FVA），未到期未来周如实标示待实绩核验。
+   - **零脏口径改名**：严禁对销售金额做毛利伪装（禁止 `.replace(/毛利`、`预测净毛利`、`净利润同向变动`、`销售金额率`、`undefined趋势`），严禁硬编码 `'齐套'`；`/inventory` 必须与 `/api/v1/sop/materials-v3` 1:1 对齐，PAB 守恒误差必须为 `0.0`。
 3. **产能、齐套、排产硬约束真实求解与安全回滚**：
    - `可用工时 = 每日工时 × 实际工作日 − 计划停机 − 计划外停机`；`有效产能 = 可用工时 × 净产出率`。
    - 齐套按交期顺序分配现有库存（扣减保留安全库存、含 BOM 损耗率，在途仅当 `到货日 ≤ 交期` 可用）；单物料缺口比例 `>20%` 判缺料、`≤20%` 判部分齐套。
@@ -42,14 +42,15 @@
 ## 三、质量门禁（只写能抓真 Bug 的测试）
 
 - **禁止字面 grep 伪锁**：不靠检查源码/文档里的中文标题或 `data-testid` 充当质量门禁。
-- **必须维护行为与数值自动化测试**（`backend/tests/`），覆盖：
+- **必须维护行为、数值与架构棘轮自动化测试**（`backend/tests/`，当前 54 个测试文件 / 269 项用例），覆盖：
   1. Excel 导入与数据校验一致性（与 `00_数据字典与校验.xlsx` 关键核对数一致）；
   2. 清洗规则与知识库生效验证（去重、单位换算、3σ 平滑、断货标记、缺失不插补、负值待审）；
   3. 因子白名单判定（相关性 ≥0.3、VIF ≤5）与多模型回测择优（防未来泄漏、非恒定输出、停产=0、长尾 Croston、新品类比）；
   4. 三层预测恒等式 + 事件拦截（空原因拦截、待审不计入、采纳后重算与 FVA）；
   5. 产能公式、BOM 展开、齐套判定、APS 排产约束（冻结期不移动、缺料不排入、加班/权重生效、插单不污染原排程）；
   6. SKU 画像档案版本与修订留痕、审核回流知识库；
-  7. AI Agent 工具白名单、禁调写回工具拦截、台账记录与降级模式。
+  7. AI Agent 工具白名单、禁调写回工具拦截、台账记录与降级模式；
+  8. Wave 0–27 自动化架构、安全与代码体积棘轮（见第六节）。
 - **交付前必跑**：
   - `E:\new\.venv\Scripts\python.exe -m pytest backend/tests -q`（0 failed）
   - `cd frontend && npm run build`（`tsc --noEmit && vite build` 退出 0）
@@ -59,9 +60,9 @@
 
 ## 四、文档与仓库纪律
 
-- 活文档同步维护：`README.md`、`AGENT.md`、`DOCKER_DEPLOY_GUIDE.md`、`docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/FULL_SYSTEM_DESIGN.md`、`docs/PRODUCT_DEMO_PLAYBOOK.md`、`docs/EXTERNAL_KB_INTEGRATION_CONTRACT.md`。口径变化时直接更新对应章节，保持目标态简洁准确。
+- 活文档同步维护：`README.md`、`AGENT.md`、`DOCKER_DEPLOY_GUIDE.md`、`docs/HANDOFF.md`、`docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/FULL_SYSTEM_DESIGN.md`、`docs/PRODUCT_DEMO_PLAYBOOK.md`、`docs/EXTERNAL_KB_INTEGRATION_CONTRACT.md`。口径变化时直接更新对应章节，保持目标态简洁准确。
 - 严禁修改只读基线资产：`数据/`、`汇报材料/`、`产销一体智能平台原型.html`。
-- 除非用户明确指令，不自动执行 `git commit` / `git push`；运行时数据库与导出文件统一落在 `var/`（已在 `.gitignore` 中忽略），不污染源码目录。
+- 单主干 `main` 协作：每次同步前先对齐 `origin/main`；不提交 `.env`、`frontend/dist`、`.workbuddy/`、`1/`、`sync_*.py` 与 `var/` 运行时产物；除非用户明确指令，不自动执行 `git commit` / `git push`。
 
 ---
 
@@ -74,3 +75,22 @@
 5. 拖拽调产若物料库存不足且依赖在途到货，开工日不得早于原料 ETA，违者硬拦截；APS 推荐与瓶颈判定统一采用「风险工单数优先、负荷率次之」。
 6. 一切业务数字须可白盒溯源（悬停账单 / 公式 / 子项合计闭合）；处置生效后控制塔对应警示必须自动熄灭并输出来自真实前后 KPI 的量化回执。
 
+---
+
+## 六、Wave 0–27 自动化架构与工程棘轮守卫（只降不升，严禁倒退）
+
+所有后续功能与重构提交必须持续通过以下 5 组自动化守卫（基线位于 `backend/tests/baselines/`）：
+
+1. **四层单向依赖守卫（`test_v14_2_wp14_architecture_guard.py`）**：
+   - 严格遵守 `L0 core → L1 db.repositories → L2/L3 services → api/routers`，严禁反向导入与 `A <-> B` 循环依赖。
+2. **后端单写者、零硬编码与确定性棘轮（`test_wave0_ratchets.py` / `test_wave16_all_ratchets_finale.py` / `wave0_ratchet_baseline.json`）**：
+   - 全库保持 **0** 张多写者表（所有写操作经由 `backend/app/db/repositories/` 唯一归属仓储）；
+   - 严禁硬编码企业名、基准日期、工厂编码、SKU 编码、食品品类或产线编码；
+   - 12 个核心计划服务严禁使用墙钟（`datetime.now` / `date.today` / `time.time`）、`random` 或静默 `except: pass`。
+3. **前端零 `any`、零 404 契约与体积棘轮（`test_wave17_frontend_engineering_ratchet.py` / `wave17_frontend_ratchet_baseline.json`）**：
+   - `frontend/src` 保持 **0** 处 `: any` / `as any` / `<any>`，**0** 处未匹配后端路由的 API 调用；
+   - 新建页面 `≤ 1,200` 行、新建组件 `≤ 900` 行，存量大页面与大组件天花板只降不升。
+4. **后端 API 安全与路由体积棘轮（`test_wave23_backend_api_security_and_router_ratchet.py`）**：
+   - 所有写路由（`POST/PUT/PATCH/DELETE`）100% 挂载 `Depends(require_roles(...))`，全局 `0` 重复路由，所有领域路由文件 `≤ 650` 行。
+5. **后端服务体积棘轮（`test_wave24_backend_service_size_ratchet.py` / `wave24_backend_service_ratchet_baseline.json`）**：
+   - 新建服务模块 `≤ 1,800` 行；存量核心服务只降不升，新增复杂算法与领域逻辑优先抽离为独立纯计算或领域子模块。

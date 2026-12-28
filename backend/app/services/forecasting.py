@@ -1770,8 +1770,8 @@ def _get_three_layer_weekly_rows_uncached(
         _cp_f = _ff.get("evt_competitor_price")
         if _cp_f is not None:
             competitor_signal_on = bool(_cp_f.get("enabled")) and str(_cp_f.get("effective_mode") or "") != "off"
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("feature_registry read failed in forecasting; using default signal toggles: %s", exc)
 
     # 聚合白名单因子贡献，拆分为「正交因子」与「营销/促销因子」以便与已采纳商业事件自动去重（严防双计）
     _PROMO_FACTOR_NAMES = {"促销", "平台活动", "直播投放"}

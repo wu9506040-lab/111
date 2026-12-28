@@ -260,8 +260,9 @@ def adopt_ai_for_sku(
         raise ValueError(f"未找到商品 {sid}")
     sname = str(sku_row["sku_name"] or sid)
 
-    as_of_row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
-    as_of_day = str(as_of_row["as_of_date"])[:10] if as_of_row and as_of_row["as_of_date"] else "2026-12-07"
+    from backend.app.db.connection import get_as_of_date
+
+    as_of_day = get_as_of_date(conn)[:10]
 
     cleared = 0
     try:

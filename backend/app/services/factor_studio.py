@@ -122,6 +122,12 @@ def ensure_factor_studio_seeded(conn: sqlite3.Connection) -> None:
             continue
         is_unk = any(k in fname for k in ("天气", "气温", "温度", "竞品"))
         cats = ["饮料", "冲调"] if any(k in fname for k in ("天气", "气温", "温度")) else ["all"]
+        fid = f"FAC-POOL-{idx:02d}"
+        if conn.execute("SELECT 1 FROM factor_definitions WHERE factor_id = ?", (fid,)).fetchone():
+            import hashlib
+            fid = "FAC-POOL-" + hashlib.sha1(fname.encode("utf-8")).hexdigest()[:8].upper()
+        if conn.execute("SELECT 1 FROM factor_definitions WHERE factor_id = ?", (fid,)).fetchone():
+            continue
         conn.execute(
             """
             INSERT INTO factor_definitions
@@ -131,7 +137,7 @@ def ensure_factor_studio_seeded(conn: sqlite3.Connection) -> None:
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
-                f"FAC-POOL-{idx:02d}", fname, str(r["factor_type"] or "外部"), "imported_table",
+                fid, fname, str(r["factor_type"] or "外部"), "imported_table",
                 "unknown_future" if is_unk else "known_future",
                 json.dumps(cats, ensure_ascii=False), 1 if is_unk else 0,
                 0.30, 5.0, "{}", str(r["verdict_reason"] or "来自中台原始因子池"),

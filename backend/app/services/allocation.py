@@ -6,6 +6,9 @@ v12.7 缺货保供与客户/渠道配额服务（Allocation Engine）
 """
 from __future__ import annotations
 
+import logging
+_LOG = logging.getLogger(__name__)
+
 import sqlite3
 from typing import Any
 
@@ -77,8 +80,8 @@ def ensure_allocation_rules_seeded(conn: sqlite3.Connection) -> None:
         qrow = conn.execute("PRAGMA query_only").fetchone()
         if qrow is not None and int(qrow[0] or 0) == 1:
             return
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.debug("PRAGMA query_only probe skipped: %s", exc)
     _ensure_table(conn)
     cnt = conn.execute("SELECT COUNT(*) FROM shortage_allocations").fetchone()[0]
     if cnt > 0:

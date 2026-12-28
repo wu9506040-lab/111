@@ -119,7 +119,7 @@ def _resolve_factory_warehouses(conn: sqlite3.Connection, factory: str) -> list[
 
 
 def _anchor_monday(conn: sqlite3.Connection) -> date:
-    """读取企业基准日（as_of_date，默认 2026-12-07 周一）作为滚动时间轴预测起点，避免跳周。"""
+    """读取企业基准日（enterprise_config.as_of_date）作为滚动时间轴预测起点，避免跳周。"""
     row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
     if row and row["as_of_date"]:
         try:

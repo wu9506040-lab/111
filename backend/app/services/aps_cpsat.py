@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+
 from datetime import date, timedelta
 import math
 import sqlite3
 import time
 from typing import Any
+
+_LOG = logging.getLogger(__name__)
 
 DEFAULT_ROUTING_OPS: list[tuple[str, int, str, str, float, float, str]] = [
     ("SKU-1002", 1, "前道坚果焙烤配料", "L2", 120.0, 1.0, "前道烘焙后需冷却静置1h"),
@@ -47,8 +51,8 @@ def ensure_routing_and_matrix_seeded(conn: sqlite3.Connection, *, force_demo_see
         qrow = conn.execute("PRAGMA query_only").fetchone()
         if qrow is not None and int(qrow[0] or 0) == 1:
             return
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.debug("PRAGMA query_only probe skipped: %s", exc)
     from backend.app.config import get_settings
     from backend.app.core import industry_packs
 

@@ -151,17 +151,21 @@ def _ensure_initial_seed(conn: sqlite3.Connection, domain: str) -> None:
     if cnt > 0:
         return
     kpi, payload = _capture_domain_snapshot(conn, domain)
+    from backend.app.db.connection import get_as_of_date
+
+    base_day = get_as_of_date(conn)[:10]
     vid = f"VER-{domain.upper()}-202612-W1"
     conn.execute(
         """
         INSERT OR IGNORE INTO plan_versions
             (version_id, domain, version_tag, status, is_active, created_by, created_at, notes, kpi_summary_json, snapshot_payload_json)
-        VALUES (?, ?, ?, 'published', 1, '系统基线', '2026-12-07 08:30:00', ?, ?, ?)
+        VALUES (?, ?, ?, 'published', 1, '系统基线', ?, ?, ?, ?)
         """,
         (
             vid,
             domain,
             "v2026.12-W1 (基线版)",
+            f"{base_day} 08:30:00",
             "首期滚动正式基线版本，可供对比与回滚；冻结锁定需显式发布冻结版",
             json.dumps(kpi, ensure_ascii=False),
             json.dumps(payload, ensure_ascii=False),

@@ -10,6 +10,9 @@
 
 from __future__ import annotations
 
+import logging
+_LOG = logging.getLogger(__name__)
+
 import sqlite3
 from collections import defaultdict
 from datetime import date, timedelta
@@ -28,9 +31,10 @@ def _as_of_date(conn: sqlite3.Connection, as_of: str | None = None) -> date:
     from backend.app.db.connection import get_as_of_date
 
     try:
-        return date.fromisoformat(get_as_of_date(conn, fallback="2026-12-07")[:10])
-    except ValueError:
-        return date(2026, 12, 7)
+        return date.fromisoformat(get_as_of_date(conn)[:10])
+    except ValueError as exc:
+        _LOG.warning("invalid enterprise_config.as_of_date; falling back to today: %s", exc)
+        return date.today()
 
 
 from backend.app.core.utils import load_policy_dict as _load_policy
@@ -53,8 +57,8 @@ def _get_channel_min_ratio(conn: sqlite3.Connection, channel: str | None) -> flo
         for r in rows:
             if str(r["channel_name"]) in ch or ch in str(r["channel_name"]):
                 return float(r["min_remaining_ratio"] or 0.0)
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("channel_shelf_life_rules lookup failed for channel=%s; defaulting to 0.5: %s", ch, exc)
     return 0.5
 
 
@@ -95,8 +99,8 @@ def ensure_material_lots_seeded(conn: sqlite3.Connection, *, as_of: str | None =
     try:
         for r in conn.execute("SELECT * FROM qms_quality_holds WHERE status = 'QUARANTINED'").fetchall():
             qms_holds[str(r["item_code"])].append(dict(r))
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("qms_quality_holds lookup failed; proceeding with empty quarantine map: %s", exc)
 
     mats = conn.execute("SELECT material_id, material_name, material_type, on_hand FROM material_inventory").fetchall()
     rows: list[tuple[Any, ...]] = []

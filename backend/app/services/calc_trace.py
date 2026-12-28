@@ -73,7 +73,7 @@ def _active_forecast_version(conn: sqlite3.Connection) -> str:
 
 def _build_demand_week(conn: sqlite3.Connection, node_id: str, version_id: str, factory: str) -> dict[str, Any]:
     fver = _active_forecast_version(conn)
-    # node_id 支持 SKU-1001 | SKU-1001@2026-12-07 | all
+    # node_id 支持 SKU-1001 | SKU-1001@YYYY-MM-DD | all
     if "@" in node_id:
         sku_id, week_str = node_id.split("@", 1)
     elif node_id in ("all", "top", ""):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import csv
 import hashlib
 import io
@@ -18,6 +20,8 @@ import openpyxl
 from backend.app.core import ledger, llm_client
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import cleaning, profiles
+
+_LOG = logging.getLogger(__name__)
 
 # ============================================================================
 # 统一数据中台目标表规范（Canonical Target Schemas）
@@ -1485,8 +1489,8 @@ def _resolve_line_net_rate(conn: sqlite3.Connection, line_code: str) -> float:
             rate = float(row["std_rate"] or 0.0) * float(row["eff_ratio"] or 1.0)
             if rate > 0:
                 return rate
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("sku_line_rates lookup failed in ingestion; defaulting to 100.0: %s", exc)
     return 100.0
 
 

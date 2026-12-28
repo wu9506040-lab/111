@@ -13,6 +13,9 @@
 
 from __future__ import annotations
 
+import logging
+_LOG = logging.getLogger(__name__)
+
 import json
 import math
 import sqlite3
@@ -44,13 +47,13 @@ def _as_of_date(conn: sqlite3.Connection, as_of: str | None = None) -> date:
             return date.fromisoformat(str(as_of)[:10])
         except ValueError:
             pass
+    from backend.app.db.connection import get_as_of_date
+
     try:
-        row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
-        if row and row["as_of_date"]:
-            return date.fromisoformat(str(row["as_of_date"])[:10])
-    except Exception:
-        pass
-    return date(2026, 12, 7)
+        return date.fromisoformat(get_as_of_date(conn)[:10])
+    except ValueError as exc:
+        _LOG.warning("invalid enterprise_config.as_of_date in safety_stock_engine: %s", exc)
+        return date.today()
 
 
 from backend.app.core.utils import load_policy_dict as _load_policy
@@ -351,8 +354,8 @@ def recompute_all(
             wv = r["wape_with_events"] if r["wape_with_events"] is not None else r["wape_baseline"]
             if wv is not None:
                 wape_by_sku[str(r["sku_id"])] = max(0.05, min(0.60, float(wv) / 100.0 if float(wv) > 1.0 else float(wv)))
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.warning("sku_model_selection WAPE lookup failed; using default 0.14: %s", exc)
     default_wape = median(wape_by_sku.values()) if wape_by_sku else 0.14
 
     sku_wk_dem: dict[str, float] = {}

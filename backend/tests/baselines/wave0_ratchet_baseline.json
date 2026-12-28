@@ -138,13 +138,7 @@
       "sop.py": 2
     },
     "base_date_literal": {
-      "calc_trace.py": 1,
-      "cockpit.py": 1,
-      "consensus.py": 1,
-      "fva_audit.py": 1,
-      "importer.py": 1,
-      "inventory_truth.py": 1,
-      "plan_versions.py": 1
+      "importer.py": 1
     }
   },
   "determinism_and_silent_except": {
@@ -156,7 +150,7 @@
     "aps_cpsat.py": {
       "wall_clock_calls": 0,
       "random_calls": 0,
-      "silent_excepts": 1
+      "silent_excepts": 0
     },
     "aps_solver.py": {
       "wall_clock_calls": 0,
@@ -171,7 +165,7 @@
     "forecasting.py": {
       "wall_clock_calls": 4,
       "random_calls": 0,
-      "silent_excepts": 1
+      "silent_excepts": 0
     },
     "sop.py": {
       "wall_clock_calls": 3,
@@ -184,9 +178,9 @@
       "silent_excepts": 0
     },
     "inventory_truth.py": {
-      "wall_clock_calls": 0,
+      "wall_clock_calls": 1,
       "random_calls": 0,
-      "silent_excepts": 2
+      "silent_excepts": 0
     },
     "lot_lifecycle.py": {
       "wall_clock_calls": 1,
@@ -194,9 +188,9 @@
       "silent_excepts": 0
     },
     "safety_stock_engine.py": {
-      "wall_clock_calls": 1,
+      "wall_clock_calls": 2,
       "random_calls": 0,
-      "silent_excepts": 2
+      "silent_excepts": 0
     },
     "cockpit.py": {
       "wall_clock_calls": 1,
@@ -206,8 +200,8 @@
     "ingestion.py": {
       "wall_clock_calls": 0,
       "random_calls": 0,
-      "silent_excepts": 1
+      "silent_excepts": 0
     }
   },
-  "base_commit": "16e3ae082b1ea83f587405476e584c02783814de"
+  "base_commit": "aa0472d3a9449a50fe23ca61593ccce043a79f06"
 }

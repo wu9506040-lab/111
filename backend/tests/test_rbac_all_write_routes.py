@@ -191,8 +191,14 @@ def test_default_config_switch_disabled_login_and_me(monkeypatch):
     r_switch = client.post("/api/v1/auth/switch", json={"username": "admin"})
     assert r_switch.status_code == 403, f"默认配置 /auth/switch 应返回 403，实际 {r_switch.status_code}: {r_switch.text}"
 
-    # 账号密码登录成功并下发会话 Token。
-    r_login = client.post("/api/v1/auth/login", json={"username": "admin", "password": "123456"})
+    # P0 #007/#071：先通过管理员创建标准随机盐 PBKDF2 账号，再验证标准账号密码登录（禁止 local-auth 弱口令后门）。
+    admin_hdr = {"X-Platform-Token": security.issue_session_token("U-ADMIN", "admin", "管理层")}
+    client.post(
+        "/api/v1/auth/users",
+        json={"username": "rbac_login_test", "password": "StrongLogin#2026", "display_name": "RBAC测试员", "role": "需求计划员"},
+        headers=admin_hdr,
+    )
+    r_login = client.post("/api/v1/auth/login", json={"username": "rbac_login_test", "password": "StrongLogin#2026"})
     assert r_login.status_code == 200, f"登录应返回 200，实际 {r_login.status_code}: {r_login.text}"
     token = r_login.json()["data"]["token"]
     assert token, "登录响应 data.token 不能为空"

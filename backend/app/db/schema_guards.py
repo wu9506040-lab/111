@@ -211,12 +211,10 @@ _TRIGGER_SPECS: list[tuple[str, str, str]] = [
 
 def ensure_schema_on_write_triggers(conn: sqlite3.Connection) -> list[str]:
     """幂等安装全部 Schema-on-Write 强约束触发器（仅在对应表存在时安装）。"""
-    try:
-        qrow = conn.execute("PRAGMA query_only").fetchone()
-        if qrow is not None and int(qrow[0] or 0) == 1:
-            return []
-    except Exception as exc:
-        _LOG.debug("PRAGMA query_only check skipped in schema_guards: %s", exc)
+    from backend.app.db.adapter import is_readonly_conn
+
+    if is_readonly_conn(conn):
+        return []
 
     for old_trg in _DEPRECATED_TRIGGERS:
         conn.execute(f"DROP TRIGGER IF EXISTS {old_trg}")

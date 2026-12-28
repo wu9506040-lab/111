@@ -108,7 +108,7 @@ def ensure_tables(conn: Any) -> None:
         )
         """
     )
-    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(industry_intel_batches)").fetchall()}
+    cols = set(__import__("backend.app.db.adapter", fromlist=["table_columns"]).table_columns(conn, "industry_intel_batches"))
     if "pack_id" not in cols:
         conn.execute("ALTER TABLE industry_intel_batches ADD COLUMN pack_id TEXT NOT NULL DEFAULT ''")
 

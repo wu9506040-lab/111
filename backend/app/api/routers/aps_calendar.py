@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_ALL_OPERATORS,
     ROLE_APS_WRITE,
     require_roles,
@@ -148,7 +149,7 @@ def aps_update_line_capacity(
                     net_rate=body.net_rate,
                     hours_per_day=body.hours_per_day,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -172,7 +173,7 @@ def aps_update_downtime_window(
                     start_date=body.start_date,
                     impact_h=body.impact_h,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -197,7 +198,7 @@ def aps_update_line_calendar_policy(
                     rest_weekday=body.rest_weekday,
                     parallel_stations=body.parallel_stations,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -228,7 +229,7 @@ def aps_parallel_add_sku(
                     due_date=body.due_date,
                     note=body.note,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -257,7 +258,7 @@ def aps_apply_safety_stock_balance(
                     conn,
                     adjustments=body.adjustments,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -281,7 +282,7 @@ def aps_update_sku_rate(
                     net_rate=body.net_rate,
                     eff_factor=body.eff_factor,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -309,7 +310,7 @@ def aps_update_daily_calendar(
                     is_off=body.is_off,
                     notes=body.notes,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -337,7 +338,7 @@ def aps_update_daily_calendar_batch(
                     is_off=body.is_off,
                     notes=body.notes,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -365,7 +366,7 @@ def aps_create_downtime(
                     source=body.source,
                     degraded_speed_pct=body.degraded_speed_pct,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -394,7 +395,7 @@ def aps_downtime_lifecycle(
                     impact_h=body.impact_h,
                     reason=body.reason,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -441,7 +442,7 @@ def aps_create_production_line(
                     workdays_per_wk=body.workdays_per_wk,
                     net_rate=body.net_rate,
                     changeover_min=body.changeover_min,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:

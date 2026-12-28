@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from fastapi import Header, HTTPException
+import os
+
+from fastapi import Header, HTTPException, Request
 
 from backend.app.config import get_settings
 from backend.app.db import security
@@ -62,7 +64,22 @@ def resolve_request_user(
     verified = security.verify_session_token(raw_token)
     if not verified:
         raise HTTPException(status_code=401, detail="会话令牌无效或已过期，请重新登录或切换角色")
-    role = verified["role"]
+    # 校验服务端 token_version 与账号启用状态（改密/禁用/登出后旧令牌立即失效）
+    try:
+        from backend.app.db.connection import get_read_connection
+
+        with get_read_connection() as conn:
+            active, current_tv = security.get_user_token_version(conn, str(verified["user_id"]))
+            if not active:
+                raise HTTPException(status_code=401, detail="账号已被禁用，会话已失效")
+            tok_tv = int(verified.get("token_version", 1))
+            if tok_tv < current_tv:
+                raise HTTPException(status_code=401, detail="会话令牌已被吊销（改密或登出），请重新登录")
+    except HTTPException:
+        raise
+    except Exception as _exc:
+        _LOG.debug("token_version db check skipped: %s", _exc)
+    role = str(verified["role"])
     return {
         **verified,
         "allowed_routes": ROLE_ALLOWED_ROUTES.get(role, ["/"]),
@@ -135,3 +152,49 @@ def require_roles(*allowed_roles: str) -> Callable[..., dict[str, Any]]:
         return user
 
     return _checker
+
+
+# 公开接口白名单（仅登录、演示角色切换与健康探针免全局鉴权；其余 /api/v1/* 生产态全部强制登录）
+PUBLIC_API_PATHS: frozenset[str] = frozenset({
+    "/api/v1/health",
+    "/api/v1/auth/login",
+    "/api/v1/auth/switch",
+})
+
+
+def trusted_actor_name(user: dict[str, Any] | None) -> str:
+    """从已验签会话令牌提取可信审计操作人，服务端强制忽略前端请求体传入的 body.actor（P0 #074）。"""
+    if not user:
+        return "system"
+    dname = str(user.get("display_name") or "").strip()
+    uname = str(user.get("username") or "").strip()
+    role = str(user.get("role") or "").strip()
+    if dname and uname and dname != uname:
+        return f"{dname}({uname})"
+    if uname and role:
+        return f"{uname}({role})"
+    return dname or uname or role or "system"
+
+
+def require_global_api_auth(
+    request: Request,
+    x_platform_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any] | None:
+    """全局 /api/v1 默认鉴权门禁（P0 #072）：
+    生产环境（PLATFORM_ENV=production）或显式开启 AUTH_ENFORCE_READ=1 时，
+    除显式公开白名单外的所有只读与写接口均强制校验会话令牌（未登录返 401）。
+    """
+    path = request.url.path.rstrip("/") or "/"
+    if path in PUBLIC_API_PATHS:
+        return None
+    settings = get_settings()
+    enforce = settings.platform_env == "production" or os.getenv("AUTH_ENFORCE_READ", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    if not enforce:
+        return None
+    return require_authenticated(x_platform_token=x_platform_token, authorization=authorization)

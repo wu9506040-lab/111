@@ -93,6 +93,25 @@ def column_exists(conn: Any, table_name: str, col_name: str) -> bool:
     return any(c.lower() == target for c in table_columns(conn, table_name))
 
 
+def is_readonly_conn(conn: Any) -> bool:
+    """跨方言检测当前连接是否处于物理只读模式（PG 查 SHOW transaction_read_only，SQLite 查 PRAGMA query_only）。"""
+    try:
+        if get_dialect(conn) == "postgresql":
+            row = conn.execute("SHOW transaction_read_only").fetchone()
+            if row is None:
+                return False
+            val = row["transaction_read_only"] if isinstance(row, dict) or hasattr(row, "keys") else row[0]
+            return str(val or "").strip().lower() == "on"
+        row = conn.execute("PRAGMA query_only").fetchone()
+        if row is None:
+            return False
+        val = row[0] if not isinstance(row, dict) else next(iter(row.values()), 0)
+        return int(val or 0) == 1
+    except Exception as exc:
+        _logger.debug("is_readonly_conn probe skipped: %s", exc)
+        return False
+
+
 def _load_schema_table_meta() -> dict[str, dict[str, Any]]:
     """从 schema.sql 解析每张表的有序字段与冲突主键/唯一键，用于将 INSERT OR REPLACE 精准转译为 PG ON CONFLICT DO UPDATE。"""
     global _SCHEMA_META_CACHE
@@ -215,7 +234,7 @@ def translate_sql_for_pg(sql: str) -> str:
     if low.startswith("pragma "):
         m_ti = re.match(r"pragma\s+table_info\(\s*([a-zA-Z0-9_]+)\s*\)", s, re.IGNORECASE)
         if m_ti:
-            tbl = m_ti.group(1)
+            tbl = m_ti.group(1).lower()
             return (
                 "SELECT column_name AS name FROM information_schema.columns "
                 f"WHERE table_schema = 'public' AND table_name = '{tbl}'"
@@ -391,17 +410,16 @@ def acquire_distributed_lock(conn: Any, lock_name: str, ttl_seconds: int = 120) 
     exp_ts = now_ts + max(10, ttl_seconds)
     k = f"lock:{lock_name}"
     try:
-        row = conn.execute("SELECT val FROM system_kv WHERE k = ?", (k,)).fetchone()
-        if row and int(row["val"] or 0) > now_ts:
-            return False
-        conn.execute(
-            "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET val=excluded.val, updated_at=excluded.updated_at",
-            (k, str(exp_ts), str(now_ts)),
+        cur = conn.execute(
+            "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at "
+            "WHERE CAST(system_kv.val AS INTEGER) <= ?",
+            (k, str(exp_ts), str(now_ts), now_ts),
         )
-        return True
+        return bool(getattr(cur, "rowcount", 0) == 1)
     except Exception as exc:
-        _logger.warning("acquire_distributed_lock fallback for %s failed: %s", lock_name, exc)
-        return True
+        _logger.warning("acquire_distributed_lock failed (fail-closed) for %s: %s", lock_name, exc)
+        return False
 
 
 @contextlib.contextmanager

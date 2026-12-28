@@ -126,12 +126,10 @@ def _table_columns(conn: Any, table_name: str) -> set[str]:
 
 def ensure_v4_schema_columns(conn: Any) -> None:
     """运行期防御性列迁移：只读连接下立即返回（WP-D3），写连接下按需补列避免旧库 500。"""
-    try:
-        qrow = conn.execute("PRAGMA query_only").fetchone()
-        if qrow is not None and int(qrow[0] or 0) == 1:
-            return
-    except Exception as _exc:
-        _LOG.debug("ignored non-fatal error in db/migrations.py:133: %s", _exc)
+    from backend.app.db.adapter import is_readonly_conn
+
+    if is_readonly_conn(conn):
+        return
     v4_cols = [
         ("work_orders", "pinned_start_date", "TEXT NOT NULL DEFAULT ''"),
         ("work_orders", "pinned_start_hour", "REAL"),
@@ -157,6 +155,8 @@ def ensure_v4_schema_columns(conn: Any) -> None:
         ("downtime_events", "status", "TEXT NOT NULL DEFAULT 'active'"),
         ("downtime_events", "degraded_speed_pct", "INTEGER NOT NULL DEFAULT 100"),
         ("downtime_events", "source", "TEXT NOT NULL DEFAULT 'CMMS/设备维保计划'"),
+        ("sop_consensus", "manual_adj_qty", "REAL NOT NULL DEFAULT 0.0"),
+        ("local_users", "token_version", "INTEGER NOT NULL DEFAULT 1"),
     ]
     for tbl, col, col_def in v4_cols:
         try:
@@ -203,19 +203,37 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
         conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_def}")
         applied.append(f"{tbl}.{col}")
 
-    # 初始化本地演示/单企业角色切换账号（无外部依赖，直接复用 owner_role 体系）
-    default_users = [
-        ("U-ADMIN", "admin", "张厂长（全局管理）", "管理层"),
-        ("U-DATA", "data_mgr", "李敏（数据治理）", "数据管理员"),
-        ("U-PLAN", "planner", "陈雪（需求计划员）", "需求计划员"),
-        ("U-SCHED", "scheduler", "王磊（排程主管）", "排程主管"),
-    ]
-    for uid, uname, dname, role in default_users:
-        if not conn.execute("SELECT 1 FROM local_users WHERE user_id = ?", (uid,)).fetchone():
-            conn.execute(
-                "INSERT INTO local_users (user_id, username, display_name, role, password_hash, is_active, created_at) VALUES (?,?,?,?,'local-auth',1,'2026-12-09')",
-                (uid, uname, dname, role),
-            )
+    # 仅在非生产环境初始化演示角色账号，且一律使用随机盐 PBKDF2 哈希（禁止硬编码明文占位符 local-auth）
+    import hashlib
+    import os
+    import secrets
+    from backend.app.config import get_settings
+
+    _settings = get_settings()
+    if _settings.platform_env != "production":
+        _seed_pw = (os.getenv("PLATFORM_DEMO_SEED_PASSWORD") or "").strip() or secrets.token_urlsafe(16)
+        _has_mcp = "must_change_password" in _table_columns(conn, "local_users")
+        default_users = [
+            ("U-ADMIN", "admin", "张厂长（全局管理）", "管理层"),
+            ("U-DATA", "data_mgr", "李敏（数据治理）", "数据管理员"),
+            ("U-PLAN", "planner", "陈雪（需求计划员）", "需求计划员"),
+            ("U-SCHED", "scheduler", "王磊（排程主管）", "排程主管"),
+        ]
+        for uid, uname, dname, role in default_users:
+            if not conn.execute("SELECT 1 FROM local_users WHERE user_id = ?", (uid,)).fetchone():
+                _salt = secrets.token_hex(16)
+                _digest = hashlib.pbkdf2_hmac("sha256", _seed_pw.encode("utf-8"), _salt.encode("utf-8"), 100000).hex()
+                pw_hash = f"pbkdf2_sha256${_salt}${_digest}"
+                if _has_mcp:
+                    conn.execute(
+                        "INSERT INTO local_users (user_id, username, display_name, role, password_hash, is_active, must_change_password, created_at) VALUES (?,?,?,?,?,1,1,'2026-12-09')",
+                        (uid, uname, dname, role, pw_hash),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO local_users (user_id, username, display_name, role, password_hash, is_active, created_at) VALUES (?,?,?,?,?,1,'2026-12-09')",
+                        (uid, uname, dname, role, pw_hash),
+                    )
     # 初始化可配置的加班与成本核算参数（可由配置页或企业知识库规则文档自动覆盖，消除 S&OP/APS 硬编码冲突）
     default_constraints = [
         ("允许周末加班", "软约束", 1.0, "开关", "控制 APS 在开启加班时是否允许非工作日排产（1=允许，0=禁止）", 1, 1, "支持由企业制度文档自动覆写"),

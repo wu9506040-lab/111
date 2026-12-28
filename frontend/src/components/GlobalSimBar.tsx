@@ -24,7 +24,7 @@ import { GlobalSimBasketPanel, type MttrScenarioResult } from './sim/GlobalSimBa
 export default function GlobalSimBar() {
   const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
   const {
-    factory,
+    currentUser, factory,
     sandbox,
     addBasketItem,
     updateBasketItem,
@@ -84,7 +84,7 @@ export default function GlobalSimBar() {
         line_code: lc,
         start_date: sd,
         factory: sandbox.data?.factory || 'all',
-        actor: '张厂长',
+        actor: currentUser?.display_name || currentUser?.username || '',
       });
       if (resp?.tiers) {
         setMttrMap((prev) => ({ ...prev, [it.id]: resp }));

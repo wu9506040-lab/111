@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_EXEC_WRITE,
     ROLE_SOP_WRITE,
     require_authenticated_in_production,
@@ -39,7 +40,7 @@ def execution_feedback(
 ) -> Any:
     try:
         with db_session() as conn:
-            return ok(execution.apply_execution_feedback(conn, cause_code=body.cause_code, actor=body.actor))
+            return ok(execution.apply_execution_feedback(conn, cause_code=body.cause_code, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("FEEDBACK_ERROR", str(exc), 404)
 
@@ -56,7 +57,7 @@ def execution_calibrate_rate(
                     conn,
                     line_code=body.line_code,
                     new_net_rate=body.new_net_rate,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -85,7 +86,7 @@ def execution_submit_report(
                     actual_qty=body.actual_qty,
                     actual_hours=body.actual_hours,
                     dev_cause=body.dev_cause,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -481,7 +482,7 @@ def api_mrp_release_pos(
 
     try:
         with db_session() as conn:
-            return ok(mrp_engine.release_mrp_purchase_orders(conn, items=body.items, actor=body.actor))
+            return ok(mrp_engine.release_mrp_purchase_orders(conn, items=body.items, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("MRP_RELEASE_ERROR", str(exc), 422)
 

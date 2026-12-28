@@ -12,7 +12,9 @@ from typing import Any, Mapping
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    from backend.app.db.adapter import table_columns
+
+    return set(table_columns(conn, table))
 
 
 def insert_new_product_sku(

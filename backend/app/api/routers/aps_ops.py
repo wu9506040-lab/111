@@ -26,6 +26,7 @@ from backend.app.api.routers.aps_ops_schemas import (
 )
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_ALL_OPERATORS,
     ROLE_APS_WRITE,
     require_roles,
@@ -68,7 +69,7 @@ def aps_smart_batching_apply(
                 apply_absorptions=body.apply_absorptions,
                 apply_splits=body.apply_splits,
                 apply_campaigns=body.apply_campaigns,
-                actor=body.actor or str(_user.get("display_name") or "排程主管"),
+                actor=trusted_actor_name(_user) or str(_user.get("display_name") or "排程主管"),
             )
             res["overview"] = aps.get_aps_overview(conn, factory=body.factory, horizon_days=body.horizon_days)
             return ok(res)
@@ -101,7 +102,7 @@ def aps_intervene_work_order(
                     overtime_hours=body.overtime_hours,
                     reason=body.reason,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -119,7 +120,7 @@ def aps_unfreeze_wo(
     try:
         with db_session() as conn:
             _ensure_plan_version_writable(conn, "aps")
-            eff_actor = (body.actor or "").strip() or str(user.get("display_name") or "排程主管")
+            eff_actor = (trusted_actor_name(user)).strip() or str(user.get("display_name") or "排程主管")
             return ok(
                 aps_closed_loop.unfreeze_work_order(
                     conn,
@@ -154,7 +155,7 @@ def aps_drag_move_wo(
                     target_due_date=body.target_due_date,
                     target_start_hour=body.target_start_hour,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -179,7 +180,7 @@ def aps_update_wo_qty_lock(
                     new_qty=body.new_qty,
                     is_locked=body.is_locked,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -205,7 +206,7 @@ def aps_update_wo_overlap(
                     station_slot=body.station_slot,
                     manual_override_note=body.manual_override_note,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -231,7 +232,7 @@ def aps_partial_delivery(
                     backorder_due_date=body.backorder_due_date,
                     reason=body.reason,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -259,7 +260,7 @@ def aps_create_managed_wo(
                     is_urgent_insert=body.is_urgent_insert,
                     pinned_start_date=body.pinned_start_date,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -311,7 +312,7 @@ def aps_split_wo(
                     target_line_code=body.target_line_code,
                     target_due_date=body.target_due_date,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -334,7 +335,7 @@ def aps_merge_wos(
                     mo_ids=body.mo_ids,
                     target_due_date=body.target_due_date,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -364,7 +365,7 @@ def aps_shortage_allocation_put(
                     sku_id=body.sku_id,
                     allocations=body.allocations,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -393,7 +394,7 @@ def aps_undo_action(
                     conn,
                     snapshot_id=body.snapshot_id,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -420,7 +421,7 @@ def aps_create_work_order(
                     qty=body.qty,
                     due_date=body.due_date,
                     priority=body.priority,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -442,7 +443,7 @@ def aps_batch_move_work_orders(
                     new_line_code=body.new_line_code,
                     new_due_date=body.new_due_date,
                     new_priority=body.new_priority,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -465,7 +466,7 @@ def aps_move_work_order(
                     new_line_code=body.new_line_code,
                     new_due_date=body.new_due_date,
                     new_priority=body.new_priority,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -488,7 +489,7 @@ def aps_consolidate_batches(
                     merge_window_days=body.merge_window_days,
                     min_batch_qty=body.min_batch_qty,
                     top_up_small=body.top_up_small,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -511,7 +512,7 @@ def aps_firm_planned_orders(
                     mo_ids=body.mo_ids,
                     factory=body.factory,
                     horizon_days=body.horizon_days,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:

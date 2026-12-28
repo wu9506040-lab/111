@@ -150,7 +150,7 @@ function ShellLayout() {
     };
   }, [currentUser.role, isAuthenticated, pathname]);
   const [activeJob, setActiveJob] = useState<{ job_id: string; title: string; progress_pct: number; stage_label: string; status: string } | null>(null);
-  const allowedRoutes = currentUser.allowed_routes || ['/', '/ops', '/demand', '/sop', '/aps', '/execution', '/config', '/governance'];
+  const allowedRoutes = currentUser.allowed_routes || ['/'];
   const inGovernance = pathname === '/config' || pathname === '/governance';
 
   const openFreshness = () => {

@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from pydantic import BaseModel
 
-from backend.app.api.auth_guard import ROLE_DATA_OR_DEMAND, ROLE_DATA_WRITE, require_roles
+from backend.app.api.auth_guard import ROLE_DATA_OR_DEMAND, ROLE_DATA_WRITE, require_roles, trusted_actor_name
 from backend.app.api.deps import UploadTooLargeError, err, ok, read_upload_bytes_limited, validate_upload_bytes
 from backend.app.db.connection import db_read_session, db_session
 from backend.app.services import cleaning_orchestrator, factor_studio
@@ -90,7 +90,7 @@ def cleaning_update_operator_api(
                     op_id=op_id,
                     is_enabled=body.is_enabled,
                     params=body.params,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -108,7 +108,7 @@ def cleaning_diagnose_api(
             playbook_id=body.playbook_id,
             user_intent=body.user_intent,
             auto_execute=body.auto_execute,
-            actor=body.actor,
+            actor=trusted_actor_name(_user),
         )
         try:
             import json as _json
@@ -152,7 +152,7 @@ def cleaning_apply_draft_api(
                     draft_id=draft_id,
                     decision=body.decision,
                     feedback_text=body.feedback_text,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -203,7 +203,7 @@ def factor_studio_screen_api(
             factor_studio.auto_derive_and_screen_factors(
                 conn,
                 recompute_contributions=body.recompute_contributions,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
             )
         )
 
@@ -268,7 +268,7 @@ def factor_studio_publish_api(
                     conn,
                     factor_name=body.factor_name,
                     target_nodes=body.target_nodes,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     via_branch=body.via_branch,
                 )
             )

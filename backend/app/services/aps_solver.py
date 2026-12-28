@@ -408,7 +408,8 @@ def _normalize_legacy_downtime_seeds(conn: sqlite3.Connection, week_start: date)
     )
     if conn.execute("SELECT 1 FROM system_seed_flags WHERE flag_key = 'downtime_v61_normalized'").fetchone():
         return
-    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(downtime_events)").fetchall()}
+    from backend.app.db.adapter import table_columns
+    cols = set(table_columns(conn, "downtime_events"))
     if not {"event_category", "status", "degraded_speed_pct", "source"}.issubset(cols):
         return
     anchor_iso = week_start.isoformat()

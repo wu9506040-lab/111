@@ -495,7 +495,8 @@ def update_autonomy_policy_fields(
     *,
     updated_at: str,
 ) -> int:
-    allowed = {str(r[1]) for r in conn.execute("PRAGMA table_info(autonomy_policy)").fetchall()} - {"id"}
+    from backend.app.db.adapter import table_columns
+    allowed = set(table_columns(conn, "autonomy_policy")) - {"id"}
     clean_cols = [str(k) for k in fields.keys()]
     invalid = [c for c in clean_cols if c not in allowed]
     if invalid:
@@ -549,7 +550,8 @@ def update_auto_plan_schedule_fields(
     *,
     updated_at: str,
 ) -> int:
-    allowed = {str(r[1]) for r in conn.execute("PRAGMA table_info(auto_plan_schedule)").fetchall()} - {"id"}
+    from backend.app.db.adapter import table_columns
+    allowed = set(table_columns(conn, "auto_plan_schedule")) - {"id"}
     clean_cols = [str(k) for k in fields.keys()]
     invalid = [c for c in clean_cols if c not in allowed]
     if invalid:

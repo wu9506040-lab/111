@@ -2,14 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiGet, apiPost } from '../api/client';
 import type { LocalUser, ToastItem } from './appTypes';
 
-const GOVERNANCE_ROUTE = '/governance';
-
-/** 兼容历史账号数据：治理中心入口对所有岗位开放，缺失时前端补齐，避免被路由守卫误拦。 */
-function withGovernanceRoute(user: LocalUser): LocalUser {
-  const routes = user.allowed_routes || [];
-  if (routes.includes(GOVERNANCE_ROUTE)) return user;
-  return { ...user, allowed_routes: [...routes, GOVERNANCE_ROUTE] };
-}
+// 路由权限完全由后端 /auth/me 与 /auth/login 权威下发，前端严禁硬注入 /governance（P0 #141）
 
 export function useAuthSlice(
   refreshAll: () => void,
@@ -34,7 +27,10 @@ export function useAuthSlice(
         const me = await apiGet<LocalUser & { authenticated?: boolean }>('/auth/me');
         if (!alive) return;
         if (me && me.authenticated) {
-          setCurrentUser(withGovernanceRoute(me));
+          setCurrentUser({
+            ...me,
+            allowed_routes: Array.isArray(me.allowed_routes) && me.allowed_routes.length ? me.allowed_routes : ['/'],
+          });
         }
         // 未登录 / 401 / 异常：保持默认访客只读降级态，不自动登录、不调用免密切换。
       } catch {
@@ -52,13 +48,13 @@ export function useAuthSlice(
   const loginUser = useCallback(async (username: string, password: string) => {
     const res = await apiPost<LocalUser & { token: string }>('/auth/login', { username, password });
     if (res.token) window.localStorage.setItem('platform_auth_token', res.token);
-    setCurrentUser(withGovernanceRoute({
+    setCurrentUser({
       user_id: res.user_id,
       username: res.username,
       display_name: res.display_name,
       role: res.role,
-      allowed_routes: res.allowed_routes,
-    }));
+      allowed_routes: Array.isArray(res.allowed_routes) && res.allowed_routes.length ? res.allowed_routes : ['/'],
+    });
     refreshAll();
     setToasts((prev) => [
       ...prev.slice(-3),
@@ -69,7 +65,8 @@ export function useAuthSlice(
   const canAct = useCallback(
     (allowedRoles: string[]) => {
       if (!allowedRoles.length) return true;
-      const r = currentUser?.role || '管理层';
+      const r = (currentUser?.role || '').trim();
+      if (!r || r === '访客') return false;
       return r === '管理层' || allowedRoles.includes(r);
     },
     [currentUser],

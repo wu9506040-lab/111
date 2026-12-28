@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_APS_WRITE,
     ROLE_SOP_WRITE,
     require_authenticated_in_production,
@@ -128,7 +129,7 @@ def aps_apply_recommendation(
                     conn,
                     rec_id=body.rec_id,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     horizon_days=body.horizon_days,
                 )
             )
@@ -159,7 +160,7 @@ def aps_recompute_v3(
                     factory=body.factory,
                     horizon_days=body.horizon_days,
                     mode=body.mode,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -179,7 +180,7 @@ def aps_optimize_sequence_v3(
                     conn,
                     factory=body.factory,
                     horizon_days=body.horizon_days,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -196,7 +197,7 @@ def aps_sync_mes_v3(
             aps.sync_aps_to_mes(
                 conn,
                 factory=body.factory,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
             )
         )
 
@@ -263,7 +264,7 @@ def aps_select_plan(
 ) -> Any:
     try:
         with db_session() as conn:
-            return ok(aps.select_aps_plan(conn, body.plan_id, actor=body.actor))
+            return ok(aps.select_aps_plan(conn, body.plan_id, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("APS_PLAN_ERROR", str(exc), 422)
 
@@ -294,7 +295,7 @@ def aps_urgent_commit(
                     qty=body.qty,
                     due_date=body.due_date,
                     option_id=body.option_id,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -326,7 +327,7 @@ def aps_learn_manual_rule(
                     line_code=body.line_code,
                     buffer_hours=body.buffer_hours,
                     note_text=body.note_text,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -346,7 +347,7 @@ def aps_toggle_factory_rule(
                     conn,
                     rule_id=rule_id,
                     enabled=body.enabled,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -374,7 +375,7 @@ def aps_orchestration_update_operator(
                     is_enabled=body.is_enabled,
                     seq_order=body.seq_order,
                     params=body.params,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -394,7 +395,7 @@ def aps_orchestration_save_playbook(
                     name=body.name,
                     description=body.description,
                     operator_overrides=body.operator_overrides,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -416,7 +417,7 @@ def aps_orchestration_run(
                     factory=body.factory,
                     horizon_days=body.horizon_days,
                     start_date=body.start_date,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -439,7 +440,7 @@ def aps_orchestration_review_draft(
                     feedback_text=body.feedback_text,
                     save_as_kb_rule=body.save_as_kb_rule,
                     reorchestrate=body.reorchestrate,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -511,9 +512,9 @@ def api_toggle_load_profile(
         from backend.app.services.aps_enterprise_constraints import preview_peak_stress_branch, toggle_peak_stress_mode
     with db_session() as conn:
         if req.enable and req.preview_only:
-            res = preview_peak_stress_branch(conn, actor=req.actor)
+            res = preview_peak_stress_branch(conn, actor=trusted_actor_name(_user))
             return ok(res, "已生成旺季满载压测预览分支（正式库工单未修改）")
-        res = toggle_peak_stress_mode(conn, enable=req.enable, actor=req.actor)
+        res = toggle_peak_stress_mode(conn, enable=req.enable, actor=trusted_actor_name(_user))
         try:
             from app.db.cache import bump_write_version as _bwv
         except ImportError:

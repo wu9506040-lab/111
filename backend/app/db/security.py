@@ -93,37 +93,91 @@ def decrypt_secret(stored: str) -> str:
 DEFAULT_TOKEN_TTL_SEC = 86400  # 24 小时会话有效期
 
 
-def issue_session_token(user_id: str, username: str, role: str, *, ttl_sec: int = DEFAULT_TOKEN_TTL_SEC) -> str:
+def issue_session_token(
+    user_id: str,
+    username: str,
+    role: str,
+    *,
+    ttl_sec: int = DEFAULT_TOKEN_TTL_SEC,
+    token_version: int = 1,
+) -> str:
     exp_ts = int(time.time()) + max(60, int(ttl_sec))
-    payload = f"{user_id}|{username}|{role}|{exp_ts}"
+    tv = max(1, int(token_version))
+    payload = f"{user_id}|{username}|{role}|{exp_ts}|{tv}"
     sig = hmac.new(_get_master_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
     raw = f"{payload}|{sig}".encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii")
 
 
-def verify_session_token(token: str) -> dict[str, str] | None:
+def verify_session_token(token: str) -> dict[str, Any] | None:
+    """严格校验带过期时间与版本号的会话令牌，永久禁用无过期时间的旧版 4 段 Token。"""
     try:
         decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
         parts = decoded.split("|")
+        if len(parts) == 6:
+            uid, uname, role, exp_str, tv_str, sig = parts
+            if int(exp_str) < int(time.time()):
+                return None
+            expected = hmac.new(
+                _get_master_key(),
+                f"{uid}|{uname}|{role}|{exp_str}|{tv_str}".encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()[:24]
+            if not hmac.compare_digest(sig, expected):
+                return None
+            return {"user_id": uid, "username": uname, "role": role, "token_version": int(tv_str)}
         if len(parts) == 5:
             uid, uname, role, exp_str, sig = parts
             if int(exp_str) < int(time.time()):
                 return None
-            expected = hmac.new(_get_master_key(), f"{uid}|{uname}|{role}|{exp_str}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+            expected = hmac.new(
+                _get_master_key(),
+                f"{uid}|{uname}|{role}|{exp_str}".encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()[:24]
             if not hmac.compare_digest(sig, expected):
                 return None
-            return {"user_id": uid, "username": uname, "role": role}
-        # 向后兼容旧版 4 段 Token
-        if len(parts) == 4:
-            uid, uname, role, sig = parts
-            expected = hmac.new(_get_master_key(), f"{uid}|{uname}|{role}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
-            if not hmac.compare_digest(sig, expected):
-                return None
-            return {"user_id": uid, "username": uname, "role": role}
+            return {"user_id": uid, "username": uname, "role": role, "token_version": 1}
         return None
     except Exception as _exc:
         _LOG.debug("fallback after error in db/security.py:124: %s", _exc)
         return None
+
+
+def _user_has_token_version_col(conn: sqlite3.Connection) -> bool:
+    try:
+        from backend.app.db.adapter import column_exists
+
+        return column_exists(conn, "local_users", "token_version")
+    except Exception as _exc:
+        _LOG.debug("fallback after error in db/security.py token_version check: %s", _exc)
+        return False
+
+
+def get_user_token_version(conn: sqlite3.Connection, user_id: str) -> tuple[bool, int]:
+    """返回 (is_active, token_version)。若账号不存在返回 (True, 1) 以兼容纯内存单测夹具。"""
+    try:
+        has_tv = _user_has_token_version_col(conn)
+        sel = "is_active, COALESCE(token_version, 1) AS token_version" if has_tv else "is_active, 1 AS token_version"
+        row = conn.execute(f"SELECT {sel} FROM local_users WHERE user_id = ?", (user_id,)).fetchone()
+        if row is None:
+            return (True, 1)
+        return (bool(int(row["is_active"] or 0)), int(row["token_version"] or 1))
+    except Exception as _exc:
+        _LOG.debug("get_user_token_version fallback: %s", _exc)
+        return (True, 1)
+
+
+def revoke_user_tokens(conn: sqlite3.Connection, user_id: str) -> int:
+    """递增指定账号的 token_version，立即吊销其所有历史已签发会话令牌。"""
+    if not _user_has_token_version_col(conn):
+        return 1
+    conn.execute(
+        "UPDATE local_users SET token_version = COALESCE(token_version, 1) + 1 WHERE user_id = ?",
+        (user_id,),
+    )
+    row = conn.execute("SELECT COALESCE(token_version, 1) AS tv FROM local_users WHERE user_id = ?", (user_id,)).fetchone()
+    return int(row["tv"]) if row else 1
 
 
 ROLE_ALLOWED_ROUTES: dict[str, list[str]] = {
@@ -146,10 +200,8 @@ def hash_password(password: str, salt: str | None = None) -> str:
 def verify_password(password: str, stored_hash: str) -> bool:
     stored = str(stored_hash or "")
     if stored == "local-auth":
-        # 生产环境严禁 local-auth 明文默认密码分支（WP-D8）
-        if get_settings().platform_env == "production":
-            return False
-        return password in ("123456", "admin123", "local-auth")
+        # 全环境彻底禁止 local-auth 弱口令后门分支（P0 #071）
+        return False
     if stored.startswith("pbkdf2_sha256$"):
         parts = stored.split("$", 2)
         if len(parts) != 3:
@@ -240,6 +292,8 @@ def update_local_user(
         "UPDATE local_users SET display_name = ?, role = ?, is_active = ? WHERE user_id = ?",
         (new_name, new_role, new_active, user_id),
     )
+    if new_active == 0 or new_role != str(row["role"]):
+        revoke_user_tokens(conn, user_id)
     append_audit(conn, actor=actor, action_type="修改用户账号", target_obj=user_id, before_val=str(row["role"]), after_val=f"role={new_role} active={new_active}", approval_status="已生效", notes="WP-D8 用户管理")
     return {"user_id": user_id, "username": str(row["username"]), "display_name": new_name, "role": new_role, "is_active": bool(new_active)}
 
@@ -266,6 +320,7 @@ def change_user_password(
         conn.execute("UPDATE local_users SET password_hash = ?, must_change_password = 0 WHERE user_id = ?", (new_hash, str(row["user_id"])))
     else:
         conn.execute("UPDATE local_users SET password_hash = ? WHERE user_id = ?", (new_hash, str(row["user_id"])))
+    revoke_user_tokens(conn, str(row["user_id"]))
     append_audit(conn, actor=actor, action_type="修改用户密码", target_obj=username.strip(), before_val="***", after_val="pbkdf2_v2", approval_status="已生效", notes="WP-D8 首登/自助改密")
     return {"changed": True, "username": username.strip(), "must_change_password": False}
 
@@ -279,7 +334,8 @@ def login_local_user(conn: sqlite3.Connection, *, username: str, password: str) 
     if row is None or not verify_password(password, str(row["password_hash"] or "")):
         raise ValueError("账号或密码错误")
     role = str(row["role"])
-    token = issue_session_token(str(row["user_id"]), str(row["username"]), role)
+    _, tv = get_user_token_version(conn, str(row["user_id"]))
+    token = issue_session_token(str(row["user_id"]), str(row["username"]), role, token_version=tv)
     append_audit(
         conn,
         actor=str(row["display_name"]),
@@ -309,7 +365,8 @@ def switch_local_user(conn: sqlite3.Connection, *, username: str) -> dict[str, A
     if row is None:
         raise ValueError(f"未找到有效本地账号：{username}")
     role = str(row["role"])
-    token = issue_session_token(str(row["user_id"]), str(row["username"]), role)
+    _, tv = get_user_token_version(conn, str(row["user_id"]))
+    token = issue_session_token(str(row["user_id"]), str(row["username"]), role, token_version=tv)
     append_audit(
         conn,
         actor=str(row["display_name"]),

@@ -1071,7 +1071,7 @@ def record_quarantine_row(
     """统一脏数据隔离落库：写入治理中心隔离队列，同一问题指纹幂等覆盖不重复膨胀。"""
     ensure_quarantine_table(conn)
     ts = now_iso()
-    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(gov_quarantine)").fetchall()}
+    cols = set(__import__("backend.app.db.adapter", fromlist=["table_columns"]).table_columns(conn, "gov_quarantine"))
     has_ext = "raw_json" in cols
     from backend.app.db.repositories import platform_ops_repo as _ops_repo
     _ops_repo.upsert_quarantine_item(

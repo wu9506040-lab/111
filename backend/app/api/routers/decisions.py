@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, File, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_ADMIN,
     ROLE_ALL_OPERATORS,
     ROLE_DATA_WRITE,
@@ -136,7 +137,7 @@ def weather_refresh(
 ) -> Any:
     eff_fac = (body.factory if body else factory) or "all"
     eff_via_branch = body.via_branch if body is not None else via_branch
-    eff_actor = (body.actor if body else None) or str(_user.get("display_name") or "计划主管")
+    eff_actor = (trusted_actor_name(_user) if body else None) or str(_user.get("display_name") or "计划主管")
     try:
         with db_session() as conn:
             if eff_via_branch:
@@ -234,7 +235,7 @@ def update_shared_policy_api(
     try:
         merged_patch = {**(body.updates or {}), **(body.patch or {})}
         with db_session() as conn:
-            return ok(planning_policy.update_shared_policy(conn, patch=merged_patch, actor=body.actor))
+            return ok(planning_policy.update_shared_policy(conn, patch=merged_patch, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("POLICY_UPDATE_ERROR", str(exc), 422)
 
@@ -252,7 +253,7 @@ def apply_shared_policy_template_api(
                 planning_policy.apply_industry_template(
                     conn,
                     template_code=body.template_code,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -285,7 +286,7 @@ def answer_clarification_api(
                     clarification_id=clarification_id,
                     answer_value=body.answer_value,
                     ignore=body.ignore,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -324,7 +325,7 @@ def update_auto_plan_schedule_api(
                 remind_before_auto_merge_minutes=body.remind_before_auto_merge_minutes,
                 escalate_after_minutes=body.escalate_after_minutes,
                 escalate_target_role=body.escalate_target_role,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
             )
         )
 
@@ -340,7 +341,7 @@ def run_auto_plan_api(
                 conn,
                 factory=body.factory,
                 trigger_source=body.trigger_source,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
             )
         )
 
@@ -364,7 +365,7 @@ def parse_rule_doc_text_api(
                     filename=body.filename,
                     raw_text=body.raw_text,
                     auto_apply=body.auto_apply,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:

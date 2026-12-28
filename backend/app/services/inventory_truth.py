@@ -718,3 +718,25 @@ def scan_near_expiry_branches(
         "items": near_items,
         "branch_id": branch_id,
     }
+
+
+def load_qms_blocked_skus_fail_closed(conn: Any, *, factory: str = "all") -> tuple[dict[str, str], bool, str]:
+    """MRP 净需求 QMS 质量隔离检查（P0 #006 故障关闭）：仅缺失表时降级警告，其他异常一律返回 fail-closed 标记。"""
+    blocked: dict[str, str] = {}
+    try:
+        kit = evaluate_wo_kitting(conn, factory=factory)
+        for wo in (kit.get("work_orders") or []):
+            if wo.get("qms_blocked"):
+                sid = str(wo.get("sku_id") or "")
+                if sid:
+                    blocked[sid] = str(wo.get("block_reason") or "关联物料处于 QMS 质量隔离")
+        return blocked, False, ""
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            _LOG.warning("MRP QMS quality check skipped due to missing table: %s", exc)
+            return {}, False, ""
+        _LOG.error("MRP QMS quality isolation check failed (fail-closed): %s", exc, exc_info=True)
+        return {}, True, f"QMS 质量隔离校验异常，需人工复核：{exc}"
+    except Exception as exc:
+        _LOG.error("MRP QMS quality isolation check failed (fail-closed): %s", exc, exc_info=True)
+        return {}, True, f"QMS 质量隔离校验异常，需人工复核：{exc}"

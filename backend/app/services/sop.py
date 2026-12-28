@@ -406,7 +406,7 @@ def adopt_sop_advice(conn: sqlite3.Connection, advice_id: str, *, actor: str = "
 
 def _sku_econ_map(conn: sqlite3.Connection) -> dict[str, tuple[float, float]]:
     """读取 SKU 单价与单位成本（与经营总览同源，缺列时给食品饮料合理默认值）。"""
-    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(skus)").fetchall()}
+    cols = set(__import__("backend.app.db.adapter", fromlist=["table_columns"]).table_columns(conn, "skus"))
     has_price = "unit_price" in cols and "unit_cost" in cols
     out: dict[str, tuple[float, float]] = {}
     if has_price:

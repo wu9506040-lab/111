@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, Query
 from pydantic import BaseModel, Field
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_ALL_OPERATORS,
     ROLE_DATA_OR_DEMAND,
     ROLE_DATA_WRITE,
@@ -74,8 +75,8 @@ def governance_resolve_quarantine(
     try:
         with db_session() as conn:
             if body.action == "fix" and body.fields:
-                return ok(config_center.fix_quarantine_item(conn, item_id=item_id, fields=body.fields, actor=body.actor))
-            return ok(governance_center_service.resolve_quarantine(conn, item_id, body.action, actor=body.actor))
+                return ok(config_center.fix_quarantine_item(conn, item_id=item_id, fields=body.fields, actor=trusted_actor_name(_user)))
+            return ok(governance_center_service.resolve_quarantine(conn, item_id, body.action, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("QUARANTINE_ERROR", str(exc), 422)
 
@@ -87,7 +88,7 @@ def governance_update_policy(
 ) -> Any:
     try:
         with db_session() as conn:
-            return ok(governance_center_service.update_policy(conn, body.policy_key, body.value_num, actor=body.actor))
+            return ok(governance_center_service.update_policy(conn, body.policy_key, body.value_num, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("POLICY_ERROR", str(exc), 422)
 
@@ -100,7 +101,7 @@ def governance_set_flag(
 ) -> Any:
     try:
         with db_session() as conn:
-            return ok(governance_center_service.set_flag(conn, flag_key, body.enabled, actor=body.actor))
+            return ok(governance_center_service.set_flag(conn, flag_key, body.enabled, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("FLAG_ERROR", str(exc), 422)
 
@@ -145,7 +146,7 @@ def governance_create_change_request(
                     scenario=body.scenario,
                     scope=body.scope,
                     kpi_preview=body.kpi_preview,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     note=body.note,
                     cr_no=body.cr_no,
                     kind=body.kind,
@@ -160,7 +161,7 @@ def governance_create_change_request(
 @router.post("/governance/change-requests/{cr_no}/approve")
 def governance_approve_change_request(cr_no: str, body: ConfigDecisionReq | None = None, _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员"))) -> Any:
     try:
-        actor = (body.actor if body else "企业管理员") or "企业管理员"
+        actor = (trusted_actor_name(_user) if body else "企业管理员") or "企业管理员"
         with db_session() as conn:
             return ok(config_center.approve_change_request(conn, cr_no, actor=actor))
     except ValueError as exc:
@@ -170,7 +171,7 @@ def governance_approve_change_request(cr_no: str, body: ConfigDecisionReq | None
 @router.post("/governance/change-requests/{cr_no}/reject")
 def governance_reject_change_request(cr_no: str, body: ConfigDecisionReq | None = None, _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员"))) -> Any:
     try:
-        actor = (body.actor if body else "企业管理员") or "企业管理员"
+        actor = (trusted_actor_name(_user) if body else "企业管理员") or "企业管理员"
         reason = (body.reason if body else "") or ""
         with db_session() as conn:
             return ok(config_center.reject_change_request(conn, cr_no, actor=actor, reason=reason))

@@ -66,16 +66,12 @@ def get_conn_db_key(conn: Any) -> str:
 
 
 def is_readonly_conn(conn: Any) -> bool:
-    """检测 SQLite 连接是否处于 PRAGMA query_only=ON 只读模式。"""
+    """跨方言检测连接是否处于物理只读模式（委托给 adapter.is_readonly_conn）。"""
     if conn is None:
         return False
-    if getattr(conn, "dialect", "sqlite") == "postgresql":
-        return False
-    try:
-        row = conn.execute("PRAGMA query_only").fetchone()
-        return bool(row is not None and int(row[0] or 0) == 1)
-    except Exception:
-        return False
+    from backend.app.db.adapter import is_readonly_conn as _adapter_is_ro
+
+    return _adapter_is_ro(conn)
 
 
 def _get_redis_client() -> Any:

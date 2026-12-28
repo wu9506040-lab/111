@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_ALL_OPERATORS,
     require_authenticated,
     require_roles,
@@ -113,7 +114,7 @@ def upsert_connector_api(
                     target_table=body.target_table,
                     schedule_cron=body.schedule_cron,
                     is_enabled=body.is_enabled,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -134,7 +135,7 @@ def connector_pull_api(
                     connector_id,
                     dry_run=body.dry_run,
                     mock_payload=body.mock_payload,
-                    actor=str(user.get("display_name") or body.actor),
+                    actor=str(user.get("display_name") or trusted_actor_name(user)),
                 )
             )
     except ValueError as exc:
@@ -149,7 +150,7 @@ def sync_connector_api(
 ) -> Any:
     try:
         with db_session() as conn:
-            return ok(connectors.sync_connector(conn, connector_id=connector_id, dry_run=body.dry_run, actor=body.actor))
+            return ok(connectors.sync_connector(conn, connector_id=connector_id, dry_run=body.dry_run, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("CONNECTOR_SYNC_ERROR", str(exc), 422)
 
@@ -372,7 +373,7 @@ def update_external_kb_source_api(
                     fallback_rrf_threshold=body.fallback_rrf_threshold,
                     auto_distill_enabled=body.auto_distill_enabled,
                     is_enabled=body.is_enabled,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:

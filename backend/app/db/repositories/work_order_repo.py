@@ -16,7 +16,9 @@ from typing import Any, Mapping, Sequence
 
 
 def _table_columns(conn: sqlite3.Connection, table_name: str = "work_orders") -> set[str]:
-    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+    from backend.app.db.adapter import table_columns
+
+    return set(table_columns(conn, table_name))
 
 
 def _validate_cols(

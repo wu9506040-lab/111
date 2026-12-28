@@ -1045,10 +1045,7 @@ def upsert_consensus(
         raise ValueError("请填写调整原因码与原因说明（原因必填，KB-008）")
     new_q = max(0.0, round(float(consensus_qty), 1))
 
-    # 保证 sop_consensus 具备独立人工调整列（向后兼容：老库幂等补列），人工调整独立成行，不揉进活动增量
-    _consensus_cols = {r[1] for r in conn.execute("PRAGMA table_info(sop_consensus)").fetchall()}
-    if "manual_adj_qty" not in _consensus_cols:
-        conn.execute("ALTER TABLE sop_consensus ADD COLUMN manual_adj_qty REAL NOT NULL DEFAULT 0.0")
+    # manual_adj_qty 列已由 migrations.py 统一管理，业务写路径不再执行运行期 PRAGMA/ALTER TABLE
 
     if sid and sid != "ALL":
         srow = conn.execute("SELECT sku_id, sku_name FROM skus WHERE sku_id = ?", (sid,)).fetchone()
@@ -1383,9 +1380,7 @@ def bulk_adjust_demand(
     board_sync = get_consensus_board(conn, version=ver, horizon_weeks=12)
     block_by_ws = {str(b["week_start"]): b for b in board_sync.get("blocks", [])}
     row_by_ws = {str(m["week_start"]): m for m in board_sync.get("matrix", [])}
-    _cols_sc = {r[1] for r in conn.execute("PRAGMA table_info(sop_consensus)").fetchall()}
-    if "manual_adj_qty" not in _cols_sc:
-        conn.execute("ALTER TABLE sop_consensus ADD COLUMN manual_adj_qty REAL NOT NULL DEFAULT 0.0")
+    # manual_adj_qty 列由 migrations.py 统一保障
     for ws in target_weeks:
         existing_all = conn.execute(
             "SELECT 1 FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'",
@@ -1442,9 +1437,7 @@ def _sync_all_consensus_rows(
     """单写者刷新 sop_consensus 的集团 ALL 汇总行。"""
     block_by_ws = {str(b["week_start"]): b for b in board_sync.get("blocks", [])}
     row_by_ws = {str(m["week_start"]): m for m in board_sync.get("matrix", [])}
-    _cols_sc = {r[1] for r in conn.execute("PRAGMA table_info(sop_consensus)").fetchall()}
-    if "manual_adj_qty" not in _cols_sc:
-        conn.execute("ALTER TABLE sop_consensus ADD COLUMN manual_adj_qty REAL NOT NULL DEFAULT 0.0")
+    # manual_adj_qty 列由 migrations.py 统一保障
     for ws in wk_set:
         existing_all = conn.execute(
             "SELECT 1 FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'",

@@ -168,12 +168,9 @@ def _compute_cockpit_overview(
         fc_by_wk[str(r["week_start"])]["cur"] += float(r["current_qty"] or 0.0)
 
     # 3) 未来有效产能与设计产能按周聚合（先保证物理产能层级不变量：设计最大产能 ≥ 有效产能；只读连接跳过写库）
-    _is_ro = False
-    try:
-        _qr = conn.execute("PRAGMA query_only").fetchone()
-        _is_ro = _qr is not None and int(_qr[0] or 0) == 1
-    except Exception:
-        _is_ro = False
+    from backend.app.db.adapter import is_readonly_conn
+
+    _is_ro = is_readonly_conn(conn)
     try:
         if not _is_ro:
             conn.execute(

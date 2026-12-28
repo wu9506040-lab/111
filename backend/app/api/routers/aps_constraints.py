@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_APS_WRITE,
     require_roles,
 )
@@ -39,7 +40,7 @@ def api_apply_alt_bom_unlock(
                 mo_id=req.mo_id,
                 primary_material_id=req.primary_material_id,
                 alt_material_id=req.alt_material_id,
-                actor=req.actor,
+                actor=trusted_actor_name(_user),
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

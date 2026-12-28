@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from pydantic import BaseModel
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_ALL_OPERATORS,
     ROLE_SOP_WRITE,
     require_roles,
@@ -114,7 +115,7 @@ def executive_sandbox_apply_api(
                 factory=body.factory,
                 focus_month=body.focus_month,
                 horizon_days=body.horizon_days,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
             )
         )
 
@@ -150,7 +151,7 @@ def apply_decision_option_api(
                     conn,
                     option_id=body.option_id,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -301,7 +302,7 @@ def sim_recompute_api(
                 strategies=body.strategies,
                 aps_overrides=body.aps_overrides,
                 factory=body.factory,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
                 parsed_by=body.parsed_by,
             )
         )
@@ -327,6 +328,6 @@ def sim_publish_api(
                 maint_blocks=body.maint_blocks,
                 selected_change_ids=body.selected_change_ids,
                 strategies=body.strategies,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
             )
         )

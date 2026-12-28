@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_DATA_OR_DEMAND,
     ROLE_DATA_WRITE,
     ROLE_DEMAND_WRITE,
@@ -106,7 +107,7 @@ def profile_update(
                     manual_notes=body.manual_notes,
                     risk_explanation=body.risk_explanation,
                     tags=body.tags,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     reason=body.reason,
                 )
             )
@@ -158,7 +159,7 @@ def ingestion_commit(
                     skip_anomalies=body.skip_anomalies,
                     save_recipe=body.save_recipe,
                     recipe_name=body.recipe_name,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:

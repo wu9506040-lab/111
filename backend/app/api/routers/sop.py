@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, Query
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_SOP_WRITE,
     require_authenticated_in_production,
     require_roles,
@@ -123,7 +124,7 @@ def sop_update_safety_stock(
                         "auto_generate_wo": body.auto_generate_wo,
                     },
                     source="planner",
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     precision="fast",
                 )
                 return ok({
@@ -143,7 +144,7 @@ def sop_update_safety_stock(
                     target_days=body.target_days,
                     reason=body.reason,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     effective_from=body.effective_from,
                     effective_to=body.effective_to,
                     auto_generate_wo=body.auto_generate_wo,
@@ -179,7 +180,7 @@ def sop_bulk_update_safety_stock(
                         "factory": body.factory,
                     },
                     source="planner",
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     precision="fast",
                 )
                 return ok({
@@ -202,7 +203,7 @@ def sop_bulk_update_safety_stock(
                     effective_to=body.effective_to,
                     reason=body.reason,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -281,7 +282,7 @@ def sop_drp_approve(
                 sop.approve_drp_proposals(
                     conn,
                     proposal_ids=body.proposal_ids,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     factory=body.factory,
                     note=body.note,
                 )
@@ -305,7 +306,7 @@ def sop_override_material_safety(
                     new_eta_date=body.new_eta_date,
                     reason=body.reason,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -320,7 +321,7 @@ def sop_toggle_alternate(
 ) -> Any:
     try:
         with db_session() as conn:
-            return ok(sop.toggle_material_alternate(conn, material_id, enabled=body.enabled, actor=body.actor))
+            return ok(sop.toggle_material_alternate(conn, material_id, enabled=body.enabled, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("ALTERNATE_NOT_FOUND", str(exc), 404)
 
@@ -331,7 +332,7 @@ def sop_select_scenario(
     _user: dict[str, Any] = Depends(require_roles(*ROLE_SOP_WRITE)),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        return ok(sop.select_sop_scenario(conn, body.scenario_name, actor=body.actor))
+        return ok(sop.select_sop_scenario(conn, body.scenario_name, actor=trusted_actor_name(_user)))
 
 
 @router.post("/sop/advices/{advice_id}/adopt")
@@ -342,7 +343,7 @@ def sop_adopt_advice(
 ) -> Any:
     try:
         with db_session() as conn:
-            return ok(sop.adopt_sop_advice(conn, advice_id, actor=body.actor))
+            return ok(sop.adopt_sop_advice(conn, advice_id, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("SOP_ADVICE_NOT_FOUND", str(exc), 404)
 
@@ -371,7 +372,7 @@ def sop_mps_commit(
                     version=body.version,
                     factory=body.factory,
                     horizon_weeks=body.horizon_weeks,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -437,7 +438,7 @@ def sop_inventory_params_update(
                     moq_qty=body.moq_qty,
                     max_stock_days=body.max_stock_days,
                     transfer_floor_days=body.transfer_floor_days,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:

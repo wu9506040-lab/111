@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_DEMAND_WRITE,
     require_authenticated_in_production,
     require_roles,
@@ -127,7 +128,7 @@ def demand_event_update(
                     event_type=body.event_type,
                     reason=body.reason,
                     weekly_deltas=body.weekly_deltas,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     auto_adopt=body.auto_adopt,
                 )
             )
@@ -164,7 +165,7 @@ def demand_event_decision(
                     conn,
                     event_id=event_id,
                     decision=body.decision,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     notes=body.notes,
                 )
             )
@@ -193,7 +194,7 @@ def demand_orchestration_update_operator(
                     is_enabled=body.is_enabled,
                     seq_order=body.seq_order,
                     params=body.params,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -213,7 +214,7 @@ def demand_orchestration_save_playbook(
                     name=body.name,
                     description=body.description,
                     operator_overrides=body.operator_overrides,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -233,7 +234,7 @@ def demand_orchestration_run(
                     playbook_id=body.playbook_id,
                     user_intent=body.user_intent,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -256,7 +257,7 @@ def demand_orchestration_review_draft(
                     feedback_text=body.feedback_text,
                     save_as_kb_rule=body.save_as_kb_rule,
                     reorchestrate=body.reorchestrate,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -283,7 +284,7 @@ def api_v1415_fva_adopt_ai(
     from backend.app.services import fva_audit as fva_svc
 
     try:
-        actor = str(user.get("display_name") or body.actor or "需求计划主管")
+        actor = str(user.get("display_name") or trusted_actor_name(user))
         with db_session() as conn:
             return ok(fva_svc.adopt_ai_for_sku(conn, sku_id=body.sku_id, actor=actor))
     except ValueError as exc:

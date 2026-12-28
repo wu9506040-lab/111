@@ -9,6 +9,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_ALL_OPERATORS,
     ROLE_SOP_WRITE,
     require_authenticated,
@@ -179,7 +180,7 @@ def rollback_snapshot_api(
 ) -> Any:
     try:
         with db_session() as conn:
-            return ok(snapshots.rollback_snapshot(conn, snapshot_id=snapshot_id, actor=body.actor))
+            return ok(snapshots.rollback_snapshot(conn, snapshot_id=snapshot_id, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("ROLLBACK_ERROR", str(exc), 422)
 
@@ -289,6 +290,14 @@ def auth_login_api(body: LoginReq) -> Any:
             return ok(security.login_local_user(conn, username=body.username, password=body.password))
     except ValueError as exc:
         return err("AUTH_LOGIN_ERROR", str(exc), 401)
+
+
+@router.post("/auth/logout")
+def auth_logout(user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS))) -> dict[str, Any]:
+    """显式登出并递增 token_version，立即吊销当前账号所有已签发会话令牌（P0 #070）。"""
+    with db_session() as conn:
+        new_tv = security.revoke_user_tokens(conn, str(user["user_id"]))
+    return {"status": "ok", "data": {"logged_out": True, "token_version": new_tv}}
 
 
 @router.post("/auth/switch")
@@ -447,7 +456,7 @@ def update_alert_rules_api(
                 forecast_drift_pct=body.forecast_drift_pct,
                 notify_material_shortage=body.notify_material_shortage,
                 notify_data_anomaly=body.notify_data_anomaly,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
             )
         )
 
@@ -481,7 +490,7 @@ def onboarding_apply_api(
                 autonomy_mode=body.autonomy_mode,
                 run_initial_plan=body.run_initial_plan,
                 current_step=body.current_step,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
             )
         )
 

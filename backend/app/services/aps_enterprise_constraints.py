@@ -47,12 +47,10 @@ def ensure_v13_tables(conn: Any, *, seed_demo: bool | None = None) -> None:
 
     blank 模式下默认仅建表不插任何业务/演示行；仅当 seed_demo=True 或 demo 模式时写入演示样例。
     """
-    try:
-        qrow = conn.execute("PRAGMA query_only").fetchone()
-        if qrow is not None and int(qrow[0] or 0) == 1:
-            return
-    except Exception as _exc:
-        _LOG.debug("ignored non-fatal error in services/aps_enterprise_constraints.py:52: %s", _exc)
+    from backend.app.db.adapter import is_readonly_conn
+
+    if is_readonly_conn(conn):
+        return
     from backend.app.config import get_settings
 
     should_seed_demo = (get_settings().bootstrap_mode != "blank") if seed_demo is None else bool(seed_demo)

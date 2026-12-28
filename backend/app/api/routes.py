@@ -6,8 +6,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from backend.app.api.auth_guard import require_global_api_auth
 from backend.app.api.routers import ALL_DOMAIN_ROUTERS
 from backend.app.api.routers._common import (
     _call_with_supported_kwargs,
@@ -17,7 +18,7 @@ from backend.app.api.routers._common import (
     _validate_warehouse,
 )
 
-router = APIRouter(prefix="/api/v1")
+router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_global_api_auth)])
 
 for _sub_router in ALL_DOMAIN_ROUTERS:
     router.include_router(_sub_router)

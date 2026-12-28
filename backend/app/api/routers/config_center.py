@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from backend.app.agent import llm_client
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_DATA_OR_DEMAND,
     ROLE_DATA_WRITE,
     require_authenticated,
@@ -62,7 +63,7 @@ def config_center_update_process(
                     default_rate=body.default_rate,
                     process_eff_factor=body.process_eff_factor,
                     notes=body.notes,
-                    actor=body.actor or str(_user.get("display_name") or "工艺工程师"),
+                    actor=trusted_actor_name(_user) or str(_user.get("display_name") or "工艺工程师"),
                 )
             )
     except ValueError as exc:
@@ -96,7 +97,7 @@ def config_center_upsert_sku_line_rate(
                     manual_rate_override=body.manual_rate_override,
                     is_primary=body.is_primary,
                     is_enabled=body.is_enabled,
-                    actor=body.actor or str(_user.get("display_name") or "工艺工程师"),
+                    actor=trusted_actor_name(_user) or str(_user.get("display_name") or "工艺工程师"),
                 )
             )
     except ValueError as exc:
@@ -124,7 +125,7 @@ def config_center_update_rules(
             if body.mode == "pending":
                 cr = config_center.create_config_change_request(
                     conn, kind="policy", patch=body.updates, scenario=body.note or "计划规则变更",
-                    actor=body.actor, note=body.note,
+                    actor=trusted_actor_name(_user), note=body.note,
                 )
                 return ok({"mode": "pending", "change_request": cr, "policy": planning_policy.get_shared_policy(conn)["policy"]})
             before = planning_policy.get_shared_policy(conn)["policy"]
@@ -132,7 +133,7 @@ def config_center_update_rules(
             diff = config_center.policy_diff(before, updated)
             if not diff:
                 return err("CONFIG_RULES_NOOP", "没有检测到任何规则差异", 422)
-            res = planning_policy.update_shared_policy(conn, patch=dict(body.updates), actor=body.actor)
+            res = planning_policy.update_shared_policy(conn, patch=dict(body.updates), actor=trusted_actor_name(_user))
             return ok({"mode": "immediate", "policy": res["policy"], "diff": diff, "change_request": None})
     except ValueError as exc:
         return err("CONFIG_RULES_ERROR", str(exc), 422)
@@ -152,13 +153,13 @@ def config_center_apply_preset(
             patch = {k: v for k, v in default_pol.items() if k not in ("template_code", "template_name")}
             if body.mode == "pending":
                 cr = config_center.create_config_change_request(
-                    conn, kind="policy", patch=patch, scenario="一键回填开箱默认规则", actor=body.actor, note=body.actor,
+                    conn, kind="policy", patch=patch, scenario="一键回填开箱默认规则", actor=trusted_actor_name(_user), note=trusted_actor_name(_user),
                 )
                 return ok({"mode": "pending", "change_request": cr})
             before = planning_policy.get_shared_policy(conn)["policy"]
             updated = planning_policy._coerce_policy_patch(before, patch)
             diff = config_center.policy_diff(before, updated)
-            res = planning_policy.update_shared_policy(conn, patch=patch, actor=body.actor)
+            res = planning_policy.update_shared_policy(conn, patch=patch, actor=trusted_actor_name(_user))
             return ok({"mode": "immediate", "policy": res["policy"], "diff": diff, "template": planning_policy.INDUSTRY_TEMPLATES["fmcg_standard"]["template_name"]})
     except ValueError as exc:
         return err("CONFIG_PRESET_ERROR", str(exc), 422)
@@ -188,7 +189,7 @@ def config_center_save_units(
     try:
         with db_session() as conn:
             res = config_center.upsert_sku_units(
-                conn, sku_id=sku_id, base_unit=body.base_unit, conversions=body.conversions, actor=body.actor,
+                conn, sku_id=sku_id, base_unit=body.base_unit, conversions=body.conversions, actor=trusted_actor_name(_user),
             )
             return ok(res)
     except ValueError as exc:
@@ -313,7 +314,7 @@ def config_center_quarantine_fix(
 ) -> Any:
     try:
         with db_session() as conn:
-            return ok(config_center.fix_quarantine_item(conn, item_id=item_id, fields=body.fields, actor=body.actor))
+            return ok(config_center.fix_quarantine_item(conn, item_id=item_id, fields=body.fields, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("CONFIG_QUARANTINE_FIX_ERROR", str(exc), 422)
 
@@ -325,7 +326,7 @@ def config_center_quarantine_ignore(
     _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "需求计划员")),
 ) -> Any:
     try:
-        actor = (body.actor if body else "数据管理员") or "数据管理员"
+        actor = (trusted_actor_name(_user) if body else "数据管理员") or "数据管理员"
         with db_session() as conn:
             return ok(config_center.ignore_quarantine_item(conn, item_id, actor=actor))
     except ValueError as exc:
@@ -350,7 +351,7 @@ def config_center_create_change_request(
         with db_session() as conn:
             return ok(config_center.create_config_change_request(
                 conn, kind=body.kind, patch=body.patch, payload=body.payload,
-                scenario=body.scenario, scope=body.scope, actor=body.actor, note=body.note,
+                scenario=body.scenario, scope=body.scope, actor=trusted_actor_name(_user), note=body.note,
                 kpi_preview=body.kpi_preview,
             ))
     except ValueError as exc:
@@ -364,7 +365,7 @@ def config_center_approve_change_request(
     _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员")),
 ) -> Any:
     try:
-        actor = (body.actor if body else "企业管理员") or "企业管理员"
+        actor = (trusted_actor_name(_user) if body else "企业管理员") or "企业管理员"
         with db_session() as conn:
             return ok(config_center.approve_change_request(conn, cr_no, actor=actor))
     except ValueError as exc:
@@ -378,7 +379,7 @@ def config_center_reject_change_request(
     _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员")),
 ) -> Any:
     try:
-        actor = (body.actor if body else "企业管理员") or "企业管理员"
+        actor = (trusted_actor_name(_user) if body else "企业管理员") or "企业管理员"
         reason = (body.reason if body else "") or ""
         with db_session() as conn:
             return ok(config_center.reject_change_request(conn, cr_no, actor=actor, reason=reason))
@@ -396,7 +397,7 @@ def config_center_create_snapshot(
             from backend.app.services import snapshots as snap_service
 
             snap_id = snap_service.create_snapshot(
-                conn, domain="config", action_label=body.action_label, target_ref=body.target_ref, actor=body.actor,
+                conn, domain="config", action_label=body.action_label, target_ref=body.target_ref, actor=trusted_actor_name(_user),
             )
             return ok({"snapshot_id": snap_id, "domain": "config", "status": "可回滚"})
     except ValueError as exc:
@@ -461,7 +462,7 @@ def create_event_calendar_api(
 
     try:
         with db_session() as conn:
-            return ok(safety_stock_engine.upsert_event_calendar(conn, body.model_dump(), actor=body.actor))
+            return ok(safety_stock_engine.upsert_event_calendar(conn, body.model_dump(), actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("EVENT_CALENDAR_ERROR", str(exc), 422)
 
@@ -478,7 +479,7 @@ def update_event_calendar_api(
         payload = body.model_dump()
         payload["event_id"] = event_id
         with db_session() as conn:
-            return ok(safety_stock_engine.upsert_event_calendar(conn, payload, actor=body.actor))
+            return ok(safety_stock_engine.upsert_event_calendar(conn, payload, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("EVENT_CALENDAR_ERROR", str(exc), 422)
 
@@ -528,7 +529,7 @@ def save_one_screen_config_api(
                     conn,
                     card_id=body.card_id,
                     updates=body.updates,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     preview_branch=body.preview_branch,
                 )
             )
@@ -544,4 +545,4 @@ def restore_one_screen_defaults_api(
     from backend.app.services import one_screen_config
 
     with db_session() as conn:
-        return ok(one_screen_config.restore_industry_defaults(conn, pack_id=body.pack_id, actor=body.actor))
+        return ok(one_screen_config.restore_industry_defaults(conn, pack_id=body.pack_id, actor=trusted_actor_name(_user)))

@@ -39,12 +39,10 @@ DEFAULT_TOU_SCHEDULE: tuple[tuple[float, float, str], ...] = (
 
 def ensure_routing_and_matrix_seeded(conn: sqlite3.Connection, *, force_demo_seed: bool = False) -> None:
     """WP-D6: 仅在 demo_pack 安装时写入演示 SKU 工艺路线；常规非对称换线从生效行业包读取。"""
-    try:
-        qrow = conn.execute("PRAGMA query_only").fetchone()
-        if qrow is not None and int(qrow[0] or 0) == 1:
-            return
-    except Exception as exc:
-        _LOG.debug("PRAGMA query_only probe skipped: %s", exc)
+    from backend.app.db.adapter import is_readonly_conn
+
+    if is_readonly_conn(conn):
+        return
     from backend.app.config import get_settings
     from backend.app.core import industry_packs
 

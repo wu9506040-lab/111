@@ -372,7 +372,7 @@ def approve_drp_proposals(
                 )
                 if use_transit:
                     _ensure_drp_transit_table(conn)
-                    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(warehouse_sku_stock)").fetchall()}
+                    cols = set(__import__("backend.app.db.adapter", fromlist=["table_columns"]).table_columns(conn, "warehouse_sku_stock"))
                     if "in_transit" in cols:
                         inventory_repo.add_warehouse_in_transit(
                             conn, str(p["to_warehouse_code"]), str(p["sku_id"]), qty
@@ -568,7 +568,7 @@ def receive_drp_transit_order(
     qty = float(order["qty"] or 0.0)
     sku_id = str(order["sku_id"])
     dst_wh = str(order["to_warehouse_code"])
-    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(warehouse_sku_stock)").fetchall()}
+    cols = set(__import__("backend.app.db.adapter", fromlist=["table_columns"]).table_columns(conn, "warehouse_sku_stock"))
     inventory_repo.receive_warehouse_in_transit(
         conn, dst_wh, sku_id, qty, has_in_transit_col=("in_transit" in cols)
     )

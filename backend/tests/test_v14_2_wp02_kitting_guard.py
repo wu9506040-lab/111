@@ -144,7 +144,7 @@ def test_wp02_alt_bom_apply_writes_valid_audit_log(isolated_app) -> None:
             "SELECT actor, action_type, target_obj, approval_status FROM audit_logs ORDER BY id DESC LIMIT 1"
         ).fetchone()
         assert last["target_obj"] == "MO-2612-006"
-        assert last["actor"] == "测试员"
+        assert last["actor"] == "admin(管理层)"  # P0 #074: 服务端强制注入验签身份，忽略请求体伪造 actor
         assert "替代料" in str(last["action_type"])
         wo = conn.execute("SELECT kitting_status, shortage_detail FROM work_orders WHERE mo_id = 'MO-2612-006'").fetchone()
         assert wo["kitting_status"] == "齐套" and wo["shortage_detail"] == ""

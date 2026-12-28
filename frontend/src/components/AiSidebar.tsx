@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { apiGet, apiPost, apiPut, fmtNum } from '../api/client';
+import { apiPost, apiPut, fmtNum } from '../api/client';
 import { BRAND } from '../brand';
 import { useAppContext } from '../store/AppContext';
 import { useTrace } from './TraceContext';
@@ -260,21 +260,17 @@ export default function AiSidebar() {
       } else {
         applyResp = await apiPost<{ snapshot_id?: string }>(endpoint, payload);
       }
-      let snapId = String(applyResp?.snapshot_id || '');
-      if (!snapId) {
-        try {
-          const snaps = await apiGet<{ items?: { snapshot_id?: string }[] }>('/ops/snapshots?limit=1');
-          snapId = String(snaps?.items?.[0]?.snapshot_id || '');
-        } catch {
-          snapId = '';
-        }
-      }
+      // 安全铁律（P0 #139）：仅绑定本次执行显式返回的 snapshot_id，严禁回退拉取全局最新快照误回滚他人操作
+      const snapId = String(applyResp?.snapshot_id || '').trim();
       setAppliedDraftIds((prev) => ({ ...prev, [messageId]: true }));
       if (snapId) {
         setAppliedSnapIds((prev) => ({ ...prev, [messageId]: snapId }));
       }
       refreshAll();
-      pushToast('ok', `已执行生效：${draft.title}${snapId ? '（可一键撤销）' : ''}`);
+      pushToast(
+        'ok',
+        `已执行生效：${draft.title}${snapId ? '（可一键撤销）' : '（如需回滚请前往变更记录手动核查）'}`,
+      );
     } catch (e) {
       pushToast('err', `执行失败：${e instanceof Error ? e.message : '请检查权限或参数后重试'}`);
     } finally {

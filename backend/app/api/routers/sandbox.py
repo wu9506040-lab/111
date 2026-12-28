@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_ALL_OPERATORS,
     require_authenticated_in_production,
     require_roles,
@@ -111,7 +112,7 @@ def sandbox_start(
     from backend.app.services import sandbox_engine
 
     with db_session() as conn:
-        return ok(sandbox_engine.start_sandbox(conn, factory=body.factory, actor=body.actor))
+        return ok(sandbox_engine.start_sandbox(conn, factory=body.factory, actor=trusted_actor_name(_user)))
 
 
 @router.post("/sandbox/event")
@@ -129,7 +130,7 @@ def sandbox_start_event(
                 event_text=body.event_text,
                 params=body.params,
                 factory=body.factory,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
             )
         )
 
@@ -156,7 +157,7 @@ def sandbox_basket_add_item(
                     location=body.location,
                     start_date=body.start_date,
                     end_date=body.end_date,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -178,7 +179,7 @@ def sandbox_basket_import(
                     conn,
                     session_id=session_id,
                     specs=body.items,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -254,7 +255,7 @@ def sandbox_mttr_scenarios(
                     line_code=body.line_code,
                     start_date=body.start_date,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -271,7 +272,7 @@ def sandbox_basket_evaluate(
 
     try:
         with db_session() as conn:
-            return ok(sandbox_engine.evaluate_basket_session(conn, session_id=session_id, actor=body.actor))
+            return ok(sandbox_engine.evaluate_basket_session(conn, session_id=session_id, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("BASKET_EVALUATE_ERROR", str(exc), 422)
 
@@ -291,7 +292,7 @@ def sandbox_select_candidate(
                     conn,
                     session_id=session_id,
                     candidate_id=body.candidate_id,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -307,7 +308,7 @@ def api_save_sandbox_scenario(
     from backend.app.services import sandbox_engine
 
     with db_session() as conn:
-        actor = str(body.actor or "计划员")
+        actor = str(trusted_actor_name(_user))
         data = sandbox_engine.save_named_scenario(
             conn,
             session_id=session_id,
@@ -375,7 +376,7 @@ def sandbox_apply_op(
                     session_id=session_id,
                     op_type=body.op_type,
                     payload=body.payload,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -410,7 +411,7 @@ def sandbox_commit(
                 sandbox_engine.commit_sandbox_to_live(
                     conn,
                     session_id=session_id,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     note=body.note,
                 )
             )

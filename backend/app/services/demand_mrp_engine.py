@@ -410,18 +410,9 @@ def compute_net_requirements(
             routing_by_sku[str(rr["sku_id"])].append(dict(rr))
     except Exception as exc:
         _LOG.warning("load routing_operations by sku failed: %s", exc)
-    qms_blocked_skus: dict[str, str] = {}
-    try:
-        from backend.app.services import inventory_truth as _inv_truth_nr
+    from backend.app.services import inventory_truth as _inv_truth_nr
 
-        _kit_nr = _inv_truth_nr.evaluate_wo_kitting(conn, factory=fac)
-        for _w_nr in (_kit_nr.get("work_orders") or []):
-            if _w_nr.get("qms_blocked"):
-                _s_nr = str(_w_nr.get("sku_id") or "")
-                if _s_nr:
-                    qms_blocked_skus[_s_nr] = str(_w_nr.get("block_reason") or "关联物料处于 QMS 质量隔离")
-    except Exception:
-        qms_blocked_skus = {}
+    qms_blocked_skus, qms_check_failed, qms_error_detail = _inv_truth_nr.load_qms_blocked_skus_fail_closed(conn, factory=fac)
 
     for it in items:
         pq = float(it["planned_order_qty"] or 0.0)
@@ -431,6 +422,8 @@ def compute_net_requirements(
         is_qms_blocked = sid in qms_blocked_skus
         if is_qms_blocked:
             short_list.append(qms_blocked_skus[sid])
+        if qms_check_failed and pq > 0:
+            short_list.append(qms_error_detail)
         tree = core_loop.expand_bom_tree(conn, sid, pq) if pq > 0 else {"tree": [], "leaf_requirements": [], "semi_finished": [], "has_multi_level": False}
         if pq > 0:
             leaf_list = tree.get("leaf_requirements") or []
@@ -447,7 +440,9 @@ def compute_net_requirements(
                     avail = mat_oh.get(str(b["material_id"]), need)
                     if need > avail + 1e-6:
                         short_list.append(f"{b['material_id']} {b['material_name']} 缺 {round(need - avail, 1)}{b['unit']}")
-            if short_list:
+            if qms_check_failed:
+                kit_status = "待QMS复核"
+            elif short_list:
                 kit_status = "缺料"
             # 显式多级 BOM 半成品节点 → 生成前道半成品建议工单
             for semi in tree.get("semi_finished") or []:

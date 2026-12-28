@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
-from backend.app.api.auth_guard import ROLE_ADMIN, ROLE_ALL_OPERATORS, require_roles
+from backend.app.api.auth_guard import ROLE_ADMIN, ROLE_ALL_OPERATORS, require_roles, trusted_actor_name
 from backend.app.api.deps import err, ok
 from backend.app.db.connection import db_session
 from backend.app.services import autonomy_and_docs
@@ -115,7 +115,7 @@ def update_autonomy_policy_api(
                 trust_window_days=body.trust_window_days,
                 trust_min_samples=body.trust_min_samples,
                 trust_adoption_threshold=body.trust_adoption_threshold,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
             )
         )
 
@@ -145,7 +145,7 @@ def update_autonomy_rule_api(
                     owner_role=body.owner_role,
                     delegate_role=body.delegate_role,
                     enabled=body.enabled,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -195,7 +195,7 @@ def rate_outcome_api(
 
     try:
         with db_session() as conn:
-            return ok(plan_branch.rate_decision_outcome(conn, outcome_id, rating=body.rating, note=body.note, actor=body.actor))
+            return ok(plan_branch.rate_decision_outcome(conn, outcome_id, rating=body.rating, note=body.note, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("OUTCOME_RATE_ERROR", str(exc), 404)
 
@@ -247,7 +247,7 @@ def compute_plan_branch_api(
                 parent_branch_id=body.parent_branch_id,
                 source=body.source,
                 owner_role=body.owner_role,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
                 precision=body.precision,
                 title=body.title,
                 trigger_reason=body.trigger_reason,
@@ -272,7 +272,7 @@ def fork_plan_branch_api(
                     conn,
                     branch_id,
                     body.patch_payload,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     precision=body.precision,
                 )
             )
@@ -307,7 +307,7 @@ def merge_plan_branch_api(
                     branch_id,
                     expected_base_version_id=body.expected_base_version_id,
                     chosen_option=body.chosen_option,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     auto=False,
                 )
             )
@@ -327,7 +327,7 @@ def reject_plan_branch_api(
 
     try:
         with db_session() as conn:
-            return ok(plan_branch.reject_branch(conn, branch_id, reason=body.reason, actor=body.actor))
+            return ok(plan_branch.reject_branch(conn, branch_id, reason=body.reason, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("BRANCH_REJECT_ERROR", str(exc), 422)
 
@@ -342,7 +342,7 @@ def revert_plan_branch_api(
 
     try:
         with db_session() as conn:
-            return ok(plan_branch.revert_branch(conn, branch_id, actor=body.actor))
+            return ok(plan_branch.revert_branch(conn, branch_id, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("BRANCH_REVERT_ERROR", str(exc), 422)
 
@@ -357,6 +357,6 @@ def pause_plan_branch_auto_merge_api(
 
     try:
         with db_session() as conn:
-            return ok(plan_branch.pause_branch_auto_merge(conn, branch_id, paused=body.paused, actor=body.actor))
+            return ok(plan_branch.pause_branch_auto_merge(conn, branch_id, paused=body.paused, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("BRANCH_PAUSE_ERROR", str(exc), 422)

@@ -293,22 +293,41 @@ def _build_auth_headers(enc_auth: str) -> dict[str, str]:
     return headers
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """禁止 301/302/307/308 重定向，阻断通过重定向绕过 SSRF 校验访问内网或云元数据。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        raise ValueError(f"安全拦截：外部知识库请求禁止 HTTP {code} 重定向")
+
+
+def _safe_urlopen_json(
+    url: str,
+    *,
+    method: str,
+    headers: dict[str, str],
+    body: dict[str, Any] | None = None,
+    timeout: int = 12,
+) -> Any:
+    """经 SSRF 防火墙与禁止重定向策略加固的 JSON HTTP 客户端。"""
+    from backend.app.services.connectors import validate_endpoint_url
+
+    safe_url = validate_endpoint_url(url)
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(safe_url, data=data, headers=headers, method=method)
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    with opener.open(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def _call_mcp_tool(endpoint_url: str, headers: dict[str, str], tool_name: str, arguments: dict[str, Any]) -> Any:
-    """标准 MCP JSON-RPC 2.0 tools/call 客户端。"""
+    """标准 MCP JSON-RPC 2.0 tools/call 客户端（受 SSRF 防火墙保护）。"""
     rpc_body = {
         "jsonrpc": "2.0",
         "id": f"mcp-{int(datetime.now().timestamp() * 1000)}",
         "method": "tools/call",
         "params": {"name": tool_name, "arguments": arguments},
     }
-    req = urllib.request.Request(
-        endpoint_url,
-        data=json.dumps(rpc_body, ensure_ascii=False).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=12) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
+    raw = _safe_urlopen_json(endpoint_url, method="POST", headers=headers, body=rpc_body, timeout=12)
     if "error" in raw:
         raise RuntimeError(f"MCP 工具 {tool_name} 返回错误：{raw['error']}")
     result = raw.get("result") or {}
@@ -348,9 +367,7 @@ def _fetch_changes_from_source(source_row: dict[str, Any], *, since: str) -> tup
 
     # http_api
     qs = urllib.parse.urlencode({"since": since, "domains": ",".join(allowed)})
-    req = urllib.request.Request(f"{url}/changes?{qs}", headers=headers, method="GET")
-    with urllib.request.urlopen(req, timeout=12) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    data = _safe_urlopen_json(f"{url}/changes?{qs}", method="GET", headers=headers, timeout=12)
     items = data.get("items") or data.get("docs") or (data if isinstance(data, list) else [])
     cursor = str(data.get("next_cursor") or now_iso()) if isinstance(data, dict) else now_iso()
     return items, cursor
@@ -385,14 +402,7 @@ def _query_raw_from_source(
 
     # http_api
     body = {"query": query, "top_k": top_k, "filters": filters, "user_role": user_role or "计划员"}
-    req = urllib.request.Request(
-        f"{url}/search",
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=12) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    data = _safe_urlopen_json(f"{url}/search", method="POST", headers=headers, body=body, timeout=12)
     return data.get("chunks") or data.get("items") or (data if isinstance(data, list) else [])
 
 

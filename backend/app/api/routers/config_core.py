@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from backend.app.agent import llm_client
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_DATA_OR_DEMAND,
     ROLE_DATA_WRITE,
     require_authenticated,
@@ -82,7 +83,7 @@ def config_apply_template(
 ) -> Any:
     try:
         with db_session() as conn:
-            return ok(governance.apply_industry_template(conn, body.template_name, actor=body.actor))
+            return ok(governance.apply_industry_template(conn, body.template_name, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("TEMPLATE_ERROR", str(exc), 422)
 
@@ -100,7 +101,7 @@ def config_update_constraint(
                     item_name=body.item_name,
                     value_num=body.value_num,
                     is_enabled=body.is_enabled,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -116,7 +117,7 @@ def config_update_changeover(
         with db_session() as conn:
             return ok(
                 governance.update_changeover(
-                    conn, scenario=body.scenario, duration_min=body.duration_min, actor=body.actor
+                    conn, scenario=body.scenario, duration_min=body.duration_min, actor=trusted_actor_name(_user)
                 )
             )
     except ValueError as exc:
@@ -175,7 +176,7 @@ def config_llm_save(
                 model=body.model,
                 temperature=body.temperature,
                 enabled=body.enabled,
-                actor=body.actor,
+                actor=trusted_actor_name(_user),
             )
         )
 
@@ -300,7 +301,7 @@ def api_update_feature(
 
     try:
         with db_session() as conn:
-            actor = str(user.get("display_name") or user.get("username") or body.actor or "计划员")
+            actor = str(user.get("display_name") or user.get("username") or trusted_actor_name(user))
             return ok(
                 feature_registry.update_feature(
                     conn,
@@ -324,7 +325,7 @@ def api_apply_feature_preset(
 
     try:
         with db_session() as conn:
-            actor = str(user.get("display_name") or user.get("username") or body.actor or "管理员")
+            actor = str(user.get("display_name") or user.get("username") or trusted_actor_name(user))
             return ok(
                 feature_registry.apply_feature_preset(
                     conn,

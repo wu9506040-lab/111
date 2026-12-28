@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from backend.app.agent import llm_client
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_ADMIN,
     ROLE_ALL_OPERATORS,
     ROLE_DATA_WRITE,
@@ -184,7 +185,7 @@ def ops_experience_route(
 ) -> Any:
     try:
         with db_session() as conn:
-            return ok(proactive.route_unified_experience(conn, experience_text=body.experience_text, actor=body.actor))
+            return ok(proactive.route_unified_experience(conn, experience_text=body.experience_text, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("EXPERIENCE_ROUTE_ERROR", str(exc), 422)
 
@@ -218,7 +219,7 @@ def ops_review_act(
                     action=body.action,
                     conclusion=body.conclusion,
                     write_kb_rule=body.write_kb_rule,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -233,7 +234,7 @@ def ops_rule_toggle(
 ) -> Any:
     try:
         with db_session() as conn:
-            return ok(governance.toggle_knowledge_rule(conn, rule_id=rule_id, status=body.status, actor=body.actor))
+            return ok(governance.toggle_knowledge_rule(conn, rule_id=rule_id, status=body.status, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("RULE_TOGGLE_ERROR", str(exc), 422)
 

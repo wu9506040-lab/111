@@ -296,12 +296,10 @@ MODE_LABELS: dict[str, str] = {
 
 
 def ensure_feature_registry_table(conn: sqlite3.Connection) -> None:
-    try:
-        qrow = conn.execute("PRAGMA query_only").fetchone()
-        if qrow is not None and int(qrow[0] or 0) == 1:
-            return
-    except Exception as _exc:
-        _LOG.debug("ignored non-fatal error in services/feature_registry.py:301: %s", _exc)
+    from backend.app.db.adapter import is_readonly_conn
+
+    if is_readonly_conn(conn):
+        return
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS planning_feature_registry (

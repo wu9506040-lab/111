@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from backend.app.api.auth_guard import (
+    trusted_actor_name,
     ROLE_DEMAND_WRITE,
     require_authenticated_in_production,
     require_roles,
@@ -161,7 +162,7 @@ def demand_update_forecast_config(
                     ci_level=body.ci_level,
                     reason=body.reason,
                     factory=body.factory,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -208,7 +209,7 @@ def demand_consensus_update(
                     version=body.version,
                     week_start=body.week_start,
                     consensus_qty=body.consensus_qty,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     sku_id=body.sku_id,
                     note=body.note,
                     reason_code=body.reason_code,
@@ -260,7 +261,7 @@ def demand_consensus_revert(
     try:
         with db_session() as conn:
             _ensure_plan_version_writable(conn, "demand")
-            return ok(consensus.revert_consensus_change(conn, log_id=body.log_id, actor=body.actor))
+            return ok(consensus.revert_consensus_change(conn, log_id=body.log_id, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("CONSENSUS_REVERT_ERROR", str(exc), 422)
 
@@ -283,7 +284,7 @@ def demand_bulk_adjust(
                     sku_ids=body.sku_ids,
                     weeks=body.weeks,
                     pct=body.pct,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                     note=body.note,
                 )
             )
@@ -335,7 +336,7 @@ def demand_promo_apply(
                     discount_rate=body.discount_rate,
                     promo_cost_yuan=body.promo_cost_yuan,
                     promo_name=body.promo_name,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -355,7 +356,7 @@ def demand_consensus_split(
                     conn,
                     version=body.version,
                     week_start=body.week_start,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -376,7 +377,7 @@ def demand_consensus_publish(
                     conn,
                     version=body.version,
                     weeks=body.weeks,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -417,7 +418,7 @@ def demand_generate_work_orders(
                     safety_stock_days=body.safety_stock_days,
                     transit_lead_days=body.transit_lead_days,
                     sku_safety_overrides=body.sku_safety_overrides,
-                    actor=body.actor,
+                    actor=trusted_actor_name(_user),
                 )
             )
     except ValueError as exc:
@@ -461,7 +462,7 @@ def demand_pipeline_run(
     from zoneinfo import ZoneInfo
 
     with db_session() as conn:
-        result = forecasting.run_demand_pipeline(conn, trigger_by=body.trigger_by, actor=body.actor)
+        result = forecasting.run_demand_pipeline(conn, trigger_by=body.trigger_by, actor=trusted_actor_name(_user))
         now_cst = datetime.now(ZoneInfo("Asia/Shanghai"))
         stamp = now_cst.strftime("%Y-%m-%d %H:%M:%S")
         ver = str(result.get("version") or "v1.0")
@@ -501,7 +502,7 @@ def demand_bias_correction_apply(
     try:
         with db_session() as conn:
             _ensure_plan_version_writable(conn, "demand")
-            return ok(fva_audit.apply_bias_correction(conn, factory=body.factory, damping_ratio=body.damping_ratio, actor=body.actor))
+            return ok(fva_audit.apply_bias_correction(conn, factory=body.factory, damping_ratio=body.damping_ratio, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("BIAS_CORRECTION_ERROR", str(exc), 422)
 
@@ -516,6 +517,6 @@ def demand_bias_correction_revert(
 
     try:
         with db_session() as conn:
-            return ok(fva_audit.revert_bias_correction(conn, factory=body.factory, actor=body.actor))
+            return ok(fva_audit.revert_bias_correction(conn, factory=body.factory, actor=trusted_actor_name(_user)))
     except ValueError as exc:
         return err("BIAS_CORRECTION_REVERT_ERROR", str(exc), 422)

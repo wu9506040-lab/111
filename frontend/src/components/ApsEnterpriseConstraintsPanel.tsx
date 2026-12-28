@@ -30,15 +30,15 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
     try {
       const resp = await apiGet<EnterpriseConstraintsResponse>(`/aps/enterprise-constraints?factory=${encodeURIComponent(factory || 'all')}`);
       setData(resp);
-      if (!scrapMo && Array.isArray(resp?.work_orders) && resp.work_orders.length > 0) {
-        setScrapMo(String(resp.work_orders[0].mo_id || ''));
+      if (Array.isArray(resp?.work_orders) && resp.work_orders.length > 0) {
+        setScrapMo((prev) => prev || String(resp?.work_orders?.[0]?.mo_id || ''));
       }
     } catch (e: unknown) {
       setMsg(`加载失败：${getErrMsg(e)}`);
     } finally {
       setLoading(false);
     }
-  }, [factory, scrapMo]);
+  }, [factory]);
 
   useEffect(() => {
     if (open) {

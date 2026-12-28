@@ -2,7 +2,7 @@ import { PlanVersionBar } from '../PlanVersionBar';
 import { RichHoverCard } from '../RichHoverCard';
 import { TermTip } from '../TermTip';
 import TraceNumber from '../TraceNumber';
-import { exportDownloadUrl, fmtNum } from '../../api/client';
+import { downloadExportFile, fmtNum } from '../../api/client';
 import {
   type AggregationMode,
   type EffectiveGranularity,
@@ -239,7 +239,7 @@ export function DemandScopeHeader({
           <button type="button" className="btn btn-sm btn-soft" onClick={() => { void openConsensusHistory(); }} data-open-consensus-history="1">
             变更历史
           </button>
-          <a className="btn btn-sm" href={exportDownloadUrl('forecast', factory, effectiveVersion)}>导出</a>
+          <button type="button" className="btn btn-sm" onClick={() => void downloadExportFile('forecast', factory, effectiveVersion)}>导出</button>
         </div>
       </section>
 

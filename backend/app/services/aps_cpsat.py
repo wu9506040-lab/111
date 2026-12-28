@@ -811,8 +811,8 @@ def optimize_line_order_cpsat(
         eff_limit = 0.35
     # 使用 max_deterministic_time=0.02 确保在任意 CPU 负载下 100% 先于墙钟触发，
     # 实现比特级确定性复现（0.00h 漂移）且 12 线稳定 FEASIBLE/OPTIMAL 零降级
-    solver.parameters.max_deterministic_time = 0.02
-    solver.parameters.max_time_in_seconds = max(2.0, float(time_limit_sec))
+    solver.parameters.max_deterministic_time = max(0.02, min(0.25, eff_limit * 0.25))
+    solver.parameters.max_time_in_seconds = eff_limit
     solver.parameters.num_search_workers = 1
     solver.parameters.random_seed = 42
     solver.parameters.relative_gap_limit = 0.05
@@ -858,7 +858,7 @@ def optimize_line_order_cpsat(
         "status": status_name,
         "solver_status": status_name,
         "solver_fallback": True,
-        "fallback_reason": "infeasible_constraints" if status_name == "INFEASIBLE" else "time_limit_exceeded",
+        "fallback_reason": {"INFEASIBLE": "infeasible_constraints", "MODEL_INVALID": "model_invalid", "UNKNOWN": "time_limit_exceeded"}.get(status_name, "unknown"),
         "elapsed_ms": elapsed_ms,
     }
 
@@ -1497,7 +1497,7 @@ def optimize_cross_line_precedence_cpsat(
             "status": status_name,
             "solver_status": status_name,
             "solver_fallback": True,
-            "fallback_reason": "infeasible_constraints" if status_name == "INFEASIBLE" else "time_limit_exceeded",
+            "fallback_reason": {"INFEASIBLE": "infeasible_constraints", "MODEL_INVALID": "model_invalid", "UNKNOWN": "time_limit_exceeded"}.get(status_name, "unknown"),
             "elapsed_ms": elapsed_ms,
         }
 

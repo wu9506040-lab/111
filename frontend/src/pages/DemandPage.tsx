@@ -290,26 +290,24 @@ export default function DemandPage() {
   }, [overview, scope, searchParams, setSelectedSku]);
 
   useEffect(() => {
-    let alive = true;
+    const ac = new AbortController();
     apiGet<NetReqSummary>('/demand/net-requirements', {
       version: version || undefined,
       factory,
       safety_stock_days: ssDays ?? undefined,
       transit_lead_days: transitDays ?? undefined,
-    })
+    }, { signal: ac.signal })
       .then((res) => {
-        if (!alive) return;
+        if (ac.signal.aborted) return;
         setNetReq(res);
-        if (ssDays === null && typeof res.safety_stock_days === 'number') {
-          setSsDays(res.safety_stock_days);
-        }
-        if (transitDays === null && typeof res.transit_lead_days === 'number') {
-          setTransitDays(res.transit_lead_days);
-        }
       })
-      .catch(() => {});
-    return () => { alive = false; };
-  }, [version, factory, ssDays, transitDays, refreshTick]);
+      .catch((e) => {
+        if (!ac.signal.aborted && !isAbortError(e)) {
+          pushToast('err', `净需求加载失败：${e instanceof Error ? e.message : String(e)}`);
+        }
+      });
+    return () => ac.abort();
+  }, [version, factory, ssDays, transitDays, refreshTick, pushToast]);
 
   useEffect(() => { setManualStamp(''); }, [effectiveVersion]);
 

@@ -1,7 +1,7 @@
 import SopEnterprisePanels from '../components/SopEnterprisePanels';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { apiGet, apiPost } from '../api/client';
+import { apiGet, apiPost, fmtNum, isAbortError } from '../api/client';
 import { TermTip } from '../components/TermTip';
 import TraceNumber from '../components/TraceNumber';
 import { ModalShell } from '../components/Phase9Panels';
@@ -111,11 +111,6 @@ interface FefoData {
   allocations?: FefoAllocation[];
 }
 
-function fmtNum(v: number | null | undefined, digits = 0): string {
-  const n = Number(v ?? 0);
-  if (!Number.isFinite(n)) return '0';
-  return n.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-}
 
 function lineNaturalOrder(code: string | null | undefined): number {
   const m = String(code || '').match(/\d+/);
@@ -307,16 +302,18 @@ export default function InventoryKittingPage() {
   const [fefoAlloc, setFefoAlloc] = useState<FefoAllocationPayload | null>(null);
 
   useEffect(() => {
+    const ac = new AbortController();
     const fq = encodeURIComponent(factory || 'all');
-    apiGet<MrpPayload>(`/mrp/time-phased?factory=${fq}&horizon_days=30`)
-      .then((res) => setMrpData(res || null))
-      .catch(() => setMrpData(null));
-    apiGet<DualSourcingPayload>(`/mrp/dual-sourcing?factory=${fq}&horizon_days=30`)
-      .then((res) => setDualData(res || null))
-      .catch(() => setDualData(null));
-    apiGet<FefoAllocationPayload>(`/inventory/fefo-allocation?factory=${fq}&limit=80`)
-      .then((res) => setFefoAlloc(res || null))
-      .catch(() => setFefoAlloc(null));
+    apiGet<MrpPayload>(`/mrp/time-phased?factory=${fq}&horizon_days=30`, undefined, { signal: ac.signal })
+      .then((res) => { if (!ac.signal.aborted) setMrpData(res || null); })
+      .catch((e) => { if (!ac.signal.aborted && !isAbortError(e)) setMrpData(null); });
+    apiGet<DualSourcingPayload>(`/mrp/dual-sourcing?factory=${fq}&horizon_days=30`, undefined, { signal: ac.signal })
+      .then((res) => { if (!ac.signal.aborted) setDualData(res || null); })
+      .catch((e) => { if (!ac.signal.aborted && !isAbortError(e)) setDualData(null); });
+    apiGet<FefoAllocationPayload>(`/inventory/fefo-allocation?factory=${fq}&limit=80`, undefined, { signal: ac.signal })
+      .then((res) => { if (!ac.signal.aborted) setFefoAlloc(res || null); })
+      .catch((e) => { if (!ac.signal.aborted && !isAbortError(e)) setFefoAlloc(null); });
+    return () => ac.abort();
   }, [factory, refreshTick]);
 
   async function handleReleaseMrpPo(row: MrpItemRow) {
@@ -409,7 +406,7 @@ export default function InventoryKittingPage() {
     }
   };
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
       const [apsRes, expRes, healthRes, matRes, truthRes] = await Promise.all([
@@ -421,12 +418,12 @@ export default function InventoryKittingPage() {
               qms_and_scrap?: { holds?: QmsLot[] };
             };
           };
-        }>('/aps/overview', { factory, horizon_days: 14 }),
+        }>('/aps/overview', { factory, horizon_days: 14 }, { signal }),
         apiGet<{
           summary?: { near_expiry_total_qty?: number; at_risk_expiry_qty?: number; clearance_recovery_wan?: number };
           items?: ExpiryRow[];
           rows?: ExpiryRow[];
-        }>('/sop/expiry-clearance', { factory }).catch(() => ({})),
+        }>('/sop/expiry-clearance', { factory }, { signal }).catch(() => ({})),
         apiGet<{
           products?: Array<{
             sku_id: string;
@@ -441,7 +438,7 @@ export default function InventoryKittingPage() {
             dos_days?: number;
             status?: string;
           }>;
-        }>('/sop/health', { factory }).catch(() =>
+        }>('/sop/health', { factory }, { signal }).catch(() =>
           apiGet<{
             products?: Array<{
               sku_id: string;
@@ -452,9 +449,9 @@ export default function InventoryKittingPage() {
               safety_stock?: number;
               forecast_qty?: number;
             }>;
-          }>('/sop/overview', { factory }).catch(() => ({})),
+          }>('/sop/overview', { factory }, { signal }).catch(() => ({})),
         ),
-        apiGet<{ materials?: MaterialRiskRow[] }>('/sop/materials-v3', { factory }).catch(() => ({ materials: [] })),
+        apiGet<{ materials?: MaterialRiskRow[] }>('/sop/materials-v3', { factory }, { signal }).catch(() => ({ materials: [] })),
         apiGet<{
           summary?: {
             in_transit_covered_count: number;
@@ -463,8 +460,9 @@ export default function InventoryKittingPage() {
             scheduled_kitted_eta_conflict_count: number;
             fefo_enabled: boolean;
           };
-        }>('/inventory-truth/kitting', { factory }).catch(() => ({ summary: undefined })),
+        }>('/inventory-truth/kitting', { factory }, { signal }).catch(() => ({ summary: undefined })),
       ]);
+      if (signal?.aborted) return;
       setMatRows(matRes?.materials || []);
       setTruthSummary(truthRes?.summary || null);
       setJobs(apsRes?.active_plan?.items || []);
@@ -516,9 +514,7 @@ export default function InventoryKittingPage() {
     }
   }, [factory]);
 
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll, refreshTick]);
+  useEffect(() => { const ac = new AbortController(); void loadAll(ac.signal); return () => ac.abort(); }, [loadAll, refreshTick]);
 
   const handleReleaseQmsHold = async (lot: QmsLot) => {
     if (!lot.hold_id) return;

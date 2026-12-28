@@ -131,7 +131,8 @@ def test_configurable_schedule_quiet_hours_work_hours_and_hard_safety_lock():
         res_esc = plan_branch.process_due_branch_escalations(conn, now_dt=datetime(2026, 12, 25, 12, 0, 0))
         assert br_high["branch_id"] in res_esc["escalated"]
 
-        # 8. 乐观锁 409 Conflict 校验
+        # 8. 乐观锁 409 Conflict 校验（#019 修复 bump_write_version 不再隐式提前 commit 后，跨连接 HTTP 读取前显式提交）
+        conn.commit()
         r_409 = client.post(
             f"/api/v1/plan-branches/{br_high['branch_id']}/merge",
             json={"expected_base_version_id": "v-stale-9999", "actor": "pytest"},

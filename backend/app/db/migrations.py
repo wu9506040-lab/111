@@ -985,12 +985,21 @@ def _ensure_v3_phase3_schema(conn: Any) -> None:
             """
         )
 
-    # 清理历史上两对结构与数据完全重复的冗余表：统一保留 warehouse_sku_stock / material_alternates 单一真值源
-    try:
-        conn.execute("DROP TABLE IF EXISTS warehouse_inventory")
-        conn.execute("DROP TABLE IF EXISTS alternate_bom")
-    except Exception as exc:
-        _LOG.warning("drop legacy redundant tables skipped: %s", exc)
+    # 清理历史上两对结构与数据完全重复的冗余表（#030：先校验行数，仅 0 行空表允许 DROP，非空表保留并告警）
+    from backend.app.db.adapter import table_exists as _tbl_exists
+
+    for _legacy_tbl in ("warehouse_inventory", "alternate_bom"):
+        try:
+            if not _tbl_exists(conn, _legacy_tbl):
+                continue
+            _cnt_row = conn.execute(f"SELECT COUNT(*) FROM {_legacy_tbl}").fetchone()
+            _cnt = int(_cnt_row[0] or 0) if _cnt_row is not None else 0
+            if _cnt == 0:
+                conn.execute(f"DROP TABLE IF EXISTS {_legacy_tbl}")
+            else:
+                _LOG.warning("skip dropping legacy table %s because it still contains %d rows", _legacy_tbl, _cnt)
+        except Exception as exc:
+            _LOG.warning("safe drop legacy table %s skipped: %s", _legacy_tbl, exc)
 
 def _sanitize_legacy_dirty_records(conn: Any) -> None:
     """幂等清洗存量数据库中的截断标题、重复规则与工程黑话，保证前台展示始终干净专业。"""

@@ -138,7 +138,8 @@ def get_write_version(conn: Any | None = None) -> int:
         return _LOCAL_WRITE_VERSION
 
 
-def bump_write_version(conn: Any) -> int:
+def bump_write_version(conn: Any, *, auto_commit: bool = False) -> int:
+    """原子递增跨进程写版本号（#019）：单条 SQL 原子自增且默认不隐式提交外层事务。"""
     global _LOCAL_WRITE_VERSION
     with _LOCK:
         _LOCAL_WRITE_VERSION += 1
@@ -147,22 +148,26 @@ def bump_write_version(conn: Any) -> int:
         new_ver = _LOCAL_WRITE_VERSION
     if conn is not None:
         try:
-            cur_db = _read_db_write_version(conn)
-            next_v = max(new_ver, cur_db + 1)
+            ts = str(int(time.time()))
             conn.execute(
                 """
                 INSERT INTO system_kv (k, val, updated_at)
                 VALUES ('db_write_version', ?, ?)
-                ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at
+                ON CONFLICT(k) DO UPDATE SET
+                    val = CAST(MAX(CAST(system_kv.val AS INTEGER) + 1, CAST(excluded.val AS INTEGER)) AS TEXT),
+                    updated_at = excluded.updated_at
                 """,
-                (str(next_v), str(int(time.time()))),
+                (str(new_ver), ts),
             )
-            conn.commit()
+            if auto_commit:
+                conn.commit()
+            row = conn.execute("SELECT val FROM system_kv WHERE k = 'db_write_version'").fetchone()
+            next_v = max(new_ver, int(row["val"])) if row and row["val"] else new_ver
             with _LOCK:
-                _LOCAL_WRITE_VERSION = next_v
+                _LOCAL_WRITE_VERSION = max(_LOCAL_WRITE_VERSION, next_v)
             return next_v
         except Exception as exc:
-            _LOG.warning("cache write_version read failed: %s", exc)
+            _LOG.warning("cache write_version bump failed: %s", exc)
     return new_ver
 
 
@@ -188,23 +193,29 @@ def cached_fast(
     *,
     ttl_sec: float = 30.0,
 ) -> T:
-    """极高频轻量只读缓存（适合 as_of_date / 标量 / 策略快照），零 deepcopy、按 db_key 与写版本隔离。"""
+    """高频轻量只读缓存（#016）：纳入跨进程 db_write_version 校验并对可变容器做冻结拷贝隔离。"""
     if getattr(conn, "in_transaction", False) or getattr(conn, "total_changes", 0) > 0:
         return loader()
     db_key = get_conn_db_key(conn)
-    ver = _LOCAL_WRITE_VERSION
+    ver = max(_LOCAL_WRITE_VERSION, _read_db_write_version(conn))
     ck = (db_key, ver, namespace, key_parts)
     now = time.monotonic()
     with _LOCK:
         hit = _FAST_META.get(ck)
         if hit is not None and hit[0] > now:
             _STATS["hits"] += 1
-            return hit[1]
+            kind, payload = hit[1], hit[2]
+            return payload if kind == "imm" else _thaw_value(kind, payload)
     val = loader()
+    if isinstance(val, (str, int, float, bool, type(None))):
+        fkind, fpayload = "imm", val
+    else:
+        fkind, fpayload = _freeze_value(val)
     with _LOCK:
-        if len(_FAST_META) > 512:
-            _FAST_META.clear()
-        _FAST_META[ck] = (now + ttl_sec, val)
+        if ver >= _LOCAL_WRITE_VERSION:
+            if len(_FAST_META) > 512:
+                _FAST_META.clear()
+            _FAST_META[ck] = (now + ttl_sec, fkind, fpayload)
     return val
 
 
@@ -228,7 +239,11 @@ def cached_read(
 
     rclient = _get_redis_client()
     if rclient is not None:
-        rkey = f"smfg:v{ver}:{namespace}:{json.dumps(key_parts, ensure_ascii=False, default=str)}"
+        import hashlib
+        from backend.app.db.tenant_context import get_current_tenant_id
+        tenant_id = get_current_tenant_id()
+        db_hash = hashlib.sha256(str(db_key).encode("utf-8")).hexdigest()[:12]
+        rkey = f"smfg:{tenant_id}:{db_hash}:v{ver}:{namespace}:{json.dumps(key_parts, ensure_ascii=False, default=str)}"
         try:
             raw = rclient.get(rkey)
             if raw is not None:
@@ -266,8 +281,10 @@ def cached_read(
     val = loader()
     fkind, fpayload = _freeze_value(val)
     with _LOCK:
-        _STORE[cache_key] = (now + ttl_sec, fkind, fpayload)
-        _STORE.move_to_end(cache_key)
-        while len(_STORE) > _MAX_ENTRIES:
-            _STORE.popitem(last=False)
+        # #018: 写回前二次校验本地写版本，防止在途读回填陈旧快照
+        if ver >= _LOCAL_WRITE_VERSION:
+            _STORE[cache_key] = (now + ttl_sec, fkind, fpayload)
+            _STORE.move_to_end(cache_key)
+            while len(_STORE) > _MAX_ENTRIES:
+                _STORE.popitem(last=False)
     return val

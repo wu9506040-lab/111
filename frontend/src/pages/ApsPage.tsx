@@ -4,7 +4,7 @@ import ApsEnterpriseConstraintsPanel from '../components/ApsEnterpriseConstraint
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ExecutablePlanModal from '../components/ExecutablePlanModal';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { apiDelete, apiGet, apiPost, apiPut, fmtNum } from '../api/client';
+import { apiDelete, apiGet, apiPost, apiPut, fmtNum, isAbortError } from '../api/client';
 import {
   AddBackupLineModal,
   type ApsJob,
@@ -277,16 +277,16 @@ export default function ApsPage() {
   const [dispatchLoading, setDispatchLoading] = useState<boolean>(false);
 
   const loadOverview = useCallback(() => {
-    let alive = true;
+    const ac = new AbortController();
     setLoading(true);
     apiGet<ApsOverviewV3>('/aps/overview', {
       factory,
       horizon_days: horizonDaysState,
       start_date: ganttStart || undefined,
       end_date: ganttEnd || undefined,
-    })
+    }, { signal: ac.signal })
       .then((res) => {
-        if (alive) {
+        if (!ac.signal.aborted) {
           setData(res);
           if (ganttStart || ganttEnd) {
             pushToast('ok', `已切换排程区间 ${res.start_date} ~ ${res.end_date || res.day_labels?.[res.day_labels.length - 1]?.date || ''}（${res.horizon_days} 天窗口）`);
@@ -294,12 +294,12 @@ export default function ApsPage() {
         }
       })
       .catch((e: unknown) => {
-        if (alive) pushToast('err', `智能排产加载失败：${e instanceof Error ? e.message : '未知错误'}`);
+        if (!ac.signal.aborted && !isAbortError(e)) pushToast('err', `智能排产加载失败：${e instanceof Error ? e.message : '未知错误'}`);
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (!ac.signal.aborted) setLoading(false);
       });
-    return () => { alive = false; };
+    return () => { ac.abort(); };
   }, [factory, horizonDaysState, ganttStart, ganttEnd, pushToast]);
 
   useEffect(() => {
@@ -396,7 +396,7 @@ export default function ApsPage() {
       };
     });
     return [...base, ...extra];
-  }, [plan, isLegacySimMode, activeSim, allJobs, effectiveData?.start_date, horizonDays]);
+  }, [plan, isLegacySimMode, activeSim, shiftHoursPerDay, effectiveData?.start_date, asOfDate, horizonDays]);
 
   const dailyCalMatrix = effectiveData?.daily_calendar_matrix ?? {};
   const skuRowsByLine = effectiveData?.sku_rows_by_line ?? {};

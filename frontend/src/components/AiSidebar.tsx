@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { apiPost, apiPut, fmtNum } from '../api/client';
+import { apiPost, apiPut, apiStream, fmtNum, isAbortError } from '../api/client';
 import { BRAND } from '../brand';
 import { useAppContext } from '../store/AppContext';
 import { useTrace } from './TraceContext';
@@ -69,6 +69,9 @@ export default function AiSidebar() {
   ]);
 
   const bodyRef = useRef<HTMLDivElement>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const readerRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
+  useEffect(() => () => { streamAbortRef.current?.abort(); void readerRef.current?.cancel().catch(() => {}); }, []);
 
   const sendQuestion = async (q: string) => {
     const trimmed = q.trim();
@@ -108,16 +111,17 @@ export default function AiSidebar() {
       chatContext.sku_id = selectedSku;
     }
 
-    const token = typeof window !== 'undefined' ? window.localStorage.getItem('platform_auth_token') : null;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (token) headers['X-Platform-Token'] = token;
+    streamAbortRef.current?.abort();
+    void readerRef.current?.cancel().catch(() => {});
+    const ac = new AbortController();
+    streamAbortRef.current = ac;
 
     try {
-      const resp = await fetch('/api/v1/agent/chat/stream', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ question: trimmed, context: chatContext, history: historyPayload }),
-      });
+      const resp = await apiStream(
+        '/agent/chat/stream',
+        { question: trimmed, context: chatContext, history: historyPayload },
+        { signal: ac.signal },
+      );
 
       if (!resp.ok || !resp.body) {
         // 回退非流式接口
@@ -137,6 +141,7 @@ export default function AiSidebar() {
       }
 
       const reader = resp.body.getReader();
+      readerRef.current = reader;
       const decoder = new TextDecoder('utf-8');
       let buf = '';
 
@@ -217,15 +222,10 @@ export default function AiSidebar() {
         }
       }
     } catch (e) {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === botId
-            ? { ...m, streaming: false, text: `### 请求异常\n- ${(e as Error).message}` }
-            : m,
-        ),
-      );
+      if (isAbortError(e) || ac.signal.aborted) return;
+      setMessages((prev) => prev.map((m) => (m.id === botId ? { ...m, streaming: false, text: `### 请求异常\n- ${(e as Error).message}` } : m)));
     } finally {
-      setLoading(false);
+      if (streamAbortRef.current === ac) { streamAbortRef.current = null; readerRef.current = null; setLoading(false); }
     }
   };
 

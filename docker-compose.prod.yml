@@ -6,7 +6,7 @@ services:
     environment:
       POSTGRES_DB: ${PG_DB:-smart_mfg}
       POSTGRES_USER: ${PG_USER:-smart_mfg}
-      POSTGRES_PASSWORD: ${PG_PASSWORD:-change_me_strong_password}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?PG_PASSWORD must be set in production}
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -25,9 +25,10 @@ services:
         condition: service_healthy
     environment:
       PLATFORM_ENV: production
-      ALLOW_DEMO_ROLE_SWITCH: ${ALLOW_DEMO_ROLE_SWITCH:-false}
-      DATABASE_URL: postgresql://${PG_USER:-smart_mfg}:${PG_PASSWORD:-change_me_strong_password}@postgres:5432/${PG_DB:-smart_mfg}
-      PLATFORM_SECRET_KEY: ${PLATFORM_SECRET_KEY:-please-set-a-32-char-random-secret-key}
+      ALLOW_DEMO_AUTH: "false"
+      DEMO_QUICK_SWITCH: "false"
+      DATABASE_URL: postgresql://${PG_USER:-smart_mfg}:${PG_PASSWORD:?PG_PASSWORD must be set in production}@postgres:5432/${PG_DB:-smart_mfg}
+      PLATFORM_SECRET_KEY: ${PLATFORM_SECRET_KEY:?PLATFORM_SECRET_KEY (>=32 chars) must be set in production}
       PLATFORM_MAX_UPLOAD_MB: ${PLATFORM_MAX_UPLOAD_MB:-20}
       PLATFORM_CORS_ORIGINS: ${PLATFORM_CORS_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}
       LLM_API_KEY: ${LLM_API_KEY:-}

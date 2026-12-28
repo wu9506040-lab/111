@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { fmtNum } from '../../api/client';
 import type { SandboxComparison } from '../../store/AppContext';
 
@@ -47,6 +48,18 @@ export function GlobalSimModals({
   setCommitNote,
   onConfirmCommit,
 }: GlobalSimModalsProps) {
+  useEffect(() => {
+    if (!financeWbOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseFinanceWb();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [financeWbOpen, onCloseFinanceWb]);
+
   return (
     <>
       {financeWbOpen && (() => {
@@ -67,6 +80,10 @@ export function GlobalSimModals({
         const ordRows = sWb?.order_breakdown || fWb?.order_breakdown || [];
         return (
           <div
+            className="modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="14 天排程销售金额与成本白盒对账明细"
             data-testid="v133-finance-whitebox-modal"
             style={{
               position: 'fixed',

@@ -1692,26 +1692,26 @@ TOOL_META: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "query_flexible_metrics": ("core", "read_only", ()),
     "query_sku_forecast": ("demand", "read_only", ()),
     "query_sku_profile": ("demand", "read_only", ()),
-    "draft_demand_event": ("demand", "draft_only", ("管理层", "计划主管", "需求计划员")),
-    "draft_profile_scenario": ("demand", "draft_only", ("管理层", "计划主管", "需求计划员")),
-    "run_ai_demand_orchestration": ("demand", "draft_only", ("管理层", "计划主管", "需求计划员")),
+    "draft_demand_event": ("demand", "draft_only", ("管理层", "需求计划员", "需求计划员")),
+    "draft_profile_scenario": ("demand", "draft_only", ("管理层", "需求计划员", "需求计划员")),
+    "run_ai_demand_orchestration": ("demand", "draft_only", ("管理层", "需求计划员", "需求计划员")),
     "query_sop_balance": ("sop", "read_only", ()),
     "query_materials_kitting": ("sop", "read_only", ()),
-    "preview_mps_work_orders": ("sop", "read_only", ("管理层", "计划主管", "需求计划员", "排程主管")),
+    "preview_mps_work_orders": ("sop", "read_only", ("管理层", "需求计划员", "需求计划员", "排程主管")),
     "generate_sop_briefing": ("sop", "read_only", ()),
     "query_aps_schedule": ("aps", "read_only", ()),
     "simulate_urgent_order": ("aps", "read_only", ()),
     "evaluate_order_feasibility": ("aps", "read_only", ()),
-    "run_ai_aps_orchestration": ("aps", "draft_only", ("管理层", "计划主管", "排程主管")),
+    "run_ai_aps_orchestration": ("aps", "draft_only", ("管理层", "需求计划员", "排程主管")),
     "query_execution_report": ("execution", "read_only", ()),
-    "query_reviews_and_kb": ("ops", "read_only", ("管理层", "计划主管", "数据管理员", "需求计划员", "排程主管")),
+    "query_reviews_and_kb": ("ops", "read_only", ("管理层", "需求计划员", "数据管理员", "需求计划员", "排程主管")),
     "audit_plan_distortion": ("ops", "read_only", ()),
-    "scan_proactive_packs": ("ops", "read_only", ("管理层", "计划主管", "排程主管", "需求计划员")),
-    "run_full_chain_auto_plan": ("ops", "draft_only", ("管理层", "计划主管")),
-    "check_data_readiness": ("config", "read_only", ("管理层", "计划主管", "数据管理员")),
-    "run_ai_cleaning_diagnosis": ("config", "draft_only", ("管理层", "计划主管", "数据管理员")),
-    "screen_enterprise_factors": ("config", "draft_only", ("管理层", "计划主管", "数据管理员", "需求计划员")),
-    "run_executive_sandbox": ("cockpit", "read_only", ("管理层", "计划主管")),
+    "scan_proactive_packs": ("ops", "read_only", ("管理层", "需求计划员", "排程主管", "需求计划员")),
+    "run_full_chain_auto_plan": ("ops", "draft_only", ("管理层", "需求计划员")),
+    "check_data_readiness": ("config", "read_only", ("管理层", "需求计划员", "数据管理员")),
+    "run_ai_cleaning_diagnosis": ("config", "draft_only", ("管理层", "需求计划员", "数据管理员")),
+    "screen_enterprise_factors": ("config", "draft_only", ("管理层", "需求计划员", "数据管理员", "需求计划员")),
+    "run_executive_sandbox": ("cockpit", "read_only", ("管理层", "需求计划员")),
     "hybrid_search_knowledge": ("core", "read_only", ()),
     "export_excel_report": ("core", "read_only", ()),
     "query_demand_consensus": ("core", "read_only", ()),
@@ -1750,10 +1750,12 @@ _KEYWORD_DOMAINS: list[tuple[tuple[str, ...], str]] = [
 
 
 def is_tool_allowed_for_role(tool_name: str, actor_role: str | None) -> bool:
-    if not actor_role or actor_role == "管理层":
-        return True
     meta = TOOL_META.get(tool_name)
     if not meta or not meta[2]:
+        return True
+    if not actor_role:
+        return False
+    if actor_role == "管理层":
         return True
     return actor_role in meta[2]
 

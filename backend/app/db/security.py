@@ -93,6 +93,11 @@ def decrypt_secret(stored: str) -> str:
 DEFAULT_TOKEN_TTL_SEC = 86400  # 24 小时会话有效期
 
 
+def _signing_key() -> bytes:
+    """HKDF 风格派生独立会话签名子密钥（#081 与数据加密主密钥隔离）。"""
+    return hmac.new(_get_master_key(), b"smart-mfg:session-signing:v2", hashlib.sha256).digest()
+
+
 def issue_session_token(
     user_id: str,
     username: str,
@@ -103,8 +108,11 @@ def issue_session_token(
 ) -> str:
     exp_ts = int(time.time()) + max(60, int(ttl_sec))
     tv = max(1, int(token_version))
-    payload = f"{user_id}|{username}|{role}|{exp_ts}|{tv}"
-    sig = hmac.new(_get_master_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+    u_safe = str(user_id).replace("|", "")
+    n_safe = str(username).replace("|", "")
+    r_safe = str(role).replace("|", "")
+    payload = f"{u_safe}|{n_safe}|{r_safe}|{exp_ts}|{tv}"
+    sig = hmac.new(_signing_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     raw = f"{payload}|{sig}".encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii")
 
@@ -118,12 +126,10 @@ def verify_session_token(token: str) -> dict[str, Any] | None:
             uid, uname, role, exp_str, tv_str, sig = parts
             if int(exp_str) < int(time.time()):
                 return None
-            expected = hmac.new(
-                _get_master_key(),
-                f"{uid}|{uname}|{role}|{exp_str}|{tv_str}".encode("utf-8"),
-                hashlib.sha256,
-            ).hexdigest()[:24]
-            if not hmac.compare_digest(sig, expected):
+            body = f"{uid}|{uname}|{role}|{exp_str}|{tv_str}".encode("utf-8")
+            exp_full = hmac.new(_signing_key(), body, hashlib.sha256).hexdigest()
+            exp_legacy = hmac.new(_get_master_key(), body, hashlib.sha256).hexdigest()[:24]
+            if not (hmac.compare_digest(sig, exp_full) or hmac.compare_digest(sig, exp_legacy)):
                 return None
             return {"user_id": uid, "username": uname, "role": role, "token_version": int(tv_str)}
         if len(parts) == 5:
@@ -325,14 +331,54 @@ def change_user_password(
     return {"changed": True, "username": username.strip(), "must_change_password": False}
 
 
+_LOGIN_FAILURES: dict[str, list[float]] = {}
+_LOGIN_LOCK_WINDOW_SEC = 900.0
+_LOGIN_MAX_FAILURES = 5
+_DUMMY_PBKDF2_HASH = "pbkdf2_sha256$" + ("0" * 32) + "$" + ("0" * 64)
+
+
+def _check_login_lockout(uname: str) -> None:
+    now = time.monotonic()
+    hist = [ts for ts in _LOGIN_FAILURES.get(uname, []) if now - ts < _LOGIN_LOCK_WINDOW_SEC]
+    _LOGIN_FAILURES[uname] = hist
+    if len(hist) >= _LOGIN_MAX_FAILURES:
+        raise ValueError("登录失败次数过多，账号已临时锁定 15 分钟，请稍后重试")
+
+
 def login_local_user(conn: sqlite3.Connection, *, username: str, password: str) -> dict[str, Any]:
+    uname = username.strip()
+    _check_login_lockout(uname)
     sel_extra = ", COALESCE(must_change_password, 0) AS must_change_password" if _user_has_must_change_col(conn) else ", 0 AS must_change_password"
     row = conn.execute(
         f"SELECT user_id, username, display_name, role, password_hash{sel_extra} FROM local_users WHERE username = ? AND is_active = 1",
-        (username.strip(),),
+        (uname,),
     ).fetchone()
-    if row is None or not verify_password(password, str(row["password_hash"] or "")):
+    if row is None:
+        # 恒定耗时哑校验，消除用户名枚举时序差（#083）
+        verify_password(password or "", _DUMMY_PBKDF2_HASH)
+        _LOGIN_FAILURES.setdefault(uname, []).append(time.monotonic())
         raise ValueError("账号或密码错误")
+    stored_pw = str(row["password_hash"] or "")
+    if not verify_password(password, stored_pw):
+        _LOGIN_FAILURES.setdefault(uname, []).append(time.monotonic())
+        append_audit(
+            conn,
+            actor=uname,
+            action_type="用户登录失败",
+            target_obj=uname,
+            before_val="",
+            after_val="invalid_password",
+            approval_status="已拦截",
+            notes="密码校验失败",
+        )
+        raise ValueError("账号或密码错误")
+    _LOGIN_FAILURES.pop(uname, None)
+    # #082: 透明升级旧版固定盐哈希至随机盐 PBKDF2-SHA256
+    if not stored_pw.startswith("pbkdf2_sha256$"):
+        try:
+            conn.execute("UPDATE local_users SET password_hash = ? WHERE user_id = ?", (hash_password(password), str(row["user_id"])))
+        except Exception as _exc:
+            _LOG.debug("transparent password hash upgrade skipped: %s", _exc)
     role = str(row["role"])
     _, tv = get_user_token_version(conn, str(row["user_id"]))
     token = issue_session_token(str(row["user_id"]), str(row["username"]), role, token_version=tv)

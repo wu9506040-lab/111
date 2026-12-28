@@ -76,6 +76,20 @@ export function createStartPointerJobDrag(params: CreatePointerJobDragParams) {
       grabOffsetPx,
       started: false,
     };
+    const trackRectCache = new Map<string, DOMRect>();
+    const jobsByLineCache = new Map<string, ApsJob[]>();
+    for (const j of visibleJobs) {
+      if (j.axis_start_hour === null || j.status === '缺料待排' || j.status === '排不下') continue;
+      const arr = jobsByLineCache.get(j.line_code);
+      if (arr) arr.push(j);
+      else jobsByLineCache.set(j.line_code, [j]);
+    }
+    const maintsByLineCache = new Map<string, TimelineBlock[]>();
+    for (const m of maintBlocks) {
+      const arr = maintsByLineCache.get(m.line_code);
+      if (arr) arr.push(m);
+      else maintsByLineCache.set(m.line_code, [m]);
+    }
     const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
@@ -108,6 +122,12 @@ export function createStartPointerJobDrag(params: CreatePointerJobDragParams) {
         dragGrabOffsetPxRef.current = pd.grabOffsetPx;
         dragJobDurationHRef.current = Math.max(0.75, pd.job.duration_hours || pd.job.plan_hours || 4);
         setDraggingMoId(pd.moId);
+        // #159: 拖拽启动时一次性缓存产线泳道 DOMRect 与按产线分桶的工单/维保列表，避免每帧强制 reflow 与全量过滤
+        trackRectCache.clear();
+        document.querySelectorAll<HTMLElement>('[data-track-line]').forEach((el) => {
+          const lc = el.dataset.trackLine;
+          if (lc) trackRectCache.set(lc, el.getBoundingClientRect());
+        });
       }
       const cx = ev.clientX;
       const cy = ev.clientY;
@@ -116,18 +136,28 @@ export function createStartPointerJobDrag(params: CreatePointerJobDragParams) {
         rafMoveRef.current = null;
         const active = pointerDragRef.current;
         if (!active || !active.started) return;
-        const els = document.elementsFromPoint(cx, cy);
-        const trackEl = els.find((el) => el instanceof HTMLElement && el.dataset.trackLine) as HTMLElement | undefined;
-        if (!trackEl) return;
-        const targetLine = trackEl.dataset.trackLine || '';
-        const rect = trackEl.getBoundingClientRect();
-        if (!targetLine || rect.width <= 0) return;
-        const trackJobs = visibleJobs.filter(
-          (j) => j.line_code === targetLine && j.axis_start_hour !== null && j.status !== '缺料待排' && j.status !== '排不下',
-        );
+        let targetLine = '';
+        let rect: DOMRect | undefined;
+        for (const [lc, r] of trackRectCache.entries()) {
+          if (cy >= r.top && cy <= r.bottom && r.width > 0) {
+            targetLine = lc;
+            rect = r;
+            break;
+          }
+        }
+        if (!targetLine || !rect) {
+          const els = document.elementsFromPoint(cx, cy);
+          const trackEl = els.find((el) => el instanceof HTMLElement && el.dataset.trackLine) as HTMLElement | undefined;
+          if (!trackEl) return;
+          targetLine = trackEl.dataset.trackLine || '';
+          rect = trackEl.getBoundingClientRect();
+          if (targetLine && rect.width > 0) trackRectCache.set(targetLine, rect);
+        }
+        if (!targetLine || !rect || rect.width <= 0) return;
+        const trackJobs = jobsByLineCache.get(targetLine) ?? [];
         const trackHpd = trackJobs[0]?.axis_hours_per_day || 12;
         const trackTotalH = horizonDays * trackHpd;
-        const trackMaints = maintBlocks.filter((m) => m.line_code === targetLine);
+        const trackMaints = maintsByLineCache.get(targetLine) ?? [];
         const rawLeftPx = cx - rect.left - active.grabOffsetPx;
         const relX = Math.max(0, Math.min(0.999, rawLeftPx / rect.width));
         const res = computeLiveRipple({

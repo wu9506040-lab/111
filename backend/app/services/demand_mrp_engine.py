@@ -389,15 +389,17 @@ def compute_net_requirements(
     bom_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for b in conn.execute("SELECT sku_id, material_id, material_name, unit, usage_per_unit FROM bom_items").fetchall():
         bom_by_sku[str(b["sku_id"])].append(dict(b))
-    mat_oh = {
-        str(r["material_id"]): float(r["on_hand"] or 0.0)
-        for r in conn.execute("SELECT material_id, on_hand FROM material_inventory").fetchall()
-    }
+    _mi_cols = set(__import__("backend.app.db.adapter", fromlist=["table_columns"]).table_columns(conn, "material_inventory"))
+    if fac != "all" and "factory_code" in _mi_cols:
+        _mi_rows = conn.execute(
+            "SELECT material_id, SUM(on_hand) AS on_hand FROM material_inventory WHERE factory_code = ? OR COALESCE(factory_code, '') = '' GROUP BY material_id",
+            (fac,),
+        ).fetchall()
+    else:
+        _mi_rows = conn.execute("SELECT material_id, on_hand FROM material_inventory").fetchall()
+    mat_oh = {str(r["material_id"]): float(r["on_hand"] or 0.0) for r in _mi_rows}
     routing_stage1: dict[str, dict[str, Any]] = {}
     try:
-        from backend.app.services import aps_cpsat
-
-        aps_cpsat.ensure_routing_and_matrix_seeded(conn)
         for rr in conn.execute("SELECT * FROM routing_operations WHERE op_seq = 1").fetchall():
             routing_stage1[str(rr["sku_id"])] = dict(rr)
     except Exception as exc:

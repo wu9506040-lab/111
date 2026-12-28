@@ -17,6 +17,17 @@ import logging
 _LOG = logging.getLogger(__name__)
 
 
+def _safe_excel_cell(val: Any) -> Any:
+    """中和 Excel/CSV 公式注入（#084）：对以 =/+/-/@/\t/\r 开头的字符串前置单引号。"""
+    if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + val
+    return val
+
+
+def _safe_append(ws: Any, row: list[Any]) -> None:
+    ws.append([_safe_excel_cell(v) for v in row])
+
+
 def _natural_line_key(val: Any) -> tuple[int, str]:
     s = str(val or "").strip()
     return (int(re.sub(r"\D", "", s) or 9999), s)
@@ -71,10 +82,10 @@ def _resolve_focus_month_label(
 
 
 def _style_header(ws, headers: list[str], title: str) -> None:
-    ws.append([title])
+    _safe_append(ws, [title])
     ws["A1"].font = Font(bold=True, size=12, color="0F172A")
-    ws.append([])
-    ws.append(headers)
+    _safe_append(ws, [])
+    _safe_append(ws, headers)
     fill = PatternFill("solid", fgColor="1E3A8A")
     font = Font(bold=True, color="FFFFFF")
     for col_idx in range(1, len(headers) + 1):
@@ -120,7 +131,7 @@ def export_report(
             f"{BRAND_NAME} · 需求预测导出（版本 {ver} · 单位：{unit} · 三层结构：基线+因子+已采纳事件 · 生成时间 {stamp}）",
         )
         for r in rows:
-            ws.append([
+            _safe_append(ws, [
                 r["week_start"], r["week_end"], r["month_key"], r["sku_id"], r["sku_name"],
                 r["category"], r["factory_code"], r["main_line"], r["baseline_qty"],
                 r["factor_qty"], r["event_qty"], r["current_qty"], round(r["adj_ratio"] * 100, 1),
@@ -139,7 +150,7 @@ def export_report(
             f"{BRAND_NAME} · S&OP 月度产销平衡报表（当前方案：{ov['selected_scene']} · 单位：{unit} · {stamp}）",
         )
         for r in ov["monthly_balance"]:
-            ws.append([r["month"], r["demand_qty"], r["capacity_qty"], r["gap_qty"], r["gap_rate_pct"], r["status"], r["note"]])
+            _safe_append(ws, [r["month"], r["demand_qty"], r["capacity_qty"], r["gap_qty"], r["gap_rate_pct"], r["status"], r["note"]])
 
         ws2 = wb.create_sheet("品类缺口与RCCP")
         _style_header(
@@ -184,7 +195,7 @@ def export_report(
             ),
         )
         for item in aps_items:
-            ws.append([
+            _safe_append(ws, [
                 item["plan_id"], item["mo_id"], item["sku_id"], item["sku_name"],
                 item["line_name"], item["factory_code"], item["plan_qty"], item["plan_hours"],
                 item["setup_hours"], item["start_date"], item["end_date"], item["due_date"],
@@ -207,7 +218,7 @@ def export_report(
             key=lambda r: (_natural_line_key(r.get("line_code") or r.get("line_name")), str(r.get("mo_id") or "")),
         )
         for r in reports:
-            ws.append([
+            _safe_append(ws, [
                 r["mo_id"], r["sku_id"], r["sku_name"], r["line_name"], r["plan_hours"],
                 r["actual_hours"], r["dev_hours"], r["plan_qty"], r["actual_qty"],
                 round(float(r["achieve_rate"]) * 100, 1), r["dev_cause"], r["on_time_label"],
@@ -229,7 +240,7 @@ def export_report(
             lc = str(it["line_code"] or "")
             ln = str(it["line_name"] or lc)
             line_disp = ln if (lc and ln.startswith(lc)) else f"{lc} {ln}".strip()
-            ws.append([
+            _safe_append(ws, [
                 line_disp, it["factory_code"], it["start_date"], it["end_date"],
                 it["mo_id"], it["sku_id"], it["sku_name"], it["plan_qty"], it["plan_hours"],
                 it["setup_hours"], it.get("setup_type") or "无需换线", "冻结锁定" if it["is_frozen"] else "正常",
@@ -253,12 +264,12 @@ def export_report(
         for it in sched_items:
             leaves = sop._explode_bom_recursive(bom_graph, it["sku_id"], float(it["plan_qty"]))
             if not leaves:
-                ws.append([
+                _safe_append(ws, [
                     it["start_date"], it["line_code"], it["mo_id"], it["sku_id"], it["sku_name"],
                     it["plan_qty"], "—", "无BOM配置", 0, "", it["kitting_status"], "",
                 ])
             for lf in leaves:
-                ws.append([
+                _safe_append(ws, [
                     it["start_date"], it["line_code"], it["mo_id"], it["sku_id"], it["sku_name"],
                     it["plan_qty"], lf["material_id"], lf["material_name"], round(lf["req_qty"], 2),
                     lf["unit"], it["kitting_status"], "",
@@ -276,7 +287,7 @@ def export_report(
             f"{BRAND_NAME} · 采购请购与催料清单（紧急 {pr['urgent_count']} 项 · {stamp}）",
         )
         for r in pr["items"]:
-            ws.append([
+            _safe_append(ws, [
                 r["req_id"], r["urgency"], r["material_id"], r["material_name"], r["material_type"],
                 r["supplier"], r["lead_time_days"], r["on_hand"], r["in_transit"], r["plan_week_demand"],
                 r["net_shortage"], r["moq"], r["suggested_order_qty"], r["unit"],

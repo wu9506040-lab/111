@@ -408,7 +408,7 @@ def config_center_create_snapshot(
 def delete_config_customer_rule(
     rule_id: str,
     actor: str = Query(default="品控"),
-    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "排程主管", "计划主管")),
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "排程主管", "需求计划员")),
 ) -> Any:
     try:
         with db_session() as conn:

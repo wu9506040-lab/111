@@ -342,15 +342,15 @@ def validate_llm_target_url(raw_url: str, *, preset: str = "") -> str:
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     host_port = f"{host}:{port}"
 
-    # 私有化本地模型显式白名单（默认仅放行本机 Ollama 11434 端口）
-    allow_raw = os.environ.get("LLM_ALLOWED_LOCAL_HOSTS", "127.0.0.1:11434,localhost:11434")
-    allowed_local = {x.strip().lower() for x in allow_raw.split(",") if x.strip()}
-    if host_port in allowed_local or host in allowed_local:
-        return url
-
-    # 显式拦截云元数据地址
+    # 显式拦截云元数据地址（最高优先级，先于本地白名单 #088）
     if host in ("169.254.169.254", "metadata.google.internal", "100.100.100.200"):
         raise ValueError("安全拦截：禁止探测云元数据或受限内网地址")
+
+    # 私有化本地模型显式白名单（强制精确匹配 host:port，防止裸 host 绕过端口限制）
+    allow_raw = os.environ.get("LLM_ALLOWED_LOCAL_HOSTS", "127.0.0.1:11434,localhost:11434")
+    allowed_local = {x.strip().lower() for x in allow_raw.split(",") if ":" in x.strip()}
+    if host_port in allowed_local:
+        return url
 
     # 检查字面 IP 或 DNS 解析后的 IP 是否落在私网/回环/链路本地段
     ips: list[ipaddress._BaseAddress] = []

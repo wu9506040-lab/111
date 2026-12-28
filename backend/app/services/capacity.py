@@ -43,8 +43,9 @@ def _load_prebuild_policy(conn: sqlite3.Connection) -> tuple[int, bool]:
         pb_weeks = max(0, int(pol.get("peak_prebuild_weeks", 6)))
         shelf_ctrl = bool(pol.get("enable_shelf_life_control", True))
         return pb_weeks, shelf_ctrl
-    except Exception:
-        return 2, True
+    except Exception as exc:
+        _LOG.warning("_load_prebuild_policy failed, falling back to default peak_prebuild_weeks=6: %s", exc)
+        return 6, True
 
 
 def _load_alt_line_policy(conn: sqlite3.Connection) -> tuple[bool, bool]:
@@ -73,16 +74,13 @@ def _warehouse_free_headroom(conn: sqlite3.Connection) -> float:
         if total_cap <= 0:
             return float("inf")
         used_row = conn.execute(
-            """
-            SELECT COALESCE(SUM(ws.on_hand), 0) AS oh
-            FROM warehouse_sku_stock ws
-            JOIN warehouses w ON w.warehouse_code = ws.warehouse_code
-            WHERE COALESCE(w.is_active, 1) = 1
-            """
+            "SELECT COALESCE(SUM(ws.on_hand), 0) AS oh FROM warehouse_sku_stock ws "
+            "JOIN warehouses w ON w.warehouse_code = ws.warehouse_code WHERE COALESCE(w.is_active, 1) = 1"
         ).fetchone()
         used = float(used_row["oh"] or 0.0) if used_row else 0.0
         return max(0.0, total_cap - used)
-    except Exception:
+    except Exception as exc:
+        _LOG.error("_warehouse_free_headroom query failed (unverified headroom): %s", exc)
         return float("inf")
 
 

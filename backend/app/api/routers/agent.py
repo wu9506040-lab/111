@@ -21,7 +21,7 @@ router = APIRouter()
 class AgentChatReq(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
     context: dict[str, Any] = Field(default_factory=dict)
-    history: list[dict[str, str]] = Field(default_factory=list)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=12)
 
 
 @router.post("/agent/chat")

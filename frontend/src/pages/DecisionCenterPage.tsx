@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { apiGet, apiPost } from '../api/client';
+import { apiGet, apiPost, fmtNum, isAbortError } from '../api/client';
 import AccountabilityCard from '../components/AccountabilityCard';
 import AutonomyBranchPanel from '../components/AutonomyBranchPanel';
 import PlanBranchDiffModal, { type PlanBranchDiffRecord } from '../components/PlanBranchDiffModal';
@@ -41,11 +41,6 @@ interface IntelItem {
   published_at?: string;
 }
 
-function fmtNum(v: number | null | undefined, digits = 0): string {
-  const n = Number(v ?? 0);
-  if (!Number.isFinite(n)) return '0';
-  return n.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-}
 
 interface AtRiskOrder {
   order_id: string;
@@ -100,7 +95,7 @@ export default function DecisionCenterPage() {
   const [branchBusyId, setBranchBusyId] = useState('');
   const [activeBranch, setActiveBranch] = useState<PlanBranchDiffRecord | null>(null);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
       const [cockpitRes, apsRes, intelRes, policyRes] = await Promise.all([
@@ -121,7 +116,7 @@ export default function DecisionCenterPage() {
             risk_sales_yuan?: number;
             impact_wan?: number;
           }>;
-        }>('/cockpit/overview', { factory }),
+        }>('/cockpit/overview', { factory }, { signal }),
         apiGet<{
           line_capacities?: Array<{ line_code: string; net_rate?: number }>;
           active_plan?: {
@@ -151,13 +146,14 @@ export default function DecisionCenterPage() {
               confirm_stage?: string;
             }>;
           };
-        }>('/aps/overview', { factory, horizon_days: 14 }),
-        apiGet<{ items?: IntelItem[]; radar_title?: string; summary?: { radar_title?: string } }>('/intel/feed', { limit: 8 }).catch(() => ({ items: [] as IntelItem[], radar_title: '', summary: {} as { radar_title?: string } })),
-        apiGet<{ policy?: { breakdown_downtime_cost_per_hour?: number; overtime_cost_per_hour?: number; changeover_downtime_cost_per_hour?: number } }>('/policies/shared').catch(
+        }>('/aps/overview', { factory, horizon_days: 14 }, { signal }),
+        apiGet<{ items?: IntelItem[]; radar_title?: string; summary?: { radar_title?: string } }>('/intel/feed', { limit: 8 }, { signal }).catch(() => ({ items: [] as IntelItem[], radar_title: '', summary: {} as { radar_title?: string } })),
+        apiGet<{ policy?: { breakdown_downtime_cost_per_hour?: number; overtime_cost_per_hour?: number; changeover_downtime_cost_per_hour?: number } }>('/policies/shared', undefined, { signal }).catch(
           () => ({ policy: {} }) as { policy?: { breakdown_downtime_cost_per_hour?: number; overtime_cost_per_hour?: number; changeover_downtime_cost_per_hour?: number } },
         ),
       ]);
 
+      if (signal?.aborted) return;
       const next: DecisionRow[] = [];
       const apsItems = apsRes?.active_plan?.items || [];
       const maints = apsRes?.active_plan?.maint_blocks || [];
@@ -287,16 +283,19 @@ export default function DecisionCenterPage() {
   }, [factory, _uom]);
 
   useEffect(() => {
-    void loadAll();
-    apiGet<{ kpis?: { prebuild_resolved_units?: number; alt_line_resolved_units?: number } }>(`/cockpit/overview?factory=${encodeURIComponent(factory || 'all')}&horizon_weeks=12`)
+    const ac = new AbortController();
+    void loadAll(ac.signal);
+    apiGet<{ kpis?: { prebuild_resolved_units?: number; alt_line_resolved_units?: number } }>(`/cockpit/overview?factory=${encodeURIComponent(factory || 'all')}&horizon_weeks=12`, undefined, { signal: ac.signal })
       .then((res) => {
+        if (ac.signal.aborted) return;
         const k = res?.kpis;
         setAutoResolvedCases(Math.round(Number(k?.prebuild_resolved_units || 0) + Number(k?.alt_line_resolved_units || 0)));
       })
-      .catch(() => setAutoResolvedCases(0));
-    apiGet<OrderPeggingPayload>('/orders/at-risk-pegging', { factory: factory || 'all' })
-      .then((res) => setPegging(res))
-      .catch(() => setPegging(null));
+      .catch((e) => { if (!ac.signal.aborted && !isAbortError(e)) setAutoResolvedCases(0); });
+    apiGet<OrderPeggingPayload>('/orders/at-risk-pegging', { factory: factory || 'all' }, { signal: ac.signal })
+      .then((res) => { if (!ac.signal.aborted) setPegging(res); })
+      .catch((e) => { if (!ac.signal.aborted && !isAbortError(e)) setPegging(null); });
+    return () => ac.abort();
   }, [loadAll, refreshTick, factory]);
 
   const catCounts = useMemo(() => {

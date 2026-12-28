@@ -6,6 +6,7 @@ import {
   type MetaContextData,
   type PlatformCapabilitiesData,
   type SimState,
+  type ToastItem,
 } from './appTypes';
 import { useAuthSlice } from './useAuthSlice';
 import { useGlobalSimSlice } from './useGlobalSimSlice';
@@ -14,7 +15,21 @@ import { useToastSlice } from './useToastSlice';
 
 export * from './appTypes';
 
+interface ToastContextValue {
+  toasts: ToastItem[];
+  pushToast: (kind: ToastItem['kind'], text: string) => void;
+  dismissToast: (id: string) => void;
+}
+interface AiUiContextValue {
+  aiOpen: boolean;
+  setAiOpen: (v: boolean) => void;
+  pendingPrompt: string | null;
+  askAiWith: (prompt: string) => void;
+  consumePendingPrompt: () => void;
+}
 const AppContext = createContext<AppContextValue | null>(null);
+const ToastContext = createContext<ToastContextValue | null>(null);
+const AiUiContext = createContext<AiUiContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [meta, setMeta] = useState<MetaContextData | null>(null);
@@ -210,7 +225,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ],
   );
 
-  return <AppContext.Provider value={contextValue}>{children}</AppContext.Provider>;
+  const toastCtxValue = useMemo<ToastContextValue>(
+    () => ({ toasts, pushToast, dismissToast }),
+    [toasts, pushToast, dismissToast],
+  );
+  const aiUiCtxValue = useMemo<AiUiContextValue>(
+    () => ({ aiOpen, setAiOpen, pendingPrompt, askAiWith, consumePendingPrompt }),
+    [aiOpen, pendingPrompt, askAiWith, consumePendingPrompt],
+  );
+
+  return (
+    <ToastContext.Provider value={toastCtxValue}>
+      <AiUiContext.Provider value={aiUiCtxValue}>
+        <AppContext.Provider value={contextValue}>{children}</AppContext.Provider>
+      </AiUiContext.Provider>
+    </ToastContext.Provider>
+  );
 }
 
 /** 返回当前系统计划基准日（优先来自 meta.enterprise.as_of_date，绝不硬编码历史日期）。 */
@@ -274,5 +304,17 @@ export function useCapabilities() {
 export function useAppContext(): AppContextValue {
   const ctx = useContext(AppContext);
   if (!ctx) throw new Error('useAppContext 必须在 AppProvider 内使用');
+  return ctx;
+}
+
+export function useToastContext(): ToastContextValue {
+  const ctx = useContext(ToastContext);
+  if (!ctx) throw new Error('useToastContext must be used inside AppProvider');
+  return ctx;
+}
+
+export function useAiUiContext(): AiUiContextValue {
+  const ctx = useContext(AiUiContext);
+  if (!ctx) throw new Error('useAiUiContext must be used inside AppProvider');
   return ctx;
 }

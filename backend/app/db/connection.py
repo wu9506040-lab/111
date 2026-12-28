@@ -65,7 +65,7 @@ def db_session(db_path: Path | str | None = None) -> Iterator[Any]:
         yield conn
         conn.commit()
         if conn.total_changes > before_changes:
-            bump_write_version(conn)
+            bump_write_version(conn, auto_commit=True)
     except Exception:
         conn.rollback()
         raise
@@ -83,8 +83,9 @@ def get_read_connection(db_path: Path | str | None = None) -> Any:
     if get_dialect(conn) == "postgresql":
         try:
             conn.execute("SET TRANSACTION READ ONLY")
-        except Exception as _exc:
-            _LOG.debug("ignored non-fatal error in db/connection.py:84: %s", _exc)
+        except Exception as exc:
+            conn.close()
+            raise RuntimeError(f"PostgreSQL 物理只读事务开启失败，拒绝降级为可写连接: {exc}") from exc
     else:
         conn.execute("PRAGMA query_only=ON")
     return conn

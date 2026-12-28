@@ -181,7 +181,9 @@ def _translate_insert_or_replace(sql: str) -> str:
     values_part = m.group(4)
     meta = _load_schema_table_meta().get(tbl.lower())
     if not meta or not meta.get("conflict"):
-        return re.sub(r"(?i)^INSERT\s+OR\s+REPLACE\s+INTO\b", "INSERT INTO", sql, count=1)
+        _logger.warning("_translate_insert_or_replace: table %s missing PK/UNIQUE meta; falling back to ON CONFLICT DO NOTHING", tbl)
+        base = re.sub(r"(?i)^INSERT\s+OR\s+REPLACE\s+INTO\b", "INSERT INTO", sql.strip().rstrip(";"), count=1)
+        return f"{base} ON CONFLICT DO NOTHING"
 
     if col_group is not None:
         cols = [c.strip().strip('"`') for c in col_group.split(",") if c.strip()]
@@ -198,6 +200,125 @@ def _translate_insert_or_replace(sql: str) -> str:
     else:
         on_conflict = f" ON CONFLICT ({', '.join(conflict_cols)}) DO NOTHING"
     return f"INSERT INTO {tbl}{col_clause} {values_part}{on_conflict}"
+
+
+def _translate_group_concat(sql: str) -> str:
+    """括号配对解析 GROUP_CONCAT([DISTINCT] expr [, sep]) -> STRING_AGG([DISTINCT] (expr)::text, sep)。"""
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    pat = re.compile(r"\bGROUP_CONCAT\s*\(", re.IGNORECASE)
+    while i < n:
+        m = pat.search(sql, i)
+        if not m:
+            out.append(sql[i:])
+            break
+        out.append(sql[i:m.start()])
+        j = m.end()
+        depth = 1
+        in_sq = False
+        comma_pos = -1
+        while j < n and depth > 0:
+            ch = sql[j]
+            if ch == "'":
+                if in_sq and j + 1 < n and sql[j + 1] == "'":
+                    j += 2
+                    continue
+                in_sq = not in_sq
+            elif not in_sq:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif ch == "," and depth == 1 and comma_pos == -1:
+                    comma_pos = j
+            j += 1
+        if depth != 0:
+            out.append(sql[m.start():])
+            break
+        inner = sql[m.end():j].strip()
+        if comma_pos != -1:
+            expr = sql[m.end():comma_pos].strip()
+            sep = sql[comma_pos + 1:j].strip() or "','"
+        else:
+            expr = inner
+            sep = "','"
+        distinct_m = re.match(r"(?i)^DISTINCT\s+(.+)$", expr, re.DOTALL)
+        if distinct_m:
+            out.append(f"STRING_AGG(DISTINCT ({distinct_m.group(1).strip()})::text, {sep})")
+        else:
+            out.append(f"STRING_AGG(({expr})::text, {sep})")
+        i = j + 1
+    return "".join(out)
+
+
+def _split_sql_statements(sql_script: str) -> list[str]:
+    """安全切分 SQL 脚本：识别单引号、-- 行注释、/* 块注释 */ 与 PG $$ 美元引号（#012）。"""
+    stmts: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(sql_script)
+    in_sq = False
+    dollar_tag: str | None = None
+    while i < n:
+        ch = sql_script[i]
+        nxt = sql_script[i + 1] if i + 1 < n else ""
+        if dollar_tag is not None:
+            if sql_script.startswith(dollar_tag, i):
+                buf.append(dollar_tag)
+                i += len(dollar_tag)
+                dollar_tag = None
+            else:
+                buf.append(ch)
+                i += 1
+            continue
+        if in_sq:
+            buf.append(ch)
+            if ch == "'":
+                if nxt == "'":
+                    buf.append(nxt)
+                    i += 2
+                    continue
+                in_sq = False
+            i += 1
+            continue
+        if ch == "-" and nxt == "-":
+            while i < n and sql_script[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (sql_script[i] == "*" and sql_script[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        if ch == "'":
+            in_sq = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "$":
+            m_tag = re.match(r"\$[a-zA-Z0-9_]*\$", sql_script[i:])
+            if m_tag:
+                dollar_tag = m_tag.group(0)
+                buf.append(dollar_tag)
+                i += len(dollar_tag)
+                continue
+        if ch == ";":
+            st = "".join(buf).strip()
+            if st:
+                stmts.append(st)
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        stmts.append(tail)
+    return stmts
 
 
 def _replace_qmarks_outside_quotes(sql: str) -> str:
@@ -251,17 +372,8 @@ def translate_sql_for_pg(sql: str) -> str:
         if "on conflict" not in s.lower():
             s = s.rstrip(";") + " ON CONFLICT DO NOTHING"
 
-    # GROUP_CONCAT(DISTINCT col) / GROUP_CONCAT(col) -> STRING_AGG(...)
-    s = re.sub(
-        r"(?i)\bGROUP_CONCAT\s*\(\s*DISTINCT\s+([^)]+)\)",
-        r"STRING_AGG(DISTINCT (\1)::text, ',')",
-        s,
-    )
-    s = re.sub(
-        r"(?i)\bGROUP_CONCAT\s*\(\s*([^,)]+)\s*\)",
-        r"STRING_AGG((\1)::text, ',')",
-        s,
-    )
+    # GROUP_CONCAT(...) 括号配对安全转译，支持嵌套函数与双参数自定义分隔符（#011）
+    s = _translate_group_concat(s)
 
     # ALTER TABLE ... ADD COLUMN -> ADD COLUMN IF NOT EXISTS
     s = re.sub(
@@ -320,8 +432,9 @@ class PgCompatConnection:
                 TransactionStatus.INTRANS,
                 TransactionStatus.INERROR,
             )
-        except Exception:
-            return False
+        except Exception as exc:
+            _logger.warning("PgCompatConnection.in_transaction probe failed (assuming True): %s", exc)
+            return True
 
     def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> Any:
         pg_sql = translate_sql_for_pg(sql)
@@ -331,18 +444,15 @@ class PgCompatConnection:
         else:
             cur.execute(pg_sql)
         verb = pg_sql.lstrip().split(" ", 1)[0].upper() if pg_sql.strip() else ""
-        if verb in ("INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP"):
-            self._total_changes += max(1, cur.rowcount or 0)
+        if verb in ("CREATE", "ALTER", "DROP"):
+            self._total_changes += 1
+        elif verb in ("INSERT", "UPDATE", "DELETE"):
+            rc = cur.rowcount
+            self._total_changes += max(0, int(rc)) if rc is not None and rc > 0 else 0
         return cur
 
     def executescript(self, sql_script: str) -> None:
-        # 按分号切分 DDL 脚本（忽略注释行）
-        lines = [ln for ln in sql_script.splitlines() if not ln.strip().startswith("--")]
-        cleaned = "\n".join(lines)
-        for stmt in cleaned.split(";"):
-            st = stmt.strip()
-            if not st:
-                continue
+        for st in _split_sql_statements(sql_script):
             self.execute(st)
 
     def commit(self) -> None:
@@ -352,12 +462,25 @@ class PgCompatConnection:
         self._conn.rollback()
 
     def close(self) -> None:
-        # 归还连接池前强制清理未提交/出错事务，杜绝脏连接污染连接池
+        # 归还连接池前强制清理未提交/出错事务；回滚失败则销毁连接绝不归还池中（#014）
+        broken = False
         if self.in_transaction:
             try:
                 self._conn.rollback()
             except Exception as exc:
-                _logger.warning("PgCompatConnection.close rollback failed: %s", exc)
+                broken = True
+                _logger.warning("PgCompatConnection.close rollback failed, discarding conn: %s", exc)
+        if broken:
+            try:
+                self._conn.close()
+            except Exception as exc:
+                _logger.debug("PgCompatConnection broken close ignored: %s", exc)
+            if self._pool is not None:
+                try:
+                    self._pool.putconn(self._conn)
+                except Exception as exc:
+                    _logger.debug("PgCompatConnection broken putconn ignored: %s", exc)
+            return
         if self._pool is not None:
             self._pool.putconn(self._conn)
         else:

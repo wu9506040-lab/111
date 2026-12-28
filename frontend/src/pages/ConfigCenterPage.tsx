@@ -6,7 +6,7 @@ import OneScreenConfigHub from '../components/OneScreenConfigHub';
 import { safeStorageGet } from '../utils/safeJson';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { apiDelete, apiGet, apiPost, apiPut, apiUpload, fmtNum } from '../api/client';
+import { apiDelete, apiGet, apiPost, apiPut, apiUpload, fmtNum, isAbortError } from '../api/client';
 import { TermTip } from '../components/TermTip';
 import { useAppContext, useUnitConfig, useTerminology } from '../store/AppContext';
 
@@ -192,9 +192,10 @@ export default function ConfigCenterPage() {
   const [askText, setAskText] = useState('');
   const [cdDraft, setCdDraft] = useState({ scenario: '', duration_min: '15', description: '', applicable: '' });
 
-  const load = useCallback(() => {
-    apiGet<Bootstrap>('/config-center/bootstrap')
+  const load = useCallback((signal?: AbortSignal) => {
+    apiGet<Bootstrap>('/config-center/bootstrap', undefined, { signal })
       .then((res) => {
+        if (signal?.aborted) return;
         setBoot(res);
         const next: Record<string, string | boolean> = {};
         (res.rules.groups || []).forEach((g) => {
@@ -209,34 +210,35 @@ export default function ConfigCenterPage() {
         setBomSku((cur) => cur || (res.skus.find((s) => txt(s.status) !== '停产')?.sku_id as string) || '');
         setAnalogSku((cur) => cur || res.skus[0]?.sku_id as string || '');
       })
-      .catch((e: Error) => pushToast('err', `配置中心加载失败：${e.message}`))
-      .finally(() => setLoading(false));
+      .catch((e: Error) => { if (!signal?.aborted && !isAbortError(e)) pushToast('err', `配置中心加载失败：${e.message}`); })
+      .finally(() => { if (!signal?.aborted) setLoading(false); });
   }, [pushToast]);
 
-  const loadTraces = useCallback(() => {
+  const loadTraces = useCallback((signal?: AbortSignal) => {
     apiGet<{ items: TraceSummary[]; all_modules?: Record<string, number>; module_labels?: Record<string, string> }>('/traces/evidence', {
       status: traceFilter.status === 'all' ? undefined : traceFilter.status,
       module: traceFilter.module === 'all' ? undefined : traceFilter.module,
       since: traceFilter.since || undefined,
       limit: 60,
-    })
+    }, { signal })
       .then((res) => {
+        if (signal?.aborted) return;
         const items = (res.items || []).map((it) => {
           if (it.feedback) return it;
           const cachedFb = safeStorageGet<TraceFeedback | null>(`cc_trace_fb_${it.trace_id}`, null);
-          if (cachedFb) return { ...it, feedback: cachedFb };
-          return it;
+          return cachedFb ? { ...it, feedback: cachedFb } : it;
         });
         setTraces(items);
         if (res.all_modules) setTraceModuleCounts(res.all_modules);
         if (res.module_labels) setTraceModuleLabels(res.module_labels);
       })
-      .catch(() => setTraces([]));
+      .catch((e) => { if (!signal?.aborted && !isAbortError(e)) setTraces([]); });
   }, [traceFilter]);
 
-  const loadAi = useCallback(() => {
-    apiGet<LlmConfig>('/config/llm')
+  const loadAi = useCallback((signal?: AbortSignal) => {
+    apiGet<LlmConfig>('/config/llm', undefined, { signal })
       .then((res) => {
+        if (signal?.aborted) return;
         setLlm(res);
         setLlmDraft({
           provider_preset: res.provider_preset || 'qwen',
@@ -248,20 +250,17 @@ export default function ConfigCenterPage() {
         });
       })
       .catch(() => {});
-    apiGet<{ connectors: ConnectorRow[] }>('/connectors')
-      .then((res) => setConnectors(res.connectors || []))
-      .catch(() => setConnectors([]));
+    apiGet<{ connectors: ConnectorRow[] }>('/connectors', undefined, { signal })
+      .then((res) => { if (!signal?.aborted) setConnectors(res.connectors || []); })
+      .catch((e) => { if (!signal?.aborted && !isAbortError(e)) setConnectors([]); });
   }, []);
 
+  useEffect(() => { const ac = new AbortController(); load(ac.signal); return () => ac.abort(); }, [load]);
   useEffect(() => {
-    load();
-  }, [load]);
-  useEffect(() => {
-    if (tab === 'data') loadTraces();
-    if (tab === 'ai') {
-      loadAi();
-      loadTraces();
-    }
+    const ac = new AbortController();
+    if (tab === 'data') loadTraces(ac.signal);
+    if (tab === 'ai') { loadAi(ac.signal); loadTraces(ac.signal); }
+    return () => ac.abort();
   }, [tab, loadAi, loadTraces]);
 
   useEffect(() => {

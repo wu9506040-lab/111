@@ -296,7 +296,7 @@ def _build_agno_tools(
         fn = tool_map.get(name)
         if fn is not None and fn not in selected_fns:
             selected_fns.append(fn)
-    if "hybrid_search_knowledge" not in allowed_names and any(
+    if "hybrid_search_knowledge" not in allowed_names and is_tool_allowed_for_role("hybrid_search_knowledge", actor_role) and any(
         k in (question or "") for k in ("制度", "规则", "洗线", "交叉污染", "知识库", "SOP")
     ):
         selected_fns.append(hybrid_search_knowledge)
@@ -444,7 +444,16 @@ def run_agno_agent(
         if txt:
             messages.append(Message(role=role, content=txt[:1000]))
 
-    ctx_str = json.dumps(clean_ctx, ensure_ascii=False)
+    _ALLOWED_CTX_KEYS = frozenset({
+        "route", "factory", "sku_id", "line_code", "role", "version",
+        "horizon_days", "tab", "warehouse_code", "mo_id", "username",
+    })
+    safe_ctx = {
+        k: (str(v)[:120] if isinstance(v, str) else v)
+        for k, v in (clean_ctx or {}).items()
+        if k in _ALLOWED_CTX_KEYS
+    }
+    ctx_str = json.dumps(safe_ctx, ensure_ascii=False)[:1500]
     guard_block = f"\n\n【系统实时合规与实体预检提示（必须严格遵守）】\n{extra_guardrail_note}" if extra_guardrail_note else ""
     messages.append(
         Message(
@@ -462,8 +471,8 @@ def run_agno_agent(
         if not state["tool_traces"] and _needs_grounding_prefetch(question):
             pk_tool = next((t for t in agno_tools if getattr(t, "__name__", "") == "query_platform_knowledge"), None)
             ck_tool = next((t for t in agno_tools if getattr(t, "__name__", "") == "get_cockpit_summary"), None)
-            pk_json = pk_tool(topic="") if pk_tool else "{}"
-            ck_json = ck_tool(factory=str(clean_ctx.get("factory") or "all")) if ck_tool else "{}"
+            pk_json = str(pk_tool(topic="") if pk_tool else "{}")[:6000]
+            ck_json = str(ck_tool(factory=str(clean_ctx.get("factory") or "all")) if ck_tool else "{}")[:6000]
             grounded_agent = Agent(
                 model=model,
                 tools=[],

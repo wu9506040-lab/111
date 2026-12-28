@@ -167,49 +167,7 @@ def _compute_cockpit_overview(
         fc_by_wk[str(r["week_start"])]["base"] += float(r["baseline_qty"] or 0.0)
         fc_by_wk[str(r["week_start"])]["cur"] += float(r["current_qty"] or 0.0)
 
-    # 3) 未来有效产能与设计产能按周聚合（先保证物理产能层级不变量：设计最大产能 ≥ 有效产能；只读连接跳过写库）
-    from backend.app.db.adapter import is_readonly_conn
-
-    _is_ro = is_readonly_conn(conn)
-    try:
-        if not _is_ro:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS system_seed_flags (flag_key TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT '')"
-            )
-        if not _is_ro and not conn.execute("SELECT 1 FROM system_seed_flags WHERE flag_key = 'cap_physics_v62_fixed'").fetchone():
-            # 清理历史演示遗留的异常离谱节拍（eff_factor > 2.2，例如 L2 520箱/h 超过铭牌 4.5 倍导致有效产能倒挂）
-            bad_rates = conn.execute(
-                """
-                SELECT r.sku_id, r.line_code, l.net_rate AS line_base_rate
-                FROM sku_line_rates r
-                JOIN production_lines l ON l.line_code = r.line_code
-                WHERE r.eff_factor > 2.2
-                """
-            ).fetchall()
-            touched_lines: set[str] = set()
-            for br in bad_rates:
-                base_r = round(float(br["line_base_rate"] or 100.0) * 0.98, 2)
-                mfg_engineering_repo.update_sku_line_rate_net(
-                    conn, str(br["sku_id"]), str(br["line_code"]), net_rate=base_r, eff_factor=0.98
-                )
-                touched_lines.add(str(br["line_code"]))
-            for tlc in touched_lines:
-                pr = [
-                    float(x["net_rate"])
-                    for x in conn.execute(
-                        "SELECT net_rate FROM sku_line_rates WHERE line_code = ? AND is_primary = 1 AND net_rate > 0",
-                        (tlc,),
-                    ).fetchall()
-                ]
-                if pr:
-                    avg_r = round(sum(pr) / len(pr), 2)
-                    capacity_repo.update_line_calendar_rate(conn, tlc, net_rate=avg_r)
-            # 全表维持物理产能不变量：设计最大产能（铭牌+双三班扩能天花板）严格 >= 有效产能 × 1.15
-            capacity_repo.enforce_global_theoretical_cap_floor(conn, floor_multiplier=1.15)
-            from backend.app.db.repositories import enterprise_config_repo
-            enterprise_config_repo.mark_seed_flag(conn, "cap_physics_v62_fixed", applied_at=now_iso(), on_conflict="update")
-    except Exception as exc:
-        _LOG.warning("_compute_cockpit_overview cap_physics_v62_fixed skipped: %s", exc)
+    # 3) 未来有效产能与设计产能按周聚合（#020：读路径保持 100% 纯只读，cap_physics_v62_fixed 已收口至 migrations.py）
 
     # ---- V8 标准工时产能引擎：按 SKU 完整工艺路线逐工序归集到对应产线（前道/后道跨线同时计入）----
     from backend.app.services import capacity as capacity_engine

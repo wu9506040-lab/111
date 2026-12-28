@@ -589,7 +589,8 @@ def evaluate_order_feasibility(
                 earliest_promise_date = due_date
             rec_text = f"建议协商顺延至 {earliest_promise_date}（缺料约束；现货可先发 {from_stock_qty:,.0f} {unit}）"
         else:
-            earliest_promise_date = due_date
+            max_lt = max((int(s.get("lead_time_days") or 0) for s in shortage_items), default=0)
+            earliest_promise_date = (as_of_d + timedelta(days=max_lt + 2)).isoformat() if max_lt > 0 else None
             rec_text = f"缺料拦截：无在途采购覆盖，须采购紧急锁料（现货可先发 {from_stock_qty:,.0f} {unit}）"
         rec_code = "negotiate_delay"
     elif net_incremental_profit >= 0:

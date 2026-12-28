@@ -80,15 +80,10 @@ export default function GlobalSimBar() {
     const sd = String(p.start_date || new Date().toISOString().slice(0, 10));
     setMttrLoadingId(it.id);
     try {
-      const resp = await apiPost<(typeof mttrMap)[string]>('/sandbox/mttr-scenarios', {
-        line_code: lc,
-        start_date: sd,
-        factory: sandbox.data?.factory || 'all',
-        actor: currentUser?.display_name || currentUser?.username || '',
-      });
-      if (resp?.tiers) {
-        setMttrMap((prev) => ({ ...prev, [it.id]: resp }));
-      }
+      const resp = await apiPost<(typeof mttrMap)[string]>('/sandbox/mttr-scenarios', { line_code: lc, start_date: sd, factory: sandbox.data?.factory || 'all', actor: currentUser?.display_name || currentUser?.username || '' });
+      if (resp?.tiers) setMttrMap((prev) => ({ ...prev, [it.id]: resp }));
+    } catch (e) {
+      pushToast('err', `MTTR 推演加载失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setMttrLoadingId(null);
     }

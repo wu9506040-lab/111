@@ -64,15 +64,21 @@ def _log_json(level: str, event: str, **fields: Any) -> None:
     logger.info(json.dumps(payload, ensure_ascii=False, default=str))
 
 
+_WEAK_SECRET_TEMPLATES = frozenset({
+    "please-set-a-32-char-random-secret-key",
+    "change_me_strong_password",
+    "change-me",
+    "secret",
+})
+
+
 def _check_production_security() -> None:
     settings = get_settings()
     if settings.platform_env == "production":
         sec = os.environ.get("PLATFORM_SECRET_KEY", "").strip()
-        if len(sec) < 24:
-            _log_json(
-                "WARNING",
-                "security_check",
-                message="生产模式建议设置长度 >= 24 位的强随机 PLATFORM_SECRET_KEY，并在首次登录后修改默认账号密码",
+        if len(sec) < 32 or sec.lower() in _WEAK_SECRET_TEMPLATES:
+            raise RuntimeError(
+                "生产环境启动阻断（P1 #085）：必须配置长度 >= 32 位且非默认模板的强随机 PLATFORM_SECRET_KEY"
             )
 
 
@@ -354,7 +360,7 @@ def health() -> Any:
         "env": s.platform_env,
     }
     if not db_ok:
-        payload["error"] = db_err or "database unreachable"
+        payload["error"] = "database_unavailable"
         return JSONResponse(status_code=503, content={"code": "SERVICE_UNAVAILABLE", "message": "数据库连接探测失败", "data": payload})
     return ok(payload)
 

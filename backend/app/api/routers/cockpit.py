@@ -241,7 +241,7 @@ def ops_rule_toggle(
 
 @router.post("/ops/inbox/clear")
 def ops_inbox_clear(
-    user: dict[str, Any] = Depends(require_roles("管理层", "计划主管")),
+    user: dict[str, Any] = Depends(require_roles("管理层", "需求计划员")),
 ) -> dict[str, Any]:
     """一键归档当前收件箱中的待处理演示事件与追问，进入清爽空白收件箱（不改动任何业务主数据）。"""
     from backend.app.db.connection import append_audit, now_iso

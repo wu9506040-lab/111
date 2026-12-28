@@ -26,6 +26,8 @@ const _GET_CACHE = new Map<string, GetCacheEntry>();
 const _GET_INFLIGHT = new Map<string, Promise<unknown>>();
 const _GET_CACHE_TTL_MS = 120_000;
 const _GET_CACHE_MAX = 120;
+let _cacheEpoch = 0;
+const _STATIC_CACHE_PATHS = ['/api/v1/meta', '/api/v1/platform/capabilities'];
 let _activeRequests = 0;
 const _netListeners = new Set<(activeCount: number) => void>();
 
@@ -41,12 +43,32 @@ export function subscribeNetActivity(fn: (activeCount: number) => void): () => v
 }
 
 export function clearGetCache(prefix?: string): void {
+  _cacheEpoch += 1;
   if (!prefix) {
     _GET_CACHE.clear();
     return;
   }
   for (const k of Array.from(_GET_CACHE.keys())) {
     if (k.includes(prefix)) _GET_CACHE.delete(k);
+  }
+}
+
+/** 写操作后定向失效缓存（#152）：保留低频静态接口 /meta、/platform/capabilities（除非写操作本身修改了系统能力/行业包/配置）。 */
+function invalidateMutatedCache(mutationPath: string): void {
+  _cacheEpoch += 1;
+  const mutatesStatic =
+    mutationPath.includes('/platform/capabilities') ||
+    mutationPath.includes('/industry-pack') ||
+    mutationPath.includes('/onboarding') ||
+    mutationPath.includes('/auth');
+  if (mutatesStatic) {
+    _GET_CACHE.clear();
+    return;
+  }
+  for (const k of Array.from(_GET_CACHE.keys())) {
+    if (!_STATIC_CACHE_PATHS.some((sp) => k.includes(sp))) {
+      _GET_CACHE.delete(k);
+    }
   }
 }
 
@@ -165,6 +187,7 @@ export async function apiGet<T>(
   const timeoutMs = options?.timeoutMs ?? DEFAULT_GET_TIMEOUT_MS;
   const maxRetries = options?.retries ?? 1;
   const silent = Boolean(options?.silent);
+  const reqEpoch = _cacheEpoch;
   if (!silent) _emitNet(1);
 
   const runFetch = async (): Promise<T> => {
@@ -184,7 +207,7 @@ export async function apiGet<T>(
             continue;
           }
           const data = await parseResponse<T>(resp);
-          if (useCache) {
+          if (useCache && reqEpoch === _cacheEpoch) {
             if (_GET_CACHE.size >= _GET_CACHE_MAX) {
               const firstKey = _GET_CACHE.keys().next().value;
               if (firstKey !== undefined) _GET_CACHE.delete(firstKey);
@@ -223,64 +246,86 @@ export function prefetchGet(
   void apiGet<unknown>(path, params, { silent: true, retries: 0 }).catch(() => {});
 }
 
+async function _runMutation<T>(
+  path: string,
+  init: RequestInit,
+  options?: ApiRequestOptions,
+): Promise<T> {
+  const silent = Boolean(options?.silent);
+  if (!silent) _emitNet(1);
+  try {
+    const resp = await fetchWithTimeout(
+      `${BASE}${path}`,
+      init,
+      options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
+      options?.signal,
+    );
+    const out = await parseResponse<T>(resp);
+    invalidateMutatedCache(path);
+    return out;
+  } finally {
+    if (!silent) _emitNet(-1);
+  }
+}
+
 export async function apiPost<T>(path: string, body?: unknown, options?: ApiRequestOptions): Promise<T> {
-  const resp = await fetchWithTimeout(
-    `${BASE}${path}`,
+  return _runMutation<T>(
+    path,
     {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: body !== undefined ? JSON.stringify(body) : '{}',
     },
-    options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
-    options?.signal,
+    options,
   );
-  const out = await parseResponse<T>(resp);
-  clearGetCache();
-  return out;
 }
 
 export async function apiPut<T>(path: string, body: unknown, options?: ApiRequestOptions): Promise<T> {
-  const resp = await fetchWithTimeout(
-    `${BASE}${path}`,
+  return _runMutation<T>(
+    path,
     {
       method: 'PUT',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
     },
-    options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
-    options?.signal,
+    options,
   );
-  const out = await parseResponse<T>(resp);
-  clearGetCache();
-  return out;
 }
 
 export async function apiPatch<T>(path: string, body: unknown, options?: ApiRequestOptions): Promise<T> {
-  const resp = await fetchWithTimeout(
-    `${BASE}${path}`,
+  return _runMutation<T>(
+    path,
     {
       method: 'PATCH',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
     },
-    options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
-    options?.signal,
+    options,
   );
-  const out = await parseResponse<T>(resp);
-  clearGetCache();
-  return out;
 }
 
 export async function apiDelete<T>(path: string, options?: ApiRequestOptions): Promise<T> {
-  const resp = await fetchWithTimeout(
-    `${BASE}${path}`,
-    { method: 'DELETE', headers: authHeaders() },
-    options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
-    options?.signal,
-  );
-  const out = await parseResponse<T>(resp);
-  clearGetCache();
-  return out;
+  return _runMutation<T>(path, { method: 'DELETE', headers: authHeaders() }, options);
+}
+
+/** 统一 SSE/流式 POST 客户端（#144）：携带 X-Platform-Token、支持 AbortSignal 与网络进度条。 */
+export async function apiStream(
+  path: string,
+  body: unknown,
+  options?: { signal?: AbortSignal; silent?: boolean },
+): Promise<Response> {
+  const silent = Boolean(options?.silent);
+  if (!silent) _emitNet(1);
+  try {
+    return await fetch(`${BASE}${path}`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body),
+      signal: options?.signal,
+    });
+  } finally {
+    if (!silent) _emitNet(-1);
+  }
 }
 
 /** 多模态提交：一句话 + 可选附件（.xlsx/.csv/.pdf/图片），走 multipart。 */
@@ -293,15 +338,7 @@ export async function apiPostForm<T>(
   const form = new FormData();
   Object.entries(fields).forEach(([k, v]) => form.append(k, v));
   (files || []).forEach((f) => form.append('files', f));
-  const resp = await fetchWithTimeout(
-    `${BASE}${path}`,
-    { method: 'POST', headers: authHeaders(), body: form },
-    options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
-    options?.signal,
-  );
-  const out = await parseResponse<T>(resp);
-  clearGetCache();
-  return out;
+  return _runMutation<T>(path, { method: 'POST', headers: authHeaders(), body: form }, options);
 }
 
 export async function apiUpload<T>(
@@ -315,15 +352,7 @@ export async function apiUpload<T>(
   if (extraFields) {
     Object.entries(extraFields).forEach(([k, v]) => form.append(k, v));
   }
-  const resp = await fetchWithTimeout(
-    `${BASE}${path}`,
-    { method: 'POST', headers: authHeaders(), body: form },
-    options?.timeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS,
-    options?.signal,
-  );
-  const out = await parseResponse<T>(resp);
-  clearGetCache();
-  return out;
+  return _runMutation<T>(path, { method: 'POST', headers: authHeaders(), body: form }, options);
 }
 
 export function fmtNum(val: number | null | undefined, digits = 0): string {
@@ -342,4 +371,34 @@ export function exportDownloadUrl(
   const qs = new URLSearchParams({ factory });
   if (version) qs.set('version', version);
   return `${BASE}/ops/exports/${reportType}?${qs.toString()}`;
+}
+
+/** 鉴权安全的导出下载（#154）：通过 fetch 携带 X-Platform-Token 获取 Blob 触发本地保存。 */
+export async function downloadExportFile(
+  reportType: 'forecast' | 'sop' | 'aps' | 'execution' | 'dispatch' | 'picking' | 'procurement',
+  factory = 'all',
+  version?: string,
+): Promise<void> {
+  _emitNet(1);
+  try {
+    const url = exportDownloadUrl(reportType, factory, version);
+    const resp = await fetch(url, { headers: authHeaders() });
+    if (!resp.ok) {
+      throw new Error(`导出失败 (${resp.status})`);
+    }
+    const blob = await resp.blob();
+    const disp = resp.headers.get('content-disposition') || '';
+    const m = disp.match(/filename\*?=(?:UTF-8'')?["']?([^"';\r\n]+)["']?/i);
+    const filename = m ? decodeURIComponent(m[1]) : `${reportType}_${factory}.xlsx`;
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+  } finally {
+    _emitNet(-1);
+  }
 }

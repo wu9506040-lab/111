@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { apiGet, apiPost } from '../api/client';
+import { apiGet, apiPost, fmtNum, isAbortError } from '../api/client';
 import { PlanVersionBar } from '../components/PlanVersionBar';
 import PlanBranchDiffModal, { type PlanBranchDiffRecord } from '../components/PlanBranchDiffModal';
 import { TermTip } from '../components/TermTip';
@@ -111,11 +111,6 @@ interface MpsPreviewRes {
   items: MpsPreviewItem[];
 }
 
-function fmtNum(v: number | null | undefined, digits = 0): string {
-  const n = Number(v ?? 0);
-  if (!Number.isFinite(n)) return '0';
-  return n.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-}
 
 function isQmsHeld(it: MpsJob): boolean {
   return Boolean(it.qms_blocked) || Number(it.qms_quarantined_qty || 0) > 0;
@@ -160,14 +155,15 @@ export default function MpsPage() {
     setLineFilter('all');
   }, [factory]);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError('');
     try {
       const [apsRes, prevRes] = await Promise.all([
-        apiGet<MpsOverviewRes>('/aps/overview', { factory, horizon_days: 14 }),
-        apiGet<MpsPreviewRes>('/sop/mps/preview', { factory, horizon_weeks: 2 }).catch(() => null),
+        apiGet<MpsOverviewRes>('/aps/overview', { factory, horizon_days: 14 }, { signal }),
+        apiGet<MpsPreviewRes>('/sop/mps/preview', { factory, horizon_weeks: 2 }, { signal }).catch(() => null),
       ]);
+      if (signal?.aborted) return;
       setData(apsRes);
       setPreview(prevRes);
       if (prevRes?.items) {
@@ -176,15 +172,13 @@ export default function MpsPage() {
         setSelectedSkus(new Set());
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : '加载主生产计划失败');
+      if (!signal?.aborted && !isAbortError(e)) setError(e instanceof Error ? e.message : '加载主生产计划失败');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [factory]);
 
-  useEffect(() => {
-    void loadData();
-  }, [loadData, refreshTick]);
+  useEffect(() => { const ac = new AbortController(); void loadData(ac.signal); return () => ac.abort(); }, [loadData, refreshTick]);
 
   const plan = data?.active_plan;
   const freezeDays = Math.max(0, Number(data?.freeze_days ?? 3));

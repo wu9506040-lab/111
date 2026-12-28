@@ -190,10 +190,10 @@ def get_async_job_api(
 @router.post("/jobs/auto-plan")
 def submit_async_auto_plan_api(
     factory: str = Query(default="all"),
-    user: dict[str, Any] = Depends(require_roles("管理层", "计划主管")),
+    user: dict[str, Any] = Depends(require_roles("管理层", "需求计划员")),
 ) -> dict[str, Any]:
     """异步提交全链路智能计划（防中大厂 500~2,000 SKU 同步阻塞 HTTP）。"""
-    actor = str(user.get("display_name") or "计划主管")
+    actor = str(user.get("display_name") or "需求计划员")
 
     def _work(report):
         report(25, "正在执行 12 步数据体检与清洗…")
@@ -221,7 +221,7 @@ def submit_async_auto_plan_api(
 def submit_async_demand_api(
     factory: str = Query(default="all"),
     playbook_id: str | None = Query(default=None),
-    user: dict[str, Any] = Depends(require_roles("管理层", "计划主管", "需求计划员")),
+    user: dict[str, Any] = Depends(require_roles("管理层", "需求计划员", "需求计划员")),
 ) -> dict[str, Any]:
     """异步提交高精度多模型需求预测重算。"""
     actor = str(user.get("display_name") or "需求计划员")
@@ -270,7 +270,7 @@ def data_hub_overview_api(
 @router.post("/data-hub/mdm")
 def data_hub_upsert_mdm_api(
     body: MdmUpsertReq,
-    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "计划主管")),
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "需求计划员")),
 ) -> dict[str, Any]:
     with db_session() as conn:
         return ok(
@@ -354,7 +354,7 @@ def list_external_kb_sources_api(
 def update_external_kb_source_api(
     source_id: str,
     body: ExternalKBUpdateReq,
-    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "计划主管")),
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "需求计划员")),
 ) -> Any:
     try:
         with db_session() as conn:
@@ -383,7 +383,7 @@ def update_external_kb_source_api(
 @router.post("/external-kb/sources/{source_id}/sync-distill")
 def sync_distill_external_kb_api(
     source_id: str,
-    user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "计划主管")),
+    user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员", "需求计划员")),
 ) -> Any:
     try:
         with db_session() as conn:

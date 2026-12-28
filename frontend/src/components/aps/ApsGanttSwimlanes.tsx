@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, useMemo, type ReactNode } from 'react';
 import { fmtNum } from '../../api/client';
 import type { ApsJob, DailyCalendarCell, DayLabel, LineLoad, TimelineBlock } from '../ApsInterventionModals';
 import { RichHoverCard, type RichHoverContent } from '../RichHoverCard';
@@ -38,7 +38,7 @@ export interface ApsGanttSwimlanesProps {
   ) => ReactNode;
 }
 
-export function ApsGanttSwimlanes({
+export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
   linesOrderedForGantt,
   visibleJobs,
   horizonDays,
@@ -61,16 +61,43 @@ export function ApsGanttSwimlanes({
   ensureEditableAndRun,
   renderTrackBlocks,
 }: ApsGanttSwimlanesProps) {
+  const jobsByLine = useMemo(() => {
+    const map = new Map<string, ApsJob[]>();
+    for (const j of visibleJobs) {
+      if (j.axis_start_hour === null || j.status === '缺料待排' || j.status === '排不下') continue;
+      const arr = map.get(j.line_code);
+      if (arr) arr.push(j);
+      else map.set(j.line_code, [j]);
+    }
+    return map;
+  }, [visibleJobs]);
+  const cipsByLine = useMemo(() => {
+    const map = new Map<string, TimelineBlock[]>();
+    for (const b of cleaningBlocks) {
+      const arr = map.get(b.line_code);
+      if (arr) arr.push(b);
+      else map.set(b.line_code, [b]);
+    }
+    return map;
+  }, [cleaningBlocks]);
+  const maintsByLine = useMemo(() => {
+    const map = new Map<string, TimelineBlock[]>();
+    for (const b of maintBlocks) {
+      const arr = map.get(b.line_code);
+      if (arr) arr.push(b);
+      else map.set(b.line_code, [b]);
+    }
+    return map;
+  }, [maintBlocks]);
+
   return (
     <>
       {linesOrderedForGantt.map((line, lineIdx) => {
-        const lineJobs = visibleJobs.filter(
-          (j) => j.line_code === line.line_code && j.axis_start_hour !== null && j.status !== '缺料待排' && j.status !== '排不下',
-        );
+        const lineJobs = jobsByLine.get(line.line_code) ?? [];
         const hpd = lineJobs[0]?.axis_hours_per_day || 12;
         const totalAxisH = horizonDays * hpd;
-        const lineCips = cleaningBlocks.filter((b) => b.line_code === line.line_code);
-        const lineMaints = maintBlocks.filter((b) => b.line_code === line.line_code);
+        const lineCips = cipsByLine.get(line.line_code) ?? [];
+        const lineMaints = maintsByLine.get(line.line_code) ?? [];
         const layout = layoutLaneItems(lineJobs, lineCips, lineMaints, totalAxisH, 46);
         const isExpanded = expandedLines.has(line.line_code);
         const skuRows = skuRowsByLine[line.line_code] ?? [];
@@ -342,4 +369,4 @@ export function ApsGanttSwimlanes({
       })}
     </>
   );
-}
+});

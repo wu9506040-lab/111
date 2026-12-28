@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { apiGet, apiPost } from '../api/client';
+import { apiGet, apiPost, isAbortError } from '../api/client';
 import { useAppContext } from '../store/AppContext';
 
 interface PackOption {
@@ -96,12 +96,13 @@ export default function OnboardingWizardPage() {
 
   const [health, setHealth] = useState<HealthCheckResp | null>(null);
 
-  const loadState = async () => {
+  const loadState = async (signal?: AbortSignal) => {
     try {
       const [st, hc] = await Promise.all([
-        apiGet<WizardState>('/onboarding/state'),
-        apiGet<HealthCheckResp>('/onboarding/health-check'),
+        apiGet<WizardState>('/onboarding/state', undefined, { signal }),
+        apiGet<HealthCheckResp>('/onboarding/health-check', undefined, { signal }),
       ]);
+      if (signal?.aborted) return;
       if (st.enterprise_name) setEnterpriseName(st.enterprise_name);
       if (st.as_of_date) setAsOfDate(st.as_of_date);
       if (st.industry_pack_id) setPackId(st.industry_pack_id);
@@ -111,15 +112,12 @@ export default function OnboardingWizardPage() {
         setStep(st.progress.current_step);
       }
       setHealth(hc);
-    } catch {
-      pushToast('warn', '加载开账向导状态失败');
+    } catch (e) {
+      if (!signal?.aborted && !isAbortError(e)) pushToast('warn', '加载开账向导状态失败');
     }
   };
 
-  useEffect(() => {
-    void loadState();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  useEffect(() => { const ac = new AbortController(); void loadState(ac.signal); return () => ac.abort(); }, []);
 
   const handleAnalyze = async () => {
     setBusy(true);

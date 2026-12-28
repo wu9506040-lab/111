@@ -8,6 +8,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+from backend.app.db.adapter import table_columns
 from backend.app.db.connection import db_session, now_iso
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="plan-worker")
@@ -131,20 +132,27 @@ def _hydrate(row: Any) -> dict[str, Any]:
     return d
 
 
-def recover_stale_jobs(conn: Any) -> int:
-    """进程重启启动恢复：将异常中断遗留的 running/pending 僵尸任务统一标记为 failed，防止前端永久卡死。"""
-    ts = now_iso()
+def recover_stale_jobs(conn: Any, *, stale_after_sec: int = 120) -> int:
+    """多 Worker 安全的僵尸任务回收（#095）：仅回收心跳/创建超时的陈旧任务，避免误杀其他 Worker 正在运行的任务。"""
+    from datetime import datetime, timedelta
+
+    now_dt = datetime.now()
+    ts = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    cutoff = (now_dt - timedelta(seconds=max(0, int(stale_after_sec)))).strftime("%Y-%m-%d %H:%M:%S")
+    cols = table_columns(conn, "async_jobs")
+    ts_expr = "COALESCE(updated_at, created_at, '')" if "updated_at" in cols else "COALESCE(created_at, '')"
     cur = conn.execute(
-        """
+        f"""
         UPDATE async_jobs
         SET status = 'failed',
             progress_pct = 100,
             stage_label = '服务重启中断',
-            error_msg = '服务进程重启导致后台任务中断，请重新提交计算',
+            error_msg = '服务进程重启或心跳超时导致后台任务中断，请重新提交计算',
             finished_at = ?
         WHERE status IN ('running', 'pending')
+          AND ({ts_expr} = '' OR {ts_expr} <= ?)
         """,
-        (ts,),
+        (ts, cutoff),
     )
     return int(cur.rowcount or 0)
 

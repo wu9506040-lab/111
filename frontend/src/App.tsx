@@ -110,6 +110,7 @@ function ShellLayout() {
     sandbox,
     startSandbox,
     setSandboxComposerOpen,
+    refreshTick,
     refreshAll,
     platformCaps,
   } = useAppContext();
@@ -222,7 +223,7 @@ function ShellLayout() {
 
   useEffect(() => {
     const onEscapeClose = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
       const masks = Array.from(document.querySelectorAll<HTMLElement>('.modal-backdrop, .modal-mask, .cc-drawer-mask'));
       const visible = masks
         .filter((el) => {
@@ -236,13 +237,13 @@ function ShellLayout() {
           return zb - za;
         });
       const topMask = visible[0];
-      if (topMask) {
+      if (topMask && topMask.getAttribute('data-non-dismissible') !== 'true') {
         e.preventDefault();
         topMask.click();
       }
     };
-    window.addEventListener('keydown', onEscapeClose, true);
-    return () => window.removeEventListener('keydown', onEscapeClose, true);
+    window.addEventListener('keydown', onEscapeClose, false);
+    return () => window.removeEventListener('keydown', onEscapeClose, false);
   }, []);
 
   useEffect(() => {
@@ -265,7 +266,7 @@ function ShellLayout() {
       window.clearTimeout(first);
       window.clearInterval(timer);
     };
-  }, [isAuthenticated, refreshAll, platformCaps?.active_pack_id]);
+  }, [isAuthenticated, refreshTick, platformCaps?.active_pack_id]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -542,7 +543,7 @@ function ShellLayout() {
         <div className="shell-body">
           <div className="main-col">
             <main id="main-content" className={`page-scroll v136-viewport-main ${inGovernance || sandbox.active ? 'is-scrollable' : 'is-onepage'}`}>
-              <ErrorBoundary scope={pathname}>
+              <ErrorBoundary key={pathname} scope={pathname}>
                 <Suspense fallback={<div className="empty-state">页面模块加载中…</div>}>
                   <Routes>
                     <Route path="/" element={<CockpitPage />} />

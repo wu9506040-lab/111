@@ -78,9 +78,13 @@ def validate_upload_bytes(
 
     ext = Path(filename or "").suffix.lower()
     exts = allowed_exts or ALLOWED_UPLOAD_EXTS
-    if ext and ext not in exts:
-        raise ValueError(f"不支持的文件类型：{ext}（允许：{', '.join(sorted(exts))}）")
+    if not ext or ext not in exts:
+        raise ValueError(f"不支持或缺少文件扩展名：{ext or '(空)'}（允许：{', '.join(sorted(exts))}）")
 
     sigs = _MAGIC_SIGNATURES.get(ext)
     if sigs and len(content) >= 4 and not any(content.startswith(s) for s in sigs):
         raise ValueError(f"文件内容头与扩展名 {ext} 不匹配，疑似伪造或损坏文件，已拦截")
+    if ext == ".xls" and not content.startswith(b"\xd0\xcf\x11\xe0"):
+        raise ValueError("文件内容头与扩展名 .xls (OLE2) 不匹配，已拦截")
+    if ext == ".webp" and not (len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP"):
+        raise ValueError("文件内容头与扩展名 .webp 不匹配，已拦截")

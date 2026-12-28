@@ -41,12 +41,37 @@ def backup_sqlite(src: Path, out_dir: Path) -> Path:
 
 
 def backup_postgres(dsn: str, out_dir: Path) -> Path:
+    """安全备份 PostgreSQL（#094）：通过 PGPASSWORD 环境变量传密，避免口令暴露在 ps aux 进程表中。"""
+    import hashlib
+    import os
+    from urllib.parse import unquote, urlparse
+
+    parsed = urlparse(dsn)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     gz_dst = out_dir / f"platform_pg_{ts}.sql.gz"
-    proc = subprocess.run(["pg_dump", dsn], capture_output=True, check=True)
-    with gzip.open(gz_dst, "wb") as f_out:
-        f_out.write(proc.stdout)
-    return gz_dst
+    env = os.environ.copy()
+    if parsed.password:
+        env["PGPASSWORD"] = unquote(parsed.password)
+    cmd = ["pg_dump"]
+    if parsed.hostname:
+        cmd.extend(["-h", parsed.hostname])
+    if parsed.port:
+        cmd.extend(["-p", str(parsed.port)])
+    if parsed.username:
+        cmd.extend(["-U", unquote(parsed.username)])
+    db_name = (parsed.path or "").lstrip("/")
+    if db_name:
+        cmd.extend(["-d", db_name])
+    try:
+        proc = subprocess.run(cmd, env=env, capture_output=True, check=True, timeout=300)
+        with gzip.open(gz_dst, "wb") as f_out:
+            f_out.write(proc.stdout)
+        digest = hashlib.sha256(gz_dst.read_bytes()).hexdigest()
+        gz_dst.with_suffix(gz_dst.suffix + ".sha256").write_text(f"{digest}  {gz_dst.name}\n", encoding="utf-8")
+        return gz_dst
+    except Exception:
+        gz_dst.unlink(missing_ok=True)
+        raise
 
 
 def rotate_backups(out_dir: Path, keep: int) -> int:

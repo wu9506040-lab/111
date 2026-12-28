@@ -92,7 +92,7 @@ def _ip_is_blocked(ip: ipaddress._BaseAddress, conn: sqlite3.Connection | None =
     return False
 
 
-def validate_endpoint_url(raw_url: str) -> str:
+def validate_endpoint_url(raw_url: str, *, conn: Any = None) -> str:
     """外部连接器 SSRF 防火墙：仅允许 http/https 公网地址，拦截回环/私网/链路本地/云元数据/危险主机名。"""
     url = (raw_url or "").strip()
     if not url:
@@ -119,7 +119,7 @@ def validate_endpoint_url(raw_url: str) -> str:
             ip_obj = ipaddress.ip_address(host)
         except ValueError as exc:
             raise ValueError(f"安全拦截：禁止使用混淆数字地址「{host}」") from exc
-        if _ip_is_blocked(ip_obj):
+        if _ip_is_blocked(ip_obj, conn=conn):
             raise ValueError(f"安全拦截：禁止向回环/私网/链路本地地址 {ip_obj} 发起连接")
     else:
         ip_obj = None
@@ -127,7 +127,7 @@ def validate_endpoint_url(raw_url: str) -> str:
             ip_obj = ipaddress.ip_address(host)
         except ValueError:
             ip_obj = None
-        if ip_obj is not None and _ip_is_blocked(ip_obj):
+        if ip_obj is not None and _ip_is_blocked(ip_obj, conn=conn):
             raise ValueError(f"安全拦截：禁止向回环/私网/链路本地地址 {ip_obj} 发起连接")
 
     # 域名解析后的全部 A/AAAA 记录都必须落在公网段，防 DNS 绑定内网与云元数据
@@ -142,7 +142,7 @@ def validate_endpoint_url(raw_url: str) -> str:
         except OSError:
             resolved = []
         for rip in resolved:
-            if _ip_is_blocked(rip):
+            if _ip_is_blocked(rip, conn=conn):
                 raise ValueError(f"安全拦截：主机 {host} 解析到内网/回环地址 {rip}，已拒绝")
     return url
 

@@ -447,11 +447,9 @@ def _build_rolling_planned_orders(
         from backend.app.services import forecasting
 
         ver = forecasting._resolve_version(conn, None)
-    except Exception:
-        ver_row = conn.execute(
-            "SELECT version FROM forecast_baseline ORDER BY week_start DESC LIMIT 1"
-        ).fetchone()
-        ver = str(ver_row["version"]) if ver_row else ""
+    except Exception as exc:
+        _LOG.warning("_build_rolling_planned_orders failed to resolve published forecast version: %s", exc)
+        return []
     if not ver:
         return []
 
@@ -460,7 +458,7 @@ def _build_rolling_planned_orders(
     try:
         from backend.app.services import rate_resolver
 
-        _rctx = rate_resolver.load_effective_rates(conn, factory="all")
+        _rctx = rate_resolver.load_effective_rates(conn, factory=factory or "all")
         alt_by_sku = _rctx.get("by_sku") or {}
         for (sid_k, lc_k), entry in (_rctx.get("by_pair") or {}).items():
             nr = float(entry.get("effective_rate") or 0.0)

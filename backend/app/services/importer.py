@@ -10,6 +10,7 @@ import logging
 import math
 import re
 import sqlite3
+from backend.app.db.repositories import knowledge_rule_repo
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -879,20 +880,18 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb7, "规则知识库")
         for r in rows:
-            conn.execute(
-                """
-                INSERT INTO knowledge_rules
-                (rule_id, category, description, condition, action, source, created_at, status, hit_count, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(rule_id) DO UPDATE SET
-                    category=excluded.category, description=excluded.description, condition=excluded.condition,
-                    action=excluded.action, source=excluded.source, created_at=excluded.created_at,
-                    status=excluded.status, hit_count=excluded.hit_count, notes=excluded.notes
-                """,
-                (_str(r.get("规则号")), _str(r.get("规则类别")), _str(r.get("规则描述")),
-                 _str(r.get("触发条件")), _str(r.get("处置动作")), _str(r.get("来源"), "系统内置"),
-                 _str(r.get("入库时间")), _str(r.get("生效状态"), "生效"),
-                 _int(r.get("命中次数"), 0), _str(r.get("备注"))),
+            knowledge_rule_repo.upsert_rule(
+                conn,
+                rule_id=_str(r.get("规则号")),
+                category=_str(r.get("规则类别")),
+                description=_str(r.get("规则描述")),
+                condition=_str(r.get("触发条件")),
+                action=_str(r.get("处置动作")),
+                source=_str(r.get("来源"), "系统内置"),
+                created_at=_str(r.get("入库时间")),
+                status=_str(r.get("生效状态"), "生效"),
+                hit_count=_int(r.get("命中次数"), 0),
+                notes=_str(r.get("备注")),
             )
         counts["knowledge_rules"] = len(rows)
 

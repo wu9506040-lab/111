@@ -10,6 +10,7 @@ import io
 import json
 import re
 import sqlite3
+from backend.app.db.repositories import inventory_repo
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -1011,19 +1012,16 @@ def commit_ingestion_job(
             srow = conn.execute("SELECT sku_name FROM skus WHERE sku_id = ?", (sku_v,)).fetchone()
             sname = str(srow["sku_name"]) if srow is not None else sku_v
             existed = conn.execute("SELECT 1 FROM finished_goods_inventory WHERE sku_id = ?", (sku_v,)).fetchone()
-            conn.execute(
-                """
-                INSERT INTO finished_goods_inventory (sku_id, sku_name, on_hand, in_transit, safety_stock, avg_wk_demand, coverage_weeks, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(sku_id) DO UPDATE SET
-                    on_hand = excluded.on_hand,
-                    in_transit = excluded.in_transit,
-                    safety_stock = CASE WHEN excluded.safety_stock > 0 THEN excluded.safety_stock ELSE finished_goods_inventory.safety_stock END,
-                    avg_wk_demand = CASE WHEN excluded.avg_wk_demand > 0 THEN excluded.avg_wk_demand ELSE finished_goods_inventory.avg_wk_demand END,
-                    coverage_weeks = CASE WHEN excluded.avg_wk_demand > 0 THEN excluded.coverage_weeks ELSE finished_goods_inventory.coverage_weeks END,
-                    status = excluded.status
-                """,
-                (sku_v, sname, oh_final, it_final, sf_final, real_avg_d, cov_wks, inv_status),
+            inventory_repo.upsert_fg_inventory(
+                conn,
+                sku_id=sku_v,
+                sku_name=sname,
+                on_hand=oh_final,
+                in_transit=it_final,
+                safety_stock=sf_final,
+                avg_wk_demand=real_avg_d,
+                coverage_weeks=cov_wks,
+                status=inv_status,
             )
             if existed:
                 updated += 1
@@ -1063,20 +1061,17 @@ def commit_ingestion_job(
             existed = conn.execute(
                 "SELECT 1 FROM warehouse_sku_stock WHERE warehouse_code = ? AND sku_id = ?", (wh_v, sku_v)
             ).fetchone()
-            conn.execute(
-                """
-                INSERT INTO warehouse_sku_stock
-                (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days)
-                VALUES (?,?,?,?,?,?,?,?)
-                ON CONFLICT(warehouse_code, sku_id) DO UPDATE SET
-                    on_hand = excluded.on_hand,
-                    in_transit = excluded.in_transit,
-                    safety_stock = excluded.safety_stock,
-                    avg_wk_demand = CASE WHEN excluded.avg_wk_demand > 0 THEN excluded.avg_wk_demand ELSE warehouse_sku_stock.avg_wk_demand END,
-                    min_shelf_life_days = CASE WHEN excluded.min_shelf_life_days > 0 THEN excluded.min_shelf_life_days ELSE warehouse_sku_stock.min_shelf_life_days END,
-                    total_shelf_life_days = CASE WHEN excluded.total_shelf_life_days > 0 THEN excluded.total_shelf_life_days ELSE warehouse_sku_stock.total_shelf_life_days END
-                """,
-                (wh_v, sku_v, round(qty * mult, 1), round(in_tr * mult, 1), round(safety * mult, 1), real_avg_d, min_sl, tot_sl),
+            inventory_repo.upsert_warehouse_stock(
+                conn,
+                warehouse_code=wh_v,
+                sku_id=sku_v,
+                on_hand=round(qty * mult, 1),
+                in_transit=round(in_tr * mult, 1),
+                safety_stock=round(safety * mult, 1),
+                avg_wk_demand=real_avg_d,
+                min_shelf_life_days=min_sl,
+                total_shelf_life_days=tot_sl,
+                preserve_positive_demand=True,
             )
             if existed:
                 updated += 1
@@ -1110,22 +1105,17 @@ def commit_ingestion_job(
             lead_days = max(0, int(_parse_float(r.get(tgt_to_src.get("lead_time_days", ""))) or 7))
             supplier = str(r.get(tgt_to_src.get("supplier", ""), "") or "").strip()
             existed = conn.execute("SELECT 1 FROM material_inventory WHERE material_id = ?", (mid,)).fetchone()
-            conn.execute(
-                """
-                INSERT INTO material_inventory
-                (material_id, material_name, material_type, unit, on_hand, safety_stock, in_transit, eta_date, lead_time_days, supplier, status)
-                VALUES (?,?, '原料', ?, ?, ?, ?, ?, ?, ?, '充足')
-                ON CONFLICT(material_id) DO UPDATE SET
-                    material_name = excluded.material_name,
-                    unit = excluded.unit,
-                    on_hand = excluded.on_hand,
-                    safety_stock = excluded.safety_stock,
-                    in_transit = excluded.in_transit,
-                    eta_date = excluded.eta_date,
-                    lead_time_days = excluded.lead_time_days,
-                    supplier = excluded.supplier
-                """,
-                (mid, mname, unit_v, round(qty * mult, 1), round(safety * mult, 1), round(in_tr * mult, 1), eta_s, lead_days, supplier),
+            inventory_repo.upsert_material_inventory(
+                conn,
+                material_id=mid,
+                material_name=mname,
+                unit=unit_v,
+                on_hand=round(qty * mult, 1),
+                safety_stock=round(safety * mult, 1),
+                in_transit=round(in_tr * mult, 1),
+                eta_date=eta_s,
+                lead_time_days=lead_days,
+                supplier=supplier,
             )
             conn.execute(
                 """

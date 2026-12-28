@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from backend.app.db.repositories import inventory_repo
 import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -521,7 +522,7 @@ def _execute_op(conn: Any, op_type: str, payload: dict[str, Any], factory: str, 
             new_eta = (date.fromisoformat(base_eta) + timedelta(days=delay_d)).isoformat()
         except ValueError:
             new_eta = "2026-12-14"
-        conn.execute("UPDATE material_inventory SET eta_date = ? WHERE material_id = ?", (new_eta, mid))
+        inventory_repo.update_material_fields(conn, mid, {"eta_date": new_eta})
         # 将依赖该物料的弹性工单标记为缺料待排，交由真实 APS 求解器反映真实齐套冲击
         sku_ids = [str(r["sku_id"]) for r in conn.execute("SELECT DISTINCT sku_id FROM bom_items WHERE material_id = ?", (mid,)).fetchall()]
         for sid in sku_ids:

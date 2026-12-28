@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from backend.app.db.repositories import inventory_repo
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -744,9 +745,10 @@ def apply_wo_intervention(
                 "SELECT material_id, material_name FROM material_inventory WHERE status = '缺料' ORDER BY plan_week_gap DESC LIMIT 1"
             ).fetchone()
             target_mid = str(m_row["material_id"]) if m_row else "M-003"
-        conn.execute(
-            "UPDATE material_inventory SET eta_date = ?, status = '齐套充足', plan_week_gap = 0 WHERE material_id = ?",
-            (eta, target_mid),
+        inventory_repo.update_material_fields(
+            conn,
+            target_mid,
+            {"eta_date": eta, "status": "齐套充足", "plan_week_gap": 0},
         )
         exp_res = evaluate_wo_kitting(
             conn,

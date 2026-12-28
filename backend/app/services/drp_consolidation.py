@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import sqlite3
+from backend.app.db.repositories import inventory_repo
 import uuid
 from collections import defaultdict
 from datetime import date, timedelta
@@ -275,26 +276,16 @@ def dispatch_consolidated_truck(
             if avail <= 0.0:
                 raise ValueError(f"调出仓 {fw} 的 {sid} 无可用现货")
             qty = round(min(qty, avail), 1)
-        conn.execute(
-            "UPDATE warehouse_sku_stock SET on_hand = MAX(0, COALESCE(on_hand, 0) - ?) WHERE warehouse_code = ? AND sku_id = ?",
-            (qty, fw, sid),
-        )
+        inventory_repo.subtract_warehouse_on_hand(conn, fw, sid, qty, clamp_zero=True)
         dst = conn.execute(
             "SELECT 1 FROM warehouse_sku_stock WHERE warehouse_code = ? AND sku_id = ?",
             (tw, sid),
         ).fetchone()
         if dst is not None:
-            conn.execute(
-                "UPDATE warehouse_sku_stock SET in_transit = COALESCE(in_transit, 0) + ? WHERE warehouse_code = ? AND sku_id = ?",
-                (qty, tw, sid),
-            )
+            inventory_repo.add_warehouse_in_transit(conn, tw, sid, qty)
         else:
-            conn.execute(
-                """
-                INSERT INTO warehouse_sku_stock (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand)
-                VALUES (?, ?, 0, ?, 0, 0)
-                """,
-                (tw, sid, qty),
+            inventory_repo.insert_warehouse_stock(
+                conn, warehouse_code=tw, sku_id=sid, on_hand=0.0, in_transit=qty
             )
         srow_nm = conn.execute("SELECT sku_name FROM skus WHERE sku_id = ?", (sid,)).fetchone()
         s_name = str(srow_nm["sku_name"]) if srow_nm and srow_nm["sku_name"] else sid

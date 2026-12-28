@@ -13,6 +13,7 @@ import copy
 import json
 import re
 import sqlite3
+from backend.app.db.repositories import knowledge_rule_repo
 from typing import Any
 
 from backend.app.core import llm_client
@@ -978,7 +979,7 @@ def run_ai_aps_orchestration(
                     "effect": "；".join(notes),
                 }
             )
-            conn.execute("UPDATE knowledge_rules SET hit_count = hit_count + 1 WHERE rule_id = ?", (rid,))
+            knowledge_rule_repo.increment_hit_count(conn, rid)
 
     trace.append(
         {
@@ -1231,21 +1232,18 @@ def review_aps_draft(
 
     if fb and (save_as_kb_rule or decision_norm == "revise"):
         synth = _synthesize_kb_rule_from_feedback(conn, fb)
-        conn.execute(
-            """
-            INSERT INTO knowledge_rules
-            (rule_id, category, description, condition, action, source, created_at, status, hit_count, notes)
-            VALUES (?,?,?,?,?,'排产审核沉淀',?,'生效',1,?)
-            """,
-            (
-                synth["rule_id"],
-                synth["category"],
-                synth["description"],
-                synth["condition"],
-                synth["action"],
-                ts[:10],
-                f"来自 {actor} 对草案 {draft_id} 的审核经验沉淀",
-            ),
+        knowledge_rule_repo.insert_rule(
+            conn,
+            rule_id=synth["rule_id"],
+            category=synth["category"],
+            description=synth["description"],
+            condition=synth["condition"],
+            action=synth["action"],
+            source="排产审核沉淀",
+            created_at=ts[:10],
+            status="生效",
+            hit_count=1,
+            notes=f"来自 {actor} 对草案 {draft_id} 的审核经验沉淀",
         )
         created_rule = synth
 
@@ -1502,21 +1500,18 @@ def learn_manual_scheduling_rule(
     else:
         raise ValueError(f"不支持的规律类型：{rule_type}")
 
-    conn.execute(
-        """
-        INSERT INTO knowledge_rules
-        (rule_id, category, description, condition, action, source, created_at, status, hit_count, notes)
-        VALUES (?,?,?,?,?,'老师傅调单沉淀',?,'生效',1,?)
-        """,
-        (
-            rule_id,
-            "排产",
-            plain_title,
-            "每次排产自动生效" if execution_mode == "auto_enforced" else "人工审核排程时提醒核对",
-            action_text,
-            ts[:10],
-            f"由 {actor} 在排产工作台顺手沉淀（{execution_mode}）",
-        ),
+    knowledge_rule_repo.insert_rule(
+        conn,
+        rule_id=rule_id,
+        category="排产",
+        description=plain_title,
+        condition="每次排产自动生效" if execution_mode == "auto_enforced" else "人工审核排程时提醒核对",
+        action=action_text,
+        source="老师傅调单沉淀",
+        created_at=ts[:10],
+        status="生效",
+        hit_count=1,
+        notes=f"由 {actor} 在排产工作台顺手沉淀（{execution_mode}）",
     )
     append_audit(
         conn,
@@ -1552,7 +1547,7 @@ def toggle_aps_factory_rule(
     if row is None:
         raise ValueError(f"未找到排产规矩：{rid}")
     new_status = "生效" if enabled else "停用"
-    conn.execute("UPDATE knowledge_rules SET status = ? WHERE rule_id = ?", (new_status, rid))
+    knowledge_rule_repo.set_rule_status(conn, rid, new_status)
     append_audit(
         conn,
         actor=actor,

@@ -21,17 +21,14 @@
     "factor_pool": 5,
     "factor_values": 2,
     "finished_goods_batches": 2,
-    "finished_goods_inventory": 5,
     "forecast_baseline": 6,
     "forecast_versions": 3,
     "gov_change_requests": 2,
     "gov_quarantine": 2,
     "inventory_lots": 2,
     "kb_chunks": 2,
-    "knowledge_rules": 9,
     "line_weekly_calendar": 7,
     "material_alternates": 2,
-    "material_inventory": 6,
     "materials": 3,
     "operation_snapshots": 3,
     "pipeline_batches": 2,
@@ -52,7 +49,6 @@
     "sku_unit_conversions": 2,
     "skus": 7,
     "trace_spans": 2,
-    "warehouse_sku_stock": 6,
     "warehouses": 2,
     "work_order_reports": 2,
     "work_orders": 3
@@ -189,5 +185,5 @@
       "silent_excepts": 0
     }
   },
-  "base_commit": "63378dd0d83aa91cbb1c84e2d1586ecb304043de"
+  "base_commit": "1880c10b2f8f86f72e132472bf12e9d3aa5049c1"
 }

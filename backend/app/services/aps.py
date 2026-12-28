@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sqlite3
+from backend.app.db.repositories import inventory_repo, knowledge_rule_repo
 import time
 from collections import defaultdict
 from datetime import date, timedelta
@@ -3934,7 +3935,7 @@ def move_work_order(
             if cur_it is not None:
                 cur_start_day = cur_it.get("start_day")
         if is_mo_frozen(cur_start_day, freeze_days, wo["is_frozen"], supervisor_unfrozen=sup_unfrozen, freeze_mode=freeze_mode):
-            conn.execute("UPDATE knowledge_rules SET hit_count = hit_count + 1 WHERE rule_id = 'KB-014'")
+            knowledge_rule_repo.increment_hit_count(conn, "KB-014")
             raise ValueError(f"工单 {wo['sku_name']} 已进入车间冻结期，锁定原位不可移动")
 
     from_line = str(wo["line_code"])
@@ -4399,14 +4400,12 @@ def create_work_order_or_new_sku(
                 f"由 {actor} 在排产台快速建档" + (f"（继承自 {template['sku_name']}）" if template else ""),
             ),
         )
-        conn.execute(
-            """
-            INSERT INTO finished_goods_inventory
-            (sku_id, sku_name, on_hand, in_transit, safety_stock, avg_wk_demand, coverage_weeks, status, notes)
-            VALUES (?,?,0,0,?, ?, 0.0, '新品冷启动', '新品首次排产自动建账')
-            ON CONFLICT(sku_id) DO NOTHING
-            """,
-            (resolved_sku_id, resolved_sku_name, round(qty * 0.25), round(qty)),
+        inventory_repo.insert_fg_cold_start_if_missing(
+            conn,
+            sku_id=resolved_sku_id,
+            sku_name=resolved_sku_name,
+            safety_stock=round(qty * 0.25),
+            avg_wk_demand=round(qty),
         )
         # 若指定了相似老品，一键复制其 BOM 配方结构，让新品立刻具备齐套检查能力
         if template:

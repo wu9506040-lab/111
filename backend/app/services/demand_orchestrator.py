@@ -13,6 +13,7 @@ import copy
 import json
 import re
 import sqlite3
+from backend.app.db.repositories import knowledge_rule_repo
 from typing import Any
 
 from backend.app.core import llm_client
@@ -476,7 +477,7 @@ def run_ai_demand_orchestration(
                         op_plan[oid]["params"].update(patch["params"])
             kb_notes.extend(n)
             matched_rules.append({"rule_id": rid, "description": r["description"], "effect": "；".join(n)})
-            conn.execute("UPDATE knowledge_rules SET hit_count = hit_count + 1 WHERE rule_id = ?", (rid,))
+            knowledge_rule_repo.increment_hit_count(conn, rid)
 
     trace.append(
         {
@@ -649,17 +650,18 @@ def review_demand_draft(
             "condition": "每周需求预测 AI 编排与模型回测时触发",
             "action": fb,
         }
-        conn.execute(
-            """
-            INSERT INTO knowledge_rules
-            (rule_id, category, description, condition, action, source, created_at, status, hit_count, notes)
-            VALUES (?,?,?,?,?,'预测审核沉淀',?,'生效',1,?)
-            """,
-            (
-                created_rule["rule_id"], created_rule["category"], created_rule["description"],
-                created_rule["condition"], created_rule["action"], ts[:10],
-                f"来自 {actor} 对预测草案 {draft_id} 的审核经验沉淀",
-            ),
+        knowledge_rule_repo.insert_rule(
+            conn,
+            rule_id=created_rule["rule_id"],
+            category=created_rule["category"],
+            description=created_rule["description"],
+            condition=created_rule["condition"],
+            action=created_rule["action"],
+            source="预测审核沉淀",
+            created_at=ts[:10],
+            status="生效",
+            hit_count=1,
+            notes=f"来自 {actor} 对预测草案 {draft_id} 的审核经验沉淀",
         )
 
     if dec == "approve":

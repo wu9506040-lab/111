@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 import logging
 import sqlite3
+from backend.app.db.repositories import inventory_repo
 from typing import Any
 import uuid
 
@@ -442,10 +443,7 @@ def release_qa_lot(conn: sqlite3.Connection, *, lot_id: str, actor: str = "è´¨é‡
         ).fetchone()
         if ws_row is not None:
             new_wh_oh = round(float(ws_row["on_hand"] or 0.0) + qty, 2)
-            conn.execute(
-                "UPDATE warehouse_sku_stock SET on_hand = ? WHERE warehouse_code = ? AND sku_id = ?",
-                (new_wh_oh, wcode, sid),
-            )
+            inventory_repo.set_warehouse_on_hand(conn, wcode, sid, new_wh_oh)
         else:
             sku_info = conn.execute("SELECT shelf_life_days FROM skus WHERE sku_id = ?", (sid,)).fetchone()
             tot_life = max(30, int((sku_info["shelf_life_days"] if sku_info else 180) or 180))
@@ -453,13 +451,13 @@ def release_qa_lot(conn: sqlite3.Connection, *, lot_id: str, actor: str = "è´¨é‡
                 rem_days = max(1, (date.fromisoformat(str(row["expire_date"])[:10]) - as_of).days)
             except ValueError:
                 rem_days = tot_life
-            conn.execute(
-                """
-                INSERT INTO warehouse_sku_stock
-                (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days)
-                VALUES (?,?,?,0,0,0,?,?)
-                """,
-                (wcode, sid, round(qty, 2), rem_days, tot_life),
+            inventory_repo.insert_warehouse_stock(
+                conn,
+                warehouse_code=wcode,
+                sku_id=sid,
+                on_hand=round(qty, 2),
+                min_shelf_life_days=rem_days,
+                total_shelf_life_days=tot_life,
             )
 
     new_fg_oh = new_wh_oh
@@ -471,15 +469,9 @@ def release_qa_lot(conn: sqlite3.Connection, *, lot_id: str, actor: str = "è´¨é‡
                 (sid,),
             ).fetchone()
             new_fg_oh = round(float(agg["s"] or 0.0), 2) if agg else new_wh_oh
-            conn.execute(
-                "UPDATE finished_goods_inventory SET on_hand = ? WHERE sku_id = ?",
-                (new_fg_oh, sid),
-            )
+            inventory_repo.set_fg_on_hand(conn, sid, new_fg_oh)
         else:
-            conn.execute(
-                "UPDATE finished_goods_inventory SET on_hand = ROUND(COALESCE(on_hand, 0) + ?, 2) WHERE sku_id = ?",
-                (qty, sid),
-            )
+            inventory_repo.add_fg_on_hand(conn, sid, qty)
             fg_row = conn.execute("SELECT on_hand FROM finished_goods_inventory WHERE sku_id = ?", (sid,)).fetchone()
             new_fg_oh = round(float(fg_row["on_hand"] or 0.0), 2) if fg_row else new_wh_oh
 

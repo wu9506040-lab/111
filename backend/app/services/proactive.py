@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from backend.app.db.repositories import knowledge_rule_repo
 from typing import Any
 
 from backend.app.core import llm_client
@@ -253,13 +254,18 @@ def route_unified_experience(
             act = str(res["action"])[:200]
 
     ts = now_iso()
-    conn.execute(
-        """
-        INSERT INTO knowledge_rules
-        (rule_id, category, description, condition, action, source, created_at, status, hit_count, notes)
-        VALUES (?,?,?,?,?,'全链路经验路由沉淀',?,'生效',1,?)
-        """,
-        (new_id, category, desc, cond, act, ts[:10], f"由 {actor} 录入并自动路由至「{domain}」编排层"),
+    knowledge_rule_repo.insert_rule(
+        conn,
+        rule_id=new_id,
+        category=category,
+        description=desc,
+        condition=cond,
+        action=act,
+        source="全链路经验路由沉淀",
+        created_at=ts[:10],
+        status="生效",
+        hit_count=1,
+        notes=f"由 {actor} 录入并自动路由至「{domain}」编排层",
     )
 
     # 自动把结构化补丁绑定到对应编排层算子库

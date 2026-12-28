@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from backend.app.db.repositories import knowledge_rule_repo
 from datetime import date, timedelta
 from typing import Any
 
@@ -279,7 +280,7 @@ def submit_event(
                 "待审核", "", "", "", "KB-008 事件原因必填",
             ),
         )
-        conn.execute("UPDATE knowledge_rules SET hit_count = hit_count + 1 WHERE rule_id = 'KB-008'")
+        knowledge_rule_repo.increment_hit_count(conn, "KB-008")
         append_audit(
             conn, actor=owner, action_type="事件拦截", target_obj=f"{event_id} ({sku_id})",
             before_val="待提交", after_val="已拦截", approval_status="已拦截",

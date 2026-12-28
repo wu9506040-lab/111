@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import math
 import sqlite3
+from backend.app.db.repositories import inventory_repo
 import uuid
 from collections import defaultdict
 from datetime import date, timedelta
@@ -470,15 +471,7 @@ def release_mrp_purchase_orders(
                 ts,
             ),
         )
-        conn.execute(
-            """
-            UPDATE material_inventory
-            SET in_transit = COALESCE(in_transit, 0) + ?,
-                eta_date = CASE WHEN COALESCE(eta_date, '') = '' OR eta_date > ? THEN ? ELSE eta_date END
-            WHERE material_id = ?
-            """,
-            (round(qty, 1), eta_str, eta_str, mid),
-        )
+        inventory_repo.add_material_in_transit(conn, mid, round(qty, 1), eta_str)
         created.append(
             {
                 "po_id": po_id,
@@ -522,10 +515,7 @@ def cancel_mrp_purchase_order(
     mid = str(row["material_id"])
     ts = now_iso()
     conn.execute("UPDATE mrp_purchase_orders SET status = '已撤销', updated_at = ? WHERE po_id = ?", (ts, po_id))
-    conn.execute(
-        "UPDATE material_inventory SET in_transit = MAX(0, COALESCE(in_transit, 0) - ?) WHERE material_id = ?",
-        (qty, mid),
-    )
+    inventory_repo.subtract_material_in_transit(conn, mid, qty)
     append_audit(
         conn,
         actor=actor,

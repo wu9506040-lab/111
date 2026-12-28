@@ -6,6 +6,7 @@ import io
 import json
 import re
 import sqlite3
+from backend.app.db.repositories import knowledge_rule_repo
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -725,17 +726,18 @@ def apply_rule_doc_import(conn: sqlite3.Connection, *, import_id: str, actor: st
     for er in doc["extracted_rules"]:
         max_num += 1
         rid = f"KB-{max_num:03d}"
-        conn.execute(
-            """
-            INSERT INTO knowledge_rules
-            (rule_id, category, description, condition, action, source, created_at, status, hit_count, notes)
-            VALUES (?,?,?,?,?,?,?,?,1,?)
-            """,
-            (
-                rid, er.get("category") or "排产", str(er.get("title") or "")[:40],
-                f"来自企业制度《{doc['filename']}》自动编译", str(er.get("detail") or er.get("title") or "")[:200],
-                f"文档自动导入:{doc['filename'][:18]}", ts[:10], "生效", f"导入批次 {import_id}",
-            ),
+        knowledge_rule_repo.insert_rule(
+            conn,
+            rule_id=rid,
+            category=er.get("category") or "排产",
+            description=str(er.get("title") or "")[:40],
+            condition=f"来自企业制度《{doc['filename']}》自动编译",
+            action=str(er.get("detail") or er.get("title") or "")[:200],
+            source=f"文档自动导入:{doc['filename'][:18]}",
+            created_at=ts[:10],
+            status="生效",
+            hit_count=1,
+            notes=f"导入批次 {import_id}",
         )
         created_kbs.append(rid)
 

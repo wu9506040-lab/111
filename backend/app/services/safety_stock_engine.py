@@ -19,6 +19,7 @@ _LOG = logging.getLogger(__name__)
 import json
 import math
 import sqlite3
+from backend.app.db.repositories import inventory_repo
 from datetime import date, timedelta
 from statistics import NormalDist, median
 from typing import Any
@@ -491,10 +492,7 @@ def recompute_all(
             computed_rows,
         )
     for new_q, wh, sid in current_wk_updates:
-        conn.execute(
-            "UPDATE warehouse_sku_stock SET safety_stock = ? WHERE warehouse_code = ? AND sku_id = ?",
-            (new_q, wh, sid),
-        )
+        inventory_repo.set_warehouse_safety_stock(conn, wh, sid, new_q)
     bump_write_version(conn)
     append_audit(
         conn,
@@ -550,10 +548,7 @@ def set_manual_override(
             expires_at, reason, actor, ts,
         ),
     )
-    conn.execute(
-        "UPDATE warehouse_sku_stock SET safety_stock = ? WHERE sku_id = ? AND warehouse_code = ?",
-        (qty, sku_id, warehouse_code),
-    )
+    inventory_repo.set_warehouse_safety_stock(conn, warehouse_code, sku_id, qty)
     bump_write_version(conn)
     return {
         "sku_id": sku_id,

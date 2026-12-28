@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from backend.app.db.repositories import knowledge_rule_repo
 from typing import Any
 
 from backend.app.core import llm_client
@@ -143,17 +144,18 @@ def act_on_review_todo(
             kb_action = str(parsed.get("action") or kb_action)[:120]
             kb_note = f"AI提炼规则({ai_mode}) · 源自 {todo_id}"
 
-        conn.execute(
-            """
-            INSERT INTO knowledge_rules
-            (rule_id, category, description, condition, action, source, created_at, status, hit_count, notes)
-            VALUES (?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                kb_rule_id, str(row["todo_type"]),
-                kb_desc, kb_cond, kb_action,
-                f"审核 {todo_id}", ts[:10], "生效", 1, kb_note,
-            ),
+        knowledge_rule_repo.insert_rule(
+            conn,
+            rule_id=kb_rule_id,
+            category=str(row["todo_type"]),
+            description=kb_desc,
+            condition=kb_cond,
+            action=kb_action,
+            source=f"审核 {todo_id}",
+            created_at=ts[:10],
+            status="生效",
+            hit_count=1,
+            notes=kb_note,
         )
 
     append_audit(
@@ -312,7 +314,7 @@ def toggle_knowledge_rule(
         raise ValueError(f"未找到知识规则：{rule_id}")
     if rule_id in ("KB-008", "KB-010") and status == "停用":
         raise ValueError(f"{rule_id}（{row['description']}）属于系统强制底线规则，不可停用")
-    conn.execute("UPDATE knowledge_rules SET status = ? WHERE rule_id = ?", (status, rule_id))
+    knowledge_rule_repo.set_rule_status(conn, rule_id, status)
     append_audit(
         conn, actor=actor, action_type="知识规则变更", target_obj=rule_id,
         before_val=str(row["status"]), after_val=status, approval_status="已生效",

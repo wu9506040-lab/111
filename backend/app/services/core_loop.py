@@ -12,6 +12,7 @@ import io
 import json
 import math
 import sqlite3
+from backend.app.db.repositories import inventory_repo
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -1421,18 +1422,25 @@ def receipt_finished_goods(
     # 成品在库增加（待检批次计入在库但净需求可用量中单列扣除，放行后才可用于销售出货）
     ws_row = conn.execute("SELECT * FROM warehouse_sku_stock WHERE warehouse_code = ? AND sku_id = ?", (wh, sid)).fetchone()
     if ws_row is None:
-        conn.execute(
-            "INSERT INTO warehouse_sku_stock (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days) VALUES (?,?,?,0,0,0,?,?)",
-            (wh, sid, round(q, 2), shelf_days, shelf_days),
+        inventory_repo.insert_warehouse_stock(
+            conn,
+            warehouse_code=wh,
+            sku_id=sid,
+            on_hand=round(q, 2),
+            min_shelf_life_days=shelf_days,
+            total_shelf_life_days=shelf_days,
         )
     else:
-        conn.execute(
-            "UPDATE warehouse_sku_stock SET on_hand = ROUND(on_hand + ?, 2), total_shelf_life_days = MAX(total_shelf_life_days, ?) WHERE warehouse_code = ? AND sku_id = ?",
-            (round(q, 2), shelf_days, wh, sid),
+        inventory_repo.add_warehouse_on_hand(
+            conn,
+            wh,
+            sid,
+            round(q, 2),
+            min_total_shelf_life_days=shelf_days,
         )
     fg_row = conn.execute("SELECT * FROM finished_goods_inventory WHERE sku_id = ?", (sid,)).fetchone()
     if fg_row:
-        conn.execute("UPDATE finished_goods_inventory SET on_hand = ROUND(on_hand + ?, 2) WHERE sku_id = ?", (round(q, 2), sid))
+        inventory_repo.add_fg_on_hand(conn, sid, round(q, 2))
     # 按多级 BOM 实际消耗扣减原料库存
     tree = expand_bom_tree(conn, sid, q)
     consumed: list[dict[str, Any]] = []
@@ -1443,7 +1451,7 @@ def receipt_finished_goods(
         if mi is not None:
             old = float(mi["on_hand"] or 0.0)
             new = round(old - need, 3)
-            conn.execute("UPDATE material_inventory SET on_hand = ? WHERE material_id = ?", (new, mat_id))
+            inventory_repo.update_material_fields(conn, mat_id, {"on_hand": new})
             consumed.append({"material_id": mat_id, "material_name": leaf["material_name"], "unit": leaf["unit"], "deducted": need, "on_hand_before": round(old, 3), "on_hand_after": new})
             lid = _next_id(conn, "stock_ledger", "ledger_id", "LED-")
             conn.execute(
@@ -1517,14 +1525,10 @@ def release_finished_batch(
         if target == "已拒收" and old in ("待检", "已放行", "已冻结"):
             # 完工入库即计入在库；待检/已放行/已冻结批次拒收或报废时均须冲减在库，防止库存永久虚增
             if rem > 0:
-                conn.execute(
-                    "UPDATE warehouse_sku_stock SET on_hand = MAX(0, ROUND(on_hand - ?, 2)) WHERE warehouse_code = ? AND sku_id = ?",
-                    (rem, str(r["warehouse_code"]), str(r["sku_id"])),
+                inventory_repo.subtract_warehouse_on_hand(
+                    conn, str(r["warehouse_code"]), str(r["sku_id"]), rem, clamp_zero=True
                 )
-                conn.execute(
-                    "UPDATE finished_goods_inventory SET on_hand = MAX(0, ROUND(on_hand - ?, 2)) WHERE sku_id = ?",
-                    (rem, str(r["sku_id"])),
-                )
+                inventory_repo.subtract_fg_on_hand(conn, str(r["sku_id"]), rem)
                 lid = _next_id(conn, "stock_ledger", "ledger_id", "LED-")
                 conn.execute(
                     "INSERT INTO stock_ledger (ledger_id, move_type, ref_id, sku_id, material_id, batch_no, warehouse_code, qty, occurred_at, notes) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -1810,11 +1814,8 @@ def ship_sales_order(
             (new_rem, new_status, ts, b["batch_no"]),
         )
         wh = str(b["warehouse_code"] or "")
-        conn.execute(
-            "UPDATE warehouse_sku_stock SET on_hand = MAX(0, ROUND(on_hand - ?, 2)) WHERE warehouse_code = ? AND sku_id = ?",
-            (round(take, 2), wh, sid),
-        )
-        conn.execute("UPDATE finished_goods_inventory SET on_hand = MAX(0, ROUND(on_hand - ?, 2)) WHERE sku_id = ?", (round(take, 2), sid))
+        inventory_repo.subtract_warehouse_on_hand(conn, wh, sid, round(take, 2), clamp_zero=True)
+        inventory_repo.subtract_fg_on_hand(conn, sid, round(take, 2))
         shp_id = _next_id(conn, "sales_shipments", "shipment_id", "SHP-")
         conn.execute(
             """

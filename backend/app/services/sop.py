@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import sqlite3
+from backend.app.db.repositories import inventory_repo
 import uuid
 from collections import defaultdict
 from datetime import date, timedelta
@@ -1350,20 +1351,17 @@ def ensure_inventory_health_seeded(conn: sqlite3.Connection, *, force_demo_seed:
                 it_val = round(base_it * dem_share + extra_it, 0)
                 rem_life = max(14, int(total_life * life_ratio))
                 wh_used_totals[wh_code] = wh_used_totals.get(wh_code, 0.0) + oh_val
-                conn.execute(
-                    """
-                    INSERT INTO warehouse_sku_stock
-                    (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days)
-                    VALUES (?,?,?,?,?,?,?,?)
-                    ON CONFLICT(warehouse_code, sku_id) DO UPDATE SET
-                        on_hand=excluded.on_hand,
-                        in_transit=excluded.in_transit,
-                        safety_stock=excluded.safety_stock,
-                        avg_wk_demand=excluded.avg_wk_demand,
-                        min_shelf_life_days=excluded.min_shelf_life_days,
-                        total_shelf_life_days=excluded.total_shelf_life_days
-                    """,
-                    (wh_code, sid, oh_val, it_val, ss_val, wk_d, rem_life, total_life),
+                inventory_repo.upsert_warehouse_stock(
+                    conn,
+                    warehouse_code=wh_code,
+                    sku_id=sid,
+                    on_hand=oh_val,
+                    in_transit=it_val,
+                    safety_stock=ss_val,
+                    avg_wk_demand=wk_d,
+                    min_shelf_life_days=rem_life,
+                    total_shelf_life_days=total_life,
+                    preserve_positive_demand=False,
                 )
 
         # 按标杆工厂真实仓容饱和度校准仓容上限（东莞 ~76%、嘉兴 ~64%、天津 ~92% 偏高预警）
@@ -3015,19 +3013,13 @@ def update_warehouse_safety_stock(
             target_ref=f"{sid}@{wcode}",
             actor=actor,
         )
-        conn.execute(
-            "UPDATE warehouse_sku_stock SET safety_stock = ? WHERE sku_id = ? AND warehouse_code = ?",
-            (new_ss, sid, wcode),
-        )
+        inventory_repo.set_warehouse_safety_stock(conn, wcode, sid, new_ss)
         tot_row = conn.execute(
             "SELECT SUM(safety_stock) AS tot_ss FROM warehouse_sku_stock WHERE sku_id = ?",
             (sid,),
         ).fetchone()
         if tot_row and tot_row["tot_ss"] is not None:
-            conn.execute(
-                "UPDATE finished_goods_inventory SET safety_stock = ? WHERE sku_id = ?",
-                (round(float(tot_row["tot_ss"]), 0), sid),
-            )
+            inventory_repo.set_fg_safety_stock(conn, sid, round(float(tot_row["tot_ss"]), 0))
         action_desc = f"安全线 {new_ss:,.0f} 箱（约 {round(new_ss / max(daily_d, 1.0), 1)} 天）"
 
     # 净需求联动：安全线提升量按整批 MOQ 生成新补产工单，真实进入 APS 排程与齐套校验
@@ -3169,14 +3161,14 @@ def bulk_update_safety_stock(
                 (sid, wcode, new_ss, ef, et, reason or "批量旺季安全库存", actor, now_iso()),
             )
         else:
-            conn.execute("UPDATE warehouse_sku_stock SET safety_stock = ? WHERE sku_id = ? AND warehouse_code = ?", (new_ss, sid, wcode))
+            inventory_repo.set_warehouse_safety_stock(conn, wcode, sid, new_ss)
         changed += 1
         if len(samples) < 8:
             samples.append({"sku_id": sid, "warehouse_code": wcode, "old": old_ss, "new": new_ss})
     # 整品类生效时同步 finished_goods_inventory 汇总安全线
     if not use_schedule:
         for r in conn.execute("SELECT sku_id, SUM(safety_stock) AS tot FROM warehouse_sku_stock GROUP BY sku_id").fetchall():
-            conn.execute("UPDATE finished_goods_inventory SET safety_stock = ? WHERE sku_id = ?", (round(float(r["tot"] or 0.0), 0), str(r["sku_id"])))
+            inventory_repo.set_fg_safety_stock(conn, str(r["sku_id"]), round(float(r["tot"] or 0.0), 0))
     bump_write_version(conn)
     append_audit(
         conn,
@@ -3238,10 +3230,7 @@ def override_material_safety_or_eta(
     eff_eta = new_eta_date.strip()[:10] if new_eta_date.strip() else old_eta
     exp_eta_record = new_eta_date.strip()[:10] if new_eta_date.strip() else prev_exp_eta
     ts = now_iso()
-    conn.execute(
-        "UPDATE material_inventory SET safety_stock = ?, eta_date = ? WHERE material_id = ?",
-        (new_ss, eff_eta, mid),
-    )
+    inventory_repo.update_material_fields(conn, mid, {"safety_stock": new_ss, "eta_date": eff_eta})
     conn.execute(
         """
         INSERT INTO material_safety_overrides
@@ -3585,17 +3574,15 @@ def approve_drp_proposals(
                     raise ValueError(f"调出仓可用箱数 {float(src['on_hand']):,.0f} 不足，无法调拨 {qty:,.0f} 箱")
                 from backend.app.core.industry_packs import is_capability_enabled
                 use_transit = is_capability_enabled(conn, "cap_transit_drp")
-                conn.execute(
-                    "UPDATE warehouse_sku_stock SET on_hand = on_hand - ? WHERE sku_id = ? AND warehouse_code = ?",
-                    (qty, p["sku_id"], p["from_warehouse_code"]),
+                inventory_repo.subtract_warehouse_on_hand(
+                    conn, str(p["from_warehouse_code"]), str(p["sku_id"]), qty, clamp_zero=False
                 )
                 if use_transit:
                     _ensure_drp_transit_table(conn)
                     cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(warehouse_sku_stock)").fetchall()}
                     if "in_transit" in cols:
-                        conn.execute(
-                            "UPDATE warehouse_sku_stock SET in_transit = COALESCE(in_transit, 0) + ? WHERE sku_id = ? AND warehouse_code = ?",
-                            (qty, p["sku_id"], p["to_warehouse_code"]),
+                        inventory_repo.add_warehouse_in_transit(
+                            conn, str(p["to_warehouse_code"]), str(p["sku_id"]), qty
                         )
                     t_days = max(1, int(round(float(p.get("transit_days") or 2))))
                     ship_d = date.fromisoformat(_as_of_day(conn))
@@ -3639,9 +3626,8 @@ def approve_drp_proposals(
                         "trucks_share": p.get("allocated_freight_yuan", 0),
                     })
                 else:
-                    conn.execute(
-                        "UPDATE warehouse_sku_stock SET on_hand = on_hand + ? WHERE sku_id = ? AND warehouse_code = ?",
-                        (qty, p["sku_id"], p["to_warehouse_code"]),
+                    inventory_repo.add_warehouse_on_hand(
+                        conn, str(p["to_warehouse_code"]), str(p["sku_id"]), qty
                     )
                     result.update({"moved_qty": qty, "mode": "instant", "route_id": p["route_id"], "trucks_share": p.get("allocated_freight_yuan", 0)})
             elif kind == "produce":
@@ -3798,17 +3784,9 @@ def receive_drp_transit_order(
     sku_id = str(order["sku_id"])
     dst_wh = str(order["to_warehouse_code"])
     cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(warehouse_sku_stock)").fetchall()}
-    if "in_transit" in cols:
-        conn.execute(
-            "UPDATE warehouse_sku_stock SET in_transit = MAX(0, COALESCE(in_transit, 0) - ?), on_hand = on_hand + ? "
-            "WHERE sku_id = ? AND warehouse_code = ?",
-            (qty, qty, sku_id, dst_wh),
-        )
-    else:
-        conn.execute(
-            "UPDATE warehouse_sku_stock SET on_hand = on_hand + ? WHERE sku_id = ? AND warehouse_code = ?",
-            (qty, sku_id, dst_wh),
-        )
+    inventory_repo.receive_warehouse_in_transit(
+        conn, dst_wh, sku_id, qty, has_in_transit_col=("in_transit" in cols)
+    )
     ts = now_iso()
     conn.execute(
         "UPDATE drp_transit_orders SET status = 'received', received_at = ?, received_by = ? WHERE transit_id = ?",

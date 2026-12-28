@@ -13,6 +13,7 @@ import json
 import math
 import re
 import sqlite3
+from backend.app.db.repositories import knowledge_rule_repo
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -718,13 +719,18 @@ def apply_cleaning_draft(
         rows = conn.execute("SELECT rule_id FROM knowledge_rules").fetchall()
         nums = [int(m.group(1)) for r in rows if (m := re.search(r"KB-(\d+)", str(r["rule_id"])))]
         created_kb_id = f"KB-{max(nums, default=14) + 1:03d}"
-        conn.execute(
-            """
-            INSERT INTO knowledge_rules
-            (rule_id, category, description, condition, action, source, created_at, status, hit_count, notes)
-            VALUES (?,?,?,?,?,'清洗审核沉淀',?,'生效',1,?)
-            """,
-            (created_kb_id, "数据质量", feedback_text.strip()[:36], "12步数据清洗编排触发", feedback_text.strip(), ts[:10], f"来自 {actor} 对 {draft_id} 的清洗口径"),
+        knowledge_rule_repo.insert_rule(
+            conn,
+            rule_id=created_kb_id,
+            category="数据质量",
+            description=feedback_text.strip()[:36],
+            condition="12步数据清洗编排触发",
+            action=feedback_text.strip(),
+            source="清洗审核沉淀",
+            created_at=ts[:10],
+            status="生效",
+            hit_count=1,
+            notes=f"来自 {actor} 对 {draft_id} 的清洗口径",
         )
 
     if dec == "approve":

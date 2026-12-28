@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from backend.app.db.repositories import capacity_repo
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -176,18 +177,10 @@ def apply_mes_rate_calibration(
         actor=actor,
     )
     cur_wk = aps._resolve_plan_week_start(conn).isoformat()
-    conn.execute(
-        "UPDATE production_lines SET net_rate = ?, eff_ratio = ? WHERE line_code = ?",
-        (target_rate, new_eff, line_code),
-    )
+    capacity_repo.update_line_fields(conn, line_code, {"net_rate": target_rate, "eff_ratio": new_eff})
     # 仅校准当前计划周及未来周历，冻结保护全部历史周历记录不被篡改
-    conn.execute(
-        """
-        UPDATE line_weekly_calendar
-        SET net_rate = ?, eff_ratio = ?, effective_cap = ROUND(available_hours * ?, 1)
-        WHERE line_code = ? AND week_start >= ?
-        """,
-        (target_rate, new_eff, target_rate, line_code, cur_wk),
+    capacity_repo.update_line_calendar_rate(
+        conn, line_code, net_rate=target_rate, eff_ratio=new_eff, from_week=cur_wk
     )
     append_audit(
         conn,
@@ -237,12 +230,19 @@ def apply_execution_feedback(
         target_ln = str(worst["line_name"]) if worst else target_lc
         wk_start = aps._resolve_plan_week_start(conn)
         check_day = (wk_start + timedelta(days=6)).isoformat()
-        conn.execute(
-            """
-            INSERT INTO downtime_events (line_code, down_type, start_date, end_date, impact_h, reason, is_planned, approver, notes)
-            VALUES (?, '预防性点检', ?, ?, 2.0, ?, '是', ?, '执行闭环自动回流')
-            """,
-            (target_lc, check_day, check_day, f"依据 {cause_code} 设备故障归因新增预防点检窗口", actor),
+        capacity_repo.insert_downtime_event(
+            conn,
+            {
+                "line_code": target_lc,
+                "down_type": "预防性点检",
+                "start_date": check_day,
+                "end_date": check_day,
+                "impact_h": 2.0,
+                "reason": f"依据 {cause_code} 设备故障归因新增预防点检窗口",
+                "is_planned": "是",
+                "approver": actor,
+                "notes": "执行闭环自动回流",
+            },
         )
         action_summary = f"在 {target_lc} {target_ln}（{check_day}）新增 2h 预防性点检窗口，避免计划外停机"
     else:

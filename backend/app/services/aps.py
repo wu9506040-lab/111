@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sqlite3
+from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import inventory_repo, knowledge_rule_repo
 import time
 from collections import defaultdict
@@ -4223,28 +4224,22 @@ def create_production_line(
     chg_min = max(0.0, float(changeover_min))
     cat = category.strip() or "通用"
 
-    conn.execute(
-        """
-        INSERT INTO production_lines
-        (line_code, line_name, factory_code, category, shift_text, workdays_per_wk, hours_per_day,
-         weekly_hours, std_rate, eff_ratio, net_rate, changeover_min, status, notes)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'启用',?)
-        """,
-        (
-            new_code,
-            clean_name,
-            fac,
-            cat,
-            f"常规班 {h_day:g}h×{wd_wk}天",
-            wd_wk,
-            h_day,
-            wk_hours,
-            std_rate,
-            eff_ratio,
-            n_rate,
-            chg_min,
-            f"由 {actor} 新增",
-        ),
+    capacity_repo.insert_line(
+        conn,
+        line_code=new_code,
+        line_name=clean_name,
+        factory_code=fac,
+        category=cat,
+        shift_text=f"常规班 {h_day:g}h×{wd_wk}天",
+        workdays_per_wk=wd_wk,
+        hours_per_day=h_day,
+        weekly_hours=wk_hours,
+        std_rate=std_rate,
+        eff_ratio=eff_ratio,
+        net_rate=n_rate,
+        changeover_min=chg_min,
+        status="启用",
+        notes=f"由 {actor} 新增",
     )
 
     # 自动补齐未来 16 周产线日历，确保 S&OP 与长周期 APS 均可直接算产能
@@ -4254,35 +4249,25 @@ def create_production_line(
         we = ws + timedelta(days=6)
         theo_cap = round(wk_hours * std_rate, 1)
         eff_cap = round(wk_hours * n_rate, 1)
-        conn.execute(
-            """
-            INSERT INTO line_weekly_calendar
-            (factory_code, line_code, line_name, week_start, week_end, shift_text,
-             hours_per_day, base_workdays, holiday_off_days, actual_workdays,
-             planned_downtime_h, unplanned_down_h, available_hours,
-             std_rate, eff_ratio, net_rate, theoretical_cap, effective_cap, month_key, notes)
-            VALUES (?,?,?,?,?,?,?,?,0,?,0,0,?,?,?,?,?,?,?,?)
-            ON CONFLICT DO NOTHING
-            """,
-            (
-                fac,
-                new_code,
-                clean_name,
-                ws.isoformat(),
-                we.isoformat(),
-                f"常规班 {h_day:g}h×{wd_wk}天",
-                h_day,
-                wd_wk,
-                wd_wk,
-                wk_hours,
-                std_rate,
-                eff_ratio,
-                n_rate,
-                theo_cap,
-                eff_cap,
-                ws.strftime("%Y-%m"),
-                "新增产线自动生成周历",
-            ),
+        capacity_repo.insert_calendar_week_if_missing(
+            conn,
+            factory_code=fac,
+            line_code=new_code,
+            line_name=clean_name,
+            week_start=ws.isoformat(),
+            week_end=we.isoformat(),
+            shift_text=f"常规班 {h_day:g}h×{wd_wk}天",
+            hours_per_day=h_day,
+            base_workdays=wd_wk,
+            actual_workdays=wd_wk,
+            available_hours=wk_hours,
+            std_rate=std_rate,
+            eff_ratio=eff_ratio,
+            net_rate=n_rate,
+            theoretical_cap=theo_cap,
+            effective_cap=eff_cap,
+            month_key=ws.strftime("%Y-%m"),
+            notes="新增产线自动生成周历",
         )
 
     from backend.app.db.cache import bump_write_version
@@ -4692,14 +4677,20 @@ def ensure_aps_v3_seeded(conn: sqlite3.Connection, *, force_demo_seed: bool = Fa
 
         cols = set(table_columns(conn, "downtime_events"))
         if {"event_id", "line_code", "line_name", "factory_code", "down_type", "start_date", "end_date", "impact_h", "reason"}.issubset(cols):
-            conn.execute(
-                """
-                INSERT INTO downtime_events
-                (event_id, line_code, line_name, factory_code, down_type, start_date, end_date, impact_h, reason)
-                VALUES ('DT-PM-V301', 'L2', 'L2 糕点线', 'DG', '计划保养', ?, ?, 4.0, '烘焙炉温校准与 CIP 预防性保养')
-                ON CONFLICT DO NOTHING
-                """,
-                (pm_date, pm_date),
+            capacity_repo.insert_downtime_event(
+                conn,
+                {
+                    "event_id": "DT-PM-V301",
+                    "line_code": "L2",
+                    "line_name": "L2 糕点线",
+                    "factory_code": "DG",
+                    "down_type": "计划保养",
+                    "start_date": pm_date,
+                    "end_date": pm_date,
+                    "impact_h": 4.0,
+                    "reason": "烘焙炉温校准与 CIP 预防性保养",
+                },
+                ignore_conflict=True,
             )
     from backend.app.db.repositories import enterprise_config_repo
     enterprise_config_repo.mark_seed_flag(conn, "aps_v3_seeded", done_at=now_iso(), on_conflict="update")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from backend.app.db.repositories import capacity_repo
 from typing import Any
 
 from backend.app.db.connection import append_audit, now_iso
@@ -262,26 +263,23 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
         detail = f"已恢复 APS 生效排程（{len(payload.get('schedule') or [])} 条工单记录）与算子配置"
     elif domain == "mes_rate":
         for l in payload.get("lines") or []:
-            conn.execute(
-                "UPDATE production_lines SET net_rate=?, eff_ratio=? WHERE line_code=?",
-                (l["net_rate"], l["eff_ratio"], l["line_code"]),
-            )
+            capacity_repo.update_line_fields(conn, l["line_code"], {"net_rate": l["net_rate"], "eff_ratio": l["eff_ratio"]})
         # 严禁覆写历史周历：优先精确恢复快照保存的当前/未来周历行，否则仅限定 week_start >= effective_from_week
         future_cal = payload.get("future_calendar") or []
         if future_cal:
             for fc in future_cal:
-                conn.execute(
-                    "UPDATE line_weekly_calendar SET net_rate=?, eff_ratio=?, effective_cap=? WHERE id=?",
-                    (fc["net_rate"], fc["eff_ratio"], fc["effective_cap"], fc["id"]),
+                capacity_repo.update_calendar_row_fields(
+                    conn,
+                    int(fc["id"]),
+                    {"net_rate": fc["net_rate"], "eff_ratio": fc["eff_ratio"], "effective_cap": fc["effective_cap"]},
                 )
         else:
             from backend.app.db.connection import resolve_plan_week_start
 
             eff_wk = str(payload.get("effective_from_week") or resolve_plan_week_start(conn).isoformat())
             for l in payload.get("lines") or []:
-                conn.execute(
-                    "UPDATE line_weekly_calendar SET net_rate=?, eff_ratio=?, effective_cap=ROUND(available_hours * ?, 1) WHERE line_code=? AND week_start >= ?",
-                    (l["net_rate"], l["eff_ratio"], l["net_rate"], l["line_code"], eff_wk),
+                capacity_repo.update_line_calendar_rate(
+                    conn, l["line_code"], net_rate=l["net_rate"], eff_ratio=l["eff_ratio"], from_week=eff_wk
                 )
         detail = f"已恢复 {len(payload.get('lines') or [])} 条产线标准节拍及当前/未来周历（历史周历完整保留）"
     elif domain == "config":
@@ -332,18 +330,29 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
             _restore_table("production_lines", pl_rows)
         else:
             for ln in pl_rows:
-                conn.execute(
-                    "UPDATE production_lines SET hours_per_day=?, weekly_hours=?, net_rate=?, eff_ratio=? WHERE line_code=?",
-                    (ln["hours_per_day"], ln["weekly_hours"], ln["net_rate"], ln["eff_ratio"], ln["line_code"]),
+                capacity_repo.update_line_fields(
+                    conn,
+                    ln["line_code"],
+                    {
+                        "hours_per_day": ln["hours_per_day"],
+                        "weekly_hours": ln["weekly_hours"],
+                        "net_rate": ln["net_rate"],
+                        "eff_ratio": ln["eff_ratio"],
+                    },
                 )
         cal_rows = payload.get("line_weekly_calendar") or []
         if cal_rows and "line_code" in cal_rows[0]:
             _restore_table("line_weekly_calendar", cal_rows)
         else:
             for cal in cal_rows:
-                conn.execute(
-                    "UPDATE line_weekly_calendar SET hours_per_day=?, available_hours=?, effective_cap=? WHERE id=?",
-                    (cal["hours_per_day"], cal["available_hours"], cal["effective_cap"], cal["id"]),
+                capacity_repo.update_calendar_row_fields(
+                    conn,
+                    int(cal["id"]),
+                    {
+                        "hours_per_day": cal["hours_per_day"],
+                        "available_hours": cal["available_hours"],
+                        "effective_cap": cal["effective_cap"],
+                    },
                 )
         _restore_table("work_orders", payload.get("work_orders") or [])
         if "downtime_events" in payload:

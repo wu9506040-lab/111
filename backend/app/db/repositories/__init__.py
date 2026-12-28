@@ -2,6 +2,7 @@
 
 from backend.app.db.repositories import (
     aps_schedule_repo,
+    capacity_repo,
     enterprise_config_repo,
     inventory_repo,
     knowledge_rule_repo,
@@ -11,6 +12,7 @@ from backend.app.db.repositories import (
 
 __all__ = [
     "aps_schedule_repo",
+    "capacity_repo",
     "enterprise_config_repo",
     "inventory_repo",
     "knowledge_rule_repo",

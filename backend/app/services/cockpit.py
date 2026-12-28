@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import sqlite3
+from backend.app.db.repositories import capacity_repo
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -456,21 +457,9 @@ def _compute_cockpit_overview(
                 ]
                 if pr:
                     avg_r = round(sum(pr) / len(pr), 2)
-                    conn.execute(
-                        "UPDATE line_weekly_calendar SET net_rate = ?, effective_cap = ROUND(available_hours * ?, 1) WHERE line_code = ?",
-                        (avg_r, avg_r, tlc),
-                    )
+                    capacity_repo.update_line_calendar_rate(conn, tlc, net_rate=avg_r)
             # 全表维持物理产能不变量：设计最大产能（铭牌+双三班扩能天花板）严格 >= 有效产能 × 1.15
-            conn.execute(
-                """
-                UPDATE line_weekly_calendar
-                SET theoretical_cap = CASE
-                    WHEN COALESCE(theoretical_cap, 0) >= ROUND(COALESCE(effective_cap, 0) * 1.15, 1)
-                    THEN COALESCE(theoretical_cap, 0)
-                    ELSE ROUND(COALESCE(effective_cap, 0) * 1.15, 1)
-                END
-                """
-            )
+            capacity_repo.enforce_global_theoretical_cap_floor(conn, floor_multiplier=1.15)
             from backend.app.db.repositories import enterprise_config_repo
             enterprise_config_repo.mark_seed_flag(conn, "cap_physics_v62_fixed", applied_at=now_iso(), on_conflict="update")
     except Exception as exc:

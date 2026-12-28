@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import sqlite3
+from backend.app.db.repositories import capacity_repo
 from typing import Any
 
 from backend.app.db.cache import bump_write_version
@@ -210,37 +211,22 @@ def upsert_production_line(conn: sqlite3.Connection, data: dict[str, Any], *, ac
     eff_ratio = float(data.get("eff_ratio") if data.get("eff_ratio") is not None else 0.92)
     net_rate = float(data.get("net_rate") if data.get("net_rate") is not None else round(std_rate * eff_ratio, 2))
     existed = conn.execute("SELECT 1 FROM production_lines WHERE line_code = ?", (lc,)).fetchone()
-    conn.execute(
-        """
-        INSERT INTO production_lines
-        (line_code, line_name, factory_code, category, shift_text, workdays_per_wk, hours_per_day, weekly_hours,
-         std_rate, eff_ratio, net_rate, changeover_min, status, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(line_code) DO UPDATE SET
-            line_name = excluded.line_name,
-            factory_code = excluded.factory_code,
-            category = excluded.category,
-            shift_text = excluded.shift_text,
-            workdays_per_wk = excluded.workdays_per_wk,
-            hours_per_day = excluded.hours_per_day,
-            weekly_hours = excluded.weekly_hours,
-            std_rate = excluded.std_rate,
-            eff_ratio = excluded.eff_ratio,
-            net_rate = excluded.net_rate,
-            changeover_min = excluded.changeover_min,
-            status = excluded.status,
-            notes = excluded.notes
-        """,
-        (
-            lc, ln, fc,
-            str(data.get("category") or "通用").strip(),
-            str(data.get("shift_text") or "08:00-20:00").strip(),
-            wpw, hpd, round(hpd * wpw, 1),
-            std_rate, eff_ratio, net_rate,
-            float(data.get("changeover_min") if data.get("changeover_min") is not None else 30.0),
-            str(data.get("status") or "启用").strip(),
-            str(data.get("notes") or "").strip(),
-        ),
+    capacity_repo.upsert_line(
+        conn,
+        line_code=lc,
+        line_name=ln,
+        factory_code=fc,
+        category=str(data.get("category") or "通用").strip(),
+        shift_text=str(data.get("shift_text") or "08:00-20:00").strip(),
+        workdays_per_wk=wpw,
+        hours_per_day=hpd,
+        weekly_hours=round(hpd * wpw, 1),
+        std_rate=std_rate,
+        eff_ratio=eff_ratio,
+        net_rate=net_rate,
+        changeover_min=float(data.get("changeover_min") if data.get("changeover_min") is not None else 30.0),
+        status=str(data.get("status") or "启用").strip(),
+        notes=str(data.get("notes") or "").strip(),
     )
     bump_write_version(conn)
     append_audit(
@@ -254,7 +240,7 @@ def delete_production_line(conn: sqlite3.Connection, line_code: str, *, actor: s
     lc = str(line_code or "").strip()
     if not conn.execute("SELECT 1 FROM production_lines WHERE line_code = ?", (lc,)).fetchone():
         raise ValueError(f"产线 {lc} 不存在")
-    conn.execute("DELETE FROM production_lines WHERE line_code = ?", (lc,))
+    capacity_repo.delete_line(conn, lc)
     bump_write_version(conn)
     append_audit(conn, actor=actor, action_type="删除产线", target_obj=lc, before_val=lc, after_val="已删除", approval_status="已生效", notes="WP-D5 主数据 CRUD")
     return {"deleted": True, "line_code": lc}

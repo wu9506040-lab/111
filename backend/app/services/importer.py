@@ -10,6 +10,7 @@ import logging
 import math
 import re
 import sqlite3
+from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import knowledge_rule_repo
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -577,15 +578,19 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb4, "停机保养")
         for r in rows:
-            conn.execute(
-                """
-                INSERT INTO downtime_events
-                (line_code, down_type, start_date, end_date, impact_h, reason, is_planned, approver, notes)
-                VALUES (?,?,?,?,?,?,?,?,?)
-                """,
-                (_str(r.get("产线")), _str(r.get("类型")), _str(r.get("开始日期")),
-                 _str(r.get("结束日期")), _float(r.get("影响工时"), 0.0), _str(r.get("原因")),
-                 _str(r.get("是否计划内"), "是"), _str(r.get("审批人")), _str(r.get("备注"))),
+            capacity_repo.insert_downtime_event(
+                conn,
+                {
+                    "line_code": _str(r.get("产线")),
+                    "down_type": _str(r.get("类型")),
+                    "start_date": _str(r.get("开始日期")),
+                    "end_date": _str(r.get("结束日期")),
+                    "impact_h": _float(r.get("影响工时"), 0.0),
+                    "reason": _str(r.get("原因")),
+                    "is_planned": _str(r.get("是否计划内"), "是"),
+                    "approver": _str(r.get("审批人")),
+                    "notes": _str(r.get("备注")),
+                },
             )
         counts["downtime_events"] = len(rows)
 

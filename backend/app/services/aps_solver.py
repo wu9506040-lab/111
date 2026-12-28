@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import sqlite3
+from backend.app.db.repositories import capacity_repo
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -419,15 +420,17 @@ def _normalize_legacy_downtime_seeds(conn: sqlite3.Connection, week_start: date)
         dtype = str(ev.get("down_type") or "")
         if "故障" in dtype and sd > anchor_iso:
             if lc == "L3" and sd <= (week_start + timedelta(days=13)).isoformat():
-                conn.execute(
-                    """
-                    UPDATE downtime_events
-                    SET event_category = 'PdM', down_type = '设备预测预警', status = 'active',
-                        degraded_speed_pct = 100, source = 'IoT 传感器预测预警',
-                        reason = 'IoT 振动与温升监测预警：灌装阀组轴承轻度异常（可转计划检修或降速扛单）'
-                    WHERE id = ?
-                    """,
-                    (ev_id,),
+                capacity_repo.update_downtime_fields(
+                    conn,
+                    ev_id,
+                    {
+                        "event_category": "PdM",
+                        "down_type": "设备预测预警",
+                        "status": "active",
+                        "degraded_speed_pct": 100,
+                        "source": "IoT 传感器预测预警",
+                        "reason": "IoT 振动与温升监测预警：灌装阀组轴承轻度异常（可转计划检修或降速扛单）",
+                    },
                 )
             else:
                 new_reason = str(ev.get("reason") or "")
@@ -435,20 +438,24 @@ def _normalize_legacy_downtime_seeds(conn: sqlite3.Connection, week_start: date)
                     new_reason = "浇注机温控模块计划校温与预防性检修（6h）"
                 elif "故障" in new_reason:
                     new_reason = new_reason.replace("故障", "计划预防性检修")
-                conn.execute(
-                    """
-                    UPDATE downtime_events
-                    SET event_category = 'PM', down_type = '计划检修', status = 'active',
-                        degraded_speed_pct = 100, source = 'CMMS/设备维保计划', reason = ?
-                    WHERE id = ?
-                    """,
-                    (new_reason, ev_id),
+                capacity_repo.update_downtime_fields(
+                    conn,
+                    ev_id,
+                    {
+                        "event_category": "PM",
+                        "down_type": "计划检修",
+                        "status": "active",
+                        "degraded_speed_pct": 100,
+                        "source": "CMMS/设备维保计划",
+                        "reason": new_reason,
+                    },
                 )
         else:
             cat, st, sp, src = _normalize_downtime_category(ev)
-            conn.execute(
-                "UPDATE downtime_events SET event_category = ?, status = ?, degraded_speed_pct = ?, source = ? WHERE id = ?",
-                (cat, st, sp, src, ev_id),
+            capacity_repo.update_downtime_fields(
+                conn,
+                ev_id,
+                {"event_category": cat, "status": st, "degraded_speed_pct": sp, "source": src},
             )
     from backend.app.db.repositories import enterprise_config_repo
     enterprise_config_repo.mark_seed_flag(conn, "downtime_v61_normalized", done_at=now_iso(), on_conflict="update")

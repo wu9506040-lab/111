@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import inventory_repo
 from collections import defaultdict
 from datetime import date, timedelta
@@ -358,9 +359,10 @@ def update_line_capacity(
     new_daily = round(new_rate * new_hpd, 0)
     ratio = new_rate / max(old_rate, 1e-6)
 
-    conn.execute(
-        "UPDATE production_lines SET net_rate = ?, hours_per_day = ?, weekly_hours = ? WHERE line_code = ?",
-        (new_rate, new_hpd, round(new_hpd * wk_days, 1), lc),
+    capacity_repo.update_line_fields(
+        conn,
+        lc,
+        {"net_rate": new_rate, "hours_per_day": new_hpd, "weekly_hours": round(new_hpd * wk_days, 1)},
     )
     # 同步重算该产线工单所需工时（使甘特图工单条宽度真实变化）
     wo_rows = conn.execute("SELECT mo_id, plan_qty FROM work_orders WHERE line_code = ?", (lc,)).fetchall()
@@ -372,10 +374,7 @@ def update_line_capacity(
             (new_hours, new_rate, str(w["mo_id"])),
         )
     # 同步更新周产能日历，驱动经营总览与销售预测向上回传联动
-    conn.execute(
-        "UPDATE line_weekly_calendar SET effective_cap = ROUND(effective_cap * ?, 1), theoretical_cap = ROUND(theoretical_cap * ?, 1) WHERE line_code = ?",
-        (ratio, ratio, lc),
-    )
+    capacity_repo.scale_line_calendar_caps(conn, lc, ratio)
 
     ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
     append_audit(
@@ -420,9 +419,10 @@ def update_downtime_window(
 
     _snapshot_before_aps_mutation(conn, f"调整检修窗口：#{downtime_id} ({row['line_code']})", str(downtime_id), actor)
 
-    conn.execute(
-        "UPDATE downtime_events SET start_date = ?, end_date = ?, impact_h = ? WHERE id = ?",
-        (new_sd, new_sd, new_h, int(downtime_id)),
+    capacity_repo.update_downtime_fields(
+        conn,
+        int(downtime_id),
+        {"start_date": new_sd, "end_date": new_sd, "impact_h": new_h},
     )
     ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
     append_audit(
@@ -1548,15 +1548,12 @@ def update_sku_line_rate(
     if primary_rates:
         avg_line_rate = round(sum(primary_rates) / len(primary_rates), 2)
         wk_start_iso = aps._resolve_plan_week_start(conn).isoformat()
-        conn.execute(
-            """
-            UPDATE line_weekly_calendar
-            SET net_rate = ?,
-                effective_cap = ROUND(available_hours * ?, 1),
-                theoretical_cap = MAX(COALESCE(theoretical_cap, 0), ROUND(available_hours * ? * 1.15, 1))
-            WHERE line_code = ? AND week_start >= ?
-            """,
-            (avg_line_rate, avg_line_rate, avg_line_rate, lc, wk_start_iso),
+        capacity_repo.update_line_calendar_rate(
+            conn,
+            lc,
+            net_rate=avg_line_rate,
+            from_week=wk_start_iso,
+            enforce_theoretical_floor=True,
         )
 
     ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
@@ -1654,16 +1651,7 @@ def update_line_daily_calendar(
     if abs(delta_h) > 1e-4:
         wk_start = (d_obj - timedelta(days=d_obj.weekday())).isoformat()
         rate = float(lrow["net_rate"] or 60.0)
-        conn.execute(
-            """
-            UPDATE line_weekly_calendar
-            SET available_hours = MAX(0.0, ROUND(available_hours + ?, 1)),
-                effective_cap = MAX(0.0, ROUND(effective_cap + ?, 1)),
-                theoretical_cap = MAX(COALESCE(theoretical_cap, 0), ROUND(MAX(0.0, effective_cap + ?) * 1.15, 1))
-            WHERE line_code = ? AND week_start = ?
-            """,
-            (delta_h, round(delta_h * rate, 1), round(delta_h * rate, 1), lc, wk_start),
-        )
+        capacity_repo.adjust_line_week_hours(conn, lc, wk_start, delta_h, round(delta_h * rate, 1))
 
     ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
     append_audit(
@@ -1763,16 +1751,7 @@ def update_line_daily_calendar_batch(
         )
         if abs(delta_h) > 1e-4:
             wk_start = (d_obj - timedelta(days=d_obj.weekday())).isoformat()
-            conn.execute(
-                """
-                UPDATE line_weekly_calendar
-                SET available_hours = MAX(0.0, ROUND(available_hours + ?, 1)),
-                    effective_cap = MAX(0.0, ROUND(effective_cap + ?, 1)),
-                    theoretical_cap = MAX(COALESCE(theoretical_cap, 0), ROUND(MAX(0.0, effective_cap + ?) * 1.15, 1))
-                WHERE line_code = ? AND week_start = ?
-                """,
-                (delta_h, round(delta_h * rate, 1), round(delta_h * rate, 1), lc, wk_start),
-            )
+            capacity_repo.adjust_line_week_hours(conn, lc, wk_start, delta_h, round(delta_h * rate, 1))
 
     ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
     append_audit(
@@ -1874,29 +1853,51 @@ def create_downtime_event(
 
     cols = set(table_columns(conn, "downtime_events"))
     if {"is_planned", "event_category", "status", "degraded_speed_pct", "source"}.issubset(cols):
-        cur = conn.execute(
-            """
-            INSERT INTO downtime_events
-            (line_code, down_type, start_date, end_date, impact_h, reason, is_planned, approver, notes,
-             event_category, status, degraded_speed_pct, source)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            (lc, dtype, sd, sd, hrs, rsn, "否" if cat == "BD" else "是", actor, f"由 {actor} 登记（快照 {snap_id}）", cat, "active", sp_pct, eff_src),
+        new_id = capacity_repo.insert_downtime_event(
+            conn,
+            {
+                "line_code": lc,
+                "down_type": dtype,
+                "start_date": sd,
+                "end_date": sd,
+                "impact_h": hrs,
+                "reason": rsn,
+                "is_planned": "否" if cat == "BD" else "是",
+                "approver": actor,
+                "notes": f"由 {actor} 登记（快照 {snap_id}）",
+                "event_category": cat,
+                "status": "active",
+                "degraded_speed_pct": sp_pct,
+                "source": eff_src,
+            },
         )
     elif "is_planned" in cols:
-        cur = conn.execute(
-            """
-            INSERT INTO downtime_events (line_code, down_type, start_date, end_date, impact_h, reason, is_planned, approver, notes)
-            VALUES (?,?,?,?,?,?,?,?,?)
-            """,
-            (lc, dtype, sd, sd, hrs, rsn, "否" if cat == "BD" else "是", actor, f"由 {actor} 登记（快照 {snap_id}）"),
+        new_id = capacity_repo.insert_downtime_event(
+            conn,
+            {
+                "line_code": lc,
+                "down_type": dtype,
+                "start_date": sd,
+                "end_date": sd,
+                "impact_h": hrs,
+                "reason": rsn,
+                "is_planned": "否" if cat == "BD" else "是",
+                "approver": actor,
+                "notes": f"由 {actor} 登记（快照 {snap_id}）",
+            },
         )
     else:
-        cur = conn.execute(
-            "INSERT INTO downtime_events (line_code, down_type, start_date, end_date, impact_h, reason) VALUES (?,?,?,?,?,?)",
-            (lc, dtype, sd, sd, hrs, rsn),
+        new_id = capacity_repo.insert_downtime_event(
+            conn,
+            {
+                "line_code": lc,
+                "down_type": dtype,
+                "start_date": sd,
+                "end_date": sd,
+                "impact_h": hrs,
+                "reason": rsn,
+            },
         )
-    new_id = int(cur.lastrowid or 0)
 
     after_ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
     pushed: list[dict[str, Any]] = []
@@ -1965,40 +1966,48 @@ def update_downtime_lifecycle(
     if act == "early_recovery":
         eff_actual = round(max(0.0, float(actual_hours if actual_hours is not None else 0.0)), 1)
         note_txt = f"提前修好恢复开机（实际停机 {eff_actual}h，原预计 {old_h}h）"
-        conn.execute(
-            "UPDATE downtime_events SET status = 'recovered', impact_h = ?, reason = ? WHERE id = ?",
-            (eff_actual, f"{ev.get('reason') or ''} · {note_txt}".strip(" ·"), int(downtime_id)),
+        capacity_repo.update_downtime_fields(
+            conn,
+            int(downtime_id),
+            {"status": "recovered", "impact_h": eff_actual, "reason": f"{ev.get('reason') or ''} · {note_txt}".strip(" ·")},
         )
         new_status = "recovered"
         summary = f"已标记提前修好恢复开机，立即释放 {lc} 剩余产能并拉回延误工单"
     elif act == "extend_ettr":
         new_h = round(max(1.0, min(24.0, float(impact_h) if impact_h is not None else (old_h + max(0.5, float(delta_hours))))), 1)
-        conn.execute(
-            "UPDATE downtime_events SET status = 'active', impact_h = ?, reason = ? WHERE id = ?",
-            (new_h, reason.strip() or f"{ev.get('reason') or '故障抢修'}（预计修复延长至 {new_h}h）", int(downtime_id)),
+        capacity_repo.update_downtime_fields(
+            conn,
+            int(downtime_id),
+            {"status": "active", "impact_h": new_h, "reason": reason.strip() or f"{ev.get('reason') or '故障抢修'}（预计修复延长至 {new_h}h）"},
         )
         new_status = "active"
         summary = f"预计修复时长已由 {old_h}h 延长至 {new_h}h，后续工单已按最新 ETTR 自动顺延"
     elif act == "degrade_speed":
         sp = max(40, min(95, int(degraded_speed_pct or 70)))
-        conn.execute(
-            "UPDATE downtime_events SET status = 'degraded', degraded_speed_pct = ?, reason = ? WHERE id = ?",
-            (sp, reason.strip() or f"{ev.get('reason') or '设备异常'}（已转带病降速 {sp}% 运行保急单）", int(downtime_id)),
+        capacity_repo.update_downtime_fields(
+            conn,
+            int(downtime_id),
+            {"status": "degraded", "degraded_speed_pct": sp, "reason": reason.strip() or f"{ev.get('reason') or '设备异常'}（已转带病降速 {sp}% 运行保急单）"},
         )
         new_status = "degraded"
         summary = f"已转为带病降速运行（{sp}% 有效节拍），产线恢复连续产出并按降速后产能重排"
     elif act == "convert_pdm_to_pm":
         new_d = (target_date or str(ev.get("start_date") or "")).strip()[:10]
         new_h = round(max(1.0, min(16.0, float(impact_h if impact_h is not None else max(2.0, old_h)))), 1)
-        conn.execute(
-            """
-            UPDATE downtime_events
-            SET event_category = 'PM', down_type = '计划检修', status = 'active',
-                start_date = ?, end_date = ?, impact_h = ?, degraded_speed_pct = 100,
-                source = 'PdM预警转计划检修', reason = ?
-            WHERE id = ?
-            """,
-            (new_d, new_d, new_h, reason.strip() or f"由预测预警转为计划检修：{ev.get('reason') or ''}", int(downtime_id)),
+        capacity_repo.update_downtime_fields(
+            conn,
+            int(downtime_id),
+            {
+                "event_category": "PM",
+                "down_type": "计划检修",
+                "status": "active",
+                "start_date": new_d,
+                "end_date": new_d,
+                "impact_h": new_h,
+                "degraded_speed_pct": 100,
+                "source": "PdM预警转计划检修",
+                "reason": reason.strip() or f"由预测预警转为计划检修：{ev.get('reason') or ''}",
+            },
         )
         new_status = "active"
         summary = f"已将预测预警转为 {new_d} 计划检修（{new_h}h），防突发趴窝"
@@ -2043,7 +2052,7 @@ def delete_downtime_event(
         raise ValueError(f"未找到检修窗口 #{downtime_id}")
 
     snap_id = _snapshot_before_aps_mutation(conn, f"取消检修窗口：#{downtime_id} ({row['line_code']})", str(downtime_id), actor)
-    conn.execute("DELETE FROM downtime_events WHERE id = ?", (int(downtime_id),))
+    capacity_repo.delete_downtime_event(conn, int(downtime_id))
     ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
     append_audit(
         conn,
@@ -3031,27 +3040,22 @@ def update_line_calendar_policy(
     mode_cn = "人休机不停（7天连轴倒班）" if eff_cont else f"单线错峰轮休（{wd_names[eff_rest]}休）"
     snap_id = _snapshot_before_aps_mutation(conn, f"单线班制策略：{lc} → {mode_cn}", lc, actor)
 
-    conn.execute(
-        """
-        UPDATE production_lines
-        SET continuous_ops = ?, rest_weekday = ?, workdays_per_wk = ?, weekly_hours = ?, parallel_stations = ?
-        WHERE line_code = ?
-        """,
-        (eff_cont, eff_rest, new_wk_days, round(new_wk_days * hpd, 1), new_stations, lc),
+    capacity_repo.update_line_fields(
+        conn,
+        lc,
+        {
+            "continuous_ops": eff_cont,
+            "rest_weekday": eff_rest,
+            "workdays_per_wk": new_wk_days,
+            "weekly_hours": round(new_wk_days * hpd, 1),
+            "parallel_stations": new_stations,
+        },
     )
 
     if new_wk_days != old_wk_days:
         cur_wk = aps._resolve_plan_week_start(conn).isoformat()
         delta_wk_h = round((new_wk_days - old_wk_days) * hpd, 1)
-        conn.execute(
-            """
-            UPDATE line_weekly_calendar
-            SET available_hours = MAX(8.0, ROUND(available_hours + ?, 1)),
-                effective_cap = MAX(100.0, ROUND(effective_cap + ?, 1))
-            WHERE line_code = ? AND week_start >= ?
-            """,
-            (delta_wk_h, round(delta_wk_h * rate, 1), lc, cur_wk),
-        )
+        capacity_repo.adjust_future_line_hours(conn, lc, cur_wk, delta_wk_h, round(delta_wk_h * rate, 1))
 
     ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
     append_audit(
@@ -3177,7 +3181,7 @@ def parallel_add_sku_to_line(
         )
     # 工位数确需增加时同步开放对应工位，容量台账按工位数同比例扩展
     if next_stations > cur_stations:
-        conn.execute("UPDATE production_lines SET parallel_stations = ? WHERE line_code = ?", (next_stations, lc))
+        capacity_repo.update_line_fields(conn, lc, {"parallel_stations": next_stations})
     existing_ids = [str(r["mo_id"]) for r in conn.execute("SELECT mo_id FROM work_orders").fetchall()]
     nums = [int(m.group(1)) for mid in existing_ids if (m := re.search(r"MO-2612-(\d+)", mid))]
     next_n = max(nums, default=200) + 1
@@ -3322,10 +3326,7 @@ def update_wo_overlap_and_station(
     )
     if new_slot >= 2:
         lc = str(row["line_code"])
-        conn.execute(
-            "UPDATE production_lines SET parallel_stations = MAX(COALESCE(parallel_stations, 1), ?) WHERE line_code = ?",
-            (new_slot, lc),
-        )
+        capacity_repo.ensure_min_parallel_stations(conn, lc, new_slot)
     ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
     append_audit(
         conn,

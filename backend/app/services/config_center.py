@@ -15,6 +15,7 @@ import json
 import logging
 import re
 import sqlite3
+from backend.app.db.repositories import capacity_repo
 from datetime import date, timedelta
 from typing import Any
 
@@ -155,7 +156,7 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
 
     # V10 G-01: 清理测试脏停机记录（reason='测试'）
     try:
-        conn.execute("DELETE FROM downtime_events WHERE TRIM(COALESCE(reason, '')) = '测试'")
+        capacity_repo.delete_test_downtime_events(conn)
     except Exception as exc:
         _LOG.warning("ensure_config_center_schema clean test downtime skipped: %s", exc)
 
@@ -408,20 +409,24 @@ def save_production_line(conn: sqlite3.Connection, payload: dict[str, Any], acto
         raise ValueError("换线分钟须在 0~600 之间")
     std_rate = round(net_rate / max(eff, 0.05), 2)
     weekly = round(workdays * hpd, 2)
-    conn.execute(
-        """
-        UPDATE production_lines
-        SET line_name=?, factory_code=?, category=?, shift_text=?, workdays_per_wk=?, hours_per_day=?,
-            weekly_hours=?, std_rate=?, eff_ratio=?, net_rate=?, changeover_min=?, status=?, notes=?
-        WHERE line_code=?
-        """,
-        (
-            name, fac, str(payload.get("category") or existing["category"] or "通用").strip(),
-            str(payload.get("shift_text") or existing["shift_text"] or f"常规班 {hpd:g}h×{workdays}天"),
-            workdays, hpd, weekly, std_rate, eff, net_rate, chg, status,
-            str(payload.get("notes") if payload.get("notes") is not None else (existing["notes"] or "")),
-            code,
-        ),
+    capacity_repo.update_line_fields(
+        conn,
+        code,
+        {
+            "line_name": name,
+            "factory_code": fac,
+            "category": str(payload.get("category") or existing["category"] or "通用").strip(),
+            "shift_text": str(payload.get("shift_text") or existing["shift_text"] or f"常规班 {hpd:g}h×{workdays}天"),
+            "workdays_per_wk": workdays,
+            "hours_per_day": hpd,
+            "weekly_hours": weekly,
+            "std_rate": std_rate,
+            "eff_ratio": eff,
+            "net_rate": net_rate,
+            "changeover_min": chg,
+            "status": status,
+            "notes": str(payload.get("notes") if payload.get("notes") is not None else (existing["notes"] or "")),
+        },
     )
     _sync_future_line_calendar(conn, code, workdays, hpd, std_rate, eff, net_rate, actor)
     append_audit(
@@ -450,9 +455,9 @@ def _create_line(conn: sqlite3.Connection, payload: dict[str, Any], actor: str, 
     )
     code = str(res.get("line_code") or res.get("line", {}).get("line_code") or "")
     if payload.get("status") == "停用" and code:
-        conn.execute("UPDATE production_lines SET status='停用' WHERE line_code = ?", (code,))
+        capacity_repo.update_line_fields(conn, code, {"status": "停用"})
     if payload.get("shift_text") and code:
-        conn.execute("UPDATE production_lines SET shift_text=? WHERE line_code=?", (str(payload["shift_text"]), code))
+        capacity_repo.update_line_fields(conn, code, {"shift_text": str(payload["shift_text"])})
     line = conn.execute("SELECT * FROM production_lines WHERE line_code = ?", (code,)).fetchone()
     return {"line": dict(line) if line else {"line_code": code, **payload}}
 
@@ -475,17 +480,19 @@ def _sync_future_line_calendar(
         base_wd = int(r["base_workdays"] or workdays)
         down = float(r["planned_downtime_h"] or 0.0) + float(r["unplanned_down_h"] or 0.0)
         avail = max(0.0, hpd * min(base_wd, workdays) - down)
-        conn.execute(
-            """
-            UPDATE line_weekly_calendar
-            SET hours_per_day=?, base_workdays=?, available_hours=?, std_rate=?, eff_ratio=?, net_rate=?,
-                theoretical_cap=?, effective_cap=?
-            WHERE id=?
-            """,
-            (
-                hpd, workdays, round(avail, 2), std_rate, eff, net_rate,
-                round(avail * std_rate, 1), round(avail * net_rate, 1), int(r["id"]),
-            ),
+        capacity_repo.update_calendar_row_fields(
+            conn,
+            int(r["id"]),
+            {
+                "hours_per_day": hpd,
+                "base_workdays": workdays,
+                "available_hours": round(avail, 2),
+                "std_rate": std_rate,
+                "eff_ratio": eff,
+                "net_rate": net_rate,
+                "theoretical_cap": round(avail * std_rate, 1),
+                "effective_cap": round(avail * net_rate, 1),
+            },
         )
 
 
@@ -569,31 +576,46 @@ def save_downtime(conn: sqlite3.Connection, payload: dict[str, Any], actor: str 
         row = conn.execute("SELECT * FROM downtime_events WHERE id = ?", (int(dt_id),)).fetchone()
         if row is None:
             raise ValueError(f"未找到停机记录 #{dt_id}")
-        conn.execute(
-            """
-            UPDATE downtime_events
-            SET line_code=?, down_type=?, start_date=?, end_date=?, impact_h=?, reason=?, is_planned=?,
-                approver=?, notes=?, event_category=?, status=?, source=?
-            WHERE id=?
-            """,
-            (line_code, down_type, start_raw, end_raw, impact_h, reason, is_planned, approver, notes, event_category, status,
-             str(payload.get("source") or row["source"] or "配置中心手工维护"), int(dt_id)),
+        capacity_repo.update_downtime_fields(
+            conn,
+            int(dt_id),
+            {
+                "line_code": line_code,
+                "down_type": down_type,
+                "start_date": start_raw,
+                "end_date": end_raw,
+                "impact_h": impact_h,
+                "reason": reason,
+                "is_planned": is_planned,
+                "approver": approver,
+                "notes": notes,
+                "event_category": event_category,
+                "status": status,
+                "source": str(payload.get("source") or row["source"] or "配置中心手工维护"),
+            },
         )
         action, before = "编辑停机维护日历", f"{row['line_code']} {row['start_date']} {row['impact_h']}h"
         target_id = int(dt_id)
     else:
-        cur = conn.execute(
-            """
-            INSERT INTO downtime_events
-            (line_code, down_type, start_date, end_date, impact_h, reason, is_planned, approver, notes,
-             event_category, status, degraded_speed_pct, source)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,100,?)
-            """,
-            (line_code, down_type, start_raw, end_raw, impact_h, reason, is_planned, approver, notes,
-             event_category, status, str(payload.get("source") or "配置中心手工维护")),
+        target_id = capacity_repo.insert_downtime_event(
+            conn,
+            {
+                "line_code": line_code,
+                "down_type": down_type,
+                "start_date": start_raw,
+                "end_date": end_raw,
+                "impact_h": impact_h,
+                "reason": reason,
+                "is_planned": is_planned,
+                "approver": approver,
+                "notes": notes,
+                "event_category": event_category,
+                "status": status,
+                "degraded_speed_pct": 100,
+                "source": str(payload.get("source") or "配置中心手工维护"),
+            },
         )
         action, before = "新增停机维护日历", "—"
-        target_id = int(cur.lastrowid)
     append_audit(conn, actor=actor, action_type=action, target_obj=f"{line_code} {start_raw}", before_val=before, after_val=f"{down_type} {impact_h:g}h ({event_category})", approval_status="已生效", notes="停机日历变更，产线可用工时与排程即时重算")
     _invalidate_plan(conn)
     return {"item": dict(conn.execute("SELECT * FROM downtime_events WHERE id = ?", (target_id,)).fetchone())}
@@ -603,7 +625,7 @@ def delete_downtime_row(conn: sqlite3.Connection, downtime_id: int, actor: str =
     row = conn.execute("SELECT * FROM downtime_events WHERE id = ?", (int(downtime_id),)).fetchone()
     if row is None:
         raise ValueError(f"未找到停机记录 #{downtime_id}")
-    conn.execute("DELETE FROM downtime_events WHERE id = ?", (int(downtime_id),))
+    capacity_repo.delete_downtime_event(conn, int(downtime_id))
     append_audit(conn, actor=actor, action_type="删除停机维护日历", target_obj=f"{row['line_code']} #{downtime_id}", before_val=f"{row['start_date']} {row['impact_h']}h", after_val="已删除", approval_status="已生效", notes="停机日历删除，释放可用工时")
     _invalidate_plan(conn)
     return {"deleted_id": int(downtime_id)}
@@ -940,10 +962,7 @@ def update_process_efficiency(
         for lr in line_rows:
             n_net = round(max(10.0, float(lr["net_rate"] or 100.0) * ratio), 2)
             n_std = round(max(10.0, float(lr["std_rate"] or 100.0) * ratio), 2)
-            conn.execute(
-                "UPDATE production_lines SET net_rate = ?, std_rate = ? WHERE line_code = ?",
-                (n_net, n_std, str(lr["line_code"])),
-            )
+            capacity_repo.update_line_fields(conn, str(lr["line_code"]), {"net_rate": n_net, "std_rate": n_std})
             updated_lines.append(str(lr["line_code"]))
 
     old_avg = round(old_sum / len(linked), 2) if linked else round(old_base * old_peff, 2)

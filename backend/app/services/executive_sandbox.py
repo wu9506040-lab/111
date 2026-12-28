@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from backend.app.db.repositories import capacity_repo
 from typing import Any
 
 from backend.app.db.connection import append_audit, now_iso
@@ -102,14 +103,8 @@ def _apply_sandbox_mutations(
         ).fetchone()
         wk_days = max(5.0, float(ln_row["workdays_per_wk"])) if (ln_row and ln_row["workdays_per_wk"]) else 6.0
         wk_add_h = round(extra_shift_h * wk_days, 1)
-        conn.execute(
-            "UPDATE production_lines SET hours_per_day = hours_per_day + ?, weekly_hours = weekly_hours + ? WHERE line_code = ?",
-            (extra_shift_h, wk_add_h, lc),
-        )
-        conn.execute(
-            "UPDATE line_weekly_calendar SET hours_per_day = hours_per_day + ?, available_hours = available_hours + ?, effective_cap = ROUND((available_hours + ?) * net_rate, 1) WHERE line_code = ?",
-            (extra_shift_h, wk_add_h, wk_add_h, lc),
-        )
+        capacity_repo.add_line_hours(conn, lc, extra_shift_h, wk_add_h)
+        capacity_repo.add_line_calendar_shift_hours(conn, lc, extra_shift_h, wk_add_h)
         extra_shift_cost += extra_shift_wk_cost
 
     dropped_sku_ids: list[str] = []

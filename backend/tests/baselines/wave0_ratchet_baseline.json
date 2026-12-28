@@ -11,7 +11,6 @@
     "cleaning_logs": 3,
     "connector_outbox": 3,
     "customer_shelf_life_rules": 2,
-    "downtime_events": 7,
     "drp_transit_orders": 2,
     "event_weekly_impacts": 2,
     "external_connectors": 2,
@@ -27,7 +26,6 @@
     "gov_quarantine": 2,
     "inventory_lots": 2,
     "kb_chunks": 2,
-    "line_weekly_calendar": 7,
     "material_alternates": 2,
     "materials": 3,
     "operation_snapshots": 3,
@@ -35,7 +33,6 @@
     "pipeline_steps": 2,
     "plan_branches": 2,
     "plan_versions": 2,
-    "production_lines": 7,
     "review_todos": 2,
     "routing_operations": 3,
     "safety_stock_schedules": 2,
@@ -185,5 +182,5 @@
       "silent_excepts": 0
     }
   },
-  "base_commit": "1880c10b2f8f86f72e132472bf12e9d3aa5049c1"
+  "base_commit": "6b0c898315c4574a10608ed50afb560c6a80a6fa"
 }

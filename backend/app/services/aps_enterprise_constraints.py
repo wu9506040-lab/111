@@ -9,6 +9,7 @@
 6. P1-3: 冷库/暂存容积硬上限（Finite Storage Buffer）占用与溢出审计
 """
 from __future__ import annotations
+from backend.app.db.repositories import capacity_repo
 
 import json
 import math
@@ -579,26 +580,20 @@ def advance_downtime_stage(
             ),
         )
 
-    conn.execute(
-        """
-        UPDATE downtime_events
-        SET confirm_stage = ?, fault_category = ?, spare_in_stock = ?,
-            estimated_mttr_p50 = ?, estimated_mttr_p80 = ?,
-            impact_h = ?, status = ?, actual_hours = ?, last_confirmed_at = ?
-        WHERE id = ?
-        """,
-        (
-            st,
-            f_cat,
-            sp_flag,
-            float(mttr["p50_hours"]),
-            float(mttr["p80_hours"]),
-            new_impact,
-            new_status,
-            float(actual_hours or (new_impact if st == "T3_RESOLVED" else 0.0)),
-            now_s,
-            int(downtime_id),
-        ),
+    capacity_repo.update_downtime_fields(
+        conn,
+        int(downtime_id),
+        {
+            "confirm_stage": st,
+            "fault_category": f_cat,
+            "spare_in_stock": sp_flag,
+            "estimated_mttr_p50": float(mttr["p50_hours"]),
+            "estimated_mttr_p80": float(mttr["p80_hours"]),
+            "impact_h": new_impact,
+            "status": new_status,
+            "actual_hours": float(actual_hours or (new_impact if st == "T3_RESOLVED" else 0.0)),
+            "last_confirmed_at": now_s,
+        },
     )
     updated_mttr = get_mttr_recommendation(conn, line_code, f_cat)
     return {
@@ -1614,22 +1609,32 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
             )
             inserted_mos.append(mo_id)
 
-        cur = conn.execute(
-            """
-            INSERT INTO downtime_events (
-                line_code, down_type, start_date, end_date, impact_h, reason, is_planned,
-                approver, notes, event_category, status, degraded_speed_pct, source,
-                confirm_stage, fault_category, spare_in_stock, estimated_mttr_p50, estimated_mttr_p80, actual_hours, last_confirmed_at
-            ) VALUES (
-                'L4', '突发故障', '2026-12-10', '2026-12-10', 6.0,
-                '[旺季压测] L4 礼盒线贴标机伺服过载报警（点击甘特图故障块可直接推进 T0→T3）',
-                '否', ?, 'v13.5 旺季压测自动注入', 'BD', 'active', 100, 'IoT/MES设备报警',
-                'T0_REPORTED', '伺服/贴标机故障', 1, 5.0, 7.6, 0.0, ?
-            )
-            """,
-            (actor, now_str),
+        new_dt_id = capacity_repo.insert_downtime_event(
+            conn,
+            {
+                "line_code": "L4",
+                "down_type": "突发故障",
+                "start_date": "2026-12-10",
+                "end_date": "2026-12-10",
+                "impact_h": 6.0,
+                "reason": "[旺季压测] L4 礼盒线贴标机伺服过载报警（点击甘特图故障块可直接推进 T0→T3）",
+                "is_planned": "否",
+                "approver": actor,
+                "notes": "v13.5 旺季压测自动注入",
+                "event_category": "BD",
+                "status": "active",
+                "degraded_speed_pct": 100,
+                "source": "IoT/MES设备报警",
+                "confirm_stage": "T0_REPORTED",
+                "fault_category": "伺服/贴标机故障",
+                "spare_in_stock": 1,
+                "estimated_mttr_p50": 5.0,
+                "estimated_mttr_p80": 7.6,
+                "actual_hours": 0.0,
+                "last_confirmed_at": now_str,
+            },
         )
-        inserted_dts = [int(cur.lastrowid)]
+        inserted_dts = [new_dt_id]
 
         try:
             from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
@@ -1683,7 +1688,7 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
                 except Exception:
                     pass
         for dt_id in ins_dts:
-            conn.execute("DELETE FROM downtime_events WHERE id = ?", (int(dt_id),))
+            capacity_repo.delete_downtime_event(conn, int(dt_id))
         for mo_id, vals in snap.items():
             conn.execute(
                 """

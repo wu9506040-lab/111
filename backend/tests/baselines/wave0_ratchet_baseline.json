@@ -1,29 +1,23 @@
 {
   "multi_writer_counts": {
     "aps_constraints": 2,
-    "aps_orchestration_operators": 3,
     "aps_wo_interventions": 2,
     "audit_logs": 2,
     "auto_plan_schedule": 2,
     "autonomy_policy": 2,
-    "cleaning_logs": 3,
-    "connector_outbox": 3,
     "customer_shelf_life_rules": 2,
     "drp_transit_orders": 2,
     "event_weekly_impacts": 2,
     "external_connectors": 2,
-    "factor_contributions": 3,
     "factor_definitions": 2,
     "factor_logs": 2,
     "factor_values": 2,
     "finished_goods_batches": 2,
-    "forecast_versions": 3,
     "gov_change_requests": 2,
     "gov_quarantine": 2,
     "inventory_lots": 2,
     "kb_chunks": 2,
     "material_alternates": 2,
-    "operation_snapshots": 3,
     "pipeline_batches": 2,
     "pipeline_steps": 2,
     "plan_branches": 2,
@@ -32,7 +26,6 @@
     "safety_stock_schedules": 2,
     "shifts_calendar": 2,
     "shortage_allocations": 2,
-    "sku_changeover_matrix": 3,
     "sku_consensus_overrides": 2,
     "sku_model_selection": 2,
     "sku_unit_conversions": 2,
@@ -173,5 +166,5 @@
       "silent_excepts": 0
     }
   },
-  "base_commit": "92badd45eeb6e84b134f688fbfce2acb159a3877"
+  "base_commit": "0bcc9c831cd72377f201e60761d01e6f7026a630"
 }

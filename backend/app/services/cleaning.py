@@ -181,14 +181,7 @@ def run_cleaning_pipeline(
             stats["unit_converted"] += 1
 
     for log_row in new_logs:
-        conn.execute(
-            """
-            INSERT INTO cleaning_logs
-            (batch_id, step_name, target_obj, rule_name, row_count, before_val, after_val, adj_val, status, logged_at, notes)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            log_row,
-        )
+        demand_forecast_repo.insert_cleaning_log_row(conn, log_row)
 
     # 缺货还原需求落库：所有历史行持久化 uncensored_qty，供预测基线与白盒审计直接追溯
     uncensored_written = backfill_uncensored_qty(conn)

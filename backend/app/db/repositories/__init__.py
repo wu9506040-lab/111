@@ -9,6 +9,7 @@ from backend.app.db.repositories import (
     knowledge_rule_repo,
     master_repo,
     mfg_engineering_repo,
+    platform_ops_repo,
     sku_repo,
     work_order_repo,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "knowledge_rule_repo",
     "master_repo",
     "mfg_engineering_repo",
+    "platform_ops_repo",
     "sku_repo",
     "work_order_repo",
 ]

@@ -1245,10 +1245,8 @@ def compute_business_weather(
     # 先清理当前版本旧调整与对应因子贡献（仅清理本次涉及周）
     conn.execute("DELETE FROM weather_demand_adjustments WHERE version = ?", (ver,))
     if weeks:
-        marks = ",".join("?" for _ in weeks)
-        conn.execute(
-            f"DELETE FROM factor_contributions WHERE factor_name = ? AND (COALESCE(version, '') = '' OR version = ?) AND week_start IN ({marks})",
-            (WEATHER_FACTOR_NAME, ver, *weeks),
+        demand_forecast_repo.delete_factor_contributions_for_factor_weeks(
+            conn, factor_name=WEATHER_FACTOR_NAME, version=ver, weeks=weeks
         )
 
     skus = [dict(r) for r in conn.execute("SELECT sku_id, sku_name, category, factory_code FROM skus WHERE status != '停产'").fetchall()]
@@ -1364,17 +1362,17 @@ def compute_business_weather(
                 ),
             )
             if abs(delta) >= 1.0:
-                conn.execute(
-                    """
-                    INSERT INTO factor_contributions
-                    (version, week_start, sku_id, sku_name, factor_name, factor_type, delta_qty, direction, notes)
-                    VALUES (?,?,?,?,?,?,?,?,?)
-                    """,
-                    (
-                        ver, wk, sid, str(sku.get("sku_name") or ""), WEATHER_FACTOR_NAME, WEATHER_FACTOR_TYPE,
-                        delta, "正向" if delta > 0 else "负向",
-                        f"系统自动天气因子｜{loc_label}｜{note}（数据：{feat['data_kind']}，{feat['source_status']}）",
-                    ),
+                demand_forecast_repo.insert_factor_contribution(
+                    conn,
+                    version=ver,
+                    week_start=wk,
+                    sku_id=sid,
+                    sku_name=str(sku.get("sku_name") or ""),
+                    factor_name=WEATHER_FACTOR_NAME,
+                    factor_type=WEATHER_FACTOR_TYPE,
+                    delta_qty=delta,
+                    direction="正向" if delta > 0 else "负向",
+                    notes=f"系统自动天气因子｜{loc_label}｜{note}（数据：{feat['data_kind']}，{feat['source_status']}）",
                 )
                 sku_touched.add(sid)
                 total_delta += delta

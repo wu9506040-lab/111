@@ -17,6 +17,7 @@ from typing import Any
 
 from backend.app.db import security
 from backend.app.db.connection import append_audit, now_iso
+from backend.app.db.repositories import platform_ops_repo
 from backend.app.services.connector_outbox import (
     DEFAULT_CONNECTORS,
     _mark_outbox_result,
@@ -526,10 +527,7 @@ def replay_outbox_item(
     row = conn.execute("SELECT * FROM connector_outbox WHERE outbox_id = ?", (outbox_id,)).fetchone()
     if not row:
         raise ValueError(f"未找到 Outbox 记录：{outbox_id}")
-    conn.execute(
-        "UPDATE connector_outbox SET status = 'pending', retry_count = 0, next_retry_at = '', last_error = '' WHERE outbox_id = ?",
-        (outbox_id,),
-    )
+    platform_ops_repo.replay_outbox_pending(conn, outbox_id)
     append_audit(
         conn,
         actor=actor,

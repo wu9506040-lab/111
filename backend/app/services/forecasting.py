@@ -1510,15 +1510,18 @@ def run_demand_pipeline(
     avg_aw: float | None = round(float(np.mean(core_wapes_ev)), 1) if core_wapes_ev else None
     fva: float | None = round(avg_bw - avg_aw, 1) if avg_aw is not None else None
 
-    conn.execute("UPDATE forecast_versions SET status = '已归档' WHERE status = '已发布'")
-    conn.execute(
-        """
-        INSERT INTO forecast_versions
-        (version, batch_id, published_at, trigger_by, scope_text, event_count, baseline_wape, adjusted_wape, fva, status, notes)
-        VALUES (?,?,?,?,?,?,?,?,?,'已发布',?)
-        """,
-        (new_version, batch_id, ts, trigger_by, f"{len(sku_rows)} SKU × {horizon} 周",
-         adopted_cnt, avg_bw, avg_aw, fva, f"由 {actor} 触发真实多模型赛马重算"),
+    demand_forecast_repo.publish_forecast_version(
+        conn,
+        version=new_version,
+        batch_id=batch_id,
+        published_at=ts,
+        trigger_by=trigger_by,
+        scope_text=f"{len(sku_rows)} SKU × {horizon} 周",
+        event_count=adopted_cnt,
+        baseline_wape=avg_bw,
+        adjusted_wape=avg_aw,
+        fva=fva,
+        notes=f"由 {actor} 触发真实多模型赛马重算",
     )
     from backend.app.db.repositories import enterprise_config_repo
     enterprise_config_repo.set_active_forecast_batch(conn, batch_id, new_version, updated_at=ts)
@@ -3241,25 +3244,18 @@ def publish_demand_draft_to_version(
     avg_aw: float | None = round(float(np.mean(realized_ev_wapes)), 1) if realized_ev_wapes else None
     fva: float | None = round(avg_bw - avg_aw, 1) if avg_aw is not None else None
 
-    conn.execute("UPDATE forecast_versions SET status = '已归档' WHERE status = '已发布'")
-    conn.execute(
-        """
-        INSERT INTO forecast_versions
-        (version, batch_id, published_at, trigger_by, scope_text, event_count, baseline_wape, adjusted_wape, fva, status, notes)
-        VALUES (?,?,?,?,?,?,?,?,?,'已发布',?)
-        """,
-        (
-            new_version,
-            batch_id,
-            ts,
-            trigger_by,
-            f"{draft_result.get('sku_count', 0)} SKU × {draft_result.get('horizon_weeks', 12)} 周",
-            adopted_cnt,
-            avg_bw,
-            avg_aw,
-            fva,
-            f"由 {actor} 批准 AI 高精度预测编排草案发布",
-        ),
+    demand_forecast_repo.publish_forecast_version(
+        conn,
+        version=new_version,
+        batch_id=batch_id,
+        published_at=ts,
+        trigger_by=trigger_by,
+        scope_text=f"{draft_result.get('sku_count', 0)} SKU × {draft_result.get('horizon_weeks', 12)} 周",
+        event_count=adopted_cnt,
+        baseline_wape=avg_bw,
+        adjusted_wape=avg_aw,
+        fva=fva,
+        notes=f"由 {actor} 批准 AI 高精度预测编排草案发布",
     )
     from backend.app.db.repositories import enterprise_config_repo
     enterprise_config_repo.set_active_forecast_batch(conn, batch_id, new_version, updated_at=ts)

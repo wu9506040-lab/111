@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import sqlite3
+from backend.app.db.repositories import platform_ops_repo
 from datetime import datetime
 from typing import Any
 
@@ -146,47 +147,35 @@ def ensure_v13_6_tables(conn: sqlite3.Connection) -> None:
     cnt = int(conn.execute("SELECT COUNT(*) FROM connector_outbox").fetchone()[0])
     if cnt == 0:
         ts = _now_str()
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO connector_outbox
-            (outbox_id, connector_id, idempotency_key, payload_json, status, retry_count, max_retries, next_retry_at, last_http_code, last_error, created_at, delivered_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                "OBX-2612-001",
-                "ERP-KINGDEE-01",
-                "idem-erp-mo-sync-261207-01",
-                json.dumps({"event": "aps.plan.published", "mo_count": 32, "horizon_days": 14}, ensure_ascii=False),
-                "delivered",
-                0,
-                3,
-                "",
-                200,
-                "",
-                ts,
-                ts,
-            ),
+        platform_ops_repo.insert_outbox_if_absent(
+            conn,
+            outbox_id="OBX-2612-001",
+            connector_id="ERP-KINGDEE-01",
+            idempotency_key="idem-erp-mo-sync-261207-01",
+            payload_json=json.dumps({"event": "aps.plan.published", "mo_count": 32, "horizon_days": 14}, ensure_ascii=False),
+            status="delivered",
+            retry_count=0,
+            max_retries=3,
+            next_retry_at="",
+            last_http_code=200,
+            last_error="",
+            created_at=ts,
+            delivered_at=ts,
         )
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO connector_outbox
-            (outbox_id, connector_id, idempotency_key, payload_json, status, retry_count, max_retries, next_retry_at, last_http_code, last_error, created_at, delivered_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                "OBX-2612-002",
-                "MES-WORKSHOP-01",
-                "idem-mes-dispatch-261207-02",
-                json.dumps({"event": "mes.dispatch.push", "line_code": "L4", "freeze_days": 3}, ensure_ascii=False),
-                "dead_letter",
-                3,
-                3,
-                ts,
-                504,
-                "MES 网关超时 (504 Gateway Timeout)，已达最大重试次数转入死信队列",
-                ts,
-                "",
-            ),
+        platform_ops_repo.insert_outbox_if_absent(
+            conn,
+            outbox_id="OBX-2612-002",
+            connector_id="MES-WORKSHOP-01",
+            idempotency_key="idem-mes-dispatch-261207-02",
+            payload_json=json.dumps({"event": "mes.dispatch.push", "line_code": "L4", "freeze_days": 3}, ensure_ascii=False),
+            status="dead_letter",
+            retry_count=3,
+            max_retries=3,
+            next_retry_at=ts,
+            last_http_code=504,
+            last_error="MES 网关超时 (504 Gateway Timeout)，已达最大重试次数转入死信队列",
+            created_at=ts,
+            delivered_at="",
         )
     conn.commit()
 
@@ -560,18 +549,7 @@ def retry_outbox_entry(conn: sqlite3.Connection, *, outbox_id: str, actor: str =
         raise ValueError(f"未找到 Outbox 记录：{outbox_id}")
     ts = _now_str()
     new_retries = int(row["retry_count"] or 0) + 1
-    conn.execute(
-        """
-        UPDATE connector_outbox
-        SET status = 'delivered',
-            retry_count = ?,
-            last_http_code = 200,
-            last_error = '',
-            delivered_at = ?
-        WHERE outbox_id = ?
-        """,
-        (new_retries, ts, outbox_id),
-    )
+    platform_ops_repo.mark_outbox_delivered(conn, outbox_id, http_code=200, delivered_at=ts, retry_count=new_retries)
     conn.commit()
     updated = dict(conn.execute("SELECT * FROM connector_outbox WHERE outbox_id = ?", (outbox_id,)).fetchone())
     return {

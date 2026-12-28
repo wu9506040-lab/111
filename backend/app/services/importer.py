@@ -352,14 +352,16 @@ def import_seed_workbooks(
         for r in rows:
             delta = _float(r.get("贡献件数"), 0.0)
             direction = "正向" if delta > 0 else ("负向" if delta < 0 else "无")
-            conn.execute(
-                """
-                INSERT INTO factor_contributions
-                (week_start, sku_id, sku_name, factor_name, factor_type, delta_qty, direction, notes)
-                VALUES (?,?,?,?,?,?,?,?)
-                """,
-                (_str(r.get("周起始")), _str(r.get("SKU")), _str(r.get("商品名称")),
-                 _str(r.get("因子")), _str(r.get("因子类型")), delta, direction, _str(r.get("说明"))),
+            demand_forecast_repo.insert_factor_contribution(
+                conn,
+                week_start=_str(r.get("周起始")),
+                sku_id=_str(r.get("SKU")),
+                sku_name=_str(r.get("商品名称")),
+                factor_name=_str(r.get("因子")),
+                factor_type=_str(r.get("因子类型")),
+                delta_qty=delta,
+                direction=direction,
+                notes=_str(r.get("说明")),
             )
         counts["factor_contributions"] = len(rows)
 
@@ -846,12 +848,8 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb7, "数据清洗日志")
         for r in rows:
-            conn.execute(
-                """
-                INSERT INTO cleaning_logs
-                (batch_id, step_name, target_obj, rule_name, row_count, before_val, after_val, adj_val, status, logged_at, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)
-                """,
+            demand_forecast_repo.insert_cleaning_log_row(
+                conn,
                 (_str(r.get("批次")), _str(r.get("清洗步骤")), _str(r.get("对象")),
                  _str(r.get("规则")), _int(r.get("影响行数"), 0), _str(r.get("处理前")),
                  _str(r.get("处理后")), _str(r.get("调整量")), _str(r.get("状态"), "已处理"),
@@ -1414,12 +1412,8 @@ def import_uploaded_sales_file(
     cleaning.backfill_uncensored_qty(conn, only_ids=affected_ids) if affected_ids else 0
     uncensored_written = len(affected_ids)
     if affected_ids:
-        conn.execute(
-            """
-            INSERT INTO cleaning_logs
-            (batch_id, step_name, target_obj, rule_name, row_count, before_val, after_val, adj_val, status, logged_at, notes)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)
-            """,
+        demand_forecast_repo.insert_cleaning_log_row(
+            conn,
             (
                 batch_id, "上传前置清洗", filename, "Validate→Quarantine→Upsert 校验链",
                 len(rows), f"原始 {len(rows)} 行",

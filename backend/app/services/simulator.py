@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 from backend.app.core import llm_client
 from backend.app.db.connection import append_audit
+from backend.app.db.repositories import platform_ops_repo
 from backend.app.services import aps, cockpit, sop
 
 _LOG = logging.getLogger(__name__)
@@ -918,22 +919,19 @@ def publish(
         "strategies": strat,
         "written": written or ["推演变更归档"],
     }
-    conn.execute(
-        "INSERT INTO operation_snapshots (snapshot_id, domain, action_label, target_ref, payload_json, status, actor, version_name, module_type, note, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (
-            snapshot_id,
-            "模拟经营",
-            "发布生效",
-            record_ref,
-            json.dumps(payload, ensure_ascii=False),
-            "可回滚",
-            actor,
-            record_ref,
-            "mixed" if (publish_demand and publish_aps) else ("demand" if publish_demand else "aps"),
-            note[:240],
-            ts,
-        ),
+    platform_ops_repo.insert_operation_snapshot(
+        conn,
+        snapshot_id=snapshot_id,
+        domain="模拟经营",
+        action_label="发布生效",
+        target_ref=record_ref,
+        payload_json=json.dumps(payload, ensure_ascii=False),
+        status="可回滚",
+        actor=actor,
+        version_name=record_ref,
+        module_type="mixed" if (publish_demand and publish_aps) else ("demand" if publish_demand else "aps"),
+        note=note[:240],
+        created_at=ts,
     )
     append_audit(
         conn,

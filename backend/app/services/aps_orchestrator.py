@@ -14,6 +14,7 @@ import json
 import re
 import sqlite3
 from backend.app.db.repositories import knowledge_rule_repo
+from backend.app.db.repositories import platform_ops_repo
 from typing import Any
 
 from backend.app.core import llm_client
@@ -262,24 +263,18 @@ def ensure_aps_orchestration_seeded(conn: sqlite3.Connection) -> None:
             (op["op_id"],),
         ).fetchone()
         if not exists:
-            conn.execute(
-                """
-                INSERT INTO aps_orchestration_operators
-                (op_id, name, stage, description, is_enabled, is_locked, seq_order, params_json, kb_binding, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
-                """,
-                (
-                    op["op_id"],
-                    op["name"],
-                    op["stage"],
-                    op["description"],
-                    int(op["is_enabled"]),
-                    int(op["is_locked"]),
-                    int(op["seq_order"]),
-                    json.dumps(op["params"], ensure_ascii=False),
-                    op["kb_binding"],
-                    ts,
-                ),
+            platform_ops_repo.insert_operator_if_absent(
+                conn,
+                op_id=op["op_id"],
+                name=op["name"],
+                stage=op["stage"],
+                description=op["description"],
+                is_enabled=int(op["is_enabled"]),
+                is_locked=int(op["is_locked"]),
+                seq_order=int(op["seq_order"]),
+                params_json=json.dumps(op["params"], ensure_ascii=False),
+                kb_binding=op["kb_binding"],
+                updated_at=ts,
             )
     for pb in DEFAULT_PLAYBOOKS:
         exists = conn.execute(
@@ -526,13 +521,13 @@ def update_operator(
     if isinstance(params, dict):
         merged_params.update(params)
 
-    conn.execute(
-        """
-        UPDATE aps_orchestration_operators
-        SET is_enabled = ?, seq_order = ?, params_json = ?, updated_at = ?
-        WHERE op_id = ?
-        """,
-        (1 if new_enabled else 0, new_seq, json.dumps(merged_params, ensure_ascii=False), now_iso(), op_id),
+    platform_ops_repo.update_operator(
+        conn,
+        op_id,
+        is_enabled=1 if new_enabled else 0,
+        seq_order=new_seq,
+        params_json=json.dumps(merged_params, ensure_ascii=False),
+        updated_at=now_iso(),
     )
     append_audit(
         conn,
@@ -1260,18 +1255,13 @@ def review_aps_draft(
         for op_id, cfg in op_plan.items():
             if not isinstance(cfg, dict) or cfg.get("is_locked"):
                 continue
-            conn.execute(
-                """
-                UPDATE aps_orchestration_operators
-                SET is_enabled = ?, params_json = ?, updated_at = ?
-                WHERE op_id = ? AND is_locked = 0
-                """,
-                (
-                    1 if cfg.get("enabled") else 0,
-                    json.dumps(cfg.get("params") or {}, ensure_ascii=False),
-                    ts,
-                    op_id,
-                ),
+            platform_ops_repo.update_operator(
+                conn,
+                op_id,
+                is_enabled=1 if cfg.get("enabled") else 0,
+                params_json=json.dumps(cfg.get("params") or {}, ensure_ascii=False),
+                updated_at=ts,
+                only_unlocked=True,
             )
         persisted = aps_service.persist_active_aps_schedule(
             conn,
@@ -1425,9 +1415,8 @@ def learn_manual_scheduling_rule(
         rmap[fc] = targets
         params["routing_map"] = rmap
         params.setdefault("efficiency_factor", 0.88)
-        conn.execute(
-            "UPDATE aps_orchestration_operators SET is_enabled = 1, params_json = ?, updated_at = ? WHERE op_id = 'op_alt_line_routing'",
-            (json.dumps(params, ensure_ascii=False), ts),
+        platform_ops_repo.update_operator(
+            conn, "op_alt_line_routing", is_enabled=1, params_json=json.dumps(params, ensure_ascii=False), updated_at=ts
         )
         fn = line_map.get(fc, fc)
         tn = line_map.get(tc, tc)
@@ -1449,9 +1438,8 @@ def learn_manual_scheduling_rule(
         if sid not in boosted:
             boosted.append(sid)
         params["boosted_skus"] = boosted
-        conn.execute(
-            "UPDATE aps_orchestration_operators SET is_enabled = 1, params_json = ?, updated_at = ? WHERE op_id = 'op_profile_priority'",
-            (json.dumps(params, ensure_ascii=False), ts),
+        platform_ops_repo.update_operator(
+            conn, "op_profile_priority", is_enabled=1, params_json=json.dumps(params, ensure_ascii=False), updated_at=ts
         )
         plain_title = f"「{sname}」自动优先排产保供"
         action_text = f"重点保供提权：优先保障 {sid}（{sname}）提前排产"
@@ -1465,9 +1453,8 @@ def learn_manual_scheduling_rule(
         params = _safe_json_loads(op["params_json"] if op else "{}", {})
         banned = sorted(set([str(x).upper() for x in (params.get("banned_lines") or [])] + [lc]))
         params["banned_lines"] = banned
-        conn.execute(
-            "UPDATE aps_orchestration_operators SET params_json = ?, updated_at = ? WHERE op_id = 'op_overtime_policy'",
-            (json.dumps(params, ensure_ascii=False), ts),
+        platform_ops_repo.update_operator(
+            conn, "op_overtime_policy", params_json=json.dumps(params, ensure_ascii=False), updated_at=ts
         )
         ln = line_map.get(lc, lc)
         plain_title = f"{ln}不安排加班"
@@ -1483,9 +1470,8 @@ def learn_manual_scheduling_rule(
         params["buffer_hours_per_line"] = bh
         if tlines:
             params["target_lines"] = tlines
-        conn.execute(
-            "UPDATE aps_orchestration_operators SET is_enabled = 1, params_json = ?, updated_at = ? WHERE op_id = 'op_maintenance_buffer'",
-            (json.dumps(params, ensure_ascii=False), ts),
+        platform_ops_repo.update_operator(
+            conn, "op_maintenance_buffer", is_enabled=1, params_json=json.dumps(params, ensure_ascii=False), updated_at=ts
         )
         ln = line_map.get(lc, "全厂产线") if lc else "全厂产线"
         plain_title = f"{ln}每周预留 {bh:g} 小时保养缓冲"

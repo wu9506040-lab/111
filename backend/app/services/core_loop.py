@@ -526,16 +526,16 @@ def upsert_asymmetric_changeover(conn: sqlite3.Connection, payload: dict[str, An
         "SELECT id FROM sku_changeover_matrix WHERE line_code = ? AND from_tag = ? AND to_tag = ?",
         (line_code, from_tag, to_tag),
     ).fetchone()
-    if existing:
-        conn.execute(
-            "UPDATE sku_changeover_matrix SET duration_min = ?, needs_cip = ?, notes = ? WHERE id = ?",
-            (round(dur, 1), cip, str(payload.get("notes") or ""), int(existing["id"])),
-        )
-    else:
-        conn.execute(
-            "INSERT INTO sku_changeover_matrix (line_code, from_tag, to_tag, duration_min, needs_cip, notes) VALUES (?,?,?,?,?,?)",
-            (line_code, from_tag, to_tag, round(dur, 1), cip, str(payload.get("notes") or "")),
-        )
+    mfg_engineering_repo.upsert_sku_changeover(
+        conn,
+        line_code=line_code,
+        from_tag=from_tag,
+        to_tag=to_tag,
+        duration_min=round(dur, 1),
+        needs_cip=cip,
+        notes=str(payload.get("notes") or ""),
+        existing_id=int(existing["id"]) if existing else None,
+    )
     from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
     invalidate_active_schedule(conn, reason="core_loop.py")
     append_audit(

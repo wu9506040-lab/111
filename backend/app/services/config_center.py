@@ -18,6 +18,7 @@ import sqlite3
 from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import demand_forecast_repo, sku_repo
 from backend.app.db.repositories import mfg_engineering_repo
+from backend.app.db.repositories import platform_ops_repo
 from datetime import date, timedelta
 from typing import Any
 
@@ -153,7 +154,7 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
     # 清理历史前端传参异常写入的 operation_snapshots.actor='undefined'（严禁修改不可变 audit_logs）
     if not _flag_done(conn, "v9_snapshot_actor_cleanup"):
         try:
-            conn.execute("UPDATE operation_snapshots SET actor='系统' WHERE LOWER(COALESCE(actor,'')) IN ('undefined','null','none','')")
+            platform_ops_repo.normalize_invalid_snapshot_actors(conn)
         except Exception as exc:
             _LOG.warning("ensure_config_center_schema snapshot actor cleanup skipped: %s", exc)
         _mark_done(conn, "v9_snapshot_actor_cleanup")
@@ -656,7 +657,7 @@ def delete_asymmetric_changeover(
         ).fetchone()
     if row is None:
         raise ValueError("未找到对应的非对称换线/CIP 矩阵记录")
-    conn.execute("DELETE FROM sku_changeover_matrix WHERE id = ?", (int(row["id"]),))
+    mfg_engineering_repo.delete_sku_changeover_by_id(conn, int(row["id"]))
     append_audit(
         conn, actor=actor, action_type="删除非对称换线/CIP矩阵",
         target_obj=f"{row['line_code']} {row['from_tag']}→{row['to_tag']}",

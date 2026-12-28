@@ -1100,10 +1100,7 @@ def _execute_selected_cleaning_steps(
                     logs.append((batch_id, "换码继承", f"{old_id}->{new_id}", "cop_11 新旧码历史继承", inherited_cnt, old_id, new_id, f"+{inherited_cnt}周", "已处理", ts, f"将旧码 {old_id} 历史接续至新码 {new_id}"))
 
     for lg in logs:
-        conn.execute(
-            "INSERT INTO cleaning_logs (batch_id, step_name, target_obj, rule_name, row_count, before_val, after_val, adj_val, status, logged_at, notes) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            lg,
-        )
+        demand_forecast_repo.insert_cleaning_log_row(conn, lg)
     append_audit(
         conn, actor=actor, action_type="12步数据清洗真落库", target_obj=batch_id,
         before_val=f"快照 {snap_id}", after_val=json.dumps(stats, ensure_ascii=False)[:220],

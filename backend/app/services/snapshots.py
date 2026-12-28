@@ -7,6 +7,7 @@ import re
 import sqlite3
 from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import demand_forecast_repo, sku_repo
+from backend.app.db.repositories import platform_ops_repo
 from typing import Any
 
 from backend.app.db.connection import append_audit, now_iso
@@ -149,13 +150,15 @@ def create_snapshot(
         }
 
     snap_id = _next_snapshot_id(conn)
-    conn.execute(
-        """
-        INSERT INTO operation_snapshots
-        (snapshot_id, domain, action_label, target_ref, payload_json, status, actor, created_at, rolled_back_at)
-        VALUES (?,?,?,?,?,'可回滚',?,?,'')
-        """,
-        (snap_id, domain, action_label, target_ref, json.dumps(payload, ensure_ascii=False), actor, now_iso()),
+    platform_ops_repo.insert_operation_snapshot(
+        conn,
+        snapshot_id=snap_id,
+        domain=domain,
+        action_label=action_label,
+        target_ref=target_ref,
+        payload_json=json.dumps(payload, ensure_ascii=False),
+        actor=actor,
+        created_at=now_iso(),
     )
     return snap_id
 
@@ -216,8 +219,7 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
             "sop_consensus",
         ):
             _restore_table_rows(conn, tbl, payload.get(tbl))
-        conn.execute("UPDATE forecast_versions SET status = '已归档' WHERE status = '已发布'")
-        conn.execute("UPDATE forecast_versions SET status = '已发布' WHERE version = ?", (prev_ver,))
+        demand_forecast_repo.rollback_published_forecast_version(conn, prev_ver)
         from backend.app.db.repositories import enterprise_config_repo
         enterprise_config_repo.set_active_forecast_batch(conn, prev_bid, prev_ver, updated_at=ts)
         detail = f"已将线上需求预测版本回滚至 {prev_ver}（基线/模型/因子/共识逐行还原）"
@@ -235,9 +237,8 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
             list(payload.get("schedule") or []),
         )
         for op in payload.get("operators") or []:
-            conn.execute(
-                "UPDATE aps_orchestration_operators SET is_enabled=?, params_json=? WHERE op_id=?",
-                (op["is_enabled"], op["params_json"], op["op_id"]),
+            platform_ops_repo.update_operator(
+                conn, str(op["op_id"]), is_enabled=int(op["is_enabled"]), params_json=str(op["params_json"])
             )
         detail = f"已恢复 APS 生效排程（{len(payload.get('schedule') or [])} 条工单记录）与算子配置"
     elif domain == "mes_rate":
@@ -361,9 +362,8 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
             list(payload.get("schedule") or []),
         )
         for op in payload.get("operators") or []:
-            conn.execute(
-                "UPDATE aps_orchestration_operators SET is_enabled=?, params_json=? WHERE op_id=?",
-                (op["is_enabled"], op["params_json"], op["op_id"]),
+            platform_ops_repo.update_operator(
+                conn, str(op["op_id"]), is_enabled=int(op["is_enabled"]), params_json=str(op["params_json"])
             )
         bump_write_version(conn)
         detail = f"已完整回滚主线计划（恢复 {len(payload.get('work_orders') or [])} 张工单、产线班制、检修、节拍与排程状态）"
@@ -375,10 +375,7 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
 
     bump_write_version(conn)
 
-    conn.execute(
-        "UPDATE operation_snapshots SET status='已回滚', rolled_back_at=? WHERE snapshot_id=?",
-        (ts, snapshot_id),
-    )
+    platform_ops_repo.mark_snapshot_rolled_back(conn, snapshot_id, ts)
     append_audit(
         conn, actor=actor, action_type="一键回滚操作", target_obj=f"{snapshot_id} ({row['action_label']})",
         before_val=str(row["target_ref"]), after_val=detail, approval_status="已回滚", notes="用户触发快照一键回滚",

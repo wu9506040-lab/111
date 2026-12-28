@@ -599,8 +599,7 @@ def auto_derive_and_screen_factors(
     if recompute_contributions and fut_weeks:
         auto_names = [f["factor_name"] for f in defs if f["source_mode"] in ("auto_derived", "imported_file")]
         if auto_names:
-            placeholders = ",".join("?" for _ in auto_names)
-            conn.execute(f"DELETE FROM factor_contributions WHERE factor_name IN ({placeholders})", auto_names)
+            demand_forecast_repo.delete_factor_contributions_by_names(conn, auto_names)
 
             wl_by_cat: dict[str, list[str]] = defaultdict(list)
             for m in matrix_rows:
@@ -630,9 +629,14 @@ def auto_derive_and_screen_factors(
                         fv = fv_map[fn].get((sid, fw), 0.0)
                         delta = float(np.clip(w_coef[j] * (fv - float(np.mean(X_h[:, j]))), -mu_y * 0.18, mu_y * 0.18))
                         if abs(delta) >= 1.0:
-                            conn.execute(
-                                "INSERT INTO factor_contributions (sku_id, week_start, factor_name, factor_type, delta_qty, notes) VALUES (?,?,?,?,?,?)",
-                                (sid, fw, fn, "衍生/外部", round(delta, 1), f"分品类岭回归动态重算({bid})"),
+                            demand_forecast_repo.insert_factor_contribution(
+                                conn,
+                                sku_id=sid,
+                                week_start=fw,
+                                factor_name=fn,
+                                factor_type="衍生/外部",
+                                delta_qty=round(delta, 1),
+                                notes=f"分品类岭回归动态重算({bid})",
                             )
                             recomputed_rows += 1
 
@@ -797,9 +801,14 @@ def publish_factor_to_branch(
         est_delta = round(max(12.0, backtest["wape_gain_pct"] * 25.0), 1)
         for s in picked[:8]:
             for fw in fut_wks[:2]:
-                conn.execute(
-                    "INSERT INTO factor_contributions (sku_id, week_start, factor_name, factor_type, delta_qty, notes) VALUES (?,?,?,?,?,?)",
-                    (str(s["sku_id"]), fw, fname, "企业自建发布", est_delta, f"4步向导发布({','.join(nodes)})"),
+                demand_forecast_repo.insert_factor_contribution(
+                    conn,
+                    sku_id=str(s["sku_id"]),
+                    week_start=fw,
+                    factor_name=fname,
+                    factor_type="企业自建发布",
+                    delta_qty=est_delta,
+                    notes=f"4步向导发布({','.join(nodes)})",
                 )
                 seeded_contrib += 1
 

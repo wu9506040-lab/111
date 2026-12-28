@@ -78,13 +78,14 @@ def ensure_routing_and_matrix_seeded(conn: sqlite3.Connection, *, force_demo_see
     for row in co_rows:
         if len(row) >= 6:
             lc, ftag, ttag, dur, cip, notes = row[:6]
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO sku_changeover_matrix
-                (line_code, from_tag, to_tag, duration_min, needs_cip, notes)
-                VALUES (?,?,?,?,?,?)
-                """,
-                (lc, ftag, ttag, dur, cip, notes),
+            mfg_engineering_repo.insert_sku_changeover_if_absent(
+                conn,
+                line_code=lc,
+                from_tag=ftag,
+                to_tag=ttag,
+                duration_min=dur,
+                needs_cip=cip,
+                notes=notes,
             )
 
 

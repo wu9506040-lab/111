@@ -24,6 +24,7 @@ from typing import Any
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.db.repositories import mfg_engineering_repo
+from backend.app.db.repositories import platform_ops_repo
 
 DEFAULT_POLICY: dict[str, Any] = {
     "template_code": "fmcg_standard",
@@ -432,7 +433,7 @@ def _sync_downstream_tables(conn: sqlite3.Connection, policy: dict[str, Any], ac
         if op_row:
             params = json.loads(str(op_row["params_json"] or "{}"))
             params["cip_duration_min"] = int(policy.get("allergen_cip_minutes", 45))
-            conn.execute("UPDATE aps_orchestration_operators SET params_json = ? WHERE op_id = 'op_allergen_cip'", (json.dumps(params, ensure_ascii=False),))
+            platform_ops_repo.update_operator(conn, "op_allergen_cip", params_json=json.dumps(params, ensure_ascii=False))
     except Exception:
         pass
     try:

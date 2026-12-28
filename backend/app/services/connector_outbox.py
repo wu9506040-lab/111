@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from backend.app.db.connection import now_iso
+from backend.app.db.repositories import platform_ops_repo
 
 DEFAULT_CONNECTORS: list[dict[str, Any]] = [
     {
@@ -65,13 +66,14 @@ def enqueue_outbox(
         return str(existing["outbox_id"])
     oid = f"OBX-{uuid.uuid4().hex[:10].upper()}"
     ts = now_iso()
-    conn.execute(
-        """
-        INSERT INTO connector_outbox
-        (outbox_id, connector_id, idempotency_key, payload_json, status, retry_count, max_retries, next_retry_at, last_http_code, last_error, created_at, delivered_at)
-        VALUES (?,?,?,?,'pending',0,?,?,0,'',?,'')
-        """,
-        (oid, connector_id, idempotency_key, json.dumps(payload, ensure_ascii=False, default=str), max_retries, ts, ts),
+    platform_ops_repo.insert_outbox_pending(
+        conn,
+        outbox_id=oid,
+        connector_id=connector_id,
+        idempotency_key=idempotency_key,
+        payload_json=json.dumps(payload, ensure_ascii=False, default=str),
+        max_retries=max_retries,
+        created_at=ts,
     )
     return oid
 
@@ -88,25 +90,18 @@ def _mark_outbox_result(
         return
     ts = now_iso()
     if ok_flag:
-        conn.execute(
-            "UPDATE connector_outbox SET status='delivered', last_http_code=?, last_error='', delivered_at=? WHERE outbox_id=?",
-            (http_code, ts, outbox_id),
-        )
+        platform_ops_repo.mark_outbox_delivered(conn, outbox_id, http_code=http_code, delivered_at=ts)
         return
     row = conn.execute("SELECT retry_count, max_retries FROM connector_outbox WHERE outbox_id = ?", (outbox_id,)).fetchone()
     retries = int(row["retry_count"]) + 1 if row else 1
     max_r = int(row["max_retries"]) if row else 5
     if retries >= max_r:
-        conn.execute(
-            "UPDATE connector_outbox SET status='dead_letter', retry_count=?, last_http_code=?, last_error=? WHERE outbox_id=?",
-            (retries, http_code, err_msg[:200], outbox_id),
-        )
+        platform_ops_repo.mark_outbox_dead_letter(conn, outbox_id, retry_count=retries, http_code=http_code, last_error=err_msg[:200])
     else:
         backoff_sec = min(1800, 30 * (4 ** (retries - 1)))
         next_at = (datetime.now() + timedelta(seconds=backoff_sec)).strftime("%Y-%m-%d %H:%M:%S")
-        conn.execute(
-            "UPDATE connector_outbox SET status='pending', retry_count=?, next_retry_at=?, last_http_code=?, last_error=? WHERE outbox_id=?",
-            (retries, next_at, http_code, err_msg[:200], outbox_id),
+        platform_ops_repo.mark_outbox_retry_pending(
+            conn, outbox_id, retry_count=retries, next_retry_at=next_at, http_code=http_code, last_error=err_msg[:200]
         )
 
 

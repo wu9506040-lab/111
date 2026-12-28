@@ -602,3 +602,158 @@ def upsert_weather_factor(
                 str(factor_name),
             ),
         )
+
+
+# ── 4. cleaning_logs ─────────────────────────────────────────────────────────
+
+
+def insert_cleaning_log_row(conn: sqlite3.Connection, row: Sequence[Any]) -> None:
+    """写入一条清洗审计日志（11 列标准元组）。"""
+    conn.execute(
+        """
+        INSERT INTO cleaning_logs
+        (batch_id, step_name, target_obj, rule_name, row_count, before_val, after_val, adj_val, status, logged_at, notes)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        tuple(row),
+    )
+
+
+# ── 5. factor_contributions ──────────────────────────────────────────────────
+
+
+def delete_factor_contributions_by_names(
+    conn: sqlite3.Connection,
+    factor_names: Sequence[str],
+) -> None:
+    names = [str(n) for n in factor_names if str(n)]
+    if not names:
+        return
+    placeholders = ",".join("?" for _ in names)
+    conn.execute(f"DELETE FROM factor_contributions WHERE factor_name IN ({placeholders})", tuple(names))
+
+
+def delete_factor_contributions_for_factor_weeks(
+    conn: sqlite3.Connection,
+    *,
+    factor_name: str,
+    version: str,
+    weeks: Sequence[str],
+) -> None:
+    wks = [str(w) for w in weeks if str(w)]
+    if not wks:
+        return
+    marks = ",".join("?" for _ in wks)
+    conn.execute(
+        f"DELETE FROM factor_contributions WHERE factor_name = ? AND (COALESCE(version, '') = '' OR version = ?) AND week_start IN ({marks})",
+        (str(factor_name), str(version), *wks),
+    )
+
+
+def insert_factor_contribution(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    week_start: str,
+    factor_name: str,
+    factor_type: str,
+    delta_qty: float,
+    notes: str,
+    version: str | None = None,
+    sku_name: str | None = None,
+    direction: str | None = None,
+) -> None:
+    if version is not None:
+        conn.execute(
+            """
+            INSERT INTO factor_contributions
+            (version, week_start, sku_id, sku_name, factor_name, factor_type, delta_qty, direction, notes)
+            VALUES (?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                str(version),
+                str(week_start),
+                str(sku_id),
+                str(sku_name or ""),
+                str(factor_name),
+                str(factor_type),
+                float(delta_qty),
+                str(direction or ("正向" if float(delta_qty) > 0 else ("负向" if float(delta_qty) < 0 else "无"))),
+                str(notes),
+            ),
+        )
+    elif sku_name is not None or direction is not None:
+        conn.execute(
+            """
+            INSERT INTO factor_contributions
+            (week_start, sku_id, sku_name, factor_name, factor_type, delta_qty, direction, notes)
+            VALUES (?,?,?,?,?,?,?,?)
+            """,
+            (
+                str(week_start),
+                str(sku_id),
+                str(sku_name or ""),
+                str(factor_name),
+                str(factor_type),
+                float(delta_qty),
+                str(direction or ("正向" if float(delta_qty) > 0 else ("负向" if float(delta_qty) < 0 else "无"))),
+                str(notes),
+            ),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO factor_contributions (sku_id, week_start, factor_name, factor_type, delta_qty, notes) VALUES (?,?,?,?,?,?)",
+            (str(sku_id), str(week_start), str(factor_name), str(factor_type), float(delta_qty), str(notes)),
+        )
+
+
+# ── 6. forecast_versions ─────────────────────────────────────────────────────
+
+
+def publish_forecast_version(
+    conn: sqlite3.Connection,
+    *,
+    version: str,
+    batch_id: str,
+    published_at: str,
+    trigger_by: str,
+    scope_text: str,
+    event_count: int,
+    baseline_wape: float | None,
+    adjusted_wape: float | None,
+    fva: float | None,
+    notes: str,
+) -> None:
+    """原子归档旧已发布版本并发布新预测版本。"""
+    conn.execute("UPDATE forecast_versions SET status = '已归档' WHERE status = '已发布'")
+    conn.execute(
+        """
+        INSERT INTO forecast_versions
+        (version, batch_id, published_at, trigger_by, scope_text, event_count, baseline_wape, adjusted_wape, fva, status, notes)
+        VALUES (?,?,?,?,?,?,?,?,?,'已发布',?)
+        """,
+        (
+            str(version),
+            str(batch_id),
+            str(published_at),
+            str(trigger_by),
+            str(scope_text),
+            int(event_count),
+            baseline_wape,
+            adjusted_wape,
+            fva,
+            str(notes),
+        ),
+    )
+
+
+def rollback_published_forecast_version(conn: sqlite3.Connection, target_version: str) -> None:
+    conn.execute("UPDATE forecast_versions SET status = '已归档' WHERE status = '已发布'")
+    conn.execute("UPDATE forecast_versions SET status = '已发布' WHERE version = ?", (str(target_version),))
+
+
+def update_active_forecast_version_event_count(conn: sqlite3.Connection, adopted_count: int) -> None:
+    conn.execute(
+        "UPDATE forecast_versions SET event_count = ? WHERE version = (SELECT active_version FROM enterprise_config WHERE id = 1)",
+        (int(adopted_count),),
+    )

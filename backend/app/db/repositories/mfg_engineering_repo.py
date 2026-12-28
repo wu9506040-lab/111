@@ -512,3 +512,53 @@ def update_changeover_duration(
 
 def delete_changeover_scenario(conn: sqlite3.Connection, scenario: str) -> None:
     conn.execute("DELETE FROM changeover_matrix WHERE scenario = ?", (str(scenario),))
+
+
+# ── 6. sku_changeover_matrix ─────────────────────────────────────────────────
+
+
+def insert_sku_changeover_if_absent(
+    conn: sqlite3.Connection,
+    *,
+    line_code: str,
+    from_tag: str,
+    to_tag: str,
+    duration_min: float,
+    needs_cip: int,
+    notes: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO sku_changeover_matrix
+        (line_code, from_tag, to_tag, duration_min, needs_cip, notes)
+        VALUES (?,?,?,?,?,?)
+        """,
+        (str(line_code), str(from_tag), str(to_tag), float(duration_min), int(needs_cip), str(notes)),
+    )
+
+
+def upsert_sku_changeover(
+    conn: sqlite3.Connection,
+    *,
+    line_code: str,
+    from_tag: str,
+    to_tag: str,
+    duration_min: float,
+    needs_cip: int,
+    notes: str,
+    existing_id: int | None = None,
+) -> None:
+    if existing_id is not None:
+        conn.execute(
+            "UPDATE sku_changeover_matrix SET duration_min = ?, needs_cip = ?, notes = ? WHERE id = ?",
+            (float(duration_min), int(needs_cip), str(notes), int(existing_id)),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO sku_changeover_matrix (line_code, from_tag, to_tag, duration_min, needs_cip, notes) VALUES (?,?,?,?,?,?)",
+            (str(line_code), str(from_tag), str(to_tag), float(duration_min), int(needs_cip), str(notes)),
+        )
+
+
+def delete_sku_changeover_by_id(conn: sqlite3.Connection, row_id: int) -> None:
+    conn.execute("DELETE FROM sku_changeover_matrix WHERE id = ?", (int(row_id),))

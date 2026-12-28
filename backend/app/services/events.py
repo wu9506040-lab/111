@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from backend.app.db.repositories import knowledge_rule_repo
+from backend.app.db.repositories import demand_forecast_repo
 from datetime import date, timedelta
 from typing import Any
 
@@ -428,10 +429,7 @@ def _sync_active_version_event_count(conn: sqlite3.Connection) -> None:
         "SELECT COUNT(*) AS cnt FROM demand_events WHERE status = '已采纳'"
     ).fetchone()
     adopted_cnt = int(cnt_row["cnt"]) if cnt_row else 0
-    conn.execute(
-        "UPDATE forecast_versions SET event_count = ? WHERE version = (SELECT active_version FROM enterprise_config WHERE id = 1)",
-        (adopted_cnt,),
-    )
+    demand_forecast_repo.update_active_forecast_version_event_count(conn, adopted_cnt)
 
 
 def list_events(

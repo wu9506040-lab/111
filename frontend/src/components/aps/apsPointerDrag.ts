@@ -1,0 +1,191 @@
+import type { MutableRefObject, PointerEvent as ReactPointerEvent } from 'react';
+import type { ApsJob, DayLabel, TimelineBlock } from '../ApsInterventionModals';
+import { computeLiveRipple } from './apsHelpers';
+import type { LiveRippleResult } from './apsTypes';
+
+export interface PointerDragState {
+  moId: string;
+  job: ApsJob;
+  originLine: string;
+  startX: number;
+  startY: number;
+  grabOffsetPx: number;
+  started: boolean;
+}
+
+export interface CreatePointerJobDragParams {
+  freezeDays: number;
+  freezeMode: string;
+  allowFreezeGapInsert: boolean;
+  canEditGantt: boolean;
+  horizonDays: number;
+  visibleJobs: ApsJob[];
+  maintBlocks: TimelineBlock[];
+  dayLabels: DayLabel[];
+  dragSnapStep: 'free' | '30m' | '1h' | 'snap_prev';
+  changeoverMode: string;
+  pointerDragRef: MutableRefObject<PointerDragState | null>;
+  rafMoveRef: MutableRefObject<number | null>;
+  draggingMoRef: MutableRefObject<string | null>;
+  dragGrabOffsetPxRef: MutableRefObject<number>;
+  dragJobDurationHRef: MutableRefObject<number>;
+  liveRippleRef: MutableRefObject<LiveRippleResult | null>;
+  suppressClickMoRef: MutableRefObject<string | null>;
+  setDraggingMoId: (moId: string | null) => void;
+  setLiveRipple: (updater: LiveRippleResult | null | ((cur: LiveRippleResult | null) => LiveRippleResult | null)) => void;
+  pushToast: (kind: 'ok' | 'err' | 'info' | 'warn', msg: string) => void;
+  handleDragMove: (moId: string, lineCode: string, date: string, dayIdx: number, startHour: number) => Promise<void>;
+}
+
+export function createStartPointerJobDrag(params: CreatePointerJobDragParams) {
+  const {
+    freezeDays,
+    freezeMode,
+    allowFreezeGapInsert,
+    canEditGantt,
+    horizonDays,
+    visibleJobs,
+    maintBlocks,
+    dayLabels,
+    dragSnapStep,
+    changeoverMode,
+    pointerDragRef,
+    rafMoveRef,
+    draggingMoRef,
+    dragGrabOffsetPxRef,
+    dragJobDurationHRef,
+    liveRippleRef,
+    suppressClickMoRef,
+    setDraggingMoId,
+    setLiveRipple,
+    pushToast,
+    handleDragMove,
+  } = params;
+
+  return function startPointerJobDrag(e: ReactPointerEvent<HTMLDivElement>, job: ApsJob, frozen: boolean) {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest('button')) return;
+    const barRect = e.currentTarget.getBoundingClientRect();
+    const grabOffsetPx = Math.max(0, Math.min(barRect.width, e.clientX - barRect.left));
+    pointerDragRef.current = {
+      moId: job.mo_id,
+      job,
+      originLine: job.line_code,
+      startX: e.clientX,
+      startY: e.clientY,
+      grabOffsetPx,
+      started: false,
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (rafMoveRef.current !== null) {
+        cancelAnimationFrame(rafMoveRef.current);
+        rafMoveRef.current = null;
+      }
+    };
+    const onMove = (ev: PointerEvent) => {
+      const pd = pointerDragRef.current;
+      if (!pd) return;
+      const dist = Math.hypot(ev.clientX - pd.startX, ev.clientY - pd.startY);
+      if (!pd.started) {
+        if (dist < 5) return;
+        if (frozen) {
+          pointerDragRef.current = null;
+          cleanup();
+          pushToast('warn', `🔒 ${job.mo_id} 位于前 ${freezeDays} 天冻结区，禁止拖拽`);
+          return;
+        }
+        if (!canEditGantt) {
+          pointerDragRef.current = null;
+          cleanup();
+          pushToast('info', '🔒 正式排产已开启防误触保护：请点击顶栏「进入沙箱调产」自由拖拽（改乱可一键放弃）');
+          return;
+        }
+        pd.started = true;
+        draggingMoRef.current = pd.moId;
+        dragGrabOffsetPxRef.current = pd.grabOffsetPx;
+        dragJobDurationHRef.current = Math.max(0.75, pd.job.duration_hours || pd.job.plan_hours || 4);
+        setDraggingMoId(pd.moId);
+      }
+      const cx = ev.clientX;
+      const cy = ev.clientY;
+      if (rafMoveRef.current !== null) return;
+      rafMoveRef.current = requestAnimationFrame(() => {
+        rafMoveRef.current = null;
+        const active = pointerDragRef.current;
+        if (!active || !active.started) return;
+        const els = document.elementsFromPoint(cx, cy);
+        const trackEl = els.find((el) => el instanceof HTMLElement && el.dataset.trackLine) as HTMLElement | undefined;
+        if (!trackEl) return;
+        const targetLine = trackEl.dataset.trackLine || '';
+        const rect = trackEl.getBoundingClientRect();
+        if (!targetLine || rect.width <= 0) return;
+        const trackJobs = visibleJobs.filter(
+          (j) => j.line_code === targetLine && j.axis_start_hour !== null && j.status !== '缺料待排' && j.status !== '排不下',
+        );
+        const trackHpd = trackJobs[0]?.axis_hours_per_day || 12;
+        const trackTotalH = horizonDays * trackHpd;
+        const trackMaints = maintBlocks.filter((m) => m.line_code === targetLine);
+        const rawLeftPx = cx - rect.left - active.grabOffsetPx;
+        const relX = Math.max(0, Math.min(0.999, rawLeftPx / rect.width));
+        const res = computeLiveRipple({
+          draggedJob: active.job,
+          targetLineCode: targetLine,
+          rawAxisHour: relX * trackTotalH,
+          lineJobs: trackJobs,
+          maintBlocks: trackMaints,
+          dayLabels,
+          hoursPerDay: trackHpd,
+          totalAxisH: trackTotalH,
+          freezeDays,
+          freezeMode,
+          allowFreezeGapInsert,
+          dragSnapStep,
+          changeoverMode,
+        });
+        liveRippleRef.current = res;
+        setLiveRipple((cur) =>
+          cur &&
+          cur.lineCode === res.lineCode &&
+          cur.date === res.date &&
+          cur.startHour === res.startHour &&
+          cur.rippleCount === res.rippleCount &&
+          cur.isForbidden === res.isForbidden
+            ? cur
+            : res,
+        );
+      });
+    };
+    const finishDrag = (commit: boolean) => {
+      const pd = pointerDragRef.current;
+      const lr = liveRippleRef.current;
+      pointerDragRef.current = null;
+      draggingMoRef.current = null;
+      dragGrabOffsetPxRef.current = 0;
+      liveRippleRef.current = null;
+      setDraggingMoId(null);
+      setLiveRipple(null);
+      cleanup();
+      if (pd?.started) {
+        suppressClickMoRef.current = pd.moId;
+        window.setTimeout(() => {
+          if (suppressClickMoRef.current === pd.moId) suppressClickMoRef.current = null;
+        }, 120);
+        if (commit && lr && lr.date) {
+          if (lr.isForbidden) {
+            pushToast('warn', `🔒 ${lr.forbiddenReason || '冻结区禁落，已自动回弹'}`);
+          } else {
+            void handleDragMove(pd.moId, lr.lineCode, lr.date, lr.dayIdx, lr.startHour);
+          }
+        }
+      }
+    };
+    const onUp = () => finishDrag(true);
+    const onCancel = () => finishDrag(false);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+}

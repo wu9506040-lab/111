@@ -2,7 +2,7 @@
   "wave": "Wave 41 - consensus.py Promo Batch Extraction (consensus_promo_batch.py)",
   "new_service_max_lines": 1800,
   "service_line_ceilings": {
-    "sop.py": 1899,
+    "sop.py": 1586,
     "aps.py": 1754,
     "aps_closed_loop.py": 1660,
     "forecasting.py": 1541,

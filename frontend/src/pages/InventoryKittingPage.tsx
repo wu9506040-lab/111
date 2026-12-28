@@ -552,12 +552,12 @@ export default function InventoryKittingPage() {
   );
   const qmsJobs = useMemo(() => jobs.filter(isJobQms), [jobs]);
   const fullKittedJobs = useMemo(
-    () => jobs.filter((j) => !String(j.kitting_status || '').includes('缺') && !Boolean(j.shortage_material) && !String(j.kitting_status || '').includes('部分')),
+    () => jobs.filter((j) => String(j.kitting_status || '') === '齐套' && !isJobQms(j) && !Boolean(j.shortage_material)),
     [jobs],
   );
-  const kittingRate = useMemo(() => {
-    if (!jobs.length) return 100;
-    // 严格按完全齐套计齐套率，「部分齐套」单独统计，绝不计作 100% 齐套（与总览/产销页同源）
+  const kittingRate = useMemo<number | null>(() => {
+    if (!jobs.length) return null;
+    // 严格按显式「齐套」且无 QMS 隔离/缺料计齐套率，空集合返回 null（绝不虚构 100%）
     return (fullKittedJobs.length / jobs.length) * 100;
   }, [jobs, fullKittedJobs]);
 
@@ -628,7 +628,7 @@ export default function InventoryKittingPage() {
       const rows: (string | number)[][] = [
         ['物料编码', '物料名称', '供应商', '在库', '可用现货', 'QMS隔离量', '在途PO', '安全库存', '真实缺口', '真相状态', 'ETA'],
         ...riskMaterials.map((m) => [
-          m.material_id, m.material_name, m.supplier || '', m.on_hand ?? 0, m.usable_onhand ?? m.on_hand ?? 0,
+          m.material_id, m.material_name, m.supplier || '', m.on_hand ?? '', m.usable_onhand ?? '',
           m.qms_quarantined_qty ?? 0, m.in_transit ?? 0, m.safety_stock ?? 0,
           m.true_effective_gap ?? m.effective_gap ?? 0, m.truth_status || m.status, m.eta_date || '',
         ]),
@@ -726,9 +726,9 @@ export default function InventoryKittingPage() {
       <section className="v136-kpi-grid-4">
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">14 天工单物料齐套率</div>
-          <div className="v136-kpi-val tnum" style={{ color: kittingRate >= 95 ? '#15803d' : '#b45309' }}>
+          <div className="v136-kpi-val tnum" style={{ color: kittingRate == null ? '#64748b' : kittingRate >= 95 ? '#15803d' : '#b45309' }}>
             <TraceNumber traceRef="kitting_rate:all:main" title="点击查看 14 天完全齐套率白盒公式">
-              {fmtNum(kittingRate, 1)}%
+              {kittingRate == null ? '—' : `${fmtNum(kittingRate, 1)}%`}
             </TraceNumber>
           </div>
           <div className="v136-kpi-sub">完全齐套 {fullKittedJobs.length} · 部分齐套 {partialJobs.length} · 缺料 {shortageJobs.length} / 共 {jobs.length} 笔</div>
@@ -1330,7 +1330,7 @@ export default function InventoryKittingPage() {
         width={560}
         title="原料 FEFO 先到期先领批次预览"
         subtitle={fefoData?.material_id
-          ? `物料：${fefoData.material_id} · 本次分配 ${fmtNum(fefoData.allocated_total ?? fefoData.total_available ?? 0)} / 需求 ${fmtNum(fefoData.required_qty ?? 100)}`
+          ? `物料：${fefoData.material_id} · 本次分配 ${fefoData.allocated_total != null ? fmtNum(fefoData.allocated_total) : '—'} / 需求 ${fefoData.required_qty != null ? fmtNum(fefoData.required_qty) : '—'}`
           : '按到期日升序优先消耗近效期非隔离批次'}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>

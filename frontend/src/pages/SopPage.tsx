@@ -620,7 +620,7 @@ export default function SopPage() {
       const rows: (string | number)[][] = [
         ['物料编码', '物料名称', '类型', '供应商', '现有库存', '可用库存', 'QMS隔离量', '安全库存', '在途PO', '到货ETA', '排产需求', '真有效缺口', '齐套率(%)', '真相状态'],
         ...filteredMaterials.map((m) => [
-          m.material_id, m.material_name, m.material_type, m.supplier, m.on_hand, m.usable_onhand ?? m.on_hand,
+          m.material_id, m.material_name, m.material_type, m.supplier, m.on_hand, m.usable_onhand ?? '',
           m.qms_quarantined_qty ?? 0, m.safety_stock, m.in_transit, m.eta_date || '—',
           m.plan_week_demand, m.true_effective_gap ?? m.effective_gap, m.kitting_pct, m.truth_status || m.status,
         ]),

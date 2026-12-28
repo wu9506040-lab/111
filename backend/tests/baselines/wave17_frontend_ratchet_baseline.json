@@ -1,5 +1,5 @@
 {
-  "wave": "Wave 51-53 - All Backend Services <1800 & AiSidebarPrimitives Extraction",
+  "wave": "Wave 54-56 - All Tracked Top-Level Components <900 (GlobalSimBasketPanel, autonomyBranchTypes, apsEnterpriseConstraintsTypes)",
   "max_ts_any_hits": 0,
   "max_unmatched_api_endpoints": 0,
   "new_page_max_lines": 1200,
@@ -17,12 +17,12 @@
   "new_component_max_lines": 900,
   "component_line_ceilings": {
     "AiSidebar.tsx": 783,
-    "ApsEnterpriseConstraintsPanel.tsx": 915,
+    "ApsEnterpriseConstraintsPanel.tsx": 760,
     "ApsInterventionModals.tsx": 14,
-    "AutonomyBranchPanel.tsx": 942,
+    "AutonomyBranchPanel.tsx": 795,
     "ChartUtils.tsx": 759,
     "EnterpriseRolloutPanel.tsx": 594,
-    "GlobalSimBar.tsx": 1379,
+    "GlobalSimBar.tsx": 835,
     "InventoryWorkbench.tsx": 601,
     "OneScreenConfigHub.tsx": 787,
     "WeatherCenterDrawer.tsx": 800

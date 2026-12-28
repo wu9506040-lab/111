@@ -2,6 +2,8 @@ import AccountabilityCard from '../components/AccountabilityCard';
 import TraceNumber from '../components/TraceNumber';
 import PlanBranchDiffModal, { type PlanBranchDiffRecord } from '../components/PlanBranchDiffModal';
 import RollingShadowPkModal from '../components/RollingShadowPkModal';
+import { CockpitDecisionsTable } from '../components/cockpit/CockpitDecisionsTable';
+import { CockpitLineLoadsCard } from '../components/cockpit/CockpitLineLoadsCard';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -9,7 +11,7 @@ import {
   Area, Bar, Brush, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { apiGet, apiPost, fmtNum, isAbortError, prefetchGet } from '../api/client';
+import { apiGet, fmtNum, isAbortError, prefetchGet } from '../api/client';
 import { ChartTooltipCard, TooltipRow } from '../components/ChartUtils';
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
 import {
@@ -2226,353 +2228,35 @@ export default function CockpitPage() {
 
       </section>
 
-      {/* 右侧：产线负荷与齐套红绿灯（可内部滚动） */}
-      <section className="card v136-cockpit-lines" data-testid="v136-cockpit-line-loads">
-        <div className="v136-card-head">
-          <div>
-            <h3>产线负荷与齐套红绿灯</h3>
-            <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>
-              未来 14 天 APS 排程负荷（年货高峰见左图）
-            </div>
-          </div>
-          <span className="v136-pill">{((kpis.line_load_bars && kpis.line_load_bars.length > 0) ? kpis.line_load_bars : fallbackLineBars).length} 条产线</span>
-        </div>
-        <div className="v136-card-scroll">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {[...((kpis.line_load_bars && kpis.line_load_bars.length > 0) ? kpis.line_load_bars : fallbackLineBars)]
-              .sort((a, b) => {
-                const as = Number('shortage_jobs' in a ? (a.shortage_jobs || 0) : 0);
-                const bs = Number('shortage_jobs' in b ? (b.shortage_jobs || 0) : 0);
-                if (bs !== as) return bs - as;
-                return Number(b.load_pct || 0) - Number(a.load_pct || 0);
-              })
-              .map((ln) => {
-              const pct = Number(ln.load_pct || 0);
-              const isOver = pct >= 90;
-              const isHigh = pct >= 80 && pct < 90;
-              const barColor = isOver ? '#ef4444' : isHigh ? '#f59e0b' : pct >= 70 ? '#2563eb' : '#10b981';
-              const statusTxt = isOver ? '超负荷' : isHigh ? '高负荷' : pct >= 70 ? '正常' : '充裕';
-              const lineShortage = Number('shortage_jobs' in ln ? (ln.shortage_jobs || 0) : 0);
-              const kitBad = lineShortage > 0;
-              return (
-                <button
-                  key={ln.line_code}
-                  type="button"
-                  onClick={() => navigate(`/aps?focus=capacity&line=${encodeURIComponent(ln.line_code)}`)}
-                  style={{
-                    textAlign: 'left',
-                    border: 'none',
-                    borderBottom: '1px solid #f1f5f9',
-                    background: 'transparent',
-                    padding: '2px 2px 5px',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 600, color: '#0f172a' }}>
-                      {ln.line_name?.startsWith(ln.line_code) ? ln.line_name : `${ln.line_code} ${ln.line_name}`}{isOver ? ' · 瓶颈' : ''}
-                    </span>
-                    <span className={`v136-status ${kitBad ? 'is-risk' : 'is-ok'}`}>
-                      {kitBad ? `缺料风险(${lineShortage})` : '● 齐套'}
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <div style={{ flex: 1, height: 7, background: '#f1f5f9', borderRadius: 99, overflow: 'hidden' }}>
-                      <div style={{ width: `${Math.min(100, pct)}%`, height: '100%', background: barColor, borderRadius: 99 }} />
-                    </div>
-                    <span className="tnum" style={{ fontSize: 11.5, fontWeight: 700, color: barColor, minWidth: 82, textAlign: 'right' }}>
-                      ● {statusTxt} {fmtNum(pct, 1)}%
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
-            {((!kpis.line_load_bars || kpis.line_load_bars.length === 0) && fallbackLineBars.length === 0) && (
-              <div style={{ textAlign: 'center', color: '#64748b', fontSize: 12, padding: 16 }}>正在加载产线负荷数据...</div>
-            )}
-          </div>
-        </div>
-      </section>
+      <CockpitLineLoadsCard
+        lineLoadBars={(kpis.line_load_bars && kpis.line_load_bars.length > 0) ? kpis.line_load_bars : fallbackLineBars}
+        onSelectLine={(lineCode) => navigate(`/aps?focus=capacity&line=${encodeURIComponent(lineCode)}`)}
+      />
       </div>
 
-      {/* 底部通栏：高优待决策异常（真值口径 + 去重 + 徽标同源 + 展开详情 + 当场生成分支闭环） */}
-      {(() => {
-        type SubItem = { sku_id: string; sku_name: string; on_hand: number; status: string; capital: number };
-        type MergedRow = {
-          key: string;
-          alertId?: string;
-          title: string;
-          typeLabel: string;
-          tone: 'is-risk' | 'is-warn';
-          amountKind: '涉险销售' | '资金占用';
-          amountYuan: number;
-          rootCause: string;
-          suggestion: string;
-          actionLabel: string;
-          branchKind: string;
-          branchPayload: Record<string, unknown>;
-          subItems?: SubItem[];
-          onAction: () => void;
-        };
-        const splitCauseAndAdvice = (raw: string, fallbackAdvice: string): { cause: string; advice: string } => {
-          const clean = raw.trim();
-          const m = clean.match(/^(.*?)[；;，,]?\s*(建议.+)$/);
-          if (m && m[1].trim() && m[2].trim()) {
-            return { cause: m[1].trim(), advice: m[2].trim() };
-          }
-          if (clean.startsWith('建议')) {
-            return { cause: '产销供需失衡或库存周转异常', advice: clean };
-          }
-          return { cause: clean || '产销供需波动导致履约风险', advice: fallbackAdvice };
-        };
-        const hasInvSummaryAlert = (data.alerts || []).some((al) => al.id === 'ALT-INV');
-        const mergedRows: MergedRow[] = [];
-
-        (data.alerts || []).forEach((al, idx) => {
-          const isInv = al.id === 'ALT-INV';
-          const fallbackAdv =
-            al.target_route === '/demand'
-              ? '建议复核异常波动 SKU 预测并锁定促销增量'
-              : al.target_route === '/inventory'
-                ? '建议核查真缺料/隔离批次并执行调拨或去化'
-                : '建议进入 APS 沙箱调整班次、替代料或委外分流';
-          const { cause, advice } = splitCauseAndAdvice(al.detail || al.impact_text || '', fallbackAdv);
-          mergedRows.push({
-            key: `al-${al.id || idx}`,
-            alertId: al.id,
-            title: al.title,
-            typeLabel: al.category || '经营警示',
-            tone: al.level === '高' || al.level === 'high' || al.level === 'critical' ? 'is-risk' : 'is-warn',
-            amountKind: isInv ? '资金占用' : '涉险销售',
-            amountYuan: Math.abs(Number(al.impact_cash || 0)),
-            rootCause: cause,
-            suggestion: advice,
-            actionLabel: al.target_route === '/demand' ? '调预测 →' : al.target_route === '/inventory' ? (isInv ? (hasShelfLife ? '查临期 →' : '查积压 →') : '查齐套 →') : '定位排产 →',
-            branchKind: al.id === 'ALT-INV' ? 'near_expiry_scan' : al.id === 'ALT-CAP' ? 'peak_stress_preview' : 'safety_stock_change',
-            branchPayload: { ...(al.playbook_params || {}), alert_id: al.id, title: al.title, factory },
-            subItems: isInv ? (al.sub_items || data.resource_insights.overstock_top || []).slice(0, 3) : undefined,
-            onAction: () => {
-              if (al.target_route) locateAlert(al);
-              else navigate('/aps');
-            },
-          });
-        });
-
-        (data.resource_insights.stockout_top || []).forEach((st, idx) => {
-          const days = Number(st.coverage_days ?? 0);
-          const wk = Number(st.weekly_demand ?? 0);
-          const repQty = Number(st.suggested_replenish_qty ?? 0);
-          const isSubWhOnly = st.status === '分仓缺货' && days >= 7.0;
-          mergedRows.push({
-            key: `st-${st.sku_id || idx}`,
-            title: `${st.sku_id || ''} ${st.sku_name || '高风险缺货 SKU'}`.trim(),
-            typeLabel: isSubWhOnly ? '分仓失衡' : '断货风险',
-            tone: isSubWhOnly ? 'is-warn' : 'is-risk',
-            amountKind: '涉险销售',
-            amountYuan: Math.abs(Number(st.risk_sales_yuan ?? (wk * Number(kpis.avg_price || 0)))),
-            rootCause: st.reason || `可用库存仅够 ${days.toFixed(1)} 天（周均需求 ${fmtNum(wk, 0)} ${_uom}）`,
-            suggestion: isSubWhOnly
-              ? `全网总量充足，建议优先从富余仓执行跨仓调拨平衡分仓${repQty > 0 ? `（如需补产约 ${fmtNum(repQty, 0)} ${_uom}）` : ''}`
-              : repQty > 0
-                ? `按安全库存净需求测算建议优先补产 ${fmtNum(repQty, 0)} ${_uom}，并核查分仓调拨`
-                : '建议核查分仓调拨或优先排产补库',
-            actionLabel: isSubWhOnly ? '去调拨 →' : '查库存 →',
-            branchKind: 'safety_stock_change',
-            branchPayload: { sku_id: st.sku_id, suggested_replenish_qty: repQty, factory },
-            onAction: () => navigate(isSubWhOnly ? `/sop?tab=product&sku=${encodeURIComponent(st.sku_id || '')}` : `/inventory?tab=stock&sku=${encodeURIComponent(st.sku_id || '')}`),
-          });
-        });
-
-        if (!hasInvSummaryAlert) {
-          (data.resource_insights.overstock_top || []).slice(0, 2).forEach((ov, idx) => {
-            mergedRows.push({
-              key: `ov-${ov.sku_id || idx}`,
-              title: `${ov.sku_id || ''} ${ov.sku_name || (hasShelfLife ? '积压/临期 SKU' : '呆滞积压 SKU')}`.trim(),
-              typeLabel: slowStockLabel,
-              tone: 'is-warn',
-              amountKind: '资金占用',
-              amountYuan: Math.abs(Number(ov.capital || (Number(ov.on_hand || 0) * Number(kpis.avg_cost || 0)) || 0)),
-              rootCause: ov.status || (hasShelfLife ? '库存周转偏慢，存在渠道效期折损风险' : '库存周转偏慢，存在库龄积压资金占用风险'),
-              suggestion: hasShelfLife ? '建议启动特通/商超定向促销去化，并立即暂停下周同款补产' : '建议启动定向折价去化，并立即暂停下周同款补产',
-              actionLabel: hasShelfLife ? '查临期 →' : '查积压 →',
-              branchKind: 'near_expiry_scan',
-              branchPayload: { sku_id: ov.sku_id, factory },
-              onAction: () => navigate(`/inventory?tab=expiry&sku=${encodeURIComponent(ov.sku_id || '')}`),
-            });
-          });
-        }
-
-        const openDecisionBranch = async (row: MergedRow) => {
-          setBranchBusyKey(row.key);
-          try {
-            if (row.branchKind === 'near_expiry_scan') {
-              const scanRes = await apiPost<{ branches?: PlanBranchDiffRecord[] }>('/inventory-truth/near-expiry/scan', { factory });
-              const first = scanRes?.branches?.[0];
-              if (first) {
-                setActiveBranch(first);
-                return;
-              }
-            }
-            const res = await apiPost<{ branch?: PlanBranchDiffRecord }>('/plan-branches/compute', {
-              kind: row.branchKind === 'near_expiry_scan' ? 'safety_stock_change' : row.branchKind,
-              title: `处置建议分支：${row.title}`,
-              payload: row.branchPayload,
-              precision: 'fast',
-              owner_role: currentUser.role || '管理层',
-              actor: currentUser.display_name,
-            });
-            if (res?.branch) {
-              setActiveBranch(res.branch);
-            } else {
-              pushToast('ok', '已生成待确认处置分支，请前往异常决策中心查看');
-            }
-          } catch (err) {
-            pushToast('err', err instanceof Error ? err.message : '生成处置分支失败');
-          } finally {
-            setBranchBusyKey(null);
-          }
-        };
-
-        const fcPts = (data.balance_trend || []).filter((pt) => pt.phase === 'forecast');
-        const resolvedPb = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.prebuild_use_qty || 0), 0));
-        const resolvedAlt = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.alt_line_resolved_qty || 0), 0));
-        const resolved = resolvedPb + resolvedAlt;
-        const rawGap = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.gap || 0), 0));
-        const netGap = Math.round(fcPts.reduce((acc, pt) => acc + Number(pt.net_gap_after_balance ?? pt.net_gap_after_prebuild ?? pt.gap ?? 0), 0));
-        const topCapRow = mergedRows.find((r) => r.alertId === 'ALT-CAP') || mergedRows[0] || null;
-
-        return (
-          <section className="card v136-cockpit-bottom" data-testid="v136-cockpit-merged-decisions">
-            <div className="v136-card-head">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <h3>高优待决策异常（问题 · 根因 · 决策建议）</h3>
-                <span className="v136-pill" data-testid="cockpit-decision-count">{mergedRows.length}</span>
-                {resolved > 0 && (
-                  <span
-                    className="v1412-auto-resolved-pill"
-                    title="系统已在弹性区内自动通过提前备库与同工艺跨线分流消化该部分高峰缺口；下表仅展示仍需人工拍板的剩余瓶颈事项"
-                  >
-                    ✓ 系统已自动化解 {fmtNum(resolved)} 箱（备库 {fmtNum(resolvedPb)}{resolvedAlt > 0 ? ` + 跨线 ${fmtNum(resolvedAlt)}` : ''}）{netGap > 0 ? ` · 原 ${fmtNum(rawGap)} → 净缺口 ${fmtNum(netGap)} 箱` : ' · 缺口已全化解'}
-                  </span>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button type="button" className="btn btn-xs" onClick={() => setScorecardOpen(true)}>
-                  📊 跨部门记分卡
-                </button>
-                <button type="button" className="btn btn-xs" onClick={() => navigate('/decisions')}>
-                  全部异常中心 →
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-primary"
-                  disabled={Boolean(branchBusyKey)}
-                  onClick={() => {
-                    if (topCapRow) void openDecisionBranch(topCapRow);
-                    else navigate('/decisions');
-                  }}
-                >
-                  {branchBusyKey ? '分支生成中…' : '一键生成处置分支'}
-                </button>
-              </div>
-            </div>
-            <div className="v136-card-scroll" style={{ padding: '0 14px 8px' }}>
-              <table className="v136-table v136-cockpit-decision-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: 42 }}>序号</th>
-                    <th style={{ width: '21%' }}>问题 / SKU 与异常事项</th>
-                    <th style={{ width: 102 }}>异常类型</th>
-                    <th className="num" style={{ width: 118 }}>涉险金额 / 资金占用</th>
-                    <th style={{ width: '21%' }}>根因定位</th>
-                    <th style={{ width: '23%' }}>可执行决策建议</th>
-                    <th style={{ width: 168, textAlign: 'right' }}>处置动作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {mergedRows.length === 0 && (
-                    <tr>
-                      <td colSpan={7} style={{ textAlign: 'center', color: '#64748b', padding: 14 }}>当前全厂产销均衡，暂无高优待决策异常</td>
-                    </tr>
-                  )}
-                  {mergedRows.map((row, idx) => {
-                    const expanded = expandedDecisionKey === row.key;
-                    return (
-                      <Fragment key={row.key}>
-                        <tr
-                          style={{ cursor: 'pointer' }}
-                          onClick={() => setExpandedDecisionKey((cur) => (cur === row.key ? null : row.key))}
-                          title="点击展开完整根因、建议与明细"
-                        >
-                          <td className="tnum" style={{ color: '#64748b', fontWeight: 600 }}>
-                            {String(idx + 1).padStart(2, '0')}
-                          </td>
-                          <td style={{ fontWeight: 600, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.title}>
-                            <span style={{ marginRight: 4, color: '#94a3b8', fontSize: 10 }}>{expanded ? '▼' : '▸'}</span>
-                            {row.title}
-                          </td>
-                          <td><span className={`v136-status ${row.tone}`}>● {row.typeLabel}</span></td>
-                          <td className="num tnum" style={{ fontWeight: 700, color: row.amountKind === '资金占用' ? '#b45309' : '#0f172a', whiteSpace: 'nowrap' }}>
-                            {row.amountYuan > 0 ? (
-                              <span>
-                                <small style={{ fontSize: 10, fontWeight: 500, color: '#64748b', marginRight: 3 }}>{row.amountKind}</small>
-                                ¥{fmtNum(row.amountYuan / 10000, 1)}万
-                              </span>
-                            ) : '—'}
-                          </td>
-                          <td style={{ color: '#475569', fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.rootCause}>{row.rootCause}</td>
-                          <td style={{ color: '#1d4ed8', fontSize: 12, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.suggestion}>💡 {row.suggestion}</td>
-                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
-                            <div style={{ display: 'inline-flex', gap: 6 }}>
-                              <button
-                                type="button"
-                                className="btn btn-xs btn-primary"
-                                disabled={branchBusyKey === row.key}
-                                onClick={() => void openDecisionBranch(row)}
-                              >
-                                {branchBusyKey === row.key ? '算中…' : '生成分支'}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-xs"
-                                onClick={row.onAction}
-                                style={{ borderColor: '#bfdbfe', color: '#1d4ed8', background: '#eff6ff', fontWeight: 600 }}
-                              >
-                                {row.actionLabel}
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                        {expanded && (
-                          <tr style={{ background: '#f8fafc' }}>
-                            <td />
-                            <td colSpan={6} style={{ padding: '10px 12px', fontSize: 12, color: '#334155', lineHeight: 1.65 }}>
-                              <div><strong>完整根因：</strong>{row.rootCause}</div>
-                              <div style={{ color: '#1d4ed8', marginTop: 4 }}><strong>执行建议：</strong>{row.suggestion}</div>
-                              {row.subItems && row.subItems.length > 0 && (
-                                <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px dashed #cbd5e1' }}>
-                                  <div style={{ fontWeight: 600, marginBottom: 4, color: '#475569' }}>包含的重点{slowStockLabel}明细（已去重归并，不再重复计行）：</div>
-                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                                    {row.subItems.map((si) => (
-                                      <span key={si.sku_id} className="pill pill-warn" style={{ fontSize: 11 }}>
-                                        {si.sku_id} {si.sku_name} · {fmtNum(si.on_hand, 0)} {_uom} · ¥{fmtNum(si.capital / 10000, 1)}万（{si.status}）
-                                      </span>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-                            </td>
-                          </tr>
-                        )}
-                      </Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        );
-      })()}
+      <CockpitDecisionsTable
+        alerts={data.alerts || []}
+        stockoutTop={data.resource_insights.stockout_top || []}
+        overstockTop={data.resource_insights.overstock_top || []}
+        balanceTrend={data.balance_trend || []}
+        avgPrice={Number(kpis.avg_price || 0)}
+        avgCost={Number(kpis.avg_cost || 0)}
+        factory={factory}
+        hasShelfLife={hasShelfLife}
+        slowStockLabel={slowStockLabel}
+        uom={_uom}
+        currentUserRole={currentUser.role || '管理层'}
+        currentUserDisplayName={currentUser.display_name}
+        branchBusyKey={branchBusyKey}
+        setBranchBusyKey={setBranchBusyKey}
+        expandedDecisionKey={expandedDecisionKey}
+        setExpandedDecisionKey={setExpandedDecisionKey}
+        setActiveBranch={setActiveBranch}
+        onLocateAlert={locateAlert}
+        onOpenScorecard={() => setScorecardOpen(true)}
+        onNavigate={(p) => navigate(p)}
+        pushToast={pushToast}
+      />
 
       <PlanBranchDiffModal
         open={Boolean(activeBranch)}

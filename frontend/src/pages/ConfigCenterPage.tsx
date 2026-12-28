@@ -7,12 +7,25 @@ import { safeStorageGet } from '../utils/safeJson';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { apiDelete, apiGet, apiPost, apiPut, apiUpload, fmtNum } from '../api/client';
-import FactorStudioPanel from '../components/FactorStudioPanel';
 import { TermTip } from '../components/TermTip';
 import { useAppContext, useUnitConfig, useTerminology } from '../store/AppContext';
 
-type Dict = Record<string, unknown>;
-type TabKey = 'overview' | 'lines' | 'calendar' | 'changeover' | 'rules' | 'features' | 'customer' | 'data' | 'rollout' | 'audit' | 'ai';
+import { ConfigDataAuditAiTabs } from '../components/config/ConfigDataAuditAiTabs';
+import { ConfigModals } from '../components/config/ConfigModals';
+import {
+  num,
+  txt,
+  type Bootstrap,
+  type ConnectorRow,
+  type Dict,
+  type LlmConfig,
+  type RuleField,
+  type TabKey,
+  type TraceEvidence,
+  type TraceFeedback,
+  type TraceSummary,
+} from '../components/config/configTypes';
+
 const VALID_SECTIONS: TabKey[] = ['overview', 'lines', 'calendar', 'changeover', 'rules', 'features', 'customer', 'data', 'rollout', 'audit', 'ai'];
 function resolveSection(raw: string | null): TabKey {
   if (!raw) return 'overview';
@@ -21,164 +34,6 @@ function resolveSection(raw: string | null): TabKey {
   return 'overview';
 }
 
-interface RuleField {
-  key: string;
-  label: string;
-  type: string;
-  unit?: string;
-  min?: number;
-  max?: number;
-  help?: string;
-  options?: { value: string; label: string }[];
-}
-interface RuleGroup {
-  group_key: string;
-  title: string;
-  subtitle?: string;
-  fields: RuleField[];
-}
-interface Bootstrap {
-  as_of: string;
-  enterprise: Dict;
-  rules: {
-    policy: Dict;
-    groups: RuleGroup[];
-    active_template: string;
-    preset: Dict;
-    updated_by: string;
-    updated_at: string;
-    single_source: string;
-  };
-  master: {
-    factories: Dict[];
-    lines: Dict[];
-    shifts: Dict[];
-    downtime: Dict[];
-    changeover: Dict[];
-    asymmetric_changeover: Dict[];
-  };
-  units: {
-    sku_id: string;
-    sku_name: string;
-    category: string;
-    base_unit: string;
-    conversions: Dict[];
-  }[];
-  routes: { sku_id: string; operations: Dict[] }[];
-  processes?: Dict[];
-  process_line_compat?: Dict[];
-  line_rates?: Dict[];
-  line_rates_summary?: Dict;
-  boms: { sku_id: string; items: Dict[] }[];
-  analog_map: Dict[];
-  customer_rules: Dict[];
-  skus: Dict[];
-  materials: Dict[];
-  warehouses: Dict[];
-  quarantine: { items: Dict[]; pending_count: number; pending_rows: number; resolved_count: number };
-  change_requests: { items: Dict[]; pending_count: number };
-  snapshots: { items: Dict[]; rollbackable: number };
-  reconciliation: {
-    today: Dict;
-    history: Dict[];
-    threshold_pct: number;
-    breach_days: number;
-    source_note: string;
-  };
-  data_sources: Dict[];
-  io_configs: Dict[];
-  models: Dict[];
-  audit_logs: Dict[];
-}
-
-interface TraceFeedback {
-  rating: 'up' | 'down';
-  comment: string;
-  actor?: string;
-  updated_at?: string;
-}
-interface TraceSummary {
-  trace_id: string;
-  plan_id: string;
-  module: string;
-  module_label: string;
-  title: string;
-  status: string;
-  span_count: number;
-  total_ms: number;
-  started_at: string;
-  model?: string;
-  mode?: string;
-  tokens: { in: number; out: number; total?: number };
-  estimated_cost_yuan?: number;
-  estimated_cost_usd?: number;
-  feedback?: TraceFeedback | null;
-  error_summary: string;
-}
-interface TraceEvidence extends TraceSummary {
-  question: string;
-  context: unknown;
-  model: string;
-  mode: string;
-  final_answer: string;
-  citations: Dict[];
-  rules: Dict[];
-  error: string;
-  error_stack: string;
-  steps: {
-    step_index: number;
-    span_kind: string;
-    name: string;
-    status: string;
-    elapsed_ms: number;
-    duration_pct?: number;
-    started_at: string;
-    input: unknown;
-    output: unknown;
-    data_recalled: unknown;
-    citations: Dict[];
-    rules: Dict[];
-    error: string;
-    error_stack: string;
-    attributes: Dict;
-  }[];
-}
-interface LlmConfig {
-  provider_preset: string;
-  base_url: string;
-  model: string;
-  temperature: number;
-  enabled: boolean;
-  has_api_key: boolean;
-  api_key_masked: string;
-  last_test_status: string;
-  last_test_at: string;
-  presets?: { preset?: string; code?: string; name?: string; base_url?: string; default_model?: string; models?: string[] }[];
-}
-interface ConnectorRow extends Dict {
-  connector_id: string;
-  name: string;
-  system_type: string;
-  direction: string;
-  is_enabled: boolean;
-  last_status: string;
-  last_sync_at: string;
-  schedule_cron: string;
-}
-
-const MODULE_OPTIONS = [
-  { value: 'all', label: '全部模块' },
-  { value: 'ai_chat', label: 'AI 问答与决策' },
-  { value: 'data_import', label: '表格导入与校验' },
-  { value: 'ai_cleaning', label: '智能清洗诊断' },
-  { value: 'aps_diag', label: '排产诊断' },
-  { value: 'other', label: '其他执行' },
-];
-
-function txt(v: unknown, fallback = ''): string {
-  if (v === null || v === undefined) return fallback;
-  return String(v);
-}
 function compareLineCode(a: unknown, b: unknown): number {
   const sa = txt(a).trim();
   const sb = txt(b).trim();
@@ -188,25 +43,6 @@ function compareLineCode(a: unknown, b: unknown): number {
   const nb = db ? Number(db) : 9999;
   if (na !== nb) return na - nb;
   return sa.localeCompare(sb);
-}
-function num(v: unknown, fallback = 0): number {
-  const x = Number(v);
-  return Number.isFinite(x) ? x : fallback;
-}
-function pretty(v: unknown, max = 6000): string {
-  if (v === null || v === undefined || v === '') return '—';
-  if (typeof v === 'string') {
-    try {
-      return JSON.stringify(JSON.parse(v), null, 2).slice(0, max);
-    } catch {
-      return v.slice(0, max);
-    }
-  }
-  try {
-    return JSON.stringify(v, null, 2).slice(0, max);
-  } catch {
-    return String(v).slice(0, max);
-  }
 }
 
 function FieldInput({
@@ -2048,479 +1884,67 @@ export default function ConfigCenterPage() {
           </section>
         )}
 
-        {/* ==================== 6. 数据导入与对账 ==================== */}
-        {tab === 'data' && getSub('data', 'import') === 'import' && (
-          <>
-            <section className="card cc-card">
-              <div className="cc-card-head">
-                <div><h3>上传业务表格</h3><p>支持 CSV / XLSX，正常行直接入库，异常行自动进入下方隔离区。</p></div>
-                <label className="btn btn-sm btn-primary cc-upload-btn">
-                  {busy === 'upload' ? '上传校验中…' : '选择文件并上传'}
-                  <input type="file" accept=".csv,.xlsx,.xlsm" data-cc-upload="1" style={{ display: 'none' }} disabled={busy === 'upload'} onChange={(e) => { const f = e.target.files?.[0] || null; e.target.value = ''; void handleUpload(f); }} />
-                </label>
-              </div>
-              {uploadResult && (
-                <div className="cc-upload-result">
-                  <strong>{txt(uploadResult.message)}</strong>
-                  <span>批次 {txt(uploadResult.batch_id)} · 总行 {txt(uploadResult.total_rows)} · 新增 {txt(uploadResult.inserted_rows)} / 更新 {txt(uploadResult.updated_rows)} / 隔离 {txt(uploadResult.quarantined_rows)}</span>
-                </div>
-              )}
-            </section>
-
-            <section className="card cc-card" id="cc-quarantine">
-              <div className="cc-card-head">
-                <div><h3>异常数据隔离区</h3><p>修正后重新校验通过即写入主表。</p></div>
-                <span className="pill pill-warn">{boot.quarantine.pending_count} 条待处理</span>
-              </div>
-              <div className="tbl-wrap">
-                <table className="tbl cc-table">
-                  <thead><tr><th>发现时间</th><th>来源</th><th>对象</th><th>异常原因</th><th>状态</th><th>操作</th></tr></thead>
-                  <tbody>
-                    {boot.quarantine.items.length === 0 && (
-                      <tr><td colSpan={6} className="cc-empty">当前没有待处理的异常导入行</td></tr>
-                    )}
-                    {boot.quarantine.items.map((q) => (
-                      <tr key={txt(q.item_id)}>
-                        <td className="tnum">{txt(q.detected_at)}</td>
-                        <td>{txt(q.source_system)}</td>
-                        <td>{txt(q.entity)}</td>
-                        <td className="cc-issue-cell">{txt(q.issue)}</td>
-                        <td><span className={`pill ${txt(q.status) === '待处置' ? 'pill-warn' : 'pill-ok'}`}>{txt(q.status)}</span></td>
-                        <td>
-                          {txt(q.status) === '待处置' ? (
-                            <div className="cc-row-actions">
-                              <button type="button" className="btn btn-xs btn-primary" data-cc-fix={txt(q.item_id)} onClick={() => {
-                                const raw = (q.raw_fields as Dict) || {};
-                                const get = (keys: string[]) => { for (const k of keys) { if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') return String(raw[k]); } return ''; };
-                                setQuarantineFix({ item: q, fields: { sku_id: get(['SKU', 'sku_id', '商品编码', 'sku']), week_start: get(['周起始', '日期', 'date', 'week_start']), actual_qty: get(['销量', 'actual_qty', '数量', 'qty']), unit: get(['单位', 'unit']), channel: get(['渠道', 'channel']), warehouse_code: get(['仓库编码', '仓库', 'warehouse_code', 'warehouse']) } });
-                              }}>修正</button>
-                              <button type="button" className="btn btn-xs btn-ghost" onClick={() => apiPost(`/config-center/quarantine/${encodeURIComponent(txt(q.item_id))}/ignore`, { actor: currentUser.display_name }).then(() => { pushToast('ok', '已忽略'); load(); }).catch((e: Error) => pushToast('err', e.message))}>忽略</button>
-                            </div>
-                          ) : <span className="cc-muted">{txt(q.resolved_at)}</span>}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </>
-        )}
-
-        {tab === 'data' && getSub('data', 'import') === 'recon' && (
-          <section className="card cc-card">
-            <div className="cc-card-head">
-              <div><h3>ERP / WMS 每日账实对账</h3><p>差异超过 {boot.reconciliation.threshold_pct}% 触发熔断保护。</p></div>
-              <button type="button" className="btn btn-sm btn-primary" onClick={() => apiPost('/governance/reconciliation/run').then(() => { pushToast('ok', '已完成对账'); load(); }).catch((e: Error) => pushToast('err', e.message))}>立即对账</button>
-            </div>
-            <div className="cc-kpi-row cc-kpi-row-compact" style={{ marginBottom: 12 }}>
-              <div className="cc-kpi"><span>ERP 账面</span><strong>{fmtNum(num(boot.reconciliation.today.erp_qty), 0)}</strong><small> {_uom}</small></div>
-              <div className="cc-kpi"><span>WMS 实盘</span><strong>{fmtNum(num(boot.reconciliation.today.wms_qty), 0)}</strong><small> {_uom}</small></div>
-              <div className="cc-kpi"><span>差异率</span><strong>{txt(boot.reconciliation.today.diff_pct)}%</strong><small>{txt(boot.reconciliation.today.status)}</small></div>
-            </div>
-            <div className="tbl-wrap">
-              <table className="tbl cc-table">
-                <thead><tr><th>对账日</th><th>ERP</th><th>WMS</th><th>差异率</th><th>状态</th><th>说明</th></tr></thead>
-                <tbody>
-                  {boot.reconciliation.history.slice().reverse().map((r) => (
-                    <tr key={txt(r.recon_date)}><td className="tnum">{txt(r.recon_date)}</td><td className="tnum">{fmtNum(num(r.erp_qty), 0)}</td><td className="tnum">{fmtNum(num(r.wms_qty), 0)}</td><td className="tnum">{txt(r.diff_pct)}%</td><td><span className={`pill ${txt(r.status) === '熔断' ? 'pill-risk' : 'pill-ok'}`}>{txt(r.status)}</span></td><td className="cc-issue-cell">{txt(r.note)}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {tab === 'data' && getSub('data', 'import') === 'sources' && (
-          <section className="card cc-card">
-            <div className="tbl-wrap">
-              <table className="tbl cc-table">
-                <thead><tr><th>数据源</th><th>类型</th><th>接入方式</th><th>同步频率</th><th>状态</th></tr></thead>
-                <tbody>
-                  {boot.data_sources.map((d) => (
-                    <tr key={txt(d.source_name)}><td><strong>{txt(d.source_name)}</strong></td><td>{txt(d.source_type)}</td><td>{txt(d.mode)}</td><td>{txt(d.frequency)}</td><td><span className={`pill ${txt(d.status) === '正常' ? 'pill-ok' : 'pill-warn'}`}>{txt(d.status)}</span></td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {/* ==================== 7. 快照与审计 ==================== */}
-        {tab === 'audit' && getSub('audit', 'snapshots') === 'snapshots' && (
-          <section className="card cc-card">
-            <div className="cc-card-head">
-              <div><h3>安全快照</h3><p>可随时一键回滚至历史规则与计划状态。</p></div>
-              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'snapshot'} onClick={() => void createSnapshot()}>{busy === 'snapshot' ? '创建中…' : '+ 创建快照'}</button>
-            </div>
-            <div className="tbl-wrap">
-              <table className="tbl cc-table">
-                <thead><tr><th>快照号</th><th>域</th><th>说明</th><th>操作人</th><th>状态</th><th>时间</th><th /></tr></thead>
-                <tbody>
-                  {boot.snapshots.items.length === 0 && <tr><td colSpan={7} className="cc-empty">暂无安全快照</td></tr>}
-                  {boot.snapshots.items.map((sn) => (
-                    <tr key={txt(sn.snapshot_id)}>
-                      <td className="tnum"><strong>{txt(sn.snapshot_id)}</strong></td><td>{txt(sn.domain)}</td><td>{txt(sn.action_label)}</td><td>{['undefined', 'null', 'None', ''].includes(txt(sn.actor)) ? '系统' : txt(sn.actor)}</td>
-                      <td><span className={`pill ${txt(sn.status) === '可回滚' ? 'pill-ok' : 'pill-neutral'}`}>{txt(sn.status)}</span></td>
-                      <td className="tnum">{txt(sn.created_at).slice(0, 19)}</td>
-                      <td>{txt(sn.status) === '可回滚' && <button type="button" className="btn btn-xs btn-soft" disabled={busy === `snap-${txt(sn.snapshot_id)}`} onClick={() => void rollbackSnapshot(txt(sn.snapshot_id))}>一键回滚</button>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {tab === 'audit' && getSub('audit', 'snapshots') === 'changes' && (
-          <section className="card cc-card">
-            <div className="cc-cr-list">
-              {boot.change_requests.items.length === 0 && <div className="cc-empty">暂无变更审批单</div>}
-              {boot.change_requests.items.map((cr) => {
-                const diffs = Array.isArray(cr.diff) ? (cr.diff as Dict[]) : [];
-                return (
-                  <div key={txt(cr.cr_no)} className={`cc-cr-item ${txt(cr.status) === '待审批' ? 'pending' : ''}`} data-cc-cr={txt(cr.cr_no)}>
-                    <div className="cc-cr-head">
-                      <div>
-                        <strong className="tnum">{txt(cr.cr_no)}</strong>
-                        <span className={`pill ${txt(cr.status) === '待审批' ? 'pill-warn' : txt(cr.status) === '已批准' ? 'pill-ok' : 'pill-neutral'}`}>{txt(cr.status)}</span>
-                        <span className="cc-cr-scenario">{txt(cr.scenario)} · {txt(cr.actor)} · {txt(cr.created_at).slice(0, 19)}</span>
-                      </div>
-                      {txt(cr.status) === '待审批' && (
-                        <div className="cc-row-actions">
-                          <button type="button" className="btn btn-xs btn-primary" disabled={busy === `cr-${txt(cr.cr_no)}`} data-cc-approve-cr={txt(cr.cr_no)} onClick={() => void decideCr(txt(cr.cr_no), 'approve')}>批准生效</button>
-                          <button type="button" className="btn btn-xs btn-ghost" disabled={busy === `cr-${txt(cr.cr_no)}`} data-cc-reject-cr={txt(cr.cr_no)} onClick={() => void decideCr(txt(cr.cr_no), 'reject')}>驳回</button>
-                        </div>
-                      )}
-                    </div>
-                    {diffs.length > 0 && (
-                      <table className="tbl cc-table cc-diff-table">
-                        <thead><tr><th>字段</th><th>变更前</th><th>变更后</th></tr></thead>
-                        <tbody>
-                          {diffs.map((d, i) => <tr key={i}><td>{txt(d.label, txt(d.key))}</td><td className="cc-before">{txt(d.before)}</td><td className="cc-after">{txt(d.after)}</td></tr>)}
-                        </tbody>
-                      </table>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {tab === 'audit' && getSub('audit', 'snapshots') === 'logs' && (
-          <section className="card cc-card">
-            <div className="tbl-wrap">
-              <table className="tbl cc-table">
-                <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>变更前</th><th>变更后</th><th>状态</th></tr></thead>
-                <tbody>
-                  {(boot.audit_logs || []).map((a) => (
-                    <tr key={txt(a.id)}><td className="tnum">{txt(a.logged_at)}</td><td>{txt(a.actor)}</td><td><span className="pill pill-neutral">{txt(a.action_type)}</span></td><td>{txt(a.target_obj)}</td><td className="cc-issue-cell">{txt(a.before_val)}</td><td className="cc-issue-cell">{txt(a.after_val)}</td><td>{txt(a.approval_status)}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {/* ==================== 8. AI 与排障 ==================== */}
-        {tab === 'ai' && getSub('ai', 'llm') === 'llm' && (
-          <div className="cc-grid-2">
-            <section className="card cc-card">
-              <div className="cc-card-head">
-                <div><h3>大模型服务接入</h3><p>支持 OpenAI 兼容协议，密钥脱敏存储。</p></div>
-                <span className={`pill ${llm?.has_api_key ? 'pill-ok' : 'pill-warn'}`}>{llm?.has_api_key ? '已配置' : '待配置'}</span>
-              </div>
-              <div className="cc-form-grid">
-                <label>服务预设
-                  <select className="text-input" value={llmDraft.provider_preset} onChange={(e) => setLlmDraft((d) => ({ ...d, provider_preset: e.target.value }))}>
-                    {(llm?.presets || []).map((p, i) => { const code = txt(p.code || p.preset, `preset${i}`); return <option key={code} value={code}>{txt(p.name, code)}</option>; })}
-                    {(!llm?.presets || llm.presets.length === 0) && <option value="qwen">通义千问（兼容模式）</option>}
-                  </select>
-                </label>
-                <label>Base URL<input className="text-input" value={llmDraft.base_url} onChange={(e) => setLlmDraft((d) => ({ ...d, base_url: e.target.value }))} /></label>
-                <label>模型名称<input className="text-input" value={llmDraft.model} onChange={(e) => setLlmDraft((d) => ({ ...d, model: e.target.value }))} /></label>
-                <label>API Key（{llm?.api_key_masked || '未配置'}）<input className="text-input" type="password" placeholder="留空保留现有密钥" value={llmDraft.api_key} onChange={(e) => setLlmDraft((d) => ({ ...d, api_key: e.target.value }))} /></label>
-                <label>温度<input className="text-input tnum" type="number" step="0.05" value={llmDraft.temperature} onChange={(e) => setLlmDraft((d) => ({ ...d, temperature: e.target.value }))} /></label>
-                <label className="cc-check-label"><input type="checkbox" checked={llmDraft.enabled} onChange={(e) => setLlmDraft((d) => ({ ...d, enabled: e.target.checked }))} /> 启用模型服务</label>
-              </div>
-              <div className="cc-actions">
-                <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'llm'} onClick={() => void saveLlm()}>{busy === 'llm' ? '保存中…' : '保存配置'}</button>
-                <button type="button" className="btn btn-sm btn-soft" disabled={busy === 'llm-test'} onClick={() => void testLlm()}>{busy === 'llm-test' ? '测试中…' : '测试连通性'}</button>
-              </div>
-            </section>
-
-            <section className="card cc-card">
-              <div className="cc-card-head"><div><h3>外部系统连接器</h3><p>ERP / WMS / MES 接口运行状态。</p></div></div>
-              <div className="tbl-wrap">
-                <table className="tbl cc-table">
-                  <thead><tr><th>名称</th><th>系统</th><th>方向</th><th>状态</th><th>上次同步</th></tr></thead>
-                  <tbody>
-                    {connectors.length === 0 && <tr><td colSpan={5} className="cc-empty">暂无外部连接器</td></tr>}
-                    {connectors.map((c) => (
-                      <tr key={c.connector_id}><td><strong>{c.name}</strong></td><td>{c.system_type}</td><td>{c.direction}</td><td><span className={`pill ${c.last_status.includes('失败') ? 'pill-risk' : c.is_enabled ? 'pill-ok' : 'pill-neutral'}`}>{c.is_enabled ? c.last_status : '已停用'}</span></td><td className="tnum">{c.last_sync_at || '—'}</td></tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </div>
-        )}
-
-        {tab === 'ai' && getSub('ai', 'llm') === 'trace' && (
-          <section className="card cc-card">
-            <div className="cc-card-head">
-              <div><h3>AI 执行证据链</h3><p>查看每次 AI 问答、清洗与排产诊断的输入、工具调用、成本与反馈。</p></div>
-              <div className="cc-row-actions">
-                <button type="button" className="btn btn-sm btn-soft" disabled={busy === 'cleaning'} onClick={() => void runCleaningDiag()}>{busy === 'cleaning' ? '诊断中…' : '清洗诊断'}</button>
-                <button type="button" className="btn btn-sm btn-soft" disabled={busy === 'apsdiag'} onClick={() => void runApsDiag()}>{busy === 'apsdiag' ? '诊断中…' : '排产诊断'}</button>
-              </div>
-            </div>
-            <div className="cc-trace-ask">
-              <input className="text-input" placeholder="输入业务问题测试 AI 证据链…" value={askText} onChange={(e) => setAskText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && busy !== 'ask') void askAi(); }} data-cc-ask-input="1" />
-              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'ask'} onClick={() => void askAi()} data-cc-ask-btn="1">{busy === 'ask' ? '执行中…' : '执行测试'}</button>
-            </div>
-            <div className="cc-filter-row">
-              <label>状态
-                <select className="text-input" value={traceFilter.status} onChange={(e) => setTraceFilter((f) => ({ ...f, status: e.target.value }))} data-cc-trace-status>
-                  <option value="all">全部</option><option value="ok">成功</option><option value="error">失败</option>
-                </select>
-              </label>
-              <label>模块
-                <select className="text-input" value={traceFilter.module} onChange={(e) => setTraceFilter((f) => ({ ...f, module: e.target.value }))} data-cc-trace-module>
-                  {(() => {
-                    const seen = new Set<string>(MODULE_OPTIONS.map((m) => m.value));
-                    const extra = Object.keys(traceModuleCounts).filter((k) => !seen.has(k)).map((k) => ({ value: k, label: traceModuleLabels[k] || k }));
-                    return [...MODULE_OPTIONS, ...extra].map((m) => {
-                      const cnt = m.value === 'all' ? Object.values(traceModuleCounts).reduce((a, b) => a + b, 0) : traceModuleCounts[m.value];
-                      return <option key={m.value} value={m.value}>{m.label}{cnt !== undefined && cnt > 0 ? ` (${cnt})` : ''}</option>;
-                    });
-                  })()}
-                </select>
-              </label>
-              <button type="button" className="btn btn-sm btn-soft" onClick={() => loadTraces()}>刷新</button>
-            </div>
-            <div className="tbl-wrap">
-              <table className="tbl cc-table">
-                <thead><tr><th>时间</th><th>模块</th><th>任务</th><th>模型</th><th>状态</th><th>耗时</th><th>Token / 成本</th><th>反馈</th><th /></tr></thead>
-                <tbody>
-                  {traces.length === 0 && <tr><td colSpan={9} className="cc-empty">暂无执行记录</td></tr>}
-                  {traces.map((t) => (
-                    <tr key={t.trace_id} className="cc-trace-row" data-cc-trace-row={t.trace_id} onClick={() => void openTrace(t.trace_id)}>
-                      <td className="tnum">{t.started_at}</td>
-                      <td><span className="pill pill-neutral">{t.module_label}</span></td>
-                      <td className="cc-issue-cell">{t.title}</td>
-                      <td className="cc-muted">{t.model || t.mode || '—'}</td>
-                      <td><span className={`pill ${t.status === 'error' ? 'pill-risk' : 'pill-ok'}`}>{t.status === 'error' ? '失败' : '成功'}</span></td>
-                      <td className="tnum">{t.total_ms}ms</td>
-                      <td className="tnum">{t.tokens.in}/{t.tokens.out}{(t.estimated_cost_yuan ?? 0) > 0 ? <span className="cc-muted"> · ¥{Number(t.estimated_cost_yuan).toFixed(4)}</span> : null}</td>
-                      <td>{t.feedback ? <span className={`pill ${t.feedback.rating === 'up' ? 'pill-ok' : 'pill-risk'}`}>{t.feedback.rating === 'up' ? '👍 有帮助' : '👎 有偏差'}</span> : <span className="cc-muted">—</span>}</td>
-                      <td><button type="button" className="btn btn-xs btn-soft" data-cc-open-trace={t.trace_id} onClick={(e) => { e.stopPropagation(); void openTrace(t.trace_id); }}>详情</button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {tab === 'ai' && getSub('ai', 'llm') === 'models' && (
-          <section className="card cc-card">
-            <div className="cc-card-head"><div><h3>预测模型候选池（{boot.models.length} 个）</h3></div></div>
-            <div className="tbl-wrap">
-              <table className="tbl cc-table">
-                <thead><tr><th>模型</th><th>类型</th><th>回测 <TermTip term="WAPE" label="WAPE" /></th><th>状态</th><th>适用品类</th></tr></thead>
-                <tbody>
-                  {boot.models.map((m, i) => (
-                    <tr key={i}><td><strong>{txt(m.model_name || m.name || m.model_id)}</strong></td><td>{txt(m.model_type || m.family)}</td><td className="tnum">{fmtNum(num(m.backtest_wape), 2)}%</td><td>{txt(m.status || m.verdict)}</td><td>{txt(m.applicable_categories || m.category || '—')}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div style={{ marginTop: 14 }}><FactorStudioPanel /></div>
-          </section>
-        )}
+        <ConfigDataAuditAiTabs
+          tab={tab}
+          subTab={tab === 'data' ? getSub('data', 'import') : tab === 'audit' ? getSub('audit', 'snapshots') : tab === 'ai' ? getSub('ai', 'llm') : ''}
+          boot={boot}
+          uom={_uom}
+          busy={busy}
+          currentUserDisplayName={currentUser.display_name}
+          uploadResult={uploadResult}
+          onUpload={(f) => { void handleUpload(f); }}
+          setQuarantineFix={setQuarantineFix}
+          onReload={load}
+          pushToast={pushToast}
+          onCreateSnapshot={() => { void createSnapshot(); }}
+          onRollbackSnapshot={(id) => { void rollbackSnapshot(id); }}
+          onDecideCr={(crNo, action) => { void decideCr(crNo, action); }}
+          llm={llm}
+          llmDraft={llmDraft}
+          setLlmDraft={setLlmDraft}
+          onSaveLlm={() => { void saveLlm(); }}
+          onTestLlm={() => { void testLlm(); }}
+          connectors={connectors}
+          onRunCleaningDiag={() => { void runCleaningDiag(); }}
+          onRunApsDiag={() => { void runApsDiag(); }}
+          askText={askText}
+          setAskText={setAskText}
+          onAskAi={() => { void askAi(); }}
+          traceFilter={traceFilter}
+          setTraceFilter={setTraceFilter}
+          traceModuleCounts={traceModuleCounts}
+          traceModuleLabels={traceModuleLabels}
+          onLoadTraces={() => loadTraces()}
+          traces={traces}
+          onOpenTrace={(traceId) => { void openTrace(traceId); }}
+        />
       </div>
 
-      {/* 产线编辑抽屉/弹窗（2 级交互） */}
-      {lineModal && (
-        <div className="cc-drawer-mask" onClick={() => setLineModal(null)}>
-          <div className="cc-drawer" onClick={(e) => e.stopPropagation()} data-cc-line-modal="1">
-            <div className="cc-drawer-head"><h3>{txt(lineModal.line_code) ? `编辑产线 ${txt(lineModal.line_code)}` : '新增产线'}</h3><button type="button" className="btn btn-xs btn-ghost" onClick={() => setLineModal(null)}>关闭</button></div>
-            <div className="cc-form-grid">
-              <label>产线名称<input className="text-input" value={txt(lineModal.line_name)} onChange={(e) => setLineModal((m) => (m ? { ...m, line_name: e.target.value } : m))} /></label>
-              <label>所属工厂<select className="text-input" value={txt(lineModal.factory_code)} onChange={(e) => setLineModal((m) => (m ? { ...m, factory_code: e.target.value } : m))}>{boot.master.factories.map((f) => <option key={txt(f.factory_code)} value={txt(f.factory_code)}>{txt(f.factory_code)} · {txt(f.factory_name)}</option>)}</select></label>
-              <label>品类<input className="text-input" value={txt(lineModal.category)} onChange={(e) => setLineModal((m) => (m ? { ...m, category: e.target.value } : m))} /></label>
-              <label>班次说明<input className="text-input" value={txt(lineModal.shift_text)} onChange={(e) => setLineModal((m) => (m ? { ...m, shift_text: e.target.value } : m))} /></label>
-              <label>每周工作日<input className="text-input tnum" type="number" min={1} max={7} value={txt(lineModal.workdays_per_wk)} onChange={(e) => setLineModal((m) => (m ? { ...m, workdays_per_wk: e.target.value } : m))} /></label>
-              <label>每日工时(h)<input className="text-input tnum" type="number" step="0.5" value={txt(lineModal.hours_per_day)} onChange={(e) => setLineModal((m) => (m ? { ...m, hours_per_day: e.target.value } : m))} /></label>
-              <label>标准节拍({_rateUom})<input className="text-input tnum" type="number" step="0.1" value={txt(lineModal.net_rate)} onChange={(e) => setLineModal((m) => (m ? { ...m, net_rate: e.target.value } : m))} /></label>
-              <label>换线时长(min)<input className="text-input tnum" type="number" value={txt(lineModal.changeover_min)} onChange={(e) => setLineModal((m) => (m ? { ...m, changeover_min: e.target.value } : m))} /></label>
-              <label>状态<select className="text-input" value={txt(lineModal.status, '启用')} onChange={(e) => setLineModal((m) => (m ? { ...m, status: e.target.value } : m))}><option value="启用">启用</option><option value="停用">停用</option></select></label>
-              <label>备注<input className="text-input" value={txt(lineModal.notes)} onChange={(e) => setLineModal((m) => (m ? { ...m, notes: e.target.value } : m))} /></label>
-            </div>
-            <div className="cc-actions"><button type="button" className="btn btn-sm btn-primary" disabled={busy === 'line'} onClick={() => void saveLineModal()} data-cc-save-line="1">{busy === 'line' ? '保存中…' : '保存产线'}</button></div>
-          </div>
-        </div>
-      )}
-
-      {shiftModal && (
-        <div className="cc-drawer-mask" onClick={() => setShiftModal(null)}>
-          <div className="cc-drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="cc-drawer-head"><h3>{txt(shiftModal.id) ? '编辑班次/日历' : '新增班次/日历'}</h3><button type="button" className="btn btn-xs btn-ghost" onClick={() => setShiftModal(null)}>关闭</button></div>
-            <div className="cc-form-grid">
-              <label>类型<select className="text-input" value={txt(shiftModal.item_type, '班次')} onChange={(e) => setShiftModal((m) => (m ? { ...m, item_type: e.target.value } : m))}><option value="班次">班次</option><option value="日历例外">日历例外</option></select></label>
-              <label>名称<input className="text-input" value={txt(shiftModal.name)} onChange={(e) => setShiftModal((m) => (m ? { ...m, name: e.target.value } : m))} /></label>
-              <label>时间/时长<input className="text-input" value={txt(shiftModal.time_span)} onChange={(e) => setShiftModal((m) => (m ? { ...m, time_span: e.target.value } : m))} /></label>
-              <label>适用范围<input className="text-input" value={txt(shiftModal.scope)} onChange={(e) => setShiftModal((m) => (m ? { ...m, scope: e.target.value } : m))} /></label>
-              <label>是否可加班<select className="text-input" value={txt(shiftModal.overtime_ok, '否')} onChange={(e) => setShiftModal((m) => (m ? { ...m, overtime_ok: e.target.value } : m))}><option value="是">是</option><option value="否">否</option></select></label>
-              <label>状态<input className="text-input" value={txt(shiftModal.status)} onChange={(e) => setShiftModal((m) => (m ? { ...m, status: e.target.value } : m))} /></label>
-              <label>备注<input className="text-input" value={txt(shiftModal.notes)} onChange={(e) => setShiftModal((m) => (m ? { ...m, notes: e.target.value } : m))} /></label>
-            </div>
-            <div className="cc-actions"><button type="button" className="btn btn-sm btn-primary" disabled={busy === 'shift'} onClick={() => void saveShiftModal()}>保存</button></div>
-          </div>
-        </div>
-      )}
-
-      {downModal && (
-        <div className="cc-drawer-mask" onClick={() => setDownModal(null)}>
-          <div className="cc-drawer" onClick={(e) => e.stopPropagation()} data-cc-downtime-modal="1">
-            <div className="cc-drawer-head"><h3>{txt(downModal.id) ? `编辑停机 #${txt(downModal.id)}` : '新增停机维护'}</h3><button type="button" className="btn btn-xs btn-ghost" onClick={() => setDownModal(null)}>关闭</button></div>
-            <div className="cc-form-grid">
-              <label>产线<select className="text-input" value={txt(downModal.line_code)} onChange={(e) => setDownModal((m) => (m ? { ...m, line_code: e.target.value } : m))}><option value="ALL">全部产线</option>{sortedLines.map((l) => <option key={txt(l.line_code)} value={txt(l.line_code)}>{txt(l.line_name).startsWith(txt(l.line_code)) ? txt(l.line_name) : `${txt(l.line_code)} ${txt(l.line_name)}`}</option>)}</select></label>
-              <label>停机类型<input className="text-input" value={txt(downModal.down_type)} onChange={(e) => setDownModal((m) => (m ? { ...m, down_type: e.target.value } : m))} /></label>
-              <label>开始日期<input className="text-input" type="date" value={txt(downModal.start_date)} onChange={(e) => setDownModal((m) => (m ? { ...m, start_date: e.target.value } : m))} /></label>
-              <label>结束日期<input className="text-input" type="date" value={txt(downModal.end_date)} onChange={(e) => setDownModal((m) => (m ? { ...m, end_date: e.target.value } : m))} /></label>
-              <label>影响工时(h)<input className="text-input tnum" type="number" step="0.5" value={txt(downModal.impact_h)} onChange={(e) => setDownModal((m) => (m ? { ...m, impact_h: e.target.value } : m))} /></label>
-              <label>事件类别<select className="text-input" value={txt(downModal.event_category, 'PM')} onChange={(e) => setDownModal((m) => (m ? { ...m, event_category: e.target.value } : m))}><option value="PM">PM 计划检修</option><option value="BD">BD 突发故障</option><option value="PdM">PdM 预测预警</option></select></label>
-              <label>原因<input className="text-input" value={txt(downModal.reason)} onChange={(e) => setDownModal((m) => (m ? { ...m, reason: e.target.value } : m))} /></label>
-              <label>审批人<input className="text-input" value={txt(downModal.approver)} onChange={(e) => setDownModal((m) => (m ? { ...m, approver: e.target.value } : m))} /></label>
-            </div>
-            <div className="cc-actions"><button type="button" className="btn btn-sm btn-primary" disabled={busy === 'downtime'} onClick={() => void saveDowntimeModal()} data-cc-save-downtime="1">{busy === 'downtime' ? '保存中…' : '保存停机'}</button></div>
-          </div>
-        </div>
-      )}
-
-      {quarantineFix && (
-        <div className="cc-drawer-mask" onClick={() => setQuarantineFix(null)}>
-          <div className="cc-drawer" onClick={(e) => e.stopPropagation()} data-cc-qfix-modal="1">
-            <div className="cc-drawer-head"><h3>修正异常行 {txt(quarantineFix.item.item_id)}</h3><button type="button" className="btn btn-xs btn-ghost" onClick={() => setQuarantineFix(null)}>关闭</button></div>
-            <p className="cc-drawer-desc">异常原因：{txt(quarantineFix.item.issue)}。修正后提交会重新校验并真实写入销量主表。</p>
-            <div className="cc-form-grid">
-              <label>SKU 编码<input className="text-input" value={quarantineFix.fields.sku_id} onChange={(e) => setQuarantineFix((m) => (m ? { ...m, fields: { ...m.fields, sku_id: e.target.value } } : m))} /></label>
-              <label>周起始/日期<input className="text-input" value={quarantineFix.fields.week_start} onChange={(e) => setQuarantineFix((m) => (m ? { ...m, fields: { ...m.fields, week_start: e.target.value } } : m))} /></label>
-              <label>销量<input className="text-input" value={quarantineFix.fields.actual_qty} onChange={(e) => setQuarantineFix((m) => (m ? { ...m, fields: { ...m.fields, actual_qty: e.target.value } } : m))} /></label>
-              <label>单位<input className="text-input" value={quarantineFix.fields.unit} onChange={(e) => setQuarantineFix((m) => (m ? { ...m, fields: { ...m.fields, unit: e.target.value } } : m))} /></label>
-              <label>渠道<input className="text-input" value={quarantineFix.fields.channel} onChange={(e) => setQuarantineFix((m) => (m ? { ...m, fields: { ...m.fields, channel: e.target.value } } : m))} /></label>
-              <label>仓库编码<input className="text-input" value={quarantineFix.fields.warehouse_code} onChange={(e) => setQuarantineFix((m) => (m ? { ...m, fields: { ...m.fields, warehouse_code: e.target.value } } : m))} /></label>
-            </div>
-            <div className="cc-actions">
-              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'qfix'} onClick={() => void submitQuarantineFix()} data-cc-submit-qfix="1">{busy === 'qfix' ? '校验并写入中…' : '校验通过并写回主表'}</button>
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setQuarantineFix(null)}>取消</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {traceDetail && (
-        <div className="cc-drawer-mask" onClick={() => setTraceDetail(null)}>
-          <div className="cc-drawer cc-drawer-wide" onClick={(e) => e.stopPropagation()} data-cc-trace-detail="1">
-            <div className="cc-drawer-head">
-              <div>
-                <h3>执行证据链 · {traceDetail.trace_id}</h3>
-                <div className="cc-muted">
-                  {traceDetail.module_label} · {traceDetail.started_at} · 状态 {traceDetail.status === 'error' ? '失败' : '成功'} · 总耗时 {traceDetail.total_ms}ms · Token {traceDetail.tokens.in}↑/{traceDetail.tokens.out}↓（共 {traceDetail.tokens.total ?? (traceDetail.tokens.in + traceDetail.tokens.out)}） · 估算成本 ¥{Number(traceDetail.estimated_cost_yuan ?? 0).toFixed(4)} · 模型 {traceDetail.model || traceDetail.mode || '—'}
-                </div>
-              </div>
-              <button type="button" className="btn btn-xs btn-ghost" onClick={() => setTraceDetail(null)}>关闭</button>
-            </div>
-            <div className="cc-evidence-block">
-              <h4>1. 输入上下文</h4>
-              <div className="cc-evidence-q">{traceDetail.question || '（无用户提问，为系统任务触发）'}</div>
-              {Boolean(traceDetail.context) && Object.keys(traceDetail.context as Dict).length > 0 && <pre className="cc-pre">{pretty(traceDetail.context, 1600)}</pre>}
-            </div>
-            <div className="cc-evidence-block">
-              <h4>2. 执行步骤（{traceDetail.steps.length} 步）</h4>
-              {traceDetail.steps.map((st) => (
-                <div key={st.step_index} className={`cc-step ${st.status === 'error' ? 'err' : ''}`}>
-                  <div className="cc-step-head">
-                    <strong>#{st.step_index} [{st.span_kind}] {st.name}</strong>
-                    <span className={`pill ${st.status === 'error' ? 'pill-risk' : 'pill-ok'}`}>{st.status === 'error' ? '失败' : '成功'}</span>
-                    <span className="cc-muted tnum">
-                      {st.elapsed_ms}ms ({st.duration_pct ?? (traceDetail.total_ms > 0 ? Math.round((st.elapsed_ms / traceDetail.total_ms) * 1000) / 10 : 0)}%) · {st.started_at}
-                    </span>
-                  </div>
-                  <div style={{ height: 4, background: 'rgba(148,163,184,0.2)', borderRadius: 4, margin: '4px 0 8px', overflow: 'hidden' }}>
-                    <div
-                      style={{
-                        height: '100%',
-                        width: `${Math.min(100, Math.max(2, Number(st.duration_pct ?? (traceDetail.total_ms > 0 ? (st.elapsed_ms / traceDetail.total_ms) * 100 : 0))))}%`,
-                        background: st.status === 'error' ? '#ef4444' : '#3b82f6',
-                        borderRadius: 4,
-                      }}
-                    />
-                  </div>
-                  <div className="cc-step-grid">
-                    <div><label>入参 / 输入</label><pre className="cc-pre">{pretty(st.input, 2600)}</pre></div>
-                    <div><label>输出 / 召回数据</label><pre className="cc-pre">{pretty(st.output || st.data_recalled, 4200)}</pre></div>
-                  </div>
-                  {(st.citations.length > 0 || st.rules.length > 0) && (
-                    <div className="cc-step-cites">
-                      {st.citations.map((c, i) => <span key={i} className="pill pill-neutral">引用 {txt(c.label || c.route || c)}</span>)}
-                      {st.rules.map((r, i) => <span key={`r${i}`} className="pill pill-brand">{txt(r.rule_id || r.label)}：{txt(r.detail || r.label)}</span>)}
-                    </div>
-                  )}
-                  {st.error && <div className="cc-error-box"><strong>错误：</strong>{st.error}{st.error_stack && <pre className="cc-pre">{st.error_stack}</pre>}</div>}
-                </div>
-              ))}
-            </div>
-            <div className="cc-evidence-block">
-              <h4>3. 最终输出 / 决策依据</h4>
-              <pre className="cc-pre cc-final-answer" data-cc-final-answer="1">{(traceDetail.final_answer || '（该任务无自然语言输出，详见上方步骤输出）').replace(/^#{1,6}\s*/gm, '').replace(/\*\*/g, '')}</pre>
-              {traceDetail.citations.length > 0 && (
-                <div className="cc-step-cites">
-                  {traceDetail.citations.map((c, i) => <span key={i} className="pill pill-neutral">{txt(c.label || c.route)}</span>)}
-                </div>
-              )}
-              {traceDetail.error && <div className="cc-error-box"><strong>异常摘要：</strong>{traceDetail.error}{traceDetail.error_stack && <pre className="cc-pre">{traceDetail.error_stack}</pre>}</div>}
-            </div>
-            <div className="cc-evidence-block" data-cc-trace-feedback="1">
-              <h4>4. 业务员反馈标注（持续优化 AI 决策质量）</h4>
-              <div className="cc-inline-form" style={{ alignItems: 'center' }}>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${fbRating === 'up' ? 'btn-primary' : 'btn-soft'}`}
-                  disabled={fbSaving}
-                  onClick={() => void saveTraceFeedback('up')}
-                  data-cc-fb-up="1"
-                >
-                  👍 有帮助
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${fbRating === 'down' ? 'btn-danger' : 'btn-soft'}`}
-                  disabled={fbSaving}
-                  onClick={() => void saveTraceFeedback('down')}
-                  data-cc-fb-down="1"
-                >
-                  👎 有偏差
-                </button>
-                <input
-                  className="text-input"
-                  style={{ flex: 1, minWidth: 220 }}
-                  placeholder="补充反馈备注（如：缺料替代推荐准确 / 换线耗时估算偏低）"
-                  value={fbComment}
-                  onChange={(e) => setFbComment(e.target.value)}
-                  data-cc-fb-comment="1"
-                />
-                {traceDetail.feedback?.updated_at && (
-                  <span className="cc-muted">已标注 · {traceDetail.feedback.updated_at}</span>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfigModals
+        factories={boot.master.factories}
+        sortedLines={sortedLines}
+        rateUom={_rateUom}
+        busy={busy}
+        lineModal={lineModal}
+        setLineModal={setLineModal}
+        onSaveLineModal={() => { void saveLineModal(); }}
+        shiftModal={shiftModal}
+        setShiftModal={setShiftModal}
+        onSaveShiftModal={() => { void saveShiftModal(); }}
+        downModal={downModal}
+        setDownModal={setDownModal}
+        onSaveDowntimeModal={() => { void saveDowntimeModal(); }}
+        quarantineFix={quarantineFix}
+        setQuarantineFix={setQuarantineFix}
+        onSubmitQuarantineFix={() => { void submitQuarantineFix(); }}
+        traceDetail={traceDetail}
+        setTraceDetail={setTraceDetail}
+        fbRating={fbRating}
+        fbComment={fbComment}
+        setFbComment={setFbComment}
+        fbSaving={fbSaving}
+        onSaveTraceFeedback={(rating) => { void saveTraceFeedback(rating); }}
+      />
     </div>
   );
 }

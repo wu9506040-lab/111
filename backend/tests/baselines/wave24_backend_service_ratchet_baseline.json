@@ -1,15 +1,15 @@
 {
-  "wave": "Wave 30 - Extract aps_v3_operations (aps.py -663) & aps_closed_loop_boards (aps_closed_loop.py -675)",
+  "wave": "Wave 31 - Zero >2,000-line backend services: extract aps_order_mutations, sop_mps_and_safety_stock, aps_wo_mutations, core_loop_execution, cockpit_helpers",
   "new_service_max_lines": 1800,
   "service_line_ceilings": {
-    "sop.py": 2357,
-    "aps.py": 2580,
-    "aps_closed_loop.py": 2220,
+    "sop.py": 1899,
+    "aps.py": 1754,
+    "aps_closed_loop.py": 1658,
     "forecasting.py": 1541,
     "consensus.py": 1979,
     "sandbox_engine.py": 1765,
-    "core_loop.py": 2137,
-    "cockpit.py": 2083,
+    "core_loop.py": 1348,
+    "cockpit.py": 1780,
     "config_center.py": 1891,
     "weather.py": 1855,
     "ingestion.py": 1837,
@@ -36,6 +36,11 @@
     "sandbox_ops_executor.py": 849,
     "forecasting_simulation.py": 977,
     "aps_v3_operations.py": 806,
-    "aps_closed_loop_boards.py": 864
+    "aps_closed_loop_boards.py": 864,
+    "aps_order_mutations.py": 951,
+    "sop_mps_and_safety_stock.py": 560,
+    "aps_wo_mutations.py": 804,
+    "core_loop_execution.py": 985,
+    "cockpit_helpers.py": 358
   }
 }

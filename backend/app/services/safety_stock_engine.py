@@ -47,13 +47,9 @@ def _as_of_date(conn: sqlite3.Connection, as_of: str | None = None) -> date:
             return date.fromisoformat(str(as_of)[:10])
         except ValueError:
             pass
-    from backend.app.db.connection import get_as_of_date
+    from backend.app.db.connection import get_as_of_date_obj
 
-    try:
-        return date.fromisoformat(get_as_of_date(conn)[:10])
-    except ValueError as exc:
-        _LOG.warning("invalid enterprise_config.as_of_date in safety_stock_engine: %s", exc)
-        return date.today()
+    return get_as_of_date_obj(conn)
 
 
 from backend.app.core.utils import load_policy_dict as _load_policy
@@ -102,7 +98,9 @@ def upsert_event_calendar(
     if not ev_name:
         raise ValueError("event_name 不能为空")
     if not ev_id:
-        ev_id = f"EV-CUST-{int(date.today().strftime('%Y%m%d'))}-{abs(hash(ev_name)) % 10000:04d}"
+        import hashlib
+
+        ev_id = f"EV-CUST-{_as_of_date(conn).strftime('%Y%m%d')}-{hashlib.sha1(ev_name.encode('utf-8')).hexdigest()[:6].upper()}"
     ev_type = str(payload.get("event_type") or "custom").strip() or "custom"
     start_date = str(payload.get("start_date") or _as_of_date(conn).isoformat())[:10]
     end_date = str(payload.get("end_date") or start_date)[:10]

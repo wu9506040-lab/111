@@ -13,6 +13,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
+from backend.app.db.connection import now_iso
 from backend.app.services import forecasting
 
 _LOG = logging.getLogger(__name__)
@@ -26,12 +27,15 @@ def _anchor_monday(conn: sqlite3.Connection) -> date:
             return d - timedelta(days=d.weekday())
         except ValueError:
             pass
-    today = date.today()
+    from backend.app.db.connection import get_as_of_date_obj
+
+    today = get_as_of_date_obj(conn)
     return today - timedelta(days=today.weekday())
 
 
 def _current_monday() -> str:
-    today = date.today()
+    from backend.app.db.connection import get_as_of_date_obj
+    today = get_as_of_date_obj(conn)
     return (today - timedelta(days=today.weekday())).isoformat()
 
 
@@ -204,7 +208,7 @@ def ensure_commercial_seed(conn: sqlite3.Connection, *, force_demo_seed: bool = 
     for key, val in targets:
         conn.execute(
             "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) ON CONFLICT(k) DO NOTHING",
-            (key, val, date.today().isoformat()),
+            (key, val, now_iso()[:10]),
         )
 
 
@@ -1242,7 +1246,7 @@ def upsert_consensus(
 
     ver = forecasting._resolve_version(conn, version)
     sid = (sku_id or "ALL").strip()
-    now = date.today().isoformat()
+    now = now_iso()[:10]
     _ensure_consensus_edit_log(conn)
 
     if dry_run:
@@ -1493,7 +1497,7 @@ def revert_consensus_change(conn: sqlite3.Connection, *, log_id: str, actor: str
         if str(row["before_mode"]) == "override" and row["before_qty"] is not None:
             conn.execute(
                 "UPDATE sku_consensus_overrides SET override_qty = ?, updated_by = ?, updated_at = ? WHERE version = ? AND week_start = ? AND sku_id = ?",
-                (float(row["before_qty"]), actor, date.today().isoformat(), ver, ws, sid),
+                (float(row["before_qty"]), actor, now_iso()[:10], ver, ws, sid),
             )
         else:
             conn.execute("DELETE FROM sku_consensus_overrides WHERE version = ? AND week_start = ? AND sku_id = ?", (ver, ws, sid))
@@ -1501,7 +1505,7 @@ def revert_consensus_change(conn: sqlite3.Connection, *, log_id: str, actor: str
         if str(row["before_mode"]) == "override" and row["before_qty"] is not None:
             conn.execute(
                 "UPDATE sop_consensus SET consensus_qty = ?, updated_by = ?, updated_at = ? WHERE version = ? AND week_start = ? AND sku_id = 'ALL'",
-                (float(row["before_qty"]), actor, date.today().isoformat(), ver, ws),
+                (float(row["before_qty"]), actor, now_iso()[:10], ver, ws),
             )
         else:
             conn.execute("DELETE FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'", (ver, ws))
@@ -1570,7 +1574,7 @@ def bulk_adjust_demand(
     )
 
     factor = 1.0 + pct_val / 100.0
-    now = date.today().isoformat()
+    now = now_iso()[:10]
     affected_skus: set[str] = set()
     delta_total = 0.0
     for r in weekly:
@@ -1854,7 +1858,7 @@ def apply_promo_batch(
     )
 
     weekly = forecasting.get_three_layer_weekly_rows(conn, version=ver, factory=factory)
-    now = date.today().isoformat()
+    now = now_iso()[:10]
     for r in weekly:
         sid = str(r["sku_id"])
         ws = str(r["week_start"])
@@ -1946,7 +1950,7 @@ def split_consensus(
     wh_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in wh_rows:
         wh_by_sku[str(r["sku_id"])].append(dict(r))
-    now = date.today().isoformat()
+    now = now_iso()[:10]
     out: list[dict[str, Any]] = []
     allocated = 0.0
     items = sorted(by_sku.items())
@@ -1989,7 +1993,8 @@ def publish_to_mps(
     if not chosen:
         raise ValueError("没有可提交的共识周次")
     total = round(sum(float(m["consensus_qty"]) for m in chosen), 1)
-    today = date.today()
+    from backend.app.db.connection import get_as_of_date_obj
+    today = get_as_of_date_obj(conn)
     seq = int(conn.execute("SELECT COUNT(*) AS c FROM sop_publish_log WHERE published_at LIKE ?", (f"{today.isoformat()}%",)).fetchone()["c"]) + 1
     receipt = f"MPS-{today.strftime('%Y%m%d')}-{seq:02d}"
     conn.execute(
@@ -2019,7 +2024,7 @@ def _set_kv(conn: sqlite3.Connection, key: str, val: str) -> None:
     conn.execute(
         "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) "
         "ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at",
-        (key, val, date.today().isoformat()),
+        (key, val, now_iso()[:10]),
     )
 
 
@@ -2606,7 +2611,7 @@ def generate_work_orders_from_demand(
         str(r["line_code"]): dict(r)
         for r in conn.execute("SELECT line_code, line_name, net_rate, factory_code FROM production_lines").fetchall()
     }
-    ts = date.today().isoformat()
+    ts = now_iso()[:10]
     created_pool: list[dict[str, Any]] = []
     synced_wo_cnt = 0
     created_semi_wos: list[str] = []
@@ -2965,7 +2970,7 @@ def update_forecast_config(
             try:
                 hist_dates.append(_date.fromisoformat(str(r["week_start"])[:10]))
             except ValueError:
-                hist_dates.append(_date.today())
+                hist_dates.append(_anchor_monday(conn))
         y_arr = np.array(series_vals, dtype=float)
         if enable_outlier_3sigma and len(y_arr) >= 6:
             mu = float(np.mean(y_arr))
@@ -2985,7 +2990,7 @@ def update_forecast_config(
             try:
                 future_dates.append(_date.fromisoformat(str(fbr["week_start"])[:10]))
             except ValueError:
-                future_dates.append(_date.today())
+                future_dates.append(_anchor_monday(conn))
         # 完整流水线：历史日期 + 未来日期 + 同品类类比曲线一起传入模型，避免无参照扁平线
         preds = forecasting._forecast_with_model(
             y_arr,

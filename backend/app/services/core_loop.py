@@ -513,8 +513,8 @@ def upsert_sku_routing(conn: sqlite3.Connection, sku_id: str, payload: dict[str,
         rate = line_rate_map.get(str(wo["line_code"]), last_rate)
         qty = float(wo["plan_qty"] or 0.0)
         conn.execute("UPDATE work_orders SET plan_hours = ?, net_rate = ? WHERE mo_id = ?", (round(max(0.5, qty / max(rate, 1.0)), 2), rate, str(wo["mo_id"])))
-    conn.execute("DELETE FROM active_aps_meta")
-    conn.execute("DELETE FROM active_aps_schedule")
+    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+    invalidate_active_schedule(conn, reason="core_loop.py")
     append_audit(
         conn, actor=actor, action_type="配置SKU工艺路线与节拍", target_obj=sid,
         before_val=f"{len(old_rows)} 道工序", after_val=f"{len(ops)} 道工序 / 主产线 {last_line}",
@@ -552,8 +552,8 @@ def upsert_asymmetric_changeover(conn: sqlite3.Connection, payload: dict[str, An
             "INSERT INTO sku_changeover_matrix (line_code, from_tag, to_tag, duration_min, needs_cip, notes) VALUES (?,?,?,?,?,?)",
             (line_code, from_tag, to_tag, round(dur, 1), cip, str(payload.get("notes") or "")),
         )
-    conn.execute("DELETE FROM active_aps_meta")
-    conn.execute("DELETE FROM active_aps_schedule")
+    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+    invalidate_active_schedule(conn, reason="core_loop.py")
     append_audit(
         conn, actor=actor, action_type="配置非对称换线/CIP矩阵", target_obj=f"{line_code} {from_tag}→{to_tag}",
         before_val="—", after_val=f"{dur:g} 分钟 · CIP={bool(cip)}", approval_status="已生效",
@@ -614,8 +614,8 @@ def upsert_bom_config(conn: sqlite3.Connection, sku_id: str, payload: dict[str, 
                 "INSERT INTO materials (material_id, material_name, unit, supplier, lead_time_days) VALUES (?,?,?,'待补全',7) ON CONFLICT DO NOTHING",
                 (it["material_id"], it["material_name"], it["unit"]),
             )
-    conn.execute("DELETE FROM active_aps_meta")
-    conn.execute("DELETE FROM active_aps_schedule")
+    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+    invalidate_active_schedule(conn, reason="core_loop.py")
     append_audit(
         conn, actor=actor, action_type="配置多级BOM", target_obj=sid,
         before_val="—", after_val=f"{len(clean)} 行（含 {sum(1 for x in clean if x['child_type']=='半成品')} 个半成品）",
@@ -1339,8 +1339,8 @@ def report_work_order(
     except Exception:
         pass
     # 清除排程缓存以便下一次 APS 立即承接剩余量
-    conn.execute("DELETE FROM active_aps_meta")
-    conn.execute("DELETE FROM active_aps_schedule")
+    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+    invalidate_active_schedule(conn, reason="core_loop.py")
     append_audit(
         conn, actor=operator, action_type="车间报工", target_obj=f"{mid} ({rid})",
         before_val=f"剩余待产 {rem_before:,.0f} 箱", after_val=f"良品 {gq:,.0f} / 报废 {sq:,.0f} / 剩余 {remaining:,.0f} 箱（{exec_status}）",

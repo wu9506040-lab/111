@@ -2562,11 +2562,9 @@ def sync_all_work_order_material_etas(conn: Any, work_orders: list[dict[str, Any
         str(r["material_id"]): dict(r)
         for r in conn.execute("SELECT material_id, material_name, on_hand, in_transit, eta_date FROM material_inventory").fetchall()
     }
-    as_of_row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
-    try:
-        base_day = date.fromisoformat(str(as_of_row["as_of_date"])[:10]) if as_of_row and as_of_row["as_of_date"] else date.today()
-    except ValueError:
-        base_day = date.today()
+    from backend.app.db.connection import get_as_of_date_obj
+
+    base_day = get_as_of_date_obj(conn)
     lead_eta_map: dict[str, str] = {}
     for mr in conn.execute("SELECT material_id, lead_time_days FROM materials").fetchall():
         try:
@@ -5185,7 +5183,8 @@ def sync_aps_to_mes(
             (factory or "all", factory or "all"),
         ).fetchone()["c"]
     )
-    batch_no = f"MES-{date.today().strftime('%Y%m%d')}-{now_iso()[11:16].replace(':', '')}"
+    _ts_now = now_iso()
+    batch_no = f"MES-{_ts_now[:10].replace('-', '')}-{_ts_now[11:16].replace(':', '')}"
 
     if shadow_mode:
         append_audit(

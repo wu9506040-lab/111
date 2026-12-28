@@ -415,8 +415,8 @@ def apply_smart_batching(
                 )
             camps_n += 1
 
-    conn.execute("DELETE FROM active_aps_schedule")
-    conn.execute("DELETE FROM active_aps_meta")
+    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+    invalidate_active_schedule(conn, reason="aps_smart_batching.py")
     bump_write_version(conn)
     append_audit(
         conn,

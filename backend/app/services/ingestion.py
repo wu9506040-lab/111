@@ -1266,8 +1266,8 @@ def commit_ingestion_job(
     )
 
     if tbl in ("work_orders", "skus", "finished_goods_inventory", "warehouse_sku_stock", "material_inventory", "bom_items") and (inserted + updated) > 0:
-        conn.execute("DELETE FROM active_aps_meta")
-        conn.execute("DELETE FROM active_aps_schedule")
+        from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+        invalidate_active_schedule(conn, reason="ingestion.py")
 
     # 回写缺货还原需求值（非销售表导入也确保全表无空值）
     if tbl != "sales_history":

@@ -133,6 +133,10 @@ def ensure_platform_ready() -> None:
                 data_hub.ensure_data_hub_seeded(conn)
                 enterprise_kb_bridge.ensure_external_kb_seeded(conn)
                 governance_center.ensure_governance_center_seeded(conn)
+                if dialect == "sqlite":
+                    from backend.app.db import schema_guards as _schema_guards
+
+                    _schema_guards.ensure_schema_on_write_triggers(conn)
 
                 # ── Layer C: demo pack (ONLY when PLATFORM_BOOTSTRAP=demo) ─────
                 if not is_blank:

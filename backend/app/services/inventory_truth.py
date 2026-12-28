@@ -28,13 +28,9 @@ def _as_of_date(conn: sqlite3.Connection, as_of: str | None = None) -> date:
             return date.fromisoformat(str(as_of)[:10])
         except ValueError:
             pass
-    from backend.app.db.connection import get_as_of_date
+    from backend.app.db.connection import get_as_of_date_obj
 
-    try:
-        return date.fromisoformat(get_as_of_date(conn)[:10])
-    except ValueError as exc:
-        _LOG.warning("invalid enterprise_config.as_of_date; falling back to today: %s", exc)
-        return date.today()
+    return get_as_of_date_obj(conn)
 
 
 from backend.app.core.utils import load_policy_dict as _load_policy
@@ -609,7 +605,7 @@ def solve_with_shelf_life_check(
     pol = _load_policy(conn)
     soft_w = max(100, int(pol.get("aps_shelf_life_soft_penalty", 5000)))
     asym_map = aps_cpsat.load_asymmetric_setup_map(conn)
-    line_code = str(jobs[0].get("line_code") or "L1") if jobs else "L1"
+    line_code = str(jobs[0].get("line_code") or "") if jobs else ""
     ordered, meta = aps_cpsat.optimize_line_order_cpsat(
         jobs,
         line_code=line_code,

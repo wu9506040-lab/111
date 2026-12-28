@@ -159,8 +159,10 @@ def _as_of_date(conn: sqlite3.Connection) -> date:
         if row and row["as_of_date"]:
             return date.fromisoformat(str(row["as_of_date"])[:10])
     except Exception as exc:
-        _LOG.warning("_as_of_date fallback to today: %s", exc)
-    return date.today()
+        _LOG.warning("_as_of_date fallback to get_as_of_date_obj: %s", exc)
+    from backend.app.db.connection import get_as_of_date_obj
+
+    return get_as_of_date_obj(conn)
 
 
 def ensure_lots_seeded(conn: sqlite3.Connection) -> None:

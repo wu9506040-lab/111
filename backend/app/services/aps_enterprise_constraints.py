@@ -703,8 +703,8 @@ def update_work_order_wip(
 
     # 清除 APS 排程缓存以便甘特图立即反映缩减后的剩余工时
     try:
-        conn.execute("DELETE FROM active_aps_meta")
-        conn.execute("DELETE FROM active_aps_schedule")
+        from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+        invalidate_active_schedule(conn, reason="aps_enterprise_constraints.py")
     except Exception:
         pass
     bump_write_version(conn)
@@ -783,8 +783,8 @@ def split_wip_work_order(
         )
 
     try:
-        conn.execute("DELETE FROM active_aps_schedule")
-        conn.execute("DELETE FROM active_aps_meta")
+        from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+        invalidate_active_schedule(conn, reason="aps_enterprise_constraints.py")
     except Exception:
         pass
 
@@ -1632,8 +1632,8 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
         inserted_dts = [int(cur.lastrowid)]
 
         try:
-            conn.execute("DELETE FROM active_aps_schedule")
-            conn.execute("DELETE FROM active_aps_meta")
+            from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+            invalidate_active_schedule(conn, reason="aps_enterprise_constraints.py")
         except Exception:
             pass
 
@@ -1714,8 +1714,8 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
             )
 
         try:
-            conn.execute("DELETE FROM active_aps_schedule")
-            conn.execute("DELETE FROM active_aps_meta")
+            from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+            invalidate_active_schedule(conn, reason="aps_enterprise_constraints.py")
         except Exception:
             pass
 

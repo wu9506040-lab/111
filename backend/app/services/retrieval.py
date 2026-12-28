@@ -173,7 +173,7 @@ def hybrid_search(
         dv = d["vec"] if d["vec"] is not None else compute_local_embedding(d["text"])
         vec_list.append(_cosine(q_vec, dv))
 
-    # 精确编码直中加分（如用户直接输入 DY-6901002 / KB-014 / SKU-1002）
+    # 精确编码直中加分（如用户直接输入编码 / 规则编号 / 物料编码）
     q_upper = q.upper()
     bm25_order = sorted(range(len(docs)), key=lambda i: bm25_list[i], reverse=True)
     vec_order = sorted(range(len(docs)), key=lambda i: vec_list[i], reverse=True)

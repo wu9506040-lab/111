@@ -248,21 +248,14 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
         _restore_table_rows(conn, "safety_stock_schedules", payload.get("safety_stock_schedules"))
         detail = "已回滚分仓 SKU 库存与分时段安全库存计划至快照状态"
     elif domain == "aps":
-        conn.execute("DELETE FROM active_aps_schedule")
-        conn.execute("DELETE FROM active_aps_meta")
+        from backend.app.db.repositories.aps_schedule_repo import restore_active_schedule_rows
+
         meta = payload.get("meta")
-        if isinstance(meta, dict):
-            cols = list(meta.keys())
-            conn.execute(
-                f"INSERT INTO active_aps_meta ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
-                [meta[c] for c in cols],
-            )
-        for item in payload.get("schedule") or []:
-            cols = list(item.keys())
-            conn.execute(
-                f"INSERT INTO active_aps_schedule ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
-                [item[c] for c in cols],
-            )
+        restore_active_schedule_rows(
+            conn,
+            [meta] if isinstance(meta, dict) else [],
+            list(payload.get("schedule") or []),
+        )
         for op in payload.get("operators") or []:
             conn.execute(
                 "UPDATE aps_orchestration_operators SET is_enabled=?, params_json=? WHERE op_id=?",
@@ -376,21 +369,14 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
                 "UPDATE skus SET unit_cost = ?, gross_margin = ? WHERE sku_id = ?",
                 (econ.get("unit_cost"), econ.get("gross_margin"), econ.get("sku_id")),
             )
-        conn.execute("DELETE FROM active_aps_schedule")
-        conn.execute("DELETE FROM active_aps_meta")
+        from backend.app.db.repositories.aps_schedule_repo import restore_active_schedule_rows
+
         meta = payload.get("meta")
-        if isinstance(meta, dict):
-            cols = list(meta.keys())
-            conn.execute(
-                f"INSERT INTO active_aps_meta ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
-                [meta[c] for c in cols],
-            )
-        for item in payload.get("schedule") or []:
-            cols = list(item.keys())
-            conn.execute(
-                f"INSERT INTO active_aps_schedule ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
-                [item[c] for c in cols],
-            )
+        restore_active_schedule_rows(
+            conn,
+            [meta] if isinstance(meta, dict) else [],
+            list(payload.get("schedule") or []),
+        )
         for op in payload.get("operators") or []:
             conn.execute(
                 "UPDATE aps_orchestration_operators SET is_enabled=?, params_json=? WHERE op_id=?",

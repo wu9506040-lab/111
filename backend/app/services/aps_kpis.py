@@ -140,7 +140,7 @@ def _build_aps_v3_meta(
         )
     else:
         bottleneck = None
-    bn_code = str(bottleneck.get("line_code")) if bottleneck else "L2"
+    bn_code = str(bottleneck.get("line_code")) if bottleneck else ""
     bn_name = str(bottleneck.get("line_name")) if bottleneck else "L2 糕点线"
     bn_load = float(bottleneck.get("load_pct") or 0.0) if bottleneck else 0.0
     bn_risks = line_risks.get(bn_code, [])

@@ -58,7 +58,7 @@ def _parse_ref(ref: str | None, node_type: str | None, node_id: str | None, vers
 
 def _default_sku(conn: sqlite3.Connection) -> str:
     row = conn.execute("SELECT sku_id FROM skus WHERE status != '停产' ORDER BY sku_id ASC LIMIT 1").fetchone()
-    return str(row["sku_id"]) if row else "SKU-1001"
+    return str(row["sku_id"]) if row else ""
 
 
 def _active_forecast_version(conn: sqlite3.Connection) -> str:
@@ -73,7 +73,7 @@ def _active_forecast_version(conn: sqlite3.Connection) -> str:
 
 def _build_demand_week(conn: sqlite3.Connection, node_id: str, version_id: str, factory: str) -> dict[str, Any]:
     fver = _active_forecast_version(conn)
-    # node_id 支持 SKU-1001 | SKU-1001@YYYY-MM-DD | all
+    # node_id 支持 <sku_id> | <sku_id>@YYYY-MM-DD | all
     if "@" in node_id:
         sku_id, week_str = node_id.split("@", 1)
     elif node_id in ("all", "top", ""):
@@ -520,7 +520,7 @@ def _build_capacity_bottleneck(conn: sqlite3.Connection, node_id: str, version_i
         "trace_ref": f"capacity_bottleneck:{bn_code or 'top'}:{version_id}",
         "node_type": "capacity_bottleneck",
         "node_id": bn_code or node_id or "top",
-        "label": f"瓶颈产线 {bn_info.get('line_name') or bn_code or 'L1'} 负荷",
+        "label": f"瓶颈产线 {bn_info.get('line_name') or bn_code or '主产线'} 负荷",
         "value": load_pct,
         "unit": "%",
         "version_id": str((metrics.get("_scope") or {}).get("version") or version_id),

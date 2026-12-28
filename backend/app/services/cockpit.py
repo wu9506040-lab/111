@@ -75,7 +75,7 @@ def _resolve_factory_warehouses(conn: sqlite3.Connection, factory: str) -> list[
     if fac == "all" or not all_whs:
         return all_whs
 
-    # 1) 优先支持企业显式配置 factory_warehouse_topology（system_kv JSON: {"FS": ["WH-DG", ...]}）
+    # 1) 优先支持企业显式配置 factory_warehouse_topology（system_kv JSON: {"FAC_A": ["WH-1", ...]}）
     try:
         kv_row = conn.execute("SELECT val FROM system_kv WHERE k = 'factory_warehouse_topology'").fetchone()
         if kv_row and kv_row["val"]:
@@ -127,7 +127,9 @@ def _anchor_monday(conn: sqlite3.Connection) -> date:
             return d - timedelta(days=d.weekday())
         except ValueError:
             pass
-    today = date.today()
+    from backend.app.db.connection import get_as_of_date_obj
+
+    today = get_as_of_date_obj(conn)
     return today - timedelta(days=today.weekday())
 
 
@@ -1606,7 +1608,7 @@ def _compute_cockpit_overview(
                     "alert_id": "ALT-MAT",
                     "material_id": scarce_code,
                     "material_code": scarce_code or "M-021",
-                    "line_code": bottleneck_line_code or "L2",
+                    "line_code": bottleneck_line_code or "",
                     "delay_days": 3,
                 },
             }

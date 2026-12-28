@@ -112,8 +112,8 @@ def _refresh_aps_after_mutation(
     """统一清理 APS 生效缓存、递增写版本号并重算最新总览。"""
     from backend.app.services import aps
 
-    conn.execute("DELETE FROM active_aps_meta")
-    conn.execute("DELETE FROM active_aps_schedule")
+    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+    invalidate_active_schedule(conn, reason="aps_closed_loop.py")
     bump_write_version(conn)
     return aps.get_aps_overview(conn, factory=factory, plan_id=plan_id, horizon_days=horizon_days)
 

@@ -734,8 +734,8 @@ def _sync_policy_from_matrix(conn: sqlite3.Connection, scenario: str, duration_m
 
 
 def _invalidate_plan(conn: sqlite3.Connection) -> None:
-    conn.execute("DELETE FROM active_aps_meta")
-    conn.execute("DELETE FROM active_aps_schedule")
+    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+    invalidate_active_schedule(conn, reason="config_center.py")
     bump_write_version(conn)
 
 

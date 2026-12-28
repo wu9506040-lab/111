@@ -1,7 +1,5 @@
 {
   "multi_writer_counts": {
-    "active_aps_meta": 12,
-    "active_aps_schedule": 12,
     "aps_constraints": 2,
     "aps_orchestration_operators": 3,
     "aps_wo_interventions": 2,
@@ -67,7 +65,6 @@
       "aps.py": 8,
       "aps_cpsat.py": 10,
       "aps_enterprise_constraints.py": 13,
-      "calc_trace.py": 3,
       "config_center.py": 4,
       "data_hub.py": 5,
       "enterprise_rollout.py": 17,
@@ -75,7 +72,6 @@
       "graph.py": 1,
       "ingestion.py": 1,
       "multimodal_parser.py": 2,
-      "retrieval.py": 1,
       "sandbox_engine.py": 2,
       "simulator.py": 3,
       "sop.py": 11
@@ -103,7 +99,6 @@
       "aps.py": 10,
       "aps_closed_loop.py": 2,
       "aps_enterprise_constraints.py": 10,
-      "cockpit.py": 1,
       "consensus.py": 2,
       "ingestion.py": 3,
       "network_cost_optimizer.py": 1,
@@ -117,22 +112,16 @@
       "aps.py": 18,
       "aps_cpsat.py": 8,
       "aps_enterprise_constraints.py": 54,
-      "aps_kpis.py": 1,
       "aps_orchestrator.py": 13,
       "aps_pegging.py": 1,
       "aps_solver.py": 1,
-      "calc_trace.py": 1,
-      "capacity.py": 1,
-      "cockpit.py": 1,
       "consensus.py": 1,
       "data_hub.py": 1,
       "enterprise_kb_bridge.py": 21,
       "enterprise_rollout.py": 7,
       "event_basket.py": 17,
       "event_intent_parser.py": 5,
-      "execution.py": 1,
       "ingestion.py": 4,
-      "inventory_truth.py": 2,
       "sandbox_engine.py": 4,
       "simulator.py": 6,
       "sop.py": 2
@@ -143,7 +132,7 @@
   },
   "determinism_and_silent_except": {
     "aps.py": {
-      "wall_clock_calls": 3,
+      "wall_clock_calls": 0,
       "random_calls": 0,
       "silent_excepts": 0
     },
@@ -158,42 +147,42 @@
       "silent_excepts": 0
     },
     "consensus.py": {
-      "wall_clock_calls": 14,
+      "wall_clock_calls": 0,
       "random_calls": 0,
       "silent_excepts": 0
     },
     "forecasting.py": {
-      "wall_clock_calls": 4,
+      "wall_clock_calls": 0,
       "random_calls": 0,
       "silent_excepts": 0
     },
     "sop.py": {
-      "wall_clock_calls": 3,
+      "wall_clock_calls": 0,
       "random_calls": 0,
       "silent_excepts": 0
     },
     "mrp_engine.py": {
-      "wall_clock_calls": 1,
+      "wall_clock_calls": 0,
       "random_calls": 0,
       "silent_excepts": 0
     },
     "inventory_truth.py": {
-      "wall_clock_calls": 1,
+      "wall_clock_calls": 0,
       "random_calls": 0,
       "silent_excepts": 0
     },
     "lot_lifecycle.py": {
-      "wall_clock_calls": 1,
+      "wall_clock_calls": 0,
       "random_calls": 0,
       "silent_excepts": 0
     },
     "safety_stock_engine.py": {
-      "wall_clock_calls": 2,
+      "wall_clock_calls": 0,
       "random_calls": 0,
       "silent_excepts": 0
     },
     "cockpit.py": {
-      "wall_clock_calls": 1,
+      "wall_clock_calls": 0,
       "random_calls": 0,
       "silent_excepts": 0
     },
@@ -203,5 +192,5 @@
       "silent_excepts": 0
     }
   },
-  "base_commit": "aa0472d3a9449a50fe23ca61593ccce043a79f06"
+  "base_commit": "fd8233cc4a5fdf53f9287dd98d81c2f2ca26ddfd"
 }

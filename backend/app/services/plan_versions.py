@@ -461,8 +461,8 @@ def rollback_version(
                         [w[c] for c in cols],
                     )
                 restored_count += 1
-            conn.execute("DELETE FROM active_aps_meta")
-            conn.execute("DELETE FROM active_aps_schedule")
+            from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+            invalidate_active_schedule(conn, reason="plan_versions.py")
 
     conn.execute("UPDATE plan_versions SET is_active = 0 WHERE domain = ?", (dom,))
     conn.execute("UPDATE plan_versions SET is_active = 1 WHERE version_id = ?", (version_id,))

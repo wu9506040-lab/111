@@ -1202,7 +1202,7 @@ def run_demand_pipeline(
     """完整跑通 8 步需求预测流水线，真算统计基线与回测择优，生成新版本并自动更新 SKU 画像档案。"""
     t0 = time.perf_counter()
     ts = now_iso()
-    # 批次号按当日已有批次递增，杜绝 time.time()%100 撞号造成唯一键冲突
+    # 批次号按当日已有批次递增，杜绝时间戳取模撞号造成唯一键冲突
     b_prefix = f"B{ts[:10].replace('-', '')}-"
     b_suffixes = []
     for _r in conn.execute("SELECT batch_id FROM pipeline_batches WHERE batch_id LIKE ?", (b_prefix + "%",)).fetchall():
@@ -1292,11 +1292,9 @@ def run_demand_pipeline(
         ).fetchall()
     ]
     if not wk_axis:
-        ent_dt = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
-        try:
-            base_d = date.fromisoformat(str(ent_dt["as_of_date"])[:10]) if (ent_dt and ent_dt["as_of_date"]) else date.today()
-        except ValueError:
-            base_d = date.today()
+        from backend.app.db.connection import get_as_of_date_obj
+
+        base_d = get_as_of_date_obj(conn)
         start_d = base_d - timedelta(days=base_d.weekday())
         for i in range(12):
             ws = start_d + timedelta(days=7 * i)
@@ -3156,7 +3154,7 @@ def publish_demand_draft_to_version(
 ) -> dict[str, Any]:
     """把人工批准的 AI 预测草案正式发布为新的 forecast_versions + forecast_baseline（含 P10/P90 区间），并刷新画像。"""
     ts = now_iso()
-    # 批次号按当日已有批次递增，杜绝 time.time()%100 撞号造成唯一键冲突
+    # 批次号按当日已有批次递增，杜绝时间戳取模撞号造成唯一键冲突
     b_prefix = f"B{ts[:10].replace('-', '')}-"
     b_suffixes = []
     for _r in conn.execute("SELECT batch_id FROM pipeline_batches WHERE batch_id LIKE ?", (b_prefix + "%",)).fetchall():

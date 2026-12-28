@@ -141,6 +141,15 @@ def get_as_of_date(conn: Any, fallback: str | None = None) -> str:
     return date.today().isoformat()
 
 
+def get_as_of_date_obj(conn: Any, fallback: str | None = None) -> date:
+    """全站唯一计划基准日 date 对象读取函数（统一消除核心引擎内散落的 date.today()）。"""
+    raw = get_as_of_date(conn, fallback=fallback)[:10]
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return date.today()
+
+
 def resolve_plan_week_start(conn: Any) -> date:
     """全站唯一计划周起始日（周一）解析：基于 get_as_of_date 计算，解析失败回退今日所在周一。"""
     raw = get_as_of_date(conn)

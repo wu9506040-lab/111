@@ -233,7 +233,7 @@ def apply_execution_feedback(
         # 动态定位达成率最低/设备偏差最大的产线与本周周日作为点检窗口（零硬编码 L4 / 2026-12-13）
         ov = get_execution_overview(conn)
         worst = min(ov["line_performance"], key=lambda x: x["achieve_pct"]) if ov["line_performance"] else None
-        target_lc = str(worst["line_code"]) if worst else "L1"
+        target_lc = str(worst["line_code"]) if worst else ""
         target_ln = str(worst["line_name"]) if worst else target_lc
         wk_start = aps._resolve_plan_week_start(conn)
         check_day = (wk_start + timedelta(days=6)).isoformat()

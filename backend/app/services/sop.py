@@ -856,11 +856,9 @@ def preview_mps_work_orders(
     ).fetchall()
     target_weeks = [str(r["week_start"]) for r in wk_rows]
     if not target_weeks:
-        raw_as_of = str(ent["as_of_date"] or "").strip()[:10] if ent else ""
-        try:
-            fallback_due = (date.fromisoformat(raw_as_of) + timedelta(days=6)).isoformat() if raw_as_of else (date.today() + timedelta(days=6)).isoformat()
-        except ValueError:
-            fallback_due = (date.today() + timedelta(days=6)).isoformat()
+        from backend.app.db.connection import get_as_of_date_obj
+
+        fallback_due = (get_as_of_date_obj(conn) + timedelta(days=6)).isoformat()
         return {
             "version": ver,
             "target_weeks": [],
@@ -1885,8 +1883,8 @@ def toggle_material_alternate(
                 cleaned = cur_n.replace(alt_tag, "").replace("[已启用替代料]", "").strip()
                 conn.execute("UPDATE work_orders SET notes = ? WHERE mo_id = ?", (cleaned, mid))
             _refresh_work_orders_kitting(conn, affected)
-        conn.execute("DELETE FROM active_aps_meta")
-        conn.execute("DELETE FROM active_aps_schedule")
+        from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+        invalidate_active_schedule(conn, reason="sop.py")
         from backend.app.db.cache import bump_write_version
         bump_write_version(conn)
     except Exception as exc:
@@ -1929,7 +1927,9 @@ def _as_of_day(conn: sqlite3.Connection) -> str:
         date.fromisoformat(raw)
         return raw
     except ValueError:
-        return date.today().isoformat()
+        from backend.app.db.connection import get_as_of_date
+
+        return get_as_of_date(conn)[:10]
 
 
 def active_safety_schedules(conn: sqlite3.Connection, as_of_day: str | None = None) -> dict[tuple[str, str], dict[str, Any]]:
@@ -3054,8 +3054,8 @@ def update_warehouse_safety_stock(
         except Exception as exc:
             generated_wo = {"error": str(exc)}
         try:
-            conn.execute("DELETE FROM active_aps_meta")
-            conn.execute("DELETE FROM active_aps_schedule")
+            from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+            invalidate_active_schedule(conn, reason="sop.py")
             aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
         except Exception as exc:
             _LOG.warning("update_safety_stock aps refresh failed: %s", exc)
@@ -3278,8 +3278,8 @@ def override_material_safety_or_eta(
         if aff_mos:
             status_map = _refresh_work_orders_kitting(conn, aff_mos, note_tag="[物控处置齐套]")
             released_wos = [mo for mo, st in status_map.items() if st == "齐套"]
-    conn.execute("DELETE FROM active_aps_meta")
-    conn.execute("DELETE FROM active_aps_schedule")
+    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+    invalidate_active_schedule(conn, reason="sop.py")
     bump_write_version(conn)
     try:
         aps.recompute_aps_v3(conn, factory=factory, horizon_days=14, actor=actor, mode="keep_locked", take_snapshot=False)
@@ -3695,8 +3695,8 @@ def approve_drp_proposals(
                 )
         except Exception as exc:
             _LOG.warning("approve_drp_proposals enqueue_outbox failed: %s", exc)
-        conn.execute("DELETE FROM active_aps_meta")
-        conn.execute("DELETE FROM active_aps_schedule")
+        from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+        invalidate_active_schedule(conn, reason="sop.py")
         try:
             aps.recompute_aps_v3(conn, factory=factory, horizon_days=14, actor=actor, mode="keep_locked", take_snapshot=False)
         except Exception as exc:
@@ -4425,8 +4425,8 @@ def auto_schedule_shortage_replenishment(
             "missing_materials": kitting["missing_materials"],
         })
 
-    conn.execute("DELETE FROM active_aps_meta")
-    conn.execute("DELETE FROM active_aps_schedule")
+    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+    invalidate_active_schedule(conn, reason="sop.py")
     conn.commit()
     bump_write_version(conn)
 

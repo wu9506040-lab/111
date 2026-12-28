@@ -441,8 +441,8 @@ def _sync_downstream_tables(conn: sqlite3.Connection, policy: dict[str, Any], ac
         conn.execute("UPDATE sku_routings SET qc_hold_hours = ? WHERE stage_no = 1", (float(policy.get("qc_hold_hours_default", 1.5)),))
     except Exception:
         pass
-    conn.execute("DELETE FROM active_aps_meta")
-    conn.execute("DELETE FROM active_aps_schedule")
+    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+    invalidate_active_schedule(conn, reason="planning_policy.py")
     bump_write_version(conn)
 
 

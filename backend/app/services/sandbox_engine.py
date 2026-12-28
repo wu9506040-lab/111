@@ -529,8 +529,8 @@ def _execute_op(conn: Any, op_type: str, payload: dict[str, Any], factory: str, 
                 "UPDATE work_orders SET kitting_status = '缺料', shortage_detail = ? WHERE sku_id = ? AND is_frozen = 0",
                 (f"{mid} 延迟 {delay_d} 天（新ETA {new_eta}）", sid),
             )
-        conn.execute("DELETE FROM active_aps_meta")
-        conn.execute("DELETE FROM active_aps_schedule")
+        from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
+        invalidate_active_schedule(conn, reason="sandbox_engine.py")
         bump_write_version(conn)
         return {"material_id": mid, "new_eta": new_eta, "affected_skus": sku_ids}
     if op_type == "demand_upsert":

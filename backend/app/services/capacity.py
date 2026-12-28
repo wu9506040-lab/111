@@ -134,7 +134,7 @@ def load_capacity_base(conn: sqlite3.Connection, *, factory: str | None = None) 
         if ops:
             continue
         primary = next(((lc, rec) for (s, lc), rec in rates.items() if s == sid and int(rec.get("is_primary") or 0) == 1), None)
-        lc = primary[0] if primary else str(sku.get("main_line") or (next(iter(lines.keys())) if lines else "L1"))
+        lc = primary[0] if primary else str(sku.get("main_line") or (next(iter(lines.keys())) if lines else ""))
         if lc not in all_lines:
             lc = next(iter(lines.keys())) if lines else lc
         rate = rate_resolver.resolve_rate(

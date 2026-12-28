@@ -419,10 +419,12 @@ def release_mrp_purchase_orders(
     _ensure_po_table(conn)
     ts = now_iso()
     as_of_raw = get_as_of_date(conn)
+    from backend.app.db.connection import get_as_of_date_obj
+
     try:
         as_of_dt = date.fromisoformat(str(as_of_raw)[:10])
     except ValueError:
-        as_of_dt = date.today()
+        as_of_dt = get_as_of_date_obj(conn)
 
     created: list[dict[str, Any]] = []
     for raw in items:

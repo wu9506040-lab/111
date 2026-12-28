@@ -463,7 +463,7 @@ def evaluate_wo_kitting(
         qms_blocked = bool(qms_hits)
         eta_adjusted = False
         effective_start = cur_start
-        kitting_status = str(wo["kitting_status"] or "齐套")
+        kitting_status = str(wo["kitting_status"] or "待校验")
         if latest_eta and cur_start < latest_eta:
             try:
                 earliest = (date.fromisoformat(latest_eta) + timedelta(days=buf_default)).isoformat()

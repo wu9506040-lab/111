@@ -590,7 +590,7 @@ export function ApsWorkOrderDrawer({
                             <td className="num tnum">{fmtNum(b.standard_need, 2)} {b.unit}</td>
                             <td className="num tnum">
                               <span className={b.gap_qty > 0 ? 'is-risk-txt' : 'is-ok-txt'}>{fmtNum(b.gap_qty, 2)} {b.unit}</span>
-                              <div className="v3-cell-sub">ETA {b.eta_date || '已齐套'}</div>
+                              <div className="v3-cell-sub">{b.eta_date ? `ETA ${b.eta_date}` : (b.gap_qty > 0 ? 'ETA 待确认' : '现货充足')}</div>
                             </td>
                           </tr>
                         ))}

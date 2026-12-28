@@ -577,7 +577,7 @@ def _build_wo_schedule(conn: sqlite3.Connection, node_id: str, version_id: str, 
     ot_cap = float(eff_c["shift"]["daily_overtime_cap_hours"])
     cip_h = round(float(eff_c["changeover"]["cip_deep_clean_min"]) / 60.0, 2)
     freeze_d = int(eff_c["freeze_zone"]["freeze_days"])
-    kit_status = str(row["kitting_status"] or "齐套")
+    kit_status = str(row["kitting_status"] or "待校验")
 
     shelf_risk = False
     try:

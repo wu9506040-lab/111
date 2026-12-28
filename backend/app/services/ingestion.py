@@ -1185,7 +1185,7 @@ def commit_ingestion_job(
                 add_quarantine(row_no, "invalid_line", sku_v, f"未知产线编码 {line_c}", r)
                 continue
             prio = str(r.get(tgt_to_src.get("priority", ""), "中") or "中").strip()
-            kit = str(r.get(tgt_to_src.get("kitting_status", ""), "齐套") or "齐套").strip()
+            kit = str(r.get(tgt_to_src.get("kitting_status", ""), "待校验") or "待校验").strip()
             fac = line_factory.get(line_c, default_factory)
             existed = conn.execute("SELECT 1 FROM work_orders WHERE mo_id = ?", (mo_v,)).fetchone()
             from backend.app.db.repositories import work_order_repo

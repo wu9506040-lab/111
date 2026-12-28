@@ -148,7 +148,7 @@ export function DemandNetReqDrawer({
                   const plannedQty = it.planned_order_qty ?? effNet;
                   const isFormal = (it.order_tier || '').includes('正式');
                   const atp = effectiveBoard.atp_feedback_by_sku?.[it.sku_id];
-                  const kitOk = !it.qms_blocked && (it.kitting_status || '齐套') === '齐套';
+                  const kitOk = !it.qms_blocked && it.kitting_status === '齐套';
                   return (
                     <tr key={it.sku_id}>
                       <td><strong>{it.sku_name}</strong> <small className="tnum">{it.sku_id}</small></td>
@@ -191,7 +191,7 @@ export function DemandNetReqDrawer({
                       </td>
                       <td>
                         <span className={`pill ${kitOk ? 'pill-ok' : 'pill-risk'}`} title={it.shortage_detail || '原料齐套'}>
-                          {it.kitting_status || '齐套'}
+                          {it.kitting_status || '待校验'}
                         </span>
                       </td>
                       <td className="tnum">

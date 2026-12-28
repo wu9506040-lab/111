@@ -183,7 +183,7 @@ def get_at_risk_order_pegging(
         remaining_stock[sid] = max(0.0, on_hand_avail - stock_covered)
         mo_qty = float(mo_item.get("plan_qty") or 0.0) if mo_item else 0.0
         mo_end_str = str((mo_item or {}).get("end_date") or (mo_item or {}).get("due_date") or "")[:10]
-        mo_kit = str((mo_item or {}).get("kitting_status") or "齐套")
+        mo_kit = str((mo_item or {}).get("kitting_status") or "待校验")
         mo_qms = float((mo_item or {}).get("qms_quarantined_qty") or 0.0)
         mo_status = str((mo_item or {}).get("status") or "")
         mo_on_time = (mo_item or {}).get("on_time", True)

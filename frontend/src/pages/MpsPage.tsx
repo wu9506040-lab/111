@@ -373,7 +373,7 @@ export default function MpsPage() {
         return [
           it.mo_id, isFrozen ? '冻结' : '弹性', it.sku_id, it.sku_name, it.line_code,
           Math.round(it.plan_qty), it.unit_price ?? '', Math.round(Number(it.revenue_yuan || 0)),
-          String(it.start_date || ''), String(it.due_date || ''), it.kitting_status || '齐套',
+          String(it.start_date || ''), String(it.due_date || ''), it.kitting_status || '待校验',
           Math.round(Number(it.qms_quarantined_qty || 0)), it.overproduction_expiry_risk ? '是' : '否', effStatus,
         ];
       }),
@@ -755,7 +755,7 @@ export default function MpsPage() {
                         <td className="tnum" style={{ fontSize: 11.5 }}>{String(it.start_date || '').slice(5)} → {String(it.due_date || '').slice(5)}</td>
                         <td style={{ fontSize: 11.5 }}>
                           <div>
-                            <span>{it.kitting_status || '齐套'}</span>
+                            <span>{it.kitting_status || '待校验'}</span>
                             {Number(it.wip_pct || 0) > 0 && (
                               <span style={{ marginLeft: 4, color: '#15803d', fontWeight: 600 }}>WIP {fmtNum(it.wip_pct, 0)}%</span>
                             )}

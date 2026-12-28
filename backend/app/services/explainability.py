@@ -272,7 +272,7 @@ def explain_schedule(
             {"step": "当前排程状态", "value": status, "note": f"安排在 {line_name}，计划数量 {float(wo.get('plan_qty') or 0):,.0f} 箱（约 {float(wo.get('plan_hours') or 0):.1f}h）"},
             {"step": "交期与起止时间", "value": f"交期 {wo.get('due_date') or '—'}", "note": f"计划起止：{wo.get('start_date') or '待排'} ~ {wo.get('end_date') or '待排'}（{'按期交付' if wo.get('on_time') else '存在延期或待排风险'}）"},
             {"step": "换线与清洗耗时", "value": f"{float(wo.get('setup_hours') or 0):.2f} 小时", "note": str(wo.get("setup_type") or "同品类连续排产，无需额外大换线")},
-            {"step": "物料齐套核验", "value": str(wo.get("kitting_status") or "已齐套"), "note": str(wo.get("missing_material") or "所需主辅料库存满足开工条件")},
+            {"step": "物料齐套核验", "value": str(wo.get("kitting_status") or "待校验"), "note": str(wo.get("missing_material") or ("所需主辅料库存满足开工条件" if wo.get("kitting_status") == "齐套" else "物料齐套状态待进一步校验"))},
         ]
         if wo.get("is_frozen"):
             drivers.append("该工单处于车间冻结窗口内，系统已强制锁定原位，不被后续重排挤压。")

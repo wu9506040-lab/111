@@ -641,7 +641,7 @@ export default function InventoryKittingPage() {
       ['工单号', 'SKU编码', '商品名称', '产线', `计划量(${_uom})`, '交期', '齐套状态', 'QMS隔离量', '在途解锁'],
       ...filteredJobs.map((j) => [
         j.mo_id, j.sku_id, j.sku_name, j.line_code, Math.round(j.plan_qty), j.due_date,
-        isJobQms(j) && !String(j.kitting_status || '').includes('缺') ? '质检隔离拦截' : (j.kitting_status || '齐套'),
+        isJobQms(j) && !String(j.kitting_status || '').includes('缺') ? '质检隔离拦截' : (j.kitting_status || '待校验'),
         Math.round(Number(j.qms_quarantined_qty || 0)), j.atp_unlock_date || '',
       ]),
     ];
@@ -799,7 +799,7 @@ export default function InventoryKittingPage() {
                   const isPartial = !isShort && String(j.kitting_status || '').includes('部分');
                   const statusLabel = qmsHeld && !String(j.kitting_status || '').includes('缺')
                     ? '质检隔离拦截'
-                    : (j.kitting_status || '齐套');
+                    : (j.kitting_status || '待校验');
                   return (
                     <tr key={j.mo_id}>
                       <td className="tnum" style={{ fontWeight: 600 }}>

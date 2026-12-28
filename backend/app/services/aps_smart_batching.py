@@ -101,7 +101,7 @@ def evaluate_smart_batching(
     for wo in work_orders:
         if int(wo.get("is_frozen") or 0) == 1 or int(wo.get("is_locked") or 0) == 1:
             continue
-        kit_st = str(wo.get("kitting_status") or "齐套")
+        kit_st = str(wo.get("kitting_status") or "待校验")
         if kit_st == "缺料":
             continue
         lc = str(wo.get("line_code") or "")

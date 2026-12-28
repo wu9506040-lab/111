@@ -203,7 +203,7 @@ def firm_rolling_planned_orders(
                 "due_date": str(c["due_date"]),
                 "priority": str(c.get("priority") or "中"),
                 "is_frozen": 0,
-                "kitting_status": str(c.get("kitting_status") or "齐套"),
+                "kitting_status": str(c.get("kitting_status") or "待校验"),
                 "shortage_detail": str(c.get("shortage_detail") or ""),
                 "exec_status": "未开工",
                 "pinned_start_date": str(c.get("pinned_start_date") or ""),

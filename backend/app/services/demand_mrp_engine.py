@@ -779,7 +779,7 @@ def generate_work_orders_from_demand(
                         "due_date": sdue,
                         "priority": "高",
                         "is_frozen": 0,
-                        "kitting_status": item.get("kitting_status") or "齐套",
+                        "kitting_status": item.get("kitting_status") or "待校验",
                         "shortage_detail": "",
                         "mat_demand_total": 0,
                         "mat_gap_total": 0,

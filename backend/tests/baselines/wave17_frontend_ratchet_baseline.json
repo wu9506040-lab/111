@@ -1,10 +1,10 @@
 {
-  "wave": "Wave 33 - DemandPage (<2k) Split (DemandScopeHeader & DemandConsensusMatrix)",
+  "wave": "Wave 37 - ApsPage Gantt Shell Extraction (ApsGanttShell.tsx)",
   "max_ts_any_hits": 0,
   "max_unmatched_api_endpoints": 0,
   "new_page_max_lines": 1200,
   "page_line_ceilings": {
-    "ApsPage.tsx": 3956,
+    "ApsPage.tsx": 3729,
     "DemandPage.tsx": 1985,
     "CockpitPage.tsx": 1843,
     "ConfigCenterPage.tsx": 1950,

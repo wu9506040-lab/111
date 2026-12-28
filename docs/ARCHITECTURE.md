@@ -1,4 +1,4 @@
-# 技术架构设计 · MTS 智能产销决策平台（Wave 27 架构基线）
+# 技术架构设计 · MTS 智能产销决策平台（Wave 37 架构基线）
 
 ## 1. 总体架构
 
@@ -6,12 +6,12 @@
 
 ```mermaid
 flowchart TB
-  UI["React 18 + TypeScript + Vite + Recharts\n9 个页面 + 80 个模块化组件 | 0 any / 0 未匹配 API 契约 | 多因子事件篮子沙箱 + 流式 AI 助手"]
+  UI["React 18 + TypeScript + Vite + Recharts\n9 个页面 + 76 个模块化组件 | 0 any / 0 未匹配 API 契约 | 多因子事件篮子沙箱 + 流式 AI 助手"]
   API["FastAPI REST & SSE API (/api/v1/*)\n22 个领域路由模块 (全部 ≤650 行) | 100% 写接口 RBAC (401/403) | 0 重复路由 | X-Trace-ID 链路日志"]
   AGENT["受控 AI Agent Harness 层 (backend/app/agent/)\n流式编排 + 白名单无损工具台账 + 离线 local_fallback 对齐 + 数值/冻结红线验真门 + 溯源徽章"]
-  ENG["L2/L3 确定性计算与排程内核 (backend/app/services/, 97 模块)\n纯计算核拆解: aps_solver_kernel / sop_drp_workbench / forecasting_models / demand_mrp_engine / aps_dispatch_sheet / aps_downtime\nL0/L1/L2 共享策略 | 三段时界与实单冲销 | 效期感知净算与多级防环 BOM | 14 天多工序 APS & CP-SAT | 隔离快照沙箱"]
+  ENG["L2/L3 确定性计算与排程内核 (backend/app/services/, 108 模块, 全量 <2,000 行)\n纯计算核拆解: aps_solver_kernel / sop_drp_workbench / forecasting_models / demand_mrp_engine / aps_dispatch_sheet / aps_downtime\nL0/L1/L2 共享策略 | 三段时界与实单冲销 | 效期感知净算与多级防环 BOM | 14 天多工序 APS & CP-SAT | 隔离快照沙箱"]
   REPO["L1 单写者仓储层 (backend/app/db/repositories/, 11 仓储)\n0 多写者表 | 统一事务边界与 SQL 方言隔离"]
-  CORE["L0 核心基础设施层 (backend/app/core/, 5 模块)\nhooks / ledger / llm_client / embeddings / utils"]
+  CORE["L0 核心基础设施层 (backend/app/core/, 6 模块)\nhooks / ledger / llm_client / embeddings / utils"]
   DB[("双引擎数据中台（SQLite WAL / PostgreSQL 16）\nSSOT 库存与需求 | planning_policies | work_orders & safety_stock_borrows | sandbox_sessions | operation_snapshots | audit_logs")]
 
   UI -->|HTTP JSON / SSE / XLSX| API
@@ -27,9 +27,9 @@ flowchart TB
 
 ---
 
-## 2. 严格四层架构与自动化工程棘轮守卫（Wave 0–27）
+## 2. 严格四层架构与自动化工程棘轮守卫（Wave 0–37）
 
-为防止长期演进中的架构腐化、巨石膨胀与前后端契约漂移，仓库在 `backend/tests/` 与 `backend/tests/baselines/` 固化了 **5 组自动化架构与工程棘轮守卫**（CI / 本地 `pytest` 自动强制校验）：
+为防止长期演进中的架构腐化、巨石膨胀与前后端契约漂移，仓库在 `backend/tests/` 与 `backend/tests/baselines/` 固化了 **8 组自动化架构与工程棘轮守卫**（CI / 本地 `pytest` 自动强制校验）：
 
 1. **四层单向依赖 DAG 守卫（`test_v14_2_wp14_architecture_guard.py`）**：
    - 强制层级顺序：`L0 core` → `L1 db.repositories` → `L2/L3 services` → `api/routers`；
@@ -40,13 +40,16 @@ flowchart TB
    - **确定性与异常显式化**：12 个核心计划服务（`aps.py`、`aps_cpsat.py`、`aps_solver.py`、`consensus.py`、`forecasting.py`、`sop.py`、`mrp_engine.py`、`inventory_truth.py`、`lot_lifecycle.py`、`safety_stock_engine.py`、`cockpit.py`、`ingestion.py`）保持 `0` 墙钟调用、`0` `random` 调用、`0` 静默 `except`。
 3. **Wave 17–22 前端工程与契约棘轮（`wave17_frontend_ratchet_baseline.json`）**：
    - `frontend/src` 严格 `0` 处 `: any` / `as any` / `<any>`，`0` 处未匹配后端路由的前端 API 调用；
-   - 新建页面上限 `≤ 1,200` 行，新建组件上限 `≤ 900` 行；存量核心页面与组件行数只降不升（当前天花板：`ApsPage.tsx` 4,197、`DemandPage.tsx` 2,709、`CockpitPage.tsx` 2,024、`ConfigCenterPage.tsx` 1,950、`SopPage.tsx` 1,649、`ApsInterventionModals.tsx` 14 行 barrel、`GlobalSimBar.tsx` 1,584）。
+   - 新建页面上限 `≤ 1,200` 行，新建组件上限 `≤ 900` 行；存量核心页面与组件行数只降不升（当前天花板：`ApsPage.tsx` 3,729、`DemandPage.tsx` 1,985、`ConfigCenterPage.tsx` 1,950、`CockpitPage.tsx` 1,843、`SopPage.tsx` 1,649、`InventoryKittingPage.tsx` 1,396、`ApsInterventionModals.tsx` 14 行 barrel、`GlobalSimBar.tsx` 1,584）。
 4. **Wave 23 后端 API 安全与路由体积棘轮（`test_wave23_backend_api_security_and_router_ratchet.py`）**：
    - 22 个按域拆分的路由模块（`backend/app/api/routers/*.py`）全部 `≤ 650` 行；
    - 100% 写接口强制挂载 `Depends(require_roles(...))`（未认证 `401`、越权 `403`），全局 `0` 重复路径注册。
-5. **Wave 24–27 后端服务体积棘轮（`wave24_backend_service_ratchet_baseline.json`）**：
-   - 新建服务模块上限 `≤ 1,800` 行，存量巨石只降不升；
-   - 已抽离 6 个独立纯计算/领域子模块：`aps_solver_kernel.py`（1,721 行）、`sop_drp_workbench.py`（1,207 行）、`forecasting_models.py`（1,077 行）、`demand_mrp_engine.py`（1,062 行）、`aps_dispatch_sheet.py`（510 行）、`aps_downtime.py`（382 行）。
+5. **Wave 24–33 后端服务体积棘轮（`wave24_backend_service_ratchet_baseline.json`）**：
+   - 新建服务模块上限 `≤ 1,800` 行，全站 108 个服务模块已全部收敛至 `< 2,000` 行且只降不升；
+   - 当前最大模块：`consensus.py`（1,979 行）、`sop.py`（1,899 行）、`config_center.py`（1,891 行）、`weather.py`（1,857 行）、`ingestion.py`（1,837 行）、`cockpit.py`（1,780 行）、`sandbox_engine.py`（1,765 行）、`aps.py`（1,754 行）。
+6. **Wave 34 零硬编码齐套兜底守卫（`test_wave34_no_hardcoded_kitting_fallback.py`）**：严禁缺省/异常分支硬编码 `'齐套'`。
+7. **Wave 35 全后端零静默异常守卫（`test_wave35_no_silent_except_pass.py`）**：全后端 `0` 处静默 `except: pass` 吞异常。
+8. **Wave 36 前端 SSOT 红线守卫（`test_wave36_frontend_ssot_redlines.py`）**：严禁前端伪造 `on_hand` 库存兜底或脏口径毛利改名。
 
 ---
 

@@ -42,7 +42,7 @@
 ## 三、质量门禁（只写能抓真 Bug 的测试）
 
 - **禁止字面 grep 伪锁**：不靠检查源码/文档里的中文标题或 `data-testid` 充当质量门禁。
-- **必须维护行为、数值与架构棘轮自动化测试**（`backend/tests/`，当前 54 个测试文件 / 269 项用例），覆盖：
+- **必须维护行为、数值与架构棘轮自动化测试**（`backend/tests/`，当前 57 个测试文件 / 274 项用例），覆盖：
   1. Excel 导入与数据校验一致性（与 `00_数据字典与校验.xlsx` 关键核对数一致）；
   2. 清洗规则与知识库生效验证（去重、单位换算、3σ 平滑、断货标记、缺失不插补、负值待审）；
   3. 因子白名单判定（相关性 ≥0.3、VIF ≤5）与多模型回测择优（防未来泄漏、非恒定输出、停产=0、长尾 Croston、新品类比）；
@@ -50,7 +50,7 @@
   5. 产能公式、BOM 展开、齐套判定、APS 排产约束（冻结期不移动、缺料不排入、加班/权重生效、插单不污染原排程）；
   6. SKU 画像档案版本与修订留痕、审核回流知识库；
   7. AI Agent 工具白名单、禁调写回工具拦截、台账记录与降级模式；
-  8. Wave 0–27 自动化架构、安全与代码体积棘轮（见第六节）。
+  8. Wave 0–37 自动化架构、安全、SSOT 红线与代码体积棘轮（见第六节）。
 - **交付前必跑**：
   - `E:\new\.venv\Scripts\python.exe -m pytest backend/tests -q`（0 failed）
   - `cd frontend && npm run build`（`tsc --noEmit && vite build` 退出 0）
@@ -77,9 +77,9 @@
 
 ---
 
-## 六、Wave 0–27 自动化架构与工程棘轮守卫（只降不升，严禁倒退）
+## 六、Wave 0–37 自动化架构与工程棘轮守卫（只降不升，严禁倒退）
 
-所有后续功能与重构提交必须持续通过以下 5 组自动化守卫（基线位于 `backend/tests/baselines/`）：
+所有后续功能与重构提交必须持续通过以下 8 组自动化守卫（基线位于 `backend/tests/baselines/`）：
 
 1. **四层单向依赖守卫（`test_v14_2_wp14_architecture_guard.py`）**：
    - 严格遵守 `L0 core → L1 db.repositories → L2/L3 services → api/routers`，严禁反向导入与 `A <-> B` 循环依赖。
@@ -93,4 +93,10 @@
 4. **后端 API 安全与路由体积棘轮（`test_wave23_backend_api_security_and_router_ratchet.py`）**：
    - 所有写路由（`POST/PUT/PATCH/DELETE`）100% 挂载 `Depends(require_roles(...))`，全局 `0` 重复路由，所有领域路由文件 `≤ 650` 行。
 5. **后端服务体积棘轮（`test_wave24_backend_service_size_ratchet.py` / `wave24_backend_service_ratchet_baseline.json`）**：
-   - 新建服务模块 `≤ 1,800` 行；存量核心服务只降不升，新增复杂算法与领域逻辑优先抽离为独立纯计算或领域子模块。
+   - 新建服务模块 `≤ 1,800` 行；存量核心服务已全部收敛至 `< 2,000` 行且只降不升，新增复杂算法与领域逻辑优先抽离为独立纯计算或领域子模块。
+6. **零硬编码齐套兜底守卫（`test_wave34_no_hardcoded_kitting_fallback.py`）**：
+   - 全站严禁在缺省/异常分支硬编码 `'齐套'` 假状态。
+7. **全后端零静默异常守卫（`test_wave35_no_silent_except_pass.py`）**：
+   - 全后端 `except ...: pass` 静默吞异常保持 `0` 命中，异常须显式记录日志或抛错。
+8. **前端 SSOT 红线守卫（`test_wave36_frontend_ssot_redlines.py`）**：
+   - 严禁前端伪造 `on_hand` 库存兜底、脏口径毛利改名或绕过 SSOT 计算口径。

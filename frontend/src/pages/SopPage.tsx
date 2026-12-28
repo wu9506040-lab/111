@@ -26,6 +26,9 @@ import type {
 } from '../components/sop/sopTypes';
 import { ProjectionTooltip, SEVERITY_LABEL, SEVERITY_PILL } from '../components/sop/sopHelpers';
 import { SopChannelTierDrawer, SopWarehouseCards } from '../components/sop/SopWarehouseCards';
+import { SopBalancePanel } from '../components/sop/SopBalancePanel';
+import { SopExpiryClearancePanel } from '../components/sop/SopExpiryClearancePanel';
+import { SopMaterialsPanel } from '../components/sop/SopMaterialsPanel';
 
 export default function SopPage() {
   const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
@@ -966,191 +969,17 @@ export default function SopPage() {
       />
 
       {/* 主工作区：成品分仓调拨 vs 原材料齐套 */}
-      {view === 'balance' ? (() => {
-        const fcRows = (balanceData?.balance_trend || []).filter((pt) => pt.phase === 'forecast');
-        const invByWk = new Map((balanceData?.inventory_trend || []).map((x) => [x.week, x]));
-        const totalDemand = Math.round(fcRows.reduce((a, r) => a + Number(r.forecast_need || 0), 0));
-        const totalCap = Math.round(fcRows.reduce((a, r) => a + Number(r.effective_capacity || 0), 0));
-        const totalPrebuildUse = Math.round(fcRows.reduce((a, r) => a + Number(r.prebuild_use_qty || 0), 0));
-        const totalAltResolved = Math.round(fcRows.reduce((a, r) => a + Number(r.alt_line_resolved_qty || 0), 0));
-        const totalRawGap = Math.round(fcRows.reduce((a, r) => a + Number(r.gap || 0), 0));
-        const totalNetGap = Math.round(fcRows.reduce((a, r) => a + Number(r.net_gap_after_balance ?? r.net_gap_after_prebuild ?? r.gap ?? 0), 0));
-        const totalMitigated = totalPrebuildUse + totalAltResolved;
-        const topTransfers = balanceData?.balance_waterfall?.top_transfers || [];
-        return (
-          <div className="v1413-balance-wrap" data-sop-balance-panel="1">
-            <div className="v3-sop-kpis">
-              <div className="card v3-kpi-card">
-                <div className="v3-kpi-label">未来 {fcRows.length} 周预测总需求</div>
-                <div className="v3-kpi-val tnum">
-                  <TraceNumber traceRef="demand_total:all:main" title="点击查看未来 8 周需求预测构成公式">
-                    {fmtNum(totalDemand)} {_uom}
-                  </TraceNumber>
-                </div>
-                <div className="v3-kpi-sub">与经营总览、需求预测 100% 同源</div>
-              </div>
-              <div className="card v3-kpi-card">
-                <div className="v3-kpi-label">区间有效总产能</div>
-                <div className="v3-kpi-val tnum">
-                  <TraceNumber traceRef="capacity_bottleneck:top:main" title="点击查看瓶颈产线与有效工时公式">
-                    {fmtNum(totalCap)} {_uom}
-                  </TraceNumber>
-                </div>
-                <div className="v3-kpi-sub">按 12h/天工作制与三层工艺节拍核算</div>
-              </div>
-              <div className="card v3-kpi-card">
-                <div className="v3-kpi-label">备库 + 跨线自动化解</div>
-                <div className="v3-kpi-val tnum" style={{ color: '#047857' }}>+{fmtNum(totalMitigated)} {_uom}</div>
-                <div className="v3-kpi-sub">
-                  原缺口 {fmtNum(totalRawGap)} · 备库 +{fmtNum(totalPrebuildUse)} · 跨线 +{fmtNum(totalAltResolved)}
-                  {topTransfers.length > 0 ? `（${topTransfers.slice(0, 2).map((t) => `${t.from_line}→${t.to_line}`).join('/')}）` : ''}
-                </div>
-              </div>
-              <div className="card v3-kpi-card">
-                <div className="v3-kpi-label">均衡后净缺口（需人工拍板）</div>
-                <div className="v3-kpi-val tnum" style={{ color: totalNetGap > 0 ? '#dc2626' : '#047857' }}>
-                  <TraceNumber traceRef="net_gap:all:main" title="点击查看备库与跨线分流后真实净缺口计算链">
-                    {fmtNum(totalNetGap)} {_uom}
-                  </TraceNumber>
-                </div>
-                <div className="v3-kpi-sub">
-                  {totalNetGap > 0 ? '已吃满兼容线与弹性备库，建议瓶颈加班/外协' : '全部周次产销平衡，无需额外加班'}
-                </div>
-              </div>
-            </div>
-
-            <div className="card" style={{ padding: 16 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
-                <div>
-                  <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: '#0f172a' }}>
-                    周度产-销-存平衡总表（需求 · 产能 · 提前备库 · 期末库存 · 净缺口）
-                  </h3>
-                  <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-                    与经营总览大盘同源计算；点击「生成加班/外协分支试算」可在当前页对比三套产能方案成本，点击「成品库存与分仓调拨」可下钻单品水位。
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {totalNetGap > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-xs btn-primary"
-                      disabled={branchBusyKey === 'balance-all'}
-                      onClick={() => void handleOpenBalanceBranch(undefined, undefined, totalNetGap)}
-                    >
-                      {branchBusyKey === 'balance-all' ? '试算中…' : '生成加班/外协分支试算'}
-                    </button>
-                  )}
-                  <button type="button" className="btn btn-xs" onClick={() => setView('product')}>
-                    去分仓补货与调拨 →
-                  </button>
-                  <button type="button" className="btn btn-xs btn-soft" onClick={() => navigate('/inventory')}>
-                    去库存齐套与质检放行 →
-                  </button>
-                </div>
-              </div>
-              <div style={{ overflowX: 'auto' }}>
-                <table className="v136-table">
-                  <thead>
-                    <tr>
-                      <th>周次</th>
-                      <th className="num">预测需求 ({_uom})</th>
-                      <th className="num">有效产能 ({_uom})</th>
-                      <th className="num">计划产出含备库 ({_uom})</th>
-                      <th className="num">提前备库入 / 用</th>
-                      <th className="num">同工艺跨线分流</th>
-                      <th className="num">均衡后净缺口 ({_uom})</th>
-                      <th className="num">期末预计库存</th>
-                      <th>平衡状态</th>
-                      <th style={{ textAlign: 'right' }}>操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {fcRows.map((pt) => {
-                      const pbIn = Math.round(Number(pt.prebuild_in_qty || 0));
-                      const pbUse = Math.round(Number(pt.prebuild_use_qty || 0));
-                      const altQty = Math.round(Number(pt.alt_line_resolved_qty || 0));
-                      const altRoutes = Array.from(new Set((pt.alt_line_transfers || []).map((t) => `${t.from_line}→${t.to_line}`))).slice(0, 2);
-                      const netGap = Math.round(Number(pt.net_gap_after_balance ?? pt.net_gap_after_prebuild ?? pt.gap ?? 0));
-                      const rawGap = Math.round(Number(pt.gap || 0));
-                      const invPt = invByWk.get(pt.week);
-                      const statusLabel = netGap > 0
-                        ? '净缺口需处置'
-                        : altQty > 0
-                          ? '跨线均衡化解'
-                          : rawGap > 0 && pbUse > 0
-                            ? '提前备库已化解'
-                            : pbIn > 0
-                              ? '提前备库蓄水'
-                              : '产销平衡';
-                      const statusCls = netGap > 0 ? 'is-risk' : rawGap > 0 ? 'is-ok' : pbIn > 0 ? 'is-warn' : 'is-ok';
-                      return (
-                        <tr key={pt.week}>
-                          <td className="tnum" style={{ fontWeight: 600 }}>{pt.week}</td>
-                          <td className="num tnum">{fmtNum(Math.round(pt.forecast_need))}</td>
-                          <td className="num tnum">{fmtNum(Math.round(pt.effective_capacity))}</td>
-                          <td className="num tnum" style={{ fontWeight: 600 }}>
-                            {fmtNum(Math.round(pt.planned_output_with_prebuild ?? pt.planned_output))}
-                          </td>
-                          <td className="num tnum" style={{ color: '#047857' }}>
-                            {pbIn > 0 ? `+${fmtNum(pbIn)} 入` : ''}{pbIn > 0 && pbUse > 0 ? ' / ' : ''}{pbUse > 0 ? `${fmtNum(pbUse)} 用` : (pbIn === 0 ? '—' : '')}
-                          </td>
-                          <td className="num tnum" style={{ color: '#0369a1', whiteSpace: 'nowrap' }}>
-                            {altQty > 0 ? (
-                              <span>
-                                +{fmtNum(altQty)}
-                                {altRoutes.length > 0 && (
-                                  <span className="pill" style={{ marginLeft: 4, fontSize: 10, padding: '1px 5px', background: '#e0f2fe', color: '#075985' }}>
-                                    {altRoutes.join('/')}
-                                  </span>
-                                )}
-                              </span>
-                            ) : '—'}
-                          </td>
-                          <td className="num tnum" style={{ fontWeight: 700, color: netGap > 0 ? '#dc2626' : '#047857' }}>
-                            {netGap > 0 ? fmtNum(netGap) : '0'}
-                          </td>
-                          <td className="num tnum">
-                            {invPt ? `${fmtNum(Math.round(invPt.inventory))} (${invPt.network_dos_days ?? '—'}天)` : '—'}
-                          </td>
-                          <td>
-                            <span className={`v136-status ${statusCls}`}>{statusLabel}</span>
-                          </td>
-                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                            {netGap > 0 ? (
-                              <div style={{ display: 'inline-flex', gap: 6 }}>
-                                <button
-                                  type="button"
-                                  className="btn btn-xs btn-soft"
-                                  disabled={branchBusyKey === pt.week}
-                                  onClick={() => void handleOpenBalanceBranch(pt.week, pt.bottleneck_line, netGap)}
-                                >
-                                  {branchBusyKey === pt.week ? '算中…' : '分支试算'}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-xs btn-primary"
-                                  onClick={() => navigate(`/aps?focus=capacity&week=${pt.week}&line=${pt.bottleneck_line || ''}`)}
-                                >
-                                  去排程 →
-                                </button>
-                              </div>
-                            ) : (
-                              <span className="muted" style={{ fontSize: 12 }}>无需干预</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {fcRows.length === 0 && (
-                      <tr><td colSpan={9} style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>正在加载产销平衡总表…</td></tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        );
-      })() : view === 'product' ? (
+      {view === 'balance' ? (
+        <SopBalancePanel
+          balanceData={balanceData}
+          uom={_uom}
+          branchBusyKey={branchBusyKey}
+          onOpenBalanceBranch={(wk, line, gap) => { void handleOpenBalanceBranch(wk, line, gap); }}
+          onSwitchToProduct={() => setView('product')}
+          onNavigateInventory={() => navigate('/inventory')}
+          onNavigateAps={(wk, line) => navigate(`/aps?focus=capacity&week=${wk}&line=${line || ''}`)}
+        />
+      ) : view === 'product' ? (
         <>
           <div className="v3-sop-subbar">
             <div className="seg-group" role="tablist" aria-label="成品库存工作视角">
@@ -1760,85 +1589,11 @@ export default function SopPage() {
           </div>
 
           ) : productSubView === 'expiry' ? (
-          <div className="card" data-expiry-clearance-panel="1" style={{ padding: '14px 16px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-              <div>
-                <strong style={{ fontSize: 15 }}>渠道效期红线与临期止损账本</strong>
-                <span className="sub-text" style={{ marginLeft: 10 }}>
-                  KA 商超 ≥ 67%（2/3） · 电商 ≥ 50%（1/2） · 批发/特通 ≥ 33%（1/3）
-                </span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
-                <span className="pill pill-ok tnum">
-                  有效可用 {fmtNum(expiryBoard?.summary?.effective_available_qty ?? 0, 0)} {_uom}
-                </span>
-                <span className="pill pill-warn tnum">
-                  渠道拦截 {expiryBoard?.summary?.blocked_sku_count ?? 0} 个 SKU / {fmtNum(expiryBoard?.summary?.at_risk_expiry_qty ?? 0, 0)} {_uom}
-                </span>
-                <span className="pill pill-info tnum">
-                  清仓现金回笼 ¥{fmtNum(expiryBoard?.summary?.clearance_recovery_wan ?? 0, 2)} 万（现金回笼）
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  data-export-expiry-csv="1"
-                  onClick={handleExportExpiryCsv}
-                >
-                  导出临期特通清货清单 (CSV)
-                </button>
-              </div>
-            </div>
-
-            <div className="table-wrap">
-              <table className="tbl v3-compact-tbl">
-                <thead>
-                  <tr>
-                    <th>SKU / 品类</th>
-                    <th>主渠道与收货红线</th>
-                    <th className="num">剩余效期</th>
-                    <th className="num">有效可用</th>
-                    <th className="num">渠道拦截风险</th>
-                    <th>状态</th>
-                    <th>建议止损渠道</th>
-                    <th className="num" title="清仓回笼现金减去清货费用，表示较直接报废减少的现金损失">较报废少亏</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(expiryBoard?.items || []).map((row) => (
-                    <tr key={row.sku_id} data-expiry-row={row.sku_id}>
-                      <td>
-                        <strong>{row.sku_name}</strong>
-                        <div className="v3-cell-sub">{row.sku_id} · {row.category}</div>
-                      </td>
-                      <td>
-                        <span>{row.main_channel}</span>
-                        <div className="v3-cell-sub">{row.gate_desc}</div>
-                      </td>
-                      <td className="num tnum">
-                        {row.remaining_days} / {row.total_shelf_life_days} 天
-                        <div className="v3-cell-sub">{fmtNum(row.remaining_ratio_pct, 1)}%</div>
-                      </td>
-                      <td className="num tnum">{fmtNum(row.effective_available_qty, 0)} {_uom}</td>
-                      <td className="num tnum">
-                        <span className={row.at_risk_expiry_qty > 0 ? 'is-risk-txt' : ''}>
-                          {fmtNum(row.at_risk_expiry_qty, 0)} {_uom}
-                        </span>
-                      </td>
-                      <td>
-                        <span className={`pill ${row.status === '可正常发货' ? 'pill-ok' : row.status === '临期折价预警' ? 'pill-warn' : 'pill-risk'}`}>
-                          {row.status}
-                        </span>
-                      </td>
-                      <td>{row.clearance_channel || '正常渠道发货'}</td>
-                      <td className="num tnum">
-                        {row.net_saved_yuan > 0 ? `¥${fmtNum(row.net_saved_yuan, 0)}` : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+            <SopExpiryClearancePanel
+              expiryBoard={expiryBoard}
+              uom={_uom}
+              onExportCsv={handleExportExpiryCsv}
+            />
           ) : productSubView === 'allocation' ? (
             <div data-sop-allocation-panel="1">
               <AllocationPanel
@@ -1852,201 +1607,34 @@ export default function SopPage() {
           )}
         </>
       ) : (
-        /* 视角 2：原材料与包材齐套保供 */
-        <div className="card v3-sop-mat-card">
-          <div className="v3-panel-head">
-            <div>
-              <h3>原材料与包材 BOM 齐套明细（未来 14 天排产需求 · 联动 <TermTip term="QMS" label="QMS" /> / <TermTip term="ATP" label="ATP" />）</h3>
-              <small>支持在途 PO ETA 跟踪，以及已审批替代料一键启用/撤销（实时重算齐套率与释放工单数）</small>
-            </div>
-            <div className="v3-mat-toolbar">
-              <label className="sop-risk-check">
-                <input type="checkbox" checked={matOnlyRisk} onChange={(e) => setMatOnlyRisk(e.target.checked)} />
-                仅看缺料 / 预警物料
-              </label>
-              <input
-                className="text-input v3-queue-search"
-                placeholder="搜原料名称 / 编码 / 供应商"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="tbl-wrap">
-            <table className="tbl v3-mat-table">
-              <colgroup>
-                <col style={{ width: '17%' }} />
-                <col style={{ width: '11%' }} />
-                <col style={{ width: '8%' }} />
-                <col style={{ width: '8%' }} />
-                <col style={{ width: '11%' }} />
-                <col style={{ width: '10%' }} />
-                <col style={{ width: '14%' }} />
-                <col style={{ width: '21%' }} />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>物料 / 供应商</th>
-                  <th className="num">现货 / 安全线</th>
-                  <th className="num">14天需求</th>
-                  <th className="num">有效缺口</th>
-                  <th>在途 PO / ETA</th>
-                  <th>齐套状态</th>
-                  <th>受影响工单</th>
-                  <th>已审批替代料操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredMaterials.map((m) => {
-                  const alt = m.alternate;
-                  const truthSt = m.truth_status || m.status;
-                  const trueGap = m.true_effective_gap ?? m.effective_gap;
-                  const qmsQty = m.qms_quarantined_qty ?? 0;
-                  const qmsMos = m.qms_blocked_mos ?? [];
-                  const mergedMos = Array.from(new Set([...qmsMos, ...m.affected_mo]));
-                  const statusCls = truthSt === '质检隔离拦截' || truthSt === '真缺料' || truthSt === '缺料'
-                    ? 'pill pill-risk'
-                    : truthSt === '在途已覆盖'
-                      ? 'pill pill-info'
-                      : truthSt === '低于安全库存'
-                        ? 'pill pill-warn'
-                        : 'pill pill-ok';
-                  return (
-                    <tr key={m.material_id} className={highlightAlert === 'ALT-MAT' && search && (m.material_id.includes(search) || m.material_name.includes(search)) ? 'is-highlight-row' : ''} data-material-row={m.material_id}>
-                      <td>
-                        <strong>{m.material_name}</strong>
-                        <div className="v3-cell-sub tnum">
-                          <TraceNumber traceRef={`kitting:${m.material_id}:main`} title="点击查看 FEFO 批次分配与齐套扣减链">
-                            <span>{m.material_id}</span>
-                          </TraceNumber>
-                          {' '}· {m.material_type} · {m.supplier}
-                        </div>
-                      </td>
-                      <td className="num tnum">
-                        <strong className={m.on_hand < m.safety_stock ? 'is-risk-txt' : ''}>{fmtNum(m.on_hand, 0)}</strong>
-                        <span className="v3-cell-sub"> / {fmtNum(m.safety_stock, 0)} {m.unit}</span>
-                      </td>
-                      <td className="num tnum">{fmtNum(m.plan_week_demand, 0)} {m.unit}</td>
-                      <td className="num tnum">
-                        <TraceNumber traceRef={`kitting:${m.material_id}:main`} title="点击查看扣减在途与 QMS 隔离后的 FEFO 批次明细">
-                          {trueGap > 0 ? (
-                            <strong className="is-risk-txt">-{fmtNum(trueGap, 0)} {m.unit}</strong>
-                          ) : m.in_transit_covered ? (
-                            <span style={{ color: '#1d4ed8', fontWeight: 600 }}>0（在途覆盖）</span>
-                          ) : (
-                            <span className="is-ok-txt">0</span>
-                          )}
-                        </TraceNumber>
-                      </td>
-                      <td className="tnum">
-                        {m.in_transit > 0 ? (
-                          <div>
-                            <strong>{fmtNum(m.in_transit, 0)} {m.unit}</strong>
-                            <div className="v3-cell-sub">ETA {m.eta_date || '待确认'}</div>
-                          </div>
-                        ) : (
-                          <span className="v3-cell-sub">无在途 PO</span>
-                        )}
-                      </td>
-                      <td>
-                        <span className={statusCls}>
-                          {truthSt} ({m.kitting_pct}%)
-                        </span>
-                        {qmsQty > 0 && (
-                          <div className="v3-cell-sub" style={{ color: '#7c3aed', fontWeight: 600 }}>
-                            QMS 隔离 {fmtNum(qmsQty, 0)} {m.unit}
-                          </div>
-                        )}
-                      </td>
-                      <td className="tnum v3-wrap-cell v3-mo-wrap" title={mergedMos.join(' / ')}>
-                        {mergedMos.length ? mergedMos.slice(0, 3).map((mo) => (
-                          qmsMos.includes(mo) ? `${mo}(QMS)` : mo
-                        )).join(' / ') : '—'}
-                      </td>
-                      <td>
-                        {alt ? (
-                          <div className="v3-alt-cell">
-                            <div className="v3-alt-info">
-                              <strong title={alt.alt_material_name}>{alt.alt_material_name}</strong>
-                              <small>
-                                可用 {fmtNum(alt.available_qty, 0)}{alt.unit} · {alt.cost_delta_pct >= 0 ? '+' : ''}{alt.cost_delta_pct}%
-                              </small>
-                            </div>
-                            <button
-                              className={`btn btn-xs ${alt.is_enabled ? 'btn-warn-outline' : 'btn-primary'}`}
-                              disabled={togglingMid === m.material_id}
-                              onClick={() => { void handleToggleAlternate(m); }}
-                            >
-                              {togglingMid === m.material_id
-                                ? '重算中…'
-                                : alt.is_enabled ? '撤销替代' : '启用替代料'}
-                            </button>
-                          </div>
-                        ) : truthSt === '真缺料' || truthSt === '质检隔离拦截' || truthSt === '低于安全库存' || m.status === '缺料' ? (
-                          <button
-                            type="button"
-                            className="btn btn-xs btn-warn-outline"
-                            disabled={overridingMid === m.material_id}
-                            data-material-override-btn={m.material_id}
-                            onClick={() => {
-                              setMatOverrideTarget(m);
-                              setMatRelaxPct(30);
-                              setMatEtaDate('');
-                              setMatOverrideReason('');
-                            }}
-                          >
-                            {overridingMid === m.material_id ? '处置中…' : '放宽安全垫 / 催料改 ETA'}
-                          </button>
-                        ) : (
-                          <span className="v3-cell-sub">{truthSt === '在途已覆盖' ? '等待在途到货' : '无需替代'}</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <SopMaterialsPanel
+          filteredMaterials={filteredMaterials}
+          matOnlyRisk={matOnlyRisk}
+          setMatOnlyRisk={setMatOnlyRisk}
+          search={search}
+          setSearch={setSearch}
+          highlightAlert={highlightAlert}
+          togglingMid={togglingMid}
+          overridingMid={overridingMid}
+          onToggleAlternate={(m) => { void handleToggleAlternate(m); }}
+          onOpenOverride={(m) => {
+            setMatOverrideTarget(m);
+            setMatRelaxPct(30);
+            setMatEtaDate('');
+            setMatOverrideReason('');
+          }}
+          matOverrideTarget={matOverrideTarget}
+          onCloseOverride={() => setMatOverrideTarget(null)}
+          matRelaxPct={matRelaxPct}
+          setMatRelaxPct={setMatRelaxPct}
+          matEtaDate={matEtaDate}
+          setMatEtaDate={setMatEtaDate}
+          matOverrideReason={matOverrideReason}
+          setMatOverrideReason={setMatOverrideReason}
+          onSubmitOverride={() => { void handleSubmitMaterialOverride(); }}
+        />
       )}
 
-      {matOverrideTarget && (
-        <div className="modal-backdrop" onClick={() => setMatOverrideTarget(null)}>
-          <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()} data-modal="material-override">
-            <div className="modal-head">
-              <div>
-                <strong>物控缺料处置 · {matOverrideTarget.material_name}</strong>
-                <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>{matOverrideTarget.material_id} · 供应商 {matOverrideTarget.supplier} · 当前安全线 {fmtNum(matOverrideTarget.safety_stock, 0)} {matOverrideTarget.unit}</small>
-              </div>
-              <button type="button" className="link-btn" onClick={() => setMatOverrideTarget(null)}>关闭</button>
-            </div>
-            <div className="modal-body">
-              <div className="v3-gov-form">
-                <label className="v3-gov-field">
-                  <span>临时放宽安全垫比例（%）</span>
-                  <input type="number" className="text-input tnum" min={0} max={80} step={5} value={matRelaxPct} onChange={(e) => setMatRelaxPct(Math.max(0, Math.min(80, Number(e.target.value) || 0)))} data-mat-relax-pct="1" />
-                </label>
-                <label className="v3-gov-field">
-                  <span>催料后预计到货日 ETA（可选）</span>
-                  <input type="date" className="text-input" value={matEtaDate} onChange={(e) => setMatEtaDate(e.target.value)} data-mat-new-eta="1" />
-                </label>
-                <label className="v3-gov-field is-grow">
-                  <span>处置说明（原因）</span>
-                  <input type="text" className="text-input" placeholder="例：供应商已确认提前 2 天到货，同步放宽安全垫释放受阻工单" value={matOverrideReason} onChange={(e) => setMatOverrideReason(e.target.value)} data-mat-reason="1" />
-                </label>
-              </div>
-              <div className="sub-text" style={{ marginTop: 8 }}>提交后将按最新库存余额与 ETA 重新校核 BOM 齐套并重排 APS；前端不再写死固定 30%，也不再用“一刀切清缺口”的假动作。</div>
-              <div className="v3-gov-actions" style={{ marginTop: 12 }}>
-                <button type="button" className="btn btn-primary" disabled={overridingMid === matOverrideTarget.material_id} onClick={() => void handleSubmitMaterialOverride()} data-mat-override-submit="1">
-                  {overridingMid === matOverrideTarget.material_id ? '重算中…' : '确认处置并重算齐套 / APS'}
-                </button>
-                <button type="button" className="btn btn-soft" onClick={() => setMatOverrideTarget(null)}>取消</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
       <PlanBranchDiffModal
         open={Boolean(ssBranch)}
         branch={ssBranch}

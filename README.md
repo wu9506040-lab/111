@@ -6,21 +6,22 @@
 
 ---
 
-## 当前演进状态（Wave 0–37 全栈工程治理与架构棘轮闭环）
+## 当前演进状态（Wave 0–57 全栈工程治理与架构棘轮收官）
 
-在完成 V7–V15 业务闭环的基础上，主干 `main` 已完成 **Wave 0–37** 全栈工程化重构与自动化架构棘轮封版（前置提交基线 `c5046da`）：
+在完成 V7–V15 业务闭环的基础上，主干 `main` 已完成 **Wave 0–57** 全栈工程化重构与自动化架构棘轮收官封版（前置提交基线 `8dc5cfb`）：
 
 - **严格四层后端架构与零循环依赖（Wave 0–16，`66b9962`）**：
-  - 建立 `L0 core (6) → L1 db/repositories (11) → L2/L3 services (108) → api/routers (22)` 单向分层依赖守卫（`test_v14_2_wp14_architecture_guard.py`），零反向导入、零 `A <-> B` 循环依赖；
+  - 建立 `L0 core (5) → L1 db/repositories (11) → L2/L3 services (114) → api/routers (22 领域路由 + 4 schema 模块)` 单向分层依赖守卫（`test_v14_2_wp14_architecture_guard.py`），零反向导入、零 `A <-> B` 循环依赖；
   - 彻底清零 3 项 Wave 0 后端技术债棘轮（`wave0_ratchet_baseline.json`）：**0** 张多写者数据表（从 59 降至 0）、**0** 处企业名/日期/工厂/SKU/品类/产线业务常量硬编码（仅保留知识库权威分级 `L1~L4`）、12 个核心计划与排程服务 **0** 处墙钟调用 / `random` / 静默 `except`。
-- **前端契约零 404 与大页面/大组件系统性瘦身（Wave 17–22，`0f26563` → `fa725b8`）**：
+- **前端契约零 404 与大页面/大组件系统性瘦身（Wave 17–56）**：
   - 修复前端 4 处失效 API 契约并纳入静态棘轮（`wave17_frontend_ratchet_baseline.json`）：全站 `0` 个 `: any` / `as any` / `<any>`、`0` 处未匹配后端路由的前端 API 调用；
-  - 拆分 6 个超长页面与巨石组件：`ApsPage.tsx`（5,311 → 3,729 行，Wave 37 抽离 `ApsGanttShell.tsx`）、`DemandPage.tsx`（3,207 → 1,985 行）、`ConfigCenterPage.tsx`（2,526 → 1,950 行）、`CockpitPage.tsx`（2,608 → 1,843 行）、`SopPage.tsx`（2,061 → 1,649 行）、`ApsInterventionModals.tsx`（2,069 → 14 行 re-export barrel）、`GlobalSimBar.tsx`（2,035 → 1,584 行），并锁定新建页面 `≤ 1,200` 行、新建组件 `≤ 900` 行。
-- **后端 API 安全守卫与路由全面模块化（Wave 23，`2ea745a`）**：
-  - 拆分 `enterprise.py`（1,190 → 488 行）为 `enterprise.py` + `connectors_jobs.py` + `simulation.py`，全后端 22 个领域路由全部控制在 `≤ 650` 行；
+  - 9 个页面中 8 个已 `< 2,000` 行，`ApsPage.tsx` 经 `ApsGanttShell` / `ApsGanttSwimlanes` / `ApsGanttTrackBlocks` / `apsPointerDrag` 连续抽离降至 **2,968 行**（原 5,311 行）；
+  - 全站 10 个受控顶层组件全部收敛至 **`< 850` 行**（`GlobalSimBar.tsx` 2,035 → 835、`AutonomyBranchPanel.tsx` 942 → 795、`AiSidebar.tsx` 1,132 → 783、`ApsEnterpriseConstraintsPanel.tsx` 915 → 760、`ApsInterventionModals.tsx` 2,069 → 14 行 barrel），锁定新建页面 `≤ 1,200` 行、新建组件 `≤ 900` 行。
+- **后端 API 安全守卫与路由全面模块化（Wave 23–50）**：
+  - 拆分 `enterprise.py`（1,190 → 488 行）并抽离 `aps_ops_schemas` / `sop_schemas` / `config_center_schemas` / `inventory_schemas`，全后端 22 个领域路由全部收敛至 **`≤ 548` 行**（棘轮上限 `≤ 650` 行）；
   - 建立 `test_wave23_backend_api_security_and_router_ratchet.py`：100% 写接口强制 `Depends(require_roles(...))`、0 重复路由、0 超长路由文件。
-- **后端核心服务全面瘦身至 `< 2,000` 行与 SSOT/异常红线加固（Wave 24–37）**：
-  - 建立服务行数棘轮（`wave24_backend_service_ratchet_baseline.json`，新建服务 `≤ 1,800` 行），全部 108 个服务模块已收敛至 `< 2,000` 行（当前最大：`consensus.py` 1,979、`sop.py` 1,899、`config_center.py` 1,891、`weather.py` 1,857、`ingestion.py` 1,837、`cockpit.py` 1,780、`sandbox_engine.py` 1,765、`aps.py` 1,754）；
+- **后端核心服务全量收敛至 `< 1,800` 行与 SSOT/异常红线加固（Wave 24–53）**：
+  - 建立服务行数棘轮（`wave24_backend_service_ratchet_baseline.json`，新建服务 `≤ 1,800` 行），全部 114 个服务模块已 100% 收敛至 **`< 1,800` 行**（当前最大：`cockpit.py` 1,780、`sandbox_engine.py` 1,765、`aps.py` 1,754、`weather.py` 1,734、`food_factory_seed.py` 1,729）；
   - Wave 34–36 新增三道硬红线守卫：清零全站硬编码 `'齐套'` 兜底（`test_wave34_no_hardcoded_kitting_fallback.py`）、清零全后端 103 处静默 `except: pass` 并移除前端伪造 `on_hand` 兜底（`test_wave35_no_silent_except_pass.py`）、修复 4 处前端 SSOT P0 兜底并上线守卫（`test_wave36_frontend_ssot_redlines.py`）。
 
 ### 历史核心业务里程碑（V7–V12 摘要）
@@ -117,8 +118,8 @@ npm run build
 - `test_v14_2_wp14_architecture_guard.py`：严格四层依赖守卫（`core → db.repositories → services → api`），零反向导入与零循环依赖；
 - `test_wave0_ratchets.py` & `test_wave16_all_ratchets_finale.py`：单写者表归属（`0` 多写者）、业务常量零硬编码、12 核心计划服务零墙钟/`random`/静默异常；
 - `test_wave17_frontend_engineering_ratchet.py`：前端 `0` `: any`/`as any`/`<any>`、`0` 未匹配 API 契约、页面与组件行数天花板棘轮；
-- `test_wave23_backend_api_security_and_router_ratchet.py`：全量写接口 100% RBAC 权限拦截（`401/403`）、0 重复路由、22 个领域路由全部 `≤ 650` 行；
-- `test_wave24_backend_service_size_ratchet.py`：后端核心服务体积上限棘轮（新建服务 `≤ 1,800` 行，全站服务 `< 2,000` 行且只降不升）；
+- `test_wave23_backend_api_security_and_router_ratchet.py`：全量写接口 100% RBAC 权限拦截（`401/403`）、0 重复路由、22 个领域路由全部 `≤ 548` 行（上限 `≤ 650` 行）；
+- `test_wave24_backend_service_size_ratchet.py`：后端核心服务体积上限棘轮（全站 114 个服务 `< 1,800` 行且只降不升）；
 - `test_wave34_no_hardcoded_kitting_fallback.py`：严禁缺省/异常分支硬编码 `'齐套'`；
 - `test_wave35_no_silent_except_pass.py`：全后端零静默 `except: pass` 吞异常；
 - `test_wave36_frontend_ssot_redlines.py`：前端 SSOT P0 红线守卫（零伪造 `on_hand` / 零脏口径毛利改名）。
@@ -140,7 +141,7 @@ npm run build
 ├─ pyproject.toml / .env.example             # Python 依赖与环境模板
 ├─ 数据/                                     # 标准制造业务数据集（只读基线）
 ├─ docs/
-│   ├─ HANDOFF.md                            # 研发交接日志（含 Wave 0–37 与历史验收记录）
+│   ├─ HANDOFF.md                            # 研发交接日志（含 Wave 0–57 与历史验收记录）
 │   ├─ ARCHITECTURE.md                       # 四层技术架构、棘轮守卫与 REST API 清单
 │   ├─ PRD.md                                # 产品需求与信息架构规格
 │   ├─ PRODUCT_DEMO_PLAYBOOK.md              # 现场演示脚本与高频 Q&A
@@ -150,21 +151,21 @@ npm run build
 ├─ backend/
 │   ├─ app/
 │   │   ├─ main.py                           # FastAPI 入口、启动自检、静态资源托管
-│   │   ├─ core/                             # L0 核心基础设施（6 模块）
+│   │   ├─ core/                             # L0 核心基础设施（5 模块）
 │   │   ├─ db/
 │   │   │   ├─ adapter.py / migrations.py    # SQLite WAL / PG16 双引擎与幂等增量迁移
 │   │   │   └─ repositories/                 # L1 单写者仓储层（11 个领域仓储）
-│   │   ├─ services/                         # L2/L3 业务与纯计算内核（108 模块，全量 < 2,000 行）
+│   │   ├─ services/                         # L2/L3 业务与纯计算内核（114 模块，全量 < 1,800 行）
 │   │   ├─ agent/                            # 受控 AI Harness（白名单工具/SSE流式/结构化模板/离线兜底）
 │   │   └─ api/
-│   │       └─ routers/                      # 22 个按域拆分的 /api/v1/* 路由模块 + _common.py（全量 ≤650 行 + 100% 写接口 RBAC）
+│   │       └─ routers/                      # 22 个领域路由 + 4 个 schema 模块 + _common.py（全量 ≤548 行 + 100% 写接口 RBAC）
 │   ├─ scripts/                              # 历史补齐、数据库迁移、在线备份
 │   └─ tests/                                # 57 个测试文件 / 274 项验收与棘轮测试
 │       └─ baselines/                        # 3 份自动化棘轮基线 JSON（wave0 / wave17 / wave24）
 ├─ frontend/
 │   └─ src/                                  # React 18 + TypeScript + Vite + Recharts
 │       ├─ pages/                            # 9 个页面（总览/预测/库存/齐套/APS/MPS/决策中心/引导/配置治理）
-│       ├─ components/                       # 76 个模块化业务与抽屉/弹窗组件（含 aps/ApsGanttShell.tsx）
+│       ├─ components/                       # 81 个模块化业务与抽屉/弹窗组件（10 个受控顶层组件全量 < 850 行）
 │       ├─ store/                            # AppContext：鉴权、统一沙箱状态与跨页联动刷新
 │       └─ utils/                            # CSV/格式工具与周次切分
 └─ var/                                      # 运行时数据库、本地密钥与导出报表（gitignored）

@@ -200,7 +200,11 @@ def test_frontend_termtip_and_aisidebar_sanity() -> None:
     for t in required_terms:
         assert t in termtip_src, f"Missing glossary term {t} in TermTip.tsx"
 
-    sidebar_src = (REPO_ROOT / "frontend" / "src" / "components" / "AiSidebar.tsx").read_text(encoding="utf-8")
+    sidebar_src = (
+        (REPO_ROOT / "frontend" / "src" / "components" / "AiSidebar.tsx").read_text(encoding="utf-8")
+        + "\n"
+        + (REPO_ROOT / "frontend" / "src" / "components" / "ai" / "AiSidebarPrimitives.tsx").read_text(encoding="utf-8")
+    )
     assert "预测净毛利" not in sidebar_src
     assert "一键入沙箱推演" in sidebar_src
     assert "确认执行生效" in sidebar_src

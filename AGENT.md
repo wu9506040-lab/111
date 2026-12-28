@@ -50,7 +50,7 @@
   5. 产能公式、BOM 展开、齐套判定、APS 排产约束（冻结期不移动、缺料不排入、加班/权重生效、插单不污染原排程）；
   6. SKU 画像档案版本与修订留痕、审核回流知识库；
   7. AI Agent 工具白名单、禁调写回工具拦截、台账记录与降级模式；
-  8. Wave 0–37 自动化架构、安全、SSOT 红线与代码体积棘轮（见第六节）。
+  8. Wave 0–57 自动化架构、安全、SSOT 红线与代码体积棘轮（见第六节）。
 - **交付前必跑**：
   - `E:\new\.venv\Scripts\python.exe -m pytest backend/tests -q`（0 failed）
   - `cd frontend && npm run build`（`tsc --noEmit && vite build` 退出 0）
@@ -77,7 +77,7 @@
 
 ---
 
-## 六、Wave 0–37 自动化架构与工程棘轮守卫（只降不升，严禁倒退）
+## 六、Wave 0–57 自动化架构与工程棘轮守卫（只降不升，严禁倒退）
 
 所有后续功能与重构提交必须持续通过以下 8 组自动化守卫（基线位于 `backend/tests/baselines/`）：
 
@@ -89,11 +89,11 @@
    - 12 个核心计划服务严禁使用墙钟（`datetime.now` / `date.today` / `time.time`）、`random` 或静默 `except: pass`。
 3. **前端零 `any`、零 404 契约与体积棘轮（`test_wave17_frontend_engineering_ratchet.py` / `wave17_frontend_ratchet_baseline.json`）**：
    - `frontend/src` 保持 **0** 处 `: any` / `as any` / `<any>`，**0** 处未匹配后端路由的 API 调用；
-   - 新建页面 `≤ 1,200` 行、新建组件 `≤ 900` 行，存量大页面与大组件天花板只降不升。
+   - 新建页面 `≤ 1,200` 行、新建组件 `≤ 900` 行，全站 10 个受控顶层组件已全部 `< 850` 行，`ApsPage.tsx` 已压至 `< 3,000` 行（2,968），存量天花板只降不升。
 4. **后端 API 安全与路由体积棘轮（`test_wave23_backend_api_security_and_router_ratchet.py`）**：
-   - 所有写路由（`POST/PUT/PATCH/DELETE`）100% 挂载 `Depends(require_roles(...))`，全局 `0` 重复路由，所有领域路由文件 `≤ 650` 行。
+   - 所有写路由（`POST/PUT/PATCH/DELETE`）100% 挂载 `Depends(require_roles(...))`，全局 `0` 重复路由，所有 22 个领域路由文件已全部收敛至 `≤ 548` 行（上限 `≤ 650` 行）。
 5. **后端服务体积棘轮（`test_wave24_backend_service_size_ratchet.py` / `wave24_backend_service_ratchet_baseline.json`）**：
-   - 新建服务模块 `≤ 1,800` 行；存量核心服务已全部收敛至 `< 2,000` 行且只降不升，新增复杂算法与领域逻辑优先抽离为独立纯计算或领域子模块。
+   - 新建服务模块 `≤ 1,800` 行；全站 114 个后端服务已全部收敛至 `< 1,800` 行且只降不升，新增复杂算法与领域逻辑优先抽离为独立纯计算或领域子模块。
 6. **零硬编码齐套兜底守卫（`test_wave34_no_hardcoded_kitting_fallback.py`）**：
    - 全站严禁在缺省/异常分支硬编码 `'齐套'` 假状态。
 7. **全后端零静默异常守卫（`test_wave35_no_silent_except_pass.py`）**：

@@ -1,11 +1,11 @@
 {
-  "wave": "Wave 25 - Split sop.py (-1130+ lines into sop_drp_workbench.py) & Tighten Service Ratchet",
+  "wave": "Wave 26 - Split forecasting.py (-1020 lines into forecasting_models.py) & aps_closed_loop.py (-487 lines into aps_dispatch_sheet.py)",
   "new_service_max_lines": 1800,
   "service_line_ceilings": {
     "sop.py": 3249,
     "aps.py": 3714,
-    "aps_closed_loop.py": 3707,
-    "forecasting.py": 3478,
+    "aps_closed_loop.py": 3219,
+    "forecasting.py": 2464,
     "consensus.py": 2994,
     "sandbox_engine.py": 2593,
     "core_loop.py": 2137,
@@ -26,6 +26,8 @@
     "cleaning_orchestrator.py": 1109,
     "event_basket.py": 1076,
     "capacity.py": 1017,
-    "sop_drp_workbench.py": 1207
+    "sop_drp_workbench.py": 1207,
+    "forecasting_models.py": 1077,
+    "aps_dispatch_sheet.py": 510
   }
 }

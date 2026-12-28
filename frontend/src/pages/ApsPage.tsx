@@ -25,7 +25,6 @@ import {
   type TimelineBlock,
 } from '../components/ApsInterventionModals';
 import { LockIcon } from '../components/Icons';
-import { PlanVersionBar } from '../components/PlanVersionBar';
 import { RichHoverCard, type RichHoverContent } from '../components/RichHoverCard';
 import { TermTip } from '../components/TermTip';
 import { useAppContext, useAsOfDate, useFactoryLabel, useUnitConfig, useTerminology } from '../store/AppContext';
@@ -62,6 +61,7 @@ import { ApsCapacitySettingsDrawer } from '../components/aps/ApsCapacitySettings
 import { ApsCompactKpiRibbon } from '../components/aps/ApsCompactKpiRibbon';
 import { ApsExceptionAiDrawer } from '../components/aps/ApsExceptionAiDrawer';
 import { ApsFoodEconDrawer } from '../components/aps/ApsFoodEconDrawer';
+import { ApsHeaderToolbar } from '../components/aps/ApsHeaderToolbar';
 import { ApsKpiCards } from '../components/aps/ApsKpiCards';
 import { ApsRegenerateModal } from '../components/aps/ApsRegenerateModal';
 import { ApsWorkOrderDrawer } from '../components/aps/ApsWorkOrderDrawer';
@@ -2933,327 +2933,86 @@ export default function ApsPage() {
           </button>
         </div>
       )}
-      {/* 顶部单行紧凑命令栏（专注甘特图模式下自动隐藏） */}
-      {!ganttFocusMode && (
-      <div className="v3-aps-topbar v1417-aps-topbar">
-        <div className="v3-aps-meta v1417-aps-meta">
-          <span
-            className={`v3-version-pill ${sandbox.active ? 'is-sandbox' : canEditGantt ? 'is-direct' : 'is-protected'}`}
-            data-aps-edit-badge={sandbox.active ? 'sandbox' : canEditGantt ? 'direct' : 'protected'}
-            title={
-              sandbox.active
-                ? '沙箱调产中（可拖拽 · 改乱一键放弃）'
-                : canEditGantt
-                  ? '正式版直改模式（每次改动留撤销快照）'
-                  : '正式排产（防误触只读 · 点沙箱自由调）'
-            }
-          >
-            {sandbox.active ? '🧪 沙箱调产中' : canEditGantt ? '🔓 正式直改' : '🔒 正式只读'}
-          </span>
-          <span className="v3-freeze-pill" data-aps-freeze-pill="1">
-            <LockIcon size={11} /> {freezeBadgeText}
-          </span>
-          {overloadedDays > 0 && (
-            <span className="pill pill-risk tnum">⚠ {overloadedDays}日超载</span>
-          )}
-        </div>
-
-        <div className="v3-aps-actions v1417-aps-actions">
-          {!sandbox.active && (
-            <button
-              type="button"
-              className="btn btn-xs btn-sim-entry"
-              data-aps-enter-sandbox="1"
-              onClick={() => void startSandbox(false)}
-              title="克隆当前正式排程到隔离沙箱：自由拖拽/拆合单/加班对比，改乱一键放弃，满意后转正"
-            >
-              🧪 沙箱调产
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-xs btn-soft"
-            data-open-regenerate-modal="1"
-            disabled={recomputing || opBusy}
-            onClick={() => void openRegenerateModal()}
-            title="按当前最新需求、库存、班次、故障与节拍重新生成排产"
-          >
-            🔄 重排
-          </button>
-          <button
-            type="button"
-            className="btn btn-xs"
-            data-open-create-wo="1"
-            onClick={() => void ensureEditableAndRun('新增/急单插队', () => setCreateWoOpen(true))}
-          >
-            + 急单插队
-          </button>
-          <button
-            type="button"
-            className="btn btn-xs btn-soft"
-            data-aps-ctp-btn="1"
-            onClick={() => setCtpOpen(true)}
-            title="一键穿透现货/原料/产线槽位与净增毛利，秒答急单能否接"
-          >
-            ⚡ 急单 CTP 秒答
-          </button>
-          <button
-            type="button"
-            className="btn btn-xs"
-            disabled={!canUndo || opBusy}
-            title={canUndo ? `撤销：${lastUndoLabel}（快捷键 Ctrl+Z）` : '暂无可撤销操作'}
-            data-aps-undo-btn="1"
-            onClick={() => { void handleUndo(); }}
-          >
-            ↩ 撤销
-          </button>
-          <button
-            type="button"
-            className="btn btn-xs btn-primary"
-            data-open-exec-plan="1"
-            onClick={() => setExecPlanOpen(true)}
-            title="生成可直接下发车间的可执行生产计划表并导出 Excel"
-          >
-            📋 可执行计划表
-          </button>
-          <PlanVersionBar domain="aps" onChanged={() => void loadOverview()} />
-
-          <div className="v3-aps-more-wrap">
-            <button
-              type="button"
-              className={`btn btn-xs ${moreToolsOpen ? 'btn-soft' : ''}`}
-              data-aps-more-tools="1"
-              onClick={() => setMoreToolsOpen((v) => !v)}
-              title="展开合批、BOM替代料、执行闭环、旺季压测、硬约束等高级工具"
-            >
-              ⚙ 更多工具 {moreToolsOpen ? '▴' : '▾'}
-            </button>
-            {moreToolsOpen && (
-              <div className="v3-aps-more-menu" data-aps-more-menu="1" onMouseLeave={() => setMoreToolsOpen(false)}>
-                <div className="v3-aps-more-group">
-                  <span className="v3-aps-more-title">常用高级排程</span>
-                  <button
-                    type="button"
-                    className="v3-aps-more-item"
-                    data-open-exec-loop="1"
-                    onClick={() => { setMoreToolsOpen(false); setExecLoopOpen(true); }}
-                  >
-                    ⚙️ 执行闭环校准（MES 节拍偏差）
-                  </button>
-                  <button
-                    type="button"
-                    className="v3-aps-more-item"
-                    onClick={() => { setMoreToolsOpen(false); setAltBomOpen(true); }}
-                  >
-                    🔄 多级 BOM 与替代料
-                  </button>
-                  <button
-                    type="button"
-                    className="v3-aps-more-item"
-                    data-testid="aps-consolidate-batches-btn"
-                    disabled={opBusy || sandbox.active}
-                    onClick={async () => {
-                      setMoreToolsOpen(false);
-                      setOpBusy(true);
-                      try {
-                        const res = await apiPost<{
-                          merged_groups: number;
-                          removed_orders: number;
-                          topped_up_orders: number;
-                          added_prebuild_qty: number;
-                          saved_changeover_hours: number;
-                          overview: ApsOverviewV3;
-                        }>('/aps/consolidate-batches', {
-                          factory,
-                          merge_window_days: 7,
-                          min_batch_qty: 800,
-                          top_up_small: true,
-                          actor: currentUser.display_name,
-                        });
-                        setData(res.overview);
-                        refreshAll();
-                        pushToast(
-                          'ok',
-                          `🔗 已完成合批与同工艺连排：合并 ${res.merged_groups} 组（减碎单 ${res.removed_orders} 笔，省换线约 ${res.saved_changeover_hours}h），小单提前备库上浮 ${res.topped_up_orders} 笔（+${fmtNum(res.added_prebuild_qty, 0)} ${_uom}）`,
-                        );
-                      } catch (e: unknown) {
-                        pushToast('err', `合批失败：${e instanceof Error ? e.message : '未知错误'}`);
-                      } finally {
-                        setOpBusy(false);
-                      }
-                    }}
-                  >
-                    🔗 小单合批 / 同工艺联排
-                  </button>
-                  {(() => {
-                    const lpMode = String((effectiveData?.active_plan as unknown as { enterprise_constraints?: { load_profile?: { mode?: string } } })?.enterprise_constraints?.load_profile?.mode || 'normal');
-                    const isPeak = lpMode === 'peak_stress';
-                    return (
-                      <button
-                        type="button"
-                        className="v3-aps-more-item"
-                        data-testid="v135-peak-toggle-btn"
-                        disabled={peakToggleBusy || sandbox.active}
-                        onClick={() => { setMoreToolsOpen(false); void handleTogglePeakStress(!isPeak); }}
-                      >
-                        {peakToggleBusy ? '切换中…' : isPeak ? '🔥 退出旺季满载压测（还原基线）' : '🔥 旺季满载压测 (85–95%)'}
-                      </button>
-                    );
-                  })()}
-                  <button
-                    type="button"
-                    className="v3-aps-more-item"
-                    data-testid="v13-constraints-btn"
-                    onClick={() => { setMoreToolsOpen(false); setEnterpriseConstraintsOpen(true); }}
-                  >
-                    🛡️ 高级硬约束与闭环（副资源 / 暂存 / 委外）
-                  </button>
-                </div>
-                <div className="v3-aps-more-group">
-                  <span className="v3-aps-more-title">排程微调与异常处置</span>
-                  {changeoverMode !== 'none' && (
-                    <button
-                      type="button"
-                      className="v3-aps-more-item"
-                      data-optimize-sequence-btn="1"
-                      disabled={optimizingSeq || opBusy}
-                      onClick={() => { setMoreToolsOpen(false); void handleOptimizeSequence(); }}
-                    >
-                      {optimizingSeq ? '排顺中…' : seqBtnLabel}
-                    </button>
-                  )}
-                  {!sandbox.active && apsEditMode === 'protected_with_override' && (
-                    <button
-                      type="button"
-                      className="v3-aps-more-item"
-                      data-aps-direct-edit-toggle="1"
-                      onClick={() => {
-                        setMoreToolsOpen(false);
-                        const next = !directEditMode;
-                        setDirectEditMode(next);
-                        pushToast(
-                          next ? 'warn' : 'ok',
-                          next
-                            ? '已临时解锁正式版直接拖拽编辑（建议大幅调产仍优先使用「进入沙箱调产」，避免误操作）'
-                            : '已恢复正式排产只读防误触保护',
-                        );
-                      }}
-                    >
-                      {directEditMode ? '🔒 锁回正式版只读' : '🔓 临时解锁直改正式版'}
-                    </button>
-                  )}
-                  <button type="button" className="v3-aps-more-item" data-open-merge-wo="1" onClick={() => { setMoreToolsOpen(false); void ensureEditableAndRun('合单', () => setMergeWoOpen(true)); }}>
-                    工单合单
-                  </button>
-                  <button type="button" className="v3-aps-more-item" data-open-add-line="1" onClick={() => { setMoreToolsOpen(false); void ensureEditableAndRun('新增备用产线', () => setAddLineOpen(true)); }}>
-                    + 新增备用产线
-                  </button>
-                  <button type="button" className="v3-aps-more-item" data-open-create-dt="1" onClick={() => { setMoreToolsOpen(false); void ensureEditableAndRun('新增故障/检修', () => setCreateDtOpen(true)); }}>
-                    + 新增检修/故障
-                  </button>
-                </div>
-                <div className="v3-aps-more-group">
-                  <span className="v3-aps-more-title">库存、产能与规则</span>
-                  {enableSsBorrowPool && (
-                    <button
-                      type="button"
-                      className="v3-aps-more-item"
-                      data-open-ss-balance="1"
-                      onClick={() => {
-                        setMoreToolsOpen(false);
-                        void ensureEditableAndRun('安全库存平衡池', () => {
-                          setSsBalanceOpen(true);
-                          loadSsBalanceBoard();
-                        });
-                      }}
-                    >
-                      安全库存平衡池
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="v3-aps-more-item"
-                    data-open-shortage="1"
-                    onClick={() => {
-                      setMoreToolsOpen(false);
-                      setShortageOpen(true);
-                      loadShortageBoard();
-                    }}
-                  >
-                    缺货分货看板
-                  </button>
-                  <button type="button" className="v3-aps-more-item" onClick={() => { setMoreToolsOpen(false); setCapDrawerOpen(true); }}>
-                    日产能与班次明细
-                  </button>
-                  <button
-                    type="button"
-                    className="v3-aps-more-item"
-                    data-open-food-econ="1"
-                    onClick={() => {
-                      setMoreToolsOpen(false);
-                      setFoodEconOpen(true);
-                      void loadFoodEconomics();
-                    }}
-                  >
-                    ⚡ 峰谷电价与替代BOM测算
-                  </button>
-                  <button type="button" className="v3-aps-more-item" onClick={() => { setMoreToolsOpen(false); navigate('/config?tab=rules'); }}>
-                    排程计划规则配置
-                  </button>
-                </div>
-                <div className="v3-aps-more-group">
-                  <span className="v3-aps-more-title">车间下发与协同</span>
-                  <button
-                    type="button"
-                    className="v3-aps-more-item"
-                    data-open-dispatch="1"
-                    onClick={() => {
-                      setMoreToolsOpen(false);
-                      setDispatchOpen(true);
-                      loadDispatchSheet(dispatchDate, dispatchLine);
-                    }}
-                  >
-                    车间生产计划单
-                  </button>
-                  {!sandbox.active && (
-                    <button type="button" className="v3-aps-more-item" disabled={syncingMes} onClick={() => { setMoreToolsOpen(false); void handleSyncMes(); }}>
-                      {syncingMes ? '下发中…' : '下发至 MES 执行'}
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-      )}
-
-            {/* 挤占/顺延影响提示横幅 */}
-      {impactNotice && (
-        <div className="banner banner-warn v3-impact-alert" data-impact-notice="1">
-          <div>
-            <strong>⚠ {impactNotice.title}</strong>
-            <div className="v3-impact-list">
-              {impactNotice.items.slice(0, 5).map((it) => (
-                <span key={it.mo_id} className={`v3-impact-chip ${it.became_late ? 'is-late' : ''}`}>
-                  {it.mo_id} ({it.sku_name}): {it.detail}
-                </span>
-              ))}
-            </div>
-          </div>
-          <button type="button" className="btn btn-xs" onClick={() => setImpactNotice(null)}>知道了</button>
-        </div>
-      )}
-
-      {/* Shadow Mode / MES 下发回执横幅 */}
-      {mesNotice && (
-        <div className={`banner ${mesNotice.mode === 'shadow' ? 'banner-warn' : 'banner-ok'} v3-sim-notice`}>
-          <span>
-            <strong>{mesNotice.mode === 'shadow' ? 'Shadow Mode 影子保护提示' : 'MES 下发成功'}</strong> · {mesNotice.message}
-          </span>
-          <button className="btn btn-xs" onClick={() => setMesNotice(null)}>关闭提示</button>
-        </div>
-      )}
+      <ApsHeaderToolbar
+        ganttFocusMode={ganttFocusMode}
+        sandboxActive={sandbox.active}
+        canEditGantt={canEditGantt}
+        freezeBadgeText={freezeBadgeText}
+        overloadedDays={overloadedDays}
+        recomputing={recomputing}
+        opBusy={opBusy}
+        canUndo={canUndo}
+        lastUndoLabel={lastUndoLabel}
+        moreToolsOpen={moreToolsOpen}
+        setMoreToolsOpen={setMoreToolsOpen}
+        isPeakStress={String(effectiveData?.active_plan?.enterprise_constraints?.load_profile?.mode || 'normal') === 'peak_stress'}
+        peakToggleBusy={peakToggleBusy}
+        changeoverMode={changeoverMode}
+        optimizingSeq={optimizingSeq}
+        seqBtnLabel={seqBtnLabel}
+        apsEditMode={apsEditMode}
+        directEditMode={directEditMode}
+        enableSsBorrowPool={enableSsBorrowPool}
+        syncingMes={syncingMes}
+        factory={factory}
+        actorName={currentUser.display_name}
+        uom={_uom}
+        impactNotice={impactNotice}
+        mesNotice={mesNotice}
+        onStartSandbox={() => void startSandbox(false)}
+        onOpenRegenerateModal={() => void openRegenerateModal()}
+        onEnsureEditableAndRun={(label, fn) => void ensureEditableAndRun(label, fn)}
+        onOpenCreateWo={() => setCreateWoOpen(true)}
+        onOpenCtp={() => setCtpOpen(true)}
+        onUndo={() => { void handleUndo(); }}
+        onOpenExecPlan={() => setExecPlanOpen(true)}
+        onReloadOverview={() => void loadOverview()}
+        onOpenExecLoop={() => setExecLoopOpen(true)}
+        onOpenAltBom={() => setAltBomOpen(true)}
+        onConsolidateBatchesSuccess={(overview) => {
+          setData(overview);
+          refreshAll();
+        }}
+        onSetOpBusy={setOpBusy}
+        onPushToast={pushToast}
+        onTogglePeakStress={(enable) => void handleTogglePeakStress(enable)}
+        onOpenEnterpriseConstraints={() => setEnterpriseConstraintsOpen(true)}
+        onOptimizeSequence={() => void handleOptimizeSequence()}
+        onToggleDirectEditMode={() => {
+          const next = !directEditMode;
+          setDirectEditMode(next);
+          pushToast(
+            next ? 'warn' : 'ok',
+            next
+              ? '已临时解锁正式版直接拖拽编辑（建议大幅调产仍优先使用「进入沙箱调产」，避免误操作）'
+              : '已恢复正式排产只读防误触保护',
+          );
+        }}
+        onOpenMergeWo={() => setMergeWoOpen(true)}
+        onOpenAddLine={() => setAddLineOpen(true)}
+        onOpenCreateDt={() => setCreateDtOpen(true)}
+        onOpenSsBalance={() => {
+          setSsBalanceOpen(true);
+          loadSsBalanceBoard();
+        }}
+        onOpenShortage={() => {
+          setShortageOpen(true);
+          loadShortageBoard();
+        }}
+        onOpenCapDrawer={() => setCapDrawerOpen(true)}
+        onOpenFoodEcon={() => {
+          setFoodEconOpen(true);
+          void loadFoodEconomics();
+        }}
+        onNavigateConfigRules={() => navigate('/config?tab=rules')}
+        onOpenDispatch={() => {
+          setDispatchOpen(true);
+          loadDispatchSheet(dispatchDate, dispatchLine);
+        }}
+        onSyncMes={() => void handleSyncMes()}
+        onDismissImpactNotice={() => setImpactNotice(null)}
+        onDismissMesNotice={() => setMesNotice(null)}
+      />
 
       {!ganttFocusMode && !summaryExpanded && (
         <ApsCompactKpiRibbon

@@ -1,7 +1,7 @@
-"""APS 当前排程主表（active_aps_meta / active_aps_schedule）唯一写入仓储。
+"""APS 当前排程主表（active_aps_meta / active_aps_schedule）、排产约束（aps_constraints）与缺货分货配额（shortage_allocations）唯一写入仓储。
 
-收口全站 12 个业务服务对 active_aps_meta 与 active_aps_schedule 的散落 DELETE/INSERT，
-提供统一的失效清理、原子覆写与快照恢复入口。
+收口业务服务对 active_aps_meta / active_aps_schedule / aps_constraints / shortage_allocations 的散落写入，
+提供统一的失效清理、原子覆写、约束同步与渠道配额维护入口。
 """
 
 from __future__ import annotations
@@ -11,6 +11,11 @@ import sqlite3
 from typing import Any, Iterable, Sequence
 
 _LOG = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# active_aps_meta & active_aps_schedule
+# ---------------------------------------------------------------------------
 
 
 def invalidate_active_schedule(conn: sqlite3.Connection, *, reason: str = "") -> None:
@@ -66,3 +71,122 @@ def restore_active_schedule_rows(
             f"INSERT INTO active_aps_schedule ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
             [r[c] for c in cols],
         )
+
+
+# ---------------------------------------------------------------------------
+# aps_constraints
+# ---------------------------------------------------------------------------
+
+
+def upsert_constraint_from_doc(
+    conn: sqlite3.Connection,
+    item_name: str,
+    *,
+    value_num: float | None,
+    is_enabled: bool | None,
+    description: str,
+    impact_note: str,
+) -> str:
+    """文档规则自动落库：存在则按 COALESCE 保底更新，不存在则新增为「文档提取」约束。"""
+    exists = conn.execute(
+        "SELECT 1 FROM aps_constraints WHERE item_name = ?",
+        (str(item_name),),
+    ).fetchone()
+    if exists:
+        conn.execute(
+            "UPDATE aps_constraints SET value_num = COALESCE(?, value_num), is_enabled = COALESCE(?, is_enabled), impact_note = ? WHERE item_name = ?",
+            (
+                value_num,
+                (1 if is_enabled else 0) if is_enabled is not None else None,
+                str(impact_note),
+                str(item_name),
+            ),
+        )
+        return "updated"
+    conn.execute(
+        """
+        INSERT INTO aps_constraints
+        (item_name, item_type, value_num, unit, description, is_editable, is_enabled, impact_note)
+        VALUES (?, '文档提取', ?, '', ?, 1, ?, ?)
+        """,
+        (
+            str(item_name),
+            float(value_num or 0.0),
+            str(description),
+            1 if (is_enabled is None or is_enabled) else 0,
+            str(impact_note),
+        ),
+    )
+    return "inserted"
+
+
+def upsert_constraint_mirror(
+    conn: sqlite3.Connection,
+    item_name: str,
+    *,
+    item_type: str,
+    value_num: float,
+    unit: str,
+    description: str,
+    impact_note: str,
+) -> str:
+    """统一规划策略镜像同步到 aps_constraints。"""
+    exists = conn.execute(
+        "SELECT 1 FROM aps_constraints WHERE item_name = ?",
+        (str(item_name),),
+    ).fetchone()
+    if exists:
+        conn.execute(
+            "UPDATE aps_constraints SET value_num = ?, unit = ?, item_type = ?, description = ?, impact_note = ? WHERE item_name = ?",
+            (float(value_num), str(unit), str(item_type), str(description), str(impact_note), str(item_name)),
+        )
+        return "updated"
+    conn.execute(
+        "INSERT INTO aps_constraints (item_name, item_type, value_num, unit, description, is_editable, is_enabled, impact_note) VALUES (?,?,?,?,?,1,1,?)",
+        (str(item_name), str(item_type), float(value_num), str(unit), str(description), str(impact_note)),
+    )
+    return "inserted"
+
+
+# ---------------------------------------------------------------------------
+# shortage_allocations
+# ---------------------------------------------------------------------------
+
+
+def upsert_shortage_allocation(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    channel_name: str,
+    priority_rank: int,
+    share_pct: float,
+    updated_at: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO shortage_allocations (sku_id, channel_name, priority_rank, share_pct, updated_at) "
+        "VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(sku_id, channel_name) DO UPDATE SET "
+        "priority_rank=excluded.priority_rank, share_pct=excluded.share_pct, updated_at=excluded.updated_at",
+        (str(sku_id), str(channel_name), int(priority_rank), float(share_pct), str(updated_at)),
+    )
+
+
+def replace_shortage_allocations_for_sku(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    rows: Sequence[tuple[str, int, float]],
+    *,
+    updated_at: str,
+) -> int:
+    """原子替换单个 SKU（或 '*' 兜底）的缺货渠道优先分货配额。"""
+    sid = str(sku_id)
+    conn.execute("DELETE FROM shortage_allocations WHERE sku_id = ?", (sid,))
+    count = 0
+    for channel_name, priority_rank, share_pct in rows:
+        conn.execute(
+            "INSERT INTO shortage_allocations (sku_id, channel_name, priority_rank, share_pct, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (sid, str(channel_name), int(priority_rank), float(share_pct), str(updated_at)),
+        )
+        count += 1
+    return count

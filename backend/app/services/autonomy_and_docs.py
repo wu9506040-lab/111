@@ -792,21 +792,15 @@ def apply_rule_doc_import(conn: sqlite3.Connection, *, import_id: str, actor: st
         if isinstance(cp, dict):
             val_num = cp.get("value_num")
             is_en = cp.get("is_enabled")
-            exists_c = conn.execute("SELECT 1 FROM aps_constraints WHERE item_name = ?", (cname,)).fetchone()
-            if exists_c:
-                conn.execute(
-                    "UPDATE aps_constraints SET value_num = COALESCE(?, value_num), is_enabled = COALESCE(?, is_enabled), impact_note = ? WHERE item_name = ?",
-                    (val_num, (1 if is_en else 0) if is_en is not None else None, f"文档自动配置({import_id})", cname),
-                )
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO aps_constraints
-                    (item_name, item_type, value_num, unit, description, is_editable, is_enabled, impact_note)
-                    VALUES (?, '文档提取', ?, '', ?, 1, ?, ?)
-                    """,
-                    (cname, float(val_num or 0.0), f"来自文档《{doc['filename']}》", 1 if (is_en is None or is_en) else 0, f"文档自动配置({import_id})"),
-                )
+            from backend.app.db.repositories import aps_schedule_repo
+            aps_schedule_repo.upsert_constraint_from_doc(
+                conn,
+                cname,
+                value_num=val_num,
+                is_enabled=is_en,
+                description=f"来自文档《{doc['filename']}》",
+                impact_note=f"文档自动配置({import_id})",
+            )
             cons_applied += 1
 
     # 6. 将未写明/歧义点自动推送至全局追问中心（带 owner_role）

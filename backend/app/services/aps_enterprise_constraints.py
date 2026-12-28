@@ -9,7 +9,7 @@
 6. P1-3: 冷库/暂存容积硬上限（Finite Storage Buffer）占用与溢出审计
 """
 from __future__ import annotations
-from backend.app.db.repositories import capacity_repo
+from backend.app.db.repositories import capacity_repo, work_order_repo
 
 import json
 import math
@@ -642,9 +642,8 @@ def update_work_order_wip(
     st = wip_status or ("已完工" if rem <= 1e-6 else ("加工中" if comp > 0 else "未开工"))
     exec_st = "已完工" if rem <= 1e-6 else ("生产中" if comp > 0 else str(r.get("exec_status") or "未开工"))
 
-    conn.execute(
-        "UPDATE work_orders SET completed_qty = ?, wip_status = ?, exec_status = ? WHERE mo_id = ?",
-        (comp, st, exec_st, mo_id),
+    work_order_repo.update_work_order_fields(
+        conn, mo_id, {"completed_qty": comp, "wip_status": st, "exec_status": exec_st}
     )
 
     created_lot_id = ""
@@ -746,13 +745,17 @@ def split_wip_work_order(
     done_mo_id = f"{mo_id}-DONE"
 
     # 更新原工单为剩余待重排工单（清除已完工量、按剩余量缩减工时，允许重排）
-    conn.execute(
-        """
-        UPDATE work_orders
-        SET plan_qty = ?, plan_hours = ?, completed_qty = 0.0, wip_status = '拆单续做', is_frozen = 0, parent_mo_id = ?
-        WHERE mo_id = ?
-        """,
-        (rem_qty, rem_hours, done_mo_id, mo_id),
+    work_order_repo.update_work_order_fields(
+        conn,
+        mo_id,
+        {
+            "plan_qty": rem_qty,
+            "plan_hours": rem_hours,
+            "completed_qty": 0.0,
+            "wip_status": "拆单续做",
+            "is_frozen": 0,
+            "parent_mo_id": done_mo_id,
+        },
     )
 
     # 写入已完成结案记录（若不存在）
@@ -770,12 +773,7 @@ def split_wip_work_order(
         new_row["exec_status"] = "已完工"
         new_row["is_frozen"] = 1
         new_row["parent_mo_id"] = mo_id
-        use_cols = [c for c in cols_info if c in new_row]
-        placeholders = ",".join(["?"] * len(use_cols))
-        conn.execute(
-            f"INSERT INTO work_orders ({','.join(use_cols)}) VALUES ({placeholders})",
-            [new_row[c] for c in use_cols],
-        )
+        work_order_repo.insert_work_order(conn, {c: new_row[c] for c in cols_info if c in new_row})
 
     try:
         from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
@@ -1283,7 +1281,7 @@ def report_work_order_scrap(
     r = dict(row)
     prev_scrap = float(r.get("scrap_qty") or 0.0)
     new_scrap = round(prev_scrap + sq, 1)
-    conn.execute("UPDATE work_orders SET scrap_qty = ? WHERE mo_id = ?", (new_scrap, mo_id))
+    work_order_repo.update_work_order_fields(conn, mo_id, {"scrap_qty": new_scrap})
 
     replenish_mo_id = ""
     replenish_hours = 0.0
@@ -1295,29 +1293,28 @@ def report_work_order_scrap(
         if exists:
             upd_qty = round(float(exists["plan_qty"] or 0.0) + sq, 1)
             upd_hrs = round(float(exists["plan_hours"] or 0.0) + replenish_hours, 2)
-            conn.execute("UPDATE work_orders SET plan_qty = ?, plan_hours = ? WHERE mo_id = ?", (upd_qty, upd_hrs, replenish_mo_id))
+            work_order_repo.update_work_order_fields(conn, replenish_mo_id, {"plan_qty": upd_qty, "plan_hours": upd_hrs})
         else:
-            conn.execute(
-                """
-                INSERT INTO work_orders
-                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours, setup_hours, net_rate, due_date, priority, is_frozen, parent_mo_id, notes, wip_status)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?, 'P0-报废补单', 0, ?, ?, 'PLANNED')
-                """,
-                (
-                    replenish_mo_id,
-                    str(r["sku_id"]),
-                    str(r["sku_name"]),
-                    str(r["line_code"]),
-                    str(r.get("line_name") or r["line_code"]),
-                    str(r.get("factory_code") or "DG"),
-                    sq,
-                    replenish_hours,
-                    0.5,
-                    net_rate,
-                    str(r["due_date"]),
-                    mo_id,
-                    f"由 {mo_id} 报废 {sq} 箱自动触发补单：{reason}",
-                ),
+            work_order_repo.insert_work_order(
+                conn,
+                {
+                    "mo_id": replenish_mo_id,
+                    "sku_id": str(r["sku_id"]),
+                    "sku_name": str(r["sku_name"]),
+                    "line_code": str(r["line_code"]),
+                    "line_name": str(r.get("line_name") or r["line_code"]),
+                    "factory_code": str(r.get("factory_code") or "DG"),
+                    "plan_qty": sq,
+                    "plan_hours": replenish_hours,
+                    "setup_hours": 0.5,
+                    "net_rate": net_rate,
+                    "due_date": str(r["due_date"]),
+                    "priority": "P0-报废补单",
+                    "is_frozen": 0,
+                    "parent_mo_id": mo_id,
+                    "notes": f"由 {mo_id} 报废 {sq} 箱自动触发补单：{reason}",
+                    "wip_status": "PLANNED",
+                },
             )
         rpl_id = f"RPL-{int(datetime.now().timestamp()) % 1000000}"
         conn.execute(
@@ -1432,7 +1429,7 @@ def dispatch_subcontract_order(
             new_q = round(old_q - q, 1)
             new_h = round(max(0.5, old_h * (new_q / old_q)), 2)
             inhouse_freed_hours = round(max(0.0, old_h - new_h), 2)
-            conn.execute("UPDATE work_orders SET plan_qty = ?, plan_hours = ? WHERE mo_id = ?", (new_q, new_h, source_mo_id))
+            work_order_repo.update_work_order_fields(conn, source_mo_id, {"plan_qty": new_q, "plan_hours": new_h})
 
     return {
         "sub_mo_id": sub_mo_id,
@@ -1553,10 +1550,7 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
             mult = 2.10 if str(d.get("line_code")) == "L3" else 2.65
             new_qty = round(float(d["plan_qty"] or 0) * mult, 0)
             new_h = round(float(d["plan_hours"] or 0) * mult, 2)
-            conn.execute(
-                "UPDATE work_orders SET plan_qty = ?, plan_hours = ? WHERE mo_id = ?",
-                (new_qty, new_h, mo_id),
-            )
+            work_order_repo.update_work_order_fields(conn, mo_id, {"plan_qty": new_qty, "plan_hours": new_h})
 
         peak_specs = [
             ("MO-PEAK-L4-01", "L4", 1.5, "2026-12-09", "高", "[旺季压测] 京东年货节礼盒首波急单"),
@@ -1587,25 +1581,28 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
             net_rate = max(float(tpl.get("net_rate") or 100.0), 10.0)
             target_h = round(18.5 * mult, 2)
             target_qty = round(target_h * net_rate, 0)
-            conn.execute(
-                """
-                INSERT INTO work_orders (
-                    mo_id, sku_id, sku_name, line_code, line_name, factory_code,
-                    plan_qty, plan_hours, setup_hours, net_rate, due_date, priority,
-                    is_frozen, kitting_status, notes, exec_status, wip_status, completed_qty
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '齐套', ?, '未开工', '未开工', 0.0)
-                ON CONFLICT(mo_id) DO UPDATE SET
-                    sku_id=excluded.sku_id, sku_name=excluded.sku_name, line_code=excluded.line_code,
-                    line_name=excluded.line_name, factory_code=excluded.factory_code, plan_qty=excluded.plan_qty,
-                    plan_hours=excluded.plan_hours, setup_hours=excluded.setup_hours, net_rate=excluded.net_rate,
-                    due_date=excluded.due_date, priority=excluded.priority, is_frozen=excluded.is_frozen,
-                    kitting_status=excluded.kitting_status, notes=excluded.notes, exec_status=excluded.exec_status,
-                    wip_status=excluded.wip_status, completed_qty=excluded.completed_qty
-                """,
-                (
-                    mo_id, tpl["sku_id"], tpl["sku_name"], lc, tpl["line_name"], tpl["factory_code"],
-                    target_qty, target_h, float(tpl.get("setup_hours") or 0.5), net_rate, due_d, prio, note,
-                ),
+            work_order_repo.upsert_work_order(
+                conn,
+                {
+                    "mo_id": mo_id,
+                    "sku_id": tpl["sku_id"],
+                    "sku_name": tpl["sku_name"],
+                    "line_code": lc,
+                    "line_name": tpl["line_name"],
+                    "factory_code": tpl["factory_code"],
+                    "plan_qty": target_qty,
+                    "plan_hours": target_h,
+                    "setup_hours": float(tpl.get("setup_hours") or 0.5),
+                    "net_rate": net_rate,
+                    "due_date": due_d,
+                    "priority": prio,
+                    "is_frozen": 0,
+                    "kitting_status": "齐套",
+                    "notes": note,
+                    "exec_status": "未开工",
+                    "wip_status": "未开工",
+                    "completed_qty": 0.0,
+                },
             )
             inserted_mos.append(mo_id)
 
@@ -1662,9 +1659,9 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
         ins_dts = json.loads(st.get("inserted_downtime_ids_json") or "[]")
 
         for mid in ins_mos:
-            conn.execute("DELETE FROM work_orders WHERE mo_id = ? OR mo_id LIKE ?", (mid, f"{mid}-%"))
+            work_order_repo.delete_work_order_tree(conn, mid)
             try:
-                conn.execute("DELETE FROM aps_wo_interventions WHERE mo_id = ? OR mo_id LIKE ?", (mid, f"{mid}-%"))
+                work_order_repo.delete_wo_intervention_tree(conn, mid)
             except Exception:
                 pass
         # 彻底清理压测期间产生的全部衍生拆单（含对原单或压测单执行 WIP 拆单产生的 *-DONE / *-RPL 等子单）
@@ -1682,40 +1679,28 @@ def toggle_peak_stress_mode(conn: Any, *, enable: bool, actor: str = "计划员"
                 or (pmid and pmid in snap_ids)
                 or any(cmid.startswith(f"{sid}-DONE") for sid in snap_ids)
             ):
-                conn.execute("DELETE FROM work_orders WHERE mo_id = ?", (cmid,))
+                work_order_repo.delete_work_order(conn, cmid)
                 try:
-                    conn.execute("DELETE FROM aps_wo_interventions WHERE mo_id = ?", (cmid,))
+                    work_order_repo.delete_wo_intervention(conn, cmid)
                 except Exception:
                     pass
         for dt_id in ins_dts:
             capacity_repo.delete_downtime_event(conn, int(dt_id))
         for mo_id, vals in snap.items():
-            conn.execute(
-                """
-                UPDATE work_orders
-                SET plan_qty = ?,
-                    plan_hours = ?,
-                    completed_qty = ?,
-                    wip_status = ?,
-                    exec_status = ?,
-                    is_frozen = ?,
-                    parent_mo_id = ?,
-                    pinned_start_date = ?,
-                    pinned_start_hour = ?
-                WHERE mo_id = ?
-                """,
-                (
-                    float(vals.get("plan_qty") or 0),
-                    float(vals.get("plan_hours") or 0),
-                    float(vals.get("completed_qty") or 0.0),
-                    str(vals.get("wip_status") or "未开工"),
-                    str(vals.get("exec_status") or "未开工"),
-                    int(vals.get("is_frozen") or 0),
-                    str(vals.get("parent_mo_id") or ""),
-                    str(vals.get("pinned_start_date") or ""),
-                    vals.get("pinned_start_hour"),
-                    mo_id,
-                ),
+            work_order_repo.update_work_order_fields(
+                conn,
+                mo_id,
+                {
+                    "plan_qty": float(vals.get("plan_qty") or 0),
+                    "plan_hours": float(vals.get("plan_hours") or 0),
+                    "completed_qty": float(vals.get("completed_qty") or 0.0),
+                    "wip_status": str(vals.get("wip_status") or "未开工"),
+                    "exec_status": str(vals.get("exec_status") or "未开工"),
+                    "is_frozen": int(vals.get("is_frozen") or 0),
+                    "parent_mo_id": str(vals.get("parent_mo_id") or ""),
+                    "pinned_start_date": str(vals.get("pinned_start_date") or ""),
+                    "pinned_start_hour": vals.get("pinned_start_hour"),
+                },
             )
 
         try:

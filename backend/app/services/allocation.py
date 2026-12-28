@@ -106,13 +106,15 @@ def ensure_allocation_rules_seeded(conn: sqlite3.Connection) -> None:
     diff = round(100.0 - sum(shares), 1)
     shares[0] = round(shares[0] + diff, 1)
     ts = now_iso()
+    from backend.app.db.repositories import aps_schedule_repo
     for idx, (ch, pct) in enumerate(zip(channels, shares), start=1):
-        conn.execute(
-            "INSERT INTO shortage_allocations (sku_id, channel_name, priority_rank, share_pct, updated_at) "
-            "VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(sku_id, channel_name) DO UPDATE SET "
-            "priority_rank=excluded.priority_rank, share_pct=excluded.share_pct, updated_at=excluded.updated_at",
-            ("*", ch, idx, pct, ts),
+        aps_schedule_repo.upsert_shortage_allocation(
+            conn,
+            sku_id="*",
+            channel_name=ch,
+            priority_rank=idx,
+            share_pct=pct,
+            updated_at=ts,
         )
 
 
@@ -191,14 +193,11 @@ def upsert_allocation_rules(
     if abs(total_pct - 100.0) > 0.5:
         raise ValueError(f"各渠道配额比例之和必须为 100%（当前为 {total_pct}%）")
 
+    from backend.app.db.repositories import aps_schedule_repo
     ts = now_iso()
-    conn.execute("DELETE FROM shortage_allocations WHERE sku_id = ?", (target_sku,))
-    for ch, rank, pct in cleaned:
-        conn.execute(
-            "INSERT INTO shortage_allocations (sku_id, channel_name, priority_rank, share_pct, updated_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (target_sku, ch, rank, pct, ts),
-        )
+    aps_schedule_repo.replace_shortage_allocations_for_sku(
+        conn, target_sku, cleaned, updated_at=ts
+    )
 
     bump_write_version(conn)
     append_audit(

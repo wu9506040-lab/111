@@ -406,17 +406,16 @@ def _sync_downstream_tables(conn: sqlite3.Connection, policy: dict[str, Any], ac
         ("夜班周增成本", float(policy.get("extra_shift_weekly_cost", 8500.0)), "成本参数", "元/周", "增开夜班周度固定成本"),
     ]
     for item_name, val, itype, unit, note in constraint_map:
-        exists = conn.execute("SELECT 1 FROM aps_constraints WHERE item_name = ?", (item_name,)).fetchone()
-        if exists:
-            conn.execute(
-                "UPDATE aps_constraints SET value_num = ?, unit = ?, item_type = ?, description = ?, impact_note = ? WHERE item_name = ?",
-                (val, unit, itype, note, f"统一规则镜像（{actor} 更新）", item_name),
-            )
-        else:
-            conn.execute(
-                "INSERT INTO aps_constraints (item_name, item_type, value_num, unit, description, is_editable, is_enabled, impact_note) VALUES (?,?,?,?,?,1,1,?)",
-                (item_name, itype, val, unit, note, f"统一规则镜像（{actor} 更新）"),
-            )
+        from backend.app.db.repositories import aps_schedule_repo
+        aps_schedule_repo.upsert_constraint_mirror(
+            conn,
+            item_name,
+            item_type=itype,
+            value_num=val,
+            unit=unit,
+            description=note,
+            impact_note=f"统一规则镜像（{actor} 更新）",
+        )
 
     for k, v in (
         ("demand:safety_stock_days", str(policy.get("default_safety_stock_days", 7.0))),

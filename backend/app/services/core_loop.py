@@ -1291,22 +1291,31 @@ def report_work_order(
         wk = rdt - timedelta(days=rdt.weekday())
         ach = round(cum_g / max(orig, 1e-6), 4)
         on_time = "是" if ach >= 0.95 else "否"
-        conn.execute(
-            """
-            INSERT INTO work_order_reports
-            (mo_id, sku_id, sku_name, line_code, line_name, week_start, week_end, plan_hours, actual_hours, dev_hours,
-             plan_qty, actual_qty, achieve_rate, dev_cause, on_time_flag, on_time_label, notes)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(mo_id) DO UPDATE SET
-                actual_hours=excluded.actual_hours, dev_hours=excluded.dev_hours, actual_qty=excluded.actual_qty,
-                achieve_rate=excluded.achieve_rate, on_time_flag=excluded.on_time_flag, on_time_label=excluded.on_time_label, notes=excluded.notes
-            """,
-            (
-                mid, str(wo["sku_id"]), str(wo["sku_name"]), str(wo["line_code"]), str(wo["line_name"]),
-                wk.isoformat(), (wk + timedelta(days=6)).isoformat(), float(wo["plan_hours"] or 0.0), round(cum_h, 2),
-                round(cum_h - float(wo["plan_hours"] or 0.0), 2), orig, cum_g, ach,
-                "正常" if on_time == "是" else "报废/效率偏差", on_time, "准时" if on_time == "是" else "延期",
-                f"V8 报工回流（{rid}）",
+        from backend.app.db.repositories import work_order_repo as _wo_repo_rep
+        _wo_repo_rep.upsert_work_order_report(
+            conn,
+            {
+                "mo_id": mid,
+                "sku_id": str(wo["sku_id"]),
+                "sku_name": str(wo["sku_name"]),
+                "line_code": str(wo["line_code"]),
+                "line_name": str(wo["line_name"]),
+                "week_start": wk.isoformat(),
+                "week_end": (wk + timedelta(days=6)).isoformat(),
+                "plan_hours": float(wo["plan_hours"] or 0.0),
+                "actual_hours": round(cum_h, 2),
+                "dev_hours": round(cum_h - float(wo["plan_hours"] or 0.0), 2),
+                "plan_qty": orig,
+                "actual_qty": cum_g,
+                "achieve_rate": ach,
+                "dev_cause": "正常" if on_time == "是" else "报废/效率偏差",
+                "on_time_flag": on_time,
+                "on_time_label": "准时" if on_time == "是" else "延期",
+                "notes": f"V8 报工回流（{rid}）",
+            },
+            conflict_update_cols=(
+                "actual_hours", "dev_hours", "actual_qty", "achieve_rate",
+                "on_time_flag", "on_time_label", "notes",
             ),
         )
     except Exception:

@@ -1,10 +1,12 @@
-"""生产工单（work_orders）跨领域统一写入仓储。
+"""生产工单（work_orders）、工单人工干预（aps_wo_interventions）与报工单（work_order_reports）统一写入仓储。
 
-Wave 3 限界上下文收口：
-将非 APS 核（sop / consensus / sandbox_engine / simulator / executive_sandbox /
-plan_versions / plan_branch / ingestion / core_loop / execution / alt_bom / aps_smart_batching）
-对 work_orders 表的直接 INSERT/UPDATE/DELETE 全部收口至单一仓储，
-并内建白名单列名校验，防止跨模块自由拼接脏写。
+Wave 3 + Wave 9 限界上下文收口：
+- Wave 3 将非 APS 核（sop / consensus / sandbox_engine / simulator / executive_sandbox /
+  plan_versions / plan_branch / ingestion / core_loop / execution / alt_bom / aps_smart_batching）
+  对 work_orders 表的直接写入收口至单一仓储；
+- Wave 9 将 APS 核（aps / aps_closed_loop / aps_enterprise_constraints）剩余的 work_orders、
+  aps_wo_interventions 以及 core_loop / execution 的 work_order_reports 写入全部收口，
+  彻底清零全库最后一张 3-writer 表。
 """
 
 from __future__ import annotations
@@ -13,17 +15,27 @@ import sqlite3
 from typing import Any, Mapping, Sequence
 
 
-def _table_columns(conn: sqlite3.Connection) -> set[str]:
-    return {str(r[1]) for r in conn.execute("PRAGMA table_info(work_orders)").fetchall()}
+def _table_columns(conn: sqlite3.Connection, table_name: str = "work_orders") -> set[str]:
+    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
 
 
-def _validate_cols(conn: sqlite3.Connection, cols: Sequence[str]) -> list[str]:
-    allowed = _table_columns(conn)
+def _validate_cols(
+    conn: sqlite3.Connection,
+    cols: Sequence[str],
+    *,
+    table_name: str = "work_orders",
+) -> list[str]:
+    allowed = _table_columns(conn, table_name)
     clean = [str(c) for c in cols]
     invalid = [c for c in clean if c not in allowed]
     if invalid:
-        raise ValueError(f"work_orders 非法列名：{invalid}")
+        raise ValueError(f"{table_name} 非法列名：{invalid}")
     return clean
+
+
+# ---------------------------------------------------------------------------
+# work_orders
+# ---------------------------------------------------------------------------
 
 
 def insert_work_order(conn: sqlite3.Connection, row: Mapping[str, Any]) -> None:
@@ -42,7 +54,7 @@ def upsert_work_order(
     row: Mapping[str, Any],
     *,
     conflict_update_cols: Sequence[str] | None = None,
-) -> None:
+) -> int:
     cols = _validate_cols(conn, list(row.keys()))
     if "mo_id" not in cols:
         raise ValueError("upsert_work_order 必须包含 mo_id")
@@ -57,7 +69,8 @@ def upsert_work_order(
         sql = f"INSERT INTO work_orders ({', '.join(cols)}) VALUES ({ph}) ON CONFLICT(mo_id) DO UPDATE SET {set_sql}"
     else:
         sql = f"INSERT INTO work_orders ({', '.join(cols)}) VALUES ({ph}) ON CONFLICT(mo_id) DO NOTHING"
-    conn.execute(sql, tuple(row[c] for c in cols))
+    cur = conn.execute(sql, tuple(row[c] for c in cols))
+    return int(cur.rowcount or 0)
 
 
 def update_work_order_fields(
@@ -75,6 +88,56 @@ def update_work_order_fields(
     cur = conn.execute(
         f"UPDATE work_orders SET {set_sql} WHERE {where}",
         tuple(fields[c] for c in cols) + (str(mo_id),),
+    )
+    return int(cur.rowcount or 0)
+
+
+def reset_unfrozen_pins(conn: sqlite3.Connection, *, factory: str = "all") -> int:
+    """清除指定工厂范围内非冻结工单的手工钉单/锁单/多工位标记。"""
+    fac = str(factory or "all")
+    cur = conn.execute(
+        """
+        UPDATE work_orders
+        SET pinned_start_date = '',
+            pinned_start_hour = NULL,
+            is_locked = 0,
+            station_slot = 1,
+            manual_override_note = ''
+        WHERE is_frozen = 0
+          AND (? = 'all' OR factory_code = ?)
+          AND (COALESCE(pinned_start_date, '') != '' OR pinned_start_hour IS NOT NULL OR COALESCE(is_locked, 0) = 1 OR COALESCE(station_slot, 1) > 1)
+        """,
+        (fac, fac),
+    )
+    return int(cur.rowcount or 0)
+
+
+def apply_ss_borrow_on_work_order(
+    conn: sqlite3.Connection,
+    mo_id: str,
+    *,
+    plan_qty: float,
+    plan_hours: float,
+    borrow_qty: float,
+    replenish_date: str,
+    manual_override_note: str,
+) -> int:
+    """累加安全库存借用数量并同步减扣工单计划量与工时。"""
+    cur = conn.execute(
+        """
+        UPDATE work_orders
+        SET plan_qty = ?, plan_hours = ?, ss_borrow_qty = COALESCE(ss_borrow_qty, 0) + ?,
+            ss_replenish_date = ?, manual_override_note = ?
+        WHERE mo_id = ?
+        """,
+        (
+            float(plan_qty),
+            float(plan_hours),
+            float(borrow_qty),
+            str(replenish_date),
+            str(manual_override_note),
+            str(mo_id),
+        ),
     )
     return int(cur.rowcount or 0)
 
@@ -221,6 +284,13 @@ def delete_work_order(conn: sqlite3.Connection, mo_id: str) -> int:
     return int(cur.rowcount or 0)
 
 
+def delete_work_order_tree(conn: sqlite3.Connection, mo_id: str) -> int:
+    """删除指定工单及其全部派生子单（mo_id-%）。"""
+    mid = str(mo_id)
+    cur = conn.execute("DELETE FROM work_orders WHERE mo_id = ? OR mo_id LIKE ?", (mid, f"{mid}-%"))
+    return int(cur.rowcount or 0)
+
+
 def delete_unfrozen_by_sku(conn: sqlite3.Connection, sku_id: str) -> int:
     cur = conn.execute("DELETE FROM work_orders WHERE sku_id = ? AND is_frozen = 0", (str(sku_id),))
     return int(cur.rowcount or 0)
@@ -249,3 +319,87 @@ def restore_work_orders_snapshot(
             insert_work_order(conn, filtered)
         restored += 1
     return restored
+
+
+# ---------------------------------------------------------------------------
+# aps_wo_interventions
+# ---------------------------------------------------------------------------
+
+
+def upsert_wo_intervention(
+    conn: sqlite3.Connection,
+    row: Mapping[str, Any],
+    *,
+    conflict_update_cols: Sequence[str] | None = None,
+) -> int:
+    cols = _validate_cols(conn, list(row.keys()), table_name="aps_wo_interventions")
+    if "mo_id" not in cols:
+        raise ValueError("upsert_wo_intervention 必须包含 mo_id")
+    upd_cols = (
+        _validate_cols(conn, list(conflict_update_cols), table_name="aps_wo_interventions")
+        if conflict_update_cols is not None
+        else [c for c in cols if c != "mo_id"]
+    )
+    ph = ", ".join("?" for _ in cols)
+    if upd_cols:
+        set_sql = ", ".join(f"{c} = excluded.{c}" for c in upd_cols)
+        sql = (
+            f"INSERT INTO aps_wo_interventions ({', '.join(cols)}) VALUES ({ph}) "
+            f"ON CONFLICT(mo_id) DO UPDATE SET {set_sql}"
+        )
+    else:
+        sql = (
+            f"INSERT INTO aps_wo_interventions ({', '.join(cols)}) VALUES ({ph}) "
+            "ON CONFLICT(mo_id) DO NOTHING"
+        )
+    cur = conn.execute(sql, tuple(row[c] for c in cols))
+    return int(cur.rowcount or 0)
+
+
+def delete_wo_intervention(conn: sqlite3.Connection, mo_id: str) -> int:
+    cur = conn.execute("DELETE FROM aps_wo_interventions WHERE mo_id = ?", (str(mo_id),))
+    return int(cur.rowcount or 0)
+
+
+def delete_wo_intervention_tree(conn: sqlite3.Connection, mo_id: str) -> int:
+    mid = str(mo_id)
+    cur = conn.execute(
+        "DELETE FROM aps_wo_interventions WHERE mo_id = ? OR mo_id LIKE ?",
+        (mid, f"{mid}-%"),
+    )
+    return int(cur.rowcount or 0)
+
+
+# ---------------------------------------------------------------------------
+# work_order_reports
+# ---------------------------------------------------------------------------
+
+
+def upsert_work_order_report(
+    conn: sqlite3.Connection,
+    row: Mapping[str, Any],
+    *,
+    conflict_update_cols: Sequence[str] | None = None,
+) -> int:
+    cols = _validate_cols(conn, list(row.keys()), table_name="work_order_reports")
+    if "mo_id" not in cols:
+        raise ValueError("upsert_work_order_report 必须包含 mo_id")
+    upd_cols = (
+        _validate_cols(conn, list(conflict_update_cols), table_name="work_order_reports")
+        if conflict_update_cols is not None
+        else [c for c in cols if c != "mo_id"]
+    )
+    ph = ", ".join("?" for _ in cols)
+    if upd_cols:
+        set_sql = ", ".join(f"{c} = excluded.{c}" for c in upd_cols)
+        sql = (
+            f"INSERT INTO work_order_reports ({', '.join(cols)}) VALUES ({ph}) "
+            f"ON CONFLICT(mo_id) DO UPDATE SET {set_sql}"
+        )
+    else:
+        sql = (
+            f"INSERT INTO work_order_reports ({', '.join(cols)}) VALUES ({ph}) "
+            "ON CONFLICT(mo_id) DO NOTHING"
+        )
+    cur = conn.execute(sql, tuple(row[c] for c in cols))
+    return int(cur.rowcount or 0)

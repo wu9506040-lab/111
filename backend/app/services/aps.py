@@ -18,7 +18,7 @@ import sqlite3
 from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import inventory_repo, knowledge_rule_repo
 from backend.app.db.repositories import sku_repo
-from backend.app.db.repositories import mfg_engineering_repo
+from backend.app.db.repositories import mfg_engineering_repo, work_order_repo
 import time
 from collections import defaultdict
 from datetime import date, timedelta
@@ -2597,9 +2597,14 @@ def sync_all_work_order_material_etas(conn: Any, work_orders: list[dict[str, Any
         wo["material_usable_date"] = usable
         wo["material_qa_hold_hours"] = round(raw_qa_hold_h, 2)
         if old_eta != eta or old_usable != usable:
-            conn.execute(
-                "UPDATE work_orders SET material_eta_date = ?, material_usable_date = ?, material_qa_hold_hours = ? WHERE mo_id = ?",
-                (eta, usable, round(raw_qa_hold_h, 2), str(wo["mo_id"])),
+            work_order_repo.update_work_order_fields(
+                conn,
+                str(wo["mo_id"]),
+                {
+                    "material_eta_date": eta,
+                    "material_usable_date": usable,
+                    "material_qa_hold_hours": round(raw_qa_hold_h, 2),
+                },
             )
             wo["material_eta_date"] = eta
             updated += 1
@@ -2963,36 +2968,31 @@ def firm_rolling_planned_orders(
         if exists_row is not None:
             skipped_existing += 1
             continue
-        cur = conn.execute(
-            """
-            INSERT INTO work_orders (
-                mo_id, sku_id, sku_name, line_code, line_name, factory_code,
-                plan_qty, plan_hours, setup_hours, net_rate, due_date, priority,
-                is_frozen, kitting_status, shortage_detail, exec_status,
-                pinned_start_date, notes
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,'未开工',?,?)
-            ON CONFLICT(mo_id) DO NOTHING
-            """,
-            (
-                firm_id,
-                str(c["sku_id"]),
-                str(c["sku_name"]),
-                str(c["line_code"]),
-                str(c["line_name"]),
-                str(c["factory_code"]),
-                float(c["plan_qty"]),
-                float(c["plan_hours"]),
-                float(c["setup_hours"]),
-                float(c["net_rate"]),
-                str(c["due_date"]),
-                str(c.get("priority") or "中"),
-                str(c.get("kitting_status") or "齐套"),
-                str(c.get("shortage_detail") or ""),
-                str(c.get("pinned_start_date") or ""),
-                f"由滚动预排 {pl_id} 确认下发转正式工单",
-            ),
+        affected = work_order_repo.upsert_work_order(
+            conn,
+            {
+                "mo_id": firm_id,
+                "sku_id": str(c["sku_id"]),
+                "sku_name": str(c["sku_name"]),
+                "line_code": str(c["line_code"]),
+                "line_name": str(c["line_name"]),
+                "factory_code": str(c["factory_code"]),
+                "plan_qty": float(c["plan_qty"]),
+                "plan_hours": float(c["plan_hours"]),
+                "setup_hours": float(c["setup_hours"]),
+                "net_rate": float(c["net_rate"]),
+                "due_date": str(c["due_date"]),
+                "priority": str(c.get("priority") or "中"),
+                "is_frozen": 0,
+                "kitting_status": str(c.get("kitting_status") or "齐套"),
+                "shortage_detail": str(c.get("shortage_detail") or ""),
+                "exec_status": "未开工",
+                "pinned_start_date": str(c.get("pinned_start_date") or ""),
+                "notes": f"由滚动预排 {pl_id} 确认下发转正式工单",
+            },
+            conflict_update_cols=(),
         )
-        if int(cur.rowcount or 0) > 0:
+        if affected > 0:
             firmed_ids.append(firm_id)
             total_qty += float(c["plan_qty"])
         else:
@@ -3963,13 +3963,16 @@ def move_work_order(
         actor=actor,
     )
 
-    conn.execute(
-        """
-        UPDATE work_orders
-        SET line_code = ?, line_name = ?, factory_code = ?, due_date = ?, priority = ?
-        WHERE mo_id = ?
-        """,
-        (target_line, to_line_name, str(line_row["factory_code"]), target_due, target_prio, mo_id),
+    work_order_repo.update_work_order_fields(
+        conn,
+        mo_id,
+        {
+            "line_code": target_line,
+            "line_name": to_line_name,
+            "factory_code": str(line_row["factory_code"]),
+            "due_date": target_due,
+            "priority": target_prio,
+        },
     )
     # 若存在已落库生效排程，失效以立即按新工单位置实时重排
     conn.execute("DELETE FROM active_aps_meta")
@@ -4135,21 +4138,30 @@ def commit_urgent_order(
     eff_hours = round(max(1.0, raw_hours * 0.35 if option_id == "W3" else raw_hours), 2)
     kit_status, kit_detail, max_ratio = _check_urgent_kitting(conn, sku_id, eff_qty)
 
-    conn.execute(
-        """
-        INSERT INTO work_orders
-        (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
-         setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
-         mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """,
-        (
-            new_mo_id, sku_id, sim["sku_name"], sim["line_code"], sim["line_name"],
-            str(line["factory_code"]), eff_qty, eff_hours,
-            setup_h, net_rate,
-            due_date, "急", 0, kit_status, kit_detail, 0.0, 0.0, max_ratio, "",
-            f"来自插单 {new_ins_id}（{option_id}{'·外协减负65%' if option_id == 'W3' else ''}）",
-        ),
+    work_order_repo.insert_work_order(
+        conn,
+        {
+            "mo_id": new_mo_id,
+            "sku_id": sku_id,
+            "sku_name": sim["sku_name"],
+            "line_code": sim["line_code"],
+            "line_name": sim["line_name"],
+            "factory_code": str(line["factory_code"]),
+            "plan_qty": eff_qty,
+            "plan_hours": eff_hours,
+            "setup_hours": setup_h,
+            "net_rate": net_rate,
+            "due_date": due_date,
+            "priority": "急",
+            "is_frozen": 0,
+            "kitting_status": kit_status,
+            "shortage_detail": kit_detail,
+            "mat_demand_total": 0.0,
+            "mat_gap_total": 0.0,
+            "max_gap_ratio": max_ratio,
+            "freeze_note": "",
+            "notes": f"来自插单 {new_ins_id}（{option_id}{'·外协减负65%' if option_id == 'W3' else ''}）",
+        },
     )
     conn.execute(
         """
@@ -4430,36 +4442,30 @@ def create_work_order_or_new_sku(
     max_mo = max([int(m.group(1)) for r in mo_rows if (m := re.search(r"(\d+)$", str(r["mo_id"])))], default=20)
     new_mo_id = f"MO-{ym_tag}-{max_mo + 1:03d}"
 
-    conn.execute(
-        """
-        INSERT INTO work_orders
-        (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
-         setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
-         mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """,
-        (
-            new_mo_id,
-            resolved_sku_id,
-            resolved_sku_name,
-            resolved_line_code,
-            str(line["line_name"]),
-            str(line["factory_code"]),
-            float(qty),
-            plan_hours,
-            setup_h,
-            net_rate,
-            due_iso,
-            prio,
-            0,
-            kit_status,
-            kit_detail,
-            0.0,
-            0.0,
-            max_ratio,
-            "",
-            f"{'新品首次排产' if created_new_sku else '人工加单/插队'}（快照 {snap_id}）",
-        ),
+    work_order_repo.insert_work_order(
+        conn,
+        {
+            "mo_id": new_mo_id,
+            "sku_id": resolved_sku_id,
+            "sku_name": resolved_sku_name,
+            "line_code": resolved_line_code,
+            "line_name": str(line["line_name"]),
+            "factory_code": str(line["factory_code"]),
+            "plan_qty": float(qty),
+            "plan_hours": plan_hours,
+            "setup_hours": setup_h,
+            "net_rate": net_rate,
+            "due_date": due_iso,
+            "priority": prio,
+            "is_frozen": 0,
+            "kitting_status": kit_status,
+            "shortage_detail": kit_detail,
+            "mat_demand_total": 0.0,
+            "mat_gap_total": 0.0,
+            "max_gap_ratio": max_ratio,
+            "freeze_note": "",
+            "notes": f"{'新品首次排产' if created_new_sku else '人工加单/插队'}（快照 {snap_id}）",
+        },
     )
     try:
         created_row = conn.execute("SELECT * FROM work_orders WHERE mo_id = ?", (new_mo_id,)).fetchone()
@@ -4550,9 +4556,16 @@ def batch_move_work_orders(
         t_fac = str(line_row["factory_code"]) if line_row else str(wo["factory_code"])
         t_due = new_due_date.strip() if (new_due_date and new_due_date.strip()) else str(wo["due_date"])
         t_prio = new_priority.strip() if (new_priority and new_priority.strip()) else str(wo["priority"])
-        conn.execute(
-            "UPDATE work_orders SET line_code=?, line_name=?, factory_code=?, due_date=?, priority=? WHERE mo_id=?",
-            (t_line, t_lname, t_fac, t_due, t_prio, mid),
+        work_order_repo.update_work_order_fields(
+            conn,
+            mid,
+            {
+                "line_code": t_line,
+                "line_name": t_lname,
+                "factory_code": t_fac,
+                "due_date": t_due,
+                "priority": t_prio,
+            },
         )
         moved.append(mid)
 
@@ -4620,7 +4633,7 @@ def ensure_aps_v3_seeded(conn: sqlite3.Connection, *, force_demo_seed: bool = Fa
             if lc in seen_lines:
                 continue
             seen_lines.add(lc)
-            conn.execute("UPDATE work_orders SET is_frozen = 1 WHERE mo_id = ?", (str(r["mo_id"]),))
+            work_order_repo.update_work_order_fields(conn, str(r["mo_id"]), {"is_frozen": 1})
 
     # 2. 确保第 2 周（D9-D14）有丰富的食品饮料滚动工单，避免 14 天甘特图右半段大面积留白
     w2_late_start = (week_start + timedelta(days=9)).isoformat()
@@ -4641,17 +4654,12 @@ def ensure_aps_v3_seeded(conn: sqlite3.Connection, *, force_demo_seed: bool = Fa
             ("MO-2612-W205", "SKU-1005", "花生酥 250g", "L5", "L5 零食线", "FS", 980.0, 16.4, 1.5, 59.85, (week_start + timedelta(days=11)).isoformat(), "中", 0, "齐套", "", "华东分仓坚果补货含 CIP 清洗"),
             ("MO-2612-W206", "SKU-1008", "坚果藕粉 500g", "L6", "L6 冲调线", "FS", 310.0, 18.0, 1.5, 12.48, (week_start + timedelta(days=13)).isoformat(), "中", 0, "齐套", "", "冬季冲调常备补库"),
         ]
+        _w2_cols = (
+            "mo_id", "sku_id", "sku_name", "line_code", "line_name", "factory_code", "plan_qty", "plan_hours",
+            "setup_hours", "net_rate", "due_date", "priority", "is_frozen", "kitting_status", "shortage_detail", "notes",
+        )
         for s in w2_seeds:
-            conn.execute(
-                """
-                INSERT INTO work_orders
-                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
-                 setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(mo_id) DO NOTHING
-                """,
-                s,
-            )
+            work_order_repo.upsert_work_order(conn, dict(zip(_w2_cols, s)), conflict_update_cols=())
 
     # 3. 确保 14 天窗口内至少有 1 个设备检修窗口（供甘特图展示设备保养停机块）
     pm_date = (week_start + timedelta(days=6)).isoformat()
@@ -4799,21 +4807,7 @@ def recompute_aps_v3(
     synced_new_orders = 0
 
     if eff_mode in ("clear_manual", "sync_demand_full"):
-        cur = conn.execute(
-            """
-            UPDATE work_orders
-            SET pinned_start_date = '',
-                pinned_start_hour = NULL,
-                is_locked = 0,
-                station_slot = 1,
-                manual_override_note = ''
-            WHERE is_frozen = 0
-              AND (? = 'all' OR factory_code = ?)
-              AND (COALESCE(pinned_start_date, '') != '' OR pinned_start_hour IS NOT NULL OR COALESCE(is_locked, 0) = 1 OR COALESCE(station_slot, 1) > 1)
-            """,
-            (fac, fac),
-        )
-        cleared_pins = int(cur.rowcount or 0)
+        cleared_pins = work_order_repo.reset_unfrozen_pins(conn, factory=fac)
 
     # 同步最新的三层联动 SKU×产线净节拍到非冻结工单（确保产线/工艺提速或成熟度调整立即体现在工单时长上）
     from backend.app.services import rate_resolver
@@ -4831,9 +4825,8 @@ def recompute_aps_v3(
         eff_rate = rate_map.get((str(wr["sku_id"]), str(wr["line_code"])))
         if eff_rate and eff_rate > 0:
             new_h = round(max(1.0, float(wr["plan_qty"] or 0.0) / eff_rate), 2)
-            conn.execute(
-                "UPDATE work_orders SET net_rate = ?, plan_hours = ? WHERE mo_id = ?",
-                (round(eff_rate, 1), new_h, str(wr["mo_id"])),
+            work_order_repo.update_work_order_fields(
+                conn, str(wr["mo_id"]), {"net_rate": round(eff_rate, 1), "plan_hours": new_h}
             )
 
     if eff_mode == "sync_demand_full":
@@ -4972,9 +4965,8 @@ def optimize_changeover_sequence(
 
     # 先清空弹性可调工单的旧 pinned 锚点，求得「换线优先 + 无敏→含敏聚团」的真实最优序列
     for d in flex_eligible:
-        conn.execute(
-            "UPDATE work_orders SET pinned_start_date = '', pinned_start_hour = NULL WHERE mo_id = ?",
-            (str(d["mo_id"]),),
+        work_order_repo.update_work_order_fields(
+            conn, str(d["mo_id"]), {"pinned_start_date": "", "pinned_start_hour": None}
         )
     conn.execute("DELETE FROM active_aps_meta")
     conn.execute("DELETE FROM active_aps_schedule")
@@ -5059,15 +5051,14 @@ def optimize_changeover_sequence(
                 pin_date = flex_dates[min(len(flex_dates) - 1, idx % max(1, len(flex_dates)))] if flex_dates else ""
                 pin_hour = round(idx * 0.1, 2)
             note_suffix = co_mode if use_cand else f"{co_mode}·交期保护"
-            conn.execute(
-                """
-                UPDATE work_orders
-                SET pinned_start_date = ?,
-                    pinned_start_hour = ?,
-                    manual_override_note = ?
-                WHERE mo_id = ?
-                """,
-                (pin_date, pin_hour, f"智能排顺#{idx + 1}（{note_suffix}）", mid),
+            work_order_repo.update_work_order_fields(
+                conn,
+                mid,
+                {
+                    "pinned_start_date": pin_date,
+                    "pinned_start_hour": pin_hour,
+                    "manual_override_note": f"智能排顺#{idx + 1}（{note_suffix}）",
+                },
             )
             if item.get("net_rate"):
                 avg_rate = float(item["net_rate"])
@@ -5091,9 +5082,10 @@ def optimize_changeover_sequence(
         if a_risk > b_risk:
             rolled_back_lines.append(lcode)
             for item in by_line[lcode]:
-                conn.execute(
-                    "UPDATE work_orders SET pinned_start_date = '', pinned_start_hour = NULL, manual_override_note = '' WHERE mo_id = ?",
-                    (str(item["mo_id"]),),
+                work_order_repo.update_work_order_fields(
+                    conn,
+                    str(item["mo_id"]),
+                    {"pinned_start_date": "", "pinned_start_hour": None, "manual_override_note": ""},
                 )
     if rolled_back_lines:
         conn.execute("DELETE FROM active_aps_meta")
@@ -5342,12 +5334,9 @@ def consolidate_small_batches(
                     break
             if absorbed:
                 total_qty = round(float(anchor["plan_qty"]) + sum(float(x["plan_qty"]) for x in absorbed), 0)
-                conn.execute(
-                    "UPDATE work_orders SET plan_qty = ? WHERE mo_id = ?",
-                    (total_qty, str(anchor["mo_id"])),
-                )
+                work_order_repo.update_work_order_fields(conn, str(anchor["mo_id"]), {"plan_qty": total_qty})
                 for x in absorbed:
-                    conn.execute("DELETE FROM work_orders WHERE mo_id = ?", (str(x["mo_id"]),))
+                    work_order_repo.delete_work_order(conn, str(x["mo_id"]))
                     removed_orders += 1
                 anchor["plan_qty"] = total_qty
                 merged_groups += 1
@@ -5373,7 +5362,7 @@ def consolidate_small_batches(
             pal = max(1.0, float(sr["pallet_qty"] or 50.0))
             target_q = float(math.ceil(min_batch_qty / pal) * pal)
             if target_q > cur_q:
-                conn.execute("UPDATE work_orders SET plan_qty = ? WHERE mo_id = ?", (target_q, str(sr["mo_id"])))
+                work_order_repo.update_work_order_fields(conn, str(sr["mo_id"]), {"plan_qty": target_q})
                 topped_up_orders += 1
                 added_prebuild_qty += target_q - cur_q
 

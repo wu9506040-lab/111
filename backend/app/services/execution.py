@@ -292,27 +292,31 @@ def submit_work_order_report(
     on_time_label = "准时" if on_time == "是" else "延期"
     cause_clean = dev_cause.strip() or ("正常" if on_time == "是" else "待归因")
 
-    conn.execute(
-        """
-        INSERT INTO work_order_reports
-        (mo_id, sku_id, sku_name, line_code, line_name, week_start, week_end,
-         plan_hours, actual_hours, dev_hours, plan_qty, actual_qty, achieve_rate,
-         dev_cause, on_time_flag, on_time_label, notes)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(mo_id) DO UPDATE SET
-            actual_hours = excluded.actual_hours,
-            dev_hours = excluded.dev_hours,
-            actual_qty = excluded.actual_qty,
-            achieve_rate = excluded.achieve_rate,
-            dev_cause = excluded.dev_cause,
-            on_time_flag = excluded.on_time_flag,
-            on_time_label = excluded.on_time_label,
-            notes = excluded.notes
-        """,
-        (
-            mo_id, sku_id, sku_name, line_code, line_name, ws_str, we_str,
-            plan_hours, actual_hours, dev_h, plan_qty, actual_qty, ach_rate,
-            cause_clean, on_time, on_time_label, f"实时报工({actor} · {now_iso()[:16]})",
+    from backend.app.db.repositories import work_order_repo
+    work_order_repo.upsert_work_order_report(
+        conn,
+        {
+            "mo_id": mo_id,
+            "sku_id": sku_id,
+            "sku_name": sku_name,
+            "line_code": line_code,
+            "line_name": line_name,
+            "week_start": ws_str,
+            "week_end": we_str,
+            "plan_hours": plan_hours,
+            "actual_hours": actual_hours,
+            "dev_hours": dev_h,
+            "plan_qty": plan_qty,
+            "actual_qty": actual_qty,
+            "achieve_rate": ach_rate,
+            "dev_cause": cause_clean,
+            "on_time_flag": on_time,
+            "on_time_label": on_time_label,
+            "notes": f"实时报工({actor} · {now_iso()[:16]})",
+        },
+        conflict_update_cols=(
+            "actual_hours", "dev_hours", "actual_qty", "achieve_rate",
+            "dev_cause", "on_time_flag", "on_time_label", "notes",
         ),
     )
 

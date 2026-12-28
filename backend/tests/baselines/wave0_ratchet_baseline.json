@@ -1,7 +1,5 @@
 {
   "multi_writer_counts": {
-    "aps_constraints": 2,
-    "aps_wo_interventions": 2,
     "audit_logs": 2,
     "auto_plan_schedule": 2,
     "autonomy_policy": 2,
@@ -25,14 +23,11 @@
     "review_todos": 2,
     "safety_stock_schedules": 2,
     "shifts_calendar": 2,
-    "shortage_allocations": 2,
     "sku_consensus_overrides": 2,
     "sku_model_selection": 2,
     "sku_unit_conversions": 2,
     "trace_spans": 2,
-    "warehouses": 2,
-    "work_order_reports": 2,
-    "work_orders": 3
+    "warehouses": 2
   },
   "hardcoded_constants": {
     "sku_100x": {
@@ -166,5 +161,5 @@
       "silent_excepts": 0
     }
   },
-  "base_commit": "0bcc9c831cd72377f201e60761d01e6f7026a630"
+  "base_commit": "c893d6b489275c1ef12ed6a51943ce9d71f96dd3"
 }

@@ -158,7 +158,7 @@ export default function AiSidebar() {
           let dataStr = '';
           for (const ln of lines) {
             if (ln.startsWith('event:')) evType = ln.slice(6).trim();
-            else if (ln.startsWith('data:')) dataStr += ln.slice(5).trim();
+            else if (ln.startsWith('data:')) dataStr += (dataStr ? '\n' : '') + ln.slice(5).trim();
           }
           if (!dataStr) continue;
           try {
@@ -189,7 +189,6 @@ export default function AiSidebar() {
                   m.id === botId
                     ? {
                         ...m,
-                        id: res.plan_id || botId,
                         text: res.answer,
                         streaming: false,
                         meta: {
@@ -367,11 +366,13 @@ export default function AiSidebar() {
     navigate(dest);
   };
 
+  const sendQuestionRef = useRef(sendQuestion);
+  sendQuestionRef.current = sendQuestion;
   useEffect(() => {
     if (pendingPrompt) {
       const q = pendingPrompt;
       consumePendingPrompt();
-      void sendQuestion(q);
+      void sendQuestionRef.current(q);
     }
   }, [pendingPrompt, consumePendingPrompt]);
 

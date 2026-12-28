@@ -16,6 +16,7 @@ _LOG = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 SCHEMA_PG_PATH = Path(__file__).resolve().parent / "schema_pg.sql"
+_WAL_INITIALIZED_DBS: set[str] = set()
 
 
 def get_connection(db_path: Path | str | None = None) -> Any:
@@ -27,7 +28,10 @@ def get_connection(db_path: Path | str | None = None) -> Any:
     target.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(target), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    resolved_key = str(target.resolve())
+    if resolved_key not in _WAL_INITIALIZED_DBS:
+        conn.execute("PRAGMA journal_mode=WAL")
+        _WAL_INITIALIZED_DBS.add(resolved_key)
     conn.execute("PRAGMA busy_timeout=15000")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")

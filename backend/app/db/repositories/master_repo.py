@@ -79,75 +79,77 @@ _EMPTY_DB_FALLBACK_LINE = "L4"
 
 
 def get_default_factory_code(conn: Any | None = None, *, preferred: str = "") -> str:
-    """动态解析默认工厂编码：优先采用有效入参 -> 数据库工厂主数据 -> 产线主数据 -> 空库兜底。"""
+    """动态解析默认工厂编码：优先采用有效入参 -> 数据库工厂主数据 -> 产线主数据 -> 空库兜底（#055 PG Savepoint 保护）。"""
+    from backend.app.db.adapter import safe_execute_optional
+
     pref = str(preferred or "").strip()
     if pref and pref.lower() != "all":
         return pref
     if conn is not None:
-        try:
-            row = conn.execute("SELECT factory_code FROM factories ORDER BY factory_code LIMIT 1").fetchone()
-            if row and row["factory_code"]:
-                return str(row["factory_code"])
-        except Exception as _exc:
-            _LOG.debug("ignored non-fatal error in db/repositories/master_repo.py:89: %s", _exc)
-        try:
-            row = conn.execute(
-                "SELECT factory_code FROM production_lines WHERE factory_code IS NOT NULL AND factory_code != '' ORDER BY factory_code LIMIT 1"
-            ).fetchone()
-            if row and row["factory_code"]:
-                return str(row["factory_code"])
-        except Exception as _exc:
-            _LOG.debug("ignored non-fatal error in db/repositories/master_repo.py:97: %s", _exc)
+        cur = safe_execute_optional(conn, "SELECT factory_code FROM factories ORDER BY factory_code LIMIT 1")
+        row = cur.fetchone() if cur is not None else None
+        if row and row["factory_code"]:
+            return str(row["factory_code"])
+        cur = safe_execute_optional(
+            conn,
+            "SELECT factory_code FROM production_lines WHERE factory_code IS NOT NULL AND factory_code != '' ORDER BY factory_code LIMIT 1",
+        )
+        row = cur.fetchone() if cur is not None else None
+        if row and row["factory_code"]:
+            return str(row["factory_code"])
     return _EMPTY_DB_FALLBACK_FACTORY
 
 
 def get_default_sku_id(conn: Any | None = None) -> str:
-    """动态解析默认焦点 SKU：优先从主数据表读取，仅空库时回退默认编码。"""
+    """动态解析默认焦点 SKU：优先从主数据表读取，仅空库时回退默认编码（#055）。"""
+    from backend.app.db.adapter import safe_execute_optional
+
     if conn is not None:
-        try:
-            row = conn.execute("SELECT sku_id FROM skus WHERE sku_id = ?", (_EMPTY_DB_FALLBACK_SKU_ID,)).fetchone()
-            if row and row["sku_id"]:
-                return str(row["sku_id"])
-            row = conn.execute("SELECT sku_id FROM skus WHERE status != '停产' ORDER BY sku_id LIMIT 1").fetchone()
-            if row and row["sku_id"]:
-                return str(row["sku_id"])
-        except Exception as _exc:
-            _LOG.debug("ignored non-fatal error in db/repositories/master_repo.py:112: %s", _exc)
+        cur = safe_execute_optional(conn, "SELECT sku_id FROM skus WHERE sku_id = ?", (_EMPTY_DB_FALLBACK_SKU_ID,))
+        row = cur.fetchone() if cur is not None else None
+        if row and row["sku_id"]:
+            return str(row["sku_id"])
+        cur = safe_execute_optional(conn, "SELECT sku_id FROM skus WHERE status != '停产' ORDER BY sku_id LIMIT 1")
+        row = cur.fetchone() if cur is not None else None
+        if row and row["sku_id"]:
+            return str(row["sku_id"])
     return _EMPTY_DB_FALLBACK_SKU_ID
 
 
 def get_default_sku_info(conn: Any | None = None) -> tuple[str, str, str]:
-    """返回 (sku_id, sku_name, main_line) 默认三元组，DB-first 零向上跨层依赖。"""
+    """返回 (sku_id, sku_name, main_line) 默认三元组，DB-first 零向上跨层依赖（#055）。"""
+    from backend.app.db.adapter import safe_execute_optional
+
     if conn is not None:
-        try:
-            row = conn.execute(
-                "SELECT sku_id, sku_name, main_line FROM skus WHERE sku_id = ?", (_EMPTY_DB_FALLBACK_SKU_ID,)
-            ).fetchone()
-            if row is None:
-                row = conn.execute(
-                    "SELECT sku_id, sku_name, main_line FROM skus WHERE status != '停产' ORDER BY sku_id LIMIT 1"
-                ).fetchone()
-            if row:
-                return (
-                    str(row["sku_id"]),
-                    str(row["sku_name"] or row["sku_id"]),
-                    str(row["main_line"] or _EMPTY_DB_FALLBACK_LINE),
-                )
-        except Exception as _exc:
-            _LOG.debug("ignored non-fatal error in db/repositories/master_repo.py:134: %s", _exc)
+        cur = safe_execute_optional(
+            conn, "SELECT sku_id, sku_name, main_line FROM skus WHERE sku_id = ?", (_EMPTY_DB_FALLBACK_SKU_ID,)
+        )
+        row = cur.fetchone() if cur is not None else None
+        if row is None:
+            cur = safe_execute_optional(
+                conn, "SELECT sku_id, sku_name, main_line FROM skus WHERE status != '停产' ORDER BY sku_id LIMIT 1"
+            )
+            row = cur.fetchone() if cur is not None else None
+        if row:
+            return (
+                str(row["sku_id"]),
+                str(row["sku_name"] or row["sku_id"]),
+                str(row["main_line"] or _EMPTY_DB_FALLBACK_LINE),
+            )
     return _EMPTY_DB_FALLBACK_SKU_ID, _EMPTY_DB_FALLBACK_SKU_NAME, _EMPTY_DB_FALLBACK_LINE
 
 
 def get_default_line_code(conn: Any | None = None, *, factory: str = "all") -> str:
-    """动态解析默认产线编码，DB-first。"""
+    """动态解析默认产线编码，DB-first（#055）。"""
+    from backend.app.db.adapter import safe_execute_optional
+
     if conn is not None:
-        try:
-            row = conn.execute(
-                "SELECT line_code FROM production_lines WHERE (? = 'all' OR factory_code = ?) ORDER BY line_code LIMIT 1",
-                (factory or "all", factory or "all"),
-            ).fetchone()
-            if row and row["line_code"]:
-                return str(row["line_code"])
-        except Exception as _exc:
-            _LOG.debug("ignored non-fatal error in db/repositories/master_repo.py:149: %s", _exc)
+        cur = safe_execute_optional(
+            conn,
+            "SELECT line_code FROM production_lines WHERE (? = 'all' OR factory_code = ?) ORDER BY line_code LIMIT 1",
+            (factory or "all", factory or "all"),
+        )
+        row = cur.fetchone() if cur is not None else None
+        if row and row["line_code"]:
+            return str(row["line_code"])
     return _EMPTY_DB_FALLBACK_LINE

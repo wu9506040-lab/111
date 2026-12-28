@@ -1328,27 +1328,28 @@ def _ensure_rollback_table(conn: sqlite3.Connection) -> None:
 def _save_pre_commit_snapshot(conn: sqlite3.Connection, *, job_id: str, target_table: str) -> None:
     if target_table not in _ROLLBACK_ALLOWED_TABLES:
         return
+    from backend.app.db.adapter import safe_ident
     from backend.app.services.finance_math import beijing_now_str
+    from backend.app.services.snapshot_codec import encode_json_snapshot, prune_snapshot_table
 
+    tbl = safe_ident(target_table)
     _ensure_rollback_table(conn)
-    rows = [dict(r) for r in conn.execute(f"SELECT * FROM {target_table}").fetchall()]
+    rows = [dict(r) for r in conn.execute(f"SELECT * FROM {tbl}").fetchall()]
     conn.execute(
-        """
-        INSERT INTO ingestion_rollback_snapshots
-        (job_id, target_table, row_count, snapshot_json, created_at, rolled_back_at)
-        VALUES (?, ?, ?, ?, ?, '')
-        ON CONFLICT(job_id) DO UPDATE SET
-            target_table=excluded.target_table, row_count=excluded.row_count,
-            snapshot_json=excluded.snapshot_json, created_at=excluded.created_at,
-            rolled_back_at=excluded.rolled_back_at
-        """,
-        (job_id, target_table, len(rows), json.dumps(rows, ensure_ascii=False, default=str), beijing_now_str()),
+        """INSERT INTO ingestion_rollback_snapshots (job_id, target_table, row_count, snapshot_json, created_at, rolled_back_at)
+        VALUES (?, ?, ?, ?, ?, '') ON CONFLICT(job_id) DO UPDATE SET
+        target_table=excluded.target_table, row_count=excluded.row_count,
+        snapshot_json=excluded.snapshot_json, created_at=excluded.created_at, rolled_back_at=excluded.rolled_back_at""",
+        (job_id, tbl, len(rows), encode_json_snapshot(rows), beijing_now_str()),
     )
+    prune_snapshot_table(conn, "ingestion_rollback_snapshots", "job_id", "PLATFORM_MAX_INGESTION_SNAPSHOTS", 50)
 
 
 def rollback_ingestion_job(conn: sqlite3.Connection, *, job_id: str, actor: str = "管理员") -> dict[str, Any]:
-    """将指定已提交导入任务一键回滚至入库前快照，保障错账可逆。"""
+    """将指定已提交导入任务一键回滚至入库前快照，支持列漂移交集与批量恢复（#033）。"""
+    from backend.app.db.adapter import safe_ident
     from backend.app.services.finance_math import beijing_now_str
+    from backend.app.services.snapshot_codec import decode_json_snapshot, restore_rows_batch
 
     _ensure_rollback_table(conn)
     snap = conn.execute(
@@ -1358,29 +1359,11 @@ def rollback_ingestion_job(conn: sqlite3.Connection, *, job_id: str, actor: str 
     if snap is None:
         raise ValueError(f"未找到任务 {job_id} 的入库前快照，无法回滚")
     if str(snap["rolled_back_at"] or "").strip():
-        return {
-            "rolled_back": True,
-            "already_rolled_back": True,
-            "job_id": job_id,
-            "target_table": str(snap["target_table"]),
-            "restored_rows": int(snap["row_count"] or 0),
-        }
-
-    tbl = str(snap["target_table"])
+        return {"rolled_back": True, "already_rolled_back": True, "job_id": job_id, "target_table": str(snap["target_table"]), "restored_rows": int(snap["row_count"] or 0)}
+    tbl = safe_ident(str(snap["target_table"]))
     if tbl not in _ROLLBACK_ALLOWED_TABLES:
         raise ValueError(f"目标表 {tbl} 不支持自动回滚")
-
-    saved_rows: list[dict[str, Any]] = json.loads(str(snap["snapshot_json"] or "[]"))
-    conn.execute(f"DELETE FROM {tbl}")
-    if saved_rows:
-        cols = list(saved_rows[0].keys())
-        col_sql = ", ".join(cols)
-        ph_sql = ", ".join("?" for _ in cols)
-        for row in saved_rows:
-            conn.execute(
-                f"INSERT INTO {tbl} ({col_sql}) VALUES ({ph_sql})",
-                [row.get(c) for c in cols],
-            )
+    restore_rows_batch(conn, tbl, decode_json_snapshot(str(snap["snapshot_json"] or "[]"), []))
     ts = beijing_now_str()
     conn.execute(
         "UPDATE ingestion_rollback_snapshots SET rolled_back_at = ? WHERE job_id = ?",

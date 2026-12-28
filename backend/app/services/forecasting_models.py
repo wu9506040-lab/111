@@ -23,11 +23,9 @@ from backend.app.services import seasonal_calendar
 
 _LOG = logging.getLogger(__name__)
 
-
 # ============================================================================
 # 一、真实多模型算法族（无未来泄漏，周度聚合统一口径）
 # ============================================================================
-
 
 def _wape(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     denom = float(np.sum(np.abs(y_true)))
@@ -35,12 +33,10 @@ def _wape(y_true: np.ndarray, y_pred: np.ndarray) -> float:
         return 0.0
     return float(np.sum(np.abs(y_true - y_pred)) / denom) * 100.0
 
-
 def _mae(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     if len(y_true) == 0:
         return 0.0
     return float(np.mean(np.abs(y_true - y_pred)))
-
 
 def _predict_naive(y: np.ndarray, horizon: int) -> np.ndarray:
     if len(y) == 0:
@@ -48,7 +44,6 @@ def _predict_naive(y: np.ndarray, horizon: int) -> np.ndarray:
     season = min(4, len(y))
     tail = y[-season:]
     return np.array([max(0.0, float(tail[i % season])) for i in range(horizon)], dtype=float)
-
 
 def _predict_holt_winters(
     y: np.ndarray,
@@ -115,7 +110,6 @@ def _predict_holt_winters(
         damp_sum += phi ** h
         preds.append(max(0.0, level + damp_sum * trend))
     return np.asarray(preds, dtype=float)
-
 
 def _predict_prophet_style(
     y: np.ndarray,
@@ -219,7 +213,6 @@ def _predict_prophet_style(
     ])
     return np.maximum(0.0, Xf @ coef)
 
-
 def _predict_sarima_style(y: np.ndarray, horizon: int) -> np.ndarray:
     """SARIMA 风格：52 周季节分解锚定 + 去季节残差 AR(2) 自回归。"""
     n = len(y)
@@ -274,7 +267,6 @@ def _predict_sarima_style(y: np.ndarray, horizon: int) -> np.ndarray:
         preds.append(max(0.0, mu + nxt))
     return np.asarray(preds, dtype=float)
 
-
 def _predict_croston_sba(y: np.ndarray, horizon: int, alpha: float = 0.3) -> np.ndarray:
     """Croston-SBA 间歇需求模型：分别平滑非零需求量与需求间隔。"""
     nonzero_idx = [i for i, v in enumerate(y) if v > 0]
@@ -297,7 +289,6 @@ def _predict_croston_sba(y: np.ndarray, horizon: int, alpha: float = 0.3) -> np.
         if (h + 1) % step == 0:
             out[h] = round(max(0.0, rate * step), 1)
     return out
-
 
 def _predict_lgbm(
     y: np.ndarray,
@@ -380,7 +371,8 @@ def _predict_lgbm(
                 rbuf.append(rp)
                 out_preds.append(max(0.0, float(skel_fut[h_i]) + rp))
             return np.asarray(out_preds, dtype=float)
-        except Exception:
+        except Exception as _exc:
+            _LOG.warning('LightGBM residual model fallback to skeleton: %s', _exc)
             return np.maximum(0.0, skel_fut)
 
     def _feat(series: list[float], idx: int) -> list[float]:
@@ -398,13 +390,15 @@ def _predict_lgbm(
             theta = 2.0 * math.pi * ((dt + timedelta(days=3)).timetuple().tm_yday - 1) / 365.25
             phase_s1, phase_c1 = math.sin(theta), math.cos(theta)
             phase_s2, phase_c2 = math.sin(2.0 * theta), math.cos(2.0 * theta)
+            base_f = [lag1, lag2, lag3, roll4, roll12, lag52, lag51, lag53, slope, phase_s1, phase_c1, phase_s2, phase_c2]
+            if os.environ.get("PLATFORM_DISABLE_CN_RETAIL_SIGNALS", "").strip() == "1": return base_f
             cny_p = seasonal_calendar.cny_prep_signal(dt)
             cny_d = seasonal_calendar.cny_post_dip_signal(dt)
             ma_p = seasonal_calendar.mid_autumn_prep_signal(dt)
             d11 = seasonal_calendar.double11_signal(dt)
             d12 = seasonal_calendar.double12_newyear_signal(dt)
             me = seasonal_calendar.month_end_push_signal(dt)
-            return [lag1, lag2, lag3, roll4, roll12, lag52, lag51, lag53, slope, phase_s1, phase_c1, phase_s2, phase_c2, cny_p, cny_d, ma_p, d11, d12, me]
+            return [*base_f, cny_p, cny_d, ma_p, d11, d12, me]
         period = 52.0 if n >= 40 else 12.0
         phase_s1 = math.sin(2.0 * math.pi * idx / period)
         phase_c1 = math.cos(2.0 * math.pi * idx / period)
@@ -432,7 +426,8 @@ def _predict_lgbm(
     try:
         ds = lgb.Dataset(X_arr, label=y_arr)
         model = lgb.train(params, ds, num_boost_round=42 if n >= 40 else 25)
-    except Exception:
+    except Exception as _exc:
+        _LOG.warning('LightGBM train fallback to Holt-Winters: %s', _exc)
         return _predict_holt_winters(y, horizon)
 
     buf = [float(v) for v in y]
@@ -444,20 +439,17 @@ def _predict_lgbm(
         preds.append(p)
     return np.asarray(preds, dtype=float)
 
-
 # 可配置的行业旺季日历窗口（默认提供通用节庆/年末旺季窗，支持按企业或行业覆写）
 DEFAULT_PEAK_CALENDAR: dict[str, tuple[tuple[int, int, int], ...]] = {
     "primary_peak": ((1, 1, 31), (2, 1, 15), (12, 20, 31)),
     "secondary_peak": ((11, 1, 18),),
 }
 
-
 def _in_peak_windows(d: date, windows: tuple[tuple[int, int, int], ...]) -> float:
     for m, d_start, d_end in windows:
         if d.month == m and d_start <= d.day <= d_end:
             return 1.0
     return 0.0
-
 
 def _calendar_features(
     week_str: str,
@@ -476,7 +468,6 @@ def _calendar_features(
     is_primary_peak = _in_peak_windows(d, cal.get("primary_peak", ()))
     is_secondary_peak = _in_peak_windows(d, cal.get("secondary_peak", ()))
     return [m_sin, m_cos, woy / 52.0, is_primary_peak, is_secondary_peak]
-
 
 def _predict_lgbm_multivariate(
     y: np.ndarray,
@@ -539,7 +530,6 @@ def _predict_lgbm_multivariate(
         buf.append(p)
         preds.append(p)
     return np.asarray(preds, dtype=float)
-
 
 def _train_global_lgbm(
     sku_series: dict[str, tuple[list[str], np.ndarray]],
@@ -609,7 +599,6 @@ def _train_global_lgbm(
     except Exception:
         return None, cat_vocab, ch_vocab
 
-
 def _predict_global_lgbm(
     booster: lgb.Booster | None,
     y: np.ndarray,
@@ -636,7 +625,6 @@ def _predict_global_lgbm(
         preds.append(max(0.0, p_norm * mu))
     return np.asarray(preds, dtype=float)
 
-
 def _classify_sbc_quadrant(y: np.ndarray) -> str:
     """Syntetos-Boylan-Croston 需求形态四象限分类（用于画像驱动模型路由）。"""
     n = len(y)
@@ -652,7 +640,6 @@ def _classify_sbc_quadrant(y: np.ndarray) -> str:
     if cv2 >= 0.35:
         return "季节/促销爆发"
     return "平稳常规"
-
 
 def _asymmetric_residual_scales(t_arr: np.ndarray, p_arr: np.ndarray) -> tuple[float, float, float]:
     """根据滚动回测残差（实际 - 预测）计算整体标准差与非对称下行/上行半离散度 (std, sigma_down, sigma_up)。
@@ -673,7 +660,6 @@ def _asymmetric_residual_scales(t_arr: np.ndarray, p_arr: np.ndarray) -> tuple[f
     sigma_up = min(overall * 1.8, max(overall * 0.6, sigma_up))
     sigma_down = min(overall * 1.8, max(overall * 0.6, sigma_down))
     return round(overall, 2), round(sigma_down, 2), round(sigma_up, 2)
-
 
 def _rolling_cv_backtest(
     y: np.ndarray,
@@ -760,7 +746,6 @@ def _rolling_cv_backtest(
     bias = round(float(np.sum(p_arr - t_arr) / denom) * 100.0, 1) if denom > 1e-6 else 0.0
     resid_std, sigma_down, sigma_up = _asymmetric_residual_scales(t_arr, p_arr)
     return round(_wape(t_arr, p_arr), 1), round(_mae(t_arr, p_arr), 1), bias, resid_std, sigma_down, sigma_up
-
 
 def _rolling_cv_ensemble_backtest(
     y: np.ndarray,
@@ -854,7 +839,6 @@ def _rolling_cv_ensemble_backtest(
     resid_std, sigma_down, sigma_up = _asymmetric_residual_scales(t_arr, p_arr)
     return round(_wape(t_arr, p_arr), 1), round(_mae(t_arr, p_arr), 1), bias, resid_std, sigma_down, sigma_up
 
-
 def _measure_realized_event_metrics(
     conn: sqlite3.Connection,
     sku_id: str,
@@ -898,7 +882,6 @@ def _measure_realized_event_metrics(
     bias_ev = round(float(np.sum(ev_preds - actuals) / denom) * 100.0, 1)
     return w_ev, fva, bias_ev
 
-
 def _predict_analogous(y_short: np.ndarray, peer_curves: list[np.ndarray], horizon: int) -> np.ndarray:
     """新品冷启动类比品法：从同品类成熟 SKU 借季节曲线并按近几周均值比例缩放。"""
     if not peer_curves:
@@ -916,7 +899,6 @@ def _predict_analogous(y_short: np.ndarray, peer_curves: list[np.ndarray], horiz
         shape_factor = float(avg_shape[h % len(avg_shape)])
         preds.append(max(0.0, scale * shape_factor))
     return np.asarray(preds, dtype=float)
-
 
 def _backtest_model(
     y: np.ndarray,
@@ -981,7 +963,6 @@ def _backtest_model(
         return round(min(cum_wape, 99.9), 1), round(_mae(t_arr, p_arr), 1)
     return round(_wape(t_arr, p_arr), 1), round(_mae(t_arr, p_arr), 1)
 
-
 def _forecast_with_model(
     y: np.ndarray,
     model_name: str,
@@ -1015,7 +996,6 @@ def _forecast_with_model(
             if float(np.std(seasonal)) > 1e-6:
                 pred = seasonal
     return pred
-
 
 
 def _impute_stockout_series(
@@ -1057,7 +1037,6 @@ def _impute_stockout_series(
                 imputed_cnt += 1
         imputed.append((wk, val))
     return imputed, imputed_cnt
-
 
 def _resolve_version(conn: sqlite3.Connection, version: str | None) -> str:
     if version:

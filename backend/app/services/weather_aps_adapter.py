@@ -186,3 +186,28 @@ def weather_preset_for_sandbox_impl(
             "warnings": warnings,
         },
     }
+
+
+import threading as _w_threading
+import time as _w_time
+
+_WEATHER_CB_LOCK = _w_threading.Lock()
+_WEATHER_CB_FAILS = 0
+_WEATHER_CB_OPEN_UNTIL = 0.0
+
+
+def weather_cb_is_open() -> bool:
+    with _WEATHER_CB_LOCK:
+        return _w_time.monotonic() < _WEATHER_CB_OPEN_UNTIL
+
+
+def weather_cb_record(ok_flag: bool) -> None:
+    global _WEATHER_CB_FAILS, _WEATHER_CB_OPEN_UNTIL
+    with _WEATHER_CB_LOCK:
+        if ok_flag:
+            _WEATHER_CB_FAILS = 0
+            _WEATHER_CB_OPEN_UNTIL = 0.0
+        else:
+            _WEATHER_CB_FAILS += 1
+            if _WEATHER_CB_FAILS >= 3:
+                _WEATHER_CB_OPEN_UNTIL = _w_time.monotonic() + 120.0

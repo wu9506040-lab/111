@@ -20,6 +20,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Any
+
+from backend.app.services.weather_aps_adapter import weather_cb_is_open as _weather_cb_is_open, weather_cb_record as _weather_cb_record  # noqa: F401
 from zoneinfo import ZoneInfo
 from backend.app.db.repositories import demand_forecast_repo
 import logging
@@ -121,29 +123,23 @@ REGION_DEFAULT_CITY: dict[str, str] = {
     "东北": "沈阳市",
 }
 
-
 from backend.app.services.food_factory_seed import (
     FOOD_WEATHER_CATEGORIES as _WEATHER_CATS,
     FOOD_WEATHER_CATEGORY_LABELS as CATEGORY_LABELS,
     FOOD_WEATHER_DEFAULT_CATEGORIES as _WEATHER_DEFAULT_CATS,
 )
 
-
 class WeatherSourceError(RuntimeError):
     """外部天气源不可达或超时。"""
-
 
 def _now_cst() -> datetime:
     return datetime.now(CST)
 
-
 def _today_cst() -> date:
     return _now_cst().date()
 
-
 def _fmt_dt(dt: datetime | None = None) -> str:
     return (dt or _now_cst()).strftime("%Y-%m-%d %H:%M:%S")
-
 
 def _parse_date(raw: str | date | None, default: date | None = None) -> date:
     if isinstance(raw, date) and not isinstance(raw, datetime):
@@ -158,7 +154,6 @@ def _parse_date(raw: str | date | None, default: date | None = None) -> date:
     except ValueError as exc:
         raise ValueError(f"日期格式应为 YYYY-MM-DD：{raw}") from exc
 
-
 def _round(v: Any, digits: int = 1) -> float:
     try:
         f = float(v)
@@ -168,13 +163,11 @@ def _round(v: Any, digits: int = 1) -> float:
     except (TypeError, ValueError):
         return 0.0
 
-
 def weather_label(code: Any) -> str:
     try:
         return WMO_LABELS.get(int(float(code)), "未知天气")
     except (TypeError, ValueError):
         return "未知天气"
-
 
 def ensure_tables(conn: Any) -> None:
     from backend.app.db.adapter import table_exists
@@ -227,11 +220,9 @@ def ensure_tables(conn: Any) -> None:
         """
     )
 
-
 # ---------------------------------------------------------------------------
 # 缓存与 HTTP
 # ---------------------------------------------------------------------------
-
 
 def _cache_get(conn: Any, key: str, *, allow_stale: bool = False) -> tuple[dict[str, Any] | None, bool]:
     """返回 (缓存记录, 是否过期)；payload 已解析到 record['payload']。"""
@@ -247,7 +238,6 @@ def _cache_get(conn: Any, key: str, *, allow_stale: bool = False) -> tuple[dict[
     if expired and not allow_stale:
         return None, True
     return rec, expired
-
 
 def _cache_put(
     conn: Any,
@@ -299,7 +289,6 @@ def _cache_put(
         ),
     )
 
-
 def _http_json(url: str, timeout: float = HTTP_TIMEOUT_SEC) -> dict[str, Any]:
     if os.environ.get("PLATFORM_DISABLE_EXTERNAL_NETWORK") == "1":
         raise WeatherSourceError("离线测试模式：已跳过外部天气网络请求")
@@ -316,11 +305,9 @@ def _http_json(url: str, timeout: float = HTTP_TIMEOUT_SEC) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - 统一转为可降级的外部源异常
         raise WeatherSourceError(f"外部天气源不可达：{type(exc).__name__}") from exc
 
-
 # ---------------------------------------------------------------------------
 # 地点解析
 # ---------------------------------------------------------------------------
-
 
 def _normalize_city_key(name: str) -> str:
     s = re.sub(r"\s+", "", str(name or "")).lower()
@@ -332,7 +319,6 @@ def _normalize_city_key(name: str) -> str:
         if len(s) > 2 and s.endswith(suffix):
             s = s[:-1]
     return s
-
 
 def resolve_location(conn: Any, location: str = "", *, factory: str | None = None) -> dict[str, Any]:
     """解析地点为经纬度；内置城市优先，其余走 Open-Meteo Geocoding 并缓存 30 天。"""
@@ -430,11 +416,9 @@ def resolve_location(conn: Any, location: str = "", *, factory: str | None = Non
             return {**stale["payload"], "resolved_by": "geocoding_stale_cache"}
         raise
 
-
 # ---------------------------------------------------------------------------
 # 天气数据抓取（预报 / 历史 / 远期气候参考）
 # ---------------------------------------------------------------------------
-
 
 def _parse_daily(payload: dict[str, Any], data_kind: str) -> list[dict[str, Any]]:
     daily = payload.get("daily") or {}
@@ -466,7 +450,6 @@ def _parse_daily(payload: dict[str, Any], data_kind: str) -> list[dict[str, Any]
             }
         )
     return out
-
 
 def _forecast_segment(conn: Any, loc: dict[str, Any], start: date, end: date, *, force: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     lat, lon = float(loc["latitude"]), float(loc["longitude"])
@@ -508,7 +491,6 @@ def _forecast_segment(conn: Any, loc: dict[str, Any], start: date, end: date, *,
             return list((stale.get("payload") or {}).get("days") or []), {**meta, "status": "stale_cache", "message": f"天气源暂不可达，回退至上次缓存（{stale.get('fetched_at')}）"}
         return [], {"status": "offline", "message": str(exc)}
 
-
 def _archive_segment(conn: Any, loc: dict[str, Any], start: date, end: date, *, force: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     lat, lon = float(loc["latitude"]), float(loc["longitude"])
     key = f"ar:{lat:.3f}:{lon:.3f}:{start.isoformat()}:{end.isoformat()}"
@@ -544,7 +526,6 @@ def _archive_segment(conn: Any, loc: dict[str, Any], start: date, end: date, *, 
             return list((stale.get("payload") or {}).get("days") or []), {**meta, "status": "stale_cache", "message": f"历史气象源暂不可达，回退至缓存"}
         return [], {"status": "offline", "message": str(exc)}
 
-
 def _estimate_climate_day(lat: float, day: date) -> dict[str, Any]:
     """离线季节气候估算（仅展示参考，显式标记 fallback_climate，不写入正式预测）。"""
     doy = day.timetuple().tm_yday
@@ -570,7 +551,6 @@ def _estimate_climate_day(lat: float, day: date) -> dict[str, Any]:
         "weather_label": "多云（离线估算）",
         "data_kind": "fallback_climate",
     }
-
 
 def _climate_reference_segment(conn: Any, loc: dict[str, Any], start: date, end: date, *, force: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """远期（>16天）：取近 5 年同期（±2 天）历史 Archive 均值作为气候参考。"""
@@ -672,7 +652,6 @@ def _climate_reference_segment(conn: Any, loc: dict[str, Any], start: date, end:
         return list((stale.get("payload") or {}).get("days") or []), {**meta, "status": "stale_cache", "message": "历史气候源暂不可达，回退至缓存气候参考"}
     return [], {"status": "offline", "message": "历史气候参考源不可达"}
 
-
 def _pick_kind(days: list[dict[str, Any]]) -> str:
     kinds = {str(d.get("data_kind") or "") for d in days}
     if not kinds:
@@ -686,7 +665,6 @@ def _pick_kind(days: list[dict[str, Any]]) -> str:
     if "climate_reference" in kinds and ("forecast" in kinds or "history" in kinds):
         return "forecast_with_climate_reference"
     return "mixed"
-
 
 def _summarize_days(days: list[dict[str, Any]]) -> dict[str, Any]:
     if not days:
@@ -708,7 +686,6 @@ def _summarize_days(days: list[dict[str, Any]]) -> dict[str, Any]:
         "max_wind": round(max(float(d.get("wind_max") or 0) for d in days), 1),
         "dominant_label": dom,
     }
-
 
 def query_weather(
     conn: Any,
@@ -851,7 +828,6 @@ def query_weather(
         },
     }
 
-
 def current_weather(
     conn: Any,
     *,
@@ -944,11 +920,9 @@ def current_weather(
             "source": {"name": "Open-Meteo", "status": "offline", "message": f"实时天气源不可达，展示离线季节估算（{exc}）", "fetched_at": _fmt_dt()},
         }
 
-
 # ---------------------------------------------------------------------------
 # 业务融合：天气因子进入需求预测与 APS 分析
 # ---------------------------------------------------------------------------
-
 
 def _compute_uplift(
     category: str,
@@ -1021,7 +995,6 @@ def _compute_uplift(
         notes.append("周天气处于舒适区间，未触发品类天气敏感阈值（0.0%）")
     return round(uplift, 2), "；".join(notes)
 
-
 def _week_features(days: list[dict[str, Any]]) -> dict[str, Any]:
     if not days:
         return {"avg_temp": 0.0, "max_temp": 0.0, "min_temp": 0.0, "precip_mm": 0.0, "rain_days": 0, "data_kind": "unavailable", "source_status": "offline", "days": 0}
@@ -1050,7 +1023,6 @@ def _week_features(days: list[dict[str, Any]]) -> dict[str, Any]:
         "days": n,
     }
 
-
 def ensure_weather_factor_pool(conn: Any) -> None:
     """确保「实时天气修正」作为系统自动白名单因子存在，不被人工剔除。"""
     from backend.app.db.cache import is_readonly_conn
@@ -1077,7 +1049,6 @@ def ensure_weather_factor_pool(conn: Any) -> None:
         exists=(row is not None),
     )
 
-
 def _active_version_and_weeks(conn: Any, version: str | None = None) -> tuple[str, list[str], str]:
     ent = conn.execute("SELECT active_version, as_of_date FROM enterprise_config WHERE id = 1").fetchone()
     ent_d = dict(ent) if ent is not None else {}
@@ -1096,7 +1067,6 @@ def _active_version_and_weeks(conn: Any, version: str | None = None) -> tuple[st
         future_weeks = weeks[:8]
     return ver, future_weeks, as_of
 
-
 def _factory_rows(conn: Any, factory: str | None = None) -> list[dict[str, Any]]:
     fac = str(factory or "all")
     if fac != "all":
@@ -1104,7 +1074,6 @@ def _factory_rows(conn: Any, factory: str | None = None) -> list[dict[str, Any]]
     else:
         rows = conn.execute("SELECT * FROM factories ORDER BY factory_code").fetchall()
     return [dict(r) for r in rows]
-
 
 def _query_weather_chunked(
     conn: Any,
@@ -1164,7 +1133,6 @@ def _query_weather_chunked(
             "segments": seg_kinds[:8],
         },
     }
-
 
 def compute_business_weather(
     conn: Any,
@@ -1400,7 +1368,6 @@ def compute_business_weather(
     )
     return meta_payload
 
-
 def prefetch_business_weather_caches(conn: Any, *, force: bool = False) -> dict[str, Any]:
     """后台预抓取：仅把工厂关联地点各时间段天气写入缓存（可配合 SQLite autocommit，避免网络请求期间长时间占写锁）。"""
     ensure_tables(conn)
@@ -1431,7 +1398,6 @@ def prefetch_business_weather_caches(conn: Any, *, force: bool = False) -> dict[
             cursor = chunk_end + timedelta(days=1)
     return {"prefetched": True, "version": ver, "chunks": chunks, "errors": errors[:5]}
 
-
 def apply_weather_to_forecast(conn: Any, *, version: str | None = None, weeks: list[str] | None = None, force: bool = False) -> dict[str, Any]:
     """需求预测流水线入口：先按最新天气重算并写入因子贡献层。"""
     meta = compute_business_weather(conn, version=version, force=force)
@@ -1447,7 +1413,6 @@ def apply_weather_to_forecast(conn: Any, *, version: str | None = None, weeks: l
         "source_status": meta.get("source_status", "offline"),
         "computed_at": meta.get("computed_at", ""),
     }
-
 
 def get_business_context(conn: Any, *, factory: str = "all", force: bool = False) -> dict[str, Any]:
     """前端天气抽屉「自动业务联动」区：返回工厂位置天气、周度影响、SKU 明细与排产分析说明。"""
@@ -1687,7 +1652,6 @@ def get_business_context(conn: Any, *, factory: str = "all", force: bool = False
         "cached": bool(meta_row is not None and not meta_expired and not force),
     }
 
-
 def get_aps_weather_analysis(
     conn: Any,
     *,
@@ -1708,7 +1672,6 @@ def get_aps_weather_analysis(
         today_fn=_today_cst,
         round_fn=_round,
     )
-
 
 def weather_preset_for_sandbox(
     conn: Any,

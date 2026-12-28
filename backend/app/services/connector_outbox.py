@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from backend.app.db.connection import now_iso
@@ -65,15 +65,24 @@ def enqueue_outbox(
         return str(existing["outbox_id"])
     oid = f"OBX-{uuid.uuid4().hex[:10].upper()}"
     ts = now_iso()
-    platform_ops_repo.insert_outbox_pending(
-        conn,
-        outbox_id=oid,
-        connector_id=connector_id,
-        idempotency_key=idempotency_key,
-        payload_json=json.dumps(payload, ensure_ascii=False, default=str),
-        max_retries=max_retries,
-        created_at=ts,
-    )
+    try:
+        platform_ops_repo.insert_outbox_pending(
+            conn,
+            outbox_id=oid,
+            connector_id=connector_id,
+            idempotency_key=idempotency_key,
+            payload_json=json.dumps(payload, ensure_ascii=False, default=str),
+            max_retries=max_retries,
+            created_at=ts,
+        )
+    except Exception:
+        row_dup = conn.execute(
+            "SELECT outbox_id FROM connector_outbox WHERE idempotency_key = ?",
+            (idempotency_key,),
+        ).fetchone()
+        if row_dup:
+            return str(row_dup["outbox_id"])
+        raise
     return oid
 
 
@@ -98,7 +107,7 @@ def _mark_outbox_result(
         platform_ops_repo.mark_outbox_dead_letter(conn, outbox_id, retry_count=retries, http_code=http_code, last_error=err_msg[:200])
     else:
         backoff_sec = min(1800, 30 * (4 ** (retries - 1)))
-        next_at = (datetime.now() + timedelta(seconds=backoff_sec)).strftime("%Y-%m-%d %H:%M:%S")
+        next_at = (datetime.now(timezone.utc) + timedelta(seconds=backoff_sec)).strftime("%Y-%m-%d %H:%M:%S")
         platform_ops_repo.mark_outbox_retry_pending(
             conn, outbox_id, retry_count=retries, next_retry_at=next_at, http_code=http_code, last_error=err_msg[:200]
         )

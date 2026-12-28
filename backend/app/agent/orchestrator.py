@@ -119,8 +119,8 @@ _FREEZE_ZONE_HINTS = ("冻结区", "冻结期", "冻结工单", "已冻结", "�
 
 
 def wrap_untrusted_data(text: str) -> str:
-    """Prompt Injection 隔离包装：防止外部上传文档或自由文本劫持 Agent 指令。"""
-    cleaned = (text or "").replace("</untrusted_data>", "[/untrusted_data]")
+    """Prompt Injection 隔离包装：不区分大小写清洗闭合标签变体（#114）。"""
+    cleaned = re.sub(r"</?\s*untrusted_data\s*>", "[untrusted_tag]", str(text or ""), flags=re.IGNORECASE)
     return f"<untrusted_data>\n{cleaned}\n</untrusted_data>"
 
 

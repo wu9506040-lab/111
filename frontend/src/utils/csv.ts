@@ -1,10 +1,11 @@
-/** 统一 CSV 导出：UTF-8 BOM，防止中文在 Excel 中乱码，并阻断公式注入。 */
+/** 统一 CSV 导出：UTF-8 BOM，防止中文在 Excel 中乱码，并阻断含前导空白/Tab/CR 的公式注入（#194）。 */
 export type CsvCell = string | number | null | undefined;
 
 function safeCell(value: CsvCell): string {
   const raw = String(value ?? '');
-  // 只对文本做公式防注入；负数等数值仍按数值导出，避免财务列变成文本。
-  const text = typeof value === 'string' && /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  const isPureNumber = typeof value === 'number' || /^\s*-?\d+(\.\d+)?\s*$/.test(raw);
+  const needsEscape = typeof value === 'string' && !isPureNumber && /^[\s]*[=+\-@\t\r]/.test(raw);
+  const text = needsEscape ? `'${raw}` : raw;
   return `"${text.replace(/"/g, '""')}"`;
 }
 
@@ -18,5 +19,5 @@ export function downloadCsv(rows: CsvCell[][], filename: string): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

@@ -24,6 +24,9 @@ DEFAULT_ASYM_CHANGEOVERS: list[tuple[str, str, str, float, int, str]] = [
     ("ALL", "浅色", "深色", 12.0, 0, "浅色切深色快速换料"),
 ]
 
+def default_asym_changeovers_for_pack(pack_id: str | None = None) -> list[tuple[str, str, str, float, int, str]]:
+    return list(DEFAULT_ASYM_CHANGEOVERS) if str(pack_id or "fmcg_food").strip().lower() in ("fmcg_food", "food", "bakery", "beverage") else []
+
 # 标准工业分时电价（元/kWh）与 24h 峰/平/谷时段表（与 alt_bom.py 保持一致）
 DEFAULT_TOU_TARIFF: dict[str, float] = {"valley": 0.45, "flat": 0.85, "peak": 1.35}
 DEFAULT_TOU_SCHEDULE: tuple[tuple[float, float, str], ...] = (
@@ -35,7 +38,6 @@ DEFAULT_TOU_SCHEDULE: tuple[tuple[float, float, str], ...] = (
     (21.0, 22.0, "flat"),
     (22.0, 24.0, "valley"),
 )
-
 
 def ensure_routing_and_matrix_seeded(conn: sqlite3.Connection, *, force_demo_seed: bool = False) -> None:
     """WP-D6: 仅在 demo_pack 安装时写入演示 SKU 工艺路线；常规非对称换线从生效行业包读取。"""
@@ -77,7 +79,6 @@ def ensure_routing_and_matrix_seeded(conn: sqlite3.Connection, *, force_demo_see
                 notes=notes,
             )
 
-
 def classify_sku_tag(sku_name: str, category: str = "", pack_id: str = "fmcg_food") -> str:
     txt = f"{sku_name} {category}"
     pid = str(pack_id or "fmcg_food").strip().lower()
@@ -97,14 +98,12 @@ def classify_sku_tag(sku_name: str, category: str = "", pack_id: str = "fmcg_foo
         return "深色"
     return "常规"
 
-
 def load_asymmetric_setup_map(conn: sqlite3.Connection) -> dict[tuple[str, str, str], tuple[float, bool]]:
     ensure_routing_and_matrix_seeded(conn)
     out: dict[tuple[str, str, str], tuple[float, bool]] = {}
     for r in conn.execute("SELECT line_code, from_tag, to_tag, duration_min, needs_cip FROM sku_changeover_matrix").fetchall():
         out[(str(r["line_code"]), str(r["from_tag"]), str(r["to_tag"]))] = (float(r["duration_min"]), bool(r["needs_cip"]))
     return out
-
 
 def lookup_asymmetric_setup_min(
     asym_map: dict[tuple[str, str, str], tuple[float, bool]],
@@ -126,14 +125,12 @@ def lookup_asymmetric_setup_min(
         return dur, cip, note
     return default_min, False, ""
 
-
 def load_multi_stage_map(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
     ensure_routing_and_matrix_seeded(conn)
     by_sku: dict[str, list[dict[str, Any]]] = {}
     for r in conn.execute("SELECT * FROM routing_operations ORDER BY sku_id, op_seq ASC").fetchall():
         by_sku.setdefault(str(r["sku_id"]), []).append(dict(r))
     return by_sku
-
 
 def load_mold_requirements(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
     """加载模具类共享二级资源需求：返回 {sku_id: [{res_id, units_required, total_units}]}。"""
@@ -167,7 +164,6 @@ def load_mold_requirements(conn: sqlite3.Connection) -> dict[str, list[dict[str,
                 }
             )
     return out
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 峰谷电价分段代价计算与真实产线工作日历映射
@@ -204,7 +200,6 @@ def compute_tou_interval_cost(
             rem -= take
     return total
 
-
 def _is_blocking_downtime_event(ev: dict[str, Any]) -> bool:
     status = str(ev.get("status") or "active").strip().lower()
     if status == "recovered":
@@ -214,7 +209,6 @@ def _is_blocking_downtime_event(ev: dict[str, Any]) -> bool:
     if cat == "PDM" or "预测" in down_type or "预警" in down_type:
         return False
     return True
-
 
 def build_line_working_calendar(
     week_start: date,
@@ -307,7 +301,6 @@ def build_line_working_calendar(
         cum_start += cap_tenths
     return cal
 
-
 def map_working_interval_to_calendar(
     start_tenths: int,
     end_tenths: int,
@@ -367,7 +360,6 @@ def map_working_interval_to_calendar(
         "day_usage": day_usage,
     }
 
-
 def _real_deadline_tenths(
     due_date_str: str,
     week_start: date | None,
@@ -403,7 +395,6 @@ def _real_deadline_tenths(
             _LOG.debug("ignored non-fatal error in services/aps_cpsat.py:404: %s", _exc)
     return 120
 
-
 def _cpsat_status_name(cp_model_mod: Any, status: int) -> str:
     """诚实上报 CP-SAT 求解状态：严禁将 INFEASIBLE 伪装为 timeout_fallback。"""
     if status == cp_model_mod.OPTIMAL:
@@ -415,7 +406,6 @@ def _cpsat_status_name(cp_model_mod: Any, status: int) -> str:
     if status == cp_model_mod.MODEL_INVALID:
         return "MODEL_INVALID"
     return "TIMEOUT"
-
 
 def _add_circuit_changeover(
     model: Any,
@@ -486,7 +476,6 @@ def _add_circuit_changeover(
     model.AddCircuit(arcs)
     return setup_cost_terms, gap_map
 
-
 def _add_linear_tou_penalty_var(
     model: Any,
     start_var: Any,
@@ -541,7 +530,6 @@ def _add_linear_tou_penalty_var(
         model.AddHint(rem_t, hrt)
         model.AddHint(tc_v, hour_tbl[hth])
     return tc_v
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 单产线 CP-SAT 求解器（Circuit 相邻换线 + 真峰谷电价分段惩罚 + 真实日历）
@@ -862,7 +850,6 @@ def optimize_line_order_cpsat(
         "elapsed_ms": elapsed_ms,
     }
 
-
 # ─────────────────────────────────────────────────────────────────────────────
 # 跨产线多工序 + 共享模具 + 真实工作日历联合 CP-SAT 求解器
 # ─────────────────────────────────────────────────────────────────────────────
@@ -885,7 +872,6 @@ def load_bom_stage_precedence(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     if cur is None:
         return []
     return [dict(r) for r in cur.fetchall()]
-
 
 def _resolve_precedence_pairs(
     flat_jobs: list[tuple[str, int, dict[str, Any]]],
@@ -1073,7 +1059,6 @@ def _resolve_precedence_pairs(
                 _add_pair(u_i, d_i, min_lag, max_lag, tag=f"bom:{semi_sid}->{fg_sid}", transfer_ratio=tr_ratio)
 
     return pairs
-
 
 def optimize_cross_line_precedence_cpsat(
     line_jobs: dict[str, list[dict[str, Any]]],

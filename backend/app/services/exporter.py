@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import re
+import time
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -298,6 +300,18 @@ def export_report(
     else:
         raise ValueError(f"不支持的导出报表类型：{report_type}（仅支持 forecast / sop / aps / execution / dispatch / picking / procurement）")
 
-    out_path = settings.exports_dir / fname
+    safe_fname = re.sub(r'[\\/:*?"<>|]', "_", str(fname or "export.xlsx")).lstrip(".") or "export.xlsx"
+    exports_root = settings.exports_dir.resolve()
+    out_path = (exports_root / safe_fname).resolve()
+    out_path.relative_to(exports_root)
     wb.save(out_path)
-    return out_path, fname
+    # #108 清理过期导出文件（保留最近 50 份或 24h 内文件），防止磁盘膨胀
+    try:
+        files = sorted(exports_root.glob("*.xlsx"), key=lambda f: f.stat().st_mtime, reverse=True)
+        cutoff = time.time() - 86400
+        for old_f in files[50:]:
+            if old_f != out_path and old_f.stat().st_mtime < cutoff:
+                old_f.unlink(missing_ok=True)
+    except OSError as exc:
+        _LOG.debug("prune old exports skipped: %s", exc)
+    return out_path, safe_fname

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+import atexit
 import contextlib
 import re
 import sqlite3
@@ -31,6 +32,18 @@ _SCHEMA_META_CACHE: dict[str, dict[str, Any]] | None = None
 def is_pg_dsn(dsn: str | None) -> bool:
     s = (dsn or "").strip().lower()
     return s.startswith("postgresql://") or s.startswith("postgres://")
+
+
+
+_SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def safe_ident(ident: str) -> str:
+    """校验 SQL 标识符（表名/列名），防止拼接注入与非法字符（#059）。"""
+    cleaned = str(ident or "").strip()
+    if not cleaned or not _SAFE_IDENT_RE.match(cleaned):
+        raise ValueError(f"非法 SQL 标识符: {ident!r}")
+    return cleaned
 
 
 def get_dialect(conn: Any) -> str:
@@ -390,6 +403,21 @@ def translate_sql_for_pg(sql: str) -> str:
     return _replace_qmarks_outside_quotes(s)
 
 
+def close_all_pools() -> None:
+    """优雅关闭所有已缓存的 PostgreSQL 连接池（#061）。"""
+    with _PG_POOL_LOCK:
+        pools = list(_PG_POOLS.values())
+        _PG_POOLS.clear()
+    for pool in pools:
+        try:
+            pool.close()
+        except Exception as exc:
+            _logger.debug("close_all_pools error ignored: %s", exc)
+
+
+atexit.register(close_all_pools)
+
+
 def _get_pg_pool(dsn: str) -> Any:
     with _PG_POOL_LOCK:
         pool = _PG_POOLS.get(dsn)
@@ -398,10 +426,17 @@ def _get_pg_pool(dsn: str) -> Any:
         from psycopg.rows import dict_row  # type: ignore
         from psycopg_pool import ConnectionPool  # type: ignore
 
+        min_sz = max(1, int(os.environ.get("PG_POOL_MIN_SIZE", "2") or 2))
+        max_sz = max(min_sz, int(os.environ.get("PG_POOL_MAX_SIZE", "20") or 20))
+        timeout_s = max(5.0, float(os.environ.get("PG_POOL_TIMEOUT", "30") or 30))
+        max_life = max(60.0, float(os.environ.get("PG_POOL_MAX_LIFETIME", "1800") or 1800))
+
         pool = ConnectionPool(
             conninfo=dsn,
-            min_size=2,
-            max_size=20,
+            min_size=min_sz,
+            max_size=max_sz,
+            timeout=timeout_s,
+            max_lifetime=max_life,
             kwargs={"row_factory": dict_row, "autocommit": False},
             open=True,
         )
@@ -511,7 +546,14 @@ def safe_execute_optional(conn: Any, sql: str, params: tuple[Any, ...] | list[An
             return None
     try:
         return conn.execute(sql, params)
-    except Exception:
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        if "no such table" in msg or "no such column" in msg:
+            return None
+        _logger.warning("safe_execute_optional sqlite operational error: %s", exc)
+        return None
+    except Exception as exc:
+        _logger.warning("safe_execute_optional unexpected error: %s", exc)
         return None
 
 

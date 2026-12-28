@@ -96,7 +96,7 @@ export function InfoTip({
               top: pos.top,
               left: pos.left,
               transform: pos.placement === 'top' ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
-              zIndex: 9999,
+              zIndex: 'var(--z-popover, 1200)',
               maxWidth,
               width: 'max-content',
               background: '#0f172a',

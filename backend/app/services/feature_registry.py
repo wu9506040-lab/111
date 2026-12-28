@@ -335,8 +335,8 @@ def ensure_feature_registry_table(conn: sqlite3.Connection) -> None:
                 ),
             )
             inserted = True
-    if inserted:
-        conn.commit()
+    # #034: 事务提交由外层 db_session 统一控制，不在服务函数内部私自 commit
+    _ = inserted
 
 
 def _live_impact_map(conn: sqlite3.Connection) -> dict[str, str]:
@@ -615,7 +615,7 @@ def update_feature(
             detail=f"{meta['name']} -> enabled={new_enabled}, mode={new_mode}",
             created_at=now_str,
         )
-    except Exception as _exc:
+    except (sqlite3.Error, ValueError, KeyError, TypeError, AttributeError) as _exc:
         _LOG.debug("ignored non-fatal error in services/feature_registry.py:618: %s", _exc)
     bump_write_version(conn)
     conn.commit()
@@ -673,7 +673,7 @@ def get_effective_constraints(conn: sqlite3.Connection, factory: str = "all") ->
                 params,
             ).fetchall()
         ]
-    except Exception as _exc:
+    except (sqlite3.Error, ValueError, KeyError, TypeError, AttributeError) as _exc:
         _LOG.debug("ignored non-fatal error in services/feature_registry.py:676: %s", _exc)
 
     return {
@@ -764,7 +764,7 @@ def apply_feature_preset(
             detail=f"套用行业特征模板：{preset['name']}",
             created_at=now_str,
         )
-    except Exception as _exc:
+    except (sqlite3.Error, ValueError, KeyError, TypeError, AttributeError) as _exc:
         _LOG.debug("ignored non-fatal error in services/feature_registry.py:767: %s", _exc)
     bump_write_version(conn)
     conn.commit()
@@ -822,7 +822,7 @@ def get_effective_constraints(conn: sqlite3.Connection, factory: str = "all") ->
                 params,
             ).fetchall()
         ]
-    except Exception as _exc:
+    except (sqlite3.Error, ValueError, KeyError, TypeError, AttributeError) as _exc:
         _LOG.debug("ignored non-fatal error in services/feature_registry.py:825: %s", _exc)
 
     return {

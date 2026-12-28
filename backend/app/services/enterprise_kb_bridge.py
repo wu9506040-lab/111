@@ -316,7 +316,7 @@ def _safe_urlopen_json(
     req = urllib.request.Request(safe_url, data=data, headers=headers, method=method)
     opener = urllib.request.build_opener(_NoRedirectHandler())
     with opener.open(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        return json.loads(resp.read(5 * 1024 * 1024).decode("utf-8"))
 
 
 def _call_mcp_tool(endpoint_url: str, headers: dict[str, str], tool_name: str, arguments: dict[str, Any]) -> Any:

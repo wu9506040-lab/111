@@ -522,7 +522,8 @@ def _build_rolling_planned_orders(
                 if mid in mat_pool:
                     mat_pool[mid]["avail"] -= wq * usage
     except Exception as exc:
-        _LOG.warning("_build_rolling_planned_orders BOM pool read skipped: %s", exc)
+        _LOG.warning("_build_rolling_planned_orders BOM pool read skipped (material_check_status=skipped): %s", exc)
+        mat_pool["__material_check_status__"] = {"avail": 0.0, "status": "skipped"}
 
     # 每 (周, 产线) 剩余可用工时预算（按 90% 安全负荷控制，消灭 22 笔虚假排不下）
     wk_line_budget: dict[tuple[str, str], float] = {}

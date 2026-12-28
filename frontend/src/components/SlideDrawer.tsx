@@ -1,5 +1,17 @@
-import { ReactNode, useEffect, useRef } from 'react';
+import { ReactNode, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
+
+const _activeNonBlockingStack: Array<{ id: string; width: number }> = [];
+function _syncNonBlockingBody() {
+  if (_activeNonBlockingStack.length > 0) {
+    const top = _activeNonBlockingStack[_activeNonBlockingStack.length - 1];
+    document.body.classList.add('nonblocking-drawer-open');
+    document.body.style.setProperty('--nb-drawer-w', `${top.width}px`);
+  } else {
+    document.body.classList.remove('nonblocking-drawer-open');
+    document.body.style.removeProperty('--nb-drawer-w');
+  }
+}
 
 /**
  * 现代桌面工作台风格的右侧滑出抽屉：
@@ -25,16 +37,27 @@ export function SlideDrawer({
   nonBlocking?: boolean;
   children: ReactNode;
 }) {
+  const drawerId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
+    prevFocusRef.current = document.activeElement as HTMLElement | null;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseRef.current();
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      prevFocusRef.current?.focus?.();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open || !nonBlocking) return;
@@ -52,13 +75,15 @@ export function SlideDrawer({
 
   useEffect(() => {
     if (!open || !nonBlocking) return;
-    document.body.classList.add('nonblocking-drawer-open');
-    document.body.style.setProperty('--nb-drawer-w', `${width}px`);
+    const entry = { id: drawerId, width };
+    _activeNonBlockingStack.push(entry);
+    _syncNonBlockingBody();
     return () => {
-      document.body.classList.remove('nonblocking-drawer-open');
-      document.body.style.removeProperty('--nb-drawer-w');
+      const idx = _activeNonBlockingStack.indexOf(entry);
+      if (idx >= 0) _activeNonBlockingStack.splice(idx, 1);
+      _syncNonBlockingBody();
     };
-  }, [open, nonBlocking, width]);
+  }, [open, nonBlocking, width, drawerId]);
 
   if (!open) return null;
 

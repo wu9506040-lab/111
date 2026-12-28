@@ -106,7 +106,7 @@ def _parse_intent_agno(conn: sqlite3.Connection, text: str) -> tuple[dict[str, A
             "sku_id": sku_id,
             "sku_name": sku_name,
             "line_code": line_code or master_repo.get_default_line_code(conn),
-            "line_name": line_name or "L4 礼盒线",
+            "line_name": line_name or (line_code or master_repo.get_default_line_code(conn)),
             "material_code": mat_code,
             "material_name": mat_name,
             "qty": float(parsed.get("qty") or 0.0),
@@ -116,8 +116,9 @@ def _parse_intent_agno(conn: sqlite3.Connection, text: str) -> tuple[dict[str, A
             "target_date": str(parsed.get("target_date") or "") or (_base_date(conn) + timedelta(days=5)).isoformat(),
             "note": text[:160],
         }, f"agno:{cfg.model}"
-    except Exception:
-        return None, "local-rules-v3"
+    except Exception as _exc:
+        _LOG.warning("simulator LLM intent parse fallback to local-rules-v3: %s", _exc)
+        return None, f"local-rules-v3:{type(_exc).__name__}"
 
 
 def _v3_baseline(conn: sqlite3.Connection, factory: str) -> dict[str, Any]:

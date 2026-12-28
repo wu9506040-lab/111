@@ -284,16 +284,19 @@ export function useUnitConfig() {
 }
 
 /** 动态返回当前行业包术语映射（如“效期/批次”“换线/CIP”等）。 */
+const EMPTY_RECORD: Readonly<Record<string, string>> = Object.freeze({});
+const EMPTY_CAPS: Readonly<Record<string, boolean>> = Object.freeze({});
+
 export function useTerminology() {
   const { platformCaps } = useAppContext();
-  const terms = platformCaps?.terminology || {};
+  const terms = platformCaps?.terminology ?? EMPTY_RECORD;
   return useCallback((key: string, fallback: string) => terms[key] || fallback, [terms]);
 }
 
 /** 动态查询当前启用的可插拔能力开关。 */
 export function useCapabilities() {
   const { platformCaps } = useAppContext();
-  const caps = platformCaps?.capabilities || {};
+  const caps = platformCaps?.capabilities ?? EMPTY_CAPS;
   const isEnabled = useCallback((capKey: string, fallback = true) => {
     if (capKey in caps) return Boolean(caps[capKey]);
     return fallback;

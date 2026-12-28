@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { apiGet, apiPost, fmtNum } from '../api/client';
 import { useAppContext, useUnitConfig } from '../store/AppContext';
 
@@ -51,25 +51,29 @@ export default function AltBomModal({ open, onClose, onUnlocked }: Props) {
   const [nodes, setNodes] = useState<BomNode[]>([]);
   const [candidates, setCandidates] = useState<UnlockCandidate[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [busyMo, setBusyMo] = useState('');
 
-  const loadData = () => {
+  const loadData = useCallback(() => {
     setLoading(true);
+    setLoadError('');
     Promise.all([
-      apiGet<{ nodes: BomNode[] }>(`/aps/bom-explode?sku_id=${encodeURIComponent(skuId)}&order_qty=${orderQty}`).catch(() => ({ nodes: [] })),
-      apiGet<{ options?: UnlockCandidate[] }>(`/aps/alt-bom/options?factory=${encodeURIComponent(factory || 'all')}`).catch(() => ({ options: [] })),
+      apiGet<{ nodes: BomNode[] }>(`/aps/bom-explode?sku_id=${encodeURIComponent(skuId)}&order_qty=${orderQty}`),
+      apiGet<{ options?: UnlockCandidate[] }>(`/aps/alt-bom/options?factory=${encodeURIComponent(factory || 'all')}`),
     ])
       .then(([bomRes, optRes]) => {
         setNodes(bomRes?.nodes || []);
         setCandidates(optRes?.options || []);
       })
+      .catch((err) => {
+        setLoadError(err instanceof Error ? err.message : '加载替代料与 BOM 数据失败');
+      })
       .finally(() => setLoading(false));
-  };
+  }, [skuId, orderQty, factory]);
 
   useEffect(() => {
     if (open) loadData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, loadData]);
 
   if (!open) return null;
 
@@ -118,6 +122,7 @@ export default function AltBomModal({ open, onClose, onUnlocked }: Props) {
         }}
         onClick={(e) => e.stopPropagation()}
       >
+        {loadError && <div className="alert-banner" style={{ marginBottom: 8 }}>{loadError} <button type="button" className="btn btn-xs" onClick={loadData}>重试</button></div>}
         <div style={{ padding: '14px 18px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
             <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 700, color: '#0f172a' }}>

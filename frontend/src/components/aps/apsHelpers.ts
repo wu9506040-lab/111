@@ -190,20 +190,7 @@ export function layoutLaneItems(
   return { blocks, subLaneCount, trackHeight };
 }
 
-export function compareLineCode(a?: string, b?: string): number {
-  const sa = String(a || '').trim().toUpperCase();
-  const sb = String(b || '').trim().toUpperCase();
-  const ma = sa.match(/^([A-Z]*)(\d+)(.*)$/);
-  const mb = sb.match(/^([A-Z]*)(\d+)(.*)$/);
-  if (ma && mb) {
-    if (ma[1] !== mb[1]) return ma[1].localeCompare(mb[1]);
-    const na = parseInt(ma[2], 10);
-    const nb = parseInt(mb[2], 10);
-    if (na !== nb) return na - nb;
-    return ma[3].localeCompare(mb[3]);
-  }
-  return sa.localeCompare(sb);
-}
+export { compareLineCode } from '../../utils/lineCode';
 
 export function formatLineDisplay(lineCode?: string, lineName?: string): string {
   const lc = String(lineCode || '').trim();

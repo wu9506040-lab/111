@@ -103,6 +103,8 @@ function ShellLayout() {
     toasts,
     dismissToast,
     currentUser,
+    canAct,
+    roleDenyReason,
     isAuthenticated,
     sessionChecked,
     loginUser,
@@ -290,7 +292,7 @@ function ShellLayout() {
             left: 0,
             right: 0,
             height: 3,
-            zIndex: 9999,
+            zIndex: 'var(--z-toast, 9000)',
             background: 'linear-gradient(90deg, #2563eb 0%, #38bdf8 50%, #2563eb 100%)',
             pointerEvents: 'none',
           }}
@@ -645,8 +647,10 @@ function ShellLayout() {
           ))}
 
           <button
+            type="button"
             className="btn btn-primary"
-            disabled={recalcBusy}
+            disabled={recalcBusy || !canAct(['管理层', '需求计划员', '数据管理员'])}
+            title={roleDenyReason(['管理层', '需求计划员', '数据管理员'])}
             onClick={async () => {
               setRecalcBusy(true);
               try {
@@ -670,7 +674,7 @@ function ShellLayout() {
 
       <ModalShell
         open={loginOpen}
-        onClose={() => setLoginOpen(false)}
+        onClose={() => { setLoginOpen(false); setLoginPwd(''); setLoginPwd(''); }}
         width={390}
         title="岗位账号密码登录（RBAC）"
         subtitle="切换真实签名 Token 会话（24小时有效期）"
@@ -686,7 +690,7 @@ function ShellLayout() {
             setLoginBusy(true);
             try {
               await loginUser(loginName, loginPwd);
-              setLoginOpen(false);
+              setLoginOpen(false); setLoginPwd('');
             } catch (err) {
               pushToast('err', err instanceof Error ? err.message : '登录失败');
             } finally {

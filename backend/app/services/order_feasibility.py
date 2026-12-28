@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+
+_LOG = logging.getLogger(__name__)
 from datetime import date, datetime, timedelta, timezone
 import sqlite3
 from typing import Any
@@ -563,7 +566,9 @@ def evaluate_order_feasibility(
 
         rctx = rate_resolver.load_effective_rates(conn, factory="all")
         for cl in (rctx.get("by_sku") or {}).get(sku_id, []):
-            eff_r = max(1.0, float(cl.get("effective_rate") or 60.0))
+            raw_r = cl.get("effective_rate")
+            rate_missing = raw_r is None or float(raw_r or 0.0) <= 0.0
+            eff_r = max(1.0, float(raw_r or 60.0))
             compatible_lines.append(
                 {
                     "line_code": str(cl["line_code"]),
@@ -571,10 +576,12 @@ def evaluate_order_feasibility(
                     "factory_code": str(cl["factory_code"]),
                     "is_primary": bool(cl["is_primary"]),
                     "effective_rate": round(eff_r, 1),
+                    "rate_missing": rate_missing,
                     "est_hours": round(need_produce_qty / eff_r, 1) if need_produce_qty > 0 else 0.0,
                 }
             )
-    except Exception:
+    except Exception as _exc:
+        _LOG.warning("evaluate_order_feasibility compatible_lines load failed for %s: %s", sku_id, _exc)
         compatible_lines = []
 
     if need_produce_qty <= 0:

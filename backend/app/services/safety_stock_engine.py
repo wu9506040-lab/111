@@ -41,6 +41,18 @@ _DEFAULT_HOLIDAYS: tuple[tuple[str, str, str, str, str, float, float, int, int, 
 
 from backend.app.core.utils import safe_json as _safe_json
 
+def _load_default_holidays(conn: sqlite3.Connection) -> tuple[tuple[str, str, str, str, str, float, float, int, int, str], ...]:
+    """优先从 system_kv.holiday_calendar_json 读取行业/区域自定义节假日配置，未配置时回退默认表（#045）。"""
+    try:
+        row = conn.execute("SELECT val FROM system_kv WHERE k = 'holiday_calendar_json'").fetchone()
+        if row and row["val"]:
+            parsed = json.loads(str(row["val"]))
+            if isinstance(parsed, list) and parsed:
+                return tuple(tuple(item) for item in parsed if isinstance(item, (list, tuple)) and len(item) >= 10)
+    except Exception as _exc:
+        _LOG.debug("holiday_calendar_json load fallback: %s", _exc)
+    return _DEFAULT_HOLIDAYS
+
 
 def _as_of_date(conn: sqlite3.Connection, as_of: str | None = None) -> date:
     if as_of:

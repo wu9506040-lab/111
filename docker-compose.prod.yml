@@ -1,8 +1,17 @@
-# 产销一体智能平台 · 中大厂单厂私有化生产编排（PostgreSQL 16 + FastAPI 多 Worker + 强制登录鉴权）
+# 产销一体智能平台 · 中大厂单厂私有化生产编排（PostgreSQL 16 + FastAPI 多 Worker + 强制登录鉴权 + 资源/日志/网络隔离）
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    mem_limit: 2g
+    cpus: "2.0"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    networks:
+      - smfg_internal
     environment:
       POSTGRES_DB: ${PG_DB:-smart_mfg}
       POSTGRES_USER: ${PG_USER:-smart_mfg}
@@ -20,6 +29,15 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    mem_limit: 4g
+    cpus: "4.0"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    networks:
+      - smfg_internal
     depends_on:
       postgres:
         condition: service_healthy
@@ -40,6 +58,10 @@ services:
     volumes:
       - ./var:/app/var
       - ./数据:/app/数据
+
+networks:
+  smfg_internal:
+    driver: bridge
 
 volumes:
   pg_data:

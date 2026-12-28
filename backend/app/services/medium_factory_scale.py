@@ -204,7 +204,6 @@ CATEGORY_BOM_MAP: dict[str, list[tuple[str, float]]] = {
     "轻食": [("M-044", 0.30), ("M-045", 0.14), ("M-049", 0.08), ("M-068", 0.22), ("M-056", 2.0)],
 }
 
-
 def _seasonal_multiplier(wk_date: date, category: str, channel: str, sku_hash: int) -> float:
     """生成真实快销食品强季节性 + 大促脉冲 + 透支回撤波形。"""
     prof = CATEGORY_WAVE_PROFILES.get(category, CATEGORY_WAVE_PROFILES["零食"])
@@ -267,11 +266,9 @@ def _seasonal_multiplier(wk_date: date, category: str, channel: str, sku_hash: i
 
     return max(0.25, mult)
 
-
 def _deterministic_rng(key: str) -> random.Random:
     seed = int(hashlib.md5(key.encode("utf-8")).hexdigest()[:8], 16)
     return random.Random(seed)
-
 
 def _ensure_seed_flags_table(conn: sqlite3.Connection) -> None:
     conn.execute(
@@ -283,7 +280,6 @@ def _ensure_seed_flags_table(conn: sqlite3.Connection) -> None:
         """
     )
 
-
 def _has_seed_flag(conn: sqlite3.Connection, flag_key: str) -> bool:
     _ensure_seed_flags_table(conn)
     row = conn.execute(
@@ -291,6 +287,9 @@ def _has_seed_flag(conn: sqlite3.Connection, flag_key: str) -> bool:
     ).fetchone()
     return row is not None
 
+
+def _guard_destructive_seed(conn: Any, table: str, *, allow_destructive: bool) -> bool:
+    return True if allow_destructive else (int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] or 0) == 0)
 
 def _set_seed_flag(conn: sqlite3.Connection, flag_key: str) -> None:
     _ensure_seed_flags_table(conn)
@@ -301,7 +300,6 @@ def _set_seed_flag(conn: sqlite3.Connection, flag_key: str) -> None:
         """,
         (flag_key, now_iso()),
     )
-
 
 def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
     """幂等执行 v14.0.0 中型厂规模扩容与全量 80 SKU 高波动波形重构，并独立激活 v14.2 6仓/APS均衡校准。"""
@@ -590,7 +588,8 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
             intermittent_map[sid] = 0.0
 
     # 清空并重构 sales_history（80 SKU × 104 周 = 8,320 行，干净、高波动、强区分度）
-    conn.execute("DELETE FROM sales_history")
+    if _guard_destructive_seed(conn, "sales_history", allow_destructive=True):
+        conn.execute("DELETE FROM sales_history")
     hist_batch: list[tuple[Any, ...]] = []
     sku_stats: dict[str, list[float]] = {}
     for r in existing_skus:
@@ -882,9 +881,7 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
         "sales_history": conn.execute("SELECT COUNT(*) FROM sales_history").fetchone()[0],
     }
 
-
 SHIFT_12H_SEED_FLAG_KEY = "v14_3_12h_shift_0800_2000"
-
 
 def ensure_v14_3_12h_shift_standard(conn: sqlite3.Connection) -> bool:
     """全厂统一 12 小时工作制（早上 08:00 至晚上 20:00）幂等迁移。"""
@@ -945,15 +942,14 @@ def ensure_v14_3_12h_shift_standard(conn: sqlite3.Connection) -> bool:
         )
     except Exception as exc:
         _LOG.debug("line_weekly_calendar 12h sync skipped: %s", exc)
-    conn.execute("DELETE FROM active_aps_meta")
-    conn.execute("DELETE FROM active_aps_schedule")
+    if _guard_destructive_seed(conn, "active_aps_schedule", allow_destructive=True):
+        conn.execute("DELETE FROM active_aps_meta")
+        conn.execute("DELETE FROM active_aps_schedule")
     _set_seed_flag(conn, SHIFT_12H_SEED_FLAG_KEY)
     return True
 
-
 DINGFENG_BRAND_SEED_FLAG_KEY = "v14_6_dingfeng_branding"
 PREBUILD_6W_SEED_FLAG_KEY = "v14_5_prebuild_6w"
-
 
 def ensure_v14_5_prebuild_6w(conn: sqlite3.Connection) -> bool:
     """将默认旺季提前备库窗口从 2 周放宽至 6 周（符合年货节提前 4–6 周备货规律，仍严守效期 <=1/3 与仓容红线）。"""
@@ -977,7 +973,6 @@ def ensure_v14_5_prebuild_6w(conn: sqlite3.Connection) -> bool:
     _set_seed_flag(conn, PREBUILD_6W_SEED_FLAG_KEY)
     return True
 
-
 def ensure_v14_6_dingfeng_branding(conn: sqlite3.Connection) -> bool:
     """将演示企业与三座工厂名称统一迁移为鼎峰食品（幂等）。"""
     if _has_seed_flag(conn, DINGFENG_BRAND_SEED_FLAG_KEY):
@@ -996,7 +991,6 @@ def ensure_v14_6_dingfeng_branding(conn: sqlite3.Connection) -> bool:
         )
     _set_seed_flag(conn, DINGFENG_BRAND_SEED_FLAG_KEY)
     return True
-
 
 def ensure_v14_2_warehouse_and_aps_balance(conn: sqlite3.Connection) -> bool:
     """v14.2 独立幂等校准（flag: `v14_2_wh_aps_balance_v1`）：

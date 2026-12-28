@@ -8,6 +8,7 @@ import os
 import re
 import socket
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -20,6 +21,7 @@ from backend.app.db.connection import append_audit, now_iso
 from backend.app.db.security import decrypt_secret, encrypt_secret
 
 # 轻量内存熔断器：连续 3 次上游模型异常自动熔断 60 秒，避免用户请求空等 25s 超时
+_CB_LOCK = threading.Lock()
 _CB_FAIL_THRESHOLD = 3
 _CB_COOLDOWN_SEC = 60.0
 _cb_consecutive_failures = 0
@@ -29,35 +31,39 @@ _cb_last_error = ""
 
 def reset_circuit_breaker() -> None:
     global _cb_consecutive_failures, _cb_open_until, _cb_last_error
-    _cb_consecutive_failures = 0
-    _cb_open_until = 0.0
-    _cb_last_error = ""
+    with _CB_LOCK:
+        _cb_consecutive_failures = 0
+        _cb_open_until = 0.0
+        _cb_last_error = ""
 
 
 def get_circuit_state() -> dict[str, Any]:
-    now = time.monotonic()
-    is_open = now < _cb_open_until
-    return {
-        "open": is_open,
-        "consecutive_failures": _cb_consecutive_failures,
-        "cooldown_remaining_sec": round(max(0.0, _cb_open_until - now), 1),
-        "last_error": _cb_last_error,
-    }
+    with _CB_LOCK:
+        now = time.monotonic()
+        is_open = now < _cb_open_until
+        return {
+            "open": is_open,
+            "consecutive_failures": _cb_consecutive_failures,
+            "cooldown_remaining_sec": round(max(0.0, _cb_open_until - now), 1),
+            "last_error": _cb_last_error,
+        }
 
 
 def _record_cb_success() -> None:
     global _cb_consecutive_failures, _cb_open_until, _cb_last_error
-    _cb_consecutive_failures = 0
-    _cb_open_until = 0.0
-    _cb_last_error = ""
+    with _CB_LOCK:
+        _cb_consecutive_failures = 0
+        _cb_open_until = 0.0
+        _cb_last_error = ""
 
 
 def _record_cb_failure(reason: str) -> None:
     global _cb_consecutive_failures, _cb_open_until, _cb_last_error
-    _cb_consecutive_failures += 1
-    _cb_last_error = reason[:160]
-    if _cb_consecutive_failures >= _CB_FAIL_THRESHOLD:
-        _cb_open_until = time.monotonic() + _CB_COOLDOWN_SEC
+    with _CB_LOCK:
+        _cb_consecutive_failures += 1
+        _cb_last_error = reason[:160]
+        if _cb_consecutive_failures >= _CB_FAIL_THRESHOLD:
+            _cb_open_until = time.monotonic() + _CB_COOLDOWN_SEC
 
 
 def is_llm_endpoint_reachable(base_url: str, *, timeout: float = 1.0) -> tuple[bool, str]:
@@ -424,7 +430,8 @@ def test_llm_connection(
             )
         ms = int((time.perf_counter() - t0) * 1000)
         if resp.status_code >= 400:
-            err_msg = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            err_cat = "auth_failed" if resp.status_code in (401, 403) else ("rate_limited" if resp.status_code == 429 else f"http_{resp.status_code}")
+            err_msg = f"上游模型返回错误（{err_cat}）"
             status_str = f"失败 ({resp.status_code})"
             ok_flag = False
             reply = ""
@@ -437,7 +444,7 @@ def test_llm_connection(
     except Exception as exc:
         ms = int((time.perf_counter() - t0) * 1000)
         ok_flag = False
-        err_msg = f"连接失败：{exc}"
+        err_msg = f"连接失败（{type(exc).__name__}）"
         status_str = "连接超时或拒绝"
         reply = ""
 

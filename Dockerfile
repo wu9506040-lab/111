@@ -17,7 +17,7 @@ ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 postgresql-client curl \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --system appuser && useradd --system --gid appuser --create-home appuser
+    && groupadd --system --gid 10001 appuser && useradd --system --uid 10001 --gid appuser --create-home appuser
 
 COPY pyproject.toml ./
 COPY backend/ ./backend/
@@ -33,4 +33,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=25s --retries=5 \
     CMD curl -fsS http://127.0.0.1:8000/health || exit 1
 
-CMD ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+CMD ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--proxy-headers", "--timeout-graceful-shutdown", "30"]

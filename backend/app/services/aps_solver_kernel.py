@@ -442,7 +442,7 @@ def _solve_single_plan(
             if p_sku is None or p_sku == str(job_obj["sku_id"]):
                 return 0.0, ""
             setup_min = _resolve_setup_minutes(linfo, setup_matrix, p_cat, cur_cat_v)
-            food_cip_kws = ("乳酸菌", "巧克力", "坚果", "可可")
+            food_cip_kws = tuple(cip_params.get("deep_cip_keywords") or ("乳酸菌", "巧克力", "坚果", "可可"))
             food_cip_hit = horizon_days >= 14 and (
                 any(k in (p_name or "") for k in food_cip_kws)
                 and not any(k in str(job_obj["sku_name"]) for k in food_cip_kws)

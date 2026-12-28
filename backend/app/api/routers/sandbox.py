@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from backend.app.api.auth_guard import (
@@ -320,7 +320,7 @@ def api_save_sandbox_scenario(
 
 
 @router.get("/sandbox/scenarios")
-def api_list_sandbox_scenarios(factory: str = "all", limit: int = 30) -> dict[str, Any]:
+def api_list_sandbox_scenarios(factory: str = "all", limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
     from backend.app.services import sandbox_engine
 
     with db_session() as conn:

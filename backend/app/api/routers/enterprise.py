@@ -147,7 +147,7 @@ def demo_pack_uninstall_api(
 @router.get("/demo-pack/export")
 def demo_pack_export_api(
     download: int = Query(default=0),
-    _user: dict[str, Any] = Depends(require_authenticated),
+    _user: dict[str, Any] = Depends(require_roles("管理层", "数据管理员")),
 ) -> Any:
     from backend.app.services import demo_pack
 
@@ -379,11 +379,12 @@ def sop_briefing_export_api(
     with db_session() as conn:
         brief = sop_briefing.generate_sop_briefing(conn, factory=factory, focus_month=focus_month)
         docx_bytes = sop_briefing.build_briefing_docx_bytes(brief)
+    from backend.app.api.deps import safe_content_disposition
     resolved_m = str(brief.get("focus_month") or focus_month or "current")
     return Response(
         content=docx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        headers={"Content-Disposition": f'attachment; filename="SOP_Briefing_{resolved_m}.docx"'},
+        headers={"Content-Disposition": safe_content_disposition(f"SOP_Briefing_{resolved_m}.docx")},
     )
 
 

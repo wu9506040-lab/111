@@ -53,7 +53,7 @@ def compute_local_embedding(text: str, *, dim: int = 64) -> list[float]:
         return vec
     for tok in toks:
         weight = 2.5 if tok.startswith("__syn_") else 1.0
-        h = int(hashlib.md5(tok.encode("utf-8")).hexdigest()[:8], 16)
+        h = int(hashlib.blake2b(tok.encode("utf-8"), digest_size=8).hexdigest()[:8], 16)
         idx = h % dim
         sign = 1.0 if ((h >> 8) & 1) == 0 else -1.0
         vec[idx] += sign * weight

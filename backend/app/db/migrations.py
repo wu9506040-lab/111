@@ -9,6 +9,11 @@ from typing import Any
 
 _LOG = logging.getLogger(__name__)
 
+def _is_idempotent_ddl_error(exc: Exception) -> bool:
+    """区分幂等 DDL 冲突（列/索引已存在）与真实迁移失败（#052）。"""
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("duplicate column", "already exists", "no such table"))
+
 MIGRATIONS: list[tuple[str, str, str]] = [
     # (table_name, column_name, column_def)
     ("sales_history", "uncensored_qty", "REAL"),

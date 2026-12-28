@@ -80,5 +80,29 @@ export function useAuthSlice(
     [canAct, currentUser],
   );
 
-  return { currentUser, isAuthenticated, sessionChecked, loginUser, canAct, roleDenyReason };
+  const logout = useCallback(() => {
+    if (typeof window !== 'undefined') window.localStorage.removeItem('platform_auth_token');
+    setCurrentUser({
+      user_id: 'GUEST',
+      username: 'guest',
+      display_name: '未登录访客',
+      role: '访客',
+      allowed_routes: ['/'],
+    });
+  }, []);
+
+  useEffect(() => {
+    const onExpired = () => {
+      if (typeof window !== 'undefined') window.localStorage.removeItem('platform_auth_token');
+      setCurrentUser((prev) =>
+        prev.user_id === 'GUEST'
+          ? prev
+          : { user_id: 'GUEST', username: 'guest', display_name: '未登录访客', role: '访客', allowed_routes: ['/'] },
+      );
+    };
+    window.addEventListener('smfg:auth-expired', onExpired);
+    return () => window.removeEventListener('smfg:auth-expired', onExpired);
+  }, []);
+
+  return { currentUser, isAuthenticated, sessionChecked, loginUser, logout, canAct, roleDenyReason };
 }

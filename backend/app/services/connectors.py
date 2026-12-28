@@ -176,11 +176,16 @@ def pull_from_connector(
         auth_header = security.decrypt_secret(str(row["auth_header_enc"] or ""))
         headers = {"Accept": "application/json"}
         if auth_header:
+            if "\r" in auth_header or "\n" in auth_header:
+                raise ValueError("连接器认证头包含非法控制字符")
             if ":" in auth_header:
                 k, v = auth_header.split(":", 1)
-                headers[k.strip()] = v.strip()
+                k_clean, v_clean = k.strip(), v.strip()
+                if k_clean.lower() not in {"authorization", "x-api-key", "x-auth-token", "api-key"}:
+                    raise ValueError(f"不允许的认证请求头名称：{k_clean}")
+                headers[k_clean] = v_clean
             else:
-                headers["Authorization"] = f"Bearer {auth_header}"
+                headers["Authorization"] = f"Bearer {auth_header.strip()}"
         opener = urllib.request.build_opener(_NoRedirectHandler())
         req = urllib.request.Request(url, headers=headers, method="GET")
         with opener.open(req, timeout=10) as resp:

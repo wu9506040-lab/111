@@ -1190,11 +1190,9 @@ def auto_schedule_shortage_replenishment(
 
     from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
     invalidate_active_schedule(conn, reason="sop.py")
-    conn.commit()
     bump_write_version(conn)
 
     after_ov = aps_svc.get_aps_overview(conn, factory="all", horizon_days=14)
-    conn.commit()
     after_ap = after_ov.get("active_plan") or {}
     return {
         "created_count": len(created),

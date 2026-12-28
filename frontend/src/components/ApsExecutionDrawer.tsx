@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { apiGet, apiPost, fmtNum } from '../api/client';
 import { useAppContext, useUnitConfig } from '../store/AppContext';
 
@@ -24,27 +24,28 @@ export default function ApsExecutionDrawer({ open, onClose, onChanged }: Props) 
   const { rateUom } = useUnitConfig();
   const [rows, setRows] = useState<RateCalibrationRow[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [busyLine, setBusyLine] = useState('');
   const [replanning, setReplanning] = useState(false);
 
-  const loadCalibrations = () => {
+  const loadCalibrations = useCallback(() => {
     setLoading(true);
+    setLoadError('');
     apiGet<{ rate_calibrations?: RateCalibrationRow[] }>(
       `/execution/overview?factory=${encodeURIComponent(factory || 'all')}`,
     )
       .then((res) => {
         setRows(res?.rate_calibrations || []);
       })
-      .catch(() => {
-        setRows([]);
+      .catch((err) => {
+        setLoadError(err instanceof Error ? err.message : '加载产线节拍校准数据失败');
       })
       .finally(() => setLoading(false));
-  };
+  }, [factory]);
 
   useEffect(() => {
     if (open) loadCalibrations();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, factory]);
+  }, [open, loadCalibrations]);
 
   if (!open) return null;
 
@@ -164,7 +165,8 @@ export default function ApsExecutionDrawer({ open, onClose, onChanged }: Props) 
           <div style={{ fontSize: 13, fontWeight: 700, color: '#334155', marginBottom: 8 }}>
             产线实际节拍偏差校准 ({rateUom})
           </div>
-          {loading ? (
+          {loadError && <div className="alert-banner" style={{ marginBottom: 8 }}>{loadError} <button type="button" className="btn btn-xs" onClick={loadCalibrations}>重试</button></div>}
+      {loading ? (
             <div className="muted" style={{ fontSize: 12.5 }}>正在加载 MES 节拍偏差数据…</div>
           ) : rows.length === 0 ? (
             <div className="muted" style={{ fontSize: 12.5, padding: 14, background: '#f8fafc', borderRadius: 8 }}>

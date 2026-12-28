@@ -88,3 +88,47 @@ def validate_upload_bytes(
         raise ValueError("文件内容头与扩展名 .xls (OLE2) 不匹配，已拦截")
     if ext == ".webp" and not (len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP"):
         raise ValueError("文件内容头与扩展名 .webp 不匹配，已拦截")
+
+
+import re as _re
+import threading as _threading
+import time as _time
+from urllib.parse import quote as _url_quote
+
+_IDEMP_LOCK = _threading.Lock()
+_IDEMP_CACHE: dict[str, tuple[float, Any]] = {}
+
+
+def safe_content_disposition(filename: str) -> str:
+    """生成安全 RFC 5987 Content-Disposition 响应头，防止头注入与非法字符（#106）。"""
+    clean = _re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]", "_", str(filename or "download.bin")).strip("._") or "download.bin"
+    ascii_name = _re.sub(r"[^A-Za-z0-9._-]", "_", clean) or "download.bin"
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{_url_quote(clean)}"
+
+
+def get_idempotent_result(key: str | None) -> Any | None:
+    """查询短期幂等键缓存（#131）。"""
+    k = str(key or "").strip()[:128]
+    if not k:
+        return None
+    now_t = _time.monotonic()
+    with _IDEMP_LOCK:
+        hit = _IDEMP_CACHE.get(k)
+        if hit and now_t < hit[0]:
+            return hit[1]
+        if hit:
+            _IDEMP_CACHE.pop(k, None)
+    return None
+
+
+def set_idempotent_result(key: str | None, result: Any, ttl_sec: float = 120.0) -> None:
+    k = str(key or "").strip()[:128]
+    if not k:
+        return
+    now_t = _time.monotonic()
+    with _IDEMP_LOCK:
+        if len(_IDEMP_CACHE) > 256:
+            expired = [ek for ek, (exp, _) in _IDEMP_CACHE.items() if now_t >= exp]
+            for ek in expired:
+                _IDEMP_CACHE.pop(ek, None)
+        _IDEMP_CACHE[k] = (now_t + max(5.0, ttl_sec), result)

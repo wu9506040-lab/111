@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import atexit
 import json
+import os
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +15,9 @@ from backend.app.db.adapter import table_columns
 from backend.app.db.connection import db_session, now_iso
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="plan-worker")
+_ACTIVE_JOBS_LOCK = threading.Lock()
+_ACTIVE_JOB_COUNT = 0
+atexit.register(lambda: _EXECUTOR.shutdown(wait=False, cancel_futures=True))
 
 
 def _update_job(
@@ -102,7 +108,7 @@ def submit_job(
                 status="failed",
                 progress_pct=100,
                 stage_label="执行失败",
-                error_msg=f"{type(exc).__name__}: {exc}",
+                error_msg=f"任务执行异常（{type(exc).__name__}）",
                 elapsed_ms=ms,
                 finished_at=now_iso(),
             )

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import gzip
 import json
+import os
+import uuid
 import re
 import sqlite3
 from backend.app.db.repositories import capacity_repo
@@ -13,32 +17,72 @@ from typing import Any
 from backend.app.db.connection import append_audit, now_iso
 
 
+_GZIP_PREFIX = "gzip:"
+
+
+def _encode_snapshot_payload(payload: dict[str, Any]) -> str:
+    """使用 gzip+base64 压缩大快照，大幅减少存储膨胀（#032）。"""
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if len(raw) < 2048:
+        return raw.decode("utf-8")
+    return _GZIP_PREFIX + base64.b64encode(gzip.compress(raw, compresslevel=6)).decode("ascii")
+
+
+def _decode_snapshot_payload(raw_text: str | None) -> dict[str, Any]:
+    s = str(raw_text or "")
+    if not s:
+        return {}
+    if s.startswith(_GZIP_PREFIX):
+        raw_bytes = gzip.decompress(base64.b64decode(s[len(_GZIP_PREFIX):].encode("ascii")))
+        return json.loads(raw_bytes.decode("utf-8"))
+    return json.loads(s)
+
+
+def _prune_old_snapshots(conn: sqlite3.Connection) -> None:
+    """按最大条数上限清理过期快照，防止 operation_snapshots 无限膨胀（#032）。"""
+    max_keep = max(20, int(os.environ.get("PLATFORM_MAX_SNAPSHOTS", "120") or 120))
+    rows = conn.execute(
+        "SELECT snapshot_id FROM operation_snapshots ORDER BY created_at DESC, snapshot_id DESC"
+    ).fetchall()
+    if len(rows) > max_keep:
+        ids = [str(r["snapshot_id"]) for r in rows[max_keep:]]
+        placeholders = ",".join("?" for _ in ids)
+        conn.execute(f"DELETE FROM operation_snapshots WHERE snapshot_id IN ({placeholders})", ids)
+
+
 def _next_snapshot_id(conn: sqlite3.Connection) -> str:
-    rows = conn.execute("SELECT snapshot_id FROM operation_snapshots").fetchall()
-    nums = [int(m.group(1)) for r in rows if (m := re.search(r"SNAP-(\d+)", str(r["snapshot_id"])))]
-    return f"SNAP-{max(nums, default=0) + 1:04d}"
+    """使用时间戳+随机短 UUID 生成无并发冲突快照 ID（#031）。"""
+    _ = conn
+    return f"SNAP-{uuid.uuid4().hex[:10].upper()}"
 
 
 def _dump_optional(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
-    """全量采集可选业务表（表不存在时返回空列表），保留全部列以支持删除后逐行 100% 还原。"""
-    from backend.app.db.adapter import safe_execute_optional
+    """全量采集可选业务表（表不存在时返回空列表），校验标识符安全（#059）。"""
+    from backend.app.db.adapter import safe_execute_optional, safe_ident
 
-    cur = safe_execute_optional(conn, f"SELECT * FROM {table}")
+    tbl = safe_ident(table)
+    cur = safe_execute_optional(conn, f"SELECT * FROM {tbl}")
     return [dict(r) for r in cur.fetchall()] if cur is not None else []
 
 
 def _restore_table_rows(conn: sqlite3.Connection, table: str, rows: list[dict[str, Any]] | None) -> None:
-    """删除当前表全部行后逐行插回快照数据；表不存在时静默跳过。保证回滚后基线/共识/库存 100% 还原。"""
-    from backend.app.db.adapter import safe_execute_optional
+    """删除当前表全部行后按列交集批量插回快照数据（#033/#059）。"""
+    from backend.app.db.adapter import safe_execute_optional, safe_ident, table_columns
 
     if rows is None:
         return
-    if safe_execute_optional(conn, f"DELETE FROM {table}") is None:
+    tbl = safe_ident(table)
+    if safe_execute_optional(conn, f"DELETE FROM {tbl}") is None:
         return
+    if not rows:
+        return
+    live_cols = table_columns(conn, tbl)
     for r in rows:
-        cols = list(r.keys())
+        cols = [safe_ident(c) for c in r.keys() if (not live_cols or c in live_cols)]
+        if not cols:
+            continue
         conn.execute(
-            f"INSERT INTO {table} ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+            f"INSERT INTO {tbl} ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
             [r[c] for c in cols],
         )
 
@@ -156,10 +200,11 @@ def create_snapshot(
         domain=domain,
         action_label=action_label,
         target_ref=target_ref,
-        payload_json=json.dumps(payload, ensure_ascii=False),
+        payload_json=_encode_snapshot_payload(payload),
         actor=actor,
         created_at=now_iso(),
     )
+    _prune_old_snapshots(conn)
     return snap_id
 
 
@@ -197,7 +242,7 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
         raise ValueError(f"快照 {snapshot_id} 已执行过回滚")
 
     domain = str(row["domain"])
-    payload = json.loads(row["payload_json"] or "{}")
+    payload = _decode_snapshot_payload(row["payload_json"])
     ts = now_iso()
     detail = ""
 

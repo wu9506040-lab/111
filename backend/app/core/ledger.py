@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from typing import Any
@@ -122,17 +123,29 @@ def finish_run(
         )
 
 
+_SENSITIVE_RE = re.compile(r"(sk-[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{12,}|(?<!\d)1[3-9]\d{9}(?!\d))")
+
+
+def _mask_sensitive_text(text: str) -> str:
+    return _SENSITIVE_RE.sub("[REDACTED]", str(text or ""))
+
+
 def list_recent_runs(conn: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
     runs = conn.execute("SELECT * FROM agent_runs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    plan_ids = [str(r["plan_id"]) for r in runs]
+    actions_by_plan: dict[str, list[dict[str, Any]]] = {pid: [] for pid in plan_ids}
+    if plan_ids:
+        ph = ",".join("?" for _ in plan_ids)
+        for a in conn.execute(
+            f"SELECT * FROM agent_actions WHERE plan_id IN ({ph}) ORDER BY plan_id, step_index",
+            plan_ids,
+        ).fetchall():
+            ad = dict(a)
+            actions_by_plan.setdefault(str(ad["plan_id"]), []).append(ad)
     out: list[dict[str, Any]] = []
     for r in runs:
         rd = dict(r)
-        actions = [
-            dict(a)
-            for a in conn.execute(
-                "SELECT * FROM agent_actions WHERE plan_id = ? ORDER BY step_index", (rd["plan_id"],)
-            ).fetchall()
-        ]
+        actions = actions_by_plan.get(str(rd["plan_id"]), [])
         out.append({
             "plan_id": str(rd["plan_id"]),
             "question": str(rd["question"]),

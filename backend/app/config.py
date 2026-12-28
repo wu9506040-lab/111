@@ -105,13 +105,18 @@ def get_settings() -> Settings:
         model=os.environ.get("LLM_MODEL", "gpt-4o-mini").strip(),
     )
 
-    cors_raw = os.environ.get(
-        "PLATFORM_CORS_ORIGINS",
-        "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001,http://localhost:5173",
-    )
-    cors_origins = tuple(x.strip() for x in cors_raw.split(",") if x.strip()) or ("*",)
-
     platform_env = os.environ.get("PLATFORM_ENV", "development").strip().lower()
+    if platform_env not in ("development", "staging", "production", "test"):
+        platform_env = "development"
+    default_cors = (
+        "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001,http://localhost:5173"
+    )
+    cors_raw = os.environ.get("PLATFORM_CORS_ORIGINS", default_cors)
+    parsed_cors = tuple(x.strip() for x in cors_raw.split(",") if x.strip())
+    if platform_env == "production":
+        cors_origins = tuple(o for o in parsed_cors if o != "*")
+    else:
+        cors_origins = parsed_cors or ("http://localhost:3000", "http://127.0.0.1:3000")
     raw_boot = os.environ.get("PLATFORM_BOOTSTRAP", "demo").strip().lower()
     bootstrap_mode = "blank" if raw_boot == "blank" else "demo"
     default_as_of_date = os.environ.get("PLATFORM_AS_OF_DATE", "").strip()[:10]
@@ -138,6 +143,6 @@ def get_settings() -> Settings:
         allow_demo_auth=allow_demo_auth,
         demo_quick_switch=demo_quick_switch,
         demo_mode=demo_mode,
-        max_upload_mb=int(os.environ.get("PLATFORM_MAX_UPLOAD_MB", "20")),
+        max_upload_mb=max(1, min(200, int(os.environ.get("PLATFORM_MAX_UPLOAD_MB", "20") or 20) if str(os.environ.get("PLATFORM_MAX_UPLOAD_MB", "20")).strip().lstrip("-").isdigit() else 20)),
         cors_origins=cors_origins,
     )

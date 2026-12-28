@@ -239,7 +239,7 @@ def api_v136_rollout_template_download(template_key: str) -> Any:
         return Response(
             content=csv_content.encode("utf-8"),
             media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            headers={"Content-Disposition": __import__("backend.app.api.deps", fromlist=["safe_content_disposition"]).safe_content_disposition(filename)},
         )
     except ValueError as exc:
         return err("TEMPLATE_NOT_FOUND", str(exc), 404)

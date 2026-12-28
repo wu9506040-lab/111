@@ -175,7 +175,7 @@ def intel_feed(
     force: bool = False,
     category: str = "",
     risk: str = "",
-    limit: int = 40,
+    limit: int = Query(default=40, ge=1, le=100),
 ) -> Any:
     from backend.app.db.cache import cached_read
 

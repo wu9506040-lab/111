@@ -6,6 +6,7 @@ import OneScreenConfigHub from '../components/OneScreenConfigHub';
 import { safeStorageGet } from '../utils/safeJson';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { compareLineCode } from '../utils/lineCode';
 import { apiDelete, apiGet, apiPost, apiPut, apiUpload, fmtNum, isAbortError } from '../api/client';
 import { TermTip } from '../components/TermTip';
 import { useAppContext, useUnitConfig, useTerminology } from '../store/AppContext';
@@ -34,16 +35,6 @@ function resolveSection(raw: string | null): TabKey {
   return 'overview';
 }
 
-function compareLineCode(a: unknown, b: unknown): number {
-  const sa = txt(a).trim();
-  const sb = txt(b).trim();
-  const da = sa.replace(/\D/g, '');
-  const db = sb.replace(/\D/g, '');
-  const na = da ? Number(da) : 9999;
-  const nb = db ? Number(db) : 9999;
-  if (na !== nb) return na - nb;
-  return sa.localeCompare(sb);
-}
 
 function FieldInput({
   field,
@@ -108,8 +99,10 @@ function FieldInput({
         value={txt(shown)}
         onChange={(e) => {
           const raw = e.target.value;
-          if (isPercentRatio) onChange(String(Number(raw) / 100));
-          else onChange(raw);
+          if (isPercentRatio) {
+            if (raw.trim() === '' || !Number.isFinite(Number(raw))) onChange('');
+            else onChange(String(Number(raw) / 100));
+          } else onChange(raw);
         }}
         data-cc-field={dataAttr || field.key}
       />

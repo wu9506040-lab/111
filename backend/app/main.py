@@ -7,6 +7,9 @@ import contextlib
 import json
 import logging
 import os
+import re
+from collections import defaultdict, deque
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -297,10 +300,76 @@ app = FastAPI(
 )
 
 
+_SAFE_REQ_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_RL_LOCK = threading.Lock()
+_RL_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
+_HTTP_METRICS_LOCK = threading.Lock()
+_HTTP_METRICS: dict[str, int] = {"requests_total": 0, "errors_5xx": 0, "rate_limited_429": 0}
+
+
+def _sanitize_header_id(raw: str | None) -> str:
+    val = (raw or "").strip()
+    if val and _SAFE_REQ_ID_RE.match(val):
+        return val
+    return f"REQ-{uuid.uuid4().hex[:10].upper()}"
+
+
+def _check_rate_limit(client_ip: str, path: str) -> int | None:
+    """轻量滑窗限流（#098）：对高开销/敏感端点限速，返回 Retry-After 秒数或 None。"""
+    if os.environ.get("PLATFORM_RATE_LIMIT_DISABLED", "").strip() == "1":
+        return None
+    limit_cfg: tuple[str, int, int] | None = None
+    if path.endswith("/auth/login"):
+        limit_cfg = ("login", int(os.environ.get("RL_LOGIN_PER_MIN", "30") or 30), 60)
+    elif "/agent/chat" in path:
+        limit_cfg = ("agent", int(os.environ.get("RL_AGENT_PER_MIN", "60") or 60), 60)
+    elif "/ops/exports/" in path:
+        limit_cfg = ("export", int(os.environ.get("RL_EXPORT_PER_MIN", "60") or 60), 60)
+    elif "/jobs/auto-plan" in path:
+        limit_cfg = ("autoplan", int(os.environ.get("RL_AUTOPLAN_PER_MIN", "30") or 30), 60)
+    if limit_cfg is None:
+        return None
+    bucket_name, max_req, win_sec = limit_cfg
+    now_t = time.monotonic()
+    key = f"{bucket_name}:{client_ip}"
+    with _RL_LOCK:
+        dq = _RL_BUCKETS[key]
+        while dq and now_t - dq[0] >= win_sec:
+            dq.popleft()
+        if len(dq) >= max_req:
+            return max(1, int(win_sec - (now_t - dq[0])))
+        dq.append(now_t)
+    return None
+
+
+@app.exception_handler(Exception)
+async def global_unhandled_exception_handler(request: Request, exc: Exception):
+    req_id = _sanitize_header_id(request.headers.get("X-Request-ID"))
+    _log_json("ERROR", "unhandled_exception", request_id=req_id, path=request.url.path, err_type=type(exc).__name__)
+    with _HTTP_METRICS_LOCK:
+        _HTTP_METRICS["errors_5xx"] += 1
+    return JSONResponse(
+        status_code=500,
+        content={"code": "INTERNAL_ERROR", "message": "服务内部异常，请联系管理员排查", "request_id": req_id},
+        headers={"X-Request-ID": req_id},
+    )
+
+
 @app.middleware("http")
 async def request_id_and_json_log_middleware(request: Request, call_next):
-    req_id = request.headers.get("X-Request-ID") or f"REQ-{uuid.uuid4().hex[:10].upper()}"
-    trace_id, t_tok, s_tok = tracing.bind_trace(request.headers.get("X-Trace-ID") or req_id)
+    req_id = _sanitize_header_id(request.headers.get("X-Request-ID"))
+    trace_id, t_tok, s_tok = tracing.bind_trace(_sanitize_header_id(request.headers.get("X-Trace-ID") or req_id))
+    client_ip = request.client.host if request.client else "unknown"
+    retry_after = _check_rate_limit(client_ip, request.url.path)
+    if retry_after is not None:
+        tracing.unbind_trace(t_tok, s_tok)
+        with _HTTP_METRICS_LOCK:
+            _HTTP_METRICS["rate_limited_429"] += 1
+        return JSONResponse(
+            status_code=429,
+            content={"code": "RATE_LIMITED", "message": "请求过于频繁，请稍后重试", "request_id": req_id},
+            headers={"Retry-After": str(retry_after), "X-Request-ID": req_id},
+        )
     t0 = time.perf_counter()
     try:
         response = await call_next(request)
@@ -309,9 +378,20 @@ async def request_id_and_json_log_middleware(request: Request, call_next):
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     response.headers["X-Request-ID"] = req_id
     response.headers["X-Trace-ID"] = trace_id
-    if request.url.path != "/health":
+    # #099 HTTP 安全响应头
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    if get_settings().platform_env == "production":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    with _HTTP_METRICS_LOCK:
+        _HTTP_METRICS["requests_total"] += 1
+        if response.status_code >= 500:
+            _HTTP_METRICS["errors_5xx"] += 1
+    if request.url.path not in ("/health", "/metrics"):
+        lvl = "ERROR" if response.status_code >= 500 else ("WARNING" if response.status_code >= 400 else "INFO")
         _log_json(
-            "INFO",
+            lvl,
             "http_access",
             request_id=req_id,
             trace_id=trace_id,
@@ -330,8 +410,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_credentials="*" not in _cors_origins,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Platform-Token", "X-Request-ID", "X-Trace-ID", "Idempotency-Key"],
 )
 
 app.include_router(v1_router)
@@ -363,6 +443,27 @@ def health() -> Any:
         payload["error"] = "database_unavailable"
         return JSONResponse(status_code=503, content={"code": "SERVICE_UNAVAILABLE", "message": "数据库连接探测失败", "data": payload})
     return ok(payload)
+
+
+@app.get("/metrics")
+def prometheus_metrics() -> Any:
+    """轻量 Prometheus 文本指标端点（#126）。"""
+    from fastapi.responses import PlainTextResponse
+
+    with _HTTP_METRICS_LOCK:
+        snap = dict(_HTTP_METRICS)
+    lines = [
+        "# HELP smfg_http_requests_total Total HTTP requests handled",
+        "# TYPE smfg_http_requests_total counter",
+        f"smfg_http_requests_total {snap['requests_total']}",
+        "# HELP smfg_http_errors_5xx_total Total HTTP 5xx responses",
+        "# TYPE smfg_http_errors_5xx_total counter",
+        f"smfg_http_errors_5xx_total {snap['errors_5xx']}",
+        "# HELP smfg_http_rate_limited_total Total HTTP 429 rate-limited responses",
+        "# TYPE smfg_http_rate_limited_total counter",
+        f"smfg_http_rate_limited_total {snap['rate_limited_429']}",
+    ]
+    return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
 
 # 生产/Docker 单端口部署：托管已构建的 React 前端静态资源（frontend/dist）与 SPA 路由回退

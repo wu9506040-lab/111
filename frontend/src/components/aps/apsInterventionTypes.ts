@@ -119,6 +119,7 @@ export interface LineLoad {
 }
 
 export interface TimelineBlock {
+  confirm_stage?: string;
   id?: number;
   line_code: string;
   start_date?: string;

@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { MutableRefObject, PointerEvent as ReactPointerEvent } from 'react';
 import { fmtNum } from '../../api/client';
 import type { ApsJob, DayLabel, TimelineBlock } from '../ApsInterventionModals';
@@ -51,7 +52,7 @@ export interface ApsGanttTrackBlocksProps {
   onEditMaint: (mb: TimelineBlock) => void;
 }
 
-export function ApsGanttTrackBlocks({
+export const ApsGanttTrackBlocks = memo(function ApsGanttTrackBlocks({
   blocks,
   lineCode,
   trackHeight,
@@ -164,6 +165,9 @@ export function ApsGanttTrackBlocks({
               height: `${LANE_ITEM_H}px`,
             }}
             title={`原位虚影：${moId} 原排 ${diff.before_start}，现已顺延至 ${diff.after_start}（${shiftDays > 0 ? `+${shiftDays}` : shiftDays} 天），点击定位工单`}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedMoId(moId); } }}
             onClick={() => setSelectedMoId(moId)}
           >
             <span>原位 {diff.before_start.slice(5)} ({shiftDays > 0 ? `+${shiftDays}天` : `${shiftDays}天`})</span>
@@ -191,7 +195,7 @@ export function ApsGanttTrackBlocks({
               ? `降速${mb.degraded_speed_pct ?? 70}%`
               : evCat === 'BD'
                 ? (() => {
-                    const stg = String((mb as unknown as Record<string, unknown>).confirm_stage || 'T0_REPORTED');
+                    const stg = String(mb.confirm_stage || 'T0_REPORTED');
                     const tag = stg === 'T3_RESOLVED' ? 'T3完' : stg === 'T2_PARTS_WAIT' ? 'T2件' : stg === 'T1_TRIAGED' ? 'T1诊' : 'T0报';
                     return `故障·${tag}`;
                   })()
@@ -510,4 +514,4 @@ export function ApsGanttTrackBlocks({
       })}
     </div>
   );
-}
+});

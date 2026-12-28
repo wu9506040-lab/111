@@ -8,6 +8,7 @@ os.environ.setdefault("AGNO_TELEMETRY", "false")
 
 import json
 import re
+import threading
 import sqlite3
 from typing import Any, Callable
 
@@ -89,8 +90,10 @@ def _build_agno_tools(
             cn_step = TOOL_CN_PROGRESS.get(tool_name, "正在核查平台实时业务数据…")
             progress_cb(cn_step)
 
-        state["step_idx"] += 1
-        out = run_tool_fn(conn, plan_id, state["step_idx"], tool_name, clean_args, actor_role=actor_role or None)
+        tool_lock = state.setdefault("_tool_lock", threading.Lock())
+        with tool_lock:
+            state["step_idx"] += 1
+            out = run_tool_fn(conn, plan_id, state["step_idx"], tool_name, clean_args, actor_role=actor_role or None)
         ok_flag = out.get("ok") is not False and "error" not in out
         state["tool_traces"].append({"tool": tool_name, "args": clean_args, "ok": ok_flag})
         if ok_flag:
@@ -438,11 +441,17 @@ def run_agno_agent(
     )
 
     messages: list[Message] = []
+    hist_budget = 4000
     for h in (history or [])[-6:]:
         role = "assistant" if h.get("role") in ("assistant", "bot") else "user"
-        txt = str(h.get("content") or "").strip()
-        if txt:
-            messages.append(Message(role=role, content=txt[:1000]))
+        txt = str(h.get("content") or "").strip()[:1000]
+        if not txt or hist_budget <= 0:
+            continue
+        if role == "user":
+            txt = re.sub(r"</?\s*untrusted_data\s*>", "[untrusted_tag]", txt, flags=re.IGNORECASE)
+        chunk = txt[:hist_budget]
+        hist_budget -= len(chunk)
+        messages.append(Message(role=role, content=chunk))
 
     _ALLOWED_CTX_KEYS = frozenset({
         "route", "factory", "sku_id", "line_code", "role", "version",

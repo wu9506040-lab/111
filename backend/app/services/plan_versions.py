@@ -156,21 +156,20 @@ def _ensure_initial_seed(conn: sqlite3.Connection, domain: str) -> None:
 
     base_day = get_as_of_date(conn)[:10]
     vid = f"VER-{domain.upper()}-202612-W1"
-    conn.execute(
-        """
-        INSERT OR IGNORE INTO plan_versions
-            (version_id, domain, version_tag, status, is_active, created_by, created_at, notes, kpi_summary_json, snapshot_payload_json)
-        VALUES (?, ?, ?, 'published', 1, '系统基线', ?, ?, ?, ?)
-        """,
-        (
-            vid,
-            domain,
-            "v2026.12-W1 (基线版)",
-            f"{base_day} 08:30:00",
-            "首期滚动正式基线版本，可供对比与回滚；冻结锁定需显式发布冻结版",
-            json.dumps(kpi, ensure_ascii=False),
-            json.dumps(payload, ensure_ascii=False),
-        ),
+    from backend.app.db.repositories import platform_ops_repo
+    platform_ops_repo.insert_plan_version(
+        conn,
+        version_id=vid,
+        domain=domain,
+        version_tag="v2026.12-W1 (基线版)",
+        status="published",
+        is_active=1,
+        created_by="系统基线",
+        created_at=f"{base_day} 08:30:00",
+        notes="首期滚动正式基线版本，可供对比与回滚；冻结锁定需显式发布冻结版",
+        kpi_summary_json=json.dumps(kpi, ensure_ascii=False),
+        snapshot_payload_json=json.dumps(payload, ensure_ascii=False),
+        ignore_conflict=True,
     )
 
 
@@ -230,24 +229,20 @@ def publish_version(
     status = "frozen" if freeze else "published"
     kpi, payload = _capture_domain_snapshot(conn, dom)
 
-    conn.execute("UPDATE plan_versions SET is_active = 0 WHERE domain = ?", (dom,))
-    conn.execute(
-        """
-        INSERT INTO plan_versions
-            (version_id, domain, version_tag, status, is_active, created_by, created_at, notes, kpi_summary_json, snapshot_payload_json)
-        VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
-        """,
-        (
-            vid,
-            dom,
-            tag,
-            status,
-            actor,
-            _now_iso(),
-            notes.strip() or ("冻结锁定正式版" if freeze else "滚动发布正式版"),
-            json.dumps(kpi, ensure_ascii=False),
-            json.dumps(payload, ensure_ascii=False),
-        ),
+    from backend.app.db.repositories import platform_ops_repo
+    platform_ops_repo.deactivate_plan_versions_for_domain(conn, dom)
+    platform_ops_repo.insert_plan_version(
+        conn,
+        version_id=vid,
+        domain=dom,
+        version_tag=tag,
+        status=status,
+        is_active=1,
+        created_by=actor,
+        created_at=_now_iso(),
+        notes=notes.strip() or ("冻结锁定正式版" if freeze else "滚动发布正式版"),
+        kpi_summary_json=json.dumps(kpi, ensure_ascii=False),
+        snapshot_payload_json=json.dumps(payload, ensure_ascii=False),
     )
     from backend.app.db.cache import bump_write_version
 
@@ -447,8 +442,9 @@ def rollback_version(
             from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
             invalidate_active_schedule(conn, reason="plan_versions.py")
 
-    conn.execute("UPDATE plan_versions SET is_active = 0 WHERE domain = ?", (dom,))
-    conn.execute("UPDATE plan_versions SET is_active = 1 WHERE version_id = ?", (version_id,))
+    from backend.app.db.repositories import platform_ops_repo
+    platform_ops_repo.deactivate_plan_versions_for_domain(conn, dom)
+    platform_ops_repo.set_plan_version_active(conn, version_id, 1)
     from backend.app.db.cache import bump_write_version
 
     bump_write_version(conn)

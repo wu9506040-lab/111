@@ -8,7 +8,7 @@ Wave 8 限界上下文收口：
 from __future__ import annotations
 
 import sqlite3
-from typing import Any
+from typing import Any, Mapping
 
 
 # ── 1. aps_orchestration_operators ───────────────────────────────────────────
@@ -285,3 +285,146 @@ def replay_outbox_pending(conn: sqlite3.Connection, outbox_id: str) -> None:
         "UPDATE connector_outbox SET status = 'pending', retry_count = 0, next_retry_at = '', last_error = '' WHERE outbox_id = ?",
         (str(outbox_id),),
     )
+
+
+# ── 4. pipeline_batches & pipeline_steps (Wave 11) ───────────────────────────
+
+
+def insert_pipeline_batch(
+    conn: sqlite3.Connection,
+    *,
+    batch_id: str,
+    batch_type: str,
+    started_at: str,
+    ended_at: str,
+    duration: str,
+    status: str,
+    input_desc: str,
+    output_desc: str,
+    anomaly_cnt: int,
+    notes: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO pipeline_batches
+        (batch_id, batch_type, started_at, ended_at, duration, status, input_desc, output_desc, anomaly_cnt, notes)
+        VALUES (?,?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            str(batch_id), str(batch_type), str(started_at), str(ended_at), str(duration),
+            str(status), str(input_desc), str(output_desc), int(anomaly_cnt), str(notes),
+        ),
+    )
+
+
+def insert_pipeline_step(
+    conn: sqlite3.Connection,
+    *,
+    batch_id: str,
+    step_no: int,
+    step_name: str,
+    status: str,
+    duration_ms: int,
+    input_rows: int,
+    output_rows: int,
+    anomaly_msg: str,
+    notes: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO pipeline_steps
+        (batch_id, step_no, step_name, status, duration_ms, input_rows, output_rows, anomaly_msg, notes)
+        VALUES (?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            str(batch_id), int(step_no), str(step_name), str(status), int(duration_ms),
+            int(input_rows), int(output_rows), str(anomaly_msg), str(notes),
+        ),
+    )
+
+
+# ── 5. plan_branches (Wave 11) ───────────────────────────────────────────────
+
+
+def insert_plan_branch(conn: sqlite3.Connection, row: Mapping[str, Any]) -> None:
+    cols = (
+        "branch_id", "parent_branch_id", "base_version_id", "kind", "source", "status",
+        "risk_level", "owner_role", "title", "trigger_reason", "payload_json", "options_json",
+        "chosen_option", "impact_json", "diff_summary_json", "snapshot_id", "merged_version_id",
+        "auto_merge_paused", "notify_at", "notified_at", "pre_merge_reminded_at", "auto_merge_at",
+        "escalate_at", "escalated_at", "actor", "trace_id", "created_at", "merged_at",
+    )
+    ph = ", ".join("?" for _ in cols)
+    conn.execute(
+        f"INSERT INTO plan_branches ({', '.join(cols)}) VALUES ({ph})",
+        tuple(row[c] for c in cols),
+    )
+
+
+def update_plan_branch_fields(
+    conn: sqlite3.Connection,
+    branch_id: str,
+    fields: Mapping[str, Any],
+) -> int:
+    allowed = {
+        "status", "chosen_option", "snapshot_id", "merged_version_id", "merged_at",
+        "auto_merge_paused", "notify_at", "notified_at", "pre_merge_reminded_at",
+        "auto_merge_at", "escalate_at", "escalated_at",
+    }
+    cols = [c for c in fields.keys() if c in allowed]
+    invalid = [c for c in fields.keys() if c not in allowed]
+    if invalid:
+        raise ValueError(f"plan_branches 非法更新列：{invalid}")
+    if not cols:
+        return 0
+    set_sql = ", ".join(f"{c} = ?" for c in cols)
+    cur = conn.execute(
+        f"UPDATE plan_branches SET {set_sql} WHERE branch_id = ?",
+        tuple(fields[c] for c in cols) + (str(branch_id),),
+    )
+    return int(cur.rowcount or 0)
+
+
+# ── 6. plan_versions (Wave 11) ───────────────────────────────────────────────
+
+
+def insert_plan_version(
+    conn: sqlite3.Connection,
+    *,
+    version_id: str,
+    domain: str,
+    version_tag: str,
+    status: str,
+    is_active: int,
+    created_by: str,
+    created_at: str,
+    notes: str,
+    kpi_summary_json: str,
+    snapshot_payload_json: str,
+    ignore_conflict: bool = False,
+) -> None:
+    verb = "INSERT OR IGNORE INTO" if ignore_conflict else "INSERT INTO"
+    conn.execute(
+        f"""
+        {verb} plan_versions
+            (version_id, domain, version_tag, status, is_active, created_by, created_at, notes, kpi_summary_json, snapshot_payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            str(version_id), str(domain), str(version_tag), str(status), int(is_active),
+            str(created_by), str(created_at), str(notes), str(kpi_summary_json), str(snapshot_payload_json),
+        ),
+    )
+
+
+def deactivate_plan_versions_for_domain(conn: sqlite3.Connection, domain: str) -> int:
+    cur = conn.execute("UPDATE plan_versions SET is_active = 0 WHERE domain = ?", (str(domain),))
+    return int(cur.rowcount or 0)
+
+
+def set_plan_version_active(conn: sqlite3.Connection, version_id: str, is_active: int) -> int:
+    cur = conn.execute(
+        "UPDATE plan_versions SET is_active = ? WHERE version_id = ?",
+        (int(is_active), str(version_id)),
+    )
+    return int(cur.rowcount or 0)

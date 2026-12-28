@@ -113,22 +113,20 @@ def _publish_branch_version(
     plan_versions.ensure_plan_versions_table(conn)
     dom = domain if domain in plan_versions.VALID_DOMAINS else "demand"
     ver_id = f"PV-{branch_id}-{uuid.uuid4().hex[:4].upper()}"
-    conn.execute("UPDATE plan_versions SET is_active = 0 WHERE domain = ?", (dom,))
-    conn.execute(
-        """
-        INSERT INTO plan_versions
-        (version_id, domain, version_tag, status, is_active, created_by, created_at, notes, kpi_summary_json, snapshot_payload_json)
-        VALUES (?,?,?, 'published', 1, ?, ?, ?, ?, '{}')
-        """,
-        (
-            ver_id,
-            dom,
-            f"br-{branch_id}",
-            actor or "计划主管",
-            now_iso(),
-            title,
-            json.dumps(impact or {}, ensure_ascii=False),
-        ),
+    from backend.app.db.repositories import platform_ops_repo
+    platform_ops_repo.deactivate_plan_versions_for_domain(conn, dom)
+    platform_ops_repo.insert_plan_version(
+        conn,
+        version_id=ver_id,
+        domain=dom,
+        version_tag=f"br-{branch_id}",
+        status="published",
+        is_active=1,
+        created_by=actor or "计划主管",
+        created_at=now_iso(),
+        notes=title,
+        kpi_summary_json=json.dumps(impact or {}, ensure_ascii=False),
+        snapshot_payload_json="{}",
     )
     return ver_id
 
@@ -583,7 +581,8 @@ def fork_branch(
 
     merged_payload = dict(parent.get("payload") or {})
     merged_payload.update(dict(patch_payload or {}))
-    conn.execute("UPDATE plan_branches SET status = 'forked' WHERE branch_id = ?", (branch_id,))
+    from backend.app.db.repositories import platform_ops_repo
+    platform_ops_repo.update_plan_branch_fields(conn, branch_id, {"status": "forked"})
 
     child = create_and_compute(
         conn,
@@ -803,10 +802,7 @@ def _merge_branch_locked(
         if fname:
             demand_forecast_repo.publish_factor_to_pool(conn, fname, ts[:10])
             try:
-                conn.execute(
-                    "UPDATE factor_definitions SET is_enabled = 1, updated_at = ? WHERE factor_name = ?",
-                    (ts, fname),
-                )
+                demand_forecast_repo.enable_factor_definition_by_name(conn, fname, updated_at=ts)
             except Exception:
                 pass
             bump_write_version(conn)
@@ -913,13 +909,17 @@ def _merge_branch_locked(
         rec_opt = str(first.get("label") or first.get("key") or first) if isinstance(first, dict) else str(first)
     final_opt = chosen_option or rec_opt or ("超时自动合并" if auto else "确认合并")
 
-    conn.execute(
-        """
-        UPDATE plan_branches
-        SET status = ?, chosen_option = ?, snapshot_id = ?, merged_version_id = ?, merged_at = ?
-        WHERE branch_id = ?
-        """,
-        (new_status, final_opt, snap_id, merged_version_id, ts, branch_id),
+    from backend.app.db.repositories import platform_ops_repo
+    platform_ops_repo.update_plan_branch_fields(
+        conn,
+        branch_id,
+        {
+            "status": new_status,
+            "chosen_option": final_opt,
+            "snapshot_id": snap_id,
+            "merged_version_id": merged_version_id,
+            "merged_at": ts,
+        },
     )
 
     outcome_id = _record_outcome(
@@ -966,9 +966,9 @@ def reject_branch(
         raise ValueError(f"未找到计划分支：{branch_id}")
     if br["status"] != "awaiting_confirm":
         raise ValueError(f"分支 {branch_id} 当前状态为「{br['status']}」，不可驳回")
-    conn.execute(
-        "UPDATE plan_branches SET status = 'rejected', chosen_option = ? WHERE branch_id = ?",
-        (reason or "人工驳回", branch_id),
+    from backend.app.db.repositories import platform_ops_repo
+    platform_ops_repo.update_plan_branch_fields(
+        conn, branch_id, {"status": "rejected", "chosen_option": reason or "人工驳回"}
     )
     outcome_id = _record_outcome(
         conn,
@@ -1027,15 +1027,16 @@ def revert_branch(
         except Exception as exc:
             detail = f"快照回滚跳过：{exc}"
 
-    conn.execute("UPDATE plan_branches SET status = 'reverted' WHERE branch_id = ?", (branch_id,))
+    from backend.app.db.repositories import platform_ops_repo
+    platform_ops_repo.update_plan_branch_fields(conn, branch_id, {"status": "reverted"})
     # 同步回退 plan_versions 激活指针
     merged_vid = str(br.get("merged_version_id") or "")
     base_vid = str(br.get("base_version_id") or "")
     if merged_vid:
         try:
-            conn.execute("UPDATE plan_versions SET is_active = 0 WHERE version_id = ?", (merged_vid,))
+            platform_ops_repo.set_plan_version_active(conn, merged_vid, 0)
             if base_vid:
-                conn.execute("UPDATE plan_versions SET is_active = 1 WHERE version_id = ?", (base_vid,))
+                platform_ops_repo.set_plan_version_active(conn, base_vid, 1)
         except Exception:
             pass
     bump_write_version(conn)
@@ -1174,7 +1175,8 @@ def process_due_branch_notifications(conn: sqlite3.Connection, *, now_dt: dateti
     ).fetchall()
     for r in rows:
         bid = str(r["branch_id"])
-        conn.execute("UPDATE plan_branches SET notified_at = ? WHERE branch_id = ?", (cur_str, bid))
+        from backend.app.db.repositories import platform_ops_repo
+        platform_ops_repo.update_plan_branch_fields(conn, bid, {"notified_at": cur_str})
         append_audit(
             conn,
             actor="通知调度器",
@@ -1199,7 +1201,8 @@ def process_due_branch_notifications(conn: sqlite3.Connection, *, now_dt: dateti
     ).fetchall()
     for r in rem_rows:
         bid = str(r["branch_id"])
-        conn.execute("UPDATE plan_branches SET pre_merge_reminded_at = ? WHERE branch_id = ?", (cur_str, bid))
+        from backend.app.db.repositories import platform_ops_repo
+        platform_ops_repo.update_plan_branch_fields(conn, bid, {"pre_merge_reminded_at": cur_str})
         append_audit(
             conn,
             actor="通知调度器",
@@ -1257,7 +1260,8 @@ def process_due_branch_escalations(conn: sqlite3.Connection, *, now_dt: datetime
     escalated: list[str] = []
     for r in rows:
         bid = str(r["branch_id"])
-        conn.execute("UPDATE plan_branches SET escalated_at = ? WHERE branch_id = ?", (cur_str, bid))
+        from backend.app.db.repositories import platform_ops_repo
+        platform_ops_repo.update_plan_branch_fields(conn, bid, {"escalated_at": cur_str})
         append_audit(
             conn,
             actor="催办调度器",

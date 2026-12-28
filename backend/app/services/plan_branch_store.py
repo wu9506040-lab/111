@@ -227,46 +227,39 @@ def create_branch(
     trc = trace_id or f"trc-br-{uuid.uuid4().hex[:10]}"
     merged_at = ts if status in ("merged", "auto_merged") else ""
 
-    conn.execute(
-        """
-        INSERT INTO plan_branches (
-            branch_id, parent_branch_id, base_version_id, kind, source, status,
-            risk_level, owner_role, title, trigger_reason, payload_json, options_json,
-            chosen_option, impact_json, diff_summary_json, snapshot_id, merged_version_id,
-            auto_merge_paused, notify_at, notified_at, pre_merge_reminded_at, auto_merge_at,
-            escalate_at, escalated_at, actor, trace_id, created_at, merged_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """,
-        (
-            branch_id,
-            parent_branch_id or "main",
-            base_ver,
-            kind,
-            source,
-            status,
-            norm_risk,
-            owner_role or "需求计划员",
-            title,
-            trigger_reason,
-            json.dumps(payload or {}, ensure_ascii=False),
-            json.dumps(options or [], ensure_ascii=False),
-            "",
-            json.dumps(impact or {}, ensure_ascii=False),
-            json.dumps(diff_summary or {}, ensure_ascii=False),
-            snapshot_id,
-            merged_version_id,
-            0,
-            timers["notify_at"],
-            "",
-            "",
-            timers["auto_merge_at"],
-            timers["escalate_at"],
-            "",
-            actor,
-            trc,
-            ts,
-            merged_at,
-        ),
+    from backend.app.db.repositories import platform_ops_repo
+    platform_ops_repo.insert_plan_branch(
+        conn,
+        {
+            "branch_id": branch_id,
+            "parent_branch_id": parent_branch_id or "main",
+            "base_version_id": base_ver,
+            "kind": kind,
+            "source": source,
+            "status": status,
+            "risk_level": norm_risk,
+            "owner_role": owner_role or "需求计划员",
+            "title": title,
+            "trigger_reason": trigger_reason,
+            "payload_json": json.dumps(payload or {}, ensure_ascii=False),
+            "options_json": json.dumps(options or [], ensure_ascii=False),
+            "chosen_option": "",
+            "impact_json": json.dumps(impact or {}, ensure_ascii=False),
+            "diff_summary_json": json.dumps(diff_summary or {}, ensure_ascii=False),
+            "snapshot_id": snapshot_id,
+            "merged_version_id": merged_version_id,
+            "auto_merge_paused": 0,
+            "notify_at": timers["notify_at"],
+            "notified_at": "",
+            "pre_merge_reminded_at": "",
+            "auto_merge_at": timers["auto_merge_at"],
+            "escalate_at": timers["escalate_at"],
+            "escalated_at": "",
+            "actor": actor,
+            "trace_id": trc,
+            "created_at": ts,
+            "merged_at": merged_at,
+        },
     )
     row = conn.execute("SELECT * FROM plan_branches WHERE branch_id = ?", (branch_id,)).fetchone()
     out = hydrate_branch(row)
@@ -334,10 +327,8 @@ def pause_branch_auto_merge(
     br = get_branch(conn, branch_id)
     if not br:
         raise ValueError(f"未找到计划分支：{branch_id}")
-    conn.execute(
-        "UPDATE plan_branches SET auto_merge_paused = ? WHERE branch_id = ?",
-        (1 if paused else 0, branch_id),
-    )
+    from backend.app.db.repositories import platform_ops_repo
+    platform_ops_repo.update_plan_branch_fields(conn, branch_id, {"auto_merge_paused": 1 if paused else 0})
     append_audit(
         conn,
         actor=actor,
@@ -363,13 +354,15 @@ def recalculate_pending_branch_timers(conn: sqlite3.Connection) -> int:
     for r in rows:
         c_dt = _parse_dt(str(r["created_at"] or "")) or datetime.now()
         timers = compute_branch_timers(conn, created_dt=c_dt, risk_level=str(r["risk_level"] or "high"))
-        conn.execute(
-            """
-            UPDATE plan_branches
-            SET notify_at = ?, auto_merge_at = ?, escalate_at = ?
-            WHERE branch_id = ?
-            """,
-            (timers["notify_at"], timers["auto_merge_at"], timers["escalate_at"], r["branch_id"]),
+        from backend.app.db.repositories import platform_ops_repo
+        platform_ops_repo.update_plan_branch_fields(
+            conn,
+            str(r["branch_id"]),
+            {
+                "notify_at": timers["notify_at"],
+                "auto_merge_at": timers["auto_merge_at"],
+                "escalate_at": timers["escalate_at"],
+            },
         )
         updated += 1
     return updated

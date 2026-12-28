@@ -99,21 +99,18 @@ def ensure_factor_studio_seeded(conn: sqlite3.Connection) -> None:
     ts = now_iso()
     for f in DEFAULT_FACTOR_DEFINITIONS:
         if not conn.execute("SELECT 1 FROM factor_definitions WHERE factor_name = ?", (f["factor_name"],)).fetchone():
-            conn.execute(
-                """
-                INSERT INTO factor_definitions
-                (factor_id, factor_name, factor_type, source_mode, future_availability,
-                 applicable_categories_json, lag_weeks, corr_threshold, vif_threshold,
-                 formula_spec_json, description, is_enabled, is_builtin, owner, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'系统预置',?)
-                """,
-                (
-                    f["factor_id"], f["factor_name"], f["factor_type"], f["source_mode"], f["future_availability"],
-                    json.dumps(f["applicable_categories"], ensure_ascii=False), int(f["lag_weeks"]),
-                    float(f["corr_threshold"]), float(f["vif_threshold"]),
-                    json.dumps(f["formula_spec"], ensure_ascii=False), f["description"],
-                    int(f["is_enabled"]), int(f["is_builtin"]), ts,
-                ),
+            demand_forecast_repo.insert_factor_definition(
+                conn,
+                {
+                    "factor_id": f["factor_id"], "factor_name": f["factor_name"], "factor_type": f["factor_type"],
+                    "source_mode": f["source_mode"], "future_availability": f["future_availability"],
+                    "applicable_categories_json": json.dumps(f["applicable_categories"], ensure_ascii=False),
+                    "lag_weeks": int(f["lag_weeks"]), "corr_threshold": float(f["corr_threshold"]),
+                    "vif_threshold": float(f["vif_threshold"]),
+                    "formula_spec_json": json.dumps(f["formula_spec"], ensure_ascii=False),
+                    "description": f["description"], "is_enabled": int(f["is_enabled"]),
+                    "is_builtin": int(f["is_builtin"]), "owner": "系统预置", "updated_at": ts,
+                },
             )
     # 同步原有 factor_pool 因子到工坊（并打上合理的未来可知性标签）
     pool_rows = conn.execute("SELECT * FROM factor_pool").fetchall()
@@ -129,21 +126,17 @@ def ensure_factor_studio_seeded(conn: sqlite3.Connection) -> None:
             fid = "FAC-POOL-" + hashlib.sha1(fname.encode("utf-8")).hexdigest()[:8].upper()
         if conn.execute("SELECT 1 FROM factor_definitions WHERE factor_id = ?", (fid,)).fetchone():
             continue
-        conn.execute(
-            """
-            INSERT INTO factor_definitions
-            (factor_id, factor_name, factor_type, source_mode, future_availability,
-             applicable_categories_json, lag_weeks, corr_threshold, vif_threshold,
-             formula_spec_json, description, is_enabled, is_builtin, owner, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                fid, fname, str(r["factor_type"] or "外部"), "imported_table",
-                "unknown_future" if is_unk else "known_future",
-                json.dumps(cats, ensure_ascii=False), 1 if is_unk else 0,
-                0.30, 5.0, "{}", str(r["verdict_reason"] or "来自中台原始因子池"),
-                1 if int(r["is_whitelisted"] or 0) == 1 else 0, 1, str(r["owner"] or "计划员"), ts,
-            ),
+        demand_forecast_repo.insert_factor_definition(
+            conn,
+            {
+                "factor_id": fid, "factor_name": fname, "factor_type": str(r["factor_type"] or "外部"),
+                "source_mode": "imported_table", "future_availability": "unknown_future" if is_unk else "known_future",
+                "applicable_categories_json": json.dumps(cats, ensure_ascii=False),
+                "lag_weeks": 1 if is_unk else 0, "corr_threshold": 0.30, "vif_threshold": 5.0,
+                "formula_spec_json": "{}", "description": str(r["verdict_reason"] or "来自中台原始因子池"),
+                "is_enabled": 1 if int(r["is_whitelisted"] or 0) == 1 else 0,
+                "is_builtin": 1, "owner": str(r["owner"] or "计划员"), "updated_at": ts,
+            },
         )
 
 
@@ -190,40 +183,32 @@ def create_or_update_factor(
     existing = conn.execute("SELECT factor_id FROM factor_definitions WHERE factor_name = ?", (clean,)).fetchone()
     if existing:
         fid = str(existing["factor_id"])
-        conn.execute(
-            """
-            UPDATE factor_definitions
-            SET factor_type=?, source_mode=?, future_availability=?, applicable_categories_json=?,
-                lag_weeks=?, corr_threshold=?, vif_threshold=?, formula_spec_json=?, description=?,
-                is_enabled=?, owner=?, updated_at=?
-            WHERE factor_id=?
-            """,
-            (
-                factor_type, source_mode, avail, json.dumps(cats, ensure_ascii=False),
-                int(lag_weeks), float(corr_threshold), float(vif_threshold),
-                json.dumps(fspec, ensure_ascii=False), description.strip() or f"企业自定义因子（适用：{','.join(cats)}）",
-                1 if is_enabled else 0, owner, ts, fid,
-            ),
+        demand_forecast_repo.update_factor_definition(
+            conn,
+            fid,
+            {
+                "factor_type": factor_type, "source_mode": source_mode, "future_availability": avail,
+                "applicable_categories_json": json.dumps(cats, ensure_ascii=False),
+                "lag_weeks": int(lag_weeks), "corr_threshold": float(corr_threshold), "vif_threshold": float(vif_threshold),
+                "formula_spec_json": json.dumps(fspec, ensure_ascii=False),
+                "description": description.strip() or f"企业自定义因子（适用：{','.join(cats)}）",
+                "is_enabled": 1 if is_enabled else 0, "owner": owner, "updated_at": ts,
+            },
         )
     else:
         rows = conn.execute("SELECT factor_id FROM factor_definitions").fetchall()
         nums = [int(m.group(1)) for r in rows if (m := re.search(r"FAC-CUST-(\d+)", str(r["factor_id"])))]
         fid = f"FAC-CUST-{max(nums, default=0) + 1:03d}"
-        conn.execute(
-            """
-            INSERT INTO factor_definitions
-            (factor_id, factor_name, factor_type, source_mode, future_availability,
-             applicable_categories_json, lag_weeks, corr_threshold, vif_threshold,
-             formula_spec_json, description, is_enabled, is_builtin, owner, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)
-            """,
-            (
-                fid, clean, factor_type, source_mode, avail,
-                json.dumps(cats, ensure_ascii=False), int(lag_weeks),
-                float(corr_threshold), float(vif_threshold),
-                json.dumps(fspec, ensure_ascii=False), description.strip() or f"企业自定义因子（适用：{','.join(cats)}）",
-                1 if is_enabled else 0, owner, ts,
-            ),
+        demand_forecast_repo.insert_factor_definition(
+            conn,
+            {
+                "factor_id": fid, "factor_name": clean, "factor_type": factor_type, "source_mode": source_mode,
+                "future_availability": avail, "applicable_categories_json": json.dumps(cats, ensure_ascii=False),
+                "lag_weeks": int(lag_weeks), "corr_threshold": float(corr_threshold), "vif_threshold": float(vif_threshold),
+                "formula_spec_json": json.dumps(fspec, ensure_ascii=False),
+                "description": description.strip() or f"企业自定义因子（适用：{','.join(cats)}）",
+                "is_enabled": 1 if is_enabled else 0, "is_builtin": 0, "owner": owner, "updated_at": ts,
+            },
         )
 
     # 同步到 factor_pool 供下游预测直接识别
@@ -379,12 +364,11 @@ def import_external_factor_file(
         owner=actor,
     )
 
-    conn.execute("DELETE FROM factor_values WHERE factor_name = ?", (clean_name,))
+    demand_forecast_repo.delete_factor_values(conn, clean_name)
     for (sid, wk), vals in bucket.items():
         avg_v = round(float(np.mean(vals)), 4)
-        conn.execute(
-            "INSERT INTO factor_values (sku_id, week_start, factor_name, value, is_missing, data_source) VALUES (?,?,?,?,'否',?)",
-            (sid, wk, clean_name, avg_v, f"导入:{filename}"),
+        demand_forecast_repo.insert_factor_value(
+            conn, sku_id=sid, week_start=wk, factor_name=clean_name, value=avg_v, is_missing="否", data_source=f"导入:{filename}"
         )
 
     screen_res = auto_derive_and_screen_factors(conn, recompute_contributions=True, actor=actor)
@@ -444,15 +428,14 @@ def auto_derive_and_screen_factors(
             continue
         fname = fdef["factor_name"]
         cats = set(fdef["applicable_categories"])
-        conn.execute("DELETE FROM factor_values WHERE factor_name = ? AND data_source = 'auto_derived'", (fname,))
+        demand_forecast_repo.delete_factor_values(conn, fname, data_source="auto_derived")
         for s in skus:
             if "all" not in cats and s["category"] not in cats:
                 continue
             for wk in all_weeks:
                 val = _eval_derived_value(wk, fdef["formula_spec"])
-                conn.execute(
-                    "INSERT INTO factor_values (sku_id, week_start, factor_name, value, is_missing, data_source) VALUES (?,?,?,?,'否','auto_derived')",
-                    (s["sku_id"], wk, fname, val),
+                demand_forecast_repo.insert_factor_value(
+                    conn, sku_id=s["sku_id"], week_start=wk, factor_name=fname, value=val, is_missing="否", data_source="auto_derived"
                 )
                 derived_count += 1
 
@@ -769,10 +752,7 @@ def publish_factor_to_branch(
         raise ValueError(f"未找到因子定义：{fname}")
 
     nodes = list(target_nodes or ["demand_week", "forecast_factor"])
-    conn.execute(
-        "UPDATE factor_definitions SET is_enabled = 1, updated_at = ? WHERE factor_name = ?",
-        (now_iso(), fname),
-    )
+    demand_forecast_repo.enable_factor_definition_by_name(conn, fname, updated_at=now_iso())
     screen_res = auto_derive_and_screen_factors(conn, recompute_contributions=True, actor=actor)
     backtest = shadow_backtest_factor(conn, factor_name=fname, target_nodes=nodes)
 

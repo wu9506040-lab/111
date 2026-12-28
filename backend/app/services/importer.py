@@ -376,14 +376,11 @@ def import_seed_workbooks(
             eid = _str(r.get("事件ID"))
             dq = _float(r.get("影响件数"), 0.0)
             impact_sum_by_event[eid] = impact_sum_by_event.get(eid, 0.0) + dq
-            conn.execute(
-                """
-                INSERT INTO event_weekly_impacts
-                (event_id, week_start, week_end, sku_id, delta_qty, status, event_type, notes)
-                VALUES (?,?,?,?,?,?,?,?)
-                """,
-                (eid, _str(r.get("周起始")), _str(r.get("周结束")), _str(r.get("SKU")),
-                 dq, _str(r.get("状态"), "待审核"), _str(r.get("事件类型")), _str(r.get("备注"))),
+            demand_forecast_repo.insert_event_weekly_impact(
+                conn,
+                event_id=eid, week_start=_str(r.get("周起始")), week_end=_str(r.get("周结束")),
+                sku_id=_str(r.get("SKU")), delta_qty=dq, status=_str(r.get("状态"), "待审核"),
+                event_type=_str(r.get("事件类型")), notes=_str(r.get("备注")),
             )
         counts["event_weekly_impacts"] = len(impact_rows)
 
@@ -488,16 +485,13 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb3, "因子值样例")
         for r in rows:
-            conn.execute(
-                """
-                INSERT INTO factor_values
-                (week_start, week_end, sku_id, sku_name, factor_name, value, unit, data_source, is_missing, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
-                """,
-                (_str(r.get("周起始")), _str(r.get("周结束")), _str(r.get("SKU")),
-                 _str(r.get("商品名称")), _str(r.get("因子")), _maybe_float(r.get("值")),
-                 _str(r.get("单位")), _str(r.get("数据来源")), _str(r.get("缺失标记"), "否"),
-                 _str(r.get("备注"))),
+            demand_forecast_repo.insert_factor_value(
+                conn,
+                week_start=_str(r.get("周起始")), week_end=_str(r.get("周结束")),
+                sku_id=_str(r.get("SKU")), sku_name=_str(r.get("商品名称")),
+                factor_name=_str(r.get("因子")), value=_maybe_float(r.get("值")),
+                unit=_str(r.get("单位")), data_source=_str(r.get("数据来源")),
+                is_missing=_str(r.get("缺失标记"), "否"), notes=_str(r.get("备注")),
             )
         counts["factor_values"] = len(rows)
 
@@ -537,15 +531,13 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb3, "因子入池日志")
         for r in rows:
-            conn.execute(
-                """
-                INSERT INTO factor_logs
-                (logged_at, factor_name, correlation, vif, verdict, reason, trigger_by, owner, batch_id)
-                VALUES (?,?,?,?,?,?,?,?,?)
-                """,
-                (_str(r.get("时间")), _str(r.get("因子")), _maybe_float(r.get("相关性")),
-                 _maybe_float(r.get("VIF")), _str(r.get("判定")), _str(r.get("依据")),
-                 _str(r.get("触发方式")), _str(r.get("负责人")), _str(r.get("影响批次"))),
+            demand_forecast_repo.insert_factor_log(
+                conn,
+                logged_at=_str(r.get("时间")), factor_name=_str(r.get("因子")),
+                correlation=_maybe_float(r.get("相关性")), vif=_maybe_float(r.get("VIF")),
+                verdict=_str(r.get("判定")), reason=_str(r.get("依据")),
+                trigger_by=_str(r.get("触发方式")), owner=_str(r.get("负责人")),
+                batch_id=_str(r.get("影响批次")),
             )
         counts["factor_logs"] = len(rows)
     finally:
@@ -877,16 +869,14 @@ def import_seed_workbooks(
 
         rows = _read_sheet_dicts(wb7, "流水线步骤")
         for r in rows:
-            conn.execute(
-                """
-                INSERT INTO pipeline_steps
-                (batch_id, step_no, step_name, status, duration_ms, input_rows, output_rows, anomaly_msg, notes)
-                VALUES (?,?,?,?,?,?,?,?,?)
-                """,
-                (_str(r.get("批次")), _int(r.get("步骤序号"), 0), _str(r.get("步骤名称")),
-                 _str(r.get("状态"), "成功"), _int(r.get("耗时"), 0),
-                 _int(r.get("输入行数"), 0), _int(r.get("输出行数"), 0),
-                 _str(r.get("异常")), _str(r.get("备注"))),
+            from backend.app.db.repositories import platform_ops_repo
+            platform_ops_repo.insert_pipeline_step(
+                conn,
+                batch_id=_str(r.get("批次")), step_no=_int(r.get("步骤序号"), 0),
+                step_name=_str(r.get("步骤名称")), status=_str(r.get("状态"), "成功"),
+                duration_ms=_int(r.get("耗时"), 0), input_rows=_int(r.get("输入行数"), 0),
+                output_rows=_int(r.get("输出行数"), 0), anomaly_msg=_str(r.get("异常")),
+                notes=_str(r.get("备注")),
             )
         counts["pipeline_steps"] = len(rows)
 

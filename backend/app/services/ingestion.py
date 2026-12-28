@@ -1233,10 +1233,19 @@ def commit_ingestion_job(
         "UPDATE ingestion_jobs SET status='committed', detected_table=?, granularity=?, recipe_id=?, committed_at=? WHERE job_id=?",
         (tbl, gran, saved_recipe_id, ts, job_id),
     )
-    conn.execute(
-        "INSERT INTO pipeline_batches (batch_id, batch_type, started_at, ended_at, duration, status, input_desc, output_desc, anomaly_cnt, notes) "
-        "VALUES (?,'AI异构接入',?,?,'1s','成功',?,?,?,?)",
-        (batch_id, ts, ts, f"{job['filename']} ({len(rows)}行)", f"{tbl} 写入 {inserted} 条 / 更新 {updated} 条", len(quarantined), f"配方 {saved_recipe_id or '无'}"),
+    from backend.app.db.repositories import platform_ops_repo
+    platform_ops_repo.insert_pipeline_batch(
+        conn,
+        batch_id=batch_id,
+        batch_type="AI异构接入",
+        started_at=ts,
+        ended_at=ts,
+        duration="1s",
+        status="成功",
+        input_desc=f"{job['filename']} ({len(rows)}行)",
+        output_desc=f"{tbl} 写入 {inserted} 条 / 更新 {updated} 条",
+        anomaly_cnt=len(quarantined),
+        notes=f"配方 {saved_recipe_id or '无'}",
     )
     append_audit(
         conn, actor=actor, action_type="AI异构数据入库", target_obj=f"{job['filename']} → {tbl}",

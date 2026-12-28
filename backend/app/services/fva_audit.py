@@ -266,11 +266,8 @@ def adopt_ai_for_sku(
 
     cleared = 0
     try:
-        cur = conn.execute(
-            "DELETE FROM sku_consensus_overrides WHERE sku_id = ? AND week_start >= ?",
-            (sid, as_of_day),
-        )
-        cleared = int(cur.rowcount or 0)
+        from backend.app.db.repositories import demand_forecast_repo
+        cleared = demand_forecast_repo.delete_future_sku_consensus_overrides(conn, sid, as_of_day)
     except Exception:
         cleared = 0
 
@@ -482,25 +479,16 @@ def apply_bias_correction(
                 "prev": dict(ex) if ex is not None else None,
             }
         )
-        conn.execute(
-            """
-            INSERT INTO sku_consensus_overrides (version, week_start, sku_id, override_qty, note, updated_by, updated_at)
-            VALUES (?,?,?,?,?,?,?)
-            ON CONFLICT(version, week_start, sku_id) DO UPDATE SET
-                override_qty=excluded.override_qty,
-                note=excluded.note,
-                updated_by=excluded.updated_by,
-                updated_at=excluded.updated_at
-            """,
-            (
-                ver,
-                ws,
-                sid,
-                new_q,
-                f"系统性偏差自动纠偏 {preview['recommended_adjustment_pct']:+.2f}% ({corr_id})",
-                actor,
-                ts,
-            ),
+        from backend.app.db.repositories import demand_forecast_repo
+        demand_forecast_repo.upsert_sku_consensus_override(
+            conn,
+            version=ver,
+            week_start=ws,
+            sku_id=sid,
+            override_qty=new_q,
+            note=f"系统性偏差自动纠偏 {preview['recommended_adjustment_pct']:+.2f}% ({corr_id})",
+            updated_by=actor,
+            updated_at=ts,
         )
         written += 1
 
@@ -562,23 +550,16 @@ def revert_bias_correction(
         ver, ws, sid = str(item["version"]), str(item["week_start"]), str(item["sku_id"])
         if item.get("existed") and item.get("prev"):
             prev = item["prev"]
-            conn.execute(
-                """
-                INSERT INTO sku_consensus_overrides (version, week_start, sku_id, override_qty, note, updated_by, updated_at)
-                VALUES (?,?,?,?,?,?,?)
-                ON CONFLICT(version, week_start, sku_id) DO UPDATE SET
-                    override_qty=excluded.override_qty,
-                    note=excluded.note,
-                    updated_by=excluded.updated_by,
-                    updated_at=excluded.updated_at
-                """,
-                (ver, ws, sid, prev["override_qty"], prev["note"], prev["updated_by"], prev["updated_at"]),
+            from backend.app.db.repositories import demand_forecast_repo
+            demand_forecast_repo.upsert_sku_consensus_override(
+                conn,
+                version=ver, week_start=ws, sku_id=sid,
+                override_qty=prev["override_qty"], note=prev["note"],
+                updated_by=prev["updated_by"], updated_at=prev["updated_at"],
             )
         else:
-            conn.execute(
-                "DELETE FROM sku_consensus_overrides WHERE version = ? AND week_start = ? AND sku_id = ?",
-                (ver, ws, sid),
-            )
+            from backend.app.db.repositories import demand_forecast_repo
+            demand_forecast_repo.delete_sku_consensus_override(conn, version=ver, week_start=ws, sku_id=sid)
         restored += 1
 
     from backend.app.db.repositories import enterprise_config_repo

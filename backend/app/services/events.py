@@ -34,10 +34,7 @@ def normalize_event_units(conn: sqlite3.Connection) -> int:
                 "UPDATE demand_events SET reason = ?, notes = ? WHERE event_id = ?",
                 (new_reason, new_notes, r["event_id"]),
             )
-            conn.execute(
-                "UPDATE event_weekly_impacts SET notes = ? WHERE event_id = ?",
-                (new_reason, r["event_id"]),
-            )
+            demand_forecast_repo.update_event_weekly_impacts_notes(conn, str(r["event_id"]), new_reason)
             changed += 1
     return changed
 
@@ -263,13 +260,10 @@ def submit_event(
         for w in weeks_sorted:
             wk_s = str(w["week_start"])
             wk_e = str(w.get("week_end") or (date.fromisoformat(wk_s) + timedelta(days=6)).isoformat())
-            conn.execute(
-                """
-                INSERT INTO event_weekly_impacts
-                (event_id, week_start, week_end, sku_id, delta_qty, status, event_type, notes)
-                VALUES (?,?,?,?,?,?,?,?)
-                """,
-                (event_id, wk_s, wk_e, sku_id, float(w.get("delta_qty", 0.0)), status, event_type, "未填原因已拦截"),
+            demand_forecast_repo.insert_event_weekly_impact(
+                conn,
+                event_id=event_id, week_start=wk_s, week_end=wk_e, sku_id=sku_id,
+                delta_qty=float(w.get("delta_qty", 0.0)), status=status, event_type=event_type, notes="未填原因已拦截",
             )
         conn.execute(
             """
@@ -342,13 +336,10 @@ def submit_event(
     for w in weeks_sorted:
         wk_s = str(w["week_start"])
         wk_e = str(w.get("week_end") or (date.fromisoformat(wk_s) + timedelta(days=6)).isoformat())
-        conn.execute(
-            """
-            INSERT INTO event_weekly_impacts
-            (event_id, week_start, week_end, sku_id, delta_qty, status, event_type, notes)
-            VALUES (?,?,?,?,?,?,?,?)
-            """,
-            (event_id, wk_s, wk_e, sku_id, float(w.get("delta_qty", 0.0)), final_status, event_type, clean_reason),
+        demand_forecast_repo.insert_event_weekly_impact(
+            conn,
+            event_id=event_id, week_start=wk_s, week_end=wk_e, sku_id=sku_id,
+            delta_qty=float(w.get("delta_qty", 0.0)), status=final_status, event_type=event_type, notes=clean_reason,
         )
 
     _sync_active_version_event_count(conn)
@@ -399,10 +390,7 @@ def decide_event(
         "UPDATE demand_events SET status = ?, notes = CASE WHEN ? != '' THEN ? ELSE notes END WHERE event_id = ?",
         (target_status, notes, notes, event_id),
     )
-    conn.execute(
-        "UPDATE event_weekly_impacts SET status = ? WHERE event_id = ?",
-        (target_status, event_id),
-    )
+    demand_forecast_repo.update_event_weekly_impacts_status(conn, event_id, target_status)
     if row["review_todo_id"]:
         conn.execute(
             "UPDATE review_todos SET status = ?, handler = ?, handled_at = ?, conclusion = ? WHERE todo_id = ?",
@@ -531,13 +519,14 @@ def update_event(
         (etype, clean_reason, start_wk, end_wk, total_impact, final_status,
          "含超±50%阈值周次，强制转待审核" if over_threshold else "", event_id),
     )
-    conn.execute("DELETE FROM event_weekly_impacts WHERE event_id = ?", (event_id,))
+    demand_forecast_repo.delete_event_weekly_impacts(conn, event_id)
     for w in deltas:
         wk_s = str(w["week_start"])
         wk_e = str(w.get("week_end") or (date.fromisoformat(wk_s) + timedelta(days=6)).isoformat())
-        conn.execute(
-            "INSERT INTO event_weekly_impacts (event_id, week_start, week_end, sku_id, delta_qty, status, event_type, notes) VALUES (?,?,?,?,?,?,?,?)",
-            (event_id, wk_s, wk_e, str(row["sku_id"]), float(w.get("delta_qty", 0.0)), final_status, etype, clean_reason),
+        demand_forecast_repo.insert_event_weekly_impact(
+            conn,
+            event_id=event_id, week_start=wk_s, week_end=wk_e, sku_id=str(row["sku_id"]),
+            delta_qty=float(w.get("delta_qty", 0.0)), status=final_status, event_type=etype, notes=clean_reason,
         )
     _sync_active_version_event_count(conn)
     append_audit(
@@ -558,7 +547,7 @@ def cancel_event(conn: sqlite3.Connection, *, event_id: str, actor: str = "需�
         "UPDATE demand_events SET status = '已取消', notes = ? WHERE event_id = ?",
         (box_unit(reason) or "人工取消商业活动", event_id),
     )
-    conn.execute("UPDATE event_weekly_impacts SET status = '已取消' WHERE event_id = ?", (event_id,))
+    demand_forecast_repo.update_event_weekly_impacts_status(conn, event_id, "已取消")
     _sync_active_version_event_count(conn)
     append_audit(
         conn, actor=actor, action_type="商业活动取消", target_obj=f"{event_id} ({row['sku_id']})",

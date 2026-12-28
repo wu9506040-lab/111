@@ -1126,12 +1126,10 @@ def screen_factors(conn: sqlite3.Connection, batch_id: str, *, actor: str = "系
             verdict_reason=reason,
             verdict_date=ts[:10],
         )
-        conn.execute(
-            """
-            INSERT INTO factor_logs (logged_at, factor_name, correlation, vif, verdict, reason, trigger_by, owner, batch_id)
-            VALUES (?,?,?,?,?,?,?,?,?)
-            """,
-            (ts, fname, corr, vif, verdict, reason, "自动", actor, batch_id),
+        demand_forecast_repo.insert_factor_log(
+            conn,
+            logged_at=ts, factor_name=fname, correlation=corr, vif=vif,
+            verdict=verdict, reason=reason, trigger_by="自动", owner=actor, batch_id=batch_id,
         )
         results.append({"factor_name": fname, "correlation": corr, "vif": vif, "verdict": verdict, "is_whitelisted": bool(wl), "reason": reason})
 
@@ -1450,24 +1448,16 @@ def run_demand_pipeline(
             if wape_ev is not None:
                 core_wapes_ev.append(wape_ev)
 
-        conn.execute(
-            """
-            INSERT INTO sku_model_selection
-            (sku_id, sku_name, selected_model, wape_baseline, wape_with_events, fva, mae,
-             runner_up_model, runner_up_wape, selection_reason, history_weeks,
-             bias_baseline, bias_with_events, degrade_note, notes)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(sku_id) DO UPDATE SET
-                sku_name=excluded.sku_name, selected_model=excluded.selected_model,
-                wape_baseline=excluded.wape_baseline, wape_with_events=excluded.wape_with_events,
-                fva=excluded.fva, mae=excluded.mae, runner_up_model=excluded.runner_up_model,
-                runner_up_wape=excluded.runner_up_wape, selection_reason=excluded.selection_reason,
-                history_weeks=excluded.history_weeks, bias_baseline=excluded.bias_baseline,
-                bias_with_events=excluded.bias_with_events, degrade_note=excluded.degrade_note,
-                notes=excluded.notes
-            """,
-            (sid, sname, best_model, best_wape, wape_ev, fva_val, best_mae,
-             runner_up, runner_wape, reason, hist_wks, bias_base, bias_ev, "", f"批次 {batch_id} 自动赛马"),
+        demand_forecast_repo.upsert_sku_model_selection_full(
+            conn,
+            {
+                "sku_id": sid, "sku_name": sname, "selected_model": best_model,
+                "wape_baseline": best_wape, "wape_with_events": wape_ev, "fva": fva_val,
+                "mae": best_mae, "runner_up_model": runner_up, "runner_up_wape": runner_wape,
+                "selection_reason": reason, "history_weeks": hist_wks,
+                "bias_baseline": bias_base, "bias_with_events": bias_ev,
+                "degrade_note": "", "notes": f"批次 {batch_id} 自动赛马",
+            },
         )
 
         # 写入新版本的 12 周统计基线（只读基线层；置信带随预测步长按 sqrt(1 + 0.14*h) 自然扇形展开）
@@ -1541,28 +1531,25 @@ def run_demand_pipeline(
     )
 
     total_ms = int((time.perf_counter() - t0) * 1000)
-    conn.execute(
-        """
-        INSERT INTO pipeline_batches
-        (batch_id, batch_type, started_at, ended_at, duration, status, input_desc, output_desc, anomaly_cnt, notes)
-        VALUES (?,?,?,?,?,?,?,?,?,?)
-        """,
-        (
-            batch_id, trigger_by, ts, now_iso(), f"{max(1, round(total_ms / 1000, 1))}s", "成功",
-            f"历史 {hist_cnt} 行 + {fac_res['whitelisted_count']} 白名单因子 + {adopted_cnt} 已采纳事件",
-            f"需求版本 {new_version}（{len(sku_rows)} SKU × {horizon} 周）+ {prof_res['generated_profiles']} SKU画像",
-            clean_res["stats"]["negative_flagged"] + clean_res["stats"]["duplicates"],
-            "多模型真实回测择优并生成新版本画像",
-        ),
+    from backend.app.db.repositories import platform_ops_repo
+    platform_ops_repo.insert_pipeline_batch(
+        conn,
+        batch_id=batch_id,
+        batch_type=trigger_by,
+        started_at=ts,
+        ended_at=now_iso(),
+        duration=f"{max(1, round(total_ms / 1000, 1))}s",
+        status="成功",
+        input_desc=f"历史 {hist_cnt} 行 + {fac_res['whitelisted_count']} 白名单因子 + {adopted_cnt} 已采纳事件",
+        output_desc=f"需求版本 {new_version}（{len(sku_rows)} SKU × {horizon} 周）+ {prof_res['generated_profiles']} SKU画像",
+        anomaly_cnt=clean_res["stats"]["negative_flagged"] + clean_res["stats"]["duplicates"],
+        notes="多模型真实回测择优并生成新版本画像",
     )
     for step_no, sname, st, dms, in_r, out_r, amsg in steps_record:
-        conn.execute(
-            """
-            INSERT INTO pipeline_steps
-            (batch_id, step_no, step_name, status, duration_ms, input_rows, output_rows, anomaly_msg, notes)
-            VALUES (?,?,?,?,?,?,?,?,?)
-            """,
-            (batch_id, step_no, sname, st, dms, in_r, out_r, amsg, f"版本 {new_version}"),
+        platform_ops_repo.insert_pipeline_step(
+            conn,
+            batch_id=batch_id, step_no=step_no, step_name=sname, status=st,
+            duration_ms=dms, input_rows=in_r, output_rows=out_r, anomaly_msg=amsg, notes=f"版本 {new_version}",
         )
 
     append_audit(
@@ -3204,39 +3191,16 @@ def publish_demand_draft_to_version(
         w_ev, fva_sku, bias_ev = _measure_realized_event_metrics(conn, str(sr["sku_id"]))
         if w_ev is not None:
             realized_ev_wapes.append(w_ev)
-        conn.execute(
-            """
-            INSERT INTO sku_model_selection
-            (sku_id, sku_name, selected_model, wape_baseline, wape_with_events, fva, mae,
-             runner_up_model, runner_up_wape, selection_reason, history_weeks,
-             bias_baseline, bias_with_events, degrade_note, notes)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(sku_id) DO UPDATE SET
-                sku_name=excluded.sku_name, selected_model=excluded.selected_model,
-                wape_baseline=excluded.wape_baseline, wape_with_events=excluded.wape_with_events,
-                fva=excluded.fva, mae=excluded.mae, runner_up_model=excluded.runner_up_model,
-                runner_up_wape=excluded.runner_up_wape, selection_reason=excluded.selection_reason,
-                history_weeks=excluded.history_weeks, bias_baseline=excluded.bias_baseline,
-                bias_with_events=excluded.bias_with_events, degrade_note=excluded.degrade_note,
-                notes=excluded.notes
-            """,
-            (
-                sr["sku_id"],
-                sr["sku_name"],
-                sr["selected_model"],
-                w_base,
-                w_ev,
-                fva_sku,
-                sr["mae"],
-                sr["runner_up"],
-                sr["runner_up_wape"],
-                sr["reason"],
-                sr["history_weeks"],
-                sr["bias"],
-                bias_ev,
-                "",
-                f"AI编排版本 {new_version}",
-            ),
+        demand_forecast_repo.upsert_sku_model_selection_full(
+            conn,
+            {
+                "sku_id": sr["sku_id"], "sku_name": sr["sku_name"], "selected_model": sr["selected_model"],
+                "wape_baseline": w_base, "wape_with_events": w_ev, "fva": fva_sku,
+                "mae": sr["mae"], "runner_up_model": sr["runner_up"], "runner_up_wape": sr["runner_up_wape"],
+                "selection_reason": sr["reason"], "history_weeks": sr["history_weeks"],
+                "bias_baseline": sr["bias"], "bias_with_events": bias_ev,
+                "degrade_note": "", "notes": f"AI编排版本 {new_version}",
+            },
         )
 
     adopted_cnt = int(conn.execute("SELECT COUNT(*) c FROM demand_events WHERE status = '已采纳'").fetchone()["c"])

@@ -1283,15 +1283,9 @@ def upsert_consensus(
             target_ref=f"{sid}@{week_start}",
             actor=actor,
         )
-        conn.execute(
-            """
-            INSERT INTO sku_consensus_overrides (version, week_start, sku_id, override_qty, note, updated_by, updated_at)
-            VALUES (?,?,?,?,?,?,?)
-            ON CONFLICT(version, week_start, sku_id) DO UPDATE SET
-                override_qty=excluded.override_qty, note=excluded.note,
-                updated_by=excluded.updated_by, updated_at=excluded.updated_at
-            """,
-            (ver, week_start, sid, new_q, reason_joined, actor, now),
+        demand_forecast_repo.upsert_sku_consensus_override(
+            conn, version=ver, week_start=week_start, sku_id=sid,
+            override_qty=new_q, note=reason_joined, updated_by=actor, updated_at=now,
         )
         # 单 SKU 人工调整走独立覆盖层叠加：禁止删除集团 ALL 汇总行；集团行的人工调整独立计入 manual_adj_qty，
         # 不得揉进 activity_qty（活动增量仍以集团板块活动为准）。
@@ -1468,12 +1462,12 @@ def revert_consensus_change(conn: sqlite3.Connection, *, log_id: str, actor: str
             "CREATE TABLE IF NOT EXISTS sku_consensus_overrides (version TEXT NOT NULL, week_start TEXT NOT NULL, sku_id TEXT NOT NULL, override_qty REAL NOT NULL DEFAULT 0.0, note TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (version, week_start, sku_id))"
         )
         if str(row["before_mode"]) == "override" and row["before_qty"] is not None:
-            conn.execute(
-                "UPDATE sku_consensus_overrides SET override_qty = ?, updated_by = ?, updated_at = ? WHERE version = ? AND week_start = ? AND sku_id = ?",
-                (float(row["before_qty"]), actor, now_iso()[:10], ver, ws, sid),
+            demand_forecast_repo.update_sku_consensus_override_qty(
+                conn, version=ver, week_start=ws, sku_id=sid,
+                override_qty=float(row["before_qty"]), updated_by=actor, updated_at=now_iso()[:10],
             )
         else:
-            conn.execute("DELETE FROM sku_consensus_overrides WHERE version = ? AND week_start = ? AND sku_id = ?", (ver, ws, sid))
+            demand_forecast_repo.delete_sku_consensus_override(conn, version=ver, week_start=ws, sku_id=sid)
     else:
         if str(row["before_mode"]) == "override" and row["before_qty"] is not None:
             conn.execute(
@@ -1566,15 +1560,9 @@ def bulk_adjust_demand(
         new_q = max(0.0, round(old_q * factor, 1))
         delta_total += new_q - old_q
         affected_skus.add(sid)
-        conn.execute(
-            """
-            INSERT INTO sku_consensus_overrides (version, week_start, sku_id, override_qty, note, updated_by, updated_at)
-            VALUES (?,?,?,?,?,?,?)
-            ON CONFLICT(version, week_start, sku_id) DO UPDATE SET
-                override_qty=excluded.override_qty, note=excluded.note,
-                updated_by=excluded.updated_by, updated_at=excluded.updated_at
-            """,
-            (ver, ws, sid, new_q, note or f"批量比例调整 {pct_val:+.1f}%", actor, now),
+        demand_forecast_repo.upsert_sku_consensus_override(
+            conn, version=ver, week_start=ws, sku_id=sid,
+            override_qty=new_q, note=note or f"批量比例调整 {pct_val:+.1f}%", updated_by=actor, updated_at=now,
         )
     # 同步刷新已有集团 ALL 汇总行（禁止 DELETE 静默抹除集团共识），人工调整独立计入 manual_adj_qty
     board_sync = get_consensus_board(conn, version=ver, horizon_weeks=12)
@@ -1839,15 +1827,9 @@ def apply_promo_batch(
             continue
         old_q = float(r.get("current_qty") or 0.0)
         new_q = max(0.0, round(old_q * (1.0 + sim["lift_pct"] / 100.0) + sim["extra_qty_per_sku"], 1))
-        conn.execute(
-            """
-            INSERT INTO sku_consensus_overrides (version, week_start, sku_id, override_qty, note, updated_by, updated_at)
-            VALUES (?,?,?,?,?,?,?)
-            ON CONFLICT(version, week_start, sku_id) DO UPDATE SET
-                override_qty=excluded.override_qty, note=excluded.note,
-                updated_by=excluded.updated_by, updated_at=excluded.updated_at
-            """,
-            (ver, ws, sid, new_q, f"{promo_name} (+{sim['lift_pct']}%)", actor, now),
+        demand_forecast_repo.upsert_sku_consensus_override(
+            conn, version=ver, week_start=ws, sku_id=sid,
+            override_qty=new_q, note=f"{promo_name} (+{sim['lift_pct']}%)", updated_by=actor, updated_at=now,
         )
     # 同步刷新已有集团 ALL 汇总行（禁止 DELETE 静默抹除集团共识），人工调整独立计入 manual_adj_qty
     board_sync = get_consensus_board(conn, version=ver, horizon_weeks=12)
@@ -2981,17 +2963,14 @@ def update_forecast_config(
         # 模型选择作为覆盖层落库，保留择优记录与回测口径。
         existing_sel = conn.execute("SELECT sku_id FROM sku_model_selection WHERE sku_id = ?", (sid_t,)).fetchone()
         if existing_sel is None:
-            conn.execute(
-                """
-                INSERT INTO sku_model_selection (sku_id, selected_model, runner_up_model, selection_reason, history_weeks, notes)
-                VALUES (?,?,?,?,?,?)
-                """,
-                (sid_t, use_model, "", f"人工配置模型 · 置信度 {eff_ci}%", len(y_arr), "WP-05 模型覆盖层"),
+            demand_forecast_repo.insert_sku_model_selection_override(
+                conn, sku_id=sid_t, selected_model=use_model, runner_up_model="",
+                selection_reason=f"人工配置模型 · 置信度 {eff_ci}%", history_weeks=len(y_arr), notes="WP-05 模型覆盖层",
             )
         else:
-            conn.execute(
-                "UPDATE sku_model_selection SET selected_model = ?, selection_reason = ?, notes = ? WHERE sku_id = ?",
-                (use_model, f"人工配置模型 · 置信度 {eff_ci}%", "WP-05 模型覆盖层", sid_t),
+            demand_forecast_repo.update_sku_model_selection_override(
+                conn, sku_id=sid_t, selected_model=use_model,
+                selection_reason=f"人工配置模型 · 置信度 {eff_ci}%", notes="WP-05 模型覆盖层",
             )
         recalc_count += 1
 

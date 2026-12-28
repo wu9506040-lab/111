@@ -757,3 +757,284 @@ def update_active_forecast_version_event_count(conn: sqlite3.Connection, adopted
         "UPDATE forecast_versions SET event_count = ? WHERE version = (SELECT active_version FROM enterprise_config WHERE id = 1)",
         (int(adopted_count),),
     )
+
+
+# ── 8. event_weekly_impacts (Wave 11) ────────────────────────────────────────
+
+
+def insert_event_weekly_impact(
+    conn: sqlite3.Connection,
+    *,
+    event_id: str,
+    week_start: str,
+    week_end: str,
+    sku_id: str,
+    delta_qty: float,
+    status: str,
+    event_type: str,
+    notes: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO event_weekly_impacts
+        (event_id, week_start, week_end, sku_id, delta_qty, status, event_type, notes)
+        VALUES (?,?,?,?,?,?,?,?)
+        """,
+        (str(event_id), str(week_start), str(week_end), str(sku_id), float(delta_qty), str(status), str(event_type), str(notes)),
+    )
+
+
+def update_event_weekly_impacts_notes(conn: sqlite3.Connection, event_id: str, notes: str) -> int:
+    cur = conn.execute(
+        "UPDATE event_weekly_impacts SET notes = ? WHERE event_id = ?",
+        (str(notes), str(event_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def update_event_weekly_impacts_status(conn: sqlite3.Connection, event_id: str, status: str) -> int:
+    cur = conn.execute(
+        "UPDATE event_weekly_impacts SET status = ? WHERE event_id = ?",
+        (str(status), str(event_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def delete_event_weekly_impacts(conn: sqlite3.Connection, event_id: str) -> int:
+    cur = conn.execute("DELETE FROM event_weekly_impacts WHERE event_id = ?", (str(event_id),))
+    return int(cur.rowcount or 0)
+
+
+# ── 9. factor_definitions (Wave 11) ──────────────────────────────────────────
+
+
+def insert_factor_definition(conn: sqlite3.Connection, row: Mapping[str, Any]) -> None:
+    cols = (
+        "factor_id", "factor_name", "factor_type", "source_mode", "future_availability",
+        "applicable_categories_json", "lag_weeks", "corr_threshold", "vif_threshold",
+        "formula_spec_json", "description", "is_enabled", "is_builtin", "owner", "updated_at",
+    )
+    ph = ", ".join("?" for _ in cols)
+    conn.execute(
+        f"INSERT INTO factor_definitions ({', '.join(cols)}) VALUES ({ph})",
+        tuple(row[c] for c in cols),
+    )
+
+
+def update_factor_definition(conn: sqlite3.Connection, factor_id: str, row: Mapping[str, Any]) -> int:
+    cols = (
+        "factor_type", "source_mode", "future_availability", "applicable_categories_json",
+        "lag_weeks", "corr_threshold", "vif_threshold", "formula_spec_json", "description",
+        "is_enabled", "owner", "updated_at",
+    )
+    set_sql = ", ".join(f"{c} = ?" for c in cols)
+    cur = conn.execute(
+        f"UPDATE factor_definitions SET {set_sql} WHERE factor_id = ?",
+        tuple(row[c] for c in cols) + (str(factor_id),),
+    )
+    return int(cur.rowcount or 0)
+
+
+def enable_factor_definition_by_name(conn: sqlite3.Connection, factor_name: str, *, updated_at: str) -> int:
+    cur = conn.execute(
+        "UPDATE factor_definitions SET is_enabled = 1, updated_at = ? WHERE factor_name = ?",
+        (str(updated_at), str(factor_name)),
+    )
+    return int(cur.rowcount or 0)
+
+
+# ── 10. factor_logs (Wave 11) ────────────────────────────────────────────────
+
+
+def insert_factor_log(
+    conn: sqlite3.Connection,
+    *,
+    logged_at: str,
+    factor_name: str,
+    correlation: float | None,
+    vif: float | None,
+    verdict: str,
+    reason: str,
+    trigger_by: str,
+    owner: str,
+    batch_id: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO factor_logs
+        (logged_at, factor_name, correlation, vif, verdict, reason, trigger_by, owner, batch_id)
+        VALUES (?,?,?,?,?,?,?,?,?)
+        """,
+        (str(logged_at), str(factor_name), correlation, vif, str(verdict), str(reason), str(trigger_by), str(owner), str(batch_id)),
+    )
+
+
+# ── 11. factor_values (Wave 11) ──────────────────────────────────────────────
+
+
+def delete_factor_values(
+    conn: sqlite3.Connection,
+    factor_name: str,
+    *,
+    data_source: str | None = None,
+) -> int:
+    if data_source is not None:
+        cur = conn.execute(
+            "DELETE FROM factor_values WHERE factor_name = ? AND data_source = ?",
+            (str(factor_name), str(data_source)),
+        )
+    else:
+        cur = conn.execute("DELETE FROM factor_values WHERE factor_name = ?", (str(factor_name),))
+    return int(cur.rowcount or 0)
+
+
+def insert_factor_value(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    week_start: str,
+    factor_name: str,
+    value: float | None,
+    is_missing: str = "否",
+    data_source: str = "",
+    week_end: str | None = None,
+    sku_name: str | None = None,
+    unit: str | None = None,
+    notes: str | None = None,
+) -> None:
+    if week_end is not None or sku_name is not None or unit is not None or notes is not None:
+        conn.execute(
+            """
+            INSERT INTO factor_values
+            (week_start, week_end, sku_id, sku_name, factor_name, value, unit, data_source, is_missing, notes)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                str(week_start), str(week_end or ""), str(sku_id), str(sku_name or ""),
+                str(factor_name), value, str(unit or ""), str(data_source), str(is_missing), str(notes or ""),
+            ),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO factor_values (sku_id, week_start, factor_name, value, is_missing, data_source) VALUES (?,?,?,?,?,?)",
+            (str(sku_id), str(week_start), str(factor_name), value, str(is_missing), str(data_source)),
+        )
+
+
+# ── 12. sku_consensus_overrides (Wave 11) ────────────────────────────────────
+
+
+def upsert_sku_consensus_override(
+    conn: sqlite3.Connection,
+    *,
+    version: str,
+    week_start: str,
+    sku_id: str,
+    override_qty: float,
+    note: str,
+    updated_by: str,
+    updated_at: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO sku_consensus_overrides (version, week_start, sku_id, override_qty, note, updated_by, updated_at)
+        VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT(version, week_start, sku_id) DO UPDATE SET
+            override_qty=excluded.override_qty,
+            note=excluded.note,
+            updated_by=excluded.updated_by,
+            updated_at=excluded.updated_at
+        """,
+        (str(version), str(week_start), str(sku_id), float(override_qty), str(note), str(updated_by), str(updated_at)),
+    )
+
+
+def update_sku_consensus_override_qty(
+    conn: sqlite3.Connection,
+    *,
+    version: str,
+    week_start: str,
+    sku_id: str,
+    override_qty: float,
+    updated_by: str,
+    updated_at: str,
+) -> int:
+    cur = conn.execute(
+        "UPDATE sku_consensus_overrides SET override_qty = ?, updated_by = ?, updated_at = ? WHERE version = ? AND week_start = ? AND sku_id = ?",
+        (float(override_qty), str(updated_by), str(updated_at), str(version), str(week_start), str(sku_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def delete_sku_consensus_override(
+    conn: sqlite3.Connection,
+    *,
+    version: str,
+    week_start: str,
+    sku_id: str,
+) -> int:
+    cur = conn.execute(
+        "DELETE FROM sku_consensus_overrides WHERE version = ? AND week_start = ? AND sku_id = ?",
+        (str(version), str(week_start), str(sku_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def delete_future_sku_consensus_overrides(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    from_week_start: str,
+) -> int:
+    cur = conn.execute(
+        "DELETE FROM sku_consensus_overrides WHERE sku_id = ? AND week_start >= ?",
+        (str(sku_id), str(from_week_start)),
+    )
+    return int(cur.rowcount or 0)
+
+
+# ── 13. sku_model_selection (Wave 11) ────────────────────────────────────────
+
+
+def upsert_sku_model_selection_full(conn: sqlite3.Connection, row: Mapping[str, Any]) -> None:
+    cols = (
+        "sku_id", "sku_name", "selected_model", "wape_baseline", "wape_with_events", "fva", "mae",
+        "runner_up_model", "runner_up_wape", "selection_reason", "history_weeks",
+        "bias_baseline", "bias_with_events", "degrade_note", "notes",
+    )
+    ph = ", ".join("?" for _ in cols)
+    upd = ", ".join(f"{c}=excluded.{c}" for c in cols if c != "sku_id")
+    conn.execute(
+        f"INSERT INTO sku_model_selection ({', '.join(cols)}) VALUES ({ph}) ON CONFLICT(sku_id) DO UPDATE SET {upd}",
+        tuple(row[c] for c in cols),
+    )
+
+
+def insert_sku_model_selection_override(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    selected_model: str,
+    runner_up_model: str,
+    selection_reason: str,
+    history_weeks: int,
+    notes: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO sku_model_selection (sku_id, selected_model, runner_up_model, selection_reason, history_weeks, notes) VALUES (?,?,?,?,?,?)",
+        (str(sku_id), str(selected_model), str(runner_up_model), str(selection_reason), int(history_weeks), str(notes)),
+    )
+
+
+def update_sku_model_selection_override(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    selected_model: str,
+    selection_reason: str,
+    notes: str,
+) -> int:
+    cur = conn.execute(
+        "UPDATE sku_model_selection SET selected_model = ?, selection_reason = ?, notes = ? WHERE sku_id = ?",
+        (str(selected_model), str(selection_reason), str(notes), str(sku_id)),
+    )
+    return int(cur.rowcount or 0)

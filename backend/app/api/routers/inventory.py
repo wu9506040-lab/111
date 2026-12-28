@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
-from pydantic import BaseModel, Field
 
 from backend.app.api.auth_guard import (
     ROLE_EXEC_WRITE,
@@ -19,23 +18,12 @@ from backend.app.services import core_loop, execution
 
 router = APIRouter()
 
-class ExecutionFeedbackReq(BaseModel):
-    cause_code: str
-    actor: str = "生产主管"
-
-
-class WorkOrderReportReq(BaseModel):
-    mo_id: str
-    actual_qty: float = Field(..., ge=0)
-    actual_hours: float = Field(..., ge=0)
-    dev_cause: str = "正常"
-    actor: str = "车间班长"
-
-
-class MesRateCalibrateReq(BaseModel):
-    line_code: str
-    new_net_rate: float | None = None
-    actor: str = "生产主管"
+from backend.app.api.routers.inventory_schemas import (
+    ExecutionFeedbackReq,
+    MesRateCalibrateReq,
+    MrpReleaseReq,
+    WorkOrderReportReq,
+)
 
 
 @router.get("/execution/overview")
@@ -469,11 +457,6 @@ def api_inventory_truth_near_expiry_scan(
                 actor=str(p.get("actor") or _user.get("display_name") or "临期闭环引擎"),
             )
         )
-
-
-class MrpReleaseReq(BaseModel):
-    items: list[dict[str, Any]]
-    actor: str = "物控计划员"
 
 
 @router.get("/mrp/time-phased")

@@ -7,6 +7,7 @@ import logging
 from datetime import date, timedelta
 import math
 import sqlite3
+from backend.app.db.repositories import mfg_engineering_repo
 import time
 from typing import Any
 
@@ -62,13 +63,15 @@ def ensure_routing_and_matrix_seeded(conn: sqlite3.Connection, *, force_demo_see
         existing_ro = int(conn.execute("SELECT COUNT(*) FROM routing_operations").fetchone()[0] or 0)
         if existing_ro == 0:
             for sku_id, seq, name, lc, rate, wait_h, notes in DEFAULT_ROUTING_OPS:
-                conn.execute(
-                    """
-                    INSERT OR IGNORE INTO routing_operations
-                    (sku_id, op_seq, op_name, line_code, std_rate, wait_after_hours, notes)
-                    VALUES (?,?,?,?,?,?,?)
-                    """,
-                    (sku_id, seq, name, lc, rate, wait_h, notes),
+                mfg_engineering_repo.insert_routing_op_if_absent(
+                    conn,
+                    sku_id=sku_id,
+                    op_seq=seq,
+                    op_name=name,
+                    line_code=lc,
+                    std_rate=rate,
+                    wait_after_hours=wait_h,
+                    notes=notes,
                 )
     pack = industry_packs.get_active_pack(conn)
     co_rows = pack.get("default_asym_changeovers") or []

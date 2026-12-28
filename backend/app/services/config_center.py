@@ -17,6 +17,7 @@ import re
 import sqlite3
 from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import demand_forecast_repo, sku_repo
+from backend.app.db.repositories import mfg_engineering_repo
 from datetime import date, timedelta
 from typing import Any
 
@@ -111,11 +112,13 @@ def ensure_config_center_schema(conn: sqlite3.Connection) -> None:
 
     # 换线矩阵补充 CIP 深洗标准行（与规则同源）
     try:
-        if conn.execute("SELECT 1 FROM changeover_matrix WHERE scenario = '过敏原 CIP 深洗'").fetchone() is None:
-            conn.execute(
-                "INSERT INTO changeover_matrix (scenario, duration_min, description, applicable) VALUES (?,?,?,?)",
-                ("过敏原 CIP 深洗", 45.0, "坚果/乳制品/过敏原交叉换产深度清洗（CIP）", "涉及过敏原或跨大类换产"),
-            )
+        mfg_engineering_repo.ensure_changeover_scenario(
+            conn,
+            scenario="过敏原 CIP 深洗",
+            duration_min=45.0,
+            description="坚果/乳制品/过敏原交叉换产深度清洗（CIP）",
+            applicable="涉及过敏原或跨大类换产",
+        )
     except Exception as exc:
         _LOG.warning("ensure_config_center_schema changeover_matrix seed skipped: %s", exc)
 
@@ -719,22 +722,19 @@ def save_changeover_matrix(conn: sqlite3.Connection, payload: dict[str, Any], ac
     if payload.get("delete"):
         if existing is None:
             raise ValueError(f"未找到换线场景：{scenario}")
-        conn.execute("DELETE FROM changeover_matrix WHERE scenario = ?", (scenario,))
+        mfg_engineering_repo.delete_changeover_scenario(conn, scenario)
         append_audit(conn, actor=actor, action_type="删除换线矩阵行", target_obj=scenario, before_val=f"{existing['duration_min']} 分钟", after_val="已删除", approval_status="已生效", notes="换线矩阵维护")
         _invalidate_plan(conn)
         return {"deleted": scenario}
-    if existing is None:
-        conn.execute(
-            "INSERT INTO changeover_matrix (scenario, duration_min, description, applicable) VALUES (?,?,?,?)",
-            (scenario, round(dur, 1), desc, applicable),
-        )
-        before = "—"
-    else:
-        conn.execute(
-            "UPDATE changeover_matrix SET duration_min=?, description=?, applicable=? WHERE scenario=?",
-            (round(dur, 1), desc or existing["description"], applicable or existing["applicable"], scenario),
-        )
-        before = f"{existing['duration_min']} 分钟"
+    mfg_engineering_repo.upsert_changeover_scenario(
+        conn,
+        scenario=scenario,
+        duration_min=round(dur, 1),
+        description=desc if existing is None else (desc or existing["description"]),
+        applicable=applicable if existing is None else (applicable or existing["applicable"]),
+        exists=(existing is not None),
+    )
+    before = "—" if existing is None else f"{existing['duration_min']} 分钟"
     append_audit(conn, actor=actor, action_type="维护换线/CIP矩阵", target_obj=scenario, before_val=before, after_val=f"{dur:g} 分钟", approval_status="已生效", notes="换线/CIP 矩阵与排程换线工时即时生效")
     _sync_policy_from_matrix(conn, scenario, dur, actor)
     _invalidate_plan(conn)
@@ -941,14 +941,12 @@ def update_process_efficiency(
         mat_f = max(0.25, float(r["sku_maturity_factor"] or 1.0))
         calc_net = rate_resolver.calc_three_tier_rate(new_base, new_peff, leff, mat_f)
         new_sum += calc_net
-        conn.execute(
-            "UPDATE sku_line_rates SET net_rate = ?, updated_at = ? WHERE sku_id = ? AND line_code = ?",
-            (calc_net, ts, str(r["sku_id"]), str(r["line_code"])),
+        mfg_engineering_repo.update_sku_line_rate_net(
+            conn, str(r["sku_id"]), str(r["line_code"]), net_rate=calc_net, updated_at=ts
         )
         if table_exists(conn, "routing_operations"):
-            conn.execute(
-                "UPDATE routing_operations SET std_rate = ? WHERE sku_id = ? AND line_code = ?",
-                (round(calc_net / 0.95, 1), str(r["sku_id"]), str(r["line_code"])),
+            mfg_engineering_repo.update_routing_std_rate(
+                conn, str(r["sku_id"]), str(r["line_code"]), round(calc_net / 0.95, 1)
             )
         updated_cnt += 1
 
@@ -1082,32 +1080,22 @@ def upsert_sku_line_rate(
     enabled_int = 1 if bool(is_enabled) else 0
     ts = now_iso()
 
-    if primary_int == 1:
-        conn.execute("UPDATE sku_line_rates SET is_primary = 0 WHERE sku_id = ? AND line_code != ?", (sid, lc))
-
-    conn.execute(
-        """
-        INSERT INTO sku_line_rates
-        (sku_id, line_code, net_rate, eff_factor, is_primary, is_enabled, process_code, sku_maturity_factor, manual_rate_override, updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(sku_id, line_code) DO UPDATE SET
-            net_rate=excluded.net_rate,
-            eff_factor=excluded.eff_factor,
-            is_primary=excluded.is_primary,
-            is_enabled=excluded.is_enabled,
-            process_code=excluded.process_code,
-            sku_maturity_factor=excluded.sku_maturity_factor,
-            manual_rate_override=excluded.manual_rate_override,
-            updated_at=excluded.updated_at
-        """,
-        (sid, lc, rate_val, eff_val, primary_int, enabled_int, pcode, mat_val, override_int, ts),
+    mfg_engineering_repo.upsert_sku_line_rate_full(
+        conn,
+        sku_id=sid,
+        line_code=lc,
+        net_rate=rate_val,
+        eff_factor=eff_val,
+        is_primary=primary_int,
+        is_enabled=enabled_int,
+        process_code=pcode,
+        sku_maturity_factor=mat_val,
+        manual_rate_override=override_int,
+        updated_at=ts,
     )
     if primary_int == 1 and table_exists(conn, "routing_operations"):
         std_r = round(rate_val / max(0.5, float(line_row["eff_ratio"] or 0.95)), 1)
-        conn.execute(
-            "UPDATE routing_operations SET std_rate = ? WHERE sku_id = ? AND line_code = ?",
-            (std_r, sid, lc),
-        )
+        mfg_engineering_repo.update_routing_std_rate(conn, sid, lc, std_r)
 
     before_txt = (
         f"{existing['net_rate']}箱/h · 启用={bool(existing['is_enabled'])}"

@@ -6,6 +6,7 @@ import logging
 import re
 import sqlite3
 from backend.app.db.repositories import capacity_repo
+from backend.app.db.repositories import mfg_engineering_repo
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -442,9 +443,8 @@ def _compute_cockpit_overview(
             touched_lines: set[str] = set()
             for br in bad_rates:
                 base_r = round(float(br["line_base_rate"] or 100.0) * 0.98, 2)
-                conn.execute(
-                    "UPDATE sku_line_rates SET net_rate = ?, eff_factor = 0.98 WHERE sku_id = ? AND line_code = ?",
-                    (base_r, str(br["sku_id"]), str(br["line_code"])),
+                mfg_engineering_repo.update_sku_line_rate_net(
+                    conn, str(br["sku_id"]), str(br["line_code"]), net_rate=base_r, eff_factor=0.98
                 )
                 touched_lines.add(str(br["line_code"]))
             for tlc in touched_lines:

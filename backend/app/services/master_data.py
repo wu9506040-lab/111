@@ -13,6 +13,7 @@ from __future__ import annotations
 import sqlite3
 from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import sku_repo
+from backend.app.db.repositories import mfg_engineering_repo
 from typing import Any
 
 from backend.app.db.cache import bump_write_version
@@ -326,28 +327,16 @@ def upsert_material(conn: sqlite3.Connection, data: dict[str, Any], *, actor: st
     if not mid or not mn:
         raise ValueError("material_id 与 material_name 均为必填")
     existed = conn.execute("SELECT 1 FROM materials WHERE material_id = ?", (mid,)).fetchone()
-    conn.execute(
-        """
-        INSERT INTO materials (material_id, material_name, unit, supplier, lead_time_days, safety_stock, moq, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(material_id) DO UPDATE SET
-            material_name = excluded.material_name,
-            unit = excluded.unit,
-            supplier = excluded.supplier,
-            lead_time_days = excluded.lead_time_days,
-            safety_stock = excluded.safety_stock,
-            moq = excluded.moq,
-            notes = excluded.notes
-        """,
-        (
-            mid, mn,
-            str(data.get("unit") or "kg").strip(),
-            str(data.get("supplier") or "").strip(),
-            int(data.get("lead_time_days") if data.get("lead_time_days") is not None else 7),
-            float(data.get("safety_stock") if data.get("safety_stock") is not None else 0.0),
-            float(data.get("moq") if data.get("moq") is not None else 0.0),
-            str(data.get("notes") or "").strip(),
-        ),
+    mfg_engineering_repo.upsert_material_master(
+        conn,
+        material_id=mid,
+        material_name=mn,
+        unit=str(data.get("unit") or "kg").strip(),
+        supplier=str(data.get("supplier") or "").strip(),
+        lead_time_days=int(data.get("lead_time_days") if data.get("lead_time_days") is not None else 7),
+        safety_stock=float(data.get("safety_stock") if data.get("safety_stock") is not None else 0.0),
+        moq=float(data.get("moq") if data.get("moq") is not None else 0.0),
+        notes=str(data.get("notes") or "").strip(),
     )
     try:
         has_wo = conn.execute("SELECT 1 FROM work_orders LIMIT 1").fetchone()
@@ -369,7 +358,7 @@ def delete_material(conn: sqlite3.Connection, material_id: str, *, actor: str = 
     mid = str(material_id or "").strip()
     if not conn.execute("SELECT 1 FROM materials WHERE material_id = ?", (mid,)).fetchone():
         raise ValueError(f"物料 {mid} 不存在")
-    conn.execute("DELETE FROM materials WHERE material_id = ?", (mid,))
+    mfg_engineering_repo.delete_material(conn, mid)
     bump_write_version(conn)
     append_audit(conn, actor=actor, action_type="删除物料", target_obj=mid, before_val=mid, after_val="已删除", approval_status="已生效", notes="WP-D5 主数据 CRUD")
     return {"deleted": True, "material_id": mid}
@@ -398,26 +387,16 @@ def upsert_bom_item(conn: sqlite3.Connection, data: dict[str, Any], *, actor: st
     usage = float(data.get("usage_per_unit") if data.get("usage_per_unit") is not None else (data.get("qty_per_unit") or 0.0))
     if usage <= 0:
         raise ValueError("usage_per_unit 必须大于 0")
-    conn.execute(
-        """
-        INSERT INTO bom_items (sku_id, sku_name, material_id, material_name, unit, usage_per_unit, scrap_rate, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(sku_id, material_id) DO UPDATE SET
-            sku_name = excluded.sku_name,
-            material_name = excluded.material_name,
-            unit = excluded.unit,
-            usage_per_unit = excluded.usage_per_unit,
-            scrap_rate = excluded.scrap_rate,
-            notes = excluded.notes
-        """,
-        (
-            sid, str(srow["sku_name"]),
-            mid, str(mrow["material_name"]),
-            str(data.get("unit") or mrow["unit"] or "").strip(),
-            usage,
-            float(data.get("scrap_rate") if data.get("scrap_rate") is not None else 0.0),
-            str(data.get("notes") or "").strip(),
-        ),
+    mfg_engineering_repo.upsert_bom_item_master(
+        conn,
+        sku_id=sid,
+        sku_name=str(srow["sku_name"]),
+        material_id=mid,
+        material_name=str(mrow["material_name"]),
+        unit=str(data.get("unit") or mrow["unit"] or "").strip(),
+        usage_per_unit=usage,
+        scrap_rate=float(data.get("scrap_rate") if data.get("scrap_rate") is not None else 0.0),
+        notes=str(data.get("notes") or "").strip(),
     )
     bump_write_version(conn)
     append_audit(
@@ -428,7 +407,7 @@ def upsert_bom_item(conn: sqlite3.Connection, data: dict[str, Any], *, actor: st
 
 
 def delete_bom_item(conn: sqlite3.Connection, sku_id: str, material_id: str, *, actor: str = "数据管理员") -> dict[str, Any]:
-    conn.execute("DELETE FROM bom_items WHERE sku_id = ? AND material_id = ?", (sku_id, material_id))
+    mfg_engineering_repo.delete_bom_item(conn, sku_id, material_id)
     bump_write_version(conn)
     append_audit(conn, actor=actor, action_type="删除BOM", target_obj=f"{sku_id}->{material_id}", before_val="", after_val="已删除", approval_status="已生效", notes="WP-D5 主数据 CRUD")
     return {"deleted": True, "sku_id": sku_id, "material_id": material_id}

@@ -1,0 +1,514 @@
+"""制造工程与配方主数据五表（materials / bom_items / sku_line_rates / routing_operations / changeover_matrix）唯一写入仓储。
+
+Wave 7 限界上下文收口：
+消除全部业务服务对物料主数据、多级 BOM、SKU×产线工艺节拍、工艺路线工序、换线/CIP 矩阵的散落直写，
+提供带列名白名单校验、主产线排他维护与原子替换的统一仓储入口。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any, Mapping, Sequence
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+# ── 1. materials ─────────────────────────────────────────────────────────────
+
+
+def ensure_material_placeholder(
+    conn: sqlite3.Connection,
+    *,
+    material_id: str,
+    material_name: str,
+    unit: str,
+    supplier: str = "待补全",
+    lead_time_days: int = 7,
+) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO materials (material_id, material_name, unit, supplier, lead_time_days) VALUES (?,?,?,?,?)",
+        (str(material_id), str(material_name), str(unit), str(supplier), int(lead_time_days)),
+    )
+
+
+def upsert_material_from_ingestion(
+    conn: sqlite3.Connection,
+    *,
+    material_id: str,
+    material_name: str,
+    unit: str,
+    supplier: str,
+    lead_time_days: int,
+    safety_stock: float,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO materials (material_id, material_name, unit, supplier, lead_time_days, safety_stock)
+        VALUES (?,?,?,?,?,?)
+        ON CONFLICT(material_id) DO UPDATE SET
+            material_name = excluded.material_name,
+            unit = excluded.unit,
+            supplier = COALESCE(NULLIF(excluded.supplier, ''), materials.supplier),
+            lead_time_days = excluded.lead_time_days,
+            safety_stock = excluded.safety_stock
+        """,
+        (str(material_id), str(material_name), str(unit), str(supplier), int(lead_time_days), float(safety_stock)),
+    )
+
+
+def upsert_material_master(
+    conn: sqlite3.Connection,
+    *,
+    material_id: str,
+    material_name: str,
+    unit: str,
+    supplier: str,
+    lead_time_days: int,
+    safety_stock: float,
+    moq: float,
+    notes: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO materials (material_id, material_name, unit, supplier, lead_time_days, safety_stock, moq, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(material_id) DO UPDATE SET
+            material_name = excluded.material_name,
+            unit = excluded.unit,
+            supplier = excluded.supplier,
+            lead_time_days = excluded.lead_time_days,
+            safety_stock = excluded.safety_stock,
+            moq = excluded.moq,
+            notes = excluded.notes
+        """,
+        (
+            str(material_id),
+            str(material_name),
+            str(unit),
+            str(supplier),
+            int(lead_time_days),
+            float(safety_stock),
+            float(moq),
+            str(notes),
+        ),
+    )
+
+
+def delete_material(conn: sqlite3.Connection, material_id: str) -> None:
+    conn.execute("DELETE FROM materials WHERE material_id = ?", (str(material_id),))
+
+
+# ── 2. bom_items ─────────────────────────────────────────────────────────────
+
+
+def clone_bom_for_new_sku(
+    conn: sqlite3.Connection,
+    *,
+    source_sku_id: str,
+    target_sku_id: str,
+    target_sku_name: str,
+) -> int:
+    valid_cols = _table_columns(conn, "bom_items") - {"id"}
+    boms = conn.execute("SELECT * FROM bom_items WHERE sku_id = ?", (str(source_sku_id),)).fetchall()
+    copied = 0
+    for b in boms:
+        cols = [k for k in b.keys() if k in valid_cols]
+        vals = [
+            str(target_sku_id) if c == "sku_id" else (str(target_sku_name) if c == "sku_name" else b[c])
+            for c in cols
+        ]
+        conn.execute(
+            f"INSERT INTO bom_items ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+            vals,
+        )
+        copied += 1
+    return copied
+
+
+def replace_sku_bom(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    sku_name: str,
+    items: Sequence[Mapping[str, Any]],
+) -> None:
+    sid = str(sku_id)
+    conn.execute("DELETE FROM bom_items WHERE sku_id = ?", (sid,))
+    for it in items:
+        conn.execute(
+            """
+            INSERT INTO bom_items
+            (sku_id, sku_name, material_id, material_name, unit, usage_per_unit, notes, parent_code, child_type, stage_name)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                sid,
+                str(sku_name),
+                str(it["material_id"]),
+                str(it["material_name"]),
+                str(it["unit"]),
+                float(it["usage_per_unit"]),
+                f"V8 BOM 配置（{it['child_type']}）",
+                str(it.get("parent_code") or ""),
+                str(it.get("child_type") or ""),
+                str(it.get("stage_name") or ""),
+            ),
+        )
+
+
+def upsert_bom_item_from_ingestion(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    sku_name: str,
+    material_id: str,
+    material_name: str,
+    unit: str,
+    usage_per_unit: float,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO bom_items (sku_id, sku_name, material_id, material_name, unit, usage_per_unit)
+        VALUES (?,?,?,?,?,?)
+        ON CONFLICT(sku_id, material_id) DO UPDATE SET
+            sku_name=excluded.sku_name,
+            material_name=excluded.material_name,
+            unit=excluded.unit,
+            usage_per_unit=excluded.usage_per_unit
+        """,
+        (str(sku_id), str(sku_name), str(material_id), str(material_name), str(unit), float(usage_per_unit)),
+    )
+
+
+def upsert_bom_item_master(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    sku_name: str,
+    material_id: str,
+    material_name: str,
+    unit: str,
+    usage_per_unit: float,
+    scrap_rate: float,
+    notes: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO bom_items (sku_id, sku_name, material_id, material_name, unit, usage_per_unit, scrap_rate, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(sku_id, material_id) DO UPDATE SET
+            sku_name = excluded.sku_name,
+            material_name = excluded.material_name,
+            unit = excluded.unit,
+            usage_per_unit = excluded.usage_per_unit,
+            scrap_rate = excluded.scrap_rate,
+            notes = excluded.notes
+        """,
+        (
+            str(sku_id),
+            str(sku_name),
+            str(material_id),
+            str(material_name),
+            str(unit),
+            float(usage_per_unit),
+            float(scrap_rate),
+            str(notes),
+        ),
+    )
+
+
+def delete_bom_item(conn: sqlite3.Connection, sku_id: str, material_id: str) -> None:
+    conn.execute(
+        "DELETE FROM bom_items WHERE sku_id = ? AND material_id = ?",
+        (str(sku_id), str(material_id)),
+    )
+
+
+# ── 3. sku_line_rates ────────────────────────────────────────────────────────
+
+
+def clear_primary_line_for_sku(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    *,
+    exclude_line_code: str | None = None,
+) -> None:
+    if exclude_line_code is not None:
+        conn.execute(
+            "UPDATE sku_line_rates SET is_primary = 0 WHERE sku_id = ? AND line_code != ?",
+            (str(sku_id), str(exclude_line_code)),
+        )
+    else:
+        conn.execute("UPDATE sku_line_rates SET is_primary = 0 WHERE sku_id = ?", (str(sku_id),))
+
+
+def upsert_sku_line_rate_basic(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    line_code: str,
+    net_rate: float,
+    eff_factor: float,
+    is_primary: int,
+    updated_at: str,
+    is_enabled: int | None = None,
+) -> None:
+    if is_enabled is not None:
+        conn.execute(
+            """
+            INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, is_enabled, updated_at)
+            VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(sku_id, line_code) DO UPDATE SET
+                net_rate=excluded.net_rate,
+                eff_factor=excluded.eff_factor,
+                is_enabled=excluded.is_enabled,
+                updated_at=excluded.updated_at
+            """,
+            (
+                str(sku_id),
+                str(line_code),
+                float(net_rate),
+                float(eff_factor),
+                int(is_primary),
+                int(is_enabled),
+                str(updated_at),
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
+            VALUES (?,?,?,?,?,?)
+            ON CONFLICT(sku_id, line_code) DO UPDATE SET
+                net_rate=excluded.net_rate,
+                eff_factor=excluded.eff_factor,
+                is_primary=excluded.is_primary,
+                updated_at=excluded.updated_at
+            """,
+            (
+                str(sku_id),
+                str(line_code),
+                float(net_rate),
+                float(eff_factor),
+                int(is_primary),
+                str(updated_at),
+            ),
+        )
+
+
+def upsert_sku_line_rate_full(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    line_code: str,
+    net_rate: float,
+    eff_factor: float,
+    is_primary: int,
+    is_enabled: int,
+    process_code: str,
+    sku_maturity_factor: float,
+    manual_rate_override: int,
+    updated_at: str,
+) -> None:
+    if int(is_primary) == 1:
+        clear_primary_line_for_sku(conn, sku_id, exclude_line_code=line_code)
+    conn.execute(
+        """
+        INSERT INTO sku_line_rates
+        (sku_id, line_code, net_rate, eff_factor, is_primary, is_enabled, process_code, sku_maturity_factor, manual_rate_override, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(sku_id, line_code) DO UPDATE SET
+            net_rate=excluded.net_rate,
+            eff_factor=excluded.eff_factor,
+            is_primary=excluded.is_primary,
+            is_enabled=excluded.is_enabled,
+            process_code=excluded.process_code,
+            sku_maturity_factor=excluded.sku_maturity_factor,
+            manual_rate_override=excluded.manual_rate_override,
+            updated_at=excluded.updated_at
+        """,
+        (
+            str(sku_id),
+            str(line_code),
+            float(net_rate),
+            float(eff_factor),
+            int(is_primary),
+            int(is_enabled),
+            str(process_code),
+            float(sku_maturity_factor),
+            int(manual_rate_override),
+            str(updated_at),
+        ),
+    )
+
+
+def update_sku_line_rate_net(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    line_code: str,
+    *,
+    net_rate: float,
+    eff_factor: float | None = None,
+    updated_at: str | None = None,
+) -> None:
+    if eff_factor is not None:
+        conn.execute(
+            "UPDATE sku_line_rates SET net_rate = ?, eff_factor = ? WHERE sku_id = ? AND line_code = ?",
+            (float(net_rate), float(eff_factor), str(sku_id), str(line_code)),
+        )
+    elif updated_at is not None:
+        conn.execute(
+            "UPDATE sku_line_rates SET net_rate = ?, updated_at = ? WHERE sku_id = ? AND line_code = ?",
+            (float(net_rate), str(updated_at), str(sku_id), str(line_code)),
+        )
+    else:
+        conn.execute(
+            "UPDATE sku_line_rates SET net_rate = ? WHERE sku_id = ? AND line_code = ?",
+            (float(net_rate), str(sku_id), str(line_code)),
+        )
+
+
+# ── 4. routing_operations ────────────────────────────────────────────────────
+
+
+def insert_routing_op_if_absent(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    op_seq: int,
+    op_name: str,
+    line_code: str,
+    std_rate: float,
+    wait_after_hours: float,
+    notes: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO routing_operations
+        (sku_id, op_seq, op_name, line_code, std_rate, wait_after_hours, notes)
+        VALUES (?,?,?,?,?,?,?)
+        """,
+        (str(sku_id), int(op_seq), str(op_name), str(line_code), float(std_rate), float(wait_after_hours), str(notes)),
+    )
+
+
+def insert_default_routing_op(
+    conn: sqlite3.Connection,
+    *,
+    sku_id: str,
+    op_name: str,
+    line_code: str,
+    std_rate: float,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO routing_operations
+        (sku_id, op_seq, op_name, line_code, std_rate, wait_after_hours, notes, station_count, aux_resource,
+         max_wait_hours, crew_count, mold_count, is_primary)
+        VALUES (?,?,?,?,?,0,'默认工艺路线（可在核心配置中心调整多工序/主备线/节拍）',1,'',0,0,0,1)
+        """,
+        (str(sku_id), 1, str(op_name), str(line_code), float(std_rate)),
+    )
+
+
+def replace_sku_routing_ops(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    ops: Sequence[Mapping[str, Any]],
+) -> None:
+    sid = str(sku_id)
+    conn.execute("DELETE FROM routing_operations WHERE sku_id = ?", (sid,))
+    for idx, op in enumerate(ops, start=1):
+        conn.execute(
+            """
+            INSERT INTO routing_operations
+            (sku_id, op_seq, op_name, line_code, std_rate, wait_after_hours, notes, station_count, aux_resource,
+             max_wait_hours, crew_count, mold_count, is_primary)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                sid,
+                int(op.get("op_seq") or idx),
+                str(op.get("op_name") or f"工序{idx}"),
+                str(op.get("line_code")).strip(),
+                round(float(op["std_rate"]), 2),
+                round(float(op.get("wait_after_hours") or 0.0), 2),
+                str(op.get("notes") or ""),
+                int(op.get("station_count") or 1),
+                str(op.get("aux_resource") or ""),
+                round(float(op.get("max_wait_hours") or 0.0), 2),
+                int(op.get("crew_count") or 0),
+                int(op.get("mold_count") or 0),
+                1 if op.get("is_primary", True) else 0,
+            ),
+        )
+
+
+def update_routing_std_rate(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    line_code: str,
+    std_rate: float,
+) -> None:
+    conn.execute(
+        "UPDATE routing_operations SET std_rate = ? WHERE sku_id = ? AND line_code = ?",
+        (float(std_rate), str(sku_id), str(line_code)),
+    )
+
+
+# ── 5. changeover_matrix ─────────────────────────────────────────────────────
+
+
+def ensure_changeover_scenario(
+    conn: sqlite3.Connection,
+    *,
+    scenario: str,
+    duration_min: float,
+    description: str,
+    applicable: str,
+) -> bool:
+    if conn.execute("SELECT 1 FROM changeover_matrix WHERE scenario = ?", (str(scenario),)).fetchone() is not None:
+        return False
+    conn.execute(
+        "INSERT INTO changeover_matrix (scenario, duration_min, description, applicable) VALUES (?,?,?,?)",
+        (str(scenario), float(duration_min), str(description), str(applicable)),
+    )
+    return True
+
+
+def upsert_changeover_scenario(
+    conn: sqlite3.Connection,
+    *,
+    scenario: str,
+    duration_min: float,
+    description: str,
+    applicable: str,
+    exists: bool,
+) -> None:
+    if not exists:
+        conn.execute(
+            "INSERT INTO changeover_matrix (scenario, duration_min, description, applicable) VALUES (?,?,?,?)",
+            (str(scenario), float(duration_min), str(description), str(applicable)),
+        )
+    else:
+        conn.execute(
+            "UPDATE changeover_matrix SET duration_min=?, description=?, applicable=? WHERE scenario=?",
+            (float(duration_min), str(description), str(applicable), str(scenario)),
+        )
+
+
+def update_changeover_duration(
+    conn: sqlite3.Connection,
+    scenario: str,
+    duration_min: float,
+) -> None:
+    conn.execute(
+        "UPDATE changeover_matrix SET duration_min = ? WHERE scenario = ?",
+        (float(duration_min), str(scenario)),
+    )
+
+
+def delete_changeover_scenario(conn: sqlite3.Connection, scenario: str) -> None:
+    conn.execute("DELETE FROM changeover_matrix WHERE scenario = ?", (str(scenario),))

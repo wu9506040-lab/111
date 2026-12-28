@@ -14,6 +14,7 @@ import math
 import sqlite3
 from backend.app.db.repositories import inventory_repo
 from backend.app.db.repositories import demand_forecast_repo
+from backend.app.db.repositories import mfg_engineering_repo
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -209,14 +210,12 @@ def _ensure_default_routes(conn: sqlite3.Connection) -> int:
             rate = float(rates[(sid, lc)].get("net_rate") or 0.0)
         if rate <= 0:
             rate = float(lines[lc].get("net_rate") or 60.0)
-        conn.execute(
-            """
-            INSERT INTO routing_operations
-            (sku_id, op_seq, op_name, line_code, std_rate, wait_after_hours, notes, station_count, aux_resource,
-             max_wait_hours, crew_count, mold_count, is_primary)
-            VALUES (?,?,?,?,?,0,'默认工艺路线（可在核心配置中心调整多工序/主备线/节拍）',1,'',0,0,0,1)
-            """,
-            (sid, 1, f"{s['category'] or '通用'}标准工序", lc, round(max(1.0, rate), 2)),
+        mfg_engineering_repo.insert_default_routing_op(
+            conn,
+            sku_id=sid,
+            op_name=f"{s['category'] or '通用'}标准工序",
+            line_code=lc,
+            std_rate=round(max(1.0, rate), 2),
         )
         created += 1
     return created
@@ -449,28 +448,10 @@ def upsert_sku_routing(conn: sqlite3.Connection, sku_id: str, payload: dict[str,
 
     # 先清后插（同一 SKU 路线整体替换）
     old_rows = [dict(r) for r in conn.execute("SELECT * FROM routing_operations WHERE sku_id = ? ORDER BY op_seq", (sid,)).fetchall()]
-    conn.execute("DELETE FROM routing_operations WHERE sku_id = ?", (sid,))
-    for idx, op in enumerate(ops, start=1):
-        conn.execute(
-            """
-            INSERT INTO routing_operations
-            (sku_id, op_seq, op_name, line_code, std_rate, wait_after_hours, notes, station_count, aux_resource,
-             max_wait_hours, crew_count, mold_count, is_primary)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                sid, int(op.get("op_seq") or idx), str(op.get("op_name") or f"工序{idx}"),
-                str(op.get("line_code")).strip(), round(float(op["std_rate"]), 2),
-                round(float(op.get("wait_after_hours") or 0.0), 2), str(op.get("notes") or ""),
-                int(op.get("station_count") or 1), str(op.get("aux_resource") or ""),
-                round(float(op.get("max_wait_hours") or 0.0), 2),
-                int(op.get("crew_count") or 0), int(op.get("mold_count") or 0),
-                1 if op.get("is_primary", True) else 0,
-            ),
-        )
+    mfg_engineering_repo.replace_sku_routing_ops(conn, sid, ops)
     # 主/备产线节拍矩阵同步：末道工序为成品主产线，其它工序产线记录备选节拍
     last_line = str(ops[-1].get("line_code")).strip()
-    conn.execute("UPDATE sku_line_rates SET is_primary = 0 WHERE sku_id = ?", (sid,))
+    mfg_engineering_repo.clear_primary_line_for_sku(conn, sid)
     seen_lines: set[str] = set()
     for op in reversed(ops):
         lc = str(op.get("line_code")).strip()
@@ -479,15 +460,14 @@ def upsert_sku_routing(conn: sqlite3.Connection, sku_id: str, payload: dict[str,
         seen_lines.add(lc)
         is_primary = 1 if lc == last_line else 0
         rate = round(float(op["std_rate"]), 2)
-        conn.execute(
-            """
-            INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
-            VALUES (?,?,?,?,?,?)
-            ON CONFLICT(sku_id, line_code) DO UPDATE SET
-                net_rate=excluded.net_rate, eff_factor=excluded.eff_factor,
-                is_primary=excluded.is_primary, updated_at=excluded.updated_at
-            """,
-            (sid, lc, rate, 0.95, is_primary, now_iso()),
+        mfg_engineering_repo.upsert_sku_line_rate_basic(
+            conn,
+            sku_id=sid,
+            line_code=lc,
+            net_rate=rate,
+            eff_factor=0.95,
+            is_primary=is_primary,
+            updated_at=now_iso(),
         )
     # 主备产线：显式 backup_lines 以非主产线 0.88x 效率写入 SKU×产线节拍矩阵
     for bl in payload.get("backup_lines") or []:
@@ -496,13 +476,14 @@ def upsert_sku_routing(conn: sqlite3.Connection, sku_id: str, payload: dict[str,
             continue
         lrow = conn.execute("SELECT net_rate FROM production_lines WHERE line_code = ?", (blc,)).fetchone()
         brate = float(bl.get("net_rate") if isinstance(bl, dict) and bl.get("net_rate") else (float(lrow["net_rate"] or 60.0) * 0.88 if lrow else 52.8))
-        conn.execute(
-            """
-            INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, updated_at)
-            VALUES (?,?,?,?,0,?)
-            ON CONFLICT(sku_id, line_code) DO UPDATE SET net_rate=excluded.net_rate, eff_factor=excluded.eff_factor, is_primary=0, updated_at=excluded.updated_at
-            """,
-            (sid, blc, round(max(1.0, brate), 2), 0.88, now_iso()),
+        mfg_engineering_repo.upsert_sku_line_rate_basic(
+            conn,
+            sku_id=sid,
+            line_code=blc,
+            net_rate=round(max(1.0, brate), 2),
+            eff_factor=0.88,
+            is_primary=0,
+            updated_at=now_iso(),
         )
     # 已生成但未完工的工单按新路线重算工时，排程立即响应
     line_rate_map = {str(op.get("line_code")).strip(): float(op["std_rate"]) for op in ops}
@@ -597,25 +578,15 @@ def upsert_bom_config(conn: sqlite3.Connection, sku_id: str, payload: dict[str, 
                 "parent_code": str(it.get("parent_code") or "").strip(),
             }
         )
-    conn.execute("DELETE FROM bom_items WHERE sku_id = ?", (sid,))
+    mfg_engineering_repo.replace_sku_bom(conn, sku_id=sid, sku_name=_sku_name_for_bom, items=clean)
     for it in clean:
-        conn.execute(
-            """
-            INSERT INTO bom_items
-            (sku_id, sku_name, material_id, material_name, unit, usage_per_unit, notes, parent_code, child_type, stage_name)
-            VALUES (?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                sid, _sku_name_for_bom,
-                it["material_id"], it["material_name"], it["unit"], it["usage_per_unit"],
-                f"V8 BOM 配置（{it['child_type']}）", it["parent_code"], it["child_type"], it["stage_name"],
-            ),
-        )
         if it["child_type"] != "半成品":
             # 原料/包材登记到 materials（库存记录由采购/库存导入维护，不覆盖已有库存）
-            conn.execute(
-                "INSERT INTO materials (material_id, material_name, unit, supplier, lead_time_days) VALUES (?,?,?,'待补全',7) ON CONFLICT DO NOTHING",
-                (it["material_id"], it["material_name"], it["unit"]),
+            mfg_engineering_repo.ensure_material_placeholder(
+                conn,
+                material_id=it["material_id"],
+                material_name=it["material_name"],
+                unit=it["unit"],
             )
     from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
     invalidate_active_schedule(conn, reason="core_loop.py")

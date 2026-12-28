@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from backend.app.db.repositories import capacity_repo
+from backend.app.db.repositories import mfg_engineering_repo
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -220,7 +221,7 @@ def apply_execution_feedback(
         row = conn.execute("SELECT duration_min FROM changeover_matrix WHERE scenario = '同品类换 SKU'").fetchone()
         old_v = float(row["duration_min"]) if row else 15.0
         new_v = round(old_v + 5.0, 1)
-        conn.execute("UPDATE changeover_matrix SET duration_min = ? WHERE scenario = '同品类换 SKU'", (new_v,))
+        mfg_engineering_repo.update_changeover_duration(conn, "同品类换 SKU", new_v)
         action_summary = f"同品类换 SKU 标准耗时由 {old_v:.0f} 分钟校准为 {new_v:.0f} 分钟"
     elif cat == "设备":
         # 动态定位达成率最低/设备偏差最大的产线与本周周日作为点检窗口（零硬编码 L4 / 2026-12-13）

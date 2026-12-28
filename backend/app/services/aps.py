@@ -18,6 +18,7 @@ import sqlite3
 from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import inventory_repo, knowledge_rule_repo
 from backend.app.db.repositories import sku_repo
+from backend.app.db.repositories import mfg_engineering_repo
 import time
 from collections import defaultdict
 from datetime import date, timedelta
@@ -4387,17 +4388,12 @@ def create_work_order_or_new_sku(
         )
         # 若指定了相似老品，一键复制其 BOM 配方结构，让新品立刻具备齐套检查能力
         if template:
-            boms = conn.execute("SELECT * FROM bom_items WHERE sku_id = ?", (template["sku_id"],)).fetchall()
-            for b in boms:
-                cols = [k for k in b.keys() if k != "id"]
-                vals = [
-                    resolved_sku_id if c == "sku_id" else (resolved_sku_name if c == "sku_name" else b[c])
-                    for c in cols
-                ]
-                conn.execute(
-                    f"INSERT INTO bom_items ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
-                    vals,
-                )
+            mfg_engineering_repo.clone_bom_for_new_sku(
+                conn,
+                source_sku_id=str(template["sku_id"]),
+                target_sku_id=resolved_sku_id,
+                target_sku_name=resolved_sku_name,
+            )
         created_new_sku = True
     else:
         srow = conn.execute("SELECT * FROM skus WHERE sku_id = ?", (resolved_sku_id,)).fetchone()

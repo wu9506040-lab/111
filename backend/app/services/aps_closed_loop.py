@@ -11,6 +11,7 @@ import re
 import sqlite3
 from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import inventory_repo
+from backend.app.db.repositories import mfg_engineering_repo
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -1519,14 +1520,15 @@ def update_sku_line_rate(
 
     snap_id = _snapshot_before_aps_mutation(conn, f"调整SKU工艺节拍：{sid}@{lc} → {new_rate}箱/h", f"{sid}@{lc}", actor)
     ts = now_iso()
-    conn.execute(
-        """
-        INSERT INTO sku_line_rates (sku_id, line_code, net_rate, eff_factor, is_primary, is_enabled, updated_at)
-        VALUES (?,?,?,?,?,?,?)
-        ON CONFLICT(sku_id, line_code) DO UPDATE SET
-            net_rate=excluded.net_rate, eff_factor=excluded.eff_factor, is_enabled=excluded.is_enabled, updated_at=excluded.updated_at
-        """,
-        (sid, lc, new_rate, new_eff, 1 if str(srow["main_line"]) == lc else 0, eff_enabled, ts),
+    mfg_engineering_repo.upsert_sku_line_rate_basic(
+        conn,
+        sku_id=sid,
+        line_code=lc,
+        net_rate=new_rate,
+        eff_factor=new_eff,
+        is_primary=1 if str(srow["main_line"]) == lc else 0,
+        is_enabled=eff_enabled,
+        updated_at=ts,
     )
 
     wo_rows = conn.execute("SELECT mo_id, plan_qty, plan_hours FROM work_orders WHERE sku_id = ? AND line_code = ?", (sid, lc)).fetchall()

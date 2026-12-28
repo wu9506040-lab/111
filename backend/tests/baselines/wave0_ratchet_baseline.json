@@ -6,8 +6,6 @@
     "audit_logs": 2,
     "auto_plan_schedule": 2,
     "autonomy_policy": 2,
-    "bom_items": 4,
-    "changeover_matrix": 3,
     "cleaning_logs": 3,
     "connector_outbox": 3,
     "customer_shelf_life_rules": 2,
@@ -25,20 +23,17 @@
     "inventory_lots": 2,
     "kb_chunks": 2,
     "material_alternates": 2,
-    "materials": 3,
     "operation_snapshots": 3,
     "pipeline_batches": 2,
     "pipeline_steps": 2,
     "plan_branches": 2,
     "plan_versions": 2,
     "review_todos": 2,
-    "routing_operations": 3,
     "safety_stock_schedules": 2,
     "shifts_calendar": 2,
     "shortage_allocations": 2,
     "sku_changeover_matrix": 3,
     "sku_consensus_overrides": 2,
-    "sku_line_rates": 4,
     "sku_model_selection": 2,
     "sku_unit_conversions": 2,
     "trace_spans": 2,
@@ -178,5 +173,5 @@
       "silent_excepts": 0
     }
   },
-  "base_commit": "2658321fe46c819763b6eceeb7586ff2e7d841f1"
+  "base_commit": "92badd45eeb6e84b134f688fbfce2acb159a3877"
 }

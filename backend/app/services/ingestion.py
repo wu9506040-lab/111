@@ -12,6 +12,7 @@ import re
 import sqlite3
 from backend.app.db.repositories import inventory_repo
 from backend.app.db.repositories import demand_forecast_repo, sku_repo
+from backend.app.db.repositories import mfg_engineering_repo
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -1110,17 +1111,14 @@ def commit_ingestion_job(
                 lead_time_days=lead_days,
                 supplier=supplier,
             )
-            conn.execute(
-                """
-                INSERT INTO materials (material_id, material_name, unit, supplier, lead_time_days, safety_stock)
-                VALUES (?,?,?,?,?,?)
-                ON CONFLICT(material_id) DO UPDATE SET
-                    material_name = excluded.material_name, unit = excluded.unit,
-                    supplier = COALESCE(NULLIF(excluded.supplier, ''), materials.supplier),
-                    lead_time_days = excluded.lead_time_days,
-                    safety_stock = excluded.safety_stock
-                """,
-                (mid, mname, unit_v, supplier, lead_days, round(safety * mult, 1)),
+            mfg_engineering_repo.upsert_material_from_ingestion(
+                conn,
+                material_id=mid,
+                material_name=mname,
+                unit=unit_v,
+                supplier=supplier,
+                lead_time_days=lead_days,
+                safety_stock=round(safety * mult, 1),
             )
             if existed:
                 updated += 1
@@ -1143,17 +1141,18 @@ def commit_ingestion_job(
                 continue
             mname = str(r.get(tgt_to_src.get("material_name", ""), mat_v) or mat_v).strip()
             unit_v = str(r.get(tgt_to_src.get("unit", ""), "kg") or "kg").strip()
-            conn.execute("INSERT OR IGNORE INTO materials (material_id, material_name, unit, supplier, lead_time_days) VALUES (?,?,?,'待补全',7)", (mat_v, mname, unit_v))
+            mfg_engineering_repo.ensure_material_placeholder(
+                conn, material_id=mat_v, material_name=mname, unit=unit_v
+            )
             existed = conn.execute("SELECT 1 FROM bom_items WHERE sku_id = ? AND material_id = ?", (sku_v, mat_v)).fetchone()
-            conn.execute(
-                """
-                INSERT INTO bom_items (sku_id, sku_name, material_id, material_name, unit, usage_per_unit)
-                VALUES (?,?,?,?,?,?)
-                ON CONFLICT(sku_id, material_id) DO UPDATE SET
-                    sku_name=excluded.sku_name, material_name=excluded.material_name,
-                    unit=excluded.unit, usage_per_unit=excluded.usage_per_unit
-                """,
-                (sku_v, sku_v, mat_v, mname, unit_v, round(q * mult, 4)),
+            mfg_engineering_repo.upsert_bom_item_from_ingestion(
+                conn,
+                sku_id=sku_v,
+                sku_name=sku_v,
+                material_id=mat_v,
+                material_name=mname,
+                unit=unit_v,
+                usage_per_unit=round(q * mult, 4),
             )
             if existed:
                 updated += 1

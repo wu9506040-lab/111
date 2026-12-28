@@ -23,6 +23,7 @@ from typing import Any
 
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
+from backend.app.db.repositories import mfg_engineering_repo
 
 DEFAULT_POLICY: dict[str, Any] = {
     "template_code": "fmcg_standard",
@@ -424,8 +425,8 @@ def _sync_downstream_tables(conn: sqlite3.Connection, policy: dict[str, Any], ac
         from backend.app.db.repositories import enterprise_config_repo
         enterprise_config_repo.set_kv(conn, k, v, updated_at=ts[:10])
 
-    conn.execute("UPDATE changeover_matrix SET duration_min = ? WHERE scenario = '同品类换 SKU'", (float(policy.get("standard_changeover_minutes", 15.0)),))
-    conn.execute("UPDATE changeover_matrix SET duration_min = ? WHERE scenario = '过敏原 CIP 深洗'", (float(policy.get("allergen_cip_minutes", 45.0)),))
+    mfg_engineering_repo.update_changeover_duration(conn, "同品类换 SKU", float(policy.get("standard_changeover_minutes", 15.0)))
+    mfg_engineering_repo.update_changeover_duration(conn, "过敏原 CIP 深洗", float(policy.get("allergen_cip_minutes", 45.0)))
     try:
         op_row = conn.execute("SELECT params_json FROM aps_orchestration_operators WHERE op_id = 'op_allergen_cip'").fetchone()
         if op_row:

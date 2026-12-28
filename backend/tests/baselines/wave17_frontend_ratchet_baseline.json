@@ -1,11 +1,11 @@
 {
-  "wave": "Wave 17 - Frontend Engineering Ratchet & API Contract Guard",
+  "wave": "Wave 18 - Frontend Monolith Split (DemandPage + ApsPage) & Ratchet Tightening",
   "max_ts_any_hits": 0,
   "max_unmatched_api_endpoints": 0,
   "new_page_max_lines": 1200,
   "page_line_ceilings": {
-    "ApsPage.tsx": 4971,
-    "DemandPage.tsx": 3207,
+    "ApsPage.tsx": 4835,
+    "DemandPage.tsx": 2709,
     "CockpitPage.tsx": 2608,
     "ConfigCenterPage.tsx": 2526,
     "SopPage.tsx": 2061,

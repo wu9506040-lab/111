@@ -62,6 +62,8 @@ import type {
   PlacedBlock,
   RegeneratePreview,
 } from '../components/aps/apsTypes';
+import { ApsCapacitySettingsDrawer } from '../components/aps/ApsCapacitySettingsDrawer';
+import { ApsCompactKpiRibbon } from '../components/aps/ApsCompactKpiRibbon';
 import { ApsExceptionAiDrawer } from '../components/aps/ApsExceptionAiDrawer';
 import { ApsFoodEconDrawer } from '../components/aps/ApsFoodEconDrawer';
 import { ApsKpiCards } from '../components/aps/ApsKpiCards';
@@ -3257,92 +3259,24 @@ export default function ApsPage() {
         </div>
       )}
 
-      {/* 顶部核心指标：默认折叠为 42px 紧凑缎带（把 ≥70% 屏高还给甘特图，可一键展开完整 4 卡） */}
       {!ganttFocusMode && !summaryExpanded && (
-        <div className="v153-aps-compact-ribbon" data-aps-compact-ribbon="1">
-          <div className="v153-cr-metrics">
-            <span className="v153-cr-item">
-              <span>{horizonDays}天准时率</span>
-              <strong className={`tnum ${Number(plan?.otd_pct ?? 0) >= 95 ? 'is-ok' : Number(plan?.otd_pct ?? 0) >= 88 ? 'is-warn' : 'is-risk'}`}>
-                {fmtNum(plan?.otd_pct ?? 0, 1)}%
-              </strong>
-            </span>
-            <span className="v153-cr-item">
-              <span>瓶颈线</span>
-              <strong className={`tnum ${Number(bottleneckLine?.load_pct ?? 0) >= 90 ? 'is-risk' : ''}`}>
-                {bottleneckLine?.line_code || '—'} {fmtNum(bottleneckLine?.load_pct ?? 0, 1)}%
-              </strong>
-            </span>
-            <span className="v153-cr-item">
-              <span>换线/清洗</span>
-              <strong className="tnum">{fmtNum(totalSetupAndCip, 1)}h</strong>
-            </span>
-            <span className="v153-cr-item">
-              <span>交付风险</span>
-              <strong className={`tnum ${riskTotal > 0 ? 'is-warn' : 'is-ok'}`}>{riskTotal} 笔</strong>
-            </span>
-            {(() => {
-              const sMeta = (plan as unknown as Record<string, unknown> | undefined)?.solver_meta as { solver_status?: string; solve_time_ms?: number } | undefined;
-              const reroutedCnt = Number((plan as unknown as Record<string, unknown> | undefined)?.rerouted_jobs ?? 0);
-              const atpUnlockedCnt = Number((plan as unknown as Record<string, unknown> | undefined)?.atp_unlocked_jobs ?? 0);
-              return (
-                <>
-                  {reroutedCnt > 0 && (
-                    <span className="pill pill-info tnum" style={{ fontSize: 11 }} data-aps-rerouted-pill="1">
-                      ↪ 跨线救火 {reroutedCnt} 单
-                    </span>
-                  )}
-                  {atpUnlockedCnt > 0 && (
-                    <span className="pill pill-ok tnum" style={{ fontSize: 11 }} data-aps-atp-unlocked-pill="1" title="在途物料 ETA 早于或等于交期的工单已自动按到料日解锁排程">
-                      📦 在途解锁 {atpUnlockedCnt} 单
-                    </span>
-                  )}
-                  {sMeta?.solve_time_ms != null && sMeta.solve_time_ms > 0 && (
-                    <span className="v153-cr-item" title={`求解引擎状态：${sMeta.solver_status || 'OPTIMAL'}`}>
-                      <span>求解</span>
-                      <strong className="tnum">{fmtNum(sMeta.solve_time_ms, 0)}ms</strong>
-                    </span>
-                  )}
-                </>
-              );
-            })()}
-            {effectiveData?.smart_batching_summary?.counts && effectiveData.smart_batching_summary.counts.saved_setup_hours > 0 && (
-              <span className="pill pill-ok tnum" style={{ fontSize: 11 }}>
-                智能合批可省 {fmtNum(effectiveData.smart_batching_summary.counts.saved_setup_hours, 1)}h
-              </span>
-            )}
-            {autonomyZones && (
-              <button
-                type="button"
-                className="btn btn-xs btn-soft"
-                style={{ fontSize: 11 }}
-                onClick={() => navigate('/decisions')}
-              >
-                自治：🟢{autonomyZones.green.today_count} 🟡{autonomyZones.yellow.pending_count} 🔴{autonomyZones.red.alert_count}
-              </button>
-            )}
-          </div>
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            {effectiveData?.smart_batching_summary?.counts && (effectiveData.smart_batching_summary.counts.absorbed_count > 0 || effectiveData.smart_batching_summary.counts.split_count > 0 || effectiveData.smart_batching_summary.counts.campaign_count > 0) && (
-              <button
-                type="button"
-                className="btn btn-xs btn-primary"
-                disabled={smartBatchBusy}
-                onClick={() => void ensureEditableAndRun('智能拆批与同工艺拼单', () => void handleApplySmartBatching())}
-              >
-                {smartBatchBusy ? '执行中…' : '⚡ 智能合批'}
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-xs btn-soft"
-              data-aps-expand-summary="1"
-              onClick={() => setSummaryExpanded(true)}
-            >
-              展开 KPI 与约束详情 ▾
-            </button>
-          </div>
-        </div>
+        <ApsCompactKpiRibbon
+          mode="compact"
+          horizonDays={horizonDays}
+          plan={plan}
+          bottleneckLine={bottleneckLine}
+          totalSetupAndCip={totalSetupAndCip}
+          riskTotal={riskTotal}
+          smartBatchingSummary={effectiveData?.smart_batching_summary}
+          autonomyZones={autonomyZones}
+          smartBatchBusy={smartBatchBusy}
+          smartBatchOpen={smartBatchOpen}
+          uom={_uom}
+          onToggleSmartBatchOpen={() => setSmartBatchOpen((v) => !v)}
+          onApplySmartBatching={() => { void ensureEditableAndRun('智能拆批与同工艺拼单', () => void handleApplySmartBatching()); }}
+          onExpandSummary={() => setSummaryExpanded(true)}
+          onNavigateDecisions={() => navigate('/decisions')}
+        />
       )}
       {!ganttFocusMode && summaryExpanded && (
       <>
@@ -3350,65 +3284,23 @@ export default function ApsPage() {
         <button type="button" className="btn btn-xs" onClick={() => setSummaryExpanded(false)}>收起指标带 ▲</button>
       </div>
       <ActiveFeaturesStrip domain="aps_constraint" onUpdated={() => void loadOverview()} />
-      {(() => {
-        const sb = effectiveData?.smart_batching_summary;
-        const sbCounts = sb?.counts;
-        const hasSb = Boolean(sbCounts && (sbCounts.absorbed_count > 0 || sbCounts.split_count > 0 || sbCounts.campaign_count > 0));
-        if (!hasSb && !autonomyZones) return null;
-        return (
-          <div className="v152-smart-batch-strip" data-testid="v152-smart-batch-strip">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              {hasSb && sbCounts && (
-                <>
-                  <strong>智能合批与拆批建议</strong>
-                  <span className="pill pill-ok tnum">🟢 绿区可吸收 {sbCounts.absorbed_count} 笔（{fmtNum(sbCounts.absorbed_qty_total, 0)} {_uom}）</span>
-                  <span className="pill pill-info tnum">✂️ 产线上限拆批 {sbCounts.split_count} 单</span>
-                  <span className="pill pill-warn tnum">🔗 跨线同工艺拼单 {sbCounts.campaign_count} 组（省 {fmtNum(sbCounts.saved_setup_hours, 1)}h）</span>
-                </>
-              )}
-              {autonomyZones && (
-                <button
-                  type="button"
-                  className="btn btn-xs btn-soft"
-                  style={{ borderColor: '#cbd5e1', color: '#0f172a' }}
-                  onClick={() => navigate('/decisions')}
-                  title={autonomyZones.green.headline}
-                >
-                  分级自治：🟢 静默 {autonomyZones.green.today_count} · 🟡 待批 {autonomyZones.yellow.pending_count} · 🔴 预警 {autonomyZones.red.alert_count} →
-                </button>
-              )}
-            </div>
-            {hasSb && sb && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <button type="button" className="btn btn-xs" onClick={() => setSmartBatchOpen((v) => !v)}>
-                  {smartBatchOpen ? '收起明细 ▲' : '查看明细 ▼'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-primary"
-                  disabled={smartBatchBusy}
-                  onClick={() => void ensureEditableAndRun('智能拆批与同工艺拼单', () => void handleApplySmartBatching())}
-                >
-                  {smartBatchBusy ? '执行中…' : '⚡ 执行智能拆批与同工艺拼单'}
-                </button>
-              </div>
-            )}
-            {smartBatchOpen && sb && (
-              <div style={{ width: '100%', paddingTop: 6, borderTop: '1px dashed #bae6fd', display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5 }}>
-                {sb.buffer_absorptions.slice(0, 5).map((a) => (
-                  <div key={`ab-${a.mo_id}`}>🟢 <strong>{a.mo_id}</strong> {a.sku_name}：{a.original_qty} → {a.scheduled_qty} {_uom}（吸收 {a.absorbed_qty} {_uom}）· {a.reason}</div>
-                ))}
-                {sb.lot_splits.slice(0, 5).map((sp) => (
-                  <div key={`sp-${sp.mo_id}`}>✂️ <strong>{sp.mo_id}</strong> {sp.sku_name}：{sp.primary_qty} + {sp.split_qty} {_uom} · {sp.reason}</div>
-                ))}
-                {sb.cross_line_campaigns.slice(0, 5).map((c) => (
-                  <div key={`cmp-${c.campaign_id}`}>🔗 {c.summary}</div>
-                ))}
-              </div>
-            )}
-          </div>
-        );
-      })()}
+      <ApsCompactKpiRibbon
+        mode="smart_batch_strip"
+        horizonDays={horizonDays}
+        plan={plan}
+        bottleneckLine={bottleneckLine}
+        totalSetupAndCip={totalSetupAndCip}
+        riskTotal={riskTotal}
+        smartBatchingSummary={effectiveData?.smart_batching_summary}
+        autonomyZones={autonomyZones}
+        smartBatchBusy={smartBatchBusy}
+        smartBatchOpen={smartBatchOpen}
+        uom={_uom}
+        onToggleSmartBatchOpen={() => setSmartBatchOpen((v) => !v)}
+        onApplySmartBatching={() => { void ensureEditableAndRun('智能拆批与同工艺拼单', () => void handleApplySmartBatching()); }}
+        onExpandSummary={() => setSummaryExpanded(true)}
+        onNavigateDecisions={() => navigate('/decisions')}
+      />
       <ApsKpiCards
         plan={plan}
         wb={wb}
@@ -4729,45 +4621,17 @@ export default function ApsPage() {
         })()}
       </SlideDrawer>
 
-      {/* 工艺与日产能设置抽屉 */}
-      <SlideDrawer
+      <ApsCapacitySettingsDrawer
         open={capDrawerOpen}
-        title="产线日产能基准设置"
-        subtitle={`调整各产线标准日产能（${_uom}/天）后，实时重算工单耗时与甘特图条宽`}
-        width={480}
         onClose={() => setCapDrawerOpen(false)}
-      >
-        <div className="v3-cap-list">
-          {(effectiveData?.line_capacities ?? []).map((lc) => (
-            <div key={lc.line_code} className="v3-cap-row" data-cap-line={lc.line_code}>
-              <div>
-                <strong>{lc.line_name}</strong>
-                <small className="tnum">当前节拍 {fmtNum(lc.net_rate, 1)} {_rateUom} · {lc.hours_per_day}h/天 · {lc.workdays_per_wk}天/周</small>
-              </div>
-              <div className="v3-cap-ctrl">
-                <input
-                  type="number"
-                  className="text-input tnum"
-                  min={100}
-                  max={20000}
-                  step={50}
-                  value={capDraft[lc.line_code] ?? String(Math.round(lc.daily_capacity_cases))}
-                  onChange={(e) => setCapDraft((prev) => ({ ...prev, [lc.line_code]: e.target.value }))}
-                />
-                <span>{_uom}/天</span>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-primary"
-                  disabled={savingCapLine === lc.line_code}
-                  onClick={() => { void handleSaveLineCapacity(lc.line_code); }}
-                >
-                  {savingCapLine === lc.line_code ? '重算中…' : '保存重算'}
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </SlideDrawer>
+        lineCapacities={effectiveData?.line_capacities ?? []}
+        capDraft={capDraft}
+        setCapDraft={setCapDraft}
+        savingCapLine={savingCapLine}
+        uom={_uom}
+        rateUom={_rateUom}
+        onSaveLineCapacity={(lineCode) => { void handleSaveLineCapacity(lineCode); }}
+      />
 
       {/* V6.1 设备停机/预警三态管控弹窗（严格区分 PM 计划检修 / BD 今日突发故障 / PdM 预测隐患预警） */}
       <ApsEquipmentDowntimeModal

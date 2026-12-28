@@ -14,7 +14,6 @@ import {
 import { apiDelete, apiGet, apiPost, apiPut, exportDownloadUrl, fmtNum } from '../api/client';
 import { ChartTooltipCard, TooltipRow, fmtSignedQty as fmtSignedQtyBase, formatQtyAxis } from '../components/ChartUtils';
 import { RichHoverCard } from '../components/RichHoverCard';
-import { SlideDrawer } from '../components/SlideDrawer';
 import { TermTip } from '../components/TermTip';
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
 import {
@@ -38,13 +37,11 @@ import { formatWeekRange, formatWeekTooltipTitle } from '../utils/weekFormat';
 
 import {
   DEMAND_WINDOW_LABEL,
-  activityId,
   addDaysIso,
   buildNiceTicks,
   ciBandLabel,
   monthKey,
   skuOfNode,
-  weekLabel,
   windowSplit,
 } from '../components/demand/demandHelpers';
 import type {
@@ -65,7 +62,11 @@ import type {
   SkuDetail,
   TreeFilter,
 } from '../components/demand/demandTypes';
+import { DemandEventsLedgerDrawer } from '../components/demand/DemandEventsLedgerDrawer';
 import { DemandHistoryModal } from '../components/demand/DemandHistoryModal';
+import { DemandNetReqDrawer } from '../components/demand/DemandNetReqDrawer';
+import { DemandPromoSimModal } from '../components/demand/DemandPromoSimModal';
+import { DemandWeekBlocksDrawer } from '../components/demand/DemandWeekBlocksDrawer';
 import { DemandActivityModal } from '../components/demand/DemandActivityModal';
 
 export default function DemandPage() {
@@ -2560,300 +2561,39 @@ export default function DemandPage() {
         </div>
       </div>
 
-      {/* 二层渐进式披露：净需求与交期倒推 + 待排产工单池抽屉 */}
-      <SlideDrawer
+      <DemandNetReqDrawer
         open={netReqDrawerOpen}
         onClose={() => setNetReqDrawerOpen(false)}
-        title={`净需求与交期倒推 · 待排产工单池（${netReq?.pending_order_count ?? 0} 笔）`}
-        subtitle="净缺口测算、可调安全库存/物流提前期、成品待排池与多级 BOM 半成品建议单"
-        width={680}
-      >
-        <div className="v3-drawer-stack">
-        {/* 阶段一：净需求与交期倒推可调参数条 */}
-        <div className="v3-netreq-bar">
-          <div className="v3-netreq-title">
-            <strong>净需求与交期倒推</strong>
-            <small>净生产需求 = max(0, 共识/实单 − 当前可用库存 + 安全库存) · 最晚完工日 = 客户交期 − 物流提前期</small>
-          </div>
-          <div className="v3-netreq-controls">
-            <label className="v3-netreq-field">
-              <span>安全库存水位</span>
-              <input
-                type="number"
-                min={0}
-                max={30}
-                step={1}
-                value={ssDays ?? netReq?.safety_stock_days ?? 7}
-                onChange={(e) => setSsDays(Math.max(0, Math.min(30, Number(e.target.value) || 0)))}
-              />
-              <em>天</em>
-            </label>
-            <label className="v3-netreq-field">
-              <span>物流运输提前期</span>
-              <input
-                type="number"
-                min={0}
-                max={10}
-                step={1}
-                value={transitDays ?? netReq?.transit_lead_days ?? 2}
-                onChange={(e) => setTransitDays(Math.max(0, Math.min(10, Number(e.target.value) || 0)))}
-              />
-              <em>天</em>
-            </label>
-            <div className="v3-netreq-stat tnum">
-              <span>净缺口汇总</span>
-              <strong>{fmtNum(netReq?.total_net_qty ?? 0, 0)} {_uom}</strong>
-            </div>
-            <div className="v3-netreq-stat tnum">
-              <span>待排产工单池</span>
-              <strong>{netReq?.pending_order_count ?? 0} 笔</strong>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => navigate('/config?tab=rules')}
-            >
-              计划规则
-            </button>
+        netReq={netReq}
+        effectiveBoard={effectiveBoard}
+        ssDays={ssDays}
+        setSsDays={setSsDays}
+        transitDays={transitDays}
+        setTransitDays={setTransitDays}
+        netReqOnlyPending={netReqOnlyPending}
+        setNetReqOnlyPending={setNetReqOnlyPending}
+        skuSsOverrides={skuSsOverrides}
+        setSkuSsOverrides={setSkuSsOverrides}
+        capLotLifecycle={platformCaps?.capabilities?.cap_lot_lifecycle ?? true}
+        uom={_uom}
+        busy={busy}
+        onOpenRules={() => navigate('/config?tab=rules')}
+        onPublish={() => { void handlePublish(); }}
+      />
 
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              disabled={busy === 'publish'}
-              onClick={() => void handlePublish()}
-            >
-              {busy === 'publish' ? '生成中…' : '一键生成/更新生产工单 → APS'}
-            </button>
-          </div>
-        </div>
-
-        {/* 可展开：按 SKU 待生产净需求明细（效期剔除 + WIP/在途 + MOQ/整锅批量成型 + 正式/弹性分层） */}
-        {netReq && (
-          <div className="v3-netreq-detail-wrap">
-            <div className="sub-text" style={{ marginBottom: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span>
-                {(platformCaps?.capabilities?.cap_lot_lifecycle ?? true) ? (
-                  <>已剔除临期库存 <strong>{fmtNum(netReq.total_excluded_near_expiry_qty ?? 0, 0)} {_uom}</strong>，</>
-                ) : (
-                  <>已核算可用现货与在途库存，</>
-                )}
-                成型 <strong>{netReq.formal_mo_count ?? 0} 笔正式工单 (MO)</strong> 与 <strong>{netReq.planned_order_count ?? 0} 笔弹性计划单</strong>（接通 WP-04 安全线与 WP-05 QMS 隔离）。
-              </span>
-              <div className="seg-group">
-                <button type="button" className={`seg-btn ${netReqOnlyPending ? 'active' : ''}`} onClick={() => setNetReqOnlyPending(true)}>
-                  仅看有缺口 ({netReq.pending_order_count})
-                </button>
-                <button type="button" className={`seg-btn ${!netReqOnlyPending ? 'active' : ''}`} onClick={() => setNetReqOnlyPending(false)}>
-                  全部 SKU ({netReq.items.length})
-                </button>
-              </div>
-            </div>
-            <table className="tbl v3-compact-tbl">
-              <thead>
-                <tr>
-                  <th>SKU</th>
-                  <th>主产线</th>
-                  <th className="num">2周毛需求</th>
-                  <th className="num">效期可用(剔临期)</th>
-                  <th className="num">在制(<TermTip term="WIP" label="WIP" />)/在途</th>
-                  <th className="num">安全库存(可调)</th>
-                  <th className="num">净缺口 → 批量成型</th>
-                  <th>分层投放 / 跨仓建议</th>
-                  <th>BOM 齐套门禁</th>
-                  <th>最晚完工 / APS 回写 <TermTip term="ATP" label="ATP" /></th>
-                </tr>
-              </thead>
-              <tbody>
-                {(netReqOnlyPending ? netReq.items.filter((x) => (x.planned_order_qty ?? x.net_qty) > 0) : netReq.items).map((it) => {
-                  const effSs = skuSsOverrides[it.sku_id] ?? it.safety_stock_qty;
-                  const wip = it.wip_and_transit_qty ?? 0;
-                  const effNet = Math.max(0, Math.round(it.gross_qty - it.available_inv - wip + effSs));
-                  const plannedQty = it.planned_order_qty ?? effNet;
-                  const isFormal = (it.order_tier || '').includes('正式');
-                  const atp = effectiveBoard.atp_feedback_by_sku?.[it.sku_id];
-                  const kitOk = !it.qms_blocked && (it.kitting_status || '齐套') === '齐套';
-                  return (
-                    <tr key={it.sku_id}>
-                      <td><strong>{it.sku_name}</strong> <small className="tnum">{it.sku_id}</small></td>
-                      <td>{it.main_line}</td>
-                      <td className="num tnum">{fmtNum(it.gross_qty, 0)}</td>
-                      <td className="num tnum">
-                        {fmtNum(it.available_inv, 0)}
-                        {(it.excluded_near_expiry_qty ?? 0) > 0 && (
-                          <small style={{ color: '#c2410c', display: 'block' }}>剔临期 {fmtNum(it.excluded_near_expiry_qty, 0)}</small>
-                        )}
-                      </td>
-                      <td className="num tnum">{fmtNum(wip, 0)}</td>
-                      <td className="num">
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                          <input
-                            type="number"
-                            className="v3-cell-input tnum"
-                            style={{ width: 68 }}
-                            min={0}
-                            step={50}
-                            value={effSs}
-                            onChange={(e) => setSkuSsOverrides((prev) => ({ ...prev, [it.sku_id]: Math.max(0, Number(e.target.value) || 0) }))}
-                          />
-                          <TraceNumber traceRef={`safety_stock:${it.sku_id}:main`}>
-                            <span className={`pill ${it.ss_source === 'manual' ? 'pill-warn' : 'pill-info'}`} style={{ fontSize: 9.5, padding: '0 4px' }}>
-                              {it.ss_source === 'manual' ? '手工' : '模型'}
-                            </span>
-                          </TraceNumber>
-                        </div>
-                      </td>
-                      <td className={`num tnum ${effNet > 0 ? 'is-gap-neg' : 'is-gap-ok'}`}>
-                        <strong>{fmtNum(plannedQty, 0)} {_uom}</strong>
-                        {plannedQty !== effNet && <small style={{ display: 'block', color: '#64748b' }}>净 {fmtNum(effNet, 0)}</small>}
-                      </td>
-                      <td>
-                        <span className={`pill ${effNet <= 0 ? 'pill-ok' : isFormal ? 'pill-brand' : 'pill-neutral'}`}>
-                          {effNet <= 0 ? '库存充足' : it.order_tier || '正式生产工单 (MO)'}
-                        </span>
-                        {it.drp_transfer_hint && <small style={{ display: 'block', color: '#1d4ed8' }}>{it.drp_transfer_hint}</small>}
-                      </td>
-                      <td>
-                        <span className={`pill ${kitOk ? 'pill-ok' : 'pill-risk'}`} title={it.shortage_detail || '原料齐套'}>
-                          {it.kitting_status || '齐套'}
-                        </span>
-                      </td>
-                      <td className="tnum">
-                        <strong>{(it.latest_finish_date || '').slice(5)}</strong>
-                        {atp && (atp.latest_atp_date || atp.latest_finish_date) && (
-                          <small
-                            style={{
-                              display: 'block',
-                              color: (atp.late_mo_count ?? 0) > 0 || atp.on_time === false ? '#b91c1c' : '#047857',
-                            }}
-                            data-atp-sku={it.sku_id}
-                          >
-                            ATP {(atp.latest_atp_date || atp.latest_finish_date || '').slice(5)}
-                          </small>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-
-            {(netReq.semi_finished_orders?.length ?? 0) > 0 && (
-              <div style={{ marginTop: 12 }} data-semi-finished-pool="1">
-                <div className="sub-text" style={{ marginBottom: 6 }}>
-                  <strong>多级 BOM 关键半成品建议工单池（共 {netReq.semi_finished_orders?.length} 笔）</strong>
-                  · 自动拆解前道加工/配料工序并预留质检静置缓冲
-                </div>
-                <table className="tbl v3-compact-tbl">
-                  <thead>
-                    <tr>
-                      <th>半成品建议单</th>
-                      <th>成品 SKU</th>
-                      <th>前道工序</th>
-                      <th>产线</th>
-                      <th className="num">建议量</th>
-                      <th className="num">质检静置缓冲</th>
-                      <th>要求完工日</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(netReq.semi_finished_orders ?? []).slice(0, 8).map((sf, idx) => (
-                      <tr key={sf.sfg_code || sf.semi_mo_id || `sf-${idx}`}>
-                        <td className="tnum"><strong>{sf.sfg_code || sf.semi_mo_id}</strong></td>
-                        <td>{sf.parent_sku_id} {sf.parent_sku_name}</td>
-                        <td><span className="pill pill-info">{sf.stage_name}</span></td>
-                        <td>{sf.line_code || sf.main_line}</td>
-                        <td className="num tnum"><strong>{fmtNum(sf.planned_qty ?? sf.qty ?? 0, 0)} {sf.unit || _uom}</strong></td>
-                        <td className="num tnum">{sf.qc_hold_hours} h</td>
-                        <td className="tnum">{sf.due_date}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
-
-
-        </div>
-      </SlideDrawer>
-
-      {/* 二层渐进式披露：当前选中周活动与需求构成拆解抽屉 */}
-      <SlideDrawer
+      <DemandWeekBlocksDrawer
         open={blocksDrawerOpen}
         onClose={() => setBlocksDrawerOpen(false)}
-        title="当前选中周活动与需求构成拆解（Demand Building Blocks）"
-        subtitle={formulaBlock ? `${formatWeekRange(formulaBlock.week_start, anchorYear)} · 共识会口径` : '点击共识表任意周次即可切换'}
-        width={580}
-      >
-        <div className="v3-drawer-stack">
-        {formulaBlock && (
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}>
-            <span className={`v3-closed-pill ${formulaBlock.formula_closed ? 'is-ok' : 'is-risk'}`}>
-              {formulaBlock.formula_closed ? '✓ 等式严格闭合' : '× 等式存在尾差'}
-            </span>
-          </div>
-        )}
-        {formulaBlock ? (
-          <div className="v3-blocks-grid">
-            <div className="v3-formula-side">
-              <div className="v3-formula">
-                <div className="v3-formula-term is-base"><span>基础自然需求</span><strong>{fmtNum(formulaBlock.base_qty, 0)}</strong></div>
-                <b>+</b>
-                <div className="v3-formula-term is-season"><span>季节性系数</span><strong>{fmtSignedQty(formulaBlock.seasonal_qty)}</strong></div>
-                <b>+</b>
-                <div className="v3-formula-term is-activity"><span>已确认商业活动</span><strong>{fmtSignedQty(formulaBlock.activity_qty)}</strong></div>
-                <b>+</b>
-                <div className="v3-formula-term is-manual"><span>人工调整</span><strong>{fmtSignedQty(formulaBlock.manual_adj_qty ?? 0)}</strong></div>
-                <b>−</b>
-                <div className="v3-formula-term is-pull"><span>促后透支</span><strong>{fmtNum(formulaBlock.pullforward_qty, 0)}</strong></div>
-                <b>=</b>
-                <div className="v3-formula-term is-total"><span>共识预测</span><strong>{fmtNum(formulaBlock.consensus_qty, 0)}</strong></div>
-              </div>
-              <div className="v3-formula-note">
-                <span>等式：{formulaBlock.formula}</span>
-                <span>人工编辑共识独立落入「人工调整」行，不污染统计基线与季节/活动口径，等式恒等闭合。</span>
-              </div>
-              <div className="v3-week-tabs">
-                {effectiveBoard.blocks.map((b) => (
-                  <button key={b.week_start} className={`v3-week-tab ${b.week_start === selectedWeek ? 'active' : ''}`} onClick={() => setSelectedWeek(b.week_start)}>
-                    {b.week_label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="v3-activity-side">
-              <div className="v3-activity-head">
-                <strong>当周商业活动明细</strong>
-                <span>{selectedActivities.length} 条 · 纳入后实时重算</span>
-              </div>
-              <div className="v3-activity-list">
-                {selectedActivities.map((a) => (
-                  <div className={`v3-activity-item ${a.included ? 'is-included' : a.ignored ? 'is-ignored' : ''}`} key={activityId(a)}>
-                    <div className="v3-activity-main">
-                      <span className="v3-activity-type">{a.event_type}</span>
-                      <strong>{a.reason || a.event_type}</strong>
-                      <small>{a.sku_name} · {a.event_id} · 来源 {a.source || '—'}</small>
-                    </div>
-                    <span className={`v3-activity-delta ${a.delta_qty >= 0 ? 'is-up' : 'is-down'}`}>{fmtSignedQty(a.delta_qty)}</span>
-                    <div className="v3-activity-actions">
-                      <button type="button" className="btn btn-sm btn-primary" disabled={busy === a.event_id || a.included || a.ignored} onClick={() => void handleDecision(a, 'adopt')}>
-                        {a.included ? '已纳入' : '纳入预测'}
-                      </button>
-                      <button type="button" className="btn btn-sm" disabled={busy === a.event_id || a.ignored} onClick={() => void handleDecision(a, 'reject')}>
-                        {a.ignored ? '已忽略' : '忽略'}
-                      </button>
-                    </div>
-                  </div>
-                ))}
-                {!selectedActivities.length && <div className="empty-state">当周无商业活动，需求构成仅含基础自然需求与季节性。</div>}
-              </div>
-            </div>
-          </div>
-        ) : <div className="empty-state">请选择周次</div>}
-      
-        </div>
-      </SlideDrawer>
+        formulaBlock={formulaBlock ?? null}
+        anchorYear={anchorYear}
+        blocks={effectiveBoard.blocks}
+        selectedWeek={selectedWeek}
+        onSelectWeek={setSelectedWeek}
+        selectedActivities={selectedActivities}
+        busy={busy}
+        fmtSignedQty={fmtSignedQty}
+        onDecision={(a, dec) => { void handleDecision(a, dec); }}
+      />
 
       {simState.active && (
         <div className="v3-sim-note">
@@ -2862,304 +2602,66 @@ export default function DemandPage() {
         </div>
       )}
 
-      <SlideDrawer open={eventsOpen} onClose={() => setEventsOpen(false)} title="待确认商业活动" subtitle={`需求侧待审 ${eventRows.length} 条 · 产线超载/缺料等供给侧异常不在本清单`} width={520}>
-        <div className="v3-event-drawer">
-          {eventLoading ? <div className="empty-state">加载中…</div> : eventRows.length === 0 ? <div className="empty-state">暂无待确认需求侧活动</div> : eventRows.map((a) => (
-            <div className="v3-event-drawer-item" key={a.event_id}>
-              <div className="v3-event-drawer-head"><span className="pill pill-warn">{a.event_type}</span><strong>{a.event_id}</strong><span>{fmtSignedQty(a.total_impact)}</span></div>
-              <div className="v3-event-drawer-sku">{a.sku_name} · {a.sku_id} · {a.owner || '—'}</div>
-              <p>{a.reason}</p>
-              <div className="v3-event-drawer-actions">
-                <button className="btn btn-sm btn-primary" onClick={() => void handleDecision(a, 'adopt').then(() => setEventRows((rows) => rows.filter((x) => x.event_id !== a.event_id)))}>纳入预测</button>
-                <button className="btn btn-sm" onClick={() => void handleDecision(a, 'reject').then(() => setEventRows((rows) => rows.filter((x) => x.event_id !== a.event_id)))}>忽略</button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </SlideDrawer>
+      <DemandEventsLedgerDrawer
+        eventsOpen={eventsOpen}
+        onCloseEvents={() => setEventsOpen(false)}
+        eventLoading={eventLoading}
+        eventRows={eventRows}
+        onEventDecision={(a, dec) => {
+          void handleDecision(a, dec).then(() => setEventRows((rows) => rows.filter((x) => x.event_id !== a.event_id)));
+        }}
+        ledgerOpen={ledgerOpen}
+        onCloseLedger={() => setLedgerOpen(false)}
+        scopedRow={scopedRow ?? null}
+        scopedLabel={scopedLabel}
+        futureN={futureN}
+        activeFutureN={activeFutureN}
+        ledgerRows={ledgerRows}
+        ledgerBase={ledgerBase}
+        ledgerFactor={ledgerFactor}
+        ledgerEvent={ledgerEvent}
+        ledgerPull={ledgerPull}
+        ledgerTotal={ledgerTotal}
+        ledgerFormulaPlain={ledgerFormulaPlain}
+        scopeWape={scopeWape}
+        summaryFva={summary.fva}
+        overviewVersion={overview.version}
+        firstWeek={effectiveBoard.weeks[0]}
+        detail={detail}
+        ledgerTop={ledgerTop}
+        ledgerAnomalies={ledgerAnomalies}
+        horizonBySku={horizonBySku}
+        anomalyFilters={effectiveBoard.anomaly_filters ?? []}
+        selectedNode={selectedNode ?? null}
+        uom={_uom}
+        fmtSignedQty={fmtSignedQty}
+        onOpenLedgerSku={openLedgerSku}
+      />
 
-      <SlideDrawer open={ledgerOpen} onClose={() => setLedgerOpen(false)} title={scopedRow ? `${scopedRow.sku_name} · 为什么是这个数` : `${scopedLabel} · 为什么是这个数`} subtitle={scopedRow ? `${scopedRow.sku_id} · ${scopedRow.category} · 未来 ${futureN} 周` : `${ledgerRows.length} 个 SKU 聚合 · 未来 ${futureN} 周 · 分层级汇总`} width={500}>
-        {scopedRow ? (
-          <div className="v3-ledger">
-            <div className="v3-ledger-head">
-              <div><span>历史统计基线</span><strong>{fmtNum(ledgerBase, 0)}</strong></div>
-              <div><span>季节与因子贡献</span><strong>{fmtSignedQty(ledgerFactor)}</strong></div>
-              <div><span>已采纳商业活动</span><strong>{fmtSignedQty(ledgerEvent)}</strong></div>
-              <div className="is-pull"><span>促后透支（回落）</span><strong>{ledgerPull > 0 ? `−${fmtNum(ledgerPull, 0)}` : '0'}</strong></div>
-              <div className="is-total"><span>最终预测</span><strong>{fmtNum(ledgerTotal, 0)} {_uom}</strong></div>
-            </div>
-            <div className="v3-ledger-formula">{ledgerFormulaPlain}（未来 {activeFutureN} 周 · 与顶部 KPI、共识矩阵合计一致）</div>
-            <div className="v3-ledger-meta">
-              <span>优选模型 <strong>{scopedRow.selected_model || 'LightGBM'}</strong></span>
-              <span><TermTip term="WAPE" label="预测误差率" /> <strong>{scopedRow.wape_with_events ?? scopedRow.wape_baseline ?? '—'}%</strong></span>
-              <span><TermTip term="FVA" label="调优增益" /> <strong>{scopedRow.fva != null ? `${scopedRow.fva >= 0 ? '+' : ''}${scopedRow.fva} pt` : '待核验'}</strong></span>
-            </div>
-            <div className="v3-ledger-section">
-              <h4>历史异常峰值过滤与缺货还原记录（白盒清洗审计）</h4>
-              {(detail?.anomaly_filter_log ?? []).length ? (
-                <div className="v3-anom-list">
-                  {(detail?.anomaly_filter_log ?? []).filter((a) => a.is_duplicate || Math.abs(Number(a.raw_qty) - Number(a.actual_qty)) > 0.5).slice(0, 6).map((a, idx) => (
-                    <div key={`${a.week_start}-${idx}`} className="v3-anom-row">
-                      <span className="tnum">{a.week_start}</span>
-                      <span className="pill pill-warn">{a.is_duplicate ? '重复去重' : a.stockout_days > 0 ? `缺货${a.stockout_days}天还原` : a.quality_flag}</span>
-                      <small>{a.anomaly_note}{a.is_duplicate ? '（聚合时已剔除重复记录）' : `（原 ${fmtNum(a.raw_qty, 0)} → 实 ${fmtNum(a.actual_qty, 0)} ${_uom}）`}</small>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="v3-ledger-note">该商品近期无异常峰值或重复脏单，建模直接使用全量净销量。</div>
-              )}
-            </div>
-            <div className="v3-ledger-note">历史区间与标题分栏展示：数据版本 {overview.version} · 影响周 {effectiveBoard.weeks[0] ? `${weekLabel(effectiveBoard.weeks[0])} 起` : '—'}；工厂停机、设备检修与原料缺料属于供应侧问题，不会写入需求预测。</div>
-          </div>
-        ) : (
-          <div className="v3-ledger">
-            <div className="v3-ledger-head">
-              <div><span>历史统计基线</span><strong>{fmtNum(ledgerBase, 0)}</strong></div>
-              <div><span>季节与因子贡献</span><strong>{fmtSignedQty(ledgerFactor)}</strong></div>
-              <div><span>已采纳商业活动</span><strong>{fmtSignedQty(ledgerEvent)}</strong></div>
-              <div className="is-pull"><span>促后透支（回落）</span><strong>{ledgerPull > 0 ? `−${fmtNum(ledgerPull, 0)}` : '0'}</strong></div>
-              <div className="is-total"><span>聚合最终预测</span><strong>{fmtNum(ledgerTotal, 0)}</strong></div>
-            </div>
-            <div className="v3-ledger-formula">{ledgerFormulaPlain}（未来 {activeFutureN} 周）</div>
-            <div className="v3-ledger-meta">
-              <span>审阅范围 <strong>{scopedLabel}</strong></span>
-              <span>SKU <strong>{ledgerRows.length}</strong></span>
-              <span><TermTip term="WAPE" label="预测误差率" /> <strong>{scopeWape}%</strong></span>
-              <span><TermTip term="FVA" label="调优增益" /> <strong>{summary.fva != null ? `${summary.fva >= 0 ? '+' : ''}${summary.fva} pt` : '待核验'}</strong></span>
-            </div>
-            <div className="v3-ledger-section">
-              <h4>Top 3 贡献 SKU</h4>
-              <div className="v3-ledger-list">
-                {ledgerTop.map((s) => (
-                  <button type="button" className="v3-ledger-row" key={`top-${s.sku_id}`} onClick={() => openLedgerSku(s.sku_id)}>
-                    <span className="v3-ledger-sku"><strong>{s.sku_name}</strong><small>{s.sku_id} · {s.category}</small></span>
-                    <span className="v3-ledger-value">{fmtNum(horizonBySku.get(s.sku_id) ?? s.current_12w, 0)}<em>{s.demand_class}</em></span>
-                    <i>查看 →</i>
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="v3-ledger-section">
-              <h4>Top 3 异常 SKU</h4>
-              <div className="v3-ledger-list">
-                {ledgerAnomalies.length ? ledgerAnomalies.map((s) => (
-                  <button type="button" className="v3-ledger-row is-warn" key={`risk-${s.sku_id}`} onClick={() => openLedgerSku(s.sku_id)}>
-                    <span className="v3-ledger-sku"><strong>{s.sku_name}</strong><small>{s.risk_reason}</small></span>
-                    <span className="v3-ledger-value">{s.wape_with_events ?? s.wape_baseline ?? 0}%<em>误差</em></span>
-                    <i>查看 →</i>
-                  </button>
-                )) : <div className="empty-state">当前范围无高偏差异常 SKU</div>}
-              </div>
-            </div>
-            <div className="v3-ledger-section">
-              <h4>历史异常峰值过滤与清洗明细（全盘）</h4>
-              {(effectiveBoard.anomaly_filters ?? []).length ? (
-                <div className="v3-anom-list">
-                  {(effectiveBoard.anomaly_filters ?? []).slice(0, 6).map((a, idx) => (
-                    <div key={`${a.week_start}-${a.sku_id}-${idx}`} className="v3-anom-row">
-                      <span className="tnum">{a.week_start}</span>
-                      <strong>{a.sku_name || a.sku_id}</strong>
-                      <small>{a.anomaly_note}（原 {fmtNum(a.raw_qty, 0)} → {fmtNum(a.actual_qty, 0)} {_uom}）</small>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="v3-ledger-note">历史数据清洗通过，无未过滤的异常尖峰。</div>
-              )}
-            </div>
-            <div className="v3-ledger-note">聚合口径：先由 SPU 共识预测汇总到{selectedNode?.level === 'category' ? '品类' : '集团'}，贡献排名按未来 {activeFutureN} 周预测总量；异常按待审活动数与预测误差降序。点击任意 SKU 可下钻查看白盒账单。</div>
-          </div>
-        )}
-      </SlideDrawer>
-
-      {/* 多 SKU 批量临时促销测算弹窗（实时联动销售金额与库存水位） */}
-      {promoOpen && (
-        <div className="modal-backdrop" onClick={() => setPromoOpen(false)}>
-          <div className="modal-card v3-promo-modal" style={{ maxWidth: 780 }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <div>
-                <strong>多 SKU 批量临时促销测算（实时联动销售金额与库存水位）</strong>
-                <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>
-                  勾选参与大促的商品并调节拉升幅度与折扣，实时查看销售金额增减、促销 ROI 与安全库存预警
-                </small>
-              </div>
-              <button type="button" className="link-btn" onClick={() => setPromoOpen(false)}>关闭</button>
-            </div>
-            <div className="modal-body">
-              <div className="v3-promo-grid">
-                <div className="v3-promo-skus">
-                  <div className="v3-promo-sec-title">1. 勾选参与促销 SKU（已选 {promoSkus.length} 个）</div>
-                  <input
-                    type="text"
-                    className="text-input"
-                    style={{ width: '100%', marginBottom: 6, height: 28, fontSize: 12 }}
-                    placeholder="搜索全部在售 SKU 名称 / 编码 / 品类…"
-                    value={promoSkuSearch}
-                    onChange={(e) => setPromoSkuSearch(e.target.value)}
-                  />
-                  <div className="v3-promo-sku-list" style={{ maxHeight: 280, overflowY: 'auto' }}>
-                    {overview.skus
-                      .filter((s) => s.status !== '停产')
-                      .filter((s) => {
-                        const kw = promoSkuSearch.trim().toLowerCase();
-                        if (!kw) return true;
-                        return `${s.sku_id} ${s.sku_name} ${s.category}`.toLowerCase().includes(kw);
-                      })
-                      .map((s) => {
-                      const checked = promoSkus.includes(s.sku_id);
-                      return (
-                        <label key={s.sku_id} className={`v3-promo-sku-item ${checked ? 'is-on' : ''}`}>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              const next = e.target.checked
-                                ? [...promoSkus, s.sku_id]
-                                : promoSkus.filter((id) => id !== s.sku_id);
-                              setPromoSkus(next);
-                              void runPromoPreview(next, promoLiftPct, promoDiscount, promoCost);
-                            }}
-                          />
-                          <span><strong>{s.sku_name}</strong> <small>{s.sku_id} · {s.category}</small></span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-                <div className="v3-promo-params">
-                  <div className="v3-promo-sec-title">2. 促销参数与实时财务/库存联动</div>
-                  <div className="sim-form-grid">
-                    <label className="sim-field">
-                      <span>活动名称</span>
-                      <input type="text" value={promoName} onChange={(e) => setPromoName(e.target.value)} />
-                    </label>
-                    <label className="sim-field">
-                      <span>销量拉升幅度（%）</span>
-                      <input
-                        type="number"
-                        min={-30}
-                        max={200}
-                        step={5}
-                        value={promoLiftPct}
-                        onChange={(e) => {
-                          const v = Number(e.target.value) || 0;
-                          setPromoLiftPct(v);
-                          void runPromoPreview(promoSkus, v, promoDiscount, promoCost);
-                        }}
-                      />
-                    </label>
-                    <label className="sim-field">
-                      <span>促销折扣（如 0.92 = 92折）</span>
-                      <input
-                        type="number"
-                        min={0.5}
-                        max={1}
-                        step={0.02}
-                        value={promoDiscount}
-                        onChange={(e) => {
-                          const v = Number(e.target.value) || 0.92;
-                          setPromoDiscount(v);
-                          void runPromoPreview(promoSkus, promoLiftPct, v, promoCost);
-                        }}
-                      />
-                    </label>
-                    <label className="sim-field">
-                      <span>活动费用预算（元）</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step={1000}
-                        value={promoCost}
-                        onChange={(e) => {
-                          const v = Number(e.target.value) || 0;
-                          setPromoCost(v);
-                          void runPromoPreview(promoSkus, promoLiftPct, promoDiscount, v);
-                        }}
-                      />
-                    </label>
-                  </div>
-
-                  {promoSim && (
-                    <>
-                      <div className="v3-promo-kpis">
-                        <div>
-                          <span>预计增量销量</span>
-                          <strong className="tnum">+{fmtNum(promoSim.summary.incremental_qty, 0)} {_uom}</strong>
-                        </div>
-                        <div>
-                          <span>预计增量销售金额</span>
-                          {(() => {
-                            const incRev = promoSim.summary.incremental_sales_revenue_yuan ?? promoSim.summary.revenue_delta_yuan;
-                            return (
-                              <strong className={`tnum ${incRev >= 0 ? 'is-gap-ok' : 'is-gap-neg'}`}>
-                                {fmtSignedQty(incRev, '元')}
-                              </strong>
-                            );
-                          })()}
-                        </div>
-                        <div>
-                          <span>促销 ROI</span>
-                          <strong className="tnum">{promoSim.summary.promo_roi}x</strong>
-                        </div>
-                        <div>
-                          <span>安全库存预警</span>
-                          <strong className={`tnum ${promoSim.summary.safety_stock_breach_count > 0 ? 'is-gap-neg' : 'is-gap-ok'}`}>
-                            {promoSim.summary.safety_stock_breach_count} SKU
-                          </strong>
-                        </div>
-                      </div>
-                      <div className="tbl-wrap" style={{ maxHeight: 190, overflowY: 'auto' }}>
-                        <table className="tbl v3-compact-tbl">
-                          <thead>
-                            <tr>
-                              <th>SKU</th>
-                              <th className="num">增量({_uom})</th>
-                              <th className="num">增量销售金额(元)</th>
-                              <th className="num"><TermTip term="DOS" label="DOS" /> 变化</th>
-                              <th>库存水位</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {promoSim.sku_impacts.map((imp) => {
-                              const skuIncRev = imp.sales_revenue_delta_yuan ?? (imp.unit_price ? Math.round(imp.delta_qty * imp.unit_price) : imp.revenue_delta_yuan ?? 0);
-                              return (
-                              <tr key={imp.sku_id}>
-                                <td><strong>{imp.sku_name}</strong></td>
-                                <td className="num tnum">+{fmtNum(imp.delta_qty, 0)}</td>
-                                <td className="num tnum">{fmtSignedQty(skuIncRev, '元')}</td>
-                                <td className="num tnum">{imp.dos_before}d → {imp.dos_after}d</td>
-                                <td>
-                                  <span className={`pill ${imp.breaches_safety_stock ? 'pill-risk' : 'pill-ok'}`}>
-                                    {imp.breaches_safety_stock ? '跌破安全库存' : '水位安全'}
-                                  </span>
-                                </td>
-                              </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-            <div className="modal-foot">
-              <button type="button" className="btn btn-ghost" onClick={() => setPromoOpen(false)}>取消</button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={promoBusy || promoSkus.length === 0}
-                onClick={() => void handleApplyPromo()}
-                data-promo-apply-btn="1"
-              >
-                {promoBusy ? '测算/应用中…' : sandbox.active ? '应用促销至模拟沙箱' : '确认应用促销至预测'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <DemandPromoSimModal
+        open={promoOpen}
+        onClose={() => setPromoOpen(false)}
+        skus={overview.skus}
+        promoSkus={promoSkus}
+        setPromoSkus={setPromoSkus}
+        promoSkuSearch={promoSkuSearch}
+        setPromoSkuSearch={setPromoSkuSearch}
+        promoName={promoName}
+        setPromoName={setPromoName}
+        promoLiftPct={promoLiftPct}
+        setPromoLiftPct={setPromoLiftPct}
+        promoDiscount={promoDiscount}
+        setPromoDiscount={setPromoDiscount}
+        promoCost={promoCost}
+        setPromoCost={setPromoCost}
+        promoSim={promoSim}
+        promoBusy={promoBusy}
+        sandboxActive={sandbox.active}
+        uom={_uom}
+        fmtSignedQty={fmtSignedQty}
+        onPreview={(skus, lift, disc, cost) => { void runPromoPreview(skus, lift, disc, cost); }}
+        onApply={() => { void handleApplyPromo(); }}
+      />
 
       {/* 共识变更历史与一键还原 */}
       <DemandHistoryModal

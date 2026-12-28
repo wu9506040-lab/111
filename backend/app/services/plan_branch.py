@@ -21,6 +21,7 @@ from typing import Any
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.db.migrations import ensure_v15_stage1_schema
+from backend.app.db.repositories import demand_forecast_repo
 from backend.app.services import snapshots
 from backend.app.services.plan_branch_store import (
     BranchConflictError,
@@ -767,18 +768,7 @@ def _merge_branch_locked(
             factor = max(0.1, 1.0 + delta_pct / 100.0)
             fac = str(payload.get("factory") or "all")
             cat = str(payload.get("category") or "all")
-            conn.execute(
-                """
-                UPDATE forecast_baseline
-                SET baseline_qty = ROUND(baseline_qty * ?, 1)
-                WHERE version = ?
-                  AND sku_id IN (
-                    SELECT sku_id FROM skus
-                    WHERE (? = 'all' OR factory_code = ?) AND (? = 'all' OR category = ?)
-                  )
-                """,
-                (factor, ver, fac, fac, cat, cat),
-            )
+            demand_forecast_repo.scale_forecast_baseline(conn, factor, version=ver, factory=fac, category=cat)
             apply_notes.append(f"已按 {delta_pct:+.1f}% 缩放预测基线（{ver} / {fac} / {cat}）")
     elif kind == "event_upsert":
         if str(payload.get("source_type") or "") == "weather":
@@ -811,10 +801,7 @@ def _merge_branch_locked(
     elif kind == "factor_publish":
         fname = str(payload.get("factor_name") or "").strip()
         if fname:
-            conn.execute(
-                "UPDATE factor_pool SET is_whitelisted = 1, verdict = '已入池', verdict_date = ? WHERE factor_name = ?",
-                (ts[:10], fname),
-            )
+            demand_forecast_repo.publish_factor_to_pool(conn, fname, ts[:10])
             try:
                 conn.execute(
                     "UPDATE factor_definitions SET is_enabled = 1, updated_at = ? WHERE factor_name = ?",

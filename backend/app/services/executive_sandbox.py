@@ -8,6 +8,7 @@ from typing import Any
 
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.db.repositories import master_repo
+from backend.app.db.repositories import demand_forecast_repo
 from backend.app.services import aps, snapshots, sop
 
 
@@ -84,14 +85,11 @@ def _apply_sandbox_mutations(
     if abs(growth) > 1e-3:
         mult = 1.0 + growth / 100.0
         if target_category and target_category != "all":
-            conn.execute(
-                "UPDATE forecast_baseline SET baseline_qty = ROUND(baseline_qty * ?, 1) WHERE category = ?",
-                (mult, target_category),
-            )
+            demand_forecast_repo.scale_forecast_baseline(conn, mult, category=target_category)
             from backend.app.db.repositories import work_order_repo
             work_order_repo.scale_unfrozen_work_orders(conn, mult, category=target_category)
         else:
-            conn.execute("UPDATE forecast_baseline SET baseline_qty = ROUND(baseline_qty * ?, 1)", (mult,))
+            demand_forecast_repo.scale_forecast_baseline(conn, mult)
             from backend.app.db.repositories import work_order_repo
             work_order_repo.scale_unfrozen_work_orders(conn, mult)
 
@@ -125,7 +123,7 @@ def _apply_sandbox_mutations(
         dropped_sku_ids = [str(r["sku_id"]) for r in tail_rows]
         dropped_sku_names = [str(r["sku_name"] or r["sku_id"]) for r in tail_rows]
         for sid in dropped_sku_ids:
-            conn.execute("UPDATE forecast_baseline SET baseline_qty = 0 WHERE sku_id = ?", (sid,))
+            demand_forecast_repo.zero_forecast_baseline_for_sku(conn, sid)
             from backend.app.db.repositories import work_order_repo
             work_order_repo.delete_unfrozen_by_sku(conn, sid)
 

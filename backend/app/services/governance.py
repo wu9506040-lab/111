@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from backend.app.db.repositories import knowledge_rule_repo
+from backend.app.db.repositories import demand_forecast_repo
 from typing import Any
 
 from backend.app.core import llm_client
@@ -270,17 +271,12 @@ def add_factor(
     name = factor_name.strip()
     if not name:
         raise ValueError("因子名称不能为空")
-    conn.execute(
-        """
-        INSERT INTO factor_pool
-        (factor_name, factor_type, is_whitelisted, correlation, vif, verdict, verdict_reason, verdict_date, owner, affected_models, notes)
-        VALUES (?, ?, 0, NULL, NULL, '待观察', '新入池待下批次相关性与 VIF 校验', ?, ?, '不参与训练', '人工新增')
-        ON CONFLICT(factor_name) DO UPDATE SET
-            factor_type=excluded.factor_type, is_whitelisted=excluded.is_whitelisted,
-            verdict=excluded.verdict, verdict_reason=excluded.verdict_reason,
-            verdict_date=excluded.verdict_date, owner=excluded.owner, notes=excluded.notes
-        """,
-        (name, factor_type, now_iso()[:10], owner),
+    demand_forecast_repo.upsert_manual_factor(
+        conn,
+        factor_name=name,
+        factor_type=factor_type,
+        verdict_date=now_iso()[:10],
+        owner=owner,
     )
     append_audit(
         conn, actor=owner, action_type="新增因子", target_obj=name,
@@ -291,7 +287,7 @@ def add_factor(
 
 
 def delete_factor(conn: sqlite3.Connection, factor_name: str, *, actor: str = "计划员") -> dict[str, Any]:
-    conn.execute("DELETE FROM factor_pool WHERE factor_name = ?", (factor_name,))
+    demand_forecast_repo.delete_factor(conn, factor_name)
     append_audit(
         conn, actor=actor, action_type="移除因子", target_obj=factor_name,
         before_val="因子池内", after_val="已移除", approval_status="已生效",

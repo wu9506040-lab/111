@@ -25,6 +25,7 @@ import openpyxl
 from scipy import stats as scipy_stats
 
 from backend.app.db.connection import append_audit, now_iso
+from backend.app.db.repositories import demand_forecast_repo
 
 DEFAULT_FACTOR_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -226,15 +227,17 @@ def create_or_update_factor(
         )
 
     # 同步到 factor_pool 供下游预测直接识别
-    if not conn.execute("SELECT 1 FROM factor_pool WHERE factor_name = ?", (clean,)).fetchone():
-        conn.execute(
-            """
-            INSERT INTO factor_pool
-            (factor_name, factor_type, is_whitelisted, correlation, vif, verdict, verdict_reason, verdict_date, owner, notes)
-            VALUES (?,?,?,NULL,NULL,'待检验',?,?,?,?)
-            """,
-            (clean, factor_type, 1 if is_enabled else 0, f"企业因子工坊配置（{avail}）", ts[:10], owner, description.strip()),
-        )
+    demand_forecast_repo.insert_factor_if_absent(
+        conn,
+        factor_name=clean,
+        factor_type=factor_type,
+        is_whitelisted=1 if is_enabled else 0,
+        verdict="待检验",
+        verdict_reason=f"企业因子工坊配置（{avail}）",
+        verdict_date=ts[:10],
+        owner=owner,
+        notes=description.strip(),
+    )
 
     append_audit(
         conn, actor=owner, action_type="配置企业因子", target_obj=f"{fid} ({clean})",
@@ -577,35 +580,19 @@ def auto_derive_and_screen_factors(
             f"在 {len(pass_cats)} 个品类入池（{','.join(pass_cats[:3])}）" if pass_cats else "全部品类未达门槛或停用",
         )
         # 同步更新 factor_pool
-        if conn.execute("SELECT 1 FROM factor_pool WHERE factor_name = ?", (fname,)).fetchone():
-            conn.execute(
-                """
-                UPDATE factor_pool
-                SET is_whitelisted=?, correlation=?, verdict=?, verdict_reason=?, verdict_date=?
-                WHERE factor_name=?
-                """,
-                (
-                    1 if any_pass else 0,
-                    round(best_r_overall, 2) if best_r_overall > 0 else None,
-                    "入池" if any_pass else "剔除",
-                    factor_global_pass[fname][2],
-                    ts[:10],
-                    fname,
-                ),
-            )
-        else:
-            conn.execute(
-                """
-                INSERT INTO factor_pool
-                (factor_name, factor_type, is_whitelisted, correlation, vif, verdict, verdict_reason, verdict_date, owner, notes)
-                VALUES (?,?,?,?,1.4,?,?,?,?,?)
-                """,
-                (
-                    fname, fdef["factor_type"], 1 if any_pass else 0,
-                    round(best_r_overall, 2) if best_r_overall > 0 else None,
-                    "入池" if any_pass else "剔除", factor_global_pass[fname][2], ts[:10], fdef["owner"], fdef["description"],
-                ),
-            )
+        demand_forecast_repo.upsert_factor_evaluation(
+            conn,
+            factor_name=fname,
+            factor_type=fdef["factor_type"],
+            is_whitelisted=1 if any_pass else 0,
+            correlation=round(best_r_overall, 2) if best_r_overall > 0 else None,
+            verdict="入池" if any_pass else "剔除",
+            verdict_reason=factor_global_pass[fname][2],
+            verdict_date=ts[:10],
+            owner=fdef["owner"],
+            notes=fdef["description"],
+            default_vif=1.4,
+        )
 
     # 3. 岭回归动态重算新建/衍生白名单因子的 factor_contributions（保留原有种子贡献并追加动态衍生贡献）
     recomputed_rows = 0

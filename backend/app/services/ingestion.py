@@ -11,6 +11,7 @@ import json
 import re
 import sqlite3
 from backend.app.db.repositories import inventory_repo
+from backend.app.db.repositories import demand_forecast_repo, sku_repo
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -824,32 +825,41 @@ def commit_ingestion_job(
             unc = cleaning.restored_demand_qty(q_val, b["stockout"])
             quality = "断货零销量" if b["stockout"] >= 5 and q_val == 0 else "正常"
             if existing is not None:
-                conn.execute(
-                    """
-                    UPDATE sales_history
-                    SET order_qty = ?, raw_qty = ?, clean_adj = 0.0, actual_qty = ?,
-                        stockout_days = ?, quality_flag = ?, anomaly_note = ?, uncensored_qty = ?, clean_batch_id = ?
-                    WHERE id = ?
-                    """,
-                    (q_val, q_val, q_val, b["stockout"], quality, f"AI幂等更新({job_id}/{batch_id})", unc, batch_id, int(existing["id"])),
+                demand_forecast_repo.update_sales_history_by_id(
+                    conn,
+                    int(existing["id"]),
+                    {
+                        "order_qty": q_val,
+                        "raw_qty": q_val,
+                        "clean_adj": 0.0,
+                        "actual_qty": q_val,
+                        "stockout_days": b["stockout"],
+                        "quality_flag": quality,
+                        "anomaly_note": f"AI幂等更新({job_id}/{batch_id})",
+                        "uncensored_qty": unc,
+                        "clean_batch_id": batch_id,
+                    },
                 )
                 updated += 1
             else:
-                conn.execute(
-                    """
-                    INSERT INTO sales_history
-                    (week_start, week_end, sku_id, sku_name, category, channel,
-                     order_qty, raw_qty, clean_adj, actual_qty, stockout_days, is_duplicate,
-                     quality_flag, anomaly_note, uncensored_qty, clean_batch_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, '否', ?, ?, ?, ?)
-                    """,
-                    (
-                        wk, wk_end, sku_v,
-                        b["sku_name"] or sku_v,
-                        b["category"] or "",
-                        ch, q_val, q_val, q_val, b["stockout"], quality,
-                        f"AI接入({job_id}/{batch_id})", unc, batch_id,
-                    ),
+                demand_forecast_repo.insert_sales_history_row(
+                    conn,
+                    week_start=wk,
+                    week_end=wk_end,
+                    sku_id=sku_v,
+                    sku_name=b["sku_name"] or sku_v,
+                    category=b["category"] or "",
+                    channel=ch,
+                    order_qty=q_val,
+                    raw_qty=q_val,
+                    clean_adj=0.0,
+                    actual_qty=q_val,
+                    stockout_days=b["stockout"],
+                    is_duplicate="否",
+                    quality_flag=quality,
+                    anomaly_note=f"AI接入({job_id}/{batch_id})",
+                    uncensored_qty=unc,
+                    clean_batch_id=batch_id,
                 )
                 inserted += 1
 
@@ -940,38 +950,21 @@ def commit_ingestion_job(
                 gm_final = 0.0
 
             existed = conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (sku_v,)).fetchone()
-            conn.execute(
-                """
-                INSERT INTO skus (sku_id, sku_name, category, main_line, factory_code, main_channel, unit, shelf_life_days, status, demand_class, unit_price, unit_cost, gross_margin)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(sku_id) DO UPDATE SET
-                    sku_name = excluded.sku_name,
-                    category = COALESCE(NULLIF(excluded.category, ''), skus.category),
-                    main_line = COALESCE(NULLIF(excluded.main_line, ''), skus.main_line),
-                    factory_code = excluded.factory_code,
-                    main_channel = COALESCE(NULLIF(excluded.main_channel, ''), skus.main_channel),
-                    unit = excluded.unit,
-                    shelf_life_days = excluded.shelf_life_days,
-                    status = COALESCE(NULLIF(excluded.status, ''), skus.status),
-                    unit_price = CASE WHEN excluded.unit_price > 0 THEN excluded.unit_price ELSE skus.unit_price END,
-                    unit_cost = CASE WHEN excluded.unit_cost > 0 THEN excluded.unit_cost ELSE skus.unit_cost END,
-                    gross_margin = CASE
-                        WHEN excluded.unit_price > 0 AND excluded.unit_cost > 0 THEN excluded.gross_margin
-                        WHEN excluded.gross_margin != 0 THEN excluded.gross_margin
-                        ELSE skus.gross_margin
-                    END
-                """,
-                (
-                    sku_v, name_v,
-                    str(r.get(tgt_to_src.get("category", ""), "通用") or "通用").strip(),
-                    line_v, fac,
-                    str(r.get(tgt_to_src.get("main_channel", ""), "") or "").strip(),
-                    unit_v,
-                    sl_final,
-                    str(r.get(tgt_to_src.get("status", ""), "在售") or "在售").strip(),
-                    str(r.get(tgt_to_src.get("demand_class", ""), "B-Y") or "B-Y").strip(),
-                    up_final, uc_final, gm_final,
-                ),
+            sku_repo.upsert_sku_from_ingestion(
+                conn,
+                sku_id=sku_v,
+                sku_name=name_v,
+                category=str(r.get(tgt_to_src.get("category", ""), "通用") or "通用").strip(),
+                main_line=line_v,
+                factory_code=fac,
+                main_channel=str(r.get(tgt_to_src.get("main_channel", ""), "") or "").strip(),
+                unit=unit_v,
+                shelf_life_days=sl_final,
+                status=str(r.get(tgt_to_src.get("status", ""), "在售") or "在售").strip(),
+                demand_class=str(r.get(tgt_to_src.get("demand_class", ""), "B-Y") or "B-Y").strip(),
+                unit_price=up_final,
+                unit_cost=uc_final,
+                gross_margin=gm_final,
             )
             if existed:
                 updated += 1
@@ -1813,7 +1806,7 @@ def ingest_canonical_enterprise_pack(
                 norm_bom.append(nb)
             src_rows = norm_bom
         if tbl == "sales_history" and src_rows:
-            conn.execute("DELETE FROM sales_history")
+            demand_forecast_repo.clear_sales_history(conn)
         if src_rows:
             stats[tbl] = _upsert_rows(tbl, src_rows, pks)
 

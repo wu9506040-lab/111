@@ -16,6 +16,7 @@ import logging
 import re
 import sqlite3
 from backend.app.db.repositories import capacity_repo
+from backend.app.db.repositories import demand_forecast_repo, sku_repo
 from datetime import date, timedelta
 from typing import Any
 
@@ -297,7 +298,7 @@ def upsert_sku_units(
             "INSERT INTO sku_unit_conversions (sku_id, unit_name, factor_to_base, is_base, notes, updated_at) VALUES (?,?,?,?,?,?)",
             (sid, row["unit_name"], row["factor_to_base"], row["is_base"], row["notes"], ts),
         )
-    conn.execute("UPDATE skus SET unit = ? WHERE sku_id = ?", (base, sid))
+    sku_repo.update_sku_unit(conn, sid, base)
     append_audit(
         conn,
         actor=actor,
@@ -1454,31 +1455,45 @@ def _apply_sales_row(
     ).fetchone()
     if existing is not None:
         rid = int(existing["id"])
-        conn.execute(
-            """
-            UPDATE sales_history
-            SET week_end=?, sku_name=?, category=?, order_qty=?, raw_qty=?, clean_adj=0.0,
-                actual_qty=?, stockout_days=?, quality_flag=?, anomaly_note=?,
-                uncensored_qty=?, clean_batch_id=?
-            WHERE id=?
-            """,
-            (wk_end, str(sku["sku_name"] or sku_id), str(sku["category"] or "通用"), round(order_qty, 2), base_qty, base_qty,
-             stockout_days, quality, note, unc, batch_id, rid),
+        demand_forecast_repo.update_sales_history_by_id(
+            conn,
+            rid,
+            {
+                "week_end": wk_end,
+                "sku_name": str(sku["sku_name"] or sku_id),
+                "category": str(sku["category"] or "通用"),
+                "order_qty": round(order_qty, 2),
+                "raw_qty": base_qty,
+                "clean_adj": 0.0,
+                "actual_qty": base_qty,
+                "stockout_days": stockout_days,
+                "quality_flag": quality,
+                "anomaly_note": note,
+                "uncensored_qty": unc,
+                "clean_batch_id": batch_id,
+            },
         )
         mode = "updated"
     else:
-        cur = conn.execute(
-            """
-            INSERT INTO sales_history
-            (week_start, week_end, sku_id, sku_name, category, channel, order_qty,
-             raw_qty, clean_adj, actual_qty, stockout_days, is_duplicate, quality_flag,
-             anomaly_note, uncensored_qty, clean_batch_id)
-            VALUES (?,?,?,?,?,?,?,?,0.0,?,?,'否',?,?,?,?)
-            """,
-            (wk, wk_end, sku_id, str(sku["sku_name"] or sku_id), str(sku["category"] or "通用"), channel,
-             round(order_qty, 2), base_qty, base_qty, stockout_days, quality, note, unc, batch_id),
+        rid = demand_forecast_repo.insert_sales_history_row(
+            conn,
+            week_start=wk,
+            week_end=wk_end,
+            sku_id=sku_id,
+            sku_name=str(sku["sku_name"] or sku_id),
+            category=str(sku["category"] or "通用"),
+            channel=channel,
+            order_qty=round(order_qty, 2),
+            raw_qty=base_qty,
+            clean_adj=0.0,
+            actual_qty=base_qty,
+            stockout_days=stockout_days,
+            is_duplicate="否",
+            quality_flag=quality,
+            anomaly_note=note,
+            uncensored_qty=unc,
+            clean_batch_id=batch_id,
         )
-        rid = int(cur.lastrowid)
         mode = "inserted"
     return {
         "id": rid, "mode": mode, "sku_id": sku_id, "week_start": wk, "channel": channel,

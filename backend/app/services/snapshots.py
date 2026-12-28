@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 from backend.app.db.repositories import capacity_repo
+from backend.app.db.repositories import demand_forecast_repo, sku_repo
 from typing import Any
 
 from backend.app.db.connection import append_audit, now_iso
@@ -201,30 +202,8 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
         old_rows = payload.get("sales_rows") or []
         old_ids = {int(r["id"]) for r in old_rows}
         # 1) 删除清洗新增行
-        cur_ids = {int(r["id"]) for r in conn.execute("SELECT id FROM sales_history").fetchall()}
-        extra_ids = cur_ids - old_ids
-        for eid in extra_ids:
-            conn.execute("DELETE FROM sales_history WHERE id = ?", (eid,))
-        # 2) 重新 INSERT 补回被清洗删除的历史行，并对仍存在的旧行恢复全量字段
-        missing_ids = old_ids - cur_ids
-        reinserted = 0
-        for r in old_rows:
-            rid = int(r["id"])
-            if rid in missing_ids:
-                cols = list(r.keys())
-                conn.execute(
-                    f"INSERT INTO sales_history ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
-                    [r[c] for c in cols],
-                )
-                reinserted += 1
-            else:
-                update_cols = [c for c in r.keys() if c != "id"]
-                set_sql = ", ".join(f"{c} = ?" for c in update_cols)
-                conn.execute(
-                    f"UPDATE sales_history SET {set_sql} WHERE id = ?",
-                    [r[c] for c in update_cols] + [rid],
-                )
-        detail = f"已恢复 {len(old_rows)} 行销量记录（撤销新增 {len(extra_ids)} 行，补回被删 {reinserted} 行）"
+        extra_cnt, reinserted = demand_forecast_repo.restore_sales_history_rows(conn, old_rows)
+        detail = f"已恢复 {len(old_rows)} 行销量记录（撤销新增 {extra_cnt} 行，补回被删 {reinserted} 行）"
     elif domain == "demand":
         prev_ver = str(payload.get("active_version") or "v1.0")
         prev_bid = str(payload.get("active_batch_id") or "")
@@ -324,7 +303,7 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
                 )
 
         for fb in payload.get("forecast_baseline") or []:
-            conn.execute("UPDATE forecast_baseline SET baseline_qty=? WHERE id=?", (fb["baseline_qty"], fb["id"]))
+            demand_forecast_repo.update_forecast_baseline_qty_by_id(conn, int(fb["id"]), float(fb["baseline_qty"]))
         pl_rows = payload.get("production_lines") or []
         if pl_rows and "line_name" in pl_rows[0]:
             _restore_table("production_lines", pl_rows)
@@ -372,10 +351,7 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
         if "safety_stock_borrows" in payload:
             _restore_table("safety_stock_borrows", payload.get("safety_stock_borrows"))
         for econ in payload.get("skus_econ") or []:
-            conn.execute(
-                "UPDATE skus SET unit_cost = ?, gross_margin = ? WHERE sku_id = ?",
-                (econ.get("unit_cost"), econ.get("gross_margin"), econ.get("sku_id")),
-            )
+            sku_repo.update_sku_cost_margin(conn, str(econ.get("sku_id")), econ.get("unit_cost"), econ.get("gross_margin"))
         from backend.app.db.repositories.aps_schedule_repo import restore_active_schedule_rows
 
         meta = payload.get("meta")

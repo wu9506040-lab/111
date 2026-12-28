@@ -14,6 +14,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from backend.app.db.connection import now_iso
+from backend.app.db.repositories import demand_forecast_repo, sku_repo
 from backend.app.services import forecasting
 
 _LOG = logging.getLogger(__name__)
@@ -71,17 +72,7 @@ def _ensure_v09_baseline(conn: sqlite3.Connection) -> None:
     has_v10 = int(conn.execute("SELECT COUNT(*) c FROM forecast_baseline WHERE version = 'v1.0'").fetchone()["c"])
     if has_v10 <= 0:
         return
-    conn.execute(
-        """
-        INSERT INTO forecast_baseline
-        (version, week_start, week_end, month_key, sku_id, sku_name, category, main_channel,
-         baseline_qty, ci_lower, ci_upper, ci_level, selected_model, history_weeks, backtest_wape, notes)
-        SELECT 'v0.9', week_start, week_end, month_key, sku_id, sku_name, category, main_channel,
-               ROUND(baseline_qty * 0.965, 1), ROUND(ci_lower * 0.965, 1), ROUND(ci_upper * 0.965, 1),
-               ci_level, selected_model, history_weeks, backtest_wape, 'v0.9 基线补种（Diff 基准）'
-        FROM forecast_baseline WHERE version = 'v1.0'
-        """
-    )
+    demand_forecast_repo.seed_v09_from_v10(conn)
 
 
 def ensure_commercial_seed(conn: sqlite3.Connection, *, force_demo_seed: bool = False) -> None:
@@ -160,26 +151,10 @@ def ensure_commercial_seed(conn: sqlite3.Connection, *, force_demo_seed: bool = 
         except ValueError:
             seq = 1
         factor = 0.94 + (seq % 7) * 0.025
-        conn.execute(
-            "UPDATE skus SET unit_price = ?, unit_cost = ? WHERE sku_id = ?",
-            (round(base_price * factor, 2), round(base_cost * factor, 2), sid),
-        )
-        conn.execute(
-            """
-            UPDATE sales_history SET unit_price = ?
-            WHERE sku_id = ? AND (unit_price IS NULL OR unit_price <= 0)
-            """,
-            (round(base_price * factor, 2), sid),
-        )
+        sku_repo.update_sku_price_cost(conn, sid, round(base_price * factor, 2), round(base_cost * factor, 2))
+        demand_forecast_repo.backfill_missing_unit_price_for_sku(conn, sid, round(base_price * factor, 2))
 
-    conn.execute(
-        """
-        UPDATE sales_history SET unit_price = (
-            SELECT s.unit_price FROM skus s WHERE s.sku_id = sales_history.sku_id
-        )
-        WHERE (unit_price IS NULL OR unit_price <= 0)
-        """
-    )
+    demand_forecast_repo.backfill_missing_unit_prices_from_skus(conn)
 
     warehouses = (
         ("WH-DG", "华南东莞总仓", 0.52),
@@ -2991,13 +2966,16 @@ def update_forecast_config(
             new_base = round(max(0.0, float(preds[idx_p])), 1)
             new_lo = round(max(0.0, new_base * (1.0 - band_scale)), 1)
             new_hi = round(new_base * (1.0 + band_scale), 1)
-            conn.execute(
-                """
-                UPDATE forecast_baseline
-                SET baseline_qty = ?, selected_model = ?, ci_lower = ?, ci_upper = ?, ci_level = ?
-                WHERE version = ? AND sku_id = ? AND week_start = ?
-                """,
-                (new_base, use_model, new_lo, new_hi, eff_ci, ver, sid_t, ws_p),
+            demand_forecast_repo.update_forecast_baseline_point(
+                conn,
+                version=ver,
+                sku_id=sid_t,
+                week_start=ws_p,
+                baseline_qty=new_base,
+                selected_model=use_model,
+                ci_lower=new_lo,
+                ci_upper=new_hi,
+                ci_level=eff_ci,
             )
         # 模型重算结果写入当前生效版本基线（写入前已通过 demand 全量快照备份，可一键逐箱回滚）；
         # 模型选择作为覆盖层落库，保留择优记录与回测口径。

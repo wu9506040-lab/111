@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from backend.app.db.repositories import demand_forecast_repo
 from datetime import datetime
 from typing import Any
 
@@ -416,9 +417,12 @@ def rollback_version(
 
         snap_ver = str(payload.get("version") or "v1.0")
         for fr in (payload.get("forecast_rows") or []):
-            conn.execute(
-                "UPDATE forecast_baseline SET baseline_qty = ? WHERE version = ? AND sku_id = ? AND week_start = ?",
-                (float(fr["baseline_qty"]), snap_ver, str(fr["sku_id"]), str(fr["week_start"])),
+            demand_forecast_repo.update_forecast_baseline_point(
+                conn,
+                version=snap_ver,
+                sku_id=str(fr["sku_id"]),
+                week_start=str(fr["week_start"]),
+                baseline_qty=float(fr["baseline_qty"]),
             )
             restored_count += 1
 

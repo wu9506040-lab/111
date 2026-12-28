@@ -21,6 +21,7 @@ from scipy import stats as scipy_stats
 
 from backend.app.db.adapter import table_exists
 from backend.app.db.connection import append_audit, now_iso
+from backend.app.db.repositories import demand_forecast_repo
 from backend.app.services import cleaning, profiles, seasonal_calendar
 
 _LOG = logging.getLogger(__name__)
@@ -1115,13 +1116,15 @@ def screen_factors(conn: sqlite3.Connection, batch_id: str, *, actor: str = "系
         else:
             verdict, wl, reason = str(row["verdict"]), int(row["is_whitelisted"]), str(row["verdict_reason"])
 
-        conn.execute(
-            """
-            UPDATE factor_pool
-            SET is_whitelisted = ?, correlation = ?, vif = ?, verdict = ?, verdict_reason = ?, verdict_date = ?
-            WHERE factor_name = ?
-            """,
-            (wl, corr, vif, verdict, reason, ts[:10], fname),
+        demand_forecast_repo.update_factor_pool_verdict(
+            conn,
+            factor_name=fname,
+            is_whitelisted=wl,
+            correlation=corr,
+            vif=vif,
+            verdict=verdict,
+            verdict_reason=reason,
+            verdict_date=ts[:10],
         )
         conn.execute(
             """
@@ -1473,21 +1476,24 @@ def run_demand_pipeline(
             step_band = min(0.38, eff_band * math.sqrt(1.0 + 0.14 * idx)) if eff_band > 0 else 0.0
             lo = round(max(0.0, pt * (1.0 - step_band)), 1)
             hi = round(pt * (1.0 + step_band), 1)
-            conn.execute(
-                """
-                INSERT INTO forecast_baseline
-                (version, week_start, week_end, month_key, sku_id, sku_name, category, main_channel,
-                 baseline_qty, ci_lower, ci_upper, ci_level, selected_model, history_weeks, backtest_wape, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(version, sku_id, week_start) DO UPDATE SET
-                    week_end=excluded.week_end, month_key=excluded.month_key, sku_name=excluded.sku_name,
-                    category=excluded.category, main_channel=excluded.main_channel,
-                    baseline_qty=excluded.baseline_qty, ci_lower=excluded.ci_lower, ci_upper=excluded.ci_upper,
-                    ci_level=excluded.ci_level, selected_model=excluded.selected_model,
-                    history_weeks=excluded.history_weeks, backtest_wape=excluded.backtest_wape, notes=excluded.notes
-                """,
-                (new_version, wk_s, wk_e, m_key, sid, sname, cat, ch, pt, lo, hi,
-                 "80%", best_model, hist_wks, best_wape, f"批次 {batch_id} 真实回测生成"),
+            demand_forecast_repo.upsert_forecast_baseline_row(
+                conn,
+                version=new_version,
+                week_start=wk_s,
+                week_end=wk_e,
+                month_key=m_key,
+                sku_id=sid,
+                sku_name=sname,
+                category=cat,
+                main_channel=ch,
+                baseline_qty=pt,
+                ci_lower=lo,
+                ci_upper=hi,
+                ci_level="80%",
+                selected_model=best_model,
+                history_weeks=hist_wks,
+                backtest_wape=best_wape,
+                notes=f"批次 {batch_id} 真实回测生成",
             )
 
     # 更新模型池平均回测表现、胜出 SKU 计数与真实状态（单一真值）
@@ -3168,37 +3174,24 @@ def publish_demand_draft_to_version(
     new_version = _next_version(conn)
 
     for r in draft_result.get("weekly_rows", []):
-        conn.execute(
-            """
-            INSERT INTO forecast_baseline
-            (version, week_start, week_end, month_key, sku_id, sku_name, category, main_channel,
-             baseline_qty, ci_lower, ci_upper, ci_level, selected_model, history_weeks, backtest_wape, notes)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(version, sku_id, week_start) DO UPDATE SET
-                week_end=excluded.week_end, month_key=excluded.month_key, sku_name=excluded.sku_name,
-                category=excluded.category, main_channel=excluded.main_channel,
-                baseline_qty=excluded.baseline_qty, ci_lower=excluded.ci_lower, ci_upper=excluded.ci_upper,
-                ci_level=excluded.ci_level, selected_model=excluded.selected_model,
-                history_weeks=excluded.history_weeks, backtest_wape=excluded.backtest_wape, notes=excluded.notes
-            """,
-            (
-                new_version,
-                r["week_start"],
-                r["week_end"],
-                r["month_key"],
-                r["sku_id"],
-                r["sku_name"],
-                r["category"],
-                r["main_channel"],
-                r["p50_qty"],
-                r["p10_qty"],
-                r["p90_qty"],
-                "P10-P90",
-                r["selected_model"],
-                r["history_weeks"],
-                r["backtest_wape"],
-                f"AI编排草案批准发布（批次 {batch_id}）",
-            ),
+        demand_forecast_repo.upsert_forecast_baseline_row(
+            conn,
+            version=new_version,
+            week_start=r["week_start"],
+            week_end=r["week_end"],
+            month_key=r["month_key"],
+            sku_id=r["sku_id"],
+            sku_name=r["sku_name"],
+            category=r["category"],
+            main_channel=r["main_channel"],
+            baseline_qty=r["p50_qty"],
+            ci_lower=r["p10_qty"],
+            ci_upper=r["p90_qty"],
+            ci_level="P10-P90",
+            selected_model=r["selected_model"],
+            history_weeks=r["history_weeks"],
+            backtest_wape=r["backtest_wape"],
+            notes=f"AI编排草案批准发布（批次 {batch_id}）",
         )
 
     realized_ev_wapes: list[float] = []

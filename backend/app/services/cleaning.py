@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 
 from backend.app.db.connection import append_audit, now_iso
+from backend.app.db.repositories import demand_forecast_repo
 
 
 def _active_rules(conn: sqlite3.Connection) -> set[str]:
@@ -48,9 +49,8 @@ def backfill_uncensored_qty(conn: sqlite3.Connection, *, only_ids: list[int] | N
         restored = restored_demand_qty(r["actual_qty"], r["stockout_days"])
         cur = conn.execute("SELECT uncensored_qty FROM sales_history WHERE id = ?", (int(r["id"]),)).fetchone()
         if cur is None or cur["uncensored_qty"] is None or abs(float(cur["uncensored_qty"] or 0.0) - restored) > 1e-6:
-            conn.execute(
-                "UPDATE sales_history SET uncensored_qty = ? WHERE id = ?",
-                (restored, int(r["id"])),
+            demand_forecast_repo.update_sales_history_by_id(
+                conn, int(r["id"]), {"uncensored_qty": restored}
             )
             changed += 1
     return changed
@@ -87,9 +87,8 @@ def run_cleaning_pipeline(
             if r["is_duplicate"] == "是" or (r["raw_qty"] is not None and key in seen_keys):
                 stats["duplicates"] += 1
                 if r["is_duplicate"] != "是":
-                    conn.execute(
-                        "UPDATE sales_history SET is_duplicate='是', quality_flag='重复单据' WHERE id=?",
-                        (r["id"],),
+                    demand_forecast_repo.update_sales_history_by_id(
+                        conn, int(r["id"]), {"is_duplicate": "是", "quality_flag": "重复单据"}
                     )
                     r["is_duplicate"] = "是"
                     new_logs.append((
@@ -129,9 +128,8 @@ def run_cleaning_pipeline(
         if raw is None:
             stats["missing_marked"] += 1
             if "KB-003" in active and r["quality_flag"] == "正常":
-                conn.execute(
-                    "UPDATE sales_history SET quality_flag='缺失', actual_qty=NULL WHERE id=?",
-                    (rid,),
+                demand_forecast_repo.update_sales_history_by_id(
+                    conn, int(rid), {"quality_flag": "缺失", "actual_qty": None}
                 )
             continue
 
@@ -146,9 +144,8 @@ def run_cleaning_pipeline(
             trail = f"KB-005 负值归零清洗：原始 actual_qty={val:g} 箱已归零并退出训练口径（raw_qty 保留原始负值留痕）"
             if "负值归零清洗" not in note:
                 note = (note + "；" + trail) if note else trail
-            conn.execute(
-                "UPDATE sales_history SET actual_qty=0, order_qty=CASE WHEN COALESCE(order_qty,0) < 0 THEN 0 ELSE COALESCE(order_qty,0) END, clean_adj=?, quality_flag='负值已清洗归零', anomaly_note=? WHERE id=?",
-                (round(0.0 - val, 2), note, rid),
+            demand_forecast_repo.zero_out_negative_sales_row(
+                conn, int(rid), clean_adj=round(0.0 - val, 2), anomaly_note=note
             )
             new_logs.append((
                 batch_id, "负值归零清洗", f"{sku_id} / {r['week_start']}", "KB-005 负值销量处理",
@@ -160,9 +157,8 @@ def run_cleaning_pipeline(
         if stockout_days >= 5 and val == 0:
             stats["stockout_zero"] += 1
             if "KB-002" in active and r["quality_flag"] == "正常":
-                conn.execute(
-                    "UPDATE sales_history SET quality_flag='断货零销量' WHERE id=?",
-                    (rid,),
+                demand_forecast_repo.update_sales_history_by_id(
+                    conn, int(rid), {"quality_flag": "断货零销量"}
                 )
             continue
 
@@ -172,9 +168,8 @@ def run_cleaning_pipeline(
             if val > upper and math.isfinite(upper):
                 smoothed = round(upper, 1)
                 adj = round(smoothed - val, 1)
-                conn.execute(
-                    "UPDATE sales_history SET clean_adj=?, actual_qty=?, quality_flag='异常尖峰已平滑' WHERE id=?",
-                    (adj, smoothed, rid),
+                demand_forecast_repo.update_sales_history_by_id(
+                    conn, int(rid), {"clean_adj": adj, "actual_qty": smoothed, "quality_flag": "异常尖峰已平滑"}
                 )
                 stats["outliers_smoothed"] += 1
                 new_logs.append((

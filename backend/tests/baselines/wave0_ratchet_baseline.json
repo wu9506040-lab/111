@@ -17,10 +17,8 @@
     "factor_contributions": 3,
     "factor_definitions": 2,
     "factor_logs": 2,
-    "factor_pool": 5,
     "factor_values": 2,
     "finished_goods_batches": 2,
-    "forecast_baseline": 6,
     "forecast_versions": 3,
     "gov_change_requests": 2,
     "gov_quarantine": 2,
@@ -36,7 +34,6 @@
     "review_todos": 2,
     "routing_operations": 3,
     "safety_stock_schedules": 2,
-    "sales_history": 8,
     "shifts_calendar": 2,
     "shortage_allocations": 2,
     "sku_changeover_matrix": 3,
@@ -44,7 +41,6 @@
     "sku_line_rates": 4,
     "sku_model_selection": 2,
     "sku_unit_conversions": 2,
-    "skus": 7,
     "trace_spans": 2,
     "warehouses": 2,
     "work_order_reports": 2,
@@ -182,5 +178,5 @@
       "silent_excepts": 0
     }
   },
-  "base_commit": "6b0c898315c4574a10608ed50afb560c6a80a6fa"
+  "base_commit": "2658321fe46c819763b6eceeb7586ff2e7d841f1"
 }

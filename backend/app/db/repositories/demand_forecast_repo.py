@@ -1,0 +1,604 @@
+"""需求与预测三表（sales_history / forecast_baseline / factor_pool）唯一写入仓储。
+
+Wave 6 限界上下文收口：
+消除全部业务服务对历史销量、预测基线、外部因子池三表的散落直写，
+提供带列名白名单校验、幂等合并、快照逐行恢复与语义化清洗/基线缩放的统一仓储入口。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any, Mapping, Sequence
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+# ── 1. sales_history ─────────────────────────────────────────────────────────
+
+
+def insert_sales_history_row(
+    conn: sqlite3.Connection,
+    *,
+    week_start: str,
+    week_end: str,
+    sku_id: str,
+    sku_name: str,
+    category: str,
+    channel: str,
+    order_qty: float | None,
+    raw_qty: float | None,
+    clean_adj: float = 0.0,
+    actual_qty: float | None = None,
+    stockout_days: int = 0,
+    is_duplicate: str = "否",
+    quality_flag: str = "正常",
+    anomaly_note: str = "",
+    uncensored_qty: float | None = None,
+    clean_batch_id: str | None = None,
+) -> int:
+    if clean_batch_id is None and uncensored_qty is None:
+        cur = conn.execute(
+            """
+            INSERT INTO sales_history
+            (week_start, week_end, sku_id, sku_name, category, channel, order_qty,
+             raw_qty, clean_adj, actual_qty, stockout_days, is_duplicate, quality_flag, anomaly_note)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                str(week_start),
+                str(week_end),
+                str(sku_id),
+                str(sku_name),
+                str(category),
+                str(channel),
+                order_qty,
+                raw_qty,
+                float(clean_adj),
+                actual_qty,
+                int(stockout_days),
+                str(is_duplicate),
+                str(quality_flag),
+                str(anomaly_note),
+            ),
+        )
+    else:
+        cur = conn.execute(
+            """
+            INSERT INTO sales_history
+            (week_start, week_end, sku_id, sku_name, category, channel, order_qty,
+             raw_qty, clean_adj, actual_qty, stockout_days, is_duplicate, quality_flag,
+             anomaly_note, uncensored_qty, clean_batch_id)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                str(week_start),
+                str(week_end),
+                str(sku_id),
+                str(sku_name),
+                str(category),
+                str(channel),
+                order_qty,
+                raw_qty,
+                float(clean_adj),
+                actual_qty,
+                int(stockout_days),
+                str(is_duplicate),
+                str(quality_flag),
+                str(anomaly_note),
+                uncensored_qty,
+                clean_batch_id,
+            ),
+        )
+    return int(cur.lastrowid)
+
+
+def update_sales_history_by_id(
+    conn: sqlite3.Connection,
+    row_id: int,
+    fields: Mapping[str, Any],
+) -> None:
+    if not fields:
+        return
+    valid_cols = _table_columns(conn, "sales_history") - {"id"}
+    bad = [k for k in fields if k not in valid_cols]
+    if bad:
+        raise ValueError(f"sales_history 非法更新列: {bad}")
+    set_sql = ", ".join(f"{col} = ?" for col in fields)
+    vals = [fields[col] for col in fields]
+    vals.append(int(row_id))
+    conn.execute(f"UPDATE sales_history SET {set_sql} WHERE id = ?", tuple(vals))
+
+
+def zero_out_negative_sales_row(
+    conn: sqlite3.Connection,
+    row_id: int,
+    *,
+    clean_adj: float,
+    anomaly_note: str,
+) -> None:
+    """KB-005 负值销量归零清洗：保留 raw_qty 原值留痕，归零 actual_qty 并钳制负 order_qty。"""
+    conn.execute(
+        """
+        UPDATE sales_history
+        SET actual_qty = 0,
+            order_qty = CASE WHEN COALESCE(order_qty, 0) < 0 THEN 0 ELSE COALESCE(order_qty, 0) END,
+            clean_adj = ?,
+            quality_flag = '负值已清洗归零',
+            anomaly_note = ?
+        WHERE id = ?
+        """,
+        (float(clean_adj), str(anomaly_note), int(row_id)),
+    )
+
+
+def deduct_sales_history_redflush(
+    conn: sqlite3.Connection,
+    row_id: int,
+    *,
+    new_actual_qty: float,
+    deduct_qty: float,
+    batch_id: str,
+) -> None:
+    """cop_08 跨周红冲抵消：原子扣减目标行 actual_qty 并累减 clean_adj。"""
+    conn.execute(
+        """
+        UPDATE sales_history
+        SET actual_qty = ?,
+            clean_adj = clean_adj - ?,
+            quality_flag = '跨周红冲净额',
+            clean_batch_id = ?
+        WHERE id = ?
+        """,
+        (float(new_actual_qty), float(deduct_qty), str(batch_id), int(row_id)),
+    )
+
+
+def accumulate_shipment_writeback(
+    conn: sqlite3.Connection,
+    row_id: int,
+    *,
+    new_qty: float,
+    anomaly_note: str,
+) -> None:
+    """V8 销售出货实绩回写：同步抬高 actual_qty / raw_qty / uncensored_qty 水位。"""
+    q = float(new_qty)
+    conn.execute(
+        """
+        UPDATE sales_history
+        SET actual_qty = ?,
+            raw_qty = MAX(COALESCE(raw_qty, 0), ?),
+            uncensored_qty = MAX(COALESCE(uncensored_qty, 0), ?),
+            quality_flag = '实销出货回写',
+            anomaly_note = ?,
+            clean_batch_id = COALESCE(NULLIF(clean_batch_id, ''), 'SHIP')
+        WHERE id = ?
+        """,
+        (q, q, q, str(anomaly_note), int(row_id)),
+    )
+
+
+def backfill_missing_unit_price_for_sku(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    unit_price: float,
+) -> None:
+    conn.execute(
+        """
+        UPDATE sales_history SET unit_price = ?
+        WHERE sku_id = ? AND (unit_price IS NULL OR unit_price <= 0)
+        """,
+        (float(unit_price), str(sku_id)),
+    )
+
+
+def backfill_missing_unit_prices_from_skus(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        UPDATE sales_history SET unit_price = (
+            SELECT s.unit_price FROM skus s WHERE s.sku_id = sales_history.sku_id
+        )
+        WHERE (unit_price IS NULL OR unit_price <= 0)
+        """
+    )
+
+
+def clear_sales_history(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM sales_history")
+
+
+def restore_sales_history_rows(
+    conn: sqlite3.Connection,
+    old_rows: Sequence[Mapping[str, Any]],
+) -> tuple[int, int]:
+    """按快照全量行精确还原 sales_history（撤销新增行、补回被删行、恢复保留行字段）。"""
+    valid_cols = _table_columns(conn, "sales_history")
+    old_ids = {int(r["id"]) for r in old_rows}
+    cur_ids = {int(r["id"]) for r in conn.execute("SELECT id FROM sales_history").fetchall()}
+    extra_ids = cur_ids - old_ids
+    for eid in extra_ids:
+        conn.execute("DELETE FROM sales_history WHERE id = ?", (eid,))
+
+    missing_ids = old_ids - cur_ids
+    reinserted = 0
+    for r in old_rows:
+        rid = int(r["id"])
+        cols = [c for c in r.keys() if c in valid_cols]
+        if rid in missing_ids:
+            conn.execute(
+                f"INSERT INTO sales_history ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                [r[c] for c in cols],
+            )
+            reinserted += 1
+        else:
+            update_cols = [c for c in cols if c != "id"]
+            if update_cols:
+                set_sql = ", ".join(f"{c} = ?" for c in update_cols)
+                conn.execute(
+                    f"UPDATE sales_history SET {set_sql} WHERE id = ?",
+                    [r[c] for c in update_cols] + [rid],
+                )
+    return len(extra_ids), reinserted
+
+
+# ── 2. forecast_baseline ─────────────────────────────────────────────────────
+
+
+def seed_v09_from_v10(conn: sqlite3.Connection) -> None:
+    """从 v1.0 预测基线按 0.965 系数补种 v0.9 基线（Diff 基准）。"""
+    conn.execute(
+        """
+        INSERT INTO forecast_baseline
+        (version, week_start, week_end, month_key, sku_id, sku_name, category, main_channel,
+         baseline_qty, ci_lower, ci_upper, ci_level, selected_model, history_weeks, backtest_wape, notes)
+        SELECT 'v0.9', week_start, week_end, month_key, sku_id, sku_name, category, main_channel,
+               ROUND(baseline_qty * 0.965, 1), ROUND(ci_lower * 0.965, 1), ROUND(ci_upper * 0.965, 1),
+               ci_level, selected_model, history_weeks, backtest_wape, 'v0.9 基线补种（Diff 基准）'
+        FROM forecast_baseline WHERE version = 'v1.0'
+        """
+    )
+
+
+def upsert_forecast_baseline_row(
+    conn: sqlite3.Connection,
+    *,
+    version: str,
+    week_start: str,
+    week_end: str,
+    month_key: str,
+    sku_id: str,
+    sku_name: str,
+    category: str,
+    main_channel: str,
+    baseline_qty: float,
+    ci_lower: float,
+    ci_upper: float,
+    ci_level: str,
+    selected_model: str,
+    history_weeks: int,
+    backtest_wape: float | None,
+    notes: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO forecast_baseline
+        (version, week_start, week_end, month_key, sku_id, sku_name, category, main_channel,
+         baseline_qty, ci_lower, ci_upper, ci_level, selected_model, history_weeks, backtest_wape, notes)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(version, sku_id, week_start) DO UPDATE SET
+            week_end=excluded.week_end, month_key=excluded.month_key, sku_name=excluded.sku_name,
+            category=excluded.category, main_channel=excluded.main_channel,
+            baseline_qty=excluded.baseline_qty, ci_lower=excluded.ci_lower, ci_upper=excluded.ci_upper,
+            ci_level=excluded.ci_level, selected_model=excluded.selected_model,
+            history_weeks=excluded.history_weeks, backtest_wape=excluded.backtest_wape, notes=excluded.notes
+        """,
+        (
+            str(version),
+            str(week_start),
+            str(week_end),
+            str(month_key),
+            str(sku_id),
+            str(sku_name),
+            str(category),
+            str(main_channel),
+            float(baseline_qty),
+            float(ci_lower),
+            float(ci_upper),
+            str(ci_level),
+            str(selected_model),
+            int(history_weeks),
+            backtest_wape,
+            str(notes),
+        ),
+    )
+
+
+def update_forecast_baseline_point(
+    conn: sqlite3.Connection,
+    *,
+    version: str,
+    sku_id: str,
+    week_start: str,
+    baseline_qty: float,
+    selected_model: str | None = None,
+    ci_lower: float | None = None,
+    ci_upper: float | None = None,
+    ci_level: str | None = None,
+) -> None:
+    if selected_model is None and ci_lower is None and ci_upper is None and ci_level is None:
+        conn.execute(
+            "UPDATE forecast_baseline SET baseline_qty = ? WHERE version = ? AND sku_id = ? AND week_start = ?",
+            (float(baseline_qty), str(version), str(sku_id), str(week_start)),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE forecast_baseline
+            SET baseline_qty = ?, selected_model = ?, ci_lower = ?, ci_upper = ?, ci_level = ?
+            WHERE version = ? AND sku_id = ? AND week_start = ?
+            """,
+            (
+                float(baseline_qty),
+                str(selected_model or ""),
+                ci_lower,
+                ci_upper,
+                ci_level,
+                str(version),
+                str(sku_id),
+                str(week_start),
+            ),
+        )
+
+
+def update_forecast_baseline_qty_by_id(
+    conn: sqlite3.Connection,
+    row_id: int,
+    baseline_qty: float,
+) -> None:
+    conn.execute(
+        "UPDATE forecast_baseline SET baseline_qty = ? WHERE id = ?",
+        (float(baseline_qty), int(row_id)),
+    )
+
+
+def scale_forecast_baseline(
+    conn: sqlite3.Connection,
+    multiplier: float,
+    *,
+    version: str | None = None,
+    factory: str = "all",
+    category: str = "all",
+) -> None:
+    mult = float(multiplier)
+    if version is not None:
+        fac = str(factory or "all")
+        cat = str(category or "all")
+        conn.execute(
+            """
+            UPDATE forecast_baseline
+            SET baseline_qty = ROUND(baseline_qty * ?, 1)
+            WHERE version = ?
+              AND sku_id IN (
+                SELECT sku_id FROM skus
+                WHERE (? = 'all' OR factory_code = ?) AND (? = 'all' OR category = ?)
+              )
+            """,
+            (mult, str(version), fac, fac, cat, cat),
+        )
+    elif category and category != "all":
+        conn.execute(
+            "UPDATE forecast_baseline SET baseline_qty = ROUND(baseline_qty * ?, 1) WHERE category = ?",
+            (mult, str(category)),
+        )
+    else:
+        conn.execute("UPDATE forecast_baseline SET baseline_qty = ROUND(baseline_qty * ?, 1)", (mult,))
+
+
+def zero_forecast_baseline_for_sku(conn: sqlite3.Connection, sku_id: str) -> None:
+    conn.execute("UPDATE forecast_baseline SET baseline_qty = 0 WHERE sku_id = ?", (str(sku_id),))
+
+
+# ── 3. factor_pool ───────────────────────────────────────────────────────────
+
+
+def insert_factor_if_absent(
+    conn: sqlite3.Connection,
+    *,
+    factor_name: str,
+    factor_type: str,
+    is_whitelisted: int,
+    verdict: str,
+    verdict_reason: str,
+    verdict_date: str,
+    owner: str,
+    notes: str,
+) -> bool:
+    if conn.execute("SELECT 1 FROM factor_pool WHERE factor_name = ?", (str(factor_name),)).fetchone():
+        return False
+    conn.execute(
+        """
+        INSERT INTO factor_pool
+        (factor_name, factor_type, is_whitelisted, correlation, vif, verdict, verdict_reason, verdict_date, owner, notes)
+        VALUES (?,?,?,NULL,NULL,?,?,?,?,?)
+        """,
+        (
+            str(factor_name),
+            str(factor_type),
+            int(is_whitelisted),
+            str(verdict),
+            str(verdict_reason),
+            str(verdict_date),
+            str(owner),
+            str(notes),
+        ),
+    )
+    return True
+
+
+def upsert_factor_evaluation(
+    conn: sqlite3.Connection,
+    *,
+    factor_name: str,
+    factor_type: str,
+    is_whitelisted: int,
+    correlation: float | None,
+    verdict: str,
+    verdict_reason: str,
+    verdict_date: str,
+    owner: str,
+    notes: str,
+    default_vif: float = 1.4,
+) -> None:
+    if conn.execute("SELECT 1 FROM factor_pool WHERE factor_name = ?", (str(factor_name),)).fetchone():
+        conn.execute(
+            """
+            UPDATE factor_pool
+            SET is_whitelisted = ?, correlation = ?, verdict = ?, verdict_reason = ?, verdict_date = ?
+            WHERE factor_name = ?
+            """,
+            (
+                int(is_whitelisted),
+                correlation,
+                str(verdict),
+                str(verdict_reason),
+                str(verdict_date),
+                str(factor_name),
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO factor_pool
+            (factor_name, factor_type, is_whitelisted, correlation, vif, verdict, verdict_reason, verdict_date, owner, notes)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                str(factor_name),
+                str(factor_type),
+                int(is_whitelisted),
+                correlation,
+                float(default_vif),
+                str(verdict),
+                str(verdict_reason),
+                str(verdict_date),
+                str(owner),
+                str(notes),
+            ),
+        )
+
+
+def update_factor_pool_verdict(
+    conn: sqlite3.Connection,
+    *,
+    factor_name: str,
+    is_whitelisted: int,
+    correlation: float | None,
+    vif: float | None,
+    verdict: str,
+    verdict_reason: str,
+    verdict_date: str,
+) -> None:
+    conn.execute(
+        """
+        UPDATE factor_pool
+        SET is_whitelisted = ?, correlation = ?, vif = ?, verdict = ?, verdict_reason = ?, verdict_date = ?
+        WHERE factor_name = ?
+        """,
+        (
+            int(is_whitelisted),
+            correlation,
+            vif,
+            str(verdict),
+            str(verdict_reason),
+            str(verdict_date),
+            str(factor_name),
+        ),
+    )
+
+
+def upsert_manual_factor(
+    conn: sqlite3.Connection,
+    *,
+    factor_name: str,
+    factor_type: str,
+    verdict_date: str,
+    owner: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO factor_pool
+        (factor_name, factor_type, is_whitelisted, correlation, vif, verdict, verdict_reason, verdict_date, owner, affected_models, notes)
+        VALUES (?, ?, 0, NULL, NULL, '待观察', '新入池待下批次相关性与 VIF 校验', ?, ?, '不参与训练', '人工新增')
+        ON CONFLICT(factor_name) DO UPDATE SET
+            factor_type=excluded.factor_type, is_whitelisted=excluded.is_whitelisted,
+            verdict=excluded.verdict, verdict_reason=excluded.verdict_reason,
+            verdict_date=excluded.verdict_date, owner=excluded.owner, notes=excluded.notes
+        """,
+        (str(factor_name), str(factor_type), str(verdict_date), str(owner)),
+    )
+
+
+def delete_factor(conn: sqlite3.Connection, factor_name: str) -> None:
+    conn.execute("DELETE FROM factor_pool WHERE factor_name = ?", (str(factor_name),))
+
+
+def publish_factor_to_pool(
+    conn: sqlite3.Connection,
+    factor_name: str,
+    verdict_date: str,
+) -> None:
+    conn.execute(
+        "UPDATE factor_pool SET is_whitelisted = 1, verdict = '已入池', verdict_date = ? WHERE factor_name = ?",
+        (str(verdict_date), str(factor_name)),
+    )
+
+
+def upsert_weather_factor(
+    conn: sqlite3.Connection,
+    *,
+    factor_name: str,
+    factor_type: str,
+    verdict_reason: str,
+    verdict_date: str,
+    owner: str,
+    affected_models: str,
+    notes: str,
+    exists: bool,
+) -> None:
+    if not exists:
+        conn.execute(
+            """
+            INSERT INTO factor_pool
+            (factor_name, factor_type, is_whitelisted, correlation, vif, verdict, verdict_reason,
+             verdict_date, owner, affected_models, notes)
+            VALUES (?, ?, 1, 0.42, 1.0, '入池', ?, ?, ?, ?, ?)
+            """,
+            (
+                str(factor_name),
+                str(factor_type),
+                str(verdict_reason),
+                str(verdict_date),
+                str(owner),
+                str(affected_models),
+                str(notes),
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE factor_pool
+            SET factor_type = ?, is_whitelisted = 1, verdict = '入池', verdict_reason = ?,
+                verdict_date = ?, owner = ?, affected_models = ?, notes = ?
+            WHERE factor_name = ?
+            """,
+            (
+                str(factor_type),
+                str(verdict_reason),
+                str(verdict_date),
+                str(owner),
+                str(affected_models),
+                str(notes),
+                str(factor_name),
+            ),
+        )

@@ -12,6 +12,7 @@ import re
 import sqlite3
 from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import knowledge_rule_repo
+from backend.app.db.repositories import demand_forecast_repo
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -328,18 +329,22 @@ def import_seed_workbooks(
             raw_qty = _maybe_float(r.get("原始销量"))
             clean_adj = _float(r.get("清洗调整"), 0.0)
             actual_qty = None if raw_qty is None else round(raw_qty + clean_adj, 2)
-            conn.execute(
-                """
-                INSERT INTO sales_history
-                (week_start, week_end, sku_id, sku_name, category, channel, order_qty,
-                 raw_qty, clean_adj, actual_qty, stockout_days, is_duplicate, quality_flag, anomaly_note)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                (_str(r.get("周起始")), _str(r.get("周结束")), _str(r.get("SKU")),
-                 _str(r.get("商品名称")), _str(r.get("品类")), _str(r.get("渠道")),
-                 _maybe_float(r.get("订单量")), raw_qty, clean_adj, actual_qty,
-                 _int(r.get("断货天数"), 0), _str(r.get("是否重复"), "否"),
-                 _str(r.get("数据质量标记"), "正常"), _str(r.get("异常说明"))),
+            demand_forecast_repo.insert_sales_history_row(
+                conn,
+                week_start=_str(r.get("周起始")),
+                week_end=_str(r.get("周结束")),
+                sku_id=_str(r.get("SKU")),
+                sku_name=_str(r.get("商品名称")),
+                category=_str(r.get("品类")),
+                channel=_str(r.get("渠道")),
+                order_qty=_maybe_float(r.get("订单量")),
+                raw_qty=raw_qty,
+                clean_adj=clean_adj,
+                actual_qty=actual_qty,
+                stockout_days=_int(r.get("断货天数"), 0),
+                is_duplicate=_str(r.get("是否重复"), "否"),
+                quality_flag=_str(r.get("数据质量标记"), "正常"),
+                anomaly_note=_str(r.get("异常说明")),
             )
         counts["sales_history"] = len(rows)
 
@@ -1363,36 +1368,46 @@ def import_uploaded_sales_file(
         ).fetchone()
         if existing is not None:
             rid = int(existing["id"])
-            conn.execute(
-                """
-                UPDATE sales_history
-                SET week_end = ?, sku_name = ?, category = ?, order_qty = ?, raw_qty = ?, clean_adj = 0.0,
-                    actual_qty = ?, stockout_days = ?, quality_flag = ?, anomaly_note = ?,
-                    uncensored_qty = ?, clean_batch_id = ?
-                WHERE id = ?
-                """,
-                (
-                    it["week_end"], it["sku_name"], it["category"], it["order_qty"], qty, qty,
-                    it["stockout_days"], quality, note, unc, batch_id, rid,
-                ),
+            demand_forecast_repo.update_sales_history_by_id(
+                conn,
+                rid,
+                {
+                    "week_end": it["week_end"],
+                    "sku_name": it["sku_name"],
+                    "category": it["category"],
+                    "order_qty": it["order_qty"],
+                    "raw_qty": qty,
+                    "clean_adj": 0.0,
+                    "actual_qty": qty,
+                    "stockout_days": it["stockout_days"],
+                    "quality_flag": quality,
+                    "anomaly_note": note,
+                    "uncensored_qty": unc,
+                    "clean_batch_id": batch_id,
+                },
             )
             updated += 1
             affected_ids.append(rid)
         else:
-            cur = conn.execute(
-                """
-                INSERT INTO sales_history
-                (week_start, week_end, sku_id, sku_name, category, channel, order_qty,
-                 raw_qty, clean_adj, actual_qty, stockout_days, is_duplicate, quality_flag,
-                 anomaly_note, uncensored_qty, clean_batch_id)
-                VALUES (?,?,?,?,?,?,?,?,0.0,?,?, '否', ?,?,?,?)
-                """,
-                (
-                    it["week_start"], it["week_end"], it["sku_id"], it["sku_name"], it["category"],
-                    it["channel"], it["order_qty"], qty, qty, it["stockout_days"], quality, note, unc, batch_id,
-                ),
+            rid = demand_forecast_repo.insert_sales_history_row(
+                conn,
+                week_start=it["week_start"],
+                week_end=it["week_end"],
+                sku_id=it["sku_id"],
+                sku_name=it["sku_name"],
+                category=it["category"],
+                channel=it["channel"],
+                order_qty=it["order_qty"],
+                raw_qty=qty,
+                clean_adj=0.0,
+                actual_qty=qty,
+                stockout_days=it["stockout_days"],
+                is_duplicate="否",
+                quality_flag=quality,
+                anomaly_note=note,
+                uncensored_qty=unc,
+                clean_batch_id=batch_id,
             )
-            rid = int(cur.lastrowid)
             inserted += 1
             affected_ids.append(rid)
 

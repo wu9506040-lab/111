@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import sqlite3
 from backend.app.db.repositories import capacity_repo
+from backend.app.db.repositories import sku_repo
 from typing import Any
 
 from backend.app.db.cache import bump_write_version
@@ -276,41 +277,23 @@ def upsert_sku(conn: sqlite3.Connection, data: dict[str, Any], *, actor: str = "
     uc = float(data.get("unit_cost") if data.get("unit_cost") is not None else 0.0)
     gm = round((up - uc) / up, 4) if (up > 0 and uc >= 0) else float(data.get("gross_margin") or 0.0)
     existed = conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (sid,)).fetchone()
-    conn.execute(
-        """
-        INSERT INTO skus
-        (sku_id, sku_name, brand, category, main_channel, main_line, factory_code, unit, shelf_life_days,
-         demand_class, status, unit_price, unit_cost, gross_margin, owner)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(sku_id) DO UPDATE SET
-            sku_name = excluded.sku_name,
-            brand = excluded.brand,
-            category = excluded.category,
-            main_channel = excluded.main_channel,
-            main_line = excluded.main_line,
-            factory_code = excluded.factory_code,
-            unit = excluded.unit,
-            shelf_life_days = excluded.shelf_life_days,
-            demand_class = excluded.demand_class,
-            status = excluded.status,
-            unit_price = excluded.unit_price,
-            unit_cost = excluded.unit_cost,
-            gross_margin = excluded.gross_margin,
-            owner = excluded.owner
-        """,
-        (
-            sid, sn,
-            str(data.get("brand") or "").strip(),
-            str(data.get("category") or "通用").strip(),
-            str(data.get("main_channel") or "").strip(),
-            ml, fc,
-            str(data.get("unit") or "").strip() or "件",
-            sl_days,
-            str(data.get("demand_class") or "B-Y").strip(),
-            str(data.get("status") or "在售").strip(),
-            up, uc, gm,
-            str(data.get("owner") or "").strip(),
-        ),
+    sku_repo.upsert_sku_master(
+        conn,
+        sku_id=sid,
+        sku_name=sn,
+        brand=str(data.get("brand") or "").strip(),
+        category=str(data.get("category") or "通用").strip(),
+        main_channel=str(data.get("main_channel") or "").strip(),
+        main_line=ml,
+        factory_code=fc,
+        unit=str(data.get("unit") or "").strip() or "件",
+        shelf_life_days=sl_days,
+        demand_class=str(data.get("demand_class") or "B-Y").strip(),
+        status=str(data.get("status") or "在售").strip(),
+        unit_price=up,
+        unit_cost=uc,
+        gross_margin=gm,
+        owner=str(data.get("owner") or "").strip(),
     )
     bump_write_version(conn)
     append_audit(
@@ -324,7 +307,7 @@ def delete_sku(conn: sqlite3.Connection, sku_id: str, *, actor: str = "数据管
     sid = str(sku_id or "").strip()
     if not conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (sid,)).fetchone():
         raise ValueError(f"SKU {sid} 不存在")
-    conn.execute("DELETE FROM skus WHERE sku_id = ?", (sid,))
+    sku_repo.delete_sku(conn, sid)
     bump_write_version(conn)
     append_audit(conn, actor=actor, action_type="删除SKU", target_obj=sid, before_val=sid, after_val="已删除", approval_status="已生效", notes="WP-D5 主数据 CRUD")
     return {"deleted": True, "sku_id": sid}

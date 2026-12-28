@@ -453,7 +453,7 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
             (sid, line_c, round(l_net * (0.92 + (sid_hash % 15) * 0.01), 1), 0.95, now_iso()),
         )
         sel_model = "Croston-SBA" if inter_p >= 0.30 else ("LightGBM" if dcls.startswith("A") else "XGBoost")
-        wape_b = round(14.5 + (hash(sid) % 90) * 0.1, 1)
+        wape_b = round(14.5 + (int(hashlib.md5(str(sid).encode()).hexdigest()[:8], 16) % 90) * 0.1, 1)
         wape_e = round(max(6.2, wape_b - 3.6), 1)
         conn.execute(
             """
@@ -799,7 +799,7 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
             mo_seq += 1
             plan_h = round(avg_h * (0.85 + (i % 4) * 0.10), 1)
             plan_q = round(plan_h * net_r, 0)
-            due_offset = 3 + ((i * 2 + hash(lc)) % 11)  # D4 .. D14 分布
+            due_offset = 3 + ((i * 2 + int(hashlib.md5(str(lc).encode()).hexdigest()[:8], 16)) % 11)  # D4 .. D14 分布
             due_d = (AS_OF_DATE + timedelta(days=due_offset)).isoformat()
             prio = "高" if (i % 3 == 0 or lc in ("L4", "L8", "L9", "L12")) else "中"
             is_short = (kit_mode == "部分缺料" and i % 4 == 1)

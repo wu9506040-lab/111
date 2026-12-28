@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
+from backend.app.db.repositories import demand_forecast_repo
 
 CST = ZoneInfo("Asia/Shanghai")
 WEATHER_FACTOR_NAME = "实时天气修正"
@@ -1065,42 +1066,17 @@ def ensure_weather_factor_pool(conn: Any) -> None:
     ).fetchone()
     if row is not None and int(row["is_whitelisted"] or 0) == 1 and str(row["verdict"] or "") == "入池" and str(row["factor_type"] or "") == WEATHER_FACTOR_TYPE:
         return
-    if row is None:
-        conn.execute(
-            """
-            INSERT INTO factor_pool
-            (factor_name, factor_type, is_whitelisted, correlation, vif, verdict, verdict_reason,
-             verdict_date, owner, affected_models, notes)
-            VALUES (?, ?, 1, 0.42, 1.0, '入池', ?, ?, ?, ?, ?)
-            """,
-            (
-                WEATHER_FACTOR_NAME,
-                WEATHER_FACTOR_TYPE,
-                "系统自动接入 Open-Meteo 天气，按品类温度/降水敏感度规则计算，随预测流水线刷新",
-                today_s,
-                "系统外部数据源",
-                "饮料/冲调/礼盒/糕点/糖果/零食",
-                "自动外部因子：不参与人工相关性剔除；数据源离线时保留缓存或归零并明示状态",
-            ),
-        )
-    else:
-        conn.execute(
-            """
-            UPDATE factor_pool
-            SET factor_type = ?, is_whitelisted = 1, verdict = '入池', verdict_reason = ?,
-                verdict_date = ?, owner = ?, affected_models = ?, notes = ?
-            WHERE factor_name = ?
-            """,
-            (
-                WEATHER_FACTOR_TYPE,
-                "系统自动接入 Open-Meteo 天气，按品类温度/降水敏感度规则计算，随预测流水线刷新",
-                today_s,
-                "系统外部数据源",
-                "饮料/冲调/礼盒/糕点/糖果/零食",
-                "自动外部因子：不参与人工相关性剔除；数据源离线时保留缓存或归零并明示状态",
-                WEATHER_FACTOR_NAME,
-            ),
-        )
+    demand_forecast_repo.upsert_weather_factor(
+        conn,
+        factor_name=WEATHER_FACTOR_NAME,
+        factor_type=WEATHER_FACTOR_TYPE,
+        verdict_reason="系统自动接入 Open-Meteo 天气，按品类温度/降水敏感度规则计算，随预测流水线刷新",
+        verdict_date=today_s,
+        owner="系统外部数据源",
+        affected_models="饮料/冲调/礼盒/糕点/糖果/零食",
+        notes="自动外部因子：不参与人工相关性剔除；数据源离线时保留缓存或归零并明示状态",
+        exists=(row is not None),
+    )
 
 
 def _active_version_and_weeks(conn: Any, version: str | None = None) -> tuple[str, list[str], str]:

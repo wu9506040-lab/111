@@ -17,6 +17,7 @@ import json
 import logging
 import sqlite3
 from backend.app.db.repositories import inventory_repo
+from backend.app.db.repositories import sku_repo
 import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -609,7 +610,7 @@ def _apply_cost_shock(conn: Any, payload: dict[str, Any]) -> dict[str, Any]:
         new_gm = max(-5.0, min(0.95, 1.0 - new_cost / price))
         before_gm.append(gm0)
         after_gm.append(new_gm)
-        conn.execute("UPDATE skus SET unit_cost = ?, gross_margin = ? WHERE sku_id = ?", (round(new_cost, 2), round(new_gm, 4), rd["sku_id"]))
+        sku_repo.update_sku_cost_margin(conn, rd["sku_id"], round(new_cost, 2), round(new_gm, 4))
         updated += 1
     avg_delta_pt = round((sum(after_gm) - sum(before_gm)) / max(1, len(before_gm)) * 100.0, 2) if before_gm else 0.0
     return {"updated_skus": updated, "cost_shock_pct": shock, "avg_margin_delta_pt": avg_delta_pt}

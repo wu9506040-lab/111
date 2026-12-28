@@ -14,6 +14,7 @@ import math
 import re
 import sqlite3
 from backend.app.db.repositories import knowledge_rule_repo
+from backend.app.db.repositories import demand_forecast_repo
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -789,7 +790,7 @@ def _execute_selected_cleaning_steps(
         kws = [str(k).lower() for k in (step_map["cop_01_dirty_rows"].get("dirty_keywords") or ["合计", "小计", "总计", "汇总", "测试"])]
         for r in rows:
             if any(k in str(r["sku_id"] or "").lower() or k in str(r["sku_name"] or "").lower() for k in kws):
-                conn.execute("UPDATE sales_history SET is_duplicate='是', quality_flag='脏行已剔除', clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
+                demand_forecast_repo.update_sales_history_by_id(conn, int(r["id"]), {"is_duplicate": "是", "quality_flag": "脏行已剔除", "clean_batch_id": batch_id})
                 r["is_duplicate"] = "是"
                 stats["dirty_dropped"] += 1
 
@@ -807,9 +808,8 @@ def _execute_selected_cleaning_steps(
                 mon_s = mon.isoformat()
                 sun_s = (mon + timedelta(days=6)).isoformat()
                 if ws_raw != mon_s or str(r["week_end"] or "") != sun_s:
-                    conn.execute(
-                        "UPDATE sales_history SET week_start=?, week_end=?, clean_batch_id=? WHERE id=?",
-                        (mon_s, sun_s, batch_id, r["id"]),
+                    demand_forecast_repo.update_sales_history_by_id(
+                        conn, int(r["id"]), {"week_start": mon_s, "week_end": sun_s, "clean_batch_id": batch_id}
                     )
                     r["week_start"] = mon_s
                     r["week_end"] = sun_s
@@ -831,9 +831,8 @@ def _execute_selected_cleaning_steps(
                 if u_name not in ("件", "盒", "箱") and u_name in note and float(mult) > 1:
                     new_v = round(float(r["raw_qty"]) * float(mult), 1)
                     adj = round(new_v - float(r["raw_qty"]), 1)
-                    conn.execute(
-                        "UPDATE sales_history SET actual_qty=?, clean_adj=?, quality_flag='单位已换算', clean_batch_id=? WHERE id=?",
-                        (new_v, adj, batch_id, r["id"]),
+                    demand_forecast_repo.update_sales_history_by_id(
+                        conn, int(r["id"]), {"actual_qty": new_v, "clean_adj": adj, "quality_flag": "单位已换算", "clean_batch_id": batch_id}
                     )
                     r["actual_qty"] = new_v
                     stats["unit_converted"] += 1
@@ -847,11 +846,11 @@ def _execute_selected_cleaning_steps(
         for r in rows:
             ch = str(r["channel"] or "")
             if ch.lower() in aliases and aliases[ch.lower()] != ch:
-                conn.execute("UPDATE sales_history SET channel=?, clean_batch_id=? WHERE id=?", (aliases[ch.lower()], batch_id, r["id"]))
+                demand_forecast_repo.update_sales_history_by_id(conn, int(r["id"]), {"channel": aliases[ch.lower()], "clean_batch_id": batch_id})
                 r["channel"] = aliases[ch.lower()]
                 stats["channel_normalized"] += 1
             if any(g in str(r["sku_name"] or "") for g in gifts):
-                conn.execute("UPDATE sales_history SET is_duplicate='是', quality_flag='赠品已剔除', clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
+                demand_forecast_repo.update_sales_history_by_id(conn, int(r["id"]), {"is_duplicate": "是", "quality_flag": "赠品已剔除", "clean_batch_id": batch_id})
                 r["is_duplicate"] = "是"
                 stats["gifts_filtered"] += 1
 
@@ -867,7 +866,7 @@ def _execute_selected_cleaning_steps(
             base_k = (str(r["week_start"]), str(r["sku_id"]), str(r["channel"]))
             exact_k = (*base_k, qty_f)
             if exact_k in seen_exact:
-                conn.execute("UPDATE sales_history SET is_duplicate='是', quality_flag='重复单据', clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
+                demand_forecast_repo.update_sales_history_by_id(conn, int(r["id"]), {"is_duplicate": "是", "quality_flag": "重复单据", "clean_batch_id": batch_id})
                 r["is_duplicate"] = "是"
                 stats["deduped"] += 1
                 logs.append((batch_id, "去重", f"{r['sku_id']}/{r['week_start']}", "KB-001 精确重复单据去重", 1, str(r["raw_qty"]), "0", "0", "已处理", ts, "自动检测精确重复行"))
@@ -875,7 +874,7 @@ def _execute_selected_cleaning_steps(
                 abs(qty_f - prev_q) / max(abs(prev_q), 1e-6) <= fuzzy_tol_pct
                 for prev_q in seen_by_key[base_k]
             ):
-                conn.execute("UPDATE sales_history SET is_duplicate='是', quality_flag='模糊重复单据', clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
+                demand_forecast_repo.update_sales_history_by_id(conn, int(r["id"]), {"is_duplicate": "是", "quality_flag": "模糊重复单据", "clean_batch_id": batch_id})
                 r["is_duplicate"] = "是"
                 stats["deduped"] += 1
                 logs.append((batch_id, "去重", f"{r['sku_id']}/{r['week_start']}", f"cop_05 模糊去重(±{fuzzy_tol_pct * 100:.1f}%)", 1, str(r["raw_qty"]), "0", "0", "已处理", ts, "同SKU同周同渠道数量高度接近，自动识别近似重复单"))
@@ -889,7 +888,7 @@ def _execute_selected_cleaning_steps(
             if r["is_duplicate"] == "是":
                 continue
             if r["raw_qty"] is None and r["quality_flag"] == "正常":
-                conn.execute("UPDATE sales_history SET quality_flag='缺失', actual_qty=NULL, clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
+                demand_forecast_repo.update_sales_history_by_id(conn, int(r["id"]), {"quality_flag": "缺失", "actual_qty": None, "clean_batch_id": batch_id})
                 stats["missing_marked"] += 1
 
     # 8. 退货负值与跨周红冲抵消（按同 sku_id + channel 的周窗匹配，不再跨渠道凑单）
@@ -928,17 +927,16 @@ def _execute_selected_cleaning_steps(
                             continue
                         deduct = min(pv, rem)
                         new_pv = round(pv - deduct, 1)
-                        conn.execute(
-                            "UPDATE sales_history SET actual_qty=?, clean_adj=clean_adj-?, quality_flag='跨周红冲净额', clean_batch_id=? WHERE id=?",
-                            (new_pv, deduct, batch_id, prev["id"]),
+                        demand_forecast_repo.deduct_sales_history_redflush(
+                            conn, int(prev["id"]), new_actual_qty=new_pv, deduct_qty=deduct, batch_id=batch_id
                         )
                         prev["actual_qty"] = new_pv
                         rem -= deduct
-                    conn.execute("UPDATE sales_history SET is_duplicate='是', quality_flag='退货已红冲', clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
+                    demand_forecast_repo.update_sales_history_by_id(conn, int(r["id"]), {"is_duplicate": "是", "quality_flag": "退货已红冲", "clean_batch_id": batch_id})
                     stats["redflushed"] += 1
                     logs.append((batch_id, "红冲抵消", f"{sid}/{ch}/{r['week_start']}", "cop_08 跨周红冲", 1, str(val), "0", str(val), "已处理", ts, f"同渠道向前 {lookback} 周净额冲销"))
                 elif r["quality_flag"] == "正常":
-                    conn.execute("UPDATE sales_history SET quality_flag='负值待确认', clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
+                    demand_forecast_repo.update_sales_history_by_id(conn, int(r["id"]), {"quality_flag": "负值待确认", "clean_batch_id": batch_id})
                     stats["redflushed"] += 1
 
     # 9. 大促保护型异常尖峰平滑
@@ -967,14 +965,13 @@ def _execute_selected_cleaning_steps(
             val = float(r["raw_qty"])
             if math.isfinite(upper) and val > upper:
                 if protect_promo and (sid, str(r["week_start"])) in promo_weeks:
-                    conn.execute("UPDATE sales_history SET quality_flag='大促高峰已保护', clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
+                    demand_forecast_repo.update_sales_history_by_id(conn, int(r["id"]), {"quality_flag": "大促高峰已保护", "clean_batch_id": batch_id})
                     stats["promo_protected"] += 1
                 else:
                     sm = round(upper, 1)
                     adj = round(sm - val, 1)
-                    conn.execute(
-                        "UPDATE sales_history SET actual_qty=?, clean_adj=?, quality_flag='异常尖峰已平滑', clean_batch_id=? WHERE id=?",
-                        (sm, adj, batch_id, r["id"]),
+                    demand_forecast_repo.update_sales_history_by_id(
+                        conn, int(r["id"]), {"actual_qty": sm, "clean_adj": adj, "quality_flag": "异常尖峰已平滑", "clean_batch_id": batch_id}
                     )
                     stats["outliers_smoothed"] += 1
                     logs.append((batch_id, "异常尖峰", f"{sid}/{r['week_start']}", f"KB-004 {sigma_thr:g}σ平滑", 1, str(val), str(sm), str(adj), "已处理", ts, "无大促解释脏峰平滑"))
@@ -989,10 +986,10 @@ def _execute_selected_cleaning_steps(
             so = int(r["stockout_days"] or 0)
             val = float(r["actual_qty"] if r["actual_qty"] is not None else r["raw_qty"])
             if so >= 5 and val == 0:
-                conn.execute("UPDATE sales_history SET quality_flag='断货零销量', clean_batch_id=? WHERE id=?", (batch_id, r["id"]))
+                demand_forecast_repo.update_sales_history_by_id(conn, int(r["id"]), {"quality_flag": "断货零销量", "clean_batch_id": batch_id})
             elif min_so <= so < 7 and val > 0:
                 restored = round(val * min(max_ratio, 1.0 / max(0.25, 1.0 - so / 7.0)), 1)
-                conn.execute("UPDATE sales_history SET uncensored_qty=?, clean_batch_id=? WHERE id=?", (restored, batch_id, r["id"]))
+                demand_forecast_repo.update_sales_history_by_id(conn, int(r["id"]), {"uncensored_qty": restored, "clean_batch_id": batch_id})
                 stats["uncensored_rows"] += 1
 
     # 6. 时间轴断周补齐（Zero-Fill）
@@ -1017,14 +1014,24 @@ def _execute_selected_cleaning_steps(
                 ws_s = cur_d.isoformat()
                 if ws_s not in sku_wks[sid]:
                     we_s = (cur_d + timedelta(days=6)).isoformat()
-                    conn.execute(
-                        """
-                        INSERT INTO sales_history
-                        (week_start, week_end, sku_id, sku_name, category, channel, order_qty, raw_qty, clean_adj,
-                         actual_qty, stockout_days, is_duplicate, quality_flag, anomaly_note, clean_batch_id)
-                        VALUES (?,?,?,?,?,?,0,0,0,0,0,'否','断周补零','12步清洗自动补齐断周',?)
-                        """,
-                        (ws_s, we_s, sid, sinfo["sku_name"], sinfo["category"], sinfo["main_channel"] or "电商", batch_id),
+                    demand_forecast_repo.insert_sales_history_row(
+                        conn,
+                        week_start=ws_s,
+                        week_end=we_s,
+                        sku_id=sid,
+                        sku_name=sinfo["sku_name"],
+                        category=sinfo["category"],
+                        channel=sinfo["main_channel"] or "电商",
+                        order_qty=0,
+                        raw_qty=0,
+                        clean_adj=0,
+                        actual_qty=0,
+                        stockout_days=0,
+                        is_duplicate="否",
+                        quality_flag="断周补零",
+                        anomaly_note="12步清洗自动补齐断周",
+                        uncensored_qty=None,
+                        clean_batch_id=batch_id,
                     )
                     stats["zero_filled"] += 1
                     filled_this += 1
@@ -1067,18 +1074,24 @@ def _execute_selected_cleaning_steps(
                         continue
                     qty_val = float(o_r["actual_qty"] or 0.0)
                     unc_val = o_r["uncensored_qty"]
-                    conn.execute(
-                        """
-                        INSERT INTO sales_history
-                        (week_start, week_end, sku_id, sku_name, category, channel, order_qty, raw_qty, clean_adj,
-                         actual_qty, uncensored_qty, stockout_days, is_duplicate, quality_flag, anomaly_note, clean_batch_id)
-                        VALUES (?,?,?,?,?,?,?,?,0,?,?,0,'否','换码继承',?,?)
-                        """,
-                        (
-                            ws, str(o_r["week_end"]), new_id, new_info["sku_name"], new_info["category"],
-                            str(o_r["channel"] or new_info["main_channel"] or "电商"),
-                            qty_val, qty_val, qty_val, unc_val, f"继承自旧码 {old_id}", batch_id,
-                        ),
+                    demand_forecast_repo.insert_sales_history_row(
+                        conn,
+                        week_start=ws,
+                        week_end=str(o_r["week_end"]),
+                        sku_id=new_id,
+                        sku_name=new_info["sku_name"],
+                        category=new_info["category"],
+                        channel=str(o_r["channel"] or new_info["main_channel"] or "电商"),
+                        order_qty=qty_val,
+                        raw_qty=qty_val,
+                        clean_adj=0,
+                        actual_qty=qty_val,
+                        stockout_days=0,
+                        is_duplicate="否",
+                        quality_flag="换码继承",
+                        anomaly_note=f"继承自旧码 {old_id}",
+                        uncensored_qty=unc_val,
+                        clean_batch_id=batch_id,
                     )
                     new_wks.add(ws)
                     stats["superseded_rows"] += 1

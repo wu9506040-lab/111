@@ -17,6 +17,7 @@ import re
 import sqlite3
 from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import inventory_repo, knowledge_rule_repo
+from backend.app.db.repositories import sku_repo
 import time
 from collections import defaultdict
 from datetime import date, timedelta
@@ -4362,28 +4363,20 @@ def create_work_order_or_new_sku(
         resolved_sku_name = sname
         ts = now_iso()
 
-        conn.execute(
-            """
-            INSERT INTO skus
-            (sku_id, sku_name, brand, category, main_channel, second_channel, main_channel_share,
-             main_line, factory_code, unit, shelf_life_days, launch_date, demand_class, owner,
-             status, seasonality_amp, confidence_band, notes)
-            VALUES (?,?,?,?,?,'',1.0,?,?,?,?,?,'新品',?,'在售',0.15,0.25,?)
-            """,
-            (
-                resolved_sku_id,
-                resolved_sku_name,
-                str(template["brand"]) if template else "",
-                resolved_cat,
-                main_ch,
-                resolved_line_code,
-                fac,
-                unit,
-                shelf_life,
-                ts[:10],
-                actor,
-                f"由 {actor} 在排产台快速建档" + (f"（继承自 {template['sku_name']}）" if template else ""),
-            ),
+        sku_repo.insert_new_product_sku(
+            conn,
+            sku_id=resolved_sku_id,
+            sku_name=resolved_sku_name,
+            brand=str(template["brand"]) if template else "",
+            category=resolved_cat,
+            main_channel=main_ch,
+            main_line=resolved_line_code,
+            factory_code=fac,
+            unit=unit,
+            shelf_life_days=shelf_life,
+            launch_date=ts[:10],
+            owner=actor,
+            notes=f"由 {actor} 在排产台快速建档" + (f"（继承自 {template['sku_name']}）" if template else ""),
         )
         inventory_repo.insert_fg_cold_start_if_missing(
             conn,

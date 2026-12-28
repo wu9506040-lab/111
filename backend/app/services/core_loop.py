@@ -13,6 +13,7 @@ import json
 import math
 import sqlite3
 from backend.app.db.repositories import inventory_repo
+from backend.app.db.repositories import demand_forecast_repo
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -1574,23 +1575,34 @@ def _writeback_actual_sales(
     ts = now_iso()
     if row is not None:
         new_qty = round(float(row["actual_qty"] or 0.0) + qty, 2)
-        conn.execute(
-            "UPDATE sales_history SET actual_qty = ?, raw_qty = MAX(COALESCE(raw_qty,0), ?), uncensored_qty = MAX(COALESCE(uncensored_qty,0), ?), quality_flag = '实销出货回写', anomaly_note = ?, clean_batch_id = COALESCE(NULLIF(clean_batch_id,''), 'SHIP') WHERE id = ?",
-            (new_qty, new_qty, new_qty, f"V8 销售出货实绩回写 {ship_ref} +{qty:g} 箱 ({ts[:16]})", int(row["id"])),
+        demand_forecast_repo.accumulate_shipment_writeback(
+            conn,
+            int(row["id"]),
+            new_qty=new_qty,
+            anomaly_note=f"V8 销售出货实绩回写 {ship_ref} +{qty:g} 箱 ({ts[:16]})",
         )
         rid = int(row["id"])
         old_q = float(row["actual_qty"] or 0.0)
     else:
-        cur = conn.execute(
-            """
-            INSERT INTO sales_history
-            (week_start, week_end, sku_id, sku_name, category, channel, order_qty, raw_qty, clean_adj,
-             actual_qty, stockout_days, is_duplicate, quality_flag, anomaly_note, uncensored_qty, clean_batch_id)
-            VALUES (?,?,?,?,?,?,?,?,0.0,?,0,'否','实销出货回写',?,?,'SHIP')
-            """,
-            (wk, wk_end, sku_id, sku_nm, cat, ch, qty, qty, qty, f"V8 销售出货实绩回写 {ship_ref} +{qty:g} 箱 ({ts[:16]})", qty),
+        rid = demand_forecast_repo.insert_sales_history_row(
+            conn,
+            week_start=wk,
+            week_end=wk_end,
+            sku_id=sku_id,
+            sku_name=sku_nm,
+            category=cat,
+            channel=ch,
+            order_qty=qty,
+            raw_qty=qty,
+            clean_adj=0.0,
+            actual_qty=qty,
+            stockout_days=0,
+            is_duplicate="否",
+            quality_flag="实销出货回写",
+            anomaly_note=f"V8 销售出货实绩回写 {ship_ref} +{qty:g} 箱 ({ts[:16]})",
+            uncensored_qty=qty,
+            clean_batch_id="SHIP",
         )
-        rid = int(cur.lastrowid)
         old_q = 0.0
     return {"history_id": rid, "sku_id": sku_id, "week_start": wk, "channel": ch, "added_qty": round(qty, 2), "avg_before": round(old_q, 1), "new_qty": round(old_q + qty, 2)}
 

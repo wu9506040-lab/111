@@ -1992,10 +1992,8 @@ def persist_active_aps_schedule(
                 json.dumps(item, ensure_ascii=False),
             ),
         )
-    conn.execute(
-        "UPDATE enterprise_config SET active_aps_plan = ?, updated_at = ? WHERE id = 1",
-        (str(plan_data.get("plan_id") or source_draft_id), ts),
-    )
+    from backend.app.db.repositories import enterprise_config_repo
+    enterprise_config_repo.set_active_aps_plan(conn, str(plan_data.get("plan_id") or source_draft_id), updated_at=ts)
     return {
         "source_draft_id": source_draft_id,
         "horizon_days": horizon_days,
@@ -3891,7 +3889,8 @@ def select_aps_plan(conn: sqlite3.Connection, plan_id: str, *, actor: str = "排
     old = conn.execute("SELECT active_aps_plan FROM enterprise_config WHERE id = 1").fetchone()
     conn.execute("DELETE FROM active_aps_meta")
     conn.execute("DELETE FROM active_aps_schedule")
-    conn.execute("UPDATE enterprise_config SET active_aps_plan = ?, updated_at = ? WHERE id = 1", (plan_id, now_iso()))
+    from backend.app.db.repositories import enterprise_config_repo
+    enterprise_config_repo.set_active_aps_plan(conn, plan_id, updated_at=now_iso())
     append_audit(
         conn, actor=actor, action_type="选定排产方案", target_obj=plan_id,
         before_val=str(old["active_aps_plan"]) if old else "", after_val=plan_id,
@@ -4703,10 +4702,8 @@ def ensure_aps_v3_seeded(conn: sqlite3.Connection, *, force_demo_seed: bool = Fa
                 """,
                 (pm_date, pm_date),
             )
-    conn.execute(
-        "INSERT INTO system_seed_flags (flag_key, done_at) VALUES ('aps_v3_seeded', ?) ON CONFLICT (flag_key) DO UPDATE SET done_at = EXCLUDED.done_at",
-        (now_iso(),),
-    )
+    from backend.app.db.repositories import enterprise_config_repo
+    enterprise_config_repo.mark_seed_flag(conn, "aps_v3_seeded", done_at=now_iso(), on_conflict="update")
 
 
 

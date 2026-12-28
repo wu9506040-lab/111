@@ -13,7 +13,6 @@
     "customer_shelf_life_rules": 2,
     "downtime_events": 7,
     "drp_transit_orders": 2,
-    "enterprise_config": 6,
     "event_weekly_impacts": 2,
     "external_connectors": 2,
     "factor_contributions": 3,
@@ -52,13 +51,11 @@
     "sku_model_selection": 2,
     "sku_unit_conversions": 2,
     "skus": 7,
-    "system_kv": 5,
-    "system_seed_flags": 5,
     "trace_spans": 2,
     "warehouse_sku_stock": 6,
     "warehouses": 2,
     "work_order_reports": 2,
-    "work_orders": 15
+    "work_orders": 3
   },
   "hardcoded_constants": {
     "sku_100x": {
@@ -192,5 +189,5 @@
       "silent_excepts": 0
     }
   },
-  "base_commit": "fd8233cc4a5fdf53f9287dd98d81c2f2ca26ddfd"
+  "base_commit": "63378dd0d83aa91cbb1c84e2d1586ecb304043de"
 }

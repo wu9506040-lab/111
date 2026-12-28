@@ -842,31 +842,27 @@ def _merge_branch_locked(
             if row_wo is not None:
                 old_notes = str(row_wo["notes"] or "").strip()
                 new_notes = f"{old_notes} {note_tag}".strip() if note_tag not in old_notes else old_notes
-                conn.execute("UPDATE work_orders SET notes = ? WHERE mo_id = ?", (new_notes, mo_id))
+                from backend.app.db.repositories import work_order_repo
+                work_order_repo.update_work_order_fields(conn, mo_id, {"notes": new_notes})
                 touched_mos += 1
         if near_items or risky_items:
-            conn.execute(
-                """
-                INSERT INTO system_kv (k, val, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at
-                """,
-                (
-                    f"shelf_life_decision:{branch_id}",
-                    json.dumps(
-                        {
-                            "branch_id": branch_id,
-                            "action": action_key,
-                            "risky_count": len(risky_items),
-                            "near_count": len(near_items),
-                            "touched_mos": touched_mos,
-                            "decided_by": actor,
-                            "decided_at": ts,
-                        },
-                        ensure_ascii=False,
-                    ),
-                    ts,
+            from backend.app.db.repositories import enterprise_config_repo
+            enterprise_config_repo.set_kv(
+                conn,
+                f"shelf_life_decision:{branch_id}",
+                json.dumps(
+                    {
+                        "branch_id": branch_id,
+                        "action": action_key,
+                        "risky_count": len(risky_items),
+                        "near_count": len(near_items),
+                        "touched_mos": touched_mos,
+                        "decided_by": actor,
+                        "decided_at": ts,
+                    },
+                    ensure_ascii=False,
                 ),
+                updated_at=ts,
             )
         bump_write_version(conn)
         apply_notes.append(f"已落盘效期处置（方案={action_key}，涉及工单 {touched_mos} 张，临期条目 {len(near_items)} 项）")

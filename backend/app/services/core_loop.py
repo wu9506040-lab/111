@@ -512,7 +512,8 @@ def upsert_sku_routing(conn: sqlite3.Connection, sku_id: str, payload: dict[str,
     for wo in open_wos:
         rate = line_rate_map.get(str(wo["line_code"]), last_rate)
         qty = float(wo["plan_qty"] or 0.0)
-        conn.execute("UPDATE work_orders SET plan_hours = ?, net_rate = ? WHERE mo_id = ?", (round(max(0.5, qty / max(rate, 1.0)), 2), rate, str(wo["mo_id"])))
+        from backend.app.db.repositories import work_order_repo
+        work_order_repo.update_work_order_fields(conn, str(wo["mo_id"]), {"plan_hours": round(max(0.5, qty / max(rate, 1.0)), 2), "net_rate": rate})
     from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
     invalidate_active_schedule(conn, reason="core_loop.py")
     append_audit(
@@ -1282,22 +1283,21 @@ def report_work_order(
     new_hours = round(remaining / max(rate, 1.0), 2) if remaining > 0.01 else 0.0
     next_day = (rdt + timedelta(days=1)).isoformat() if remaining > 0.01 else ""
     exec_status = "在制续排" if remaining > 0.01 else "已完工"
-    conn.execute(
-        """
-        UPDATE work_orders
-        SET original_plan_qty = ?, completed_qty = ?, scrap_qty = ?, plan_qty = ?, remaining_qty = ?,
-            plan_hours = ?, exec_status = ?, pinned_start_date = CASE WHEN ? != '' THEN ? ELSE pinned_start_date END,
-            is_frozen = CASE WHEN ? != '' THEN 0 ELSE is_frozen END,
-            is_locked = CASE WHEN ? != '' THEN 0 ELSE is_locked END,
-            notes = ?
-        WHERE mo_id = ?
-        """,
-        (
-            orig, completed, scrap_total, remaining, remaining, new_hours, exec_status,
-            next_day, next_day, next_day, next_day,
+    from backend.app.db.repositories import work_order_repo
+    work_order_repo.apply_work_order_execution_report(
+        conn,
+        mid,
+        original_plan_qty=orig,
+        completed_qty=completed,
+        scrap_qty=scrap_total,
+        plan_qty=remaining,
+        remaining_qty=remaining,
+        plan_hours=new_hours,
+        exec_status=exec_status,
+        pinned_start_date=next_day,
+        notes=(
             f"报工良品累计 {completed:,.0f} 箱 / 报废 {scrap_total:,.0f} 箱；"
-            + (f"剩余 {remaining:,.0f} 箱自动滚入 {next_day} 在制续排" if remaining > 0.01 else "已全部报工完工"),
-            mid,
+            + (f"剩余 {remaining:,.0f} 箱自动滚入 {next_day} 在制续排" if remaining > 0.01 else "已全部报工完工")
         ),
     )
     rid = _next_id(conn, "mes_production_reports", "report_id", "RPT-")
@@ -1452,7 +1452,8 @@ def receipt_finished_goods(
             )
         else:
             consumed.append({"material_id": mat_id, "material_name": leaf["material_name"], "unit": leaf["unit"], "deducted": need, "on_hand_before": None, "on_hand_after": None, "warning": "原料库存无台账记录"})
-    conn.execute("UPDATE work_orders SET received_qty = ROUND(received_qty + ?, 2) WHERE mo_id = ?", (round(q, 2), mid))
+    from backend.app.db.repositories import work_order_repo
+    work_order_repo.increment_received_qty(conn, mid, q)
     lid2 = _next_id(conn, "stock_ledger", "ledger_id", "LED-")
     conn.execute(
         "INSERT INTO stock_ledger (ledger_id, move_type, ref_id, sku_id, material_id, batch_no, warehouse_code, qty, occurred_at, notes) VALUES (?,?,?,?,?,?,?,?,?,?)",

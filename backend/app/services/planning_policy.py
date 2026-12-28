@@ -421,11 +421,8 @@ def _sync_downstream_tables(conn: sqlite3.Connection, policy: dict[str, Any], ac
         ("demand:transit_lead_days", str(policy.get("default_transit_lead_days", 2))),
         ("policy:single_source", "planning_policies"),
     ):
-        conn.execute(
-            "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) "
-            "ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at",
-            (k, v, ts[:10]),
-        )
+        from backend.app.db.repositories import enterprise_config_repo
+        enterprise_config_repo.set_kv(conn, k, v, updated_at=ts[:10])
 
     conn.execute("UPDATE changeover_matrix SET duration_min = ? WHERE scenario = '同品类换 SKU'", (float(policy.get("standard_changeover_minutes", 15.0)),))
     conn.execute("UPDATE changeover_matrix SET duration_min = ? WHERE scenario = '过敏原 CIP 深洗'", (float(policy.get("allergen_cip_minutes", 45.0)),))

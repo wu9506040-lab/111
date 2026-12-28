@@ -87,10 +87,8 @@ def ensure_autonomy_and_schedule_seeded(conn: sqlite3.Connection) -> None:
                     "UPDATE auto_plan_schedule SET is_enabled = 1, cadence = CASE WHEN cadence = 'weekly' THEN 'daily' ELSE cadence END, next_run_at = CASE WHEN next_run_at = '' THEN ? ELSE next_run_at END, updated_at = ? WHERE id = 1",
                     (nxt, ts),
                 )
-                conn.execute(
-                    "INSERT INTO system_seed_flags (flag_key, applied_at, done_at) VALUES ('v15_1_autonomy_enabled', ?, ?) ON CONFLICT(flag_key) DO NOTHING",
-                    (ts, ts),
-                )
+                from backend.app.db.repositories import enterprise_config_repo
+                enterprise_config_repo.mark_seed_flag(conn, "v15_1_autonomy_enabled", applied_at=ts, done_at=ts)
         except Exception:
             pass
 

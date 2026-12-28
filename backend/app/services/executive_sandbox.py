@@ -87,20 +87,12 @@ def _apply_sandbox_mutations(
                 "UPDATE forecast_baseline SET baseline_qty = ROUND(baseline_qty * ?, 1) WHERE category = ?",
                 (mult, target_category),
             )
-            conn.execute(
-                """
-                UPDATE work_orders
-                SET plan_qty = ROUND(plan_qty * ?, 1), plan_hours = ROUND(plan_hours * ?, 2)
-                WHERE is_frozen = 0 AND sku_id IN (SELECT sku_id FROM skus WHERE category = ?)
-                """,
-                (mult, mult, target_category),
-            )
+            from backend.app.db.repositories import work_order_repo
+            work_order_repo.scale_unfrozen_work_orders(conn, mult, category=target_category)
         else:
             conn.execute("UPDATE forecast_baseline SET baseline_qty = ROUND(baseline_qty * ?, 1)", (mult,))
-            conn.execute(
-                "UPDATE work_orders SET plan_qty = ROUND(plan_qty * ?, 1), plan_hours = ROUND(plan_hours * ?, 2) WHERE is_frozen = 0",
-                (mult, mult),
-            )
+            from backend.app.db.repositories import work_order_repo
+            work_order_repo.scale_unfrozen_work_orders(conn, mult)
 
     extra_shift_cost = 0.0
     for lc in shift_lines:
@@ -139,7 +131,8 @@ def _apply_sandbox_mutations(
         dropped_sku_names = [str(r["sku_name"] or r["sku_id"]) for r in tail_rows]
         for sid in dropped_sku_ids:
             conn.execute("UPDATE forecast_baseline SET baseline_qty = 0 WHERE sku_id = ?", (sid,))
-            conn.execute("DELETE FROM work_orders WHERE sku_id = ? AND is_frozen = 0", (sid,))
+            from backend.app.db.repositories import work_order_repo
+            work_order_repo.delete_unfrozen_by_sku(conn, sid)
 
     outsource_cost = 0.0
     if outsource > 0:
@@ -153,10 +146,8 @@ def _apply_sandbox_mutations(
             for gw in bn_wos:
                 out_qty = float(gw["plan_qty"]) * (outsource / 100.0)
                 keep_ratio = 1.0 - outsource / 100.0
-                conn.execute(
-                    "UPDATE work_orders SET plan_qty = ROUND(plan_qty * ?, 1), plan_hours = ROUND(plan_hours * ?, 2) WHERE mo_id = ?",
-                    (keep_ratio, keep_ratio, gw["mo_id"]),
-                )
+                from backend.app.db.repositories import work_order_repo
+                work_order_repo.scale_work_order_qty_hours(conn, gw["mo_id"], keep_ratio)
                 outsource_cost += out_qty * sub_unit_cost
 
     return {

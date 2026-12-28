@@ -46,13 +46,8 @@ def _load_progress(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def _save_progress(conn: sqlite3.Connection, progress: dict[str, Any]) -> None:
-    conn.execute(
-        """
-        INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?)
-        ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at
-        """,
-        (_PROGRESS_KV_KEY, json.dumps(progress, ensure_ascii=False), now_iso()),
-    )
+    from backend.app.db.repositories import enterprise_config_repo
+    enterprise_config_repo.set_kv(conn, _PROGRESS_KV_KEY, json.dumps(progress, ensure_ascii=False), updated_at=now_iso())
 
 
 def get_onboarding_wizard_state(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -255,17 +250,13 @@ def apply_onboarding_answers(
 
     eff_date = as_of_date.strip()[:10]
     if enterprise_name.strip() or eff_date:
-        conn.execute(
-            """
-            INSERT INTO enterprise_config (id, enterprise_name, industry_tpl, as_of_date, updated_at)
-            VALUES (1, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                enterprise_name = CASE WHEN excluded.enterprise_name != '' THEN excluded.enterprise_name ELSE enterprise_config.enterprise_name END,
-                industry_tpl = excluded.industry_tpl,
-                as_of_date = CASE WHEN excluded.as_of_date != '' THEN excluded.as_of_date ELSE enterprise_config.as_of_date END,
-                updated_at = excluded.updated_at
-            """,
-            (enterprise_name.strip(), pack_id, eff_date, now_iso()),
+        from backend.app.db.repositories import enterprise_config_repo
+        enterprise_config_repo.upsert_enterprise_identity(
+            conn,
+            enterprise_name=enterprise_name.strip(),
+            industry_tpl=pack_id,
+            as_of_date=eff_date,
+            updated_at=now_iso(),
         )
         if enterprise_name.strip():
             applied_items.append(f"企业名称更新为「{enterprise_name.strip()}」")

@@ -1,4 +1,15 @@
-"""统一领域仓储层（Bounded Context Repositories）。
+"""统一主数据与核心领域仓储层。"""
 
-所有跨服务高频写入的核心表必须经由本包下的单一归属仓储执行，杜绝散落裸 SQL 破坏限界上下文。
-"""
+from backend.app.db.repositories import (
+    aps_schedule_repo,
+    enterprise_config_repo,
+    master_repo,
+    work_order_repo,
+)
+
+__all__ = [
+    "aps_schedule_repo",
+    "enterprise_config_repo",
+    "master_repo",
+    "work_order_repo",
+]

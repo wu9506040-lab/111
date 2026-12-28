@@ -1514,10 +1514,8 @@ def run_demand_pipeline(
         (new_version, batch_id, ts, trigger_by, f"{len(sku_rows)} SKU × {horizon} 周",
          adopted_cnt, avg_bw, avg_aw, fva, f"由 {actor} 触发真实多模型赛马重算"),
     )
-    conn.execute(
-        "UPDATE enterprise_config SET active_batch_id = ?, active_version = ?, updated_at = ? WHERE id = 1",
-        (batch_id, new_version, ts),
-    )
+    from backend.app.db.repositories import enterprise_config_repo
+    enterprise_config_repo.set_active_forecast_batch(conn, batch_id, new_version, updated_at=ts)
 
     # v12：天气自动感知——抓取工厂所在城市未来窗口天气，按品类敏感度规则写入因子贡献层
     from backend.app.services import weather as weather_service
@@ -3270,10 +3268,8 @@ def publish_demand_draft_to_version(
             f"由 {actor} 批准 AI 高精度预测编排草案发布",
         ),
     )
-    conn.execute(
-        "UPDATE enterprise_config SET active_batch_id = ?, active_version = ?, updated_at = ? WHERE id = 1",
-        (batch_id, new_version, ts),
-    )
+    from backend.app.db.repositories import enterprise_config_repo
+    enterprise_config_repo.set_active_forecast_batch(conn, batch_id, new_version, updated_at=ts)
     profiles.generate_profiles_for_batch(conn, batch_id, generated_by="demand-orchestrator-v1")
     return {"version": new_version, "batch_id": batch_id, "baseline_wape": avg_bw, "adjusted_wape": avg_aw, "fva": fva}
 

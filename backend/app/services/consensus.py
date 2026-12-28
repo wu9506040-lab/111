@@ -206,10 +206,8 @@ def ensure_commercial_seed(conn: sqlite3.Connection, *, force_demo_seed: bool = 
         ("target:fill_rate_pct", "92"),
     )
     for key, val in targets:
-        conn.execute(
-            "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) ON CONFLICT(k) DO NOTHING",
-            (key, val, now_iso()[:10]),
-        )
+        from backend.app.db.repositories import enterprise_config_repo
+        enterprise_config_repo.set_kv(conn, key, val, updated_at=now_iso()[:10], on_conflict="ignore")
 
 
 def recent_backtest(
@@ -2021,11 +2019,8 @@ def _get_kv_num(conn: sqlite3.Connection, key: str, default: float) -> float:
 
 
 def _set_kv(conn: sqlite3.Connection, key: str, val: str) -> None:
-    conn.execute(
-        "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) "
-        "ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at",
-        (key, val, now_iso()[:10]),
-    )
+    from backend.app.db.repositories import enterprise_config_repo
+    enterprise_config_repo.set_kv(conn, key, val, updated_at=now_iso()[:10])
 
 
 def compute_net_requirements(
@@ -2564,13 +2559,14 @@ def generate_work_orders_from_demand(
                 (_item["sku_id"],),
             ).fetchone()
             if _flex is not None and str(_flex["due_date"] or "") != str(_item["latest_finish_date"] or ""):
-                conn.execute(
-                    "UPDATE work_orders SET due_date = ?, notes = ? WHERE mo_id = ?",
-                    (
-                        _item["latest_finish_date"],
-                        f"需求定盘净需求联动（安全库存 {net_res['safety_stock_days']}天 / 物流提前 {net_res['transit_lead_days']}天）",
-                        str(_flex["mo_id"]),
-                    ),
+                from backend.app.db.repositories import work_order_repo
+                work_order_repo.update_work_order_fields(
+                    conn,
+                    str(_flex["mo_id"]),
+                    {
+                        "due_date": _item["latest_finish_date"],
+                        "notes": f"需求定盘净需求联动（安全库存 {net_res['safety_stock_days']}天 / 物流提前 {net_res['transit_lead_days']}天）",
+                    },
                 )
                 changed_due += 1
         if changed_due == 0:
@@ -2665,13 +2661,14 @@ def generate_work_orders_from_demand(
         order_qty = float(item.get("planned_order_qty") or item.get("net_qty") or 0.0)
         if existing_flex:
             fg_mo_id = str(existing_flex["mo_id"])
-            conn.execute(
-                "UPDATE work_orders SET due_date = ?, notes = ? WHERE mo_id = ?",
-                (
-                    item["latest_finish_date"],
-                    f"需求定盘净需求联动（安全库存 {net_res['safety_stock_days']}天 / 物流提前 {net_res['transit_lead_days']}天）",
-                    fg_mo_id,
-                ),
+            from backend.app.db.repositories import work_order_repo
+            work_order_repo.update_work_order_fields(
+                conn,
+                fg_mo_id,
+                {
+                    "due_date": item["latest_finish_date"],
+                    "notes": f"需求定盘净需求联动（安全库存 {net_res['safety_stock_days']}天 / 物流提前 {net_res['transit_lead_days']}天）",
+                },
             )
             synced_wo_cnt += 1
         elif order_qty >= 100:
@@ -2694,42 +2691,32 @@ def generate_work_orders_from_demand(
                 exclude_mo_id=mo_id,
                 due_date=str(item["latest_finish_date"] or "")[:10],
             )
-            conn.execute(
-                """
-                INSERT INTO work_orders
-                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
-                 setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
-                 mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes, pinned_start_date)
-                VALUES (?,?,?,?,?,?,?,?, 0.25, ?, ?, '中', 0, ?, ?, ?, ?, ?, '', ?, '')
-                ON CONFLICT(mo_id) DO UPDATE SET
-                    sku_id=excluded.sku_id, sku_name=excluded.sku_name, line_code=excluded.line_code,
-                    line_name=excluded.line_name, factory_code=excluded.factory_code,
-                    plan_qty=excluded.plan_qty, plan_hours=excluded.plan_hours, setup_hours=excluded.setup_hours,
-                    net_rate=excluded.net_rate, due_date=excluded.due_date, priority=excluded.priority,
-                    is_frozen=excluded.is_frozen, kitting_status=excluded.kitting_status,
-                    shortage_detail=excluded.shortage_detail, mat_demand_total=excluded.mat_demand_total,
-                    mat_gap_total=excluded.mat_gap_total, max_gap_ratio=excluded.max_gap_ratio,
-                    freeze_note=excluded.freeze_note, notes=excluded.notes,
-                    pinned_start_date=excluded.pinned_start_date
-                """,
-                (
-                    mo_id,
-                    item["sku_id"],
-                    item["sku_name"],
-                    _line_code,
-                    str(linfo["line_name"]),
-                    str(linfo["factory_code"]),
-                    order_qty,
-                    plan_h,
-                    rate,
-                    item["latest_finish_date"],
-                    str(net_kit["kitting_status"]),
-                    str(net_kit["shortage_detail"]),
-                    round(float(net_kit["mat_demand_total"]), 2),
-                    round(float(net_kit["mat_gap_total"]), 2),
-                    round(float(net_kit["max_gap_ratio"]), 3),
-                    f"{item.get('order_tier', '正式生产工单')} · 净缺口 {item['net_qty']:,.0f} 箱批量成型（源周 {item['source_week']}，齐套校验 {net_kit['kitting_status']}）",
-                ),
+            from backend.app.db.repositories import work_order_repo
+            work_order_repo.upsert_work_order(
+                conn,
+                {
+                    "mo_id": mo_id,
+                    "sku_id": item["sku_id"],
+                    "sku_name": item["sku_name"],
+                    "line_code": _line_code,
+                    "line_name": str(linfo["line_name"]),
+                    "factory_code": str(linfo["factory_code"]),
+                    "plan_qty": order_qty,
+                    "plan_hours": plan_h,
+                    "setup_hours": 0.25,
+                    "net_rate": rate,
+                    "due_date": item["latest_finish_date"],
+                    "priority": "中",
+                    "is_frozen": 0,
+                    "kitting_status": str(net_kit["kitting_status"]),
+                    "shortage_detail": str(net_kit["shortage_detail"]),
+                    "mat_demand_total": round(float(net_kit["mat_demand_total"]), 2),
+                    "mat_gap_total": round(float(net_kit["mat_gap_total"]), 2),
+                    "max_gap_ratio": round(float(net_kit["max_gap_ratio"]), 3),
+                    "freeze_note": "",
+                    "notes": f"{item.get('order_tier', '正式生产工单')} · 净缺口 {item['net_qty']:,.0f} 箱批量成型（源周 {item['source_week']}，齐套校验 {net_kit['kitting_status']}）",
+                    "pinned_start_date": "",
+                },
             )
             synced_wo_cnt += 1
 
@@ -2751,35 +2738,36 @@ def generate_work_orders_from_demand(
                     sdue = (date.fromisoformat(str(item["latest_finish_date"])[:10]) - timedelta(days=1)).isoformat()
                 except ValueError:
                     sdue = str(item["latest_finish_date"])
-                conn.execute(
-                    """
-                    INSERT INTO work_orders
-                    (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
-                     setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
-                     mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes, parent_mo_id, stage_label,
-                     order_level, material_eta_date, pinned_start_date)
-                    VALUES (?,?,?,?,?,?,?,?, 0.5, ?, ?, '高', 0, ?, '', 0, 0, 0, '', ?, ?, ?, 1, '', '')
-                    ON CONFLICT(mo_id) DO UPDATE SET
-                        sku_id=excluded.sku_id, sku_name=excluded.sku_name, line_code=excluded.line_code,
-                        line_name=excluded.line_name, factory_code=excluded.factory_code,
-                        plan_qty=excluded.plan_qty, plan_hours=excluded.plan_hours, setup_hours=excluded.setup_hours,
-                        net_rate=excluded.net_rate, due_date=excluded.due_date, priority=excluded.priority,
-                        is_frozen=excluded.is_frozen, kitting_status=excluded.kitting_status,
-                        shortage_detail=excluded.shortage_detail, mat_demand_total=excluded.mat_demand_total,
-                        mat_gap_total=excluded.mat_gap_total, max_gap_ratio=excluded.max_gap_ratio,
-                        freeze_note=excluded.freeze_note, notes=excluded.notes,
-                        parent_mo_id=excluded.parent_mo_id, stage_label=excluded.stage_label,
-                        order_level=excluded.order_level, material_eta_date=excluded.material_eta_date,
-                        pinned_start_date=excluded.pinned_start_date
-                    """,
-                    (
-                        sm_mo, smid, f"{semi.get('semi_name') or smid}（半成品）",
-                        sline, str(slinfo.get("line_name")), str(item.get("factory_code") or slinfo.get("factory_code") or "DG"),
-                        sqty, s_hours, srate, sdue,
-                        item.get("kitting_status") or "齐套",
-                        f"半成品前置工序 {semi.get('stage_name') or '前道加工'} · 供给成品工单 {fg_mo_id or item['sku_id']} · 后道 {item['sku_name']}",
-                        fg_mo_id, str(semi.get("stage_name") or "半成品前道工序"),
-                    ),
+                from backend.app.db.repositories import work_order_repo
+                work_order_repo.upsert_work_order(
+                    conn,
+                    {
+                        "mo_id": sm_mo,
+                        "sku_id": smid,
+                        "sku_name": f"{semi.get('semi_name') or smid}（半成品）",
+                        "line_code": sline,
+                        "line_name": str(slinfo.get("line_name")),
+                        "factory_code": str(item.get("factory_code") or slinfo.get("factory_code") or "DG"),
+                        "plan_qty": sqty,
+                        "plan_hours": s_hours,
+                        "setup_hours": 0.5,
+                        "net_rate": srate,
+                        "due_date": sdue,
+                        "priority": "高",
+                        "is_frozen": 0,
+                        "kitting_status": item.get("kitting_status") or "齐套",
+                        "shortage_detail": "",
+                        "mat_demand_total": 0,
+                        "mat_gap_total": 0,
+                        "max_gap_ratio": 0,
+                        "freeze_note": "",
+                        "notes": f"半成品前置工序 {semi.get('stage_name') or '前道加工'} · 供给成品工单 {fg_mo_id or item['sku_id']} · 后道 {item['sku_name']}",
+                        "parent_mo_id": fg_mo_id,
+                        "stage_label": str(semi.get("stage_name") or "半成品前道工序"),
+                        "order_level": 1,
+                        "material_eta_date": "",
+                        "pinned_start_date": "",
+                    },
                 )
                 created_semi_wos.append(sm_mo)
                 semi_wo_notes_map[fg_mo_id].append(f"{sm_mo}({smid})")
@@ -2790,7 +2778,8 @@ def generate_work_orders_from_demand(
             _old_note = str(_row["notes"] or "")
             _add = "；前道半成品工单 " + "、".join(_slist)
             if _add not in _old_note:
-                conn.execute("UPDATE work_orders SET notes = ?, order_level = 2, stage_label = CASE WHEN COALESCE(stage_label,'') = '' THEN '成品后道装配' ELSE stage_label END WHERE mo_id = ?", (_old_note + _add, _fg))
+                from backend.app.db.repositories import work_order_repo
+                work_order_repo.update_work_order_stage_and_note(conn, _fg, notes=_old_note + _add)
 
     aps_ov = aps.recompute_aps_v3(conn, factory=factory, horizon_days=14, actor=actor)
     append_audit(
@@ -2883,11 +2872,8 @@ def update_forecast_config(
         ("forecast:ci_level", str(eff_ci)),
     ]
     for k, v in kv_updates:
-        conn.execute(
-            "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) "
-            "ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at",
-            (k, v, ts[:10]),
-        )
+        from backend.app.db.repositories import enterprise_config_repo
+        enterprise_config_repo.set_kv(conn, k, v, updated_at=ts[:10])
 
     import numpy as np
 

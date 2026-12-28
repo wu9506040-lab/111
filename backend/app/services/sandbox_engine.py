@@ -525,10 +525,8 @@ def _execute_op(conn: Any, op_type: str, payload: dict[str, Any], factory: str, 
         # 将依赖该物料的弹性工单标记为缺料待排，交由真实 APS 求解器反映真实齐套冲击
         sku_ids = [str(r["sku_id"]) for r in conn.execute("SELECT DISTINCT sku_id FROM bom_items WHERE material_id = ?", (mid,)).fetchall()]
         for sid in sku_ids:
-            conn.execute(
-                "UPDATE work_orders SET kitting_status = '缺料', shortage_detail = ? WHERE sku_id = ? AND is_frozen = 0",
-                (f"{mid} 延迟 {delay_d} 天（新ETA {new_eta}）", sid),
-            )
+            from backend.app.db.repositories import work_order_repo
+            work_order_repo.mark_unfrozen_shortage_by_sku(conn, sid, f"{mid} 延迟 {delay_d} 天（新ETA {new_eta}）")
         from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
         invalidate_active_schedule(conn, reason="sandbox_engine.py")
         bump_write_version(conn)
@@ -669,22 +667,34 @@ def _sync_scenario_demand_to_work_orders(conn: Any, payload: dict[str, Any], *, 
                 kit_ratio = float(kres.get("max_gap_ratio") or 0.0)
             except Exception:
                 kit_status = "缺料"
-            conn.execute(
-                """
-                INSERT INTO work_orders
-                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours, setup_hours,
-                 net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
-                 mat_demand_total, mat_gap_total, max_gap_ratio, notes,
-                 order_level, station_slot, overlap_ratio, exec_status)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?, 'FG', 1, 0.35, '未开工')
-                """,
-                (
-                    mo_id, str(sku_id), str(sku.get("sku_name") or ""), line_code, line_name,
-                    str(sku.get("factory_code") or (factory if factory != "all" else "DG")),
-                    qty, round(qty / net_rate, 2), 0.5, round(net_rate, 1), due_s, "高",
-                    kit_status, kit_detail, kit_dem, kit_gap, kit_ratio,
-                    f"多因子情景需求同步（近期 {near_delta:+.0f} 箱 / 全景 {total_delta:+.0f} 箱）",
-                ),
+            from backend.app.db.repositories import work_order_repo
+            work_order_repo.insert_work_order(
+                conn,
+                {
+                    "mo_id": mo_id,
+                    "sku_id": str(sku_id),
+                    "sku_name": str(sku.get("sku_name") or ""),
+                    "line_code": line_code,
+                    "line_name": line_name,
+                    "factory_code": str(sku.get("factory_code") or (factory if factory != "all" else "DG")),
+                    "plan_qty": qty,
+                    "plan_hours": round(qty / net_rate, 2),
+                    "setup_hours": 0.5,
+                    "net_rate": round(net_rate, 1),
+                    "due_date": due_s,
+                    "priority": "高",
+                    "is_frozen": 0,
+                    "kitting_status": kit_status,
+                    "shortage_detail": kit_detail,
+                    "mat_demand_total": kit_dem,
+                    "mat_gap_total": kit_gap,
+                    "max_gap_ratio": kit_ratio,
+                    "notes": f"多因子情景需求同步（近期 {near_delta:+.0f} 箱 / 全景 {total_delta:+.0f} 箱）",
+                    "order_level": "FG",
+                    "station_slot": 1,
+                    "overlap_ratio": 0.35,
+                    "exec_status": "未开工",
+                },
             )
             created.append({"mo_id": mo_id, "sku_id": sku_id, "qty": qty, "line_code": line_code, "due_date": due_s, "near_delta": round(near_delta, 0)})
         else:
@@ -707,9 +717,15 @@ def _sync_scenario_demand_to_work_orders(conn: Any, payload: dict[str, Any], *, 
                 w_rate = max(10.0, float(fd.get("net_rate") or net_rate))
                 if new_qty < 40.0:
                     new_qty = 0.0
-                conn.execute(
-                    "UPDATE work_orders SET plan_qty = ?, plan_hours = ?, notes = ? WHERE mo_id = ?",
-                    (new_qty, round(new_qty / w_rate, 2), f"多因子情景需求收缩（近期 {near_delta:+.0f} 箱）", fd["mo_id"]),
+                from backend.app.db.repositories import work_order_repo
+                work_order_repo.update_work_order_fields(
+                    conn,
+                    fd["mo_id"],
+                    {
+                        "plan_qty": new_qty,
+                        "plan_hours": round(new_qty / w_rate, 2),
+                        "notes": f"多因子情景需求收缩（近期 {near_delta:+.0f} 箱）",
+                    },
                 )
                 remaining -= cut
                 reduced.append({"mo_id": str(fd["mo_id"]), "sku_id": sku_id, "new_qty": new_qty, "cut": round(cut, 0)})

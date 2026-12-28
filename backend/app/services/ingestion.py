@@ -1201,24 +1201,22 @@ def commit_ingestion_job(
             kit = str(r.get(tgt_to_src.get("kitting_status", ""), "齐套") or "齐套").strip()
             fac = line_factory.get(line_c, default_factory)
             existed = conn.execute("SELECT 1 FROM work_orders WHERE mo_id = ?", (mo_v,)).fetchone()
-            conn.execute(
-                """
-                INSERT INTO work_orders
-                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours, due_date, priority, kitting_status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(mo_id) DO UPDATE SET
-                    sku_id=excluded.sku_id, sku_name=excluded.sku_name,
-                    line_code=excluded.line_code, line_name=excluded.line_name,
-                    factory_code=excluded.factory_code,
-                    plan_qty=excluded.plan_qty, plan_hours=excluded.plan_hours,
-                    due_date=excluded.due_date, priority=excluded.priority, kitting_status=excluded.kitting_status
-                """,
-                (
-                    mo_v, sku_v, sku_v, line_c, line_c, fac,
-                    round(qty * mult, 1),
-                    round((qty * mult) / _resolve_line_net_rate(conn, line_c), 2),
-                    due.isoformat(), prio, kit,
-                ),
+            from backend.app.db.repositories import work_order_repo
+            work_order_repo.upsert_work_order(
+                conn,
+                {
+                    "mo_id": mo_v,
+                    "sku_id": sku_v,
+                    "sku_name": sku_v,
+                    "line_code": line_c,
+                    "line_name": line_c,
+                    "factory_code": fac,
+                    "plan_qty": round(qty * mult, 1),
+                    "plan_hours": round((qty * mult) / _resolve_line_net_rate(conn, line_c), 2),
+                    "due_date": due.isoformat(),
+                    "priority": prio,
+                    "kitting_status": kit,
+                },
             )
             if existed:
                 updated += 1
@@ -1749,17 +1747,13 @@ def ingest_canonical_enterprise_pack(
         ent_name = str(ent.get("enterprise_name") or "").strip()
         as_of = str(ent.get("as_of_date") or "").strip()[:10]
         base_uom = str(ent.get("base_uom") or "").strip()
-        conn.execute(
-            """
-            INSERT INTO enterprise_config (id, enterprise_name, industry_tpl, as_of_date, updated_at)
-            VALUES (1, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                enterprise_name = CASE WHEN excluded.enterprise_name != '' THEN excluded.enterprise_name ELSE enterprise_config.enterprise_name END,
-                industry_tpl = CASE WHEN excluded.industry_tpl != '' THEN excluded.industry_tpl ELSE enterprise_config.industry_tpl END,
-                as_of_date = CASE WHEN excluded.as_of_date != '' THEN excluded.as_of_date ELSE enterprise_config.as_of_date END,
-                updated_at = excluded.updated_at
-            """,
-            (ent_name, pack_id, as_of, now_iso()),
+        from backend.app.db.repositories import enterprise_config_repo
+        enterprise_config_repo.upsert_enterprise_identity(
+            conn,
+            enterprise_name=ent_name,
+            industry_tpl=pack_id,
+            as_of_date=as_of,
+            updated_at=now_iso(),
         )
         if pack_id:
             try:

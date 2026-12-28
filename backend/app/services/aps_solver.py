@@ -450,10 +450,8 @@ def _normalize_legacy_downtime_seeds(conn: sqlite3.Connection, week_start: date)
                 "UPDATE downtime_events SET event_category = ?, status = ?, degraded_speed_pct = ?, source = ? WHERE id = ?",
                 (cat, st, sp, src, ev_id),
             )
-    conn.execute(
-        "INSERT INTO system_seed_flags (flag_key, done_at) VALUES ('downtime_v61_normalized', ?) ON CONFLICT (flag_key) DO UPDATE SET done_at = EXCLUDED.done_at",
-        (now_iso(),),
-    )
+    from backend.app.db.repositories import enterprise_config_repo
+    enterprise_config_repo.mark_seed_flag(conn, "downtime_v61_normalized", done_at=now_iso(), on_conflict="update")
 
 
 def _snap_to_open_slot(

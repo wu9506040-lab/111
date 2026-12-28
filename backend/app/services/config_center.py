@@ -56,10 +56,8 @@ def _flag_done(conn: sqlite3.Connection, key: str) -> bool:
 
 def _mark_done(conn: sqlite3.Connection, key: str) -> None:
     try:
-        conn.execute(
-            "INSERT INTO system_seed_flags (flag_key, applied_at) VALUES (?, ?) ON CONFLICT(flag_key) DO NOTHING",
-            (key, now_iso()),
-        )
+        from backend.app.db.repositories import enterprise_config_repo
+        enterprise_config_repo.mark_seed_flag(conn, key, applied_at=now_iso())
     except Exception as exc:
         _LOG.warning("_mark_done(%s) failed: %s", key, exc)
 

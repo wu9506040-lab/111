@@ -471,13 +471,8 @@ def _compute_cockpit_overview(
                 END
                 """
             )
-            conn.execute(
-                """
-                INSERT INTO system_seed_flags (flag_key, applied_at) VALUES ('cap_physics_v62_fixed', ?)
-                ON CONFLICT(flag_key) DO UPDATE SET applied_at = excluded.applied_at
-                """,
-                (now_iso(),),
-            )
+            from backend.app.db.repositories import enterprise_config_repo
+            enterprise_config_repo.mark_seed_flag(conn, "cap_physics_v62_fixed", applied_at=now_iso(), on_conflict="update")
     except Exception as exc:
         _LOG.warning("_compute_cockpit_overview cap_physics_v62_fixed skipped: %s", exc)
 

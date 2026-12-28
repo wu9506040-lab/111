@@ -411,21 +411,18 @@ def apply_alt_bom_unlock(
     tag = f"[替代料解锁:{pm_name}->{alt_mname},+¥{int(extra_cost)}]"
     new_notes = f"{old_notes} {tag}".strip() if tag not in old_notes else old_notes
 
-    conn.execute(
-        """
-        UPDATE work_orders
-        SET kitting_status = ?, shortage_detail = ?, mat_demand_total = ?, mat_gap_total = ?, max_gap_ratio = ?, notes = ?
-        WHERE mo_id = ?
-        """,
-        (
-            str(eval_res["kitting_status"]),
-            str(eval_res["shortage_detail"]),
-            round(float(eval_res["mat_demand_total"]), 2),
-            round(float(eval_res["mat_gap_total"]), 2),
-            round(float(eval_res["max_gap_ratio"]), 3),
-            new_notes,
-            mo_id,
-        ),
+    from backend.app.db.repositories import work_order_repo
+    work_order_repo.update_work_order_fields(
+        conn,
+        mo_id,
+        {
+            "kitting_status": str(eval_res["kitting_status"]),
+            "shortage_detail": str(eval_res["shortage_detail"]),
+            "mat_demand_total": round(float(eval_res["mat_demand_total"]), 2),
+            "mat_gap_total": round(float(eval_res["mat_gap_total"]), 2),
+            "max_gap_ratio": round(float(eval_res["max_gap_ratio"]), 3),
+            "notes": new_notes,
+        },
     )
     # 扣减替代料可用配额（按本单主料需求量与实际替代单位换算）
     consumed_alt_units = min(alt_avail, float(prim_missing["need"]))

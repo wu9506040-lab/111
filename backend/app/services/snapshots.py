@@ -238,10 +238,8 @@ def rollback_snapshot(conn: sqlite3.Connection, *, snapshot_id: str, actor: str 
             _restore_table_rows(conn, tbl, payload.get(tbl))
         conn.execute("UPDATE forecast_versions SET status = '已归档' WHERE status = '已发布'")
         conn.execute("UPDATE forecast_versions SET status = '已发布' WHERE version = ?", (prev_ver,))
-        conn.execute(
-            "UPDATE enterprise_config SET active_version=?, active_batch_id=?, updated_at=? WHERE id = 1",
-            (prev_ver, prev_bid, ts),
-        )
+        from backend.app.db.repositories import enterprise_config_repo
+        enterprise_config_repo.set_active_forecast_batch(conn, prev_bid, prev_ver, updated_at=ts)
         detail = f"已将线上需求预测版本回滚至 {prev_ver}（基线/模型/因子/共识逐行还原）"
     elif domain == "sop_inventory":
         _restore_table_rows(conn, "warehouse_sku_stock", payload.get("warehouse_sku_stock"))

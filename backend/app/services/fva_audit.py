@@ -519,14 +519,9 @@ def apply_bias_correction(
         "freed_capital_yuan": preview["freed_capital_yuan"],
         "rows_written": written,
     }
-    conn.execute(
-        "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at",
-        (kv_key, json.dumps(meta, ensure_ascii=False), ts),
-    )
-    conn.execute(
-        "INSERT INTO system_kv (k, val, updated_at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET val = excluded.val, updated_at = excluded.updated_at",
-        (f"bias_correction_backup:{fac}", json.dumps(backup_rows, ensure_ascii=False), ts),
-    )
+    from backend.app.db.repositories import enterprise_config_repo
+    enterprise_config_repo.set_kv(conn, kv_key, json.dumps(meta, ensure_ascii=False), updated_at=ts)
+    enterprise_config_repo.set_kv(conn, f"bias_correction_backup:{fac}", json.dumps(backup_rows, ensure_ascii=False), updated_at=ts)
     append_audit(
         conn,
         actor=actor,
@@ -586,7 +581,8 @@ def revert_bias_correction(
             )
         restored += 1
 
-    conn.execute("DELETE FROM system_kv WHERE k IN (?, ?)", (kv_key, bk_key))
+    from backend.app.db.repositories import enterprise_config_repo
+    enterprise_config_repo.delete_kv_keys(conn, [kv_key, bk_key])
     append_audit(
         conn,
         actor=actor,

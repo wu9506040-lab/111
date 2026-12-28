@@ -354,9 +354,9 @@ def rolling_replan(conn: sqlite3.Connection, *, actor: str = "排程员") -> dic
             rem_ratio = max(0.15, (plan_q - act_q) / max(plan_q, 1e-6))
             new_rem_h = round(max(0.5, float(wo["plan_hours"] or 1.0) * rem_ratio), 2)
             if abs(new_rem_h - float(wo["plan_hours"] or 0.0)) >= 0.1:
-                conn.execute(
-                    "UPDATE work_orders SET plan_hours = ?, notes = ? WHERE mo_id = ?",
-                    (new_rem_h, f"滚动重排按实报 {act_q:.0f}/{plan_q:.0f} 刷新剩余工时 {new_rem_h}h", mid),
+                from backend.app.db.repositories import work_order_repo
+                work_order_repo.update_work_order_fields(
+                    conn, mid, {"plan_hours": new_rem_h, "notes": f"滚动重排按实报 {act_q:.0f}/{plan_q:.0f} 刷新剩余工时 {new_rem_h}h"}
                 )
                 adjusted_mos.append(mid)
 

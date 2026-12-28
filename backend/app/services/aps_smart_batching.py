@@ -339,9 +339,9 @@ def apply_smart_batching(
             new_q = float(ab["scheduled_qty"])
             new_h = round(new_q / rate, 2)
             note = f"{wo['notes'] or ''} | [v15.2绿区吸收-{ab['absorbed_qty']:g}箱]".strip(" |")
-            conn.execute(
-                "UPDATE work_orders SET plan_qty = ?, plan_hours = ?, notes = ? WHERE mo_id = ?",
-                (new_q, new_h, note, ab["mo_id"]),
+            from backend.app.db.repositories import work_order_repo
+            work_order_repo.update_work_order_fields(
+                conn, ab["mo_id"], {"plan_qty": new_q, "plan_hours": new_h, "notes": note}
             )
             plan_branch_store.record_green_auto_adjustment(
                 conn,
@@ -369,27 +369,36 @@ def apply_smart_batching(
             rate = max(10.0, float(w.get("net_rate") or 100.0))
             p_qty = float(sp["primary_qty"])
             c_qty = float(sp["split_qty"])
-            conn.execute(
-                "UPDATE work_orders SET plan_qty = ?, plan_hours = ?, original_plan_qty = COALESCE(NULLIF(original_plan_qty, 0), ?) WHERE mo_id = ?",
-                (p_qty, round(p_qty / rate, 2), float(sp["original_qty"]), sp["mo_id"]),
+            from backend.app.db.repositories import work_order_repo
+            work_order_repo.update_work_order_split_qty(
+                conn, sp["mo_id"], plan_qty=p_qty, plan_hours=round(p_qty / rate, 2), original_plan_qty=float(sp["original_qty"])
             )
             try:
                 next_due = (date.fromisoformat(str(w["due_date"])[:10]) + timedelta(days=1)).isoformat()
             except ValueError:
                 next_due = str(w.get("due_date") or "")
-            conn.execute(
-                """
-                INSERT INTO work_orders
-                (mo_id, sku_id, sku_name, line_code, line_name, factory_code,
-                 plan_qty, plan_hours, setup_hours, net_rate, due_date, priority,
-                 is_frozen, kitting_status, parent_mo_id, stage_label, order_level, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 0, ?, ?, '动态拆批续单', 'FG', ?)
-                """,
-                (
-                    child_id, w["sku_id"], w["sku_name"], w["line_code"], w["line_name"], w["factory_code"],
-                    c_qty, round(c_qty / rate, 2), 0.0, rate, next_due, w["priority"],
-                    w["kitting_status"], sp["mo_id"], f"由 {sp['mo_id']} 按单日产线上限自动拆出（{c_qty:g}箱）",
-                ),
+            work_order_repo.insert_work_order(
+                conn,
+                {
+                    "mo_id": child_id,
+                    "sku_id": w["sku_id"],
+                    "sku_name": w["sku_name"],
+                    "line_code": w["line_code"],
+                    "line_name": w["line_name"],
+                    "factory_code": w["factory_code"],
+                    "plan_qty": c_qty,
+                    "plan_hours": round(c_qty / rate, 2),
+                    "setup_hours": 0.0,
+                    "net_rate": rate,
+                    "due_date": next_due,
+                    "priority": w["priority"],
+                    "is_frozen": 0,
+                    "kitting_status": w["kitting_status"],
+                    "parent_mo_id": sp["mo_id"],
+                    "stage_label": "动态拆批续单",
+                    "order_level": "FG",
+                    "notes": f"由 {sp['mo_id']} 按单日产线上限自动拆出（{c_qty:g}箱）",
+                },
             )
             splits_n += 1
 
@@ -409,9 +418,9 @@ def apply_smart_batching(
                     continue
                 n_rate = max(10.0, float(rr["net_rate"] or 100.0))
                 p_qty = float(wo["plan_qty"] or 0.0)
-                conn.execute(
-                    "UPDATE work_orders SET line_code = ?, line_name = ?, net_rate = ?, plan_hours = ? WHERE mo_id = ?",
-                    (t_lc, t_ln, n_rate, round(p_qty / n_rate, 2), mid),
+                from backend.app.db.repositories import work_order_repo
+                work_order_repo.update_work_order_fields(
+                    conn, mid, {"line_code": t_lc, "line_name": t_ln, "net_rate": n_rate, "plan_hours": round(p_qty / n_rate, 2)}
                 )
             camps_n += 1
 

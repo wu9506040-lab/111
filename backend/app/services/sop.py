@@ -804,10 +804,8 @@ def select_sop_scenario(conn: sqlite3.Connection, scenario_name: str, *, actor: 
     old = str(row["active_sop_scene"]) if row else ""
     # S&OP 方案真实联动 APS 排产默认策略：S1 加班扩能 → 方案C(加班扩能)，S0 基准/其他不加班 → 方案A(交期优先)
     linked_aps = "方案C" if ("S1" in scenario_name or "加班" in scenario_name) else "方案A"
-    conn.execute(
-        "UPDATE enterprise_config SET active_sop_scene = ?, active_aps_plan = ?, updated_at = ? WHERE id = 1",
-        (scenario_name, linked_aps, now_iso()),
-    )
+    from backend.app.db.repositories import enterprise_config_repo
+    enterprise_config_repo.set_active_sop_and_aps(conn, scenario_name, linked_aps, updated_at=now_iso())
     conn.execute("UPDATE sop_scenarios SET is_selected = CASE WHEN scenario_name = ? THEN 1 ELSE 0 END", (scenario_name,))
     append_audit(
         conn, actor=actor, action_type="S&OP方案选定", target_obj=scenario_name,
@@ -1041,20 +1039,27 @@ def commit_mps_work_orders(
     created_mos: list[dict[str, Any]] = []
     for it in to_create:
         mo_id = f"MO-MPS-{uuid.uuid4().hex[:4].upper()}"
-        conn.execute(
-            """
-            INSERT INTO work_orders
-            (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
-             setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail, notes)
-            VALUES (?,?,?,?,?,?,?,?,0.25,100,?,?,0,?,?,?)
-            """,
-            (
-                mo_id, it["sku_id"], it["sku_name"], it["line_code"], it["line_name"],
-                it["factory_code"], it["suggested_qty"], it["est_hours"],
-                it["due_date"], it["priority"], it["kitting_status"],
-                it["shortage_detail"],
-                f"MPS闭环下发({preview['version']} · 净缺口 {it['net_gap']})",
-            ),
+        from backend.app.db.repositories import work_order_repo
+        work_order_repo.insert_work_order(
+            conn,
+            {
+                "mo_id": mo_id,
+                "sku_id": it["sku_id"],
+                "sku_name": it["sku_name"],
+                "line_code": it["line_code"],
+                "line_name": it["line_name"],
+                "factory_code": it["factory_code"],
+                "plan_qty": it["suggested_qty"],
+                "plan_hours": it["est_hours"],
+                "setup_hours": 0.25,
+                "net_rate": 100,
+                "due_date": it["due_date"],
+                "priority": it["priority"],
+                "is_frozen": 0,
+                "kitting_status": it["kitting_status"],
+                "shortage_detail": it["shortage_detail"],
+                "notes": f"MPS闭环下发({preview['version']} · 净缺口 {it['net_gap']})",
+            },
         )
         created_mos.append({
             "mo_id": mo_id,
@@ -1804,22 +1809,18 @@ def _refresh_work_orders_kitting(
         notes = str(wr["notes"] or "")
         if note_tag and note_tag not in notes:
             notes = (notes + " " + note_tag).strip()
-        conn.execute(
-            """
-            UPDATE work_orders
-            SET kitting_status = ?, shortage_detail = ?, mat_demand_total = ?, mat_gap_total = ?,
-                max_gap_ratio = ?, notes = ?
-            WHERE mo_id = ?
-            """,
-            (
-                str(kit["kitting_status"]),
-                str(kit["shortage_detail"]),
-                round(float(kit["mat_demand_total"]), 2),
-                round(float(kit["mat_gap_total"]), 2),
-                round(float(kit["max_gap_ratio"]), 3),
-                notes,
-                mid,
-            ),
+        from backend.app.db.repositories import work_order_repo
+        work_order_repo.update_work_order_fields(
+            conn,
+            mid,
+            {
+                "kitting_status": str(kit["kitting_status"]),
+                "shortage_detail": str(kit["shortage_detail"]),
+                "mat_demand_total": round(float(kit["mat_demand_total"]), 2),
+                "mat_gap_total": round(float(kit["mat_gap_total"]), 2),
+                "max_gap_ratio": round(float(kit["max_gap_ratio"]), 3),
+                "notes": notes,
+            },
         )
         status_by_mo[mid] = str(kit["kitting_status"])
     return status_by_mo
@@ -1881,7 +1882,8 @@ def toggle_material_alternate(
             for mid in affected:
                 cur_n = str((conn.execute("SELECT notes FROM work_orders WHERE mo_id = ?", (mid,)).fetchone() or {"notes": ""})["notes"] or "")
                 cleaned = cur_n.replace(alt_tag, "").replace("[已启用替代料]", "").strip()
-                conn.execute("UPDATE work_orders SET notes = ? WHERE mo_id = ?", (cleaned, mid))
+                from backend.app.db.repositories import work_order_repo
+                work_order_repo.update_work_order_fields(conn, mid, {"notes": cleaned})
             _refresh_work_orders_kitting(conn, affected)
         from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
         invalidate_active_schedule(conn, reason="sop.py")
@@ -4374,32 +4376,30 @@ def auto_schedule_shortage_replenishment(
             kitting["kitting_status"] = "缺料"
 
         notes = f"断货闭环一键补产（来源：{actor}，覆盖 {int(r['wh_cnt'])} 仓缺口；缺料：{kitting['shortage_detail'] or '无'}）"
-        conn.execute(
-            """
-            INSERT INTO work_orders
-                (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
-                 setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
-                 mat_demand_total, mat_gap_total, max_gap_ratio, notes)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.5, ?, ?, '加急补产', 0, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                mo_id,
-                sid,
-                sname,
-                lc,
-                line_name,
-                line_factory,
-                qty,
-                hours,
-                rate,
-                due_d,
-                kitting["kitting_status"],
-                kitting["shortage_detail"],
-                kitting["mat_demand_total"],
-                kitting["mat_gap_total"],
-                kitting["max_gap_ratio"],
-                notes,
-            ),
+        from backend.app.db.repositories import work_order_repo
+        work_order_repo.insert_work_order(
+            conn,
+            {
+                "mo_id": mo_id,
+                "sku_id": sid,
+                "sku_name": sname,
+                "line_code": lc,
+                "line_name": line_name,
+                "factory_code": line_factory,
+                "plan_qty": qty,
+                "plan_hours": hours,
+                "setup_hours": 0.5,
+                "net_rate": rate,
+                "due_date": due_d,
+                "priority": "加急补产",
+                "is_frozen": 0,
+                "kitting_status": kitting["kitting_status"],
+                "shortage_detail": kitting["shortage_detail"],
+                "mat_demand_total": kitting["mat_demand_total"],
+                "mat_gap_total": kitting["mat_gap_total"],
+                "max_gap_ratio": kitting["max_gap_ratio"],
+                "notes": notes,
+            },
         )
         append_audit(
             conn,

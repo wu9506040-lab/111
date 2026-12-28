@@ -1,0 +1,251 @@
+"""生产工单（work_orders）跨领域统一写入仓储。
+
+Wave 3 限界上下文收口：
+将非 APS 核（sop / consensus / sandbox_engine / simulator / executive_sandbox /
+plan_versions / plan_branch / ingestion / core_loop / execution / alt_bom / aps_smart_batching）
+对 work_orders 表的直接 INSERT/UPDATE/DELETE 全部收口至单一仓储，
+并内建白名单列名校验，防止跨模块自由拼接脏写。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any, Mapping, Sequence
+
+
+def _table_columns(conn: sqlite3.Connection) -> set[str]:
+    return {str(r[1]) for r in conn.execute("PRAGMA table_info(work_orders)").fetchall()}
+
+
+def _validate_cols(conn: sqlite3.Connection, cols: Sequence[str]) -> list[str]:
+    allowed = _table_columns(conn)
+    clean = [str(c) for c in cols]
+    invalid = [c for c in clean if c not in allowed]
+    if invalid:
+        raise ValueError(f"work_orders 非法列名：{invalid}")
+    return clean
+
+
+def insert_work_order(conn: sqlite3.Connection, row: Mapping[str, Any]) -> None:
+    cols = _validate_cols(conn, list(row.keys()))
+    if not cols:
+        raise ValueError("insert_work_order 不能为空行")
+    ph = ", ".join("?" for _ in cols)
+    conn.execute(
+        f"INSERT INTO work_orders ({', '.join(cols)}) VALUES ({ph})",
+        tuple(row[c] for c in cols),
+    )
+
+
+def upsert_work_order(
+    conn: sqlite3.Connection,
+    row: Mapping[str, Any],
+    *,
+    conflict_update_cols: Sequence[str] | None = None,
+) -> None:
+    cols = _validate_cols(conn, list(row.keys()))
+    if "mo_id" not in cols:
+        raise ValueError("upsert_work_order 必须包含 mo_id")
+    upd_cols = (
+        _validate_cols(conn, list(conflict_update_cols))
+        if conflict_update_cols is not None
+        else [c for c in cols if c != "mo_id"]
+    )
+    ph = ", ".join("?" for _ in cols)
+    if upd_cols:
+        set_sql = ", ".join(f"{c} = excluded.{c}" for c in upd_cols)
+        sql = f"INSERT INTO work_orders ({', '.join(cols)}) VALUES ({ph}) ON CONFLICT(mo_id) DO UPDATE SET {set_sql}"
+    else:
+        sql = f"INSERT INTO work_orders ({', '.join(cols)}) VALUES ({ph}) ON CONFLICT(mo_id) DO NOTHING"
+    conn.execute(sql, tuple(row[c] for c in cols))
+
+
+def update_work_order_fields(
+    conn: sqlite3.Connection,
+    mo_id: str,
+    fields: Mapping[str, Any],
+    *,
+    only_unfrozen: bool = False,
+) -> int:
+    cols = _validate_cols(conn, list(fields.keys()))
+    if not cols:
+        return 0
+    set_sql = ", ".join(f"{c} = ?" for c in cols)
+    where = "mo_id = ? AND is_frozen = 0" if only_unfrozen else "mo_id = ?"
+    cur = conn.execute(
+        f"UPDATE work_orders SET {set_sql} WHERE {where}",
+        tuple(fields[c] for c in cols) + (str(mo_id),),
+    )
+    return int(cur.rowcount or 0)
+
+
+def update_work_order_split_qty(
+    conn: sqlite3.Connection,
+    mo_id: str,
+    *,
+    plan_qty: float,
+    plan_hours: float,
+    original_plan_qty: float,
+) -> int:
+    cur = conn.execute(
+        """
+        UPDATE work_orders
+        SET plan_qty = ?, plan_hours = ?,
+            original_plan_qty = COALESCE(NULLIF(original_plan_qty, 0), ?)
+        WHERE mo_id = ?
+        """,
+        (float(plan_qty), float(plan_hours), float(original_plan_qty), str(mo_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def update_work_order_stage_and_note(
+    conn: sqlite3.Connection,
+    mo_id: str,
+    *,
+    notes: str,
+    order_level: int = 2,
+    default_stage_label: str = "成品后道装配",
+) -> int:
+    cur = conn.execute(
+        """
+        UPDATE work_orders
+        SET notes = ?, order_level = ?,
+            stage_label = CASE WHEN COALESCE(stage_label,'') = '' THEN ? ELSE stage_label END
+        WHERE mo_id = ?
+        """,
+        (str(notes), int(order_level), str(default_stage_label), str(mo_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def apply_work_order_execution_report(
+    conn: sqlite3.Connection,
+    mo_id: str,
+    *,
+    original_plan_qty: float,
+    completed_qty: float,
+    scrap_qty: float,
+    plan_qty: float,
+    remaining_qty: float,
+    plan_hours: float,
+    exec_status: str,
+    pinned_start_date: str,
+    notes: str,
+) -> int:
+    cur = conn.execute(
+        """
+        UPDATE work_orders
+        SET original_plan_qty = ?, completed_qty = ?, scrap_qty = ?, plan_qty = ?, remaining_qty = ?,
+            plan_hours = ?, exec_status = ?,
+            pinned_start_date = CASE WHEN ? != '' THEN ? ELSE pinned_start_date END,
+            is_frozen = CASE WHEN ? != '' THEN 0 ELSE is_frozen END,
+            is_locked = CASE WHEN ? != '' THEN 0 ELSE is_locked END,
+            notes = ?
+        WHERE mo_id = ?
+        """,
+        (
+            float(original_plan_qty),
+            float(completed_qty),
+            float(scrap_qty),
+            float(plan_qty),
+            float(remaining_qty),
+            float(plan_hours),
+            str(exec_status),
+            str(pinned_start_date),
+            str(pinned_start_date),
+            str(pinned_start_date),
+            str(pinned_start_date),
+            str(notes),
+            str(mo_id),
+        ),
+    )
+    return int(cur.rowcount or 0)
+
+
+def increment_received_qty(conn: sqlite3.Connection, mo_id: str, delta_qty: float) -> int:
+    cur = conn.execute(
+        "UPDATE work_orders SET received_qty = ROUND(received_qty + ?, 2) WHERE mo_id = ?",
+        (round(float(delta_qty), 2), str(mo_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def scale_unfrozen_work_orders(
+    conn: sqlite3.Connection,
+    mult: float,
+    *,
+    category: str | None = None,
+) -> int:
+    m = float(mult)
+    if category:
+        cur = conn.execute(
+            """
+            UPDATE work_orders
+            SET plan_qty = ROUND(plan_qty * ?, 1), plan_hours = ROUND(plan_hours * ?, 2)
+            WHERE is_frozen = 0 AND sku_id IN (SELECT sku_id FROM skus WHERE category = ?)
+            """,
+            (m, m, str(category)),
+        )
+    else:
+        cur = conn.execute(
+            "UPDATE work_orders SET plan_qty = ROUND(plan_qty * ?, 1), plan_hours = ROUND(plan_hours * ?, 2) WHERE is_frozen = 0",
+            (m, m),
+        )
+    return int(cur.rowcount or 0)
+
+
+def scale_work_order_qty_hours(conn: sqlite3.Connection, mo_id: str, ratio: float) -> int:
+    r = float(ratio)
+    cur = conn.execute(
+        "UPDATE work_orders SET plan_qty = ROUND(plan_qty * ?, 1), plan_hours = ROUND(plan_hours * ?, 2) WHERE mo_id = ?",
+        (r, r, str(mo_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def mark_unfrozen_shortage_by_sku(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    shortage_detail: str,
+) -> int:
+    cur = conn.execute(
+        "UPDATE work_orders SET kitting_status = '缺料', shortage_detail = ? WHERE sku_id = ? AND is_frozen = 0",
+        (str(shortage_detail), str(sku_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def delete_work_order(conn: sqlite3.Connection, mo_id: str) -> int:
+    cur = conn.execute("DELETE FROM work_orders WHERE mo_id = ?", (str(mo_id),))
+    return int(cur.rowcount or 0)
+
+
+def delete_unfrozen_by_sku(conn: sqlite3.Connection, sku_id: str) -> int:
+    cur = conn.execute("DELETE FROM work_orders WHERE sku_id = ? AND is_frozen = 0", (str(sku_id),))
+    return int(cur.rowcount or 0)
+
+
+def restore_work_orders_snapshot(
+    conn: sqlite3.Connection,
+    rows: Sequence[Mapping[str, Any]],
+) -> int:
+    """以快照行全列为准原子还原 work_orders（保留现有列交集）。"""
+    existing_ids = {str(r[0]) for r in conn.execute("SELECT mo_id FROM work_orders").fetchall()}
+    target_ids = {str(w["mo_id"]) for w in rows if w.get("mo_id")}
+    for del_id in existing_ids - target_ids:
+        delete_work_order(conn, del_id)
+
+    present_cols = _table_columns(conn)
+    restored = 0
+    for w in rows:
+        mid = str(w["mo_id"])
+        filtered = {c: w[c] for c in w.keys() if c in present_cols}
+        if mid in existing_ids:
+            upd = {c: v for c, v in filtered.items() if c != "mo_id"}
+            if upd:
+                update_work_order_fields(conn, mid, upd)
+        else:
+            insert_work_order(conn, filtered)
+        restored += 1
+    return restored

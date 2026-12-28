@@ -829,14 +829,14 @@ def publish(
                 due_d = str(ov.get("due_date") or ov.get("start_date") or "").strip()[:10]
                 if mid and not mid.startswith("MO-SIM-"):
                     if to_line and due_d:
-                        conn.execute(
-                            "UPDATE work_orders SET line_code = ?, due_date = ? WHERE mo_id = ? AND is_frozen = 0",
-                            (to_line, due_d, mid),
+                        from backend.app.db.repositories import work_order_repo
+                        work_order_repo.update_work_order_fields(
+                            conn, mid, {"line_code": to_line, "due_date": due_d}, only_unfrozen=True
                         )
                     elif to_line:
-                        conn.execute(
-                            "UPDATE work_orders SET line_code = ? WHERE mo_id = ? AND is_frozen = 0",
-                            (to_line, mid),
+                        from backend.app.db.repositories import work_order_repo
+                        work_order_repo.update_work_order_fields(
+                            conn, mid, {"line_code": to_line}, only_unfrozen=True
                         )
         if not selected_ids or "chg-primary" in selected_ids:
             for it in aps_draft.get("items") or []:
@@ -863,43 +863,31 @@ def publish(
                         kit_ratio = float(kres.get("max_gap_ratio") or 0.0)
                     except Exception:
                         kit_status = "缺料"
-                    conn.execute(
-                        """
-                        INSERT INTO work_orders
-                        (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
-                         setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
-                         mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
-                        VALUES (?,?,?,?,?,?,?,?,?,?,?, '急', 0, ?, ?, ?, ?, ?, '', ?)
-                        ON CONFLICT(mo_id) DO UPDATE SET
-                            sku_id=excluded.sku_id, sku_name=excluded.sku_name, line_code=excluded.line_code,
-                            line_name=excluded.line_name, factory_code=excluded.factory_code,
-                            plan_qty=excluded.plan_qty, plan_hours=excluded.plan_hours,
-                            setup_hours=excluded.setup_hours, net_rate=excluded.net_rate,
-                            due_date=excluded.due_date, priority=excluded.priority,
-                            is_frozen=excluded.is_frozen, kitting_status=excluded.kitting_status,
-                            shortage_detail=excluded.shortage_detail, mat_demand_total=excluded.mat_demand_total,
-                            mat_gap_total=excluded.mat_gap_total, max_gap_ratio=excluded.max_gap_ratio,
-                            freeze_note=excluded.freeze_note, notes=excluded.notes
-                        """,
-                        (
-                            str(it["mo_id"]),
-                            sim_sid,
-                            str(it.get("sku_name") or ""),
-                            str(it.get("line_code") or "L4"),
-                            lname_db,
-                            fcode,
-                            sim_qty,
-                            float(it.get("plan_hours") or 5.0),
-                            float(it.get("setup_hours") or 0.5),
-                            net_rate,
-                            sim_due,
-                            kit_status,
-                            kit_detail,
-                            kit_dem,
-                            kit_gap,
-                            kit_ratio,
-                            f"平行推演发布落库（{aps_version_name or 'APS-SIM'}）",
-                        ),
+                    from backend.app.db.repositories import work_order_repo
+                    work_order_repo.upsert_work_order(
+                        conn,
+                        {
+                            "mo_id": str(it["mo_id"]),
+                            "sku_id": sim_sid,
+                            "sku_name": str(it.get("sku_name") or ""),
+                            "line_code": str(it.get("line_code") or "L4"),
+                            "line_name": lname_db,
+                            "factory_code": fcode,
+                            "plan_qty": sim_qty,
+                            "plan_hours": float(it.get("plan_hours") or 5.0),
+                            "setup_hours": float(it.get("setup_hours") or 0.5),
+                            "net_rate": net_rate,
+                            "due_date": sim_due,
+                            "priority": "急",
+                            "is_frozen": 0,
+                            "kitting_status": kit_status,
+                            "shortage_detail": kit_detail,
+                            "mat_demand_total": kit_dem,
+                            "mat_gap_total": kit_gap,
+                            "max_gap_ratio": kit_ratio,
+                            "freeze_note": "",
+                            "notes": f"平行推演发布落库（{aps_version_name or 'APS-SIM'}）",
+                        },
                     )
     if strat.get("enable_transfer") and float(strat.get("transfer_qty") or 0) > 0 and (
         not selected_ids or "chg-transfer" in selected_ids

@@ -438,29 +438,8 @@ def rollback_version(
     else:
         wos = payload.get("work_orders") or []
         if wos:
-            existing_ids = {str(r[0]) for r in conn.execute("SELECT mo_id FROM work_orders").fetchall()}
-            target_ids = {str(w["mo_id"]) for w in wos}
-            for del_id in existing_ids - target_ids:
-                conn.execute("DELETE FROM work_orders WHERE mo_id = ?", (del_id,))
-            # 以快照行全列为准还原（含 factory_code / setup_hours / notes / pinned_start_date /
-            # pinned_start_hour / exec_status / parent_mo_id 共 7 列），缺失列按表内实际存在的列取交集
-            present_cols = {r[1] for r in conn.execute("PRAGMA table_info(work_orders)").fetchall()}
-            for w in wos:
-                mid = str(w["mo_id"])
-                cols = [c for c in w.keys() if c in present_cols]
-                if mid in existing_ids:
-                    set_sql = ", ".join(f"{c} = ?" for c in cols if c != "mo_id")
-                    update_cols = [c for c in cols if c != "mo_id"]
-                    conn.execute(
-                        f"UPDATE work_orders SET {set_sql} WHERE mo_id = ?",
-                        [w[c] for c in update_cols] + [mid],
-                    )
-                else:
-                    conn.execute(
-                        f"INSERT INTO work_orders ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
-                        [w[c] for c in cols],
-                    )
-                restored_count += 1
+            from backend.app.db.repositories import work_order_repo
+            restored_count += work_order_repo.restore_work_orders_snapshot(conn, wos)
             from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
             invalidate_active_schedule(conn, reason="plan_versions.py")
 

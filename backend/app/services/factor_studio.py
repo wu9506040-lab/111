@@ -20,6 +20,11 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from backend.app.services.food_factory_seed import (
+    FOOD_FACTOR_CNY_CATEGORIES,
+    FOOD_FACTOR_SEASON_CATEGORIES,
+)
+
 import numpy as np
 import openpyxl
 from scipy import stats as scipy_stats
@@ -34,7 +39,7 @@ DEFAULT_FACTOR_DEFINITIONS: list[dict[str, Any]] = [
         "factor_type": "衍生",
         "source_mode": "auto_derived",
         "future_availability": "known_future",
-        "applicable_categories": ["礼盒", "糕点", "糖果", "零食"],
+        "applicable_categories": FOOD_FACTOR_CNY_CATEGORIES,
         "lag_weeks": 0,
         "corr_threshold": 0.25,
         "vif_threshold": 5.0,
@@ -64,7 +69,7 @@ DEFAULT_FACTOR_DEFINITIONS: list[dict[str, Any]] = [
         "factor_type": "衍生",
         "source_mode": "auto_derived",
         "future_availability": "known_future",
-        "applicable_categories": ["饮料", "冲调"],
+        "applicable_categories": FOOD_FACTOR_SEASON_CATEGORIES,
         "lag_weeks": 0,
         "corr_threshold": 0.25,
         "vif_threshold": 5.0,
@@ -119,7 +124,7 @@ def ensure_factor_studio_seeded(conn: sqlite3.Connection) -> None:
         if conn.execute("SELECT 1 FROM factor_definitions WHERE factor_name = ?", (fname,)).fetchone():
             continue
         is_unk = any(k in fname for k in ("天气", "气温", "温度", "竞品"))
-        cats = ["饮料", "冲调"] if any(k in fname for k in ("天气", "气温", "温度")) else ["all"]
+        cats = list(FOOD_FACTOR_SEASON_CATEGORIES) if any(k in fname for k in ("天气", "气温", "温度")) else ["all"]
         fid = f"FAC-POOL-{idx:02d}"
         if conn.execute("SELECT 1 FROM factor_definitions WHERE factor_id = ?", (fid,)).fetchone():
             import hashlib

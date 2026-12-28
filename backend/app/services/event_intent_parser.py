@@ -92,7 +92,8 @@ def _resolve_material(conn: sqlite3.Connection, text: str) -> tuple[str, str]:
         mname = str(r["material_name"] or "")
         if mname and any(tok in (text or "") for tok in (mname, mname[:4]) if len(tok) >= 2):
             return str(r["material_id"]), mname
-    if "内托" in (text or "") or "礼盒" in (text or ""):
+    from backend.app.services.food_factory_seed import FOOD_MATERIAL_TRAY_TOKENS as _tray_toks
+    if any(tok in (text or "") for tok in _tray_toks):
         row = conn.execute(
             "SELECT material_id, material_name FROM materials WHERE material_name LIKE '%内托%' OR material_name LIKE '%礼盒%' LIMIT 1"
         ).fetchone()

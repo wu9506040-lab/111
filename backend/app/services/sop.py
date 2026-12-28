@@ -1350,13 +1350,15 @@ def _sku_econ_map(conn: sqlite3.Connection) -> dict[str, tuple[float, float]]:
             p = float(r["unit_price"] or 0.0)
             c = float(r["unit_cost"] or 0.0)
             if p <= 0:
-                p = 148.0 if "礼盒" in str(r["category"]) else 68.0
+                from backend.app.services.food_factory_seed import FOOD_PREMIUM_CATEGORY_TOKEN as _prem_tok
+                p = 148.0 if _prem_tok in str(r["category"]) else 68.0
             if c <= 0:
                 c = round(p * 0.62, 2)
             out[str(r["sku_id"])] = (p, c)
     else:
+        from backend.app.services.food_factory_seed import FOOD_PREMIUM_CATEGORY_TOKEN as _prem_tok
         for r in conn.execute("SELECT sku_id, category FROM skus").fetchall():
-            p = 148.0 if "礼盒" in str(r["category"]) else 68.0
+            p = 148.0 if _prem_tok in str(r["category"]) else 68.0
             out[str(r["sku_id"])] = (p, round(p * 0.62, 2))
     return out
 

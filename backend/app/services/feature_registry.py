@@ -13,6 +13,8 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
+from backend.app.services.food_factory_seed import FOOD_FEATURE_APPLIES_TO
+
 from backend.app.db.cache import bump_write_version
 
 
@@ -30,7 +32,7 @@ DEFAULT_FEATURES: list[dict[str, Any]] = [
         "mode": "hard",
         "allowed_modes": ["hard", "monitor", "off"],
         "description": "按原料在库与在途齐套状态拦截缺料工单，保障车间开线不因缺料停机。",
-        "applies_to": ["通用", "食品饮料", "礼盒"],
+        "applies_to": FOOD_FEATURE_APPLIES_TO["aps_material_kitting"],
         "params": {"include_in_transit": True},
         "sort_order": 10,
     },
@@ -46,7 +48,7 @@ DEFAULT_FEATURES: list[dict[str, Any]] = [
         "mode": "soft",
         "allowed_modes": ["hard", "soft", "monitor", "off"],
         "description": "作为排产特征接入精密模具/压模并发限制，避免跨线同槽撞模；关闭后引擎自动忽略模具约束。",
-        "applies_to": ["礼盒", "糕点", "离散/注塑"],
+        "applies_to": FOOD_FEATURE_APPLIES_TO["aps_mold_tooling"],
         "params": {"penalty_weight": 10},
         "sort_order": 20,
     },
@@ -62,7 +64,7 @@ DEFAULT_FEATURES: list[dict[str, Any]] = [
         "mode": "monitor",
         "allowed_modes": ["hard", "soft", "monitor", "off"],
         "description": "将恒温冷库与礼盒待装暂存区容积作为特征纳入排产评估，支持超容预警或软/硬限产。",
-        "applies_to": ["冷链", "饮料乳品", "礼盒"],
+        "applies_to": FOOD_FEATURE_APPLIES_TO["aps_cold_storage"],
         "params": {"warn_pct": 85, "hard_cap_pct": 100},
         "sort_order": 30,
     },
@@ -159,7 +161,7 @@ DEFAULT_FEATURES: list[dict[str, Any]] = [
         "mode": "active",
         "allowed_modes": ["active", "monitor", "off"],
         "description": "捕获团购大单追加、客户退单及老品停产减量，实时联动产销平衡。",
-        "applies_to": ["B2B团购", "礼盒", "通用"],
+        "applies_to": FOOD_FEATURE_APPLIES_TO["evt_big_order"],
         "params": {"event_types": ["大单", "退单", "停产"]},
         "sort_order": 130,
     },
@@ -207,7 +209,7 @@ DEFAULT_FEATURES: list[dict[str, Any]] = [
         "mode": "active",
         "allowed_modes": ["active", "monitor", "off"],
         "description": "将消费地加权高温/寒潮/降水天气信号作为外生特征接入预测（可随时一键关闭并即时生效）。",
-        "applies_to": ["饮料", "冷饮", "冲调"],
+        "applies_to": FOOD_FEATURE_APPLIES_TO["evt_weather_signal"],
         "params": {"event_types": ["天气", "季节"]},
         "sort_order": 160,
     },

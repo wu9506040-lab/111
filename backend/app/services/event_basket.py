@@ -448,10 +448,11 @@ def _try_llm_parse_event(conn: Any, text: str) -> dict[str, Any] | None:
         cfg = get_effective_llm_config(conn)
         if not cfg.enabled or not cfg.api_key:
             return None
+        from backend.app.services.food_factory_seed import FOOD_EVENT_BASKET_PROMPT_CATS as _ff_cats_prompt
         sys_p = (
             "你是食品制造厂产销计划事件解析器。把厂长/计划员的一句口语事件解析成严格 JSON："
             '{"factor_type": "demand|supply|capacity|cost|promo", '
-            '"categories": ["礼盒"|"糖果"|"糕点"|"零食"|"冲调"|"饮料"|"all"], '
+            f'"categories": [{_ff_cats_prompt}], '
             '"pct": 15.0, "weeks_count": 4, "delay_days": 0, "cost_shock_pct": 0.0, '
             '"basis": "一句话解析依据", "confidence": 0.82}。'
             '若无法判断返回 {"factor_type": "unrecognized"}。'
@@ -627,13 +628,14 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
             pct_v = -abs(pct_v)
         else:
             pct_v = abs(pct_v)
-        default_cats = ["糖果", "糕点", "零食"]
+        from backend.app.services.food_factory_seed import FOOD_EVENT_COST_DEFAULT_CATS as _cost_cats
+        default_cats = list(_cost_cats["default"])
         if any(k in t for k in ("白砂糖", "糖价", "糖浆", "食糖")):
-            default_cats = ["糖果", "糕点", "饮料"]
+            default_cats = list(_cost_cats["sugar"])
         elif any(k in t for k in ("包材", "包装", "瓶坯", "纸箱")):
-            default_cats = ["饮料", "礼盒", "零食"]
+            default_cats = list(_cost_cats["packaging"])
         elif any(k in t for k in ("运费", "物流", "冷链")):
-            default_cats = ["礼盒", "糕点", "饮料"]
+            default_cats = list(_cost_cats["logistics"])
         cats = _extract_categories(raw, default_cats)
         if cats == ["all"] and not any(k in t for k in ("全盘", "全品类", "全部")):
             cats = default_cats
@@ -662,11 +664,16 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
             cats = _extract_categories(raw, ["all"])
         elif is_weather:
             ft = "weather"
-            default_cats = ["饮料"]
+            from backend.app.services.food_factory_seed import (
+                FOOD_WEATHER_DEFAULT_CATEGORIES as _w_def,
+                FOOD_WEATHER_HOT_CATEGORIES as _w_hot,
+                FOOD_WEATHER_RAIN_CATEGORIES as _w_rain,
+            )
+            default_cats = list(_w_def)
             if any(k in t for k in ("下雨", "暴雨", "大雨", "台风", "下雪")):
-                default_cats = ["礼盒", "糕点", "糖果", "零食"]
+                default_cats = list(_w_rain)
             elif any(k in t for k in ("高温", "热浪", "酷暑")):
-                default_cats = ["饮料", "冲调"]
+                default_cats = list(_w_hot)
             cats = _extract_categories(raw, default_cats)
             if pct is None:
                 if any(k in t for k in ("高温", "热浪", "酷暑")):
@@ -733,7 +740,8 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
         })
         parsed = describe_params(conn, params)
         parsed["warnings"].extend(warnings)
-        if any(k in t for k in ("年货", "春节", "大促", "礼盒")) and start_offset == 0:
+        from backend.app.services.food_factory_seed import FOOD_EVENT_FESTIVE_TOKENS as _fest_toks
+        if any(k in t for k in _fest_toks) and start_offset == 0:
             parsed["interpretation_basis"] += "；结合节令/大促默认覆盖 4 周窗口"
         if not cats or cats == ["all"]:
             parsed["interpretation_basis"] += "；未识别具体品类，默认按全品类评估，可编辑为指定品类"

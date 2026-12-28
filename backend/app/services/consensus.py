@@ -51,14 +51,7 @@ def _future_weeks(weekly: list[dict[str, Any]], limit: int, conn: sqlite3.Connec
     return [w for w in sorted(avail) if w >= floor][:limit]
 
 
-PRICE_BY_CATEGORY: dict[str, tuple[float, float]] = {
-    "糕点": (72.0, 46.0),
-    "礼盒": (138.0, 92.0),
-    "糖果": (46.0, 29.0),
-    "零食": (38.0, 23.0),
-    "饮料": (52.0, 31.0),
-    "其他": (56.0, 35.0),
-}
+from backend.app.services.food_factory_seed import DEFAULT_PRICE_BY_CATEGORY as PRICE_BY_CATEGORY  # noqa: F401
 
 DEMAND_EVENT_TYPES = ("促销", "上新", "大单/团购", "节后回落", "渠道压货", "价格调整")
 SUPPLY_EVENT_TYPES = ("供应/缺货", "缺货", "停产", "供应", "产能", "产线超载", "设备检修")

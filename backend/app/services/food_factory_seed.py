@@ -1628,3 +1628,102 @@ DEFAULT_PEAK_PRESSURE_ORDERS_SEED: list[tuple[Any, ...]] = [
     ("MO-PEAK-L6-01", "L6", 1.5, "2026-12-11", "高", "[旺季压测] 礼盒配套冲调饮品急单"),
     ("MO-PEAK-L6-02", "L6", 1.4, "2026-12-15", "中", "[旺季压测] 冬季热饮冲调旺季单"),
 ]
+
+
+# ── Wave 16 统一收口：食品标杆账套品类业务预设（品类价/保质期/设备/季节/天气/事件默认）──
+
+FOOD_PREMIUM_CATEGORY_TOKEN: str = "礼盒"
+FOOD_MOLD_EXTRA_CATEGORIES: tuple[str, ...] = ("糕点", "糖果", "礼盒")
+FOOD_EQUIP_BY_CATEGORY: dict[str, str] = {
+    "糕点": "隧道烤炉 + 枕式包装机 + 金检机",
+    "糖果": "熬糖锅 + 浇注成型线 + 金检机",
+    "礼盒": "自动装盒机 + 封箱线 + 金检机",
+    "饮料": "UHT 杀菌机 + 无菌灌装机 + 金检机",
+    "冲调": "混合制粒机 + 粉剂包装机 + 金检机",
+    "零食": "烘烤线 + 内袋封装机 + 金检机",
+}
+FOOD_HEAVY_CHANGEOVER_KEYWORDS: tuple[str, ...] = ("换模", "礼盒", "大换")
+
+FOOD_STAGE_SEGMENT_RULES: tuple[tuple[tuple[str, ...], tuple[str, str, str], tuple[float, float, float]], ...] = (
+    (("糖", "零食"), ("前道熬糖/拌料", "冷却成型/静置", "高速枕包/装盒"), (0.38, 0.24, 0.38)),
+    (("饮料", "冲调"), ("前道配料/杀菌", "保温/理化抽检", "无菌灌装/贴标"), (0.35, 0.25, 0.40)),
+    (("礼盒",), ("内袋分装/备料", "质检/称重复核", "礼盒装配/塑封"), (0.36, 0.20, 0.44)),
+)
+FOOD_STAGE_SEGMENT_DEFAULT: tuple[tuple[str, str, str], tuple[float, float, float]] = (
+    ("前道和面/烘焙", "冷却静置/检重", "成品包装/装箱"),
+    (0.40, 0.22, 0.38),
+)
+
+DEFAULT_PRICE_BY_CATEGORY: dict[str, tuple[float, float]] = {
+    "糕点": (72.0, 46.0),
+    "礼盒": (138.0, 92.0),
+    "糖果": (46.0, 29.0),
+    "零食": (38.0, 23.0),
+    "饮料": (52.0, 31.0),
+    "其他": (56.0, 35.0),
+}
+
+DEFAULT_SKU_TOTAL_SHELF_LIFE_DAYS: dict[str, int] = {
+    "礼盒": 90,
+    "糕点": 90,
+    "饮料": 120,
+    "糖果": 270,
+    "零食": 180,
+    "冲调": 360,
+}
+
+FOOD_WEATHER_CATEGORIES: tuple[str, ...] = ("饮料", "冲调", "礼盒", "糕点", "糖果", "零食")
+FOOD_WEATHER_CATEGORY_LABELS: dict[str, str] = {c: c for c in FOOD_WEATHER_CATEGORIES}
+FOOD_WEATHER_DEFAULT_CATEGORIES: list[str] = ["饮料"]
+FOOD_WEATHER_HOT_CATEGORIES: list[str] = ["饮料", "冲调"]
+FOOD_WEATHER_RAIN_CATEGORIES: list[str] = ["礼盒", "糕点", "糖果", "零食"]
+
+FOOD_EVENT_BASKET_PROMPT_CATS: str = '"礼盒"|"糖果"|"糕点"|"零食"|"冲调"|"饮料"|"all"'
+FOOD_EVENT_COST_DEFAULT_CATS: dict[str, list[str]] = {
+    "default": ["糖果", "糕点", "零食"],
+    "sugar": ["糖果", "糕点", "饮料"],
+    "packaging": ["饮料", "礼盒", "零食"],
+    "logistics": ["礼盒", "糕点", "饮料"],
+}
+FOOD_EVENT_FESTIVE_TOKENS: tuple[str, ...] = ("年货", "春节", "大促", "礼盒")
+FOOD_MATERIAL_TRAY_TOKENS: tuple[str, ...] = ("内托", "礼盒")
+
+FOOD_FACTOR_CNY_CATEGORIES: list[str] = ["礼盒", "糕点", "糖果", "零食"]
+FOOD_FACTOR_SEASON_CATEGORIES: list[str] = ["饮料", "冲调"]
+
+FOOD_FEATURE_APPLIES_TO: dict[str, list[str]] = {
+    "aps_material_kitting": ["通用", "食品饮料", "礼盒"],
+    "aps_mold_tooling": ["礼盒", "糕点", "离散/注塑"],
+    "aps_cold_storage": ["冷链", "饮料乳品", "礼盒"],
+    "evt_big_order": ["B2B团购", "礼盒", "通用"],
+    "evt_weather_signal": ["饮料", "冷饮", "冲调"],
+}
+
+
+def compute_food_category_seasonal_mult(
+    category: str,
+    *,
+    heat: float,
+    cny_p: float,
+    cny_d: float,
+    ma_p: float,
+    nd: float,
+    d11: float,
+    d12: float,
+    p618: float,
+    me: float,
+    ch_ec: float,
+    ch_me: float,
+) -> float:
+    """标杆食品账套各品类季节性乘数（从 seasonal_calendar 解耦）。"""
+    if category == "礼盒":
+        return 0.88 + 0.72 * cny_p - 0.25 * cny_d + 0.56 * ma_p + 0.24 * d11 * ch_ec + 0.22 * d12 + 0.12 * p618 * ch_ec + 0.06 * me * ch_me
+    if category == "糕点":
+        return 0.94 + 0.38 * cny_p - 0.20 * cny_d + 0.34 * ma_p + 0.20 * d11 * ch_ec + 0.17 * d12 + 0.14 * p618 * ch_ec + 0.08 * me * ch_me
+    if category == "糖果":
+        return 0.93 - 0.08 * heat + 0.46 * cny_p - 0.22 * cny_d + 0.28 * ma_p + 0.18 * nd + 0.18 * d11 * ch_ec + 0.15 * d12 + 0.07 * me * ch_me
+    if category == "饮料":
+        return 0.99 + 0.30 * heat + 0.18 * p618 * ch_ec + 0.14 * nd + 0.08 * cny_p - 0.14 * cny_d + 0.06 * me * ch_me
+    if category == "冲调":
+        return 1.00 - 0.24 * heat + 0.30 * cny_p - 0.16 * cny_d + 0.16 * ma_p + 0.15 * d12 + 0.14 * d11 * ch_ec + 0.07 * me * ch_me
+    return 0.95 + 0.28 * cny_p - 0.16 * cny_d + 0.22 * ma_p + 0.22 * d11 * ch_ec + 0.16 * d12 + 0.16 * p618 * ch_ec + 0.08 * me * ch_me

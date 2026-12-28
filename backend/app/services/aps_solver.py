@@ -350,8 +350,9 @@ def _resolve_setup_minutes(
         or float(linfo.get("changeover_min") or 15.0)
     )
     cross_cat = setup_matrix.get("跨品类换线") or setup_matrix.get("跨品类大清洗") or max(40.0, same_sku_cat * 2.0)
+    from backend.app.services.food_factory_seed import FOOD_HEAVY_CHANGEOVER_KEYWORDS as _hc_kw
     mold_change = next(
-        (v for k, v in setup_matrix.items() if "换模" in k or "礼盒" in k or "大换" in k),
+        (v for k, v in setup_matrix.items() if any(tok in k for tok in _hc_kw)),
         None,
     )
     if prev_cat and prev_cat != cur_cat:
@@ -689,18 +690,12 @@ def _build_stage_segments(category: str, plan_hours: float, overlap_ratio: float
     tot_h = max(0.25, float(plan_hours or 1.0))
     ov = max(0.0, min(0.8, float(overlap_ratio if overlap_ratio is not None else 0.35)))
     cat = str(category or "")
-    if "糖" in cat or "零食" in cat:
-        names = ("前道熬糖/拌料", "冷却成型/静置", "高速枕包/装盒")
-        shares = (0.38, 0.24, 0.38)
-    elif "饮料" in cat or "冲调" in cat:
-        names = ("前道配料/杀菌", "保温/理化抽检", "无菌灌装/贴标")
-        shares = (0.35, 0.25, 0.40)
-    elif "礼盒" in cat:
-        names = ("内袋分装/备料", "质检/称重复核", "礼盒装配/塑封")
-        shares = (0.36, 0.20, 0.44)
-    else:
-        names = ("前道和面/烘焙", "冷却静置/检重", "成品包装/装箱")
-        shares = (0.40, 0.22, 0.38)
+    from backend.app.services.food_factory_seed import FOOD_STAGE_SEGMENT_DEFAULT, FOOD_STAGE_SEGMENT_RULES
+    names, shares = FOOD_STAGE_SEGMENT_DEFAULT
+    for _toks, _n, _s in FOOD_STAGE_SEGMENT_RULES:
+        if any(tok in cat for tok in _toks):
+            names, shares = _n, _s
+            break
 
     d1, d2, d3 = [round(tot_h * s, 2) for s in shares]
     # 重叠转批：前道完成 (1 - ov) 比例即转入下道并行作业

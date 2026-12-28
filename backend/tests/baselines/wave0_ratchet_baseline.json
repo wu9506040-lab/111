@@ -3,20 +3,7 @@
   "hardcoded_constants": {
     "sku_100x": {},
     "company_name": {},
-    "food_categories": {
-      "aps.py": 1,
-      "aps_pegging.py": 9,
-      "aps_solver.py": 5,
-      "consensus.py": 5,
-      "event_basket.py": 26,
-      "event_intent_parser.py": 1,
-      "factor_studio.py": 8,
-      "feature_registry.py": 7,
-      "seasonal_calendar.py": 5,
-      "shelf_life.py": 6,
-      "sop.py": 2,
-      "weather.py": 19
-    },
+    "food_categories": {},
     "factory_codes": {},
     "line_codes": {
       "enterprise_kb_bridge.py": 21
@@ -85,5 +72,5 @@
       "silent_excepts": 0
     }
   },
-  "base_commit": "1c47a044d5d649aabfb171b303acbabefca7c4ec"
+  "base_commit": "22bf054c18d55e86ec995e2ecf0fc8608568428f"
 }

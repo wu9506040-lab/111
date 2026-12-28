@@ -338,18 +338,12 @@ def realistic_sku_weekly_multiplier(
     elif archetype == "evergreen":
         # 常青爆品（肉松小贝/薄荷糖/牛肉粒/每日坚果）：全年月末冲量/月初回落清晰（±8~11%）+ 大促/年货温和抬升
         mult = 0.96 + 0.24 * cny_p - 0.14 * cny_d + 0.18 * ma_p + 0.22 * d11 * ch_ec + 0.15 * d12 + 0.16 * p618 * ch_ec + 0.09 * me * ch_me
-    elif category == "礼盒":
-        mult = 0.88 + 0.72 * cny_p - 0.25 * cny_d + 0.56 * ma_p + 0.24 * d11 * ch_ec + 0.22 * d12 + 0.12 * p618 * ch_ec + 0.06 * me * ch_me
-    elif category == "糕点":
-        mult = 0.94 + 0.38 * cny_p - 0.20 * cny_d + 0.34 * ma_p + 0.20 * d11 * ch_ec + 0.17 * d12 + 0.14 * p618 * ch_ec + 0.08 * me * ch_me
-    elif category == "糖果":
-        mult = 0.93 - 0.08 * heat + 0.46 * cny_p - 0.22 * cny_d + 0.28 * ma_p + 0.18 * nd + 0.18 * d11 * ch_ec + 0.15 * d12 + 0.07 * me * ch_me
-    elif category == "饮料":
-        mult = 0.99 + 0.30 * heat + 0.18 * p618 * ch_ec + 0.14 * nd + 0.08 * cny_p - 0.14 * cny_d + 0.06 * me * ch_me
-    elif category == "冲调":
-        mult = 1.00 - 0.24 * heat + 0.30 * cny_p - 0.16 * cny_d + 0.16 * ma_p + 0.15 * d12 + 0.14 * d11 * ch_ec + 0.07 * me * ch_me
     else:
-        # 零食等
-        mult = 0.95 + 0.28 * cny_p - 0.16 * cny_d + 0.22 * ma_p + 0.22 * d11 * ch_ec + 0.16 * d12 + 0.16 * p618 * ch_ec + 0.08 * me * ch_me
+        from backend.app.core.industry_packs import compute_food_category_seasonal_mult
+        mult = compute_food_category_seasonal_mult(
+            category,
+            heat=heat, cny_p=cny_p, cny_d=cny_d, ma_p=ma_p, nd=nd,
+            d11=d11, d12=d12, p618=p618, me=me, ch_ec=ch_ec, ch_me=ch_me,
+        )
 
     return max(0.35, float(mult))

@@ -225,10 +225,10 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
         db_staff = max([int(x.get("crew_count") or 0) for x in route_ops] + [0])
         db_molds = max([int(x.get("mold_count") or 0) for x in route_ops] + [0])
         it["staff_count"] = db_staff if db_staff > 0 else int(max(4, round(net_rate / 28.0) + 3 * stations))
-        it["mold_count"] = db_molds if db_molds > 0 else int(max(1, round(qty / 900.0) + (1 if cat in ("糕点", "糖果", "礼盒") else 0)))
+        from backend.app.services.food_factory_seed import FOOD_EQUIP_BY_CATEGORY, FOOD_MOLD_EXTRA_CATEGORIES
+        it["mold_count"] = db_molds if db_molds > 0 else int(max(1, round(qty / 900.0) + (1 if cat in FOOD_MOLD_EXTRA_CATEGORIES else 0)))
         if _is_food_pack:
-            equip_by_cat = {"糕点": "隧道烤炉 + 枕式包装机 + 金检机", "糖果": "熬糖锅 + 浇注成型线 + 金检机", "礼盒": "自动装盒机 + 封箱线 + 金检机", "饮料": "UHT 杀菌机 + 无菌灌装机 + 金检机", "冲调": "混合制粒机 + 粉剂包装机 + 金检机", "零食": "烘烤线 + 内袋封装机 + 金检机"}
-            it["equipment"] = equip_by_cat.get(cat, "通用加工线 + 在线质检设备")
+            it["equipment"] = FOOD_EQUIP_BY_CATEGORY.get(cat, "通用加工线 + 在线质检设备")
         else:
             it["equipment"] = f"{str(line.get('line_name') or line.get('line_code') or '标准产线')}主设备"
         hold_label = str((it.get("route_operations") or [{}])[0].get("op_name") or "冷却/质检静置") if False else "冷却/质检静置"

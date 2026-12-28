@@ -120,14 +120,11 @@ REGION_DEFAULT_CITY: dict[str, str] = {
 }
 
 
-CATEGORY_LABELS = {
-    "饮料": "饮料",
-    "冲调": "冲调",
-    "礼盒": "礼盒",
-    "糕点": "糕点",
-    "糖果": "糖果",
-    "零食": "零食",
-}
+from backend.app.services.food_factory_seed import (
+    FOOD_WEATHER_CATEGORIES as _WEATHER_CATS,
+    FOOD_WEATHER_CATEGORY_LABELS as CATEGORY_LABELS,
+    FOOD_WEATHER_DEFAULT_CATEGORIES as _WEATHER_DEFAULT_CATS,
+)
 
 
 class WeatherSourceError(RuntimeError):
@@ -1786,7 +1783,7 @@ def weather_preset_for_sandbox(conn: Any, *, location: str, start_date: str, end
     tmax, tmin = float(s.get("avg_max") or 0.0), float(s.get("avg_min") or 0.0)
     precip, rain_days = float(s.get("total_precip") or 0.0), int(s.get("rain_days") or 0)
     effects: list[tuple[str, float, str]] = []
-    for cat in ("饮料", "冲调", "礼盒", "糕点", "糖果", "零食"):
+    for cat in _WEATHER_CATS:
         up, note = _compute_uplift(cat, tmax=tmax, tmin=tmin, precip_mm=precip, rain_days=rain_days)
         if abs(up) > 0.05:
             effects.append((cat, up, note))
@@ -1815,7 +1812,7 @@ def weather_preset_for_sandbox(conn: Any, *, location: str, start_date: str, end
         params = {
             "factor_type": "weather",
             "scope_type": "category",
-            "categories": ["饮料"],
+            "categories": list(_WEATHER_DEFAULT_CATS),
             "pct": 0.0,
             "weeks_count": 1,
             "location": loc_disp,

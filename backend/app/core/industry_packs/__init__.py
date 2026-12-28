@@ -318,3 +318,32 @@ def update_platform_capabilities(
         approval_status="已生效", notes="运行时动态调整插件能力开关或计量单位配置",
     )
     return get_platform_capabilities(conn)
+
+
+def compute_food_category_seasonal_mult(
+    category: str,
+    *,
+    heat: float,
+    cny_p: float,
+    cny_d: float,
+    ma_p: float,
+    nd: float,
+    d11: float,
+    d12: float,
+    p618: float,
+    me: float,
+    ch_ec: float,
+    ch_me: float,
+) -> float:
+    """标杆食品行业包各品类季节性乘数（L0 行业包配置层，避免 L3 服务间互引）。"""
+    if category == "礼盒":
+        return 0.88 + 0.72 * cny_p - 0.25 * cny_d + 0.56 * ma_p + 0.24 * d11 * ch_ec + 0.22 * d12 + 0.12 * p618 * ch_ec + 0.06 * me * ch_me
+    if category == "糕点":
+        return 0.94 + 0.38 * cny_p - 0.20 * cny_d + 0.34 * ma_p + 0.20 * d11 * ch_ec + 0.17 * d12 + 0.14 * p618 * ch_ec + 0.08 * me * ch_me
+    if category == "糖果":
+        return 0.93 - 0.08 * heat + 0.46 * cny_p - 0.22 * cny_d + 0.28 * ma_p + 0.18 * nd + 0.18 * d11 * ch_ec + 0.15 * d12 + 0.07 * me * ch_me
+    if category == "饮料":
+        return 0.99 + 0.30 * heat + 0.18 * p618 * ch_ec + 0.14 * nd + 0.08 * cny_p - 0.14 * cny_d + 0.06 * me * ch_me
+    if category == "冲调":
+        return 1.00 - 0.24 * heat + 0.30 * cny_p - 0.16 * cny_d + 0.16 * ma_p + 0.15 * d12 + 0.14 * d11 * ch_ec + 0.07 * me * ch_me
+    return 0.95 + 0.28 * cny_p - 0.16 * cny_d + 0.22 * ma_p + 0.22 * d11 * ch_ec + 0.16 * d12 + 0.16 * p618 * ch_ec + 0.08 * me * ch_me

@@ -48,10 +48,10 @@ def backfill_uncensored_qty(conn: sqlite3.Connection, *, only_ids: list[int] | N
     else:
         rows = conn.execute("SELECT id, sku_id, actual_qty, stockout_days FROM sales_history").fetchall()
     changed = 0
-    from backend.app.db.adapter import get_table_columns
+    from backend.app.db.adapter import table_columns
     med_rows = conn.execute(
         "SELECT sku_id, actual_qty FROM sales_history WHERE COALESCE(stockout_days, 0) = 0 AND actual_qty > 0 ORDER BY sku_id, actual_qty"
-    ).fetchall() if "sku_id" in get_table_columns(conn, "sales_history") else []
+    ).fetchall() if "sku_id" in table_columns(conn, "sales_history") else []
     _by_sku: dict[str, list[float]] = {}
     for mr in med_rows:
         _by_sku.setdefault(str(mr["sku_id"]), []).append(float(mr["actual_qty"]))

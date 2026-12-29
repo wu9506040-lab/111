@@ -818,7 +818,7 @@ def insert_factor_definition(conn: sqlite3.Connection, row: Mapping[str, Any]) -
     )
     ph = ", ".join("?" for _ in cols)
     conn.execute(
-        f"INSERT INTO factor_definitions ({', '.join(cols)}) VALUES ({ph})",
+        f"INSERT INTO factor_definitions ({', '.join(cols)}) VALUES ({ph}) ON CONFLICT DO NOTHING",
         tuple(row[c] for c in cols),
     )
 

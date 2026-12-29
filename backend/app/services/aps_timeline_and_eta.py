@@ -384,7 +384,7 @@ def _repair_plan_slots(
         sched_h = round(sum(float(it.get("plan_hours") or 0.0) for it in rows), 2)
         avail_h = float(ls.get("available_hours") or 0.0)
         entry = dict(ls)
-        entry["job_count"] = len(rows)
+        entry["job_count"], entry["plan_qty"] = len(rows), round(sum(float(it.get("plan_qty") or 0.0) for it in rows), 1)
         entry["scheduled_hours"] = sched_h
         entry["load_pct"] = round((sched_h / avail_h) * 100.0, 1) if avail_h > 0 else 0.0
         line_summary.append(entry)

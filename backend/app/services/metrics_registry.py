@@ -70,6 +70,22 @@ def build_response_meta(
     }
 
 
+def _normalize_factory_scope(conn: Any, factory: str | None) -> str:
+    raw = (factory or "all").strip()
+    if not raw or raw.lower() == "all":
+        return "all"
+    fac = raw.upper()
+    valid: set[str] = set()
+    try:
+        rows = conn.execute("SELECT DISTINCT factory_code FROM production_lines WHERE factory_code IS NOT NULL").fetchall()
+        valid = {str(r["factory_code"] or "").strip().upper() for r in rows if str(r["factory_code"] or "").strip()}
+    except Exception as _exc:
+        _LOG.debug("ignored non-fatal factory lookup error: %s", _exc)
+    if valid and fac not in valid:
+        raise ValueError(f"无效工厂代码：{factory}（允许值：all 或 {', '.join(sorted(valid))}）")
+    return fac
+
+
 def _compute_all_uncached(
     conn: Any,
     *,
@@ -80,7 +96,7 @@ def _compute_all_uncached(
 ) -> dict[str, Any]:
     from backend.app.services import aps, cockpit, sop
 
-    fac = (factory or "all").strip() or "all"
+    fac = _normalize_factory_scope(conn, factory)
     cat = (category or "all").strip() or "all"
     hw = max(4, min(52, int(horizon_weeks or 8)))
     # 保证 12 周窗口足够覆盖 demand_12w 与 demand_8w 同源切片
@@ -192,7 +208,7 @@ def compute_all(
     horizon_weeks: int = 8,
     version_id: str | None = None,
 ) -> dict[str, Any]:
-    fac = (factory or "all").strip() or "all"
+    fac = _normalize_factory_scope(conn, factory)
     cat = (category or "all").strip() or "all"
     hw = max(4, min(52, int(horizon_weeks or 8)))
     return cached_read(

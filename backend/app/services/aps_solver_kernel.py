@@ -1519,7 +1519,7 @@ def _solve_single_plan(
             "setup_hours": round(ev["line_setup_h"], 2),
             "cip_hours": round(ev["line_cip_h"], 2),
             "overtime_hours": round(ev["line_ot_h"], 2),
-            "job_count": sum(1 for x in ev["items"] if x["status"] == "已排产"),
+            "job_count": sum(1 for x in ev["items"] if x["status"] == "已排产"), "plan_qty": round(sum(float(x.get("plan_qty") or 0.0) for x in ev["items"] if x["status"] == "已排产"), 1),
             "overflow_count": ev["ov_n"],
             "shortage_count": len(waiting),
         })

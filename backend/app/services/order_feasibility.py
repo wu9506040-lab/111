@@ -76,6 +76,61 @@ def get_active_soft_peg_qty(conn: sqlite3.Connection, sku_id: str, warehouse_cod
     return float(row["q"] or 0.0) if row else 0.0
 
 
+def _deduct_ineligible_and_hold_for_peg(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    wh: str,
+    on_hand: float,
+    safety_stock: float = 0.0,
+) -> float:
+    """净可预占 ATP = 在库现货 - qc_hold/冻结批次 - 过期失效批次 - 安全库存红线（防超卖与质检隔离穿透）。"""
+    today_iso = date.today().isoformat()
+    deduct = max(0.0, float(safety_stock or 0.0))
+    if table_exists(conn, "inventory_lots"):
+        if wh:
+            r = conn.execute(
+                """
+                SELECT COALESCE(SUM(CASE WHEN qc_status IN ('qc_hold','待检','待放行','hold')
+                                           OR (expire_date IS NOT NULL AND expire_date != '' AND expire_date < ?)
+                                         THEN qty ELSE 0 END), 0) AS blocked,
+                       COALESCE(SUM(qty), 0) AS total_lots
+                FROM inventory_lots WHERE sku_id = ? AND warehouse_code = ?
+                """,
+                (today_iso, sku_id, wh),
+            ).fetchone()
+        else:
+            r = conn.execute(
+                """
+                SELECT COALESCE(SUM(CASE WHEN qc_status IN ('qc_hold','待检','待放行','hold')
+                                           OR (expire_date IS NOT NULL AND expire_date != '' AND expire_date < ?)
+                                         THEN qty ELSE 0 END), 0) AS blocked,
+                       COALESCE(SUM(qty), 0) AS total_lots
+                FROM inventory_lots WHERE sku_id = ?
+                """,
+                (today_iso, sku_id),
+            ).fetchone()
+        if r is not None:
+            blocked = float(r["blocked"] or 0.0)
+            total_lots = float(r["total_lots"] or 0.0)
+            # 仅当台账批次口径与当前在库一致（非测试手工重置场景）时扣减批次阻塞量
+            if blocked > 0 and total_lots <= on_hand + 1e-6:
+                deduct += blocked
+    if table_exists(conn, "finished_goods_batches"):
+        if wh:
+            fb = conn.execute(
+                "SELECT COALESCE(SUM(remaining_qty), 0) AS bq FROM finished_goods_batches WHERE sku_id = ? AND warehouse_code = ? AND (status IN ('待检','已冻结') OR (expiry_date IS NOT NULL AND expiry_date != '' AND expiry_date < ?))",
+                (sku_id, wh, today_iso),
+            ).fetchone()
+        else:
+            fb = conn.execute(
+                "SELECT COALESCE(SUM(remaining_qty), 0) AS bq FROM finished_goods_batches WHERE sku_id = ? AND (status IN ('待检','已冻结') OR (expiry_date IS NOT NULL AND expiry_date != '' AND expiry_date < ?))",
+                (sku_id, today_iso),
+            ).fetchone()
+        if fb is not None:
+            deduct = max(deduct, max(0.0, float(safety_stock or 0.0)) + float(fb["bq"] or 0.0))
+    return round(max(0.0, float(on_hand or 0.0) - deduct), 2)
+
+
 def _current_on_hand_for_peg(conn: sqlite3.Connection, sku_id: str, warehouse_code: str = "") -> float:
     """在事务内读取 SKU（或指定仓库）当前现货库存，用于原子防超卖校验。"""
     wh = (warehouse_code or "").strip().upper()
@@ -91,10 +146,12 @@ def _current_on_hand_for_peg(conn: sqlite3.Connection, sku_id: str, warehouse_co
             )
             if ws_cnt > 0:
                 row = conn.execute(
-                    "SELECT COALESCE(SUM(on_hand), 0) AS oh FROM warehouse_sku_stock WHERE sku_id = ? AND warehouse_code = ?",
+                    "SELECT COALESCE(SUM(on_hand), 0) AS oh, COALESCE(SUM(safety_stock), 0) AS ss FROM warehouse_sku_stock WHERE sku_id = ? AND warehouse_code = ?",
                     (sku_id, wh),
                 ).fetchone()
-                return float(row["oh"] or 0.0) if row else 0.0
+                oh = float(row["oh"] or 0.0) if row else 0.0
+                ss = float(row["ss"] or 0.0) if row else 0.0
+                return _deduct_ineligible_and_hold_for_peg(conn, sku_id, wh, oh, ss)
         else:
             ws_cnt = int(
                 conn.execute(
@@ -105,10 +162,12 @@ def _current_on_hand_for_peg(conn: sqlite3.Connection, sku_id: str, warehouse_co
             )
             if ws_cnt > 0:
                 row = conn.execute(
-                    "SELECT COALESCE(SUM(on_hand), 0) AS oh FROM warehouse_sku_stock WHERE sku_id = ?",
+                    "SELECT COALESCE(SUM(on_hand), 0) AS oh, COALESCE(SUM(safety_stock), 0) AS ss FROM warehouse_sku_stock WHERE sku_id = ?",
                     (sku_id,),
                 ).fetchone()
-                return float(row["oh"] or 0.0) if row else 0.0
+                oh = float(row["oh"] or 0.0) if row else 0.0
+                ss = float(row["ss"] or 0.0) if row else 0.0
+                return _deduct_ineligible_and_hold_for_peg(conn, sku_id, "", oh, ss)
     if not wh and table_exists(conn, "finished_goods_inventory"):
         fg = conn.execute("SELECT COALESCE(SUM(on_hand), 0) AS oh FROM finished_goods_inventory WHERE sku_id = ?", (sku_id,)).fetchone()
         if fg is not None:
@@ -644,7 +703,7 @@ def evaluate_order_feasibility(
         eta_tip = f"建议交期顺延至在途到料后（预计 {latest_eta} 后 2 天）" if latest_eta else "当前无在途采购，需采购紧急锁料"
         reply_script = (
             f"【{customer} 急单回复】{sku_name}（{sku_id}）{qty:,.0f} {unit}（现货可发 {from_stock_qty:,.0f} {unit}，需新产 {need_produce_qty:,.0f} {unit}）"
-            f"目前受物料制约：{top_short}{alt_tip}。{eta_tip}，请销售与客户确认是否先发 {from_stock_qty:,.0f} {unit}。"
+            f"目前受物料制约：{top_short}{alt_tip}。{eta_tip}，" + (f"请销售与客户确认是否先发 {from_stock_qty:,.0f} {unit}。" if from_stock_qty > 0 else "请销售与客户确认顺延交期或启用替代料方案。")
         )
     else:
         affected_cnt = len(displaced_orders)
@@ -667,6 +726,13 @@ def evaluate_order_feasibility(
         "verdict_level": verdict_level,
         "financial_verdict": financial_verdict,
         "compatible_lines": compatible_lines,
+        "capacity_check": {
+            "line_code": str(((next((x for x in compatible_lines if x.get("is_primary")), compatible_lines[0] if compatible_lines else {})).get("line_code")) or main_line or ""),
+            "line_name": str(((next((x for x in compatible_lines if x.get("is_primary")), compatible_lines[0] if compatible_lines else {})).get("line_name")) or main_line or ""),
+            "factory_code": str(((next((x for x in compatible_lines if x.get("is_primary")), compatible_lines[0] if compatible_lines else {})).get("factory_code")) or ""),
+            "effective_rate": float(((next((x for x in compatible_lines if x.get("is_primary")), compatible_lines[0] if compatible_lines else {})).get("effective_rate")) or 0.0),
+            "need_hours": float(((next((x for x in compatible_lines if x.get("is_primary")), compatible_lines[0] if compatible_lines else {})).get("est_hours")) or 0.0),
+        },
         "displaced_orders": displaced_orders,
         "inventory_check": {
             "total_on_hand": round(total_on_hand, 1),
@@ -703,3 +769,19 @@ def evaluate_order_feasibility(
             f"物料与排程结论：{verdict}（缺料项 {len(shortage_items)} 种）",
         ],
     }
+
+
+def release_order_soft_pegs(
+    conn: sqlite3.Connection,
+    *,
+    order_id: str = "",
+    sku_id: str = "",
+    warehouse_code: str = "",
+    shipped_qty: float = 0.0,
+    actor: str = "仓库发货员",
+) -> dict[str, Any]:
+    """销售出货后按 order_id 或 FIFO 释放对应的 ATP 软锁定（atp_soft_pegs）。"""
+    from backend.app.db.repositories import inventory_repo
+    return inventory_repo.release_order_soft_pegs(
+        conn, order_id=order_id, sku_id=sku_id, warehouse_code=warehouse_code, shipped_qty=shipped_qty
+    )

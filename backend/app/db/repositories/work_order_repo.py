@@ -204,8 +204,6 @@ def apply_work_order_execution_report(
         SET original_plan_qty = ?, completed_qty = ?, scrap_qty = ?, plan_qty = ?, remaining_qty = ?,
             plan_hours = ?, exec_status = ?,
             pinned_start_date = CASE WHEN ? != '' THEN ? ELSE pinned_start_date END,
-            is_frozen = CASE WHEN ? != '' THEN 0 ELSE is_frozen END,
-            is_locked = CASE WHEN ? != '' THEN 0 ELSE is_locked END,
             notes = ?
         WHERE mo_id = ?
         """,
@@ -217,8 +215,6 @@ def apply_work_order_execution_report(
             float(remaining_qty),
             float(plan_hours),
             str(exec_status),
-            str(pinned_start_date),
-            str(pinned_start_date),
             str(pinned_start_date),
             str(pinned_start_date),
             str(notes),

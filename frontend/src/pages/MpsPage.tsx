@@ -455,7 +455,7 @@ export default function MpsPage() {
               {fmtNum(plan?.otd_pct, 1)}%
             </TraceNumber>
           </div>
-          <div className="v136-kpi-sub">目标 ≥ 96.0% · 延期 {plan?.late_jobs ?? 0} 单 / 溢出 {plan?.overflow_jobs ?? 0} 单</div>
+          <div className="v136-kpi-sub">目标 ≥ 96.0% · 延期 {plan?.late_jobs ?? 0} 单 / 溢出 {plan?.overflow_jobs ?? 0} 单 / 缺料 {plan?.shortage_jobs ?? 0} 单</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">全厂均载 / 瓶颈产线负荷</div>

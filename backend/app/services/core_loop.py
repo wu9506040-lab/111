@@ -1301,7 +1301,7 @@ def ship_sales_order(
     ship_date: str | None = None,
     warehouse_code: str | None = None,
     actor: str = "仓库发货员",
-    refresh_forecast: bool = True,
+    refresh_forecast: bool = False,
 ) -> dict[str, Any]:
     return _exec_loop.ship_sales_order(
         conn,
@@ -1337,7 +1337,7 @@ def import_shipments_bulk(
     actor: str = "仓库发货员",
     *,
     default_ship_date: str | None = None,
-    refresh_forecast: bool = True,
+    refresh_forecast: bool = False,
 ) -> dict[str, Any]:
     return _exec_loop.import_shipments_bulk(
         conn,

@@ -20,7 +20,7 @@ def _total_setup_cip_hours(ov: dict[str, Any]) -> float:
     ap = ov.get("active_plan") or {}
     blocks = ap.get("cleaning_blocks")
     if isinstance(blocks, list) and len(blocks) > 0:
-        setup_total = sum(float(b.get("hours") or 0.0) for b in blocks)
+        setup_total = sum(float(b.get("hours") or 0.0) for b in blocks if str(b.get("type") or "") != "cip")
         cip_total = sum(float(b.get("hours") or 0.0) for b in blocks if str(b.get("type") or "") == "cip")
         return round(setup_total + cip_total, 2)
     return round(float(ap.get("setup_hours") or 0.0) + float(ap.get("cip_hours") or 0.0), 2)

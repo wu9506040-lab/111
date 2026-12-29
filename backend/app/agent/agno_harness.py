@@ -117,7 +117,7 @@ def _build_agno_tools(
         return compact_fn(out)
 
     def get_cockpit_summary(factory: str = "all") -> str:
-        """查询经营总览实时真值：未来 8 周预计销售金额、现货交付率 Fill Rate、全网六仓总库存与 DOS、近 4 周预测准确度与 WAPE、未来 8 周每周预测需求/计划产出/有效产能/设计最大产能/缺口、12 条产线（L1–L12）负荷及核心经营警示。
+        """查询经营总览实时真值：未来 8 周预计销售金额、现货交付率 Fill Rate、全网多仓总库存与 DOS、近 4 周预测准确度与 WAPE、未来 8 周每周预测需求/计划产出/有效产能/设计最大产能/缺口、12 条产线（L1–L12）负荷及核心经营警示。
 
         Args:
             factory: 工厂编码，默认 "all" 表示全公司大盘。
@@ -357,7 +357,7 @@ TOOL_CN_PROGRESS: dict[str, str] = {
     "query_sku_360": "正在穿透查询该商品三仓库存、客户实单、供需缺口与在排工单…",
     "query_platform_knowledge": "正在检索企业业务口径与全量商品产线映射…",
     "query_demand_consensus": "正在核对销售预测共识与 8 周产销对账…",
-    "query_inventory_health": "正在核查全网六仓库存水位与食品临期台账…",
+    "query_inventory_health": "正在核查全网多仓库存水位与食品临期台账…",
     "query_materials_kitting": "正在核验未来 14 天原料齐套与替代料状态…",
     "query_aps_schedule": "正在排查 14 天有限产能排程与设备故障记录…",
     "query_governance_center": "正在核对账实对账与三速时钟合规策略…",

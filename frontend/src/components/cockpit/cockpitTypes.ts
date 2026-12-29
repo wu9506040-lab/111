@@ -156,6 +156,7 @@ export interface CockpitV3 {
     inventory_transit_qty: number;
     inventory_slow_qty: number;
     inventory_slow_value: number;
+    near_expiry_value?: number;
     inventory_value: number;
     inventory_dos_days: number;
     inventory_split: { normal_pct: number; transit_pct: number; slow_pct: number };

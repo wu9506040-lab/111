@@ -401,6 +401,9 @@ def _extract_sku_from_db(conn: sqlite3.Connection, question: str) -> str | None:
         base = re.sub(r"\d+(?:g|kg|ml|L|箱|盒|袋).*", "", name, flags=re.I).strip()
         if name in question or (base and len(base) >= 2 and base in question):
             return str(r["sku_id"])
+    if any(k in question for k in ("主力产品", "主力单品", "主力SKU", "主力 SKU", "核心单品", "爆款")) and rows:
+        from backend.app.db.repositories import master_repo as _mr
+        return _mr.get_default_sku_id(conn) or str(rows[0]["sku_id"])
     return None
 
 
@@ -420,10 +423,16 @@ def _extract_line(question: str) -> str | None:
 
 
 def _extract_lines(question: str) -> list[str]:
-    found = re.findall(r"\bL(\d{1,2})\b", question, re.IGNORECASE)
-    if not found:
-        found = re.findall(r"(?<![A-Za-z0-9])L(\d{1,2})(?![A-Za-z0-9])", question, re.IGNORECASE)
+    q = question or ""
     out: list[str] = []
+    for a, b in re.findall(r"(?<![A-Za-z0-9])L(\d{1,2})\s*(?:[-~–—至到]|to)\s*L?(\d{1,2})(?![A-Za-z0-9])", q, re.IGNORECASE):
+        lo, hi = int(a), int(b)
+        if 1 <= lo <= hi <= 30:
+            for n in range(lo, hi + 1):
+                code = f"L{n}"
+                if code not in out:
+                    out.append(code)
+    found = re.findall(r"\bL(\d{1,2})\b", q, re.IGNORECASE) or re.findall(r"(?<![A-Za-z0-9])L(\d{1,2})(?![A-Za-z0-9])", q, re.IGNORECASE)
     for raw in found:
         code = f"L{int(raw)}"
         if code not in out:
@@ -1082,7 +1091,7 @@ def _local_tool_agent(
         title = f"产线负荷与排程核查 · {' / '.join(asked_lines)}"
         if matched_lines:
             bullets = [
-                f"**{ls.get('line_code')} {ls.get('line_name', '')}**：14 天负荷率 **{float(ls.get('load_pct') or 0):.1f}%**，在排工单 **{ls.get('job_count', 0)} 单**（计划产出 **{float(ls.get('total_qty') or ls.get('plan_qty') or 0):,.0f} 箱**）。"
+                f"**{(ls.get('line_name') or ls.get('line_code')) if str(ls.get('line_name') or '').startswith(str(ls.get('line_code') or '')) else (str(ls.get('line_code') or '') + ' ' + str(ls.get('line_name') or '')).strip()}**：14 天负荷率 **{float(ls.get('load_pct') or 0):.1f}%**，在排工单 **{ls.get('job_count', 0)} 单**（计划产出 **{float(ls.get('plan_qty') or ls.get('total_qty') or 0):,.0f} 箱**，已排工时 **{float(ls.get('scheduled_hours') or 0):.1f}h / {float(ls.get('available_hours') or 0):.0f}h**）。"
                 for ls in matched_lines
             ]
             if abnormals:
@@ -1275,10 +1284,15 @@ def _local_tool_agent(
             cap = res.get("capacity_check") or {}
             title = f"{p.get('sku_id')} {p.get('sku_name')} 急单可行性核算 · {res.get('verdict')}"
             kit_txt = "完全齐套" if bom.get("is_kitted", True) else f"缺料 {bom.get('shortage_count', 0)} 项"
+            alloc = inv.get("allocation_info") or {}
+            net_avail = float(alloc.get("total_net_available") or 0)
+            free_fg = float(inv.get("free_finished_goods") or 0)
+            alloc_note = f"（扣临期与安全库存后全网净可用 {net_avail:,.0f} 箱，因{alloc.get('channel') or '渠道'}配额锁库保护，" if (net_avail > free_fg and alloc.get("enabled")) else "（扣除安全库存与锁库后，"
+            line_disp = cap.get("line_name") or cap.get("line_code") or p.get("main_line") or "-"
             bullets = [
                 f"**核算对象**：{p.get('sku_id')} {p.get('sku_name')} × **{float(p.get('qty') or 0):,.0f} 箱**（目标交期 {p.get('due_date')}）。",
-                f"**三仓现货核对**：效期合格现货 **{float(inv.get('total_on_hand') or 0):,.0f} 箱**，扣除安全库存 {float(inv.get('safety_stock') or 0):,.0f} 箱后，**可直接现货发运 {float(inv.get('free_finished_goods') or 0):,.0f} 箱**，需新排产 **{float(inv.get('need_produce_qty') or 0):,.0f} 箱**。",
-                f"**齐套与产线核验**：上游物料**{kit_txt}**；主产线 {cap.get('line_code') or '-'} 预计需工时 {cap.get('need_hours', 0)}h。",
+                f"**全网现货核对**：效期合格现货 **{float(inv.get('total_on_hand') or 0):,.0f} 箱**{alloc_note}**本单可直接现货发运 {free_fg:,.0f} 箱**），需新排产 **{float(inv.get('need_produce_qty') or 0):,.0f} 箱**。",
+                f"**齐套与产线核验**：上游物料**{kit_txt}**；主产线 **{line_disp}** 预计需工时 **{cap.get('need_hours', 0)}h**。",
                 f"**建议回复销售**：{res.get('reply_script') or '可按上述现货与排产方案承接。'}",
             ]
         else:
@@ -1386,11 +1400,11 @@ def _local_tool_agent(
         whs = res.get("warehouses") or []
         title = f"全网库存与临期效期健康核查（总库存 {float(k.get('total_stock_qty', 0)):,.0f} 箱）"
         bullets = [
-            f"**全网库存汇总**：全网总库存 **{float(k.get('total_stock_qty', 0)):,.0f} 箱**（其中三仓在库现货 **{float(k.get('on_hand_qty', 0)):,.0f} 箱**），平均可售覆盖 **{k.get('dos_days', 0)} 天**。",
+            f"**全网库存汇总**：全网总库存 **{float(k.get('total_stock_qty', 0)):,.0f} 箱**（其中全网在库现货 **{float(k.get('on_hand_qty', 0)):,.0f} 箱**），平均可售覆盖 **{k.get('dos_days', 0)} 天**。",
         ]
         if whs:
             bullets.append(
-                "**分仓分布**："
+                "**重点仓库分布**："
                 + "；".join(
                     f"{w.get('name') or w.get('warehouse_name')} {float(w.get('used_cases') or w.get('on_hand_qty') or w.get('on_hand') or 0):,.0f} 箱"
                     for w in whs[:3]
@@ -1499,7 +1513,7 @@ def _local_tool_agent(
         title = f"{BRAND_SHORT_NAME}实时经营态势总览（规则查数模式）"
         bullets = [
             f"**经营与交付**：未来 8 周预计销售金额 **¥{rev_wan:,.1f} 万**，未来 14 天准时交付率 **{otd_p}%**，缺料拦截 **{blk_wo} 单**。",
-            f"**库存与供需**：全网总库存 **{tot_stk:,.0f} 箱**（全网六仓在库现货 **{oh_stk:,.0f} 箱**，平均可售 **{dos_d} 天**），未来 8 周产销缺口 **{cap_gap:,.1f} 箱**。",
+            f"**库存与供需**：全网总库存 **{tot_stk:,.0f} 箱**（在库现货 **{oh_stk:,.0f} 箱**，平均可售 **{dos_d} 天**），未来 8 周产销缺口 **{cap_gap:,.1f} 箱**。",
             f"**历史预测基准**：近 4 周历史回测准确度 **{k.get('backtest_accuracy_pct', 0)}%**（历史误差率 {k.get('wape_4w_pct', 0)}%）。",
         ]
 

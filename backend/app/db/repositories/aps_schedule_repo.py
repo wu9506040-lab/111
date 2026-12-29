@@ -26,6 +26,24 @@ def invalidate_active_schedule(conn: sqlite3.Connection, *, reason: str = "") ->
         _LOG.debug("active_aps_schedule invalidated: %s", reason)
 
 
+def invalidate_active_schedule_lines(
+    conn: sqlite3.Connection,
+    line_codes: Sequence[str],
+    *,
+    reason: str = "",
+) -> int:
+    """仅失效受影响产线的持久化排程行，保留其他产线已冻结/已排程工单（避免全表清空）。"""
+    codes = [str(c or "").strip().upper() for c in (line_codes or []) if str(c or "").strip()]
+    if not codes:
+        invalidate_active_schedule(conn, reason=reason or "empty_line_codes")
+        return 0
+    ph = ", ".join("?" for _ in codes)
+    cur = conn.execute(f"DELETE FROM active_aps_schedule WHERE UPPER(line_code) IN ({ph})", tuple(codes))
+    if reason:
+        _LOG.debug("active_aps_schedule local invalidated lines=%s reason=%s", codes, reason)
+    return int(cur.rowcount or 0)
+
+
 def replace_active_schedule(
     conn: sqlite3.Connection,
     meta_sql_cols: Sequence[str],

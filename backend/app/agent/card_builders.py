@@ -614,7 +614,7 @@ def build_structured_card(
             "headline": f"全网总库存 {float(k.get('total_stock_qty', 0)):,.0f} 箱（在库现货 {float(k.get('on_hand_qty', 0)):,.0f} 箱），平均可售 {k.get('dos_days', 0)} 天",
             "metrics": [
                 {"label": "全网总库存", "value": f"{float(k.get('total_stock_qty', 0)):,.0f}", "unit": "箱", "sub": "含在途调拨", "tone": "brand"},
-                {"label": "三仓在库现货", "value": f"{float(k.get('on_hand_qty', 0)):,.0f}", "unit": "箱", "tone": "ok"},
+                {"label": "全网在库现货", "value": f"{float(k.get('on_hand_qty', 0)):,.0f}", "unit": "箱", "tone": "ok"},
                 {"label": "平均覆盖天数", "value": f"{k.get('dos_days', 0)}", "unit": "天", "tone": "ok"},
                 {"label": "临期风险批次", "value": f"{len(batches)}", "unit": "批", "tone": "warn" if batches else "ok"},
             ],

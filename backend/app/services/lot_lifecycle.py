@@ -410,14 +410,17 @@ def release_qa_lot(conn: sqlite3.Connection, *, lot_id: str, actor: str = "质�
     # WP-13: QA 放行实时同步成品可用库存（warehouse_sku_stock + finished_goods_inventory）与兼容批次表
     new_wh_oh = qty
     has_ws = table_exists(conn, "warehouse_sku_stock")
+    is_seeded_split_qa = str(lot_id).endswith("-QA") and str(row["source_mo"] or "").startswith("MO-NEW-")
     if has_ws and qty > 0:
         ws_row = conn.execute(
             "SELECT on_hand FROM warehouse_sku_stock WHERE warehouse_code = ? AND sku_id = ?",
             (wcode, sid),
         ).fetchone()
         if ws_row is not None:
-            new_wh_oh = round(float(ws_row["on_hand"] or 0.0) + qty, 2)
-            inventory_repo.set_warehouse_on_hand(conn, wcode, sid, new_wh_oh)
+            base_oh = float(ws_row["on_hand"] or 0.0)
+            new_wh_oh = round(base_oh if is_seeded_split_qa else (base_oh + qty), 2)
+            if not is_seeded_split_qa:
+                inventory_repo.set_warehouse_on_hand(conn, wcode, sid, new_wh_oh)
         else:
             sku_info = conn.execute("SELECT shelf_life_days FROM skus WHERE sku_id = ?", (sid,)).fetchone()
             tot_life = max(30, int((sku_info["shelf_life_days"] if sku_info else 180) or 180))

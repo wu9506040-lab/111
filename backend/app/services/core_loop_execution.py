@@ -71,8 +71,8 @@ def report_work_order(
     if gq < 0 or sq < 0 or ah < 0:
         raise ValueError("报工数量与工时不能为负数")
     rem_before = float(wo["plan_qty"] or 0.0)
-    if gq + sq > rem_before + 0.01:
-        raise ValueError(f"本次良品 {gq:g} + 报废 {sq:g} 超过工单剩余可报量 {rem_before:g} 箱")
+    if gq > rem_before + 0.01:
+        raise ValueError(f"本次良品 {gq:g} 超过工单剩余可报量 {rem_before:g} 箱（报废 {sq:g} 单列记录不冲减待产良品）")
     anchor = _anchor_date(conn)
     rdate = str(report_date or anchor.isoformat())[:10]
     try:
@@ -83,7 +83,7 @@ def report_work_order(
     orig = float(wo["original_plan_qty"] or 0.0)
     if orig <= 0:
         orig = rem_before + float(wo["completed_qty"] or 0.0) + float(wo["scrap_qty"] or 0.0)
-    remaining = round(max(0.0, rem_before - gq - sq), 2)
+    remaining = round(max(0.0, rem_before - gq), 2)
     completed = round(float(wo["completed_qty"] or 0.0) + gq, 2)
     scrap_total = round(float(wo["scrap_qty"] or 0.0) + sq, 2)
     rate = float(wo["net_rate"] or 0.0)
@@ -160,8 +160,8 @@ def report_work_order(
     except Exception as _exc:
         _LOG.debug("ignored non-fatal error in services/core_loop_execution.py:158: %s", _exc)
     # 清除排程缓存以便下一次 APS 立即承接剩余量
-    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
-    invalidate_active_schedule(conn, reason="core_loop.py")
+    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule_lines
+    invalidate_active_schedule_lines(conn, [str(wo["line_code"] or "")], reason="core_loop.report_work_order")
     append_audit(
         conn, actor=operator, action_type="车间报工", target_obj=f"{mid} ({rid})",
         before_val=f"剩余待产 {rem_before:,.0f} 箱", after_val=f"良品 {gq:,.0f} / 报废 {sq:,.0f} / 剩余 {remaining:,.0f} 箱（{exec_status}）",
@@ -239,13 +239,10 @@ def receipt_finished_goods(
         conn,
         {
             "batch_no": batch_no,
-            "sku_id": sid,
-            "sku_name": sku_name,
+            "sku_id": sid, "sku_name": sku_name,
             "mo_id": mid,
             "line_code": str(wo["line_code"] or ""),
-            "warehouse_code": wh,
-            "production_date": pdate_s,
-            "expiry_date": exp_date,
+            "warehouse_code": wh, "production_date": pdate_s, "expiry_date": exp_date,
             "total_shelf_life_days": shelf_days,
             "qty": round(q, 2),
             "remaining_qty": round(q, 2),
@@ -286,8 +283,12 @@ def receipt_finished_goods(
         need = round(float(leaf["qty"]), 3)
         mi = conn.execute("SELECT * FROM material_inventory WHERE material_id = ?", (mat_id,)).fetchone()
         if mi is not None:
+            from backend.app.services import planning_clocks as _pc
             old = float(mi["on_hand"] or 0.0)
             new = round(old - need, 3)
+            cb = _pc.check_inventory_accuracy_circuit_breaker(conn, item_code=mat_id, book_qty=old, actual_or_post_qty=new, block_negative=True)
+            if cb["tripped"] and cb["reason_code"] == "NEGATIVE_STOCK_BLOCKED":
+                raise ValueError(cb["reason"])
             inventory_repo.update_material_fields(conn, mat_id, {"on_hand": new})
             consumed.append({"material_id": mat_id, "material_name": leaf["material_name"], "unit": leaf["unit"], "deducted": need, "on_hand_before": round(old, 3), "on_hand_after": new})
             lid = _next_id(conn, "stock_ledger", "ledger_id", "LED-")
@@ -309,7 +310,7 @@ def receipt_finished_goods(
         before_val=f"待入库 {max(0.0, completed - received):,.0f} 箱", after_val=f"入库 {q:,.0f} 箱（{wh}，效期至 {exp_date}，状态 {status}）",
         approval_status="已生效", notes=f"按 BOM 扣减 {len([x for x in consumed if x.get('on_hand_after') is not None])} 项原料库存",
     )
-    release_res = release_finished_batch(conn, batch_no=batch_no, actor=operator) if auto_release else None
+    release_res = release_finished_batch(conn, batch_no=batch_no, actor=operator, deps=deps) if auto_release else None
     bump_write_version(conn)
     return {
         "batch_no": batch_no,
@@ -374,10 +375,12 @@ def release_finished_batch(
                     (lid, "质检拒收冲减", str(r["mo_id"] or r["batch_no"]), str(r["sku_id"]), "", str(r["batch_no"]), str(r["warehouse_code"]), round(-rem, 2), ts, f"质检拒收/报废冲减（原状态：{old}）"),
                 )
             new_rem = 0.0
-        inventory_repo.update_fg_batch_qa(
-            conn, str(r["batch_no"]), status=target, remaining_qty=new_rem, qa_checked_at=ts, updated_at=ts
-        )
-        out.append({"batch_no": str(r["batch_no"]), "old_status": old, "new_status": target, "remaining_qty": new_rem, "deducted_qty": round(rem, 2) if target == "已拒收" and old in ("待检", "已放行", "已冻结") else 0.0})
+        from backend.app.services import planning_clocks as _pc
+        if target == "已冻结" and rem > 0:
+            _pc.freeze_batch_qc_hold_sync(conn, sku_id=str(r["sku_id"]), warehouse_code=str(r["warehouse_code"]), qty=rem, batch_no=str(r["batch_no"]), expiry_date=str(r["expiry_date"] or ""), production_date=str(r["production_date"] or ""))
+        inventory_repo.update_fg_batch_qa(conn, str(r["batch_no"]), status=target, remaining_qty=new_rem, qa_checked_at=ts, updated_at=ts)
+        dd_ev = _pc.evaluate_ddmrp_net_flow_alert(conn, sku_id=str(r["sku_id"]), warehouse_code=str(r["warehouse_code"]), trigger_source=f"qa_{dec}", actor=actor) if target in ("已拒收", "已冻结") else None
+        out.append({"batch_no": str(r["batch_no"]), "old_status": old, "new_status": target, "remaining_qty": new_rem, "deducted_qty": round(rem, 2) if target == "已拒收" and old in ("待检", "已放行", "已冻结") else 0.0, "ddmrp_alert": dd_ev})
     append_audit(
         conn, actor=actor, action_type="质检放行处置", target_obj=batch_no or mo_id,
         before_val=f"{len(out)} 个批次", after_val=f"→ {target}", approval_status="已生效",
@@ -569,7 +572,7 @@ def ship_sales_order(
     ship_date: str | None = None,
     warehouse_code: str | None = None,
     actor: str = "仓库发货员",
-    refresh_forecast: bool = True,
+    refresh_forecast: bool = False,
     deps: dict[str, Any],
 ) -> dict[str, Any]:
     """销售出货：客户效期红线校验 → FEFO 扣减已放行成品批次 → 核销订单 → 实绩回写历史销量 → 刷新预测。"""
@@ -728,11 +731,10 @@ def ship_sales_order(
             "conversion_factor": conv_factor,
             "status": new_status,
         }
-    # 实绩回写预测历史
-    wb_res = _writeback_actual_sales(
-        conn, sku_id=sid, sku_name=sku_name, channel=chan or str(sku_row["main_channel"] or "商超"),
-        ship_date=ship_d, qty=need_qty, ship_ref=",".join(s["shipment_id"] for s in shipments) or "ship",
-    )
+    from backend.app.services import planning_clocks as _pc
+    released_pegs = inventory_repo.release_order_soft_pegs(conn, order_id=order_id or "", sku_id=sid, warehouse_code=warehouse_code or "", shipped_qty=need_qty)
+    ddmrp_alerts = [_pc.evaluate_ddmrp_net_flow_alert(conn, sku_id=sid, warehouse_code=w, trigger_source="sales_shipment", actor=actor) for w in sorted({str(s["warehouse_code"]) for s in shipments})]
+    wb_res = _writeback_actual_sales(conn, sku_id=sid, sku_name=sku_name, channel=chan or str(sku_row["main_channel"] or "商超"), ship_date=ship_d, qty=need_qty, ship_ref=",".join(s["shipment_id"] for s in shipments) or "ship")
     forecast_info: dict[str, Any] = {"refreshed": False}
     if refresh_forecast:
         try:
@@ -754,22 +756,17 @@ def ship_sales_order(
     )
     bump_write_version(conn)
     return {
-        "sku_id": sid,
-        "sku_name": sku_name,
-        "qty": round(need_qty, 2),
+        "sku_id": sid, "sku_name": sku_name, "qty": round(need_qty, 2),
         "base_unit": base_unit,
         "order_qty_shipped": round(raw_order_ship_qty, 2),
         "order_unit": eff_order_unit,
         "conversion_factor": conv_factor,
-        "customer": customer_name,
-        "channel": chan,
-        "ship_date": ship_d,
+        "customer": customer_name, "channel": chan, "ship_date": ship_d,
         "acceptance_rule": rule,
         "shipments": shipments,
         "blocked_batches": rejected,
         "order": order_out,
-        "actual_writeback": wb_res,
-        "forecast_refresh": forecast_info,
+        "actual_writeback": wb_res, "forecast_refresh": forecast_info, "released_soft_pegs": released_pegs, "ddmrp_alerts": ddmrp_alerts,
     }
 
 
@@ -906,7 +903,7 @@ def import_reports_bulk(conn: sqlite3.Connection, content: bytes, filename: str,
             sq = float(str(r.get("scrap_qty") or r.get("报废量") or 0).replace(",", "") or 0)
             ah = float(str(r.get("actual_hours") or r.get("实际工时") or 0).replace(",", "") or 0)
             rd = str(r.get("report_date") or r.get("报工日期") or "").strip() or None
-            res = report_work_order(conn, mo_id=mo, good_qty=gq, scrap_qty=sq, actual_hours=ah, report_date=rd, operator=actor, notes=str(r.get("notes") or r.get("备注") or "批量模板导入"))
+            res = report_work_order(conn, mo_id=mo, good_qty=gq, scrap_qty=sq, actual_hours=ah, report_date=rd, operator=actor, notes=str(r.get("notes") or r.get("备注") or "批量模板导入"), deps=deps)
             out.append(res)
         except Exception as exc:
             errors.append({"row_no": idx, "mo_id": mo, "error": str(exc)})
@@ -929,7 +926,7 @@ def import_receipts_bulk(conn: sqlite3.Connection, content: bytes, filename: str
             wh = str(r.get("warehouse_code") or r.get("仓库") or "WH-DG").strip()
             pdate = str(r.get("production_date") or r.get("生产日期") or "").strip() or None
             auto_rel = str(r.get("auto_release") or r.get("自动放行") or "").strip().lower() in ("1", "true", "是", "yes")
-            res = receipt_finished_goods(conn, mo_id=mo, qty=qty, warehouse_code=wh, production_date=pdate, auto_release=auto_rel, operator=actor)
+            res = receipt_finished_goods(conn, mo_id=mo, qty=qty, warehouse_code=wh, production_date=pdate, auto_release=auto_rel, operator=actor, deps=deps)
             out.append(res)
         except Exception as exc:
             errors.append({"row_no": idx, "mo_id": mo, "error": str(exc)})
@@ -943,7 +940,7 @@ def import_shipments_bulk(
     actor: str = "仓库发货员",
     *,
     default_ship_date: str | None = None,
-    refresh_forecast: bool = True,
+    refresh_forecast: bool = False,
     deps: dict[str, Any],
 ) -> dict[str, Any]:
     """销售出货批量模板导入：order_id, qty, ship_date, warehouse_code, customer, channel。"""
@@ -970,7 +967,7 @@ def import_shipments_bulk(
                 ship_date=sd,
                 warehouse_code=(str(r.get("warehouse_code") or r.get("仓库") or "").strip() or None),
                 actor=actor,
-                refresh_forecast=False,
+                refresh_forecast=False, deps=deps,
             )
             out.append(res)
         except Exception as exc:

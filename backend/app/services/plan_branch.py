@@ -852,46 +852,16 @@ def _merge_branch_locked(
         bump_write_version(conn)
         apply_notes.append(f"已落盘效期处置（方案={action_key}，涉及工单 {touched_mos} 张，临期条目 {len(near_items)} 项）")
     elif kind == "auto_full_plan":
-        from backend.app.services import (
-            aps_orchestrator,
-            cleaning_orchestrator,
-            demand_orchestrator,
-            sop,
+        from backend.app.services import aps_orchestrator, cleaning_orchestrator, demand_orchestrator, planning_clocks, sop
+
+        # 原子 SAVEPOINT 执行（apply_cleaning_draft → demand → MPS → APS），失败回滚并标记 merge_failed
+        merged_version_id = planning_clocks.execute_auto_full_plan_atomic(
+            conn, branch_id=branch_id, payload=payload, actor=actor, apply_notes=apply_notes,
+            apply_cleaning_fn=cleaning_orchestrator.apply_cleaning_draft,
+            review_demand_fn=demand_orchestrator.review_demand_draft,
+            commit_mps_fn=sop.commit_mps_work_orders,
+            review_aps_fn=aps_orchestrator.review_aps_draft,
         )
-
-        cln_id = str(payload.get("cleaning_draft_id") or "")
-        if cln_id:
-            try:
-                cleaning_orchestrator.review_cleaning_draft(conn, draft_id=cln_id, decision="approve", actor=actor)
-                apply_notes.append(f"清洗草案 {cln_id} 已生效")
-            except Exception as exc:
-                apply_notes.append(f"清洗草案跳过：{exc}")
-
-        dem_id = str(payload.get("demand_draft_id") or "")
-        if dem_id:
-            try:
-                res_d = demand_orchestrator.review_demand_draft(conn, draft_id=dem_id, decision="approve", actor=actor)
-                pub = res_d.get("published") or {}
-                if pub.get("version"):
-                    merged_version_id = str(pub["version"])
-                apply_notes.append(f"预测草案 {dem_id} 已发布 ({merged_version_id})")
-            except Exception as exc:
-                apply_notes.append(f"预测草案跳过：{exc}")
-
-        if payload.get("mps_commit"):
-            try:
-                sop.commit_mps_work_orders(conn, factory=str(payload.get("factory") or "all"), actor=actor)
-                apply_notes.append("MPS 建议工单已下发排产池")
-            except Exception as exc:
-                apply_notes.append(f"MPS 下发跳过：{exc}")
-
-        aps_id = str(payload.get("aps_draft_id") or "")
-        if aps_id:
-            try:
-                aps_orchestrator.review_aps_draft(conn, draft_id=aps_id, decision="approve", actor=actor)
-                apply_notes.append(f"APS 排产草案 {aps_id} 已落库")
-            except Exception as exc:
-                apply_notes.append(f"APS 草案跳过：{exc}")
 
     # 原子发布新激活 plan_versions 记录，确保并发同基线 Merge 第 2 笔必然触发 409 Conflict
     merged_version_id = _publish_branch_version(

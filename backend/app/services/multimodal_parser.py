@@ -189,6 +189,7 @@ def parse_urgent_order_payload(
                 matched_sku = s
     from backend.app.db.repositories import master_repo as _mr
     _default_sid = _mr.get_default_sku_id(conn)
+    _primary_alias = any(k in text for k in ("主力产品", "主力单品", "主力SKU", "主力 SKU", "核心单品", "爆款"))
     if matched_sku is None and skus:
         matched_sku = next((s for s in skus if s["sku_id"] == _default_sid), skus[0])
 

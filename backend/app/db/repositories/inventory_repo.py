@@ -813,3 +813,55 @@ def upsert_customer_shelf_life_rule(
 def delete_customer_shelf_life_rule(conn: sqlite3.Connection, rule_id: str) -> int:
     cur = conn.execute("DELETE FROM customer_shelf_life_rules WHERE rule_id = ?", (str(rule_id),))
     return int(cur.rowcount or 0)
+
+
+def release_order_soft_pegs(
+    conn: sqlite3.Connection,
+    *,
+    order_id: str = "",
+    sku_id: str = "",
+    warehouse_code: str = "",
+    shipped_qty: float = 0.0,
+) -> dict[str, Any]:
+    """销售出货后按 order_id 或 FIFO 释放对应的 ATP 软锁定（atp_soft_pegs）。"""
+    from backend.app.db.adapter import table_exists
+
+    if not table_exists(conn, "atp_soft_pegs"):
+        return {"released_count": 0, "released_qty": 0.0, "peg_ids": []}
+    oid = str(order_id or "").strip()
+    sid = str(sku_id or "").strip().upper()
+    wh = str(warehouse_code or "").strip().upper()
+    released_ids: list[str] = []
+    released_qty = 0.0
+    if oid:
+        rows = conn.execute(
+            "SELECT peg_id, qty FROM atp_soft_pegs WHERE status IN ('reserved','confirmed') AND (note LIKE ? OR customer = ?) ORDER BY created_at ASC",
+            (f"%{oid}%", oid),
+        ).fetchall()
+        for r in rows:
+            conn.execute("UPDATE atp_soft_pegs SET status = 'released' WHERE peg_id = ?", (str(r["peg_id"]),))
+            released_ids.append(str(r["peg_id"]))
+            released_qty += float(r["qty"] or 0.0)
+    if not released_ids and sid and shipped_qty > 0:
+        remain = float(shipped_qty)
+        sql = "SELECT peg_id, qty FROM atp_soft_pegs WHERE status IN ('reserved','confirmed') AND sku_id = ?"
+        params: list[Any] = [sid]
+        if wh:
+            sql += " AND (warehouse_code = '' OR warehouse_code = ?)"
+            params.append(wh)
+        sql += " ORDER BY created_at ASC"
+        for r in conn.execute(sql, tuple(params)).fetchall():
+            if remain <= 1e-6:
+                break
+            pq = float(r["qty"] or 0.0)
+            if pq <= remain + 1e-6:
+                conn.execute("UPDATE atp_soft_pegs SET status = 'released' WHERE peg_id = ?", (str(r["peg_id"]),))
+                released_ids.append(str(r["peg_id"]))
+                released_qty += pq
+                remain -= pq
+            else:
+                conn.execute("UPDATE atp_soft_pegs SET qty = ? WHERE peg_id = ?", (round(pq - remain, 2), str(r["peg_id"])))
+                released_ids.append(str(r["peg_id"]))
+                released_qty += remain
+                remain = 0.0
+    return {"released_count": len(released_ids), "released_qty": round(released_qty, 2), "peg_ids": released_ids}

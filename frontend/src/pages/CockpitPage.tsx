@@ -826,7 +826,7 @@ export default function CockpitPage() {
       pillTone: kittingRate < 85 ? 'risk' : kpis.low_inventory_skus > 15 ? 'warn' : 'ok',
       subLine: (
         <>
-          <TermTip term="DOS" label="可售天数" /> {kpis.inventory_dos_days}天 · 缺货单品 {kpis.low_inventory_skus}款 · {hasShelfLife ? '临期' : '呆滞'} ¥{fmtNum(kpis.inventory_slow_value / 10000, 1)}万
+          <TermTip term="DOS" label="可售天数" /> {kpis.inventory_dos_days}天 · 缺货单品 {kpis.low_inventory_skus}款 · {hasShelfLife ? '临期' : '呆滞'} ¥{fmtNum((hasShelfLife ? (kpis.near_expiry_value ?? kpis.inventory_slow_value) : kpis.inventory_slow_value) / 10000, 1)}万
         </>
       ),
       footTag: '原料齐套 & 成品水位',
@@ -836,7 +836,7 @@ export default function CockpitPage() {
         { label: '原料缺料阻塞工单', value: `${kpis.material_gap_orders} 单（${fmtNum(kpis.material_gap_units, 0)} ${_uom}）`, tone: kpis.material_gap_orders > 0 ? 'warn' : 'ok' },
         { label: '成品低库存/缺货单品', value: `${kpis.low_inventory_skus} 款（${kpis.low_inventory_sku_wh_pairs ?? kpis.low_inventory_skus} 个仓项）`, bold: true, tone: kpis.low_inventory_skus > 15 ? 'warn' : 'ok' },
         { label: '全网在库现货 / 在途', value: `${fmtNum(kpis.inventory_on_hand_qty, 0)} / ${fmtNum(kpis.inventory_transit_qty, 0)} ${_uom}` },
-        { label: hasShelfLife ? '临期风险 (<1/3 效期)' : '呆滞积压风险', value: `${fmtNum(kpis.inventory_slow_qty, 0)} ${_uom}（¥${fmtNum(kpis.inventory_slow_value / 10000, 1)} 万）`, tone: kpis.inventory_slow_qty > 0 ? 'warn' : 'ok' },
+        { label: hasShelfLife ? '临期风险 (<1/3 效期)' : '呆滞积压风险', value: `${fmtNum(kpis.inventory_slow_qty, 0)} ${_uom}（¥${fmtNum((hasShelfLife ? (kpis.near_expiry_value ?? kpis.inventory_slow_value) : kpis.inventory_slow_value) / 10000, 1)} 万）`, tone: kpis.inventory_slow_qty > 0 ? 'warn' : 'ok' },
         ...(kpis.kitting_reconciliation?.one_line_summary
           ? [{ label: '跨页统一对账口径', value: kpis.kitting_reconciliation.one_line_summary, tone: 'warn' as const }]
           : []),

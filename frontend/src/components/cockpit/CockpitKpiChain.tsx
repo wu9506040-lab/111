@@ -122,7 +122,7 @@ export function CockpitKpiChain({
                       return (
                         <svg width="76" height="34" viewBox="0 0 76 34" fill="none">
                           <text x="4" y="10" fontSize="8.5" fontWeight="600" fill="#64748b">齐套</text>
-                          <text x="72" y="10" fontSize="9" fontWeight="700" fill={barColor} textAnchor="end">{pct.toFixed(0)}%</text>
+                          <text x="72" y="10" fontSize="9" fontWeight="700" fill={barColor} textAnchor="end">{pct.toFixed(1)}%</text>
                           <rect x="4" y="15" width="68" height="8" rx="4" fill="#e2e8f0" />
                           <rect x="4" y="15" width={Math.max(4, fillW)} height="8" rx="4" fill={barColor} />
                           <line x1={targetX} y1="13" x2={targetX} y2="25" stroke="#475569" strokeWidth="1.2" strokeDasharray="1.5 1.5" />
@@ -186,7 +186,7 @@ export function CockpitKpiChain({
                           />
                           <line x1={tx1} y1={ty1} x2={tx2} y2={ty2} stroke="#475569" strokeWidth="1.5" strokeLinecap="round" />
                           <text x="34" y="29" fontSize="10" fontWeight="700" fill="#0f172a" textAnchor="middle">
-                            {fillRate.toFixed(0)}%
+                            {fillRate.toFixed(1)}%
                           </text>
                         </svg>
                       );

@@ -9619,14 +9619,37 @@ td.num, th.num, .tnum, .v3-kpi-val, .v3-table td.num, .data-table td.num {
   text-align: left;
 }
 .cockpit-kpi-strip-4 {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
-  gap: 10px !important;
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr) 16px minmax(0, 1fr) 16px minmax(0, 1fr) !important;
+  align-items: stretch !important;
+  gap: 4px !important;
 }
-.cockpit-kpi-strip-4 > .card,
-.cockpit-kpi-strip-4 > div {
-  padding: 10px 12px !important;
+.cockpit-kpi-strip-4.is-multi {
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)) !important;
+  gap: 8px !important;
+}
+.cockpit-kpi-strip-4.is-multi > .v3-kpi-arrow {
+  display: none !important;
+}
+.cockpit-kpi-strip-4 > .v3-kpi-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 !important;
+  color: #94a3b8;
+  font-size: 13px;
+}
+.cockpit-kpi-strip-4 .v3-kpi-flow-card {
+  padding: 8px 11px !important;
   min-height: 0 !important;
+}
+.v136-cockpit-mid .v3-balance-card {
+  display: flex;
+  flex-direction: column;
+}
+.v136-cockpit-mid .v3-chart-canvas {
+  flex: 1 1 auto;
+  min-height: 220px;
 }
 .decision-summary-bar {
   display: flex;

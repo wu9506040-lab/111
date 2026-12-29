@@ -606,7 +606,7 @@ export default function CockpitPage() {
   const inventoryValue = sim && sim.diff.new_inventory_qty && kpis.inventory_total_qty > 0 && category === 'all'
     ? kpis.inventory_value * (sim.diff.new_inventory_qty / kpis.inventory_total_qty)
     : kpis.inventory_value;
-  const chartHeight = 290;
+  const chartHeight = 236;
 
   const tooltipDecimals = activeDecimals;
   const metricLabel = (raw: number | null) => `${fmtNum(raw, tooltipDecimals)} ${activeChartUnit}`;

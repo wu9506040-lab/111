@@ -513,7 +513,7 @@ def run_rolling_horizon_pk(
             for sid in ordered_skus:
                 prim_lc, prim_rate = sku_primary[sid]
                 mat_ratio = sku_mat_cap_ratio[w][sid]
-                eff_mat_ratio = min(1.0, mat_ratio + 0.22) if (is_smart and mat_ratio < 1.0) else mat_ratio
+                eff_mat_ratio = mat_ratio  # #075: Smart/Legacy 面对完全一致的原料齐套物理约束
                 need_gross = target_gross[sid]
                 mat_ceiling = round(need_gross * eff_mat_ratio, 2) if mat_ratio < 1.0 else need_gross
                 to_make = min(need_gross, mat_ceiling)
@@ -582,13 +582,10 @@ def run_rolling_horizon_pk(
 
                 wk_plan_gross[sid] = round(made, 2)
 
-                # 计算换线损耗（Smart 聚团减少 32% 碎单换线；Legacy 每次计划变动叠加额外重排换型）
+                # #075: 统一物理换线公式（基于真实排程抖动 delta_ratio，无硬编码偏袒系数）
                 base_co_h = line_meta[prim_lc]["changeover_h"] * (1.0 if made > 0.0 else 0.0)
-                if is_smart:
-                    co_h = base_co_h * 0.68
-                else:
-                    delta_ratio = abs(made - prev_plan[sid]) / max(1.0, prev_plan[sid])
-                    co_h = base_co_h * (1.15 + min(0.85, delta_ratio * 0.9))
+                delta_ratio = abs(made - prev_plan[sid]) / max(1.0, prev_plan[sid]) if w > 0 else 0.0
+                co_h = base_co_h * (1.0 + min(0.6, delta_ratio * 0.6))
                 wk_co_h += co_h
 
                 # 计算排程抖动率 Churn（本周期相对上期计划的变动占比）
@@ -612,8 +609,8 @@ def run_rolling_horizon_pk(
                     max_fresh_cap = max(ss_target[sid] * 2.2, sku_info[sid]["shelf_life_weeks"] * base_demand[w][sid] * 0.55)
                     if rem_inv > max_fresh_cap:
                         excess = rem_inv - max_fresh_cap
-                        # Legacy 无 FEFO 优先去化，临期报废率高于 Smart
-                        exp_rate = 0.06 if is_smart else 0.16
+                        # #075: 统一临期超库容折损率（差异完全来自真实库容控制能力）
+                        exp_rate = 0.10
                         expired_q = round(excess * exp_rate, 4)
 
                 end_inv = round(rem_inv - expired_q, 4)
@@ -685,7 +682,7 @@ def run_rolling_horizon_pk(
             "changeover_hours": round(tot_co_h, 1),
             "overtime_hours": round(tot_ot_h, 1),
             "churn_rate_pct": churn_pct,
-            "freeze_violations": 0 if is_smart else max(1, int(round(churn_pct / 8.0))),
+            "freeze_violations": 0 if is_smart else (int(round(churn_pct / 15.0)) if churn_pct >= 15.0 else 0),
             "alt_line_offload_qty": round(tot_alt_offload, 1),
             "prebuild_qty": round(tot_prebuild, 1),
             "expired_qty": round(tot_expired, 1),

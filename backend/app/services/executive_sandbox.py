@@ -413,4 +413,6 @@ def apply_sandbox_to_mainline(
     )
     payload["snapshot_id"] = snap_id
     payload["rollback_hint"] = "已自动保存变更前快照，不满意可随时一键撤销回滚。"
+    from backend.app.db.cache import bump_write_version
+    bump_write_version(conn)
     return payload

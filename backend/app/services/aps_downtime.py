@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from backend.app.db.cache import bump_write_version
@@ -129,11 +129,11 @@ def create_downtime_event(
     else:
         cat = "PM"
 
-    # 真实工厂业务边界：显式登记「现场突发故障(BD)」只允许登记今日(D1)已发生故障，未来日期必须走计划检修(PM)或设备预测预警(PdM)
-    if explicit_cat == "BD" and sd_obj > week_start:
+    # #077: 允许登记 D1/D2 现场突发故障（含跨夜报修），D3+ 远期仍引导走计划检修(PM)或预测预警(PdM)
+    if explicit_cat == "BD" and sd_obj > (week_start + timedelta(days=1)):
         raise ValueError(
-            f"实时突发故障（BD）仅限登记今日（{week_start.isoformat()} / D1）现场已发生的停机；"
-            f"{sd} 为未来日期，请改选「计划检修（PM）」或「设备预测预警（PdM）」"
+            f"实时突发故障（BD）仅限登记近 2 日（{week_start.isoformat()} ~ {(week_start + timedelta(days=1)).isoformat()}）现场已发生/跨夜停机；"
+            f"{sd} 为远期日期，请改选「计划检修（PM）」或「设备预测预警（PdM）」"
         )
 
     hrs = round(max(0.5, min(24.0, float(impact_h))), 1)
@@ -302,8 +302,18 @@ def update_downtime_lifecycle(
             int(downtime_id),
             {"status": "degraded", "degraded_speed_pct": sp, "reason": reason.strip() or f"{ev.get('reason') or '设备异常'}（已转带病降速 {sp}% 运行保急单）"},
         )
+        # #077: 带病降速联动拉长该线未完工在制工单的剩余工时
+        from backend.app.db.repositories import work_order_repo
+        for w in conn.execute(
+            "SELECT mo_id, plan_qty, COALESCE(completed_qty, 0.0) AS cq, net_rate FROM work_orders WHERE line_code = ? AND COALESCE(exec_status, '未开工') NOT IN ('已完工', '已关闭', '已取消', '已完成')",
+            (lc,),
+        ).fetchall():
+            rem_q = max(0.0, float(w["plan_qty"] or 0.0) - float(w["cq"] or 0.0))
+            if rem_q > 0:
+                deg_rate = max(5.0, float(w["net_rate"] or 60.0) * (sp / 100.0))
+                work_order_repo.update_work_order_fields(conn, str(w["mo_id"]), {"plan_hours": round(max(0.25, rem_q / deg_rate), 2)})
         new_status = "degraded"
-        summary = f"已转为带病降速运行（{sp}% 有效节拍），产线恢复连续产出并按降速后产能重排"
+        summary = f"已转为带病降速运行（{sp}% 有效节拍），在制工单工时已按降速节拍重算并顺延下游"
     elif act == "convert_pdm_to_pm":
         new_d = (target_date or str(ev.get("start_date") or "")).strip()[:10]
         new_h = round(max(1.0, min(16.0, float(impact_h if impact_h is not None else max(2.0, old_h)))), 1)
@@ -328,55 +338,19 @@ def update_downtime_lifecycle(
         raise ValueError(f"不支持的设备处置动作：{action}")
 
     ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
-    append_audit(
-        conn,
-        actor=actor,
-        action_type=f"设备状态处置({act})",
-        target_obj=f"停机#{downtime_id} ({lc})",
-        before_val=f"状态 {old_st} · {old_h}h",
-        after_val=f"{summary} · OTD {ov['active_plan']['otd_pct']}%",
-        approval_status="已生效",
-        notes=f"快照 {snap_id}",
-    )
-    return {
-        "downtime_id": int(downtime_id),
-        "line_code": lc,
-        "action": act,
-        "status": new_status,
-        "summary": summary,
-        "snapshot_id": snap_id,
-        "overview": ov,
-    }
+    append_audit(conn, actor=actor, action_type=f"设备状态处置({act})", target_obj=f"停机#{downtime_id} ({lc})", before_val=f"状态 {old_st} · {old_h}h", after_val=f"{summary} · OTD {ov['active_plan']['otd_pct']}%", approval_status="已生效", notes=f"快照 {snap_id}")
+    return {"downtime_id": int(downtime_id), "line_code": lc, "action": act, "status": new_status, "summary": summary, "snapshot_id": snap_id, "overview": ov}
 
 
-
-def delete_downtime_event(
-    conn: sqlite3.Connection,
-    *,
-    downtime_id: int,
-    factory: str = "all",
-    actor: str = "排程员",
-) -> dict[str, Any]:
+def delete_downtime_event(conn: sqlite3.Connection, *, downtime_id: int, factory: str = "all", actor: str = "排程员") -> dict[str, Any]:
     """删除/取消已有设备检修窗口（为急单让路），释放产能并实时刷新甘特图。"""
-    from backend.app.services import aps
-
     row = conn.execute("SELECT * FROM downtime_events WHERE id = ?", (int(downtime_id),)).fetchone()
     if row is None:
         raise ValueError(f"未找到检修窗口 #{downtime_id}")
-
     snap_id = _snapshot_before_aps_mutation(conn, f"取消检修窗口：#{downtime_id} ({row['line_code']})", str(downtime_id), actor)
     capacity_repo.delete_downtime_event(conn, int(downtime_id))
     ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
-    append_audit(
-        conn,
-        actor=actor,
-        action_type="取消设备检修窗口",
-        target_obj=f"检修#{downtime_id} ({row['line_code']})",
-        before_val=f"{row['start_date']} · {row['impact_h']}h ({row['reason']})",
-        after_val=f"已取消并释放 {row['impact_h']}h 产能 · OTD {ov['active_plan']['otd_pct']}%",
-        approval_status="已生效",
-        notes=f"快照 {snap_id}",
-    )
+    append_audit(conn, actor=actor, action_type="取消设备检修窗口", target_obj=f"检修#{downtime_id} ({row['line_code']})", before_val=f"{row['start_date']} · {row['impact_h']}h ({row['reason']})", after_val=f"已取消并释放 {row['impact_h']}h 产能 · OTD {ov['active_plan']['otd_pct']}%", approval_status="已生效", notes=f"快照 {snap_id}")
     return {"deleted_id": int(downtime_id), "line_code": str(row["line_code"]), "snapshot_id": snap_id, "overview": ov}
 
 

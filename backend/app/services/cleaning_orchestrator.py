@@ -173,7 +173,7 @@ DEFAULT_CLEANING_PLAYBOOKS: list[dict[str, Any]] = [
         "description": "启用箱盒换算(1箱=12盒)、大促尖峰豁免保护(3σ)、部分断货还原(1.85x)、在售断周补0与赠品剔除。",
         "is_builtin": 1,
         "operator_overrides": {
-            "cop_03_unit_convert": {"enabled": True, "params": {"unit_map": {"箱": 12, "提": 6, "件": 1, "盒": 1}}},
+            "cop_03_unit_convert": {"enabled": True, "params": {"unit_map": __import__("backend.app.services.uom_service", fromlist=["DEFAULT_UOM_FACTORS"]).DEFAULT_UOM_FACTORS}},
             "cop_06_zero_fill": {"enabled": True},
             "cop_08_return_redflush": {"enabled": True, "params": {"mode": "flag_isolate", "redflush_lookback_weeks": 2}},
             "cop_09_promo_outlier": {"enabled": True, "params": {"method": "sigma", "sigma_threshold": 3.0, "protect_promo_weeks": True}},

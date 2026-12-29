@@ -393,8 +393,11 @@ def get_lot_lifecycle_overview(
 
 
 def release_qa_lot(conn: sqlite3.Connection, *, lot_id: str, actor: str = "质量放行员") -> dict[str, Any]:
-    ensure_lots_seeded(conn)
+    ensure_lot_tables(conn)
     row = conn.execute("SELECT * FROM inventory_lots WHERE lot_id = ?", (lot_id,)).fetchone()
+    if row is None:
+        ensure_lots_seeded(conn)
+        row = conn.execute("SELECT * FROM inventory_lots WHERE lot_id = ?", (lot_id,)).fetchone()
     if row is None:
         raise ValueError(f"未找到批次：{lot_id}")
     if _is_released_status(row["qc_status"]):
@@ -419,8 +422,15 @@ def release_qa_lot(conn: sqlite3.Connection, *, lot_id: str, actor: str = "质�
         ).fetchone()
         if ws_row is not None:
             base_oh = float(ws_row["on_hand"] or 0.0)
-            new_wh_oh = round(base_oh if is_seeded_split_qa else (base_oh + qty), 2)
-            if not is_seeded_split_qa:
+            lot_sum_row = conn.execute(
+                "SELECT COALESCE(SUM(qty), 0.0) AS s FROM inventory_lots WHERE warehouse_code = ? AND sku_id = ?",
+                (wcode, sid),
+            ).fetchone()
+            lot_sum_val = round(float(lot_sum_row["s"] or 0.0), 2) if lot_sum_row else base_oh
+            if is_seeded_split_qa or abs(lot_sum_val - base_oh) < 1e-3:
+                new_wh_oh = round(base_oh, 2)
+            else:
+                new_wh_oh = round(base_oh + qty, 2)
                 inventory_repo.set_warehouse_on_hand(conn, wcode, sid, new_wh_oh)
         else:
             sku_info = conn.execute("SELECT shelf_life_days FROM skus WHERE sku_id = ?", (sid,)).fetchone()

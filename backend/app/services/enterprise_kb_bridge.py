@@ -605,3 +605,21 @@ def federated_search_external_kb(
 from backend.app.core import hooks as _hooks
 
 _hooks.register_hook("kb.federated_search", federated_search_external_kb)
+
+
+def deprecate_kb_document(conn: sqlite3.Connection, doc_id: str, *, actor: str = "制度管理员") -> dict[str, Any]:
+    """#092: 作废企业制度文档时级联停用全部已蒸馏关联规则，杜绝作废制度继续生效。"""
+    import logging
+    from backend.app.db.repositories import knowledge_rule_repo
+
+    did = str(doc_id or "").strip()
+    disabled_rules = 0
+    try:
+        disabled_rules = knowledge_rule_repo.deactivate_rules_by_source_doc(conn, did)
+    except sqlite3.OperationalError as exc:
+        logging.getLogger(__name__).debug("deprecate_kb_document rules update skipped: %s", exc)
+    try:
+        conn.execute("DELETE FROM kb_chunks WHERE doc_id = ?", (did,))
+    except sqlite3.OperationalError as exc:
+        logging.getLogger(__name__).debug("deprecate_kb_document kb_chunks delete skipped: %s", exc)
+    return {"doc_id": did, "disabled_rules": disabled_rules, "actor": actor}

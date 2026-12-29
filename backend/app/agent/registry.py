@@ -28,6 +28,7 @@ class AgentTool:
     description: str
     parameters: dict[str, Any]
     handler: Callable[[sqlite3.Connection, dict[str, Any]], dict[str, Any]]
+    side_effect: str = "read"  # #087: 'read' | 'draft' | 'write'
 
     def openai_schema(self) -> dict[str, Any]:
         return {
@@ -1413,7 +1414,7 @@ TOOLS: dict[str, AgentTool] = {
             handler=_tool_sku_profile,
         ),
         AgentTool(
-            name="export_excel_report",
+            side_effect="draft", name="export_excel_report",
             description="生成指定业务域的真实 Excel 报表文件并返回下载链接（forecast/sop/aps/execution）",
             parameters={
                 "type": "object",

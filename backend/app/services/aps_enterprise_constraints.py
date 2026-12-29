@@ -12,7 +12,7 @@ from __future__ import annotations
 from backend.app.db.repositories import master_repo, capacity_repo, work_order_repo
 
 import json
-import math
+import math, uuid
 from datetime import datetime, timedelta
 from typing import Any
 import logging
@@ -1264,7 +1264,7 @@ def report_work_order_scrap(
                     "wip_status": "PLANNED",
                 },
             )
-        rpl_id = f"RPL-{int(datetime.now().timestamp()) % 1000000}"
+        rpl_id = f"RPL-{uuid.uuid4().hex[:8].upper()}"
         conn.execute(
             """
             INSERT INTO scrap_replenish_orders
@@ -1274,9 +1274,8 @@ def report_work_order_scrap(
             (rpl_id, mo_id, str(r["sku_id"]), str(r["sku_name"]), str(r["line_code"]), sq, sq, replenish_mo_id, reason, actor, _now_iso()),
         )
 
-    return {
-        "mo_id": mo_id,
-        "scrap_qty_added": sq,
+    from backend.app.db.cache import bump_write_version; bump_write_version(conn)
+    return {"mo_id": mo_id, "scrap_qty_added": sq,
         "total_scrap_qty": new_scrap,
         "auto_replenish": auto_replenish,
         "replenish_mo_id": replenish_mo_id,
@@ -1355,10 +1354,10 @@ def dispatch_subcontract_order(
             (vendor_code, eff_date_str),
         ).fetchone()[0]
     )
-    proc_days = max(1, int((booked + q + daily_cap - 1e-6) // daily_cap))
+    proc_days = max(1, int(math.ceil((booked + q) / daily_cap)))
     ret_date = (eff_d + timedelta(days=proc_days + transit_days)).isoformat()
 
-    sub_mo_id = f"SUB-MO-{int(datetime.now().timestamp()) % 1000000}"
+    sub_mo_id = f"SUB-MO-{uuid.uuid4().hex[:8].upper()}"
     conn.execute(
         """
         INSERT INTO subcontract_orders
@@ -1371,17 +1370,18 @@ def dispatch_subcontract_order(
     inhouse_freed_hours = 0.0
     if source_mo_id:
         mrow = conn.execute("SELECT plan_qty, plan_hours FROM work_orders WHERE mo_id = ?", (source_mo_id,)).fetchone()
-        if mrow and float(mrow["plan_qty"] or 0.0) > q:
-            old_q = float(mrow["plan_qty"])
-            old_h = float(mrow["plan_hours"] or 1.0)
-            new_q = round(old_q - q, 1)
-            new_h = round(max(0.5, old_h * (new_q / old_q)), 2)
-            inhouse_freed_hours = round(max(0.0, old_h - new_h), 2)
-            work_order_repo.update_work_order_fields(conn, source_mo_id, {"plan_qty": new_q, "plan_hours": new_h})
+        if mrow:
+            old_q, old_h = float(mrow["plan_qty"] or 0.0), float(mrow["plan_hours"] or 1.0)
+            if old_q > q + 1e-6:
+                new_q, new_h = round(old_q - q, 1), round(max(0.5, old_h * ((old_q - q) / old_q)), 2)
+                inhouse_freed_hours = round(max(0.0, old_h - new_h), 2)
+                work_order_repo.update_work_order_fields(conn, source_mo_id, {"plan_qty": new_q, "plan_hours": new_h})
+            else:
+                inhouse_freed_hours = round(old_h, 2)
+                work_order_repo.update_work_order_fields(conn, source_mo_id, {"plan_qty": 0.0, "plan_hours": 0.0, "exec_status": "已取消", "notes": f"100% 转委外 {sub_mo_id}"})
 
-    return {
-        "sub_mo_id": sub_mo_id,
-        "vendor_code": vendor_code,
+    from backend.app.db.cache import bump_write_version; bump_write_version(conn)
+    return {"sub_mo_id": sub_mo_id, "vendor_code": vendor_code,
         "vendor_name": str(v["vendor_name"]),
         "qty": q,
         "dispatch_date": dispatch_date[:10],

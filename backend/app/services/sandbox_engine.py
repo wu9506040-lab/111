@@ -1334,16 +1334,14 @@ def commit_sandbox_to_live(
         raise ValueError("事件篮子已修改但尚未重新综合推演，请先点击“开始综合推演”确认最新结果后再转正落地")
     before_kpis = _extract_kpis(live_conn, factory)[0]
 
-    pre_snap = snapshots.create_snapshot(
-        live_conn,
-        domain="plan_bundle",
-        action_label=f"统一事件沙箱转正发布（{len(ops_list)} 项改动）",
-        target_ref=session_id,
-        actor=actor,
-    )
+    pre_snap = snapshots.create_snapshot(live_conn, domain="plan_bundle", action_label=f"统一事件沙箱转正发布（{len(ops_list)} 项改动）", target_ref=session_id, actor=actor)
 
-    for op in ops_list:
-        _execute_op(live_conn, op["op_type"], op["payload"], factory, actor)
+    live_conn.execute("SAVEPOINT sp_sandbox_commit")
+    try:
+        for op in ops_list: _execute_op(live_conn, op["op_type"], op["payload"], factory, actor)
+        live_conn.execute("RELEASE SAVEPOINT sp_sandbox_commit")
+    except Exception:
+        live_conn.execute("ROLLBACK TO SAVEPOINT sp_sandbox_commit"); live_conn.execute("RELEASE SAVEPOINT sp_sandbox_commit"); raise
 
     live_conn.execute(
         "UPDATE sandbox_sessions SET status = 'committed', updated_at = ? WHERE session_id = ?",

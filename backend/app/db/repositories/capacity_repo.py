@@ -248,12 +248,20 @@ def update_calendar_row_fields(
     return int(cur.rowcount or 0)
 
 
-def scale_line_calendar_caps(conn: sqlite3.Connection, line_code: str, ratio: float) -> int:
+def scale_line_calendar_caps(
+    conn: sqlite3.Connection, line_code: str, ratio: float, *, from_week: str | None = None
+) -> int:
     r = float(ratio)
-    cur = conn.execute(
-        "UPDATE line_weekly_calendar SET effective_cap = ROUND(effective_cap * ?, 1), theoretical_cap = ROUND(theoretical_cap * ?, 1) WHERE line_code = ?",
-        (r, r, str(line_code)),
-    )
+    if from_week:
+        cur = conn.execute(
+            "UPDATE line_weekly_calendar SET effective_cap = ROUND(effective_cap * ?, 1), theoretical_cap = ROUND(theoretical_cap * ?, 1) WHERE line_code = ? AND week_start >= ?",
+            (r, r, str(line_code), str(from_week)),
+        )
+    else:
+        cur = conn.execute(
+            "UPDATE line_weekly_calendar SET effective_cap = ROUND(effective_cap * ?, 1), theoretical_cap = ROUND(theoretical_cap * ?, 1) WHERE line_code = ?",
+            (r, r, str(line_code)),
+        )
     return int(cur.rowcount or 0)
 
 

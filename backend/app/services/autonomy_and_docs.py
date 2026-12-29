@@ -1332,6 +1332,9 @@ def run_green_zone_auto_sweep(
     from backend.app.services import aps_smart_batching, safety_stock_engine
 
     ensure_v15_2_industrial_schema(conn)
+    pol_cfg = get_autonomy_policy(conn)
+    if str(pol_cfg.get("autonomy_mode") or "").strip().lower() in ("strict", "manual", "off", "纯人工"):
+        return {"executed_count": 0, "absorbed_applied": 0, "expired_ss_cleared": 0, "absorbed_qty_total": 0.0, "snapshot_id": "", "blocked_by_manual_mode": True, "message": "当前处于纯人工模式（autonomy_mode=manual），已跳过绿区自动微调"}
     expired_cleared = safety_stock_engine.expire_manual_overrides(conn)
     if expired_cleared > 0:
         record_green_auto_adjustment(
@@ -1342,15 +1345,7 @@ def run_green_zone_auto_sweep(
             detail={"expired_cleared": expired_cleared},
         )
 
-    res = aps_smart_batching.apply_smart_batching(
-        conn,
-        factory=factory,
-        horizon_days=14,
-        apply_absorptions=True,
-        apply_splits=False,
-        apply_campaigns=False,
-        actor=actor,
-    )
+    res = aps_smart_batching.apply_smart_batching(conn, factory=factory, horizon_days=14, apply_absorptions=True, apply_splits=False, apply_campaigns=False, actor=actor)
     executed_cnt = int(res.get("absorbed_applied") or 0) + (1 if expired_cleared > 0 else 0)
     absorbed_qty = round(
         sum(float(x.get("absorbed_qty") or 0.0) for x in (res.get("summary") or {}).get("buffer_absorptions") or []),
@@ -1441,17 +1436,13 @@ def get_autonomy_zone_summary(
     bd_cnt = 0
     qms_cnt = 0
     red_items: list[dict[str, Any]] = []
+    degraded_sources: list[str] = []
     try:
-        bd_rows = conn.execute(
-            "SELECT id, line_code, reason, COALESCE(impact_h, 0) AS impact_h "
-            "FROM downtime_events "
-            "WHERE COALESCE(event_category, 'PM') = 'BD' AND COALESCE(status, 'active') = 'active' LIMIT 10"
-        ).fetchall()
-        bd_cnt = len(bd_rows)
-        for r in bd_rows:
-            red_items.append({"kind": "bd_downtime", "label": f"产线 {r['line_code']} 突发故障", "detail": f"{r['reason'] or '待排查'}（影响 {float(r['impact_h'] or 0):g}h）"})
+        bd_cnt = int(conn.execute("SELECT COUNT(*) FROM downtime_events WHERE COALESCE(event_category, 'PM') = 'BD' AND COALESCE(status, 'active') = 'active'").fetchone()[0] or 0)
+        bd_rows = conn.execute("SELECT id, line_code, reason, COALESCE(impact_h, 0) AS impact_h FROM downtime_events WHERE COALESCE(event_category, 'PM') = 'BD' AND COALESCE(status, 'active') = 'active' LIMIT 10").fetchall()
+        for r in bd_rows: red_items.append({"kind": "bd_downtime", "label": f"产线 {r['line_code']} 突发故障", "detail": f"{r['reason'] or '待排查'}（影响 {float(r['impact_h'] or 0):g}h）"})
     except Exception as exc:
-        _alog.warning("get_autonomy_zone_summary downtime_events query failed: %s", exc)
+        degraded_sources.append("downtime_events"); _alog.warning("get_autonomy_zone_summary downtime_events query failed: %s", exc)
     try:
         qms_rows = conn.execute(
             "SELECT hold_id, item_code, COALESCE(item_name, item_code) AS item_name, reason, "

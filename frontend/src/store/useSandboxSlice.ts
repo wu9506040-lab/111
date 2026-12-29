@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiDelete, apiPost, apiPut } from '../api/client';
+import { apiDelete, apiPost, apiPut, apiUpload } from '../api/client';
 import {
   EMPTY_SANDBOX,
   EMPTY_SIM,
@@ -333,6 +333,29 @@ export function useSandboxSlice({
     [ensureBasketSession, applyBasketLightResponse, actorName, pushToast],
   );
 
+
+  const uploadBasketFile = useCallback(
+    async (file: File, hintText = ''): Promise<SandboxPayload | null> => {
+      const sid = await ensureBasketSession();
+      if (!sid) return null;
+      setSandbox((prev) => ({ ...prev, running: true }));
+      try {
+        const extra: Record<string, string> = hintText.trim() ? { hint_text: hintText.trim() } : {};
+        const res = await apiUpload<SandboxPayload>(`/sandbox/${sid}/basket/upload`, file, extra);
+        applyBasketLightResponse(res, sid);
+        const items = res.basket || [];
+        const item = items.length ? items[items.length - 1] : null;
+        pushToast('ok', `已识别附件《${file.name}》并加入篮子${item?.parsed?.factor_label ? `（${item.parsed.factor_label}）` : ''}`);
+        return res;
+      } catch (err) {
+        setSandbox((prev) => ({ ...prev, running: false }));
+        pushToast('err', err instanceof Error ? err.message : '附件解析入篮失败');
+        return null;
+      }
+    },
+    [ensureBasketSession, applyBasketLightResponse, pushToast],
+  );
+
   const importBasketItems = useCallback(
     async (items: BasketItemInput[], openWorkspace = true): Promise<SandboxPayload | null> => {
       if (!items.length) {
@@ -461,6 +484,7 @@ export function useSandboxSlice({
     dismissCommitReceipt,
     discardSandbox,
     addBasketItem,
+    uploadBasketFile,
     importBasketItems,
     updateBasketItem,
     removeBasketItem,

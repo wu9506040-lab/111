@@ -189,6 +189,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       dismissCommitReceipt: sandboxSlice.dismissCommitReceipt,
       discardSandbox: sandboxSlice.discardSandbox,
       addBasketItem: sandboxSlice.addBasketItem,
+      uploadBasketFile: sandboxSlice.uploadBasketFile,
       importBasketItems: sandboxSlice.importBasketItems,
       updateBasketItem: sandboxSlice.updateBasketItem,
       removeBasketItem: sandboxSlice.removeBasketItem,

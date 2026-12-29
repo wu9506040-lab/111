@@ -312,7 +312,7 @@ def get_usable_inventory(
         "item_type": "material",
         "as_of": as_of_str,
         "raw_onhand": round(raw_onhand, 1),
-        "usable_onhand": usable_onhand,
+        "usable_onhand": round(max(0.0, usable_onhand - max(0.0, qms_qty - quarantined_qty)), 1),
         "quarantined_qty": round(max(quarantined_qty, qms_qty), 1),
         "expired_qty": round(expired_qty, 1),
         "in_transit": round(in_transit, 1),
@@ -382,10 +382,17 @@ def evaluate_wo_kitting(
     buf_default = max(0, int(pol.get("in_transit_buffer_days_ambient", 1)))
     fac = (factory or "all").strip() or "all"
 
-    # 1. QMS 隔离物料全集
+    # 1. QMS 隔离物料全集（#074: 按 item_code 做 SUM 聚合，防止多笔隔离单覆盖前值）
     qms_by_mat: dict[str, dict[str, Any]] = {}
     for r in conn.execute("SELECT * FROM qms_quality_holds WHERE status = 'QUARANTINED'").fetchall():
-        qms_by_mat[str(r["item_code"])] = dict(r)
+        ic = str(r["item_code"])
+        if ic not in qms_by_mat:
+            qms_by_mat[ic] = dict(r)
+            qms_by_mat[ic]["quarantine_qty"] = float(r["quarantine_qty"] or 0.0)
+        else:
+            qms_by_mat[ic]["quarantine_qty"] = round(
+                float(qms_by_mat[ic]["quarantine_qty"] or 0.0) + float(r["quarantine_qty"] or 0.0), 1
+            )
 
     # 2. 物料真实可用账本（在途覆盖标 '在途覆盖'，effective_gap=0）
     if fac.lower() != "all":
@@ -678,7 +685,7 @@ def scan_near_expiry_branches(
     near_items: list[dict[str, Any]] = []
     waste_risk_amount = 0.0
     for r in conn.execute(
-        "SELECT * FROM inventory_lots WHERE qc_status = 'released' AND qty > 0 AND expire_date <= ? ORDER BY expire_date ASC",
+        "SELECT * FROM inventory_lots WHERE qc_status IN ('released', '已放行') AND qty > 0 AND expire_date <= ? ORDER BY expire_date ASC",
         (cutoff,),
     ).fetchall():
         exp_dt = date.fromisoformat(str(r["expire_date"])[:10])
@@ -697,7 +704,7 @@ def scan_near_expiry_branches(
         })
 
     for r in conn.execute(
-        "SELECT * FROM material_lots WHERE qc_status = 'released' AND qty > 0 AND expire_date <= ? ORDER BY expire_date ASC",
+        "SELECT * FROM material_lots WHERE qc_status IN ('released', '已放行') AND qty > 0 AND expire_date <= ? ORDER BY expire_date ASC",
         (cutoff,),
     ).fetchall():
         exp_dt = date.fromisoformat(str(r["expire_date"])[:10])

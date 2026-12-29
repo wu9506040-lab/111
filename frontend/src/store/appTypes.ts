@@ -532,6 +532,7 @@ export interface AppContextValue {
   dismissCommitReceipt: () => void;
   discardSandbox: () => Promise<void>;
   addBasketItem: (payload: BasketItemInput) => Promise<SandboxPayload | null>;
+  uploadBasketFile: (file: File, hintText?: string) => Promise<SandboxPayload | null>;
   importBasketItems: (items: BasketItemInput[], openWorkspace?: boolean) => Promise<SandboxPayload | null>;
   updateBasketItem: (itemId: string, patch: BasketItemPatch) => Promise<SandboxPayload | null>;
   removeBasketItem: (itemId: string) => Promise<SandboxPayload | null>;

@@ -401,3 +401,19 @@ def upsert_work_order_report(
         )
     cur = conn.execute(sql, tuple(row[c] for c in cols))
     return int(cur.rowcount or 0)
+
+
+def rebind_report_mo(conn: sqlite3.Connection, old_mo_id: str, new_mo_id: str) -> int:
+    cur = conn.execute(
+        "UPDATE work_order_reports SET mo_id = ? WHERE mo_id = ?",
+        (str(new_mo_id), str(old_mo_id)),
+    )
+    return int(cur.rowcount or 0)
+
+def rebind_sales_order_linked_mo(conn: sqlite3.Connection, keep_mo: str, drop_mo: str) -> int:
+    cur = conn.execute("UPDATE sales_orders SET linked_mo = ? WHERE linked_mo = ?", (keep_mo, drop_mo))
+    return int(cur.rowcount or 0)
+
+def clear_active_aps_cache(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM active_aps_meta")
+    conn.execute("DELETE FROM active_aps_schedule")

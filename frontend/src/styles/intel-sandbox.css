@@ -490,13 +490,22 @@
 .v12-edit-hint { font-size: 10.5px; color: #94a3b8; }
 .v12-basket-footer {
   margin-top: auto;
-  padding-top: 4px;
+  padding-top: 6px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+  flex-shrink: 0;
+  overflow: visible;
 }
-.v12-evaluate-btn { width: 100%; height: 36px; font-weight: 700; font-size: 13px; }
-.v12-footer-hint { font-size: 10.5px; color: #64748b; line-height: 1.5; }
+.v12-evaluate-btn { width: 100%; min-height: 36px; font-weight: 700; font-size: 13px; }
+.v12-footer-hint {
+  font-size: 10.5px;
+  color: #64748b;
+  line-height: 1.55;
+  white-space: normal;
+  word-break: break-word;
+  overflow: visible;
+}
 .v12-dirty-banner {
   background: #fff7ed;
   border: 1px solid #fdba74;
@@ -696,4 +705,176 @@
   background: #ecfdf5 !important;
   color: #047857 !important;
   font-weight: 700 !important;
+}
+
+
+/* === Wave 64 (#125/#126): 统一多模态自然语言输入栏 & 4层可解释性工作台 === */
+.v64-multimodal-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #ffffff;
+}
+.v64-multimodal-composer:focus-within {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+}
+.v64-multimodal-textarea {
+  width: 100%;
+  border: none;
+  outline: none;
+  resize: vertical;
+  min-height: 46px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #0f172a;
+  background: transparent;
+  font-family: inherit;
+}
+.v64-multimodal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-top: 1px dashed #e2e8f0;
+  padding-top: 6px;
+}
+.v64-multimodal-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.v64-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  cursor: pointer;
+}
+.v64-tool-btn:hover:not(:disabled) {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.v64-tool-btn.is-recording {
+  border-color: #ef4444;
+  background: #fef2f2;
+  color: #dc2626;
+  font-weight: 700;
+}
+.v64-explain-section {
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.v64-explain-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.v64-layer-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+  margin-right: 5px;
+}
+.v64-delta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 6px;
+}
+.v64-delta-card {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.v64-delta-card-label {
+  font-size: 10.5px;
+  color: #64748b;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.v64-delta-card-vals {
+  font-size: 11px;
+  color: #334155;
+}
+.v64-delta-card-diff {
+  font-size: 13px;
+  font-weight: 700;
+}
+.v64-ledger-tabs {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.v64-ledger-table-wrap {
+  max-height: 190px;
+  overflow: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+}
+.v64-ledger-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+.v64-ledger-table th {
+  position: sticky;
+  top: 0;
+  background: #f8fafc;
+  color: #64748b;
+  text-align: left;
+  padding: 4px 6px;
+  border-bottom: 1px solid #e2e8f0;
+  white-space: nowrap;
+}
+.v64-ledger-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid #f1f5f9;
+  color: #334155;
+  vertical-align: top;
+}
+.v64-signoff-box {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+}
+.v64-signoff-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #334155;
+  cursor: pointer;
 }

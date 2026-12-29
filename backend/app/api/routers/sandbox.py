@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from backend.app.api.auth_guard import (
@@ -162,6 +162,55 @@ def sandbox_basket_add_item(
             )
     except ValueError as exc:
         return err("BASKET_ADD_ERROR", str(exc), 422)
+
+
+
+
+@router.post("/sandbox/{session_id}/basket/upload")
+async def sandbox_basket_upload_item(
+    session_id: str,
+    file: UploadFile = File(...),
+    hint_text: str = Form(default=""),
+    _user: dict[str, Any] = Depends(require_roles(*ROLE_ALL_OPERATORS)),
+) -> Any:
+    """多模态文件/截图上传入事件篮子（#125）：复用统一 multimodal_parser 解析后直通 add_basket_item。"""
+    from backend.app.services import multimodal_parser, sandbox_engine
+
+    filename = str(file.filename or "upload.txt")
+    content = await file.read()
+    if not content:
+        return err("BASKET_UPLOAD_EMPTY", "上传文件为空", 422)
+    if len(content) > 10 * 1024 * 1024:
+        return err("BASKET_UPLOAD_TOO_LARGE", "单个文件不能超过 10MB", 422)
+    try:
+        with db_session() as conn:
+            extracted = multimodal_parser.extract_text_from_file(
+                filename,
+                content,
+                conn=conn,
+                hint_text=str(hint_text or ""),
+            )
+            extracted_text = str(extracted.get("text") or "").strip()
+            combined = f"{hint_text.strip()} {extracted_text}".strip() if hint_text.strip() and hint_text.strip() not in extracted_text else extracted_text
+            if not combined:
+                return err("BASKET_UPLOAD_UNREADABLE", f"未能从《{filename}》中提取有效事件文本", 422)
+            raw_input = combined[:1200]
+            return ok(
+                sandbox_engine.add_basket_item(
+                    conn,
+                    session_id=session_id,
+                    raw_input=raw_input,
+                    source_type="file",
+                    source_ref={
+                        "filename": filename,
+                        "extract_mode": extracted.get("mode", ""),
+                        "pages": extracted.get("pages", 1),
+                    },
+                    actor=trusted_actor_name(_user),
+                )
+            )
+    except ValueError as exc:
+        return err("BASKET_UPLOAD_ERROR", str(exc), 422)
 
 
 @router.post("/sandbox/{session_id}/basket/import")

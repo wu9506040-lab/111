@@ -648,10 +648,16 @@ def _merge_branch_locked(
         raise ValueError(f"分支 {branch_id} 当前状态为「{br['status']}」，不可重复合并")
 
     cur_main_ver = get_current_main_version_id(conn)
-    if expected_base_version_id and str(expected_base_version_id) != cur_main_ver:
-        raise BranchConflictError(
-            f"主分支已更新（分支基线 {expected_base_version_id} != 当前线上 {cur_main_ver}），请重新核对后再合并"
-        )
+    eff_expected = str(expected_base_version_id or br.get("base_version_id") or "")
+    if eff_expected and eff_expected != cur_main_ver:
+        conflict_row = conn.execute(
+            "SELECT branch_id, title FROM plan_branches WHERE status IN ('merged', 'auto_merged') AND branch_id != ? AND kind = ? AND merged_at >= ? LIMIT 1",
+            (branch_id, str(br.get("kind") or ""), str(br.get("created_at") or "")),
+        ).fetchone()
+        if expected_base_version_id or conflict_row is not None:
+            raise BranchConflictError(
+                f"主分支已更新（分支基线 {eff_expected} != 当前线上 {cur_main_ver}），请执行 3-Way Diff 核对后再合并"
+            )
 
     _, pol = _load_schedule_and_policy(conn)
     ts = now_iso()
@@ -686,8 +692,8 @@ def _merge_branch_locked(
             target_ref=branch_id,
             actor=actor,
         )
-    except Exception:
-        snap_id = ""
+    except Exception as exc:
+        raise RuntimeError(f"合并前快照创建失败，已阻断合并以保护主线：{exc}") from exc
 
     merged_version_id = cur_main_ver
     apply_notes: list[str] = []
@@ -978,6 +984,14 @@ def revert_branch(
         raise ValueError(f"未找到计划分支：{branch_id}")
     if br["status"] not in ("merged", "auto_merged"):
         raise ValueError(f"分支 {branch_id} 当前状态为「{br['status']}」，不可撤销")
+    later_dep = conn.execute(
+        "SELECT branch_id, title FROM plan_branches WHERE status IN ('merged', 'auto_merged') AND branch_id != ? AND kind = ? AND merged_at > ? ORDER BY merged_at DESC LIMIT 1",
+        (branch_id, str(br.get("kind") or ""), str(br.get("merged_at") or "")),
+    ).fetchone()
+    if later_dep is not None:
+        raise BranchConflictError(
+            f"存在更新的同域已合并分支 {later_dep['branch_id']}（{later_dep['title']}），请先回滚后续分支再回滚 {branch_id}"
+        )
 
     _, pol = _load_schedule_and_policy(conn)
     if br["status"] == "auto_merged" and br.get("merged_at"):

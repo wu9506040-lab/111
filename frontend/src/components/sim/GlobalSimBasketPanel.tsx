@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import type { BasketItem, BasketItemPatch } from '../../store/AppContext';
 import {
   FACTOR_LABEL,
@@ -37,29 +38,13 @@ export interface GlobalSimBasketPanelProps {
   enabledItems: BasketItem[];
   running: boolean;
   clearBasket: () => Promise<unknown>;
-  inputMode: 'cards' | 'text';
-  setInputMode: (mode: 'cards' | 'text') => void;
-  cardDemandCat: string;
-  setCardDemandCat: (val: string) => void;
-  cardDemandPct: number;
-  setCardDemandPct: (val: number) => void;
-  cardDemandWeeks: number;
-  setCardDemandWeeks: (val: number) => void;
-  cardCapLine: string;
-  setCardCapLine: (val: string) => void;
-  cardCapType: 'down' | 'overtime';
-  setCardCapType: (val: 'down' | 'overtime') => void;
-  cardCapHours: number;
-  setCardCapHours: (val: number) => void;
-  cardSupplyDays: number;
-  setCardSupplyDays: (val: number) => void;
-  cardCostPct: number;
-  setCardCostPct: (val: number) => void;
   adding: boolean;
-  handleAddStructured: (text: string) => Promise<void>;
+  uploading: boolean;
   inputText: string;
   setInputText: (val: string) => void;
   handleAdd: () => Promise<void>;
+  handleUploadFile: (file: File) => Promise<void>;
+  onVoiceUnsupported: () => void;
   editingId: string | null;
   setEditingId: (val: string | null) => void;
   draft: EditDraft | null;
@@ -77,34 +62,29 @@ export interface GlobalSimBasketPanelProps {
   handleEvaluate: () => Promise<void>;
 }
 
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
 export function GlobalSimBasketPanel({
   basket,
   enabledItems,
   running,
   clearBasket,
-  inputMode,
-  setInputMode,
-  cardDemandCat,
-  setCardDemandCat,
-  cardDemandPct,
-  setCardDemandPct,
-  cardDemandWeeks,
-  setCardDemandWeeks,
-  cardCapLine,
-  setCardCapLine,
-  cardCapType,
-  setCardCapType,
-  cardCapHours,
-  setCardCapHours,
-  cardSupplyDays,
-  setCardSupplyDays,
-  cardCostPct,
-  setCardCostPct,
   adding,
-  handleAddStructured,
+  uploading,
   inputText,
   setInputText,
   handleAdd,
+  handleUploadFile,
+  onVoiceUnsupported,
   editingId,
   setEditingId,
   draft,
@@ -121,13 +101,54 @@ export function GlobalSimBasketPanel({
   handleSplitCompound,
   handleEvaluate,
 }: GlobalSimBasketPanelProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const [recording, setRecording] = useState(false);
+
+  const toggleVoiceInput = () => {
+    if (recording && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setRecording(false);
+      return;
+    }
+    const w = window as unknown as {
+      SpeechRecognition?: new () => BrowserSpeechRecognition;
+      webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+    };
+    const RecCtor = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!RecCtor) {
+      onVoiceUnsupported();
+      return;
+    }
+    const rec = new RecCtor();
+    rec.lang = 'zh-CN';
+    rec.continuous = false;
+    rec.interimResults = false;
+    rec.onresult = (ev) => {
+      const parts: string[] = [];
+      for (let i = 0; i < ev.results.length; i += 1) {
+        const alt = ev.results[i]?.[0];
+        if (alt?.transcript) parts.push(alt.transcript.trim());
+      }
+      const spoken = parts.join(' ').trim();
+      if (spoken) {
+        setInputText(inputText.trim() ? `${inputText.trim()} ${spoken}` : spoken);
+      }
+    };
+    rec.onerror = () => setRecording(false);
+    rec.onend = () => setRecording(false);
+    recognitionRef.current = rec;
+    setRecording(true);
+    rec.start();
+  };
+
   return (
     <section className="v12-sb-panel v12-basket-panel" data-basket-panel="1">
       <div className="v12-panel-head">
         <div>
           <strong>事件篮子</strong>
           <span>
-            共 {basket.length} 条（{enabledItems.length} 条启用）· 可叠加天气、行业情报与个人判断
+            共 {basket.length} 条（{enabledItems.length} 条启用）· 支持自然语言、语音与文件/截图统一入篮
           </span>
         </div>
         <button
@@ -141,223 +162,91 @@ export function GlobalSimBasketPanel({
         </button>
       </div>
 
-      <div className="v1410-mode-tabs" data-sandbox-input-tabs="1">
-        <button
-          type="button"
-          className={`v1410-mode-tab ${inputMode === 'cards' ? 'is-active' : ''}`}
-          data-sandbox-tab="cards"
-          onClick={() => setInputMode('cards')}
-        >
-          🎛 结构化参数卡（推荐）
-        </button>
-        <button
-          type="button"
-          className={`v1410-mode-tab ${inputMode === 'text' ? 'is-active' : ''}`}
-          data-sandbox-tab="text"
-          onClick={() => setInputMode('text')}
-        >
-          💬 自然语言输入
-        </button>
-      </div>
-
-      {inputMode === 'cards' ? (
-        <div className="v1410-param-grid" data-sandbox-param-cards="1">
-          <div className="v1410-param-card">
-            <div className="v1410-card-title">
-              <strong>📈 需求增减</strong>
-              <span className="tnum">{cardDemandPct > 0 ? `+${cardDemandPct}%` : `${cardDemandPct}%`}</span>
-            </div>
-            <div className="v1410-card-row">
-              <select className="ctx-select" value={cardDemandCat} onChange={(e) => setCardDemandCat(e.target.value)} aria-label="需求品类">
-                {['全品类', '核心品类', '常规品类'].map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-              <select className="ctx-select" value={cardDemandWeeks} onChange={(e) => setCardDemandWeeks(Number(e.target.value))} aria-label="持续周数">
-                {[2, 4, 8].map((w) => <option key={w} value={w}>未来{w}周</option>)}
-              </select>
-            </div>
-            <div className="v1410-card-row">
-              <input
-                type="range"
-                min={-30}
-                max={50}
-                step={5}
-                value={cardDemandPct}
-                onChange={(e) => setCardDemandPct(Number(e.target.value))}
-                style={{ flex: 1 }}
-                aria-label="需求波动幅度"
-              />
-              <button
-                type="button"
-                className="btn btn-xs btn-primary"
-                data-card-add="demand"
-                disabled={adding || running || cardDemandPct === 0}
-                onClick={() =>
-                  void handleAddStructured(
-                    `${cardDemandCat}未来${cardDemandWeeks}周需求${cardDemandPct > 0 ? `上调 ${cardDemandPct}%` : `下调 ${Math.abs(cardDemandPct)}%`}`,
-                  )
-                }
-              >
-                + 加入
-              </button>
-            </div>
-          </div>
-
-          <div className="v1410-param-card">
-            <div className="v1410-card-title">
-              <strong>⚙ 产线停机 / 加班</strong>
-              <span className="tnum">{cardCapType === 'down' ? `停机 ${cardCapHours}h` : `加班 +${cardCapHours}h`}</span>
-            </div>
-            <div className="v1410-card-row">
-              <select className="ctx-select" value={cardCapLine} onChange={(e) => setCardCapLine(e.target.value)} aria-label="产线选择">
-                {['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'L11', 'L12'].map((lc) => (
-                  <option key={lc} value={lc}>{lc} 产线</option>
-                ))}
-              </select>
-              <select className="ctx-select" value={cardCapType} onChange={(e) => setCardCapType(e.target.value as 'down' | 'overtime')} aria-label="产能动作">
-                <option value="down">突发停机</option>
-                <option value="overtime">加开班次</option>
-              </select>
-            </div>
-            <div className="v1410-card-row">
-              {[4, 6, 8, 12].map((h) => (
-                <button
-                  key={h}
-                  type="button"
-                  className={`v12-example-chip ${cardCapHours === h ? 'is-picked' : ''}`}
-                  onClick={() => setCardCapHours(h)}
-                >
-                  {h}h
-                </button>
-              ))}
-              <button
-                type="button"
-                className="btn btn-xs btn-primary"
-                data-card-add="capacity"
-                disabled={adding || running}
-                onClick={() =>
-                  void handleAddStructured(
-                    cardCapType === 'down'
-                      ? `${cardCapLine}产线突发设备故障停机${cardCapHours}小时`
-                      : `${cardCapLine}产线加开班次增加产能${cardCapHours}小时`,
-                  )
-                }
-              >
-                + 加入
-              </button>
-            </div>
-          </div>
-
-          <div className="v1410-param-card">
-            <div className="v1410-card-title">
-              <strong>🚚 原料延期</strong>
-              <span className="tnum">+{cardSupplyDays} 天</span>
-            </div>
-            <div className="v1410-card-row">
-              {[2, 5, 7, 10].map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  className={`v12-example-chip ${cardSupplyDays === d ? 'is-picked' : ''}`}
-                  onClick={() => setCardSupplyDays(d)}
-                >
-                  +{d}天
-                </button>
-              ))}
-              <button
-                type="button"
-                className="btn btn-xs btn-primary"
-                data-card-add="supply"
-                disabled={adding || running}
-                onClick={() => void handleAddStructured(`关键原料包材到货延期${cardSupplyDays}天`)}
-              >
-                + 加入
-              </button>
-            </div>
-          </div>
-
-          <div className="v1410-param-card">
-            <div className="v1410-card-title">
-              <strong>💰 采购成本波动</strong>
-              <span className="tnum">{cardCostPct > 0 ? `+${cardCostPct}%` : `${cardCostPct}%`}</span>
-            </div>
-            <div className="v1410-card-row">
-              {[-10, 5, 10, 20].map((pct) => (
-                <button
-                  key={pct}
-                  type="button"
-                  className={`v12-example-chip ${cardCostPct === pct ? 'is-picked' : ''}`}
-                  onClick={() => setCardCostPct(pct)}
-                >
-                  {pct > 0 ? `+${pct}%` : `${pct}%`}
-                </button>
-              ))}
-              <button
-                type="button"
-                className="btn btn-xs btn-primary"
-                data-card-add="cost"
-                disabled={adding || running}
-                onClick={() =>
-                  void handleAddStructured(
-                    `原料采购成本${cardCostPct > 0 ? `上涨 ${cardCostPct}%` : `下降 ${Math.abs(cardCostPct)}%`}`,
-                  )
-                }
-              >
-                + 加入
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="v12-basket-input">
-            <textarea
-              className="v12-basket-textarea"
-              data-basket-input="1"
-              value={inputText}
-              rows={2}
-              placeholder="输入一条消息、客户反馈或你的判断，例如：客户反馈主力产品订单预计上浮 30%（按 Enter 直接加入，Shift+Enter 换行）"
-              onChange={(e) => setInputText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void handleAdd();
-                }
-              }}
-            />
+      {/* Wave 64 (#125): 统一多模态自然语言输入栏（彻底移除双标签页与4张重复参数卡） */}
+      <div className="v64-multimodal-composer" data-sandbox-multimodal-bar="1">
+        <textarea
+          className="v64-multimodal-textarea"
+          data-basket-input="1"
+          value={inputText}
+          rows={2}
+          placeholder="直接用自然语言描述事件、停机、急单或市场变化，例如：L2产线明天停机6小时且核心产品需求上浮20%（Enter 加入，Shift+Enter 换行）"
+          onChange={(e) => setInputText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void handleAdd();
+            }
+          }}
+        />
+        <div className="v64-multimodal-toolbar">
+          <div className="v64-multimodal-tools">
             <button
               type="button"
-              className="btn btn-primary v12-add-btn"
-              data-basket-add-btn="1"
-              disabled={adding || running || !inputText.trim()}
-              onClick={() => void handleAdd()}
+              className={`v64-tool-btn ${recording ? 'is-recording' : ''}`}
+              data-basket-voice-btn="1"
+              disabled={running || adding || uploading}
+              onClick={toggleVoiceInput}
+              title="使用浏览器语音识别输入事件描述"
             >
-              {adding ? '识别中…' : '加入事件篮子'}
+              {recording ? '⏹ 停止语音' : '🎙 语音输入'}
             </button>
+            <button
+              type="button"
+              className="v64-tool-btn"
+              data-basket-upload-btn="1"
+              disabled={running || adding || uploading}
+              onClick={() => fileInputRef.current?.click()}
+              title="上传订单截图、PDF、Word、Excel 或文本通知，自动解析加入事件篮子"
+            >
+              {uploading ? '⏳ 解析附件中…' : '📎 上传截图/文件'}
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              data-basket-file-input="1"
+              accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.xlsx,.csv,.txt"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (f) void handleUploadFile(f);
+              }}
+            />
           </div>
-          <div className="v12-example-row">
-            <span>示例：</span>
-            {QUICK_EXAMPLES.map((ex) => (
-              <button
-                key={ex}
-                type="button"
-                className="v12-example-chip"
-                onClick={() => setInputText(ex)}
-                title="点击填入输入框，可再修改后加入"
-              >
-                {ex}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
+          <button
+            type="button"
+            className="btn btn-primary btn-xs v12-add-btn"
+            data-basket-add-btn="1"
+            disabled={adding || uploading || running || !inputText.trim()}
+            onClick={() => void handleAdd()}
+          >
+            {adding ? '识别中…' : '加入事件篮子'}
+          </button>
+        </div>
+      </div>
+
+      <div className="v12-example-row">
+        <span>示例：</span>
+        {QUICK_EXAMPLES.map((ex) => (
+          <button
+            key={ex}
+            type="button"
+            className="v12-example-chip"
+            onClick={() => setInputText(ex)}
+            title="点击填入输入框，可再修改后加入"
+          >
+            {ex}
+          </button>
+        ))}
+      </div>
 
       <div className="v12-basket-list" data-basket-list="1">
         {basket.length === 0 ? (
           <div className="v12-basket-empty">
             <div className="v12-empty-title">事件篮子还是空的</div>
             <div>
-              在上方输入一条消息并点击「加入事件篮子」，或打开顶栏的「天气」「行业雷达」抽屉，勾选信号一键带入。
-              每条信号会完整显示原文与系统解析结果，你可以逐条启停、编辑和删除。
+              在上方输入一句话、点击语音录入或上传订单/停机通知截图，也可以从顶栏「天气」「行业雷达」一键带入信号。
+              每条信号会完整显示原文与解析标签，支持逐条启停、微调与删除。
             </div>
           </div>
         ) : (
@@ -678,7 +567,7 @@ export function GlobalSimBasketPanel({
           }
           onClick={() => void handleEvaluate()}
         >
-          {running ? '正在综合推演…' : `开始综合推演（${enabledItems.length} 条启用）`}
+          {running && enabledItems.length > 0 ? '正在综合推演…' : `开始综合推演（${enabledItems.length} 条启用）`}
         </button>
         <span className="v12-footer-hint">
           试算在隔离环境执行；未点击右上方「确认落地正式计划」前，正式预测与排产保持不变。

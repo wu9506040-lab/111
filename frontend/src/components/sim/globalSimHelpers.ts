@@ -15,6 +15,8 @@ export const SOURCE_TAG: Record<string, { label: string; cls: string }> = {
   manual: { label: '手输消息', cls: 'is-manual' },
   intel: { label: '行业情报', cls: 'is-intel' },
   weather: { label: '天气信号', cls: 'is-weather' },
+  file: { label: '附件识别', cls: 'is-intel' },
+  voice: { label: '语音输入', cls: 'is-manual' },
 };
 
 export const FACTOR_LABEL: Record<string, string> = {

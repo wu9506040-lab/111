@@ -140,3 +140,19 @@ def insert_kb_chunk(
             int(chunk_index), str(content), str(keywords), str(embedding_json), str(created_at),
         ),
     )
+
+
+def deactivate_rules_by_source_doc(conn: sqlite3.Connection, doc_id: str) -> int:
+    """#092: 作废制度文档时级联停用关联知识规则。"""
+    did = str(doc_id or "").strip()
+    if not did:
+        return 0
+    try:
+        cur = conn.execute(
+            "UPDATE knowledge_rules SET is_active = 0 WHERE source_doc_id = ? OR source_doc = ?",
+            (did, did),
+        )
+        return int(cur.rowcount or 0)
+    except sqlite3.OperationalError:
+        cur = conn.execute("UPDATE knowledge_rules SET is_active = 0 WHERE source_doc = ?", (did,))
+        return int(cur.rowcount or 0)

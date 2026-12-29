@@ -599,7 +599,7 @@ def preview_heterogeneous_file(
     # 序列化原始行（上限 2000 行防 DB 膨胀）
     serializable_rows = [
         {k: (v.isoformat() if isinstance(v, (date, datetime)) else v) for k, v in r.items()}
-        for r in rows[:2000]
+        for r in rows
     ]
     conn.execute(
         """
@@ -1363,7 +1363,16 @@ def rollback_ingestion_job(conn: sqlite3.Connection, *, job_id: str, actor: str 
     tbl = safe_ident(str(snap["target_table"]))
     if tbl not in _ROLLBACK_ALLOWED_TABLES:
         raise ValueError(f"目标表 {tbl} 不支持自动回滚")
-    restore_rows_batch(conn, tbl, decode_json_snapshot(str(snap["snapshot_json"] or "[]"), []))
+    # #090: 检测同表是否有更新的已提交导入批次，防止整表还原静默覆盖后续合法导入；回滚后强制 bump_write_version
+    job_row = conn.execute("SELECT created_at FROM ingestion_jobs WHERE job_id = ?", (job_id,)).fetchone()
+    if job_row is not None:
+        newer = conn.execute("SELECT job_id FROM ingestion_jobs WHERE target_table = ? AND status = 'committed' AND job_id != ? AND created_at > ? LIMIT 1", (tbl, job_id, str(job_row["created_at"] or ""))).fetchone()
+        if newer is not None:
+            raise ValueError(f"表 {tbl} 存在更新的已提交导入任务 {newer['job_id']}，请先回滚该后续任务后再回滚 {job_id}")
+    saved_rows = decode_json_snapshot(str(snap["snapshot_json"] or "[]"), [])
+    restore_rows_batch(conn, tbl, saved_rows)
+    from backend.app.db.cache import bump_write_version
+    bump_write_version(conn)
     ts = beijing_now_str()
     conn.execute(
         "UPDATE ingestion_rollback_snapshots SET rolled_back_at = ? WHERE job_id = ?",
@@ -1426,7 +1435,7 @@ def _build_reconciliation_summary(
     conversions: list[str] = []
     warnings: list[str] = []
 
-    for r in rows[:2000]:
+    for r in rows:
         sid = str(r.get(sku_col, "") or "").strip().upper() if sku_col else ""
         if qty_col:
             q, q_err, q_note = _parse_float_strict(r.get(qty_col))

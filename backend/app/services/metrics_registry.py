@@ -117,10 +117,14 @@ def _compute_all_uncached(
     aps_ov = aps.get_aps_overview(conn, factory=fac, horizon_days=14, include_alternatives=False)
     active_aps = aps_ov.get("active_plan") or {}
 
+    materials_status = "ok"
     try:
         mat_v3 = sop.get_materials_v3(conn, version=version_id, factory=fac)
-    except Exception:
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("metrics_registry get_materials_v3 failed: %s", exc)
         mat_v3 = {}
+        materials_status = "unavailable"
 
     mat_items = mat_v3.get("items") or mat_v3.get("materials") or []
     effective_gap = 0.0
@@ -192,7 +196,8 @@ def _compute_all_uncached(
         "wape": wape,
         "bias": bias,
         "kitting_rate": kitting_rate,
-        "effective_gap": round(effective_gap, 1),
+        "effective_gap": None if materials_status == "unavailable" else round(effective_gap, 1),
+            "materials_status": materials_status,
         "dos_days": dos_days,
         "otd_14d": otd_14d,
         "bottleneck_line": bn_line,

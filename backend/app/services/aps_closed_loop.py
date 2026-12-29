@@ -21,7 +21,6 @@ from backend.app.db.connection import append_audit, now_iso
 import logging
 _LOG = logging.getLogger(__name__)
 
-
 def ensure_intervention_table(conn: sqlite3.Connection) -> None:
     from backend.app.db import migrations
 
@@ -97,15 +96,12 @@ def ensure_intervention_table(conn: sqlite3.Connection) -> None:
         """
     )
 
-
 DEFAULT_ALLOCATION_CHANNELS: tuple[tuple[str, int, float], ...] = (
     ("华南商超直供", 1, 35.0),
     ("华东电商大促", 2, 30.0),
     ("华北KA连锁", 3, 20.0),
     ("特通/大宗渠道", 4, 15.0),
 )
-
-
 
 def _refresh_aps_after_mutation(
     conn: sqlite3.Connection,
@@ -122,7 +118,6 @@ def _refresh_aps_after_mutation(
     bump_write_version(conn)
     return aps.get_aps_overview(conn, factory=factory, plan_id=plan_id, horizon_days=horizon_days)
 
-
 def _snapshot_before_aps_mutation(conn: sqlite3.Connection, action_label: str, target_ref: str, actor: str) -> str:
     from backend.app.services import snapshots as snapshot_service
 
@@ -134,15 +129,12 @@ def _snapshot_before_aps_mutation(conn: sqlite3.Connection, action_label: str, t
         actor=actor,
     )
 
-
 from backend.app.services.aps_solver import _is_category_compatible, get_sku_line_rates as _solver_get_sku_line_rates
-
 
 def get_sku_line_rates(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     """确保介入表已建后委托 aps_solver.get_sku_line_rates（消除 aps <-> aps_closed_loop 互引）。"""
     ensure_intervention_table(conn)
     return _solver_get_sku_line_rates(conn)
-
 
 def build_sku_rows_by_line(
     conn: sqlite3.Connection,
@@ -180,7 +172,6 @@ def build_sku_rows_by_line(
         for lc, sku_map in by_line.items()
     }
 
-
 def get_undo_history(conn: sqlite3.Connection, limit: int = 8) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
@@ -193,7 +184,6 @@ def get_undo_history(conn: sqlite3.Connection, limit: int = 8) -> list[dict[str,
         (limit,),
     ).fetchall()
     return [dict(r) for r in rows]
-
 
 def undo_last_aps_action(
     conn: sqlite3.Connection,
@@ -219,7 +209,6 @@ def undo_last_aps_action(
         "detail": res.get("detail") or "已撤销上一步操作",
         "overview": ov,
     }
-
 
 def enrich_aps_items_with_traffic_light(
     conn: sqlite3.Connection,
@@ -292,7 +281,6 @@ def enrich_aps_items_with_traffic_light(
         }
     return meta_by_mo
 
-
 def get_line_capacities(conn: sqlite3.Connection, factory: str = "all") -> list[dict[str, Any]]:
     from backend.app.services import aps
 
@@ -324,7 +312,6 @@ def get_line_capacities(conn: sqlite3.Connection, factory: str = "all") -> list[
         )
     out.sort(key=lambda x: aps._line_sort_key(x["line_code"]))
     return out
-
 
 def update_line_capacity(
     conn: sqlite3.Connection,
@@ -367,16 +354,17 @@ def update_line_capacity(
         lc,
         {"net_rate": new_rate, "hours_per_day": new_hpd, "weekly_hours": round(new_hpd * wk_days, 1)},
     )
-    # 同步重算该产线工单所需工时（使甘特图工单条宽度真实变化）
-    wo_rows = conn.execute("SELECT mo_id, plan_qty FROM work_orders WHERE line_code = ?", (lc,)).fetchall()
+    # #076: 仅重算未冻结未完工工单（按剩余量），并限定仅更新当前及未来周历
+    cur_wk = aps._resolve_plan_week_start(conn).isoformat()
+    wo_rows = conn.execute(
+        "SELECT mo_id, plan_qty, COALESCE(completed_qty, 0.0) AS cq FROM work_orders WHERE line_code = ? AND COALESCE(is_frozen, 0) = 0 AND COALESCE(exec_status, '未开工') NOT IN ('已完工', '已关闭', '已取消', '已完成')",
+        (lc,),
+    ).fetchall()
     for w in wo_rows:
-        qty = float(w["plan_qty"] or 0.0)
-        new_hours = round(max(0.25, qty / max(new_rate, 1.0)), 2)
-        work_order_repo.update_work_order_fields(
-            conn, str(w["mo_id"]), {"plan_hours": new_hours, "net_rate": new_rate}
-        )
-    # 同步更新周产能日历，驱动经营总览与销售预测向上回传联动
-    capacity_repo.scale_line_calendar_caps(conn, lc, ratio)
+        rem_q = max(0.0, float(w["plan_qty"] or 0.0) - float(w["cq"] or 0.0))
+        if rem_q > 0:
+            work_order_repo.update_work_order_fields(conn, str(w["mo_id"]), {"plan_hours": round(max(0.25, rem_q / max(new_rate, 1.0)), 2), "net_rate": new_rate})
+    capacity_repo.scale_line_calendar_caps(conn, lc, ratio, from_week=cur_wk)
 
     ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
     append_audit(
@@ -397,9 +385,7 @@ def update_line_capacity(
         "overview": ov,
     }
 
-
 _WO_PRIO_RANK: dict[str, int] = {"急": 0, "高": 1, "中": 2, "低": 3}
-
 
 def _resolve_alt_supply(
     conn: sqlite3.Connection,
@@ -464,7 +450,6 @@ def _resolve_alt_supply(
                     "available_qty": max(0.0, float(raw_avail) * ratio),
                 }
     return supply
-
 
 def evaluate_wo_kitting(
     conn: sqlite3.Connection,
@@ -648,7 +633,6 @@ def evaluate_wo_kitting(
         "mat_gap_total": round(gap_total, 2),
     }
 
-
 def sync_work_order_kitting(conn: sqlite3.Connection, mo_id: str, result: dict[str, Any]) -> None:
     """把权威齐套评估结果如实写回工单（供所有建单/改单/干预动作统一调用）。"""
     work_order_repo.update_work_order_fields(
@@ -662,7 +646,6 @@ def sync_work_order_kitting(conn: sqlite3.Connection, mo_id: str, result: dict[s
             "max_gap_ratio": round(float(result.get("max_gap_ratio") or 0.0), 3),
         },
     )
-
 
 def apply_wo_intervention(
     conn: sqlite3.Connection,
@@ -1084,14 +1067,6 @@ def apply_wo_intervention(
 
 
 
-
-
-
-
-
-
-
-
 def update_line_daily_calendar(
     conn: sqlite3.Connection,
     *,
@@ -1189,8 +1164,6 @@ def update_line_daily_calendar(
         "overview": ov,
     }
 
-
-
 def update_line_daily_calendar_batch(
     conn: sqlite3.Connection,
     *,
@@ -1287,8 +1260,6 @@ def update_line_daily_calendar_batch(
         "overview": ov,
     }
 
-
-
 # Wave 27: 设备停机窗口与故障/预警生命周期处置已拆出至 aps_downtime.py，此处保持 100% 向后兼容重导出
 from backend.app.services.aps_downtime import (  # noqa: E402, F401
     create_downtime_event,
@@ -1299,19 +1270,10 @@ from backend.app.services.aps_downtime import (  # noqa: E402, F401
 
 
 
-
-
-
-
-
-
-
-
 # ============================================================================
 # 缺货分货配额、班制并发、安全库存蓄水池与分批交付（已抽离至 aps_closed_loop_boards.py，零循环导入）
 # ============================================================================
 from backend.app.services import aps_closed_loop_boards as _boards
-
 
 def _board_deps() -> dict[str, Any]:
     return {
@@ -1322,14 +1284,11 @@ def _board_deps() -> dict[str, Any]:
         "get_sku_line_rates": get_sku_line_rates,
     }
 
-
 def get_shortage_allocations(conn: sqlite3.Connection, *, factory: str = "all") -> dict[str, Any]:
     return _boards.get_shortage_allocations(conn, factory=factory, deps=_board_deps())
 
-
 def _get_shortage_allocations_uncached(conn: sqlite3.Connection, *, factory: str = "all") -> dict[str, Any]:
     return _boards._get_shortage_allocations_uncached(conn, factory=factory, deps=_board_deps())
-
 
 def update_shortage_allocations(
     conn: sqlite3.Connection,
@@ -1343,14 +1302,12 @@ def update_shortage_allocations(
         conn, sku_id=sku_id, allocations=allocations, factory=factory, actor=actor, deps=_board_deps()
     )
 
-
 # 车间生产派工单与 Excel 导出已抽离至 aps_dispatch_sheet.py（此处透传以保持 100% 向后兼容）
 from backend.app.services.aps_dispatch_sheet import (  # noqa: F401
     _get_dispatch_sheet_uncached,
     export_dispatch_sheet_xlsx,
     get_dispatch_sheet,
 )
-
 
 def update_line_calendar_policy(
     conn: sqlite3.Connection,
@@ -1373,10 +1330,8 @@ def update_line_calendar_policy(
         deps=_board_deps(),
     )
 
-
 def resolve_sku_line_rate(conn: sqlite3.Connection, sku_id: str, line_code: str) -> float:
     return _boards.resolve_sku_line_rate(conn, sku_id, line_code, deps=_board_deps())
-
 
 def parallel_add_sku_to_line(
     conn: sqlite3.Connection,
@@ -1411,7 +1366,6 @@ def parallel_add_sku_to_line(
         deps=_board_deps(),
     )
 
-
 def update_wo_overlap_and_station(
     conn: sqlite3.Connection,
     *,
@@ -1433,10 +1387,8 @@ def update_wo_overlap_and_station(
         deps=_board_deps(),
     )
 
-
 def get_safety_stock_balance_board(conn: sqlite3.Connection, *, factory: str = "all") -> dict[str, Any]:
     return _boards.get_safety_stock_balance_board(conn, factory=factory, deps=_board_deps())
-
 
 def apply_safety_stock_balance(
     conn: sqlite3.Connection,
@@ -1448,7 +1400,6 @@ def apply_safety_stock_balance(
     return _boards.apply_safety_stock_balance(
         conn, adjustments=adjustments, factory=factory, actor=actor, deps=_board_deps()
     )
-
 
 def apply_partial_delivery(
     conn: sqlite3.Connection,
@@ -1486,7 +1437,6 @@ def _build_closed_loop_meta(conn: sqlite3.Connection, items: list[dict[str, Any]
         "undo_stack": undo_stack,
     }
 
-
 from backend.app.core import hooks as _hooks
 
 _hooks.register_hook("aps.evaluate_wo_kitting", evaluate_wo_kitting)
@@ -1495,7 +1445,6 @@ _hooks.register_hook("aps.build_closed_loop_meta", _build_closed_loop_meta)
 # 闭环工单变更（已抽离至 aps_wo_mutations.py，零循环导入）
 # ============================================================================
 from backend.app.services import aps_wo_mutations as _wo_mutations  # noqa: E402
-
 
 def _wo_mutation_deps() -> dict[str, Any]:
     return {
@@ -1506,7 +1455,6 @@ def _wo_mutation_deps() -> dict[str, Any]:
         "get_sku_line_rates": get_sku_line_rates,
         "sync_work_order_kitting": sync_work_order_kitting,
     }
-
 
 def unfreeze_work_order(
     conn: sqlite3.Connection,
@@ -1520,7 +1468,6 @@ def unfreeze_work_order(
     return _wo_mutations.unfreeze_work_order(
         conn, mo_id=mo_id, reason=reason, factory=factory, horizon_days=horizon_days, actor=actor, deps=_wo_mutation_deps()
     )
-
 
 def drag_move_work_order(
     conn: sqlite3.Connection,
@@ -1545,7 +1492,6 @@ def drag_move_work_order(
         deps=_wo_mutation_deps(),
     )
 
-
 def update_work_order_qty_or_lock(
     conn: sqlite3.Connection,
     *,
@@ -1558,7 +1504,6 @@ def update_work_order_qty_or_lock(
     return _wo_mutations.update_work_order_qty_or_lock(
         conn, mo_id=mo_id, new_qty=new_qty, is_locked=is_locked, factory=factory, actor=actor, deps=_wo_mutation_deps()
     )
-
 
 def update_sku_line_rate(
     conn: sqlite3.Connection,
@@ -1582,7 +1527,6 @@ def update_sku_line_rate(
         actor=actor,
         deps=_wo_mutation_deps(),
     )
-
 
 def create_work_order_managed(
     conn: sqlite3.Connection,
@@ -1611,7 +1555,6 @@ def create_work_order_managed(
         deps=_wo_mutation_deps(),
     )
 
-
 def cancel_work_order(
     conn: sqlite3.Connection,
     *,
@@ -1623,7 +1566,6 @@ def cancel_work_order(
     return _wo_mutations.cancel_work_order(
         conn, mo_id=mo_id, reason=reason, factory=factory, actor=actor, deps=_wo_mutation_deps()
     )
-
 
 def split_work_order(
     conn: sqlite3.Connection,
@@ -1645,7 +1587,6 @@ def split_work_order(
         actor=actor,
         deps=_wo_mutation_deps(),
     )
-
 
 def merge_work_orders(
     conn: sqlite3.Connection,

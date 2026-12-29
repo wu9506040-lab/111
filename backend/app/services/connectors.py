@@ -317,22 +317,34 @@ def sync_connector(
         proc = sop.generate_procurement_requisitions(conn)
         records = proc.get("requisitions") or []
     else:
-        records = [dict(r) for r in conn.execute("SELECT sku_id, sku_name, category, main_line FROM skus LIMIT 20").fetchall()]
+        records = [dict(r) for r in conn.execute("SELECT sku_id, sku_name, category, main_line FROM skus ORDER BY sku_id").fetchall()]
 
+    # #089: 取消 records[:50] 硬截断，全量分页批次封装并纳入幂等键；支持 pull 增量水位线
+    batch_size = 100
+    batches = [records[i : i + batch_size] for i in range(0, len(records), batch_size)] or [[]]
+    watermark = str(row["last_sync_at"] or "")
     envelope = {
         "connector_id": connector_id,
         "system_type": row["system_type"],
+        "direction": direction,
         "target_table": target,
+        "watermark_since": watermark,
         "exported_at": now_iso(),
         "record_count": len(records),
-        "records": records[:50],
+        "batch_count": len(batches),
+        "batch_size": batch_size,
+        "records": records,
     }
 
     http_status = 200
-    status_label = "仿真成功(Dry-Run)" if dry_run else "推送成功"
+    status_label = (
+        ("拉取仿真成功(Dry-Run)" if dry_run else "增量拉取成功")
+        if str(direction or "").lower() == "pull"
+        else ("仿真成功(Dry-Run)" if dry_run else "推送成功")
+    )
     err_msg = ""
     idem_key = hashlib.sha256(
-        json.dumps({"cid": connector_id, "target": target, "records": records[:50]}, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        json.dumps({"cid": connector_id, "dir": direction, "target": target, "wm": watermark, "records": records}, ensure_ascii=False, sort_keys=True).encode("utf-8")
     ).hexdigest()[:24]
     outbox_id = ""
     if not dry_run:
@@ -361,9 +373,7 @@ def sync_connector(
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     ts = now_iso()
-    lrows = conn.execute("SELECT log_id FROM connector_sync_logs").fetchall()
-    nums = [int(m.group(1)) for r in lrows if (m := re.search(r"SYNC-(\d+)", str(r["log_id"])))]
-    log_id = f"SYNC-{max(nums, default=0) + 1:04d}"
+    log_id = f"SYNC-{uuid.uuid4().hex[:8].upper()}"
 
     conn.execute(
         """

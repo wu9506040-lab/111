@@ -75,6 +75,20 @@ def upsert_factory(conn: sqlite3.Connection, data: dict[str, Any], *, actor: str
     return dict(conn.execute("SELECT * FROM factories WHERE factory_code = ?", (fc,)).fetchone())
 
 
+
+def _assert_no_active_refs(conn: sqlite3.Connection, entity_label: str, checks: list[tuple[str, str, tuple[Any, ...]]]) -> None:
+    """#088: 主数据删除前活跃引用完整性审计，存在引用时阻断硬删并建议软停用。"""
+    hits: list[str] = []
+    for label, sql, params in checks:
+        try:
+            cnt = int(conn.execute(sql, params).fetchone()[0] or 0)
+            if cnt > 0:
+                hits.append(f"{label}({cnt}条)")
+        except sqlite3.OperationalError:
+            continue
+    if hits:
+        raise ValueError(f"无法硬删除{entity_label}：仍被 {'、'.join(hits)} 引用，请先清理关联或改用软停用（is_active=0）")
+
 def delete_factory(conn: sqlite3.Connection, factory_code: str, *, actor: str = "数据管理员") -> dict[str, Any]:
     fc = str(factory_code or "").strip()
     row = conn.execute("SELECT 1 FROM factories WHERE factory_code = ?", (fc,)).fetchone()
@@ -299,6 +313,11 @@ def delete_sku(conn: sqlite3.Connection, sku_id: str, *, actor: str = "数据管
     sid = str(sku_id or "").strip()
     if not conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (sid,)).fetchone():
         raise ValueError(f"SKU {sid} 不存在")
+    _assert_no_active_refs(conn, f"SKU {sid}", [
+        ("work_orders", "SELECT COUNT(1) FROM work_orders WHERE sku_id = ?", (sid,)),
+        ("sales_orders", "SELECT COUNT(1) FROM sales_orders WHERE sku_id = ?", (sid,)),
+        ("bom_items", "SELECT COUNT(1) FROM bom_items WHERE sku_id = ?", (sid,)),
+    ])
     sku_repo.delete_sku(conn, sid)
     bump_write_version(conn)
     append_audit(conn, actor=actor, action_type="删除SKU", target_obj=sid, before_val=sid, after_val="已删除", approval_status="已生效", notes="WP-D5 主数据 CRUD")

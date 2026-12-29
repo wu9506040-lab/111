@@ -21,8 +21,8 @@ _CONFLICT_PAIRS: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
 
 def _extract_scope_tokens(text: str) -> set[str]:
     """提取规则作用域实体（如 L1~L6 产线、SKU-xxxx），用于判定两条互斥规则是否作用在同一对象上。"""
-    scopes = set(re.findall(r"\bL[1-6]\b", text, re.IGNORECASE))
-    scopes.update(re.findall(r"\bSKU-\d{3,4}\b", text, re.IGNORECASE))
+    scopes = set(re.findall(r"\bL\d{1,3}\b", text, re.IGNORECASE))
+    scopes.update(re.findall(r"\bSKU-[A-Z0-9_-]{2,20}\b", text, re.IGNORECASE))
     return {s.upper() for s in scopes} or {"GLOBAL"}
 
 

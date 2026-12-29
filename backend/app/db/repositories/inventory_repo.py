@@ -913,3 +913,11 @@ def release_order_soft_pegs(
                 released_qty += remain
                 remain = 0.0
     return {"released_count": len(released_ids), "released_qty": round(released_qty, 2), "peg_ids": released_ids}
+
+
+def rebind_lot_source_mo(conn: sqlite3.Connection, old_mo_id: str, new_mo_id: str) -> int:
+    cur = conn.execute(
+        "UPDATE inventory_lots SET source_mo = ? WHERE source_mo = ?",
+        (str(new_mo_id), str(old_mo_id)),
+    )
+    return int(cur.rowcount or 0)

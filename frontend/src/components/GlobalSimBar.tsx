@@ -1,11 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { apiDelete, apiGet, apiPost, fmtNum } from '../api/client';
-import { useAppContext, type BasketItem, type BasketItemPatch, useUnitConfig } from '../store/AppContext';
+import { apiDelete, apiGet, apiPost } from '../api/client';
+import { useAppContext, type BasketItem, type BasketItemPatch } from '../store/AppContext';
 
 import {
-  SOURCE_TAG,
   buildMetrics,
-  deltaTone,
   parseNum,
   toDraft,
   type EditDraft,
@@ -15,18 +13,20 @@ import {
 import { GlobalSimModals } from './sim/GlobalSimModals';
 import { GlobalSimScenarioPkPanel } from './sim/GlobalSimScenarioPkPanel';
 import { GlobalSimBasketPanel, type MttrScenarioResult } from './sim/GlobalSimBasketPanel';
+import { SandboxExplainabilityPanel } from './sim/SandboxExplainabilityPanel';
 
 /**
- * v12 多因子推演沙箱工作台：
- * 左栏 = 事件篮子（多条天气/情报/手输消息，逐条可见原文与解析标签，可启停/编辑/删除/清空）
- * 右栏 = 正式基线 vs 组合情景对比 + 主要变化归因 + 试算隔离的转正落地/回滚
+ * 多因子推演沙箱工作台（Wave 64 #125/#126）：
+ * 左栏 = 统一多模态自然语言/语音/文件事件篮子（逐条可见原文与解析标签，可启停/微调/删除）
+ * 右栏 = 4层「情景差异与决策可解释性工作台」（L1净影响摘要 + L2对象级变更明细 + L3连锁传导与归因 + L4决策依据与签核单）
  */
 export default function GlobalSimBar() {
-  const { baseUom: _uom, rateUom: _rateUom } = useUnitConfig();
   const {
-    currentUser, factory,
+    currentUser,
+    factory,
     sandbox,
     addBasketItem,
+    uploadBasketFile,
     updateBasketItem,
     removeBasketItem,
     clearBasket,
@@ -41,16 +41,8 @@ export default function GlobalSimBar() {
 
   const [collapsed, setCollapsed] = useState(false);
   const [inputText, setInputText] = useState('');
-  const [inputMode, setInputMode] = useState<'cards' | 'text'>('cards');
-  const [cardDemandCat, setCardDemandCat] = useState<string>('全品类');
-  const [cardDemandPct, setCardDemandPct] = useState<number>(20);
-  const [cardDemandWeeks, setCardDemandWeeks] = useState<number>(4);
-  const [cardCapLine, setCardCapLine] = useState<string>('');
-  const [cardCapType, setCardCapType] = useState<'down' | 'overtime'>('down');
-  const [cardCapHours, setCardCapHours] = useState<number>(6);
-  const [cardSupplyDays, setCardSupplyDays] = useState<number>(5);
-  const [cardCostPct, setCardCostPct] = useState<number>(10);
   const [adding, setAdding] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -58,7 +50,7 @@ export default function GlobalSimBar() {
   const [commitNote, setCommitNote] = useState('');
   const [rollbackBusy, setRollbackBusy] = useState(false);
 
-  // P1-5: 三态方案留痕与双方案 PK
+  // 三态方案留痕与双方案 PK
   const [pkOpen, setPkOpen] = useState(false);
   const [financeWbOpen, setFinanceWbOpen] = useState(false);
   const [savedScenarios, setSavedScenarios] = useState<SavedScenarioItem[]>([]);
@@ -80,7 +72,12 @@ export default function GlobalSimBar() {
     const sd = String(p.start_date || new Date().toISOString().slice(0, 10));
     setMttrLoadingId(it.id);
     try {
-      const resp = await apiPost<(typeof mttrMap)[string]>('/sandbox/mttr-scenarios', { line_code: lc, start_date: sd, factory: sandbox.data?.factory || 'all', actor: currentUser?.display_name || currentUser?.username || '' });
+      const resp = await apiPost<(typeof mttrMap)[string]>('/sandbox/mttr-scenarios', {
+        line_code: lc,
+        start_date: sd,
+        factory: sandbox.data?.factory || 'all',
+        actor: currentUser?.display_name || currentUser?.username || '',
+      });
       if (resp?.tiers) setMttrMap((prev) => ({ ...prev, [it.id]: resp }));
     } catch (e) {
       pushToast('err', `MTTR 推演加载失败：${e instanceof Error ? e.message : String(e)}`);
@@ -225,17 +222,17 @@ export default function GlobalSimBar() {
     }
   };
 
-  const handleAddStructured = async (rawSentence: string) => {
+  const handleUploadFile = async (file: File) => {
     if (basket.length >= 12) {
       pushToast('warn', '事件篮子最多容纳 12 条信号，请先删除不需要的条目');
       return;
     }
-    setAdding(true);
+    setUploading(true);
     try {
-      const res = await addBasketItem({ source_type: 'manual', raw_input: rawSentence });
-      if (res) pushToast('ok', `已通过结构化参数卡加入：${rawSentence}`);
+      const res = await uploadBasketFile(file, inputText.trim());
+      if (res) setInputText('');
     } finally {
-      setAdding(false);
+      setUploading(false);
     }
   };
 
@@ -468,35 +465,21 @@ export default function GlobalSimBar() {
 
       {!collapsed && !pkOpen && (
         <div className="v12-sb-grid v132-sb-grid">
-          {/* ============ 左栏：事件篮子 ============ */}
+          {/* ============ 左栏：统一多模态事件篮子 ============ */}
           <GlobalSimBasketPanel
             basket={basket}
             enabledItems={enabledItems}
             running={sandbox.running}
             clearBasket={clearBasket}
-            inputMode={inputMode}
-            setInputMode={setInputMode}
-            cardDemandCat={cardDemandCat}
-            setCardDemandCat={setCardDemandCat}
-            cardDemandPct={cardDemandPct}
-            setCardDemandPct={setCardDemandPct}
-            cardDemandWeeks={cardDemandWeeks}
-            setCardDemandWeeks={setCardDemandWeeks}
-            cardCapLine={cardCapLine}
-            setCardCapLine={setCardCapLine}
-            cardCapType={cardCapType}
-            setCardCapType={setCardCapType}
-            cardCapHours={cardCapHours}
-            setCardCapHours={setCardCapHours}
-            cardSupplyDays={cardSupplyDays}
-            setCardSupplyDays={setCardSupplyDays}
-            cardCostPct={cardCostPct}
-            setCardCostPct={setCardCostPct}
             adding={adding}
-            handleAddStructured={handleAddStructured}
+            uploading={uploading}
             inputText={inputText}
             setInputText={setInputText}
             handleAdd={handleAdd}
+            handleUploadFile={handleUploadFile}
+            onVoiceUnsupported={() =>
+              pushToast('warn', '当前浏览器不支持语音识别，请直接输入文字或上传截图/文件')
+            }
             editingId={editingId}
             setEditingId={setEditingId}
             draft={draft}
@@ -514,12 +497,12 @@ export default function GlobalSimBar() {
             handleEvaluate={handleEvaluate}
           />
 
-          {/* ============ 右栏：基线 vs 组合推演 ============ */}
+          {/* ============ 右栏：4层情景差异与决策可解释性工作台 ============ */}
           <section className="v12-sb-panel v12-result-panel" data-sandbox-result-panel="1">
             <div className="v12-panel-head">
               <div>
                 <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  正式基线 vs 组合推演结果
+                  情景差异与决策可解释性工作台
                   <span className="pill pill-ok" data-sandbox-single-source="1" style={{ fontSize: 11, padding: '1px 6px', fontWeight: 500 }}>
                     同源快照
                   </span>
@@ -530,10 +513,10 @@ export default function GlobalSimBar() {
                     : dirty && hasResultView
                       ? '事件篮子已改动，下方为上次结果（已过期）'
                       : dirty
-                        ? '已加入事件，点击左下角「开始综合推演」查看基线对比'
-                      : hasLegacyCandidates
-                        ? '旧版单事件参考预案（可切换候选或改用多因子综合推演）'
-                        : '尚未综合推演'}
+                        ? '已加入事件，点击左下角「开始综合推演」查看 4 层差异解释'
+                        : hasLegacyCandidates
+                          ? '单事件参考预案（可切换候选或改用多因子综合推演）'
+                          : '尚未综合推演'}
                 </span>
               </div>
               {evaluated && !dirty && (
@@ -570,7 +553,7 @@ export default function GlobalSimBar() {
 
             {hasLegacyCandidates && (
               <div className="v12-legacy-box">
-                <div className="v12-sub-title">旧版单事件参考预案（3 套）</div>
+                <div className="v12-sub-title">参考预案（3 套）</div>
                 <div className="v12-legacy-btns">
                   {candidates.map((c) => (
                     <button
@@ -586,9 +569,6 @@ export default function GlobalSimBar() {
                     </button>
                   ))}
                 </div>
-                <div className="v12-legacy-hint">
-                  你可以在左侧编辑该事件或追加更多信号，然后点击「开始综合推演」改为多因子叠加测算。
-                </div>
               </div>
             )}
 
@@ -596,197 +576,34 @@ export default function GlobalSimBar() {
               <div className="v12-result-empty" data-sandbox-result-empty="1">
                 <div className="v12-empty-title">还没有组合推演结果</div>
                 <div>
-                  左侧事件篮子已准备就绪。点击「开始综合推演」后，这里会并排展示：
-                  <b>正式基线</b>与<b>组合情景</b>在需求、产能负荷、齐套率、准时交付率、预计销售金额与缺口上的差异，以及逐条因子的变化归因。
+                  左侧事件篮子已就绪。点击「开始综合推演」后，这里将按 <b>L1 净影响摘要</b> → <b>L2 对象级工单变更表</b> → <b>L3 连锁传导与归因</b> → <b>L4 决策依据与签核单</b> 分层展示完整推演依据。
                 </div>
               </div>
             )}
 
             {hasResultView && (
-              <div className="v12-result-content" data-sandbox-comparison="1">
-                {evaluationSummary && evaluated && (
-                  <div className="v12-eval-summary">{evaluationSummary}</div>
-                )}
-
-                {/* v13.2 一线排产扰动真账条（停机工时/停机直接损失/挪单数/计划稳定性） */}
-                {(() => {
-                  const dObj = (data?.comparison?.delta || {}) as Record<string, number>;
-                  const bdH = Number(dObj.breakdown_hours_delta || 0);
-                  const dtLoss = Number(dObj.downtime_loss_yuan_delta || 0);
-                  const movedCnt = Number(dObj.moved_orders_count || woDiff?.modified?.length || 0);
-                  const stabPct = Number(dObj.schedule_stability_pct ?? 100);
-                  const avgShiftH = Number(dObj.avg_shift_hours ?? 0);
-                  const sWbRef = ((data?.comparison?.sandbox as unknown as { financial_whitebox?: Record<string, unknown> })?.financial_whitebox || null);
-                  const bdRate = Number(sWbRef?.breakdown_rate_per_hour ?? 900);
-                  if (bdH <= 0 && movedCnt <= 0) return null;
-                  return (
-                    <div
-                      data-v132-frontline-impact="1"
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
-                        gap: 8,
-                        marginBottom: 10,
-                        padding: '8px 10px',
-                        background: '#fff7ed',
-                        border: '1px solid #fed7aa',
-                        borderRadius: 8,
-                        fontSize: 12,
-                      }}
-                    >
-                      {bdH > 0 && (
-                        <div>
-                          <div style={{ color: '#9a3412', fontSize: 11 }}>突发停机产能损失</div>
-                          <strong style={{ color: '#c2410c', fontSize: 14 }}>-{fmtNum(bdH, 1)} h</strong>
-                        </div>
-                      )}
-                      {dtLoss > 0 && (
-                        <div title={`按策略中心标准停机费率 ¥${fmtNum(bdRate, 0)}/小时核算：${fmtNum(bdH, 1)}h × ¥${fmtNum(bdRate, 0)}/h = ¥${fmtNum(dtLoss, 0)}（同步计入停机直接成本对账）`}>
-                          <div style={{ color: '#9a3412', fontSize: 11 }}>停机直接损失（空转+折旧）</div>
-                          <strong style={{ color: '#dc2626', fontSize: 14 }}>+¥{fmtNum(dtLoss, 0)}</strong>
-                        </div>
-                      )}
-                      <div>
-                        <div style={{ color: '#9a3412', fontSize: 11 }}>波及挪单工单</div>
-                        <strong style={{ color: '#0f172a', fontSize: 14 }}>{movedCnt} 笔</strong>
-                      </div>
-                      <div>
-                        <div style={{ color: '#9a3412', fontSize: 11 }}>计划稳定性 / 均偏</div>
-                        <strong style={{ color: stabPct < 85 ? '#dc2626' : '#0f766e', fontSize: 14 }}>
-                          {fmtNum(stabPct, 1)}% · {fmtNum(avgShiftH, 1)}h
-                        </strong>
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                {/* KPI 对比表 */}
-                <div className="v12-kpi-table-wrap">
-                  <table className="v12-kpi-table">
-                    <thead>
-                      <tr>
-                        <th>核心指标</th>
-                        <th>正式基线</th>
-                        <th>组合推演</th>
-                        <th>变化（推演 - 基线）</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {metrics.map((m) => (
-                        <tr key={m.key} data-v12-kpi={m.key}>
-                          <td className="v12-kpi-name">
-                            {m.label}
-                            <span className="v12-kpi-unit">{m.unit}</span>
-                            {(m.key === 'sales_revenue' || m.key === 'profit' || m.key === 'downtime_loss') && (
-                              <button
-                                type="button"
-                                data-testid="v133-finance-wb-btn"
-                                onClick={() => setFinanceWbOpen(true)}
-                                style={{
-                                  marginLeft: 6,
-                                  fontSize: 11,
-                                  padding: '1px 6px',
-                                  borderRadius: 999,
-                                  border: '1px solid #93c5fd',
-                                  background: '#eff6ff',
-                                  color: '#1d4ed8',
-                                  cursor: 'pointer',
-                                  fontWeight: 600,
-                                }}
-                                title="点击展开 14 天预计销售金额与排程成本白盒对账明细"
-                              >
-                                🔍 对账明细
-                              </button>
-                            )}
-                          </td>
-                          <td className="tnum">{fmtNum(m.formalVal, m.unit === '箱' || m.unit === '单' ? 0 : 1)}</td>
-                          <td className="tnum v12-kpi-scenario">
-                            {fmtNum(m.sandboxVal, m.unit === '箱' || m.unit === '单' ? 0 : 1)}
-                          </td>
-                          <td className={`tnum v12-kpi-delta ${deltaTone(m)}`}>{m.deltaText}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* 主要变化归因 */}
-                {(mainDrivers.length > 0 || attribution.length > 0) && (
-                  <div className="v12-attribution-block">
-                    <div className="v12-sub-title">主要变化归因</div>
-                    {mainDrivers.length > 0 && (
-                      <ol className="v12-driver-list" data-v12-drivers="1">
-                        {mainDrivers.map((d, idx) => (
-                          <li key={idx}>{d}</li>
-                        ))}
-                      </ol>
-                    )}
-                    {attribution.length > 0 && (
-                      <div className="v12-attribution-list" data-v12-attribution="1">
-                        {attribution.map((at) => (
-                          <div key={at.item_id} className="v12-attribution-item">
-                            <div className="v12-attribution-head">
-                              <span className="v12-item-id">{at.item_id}</span>
-                              <span className={`v12-source-tag ${SOURCE_TAG[at.source_type]?.cls || 'is-manual'}`}>
-                                {at.source_label || SOURCE_TAG[at.source_type]?.label || at.source_type}
-                              </span>
-                              <b>{at.factor_label}</b>
-                            </div>
-                            {at.raw_input && <div className="v12-attribution-raw">{at.raw_input}</div>}
-                            <div className="v12-attribution-effect">{at.effect_summary}</div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* 工单 diff 与冲突告警 */}
-                {woDiff && (
-                  <div className="v12-diff-block">
-                    <div className="v12-sub-title">排产工单变化摘要</div>
-                    <div className="v12-diff-pills">
-                      <span className="is-added">新增工单 <b>{woDiff.added?.length ?? 0}</b></span>
-                      <span className="is-modified">调整工单 <b>{woDiff.modified?.length ?? 0}</b></span>
-                      <span className="is-removed">减少工单 <b>{woDiff.removed?.length ?? 0}</b></span>
-                      <span>当前沙箱调整项 <b>{opsCount}</b> 项</span>
-                    </div>
-                    {woDiff.modified && woDiff.modified.length > 0 && (
-                      <div className="v12-diff-samples">
-                        {woDiff.modified.slice(0, 4).map((w) => (
-                          <span key={w.mo_id}>
-                            {w.mo_id} · {w.sku_name} · {w.change_summary || `${w.line_code || ''}`}
-                          </span>
-                        ))}
-                        {woDiff.modified.length > 4 && <span>等 {woDiff.modified.length} 条调整</span>}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {alerts.length > 0 && (
-                  <div className="v12-alert-block" data-v12-alerts="1">
-                    <div className="v12-sub-title">风险与冲突提醒（{alerts.length} 条）</div>
-                    {alerts.slice(0, 5).map((a, idx) => (
-                      <div key={idx} className={`v12-alert-item is-${a.level || 'warn'}`}>
-                        {a.message}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="v12-result-footnote">
-                  {evaluated && !dirty
-                    ? `推演已基于 ${enabledItems.length} 条启用因子完成。确认无误后，点击右上方「确认落地正式计划」才会更新正式预测与排产，并生成可回滚快照。`
-                    : '当前展示旧版参考预案对比；切换到多因子综合推演后，将以事件篮子内启用因子为准。'}
-                </div>
-              </div>
+              <SandboxExplainabilityPanel
+                data={data}
+                metrics={metrics}
+                enabledItems={enabledItems}
+                evaluated={evaluated}
+                dirty={dirty}
+                opsCount={opsCount}
+                canCommit={canCommit}
+                evaluationSummary={evaluationSummary}
+                mainDrivers={mainDrivers}
+                attribution={attribution}
+                woDiff={woDiff}
+                alerts={alerts}
+                onOpenFinanceWb={() => setFinanceWbOpen(true)}
+                onOpenCommit={() => setCommitOpen(true)}
+              />
             )}
           </section>
         </div>
       )}
 
-      {/* P1-5: 三态方案留痕与双方案 PK 面板（与事件篮子同层切换，不上下堆叠挤爆视口） */}
+      {/* 三态方案留痕与双方案 PK 面板 */}
       {!collapsed && pkOpen && (
         <GlobalSimScenarioPkPanel
           saveName={saveName}
@@ -806,8 +623,8 @@ export default function GlobalSimBar() {
           setPkB={setPkB}
           pkBusy={pkBusy}
           handleRunPk={handleRunPk}
-          handleDeleteScenario={handleDeleteScenario}
           pkResult={pkResult}
+          handleDeleteScenario={handleDeleteScenario}
         />
       )}
 
@@ -823,7 +640,7 @@ export default function GlobalSimBar() {
         mainDrivers={mainDrivers}
         commitNote={commitNote}
         setCommitNote={setCommitNote}
-        onConfirmCommit={() => { void handleConfirmCommit(); }}
+        onConfirmCommit={() => void handleConfirmCommit()}
       />
     </div>
   );

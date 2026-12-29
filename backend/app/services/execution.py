@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+
 import sqlite3
 from backend.app.db.repositories import capacity_repo
 from backend.app.db.repositories import mfg_engineering_repo
 from collections import defaultdict
+_LOG = logging.getLogger(__name__)
 from datetime import date, timedelta
 from typing import Any
 
@@ -183,6 +186,28 @@ def apply_mes_rate_calibration(
     capacity_repo.update_line_calendar_rate(
         conn, line_code, net_rate=target_rate, eff_ratio=new_eff, from_week=cur_wk
     )
+    # #071: 联动重算未冻结未完工工单剩余工时与 sku_line_rates，并失效缓存与递增版本号
+    from backend.app.db.repositories import work_order_repo
+    from backend.app.db.cache import bump_write_version
+    scale_r = target_rate / max(old_net, 1e-6)
+    for w in conn.execute(
+        "SELECT mo_id, plan_qty, COALESCE(completed_qty, 0.0) AS cq, net_rate FROM work_orders WHERE line_code = ? AND COALESCE(is_frozen, 0) = 0 AND COALESCE(exec_status, '未开工') NOT IN ('已完工', '已关闭', '已取消', '已完成')",
+        (line_code,),
+    ).fetchall():
+        rem_q = max(0.0, float(w["plan_qty"] or 0.0) - float(w["cq"] or 0.0))
+        if rem_q > 0:
+            wo_rate = round(max(5.0, float(w["net_rate"] or old_net) * scale_r), 2)
+            work_order_repo.update_work_order_fields(
+                conn, str(w["mo_id"]), {"net_rate": wo_rate, "plan_hours": round(max(0.25, rem_q / wo_rate), 2)}
+            )
+    try:
+        conn.execute(
+            "UPDATE sku_line_rates SET net_rate = ROUND(MAX(5.0, net_rate * ?), 2) WHERE line_code = ?",
+            (scale_r, line_code),
+        )
+    except sqlite3.OperationalError as exc:
+        _LOG.debug("sku_line_rates calibration skipped: %s", exc)
+    bump_write_version(conn)
     append_audit(
         conn,
         actor=actor,
@@ -217,12 +242,18 @@ def apply_execution_feedback(
     cat = str(cause["category"])
     ts = now_iso()
     if cat == "工艺":
-        # 回写换线矩阵标准值（增加 5 分钟以贴近实测）
+        # #072: 写前拍快照 + 有界 EWMA 校准换型标准值（上限 45 min，杜绝无限盲目累加 +5）
+        snap_id = snapshot_service.create_snapshot(
+            conn, domain="changeover_feedback", action_label=f"工艺换型反馈 {cause_code}", target_ref="同品类换 SKU", actor=actor
+        )
         row = conn.execute("SELECT duration_min FROM changeover_matrix WHERE scenario = '同品类换 SKU'").fetchone()
         old_v = float(row["duration_min"]) if row else 15.0
-        new_v = round(old_v + 5.0, 1)
+        target_v = min(45.0, old_v + min(5.0, max(1.0, float(cause["lost_hours"] or 1.0))))
+        new_v = round(min(45.0, max(5.0, old_v * 0.7 + target_v * 0.3)), 1)
         mfg_engineering_repo.update_changeover_duration(conn, "同品类换 SKU", new_v)
-        action_summary = f"同品类换 SKU 标准耗时由 {old_v:.0f} 分钟校准为 {new_v:.0f} 分钟"
+        from backend.app.db.cache import bump_write_version
+        bump_write_version(conn)
+        action_summary = f"同品类换 SKU 标准耗时由 {old_v:.1f} 分钟按 EWMA 校准为 {new_v:.1f} 分钟（上限 45m，快照 {snap_id}）"
     elif cat == "设备":
         # 动态定位达成率最低/设备偏差最大的产线与本周周日作为点检窗口（零硬编码 L4 / 2026-12-13）
         ov = get_execution_overview(conn)
@@ -263,6 +294,7 @@ def submit_work_order_report(
     mo_id: str,
     actual_qty: float,
     actual_hours: float,
+    scrap_qty: float = 0.0,
     dev_cause: str = "正常",
     actor: str = "车间班长",
 ) -> dict[str, Any]:
@@ -288,7 +320,8 @@ def submit_work_order_report(
     we_str = (wk_start + timedelta(days=6)).isoformat()
     dev_h = round(actual_hours - plan_hours, 2)
     ach_rate = round(actual_qty / max(plan_qty, 1e-6), 4) if plan_qty > 0 else 1.0
-    on_time = "是" if ach_rate >= 0.95 else "否"
+    due_str = str(wo["due_date"] or "")[:10] if wo is not None else ""
+    on_time = "是" if (ach_rate >= 0.95 and (not due_str or ws_str <= due_str)) else "否"
     on_time_label = "准时" if on_time == "是" else "延期"
     cause_clean = dev_cause.strip() or ("正常" if on_time == "是" else "待归因")
 
@@ -320,6 +353,66 @@ def submit_work_order_report(
         ),
     )
 
+    # #069: 单事务联动更新工单进度/报废、按实耗倒冲原料并生成成品待检批，刷新写版本号
+    prev_good = float(wo["completed_qty"] or 0.0) if wo is not None else 0.0
+    sq = max(0.0, round(float(scrap_qty or 0.0), 1))
+    delta_good = max(0.0, round(float(actual_qty) - prev_good, 1))
+    if wo is not None:
+        new_exec = "已完工" if float(actual_qty) >= plan_qty - 1e-6 else "生产中"
+        new_wip = "COMPLETED" if new_exec == "已完工" else "IN_PROGRESS"
+        work_order_repo.update_work_order_fields(
+            conn,
+            mo_id,
+            {
+                "completed_qty": round(float(actual_qty), 1),
+                "scrap_qty": round(float(wo["scrap_qty"] or 0.0) + sq, 1),
+                "exec_status": new_exec,
+                "wip_status": new_wip,
+            },
+        )
+        consume_cases = round(delta_good + sq, 1)
+        if consume_cases > 0:
+            from backend.app.db.repositories import inventory_repo
+            for br in conn.execute("SELECT material_id, usage_per_unit AS qty_per_unit FROM bom_items WHERE sku_id = ?", (sku_id,)).fetchall():
+                mid_b = str(br["material_id"])
+                need_m = round(consume_cases * float(br["qty_per_unit"] or 0.0), 2)
+                if need_m > 0:
+                    cur_m = conn.execute("SELECT on_hand FROM material_inventory WHERE material_id = ?", (mid_b,)).fetchone()
+                    if cur_m is not None:
+                        inventory_repo.update_material_fields(
+                            conn, mid_b, {"on_hand": round(max(0.0, float(cur_m["on_hand"] or 0.0) - need_m), 2)}
+                        )
+        if delta_good > 0:
+            from backend.app.db.repositories import inventory_repo
+            rep_lot_id = f"LOT-REP-{mo_id}"
+            ex_lot = conn.execute("SELECT lot_id FROM inventory_lots WHERE lot_id = ?", (rep_lot_id,)).fetchone()
+            ts_r = now_iso()
+            if ex_lot:
+                inventory_repo.adjust_inventory_lot_qty(conn, rep_lot_id, delta_good, updated_at=ts_r, clamp_zero=False)
+            else:
+                wh_row = conn.execute("SELECT warehouse_code FROM warehouse_sku_stock WHERE sku_id = ? ORDER BY on_hand DESC LIMIT 1", (sku_id,)).fetchone()
+                wh_c = str(wh_row["warehouse_code"]) if wh_row else "WH-DG-01"
+                sl_row = conn.execute("SELECT shelf_life_days FROM skus WHERE sku_id = ?", (sku_id,)).fetchone()
+                sl_d = max(30, int((sl_row["shelf_life_days"] if sl_row else 180) or 180))
+                inventory_repo.insert_inventory_lot_filtered(
+                    conn,
+                    {
+                        "lot_id": rep_lot_id,
+                        "sku_id": sku_id,
+                        "warehouse_code": wh_c,
+                        "lot_no": f"REP-{ws_str.replace('-', '')}-{mo_id[-4:]}",
+                        "mfg_date": ws_str,
+                        "expire_date": (wk_start + timedelta(days=sl_d)).isoformat(),
+                        "qty": delta_good,
+                        "qc_status": "qa_hold",
+                        "release_available_at": (wk_start + timedelta(days=2)).isoformat(),
+                        "source_mo": mo_id,
+                        "updated_at": ts_r,
+                    },
+                )
+    from backend.app.db.cache import bump_write_version
+    bump_write_version(conn)
+
     append_audit(
         conn, actor=actor, action_type="MES报工录入", target_obj=mo_id,
         before_val=f"计划 {plan_qty:.0f}箱 / {plan_hours:.1f}h",
@@ -344,27 +437,39 @@ def rolling_replan(conn: sqlite3.Connection, *, actor: str = "排程员") -> dic
         str(r["mo_id"]): dict(r)
         for r in conn.execute("SELECT mo_id, actual_qty, actual_hours FROM work_order_reports").fetchall()
     }
+    from backend.app.db.repositories import work_order_repo
+    from backend.app.db.cache import bump_write_version
+
     open_wos = conn.execute("SELECT * FROM work_orders").fetchall()
     adjusted_mos: list[str] = []
+    completed_freed_mos: list[str] = []
     for wo in open_wos:
-        if int(wo["is_frozen"]) == 1:
-            continue
         mid = str(wo["mo_id"])
         rep = rep_map.get(mid)
-        if rep is None:
-            continue
+        act_q = max(float(wo["completed_qty"] or 0.0), float(rep["actual_qty"] or 0.0) if rep else 0.0)
         plan_q = float(wo["plan_qty"] or 0.0)
-        act_q = float(rep["actual_qty"] or 0.0)
-        if 0 < act_q < plan_q:
-            rem_ratio = max(0.15, (plan_q - act_q) / max(plan_q, 1e-6))
-            new_rem_h = round(max(0.5, float(wo["plan_hours"] or 1.0) * rem_ratio), 2)
-            if abs(new_rem_h - float(wo["plan_hours"] or 0.0)) >= 0.1:
-                from backend.app.db.repositories import work_order_repo
+        is_frz = int(wo["is_frozen"] or 0) == 1
+        if is_frz and act_q <= 0:
+            continue
+        if plan_q > 0 and act_q >= plan_q - 1e-6:
+            if str(wo["exec_status"] or "") != "已完工" or float(wo["plan_hours"] or 0.0) > 0.0:
                 work_order_repo.update_work_order_fields(
-                    conn, mid, {"plan_hours": new_rem_h, "notes": f"滚动重排按实报 {act_q:.0f}/{plan_q:.0f} 刷新剩余工时 {new_rem_h}h"}
+                    conn, mid, {"completed_qty": round(act_q, 1), "exec_status": "已完工", "wip_status": "COMPLETED", "plan_hours": 0.0}
+                )
+                completed_freed_mos.append(mid)
+            continue
+        if 0 < act_q < plan_q:
+            net_r = max(5.0, float(wo["net_rate"] or 60.0))
+            orig_base_h = max(0.5, plan_q / net_r)
+            rem_ratio = max(0.05, (plan_q - act_q) / max(plan_q, 1e-6))
+            new_rem_h = round(max(0.25, orig_base_h * rem_ratio), 2)
+            if abs(new_rem_h - float(wo["plan_hours"] or 0.0)) >= 0.1:
+                work_order_repo.update_work_order_fields(
+                    conn, mid, {"completed_qty": round(act_q, 1), "plan_hours": new_rem_h, "notes": f"滚动重排按实报 {act_q:.0f}/{plan_q:.0f} 刷新剩余工时 {new_rem_h}h"}
                 )
                 adjusted_mos.append(mid)
 
+    bump_write_version(conn)
     overview = aps.get_aps_overview(conn)
     active = overview["active_plan"]
     frozen_cnt = sum(1 for x in active["items"] if x["is_frozen"])

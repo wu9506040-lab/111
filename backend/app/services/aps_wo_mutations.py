@@ -639,9 +639,12 @@ def split_work_order(
         raise ValueError(f"工单 {mo_id} 处于冻结锁定区，不可拆分")
 
     cur_qty = float(wo["plan_qty"] or 0.0)
+    done_qty = float(wo["completed_qty"] or 0.0) if "completed_qty" in wo.keys() else 0.0
     q1 = round(float(split_qty), 0)
     if q1 <= 0 or q1 >= cur_qty:
         raise ValueError(f"拆分首批量必须在 1 ~ {int(cur_qty - 1)} 箱之间")
+    if done_qty > 0 and q1 < done_qty:
+        raise ValueError(f"拆分首批量（{q1:.0f}）不能小于已完工报工量（{done_qty:.0f}）")
     q2 = round(cur_qty - q1, 0)
 
     lc1 = str(wo["line_code"])
@@ -682,7 +685,7 @@ def split_work_order(
             "factory_code": str(l2["factory_code"]),
             "plan_qty": q2,
             "plan_hours": h2,
-            "setup_hours": float(wo["setup_hours"] or 0.25),
+            "setup_hours": 0.0 if lc2 == lc1 else float(wo["setup_hours"] or 0.25),
             "net_rate": r2,
             "due_date": due2,
             "priority": str(wo["priority"] or "中"),
@@ -788,19 +791,16 @@ def merge_work_orders(
             "notes": f"合并工单 {', '.join(drop_mos)}（减少换线/CIP损耗）",
         },
     )
+    # #078: 并单删子单前通过仓储层原子迁移关联外键，杜绝断链
+    from backend.app.db.repositories import inventory_repo
     for dmo in drop_mos:
+        for fn, args in ((work_order_repo.rebind_sales_order_linked_mo, (conn, keep_mo, dmo)), (work_order_repo.rebind_report_mo, (conn, dmo, keep_mo)), (inventory_repo.rebind_lot_source_mo, (conn, dmo, keep_mo))):
+            try:
+                fn(*args)
+            except sqlite3.OperationalError as exc:
+                _LOG.debug("merge rebind skipped: %s", exc)
         work_order_repo.delete_work_order(conn, dmo)
         work_order_repo.delete_wo_intervention(conn, dmo)
-
     ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
-    append_audit(
-        conn,
-        actor=actor,
-        action_type="工单合单",
-        target_obj=f"{keep_mo} ← {', '.join(drop_mos)}",
-        before_val=f"{len(rows)} 笔独立工单",
-        after_val=f"合并为 {keep_mo}（{tot_qty:,.0f} 箱 · {new_h}h · 交期 {eff_due}）",
-        approval_status="已生效",
-        notes=f"快照 {snap_id}",
-    )
+    append_audit(conn, actor=actor, action_type="工单合单", target_obj=f"{keep_mo} ← {', '.join(drop_mos)}", before_val=f"{len(rows)} 笔独立工单", after_val=f"合并为 {keep_mo}（{tot_qty:,.0f} 箱 · {new_h}h · 交期 {eff_due}）", approval_status="已生效", notes=f"快照 {snap_id}")
     return {"kept_mo_id": keep_mo, "merged_mo_ids": drop_mos, "total_qty": tot_qty, "snapshot_id": snap_id, "overview": ov}

@@ -417,10 +417,18 @@ def api_v127_allocation_simulate(
 
 @router.get("/inventory-truth/kitting")
 def api_inventory_truth_kitting(factory: str = Query(default="all")) -> dict[str, Any]:
+    from backend.app.db.cache import cached_read
     from backend.app.services import inventory_truth
 
-    with db_session() as conn:
-        return ok(inventory_truth.evaluate_wo_kitting(conn, factory=factory))
+    with db_read_session() as conn:
+        return ok(
+            cached_read(
+                conn,
+                "inv_truth_kitting",
+                (factory,),
+                lambda: inventory_truth.evaluate_wo_kitting(conn, factory=factory),
+            )
+        )
 
 
 @router.get("/inventory-truth/fefo/{material_id}")

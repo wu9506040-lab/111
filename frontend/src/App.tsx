@@ -444,12 +444,13 @@ function ShellLayout() {
                 <button
                   type="button"
                   className="user-chip"
+                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                   data-user-menu-btn="1"
                   aria-expanded={userMenuOpen}
                   onClick={() => setUserMenuOpen((v) => !v)}
                   title={`${currentUser.display_name} · ${currentUser.role}`}
                 >
-                  {currentUser.display_name} ▾
+                  {(currentUser?.display_name || currentUser?.role || currentUser?.username || '访客').split('（')[0]} ▾
                 </button>
                 {userMenuOpen && (
                   <div className="w65-more-menu" onMouseLeave={() => setUserMenuOpen(false)}>

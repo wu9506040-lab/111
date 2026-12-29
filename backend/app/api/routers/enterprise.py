@@ -407,7 +407,7 @@ def list_notifications_api(
 ) -> dict[str, Any]:
     from backend.app.db.cache import cached_read
 
-    with db_session() as conn:
+    with db_read_session() as conn:
         res = cached_read(
             conn,
             "notifications",

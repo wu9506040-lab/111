@@ -27,13 +27,14 @@ from backend.app.api.deps import ok
 from backend.app.api.routes import router as v1_router
 from backend.app.config import APP_VERSION, BRAND_NAME, get_settings
 from backend.app.db.adapter import acquire_distributed_lock, bootstrap_lock, get_dialect
-from backend.app.db.connection import db_session, get_connection, init_db, is_seeded, now_iso
+from backend.app.db.connection import db_read_session, db_session, get_connection, init_db, is_seeded, now_iso
 from backend.app.services import (
     aps,
     aps_closed_loop,
     aps_orchestrator,
     autonomy_and_docs,
     cleaning_orchestrator,
+    cockpit,
     config_center,
     consensus,
     connectors,
@@ -46,6 +47,7 @@ from backend.app.services import (
     importer,
     industry_intel,
     job_runner,
+    notifications,
     planning_policy,
     profiles,
     sandbox_engine,
@@ -142,6 +144,7 @@ def ensure_platform_ready() -> None:
                 data_hub.ensure_data_hub_seeded(conn)
                 enterprise_kb_bridge.ensure_external_kb_seeded(conn)
                 governance_center.ensure_governance_center_seeded(conn)
+                notifications._ensure_tables(conn)
                 if dialect == "sqlite":
                     from backend.app.db import schema_guards as _schema_guards
 
@@ -262,13 +265,44 @@ def _run_external_refresh_once() -> None:
         _log_json("WARNING", "external_refresh_error", error=str(exc))
 
 
+def _warmup_hot_caches() -> None:
+    """启动后后台顺序预热核心只读缓存，避免首访并发击穿导致 30s+ 超时。"""
+    jobs: list[tuple[str, Any]] = [
+        ("aps", lambda c: aps.get_aps_overview(c, factory="all", horizon_days=14)),
+        ("cockpit", lambda c: cockpit.get_cockpit_overview(c, version=None, factory="all", category="all", mode="adj", horizon_weeks=104)),
+        ("consensus_board", lambda c: consensus.get_consensus_board(c, version=None, factory="all")),
+        ("demand_scope", lambda c: consensus.get_scope(c, version=None, factory="all", horizon_weeks=52)),
+        ("sop_health", lambda c: sop.get_inventory_health_v3(c, version=None, factory="all", warehouse="all", category="all", horizon_weeks=8)),
+        ("notifications", lambda c: notifications.list_notifications(c, factory="all")),
+    ]
+    t0 = time.perf_counter()
+    for name, fn in jobs:
+        try:
+            with db_read_session() as conn:
+                fn(conn)
+        except Exception as exc:  # noqa: BLE001
+            _log_json("WARNING", "cache_warmup_error", target=name, error=str(exc))
+    _log_json("INFO", "cache_warmup_done", elapsed_ms=int((time.perf_counter() - t0) * 1000))
+
+
+async def _startup_cache_warmup_task() -> None:
+    if (
+        os.environ.get("PYTEST_CURRENT_TEST")
+        or os.environ.get("PLATFORM_DISABLE_STARTUP_WARMUP") == "1"
+        or get_settings().bootstrap_mode == "blank"
+    ):
+        return
+    await asyncio.sleep(0.5)
+    await asyncio.to_thread(_warmup_hot_caches)
+
+
 async def _external_refresh_loop() -> None:
-    """v12 外部环境信号后台刷新：启动 2 秒后首次抓取天气并融合预测、刷新行业情报；此后每 30 分钟检查一次。"""
+    """v12 外部环境信号后台刷新：启动 45 秒后首次抓取天气并融合预测、刷新行业情报；此后每 30 分钟检查一次。"""
     if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PLATFORM_DISABLE_EXTERNAL_REFRESH") == "1":
         return
     first = True
     while True:
-        await asyncio.sleep(2 if first else 1800)
+        await asyncio.sleep(45 if first else 1800)
         first = False
         await asyncio.to_thread(_run_external_refresh_once)
 
@@ -281,15 +315,19 @@ async def lifespan(_app: FastAPI):
     ensure_platform_ready()
     task = asyncio.create_task(_auto_plan_scheduler_loop())
     ext_task = asyncio.create_task(_external_refresh_loop())
+    warm_task = asyncio.create_task(_startup_cache_warmup_task())
     try:
         yield
     finally:
         task.cancel()
         ext_task.cancel()
+        warm_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
         with contextlib.suppress(asyncio.CancelledError):
             await ext_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await warm_task
 
 
 app = FastAPI(

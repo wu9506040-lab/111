@@ -66,6 +66,7 @@ def resolve_request_user(
     if not verified:
         raise HTTPException(status_code=401, detail="会话令牌无效或已过期，请重新登录或切换角色")
     # 校验服务端 token_version 与账号启用状态（改密/禁用/登出后旧令牌立即失效）
+    display_name = str(verified.get("display_name") or verified.get("username") or "")
     try:
         from backend.app.db.connection import get_read_connection
 
@@ -76,6 +77,15 @@ def resolve_request_user(
             tok_tv = int(verified.get("token_version", 1))
             if tok_tv < current_tv:
                 raise HTTPException(status_code=401, detail="会话令牌已被吊销（改密或登出），请重新登录")
+            try:
+                dn_row = conn.execute(
+                    "SELECT display_name FROM local_users WHERE user_id = ?",
+                    (str(verified["user_id"]),),
+                ).fetchone()
+                if dn_row and dn_row["display_name"]:
+                    display_name = str(dn_row["display_name"])
+            except Exception as _dn_exc:
+                _LOG.debug("display_name lookup skipped: %s", _dn_exc)
     except HTTPException:
         raise
     except Exception as _exc:
@@ -83,6 +93,7 @@ def resolve_request_user(
     role = str(verified["role"])
     return {
         **verified,
+        "display_name": display_name,
         "allowed_routes": ROLE_ALLOWED_ROUTES.get(role, ["/"]),
         "authenticated": True,
     }

@@ -119,17 +119,24 @@ def demand_scope(
 ) -> Any:
     if (bad := _validate_date_range(start_date, end_date)) is not None:
         return bad
-    with db_session() as conn:
+    from backend.app.db.cache import cached_read
+
+    with db_read_session() as conn:
         if (bad_f := _validate_factory(conn, factory)) is not None:
             return bad_f
         return ok(
-            consensus.get_scope(
+            cached_read(
                 conn,
-                version=version,
-                factory=factory,
-                horizon_weeks=horizon_weeks,
-                start_date=start_date,
-                end_date=end_date,
+                "demand_scope",
+                (version or "", factory, horizon_weeks, start_date or "", end_date or ""),
+                lambda: consensus.get_scope(
+                    conn,
+                    version=version,
+                    factory=factory,
+                    horizon_weeks=horizon_weeks,
+                    start_date=start_date,
+                    end_date=end_date,
+                ),
             )
         )
 
@@ -391,14 +398,21 @@ def demand_net_requirements(
     safety_stock_days: float | None = Query(default=None, ge=0, le=60),
     transit_lead_days: int | None = Query(default=None, ge=0, le=14),
 ) -> dict[str, Any]:
-    with db_session() as conn:
+    from backend.app.db.cache import cached_read
+
+    with db_read_session() as conn:
         return ok(
-            consensus.compute_net_requirements(
+            cached_read(
                 conn,
-                version=version,
-                factory=factory,
-                safety_stock_days=safety_stock_days,
-                transit_lead_days=transit_lead_days,
+                "demand_net_req",
+                (version or "", factory, safety_stock_days, transit_lead_days),
+                lambda: consensus.compute_net_requirements(
+                    conn,
+                    version=version,
+                    factory=factory,
+                    safety_stock_days=safety_stock_days,
+                    transit_lead_days=transit_lead_days,
+                ),
             )
         )
 

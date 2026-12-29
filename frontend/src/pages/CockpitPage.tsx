@@ -13,7 +13,7 @@ import {
   Area, Bar, Brush, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { apiGet, fmtNum, isAbortError, prefetchGet } from '../api/client';
+import { apiGet, fmtNum, isAbortError } from '../api/client';
 import { ChartTooltipCard, TooltipRow } from '../components/ChartUtils';
 import { renderForecastSeamDivider, renderForecastZoneBg } from '../components/ForecastSeamOverlay';
 import {
@@ -222,19 +222,6 @@ export default function CockpitPage() {
         if (ctrl.signal.aborted) return;
         setData(res);
         setIsFetching(false);
-        if (factory === 'all' && category === 'all' && !dateStart && !dateEnd) {
-          window.setTimeout(() => {
-            ['DG', 'FS', 'SZ'].forEach((fc) => {
-              prefetchGet('/cockpit/overview', {
-                version: version || undefined,
-                factory: fc,
-                category: 'all',
-                mode,
-                horizon_weeks: rollingWindow,
-              });
-            });
-          }, 300);
-        }
       })
       .catch((e) => {
         if (isAbortError(e) || ctrl.signal.aborted) return;

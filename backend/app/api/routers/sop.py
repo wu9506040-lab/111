@@ -69,7 +69,7 @@ def sop_health_v3(
 ) -> Any:
     if (bad := _validate_date_range(start_date, end_date)) is not None:
         return bad
-    with db_session() as conn:
+    with db_read_session() as conn:
         if (bad_f := _validate_factory(conn, factory)) is not None:
             return bad_f
         if (bad_w := _validate_warehouse(conn, warehouse)) is not None:
@@ -95,7 +95,7 @@ def sop_materials_v3(
     version: str | None = Query(default=None),
     factory: str = Query(default="all"),
 ) -> dict[str, Any]:
-    with db_session() as conn:
+    with db_read_session() as conn:
         return ok(sop.get_materials_v3(conn, version=version, factory=factory))
 
 

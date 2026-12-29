@@ -20,6 +20,8 @@ _LOCAL_WRITE_VERSION = 1
 _STORE: OrderedDict[tuple[Any, ...], tuple[float, str, Any]] = OrderedDict()
 _FAST_META: OrderedDict[tuple[Any, ...], tuple[float, Any]] = OrderedDict()
 _CONN_DB_KEYS: dict[int, str] = {}
+_CONN_VER_CACHE: dict[int, tuple[float, int]] = {}
+_INFLIGHT: dict[tuple[Any, ...], tuple[int, threading.Event]] = {}
 _MAX_ENTRIES = 256
 _STATS = {"hits": 0, "misses": 0, "bypasses": 0, "backend": "memory"}
 _REDIS_CLIENT: Any = None
@@ -39,6 +41,7 @@ def unregister_conn_db_key(conn: Any) -> None:
         return
     with _LOCK:
         _CONN_DB_KEYS.pop(id(conn), None)
+        _CONN_VER_CACHE.pop(id(conn), None)
 
 
 def get_conn_db_key(conn: Any) -> str:
@@ -115,20 +118,34 @@ def clear_all_caches() -> None:
     with _LOCK:
         _STORE.clear()
         _FAST_META.clear()
+        _CONN_VER_CACHE.clear()
 
 
 def _read_db_write_version(conn: Any) -> int:
+    now_t = time.monotonic()
+    cid = id(conn) if conn is not None else 0
+    if cid:
+        with _LOCK:
+            cached = _CONN_VER_CACHE.get(cid)
+            if cached is not None and cached[0] > now_t and cached[1] >= _LOCAL_WRITE_VERSION:
+                return cached[1]
     from backend.app.db.adapter import safe_execute_optional
 
+    ver = _LOCAL_WRITE_VERSION
     cur = safe_execute_optional(conn, "SELECT val FROM system_kv WHERE k = 'db_write_version'")
     if cur is not None:
         try:
             row = cur.fetchone()
             if row and row["val"] is not None:
-                return int(row["val"])
+                ver = max(_LOCAL_WRITE_VERSION, int(row["val"]))
         except Exception as exc:
             _LOG.warning("cache write_version read failed: %s", exc)
-    return _LOCAL_WRITE_VERSION
+    if cid:
+        with _LOCK:
+            if len(_CONN_VER_CACHE) > 256:
+                _CONN_VER_CACHE.clear()
+            _CONN_VER_CACHE[cid] = (now_t + 1.0, ver)
+    return ver
 
 
 def get_write_version(conn: Any | None = None) -> int:
@@ -145,6 +162,7 @@ def bump_write_version(conn: Any, *, auto_commit: bool = False) -> int:
         _LOCAL_WRITE_VERSION += 1
         _STORE.clear()
         _FAST_META.clear()
+        _CONN_VER_CACHE.clear()
         new_ver = _LOCAL_WRITE_VERSION
     if conn is not None:
         try:
@@ -264,6 +282,9 @@ def cached_read(
         return val
 
     now = time.monotonic()
+    tid = threading.get_ident()
+    my_ev: threading.Event | None = None
+    wait_ev: threading.Event | None = None
     with _LOCK:
         hit = _STORE.get(cache_key)
         if hit is not None and hit[0] > now:
@@ -273,20 +294,45 @@ def cached_read(
         else:
             if hit is not None:
                 _STORE.pop(cache_key, None)
-            _STATS["misses"] += 1
+            inflight = _INFLIGHT.get(cache_key)
+            if inflight is not None and inflight[0] != tid:
+                wait_ev = inflight[1]
+            elif inflight is None:
+                my_ev = threading.Event()
+                _INFLIGHT[cache_key] = (tid, my_ev)
+                _STATS["misses"] += 1
             kind = ""
             payload = None
 
     if kind:
         return _thaw_value(kind, payload)
 
-    val = loader()
-    fkind, fpayload = _freeze_value(val)
-    with _LOCK:
-        # #018: 写回前二次校验本地写版本，防止在途读回填陈旧快照
-        if ver >= _LOCAL_WRITE_VERSION:
-            _STORE[cache_key] = (now + ttl_sec, fkind, fpayload)
-            _STORE.move_to_end(cache_key)
-            while len(_STORE) > _MAX_ENTRIES:
-                _STORE.popitem(last=False)
-    return val
+    if wait_ev is not None:
+        wait_ev.wait(timeout=45.0)
+        now2 = time.monotonic()
+        with _LOCK:
+            hit2 = _STORE.get(cache_key)
+            if hit2 is not None and hit2[0] > now2:
+                _STORE.move_to_end(cache_key)
+                _STATS["hits"] += 1
+                return _thaw_value(hit2[1], hit2[2])
+        return loader()
+
+    try:
+        val = loader()
+        fkind, fpayload = _freeze_value(val)
+        with _LOCK:
+            # #018: 写回前二次校验本地写版本，防止在途读回填陈旧快照
+            if ver >= _LOCAL_WRITE_VERSION:
+                _STORE[cache_key] = (now + ttl_sec, fkind, fpayload)
+                _STORE.move_to_end(cache_key)
+                while len(_STORE) > _MAX_ENTRIES:
+                    _STORE.popitem(last=False)
+        return val
+    finally:
+        if my_ev is not None:
+            with _LOCK:
+                cur_inf = _INFLIGHT.get(cache_key)
+                if cur_inf is not None and cur_inf[1] is my_ev:
+                    _INFLIGHT.pop(cache_key, None)
+                my_ev.set()

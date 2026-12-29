@@ -47,8 +47,23 @@ def _ensure_tables(conn: sqlite3.Connection) -> None:
 
 
 def get_alert_rules(conn: sqlite3.Connection) -> dict[str, Any]:
-    _ensure_tables(conn)
-    row = conn.execute("SELECT * FROM alert_rules WHERE id = 1").fetchone()
+    from backend.app.db.adapter import safe_execute_optional
+    from backend.app.db.cache import is_readonly_conn
+
+    cur = safe_execute_optional(conn, "SELECT * FROM alert_rules WHERE id = 1")
+    row = cur.fetchone() if cur is not None else None
+    if row is None:
+        if is_readonly_conn(conn):
+            return {
+                "load_warn_pct": 95.0,
+                "inventory_min_days": 7.0,
+                "forecast_drift_pct": 15.0,
+                "notify_material_shortage": True,
+                "notify_data_anomaly": True,
+                "updated_at": "",
+            }
+        _ensure_tables(conn)
+        row = conn.execute("SELECT * FROM alert_rules WHERE id = 1").fetchone()
     assert row is not None
     return {
         "load_warn_pct": float(row["load_warn_pct"]),
@@ -114,7 +129,10 @@ def list_notifications(
 ) -> dict[str, Any]:
     """严格按全站单一真值源（14天APS / 3仓库存健康 / V3物料齐套 / 预测漂移）扫描异常并直达合法路由。"""
     rules = get_alert_rules(conn)
-    state_rows = conn.execute("SELECT notif_key, status FROM notification_states").fetchall()
+    from backend.app.db.adapter import safe_execute_optional
+
+    st_cur = safe_execute_optional(conn, "SELECT notif_key, status FROM notification_states")
+    state_rows = st_cur.fetchall() if st_cur is not None else []
     states = {str(r["notif_key"]): str(r["status"]) for r in state_rows}
 
     raw_items: list[dict[str, Any]] = []

@@ -36,15 +36,7 @@ export function SopBalancePanel({
   return (
     <div className="v1413-balance-wrap" data-sop-balance-panel="1">
       <div className="v3-sop-kpis">
-        <SopOverviewChart
-        data={fcRows.map((r) => ({
-          week: r.week,
-          demand: Number(r.forecast_need || 0),
-          capacity: Number(r.effective_capacity || 0),
-          prebuild: Number(r.prebuild_use_qty || 0),
-        }))}
-        onSelectWeek={(wk) => onNavigateAps(wk)}
-      />
+        
       <div className="card v3-kpi-card">
           <div className="v3-kpi-label">未来 {fcRows.length} 周预测总需求</div>
           <div className="v3-kpi-val tnum">
@@ -83,6 +75,16 @@ export function SopBalancePanel({
           </div>
         </div>
       </div>
+
+      <SopOverviewChart
+        data={fcRows.map((r) => ({
+          week: r.week,
+          demand: Number(r.forecast_need || 0),
+          capacity: Number(r.effective_capacity || 0),
+          prebuild: Number(r.prebuild_use_qty || 0),
+        }))}
+        onSelectWeek={(wk) => onNavigateAps(wk)}
+      />
 
       <div className="card" style={{ padding: 16 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>

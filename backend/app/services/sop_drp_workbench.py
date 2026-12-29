@@ -191,7 +191,7 @@ def _get_drp_plan_uncached(
             q_p = float(tp.get("recommended_produce_qty") or 0.0)
             if q_p > 0:
                 q_p = float(math.ceil(q_p / moq) * moq)
-                pid = f"DRP-P-{sid}"
+                _wk_tag = str(tp.get("week_start") or a.get("week_start") or "").strip(); pid = f"DRP-P-{sid}-{_wk_tag}" if _wk_tag else f"DRP-P-{sid}"
                 produces.append(
                     {
                         "proposal_id": pid,

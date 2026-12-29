@@ -20,17 +20,20 @@ def _active_rules(conn: sqlite3.Connection) -> set[str]:
     return {str(r["rule_id"]) for r in rows}
 
 
-def restored_demand_qty(actual_qty: Any, stockout_days: Any) -> float:
-    """确定性缺货需求还原公式：缺货 1~6 天按可售天数比例放大并封顶 1.85 倍，与 12 步清洗 cop_10 同源。"""
+def restored_demand_qty(actual_qty: Any, stockout_days: Any, fallback_median: float = 0.0) -> float:
+    """确定性缺货需求还原公式：1~6 天按可售比例放大（封顶 1.85x）；整周断货（so>=7 或 val==0 且 so>0）用历史中位值还原 (#017)。"""
     if actual_qty is None:
-        return 0.0
+        return round(max(0.0, float(fallback_median or 0.0)), 1)
     try:
         val = max(0.0, float(actual_qty))
         so = max(0, min(7, int(float(stockout_days or 0))))
     except (TypeError, ValueError):
         return 0.0
-    if so <= 0 or so >= 7 or val <= 0.0:
+    if so <= 0:
         return round(val, 1)
+    if so >= 7 or val <= 0.0:
+        base_med = max(0.0, float(fallback_median or 0.0))
+        return round(base_med if base_med > 0.0 else val, 1)
     return round(val * min(1.85, 1.0 / max(0.25, 1.0 - so / 7.0)), 1)
 
 
@@ -39,14 +42,23 @@ def backfill_uncensored_qty(conn: sqlite3.Connection, *, only_ids: list[int] | N
     if only_ids:
         placeholders = ",".join(["?"] * len(only_ids))
         rows = conn.execute(
-            f"SELECT id, actual_qty, stockout_days FROM sales_history WHERE id IN ({placeholders})",
+            f"SELECT id, sku_id, actual_qty, stockout_days FROM sales_history WHERE id IN ({placeholders})",
             tuple(int(x) for x in only_ids),
         ).fetchall()
     else:
-        rows = conn.execute("SELECT id, actual_qty, stockout_days FROM sales_history").fetchall()
+        rows = conn.execute("SELECT id, sku_id, actual_qty, stockout_days FROM sales_history").fetchall()
     changed = 0
+    from backend.app.db.adapter import get_table_columns
+    med_rows = conn.execute(
+        "SELECT sku_id, actual_qty FROM sales_history WHERE COALESCE(stockout_days, 0) = 0 AND actual_qty > 0 ORDER BY sku_id, actual_qty"
+    ).fetchall() if "sku_id" in get_table_columns(conn, "sales_history") else []
+    _by_sku: dict[str, list[float]] = {}
+    for mr in med_rows:
+        _by_sku.setdefault(str(mr["sku_id"]), []).append(float(mr["actual_qty"]))
+    _sku_med: dict[str, float] = {k: v[len(v) // 2] for k, v in _by_sku.items() if v}
     for r in rows:
-        restored = restored_demand_qty(r["actual_qty"], r["stockout_days"])
+        _fb = _sku_med.get(str(r["sku_id"]), 0.0) if "sku_id" in r.keys() else 0.0
+        restored = restored_demand_qty(r["actual_qty"], r["stockout_days"], fallback_median=_fb)
         cur = conn.execute("SELECT uncensored_qty FROM sales_history WHERE id = ?", (int(r["id"]),)).fetchone()
         if cur is None or cur["uncensored_qty"] is None or abs(float(cur["uncensored_qty"] or 0.0) - restored) > 1e-6:
             demand_forecast_repo.update_sales_history_by_id(

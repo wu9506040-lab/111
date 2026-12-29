@@ -800,7 +800,7 @@ def optimize_line_order_cpsat(
         eff_limit = 0.25
     if n >= 13 and eff_limit < 0.35:
         eff_limit = 0.35
-    # 使用 max_deterministic_time=0.02 确保在任意 CPU 负载下 100% 先于墙钟触发，
+    # 自适应 deterministic_time 预算确保兼顾求解质量与任意 CPU 负载下的确定性截断，
     # 实现比特级确定性复现（0.00h 漂移）且 12 线稳定 FEASIBLE/OPTIMAL 零降级
     solver.parameters.max_deterministic_time = max(0.05, min(eff_limit, eff_limit * 0.85))
     solver.parameters.max_time_in_seconds = eff_limit

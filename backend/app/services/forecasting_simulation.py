@@ -534,14 +534,14 @@ def simulate_demand_with_operators(
 
         # 计算各渠道最新库存压力（相对均值超 20% 触发温和去库修正）
         ch_inv_rows = conn.execute(
-            "SELECT channel, AVG(channel_inv) avg_inv, MAX(channel_inv) max_inv FROM channel_distribution GROUP BY channel"
+            "SELECT d.channel, AVG(d.channel_inv) avg_inv, (SELECT d2.channel_inv FROM channel_distribution d2 WHERE d2.channel = d.channel ORDER BY d2.id DESC LIMIT 1) latest_inv FROM channel_distribution d GROUP BY d.channel"
         ).fetchall()
         ch_pressure: dict[str, float] = {}
         for cr in ch_inv_rows:
             avg_i = float(cr["avg_inv"] or 0.0)
-            max_i = float(cr["max_inv"] or 0.0)
-            if avg_i > 0 and max_i > avg_i * 1.2:
-                ch_pressure[str(cr["channel"])] = min(max_destock_pct, round((max_i / avg_i - 1.2) * 0.25, 3))
+            cur_i = float(cr["latest_inv"] or 0.0)
+            if avg_i > 0 and cur_i > avg_i * 1.2:
+                ch_pressure[str(cr["channel"])] = min(max_destock_pct, round((cur_i / avg_i - 1.2) * 0.25, 3))
 
         # 读取未来已采纳促销周次用于计算大促前一周憋单 + 大促后一周透支回落
         promo_future = {

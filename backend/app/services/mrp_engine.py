@@ -235,9 +235,11 @@ def compute_time_phased_mrp(
             SELECT DISTINCT b.material_id
             FROM work_orders w
             JOIN bom_items b ON b.sku_id = w.sku_id
+            JOIN material_inventory mi ON mi.material_id = b.material_id
             WHERE (? = 'all' OR w.factory_code = ?)
               AND COALESCE(w.kitting_status, '齐套') IN ('缺料', '部分齐套')
               AND COALESCE(w.exec_status, '未开工') NOT IN ('已完工', '已关闭', '已取消', '已完成')
+              AND COALESCE(mi.on_hand, 0) < (b.usage_per_unit * COALESCE(w.plan_qty, 0) + COALESCE(mi.safety_stock, 0))
             """,
             (fac, fac),
         ).fetchall():
@@ -315,7 +317,7 @@ def compute_time_phased_mrp(
                         "week": wk_k,
                         "label": wb["label"],
                         "release_date": rel_dt.isoformat(),
-                        "qty": round(lot_qty, 1),
+                        "qty": round(float(math.ceil(lot_qty / max(1.0, float(m.get("pack_size") or 1.0))) * max(1.0, float(m.get("pack_size") or 1.0))) if float(m.get("pack_size") or 0.0) > 1.0 else lot_qty, 1),
                         "est_amount_yuan": round(lot_qty * unit_cost, 0),
                         "trigger": "hard_stockout" if roll_end < 0 else "safety_breach",
                     }

@@ -210,7 +210,7 @@ def get_work_order_pegging_trace(
         """SELECT slr.line_code, l.line_name, slr.net_rate AS rate_per_hour
            FROM sku_line_rates slr
            JOIN production_lines l ON l.line_code = slr.line_code
-           WHERE slr.sku_id = ? AND slr.line_code != ? AND COALESCE(l.status, '启用') != '停用'
+           WHERE slr.sku_id = ? AND slr.line_code != ? AND COALESCE(slr.net_rate, 0) > 0 AND LOWER(COALESCE(l.status, '启用')) NOT IN ('停用', '禁用', 'inactive', 'disabled')
            ORDER BY slr.net_rate DESC LIMIT 1""",
         (sku_id, line_code),
     ).fetchone()

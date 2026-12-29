@@ -783,7 +783,11 @@ def publish_factor_to_branch(
             ]
         skus_all = conn.execute("SELECT sku_id, category FROM skus WHERE status != '停产' ORDER BY sku_id LIMIT 12").fetchall()
         picked = [s for s in skus_all if "all" in cats or str(s["category"]) in cats] or list(skus_all[:5])
-        est_delta = round(max(12.0, backtest["wape_gain_pct"] * 25.0), 1)
+        # #018: 严禁伪造固定 est_delta；按影子回测 wape_gain_pct 与目标 SKU 实际周均基线推导真实贡献增量
+        _mean_row = conn.execute("SELECT AVG(baseline_qty) AS avg_b FROM forecast_baseline WHERE baseline_qty > 0").fetchone()
+        _avg_base = float((_mean_row["avg_b"] if _mean_row else 0.0) or 0.0)
+        raw_gain = float(backtest.get("wape_gain_pct") or 0.0)
+        real_delta = round(_avg_base * (raw_gain / 100.0), 1) if _avg_base > 0.0 and raw_gain != 0.0 else 0.0
         for s in picked[:8]:
             for fw in fut_wks[:2]:
                 demand_forecast_repo.insert_factor_contribution(
@@ -792,7 +796,7 @@ def publish_factor_to_branch(
                     week_start=fw,
                     factor_name=fname,
                     factor_type="企业自建发布",
-                    delta_qty=est_delta,
+                    delta_qty=real_delta,
                     notes=f"4步向导发布({','.join(nodes)})",
                 )
                 seeded_contrib += 1

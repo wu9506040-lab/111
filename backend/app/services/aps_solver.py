@@ -65,6 +65,55 @@ def is_mo_frozen(
     return False
 
 
+def _is_job_frozen_locked(
+    job: dict[str, Any],
+    eff_freeze: bool,
+    f_locks: dict[str, dict[str, Any]],
+) -> bool:
+    """统一判断工单在求解器中是否必须锁死原槽位（含 DB is_frozen=1 与 D1-D3 冻结锁）。"""
+    if not eff_freeze or int(job.get("supervisor_unfrozen") or 0) == 1:
+        return False
+    return int(job.get("is_frozen") or 0) == 1 or str(job.get("mo_id") or "") in f_locks
+
+
+def _resolve_frozen_lock_line(
+    wo: dict[str, Any],
+    eff_freeze: bool,
+    f_locks: dict[str, dict[str, Any]],
+    lines: dict[str, Any],
+) -> str:
+    """若冻结工单有锁定产线且产线存在，则强制归位至锁定产线，防止跨线重排漂移。"""
+    if _is_job_frozen_locked(wo, eff_freeze, f_locks):
+        lk = f_locks.get(str(wo.get("mo_id") or ""))
+        if lk and str(lk.get("line_code") or "") in lines:
+            return str(lk["line_code"])
+    return str(wo["line_code"])
+
+
+def _resolve_freeze_flex_min_day(
+    conn: Any,
+    f_locks: dict[str, dict[str, Any]],
+    eff_freeze: bool,
+) -> int:
+    """当冻结锁生效且策略为硬冻结（非 order_status / 非允许空槽插单）时，限制弹性工单不得落入 D0..D(N-1)。"""
+    if not eff_freeze or not f_locks or conn is None:
+        return 0
+    try:
+        from backend.app.services import planning_policy as _pp_fz
+
+        spol = _pp_fz.get_shared_policy(conn)["policy"]
+        freeze_mode = str(spol.get("freeze_mode") or "hybrid")
+        if freeze_mode == "order_status" or bool(spol.get("allow_freeze_gap_insert", False)):
+            return 0
+        default_fd = int(spol["freeze_days"]) if spol.get("freeze_days") is not None else 3
+        pol = conn.execute("SELECT value_num FROM gov_policies WHERE policy_key = 'aps_freeze_days'").fetchone()
+        fd = int(float(pol["value_num"])) if (pol and pol["value_num"] is not None) else default_fd
+        return max(0, min(7, fd))
+    except Exception as exc:
+        _LOG.warning("_resolve_freeze_flex_min_day failed: %s", exc)
+        return 0
+
+
 def _scope_matches_line(scope: str, line_code: str) -> bool:
     import re as _re
 

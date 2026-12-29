@@ -239,7 +239,9 @@ def drag_move_work_order(
             "due_date": new_due,
         },
     )
-    after_ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
+    after_ov = _refresh_aps_after_mutation(
+        conn, factory=factory, horizon_days=14, preserve_frozen_from=before_ov
+    )
     squeezed: list[dict[str, Any]] = []
     moved_item = None
     for it in (after_ov.get("active_plan", {}).get("items") or []):
@@ -498,10 +500,6 @@ def create_work_order_managed(
 
     ensure_intervention_table(conn)
     before_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
-    before_map = {
-        str(it["mo_id"]): (str(it.get("start_date") or ""), str(it.get("end_date") or ""), bool(it.get("on_time", True)))
-        for it in (before_ov.get("active_plan", {}).get("items") or [])
-    }
 
     eff_prio = "急" if is_urgent_insert else (priority if priority in ("急", "高", "中", "低") else "高")
     created = aps.create_work_order_or_new_sku(
@@ -544,25 +542,21 @@ def create_work_order_managed(
             conflict_update_cols=("replenish_warning", "updated_by", "updated_at"),
         )
 
-    after_ov = _refresh_aps_after_mutation(conn, factory=factory, horizon_days=14)
-    squeezed: list[dict[str, Any]] = []
-    for it in (after_ov.get("active_plan", {}).get("items") or []):
-        mid = str(it["mo_id"])
-        if mid == new_mo_id or mid not in before_map:
-            continue
-        b_sd, b_ed, b_ot = before_map[mid]
-        a_sd, a_ed, a_ot = str(it.get("start_date") or ""), str(it.get("end_date") or ""), bool(it.get("on_time", True))
-        if a_sd > b_sd or a_ed > b_ed or (b_ot and not a_ot) or it.get("status") == "排不下":
-            squeezed.append(
-                {
-                    "mo_id": mid,
-                    "sku_name": str(it.get("sku_name") or ""),
-                    "line_code": str(it.get("line_code") or ""),
-                    "from_date": b_sd,
-                    "to_date": a_sd or "排不下",
-                    "became_late": b_ot and not a_ot,
-                }
-            )
+    after_ov = _refresh_aps_after_mutation(
+        conn, factory=factory, horizon_days=14, preserve_frozen_from=before_ov
+    )
+    from backend.app.services import aps_urgent_ctp_service as _uctp
+
+    squeezed, proof_pack = _uctp.build_managed_wo_proof_pack(
+        conn,
+        before_ov=before_ov,
+        after_ov=after_ov,
+        new_mo_id=new_mo_id,
+        sku_id=str(created["sku_id"]),
+        qty=float(qty),
+        due_date=due_s,
+        kit_res=kit_res,
+    )
     return {
         **created,
         "is_urgent_insert": is_urgent_insert,
@@ -570,6 +564,7 @@ def create_work_order_managed(
         "shortage_detail": kit_res["shortage_detail"],
         "missing_materials": kit_res["missing_materials"],
         "squeezed_orders": squeezed,
+        "proof_pack": proof_pack,
         "overview": after_ov,
     }
 

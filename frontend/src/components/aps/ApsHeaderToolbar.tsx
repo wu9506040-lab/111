@@ -2,6 +2,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import { apiPost, fmtNum } from '../../api/client';
 import { LockIcon } from '../Icons';
 import { PlanVersionBar } from '../PlanVersionBar';
+import { ApsProofPackBanner } from './ApsProofPackBanner';
 import type { ApsOverviewV3, ImpactNotice, MesSyncResult } from './apsTypes';
 
 export interface ApsHeaderToolbarProps {
@@ -394,21 +395,9 @@ export function ApsHeaderToolbar({
         </div>
       )}
 
-      {/* 挤占/顺延影响提示横幅 */}
+      {/* 挤占/顺延影响 & 自证排产验算单横幅 */}
       {impactNotice && (
-        <div className="banner banner-warn v3-impact-alert" data-impact-notice="1">
-          <div>
-            <strong>⚠ {impactNotice.title}</strong>
-            <div className="v3-impact-list">
-              {impactNotice.items.slice(0, 5).map((it) => (
-                <span key={it.mo_id} className={`v3-impact-chip ${it.became_late ? 'is-late' : ''}`}>
-                  {it.mo_id} ({it.sku_name}): {it.detail}
-                </span>
-              ))}
-            </div>
-          </div>
-          <button type="button" className="btn btn-xs" onClick={onDismissImpactNotice}>知道了</button>
-        </div>
+        <ApsProofPackBanner notice={impactNotice} onDismiss={onDismissImpactNotice} />
       )}
 
       {/* Shadow Mode / MES 下发回执横幅 */}

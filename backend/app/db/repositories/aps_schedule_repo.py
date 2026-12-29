@@ -208,3 +208,62 @@ def replace_shortage_allocations_for_sku(
         )
         count += 1
     return count
+
+
+def anchor_frozen_schedule_locks(
+    conn: sqlite3.Connection,
+    items: Sequence[dict[str, Any]],
+) -> int:
+    """失效 active_aps_meta 以触发重排，但仅锚定已冻结已排产工单的原始槽位供 _load_frozen_locks 锁定原位。"""
+    import json
+
+    invalidate_active_schedule(conn, reason="anchor_frozen_locks")
+    seen: set[str] = set()
+    inserted = 0
+    sql = (
+        "INSERT INTO active_aps_schedule "
+        "(mo_id, sku_id, sku_name, category, line_code, line_name, factory_code, "
+        "plan_qty, plan_hours, setup_hours, setup_type, start_date, end_date, due_date, "
+        "status, on_time, is_frozen, rerouted_from, atp_unlocked, material_eta_date, item_json) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(mo_id) DO UPDATE SET "
+        "line_code=excluded.line_code, start_date=excluded.start_date, end_date=excluded.end_date, "
+        "status=excluded.status, is_frozen=excluded.is_frozen, item_json=excluded.item_json"
+    )
+    for it in items or ():
+        if not bool(it.get("is_frozen")) or str(it.get("status") or "") != "已排产":
+            continue
+        if it.get("start_day") is None or it.get("end_day") is None:
+            continue
+        mid = str(it.get("mo_id") or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        conn.execute(
+            sql,
+            (
+                mid,
+                str(it.get("sku_id") or ""),
+                str(it.get("sku_name") or ""),
+                str(it.get("category") or ""),
+                str(it.get("line_code") or ""),
+                str(it.get("line_name") or ""),
+                str(it.get("factory_code") or ""),
+                float(it.get("plan_qty") or 0.0),
+                float(it.get("plan_hours") or 0.0),
+                float(it.get("setup_hours") or 0.0),
+                str(it.get("setup_type") or ""),
+                str(it.get("start_date") or ""),
+                str(it.get("end_date") or ""),
+                str(it.get("due_date") or ""),
+                "已排产",
+                1 if it.get("on_time") else 0,
+                1,
+                str(it.get("rerouted_from") or ""),
+                1 if it.get("atp_unlocked") else 0,
+                str(it.get("material_eta_date") or ""),
+                json.dumps(it, ensure_ascii=False),
+            ),
+        )
+        inserted += 1
+    return inserted

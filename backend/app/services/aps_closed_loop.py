@@ -109,12 +109,22 @@ def _refresh_aps_after_mutation(
     *,
     plan_id: str = "方案C",
     horizon_days: int = 14,
+    preserve_frozen_from: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """统一清理 APS 生效缓存、递增写版本号并重算最新总览。"""
+    """统一清理 APS 生效缓存、递增写版本号并重算最新总览（可选保留冻结工单原槽位锚点）。"""
     from backend.app.services import aps
+    from backend.app.db.repositories.aps_schedule_repo import (
+        anchor_frozen_schedule_locks,
+        invalidate_active_schedule,
+    )
 
-    from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
-    invalidate_active_schedule(conn, reason="aps_closed_loop.py")
+    if preserve_frozen_from is not None:
+        anchor_frozen_schedule_locks(
+            conn,
+            ((preserve_frozen_from.get("active_plan") or {}).get("items") or []),
+        )
+    else:
+        invalidate_active_schedule(conn, reason="aps_closed_loop.py")
     bump_write_version(conn)
     return aps.get_aps_overview(conn, factory=factory, plan_id=plan_id, horizon_days=horizon_days)
 

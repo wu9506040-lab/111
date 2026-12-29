@@ -192,9 +192,127 @@ export interface MesSyncResult {
   message: string;
 }
 
+export interface ProofCheckItem {
+  code: string;
+  label: string;
+  passed: boolean;
+  severity: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface ProofInsertedMo {
+  mo_id: string;
+  sku_id: string;
+  sku_name: string;
+  line_code: string;
+  plan_qty: number;
+  start_date: string;
+  end_date: string;
+  due_date: string;
+  on_time: boolean;
+  kitting_status: string;
+}
+
+export interface ProofMovedMo {
+  mo_id: string;
+  sku_id: string;
+  sku_name: string;
+  from_line: string;
+  to_line: string;
+  from_start: string;
+  to_start: string;
+  from_end: string;
+  to_end: string;
+  due_date: string;
+  became_late: boolean;
+  reason: string;
+}
+
+export interface ProofCounterfactual {
+  option_id: string;
+  label: string;
+  selected: boolean;
+  cost_impact_yuan: number;
+  affected_orders: number;
+  due_impact: string;
+  conclusion: string;
+}
+
+export interface ProofShadowPrice {
+  bottleneck_line: string;
+  bottleneck_line_name: string;
+  gap_hours: number;
+  overtime_yuan_per_hour: number;
+  est_overtime_cost_yuan: number;
+  explanation: string;
+}
+
+export interface ProofKpiDelta {
+  otd_before: number;
+  otd_after: number;
+  otd_delta: number;
+  load_before: number;
+  load_after: number;
+  load_delta: number;
+  setup_before: number;
+  setup_after: number;
+  setup_delta: number;
+  late_jobs_before: number;
+  late_jobs_after: number;
+  total_jobs_before: number;
+  total_jobs_after: number;
+}
+
+export interface ScheduleProofPack {
+  mode: 'simulate' | 'commit';
+  verdict: 'feasible_verified' | 'feasible_with_risk' | 'infeasible_blocked';
+  verdict_label: string;
+  summary: string;
+  input_snapshot: {
+    sku_id: string;
+    sku_name: string;
+    qty: number;
+    due_date: string;
+    line_code: string;
+    line_name: string;
+    net_rate: number;
+    need_hours: number;
+    free_hours: number;
+    gap_hours: number;
+    compatible_alt_lines: Array<{
+      line_code: string;
+      line_name: string;
+      factory_code: string;
+      effective_rate: number;
+      est_hours: number;
+    }>;
+    active_downtimes: Array<{
+      id: number;
+      line_code: string;
+      down_type: string;
+      start_date: string;
+      end_date: string;
+      impact_h: number;
+      reason: string;
+    }>;
+    kitting_status: string;
+    shortage_detail: string;
+  };
+  before_after_diff: {
+    kpi_delta: ProofKpiDelta;
+    inserted_mos: ProofInsertedMo[];
+    moved_mos: ProofMovedMo[];
+    unchanged_frozen_count: number;
+  };
+  feasibility_certificate: ProofCheckItem[];
+  counterfactuals: ProofCounterfactual[];
+  shadow_price: ProofShadowPrice;
+}
+
 export interface ImpactNotice {
   title: string;
   items: { mo_id: string; sku_name: string; line_code?: string; detail: string; became_late?: boolean }[];
+  proofPack?: ScheduleProofPack;
 }
 
 export type JobTone = 'locked' | 'normal' | 'late' | 'overflow' | 'shortage' | 'sim';

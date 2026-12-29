@@ -48,22 +48,10 @@ from backend.app.services.aps_solver import (
     _day_index,
     _first_window_hit,
     _format_line_display,
-    _is_allergen_job,
-    _line_sort_key,
-    _load_changeover_min,
-    _load_constraints,
-    _load_frozen_locks,
-    _normalize_downtime_category,
-    _normalize_legacy_downtime_seeds,
-    _parse_exception_dates,
-    _parse_shift_hours,
-    _resolve_custom_start_date,
-    _resolve_setup_minutes,
-    _scope_matches_line,
-    _slot_fraction,
-    _snap_to_open_slot,
-    is_mo_frozen,
-    load_planning_cost_params,
+    _is_allergen_job, _is_job_frozen_locked, _line_sort_key, _load_changeover_min, _load_constraints,
+    _load_frozen_locks, _normalize_downtime_category, _normalize_legacy_downtime_seeds, _parse_exception_dates,
+    _parse_shift_hours, _resolve_custom_start_date, _resolve_freeze_flex_min_day, _resolve_frozen_lock_line,
+    _resolve_setup_minutes, _scope_matches_line, _slot_fraction, _snap_to_open_slot, is_mo_frozen, load_planning_cost_params,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -178,6 +166,7 @@ def _solve_single_plan(
     committed_sec_usage: dict[int, float] = defaultdict(float)
     committed_mold_slots: dict[str, list[tuple[int, float, int, float]]] = defaultdict(list)
     f_locks = frozen_locks or {}
+    flex_freeze_min_day = _resolve_freeze_flex_min_day(conn, f_locks, eff_freeze)
 
     eff_solver_mode = str(solver_mode or "heuristic").strip().lower()
     use_cpsat = (_op_enabled("op_cpsat_solver", False) if ops else False) or (eff_solver_mode == "cpsat")
@@ -192,7 +181,9 @@ def _solve_single_plan(
 
     by_line: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for wo in work_orders:
-        by_line[str(wo["line_code"])].append(dict(wo))
+        lc_eff = _resolve_frozen_lock_line(wo, eff_freeze, f_locks, lines)
+        d_wo = dict(wo); d_wo["line_code"] = lc_eff
+        by_line[lc_eff].append(d_wo)
 
     downtime_blocks: list[dict[str, Any]] = []
     week_end = week_start + timedelta(days=max_day)
@@ -371,7 +362,7 @@ def _solve_single_plan(
         freeze_broken_mos: set[str] = set()
         if eff_freeze:
             for j in ordered:
-                if int(j.get("is_frozen") or 0) == 1:
+                if _is_job_frozen_locked(j, eff_freeze, f_locks):
                     lk = f_locks.get(str(j["mo_id"]))
                     if lk and lk.get("line_code") == line_code and int(lk["end_day"]) <= max_day:
                         slot_t = (int(lk["start_day"]), float(lk["start_hour"]), int(lk["end_day"]), float(lk["end_hour"]))
@@ -397,7 +388,7 @@ def _solve_single_plan(
         stage1_pinned: list[dict[str, Any]] = []
         stage2_flex: list[dict[str, Any]] = []
         for j in ordered:
-            if eff_freeze and int(j.get("is_frozen") or 0) == 1:
+            if _is_job_frozen_locked(j, eff_freeze, f_locks):
                 stage1_frozen.append(j)
             elif str(j.get("pinned_start_date") or "").strip():
                 stage1_pinned.append(j)
@@ -528,6 +519,8 @@ def _solve_single_plan(
                     from_day = e_day
                     from_hour = 8.0 + max(0.0, min(h_per_day - 0.25, pinned_sh)) if pinned_sh is not None else 8.0
                 else:
+                    if stage_tag == "flex" and flex_freeze_min_day > 0 and int(j.get("supervisor_unfrozen") or 0) != 1:
+                        e_day = max(e_day, flex_freeze_min_day)
                     if stage_tag == "flex" and horizon_days >= 14 and due_idx >= 8 and int(j.get("is_frozen") or 0) == 0:
                         e_day = max(e_day, min(max_day - 1, due_idx - 3))
                     if e_day <= init_day:
@@ -1152,8 +1145,8 @@ def _solve_single_plan(
             else:
                 runnable.append(j)
 
-        frozen = [j for j in runnable if eff_freeze and int(j["is_frozen"]) == 1]
-        free = [j for j in runnable if not (eff_freeze and int(j["is_frozen"]) == 1)]
+        frozen = [j for j in runnable if _is_job_frozen_locked(j, eff_freeze, f_locks)]
+        free = [j for j in runnable if not _is_job_frozen_locked(j, eff_freeze, f_locks)]
 
         def _eff_sort_date(j: dict[str, Any]) -> str:
             # V6.1：两阶段引擎已在 Stage 1 独立锚定 pinned 工单，此处严格按真实承诺交期排序，避免手动拖拽扰乱灵活工单优先级

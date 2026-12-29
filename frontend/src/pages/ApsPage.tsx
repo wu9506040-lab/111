@@ -44,6 +44,7 @@ import type {
   PeggingTraceData,
   PlacedBlock,
   RegeneratePreview,
+  ScheduleProofPack,
 } from '../components/aps/apsTypes';
 import { ApsCapacitySettingsDrawer } from '../components/aps/ApsCapacitySettingsDrawer';
 import { ApsCompactKpiRibbon } from '../components/aps/ApsCompactKpiRibbon';
@@ -1171,22 +1172,22 @@ export default function ApsPage() {
         mo_id: string;
         sku_name: string;
         squeezed_orders: { mo_id: string; sku_name: string; line_code: string; from_date: string; to_date: string; became_late: boolean }[];
+        proof_pack?: ScheduleProofPack;
         overview: ApsOverviewV3;
       }>('/aps/work-orders/manage', { ...payload, factory, actor: currentUser.display_name });
       setData(res.overview);
       setCreateWoOpen(false);
       refreshAll();
       pushToast('ok', `已${payload.is_urgent_insert ? '急单插队' : '新增工单'} ${res.mo_id}（${res.sku_name} ${payload.qty} ${_uom}），影响 ${res.squeezed_orders.length} 笔工单`);
-      if (res.squeezed_orders.length) {
+      if (res.proof_pack || res.squeezed_orders.length) {
         setImpactNotice({
-          title: `急单插队 ${res.mo_id} 挤占了 ${res.squeezed_orders.length} 笔现有工单`,
+          title: `${payload.is_urgent_insert ? '急单插队' : '新增工单'} ${res.mo_id}（波及 ${res.squeezed_orders.length} 笔现有工单）`,
           items: res.squeezed_orders.map((s) => ({
-            mo_id: s.mo_id,
-            sku_name: s.sku_name,
-            line_code: s.line_code,
+            mo_id: s.mo_id, sku_name: s.sku_name, line_code: s.line_code,
             detail: `${s.from_date} → ${s.to_date}${s.became_late ? '（转为延期风险）' : ''}`,
             became_late: s.became_late,
           })),
+          proofPack: res.proof_pack,
         });
       }
     } catch (e: unknown) {

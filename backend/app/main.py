@@ -267,12 +267,20 @@ def _run_external_refresh_once() -> None:
 
 def _warmup_hot_caches() -> None:
     """启动后后台顺序预热核心只读缓存，避免首访并发击穿导致 30s+ 超时。"""
+    active_ver: str | None = None
+    try:
+        from backend.app.services import forecasting as _fc_warm
+
+        with db_read_session() as conn:
+            active_ver = _fc_warm._resolve_version(conn, None)
+    except Exception as exc:  # noqa: BLE001
+        _log_json("WARNING", "cache_warmup_version_error", error=str(exc))
     jobs: list[tuple[str, Any]] = [
         ("aps", lambda c: aps.get_aps_overview(c, factory="all", horizon_days=14)),
-        ("cockpit", lambda c: cockpit.get_cockpit_overview(c, version=None, factory="all", category="all", mode="adj", horizon_weeks=104)),
-        ("consensus_board", lambda c: consensus.get_consensus_board(c, version=None, factory="all")),
-        ("demand_scope", lambda c: consensus.get_scope(c, version=None, factory="all", horizon_weeks=52)),
-        ("sop_health", lambda c: sop.get_inventory_health_v3(c, version=None, factory="all", warehouse="all", category="all", horizon_weeks=8)),
+        ("cockpit", lambda c: cockpit.get_cockpit_overview(c, version=active_ver, factory="all", category="all", mode="adj", horizon_weeks=104)),
+        ("consensus_board", lambda c: consensus.get_consensus_board(c, version=active_ver, factory="all")),
+        ("demand_scope", lambda c: consensus.get_scope(c, version=active_ver, factory="all", horizon_weeks=52)),
+        ("sop_health", lambda c: sop.get_inventory_health_v3(c, version=active_ver, factory="all", warehouse="all", category="all", horizon_weeks=8)),
         ("notifications", lambda c: notifications.list_notifications(c, factory="all")),
     ]
     t0 = time.perf_counter()

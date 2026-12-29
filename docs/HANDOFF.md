@@ -5,6 +5,41 @@
 
 ---
 
+## 2026-12-29 · Wave 58–61 200 点深度审计四阶段全闭环（`9787886` → `7a64b1d`）
+
+- **权威基线**：`origin/main` **`7a64b1d`**（`7a64b1db8fad834a1ea3b403a80472d2931d1d01`），200/200 项深度审计全部闭环并附 4 组永久防回归门禁。
+- **四阶段提交链与核心交付**：
+  1. **Wave 58 · Phase 1（`9787886`，17 项 P0 紧急止血）**：
+     - 全仓禁裸 `PRAGMA table_info` / `PRAGMA query_only`，统一收口至 [adapter.py](file:///e:/new/backend/app/db/adapter.py) 兼容 PostgreSQL 16 `dict_row`；`consensus.py` 禁止运行期 `ALTER TABLE sop_consensus`；
+     - MRP QMS 质量隔离校验故障关闭（fail-closed，异常返回 `待QMS复核`，严禁静默放行齐套）；
+     - 迁移禁写 `local-auth`，全环境永久禁用 `local-auth` 弱口令后门；下线无过期 4 段旧令牌，改密/登出/禁用即时递增 `token_version` 吊销旧令牌；
+     - 全局 `/api/v1` 读鉴权门禁（`AUTH_ENFORCE_READ=1` / 生产态匿名 GET 返 `401`）；外部知识库桥接器 SSRF 防火墙与禁重定向；全量写路由禁采信请求体 `actor`；SQLite 分布式锁原子条件 UPSERT 且 fail-closed；
+     - 前端安全红线：禁全局快照兜底回滚、禁 `canAct` 空角色提权、禁硬注入 `/governance`、禁硬编码 `张厂长`。
+     - 永久门禁：[test_wave58_phase1_p0_security_and_pg16_gate.py](file:///e:/new/backend/tests/test_wave58_phase1_p0_security_and_pg16_gate.py)
+  2. **Wave 59 · Phase 2（`da4c8c9`，69 项 P1 核心加固）**：
+     - PG16 `STRING_AGG` 嵌套括号转译与安全 SQL 语句拆分器（兼容引号/注释/`$$`）；`tenant_context` 租户隔离缓存键；移除读接口偷写库（`cockpit.py`）；`capacity.py` 缺省 `peak_prebuild_weeks` 对齐 SSOT `6`；
+     - 清理死角色 `"计划主管"`；Agent 工具 ACL 在空角色下 fail-closed；64 位十六进制 HMAC 令牌；Excel/CSV 导出公式注入中和；SSRF 永远阻断云元数据 IP；`validate_upload_bytes` 拒收无扩展名文件；生产启动强制强随机 `PLATFORM_SECRET_KEY`（`>=32` 位）与脱敏 `/health`；`docker-compose.prod.yml` 移除 `ALLOW_DEMO_ROLE_SWITCH` 并强制密匙；
+     - 抽离 [card_builders.py](file:///e:/new/backend/app/agent/card_builders.py)，`orchestrator.py` 收敛至 `< 2,000` 行；
+     - 前端韧性与性能：`ErrorBoundary key={pathname}`、`apiStream` + `AbortController`、`_cacheEpoch` / `invalidateMutatedCache`、`downloadExportFile`、`ApsGanttSwimlanes` memo 与 `jobsByLine` 预索引、`apsPointerDrag` `trackRectCache`、弹窗 `role="dialog"` / `aria-modal` / `Escape` 与公共 `fmtNum` 去重。
+     - 永久门禁：[test_wave59_phase2_p1_hardening_gate.py](file:///e:/new/backend/tests/test_wave59_phase2_p1_hardening_gate.py)
+  3. **Wave 60 · Phase 3（`865c38f`，97 项 P2 架构消债与 UX 加固）**：
+     - `adapter.safe_ident` 严格标识符白名单校验、`close_all_pools` 优雅关闭连接池、`_WAL_INITIALIZED_DBS` 缓存；UUID 快照 ID + `snapshot_codec.py` gzip 压缩编解码；非食品行业包中性空非对称换线默认值；`master_repo` 切换 `safe_execute_optional`；
+     - HTTP 安全响应头（`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy`）、非法 `X-Request-ID` 清洗重生成、Prometheus `/metrics`（`smfg_http_requests_total`）、RFC 5987 `Content-Disposition` 消毒与幂等辅助函数；
+     - 线程安全 LLM 熔断锁与 Hooks 锁；`<untrusted_data>` 大小写无关标签中和；`embeddings.py` 以 `blake2b` 替代 `md5`；非 root `Dockerfile`（UID `10001`、优雅关机）与 `docker-compose.prod.yml` 资源/日志/内网隔离；
+     - 前端体验与无障碍：CSV 前导空白公式中和与延迟释放 ObjectURL、共享 `utils/lineCode.ts` (`compareLineCode`)、Toast 定时器清理、401 `smfg:auth-expired` 自动登出、`ModalShell` 焦点陷阱、`SlideDrawer` 引用计数堆叠、`AiSidebar` 多行 SSE 与稳定 `sendQuestionRef`、`ApsGanttTrackBlocks` memo 与键盘无障碍、统一 `--z-*` 层级 Token。
+     - 永久门禁：[test_wave60_phase3_p2_architecture_and_ux_gate.py](file:///e:/new/backend/tests/test_wave60_phase3_p2_architecture_and_ux_gate.py)
+  4. **Wave 61 · Phase 4（`7a64b1d`，17 项 P3 精细化收尾与多行业产品化）**：
+     - 统一 UTC+8 `adapter.cn_today()`（清零 `connection.py` 裸 `date.today()`）；`lot_lifecycle.py` 复用 SSOT `get_as_of_date_obj`；`translate_sql_for_pg` 仅在 `ALTER TABLE` 改写 `ADD COLUMN IF NOT EXISTS` 与 `ON CONFLICT DO NOTHING`；`_FAST_META` 升级 `OrderedDict` LRU 淘汰；移除 `migrations.py` 魔法值 `0.38` 毛利率启发式；
+     - 强化密码策略（禁复用原密码、生产态 `>=10` 位 + 字母数字 + 弱口令黑名单）；末位活跃「管理层」保护与禁停用自身账号；RBAC 审计写失败 warning 日志与 `_AUDIT_WRITE_FAILURES` 计数；`agno_harness._sanitize_context` 默认清理非显式 `sku_id`；
+     - 新增 AI 公共红线单一权威模板 [prompt_ssot.py](file:///e:/new/backend/app/agent/prompt_ssot.py)（`orchestrator.py` 与 `agno_harness.py` 共用，禁止分叉）；
+     - 前端全面多行业产品化去硬编码：`AiSidebar` 去除「六仓 / 12 条产线」、`ApsPage` 去除食品 `famOrder`、`ApsFoodEconDrawer` 接入 `useTerminology`、`ApsEnterpriseConstraintsPanel` 与 `globalSimHelpers` 接入动态 `useUnitConfig` / `baseUom`、`CtpEvaluatorModal` / `ApsCapacityModals` 移除硬编码演示 ID、`OnboardingWizardPage` 切换 `useAsOfDate()`。
+     - 永久门禁：[test_wave61_phase4_p3_final_polish_gate.py](file:///e:/new/backend/tests/test_wave61_phase4_p3_final_polish_gate.py)
+- **最新基线规模与验证结果（`7a64b1d`）**：
+  - 后端：**116** 个服务模块全量 `< 1,800` 行、**28** 个路由/Schema 模块全量 `≤ 549` 行、**61** 个测试文件 / **299 passed, 0 failed, 0 errors**。
+  - 前端：**93** 个 `.tsx` 文件（9 页面 + 模块化组件）、`0` `: any` / `as any` / `<any>`、`npx tsc --noEmit && npm run build` 0 报错（**743 modules**）。
+
+---
+
 ## 2026-12-28 · Wave 0–27 全栈工程治理、模块解耦与自动化架构棘轮闭环（`66b9962` → `c78333f`）
 
 - **完成阶段**：在 V7–V15 业务主闭环基础上，沿主干 `main` 连续完成 **27 个工程治理波次（Wave 0–27）**，建立覆盖后端分层、单写者数据访问、常量配置化、确定性内核、前端契约与体积、后端 API RBAC 安全与服务模块解耦的全栈自动化棘轮体系。

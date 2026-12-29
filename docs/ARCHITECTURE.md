@@ -1,18 +1,18 @@
-# 技术架构设计 · MTS 智能产销决策平台（Wave 57 收官架构基线）
+# 技术架构设计 · MTS 智能产销决策平台（Wave 61 收官架构基线 · `7a64b1d`）
 
 ## 1. 总体架构
 
-采用 **前后端分离 + 严格四层后端分层（`L0 core → L1 db.repositories → L2/L3 services → api/routers`）+ 双引擎统一数据中台（SQLite WAL / PostgreSQL 16）+ L0/L1/L2 分层共享策略中心 + 确定性有限产能排产/沙箱求解引擎 + 受控流式 AI Agent Harness** 架构。面向单厂私有化部署开箱即用，同时兼容多进程容器化 PostgreSQL 16 生产环境（演示企业：**东莞鼎峰食品有限公司**，3 工厂 `DG / FS / SZ`、12 产线 `L1–L12`、统一 `12h/天` 班制 `08:00–20:00`、`peak_prebuild_weeks = 6`）。
+采用 **前后端分离 + 严格 7 层后端单向依赖（`L0 config → L1 db → L2 core → L3 services → L4 agent → L5 api → L6 main`）+ 双引擎统一数据中台（SQLite WAL / PostgreSQL 16 + `tenant_context` 租户隔离）+ L0/L1/L2 分层共享策略中心 + 确定性有限产能排产/沙箱求解引擎 + 受控流式 AI Agent Harness（`prompt_ssot.py` 单一红线模板）** 架构。面向单厂私有化部署开箱即用，同时兼容多进程容器化 PostgreSQL 16 生产环境（演示企业：**东莞鼎峰食品有限公司**，3 工厂 `DG / FS / SZ`、12 产线 `L1–L12`、统一 `12h/天` 班制 `08:00–20:00`、`peak_prebuild_weeks = 6`）。
 
 ```mermaid
 flowchart TB
-  UI["React 18 + TypeScript + Vite + Recharts\n9 个页面 + 81 个模块化组件 (顶层组件全量 <850 行) | 0 any / 0 未匹配 API 契约 | 多因子事件篮子沙箱 + 流式 AI 助手"]
-  API["FastAPI REST & SSE API (/api/v1/*)\n22 个领域路由 + 4 schema 模块 (全量 ≤548 行) | 100% 写接口 RBAC (401/403) | 0 重复路由 | X-Trace-ID 链路日志"]
-  AGENT["受控 AI Agent Harness 层 (backend/app/agent/)\n流式编排 + 白名单无损工具台账 + 离线 local_fallback 对齐 + 数值/冻结红线验真门 + 溯源徽章"]
-  ENG["L2/L3 确定性计算与排程内核 (backend/app/services/, 114 模块, 全量 <1,800 行)\n纯计算核拆解: aps_solver_kernel / sop_drp_workbench / forecasting_models / demand_mrp_engine / aps_dispatch_sheet / aps_downtime\nL0/L1/L2 共享策略 | 三段时界与实单冲销 | 效期感知净算与多级防环 BOM | 14 天多工序 APS & CP-SAT | 隔离快照沙箱"]
-  REPO["L1 单写者仓储层 (backend/app/db/repositories/, 11 仓储)\n0 多写者表 | 统一事务边界与 SQL 方言隔离"]
-  CORE["L0 核心基础设施层 (backend/app/core/, 5 模块)\nhooks / ledger / llm_client / embeddings / utils"]
-  DB[("双引擎数据中台（SQLite WAL / PostgreSQL 16）\nSSOT 库存与需求 | planning_policies | work_orders & safety_stock_borrows | sandbox_sessions | operation_snapshots | audit_logs")]
+  UI["React 18 + TypeScript + Vite + Recharts\n93 个 .tsx 文件 (9 页面 + 模块化组件, 顶层组件全量 <900 行) | 0 any / 0 未匹配 API 契约 | 多行业动态单位/术语/基准日"]
+  API["FastAPI REST & SSE API (/api/v1/*)\n28 个路由/Schema 模块 (全量 ≤549 行) | 100% 写接口 RBAC + 全局读鉴权门禁 (AUTH_ENFORCE_READ) | 安全响应头 + /metrics"]
+  AGENT["受控 AI Agent Harness 层 (backend/app/agent/)\nprompt_ssot.py 单一红线 + card_builders.py | 流式编排 + fail-closed 工具 ACL + <untrusted_data> 隔离 + 默认 sku_id 净化"]
+  ENG["L3 确定性计算与排程内核 (backend/app/services/, 116 模块, 全量 <1,800 行)\n纯计算核拆解: aps_solver_kernel / sop_drp_workbench / forecasting_models / demand_mrp_engine / aps_dispatch_sheet / aps_downtime / snapshot_codec\nL0/L1/L2 共享策略 | 三段时界与实单冲销 | 效期感知净算与多级防环 BOM | 14 天多工序 APS & CP-SAT | 隔离快照沙箱"]
+  REPO["L1 数据与单写者仓储层 (backend/app/db/, 11 仓储 + adapter/cache/tenant_context/schema_guards/security)\n0 多写者表 | PG16/SQLite 双引擎方言适配 | LRU 缓存 + 租户隔离 | 强密码策略与 token_version 吊销"]
+  CORE["L2 核心基础设施层 (backend/app/core/)\nhooks / ledger / llm_client (SSRF 防火墙+熔断锁) / embeddings (blake2b) / utils / industry_packs (JSON)"]
+  DB[("双引擎数据中台（SQLite WAL / PostgreSQL 16）\nSSOT 库存与需求 | planning_policies | work_orders & safety_stock_borrows | sandbox_sessions | operation_snapshots (gzip) | audit_logs")]
 
   UI -->|HTTP JSON / SSE / XLSX| API
   API --> AGENT
@@ -27,29 +27,34 @@ flowchart TB
 
 ---
 
-## 2. 严格四层架构与自动化工程棘轮守卫（Wave 0–57）
+## 2. 严格 7 层架构与自动化工程棘轮守卫（Wave 0–61）
 
-为防止长期演进中的架构腐化、巨石膨胀与前后端契约漂移，仓库在 `backend/tests/` 与 `backend/tests/baselines/` 固化了 **8 组自动化架构与工程棘轮守卫**（CI / 本地 `pytest` 自动强制校验）：
+为防止长期演进中的架构腐化、巨石膨胀、安全回退与前后端契约漂移，仓库在 `backend/tests/` 与 `backend/tests/baselines/` 固化了 **9 组自动化架构、安全与工程棘轮守卫**（CI / 本地 `pytest` 自动强制校验，当前基线 **61 个测试文件 / 299 passed**）：
 
-1. **四层单向依赖 DAG 守卫（`test_v14_2_wp14_architecture_guard.py`）**：
-   - 强制层级顺序：`L0 core` → `L1 db.repositories` → `L2/L3 services` → `api/routers`；
-   - 严禁任何向上反向导入（如 `repositories` 导入 `services` 或 `core` 导入 `db`），严禁任何 `A <-> B` 循环依赖。
+1. **7 层单向依赖 DAG 守卫（`test_v14_2_wp14_architecture_guard.py`）**：
+   - 强制层级顺序：`L0 config → L1 db → L2 core → L3 services → L4 agent → L5 api → L6 main`；
+   - 严禁任何向上反向导入，严禁 `db`/`core`/`agent`/`api` 循环依赖，`max_scc <= 6`，严禁双向互引 `A <-> B`。
 2. **Wave 0 / Wave 16 后端纯净度三棘轮（`wave0_ratchet_baseline.json`）**：
    - **单写者表归属**：全库 `0` 张多写者表（已从 59 张收敛至 11 个领域仓储单点写入）；
    - **业务常量零硬编码**：`company_name`、`base_date_literal`、`factory_codes`、`sku_100x`、`food_categories` 全部 `0` 命中（`line_codes` 仅允许 `enterprise_kb_bridge.py` 中 21 处知识库权威分级 `L1~L4`，生产产线编码硬编码为 `0`）；
    - **确定性与异常显式化**：12 个核心计划服务（`aps.py`、`aps_cpsat.py`、`aps_solver.py`、`consensus.py`、`forecasting.py`、`sop.py`、`mrp_engine.py`、`inventory_truth.py`、`lot_lifecycle.py`、`safety_stock_engine.py`、`cockpit.py`、`ingestion.py`）保持 `0` 墙钟调用、`0` `random` 调用、`0` 静默 `except`。
-3. **Wave 17–56 前端工程与契约棘轮（`wave17_frontend_ratchet_baseline.json`）**：
+3. **Wave 17–61 前端工程与契约棘轮（`wave17_frontend_ratchet_baseline.json`）**：
    - `frontend/src` 严格 `0` 处 `: any` / `as any` / `<any>`，`0` 处未匹配后端路由的前端 API 调用；
-   - 新建页面上限 `≤ 1,200` 行，新建组件上限 `≤ 900` 行；9 个页面中 8 个 `< 2,000` 行（`ApsPage.tsx` 2,968、`DemandPage.tsx` 1,985、`ConfigCenterPage.tsx` 1,950、`CockpitPage.tsx` 1,843、`SopPage.tsx` 1,649、`InventoryKittingPage.tsx` 1,396），全部 10 个受控顶层组件 `< 850` 行（`GlobalSimBar.tsx` 835、`AutonomyBranchPanel.tsx` 795、`AiSidebar.tsx` 783、`ApsEnterpriseConstraintsPanel.tsx` 760、`ApsInterventionModals.tsx` 14 行 barrel）。
-4. **Wave 23–50 后端 API 安全与路由体积棘轮（`test_wave23_backend_api_security_and_router_ratchet.py`）**：
-   - 22 个按域拆分的路由模块（辅以 4 个 `*_schemas.py` 模型模块）全部收敛至 `≤ 548` 行（上限 `≤ 650` 行）；
-   - 100% 写接口强制挂载 `Depends(require_roles(...))`（未认证 `401`、越权 `403`），全局 `0` 重复路径注册。
-5. **Wave 24–53 后端服务体积棘轮（`wave24_backend_service_ratchet_baseline.json`）**：
-   - 新建服务模块上限 `≤ 1,800` 行，全站 114 个服务模块已 100% 收敛至 `< 1,800` 行且只降不升；
-   - 当前最大模块：`cockpit.py`（1,780 行）、`sandbox_engine.py`（1,765 行）、`aps.py`（1,754 行）、`weather.py`（1,734 行）、`food_factory_seed.py`（1,729 行）。
+   - 新建页面上限 `≤ 1,200` 行，新建组件上限 `≤ 900` 行；共 **93** 个 `.tsx` 文件（`ApsPage.tsx` 2,957、`DemandPage.tsx` 1,983、`ConfigCenterPage.tsx` 1,942、`CockpitPage.tsx` 1,843、`SopPage.tsx` 1,649、`InventoryKittingPage.tsx` 1,392，`MpsPage.tsx` 815、`DecisionCenterPage.tsx` 780、`OnboardingWizardPage.tsx` 415/416），全部 10 个受控顶层组件 `< 900` 行（`GlobalSimBar.tsx` 830、`WeatherCenterDrawer.tsx` 800、`AutonomyBranchPanel.tsx` 795、`OneScreenConfigHub.tsx` 787、`AiSidebar.tsx` 780、`ApsEnterpriseConstraintsPanel.tsx` 759/760、`ApsInterventionModals.tsx` 14 行 barrel）。
+4. **Wave 23–61 后端 API 安全与路由体积棘轮（`test_wave23_backend_api_security_and_router_ratchet.py`）**：
+   - **28** 个按域拆分的路由与 Schema 模块（位于 `backend/app/api/routers/`）全部收敛至 `≤ 549` 行（上限 `≤ 650` 行）；
+   - 100% 写接口强制挂载 `Depends(require_roles(...))`（未认证 `401`、越权 `403`），禁信请求体 `actor`，生产态/强制读鉴权态下业务 GET 匿名返 `401`，全局 `0` 重复路径注册。
+5. **Wave 24–61 后端服务体积棘轮（`wave24_backend_service_ratchet_baseline.json`）**：
+   - 新建服务模块上限 `≤ 1,800` 行，全站 **116** 个服务模块已 100% 收敛至 `< 1,800` 行且只降不升；
+   - 当前最大模块：`sandbox_engine.py`（1,765 行）、`aps.py`（1,753 行）、`cockpit.py`（1,735 行）、`food_factory_seed.py`（1,729 行）、`aps_enterprise_constraints.py`（1,723 行）、`aps_solver_kernel.py`（1,721 行）。
 6. **Wave 34 零硬编码齐套兜底守卫（`test_wave34_no_hardcoded_kitting_fallback.py`）**：严禁缺省/异常分支硬编码 `'齐套'`。
 7. **Wave 35 全后端零静默异常守卫（`test_wave35_no_silent_except_pass.py`）**：全后端 `0` 处静默 `except: pass` 吞异常。
 8. **Wave 36 前端 SSOT 红线守卫（`test_wave36_frontend_ssot_redlines.py`）**：严禁前端伪造 `on_hand` 库存兜底或脏口径毛利改名。
+9. **Wave 58–61 200 点审计四阶段永久门禁**：
+   - `test_wave58_phase1_p0_security_and_pg16_gate.py`（17 项 P0：PG16 兼容、QMS fail-closed、禁 `local-auth`/4 段令牌、全局读鉴权、SSRF、禁请求体 `actor`、前端 fail-closed）；
+   - `test_wave59_phase2_p1_hardening_gate.py`（69 项 P1：PG16 SQL 转译、`tenant_context` 隔离、Agent fail-closed ACL、64 位 HMAC、Excel 中和、`card_builders.py`、前端 `apiStream`/`AbortController`/memo）；
+   - `test_wave60_phase3_p2_architecture_and_ux_gate.py`（97 项 P2：`safe_ident`、gzip 快照、安全响应头、`/metrics`、线程锁、`blake2b`、非 root Docker、CSV 中和、焦距陷阱与无障碍）；
+   - `test_wave61_phase4_p3_final_polish_gate.py`（17 项 P3：`cn_today()`、LRU 缓存、强密码与末位管理员保护、`prompt_ssot.py`、默认 `sku_id` 净化、前端多行业去硬编码）。
 
 ---
 
@@ -93,6 +98,8 @@ flowchart TB
 
 ## 5. 受控流式 AI Agent Harness (`backend/app/agent/`)
 
+- **Prompt SSOT 与卡片拆解（Wave 59–61）**：公共系统红线统一维护在 [prompt_ssot.py](file:///e:/new/backend/app/agent/prompt_ssot.py)（`orchestrator.py` 与 `agno_harness.py` 共用，严禁分叉）；结构化卡片构建已独立为 `card_builders.py`（`orchestrator.py < 2,000` 行）；
+- **安全与权限边界**：工具 ACL 按角色 fail-closed（空角色严禁调用受限工具）、`<untrusted_data>` 大小写无关标签中和、`_sanitize_context` 在非显式选中时自动剥离跨页默认 `sku_id`；
 - **架构分工**：确定性引擎负责 100% 数值算账与排产，AI 专注业务诊断、脏数据排雷（`audit_preschedule_data`）、手工拖拽隐性规律挖掘（`detect_implicit_scheduling_rules`）、单品 360 溯源（`query_sku_360`）与沙箱方案预览；
 - **SSE 流式 + 结构化模板 + 点击溯源**：`POST /api/v1/agent/chat/stream` 实时推送中文查数进度 → 逐段回答 → 结构化卡片与点击直达的来源徽章；
 - **离线 `local_fallback` 全口径对齐**：无 API Key 或模型超时降级时，完整读取确定性工具真实字段，与页面真值 100% 一致，严格拦截写操作与冻结区篡改。
@@ -101,7 +108,7 @@ flowchart TB
 
 ## 6. 模块化 REST & SSE API 清单（`/api/v1` 前缀）
 
-后端 API 按业务域拆分为 **22 个独立路由模块**（辅以 4 个 `*_schemas.py` 请求模型模块，位于 `backend/app/api/routers/`，全量 `≤ 548` 行，共享依赖在 `_common.py`）：`agent`、`aps_calendar`、`aps_constraints`、`aps_core`、`aps_ops`、`autonomy`、`cleaning_factors`、`cockpit`、`config_center`、`config_core`、`connectors_jobs`、`decisions`、`demand`、`demand_events`、`enterprise`、`governance`、`inventory`、`master_data`、`profiles_ingestion`、`sandbox`、`simulation`、`sop`。
+后端 API 按业务域拆分为 **28 个独立路由与 Schema 模块**（位于 `backend/app/api/routers/`，全量 `≤ 549` 行，共享依赖在 `_common.py`），并内置安全响应头（`X-Content-Type-Options` / `X-Frame-Options` / `Referrer-Policy`）、清洗后的 `X-Request-ID`、Prometheus `/metrics` 监控端点与 `AUTH_ENFORCE_READ` 全局读鉴权门禁。
 
 核心代表接口：
 - **鉴权与上下文（`enterprise` / `config_core`）**：`POST /api/v1/auth/login`、`POST /api/v1/auth/switch`、`GET /api/v1/auth/me`、`GET /api/v1/meta/context`

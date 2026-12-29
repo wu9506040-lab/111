@@ -225,7 +225,8 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
             ("U-SCHED", "scheduler", "王磊（排程主管）", "排程主管"),
         ]
         for uid, uname, dname, role in default_users:
-            if not conn.execute("SELECT 1 FROM local_users WHERE user_id = ?", (uid,)).fetchone():
+            existing = conn.execute("SELECT password_hash FROM local_users WHERE user_id = ?", (uid,)).fetchone()
+            if not existing:
                 _salt = secrets.token_hex(16)
                 _digest = hashlib.pbkdf2_hmac("sha256", _seed_pw.encode("utf-8"), _salt.encode("utf-8"), 100000).hex()
                 pw_hash = f"pbkdf2_sha256${_salt}${_digest}"
@@ -239,6 +240,22 @@ def run_migrations(conn: sqlite3.Connection) -> list[str]:
                         "INSERT INTO local_users (user_id, username, display_name, role, password_hash, is_active, created_at) VALUES (?,?,?,?,?,1,'2026-12-09')",
                         (uid, uname, dname, role, pw_hash),
                     )
+            else:
+                stored_pw = str(existing["password_hash"] or "").strip()
+                if not stored_pw.startswith(("pbkdf2_sha256$", "pbkdf2_v2:", "pbkdf2:")):
+                    _salt = secrets.token_hex(16)
+                    _digest = hashlib.pbkdf2_hmac("sha256", _seed_pw.encode("utf-8"), _salt.encode("utf-8"), 100000).hex()
+                    pw_hash = f"pbkdf2_sha256${_salt}${_digest}"
+                    if _has_mcp:
+                        conn.execute(
+                            "UPDATE local_users SET password_hash = ?, must_change_password = 1 WHERE user_id = ?",
+                            (pw_hash, uid),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE local_users SET password_hash = ? WHERE user_id = ?",
+                            (pw_hash, uid),
+                        )
     # 初始化可配置的加班与成本核算参数（可由配置页或企业知识库规则文档自动覆盖，消除 S&OP/APS 硬编码冲突）
     default_constraints = [
         ("允许周末加班", "软约束", 1.0, "开关", "控制 APS 在开启加班时是否允许非工作日排产（1=允许，0=禁止）", 1, 1, "支持由企业制度文档自动覆写"),

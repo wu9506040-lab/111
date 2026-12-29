@@ -10,6 +10,36 @@ const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smart-mfg-ui-tests-'));
 
 const tscBin = path.join(rootDir, 'node_modules', 'typescript', 'bin', 'tsc');
 
+function patchRelativeEsmSpecifiers(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      patchRelativeEsmSpecifiers(fullPath);
+      continue;
+    }
+    if (!entry.name.endsWith('.js')) continue;
+    const orig = fs.readFileSync(fullPath, 'utf8');
+    const rewriteSpec = (match, prefix, quote, spec, suffix = '') => {
+      if (!spec.startsWith('./') && !spec.startsWith('../')) return match;
+      if (/\.(?:js|mjs|cjs|json)$/.test(spec)) return match;
+      const base = path.resolve(path.dirname(fullPath), spec);
+      if (fs.existsSync(`${base}.js`)) {
+        return `${prefix}${quote}${spec}.js${quote}${suffix}`;
+      }
+      if (fs.existsSync(path.join(base, 'index.js'))) {
+        return `${prefix}${quote}${spec}/index.js${quote}${suffix}`;
+      }
+      return match;
+    };
+    const next = orig
+      .replace(/(\bfrom\s+)(['"])([^'"]+)\2/g, (m, p, q, s) => rewriteSpec(m, p, q, s))
+      .replace(/(\bimport\s*\(\s*)(['"])([^'"]+)\2(\s*\))/g, (m, p, q, s, sf) => rewriteSpec(m, p, q, s, sf));
+    if (next !== orig) {
+      fs.writeFileSync(fullPath, next, 'utf8');
+    }
+  }
+}
+
 try {
   // Compile utility modules to ESM JS in temp dir
   execFileSync(
@@ -54,6 +84,9 @@ try {
     ],
     { cwd: rootDir, stdio: 'inherit' },
   );
+
+  // Patch extensionless relative specifiers emitted by tsc bundler mode for Node native ESM
+  patchRelativeEsmSpecifiers(outDir);
 
   // Mark compiled temp folder as ESM so Node imports .js files natively
   fs.writeFileSync(path.join(outDir, 'package.json'), JSON.stringify({ type: 'module' }));

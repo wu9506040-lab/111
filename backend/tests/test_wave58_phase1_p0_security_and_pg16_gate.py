@@ -121,6 +121,58 @@ def test_p0_007_071_no_local_auth_weak_password_backdoor(monkeypatch: pytest.Mon
         assert security.verify_password("local-auth", "local-auth") is False
 
 
+def test_p0_007_legacy_unhashed_dev_users_auto_upgraded_on_migration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """非生产环境下，存量未哈希占位符账号自动升级为随机盐 PBKDF2 且保持幂等，生产环境不改写。"""
+    from backend.app.db import migrations
+
+    db_file = tmp_path / "mig_upgrade.db"
+    monkeypatch.setenv("PLATFORM_DB_PATH", str(db_file))
+    connection.init_db()
+    conn = sqlite3.connect(str(db_file))
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO local_users (user_id, username, display_name, role, password_hash, is_active, created_at) "
+            "VALUES ('U-ADMIN', 'admin', '张厂长', '管理层', 'local-auth', 1, '2026-12-09')"
+        )
+        conn.commit()
+
+        monkeypatch.setenv("PLATFORM_ENV", "development")
+        monkeypatch.setenv("PLATFORM_DEMO_SEED_PASSWORD", "UpgradePass#2026")
+        migrations.run_migrations(conn)
+        conn.commit()
+
+        row = conn.execute(
+            "SELECT password_hash, must_change_password FROM local_users WHERE user_id = 'U-ADMIN'"
+        ).fetchone()
+        assert row is not None
+        new_hash = str(row["password_hash"])
+        assert new_hash.startswith("pbkdf2_sha256$")
+        assert int(row["must_change_password"]) == 1
+        assert security.verify_password("UpgradePass#2026", new_hash) is True
+        assert security.verify_password("123456", new_hash) is False
+
+        # 幂等：已为有效 PBKDF2 哈希时不再被覆盖
+        monkeypatch.setenv("PLATFORM_DEMO_SEED_PASSWORD", "AnotherPass#2026")
+        migrations.run_migrations(conn)
+        conn.commit()
+        row2 = conn.execute("SELECT password_hash FROM local_users WHERE user_id = 'U-ADMIN'").fetchone()
+        assert str(row2["password_hash"]) == new_hash
+
+        # 生产环境不自动改写存量账号密码占位符
+        conn.execute("UPDATE local_users SET password_hash = 'local-auth' WHERE user_id = 'U-ADMIN'")
+        conn.commit()
+        monkeypatch.setenv("PLATFORM_ENV", "production")
+        migrations.run_migrations(conn)
+        conn.commit()
+        row3 = conn.execute("SELECT password_hash FROM local_users WHERE user_id = 'U-ADMIN'").fetchone()
+        assert str(row3["password_hash"]) == "local-auth"
+    finally:
+        conn.close()
+
+
 def test_p0_008_distributed_lock_atomic_and_fail_closed() -> None:
     """#008: SQLite 分布式锁必须原子互斥，异常时 fail-closed 返回 False。"""
     con = sqlite3.connect(":memory:")

@@ -1277,7 +1277,7 @@ export default function CockpitPage() {
           )}
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
-              <ComposedChart data={chartDataPoints} margin={{ top: 24, right: 16, left: 6, bottom: 8 }}>
+              <ComposedChart data={chartDataPoints} margin={{ top: 38, right: 16, left: 6, bottom: 8 }}>
                 <defs>
                   <linearGradient id="cockpitCiGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#6366f1" stopOpacity={0.22} />
@@ -1512,7 +1512,7 @@ export default function CockpitPage() {
                 )}
               </ComposedChart>
             ) : (
-              <ComposedChart data={inventoryPoints} margin={{ top: 26, right: 16, left: 12, bottom: 8 }}>
+              <ComposedChart data={inventoryPoints} margin={{ top: 38, right: 16, left: 12, bottom: 8 }}>
                 {firstInvForecast && lastInvForecast && (
                   <ReferenceArea
                     yAxisId="left"

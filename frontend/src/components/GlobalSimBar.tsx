@@ -45,7 +45,7 @@ export default function GlobalSimBar() {
   const [cardDemandCat, setCardDemandCat] = useState<string>('全品类');
   const [cardDemandPct, setCardDemandPct] = useState<number>(20);
   const [cardDemandWeeks, setCardDemandWeeks] = useState<number>(4);
-  const [cardCapLine, setCardCapLine] = useState<string>('L1');
+  const [cardCapLine, setCardCapLine] = useState<string>('');
   const [cardCapType, setCardCapType] = useState<'down' | 'overtime'>('down');
   const [cardCapHours, setCardCapHours] = useState<number>(6);
   const [cardSupplyDays, setCardSupplyDays] = useState<number>(5);

@@ -318,9 +318,9 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
     for f in NEW_FACTORIES:
         conn.execute(
             """
-            INSERT OR IGNORE INTO factories
+            INSERT INTO factories
             (factory_code, factory_name, location, lines_text, planner, timezone, status)
-            VALUES (?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
             """,
             f,
         )
@@ -336,11 +336,11 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
     for ln in NEW_LINES:
         conn.execute(
             """
-            INSERT OR IGNORE INTO production_lines
+            INSERT INTO production_lines
             (line_code, line_name, factory_code, category, shift_text, workdays_per_wk,
              hours_per_day, weekly_hours, std_rate, eff_ratio, net_rate, changeover_min,
              status, notes)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
             """,
             ln,
         )
@@ -353,18 +353,18 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
     for wh in NEW_WAREHOUSES:
         conn.execute(
             """
-            INSERT OR IGNORE INTO warehouses
+            INSERT INTO warehouses
             (warehouse_code, warehouse_name, role, region, capacity_cases, freight_per_truck, cases_per_truck, is_active)
-            VALUES (?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
             """,
             wh,
         )
     for fr in NEW_FREIGHT:
         conn.execute(
             """
-            INSERT OR IGNORE INTO freight_matrix
+            INSERT INTO freight_matrix
             (from_warehouse_code, to_warehouse_code, freight_per_truck, cases_per_truck, lead_time_days, unit_freight_yuan)
-            VALUES (?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING
             """,
             fr,
         )
@@ -374,9 +374,9 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
         mid, mname, mtype, unit, sup, lt, ss, moq, on_hand, in_transit, eta = m
         conn.execute(
             """
-            INSERT OR IGNORE INTO materials
+            INSERT INTO materials
             (material_id, material_name, unit, supplier, lead_time_days, safety_stock, moq, notes)
-            VALUES (?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
             """,
             (mid, mname, unit, sup, lt, ss, moq, f"v14中型厂标准{mtype}"),
         )
@@ -384,11 +384,11 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
         status = "缺口预警" if (on_hand < ss * 0.85) else ("在途补齐" if in_transit > 0 else "充足")
         conn.execute(
             """
-            INSERT OR IGNORE INTO material_inventory
+            INSERT INTO material_inventory
             (material_id, material_name, material_type, unit, on_hand, safety_stock, in_transit,
              eta_date, lead_time_days, supplier, plan_week_demand, plan_week_gap, status,
              jan_gross_demand, jan_net_gap, time_risk, min_shelf_life_days, notes, moq)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
             """,
             (
                 mid, mname, mtype, unit, on_hand, ss, in_transit, eta, lt, sup,
@@ -426,12 +426,12 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
         cost = round(price * 0.64, 2)
         conn.execute(
             """
-            INSERT OR IGNORE INTO skus
+            INSERT INTO skus
             (sku_id, sku_name, brand, category, main_channel, second_channel, main_channel_share,
              main_line, factory_code, unit, shelf_life_days, launch_date, demand_class, owner,
              status, seasonality_amp, confidence_band, notes, unit_price, unit_cost, carton_qty,
              gross_margin, pallet_qty)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
             """,
             (
                 sid, sname, "小智蜂食品", cat, ch1, ch2, 0.68, line_c, fac, "箱", sl,
@@ -455,11 +455,11 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
         wape_e = round(max(6.2, wape_b - 3.6), 1)
         conn.execute(
             """
-            INSERT OR IGNORE INTO sku_model_selection
+            INSERT INTO sku_model_selection
             (sku_id, sku_name, selected_model, wape_baseline, wape_with_events, fva, mae,
              runner_up_model, runner_up_wape, selection_reason, history_weeks,
              bias_baseline, bias_with_events, degrade_note, notes)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
             """,
             (
                 sid, sname, sel_model, wape_b, wape_e, round(wape_b - wape_e, 1),
@@ -475,9 +475,9 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
                 mtype = mat_type_map.get(mid, "原料")
                 conn.execute(
                     """
-                    INSERT OR IGNORE INTO bom_items
+                    INSERT INTO bom_items
                     (sku_id, sku_name, material_id, material_name, unit, usage_per_unit, scrap_rate, notes, parent_code, child_type, stage_name)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
                     """,
                     (sid, sname, mid, mname, munit, usage, 0.015, "v14中型厂标准BOM", "", mtype, "主线装配"),
                 )
@@ -497,9 +497,9 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
         inv_status = "不足1周" if cov_wk < 1.0 else ("偏高积压" if cov_wk > 4.0 else "健康")
         conn.execute(
             """
-            INSERT OR IGNORE INTO finished_goods_inventory
+            INSERT INTO finished_goods_inventory
             (sku_id, sku_name, on_hand, in_transit, safety_stock, avg_wk_demand, coverage_weeks, min_shelf_life_days, status, notes)
-            VALUES (?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
             """,
             (sid, sname, on_hand_total, in_transit_total, ss_total, avg_wk, round(cov_wk, 2), min_sl, inv_status, ""),
         )
@@ -511,16 +511,16 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
             w_ss = round(ss_total * wh_share, 0)
             conn.execute(
                 """
-                INSERT OR IGNORE INTO sku_warehouse_split (sku_id, warehouse_code, warehouse_name, share)
-                VALUES (?,?,?,?)
+                INSERT INTO sku_warehouse_split (sku_id, warehouse_code, warehouse_name, share)
+                VALUES (?,?,?,?) ON CONFLICT DO NOTHING
                 """,
                 (sid, wh_code, wh_name, wh_share),
             )
             conn.execute(
                 """
-                INSERT OR IGNORE INTO warehouse_sku_stock
+                INSERT INTO warehouse_sku_stock
                 (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days)
-                VALUES (?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
                 """,
                 (wh_code, sid, w_oh, w_it, w_ss, round(avg_wk * wh_share, 1), min_sl, sl),
             )
@@ -555,14 +555,14 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
                 sl_days = int(r[4] or 180)
                 for wh_code, wh_name, wh_share in [("WH-WH", "武汉华中仓", 0.12), ("WH-CD", "成都西南仓", 0.10), ("WH-SY", "沈阳东北仓", 0.08)]:
                     conn.execute(
-                        "INSERT OR IGNORE INTO sku_warehouse_split (sku_id, warehouse_code, warehouse_name, share) VALUES (?,?,?,?)",
+                        "INSERT INTO sku_warehouse_split (sku_id, warehouse_code, warehouse_name, share) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
                         (sid, wh_code, wh_name, wh_share),
                     )
                     conn.execute(
                         """
-                        INSERT OR IGNORE INTO warehouse_sku_stock
+                        INSERT INTO warehouse_sku_stock
                         (warehouse_code, sku_id, on_hand, in_transit, safety_stock, avg_wk_demand, min_shelf_life_days, total_shelf_life_days)
-                        VALUES (?,?,?,?,?,?,?,?)
+                        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
                         """,
                         (wh_code, sid, round(oh * wh_share, 0), round(it * wh_share, 0), round(ss * wh_share, 0), round(awd * wh_share, 1), msl, sl_days),
                     )
@@ -807,11 +807,11 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
             short_det = "年货烫金彩箱/开心果仁在途，预计D6到料解锁" if is_short else ""
             conn.execute(
                 """
-                INSERT OR IGNORE INTO work_orders
+                INSERT INTO work_orders
                 (mo_id, sku_id, sku_name, line_code, line_name, factory_code, plan_qty, plan_hours,
                  setup_hours, net_rate, due_date, priority, is_frozen, kitting_status, shortage_detail,
                  mat_demand_total, mat_gap_total, max_gap_ratio, freeze_note, notes)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
                 """,
                 (
                     mo_id, sid, sname, lc, l_name, fac, plan_q, plan_h, 0.35, net_r, due_d, prio, 0,
@@ -826,10 +826,10 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
                 so_seq += 1
                 conn.execute(
                     """
-                    INSERT OR IGNORE INTO sales_orders
+                    INSERT INTO sales_orders
                     (order_id, customer, channel, sku_id, sku_name, qty, unit, order_date, due_date,
                      priority, order_type, status, linked_mo, notes, shipped_qty, shipped_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
                     """,
                     (
                         so_id, cust, ch, sid, sname, round(plan_q * 0.72, 0), "箱",
@@ -847,8 +847,8 @@ def ensure_v14_medium_factory_scale(conn: sqlite3.Connection) -> dict[str, Any]:
     ]:
         conn.execute(
             """
-            INSERT OR IGNORE INTO shifts_calendar (item_type, name, scope, time_span, overtime_ok, status, notes)
-            VALUES (?,?,?,?,?,?,?)
+            INSERT INTO shifts_calendar (item_type, name, scope, time_span, overtime_ok, status, notes)
+            VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
             """,
             sh,
         )

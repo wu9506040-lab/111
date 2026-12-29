@@ -979,7 +979,7 @@ def _ensure_v3_phase3_schema(conn: Any) -> None:
             """
             UPDATE skus
             SET gross_margin = ROUND((unit_price - unit_cost) / unit_price, 4)
-            WHERE unit_price > 0 AND unit_cost > 0 AND (gross_margin <= 0 OR ABS(gross_margin - 0.38) < 1e-6)
+            WHERE unit_price > 0 AND unit_cost > 0 AND (gross_margin IS NULL OR gross_margin <= 0)
             """
         )
         conn.execute(

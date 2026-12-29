@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.app.config import get_settings
-from backend.app.db.adapter import get_dialect, is_pg_dsn, now_iso, open_pg_connection
+from backend.app.db.adapter import cn_today, get_dialect, is_pg_dsn, now_iso, open_pg_connection
 import logging
 _LOG = logging.getLogger(__name__)
 
@@ -145,16 +145,16 @@ def get_as_of_date(conn: Any, fallback: str | None = None) -> str:
     env_d = get_settings().default_as_of_date
     if env_d:
         return env_d
-    return date.today().isoformat()
+    return cn_today().isoformat()
 
 
 def get_as_of_date_obj(conn: Any, fallback: str | None = None) -> date:
-    """全站唯一计划基准日 date 对象读取函数（统一消除核心引擎内散落的 date.today()）。"""
+    """全站唯一计划基准日 date 对象读取函数（统一消除核心引擎内散落的 cn_today()）。"""
     raw = get_as_of_date(conn, fallback=fallback)[:10]
     try:
         return date.fromisoformat(raw)
     except ValueError:
-        return date.today()
+        return cn_today()
 
 
 def resolve_plan_week_start(conn: Any) -> date:
@@ -163,7 +163,7 @@ def resolve_plan_week_start(conn: Any) -> date:
     try:
         d = date.fromisoformat(str(raw)[:10])
     except ValueError:
-        d = date.today()
+        d = cn_today()
     return d - timedelta(days=d.weekday())
 
 

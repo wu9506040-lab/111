@@ -305,7 +305,8 @@ def run_rolling_horizon_pk(
     try:
         base_dt = date.fromisoformat(as_of_str[:10])
     except Exception:
-        base_dt = date.today()
+        from backend.app.db.adapter import cn_today
+        base_dt = cn_today()
     sorted_weeks = sorted(fc_by_week_sku.keys())
     future_weeks = [w for w in sorted_weeks if w >= base_dt.isoformat()][:wks]
     if len(future_weeks) < wks:

@@ -30,7 +30,7 @@ def ensure_material_placeholder(
     lead_time_days: int = 7,
 ) -> None:
     conn.execute(
-        "INSERT OR IGNORE INTO materials (material_id, material_name, unit, supplier, lead_time_days) VALUES (?,?,?,?,?)",
+        "INSERT INTO materials (material_id, material_name, unit, supplier, lead_time_days) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING",
         (str(material_id), str(material_name), str(unit), str(supplier), int(lead_time_days)),
     )
 
@@ -388,9 +388,9 @@ def insert_routing_op_if_absent(
 ) -> None:
     conn.execute(
         """
-        INSERT OR IGNORE INTO routing_operations
+        INSERT INTO routing_operations
         (sku_id, op_seq, op_name, line_code, std_rate, wait_after_hours, notes)
-        VALUES (?,?,?,?,?,?,?)
+        VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
         """,
         (str(sku_id), int(op_seq), str(op_name), str(line_code), float(std_rate), float(wait_after_hours), str(notes)),
     )
@@ -531,9 +531,9 @@ def insert_sku_changeover_if_absent(
 ) -> None:
     conn.execute(
         """
-        INSERT OR IGNORE INTO sku_changeover_matrix
+        INSERT INTO sku_changeover_matrix
         (line_code, from_tag, to_tag, duration_min, needs_cip, notes)
-        VALUES (?,?,?,?,?,?)
+        VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING
         """,
         (str(line_code), str(from_tag), str(to_tag), float(duration_min), int(needs_cip), str(notes)),
     )
@@ -586,9 +586,9 @@ def insert_material_alternate_ignore(
 ) -> None:
     conn.execute(
         """
-        INSERT OR IGNORE INTO material_alternates
+        INSERT INTO material_alternates
         (material_id, alt_material_id, alt_material_name, supplier, available_qty, unit, conversion_ratio, cost_delta_pct, is_enabled, approved_by, updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
         """,
         (
             str(material_id), str(alt_material_id), str(alt_material_name), str(supplier),

@@ -316,7 +316,8 @@ def ensure_feature_registry_table(conn: sqlite3.Connection) -> None:
         str(r["feature_key"])
         for r in conn.execute("SELECT feature_key FROM planning_feature_registry").fetchall()
     }
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    from backend.app.db.adapter import now_iso as _now_iso
+    now_str = _now_iso()[:19].replace("T", " ")
     inserted = False
     for f in DEFAULT_FEATURES:
         if f["feature_key"] not in existing:

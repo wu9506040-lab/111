@@ -359,21 +359,10 @@ export default function ApsPage() {
   }, [draggedJobObj, effectiveData]);
   const linesOrderedForGantt = useMemo(() => {
     if (!groupByProcess) return displayedLines;
-    const famOrder = ['糕点', '烘焙', '礼盒', '饮料', '糖果', '零食', '坚果', '冲调', '轻食'];
-    const famOf = (cat: string) => {
-      const c = String(cat || '综合');
-      const idx = famOrder.findIndex((f) => c.includes(f));
-      return idx >= 0 ? famOrder[idx] : c;
-    };
     return [...displayedLines].sort((a, b) => {
-      const fa = famOf(a.category || a.line_name);
-      const fb = famOf(b.category || b.line_name);
-      if (fa !== fb) {
-        const ia = famOrder.indexOf(fa);
-        const ib = famOrder.indexOf(fb);
-        if (ia >= 0 && ib >= 0) return ia - ib;
-        return fa.localeCompare(fb, 'zh-CN');
-      }
+      const fa = String(a.category || a.line_name || '综合');
+      const fb = String(b.category || b.line_name || '综合');
+      if (fa !== fb) return fa.localeCompare(fb, 'zh-CN');
       return compareLineCode(a.line_code, b.line_code);
     });
   }, [displayedLines, groupByProcess]);

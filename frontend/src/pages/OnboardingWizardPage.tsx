@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiGet, apiPost, isAbortError } from '../api/client';
-import { useAppContext } from '../store/AppContext';
+import { useAppContext, useAsOfDate } from '../store/AppContext';
 
 interface PackOption {
   pack_id: string;
@@ -70,7 +70,8 @@ export default function OnboardingWizardPage() {
   const [busy, setBusy] = useState(false);
 
   const [enterpriseName, setEnterpriseName] = useState('');
-  const [asOfDate, setAsOfDate] = useState('2027-01-04');
+  const defaultAsOf = useAsOfDate();
+  const [asOfDate, setAsOfDate] = useState(defaultAsOf);
   const [packId, setPackId] = useState('discrete_mfg');
   const [baseUom, setBaseUom] = useState('件');
   const [cipMinutes, setCipMinutes] = useState(0);

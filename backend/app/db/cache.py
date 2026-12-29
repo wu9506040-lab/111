@@ -18,7 +18,7 @@ _LOCK = threading.RLock()
 _LOCAL_WRITE_VERSION = 1
 # value = (expire_monotonic, kind, payload) where kind is "json" | "obj"
 _STORE: OrderedDict[tuple[Any, ...], tuple[float, str, Any]] = OrderedDict()
-_FAST_META: dict[tuple[Any, ...], tuple[float, Any]] = {}
+_FAST_META: OrderedDict[tuple[Any, ...], tuple[float, Any]] = OrderedDict()
 _CONN_DB_KEYS: dict[int, str] = {}
 _MAX_ENTRIES = 256
 _STATS = {"hits": 0, "misses": 0, "bypasses": 0, "backend": "memory"}
@@ -203,6 +203,7 @@ def cached_fast(
     with _LOCK:
         hit = _FAST_META.get(ck)
         if hit is not None and hit[0] > now:
+            _FAST_META.move_to_end(ck)
             _STATS["hits"] += 1
             kind, payload = hit[1], hit[2]
             return payload if kind == "imm" else _thaw_value(kind, payload)
@@ -213,9 +214,10 @@ def cached_fast(
         fkind, fpayload = _freeze_value(val)
     with _LOCK:
         if ver >= _LOCAL_WRITE_VERSION:
-            if len(_FAST_META) > 512:
-                _FAST_META.clear()
             _FAST_META[ck] = (now + ttl_sec, fkind, fpayload)
+            _FAST_META.move_to_end(ck)
+            while len(_FAST_META) > 512:
+                _FAST_META.popitem(last=False)
     return val
 
 

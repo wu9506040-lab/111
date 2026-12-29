@@ -421,7 +421,7 @@ export function AddBackupLineModal({
   }) => void;
 }) {
   const { meta } = useAppContext();
-  const [lineName, setLineName] = useState('L7 备用高速包装线');
+  const [lineName, setLineName] = useState('');
   const [factoryCode, setFactoryCode] = useState('DG');
   const [category, setCategory] = useState('通用');
   const [hoursPerDay, setHoursPerDay] = useState(8);
@@ -544,7 +544,7 @@ export function CreateDowntimeModal({
   const todayDate = dayLabels[0]?.date || asOfDate;
   const defaultFutureDate = dayLabels[4]?.date || todayDate;
   const [eventCat, setEventCat] = useState<'PM' | 'BD' | 'PdM'>('PM');
-  const [lineCode, setLineCode] = useState(lines[0]?.line_code || 'L1');
+  const [lineCode, setLineCode] = useState(lines[0]?.line_code || '');
   const [downType, setDownType] = useState('计划检修');
   const [startDate, setStartDate] = useState(defaultFutureDate);
   const [impactH, setImpactH] = useState(4);

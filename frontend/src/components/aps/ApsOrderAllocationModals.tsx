@@ -37,7 +37,7 @@ export function CreateWoModal({
   }) => void;
 }) {
   const [skuId, setSkuId] = useState(skus[0]?.sku_id || '');
-  const [lineCode, setLineCode] = useState(skus[0]?.main_line || lines[0]?.line_code || 'L1');
+  const [lineCode, setLineCode] = useState(skus[0]?.main_line || lines[0]?.line_code || '');
   const [qty, setQty] = useState(600);
   const [dueDate, setDueDate] = useState(dayLabels[5]?.date || dayLabels[0]?.date || '');
   const [priority, setPriority] = useState('急');

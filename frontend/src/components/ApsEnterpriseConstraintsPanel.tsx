@@ -1,7 +1,7 @@
+import { useUnitConfig } from '../store/AppContext';
 import { useCallback, useEffect, useState } from 'react';
 import { apiGet, apiPost } from '../api/client';
 import { useTerminology } from '../store/AppContext';
-
 import {
   getErrMsg,
   type ApsEnterpriseConstraintsProps as Props,
@@ -11,7 +11,6 @@ import {
   type MttrProfile,
   type TabKey,
 } from './aps/apsEnterpriseConstraintsTypes';
-
 export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, onMutated }: Props) {
   const [tab, setTab] = useState<TabKey>('mttr');
   const [loading, setLoading] = useState(false);
@@ -21,10 +20,10 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
   const [wipInputs, setWipInputs] = useState<Record<string, string>>({});
   const [scrapMo, setScrapMo] = useState<string>('');
   const [scrapQty, setScrapQty] = useState<string>('80');
-  const [subVendor, setSubVendor] = useState<string>('SUB-DG-PACK');
+  const { baseUom } = useUnitConfig();
+  const [subVendor, setSubVendor] = useState<string>('');
   const [subQty, setSubQty] = useState<string>('500');
   const [subHour, setSubHour] = useState<string>('17');
-
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -79,7 +78,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
   const handleUpdateWip = async (moId: string, planQty: number) => {
     const val = Number(wipInputs[moId]);
     if (!Number.isFinite(val) || val < 0 || val > planQty) {
-      setMsg(`请输入 0 ~ ${planQty} 之间的已完工箱数`);
+      setMsg(`请输入 0 ~ ${planQty} 之间的已完工数量（${baseUom}）`);
       return;
     }
     setBusyKey(`wip-${moId}`);
@@ -89,7 +88,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
         completed_qty: val,
         wip_status: val >= planQty ? 'COMPLETED' : val > 0 ? 'IN_PROGRESS' : 'PLANNED',
       });
-      setMsg(`工单 ${moId} WIP 报工已更新为 ${val} 箱`);
+      setMsg(`工单 ${moId} WIP 报工已更新为 ${val} ${baseUom}`);
       await load();
       onMutated?.();
     } catch (e: unknown) {

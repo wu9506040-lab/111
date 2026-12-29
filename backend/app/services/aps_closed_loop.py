@@ -974,11 +974,11 @@ def apply_wo_intervention(
                 ot_date = str(wo["due_date"])[:10]
             if not ot_date:
                 cfg_row = conn.execute("SELECT as_of_date FROM enterprise_config WHERE id = 1").fetchone()
-                ot_date = str(cfg_row["as_of_date"])[:10] if cfg_row and cfg_row["as_of_date"] else date.today().isoformat()
+                ot_date = str(cfg_row["as_of_date"])[:10] if cfg_row and cfg_row["as_of_date"] else __import__('backend.app.db.adapter', fromlist=['cn_today']).cn_today().isoformat()
             try:
                 ot_d_obj = date.fromisoformat(ot_date)
             except ValueError:
-                ot_d_obj = date.today()
+                ot_d_obj = __import__('backend.app.db.adapter', fromlist=['cn_today']).cn_today()
                 ot_date = ot_d_obj.isoformat()
             lrow = conn.execute("SELECT hours_per_day FROM production_lines WHERE line_code = ?", (lc,)).fetchone()
             base_default = 0.0 if ot_d_obj.weekday() == 6 else float((lrow["hours_per_day"] if lrow else 8.0) or 8.0)

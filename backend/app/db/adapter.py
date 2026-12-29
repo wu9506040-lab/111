@@ -21,6 +21,11 @@ from typing import Any
 _CN_TZ = timezone(timedelta(hours=8))
 
 
+def cn_today():
+    """统一使用东八区 UTC+8 日期，消除容器 UTC 时区跨日漂移（#064）。"""
+    return datetime.now(_CN_TZ).date()
+
+
 def now_iso() -> str:
     return datetime.now(_CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -388,12 +393,13 @@ def translate_sql_for_pg(sql: str) -> str:
     # GROUP_CONCAT(...) 括号配对安全转译，支持嵌套函数与双参数自定义分隔符（#011）
     s = _translate_group_concat(s)
 
-    # ALTER TABLE ... ADD COLUMN -> ADD COLUMN IF NOT EXISTS
-    s = re.sub(
-        r"(?i)\bADD\s+COLUMN\s+(?!IF\s+NOT\s+EXISTS\b)",
-        "ADD COLUMN IF NOT EXISTS ",
-        s,
-    )
+    # ALTER TABLE ... ADD COLUMN -> ADD COLUMN IF NOT EXISTS（#067：仅对 ALTER TABLE 语句生效）
+    if low.startswith("alter table"):
+        s = re.sub(
+            r"(?i)\bADD\s+COLUMN\s+(?!IF\s+NOT\s+EXISTS\b)",
+            "ADD COLUMN IF NOT EXISTS ",
+            s,
+        )
 
     # DDL 类型兼容
     s = re.sub(r"(?i)\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b", "SERIAL PRIMARY KEY", s)

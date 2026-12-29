@@ -93,7 +93,7 @@ export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted }: 
     return base.toISOString().slice(0, 10);
   })();
 
-  const [skuId, setSkuId] = useState<string>(skus[0]?.sku_id || 'SKU-1002');
+  const [skuId, setSkuId] = useState<string>(skus[0]?.sku_id || '');
   const [qty, setQty] = useState<number>(3000);
   const [dueDate, setDueDate] = useState<string>(defaultDue);
   const [rawText, setRawText] = useState<string>('');

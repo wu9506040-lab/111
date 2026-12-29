@@ -243,6 +243,28 @@ def list_local_users(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [{**dict(r), "allowed_routes": ROLE_ALLOWED_ROUTES.get(str(r["role"]), ["/"])} for r in rows]
 
 
+
+_WEAK_PASSWORDS: frozenset[str] = frozenset({
+    "123456", "12345678", "1234567890", "password", "admin123", "admin1234",
+    "qwerty123", "abc12345", "root1234", "welcome1", "dingfeng123",
+})
+
+
+def _validate_password_policy(password: str, *, old_password: str | None = None) -> None:
+    """密码复杂度与防复用校验（#134）：禁止复用原密码，生产环境强制 >=10 位且含字母与数字。"""
+    pw = password or ""
+    if old_password is not None and pw == old_password:
+        raise ValueError("新密码不能与原密码相同")
+    env = get_settings().platform_env
+    if env == "production":
+        if pw.lower() in _WEAK_PASSWORDS:
+            raise ValueError("密码过于简单（命中常见弱口令黑名单），请更换更强密码")
+        if len(pw) < 10 or not any(c.isalpha() for c in pw) or not any(c.isdigit() for c in pw):
+            raise ValueError("生产环境密码长度至少 10 位，且须同时包含字母与数字")
+    elif len(pw) < 6:
+        raise ValueError("密码长度至少 6 位")
+
+
 def create_local_user(
     conn: sqlite3.Connection,
     *,
@@ -254,8 +276,9 @@ def create_local_user(
     actor: str = "管理层",
 ) -> dict[str, Any]:
     uname = username.strip()
-    if not uname or len(password or "") < 6:
-        raise ValueError("用户名不能为空且密码长度至少 6 位")
+    if not uname:
+        raise ValueError("用户名不能为空")
+    _validate_password_policy(password)
     if role not in ROLE_ALLOWED_ROUTES:
         raise ValueError(f"不支持的角色：{role}")
     if conn.execute("SELECT 1 FROM local_users WHERE username = ?", (uname,)).fetchone():
@@ -294,6 +317,19 @@ def update_local_user(
     if new_role not in ROLE_ALLOWED_ROUTES:
         raise ValueError(f"不支持的角色：{new_role}")
     new_active = int(1 if is_active else 0) if is_active is not None else int(row["is_active"])
+    # #135 禁止停用自身或停用/降级最后一个活跃管理层账号
+    if new_active == 0 and actor and str(actor).strip() in (str(row["username"]), str(row["user_id"])):
+        raise ValueError("禁止停用当前操作者自身账号")
+    if str(row["role"]) == "管理层" and int(row["is_active"] or 0) == 1 and (new_active == 0 or new_role != "管理层"):
+        other_admins = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM local_users WHERE is_active = 1 AND role = '管理层' AND user_id != ?",
+                (user_id,),
+            ).fetchone()[0]
+            or 0
+        )
+        if other_admins < 1:
+            raise ValueError("系统必须至少保留 1 个活跃的「管理层」账号，禁止停用或降级最后一个管理员")
     conn.execute(
         "UPDATE local_users SET display_name = ?, role = ?, is_active = ? WHERE user_id = ?",
         (new_name, new_role, new_active, user_id),
@@ -316,8 +352,7 @@ def change_user_password(
     new_password: str,
     actor: str = "用户",
 ) -> dict[str, Any]:
-    if len(new_password or "") < 6:
-        raise ValueError("新密码长度至少 6 位")
+    _validate_password_policy(new_password, old_password=old_password)
     row = conn.execute("SELECT user_id, username, password_hash FROM local_users WHERE username = ? AND is_active = 1", (username.strip(),)).fetchone()
     if not row or not verify_password(old_password, str(row["password_hash"] or "")):
         raise ValueError("原密码校验失败")

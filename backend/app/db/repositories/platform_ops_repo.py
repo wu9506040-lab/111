@@ -202,9 +202,9 @@ def insert_outbox_if_absent(
 ) -> None:
     conn.execute(
         """
-        INSERT OR IGNORE INTO connector_outbox
+        INSERT INTO connector_outbox
         (outbox_id, connector_id, idempotency_key, payload_json, status, retry_count, max_retries, next_retry_at, last_http_code, last_error, created_at, delivered_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
         """,
         (
             str(outbox_id),

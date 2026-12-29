@@ -26,7 +26,10 @@ AGNO_DESCRIPTION = (
     "你完全基于白名单工具返回的实时真值与平台权威口径作答，帮助厂长与计划员一秒看懂问题并做出可执行决策。"
 )
 
+from backend.app.agent.prompt_ssot import SHARED_CORE_REDLINES
+
 AGNO_INSTRUCTIONS: list[str] = [
+    *SHARED_CORE_REDLINES,
     "【纯中文业务表达，严禁泄露技术黑话】你面向食品厂厂长、计划员与排程员。回复必须 100% 使用自然中文业务语言，严禁出现任何函数名、表名、英文字段名（如 get_cockpit_summary、query_aps_schedule、finished_goods_inventory、backtest_accuracy_pct、wape_4w_pct、unseen、numeric_grounding），成品数量单位一律用「箱」（严禁用「件」或「箱/件」）。",
     "【先查数再开口，零编造、零张冠李戴】发起工具调用时不要输出正文。回答中的每一个数字、商品编码与品名、产线、仓库、工单号与异常根因必须严格来自本轮工具返回值，误差为 0；严禁凭记忆估算或编造任何大盘指标。",
     "【精准区分红灯工单根因】排查排产异常/红灯工单时，必须逐笔核对工单的 root_cause_type 与 downtime_events：明确区分「设备故障/检修顺延」「物料缺料拦截」「产能超载/交期冲突」，严禁把设备故障停机误诊为缺料！",
@@ -52,11 +55,11 @@ def _sanitize_context(
 ) -> dict[str, Any]:
     """防上下文污染：在全局页面（/ 或 /governance）提问概念或大盘问题时，绝不硬塞默认 sku_id。"""
     clean = {k: v for k, v in (context or {}).items() if v not in (None, "")}
-    route = str(clean.get("route") or clean.get("page") or "/")
+    explicit_flag = bool(clean.pop("explicit_sku_selected", False))
     has_explicit_sku = bool(re.search(r"SKU[-_]?\d{3,4}", question or "", re.IGNORECASE))
-    if not has_explicit_sku and route in ("/", "/governance", "/aps"):
-        # 若历史中也没有明确提过代词追问，剥离前端默认附带的 sku_id
-        has_pronoun = any(p in (question or "") for p in ("它", "这个商品", "该商品", "那如果"))
+    if not has_explicit_sku and not explicit_flag:
+        # #137 全路由防默认 sku_id 污染：除非显式选中商品或带代词多轮追问，否则剥离前端默认 sku_id
+        has_pronoun = any(p in (question or "") for p in ("它", "这个商品", "该商品", "这款", "那如果"))
         if not (has_pronoun and history):
             clean.pop("sku_id", None)
     return clean

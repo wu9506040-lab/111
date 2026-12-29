@@ -153,7 +153,7 @@ export interface MetricRow {
   kind: 'neutral' | 'higher_good' | 'lower_good' | 'load';
 }
 
-export function buildMetrics(comp: SandboxComparison | undefined): MetricRow[] {
+export function buildMetrics(comp: SandboxComparison | undefined, baseUom = '箱'): MetricRow[] {
   if (!comp?.formal || !comp?.sandbox) return [];
   const f = comp.formal as unknown as Record<string, number>;
   const s = comp.sandbox as unknown as Record<string, number>;
@@ -175,12 +175,12 @@ export function buildMetrics(comp: SandboxComparison | undefined): MetricRow[] {
     {
       key: 'demand',
       label: '总需求',
-      unit: '箱',
+      unit: baseUom,
       formalKey: 'demand_total_qty',
       formalVal: num(f.demand_total_qty),
       sandboxVal: num(s.demand_total_qty),
       delta: demandDelta,
-      deltaText: `${demandDelta > 0 ? '+' : ''}${fmtNum(demandDelta, 0)} 箱 (${demandPct > 0 ? '+' : ''}${fmtNum(demandPct, 2)}%)`,
+      deltaText: `${demandDelta > 0 ? '+' : ''}${fmtNum(demandDelta, 0)} ${baseUom} (${demandPct > 0 ? '+' : ''}${fmtNum(demandPct, 2)}%)`,
       kind: 'neutral',
     },
     {

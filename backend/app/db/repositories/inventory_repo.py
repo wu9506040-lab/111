@@ -452,9 +452,9 @@ def insert_inventory_lots_ignore(
         return 0
     conn.executemany(
         """
-        INSERT OR IGNORE INTO inventory_lots
+        INSERT INTO inventory_lots
         (lot_id, sku_id, warehouse_code, lot_no, mfg_date, expire_date, qty, qc_status, release_available_at, source_mo, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
         """,
         rows,
     )

@@ -13,6 +13,7 @@ from backend.app.db import security
 from backend.app.db.connection import append_audit, db_session
 import logging
 _LOG = logging.getLogger(__name__)
+_AUDIT_WRITE_FAILURES = 0
 
 # 4 大岗位页面访问范围与能力说明（/governance 为双层治理中心）
 ROLE_ALLOWED_ROUTES: dict[str, list[str]] = {
@@ -144,7 +145,15 @@ def require_roles(*allowed_roles: str) -> Callable[..., dict[str, Any]]:
                         notes=f"当前角色「{user['role']}」无权执行此受限操作",
                     )
             except Exception as _exc:
-                _LOG.debug("ignored non-fatal error in api/auth_guard.py:127: %s", _exc)
+                global _AUDIT_WRITE_FAILURES
+                _AUDIT_WRITE_FAILURES += 1
+                _LOG.warning(
+                    "RBAC 越权拦截审计落库失败 (count=%d, user_id=%s, role=%s): %s",
+                    _AUDIT_WRITE_FAILURES,
+                    user.get("user_id", ""),
+                    user.get("role", ""),
+                    _exc,
+                )
             raise HTTPException(
                 status_code=403,
                 detail=f"权限不足：当前身份为「{user['role']}」，此操作仅限「{' / '.join(allowed_roles)}」执行",

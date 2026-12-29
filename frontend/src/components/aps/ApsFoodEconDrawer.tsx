@@ -1,3 +1,4 @@
+import { useTerminology } from '../../store/AppContext';
 import { fmtNum } from '../../api/client';
 import { SlideDrawer } from '../SlideDrawer';
 import type { AltBomUnlockOption, FoodEconData } from './apsTypes';
@@ -23,12 +24,14 @@ export function ApsFoodEconDrawer({
   onExportCsv,
   onApplyAltBomUnlock,
 }: ApsFoodEconDrawerProps) {
+  const term = useTerminology();
+  const tVal = data?.tou_energy?.tariff_yuan_per_kwh;
   return (
     <SlideDrawer
       open={open}
       onClose={onClose}
       title="峰谷电价节能账单与替代 BOM 测算"
-      subtitle="针对烘焙/油炸/冷链等高能耗产线做谷电排程测算，并对缺料工单评估包材/原料替代成本与销售金额影响"
+      subtitle={term('tou_econ_subtitle', '针对高能耗产线做分时电价避峰排程测算，并对缺料工单评估替代物料成本与销售金额影响')}
       width={680}
     >
       {loading && !data ? (
@@ -46,13 +49,13 @@ export function ApsFoodEconDrawer({
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', fontSize: 12, marginBottom: 8 }}>
               <span className="pill pill-info tnum">
-                谷电 ¥{data.tou_energy?.tariff_yuan_per_kwh?.valley ?? 0.45}/kWh
+                谷电 {tVal?.valley != null ? `¥${tVal.valley}/kWh` : '待配置'}
               </span>
               <span className="pill pill-neutral tnum">
-                平电 ¥{data.tou_energy?.tariff_yuan_per_kwh?.flat ?? 0.85}/kWh
+                平电 {tVal?.flat != null ? `¥${tVal.flat}/kWh` : '待配置'}
               </span>
               <span className="pill pill-warn tnum">
-                峰电 ¥{data.tou_energy?.tariff_yuan_per_kwh?.peak ?? 1.35}/kWh
+                峰电 {tVal?.peak != null ? `¥${tVal.peak}/kWh` : '待配置'}
               </span>
               <span className="sub-text tnum">
                 谷电避峰工单 {data.tou_energy?.valley_shifted_jobs ?? 0} 单 · 转移电量 {fmtNum(data.tou_energy?.valley_shifted_kwh ?? 0, 0)} kWh

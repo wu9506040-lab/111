@@ -889,19 +889,20 @@ def audit_secondary_resources(conn: Any, items: list[dict[str, Any]]) -> dict[st
                 if cur > peak_used:
                     peak_used = cur
                 if cur > cap and len(active_mos) >= 2:
-                    pair = (min(active_mos[0], mid), max(active_mos[0], mid))
-                    if pair not in reported_pairs:
-                        reported_pairs.add(pair)
-                        conflicts.append({
-                            "res_id": rid,
-                            "res_name": str(res["res_name"]),
-                            "res_type": str(res["res_type"]),
-                            "capacity": cap,
-                            "peak_demand": cur,
-                            "day_idx": int(math.floor(t)),
-                            "conflicting_mos": list(active_mos),
-                            "message": f"{res['res_name']}（上限 {cap}）在 D{int(math.floor(t))+1} 被 {', '.join(active_mos)} 并发抢占（需 {cur}）",
-                        })
+                    for other_mo in active_mos[:-1]:
+                        pair = (min(other_mo, mid), max(other_mo, mid))
+                        if pair not in reported_pairs:
+                            reported_pairs.add(pair)
+                            conflicts.append({
+                                "res_id": rid,
+                                "res_name": str(res["res_name"]),
+                                "res_type": str(res["res_type"]),
+                                "capacity": cap,
+                                "peak_demand": cur,
+                                "day_idx": int(math.floor(t)),
+                                "conflicting_mos": [other_mo, mid],
+                                "message": f"{res['res_name']}（上限 {cap}）在 D{int(math.floor(t))+1} 被 {other_mo}, {mid} 并发抢占（需 {cur}）",
+                            })
             else:
                 cur = max(0, cur + delta)
                 if mid in active_mos:
@@ -953,19 +954,20 @@ def audit_bom_stage_precedence(conn: Any, items: list[dict[str, Any]]) -> dict[s
         fg_jobs = sorted(by_sku.get(fg_sku) or [], key=lambda x: float(x["start_slot"]))
         if not semi_jobs or not fg_jobs:
             continue
-        earliest_semi = semi_jobs[0]
-        semi_start_h = float(earliest_semi["start_slot"]) * 8.0
-        semi_end_h = float(earliest_semi["end_slot"]) * 8.0
-        semi_dur_h = max(0.5, semi_end_h - semi_start_h)
         tb_ratio = max(0.0, min(0.95, float(rl.get("transfer_batch_ratio") or 0.0)))
-        if tb_ratio > 0.0:
-            earliest_release_h = semi_start_h + semi_dur_h * tb_ratio
-            saved_lead_h = round(max(0.0, semi_dur_h * (1.0 - tb_ratio)), 1)
-        else:
-            earliest_release_h = semi_end_h
-            saved_lead_h = 0.0
-        for fg in fg_jobs[:3]:
-            fg_start_h = float(fg["start_slot"]) * 8.0
+        semi_by_mo = {str(s.get("mo_id") or ""): s for s in semi_jobs}
+        for fg in fg_jobs:
+            p_mo = str(fg.get("parent_mo_id") or "")
+            matched_semi = semi_by_mo.get(p_mo) or min(semi_jobs, key=lambda s: abs(float(fg["start_slot"]) - float(s["end_slot"])))
+            semi_hpd = max(8.0, float(matched_semi.get("hours_per_day") or 12.0))
+            fg_hpd = max(8.0, float(fg.get("hours_per_day") or 12.0))
+            semi_start_h = float(matched_semi["start_slot"]) * semi_hpd
+            semi_end_h = float(matched_semi["end_slot"]) * semi_hpd
+            semi_dur_h = max(0.5, semi_end_h - semi_start_h)
+            earliest_release_h = (semi_start_h + semi_dur_h * tb_ratio) if tb_ratio > 0.0 else semi_end_h
+            saved_lead_h = round(max(0.0, semi_dur_h * (1.0 - tb_ratio)), 1) if tb_ratio > 0.0 else 0.0
+            earliest_semi = matched_semi
+            fg_start_h = float(fg["start_slot"]) * fg_hpd
             actual_lag_h = round(fg_start_h - earliest_release_h, 1)
             status = "ok"
             if actual_lag_h < min_lag - 0.1:

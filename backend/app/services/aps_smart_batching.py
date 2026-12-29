@@ -188,7 +188,8 @@ def evaluate_smart_batching(
         try:
             ref_d = min(date.fromisoformat(str(w["due_date"])[:10]) for w in free_wos if w.get("due_date"))
         except ValueError:
-            ref_d = date(2026, 12, 7)
+            from backend.app.db.connection import get_as_of_date_obj
+            ref_d = get_as_of_date_obj(conn)
 
         for wo in free_wos:
             sid = str(wo.get("sku_id") or "")
@@ -221,7 +222,15 @@ def evaluate_smart_batching(
             if not target_line:
                 continue
             t_hpd = max(8.0, float(target_line.get("hours_per_day") or 12.0))
-            t_daily_cap = float(target_line.get("net_rate") or 100.0) * t_hpd
+            anchor_sid = str(anchor.get("sku_id") or "")
+            anchor_rate = float((compat_rates.get(anchor_sid, {}).get(target_lc) or {}).get("net_rate") or target_line.get("net_rate") or 100.0)
+            t_daily_cap = anchor_rate * t_hpd
+            # #052: 扣减目标线在当前 2 天窗内已有同线工单占用量，避免日产能超载排入
+            existing_on_target = sum(
+                float(w.get("plan_qty") or 0.0)
+                for w in grp
+                if str(w.get("line_code")) == target_lc and str(w.get("mo_id")) != str(anchor.get("mo_id"))
+            )
             combined_qty = float(anchor.get("plan_qty") or 0.0)
             merged_wos: list[dict[str, Any]] = [anchor]
             saved_setup_h = 0.0
@@ -231,16 +240,17 @@ def evaluate_smart_batching(
                     continue
                 c_sid = str(cand["sku_id"])
                 c_qty = float(cand.get("plan_qty") or 0.0)
-                if combined_qty + c_qty > t_daily_cap:
+                if combined_qty + existing_on_target + c_qty > t_daily_cap:
                     continue
                 alt_rate_rec = compat_rates.get(c_sid, {}).get(target_lc)
                 if not alt_rate_rec:
                     continue
-                old_rate = max(10.0, float(cand.get("net_rate") or 100.0))
+                old_rate = max(10.0, float((compat_rates.get(c_sid, {}).get(str(cand["line_code"])) or {}).get("net_rate") or cand.get("net_rate") or 100.0))
                 new_rate = max(10.0, float(alt_rate_rec.get("net_rate") or old_rate))
                 run_delta = (c_qty / new_rate) - (c_qty / old_rate)
-                chg_save = light_chg_h if str(cand["sku_id"]) != str(anchor["sku_id"]) else deep_cip_h
-                chg_save = max(chg_save, 0.5)
+                # #052: 修正换型节省方向——同 SKU 拼单省去一次独立换型/清洗，异 SKU 仅省同工艺轻换型差值
+                same_sku = c_sid == anchor_sid
+                chg_save = max(light_chg_h, float(cand.get("setup_hours") or light_chg_h)) if same_sku else max(0.0, deep_cip_h - light_chg_h)
                 if chg_save <= run_delta + 0.05:
                     continue
                 combined_qty += c_qty

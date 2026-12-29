@@ -91,7 +91,7 @@ export default function ConnectorsOutboxPanel() {
           <span className={`pill ${data.outbox_summary.dead_letter > 0 ? 'danger' : ''}`} style={{ fontSize: 11 }}>
             死信 {data.outbox_summary.dead_letter}
           </span>
-          <button type="button" className="btn primary" disabled={dispatching} onClick={() => void handleDispatch()}>
+          <button type="button" className="btn-primary" disabled={dispatching} onClick={() => void handleDispatch()}>
             {dispatching ? '投递中…' : '立即触发 Outbox 投递'}
           </button>
         </div>

@@ -794,3 +794,9 @@ def explode_multilevel_bom(
         "alt_unlockable_count": alt_unlockable_count,
         "nodes": nodes,
     }
+
+
+def convert_alt_available_to_primary(available_qty: float, conversion_ratio: float) -> float:
+    """SSOT 量纲定义（#039）：1 单位主料 = conversion_ratio 单位替代料，故替代料可覆盖主料量 = available_qty / conversion_ratio。"""
+    ratio = max(1e-6, float(conversion_ratio or 1.0))
+    return round(max(0.0, float(available_qty or 0.0)) / ratio, 1)

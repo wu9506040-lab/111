@@ -364,6 +364,8 @@ def install_demo_pack(conn: sqlite3.Connection, *, actor: str = "系统") -> dic
     data_foundation.ensure_v74_integrity(conn, allow_demo_backfill=True)
     food_factory_seed.ensure_v11_food_factory_foundation(conn)
     medium_factory_scale.ensure_v14_medium_factory_scale(conn)
+    from backend.app.services import lot_lifecycle as _ll_rec
+    _ll_rec.reconcile_fg_three_ledgers(conn)
     from backend.app.services import aps_enterprise_constraints
 
     aps_enterprise_constraints._V13_ENSURED_DBS.clear()

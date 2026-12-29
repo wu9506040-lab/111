@@ -204,7 +204,7 @@ export default function SopEnterprisePanels({ mode = 'all' }: { mode?: 'all' | '
                         {row.status === 'in_transit' ? (
                           <button
                             type="button"
-                            className="btn primary"
+                            className="btn-primary"
                             style={{ padding: '3px 10px', fontSize: 11.5 }}
                             disabled={busyId === row.transit_id}
                             onClick={() => void handleReceive(row.transit_id)}
@@ -328,7 +328,7 @@ export default function SopEnterprisePanels({ mode = 'all' }: { mode?: 'all' | '
                       {lot.qc_status === 'qc_hold' ? (
                         <button
                           type="button"
-                          className="btn primary"
+                          className="btn-primary"
                           style={{ padding: '3px 10px', fontSize: 11.5 }}
                           disabled={busyId === lot.lot_id}
                           onClick={() => void handleReleaseLot(lot.lot_id, lot.lot_no)}

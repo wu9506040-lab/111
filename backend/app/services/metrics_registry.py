@@ -156,13 +156,20 @@ def _compute_all_uncached(
     )
     matrix_gap = round(float(kpis.get("capacity_gap_units") or net_gap), 1)
 
-    bn_line = ""
-    bn_load = -1.0
+    # #137: 显式区分 14 天 APS 排程瓶颈 vs 8 周 S&OP 负荷峰值瓶颈，并同源对齐换线清洗工时
+    sop_bn_line = ""
+    sop_bn_load = -1.0
     for w in cap_8w:
         lp = float(w.get("load_pct") or 0.0)
-        if lp > bn_load and w.get("bottleneck_line"):
-            bn_load = lp
-            bn_line = str(w.get("bottleneck_line") or "")
+        if lp > sop_bn_load and w.get("bottleneck_line"):
+            sop_bn_load = lp
+            sop_bn_line = str(w.get("bottleneck_line") or "")
+    aps_ls = active_aps.get("line_summary") or []
+    aps_bn_obj = max(aps_ls, key=lambda x: float(x.get("load_pct") or 0.0)) if aps_ls else None
+    aps_14d_bn_line = str(aps_bn_obj.get("line_code") or "") if aps_bn_obj else ""
+    aps_14d_bn_load = round(float(aps_bn_obj.get("load_pct") or 0.0), 1) if aps_bn_obj else 0.0
+    aps_14d_setup_cip = round(float(active_aps.get("setup_hours") or 0.0) + float(active_aps.get("cip_hours") or 0.0), 1)
+    bn_line = aps_14d_bn_line or sop_bn_line
     if not bn_line:
         line_loads = cockpit_ov.get("line_loads") or []
         if line_loads:
@@ -189,6 +196,11 @@ def _compute_all_uncached(
         "dos_days": dos_days,
         "otd_14d": otd_14d,
         "bottleneck_line": bn_line,
+        "aps_14d_bottleneck_line": aps_14d_bn_line,
+        "aps_14d_bottleneck_load_pct": aps_14d_bn_load,
+        "aps_14d_setup_cip_hours": aps_14d_setup_cip,
+        "sop_8w_peak_bottleneck_line": sop_bn_line,
+        "sop_8w_peak_bottleneck_load_pct": round(max(0.0, sop_bn_load), 1),
         "planned_output": planned_output,
         "revenue_forecast": revenue_forecast,
         "_scope": {

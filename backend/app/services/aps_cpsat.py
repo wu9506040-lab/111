@@ -591,6 +591,9 @@ def optimize_line_order_cpsat(
                 tou_weight=tou_weight,
                 tou_tariff=tou_tariff,
                 day_start_hour=day_start_hour,
+                shelf_life_weight=shelf_life_weight,
+                as_of_date=as_of_date,
+                campaign_lot_enabled=campaign_lot_enabled,
             )
             stitched.extend(opt_chunk)
             statuses.append(str(cmeta.get("status") or "FEASIBLE"))
@@ -799,7 +802,7 @@ def optimize_line_order_cpsat(
         eff_limit = 0.35
     # 使用 max_deterministic_time=0.02 确保在任意 CPU 负载下 100% 先于墙钟触发，
     # 实现比特级确定性复现（0.00h 漂移）且 12 线稳定 FEASIBLE/OPTIMAL 零降级
-    solver.parameters.max_deterministic_time = max(0.02, min(0.25, eff_limit * 0.25))
+    solver.parameters.max_deterministic_time = max(0.05, min(eff_limit, eff_limit * 0.85))
     solver.parameters.max_time_in_seconds = eff_limit
     solver.parameters.num_search_workers = 1
     solver.parameters.random_seed = 42
@@ -1296,6 +1299,8 @@ def optimize_cross_line_precedence_cpsat(
         if len(m_items) >= 2:
             for idx, _ in m_items:
                 cross_aligned_indices.add(idx)
+    if enable_secondary_resources and len(flat_jobs) >= 2:
+        cross_aligned_indices.update(range(len(flat_jobs)))
 
     wall_start_vars: dict[int, Any] = {}
     wall_end_vars: dict[int, Any] = {}
@@ -1384,7 +1389,7 @@ def optimize_cross_line_precedence_cpsat(
     if enable_secondary_resources and len(flat_jobs) >= 2:
         crew_demands = [max(1, int(flat_jobs[i][2].get("crew_required") or 2)) for i in range(len(flat_jobs))]
         pool_cap = max(max(crew_demands, default=2), int(crew_pool_capacity or 6))
-        model.AddCumulative(intervals, crew_demands, pool_cap)
+        model.AddCumulative([wall_intervals.get(i, intervals[i]) for i in range(len(flat_jobs))], crew_demands, pool_cap)
         secondary_constraints_applied += 1
 
     # 4. 交期延迟（纯线性 tard >= ends - due）+ 真峰谷电价目标

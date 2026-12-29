@@ -171,18 +171,45 @@ def compute_time_phased_mrp(
             }
         )
 
-    # BOM 递归展开 -> 周桶毛需求 + 受影响工单追踪
+    # #042: 读取 BOM 行级损耗率与层级提前期偏置（优先行级 scrap_rate，缺省回退全局 process_scrap_pct）
+    bom_scrap_map: dict[tuple[str, str], float] = {}
+    bom_lt_offset_map: dict[tuple[str, str], int] = {}
+    try:
+        from backend.app.db.adapter import table_columns
+        bcols = set(table_columns(conn, "bom_items"))
+        sc_expr = "COALESCE(scrap_rate, 0.0)" if "scrap_rate" in bcols else "0.0"
+        lt_expr = "COALESCE(lead_time_offset_days, 0)" if "lead_time_offset_days" in bcols else "0"
+        for br in conn.execute(f"SELECT sku_id, material_id, {sc_expr} AS sr, {lt_expr} AS lto FROM bom_items").fetchall():
+            k_bm = (str(br["sku_id"]), str(br["material_id"]))
+            sr_val = float(br["sr"] or 0.0)
+            if sr_val > 0:
+                bom_scrap_map[k_bm] = sr_val if sr_val < 1.0 else sr_val / 100.0
+            bom_lt_offset_map[k_bm] = max(0, int(br["lto"] or 0))
+    except sqlite3.OperationalError as exc:
+        _LOG.debug("mrp_engine bom_items scrap/offset read skipped: %s", exc)
+
+    # BOM 递归展开 -> 提前期偏置周桶毛需求 + 受影响工单追踪（#042）
     bom_graph = sop._load_bom_graph(conn)
     gross_by_mat_wk: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     orders_by_mat: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for ord_item in all_orders:
-        bk = _bucket_for_date(ord_item["due_date"])
+        try:
+            ord_due_dt = date.fromisoformat(str(ord_item["due_date"])[:10])
+        except ValueError:
+            ord_due_dt = week_start
         leaves = sop._explode_bom_recursive(bom_graph, ord_item["sku_id"], ord_item["qty"])
         for lf in leaves:
             mid = str(lf["material_id"])
-            req = round(float(lf["req_qty"] or 0.0) / yield_divisor, 2)
+            row_scrap = bom_scrap_map.get((str(ord_item["sku_id"]), mid))
+            eff_div = max(0.5, 1.0 - row_scrap) if row_scrap is not None else yield_divisor
+            req = round(float(lf["req_qty"] or 0.0) / eff_div, 2)
             if req <= 0:
                 continue
+            # 提前期偏置：行级偏置 + 半成品多级深度偏置（每深一层提前 2 天备料）
+            depth = max(1, int(lf.get("level") or 1))
+            offset_d = bom_lt_offset_map.get((str(ord_item["sku_id"]), mid), 0) + (depth - 1) * 2
+            need_dt = max(week_start, ord_due_dt - timedelta(days=offset_d))
+            bk = _bucket_for_date(need_dt.isoformat())
             gross_by_mat_wk[mid][bk] += req
             orders_by_mat[mid].append(
                 {
@@ -218,6 +245,23 @@ def compute_time_phased_mrp(
     except sqlite3.OperationalError as exc:
         _LOG.debug("mrp_engine aps blocked check skipped: %s", exc)
 
+    # #040: 按 mrp_purchase_orders 行级 (order_qty, eta_date) 分周桶计入在途，杜绝单一标量 ETA 失真
+    po_receipts_by_mat_wk: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    po_total_by_mat: dict[str, float] = defaultdict(float)
+    try:
+        for pr in conn.execute(
+            "SELECT material_id, order_qty, eta_date FROM mrp_purchase_orders WHERE status IN ('已下达', '部分到货')"
+        ).fetchall():
+            pmid = str(pr["material_id"])
+            pqty = max(0.0, float(pr["order_qty"] or 0.0))
+            peta = str(pr["eta_date"] or "")[:10]
+            if pqty > 0:
+                pbk = _bucket_for_date(peta) if peta else week_buckets[0]["key"]
+                po_receipts_by_mat_wk[pmid][pbk] += pqty
+                po_total_by_mat[pmid] += pqty
+    except sqlite3.OperationalError as exc:
+        _LOG.debug("mrp_engine po receipt read skipped: %s", exc)
+
     items: list[dict[str, Any]] = []
     for m in mat_rows:
         mid = str(m["material_id"])
@@ -231,7 +275,11 @@ def compute_time_phased_mrp(
         unit = str(m.get("unit") or "kg")
         unit_cost = _estimate_material_unit_cost(mat_type, unit)
 
-        receipt_bucket = _bucket_for_date(eta_date) if (in_transit > 0 and eta_date) else (week_buckets[0]["key"] if in_transit > 0 else "")
+        mat_po_buckets = dict(po_receipts_by_mat_wk.get(mid, {}))
+        residual_transit = max(0.0, round(in_transit - po_total_by_mat.get(mid, 0.0), 1))
+        if residual_transit > 0:
+            rbk = _bucket_for_date(eta_date) if eta_date else week_buckets[0]["key"]
+            mat_po_buckets[rbk] = round(mat_po_buckets.get(rbk, 0.0) + residual_transit, 1)
         raw_beg = on_hand
         roll_beg = on_hand
         min_pab = on_hand
@@ -244,7 +292,7 @@ def compute_time_phased_mrp(
             wk_k = wb["key"]
             g_req = round(float(gross_by_mat_wk[mid].get(wk_k, 0.0)), 1)
             total_gross += g_req
-            rcpt = round(in_transit, 1) if wk_k == receipt_bucket else 0.0
+            rcpt = round(mat_po_buckets.get(wk_k, 0.0), 1)
             # 1) 原始未补单轨迹：用于准确判断硬断料周 vs 跌破安全库存周
             raw_end = round(raw_beg + rcpt - g_req, 1)
             if raw_end < 0 and not first_stockout_wk:
@@ -516,6 +564,18 @@ def cancel_mrp_purchase_order(
     ts = now_iso()
     conn.execute("UPDATE mrp_purchase_orders SET status = '已撤销', updated_at = ? WHERE po_id = ?", (ts, po_id))
     inventory_repo.subtract_material_in_transit(conn, mid, qty)
+    # #040: 重算剩余在途 PO 的最早 eta_date 并刷新 material_inventory 冗余快照
+    rem_row = conn.execute(
+        "SELECT MIN(eta_date) AS min_eta, COALESCE(SUM(order_qty), 0.0) AS rem_po FROM mrp_purchase_orders WHERE material_id = ? AND status IN ('已下达', '部分到货') AND eta_date != ''",
+        (mid,),
+    ).fetchone()
+    next_eta = str(rem_row["min_eta"] or "") if rem_row and rem_row["min_eta"] else ""
+    cur_inv = conn.execute("SELECT in_transit FROM material_inventory WHERE material_id = ?", (mid,)).fetchone()
+    cur_it = float(cur_inv["in_transit"] or 0.0) if cur_inv else 0.0
+    if next_eta:
+        inventory_repo.update_material_fields(conn, mid, {"eta_date": next_eta})
+    elif cur_it <= 1e-6:
+        inventory_repo.update_material_fields(conn, mid, {"eta_date": ""})
     append_audit(
         conn,
         actor=actor,

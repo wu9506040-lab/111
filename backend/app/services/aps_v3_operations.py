@@ -561,51 +561,26 @@ def sync_aps_to_mes(
         if row is not None:
             shadow_mode = bool(int(row["is_enabled"] or 0))
 
-    frozen_cnt = int(
-        conn.execute(
-            "SELECT COUNT(*) AS c FROM work_orders WHERE is_frozen = 1 AND (? = 'all' OR factory_code = ?)",
-            (factory or "all", factory or "all"),
-        ).fetchone()["c"]
-    )
-    _ts_now = now_iso()
+    fac_q = factory or "all"
+    frozen_rows = conn.execute(
+        "SELECT mo_id, sku_id, line_code, factory_code, plan_qty, due_date, kitting_status FROM work_orders WHERE is_frozen = 1 AND COALESCE(kitting_status, '齐套') = '齐套' AND COALESCE(exec_status, '未开工') NOT IN ('已完工', '已关闭', '已取消', '已完成') AND (? = 'all' OR factory_code = ?) ORDER BY due_date, mo_id",
+        (fac_q, fac_q),
+    ).fetchall()
+    dispatched_mos = [dict(r) for r in frozen_rows]
+    frozen_cnt, _ts_now = len(dispatched_mos), now_iso()
     batch_no = f"MES-{_ts_now[:10].replace('-', '')}-{_ts_now[11:16].replace(':', '')}"
-
     if shadow_mode:
-        append_audit(
-            conn,
-            actor=actor,
-            action_type="MES影子模式拦截",
-            target_obj=batch_no,
-            before_val="Shadow Mode = ON",
-            after_val=f"已留存 {frozen_cnt} 笔冻结工单影子快照，未向车间 MES 正式写入",
-            approval_status="影子留存",
-            notes="当前处于影子试运行模式，保护车间现场不被误下发",
-        )
-        return {
-            "mode": "shadow",
-            "synced": False,
-            "batch_no": batch_no,
-            "frozen_count": frozen_cnt,
-            "message": f"当前处于 Shadow Mode（影子试运行模式）：已留存 {frozen_cnt} 笔前 3 天冻结工单的影子对比快照（{batch_no}），未向车间 MES 正式下发。如需正式下发，请前往右上角 ⚙️ 治理中心关闭影子模式。",
-        }
-
-    append_audit(
-        conn,
-        actor=actor,
-        action_type="同步下发MES",
-        target_obj=batch_no,
-        before_val="APS 冻结期工单",
-        after_val=f"已下发 {frozen_cnt} 笔冻结期齐套工单至车间 MES",
-        approval_status="已生效",
-        notes="正式模式同步下发",
-    )
-    return {
-        "mode": "live",
-        "synced": True,
-        "batch_no": batch_no,
-        "frozen_count": frozen_cnt,
-        "message": f"已将 {frozen_cnt} 笔前 3 天冻结期齐套工单正式同步下发至车间 MES（批次号：{batch_no}）。",
-    }
+        append_audit(conn, actor=actor, action_type="MES影子模式拦截", target_obj=batch_no, before_val="Shadow Mode = ON", after_val=f"已留存 {frozen_cnt} 笔冻结工单影子快照，未向车间 MES 正式写入", approval_status="影子留存", notes="当前处于影子试运行模式，保护车间现场不被误下发")
+        return {"mode": "shadow", "synced": False, "batch_no": batch_no, "frozen_count": frozen_cnt, "message": f"当前处于 Shadow Mode（影子试运行模式）：已留存 {frozen_cnt} 笔前 3 天冻结工单的影子对比快照（{batch_no}），未向车间 MES 正式下发。如需正式下发，请前往右上角 ⚙️ 治理中心关闭影子模式。"}
+    outbox_id = ""
+    try:
+        from backend.app.services import connector_outbox
+        ob = connector_outbox.enqueue_outbox(conn, connector_id="mes_dispatch", entity_type="work_orders_frozen_dispatch", payload={"batch_no": batch_no, "factory": fac_q, "work_orders": dispatched_mos}, idempotency_key=f"mes_sync:{fac_q}:{batch_no}")
+        outbox_id = str(ob.get("outbox_id") or "")
+    except Exception as exc:
+        outbox_id = f"ERR:{type(exc).__name__}"
+    append_audit(conn, actor=actor, action_type="同步下发MES", target_obj=batch_no, before_val="APS 冻结期工单", after_val=f"已入队 Outbox({outbox_id or batch_no}) 下发 {frozen_cnt} 笔冻结期齐套工单至车间 MES", approval_status="已生效", notes="正式模式同步下发")
+    return {"mode": "live", "synced": True, "batch_no": batch_no, "outbox_id": outbox_id, "frozen_count": frozen_cnt, "dispatched_mo_ids": [str(m["mo_id"]) for m in dispatched_mos], "message": f"已将 {frozen_cnt} 笔前 3 天冻结期齐套工单写入 MES Outbox 队列（批次号：{batch_no}）。"}
 
 
 def apply_aps_recommendation(

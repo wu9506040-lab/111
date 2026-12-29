@@ -329,8 +329,9 @@ def allocate_material_fefo(
     required_qty: float,
     *,
     as_of: str | None = None,
+    remaining_lot_pool: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """严格按到期日升序（FEFO）分配原料批次，跳过隔离与过期批次。"""
+    """严格按到期日升序（FEFO）分配原料批次，跳过隔离与过期批次；支持跨工单共享批次余量池（#038）。"""
     inv = get_usable_inventory(conn, material_id, "material", as_of=as_of)
     need = max(0.0, float(required_qty or 0.0))
     rem = need
@@ -338,12 +339,20 @@ def allocate_material_fefo(
     for lot in inv["usable_lots"]:
         if rem <= 1e-6:
             break
-        take = min(rem, float(lot["qty"]))
+        lid = str(lot["lot_id"])
+        lot_avail = float(lot["qty"])
+        if remaining_lot_pool is not None:
+            if lid not in remaining_lot_pool:
+                remaining_lot_pool[lid] = lot_avail
+            lot_avail = max(0.0, remaining_lot_pool[lid])
+        take = min(rem, lot_avail)
         take_rounded = round(take, 1)
         if take <= 0 or take_rounded <= 0:
             continue
+        if remaining_lot_pool is not None:
+            remaining_lot_pool[lid] = max(0.0, remaining_lot_pool[lid] - take)
         allocations.append({
-            "lot_id": lot["lot_id"],
+            "lot_id": lid,
             "batch_no": lot["batch_no"],
             "expire_date": lot["expire_date"],
             "remaining_days": lot["remaining_days"],
@@ -379,7 +388,21 @@ def evaluate_wo_kitting(
         qms_by_mat[str(r["item_code"])] = dict(r)
 
     # 2. 物料真实可用账本（在途覆盖标 '在途覆盖'，effective_gap=0）
-    mat_rows = conn.execute("SELECT * FROM material_inventory ORDER BY material_id").fetchall()
+    if fac.lower() != "all":
+        mat_rows = conn.execute(
+            """
+            SELECT DISTINCT m.*
+            FROM material_inventory m
+            JOIN bom_items b ON b.material_id = m.material_id
+            JOIN skus s ON s.sku_id = b.sku_id
+            JOIN production_lines pl ON pl.line_code = s.main_line
+            WHERE UPPER(pl.factory_code) = UPPER(?)
+            ORDER BY m.material_id
+            """,
+            (fac,),
+        ).fetchall()
+    else:
+        mat_rows = conn.execute("SELECT * FROM material_inventory ORDER BY material_id").fetchall()
     mat_truth: list[dict[str, Any]] = []
     mat_by_id: dict[str, dict[str, Any]] = {}
     in_transit_covered_cnt = 0
@@ -431,6 +454,8 @@ def evaluate_wo_kitting(
     eta_adjusted_mos: list[str] = []
     scheduled_kitted_eta_conflicts = 0
     fefo_picking_list: list[dict[str, Any]] = []
+    # #038: 跨工单按交期顺序共享 FEFO 批次余量池，杜绝多张工单重复分配同一批次
+    remaining_lot_pool: dict[str, float] = {}
 
     for wo in wo_rows:
         mo_id = str(wo["mo_id"])
@@ -442,28 +467,38 @@ def evaluate_wo_kitting(
 
         qms_hits: list[str] = []
         latest_eta = mat_eta
+        wo_fefo_shortages: list[dict[str, Any]] = []
         for bl in bom_by_sku.get(sid, []):
             mid = str(bl["material_id"])
             if mid in qms_by_mat:
                 qms_hits.append(f"{mid} ({qms_by_mat[mid]['batch_no']} 隔离 {qms_by_mat[mid]['quarantine_qty']})")
             m_info = mat_by_id.get(mid)
+            req_q = plan_qty * float(bl.get("usage_per_unit") or 0.0)
+            if req_q > 0:
+                alloc = allocate_material_fefo(conn, mid, req_q, as_of=as_of, remaining_lot_pool=remaining_lot_pool)
+                if alloc["shortage_qty"] > 1e-6:
+                    wo_fefo_shortages.append({"material_id": mid, "shortage_qty": alloc["shortage_qty"]})
+                    if m_info and m_info["eta_date"] and (not latest_eta or m_info["eta_date"] > latest_eta):
+                        latest_eta = m_info["eta_date"]
+                if len(fefo_picking_list) < 25:
+                    fefo_picking_list.append({
+                        "mo_id": mo_id,
+                        "material_id": mid,
+                        "required_qty": alloc["required_qty"],
+                        "allocated_total": alloc["allocated_total"],
+                        "shortage_qty": alloc["shortage_qty"],
+                        "allocations": alloc["allocations"],
+                    })
             if m_info and m_info["raw_gap"] > 0 and m_info["eta_date"]:
                 if not latest_eta or m_info["eta_date"] > latest_eta:
                     latest_eta = m_info["eta_date"]
-            req_q = plan_qty * float(bl.get("usage_per_unit") or 0.0)
-            if req_q > 0 and len(fefo_picking_list) < 25:
-                alloc = allocate_material_fefo(conn, mid, req_q, as_of=as_of)
-                fefo_picking_list.append({
-                    "mo_id": mo_id,
-                    "material_id": mid,
-                    "required_qty": alloc["required_qty"],
-                    "allocations": alloc["allocations"],
-                })
 
         qms_blocked = bool(qms_hits)
         eta_adjusted = False
         effective_start = cur_start
         kitting_status = str(wo["kitting_status"] or "待校验")
+        if wo_fefo_shortages and not qms_blocked:
+            kitting_status = "待到货" if latest_eta else "缺料"
         if latest_eta and cur_start < latest_eta:
             try:
                 earliest = (date.fromisoformat(latest_eta) + timedelta(days=buf_default)).isoformat()

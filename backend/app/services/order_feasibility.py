@@ -553,7 +553,8 @@ def evaluate_order_feasibility(
                 alt = alt_map.get(mid)
                 alt_cover = 0.0
                 if alt:
-                    alt_cover = round(float(alt.get("available_qty") or 0.0) * float(alt.get("conversion_ratio") or 1.0), 1)
+                    from backend.app.services.alt_bom import convert_alt_available_to_primary
+                    alt_cover = convert_alt_available_to_primary(float(alt.get("available_qty") or 0.0), float(alt.get("conversion_ratio") or 1.0))
                     alternate_options.append({
                         "material_id": mid,
                         "alt_material_id": str(alt["alt_material_id"]),

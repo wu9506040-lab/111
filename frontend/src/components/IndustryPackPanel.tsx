@@ -224,7 +224,7 @@ export default function IndustryPackPanel() {
         </div>
         <button
           type="button"
-          className="btn primary"
+          className="btn-primary"
           disabled={savingCaps}
           onClick={() => void handleSaveUom()}
         >

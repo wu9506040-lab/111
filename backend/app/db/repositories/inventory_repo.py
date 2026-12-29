@@ -475,6 +475,54 @@ def release_inventory_lot(
     return int(cur.rowcount or 0)
 
 
+def adjust_inventory_lot_qty(
+    conn: sqlite3.Connection,
+    lot_id: str,
+    delta_qty: float,
+    *,
+    updated_at: str,
+    clamp_zero: bool = True,
+) -> int:
+    if clamp_zero:
+        cur = conn.execute(
+            "UPDATE inventory_lots SET qty = ROUND(MAX(0.0, COALESCE(qty, 0.0) + ?), 1), updated_at = ? WHERE lot_id = ?",
+            (round(float(delta_qty), 1), str(updated_at), str(lot_id)),
+        )
+    else:
+        cur = conn.execute(
+            "UPDATE inventory_lots SET qty = ROUND(COALESCE(qty, 0.0) + ?, 1), updated_at = ? WHERE lot_id = ?",
+            (round(float(delta_qty), 1), str(updated_at), str(lot_id)),
+        )
+    return int(cur.rowcount or 0)
+
+
+def sync_fg_totals_from_warehouse(conn: sqlite3.Connection) -> int:
+    """#135 SSOT 单向汇总 warehouse_sku_stock -> finished_goods_inventory。"""
+    agg_rows = conn.execute(
+        """
+        SELECT sku_id,
+               ROUND(SUM(COALESCE(on_hand, 0.0)), 1) AS oh,
+               ROUND(SUM(COALESCE(in_transit, 0.0)), 1) AS it,
+               ROUND(SUM(COALESCE(safety_stock, 0.0)), 1) AS ss
+        FROM warehouse_sku_stock
+        GROUP BY sku_id
+        """
+    ).fetchall()
+    updated = 0
+    for ar in agg_rows:
+        cur = conn.execute(
+            """
+            UPDATE finished_goods_inventory
+            SET on_hand = ?, in_transit = ?, safety_stock = ?
+            WHERE sku_id = ?
+            """,
+            (float(ar["oh"] or 0.0), float(ar["it"] or 0.0), float(ar["ss"] or 0.0), str(ar["sku_id"])),
+        )
+        if int(cur.rowcount or 0) > 0:
+            updated += 1
+    return updated
+
+
 # ── 5. finished_goods_batches (Wave 10) ──────────────────────────────────────
 
 

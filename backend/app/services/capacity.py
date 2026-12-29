@@ -62,23 +62,20 @@ def _load_alt_line_policy(conn: sqlite3.Connection) -> tuple[bool, bool]:
         return True, False
 
 
-def _warehouse_free_headroom(conn: sqlite3.Connection) -> float:
-    """计算全网启用成品仓剩余可用库容（箱）；无仓数据时返回 inf 不误拦截。"""
+def _warehouse_free_headroom(conn: sqlite3.Connection, factory: str = "all") -> float:
+    """计算成品仓剩余可用库容（箱），按工厂库存占比可加分配；无仓数据时返回 inf。"""
     try:
-        cap_row = conn.execute(
-            "SELECT COALESCE(SUM(capacity_cases), 0) AS cap, COUNT(*) AS cnt FROM warehouses WHERE COALESCE(is_active, 1) = 1"
-        ).fetchone()
-        if not cap_row or int(cap_row["cnt"] or 0) <= 0:
-            return float("inf")
-        total_cap = float(cap_row["cap"] or 0.0)
+        cap_row = conn.execute("SELECT COALESCE(SUM(capacity_cases), 0) AS cap, COUNT(*) AS cnt FROM warehouses WHERE COALESCE(is_active, 1) = 1").fetchone()
+        total_cap = float(cap_row["cap"] or 0.0) if (cap_row and int(cap_row["cnt"] or 0) > 0) else 0.0
         if total_cap <= 0:
             return float("inf")
-        used_row = conn.execute(
-            "SELECT COALESCE(SUM(ws.on_hand), 0) AS oh FROM warehouse_sku_stock ws "
-            "JOIN warehouses w ON w.warehouse_code = ws.warehouse_code WHERE COALESCE(w.is_active, 1) = 1"
-        ).fetchone()
+        used_row = conn.execute("SELECT COALESCE(SUM(ws.on_hand), 0) AS oh FROM warehouse_sku_stock ws JOIN warehouses w ON w.warehouse_code = ws.warehouse_code WHERE COALESCE(w.is_active, 1) = 1").fetchone()
         used = float(used_row["oh"] or 0.0) if used_row else 0.0
-        return max(0.0, total_cap - used)
+        free_all, fac_n = max(0.0, total_cap - used), (factory or "all").strip().upper()
+        if fac_n not in ("", "ALL") and used > 0:
+            fac_row = conn.execute("SELECT COALESCE(SUM(ws.on_hand), 0.0) AS oh FROM warehouse_sku_stock ws JOIN warehouses w ON w.warehouse_code = ws.warehouse_code JOIN skus s ON s.sku_id = ws.sku_id JOIN production_lines pl ON pl.line_code = s.main_line WHERE COALESCE(w.is_active, 1) = 1 AND UPPER(pl.factory_code) = ?", (fac_n,)).fetchone()
+            return round(free_all * (float(fac_row["oh"] or 0.0) if fac_row else 0.0) / used, 1)
+        return round(free_all, 1)
     except Exception as exc:
         _LOG.error("_warehouse_free_headroom query failed (unverified headroom): %s", exc)
         return float("inf")
@@ -484,7 +481,7 @@ def compute_capacity(
     wh_headroom = (
         max(0.0, float(warehouse_headroom_cases))
         if warehouse_headroom_cases is not None
-        else _warehouse_free_headroom(conn)
+        else _warehouse_free_headroom(conn, factory=factory)
     )
     week_dates = [_parse_iso_date(ws) for ws in sorted_weeks]
     can_prebuild = eff_pb_weeks > 0 and len(sorted_weeks) >= 2 and all(d is not None for d in week_dates)

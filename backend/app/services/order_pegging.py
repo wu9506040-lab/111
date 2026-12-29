@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from backend.app.core.industry_packs import get_platform_capabilities
@@ -93,15 +93,44 @@ def get_at_risk_order_pegging(
             "reallocation_opportunities": [],
         }
 
-    # 3) 读取现有库存与 APS 排程快照
+    # 3) 读取可用成品库存（#041: 剔除 qc_hold / 软预留）与 APS 排程快照
     stock_by_sku: dict[str, float] = {}
     try:
+        for r in conn.execute(
+            "SELECT sku_id, SUM(COALESCE(on_hand, 0.0) - COALESCE(qc_hold, 0.0)) AS oh FROM warehouse_sku_stock GROUP BY sku_id"
+        ).fetchall():
+            stock_by_sku[str(r["sku_id"])] = max(0.0, float(r["oh"] or 0.0))
+    except sqlite3.OperationalError:
         for r in conn.execute(
             "SELECT sku_id, SUM(COALESCE(on_hand, 0.0)) AS oh FROM warehouse_sku_stock GROUP BY sku_id"
         ).fetchall():
             stock_by_sku[str(r["sku_id"])] = max(0.0, float(r["oh"] or 0.0))
+    try:
+        for r in conn.execute(
+            "SELECT sku_id, SUM(COALESCE(qty, 0.0)) AS pq FROM atp_soft_pegs WHERE status = 'active' GROUP BY sku_id"
+        ).fetchall():
+            sid_p = str(r["sku_id"])
+            if sid_p in stock_by_sku:
+                stock_by_sku[sid_p] = max(0.0, stock_by_sku[sid_p] - float(r["pq"] or 0.0))
     except sqlite3.OperationalError as exc:
-        _LOG.warning("order_pegging stock read skipped: %s", exc)
+        _LOG.debug("order_pegging atp_soft_pegs read skipped: %s", exc)
+    # #041: 预加载原料最晚在途 PO ETA 用于缺料工单真实延期天数穿透
+    mat_eta_by_sku: dict[str, str] = {}
+    try:
+        for r in conn.execute(
+            """
+            SELECT b.sku_id, MAX(COALESCE(NULLIF(po.eta_date, ''), m.eta_date, '')) AS max_eta
+            FROM bom_items b
+            JOIN material_inventory m ON m.material_id = b.material_id
+            LEFT JOIN mrp_purchase_orders po ON po.material_id = b.material_id AND po.status IN ('已下达', '部分到货')
+            WHERE COALESCE(m.on_hand, 0) < COALESCE(m.safety_stock, 0) OR po.eta_date IS NOT NULL
+            GROUP BY b.sku_id
+            """
+        ).fetchall():
+            if r["max_eta"]:
+                mat_eta_by_sku[str(r["sku_id"])] = str(r["max_eta"])[:10]
+    except sqlite3.OperationalError as exc:
+        _LOG.debug("order_pegging material PO ETA read skipped: %s", exc)
 
     aps_by_mo: dict[str, dict[str, Any]] = {}
     aps_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -138,8 +167,12 @@ def get_at_risk_order_pegging(
             return 2
         return 3
 
-    # 5) 逐笔订单挂接判定违约风险
+    # 5) 逐笔订单挂接判定违约风险（#041: 在手与在制工单池双扣减，杜绝重复认领）
     remaining_stock = dict(stock_by_sku)
+    remaining_mo_qty: dict[str, float] = {
+        mid: max(0.0, float(it.get("plan_qty") or 0.0))
+        for mid, it in aps_by_mo.items()
+    }
     demand_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
     at_risk_orders: list[dict[str, Any]] = []
     cust_risk_map: dict[str, float] = defaultdict(float)
@@ -162,7 +195,8 @@ def get_at_risk_order_pegging(
         linked_mo = str(od.get("linked_mo") or "")
         mo_item = aps_by_mo.get(linked_mo) if linked_mo else None
         if mo_item is None and aps_by_sku.get(sid):
-            mo_item = sorted(aps_by_sku[sid], key=lambda x: str(x.get("end_date") or x.get("due_date") or "9999"))[0]
+            cands = sorted(aps_by_sku[sid], key=lambda x: str(x.get("end_date") or x.get("due_date") or "9999"))
+            mo_item = next((c for c in cands if remaining_mo_qty.get(str(c.get("mo_id") or ""), 0.0) > 1e-6), cands[0])
             linked_mo = str(mo_item.get("mo_id") or "")
 
         demand_by_sku[sid].append(
@@ -177,11 +211,15 @@ def get_at_risk_order_pegging(
             }
         )
 
-        # 扣减可用现货衡量真实交付缺口
+        # 扣减可用现货与在制工单余量池（#041）
         on_hand_avail = remaining_stock.get(sid, 0.0)
         stock_covered = min(on_hand_avail, rem_qty)
         remaining_stock[sid] = max(0.0, on_hand_avail - stock_covered)
-        mo_qty = float(mo_item.get("plan_qty") or 0.0) if mo_item else 0.0
+        need_after_stock = max(0.0, rem_qty - stock_covered)
+        mo_avail = remaining_mo_qty.get(linked_mo, 0.0) if linked_mo else 0.0
+        mo_qty = min(mo_avail, need_after_stock)
+        if linked_mo and mo_qty > 0:
+            remaining_mo_qty[linked_mo] = max(0.0, mo_avail - mo_qty)
         mo_end_str = str((mo_item or {}).get("end_date") or (mo_item or {}).get("due_date") or "")[:10]
         mo_kit = str((mo_item or {}).get("kitting_status") or "待校验")
         mo_qms = float((mo_item or {}).get("qms_quarantined_qty") or 0.0)
@@ -198,7 +236,14 @@ def get_at_risk_order_pegging(
             proj_ready = as_of_dt.isoformat()
         if st_str == "缺料待排" or mo_kit == "缺料" or mo_status in ("缺料待排", "缺料"):
             reasons.append("缺料拦截")
-            delay_days = max(delay_days, 3)
+            po_eta_s = mat_eta_by_sku.get(sid, "")
+            if po_eta_s:
+                po_dt = _safe_date(po_eta_s, due_dt)
+                po_delay = max(1, (po_dt - due_dt).days + 1)
+                delay_days = max(delay_days, po_delay)
+                proj_ready = max(proj_ready, (po_dt + timedelta(days=1)).isoformat())
+            else:
+                delay_days = max(delay_days, 3)
         elif mo_kit == "部分齐套":
             reasons.append("部分齐套风险")
             delay_days = max(delay_days, 1)

@@ -155,6 +155,7 @@ def ensure_lots_seeded(conn: sqlite3.Connection) -> None:
     ensure_lot_tables(conn)
     cnt = int(conn.execute("SELECT COUNT(*) FROM inventory_lots").fetchone()[0])
     if cnt > 0:
+        reconcile_fg_three_ledgers(conn)
         return
 
     # 确保 warehouse_sku_stock 已存在
@@ -527,3 +528,80 @@ def update_eligibility_rule(
         notes=description,
     )
     return {"rule_id": rid, "channel_name": channel_name, "min_remaining_ratio": ratio, "hold_hours_default": hold_h}
+
+
+def reconcile_fg_three_ledgers(conn: sqlite3.Connection) -> dict[str, Any]:
+    """#135 SSOT 成品三账守恒对账：inventory_lots -> warehouse_sku_stock -> finished_goods_inventory 误差恒为 0.0。"""
+    if not (table_exists(conn, "warehouse_sku_stock") and table_exists(conn, "inventory_lots")):
+        return {"reconciled": False, "lots_inserted": 0, "fg_updated": 0}
+    base_dt = _as_of_date(conn)
+    sku_life: dict[str, int] = {}
+    if table_exists(conn, "skus"):
+        for r in conn.execute("SELECT sku_id, shelf_life_days FROM skus").fetchall():
+            sku_life[str(r["sku_id"])] = max(30, int(r["shelf_life_days"] or 180))
+
+    lot_sums: dict[tuple[str, str], float] = {}
+    for r in conn.execute(
+        "SELECT sku_id, warehouse_code, COALESCE(SUM(qty), 0.0) AS q FROM inventory_lots GROUP BY sku_id, warehouse_code"
+    ).fetchall():
+        lot_sums[(str(r["sku_id"]), str(r["warehouse_code"]))] = float(r["q"] or 0.0)
+
+    wh_rows = conn.execute(
+        "SELECT sku_id, warehouse_code, COALESCE(on_hand, 0.0) AS oh FROM warehouse_sku_stock"
+    ).fetchall()
+    lots_inserted = 0
+    ts = now_iso()
+    for wr in wh_rows:
+        sid = str(wr["sku_id"])
+        whc = str(wr["warehouse_code"])
+        target_oh = max(0.0, round(float(wr["oh"] or 0.0), 1))
+        cur_lot_q = round(lot_sums.get((sid, whc), 0.0), 1)
+        diff = round(target_oh - cur_lot_q, 1)
+        if abs(diff) <= 1e-6:
+            continue
+        if diff > 0:
+            sl = sku_life.get(sid, 180)
+            mfg_dt = base_dt - timedelta(days=min(15, max(5, sl // 10)))
+            exp_dt = mfg_dt + timedelta(days=sl)
+            lid = f"LOT-REC-{sid}-{whc}"
+            lno = f"REC-{base_dt.strftime('%y%m%d')}-{sid[-4:]}-{whc[-2:]}"
+            existing = conn.execute("SELECT lot_id FROM inventory_lots WHERE lot_id = ?", (lid,)).fetchone()
+            if existing:
+                inventory_repo.adjust_inventory_lot_qty(conn, lid, diff, updated_at=ts, clamp_zero=False)
+            else:
+                inventory_repo.insert_inventory_lot_filtered(
+                    conn,
+                    {
+                        "lot_id": lid,
+                        "sku_id": sid,
+                        "warehouse_code": whc,
+                        "lot_no": lno,
+                        "mfg_date": mfg_dt.isoformat(),
+                        "expire_date": exp_dt.isoformat(),
+                        "qty": diff,
+                        "qc_status": "released",
+                        "release_available_at": base_dt.isoformat(),
+                        "source_mo": "RECONCILE",
+                        "updated_at": ts,
+                    },
+                )
+            lots_inserted += 1
+        else:
+            excess = round(-diff, 1)
+            rel_lots = conn.execute(
+                "SELECT lot_id, qty FROM inventory_lots WHERE sku_id = ? AND warehouse_code = ? ORDER BY CASE WHEN qc_status = 'released' THEN 0 ELSE 1 END, expire_date DESC",
+                (sid, whc),
+            ).fetchall()
+            for rl in rel_lots:
+                if excess <= 1e-6:
+                    break
+                take = min(float(rl["qty"] or 0.0), excess)
+                inventory_repo.adjust_inventory_lot_qty(conn, str(rl["lot_id"]), -take, updated_at=ts, clamp_zero=True)
+                excess = round(excess - take, 1)
+
+    fg_updated = inventory_repo.sync_fg_totals_from_warehouse(conn) if table_exists(conn, "finished_goods_inventory") else 0
+    try:
+        sync_finished_goods_batches_from_lots(conn)
+    except Exception as exc:
+        _LOG.warning("reconcile_fg_three_ledgers batch sync skipped: %s", exc)
+    return {"reconciled": True, "lots_inserted": lots_inserted, "fg_updated": fg_updated}

@@ -146,7 +146,7 @@ export default function AltBomModal({ open, onClose, onUnlocked }: Props) {
               style={{ width: 110 }}
             />
             <span className="muted" style={{ fontSize: 12 }}>{baseUom}</span>
-            <button type="button" className="btn primary" disabled={loading} onClick={loadData}>
+            <button type="button" className="btn-primary" disabled={loading} onClick={loadData}>
               {loading ? '展算中…' : '重新展算 BOM'}
             </button>
           </div>
@@ -169,7 +169,7 @@ export default function AltBomModal({ open, onClose, onUnlocked }: Props) {
                   </div>
                   <button
                     type="button"
-                    className="btn primary"
+                    className="btn-primary"
                     style={{ fontSize: 11.5 }}
                     disabled={busyMo === c.mo_id}
                     onClick={() => void handleUnlock(c)}

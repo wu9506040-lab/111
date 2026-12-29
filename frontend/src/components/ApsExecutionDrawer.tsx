@@ -154,7 +154,7 @@ export default function ApsExecutionDrawer({ open, onClose, onChanged }: Props) 
             </div>
             <button
               type="button"
-              className="btn primary"
+              className="btn-primary"
               disabled={replanning}
               onClick={() => void handleRollingReplan()}
             >

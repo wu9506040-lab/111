@@ -153,7 +153,7 @@ export default function AllocationPanel({
           <span className={`pill ${Math.abs(totalPct - 100) <= 0.5 ? 'ok' : 'warn'}`} style={{ fontSize: 11.5 }}>
             配额合计：{totalPct}%
           </span>
-          <button type="button" className="btn primary" disabled={saving} onClick={() => void handleSave()}>
+          <button type="button" className="btn-primary" disabled={saving} onClick={() => void handleSave()}>
             {saving ? '保存中…' : '保存配额规则'}
           </button>
         </div>

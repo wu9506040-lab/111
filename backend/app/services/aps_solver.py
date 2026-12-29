@@ -629,7 +629,7 @@ def _advance_slot(
     return d, round(h, 2), overflow, used_ot, round(ot_hours, 2)
 
 
-def _check_urgent_kitting(conn: sqlite3.Connection, sku_id: str, qty: float) -> tuple[str, str, float]:
+def _check_urgent_kitting(conn: sqlite3.Connection, sku_id: str, qty: float, *, due_date: str | None = None) -> tuple[str, str, float]:
     """实时核查插单所需的 BOM 物料可用余量（含损耗率、安全库存红线、缺失台账判缺料），返回 (齐套状态, 缺料说明, 最大缺口比)。"""
     from backend.app.db.adapter import safe_execute_optional
 
@@ -643,7 +643,7 @@ def _check_urgent_kitting(conn: sqlite3.Connection, sku_id: str, qty: float) -> 
         (sku_id,),
     ).fetchall()
     if not bom:
-        return "齐套", "", 0.0
+        return "待维护BOM/拦截", f"{sku_id} 尚未维护 BOM 清单，禁止盲判齐套", 1.0
 
     inv_map = {
         str(r["material_id"]): dict(r)
@@ -672,7 +672,9 @@ def _check_urgent_kitting(conn: sqlite3.Connection, sku_id: str, qty: float) -> 
             continue
         qms_q = float(qms_hold_map.get(mid, 0.0))
         usable_oh = max(0.0, float(m["on_hand"] or 0.0) - float(m["safety_stock"] or 0.0) - qms_q)
-        free_q = max(0.0, usable_oh + float(m["in_transit"] or 0.0) - float(m["plan_week_demand"] or 0.0))
+        m_eta = str(m.get("eta_date") or "")[:10]
+        valid_it = float(m["in_transit"] or 0.0) if (not due_date or (m_eta and m_eta <= str(due_date)[:10])) else 0.0
+        free_q = max(0.0, usable_oh + valid_it - float(m["plan_week_demand"] or 0.0))
         if need > free_q + 1e-6:
             gap = round(need - free_q, 1)
             ratio = gap / max(need, 1e-6)

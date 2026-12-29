@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { apiGet, apiPost, fmtNum, isAbortError } from '../api/client';
+import { apiGet, apiPost, fmtNum, isAbortError } from '../api/client'; import { AsyncState } from '../components/common/AsyncState';
 import { PlanVersionBar } from '../components/PlanVersionBar';
 import PlanBranchDiffModal, { type PlanBranchDiffRecord } from '../components/PlanBranchDiffModal';
 import { TermTip } from '../components/TermTip';
@@ -391,7 +391,7 @@ export default function MpsPage() {
   }
 
   if (error) return <div className="banner banner-err">主生产计划加载失败：{error}</div>;
-  if (loading && !data) return <div className="banner banner-info">正在加载主生产计划 (MPS) 与粗能力负荷...</div>;
+  if (loading && !data) return <AsyncState loading={true} skeletonRows={6} minHeight={260}>{null}</AsyncState>;
 
   const selectableCount = filteredPreview.filter((x) => Number(x.suggested_qty || 0) > 0).length;
   const allShownSelected = selectableCount > 0 && filteredPreview.filter((x) => Number(x.suggested_qty || 0) > 0).every((x) => selectedSkus.has(x.sku_id));

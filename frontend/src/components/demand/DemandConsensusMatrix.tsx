@@ -1,3 +1,4 @@
+import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 import type { Dispatch, SetStateAction } from 'react';
 import { fmtNum } from '../../api/client';
 import { extractYear, zeroSafe } from '../../utils/timeSeries';
@@ -106,7 +107,9 @@ export function DemandConsensusMatrix({
   discardDraft,
   navigate,
 }: DemandConsensusMatrixProps) {
-  return (
+    useUnsavedGuard(Object.keys(draftCell).length > 0, '需求共识矩阵有未提交的草稿调整，离开后将丢失，确定继续吗？');
+
+return (
     <section className="card v3-consensus-card">
       {/* 四项产销对账总览条（共识预测 / 实际排产 APS 回传 / 产销缺口 / 预测满足率）+ 批量按比例调参 */}
       {(() => {
@@ -427,7 +430,7 @@ export function DemandConsensusMatrix({
                   <td className="v3-matrix-label">
                     {isSkuScope ? `${scopedLabel} 共识预测` : '最终共识预测'} <span className="v3-edit-hint">可编辑</span>
                   </td>
-                  {effectiveBoard.matrix.map((row) => {
+                  {effectiveBoard.matrix.map((row, colIdx) => {
                     const fr = (scope?.flat_forecast ?? []).filter((r) => r.week_start === row.week_start && nodeFilter(r));
                     const skuWeekVal = isSkuScope
                       ? Math.round(fr.reduce((acc, r) => acc + r.current_qty, 0) * nodeRatio)
@@ -451,7 +454,34 @@ export function DemandConsensusMatrix({
                             setDraftPreview((prev) => (prev && prev.week_start === row.week_start ? null : prev));
                           }}
                           onBlur={() => { if (draftCell[row.week_start] != null) setSelectedWeek(row.week_start); }}
-                          onKeyDown={(e) => { if (e.key === 'Enter') { setSelectedWeek(row.week_start); (e.target as HTMLInputElement).blur(); } }}
+                          onPaste={(e) => {
+                            const raw = e.clipboardData?.getData('text') || '';
+                            const parts = raw.trim().split(/[\t,\n]+/).map((s) => s.trim()).filter(Boolean);
+                            if (parts.length > 1) {
+                              e.preventDefault();
+                              setDraftCell((prev) => {
+                                const next = { ...prev };
+                                parts.forEach((val, offset) => {
+                                  const targetRow = effectiveBoard.matrix[colIdx + offset];
+                                  if (targetRow && !Number.isNaN(Number(val))) next[targetRow.week_start] = val;
+                                });
+                                return next;
+                              });
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') { setSelectedWeek(row.week_start); (e.target as HTMLInputElement).blur(); }
+                            else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                              const nextIdx = e.key === 'ArrowRight' ? colIdx + 1 : colIdx - 1;
+                              const targetRow = effectiveBoard.matrix[nextIdx];
+                              if (targetRow) {
+                                e.preventDefault();
+                                const el = document.querySelector<HTMLInputElement>(`input[data-consensus-week="${targetRow.week_start}"]`);
+                                el?.focus();
+                                el?.select();
+                              }
+                            }
+                          }}
                           disabled={archived || busy === `cell-${row.week_start}`}
                           title="草稿编辑不会失焦直写；请在矩阵下方填写原因码 → 试算 → 保存生效"
                         />

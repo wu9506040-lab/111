@@ -479,10 +479,10 @@ export default function InventoryWorkbench({ factory, refreshKey }: { factory: s
               <label className="v3-gov-field">
                 <span>补货模式</span>
                 <select className="ctx-select" value={pMode} onChange={(e) => setPMode(e.target.value)} data-wb-param-mode="1">
-                  <option value="min_max">min_max 最小最大法</option>
-                  <option value="rop_qty">rop_qty 再订货点</option>
-                  <option value="dos_cover">dos_cover 覆盖天数</option>
-                  <option value="lot_for_lot">lot_for_lot 逐批补货</option>
+                  <option value="min_max">最小最大法</option>
+                  <option value="rop_qty">再订货点法</option>
+                  <option value="dos_cover">覆盖天数法</option>
+                  <option value="lot_for_lot">逐批补货法</option>
                 </select>
               </label>
               <label className="v3-gov-field">

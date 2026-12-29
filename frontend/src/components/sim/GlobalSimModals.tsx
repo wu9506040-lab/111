@@ -70,7 +70,7 @@ export function GlobalSimModals({
         const rows = [
           { label: '排产营收（数量 × 单价）', f: fWb?.sales_revenue_yuan ?? fWb?.revenue_yuan, s: sWb?.sales_revenue_yuan ?? sWb?.revenue_yuan, sign: '+', bold: true },
           { label: '− 物料与制造变动成本', f: fWb?.variable_cost_yuan, s: sWb?.variable_cost_yuan, sign: '−' },
-          { label: '= 预计贡献毛利（排产营收 − 变动成本）', f: fWb?.gross_margin_yuan, s: sWb?.gross_margin_yuan, sign: '=', bold: true },
+          { label: '= 预计贡献利润（排产营收 − 变动成本）', f: fWb?.gross_margin_yuan, s: sWb?.gross_margin_yuan, sign: '=', bold: true },
           { label: `− 换线 / CIP 清洗损耗（${fmtNum(sWb?.setup_cip_hours ?? 0, 1)}h × ¥${fmtNum(setupRate, 0)}/h）`, f: fWb?.setup_cip_loss_yuan, s: sWb?.setup_cip_loss_yuan, sign: '−' },
           { label: '− 班次 / 加班费', f: fWb?.overtime_cost_yuan, s: sWb?.overtime_cost_yuan, sign: '−' },
           { label: `− 突发停机直接损失（${fmtNum(sWb?.breakdown_hours ?? 0, 1)}h × ¥${fmtNum(bdRate, 0)}/h）`, f: fWb?.downtime_loss_yuan, s: sWb?.downtime_loss_yuan, sign: '−', highlight: Number(sWb?.downtime_loss_yuan || 0) > 0 },
@@ -120,7 +120,7 @@ export function GlobalSimModals({
               </div>
 
               <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, padding: '8px 12px', fontSize: 12, color: '#334155', marginBottom: 12 }}>
-                <b>核对公式：</b>{sWb?.formula_text || fWb?.formula_text || '排产营收 − 变动成本 = 预计贡献毛利；预计贡献毛利 − 换线/CIP − 加班费 − 突发停机损失 − 延期违约 = 14 天排程净贡献'}
+                <b>核对公式：</b>{sWb?.formula_text || fWb?.formula_text || '排产营收 − 变动成本 = 预计贡献利润；预计贡献利润 − 换线/CIP − 加班费 − 突发停机损失 − 延期违约 = 14 天排程净贡献'}
               </div>
 
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5, marginBottom: 14 }}>
@@ -170,7 +170,7 @@ export function GlobalSimModals({
                       <th style={{ padding: '6px 8px', textAlign: 'left' }}>产线</th>
                       <th style={{ padding: '6px 8px', textAlign: 'right' }}>排产箱数</th>
                       <th style={{ padding: '6px 8px', textAlign: 'right' }}>排产营收（元）</th>
-                      <th style={{ padding: '6px 8px', textAlign: 'right' }}>预计贡献毛利（元）</th>
+                      <th style={{ padding: '6px 8px', textAlign: 'right' }}>预计贡献利润（元）</th>
                       <th style={{ padding: '6px 8px', textAlign: 'right' }}>延期扣款</th>
                     </tr>
                   </thead>

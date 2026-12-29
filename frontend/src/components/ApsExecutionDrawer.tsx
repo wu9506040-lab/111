@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
+import { isTopOverlay, lockBodyScroll, popOverlay, pushOverlay, unlockBodyScroll } from '../utils/overlayStack';
 import { apiGet, apiPost, fmtNum } from '../api/client';
 import { useAppContext, useUnitConfig } from '../store/AppContext';
 
@@ -47,6 +48,16 @@ export default function ApsExecutionDrawer({ open, onClose, onChanged }: Props) 
     if (open) loadCalibrations();
   }, [open, loadCalibrations]);
 
+  const overlayId = useId();
+  useEffect(() => {
+    if (!open) return;
+    pushOverlay(overlayId);
+    lockBodyScroll();
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && isTopOverlay(overlayId)) { e.preventDefault(); onClose(); } };
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('keydown', onKey); popOverlay(overlayId); unlockBodyScroll(); };
+  }, [open, overlayId, onClose]);
+
   if (!open) return null;
 
   const handleApplyRate = async (row: RateCalibrationRow) => {
@@ -91,11 +102,14 @@ export default function ApsExecutionDrawer({ open, onClose, onChanged }: Props) 
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 1050,
+        zIndex: 'var(--z-drawer, 1000)',
         background: 'rgba(15, 23, 42, 0.35)',
         display: 'flex',
         justifyContent: 'flex-end',
       }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="执行闭环校准"
       onClick={onClose}
     >
       <div
@@ -124,7 +138,7 @@ export default function ApsExecutionDrawer({ open, onClose, onChanged }: Props) 
               执行闭环校准（MES 节拍反哺 + 滚动重排）
             </h3>
             <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-              无独立车间执行页：在 APS 排程台内直接消费 MES 实绩偏差并触发滚动重排。
+              基于车间报工实绩自动校准产线节拍并触发滚动重排。
             </div>
           </div>
           <button type="button" className="btn" onClick={onClose}>

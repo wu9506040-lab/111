@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { apiGet, apiPut } from '../api/client';
 import {
   EMPTY_SIM,
+  type ActiveEntity,
   type AppContextValue,
   type MetaContextData,
   type PlatformCapabilitiesData,
@@ -38,6 +39,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [version, setVersion] = useState('');
   const [selectedSku, setSelectedSku] = useState('');
   const [aiOpen, setAiOpen] = useState(false);
+  const [activeEntity, setActiveEntity] = useState<ActiveEntity | null>(null);
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [simState, setSimState] = useState<SimState>(EMPTY_SIM);
@@ -161,6 +163,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSelectedSku,
       aiOpen,
       setAiOpen,
+      activeEntity,
+      setActiveEntity,
       pendingPrompt,
       askAiWith,
       consumePendingPrompt,

@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import { apiPost, fmtNum } from '../../api/client';
 import type { ApsJob, DayLabel, LineLoad } from '../ApsInterventionModals';
 import { LockIcon } from '../Icons';
@@ -118,6 +118,8 @@ export function ApsGanttShell({
   const plannedIds = allJobs
     .filter((j) => j.order_type === 'planned_forecast' || String(j.mo_id).startsWith('PL-'))
     .map((j) => String(j.mo_id));
+
+  const [showLegend, setShowLegend] = useState(false);
 
   return (
     <div className="card v3-gantt-card">
@@ -327,8 +329,13 @@ export function ApsGanttShell({
         </div>
       </div>
 
-      {/* 图例 */}
-      <div className="v3-gantt-legend">
+      {/* 可折叠 14 天产线负荷概览图 (#144) + 折叠图例 (#129) */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+        <button type="button" className="btn btn-xs btn-ghost" data-aps-legend-toggle="1" onClick={() => setShowLegend((v) => !v)}>
+          {showLegend ? '▾ 收起色块图例' : '? 展开 11 色图例说明'}
+        </button>
+      </div>
+      {showLegend && <div className="v3-gantt-legend">
         <span><i className="v3-lg is-locked" />冻结锁定 (D1–D{freezeDays} 禁拖拽)</span>
         <span><i className="v3-lg is-normal" />正常排产（可拖拽换日/换线）</span>
         <span><i className="v3-lg is-late" />预计延期</span>
@@ -338,7 +345,7 @@ export function ApsGanttShell({
         <span><i className="v3-lg is-maint" />检修 / 故障（<TermTip term="MTTR" label="MTTR" /> · 点击删改）</span>
         <span><TermTip term="QMS" label="QMS" /> 隔离 / <TermTip term="WIP" label="WIP" /> 报工</span>
         <span className="v3-lg-pill is-overload">红格 = 当日多 SKU 耗能超上限</span>
-      </div>
+      </div>}
 
       <div
         className={`v3-gantt-wrap zoom-${ganttZoom} ${horizonDays > 21 ? 'is-wide-horizon' : ''} ${draggingMoId ? 'is-dragging-active is-pointer-dragging' : ''}`}

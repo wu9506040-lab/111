@@ -1,4 +1,6 @@
-import { ReactNode, useEffect, useId, useRef } from 'react';
+import { ReactNode, useCallback, useEffect, useId, useRef } from 'react';
+import { isTopOverlay, lockBodyScroll, popOverlay, pushOverlay, unlockBodyScroll } from '../../utils/overlayStack';
+import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 
 interface ModalShellProps {
   open: boolean;
@@ -7,6 +9,9 @@ interface ModalShellProps {
   subtitle?: string;
   width?: number;
   headerActions?: ReactNode;
+  isDirty?: boolean;
+  dirtyMessage?: string;
+  nested?: boolean;
   children: ReactNode;
 }
 
@@ -19,24 +24,41 @@ export function ModalShell({
   subtitle,
   width = 760,
   headerActions,
+  isDirty = false,
+  dirtyMessage,
+  nested = false,
   children,
 }: ModalShellProps) {
   const titleId = useId();
+  const overlayId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
+  const { confirmDiscard } = useUnsavedGuard(open && isDirty, dirtyMessage);
+  const confirmDiscardRef = useRef(confirmDiscard);
+  confirmDiscardRef.current = confirmDiscard;
+
+  const requestClose = useCallback(() => {
+    if (!confirmDiscardRef.current()) return;
+    onCloseRef.current();
+  }, []);
+
   useEffect(() => {
     if (!open) return;
+    pushOverlay(overlayId);
+    lockBodyScroll();
     prevFocusRef.current = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
     const focusables = panel ? Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SEL)) : [];
     if (focusables.length > 0) focusables[0].focus();
     const onKey = (e: KeyboardEvent) => {
+      if (!isTopOverlay(overlayId)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        onCloseRef.current();
+        e.stopPropagation();
+        requestClose();
         return;
       }
       if (e.key === 'Tab' && panel) {
@@ -56,14 +78,23 @@ export function ModalShell({
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
+      popOverlay(overlayId);
+      unlockBodyScroll();
       prevFocusRef.current?.focus?.();
     };
-  }, [open]);
+  }, [open, overlayId, requestClose]);
 
   if (!open) return null;
 
   return (
-    <div className="modal-backdrop" onClick={() => onCloseRef.current()} role="dialog" aria-modal="true" aria-labelledby={titleId}>
+    <div
+      className="modal-backdrop"
+      style={{ zIndex: nested ? 'var(--z-modal-nested, 1200)' : 'var(--z-modal, 1100)' }}
+      onClick={requestClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+    >
       <div ref={panelRef} className="modal-panel" style={{ width }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
@@ -72,7 +103,7 @@ export function ModalShell({
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none' }}>
             {headerActions}
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => onCloseRef.current()} title="按 ESC 关闭" aria-label={`关闭${title}`}>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={requestClose} title="按 ESC 关闭" aria-label={`关闭${title}`}>
               关闭
             </button>
           </div>

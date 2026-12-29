@@ -144,7 +144,7 @@ export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted }: 
   const levelColor = result?.verdict_level === 'green' ? '#065f46' : result?.verdict_level === 'amber' ? '#92400e' : '#991b1b';
 
   return (
-    <div className="modal-backdrop" onClick={onClose} style={{ zIndex: 1100 }}>
+    <div className="modal-backdrop" onClick={onClose} style={{ zIndex: 'var(--z-modal, 1100)' }}>
       <div
         className="modal-card"
         data-ctp-modal="1"
@@ -155,7 +155,7 @@ export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted }: 
           <div>
             <h3 style={{ margin: 0, fontSize: 16 }}>⚡ 急单 CTP 可承诺量与利润穿透评估</h3>
             <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-              一次穿透：全网可用现货（剔除临期/待检/预占） → BOM 原料与 ETA → 兼容产线与挤占工单 → 净增毛利
+              一次穿透：全网可用现货（剔除临期/待检/预占） → BOM 原料与 ETA → 兼容产线与挤占工单 → 净增贡献利润
             </div>
           </div>
           <button type="button" className="btn btn-xs" style={{ whiteSpace: 'nowrap' }} onClick={onClose}>关闭</button>
@@ -211,7 +211,7 @@ export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted }: 
                   <div className="tnum" style={{ fontWeight: 700, fontSize: 15 }}>¥{fmtNum(fv.order_revenue, 0)}</div>
                 </div>
                 <div style={{ padding: 10, borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
-                  <div className="muted" style={{ fontSize: 11 }}>订单基础毛利</div>
+                  <div className="muted" style={{ fontSize: 11 }}>订单基础贡献利润</div>
                   <div className="tnum" style={{ fontWeight: 700, fontSize: 15 }}>¥{fmtNum(fv.base_gross_profit, 0)}</div>
                 </div>
                 <div style={{ padding: 10, borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0' }}>

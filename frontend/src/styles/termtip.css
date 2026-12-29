@@ -47,7 +47,7 @@
   line-height: 1.5;
   text-align: left;
   white-space: normal;
-  z-index: 9999;
+  z-index: var(--z-tooltip, 1400);
   pointer-events: none;
   display: flex;
   flex-direction: column;

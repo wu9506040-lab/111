@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiGet, apiPost, fmtNum, isAbortError } from '../api/client';
 import AccountabilityCard from '../components/AccountabilityCard';
-import AutonomyBranchPanel from '../components/AutonomyBranchPanel';
+import AutonomyBranchPanel from '../components/AutonomyBranchPanel'; import { usePersistedFilter } from '../hooks/usePersistedFilter';
 import PlanBranchDiffModal, { type PlanBranchDiffRecord } from '../components/PlanBranchDiffModal';
 import RollingShadowPkModal from '../components/RollingShadowPkModal';
 import { SlideDrawer } from '../components/SlideDrawer';
@@ -86,7 +86,7 @@ export default function DecisionCenterPage() {
   const [catFilter, setCatFilter] = useState<'all' | DecisionRow['category']>('all');
   const [zoneFilter, setZoneFilter] = useState<'all' | 'red' | 'yellow'>('all');
   const [autoResolvedCases, setAutoResolvedCases] = useState<number>(0);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = usePersistedFilter<string>('decisions_search', ''); const [autonomyExpanded, setAutonomyExpanded] = useState(false);
   const [scorecardOpen, setScorecardOpen] = useState(false);
   const [shadowPkOpen, setShadowPkOpen] = useState(false);
   const [leftTab, setLeftTab] = useState<'tasks' | 'orders'>('tasks');
@@ -465,11 +465,11 @@ export default function DecisionCenterPage() {
         </div>
       </div>
 
-      <AutonomyBranchPanel
-        liveDecisionSummary={liveDecisionSummary}
-        activeZoneFilter={zoneFilter}
-        onSelectZone={setZoneFilter}
-      />
+      <div className="decision-summary-bar" data-testid="decision-autonomy-summary-bar">
+        <span style={{ fontSize: 12.5, color: '#334155' }}><b>今日自动方案分支</b>：待处置 <b>{rows.length}</b> 条 · 点击右侧展开绿/黄/红自治看板</span>
+        <button type="button" className="btn btn-xs btn-soft" onClick={() => setAutonomyExpanded((v) => !v)}>{autonomyExpanded ? '▾ 收起自动方案' : '▸ 展开自动方案分支'}</button>
+      </div>
+      {autonomyExpanded && <AutonomyBranchPanel liveDecisionSummary={liveDecisionSummary} activeZoneFilter={zoneFilter} onSelectZone={setZoneFilter} />}
 
       <section className="v136-kpi-grid-4">
         <div className="v136-kpi-card">

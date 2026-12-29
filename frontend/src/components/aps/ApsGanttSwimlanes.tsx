@@ -1,4 +1,6 @@
-import { memo, useMemo, type ReactNode } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
+import { getLoadSeverity } from '../../utils/loadSeverity';
+import { ApsLineLoadOverview } from '../charts/ApsLineLoadOverview';
 import { fmtNum } from '../../api/client';
 import type { ApsJob, DailyCalendarCell, DayLabel, LineLoad, TimelineBlock } from '../ApsInterventionModals';
 import { RichHoverCard, type RichHoverContent } from '../RichHoverCard';
@@ -61,6 +63,17 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
   ensureEditableAndRun,
   renderTrackBlocks,
 }: ApsGanttSwimlanesProps) {
+  const [pinnedLines, setPinnedLines] = useState<Set<string>>(() => new Set());
+  const togglePinLine = (code: string) => setPinnedLines((prev) => {
+    const next = new Set(prev);
+    if (next.has(code)) next.delete(code);
+    else next.add(code);
+    return next;
+  });
+  const sortedLinesWithPins = useMemo(() => {
+    if (pinnedLines.size === 0) return linesOrderedForGantt;
+    return [...linesOrderedForGantt].sort((a, b) => Number(pinnedLines.has(b.line_code)) - Number(pinnedLines.has(a.line_code)));
+  }, [linesOrderedForGantt, pinnedLines]);
   const jobsByLine = useMemo(() => {
     const map = new Map<string, ApsJob[]>();
     for (const j of visibleJobs) {
@@ -92,7 +105,15 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
 
   return (
     <>
-      {linesOrderedForGantt.map((line, lineIdx) => {
+      <ApsLineLoadOverview
+        lines={linesOrderedForGantt.map((l) => ({ line_code: l.line_code, line_name: l.line_name, load_pct: l.load_pct, job_count: l.job_count }))}
+        onSelectLine={(code) => {
+          const el = document.querySelector<HTMLElement>(`[data-gantt-line="${code}"], [data-line-cal-pill="${code}"]`);
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }}
+        defaultExpanded={false}
+      />
+      {sortedLinesWithPins.map((line, lineIdx) => {
         const lineJobs = jobsByLine.get(line.line_code) ?? [];
         const hpd = lineJobs[0]?.axis_hours_per_day || 12;
         const totalAxisH = horizonDays * hpd;
@@ -142,7 +163,7 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
                     className="v3-wh-sat-fill"
                     style={{
                       width: `${Math.min(100, line.load_pct)}%`,
-                      background: line.load_pct >= 90 || lineHasOverload ? '#ef4444' : line.load_pct >= 75 ? '#f59e0b' : '#10b981',
+                      background: lineHasOverload ? '#b91c1c' : getLoadSeverity(line.load_pct).color,
                     }}
                   />
                 </div>
@@ -172,6 +193,16 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
                     >
                       +并排SKU
                     </button>
+                    <button
+                      type="button"
+                      className={`v3-mini-line-pill ${pinnedLines.has(line.line_code) ? 'is-pinned' : ''}`}
+                      data-pin-line={line.line_code}
+                      title={pinnedLines.has(line.line_code) ? '取消置顶此产线' : '置顶此产线以便跨线对比空档'}
+                      onClick={() => togglePinLine(line.line_code)}
+                    >
+                      {pinnedLines.has(line.line_code) ? '📌已置顶' : '📌置顶'}
+                    </button>
+
                   </div>
                 </div>
               </div>

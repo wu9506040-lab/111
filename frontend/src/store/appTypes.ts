@@ -471,7 +471,15 @@ export const EMPTY_SIM: SimState = {
   publishedCr: '',
 };
 
+export interface ActiveEntity {
+  type: 'mo' | 'sku' | 'line' | 'po';
+  id: string;
+  label?: string;
+}
+
 export interface AppContextValue {
+  activeEntity: ActiveEntity | null;
+  setActiveEntity: (entity: ActiveEntity | null) => void;
   meta: MetaContextData | null;
   platformCaps: PlatformCapabilitiesData | null;
   switchIndustryPack: (packId: string) => Promise<PlatformCapabilitiesData | null>;

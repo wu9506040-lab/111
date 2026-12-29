@@ -4,6 +4,8 @@ import RollingShadowPkModal from '../components/RollingShadowPkModal';
 import { CockpitDecisionsTable } from '../components/cockpit/CockpitDecisionsTable';
 import { CockpitLineLoadsCard } from '../components/cockpit/CockpitLineLoadsCard';
 import { CockpitKpiChain, type CockpitKpiCardItem } from '../components/cockpit/CockpitKpiChain';
+import { calcNiceDomain } from '../utils/chartScale';
+import { getLoadSeverity } from '../utils/loadSeverity';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -590,13 +592,9 @@ export default function CockpitPage() {
       });
     }
     const maxV = vals.length ? Math.max(...vals) : 1;
-    const minV = vals.length ? Math.min(...vals) : 0;
-    const span = Math.max(maxV - minV, maxV * 0.06, 1);
-    const lo = Math.max(0, minV - span * 0.10);
-    const hi = maxV + span * 0.10;
-    const dec = isHoursView ? 1 : (useRawCases ? 0 : 2);
-    const ticks = [0, 1, 2, 3, 4].map((i) => Number((lo + ((hi - lo) * i) / 4).toFixed(dec)));
-    return { domain: [lo, hi] as [number, number], ticks, decimals: dec };
+    const nice = calcNiceDomain(maxV, { tickCount: 5, includeZero: true });
+    const dec = nice.step >= 1 ? 0 : (isHoursView ? 1 : 2);
+    return { domain: nice.domain, ticks: nice.ticks, decimals: dec };
   }, [chartDataPoints, inventoryPoints, view, isHoursView, useRawCases]);
 
   if (error) return <div className="banner banner-err">加载经营总览失败：{error}</div>;
@@ -849,8 +847,8 @@ export default function CockpitPage() {
       key: 'production',
       label: '生产端 · 瓶颈产线有效负荷',
       value: `${bnLoadPct}%`,
-      pillText: bnLoadPct > 100 ? '超载' : bnLoadPct >= 80 ? '紧平衡' : '均衡',
-      pillTone: bnLoadPct > 100 ? 'risk' : bnLoadPct >= 80 ? 'warn' : 'ok',
+      pillText: getLoadSeverity(bnLoadPct).label,
+      pillTone: getLoadSeverity(bnLoadPct).level === 'overload' ? 'risk' : getLoadSeverity(bnLoadPct).level === 'tight' ? 'warn' : 'ok',
       subLine: (
         <>
           瓶颈 {bnLineName} · 均载 {kpis.aps_load_pct}% · {isFoodPack ? <TermTip term="CIP" label="换线清洗" /> : <span>{changeoverShort}</span>} {setupCipH}h
@@ -898,7 +896,7 @@ export default function CockpitPage() {
       subLine: `履约金额 ¥${fmtNum(onTimeRevenueWan, 1)}万 · 准时 ${kpis.aps_on_time_jobs}/${kpis.aps_total_jobs}单 · 未准时 ${Math.max(0, (kpis.aps_total_jobs || 0) - (kpis.aps_on_time_jobs || 0))}单${delayedOrdersCount > 0 ? `（延期${delayedOrdersCount}）` : ''}`,
       footTag: '履约与交付',
       simulated: Boolean(simState.active && simState.affected.aps),
-      hoverFormula: `OTIF = 准时就绪工单 ÷ 全量工单 = ${kpis.aps_on_time_jobs} ÷ ${kpis.aps_total_jobs}（目标 ≥ ${kpis.fill_target_pct}%）`,
+      hoverFormula: `准时交付率 = 准时就绪工单 ÷ 全量工单 = ${kpis.aps_on_time_jobs} ÷ ${kpis.aps_total_jobs}（目标 ≥ ${kpis.fill_target_pct}%）`,
       hoverRows: [
         { label: `14 天全量工单（合计 ${kpis.aps_total_jobs} 单）`, value: `${fmtNum(kpis.aps_total_jobs, 0)} 单`, bold: true },
         ...(kpis.fill_breakdown ?? []).map((b) => ({
@@ -1268,13 +1266,11 @@ export default function CockpitPage() {
             当前区间含 {chartDataPoints.length} 个时间点，已按高密度规范自动隐藏产出背景柱、保留清晰趋势线（悬停仍可查看产出明细，或拖动下方滑块局部放大）。
           </div>
         )}
-        <div className="v3-chart-canvas" style={{ height: chartHeight + (showBalanceBrush || showInvBrush ? 54 : 18) }}>
-          <div className="v3-yaxis-unit" data-cockpit-yaxis-unit="1">左轴：{activeChartUnit}{effectiveAgg === 'weekly_avg' ? '/周' : ''}</div>
-          {view === 'inventory' && (
-            <div className="v3-yaxis-unit" data-cockpit-dos-axis-unit="1" style={{ left: 'auto', right: 12, color: '#0f766e' }}>
-              右轴：可售天数（天）
-            </div>
-          )}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: '#64748b', padding: '0 6px 4px' }}>
+          <span data-cockpit-yaxis-unit="1">左轴单位：{activeChartUnit}{effectiveAgg === 'weekly_avg' ? '/周' : ''}</span>
+          {view === 'inventory' && <span data-cockpit-dos-axis-unit="1" style={{ color: '#0f766e' }}>右轴：可售天数（天）</span>}
+        </div>
+        <div className="v3-chart-canvas" style={{ height: chartHeight + (showBalanceBrush || showInvBrush ? 46 : 12) }}>
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
               <ComposedChart data={chartDataPoints} margin={{ top: 38, right: 16, left: 6, bottom: 8 }}>
@@ -1665,8 +1661,8 @@ export default function CockpitPage() {
                 <Area yAxisId="left" isAnimationActive={false} type="monotone" dataKey="ss_red_min" name="红区底线" stroke="#ef4444" strokeWidth={1.2} strokeDasharray="3 3" fill="#fee2e2" fillOpacity={0.35} dot={false} activeDot={false} connectNulls />
                 <Area yAxisId="left" isAnimationActive={false} type="monotone" dataKey="inventory" name="预计库存" stroke="#2563eb" strokeWidth={2.4} fill="#dbeafe" fillOpacity={0.55} activeDot={{ r: 4, fill: '#2563eb', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
                 <Line yAxisId="left" isAnimationActive={false} type="monotone" dataKey="safety_stock" name="动态安全库存线" stroke="#d97706" strokeWidth={1.3} strokeDasharray="6 4" dot={false} activeDot={false} connectNulls />
-                <Line yAxisId="right" isAnimationActive={false} type="monotone" dataKey="network_dos_days" name="全网 DOS (天)" stroke="#059669" strokeWidth={2.0} dot={false} activeDot={{ r: 3.5, fill: '#059669', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
-                <Line yAxisId="right" isAnimationActive={false} type="monotone" dataKey="bottleneck_wh_dos_days" name="瓶颈仓 DOS (天)" stroke="#e11d48" strokeWidth={1.8} strokeDasharray="4 3" dot={false} activeDot={{ r: 3.5, fill: '#e11d48', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
+                <Line yAxisId="right" isAnimationActive={false} type="monotone" dataKey="network_dos_days" name="全网可售天数(天)" stroke="#059669" strokeWidth={2.0} dot={false} activeDot={{ r: 3.5, fill: '#059669', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
+                <Line yAxisId="right" isAnimationActive={false} type="monotone" dataKey="bottleneck_wh_dos_days" name="瓶颈仓可售天数(天)" stroke="#e11d48" strokeWidth={1.8} strokeDasharray="4 3" dot={false} activeDot={{ r: 3.5, fill: '#e11d48', stroke: '#fff', strokeWidth: 1.5 }} connectNulls />
                 {firstInvForecast && lastInvForecast && (
                   <ReferenceArea
                     yAxisId="left"

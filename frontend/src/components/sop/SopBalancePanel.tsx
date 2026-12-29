@@ -1,3 +1,4 @@
+import { SopOverviewChart } from '../charts/SopOverviewChart';
 import { fmtNum } from '../../api/client';
 import TraceNumber from '../TraceNumber';
 import type { SopBalanceOverview } from './sopTypes';
@@ -35,7 +36,16 @@ export function SopBalancePanel({
   return (
     <div className="v1413-balance-wrap" data-sop-balance-panel="1">
       <div className="v3-sop-kpis">
-        <div className="card v3-kpi-card">
+        <SopOverviewChart
+        data={fcRows.map((r) => ({
+          week: r.week,
+          demand: Number(r.forecast_need || 0),
+          capacity: Number(r.effective_capacity || 0),
+          prebuild: Number(r.prebuild_use_qty || 0),
+        }))}
+        onSelectWeek={(wk) => onNavigateAps(wk)}
+      />
+      <div className="card v3-kpi-card">
           <div className="v3-kpi-label">未来 {fcRows.length} 周预测总需求</div>
           <div className="v3-kpi-val tnum">
             <TraceNumber traceRef="demand_total:all:main" title="点击查看未来 8 周需求预测构成公式">

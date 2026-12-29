@@ -56,7 +56,7 @@ export function CockpitKpiChain({
   backtestAccuracyPct,
 }: CockpitKpiChainProps) {
   return (
-    <section className={`v3-kpi-chain ${activeKpiCards.length > 4 ? 'is-multi' : ''}`} data-testid="v135-cockpit-kpi-chain">
+    <section className={`v3-kpi-chain cockpit-kpi-strip-4 ${activeKpiCards.length > 4 ? 'is-multi' : ''}`} data-testid="v135-cockpit-kpi-chain">
       {activeKpiCards.map((c, idx) => (
         <Fragment key={c.key}>
           <div className="v3-kpi-chain-slot">

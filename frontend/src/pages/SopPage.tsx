@@ -1,5 +1,5 @@
 import AllocationPanel from '../components/AllocationPanel';
-import { isAbortError } from '../api/client';
+import { isAbortError } from '../api/client'; import { formatQtyAxis } from '../utils/chartScale';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -1190,7 +1190,7 @@ export default function SopPage() {
                               {selectedAlert.severity === 'shortage' ? (
                                 <>
                                   <div>
-                                    挽回毛利 <b style={{ color: '#047857' }}>¥{fmtNum(liveCalc.savedMarginWan, 2)}万</b> · 净收益{' '}
+                                    挽回贡献利润 <b style={{ color: '#047857' }}>¥{fmtNum(liveCalc.savedMarginWan, 2)}万</b> · 净收益{' '}
                                     <b style={{ color: liveCalc.netGainWan >= 0 ? '#047857' : '#dc2626' }}>
                                       {liveCalc.netGainWan >= 0 ? '+' : ''}¥{fmtNum(liveCalc.netGainWan, 2)}万
                                     </b>
@@ -1235,7 +1235,7 @@ export default function SopPage() {
                         9,
                       );
                       return (
-                    <div style={{ width: '100%', height: sopShowBrush ? 196 : 160 }}>
+                    <div style={{ width: '100%', height: sopShowBrush ? 276 : 240 }}>
                       <ResponsiveContainer>
                         <ComposedChart data={liveProjection} margin={{ top: 20, right: 20, left: 8, bottom: sopShowBrush ? 12 : 8 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
@@ -1286,7 +1286,7 @@ export default function SopPage() {
                               );
                             }}
                           />
-                          <YAxis tick={{ fontSize: 11, fill: '#64748b' }} width={52} domain={yAxisDomain} />
+                          <YAxis tick={{ fontSize: 11, fill: '#64748b' }} width={58} domain={yAxisDomain} tickFormatter={formatQtyAxis} />
                           <Tooltip content={<ProjectionTooltip unitLabel={_uom} />} position={{ y: -28 }} allowEscapeViewBox={{ x: false, y: true }} wrapperStyle={{ zIndex: 60, pointerEvents: 'none' }} />
                           {yAxisDomain[0] < 0 && (
                             <ReferenceArea y1={yAxisDomain[0]} y2={0} fill="#fef2f2" fillOpacity={0.75} />

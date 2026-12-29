@@ -9,7 +9,7 @@ import { useSearchParams } from 'react-router-dom';
 import { compareLineCode } from '../utils/lineCode';
 import { apiDelete, apiGet, apiPost, apiPut, apiUpload, fmtNum, isAbortError } from '../api/client';
 import { TermTip } from '../components/TermTip';
-import { useAppContext, useUnitConfig, useTerminology } from '../store/AppContext';
+import { useAppContext, useUnitConfig, useTerminology } from '../store/AppContext'; import { useUnsavedGuard } from '../hooks/useUnsavedGuard';
 
 import { ConfigDataAuditAiTabs } from '../components/config/ConfigDataAuditAiTabs';
 import { ConfigModals } from '../components/config/ConfigModals';
@@ -261,7 +261,10 @@ export default function ConfigCenterPage() {
     if (t) setTab(resolveSection(t));
   }, [params]);
 
+  const hasUnsavedDrafts = Object.keys(ruleDraft).length > 0;
+  const { confirmDiscard } = useUnsavedGuard(hasUnsavedDrafts, '当前配置页有未保存的改动，切换子菜单将丢失草稿，确定继续吗？');
   const switchTab = (next: TabKey) => {
+    if (next !== tab && !confirmDiscard()) return;
     setTab(next);
     setParams(next === 'lines' ? {} : { tab: next }, { replace: true });
   };

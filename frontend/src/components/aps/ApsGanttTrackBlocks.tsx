@@ -138,7 +138,12 @@ export const ApsGanttTrackBlocks = memo(function ApsGanttTrackBlocks({
                   activePreview.rippleCount > 0 ? ` · 推挤 ${activePreview.rippleCount} 单` : ''
                 }${
                   activePreview.gapHours !== null ? ` · 空档 +${activePreview.gapHours}h` : ''
-                }`}
+                }${(() => {
+                  const lateCount = activePreview.rippleCount > 0
+                    ? blocks.filter((b) => b.job && b.job.due_date && activePreview.date > b.job.due_date.slice(0, 10)).length
+                    : 0;
+                  return lateCount > 0 ? ` · ⚠ 新增 ${lateCount} 单逾期` : ' · ✓ 0 逾期(安全)';
+                })()}`}
           </span>
         </div>
       )}

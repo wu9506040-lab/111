@@ -548,7 +548,7 @@ export default function OneScreenConfigHub({ onOpenDeepTab }: { onOpenDeepTab?: 
                 ) : (
                   <span style={{ fontSize: 11, color: 'var(--muted)' }}>{SCOPE_CN[card.scope] || card.scope}</span>
                 )}
-                <button type="button" className="btn btn-sm btn-primary" onClick={() => openCardDrawer(card)}>
+                <button type="button" className="btn btn-sm btn-soft" onClick={() => openCardDrawer(card)}>
                   精调 →
                 </button>
               </div>

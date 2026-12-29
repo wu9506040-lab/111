@@ -1,7 +1,7 @@
 import SopEnterprisePanels from '../components/SopEnterprisePanels';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { apiGet, apiPost, fmtNum, isAbortError } from '../api/client';
+import { apiGet, apiPost, fmtNum, isAbortError } from '../api/client'; import { usePersistedFilter } from '../hooks/usePersistedFilter'; 
 import { TermTip } from '../components/TermTip';
 import TraceNumber from '../components/TraceNumber';
 import { ModalShell } from '../components/Phase9Panels';
@@ -110,7 +110,6 @@ interface FefoData {
   shortage_qty?: number;
   allocations?: FefoAllocation[];
 }
-
 
 function lineNaturalOrder(code: string | null | undefined): number {
   const m = String(code || '').match(/\d+/);
@@ -289,7 +288,7 @@ export default function InventoryKittingPage() {
   const [releasingHoldId, setReleasingHoldId] = useState('');
   const [loading, setLoading] = useState(true);
   const [skuSearch, setSkuSearch] = useState(() => searchParams.get('sku') || '');
-  const [kitFilter, setKitFilter] = useState<'all' | 'shortage' | 'partial' | 'qms' | 'ok'>('all');
+  const [kitFilter, setKitFilter] = usePersistedFilter<'all' | 'shortage' | 'partial' | 'qms' | 'ok'>('inv_kit_filter', 'all'); const [invPane, setInvPane] = usePersistedFilter<'kitting' | 'materials'>('inv_main_pane', 'kitting'); const [subTabErr, setSubTabErr] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<'materials' | 'expiry' | 'qms' | 'lots' | 'stock' | 'mrp' | 'fefo'>(() => {
     const t = searchParams.get('tab');
     if (t === 'materials' || t === 'expiry' || t === 'qms' || t === 'lots' || t === 'stock' || t === 'mrp' || t === 'fefo') return t;
@@ -306,13 +305,13 @@ export default function InventoryKittingPage() {
     const fq = encodeURIComponent(factory || 'all');
     apiGet<MrpPayload>(`/mrp/time-phased?factory=${fq}&horizon_days=30`, undefined, { signal: ac.signal })
       .then((res) => { if (!ac.signal.aborted) setMrpData(res || null); })
-      .catch((e) => { if (!ac.signal.aborted && !isAbortError(e)) setMrpData(null); });
+      .catch((e) => { if (!ac.signal.aborted && !isAbortError(e)) { setMrpData(null); setSubTabErr('时序 MRP 数据加载失败，请重试'); } });
     apiGet<DualSourcingPayload>(`/mrp/dual-sourcing?factory=${fq}&horizon_days=30`, undefined, { signal: ac.signal })
       .then((res) => { if (!ac.signal.aborted) setDualData(res || null); })
-      .catch((e) => { if (!ac.signal.aborted && !isAbortError(e)) setDualData(null); });
+      .catch((e) => { if (!ac.signal.aborted && !isAbortError(e)) { setDualData(null); setSubTabErr('双源寻源数据加载失败，请重试'); } });
     apiGet<FefoAllocationPayload>(`/inventory/fefo-allocation?factory=${fq}&limit=80`, undefined, { signal: ac.signal })
       .then((res) => { if (!ac.signal.aborted) setFefoAlloc(res || null); })
-      .catch((e) => { if (!ac.signal.aborted && !isAbortError(e)) setFefoAlloc(null); });
+      .catch((e) => { if (!ac.signal.aborted && !isAbortError(e)) { setFefoAlloc(null); setSubTabErr('FEFO 分货数据加载失败，请重试'); } });
     return () => ac.abort();
   }, [factory, refreshTick]);
 
@@ -756,8 +755,12 @@ export default function InventoryKittingPage() {
         </div>
       </section>
 
-      <section className="v136-split-grid" style={{ gridTemplateColumns: '52% 1fr' }}>
-        <div className="v136-card">
+      <div className="decision-summary-bar" style={{ marginBottom: 8 }}>
+        <div className="segmented" role="tablist" aria-label="库存与齐套主视图"><button type="button" className={invPane === 'kitting' ? 'active' : ''} onClick={() => setInvPane('kitting')}>工单物料齐套监控（{filteredJobs.length}）</button><button type="button" className={invPane === 'materials' ? 'active' : ''} onClick={() => setInvPane('materials')}>物料风险 / 临期 / 质检 / MRP / FEFO</button></div>
+        {subTabErr && <span className="pill-err" style={{ cursor: 'pointer' }} onClick={() => { setSubTabErr(null); refreshAll(); }}>{subTabErr}（点击重试）</span>}
+      </div>
+      <section className="v136-split-grid inv-single-pane" style={{ gridTemplateColumns: '1fr' }}>
+        <div className="v136-card" style={{ display: invPane === 'kitting' ? undefined : 'none' }}>
           <div className="v136-card-head">
             <h3>工单物料齐套监控（{filteredJobs.length} 笔）</h3>
             <div className="seg-group">
@@ -842,7 +845,7 @@ export default function InventoryKittingPage() {
           </div>
         </div>
 
-        <div className="v136-card">
+        <div className="v136-card" style={{ display: invPane === 'materials' ? undefined : 'none' }}>
           <div className="v136-card-head" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
             <h3 style={{ margin: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               原料缺料 / {hasShelfLife ? '效期红线' : '库龄管控'} / 质检放行 / 时序 MRP{fefoAlloc?.enabled !== false ? ' / FEFO 分货' : ''}

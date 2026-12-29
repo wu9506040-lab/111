@@ -1,5 +1,7 @@
-import { ReactNode, useEffect, useId, useRef } from 'react';
+import { ReactNode, useCallback, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { isTopOverlay, lockBodyScroll, popOverlay, pushOverlay, unlockBodyScroll } from '../utils/overlayStack';
+import { useUnsavedGuard } from '../hooks/useUnsavedGuard';
 
 const _activeNonBlockingStack: Array<{ id: string; width: number }> = [];
 function _syncNonBlockingBody() {
@@ -15,7 +17,7 @@ function _syncNonBlockingBody() {
 
 /**
  * 现代桌面工作台风格的右侧滑出抽屉：
- * 点击甘特图工单、表格行或商品档案时从右侧优雅滑出，不打断主画布视线，支持 ESC 或点击外部关闭。
+ * 点击甘特图工单、表格行或商品档案时从右侧优雅滑出，不打断主画布视线，支持 ESC（按浮层栈仅关最顶层）或点击外部关闭。
  * 当 nonBlocking=true 时不渲染全屏遮罩，允许用户直接点击主画布上的其他工单无缝切换。
  */
 export function SlideDrawer({
@@ -26,6 +28,8 @@ export function SlideDrawer({
   width = 440,
   headerExtra,
   nonBlocking = false,
+  isDirty = false,
+  dirtyMessage,
   children,
 }: {
   open: boolean;
@@ -35,6 +39,8 @@ export function SlideDrawer({
   width?: number;
   headerExtra?: ReactNode;
   nonBlocking?: boolean;
+  isDirty?: boolean;
+  dirtyMessage?: string;
   children: ReactNode;
 }) {
   const drawerId = useId();
@@ -43,35 +49,50 @@ export function SlideDrawer({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
+  const { confirmDiscard } = useUnsavedGuard(open && isDirty, dirtyMessage);
+  const confirmDiscardRef = useRef(confirmDiscard);
+  confirmDiscardRef.current = confirmDiscard;
+
+  const requestClose = useCallback(() => {
+    if (!confirmDiscardRef.current()) return;
+    onCloseRef.current();
+  }, []);
+
   useEffect(() => {
     if (!open) return;
+    pushOverlay(drawerId);
+    if (!nonBlocking) lockBodyScroll();
     prevFocusRef.current = document.activeElement as HTMLElement | null;
     const onKey = (e: KeyboardEvent) => {
+      if (!isTopOverlay(drawerId)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        onCloseRef.current();
+        e.stopPropagation();
+        requestClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
+      popOverlay(drawerId);
+      if (!nonBlocking) unlockBodyScroll();
       prevFocusRef.current?.focus?.();
     };
-  }, [open]);
+  }, [open, drawerId, nonBlocking, requestClose]);
 
   useEffect(() => {
     if (!open || !nonBlocking) return;
     const onDocMouseDown = (e: MouseEvent) => {
+      if (!isTopOverlay(drawerId)) return;
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (panelRef.current && panelRef.current.contains(target)) return;
-      // 若点击的是甘特图工单或异常池详情按钮，让目标按钮直接切换选中工单，不提前关闭
       if (target.closest('.v3-gantt-job, [data-drawer-keep-open="1"]')) return;
-      onClose();
+      requestClose();
     };
     document.addEventListener('mousedown', onDocMouseDown);
     return () => document.removeEventListener('mousedown', onDocMouseDown);
-  }, [open, nonBlocking, onClose]);
+  }, [open, nonBlocking, drawerId, requestClose]);
 
   useEffect(() => {
     if (!open || !nonBlocking) return;
@@ -103,7 +124,7 @@ export function SlideDrawer({
         flexDirection: 'column',
         borderLeft: '1px solid #e2e8f0',
         ...(nonBlocking
-          ? { position: 'fixed', top: 0, right: 0, bottom: 0, zIndex: 1200 }
+          ? { position: 'fixed', top: 0, right: 0, bottom: 0, zIndex: 'var(--z-drawer, 1000)' }
           : {}),
       }}
     >
@@ -128,7 +149,7 @@ export function SlideDrawer({
           {headerExtra}
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label="关闭抽屉"
             style={{
               width: 28,
@@ -162,13 +183,13 @@ export function SlideDrawer({
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 1200,
+        zIndex: 'var(--z-drawer, 1000)',
         display: 'flex',
         justifyContent: 'flex-end',
         background: 'rgba(15, 23, 42, 0.24)',
         backdropFilter: 'blur(1px)',
       }}
-      onClick={onClose}
+      onClick={requestClose}
     >
       {panel}
     </div>,

@@ -53,7 +53,7 @@ import { ApsGanttShell } from '../components/aps/ApsGanttShell';
 import { ApsGanttSwimlanes } from '../components/aps/ApsGanttSwimlanes';
 import { ApsGanttTrackBlocks } from '../components/aps/ApsGanttTrackBlocks';
 import { createStartPointerJobDrag } from '../components/aps/apsPointerDrag';
-import { ApsHeaderToolbar } from '../components/aps/ApsHeaderToolbar';
+import { ApsHeaderToolbar } from '../components/aps/ApsHeaderToolbar'; import { ApsBatchActionBar } from '../components/aps/ApsBatchActionBar';
 import { ApsKpiCards } from '../components/aps/ApsKpiCards';
 import { ApsRegenerateModal } from '../components/aps/ApsRegenerateModal';
 import { ApsWorkOrderDrawer } from '../components/aps/ApsWorkOrderDrawer';
@@ -68,7 +68,7 @@ export default function ApsPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
-    meta, factory, refreshTick, refreshAll, currentUser, pushToast,
+    meta, factory, refreshTick, refreshAll, currentUser, pushToast, setActiveEntity,
     simState, applySimApsOverride,
     sandbox, startSandbox, startEventSandbox, runSandboxOp, undoSandboxOp, platformCaps,
   } = useAppContext();
@@ -77,7 +77,7 @@ export default function ApsPage() {
   const asOfDate = useAsOfDate();
   const factoryLabel = useFactoryLabel();
 
-  const [highlightMoId, setHighlightMoId] = useState<string>('');
+  const [highlightMoId, setHighlightMoId] = useState<string>(''); const [selectedMoIds, setSelectedMoIds] = useState<string[]>([]); const [redoStack, setRedoStack] = useState<Array<{ mo_id: string; line_code: string; start_date: string }>>([]);
   const [directEditMode, setDirectEditMode] = useState<boolean>(true);
   const [peakToggleBusy, setPeakToggleBusy] = useState<boolean>(false);
   const [peakPreview, setPeakPreview] = useState<{
@@ -1561,9 +1561,10 @@ export default function ApsPage() {
     if (moParam && allJobs.length > 0) {
       const target = allJobs.find((j) => j.mo_id.toUpperCase() === moParam.toUpperCase());
       if (target) {
-        setSelectedMoId(target.mo_id);
-        setHighlightMoId(target.mo_id);
+        setSelectedMoId(target.mo_id); setHighlightMoId(target.mo_id);
         setExpandedLines((prev) => new Set([...prev, target.line_code]));
+        setActiveEntity({ type: 'mo', id: target.mo_id, label: `${target.mo_id} (${target.sku_name})` });
+        window.setTimeout(() => { const el = document.querySelector<HTMLElement>(`[data-mo-id="${target.mo_id}"]`); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' }); el.classList.add('aps-mo-pulse'); } }, 180);
       }
     }
   }, [searchParams, allJobs, pushToast]);
@@ -1736,7 +1737,7 @@ export default function ApsPage() {
   }
 
   function handleSelectJob(job: ApsJob) {
-    setSelectedMoId(job.mo_id);
+    if ((window.event as MouseEvent | undefined)?.shiftKey || (window.event as MouseEvent | undefined)?.ctrlKey || (window.event as MouseEvent | undefined)?.metaKey) { setSelectedMoIds((prev) => prev.includes(job.mo_id) ? prev.filter((x) => x !== job.mo_id) : [...prev, job.mo_id]); return; } setSelectedMoId(job.mo_id); setActiveEntity({ type: 'mo', id: job.mo_id, label: `${job.mo_id} (${job.sku_name})` });
     setWoTab('overview');
     setEditQty(Math.round(job.plan_qty));
     setEditLocked(Boolean(job.is_locked));
@@ -2200,20 +2201,23 @@ export default function ApsPage() {
     }
   }
 
+  const handleUndoRef = useRef(handleUndo); handleUndoRef.current = handleUndo;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-        const tag = (e.target as HTMLElement | null)?.tagName || '';
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-        if (canUndo && !opBusy) {
-          e.preventDefault();
-          void handleUndo();
-        }
+      const tag = (e.target as HTMLElement | null)?.tagName || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey && canUndo && !opBusy) { e.preventDefault(); void handleUndoRef.current(); }
+      else if (mod && ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y') && redoStack.length > 0 && !opBusy) {
+        e.preventDefault();
+        const item = redoStack[redoStack.length - 1];
+        setRedoStack((s) => s.slice(0, -1));
+        void apiPost(`/aps/work-orders/${item.mo_id}/move`, { target_line_code: item.line_code, target_start_date: item.start_date }).then(() => { pushToast('ok', `已重做工单 ${item.mo_id}`); refreshAll(); });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [canUndo, opBusy]);
+  }, [canUndo, opBusy, redoStack]);
 
   useEffect(() => {
     let active = true;
@@ -2952,6 +2956,7 @@ export default function ApsPage() {
       <AltBomModal open={altBomOpen} onClose={() => setAltBomOpen(false)} />
       <ApsExecutionDrawer open={execLoopOpen} onClose={() => setExecLoopOpen(false)} />
       <ApsEnterpriseConstraintsPanel open={enterpriseConstraintsOpen} onClose={() => setEnterpriseConstraintsOpen(false)} factory={factory} onMutated={() => void loadOverview()} />
+      <ApsBatchActionBar selectedMoIds={selectedMoIds} onClear={() => setSelectedMoIds([])} onApplied={refreshAll} pushToast={pushToast} />
     </div>
   );
 }

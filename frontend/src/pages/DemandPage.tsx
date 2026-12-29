@@ -116,7 +116,7 @@ export default function DemandPage() {
   const [fcConfigOpen, setFcConfigOpen] = useState(false);
   const [demandCanvasTab, setDemandCanvasTab] = useState<'curve' | 'matrix'>('curve');
   const [matrixAggMode, setMatrixAggMode] = useState<'auto' | 'week' | 'month'>('month');
-  const [hiddenDemandSeries, setHiddenDemandSeries] = useState<Set<string>>(() => new Set());
+  const [hiddenDemandSeries, setHiddenDemandSeries] = useState<Set<string>>(() => new Set(['restored', 'yoy', 'delta', 'events'])); const [zeroBaseline, setZeroBaseline] = useState(true); const [showFeatStrip, setShowFeatStrip] = useState(false);
   const toggleDemandSeries = (key: string) => {
     setHiddenDemandSeries((prev) => {
       const next = new Set(prev);
@@ -631,8 +631,8 @@ export default function DemandPage() {
     const maxV = vals.length ? Math.max(...vals) : 100;
     const minV = vals.length ? Math.min(...vals) : 0;
     const pad = Math.max((maxV - minV) * 0.12, Math.abs(maxV) * 0.025, 1);
-    return buildNiceTicks(Math.max(0, minV - pad), maxV + pad, 5);
-  }, [chartData, hiddenDemandSeries]);
+    return buildNiceTicks(zeroBaseline ? 0 : Math.max(0, minV - pad), maxV + pad, 5);
+  }, [chartData, hiddenDemandSeries, zeroBaseline]);
 
   const visibleSkuIds = useMemo(() => {
     if (!overview) return new Set<string>();
@@ -1319,7 +1319,7 @@ export default function DemandPage() {
 
   return (
     <div className="v3-demand">
-      <ActiveFeaturesStrip domain="demand_feature" onUpdated={() => refreshAll()} />
+      {showFeatStrip ? <ActiveFeaturesStrip domain="demand_feature" onUpdated={() => refreshAll()} /> : <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}><button type="button" className="btn btn-xs btn-ghost" onClick={() => setShowFeatStrip(true)}>▸ 展开事件特征与调优配置</button></div>}
       <FvaAuditCard
         onInspectSku={(sid) => {
           const normalized = sid.replace(/^(?:spu|sku):/i, '');
@@ -1420,7 +1420,7 @@ export default function DemandPage() {
           <div className="card-head">
             <div>
               <h3 className="card-title">{isCustomDateRange ? `自定义区间需求预测曲线（${dateStart || '起'} ~ ${dateEnd || '止'}）` : `${DEMAND_WINDOW_LABEL[rollingWindow]}需求预测曲线${granularity !== 'week' ? `（按${granularityLabel(granularity)}${effectiveAgg === 'weekly_avg' ? '周均' : ''}）` : ''}`}</h3>
-              <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 缺货还原 · 最终共识 · {ciLabel} · 商业活动 · 单位：{displayUnit}</p>
+              <p className="v3-chart-subtitle">历史白区 / 未来浅蓝区 · 默认展示核心 3 层（实际 / 共识 / {ciLabel}）· 单位：{displayUnit} <button type="button" className="btn btn-xs btn-ghost" style={{ marginLeft: 6 }} onClick={() => setZeroBaseline((v) => !v)}>{zeroBaseline ? 'Y轴: 从0起(点击局部放大)' : 'Y轴: 非零局部放大(点击归0)'}</button></p>
             </div>
             <div className="v3-chart-head-tools">
               <button

@@ -22,14 +22,16 @@ export default function ActiveFeaturesStrip({ domain, onUpdated }: ActiveFeature
   const [modeLabels, setModeLabels] = useState<Record<string, string>>({});
   const [openKey, setOpenKey] = useState<string>('');
   const [busyKey, setBusyKey] = useState<string>('');
+  const [loadErr, setLoadErr] = useState(false);
 
   const load = useCallback(async () => {
     try {
+      setLoadErr(false);
       const res = await apiGet<FeatureRegistryPayload>('/features/registry');
       setItems((res.features || []).filter((f) => f.domain === domain));
       setModeLabels(res.mode_labels || {});
     } catch {
-      // 静默降级，不阻塞主页面渲染
+      setLoadErr(true);
     }
   }, [domain]);
 
@@ -53,6 +55,7 @@ export default function ActiveFeaturesStrip({ domain, onUpdated }: ActiveFeature
     }
   };
 
+  if (loadErr) return <div className="v3-feature-strip" style={{ padding: '4px 10px', fontSize: 11.5, color: '#b91c1c' }}>事件特征加载失败 <button type="button" className="btn btn-xs btn-ghost" onClick={() => void load()}>重试</button></div>;
   if (items.length === 0) return null;
 
   const label = domain === 'aps_constraint' ? '排产特征' : '事件特征';

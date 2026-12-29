@@ -179,7 +179,7 @@ export function ApsHeaderToolbar({
               className="btn btn-xs btn-soft"
               data-aps-ctp-btn="1"
               onClick={onOpenCtp}
-              title="一键穿透现货/原料/产线槽位与净增毛利，秒答急单能否接"
+              title="一键穿透现货/原料/产线槽位与净增贡献利润，秒答急单能否接"
             >
               ⚡ 急单 CTP 秒答
             </button>

@@ -1,3 +1,4 @@
+import { getLoadSeverity } from '../../utils/loadSeverity';
 import { fmtNum } from '../../api/client';
 
 export interface CockpitLineLoadBar {
@@ -39,10 +40,9 @@ export function CockpitLineLoadsCard({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
           {sortedBars.map((ln) => {
             const pct = Number(ln.load_pct || 0);
-            const isOver = pct >= 90;
-            const isHigh = pct >= 80 && pct < 90;
-            const barColor = isOver ? '#ef4444' : isHigh ? '#f59e0b' : pct >= 70 ? '#2563eb' : '#10b981';
-            const statusTxt = isOver ? '超负荷' : isHigh ? '高负荷' : pct >= 70 ? '正常' : '充裕';
+            const sev = getLoadSeverity(pct);
+            const barColor = sev.color;
+            const statusTxt = sev.label;
             const lineShortage = Number(ln.shortage_jobs || 0);
             const kitBad = lineShortage > 0;
             return (
@@ -61,7 +61,7 @@ export function CockpitLineLoadsCard({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
                   <span style={{ fontSize: 12.5, fontWeight: 600, color: '#0f172a' }}>
-                    {ln.line_name?.startsWith(ln.line_code) ? ln.line_name : `${ln.line_code} ${ln.line_name}`}{isOver ? ' · 瓶颈' : ''}
+                    {ln.line_name?.startsWith(ln.line_code) ? ln.line_name : `${ln.line_code} ${ln.line_name}`}{sev.level === 'overload' || sev.level === 'tight' ? ' · 瓶颈' : ''}
                   </span>
                   <span className={`v136-status ${kitBad ? 'is-risk' : 'is-ok'}`}>
                     {kitBad ? `缺料风险(${lineShortage})` : '● 齐套'}

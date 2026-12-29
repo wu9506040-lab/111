@@ -42,13 +42,7 @@
   pointer-events: none !important;
   opacity: 0.78;
 }
-.v3-gantt-job[draggable="true"] {
-  cursor: grab;
-}
-.v3-gantt-job.is-dragging {
-  cursor: grabbing;
-  opacity: 0.55;
-}
+/* Dragging state consolidated below (Wave 65 / #106) */
 
 /* === v13.3.0: 甘特图原位虚影对比 === */
 .v133-ghost-bar {
@@ -185,16 +179,19 @@
   overflow: hidden;
 }
 .v3-gantt-job:has([data-gantt-mold-conflict]) {
-  padding-right: 46px;
+  overflow: visible;
 }
 .v3-gantt-job [data-gantt-mold-conflict] {
   position: absolute;
-  top: 2px;
-  right: 3px;
-  z-index: 4;
+  top: -5px;
+  right: -4px;
+  z-index: 6;
   margin-left: 0;
-  line-height: 1.3;
-  box-shadow: 0 1px 3px rgba(153, 27, 27, 0.2);
+  padding: 0 4px;
+  font-size: 9.5px;
+  line-height: 1.35;
+  border-radius: 999px;
+  box-shadow: 0 1px 4px rgba(153, 27, 27, 0.35);
 }
 .v133-ghost-bar {
   z-index: 1 !important;
@@ -224,7 +221,7 @@
   box-shadow: 0 1px 0 #cbd5e1;
 }
 [data-testid="v133-finance-whitebox-modal"] {
-  z-index: 9999 !important;
+  z-index: var(--z-modal-nested, 1200) !important;
   align-items: flex-start !important;
   padding-top: 64px !important;
   overflow-y: auto;

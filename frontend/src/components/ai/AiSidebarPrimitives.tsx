@@ -324,7 +324,7 @@ export function renderFormattedAnswer(text: string) {
 }
 
 export function InlineChart({ spec }: { spec: ChartSpec }) {
-  if (!spec.data || spec.data.length === 0) return null;
+  if (!spec.data || spec.data.length === 0) return <div className="muted" style={{ padding: '12px 10px', textAlign: 'center', fontSize: 12, background: '#f8fafc', borderRadius: 6, border: '1px dashed #cbd5e1', marginTop: 6 }}>暂无可绘制的图表数据</div>;
   const unitText = spec.unit ? `单位：${spec.unit}` : '';
   return (
     <div className="ai-chart-box">
@@ -332,13 +332,13 @@ export function InlineChart({ spec }: { spec: ChartSpec }) {
         <span>{spec.title}</span>
         {unitText && <small>{unitText}</small>}
       </div>
-      <div style={{ width: '100%', height: 175 }}>
+      <div style={{ width: '100%', height: 210 }}>
         <ResponsiveContainer>
           {spec.type === 'line' ? (
             <ComposedChart data={spec.data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
               <XAxis dataKey={spec.xKey} tick={{ fontSize: 10, fill: '#475569' }} tickLine={false} />
-              <YAxis tick={{ fontSize: 10, fill: '#475569' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={42} />
+              <YAxis tick={{ fontSize: 10, fill: '#475569' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={50} />
               <Tooltip formatter={(v: number, name: string) => [`${fmtNum(v, 0)} ${spec.unit || ''}`.trim(), name]} contentStyle={{ fontSize: 11, borderRadius: 8 }} />
               <Legend wrapperStyle={{ fontSize: 10.5 }} />
               {spec.series.map((s) => (
@@ -349,7 +349,7 @@ export function InlineChart({ spec }: { spec: ChartSpec }) {
             <BarChart data={spec.data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
               <XAxis dataKey={spec.xKey} tick={{ fontSize: 10, fill: '#475569' }} tickLine={false} />
-              <YAxis tick={{ fontSize: 10, fill: '#475569' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={42} />
+              <YAxis tick={{ fontSize: 10, fill: '#475569' }} tickFormatter={(v: number) => formatQtyAxis(v)} tickLine={false} axisLine={false} width={50} />
               <Tooltip formatter={(v: number, name: string) => [`${fmtNum(v, 0)} ${spec.unit || ''}`.trim(), name]} contentStyle={{ fontSize: 11, borderRadius: 8 }} />
               <Legend wrapperStyle={{ fontSize: 10.5 }} />
               {spec.series.map((s) => (
@@ -359,6 +359,22 @@ export function InlineChart({ spec }: { spec: ChartSpec }) {
           )}
         </ResponsiveContainer>
       </div>
+    </div>
+  );
+}
+
+export function AiActiveEntityChip({
+  entity,
+  onClear,
+}: {
+  entity: { type: string; id: string; label?: string } | null;
+  onClear: () => void;
+}) {
+  if (!entity) return null;
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, padding: '5px 10px', margin: '6px 12px 0', borderRadius: 8, background: '#eff6ff', border: '1px solid #bfdbfe', fontSize: 11.5, color: '#1d4ed8' }}>
+      <span>当前聚焦对象：<b>{entity.label || entity.id}</b></span>
+      <button type="button" className="btn btn-xs btn-ghost" onClick={onClear} aria-label="清除聚焦对象">×</button>
     </div>
   );
 }

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
+import { isTopOverlay, lockBodyScroll, popOverlay, pushOverlay, unlockBodyScroll } from '../utils/overlayStack';
 import { apiGet, apiPost, fmtNum } from '../api/client';
 import { useAppContext, useUnitConfig } from '../store/AppContext';
 
@@ -75,6 +76,16 @@ export default function AltBomModal({ open, onClose, onUnlocked }: Props) {
     if (open) loadData();
   }, [open, loadData]);
 
+  const overlayId = useId();
+  useEffect(() => {
+    if (!open) return;
+    pushOverlay(overlayId);
+    lockBodyScroll();
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && isTopOverlay(overlayId)) { e.preventDefault(); onClose(); } };
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('keydown', onKey); popOverlay(overlayId); unlockBodyScroll(); };
+  }, [open, overlayId, onClose]);
+
   if (!open) return null;
 
   const handleUnlock = async (c: UnlockCandidate) => {
@@ -101,13 +112,16 @@ export default function AltBomModal({ open, onClose, onUnlocked }: Props) {
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 1060,
+        zIndex: 'var(--z-modal, 1100)',
         background: 'rgba(15, 23, 42, 0.4)',
         display: 'flex',
         justifyContent: 'center',
         alignItems: 'center',
         padding: 16,
       }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="替代料与多级 BOM 展开"
       onClick={onClose}
     >
       <div

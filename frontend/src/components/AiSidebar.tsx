@@ -16,6 +16,7 @@ import {
   normalizeRoute,
   renderFormattedAnswer,
   tonePillClass,
+  AiActiveEntityChip,
 } from './ai/AiSidebarPrimitives';
 
 export default function AiSidebar() {
@@ -27,8 +28,7 @@ export default function AiSidebar() {
     mode,
     version,
     selectedSku,
-    aiOpen,
-    setAiOpen,
+    aiOpen, setAiOpen, activeEntity, setActiveEntity,
     pendingPrompt,
     consumePendingPrompt,
     simState,
@@ -101,7 +101,7 @@ export default function AiSidebar() {
 
     const normalizedPath = normalizeRoute(pathname).split('?')[0];
     const chatContext: Record<string, string> = {
-      page: pathname,
+      page: pathname, ...(activeEntity ? { active_entity: `${activeEntity.type}:${activeEntity.id}`, active_entity_label: activeEntity.label || activeEntity.id } : {}),
       route: pathname,
       factory,
       mode,
@@ -422,6 +422,7 @@ export default function AiSidebar() {
         )}
       </div>
 
+      <AiActiveEntityChip entity={activeEntity} onClear={() => setActiveEntity(null)} />
       <div className="ai-body" ref={bodyRef}>
         {messages.map((m) =>
           m.role === 'user' ? (

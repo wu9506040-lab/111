@@ -3,6 +3,8 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from
 import { apiGet, apiPost, subscribeNetActivity } from './api/client';
 import { BRAND } from './brand';
 import AiSidebar from './components/AiSidebar';
+import { CommandPalette } from './components/common/CommandPalette';
+import { hasActiveOverlay } from './utils/overlayStack';
 import ErrorBoundary from './components/ErrorBoundary';
 import GlobalSimBar from './components/GlobalSimBar';
 import IntelRadarDrawer, { type IntelFeedResponse, type IntelSummary } from './components/IntelRadarDrawer';
@@ -100,6 +102,8 @@ function ShellLayout() {
     setFactory,
     aiOpen,
     setAiOpen,
+    askAiWith,
+    setActiveEntity,
     toasts,
     dismissToast,
     currentUser,
@@ -137,6 +141,8 @@ function ShellLayout() {
   const [isOnline, setIsOnline] = useState(() => (isLocalHost ? true : typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [weatherOpen, setWeatherOpen] = useState(false);
   const [intelOpen, setIntelOpen] = useState(false);
+  const [cmdkOpen, setCmdkOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [intelSummary, setIntelSummary] = useState<IntelSummary | null>(null);
   const [netBusy, setNetBusy] = useState(false);
   useEffect(() => subscribeNetActivity((n) => setNetBusy(n > 0)), []);
@@ -225,7 +231,7 @@ function ShellLayout() {
 
   useEffect(() => {
     const onEscapeClose = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || hasActiveOverlay()) return;
       const masks = Array.from(document.querySelectorAll<HTMLElement>('.modal-backdrop, .modal-mask, .cc-drawer-mask'));
       const visible = masks
         .filter((el) => {
@@ -273,6 +279,9 @@ function ShellLayout() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdkOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
         e.preventDefault();
         setAiOpen(!aiOpen);
       }
@@ -368,9 +377,7 @@ function ShellLayout() {
                 )}
               </button>
 
-              <button type="button" className="v125-hdr-link" onClick={openFreshness} title="WMS 库存 / ERP 订单 / 预测数据同步状态">
-                数据同步
-              </button>
+
 
               <span className="v125-hdr-div" aria-hidden="true" />
 
@@ -404,7 +411,7 @@ function ShellLayout() {
                 type="button"
                 className={`btn-ai-pill ${aiOpen ? 'on' : ''}`}
                 onClick={() => setAiOpen(!aiOpen)}
-                title="快捷键 Ctrl+K 呼出 AI 决策助手"
+                title="快捷键 Ctrl+J 呼出 AI 决策助手"
               >
                 <SparklesIcon size={13} />
                 AI 助手
@@ -423,31 +430,58 @@ function ShellLayout() {
 
               <NotificationCenter />
 
-              <span className="user-chip user-chip-static">{currentUser.display_name} · {currentUser.role}</span>
-
-              <button
-                type="button"
-                className={`v125-hdr-link ${inGovernance ? 'is-active' : ''}`}
-                onClick={() => {
-                  if (!allowedRoutes.includes('/config')) {
-                    pushToast('warn', `当前身份「${currentUser.role}」无权进入系统设置`);
-                    return;
-                  }
-                  navigate('/config');
-                }}
-                title="系统设置与主数据配置"
-              >
-                ⚙ 设置
-              </button>
-
               <button
                 type="button"
                 className="v125-hdr-link"
-                onClick={() => setLoginOpen(true)}
-                title={isAuthenticated ? `已登录（${currentUser.display_name} · ${currentUser.role}），点击切换账号或登出` : '账号密码登录'}
+                data-cmdk-trigger="1"
+                onClick={() => setCmdkOpen(true)}
+                title="全局对象与页面速查（快捷键 Cmd/Ctrl + K）"
               >
-                {isAuthenticated ? '切换账号' : '登录'}
+                ⌘K 速查
               </button>
+
+              <div className="w65-more-wrap">
+                <button
+                  type="button"
+                  className="user-chip"
+                  data-user-menu-btn="1"
+                  aria-expanded={userMenuOpen}
+                  onClick={() => setUserMenuOpen((v) => !v)}
+                  title={`${currentUser.display_name} · ${currentUser.role}`}
+                >
+                  {currentUser.display_name} ▾
+                </button>
+                {userMenuOpen && (
+                  <div className="w65-more-menu" onMouseLeave={() => setUserMenuOpen(false)}>
+                    <div style={{ padding: '4px 8px', fontSize: 11, color: '#64748b', borderBottom: '1px solid #f1f5f9', marginBottom: 2 }}>
+                      {currentUser.display_name} · {currentUser.role}
+                    </div>
+                    <button type="button" className="btn btn-xs btn-ghost" onClick={() => { setUserMenuOpen(false); openFreshness(); }}>
+                      数据同步状态
+                    </button>
+                    <button type="button" className="btn btn-xs btn-ghost" onClick={() => { setUserMenuOpen(false); setIntelOpen(true); }}>
+                      行业情报雷达{intelSummary && intelSummary.attention_count > 0 ? ` (${intelSummary.attention_count})` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-xs btn-ghost ${inGovernance ? 'active' : ''}`}
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        if (!allowedRoutes.includes('/config')) {
+                          pushToast('warn', `当前身份「${currentUser.role}」无权进入系统设置`);
+                          return;
+                        }
+                        navigate('/config');
+                      }}
+                    >
+                      ⚙ 系统设置与主数据
+                    </button>
+                    <button type="button" className="btn btn-xs btn-ghost" onClick={() => { setUserMenuOpen(false); setLoginOpen(true); }}>
+                      {isAuthenticated ? '切换账号 / 登出' : '账号登录'}
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -617,6 +651,15 @@ function ShellLayout() {
           </div>
 
           <AiSidebar />
+      <CommandPalette
+        open={cmdkOpen}
+        onClose={() => setCmdkOpen(false)}
+        onOpenAi={(seed) => {
+          if (seed) askAiWith(seed);
+          else setAiOpen(true);
+        }}
+        onSelectEntity={(ent) => setActiveEntity(ent)}
+      />
         </div>
       </div>
 

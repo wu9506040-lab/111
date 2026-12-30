@@ -89,6 +89,8 @@ def upsert_sku_master(
     gross_margin: float,
     owner: str,
     primary_process_code: str = "",
+    fulfillment_mode: str = "MTS",
+    is_decoupling_point: int = 0,
 ) -> None:
     cols = _table_columns(conn, "skus")
     conn.execute(
@@ -135,6 +137,16 @@ def upsert_sku_master(
         conn.execute(
             "UPDATE skus SET primary_process_code = ? WHERE sku_id = ?",
             (str(primary_process_code or "").strip(), str(sku_id)),
+        )
+    if "fulfillment_mode" in cols:
+        conn.execute(
+            "UPDATE skus SET fulfillment_mode = ? WHERE sku_id = ?",
+            (str(fulfillment_mode or "MTS").strip().upper(), str(sku_id)),
+        )
+    if "is_decoupling_point" in cols:
+        conn.execute(
+            "UPDATE skus SET is_decoupling_point = ? WHERE sku_id = ?",
+            (1 if int(is_decoupling_point or 0) else 0, str(sku_id)),
         )
 
 

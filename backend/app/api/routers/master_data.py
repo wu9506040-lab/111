@@ -79,6 +79,8 @@ class SkuReq(BaseModel):
     gross_margin: float = 0.0
     owner: str = ""
     primary_process_code: str = ""
+    fulfillment_mode: str = "MTS"
+    is_decoupling_point: bool = False
 
 
 class MaterialReq(BaseModel):
@@ -536,11 +538,16 @@ class ProcessLineCompatReq(BaseModel):
 class RoutingOperationItemReq(BaseModel):
     op_seq: int | None = None
     op_name: str = ""
-    process_code: str
+    process_code: str = ""
     line_code: str = ""
     std_rate: float = 100.0
     wait_after_hours: float = 0.0
     notes: str = ""
+    routing_group_id: str = "PRIMARY"
+    is_subcontract: bool = False
+    vendor_code: str = ""
+    subcontract_lead_days: int = 0
+    unit_subcontract_fee: float = 0.0
 
 
 class ReplaceRoutingReq(BaseModel):
@@ -602,3 +609,30 @@ def md_replace_routing_ops(sku_id: str, body: ReplaceRoutingReq, user: dict[str,
             return ok({"sku_id": sku_id, "items": items})
     except ValueError as exc:
         return err("INVALID_REFERENCE", str(exc), 422)
+
+
+# ── Wave P2: Co-product / By-product BOM Outputs & Routing Alternatives ──────
+class BomOutputReq(BaseModel):
+    parent_sku_id: str; output_sku_id: str; output_type: str = "co_product"
+    yield_ratio: float = Field(gt=0); cost_alloc_ratio: float = Field(default=0.0, ge=0.0, le=1.0); notes: str = ""
+
+@router.get("/master-data/bom-outputs", dependencies=[Depends(require_authenticated_in_production)])
+def md_list_bom_outputs(parent_sku_id: str | None = Query(default=None)) -> dict[str, Any]:
+    with db_read_session() as conn: return ok({"items": master_data.list_bom_outputs(conn, parent_sku_id=parent_sku_id)})
+
+@router.post("/master-data/bom-outputs")
+def md_upsert_bom_output(body: BomOutputReq, user: dict[str, Any] = Depends(require_roles(*_MASTER_WRITE_ROLES))) -> Any:
+    try:
+        with db_session() as conn: return ok(master_data.upsert_bom_output(conn, body.model_dump(), actor=str(user.get("display_name") or "数据管理员")))
+    except ValueError as exc: return err("INVALID_REFERENCE", str(exc), 422)
+
+@router.delete("/master-data/bom-outputs/{output_id}")
+def md_delete_bom_output(output_id: int, user: dict[str, Any] = Depends(require_roles(*_MASTER_WRITE_ROLES))) -> Any:
+    try:
+        with db_session() as conn: return ok(master_data.delete_bom_output(conn, output_id, actor=str(user.get("display_name") or "数据管理员")))
+    except ValueError as exc: return err("INVALID_REFERENCE", str(exc), 422)
+
+@router.get("/master-data/routings/{sku_id}/alternatives", dependencies=[Depends(require_authenticated_in_production)])
+def md_list_routing_alternatives(sku_id: str) -> dict[str, Any]:
+    from backend.app.services import fulfillment_archetype
+    with db_read_session() as conn: return ok(fulfillment_archetype.list_sku_routing_alternatives(conn, sku_id))

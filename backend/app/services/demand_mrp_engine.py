@@ -255,13 +255,16 @@ def compute_net_requirements(
 
     sku_rows = conn.execute(
         """
-        SELECT sku_id, sku_name, category, main_line, factory_code, '箱' AS unit
+        SELECT sku_id, sku_name, category, main_line, factory_code, '箱' AS unit,
+               COALESCE(fulfillment_mode, 'MTS') AS fulfillment_mode, COALESCE(is_decoupling_point, 0) AS is_decoupling_point
         FROM skus
         WHERE status != '停产' AND (? = 'all' OR factory_code = ?)
         ORDER BY sku_id
         """,
         (fac, fac),
     ).fetchall()
+    from backend.app.services import fulfillment_archetype as _fa_mrp
+    coprod_credits = _fa_mrp.aggregate_coproduct_supply_credits(conn, wip_by_sku)
 
     items: list[dict[str, Any]] = []
     total_net_qty = 0.0
@@ -305,15 +308,14 @@ def compute_net_requirements(
         ord_w1 = ord_by_sku_wk.get((sid, target_weeks[0]), 0.0)
         ord_w2 = ord_by_sku_wk.get((sid, target_weeks[1]), 0.0)
 
-        if consumption_mode == "order_only_dtf" and ord_w1 > 0:
-            gross_w1 = ord_w1
-        else:
-            gross_w1 = max(fc_w1, ord_w1)
-        gross_w2 = max(fc_w2, ord_w2)
+        s_d = dict(s)
+        f_mode, is_dp = str(s_d.get("fulfillment_mode") or "MTS").upper(), bool(int(s_d.get("is_decoupling_point") or 0))
+        a_w1 = _fa_mrp.compute_archetype_requirement(mode=f_mode, is_decoupling_point=is_dp, forecast_qty=fc_w1, actual_order_qty=ord_w1, safety_stock=ss_qty, on_hand=0.0, in_transit=0.0, open_mo=0.0, consumption_mode=consumption_mode)
+        a_w2 = _fa_mrp.compute_archetype_requirement(mode=f_mode, is_decoupling_point=is_dp, forecast_qty=fc_w2, actual_order_qty=ord_w2, safety_stock=0.0, on_hand=0.0, in_transit=0.0, open_mo=0.0)
+        gross_w1, gross_w2, ss_qty = a_w1["gross_requirement_qty"], a_w2["gross_requirement_qty"], a_w1["effective_safety_stock"]
         gross_2w = round(gross_w1 + gross_w2, 0)
-
-        # 效期感知可用供应 = 剔除临期/待检不可发后可用现货 + 在途调拨 + 已有在制工单(WIP)
-        effective_supply = usable_oh + in_tr + wip_q
+        cp_credit = float(coprod_credits.get(sid, 0.0))
+        effective_supply = usable_oh + in_tr + wip_q + cp_credit
         prelim_src = target_weeks[0] if (gross_w1 + ss_qty > effective_supply) else target_weeks[1]
         prebuild_info = core_loop.peak_prebuild_qty(conn, sid, prelim_src, avg_wk, shared)
         prebuild_qty = float(prebuild_info.get("prebuild_qty") or 0.0)
@@ -350,7 +352,7 @@ def compute_net_requirements(
         total_near_expiry_excluded += near_exp
         items.append(
             {
-                "sku_id": sid,
+                "sku_id": sid, "fulfillment_mode": f_mode, "is_decoupling_point": is_dp, "coproduct_credit_qty": round(cp_credit, 1),
                 "sku_name": str(s["sku_name"]),
                 "category": str(s["category"]),
                 "main_line": str(s["main_line"] or master_repo.get_default_line_code(conn)),

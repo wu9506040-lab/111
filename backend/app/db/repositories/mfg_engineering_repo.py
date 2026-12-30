@@ -661,3 +661,34 @@ def upsert_process_master(
 
 def delete_process_master(conn: sqlite3.Connection, process_code: str) -> None:
     conn.execute("DELETE FROM processes WHERE process_code = ?", (str(process_code),))
+
+
+def upsert_bom_output_row(
+    conn: sqlite3.Connection,
+    *,
+    parent_sku_id: str,
+    output_sku_id: str,
+    output_type: str,
+    yield_ratio: float,
+    cost_alloc_ratio: float,
+    notes: str,
+    updated_at: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO bom_outputs
+        (parent_sku_id, output_sku_id, output_type, yield_ratio, cost_alloc_ratio, notes, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(parent_sku_id, output_sku_id) DO UPDATE SET
+            output_type = excluded.output_type,
+            yield_ratio = excluded.yield_ratio,
+            cost_alloc_ratio = excluded.cost_alloc_ratio,
+            notes = excluded.notes,
+            updated_at = excluded.updated_at
+        """,
+        (str(parent_sku_id), str(output_sku_id), str(output_type), float(yield_ratio), float(cost_alloc_ratio), str(notes), str(updated_at)),
+    )
+
+
+def delete_bom_output_row(conn: sqlite3.Connection, output_id: int) -> None:
+    conn.execute("DELETE FROM bom_outputs WHERE id = ?", (int(output_id),))

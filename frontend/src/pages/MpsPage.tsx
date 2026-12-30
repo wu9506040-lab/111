@@ -43,8 +43,8 @@ interface MpsJob {
   unit_price?: number;
   qms_quarantined_qty?: number;
   qms_quarantined_item?: string;
-  qms_blocked?: boolean;
-  overproduction_expiry_risk?: boolean;
+  qms_blocked?: boolean; overproduction_expiry_risk?: boolean;
+  fulfillment_mode?: string; is_decoupling_point?: boolean; drive_label?: string;
 }
 
 interface MpsBottleneck {
@@ -94,21 +94,14 @@ interface MpsPreviewItem {
   due_date: string;
   priority: string;
   kitting_status: string;
-  shortage_detail: string;
-  shelf_life_days: number;
-  fefo_capped: boolean;
+  shortage_detail: string; shelf_life_days: number; fefo_capped: boolean;
+  fulfillment_mode?: string; is_decoupling_point?: boolean; drive_label?: string;
 }
 
 interface MpsPreviewRes {
-  version: string;
-  target_weeks: number;
-  due_date: string;
-  total_suggested_orders: number;
-  total_suggested_qty: number;
-  total_est_hours: number;
-  kitting_ready_count: number;
-  shortage_count: number;
-  items: MpsPreviewItem[];
+  version: string; target_weeks: number; due_date: string;
+  total_suggested_orders: number; total_suggested_qty: number; total_est_hours: number;
+  kitting_ready_count: number; shortage_count: number; items: MpsPreviewItem[];
 }
 
 
@@ -660,7 +653,11 @@ export default function MpsPage() {
                             <div style={{ fontWeight: 500, color: '#0f172a' }}>{it.sku_name}</div>
                             <div style={{ fontSize: 11, color: '#64748b' }}>{it.sku_id} · {it.category} · 交期 {it.due_date.slice(5)}</div>
                           </td>
-                          <td><span className="v136-pill">{it.line_code}</span></td>
+                          <td>
+                        <span className="v136-pill">{it.line_code}</span>
+                        {it.fulfillment_mode && it.fulfillment_mode !== 'MTS' && <span className="pill pill-info" style={{ marginLeft: 4, fontSize: 10 }}>{it.fulfillment_mode}</span>}
+                        {it.is_decoupling_point && <span className="pill pill-ok" style={{ marginLeft: 4, fontSize: 10 }}>解耦点</span>}
+                      </td>
                           <td className="num tnum" style={{ fontSize: 11.5 }}>
                             <div>{fmtNum(it.forecast_qty)} / {fmtNum(it.actual_order_qty)}</div>
                             <div style={{ fontSize: 10.5, color: '#64748b' }}>
@@ -744,7 +741,11 @@ export default function MpsPage() {
                             {it.unit_price ? ` · ¥${fmtNum(it.unit_price, 2)}` : ''}
                           </div>
                         </td>
-                        <td><span className="v136-pill">{it.line_code}</span></td>
+                        <td>
+                        <span className="v136-pill">{it.line_code}</span>
+                        {it.fulfillment_mode && it.fulfillment_mode !== 'MTS' && <span className="pill pill-info" style={{ marginLeft: 4, fontSize: 10 }}>{it.fulfillment_mode}</span>}
+                        {it.is_decoupling_point && <span className="pill pill-ok" style={{ marginLeft: 4, fontSize: 10 }}>解耦点</span>}
+                      </td>
                         <td className="num tnum">{fmtNum(it.plan_qty)}</td>
                         <td className="tnum" style={{ fontSize: 11.5 }}>{String(it.start_date || '').slice(5)} → {String(it.due_date || '').slice(5)}</td>
                         <td style={{ fontSize: 11.5 }}>

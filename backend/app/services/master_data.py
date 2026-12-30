@@ -281,6 +281,9 @@ def upsert_sku(conn: sqlite3.Connection, data: dict[str, Any], *, actor: str = "
     ppc = str(data.get("primary_process_code") or "").strip()
     if ppc:
         _ensure_process_exists(conn, ppc)
+    from backend.app.services import fulfillment_archetype
+    f_mode = fulfillment_archetype.normalize_fulfillment_mode(data.get("fulfillment_mode"))
+    is_dp = 1 if data.get("is_decoupling_point") else 0
     sl_days = _normalize_shelf_life(data.get("shelf_life_days"))
     up = float(data.get("unit_price") if data.get("unit_price") is not None else 0.0)
     uc = float(data.get("unit_cost") if data.get("unit_cost") is not None else 0.0)
@@ -304,6 +307,8 @@ def upsert_sku(conn: sqlite3.Connection, data: dict[str, Any], *, actor: str = "
         gross_margin=gm,
         owner=str(data.get("owner") or "").strip(),
         primary_process_code=ppc,
+        fulfillment_mode=f_mode,
+        is_decoupling_point=is_dp,
     )
     bump_write_version(conn)
     append_audit(
@@ -575,21 +580,82 @@ def replace_sku_routing_operations(conn: sqlite3.Connection, sku_id: str, operat
     if not conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (sid,)).fetchone():
         raise ValueError(f"SKU「{sid}」不存在")
     cleaned: list[tuple[Any, ...]] = []
+    used_seqs: set[int] = set()
     for idx, op in enumerate(operations or [], start=1):
         op_name = str(op.get("op_name") or f"工序{idx}").strip()
-        pc = _ensure_process_exists(conn, str(op.get("process_code") or ""))
+        is_sub = 1 if op.get("is_subcontract") else 0
+        pc = str(op.get("process_code") or "").strip()
+        if not is_sub or pc:
+            pc = _ensure_process_exists(conn, pc)
         lc = str(op.get("line_code") or "").strip()
         if lc:
             _ensure_line_exists(conn, lc)
+        lead_d = int(op.get("subcontract_lead_days") or 0)
+        fee = float(op.get("unit_subcontract_fee") or 0.0)
+        if lead_d < 0 or fee < 0:
+            raise ValueError("委外提前期与委外单价不能为负数")
+        rg_id = str(op.get("routing_group_id") or "PRIMARY").strip() or "PRIMARY"
+        v_code = str(op.get("vendor_code") or "").strip()
         std_rate = float(op.get("std_rate") if op.get("std_rate") is not None else 100.0)
         wait_h = max(0.0, float(op.get("wait_after_hours") if op.get("wait_after_hours") is not None else 0.0))
-        cleaned.append((sid, int(op.get("op_seq") or idx), op_name, lc, pc, max(1.0, std_rate), wait_h, str(op.get("notes") or "").strip()))
+        seq = int(op.get("op_seq") or idx)
+        if seq in used_seqs:
+            seq = max(used_seqs) + 1
+        used_seqs.add(seq)
+        cleaned.append((sid, seq, op_name, lc, pc, max(1.0, std_rate), wait_h, str(op.get("notes") or "").strip(), rg_id, is_sub, v_code, lead_d, fee))
     conn.execute("DELETE FROM routing_operations WHERE sku_id = ?", (sid,))
     for row_vals in cleaned:
         conn.execute(
-            "INSERT INTO routing_operations (sku_id, op_seq, op_name, line_code, process_code, std_rate, wait_after_hours, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO routing_operations (sku_id, op_seq, op_name, line_code, process_code, std_rate, wait_after_hours, notes, routing_group_id, is_subcontract, vendor_code, subcontract_lead_days, unit_subcontract_fee) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             row_vals,
         )
     bump_write_version(conn)
     append_audit(conn, actor=actor, action_type="更新SKU工艺路线", target_obj=sid, before_val="", after_val=f"{len(cleaned)} 道工序", approval_status="已生效", notes="Wave P1 工艺路线编排")
     return list_routing_operations(conn, sid)
+
+
+# ── 10. Wave P2: Co-product / By-product BOM Outputs ─────────────────────────
+
+
+def list_bom_outputs(conn: sqlite3.Connection, parent_sku_id: str | None = None) -> list[dict[str, Any]]:
+    if parent_sku_id:
+        return [dict(r) for r in conn.execute("SELECT * FROM bom_outputs WHERE parent_sku_id = ? ORDER BY id ASC", (parent_sku_id.strip(),)).fetchall()]
+    return [dict(r) for r in conn.execute("SELECT * FROM bom_outputs ORDER BY parent_sku_id ASC, id ASC").fetchall()]
+
+
+def upsert_bom_output(conn: sqlite3.Connection, data: dict[str, Any], *, actor: str = "数据管理员") -> dict[str, Any]:
+    from backend.app.services import fulfillment_archetype
+    p_sid = str(data.get("parent_sku_id") or "").strip()
+    o_sid = str(data.get("output_sku_id") or "").strip()
+    if not p_sid or not o_sid:
+        raise ValueError("parent_sku_id 与 output_sku_id 均为必填")
+    if p_sid == o_sid:
+        raise ValueError("联副产品 output_sku_id 不能与主产品相同")
+    if not conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (p_sid,)).fetchone():
+        raise ValueError(f"主产品 SKU「{p_sid}」不存在")
+    if not conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (o_sid,)).fetchone():
+        raise ValueError(f"联副产品 SKU「{o_sid}」不存在")
+    out_type = fulfillment_archetype.normalize_output_type(data.get("output_type"))
+    yr = float(data.get("yield_ratio") if data.get("yield_ratio") is not None else 0.0)
+    cr = float(data.get("cost_alloc_ratio") if data.get("cost_alloc_ratio") is not None else 0.0)
+    if yr <= 0:
+        raise ValueError("产出率 yield_ratio 必须大于 0")
+    if cr < 0 or cr > 1:
+        raise ValueError("成本分摊比例 cost_alloc_ratio 必须在 [0, 1] 之间")
+    mfg_engineering_repo.upsert_bom_output_row(
+        conn, parent_sku_id=p_sid, output_sku_id=o_sid, output_type=out_type,
+        yield_ratio=yr, cost_alloc_ratio=cr, notes=str(data.get("notes") or "").strip(), updated_at=now_iso(),
+    )
+    bump_write_version(conn)
+    append_audit(conn, actor=actor, action_type="维护联副产BOM", target_obj=f"{p_sid}->{o_sid}", before_val="", after_val=f"{out_type} yield={yr} cost={cr}", approval_status="已生效", notes="Wave P2 联副产")
+    return dict(conn.execute("SELECT * FROM bom_outputs WHERE parent_sku_id = ? AND output_sku_id = ?", (p_sid, o_sid)).fetchone())
+
+
+def delete_bom_output(conn: sqlite3.Connection, output_id: int, *, actor: str = "数据管理员") -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM bom_outputs WHERE id = ?", (int(output_id),)).fetchone()
+    if not row:
+        raise ValueError(f"联副产记录 {output_id} 不存在")
+    mfg_engineering_repo.delete_bom_output_row(conn, int(output_id))
+    bump_write_version(conn)
+    append_audit(conn, actor=actor, action_type="删除联副产BOM", target_obj=f"{row['parent_sku_id']}->{row['output_sku_id']}", before_val=str(output_id), after_val="已删除", approval_status="已生效", notes="Wave P2 联副产")
+    return {"deleted": True, "id": int(output_id)}

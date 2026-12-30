@@ -656,6 +656,54 @@ def ensure_v15_3_process_routing_schema(conn: Any) -> None:
                     conn.execute("UPDATE routing_operations SET process_code = ? WHERE id = ? AND COALESCE(process_code, '') = ''", (pcode, oid))
         except Exception as exc:
             _LOG.warning("ensure_v15_3 backfill routing_operations.process_code skipped: %s", exc)
+    ensure_v15_4_fulfillment_archetype_schema(conn)
+
+
+def ensure_v15_4_fulfillment_archetype_schema(conn: Any) -> None:
+    """Wave P2 幂等迁移：MTS/MTO/ATO/ETO 履约原型、解耦点、联副产品 BOM 与替代/委外路由（零漂移默认值）。"""
+    sku_cols = _table_columns(conn, "skus")
+    if sku_cols:
+        for col, col_def in (
+            ("fulfillment_mode", "TEXT NOT NULL DEFAULT 'MTS'"),
+            ("is_decoupling_point", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if col not in sku_cols:
+                try:
+                    conn.execute(f"ALTER TABLE skus ADD COLUMN {col} {col_def}")
+                except Exception as exc:
+                    _LOG.warning("ensure_v15_4 add skus.%s skipped: %s", col, exc)
+    ro_cols = _table_columns(conn, "routing_operations")
+    if ro_cols:
+        for col, col_def in (
+            ("routing_group_id", "TEXT NOT NULL DEFAULT 'PRIMARY'"),
+            ("is_subcontract", "INTEGER NOT NULL DEFAULT 0"),
+            ("vendor_code", "TEXT NOT NULL DEFAULT ''"),
+            ("subcontract_lead_days", "INTEGER NOT NULL DEFAULT 0"),
+            ("unit_subcontract_fee", "REAL NOT NULL DEFAULT 0.0"),
+        ):
+            if col not in ro_cols:
+                try:
+                    conn.execute(f"ALTER TABLE routing_operations ADD COLUMN {col} {col_def}")
+                except Exception as exc:
+                    _LOG.warning("ensure_v15_4 add routing_operations.%s skipped: %s", col, exc)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS bom_outputs (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                parent_sku_id    TEXT NOT NULL,
+                output_sku_id    TEXT NOT NULL,
+                output_type      TEXT NOT NULL DEFAULT 'co_product',
+                yield_ratio      REAL NOT NULL DEFAULT 0.1,
+                cost_alloc_ratio REAL NOT NULL DEFAULT 0.0,
+                notes            TEXT NOT NULL DEFAULT '',
+                updated_at       TEXT NOT NULL DEFAULT '',
+                UNIQUE(parent_sku_id, output_sku_id)
+            )
+            """
+        )
+    except Exception as exc:
+        _LOG.warning("ensure_v15_4 create bom_outputs skipped: %s", exc)
 
 
 def repair_forecast_truth_tables(conn: Any) -> None:

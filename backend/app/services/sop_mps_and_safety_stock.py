@@ -13,7 +13,7 @@ from typing import Any
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.db.repositories import inventory_repo, master_repo
-from backend.app.services import aps, forecasting, planning_clocks
+from backend.app.services import aps, forecasting, fulfillment_archetype, planning_clocks
 from backend.app.services.sop_drp_workbench import (
     _as_of_day,
     _ensure_safety_schedule,
@@ -89,6 +89,7 @@ def preview_mps_work_orders(
     bom_by_sku: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for b in conn.execute("SELECT sku_id, material_id, material_name, usage_per_unit, unit FROM bom_items").fetchall():
         bom_by_sku[str(b["sku_id"])].append(dict(b))
+    coprod_credits = fulfillment_archetype.aggregate_coproduct_supply_credits(conn, existing_wo)
 
     ph_wks = ",".join("?" for _ in target_weeks)
     items: list[dict[str, Any]] = []
@@ -115,18 +116,13 @@ def preview_mps_work_orders(
         netting = planning_clocks.compute_gross_requirement(forecast_qty, actual_order_qty)
         gross_requirement_qty = netting["gross_requirement_qty"]
 
-        fg = fg_map.get(sid) or {}
-        on_hand = round(float(fg.get("on_hand") or 0.0), 1)
-        in_transit = round(float(fg.get("in_transit") or 0.0), 1)
-        safety = round(float(fg.get("safety_stock") or 0.0), 1)
-        open_mo = round(existing_wo.get(sid, 0.0), 1)
-
-        # 慢时钟 15% 安全库存防抖死区判定
+        s_dict = dict(s)
+        on_hand, in_transit, safety, open_mo = round(float(fg.get("on_hand") or 0.0), 1), round(float(fg.get("in_transit") or 0.0), 1), round(float(fg.get("safety_stock") or 0.0), 1), round(existing_wo.get(sid, 0.0), 1)
+        arch = fulfillment_archetype.compute_archetype_requirement(mode=str(s_dict.get("fulfillment_mode") or "MTS"), is_decoupling_point=bool(int(s_dict.get("is_decoupling_point") or 0)), forecast_qty=forecast_qty, actual_order_qty=actual_order_qty, safety_stock=safety, on_hand=on_hand, in_transit=in_transit, open_mo=open_mo, coproduct_credit_qty=coprod_credits.get(sid, 0.0))
+        gross_requirement_qty, safety_eff, net_gap = arch["gross_requirement_qty"], arch["effective_safety_stock"], arch["net_gap"]
         deadband_pct = float(planning_clocks.get_clock_policies(conn)["slow_clock"]["safety_stock_deadband_pct"])
-        db_check = planning_clocks.evaluate_stock_replenishment_deadband(on_hand, safety, deadband_pct=deadband_pct)
-
-        net_gap = round(max(0.0, gross_requirement_qty + safety - on_hand - in_transit - open_mo), 1)
-        deadband_suppressed = bool(db_check["in_deadband"] and net_gap <= safety * (deadband_pct / 100.0))
+        db_check = planning_clocks.evaluate_stock_replenishment_deadband(on_hand, safety_eff, deadband_pct=deadband_pct)
+        deadband_suppressed = bool(safety_eff > 0 and db_check["in_deadband"] and net_gap <= safety_eff * (deadband_pct / 100.0))
         suggested_qty = 0.0 if deadband_suppressed else (float(math.ceil(net_gap / 50.0) * 50) if net_gap >= 25.0 else 0.0)
         # FEFO 保质期单批上限保护：单次投产批量不超过保质期 50% 的可消化销量，避免生产即临期
         shelf_life_days = int(s["shelf_life_days"] or 180)
@@ -185,7 +181,7 @@ def preview_mps_work_orders(
                 "kitting_status": kit_status,
                 "shortage_detail": "；".join(short_msgs),
                 "shelf_life_days": shelf_life_days,
-                "fefo_capped": fefo_capped,
+                "fefo_capped": fefo_capped, "fulfillment_mode": arch["fulfillment_mode"], "is_decoupling_point": arch["is_decoupling_point"], "drive_label": arch["drive_label"], "coproduct_credit_qty": arch["coproduct_credit_qty"],
             })
 
     items.sort(key=lambda x: (-x["suggested_qty"], x["sku_id"]))

@@ -639,9 +639,6 @@ export default function OneScreenConfigHub({ onOpenDeepTab }: { onOpenDeepTab?: 
                     <input className="text-input" placeholder="输入新因子名称（如：开学季脉冲）" value={wFactorName} onChange={(e) => setWFactorName(e.target.value)} />
                     <select className="text-input" value={wCat} onChange={(e) => setWCat(e.target.value)}>
                       <option value="all">适用品类：全品类</option>
-                      <option value="礼盒">礼盒</option>
-                      <option value="饮料">饮料</option>
-                      <option value="坚果">坚果</option>
                     </select>
                     <button type="button" className="btn btn-sm btn-primary" onClick={() => setWizardStep(2)}>
                       下一步：绑定作用节点 →

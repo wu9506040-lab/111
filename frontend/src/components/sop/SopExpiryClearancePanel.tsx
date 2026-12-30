@@ -1,4 +1,5 @@
 import { fmtNum } from '../../api/client';
+import { useAppContext } from '../../store/AppContext';
 import type { ExpiryBoardData } from './sopTypes';
 
 export interface SopExpiryClearancePanelProps {
@@ -12,13 +13,15 @@ export function SopExpiryClearancePanel({
   uom,
   onExportCsv,
 }: SopExpiryClearancePanelProps) {
+  const { meta } = useAppContext();
+  const hasShelfLife = meta?.policy_ui?.enable_shelf_life_control !== false;
   return (
     <div className="card" data-expiry-clearance-panel="1" style={{ padding: '14px 16px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
         <div>
-          <strong style={{ fontSize: 15 }}>渠道效期红线与临期止损账本</strong>
+          <strong style={{ fontSize: 15 }}>{hasShelfLife ? '渠道效期红线与临期止损账本' : '呆滞库龄与折价去化账本'}</strong>
           <span className="sub-text" style={{ marginLeft: 10 }}>
-            KA 商超 ≥ 67%（2/3） · 电商 ≥ 50%（1/2） · 批发/特通 ≥ 33%（1/3）
+            {hasShelfLife ? '按渠道剩余生命周期准入门槛实时拦截与测算回笼' : '按长库龄风险阈值识别呆滞库存并测算折价去化回笼'}
           </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
@@ -26,10 +29,10 @@ export function SopExpiryClearancePanel({
             有效可用 {fmtNum(expiryBoard?.summary?.effective_available_qty ?? 0, 0)} {uom}
           </span>
           <span className="pill pill-warn tnum">
-            渠道拦截 {expiryBoard?.summary?.blocked_sku_count ?? 0} 个 SKU / {fmtNum(expiryBoard?.summary?.at_risk_expiry_qty ?? 0, 0)} {uom}
+            {hasShelfLife ? '渠道拦截' : '库龄预警'} {expiryBoard?.summary?.blocked_sku_count ?? 0} 个 SKU / {fmtNum(expiryBoard?.summary?.at_risk_expiry_qty ?? 0, 0)} {uom}
           </span>
           <span className="pill pill-info tnum">
-            清仓现金回笼 ¥{fmtNum(expiryBoard?.summary?.clearance_recovery_wan ?? 0, 2)} 万（现金回笼）
+            去化回笼 ¥{fmtNum(expiryBoard?.summary?.clearance_recovery_wan ?? 0, 2)} 万（现金回笼）
           </span>
           <button
             type="button"
@@ -37,7 +40,7 @@ export function SopExpiryClearancePanel({
             data-export-expiry-csv="1"
             onClick={onExportCsv}
           >
-            导出临期特通清货清单 (CSV)
+            {hasShelfLife ? '导出临期特通清货清单 (CSV)' : '导出呆滞库龄去化清单 (CSV)'}
           </button>
         </div>
       </div>

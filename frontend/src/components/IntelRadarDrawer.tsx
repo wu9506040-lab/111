@@ -96,7 +96,7 @@ const SOURCE_LABEL: Record<string, string> = {
   offline: '离线样例库',
 };
 
-const CATEGORY_ORDER = ['全部', '原料价格', '冷链物流', '政策监管', '节令消费', '竞品动态', '行业动态'];
+const CATEGORY_ORDER = ['全部', '原料价格', '物流运输', '政策监管', '交付旺季', '竞品动态', '行业动态'];
 
 function fmtTime(v?: string): string {
   if (!v) return '—';

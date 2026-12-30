@@ -145,7 +145,7 @@ def get_work_order_pegging_trace(
             "category": "换型与 CIP 序列",
             "severity": "info",
             "title": f"前置换线/CIP 清洗耗时 {float(target.get('setup_hours') or 0.0) + float(target.get('cip_hours') or 0.0):.1f} 小时",
-            "detail": "按同品类/同口味归集排序，减少跨品类频繁清洗损耗。",
+            "detail": "按同属性/同工艺族归集排序，减少跨属性频繁换型损耗。",
         })
 
     if not on_time or str(target.get("status")) in ("排不下", "缺料"):
@@ -161,7 +161,7 @@ def get_work_order_pegging_trace(
             "category": "有限产能排程",
             "severity": "ok",
             "title": f"按交期优先与 {line_code} 有限工时正常落位",
-            "detail": f"物料齐套且未触发模具/冷库超限，当前排在 {start_date} ~ {end_date}。",
+            "detail": f"物料齐套且未触发共享资源/暂存容积超限，当前排在 {start_date} ~ {end_date}。",
         })
 
     # Layer 3: 一键救火试算（开双班 / 切替代线 / 拆单委外，费率全量取自 planning_policy）

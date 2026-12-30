@@ -242,7 +242,7 @@ export const ApsDispatchModal = React.memo(function ApsDispatchModal({
                     <tr key={`${r.mo_id}-${r.material_id}-${idx}`}>
                       <td className="tnum">{r.start_date}</td>
                       <td>{r.line_name} · {r.mo_id}</td>
-                      <td><span className="pill pill-neutral">{r.stage_name || '灌装/包装'}</span></td>
+                      <td><span className="pill pill-neutral">{r.stage_name || '主工序'}</span></td>
                       <td>{r.sku_id} {r.sku_name}</td>
                       <td><strong>{r.material_id}</strong> {r.material_name}</td>
                       <td className="num tnum"><strong>{fmtNum(r.required_qty, 1)} {r.unit}</strong></td>

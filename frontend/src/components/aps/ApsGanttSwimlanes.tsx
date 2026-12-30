@@ -370,7 +370,7 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
                           </div>
                         )}
                         {skuJobs[0]?.stage_segments && skuJobs[0].stage_segments.length > 0 && (
-                          <div className="v3-stage-overlap-strip" data-stage-segments="1" title="前道加工 → 冷却/质检静置 → 灌装/包装 多工序流水重叠进度（点击工单可人工微调重叠比例）">
+                          <div className="v3-stage-overlap-strip" data-stage-segments="1" title="前道加工 → 中间等待/质检 → 后道完工 多工序流水重叠进度（点击工单可人工微调重叠比例）">
                             <span className="v3-stage-label">多工序重叠 {Math.round((skuJobs[0].overlap_ratio ?? 0.35) * 100)}%</span>
                             <div className="v3-stage-bars" aria-hidden="true">
                               {skuJobs[0].stage_segments.map((seg) => (

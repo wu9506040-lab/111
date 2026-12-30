@@ -5,6 +5,9 @@
   "description": "适用于糖果、烘焙、饮料、坚果、乳品等强效期、强节令、高换型清洗频率的 MTS/MTO 制造企业。",
   "calendar_profile": "cn_fmcg_retail",
   "has_shelf_life": true,
+  "default_demand_mode": "mts_history",
+  "default_stage_label": "灌装/包装",
+  "intel_categories": ["全部", "原料价格", "冷链物流", "政策监管", "节令消费", "竞品动态", "行业动态"],
   "default_uom": {
     "base_uom": "箱",
     "base_unit": "箱",

@@ -5,6 +5,9 @@
   "description": "适用于精细化工、涂料、注塑、新材料等强调连续炉次/釜次、浅到深色换料清洗、固化静置与吨位核算的企业。",
   "calendar_profile": "cn_industrial_b2b",
   "has_shelf_life": true,
+  "default_demand_mode": "mts_history",
+  "default_stage_label": "分装/灌装",
+  "intel_categories": ["全部", "原料价格", "危化物流", "环保政策", "检修旺季", "竞品动态", "行业动态"],
   "default_uom": {
     "base_uom": "吨",
     "base_unit": "吨",

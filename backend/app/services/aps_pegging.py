@@ -218,12 +218,10 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
         db_staff = max([int(x.get("crew_count") or 0) for x in route_ops] + [0])
         db_molds = max([int(x.get("mold_count") or 0) for x in route_ops] + [0])
         it["staff_count"] = db_staff if db_staff > 0 else int(max(4, round(net_rate / 28.0) + 3 * stations))
-        from backend.app.services.food_factory_seed import FOOD_EQUIP_BY_CATEGORY, FOOD_MOLD_EXTRA_CATEGORIES
-        it["mold_count"] = db_molds if db_molds > 0 else int(max(1, round(qty / 900.0) + (1 if cat in FOOD_MOLD_EXTRA_CATEGORIES else 0)))
-        if _is_food_pack:
-            it["equipment"] = FOOD_EQUIP_BY_CATEGORY.get(cat, "通用加工线 + 在线质检设备")
-        else:
-            it["equipment"] = f"{str(line.get('line_name') or line.get('line_code') or '标准产线')}主设备"
+        _equip_map = dict(_active_pack.get("equipment_by_category") or {})
+        _mold_cats = set(_active_pack.get("mold_extra_categories") or [])
+        it["mold_count"] = db_molds if db_molds > 0 else int(max(1, round(qty / 900.0) + (1 if cat in _mold_cats else 0)))
+        it["equipment"] = str(_equip_map.get(cat) or f"{str(line.get('line_name') or line.get('line_code') or '标准产线')}主设备")
         hold_label = str((it.get("route_operations") or [{}])[0].get("op_name") or "冷却/质检静置") if False else "冷却/质检静置"
         it["shift_plan"] = "标准班 08:00–20:00（12h）" + (" + 加班延伸" if plan_h > 12.0 else "") + " · 夜间不排产"
 
@@ -339,8 +337,8 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
     for it in items:
         peg = it.get("pegging") or {}
         lc = str(it.get("line_code") or "")
-        from backend.app.services.food_factory_seed import DEFAULT_PEGGING_ASSEMBLY_LINES as _asm_lines
-        if lc in _asm_lines:
+        _asm_lines = set(_active_pack.get("assembly_line_codes") or ())
+        if _asm_lines and lc in _asm_lines:
             for other in items:
                 if other is it or str(other.get("line_code")) == lc:
                     continue

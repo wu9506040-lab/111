@@ -5,6 +5,9 @@
   "description": "适用于 3C 电子、小家电、汽配、五金冲压、机械装配等强 BOM 齐套、治具/测试机台共享、ECN 换版频繁的制造企业。",
   "calendar_profile": "cn_industrial_b2b",
   "has_shelf_life": false,
+  "default_demand_mode": "mto_rolling_forecast",
+  "default_stage_label": "总装/包装",
+  "intel_categories": ["全部", "原料价格", "海运物流", "政策监管", "交付旺季", "竞品动态", "行业动态"],
   "default_uom": {
     "base_uom": "件",
     "base_unit": "件",

@@ -18,6 +18,7 @@ from backend.app.api.routers.enterprise import router as enterprise_router
 from backend.app.api.routers.governance import router as governance_router
 from backend.app.api.routers.inventory import router as inventory_router
 from backend.app.api.routers.master_data import router as master_data_router
+from backend.app.api.routers.platform_extensibility import router as platform_extensibility_router
 from backend.app.api.routers.profiles_ingestion import router as profiles_ingestion_router
 from backend.app.api.routers.sandbox import router as sandbox_router
 from backend.app.api.routers.simulation import router as simulation_router
@@ -34,6 +35,7 @@ ALL_DOMAIN_ROUTERS = (
     aps_constraints_router,
     inventory_router,
     master_data_router,
+    platform_extensibility_router,
     sandbox_router,
     agent_router,
     autonomy_router,
@@ -68,6 +70,7 @@ __all__ = [
     "governance_router",
     "inventory_router",
     "master_data_router",
+    "platform_extensibility_router",
     "profiles_ingestion_router",
     "sandbox_router",
     "simulation_router",

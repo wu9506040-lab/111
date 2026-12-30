@@ -13,7 +13,14 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
-from backend.app.services.food_factory_seed import FOOD_FEATURE_APPLIES_TO
+# Industry-neutral default applicability labels (zero seed-module coupling)
+FOOD_FEATURE_APPLIES_TO: dict[str, list[str]] = {
+    "aps_material_kitting": ["全行业通用", "多级 BOM 制造"],
+    "aps_mold_tooling": ["多线共模工厂", "冲压/注塑/成型"],
+    "aps_cold_storage": ["受控暂存/温控仓", "缓冲库容受限工厂"],
+    "evt_big_order": ["全行业通用", "B2B 大客户/工程项目"],
+    "evt_weather_signal": ["区域分销/强季节性行业", "室外施工/物流敏感行业"],
+}
 
 from backend.app.db.cache import bump_write_version
 import logging

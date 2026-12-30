@@ -12,7 +12,7 @@ import { TermTip } from '../components/TermTip';
 import { useAppContext, useUnitConfig, useTerminology } from '../store/AppContext'; import { useUnsavedGuard } from '../hooks/useUnsavedGuard';
 
 import { ConfigDataAuditAiTabs } from '../components/config/ConfigDataAuditAiTabs';
-import { ConfigModals } from '../components/config/ConfigModals'; import { ConfigProcessRoutingModal } from '../components/config/ConfigProcessRoutingModal'; import { ConfigDirtyBar } from '../components/config/ConfigDirtyBar';
+import { ConfigModals } from '../components/config/ConfigModals'; import { ConfigProcessRoutingModal } from '../components/config/ConfigProcessRoutingModal'; import { ConfigDirtyBar } from '../components/config/ConfigDirtyBar'; import { PlatformExtensibilityDrawer } from '../components/config/PlatformExtensibilityDrawer';
 import {
   num,
   txt,
@@ -145,7 +145,7 @@ export default function ConfigCenterPage() {
   const [matrixSkuQuery, setMatrixSkuQuery] = useState('');
   const [matrixRoleFilter, setMatrixRoleFilter] = useState<'all' | 'primary' | 'alt'>('all');
   const [matrixDrafts, setMatrixDrafts] = useState<Record<string, { net_rate: string; maturity: string; is_enabled: boolean }>>({});
-  const [processDrafts, setProcessDrafts] = useState<Record<string, { default_rate: string; process_eff_factor: string }>>({}); const [procRoutingOpen, setProcRoutingOpen] = useState(false);
+  const [processDrafts, setProcessDrafts] = useState<Record<string, { default_rate: string; process_eff_factor: string }>>({}); const [procRoutingOpen, setProcRoutingOpen] = useState(false); const [extDrawerOpen, setExtDrawerOpen] = useState(false);
   const [matrixAddForm, setMatrixAddForm] = useState({ sku_id: '', line_code: 'L1', net_rate: '120', is_primary: false, is_enabled: true });
   const [bomSku, setBomSku] = useState('');
   const [bomRows, setBomRows] = useState<Dict[]>([]);
@@ -1279,7 +1279,7 @@ export default function ConfigCenterPage() {
               <div style={{ marginBottom: 14, padding: '10px 12px', borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
                   <strong style={{ fontSize: 13, color: '#0f172a' }}>工艺基准与三层节拍联动</strong>
-                  <span style={{ fontSize: 11.5, color: '#64748b', display: 'inline-flex', alignItems: 'center', gap: 8 }}>有效节拍 = 工艺基准 × 工艺效率 × 产线系数 × SKU 成熟度 <button type="button" className="btn btn-xs btn-soft" onClick={() => setProcRoutingOpen(true)}>工艺矩阵与多工序路线</button></span>
+                  <span style={{ fontSize: 11.5, color: '#64748b', display: 'inline-flex', alignItems: 'center', gap: 8 }}>有效节拍 = 工艺基准 × 工艺效率 × 产线系数 × SKU 成熟度 <button type="button" className="btn btn-xs btn-soft" onClick={() => setProcRoutingOpen(true)}>工艺矩阵与多工序路线</button> <button type="button" className="btn btn-xs btn-soft" onClick={() => setExtDrawerOpen(true)}>SaaS 扩展底座</button></span>
                 </div>
                 <div className="tbl-wrap" style={{ overflowX: 'auto' }}>
                   <table className="tbl cc-table" style={{ width: '100%', fontSize: 12 }}>
@@ -1942,7 +1942,7 @@ export default function ConfigCenterPage() {
         fbSaving={fbSaving}
         onSaveTraceFeedback={(rating) => { void saveTraceFeedback(rating); }}
       />
-      <ConfigProcessRoutingModal open={procRoutingOpen} onClose={() => setProcRoutingOpen(false)} onSaved={() => { load(); refreshAll(); }} />
+      <ConfigProcessRoutingModal open={procRoutingOpen} onClose={() => setProcRoutingOpen(false)} onSaved={() => { load(); refreshAll(); }} /> <PlatformExtensibilityDrawer open={extDrawerOpen} onClose={() => setExtDrawerOpen(false)} />
       <ConfigDirtyBar dirty={ruleDraftDirty} saving={Boolean(busy)} onDiscard={() => { setRuleDraftDirty(false); load(); }} onSave={() => { void saveRules('immediate'); }} />
     </div>
   );

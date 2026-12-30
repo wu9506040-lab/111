@@ -704,6 +704,82 @@ def ensure_v15_4_fulfillment_archetype_schema(conn: Any) -> None:
         )
     except Exception as exc:
         _LOG.warning("ensure_v15_4 create bom_outputs skipped: %s", exc)
+    ensure_v15_5_platform_extensibility_schema(conn)
+
+
+def ensure_v15_5_platform_extensibility_schema(conn: Any) -> None:
+    """Wave P3 幂等迁移：UDF 自定义属性、通用属性换线矩阵、条件作用域规则、双模滚动客户预测。"""
+    ddls = (
+        """
+        CREATE TABLE IF NOT EXISTS entity_custom_attributes (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            entity_type       TEXT NOT NULL,
+            attr_key          TEXT NOT NULL,
+            attr_label        TEXT NOT NULL,
+            data_type         TEXT NOT NULL DEFAULT 'text',
+            enum_options_json TEXT NOT NULL DEFAULT '[]',
+            is_changeover_dim INTEGER NOT NULL DEFAULT 0,
+            show_in_table     INTEGER NOT NULL DEFAULT 1,
+            default_val       TEXT NOT NULL DEFAULT '',
+            updated_at        TEXT NOT NULL DEFAULT '',
+            UNIQUE(entity_type, attr_key)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS custom_attribute_values (
+            entity_type TEXT NOT NULL,
+            entity_id   TEXT NOT NULL,
+            attr_key    TEXT NOT NULL,
+            attr_value  TEXT NOT NULL DEFAULT '',
+            updated_at  TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (entity_type, entity_id, attr_key)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS attr_changeover_rules (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            attr_key       TEXT NOT NULL,
+            from_val       TEXT NOT NULL,
+            to_val         TEXT NOT NULL,
+            changeover_min REAL NOT NULL DEFAULT 15.0,
+            requires_clean INTEGER NOT NULL DEFAULT 0,
+            notes          TEXT NOT NULL DEFAULT '',
+            updated_at     TEXT NOT NULL DEFAULT '',
+            UNIQUE(attr_key, from_val, to_val)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS scoped_policy_rules (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            rule_key    TEXT NOT NULL,
+            scope_json  TEXT NOT NULL DEFAULT '{}',
+            value_json  TEXT NOT NULL DEFAULT 'null',
+            priority    INTEGER NOT NULL DEFAULT 10,
+            is_enabled  INTEGER NOT NULL DEFAULT 1,
+            description TEXT NOT NULL DEFAULT '',
+            updated_at  TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS rolling_customer_forecasts (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer          TEXT NOT NULL,
+            sku_id            TEXT NOT NULL,
+            week_start        TEXT NOT NULL,
+            raw_forecast_qty  REAL NOT NULL DEFAULT 0.0,
+            realization_ratio REAL NOT NULL DEFAULT 1.0,
+            debiased_qty      REAL NOT NULL DEFAULT 0.0,
+            notes             TEXT NOT NULL DEFAULT '',
+            updated_at        TEXT NOT NULL DEFAULT '',
+            UNIQUE(customer, sku_id, week_start)
+        )
+        """,
+    )
+    for sql in ddls:
+        try:
+            conn.execute(sql)
+        except Exception as exc:
+            _LOG.warning("ensure_v15_5 DDL skipped: %s", exc)
 
 
 def repair_forecast_truth_tables(conn: Any) -> None:

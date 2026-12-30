@@ -2,7 +2,9 @@ import type { Dispatch, SetStateAction } from 'react';
 import { apiPost, fmtNum } from '../../api/client';
 import { LockIcon } from '../Icons';
 import { PlanVersionBar } from '../PlanVersionBar';
+import { ApsFocusFloatingBar } from './ApsFocusFloatingBar';
 import { ApsProofPackBanner } from './ApsProofPackBanner';
+import { ApsRecomputeReceiptBanner, type RecomputeReceiptData } from './ApsRecomputeReceiptBanner';
 import type { ApsOverviewV3, ImpactNotice, MesSyncResult } from './apsTypes';
 
 export interface ApsHeaderToolbarProps {
@@ -60,6 +62,21 @@ export interface ApsHeaderToolbarProps {
   onSyncMes: () => void;
   onDismissImpactNotice: () => void;
   onDismissMesNotice: () => void;
+  focusSummary?: {
+    horizonDays: number;
+    otdPct: number;
+    bottleneckCode: string;
+    bottleneckLoadPct: number;
+    setupCipHours: number;
+    riskTotal: number;
+    sandboxOpsCount: number;
+    canUndoFormal: boolean;
+  };
+  onExitFocus?: () => void;
+  recomputeReceipt?: RecomputeReceiptData | null;
+  onlyRecomputeChanged?: boolean;
+  onToggleOnlyRecomputeChanged?: () => void;
+  onDismissRecomputeReceipt?: () => void;
 }
 
 export function ApsHeaderToolbar({
@@ -117,9 +134,33 @@ export function ApsHeaderToolbar({
   onSyncMes,
   onDismissImpactNotice,
   onDismissMesNotice,
+  focusSummary,
+  onExitFocus,
+  recomputeReceipt,
+  onlyRecomputeChanged,
+  onToggleOnlyRecomputeChanged,
+  onDismissRecomputeReceipt,
 }: ApsHeaderToolbarProps) {
   return (
     <>
+      {ganttFocusMode && focusSummary && onExitFocus && (
+        <ApsFocusFloatingBar
+          sandboxActive={sandboxActive}
+          canEditGantt={canEditGantt}
+          horizonDays={focusSummary.horizonDays}
+          otdPct={focusSummary.otdPct}
+          bottleneckCode={focusSummary.bottleneckCode}
+          bottleneckLoadPct={focusSummary.bottleneckLoadPct}
+          setupCipHours={focusSummary.setupCipHours}
+          riskTotal={focusSummary.riskTotal}
+          sandboxOpsCount={focusSummary.sandboxOpsCount}
+          canUndoFormal={focusSummary.canUndoFormal}
+          lastUndoLabel={lastUndoLabel}
+          opBusy={opBusy}
+          onUndo={onUndo}
+          onExitFocus={onExitFocus}
+        />
+      )}
       {/* 顶部单行紧凑命令栏（专注甘特图模式下自动隐藏） */}
       {!ganttFocusMode && (
         <div className="v3-aps-topbar v1417-aps-topbar">
@@ -162,10 +203,26 @@ export function ApsHeaderToolbar({
               className="btn btn-xs btn-soft"
               data-open-regenerate-modal="1"
               disabled={recomputing || opBusy}
+              style={{ borderColor: '#2563eb', color: '#1d4ed8', fontWeight: 600 }}
               onClick={onOpenRegenerateModal}
               title="按当前最新需求、库存、班次、故障与节拍重新生成排产"
             >
               🔄 重排
+            </button>
+            <button
+              type="button"
+              className="btn btn-xs"
+              disabled={!canUndo || opBusy}
+              style={
+                canUndo && !opBusy
+                  ? { background: '#fef3c7', borderColor: '#f59e0b', color: '#92400e', fontWeight: 700 }
+                  : undefined
+              }
+              title={canUndo ? `撤销：${lastUndoLabel}（快捷键 Ctrl+Z）` : '暂无可撤销操作'}
+              data-aps-undo-btn="1"
+              onClick={onUndo}
+            >
+              {`↩ 撤销${sandboxActive ? ` (${focusSummary?.sandboxOpsCount ?? 0})` : ''}`}
             </button>
             <button
               type="button"
@@ -183,16 +240,6 @@ export function ApsHeaderToolbar({
               title="一键穿透现货/原料/产线槽位与净增贡献利润，秒答急单能否接"
             >
               ⚡ 急单 CTP 秒答
-            </button>
-            <button
-              type="button"
-              className="btn btn-xs"
-              disabled={!canUndo || opBusy}
-              title={canUndo ? `撤销：${lastUndoLabel}（快捷键 Ctrl+Z）` : '暂无可撤销操作'}
-              data-aps-undo-btn="1"
-              onClick={onUndo}
-            >
-              ↩ 撤销
             </button>
             <button
               type="button"
@@ -394,6 +441,15 @@ export function ApsHeaderToolbar({
           </div>
         </div>
       )}
+
+      {/* 重排结果回执横幅（专注模式与常规模式均可见） */}
+      <ApsRecomputeReceiptBanner
+        receipt={recomputeReceipt ?? null}
+        onlyChangedActive={Boolean(onlyRecomputeChanged)}
+        onToggleOnlyChanged={onToggleOnlyRecomputeChanged ?? (() => {})}
+        onUndo={onUndo}
+        onDismiss={onDismissRecomputeReceipt ?? (() => {})}
+      />
 
       {/* 挤占/顺延影响 & 自证排产验算单横幅 */}
       {impactNotice && (

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { apiGet, apiPost } from '../api/client';
+import { useAppContext } from '../store/AppContext';
 
 export interface PlanVersionItem {
   version_id: string;
@@ -37,6 +38,7 @@ export function PlanVersionBar({
   onChanged?: () => void;
 }) {
   const [versions, setVersions] = useState<PlanVersionItem[]>([]);
+  const { pushToast } = useAppContext();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
@@ -124,6 +126,7 @@ export function PlanVersionBar({
       setVersions(res.versions || []);
       setDiff(null);
       setMsg({ tone: 'ok', text: `已回滚至 ${tag}（恢复 ${res.restored_records} 条计划记录，当前态已自动备份）` });
+      pushToast('ok', `已回滚至版本 ${tag}，排程与 KPI 已恢复`);
       onChanged?.();
     } catch (e) {
       setMsg({ tone: 'err', text: `回滚失败：${e instanceof Error ? e.message : String(e)}` });

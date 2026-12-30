@@ -525,10 +525,23 @@ def evaluate_wo_kitting(
     inv_map = {
         str(r["material_id"]): dict(r)
         for r in conn.execute(
-            "SELECT material_id, material_name, on_hand, in_transit, eta_date, unit FROM material_inventory"
+            "SELECT material_id, material_name, on_hand, safety_stock, in_transit, eta_date, unit FROM material_inventory"
         ).fetchall()
     }
-    oh_rem: dict[str, float] = {mid: max(0.0, float(m.get("on_hand") or 0.0)) for mid, m in inv_map.items()}
+    try:
+        from backend.app.services.aps_enterprise_constraints import get_quarantined_qty_map
+        qms_hold_map = get_quarantined_qty_map(conn)
+    except Exception:
+        qms_hold_map = {}
+    oh_rem: dict[str, float] = {
+        mid: max(
+            0.0,
+            float(m.get("on_hand") or 0.0)
+            - float(m.get("safety_stock") or 0.0)
+            - float(qms_hold_map.get(mid, 0.0)),
+        )
+        for mid, m in inv_map.items()
+    }
     tr_rem: dict[str, float] = {mid: max(0.0, float(m.get("in_transit") or 0.0)) for mid, m in inv_map.items()}
 
     # 同窗口既有工单按交期顺序优先占用物料（现货优先，其次在途；排除本工单自身）

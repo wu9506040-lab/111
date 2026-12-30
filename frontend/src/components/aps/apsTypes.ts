@@ -169,6 +169,16 @@ export interface ApsOverviewV3 {
     otd_after: number;
     load_before: number;
     load_after: number;
+    before_kpi?: { otd_pct: number; load_pct: number; setup_cip_hours: number; bottleneck_line: string; bottleneck_load_pct: number; late_jobs: number; risk_jobs: number };
+    after_kpi?: { otd_pct: number; load_pct: number; setup_cip_hours: number; bottleneck_line: string; bottleneck_load_pct: number; late_jobs: number; risk_jobs: number };
+    changed_count?: number;
+    no_change?: boolean;
+    moved_mo_ids?: string[];
+    frozen_preserved_count?: number;
+    manual_preserved_mos?: string[];
+    manual_adjusted_mos?: string[];
+    version_tag?: string;
+    headline?: string;
     snapshot_id?: string;
   };
   sequence_summary?: {

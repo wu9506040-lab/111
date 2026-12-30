@@ -351,6 +351,12 @@
   box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.65), 0 4px 12px rgba(245, 158, 11, 0.22);
   z-index: 9;
 }
+.v3-gantt-job.is-recompute-changed {
+  outline: 2px solid #2563eb;
+  outline-offset: 1px;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.22);
+  z-index: 8;
+}
 .v152-ripple-delta {
   flex: 0 0 auto;
   font-size: 9.5px;

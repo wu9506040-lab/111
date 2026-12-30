@@ -837,6 +837,30 @@ function ShellLayout() {
           {toasts.map((t) => (
             <div key={t.id} className={`toast-item toast-${t.kind}`}>
               <span>{t.text}</span>
+              {t.action && (
+                <button
+                  type="button"
+                  data-toast-action="1"
+                  style={{
+                    marginLeft: 8,
+                    padding: '2px 8px',
+                    borderRadius: 5,
+                    border: '1px solid currentColor',
+                    background: 'rgba(255,255,255,0.2)',
+                    cursor: 'pointer',
+                    color: 'inherit',
+                    fontWeight: 700,
+                    fontSize: 11.5,
+                    whiteSpace: 'nowrap',
+                  }}
+                  onClick={() => {
+                    t.action?.onClick();
+                    dismissToast(t.id);
+                  }}
+                >
+                  {t.action.label}
+                </button>
+              )}
               <button
                 type="button"
                 aria-label="关闭通知"

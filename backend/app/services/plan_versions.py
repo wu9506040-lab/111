@@ -13,6 +13,9 @@ import sqlite3
 from backend.app.db.repositories import demand_forecast_repo
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
+
+_CST = ZoneInfo("Asia/Shanghai")
 
 
 VALID_DOMAINS = ("demand", "mps", "aps")
@@ -23,7 +26,7 @@ class PlanVersionLockedError(ValueError):
 
 
 def _now_iso() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now(_CST).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def ensure_version_writable(conn: sqlite3.Connection, *, domain: str = "", version_id: str | None = None) -> None:
@@ -223,7 +226,7 @@ def publish_version(
         raise ValueError(f"不支持的计划域：{domain}")
     _ensure_initial_seed(conn, dom)
     existing_cnt = conn.execute("SELECT COUNT(*) FROM plan_versions WHERE domain = ?", (dom,)).fetchone()[0]
-    ts = datetime.now()
+    ts = datetime.now(_CST)
     vid = f"VER-{dom.upper()}-{ts.strftime('%Y%m%d-%H%M%S')}-{existing_cnt + 1}"
     tag = (version_tag or "").strip() or f"v2026.12-R{existing_cnt + 1}"
     status = "frozen" if freeze else "published"

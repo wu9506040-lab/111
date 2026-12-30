@@ -80,6 +80,7 @@ export interface ToastItem {
   id: string;
   kind: 'ok' | 'err' | 'info' | 'warn';
   text: string;
+  action?: { label: string; onClick: () => void };
 }
 
 export interface SimParams {
@@ -498,7 +499,7 @@ export interface AppContextValue {
   askAiWith: (prompt: string) => void;
   consumePendingPrompt: () => void;
   toasts: ToastItem[];
-  pushToast: (kind: ToastItem['kind'], text: string) => void;
+  pushToast: (kind: ToastItem['kind'], text: string, action?: ToastItem['action']) => void;
   dismissToast: (id: string) => void;
   refreshTick: number;
   refreshAll: () => void;

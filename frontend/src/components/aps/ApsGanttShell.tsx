@@ -66,6 +66,10 @@ export interface ApsGanttShellProps {
   onSelectMo?: (moId: string) => void;
   focusSkuRequest?: string;
   onClearFocusSkuRequest?: () => void;
+  canUndo?: boolean;
+  undoCount?: number;
+  lastUndoLabel?: string;
+  onUndo?: () => void;
   children: ReactNode;
 }
 
@@ -125,6 +129,10 @@ export function ApsGanttShell({
   onSelectMo,
   focusSkuRequest = '',
   onClearFocusSkuRequest,
+  canUndo = false,
+  undoCount = 0,
+  lastUndoLabel = '',
+  onUndo,
   children,
 }: ApsGanttShellProps) {
   const plannedIds = allJobs
@@ -183,6 +191,23 @@ export function ApsGanttShell({
             >
               {ganttFocusMode ? '✕ 退出专注' : '⛶ 专注甘特图'}
             </button>
+            {onUndo && (
+              <button
+                type="button"
+                className="btn btn-xs"
+                data-gantt-undo-btn="1"
+                disabled={!canUndo || opBusy}
+                style={
+                  canUndo && !opBusy
+                    ? { background: '#f59e0b', borderColor: '#d97706', color: '#0f172a', fontWeight: 700 }
+                    : undefined
+                }
+                onClick={onUndo}
+                title={canUndo ? `撤销上一步：${lastUndoLabel || '最近操作'}（快捷键 Ctrl+Z）` : '拖动或调整工单后可在此一键撤销'}
+              >
+                {`↩ 撤销${typeof undoCount === 'number' && undoCount > 0 ? ` (${undoCount})` : ''}`}
+              </button>
+            )}
             {plannedIds.length > 0 && (
               <button
                 type="button"

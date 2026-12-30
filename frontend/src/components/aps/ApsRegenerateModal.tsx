@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { fmtNum } from '../../api/client';
 import type { RegeneratePreview } from './apsTypes';
 
@@ -34,8 +35,8 @@ export function ApsRegenerateModal({
 }: ApsRegenerateModalProps) {
   if (!open) return null;
 
-  return (
-    <div className="modal-mask" onClick={onClose}>
+  return createPortal(
+    <div className="modal-mask" style={{ zIndex: 'var(--z-modal, 1100)' }} onClick={onClose}>
       <div className="modal-card v3-regen-modal" data-regenerate-modal="1" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <div>
@@ -100,16 +101,16 @@ export function ApsRegenerateModal({
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
-              className="btn btn-sm btn-primary"
+              className="btn btn-sm btn-soft"
               data-regen-sandbox-btn="1"
               disabled={recomputing}
               onClick={() => onRecompute(regenMode, true)}
             >
-              {recomputing ? '沙箱生成中…' : '🧪 在沙箱生成并对比（推荐）'}
+              {recomputing ? '沙箱生成中…' : '🧪 在沙箱生成并对比'}
             </button>
             <button
               type="button"
-              className="btn btn-sm btn-soft"
+              className="btn btn-sm btn-primary"
               data-regen-direct-btn="1"
               disabled={recomputing}
               onClick={() => onRecompute(regenMode, false)}
@@ -119,6 +120,7 @@ export function ApsRegenerateModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

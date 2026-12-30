@@ -266,20 +266,26 @@ def recompute_aps_v3(
         optimize_changeover=(eff_mode in ("clear_manual", "sync_demand_full")),
         enforce_freeze=True,
     )
-    active = ov["active_plan"]
-    otd_after = float(active.get("otd_pct") or 0.0)
-    load_after = float(active.get("load_pct") or 0.0)
-    ov["regenerate_summary"] = {
-        "mode": eff_mode,
-        "mode_label": mode_labels[eff_mode],
-        "cleared_manual_pins": cleared_pins,
-        "synced_new_orders": synced_new_orders,
-        "otd_before": otd_before,
-        "otd_after": otd_after,
-        "load_before": load_before,
-        "load_after": load_after,
-        "snapshot_id": snap_id,
+    manual_mo_ids = {
+        str(r["mo_id"])
+        for r in conn.execute(
+            "SELECT mo_id FROM work_orders WHERE is_frozen = 0 AND (? = 'all' OR factory_code = ?) AND (COALESCE(pinned_start_date,'')!='' OR pinned_start_hour IS NOT NULL OR COALESCE(is_locked,0)=1)",
+            (fac, fac),
+        ).fetchall()
     }
+    active = ov["active_plan"]
+    from backend.app.services import aps_recompute_receipt as _rec_mod
+    receipt = _rec_mod.build_recompute_receipt(
+        before_ov, ov, mode=eff_mode, mode_label=mode_labels[eff_mode],
+        cleared_manual_pins=cleared_pins, synced_new_orders=synced_new_orders,
+        snapshot_id=snap_id, manual_mo_ids=manual_mo_ids,
+    )
+    if take_snapshot:
+        receipt["version_tag"] = _rec_mod.record_recompute_version(
+            conn, actor=actor, mode_label=mode_labels[eff_mode], changed_count=receipt["changed_count"],
+        )
+    ov["regenerate_summary"] = receipt
+    otd_after, load_after = receipt["otd_after"], receipt["load_after"]
     append_audit(
         conn,
         actor=actor,

@@ -71,7 +71,7 @@ export default function ApsPage() {
   const {
     meta, factory, refreshTick, refreshAll, currentUser, pushToast, setActiveEntity,
     simState, applySimApsOverride,
-    sandbox, startSandbox, startEventSandbox, runSandboxOp, undoSandboxOp, platformCaps,
+    sandbox, startSandbox, startEventSandbox, runSandboxOp, undoSandboxOp, setSandboxComposerOpen, platformCaps,
   } = useAppContext();
   const isFoodPack = (platformCaps?.active_pack_id || 'fmcg_food') === 'fmcg_food';
   const changeoverShort = _t('changeover_short_label', '换线/CIP');
@@ -117,6 +117,7 @@ export default function ApsPage() {
   const [syncingMes, setSyncingMes] = useState<boolean>(false);
   const [mesNotice, setMesNotice] = useState<MesSyncResult | null>(null);
   const [impactNotice, setImpactNotice] = useState<ImpactNotice | null>(null);
+  const [recomputeReceipt, setRecomputeReceipt] = useState<ApsOverviewV3['regenerate_summary'] | null>(null); const [onlyRecomputeChanged, setOnlyRecomputeChanged] = useState<boolean>(false);
   const [opBusy, setOpBusy] = useState<boolean>(false);
 
   const [search, setSearch] = useState<string>('');
@@ -393,7 +394,8 @@ export default function ApsPage() {
   const skuRowsByLine = effectiveData?.sku_rows_by_line ?? {};
   const skuLineRates = effectiveData?.sku_line_rates ?? {};
   const liveUndoStack = effectiveData?.undo_stack ?? [];
-  const canUndo = sandbox.active ? (sandbox.data?.ops_count ?? 0) > 0 : liveUndoStack.length > 0;
+  const sandboxOpsCount = sandbox.data?.ops_count ?? sandbox.data?.ops?.length ?? 0;
+  const canUndo = sandbox.active ? sandboxOpsCount > 0 : liveUndoStack.length > 0;
   const lastUndoLabel = sandbox.active
     ? (sandbox.data?.ops?.[sandbox.data.ops.length - 1]?.label ?? '')
     : (liveUndoStack[0]?.action_label ?? '');
@@ -409,7 +411,9 @@ export default function ApsPage() {
 
   const visibleJobs = useMemo(() => {
     const kw = search.trim().toLowerCase();
+    const chgSet = onlyRecomputeChanged && recomputeReceipt?.moved_mo_ids?.length ? new Set(recomputeReceipt.moved_mo_ids) : null;
     return allJobs.filter((j) => {
+      if (chgSet && !chgSet.has(j.mo_id)) return false;
       if (lineFocusFilter !== 'all' && j.line_code !== lineFocusFilter) return false;
       if (onlyAbnormal) {
         const abn =
@@ -424,7 +428,7 @@ export default function ApsPage() {
       if (!kw) return true;
       return `${j.mo_id}${j.sku_id}${j.sku_name}${j.line_code}${j.line_name}`.toLowerCase().includes(kw);
     });
-  }, [allJobs, lineFocusFilter, onlyAbnormal, search]);
+  }, [allJobs, lineFocusFilter, onlyAbnormal, search, onlyRecomputeChanged, recomputeReceipt]);
 
   useEffect(() => {
     setLineFocusFilter('all');
@@ -665,27 +669,18 @@ export default function ApsPage() {
   }
 
   // ---------------- 全维度人为干预处理器（自动适配正式版 / 模拟沙箱） ----------------
-  async function handleUndo() {
+  async function handleUndo(confirmFormal = false) {
     if (!canUndo || opBusy) return;
+    if (confirmFormal && !sandbox.active && !window.confirm(`确认撤销主线计划上一步操作「${lastUndoLabel || '最近快照'}」？\n（仅撤销最近一次已生效改动，不会误回滚被拦截的操作）`)) return;
     setOpBusy(true);
     try {
-      if (sandbox.active) {
-        await undoSandboxOp();
-        return;
-      }
-      const res = await apiPost<{ undone_snapshot_id: string; detail: string; overview: ApsOverviewV3 }>('/aps/undo', {
-        factory,
-        actor: currentUser.display_name,
-      });
-      setData(res.overview);
-      setImpactNotice(null);
-      refreshAll();
+      if (sandbox.active) { await undoSandboxOp(); return; }
+      const res = await apiPost<{ undone_snapshot_id: string; detail: string; overview: ApsOverviewV3 }>('/aps/undo', { factory, actor: currentUser.display_name });
+      setData(res.overview); setImpactNotice(null); setRecomputeReceipt(null); setOnlyRecomputeChanged(false); refreshAll();
       pushToast('ok', `已撤销上一步操作：${res.detail}`);
     } catch (e: unknown) {
       pushToast('err', `撤销失败：${e instanceof Error ? e.message : '未知错误'}`);
-    } finally {
-      setOpBusy(false);
-    }
+    } finally { setOpBusy(false); }
   }
 
   async function handleDragMove(
@@ -730,10 +725,7 @@ export default function ApsPage() {
           const newH = targetLineCode === job.line_code
             ? oldH
             : Number(Math.max(1.5, job.plan_qty / Math.max(realRate, 1)).toFixed(1));
-          pushToast(
-            'ok',
-            `沙箱态已精确排入 ${moId} → ${targetLineCode}（${targetDate} ${formatShiftClock(targetStartHour)}），按节拍 ${realRate} ${_rateUom} 重算工时 ${oldH}h → ${newH}h`,
-          );
+          pushToast('ok', `沙箱态已精确排入 ${moId} → ${targetLineCode}（${targetDate} ${formatShiftClock(targetStartHour)}），按节拍 ${realRate} ${_rateUom} 重算工时 ${oldH}h → ${newH}h`, { label: '撤销', onClick: () => void handleUndoRef.current() });
         }
         return;
       }
@@ -752,12 +744,9 @@ export default function ApsPage() {
       setData(res.overview);
       refreshAll();
       if (res.conflict_warnings?.length) {
-        pushToast('warn', `⚠ 已移至 ${res.to_line}（${res.target_start_date} ${formatShiftClock(targetStartHour)}），存在约束预警：${res.conflict_warnings[0]}`);
+        pushToast('warn', `⚠ 已移至 ${res.to_line}（${res.target_start_date} ${formatShiftClock(targetStartHour)}），存在约束预警：${res.conflict_warnings[0]}`, { label: '撤销', onClick: () => void handleUndoRef.current(false) });
       } else {
-        pushToast(
-          'ok',
-          `已精确排入 ${moId} → ${res.to_line}（${res.target_start_date} ${formatShiftClock(targetStartHour)}），按节拍 ${res.new_rate} ${_rateUom} 重算工时 ${res.old_hours}h → ${res.new_hours}h`,
-        );
+        pushToast('ok', `已精确排入 ${moId} → ${res.to_line}（${res.target_start_date} ${formatShiftClock(targetStartHour)}），按节拍 ${res.new_rate} ${_rateUom} 重算工时 ${res.old_hours}h → ${res.new_hours}h`, { label: '撤销', onClick: () => void handleUndoRef.current(false) });
       }
       if (res.squeezed_orders?.length) {
         setImpactNotice({
@@ -2013,12 +2002,9 @@ export default function ApsPage() {
       setRegenModalOpen(false);
       refreshAll();
       const rs = updated.regenerate_summary;
-      pushToast(
-        'ok',
-        rs
-          ? `已按最新实况重排（${rs.mode_label}）：准时交付率 ${rs.otd_before}% → ${rs.otd_after}%${rs.cleared_manual_pins > 0 ? `，清理手拖 ${rs.cleared_manual_pins} 单` : ''}（支持一键撤销）`
-          : `14 天最优排程重算完成：准时交付率 ${updated.active_plan.otd_pct}%`,
-      );
+      setRecomputeReceipt(rs ?? null); setOnlyRecomputeChanged(false);
+      if (rs?.moved_mo_ids?.length) { setRippleMoIds(new Set(rs.moved_mo_ids)); window.setTimeout(() => setRippleMoIds(new Set()), 6000); }
+      pushToast('ok', rs?.headline || (rs ? `已按最新实况重排（${rs.mode_label}）：准时交付率 ${rs.otd_before}% → ${rs.otd_after}%` : `14 天最优排程重算完成：准时交付率 ${updated.active_plan.otd_pct}%`));
     } catch (e: unknown) {
       pushToast('err', `按最新实况重新生成失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
@@ -2205,12 +2191,13 @@ export default function ApsPage() {
   }
 
   const handleUndoRef = useRef(handleUndo); handleUndoRef.current = handleUndo;
+  useEffect(() => { if (ganttFocusMode && sandbox.active) setSandboxComposerOpen(false); }, [ganttFocusMode, sandbox.active, setSandboxComposerOpen]);
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey && canUndo && !opBusy) { e.preventDefault(); void handleUndoRef.current(); }
+      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey && canUndo && !opBusy) { e.preventDefault(); void handleUndoRef.current(true); }
       else if (mod && ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y') && redoStack.length > 0 && !opBusy) {
         e.preventDefault();
         const item = redoStack[redoStack.length - 1];
@@ -2304,6 +2291,7 @@ export default function ApsPage() {
         setSelectedMoId={setSelectedMoId}
         highlightMoId={highlightMoId}
         rippleMoIds={rippleMoIds}
+        recomputeChangedMoIds={recomputeReceipt?.moved_mo_ids?.length ? new Set(recomputeReceipt.moved_mo_ids) : undefined}
         networkLinkedMoIds={selectedMoId && effectiveData?.fjsp_network?.mo_network_map?.[selectedMoId] ? new Set(effectiveData.fjsp_network.mo_network_map[selectedMoId]) : undefined}
         canEditGantt={canEditGantt}
         uom={_uom}
@@ -2499,6 +2487,12 @@ export default function ApsPage() {
         onSyncMes={() => void handleSyncMes()}
         onDismissImpactNotice={() => setImpactNotice(null)}
         onDismissMesNotice={() => setMesNotice(null)}
+        focusSummary={{ horizonDays, otdPct: plan?.otd_pct ?? 0, bottleneckCode: bottleneckLine?.line_code || '', bottleneckLoadPct: bottleneckLine?.load_pct ?? 0, setupCipHours: totalSetupAndCip, riskTotal, sandboxOpsCount, canUndoFormal: liveUndoStack.length > 0 }}
+        onExitFocus={() => setGanttFocusMode(false)}
+        recomputeReceipt={recomputeReceipt ?? null}
+        onlyRecomputeChanged={onlyRecomputeChanged}
+        onToggleOnlyRecomputeChanged={() => setOnlyRecomputeChanged((v) => !v)}
+        onDismissRecomputeReceipt={() => { setRecomputeReceipt(null); setOnlyRecomputeChanged(false); }}
       />
 
       {!ganttFocusMode && !summaryExpanded && (
@@ -2622,6 +2616,7 @@ export default function ApsPage() {
         factoryLabel={factoryLabel}
         selectedMoId={selectedMoId}
         onSelectMo={(moId) => setSelectedMoId(moId)}
+        canUndo={canUndo} undoCount={sandbox.active ? sandboxOpsCount : liveUndoStack.length} lastUndoLabel={lastUndoLabel} onUndo={() => { void handleUndo(false); }}
       >
           {/* 各产线双层泳道（父行：产线汇总 + 日产能条；子行：展开后的独立 SKU 行） */}
           <ApsGanttSwimlanes

@@ -14,13 +14,13 @@ export function useToastSlice() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const pushToast = useCallback((kind: ToastItem['kind'], text: string) => {
+  const pushToast = useCallback((kind: ToastItem['kind'], text: string, action?: ToastItem['action']) => {
     const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev.slice(-3), { id, kind, text }]);
+    setToasts((prev) => [...prev.slice(-3), { id, kind, text, action }]);
     const tid = window.setTimeout(() => {
       timersRef.current.delete(id);
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
+    }, action ? 7500 : 4500);
     timersRef.current.set(id, tid);
   }, []);
 

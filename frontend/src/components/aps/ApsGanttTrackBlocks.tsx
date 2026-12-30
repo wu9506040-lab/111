@@ -44,6 +44,7 @@ export interface ApsGanttTrackBlocksProps {
   setSelectedMoId: (moId: string) => void;
   highlightMoId: string;
   rippleMoIds: Set<string>;
+  recomputeChangedMoIds?: Set<string>;
   networkLinkedMoIds?: Set<string>;
   canEditGantt: boolean;
   uom: string;
@@ -75,6 +76,7 @@ export const ApsGanttTrackBlocks = memo(function ApsGanttTrackBlocks({
   setSelectedMoId,
   highlightMoId,
   rippleMoIds,
+  recomputeChangedMoIds,
   networkLinkedMoIds,
   canEditGantt,
   uom,
@@ -376,7 +378,7 @@ export const ApsGanttTrackBlocks = memo(function ApsGanttTrackBlocks({
                 data-freeze-broken={job.freeze_broken_by_downtime ? '1' : '0'}
                 data-editable={canEditGantt && !frozen ? '1' : '0'}
                 data-split-segments={isSplitBar ? String(visualSegs.length) : '1'}
-                className={`v3-gantt-job is-${tone} ${(job.order_type === 'planned_forecast' || String(job.mo_id).startsWith('PL-')) ? 'is-planned-forecast' : ''} ${isNarrow ? 'is-narrow' : ''} ${isUltraNarrow ? 'is-ultra-narrow' : ''} ${!canEditGantt && !frozen ? 'is-readonly' : ''} ${rippleMoIds.has(job.mo_id) ? 'is-ripple' : ''} ${networkLinkedMoIds?.has(job.mo_id) && !isSel ? 'is-network-linked' : ''} ${rippled ? 'is-live-rippled' : ''} ${isSplitBar ? 'is-split-bar' : ''} ${isSel ? 'is-selected' : ''} ${highlightMoId === job.mo_id ? 'v3-deep-highlight' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
+                className={`v3-gantt-job is-${tone} ${(job.order_type === 'planned_forecast' || String(job.mo_id).startsWith('PL-')) ? 'is-planned-forecast' : ''} ${isNarrow ? 'is-narrow' : ''} ${isUltraNarrow ? 'is-ultra-narrow' : ''} ${!canEditGantt && !frozen ? 'is-readonly' : ''} ${rippleMoIds.has(job.mo_id) ? 'is-ripple' : ''} ${recomputeChangedMoIds?.has(job.mo_id) ? 'is-recompute-changed' : ''} ${networkLinkedMoIds?.has(job.mo_id) && !isSel ? 'is-network-linked' : ''} ${rippled ? 'is-live-rippled' : ''} ${isSplitBar ? 'is-split-bar' : ''} ${isSel ? 'is-selected' : ''} ${highlightMoId === job.mo_id ? 'v3-deep-highlight' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
                 style={{
                   left: `${effLeftPct}%`,
                   width: `${effWidthPct}%`,
@@ -429,6 +431,15 @@ export const ApsGanttTrackBlocks = memo(function ApsGanttTrackBlocks({
                   <span className="v3-v5-tag" style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px dashed #60a5fa', fontWeight: 700 }} title="月度预测滚动预排单（未下发车间，可自由拖拽调整）">预排</span>
                 )}
                 {tone === 'sim' && <span className="v3-sim-badge">沙箱</span>}
+                {recomputeChangedMoIds?.has(job.mo_id) && (
+                  <span
+                    className="v3-v5-tag"
+                    data-recompute-moved={job.mo_id}
+                    style={{ background: '#dbeafe', color: '#1d4ed8', border: '1px solid #60a5fa', fontWeight: 700 }}
+                  >
+                    已重排
+                  </span>
+                )}
                 {(() => {
                   const diffItem = woDiffByMo.get(job.mo_id);
                   const movedDate = diffItem && diffItem.before_start && diffItem.after_start && diffItem.before_start !== diffItem.after_start;

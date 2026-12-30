@@ -36,10 +36,12 @@ export default function GlobalSimBar() {
     rollbackLastCommit,
     dismissCommitReceipt,
     discardSandbox,
+    undoSandboxOp,
+    setSandboxComposerOpen,
     pushToast,
   } = useAppContext();
 
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(!sandbox.composerOpen);
   const [inputText, setInputText] = useState('');
   const [adding, setAdding] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -196,8 +198,8 @@ export default function GlobalSimBar() {
   const evaluationSummary = data?.evaluation_summary || data?.event_meta?.evaluation_summary || '';
 
   useEffect(() => {
-    if (sandbox.active) setCollapsed(false);
-  }, [sandbox.sessionId, sandbox.active]);
+    if (sandbox.active) setCollapsed(!sandbox.composerOpen);
+  }, [sandbox.sessionId, sandbox.active, sandbox.composerOpen]);
 
   useEffect(() => {
     if (evaluated && !dirty) setCommitOpen(false);
@@ -418,6 +420,7 @@ export default function GlobalSimBar() {
               setPkOpen(next);
               if (next) {
                 setCollapsed(false);
+                setSandboxComposerOpen(true);
                 void loadSavedScenarios();
               }
             }}
@@ -428,10 +431,29 @@ export default function GlobalSimBar() {
           <button
             type="button"
             className="btn"
-            onClick={() => setCollapsed((v) => !v)}
+            onClick={() => {
+              const nextCollapsed = !collapsed;
+              setCollapsed(nextCollapsed);
+              setSandboxComposerOpen(!nextCollapsed);
+            }}
             title={collapsed ? '展开多因子推演工作台' : '收起工作台，保留顶栏状态'}
           >
             {collapsed ? '展开工作台' : '收起工作台'}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            data-sandbox-undo-btn="1"
+            disabled={opsCount <= 0 || sandbox.running}
+            style={
+              opsCount > 0 && !sandbox.running
+                ? { background: '#f59e0b', color: '#0f172a', borderColor: '#d97706', fontWeight: 700 }
+                : undefined
+            }
+            onClick={() => void undoSandboxOp()}
+            title={opsCount > 0 ? `撤销沙箱内上一步调产（Ctrl+Z），剩余 ${opsCount} 步` : '沙箱内暂无可撤销操作'}
+          >
+            ↩ 撤销上一步 ({opsCount})
           </button>
           <button
             type="button"

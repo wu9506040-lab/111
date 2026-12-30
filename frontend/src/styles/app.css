@@ -9273,7 +9273,7 @@ body {
   padding: 6px 10px !important;
   gap: 8px !important;
   flex-direction: row !important;
-  flex-wrap: nowrap !important;
+  flex-wrap: wrap !important;
   align-items: center !important;
   justify-content: space-between !important;
 }
@@ -9292,7 +9292,7 @@ body {
   display: flex;
   align-items: center;
   gap: 6px !important;
-  flex-wrap: nowrap !important;
+  flex-wrap: wrap !important;
 }
 .v1417-aps-kpi-ribbon {
   display: grid !important;

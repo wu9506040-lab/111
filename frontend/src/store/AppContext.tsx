@@ -18,7 +18,7 @@ export * from './appTypes';
 
 interface ToastContextValue {
   toasts: ToastItem[];
-  pushToast: (kind: ToastItem['kind'], text: string) => void;
+  pushToast: (kind: ToastItem['kind'], text: string, action?: ToastItem['action']) => void;
   dismissToast: (id: string) => void;
 }
 interface AiUiContextValue {

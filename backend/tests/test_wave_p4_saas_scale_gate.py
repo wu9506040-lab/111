@@ -220,6 +220,27 @@ def test_wave_p4_zero_food_seed_imports_in_core_services() -> None:
         "backend/app/services/sandbox_engine.py",
         "backend/app/services/feature_registry.py",
         "backend/app/services/aps_pegging.py",
+        "backend/app/services/alt_bom.py",
     ):
         text = (_REPO_ROOT / rel).read_text(encoding="utf-8")
         assert forbidden not in text, f"{rel} still references {forbidden}"
+
+
+def test_wave_p4_blank_tenant_has_full_p1_to_p4_schema(tmp_path: Path) -> None:
+    """回归门禁：新建空白租户库必须通过迁移链自动建齐 Wave P1-P4 全套表。"""
+    base_db = tmp_path / "platform.db"
+    init_db(base_db)
+    with db_session(base_db) as conn:
+        tenant_manager.create_tenant(conn, "blank_check", "空白校验厂", "discrete_mfg", base_db_path=base_db)
+    t_db = resolve_tenant_sqlite_path(base_db, "blank_check")
+    with db_session(t_db) as conn:
+        tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        for required in (
+            "bom_outputs",
+            "entity_custom_attributes",
+            "attr_changeover_rules",
+            "scoped_policy_rules",
+            "rolling_customer_forecasts",
+            "hierarchy_nodes",
+        ):
+            assert required in tbls, f"空白租户库缺少表 {required}"

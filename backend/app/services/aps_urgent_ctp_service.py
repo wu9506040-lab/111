@@ -53,9 +53,42 @@ def _load_compatible_alt_lines(
     primary_line: str,
     qty: float,
 ) -> list[dict[str, Any]]:
-    """查询除主产线外的同工艺兼容产线及预计耗时。"""
+    """查询除主产线外的同工艺兼容产线及预计耗时（同时读取 process_line_compat 与 sku_line_rates）。"""
+    from backend.app.services import rate_resolver
+
     out: list[dict[str, Any]] = []
+    seen: set[str] = {primary_line}
     try:
+        pcode = ""
+        sr = conn.execute("SELECT primary_process_code FROM skus WHERE sku_id = ?", (sku_id,)).fetchone()
+        if sr and sr["primary_process_code"]:
+            pcode = str(sr["primary_process_code"]).strip()
+        if not pcode:
+            rr = conn.execute(
+                "SELECT process_code FROM routing_operations WHERE sku_id = ? AND COALESCE(process_code, '') != '' ORDER BY op_seq ASC LIMIT 1",
+                (sku_id,),
+            ).fetchone()
+            if rr and rr["process_code"]:
+                pcode = str(rr["process_code"]).strip()
+
+        if pcode:
+            cands = rate_resolver.resolve_operation_candidates(
+                conn, sku_id, {"process_code": pcode, "line_code": primary_line}, factory="all"
+            )
+            for c in cands:
+                lc = str(c.get("line_code") or "")
+                if not lc or lc in seen:
+                    continue
+                seen.add(lc)
+                er = max(1.0, float(c.get("effective_rate") or 65.0))
+                out.append({
+                    "line_code": lc,
+                    "line_name": str(c.get("line_name") or lc),
+                    "factory_code": str(c.get("factory_code") or ""),
+                    "effective_rate": round(er, 1),
+                    "est_hours": round(qty / er, 2),
+                })
+
         rows = conn.execute(
             """
             SELECT slr.line_code, pl.line_name, pl.factory_code,
@@ -70,14 +103,19 @@ def _load_compatible_alt_lines(
             (sku_id, primary_line),
         ).fetchall()
         for r in rows:
+            lc = str(r["line_code"])
+            if lc in seen:
+                continue
+            seen.add(lc)
             er = max(1.0, float(r["eff_rate"] or 65.0))
             out.append({
-                "line_code": str(r["line_code"]),
-                "line_name": str(r["line_name"] or r["line_code"]),
+                "line_code": lc,
+                "line_name": str(r["line_name"] or lc),
                 "factory_code": str(r["factory_code"] or ""),
                 "effective_rate": round(er, 1),
                 "est_hours": round(qty / er, 2),
             })
+        out.sort(key=lambda x: (-float(x["effective_rate"]), str(x["line_code"])))
     except Exception as exc:
         _LOG.warning("load compatible alt lines failed for %s: %s", sku_id, exc)
     return out

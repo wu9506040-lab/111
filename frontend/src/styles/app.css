@@ -9672,3 +9672,17 @@ td.num, th.num, .v3-table td.num, .data-table td.num {
   .v3-kpi-strip .card, .v3-kpi-card { padding: 8px 10px !important; }
   .cockpit-kpi-strip-4 { gap: 8px !important; }
 }
+@media (max-width: 1366px) {
+  .cockpit-kpi-strip-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+  .cockpit-kpi-strip-4 > .v3-kpi-arrow {
+    display: none !important;
+  }
+}
+@media (max-width: 960px) {
+  .cockpit-kpi-strip-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}

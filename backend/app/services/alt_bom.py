@@ -70,7 +70,7 @@ TOU_SCHEDULE: tuple[tuple[float, float, str], ...] = (
     (21.0, 22.0, "flat"),
     (22.0, 24.0, "valley"),
 )
-from backend.app.services.food_factory_seed import DEFAULT_LINE_POWER_KW as LINE_POWER_KW  # noqa: F401
+LINE_POWER_KW: dict[str, float] = {}
 
 
 def _ensure_alt_bom_table(conn: Any) -> None:
@@ -106,9 +106,33 @@ def _ensure_alt_bom_table(conn: Any) -> None:
 
 
 def load_alt_bom_rules(conn: Any) -> dict[str, dict[str, Any]]:
-    """合并默认替代料规则与数据库自定义规则（企业自定义优先）。"""
+    """合并替代料规则：优先读取真实 material_alternates 台账与企业自定义 alt_bom_rules，默认规则兜底。"""
     _ensure_alt_bom_table(conn)
     rules = {k: dict(v) for k, v in ALT_BOM_RULES.items()}
+    try:
+        ma_rows = conn.execute(
+            """
+            SELECT material_id, alt_material_id, alt_material_name, available_qty, unit,
+                   conversion_ratio, cost_delta_pct, approved_by
+            FROM material_alternates
+            WHERE COALESCE(available_qty, 0) > 0
+            ORDER BY material_id ASC, alt_material_id ASC
+            """
+        ).fetchall()
+        for r in ma_rows:
+            mid = str(r["material_id"])
+            cost_pct = float(r["cost_delta_pct"] or 0.0)
+            rules[mid] = {
+                "alt_material_id": str(r["alt_material_id"]),
+                "alt_material_name": str(r["alt_material_name"]),
+                "unit_cost_delta_yuan": round(max(0.0, cost_pct) * 0.1, 2),
+                "lead_time_days": 1,
+                "quality_note": f"已审批替代料（可用 {float(r['available_qty'] or 0):.1f} {str(r['unit'] or '')}）",
+                "available_qty": float(r["available_qty"] or 0.0),
+                "conversion_ratio": float(r["conversion_ratio"] or 1.0),
+            }
+    except Exception as exc:
+        logger.debug("load_alt_bom_rules material_alternates skipped: %s", exc)
     try:
         rows = conn.execute(
             "SELECT primary_material_id, alt_material_id, alt_material_name, unit_cost_delta_yuan, lead_time_days, quality_note FROM alt_bom_rules"

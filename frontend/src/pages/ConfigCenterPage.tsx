@@ -1115,6 +1115,7 @@ export default function ConfigCenterPage() {
         <div className="settings-nav-title">
           <h1>系统设置</h1>
           <span>基准日 {boot.as_of}</span>
+          <button type="button" className="btn btn-xs btn-soft" data-open-saas-ext-drawer="1" style={{ marginTop: 6, width: '100%' }} onClick={() => setExtDrawerOpen(true)}>SaaS 可扩展底座</button>
         </div>
         {navGroups.map((grp) => (
           <div key={grp.title} className={`settings-nav-group ${grp.isAdmin ? 'is-admin' : ''}`}>
@@ -1279,7 +1280,7 @@ export default function ConfigCenterPage() {
               <div style={{ marginBottom: 14, padding: '10px 12px', borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
                   <strong style={{ fontSize: 13, color: '#0f172a' }}>工艺基准与三层节拍联动</strong>
-                  <span style={{ fontSize: 11.5, color: '#64748b', display: 'inline-flex', alignItems: 'center', gap: 8 }}>有效节拍 = 工艺基准 × 工艺效率 × 产线系数 × SKU 成熟度 <button type="button" className="btn btn-xs btn-soft" onClick={() => setProcRoutingOpen(true)}>工艺矩阵与多工序路线</button> <button type="button" className="btn btn-xs btn-soft" onClick={() => setExtDrawerOpen(true)}>SaaS 扩展底座</button></span>
+                  <span style={{ fontSize: 11.5, color: '#64748b', display: 'inline-flex', alignItems: 'center', gap: 8 }}>有效节拍 = 工艺基准 × 工艺效率 × 产线系数 × SKU 成熟度 <button type="button" className="btn btn-xs btn-soft" onClick={() => setProcRoutingOpen(true)}>工艺矩阵与多工序路线</button></span>
                 </div>
                 <div className="tbl-wrap" style={{ overflowX: 'auto' }}>
                   <table className="tbl cc-table" style={{ width: '100%', fontSize: 12 }}>

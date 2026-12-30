@@ -54,16 +54,16 @@ def _load_tenant_policy_overrides(conn: sqlite3.Connection) -> dict[str, Any]:
             parsed = json.loads(str(row["val"]))
             if isinstance(parsed, dict):
                 out.update(parsed)
-    except (sqlite3.OperationalError, json.JSONDecodeError):
-        pass
+    except (sqlite3.OperationalError, json.JSONDecodeError) as _exc:
+        _LOG.debug("p3_tenant_config_overrides read skipped: %s", _exc)
     try:
         row2 = conn.execute("SELECT val FROM system_kv WHERE k = 'v126_uom_overrides'").fetchone()
         if row2 and row2["val"]:
             u = json.loads(str(row2["val"]))
             if isinstance(u, dict) and u.get("base_uom"):
                 out.setdefault("base_uom", str(u["base_uom"]))
-    except (sqlite3.OperationalError, json.JSONDecodeError):
-        pass
+    except (sqlite3.OperationalError, json.JSONDecodeError) as _exc:
+        _LOG.debug("v126_uom_overrides read skipped: %s", _exc)
     try:
         row3 = conn.execute("SELECT payload_json FROM planning_policies WHERE policy_key = 'shared_policy'").fetchone()
         if row3 and row3["payload_json"]:
@@ -72,8 +72,8 @@ def _load_tenant_policy_overrides(conn: sqlite3.Connection) -> dict[str, Any]:
                 for k in ("freeze_days", "aps_horizon_days", "lot_sizing_rule", "moq_cases", "default_shift_hours", "overtime_cost_per_hour", "demand_mode"):
                     if k in pol and pol[k] is not None:
                         out.setdefault(k, pol[k])
-    except (sqlite3.OperationalError, json.JSONDecodeError):
-        pass
+    except (sqlite3.OperationalError, json.JSONDecodeError) as _exc:
+        _LOG.debug("planning_policies read skipped: %s", _exc)
     return out
 
 
@@ -184,15 +184,15 @@ def list_unified_constraint_plugins(conn: sqlite3.Connection) -> dict[str, Any]:
         for r in conn.execute("SELECT feature_key, name, domain, enabled, mode, description FROM planning_feature_registry ORDER BY sort_order ASC").fetchall():
             fk = str(r["feature_key"])
             plugins[fk] = {"key": fk, "name": str(r["name"]), "domain": str(r["domain"]), "source": "feature", "mode": str(r["mode"]), "enabled": bool(int(r["enabled"] or 0)), "description": str(r["description"] or "")}
-    except sqlite3.OperationalError:
-        pass
+    except sqlite3.OperationalError as _exc:
+        _LOG.debug("planning_feature_registry read skipped: %s", _exc)
     try:
         for r in conn.execute("SELECT op_id, name, category, is_enabled, description FROM aps_orchestration_operators ORDER BY seq_order ASC").fetchall():
             oid = str(r["op_id"])
             en = bool(int(r["is_enabled"] or 0))
             plugins.setdefault(oid, {"key": oid, "name": str(r["name"]), "domain": str(r["category"] or "aps"), "source": "operator", "mode": "hard" if en else "off", "enabled": en, "description": str(r["description"] or "")})
-    except sqlite3.OperationalError:
-        pass
+    except sqlite3.OperationalError as _exc:
+        _LOG.debug("aps_orchestration_operators read skipped: %s", _exc)
     for ck, rec in _CUSTOM_PLUGINS.items():
         plugins[ck] = {kk: vv for kk, vv in rec.items() if kk != "evaluator"}
 
@@ -340,8 +340,8 @@ def compute_debiased_rolling_demand(conn: sqlite3.Connection, *, customer: str |
             ds = str(pr["due_date"] or "")[:10]
             if ds:
                 po_map[(str(pr["sku_id"]), ds)] += float(pr["qty"] or 0.0)
-    except sqlite3.OperationalError:
-        pass
+    except sqlite3.OperationalError as _exc:
+        _LOG.debug("sales_orders read skipped: %s", _exc)
     items: list[dict[str, Any]] = []
     for r in rows:
         sid, ws = str(r["sku_id"]), str(r["week_start"])

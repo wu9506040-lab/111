@@ -420,7 +420,19 @@ _V15_2_ENSURED_DBS: set[str] = set()
 def _mig_db_key(conn: Any) -> str:
     import os
 
-    return os.environ.get("PLATFORM_DB_PATH") or os.environ.get("DATABASE_URL") or str(id(conn))
+    from backend.app.db.adapter import get_dialect
+    from backend.app.db.tenant_context import get_current_tenant
+
+    tenant = get_current_tenant() or "default"
+    if get_dialect(conn) == "sqlite":
+        try:
+            row = conn.execute("PRAGMA database_list").fetchone()
+            if row and row[2]:
+                return f"sqlite:{row[2]}:{tenant}"
+        except Exception as _exc:
+            _LOG.debug("PRAGMA database_list fallback in _mig_db_key: %s", _exc)
+    base = os.environ.get("DATABASE_URL") or os.environ.get("PLATFORM_DB_PATH") or str(id(conn))
+    return f"{base}:{tenant}"
 
 
 def ensure_v15_stage3_schema(conn: Any) -> None:

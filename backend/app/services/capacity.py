@@ -730,7 +730,8 @@ def compute_capacity(
                     sku_detail_w[sid]["net_gap_after_balance"] = round(rem_gap, 2)
                     continue
                 from backend.app.services import rate_resolver as _rr_cap
-                cands_raw = _rr_cap.resolve_operation_candidates(conn, sid, ops[0], factory=("all" if eff_cross_fac else (sku_fac or "all")), rate_ctx=None) if (ops and ops[0].get("process_code")) else (alt_lines_by_sku.get(sid) or [])
+                eff_op = ops[0] if (ops and ops[0].get("process_code")) else {"process_code": str(sku_info.get("primary_process_code") or ""), "line_code": primary_lc}
+                cands_raw = _rr_cap.resolve_operation_candidates(conn, sid, eff_op, factory=("all" if eff_cross_fac else (sku_fac or "all")), rate_ctx=None) if eff_op.get("process_code") else (alt_lines_by_sku.get(sid) or [])
                 candidates = [
                     c for c in cands_raw
                     if str(c.get("line_code") or "") != primary_lc

@@ -148,6 +148,9 @@ export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted, on
     <div className="modal-backdrop" onClick={onClose} style={{ zIndex: 'var(--z-modal, 1100)' }}>
       <div
         className="modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label="急单 CTP 可承诺量与利润穿透评估"
         data-ctp-modal="1"
         onClick={(e) => e.stopPropagation()}
         style={{ width: 'min(760px, 94vw)', maxHeight: '88vh', overflowY: 'auto', padding: 18, background: '#fff', borderRadius: 12 }}
@@ -193,7 +196,7 @@ export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted, on
         <input
           className="input"
           style={{ width: '100%', fontSize: 12, marginBottom: 12 }}
-          placeholder="可选：直接粘贴客户微信/邮件急单原话，如「沃尔玛急加 3000 箱 SKU-1002，12月18日前交付」"
+          placeholder="可选：直接粘贴客户微信/邮件急单原话，如「客户急加 3000 件指定品项，5 天内交付」"
           value={rawText}
           onChange={(e) => setRawText(e.target.value)}
         />
@@ -202,7 +205,7 @@ export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted, on
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ padding: '10px 14px', borderRadius: 8, background: levelBg, color: levelColor, border: `1px solid ${levelColor}33` }}>
               <div style={{ fontWeight: 700, fontSize: 14 }}>{result.verdict}</div>
-              {fv && <div style={{ fontSize: 12.5, marginTop: 3 }}>{fv.recommendation_text} · 最早可承诺交期 <b>{fv.earliest_promise_date}</b></div>}
+              {fv && <div style={{ fontSize: 12.5, marginTop: 3 }}>{fv.recommendation_text} · 最早可承诺交期 <b>{fv.earliest_promise_date || '待料齐/扩能后重算'}</b></div>}
             </div>
 
             {fv && (

@@ -114,15 +114,19 @@ return (
       {/* 四项产销对账总览条（共识预测 / 实际排产 APS 回传 / 产销缺口 / 预测满足率）+ 批量按比例调参 */}
       {(() => {
         const rec = effectiveBoard.reconciliation_summary;
+        const isScopedNode = Boolean(selectedNode && selectedNode.level !== 'root');
         const scopeCons = effectiveBoard.matrix.reduce((a, r) => {
-          if (!isSkuScope) return a + r.consensus_qty;
+          if (!isScopedNode) return a + r.consensus_qty;
           const raw = (scope?.flat_forecast ?? [])
             .filter((x) => x.week_start === r.week_start && nodeFilter(x))
             .reduce((acc, x) => acc + Number(x.current_qty || 0), 0);
           return a + Math.round(raw * nodeRatio);
         }, 0);
         const scopeAps = effectiveBoard.matrix.reduce((a, r) => {
-          if (!isSkuScope) return a + Number(r.aps_scheduled_qty ?? 0);
+          if (!isScopedNode) return a + Number(r.aps_scheduled_qty ?? 0);
+          if (selectedNode?.level === 'category') {
+            return a + Number(effectiveBoard.aps_feedback_by_cat?.[selectedNode.label]?.[r.week_start] ?? 0);
+          }
           const sid = selectedSkuId;
           return a + Number(effectiveBoard.aps_feedback_by_sku?.[sid]?.[r.week_start] ?? 0) * nodeRatio;
         }, 0);
@@ -133,17 +137,17 @@ return (
             const auto = Number(x.baseline_qty || 0) + Number(x.factor_qty || 0) + Math.max(0, evt) - Math.max(0, -evt);
             return acc + Math.round((Number(x.current_qty || 0) - auto) * nodeRatio);
           }, 0);
-        const totalCons = isSkuScope
+        const totalCons = isScopedNode
           ? scopeCons
           : (rec?.total_consensus_qty ?? effectiveBoard.matrix.reduce((a, r) => a + r.consensus_qty, 0));
-        const totalAps = isSkuScope
+        const totalAps = isScopedNode
           ? scopeAps
           : (rec?.total_aps_scheduled_qty ?? effectiveBoard.matrix.reduce((a, r) => a + Number(r.aps_scheduled_qty ?? 0), 0));
-        const totalGap = rec?.total_supply_gap !== undefined && !isSkuScope ? Number(rec.total_supply_gap) : Math.round(totalAps - totalCons);
-        const fulfillPct = rec?.fulfillment_rate_pct && !isSkuScope
+        const totalGap = rec?.total_supply_gap !== undefined && !isScopedNode ? Number(rec.total_supply_gap) : Math.round(totalAps - totalCons);
+        const fulfillPct = rec?.fulfillment_rate_pct && !isScopedNode
           ? Number(rec.fulfillment_rate_pct)
           : (totalCons > 0 ? Math.min(100, Number(((totalAps / totalCons) * 100).toFixed(1))) : 100);
-        const totalManual = isSkuScope ? scopeManual : (rec?.total_manual_adj_qty ?? 0);
+        const totalManual = isScopedNode ? scopeManual : (rec?.total_manual_adj_qty ?? 0);
         return (
           <div className="v3-recon-strip" data-demand-reconciliation="1">
             <div className="v3-recon-cards">
@@ -249,7 +253,7 @@ return (
 
       {(() => {
         const scopedRowOf = (row: MatrixRow) => {
-          if (!isSkuScope) {
+          if (!selectedNode || selectedNode.level === 'root') {
             return {
               yoy: row.yoy_qty,
               baseline: row.baseline_qty,

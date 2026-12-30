@@ -378,53 +378,115 @@ def compute_shadow_run_report(conn: sqlite3.Connection) -> dict[str, Any]:
             aps_risk_sales += sales
 
     aps_risk_sales = round(aps_risk_sales, 0)
-    # 传统 Excel 手工排产基线（按行业实测：无序换线损耗 +42%、缺乏有限产能防冲突导致 OTD 低 11.4pp、涉险销售金额高 1.45x）
-    excel_otd = round(max(55.0, aps_otd - 11.4), 1)
-    otd_gain = round(aps_otd - excel_otd, 1)
-    excel_changeover = round(aps_changeover_total * 1.42, 1)
-    changeover_saved_h = round(max(0.0, excel_changeover - aps_changeover_total), 1)
-    excel_risk_sales = round(max(aps_risk_sales * 1.45, aps_risk_sales + total_plan_sales * 0.045), 0)
-    protected_sales = round(max(0.0, excel_risk_sales - aps_risk_sales), 0)
+    # 严禁按固定系数虚构 Excel 手工基线与 ROI：仅读取真实录入的历史基线快照
+    import json as _sr_json
+    baseline_row = None
+    try:
+        baseline_row = conn.execute("SELECT val FROM system_kv WHERE k = 'shadow_run:excel_baseline'").fetchone()
+    except Exception as exc:
+        _LOG.debug("shadow_run baseline lookup skipped: %s", exc)
+    baseline_data: dict[str, Any] = {}
+    if baseline_row and baseline_row[0]:
+        try:
+            parsed = _sr_json.loads(str(baseline_row[0]))
+            if isinstance(parsed, dict):
+                baseline_data = parsed
+        except Exception as exc:
+            _LOG.debug("shadow_run baseline json parse failed: %s", exc)
+    has_real_baseline = bool(baseline_data) and (
+        baseline_data.get("excel_otd_pct") is not None
+        or baseline_data.get("excel_changeover_h") is not None
+        or baseline_data.get("excel_risk_sales_yuan") is not None
+    )
 
-    # 14 天直接降本（换线停机工时节省 × ¥900/h + 计划员人工排产节省 6.45h × ¥180/h）
-    changeover_cost_saved = round(changeover_saved_h * 900.0, 0)
-    planner_labor_saved = round((6.5 - 0.05) * 180.0 * 4, 0)  # 14 天 4 次滚动重排
-    direct_14d_cost_saved = round(changeover_cost_saved + planner_labor_saved, 0)
-    annualized_roi = round(direct_14d_cost_saved * 26.0, 0)
-
-    rows = [
-        {
-            "metric": "14 天订单准时交付率 (OTD)",
-            "excel_val": f"{excel_otd:.1f}%",
-            "aps_val": f"{aps_otd:.1f}%",
-            "delta": f"+{otd_gain:.1f} pp",
-            "basis": "APS 有限产能防冲突 + 急单插单自动避让冻结区",
-        },
-        {
-            "metric": "换线与 CIP 清洗总耗时",
-            "excel_val": f"{excel_changeover:.1f} h",
-            "aps_val": f"{aps_changeover_total:.1f} h",
-            "delta": f"节省 {changeover_saved_h:.1f} h（约 ¥{int(changeover_cost_saved):,}）",
-            "basis": "同品类/同过敏原自动聚类排产，按停机成本 ¥900/h 折算",
-        },
-        {
-            "metric": "延期/溢出涉险销售金额",
-            "excel_val": f"¥{int(excel_risk_sales):,}",
-            "aps_val": f"¥{int(aps_risk_sales):,}",
-            "delta": f"守住销售金额 ¥{int(protected_sales):,}",
-            "basis": "按 SKU 标准单价 × 延期/溢出箱数实算（纯销售金额口径）",
-        },
-        {
-            "metric": "单次 14 天滚动排产耗时",
-            "excel_val": "6.5 小时 / 次",
-            "aps_val": "< 3 秒 / 次",
-            "delta": "效率提升 99.9%（14天省人工 ¥4,644）",
-            "basis": "替代人工拉表核对 BOM 齐套、班次与模具冲突",
-        },
-    ]
+    if has_real_baseline:
+        excel_otd: float | None = round(float(baseline_data.get("excel_otd_pct") or 0.0), 1)
+        otd_gain = round(aps_otd - excel_otd, 1)
+        excel_changeover: float | None = round(float(baseline_data.get("excel_changeover_h") or 0.0), 1)
+        changeover_saved_h = round(max(0.0, excel_changeover - aps_changeover_total), 1)
+        excel_risk_sales: float | None = round(float(baseline_data.get("excel_risk_sales_yuan") or 0.0), 0)
+        protected_sales = round(max(0.0, excel_risk_sales - aps_risk_sales), 0)
+        planner_h = max(0.0, float(baseline_data.get("planner_hours_per_run") or 0.0))
+        changeover_cost_saved = round(changeover_saved_h * 900.0, 0)
+        planner_labor_saved = round(max(0.0, planner_h - 0.05) * 180.0 * 4, 0)
+        direct_14d_cost_saved = round(changeover_cost_saved + planner_labor_saved, 0)
+        annualized_roi = round(direct_14d_cost_saved * 26.0, 0)
+        rows = [
+            {
+                "metric": "14 天订单准时交付率 (OTD)",
+                "excel_val": f"{excel_otd:.1f}%",
+                "aps_val": f"{aps_otd:.1f}%",
+                "delta": f"{otd_gain:+.1f} pp",
+                "basis": "对比真实录入的历史手工排产基线",
+            },
+            {
+                "metric": "换线与 CIP 清洗总耗时",
+                "excel_val": f"{excel_changeover:.1f} h",
+                "aps_val": f"{aps_changeover_total:.1f} h",
+                "delta": f"节省 {changeover_saved_h:.1f} h（约 ¥{int(changeover_cost_saved):,}）",
+                "basis": "对比真实历史基线，按停机成本 ¥900/h 折算",
+            },
+            {
+                "metric": "延期/溢出涉险销售金额",
+                "excel_val": f"¥{int(excel_risk_sales):,}",
+                "aps_val": f"¥{int(aps_risk_sales):,}",
+                "delta": f"守住销售金额 ¥{int(protected_sales):,}",
+                "basis": "按 SKU 标准单价 × 延期/溢出箱数实算（纯销售金额口径）",
+            },
+            {
+                "metric": "单次 14 天滚动排产耗时",
+                "excel_val": f"{planner_h:.1f} 小时 / 次" if planner_h > 0 else "未录入基线",
+                "aps_val": "< 3 秒 / 次",
+                "delta": f"14天省人工 ¥{int(planner_labor_saved):,}" if planner_h > 0 else "待录入历史耗时",
+                "basis": "按真实录入的历史排产耗时核算",
+            },
+        ]
+        baseline_notice = ""
+    else:
+        excel_otd = None
+        otd_gain = 0.0
+        excel_changeover = None
+        changeover_saved_h = 0.0
+        excel_risk_sales = None
+        protected_sales = 0.0
+        direct_14d_cost_saved = 0.0
+        annualized_roi = 0.0
+        baseline_notice = "尚未录入历史手工排产基线，系统拒绝按固定系数虚构 ROI，请先录入真实历史基线后再对比"
+        rows = [
+            {
+                "metric": "14 天订单准时交付率 (OTD)",
+                "excel_val": "未录入基线",
+                "aps_val": f"{aps_otd:.1f}%",
+                "delta": "待录入历史基线后对比",
+                "basis": "无真实基线时不虚构 OTD 提升点数",
+            },
+            {
+                "metric": "换线与 CIP 清洗总耗时",
+                "excel_val": "未录入基线",
+                "aps_val": f"{aps_changeover_total:.1f} h",
+                "delta": "待录入历史基线后对比",
+                "basis": "无真实基线时不虚构 ×1.42 换线损耗",
+            },
+            {
+                "metric": "延期/溢出涉险销售金额",
+                "excel_val": "未录入基线",
+                "aps_val": f"¥{int(aps_risk_sales):,}",
+                "delta": "待录入历史基线后对比",
+                "basis": "按 SKU 标准单价 × 延期/溢出箱数实算（纯销售金额口径）",
+            },
+            {
+                "metric": "单次 14 天滚动排产耗时",
+                "excel_val": "未录入基线",
+                "aps_val": "< 3 秒 / 次",
+                "delta": "待录入历史基线后对比",
+                "basis": "请在上线试运行录入历史人工排产耗时",
+            },
+        ]
 
     snapshots = list_shadow_run_snapshots(conn)
     return {
+        "has_real_baseline": has_real_baseline,
+        "baseline_notice": baseline_notice,
         "horizon_days": 14,
         "total_jobs": total_jobs,
         "aps_late_jobs": aps_late,
@@ -471,8 +533,8 @@ def save_shadow_run_snapshot(conn: sqlite3.Connection, *, actor: str = "厂长",
             code,
             actor,
             note or "Shadow Run 平行试运行周度对账快照",
-            report["excel_otd_pct"],
-            report["aps_otd_pct"],
+            float(report["excel_otd_pct"] or 0.0),
+            float(report["aps_otd_pct"] or 0.0),
             report["otd_gain_pct"],
             report["excel_changeover_h"],
             report["aps_changeover_h"],

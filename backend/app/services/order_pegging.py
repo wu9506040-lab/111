@@ -227,39 +227,38 @@ def get_at_risk_order_pegging(
         mo_on_time = (mo_item or {}).get("on_time", True)
 
         reasons: list[str] = []
-        proj_ready = mo_end_str or due_dt.isoformat()
-        delay_days = 0
+        base_ready_dt = max(as_of_dt, _safe_date(mo_end_str, due_dt))
+        proj_dt = base_ready_dt
 
         if st_str == "已逾期":
             reasons.append("订单已逾期")
-            delay_days = max(1, (as_of_dt - due_dt).days)
-            proj_ready = as_of_dt.isoformat()
+            proj_dt = max(proj_dt, as_of_dt + timedelta(days=1))
         if st_str == "缺料待排" or mo_kit == "缺料" or mo_status in ("缺料待排", "缺料"):
             reasons.append("缺料拦截")
             po_eta_s = mat_eta_by_sku.get(sid, "")
             if po_eta_s:
                 po_dt = _safe_date(po_eta_s, due_dt)
-                po_delay = max(1, (po_dt - due_dt).days + 1)
-                delay_days = max(delay_days, po_delay)
-                proj_ready = max(proj_ready, (po_dt + timedelta(days=1)).isoformat())
+                proj_dt = max(proj_dt, po_dt + timedelta(days=1))
             else:
-                delay_days = max(delay_days, 3)
+                proj_dt = max(proj_dt, base_ready_dt + timedelta(days=3))
         elif mo_kit == "部分齐套":
             reasons.append("部分齐套风险")
-            delay_days = max(delay_days, 1)
+            proj_dt = max(proj_dt, base_ready_dt + timedelta(days=1))
         if mo_qms > 0:
             reasons.append("质检隔离")
-            delay_days = max(delay_days, 2)
+            proj_dt = max(proj_dt, base_ready_dt + timedelta(days=2))
         if mo_item is not None and (mo_on_time is False or mo_status in ("排不下", "产能溢出")):
             reasons.append("工单排程延期")
             if mo_end_str:
-                diff = (_safe_date(mo_end_str, due_dt) - due_dt).days
-                delay_days = max(delay_days, max(1, diff))
+                proj_dt = max(proj_dt, _safe_date(mo_end_str, due_dt))
             else:
-                delay_days = max(delay_days, 2)
+                proj_dt = max(proj_dt, due_dt + timedelta(days=2))
         if not reasons and stock_covered + mo_qty < rem_qty:
             reasons.append("库存与在产不足")
-            delay_days = max(delay_days, 2)
+            proj_dt = max(proj_dt, due_dt + timedelta(days=2))
+
+        proj_ready = proj_dt.isoformat()
+        delay_days = max(0, (proj_dt - due_dt).days)
 
         if reasons:
             cust_risk_map[cust] += order_val

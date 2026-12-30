@@ -696,8 +696,8 @@ def _get_consensus_board_uncached(
             (ws, ws, factory or "all", factory or "all"),
         ).fetchone()
         order_target = float(target_row["qty"] or 0.0) if target_row else 0.0
-        # 销售申报目标不得低于共识预测的 102%；零星订单不能把集团目标拉低到千件量级
-        sales_target = round(max(order_target, consensus * 1.02), 1)
+        # 销售申报目标仅读取真实订单目标，绝不按共识 ×1.02 编造
+        sales_target = round(order_target, 1)
         # 中时钟实单冲减：GR_t = max(F_t, O_t)
         gross_req = round(max(consensus, order_target), 1)
         prev = round(prev_by_week.get(ws, 0.0), 1)
@@ -1113,7 +1113,7 @@ def upsert_consensus(
             group_consensus = float(block["consensus_qty"])
             group_auto = _auto_target_from_block(block)
             group_manual = round(group_consensus - group_auto, 1)
-            sales_target = float(matrix_row["sales_target_qty"]) if matrix_row else round(group_consensus * 1.02, 1)
+            sales_target = float(matrix_row["sales_target_qty"]) if matrix_row else round(group_consensus, 1)
             prev_diff = float(matrix_row["diff_qty"]) if matrix_row else 0.0
             existing_all = conn.execute(
                 "SELECT consensus_qty, manual_adj_qty FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'",
@@ -1177,7 +1177,7 @@ def upsert_consensus(
     seasonal = float(block["seasonal_qty"])
     activity = float(block["activity_qty"])
     pull = float(block["pullforward_qty"])
-    sales_target = float(matrix_row["sales_target_qty"]) if matrix_row else round(new_q * 1.02, 1)
+    sales_target = float(matrix_row["sales_target_qty"]) if matrix_row else round(new_q, 1)
     prev_diff = float(matrix_row["diff_qty"]) if matrix_row else 0.0
     existing = conn.execute(
         "SELECT consensus_qty FROM sop_consensus WHERE version = ? AND week_start = ? AND sku_id = 'ALL'",
@@ -1392,7 +1392,7 @@ def bulk_adjust_demand(
             g_cons = float(blk["consensus_qty"])
             g_auto = _auto_target_from_block(blk)
             g_man = round(g_cons - g_auto, 1)
-            g_st = float(mrow["sales_target_qty"]) if mrow else round(g_cons * 1.02, 1)
+            g_st = float(mrow["sales_target_qty"]) if mrow else round(g_cons, 1)
             g_diff = float(mrow["diff_qty"]) if mrow else 0.0
             conn.execute(
                 """
@@ -1449,7 +1449,7 @@ def _sync_all_consensus_rows(
             g_cons = float(blk["consensus_qty"])
             g_auto = _auto_target_from_block(blk)
             g_man = round(g_cons - g_auto, 1)
-            g_st = float(mrow["sales_target_qty"]) if mrow else round(g_cons * 1.02, 1)
+            g_st = float(mrow["sales_target_qty"]) if mrow else round(g_cons, 1)
             g_diff = float(mrow["diff_qty"]) if mrow else 0.0
             conn.execute(
                 """

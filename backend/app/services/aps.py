@@ -935,7 +935,7 @@ def _get_aps_overview_uncached(
         plan_c = copy.deepcopy(persisted_plan)
         override_plan = None
     elif not include_alternatives and not will_use_persisted:
-        fast_mode = str(solver_mode or "heuristic").strip().lower()
+        fast_mode = eff_solver_mode
         if fast_mode not in ("cpsat", "heuristic"):
             fast_mode = "heuristic"
         eff_ot = allow_overtime if allow_overtime is not None else (selected_plan_id == "方案C")

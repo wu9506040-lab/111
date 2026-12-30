@@ -461,6 +461,13 @@ def insert_inventory_lots_ignore(
     return len(rows)
 
 
+def mark_inventory_lots_demo_seed(conn: sqlite3.Connection, lot_ids: list[Any]) -> None:
+    if not lot_ids:
+        return
+    ph = ",".join("?" for _ in lot_ids)
+    conn.execute(f"UPDATE inventory_lots SET data_source = 'demo_seed' WHERE lot_id IN ({ph})", lot_ids)
+
+
 def release_inventory_lot(
     conn: sqlite3.Connection,
     lot_id: str,

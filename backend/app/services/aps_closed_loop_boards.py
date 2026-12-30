@@ -530,7 +530,7 @@ def get_safety_stock_balance_board(conn: sqlite3.Connection, *, factory: str = "
 
     _dep(deps, "ensure_intervention_table")(conn)
     pol = planning_policy.get_shared_policy(conn)["policy"]
-    ss_days_default = float(pol.get("safety_stock_days") or 7.0)
+    ss_days_default = float(pol.get("default_safety_stock_days") or pol.get("safety_stock_days") or 7.0)
     ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14, include_alternatives=False)
     ap = ov["active_plan"]
     day_labels = ov.get("day_labels") or []

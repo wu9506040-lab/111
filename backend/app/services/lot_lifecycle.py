@@ -150,12 +150,36 @@ def _as_of_date(conn: sqlite3.Connection) -> date:
     return get_as_of_date_obj(conn)
 
 
+def _ensure_lot_data_source_col(conn: sqlite3.Connection, table_name: str) -> None:
+    try:
+        from backend.app.db.adapter import table_columns
+        cols = set(table_columns(conn, table_name))
+        if cols and "data_source" not in cols:
+            conn.execute(f"ALTER TABLE {table_name} ADD COLUMN data_source TEXT NOT NULL DEFAULT 'real'")
+    except Exception as exc:
+        _LOG.debug("ensure data_source column skipped for %s: %s", table_name, exc)
+
+
+def _is_blank_workspace(conn: sqlite3.Connection) -> bool:
+    try:
+        for k in ("onboarding:mode", "tenant:workspace_mode"):
+            row = conn.execute("SELECT val FROM system_kv WHERE k = ?", (k,)).fetchone()
+            if row and str(row[0] or "").strip().lower() == "blank":
+                return True
+    except Exception as exc:
+        _LOG.debug("workspace mode check skipped: %s", exc)
+    return False
+
+
 def ensure_lots_seeded(conn: sqlite3.Connection) -> None:
-    """若批次表为空，基于现有 warehouse_sku_stock 确定性拆分为新鲜/常规/临期/待放行批次（总数量守恒）。"""
+    """若批次表为空：空账套(blank)绝不合成假批次；演示账套合成批次并显式标记 data_source='demo_seed'。"""
     ensure_lot_tables(conn)
+    _ensure_lot_data_source_col(conn, "inventory_lots")
     cnt = int(conn.execute("SELECT COUNT(*) FROM inventory_lots").fetchone()[0])
     if cnt > 0:
         reconcile_fg_three_ledgers(conn)
+        return
+    if _is_blank_workspace(conn):
         return
 
     # 确保 warehouse_sku_stock 已存在
@@ -253,6 +277,7 @@ def ensure_lots_seeded(conn: sqlite3.Connection) -> None:
 
     if inserts:
         inventory_repo.insert_inventory_lots_ignore(conn, inserts)
+        inventory_repo.mark_inventory_lots_demo_seed(conn, [r[0] for r in inserts])
 
 
 def get_lot_lifecycle_overview(

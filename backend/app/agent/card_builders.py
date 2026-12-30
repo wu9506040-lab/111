@@ -416,7 +416,7 @@ def build_structured_card(
                     {"label": f"{wk_code} 共识预测", "value": f"{cons_q:,}", "unit": "箱", "tone": "brand"},
                     {"label": "统计基线 + 季节", "value": f"{base_q + seas_q:,}", "unit": "箱", "sub": f"基础 {base_q:,} · 季节 {seas_q:+,}", "tone": "ok"},
                     {"label": "商业活动净增量", "value": f"{act_q - pull_q:+,}", "unit": "箱", "sub": f"活动 +{act_q:,} · 透支 -{pull_q:,}", "tone": "warn" if act_q > 0 else "neutral"},
-                    {"label": "回测准确度", "value": f"{dem.get('backtest_accuracy_pct', 95.2)}%", "sub": f"WAPE {dem.get('wape_4w_pct', 4.8)}%", "tone": "ok"},
+                    {"label": "回测准确度", "value": f"{float(dem['backtest_accuracy_pct']):.1f}%" if dem.get("backtest_accuracy_pct") is not None else "暂无回测数据", "sub": f"WAPE {float(dem['wape_4w_pct']):.1f}%" if dem.get("wape_4w_pct") is not None else "需先执行留出回测", "tone": "ok" if dem.get("backtest_accuracy_pct") is not None else "neutral"},
                 ],
                 "table": {
                     "title": f"{wk_code} 贡献商品与真实优选模型明细（共 {mp.get('total_skus_modeled', 14)} 款商品独立赛马）",

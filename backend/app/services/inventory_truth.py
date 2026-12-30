@@ -83,10 +83,25 @@ def ensure_material_lots_seeded(conn: sqlite3.Connection, *, as_of: str | None =
         return 0
     ensure_v15_stage3_schema(conn)
     aps_enterprise_constraints.ensure_v13_tables(conn)
+    from backend.app.db.adapter import table_columns
     existing = int(conn.execute("SELECT COUNT(*) AS c FROM material_lots").fetchone()["c"])
+    try:
+        cols = set(table_columns(conn, "material_lots"))
+        if cols and "data_source" not in cols:
+            conn.execute("ALTER TABLE material_lots ADD COLUMN data_source TEXT NOT NULL DEFAULT 'real'")
+    except Exception as exc:
+        _LOG.debug("material_lots data_source col skipped: %s", exc)
     if existing > 0:
         _LOTS_SEEDED_DBS.add(db_key)
         return 0
+    try:
+        for _k in ("onboarding:mode", "tenant:workspace_mode"):
+            _r = conn.execute("SELECT val FROM system_kv WHERE k = ?", (_k,)).fetchone()
+            if _r and str(_r[0] or "").strip().lower() == "blank":
+                _LOTS_SEEDED_DBS.add(db_key)
+                return 0
+    except Exception as exc:
+        _LOG.debug("material_lots blank mode check skipped: %s", exc)
 
     base_dt = _as_of_date(conn, as_of)
     ts = now_iso()
@@ -160,8 +175,8 @@ def ensure_material_lots_seeded(conn: sqlite3.Connection, *, as_of: str | None =
         conn.executemany(
             """
             INSERT OR IGNORE INTO material_lots
-            (lot_id, material_id, batch_no, warehouse_code, mfg_date, expire_date, qty, qc_status, storage_type, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?)
+            (lot_id, material_id, batch_no, warehouse_code, mfg_date, expire_date, qty, qc_status, storage_type, updated_at, data_source)
+            VALUES (?,?,?,?,?,?,?,?,?,?, 'demo_seed')
             """,
             rows,
         )
@@ -536,6 +551,8 @@ def evaluate_wo_kitting(
             "eta_adjusted": eta_adjusted,
             "qms_blocked": qms_blocked,
             "qms_hits": qms_hits,
+            "shortages": wo_fefo_shortages,
+            "effective_gap": round(sum(float(x["shortage_qty"]) for x in wo_fefo_shortages), 1),
             "kitting_status": kitting_status,
         })
 
@@ -723,35 +740,51 @@ def scan_near_expiry_branches(
         })
 
     branch_id = ""
+    branches_out: list[dict[str, Any]] = []
+    created_count = 0
     if create_branches and near_items:
         from backend.app.services import plan_branch_store
 
-        br = plan_branch_store.create_branch(
-            conn,
-            kind="shelf_life_action",
-            title=f"临期批次处置建议（{len(near_items)} 批 · 风险金额 ¥{waste_risk_amount:,.0f}）",
-            source="expiry",
-            risk_level="high" if waste_risk_amount > 20000 else "low",
-            owner_role="需求计划员",
-            trigger_reason=f"检测到剩余保质期 ≤ {warn_days} 天的临期批次",
-            payload={"near_items": near_items[:20], "waste_risk_amount": round(waste_risk_amount, 0)},
-            options=[
-                {"key": "transfer", "label": "优先跨仓调拨至高需求仓（推荐）"},
-                {"key": "promo", "label": "启动促销清仓加速去化"},
-                {"key": "halt_replenish", "label": "暂停对应单品补产工单"},
-            ],
-            impact={
-                "demand": "可选促销拉动短期去化",
-                "service": "优先消耗临期库存保障新鲜度",
-                "inventory": f"覆盖 {len(near_items)} 个临期批次",
-                "waste": f"潜在报废风险 ¥{waste_risk_amount:,.0f}",
-                "cost": "避免过期全额报废损失",
-                "schedule": "必要时暂停对应补产",
-            },
-            diff_summary={"near_count": len(near_items), "waste_risk_amount": round(waste_risk_amount, 0)},
-            actor=actor,
-        )
-        branch_id = br["branch_id"]
+        existing_br = None
+        try:
+            row_br = conn.execute(
+                "SELECT branch_id FROM plan_branches WHERE kind = 'shelf_life_action' AND status IN ('draft', 'pending') ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if row_br:
+                existing_br = plan_branch_store.get_branch(conn, str(row_br[0]))
+        except Exception as exc:
+            _LOG.debug("near_expiry existing branch lookup skipped: %s", exc)
+        if existing_br:
+            br = existing_br
+        else:
+            br = plan_branch_store.create_branch(
+                conn,
+                kind="shelf_life_action",
+                title=f"临期批次处置建议（{len(near_items)} 批 · 风险金额 ¥{waste_risk_amount:,.0f}）",
+                source="expiry",
+                risk_level="high" if waste_risk_amount > 20000 else "low",
+                owner_role="需求计划员",
+                trigger_reason=f"检测到剩余保质期 ≤ {warn_days} 天的临期批次",
+                payload={"near_items": near_items[:20], "waste_risk_amount": round(waste_risk_amount, 0)},
+                options=[
+                    {"key": "transfer", "label": "优先跨仓调拨至高需求仓（推荐）"},
+                    {"key": "promo", "label": "启动促销清仓加速去化"},
+                    {"key": "halt_replenish", "label": "暂停对应单品补产工单"},
+                ],
+                impact={
+                    "demand": "可选促销拉动短期去化",
+                    "service": "优先消耗临期库存保障新鲜度",
+                    "inventory": f"覆盖 {len(near_items)} 个临期批次",
+                    "waste": f"潜在报废风险 ¥{waste_risk_amount:,.0f}",
+                    "cost": "避免过期全额报废损失",
+                    "schedule": "必要时暂停对应补产",
+                },
+                diff_summary={"near_count": len(near_items), "waste_risk_amount": round(waste_risk_amount, 0)},
+                actor=actor,
+            )
+            created_count = 1
+        branch_id = str(br.get("branch_id") or "")
+        branches_out = [br]
 
     return {
         "warn_days": warn_days,
@@ -759,6 +792,8 @@ def scan_near_expiry_branches(
         "waste_risk_amount": round(waste_risk_amount, 0),
         "items": near_items,
         "branch_id": branch_id,
+        "branches": branches_out,
+        "created_count": created_count,
     }
 
 

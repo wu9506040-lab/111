@@ -576,13 +576,9 @@ def _get_materials_v3_uncached(
         valid_in_transit = round(float(tm.get("valid_in_transit") or 0.0), 1)
         qms_blocked_mos = sorted(qms_mos_by_mid.get(mid, set()))
 
-        if fac != "all":
-            tm_raw_gap = round(max(0.0, demand - usable_onhand), 1)
-            base_true_gap = round(max(0.0, demand - usable_onhand - valid_in_transit), 1)
-            in_transit_covered = bool(tm_raw_gap > 0 and base_true_gap == 0.0)
-        else:
-            base_true_gap = round(float(tm.get("effective_gap") or 0.0), 1)
-            in_transit_covered = bool(tm.get("status") == "在途覆盖")
+        tm_raw_gap = round(max(0.0, demand - usable_onhand), 1)
+        base_true_gap = round(max(0.0, demand - usable_onhand - valid_in_transit), 1)
+        in_transit_covered = bool(tm_raw_gap > 0 and base_true_gap == 0.0 and valid_in_transit > 0)
 
         alt_credit = 0.0
         if alt_obj and alt_obj["is_enabled"]:

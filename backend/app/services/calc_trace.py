@@ -411,8 +411,9 @@ def _build_kitting(conn: sqlite3.Connection, node_id: str, version_id: str, fact
     if node_id.upper().startswith("M-"):
         mid_u = node_id.upper()
         inv = inventory_truth.get_usable_inventory(conn, mid_u, "material")
-        fefo = inventory_truth.allocate_material_fefo(conn, mid_u, required_qty=100.0)
-        mrow = conn.execute("SELECT unit FROM material_inventory WHERE material_id = ?", (mid_u,)).fetchone()
+        mrow = conn.execute("SELECT unit, plan_week_demand, on_hand FROM material_inventory WHERE material_id = ?", (mid_u,)).fetchone()
+        req_qty = max(1.0, float((mrow["plan_week_demand"] if mrow else 0.0) or 0.0) or float((mrow["on_hand"] if mrow else 0.0) or 0.0))
+        fefo = inventory_truth.allocate_material_fefo(conn, mid_u, required_qty=req_qty)
         unit_lbl = str(mrow["unit"]) if mrow and mrow["unit"] else "套"
         qms_qty = round(float(inv.get("quarantined_qty") or 0.0), 1)
         usable_val = round(float(inv.get("usable_onhand") or fefo.get("allocated_total") or 0.0), 1)
@@ -451,7 +452,47 @@ def _build_kitting(conn: sqlite3.Connection, node_id: str, version_id: str, fact
 
     # 按工单 MO 查询
     mo_row = next((m for m in (kit.get("work_orders") or []) if str(m.get("mo_id")) == node_id), None)
-    gap_v = float(mo_row.get("effective_gap") or 0.0) if mo_row else 0.0
+    if mo_row is None:
+        return {
+            "trace_ref": f"kitting:{node_id}:{version_id}",
+            "node_type": "kitting",
+            "node_id": node_id,
+            "label": f"工单 {node_id} 齐套校验",
+            "value": 0.0,
+            "unit": "套",
+            "version_id": version_id,
+            "computed_at": now_iso(),
+            "formula": "effective_gap = max(0, 需求 - 可用现货 - 有效在途)",
+            "inputs": [{"name": "工单齐套状态", "value": "未找到", "unit": "", "source": "齐套真相引擎"}],
+            "factors": [],
+            "constraints": [],
+            "steps": [f"当前范围内未找到工单 {node_id}"],
+            "revision": {"branch_id": version_id, "actor": "齐套真相引擎", "changed_at": now_iso(), "rule_id": "WP05-KIT"},
+            "sandbox_preset": {"kind": "kitting_scan", "mo_id": node_id, "factory": factory},
+        }
+    gap_v = float(mo_row.get("effective_gap") or 0.0)
+    kit_st = str(mo_row.get("kitting_status") or "待校验")
+    shortages = list(mo_row.get("shortages") or [])
+    qms_hits = list(mo_row.get("qms_hits") or [])
+    inputs_mo = [
+        {"name": "工单齐套状态", "value": kit_st, "unit": "", "source": "齐套真相引擎"},
+        {"name": "关联 SKU", "value": str(mo_row.get("sku_id") or ""), "unit": "", "source": "工单主数据"},
+        {"name": "计划数量", "value": round(float(mo_row.get("plan_qty") or 0.0), 1), "unit": "箱", "source": "工单主数据"},
+    ]
+    if mo_row.get("material_eta_date"):
+        inputs_mo.append({"name": "最近缺料 ETA", "value": str(mo_row.get("material_eta_date")), "unit": "", "source": "采购在途"})
+    for sh in shortages[:6]:
+        inputs_mo.append({
+            "name": f"缺料 {sh['material_id']}",
+            "value": round(float(sh.get("shortage_qty") or 0.0), 1),
+            "unit": "",
+            "source": "FEFO 可用扣减",
+        })
+    steps_mo = [f"工单 {node_id}（{mo_row.get('sku_id')}）运行时齐套状态：{kit_st}，总缺口 {gap_v:,.1f}"]
+    if qms_hits:
+        steps_mo.append("QMS 隔离命中：" + "；".join(qms_hits[:4]))
+    if shortages:
+        steps_mo.append("缺料明细：" + "；".join(f"{s['material_id']} 缺 {s['shortage_qty']}" for s in shortages[:4]))
     return {
         "trace_ref": f"kitting:{node_id}:{version_id}",
         "node_type": "kitting",
@@ -462,14 +503,13 @@ def _build_kitting(conn: sqlite3.Connection, node_id: str, version_id: str, fact
         "version_id": version_id,
         "computed_at": now_iso(),
         "formula": "effective_gap = max(0, 需求 - 可用现货 - 有效在途)",
-        "inputs": [
-            {"name": "工单齐套状态", "value": str((mo_row or {}).get("status") or "未知"), "unit": "", "source": "inventory_truth"},
-        ],
+        "inputs": inputs_mo,
         "factors": [],
         "constraints": [
-            {"name": "QMS 隔离拦截", "limit": 0.0, "used": 1.0 if (mo_row or {}).get("qms_blocked") else 0.0, "unit": "标志", "binding": bool((mo_row or {}).get("qms_blocked"))},
+            {"name": "QMS 隔离拦截", "limit": 0.0, "used": 1.0 if mo_row.get("qms_blocked") else 0.0, "unit": "标志", "binding": bool(mo_row.get("qms_blocked"))},
+            {"name": "缺料项数", "limit": 0.0, "used": float(len(shortages)), "unit": "项", "binding": bool(shortages)},
         ],
-        "steps": [f"工单 {node_id} 运行时齐套状态：{(mo_row or {}).get('status', '未找到')}"],
+        "steps": steps_mo,
         "revision": {"branch_id": version_id, "actor": "齐套真相引擎", "changed_at": now_iso(), "rule_id": "WP05-KIT"},
         "sandbox_preset": {"kind": "kitting_scan", "mo_id": node_id, "factory": factory},
     }
@@ -572,14 +612,29 @@ def _build_wo_schedule(conn: sqlite3.Connection, node_id: str, version_id: str, 
         }
 
     mo_id = str(row["mo_id"])
-    plan_h = round(float(row["plan_hours"] or 0.0), 2)
-    qty = round(float(row["plan_qty"] or 0.0), 1)
-    line_code = str(row["line_code"] or "")
+    # 优先读取 APS 实时求解结果，保证公式链与 WorkOrderDrawer 100% 同源
+    solved_item: dict[str, Any] | None = None
+    try:
+        from backend.app.services import aps as _aps_trace
+
+        _aps_ov = _aps_trace.get_aps_overview(conn, factory=factory, horizon_days=14, include_alternatives=False)
+        solved_item = next(
+            (x for x in ((_aps_ov.get("active_plan") or {}).get("items") or []) if str(x.get("mo_id")) == mo_id),
+            None,
+        )
+    except Exception as exc:
+        _LOG.debug("calc_trace aps lookup skipped for %s: %s", mo_id, exc)
+    src = solved_item or dict(row)
+    plan_h = round(float(src.get("plan_hours") or 0.0), 2)
+    qty = round(float(src.get("plan_qty") or 0.0), 1)
+    line_code = str(src.get("line_code") or "")
     shift_h = float(eff_c["shift"]["hours_per_day"])
     ot_cap = float(eff_c["shift"]["daily_overtime_cap_hours"])
-    cip_h = round(float(eff_c["changeover"]["cip_deep_clean_min"]) / 60.0, 2)
+    cip_h = round(float(src["setup_hours"]) if solved_item and solved_item.get("setup_hours") is not None else float(eff_c["changeover"]["cip_deep_clean_min"]) / 60.0, 2)
     freeze_d = int(eff_c["freeze_zone"]["freeze_days"])
-    kit_status = str(row["kitting_status"] or "待校验")
+    kit_status = str(src.get("kitting_status") or "待校验")
+    is_frz = bool(src.get("is_frozen"))
+    due_str = str(src.get("due_date") or "")
 
     shelf_risk = False
     try:
@@ -593,24 +648,24 @@ def _build_wo_schedule(conn: sqlite3.Connection, node_id: str, version_id: str, 
         {"name": "换线/CIP 清洗耗时", "limit": round(cip_h, 2), "used": round(cip_h, 2), "unit": "h", "binding": cip_h > 0.5},
         {"name": "单日加班上限", "limit": round(ot_cap, 1), "used": round(max(0.0, plan_h - shift_h), 1), "unit": "h", "binding": plan_h > shift_h},
         {"name": "保质期渠道红线", "limit": 100.0, "used": 100.0 if shelf_risk else 60.0, "unit": "%", "binding": shelf_risk},
-        {"name": f"D1–D{freeze_d} 冻结区保护", "limit": float(freeze_d), "used": float(freeze_d) if bool(row["is_frozen"]) else 0.0, "unit": "天", "binding": bool(row["is_frozen"])},
+        {"name": f"D1–D{freeze_d} 冻结区保护", "limit": float(freeze_d), "used": float(freeze_d) if is_frz else 0.0, "unit": "天", "binding": is_frz},
         {"name": "物料齐套约束", "limit": 0.0, "used": 1.0 if kit_status != "齐套" else 0.0, "unit": "状态", "binding": kit_status != "齐套"},
     ]
     return {
         "trace_ref": f"wo_schedule:{mo_id}:{version_id}",
         "node_type": "wo_schedule",
         "node_id": mo_id,
-        "label": f"工单 {mo_id}（{line_code} · {row['sku_id']}）排程约束链",
+        "label": f"工单 {mo_id}（{line_code} · {src.get('sku_id') or row['sku_id']}）排程约束链",
         "value": plan_h,
         "unit": "h",
         "version_id": version_id,
         "computed_at": now_iso(),
         "formula": "排程工时 = 计划数量 ÷ 产线节拍，受产能/换线/加班/保质期/冻结区/齐套 6 大约束共同约束",
         "inputs": [
-            {"name": "计划数量", "value": qty, "unit": "箱", "source": "work_orders"},
-            {"name": "产线编码", "value": line_code, "unit": "", "source": "production_lines", "trace_ref": f"capacity_bottleneck:{line_code}:{version_id}"},
-            {"name": "齐套状态", "value": kit_status, "unit": "", "source": "inventory_truth", "trace_ref": f"kitting:{mo_id}:{version_id}"},
-            {"name": "交期", "value": str(row["due_date"] or ""), "unit": "", "source": "work_orders"},
+            {"name": "计划数量", "value": qty, "unit": "箱", "source": "APS 排程方案" if solved_item else "工单台账"},
+            {"name": "产线编码", "value": line_code, "unit": "", "source": "APS 排程方案" if solved_item else "产线主数据", "trace_ref": f"capacity_bottleneck:{line_code}:{version_id}"},
+            {"name": "齐套状态", "value": kit_status, "unit": "", "source": "齐套真相引擎", "trace_ref": f"kitting:{mo_id}:{version_id}"},
+            {"name": "交期", "value": due_str, "unit": "", "source": "APS 排程方案" if solved_item else "工单台账"},
         ],
         "factors": [],
         "constraints": constraints,

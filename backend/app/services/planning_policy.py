@@ -441,6 +441,12 @@ def _sync_downstream_tables(conn: sqlite3.Connection, policy: dict[str, Any], ac
         conn.execute("UPDATE sku_routings SET qc_hold_hours = ? WHERE stage_no = 1", (float(policy.get("qc_hold_hours_default", 1.5)),))
     except Exception as _exc:
         _LOG.debug("ignored non-fatal error in services/planning_policy.py:440: %s", _exc)
+    try:
+        ss_days_sync = max(0.0, float(policy.get("default_safety_stock_days") or 7.0))
+        conn.execute("UPDATE warehouse_sku_stock SET safety_stock = ROUND(MAX(0.0, COALESCE(avg_wk_demand, 0.0)) / 7.0 * ?, 1) WHERE COALESCE(avg_wk_demand, 0.0) > 0", (ss_days_sync,))
+        conn.execute("UPDATE finished_goods_inventory SET safety_stock = ROUND(MAX(0.0, COALESCE(avg_wk_demand, 0.0)) / 7.0 * ?, 1) WHERE COALESCE(avg_wk_demand, 0.0) > 0", (ss_days_sync,))
+    except Exception as _exc:
+        _LOG.debug("safety_stock sync skipped: %s", _exc)
     from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule
     invalidate_active_schedule(conn, reason="planning_policy.py")
     bump_write_version(conn)
@@ -702,7 +708,17 @@ def update_shared_policy(
         "UPDATE planning_policies SET template_code = ?, policy_json = ?, updated_by = ?, updated_at = ? WHERE id = 1",
         (str(updated.get("template_code") or "custom"), json.dumps(store_obj, ensure_ascii=False), actor, ts),
     )
+    ss_before = 0.0
+    try:
+        ss_before = float(conn.execute("SELECT COALESCE(SUM(safety_stock), 0.0) FROM warehouse_sku_stock").fetchone()[0] or 0.0)
+    except Exception as _exc:
+        _LOG.debug("ss_before read skipped: %s", _exc)
     _sync_downstream_tables(conn, updated, actor)
+    ss_after = 0.0
+    try:
+        ss_after = float(conn.execute("SELECT COALESCE(SUM(safety_stock), 0.0) FROM warehouse_sku_stock").fetchone()[0] or 0.0)
+    except Exception as _exc:
+        _LOG.debug("ss_after read skipped: %s", _exc)
     if changed_keys:
         diff_txt = "；".join(f"{k}: {before.get(k)} → {updated.get(k)}" for k in changed_keys[:6])
         append_audit(
@@ -715,7 +731,14 @@ def update_shared_policy(
             approval_status="已生效",
             notes="预测、库存、净需求、工单投放与 APS 排程规则即时联动生效",
         )
-    return get_shared_policy(conn)
+    res_wrap = get_shared_policy(conn)
+    res_wrap["impact_receipt"] = {
+        "changed_keys": changed_keys,
+        "safety_stock_before_cases": round(ss_before, 1),
+        "safety_stock_after_cases": round(ss_after, 1),
+        "safety_stock_delta_cases": round(ss_after - ss_before, 1),
+    }
+    return res_wrap
 
 
 def apply_industry_template(

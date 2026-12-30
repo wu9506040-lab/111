@@ -34,7 +34,22 @@ const AiUiContext = createContext<AiUiContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [meta, setMeta] = useState<MetaContextData | null>(null);
-  const [factory, setFactory] = useState('all');
+  const [factory, setFactoryState] = useState<string>(() => {
+    try {
+      return window.sessionStorage.getItem('platform_selected_factory') || 'all';
+    } catch {
+      return 'all';
+    }
+  });
+  const setFactory = useCallback((f: string) => {
+    const next = (f || 'all').trim() || 'all';
+    setFactoryState(next);
+    try {
+      window.sessionStorage.setItem('platform_selected_factory', next);
+    } catch {
+      /* ignore storage errors */
+    }
+  }, []);
   const [mode, setMode] = useState<'base' | 'adj'>('adj');
   const [version, setVersion] = useState('');
   const [selectedSku, setSelectedSku] = useState('');

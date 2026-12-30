@@ -326,7 +326,7 @@ export function CockpitDecisionsTable({
                       <div style={{ display: 'inline-flex', gap: 6 }}>
                         <button
                           type="button"
-                          className="btn btn-xs btn-primary"
+                          className="btn btn-xs btn-soft"
                           disabled={branchBusyKey === row.key}
                           onClick={() => void openDecisionBranch(row)}
                         >

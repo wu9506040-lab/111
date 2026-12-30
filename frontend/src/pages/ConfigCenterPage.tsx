@@ -132,6 +132,7 @@ export default function ConfigCenterPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [ruleDraft, setRuleDraft] = useState<Record<string, string | boolean>>({});
+  const [ruleDraftDirty, setRuleDraftDirty] = useState(false);
   const [unitSku, setUnitSku] = useState('');
   const [unitBase, setUnitBase] = useState(_uom);
   const [unitRows, setUnitRows] = useState<{ unit_name: string; factor_to_base: string; notes: string }[]>([]);
@@ -198,6 +199,7 @@ export default function ConfigCenterPage() {
           });
         });
         setRuleDraft(next);
+      setRuleDraftDirty(false);
         setUnitSku((cur) => cur || res.units[0]?.sku_id || '');
         setRouteSku((cur) => cur || (res.skus.find((s) => txt(s.status) !== '停产')?.sku_id as string) || '');
         setBomSku((cur) => cur || (res.skus.find((s) => txt(s.status) !== '停产')?.sku_id as string) || '');
@@ -261,7 +263,7 @@ export default function ConfigCenterPage() {
     if (t) setTab(resolveSection(t));
   }, [params]);
 
-  const hasUnsavedDrafts = Object.keys(ruleDraft).length > 0;
+  const hasUnsavedDrafts = ruleDraftDirty;
   const { confirmDiscard } = useUnsavedGuard(hasUnsavedDrafts, '当前配置页有未保存的改动，切换子菜单将丢失草稿，确定继续吗？');
   const switchTab = (next: TabKey) => {
     if (next !== tab && !confirmDiscard()) return;
@@ -1092,7 +1094,7 @@ export default function ConfigCenterPage() {
   ];
 
   const sectionMeta: Record<TabKey, { title: string; desc: string }> = {
-    overview: { title: '一屏配置总览（1-2-3 级渐进）', desc: '左侧 5 域 → 右侧 2×3 摘要卡片 → 滑出抽屉精调（常用展开 / 高级折叠），全站参数收敛零魔法数字。' },
+    overview: { title: '配置总览', desc: '按业务域快速浏览与精调全厂计划、库存、排产与治理参数，保存即刻生效。' },
     lines: { title: '产线与节拍', desc: '维护工厂产线启停、日工时与单品工艺路线标准节拍，保存后即时驱动排产负荷。' },
     calendar: { title: '班次与停机', desc: '管理产线班次、加班规则与计划检修/故障停机窗口。' },
     changeover: { title: '换线与物料', desc: `配置${_t('changeover_short_label', '换线/CIP')}耗时、多级 BOM、SKU 多单位换算及新品冷启动类比。` },
@@ -1803,7 +1805,7 @@ export default function ConfigCenterPage() {
                       <strong>{f.label}</strong>
                       {f.help && <span>{f.help}</span>}
                     </div>
-                    <FieldInput field={f} value={ruleDraft[f.key]} onChange={(v) => setRuleDraft((d) => ({ ...d, [f.key]: v }))} dataAttr={`${f._group}.${f.key}`} />
+                    <FieldInput field={f} value={ruleDraft[f.key]} onChange={(v) => { setRuleDraftDirty(true); setRuleDraft((d) => ({ ...d, [f.key]: v })); }} dataAttr={`${f._group}.${f.key}`} />
                   </div>
                 ))}
               </div>
@@ -1829,7 +1831,7 @@ export default function ConfigCenterPage() {
                         <strong>{f.label}</strong>
                         {f.help && <span>{f.help}</span>}
                       </div>
-                      <FieldInput field={f} value={ruleDraft[f.key]} onChange={(v) => setRuleDraft((d) => ({ ...d, [f.key]: v }))} dataAttr={`${g.group_key}.${f.key}`} />
+                      <FieldInput field={f} value={ruleDraft[f.key]} onChange={(v) => { setRuleDraftDirty(true); setRuleDraft((d) => ({ ...d, [f.key]: v })); }} dataAttr={`${g.group_key}.${f.key}`} />
                     </div>
                   ))}
                 </div>

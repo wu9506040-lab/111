@@ -195,7 +195,7 @@ export function SopBalancePanel({
                           </button>
                           <button
                             type="button"
-                            className="btn btn-xs btn-primary"
+                            className="btn btn-xs btn-soft"
                             onClick={() => onNavigateAps(pt.week, pt.bottleneck_line)}
                           >
                             去排程 →

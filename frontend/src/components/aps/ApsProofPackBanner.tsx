@@ -128,25 +128,25 @@ export function ApsProofPackBanner({ notice, onDismiss }: ApsProofPackBannerProp
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
           <span className="muted">OTD 准时率</span>
-          <div className="tnum" style={{ fontWeight: 700, color: kd.otd_delta < 0 ? '#b91c1c' : '#0f172a' }}>
+          <div className="tnum" style={{ fontWeight: 700, textAlign: 'left', color: kd.otd_delta < 0 ? '#b91c1c' : '#0f172a' }}>
             {kd.otd_before}% → {kd.otd_after}% ({kd.otd_delta >= 0 ? '+' : ''}{kd.otd_delta}%)
           </div>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
           <span className="muted">产线综合负荷</span>
-          <div className="tnum" style={{ fontWeight: 700, color: '#0f172a' }}>
+          <div className="tnum" style={{ fontWeight: 700, textAlign: 'left', color: '#0f172a' }}>
             {kd.load_before}% → {kd.load_after}% ({kd.load_delta >= 0 ? '+' : ''}{kd.load_delta}%)
           </div>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
           <span className="muted">换线 / 清洗工时</span>
-          <div className="tnum" style={{ fontWeight: 700, color: '#0f172a' }}>
+          <div className="tnum" style={{ fontWeight: 700, textAlign: 'left', color: '#0f172a' }}>
             {kd.setup_before}h → {kd.setup_after}h ({kd.setup_delta >= 0 ? '+' : ''}{kd.setup_delta}h)
           </div>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
           <span className="muted">冻结区守卫</span>
-          <div className="tnum" style={{ fontWeight: 700, color: '#047857' }}>
+          <div className="tnum" style={{ fontWeight: 700, textAlign: 'left', color: '#047857' }}>
             {pp.before_after_diff.unchanged_frozen_count} 单零扰动
           </div>
         </div>

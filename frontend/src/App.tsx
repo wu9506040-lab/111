@@ -421,7 +421,7 @@ function ShellLayout() {
                 type="button"
                 className="v125-hdr-link"
                 onClick={() => navigate('/decisions')}
-                title="查看并确认后台自动计算完成的方案分支"
+                title={`待确认自动方案分支 ${pendingBranchCount} 条；点击前往异常决策中心`}
                 data-testid="v15-pending-branch-badge"
                 style={pendingBranchCount > 0 ? { color: '#b45309', fontWeight: 700 } : undefined}
               >

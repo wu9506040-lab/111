@@ -654,7 +654,10 @@ def evaluate_order_feasibility(
                 earliest_promise_date = (date.fromisoformat(latest_eta[:10]) + timedelta(days=2)).isoformat()
             except ValueError:
                 earliest_promise_date = due_date
-            rec_text = f"建议协商顺延至 {earliest_promise_date}（缺料约束；现货可先发 {from_stock_qty:,.0f} {unit}）"
+            if earliest_promise_date <= due_date:
+                rec_text = f"物料预计 {earliest_promise_date} 齐套，可赶上目标交期 {due_date}（需提前催料锁货；现货可先发 {from_stock_qty:,.0f} {unit}）"
+            else:
+                rec_text = f"建议协商顺延至 {earliest_promise_date}（缺料约束；现货可先发 {from_stock_qty:,.0f} {unit}）"
         else:
             max_lt = max((int(s.get("lead_time_days") or 0) for s in shortage_items), default=0)
             earliest_promise_date = (as_of_d + timedelta(days=max_lt + 2)).isoformat() if max_lt > 0 else None

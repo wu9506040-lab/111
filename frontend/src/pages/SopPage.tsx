@@ -911,7 +911,7 @@ export default function SopPage() {
                 <small className="v3-delta-up">+{matKpis?.kitting_delta_pct}% 替代料增益</small>
               )}
             </div>
-            <div className="v3-kpi-sub">共 {matKpis?.total_work_orders ?? 0} 笔工单校验 · 与经营总览同源</div>
+            <div className="v3-kpi-sub">共 {matKpis?.total_work_orders ?? 0} 笔工单校验 · 与经营总览及排产明细同源</div>
           </div>
           <div className="card v3-kpi-card">
             <div className="v3-kpi-head">

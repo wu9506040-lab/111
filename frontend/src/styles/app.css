@@ -1111,16 +1111,16 @@ body {
 /* ==================== Toast 轻提示 & 骨架屏 & AI 表格 ==================== */
 .toast-stack {
   position: fixed;
-  /* 顶部居中悬浮：既不遮挡右上角登录/工具按钮，也不遮挡右下角表格「一键处置」按钮 */
-  top: 58px;
-  left: 50%;
-  transform: translateX(-50%);
-  right: auto;
-  bottom: auto;
+  /* 右下角非阻塞队列：避免遮挡顶部工具栏与 /aps 排产操作按钮 */
+  bottom: 20px;
+  right: 20px;
+  top: auto;
+  left: auto;
+  transform: none;
   z-index: 1400;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
   max-width: 460px;
   /* 外层永不拦截点击，仅单条 toast 自身可交互 */
@@ -9404,7 +9404,10 @@ body {
 }
 
 /* === Wave 65: Design System Rationalization, Tabular Nums, Overlays, Cmd+K & 1366x768 Density (#098-#134) === */
-td.num, th.num, .tnum, .v3-kpi-val, .v3-table td.num, .data-table td.num {
+.tnum, .v3-kpi-val {
+  font-variant-numeric: tabular-nums;
+}
+td.num, th.num, .v3-table td.num, .data-table td.num {
   font-variant-numeric: tabular-nums;
   text-align: right;
 }

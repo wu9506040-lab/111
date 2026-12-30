@@ -681,7 +681,7 @@ export default function DecisionCenterPage() {
                       <div style={{ display: 'inline-flex', gap: 6 }}>
                         <button
                           type="button"
-                          className="btn btn-xs btn-primary"
+                          className="btn btn-xs btn-soft"
                           disabled={branchBusyId === r.id}
                           onClick={() => void handleOpenDecisionBranch(r)}
                         >

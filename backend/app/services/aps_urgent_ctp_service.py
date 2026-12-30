@@ -408,9 +408,11 @@ def build_schedule_proof_pack(
             + (f"；物料状态：{kitting_status}" if not kit_ok else "；物料齐套")
         )
     else:
+        squeezed_cnt = sum(1 for m in moved_mos if m["to_start"] > m["from_start"] or m["to_end"] > m["from_end"] or m["became_late"] or m["reason"] == "状态变更")
+        late_cnt = sum(1 for m in moved_mos if m["became_late"])
         summary = (
             f"已落库 {len(inserted_mos)} 张工单（{', '.join(created_mo_ids or [])}），"
-            f"波及现有 {len(moved_mos)} 张工单（其中 {sum(1 for m in moved_mos if m['became_late'])} 张转为延期风险），"
+            f"直接顺延/转延期 {squeezed_cnt} 张（延期风险 {late_cnt} 张），联动微调共 {len(moved_mos)} 张，"
             f"冻结区 {unchanged_frozen_count} 张零扰动；硬约束验算{'未通过' if hard_fail else '通过'}。"
         )
 

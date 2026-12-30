@@ -302,7 +302,7 @@ def _build_agno_tools(
         fn = tool_map.get(name)
         if fn is not None and fn not in selected_fns:
             selected_fns.append(fn)
-    if "hybrid_search_knowledge" not in allowed_names and is_tool_allowed_for_role("hybrid_search_knowledge", actor_role) and any(
+    if "hybrid_search_knowledge" not in allowed_names and registry.is_tool_allowed_for_role("hybrid_search_knowledge", actor_role) and any(
         k in (question or "") for k in ("制度", "规则", "洗线", "交叉污染", "知识库", "SOP")
     ):
         selected_fns.append(hybrid_search_knowledge)

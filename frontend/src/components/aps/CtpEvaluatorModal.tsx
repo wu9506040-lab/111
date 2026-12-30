@@ -274,8 +274,21 @@ export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted }: 
               </div>
             )}
 
-            <div style={{ padding: 10, borderRadius: 8, background: '#f8fafc', border: '1px dashed #cbd5e1', fontSize: 12, color: '#334155' }}>
-              <b>一键回复销售话术：</b>{result.reply_script}
+            <div style={{ padding: 10, borderRadius: 8, background: '#f8fafc', border: '1px dashed #cbd5e1', fontSize: 12, color: '#334155', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+              <div><b>一键回复销售话术：</b>{result.reply_script}</div>
+              <button
+                type="button"
+                className="btn btn-xs btn-soft"
+                style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                data-ctp-copy-script="1"
+                onClick={() => {
+                  navigator.clipboard?.writeText(result.reply_script)
+                    .then(() => pushToast('ok', '已复制回复话术到剪贴板'))
+                    .catch(() => pushToast('warn', '浏览器限制剪贴板写入，请手动选中复制'));
+                }}
+              >
+                📋 一键复制话术
+              </button>
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>

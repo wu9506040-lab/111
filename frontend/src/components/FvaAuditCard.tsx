@@ -178,28 +178,26 @@ export default function FvaAuditCard({ onInspectSku }: FvaAuditCardProps) {
         background: 'linear-gradient(180deg, rgba(239, 246, 255, 0.55) 0%, #ffffff 55%)',
       }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <h3 style={{ margin: 0, fontSize: 14.5, fontWeight: 700, color: '#0f172a' }}>
-              调优增益历史复盘与未来采纳策略（AI 预测 vs 人工调整）
-            </h3>
-            <span className={`pill ${s.avg_fva_pp >= 0 ? 'ok' : 'warn'}`} style={{ fontSize: 11 }}>
-              综合分 {fmtNum(s.fva_score, 1)} · 净改善 {s.avg_fva_pp >= 0 ? '+' : ''}{fmtNum(s.avg_fva_pp, 2)} pp
-            </span>
-          </div>
-          <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
-            {s.headline} · {s.bias_direction}
-          </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0, flex: '1 1 auto' }}>
+          <h3 style={{ margin: 0, fontSize: 13.5, fontWeight: 700, color: '#0f172a', whiteSpace: 'nowrap' }}>
+            AI 预测 vs 人工复盘 (FVA)
+          </h3>
+          <span className={`pill ${s.avg_fva_pp >= 0 ? 'ok' : 'warn'}`} style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
+            综合分 {fmtNum(s.fva_score, 1)} · 净改善 {s.avg_fva_pp >= 0 ? '+' : ''}{fmtNum(s.avg_fva_pp, 2)} pp
+          </span>
+          <span className="muted" style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`${s.headline} · ${s.bias_direction}`}>
+            {s.bias_direction}
+          </span>
         </div>
         <button
           type="button"
-          className="btn"
+          className="btn btn-xs"
           data-fva-toggle="1"
-          style={{ fontSize: 12, whiteSpace: 'nowrap' }}
+          style={{ fontSize: 11.5, whiteSpace: 'nowrap', flexShrink: 0 }}
           onClick={() => setExpanded((v) => !v)}
         >
-          {expanded ? '收起对比明细' : '查看 AI vs 人工对比明细'}
+          {expanded ? '收起明细' : '查看 AI vs 人工对比明细'}
         </button>
       </div>
 

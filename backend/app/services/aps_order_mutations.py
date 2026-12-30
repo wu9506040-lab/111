@@ -403,13 +403,25 @@ def create_production_line(
     nums = [int(m.group(1)) for r in rows if (m := re.search(r"L(\d+)", str(r["line_code"]), re.I))]
     new_code = f"L{max(nums, default=6) + 1}"
 
-    h_day = max(4.0, min(24.0, float(hours_per_day)))
-    wd_wk = max(1, min(7, int(workdays_per_wk)))
+    raw_h_day = float(hours_per_day)
+    raw_wd_wk = int(workdays_per_wk)
+    raw_n_rate = float(net_rate)
+    raw_chg = float(changeover_min)
+    if not (1.0 <= raw_h_day <= 24.0):
+        raise ValueError("每日工时须在 1~24 小时之间")
+    if not (1 <= raw_wd_wk <= 7):
+        raise ValueError("每周工作日须在 1~7 天之间")
+    if not (1.0 <= raw_n_rate <= 100000.0):
+        raise ValueError("标准节拍须在 1~100000 箱/h 之间")
+    if not (0.0 <= raw_chg <= 600.0):
+        raise ValueError("换线分钟须在 0~600 之间")
+    h_day = raw_h_day
+    wd_wk = raw_wd_wk
     wk_hours = round(h_day * wd_wk, 1)
-    n_rate = max(1.0, float(net_rate))
+    n_rate = raw_n_rate
     eff_ratio = 0.95
     std_rate = round(n_rate / eff_ratio, 1)
-    chg_min = max(0.0, float(changeover_min))
+    chg_min = raw_chg
     cat = category.strip() or "通用"
 
     capacity_repo.insert_line(

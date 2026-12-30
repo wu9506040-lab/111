@@ -61,7 +61,7 @@ def aps_smart_batching_apply(
 
     try:
         with db_session() as conn:
-            _ensure_plan_version_writable(conn)
+            _ensure_plan_version_writable(conn, "aps")
             res = aps_smart_batching.apply_smart_batching(
                 conn,
                 factory=body.factory,

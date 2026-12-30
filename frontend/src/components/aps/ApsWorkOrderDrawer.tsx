@@ -304,76 +304,6 @@ export function ApsWorkOrderDrawer({
               </div>
             </div>
 
-            {/* 现场 WIP 完工报工与故障拆单续排 */}
-            <div
-              data-testid="v135-wip-panel"
-              style={{
-                marginBottom: 10,
-                padding: '10px 12px',
-                background: '#f0fdf4',
-                border: '1px solid #86efac',
-                borderRadius: 8,
-                fontSize: 12,
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <strong style={{ color: '#166534' }}>⚡ 现场 <TermTip term="WIP" label="WIP" /> 完工报工与故障拆单续排</strong>
-                <span style={{ color: '#15803d', fontWeight: 700 }}>
-                  {completedQty} / {selectedJob.plan_qty}（{wipPct}%）
-                </span>
-              </div>
-              <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                <input
-                  type="number"
-                  data-testid="v135-wip-qty-input"
-                  min={0}
-                  max={selectedJob.plan_qty}
-                  value={wipInputQty}
-                  onChange={(e) => setWipInputQty(Number(e.target.value) || 0)}
-                  style={{ width: 84, padding: '3px 6px', border: '1px solid #86efac', borderRadius: 4, background: '#fff' }}
-                />
-                {[0.25, 0.5, 0.75].map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    className="btn btn-sm"
-                    style={{ fontSize: 11, padding: '2px 6px' }}
-                    onClick={() => setWipInputQty(Math.round(selectedJob.plan_qty * r))}
-                  >
-                    {Math.round(r * 100)}%
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  data-testid="v135-wip-save-btn"
-                  disabled={wipBusy}
-                  onClick={() => onSaveDirectWip(selectedJob.mo_id, wipInputQty, selectedJob.plan_qty)}
-                >
-                  保存报工
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  data-testid="v135-wip-split-btn"
-                  disabled={wipBusy || completedQty <= 0}
-                  onClick={() => onDirectSplitWip(selectedJob.mo_id)}
-                  title="将已完工部分生成 -DONE 结案单，仅对剩余未完工量重新排产"
-                >
-                  ✂️ 按 WIP 拆单续排
-                </button>
-              </div>
-            </div>
-
-            <ApsPeggingDrawer
-              selectedJob={selectedJob}
-              peggingTrace={peggingTrace}
-              peggingLoading={peggingLoading}
-              selectedRescueId={selectedRescueId}
-              rescueBusyId={rescueBusyId}
-              onExecuteRescue={onExecuteRescue}
-            />
-
             {/* 冻结 / 异常提醒压缩为紧凑条 */}
             <div className="v3-wo-alerts">
               {frozen && (
@@ -546,6 +476,14 @@ export function ApsWorkOrderDrawer({
                     </div>
                   </div>
                 </div>
+                <ApsPeggingDrawer
+                  selectedJob={selectedJob}
+                  peggingTrace={peggingTrace}
+                  peggingLoading={peggingLoading}
+                  selectedRescueId={selectedRescueId}
+                  rescueBusyId={rescueBusyId}
+                  onExecuteRescue={onExecuteRescue}
+                />
               </div>
             )}
 
@@ -724,6 +662,23 @@ export function ApsWorkOrderDrawer({
 
             {woTab === 'adjust' && (
               <div className="v3-wo-tabpane" data-wo-pane="adjust">
+                <div
+                  data-testid="v135-wip-panel"
+                  style={{ marginBottom: 10, padding: '10px 12px', background: '#f0fdf4', border: '1px solid #86efac', borderRadius: 8, fontSize: 12 }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <strong style={{ color: '#166534' }}>⚡ 现场 <TermTip term="WIP" label="WIP" /> 完工报工与故障拆单续排</strong>
+                    <span style={{ color: '#15803d', fontWeight: 700 }}>{completedQty} / {selectedJob.plan_qty}（{wipPct}%）</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <input type="number" data-testid="v135-wip-qty-input" min={0} max={selectedJob.plan_qty} value={wipInputQty} onChange={(e) => setWipInputQty(Number(e.target.value) || 0)} style={{ width: 84, padding: '3px 6px', border: '1px solid #86efac', borderRadius: 4, background: '#fff' }} />
+                    {[0.25, 0.5, 0.75].map((r) => (
+                      <button key={r} type="button" className="btn btn-sm" style={{ fontSize: 11, padding: '2px 6px' }} onClick={() => setWipInputQty(Math.round(selectedJob.plan_qty * r))}>{Math.round(r * 100)}%</button>
+                    ))}
+                    <button type="button" className="btn btn-sm btn-primary" data-testid="v135-wip-save-btn" disabled={wipBusy} onClick={() => onSaveDirectWip(selectedJob.mo_id, wipInputQty, selectedJob.plan_qty)}>保存报工</button>
+                    <button type="button" className="btn btn-sm" data-testid="v135-wip-split-btn" disabled={wipBusy || completedQty <= 0} onClick={() => onDirectSplitWip(selectedJob.mo_id)} title="将已完工部分生成 -DONE 结案单，仅对剩余未完工量重新排产">✂️ 按 WIP 拆单续排</button>
+                  </div>
+                </div>
                 {frozen ? (
                   <div className="v3-wo-alert is-warn">
                     <strong>冻结区已锁定</strong>

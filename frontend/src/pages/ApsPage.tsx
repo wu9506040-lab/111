@@ -677,6 +677,7 @@ export default function ApsPage() {
         actor: currentUser.display_name,
       });
       setData(res.overview);
+      setImpactNotice(null);
       refreshAll();
       pushToast('ok', `已撤销上一步操作：${res.detail}`);
     } catch (e: unknown) {

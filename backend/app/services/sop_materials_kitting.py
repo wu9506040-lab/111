@@ -821,14 +821,8 @@ def toggle_material_alternate(
 
 
 def override_material_safety_or_eta(
-    conn: sqlite3.Connection,
-    *,
-    material_id: str,
-    relax_safety_pct: float = 0.0,
-    new_eta_date: str = "",
-    reason: str = "",
-    factory: str = "all",
-    actor: str = "物控专员",
+    conn: sqlite3.Connection, *, material_id: str, relax_safety_pct: float = 0.0,
+    new_eta_date: str = "", reason: str = "", factory: str = "all", actor: str = "物控专员",
 ) -> dict[str, Any]:
     """人工处置缺料：支持临时放宽原料安全库存缓冲或催料更新到货 ETA，并同步重算工单齐套与 APS 排程。"""
     from backend.app.services import aps, snapshots
@@ -838,6 +832,8 @@ def override_material_safety_or_eta(
     if mrow is None:
         raise ValueError(f"未找到物料 {mid}")
 
+    if relax_safety_pct < 0.0 or relax_safety_pct > 80.0:
+        raise ValueError("临时放宽安全垫比例须在 0% ~ 80% 之间")
     _ensure_material_override_table(conn)
     old_ss = float(mrow["safety_stock"] or 0.0)
     old_eta = str(mrow["eta_date"] or "")

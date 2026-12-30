@@ -220,7 +220,7 @@ export function SopMaterialsPanel({
               <div className="v3-gov-form">
                 <label className="v3-gov-field">
                   <span>临时放宽安全垫比例（%）</span>
-                  <input type="number" className="text-input tnum" min={0} max={80} step={5} value={matRelaxPct} onChange={(e) => setMatRelaxPct(Math.max(0, Math.min(80, Number(e.target.value) || 0)))} data-mat-relax-pct="1" />
+                  <input type="number" className="text-input tnum" min={0} max={80} step={5} value={matRelaxPct} onChange={(e) => setMatRelaxPct(Number(e.target.value))} data-mat-relax-pct="1" />
                 </label>
                 <label className="v3-gov-field">
                   <span>催料后预计到货日 ETA（可选）</span>

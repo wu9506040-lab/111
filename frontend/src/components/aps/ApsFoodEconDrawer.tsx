@@ -88,11 +88,11 @@ export function ApsFoodEconDrawer({
             ) : (
               <table className="tbl v3-compact-tbl" style={{ width: '100%', tableLayout: 'fixed' }}>
                 <colgroup>
-                  <col style={{ width: '19%' }} />
+                  <col style={{ width: '22%' }} />
                   <col style={{ width: '27%' }} />
                   <col style={{ width: '13%' }} />
                   <col style={{ width: '13%' }} />
-                  <col style={{ width: '28%' }} />
+                  <col style={{ width: '25%' }} />
                 </colgroup>
                 <thead>
                   <tr>
@@ -108,9 +108,9 @@ export function ApsFoodEconDrawer({
                     const rowKey = `${op.mo_id}-${op.primary_material_id}`;
                     return (
                       <tr key={`${rowKey}-${idx}`}>
-                        <td>
-                          <strong>{op.mo_id}</strong>
-                          <div className="v3-cell-sub">{op.sku_name}</div>
+                        <td style={{ overflow: 'hidden' }}>
+                          <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={op.mo_id}>{op.mo_id}</strong>
+                          <div className="v3-cell-sub" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={op.sku_name}>{op.sku_name}</div>
                         </td>
                         <td>
                           <span>{op.primary_material_name}</span>

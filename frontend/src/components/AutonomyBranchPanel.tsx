@@ -764,7 +764,7 @@ export default function AutonomyBranchPanel({
                 </label>
               </div>
               <div className="sub-text" style={{ marginTop: 6 }}>
-                硬安全锁：高风险/冲突分支风险上限固定为 low_only，永不因无人处理而自动合并，只触发升级催办。
+                硬安全锁：高风险/冲突分支风险上限固定为「仅低风险自动放行」，永不因无人处理而自动合并，只触发升级催办。
               </div>
             </div>
 

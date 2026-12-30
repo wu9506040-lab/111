@@ -21,6 +21,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
   const [scrapMo, setScrapMo] = useState<string>('');
   const [scrapQty, setScrapQty] = useState<string>('80');
   const { baseUom } = useUnitConfig();
+  const _t = useTerminology();
   const [subVendor, setSubVendor] = useState<string>('');
   const [subQty, setSubQty] = useState<string>('500');
   const [subHour, setSubHour] = useState<string>('17');
@@ -227,7 +228,6 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
     }
   };
 
-  const _t = useTerminology();
   const bufferLabel = _t('buffer_storage_label', '冷库/暂存区');
   const tabs: Array<{ key: TabKey; label: string; badge?: string | number }> = [
     { key: 'mttr', label: 'T0-T3 故障与 MTTR', badge: downtimes.length },

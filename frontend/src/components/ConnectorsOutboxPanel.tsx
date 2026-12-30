@@ -131,7 +131,7 @@ export default function ConnectorsOutboxPanel() {
                 <td style={{ fontFamily: 'monospace', fontSize: 11.5 }}>{o.idempotency_key}</td>
                 <td>
                   <span className={`pill ${o.status === 'delivered' ? 'ok' : o.status === 'dead_letter' ? 'danger' : 'warn'}`} style={{ fontSize: 10.5 }}>
-                    {o.status}
+                    {o.status === 'delivered' ? '已投递' : o.status === 'dead_letter' ? '死信待重试' : o.status === 'pending' ? '待投递' : o.status}
                   </span>
                 </td>
                 <td>{o.retry_count}</td>

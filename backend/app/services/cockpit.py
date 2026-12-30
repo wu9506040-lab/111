@@ -1430,7 +1430,7 @@ def _compute_cockpit_overview(
         "aps_14d_on_time_revenue": round(
             sum(
                 float(it.get("plan_qty") or 0.0) * float(sku_price_map.get(str(it.get("sku_id") or ""), avg_price))
-                for it in (active_aps.get("items") or [])
+                for it in scoped_aps_items
                 if bool(it.get("on_time", False))
             ),
             1,
@@ -1438,7 +1438,7 @@ def _compute_cockpit_overview(
         "aps_14d_total_revenue": round(
             sum(
                 float(it.get("plan_qty") or 0.0) * float(sku_price_map.get(str(it.get("sku_id") or ""), avg_price))
-                for it in (active_aps.get("items") or [])
+                for it in scoped_aps_items
             ),
             1,
         ),

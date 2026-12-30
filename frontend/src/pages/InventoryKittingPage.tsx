@@ -726,7 +726,7 @@ export default function InventoryKittingPage() {
               {kittingRate == null ? '—' : `${fmtNum(kittingRate, 1)}%`}
             </TraceNumber>
           </div>
-          <div className="v136-kpi-sub">完全齐套 {fullKittedJobs.length} · 部分齐套 {partialJobs.length} · 缺料 {shortageJobs.length} / 共 {jobs.length} 笔</div>
+          <div className="v136-kpi-sub">完全齐套 {fullKittedJobs.length} · 部分齐套 {partialJobs.length} · 缺料 {shortageJobs.length}{jobs.length > fullKittedJobs.length + partialJobs.length + shortageJobs.length ? ` · 质检隔离 ${jobs.length - fullKittedJobs.length - partialJobs.length - shortageJobs.length}` : ''} / 共 {jobs.length} 笔</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">缺料工单 / 真实缺料原料</div>
@@ -1014,7 +1014,7 @@ export default function InventoryKittingPage() {
                         <td>{l.item_name || l.material_name || l.sku_name || l.item_code || '待检物料'}</td>
                         <td className="num tnum">{fmtNum(l.quarantine_qty ?? l.qty ?? l.quarantined_qty ?? 0)} {l.unit || ''}</td>
                         <td>
-                          <span className={`v136-status ${isQuar ? 'is-risk' : 'is-ok'}`}>{l.status}</span>
+                          <span className={`v136-status ${isQuar ? 'is-risk' : 'is-ok'}`}>{isQuar ? '质检隔离中' : String(l.status || '').toUpperCase().includes('RELEASE') ? '已复检放行' : String(l.status || '').toUpperCase().includes('SCRAP') ? '已判废' : l.status}</span>
                         </td>
                         <td style={{ fontSize: 11.5, color: '#475569' }}>{l.defect_reason || l.reason || '质检复检中'}</td>
                         <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>

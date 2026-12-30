@@ -210,7 +210,7 @@ def parse_urgent_order_payload(
     due_date = (base_d + timedelta(days=4)).isoformat()
 
     m_iso = re.search(r"(202\d[-/.]\d{1,2}[-/.]\d{1,2})", text)
-    m_cn = re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", text)
+    m_cn = re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*(?:[日号]|(?=[前交付截止\s，。,.]|$))", text)
     m_days = re.search(r"(\d+)\s*天(?:内|后)", text)
     if m_iso:
         parts = re.split(r"[-/.]", m_iso.group(1))

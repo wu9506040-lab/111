@@ -290,7 +290,12 @@ return (
             const scopedRows = rows.map(scopedRowOf);
             const sumScoped = (fn: (s: ReturnType<typeof scopedRowOf>) => number) => scopedRows.reduce((a, s) => a + fn(s), 0);
             const cons = sumScoped((s) => s.cons);
-            const apsQ = rows.reduce((a, r) => a + Number(r.aps_scheduled_qty ?? 0), 0);
+            const apsQ = rows.reduce((a, r) => {
+              if (!selectedNode || selectedNode.level === 'root') return a + Number(r.aps_scheduled_qty ?? 0);
+              if (selectedNode.level === 'category') return a + Number(effectiveBoard.aps_feedback_by_cat?.[selectedNode.label]?.[r.week_start] ?? 0);
+              const sid = skuOfNode(selectedNode.id);
+              return a + Number(effectiveBoard.aps_feedback_by_sku?.[sid]?.[r.week_start] ?? 0) * nodeRatio;
+            }, 0);
             const gap = zeroSafe(Math.round(apsQ - cons));
             const pct = cons > 0 ? Math.min(100, Number(((apsQ / cons) * 100).toFixed(1))) : 100;
             return {

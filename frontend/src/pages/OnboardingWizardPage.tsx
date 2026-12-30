@@ -65,15 +65,15 @@ const STEP_TITLES = [
 
 export default function OnboardingWizardPage() {
   const navigate = useNavigate();
-  const { pushToast, refreshAll } = useAppContext();
+  const { pushToast, refreshAll, platformCaps } = useAppContext();
   const [step, setStep] = useState(1);
   const [busy, setBusy] = useState(false);
 
   const [enterpriseName, setEnterpriseName] = useState('');
   const defaultAsOf = useAsOfDate();
   const [asOfDate, setAsOfDate] = useState(defaultAsOf);
-  const [packId, setPackId] = useState('discrete_mfg');
-  const [baseUom, setBaseUom] = useState('件');
+  const [packId, setPackId] = useState(() => platformCaps?.active_pack_id || 'discrete_mfg');
+  const [baseUom, setBaseUom] = useState(() => platformCaps?.uom?.base_uom || '件');
   const [cipMinutes, setCipMinutes] = useState(0);
   const [otCapH, setOtCapH] = useState(2);
   const [autonomyMode, setAutonomyMode] = useState('exception_auto');
@@ -270,20 +270,16 @@ export default function OnboardingWizardPage() {
         {step === 1 && (
           <div style={{ display: 'grid', gap: 12 }}>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 180px 180px 120px', gap: 10 }}>
-              <input className="input" placeholder="企业名称" value={enterpriseName} onChange={(e) => setEnterpriseName(e.target.value)} />
-              <input className="input" type="date" value={asOfDate} onChange={(e) => setAsOfDate(e.target.value)} />
-              <select className="input" value={packId} onChange={(e) => setPackId(e.target.value)}>
+              <label style={{ fontSize: 12, color: '#475569' }}>企业名称<input className="input" style={{ width: '100%', marginTop: 3 }} placeholder="如：宏源精密五金" value={enterpriseName} onChange={(e) => setEnterpriseName(e.target.value)} /></label>
+              <label style={{ fontSize: 12, color: '#475569' }}>计划基准日<input className="input" style={{ width: '100%', marginTop: 3 }} type="date" value={asOfDate} onChange={(e) => setAsOfDate(e.target.value)} /></label>
+              <label style={{ fontSize: 12, color: '#475569' }}>行业模板<select className="input" style={{ width: '100%', marginTop: 3 }} value={packId} onChange={(e) => setPackId(e.target.value)}>
                 {packs.length > 0 ? packs.map((p) => (
                   <option key={p.pack_id} value={p.pack_id}>{p.short_label}</option>
                 )) : (
-                  <>
-                    <option value="discrete_mfg">离散制造</option>
-                    <option value="fmcg_food">食品快消</option>
-                    <option value="process_chem">流程化工</option>
-                  </>
+                  <><option value="discrete_mfg">离散制造</option><option value="fmcg_food">食品快消</option><option value="process_chem">流程化工</option></>
                 )}
-              </select>
-              <input className="input" placeholder="基准单位" value={baseUom} onChange={(e) => setBaseUom(e.target.value)} />
+              </select></label>
+              <label style={{ fontSize: 12, color: '#475569' }}>基准单位<input className="input" style={{ width: '100%', marginTop: 3 }} placeholder="件 / 箱" value={baseUom} onChange={(e) => setBaseUom(e.target.value)} /></label>
             </div>
             <textarea
               className="input"

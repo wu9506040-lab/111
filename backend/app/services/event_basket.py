@@ -187,22 +187,19 @@ def _extract_line(text: str, conn: Any = None) -> tuple[str, bool]:
 
 
 def _extract_relative_date(text: str, base_d: date) -> tuple[date, str]:
-    """v12.8: 完整中文相对时间解析（现在/今天/明天/后天/本周X/周X/下周X/M月D日）。"""
-    mdate = re.search(r"(\d{1,2})[月/\-](\d{1,2})", text)
+    """v12.8: 完整中文相对时间解析（YYYY-MM-DD / M月D日 / 现在 / 今天 / 明天 / 后天 / 本周X / 下周X）。"""
+    m_full = re.search(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", text)
+    if m_full:
+        try: return date(int(m_full.group(1)), int(m_full.group(2)), int(m_full.group(3))), "指定日期"
+        except ValueError as _exc: _LOG.debug("ignored full date in event_basket.py: %s", _exc)
+    mdate = re.search(r"(?<!\d)(\d{1,2})[月/\-](\d{1,2})(?!\d)", text)
     if mdate:
-        try:
-            d = date(base_d.year, int(mdate.group(1)), int(mdate.group(2)))
-            return d, "指定日期"
-        except ValueError as _exc:
-            _LOG.debug("ignored non-fatal error in services/event_basket.py:194: %s", _exc)
-    if re.search(r"(现在|此刻|刚刚|马上|立刻|今天|今日|当前|突发|刚刚坏|刚坏)", text):
-        return base_d, "今日(D1)"
-    if re.search(r"(大后天)", text):
-        return base_d + timedelta(days=3), "大后天(D4)"
-    if re.search(r"(后天)", text):
-        return base_d + timedelta(days=2), "后天(D3)"
-    if re.search(r"(明天|明日)", text):
-        return base_d + timedelta(days=1), "明天(D2)"
+        try: return date(base_d.year, int(mdate.group(1)), int(mdate.group(2))), "指定日期"
+        except ValueError as _exc: _LOG.debug("ignored non-fatal error in services/event_basket.py:194: %s", _exc)
+    if re.search(r"(现在|此刻|刚刚|马上|立刻|今天|今日|当前|突发|刚刚坏|刚坏)", text): return base_d, "今日(D1)"
+    if re.search(r"(大后天)", text): return base_d + timedelta(days=3), "大后天(D4)"
+    if re.search(r"(后天)", text): return base_d + timedelta(days=2), "后天(D3)"
+    if re.search(r"(明天|明日)", text): return base_d + timedelta(days=1), "明天(D2)"
     wk_map = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
     mw_next = re.search(r"下(?:周|星期)([一二三四五六日天])", text)
     if mw_next:
@@ -651,7 +648,7 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
 
     # 4) 需求 / 天气 / 促销类
     demand_kw = re.search(
-        r"(订单|急单|加单|补货|经销商|客户|渠道|大促|促销|活动|直播|年货|春节|中秋|国庆|需求|销量|卖不动|滞销|砍单|退货|下滑|减少|增加|增长|上涨|涨|跌|飙升|多|少|超出|超预期|断货|竞品|降价|天气|气温|降温|寒潮|高温|下雨|暴雨|大雨|台风|冷空气|下雪|热浪|酷暑|消费者|门店|商超|团购|礼盒|旺|爆单|回暖|疲软|遇冷|难卖|抢购|缺货|到店|客流)",
+        r"(订单|急单|插单|加单|补货|经销商|客户|渠道|大促|促销|活动|直播|年货|春节|中秋|国庆|需求|销量|卖不动|滞销|砍单|退货|下滑|减少|增加|增长|上涨|涨|跌|飙升|多|少|超出|超预期|断货|竞品|降价|天气|气温|降温|寒潮|高温|下雨|暴雨|大雨|台风|冷空气|下雪|热浪|酷暑|消费者|门店|商超|团购|礼盒|旺|爆单|回暖|疲软|遇冷|难卖|抢购|缺货|到店|客流)",
         t,
     )
     if demand_kw:
@@ -711,7 +708,7 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
         if "降温" in t and not re.search(r"(跌|下降|下滑|减少|卖不动|滞销|砍单|遇冷|疲软|难卖|少)", t):
             neg = False
         pos = bool(
-            re.search(r"(急单|加单|补货|增加|增长|上涨|涨|多出|超出|超预期|大促|促销|活动|旺|热销|爆单|抢购|回暖|提升|加量|翻倍|上升|增多|向好|紧张)", t)
+            re.search(r"(急单|插单|加单|补货|增加|增长|上涨|涨|多出|超出|超预期|大促|促销|活动|旺|热销|爆单|抢购|回暖|提升|加量|翻倍|上升|增多|向好|紧张)", t)
         )
         if competitor_threat:
             neg = True
@@ -730,7 +727,7 @@ def parse_manual_input(conn: Any, text: str, *, factory: str = "all") -> dict[st
             elif neg and not pos:
                 pct = -10.0
             elif pos:
-                pct = 15.0 if re.search(r"(急单|加单|大促|爆单|抢购)", t) else 10.0
+                pct = 15.0 if re.search(r"(急单|插单|加单|大促|爆单|抢购)", t) else 10.0
             else:
                 pct = 10.0
         # 若写下“卖不动/砍单”等明确负向词，强制为负

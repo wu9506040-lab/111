@@ -13,7 +13,7 @@ from typing import Any
 
 _LOG = logging.getLogger(__name__)
 
-from backend.app.services.food_factory_seed import DEFAULT_ROUTING_OPS  # noqa: F401
+DEFAULT_ROUTING_OPS: list[tuple[Any, ...]] = []
 
 DEFAULT_ASYM_CHANGEOVERS: list[tuple[str, str, str, float, int, str]] = [
     ("ALL", "常规", "坚果", 15.0, 0, "常规切坚果仅做常规清线"),
@@ -79,7 +79,13 @@ def ensure_routing_and_matrix_seeded(conn: sqlite3.Connection, *, force_demo_see
                 notes=notes,
             )
 
-def classify_sku_tag(sku_name: str, category: str = "", pack_id: str = "fmcg_food") -> str:
+def classify_sku_tag(
+    sku_name: str,
+    category: str = "",
+    pack_id: str = "fmcg_food",
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> str:
     txt = f"{sku_name} {category}"
     pid = str(pack_id or "fmcg_food").strip().lower()
     if pid == "discrete_mfg":
@@ -90,10 +96,11 @@ def classify_sku_tag(sku_name: str, category: str = "", pack_id: str = "fmcg_foo
         if any(k in txt for k in ("深色", "黑", "红", "蓝", "色母", "高粘")):
             return "深色"
         return "浅色"
-    if any(k in txt for k in ("坚果", "花生", "杏仁", "核桃")):
-        return "坚果"
-    if any(k in txt for k in ("乳", "奶", "酸奶")):
-        return "乳制品"
+    from backend.app.core import industry_packs as _ip_cp
+    groups = _ip_cp.get_sensitive_attr_groups(conn)
+    for gname, kws in groups.items():
+        if any(k in txt for k in kws):
+            return gname
     if any(k in txt for k in ("可可", "巧克力", "黑芝麻")):
         return "深色"
     return "常规"

@@ -29,8 +29,7 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 
 def _factory_region(loc: str, fcode: str) -> str:
     txt = f"{loc} {fcode}"
-    from backend.app.services.food_factory_seed import DEFAULT_ENTERPRISE_PROFILE as _ep
-    if any(k in txt for k in _ep["east_china_factory_tokens"]):
+    if any(k in txt for k in ("苏州", "上海", "杭州", "南京", "嘉兴", "华东")):
         return "华东"
     if any(k in txt for k in ("天津", "北京", "河北", "华北", "TJ")):
         return "华北"

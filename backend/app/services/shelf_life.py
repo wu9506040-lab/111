@@ -83,7 +83,9 @@ CHANNEL_SHELF_LIFE_THRESHOLDS: dict[str, tuple[float, str]] = {
     "临期折扣": (0.15, "临期折扣渠道底线15%余期"),
 }
 
-from backend.app.services.food_factory_seed import DEFAULT_SKU_TOTAL_SHELF_LIFE_DAYS as SKU_TOTAL_SHELF_LIFE_DAYS  # noqa: F401
+SKU_TOTAL_SHELF_LIFE_DAYS: dict[str, int] = {
+    str(k): int(v) for k, v in (_load_food_pack_defaults().get("sku_shelf_life_overrides") or {}).items()
+}
 
 
 DEFAULT_CHANNEL_SHELF_LIFE_RULES: tuple[tuple[str, str, float, float, str], ...] = (

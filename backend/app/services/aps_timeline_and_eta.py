@@ -45,10 +45,9 @@ def _load_sku_allowed_lines(conn: sqlite3.Connection, lines_by_code: dict[str, d
         routing_map = {}
 
     out: dict[str, list[str]] = {}
-    from backend.app.services.food_factory_seed import DEFAULT_CORE_LINE_CODES as _core_lines
     extra_backup_lines = [
         code for code, info in lines_by_code.items()
-        if str(info.get("category") or "") in ("通用", "备用") or str(code) not in _core_lines
+        if str(info.get("category") or "") in ("通用", "备用")
     ]
     for sku_id, ml in main_line.items():
         allowed: list[str] = []

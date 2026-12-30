@@ -1416,10 +1416,7 @@ def _get_aps_overview_uncached(
         _sku_price_map: dict[str, float] = {}
         for _sr in conn.execute("SELECT sku_id, category, unit_price FROM skus").fetchall():
             _p = float(_sr["unit_price"] or 0.0)
-            if _p <= 0:
-                from backend.app.services.food_factory_seed import FOOD_PREMIUM_CATEGORY_TOKEN as _prem_tok
-                _p = 148.0 if _prem_tok in str(_sr["category"] or "") else 68.0
-            _sku_price_map[str(_sr["sku_id"])] = round(_p, 2)
+            _sku_price_map[str(_sr["sku_id"])] = round(_p if _p > 0 else 68.0, 2)
 
         for _it in (active_plan.get("items") or []):
             _mid_key = str(_it.get("mo_id") or "")

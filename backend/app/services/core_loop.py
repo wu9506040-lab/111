@@ -1256,7 +1256,7 @@ def receipt_finished_goods(
     *,
     mo_id: str,
     qty: float,
-    warehouse_code: str = "WH-DG",
+    warehouse_code: str = "",
     production_date: str | None = None,
     auto_release: bool = False,
     operator: str = "仓库管理员",

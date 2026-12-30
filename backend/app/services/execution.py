@@ -390,8 +390,9 @@ def submit_work_order_report(
             if ex_lot:
                 inventory_repo.adjust_inventory_lot_qty(conn, rep_lot_id, delta_good, updated_at=ts_r, clamp_zero=False)
             else:
+                from backend.app.db.repositories import master_repo
                 wh_row = conn.execute("SELECT warehouse_code FROM warehouse_sku_stock WHERE sku_id = ? ORDER BY on_hand DESC LIMIT 1", (sku_id,)).fetchone()
-                wh_c = str(wh_row["warehouse_code"]) if wh_row else "WH-DG-01"
+                wh_c = str(wh_row["warehouse_code"]) if wh_row else master_repo.get_default_warehouse_code(conn)
                 sl_row = conn.execute("SELECT shelf_life_days FROM skus WHERE sku_id = ?", (sku_id,)).fetchone()
                 sl_d = max(30, int((sl_row["shelf_life_days"] if sl_row else 180) or 180))
                 inventory_repo.insert_inventory_lot_filtered(

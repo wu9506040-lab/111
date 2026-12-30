@@ -76,6 +76,22 @@ _EMPTY_DB_FALLBACK_FACTORY = "DG"
 _EMPTY_DB_FALLBACK_SKU_ID = "SKU-1002"
 _EMPTY_DB_FALLBACK_SKU_NAME = "酥心糖礼盒 500g"
 _EMPTY_DB_FALLBACK_LINE = "L4"
+_EMPTY_DB_FALLBACK_WAREHOUSE = "WH-MAIN"
+
+
+def get_default_warehouse_code(conn: Any | None = None, *, preferred: str = "") -> str:
+    """动态解析默认仓库编码：入参 -> 仓库主数据 -> 空库兜底。"""
+    from backend.app.db.adapter import safe_execute_optional
+
+    pref = str(preferred or "").strip()
+    if pref and pref.lower() != "all":
+        return pref
+    if conn is not None:
+        cur = safe_execute_optional(conn, "SELECT warehouse_code FROM warehouses ORDER BY warehouse_code LIMIT 1")
+        row = cur.fetchone() if cur is not None else None
+        if row and row["warehouse_code"]:
+            return str(row["warehouse_code"])
+    return _EMPTY_DB_FALLBACK_WAREHOUSE
 
 
 def get_default_factory_code(conn: Any | None = None, *, preferred: str = "") -> str:

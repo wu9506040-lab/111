@@ -122,10 +122,18 @@ def load_alt_bom_rules(conn: Any) -> dict[str, dict[str, Any]]:
         for r in ma_rows:
             mid = str(r["material_id"])
             cost_pct = float(r["cost_delta_pct"] or 0.0)
+            base_cost = 0.0
+            try:
+                crow = conn.execute("SELECT unit_cost FROM materials WHERE material_id = ?", (mid,)).fetchone()
+                if crow and crow["unit_cost"] is not None:
+                    base_cost = float(crow["unit_cost"] or 0.0)
+            except Exception as _exc:
+                logger.debug("materials.unit_cost lookup skipped for %s: %s", mid, _exc)
+            delta_yuan = round(max(0.0, base_cost * cost_pct / 100.0), 2) if base_cost > 0 else round(max(0.0, cost_pct) * 0.1, 2)
             rules[mid] = {
                 "alt_material_id": str(r["alt_material_id"]),
                 "alt_material_name": str(r["alt_material_name"]),
-                "unit_cost_delta_yuan": round(max(0.0, cost_pct) * 0.1, 2),
+                "unit_cost_delta_yuan": delta_yuan,
                 "lead_time_days": 1,
                 "quality_note": f"已审批替代料（可用 {float(r['available_qty'] or 0):.1f} {str(r['unit'] or '')}）",
                 "available_qty": float(r["available_qty"] or 0.0),

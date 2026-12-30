@@ -1561,7 +1561,9 @@ def split_consensus(
         if idx == len(items) - 1:
             target = round(total - allocated, 1)
         allocated = round(allocated + target, 1)
-        shares = wh_by_sku.get(sid) or [{"warehouse_code": "WH-DG", "warehouse_name": "华南东莞成品仓", "share": 1.0}]
+        from backend.app.db.repositories import master_repo as _mr_cons
+        _def_wh = _mr_cons.get_default_warehouse_code(conn)
+        shares = wh_by_sku.get(sid) or [{"warehouse_code": _def_wh, "warehouse_name": _def_wh, "share": 1.0}]
         remain = target
         for j, wh in enumerate(shares):
             child_key = f"{sid}@{wh['warehouse_code']}"

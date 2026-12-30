@@ -166,6 +166,40 @@ def get_active_pack(conn: sqlite3.Connection) -> dict[str, Any]:
     return next(iter(all_packs.values()))
 
 
+def get_sensitive_attr_groups(conn: sqlite3.Connection | None = None) -> dict[str, list[str]]:
+    """从当前行业包读取敏感属性分组词典（食品叫过敏原，离散叫高静电/无铅，化工叫深色/危化）。"""
+    pack = get_active_pack(conn) if conn is not None else INDUSTRY_PACKS.get("fmcg_food", {})
+    raw = pack.get("sensitive_attr_groups") if isinstance(pack, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(k): [str(tok) for tok in v if str(tok).strip()]
+        for k, v in raw.items()
+        if str(k).strip() and isinstance(v, list)
+    }
+
+
+def get_sensitive_attr_keywords(conn: sqlite3.Connection | None = None) -> tuple[str, ...]:
+    """返回当前行业包敏感属性关键词扁平元组（去重保序）。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for kws in get_sensitive_attr_groups(conn).values():
+        for tok in kws:
+            if tok not in seen:
+                seen.add(tok)
+                out.append(tok)
+    return tuple(out)
+
+
+def get_deep_clean_keywords(conn: sqlite3.Connection | None = None) -> tuple[str, ...]:
+    """返回当前行业包触发深度换型/清洗的关键词元组。"""
+    pack = get_active_pack(conn) if conn is not None else INDUSTRY_PACKS.get("fmcg_food", {})
+    raw = pack.get("deep_clean_keywords") if isinstance(pack, dict) else None
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(tok) for tok in raw if str(tok).strip())
+
+
 def get_platform_capabilities(conn: sqlite3.Connection) -> dict[str, Any]:
     """返回当前生效的行业包、全部 10 项能力开关、计量单位配置、术语词典与可选行业包列表。"""
     all_packs = get_all_packs(conn)

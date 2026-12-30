@@ -405,25 +405,21 @@ def adopt_sop_advice(conn: sqlite3.Connection, advice_id: str, *, actor: str = "
 
 
 def _sku_econ_map(conn: sqlite3.Connection) -> dict[str, tuple[float, float]]:
-    """读取 SKU 单价与单位成本（与经营总览同源，缺列时给食品饮料合理默认值）。"""
+    """读取 SKU 单价与单位成本（与经营总览同源，缺值时按库内有效均价兜底，无数据回退 68.0）。"""
     cols = set(__import__("backend.app.db.adapter", fromlist=["table_columns"]).table_columns(conn, "skus"))
     has_price = "unit_price" in cols and "unit_cost" in cols
     out: dict[str, tuple[float, float]] = {}
     if has_price:
-        for r in conn.execute("SELECT sku_id, category, unit_price, unit_cost FROM skus").fetchall():
-            p = float(r["unit_price"] or 0.0)
-            c = float(r["unit_cost"] or 0.0)
-            if p <= 0:
-                from backend.app.services.food_factory_seed import FOOD_PREMIUM_CATEGORY_TOKEN as _prem_tok
-                p = 148.0 if _prem_tok in str(r["category"]) else 68.0
-            if c <= 0:
-                c = round(p * 0.62, 2)
+        rows = conn.execute("SELECT sku_id, category, unit_price, unit_cost FROM skus").fetchall()
+        valid_p = [float(r["unit_price"]) for r in rows if float(r["unit_price"] or 0.0) > 0]
+        avg_p = round(sum(valid_p) / len(valid_p), 2) if valid_p else 68.0
+        for r in rows:
+            p = float(r["unit_price"] or 0.0) or avg_p
+            c = float(r["unit_cost"] or 0.0) or round(p * 0.62, 2)
             out[str(r["sku_id"])] = (p, c)
     else:
-        from backend.app.services.food_factory_seed import FOOD_PREMIUM_CATEGORY_TOKEN as _prem_tok
-        for r in conn.execute("SELECT sku_id, category FROM skus").fetchall():
-            p = 148.0 if _prem_tok in str(r["category"]) else 68.0
-            out[str(r["sku_id"])] = (p, round(p * 0.62, 2))
+        for r in conn.execute("SELECT sku_id FROM skus").fetchall():
+            out[str(r["sku_id"])] = (68.0, round(68.0 * 0.62, 2))
     return out
 
 

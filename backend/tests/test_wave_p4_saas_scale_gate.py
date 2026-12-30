@@ -216,14 +216,32 @@ def test_wave_p4_http_rbac_and_api_integration() -> None:
 def test_wave_p4_zero_food_seed_imports_in_core_services() -> None:
     forbidden = "food_factory" + "_seed"
     for rel in (
+        "backend/app/services/aps.py",
         "backend/app/services/aps_solver.py",
+        "backend/app/services/aps_cpsat.py",
+        "backend/app/services/aps_timeline_and_eta.py",
         "backend/app/services/sandbox_engine.py",
         "backend/app/services/feature_registry.py",
         "backend/app/services/aps_pegging.py",
         "backend/app/services/alt_bom.py",
+        "backend/app/services/sop.py",
+        "backend/app/services/shelf_life.py",
+        "backend/app/services/network_cost_optimizer.py",
     ):
         text = (_REPO_ROOT / rel).read_text(encoding="utf-8")
         assert forbidden not in text, f"{rel} still references {forbidden}"
+
+
+def test_wave_p4_sensitive_attr_taxonomy_isolated_per_pack() -> None:
+    from backend.app.core import industry_packs
+
+    food_kws = set(industry_packs.INDUSTRY_PACKS["fmcg_food"]["deep_clean_keywords"])
+    disc_kws = set(industry_packs.INDUSTRY_PACKS["discrete_mfg"]["deep_clean_keywords"])
+    chem_kws = set(industry_packs.INDUSTRY_PACKS["process_chem"]["deep_clean_keywords"])
+    assert "花生" in food_kws
+    for tok in ("坚果", "花生", "乳酸菌", "奶", "芝士", "蛋"):
+        assert tok not in disc_kws
+        assert tok not in chem_kws
 
 
 def test_wave_p4_blank_tenant_has_full_p1_to_p4_schema(tmp_path: Path) -> None:

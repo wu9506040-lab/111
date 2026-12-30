@@ -188,7 +188,7 @@ def receipt_finished_goods(
     *,
     mo_id: str,
     qty: float,
-    warehouse_code: str = "WH-DG",
+    warehouse_code: str = "",
     production_date: str | None = None,
     auto_release: bool = False,
     operator: str = "仓库管理员",
@@ -224,7 +224,8 @@ def receipt_finished_goods(
     except ValueError as exc:
         raise ValueError(f"生产日期非法：{production_date}") from exc
     exp_date = (pdate + timedelta(days=shelf_days)).isoformat()
-    wh = (warehouse_code or "WH-DG").strip().upper()
+    from backend.app.db.repositories import master_repo as _mr_cl
+    wh = _mr_cl.get_default_warehouse_code(conn, preferred=warehouse_code).strip().upper()
     wh_row = conn.execute("SELECT * FROM warehouses WHERE warehouse_code = ?", (wh,)).fetchone()
     if wh_row is None:
         raise ValueError(f"未知仓库：{wh}")
@@ -923,7 +924,8 @@ def import_receipts_bulk(conn: sqlite3.Connection, content: bytes, filename: str
         mo = str(r.get("mo_id") or r.get("工单号") or "").strip()
         try:
             qty = float(str(r.get("qty") or r.get("入库数量") or 0).replace(",", ""))
-            wh = str(r.get("warehouse_code") or r.get("仓库") or "WH-DG").strip()
+            from backend.app.db.repositories import master_repo as _mr_cl2
+            wh = str(r.get("warehouse_code") or r.get("仓库") or _mr_cl2.get_default_warehouse_code(conn)).strip()
             pdate = str(r.get("production_date") or r.get("生产日期") or "").strip() or None
             auto_rel = str(r.get("auto_release") or r.get("自动放行") or "").strip().lower() in ("1", "true", "是", "yes")
             res = receipt_finished_goods(conn, mo_id=mo, qty=qty, warehouse_code=wh, production_date=pdate, auto_release=auto_rel, operator=actor, deps=deps)

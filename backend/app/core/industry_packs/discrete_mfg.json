@@ -7,6 +7,11 @@
   "has_shelf_life": false,
   "default_demand_mode": "mto_rolling_forecast",
   "default_stage_label": "总装/包装",
+  "sensitive_attr_groups": {
+    "高静电敏感": ["IC", "芯片", "BGA", "模组"],
+    "无铅高温": ["无铅", "RoHS", "SMT"]
+  },
+  "deep_clean_keywords": ["无铅", "高精密", "BGA"],
   "intel_categories": ["全部", "原料价格", "海运物流", "政策监管", "交付旺季", "竞品动态", "行业动态"],
   "default_uom": {
     "base_uom": "件",

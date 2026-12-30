@@ -24,11 +24,11 @@ from typing import Any
 from backend.app.db.cache import bump_write_version
 from backend.app.db.connection import append_audit, now_iso
 
-_ALLERGEN_RE = re.compile(r"(坚果|核桃|杏仁|腰果|开心果|花生|乳|奶|芝士|蛋)")
-
-
-def _has_allergen(sku_name: str, category: str = "") -> bool:
-    return bool(_ALLERGEN_RE.search(f"{sku_name} {category}"))
+def _has_allergen(sku_name: str, category: str = "", *, keywords: tuple[str, ...] = ()) -> bool:
+    if not keywords:
+        return False
+    txt = f"{sku_name} {category}"
+    return any(tok in txt for tok in keywords)
 
 
 from backend.app.core.utils import load_policy_dict as _load_policy
@@ -49,6 +49,7 @@ def evaluate_smart_batching(
     caps = industry_packs.get_platform_capabilities(conn)
     uom = str((caps.get("uom") or {}).get("base_uom") or "箱")
     is_food_pack = str(caps.get("active_pack_id") or "fmcg_food") == "fmcg_food"
+    sensitive_kws = industry_packs.get_sensitive_attr_keywords(conn)
     pol = _load_policy(conn)
     en_split = bool(pol.get("enable_dynamic_lot_split", True))
     en_absorb = bool(pol.get("enable_green_buffer_absorption", True))
@@ -210,7 +211,7 @@ def evaluate_smart_batching(
             if d_off > max(horizon_days, 14):
                 continue
             bucket_idx = max(0, d_off // 2)
-            allg = (1 if _has_allergen(str(wo.get("sku_name") or ""), cat) else 0) if is_food_pack else 0
+            allg = 1 if _has_allergen(str(wo.get("sku_name") or ""), cat, keywords=sensitive_kws) else 0
             buckets[(pcode, bucket_idx, allg)].append(wo)
 
         camp_idx = 0

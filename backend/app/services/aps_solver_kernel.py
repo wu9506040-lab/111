@@ -130,7 +130,8 @@ def _solve_single_plan(
 
     use_cip = _op_enabled("op_allergen_cip", False) if ops else False
     cip_params = _op_params("op_allergen_cip")
-    cip_keywords = [str(k) for k in (cip_params.get("keywords") or ["坚果", "花生", "乳", "奶", "杏仁", "核桃"]) if str(k).strip()]
+    from backend.app.core import industry_packs as _ip_sk
+    cip_keywords = [str(k) for k in (cip_params.get("keywords") or _ip_sk.get_sensitive_attr_keywords(conn)) if str(k).strip()]
     cip_push_end = bool(cip_params.get("push_to_end", True))
     cip_duration_min = float(cip_params.get("cip_duration_min", 45.0))
     cip_force_entry = bool(cip_params.get("cip_on_allergen_switch", False))
@@ -433,7 +434,7 @@ def _solve_single_plan(
             if p_sku is None or p_sku == str(job_obj["sku_id"]):
                 return 0.0, ""
             setup_min = _resolve_setup_minutes(linfo, setup_matrix, p_cat, cur_cat_v)
-            food_cip_kws = tuple(cip_params.get("deep_cip_keywords") or ("乳酸菌", "巧克力", "坚果", "可可"))
+            food_cip_kws = tuple(cip_params.get("deep_cip_keywords") or _ip_sk.get_deep_clean_keywords(conn))
             food_cip_hit = horizon_days >= 14 and (
                 any(k in (p_name or "") for k in food_cip_kws)
                 and not any(k in str(job_obj["sku_name"]) for k in food_cip_kws)

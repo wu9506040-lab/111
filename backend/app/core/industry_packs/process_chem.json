@@ -7,6 +7,11 @@
   "has_shelf_life": true,
   "default_demand_mode": "mts_history",
   "default_stage_label": "分装/灌装",
+  "sensitive_attr_groups": {
+    "深色母粒": ["深色", "炭黑", "重色"],
+    "危化溶剂": ["溶剂", "酸", "碱"]
+  },
+  "deep_clean_keywords": ["深色", "炭黑", "危化", "强酸"],
   "intel_categories": ["全部", "原料价格", "危化物流", "环保政策", "检修旺季", "竞品动态", "行业动态"],
   "default_uom": {
     "base_uom": "吨",

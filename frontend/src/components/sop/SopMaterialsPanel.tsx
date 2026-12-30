@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { fmtNum } from '../../api/client';
 import { TermTip } from '../TermTip';
 import TraceNumber from '../TraceNumber';
@@ -206,8 +207,8 @@ export function SopMaterialsPanel({
         </div>
       </div>
 
-      {matOverrideTarget && (
-        <div className="modal-backdrop" onClick={onCloseOverride}>
+      {matOverrideTarget && createPortal(
+        <div className="modal-backdrop" style={{ zIndex: 'var(--z-modal, 1100)' }} onClick={onCloseOverride}>
           <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()} data-modal="material-override">
             <div className="modal-head">
               <div>
@@ -240,7 +241,8 @@ export function SopMaterialsPanel({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

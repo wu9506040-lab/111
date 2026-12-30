@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useState } from 'react';
 import { apiGet, fmtNum } from '../api/client';
 import { useTerminology, useUnitConfig } from '../store/AppContext';
@@ -81,7 +82,7 @@ export default function ExecutablePlanModal({ open, onClose, factory }: Props) {
   if (!open) return null;
   const exportUrl = `/api/v1/aps/executable-plan/export?factory=${encodeURIComponent(factory)}&horizon_days=14`;
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card v3-exec-plan-modal" style={{ maxWidth: 1380, width: '96vw', maxHeight: '92vh', display: 'flex', flexDirection: 'column' }} onClick={(e) => e.stopPropagation()} data-executable-plan-modal="1">
         <div className="modal-head">
@@ -169,6 +170,7 @@ export default function ExecutablePlanModal({ open, onClose, factory }: Props) {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

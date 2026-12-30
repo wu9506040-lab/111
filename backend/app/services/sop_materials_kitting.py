@@ -353,11 +353,16 @@ def generate_procurement_requisitions(
         order_qty = float(math.ceil(base_qty / moq) * moq) if base_qty > 0 else 0.0
         lead_days = int(m.get("lead_time_days") or 7)
         need_date = week_start if net_shortage > 0 else (week_start + timedelta(days=14))
-        latest_order_dt = need_date - timedelta(days=lead_days)
-        days_left = (latest_order_dt - today_d).days
+        raw_latest_order_dt = need_date - timedelta(days=lead_days)
+        days_left = (raw_latest_order_dt - today_d).days
+        latest_order_dt = max(today_d, raw_latest_order_dt)
         if days_left < 0 or float(m["plan_week_gap"]) > 0:
-            urgency = "紧急催料"
-            advice = f"已超最晚下单日 {abs(days_left)} 天，须立刻联系 {m['supplier']} 紧急插单或走加急物流"
+            urgency = "立即加急下单（已超前置期）" if days_left < 0 else "紧急催料"
+            advice = (
+                f"原定最晚下单日 {raw_latest_order_dt.isoformat()} 已超期 {abs(days_left)} 天，须立刻联系 {m['supplier']} 加急插单或走加急物流"
+                if days_left < 0
+                else f"本周存在直接缺口，须立刻联系 {m['supplier']} 紧急催料或走加急物流"
+            )
         elif days_left <= 3:
             urgency = "本周必下"
             advice = f"距最晚下单日仅剩 {days_left} 天，建议今日下发采购单"
@@ -385,12 +390,12 @@ def generate_procurement_requisitions(
             "advice": advice,
         })
 
-    urgency_rank = {"紧急催料": 0, "本周必下": 1, "常规请购": 2}
+    urgency_rank = {"立即加急下单（已超前置期）": 0, "紧急催料": 0, "本周必下": 1, "常规请购": 2}
     requisitions.sort(key=lambda x: (urgency_rank.get(x["urgency"], 9), -x["net_shortage"], x["material_id"]))
     return {
         "as_of_date": today_d.isoformat(),
         "total_requisitions": len(requisitions),
-        "urgent_count": sum(1 for x in requisitions if x["urgency"] == "紧急催料"),
+        "urgent_count": sum(1 for x in requisitions if x["urgency"] in ("紧急催料", "立即加急下单（已超前置期）")),
         "this_week_count": sum(1 for x in requisitions if x["urgency"] == "本周必下"),
         "items": requisitions,
     }

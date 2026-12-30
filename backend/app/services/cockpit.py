@@ -1221,11 +1221,13 @@ def _compute_cockpit_overview(
         )
     # P0-1: 接通 WP-05 运行时真值齐套核验（消除“9 种假缺料”口径打架）
     truth_summary: dict[str, Any] = {}
+    _kit_truth_wos: list[dict[str, Any]] = []
     try:
         from backend.app.services import inventory_truth as _inv_truth
 
         _kit_truth = _inv_truth.evaluate_wo_kitting(conn, factory=fac)
         truth_summary = dict(_kit_truth.get("summary") or {})
+        _kit_truth_wos = list(_kit_truth.get("work_orders") or _kit_truth.get("wo_results") or [])
     except Exception as exc:
         _LOG.warning("cockpit inventory_truth summary failed: %s", exc)
 
@@ -1234,29 +1236,61 @@ def _compute_cockpit_overview(
     _ts_true_short = int(truth_summary.get("true_shortage_count") or 0)
     _ts_in_transit = int(truth_summary.get("in_transit_covered_count") or 0)
     _ts_qms_cnt = int(truth_summary.get("qms_blocked_mo_count") or 0)
-    if material_gap_orders > 0 or _ts_qms_cnt > 0:
-        affected_qty = material_gap_units
+    _aps_active_items = list((aps_ov.get("active_plan") or {}).get("items") or [])
+    _shortage_mo_ids = {
+        str(it.get("mo_id") or "")
+        for it in _aps_active_items
+        if it.get("mo_id") and ("缺" in str(it.get("kitting_status") or "") or bool(it.get("shortage_material")))
+    }
+    _qms_mo_ids = {
+        str(it.get("mo_id") or "")
+        for it in _aps_active_items
+        if it.get("mo_id") and float(it.get("qms_quarantined_qty") or 0.0) > 0
+    }
+    for _wr in _kit_truth_wos:
+        _w_mo = str(_wr.get("mo_id") or "")
+        if _w_mo and (_wr.get("qms_blocked") or "隔离" in str(_wr.get("kitting_status") or "")):
+            _qms_mo_ids.add(_w_mo)
+    _blocked_mo_union = _shortage_mo_ids | _qms_mo_ids
+    _blocked_mo_count = max(len(_blocked_mo_union), material_gap_orders, _ts_qms_cnt)
+    if _blocked_mo_union:
+        _aps_item_by_mo = {str(it.get("mo_id") or ""): it for it in _aps_active_items if it.get("mo_id")}
+        _blocked_cash = 0.0
+        _blocked_qty = 0.0
+        for _mo in _blocked_mo_union:
+            _it = _aps_item_by_mo.get(_mo)
+            if _it:
+                _pq = float(_it.get("plan_qty") or 0.0)
+                _blocked_qty += _pq
+                _blocked_cash += float(_it.get("revenue_yuan") or 0.0) or (_pq * float(_it.get("unit_price") or avg_price))
+        _blocked_cash = round(_blocked_cash, 1) if _blocked_cash > 0 else round(material_gap_units * avg_price, 1)
+        _blocked_qty = _blocked_qty if _blocked_qty > 0 else material_gap_units
+    else:
+        _blocked_cash = round(material_gap_units * avg_price, 1)
+        _blocked_qty = material_gap_units
+    if _blocked_mo_count > 0:
+        affected_qty = _blocked_qty
         if truth_summary:
-            mat_title = f"{material_gap_orders} 张工单待解（真缺料 {_ts_true_short} 项 · 质检隔离 {_ts_qms_cnt} 单）"
+            mat_title = f"{_blocked_mo_count} 张工单待解（真缺料 {_ts_true_short} 项 · 质检隔离 {_ts_qms_cnt} 单）"
             mat_detail = (
                 f"在途已覆盖消除 {_ts_in_transit} 项假缺料；当前真缺料 {_ts_true_short} 项"
                 f"（首要 {scarce_name or '关键料'}）、质检隔离拦截 {_ts_qms_cnt} 单；"
                 f"建议催检放行隔离批次或启用替代料"
             )
         else:
-            mat_title = f"{material_gap_orders} 张工单缺料待排，影响 {affected_qty:,.0f} 箱产出"
+            mat_title = f"{_blocked_mo_count} 张工单缺料待排，影响 {affected_qty:,.0f} 箱产出"
             mat_detail = f"{shortage_mats} 种原料低于安全线（首要紧缺 {scarce_name or '关键原料'}），建议催料到货/启用替代料/放宽安全垫"
         alerts.append(
             {
                 "id": "ALT-MAT",
                 "category": "缺料/质检拦截",
-                "level": "高" if (material_gap_orders >= 3 or _ts_qms_cnt > 0) else "中",
+                "level": "高" if (_blocked_mo_count >= 3 or _ts_qms_cnt > 0) else "中",
                 "title": mat_title,
                 "detail": mat_detail,
                 "impact_profit": round(affected_qty * avg_margin, 1),
-                "impact_cash": round(affected_qty * avg_price, 1),
-                "impact_text": f"涉险销售金额 {_compact_money(affected_qty * avg_price)}",
-                "scenario": f"关键原料到货延迟或质检隔离，影响 {material_gap_orders} 张工单交付",
+                "impact_cash": _blocked_cash,
+                "impact_text": f"涉险销售金额 {_compact_money(_blocked_cash)}",
+                "scenario": f"关键原料到货延迟或质检隔离，影响 {_blocked_mo_count} 张工单交付",
                 "playbook_type": "material_shortage",
                 "focus_week": future_weeks[0] if future_weeks else "",
                 "target_route": "/inventory",
@@ -1282,10 +1316,10 @@ def _compute_cockpit_overview(
         alerts.append(
             {
                 "id": "ALT-INV",
-                "category": "库存积压/临期",
+                "category": "库存积压/物理临期",
                 "level": "中",
-                "title": f"滞销临期库存 {slow_qty:,.0f} 箱，占用资金 {_compact_money(slow_value)}",
-                "detail": "建议定向促销/特通渠道去化或跨仓调拨，并暂停对应补产（严禁反向加产扩班）",
+                "title": f"物理临期库存（≤1/3 效期）{slow_qty:,.0f} 箱，占用资金 {_compact_money(slow_value)}",
+                "detail": "按物理保质期 ≤1/3 核算（渠道拒收 ≤2/3 预警见库存齐套页）；建议定向促销/特通去化或跨仓调拨，并暂停对应补产",
                 "impact_profit": round(slow_value * 0.3, 1),
                 "impact_cash": round(slow_value, 1),
                 "impact_text": f"资金占用 {_compact_money(slow_value)}",

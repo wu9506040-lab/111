@@ -228,13 +228,20 @@ export function ApsWorkOrderDrawer({
         const tlIssues = selectedJob.check_issues || trafficMeta?.check_issues || [];
         const donors = trafficMeta?.donor_candidates ?? [];
         const curSkuRate = skuLineRates[`${selectedJob.sku_id}@${selectedJob.line_code}`]?.net_rate ?? selectedJob.net_rate ?? 60;
+        const bomLossShortCount = (selectedJob.bom_losses || []).filter((b) => Number(b.gap_qty || 0) > 0).length;
         const bomOkCount = bomEntries.filter((b) => b.status === '齐套').length;
-        const bomShortCount = bomEntries.filter((b) => b.status !== '齐套').length;
+        const bomShortCount = Math.max(
+          bomEntries.filter((b) => b.status !== '齐套').length,
+          bomLossShortCount,
+        );
+        const kitBadgeText = bomShortCount > 0 && bomEntries.length > 0 && bomOkCount === bomEntries.length
+          ? `缺${bomShortCount}`
+          : (bomEntries.length ? `${bomOkCount}/${bomEntries.length}` : (bomShortCount > 0 ? `缺${bomShortCount}` : undefined));
         const routeOps = selectedJob.route_operations ?? [];
         const pegging = selectedJob.pegging;
         const woTabs: { key: WoDrawerTab; label: string; badge?: string; alert?: boolean }[] = [
           { key: 'overview', label: '概览' },
-          { key: 'material', label: '物料与齐套', badge: bomEntries.length ? `${bomOkCount}/${bomEntries.length}` : undefined, alert: bomShortCount > 0 || selectedJob.kitting_status === '缺料' },
+          { key: 'material', label: '物料与齐套', badge: kitBadgeText, alert: bomShortCount > 0 || selectedJob.kitting_status === '缺料' },
           { key: 'process', label: '工艺与资源', badge: routeOps.length ? `${routeOps.length} 道` : undefined },
           { key: 'adjust', label: '调整与干预' },
         ];
@@ -297,7 +304,7 @@ export function ApsWorkOrderDrawer({
               <div className="v3-wo-hero-foot">
                 <span>{selectedJob.line_name}</span>
                 <span>{isFoodPack ? <>换线 / <TermTip term="CIP" label="CIP" /></> : changeoverShort} {fmtNum(selectedJob.setup_hours, 2)} h</span>
-                <span>齐套 {bomOkCount}/{bomEntries.length || '—'} 项</span>
+                <span>齐套 {kitBadgeText || '—'}</span>
                 <TraceNumber traceRef={`wo_schedule:${selectedJob.mo_id}:main`}>
                   <span>🔍 公式链</span>
                 </TraceNumber>
@@ -455,7 +462,7 @@ export function ApsWorkOrderDrawer({
                     <div className="v3-wo-summary-row">
                       <button type="button" className="v3-wo-sum-card" onClick={() => setWoTab('material')}>
                         <span>物料齐套</span>
-                        <strong className="tnum">{bomEntries.length ? `${bomOkCount} / ${bomEntries.length}` : '—'}</strong>
+                        <strong className="tnum">{kitBadgeText || '—'}</strong>
                         <small className={bomShortCount > 0 ? 'is-risk-txt' : 'is-ok-txt'}>{bomShortCount > 0 ? `${bomShortCount} 项缺料待处理` : '关键物料齐套'}</small>
                       </button>
                       <button type="button" className="v3-wo-sum-card" onClick={() => setWoTab('process')}>

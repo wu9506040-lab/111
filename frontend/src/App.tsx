@@ -1,4 +1,5 @@
-import { ReactNode, Suspense, lazy, useEffect, useState } from 'react';
+import { ReactNode, Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { apiGet, apiPost, subscribeNetActivity } from './api/client';
 import { BRAND } from './brand';
@@ -143,6 +144,9 @@ function ShellLayout() {
   const [intelOpen, setIntelOpen] = useState(false);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [userMenuPos, setUserMenuPos] = useState<{ top: number; right: number }>({ top: 48, right: 16 });
+  const userMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const userMenuPortalRef = useRef<HTMLDivElement | null>(null);
   const [showroomMode, setShowroomMode] = useState(() => {
     try { return sessionStorage.getItem('platform_showroom_mode') === '1'; } catch { return false; }
   });
@@ -260,6 +264,35 @@ function ShellLayout() {
     window.addEventListener('keydown', onEscapeClose, false);
     return () => window.removeEventListener('keydown', onEscapeClose, false);
   }, []);
+
+  useEffect(() => {
+    setUserMenuOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setUserMenuOpen(false);
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      const t = e.target as Node | null;
+      if (t && (userMenuBtnRef.current?.contains(t) || userMenuPortalRef.current?.contains(t))) return;
+      setUserMenuOpen(false);
+    };
+    const updatePos = () => {
+      const r = userMenuBtnRef.current?.getBoundingClientRect();
+      if (r) setUserMenuPos({ top: Math.round(r.bottom + 4), right: Math.max(8, Math.round(window.innerWidth - r.right)) });
+    };
+    updatePos();
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('resize', updatePos);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('resize', updatePos);
+    };
+  }, [userMenuOpen]);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -449,18 +482,27 @@ function ShellLayout() {
 
               <div className="w65-more-wrap">
                 <button
+                  ref={userMenuBtnRef}
                   type="button"
                   className="user-chip"
                   style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                   data-user-menu-btn="1"
                   aria-expanded={userMenuOpen}
-                  onClick={() => setUserMenuOpen((v) => !v)}
+                  onClick={() => {
+                    const r = userMenuBtnRef.current?.getBoundingClientRect();
+                    if (r) setUserMenuPos({ top: Math.round(r.bottom + 4), right: Math.max(8, Math.round(window.innerWidth - r.right)) });
+                    setUserMenuOpen((v) => !v);
+                  }}
                   title={`${currentUser.display_name} · ${currentUser.role}`}
                 >
                   {(currentUser?.display_name || currentUser?.role || currentUser?.username || '访客').split('（')[0]} ▾
                 </button>
-                {userMenuOpen && (
-                  <div className="w65-more-menu" onMouseLeave={() => setUserMenuOpen(false)}>
+                {userMenuOpen && createPortal(
+                  <div
+                    ref={userMenuPortalRef}
+                    className="w65-more-menu"
+                    style={{ position: 'fixed', top: userMenuPos.top, right: userMenuPos.right, zIndex: 1300 }}
+                  >
                     <div style={{ padding: '4px 8px', fontSize: 11, color: '#64748b', borderBottom: '1px solid #f1f5f9', marginBottom: 2 }}>
                       {currentUser.display_name} · {currentUser.role}
                     </div>
@@ -490,7 +532,8 @@ function ShellLayout() {
                     <button type="button" className="btn btn-xs btn-ghost" onClick={() => { setUserMenuOpen(false); setLoginOpen(true); }}>
                       {isAuthenticated ? '切换账号 / 登出' : '账号登录'}
                     </button>
-                  </div>
+                  </div>,
+                  document.body,
                 )}
               </div>
             </div>

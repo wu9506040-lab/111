@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { fmtNum } from '../../api/client';
 import type { SandboxComparison } from '../../store/AppContext';
 
@@ -78,7 +79,7 @@ export function GlobalSimModals({
           { label: '= 14 天排程净贡献（元）', f: fWb?.net_profit_yuan, s: sWb?.net_profit_yuan, sign: '=', bold: true },
         ];
         const ordRows = sWb?.order_breakdown || fWb?.order_breakdown || [];
-        return (
+        return createPortal(
           <div
             className="modal-backdrop"
             role="dialog"
@@ -192,7 +193,8 @@ export function GlobalSimModals({
                 </table>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body,
         );
       })()}
 

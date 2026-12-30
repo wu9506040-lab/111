@@ -186,16 +186,19 @@ def _evaluate_ops_on_clone(
     formal_bundle: tuple[dict[str, Any], dict[str, Any], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """在独立克隆快照上重放任意操作序列并通过真实求解器返回完整对比、逐单 Diff 与冲突告警。"""
-    formal_kpis, formal_aps_ov, _ = formal_bundle or _extract_kpis(live_conn, factory)
+    formal_kpis, formal_aps_ov, formal_demand_bd = formal_bundle or _extract_kpis(live_conn, factory)
     last_op_result: dict[str, Any] | None = None
     dialect = get_dialect(live_conn)
-
-    if dialect == "sqlite":
+    from backend.app.services.sandbox_fastpath import has_demand_op
+    demand_mutated = has_demand_op(ops_list)
+    if not ops_list:
+        sandbox_kpis, sb_aps_ov, sb_demand_bd = formal_kpis, formal_aps_ov, formal_demand_bd
+    elif dialect == "sqlite":
         mem_conn = _clone_to_memory(live_conn)
         try:
             for op in ops_list:
                 last_op_result = _execute_op(mem_conn, op["op_type"], op["payload"], factory, actor)
-            sandbox_kpis, sb_aps_ov, sb_demand_bd = _extract_kpis(mem_conn, factory)
+            sandbox_kpis, sb_aps_ov, sb_demand_bd = _extract_kpis(mem_conn, factory, cached_demand_bd=None if demand_mutated else formal_demand_bd)
         finally:
             mem_conn.close()
     else:
@@ -204,7 +207,7 @@ def _evaluate_ops_on_clone(
         try:
             for op in ops_list:
                 last_op_result = _execute_op(live_conn, op["op_type"], op["payload"], factory, actor)
-            sandbox_kpis, sb_aps_ov, sb_demand_bd = _extract_kpis(live_conn, factory)
+            sandbox_kpis, sb_aps_ov, sb_demand_bd = _extract_kpis(live_conn, factory, cached_demand_bd=None if demand_mutated else formal_demand_bd)
         finally:
             live_conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
             live_conn.execute(f"RELEASE SAVEPOINT {sp_name}")
@@ -246,11 +249,12 @@ def _evaluate_ops_on_clone(
     }
 
 
-def _evaluate_session(live_conn: Any, session: dict[str, Any]) -> dict[str, Any]:
+def _evaluate_session(live_conn: Any, session: dict[str, Any], *, skip_demand_board: bool = False) -> dict[str, Any]:
     factory = str(session.get("factory") or "all")
     actor = str(session.get("actor") or "计划员")
     ops_list: list[dict[str, Any]] = list(session.get("ops") or [])
-    ev = _evaluate_ops_on_clone(live_conn, ops_list=ops_list, factory=factory, actor=actor)
+    formal_bundle = _extract_kpis(live_conn, factory, skip_demand_board=skip_demand_board) if (skip_demand_board and not ops_list) else None
+    ev = _evaluate_ops_on_clone(live_conn, ops_list=ops_list, factory=factory, actor=actor, formal_bundle=formal_bundle)
     last_res = ev["last_op_result"] or {}
     return _compose_session_payload(session, ev, ops_list, last_res, dialect=get_dialect(live_conn))
 
@@ -809,7 +813,7 @@ def start_event_sandbox(
         ),
     )
     sess = _load_session(live_conn, sid)
-    return _evaluate_session(live_conn, sess)
+    return _evaluate_session(live_conn, sess, skip_demand_board=True)
 
 
 def select_sandbox_candidate(
@@ -1035,8 +1039,6 @@ def _evaluate_basket_on_clone(
     actor: str,
 ) -> dict[str, Any]:
     factory = str(session.get("factory") or "all")
-    formal_bundle = _extract_kpis(live_conn, factory)
-    formal_kpis, formal_aps_ov, _ = formal_bundle
     ver, future_weeks, _as_of = event_basket._week_axis(live_conn)
     target_weeks = future_weeks[:8]
     if not target_weeks:
@@ -1056,6 +1058,10 @@ def _evaluate_basket_on_clone(
         and not (o.get("op_type") == "aps_regenerate" and (o.get("payload") or {}).get("_basket_generated"))
         and o.get("op_type") != "aps_sync_scenario_demand"
     ]
+    from backend.app.services.sandbox_fastpath import has_demand_op
+    demand_changed = has_demand_op([d for _, ds in item_plan for d in ds] + manual_ops)
+    formal_bundle = _extract_kpis(live_conn, factory, skip_demand_board=not demand_changed)
+    formal_kpis, formal_aps_ov, formal_demand_bd = formal_bundle
 
     def evaluate_in_conn(conn: Any, dialect: str) -> dict[str, Any]:
         prev_matrix = dict(base_matrix)
@@ -1069,34 +1075,27 @@ def _evaluate_basket_on_clone(
             ft = str(params.get("factor_type") or parsed.get("factor_type") or "demand")
             cats = [str(c) for c in (params.get("categories") or ["all"])]
             gm_before = _avg_gross_margin(conn, cats) if ft == "cost" else None
-            for d in descriptors:
-                _execute_op(conn, d["op_type"], d["payload"], factory, actor)
-                op = _make_op(op_seq, d["op_type"], d["payload"], origin="basket", source_item=str(it.get("id") or ""), label=d.get("label"))
-                run_ops.append(op)
-                op_seq += 1
-            has_replan_need = True
-            after_matrix = _demand_matrix(conn, factory, ver, target_weeks)
-            direct_delta = round(sum(after_matrix.values()) - sum(prev_matrix.values()), 1)
-            if ft == "cost":
-                gm_after = _avg_gross_margin(conn, cats)
-                gm_delta = round((gm_after - (gm_before or 0.0)) * 100.0, 2)
-                shock = float(params.get("cost_shock_pct") or 0.0)
-                effect = f"受影响品类平均毛利率 {gm_delta:+.2f} 个百分点（原料成本 {shock:+.1f}% 情景）"
-                extra = {"gross_margin_delta_pt": gm_delta}
-            elif ft == "capacity":
-                line = str(params.get("line_code") or master_repo.get_default_line_code(conn))
-                hours = float(params.get("hours") or 4.0)
-                effect = f"{line} 停机 {hours:g} 小时，占用可用产能并影响工单准时率"
-                extra = {"line_code": line, "hours": hours}
-            elif ft == "supply":
-                mid = str(params.get("material_id") or "M-003")
-                days = int(params.get("delay_days") or 2)
-                effect = f"{mid} 到货延迟 {days} 天，影响相关工单齐套与在制排程"
-                extra = {"material_id": mid, "delay_days": days}
+            # 批量停机事件（如限电群停 12 条产线）期间跳过中间重复重排，循环结束后统一重排一次（提速 12x）
+            dt_descs = [d for d in descriptors if d.get("op_type") == "aps_downtime_create"]
+            if len(dt_descs) > 1:
+                from backend.app.services.sandbox_fastpath import create_downtime_events_batch
+                create_downtime_events_batch(conn, [dict(d["payload"]) for d in dt_descs])
+                for d in descriptors:
+                    if d.get("op_type") != "aps_downtime_create":
+                        _execute_op(conn, d["op_type"], d["payload"], factory, actor)
+                    run_ops.append(_make_op(op_seq, d["op_type"], d["payload"], origin="basket", source_item=str(it.get("id") or ""), label=d.get("label")))
+                    op_seq += 1
             else:
-                pct = float(params.get("pct") or 0.0)
-                effect = f"需求直接变化 {direct_delta:+,.0f} 箱（篮子参数 {pct:+.1f}%，{'/'.join(cats) if 'all' not in cats else '全品类'}）"
-                extra = {"pct": pct}
+                for d in descriptors:
+                    _execute_op(conn, d["op_type"], d["payload"], factory, actor)
+                    op = _make_op(op_seq, d["op_type"], d["payload"], origin="basket", source_item=str(it.get("id") or ""), label=d.get("label"))
+                    run_ops.append(op)
+                    op_seq += 1
+            has_replan_need = True
+            after_matrix = _demand_matrix(conn, factory, ver, target_weeks) if ft not in ("capacity", "utility_outage", "warehouse_env_limit", "supply", "cost") else dict(prev_matrix)
+            direct_delta = round(sum(after_matrix.values()) - sum(prev_matrix.values()), 1)
+            from backend.app.services.sandbox_fastpath import describe_basket_factor_effect
+            effect, extra = describe_basket_factor_effect(conn, ft=ft, params=params, cats=cats, direct_delta=direct_delta, gm_before=gm_before, dt_count=len(dt_descs), avg_gm_fn=_avg_gross_margin, default_line_fn=master_repo.get_default_line_code)
             attribution.append(
                 {
                     "item_id": str(it.get("id") or ""),
@@ -1133,7 +1132,12 @@ def _evaluate_basket_on_clone(
             op_seq += 1
         if has_replan_need:
             regen_payload = {"mode": "keep_locked", "horizon_days": 14, "_basket_generated": True}
-            _execute_op(conn, "aps_regenerate", regen_payload, factory, actor)
+            if sku_deltas or manual_ops:
+                _execute_op(conn, "aps_regenerate", regen_payload, factory, actor)
+            else:
+                from backend.app.db.repositories.aps_schedule_repo import invalidate_active_schedule as _inv_sb
+
+                _inv_sb(conn, reason="sandbox_engine.py:basket_replan")
             run_ops.append(_make_op(op_seq, "aps_regenerate", regen_payload, origin="basket", label="按组合情景真实重排并求值"))
             op_seq += 1
         for mo in manual_ops:
@@ -1150,41 +1154,28 @@ def _evaluate_basket_on_clone(
             )
             op_seq += 1
 
-        sandbox_kpis, sb_aps_ov, sb_demand_bd = _extract_kpis(conn, factory)
+        sandbox_kpis, sb_aps_ov, sb_demand_bd = _extract_kpis(conn, factory, skip_demand_board=not demand_changed, cached_demand_bd=formal_demand_bd if not demand_changed else None)
         wo_diff = compute_wo_diff(formal_aps_ov, sb_aps_ov)
         extra_cost = round(sandbox_kpis["overtime_cost_yuan"] - formal_kpis["overtime_cost_yuan"], 0)
         profit_delta = round(sandbox_kpis["net_profit_wan"] - formal_kpis["net_profit_wan"], 2)
         rev_delta_yuan = round(float(sandbox_kpis.get("sales_revenue_yuan") or 0.0) - float(formal_kpis.get("sales_revenue_yuan") or 0.0), 1)
         rev_delta_wan = round(float(sandbox_kpis.get("sales_revenue_wan") or 0.0) - float(formal_kpis.get("sales_revenue_wan") or 0.0), 2)
         demand_delta = round(sandbox_kpis["demand_total_qty"] - formal_kpis["demand_total_qty"], 0)
-        comparison = {
-            "formal": formal_kpis,
-            "sandbox": sandbox_kpis,
-            "delta": {
-                "otd_pct": round(sandbox_kpis["otd_pct"] - formal_kpis["otd_pct"], 1),
-                "gap_cases": round(sandbox_kpis["gap_cases"] - formal_kpis["gap_cases"], 0),
-                "max_line_load_pct": round(sandbox_kpis["max_line_load_pct"] - formal_kpis["max_line_load_pct"], 1),
-                "avg_load_pct": round(sandbox_kpis["avg_load_pct"] - formal_kpis["avg_load_pct"], 1),
-                "extra_cost_yuan": extra_cost,
-                "setup_and_cip_delta_h": round(sandbox_kpis["setup_and_cip_hours"] - formal_kpis["setup_and_cip_hours"], 1),
-                "kitting_delta_pct": round(sandbox_kpis["kitting_rate_pct"] - formal_kpis["kitting_rate_pct"], 1),
-                "fulfillment_rate_pct": round(sandbox_kpis["fulfillment_rate_pct"] - formal_kpis["fulfillment_rate_pct"], 1),
-                "late_jobs": sandbox_kpis["late_jobs"] - formal_kpis["late_jobs"],
-                "sales_revenue_delta_yuan": rev_delta_yuan,
-                "sales_revenue_delta_wan": rev_delta_wan,
-                "net_profit_delta_wan": profit_delta,
-                "demand_total_qty_delta": demand_delta,
-                "demand_total_pct": round(demand_delta / float(formal_kpis.get("demand_total_qty") or 1) * 100.0, 2),
-                "scheduled_total_qty_delta": round(sandbox_kpis["scheduled_total_qty"] - formal_kpis["scheduled_total_qty"], 0),
-                "shortage_jobs": sandbox_kpis.get("shortage_jobs", 0) - formal_kpis.get("shortage_jobs", 0),
+        ev_stab = wo_diff.get("schedule_stability") or {}
+        comparison = {"formal": formal_kpis, "sandbox": sandbox_kpis, "delta": {
+                "otd_pct": round(sandbox_kpis["otd_pct"] - formal_kpis["otd_pct"], 1), "gap_cases": round(sandbox_kpis["gap_cases"] - formal_kpis["gap_cases"], 0),
+                "max_line_load_pct": round(sandbox_kpis["max_line_load_pct"] - formal_kpis["max_line_load_pct"], 1), "avg_load_pct": round(sandbox_kpis["avg_load_pct"] - formal_kpis["avg_load_pct"], 1),
+                "extra_cost_yuan": extra_cost, "setup_and_cip_delta_h": round(sandbox_kpis["setup_and_cip_hours"] - formal_kpis["setup_and_cip_hours"], 1),
+                "kitting_delta_pct": round(sandbox_kpis["kitting_rate_pct"] - formal_kpis["kitting_rate_pct"], 1), "fulfillment_rate_pct": round(sandbox_kpis["fulfillment_rate_pct"] - formal_kpis["fulfillment_rate_pct"], 1),
+                "late_jobs": sandbox_kpis["late_jobs"] - formal_kpis["late_jobs"], "sales_revenue_delta_yuan": rev_delta_yuan, "sales_revenue_delta_wan": rev_delta_wan, "net_profit_delta_wan": profit_delta,
+                "demand_total_qty_delta": demand_delta, "demand_total_pct": round(demand_delta / float(formal_kpis.get("demand_total_qty") or 1) * 100.0, 2),
+                "scheduled_total_qty_delta": round(sandbox_kpis["scheduled_total_qty"] - formal_kpis["scheduled_total_qty"], 0), "shortage_jobs": sandbox_kpis.get("shortage_jobs", 0) - formal_kpis.get("shortage_jobs", 0),
                 "available_hours_delta": round(float(sandbox_kpis.get("available_hours") or 0.0) - float(formal_kpis.get("available_hours") or 0.0), 1),
                 "breakdown_hours_delta": round(float(sandbox_kpis.get("breakdown_hours") or 0.0) - float(formal_kpis.get("breakdown_hours") or 0.0), 1),
                 "downtime_loss_yuan_delta": round(float(sandbox_kpis.get("downtime_loss_yuan") or 0.0) - float(formal_kpis.get("downtime_loss_yuan") or 0.0), 0),
-                "moved_orders_count": int((wo_diff.get("schedule_stability") or {}).get("moved_orders") or len(wo_diff.get("modified") or [])),
-                "schedule_stability_pct": float((wo_diff.get("schedule_stability") or {}).get("schedule_stability_pct") or 100.0),
-                "avg_shift_hours": float((wo_diff.get("schedule_stability") or {}).get("avg_shift_hours") or 0.0),
-            },
-        }
+                "moved_orders_count": int(ev_stab.get("moved_orders") or len(wo_diff.get("modified") or [])),
+                "schedule_stability_pct": float(ev_stab.get("schedule_stability_pct") or 100.0), "avg_shift_hours": float(ev_stab.get("avg_shift_hours") or 0.0),
+        }}
         ev = {
             "comparison": comparison,
             "wo_diff": wo_diff,
@@ -1275,7 +1266,7 @@ def start_sandbox(live_conn: Any, *, factory: str = "all", actor: str = "计划�
         (sid, factory or "all", actor or "计划员", ts, ts, exp, initial_meta),
     )
     sess = _load_session(live_conn, sid)
-    return _evaluate_session(live_conn, sess)
+    return _evaluate_session(live_conn, sess, skip_demand_board=True)
 
 
 def get_sandbox_state(live_conn: Any, *, session_id: str) -> dict[str, Any]:

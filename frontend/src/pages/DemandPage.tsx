@@ -1,4 +1,5 @@
 import FvaAuditCard from '../components/FvaAuditCard';
+import { ForecastBenchmarkStrip } from '../components/demand/ForecastBenchmarkStrip';
 import ActiveFeaturesStrip from '../components/ActiveFeaturesStrip';
 import PlanBranchDiffModal, { type PlanBranchDiffRecord } from '../components/PlanBranchDiffModal';
 import { isAbortError } from '../api/client';
@@ -1320,6 +1321,7 @@ export default function DemandPage() {
   return (
     <div className="v3-demand">
       {showFeatStrip ? <ActiveFeaturesStrip domain="demand_feature" onUpdated={() => refreshAll()} /> : <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}><button type="button" className="btn btn-xs btn-ghost" onClick={() => setShowFeatStrip(true)}>▸ 展开事件特征与调优配置</button></div>}
+      <ForecastBenchmarkStrip benchmark={overview?.benchmark} />
       <FvaAuditCard
         onInspectSku={(sid) => {
           const normalized = sid.replace(/^(?:spu|sku):/i, '');

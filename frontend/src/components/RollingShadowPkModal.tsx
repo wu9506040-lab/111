@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Bar,
@@ -158,7 +159,7 @@ export default function RollingShadowPkModal({
       ]
     : [];
 
-  return (
+  return createPortal(
     <div
       className="modal-backdrop"
       role="dialog"
@@ -443,6 +444,7 @@ export default function RollingShadowPkModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -10,24 +10,7 @@ import { TermTip } from '../components/TermTip';
 import TraceNumber from '../components/TraceNumber';
 import { useAppContext, useTerminology, useUnitConfig } from '../store/AppContext';
 import { downloadCsv } from '../utils/csv';
-
-interface DecisionRow {
-  id: string;
-  moId?: string;
-  skuId?: string;
-  lineCode?: string;
-  alertId?: string;
-  category: 'delivery' | 'shortage' | 'breakdown' | 'constraint' | 'alert';
-  severity: 'high' | 'medium';
-  title: string;
-  detail: string;
-  amountKind: '涉险销售' | '资金占用';
-  salesImpactYuan: number;
-  targetPath: string;
-  actionLabel: string;
-  branchKind: 'near_expiry_scan' | 'forecast_adjust' | 'safety_stock_change';
-  branchPayload: Record<string, unknown>;
-}
+import { buildDecisionRows, countDecisionCategories, type DecisionRow } from '../utils/decisionRows';
 
 interface IntelItem {
   id?: string | number;
@@ -154,7 +137,6 @@ export default function DecisionCenterPage() {
       ]);
 
       if (signal?.aborted) return;
-      const next: DecisionRow[] = [];
       const apsItems = apsRes?.active_plan?.items || [];
       const maints = apsRes?.active_plan?.maint_blocks || [];
       const avgPrice = Number(cockpitRes?.kpis?.avg_price || 0);
@@ -167,113 +149,17 @@ export default function DecisionCenterPage() {
       const activeBds = maints.filter((m) => m.event_category === 'BD' || String(m.down_type || '').includes('故障'));
       setBdCount(activeBds.length);
 
-      activeBds.forEach((bd, idx) => {
-        const impactH = Number(bd.impact_h ?? 0);
-        const lineRate = lineRateMap.get(bd.line_code) || 0;
-        const impactYuan = Number(bd.downtime_loss_yuan || 0)
-          || (lineRate > 0 && avgPrice > 0 ? Math.round(impactH * lineRate * avgPrice) : Math.round(impactH * policyDowntimeRate));
-        next.push({
-          id: `bd-${bd.id ?? idx}`,
-          lineCode: bd.line_code,
-          category: 'breakdown',
-          severity: 'high',
-          title: `${bd.line_code} 产线突发故障（${bd.confirm_stage || 'T0_REPORTED'}）`,
-          detail: `${bd.label || '突发停机'} · 预计影响 ${impactH}h`,
-          amountKind: '涉险销售',
-          salesImpactYuan: impactYuan,
-          targetPath: `/aps?line=${encodeURIComponent(bd.line_code)}`,
-          actionLabel: '推进 T0–T3',
-          branchKind: 'forecast_adjust',
-          branchPayload: { factory, delta_pct: 0, line_code: bd.line_code },
-        });
+      const next = buildDecisionRows({
+        factory,
+        uom: _uom,
+        avgPrice,
+        policyDowntimeRate,
+        lineRateMap,
+        activeBds,
+        apsItems,
+        cockpitAlerts: cockpitRes?.alerts || [],
+        fmtNum,
       });
-
-      const seenMo = new Set<string>();
-      apsItems.forEach((it) => {
-        if (!it.mo_id || seenMo.has(it.mo_id)) return;
-        const rev = Number(it.revenue_yuan || 0) || Math.round(Number(it.plan_qty || 0) * Number(it.unit_price || avgPrice));
-        const kitStr = String(it.kitting_status || '');
-        const isDelayed = it.on_time === false || it.status.includes('延') || it.status.includes('溢') || it.status.includes('排不下');
-        const isShortage = kitStr.includes('缺') || kitStr.includes('部分');
-        const isQms = Number(it.qms_quarantined_qty || 0) > 0;
-        const isConstraint = Boolean((it.secondary_conflict_names && it.secondary_conflict_names.length > 0) || isQms);
-        if (!isDelayed && !isShortage && !isConstraint) return;
-        seenMo.add(it.mo_id);
-
-        const tags: string[] = [];
-        if (isShortage) tags.push(kitStr.includes('部分') ? '部分齐套' : '缺料阻塞');
-        if (isDelayed) tags.push(it.status === '排不下' ? '产能溢出' : '交期延期');
-        if (isQms) tags.push('质检隔离');
-        else if (it.secondary_conflict_names?.length) tags.push('硬约束冲突');
-
-        const details: string[] = [
-          `${it.line_code} · 计划 ${fmtNum(it.plan_qty)} ${_uom} · 承诺交期 ${String(it.due_date || '').slice(5)}`,
-        ];
-        if (isShortage) details.push(`齐套状态：${kitStr}`);
-        if (it.secondary_conflict_names?.length) details.push(`共享模具/技师撞模：${it.secondary_conflict_names.join('、')}`);
-        if (isQms) details.push(`质检隔离 ${fmtNum(it.qms_quarantined_qty)}（放行前禁投料）`);
-
-        const primaryCat: DecisionRow['category'] = isShortage ? 'shortage' : isDelayed ? 'delivery' : 'constraint';
-        const prefix = primaryCat === 'shortage' ? 'kit' : primaryCat === 'delivery' ? 'del' : 'con';
-        const targetPath = primaryCat === 'shortage'
-          ? `/inventory?tab=materials&sku=${encodeURIComponent(it.sku_id || '')}`
-          : primaryCat === 'constraint' && isQms
-            ? '/inventory?tab=qms'
-            : `/aps?mo=${encodeURIComponent(it.mo_id)}&line=${encodeURIComponent(it.line_code)}`;
-        const actionLabel = primaryCat === 'shortage'
-          ? '查齐套解锁'
-          : primaryCat === 'delivery'
-            ? '甘特图救火'
-            : isQms
-              ? '去质检放行'
-              : '查硬约束';
-        next.push({
-          id: `${prefix}-${it.mo_id}`,
-          moId: it.mo_id,
-          skuId: it.sku_id,
-          lineCode: it.line_code,
-          category: primaryCat,
-          severity: isShortage || isDelayed || isQms ? 'high' : 'medium',
-          title: `${it.mo_id} · ${it.sku_name}（${tags.join(' / ')}）`,
-          detail: details.join(' · '),
-          amountKind: '涉险销售',
-          salesImpactYuan: rev,
-          targetPath,
-          actionLabel,
-          branchKind: primaryCat === 'delivery' ? 'forecast_adjust' : 'safety_stock_change',
-          branchPayload: primaryCat === 'delivery'
-            ? { factory, delta_pct: 0, line_code: it.line_code }
-            : { factory, sku_id: it.sku_id, mo_id: it.mo_id },
-        });
-      });
-
-      (cockpitRes?.alerts || []).forEach((al, idx) => {
-        const rawLv = String(al.level || al.severity || '').toLowerCase();
-        const isHigh = rawLv === '高' || rawLv === 'high' || rawLv === 'critical' || rawLv === 'red';
-        const baseRoute = al.target_route || al.action_path || '/sop';
-        const targetPath = al.target_query ? `${baseRoute}?${al.target_query}` : baseRoute;
-        const isInvSummary = al.id === 'ALT-INV';
-        const isCapSummary = al.id === 'ALT-CAP';
-        next.push({
-          id: `al-${al.id ?? idx}`,
-          alertId: al.id,
-          category: 'alert',
-          severity: isHigh ? 'high' : 'medium',
-          title: al.title || '经营预警',
-          detail: (al.detail || al.summary || '').trim(),
-          amountKind: isInvSummary ? '资金占用' : '涉险销售',
-          salesImpactYuan: Number(al.risk_sales_yuan ?? al.impact_yuan ?? al.impact_cash ?? (al.impact_wan ? Number(al.impact_wan) * 10000 : 0)) || 0,
-          targetPath,
-          actionLabel: '定位核查',
-          branchKind: isInvSummary ? 'near_expiry_scan' : isCapSummary ? 'forecast_adjust' : 'safety_stock_change',
-          branchPayload: isCapSummary
-            ? { factory, delta_pct: 0, alert_id: al.id }
-            : { factory, alert_id: al.id },
-        });
-      });
-
-      const sevRank = (v: DecisionRow['severity']) => (v === 'high' ? 0 : v === 'medium' ? 1 : 2);
-      next.sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || (b.salesImpactYuan - a.salesImpactYuan));
       setRows(next); setIntelItems(intelRes?.items || []); setRadarTitle(intelRes?.radar_title || intelRes?.summary?.radar_title || '');
     } catch (e: unknown) {
       if (!signal?.aborted && !isAbortError(e)) pushToast('err', `异常决策中心加载失败：${e instanceof Error ? e.message : '未知错误'}`);
@@ -296,20 +182,7 @@ export default function DecisionCenterPage() {
     return () => ac.abort();
   }, [loadAll, refreshTick, factory]);
 
-  const catCounts = useMemo(() => {
-    const counts: Record<'all' | DecisionRow['category'], number> = {
-      all: rows.length,
-      delivery: 0,
-      shortage: 0,
-      breakdown: 0,
-      constraint: 0,
-      alert: 0,
-    };
-    rows.forEach((r) => {
-      counts[r.category] += 1;
-    });
-    return counts;
-  }, [rows]);
+  const catCounts = useMemo(() => countDecisionCategories(rows), [rows]);
 
   const liveDecisionSummary = useMemo(() => ({
     totalCount: rows.length,
@@ -323,7 +196,7 @@ export default function DecisionCenterPage() {
     return rows.filter((r) => {
       if (zoneFilter === 'red' && r.severity !== 'high') return false;
       if (zoneFilter === 'yellow' && r.severity === 'high') return false;
-      if (catFilter !== 'all' && r.category !== catFilter) return false;
+      if (catFilter !== 'all' && !(r.categories?.includes(catFilter) || r.category === catFilter)) return false;
       if (!kw) return true;
       return `${r.title} ${r.detail} ${r.moId || ''} ${r.skuId || ''} ${r.lineCode || ''}`.toLowerCase().includes(kw);
     });

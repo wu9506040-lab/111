@@ -219,6 +219,7 @@ body {
 }
 
 .topbar {
+  position: relative;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   padding: 8px 18px;
@@ -226,8 +227,8 @@ body {
   align-items: center;
   gap: 8px;
   flex-wrap: nowrap;
-  overflow-x: auto;
-  z-index: 10;
+  overflow-x: visible;
+  z-index: 1050;
   scrollbar-width: none;
 }
 
@@ -9696,7 +9697,7 @@ td.num, th.num, .v3-table td.num, .data-table td.num {
   border-radius: 10px;
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
   padding: 6px;
-  z-index: var(--z-dropdown, 200);
+  z-index: 1080;
   display: flex;
   flex-direction: column;
   gap: 2px;

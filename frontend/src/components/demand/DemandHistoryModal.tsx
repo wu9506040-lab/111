@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import React from 'react';
 import { fmtNum } from '../../api/client';
 import type { ConsensusLog } from './demandTypes';
@@ -22,7 +23,7 @@ export const DemandHistoryModal = React.memo(function DemandHistoryModal({
   onRevertLog,
 }: DemandHistoryModalProps) {
   if (!open) return null;
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" style={{ maxWidth: 880 }} onClick={(e) => e.stopPropagation()} data-modal="consensus-history">
         <div className="modal-head">
@@ -67,6 +68,7 @@ export const DemandHistoryModal = React.memo(function DemandHistoryModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 });

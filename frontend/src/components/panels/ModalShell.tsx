@@ -1,4 +1,5 @@
 import { ReactNode, useCallback, useEffect, useId, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { isTopOverlay, lockBodyScroll, popOverlay, pushOverlay, unlockBodyScroll } from '../../utils/overlayStack';
 import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 
@@ -86,7 +87,7 @@ export function ModalShell({
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
       className="modal-backdrop"
       style={{ zIndex: nested ? 'var(--z-modal-nested, 1200)' : 'var(--z-modal, 1100)' }}
@@ -110,6 +111,7 @@ export function ModalShell({
         </div>
         <div className="modal-body">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

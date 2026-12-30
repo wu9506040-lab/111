@@ -1215,7 +1215,10 @@ export default function CockpitPage() {
               </span>
               <span>
                 <i style={{ display: 'inline-block', width: 12, height: 0, borderTop: '2px dashed #e11d48', marginRight: 5, verticalAlign: 'middle' }} />
-                最紧缺仓<TermTip term="DOS" label="可售天数" />（{bottleneckWhShortName ? `${bottleneckWhShortName}·` : ''}天）
+                最紧缺仓<TermTip term="DOS" label="可售天数" />（{bottleneckWhShortName ? `${bottleneckWhShortName}·` : ''}{(() => {
+                  const latestBn = [...(data?.inventory_trend || [])].reverse().find((p) => typeof p.bottleneck_wh_dos_days === 'number')?.bottleneck_wh_dos_days;
+                  return latestBn != null ? `${fmtNum(latestBn, 1)}天` : '天';
+                })()}）
               </span>
             </>
           )}

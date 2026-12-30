@@ -583,10 +583,10 @@ def _sync_scenario_demand_to_work_orders(conn: Any, payload: dict[str, Any], *, 
     }
 
 
-def _extract_kpis(conn: Any, factory: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    aps_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14)
-    demand_bd = consensus.get_consensus_board(conn, version=None, factory=factory, horizon_weeks=8)
-    mat_v3 = sop.get_materials_v3(conn, factory=factory)
+def _extract_kpis(conn: Any, factory: str, *, skip_demand_board: bool = False, cached_demand_bd: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    from backend.app.services.sandbox_fastpath import build_lightweight_demand_board as _lw_db
+    aps_ov = aps.get_aps_overview(conn, factory=factory, plan_id="方案C", horizon_days=14, include_alternatives=False)
+    demand_bd = cached_demand_bd if cached_demand_bd is not None else (_lw_db(conn, factory, aps_ov) if skip_demand_board else consensus.get_consensus_board(conn, version=None, factory=factory, horizon_weeks=8)); mat_v3 = sop.get_materials_v3(conn, factory=factory)
     ap = aps_ov["active_plan"]
     rec = demand_bd.get("reconciliation_summary") or {}
     lines = ap.get("line_summary") or []

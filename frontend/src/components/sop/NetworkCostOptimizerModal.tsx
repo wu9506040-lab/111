@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Bar,
@@ -98,7 +99,7 @@ export default function NetworkCostOptimizerModal({
   if (!open) return null;
   const uom = data?.uom || baseUom;
 
-  return (
+  return createPortal(
     <div
       className="modal-backdrop"
       role="dialog"
@@ -261,6 +262,7 @@ export default function NetworkCostOptimizerModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

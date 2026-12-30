@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import React from 'react';
 import { fmtNum } from '../../api/client';
 import type { DispatchSheetData, LineLoad } from '../ApsInterventionModals';
@@ -52,7 +53,7 @@ export const ApsDispatchModal = React.memo(function ApsDispatchModal({
   const isFoodPack = (platformCaps?.active_pack_id || 'fmcg_food') === 'fmcg_food';
   const changeoverShort = _t('changeover_short_label', '换线/CIP');
   if (!open) return null;
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card v3-dispatch-modal" onClick={(e) => e.stopPropagation()} data-modal="dispatch-sheet">
         <div className="modal-head">
@@ -319,6 +320,7 @@ export const ApsDispatchModal = React.memo(function ApsDispatchModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 });

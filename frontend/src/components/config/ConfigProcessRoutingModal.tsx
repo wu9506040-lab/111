@@ -126,7 +126,14 @@ export function ConfigProcessRoutingModal({ open, onClose, onSaved }: { open: bo
     }
   }, []);
 
-  useEffect(() => { if (open) void loadBase(); }, [open, loadBase]);
+  useEffect(() => {
+    if (open) {
+      void loadBase();
+    } else {
+      setOps([]);
+      setBomOutputs([]);
+    }
+  }, [open, loadBase]);
   useEffect(() => {
     if (!open || !selectedSku) return;
     const sku = skus.find((x) => x.sku_id === selectedSku);

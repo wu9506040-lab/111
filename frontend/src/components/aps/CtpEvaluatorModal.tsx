@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useState } from 'react';
 import { apiPost, fmtNum } from '../../api/client';
 import { useAppContext, useAsOfDate, useUnitConfig } from '../../store/AppContext';
@@ -144,7 +145,7 @@ export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted, on
   const levelBg = result?.verdict_level === 'green' ? '#ecfdf5' : result?.verdict_level === 'amber' ? '#fffbeb' : '#fef2f2';
   const levelColor = result?.verdict_level === 'green' ? '#065f46' : result?.verdict_level === 'amber' ? '#92400e' : '#991b1b';
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={onClose} style={{ zIndex: 'var(--z-modal, 1100)' }}>
       <div
         className="modal-card"
@@ -319,6 +320,7 @@ export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted, on
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

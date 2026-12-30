@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { apiGet, apiPost } from '../api/client';
 
 export interface PlanVersionItem {
@@ -158,7 +159,7 @@ export function PlanVersionBar({
         </span>
       </button>
 
-      {open && (
+      {open && createPortal(
         <div className="modal-backdrop" style={{ zIndex: 1200 }} onClick={() => setOpen(false)}>
           <div
             className="modal-card"
@@ -361,7 +362,8 @@ export function PlanVersionBar({
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

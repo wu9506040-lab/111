@@ -8,6 +8,7 @@ import { ModalShell } from '../components/Phase9Panels';
 import PlanBranchDiffModal, { type PlanBranchDiffRecord } from '../components/PlanBranchDiffModal';
 import { useAppContext, useUnitConfig } from '../store/AppContext';
 import { downloadCsv } from '../utils/csv';
+import { partitionKittingJobs } from '../utils/kittingBuckets';
 
 interface KittingJob {
   mo_id: string;
@@ -372,13 +373,15 @@ export default function InventoryKittingPage() {
       || matRows.find((m) => m.truth_status === '质检隔离拦截' || m.truth_status === '真缺料')?.material_id
       || matRows[0]?.material_id
       || 'M-021';
+    const selMat = matRows.find((m) => m.material_id === defaultMat);
+    const reqQty = Math.max(1, Math.round(Number(selMat?.true_effective_gap ?? selMat?.effective_gap ?? selMat?.required_qty ?? selMat?.shortage_qty ?? 100)));
     setFefoMatId(defaultMat);
     setFefoOpen(true);
     setFefoLoading(true);
     try {
       const res = await apiGet<FefoData>(
         `/inventory-truth/fefo/${encodeURIComponent(defaultMat)}`,
-        { required_qty: 100 },
+        { required_qty: reqQty },
       );
       setFefoData(res);
     } catch (err) {
@@ -536,24 +539,14 @@ export default function InventoryKittingPage() {
 
   const kw = skuSearch.trim().toLowerCase();
 
-  const shortageJobs = useMemo(
-    () => jobs.filter((j) => String(j.kitting_status || '').includes('缺') || Boolean(j.shortage_material)),
-    [jobs],
-  );
-  const partialJobs = useMemo(
-    () => jobs.filter((j) => !String(j.kitting_status || '').includes('缺') && !Boolean(j.shortage_material) && String(j.kitting_status || '').includes('部分')),
-    [jobs],
-  );
-  const qmsJobs = useMemo(() => jobs.filter(isJobQms), [jobs]);
-  const fullKittedJobs = useMemo(
-    () => jobs.filter((j) => String(j.kitting_status || '') === '齐套' && !isJobQms(j) && !Boolean(j.shortage_material)),
-    [jobs],
-  );
-  const kittingRate = useMemo<number | null>(() => {
-    if (!jobs.length) return null;
-    // 严格按显式「齐套」且无 QMS 隔离/缺料计齐套率，空集合返回 null（绝不虚构 100%）
-    return (fullKittedJobs.length / jobs.length) * 100;
-  }, [jobs, fullKittedJobs]);
+  const {
+    shortageJobs,
+    partialJobs,
+    qmsOnlyJobs: qmsJobs,
+    fullKittedJobs,
+    qmsOverlapCount,
+    kittingRate,
+  } = useMemo(() => partitionKittingJobs(jobs, isJobQms), [jobs]);
 
   const filteredJobs = useMemo(() => {
     const base = kitFilter === 'shortage'
@@ -725,7 +718,7 @@ export default function InventoryKittingPage() {
               {kittingRate == null ? '—' : `${fmtNum(kittingRate, 1)}%`}
             </TraceNumber>
           </div>
-          <div className="v136-kpi-sub">完全齐套 {fullKittedJobs.length} · 部分齐套 {partialJobs.length} · 缺料 {shortageJobs.length}{jobs.length > fullKittedJobs.length + partialJobs.length + shortageJobs.length ? ` · 质检隔离 ${jobs.length - fullKittedJobs.length - partialJobs.length - shortageJobs.length}` : ''} / 共 {jobs.length} 笔</div>
+          <div className="v136-kpi-sub">完全齐套 {fullKittedJobs.length} · 部分齐套 {partialJobs.length} · 缺料 {shortageJobs.length} · 质检隔离 {qmsJobs.length} / 共 {jobs.length} 笔{qmsOverlapCount > 0 ? `（另 ${qmsOverlapCount} 单缺料叠加质检）` : ''}</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">缺料工单 / 真实缺料原料</div>
@@ -739,18 +732,18 @@ export default function InventoryKittingPage() {
           </div>
         </div>
         <div className="v136-kpi-card">
-          <div className="v136-kpi-label">{hasShelfLife ? '临期效期预警 / 清仓回笼' : '库龄呆滞预警 / 折价回笼'}</div>
+          <div className="v136-kpi-label">{hasShelfLife ? '渠道拒收预警（≤2/3 效期）/ 清仓回笼' : '库龄呆滞预警 / 折价回笼'}</div>
           <div className="v136-kpi-val tnum" style={{ color: Number(expirySummary.at_risk_qty || 0) > 0 ? '#b45309' : '#15803d' }}>
             {fmtNum(expirySummary.at_risk_qty ?? 0)} {_uom} · ¥{fmtNum(expirySummary.clearance_recovery_wan ?? 0, 1)} 万
           </div>
-          <div className="v136-kpi-sub">{hasShelfLife ? '按 KA 2/3 拒收线核算（与总览/产销页 1/3 物理临期互补）' : '按客户出货库龄准入线核算呆滞风险'}</div>
+          <div className="v136-kpi-sub">{hasShelfLife ? '按 KA 商超 2/3 拒收红线核算（与总览/产销页 ≤1/3 物理临期区分口径）' : '按客户出货库龄准入线核算呆滞风险'}</div>
         </div>
         <div className="v136-kpi-card">
           <div className="v136-kpi-label"><TermTip term="QMS" label="质检放行" /> 隔离批次</div>
           <div className="v136-kpi-val tnum" style={{ color: activeQms.length > 0 ? '#b91c1c' : '#15803d' }}>
             {activeQms.length} 批
           </div>
-          <div className="v136-kpi-sub">在控隔离 {activeQms.length} 批 · 关联工单 {qmsJobs.length} 笔（放行后即刻回补）</div>
+          <div className="v136-kpi-sub">在控隔离 {activeQms.length} 批 · 仅质检隔离 {qmsJobs.length} 笔{qmsOverlapCount > 0 ? `（含缺料叠加共 ${qmsJobs.length + qmsOverlapCount} 笔）` : ''}</div>
         </div>
       </section>
 

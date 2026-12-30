@@ -1222,10 +1222,8 @@ def get_demand_overview(
         for m, v in sorted(monthly.items())
     ]
 
-    return {
-        "version": ver,
-        "mode": mode,
-        "kpis": {
+    from backend.app.services.forecast_benchmark import compute_out_of_sample_benchmark
+    return {"version": ver, "mode": mode, "benchmark": compute_out_of_sample_benchmark(conn, factory=fac_key, holdout_weeks=4), "kpis": {
             "baseline_wape": wape_4w,
             "wape_4w": wape_4w,
             "bias_4w": bias_4w,

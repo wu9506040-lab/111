@@ -23,6 +23,15 @@ export interface DemandSkuRow {
 
 export interface DemandOverview {
   version: string;
+  benchmark?: {
+    has_backtest: boolean;
+    model_wape_pct: number | null;
+    naive_wape_pct: number | null;
+    improvement_pp: number | null;
+    sku_count: number;
+    holdout_weeks: number;
+    method_label?: string;
+  } | null;
   kpis: {
     baseline_wape: number;
     adjusted_wape: number | null;

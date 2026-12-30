@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { fmtNum } from '../../api/client';
 import { TermTip } from '../TermTip';
 import type { DemandSkuRow, PromoSimResult } from './demandTypes';
@@ -53,7 +54,7 @@ export function DemandPromoSimModal({
 }: DemandPromoSimModalProps) {
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card v3-promo-modal" style={{ maxWidth: 780 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
@@ -237,6 +238,7 @@ export function DemandPromoSimModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import React from 'react';
 import { weekLabel } from './demandHelpers';
 import type { Activity, ActivityFormState, DemandSkuRow } from './demandTypes';
@@ -38,7 +39,7 @@ export const DemandActivityModal = React.memo(function DemandActivityModal({
   onCancelActivity,
 }: DemandActivityModalProps) {
   if (!open) return null;
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" style={{ maxWidth: 980 }} onClick={(e) => e.stopPropagation()} data-modal="activity-manager">
         <div className="modal-head">
@@ -140,6 +141,7 @@ export const DemandActivityModal = React.memo(function DemandActivityModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 });

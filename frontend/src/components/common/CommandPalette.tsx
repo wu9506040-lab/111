@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiGet } from '../../api/client';
@@ -269,7 +270,7 @@ export function CommandPalette({ open, onClose, onOpenAi, onSelectEntity }: Prop
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
       className="modal-backdrop cmdk-backdrop"
       role="dialog"
@@ -318,6 +319,7 @@ export function CommandPalette({ open, onClose, onOpenAi, onSelectEntity }: Prop
           <span>AI 助手快捷键：Cmd/Ctrl + J</span>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

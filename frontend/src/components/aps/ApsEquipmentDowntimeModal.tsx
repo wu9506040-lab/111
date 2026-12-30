@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import React from 'react';
 import type { TimelineBlock } from '../ApsInterventionModals';
 import { TermTip } from '../TermTip';
@@ -54,7 +55,7 @@ export const ApsEquipmentDowntimeModal = React.memo(function ApsEquipmentDowntim
   const evCat = editingMaint.event_category || (editingMaint.down_type?.includes('预警') ? 'PdM' : editingMaint.down_type?.includes('故障') ? 'BD' : 'PM');
   const evStatus = editingMaint.status || 'active';
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" style={{ maxWidth: 490 }} onClick={(e) => e.stopPropagation()} data-modal="edit-maint" data-edit-maint-cat={evCat}>
         <div className="modal-head">
@@ -331,6 +332,7 @@ export const ApsEquipmentDowntimeModal = React.memo(function ApsEquipmentDowntim
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 });

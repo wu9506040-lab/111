@@ -355,13 +355,10 @@ export interface ShortageAllocationBoard {
 }
 
 export const SHIFT_PRESETS: { value: string; label: string; base: number; ot: number; off: boolean }[] = [
-  { value: 'standard', label: '常规单班（8h）', base: 8, ot: 0, off: false },
-  { value: 'overtime_2h', label: '平日加班 +2h（10h）', base: 8, ot: 2, off: false },
-  { value: 'overtime_4h', label: '平日加班 +4h（12h）', base: 8, ot: 4, off: false },
-  { value: 'double_shift', label: '双班倒（16h）', base: 16, ot: 0, off: false },
-  { value: 'triple_shift', label: '三班连轴不停（22h）', base: 22, ot: 0, off: false },
-  { value: 'weekend_open', label: '周末开班（8+2h）', base: 8, ot: 2, off: false },
-  { value: 'shutdown', label: '单线计划停线（0h）', base: 0, ot: 0, off: true },
+  { value: 'day_only', label: '仅白班 · 停晚班（08:00–20:00 · 12h）', base: 12, ot: 0, off: false },
+  { value: 'two_shift', label: '白+晚两班倒（12h+12h · 24h）', base: 24, ot: 0, off: false },
+  { value: 'day_plus_half_night', label: '白班 + 半晚班（08:00–02:00 · 18h）', base: 12, ot: 6, off: false },
+  { value: 'shutdown', label: '全天停线 / 轮休（0h）', base: 0, ot: 0, off: true },
 ];
 
 export const REST_WD_OPTIONS: { value: number; label: string }[] = [

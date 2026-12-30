@@ -851,7 +851,8 @@ def _solve_single_plan(
         used_qty_by_day: dict[int, float] = defaultdict(float)
         sku_set_by_day: dict[int, set[str]] = defaultdict(set)
         day_cursor_h: dict[int, float] = defaultdict(lambda: 8.0)
-        for it_o in items_out:
+        ordered_for_slices = sorted(items_out, key=lambda x: (int(x["start_day"]) if x.get("start_day") is not None else 9999, float(x["axis_start_hour"]) if x.get("axis_start_hour") is not None else 9999.0, int(x.get("station_slot") or 1), str(x.get("mo_id") or "")))
+        for it_o in ordered_for_slices:
             exact_usage = it_o.pop("_day_usage", None) or {}
             if it_o.get("status") != "已排产" or it_o.get("start_day") is None or it_o.get("end_day") is None:
                 continue
@@ -867,13 +868,11 @@ def _solve_single_plan(
                     di = int(d_x)
                     if 0 <= di <= max_day and hrs_x > 1e-6:
                         used_h_by_day[di] += hrs_x
-                        st_h = float(it_o.get("start_hour") or 8.0) if (di == int(it_o["start_day"]) and slot_i == 1) else (day_cursor_h[di] if slot_i == 1 else float(it_o.get("start_hour") or 8.0))
-                        if slot_i == 1:
-                            st_h = max(st_h, day_cursor_h[di])
+                        raw_st = max(8.0, float(it_o.get("start_hour") or 8.0) - setup_i)
+                        st_h = (max(day_cursor_h[di], raw_st) if di == int(it_o["start_day"]) else day_cursor_h[di]) if slot_i == 1 else raw_st
                         su_h = min(rem_setup_left, float(hrs_x)) if rem_setup_left > 0.01 else 0.0
                         rem_setup_left = max(0.0, rem_setup_left - su_h)
-                        run_h = max(0.0, float(hrs_x) - su_h)
-                        day_parts.append((di, st_h, su_h, run_h))
+                        day_parts.append((di, st_h, su_h, max(0.0, float(hrs_x) - su_h)))
                 total_run_h = sum(p[3] for p in day_parts) or 1.0
                 run_indices = [idx for idx, p in enumerate(day_parts) if p[3] > 0.01]
                 last_run_idx = run_indices[-1] if run_indices else -1

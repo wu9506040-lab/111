@@ -162,6 +162,16 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
                     </span>
                   )}
                   <span className={`tnum ${line.load_pct >= 90 || lineHasOverload ? 'is-risk-txt' : ''}`}>{line.load_pct}%</span>
+                  <button
+                    type="button"
+                    className={`v3-lane-pin-icon ${pinnedLines.has(line.line_code) ? 'is-pinned' : ''}`}
+                    data-pin-line={line.line_code}
+                    aria-label={pinnedLines.has(line.line_code) ? `取消置顶 ${line.line_name}` : `置顶 ${line.line_name}`}
+                    title={pinnedLines.has(line.line_code) ? '取消置顶此产线' : '置顶此产线以便跨线对比空档'}
+                    onClick={() => togglePinLine(line.line_code)}
+                  >
+                    {pinnedLines.has(line.line_code) ? '★' : '☆'}
+                  </button>
                 </div>
                 {isDragOther && compatRate && draggedJobObj && (
                   <span className="v153-compat-badge">
@@ -177,42 +187,32 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
                     }}
                   />
                 </div>
-                <div className="v3-lane-sub-stack">
-                  <small className="tnum v3-lane-stat-line">
-                    {line.job_count}单 · {skuRows.length} SKU · {fmtNum(line.scheduled_hours, 0)}/{fmtNum(line.available_hours, 0)}h
+                <div className="v3-lane-footer-compact">
+                  <small className="tnum v3-lane-stat-line" title={`${line.job_count}单 · ${skuRows.length} SKU · ${fmtNum(line.scheduled_hours, 0)}/${fmtNum(line.available_hours, 0)}h`}>
+                    {line.job_count}单 · {fmtNum(line.scheduled_hours, 0)}/{fmtNum(line.available_hours, 0)}h
                   </small>
-                  <div className="v3-lane-pill-row">
+                  <div className="v3-lane-footer-actions">
                     <button
                       type="button"
-                      className="v3-mini-line-pill"
+                      className="v3-lane-shift-chip"
                       data-line-cal-pill={line.line_code}
-                      title="点击设置本产线独立班制（人休机不停 / 单线错峰轮休）"
+                      title="点击设置本产线独立班制（白班/两班倒/错峰轮休/人休机不停）"
                       onClick={() => {
                         const sampleCell = dayCells[freezeDays] || dayCells[0];
                         if (sampleCell) setShiftModalTarget({ lineCode: line.line_code, lineName: line.line_name, cell: sampleCell });
                       }}
                     >
-                      {line.continuous_ops || line.rest_weekday === -1 ? '7天连轴' : line.rest_weekday === 2 ? '周三休' : line.rest_weekday === 1 ? '周二休' : '周日休'}
+                      {line.continuous_ops || line.rest_weekday === -1 ? '7天连轴' : line.rest_weekday === 2 ? '白12·三休' : line.rest_weekday === 1 ? '白12·二休' : '白12·日休'}
                     </button>
                     <button
                       type="button"
-                      className="v3-mini-line-pill is-add"
+                      className="v3-lane-add-chip"
                       data-parallel-add-line={line.line_code}
                       title={`向 ${line.line_name} 同日并排添加多 SKU 与多工序并发`}
                       onClick={() => void ensureEditableAndRun(`${line.line_name} 同线并排SKU`, () => setParallelAddLine({ lineCode: line.line_code, lineName: line.line_name }))}
                     >
-                      +并排SKU
+                      +并排
                     </button>
-                    <button
-                      type="button"
-                      className={`v3-mini-line-pill ${pinnedLines.has(line.line_code) ? 'is-pinned' : ''}`}
-                      data-pin-line={line.line_code}
-                      title={pinnedLines.has(line.line_code) ? '取消置顶此产线' : '置顶此产线以便跨线对比空档'}
-                      onClick={() => togglePinLine(line.line_code)}
-                    >
-                      {pinnedLines.has(line.line_code) ? '📌已置顶' : '📌置顶'}
-                    </button>
-
                   </div>
                 </div>
               </div>
@@ -239,6 +239,8 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
                     };
                     const slicePalette = ['#2563eb', '#0d9488', '#7c3aed', '#0284c7', '#059669'];
                     const cellSlices = cell.slices ?? [];
+                    const isTwoShift = !cell.is_off && (cell.cap_hours >= 20 || cell.shift_mode === 'two_shift' || cell.shift_mode === 'double_shift' || cell.shift_mode === 'triple_shift');
+                    const isNightOff = !cell.is_off && cell.cap_hours > 0 && cell.cap_hours <= 12.5;
                     const dayHover: RichHoverContent = {
                       title: `${line.line_name} · ${dl.date}（D${idx + 1}）`,
                       badge: cell.is_overloaded
@@ -250,8 +252,12 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
                           : `负荷 ${cell.load_pct}%`,
                       badgeTone: cell.is_overloaded ? 'risk' : cell.is_off ? 'neutral' : cell.load_pct >= 85 ? 'warn' : 'ok',
                       subtitle: cell.is_off
-                        ? '当日未排班（点击此格可单日开班/加班或调整单线连轴周期）'
-                        : `正班 ${cell.base_hours}h + 加班 ${cell.overtime_hours}h${cell.downtime_hours > 0 ? ` − 停机 ${cell.downtime_hours}h` : ''} = 上限 ${cell.cap_hours}h`,
+                        ? '当日全天停线/轮休（白班与晚班均未开班，点击可单日开班）'
+                        : isTwoShift
+                          ? `白班 08:00–20:00 (12h) + 晚班 20:00–次日08:00 (12h)${cell.downtime_hours > 0 ? ` − 停机 ${cell.downtime_hours}h` : ''} = 上限 ${cell.cap_hours}h`
+                          : isNightOff
+                            ? `仅开白班 08:00–20:00 (${cell.base_hours}h) · 晚班停机${cell.downtime_hours > 0 ? ` − 停机 ${cell.downtime_hours}h` : ''} = 上限 ${cell.cap_hours}h`
+                            : `白班 ${cell.base_hours}h + 晚班加班 ${cell.overtime_hours}h${cell.downtime_hours > 0 ? ` − 停机 ${cell.downtime_hours}h` : ''} = 上限 ${cell.cap_hours}h`,
                       timelineHeader:
                         cellSlices.length > 0
                           ? `当日小时级排布明细（已排 ${cell.used_hours}h / 上限 ${cell.cap_hours}h · ${cell.sku_count} 个 SKU 共 ${fmtNum(cell.used_qty, 0)} ${uom}）`
@@ -288,14 +294,14 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
                                 tone: cell.is_overloaded ? 'risk' : 'ok',
                               },
                             ],
-                      footer: '点击此格可调节当日班次（单班/双班/三班/加班/停线）或单线人休机不停',
+                      footer: '点击此格可切换白班/两班倒（12h+12h）/停晚班或单线人休机不停',
                     };
                     return (
-                      <RichHoverCard key={dl.date} content={dayHover} width={370} as="div" className="v3-daily-cell-wrap">
+                      <RichHoverCard key={dl.date} content={dayHover} width={410} as="div" className="v3-daily-cell-wrap">
                         <button
                           type="button"
                           data-day-cell={`${line.line_code}-${dl.date}`}
-                          className={`v3-gantt-daily-cell tnum ${cell.is_overloaded ? 'is-overloaded' : ''} ${cell.is_off ? 'is-off' : ''} ${cell.is_custom ? 'is-custom' : ''}`}
+                          className={`v3-gantt-daily-cell tnum ${cell.is_overloaded ? 'is-overloaded' : ''} ${cell.is_off ? 'is-off' : ''} ${cell.is_custom ? 'is-custom' : ''} ${isTwoShift ? 'is-two-shift' : ''} ${isNightOff ? 'is-night-off' : ''}`}
                           onClick={() => void ensureEditableAndRun(`${line.line_name} ${dl.date} 班次加班`, () => setShiftModalTarget({ lineCode: line.line_code, lineName: line.line_name, cell }))}
                         >
                           {shiftShortLabel(cell)}

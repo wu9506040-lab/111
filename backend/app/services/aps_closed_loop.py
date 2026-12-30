@@ -1105,12 +1105,15 @@ def update_line_daily_calendar(
         raise ValueError(f"无效日期：{plan_date}") from exc
 
     preset_map: dict[str, tuple[float, float, bool]] = {
-        "standard": (8.0, 0.0, False),
-        "overtime_2h": (8.0, 2.0, False),
-        "overtime_4h": (8.0, 4.0, False),
-        "double_shift": (16.0, 0.0, False),
-        "triple_shift": (22.0, 0.0, False),
-        "weekend_open": (8.0, 2.0, False),
+        "day_only": (12.0, 0.0, False),
+        "day_plus_half_night": (12.0, 6.0, False),
+        "two_shift": (24.0, 0.0, False),
+        "standard": (12.0, 0.0, False),
+        "overtime_2h": (12.0, 2.0, False),
+        "overtime_4h": (12.0, 4.0, False),
+        "double_shift": (24.0, 0.0, False),
+        "triple_shift": (24.0, 0.0, False),
+        "weekend_open": (12.0, 0.0, False),
         "shutdown": (0.0, 0.0, True),
     }
     def_base, def_ot, def_off = preset_map.get(shift_mode, (8.0, 0.0, is_off))
@@ -1200,12 +1203,15 @@ def update_line_daily_calendar_batch(
         raise ValueError("请至少选择 1 个需要调班的日期")
 
     preset_map: dict[str, tuple[float, float, bool]] = {
-        "standard": (8.0, 0.0, False),
-        "overtime_2h": (8.0, 2.0, False),
-        "overtime_4h": (8.0, 4.0, False),
-        "double_shift": (16.0, 0.0, False),
-        "triple_shift": (22.0, 0.0, False),
-        "weekend_open": (8.0, 2.0, False),
+        "day_only": (12.0, 0.0, False),
+        "day_plus_half_night": (12.0, 6.0, False),
+        "two_shift": (24.0, 0.0, False),
+        "standard": (12.0, 0.0, False),
+        "overtime_2h": (12.0, 2.0, False),
+        "overtime_4h": (12.0, 4.0, False),
+        "double_shift": (24.0, 0.0, False),
+        "triple_shift": (24.0, 0.0, False),
+        "weekend_open": (12.0, 0.0, False),
         "shutdown": (0.0, 0.0, True),
     }
     def_base, def_ot, def_off = preset_map.get(shift_mode, (8.0, 0.0, is_off))

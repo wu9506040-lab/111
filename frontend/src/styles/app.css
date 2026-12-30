@@ -6118,7 +6118,7 @@ body {
 }
 .v3-rhc-tl-row {
   display: grid;
-  grid-template-columns: 8px 82px minmax(0, 1fr) auto;
+  grid-template-columns: 8px 108px minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
   font-size: 10.5px;
@@ -6624,9 +6624,94 @@ body {
   background-image: repeating-linear-gradient(135deg, rgba(100,116,139,.16) 0 4px, rgba(100,116,139,0) 4px 8px) !important;
   color: #64748b;
 }
+/* 两班制（白班 08:00–20:00 / 晚班 20:00–08:00）精确 50%/50% 对半视觉 */
+.v3-gantt-daily-cell.is-night-off {
+  background-image:
+    linear-gradient(90deg, rgba(245, 158, 11, 0.08) 0 50%, rgba(148, 163, 184, 0.16) 50% 100%),
+    repeating-linear-gradient(135deg, transparent 0 50%, transparent 50%),
+    repeating-linear-gradient(135deg, rgba(71, 85, 105, 0.10) 0 4px, transparent 4px 8px) !important;
+  background-size: 100% 100%, 50% 100%, 50% 100%;
+  background-position: 0 0, 0 0, 100% 0;
+  background-repeat: no-repeat;
+}
+.v3-gantt-daily-cell.is-two-shift {
+  background-image: linear-gradient(90deg, rgba(245, 158, 11, 0.12) 0 50%, rgba(59, 130, 246, 0.14) 50% 100%) !important;
+}
 .v3-gantt-wrap.zoom-shift .v3-gantt-daily-cell,
 .v3-gantt-wrap.zoom-hour .v3-gantt-daily-cell {
-  background-image: linear-gradient(90deg, rgba(59,130,246,.08) 0 32%, rgba(245,158,11,.10) 32% 66%, rgba(15,23,42,.12) 66% 100%) !important;
+  background-image: linear-gradient(90deg, rgba(245, 158, 11, 0.10) 0 50%, rgba(30, 41, 59, 0.12) 50% 100%) !important;
+}
+.v3-lane-pin-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.v3-lane-pin-icon:hover,
+.v3-lane-pin-icon.is-pinned {
+  opacity: 1;
+  color: #dc2626;
+  background: rgba(254, 226, 226, 0.65);
+}
+.v3-lane-footer-compact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 3px;
+}
+.v3-lane-footer-compact .v3-lane-stat-line {
+  font-size: 10.5px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.v3-lane-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.v3-lane-shift-chip,
+.v3-lane-add-chip {
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 17px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.v3-lane-shift-chip {
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+}
+.v3-lane-shift-chip:hover {
+  border-color: #94a3b8;
+  background: #f1f5f9;
+}
+.v3-lane-add-chip {
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  color: #4338ca;
+}
+.v3-lane-add-chip:hover {
+  border-color: #818cf8;
+  background: #e0e7ff;
 }
 
 /* 资源负荷直方图 */

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { fmtNum } from '../../api/client';
 import { useAppContext, useAsOfDate } from '../../store/AppContext';
 import {
@@ -59,19 +60,38 @@ export function DailyShiftModal({
     parallel_stations: number;
   }) => void;
 }) {
-  const [shiftMode, setShiftMode] = useState('standard');
-  const [baseHours, setBaseHours] = useState(8);
+  const [shiftMode, setShiftMode] = useState('day_only');
+  const [baseHours, setBaseHours] = useState(12);
   const [otHours, setOtHours] = useState(0);
   const [notes, setNotes] = useState('');
   const [batchMode, setBatchMode] = useState(false);
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [restWd, setRestWd] = useState<number>(6);
   const [stations, setStations] = useState<number>(1);
+  const initKeyRef = useRef<string>('');
 
   useEffect(() => {
-    if (!cell) return;
-    const matched = SHIFT_PRESETS.find((p) => p.value === cell.shift_mode);
-    setShiftMode(matched ? matched.value : cell.is_off ? 'shutdown' : 'standard');
+    if (!open || !cell) {
+      initKeyRef.current = '';
+      return;
+    }
+    const key = `${open}:${lineCode}:${cell.plan_date}`;
+    if (initKeyRef.current === key) return;
+    initKeyRef.current = key;
+    const totalH = (cell.base_hours || 0) + (cell.overtime_hours || 0);
+    let resolved = 'day_only';
+    if (cell.is_off || cell.shift_mode === 'shutdown') {
+      resolved = 'shutdown';
+    } else if (cell.shift_mode === 'two_shift' || cell.shift_mode === 'double_shift' || cell.shift_mode === 'triple_shift' || totalH >= 20) {
+      resolved = 'two_shift';
+    } else if (cell.shift_mode === 'day_plus_half_night' || (totalH > 12.5 && totalH < 20)) {
+      resolved = 'day_plus_half_night';
+    } else if (SHIFT_PRESETS.some((p) => p.value === cell.shift_mode)) {
+      resolved = cell.shift_mode;
+    } else {
+      resolved = 'day_only';
+    }
+    setShiftMode(resolved);
     setBaseHours(cell.base_hours);
     setOtHours(cell.overtime_hours);
     setNotes('');
@@ -79,21 +99,21 @@ export function DailyShiftModal({
     setSelectedDates([cell.plan_date]);
     setRestWd(currentContinuousOps ? -1 : currentRestWeekday);
     setStations(Math.max(1, currentParallelStations));
-  }, [cell, currentContinuousOps, currentRestWeekday, currentParallelStations]);
+  }, [open, lineCode, cell, currentContinuousOps, currentRestWeekday, currentParallelStations]);
 
   if (!open || !cell) return null;
 
   const isOff = shiftMode === 'shutdown';
   const activeDates = batchMode && selectedDates.length > 0 ? selectedDates : [cell.plan_date];
-  const estExtraCost = isOff ? 0 : Math.round((Math.max(0, baseHours - 8) * 0.35 + otHours) * 1240) * activeDates.length;
+  const estExtraCost = isOff ? 0 : Math.round((Math.max(0, baseHours - 12) * 0.35 + otHours) * 1240) * activeDates.length;
 
   const toggleDate = (dt: string) => {
     setSelectedDates((prev) => (prev.includes(dt) ? prev.filter((x) => x !== dt) : [...prev, dt]));
   };
 
-  return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()} data-modal="daily-shift">
+  return createPortal(
+    <div className="modal-backdrop" style={{ zIndex: 'var(--z-modal, 1100)' }} onClick={onClose}>
+      <div className="modal-card" role="dialog" aria-modal="true" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()} data-modal="daily-shift">
         <div className="modal-head">
           <div>
             <strong>单线班次与加班调节 · {lineName} ({lineCode})</strong>
@@ -204,7 +224,7 @@ export function DailyShiftModal({
             <span>调班/加班备注（可选）</span>
             <input
               type="text"
-              placeholder="如：大促保交期临时开双班 / 订单回落周日停线"
+              placeholder="如：大促保交期开两班倒 / 不忙停晚班仅跑白班"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
             />
@@ -311,7 +331,8 @@ export function DailyShiftModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

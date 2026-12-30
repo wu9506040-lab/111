@@ -247,13 +247,26 @@ export function tonePill(tone: JobTone): string {
   return 'pill pill-ok';
 }
 
+function fmtShortHours(val: number): string {
+  const n = Number.isFinite(val) ? val : 0;
+  return Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1);
+}
+
 export function shiftShortLabel(cell: DailyCalendarCell): string {
-  if (cell.is_off) return cell.is_custom ? '已停线' : '周日休';
+  if (cell.is_off) return cell.is_custom ? '停线' : '休';
   if (cell.is_overloaded) return `超${Math.round(cell.load_pct)}%`;
-  if (cell.shift_mode === 'double_shift') return '双班';
-  if (cell.shift_mode === 'triple_shift') return '三班';
-  if (cell.overtime_hours > 0 && cell.is_custom) return `+${cell.overtime_hours}h`;
-  return `${Math.round(cell.used_hours)}/${Math.round(cell.cap_hours)}h`;
+  const used = fmtShortHours(cell.used_hours);
+  const cap = fmtShortHours(cell.cap_hours);
+  if (cell.shift_mode === 'two_shift' || cell.shift_mode === 'double_shift' || cell.shift_mode === 'triple_shift' || cell.cap_hours >= 20) {
+    return `两班 ${used}/${cap}`;
+  }
+  if (cell.shift_mode === 'day_plus_half_night' || (cell.cap_hours > 12.5 && cell.cap_hours < 20)) {
+    return `白+晚 ${used}/${cap}`;
+  }
+  if (cell.cap_hours >= 11 && cell.cap_hours <= 12.5) {
+    return `白 ${used}/${cap}h`;
+  }
+  return `${used}/${cap}h`;
 }
 
 export function formatShiftClock(offsetHours: number, shiftStartHour = 8): string {

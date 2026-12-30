@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { fmtNum } from '../../api/client';
 import type {
   ApsJob,
@@ -528,7 +529,16 @@ export function ParallelAddSkuModal({
   }) => void;
 }) {
   const flexDays = useMemo(() => dayLabels.slice(freezeDays), [dayLabels, freezeDays]);
-  const [skuId, setSkuId] = useState(skus[0]?.sku_id || '');
+  const sortedSkus = useMemo(
+    () =>
+      [...skus].sort((a, b) => {
+        const aSame = a.main_line === lineCode ? 0 : 1;
+        const bSame = b.main_line === lineCode ? 0 : 1;
+        return aSame - bSame || a.sku_id.localeCompare(b.sku_id);
+      }),
+    [skus, lineCode],
+  );
+  const [skuId, setSkuId] = useState(sortedSkus[0]?.sku_id || '');
   const [planDate, setPlanDate] = useState(flexDays[0]?.date || '');
   const [qty, setQty] = useState(600);
   const [stationSlot, setStationSlot] = useState(2);
@@ -536,10 +546,17 @@ export function ParallelAddSkuModal({
   const [ssBorrow, setSsBorrow] = useState(0);
   const [replDate, setReplDate] = useState(flexDays[Math.min(4, Math.max(0, flexDays.length - 1))]?.date || '');
   const [note, setNote] = useState('');
+  const initKeyRef = useRef<string>('');
 
   useEffect(() => {
-    if (!open) return;
-    const sameLineSku = skus.find((s) => s.main_line === lineCode) || skus[0];
+    if (!open) {
+      initKeyRef.current = '';
+      return;
+    }
+    const key = `${open}:${lineCode}`;
+    if (initKeyRef.current === key) return;
+    initKeyRef.current = key;
+    const sameLineSku = sortedSkus.find((s) => s.main_line === lineCode) || sortedSkus[0];
     if (sameLineSku) setSkuId(sameLineSku.sku_id);
     if (flexDays[0]) setPlanDate(flexDays[0].date);
     if (flexDays[Math.min(4, Math.max(0, flexDays.length - 1))]) {
@@ -550,7 +567,7 @@ export function ParallelAddSkuModal({
     setOverlapPct(40);
     setSsBorrow(0);
     setNote('');
-  }, [open, lineCode, skus, flexDays]);
+  }, [open, lineCode, sortedSkus, flexDays]);
 
   if (!open) return null;
 
@@ -559,9 +576,9 @@ export function ParallelAddSkuModal({
   const totalAfter = existingUsed + prodQty;
   const overflowCases = Math.max(0, Math.round(totalAfter - dailyCapCases));
 
-  return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()} data-modal="parallel-add-sku">
+  return createPortal(
+    <div className="modal-backdrop" style={{ zIndex: 'var(--z-modal, 1100)' }} onClick={onClose}>
+      <div className="modal-card" role="dialog" aria-modal="true" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()} data-modal="parallel-add-sku">
         <div className="modal-head">
           <div>
             <strong>同线并排添加多 SKU &amp; 多工序并发 · {lineName} ({lineCode})</strong>
@@ -576,7 +593,7 @@ export function ParallelAddSkuModal({
             <label className="sim-field">
               <span>并排添加的 SKU</span>
               <select className="v3-select" data-parallel-sku-select="1" value={skuId} onChange={(e) => setSkuId(e.target.value)}>
-                {skus.map((s) => (
+                {sortedSkus.map((s) => (
                   <option key={s.sku_id} value={s.sku_id}>{s.sku_id} · {s.sku_name}（主线 {s.main_line}）</option>
                 ))}
               </select>
@@ -678,6 +695,9 @@ export function ParallelAddSkuModal({
                   <option key={d.date} value={d.date}>{d.date}</option>
                 ))}
               </select>
+              {ssBorrow <= 0 && (
+                <small style={{ color: '#64748b', fontSize: 11 }}>先在左侧填写借用安全库存数量（&gt; 0）后可选择回补日期</small>
+              )}
             </label>
           </div>
 
@@ -717,7 +737,8 @@ export function ParallelAddSkuModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

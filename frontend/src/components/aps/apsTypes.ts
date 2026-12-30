@@ -156,6 +156,7 @@ export interface ApsOverviewV3 {
   sku_line_rates?: Record<string, SkuLineRateEntry>;
   sku_rows_by_line?: Record<string, SkuLineRowMeta[]>;
   daily_calendar_matrix?: Record<string, DailyCalendarCell[]>;
+  fjsp_network?: FjspRoutingNetwork;
   undo_stack?: UndoStackItem[];
   available_skus?: AvailableSkuItem[];
   smart_batching_summary?: SmartBatchingSummary;
@@ -493,4 +494,198 @@ export interface FoodEconData {
     estimated_weekly_saving_yuan?: number;
     summary_note?: string;
   };
+}
+
+export interface FjspAltLine {
+  line_code: string;
+  line_name: string;
+  eff_factor: number;
+  net_rate: number;
+  is_primary: boolean;
+}
+
+export interface FjspWorkCenterLine {
+  line_code: string;
+  line_name: string;
+  priority: number;
+  is_primary: boolean;
+  eff_factor: number;
+  scheduled_hours: number;
+  available_hours: number;
+  load_pct: number;
+  job_count: number;
+}
+
+export interface FjspSharedSku {
+  sku_id: string;
+  sku_name: string;
+  mo_count: number;
+  total_qty: number;
+  total_hours: number;
+  lines_used: string[];
+}
+
+export interface FjspWorkCenter {
+  process_code: string;
+  process_name: string;
+  category: string;
+  lines: FjspWorkCenterLine[];
+  shared_skus: FjspSharedSku[];
+  line_count: number;
+  sku_count: number;
+  total_jobs: number;
+  total_hours: number;
+  total_available_hours: number;
+  avg_load_pct: number;
+  is_bottleneck: boolean;
+}
+
+export interface FjspOperationBar {
+  op_seq: number;
+  op_name: string;
+  process_code: string;
+  process_name: string;
+  line_code: string;
+  line_name: string;
+  alt_lines: FjspAltLine[];
+  duration_hours: number;
+  wait_after_hours: number;
+  max_wait_hours: number;
+  axis_start_hour: number;
+  axis_end_hour: number;
+  start_clock: string;
+  end_clock: string;
+  transfer_batch_ratio: number;
+  transfer_overlap_hours: number;
+  precedence_type: string;
+}
+
+export interface FjspMoChain {
+  mo_id: string;
+  line_code: string;
+  line_name: string;
+  plan_qty: number;
+  plan_hours: number;
+  setup_hours: number;
+  start_date: string;
+  end_date: string;
+  due_date: string;
+  on_time: boolean;
+  status: string;
+  is_frozen: boolean;
+  overlap_ratio: number;
+  axis_start_hour: number;
+  axis_end_hour: number;
+  operations: FjspOperationBar[];
+}
+
+export interface FjspBomUpstreamMo {
+  mo_id: string;
+  line_code: string;
+  line_name: string;
+  start_date: string;
+  end_date: string;
+  axis_start_hour: number;
+  axis_end_hour: number;
+  duration_hours: number;
+  plan_qty: number;
+  status: string;
+}
+
+export interface FjspBomUpstream {
+  semi_sku_id: string;
+  semi_sku_name: string;
+  min_lag_hours: number;
+  max_lag_hours: number;
+  transfer_batch_ratio: number;
+  stage_note: string;
+  upstream_mos: FjspBomUpstreamMo[];
+}
+
+export interface FjspBomMaterial {
+  material_id: string;
+  material_name: string;
+  unit: string;
+  usage_per_unit: number;
+  total_need: number;
+  on_hand: number;
+  in_transit: number;
+  gap_qty: number;
+  stage_name: string;
+  eta_date: string;
+}
+
+export interface FjspOrderNetwork {
+  sku_id: string;
+  sku_name: string;
+  category: string;
+  total_qty: number;
+  total_hours: number;
+  mo_count: number;
+  lines_used: string[];
+  processes_used: string[];
+  has_multi_op: boolean;
+  has_multi_level_bom: boolean;
+  demand_source: string;
+  real_order_qty: number;
+  forecast_qty: number;
+  envelope_start_hour: number;
+  envelope_end_hour: number;
+  bom_upstream: FjspBomUpstream[];
+  bom_materials: FjspBomMaterial[];
+  mo_chains: FjspMoChain[];
+}
+
+export interface FjspSkuProcessEntry {
+  process_code: string;
+  process_name: string;
+  op_seq: number;
+  op_name: string;
+  primary_line: string;
+  alt_lines: FjspAltLine[];
+}
+
+export interface FjspSkuProcessMatrixRow {
+  sku_id: string;
+  sku_name: string;
+  category: string;
+  main_line: string;
+  processes: FjspSkuProcessEntry[];
+  process_count: number;
+  compatible_line_count: number;
+  has_multi_level_bom: boolean;
+}
+
+export interface FjspPeggingLink {
+  id: string;
+  from_mo_id: string;
+  from_sku_id: string;
+  from_line: string;
+  from_end_hour: number;
+  to_mo_id: string;
+  to_sku_id: string;
+  to_line: string;
+  to_start_hour: number;
+  link_type: string;
+  min_lag_hours: number;
+  transfer_batch_ratio: number;
+  label: string;
+}
+
+export interface FjspRoutingNetwork {
+  summary: {
+    work_center_count: number;
+    multi_op_sku_count: number;
+    multi_level_bom_sku_count: number;
+    shared_process_sku_count: number;
+    total_pegging_links: number;
+    total_op_bars: number;
+    horizon_days: number;
+    hours_per_day: number;
+  };
+  work_centers: FjspWorkCenter[];
+  sku_process_matrix: FjspSkuProcessMatrixRow[];
+  order_networks: FjspOrderNetwork[];
+  pegging_links: FjspPeggingLink[];
+  mo_network_map: Record<string, string[]>;
 }

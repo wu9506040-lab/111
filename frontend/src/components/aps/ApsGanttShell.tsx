@@ -4,7 +4,11 @@ import type { ApsJob, DayLabel, LineLoad } from '../ApsInterventionModals';
 import { LockIcon } from '../Icons';
 import { TermTip } from '../TermTip';
 import { DEFAULT_HORIZON_DAYS, QUICK_HORIZONS } from './apsHelpers';
+import { ApsOrderRoutingGantt } from './ApsOrderRoutingGantt';
+import { ApsProcessCapabilityMatrix } from './ApsProcessCapabilityMatrix';
 import type { ApsOverviewV3, LiveRippleResult } from './apsTypes';
+
+type GanttViewMode = 'resource' | 'order_routing' | 'process_matrix';
 
 export interface ApsGanttShellProps {
   horizonDays: number;
@@ -58,6 +62,10 @@ export interface ApsGanttShellProps {
   toggleExpandAll: () => void;
   changeoverLabel: string;
   factoryLabel: (code?: string) => string;
+  selectedMoId?: string | null;
+  onSelectMo?: (moId: string) => void;
+  focusSkuRequest?: string;
+  onClearFocusSkuRequest?: () => void;
   children: ReactNode;
 }
 
@@ -113,6 +121,10 @@ export function ApsGanttShell({
   toggleExpandAll,
   changeoverLabel,
   factoryLabel,
+  selectedMoId = null,
+  onSelectMo,
+  focusSkuRequest = '',
+  onClearFocusSkuRequest,
   children,
 }: ApsGanttShellProps) {
   const plannedIds = allJobs
@@ -120,6 +132,15 @@ export function ApsGanttShell({
     .map((j) => String(j.mo_id));
 
   const [showLegend, setShowLegend] = useState(false);
+  const [viewMode, setViewMode] = useState<GanttViewMode>('resource');
+  const [focusSkuId, setFocusSkuId] = useState<string>('');
+  const fjspNet = effectiveData?.fjsp_network;
+  const effFocusSku = focusSkuRequest || focusSkuId;
+  const linkedMos = selectedMoId && fjspNet?.mo_network_map ? (fjspNet.mo_network_map[selectedMoId] ?? []) : [];
+  const jumpToOrderSku = (skuId: string) => {
+    setFocusSkuId(skuId);
+    setViewMode('order_routing');
+  };
 
   return (
     <div className="card v3-gantt-card">
@@ -329,13 +350,46 @@ export function ApsGanttShell({
         </div>
       </div>
 
-      {/* 可折叠 14 天产线负荷概览图 (#144) + 折叠图例 (#129) */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-        <button type="button" className="btn btn-xs btn-ghost" data-aps-legend-toggle="1" onClick={() => setShowLegend((v) => !v)}>
-          {showLegend ? '▾ 收起色块图例' : '? 展开 11 色图例说明'}
-        </button>
+      {/* 三视图切换器 + 跨产线订单网络追踪条 */}
+      <div className="v3-gantt-view-bar">
+        <div className="seg-group v3-gantt-view-tabs" data-aps-view-tabs="1">
+          <button type="button" className={`seg-btn ${viewMode === 'resource' ? 'active' : ''}`} data-aps-view-tab="resource" onClick={() => setViewMode('resource')}>
+            产线资源视图
+          </button>
+          <button type="button" className={`seg-btn ${viewMode === 'order_routing' ? 'active' : ''}`} data-aps-view-tab="order_routing" onClick={() => setViewMode('order_routing')}>
+            订单 / BOM 工序视图{fjspNet ? ` (${fjspNet.summary.multi_op_sku_count})` : ''}
+          </button>
+          <button type="button" className={`seg-btn ${viewMode === 'process_matrix' ? 'active' : ''}`} data-aps-view-tab="process_matrix" onClick={() => setViewMode('process_matrix')}>
+            工艺能力矩阵{fjspNet ? ` (${fjspNet.summary.work_center_count})` : ''}
+          </button>
+        </div>
+        {viewMode === 'resource' && (
+          <button type="button" className="btn btn-xs btn-ghost" data-aps-legend-toggle="1" onClick={() => setShowLegend((v) => !v)}>
+            {showLegend ? '▾ 收起色块图例' : '? 展开 11 色图例说明'}
+          </button>
+        )}
       </div>
-      {showLegend && <div className="v3-gantt-legend">
+      {linkedMos.length > 0 && selectedMoId && (
+        <div className="v3-network-trace-banner" data-network-trace-banner="1">
+          <span>
+            🔗 已高亮 <strong>{selectedMoId}</strong> 关联的 <strong>{linkedMos.length}</strong> 张跨线 / 同 SKU / BOM 上下游工单：{linkedMos.slice(0, 6).join('、')}{linkedMos.length > 6 ? '…' : ''}
+          </span>
+          {fjspNet && (
+            <button
+              type="button"
+              className="btn btn-xs btn-soft"
+              onClick={() => {
+                const hit = allJobs.find((j) => j.mo_id === selectedMoId);
+                if (hit) jumpToOrderSku(hit.sku_id);
+                else setViewMode('order_routing');
+              }}
+            >
+              在订单/BOM工序视图查看完整链路 →
+            </button>
+          )}
+        </div>
+      )}
+      {viewMode === 'resource' && showLegend && <div className="v3-gantt-legend">
         <span><i className="v3-lg is-locked" />冻结锁定 (D1–D{freezeDays} 禁拖拽)</span>
         <span><i className="v3-lg is-normal" />正常排产（可拖拽换日/换线）</span>
         <span><i className="v3-lg is-late" />预计延期</span>
@@ -347,6 +401,18 @@ export function ApsGanttShell({
         <span className="v3-lg-pill is-overload">红格 = 当日多 SKU 耗能超上限</span>
       </div>}
 
+      {viewMode === 'process_matrix' ? (
+        fjspNet ? (
+          <ApsProcessCapabilityMatrix
+            network={fjspNet}
+            lines={lines}
+            uom={uom}
+            onJumpToSku={jumpToOrderSku}
+          />
+        ) : (
+          <div className="empty-state" style={{ padding: 24 }}>暂无工艺能力矩阵数据，请先重新求解排程。</div>
+        )
+      ) : (
       <div
         className={`v3-gantt-wrap zoom-${ganttZoom} ${horizonDays > 21 ? 'is-wide-horizon' : ''} ${draggingMoId ? 'is-dragging-active is-pointer-dragging' : ''}`}
         data-gantt-zoom-level={ganttZoom}
@@ -354,7 +420,7 @@ export function ApsGanttShell({
       >
         {/* 分区横幅：硬冻结区 vs 弹性排程区 */}
         <div className="v3-gantt-zone-row">
-          <div className="v3-gantt-lane-col">产线 ▸ SKU 与负荷</div>
+          <div className="v3-gantt-lane-col">{viewMode === 'order_routing' ? 'SKU / BOM / 工序与资源' : '产线 ▸ SKU 与负荷'}</div>
           <div className="v3-gantt-zone-track">
             {freezePct > 0 && (
               <div className="v3-zone-frozen" style={{ width: `${Math.min(100, freezePct)}%` }}>
@@ -363,7 +429,9 @@ export function ApsGanttShell({
             )}
             {freezePct < 100 && (
               <div className="v3-zone-flex" style={{ width: `${Math.max(0, 100 - freezePct)}%` }}>
-                弹性排程区 (D{freezeDays + 1}–D{horizonDays} · 拖拽换日/跨产线 · 点击日负荷格调加班/双班)
+                {viewMode === 'order_routing'
+                  ? `弹性排程区 (D${freezeDays + 1}–D${horizonDays} · 真实时间轴对齐工序与转移批搭接)`
+                  : `弹性排程区 (D${freezeDays + 1}–D${horizonDays} · 拖拽换日/跨产线 · 点击日负荷格调白/晚班)`}
               </div>
             )}
           </div>
@@ -382,8 +450,8 @@ export function ApsGanttShell({
                 <span>{d.date.slice(5).replace('-', '/')}</span>
                 {ganttZoom === 'shift' && (
                   <em className="v3-zoom-sub is-shift">
-                    <span title="上午班 08:00–14:00">上午</span>
-                    <span title="下午班 14:00–20:00">下午</span>
+                    <span title="白班 08:00–20:00 (12h)">白班</span>
+                    <span title="晚班 20:00–次日08:00 (12h)">晚班</span>
                   </em>
                 )}
                 {ganttZoom === 'hour' && (
@@ -396,8 +464,27 @@ export function ApsGanttShell({
           </div>
         </div>
 
-        {children}
+        {viewMode === 'order_routing' ? (
+          fjspNet ? (
+            <ApsOrderRoutingGantt
+              network={fjspNet}
+              dayLabels={dayLabels}
+              horizonDays={horizonDays}
+              freezeDays={freezeDays}
+              uom={uom}
+              focusSkuId={effFocusSku}
+              selectedMoId={selectedMoId}
+              onSelectMo={(moId) => onSelectMo?.(moId)}
+              onClearFocusSku={() => { setFocusSkuId(''); onClearFocusSkuRequest?.(); }}
+            />
+          ) : (
+            <div className="empty-state" style={{ padding: 24 }}>暂无订单/BOM 工序网络数据。</div>
+          )
+        ) : (
+          children
+        )}
       </div>
+      )}
     </div>
   );
 }

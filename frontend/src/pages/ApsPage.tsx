@@ -2302,6 +2302,7 @@ export default function ApsPage() {
         setSelectedMoId={setSelectedMoId}
         highlightMoId={highlightMoId}
         rippleMoIds={rippleMoIds}
+        networkLinkedMoIds={selectedMoId && effectiveData?.fjsp_network?.mo_network_map?.[selectedMoId] ? new Set(effectiveData.fjsp_network.mo_network_map[selectedMoId]) : undefined}
         canEditGantt={canEditGantt}
         uom={_uom}
         suppressClickMoRef={suppressClickMoRef}
@@ -2617,6 +2618,8 @@ export default function ApsPage() {
         toggleExpandAll={toggleExpandAll}
         changeoverLabel={_t('changeover_label', 'CIP 清洗换型')}
         factoryLabel={factoryLabel}
+        selectedMoId={selectedMoId}
+        onSelectMo={(moId) => setSelectedMoId(moId)}
       >
           {/* 各产线双层泳道（父行：产线汇总 + 日产能条；子行：展开后的独立 SKU 行） */}
           <ApsGanttSwimlanes
@@ -2640,6 +2643,7 @@ export default function ApsPage() {
             setParallelAddLine={setParallelAddLine}
             setRateModalTarget={setRateModalTarget}
             ensureEditableAndRun={ensureEditableAndRun}
+            fjspNetwork={effectiveData?.fjsp_network}
             renderTrackBlocks={renderTrackBlocks}
           />
 

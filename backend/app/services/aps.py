@@ -26,6 +26,7 @@ from typing import Any
 
 from backend.app.db.connection import append_audit, now_iso
 from backend.app.services import aps_cpsat
+from backend.app.services.aps_fjsp_network import safe_build_fjsp_routing_network as _safe_fjsp_network
 
 import logging
 
@@ -1488,6 +1489,7 @@ def _get_aps_overview_uncached(
         "sku_line_rates": v3_meta["sku_line_rates"],
         "sku_rows_by_line": v3_meta["sku_rows_by_line"],
         "daily_calendar_matrix": active_plan.get("daily_calendar_matrix") or {},
+        "fjsp_network": _safe_fjsp_network(conn, active_plan, day_labels, factory or "all"),
         "undo_stack": v3_meta["undo_stack"],
         "is_persisted_active": is_persisted_active,
         "active_source_draft_id": active_source_draft_id,

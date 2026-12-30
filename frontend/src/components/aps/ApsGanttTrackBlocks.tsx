@@ -44,6 +44,7 @@ export interface ApsGanttTrackBlocksProps {
   setSelectedMoId: (moId: string) => void;
   highlightMoId: string;
   rippleMoIds: Set<string>;
+  networkLinkedMoIds?: Set<string>;
   canEditGantt: boolean;
   uom: string;
   suppressClickMoRef: MutableRefObject<string | null>;
@@ -74,6 +75,7 @@ export const ApsGanttTrackBlocks = memo(function ApsGanttTrackBlocks({
   setSelectedMoId,
   highlightMoId,
   rippleMoIds,
+  networkLinkedMoIds,
   canEditGantt,
   uom,
   suppressClickMoRef,
@@ -369,7 +371,7 @@ export const ApsGanttTrackBlocks = memo(function ApsGanttTrackBlocks({
                 data-freeze-broken={job.freeze_broken_by_downtime ? '1' : '0'}
                 data-editable={canEditGantt && !frozen ? '1' : '0'}
                 data-split-segments={isSplitBar ? String(visualSegs.length) : '1'}
-                className={`v3-gantt-job is-${tone} ${(job.order_type === 'planned_forecast' || String(job.mo_id).startsWith('PL-')) ? 'is-planned-forecast' : ''} ${isNarrow ? 'is-narrow' : ''} ${isUltraNarrow ? 'is-ultra-narrow' : ''} ${!canEditGantt && !frozen ? 'is-readonly' : ''} ${rippleMoIds.has(job.mo_id) ? 'is-ripple' : ''} ${rippled ? 'is-live-rippled' : ''} ${isSplitBar ? 'is-split-bar' : ''} ${isSel ? 'is-selected' : ''} ${highlightMoId === job.mo_id ? 'v3-deep-highlight' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
+                className={`v3-gantt-job is-${tone} ${(job.order_type === 'planned_forecast' || String(job.mo_id).startsWith('PL-')) ? 'is-planned-forecast' : ''} ${isNarrow ? 'is-narrow' : ''} ${isUltraNarrow ? 'is-ultra-narrow' : ''} ${!canEditGantt && !frozen ? 'is-readonly' : ''} ${rippleMoIds.has(job.mo_id) ? 'is-ripple' : ''} ${networkLinkedMoIds?.has(job.mo_id) && !isSel ? 'is-network-linked' : ''} ${rippled ? 'is-live-rippled' : ''} ${isSplitBar ? 'is-split-bar' : ''} ${isSel ? 'is-selected' : ''} ${highlightMoId === job.mo_id ? 'v3-deep-highlight' : ''} ${draggingMoId === job.mo_id ? 'is-dragging' : ''}`}
                 style={{
                   left: `${effLeftPct}%`,
                   width: `${effWidthPct}%`,

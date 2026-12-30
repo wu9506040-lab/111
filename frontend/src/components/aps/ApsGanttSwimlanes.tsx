@@ -6,7 +6,7 @@ import type { ApsJob, DailyCalendarCell, DayLabel, LineLoad, TimelineBlock } fro
 import { RichHoverCard, type RichHoverContent } from '../RichHoverCard';
 import { layoutLaneItems, shiftShortLabel } from './apsHelpers';
 import type { SkuLineRowMeta } from './apsInterventionTypes';
-import type { PlacedBlock } from './apsTypes';
+import type { FjspRoutingNetwork, PlacedBlock } from './apsTypes';
 
 export interface ApsGanttSwimlanesProps {
   linesOrderedForGantt: LineLoad[];
@@ -29,6 +29,8 @@ export interface ApsGanttSwimlanesProps {
   setParallelAddLine: (target: { lineCode: string; lineName: string } | null) => void;
   setRateModalTarget: (target: { skuId: string; skuName: string; lineCode: string; lineName: string; currentRate: number } | null) => void;
   ensureEditableAndRun: (actionLabel: string, fn: () => void) => Promise<void>;
+  fjspNetwork?: FjspRoutingNetwork;
+  onInspectSkuRouting?: (skuId: string) => void;
   renderTrackBlocks: (
     blocks: PlacedBlock[],
     lineCode: string,
@@ -61,6 +63,8 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
   setParallelAddLine,
   setRateModalTarget,
   ensureEditableAndRun,
+  fjspNetwork,
+  onInspectSkuRouting,
   renderTrackBlocks,
 }: ApsGanttSwimlanesProps) {
   const [pinnedLines, setPinnedLines] = useState<Set<string>>(() => new Set());
@@ -134,11 +138,19 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
 
         return (
           <div key={line.line_code} className="v3-gantt-line-group" data-line-group={line.line_code}>
-            {showProcHeader && (
-              <div className="v153-gantt-proc-header" data-proc-group-header={curFam}>
-                <span>⊞ 工艺族：{curFam}</span>
-              </div>
-            )}
+            {showProcHeader && (() => {
+              const wcMeta = fjspNetwork?.work_centers.find(
+                (wc) => wc.process_code === line.primary_process_code || wc.process_name === curFam,
+              );
+              return (
+                <div className="v153-gantt-proc-header" data-proc-group-header={curFam}>
+                  <span>
+                    ⊞ 工作中心：{curFam}
+                    {wcMeta ? ` · ${wcMeta.line_count} 条兼容产线 · ${wcMeta.sku_count} 个 SKU 共用 · 负荷 ${wcMeta.avg_load_pct}%` : ''}
+                  </span>
+                </div>
+              );
+            })()}
             <div className={`v3-gantt-lane ${lineHasOverload ? 'is-line-overloaded' : ''} ${dragLaneCls}`} data-line={line.line_code}>
               <div className="v3-gantt-lane-col is-line">
                 <div className="v3-lane-name">
@@ -375,27 +387,32 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
                             })}
                           </div>
                         )}
-                        {skuJobs[0]?.stage_segments && skuJobs[0].stage_segments.length > 0 && (
-                          <div className="v3-stage-overlap-strip" data-stage-segments="1" title="前道加工 → 中间等待/质检 → 后道完工 多工序流水重叠进度（点击工单可人工微调重叠比例）">
-                            <span className="v3-stage-label">多工序重叠 {Math.round((skuJobs[0].overlap_ratio ?? 0.35) * 100)}%</span>
-                            <div className="v3-stage-bars" aria-hidden="true">
-                              {skuJobs[0].stage_segments.map((seg) => (
-                                <div
-                                  key={`${skuJobs[0].mo_id}-st-${seg.step_no}`}
-                                  className={`v3-stage-bar is-${seg.tone}`}
-                                  style={{ left: `${seg.start_pct}%`, width: `${Math.min(100 - seg.start_pct, seg.width_pct)}%` }}
-                                />
-                              ))}
+                        {(() => {
+                          const net = fjspNetwork?.order_networks.find((n) => n.sku_id === sr.sku_id);
+                          const ops = net?.mo_chains?.[0]?.operations ?? [];
+                          if (!net || (ops.length < 2 && net.bom_upstream.length === 0)) return null;
+                          return (
+                            <div className="v3-routing-ribbon" data-routing-ribbon={sr.sku_id}>
+                              <span className="v3-routing-ribbon-label">真实工艺/BOM:</span>
+                              <span className="v3-routing-ribbon-chain tnum">
+                                {ops.map((op, i) => (
+                                  <span key={`${sr.sku_id}-op-${op.op_seq}`}>
+                                    {i > 0 && <em className="v3-routing-arrow">{ops[i - 1].wait_after_hours > 0 ? `→(静置${ops[i - 1].wait_after_hours}h)→` : op.transfer_overlap_hours > 0 ? `∥(搭接${op.transfer_overlap_hours}h)→` : '→'}</em>}
+                                    <strong>Op{op.op_seq} {op.op_name}</strong> [{op.line_code}]
+                                  </span>
+                                ))}
+                                {net.bom_upstream.length > 0 && (
+                                  <span className="v3-routing-semi"> · 半成品: {net.bom_upstream.map((u) => `${u.semi_sku_name}(≥${u.min_lag_hours}h)`).join(', ')}</span>
+                                )}
+                              </span>
+                              {onInspectSkuRouting && (
+                                <button type="button" className="btn btn-xs btn-ghost v3-routing-jump" onClick={() => onInspectSkuRouting(sr.sku_id)}>
+                                  BOM/工序网 ↗
+                                </button>
+                              )}
                             </div>
-                            <div className="v3-stage-legend">
-                              {skuJobs[0].stage_segments.map((seg) => (
-                                <span key={`leg-${skuJobs[0].mo_id}-${seg.step_no}`} className={`v3-stage-pill is-${seg.tone} tnum`}>
-                                  <i />{seg.step_no}.{seg.stage_name} {seg.hours}h
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        )}
+                          );
+                        })()}
                       </div>
                     </div>
                   );

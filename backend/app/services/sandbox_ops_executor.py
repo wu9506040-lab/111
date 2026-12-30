@@ -44,7 +44,7 @@ def _describe_op(op_type: str, payload: dict[str, Any]) -> str:
     if op_type == "aps_parallel_add":
         return f"同线并排SKU：{payload.get('sku_id')} {payload.get('qty')}箱 → {payload.get('line_code')} (工位{payload.get('station_slot', 2)})"
     if op_type == "aps_wo_overlap":
-        return f"调多工序重叠：{payload.get('mo_id')} (重叠{int(float(payload.get('overlap_ratio') or 0.35)*100)}%)"
+        return f"调多工序重叠：{payload.get('mo_id')} (重叠{int(float(payload['overlap_ratio'] if payload.get('overlap_ratio') is not None else 0.0)*100)}%)"
     if op_type == "aps_ss_borrow_balance":
         return f"安全库存蓄水池借用平衡（{len(payload.get('adjustments') or [])} 笔）"
     if op_type == "aps_partial_delivery":
@@ -189,7 +189,7 @@ def _execute_op(conn: Any, op_type: str, payload: dict[str, Any], factory: str, 
             plan_date=str(p["plan_date"]),
             qty=float(p.get("qty") or 500.0),
             station_slot=int(p.get("station_slot") or 2),
-            overlap_ratio=float(p.get("overlap_ratio") if p.get("overlap_ratio") is not None else 0.35),
+            overlap_ratio=float(p.get("overlap_ratio") if p.get("overlap_ratio") is not None else 0.0),
             ss_borrow_qty=float(p.get("ss_borrow_qty") or 0.0),
             replenish_date=str(p.get("replenish_date") or ""),
             due_date=str(p.get("due_date") or ""),

@@ -299,7 +299,7 @@ def parallel_add_sku_to_line(
 
     eff_due = str(due_date or "")[:10] or (d_obj + timedelta(days=1)).isoformat()
     eff_slot = max(1, min(6, int(station_slot or 2)))
-    eff_ov = max(0.0, min(0.8, float(overlap_ratio if overlap_ratio is not None else 0.35)))
+    eff_ov = max(0.0, min(0.8, float(overlap_ratio if overlap_ratio is not None else 0.0)))
 
     snap_id = _dep(deps, "_snapshot_before_aps_mutation")(conn, f"同线并排添加SKU：{sid} {prod_qty:.0f}箱 → {lc} ({p_date} 工位{eff_slot})", f"{lc}@{sid}", actor)
 
@@ -487,7 +487,7 @@ def update_wo_overlap_and_station(
     if row is None:
         raise ValueError(f"未找到工单 {mo_id}")
 
-    cur_ov = float(row["overlap_ratio"] if row["overlap_ratio"] is not None else 0.35)
+    cur_ov = float(row["overlap_ratio"] if row["overlap_ratio"] is not None else 0.0)
     cur_slot = max(1, int(row["station_slot"] or 1))
     cur_note = str(row["manual_override_note"] or "")
 

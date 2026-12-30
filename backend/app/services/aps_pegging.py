@@ -54,10 +54,7 @@ def build_work_order_breakdown(items: list[dict[str, Any]]) -> list[dict[str, An
 
 
 _DEFAULT_GENERIC_ROUTE: list[tuple[str, float, float, str]] = [
-    ("前道加工", 0.35, 0.0, "主加工工位"),
-    ("检验静置", 0.0, 0.5, "质检工位"),
-    ("装配 / 成型", 0.35, 0.0, "作业产线"),
-    ("终检包装入库", 0.30, 0.0, "包装线"),
+    ("主工序加工", 1.0, 0.0, "主加工工位"),
 ]
 
 
@@ -352,3 +349,21 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
                     }
                     break
         it["pegging"] = peg
+        # W3.2: 显式持久化根订单/父工单/前置工序追溯标识（供跨泳道 Pegging 高亮与依赖连线）
+        peg_orders = peg.get("orders") or []
+        it["root_order_id"] = str(peg_orders[0]["order_id"]) if peg_orders else "FORECAST-REPL"
+        sf_info = peg.get("semi_finished") or {}
+        it["parent_mo_id"] = str(sf_info.get("upstream_mo_id") or "")
+        mo_id_str = str(it.get("mo_id") or "")
+        r_ops = it.get("route_operations") or []
+        pred_ids: list[str] = []
+        if it.get("prev_mo_id"):
+            pred_ids.append(f"{it['prev_mo_id']}:LAST")
+        if it["parent_mo_id"]:
+            pred_ids.append(f"{it['parent_mo_id']}:OUT")
+        for r_i, r_op in enumerate(r_ops):
+            r_op["op_id"] = f"{mo_id_str}:OP{int(r_op.get('op_seq') or (r_i + 1))}"
+            r_op["predecessor_op_ids"] = (
+                [f"{mo_id_str}:OP{int(r_ops[r_i - 1].get('op_seq') or r_i)}"] if r_i > 0 else list(pred_ids)
+            )
+        it["predecessor_op_ids"] = pred_ids

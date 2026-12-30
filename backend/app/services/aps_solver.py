@@ -740,44 +740,6 @@ def _check_urgent_kitting(conn: sqlite3.Connection, sku_id: str, qty: float, *, 
     return "齐套", "", 0.0
 
 
-def _build_stage_segments(category: str, plan_hours: float, overlap_ratio: float = 0.35) -> list[dict[str, Any]]:
-    """根据食品品类与前道→后道转批重叠比例，生成真实多工序流水重叠甘特分段（用于展开子行与工单抽屉可视化）。"""
-    tot_h = max(0.25, float(plan_hours or 1.0))
-    ov = max(0.0, min(0.8, float(overlap_ratio if overlap_ratio is not None else 0.35)))
-    cat = str(category or "")
-    names, shares = (("前道准备", "主工艺加工", "质检与成品包装"), (0.35, 0.35, 0.30))
-    for _toks, _n, _s in (
-        (("冲压", "机加", "装配", "注塑"), ("备料上模", "加工成型", "检包装箱"), (0.25, 0.45, 0.30)),
-        (("包装", "印刷", "彩盒"), ("备版调色", "印刷成型", "模切质检"), (0.30, 0.45, 0.25)),
-        (("液体", "灌装", "封装"), ("调配预处理", "灌装/封装", "检测装箱"), (0.30, 0.40, 0.30)),
-    ):
-        if any(tok in cat for tok in _toks):
-            names, shares = _n, _s
-            break
-
-    d1, d2, d3 = [round(tot_h * s, 2) for s in shares]
-    # 重叠转批：前道完成 (1 - ov) 比例即转入下道并行作业
-    t1_s = 0.0
-    t1_e = d1
-    t2_s = round(max(0.0, t1_e * (1.0 - ov)), 2)
-    t2_e = round(t2_s + d2, 2)
-    t3_s = round(max(t2_s, t2_e - d2 * ov), 2)
-    t3_e = round(t3_s + d3, 2)
-    span = max(t3_e, 0.1)
-    tones = ("prep", "qc", "pack")
-    segs = []
-    for idx, (nm, ts, te, dur) in enumerate(zip(names, (t1_s, t2_s, t3_s), (t1_e, t2_e, t3_e), (d1, d2, d3))):
-        segs.append({
-            "step_no": idx + 1,
-            "stage_name": nm,
-            "tone": tones[idx],
-            "hours": dur,
-            "start_pct": round((ts / span) * 100.0, 1),
-            "width_pct": round(max(12.0, ((te - ts) / span) * 100.0), 1),
-        })
-    return segs
-
-
 def _is_allergen_job(
     job: dict[str, Any],
     keywords: list[str],

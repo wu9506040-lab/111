@@ -38,7 +38,6 @@ from backend.app.services.aps_solver import (
     WEEKDAY_CN,
     _advance_slot,
     _apply_shifts_calendar_to_daily,
-    _build_stage_segments,
     _check_urgent_kitting,
     _day_index,
     _first_window_hit,
@@ -1084,13 +1083,9 @@ def _get_aps_overview_uncached(
         if "station_slot" not in item:
             item["station_slot"] = max(1, int(w_ref.get("station_slot") or 1))
         if "overlap_ratio" not in item:
-            item["overlap_ratio"] = round(float(w_ref.get("overlap_ratio") if w_ref.get("overlap_ratio") is not None else 0.35), 2)
-        if not item.get("stage_segments"):
-            item["stage_segments"] = _build_stage_segments(
-                str(item.get("category") or w_ref.get("category") or ""),
-                float(item.get("plan_hours") or 0.0),
-                float(item.get("overlap_ratio") if item.get("overlap_ratio") is not None else 0.35),
-            )
+            item["overlap_ratio"] = round(float(w_ref.get("overlap_ratio") if w_ref.get("overlap_ratio") is not None else 0.0), 2)
+        if "stage_segments" not in item:
+            item["stage_segments"] = []
         if "ss_borrow_qty" not in item:
             item["ss_borrow_qty"] = round(float(w_ref.get("ss_borrow_qty") or 0.0), 1)
         if "ss_replenish_date" not in item:

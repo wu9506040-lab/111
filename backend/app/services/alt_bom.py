@@ -46,9 +46,9 @@ ALT_BOM_RULES: dict[str, dict[str, Any]] = {
     "M-021": {
         "alt_material_id": "M-021-ALT",
         "alt_material_name": "环保纸塑通用礼盒内托",
-        "unit_cost_delta_yuan": 0.35,
+        "unit_cost_delta_yuan": 0.0,
         "lead_time_days": 1,
-        "quality_note": "免开模直接上机，单盒成本微增 0.35 元",
+        "quality_note": "待补充替代料采购单价核算成本差",
     },
     "M-030": {
         "alt_material_id": "M-030-ALT",

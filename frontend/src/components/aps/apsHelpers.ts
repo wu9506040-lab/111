@@ -115,17 +115,26 @@ export function layoutLaneItems(
     let chosenLane = -1;
     let placedLeft = u.desiredLeft;
 
-    for (let li = 0; li < subLaneEnds.length; li += 1) {
-      const minAllowed = subLaneEnds[li] + LANE_GAP_PCT;
-      if (u.desiredLeft >= minAllowed) {
-        chosenLane = li;
-        placedLeft = u.desiredLeft;
-        break;
-      }
-      if (minAllowed - u.desiredLeft <= MAX_NUDGE_PCT && minAllowed + unitW <= 99.8) {
-        chosenLane = li;
-        placedLeft = minAllowed;
-        break;
+    const slotPref = u.kind === 'job' && (u.job.station_slot ?? 1) >= 2 ? (u.job.station_slot ?? 1) - 1 : -1;
+    if (slotPref >= 0) {
+      while (subLaneEnds.length <= slotPref) subLaneEnds.push(-LANE_GAP_PCT);
+      chosenLane = slotPref;
+      placedLeft = Math.max(0, u.desiredLeft);
+    } else {
+      // 优先复用真实时间不重叠的泳道，避免仅因视觉最小宽度/间隙膨胀把顺序工单挤到第 2 行
+      const REAL_NUDGE_TOL = Math.max(MAX_NUDGE_PCT, 1.4);
+      for (let li = 0; li < subLaneEnds.length; li += 1) {
+        const minAllowed = subLaneEnds[li] + LANE_GAP_PCT;
+        if (u.desiredLeft >= minAllowed) {
+          chosenLane = li;
+          placedLeft = u.desiredLeft;
+          break;
+        }
+        if (minAllowed - u.desiredLeft <= REAL_NUDGE_TOL && minAllowed + unitW <= 99.8) {
+          chosenLane = li;
+          placedLeft = minAllowed;
+          break;
+        }
       }
     }
 

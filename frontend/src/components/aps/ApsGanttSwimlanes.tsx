@@ -378,10 +378,13 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
                                   : sj.prev_mo_id
                                     ? `↳ 接 ${sj.prev_mo_id}${sj.setup_hours && sj.setup_hours > 0 ? ` (+${fmtNum(sj.setup_hours, 1)}h洗)` : ' (免洗)'}`
                                     : '本线首单';
-                              const fullTitle = `${sj.mo_id} ${sj.start_date?.slice(5)} ${sj.clock_start || '08:00'}→${sj.clock_end || '—'} (${fmtNum(sj.plan_hours, 1)}h) · ${contTail}`;
+                              const timeSpanLabel = sj.end_date && sj.start_date && sj.end_date !== sj.start_date
+                                ? `${sj.start_date.slice(5)} ${sj.clock_start || '08:00'}→${sj.end_date.slice(5)} ${sj.clock_end || '—'}`
+                                : `${sj.start_date?.slice(5)} ${sj.clock_start || '08:00'}→${sj.clock_end || '—'}`;
+                              const fullTitle = `${sj.mo_id} ${timeSpanLabel} (${fmtNum(sj.plan_hours, 1)}h) · ${contTail}`;
                               return (
                                 <span key={`cont-${sj.mo_id}`} className="v3-cont-chip tnum" title={fullTitle}>
-                                  <strong>{sj.mo_id}</strong> {sj.start_date?.slice(5)} {sj.clock_start || '08:00'}→{sj.clock_end || '—'} ({fmtNum(sj.plan_hours, 1)}h) · {contTail}
+                                  <strong>{sj.mo_id}</strong> {timeSpanLabel} ({fmtNum(sj.plan_hours, 1)}h) · {contTail}
                                 </span>
                               );
                             })}

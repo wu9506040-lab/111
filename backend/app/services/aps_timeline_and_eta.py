@@ -12,7 +12,6 @@ from typing import Any
 from backend.app.db.repositories import work_order_repo
 from backend.app.services.aps_solver import (
     _advance_slot,
-    _build_stage_segments,
     _day_index,
     _first_window_hit,
     _format_line_display,

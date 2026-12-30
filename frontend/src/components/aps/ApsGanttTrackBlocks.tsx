@@ -342,11 +342,16 @@ export const ApsGanttTrackBlocks = memo(function ApsGanttTrackBlocks({
           const rippled = activePreview ? activePreview.rippledJobs[job.mo_id] : undefined;
           const effLeftPct = rippled ? rippled.leftPct : blk.leftPct;
           const effWidthPct = rippled ? rippled.widthPct : blk.widthPct;
+          const jobAxisStart = Number(job.axis_start_hour ?? 0);
+          const jobAxisSpan =
+            job.axis_end_hour != null && Number(job.axis_end_hour) > jobAxisStart
+              ? Number(job.axis_end_hour) - jobAxisStart
+              : Math.max(0.75, Number(job.duration_hours || job.plan_hours || 4));
           const visualSegs = rippled
             ? rippled.segments
             : computeVisualSegments(
-                Number(job.axis_start_hour ?? 0),
-                Math.max(0.75, Number(job.duration_hours || job.plan_hours || 4)),
+                jobAxisStart,
+                jobAxisSpan,
                 dayLabels,
                 hpd,
                 lineMaints,
@@ -506,13 +511,11 @@ export const ApsGanttTrackBlocks = memo(function ApsGanttTrackBlocks({
                     title={`现场已完工 ${Number((job as unknown as Record<string, unknown>).completed_qty || 0)} / ${job.plan_qty} (${Number((job as unknown as Record<string, unknown>).wip_pct || 0)}%)`}
                   />
                 )}
-                {!isUltraNarrow && (
-                  <span className={`v3-job-txt ${isNarrow ? 'is-compact' : ''}`}>
-                    {isNarrow
-                      ? job.sku_id.replace(/^SKU-/, '')
-                      : `${job.sku_id} ${job.sku_name}${job.clock_start ? ` (${fmtNum(job.plan_hours, 1)}h)` : ''}`}
-                  </span>
-                )}
+                <span className={`v3-job-txt ${isNarrow || isUltraNarrow ? 'is-compact' : ''}`} style={isUltraNarrow ? { fontSize: 10, padding: '0 2px' } : undefined}>
+                  {isNarrow || isUltraNarrow
+                    ? job.sku_id.replace(/^SKU-/i, '')
+                    : `${job.sku_id} ${job.sku_name}${job.clock_start ? ` (${fmtNum(job.plan_hours, 1)}h)` : ''}`}
+                </span>
               </div>
             </RichHoverCard>
           );

@@ -268,7 +268,7 @@ export default function ApsEnterpriseConstraintsPanel({ open, onClose, factory, 
         <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#f8fafc' }}>
           <div>
             <div style={{ fontSize: 16, fontWeight: 700, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <span>🛡️ 工业级硬约束与执行闭环控制台 (v13.1)</span>
+              <span>工业级硬约束与执行闭环控制台</span>
               <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 999, background: '#dcfce7', color: '#166534' }}>
                 10 维度工业成熟度：{maturity.baseline_v12_8_pct}% → {maturity.current_v13_1_pct}%
               </span>

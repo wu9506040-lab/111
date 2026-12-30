@@ -5,6 +5,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  margin-right: 4px;
   border-bottom: 1px dotted #64748b;
   cursor: help;
   outline: none;

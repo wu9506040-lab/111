@@ -143,6 +143,13 @@ function ShellLayout() {
   const [intelOpen, setIntelOpen] = useState(false);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [showroomMode, setShowroomMode] = useState(() => {
+    try { return sessionStorage.getItem('platform_showroom_mode') === '1'; } catch { return false; }
+  });
+  useEffect(() => {
+    document.body.classList.toggle('is-showroom-mode', showroomMode);
+    try { sessionStorage.setItem('platform_showroom_mode', showroomMode ? '1' : '0'); } catch { /* ignore */ }
+  }, [showroomMode]);
   const [intelSummary, setIntelSummary] = useState<IntelSummary | null>(null);
   const [netBusy, setNetBusy] = useState(false);
   useEffect(() => subscribeNetActivity((n) => setNetBusy(n > 0)), []);
@@ -351,7 +358,7 @@ function ShellLayout() {
                 onClick={() => setWeatherOpen(true)}
                 title="天气中心：查看实时天气与预测因子"
               >
-                <span aria-hidden="true">☀</span> 天气
+                <span aria-hidden="true">☀</span><span className="hdr-compact-txt"> 天气</span>
               </button>
 
               <button
@@ -365,7 +372,7 @@ function ShellLayout() {
                     : '行业情报雷达：原料、供应、政策与市场异动'
                 }
               >
-                <span aria-hidden="true">◉</span> 雷达
+                <span aria-hidden="true">◉</span><span className="hdr-compact-txt"> 雷达</span>
                 {intelSummary && intelSummary.attention_count > 0 && (
                   <span
                     className={`env-badge ${intelSummary.red_count > 0 ? 'is-red' : 'is-orange'}`}
@@ -476,6 +483,9 @@ function ShellLayout() {
                       }}
                     >
                       ⚙ 系统设置与主数据
+                    </button>
+                    <button type="button" className="btn btn-xs btn-ghost" data-showroom-toggle="1" onClick={() => { setShowroomMode((v) => !v); setUserMenuOpen(false); }}>
+                      📺 展厅大屏模式：{showroomMode ? '已开启' : '关闭'}
                     </button>
                     <button type="button" className="btn btn-xs btn-ghost" onClick={() => { setUserMenuOpen(false); setLoginOpen(true); }}>
                       {isAuthenticated ? '切换账号 / 登出' : '账号登录'}

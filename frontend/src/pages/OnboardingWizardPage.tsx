@@ -260,7 +260,7 @@ export default function OnboardingWizardPage() {
               style={{ fontSize: 12, padding: '8px 6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
               onClick={() => setStep(n)}
             >
-              {title}
+              {n < step ? `✓ ${title}` : title}
             </button>
           );
         })}
@@ -346,7 +346,7 @@ export default function OnboardingWizardPage() {
         {step === 4 && (
           <div style={{ display: 'grid', gap: 10 }}>
             <p className="sub-text" style={{ margin: 0 }}>
-              支持上传 Excel/CSV 历史销量与期初库存，或通过标准化 <code>POST /api/v1/master-data/import-canonical</code> 接口批量回灌。
+              支持上传 Excel/CSV 历史销量与期初库存，或联系实施顾问通过标准企业数据包接口一键批量回灌。
             </p>
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="button" className="btn" onClick={() => navigate('/config')}>打开数据导入工作台</button>

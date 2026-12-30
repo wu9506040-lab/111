@@ -1,0 +1,237 @@
+/* Design System Tokens & Unified Primitives (P0/P1/P2 UI/UX Overhaul) */
+:root {
+  /* Semantic Color Palette */
+  --ds-bg: #f1f5f9;
+  --ds-surface: #ffffff;
+  --ds-surface-muted: #f8fafc;
+  --ds-border: #e2e8f0;
+  --ds-border-strong: #cbd5e1;
+  --ds-ink: #0f172a;
+  --ds-ink-2: #334155;
+  --ds-muted: #64748b;
+  --ds-brand: #2563eb;
+  --ds-brand-hover: #1d4ed8;
+  --ds-brand-soft: #eff6ff;
+  --ds-brand-border: #bfdbfe;
+  --ds-ok: #047857;
+  --ds-ok-bg: #ecfdf5;
+  --ds-warn: #b45309;
+  --ds-warn-bg: #fffbeb;
+  --ds-risk: #dc2626;
+  --ds-risk-bg: #fef2f2;
+
+  /* 7-Step Readable Type Scale */
+  --ds-fs-xs: 11.5px;
+  --ds-fs-sm: 12.5px;
+  --ds-fs-base: 13px;
+  --ds-fs-md: 14px;
+  --ds-fs-lg: 16px;
+  --ds-fs-xl: 20px;
+  --ds-fs-kpi: 24px;
+
+  /* 4-Step Radius Scale */
+  --ds-r-sm: 4px;
+  --ds-r-md: 8px;
+  --ds-r-lg: 12px;
+  --ds-r-pill: 999px;
+
+  /* 5-Step Z-Index Scale */
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-drawer: 1000;
+  --z-modal: 1100;
+  --z-toast: 1400;
+}
+
+/* 1920x1080 Showroom Monitor Auto-Upscale */
+@media (min-width: 1680px) {
+  :root {
+    --ds-fs-sm: 13px;
+    --ds-fs-base: 13.5px;
+    --ds-fs-kpi: 26px;
+  }
+}
+
+/* Explicit Showroom Presentation Mode */
+body.is-showroom-mode {
+  --ds-fs-sm: 13.5px;
+  --ds-fs-base: 14px;
+  --ds-fs-kpi: 28px;
+}
+body.is-showroom-mode .hide-in-showroom {
+  display: none !important;
+}
+body.is-showroom-mode .v3-kpi-card {
+  padding: 16px 18px;
+}
+body.is-showroom-mode .v3-kpi-val {
+  font-size: var(--ds-fs-kpi) !important;
+}
+
+/* Unified Table System (harmonizing legacy classes into one visual language) */
+.v136-table,
+.v3-table,
+.data-table,
+.tbl.cc-table,
+.tbl.v3-compact-tbl {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.v136-table th,
+.v3-table th,
+.data-table th,
+.tbl.cc-table th,
+.tbl.v3-compact-tbl th {
+  background: var(--ds-surface-muted);
+  color: var(--ds-ink-2);
+  font-size: var(--ds-fs-xs);
+  font-weight: 600;
+  border-bottom: 1px solid var(--ds-border);
+  white-space: nowrap;
+}
+.v136-table td,
+.v3-table td,
+.data-table td,
+.tbl.cc-table td,
+.tbl.v3-compact-tbl td {
+  font-size: var(--ds-fs-sm);
+  color: var(--ds-ink);
+  border-bottom: 1px solid #f1f5f9;
+  transition: background-color 120ms ease;
+}
+.v136-table tbody tr:hover td,
+.v3-table tbody tr:hover td,
+.data-table tbody tr:hover td,
+.tbl.cc-table tbody tr:hover td,
+.tbl.v3-compact-tbl tbody tr:hover td {
+  background: var(--ds-surface-muted);
+}
+
+/* Sticky Right Action Column for 1366x768 Wide Tables */
+.ds-sticky-act {
+  position: sticky;
+  right: 0;
+  background: var(--ds-surface);
+  box-shadow: -4px 0 8px rgba(15, 23, 42, 0.04);
+  z-index: 2;
+}
+th.ds-sticky-act {
+  background: var(--ds-surface-muted);
+  z-index: 3;
+}
+
+/* Reusable Layout & Inline-Style Replacement Utilities */
+.ds-card-box {
+  background: var(--ds-surface);
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-r-md);
+  padding: 12px 14px;
+}
+.ds-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ds-chip-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ds-chip {
+  border: 1px solid var(--ds-border);
+  background: var(--ds-surface);
+  color: var(--ds-ink-2);
+  font-size: var(--ds-fs-xs);
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: var(--ds-r-pill);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 120ms ease;
+}
+.ds-chip:hover {
+  border-color: var(--ds-brand-border);
+  color: var(--ds-brand);
+  background: var(--ds-brand-soft);
+}
+.ds-chip.is-active {
+  border-color: var(--ds-brand);
+  background: var(--ds-brand-soft);
+  color: var(--ds-brand);
+  font-weight: 600;
+}
+
+/* Sticky Unsaved Dirty Bar */
+.ds-sticky-dirty-bar {
+  position: sticky;
+  bottom: 12px;
+  z-index: var(--z-sticky);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 10px 16px;
+  border-radius: var(--ds-r-md);
+  background: #0f172a;
+  color: #f8fafc;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.24);
+  font-size: var(--ds-fs-sm);
+}
+
+/* Loading Skeleton Shimmer */
+@keyframes dsShimmer {
+  0% { background-position: -240px 0; }
+  100% { background-position: 240px 0; }
+}
+.ds-skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.ds-skeleton-card {
+  height: 92px;
+  border-radius: var(--ds-r-md);
+  border: 1px solid var(--ds-border);
+  background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 37%, #f1f5f9 63%);
+  background-size: 480px 100%;
+  animation: dsShimmer 1.3s ease-in-out infinite;
+}
+.ds-skeleton-panel {
+  height: 280px;
+  border-radius: var(--ds-r-md);
+  border: 1px solid var(--ds-border);
+  background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 37%, #f1f5f9 63%);
+  background-size: 480px 100%;
+  animation: dsShimmer 1.3s ease-in-out infinite;
+}
+
+/* 1366x768 Compact Workstation Rules */
+@media (max-width: 1380px) {
+  .hdr-compact-txt {
+    display: none;
+  }
+  .v136-hdr-top {
+    padding-top: 4px !important;
+    padding-bottom: 4px !important;
+  }
+  .v3-aps-topbar {
+    padding: 4px 10px !important;
+    gap: 6px !important;
+  }
+  .v149-gantt-head {
+    padding: 6px 10px !important;
+    gap: 4px !important;
+  }
+  .v149-gantt-head-top {
+    gap: 6px !important;
+  }
+  .v3-kpi-sub,
+  .sub-text {
+    font-size: 11.5px;
+  }
+}

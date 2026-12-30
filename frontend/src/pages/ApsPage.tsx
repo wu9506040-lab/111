@@ -2863,12 +2863,7 @@ export default function ApsPage() {
       />
 
       {/* 急单 CTP 穿透评估弹窗 */}
-      <CtpEvaluatorModal
-        open={ctpOpen}
-        onClose={() => setCtpOpen(false)}
-        skus={effectiveData?.available_skus ?? []}
-        onCommitted={() => refreshAll()}
-      />
+      <CtpEvaluatorModal open={ctpOpen} onClose={() => setCtpOpen(false)} skus={effectiveData?.available_skus ?? []} onCommitted={() => refreshAll()} onApplyToUrgent={() => setCreateWoOpen(true)} />
 
       {/* 新增工单 / 急单插队弹窗 */}
       <CreateWoModal

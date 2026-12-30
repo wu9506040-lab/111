@@ -917,7 +917,7 @@ export default function SopPage() {
             <div className="v3-kpi-head">
               <span>真缺料项数（扣在途/隔离）</span>
               <span className={`pill ${(matKpis?.truth_summary?.true_shortage_count ?? 0) > 0 ? 'pill-risk' : 'pill-ok'}`}>
-                WP-05 真值
+                净缺料真值
               </span>
             </div>
             <div className="v3-kpi-val tnum" style={{ color: (matKpis?.truth_summary?.true_shortage_count ?? 0) > 0 ? '#dc2626' : '#047857' }}>

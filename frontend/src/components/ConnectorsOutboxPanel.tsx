@@ -52,10 +52,10 @@ export default function ConnectorsOutboxPanel() {
         sandbox_mode: true,
         limit: 10,
       });
-      pushToast('ok', `Outbox 沙箱投递完成：成功 ${res?.delivered ?? 0} / 处理 ${res?.processed ?? 0} 条`);
+      pushToast('ok', `回写队列沙箱投递完成：成功 ${res?.delivered ?? 0} / 处理 ${res?.processed ?? 0} 条`);
       load();
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Outbox 投递失败');
+      pushToast('err', err instanceof Error ? err.message : '回写队列投递失败');
     } finally {
       setDispatching(false);
     }
@@ -79,10 +79,10 @@ export default function ConnectorsOutboxPanel() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
         <div>
           <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: '#0f172a' }}>
-            ERP / MES 双向连接器与 Outbox 幂等投递监控
+            ERP / MES 双向连接器与回写队列监控
           </h3>
           <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-            DRP 下发与 APS 锁单自动写入 Outbox 队列，携带幂等键可靠投递，断网失败自动指数退避并支持死信重放。
+            DRP 下发与 APS 锁单自动写入外部回写队列，携带防重键可靠投递，断网失败自动指数退避并支持死信重放。
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -92,7 +92,7 @@ export default function ConnectorsOutboxPanel() {
             死信 {data.outbox_summary.dead_letter}
           </span>
           <button type="button" className="btn-primary" disabled={dispatching} onClick={() => void handleDispatch()}>
-            {dispatching ? '投递中…' : '立即触发 Outbox 投递'}
+            {dispatching ? '投递中…' : '立即触发回写投递'}
           </button>
         </div>
       </div>
@@ -115,7 +115,7 @@ export default function ConnectorsOutboxPanel() {
         <table className="tbl" style={{ fontSize: 12 }}>
           <thead>
             <tr>
-              <th>Outbox ID</th>
+              <th>投递编号</th>
               <th>连接器</th>
               <th>幂等键</th>
               <th>状态</th>

@@ -80,9 +80,10 @@ interface CtpEvaluatorModalProps {
   onClose: () => void;
   skus: Array<{ sku_id: string; sku_name: string }>;
   onCommitted?: () => void;
+  onApplyToUrgent?: (draft: { sku_id: string; qty: number; due_date: string }) => void;
 }
 
-export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted }: CtpEvaluatorModalProps) {
+export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted, onApplyToUrgent }: CtpEvaluatorModalProps) {
   const { baseUom: _uom } = useUnitConfig();
   const asOfDate = useAsOfDate();
   const { pushToast, currentUser } = useAppContext();
@@ -297,7 +298,20 @@ export default function CtpEvaluatorModal({ open, onClose, skus, onCommitted }: 
                   {reserving ? '预占中…' : `锁定现货预占 (${fmtNum(result.inventory_check.from_stock_qty, 0)} ${_uom})`}
                 </button>
               )}
-              <button type="button" className="btn btn-primary" onClick={onClose}>完成</button>
+              {onApplyToUrgent && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  data-ctp-handoff-btn="1"
+                  onClick={() => {
+                    onApplyToUrgent({ sku_id: result.parsed.sku_id, qty: result.parsed.qty, due_date: result.parsed.due_date });
+                    onClose();
+                  }}
+                >
+                  → 带入急单插队排程
+                </button>
+              )}
+              <button type="button" className={onApplyToUrgent ? 'btn btn-soft' : 'btn btn-primary'} onClick={onClose}>完成</button>
             </div>
           </div>
         )}

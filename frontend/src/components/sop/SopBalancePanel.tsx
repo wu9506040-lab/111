@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { SopOverviewChart } from '../charts/SopOverviewChart';
 import { fmtNum } from '../../api/client';
 import TraceNumber from '../TraceNumber';
@@ -22,7 +23,11 @@ export function SopBalancePanel({
   onNavigateInventory,
   onNavigateAps,
 }: SopBalancePanelProps) {
+  const [onlyGapWeeks, setOnlyGapWeeks] = useState(false);
   const fcRows = (balanceData?.balance_trend || []).filter((pt) => pt.phase === 'forecast');
+  const visibleRows = onlyGapWeeks
+    ? fcRows.filter((pt) => Math.round(Number(pt.net_gap_after_balance ?? pt.net_gap_after_prebuild ?? pt.gap ?? 0)) > 0)
+    : fcRows;
   const invByWk = new Map((balanceData?.inventory_trend || []).map((x) => [x.week, x]));
   const totalDemand = Math.round(fcRows.reduce((a, r) => a + Number(r.forecast_need || 0), 0));
   const totalCap = Math.round(fcRows.reduce((a, r) => a + Number(r.effective_capacity || 0), 0));
@@ -96,7 +101,10 @@ export function SopBalancePanel({
               与经营总览大盘同源计算；点击「生成加班/外协分支试算」可在当前页对比三套产能方案成本，点击「成品库存与分仓调拨」可下钻单品水位。
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button type="button" className={`ds-chip ${onlyGapWeeks ? 'is-active' : ''}`} data-sop-gap-only-chip="1" onClick={() => setOnlyGapWeeks((v) => !v)}>
+              {onlyGapWeeks ? '✓ 仅看净缺口周' : '仅看净缺口周'}
+            </button>
             {totalNetGap > 0 && (
               <button
                 type="button"
@@ -128,11 +136,11 @@ export function SopBalancePanel({
                 <th className="num">均衡后净缺口 ({uom})</th>
                 <th className="num">期末预计库存</th>
                 <th>平衡状态</th>
-                <th style={{ textAlign: 'right' }}>操作</th>
+                <th className="ds-sticky-act" style={{ textAlign: 'right' }}>操作</th>
               </tr>
             </thead>
             <tbody>
-              {fcRows.map((pt) => {
+              {visibleRows.map((pt) => {
                 const pbIn = Math.round(Number(pt.prebuild_in_qty || 0));
                 const pbUse = Math.round(Number(pt.prebuild_use_qty || 0));
                 const altQty = Math.round(Number(pt.alt_line_resolved_qty || 0));
@@ -182,7 +190,7 @@ export function SopBalancePanel({
                     <td>
                       <span className={`v136-status ${statusCls}`}>{statusLabel}</span>
                     </td>
-                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    <td className="ds-sticky-act" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                       {netGap > 0 ? (
                         <div style={{ display: 'inline-flex', gap: 6 }}>
                           <button

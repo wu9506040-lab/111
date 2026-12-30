@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiGet, apiPost, apiPut } from '../../api/client';
+import { compareLineCode } from '../../utils/lineCode';
 import { useAppContext } from '../../store/AppContext';
 import { SlideDrawer } from '../SlideDrawer';
+
+const fmtLineLabel = (code: string, name: string): string => (name.toUpperCase().startsWith(code.toUpperCase()) ? name : `${code} ${name}`);
 
 interface ProcessItem {
   process_code: string;
@@ -70,7 +73,7 @@ export function ConfigProcessRoutingModal({
       ]);
       const pList = pRes.items || [];
       setProcesses(pList);
-      setLines(lRes.items || []);
+      setLines([...(lRes.items || [])].sort((a, b) => compareLineCode(a.line_code, b.line_code)));
       const sList = sRes.items || [];
       setSkus(sList);
       setCompatAll(cRes.items || []);
@@ -202,7 +205,7 @@ export function ConfigProcessRoutingModal({
                     <td>
                       <input type="checkbox" checked={en} disabled={saving} onChange={() => void handleToggleCompat(l.line_code, rec)} />
                     </td>
-                    <td><strong>{l.line_code}</strong> {l.line_name}</td>
+                    <td><strong>{fmtLineLabel(l.line_code, l.line_name)}</strong></td>
                     <td>{l.factory_code}</td>
                     <td>
                       <input
@@ -287,7 +290,7 @@ export function ConfigProcessRoutingModal({
                         <select className="input" value={op.line_code} onChange={(e) => setOps((prev) => prev.map((x, i) => i === idx ? { ...x, line_code: e.target.value } : x))}>
                           <option value="">自动选兼容线</option>
                           {lines.filter((l) => compatLines.length === 0 || compatLines.includes(l.line_code)).map((l) => (
-                            <option key={l.line_code} value={l.line_code}>{l.line_code} {l.line_name}</option>
+                            <option key={l.line_code} value={l.line_code}>{fmtLineLabel(l.line_code, l.line_name)}</option>
                           ))}
                         </select>
                       </td>

@@ -326,7 +326,7 @@ export default function OneScreenConfigHub({ onOpenDeepTab }: { onOpenDeepTab?: 
   };
 
   if (loading && !data) {
-    return <div className="empty-state">正在加载一屏 1-2-3 级配置中心…</div>;
+    return <div className="empty-state">正在加载配置总览…</div>;
   }
   if (!data) {
     return <div className="empty-state">暂无配置数据</div>;

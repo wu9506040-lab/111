@@ -389,7 +389,7 @@ export default function EnterpriseRolloutPanel() {
       <section className="card" style={{ padding: 16 }} data-testid="v136-shadow-section">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 15 }}>② Shadow Run 平行试运行 ROI 对账战报（传统 Excel 手工 vs 本平台 APS）</h3>
+            <h3 style={{ margin: 0, fontSize: 15 }}>② 平行试运行 ROI 对账战报（传统 Excel 手工 vs 本平台 APS）</h3>
             <p style={{ margin: '4px 0 0', fontSize: 12, color: '#64748b' }}>
               基于当前 14 天真实排程库实时核算（纯销售金额与停机工时口径），供正式切换前向厂长与管理层汇报量化收益。
             </p>
@@ -487,9 +487,9 @@ export default function EnterpriseRolloutPanel() {
       <section className="card" style={{ padding: 16 }} data-testid="v136-outbox-section">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 15 }}>③ ERP / MES Outbox 回写加固（死信队列监控、一键重放与幂等防重）</h3>
+            <h3 style={{ margin: 0, fontSize: 15 }}>③ ERP / MES 外部系统回写队列监控（死信重试与防重）</h3>
             <p style={{ margin: '4px 0 0', fontSize: 12, color: '#64748b' }}>
-              所有工单下发与报工回写均落盘 Outbox 幂等队列表，断网或目标系统超时自动转死信队列，支持一键安全重放不重单。
+              所有工单下发与报工回写均落盘外部回写队列，断网或目标系统超时自动转死信队列，支持一键安全重放不重单。
             </p>
           </div>
           <button
@@ -532,7 +532,7 @@ export default function EnterpriseRolloutPanel() {
             <table className="data-table" style={{ width: '100%', fontSize: 12 }}>
               <thead>
                 <tr>
-                  <th>Outbox ID</th>
+                  <th>投递编号</th>
                   <th>目标连接器</th>
                   <th>幂等键</th>
                   <th>状态</th>

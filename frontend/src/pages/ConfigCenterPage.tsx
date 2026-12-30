@@ -12,7 +12,7 @@ import { TermTip } from '../components/TermTip';
 import { useAppContext, useUnitConfig, useTerminology } from '../store/AppContext'; import { useUnsavedGuard } from '../hooks/useUnsavedGuard';
 
 import { ConfigDataAuditAiTabs } from '../components/config/ConfigDataAuditAiTabs';
-import { ConfigModals } from '../components/config/ConfigModals'; import { ConfigProcessRoutingModal } from '../components/config/ConfigProcessRoutingModal';
+import { ConfigModals } from '../components/config/ConfigModals'; import { ConfigProcessRoutingModal } from '../components/config/ConfigProcessRoutingModal'; import { ConfigDirtyBar } from '../components/config/ConfigDirtyBar';
 import {
   num,
   txt,
@@ -1060,7 +1060,7 @@ export default function ConfigCenterPage() {
 
   const navGroups: { title: string; isAdmin?: boolean; items: { key: TabKey; label: string; badge?: number }[] }[] = [
     {
-      title: '总览（一屏 1-2-3 级）',
+      title: '配置总览',
       items: [
         { key: 'overview', label: '一屏配置总览' },
       ],
@@ -1102,7 +1102,7 @@ export default function ConfigCenterPage() {
     features: { title: '特征与约束开关', desc: `将模具并发、${_t('buffer_storage_label', '冷库容积')}、技师池与各类商业事件抽离为可插拔特征，支持按行业模板一键开关并实时驱动排产与预测引擎。` },
     customer: { title: `客户${_t('shelf_life_label', '效期')}规则`, desc: `按客户或渠道覆盖默认剩余${_t('shelf_life_label', '保质期')}允收红线与专属质检放行时长。` },
     data: { title: '数据导入与对账', desc: '上传业务表格自动校验入库、修正异常隔离行并核查 ERP/WMS 账实差异。' },
-    rollout: { title: '上线与试运行交付 (v13.6)', desc: '5 张标准主数据模板与脏数据预检器、Shadow Run 试运行 ROI 对账战报及 ERP/MES Outbox 死信重试与幂等防重。' },
+    rollout: { title: '上线与试运行交付', desc: '5 张标准主数据模板与脏数据预检器、平行试运行 ROI 对账战报及外部系统回写队列重放与防重。' },
     audit: { title: '快照与审计', desc: '管理规则安全快照回滚、审批变更单与全链路操作留痕。' },
     ai: { title: 'AI 与排障', desc: '配置大模型接入、查看外部连接器与 AI 执行证据链。' },
   };
@@ -1943,6 +1943,7 @@ export default function ConfigCenterPage() {
         onSaveTraceFeedback={(rating) => { void saveTraceFeedback(rating); }}
       />
       <ConfigProcessRoutingModal open={procRoutingOpen} onClose={() => setProcRoutingOpen(false)} onSaved={() => { load(); refreshAll(); }} />
+      <ConfigDirtyBar dirty={ruleDraftDirty} saving={Boolean(busy)} onDiscard={() => { setRuleDraftDirty(false); load(); }} onSave={() => { void saveRules('immediate'); }} />
     </div>
   );
 }

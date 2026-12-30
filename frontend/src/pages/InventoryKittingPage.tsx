@@ -731,7 +731,7 @@ export default function InventoryKittingPage() {
         <div className="v136-kpi-card">
           <div className="v136-kpi-label">缺料工单 / 真实缺料原料</div>
           <div className="v136-kpi-val tnum" style={{ color: shortageJobs.length > 0 || trueShortageMaterials.length > 0 ? '#dc2626' : '#15803d' }}>
-            <TraceNumber traceRef="kitting:all:main" title="点击查看 WP-05 真值齐套与在途抵扣链">
+            <TraceNumber traceRef="kitting:all:main" title="点击查看扣在途与质检隔离的真实齐套链">
               {shortageJobs.length} 笔工单 · {trueShortageMaterials.length} 种真缺料
             </TraceNumber>
           </div>

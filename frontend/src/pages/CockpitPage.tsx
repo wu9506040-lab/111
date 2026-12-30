@@ -585,7 +585,7 @@ export default function CockpitPage() {
   }, [chartDataPoints, inventoryPoints, view, isHoursView, useRawCases]);
 
   if (error) return <div className="banner banner-err">加载经营总览失败：{error}</div>;
-  if (!data) return <div className="banner banner-info">正在汇总公司经营大盘数据...</div>;
+  if (!data) return <div role="status" aria-label="正在汇总公司经营大盘数据"><div className="ds-skeleton-grid"><div className="ds-skeleton-card" /><div className="ds-skeleton-card" /><div className="ds-skeleton-card" /><div className="ds-skeleton-card" /></div><div className="ds-skeleton-panel" /></div>;
 
   const { kpis } = data;
   const revenue = kpis.revenue_8w * (simDemandOn ? simRatio : 1);

@@ -1118,6 +1118,7 @@ def _get_aps_overview_uncached(
         if "parallel_stations" not in ls:
             ls["parallel_stations"] = max(1, int(l_ref.get("parallel_stations") or 1))
     if isinstance(active_plan.get("line_summary"), list):
+        from backend.app.services import rate_resolver as _rr_ls; _rr_ls.enrich_line_summary(conn, active_plan["line_summary"])
         active_plan["line_summary"].sort(key=lambda x: _line_sort_key(x.get("line_code")))
 
     # V6.1 真实因果根因归因：严格区分「停机真实阻塞 / 前序人工插单挤占 / 轮休停线跨期 / 产线满负荷瓶颈」，杜绝错怪不相关检修或故障

@@ -159,18 +159,10 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
         if db_ops:
             for idx, op in enumerate(db_ops, start=1):
                 raw_op_rate = max(1.0, float(op.get("std_rate") or 60.0))
-                op_lc = str(op.get("line_code") or it.get("line_code") or "")
-                op_pc = str(op.get("process_code") or "")
-                rate_entry = ((_rates_ctx or {}).get("by_pair") or {}).get((sid, op_lc))
-                if rate_entry is not None and not rate_entry.get("manual_rate_override"):
-                    _pe = float(rate_entry.get("process_eff_factor") or 1.0)
-                    _le = float(rate_entry.get("eff_factor") or 1.0)
-                    _sm = float(rate_entry.get("sku_maturity_factor") or 1.0)
-                    op_rate = max(1.0, raw_op_rate * _pe * _le * _sm)
-                elif op_pc and op_pc in _proc_eff_map:
-                    op_rate = max(1.0, raw_op_rate * _proc_eff_map[op_pc])
-                else:
-                    op_rate = raw_op_rate
+                op_pc = str(op.get("process_code") or "").strip()
+                op_rate = _rate_res.get_operation_effective_rate(
+                    sid, op, fallback_line_code=str(it.get("line_code") or ""), rate_ctx=_rates_ctx, proc_eff_map=_proc_eff_map,
+                )
                 dur = round(qty / op_rate, 2) if qty > 0 else round(plan_h, 2)
                 wait_h = round(float(op.get("wait_after_hours") or 0.0), 2)
                 max_wait = round(float(op.get("max_wait_hours") or 0.0), 2)
@@ -178,6 +170,7 @@ def _enrich_food_pegging(conn: sqlite3.Connection, plan: dict[str, Any]) -> None
                     {
                         "op_seq": int(op.get("op_seq") or idx),
                         "op_name": str(op.get("op_name") or f"工序{idx}"),
+                        "process_code": op_pc,
                         "line_code": str(op.get("line_code") or ""),
                         "std_rate": round(op_rate, 2),
                         "base_std_rate": round(raw_op_rate, 2),

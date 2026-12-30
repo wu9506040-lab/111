@@ -278,6 +278,9 @@ def upsert_sku(conn: sqlite3.Connection, data: dict[str, Any], *, actor: str = "
     ml = str(data.get("main_line") or "").strip()
     if ml and not conn.execute("SELECT 1 FROM production_lines WHERE line_code = ?", (ml,)).fetchone():
         raise ValueError(f"主产线「{ml}」不存在，请先创建产线")
+    ppc = str(data.get("primary_process_code") or "").strip()
+    if ppc:
+        _ensure_process_exists(conn, ppc)
     sl_days = _normalize_shelf_life(data.get("shelf_life_days"))
     up = float(data.get("unit_price") if data.get("unit_price") is not None else 0.0)
     uc = float(data.get("unit_cost") if data.get("unit_cost") is not None else 0.0)
@@ -300,6 +303,7 @@ def upsert_sku(conn: sqlite3.Connection, data: dict[str, Any], *, actor: str = "
         unit_cost=uc,
         gross_margin=gm,
         owner=str(data.get("owner") or "").strip(),
+        primary_process_code=ppc,
     )
     bump_write_version(conn)
     append_audit(
@@ -468,3 +472,124 @@ def delete_unit_conversion(conn: sqlite3.Connection, sku_id: str, unit_name: str
     bump_write_version(conn)
     append_audit(conn, actor=actor, action_type="删除单位换算", target_obj=f"{sku_id}:{unit_name}", before_val="", after_val="已删除", approval_status="已生效", notes="WP-D5 单位换算")
     return {"deleted": True, "sku_id": sku_id, "unit_name": unit_name}
+
+
+# ── 9. Wave P1: Processes / Process-Line Compat / Routing Operations ────────
+
+
+def _ensure_process_exists(conn: sqlite3.Connection, process_code: str) -> str:
+    pc = str(process_code or "").strip()
+    if not pc:
+        raise ValueError("process_code 不能为空")
+    if not conn.execute("SELECT 1 FROM processes WHERE process_code = ?", (pc,)).fetchone():
+        raise ValueError(f"工艺编码「{pc}」不存在，请先在工艺主数据中创建")
+    return pc
+
+
+def _ensure_line_exists(conn: sqlite3.Connection, line_code: str) -> str:
+    lc = str(line_code or "").strip()
+    if not lc:
+        raise ValueError("line_code 不能为空")
+    if not conn.execute("SELECT 1 FROM production_lines WHERE line_code = ?", (lc,)).fetchone():
+        raise ValueError(f"产线编码「{lc}」不存在，请先创建产线")
+    return lc
+
+
+def list_processes(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    return [dict(r) for r in conn.execute("SELECT * FROM processes ORDER BY process_code").fetchall()]
+
+
+def upsert_process(conn: sqlite3.Connection, data: dict[str, Any], *, actor: str = "数据管理员") -> dict[str, Any]:
+    pc = str(data.get("process_code") or "").strip()
+    pn = str(data.get("process_name") or "").strip()
+    if not pc or not pn:
+        raise ValueError("process_code 与 process_name 均为必填")
+    base_rate = float(data.get("default_rate") if data.get("default_rate") is not None else 100.0)
+    eff = float(data.get("process_eff_factor") if data.get("process_eff_factor") is not None else 1.0)
+    if base_rate <= 0 or eff <= 0:
+        raise ValueError("default_rate 与 process_eff_factor 必须大于 0")
+    existed = conn.execute("SELECT 1 FROM processes WHERE process_code = ?", (pc,)).fetchone()
+    mfg_engineering_repo.upsert_process_master(
+        conn,
+        process_code=pc,
+        process_name=pn,
+        category=str(data.get("category") or "").strip(),
+        default_rate=base_rate,
+        notes=str(data.get("notes") or "").strip(),
+        process_eff_factor=eff,
+        updated_at=now_iso(),
+    )
+    bump_write_version(conn)
+    append_audit(conn, actor=actor, action_type="修改工艺" if existed else "新增工艺", target_obj=pc, before_val="", after_val=f"{pn} base={base_rate} eff={eff}", approval_status="已生效", notes="Wave P1 工艺主数据")
+    return dict(conn.execute("SELECT * FROM processes WHERE process_code = ?", (pc,)).fetchone())
+
+
+def delete_process(conn: sqlite3.Connection, process_code: str, *, actor: str = "数据管理员") -> dict[str, Any]:
+    pc = _ensure_process_exists(conn, process_code)
+    _assert_no_active_refs(conn, f"工艺 {pc}", [
+        ("skus", "SELECT COUNT(1) FROM skus WHERE primary_process_code = ?", (pc,)),
+        ("routing_operations", "SELECT COUNT(1) FROM routing_operations WHERE process_code = ?", (pc,)),
+        ("sku_line_rates", "SELECT COUNT(1) FROM sku_line_rates WHERE process_code = ?", (pc,)),
+        ("process_line_compat", "SELECT COUNT(1) FROM process_line_compat WHERE process_code = ?", (pc,)),
+    ])
+    mfg_engineering_repo.delete_process_master(conn, pc)
+    bump_write_version(conn)
+    append_audit(conn, actor=actor, action_type="删除工艺", target_obj=pc, before_val=pc, after_val="已删除", approval_status="已生效", notes="Wave P1 工艺主数据")
+    return {"deleted": True, "process_code": pc}
+
+
+def list_process_line_compat(conn: sqlite3.Connection, process_code: str | None = None) -> list[dict[str, Any]]:
+    if process_code:
+        return [dict(r) for r in conn.execute("SELECT * FROM process_line_compat WHERE process_code = ? ORDER BY priority ASC, line_code ASC", (process_code.strip(),)).fetchall()]
+    return [dict(r) for r in conn.execute("SELECT * FROM process_line_compat ORDER BY process_code ASC, priority ASC, line_code ASC").fetchall()]
+
+
+def upsert_process_line_compat(conn: sqlite3.Connection, data: dict[str, Any], *, actor: str = "数据管理员") -> dict[str, Any]:
+    pc = _ensure_process_exists(conn, str(data.get("process_code") or ""))
+    lc = _ensure_line_exists(conn, str(data.get("line_code") or ""))
+    prio = max(1, int(data.get("priority") if data.get("priority") is not None else 1))
+    eff = float(data.get("eff_factor") if data.get("eff_factor") is not None else 1.0)
+    if eff <= 0:
+        raise ValueError("eff_factor 必须大于 0")
+    enabled = 1 if data.get("is_enabled", True) else 0
+    conn.execute(
+        """
+        INSERT INTO process_line_compat (process_code, line_code, priority, eff_factor, is_enabled)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(process_code, line_code) DO UPDATE SET
+            priority = excluded.priority, eff_factor = excluded.eff_factor, is_enabled = excluded.is_enabled
+        """,
+        (pc, lc, prio, eff, enabled),
+    )
+    bump_write_version(conn)
+    append_audit(conn, actor=actor, action_type="维护工艺产线兼容", target_obj=f"{pc}@{lc}", before_val="", after_val=f"prio={prio} eff={eff} en={enabled}", approval_status="已生效", notes="Wave P1 工艺兼容矩阵")
+    return dict(conn.execute("SELECT * FROM process_line_compat WHERE process_code = ? AND line_code = ?", (pc, lc)).fetchone())
+
+
+def list_routing_operations(conn: sqlite3.Connection, sku_id: str) -> list[dict[str, Any]]:
+    return [dict(r) for r in conn.execute("SELECT * FROM routing_operations WHERE sku_id = ? ORDER BY op_seq ASC, id ASC", (sku_id.strip(),)).fetchall()]
+
+
+def replace_sku_routing_operations(conn: sqlite3.Connection, sku_id: str, operations: list[dict[str, Any]], *, actor: str = "数据管理员") -> list[dict[str, Any]]:
+    sid = str(sku_id or "").strip()
+    if not conn.execute("SELECT 1 FROM skus WHERE sku_id = ?", (sid,)).fetchone():
+        raise ValueError(f"SKU「{sid}」不存在")
+    cleaned: list[tuple[Any, ...]] = []
+    for idx, op in enumerate(operations or [], start=1):
+        op_name = str(op.get("op_name") or f"工序{idx}").strip()
+        pc = _ensure_process_exists(conn, str(op.get("process_code") or ""))
+        lc = str(op.get("line_code") or "").strip()
+        if lc:
+            _ensure_line_exists(conn, lc)
+        std_rate = float(op.get("std_rate") if op.get("std_rate") is not None else 100.0)
+        wait_h = max(0.0, float(op.get("wait_after_hours") if op.get("wait_after_hours") is not None else 0.0))
+        cleaned.append((sid, int(op.get("op_seq") or idx), op_name, lc, pc, max(1.0, std_rate), wait_h, str(op.get("notes") or "").strip()))
+    conn.execute("DELETE FROM routing_operations WHERE sku_id = ?", (sid,))
+    for row_vals in cleaned:
+        conn.execute(
+            "INSERT INTO routing_operations (sku_id, op_seq, op_name, line_code, process_code, std_rate, wait_after_hours, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            row_vals,
+        )
+    bump_write_version(conn)
+    append_audit(conn, actor=actor, action_type="更新SKU工艺路线", target_obj=sid, before_val="", after_val=f"{len(cleaned)} 道工序", approval_status="已生效", notes="Wave P1 工艺路线编排")
+    return list_routing_operations(conn, sid)

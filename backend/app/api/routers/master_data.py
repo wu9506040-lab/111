@@ -78,6 +78,7 @@ class SkuReq(BaseModel):
     unit_cost: float = 0.0
     gross_margin: float = 0.0
     owner: str = ""
+    primary_process_code: str = ""
 
 
 class MaterialReq(BaseModel):
@@ -510,3 +511,94 @@ def register_industry_pack_api(
             )
     except ValueError as exc:
         return err("INDUSTRY_PACK_ERROR", str(exc), 422)
+
+
+# ── Wave P1: Processes / Process-Line Compat / Routing Operations ────────────
+
+
+class ProcessReq(BaseModel):
+    process_code: str
+    process_name: str
+    category: str = ""
+    default_rate: float = 100.0
+    process_eff_factor: float = 1.0
+    notes: str = ""
+
+
+class ProcessLineCompatReq(BaseModel):
+    process_code: str
+    line_code: str
+    priority: int = 1
+    eff_factor: float = 1.0
+    is_enabled: bool = True
+
+
+class RoutingOperationItemReq(BaseModel):
+    op_seq: int | None = None
+    op_name: str = ""
+    process_code: str
+    line_code: str = ""
+    std_rate: float = 100.0
+    wait_after_hours: float = 0.0
+    notes: str = ""
+
+
+class ReplaceRoutingReq(BaseModel):
+    operations: list[RoutingOperationItemReq] = Field(default_factory=list)
+
+
+@router.get("/master-data/processes", dependencies=[Depends(require_authenticated_in_production)])
+def md_list_processes() -> dict[str, Any]:
+    with db_read_session() as conn:
+        return ok({"items": master_data.list_processes(conn)})
+
+
+@router.post("/master-data/processes")
+def md_upsert_process(body: ProcessReq, user: dict[str, Any] = Depends(require_roles(*_MASTER_WRITE_ROLES))) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(master_data.upsert_process(conn, body.model_dump(), actor=str(user.get("display_name") or "数据管理员")))
+    except ValueError as exc:
+        return err("INVALID_REFERENCE", str(exc), 422)
+
+
+@router.delete("/master-data/processes/{process_code}")
+def md_delete_process(process_code: str, user: dict[str, Any] = Depends(require_roles(*_MASTER_WRITE_ROLES))) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(master_data.delete_process(conn, process_code, actor=str(user.get("display_name") or "数据管理员")))
+    except ValueError as exc:
+        return err("INVALID_REFERENCE", str(exc), 422)
+
+
+@router.get("/master-data/process-line-compat", dependencies=[Depends(require_authenticated_in_production)])
+def md_list_process_line_compat(process_code: str | None = Query(default=None)) -> dict[str, Any]:
+    with db_read_session() as conn:
+        return ok({"items": master_data.list_process_line_compat(conn, process_code=process_code)})
+
+
+@router.post("/master-data/process-line-compat")
+def md_upsert_process_line_compat(body: ProcessLineCompatReq, user: dict[str, Any] = Depends(require_roles(*_MASTER_WRITE_ROLES))) -> Any:
+    try:
+        with db_session() as conn:
+            return ok(master_data.upsert_process_line_compat(conn, body.model_dump(), actor=str(user.get("display_name") or "数据管理员")))
+    except ValueError as exc:
+        return err("INVALID_REFERENCE", str(exc), 422)
+
+
+@router.get("/master-data/routings/{sku_id}", dependencies=[Depends(require_authenticated_in_production)])
+def md_list_routing_ops(sku_id: str) -> dict[str, Any]:
+    with db_read_session() as conn:
+        return ok({"sku_id": sku_id, "items": master_data.list_routing_operations(conn, sku_id)})
+
+
+@router.put("/master-data/routings/{sku_id}")
+def md_replace_routing_ops(sku_id: str, body: ReplaceRoutingReq, user: dict[str, Any] = Depends(require_roles(*_MASTER_WRITE_ROLES))) -> Any:
+    try:
+        with db_session() as conn:
+            items = master_data.replace_sku_routing_operations(
+                conn, sku_id, [op.model_dump() for op in body.operations], actor=str(user.get("display_name") or "数据管理员")
+            )
+            return ok({"sku_id": sku_id, "items": items})
+    except ValueError as exc:
+        return err("INVALID_REFERENCE", str(exc), 422)

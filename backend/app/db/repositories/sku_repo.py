@@ -88,7 +88,9 @@ def upsert_sku_master(
     unit_cost: float,
     gross_margin: float,
     owner: str,
+    primary_process_code: str = "",
 ) -> None:
+    cols = _table_columns(conn, "skus")
     conn.execute(
         """
         INSERT INTO skus
@@ -129,6 +131,11 @@ def upsert_sku_master(
             str(owner),
         ),
     )
+    if "primary_process_code" in cols:
+        conn.execute(
+            "UPDATE skus SET primary_process_code = ? WHERE sku_id = ?",
+            (str(primary_process_code or "").strip(), str(sku_id)),
+        )
 
 
 def upsert_sku_from_ingestion(

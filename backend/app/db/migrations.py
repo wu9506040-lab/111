@@ -584,7 +584,78 @@ def ensure_v15_2_industrial_schema(conn: Any) -> None:
         )
     except Exception as exc:
         _LOG.warning("ensure_v15_2 create autonomy_green_digest skipped: %s", exc)
+    ensure_v15_3_process_routing_schema(conn)
     _V15_2_ENSURED_DBS.add(db_key)
+
+
+def ensure_v15_3_process_routing_schema(conn: Any) -> None:
+    """Wave P1 幂等迁移：skus.primary_process_code 与 routing_operations.process_code 补列及零漂移回填。"""
+    sku_cols = _table_columns(conn, "skus")
+    if sku_cols and "primary_process_code" not in sku_cols:
+        try:
+            conn.execute("ALTER TABLE skus ADD COLUMN primary_process_code TEXT NOT NULL DEFAULT ''")
+        except Exception as exc:
+            _LOG.warning("ensure_v15_3 add skus.primary_process_code skipped: %s", exc)
+        sku_cols = _table_columns(conn, "skus")
+    ro_cols = _table_columns(conn, "routing_operations")
+    if ro_cols and "process_code" not in ro_cols:
+        try:
+            conn.execute("ALTER TABLE routing_operations ADD COLUMN process_code TEXT NOT NULL DEFAULT ''")
+        except Exception as exc:
+            _LOG.warning("ensure_v15_3 add routing_operations.process_code skipped: %s", exc)
+        ro_cols = _table_columns(conn, "routing_operations")
+
+    has_slr = bool(_table_columns(conn, "sku_line_rates"))
+    has_plc = bool(_table_columns(conn, "process_line_compat"))
+    if sku_cols and "primary_process_code" in sku_cols and (has_slr or has_plc):
+        try:
+            need_skus = conn.execute(
+                "SELECT sku_id, COALESCE(main_line, '') AS main_line FROM skus WHERE COALESCE(primary_process_code, '') = ''"
+            ).fetchall()
+            for r in need_skus:
+                sid, ml = str(r["sku_id"]), str(r["main_line"] or "")
+                pcode = ""
+                if has_slr:
+                    sr = conn.execute(
+                        "SELECT process_code FROM sku_line_rates WHERE sku_id = ? AND COALESCE(is_enabled, 1) = 1 AND COALESCE(process_code, '') != '' ORDER BY COALESCE(is_primary, 0) DESC, line_code ASC LIMIT 1",
+                        (sid,),
+                    ).fetchone()
+                    pcode = str(sr["process_code"]) if sr else ""
+                if not pcode and has_plc and ml:
+                    pr = conn.execute(
+                        "SELECT process_code FROM process_line_compat WHERE line_code = ? AND COALESCE(is_enabled, 1) = 1 ORDER BY COALESCE(priority, 99) ASC, process_code ASC LIMIT 1",
+                        (ml,),
+                    ).fetchone()
+                    pcode = str(pr["process_code"]) if pr else ""
+                if pcode:
+                    conn.execute("UPDATE skus SET primary_process_code = ? WHERE sku_id = ? AND COALESCE(primary_process_code, '') = ''", (pcode, sid))
+        except Exception as exc:
+            _LOG.warning("ensure_v15_3 backfill skus.primary_process_code skipped: %s", exc)
+
+    if ro_cols and "process_code" in ro_cols and (has_slr or has_plc):
+        try:
+            need_ros = conn.execute(
+                "SELECT id, sku_id, COALESCE(line_code, '') AS line_code FROM routing_operations WHERE COALESCE(process_code, '') = ''"
+            ).fetchall()
+            for r in need_ros:
+                oid, sid, lc = int(r["id"]), str(r["sku_id"]), str(r["line_code"] or "")
+                pcode = ""
+                if has_slr and lc:
+                    sr = conn.execute(
+                        "SELECT process_code FROM sku_line_rates WHERE sku_id = ? AND line_code = ? AND COALESCE(process_code, '') != '' LIMIT 1",
+                        (sid, lc),
+                    ).fetchone()
+                    pcode = str(sr["process_code"]) if sr else ""
+                if not pcode and has_plc and lc:
+                    pr = conn.execute(
+                        "SELECT process_code FROM process_line_compat WHERE line_code = ? AND COALESCE(is_enabled, 1) = 1 ORDER BY COALESCE(priority, 99) ASC, process_code ASC LIMIT 1",
+                        (lc,),
+                    ).fetchone()
+                    pcode = str(pr["process_code"]) if pr else ""
+                if pcode:
+                    conn.execute("UPDATE routing_operations SET process_code = ? WHERE id = ? AND COALESCE(process_code, '') = ''", (pcode, oid))
+        except Exception as exc:
+            _LOG.warning("ensure_v15_3 backfill routing_operations.process_code skipped: %s", exc)
 
 
 def repair_forecast_truth_tables(conn: Any) -> None:

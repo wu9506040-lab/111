@@ -124,9 +124,10 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
         const skuRows = skuRowsByLine[line.line_code] ?? [];
         const dayCells = dailyCalMatrix[line.line_code] ?? [];
         const lineHasOverload = dayCells.some((c) => c.is_overloaded);
-        const curFam = groupByProcess ? String(line.category || '综合工艺') : '';
-        const prevFam = (groupByProcess && lineIdx > 0) ? String(linesOrderedForGantt[lineIdx - 1].category || '综合工艺') : '';
+        const curFam = groupByProcess ? String(line.primary_process_name || line.category || '综合工艺') : '';
+        const prevFam = (groupByProcess && lineIdx > 0) ? String(sortedLinesWithPins[lineIdx - 1].primary_process_name || sortedLinesWithPins[lineIdx - 1].category || '综合工艺') : '';
         const showProcHeader = groupByProcess && (lineIdx === 0 || curFam !== prevFam);
+        const extraProcs = (line.supported_processes && line.supported_processes.length > 1) ? line.supported_processes.slice(1) : [];
         const compatRate = dragCompatRates.get(line.line_code);
         const isDragOther = Boolean(draggedJobObj && line.line_code !== draggedJobObj.line_code);
         const dragLaneCls = isDragOther ? (compatRate ? 'is-drag-compatible' : 'is-drag-incompatible') : '';
@@ -151,6 +152,15 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
                     {isExpanded ? '▾' : '▸'}
                   </button>
                   <strong className="v3-line-title" title={line.line_name}>{line.line_name}</strong>
+                  {extraProcs.length > 0 && (
+                    <span
+                      className="pill pill-neutral"
+                      style={{ fontSize: 10, padding: '0 4px', whiteSpace: 'nowrap' }}
+                      title={`支持多工艺：${(line.supported_processes || []).join(' / ')}`}
+                    >
+                      兼{extraProcs.length}
+                    </span>
+                  )}
                   <span className={`tnum ${line.load_pct >= 90 || lineHasOverload ? 'is-risk-txt' : ''}`}>{line.load_pct}%</span>
                 </div>
                 {isDragOther && compatRate && draggedJobObj && (

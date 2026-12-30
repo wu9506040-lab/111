@@ -630,3 +630,34 @@ def deduct_material_alternate_qty(
         (d, d, str(updated_at), str(material_id)),
     )
     return int(cur.rowcount or 0)
+
+
+def upsert_process_master(
+    conn: sqlite3.Connection,
+    *,
+    process_code: str,
+    process_name: str,
+    category: str,
+    default_rate: float,
+    notes: str,
+    process_eff_factor: float,
+    updated_at: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO processes (process_code, process_name, category, default_rate, notes, process_eff_factor, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(process_code) DO UPDATE SET
+            process_name = excluded.process_name,
+            category = excluded.category,
+            default_rate = excluded.default_rate,
+            notes = excluded.notes,
+            process_eff_factor = excluded.process_eff_factor,
+            updated_at = excluded.updated_at
+        """,
+        (str(process_code), str(process_name), str(category), float(default_rate), str(notes), float(process_eff_factor), str(updated_at)),
+    )
+
+
+def delete_process_master(conn: sqlite3.Connection, process_code: str) -> None:
+    conn.execute("DELETE FROM processes WHERE process_code = ?", (str(process_code),))

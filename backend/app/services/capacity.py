@@ -143,6 +143,7 @@ def load_capacity_base(conn: sqlite3.Connection, *, factory: str | None = None) 
                 "sku_id": sid,
                 "op_seq": 1,
                 "op_name": "主工序（默认）",
+                "process_code": str(sku.get("primary_process_code") or ""),
                 "line_code": lc,
                 "std_rate": round(max(1.0, rate), 2),
                 "wait_after_hours": 0.0,
@@ -728,8 +729,10 @@ def compute_capacity(
                     sku_detail_w[sid]["alt_line_resolved_qty"] = 0.0
                     sku_detail_w[sid]["net_gap_after_balance"] = round(rem_gap, 2)
                     continue
+                from backend.app.services import rate_resolver as _rr_cap
+                cands_raw = _rr_cap.resolve_operation_candidates(conn, sid, ops[0], factory=("all" if eff_cross_fac else (sku_fac or "all")), rate_ctx=None) if (ops and ops[0].get("process_code")) else (alt_lines_by_sku.get(sid) or [])
                 candidates = [
-                    c for c in (alt_lines_by_sku.get(sid) or [])
+                    c for c in cands_raw
                     if str(c.get("line_code") or "") != primary_lc
                     and str(c.get("line_code") or "") in lines
                     and (eff_cross_fac or not sku_fac or str(c.get("factory_code") or "") == sku_fac)

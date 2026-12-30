@@ -219,3 +219,139 @@ def resolve_rate(
         if line_avg is not None and float(line_avg) > 0.0:
             return float(line_avg)
     return round(max(1.0, float(fallback_line_rate or 60.0)), 2)
+
+
+def get_line_processes_map(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+    """返回每条产线支持的工艺列表（按 priority ASC, process_code ASC 排序）。"""
+    out: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    try:
+        rows = conn.execute(
+            """
+            SELECT plc.line_code, plc.process_code, COALESCE(plc.priority, 99) AS priority,
+                   COALESCE(plc.eff_factor, 1.0) AS eff_factor,
+                   COALESCE(p.process_name, plc.process_code) AS process_name,
+                   COALESCE(p.default_rate, 100.0) AS default_rate,
+                   COALESCE(p.process_eff_factor, 1.0) AS process_eff_factor
+            FROM process_line_compat plc
+            LEFT JOIN processes p ON p.process_code = plc.process_code
+            WHERE COALESCE(plc.is_enabled, 1) = 1
+            ORDER BY plc.line_code ASC, COALESCE(plc.priority, 99) ASC, plc.process_code ASC
+            """
+        ).fetchall()
+        for r in rows:
+            out[str(r["line_code"])].append(dict(r))
+    except sqlite3.OperationalError as exc:
+        _LOG.debug("get_line_processes_map skipped: %s", exc)
+    return dict(out)
+
+
+def enrich_line_summary(conn: sqlite3.Connection, line_summary: list[dict[str, Any]]) -> None:
+    """为 APS line_summary 原地补充主工艺编码/名称与兼任工艺清单（1 条物理产线 1 个泳道）。"""
+    if not line_summary:
+        return
+    lp_map = get_line_processes_map(conn)
+    for ls in line_summary:
+        lc = str(ls.get("line_code") or "")
+        procs = lp_map.get(lc) or []
+        if procs:
+            ls["primary_process_code"] = str(procs[0].get("process_code") or "")
+            ls["primary_process_name"] = str(procs[0].get("process_name") or procs[0].get("process_code") or "")
+            ls["supported_processes"] = [str(p.get("process_name") or p.get("process_code") or "") for p in procs]
+        else:
+            ls.setdefault("primary_process_code", "")
+            ls.setdefault("primary_process_name", "")
+            ls.setdefault("supported_processes", [])
+
+
+def resolve_operation_candidates(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    op_row: dict[str, Any],
+    *,
+    factory: str = "all",
+    rate_ctx: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """按工序绑定的 process_code 解析合法产线池与三层联动有效节拍（preferred line 排首位）。"""
+    sid = str(sku_id or "")
+    pcode = str(op_row.get("process_code") or "").strip()
+    pref_lc = str(op_row.get("line_code") or "").strip()
+    fac = (factory or "all").strip() or "all"
+    by_pair = (rate_ctx or {}).get("by_pair") or {}
+    if not pcode:
+        if not pref_lc:
+            return []
+        pair = by_pair.get((sid, pref_lc))
+        rate = float(pair["effective_rate"]) if pair else max(1.0, float(op_row.get("std_rate") or 60.0))
+        return [{"line_code": pref_lc, "line_name": pref_lc, "factory_code": "", "process_code": "", "priority": 1, "effective_rate": round(rate, 2), "is_preferred": True}]
+    sku_mat = 1.0
+    try:
+        sr = conn.execute(
+            "SELECT COALESCE(sku_maturity_factor, 1.0) AS mf FROM sku_line_rates WHERE sku_id = ? AND COALESCE(is_enabled, 1) = 1 ORDER BY COALESCE(is_primary, 0) DESC LIMIT 1",
+            (sid,),
+        ).fetchone()
+        if sr and sr["mf"] is not None:
+            sku_mat = max(0.1, float(sr["mf"]))
+    except sqlite3.OperationalError:
+        sku_mat = 1.0
+    try:
+        rows = conn.execute(
+            """
+            SELECT plc.line_code, COALESCE(plc.priority, 99) AS priority, COALESCE(plc.eff_factor, 1.0) AS line_eff,
+                   COALESCE(l.line_name, plc.line_code) AS line_name, COALESCE(l.factory_code, '') AS factory_code,
+                   COALESCE(p.default_rate, 100.0) AS base_rate, COALESCE(p.process_eff_factor, 1.0) AS proc_eff
+            FROM process_line_compat plc
+            LEFT JOIN production_lines l ON l.line_code = plc.line_code
+            LEFT JOIN processes p ON p.process_code = plc.process_code
+            WHERE plc.process_code = ? AND COALESCE(plc.is_enabled, 1) = 1
+              AND COALESCE(l.status, '启用') != '停用'
+              AND (? = 'all' OR l.factory_code = ?)
+            """,
+            (pcode, fac, fac),
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        _LOG.debug("resolve_operation_candidates skipped: %s", exc)
+        return []
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        lc = str(r["line_code"])
+        pair = by_pair.get((sid, lc))
+        if pair is not None and str(pair.get("process_code") or "") == pcode:
+            eff_r = float(pair["effective_rate"])
+        else:
+            eff_r = calc_three_tier_rate(float(r["base_rate"] or 100.0), float(r["proc_eff"] or 1.0), float(r["line_eff"] or 1.0), sku_mat)
+        out.append({
+            "line_code": lc,
+            "line_name": str(r["line_name"] or lc),
+            "factory_code": str(r["factory_code"] or ""),
+            "process_code": pcode,
+            "priority": int(r["priority"] or 99),
+            "effective_rate": round(eff_r, 2),
+            "is_preferred": bool(pref_lc and lc == pref_lc),
+        })
+    out.sort(key=lambda x: (0 if x["is_preferred"] else 1, int(x["priority"]), -float(x["effective_rate"]), str(x["line_code"])))
+    return out
+
+
+def get_operation_effective_rate(
+    sku_id: str,
+    op_row: dict[str, Any],
+    *,
+    fallback_line_code: str = "",
+    rate_ctx: dict[str, Any] | None = None,
+    proc_eff_map: dict[str, float] | None = None,
+) -> float:
+    """计算单道工序的有效节拍，严格按该工序自身的 process_code 隔离联动。"""
+    raw_op_rate = max(1.0, float(op_row.get("std_rate") or 60.0))
+    op_lc = str(op_row.get("line_code") or fallback_line_code or "")
+    op_pc = str(op_row.get("process_code") or "").strip()
+    rate_entry = ((rate_ctx or {}).get("by_pair") or {}).get((str(sku_id), op_lc))
+    if rate_entry is not None and not rate_entry.get("manual_rate_override"):
+        entry_pc = str(rate_entry.get("process_code") or "").strip()
+        if not op_pc or entry_pc == op_pc:
+            _pe = float(rate_entry.get("process_eff_factor") or 1.0)
+            _le = float(rate_entry.get("eff_factor") or 1.0)
+            _sm = float(rate_entry.get("sku_maturity_factor") or 1.0)
+            return max(1.0, raw_op_rate * _pe * _le * _sm)
+    if op_pc and proc_eff_map and op_pc in proc_eff_map:
+        return max(1.0, raw_op_rate * max(0.1, float(proc_eff_map[op_pc])))
+    return raw_op_rate

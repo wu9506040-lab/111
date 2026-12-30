@@ -361,8 +361,8 @@ export default function ApsPage() {
   const linesOrderedForGantt = useMemo(() => {
     if (!groupByProcess) return displayedLines;
     return [...displayedLines].sort((a, b) => {
-      const fa = String(a.category || a.line_name || '综合');
-      const fb = String(b.category || b.line_name || '综合');
+      const fa = String(a.primary_process_name || a.category || a.line_name || '综合');
+      const fb = String(b.primary_process_name || b.category || b.line_name || '综合');
       if (fa !== fb) return fa.localeCompare(fb, 'zh-CN');
       return compareLineCode(a.line_code, b.line_code);
     });

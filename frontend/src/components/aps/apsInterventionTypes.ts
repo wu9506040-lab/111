@@ -107,6 +107,9 @@ export interface LineLoad {
   line_name: string;
   factory_code?: string;
   category?: string;
+  primary_process_code?: string;
+  primary_process_name?: string;
+  supported_processes?: string[];
   continuous_ops?: boolean;
   rest_weekday?: number;
   parallel_stations?: number;

@@ -69,7 +69,8 @@ def evaluate_smart_batching(
     if work_orders is None:
         wo_rows = conn.execute(
             """
-            SELECT w.*, COALESCE(s.category, '') AS category, COALESCE(s.pallet_qty, 50) AS pallet_qty
+            SELECT w.*, COALESCE(s.category, '') AS category, COALESCE(s.pallet_qty, 50) AS pallet_qty,
+                   COALESCE(s.primary_process_code, '') AS primary_process_code
             FROM work_orders w
             LEFT JOIN skus s ON s.sku_id = w.sku_id
             WHERE (? = 'all' OR w.factory_code = ?)
@@ -79,12 +80,15 @@ def evaluate_smart_batching(
         ).fetchall()
         work_orders = [dict(r) for r in wo_rows]
 
-    # 工艺映射
+    # 工艺映射与兼容产线池（Wave P1: 优先走 process_code，不以 category 强行代工）
     proc_map: dict[str, dict[str, Any]] = {
         str(r["process_code"]): dict(r)
         for r in conn.execute("SELECT * FROM processes").fetchall()
     }
     proc_by_cat = {str(p.get("category") or ""): str(p["process_code"]) for p in proc_map.values() if p.get("category")}
+    compat_by_proc: dict[str, set[str]] = defaultdict(set)
+    for r in conn.execute("SELECT process_code, line_code FROM process_line_compat WHERE COALESCE(is_enabled, 1) = 1").fetchall():
+        compat_by_proc[str(r["process_code"])].add(str(r["line_code"]))
 
     # 兼容产线与节拍
     compat_rates: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
@@ -196,7 +200,7 @@ def evaluate_smart_batching(
             lc = str(wo.get("line_code") or "")
             cat = str(wo.get("category") or "")
             r_entry = compat_rates.get(sid, {}).get(lc) or {}
-            pcode = str(r_entry.get("process_code") or proc_by_cat.get(cat) or "")
+            pcode = str(r_entry.get("process_code") or wo.get("primary_process_code") or proc_by_cat.get(cat) or "")
             if not pcode:
                 continue
             try:
@@ -243,10 +247,10 @@ def evaluate_smart_batching(
                 if combined_qty + existing_on_target + c_qty > t_daily_cap:
                     continue
                 alt_rate_rec = compat_rates.get(c_sid, {}).get(target_lc)
-                if not alt_rate_rec:
+                if not alt_rate_rec and target_lc not in compat_by_proc.get(pcode, set()):
                     continue
                 old_rate = max(10.0, float((compat_rates.get(c_sid, {}).get(str(cand["line_code"])) or {}).get("net_rate") or cand.get("net_rate") or 100.0))
-                new_rate = max(10.0, float(alt_rate_rec.get("net_rate") or old_rate))
+                new_rate = max(10.0, float((alt_rate_rec or {}).get("net_rate") or (proc_map.get(pcode) or {}).get("default_rate") or old_rate))
                 run_delta = (c_qty / new_rate) - (c_qty / old_rate)
                 # #052: 修正换型节省方向——同 SKU 拼单省去一次独立换型/清洗，异 SKU 仅省同工艺轻换型差值
                 same_sku = c_sid == anchor_sid

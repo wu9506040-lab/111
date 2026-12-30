@@ -826,12 +826,18 @@ def get_sku_line_rates(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
             stored[(str(rd["sku_id"]), str(rd["line_code"]))] = rd
 
     compat_by_process: dict[str, set[str]] = defaultdict(set)
+    compat_eff_by_pair: dict[tuple[str, str], float] = {}
     compat_by_category: dict[str, set[str]] = defaultdict(set)
+    proc_meta: dict[str, dict[str, float]] = {}
+    pm_cur = safe_execute_optional(conn, "SELECT process_code, default_rate, COALESCE(process_eff_factor, 1.0) AS pf FROM processes")
+    if pm_cur is not None:
+        for pr in pm_cur.fetchall():
+            proc_meta[str(pr["process_code"])] = {"base": float(pr["default_rate"] or 100.0), "eff": float(pr["pf"] if pr["pf"] is not None else 1.0)}
     proc_cur = safe_execute_optional(
         conn,
         """
         SELECT plc.process_code, plc.line_code, COALESCE(plc.is_enabled, 1) AS is_enabled,
-               COALESCE(p.category, '') AS category
+               COALESCE(plc.eff_factor, 1.0) AS eff_factor, COALESCE(p.category, '') AS category
         FROM process_line_compat plc
         LEFT JOIN processes p ON p.process_code = plc.process_code
         """,
@@ -846,6 +852,7 @@ def get_sku_line_rates(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
             pcat = str(rd.get("category") or "").strip()
             if pcode and lcode:
                 compat_by_process[pcode].add(lcode)
+                compat_eff_by_pair[(pcode, lcode)] = float(rd.get("eff_factor") or 1.0)
             if pcat and lcode:
                 compat_by_category[pcat].add(lcode)
 
@@ -858,13 +865,14 @@ def get_sku_line_rates(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
         sid = str(s["sku_id"])
         ml = str(s.get("main_line") or "")
         sku_cat = str(s.get("category") or "")
-        sku_proc = str(s.get("process_code") or "").strip()
+        sku_proc = str(s.get("primary_process_code") or s.get("process_code") or "").strip()
 
         allowed_lines: set[str] = set()
         if ml and ml in lines:
             allowed_lines.add(ml)
-        if sku_proc and sku_proc in compat_by_process:
-            allowed_lines.update(lc for lc in compat_by_process[sku_proc] if lc in lines)
+        if sku_proc:
+            # Wave P1: 有显式主工艺时严格走工艺兼容矩阵，绝不回退 category 兜底
+            allowed_lines.update(lc for lc in compat_by_process.get(sku_proc, set()) if lc in lines)
         elif sku_cat and sku_cat in compat_by_category:
             allowed_lines.update(lc for lc in compat_by_category[sku_cat] if lc in lines)
         else:
@@ -873,6 +881,9 @@ def get_sku_line_rates(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
                     allowed_lines.add(lc)
         for (st_sid, st_lc), rec in stored.items():
             if st_sid == sid and st_lc in lines:
+                rec_pc = str(rec.get("process_code") or "").strip()
+                if sku_proc and rec_pc and rec_pc != sku_proc:
+                    continue
                 if int(rec.get("is_enabled") if rec.get("is_enabled") is not None else 1) != 0:
                     allowed_lines.add(st_lc)
 
@@ -889,6 +900,9 @@ def get_sku_line_rates(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
             elif rec:
                 net_rate = round(float(rec["net_rate"] or linfo["net_rate"]), 2)
                 eff_factor = round(float(rec["eff_factor"] or 1.0), 3)
+            elif sku_proc and sku_proc in proc_meta:
+                eff_factor = round(float(compat_eff_by_pair.get((sku_proc, lc), 1.0 if is_primary else 0.90)), 3)
+                net_rate = rate_resolver.calc_three_tier_rate(proc_meta[sku_proc]["base"], proc_meta[sku_proc]["eff"], eff_factor, 1.0)
             else:
                 eff_factor = 1.0 if is_primary else 0.90
                 net_rate = round(linfo["net_rate"] * eff_factor, 2)
@@ -897,6 +911,7 @@ def get_sku_line_rates(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
                 "sku_name": str(s["sku_name"]),
                 "line_code": lc,
                 "line_name": linfo["line_name"],
+                "process_code": sku_proc or str((rec or {}).get("process_code") or ""),
                 "net_rate": net_rate,
                 "eff_factor": eff_factor,
                 "is_primary": is_primary,

@@ -39,6 +39,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
+      - name: Verify AI governance entry points & git hooks
+        run: |
+          for f in AGENT.md CLAUDE.md GEMINI.md .cursor/rules/agent.mdc .githooks/pre-commit .githooks/pre-push; do
+            test -f "$f" || { echo "Missing required governance file: $f"; exit 1; }
+          done
       - name: Run RBAC & CI Gate reflection tests
         run: pytest backend/tests/test_rbac_all_write_routes.py backend/tests/test_v14_2_wp16_ci_and_rbac_gate.py -q
       - name: Run full backend pytest suite

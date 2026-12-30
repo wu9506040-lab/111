@@ -1,0 +1,34 @@
+#!/usr/bin/env sh
+set -eu
+
+REPO_ROOT=$(git rev-parse --show-toplevel)
+cd "$REPO_ROOT"
+
+if [ -x "$REPO_ROOT/.venv/Scripts/python.exe" ]; then
+  PY="$REPO_ROOT/.venv/Scripts/python.exe"
+elif [ -x "$REPO_ROOT/.venv/bin/python" ]; then
+  PY="$REPO_ROOT/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+  PY="python3"
+else
+  PY="python"
+fi
+
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) PY_SEP=";" ;;
+  *) PY_SEP=":" ;;
+esac
+export PYTHONPATH="backend${PY_SEP}."
+
+echo "[pre-push] 1/2 执行前端生产构建 (tsc + vite build) ..."
+(cd "$REPO_ROOT/frontend" && npm run build)
+
+echo "[pre-push] 2/2 执行后端核心棘轮 + 不变量 + RBAC + Wave P4 门禁 ..."
+"$PY" -m pytest \
+  backend/tests/test_wave0_ratchets.py \
+  backend/tests/test_invariants_and_counterexamples.py \
+  backend/tests/test_rbac_all_write_routes.py \
+  backend/tests/test_wave_p4_saas_scale_gate.py \
+  -q
+
+echo "[pre-push] 推送门禁全部通过"

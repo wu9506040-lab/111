@@ -59,6 +59,10 @@
   - `E:\new\.venv\Scripts\python.exe -m pytest backend/tests -q`（0 failed）
   - `cd frontend && npm run build`（`tsc --noEmit && vite build` 退出 0）
   - 实际启动前后端并在浏览器核验核心页面与交互，不凭推测报完成。
+- **三层自动化门禁**：
+  - **第一层（入口）**：`CLAUDE.md`、`GEMINI.md`、`.cursor/rules/agent.mdc` 统一指向本文件；
+  - **第二层（本地钩子）**：仓库托管于 `.githooks/`（克隆后执行 `git config core.hooksPath .githooks` 启用）；`pre-commit` 执行禁提交路径拦截与按变更域快检，`pre-push` 执行前端生产构建 + 后端核心棘轮/RBAC/不变量门禁；
+  - **第三层（GitHub CI）**：`.github/workflows/ci.yml` 强制执行前端、SQLite 全量、PostgreSQL schema 与 Playwright E2E 四重检查。
 
 ---
 
@@ -106,3 +110,15 @@
    - 严禁前端伪造 `on_hand` 库存兜底、脏口径毛利改名或绕过 SSOT 计算口径。
 9. **Wave 58–61 200 点审计四阶段永久门禁（`test_wave58`–`test_wave61`）**：
    - 覆盖 PG16 方言兼容（禁裸 `PRAGMA table_info`/`query_only`/`INSERT OR IGNORE`，统一 `cn_today()` 与 `ON CONFLICT DO NOTHING`）、MRP QMS fail-closed、禁 `local-auth` 后门与 4 段旧令牌、全局读鉴权、SSRF 防火墙、强密码与末位管理员保护、AI Prompt SSOT（`backend/app/agent/prompt_ssot.py`，`orchestrator.py` 与 `agno_harness.py` 共用禁止分叉）及前端多行业动态单位/术语/基准日解耦。
+
+---
+
+## 七、AI 协作纪律（7 条硬约定）
+
+1. **先计划后动手**：涉及多文件、架构调整或数据口径变更前，先明确根因、影响范围与验证方案再改代码。
+2. **不碰没让碰的**：严格限定修改边界，不顺手重构无关文件，不提交 `.env`、`var/`、`frontend/dist/`、`.workbuddy/`、`1/` 等排除目录。
+3. **小步提交**：按单一目标原子提交，提交信息清晰说明改了什么与为什么。
+4. **完成了不算证明**：严禁只凭推理报完工，必须以真实测试、构建输出或实机请求回执为交付依据。
+5. **先复现再修复**：定位缺陷先用实机/脚本/单测复现并锁定单一事实源（SSOT）根因，修复后必补回归测试。
+6. **犯错就加规则**：凡被用户或测试揪出的反复性缺陷，立即沉淀为自动化门禁测试或本文件约束。
+7. **假设要显式**：对业务口径、单位、范围存在不确定时，显式列出假设或直接向用户确认，禁止静默脑补。

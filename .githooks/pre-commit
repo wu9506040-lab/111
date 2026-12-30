@@ -1,0 +1,54 @@
+#!/usr/bin/env sh
+set -eu
+
+REPO_ROOT=$(git rev-parse --show-toplevel)
+cd "$REPO_ROOT"
+
+# 1. Forbidden staged files guard
+STAGED=$(git diff --cached --name-only --diff-filter=ACMR)
+if [ -n "$STAGED" ]; then
+  BAD=$(printf '%s\n' "$STAGED" | grep -E '^((\.env$)|((backend/)?var/)|(frontend/dist/)|(\.workbuddy/)|(1/)|(sync_.*\.py$))' || true)
+  if [ -n "$BAD" ]; then
+    echo "[pre-commit] 拦截：严禁提交以下运行态/敏感/排除路径："
+    printf '%s\n' "$BAD" | sed 's/^/  - /'
+    exit 1
+  fi
+fi
+
+# Detect Python & PYTHONPATH separator
+if [ -x "$REPO_ROOT/.venv/Scripts/python.exe" ]; then
+  PY="$REPO_ROOT/.venv/Scripts/python.exe"
+elif [ -x "$REPO_ROOT/.venv/bin/python" ]; then
+  PY="$REPO_ROOT/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+  PY="python3"
+else
+  PY="python"
+fi
+
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) PY_SEP=";" ;;
+  *) PY_SEP=":" ;;
+esac
+export PYTHONPATH="backend${PY_SEP}."
+
+# 2. Frontend fast gate (if frontend/ staged)
+if printf '%s\n' "$STAGED" | grep -q '^frontend/'; then
+  echo "[pre-commit] 检测到 frontend/ 变更，执行 tsc --noEmit + npm test ..."
+  (cd "$REPO_ROOT/frontend" && npx tsc --noEmit && npm test)
+fi
+
+# 3. Backend ratchet fast gate (if backend/ staged)
+if printf '%s\n' "$STAGED" | grep -q '^backend/'; then
+  echo "[pre-commit] 检测到 backend/ 变更，执行核心棘轮门禁 ..."
+  "$PY" -m pytest \
+    backend/tests/test_wave0_ratchets.py \
+    backend/tests/test_wave17_frontend_engineering_ratchet.py \
+    backend/tests/test_wave23_backend_api_security_and_router_ratchet.py \
+    backend/tests/test_wave24_backend_service_size_ratchet.py \
+    backend/tests/test_wave35_no_silent_except_pass.py \
+    backend/tests/test_wave58_phase1_p0_security_and_pg16_gate.py \
+    -q
+fi
+
+echo "[pre-commit] 快门禁通过"

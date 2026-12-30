@@ -1254,7 +1254,7 @@ export default function CockpitPage() {
           </div>
         )}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: '#64748b', padding: '0 6px 4px' }}>
-          <span data-cockpit-yaxis-unit="1">左轴单位：{activeChartUnit}{effectiveAgg === 'weekly_avg' ? '/周' : ''}</span>
+          <span data-cockpit-yaxis-unit="1">左轴单位：{activeChartUnit}{effectiveAgg === 'weekly_avg' ? `/周（按${granularityLabel(granularity)}周均）` : ''}</span>
           {view === 'inventory' && <span data-cockpit-dos-axis-unit="1" style={{ color: '#0f766e' }}>右轴：可售天数（天）</span>}
         </div>
         <div className="v3-chart-canvas" style={{ height: chartHeight + (showBalanceBrush || showInvBrush ? 46 : 12) }}>

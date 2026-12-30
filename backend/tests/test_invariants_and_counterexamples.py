@@ -100,6 +100,20 @@ def test_law_03_balance_trend_weekly_conservation():
                 assert net_gap <= max(0.0, gap - pb_use) + 2.0
 
 
+def test_law_03b_history_output_no_stock_remnant_collapse():
+    """历史产出严禁被库存残余批次（finished_goods_batches / inventory_lots）覆写为接近 0。"""
+    with connection.db_read_session() as conn:
+        bt = cockpit.get_cockpit_overview(conn, factory="all", horizon_weeks=104)["balance_trend"]
+        hist = [pt for pt in bt if pt.get("phase") == "history"]
+        assert len(hist) >= 24
+        for pt in hist:
+            assert pt.get("actual_output_source") != "inventory_lots", f"{pt['week']} 误用存量表 inventory_lots"
+            sales = float(pt.get("actual_sales") or 0.0)
+            out = float(pt.get("actual_output") or 0.0)
+            if sales > 10000.0:
+                assert out >= sales * 0.4, f"{pt['week']} 历史产出异常塌陷: out={out}, sales={sales}, src={pt.get('actual_output_source')}"
+
+
 # ── Law 4: APS 排程物理不变量（参数化工厂 × 跨度） ──────────────────────────
 @pytest.mark.parametrize("factory", ["all", "DG", "FS", "SZ"])
 @pytest.mark.parametrize("horizon_days", [7, 14])

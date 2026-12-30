@@ -212,7 +212,7 @@ def _compute_cockpit_overview(
         if str(r["week_start"])[:10] in cap_hist_weeks
     ]
     hist_cap_snap = capacity_engine.compute_capacity(
-        conn, hist_demands, factory=fac, allowed_skus=cap_allowed, base=cap_base, enable_prebuild=False
+        conn, hist_demands, factory=fac, allowed_skus=cap_allowed, base=cap_base, enable_prebuild=True
     )
     hist_cap_weeks = hist_cap_snap["weeks"]
 
@@ -564,20 +564,6 @@ def _compute_cockpit_overview(
             hist_mes_output[_monday(str(r["report_date"]))] += float(r["qty"] or 0.0)
 
     hist_fg_inbound: dict[str, float] = defaultdict(float)
-    if "finished_goods_batches" in existing_tbls:
-        for r in conn.execute(
-            """
-            SELECT b.production_date, SUM(COALESCE(b.qty, 0)) AS qty
-            FROM finished_goods_batches b
-            JOIN skus s ON s.sku_id = b.sku_id
-            WHERE COALESCE(b.qty, 0) > 0
-              AND (? = 'all' OR s.factory_code = ?)
-              AND (? = 'all' OR s.category = ?)
-            GROUP BY b.production_date
-            """,
-            (fac, fac, cat, cat),
-        ).fetchall():
-            hist_fg_inbound[_monday(str(r["production_date"]))] += float(r["qty"] or 0.0)
     if "stock_ledger" in existing_tbls:
         for r in conn.execute(
             """
@@ -609,22 +595,6 @@ def _compute_cockpit_overview(
     ).fetchall():
         hist_wo_completed[_monday(str(r["due_date"]))] += float(r["qty"] or 0.0)
 
-    hist_lot_mfg: dict[str, float] = defaultdict(float)
-    if "inventory_lots" in existing_tbls:
-        for r in conn.execute(
-            """
-            SELECT l.mfg_date, SUM(COALESCE(l.qty, 0)) AS qty
-            FROM inventory_lots l
-            JOIN skus s ON s.sku_id = l.sku_id
-            WHERE COALESCE(l.qty, 0) > 0 AND COALESCE(l.mfg_date, '') != ''
-              AND (? = 'all' OR s.factory_code = ?)
-              AND (? = 'all' OR s.category = ?)
-            GROUP BY l.mfg_date
-            """,
-            (fac, fac, cat, cat),
-        ).fetchall():
-            hist_lot_mfg[_monday(str(r["mfg_date"]))] += float(r["qty"] or 0.0)
-
     # V6.2 直连内存实时 14 天 APS 排程产出（彻底替代查空表 active_aps_schedule 导致的虚假兜底）
     plan_by_week: dict[str, float] = defaultdict(float)
     for it in (active_aps.get("items") or []):
@@ -650,31 +620,32 @@ def _compute_cockpit_overview(
         if sales_qty <= 0:
             sales_qty = round(fc_by_wk.get(ws, {}).get("cur", 0.0), 1)
         hrow = hist_cap_weeks.get(ws, {})
+        eff_c = float(hrow.get("effective_capacity_cases") or 0.0)
+        des_c = float(hrow.get("design_capacity_cases") or 0.0)
+        sparse_floor = 0.25 * min(sales_qty, eff_c if eff_c > 0 else sales_qty) if sales_qty > 0 else 0.0
         if float(hist_output.get(ws, 0.0)) > 0:
             actual_out = float(hist_output[ws])
             out_source = "work_order_reports"
         elif float(hist_mes_output.get(ws, 0.0)) > 0:
             actual_out = float(hist_mes_output[ws])
             out_source = "mes_production_reports"
-        elif float(hist_fg_inbound.get(ws, 0.0)) > 0:
+        elif float(hist_fg_inbound.get(ws, 0.0)) > 0 and float(hist_fg_inbound.get(ws, 0.0)) >= sparse_floor:
             actual_out = float(hist_fg_inbound[ws])
             out_source = "production_inbound"
-        elif float(hist_wo_completed.get(ws, 0.0)) > 0:
+        elif float(hist_wo_completed.get(ws, 0.0)) > 0 and float(hist_wo_completed.get(ws, 0.0)) >= sparse_floor:
             actual_out = float(hist_wo_completed[ws])
             out_source = "work_orders_completed"
         else:
-            cap_plan = float(hrow.get("planned_output_cases") or 0.0)
-            eff_c = float(hrow.get("effective_capacity_cases") or 0.0)
-            lot_q = float(hist_lot_mfg.get(ws, 0.0))
+            cap_plan = float(hrow.get("planned_output_cases") or 0.0) + float(hrow.get("prebuild_in_qty") or 0.0)
             if cap_plan > 0:
-                est = max(lot_q, cap_plan * mes_achieve_ratio)
-                if eff_c > 0:
-                    est = min(eff_c, est)
+                est = cap_plan * mes_achieve_ratio
+                if des_c > 0:
+                    est = min(des_c, est)
                 actual_out = round(est, 1)
                 out_source = "capacity_mes_calibrated"
             else:
-                actual_out = round(lot_q, 1)
-                out_source = "inventory_lots"
+                actual_out = 0.0
+                out_source = "none"
         balance_trend.append(
             {
                 "week": ws,

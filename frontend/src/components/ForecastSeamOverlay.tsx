@@ -24,11 +24,11 @@ function resolveAnchorX(
 ): { anchorX: number; rectW: number } {
   if (anchorAtStart) {
     if (hasBars) {
-      // scaleBand 下 x1=lastHist, x2=lastForecast 覆盖 (1 + futureCount) 个柱槽
+      // scaleBand 下 x1=lastHist, x2=lastForecast 覆盖 (1 + futureCount) 个柱槽，分隔线落在 lastHist 右边缘
       const totalBands = Math.max(2, futureCount + 1);
       const bandW = width > 0 ? width / totalBands : 48;
-      const anchorX = x + bandW / 2;
-      return { anchorX, rectW: Math.max(0, width - bandW / 2) };
+      const anchorX = x + bandW;
+      return { anchorX, rectW: Math.max(0, width - bandW) };
     }
     // scalePoint 下 x 直接就是 lastHist 点中心，width 直接是到 lastForecast 的精确像素距离
     return { anchorX: x, rectW: Math.max(0, width) };

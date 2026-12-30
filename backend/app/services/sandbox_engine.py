@@ -466,7 +466,7 @@ def _build_event_candidate_blueprints(
         bn_code = str(event_params.get("line_code") or "").strip()
         if not bn_code:
             lines = formal_aps_ov.get("active_plan", {}).get("line_summary") or []
-            from backend.app.services.food_factory_seed import DEFAULT_BOTTLENECK_FALLBACK_LINE as _bn_fb
+            _bn_fb = str(lines[0].get("line_code") or "") if lines else ""
             bn_code = str(max(lines, key=lambda x: float(x.get("load_pct") or 0.0)).get("line_code")) if lines else _bn_fb
         ot_dates = flex_dates[:2]
         return [

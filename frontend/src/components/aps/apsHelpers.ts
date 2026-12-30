@@ -376,6 +376,7 @@ export function estimateElasticChangeover(
   prevJob: ApsJob | null,
   nextJob: ApsJob,
   changeoverMode = 'allergen_cip',
+  triggerKeywords?: string[],
 ): { hours: number; label: string; kind: 'zero' | 'light' | 'cip' } {
   if (!prevJob) {
     return { hours: 0, label: '首单免洗', kind: 'zero' };
@@ -385,10 +386,21 @@ export function estimateElasticChangeover(
   }
   const prevCat = String((prevJob as unknown as Record<string, unknown>).category || '');
   const nextCat = String((nextJob as unknown as Record<string, unknown>).category || '');
-  const prevHasAllergen = ALLERGEN_RE.test(`${prevJob.sku_name} ${prevCat}`);
-  const nextHasAllergen = ALLERGEN_RE.test(`${nextJob.sku_name} ${nextCat}`);
+  const prevText = `${prevJob.sku_name} ${prevCat}`;
+  const nextText = `${nextJob.sku_name} ${nextCat}`;
+  const matchesAttr = (text: string): boolean => {
+    if (triggerKeywords && triggerKeywords.length > 0) {
+      return triggerKeywords.some((kw) => Boolean(kw) && text.includes(kw));
+    }
+    if (changeoverMode === 'mold_tooling' || changeoverMode === 'color_scent_clean') {
+      return false;
+    }
+    return ALLERGEN_RE.test(text);
+  };
+  const prevHasSensitive = matchesAttr(prevText);
+  const nextHasSensitive = matchesAttr(nextText);
   const crossCategory = Boolean(prevCat && nextCat && prevCat !== nextCat);
-  if (prevHasAllergen !== nextHasAllergen || crossCategory) {
+  if (prevHasSensitive !== nextHasSensitive || crossCategory) {
     return {
       hours: 0.75,
       label: changeoverMode === 'mold_tooling' ? '换模 45m' : changeoverMode === 'color_scent_clean' ? '清罐 45m' : '深度CIP 45m',

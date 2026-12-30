@@ -399,7 +399,7 @@ def _resolve_setup_minutes(
         or float(linfo.get("changeover_min") or 15.0)
     )
     cross_cat = setup_matrix.get("跨品类换线") or setup_matrix.get("跨品类大清洗") or max(40.0, same_sku_cat * 2.0)
-    from backend.app.services.food_factory_seed import FOOD_HEAVY_CHANGEOVER_KEYWORDS as _hc_kw
+    _hc_kw = ("换模", "清洗", "换料", "大换型", "清罐", "洗车", "杀菌", "高温")
     mold_change = next(
         (v for k, v in setup_matrix.items() if any(tok in k for tok in _hc_kw)),
         None,
@@ -470,8 +470,11 @@ def _normalize_legacy_downtime_seeds(conn: sqlite3.Connection, week_start: date)
         lc = str(ev.get("line_code") or "").upper()
         dtype = str(ev.get("down_type") or "")
         if "故障" in dtype and sd > anchor_iso:
-            from backend.app.services.food_factory_seed import DEFAULT_PDM_MONITORED_LINE as _pdm_lc
-            if lc == _pdm_lc and sd <= (week_start + timedelta(days=13)).isoformat():
+            first_line_row = conn.execute(
+                "SELECT line_code FROM production_lines ORDER BY line_code ASC LIMIT 1"
+            ).fetchone()
+            _pdm_lc = str(first_line_row["line_code"] or "").upper() if first_line_row else ""
+            if _pdm_lc and lc == _pdm_lc and sd <= (week_start + timedelta(days=13)).isoformat():
                 capacity_repo.update_downtime_fields(
                     conn,
                     ev_id,
@@ -742,9 +745,12 @@ def _build_stage_segments(category: str, plan_hours: float, overlap_ratio: float
     tot_h = max(0.25, float(plan_hours or 1.0))
     ov = max(0.0, min(0.8, float(overlap_ratio if overlap_ratio is not None else 0.35)))
     cat = str(category or "")
-    from backend.app.services.food_factory_seed import FOOD_STAGE_SEGMENT_DEFAULT, FOOD_STAGE_SEGMENT_RULES
-    names, shares = FOOD_STAGE_SEGMENT_DEFAULT
-    for _toks, _n, _s in FOOD_STAGE_SEGMENT_RULES:
+    names, shares = (("前道准备", "主工艺加工", "质检与成品包装"), (0.35, 0.35, 0.30))
+    for _toks, _n, _s in (
+        (("冲压", "机加", "装配", "注塑"), ("备料上模", "加工成型", "检包装箱"), (0.25, 0.45, 0.30)),
+        (("包装", "印刷", "彩盒"), ("备版调色", "印刷成型", "模切质检"), (0.30, 0.45, 0.25)),
+        (("液体", "灌装", "封装"), ("调配预处理", "灌装/封装", "检测装箱"), (0.30, 0.40, 0.30)),
+    ):
         if any(tok in cat for tok in _toks):
             names, shares = _n, _s
             break

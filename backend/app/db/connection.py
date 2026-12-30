@@ -11,6 +11,11 @@ from typing import Any
 
 from backend.app.config import get_settings
 from backend.app.db.adapter import cn_today, get_dialect, is_pg_dsn, now_iso, open_pg_connection
+from backend.app.db.tenant_context import (
+    get_current_tenant,
+    pg_tenant_schema_name,
+    resolve_tenant_sqlite_path,
+)
 import logging
 _LOG = logging.getLogger(__name__)
 
@@ -22,9 +27,18 @@ _WAL_INITIALIZED_DBS: set[str] = set()
 def get_connection(db_path: Path | str | None = None) -> Any:
     """自动路由数据库连接：配置 DATABASE_URL=postgresql:// 时使用 PG 连接池，否则使用 SQLite WAL。"""
     settings = get_settings()
+    active_tenant = get_current_tenant()
     if db_path is None and is_pg_dsn(settings.database_url):
-        return open_pg_connection(settings.database_url)
-    target = Path(db_path) if db_path is not None else settings.db_path
+        conn = open_pg_connection(settings.database_url)
+        if active_tenant:
+            conn.execute(f"SET search_path TO {pg_tenant_schema_name(active_tenant)}, public")
+        return conn
+    if db_path is not None:
+        target = Path(db_path)
+    elif active_tenant:
+        target = resolve_tenant_sqlite_path(settings.db_path, active_tenant)
+    else:
+        target = settings.db_path
     target.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(target), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row

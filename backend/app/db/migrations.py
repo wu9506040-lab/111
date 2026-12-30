@@ -780,6 +780,49 @@ def ensure_v15_5_platform_extensibility_schema(conn: Any) -> None:
             conn.execute(sql)
         except Exception as exc:
             _LOG.warning("ensure_v15_5 DDL skipped: %s", exc)
+    ensure_v15_6_wave_p4_schema(conn)
+
+
+def ensure_v15_6_wave_p4_schema(conn: Any) -> None:
+    """Wave P4 幂等迁移：多租户注册表与动态多维计划层级节点表。"""
+    from backend.app.db.adapter import is_readonly_conn
+
+    if is_readonly_conn(conn):
+        return
+    ddls = (
+        """
+        CREATE TABLE IF NOT EXISTS tenants_registry (
+            tenant_slug      TEXT PRIMARY KEY,
+            display_name     TEXT NOT NULL,
+            industry_pack_id TEXT NOT NULL DEFAULT 'discrete_mfg',
+            tenant_type      TEXT NOT NULL DEFAULT 'production',
+            parent_tenant    TEXT NOT NULL DEFAULT '',
+            status           TEXT NOT NULL DEFAULT 'active',
+            created_by       TEXT NOT NULL DEFAULT '系统',
+            created_at       TEXT NOT NULL DEFAULT '',
+            updated_at       TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS hierarchy_nodes (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            dim        TEXT NOT NULL,
+            node_id    TEXT NOT NULL,
+            node_name  TEXT NOT NULL,
+            parent_id  TEXT NOT NULL DEFAULT '',
+            level      INTEGER NOT NULL DEFAULT 1,
+            weight     REAL NOT NULL DEFAULT 1.0,
+            attrs_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL DEFAULT '',
+            UNIQUE(dim, node_id)
+        )
+        """,
+    )
+    for sql in ddls:
+        try:
+            conn.execute(sql)
+        except Exception as exc:
+            _LOG.warning("ensure_v15_6 DDL skipped: %s", exc)
 
 
 def repair_forecast_truth_tables(conn: Any) -> None:

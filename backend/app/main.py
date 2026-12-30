@@ -28,6 +28,11 @@ from backend.app.api.routes import router as v1_router
 from backend.app.config import APP_VERSION, BRAND_NAME, get_settings
 from backend.app.db.adapter import acquire_distributed_lock, bootstrap_lock, get_dialect
 from backend.app.db.connection import db_read_session, db_session, get_connection, init_db, is_seeded, now_iso
+from backend.app.db.tenant_context import (
+    reset_current_tenant,
+    set_current_tenant,
+    validate_tenant_slug,
+)
 from backend.app.services import (
     aps,
     aps_closed_loop,
@@ -417,9 +422,23 @@ async def request_id_and_json_log_middleware(request: Request, call_next):
             headers={"Retry-After": str(retry_after), "X-Request-ID": req_id},
         )
     t0 = time.perf_counter()
+    raw_tenant = (request.headers.get("X-Tenant-Id") or "").strip().lower()
+    clean_tenant: str | None = None
+    if raw_tenant and raw_tenant != "default":
+        try:
+            clean_tenant = validate_tenant_slug(raw_tenant)
+        except ValueError as exc:
+            tracing.unbind_trace(t_tok, s_tok)
+            return JSONResponse(
+                status_code=422,
+                content={"code": "INVALID_TENANT_ID", "message": str(exc), "request_id": req_id},
+                headers={"X-Request-ID": req_id},
+            )
+    tenant_tok = set_current_tenant(clean_tenant)
     try:
         response = await call_next(request)
     finally:
+        reset_current_tenant(tenant_tok)
         tracing.unbind_trace(t_tok, s_tok)
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     response.headers["X-Request-ID"] = req_id
@@ -457,7 +476,7 @@ app.add_middleware(
     allow_origins=_cors_origins,
     allow_credentials="*" not in _cors_origins,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Platform-Token", "X-Request-ID", "X-Trace-ID", "Idempotency-Key"],
+    allow_headers=["Authorization", "Content-Type", "X-Platform-Token", "X-Request-ID", "X-Trace-ID", "Idempotency-Key", "X-Tenant-Id"],
 )
 
 app.include_router(v1_router)

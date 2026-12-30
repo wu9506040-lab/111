@@ -92,35 +92,38 @@ def preview_mps_work_orders(
     coprod_credits = fulfillment_archetype.aggregate_coproduct_supply_credits(conn, existing_wo)
 
     ph_wks = ",".join("?" for _ in target_weeks)
-    items: list[dict[str, Any]] = []
-    for s in skus:
-        sid = str(s["sku_id"])
-        fc_r = conn.execute(
+    forecast_by_sku: dict[str, float] = {
+        str(r["sku_id"]): round(float(r["dem"] or 0.0), 1)
+        for r in conn.execute(
             f"""
-            SELECT SUM(fb.baseline_qty
+            SELECT fb.sku_id, SUM(fb.baseline_qty
                        + COALESCE((SELECT SUM(fc.delta_qty) FROM factor_contributions fc WHERE fc.sku_id=fb.sku_id AND fc.week_start=fb.week_start), 0)
                        + COALESCE((SELECT SUM(ei.delta_qty) FROM event_weekly_impacts ei WHERE ei.sku_id=fb.sku_id AND ei.week_start=fb.week_start AND ei.status='已采纳'), 0)
                    ) AS dem
             FROM forecast_baseline fb
-            WHERE fb.version = ? AND fb.sku_id = ? AND fb.week_start IN ({ph_wks})
+            WHERE fb.version = ? AND fb.week_start IN ({ph_wks})
+            GROUP BY fb.sku_id
             """,
-            [ver, sid, *target_weeks],
-        ).fetchone()
-        forecast_qty = round(float(fc_r["dem"] or 0.0), 1) if fc_r else 0.0
-        # 中时钟实单冲减：读取客户实单（sales_orders）并计算 GR_t = max(F_t, O_t)
-        ord_r = conn.execute(
-            "SELECT SUM(qty) AS qty FROM sales_orders WHERE sku_id = ? AND status != '已取消'",
-            (sid,),
-        ).fetchone()
-        actual_order_qty = round(float(ord_r["qty"] or 0.0), 1) if ord_r else 0.0
+            [ver, *target_weeks],
+        ).fetchall()
+    }
+    orders_by_sku: dict[str, float] = {
+        str(r["sku_id"]): round(float(r["qty"] or 0.0), 1)
+        for r in conn.execute("SELECT sku_id, SUM(qty) AS qty FROM sales_orders WHERE status != '已取消' GROUP BY sku_id").fetchall()
+    }
+    deadband_pct = float(planning_clocks.get_clock_policies(conn)["slow_clock"]["safety_stock_deadband_pct"])
+    items: list[dict[str, Any]] = []
+    for s in skus:
+        sid = str(s["sku_id"])
+        forecast_qty = forecast_by_sku.get(sid, 0.0)
+        actual_order_qty = orders_by_sku.get(sid, 0.0)
         netting = planning_clocks.compute_gross_requirement(forecast_qty, actual_order_qty)
         gross_requirement_qty = netting["gross_requirement_qty"]
 
-        s_dict = dict(s)
+        s_dict, fg = dict(s), fg_map.get(sid, {})
         on_hand, in_transit, safety, open_mo = round(float(fg.get("on_hand") or 0.0), 1), round(float(fg.get("in_transit") or 0.0), 1), round(float(fg.get("safety_stock") or 0.0), 1), round(existing_wo.get(sid, 0.0), 1)
         arch = fulfillment_archetype.compute_archetype_requirement(mode=str(s_dict.get("fulfillment_mode") or "MTS"), is_decoupling_point=bool(int(s_dict.get("is_decoupling_point") or 0)), forecast_qty=forecast_qty, actual_order_qty=actual_order_qty, safety_stock=safety, on_hand=on_hand, in_transit=in_transit, open_mo=open_mo, coproduct_credit_qty=coprod_credits.get(sid, 0.0))
         gross_requirement_qty, safety_eff, net_gap = arch["gross_requirement_qty"], arch["effective_safety_stock"], arch["net_gap"]
-        deadband_pct = float(planning_clocks.get_clock_policies(conn)["slow_clock"]["safety_stock_deadband_pct"])
         db_check = planning_clocks.evaluate_stock_replenishment_deadband(on_hand, safety_eff, deadband_pct=deadband_pct)
         deadband_suppressed = bool(safety_eff > 0 and db_check["in_deadband"] and net_gap <= safety_eff * (deadband_pct / 100.0))
         suggested_qty = 0.0 if deadband_suppressed else (float(math.ceil(net_gap / 50.0) * 50) if net_gap >= 25.0 else 0.0)

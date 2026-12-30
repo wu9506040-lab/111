@@ -599,7 +599,6 @@ def optimize_line_order_cpsat(
                 tou_tariff=tou_tariff,
                 day_start_hour=day_start_hour,
                 shelf_life_weight=shelf_life_weight,
-                as_of_date=as_of_date,
                 campaign_lot_enabled=campaign_lot_enabled,
             )
             stitched.extend(opt_chunk)

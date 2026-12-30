@@ -506,12 +506,11 @@ export default function InventoryKittingPage() {
           status: pr.status || (stock < safety ? '低于安全线' : '健康'),
         };
       });
-      setInvRows(mappedStock);
-      setStockPage(1);
-    } finally {
-      setLoading(false);
-    }
-  }, [factory]);
+      setInvRows(mappedStock); setStockPage(1);
+    } catch (e: unknown) {
+      if (!signal?.aborted && !isAbortError(e)) pushToast('err', `库存齐套数据加载失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally { if (!signal?.aborted) setLoading(false); }
+  }, [factory, pushToast]);
 
   useEffect(() => { const ac = new AbortController(); void loadAll(ac.signal); return () => ac.abort(); }, [loadAll, refreshTick]);
 

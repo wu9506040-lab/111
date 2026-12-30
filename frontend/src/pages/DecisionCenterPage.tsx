@@ -274,13 +274,11 @@ export default function DecisionCenterPage() {
 
       const sevRank = (v: DecisionRow['severity']) => (v === 'high' ? 0 : v === 'medium' ? 1 : 2);
       next.sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || (b.salesImpactYuan - a.salesImpactYuan));
-      setRows(next);
-      setIntelItems(intelRes?.items || []);
-      setRadarTitle(intelRes?.radar_title || intelRes?.summary?.radar_title || '');
-    } finally {
-      setLoading(false);
-    }
-  }, [factory, _uom]);
+      setRows(next); setIntelItems(intelRes?.items || []); setRadarTitle(intelRes?.radar_title || intelRes?.summary?.radar_title || '');
+    } catch (e: unknown) {
+      if (!signal?.aborted && !isAbortError(e)) pushToast('err', `异常决策中心加载失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally { if (!signal?.aborted) setLoading(false); }
+  }, [factory, _uom, pushToast]);
 
   useEffect(() => {
     const ac = new AbortController();

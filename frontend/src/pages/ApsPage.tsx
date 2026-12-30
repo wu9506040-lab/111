@@ -276,10 +276,11 @@ export default function ApsPage() {
   const [dispatchTab, setDispatchTab] = useState<'daily' | 'dispatch' | 'picking' | 'expedite'>('daily');
   const [dispatchData, setDispatchData] = useState<DispatchSheetData | null>(null);
   const [dispatchLoading, setDispatchLoading] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string>('');
 
   const loadOverview = useCallback(() => {
     const ac = new AbortController();
-    setLoading(true);
+    setLoading(true); setLoadError('');
     apiGet<ApsOverviewV3>('/aps/overview', {
       factory,
       horizon_days: horizonDaysState,
@@ -295,7 +296,7 @@ export default function ApsPage() {
         }
       })
       .catch((e: unknown) => {
-        if (!ac.signal.aborted && !isAbortError(e)) pushToast('err', `智能排产加载失败：${e instanceof Error ? e.message : '未知错误'}`);
+        if (!ac.signal.aborted && !isAbortError(e)) { const m = e instanceof Error ? e.message : '未知错误'; setLoadError(m); pushToast('err', `智能排产加载失败：${m}`); }
       })
       .finally(() => {
         if (!ac.signal.aborted) setLoading(false);
@@ -2242,6 +2243,7 @@ export default function ApsPage() {
   if (loading && !effectiveData) {
     return <div className="empty-state"><div>正在求解 14 天有限产能双层车间甘特图…</div></div>;
   }
+  if (!loading && !effectiveData && loadError) return <div className="empty-state" role="alert"><div>排程加载失败：{loadError}</div><button type="button" className="btn btn-primary" style={{ marginTop: 10 }} onClick={() => void loadOverview()}>重新加载</button></div>;
 
   const freezePct = (freezeDays / horizonDays) * 100;
   const overloadedDays = plan?.overloaded_days_count ?? 0;

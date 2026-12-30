@@ -76,7 +76,9 @@ function invalidateMutatedCache(mutationPath: string): void {
 export function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const name = (err as { name?: string }).name;
-  return name === 'AbortError';
+  if (name === 'AbortError') return true;
+  const msg = (err as { message?: string }).message;
+  return typeof msg === 'string' && /(?:operation was aborted|signal is aborted|\baborted\b)/i.test(msg);
 }
 
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {

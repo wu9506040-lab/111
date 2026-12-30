@@ -132,6 +132,7 @@ export default function MpsPage() {
   const [preview, setPreview] = useState<MpsPreviewRes | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [previewError, setPreviewError] = useState('');
   const [lineFilter, setLineFilter] = useState('all');
   const [zoneFilter, setZoneFilter] = useState<'all' | 'frozen' | 'flex' | 'risk'>('all');
   const [rightTab, setRightTab] = useState<'orders' | 'suggestions'>('orders');
@@ -149,20 +150,22 @@ export default function MpsPage() {
   }, [factory]);
 
   const loadData = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    setError('');
+    setLoading(true); setError(''); setPreviewError('');
     try {
-      const [apsRes, prevRes] = await Promise.all([
+      const [apsRes, prevOutcome] = await Promise.all([
         apiGet<MpsOverviewRes>('/aps/overview', { factory, horizon_days: 14 }, { signal }),
-        apiGet<MpsPreviewRes>('/sop/mps/preview', { factory, horizon_weeks: 2 }, { signal }).catch(() => null),
+        apiGet<MpsPreviewRes>('/sop/mps/preview', { factory, horizon_weeks: 2 }, { signal })
+          .then((res) => ({ ok: true as const, data: res }))
+          .catch((err: unknown) => ({ ok: false as const, err })),
       ]);
       if (signal?.aborted) return;
       setData(apsRes);
-      setPreview(prevRes);
-      if (prevRes?.items) {
-        setSelectedSkus(new Set(prevRes.items.filter((x) => Number(x.suggested_qty || 0) > 0).map((x) => x.sku_id)));
+      if (prevOutcome.ok) {
+        setPreview(prevOutcome.data);
+        setSelectedSkus(new Set(prevOutcome.data.items.filter((x) => Number(x.suggested_qty || 0) > 0).map((x) => x.sku_id)));
       } else {
-        setSelectedSkus(new Set());
+        setPreview(null); setSelectedSkus(new Set());
+        if (!isAbortError(prevOutcome.err)) setPreviewError(prevOutcome.err instanceof Error ? prevOutcome.err.message : '加载净需求建议补产失败');
       }
     } catch (e) {
       if (!signal?.aborted && !isAbortError(e)) setError(e instanceof Error ? e.message : '加载主生产计划失败');
@@ -540,7 +543,7 @@ export default function MpsPage() {
                   data-mps-tab="suggestions"
                   onClick={() => setRightTab('suggestions')}
                 >
-                  净需求建议补产 ({filteredPreview.length})
+                  {previewError ? '净需求建议补产 (加载失败)' : `净需求建议补产 (${filteredPreview.length})`}
                 </button>
               </div>
               {lineFilter !== 'all' && (
@@ -683,11 +686,8 @@ export default function MpsPage() {
                         </tr>
                       );
                     })}
-                    {filteredPreview.length === 0 && (
-                      <tr>
-                        <td colSpan={7} style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>当前筛选条件下无待下发 MPS 建议补产工单</td>
-                      </tr>
-                    )}
+                    {previewError && (<tr><td colSpan={7} style={{ textAlign: 'center', color: '#dc2626', padding: 20 }}><span>净需求建议加载失败：{previewError} </span><button type="button" className="btn btn-xs btn-primary" onClick={() => void loadData()}>重试加载</button></td></tr>)}
+                    {!previewError && filteredPreview.length === 0 && (<tr><td colSpan={7} style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>当前筛选条件下无待下发 MPS 建议补产工单</td></tr>)}
                   </tbody>
                 </table>
               </div>

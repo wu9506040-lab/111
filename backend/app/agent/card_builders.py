@@ -26,6 +26,32 @@ def build_structured_card(
     _get_scale_summary: Any = None,
 ) -> dict[str, Any]:
     """根据本轮工具真值构建企业级结构化视觉卡片（结论卡 + 指标条 + 核算表 + 可点击深链徽章 + 默认折叠白盒算式）。"""
+    # 读取当前租户激活的行业包术语与单位，消除硬编码食品文案
+    from backend.app.core import industry_packs as _ind_packs
+
+    try:
+        _pack = _ind_packs.get_active_pack(conn)
+    except Exception:
+        _pack = {}
+    _pack_id = str(_pack.get("pack_id") or "fmcg_food")
+    _is_food_pack = _pack_id == "fmcg_food"
+    _terms = _pack.get("terminology") or {}
+    _uom = str((_pack.get("uom") or {}).get("base_uom") or "箱")
+    _chg_label = str(_terms.get("changeover_label") or ("过敏原换线清洗（CIP）" if _is_food_pack else "换型/换模切换策略"))
+    _chg_short = str(_terms.get("changeover_short_label") or ("换线/CIP" if _is_food_pack else "换线/换型"))
+    _life_label = "食品效期允收红线" if _is_food_pack else "物料库龄/呆滞预警规则"
+    _life_rule = "剩余 ≥ 1/3 保质期" if _is_food_pack else "按租户库龄阈值"
+    _life_desc = (
+        "低于 1/3 剩余保质期批次自动标紫预警，净需求扣减自动剔除"
+        if _is_food_pack
+        else "超过呆滞库龄阈值的批次自动标记预警，供促销去化或跨仓调拨"
+    )
+    _chg_desc = (
+        "跨过敏原/风味组切换强制插入 1.0–1.5h 深度清洗"
+        if _is_food_pack
+        else "跨品类/模具切换按换型矩阵自动插入准备与调试工时"
+    )
+
     by_tool: dict[str, dict[str, Any]] = {}
     for tc, out in zip(tool_traces, tool_outputs):
         if isinstance(out, dict):
@@ -458,12 +484,12 @@ def build_structured_card(
                 "clarify_options": [],
             }
 
-    # 3.9 企业制度与计划规则问答模板（防止问 CIP 清洗/冻结区/允收期规则时被红灯工单或全局库存卡劫持）
+    # 3.9 企业制度与计划规则问答模板（按行业包动态渲染，非食品租户零 CIP / 过敏原硬编码）
     if is_policy_q:
         policy_rows = [
             ["前 3 天冻结区（D1–D3）", "硬冻结锁定", "已领料开工工单禁止直接删改；突发调整须走沙箱推演与审批"],
-            ["过敏原换线清洗（CIP）", "强制深度清洗", "跨过敏原（坚果/奶制品/花生/巧克力）切换强制插入 1.0–1.5h CIP 清洗"],
-            ["食品效期允收红线", "剩余 ≥ 1/3 保质期", "低于 1/3 剩余保质期批次自动标紫预警，净需求扣减自动剔除"],
+            [_chg_label, "强制切换约束" if _is_food_pack else "按换型矩阵", _chg_desc],
+            [_life_label, _life_rule, _life_desc],
             ["ERP-WMS 账实熔断", "差异 ≤ 0.5%", "差异超 0.5% 自动熔断排产下发并推送配置与排障中心核查"],
         ]
         return {
@@ -472,29 +498,29 @@ def build_structured_card(
             "headline": "已从计划与排程规则与企业知识库检索标准执行规定（改一处全链路联动生效）",
             "metrics": [
                 {"label": "车间硬冻结期", "value": "3 天", "sub": "D1–D3 锁单保护", "tone": "risk"},
-                {"label": "过敏原 CIP 清洗", "value": "1.0–1.5h", "sub": "跨敏强制插入", "tone": "warn"},
-                {"label": "商超允收门槛", "value": "≥ 1/3", "sub": "剩余保质期红线", "tone": "ok"},
+                {"label": _chg_short, "value": "1.0–1.5h" if _is_food_pack else "按矩阵", "sub": "跨组强制切换" if _is_food_pack else "换型准备工时", "tone": "warn"},
+                {"label": "允收/库龄门槛", "value": "≥ 1/3" if _is_food_pack else "按策略", "sub": "效期红线" if _is_food_pack else "呆滞预警线", "tone": "ok"},
                 {"label": "账实熔断阈值", "value": "0.5%", "sub": "超限拦截下发", "tone": "brand"},
             ],
             "table": {
-                "title": "核心制造计划与食品合规规则速查",
+                "title": "核心制造计划与合规规则速查",
                 "columns": ["规则项", "标准门槛", "执行约束说明"],
                 "rows": policy_rows,
             },
             "source_badges": [
-                {"label": "计划与排程规则", "route": "/config", "query": "?tab=rules", "highlight_id": "policy", "summary": "支持按工厂实时修改冻结天数、CIP 矩阵、允收红线与批量规则"},
-                {"label": "智能排产甘特图", "route": "/aps", "query": "", "highlight_id": "aps", "summary": "在甘特图直接查看 D1–D3 冻结区与 CIP 清洗色块"},
+                {"label": "计划与排程规则", "route": "/config", "query": "?tab=rules", "highlight_id": "policy", "summary": f"支持按工厂实时修改冻结天数、{_chg_short} 矩阵、准入红线与批量规则"},
+                {"label": "智能排产甘特图", "route": "/aps", "query": "", "highlight_id": "aps", "summary": f"在甘特图直接查看 D1–D3 冻结区与 {_chg_short} 色块"},
             ],
             "whitebox_calc": [
                 {
                     "title": "统一策略联动机制",
-                    "formula": "计划与排程规则（唯一权威存储）→ 实时驱动 需求预测 / 库存效期 / 净需求与 APS 精排",
+                    "formula": "计划与排程规则（唯一权威存储）→ 实时驱动 需求预测 / 库存健康 / 净需求与 APS 精排",
                     "detail": "所有规则均可按企业实际工艺与管理要求人工调整，不写死在代码中。",
                 }
             ],
             "action_buttons": [
                 {"label": "前往计划与排程规则配置", "kind": "navigate", "route": "/config?tab=rules"},
-                {"label": "查看 14 天排产冻结与 CIP", "kind": "navigate", "route": "/aps"},
+                {"label": f"查看 14 天排产冻结与 {_chg_short}", "kind": "navigate", "route": "/aps"},
             ],
             "clarify_options": [],
         }
@@ -629,8 +655,8 @@ def build_structured_card(
             ],
             "whitebox_calc": [
                 {
-                    "title": "全网总库存与效期剔除口径",
-                    "formula": "全网总库存 = 华南东莞总仓 + 华东嘉兴中转仓 + 华北天津分仓（在库现货 + 在途调拨）；剩余保质期低于商超允收门槛的批次自动标注预警并在净需求扣减中剔除",
+                    "title": "全网总库存与效期/库龄剔除口径",
+                    "formula": f"全网总库存 = {' + '.join(str(w.get('warehouse_name') or w.get('warehouse_code') or '') for w in whs[:6]) or '全网生效仓库'}（在库现货 + 在途调拨）；低于租户效期/库龄准入门槛的批次自动标注预警",
                     "detail": "与经营总览、库存健康、销售预测净需求及配置与排障中心保持 100% 同一真值口径。",
                 }
             ],
@@ -648,9 +674,9 @@ def build_structured_card(
         rows = [
             [
                 str(w.get("week_label") or w.get("week_start") or ""),
-                f"{float(w.get('demand_qty') or w.get('consensus_qty') or 0):,.0f} 箱",
-                f"{float(w.get('effective_cap') or w.get('capacity_qty') or 0):,.0f} 箱",
-                f"{float(w.get('gap_qty') or 0):+,.0f} 箱",
+                f"{float(w.get('demand_qty') or w.get('consensus_qty') or 0):,.0f} {_uom}",
+                f"{float(w.get('effective_cap') or w.get('capacity_qty') or 0):,.0f} {_uom}",
+                f"{float(w.get('gap_qty') or 0):+,.0f} {_uom}",
             ]
             for w in weeks[:8]
         ]

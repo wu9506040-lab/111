@@ -292,8 +292,8 @@ def _detect_missing_premise(conn: sqlite3.Connection, question: str, history: li
     return {"triggered": True, "missing_fields": missing_fields}
 
 
-def _sanitize_business_language(text: str) -> str:
-    """将模型回复中的内部字段名、工具函数名、非法单位清洗为一线业务中文。"""
+def _sanitize_business_language(text: str, *, base_uom: str | None = None) -> str:
+    """将模型回复中的内部字段名、工具函数名、非法单位清洗为一线业务中文（按租户 base_uom 动态处理，严禁硬编码箱）。"""
     out = (text or "").strip()
     for pat, repl in _LEAK_REPLACEMENTS:
         out = re.sub(pat, repl, out, flags=re.I)
@@ -310,9 +310,10 @@ def _sanitize_business_language(text: str) -> str:
     # 清理类似「（经营总览 中  字段）」「中 对应指标 字段」等生硬拼接
     out = re.sub(r"（([^）]{1,20})\s*中\s*(?:对应指标)?\s*字段）", r"（来源：\1）", out)
     out = re.sub(r"\(\s*([^\)]{1,20})\s*中\s*(?:对应指标)?\s*字段\s*\)", r"（来源：\1）", out)
-    # 成品计量单位统一为「箱」
-    out = re.sub(r"(\d[\d,\.]*\s*)件(?![\u4e00-\u9fa5]*原|套)", r"\1箱", out)
-    out = out.replace("件/h", "箱/h").replace("件/小时", "箱/小时").replace("元/件", "元/箱")
+    # 仅在当前租户主计量单位显式为「箱」时做单位归一，严禁污染离散/包装/化工等行业
+    if base_uom == "箱":
+        out = re.sub(r"(\d[\d,\.]*\s*)件(?![\u4e00-\u9fa5]*原|套)", r"\1箱", out)
+        out = out.replace("件/h", "箱/h").replace("件/小时", "箱/小时").replace("元/件", "元/箱")
     return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 

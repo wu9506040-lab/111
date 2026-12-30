@@ -1263,7 +1263,7 @@ export default function CockpitPage() {
         <div className="v3-chart-canvas" style={{ height: chartHeight + (showBalanceBrush || showInvBrush ? 46 : 12) }}>
           <ResponsiveContainer width="100%" height="100%">
             {view === 'balance' ? (
-              <ComposedChart data={chartDataPoints} margin={{ top: 38, right: 16, left: 6, bottom: 8 }}>
+              <ComposedChart data={chartDataPoints} margin={{ top: 38, right: 16, left: 6, bottom: 28 }}>
                 <defs>
                   <linearGradient id="cockpitCiGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#6366f1" stopOpacity={0.22} />
@@ -1302,7 +1302,7 @@ export default function CockpitPage() {
                   tickMargin={4}
                   interval={0}
                   padding={{ left: hasBarsRendered ? 0 : 18, right: hasBarsRendered ? 0 : 14 }}
-                  height={42}
+                  height={48}
                   tick={(tickProps: { x?: number; y?: number; index?: number; payload?: { value?: string } }) => {
                     const tx = Number(tickProps.x ?? 0);
                     const ty = Number(tickProps.y ?? 0);
@@ -1498,7 +1498,7 @@ export default function CockpitPage() {
                 )}
               </ComposedChart>
             ) : (
-              <ComposedChart data={inventoryPoints} margin={{ top: 38, right: 16, left: 12, bottom: 8 }}>
+              <ComposedChart data={inventoryPoints} margin={{ top: 38, right: 16, left: 12, bottom: 28 }}>
                 {firstInvForecast && lastInvForecast && (
                   <ReferenceArea
                     yAxisId="left"

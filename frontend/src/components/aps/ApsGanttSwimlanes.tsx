@@ -2,6 +2,7 @@ import { memo, useMemo, useState, type ReactNode } from 'react';
 import { getLoadSeverity } from '../../utils/loadSeverity';
 import { ApsLineLoadOverview } from '../charts/ApsLineLoadOverview';
 import { fmtNum } from '../../api/client';
+import { useAppContext } from '../../store/AppContext';
 import type { ApsJob, DailyCalendarCell, DayLabel, LineLoad, TimelineBlock } from '../ApsInterventionModals';
 import { RichHoverCard, type RichHoverContent } from '../RichHoverCard';
 import { layoutLaneItems, shiftShortLabel } from './apsHelpers';
@@ -67,6 +68,8 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
   onInspectSkuRouting,
   renderTrackBlocks,
 }: ApsGanttSwimlanesProps) {
+  const { platformCaps } = useAppContext();
+  const isFoodPack = (platformCaps?.active_pack_id || 'fmcg_food') === 'fmcg_food';
   const [pinnedLines, setPinnedLines] = useState<Set<string>>(() => new Set());
   const togglePinLine = (code: string) => setPinnedLines((prev) => {
     const next = new Set(prev);
@@ -376,7 +379,7 @@ export const ApsGanttSwimlanes = memo(function ApsGanttSwimlanes({
                                 (sj.station_slot ?? 1) >= 2
                                   ? `∥ 工位${sj.station_slot}并排`
                                   : sj.prev_mo_id
-                                    ? `↳ 接 ${sj.prev_mo_id}${sj.setup_hours && sj.setup_hours > 0 ? ` (+${fmtNum(sj.setup_hours, 1)}h洗)` : ' (免洗)'}`
+                                    ? `↳ 接 ${sj.prev_mo_id}${sj.setup_hours && sj.setup_hours > 0 ? ` (+${fmtNum(sj.setup_hours, 1)}${isFoodPack ? 'h洗' : 'h换'})` : ` (${isFoodPack ? '免洗' : '免换'})`}`
                                     : '本线首单';
                               const timeSpanLabel = sj.end_date && sj.start_date && sj.end_date !== sj.start_date
                                 ? `${sj.start_date.slice(5)} ${sj.clock_start || '08:00'}→${sj.end_date.slice(5)} ${sj.clock_end || '—'}`

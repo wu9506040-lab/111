@@ -54,6 +54,7 @@ interface AnalyzeResp {
   rule_notes: string[];
 }
 
+const PACK_DEFAULT_UOM: Record<string, string> = { fmcg_food: '箱', packaging_print: '张', discrete_mfg: '件', electronics_smt: '片', process_chem: '吨', chemical_process: '吨', apparel_textile: '件', pharma_gmp: '盒' };
 const STEP_TITLES = [
   '1. 企业档案与 AI 识别',
   '2. 组织架构',
@@ -104,9 +105,9 @@ export default function OnboardingWizardPage() {
         apiGet<HealthCheckResp>('/onboarding/health-check', undefined, { signal }),
       ]);
       if (signal?.aborted) return;
-      if (st.enterprise_name) setEnterpriseName(st.enterprise_name);
+      if (st.enterprise_name && st.enterprise_name !== '东莞鼎峰食品有限公司') setEnterpriseName(st.enterprise_name);
       if (st.as_of_date) setAsOfDate(st.as_of_date);
-      if (st.industry_pack_id) setPackId(st.industry_pack_id);
+      if (st.industry_pack_id) { setPackId(st.industry_pack_id); const u = PACK_DEFAULT_UOM[st.industry_pack_id]; if (u) { setBaseUom(u); setSkuUnit(u); } }
       if (st.autonomy_mode) setAutonomyMode(st.autonomy_mode);
       if (st.available_packs) setPacks(st.available_packs);
       if (st.progress?.current_step && st.progress.current_step >= 1 && st.progress.current_step <= 6) {
@@ -272,7 +273,7 @@ export default function OnboardingWizardPage() {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 180px 180px 120px', gap: 10 }}>
               <label style={{ fontSize: 12, color: '#475569' }}>企业名称<input className="input" style={{ width: '100%', marginTop: 3 }} placeholder="如：宏源精密五金" value={enterpriseName} onChange={(e) => setEnterpriseName(e.target.value)} /></label>
               <label style={{ fontSize: 12, color: '#475569' }}>计划基准日<input className="input" style={{ width: '100%', marginTop: 3 }} type="date" value={asOfDate} onChange={(e) => setAsOfDate(e.target.value)} /></label>
-              <label style={{ fontSize: 12, color: '#475569' }}>行业模板<select className="input" style={{ width: '100%', marginTop: 3 }} value={packId} onChange={(e) => setPackId(e.target.value)}>
+              <label style={{ fontSize: 12, color: '#475569' }}>行业模板<select className="input" style={{ width: '100%', marginTop: 3 }} value={packId} onChange={(e) => { const p = e.target.value; setPackId(p); const u = PACK_DEFAULT_UOM[p]; if (u) { setBaseUom(u); setSkuUnit(u); } }}>
                 {packs.length > 0 ? packs.map((p) => (
                   <option key={p.pack_id} value={p.pack_id}>{p.short_label}</option>
                 )) : (

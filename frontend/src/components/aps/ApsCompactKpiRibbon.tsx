@@ -1,4 +1,5 @@
 import { fmtNum } from '../../api/client';
+import { useTerminology } from '../../store/AppContext';
 import type { ApsPlan, SmartBatchingSummary } from './apsTypes';
 
 export interface AutonomyZonesSummary {
@@ -46,6 +47,8 @@ export function ApsCompactKpiRibbon({
   const sbCounts = sb?.counts;
   const hasSb = Boolean(sbCounts && (sbCounts.absorbed_count > 0 || sbCounts.split_count > 0 || sbCounts.campaign_count > 0));
 
+  const _t = useTerminology();
+  const changeoverShort = _t('changeover_short_label', '换线/换型');
   if (mode === 'compact') {
     const planRecord = plan as unknown as Record<string, unknown> | undefined;
     const sMeta = planRecord?.solver_meta as { solver_status?: string; solve_time_ms?: number } | undefined;
@@ -68,7 +71,7 @@ export function ApsCompactKpiRibbon({
             </strong>
           </span>
           <span className="v153-cr-item">
-            <span>换线/清洗</span>
+            <span>{changeoverShort}</span>
             <strong className="tnum">{fmtNum(totalSetupAndCip, 1)}h</strong>
           </span>
           <span className="v153-cr-item">

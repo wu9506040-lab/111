@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { fmtNum } from '../../api/client';
-import { useAppContext, useAsOfDate } from '../../store/AppContext';
+import { useAppContext, useAsOfDate, useUnitConfig } from '../../store/AppContext';
 import {
   REST_WD_OPTIONS,
   SHIFT_PRESETS,
@@ -357,6 +357,7 @@ export function SkuRateModal({
   onClose: () => void;
   onSubmit: (payload: { sku_id: string; line_code: string; net_rate: number }) => void;
 }) {
+  const { rateUom } = useUnitConfig();
   const [rate, setRate] = useState(currentRate || 60);
 
   useEffect(() => {
@@ -379,7 +380,7 @@ export function SkuRateModal({
         </div>
         <div className="modal-body">
           <label className="sim-field">
-            <span>独立生产节拍（箱 / 小时）</span>
+            <span>独立生产节拍（{rateUom}）</span>
             <input
               type="number"
               min={10}
@@ -395,13 +396,13 @@ export function SkuRateModal({
               const targetR = Math.round(Math.max(10, (currentRate || 60) * f));
               return (
                 <button key={f} type="button" className="btn btn-xs" onClick={() => setRate(targetR)}>
-                  {Math.round(f * 100)}% ({targetR}箱/h)
+                  {Math.round(f * 100)}% ({targetR}{rateUom})
                 </button>
               );
             })}
           </div>
           <div className="v3-modal-hint" style={{ marginTop: 10 }}>
-            当前节拍 <strong>{fmtNum(currentRate, 1)}</strong> 箱/h → 调整后 <strong>{fmtNum(rate, 1)}</strong> 箱/h。
+            当前节拍 <strong>{fmtNum(currentRate, 1)}</strong> {rateUom} → 调整后 <strong>{fmtNum(rate, 1)}</strong> {rateUom}。
             调大节拍后该 SKU 工单耗时缩短、甘特条实时变窄；调小节拍则工单条实时变宽。
           </div>
         </div>
@@ -442,6 +443,7 @@ export function AddBackupLineModal({
   }) => void;
 }) {
   const { meta } = useAppContext();
+  const { rateUom } = useUnitConfig();
   const [lineName, setLineName] = useState('');
   const [factoryCode, setFactoryCode] = useState('DG');
   const [category, setCategory] = useState('通用');
@@ -498,7 +500,7 @@ export function AddBackupLineModal({
               </select>
             </label>
             <label className="sim-field">
-              <span>标准工艺节拍（箱/h）</span>
+              <span>标准工艺节拍（{rateUom}）</span>
               <input type="number" min={20} max={300} step={5} value={netRate} onChange={(e) => setNetRate(Number(e.target.value) || 80)} />
             </label>
             <label className="sim-field">

@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { fmtNum } from '../../api/client';
 import type { ApsJob, DayLabel, LineLoad, SkuLineRateEntry } from '../ApsInterventionModals';
+import { SkuProfileDrawer } from '../common/SkuProfileDrawer';
 import { SlideDrawer } from '../SlideDrawer';
 import { TermTip } from '../TermTip';
 import TraceNumber from '../TraceNumber';
@@ -193,6 +195,7 @@ export function ApsWorkOrderDrawer({
   onSplitWo,
   onCancelWo,
 }: ApsWorkOrderDrawerProps) {
+  const [profileOpen, setProfileOpen] = useState(false);
   const renderLineOptions = (job: ApsJob) => {
     const allLineCodes = lines.map((l) => l.line_code);
     const curLineObj = lines.find((x) => x.line_code === job.line_code);
@@ -221,6 +224,15 @@ export function ApsWorkOrderDrawer({
       subtitle={selectedJob ? `${selectedJob.sku_name}（${selectedJob.sku_id}）· ${selectedJob.line_name}` : ''}
       onClose={onClose}
     >
+      {selectedJob && (
+        <div style={{ display: 'flex', gap: 6, marginBottom: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-xs btn-soft" data-wo-open-sku-profile="1" onClick={() => setProfileOpen(true)}>
+            📦 商品画像与工艺路线
+          </button>
+          {selectedJob.item_type === 'semi_finished' && <span className="pill pill-warn">半成品 SFG</span>}
+          {selectedJob.upstream_sfg_name && <span className="pill pill-info">上游半成品：{selectedJob.upstream_sfg_name}</span>}
+        </div>
+      )}
       {selectedJob && (() => {
         const frozen = isJobInFreezeZone(selectedJob, freezeDays);
         const tone = getJobTone(selectedJob, freezeDays, simChangedIds.has(selectedJob.mo_id));
@@ -856,6 +868,9 @@ export function ApsWorkOrderDrawer({
           </div>
         );
       })()}
+      {selectedJob && (
+        <SkuProfileDrawer open={profileOpen} skuId={selectedJob.sku_id} onClose={() => setProfileOpen(false)} />
+      )}
     </SlideDrawer>
   );
 }

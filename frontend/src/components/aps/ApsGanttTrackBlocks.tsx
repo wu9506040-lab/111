@@ -285,12 +285,28 @@ export const ApsGanttTrackBlocks = memo(function ApsGanttTrackBlocks({
           const isUltraNarrow = blk.widthPct < 4.6;
           const isNarrow = blk.widthPct < 7.5;
           const tlStatus = job.check_status || (tone === 'late' || tone === 'shortage' ? 'red' : 'green');
+          const slotNum = job.station_slot ?? 1;
+          const ovRatio = job.overlap_ratio ?? 0;
+          const isSfg = job.item_type === 'semi_finished';
+          const moTail = String(job.mo_id || '').replace(/^.*-/, '#');
+          const procLabel = job.op_name || job.process_name || '';
+          const procTag = procLabel ? procLabel.replace(/^(前道|后道)/, '').slice(0, 2) : '';
+          const subtitleParts = [
+            job.sku_id,
+            procLabel || job.line_name,
+            ...(isSfg ? ['半成品'] : []),
+            ...(slotNum >= 2 ? [`并行机台 ${slotNum}`] : []),
+            ...(ovRatio > 0.01 ? [`转批搭接 ${Math.round(ovRatio * 100)}%`] : []),
+          ];
           const jobHover: RichHoverContent = {
             title: `${job.mo_id} · ${job.sku_name}`,
             badge: job.freeze_broken_by_downtime ? '⚡故障穿透重排' : frozen ? '冻结锁定' : tone === 'late' ? '交期风险' : tone === 'shortage' ? '缺料拦截' : '正常排产',
             badgeTone: job.freeze_broken_by_downtime ? 'warn' : frozen ? 'neutral' : tone === 'late' || tone === 'shortage' ? 'risk' : 'ok',
-            subtitle: `${job.sku_id} · ${job.line_name}（工位 ${job.station_slot ?? 1} · 流水重叠 ${Math.round((job.overlap_ratio ?? 0.35) * 100)}%）`,
+            subtitle: subtitleParts.join(' · '),
             rows: [
+              ...(job.upstream_sfg_name
+                ? [{ label: '上游半成品母料', value: job.upstream_sfg_name, tone: 'brand' as const }]
+                : []),
               {
                 label: '排程起止时刻',
                 value: `${job.start_date?.slice(5) || '—'} ${job.clock_start || '08:00'} → ${job.end_date?.slice(5) || '—'} ${job.clock_end || '—'}`,
@@ -444,14 +460,15 @@ export const ApsGanttTrackBlocks = memo(function ApsGanttTrackBlocks({
                   const diffItem = woDiffByMo.get(job.mo_id);
                   const movedDate = diffItem && diffItem.before_start && diffItem.after_start && diffItem.before_start !== diffItem.after_start;
                   if (movedDate) {
+                    const compactShift = blk.widthPct < 11;
                     return (
                       <span
                         className="v3-v5-tag"
                         data-gantt-shifted={job.mo_id}
-                        style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b', fontWeight: 700 }}
+                        style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b', fontWeight: 700, padding: compactShift ? '0 3px' : undefined }}
                         title={`故障/沙箱级联挪单：原排 ${diffItem.before_start} → 现排 ${diffItem.after_start}`}
                       >
-                        挪 {String(diffItem.before_start).slice(5)}→{String(diffItem.after_start).slice(5)}
+                        {compactShift ? '挪' : `挪 ${String(diffItem.before_start).slice(5)}→${String(diffItem.after_start).slice(5)}`}
                       </span>
                     );
                   }
@@ -522,10 +539,15 @@ export const ApsGanttTrackBlocks = memo(function ApsGanttTrackBlocks({
                     title={`现场已完工 ${Number((job as unknown as Record<string, unknown>).completed_qty || 0)} / ${job.plan_qty} (${Number((job as unknown as Record<string, unknown>).wip_pct || 0)}%)`}
                   />
                 )}
+                {isSfg && (
+                  <span className="v3-v5-tag" style={{ background: '#f3e8ff', color: '#6b21a8', border: '1px solid #c084fc', fontWeight: 700 }}>
+                    半成品
+                  </span>
+                )}
                 <span className={`v3-job-txt ${isNarrow || isUltraNarrow ? 'is-compact' : ''}`} style={isUltraNarrow ? { fontSize: 10, padding: '0 2px' } : undefined}>
                   {isNarrow || isUltraNarrow
-                    ? job.sku_id.replace(/^SKU-/i, '')
-                    : `${job.sku_id} ${job.sku_name}${job.clock_start ? ` (${fmtNum(job.plan_hours, 1)}h)` : ''}`}
+                    ? `${job.sku_id.replace(/^SKU-/i, '')} ${moTail}`
+                    : `${procTag ? `[${procTag}] ` : ''}${job.sku_id} ${job.sku_name} ${moTail}${job.clock_start ? ` (${fmtNum(job.plan_hours, 1)}h)` : ''}`}
                 </span>
               </div>
             </RichHoverCard>

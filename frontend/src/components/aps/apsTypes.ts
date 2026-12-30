@@ -682,17 +682,69 @@ export interface FjspPeggingLink {
   label: string;
 }
 
+export interface FjspDivergentBranch {
+  sku_id: string;
+  sku_name: string;
+  category: string;
+  main_line: string;
+  lines_used: string[];
+  min_lag_hours: number;
+  max_lag_hours: number;
+  transfer_batch_ratio: number;
+  stage_note: string;
+  mo_ids: string[];
+  mo_count: number;
+}
+
+export interface FjspDivergentGroup {
+  semi_sku_id: string;
+  semi_sku_name: string;
+  category: string;
+  upstream_line_code: string;
+  upstream_mo_ids: string[];
+  branch_count: number;
+  downstream_branches: FjspDivergentBranch[];
+}
+
+export interface FjspConvergentInput {
+  semi_sku_id: string;
+  semi_sku_name: string;
+  main_line: string;
+  min_lag_hours: number;
+  max_lag_hours: number;
+  transfer_batch_ratio: number;
+  stage_note: string;
+  mo_ids: string[];
+  mo_count: number;
+  is_critical_path: boolean;
+}
+
+export interface FjspConvergentGroup {
+  fg_sku_id: string;
+  fg_sku_name: string;
+  category: string;
+  downstream_line_code: string;
+  downstream_mo_ids: string[];
+  downstream_mo_count: number;
+  upstream_count: number;
+  upstream_inputs: FjspConvergentInput[];
+}
+
 export interface FjspRoutingNetwork {
   summary: {
     work_center_count: number;
     multi_op_sku_count: number;
     multi_level_bom_sku_count: number;
     shared_process_sku_count: number;
+    divergent_group_count?: number;
+    convergent_group_count?: number;
     total_pegging_links: number;
     total_op_bars: number;
     horizon_days: number;
     hours_per_day: number;
   };
+  divergent_groups?: FjspDivergentGroup[];
+  convergent_groups?: FjspConvergentGroup[];
   work_centers: FjspWorkCenter[];
   sku_process_matrix: FjspSkuProcessMatrixRow[];
   order_networks: FjspOrderNetwork[];

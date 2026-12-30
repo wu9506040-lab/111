@@ -3,6 +3,7 @@ import { apiPost, fmtNum } from '../../api/client';
 import type { ApsJob, DayLabel, LineLoad } from '../ApsInterventionModals';
 import { LockIcon } from '../Icons';
 import { TermTip } from '../TermTip';
+import { SkuProfileDrawer } from '../common/SkuProfileDrawer';
 import { DEFAULT_HORIZON_DAYS, QUICK_HORIZONS } from './apsHelpers';
 import { ApsOrderRoutingGantt } from './ApsOrderRoutingGantt';
 import { ApsProcessCapabilityMatrix } from './ApsProcessCapabilityMatrix';
@@ -142,6 +143,7 @@ export function ApsGanttShell({
   const [showLegend, setShowLegend] = useState(false);
   const [viewMode, setViewMode] = useState<GanttViewMode>('resource');
   const [focusSkuId, setFocusSkuId] = useState<string>('');
+  const [profileSkuId, setProfileSkuId] = useState<string>('');
   const fjspNet = effectiveData?.fjsp_network;
   const effFocusSku = focusSkuRequest || focusSkuId;
   const linkedMos = selectedMoId && fjspNet?.mo_network_map ? (fjspNet.mo_network_map[selectedMoId] ?? []) : [];
@@ -501,6 +503,7 @@ export function ApsGanttShell({
               selectedMoId={selectedMoId}
               onSelectMo={(moId) => onSelectMo?.(moId)}
               onClearFocusSku={() => { setFocusSkuId(''); onClearFocusSkuRequest?.(); }}
+              onOpenSkuProfile={(sid) => setProfileSkuId(sid)}
             />
           ) : (
             <div className="empty-state" style={{ padding: 24 }}>暂无订单/BOM 工序网络数据。</div>
@@ -510,6 +513,7 @@ export function ApsGanttShell({
         )}
       </div>
       )}
+      <SkuProfileDrawer open={Boolean(profileSkuId)} skuId={profileSkuId} onClose={() => setProfileSkuId('')} onSaved={refreshAll} onSwitchSku={(sid) => setProfileSkuId(sid)} />
     </div>
   );
 }

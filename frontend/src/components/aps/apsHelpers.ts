@@ -33,14 +33,16 @@ export function layoutLaneItems(
   });
 
   type Unit =
-    | { kind: 'maint'; desiredLeft: number; width: number; maint: TimelineBlock; key: string }
-    | { kind: 'orphanCip'; desiredLeft: number; width: number; cip: TimelineBlock; key: string }
+    | { kind: 'maint'; desiredLeft: number; width: number; startH: number; endH: number; maint: TimelineBlock; key: string }
+    | { kind: 'orphanCip'; desiredLeft: number; width: number; startH: number; endH: number; cip: TimelineBlock; key: string }
     | {
         kind: 'job';
         desiredLeft: number;
         totalWidth: number;
         cipWidth: number;
         jobWidth: number;
+        startH: number;
+        endH: number;
         cip?: TimelineBlock;
         job: ApsJob;
         key: string;
@@ -51,14 +53,14 @@ export function layoutLaneItems(
   maints.forEach((mb, idx) => {
     const startPct = toPct(mb.start_hour);
     const rawW = (Math.max(1, mb.hours) / safeAxis) * 100;
-    const width = Math.max(2.6, Math.min(100 - startPct, rawW));
-    units.push({ kind: 'maint', desiredLeft: startPct, width, maint: mb, key: `m-${mb.id ?? idx}` });
+    const width = Math.max(2.2, Math.min(100 - startPct, rawW));
+    units.push({ kind: 'maint', desiredLeft: startPct, width, startH: mb.start_hour, endH: mb.start_hour + Math.max(1, mb.hours), maint: mb, key: `m-${mb.id ?? idx}` });
   });
 
   orphanCips.forEach((cb, idx) => {
     const startPct = toPct(cb.start_hour);
-    const width = cb.type === 'cip' ? 2.1 : 1.45;
-    units.push({ kind: 'orphanCip', desiredLeft: startPct, width, cip: cb, key: `oc-${idx}` });
+    const width = cb.type === 'cip' ? 1.6 : 1.1;
+    units.push({ kind: 'orphanCip', desiredLeft: startPct, width, startH: cb.start_hour, endH: cb.start_hour + Math.max(0.25, cb.hours || 0.3), cip: cb, key: `oc-${idx}` });
   });
 
   jobs.forEach((job) => {
@@ -66,16 +68,16 @@ export function layoutLaneItems(
     const endH =
       job.axis_end_hour !== null && job.axis_end_hour !== undefined && job.axis_end_hour > startH
         ? job.axis_end_hour
-        : startH + Math.max(1.5, job.duration_hours || job.plan_hours || 4);
+        : startH + Math.max(1.0, job.duration_hours || job.plan_hours || 4);
     const jobStartPct = toPct(startH);
     const jobEndPct = toPct(endH);
     const cip = cipByMo.get(job.mo_id);
 
     if (cip) {
-      const cipW = cip.type === 'cip' ? 2.0 : 1.35;
+      const cipW = cip.type === 'cip' ? 1.5 : 1.05;
       const cipStartPct = Math.min(jobStartPct, toPct(cip.start_hour));
       const desiredJobLeft = cipStartPct + cipW + CIP_INNER_GAP_PCT;
-      const rawJobW = Math.max(2.8, jobEndPct - desiredJobLeft);
+      const rawJobW = Math.max(1.8, jobEndPct - desiredJobLeft);
       const totalWidth = cipW + CIP_INNER_GAP_PCT + rawJobW;
       units.push({
         kind: 'job',
@@ -83,18 +85,22 @@ export function layoutLaneItems(
         totalWidth,
         cipWidth: cipW,
         jobWidth: rawJobW,
+        startH: Math.min(startH, cip.start_hour),
+        endH,
         cip,
         job,
         key: job.mo_id,
       });
     } else {
-      const rawJobW = Math.max(2.8, jobEndPct - jobStartPct);
+      const rawJobW = Math.max(1.8, jobEndPct - jobStartPct);
       units.push({
         kind: 'job',
         desiredLeft: jobStartPct,
         totalWidth: rawJobW,
         cipWidth: 0,
         jobWidth: rawJobW,
+        startH,
+        endH,
         job,
         key: job.mo_id,
       });
@@ -102,12 +108,13 @@ export function layoutLaneItems(
   });
 
   units.sort((a, b) => {
-    if (Math.abs(a.desiredLeft - b.desiredLeft) > 0.01) return a.desiredLeft - b.desiredLeft;
+    if (Math.abs(a.startH - b.startH) > 0.01) return a.startH - b.startH;
     const rank = (k: Unit['kind']) => (k === 'maint' ? 0 : k === 'orphanCip' ? 1 : 2);
     return rank(a.kind) - rank(b.kind);
   });
 
   const subLaneEnds: number[] = [-LANE_GAP_PCT];
+  const subLaneRealEndH: number[] = [-1];
   const blocks: PlacedBlock[] = [];
 
   for (const u of units) {
@@ -117,12 +124,14 @@ export function layoutLaneItems(
 
     const slotPref = u.kind === 'job' && (u.job.station_slot ?? 1) >= 2 ? (u.job.station_slot ?? 1) - 1 : -1;
     if (slotPref >= 0) {
-      while (subLaneEnds.length <= slotPref) subLaneEnds.push(-LANE_GAP_PCT);
+      while (subLaneEnds.length <= slotPref) {
+        subLaneEnds.push(-LANE_GAP_PCT);
+        subLaneRealEndH.push(-1);
+      }
       chosenLane = slotPref;
       placedLeft = Math.max(0, u.desiredLeft);
     } else {
-      // 优先复用真实时间不重叠的泳道，避免仅因视觉最小宽度/间隙膨胀把顺序工单挤到第 2 行
-      const REAL_NUDGE_TOL = Math.max(MAX_NUDGE_PCT, 1.4);
+      // 核心修复：若真实排程时间不重叠（串行先后衔接），强制留在同一泳道，绝不因视觉最小宽度把串行工单挤到第 2 行造成假重叠！
       for (let li = 0; li < subLaneEnds.length; li += 1) {
         const minAllowed = subLaneEnds[li] + LANE_GAP_PCT;
         if (u.desiredLeft >= minAllowed) {
@@ -130,7 +139,12 @@ export function layoutLaneItems(
           placedLeft = u.desiredLeft;
           break;
         }
-        if (minAllowed - u.desiredLeft <= REAL_NUDGE_TOL && minAllowed + unitW <= 99.8) {
+        if (u.kind === 'job' && u.startH >= subLaneRealEndH[li] - 0.05) {
+          chosenLane = li;
+          placedLeft = Math.min(minAllowed, Math.max(0, 99.8 - Math.min(unitW, 2.0)));
+          break;
+        }
+        if (minAllowed - u.desiredLeft <= MAX_NUDGE_PCT && minAllowed + unitW <= 99.8) {
           chosenLane = li;
           placedLeft = minAllowed;
           break;
@@ -141,6 +155,7 @@ export function layoutLaneItems(
     if (chosenLane === -1) {
       chosenLane = subLaneEnds.length;
       subLaneEnds.push(-LANE_GAP_PCT);
+      subLaneRealEndH.push(-1);
       placedLeft = Math.max(0, u.desiredLeft);
     }
 
@@ -152,14 +167,16 @@ export function layoutLaneItems(
       const w = Math.min(u.width, maxAvailW);
       blocks.push({ key: u.key, kind: 'maint', leftPct: placedLeft, widthPct: w, subLane: chosenLane, maint: u.maint });
       subLaneEnds[chosenLane] = placedLeft + w;
+      subLaneRealEndH[chosenLane] = Math.max(subLaneRealEndH[chosenLane], u.endH);
     } else if (u.kind === 'orphanCip') {
       const w = Math.min(u.width, maxAvailW);
       blocks.push({ key: u.key, kind: 'cip', leftPct: placedLeft, widthPct: w, subLane: chosenLane, cip: u.cip });
       subLaneEnds[chosenLane] = placedLeft + w;
+      subLaneRealEndH[chosenLane] = Math.max(subLaneRealEndH[chosenLane], u.endH);
     } else if (u.cip) {
       const cipW = Math.min(u.cipWidth, maxAvailW * 0.4);
       const jobLeft = placedLeft + cipW + CIP_INNER_GAP_PCT;
-      const jobW = Math.max(1.8, Math.min(u.jobWidth, 99.8 - jobLeft));
+      const jobW = Math.max(1.5, Math.min(u.jobWidth, 99.8 - jobLeft));
       blocks.push({
         key: `cip-${u.job.mo_id}`,
         kind: 'cip',
@@ -177,8 +194,9 @@ export function layoutLaneItems(
         job: u.job,
       });
       subLaneEnds[chosenLane] = jobLeft + jobW;
+      subLaneRealEndH[chosenLane] = Math.max(subLaneRealEndH[chosenLane], u.endH);
     } else {
-      const jobW = Math.max(1.8, Math.min(u.jobWidth, maxAvailW));
+      const jobW = Math.max(1.5, Math.min(u.jobWidth, maxAvailW));
       blocks.push({
         key: u.job.mo_id,
         kind: 'job',
@@ -188,6 +206,7 @@ export function layoutLaneItems(
         job: u.job,
       });
       subLaneEnds[chosenLane] = placedLeft + jobW;
+      subLaneRealEndH[chosenLane] = Math.max(subLaneRealEndH[chosenLane], u.endH);
     }
   }
 

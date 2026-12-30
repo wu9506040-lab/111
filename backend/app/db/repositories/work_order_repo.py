@@ -40,6 +40,19 @@ def _validate_cols(
 # ---------------------------------------------------------------------------
 
 
+def reset_legacy_default_overlap(conn: sqlite3.Connection) -> int:
+    """将历史上未人工改动的默认 overlap_ratio=0.35 归零为 0.0（Wave 6）。"""
+    cols = _table_columns(conn, "work_orders")
+    if "overlap_ratio" not in cols:
+        return 0
+    note_guard = "AND COALESCE(manual_override_note, '') = ''" if "manual_override_note" in cols else ""
+    slot_guard = "AND COALESCE(station_slot, 1) = 1" if "station_slot" in cols else ""
+    cur = conn.execute(
+        f"UPDATE work_orders SET overlap_ratio = 0.0 WHERE ABS(COALESCE(overlap_ratio, 0.0) - 0.35) < 0.001 {note_guard} {slot_guard}"
+    )
+    return int(cur.rowcount or 0)
+
+
 def insert_work_order(conn: sqlite3.Connection, row: Mapping[str, Any]) -> None:
     cols = _validate_cols(conn, list(row.keys()))
     if not cols:

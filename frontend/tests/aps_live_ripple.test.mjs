@@ -112,3 +112,23 @@ test('computeLiveRipple pushes colliding jobs right and blocks freeze-zone drops
   assert.equal(frz.isForbidden, true);
   assert.ok(frz.forbiddenReason.includes('冻结区'));
 });
+
+test('layoutLaneItems keeps sequential back-to-back jobs on subLane 0 without false drop-to-row-2', async () => {
+  const { layoutLaneItems } = await loadApsHelpers();
+  const jobs = [
+    makeJob({ mo_id: 'MO-000', sku_id: 'SKU-1055', axis_start_hour: 0, axis_end_hour: 4.3, duration_hours: 4.3, station_slot: 1 }),
+    makeJob({ mo_id: 'MO-000B', sku_id: 'SKU-1056', axis_start_hour: 4.6, axis_end_hour: 9.4, duration_hours: 4.8, station_slot: 1 }),
+    makeJob({ mo_id: 'MO-2612-001', sku_id: 'SKU-1004', axis_start_hour: 11.02, axis_end_hour: 19.54, duration_hours: 8.52, station_slot: 1 }),
+    makeJob({ mo_id: 'MO-2612-003', sku_id: 'SKU-1004', axis_start_hour: 19.54, axis_end_hour: 22.04, duration_hours: 2.5, station_slot: 1 }),
+  ];
+  const cips = [
+    { line_code: 'L1', mo_id: 'MO-000B', start_hour: 4.3, hours: 0.3, type: 'light', label: '换线' },
+  ];
+  const res = layoutLaneItems(jobs, cips, [], 168, 46);
+  assert.equal(res.subLaneCount, 1, `Expected all 4 serial jobs on subLane 0, got subLaneCount=${res.subLaneCount}`);
+  const b1 = res.blocks.find((b) => b.key === 'MO-2612-001');
+  const b2 = res.blocks.find((b) => b.key === 'MO-2612-003');
+  assert.ok(b1 && b2);
+  assert.equal(b1.subLane, 0);
+  assert.equal(b2.subLane, 0);
+});

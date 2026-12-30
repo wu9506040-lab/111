@@ -23,6 +23,7 @@ from backend.app.api.routers.platform_p4 import router as platform_p4_router
 from backend.app.api.routers.profiles_ingestion import router as profiles_ingestion_router
 from backend.app.api.routers.sandbox import router as sandbox_router
 from backend.app.api.routers.simulation import router as simulation_router
+from backend.app.api.routers.sku_profile import router as sku_profile_router
 from backend.app.api.routers.sop import router as sop_router
 
 ALL_DOMAIN_ROUTERS = (
@@ -50,6 +51,7 @@ ALL_DOMAIN_ROUTERS = (
     enterprise_router,
     connectors_jobs_router,
     simulation_router,
+    sku_profile_router,
 )
 
 __all__ = [
@@ -77,5 +79,6 @@ __all__ = [
     "profiles_ingestion_router",
     "sandbox_router",
     "simulation_router",
+    "sku_profile_router",
     "sop_router",
 ]

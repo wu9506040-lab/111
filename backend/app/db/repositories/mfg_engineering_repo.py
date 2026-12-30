@@ -692,3 +692,88 @@ def upsert_bom_output_row(
 
 def delete_bom_output_row(conn: sqlite3.Connection, output_id: int) -> None:
     conn.execute("DELETE FROM bom_outputs WHERE id = ?", (int(output_id),))
+
+
+# ── 6. bom_stage_precedence (Wave 6 V-type SFG links) ────────────────────────
+
+
+def ensure_bom_stage_precedence_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS bom_stage_precedence (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fg_sku_id TEXT NOT NULL,
+            semi_sku_id TEXT NOT NULL,
+            min_lag_hours REAL NOT NULL DEFAULT 0.0,
+            max_lag_hours REAL NOT NULL DEFAULT 0.0,
+            stage_note TEXT NOT NULL DEFAULT '',
+            transfer_batch_ratio REAL NOT NULL DEFAULT 0.0,
+            UNIQUE(fg_sku_id, semi_sku_id)
+        )
+        """
+    )
+
+
+def ensure_bom_stage_link(
+    conn: sqlite3.Connection,
+    *,
+    fg_sku_id: str,
+    semi_sku_id: str,
+    min_lag_hours: float = 1.5,
+    max_lag_hours: float = 24.0,
+    transfer_batch_ratio: float = 0.25,
+    stage_note: str = "",
+) -> bool:
+    ensure_bom_stage_precedence_table(conn)
+    exists = conn.execute(
+        "SELECT 1 FROM bom_stage_precedence WHERE fg_sku_id = ? AND semi_sku_id = ?",
+        (str(fg_sku_id), str(semi_sku_id)),
+    ).fetchone()
+    if exists is not None:
+        return False
+    conn.execute(
+        """
+        INSERT INTO bom_stage_precedence
+        (fg_sku_id, semi_sku_id, min_lag_hours, max_lag_hours, stage_note, transfer_batch_ratio)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            str(fg_sku_id),
+            str(semi_sku_id),
+            max(0.0, float(min_lag_hours)),
+            max(0.0, float(max_lag_hours)),
+            str(stage_note or "").strip(),
+            max(0.0, min(0.95, float(transfer_batch_ratio))),
+        ),
+    )
+    return True
+
+
+def replace_bom_stage_links_for_fg(
+    conn: sqlite3.Connection,
+    fg_sku_id: str,
+    links: Sequence[Mapping[str, Any]],
+) -> None:
+    ensure_bom_stage_precedence_table(conn)
+    fg = str(fg_sku_id)
+    conn.execute("DELETE FROM bom_stage_precedence WHERE fg_sku_id = ?", (fg,))
+    for link in links:
+        semi_id = str(link.get("semi_sku_id") or "").strip()
+        if not semi_id or semi_id == fg:
+            continue
+        conn.execute(
+            """
+            INSERT INTO bom_stage_precedence
+            (fg_sku_id, semi_sku_id, min_lag_hours, max_lag_hours, stage_note, transfer_batch_ratio)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                fg,
+                semi_id,
+                max(0.0, float(link.get("min_lag_hours") or 0.0)),
+                max(0.0, float(link.get("max_lag_hours") or 0.0)),
+                str(link.get("stage_note") or "").strip(),
+                max(0.0, min(0.95, float(link.get("transfer_batch_ratio") or 0.0))),
+            ),
+        )
+

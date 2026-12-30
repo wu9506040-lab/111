@@ -1,4 +1,5 @@
-import type { Dispatch, SetStateAction } from 'react';
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import { apiGet, apiPut } from '../../api/client';
 import { pretty, txt, type Dict, type QuarantineFixState, type TraceEvidence } from './configTypes';
 
 export interface ConfigModalsProps {
@@ -57,6 +58,59 @@ export function ConfigModals({
   fbSaving,
   onSaveTraceFeedback,
 }: ConfigModalsProps) {
+  const [lineProcs, setLineProcs] = useState<Array<{ process_code: string; process_name: string }>>([]);
+  const [lineProcChecks, setLineProcChecks] = useState<Record<string, { enabled: boolean; priority: number; eff_factor: number }>>({});
+  const [parallelDraft, setParallelDraft] = useState<number>(1);
+  const [procBusy, setProcBusy] = useState(false);
+
+  const editLineCode = txt(lineModal?.line_code);
+  useEffect(() => {
+    if (!lineModal) return;
+    setParallelDraft(Math.max(1, Number(lineModal.parallel_stations) || 1));
+    if (!editLineCode) return;
+    Promise.all([
+      apiGet<{ items: Array<{ process_code: string; process_name: string }> }>('/master-data/processes'),
+      apiGet<{ items: Array<{ process_code: string; line_code: string; priority: number; eff_factor: number; is_enabled: number }> }>('/master-data/process-line-compat'),
+    ]).then(([pr, cr]) => {
+      const pList = pr.items || [];
+      setLineProcs(pList);
+      const next: Record<string, { enabled: boolean; priority: number; eff_factor: number }> = {};
+      for (const p of pList) {
+        const hit = (cr.items || []).find((c) => c.process_code === p.process_code && c.line_code === editLineCode);
+        next[p.process_code] = {
+          enabled: Boolean(hit?.is_enabled),
+          priority: Number(hit?.priority || 2),
+          eff_factor: Number(hit?.eff_factor || 0.9),
+        };
+      }
+      setLineProcChecks(next);
+    }).catch(() => { setLineProcs([]); });
+  }, [lineModal, editLineCode]);
+
+  const handleSaveLineWithProcs = async () => {
+    onSaveLineModal();
+    if (!editLineCode || lineProcs.length === 0) return;
+    setProcBusy(true);
+    try {
+      await apiPut(`/master-data/lines/${encodeURIComponent(editLineCode)}/processes`, {
+        parallel_stations: parallelDraft,
+        processes: lineProcs.map((p) => {
+          const st = lineProcChecks[p.process_code];
+          return {
+            process_code: p.process_code,
+            is_enabled: Boolean(st?.enabled),
+            priority: st?.priority ?? 2,
+            eff_factor: st?.eff_factor ?? 0.9,
+          };
+        }),
+      });
+    } catch {
+      // base save toast already surfaces any error
+    } finally {
+      setProcBusy(false);
+    }
+  };
+
   return (
     <>
       {lineModal && (
@@ -85,10 +139,40 @@ export function ConfigModals({
                 </select>
               </label>
               <label>备注<input className="text-input" value={txt(lineModal.notes)} onChange={(e) => setLineModal((m) => (m ? { ...m, notes: e.target.value } : m))} /></label>
+              <label>并行机台数<input className="text-input tnum" type="number" min={1} max={8} value={parallelDraft} onChange={(e) => setParallelDraft(Math.max(1, Number(e.target.value) || 1))} /></label>
             </div>
+            {editLineCode && lineProcs.length > 0 && (
+              <div style={{ marginTop: 12, padding: '10px 12px', borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0' }} data-cc-line-procs="1">
+                <strong style={{ display: 'block', fontSize: 12.5, marginBottom: 6 }}>本产线支持的工艺工序（勾选即可参与该工序排产）</strong>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  {lineProcs.map((p) => {
+                    const st = lineProcChecks[p.process_code] || { enabled: false, priority: 2, eff_factor: 0.9 };
+                    return (
+                      <div key={p.process_code} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={st.enabled}
+                          onChange={(e) => setLineProcChecks((prev) => ({ ...prev, [p.process_code]: { ...st, enabled: e.target.checked } }))}
+                        />
+                        <span style={{ flex: 1 }}><strong>{p.process_name}</strong> <small style={{ color: '#64748b' }}>({p.process_code})</small></span>
+                        {st.enabled && (
+                          <>
+                            <select className="text-input" style={{ width: 78, padding: '2px 4px', fontSize: 11 }} value={st.priority} onChange={(e) => setLineProcChecks((prev) => ({ ...prev, [p.process_code]: { ...st, priority: Number(e.target.value) || 2 } }))}>
+                              <option value={1}>主选线</option>
+                              <option value={2}>备选线</option>
+                            </select>
+                            <input className="text-input tnum" type="number" step="0.05" min="0.2" max="1.5" style={{ width: 58, padding: '2px 4px', fontSize: 11 }} title="效率系数" value={st.eff_factor} onChange={(e) => setLineProcChecks((prev) => ({ ...prev, [p.process_code]: { ...st, eff_factor: Number(e.target.value) || 0.9 } }))} />
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="cc-actions">
-              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'line'} onClick={onSaveLineModal} data-cc-save-line="1">
-                {busy === 'line' ? '保存中…' : '保存产线'}
+              <button type="button" className="btn btn-sm btn-primary" disabled={busy === 'line' || procBusy} onClick={() => void handleSaveLineWithProcs()} data-cc-save-line="1">
+                {busy === 'line' || procBusy ? '保存中…' : '保存产线与工艺'}
               </button>
             </div>
           </div>

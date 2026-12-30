@@ -1071,7 +1071,9 @@ def _get_aps_overview_uncached(
     elif override_plan is not None:
         active_plan = override_plan
 
-    # 补齐 V5.0 人机共驾字段（兼容历史持久化的 active_aps_schedule 记录）
+    # 补齐 V5.0 人机共驾字段 + Wave 6 真实工序/半成品/上游母批标识（兼容历史持久化的 active_aps_schedule 记录）
+    from backend.app.services import sku_profile_sfg as _sfg_svc
+    _sfg_svc.enrich_aps_plan_items(conn, active_plan.get("items") or [])
     wo_by_id = {str(w["mo_id"]): w for w in work_orders}
     for item in active_plan.get("items") or []:
         w_ref = wo_by_id.get(str(item.get("mo_id") or "")) or {}
@@ -1083,7 +1085,8 @@ def _get_aps_overview_uncached(
         if "station_slot" not in item:
             item["station_slot"] = max(1, int(w_ref.get("station_slot") or 1))
         if "overlap_ratio" not in item:
-            item["overlap_ratio"] = round(float(w_ref.get("overlap_ratio") if w_ref.get("overlap_ratio") is not None else 0.0), 2)
+            _raw_ov = float(w_ref.get("overlap_ratio") if w_ref.get("overlap_ratio") is not None else 0.0)
+            item["overlap_ratio"] = 0.0 if (abs(_raw_ov - 0.35) < 0.001 and not str(w_ref.get("manual_override_note") or "").strip()) else round(_raw_ov, 2)
         if "stage_segments" not in item:
             item["stage_segments"] = []
         if "ss_borrow_qty" not in item:

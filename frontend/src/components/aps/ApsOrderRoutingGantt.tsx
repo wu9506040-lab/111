@@ -13,9 +13,10 @@ export interface ApsOrderRoutingGanttProps {
   selectedMoId?: string | null;
   onSelectMo: (moId: string) => void;
   onClearFocusSku?: () => void;
+  onOpenSkuProfile?: (skuId: string) => void;
 }
 
-type OrderFilter = 'all' | 'multi_op' | 'multi_bom';
+type OrderFilter = 'all' | 'multi_op' | 'multi_bom' | 'vtype_div';
 
 export function ApsOrderRoutingGantt({
   network,
@@ -27,6 +28,7 @@ export function ApsOrderRoutingGantt({
   selectedMoId = null,
   onSelectMo,
   onClearFocusSku,
+  onOpenSkuProfile,
 }: ApsOrderRoutingGanttProps) {
   const [filterMode, setFilterMode] = useState<OrderFilter>('all');
   const [processFilter, setProcessFilter] = useState<string>('all');
@@ -113,6 +115,14 @@ export function ApsOrderRoutingGantt({
             >
               多层 BOM 半成品 ({network.summary.multi_level_bom_sku_count})
             </button>
+            <button
+              type="button"
+              className={`seg-btn ${filterMode === 'vtype_div' ? 'active' : ''}`}
+              data-aps-vtype-tab="1"
+              onClick={() => { setFilterMode('vtype_div'); onClearFocusSku?.(); }}
+            >
+              V/A型 分流与合流 (V:{network.divergent_groups?.length ?? 0} · A:{network.convergent_groups?.length ?? 0})
+            </button>
           </div>
           <select
             className="v3-select"
@@ -145,7 +155,101 @@ export function ApsOrderRoutingGantt({
         </div>
       </div>
 
-      {filteredNetworks.length === 0 ? (
+      {filterMode === 'vtype_div' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: '8px 4px' }} data-aps-vtype-view="1">
+          <div style={{ fontWeight: 700, fontSize: 13, color: '#5b21b6' }}>
+            V 型 · 共前道分流（1 个半成品母料 → 分口味 / 分包装 → 多个成品 SKU）
+          </div>
+          {(network.divergent_groups || []).length === 0 ? (
+            <div className="empty-state" style={{ padding: 18 }}>暂无 V 型共前道分流组，可在「商品画像」中为多个成品绑定同一上游半成品。</div>
+          ) : (
+            (network.divergent_groups || []).map((grp) => (
+              <div key={grp.semi_sku_id} style={{ padding: '12px 14px', borderRadius: 10, border: '1px solid #ddd6fe', background: '#faf5ff' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+                  <span className="pill pill-warn" style={{ fontWeight: 700 }}>半成品 SFG</span>
+                  <strong style={{ fontSize: 13.5, color: '#0f172a' }}>{grp.semi_sku_id} · {grp.semi_sku_name}</strong>
+                  <span className="pill pill-neutral">前道主线 {grp.upstream_line_code || '—'}</span>
+                  <span className="pill pill-info">分流 {grp.branch_count} 个不同口味/包装 SKU</span>
+                  {onOpenSkuProfile && (
+                    <button type="button" className="btn btn-xs btn-soft" style={{ marginLeft: 'auto' }} onClick={() => onOpenSkuProfile(grp.semi_sku_id)}>
+                      📦 半成品画像与工艺
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 8 }}>
+                  {grp.downstream_branches.map((br) => (
+                    <div key={br.sku_id} style={{ padding: '8px 10px', borderRadius: 8, background: '#ffffff', border: '1px solid #cbd5e1', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <strong style={{ fontSize: 12.5 }}>{br.sku_id} · {br.sku_name}</strong>
+                        <span className="pill pill-ok" style={{ fontSize: 10 }}>{br.main_line || '—'}</span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: '#475569' }}>
+                        静置≥{br.min_lag_hours}h{br.transfer_batch_ratio > 0 ? ` · 转批搭接 ${Math.round(br.transfer_batch_ratio * 100)}%` : ''} · {br.mo_count} 单
+                      </div>
+                      {br.stage_note && <div style={{ fontSize: 11, color: '#64748b' }}>{br.stage_note}</div>}
+                      <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+                        {onOpenSkuProfile && (
+                          <button type="button" className="btn btn-xs btn-ghost" onClick={() => onOpenSkuProfile(br.sku_id)}>商品画像</button>
+                        )}
+                        {br.mo_ids[0] && (
+                          <button type="button" className="btn btn-xs btn-soft" onClick={() => onSelectMo(br.mo_ids[0])}>定位工单 {br.mo_ids[0].replace(/^.*-/, '#')}</button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
+
+          <div style={{ fontWeight: 700, fontSize: 13, color: '#0f766e', marginTop: 4 }}>
+            A 型 · 多半成品合流齐套（多个上游半成品并行 → 汇入 1 个礼盒 / 总装成品 SKU）
+          </div>
+          {(network.convergent_groups || []).length === 0 ? (
+            <div className="empty-state" style={{ padding: 18 }}>暂无 A 型合流齐套组，可在「商品画像」中为礼盒/总装成品绑定 2 个及以上上游半成品。</div>
+          ) : (
+            (network.convergent_groups || []).map((cgrp) => (
+              <div key={cgrp.fg_sku_id} style={{ padding: '12px 14px', borderRadius: 10, border: '1px solid #99f6e4', background: '#f0fdfa' }} data-aps-atype-card={cgrp.fg_sku_id}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+                  <span className="pill pill-ok" style={{ fontWeight: 700 }}>合流终点成品</span>
+                  <strong style={{ fontSize: 13.5, color: '#0f172a' }}>{cgrp.fg_sku_id} · {cgrp.fg_sku_name}</strong>
+                  <span className="pill pill-neutral">总装线 {cgrp.downstream_line_code || '—'}</span>
+                  <span className="pill pill-info">{cgrp.upstream_count} 路半成品齐套汇流</span>
+                  <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+                    {onOpenSkuProfile && (
+                      <button type="button" className="btn btn-xs btn-soft" onClick={() => onOpenSkuProfile(cgrp.fg_sku_id)}>📦 成品画像与工艺</button>
+                    )}
+                    {cgrp.downstream_mo_ids[0] && (
+                      <button type="button" className="btn btn-xs btn-primary" onClick={() => onSelectMo(cgrp.downstream_mo_ids[0])}>定位总装单 {cgrp.downstream_mo_ids[0].replace(/^.*-/, '#')}</button>
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 8 }}>
+                  {cgrp.upstream_inputs.map((inp) => (
+                    <div key={inp.semi_sku_id} style={{ padding: '8px 10px', borderRadius: 8, background: '#ffffff', border: `1px solid ${inp.is_critical_path ? '#f59e0b' : '#cbd5e1'}`, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <strong style={{ fontSize: 12.5 }}>{inp.semi_sku_id} · {inp.semi_sku_name}</strong>
+                        <span className={`pill ${inp.is_critical_path ? 'pill-risk' : 'pill-warn'}`} style={{ fontSize: 10 }}>
+                          {inp.is_critical_path ? '关键路径' : inp.main_line || '子件'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: '#475569' }}>
+                        上游线 <b>{inp.main_line || '—'}</b> · 齐套静置≥{inp.min_lag_hours}h
+                      </div>
+                      {inp.stage_note && <div style={{ fontSize: 11, color: '#64748b' }}>{inp.stage_note}</div>}
+                      <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+                        {onOpenSkuProfile && (
+                          <button type="button" className="btn btn-xs btn-ghost" onClick={() => onOpenSkuProfile(inp.semi_sku_id)}>半成品画像</button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : filteredNetworks.length === 0 ? (
         <div className="empty-state" style={{ padding: 24 }}>当前筛选条件下暂无订单/工艺路线数据。</div>
       ) : (
         filteredNetworks.map((net) => {
@@ -175,6 +279,9 @@ export function ApsOrderRoutingGantt({
                     <span className="tnum" style={{ color: '#64748b' }}>
                       {fmtNum(net.total_qty, 0)}{uom} · {net.mo_count}单
                     </span>
+                    {onOpenSkuProfile && (
+                      <button type="button" className="btn btn-xs btn-ghost" style={{ padding: '0 4px', fontSize: 10.5 }} onClick={() => onOpenSkuProfile(net.sku_id)}>画像</button>
+                    )}
                   </div>
                 </div>
                 <div className="v3-ord-track">

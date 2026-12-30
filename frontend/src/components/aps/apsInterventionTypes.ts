@@ -31,6 +31,11 @@ export interface ApsJob {
   is_locked?: boolean;
   pinned_start_hour?: number | null;
   stage_label?: string;
+  process_code?: string;
+  process_name?: string;
+  op_name?: string;
+  item_type?: 'finished' | 'semi_finished' | string;
+  upstream_sfg_name?: string;
   order_level?: string;
   order_type?: string;
   station_slot?: number;

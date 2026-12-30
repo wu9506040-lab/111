@@ -59,6 +59,8 @@ def _empty_network(horizon_days: int = 14, hpd: float = 12.0) -> dict[str, Any]:
         "work_centers": [],
         "sku_process_matrix": [],
         "order_networks": [],
+        "divergent_groups": [],
+        "convergent_groups": [],
         "pegging_links": [],
         "mo_network_map": {},
     }
@@ -649,12 +651,92 @@ def build_fjsp_routing_network(
         })
     work_centers.sort(key=lambda x: (-float(x["avg_load_pct"]), -int(x["sku_count"]), x["process_code"]))
 
+    # Wave 6: V 型共前道发散组（1 个半成品母料 -> N 个不同口味/包装的成品 SKU）
+    div_by_semi: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for pr in prec_rows:
+        semi_id = str(pr.get("semi_sku_id") or "")
+        fg_id = str(pr.get("fg_sku_id") or "")
+        if not semi_id or not fg_id:
+            continue
+        fg_info = sku_by_id.get(fg_id, {})
+        fg_items = items_by_sku.get(fg_id, [])
+        fg_lines = sorted({str(it.get("line_code") or "") for it in fg_items if it.get("line_code")})
+        div_by_semi[semi_id].append({
+            "sku_id": fg_id,
+            "sku_name": str(fg_info.get("sku_name") or fg_id),
+            "category": str(fg_info.get("category") or ""),
+            "main_line": fg_lines[0] if fg_lines else str(fg_info.get("main_line") or ""),
+            "lines_used": fg_lines,
+            "min_lag_hours": float(pr.get("min_lag_hours") or 0.0),
+            "max_lag_hours": float(pr.get("max_lag_hours") or 0.0),
+            "transfer_batch_ratio": float(pr.get("transfer_batch_ratio") or 0.0),
+            "stage_note": str(pr.get("stage_note") or ""),
+            "mo_ids": [str(it.get("mo_id") or "") for it in fg_items if it.get("mo_id")],
+            "mo_count": len(fg_items),
+        })
+    divergent_groups: list[dict[str, Any]] = []
+    for semi_id, branches in sorted(div_by_semi.items()):
+        s_info = sku_by_id.get(semi_id, {})
+        s_items = items_by_sku.get(semi_id, [])
+        divergent_groups.append({
+            "semi_sku_id": semi_id,
+            "semi_sku_name": str(s_info.get("sku_name") or semi_id),
+            "category": str(s_info.get("category") or ""),
+            "upstream_line_code": str(s_info.get("main_line") or (s_items[0].get("line_code") if s_items else "")),
+            "upstream_mo_ids": [str(it.get("mo_id") or "") for it in s_items if it.get("mo_id")],
+            "branch_count": len(branches),
+            "downstream_branches": branches,
+        })
+
+    # Wave 6: A 型多半成品合流组（N 个上游半成品 -> 1 个总装/礼盒成品 SKU，标识关键路径瓶颈子件）
+    conv_by_fg: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for pr in prec_rows:
+        semi_id = str(pr.get("semi_sku_id") or "")
+        fg_id = str(pr.get("fg_sku_id") or "")
+        if not semi_id or not fg_id:
+            continue
+        s_info = sku_by_id.get(semi_id, {})
+        s_items = items_by_sku.get(semi_id, [])
+        conv_by_fg[fg_id].append({
+            "semi_sku_id": semi_id,
+            "semi_sku_name": str(s_info.get("sku_name") or semi_id),
+            "main_line": str(s_info.get("main_line") or (s_items[0].get("line_code") if s_items else "")),
+            "min_lag_hours": float(pr.get("min_lag_hours") or 0.0),
+            "max_lag_hours": float(pr.get("max_lag_hours") or 0.0),
+            "transfer_batch_ratio": float(pr.get("transfer_batch_ratio") or 0.0),
+            "stage_note": str(pr.get("stage_note") or ""),
+            "mo_ids": [str(it.get("mo_id") or "") for it in s_items if it.get("mo_id")],
+            "mo_count": len(s_items),
+            "is_critical_path": False,
+        })
+    convergent_groups: list[dict[str, Any]] = []
+    for fg_id, up_inputs in sorted(conv_by_fg.items()):
+        if len(up_inputs) < 2:
+            continue
+        crit_idx = max(range(len(up_inputs)), key=lambda i: (float(up_inputs[i]["min_lag_hours"]), int(up_inputs[i]["mo_count"])))
+        up_inputs[crit_idx]["is_critical_path"] = True
+        fg_info = sku_by_id.get(fg_id, {})
+        fg_items = items_by_sku.get(fg_id, [])
+        fg_lines = sorted({str(it.get("line_code") or "") for it in fg_items if it.get("line_code")})
+        convergent_groups.append({
+            "fg_sku_id": fg_id,
+            "fg_sku_name": str(fg_info.get("sku_name") or fg_id),
+            "category": str(fg_info.get("category") or ""),
+            "downstream_line_code": fg_lines[0] if fg_lines else str(fg_info.get("main_line") or ""),
+            "downstream_mo_ids": [str(it.get("mo_id") or "") for it in fg_items if it.get("mo_id")],
+            "downstream_mo_count": len(fg_items),
+            "upstream_count": len(up_inputs),
+            "upstream_inputs": up_inputs,
+        })
+
     return {
         "summary": {
             "work_center_count": len(work_centers),
             "multi_op_sku_count": sum(1 for n in order_networks if n["has_multi_op"]),
             "multi_level_bom_sku_count": sum(1 for n in order_networks if n["has_multi_level_bom"]),
             "shared_process_sku_count": len(shared_process_sku_ids),
+            "divergent_group_count": len(divergent_groups),
+            "convergent_group_count": len(convergent_groups),
             "total_pegging_links": len(pegging_links),
             "total_op_bars": total_op_bars,
             "horizon_days": horizon_days,
@@ -663,6 +745,8 @@ def build_fjsp_routing_network(
         "work_centers": work_centers,
         "sku_process_matrix": sku_process_matrix,
         "order_networks": order_networks,
+        "divergent_groups": divergent_groups,
+        "convergent_groups": convergent_groups,
         "pegging_links": pegging_links,
         "mo_network_map": {k: sorted(v) for k, v in mo_neighbors.items()},
     }

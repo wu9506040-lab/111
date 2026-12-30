@@ -12,7 +12,7 @@ import { TermTip } from '../components/TermTip';
 import { useAppContext, useUnitConfig, useTerminology } from '../store/AppContext'; import { useUnsavedGuard } from '../hooks/useUnsavedGuard';
 
 import { ConfigDataAuditAiTabs } from '../components/config/ConfigDataAuditAiTabs';
-import { ConfigModals } from '../components/config/ConfigModals'; import { ConfigProcessRoutingModal } from '../components/config/ConfigProcessRoutingModal'; import { ConfigDirtyBar } from '../components/config/ConfigDirtyBar'; import { PlatformExtensibilityDrawer } from '../components/config/PlatformExtensibilityDrawer';
+import { ConfigModals } from '../components/config/ConfigModals'; import { ConfigProcessRoutingModal } from '../components/config/ConfigProcessRoutingModal'; import { ConfigDirtyBar } from '../components/config/ConfigDirtyBar'; import { PlatformExtensibilityDrawer } from '../components/config/PlatformExtensibilityDrawer'; import { SkuProfileDrawer } from '../components/common/SkuProfileDrawer';
 import {
   num,
   txt,
@@ -145,7 +145,7 @@ export default function ConfigCenterPage() {
   const [matrixSkuQuery, setMatrixSkuQuery] = useState('');
   const [matrixRoleFilter, setMatrixRoleFilter] = useState<'all' | 'primary' | 'alt'>('all');
   const [matrixDrafts, setMatrixDrafts] = useState<Record<string, { net_rate: string; maturity: string; is_enabled: boolean }>>({});
-  const [processDrafts, setProcessDrafts] = useState<Record<string, { default_rate: string; process_eff_factor: string }>>({}); const [procRoutingOpen, setProcRoutingOpen] = useState(false); const [extDrawerOpen, setExtDrawerOpen] = useState(false);
+  const [processDrafts, setProcessDrafts] = useState<Record<string, { default_rate: string; process_eff_factor: string }>>({}); const [procRoutingOpen, setProcRoutingOpen] = useState(false); const [extDrawerOpen, setExtDrawerOpen] = useState(false); const [profileSkuId, setProfileSkuId] = useState('');
   const [matrixAddForm, setMatrixAddForm] = useState({ sku_id: '', line_code: 'L1', net_rate: '120', is_primary: false, is_enabled: true });
   const [bomSku, setBomSku] = useState('');
   const [bomRows, setBomRows] = useState<Dict[]>([]);
@@ -1155,9 +1155,7 @@ export default function ConfigCenterPage() {
                 <button type="button" className={`settings-subtab ${getSub('lines', 'list') === 'matrix' ? 'active' : ''}`} onClick={() => setSub('lines', 'matrix')} data-cc-subtab="sku-line-matrix">(产线 × SKU) 工艺节拍矩阵 ({(boot.line_rates || []).length})</button>
                 <button type="button" className={`settings-subtab ${getSub('lines', 'list') === 'routing' ? 'active' : ''}`} onClick={() => setSub('lines', 'routing')}>工艺路线与节拍</button>
               </div>
-              {getSub('lines', 'list') === 'list' && (
-                <button type="button" className="btn btn-sm btn-primary" data-cc-add-line="1" onClick={() => setLineModal({ line_code: '', line_name: '', factory_code: boot.master.factories[0]?.factory_code || 'DG', category: '通用', workdays_per_wk: 6, hours_per_day: 8, net_rate: 95, changeover_min: 15, status: '启用', shift_text: '', notes: '' })}>+ 新增产线</button>
-              )}
+              {getSub('lines', 'list') === 'list' && (<><button type="button" className="btn btn-xs btn-soft" data-cc-open-sku-profile="1" onClick={() => setProfileSkuId(txt(boot.skus?.[0]?.sku_id) || 'SKU-1004')}>📦 商品画像与工艺</button><button type="button" className="btn btn-xs btn-soft" data-cc-open-proc-matrix="1" onClick={() => setProcRoutingOpen(true)}>🔧 工艺矩阵</button><button type="button" className="btn btn-sm btn-primary" data-cc-add-line="1" onClick={() => setLineModal({ line_code: '', line_name: '', factory_code: boot.master.factories[0]?.factory_code || 'DG', category: '通用', workdays_per_wk: 6, hours_per_day: 8, net_rate: 95, changeover_min: 15, status: '启用', shift_text: '', notes: '' })}>+ 新增产线</button></>)}
             </div>
           )}
 
@@ -1222,12 +1220,12 @@ export default function ConfigCenterPage() {
           <section className="card cc-card" id="cc-lines">
             <div className="tbl-wrap">
               <table className="tbl cc-table">
-                <thead><tr><th>产线</th><th>工厂</th><th>品类</th><th>每周工作日</th><th>日工时</th><th>标准节拍({_rateUom})</th><th>换线(min)</th><th>状态</th><th>操作</th></tr></thead>
+                <thead><tr><th>产线</th><th>工厂</th><th>支持工艺工序</th><th>每周工作日</th><th>日工时</th><th>标准节拍({_rateUom})</th><th>换线(min)</th><th>状态</th><th>操作</th></tr></thead>
                 <tbody>
                   {sortedLines.map((l) => (
                     <tr key={txt(l.line_code)}>
                       <td><strong>{txt(l.line_code)}</strong> {txt(l.line_name).replace(new RegExp(`^${txt(l.line_code)}\\s*`), '')}</td>
-                      <td>{txt(l.factory_code)}</td><td>{txt(l.category)}</td>
+                      <td>{txt(l.factory_code)}</td><td>{(boot.process_line_compat || []).filter((c) => txt(c.line_code) === txt(l.line_code) && num(c.is_enabled, 1) > 0).map((c) => (boot.processes || []).find((p) => txt(p.process_code) === txt(c.process_code))?.process_name || txt(c.process_code)).join(' / ') || txt(l.category)}</td>
                       <td className="tnum">{txt(l.workdays_per_wk)}</td><td className="tnum">{txt(l.hours_per_day)}</td>
                       <td className="tnum">{fmtNum(num(l.net_rate), 1)}</td><td className="tnum">{fmtNum(num(l.changeover_min), 0)}</td>
                       <td><span className={`pill ${txt(l.status) === '停用' ? 'pill-neutral' : 'pill-ok'}`}>{txt(l.status, '启用')}</span></td>
@@ -1943,7 +1941,7 @@ export default function ConfigCenterPage() {
         fbSaving={fbSaving}
         onSaveTraceFeedback={(rating) => { void saveTraceFeedback(rating); }}
       />
-      <ConfigProcessRoutingModal open={procRoutingOpen} onClose={() => setProcRoutingOpen(false)} onSaved={() => { load(); refreshAll(); }} /> <PlatformExtensibilityDrawer open={extDrawerOpen} onClose={() => setExtDrawerOpen(false)} />
+      <ConfigProcessRoutingModal open={procRoutingOpen} onClose={() => setProcRoutingOpen(false)} onSaved={() => { load(); refreshAll(); }} /> <PlatformExtensibilityDrawer open={extDrawerOpen} onClose={() => setExtDrawerOpen(false)} /> <SkuProfileDrawer open={Boolean(profileSkuId)} skuId={profileSkuId} onClose={() => setProfileSkuId('')} onSaved={() => { load(); refreshAll(); }} onSwitchSku={(sid) => setProfileSkuId(sid)} />
       <ConfigDirtyBar dirty={ruleDraftDirty} saving={Boolean(busy)} onDiscard={() => { setRuleDraftDirty(false); load(); }} onSave={() => { void saveRules('immediate'); }} />
     </div>
   );
